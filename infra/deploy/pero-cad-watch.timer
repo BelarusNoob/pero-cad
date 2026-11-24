@@ -1,0 +1,11 @@
+[Unit]
+Description=Check the PERO CAD stable release pointer
+
+[Timer]
+Unit=pero-cad-watch.service
+OnBootSec=90s
+OnUnitInactiveSec=120s
+RandomizedDelaySec=10s
+
+[Install]
+WantedBy=timers.target

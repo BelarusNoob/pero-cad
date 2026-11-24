@@ -1,0 +1,12 @@
+cad.peromebel.by {
+    encode zstd gzip
+    @cad_site path / /favicon.svg /assets/* /api/web/*
+    route {
+        import /etc/caddy/pero-cad/acceptance-gate.caddy
+        reverse_proxy @cad_site 10.203.0.115:8787 {
+            header_up -X-Pero-Release-Probe
+            flush_interval -1
+        }
+        respond 404
+    }
+}

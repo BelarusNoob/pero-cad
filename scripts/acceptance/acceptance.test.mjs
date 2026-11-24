@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { countFixtureDoors, decodePng, designPrompt, sketchName, wardrobeSketch } from './fixtures.mjs';
 import { inspectB3d, inspectGlb, inspectStudioPng } from './artifacts.mjs';
-import { verifyReceipt } from './browser/driver.mjs';
+import { releaseProbeHeaders, upstreamUnavailable, verifyReceipt } from './browser/driver.mjs';
 
 test('the rendered sketches differ in the leaf count and carry no textual answer', () => {
   const a = wardrobeSketch(2), b = wardrobeSketch(3);
@@ -40,4 +40,21 @@ test('the receipt gate requires the chosen provider and a validated planning com
 test('file magic without a real document does not pass an artifact gate', () => {
   assert.throws(() => inspectB3d(Buffer.from('BZ85'), {}), /signature/u);
   assert.throws(() => inspectGlb(Buffer.from('glTF'), {}), /header/u);
+});
+
+test('the release probe is scoped to the exact production HTTPS origin', () => {
+  assert.deepEqual(releaseProbeHeaders('https://cad.peromebel.by/api/web/session', 'test'), { 'X-Pero-Release-Probe': 'test' });
+  for (const url of ['http://cad.peromebel.by/', 'https://cad.peromebel.by:444/',
+    'https://cad.peromebel.by.external.invalid/', 'https://external.invalid/redirect'])
+    assert.deepEqual(releaseProbeHeaders(url, 'test'), {});
+});
+
+test('the free model can only be retried after an explicit final upstream failure', () => {
+  const attempt = (status, lastStatus, errorCode) => ({ create: { activity: { status },
+    providerCalls: [{ status: 'failed', errorCode: 'PROVIDER_RATE_LIMIT' }, { status: lastStatus, errorCode }] } });
+  assert.equal(upstreamUnavailable(attempt('error', 'failed', 'PROVIDER_RATE_LIMIT')), 'PROVIDER_RATE_LIMIT');
+  assert.equal(upstreamUnavailable(attempt('error', 'failed', 'MODEL_UNAVAILABLE')), 'MODEL_UNAVAILABLE');
+  assert.equal(upstreamUnavailable(attempt('error', 'completed')), undefined);
+  assert.equal(upstreamUnavailable(attempt('ready', 'failed', 'PROVIDER_RATE_LIMIT')), undefined);
+  assert.equal(upstreamUnavailable(attempt('error', 'failed', 'MODEL_INVALID')), undefined);
 });

@@ -1,0 +1,15 @@
+[Unit]
+Description=PERO CAD verified release watcher
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target
+ConditionPathExists=/opt/pero-cad/compose.yaml
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/pero-cad
+ExecStart=/usr/bin/python3 /opt/pero-cad/deploy/watch.py
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=infinity

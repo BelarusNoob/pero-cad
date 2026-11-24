@@ -1,0 +1,11 @@
+[Unit]
+Description=Daily PERO CAD web project archive
+
+[Timer]
+OnCalendar=*-*-* 03:15:00 UTC
+RandomizedDelaySec=600
+Persistent=true
+Unit=backup-pero-cad.service
+
+[Install]
+WantedBy=timers.target

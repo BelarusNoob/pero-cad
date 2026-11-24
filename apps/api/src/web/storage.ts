@@ -690,7 +690,7 @@ export class WebStore {
 
   private async checkReleaseGate(client: PoolClient, ownerKey: string) {
     const { rows } = await client.query<{ paused: boolean }>(
-      'SELECT paused FROM public.web_release_gate WHERE singleton FOR SHARE',
+      'SELECT paused FROM web_release_gate WHERE singleton FOR SHARE',
     );
     if (!rows[0] || (rows[0].paused && ownerKey !== 'employee:acceptance'))
       throw new WebError(503, 'Сайт обновляется. Повторите запрос через минуту.');

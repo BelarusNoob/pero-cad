@@ -1,0 +1,505 @@
+#!/usr/bin/env python3
+"""Poll the verified release pointer, install one pinned pair, and gate promotion on QA."""
+
+import argparse
+import base64
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import hashlib
+import hmac
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import subprocess
+from tempfile import NamedTemporaryFile
+from time import monotonic, sleep
+from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode, urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+REGISTRY = "ghcr.io"
+NAMESPACE = "belarusnoob"
+REPOSITORY = f"{NAMESPACE}/pero-cad-release"
+ORIGIN = f"https://{REGISTRY}"
+SOURCE = "https://github.com/belarusnoob/pero-cad"
+PLATFORM = "linux/amd64"
+MEDIA = "application/vnd.oci.image.manifest.v1+json"
+RELEASE_TYPE = "application/vnd.pero.cad.release.v1+json"
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+REVISION = re.compile(r"[0-9a-f]{40}\Z")
+CONTAINER_ID = re.compile(r"[0-9a-f]{12,64}\Z")
+PAYLOAD_KEYS = {"schemaVersion", "revision", "platform", "web", "opencode", "opencodeInputs"}
+ACTIVE = "SELECT count(*) FROM web_turns WHERE status IN ('queued', 'running');"
+
+
+class ReleaseError(RuntimeError):
+    pass
+
+
+def check(condition, message):
+    if not condition:
+        raise ReleaseError(message)
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat(timespec="seconds")
+
+
+def hash_bytes(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def release_data(value):
+    check(isinstance(value, dict) and set(value) == PAYLOAD_KEYS, "Unexpected release fields.")
+    check(type(value["schemaVersion"]) is int and value["schemaVersion"] == 1
+          and value["platform"] == PLATFORM, "Unsupported release format or platform.")
+    check(isinstance(value["revision"], str) and REVISION.fullmatch(value["revision"]), "Invalid source revision.")
+    for name in ("web", "opencode"):
+        ref = value[name]
+        prefix = f"{REGISTRY}/{NAMESPACE}/pero-cad-{name}@"
+        check(isinstance(ref, str) and ref.startswith(prefix) and DIGEST.fullmatch(ref[len(prefix):]),
+              f"The {name} reference is outside the release contract.")
+    check(isinstance(value["opencodeInputs"], str) and DIGEST.fullmatch(value["opencodeInputs"]),
+          "Invalid OpenCode input digest.")
+    return value
+
+
+def record(value):
+    check(isinstance(value, dict) and isinstance(value.get("manifestDigest"), str)
+          and DIGEST.fullmatch(value["manifestDigest"]), "Invalid saved release record.")
+    release_data({name: value.get(name) for name in PAYLOAD_KEYS})
+    return value
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def http(url, headers, limit):
+    try:
+        try:
+            response = build_opener(NoRedirect).open(Request(url, headers=headers), timeout=25)
+        except HTTPError as error:
+            response = error
+        with response:
+            code = response.getcode()
+            data = response.read(limit + 1) if code == 200 else b""
+            check(len(data) <= limit, "The registry response is too large.")
+            return code, {name.lower(): value for name, value in response.headers.items()}, data
+    except (URLError, TimeoutError, OSError):
+        raise ReleaseError("The registry request failed.") from None
+
+
+class Registry:
+    def __init__(self, auth_file, request=http):
+        self.auth_file = auth_file
+        self.request = request
+        self.token = None
+
+    def login(self, challenge):
+        check(challenge.lower().startswith("bearer "), "Unsupported GHCR challenge.")
+        params = dict(re.findall(r'([a-z][a-z_]+)="([^"\r\n]+)"', challenge[7:], re.I))
+        scope = f"repository:{REPOSITORY}:pull"
+        check(params.get("realm") == ORIGIN + "/token" and params.get("service") == REGISTRY,
+              "The registry offered an unexpected authorization origin.")
+        check(params.get("scope", scope) == scope, "The registry offered an unexpected authorization scope.")
+        try:
+            auths = json.loads(self.auth_file.read_text())["auths"]
+            auth = (auths.get(REGISTRY) or auths.get(ORIGIN) or {})["auth"]
+            check(isinstance(auth, str) and ":" in base64.b64decode(auth, validate=True).decode(),
+                  "Invalid GHCR Docker credentials.")
+        except (OSError, KeyError, TypeError, ValueError, UnicodeError):
+            raise ReleaseError("GHCR read credentials are unavailable in the Docker configuration.") from None
+        url = ORIGIN + "/token?" + urlencode({"service": REGISTRY, "scope": scope})
+        code, _, body = self.request(url, {"Authorization": "Basic " + auth}, 32_768)
+        check(code == 200, f"GHCR authorization returned HTTP {code}.")
+        reply = json.loads(body)
+        token = reply.get("token") or reply.get("access_token")
+        check(isinstance(token, str) and len(token) < 16000 and re.fullmatch(r"[A-Za-z0-9_.~+/=-]+", token),
+              "Invalid GHCR authorization response.")
+        self.token = token
+
+    def fetch(self, path, limit, blob=False):
+        url = ORIGIN + "/v2/" + REPOSITORY + "/" + path
+        headers = {"Accept": "application/octet-stream" if blob else MEDIA}
+        if self.token:
+            headers["Authorization"] = "Bearer " + self.token
+        code, meta, body = self.request(url, headers, limit)
+        if code == 401:
+            self.login(meta.get("www-authenticate", ""))
+            headers["Authorization"] = "Bearer " + self.token
+            code, meta, body = self.request(url, headers, limit)
+        for _ in range(4):
+            if code not in (301, 302, 303, 307, 308):
+                break
+            check(blob and meta.get("location"), "Unexpected registry redirect.")
+            url = urljoin(url, meta["location"])
+            target = urlsplit(url)
+            check(target.scheme == "https" and target.hostname and not target.username and not target.password
+                  and target.port in (None, 443), "Unsafe blob redirect.")
+            if target.hostname != REGISTRY:
+                headers.pop("Authorization", None)
+            code, meta, body = self.request(url, headers, limit)
+        check(code == 200, f"GHCR returned HTTP {code}.")
+        return meta, body
+
+    def stable(self, cached=None):
+        headers, raw = self.fetch("manifests/stable", 262_144)
+        digest = headers.get("docker-content-digest", "")
+        check(DIGEST.fullmatch(digest) and hash_bytes(raw) == digest, "GHCR manifest digest does not match its contents.")
+        manifest = json.loads(raw)
+        check(isinstance(manifest, dict) and type(manifest.get("schemaVersion")) is int and manifest["schemaVersion"] == 2
+              and manifest.get("mediaType") == MEDIA and manifest.get("artifactType") == RELEASE_TYPE,
+              "Unexpected OCI release artifact.")
+        layers = manifest.get("layers")
+        check(isinstance(layers, list) and len(layers) == 1, "The release must have one JSON layer.")
+        layer = layers[0]
+        check(isinstance(layer, dict) and layer.get("mediaType") == "application/json" and type(layer.get("size")) is int
+              and 0 < layer["size"] <= 16_384 and isinstance(layer.get("digest"), str)
+              and DIGEST.fullmatch(layer["digest"])
+              and layer.get("annotations", {}).get("org.opencontainers.image.title") == "release.json",
+              "Unexpected OCI release layer.")
+        if cached and cached.get("manifestDigest") == digest:
+            return record(cached)
+        _, raw = self.fetch("blobs/" + layer["digest"], 16_384, blob=True)
+        check(len(raw) == layer["size"] and hash_bytes(raw) == layer["digest"], "GHCR release blob failed verification.")
+        data = release_data(json.loads(raw))
+        annotation = manifest.get("annotations", {}).get("org.opencontainers.image.revision")
+        check(annotation is None or annotation == data["revision"], "The release revision does not match the manifest.")
+        return {"manifestDigest": digest, **data}
+
+
+def atomic(path, contents):
+    with NamedTemporaryFile(dir=path.parent, prefix="." + path.name + "-", delete=False) as stream:
+        target = Path(stream.name)
+        try:
+            stream.write(contents)
+            stream.flush()
+            os.fsync(stream.fileno())
+        except BaseException:
+            target.unlink(missing_ok=True)
+            raise
+    try:
+        os.replace(target, path)
+        if os.name == "posix":
+            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+            try:
+                os.fsync(directory)
+            finally:
+                os.close(directory)
+    finally:
+        target.unlink(missing_ok=True)
+
+
+def atomic_json(path, value):
+    atomic(path, (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode())
+
+
+def fingerprint(root, sidecar_inputs):
+    key_file = root / "state/fingerprint.key"
+    if not key_file.exists():
+        atomic(key_file, secrets.token_bytes(32))
+    key = key_file.read_bytes()
+    check(len(key) == 32, "Invalid provider fingerprint key.")
+    values = {"opencodeInputs": sidecar_inputs}
+    for filename in ("go.env", "web.env", "opencode.env"):
+        for line in (root / "secrets" / filename).read_text().splitlines():
+            name, equals, value = line.partition("=")
+            if equals and name.strip().startswith(("OPENCODE_", "PERO_OPENCODE_", "PROVIDER_")):
+                values[filename + "/" + name.strip()] = value.strip()
+    return hmac.new(key, json.dumps(values, sort_keys=True).encode(), hashlib.sha256).hexdigest()
+
+
+def verify_acceptance(summary, release, mode):
+    check(isinstance(summary, dict), "Invalid browser QA summary.")
+    cases = summary.get("cases")
+    check(summary.get("schema") == 1 and summary.get("origin") == "https://cad.peromebel.by"
+          and summary.get("status") == "passed" and summary.get("mode") == mode
+          and summary.get("releaseDigest") == release["web"].split("@", 1)[1] and isinstance(cases, list)
+          and all(isinstance(case, dict) for case in cases),
+          "Browser QA did not accept the expected release and mode.")
+    primary = [case for case in cases if case.get("editRequested") is True]
+    free = [case for case in cases if case.get("editRequested") is False]
+    check(len(primary) + len(free) == len(cases)
+          and all(case.get("status") == "passed" and case.get("modelId", "").startswith("opencode-go/") for case in primary),
+          "OpenCode Go browser cases did not pass.")
+    if mode == "mini":
+        check(len(primary) == 1 and not free, "The release smoke must create and edit one project.")
+    else:
+        check(len(primary) == 2 and {case.get("expectedLeaves") for case in primary} == {2, 3},
+              "Full QA did not verify both source images.")
+        check(free and free[-1].get("status") == "passed" and all(
+            case.get("modelId", "").startswith("opencode/") and (
+                case.get("status") == "passed" if index == len(free) - 1 else
+                case.get("status") == "unavailable" and case.get("providerErrorCode") in ("PROVIDER_RATE_LIMIT", "MODEL_UNAVAILABLE")
+            ) for index, case in enumerate(free)), "A validated free vision case is required.")
+
+
+class Runtime:
+    def __init__(self, root, drain_seconds):
+        self.root = root
+        self.drain_seconds = drain_seconds
+        self.file = root / "state/release.env"
+        self.database = ["docker", "compose", "--project-name", "pero-cad", "-f", "db.compose.yaml"]
+        self.compose = [
+            "docker", "compose", "--project-name", "pero-cad", "--env-file", str(self.file),
+            "-f", "db.compose.yaml", "-f", "compose.yaml",
+        ]
+        self.env = os.environ.copy()
+        for name in ("CAD_WEB_IMAGE", "CAD_OPENCODE_IMAGE", "COMPOSE_FILE", "COMPOSE_ENV_FILES", "COMPOSE_PROJECT_NAME"):
+            self.env.pop(name, None)
+
+    def execute(self, args, label, timeout=120, data=None, optional=False):
+        try:
+            result = subprocess.run(args, cwd=self.root, env=self.env, input=data, text=True,
+                                    stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=timeout)
+        except (OSError, subprocess.TimeoutExpired):
+            raise ReleaseError(f"{label} could not finish.") from None
+        if result.returncode and not optional:
+            raise ReleaseError(f"{label} failed (exit {result.returncode}).")
+        return None if result.returncode else result.stdout.strip()
+
+    def pg(self, sql):
+        args = [*self.database, "exec", "-T", "postgres", "sh", "-ec",
+                'exec psql -XqAt -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" -d "$POSTGRES_DB"']
+        return self.execute(args, "PostgreSQL release gate", timeout=25, data=sql)
+
+    def gate(self, paused):
+        word = "true" if paused else "false"
+        result = self.pg("SET lock_timeout='12s'; UPDATE web_release_gate "
+                         f"SET paused={word} WHERE singleton=true RETURNING paused;\n")
+        check(result == ("t" if paused else "f"), "Apply migration 008 and initialize the singleton release gate.")
+
+    def drain(self):
+        deadline = monotonic() + self.drain_seconds
+        while True:
+            rows = self.pg(ACTIVE + "\n")
+            check(rows is not None and rows.isdecimal(), "Invalid active turn count.")
+            if rows == "0":
+                return
+            if monotonic() >= deadline:
+                raise ReleaseError("Queued or running turns did not drain. Workers were left running.")
+            sleep(3)
+
+    def images(self, release, pull=True):
+        record(release)
+        for name in ("web", "opencode"):
+            ref = release[name]
+            if pull:
+                self.execute(["docker", "pull", "--platform", PLATFORM, ref], f"Pull pinned {name}", timeout=900)
+            raw = self.execute(["docker", "image", "inspect", ref], f"Inspect pinned {name}", optional=not pull)
+            if raw is None:
+                self.execute(["docker", "pull", "--platform", PLATFORM, ref], f"Recover pinned {name}", timeout=900)
+                raw = self.execute(["docker", "image", "inspect", ref], f"Inspect recovered {name}")
+            image, = json.loads(raw)
+            check(ref in (image.get("RepoDigests") or []) and f'{image.get("Os")}/{image.get("Architecture")}' == PLATFORM,
+                  f"The local {name} image does not match the pinned linux/amd64 digest.")
+            labels = image.get("Config", {}).get("Labels") or {}
+            check((labels.get("org.opencontainers.image.source") or "").lower() == SOURCE, f"Unexpected {name} source.")
+            if name == "web":
+                check(labels.get("org.opencontainers.image.revision") == release["revision"], "Unexpected web build revision.")
+            else:
+                check(labels.get("io.pero.cad.opencode-inputs") == release["opencodeInputs"], "Unexpected OpenCode build inputs.")
+
+    def preflight(self):
+        check_script = Path(__file__).with_name("check-provider.mjs")
+        check(check_script.is_file(), "The candidate provider preflight script is missing.")
+        self.execute([*self.compose, "exec", "-T", "web", "node", "--input-type=module"],
+                     "OpenCode Go preflight in the candidate web container", timeout=80,
+                     data=check_script.read_text())
+
+    def install(self, release):
+        record(release)
+        atomic(self.file, f'CAD_WEB_IMAGE={release["web"]}\nCAD_OPENCODE_IMAGE={release["opencode"]}\n'.encode())
+        self.execute([*self.compose, "up", "-d", "--wait", "--wait-timeout", "120", "--no-build", "--pull", "never"],
+                     "Start and health-check the pinned pair", timeout=180)
+        for name in ("web", "opencode"):
+            ids = self.execute([*self.compose, "ps", "-q", name], f"Identify running {name}").splitlines()
+            check(len(ids) == 1 and CONTAINER_ID.fullmatch(ids[0]), f"Expected one running {name} container.")
+            installed = self.execute(["docker", "inspect", "--format", "{{.Config.Image}}", ids[0]], f"Check running {name}")
+            check(installed == release[name], f"The running {name} container has a different image.")
+
+    def stop_first_candidate(self, release):
+        if not self.file.exists():
+            return
+        for name in ("web", "opencode"):
+            ids = self.execute([*self.compose, "ps", "-q", name], f"Identify first-release {name}").splitlines()
+            for container in ids:
+                check(CONTAINER_ID.fullmatch(container), "Unexpected container identifier.")
+                ref = self.execute(["docker", "inspect", "--format", "{{.Config.Image}}", container], "Check candidate container")
+                if ref == release[name]:
+                    self.execute(["docker", "stop", container], f"Stop rejected {name} container")
+
+    def stop_qa(self, report):
+        output = Path(report).parent
+        check(output.parent == self.root / "state/acceptance" and re.fullmatch(r"[a-f0-9]{12}-[a-f0-9]{10}", output.name),
+              "Unexpected release acceptance directory.")
+        name = "pero-cad-release-qa-" + output.name
+        existing = self.execute(["docker", "container", "inspect", name], "Find the interrupted QA container", optional=True)
+        if existing:
+            self.execute(["docker", "rm", "-f", name], "Remove the interrupted QA container")
+
+    def accept(self, release, mode, output):
+        script = Path(__file__).with_name("accept-release.sh")
+        output.mkdir(parents=True, mode=0o700, exist_ok=False)
+        self.execute(["bash", str(script), str(self.root), release["web"], mode, str(output)],
+                     "Browser release acceptance", timeout=None)
+        verify_acceptance(json.loads((output / "acceptance.json").read_text()), release, mode)
+
+
+class Watcher:
+    def __init__(self, root, registry, runtime):
+        self.root, self.registry, self.runtime = root, registry, runtime
+        self.path = root / "state/watch.json"
+        self.state = json.loads(self.path.read_text()) if self.path.exists() else {"schema": 1}
+        check(self.state.get("schema") == 1, "Unknown release watcher state format.")
+        for key in ("accepted", "previous", "latest"):
+            if self.state.get(key):
+                record(self.state[key])
+
+    def save(self):
+        atomic_json(self.path, self.state)
+
+    def failed(self, transaction, reason):
+        self.state["failed"] = {
+            "manifestDigest": transaction["release"]["manifestDigest"],
+            "fingerprint": transaction["fingerprint"],
+            "mode": transaction["mode"],
+            "reason": reason,
+            "report": transaction.get("report"),
+            "at": now(),
+        }
+        self.save()
+
+    def recover(self):
+        transaction = self.state.get("transaction")
+        if not transaction:
+            return
+        target = record(transaction["release"])
+        phase = transaction["phase"]
+        check(phase in ("draining", "installing", "testing", "opening"), "Unknown interrupted release phase.")
+        if phase == "opening":
+            self.runtime.gate(False)
+        else:
+            if not self.state.get("failed") or self.state["failed"]["manifestDigest"] != target["manifestDigest"]:
+                self.failed(transaction, "Release was interrupted before acceptance.")
+            if phase in ("installing", "testing"):
+                self.runtime.gate(True)
+                if phase == "testing":
+                    self.runtime.stop_qa(transaction["report"])
+                self.runtime.drain()
+                previous = self.state.get("accepted")
+                if previous:
+                    self.runtime.images(previous, pull=False)
+                    self.runtime.install(previous)
+                else:
+                    self.runtime.stop_first_candidate(target)
+            self.runtime.gate(False)
+        self.state.pop("transaction")
+        self.save()
+
+    def run(self, force_retry=False, full=False):
+        if self.state.get("transaction"):
+            self.recover()
+            return "Recovered the prior release transaction."
+        candidate = self.registry.stable(self.state.get("latest"))
+        if candidate != self.state.get("latest"):
+            self.state["latest"] = candidate
+            self.save()
+        config = fingerprint(self.root, candidate["opencodeInputs"])
+        accepted = self.state.get("accepted")
+        credentials_changed = not accepted or accepted.get("fingerprint") != config
+        same = accepted and accepted["manifestDigest"] == candidate["manifestDigest"]
+        if same and not credentials_changed and not full and not force_retry:
+            return "The stable release is already accepted."
+        failed = self.state.get("failed", {})
+        if not force_retry and failed.get("manifestDigest") == candidate["manifestDigest"] and failed.get("fingerprint") == config:
+            return "The candidate was rejected. Use --force-retry after resolving the cause."
+        mode = "public" if full or credentials_changed else "mini"
+        output = self.root / "state/acceptance" / (candidate["manifestDigest"][7:19] + "-" + secrets.token_hex(5))
+        transaction = {"release": candidate, "fingerprint": config, "mode": mode, "phase": "draining",
+                       "report": str(output / "acceptance.json"), "startedAt": now()}
+        try:
+            self.runtime.images(candidate)
+            self.state["transaction"] = transaction
+            self.save()
+            self.runtime.gate(True)
+            self.runtime.drain()
+            transaction["phase"] = "installing"
+            self.save()
+            self.runtime.install(candidate)
+            self.runtime.preflight()
+            transaction["phase"] = "testing"
+            self.save()
+            self.runtime.accept(candidate, mode, output)
+            check(fingerprint(self.root, candidate["opencodeInputs"]) == config,
+                  "Provider configuration changed during acceptance.")
+        except (ReleaseError, OSError, ValueError, KeyError, TypeError) as error:
+            detail = str(error) if isinstance(error, ReleaseError) else "Release metadata or an output file is invalid."
+            self.failed(transaction, detail)
+            if self.state.get("transaction"):
+                self.recover()
+            raise ReleaseError(detail) from None
+        if accepted and accepted["manifestDigest"] != candidate["manifestDigest"]:
+            self.state["previous"] = accepted
+        self.state["accepted"] = {**candidate, "fingerprint": config, "mode": mode, "at": now(), "report": transaction["report"]}
+        self.state.pop("failed", None)
+        transaction["phase"] = "opening"
+        self.save()
+        self.recover()
+        return f"Accepted {candidate['revision']} using {mode} browser QA."
+
+
+@contextmanager
+def lock(path):
+    import fcntl
+    with path.open("a") as stream:
+        try:
+            fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--root", type=Path, default=Path("/opt/pero-cad"))
+    parser.add_argument("--docker-auth", type=Path, default=Path("/root/.docker/config.json"))
+    parser.add_argument("--drain-seconds", type=int, default=1800)
+    parser.add_argument("--force-retry", action="store_true")
+    parser.add_argument("--full", action="store_true")
+    parser.add_argument("--status", action="store_true")
+    args = parser.parse_args()
+    try:
+        root = args.root.resolve(strict=True)
+        check(args.drain_seconds > 0, "Drain time must be positive.")
+        state = root / "state"
+        state.mkdir(mode=0o700, exist_ok=True)
+        registry = Registry(args.docker_auth)
+        runtime = Runtime(root, args.drain_seconds)
+        if args.status:
+            info = Watcher(root, registry, runtime).state
+            for key in ("accepted", "previous", "failed", "transaction"):
+                if isinstance(info.get(key), dict):
+                    info[key].pop("fingerprint", None)
+            print(json.dumps(info, indent=2, ensure_ascii=False))
+            return 0
+        with lock(state / "watch.lock") as locked:
+            if not locked:
+                print("Another release check is running.")
+                return 0
+            print(Watcher(root, registry, runtime).run(args.force_retry, args.full), flush=True)
+            return 0
+    except ReleaseError as error:
+        print(str(error), flush=True)
+    except (OSError, ValueError, KeyError, TypeError):
+        print("The release configuration, registry response, or state is invalid.", flush=True)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

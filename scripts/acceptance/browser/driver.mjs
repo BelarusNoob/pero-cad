@@ -10,6 +10,27 @@ const visible = locator => locator.waitFor({ state: 'visible' });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
 const idPattern = /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/iu;
 const stages = ['queue', 'context', 'reference', 'detail', 'planning', 'validation', 'review', 'compile', 'export', 'save'];
+const production = 'https://cad.peromebel.by';
+const probeByPage = new WeakMap();
+
+export function releaseProbeHeaders(url, probe) {
+  return probe && new URL(url).origin === production ? { 'X-Pero-Release-Probe': probe } : {};
+}
+
+async function installProbe(context, page, base, probe) {
+  if (!probe) return;
+  assert.equal(base.origin, production);
+  const cdp = await context.newCDPSession(page);
+  probeByPage.set(page, probe);
+  cdp.on('Fetch.requestPaused', ({ requestId, request }) => {
+    const inject = releaseProbeHeaders(request.url, probe);
+    const headers = Object.entries(request.headers).filter(([name]) => name.toLowerCase() !== 'x-pero-release-probe')
+      .concat(Object.entries(inject)).map(([name, value]) => ({ name, value }));
+    // CDP header overrides apply to this request only and do not propagate to redirect hops.
+    void cdp.send('Fetch.continueRequest', { requestId, ...(Object.keys(inject).length ? { headers } : {}) }).catch(() => {});
+  });
+  await cdp.send('Fetch.enable', { patterns: [{ urlPattern: production + '/*', requestStage: 'Request' }] });
+}
 
 function safePath(base, value) {
   const url = new URL(value, base);
@@ -19,7 +40,8 @@ function safePath(base, value) {
 }
 
 async function get(page, base, path) {
-  const response = await page.request.get(safePath(base, path).href, { maxRedirects: 0 });
+  const url = safePath(base, path).href;
+  const response = await page.request.get(url, { maxRedirects: 0, headers: releaseProbeHeaders(url, probeByPage.get(page)) });
   assert.ok(response.ok(), 'The API returned HTTP ' + response.status() + '.');
   return response;
 }
@@ -29,17 +51,23 @@ const responseFor = (page, base, path, method) => page.waitForResponse(response 
   return url.origin === base.origin && url.pathname === path && response.request().method() === method;
 }, { timeout: 30_000 });
 
-async function login(page, base, invite) {
+export async function login(page, base, invite) {
   await page.goto(base.href, { waitUntil: 'domcontentloaded' });
   assert.equal(new URL(page.url()).origin, base.origin, 'The site redirected the browser before login.');
-  await page.getByRole('button', { name: 'Войти', exact: true }).first().click();
-  const dialog = page.getByRole('dialog', { name: 'Вход в PERO' });
+  const open = page.getByRole('button', { name: 'Войти', exact: true }).first();
+  let form = page.getByRole('region', { name: 'Вход в PERO' });
+  await visible(form.getByLabel('Код приглашения').or(open).first());
+  if (!await form.getByLabel('Код приглашения').isVisible()) {
+    await open.click();
+    form = page.getByRole('dialog', { name: 'Вход в PERO' });
+  }
   assert.equal(new URL(page.url()).origin, base.origin, 'The login origin changed.');
-  await dialog.getByLabel('Код приглашения').fill(invite);
+  const invitation = form.getByLabel('Код приглашения');
+  await invitation.fill(invite);
   const [response] = await Promise.all([responseFor(page, base, '/api/web/session', 'POST'),
-    dialog.getByRole('button', { name: 'Войти', exact: true }).click()]);
+    form.getByRole('button', { name: 'Войти', exact: true }).click()]);
   assert.ok(response.ok(), 'Invitation login failed with HTTP ' + response.status() + '.');
-  await dialog.waitFor({ state: 'hidden' });
+  await invitation.waitFor({ state: 'hidden' });
 }
 
 async function createProject(page, base) {
@@ -346,6 +374,34 @@ async function exerciseCase(page, config, entry, model, directory) {
   entry.png = await verifyRender(page, directory);
 }
 
+export function upstreamUnavailable(entry) {
+  if (entry.create?.activity?.status !== 'error') return undefined;
+  const lastCall = entry.create.providerCalls?.at(-1);
+  return lastCall?.status === 'failed' && ['PROVIDER_RATE_LIMIT', 'MODEL_UNAVAILABLE'].includes(lastCall.errorCode)
+    ? lastCall.errorCode : undefined;
+}
+
+async function runCase(page, config, report, model, leaves, edit, allowUnavailable = false) {
+  const key = 'case-' + String(report.cases.length + 1).padStart(2, '0');
+  const entry = { key, expectedLeaves: leaves, modelId: model.id, editRequested: edit, status: 'running' };
+  report.cases.push(entry);
+  try {
+    await exerciseCase(page, config, entry, model, join(config.output, key));
+  } catch (error) {
+    const reason = allowUnavailable && upstreamUnavailable(entry);
+    if (!reason) throw error;
+    entry.status = 'unavailable';
+    entry.providerErrorCode = reason;
+    await config.record();
+    console.log(key + ' unavailable (' + model.id + ', ' + reason + ').');
+    return false;
+  }
+  entry.status = 'passed';
+  await config.record();
+  console.log(key + ' passed (' + model.id + ').');
+  return true;
+}
+
 export async function runBrowserAcceptance(config, invite, report) {
   const browser = await chromium.launch({ headless: true, executablePath: config.chrome || undefined,
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
@@ -356,6 +412,7 @@ export async function runBrowserAcceptance(config, invite, report) {
       page.setDefaultTimeout(16_000);
       let pageErrors = 0;
       page.on('pageerror', () => pageErrors++);
+      await installProbe(context, page, config.base, config.probe);
       await login(page, config.base, invite);
       const catalogue = await (await get(page, config.base, '/api/web/models')).json();
       const available = catalogue.models.filter(model => model.available && model.vision && model.chat !== false);
@@ -363,25 +420,23 @@ export async function runBrowserAcceptance(config, invite, report) {
       const chosen = available.find(model => model.id === chosenId);
       assert.ok(chosen, 'The requested primary vision model is not available.');
       if (config.mode !== 'ci') assert.equal(chosen.provider, 'opencode-go', 'Primary live acceptance uses OpenCode Go.');
-      const free = config.mode === 'public' ? available.find(model => model.free && model.provider === 'opencode' &&
-        (!config.freeModel || model.id === config.freeModel)) : undefined;
-      if (config.mode === 'public') assert.ok(free, 'No available free vision model for initial acceptance.');
+      const isVl = model => /(?:^|[^a-z0-9])(?:vl|vision)(?:$|[^a-z0-9])/iu.test(model.id + ' ' + model.name);
+      const free = config.mode === 'public' ? available.filter(model => model.free && model.provider === 'opencode' &&
+        (!config.freeModel || model.id === config.freeModel)).sort((a, b) => Number(isVl(b)) - Number(isVl(a))) : [];
+      if (config.mode === 'public') assert.ok(free.length, 'No available free vision model for initial acceptance.');
       const fixtures = config.mode === 'mini' ? [config.miniLeaves] : [2, 3];
-      const cases = [...fixtures.map(leaves => ({ model: chosen, leaves, edit: true })),
-        ...(free ? [{ model: free, leaves: 2, edit: false }] : [])];
-      for (const { model, leaves, edit } of cases) {
-        const key = 'case-' + String(report.cases.length + 1).padStart(2, '0');
-        const entry = { key, expectedLeaves: leaves, modelId: model.id, editRequested: edit, status: 'running' };
-        report.cases.push(entry);
-        await exerciseCase(page, config, entry, model, join(config.output, key));
-        entry.status = 'passed';
-        await config.record();
-        console.log(key + ' passed (' + model.id + ').');
+      for (const leaves of fixtures) await runCase(page, config, report, chosen, leaves, true);
+      let verifiedFree = false;
+      for (const model of free) {
+        verifiedFree = await runCase(page, config, report, model, 2, false, !config.freeModel);
+        if (verifiedFree) break;
       }
+      if (config.mode === 'public') assert.ok(verifiedFree, 'No available free model completed a valid vision case.');
       assert.equal(pageErrors, 0, 'A browser page error interrupted the acceptance run.');
       report.pageErrors = pageErrors;
     } finally {
-      await context.request.delete(safePath(config.base, '/api/web/session').href, { maxRedirects: 0, timeout: 5000 }).catch(() => {});
+      const session = safePath(config.base, '/api/web/session').href;
+      await context.request.delete(session, { maxRedirects: 0, timeout: 5000, headers: releaseProbeHeaders(session, config.probe) }).catch(() => {});
       await context.close();
     }
   } finally {

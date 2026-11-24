@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$(id -u)" == 0 && "$(hostname)" == pero-cad ]] || { echo 'Run in CT115 as root.' >&2; exit 1; }
+source_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
+root=/opt/pero-cad
+for file in web.env opencode.env db.env go.env acceptance.invite; do test -s "$root/secrets/$file"; done
+install -d -m 700 "$root/deploy" "$root/state" "$root/reports"
+for file in watch.py accept-release.sh check-provider.py check-provider.mjs verify-migrated-project.mjs; do
+  install -m 700 "$source_dir/$file" "$root/deploy/$file"
+done
+for file in compose.yaml db.compose.yaml; do install -m 600 "$source_dir/$file" "$root/$file"; done
+for file in pero-cad-watch.service pero-cad-watch.timer; do
+  install -m 644 "$source_dir/$file" "/etc/systemd/system/$file"
+done
+systemctl daemon-reload
+echo 'Release watcher installed. Start its timer after initial acceptance.'

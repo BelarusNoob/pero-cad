@@ -9,6 +9,7 @@ const help = 'Usage: node scripts/web-live-check.mjs --base-url URL --mode ci|mi
   'Use PERO_ACCEPTANCE_CHROME to point at an installed Chrome executable.';
 const modes = new Set(['ci', 'mini', 'public']);
 let invite = '';
+let probe = '';
 let record;
 let report;
 
@@ -26,8 +27,8 @@ function baseUrl(raw, mode) {
 }
 function safeFailure(error) {
   const first = (error instanceof Error ? error.message : 'Acceptance failed.').split(/\r?\n/u, 1)[0];
-  return (invite ? first.replaceAll(invite, '[redacted]') : first)
-    .replace(/(?:authorization|cookie|token|invite)\s*[:=]\s*[^,\s;]+/giu, '[redacted]').slice(0, 360);
+  return [invite, probe].filter(Boolean).reduce((message, value) => message.replaceAll(value, '[redacted]'), first)
+    .replace(/(?:authorization|cookie|token|invite|x-pero-release-probe)\s*[:=]\s*[^,\s;]+/giu, '[redacted]').slice(0, 360);
 }
 
 try {
@@ -66,9 +67,16 @@ try {
     try { invite = (secretFile ? await readFile(secretFile, 'utf8') : process.env.PERO_ACCEPTANCE_INVITE ?? '').trim(); }
     catch { throw new Error('Cannot read the configured invitation file.'); }
     if (!invite || invite.length > 256) throw new Error('A valid invitation is required.');
+    if (process.env.PERO_ACCEPTANCE_PROBE_FILE) {
+      if (base.origin !== 'https://cad.peromebel.by' || mode === 'ci')
+        throw new Error('The release probe can only be sent to the production CAD origin.');
+      try { probe = (await readFile(process.env.PERO_ACCEPTANCE_PROBE_FILE, 'utf8')).trim(); }
+      catch { throw new Error('Cannot read the configured release probe.'); }
+      if (!/^[\x21-\x7e]{1,512}$/u.test(probe)) throw new Error('Invalid release probe format.');
+    }
     const browser = await import('./acceptance/browser/driver.mjs');
     await browser.runBrowserAcceptance({ mode, base, output, idleMs: idleSeconds * 1000, miniLeaves,
-      model: values.model, freeModel: values['free-model'], chrome: process.env.PERO_ACCEPTANCE_CHROME, record }, invite, report);
+      model: values.model, freeModel: values['free-model'], chrome: process.env.PERO_ACCEPTANCE_CHROME, probe, record }, invite, report);
     report.status = 'passed';
     report.finishedAt = new Date().toISOString();
     await record();

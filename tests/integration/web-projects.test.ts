@@ -121,7 +121,8 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       pool,
       web: {
         demoEnabled: true, demoRecipeVersion: version, staticRoot: 'apps/web/dist', secureCookies: false,
-        invites: new Map([['employee:alice', digest(aliceInvite)], ['employee:bob', digest(bobInvite)]]),
+        invites: new Map([['employee:alice', digest(aliceInvite)], ['employee:bob', digest(bobInvite)],
+          ['employee:acceptance', digest('release-gate-fixture')]]),
         runtime: {
           demo: () => sample,
           compile: (spec, usePublishedRates) => {
@@ -279,6 +280,41 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
     } finally {
       logs.mockRestore();
     }
+  });
+
+  it('останавливает новые задания перед выпуском и возобновляет обычную очередь', async () => {
+    const owner = alice ?? sessionCookie((await send('POST', '/api/web/session', undefined, { token: aliceInvite })).headers['set-cookie']);
+    const acceptance = sessionCookie((await send('POST', '/api/web/session', undefined, { token: 'release-gate-fixture' })).headers['set-cookie']);
+    const normalId = (await send('POST', '/api/web/projects', owner, { name: 'Проект перед выпуском' })).json().project.id;
+    const acceptanceId = (await send('POST', '/api/web/projects', acceptance, { name: 'Настроечный проект' })).json().project.id;
+    const message = { text: 'Создай изделие.' };
+    const headers = () => ({ 'idempotency-key': randomUUID() });
+    controlledPlan = async () => { throw Object.assign(new Error('Сборка прервалась.'), { code: 'MODEL_INVALID' }); };
+    let failedTurn: string;
+    try {
+      const failed = await send('POST', `${url(normalId)}/messages`, owner, message, headers());
+      expect(failed.statusCode).toBe(202);
+      failedTurn = failed.json().turn.id;
+      await waitProject(owner, normalId, 'error');
+    } finally {
+      controlledPlan = undefined;
+    }
+
+    await pool.query('UPDATE web_release_gate SET paused=true WHERE singleton');
+    try {
+      const blocked = await send('POST', `${url(normalId)}/messages`, owner, message, headers());
+      expect(blocked.statusCode).toBe(503);
+      expect(blocked.json().error).toContain('через минуту');
+      expect((await send('POST', `${url(normalId)}/turns/${failedTurn}/retry`, owner, { generation: 0 })).statusCode).toBe(503);
+      expect((await send('POST', '/api/web/demo', owner)).statusCode).toBe(503);
+      expect((await send('GET', url(normalId), owner)).statusCode).toBe(200);
+      expect((await send('POST', `${url(acceptanceId)}/messages`, acceptance, message, headers())).statusCode).toBe(202);
+      await waitProject(acceptance, acceptanceId, 'ready');
+    } finally {
+      await pool.query('UPDATE web_release_gate SET paused=false WHERE singleton');
+    }
+    expect((await send('POST', `${url(normalId)}/turns/${failedTurn}/retry`, owner, { generation: 0 })).statusCode).toBe(202);
+    await waitProject(owner, normalId, 'ready');
   });
 
   it('привязывает свежие и повторные фото к одному ходу и сохраняет явную ссылку на исходное вложение', async () => {

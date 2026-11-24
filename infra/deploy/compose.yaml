@@ -1,0 +1,30 @@
+name: pero-cad
+services:
+  opencode:
+    image: ${CAD_OPENCODE_IMAGE:?An immutable OpenCode image is required}
+    restart: unless-stopped
+    init: true
+    env_file: ./secrets/opencode.env
+    tmpfs:
+      - /home/node/.local:uid=1000,gid=1000,mode=0700
+      - /home/node/.cache:uid=1000,gid=1000,mode=0700
+      - /home/node/.config:uid=1000,gid=1000,mode=0700
+      - /workspace:uid=1000,gid=1000,mode=0700
+  web:
+    image: ${CAD_WEB_IMAGE:?An immutable web image is required}
+    restart: unless-stopped
+    init: true
+    stop_grace_period: 90s
+    env_file:
+      - ./secrets/web.env
+      - ./secrets/go.env
+    ports:
+      - "10.203.0.115:8787:8787"
+      - "127.0.0.1:8787:8787"
+    volumes:
+      - ./textures:/catalog/textures:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      opencode:
+        condition: service_started

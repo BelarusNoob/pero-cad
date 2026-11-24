@@ -1,0 +1,21 @@
+[Unit]
+Description=PERO CAD web project archive
+After=docker.service
+Requires=docker.service
+StartLimitIntervalSec=3600
+StartLimitBurst=7
+
+[Service]
+Type=oneshot
+User=root
+UMask=0077
+WorkingDirectory=/opt/pero-cad/migration-tools
+ExecStart=/usr/bin/python3 /opt/pero-cad/migration-tools/backup_web.py
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+ReadWritePaths=/var/backups/pero-cad
+Restart=on-failure
+RestartSec=300
+TimeoutStartSec=1800

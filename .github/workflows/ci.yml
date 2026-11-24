@@ -64,8 +64,13 @@ jobs:
         run: |
           npm exec -- tsc --project scripts/ci/tsconfig.json
           npm run web:typecheck
-      - name: Verify release scripts
-        run: python -B -m unittest discover -s scripts/ci -p 'test_*.py'
+      - name: Verify release and deployment scripts
+        run: |
+          python -B -m unittest discover -s scripts/ci -p 'test_*.py'
+          python -B -m unittest discover -s infra/deploy -p 'test_*.py'
+          for script in infra/deploy/*.sh; do
+            bash -n "$script"
+          done
       - name: Build and test the native exporter
         env:
           CARGO_TERM_COLOR: always

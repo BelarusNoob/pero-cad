@@ -93,6 +93,8 @@ export function App() {
   const revision = active?.revisions.find(item => item.id === route.revision) ??
     active?.revisions.find(item => item.id === active.activeRevisionId) ?? active?.revisions[0];
   const readOnly = !session?.authenticated || !!session.demoSession;
+  const teamLogin = !starting && session?.authenticated === false && !session.demoAvailable;
+  const formKind = teamLogin ? 'sign-in' : dialog;
 
   const navigate = useCallback((next: Route, replace = false) => {
     const location = new URL(window.location.href);
@@ -264,17 +266,17 @@ export function App() {
   }
 
   async function submitForm() {
-    if (!dialog || !formValue.trim() || formBusy) return;
+    if (!formKind || !formValue.trim() || formBusy) return;
     setFormBusy(true);
     setFormError('');
     try {
-      if (dialog === 'sign-in') {
+      if (formKind === 'sign-in') {
         const login = await api.signIn(formValue.trim());
         sessionVersion.current++;
         current.current = undefined;
         setProjects([]);
         setProject(undefined);
-        navigate({}, true);
+        if (!teamLogin || !route.project) navigate({}, true);
         setSession(login);
         setError('');
       } else {
@@ -359,6 +361,23 @@ export function App() {
   const mobileNav = [{ id: 'projects', name: 'Проекты', icon: Folder }, { id: 'workspace', name: 'Модель', icon: Grid2X2 }, { id: 'chat', name: 'Чат', icon: MessageSquare }] as const;
   const account = <AccountControls authenticated={!readOnly} accountBusy={accountBusy} theme={theme} onTheme={setTheme} onSignIn={() => openDialog('sign-in')} onSignOut={() => { void signOut(); }} />;
 
+  const form = formKind && <form className="stack-form" onSubmit={event => { event.preventDefault(); void submitForm(); }}>
+    <label>{formKind === 'sign-in' ? 'Код приглашения' : 'Название проекта'}
+      <input autoFocus type={formKind === 'sign-in' ? 'password' : 'text'} placeholder={formKind === 'sign-in' ? 'Введите код' : 'Например, шкаф в прихожую'}
+        autoComplete={formKind === 'sign-in' ? 'one-time-code' : 'off'} maxLength={formKind === 'sign-in' ? 256 : 120} required value={formValue}
+        onChange={event => setFormValue(event.target.value)} disabled={formBusy} />
+    </label>
+    {formError && <p className="form-error" role="alert">{formError}</p>}
+    <button className="button primary" type="submit" disabled={!formValue.trim() || formBusy}>{formBusy ? 'Подождите…' : formKind === 'sign-in' ? 'Войти' : 'Создать проект'}</button>
+  </form>;
+
+  if (starting && !session) return <main className="team-access" aria-busy="true"><Brand /></main>;
+  if (teamLogin) return <main className="team-access">
+    <section className="team-access-card" aria-label="Вход в PERO">
+      <Brand /><h1>Вход для сотрудников</h1>{form}
+    </section>
+  </main>;
+
   return <div className="app-shell" data-mobile={mobilePane}>
     <header className="mobile-header"><Brand />{account}</header>
     <nav className="mobile-nav" aria-label="Панели проекта">{mobileNav.map(({ id, name, icon: Icon }) => <button type="button" key={id} aria-pressed={mobilePane === id} onClick={() => setMobilePane(id)}><Icon size={16} />{name}</button>)}</nav>
@@ -376,15 +395,7 @@ export function App() {
         onRevision={id => { selectedRevision(id); setTab('model'); setMobilePane('workspace'); }} />
     </div>
     {dialog && <Dialog title={dialog === 'sign-in' ? 'Вход в PERO' : 'Новый проект'} onClose={() => { if (!formBusy) setDialog(undefined); }}>
-      <form className="stack-form" onSubmit={event => { event.preventDefault(); void submitForm(); }}>
-        <label>{dialog === 'sign-in' ? 'Код приглашения' : 'Название проекта'}
-          <input autoFocus type={dialog === 'sign-in' ? 'password' : 'text'} placeholder={dialog === 'sign-in' ? 'Введите код' : 'Например, шкаф в прихожую'}
-            autoComplete={dialog === 'sign-in' ? 'one-time-code' : 'off'} maxLength={dialog === 'sign-in' ? 256 : 120} required value={formValue}
-            onChange={event => setFormValue(event.target.value)} disabled={formBusy} />
-        </label>
-        {formError && <p className="form-error" role="alert">{formError}</p>}
-        <button className="button primary" type="submit" disabled={!formValue.trim() || formBusy}>{formBusy ? 'Подождите…' : dialog === 'sign-in' ? 'Войти' : 'Создать проект'}</button>
-      </form>
+      {form}
     </Dialog>}
   </div>;
 }
