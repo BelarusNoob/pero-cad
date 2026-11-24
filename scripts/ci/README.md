@@ -24,4 +24,4 @@ The weekly workflow uses the repository's `GITHUB_TOKEN`. Each of the three CAD 
 
 OCI layer sizes in the summary are logical sizes. GHCR can share those layers between image versions.
 
-The cutover push that changes the retention workflow directly after `f56ac6a` can remove the two old Actions archives. The migration checks the pinned artifact IDs and successful historical jobs, then verifies both archived releases and immutable web configs in GHCR. A manual run can retry the same two IDs with **cleanup_legacy**. The weekly registry audit uses its own package permissions.
+A trusted main push that changes the retention workflow or the legacy archive script checks the two old Actions archives. The migration checks the pinned artifact IDs and successful historical jobs, then compares the immutable GHCR manifests and web configs with the digests recorded from those jobs. Cleanup-only changes skip the web release workflow. The weekly registry audit uses its own package permissions.

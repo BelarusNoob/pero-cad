@@ -9,8 +9,8 @@ class ArtifactMigrationTest(unittest.TestCase):
     def setUp(self):
         self.entry = migration.LEGACY[0]
         self.artifact = {"id": self.entry.artifact, "digest": self.entry.zip_digest, "size_in_bytes": 162346120}
-        self.web = "sha256:" + "1" * 64
-        self.release = "sha256:" + "2" * 64
+        self.web = self.entry.web_digest
+        self.release = self.entry.release_digest
         self.opencode = "sha256:" + "3" * 64
 
     def test_absent_archive_skips_registry_and_delete(self):
@@ -44,16 +44,23 @@ class ArtifactMigrationTest(unittest.TestCase):
             "path": ".github/workflows/ci.yml", "status": "completed", "conclusion": "success",
         }
         web_ref = registry_ref(WEB, self.web)
-        browser = f"digest={self.web}\ncase-01 passed\ncase-02 passed\n"
-        publisher = f"## Release {entry.revision}\n- Web {web_ref}\n- Release {registry_ref(RELEASE, self.release)}\n"
         payload = {"revision": entry.revision, "web": web_ref, "opencode": registry_ref(OPENCODE, self.opencode)}
         with patch.object(migration, "metadata", return_value=run), \
-             patch.object(migration, "job_log", side_effect=[browser, publisher]), \
+             patch.object(migration, "verify_job") as jobs, \
              patch.object(migration, "resolve", side_effect=[self.release, self.web, self.opencode]), \
              patch.object(migration, "read_release", return_value=payload), \
              patch.object(migration, "remote_image_labels") as labels:
             self.assertEqual(migration.published_copy(entry), self.web)
+            self.assertEqual([call.args[1] for call in jobs.call_args_list], [entry.browser, entry.publisher])
             labels.assert_called_once_with(WEB, self.web, revision=entry.revision)
+
+    def test_unverified_old_step_stops_before_registry_lookup(self):
+        entry = self.entry
+        job = {"run_id": entry.run, "name": "Browser", "status": "completed", "conclusion": "success",
+               "steps": [{"name": "acceptance", "status": "completed", "conclusion": "skipped"}]}
+        with patch.object(migration, "metadata", return_value=job):
+            with self.assertRaisesRegex(ValueError, "lacks a successful"):
+                migration.verify_job(entry.run, entry.browser, "Browser", ("acceptance",))
 
 
 if __name__ == "__main__":

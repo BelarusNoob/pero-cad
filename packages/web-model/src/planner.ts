@@ -30,6 +30,7 @@ import {
 import { detailViews } from './reference-detail.js';
 import { makeReviewImage } from './reference-preview.js';
 import { explicitEnvelope } from './dimensions.js';
+import { requestedCabinetEdit, verifyCabinetEdit } from './cabinet-edit.js';
 import { z } from 'zod';
 import { createStepContext, furnitureTool as tool } from './model-steps.js';
 import {
@@ -645,10 +646,18 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean):
     if (!input.current) throw modelError('MODEL_INVALID', 'Проект ещё не содержит объектов.');
     return (beforeScene ??= compileScene(input.current));
   };
-  const locks = explicitEnvelope(input.text);
+  const cabinet = requestedCabinetEdit(input.text, input.current);
+  if (input.current?.modules.length && cabinet.changesShelves && !cabinet.shelves.length)
+    return { kind: 'clarify', text: 'Уточните, сколько полок добавить, убрать или оставить в корпусе.' };
+  if (input.current?.modules.length && cabinet.shelves.length && !cabinet.moduleId)
+    return { kind: 'clarify', text: 'Какому корпусу изменить полки? Укажите его название или идентификатор.' };
+  if (input.current?.modules.length && cabinet.conflict)
+    return { kind: 'clarify', text: 'В запросе указаны разные значения одного габарита. Какое значение применить?' };
+  const locks = input.current && Object.keys(cabinet.dimensions).length ? cabinet.dimensions : explicitEnvelope(input.text);
+  const allowResize = cabinet.onlyParameters && !cabinet.changesShelves && Object.keys(cabinet.dimensions).length > 0;
   const sizeOnly =
     !!input.current?.modules.length &&
-    Object.keys(locks).length > 0 &&
+    allowResize &&
     /(?:только|исключительно)\s+(?:габарит|размер|глубин|ширин|высот)/i.test(input.text) &&
     !/(?:и|затем)\s+(?:добав|убер|поменя|перестро)/i.test(input.text) &&
     !input.images.some((i) => i.source === 'current');
@@ -673,20 +682,23 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean):
     /(?:^|[.!?]\s+)примени\s+(?:указанн[а-я]+|следующ[а-я]+|к\s+перечисленным)\s/iu.test(
       input.text,
     );
+  const applicableTools = input.current && !allowResize ? tools.filter(t => t.function.name !== 'furniture_resize') : tools;
   const palette =
     objectEdit && !handleEdit
-      ? tools.map((t) =>
+      ? applicableTools.map((t) =>
           t.function.name === 'furniture_edit_objects'
             ? tool(t.function.name, t.function.description, editObjectsToolSchema(inspectScene()))
             : t,
         )
-      : tools;
+      : applicableTools;
   const contents: unknown[] = [
     {
       type: 'text',
       text: input.text || 'Спроектируй изделие по приложенному референсу.',
     },
   ];
+  if (input.current?.modules.length && cabinet.shelves.length) contents.push({ type: 'text',
+    text: 'Правка полок относится к корпусу ' + cabinet.moduleId + '. Проверьте исходное число полок. Для добавления или удаления вычислите итоговое число от исходной редакции, для «довести до» задайте названное число. Передайте все требуемые изменения в одной транзакции furniture_edit_objects. Габариты и shelves можно изменить вместе в setParameters.' });
   if (notes.length) contents.push({ type: 'text', text: notesText(notes) });
   for (const im of notes.length ? [] : input.images) {
     contents.push({
@@ -937,6 +949,14 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean):
     if (result.kind !== 'propose') return result;
     const spec = withoutUnconfirmedFittingFlags(result.spec);
     if (spec !== result.spec) result = { ...result, spec };
+    if (input.current?.modules.length && cabinet.shelves.length) {
+      const checkedEdit = verifyCabinetEdit(input.current, inspectScene(), result.spec, cabinet);
+      const details = [
+        checkedEdit.completedShelves !== undefined ? 'Полок после перерасчёта: ' + checkedEdit.completedShelves + '.' : '',
+        checkedEdit.completedDimensions ? 'Заданные габариты корпуса уточнены по запросу.' : '',
+      ].filter(Boolean);
+      if (details.length) result = { ...result, spec: checkedEdit.spec, text: [result.text, ...details].join(' ') };
+    }
     if (!design?.wantsDesign || !detailImage) return result;
     report?.({
       stage: 'review',
@@ -1169,7 +1189,9 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean):
       if (calls.length !== 1) throw Error('Нужен один вызов мебельного инструмента.');
       const call = calls[0].function,
         args: unknown = JSON.parse(call.arguments);
-      if (!activeTools.some((t) => t.function.name === call.name))
+      const partialResize = call.name === 'furniture_resize' && cabinet.moduleId && cabinet.shelves.length &&
+        cabinet.onlyParameters && !requestedBatch && Object.keys(cabinet.dimensions).length > 0;
+      if (!activeTools.some((t) => t.function.name === call.name) && !partialResize)
         throw Error('Модель запросила операцию вне переданного контракта.');
       if (
         call.name === 'furniture_inspect' ||
@@ -1212,8 +1234,11 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean):
                 compactHandleSchema && !fullTools ? compactHandleSchema.parse(args) : args,
               );
         const result = editExisting(input.current, patch);
-        if (!result.changed)
+        if (!result.changed) {
+          if (input.current.modules.length && cabinet.shelves.length)
+            verifyCabinetEdit(input.current, inspectScene(), result.spec, cabinet);
           return { kind: 'answer', text: 'В модели уже установлены указанные параметры.' };
+        }
         const handle =
           patch.operations.length === 1 &&
           patch.operations[0].action === 'setParameters' &&
@@ -1234,6 +1259,8 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean):
         return await checked({ kind: 'propose', spec: result.spec, text });
       }
       if (call.name === 'furniture_resize') {
+        if (!allowResize && (!cabinet.shelves.length || cabinet.otherAction || !cabinet.onlyParameters))
+          throw modelError('MODEL_INVALID', 'В запросе есть операции за пределами габаритов. Передайте все изменения через furniture_edit_objects.');
         const operation = resize.parse(args),
           current = input.current?.modules.find((m) => m.id === operation.id);
         if (!current) throw Error('Выбери id существующего корпуса.');
@@ -1247,7 +1274,8 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean):
           dims.width === current.width &&
           dims.height === current.height &&
           dims.depth === current.depth
-        )
+        ) {
+          if (cabinet.changesShelves) throw modelError('MODEL_INVALID', 'Изменение должно также затронуть число полок. Используйте furniture_edit_objects.');
           return {
             kind: 'answer',
             text:
@@ -1255,13 +1283,14 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean):
               [dims.width, dims.height, dims.depth].join(' × ') +
               ' мм.',
           };
-        return apply(input, {
+        }
+        return await checked(apply(input, {
           modules: [{ id: operation.id, ...dims }],
           text:
             'Габариты корпуса (Ш × В × Г): ' +
             [dims.width, dims.height, dims.depth].join(' × ') +
             ' мм. Фурнитура и обработка пересчитаны по существующей спецификации.',
-        });
+        }));
       }
       if (call.name === 'furniture_build_casework')
         return await checked(buildCasework(input, args, design));
@@ -1275,13 +1304,13 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean):
             text:
               change.configuration === 'open' ? 'Ящик уже выдвинут на 80 мм.' : 'Ящик уже закрыт.',
           };
-        return apply(input, {
+        return await checked(apply(input, {
           assemblies: [change],
           text:
             change.configuration === 'open'
               ? 'Ящик выдвинут на 80 мм, промежуточные секции направляющих — на 40 мм.'
               : 'Ящик и подвижные секции направляющих возвращены в закрытое положение.',
-        });
+        }));
       }
       if (call.name === 'furniture_bent_panel') {
         const p = bentPart.parse(args);
@@ -1323,6 +1352,8 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean):
         );
       }
       if (call.name === 'furniture_apply') return await checked(apply(input, args, design));
+      if (call.name === 'furniture_answer' && input.current?.modules.length && cabinet.shelves.length)
+        verifyCabinetEdit(input.current, inspectScene(), input.current, cabinet);
       if (
         design?.wantsDesign &&
         (call.name === 'furniture_answer' || call.name === 'furniture_clarify')

@@ -10,6 +10,7 @@ import { createInferenceWatchdog } from './inference-watchdog.js';
 
 const STATUS_POLL_MS = 2_200;
 const SHORT_CALL_MS = 240_000;
+const MAX_OVERLOAD_RETRIES = 3;
 const ACTIVE_PARTS = new Set(['reasoning', 'text', 'tool', 'step-start', 'step-finish', 'compaction']);
 
 type Fn = {
@@ -47,7 +48,14 @@ type Reply = {
     state?: { status?: string; input?: unknown };
   }[];
 };
-type SessionStatus = { type: string; message?: string; next?: number; action?: { reason?: string } };
+type SessionStatus = {
+  type: string;
+  attempt?: number;
+  message?: string;
+  next?: number;
+  statusCode?: number | string;
+  action?: { reason?: string; statusCode?: number | string };
+};
 type RequestOptions = { headers: Record<string, string>; redirect: 'error' };
 
 async function watchSessionActivity(
@@ -146,6 +154,10 @@ function textBody(m: string) {
 }
 function quotaMessage(detail: string) {
   return /free[_ -]?tier[_ -]?limit|free usage exceeded|rate[_ -]?limit|quota[_ -]?exceeded|insufficient[_ -]?quota|too many requests/i.test(detail);
+}
+
+function overloadMessage(detail: string) {
+  return /\b(?:overload(?:ed)?|overloaded_error)\b|\b503\s+service unavailable\b/i.test(detail);
 }
 
 function failure(detail = '', status?: number) {
@@ -311,17 +323,24 @@ async function runFreeSession(call: ModelCall, modelId: string, progress: Public
       : 'Верни объект {name,arguments}. Разрешённые сигнатуры: ' + JSON.stringify(functions));
   const common = { headers, redirect: 'error' as const };
   let id: string | undefined;
-  let limited = false;
+  let retryError: ReturnType<typeof modelError> | undefined;
   const observers = new AbortController();
   const observerSignal = AbortSignal.any([observers.signal, signal]);
   let watching: Promise<void> | undefined, polling: Promise<unknown> | undefined;
   const observe = (status: SessionStatus | undefined) => {
     if (status?.type === 'busy') progress?.thinking();
-    if (status?.type === 'retry' && quotaMessage((status.action?.reason ?? '') + ' ' + (status.message ?? ''))) {
-      limited = true;
+    if (status?.type !== 'retry') return;
+    const detail = (status.action?.reason ?? '') + ' ' + (status.message ?? '');
+    const code = status.action?.statusCode ?? status.statusCode ??
+      /\bHTTP(?:\/\d(?:\.\d)?)?(?:\s+(?:status|error))?\s*[:=]?\s*(429|503)\b/i.exec(detail)?.[1];
+    if (isRateLimitStatus(code) || quotaMessage(detail)) {
       noteFreeLimit(modelId, status.next);
-      watchdog.abort();
+      retryError = failure('', 429);
+    } else if (typeof status.attempt === 'number' && Number.isSafeInteger(status.attempt) && status.attempt >= MAX_OVERLOAD_RETRIES &&
+      (code === 503 || code === '503' || overloadMessage(detail))) {
+      retryError = modelError('MODEL_UNAVAILABLE', 'Выбранная бесплатная модель OpenCode перегружена. Попробуйте другую модель или повторите запрос позже.');
     }
+    if (retryError) watchdog.abort();
   };
   try {
     const created = await fetch(base + '/session', {
@@ -408,8 +427,7 @@ async function runFreeSession(call: ModelCall, modelId: string, progress: Public
       tool_calls: [toolCall(action.name, JSON.stringify(action.arguments))],
     };
   } catch (error) {
-    if (limited) throw failure('', 429);
-    throw error;
+    throw retryError ?? error;
   } finally {
     observers.abort();
     const aborted = signal.aborted;

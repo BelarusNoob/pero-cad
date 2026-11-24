@@ -3,6 +3,11 @@ name: CI and GHCR release
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - '.github/workflows/retention.yml'
+      - 'scripts/ci/legacy_artifacts.py'
+      - 'scripts/ci/test_legacy_artifacts.py'
+      - 'scripts/ci/README.md'
 
 permissions:
   contents: read

@@ -3,17 +3,15 @@ name: CAD registry retention
 on:
   push:
     branches: [main]
-    paths: ['.github/workflows/retention.yml']
+    paths:
+      - '.github/workflows/retention.yml'
+      - 'scripts/ci/legacy_artifacts.py'
   schedule:
     - cron: "41 3 * * 1"
   workflow_dispatch:
     inputs:
       apply:
         description: Delete only CAD package versions accepted by the retention audit
-        type: boolean
-        default: false
-      cleanup_legacy:
-        description: Retry the one-time removal of the two verified legacy Actions archives
         type: boolean
         default: false
 
@@ -57,11 +55,9 @@ jobs:
 
   remove-legacy-archives:
     name: Remove the two duplicated Actions archives
-    # The automatic migration runs only on the first cutover after f56ac6a.
     if: >-
       github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'push' && github.event.before == 'f56ac6aac95d13e0b52d66b83d66e77fb6b61c65') ||
-       (github.event_name == 'workflow_dispatch' && inputs.cleanup_legacy))
+      github.event_name == 'push'
     runs-on: ubuntu-24.04
     timeout-minutes: 8
     permissions:
@@ -75,6 +71,8 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
+      - name: Verify the archive migration
+        run: python -B -m unittest discover -s scripts/ci -p 'test_legacy_artifacts.py'
       - run: bash scripts/ci/install-registry-tools.sh --oras-only
       - name: Verify both historical GHCR copies before removing their archives
         env:
