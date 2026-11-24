@@ -65,6 +65,15 @@ it('сохраняет одну высокую дверь над независ�
   expect(scene.motions).toHaveLength(1);
 });
 
+it('строит полный ящик в единственном ярусе, когда он указан как общий фасад отсека',()=>{
+  const {spec}=buildStorageComposition({name:'Банкетка',blocks:[{id:'bench',name:'Сиденье',width:520,height:440,depth:410,plinth:80,
+    bays:[{id:'bay',name:'Хранение',width:520,front:{kind:'drawers',count:1},zones:[{id:'under',name:'Под сиденьем',height:360}]}]}]});
+  const {scene}=compileWebModel(spec);
+  expect(scene.motions?.filter(m=>m.kind==='drawer')).toHaveLength(1);
+  expect(scene.panels.filter(p=>p.role==='drawer-front')).toHaveLength(1);
+  expect(scene.motions![0].tracks[0].partIds.length).toBeGreaterThanOrEqual(6);
+});
+
 it('применяет буквальные коды материала и сохраняет тип открывания и марку в группах B3D',async()=>{
   const factory=makeBlock('single',0,600,800);
   const block={...factory,bays:[{id:'single',name:'Секция',width:600,zones:[

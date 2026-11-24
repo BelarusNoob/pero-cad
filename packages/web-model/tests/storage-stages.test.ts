@@ -429,6 +429,7 @@ describe('Короткие этапы составной компоновки', 
       if (name === overview) return response(name, { name: 'Корпус', blocks: [planned], finishes: {
         boardMaterial: 'board-egger-u702-st9-16',
       } });
+      if (name===repair) return response(name,{changes:[{action:'set',path:['blocks',0,'bays',0,'width'],value:400}]});
       calls.push(texts(request));
       return response(name, { bays: [400, 420].map((width, i) => ({ id: 'zone' + i, name: 'Отсек', width,
         zones: [{ id: 'lower', name: 'Зона', height: 1120 }] })) });

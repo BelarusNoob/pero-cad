@@ -355,6 +355,21 @@ function composeZone(parts: Parts, cabinet: Cabinet, groupId: string, partId: st
 function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof finishes>): Module {
   const { id, name, height, width, depth, plinth, bays, topTier } = input;
   unique(bays, name);
+  for (const bay of bays) {
+    const drawer=bay.front;
+    if (drawer?.kind!=='drawers') continue;
+    const existing=bay.zones.filter(z=>z.front?.kind==='drawers');
+    const available=bay.zones.filter(z=>(!z.front || z.front.kind==='open') && !z.rods?.length &&
+      (typeof z.shelves==='number' ? z.shelves===0 : z.shelves.length===0));
+    if (existing.length) {
+      // A row-level drawer label can repeat drawer fronts already assigned to the physical boxes.
+      for (const zone of existing) zone.front={...drawer,...zone.front};
+    } else if (available.length===1) available[0].front=drawer;
+    else if (available.length && available.length===bay.zones.length && available.length===drawer.count)
+      for (const zone of available) zone.front={...drawer,count:1};
+    else fail(bay.name,'укажите свободный ярус для выдвижной коробки.');
+    delete bay.front;
+  }
   if (Math.abs(bays.reduce((sum, b) => sum + b.width, 0) - width) > EPS)
     fail(name, 'ширины вертикальных секций должны давать заданную ширину блока.');
   const finish = { ...defaults, ...input.finishes };

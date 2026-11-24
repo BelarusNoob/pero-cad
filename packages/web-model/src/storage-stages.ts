@@ -365,6 +365,7 @@ type Step<T extends z.ZodTypeAny> = {
   normalize?: (value: unknown) => unknown;
   repairContext?: (value: unknown) => string;
   separateOnLimit?: boolean;
+  deferGeometry?: boolean;
 };
 
 export async function buildStorageInStages(input: WebTurnInput, notes: readonly SourceNote[], ctx: StepContext, options: Options = {}) {
@@ -407,6 +408,7 @@ export async function buildStorageInStages(input: WebTurnInput, notes: readonly 
       ' Используй существующие id материалов. Каталог: ' + materialCatalog;
     let correction = '';
     let previous: unknown;
+    let draft: z.infer<T> | undefined;
     for (let pass = 0; pass < 2; pass++) {
       if (Date.now() >= ctx.deadline) throw modelError('PROVIDER_TIMEOUT', 'Время планирования составного изделия истекло.');
       const relevant = sources.filter(note => selected.has(note.image) || note.role === 'specification');
@@ -441,6 +443,7 @@ export async function buildStorageInStages(input: WebTurnInput, notes: readonly 
         const raw = readStep(reply, step.name, z.unknown());
         previous = step.normalize ? step.normalize(raw) : raw;
         const value = step.schema.parse(previous);
+        draft=value;
         if (step.validate(value) && key) ctx.cache?.put(key, value);
         return value;
       } catch (error) {
@@ -450,6 +453,11 @@ export async function buildStorageInStages(input: WebTurnInput, notes: readonly 
           photos = [];
           pass--;
           continue;
+        }
+        if (pass===1 && step.deferGeometry && draft!==undefined &&
+            (error instanceof z.ZodError || isProviderError(error) && error.code==='MODEL_INVALID')) {
+          report?.({stage:'validation',title:'Проверю узел в составе всего изделия',detail:step.label});
+          return draft;
         }
         if (pass === 1 || (isProviderError(error) && error.code !== 'MODEL_INVALID')) throw error;
         correction = error instanceof z.ZodError
@@ -532,12 +540,16 @@ export async function buildStorageInStages(input: WebTurnInput, notes: readonly 
     for (const [index, bay] of manifest.bays.entries()) {
       const label = item.name + ' · ' + bay.name;
       report?.({ stage: 'planning', title: 'Проектирую один отсек', detail: label });
-      const baseline = bay.inventory ? actualInventory(build(assembleBlock(manifest, bays)).spec) : undefined;
+      let baseline: ReturnType<typeof actualInventory> | undefined;
+      if (bay.inventory) {
+        try { baseline=actualInventory(build(assembleBlock(manifest,bays)).spec); }
+        catch(error) { if (!isProviderError(error) || error.code!=='MODEL_INVALID') throw error; }
+      }
       const forBay = (value: unknown) => ({
         bays: [{ ...withoutBayContext(bay), zones: object(value)?.zones, front:object(value)?.front }], topTier: manifest.topTier,
       });
       const detail = await invoke({
-        name: 'furniture_define_storage_bay', schema: bayDetail, toolSchema, label, sources: indices, photos: relevantPhotos(),
+        name: 'furniture_define_storage_bay', schema: bayDetail, toolSchema, label, sources: indices, photos: relevantPhotos(), deferGeometry:true,
         system: 'Верни zones этого отсека снизу вверх и общий front для всего отсека, когда одна высокая дверь или пара дверей закрывает несколько уровней. В этом случае не дублируй фасад в зонах. Подготовь полки, штанги и ящики для его назначения. ' +
           'Не перечисляй соседние отсеки и не повторяй общую антресоль. Ровно одну остаточную высоту можно пропустить.',
         geometry: summary + plan + '\nОтсек (зафиксированная компоновка): ' + JSON.stringify(bay) +
@@ -573,7 +585,7 @@ export async function buildStorageInStages(input: WebTurnInput, notes: readonly 
         detail = await invoke({
           name: 'furniture_define_storage_block', schema: blockDetail, toolSchema: blockDetailFor(item),
           normalize: value => normalizeBlockDetail(value, item, layout.finishes), repairContext: value => blockSums(value, item),
-          label: item.name, sources: indices, photos: indices, separateOnLimit: true,
+          label: item.name, sources: indices, photos: indices, separateOnLimit: true, deferGeometry:true,
           system: 'Заполни только содержимое одного блока. Сумма наружных ширин bays равна ширине блока. ' +
             'Зоны снизу вверх в каждом отсеке занимают высоту блока за вычетом цоколя и общей антресоли. ' +
             'Антресоль topTier общая для блока, в bays её повторять не нужно. Высоту ровно одной остаточной зоны можно пропустить. ' +
@@ -585,7 +597,8 @@ export async function buildStorageInStages(input: WebTurnInput, notes: readonly 
           },
         });
       } catch (error) {
-        if (Date.now() >= ctx.deadline || !isStoragePlanningLimit(error)) throw error;
+        const malformed=error instanceof z.ZodError || isProviderError(error) && error.code==='MODEL_INVALID';
+        if (Date.now() >= ctx.deadline || !(isStoragePlanningLimit(error) || malformed)) throw error;
         detail = await blockByBays(item, indices);
       }
     }
@@ -595,7 +608,7 @@ export async function buildStorageInStages(input: WebTurnInput, notes: readonly 
     report?.({ stage: 'planning', title: 'Проектирую настенный элемент', detail: item.name });
     const indices = detailSources(item);
     const detail = await invoke({
-      name: 'furniture_define_storage_wall', schema: wallDetail, label: item.name, sources: indices, photos: indices,
+      name: 'furniture_define_storage_wall', schema: wallDetail, label: item.name, sources: indices, photos: indices, deferGeometry:true,
       normalize: value => projectDetail(value, wallDetail),
       system: 'Заполни только материалы и детали этой стены. Для самостоятельного зеркала задай зеркальное стекло и нужную подложку. Если зеркало навешено поверх реечной панели, укажи его в mirrors с координатами, шириной и высотой. ' +
         'Для реек и крючков соблюди фактические границы ряда, ширину и исходное количество. Полка относится к своей настенной панели. ' +
