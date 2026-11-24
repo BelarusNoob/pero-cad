@@ -18,7 +18,8 @@ import {
 } from './kitchen-placement.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import { isProviderInputLimit, isProviderOutputLimit } from './model-limit.js';
-import { imageContent, notesText, sourceImageContent, sourceImageIndices, userBrief, type SourceNote } from './reference-context.js';
+import { AppearanceReviewError, appearanceTargets, comparedViews, requireCompared, reviewTargetBatches, targetPictures } from './appearance-review.js';
+import { notesText, sourceImageContent, sourceImageIndices, userBrief, type SourceNote } from './reference-context.js';
 import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { materialOptions, modelError, type WebSpec } from './spec.js';
@@ -831,60 +832,72 @@ export async function planKitchen(
     throw modelError('MODEL_INVALID', 'Не удалось проверить размещение рядов.');
   }
   let built = await assemble();
-  if (!input.images.length) return { kind: 'propose', ...built };
+  const targets = appearanceTargets(input, notes);
+  if (!targets.length) return { kind: 'propose', ...built };
   const reviewSchema = z
     .object({
-      checks: z.array(z.object({ runId: z.string(), instruction: note }).strict()).max(4),
-      unconfirmed: z.array(note).max(3),
+      views: comparedViews,
+      checks: z.array(z.object({ runId: z.string(), scope: z.enum(['row', 'placement']).default('row'), instruction: note }).strict()).max(6),
     })
     .strict();
-  const scene = compileScene(built.spec);
-  ctx.report?.({ stage: 'review', title: 'Сравниваю собранную кухню с заданием и референсом' });
-  const selected =
-    notes.find((n) => n.role === 'layout') ?? notes.find((n) => n.role === 'mixed') ?? notes[0];
-  const appearance = notes.find((n) => n.role === 'appearance');
-  const content: unknown[] = [
-    textPart(
-      brief +
-        '\nРеализованные ряды и шкафы: ' +
-        JSON.stringify(overview.plans.map((p) => ({ plan: p, content: rows.get(p.id) }))) +
-        '\nГабариты из геометрии: ' +
-        JSON.stringify(scene.bounds) +
-        '. Последнее изображение — контрольный вид построенной кухни.',
-    ),
-  ];
-  if (selected)
-    content.push(
-      textPart('Исходное изображение №' + selected.image),
-      imageContent(input.images[selected.image - 1]),
-    );
-  if (appearance && appearance.image !== selected?.image)
-    content.push(
-      textPart('Целевой внешний вид, изображение №' + appearance.image),
-      imageContent(input.images[appearance.image - 1]),
-    );
-  content.push({
-    type: 'image_url',
-    image_url: {
-      url: 'data:image/png;base64,' + (await makeReviewImage(scene)).toString('base64'),
-    },
-  });
-  const outstanding: string[] = [];
-  const pendingChecks: string[] = [];
-  try {
-    const verdict = await ask(
-      ctx,
-      'furniture_check_kitchen',
-      'Сверка элементов кухни',
-      reviewSchema,
-      'Проверь согласованность собранной CAD-кухни с заданием. Проверяй компоновку рядов и острова, назначение проёмов, количества и прямо заданные размеры. Для видимых материалов учитывай, что контрольные виды используют упрощённое освещение и цвет. Для совпавшей компоновки верни пустой checks. В checks указывай только конкретную исправимую ошибку шкафа с реальным runId. В unconfirmed укажи только существенный производственный параметр, который невозможно измерить по фото. Не оценивай интерьер, стулья и освещение комнаты.',
-      content,
-      { stage: 'review' },
-    );
-    outstanding.push(...verdict.unconfirmed);
-    pendingChecks.push(...verdict.checks.map((c) => c.instruction));
+  for (let pass = 0; pass < 2; pass++) {
+    const scene = compileScene(built.spec);
+    const raster = 'data:image/png;base64,' + (await makeReviewImage(scene)).toString('base64');
+    const geometry = JSON.stringify({
+      bounds: scene.bounds,
+      rows: overview.plans.map(plan => ({ plan, cabinets: rows.get(plan.id)?.modules.map(({ id, name, kind, width, height, depth, front, finishes }) =>
+        ({ id, name, kind, width, height, depth, front, finishes })) })),
+      materials: scene.materials.map(({ id, name, color, texture }) => ({ id, name, color, texture })),
+    });
+    const verdicts = await reviewTargetBatches(input, targets, ctx, async ids => {
+      ctx.report?.({ stage: 'review', title: 'Сверяю итоговый вид кухни', detail: ids.map(id => '№' + id).join(', ') });
+      const verdict = await ask(ctx, 'furniture_check_kitchen', 'Сверка итоговой геометрии кухни', reviewSchema,
+        'Сравни фактические изображения каждой целевой фотографии и последнего контрольного CAD-кадра. ' +
+        'Верни отдельные views для каждого номера и поставь unreadable только если сравнение действительно невозможно. ' +
+        'Проверь видимые ряды, остров, проёмы, ритм фасадов, отделку и детали. Не меняй подтверждённые размеры ради перспективы. ' +
+        'Образец отделки проверяй по цвету и материалу, крупный план — по показанному участку. ' +
+        'Не оценивай освещение, фон, скрытое оснащение и интерьер. Список checks содержит только видимые исправимые расхождения. ' +
+        'У каждого расхождения должен быть фактический runId ряда. Для положения или разворота ряда используй scope=placement, ' +
+        'для отделки, фасадов и шкафов — scope=row. При подтверждённом совпадении checks пуст.',
+        [
+          textPart(brief + '\nФактическое состояние рядов и материалов CAD:\n' + geometry),
+          ...targetPictures(input, ids),
+          textPart('Итоговые контрольные проекции этой CAD-модели. Изометрия сверху и вид спереди снизу.'),
+          { type: 'image_url', image_url: { url: raster } },
+        ],
+        { stage: 'review', splitOnLimit: ids.length > 1 },
+      );
+      requireCompared(ids, verdict.views);
+      if (verdict.checks.some(check => !rows.has(check.runId)))
+        throw new AppearanceReviewError('Сверка кухни указала на ряд, которого нет в фактической модели.');
+      return verdict;
+    });
+    const checks = [...new Map(verdicts.flatMap(verdict => verdict.checks)
+      .map(check => [JSON.stringify(check), check])).values()];
+    if (!checks.length) {
+      ctx.report?.({ stage: 'review', title: 'Итоговая кухня проверена по целевым изображениям' });
+      return { kind: 'propose', ...built };
+    }
+    if (pass === 1) throw new AppearanceReviewError('После правки сохранилось видимое расхождение кухни. ' + checks[0].instruction);
+
+    const placement = checks.filter(check => check.scope === 'placement');
+    if (placement.length) {
+      ctx.report?.({ stage: 'review', title: 'Исправляю видимое положение рядов' });
+      const fixed = await overviewFn('Исправь только положение или разворот перечисленных рядов. ' +
+        'Сохрани исходный состав, идентификаторы и размеры всех рядов. Текущая компоновка ' + JSON.stringify(overview) +
+        '\nЗамечания к виду: ' + JSON.stringify(placement));
+      const editable = new Set(placement.map(check => check.runId));
+      const same = fixed.plans.length === overview.plans.length && overview.plans.every(previous => {
+        const next = fixed.plans.find(plan => plan.id === previous.id);
+        return next && next.kind === previous.kind &&
+          ['length', 'height', 'depth'].every(key => next[key as 'length' | 'height' | 'depth'] === previous[key as 'length' | 'height' | 'depth']) &&
+          (editable.has(previous.id) || next.yaw === previous.yaw && JSON.stringify(next.origin) === JSON.stringify(previous.origin));
+      });
+      if (!same) throw new AppearanceReviewError('Правка расположения кухни затронула зафиксированные ряды или размеры.');
+      overview = fixed;
+    }
     for (const plan of overview.plans) {
-      const changes = verdict.checks.filter((c) => c.runId === plan.id);
+      const changes = checks.filter(check => check.scope === 'row' && check.runId === plan.id);
       if (!changes.length) continue;
       ctx.report?.({
         stage: 'review',
@@ -901,42 +914,7 @@ export async function planKitchen(
         ),
       );
     }
-    outstanding.push(...verdict.checks.filter((c) => !rows.has(c.runId)).map((c) => c.instruction));
-    if (verdict.checks.some((c) => rows.has(c.runId))) built = await assemble();
-    pendingChecks.length = 0;
-  } catch (error) {
-    // The original candidate has already passed CAD validation. An optional visual
-    // check or rejected refinement must not discard a complete, downloadable design.
-    const code = error instanceof Error && 'code' in error ? String(error.code) : '';
-    if (
-      !isProviderOutputLimit(error) &&
-      code !== 'MODEL_INVALID' &&
-      !code.startsWith('PROVIDER_') &&
-      !(error instanceof z.ZodError)
-    )
-      throw error;
-    const reason = isProviderOutputLimit(error)
-      ? 'лимит длины ответа'
-      : code === 'PROVIDER_RATE_LIMIT'
-        ? 'квота провайдера'
-        : code === 'PROVIDER_TIMEOUT'
-          ? 'истекло время ожидания'
-          : code === 'MODEL_INVALID' || error instanceof z.ZodError
-            ? 'уточнение не прошло проверку CAD'
-            : 'ошибка соединения с провайдером';
-    outstanding.push(
-      'Дополнительная сверка не завершена (' + reason + '). Сохранена компоновка, проверенная CAD.',
-      ...pendingChecks,
-    );
+    built = await assemble();
   }
-  if (outstanding.length) {
-    built = {
-      spec: {
-        ...built.spec,
-        assumptions: [...new Set([...built.spec.assumptions, ...outstanding])].slice(0, 20),
-      },
-      text: built.text + '\nДля проверки: ' + outstanding.join(' '),
-    };
-  }
-  return { kind: 'propose', ...built };
+  throw new AppearanceReviewError('Не получена итоговая сверка кухни по целевому виду.');
 }

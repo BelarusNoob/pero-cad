@@ -58,7 +58,7 @@ export function createStepContext(
       try {
         return await send(req);
       } catch (error) {
-        if (reconnected || deadline - Date.now() < 8000 || !isProviderError(error) ||
+        if (req.retryConnection === false || reconnected || deadline - Date.now() < 8000 || !isProviderError(error) ||
             (error.code !== 'PROVIDER_TIMEOUT' && error.code !== 'PROVIDER_UNAVAILABLE')) throw error;
         reconnected = true;
         report?.({stage, title:'Восстанавливаю соединение с моделью', detail:'Повторяю текущий шаг с теми же параметрами.'});

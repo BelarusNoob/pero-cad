@@ -88,6 +88,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     b = m.back ? thickness(m.backMaterial) : 0;
   const f = m.doors || m.drawers ? thickness(m.frontMaterial) : m.frontClearance ?? 0,
     top = m.countertop ? m.worktopThickness ?? thickness(m.topMaterial) : 0;
+  const leftWall=m.sharedSides?.left ? 0 : t, rightWall=m.sharedSides?.right ? 0 : t;
   const h = m.height - m.plinth - top,
     insideH = h - 2 * t,
     carcassD = d - f - b;
@@ -98,7 +99,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     material(m.edgeMaterial).kind !== 'edge'
   )
     fail(m.name + ' — проверьте назначение материалов.');
-  if (insideH < 20 || carcassD < 30 || w <= 2 * t + 25)
+  if (insideH < 20 || carcassD < 30 || w <= leftWall + rightWall + 25)
     fail(m.name + ' — недостаточные внутренние размеры.');
   const parallel = m.drawerLayout === 'side-by-side' && m.drawers > 1;
   if (parallel && m.partitions !== m.drawers - 1)
@@ -126,7 +127,8 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     },
   };
   const mayBand = (id: string) => m.edgeBanding ?? !id.includes('-enamel-');
-  const basic = buildCabinet(mod, ctx).panels.map((raw) => {
+  const basic = buildCabinet(mod, ctx).panels.filter(raw =>
+    !(raw.id === m.id + '/side-l' && !leftWall || raw.id === m.id + '/side-r' && !rightWall)).map((raw) => {
     const role = raw.id.substring(m.id.length + 1);
     const plane: Plane = role.startsWith('side')
       ? 'yz'
@@ -144,6 +146,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
       shift(raw.min),
       shift(raw.max),
     );
+    if (role==='bottom' || role==='top') { p.min[0]=leftWall; p.max[0]=w-rightWall; }
     if (m.topStyle === 'overlap' || coversFronts) {
       if (role.startsWith('side') || (coversFronts && role === 'back')) p.max[1] -= t;
       if (role === 'top') {
@@ -202,10 +205,10 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
   const drawerTop = bottom + drawerHeight;
   const dividerStart = m.drawers && !parallel ? drawerTop : bottom;
   const shelfStart = m.drawers ? drawerTop : bottom;
-  const clearW = (w - 2 * t - m.partitions * t) / (m.partitions + 1);
+  const clearW = (w - leftWall - rightWall - m.partitions * t) / (m.partitions + 1);
   if (clearW < 24) fail(m.name + ' — слишком много перегородок.');
   for (let i = 1; i <= m.partitions; i++) {
-    const x = t + clearW * i + t * (i - 1);
+    const x = leftWall + clearW * i + t * (i - 1);
     add(
       'divider-' + i,
       'Перегородка ' + i,
@@ -223,7 +226,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     fail(m.name + ' — полки не помещаются по высоте.');
   for (let bay = 0; bay <= m.partitions; bay++)
     for (let i = 1; i <= m.shelves; i++) {
-      const x = t + bay * (clearW + t),
+      const x = leftWall + bay * (clearW + t),
         y = shelfStart + opening * i + t * (i - 1);
       add(
         'shelf-' + bay + '-' + i,
@@ -271,8 +274,8 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     const customBox = Boolean(boxSpec) || parallel;
     const boxHeight = boxSpec?.height ?? Math.min(row - 30, 234);
     const bottomInset = boxSpec?.bottomInset ?? (runner ? 13 : 0);
-    const bayLeft = parallel ? t + i * (clearW + t) : t;
-    const bayRight = parallel ? bayLeft + clearW : w - t;
+    const bayLeft = parallel ? leftWall + i * (clearW + t) : leftWall;
+    const bayRight = parallel ? bayLeft + clearW : w - rightWall;
     const movento = runner?.family === 'blum-movento';
     if (movento && (wall < 12 || wall > 16 || boxSpec?.sideClearance !== undefined))
       fail(m.name + ' — для MOVENTO задайте боковины 12–16 мм. Ширина коробки определяется световым проёмом.');

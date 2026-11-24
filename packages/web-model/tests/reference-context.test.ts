@@ -1,4 +1,6 @@
 import { createHash } from 'node:crypto';
+import sharp from 'sharp';
+import { drawingDetail } from '../src/drawing-detail.js';
 import { describe, expect, it, vi } from 'vitest';
 import type { ModelCall, ProviderMessage } from '../src/go.js';
 import type { StepContext } from '../src/model-steps.js';
@@ -70,6 +72,56 @@ it('в большой партии восстанавливает пропуще
   expect(call).toHaveBeenCalledTimes(3);
   expect(reread).toEqual([7, 20]);
   expect(notes.map(note => note.subject)).toEqual(images.map((_, i) => 'Источник ' + (i + 1)));
+});
+
+it('увеличивает мелкую техническую карточку и сохраняет буквальные пункты и коды', async () => {
+  const raw = await sharp({create:{width:320,height:230,channels:3,background:'#ffffff'}}).png().toBuffer();
+  const task = inputFor('technical-card-ocr', {text:'Изображение №1 — спецификация.', images:[{
+    name:'ТЗ.png', data:raw.toString('base64'), mimeType:'image/png', source:'current', sourceImageNumber:1,
+  }]});
+  const lines = ['Конструкция','Лицевая панель: H0910 ST20.','Внутри: 6 внутренних полок и 2 штанги.'];
+  const {ctx,call}=context(async request => {
+    expect(request.forceTool).toBe('furniture_transcribe_card');
+    const parts = (request.messages[1] as {content:{image_url:{url:string}}[]}).content;
+    const image = Buffer.from(parts[0].image_url.url.split(',')[1], 'base64');
+    expect((await sharp(image).metadata()).width).toBeGreaterThan(1000);
+    return {role:'assistant',tool_calls:[{id:'card',type:'function',function:{name:'furniture_transcribe_card',arguments:JSON.stringify({lines})}}]};
+  });
+  expect((await readSources(task,ctx))[0]).toMatchObject({role:'specification',image:1,requirements:lines,transcribed:true});
+  expect((await readSources(task,ctx,true))[0].requirements).toEqual(lines);
+  expect(call).toHaveBeenCalledTimes(1);
+});
+
+it('даёт отдельные увеличенные виды разделённого чертежа и сохраняет общий вид', async () => {
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="700" height="300"><rect width="700" height="300" fill="white"/>' +
+    '<g fill="none" stroke="black" stroke-width="3"><rect x="20" y="40" width="180" height="210"/>' +
+    '<rect x="390" y="40" width="265" height="210"/><path d="M110 40v210 M390 130h265"/></g></svg>';
+  const raw = await sharp(Buffer.from(svg)).png().toBuffer();
+  const detail = await drawingDetail({data:raw.toString('base64'),mimeType:'image/png'});
+  expect(detail?.url).toMatch(/^data:image\/png;base64,/u);
+  expect(detail?.profiles).toHaveLength(2);
+  const info = await sharp(Buffer.from(detail!.url.split(',')[1],'base64')).metadata();
+  expect(info.width).toBe(1200);
+  expect(info.height).toBeGreaterThan(1800);
+  const white = await sharp({create:{width:700,height:300,channels:3,background:'white'}}).png().toBuffer();
+  expect(await drawingDetail({data:white.toString('base64'),mimeType:'image/png'})).toBeUndefined();
+});
+
+it('сохраняет размерные цепочки целиком, в том числе после двенадцатой подписи', async () => {
+  const measured=Array.from({length:36},(_,i)=>({label:'Ширина отсека '+(i+1),mm:100+i}));
+  const {ctx}=context(()=>response({measured}));
+  const [drawing]=await readSources(inputFor('all-drawing-dimensions',{images:[firstImage]}),ctx);
+  expect(drawing.measured).toEqual(measured);
+  expect(notesText([drawing])).toContain('Ширина отсека 36 — 135 мм');
+});
+
+it('сохраняет назначение из обычной фразы с опущенным словом «фото»', async () => {
+  const task = inputFor('three-roles-in-prose', {
+    text:'На первом изображении — чертежи, на втором — точная визуализация. На третьем изображении вся информация о материалах и фурнитуре.',
+    images:[firstImage,secondImage,{...firstImage,data:'c3BlYw=='}].map((image, i) => ({...image, source:'current', sourceImageNumber:i+1})),
+  });
+  const {ctx}=context(() => response({role:'other'}));
+  expect((await readSources(task,ctx)).map(note => note.role)).toEqual(['layout','appearance','specification']);
 });
 
 describe('Ввод и источники мебельного проекта', () => {
@@ -294,7 +346,7 @@ describe('Ввод и источники мебельного проекта', (
 describe('Срок и изоляция разбора фото', () => {
   it('пропускает не прошедшую схему карточку и повторно считывает её при возможности', async () => {
     const task = inputFor('source-invalid-card', { images: [firstImage] });
-    const bad = context(() => response({ requirements: ['x'.repeat(270)] }));
+    const bad = context(() => response({ requirements: ['x'.repeat(2100)] }));
     const [partial] = await readSources(task, bad.ctx);
     expect(partial).toMatchObject({ image: 1, needsOriginal: true, requirements: [], layout: ['Корпуса образуют один ряд'] });
     expect(bad.call).toHaveBeenCalledTimes(1);

@@ -9,7 +9,7 @@ use crate::scene::Scene;
 
 fn export(json: &str) -> File {
     let scene: Scene = serde_json::from_str(json).unwrap();
-    b3d::parse(&b3d::write(&native::build(&scene).unwrap())).unwrap()
+    b3d::parse(&super::verified_bytes(&native::build(&scene).unwrap()).unwrap()).unwrap()
 }
 
 fn model(file: &File) -> &Node {

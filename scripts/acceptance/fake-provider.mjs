@@ -24,6 +24,13 @@ function photoCount(files) {
 function fixtureCommand(available, text, images) {
   const giving = (name, args) => { assert.ok(available.includes(name)); return { name, arguments: args }; };
   const edit = text.includes(editPrompt);
+  if (available.includes('furniture_transcribe_card')) {
+    assert.equal(images.length, 1);
+    const raster = decodePng(Buffer.from(images[0].uri.split(',', 2)[1], 'base64'));
+    assert.ok(raster.width >= 760 && raster.height >= 360);
+    return giving('furniture_transcribe_card', {lines:['Спецификация шкафа','Корпус: белая ЛДСП, 16 мм.',
+      'Спинка: белая ХДФ, 3 мм, накладная.', 'Наполнение: одна общая полка из ЛДСП 16 мм.']});
+  }
   assert.ok(edit || text.includes(designPrompt), 'This provider is only for the declared synthetic scenarios.');
   if (available.includes('furniture_read_sources')) {
     assert.ok(images.length > 3);
@@ -46,7 +53,13 @@ function fixtureCommand(available, text, images) {
     hardware: [], observations: ['По рисунку различимы стыки между отдельными распашными фасадами.'],
     allowScaleEstimate: false, wantsDesign: true,
   });
-  if (available.includes('furniture_compare_geometry')) return giving('furniture_compare_geometry', { matches: true, differences: [] });
+  if (available.includes('furniture_compare_geometry')) {
+    const ids = [...new Set([...text.matchAll(/Целевое изображение №(\d+)/gu)].map(match => Number(match[1])))];
+    if (!ids.length) return giving('furniture_compare_geometry', { matches: true, differences: [] });
+    assert.ok(images.length >= ids.length + 1, 'The comparison needs originals and a CAD projection.');
+    assert.ok(images.at(-1).uri?.startsWith('data:image/png;base64,'), 'The real CAD projection must be a PNG.');
+    return giving('furniture_compare_geometry', { views: ids.map(image => ({ image, comparison: 'compared', differences: [] })) });
+  }
   if (available.includes('furniture_read_source')) {
     assert.equal(images.length, 1, 'Read each original in its own context.');
     const bytes = Buffer.from(images[0].uri.split(',', 2)[1], 'base64');

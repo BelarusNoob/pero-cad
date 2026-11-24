@@ -83,6 +83,8 @@ export const moduleSchema = z
     frontMilling: frontMillingSchema.optional(),
     frontHandle: handleSchema.optional(),
     frontClearance: z.number().finite().min(0).max(150).optional(),
+    sharedSides: z.object({left:z.boolean().optional(),right:z.boolean().optional()}).strict().optional()
+      .describe('На указанной стороне корпус примыкает к боковине соседнего корпуса и использует её как опору.'),
     hingeSides: z.array(z.enum(['left', 'right'])).max(12).optional(),
     doorAngle: scalar.min(5).max(170).optional(),
     topStyle: z.enum(['inset', 'overlap', 'cover-fronts']).optional(),
@@ -188,6 +190,7 @@ export const freeSolidSchema = z.object({
 }).strict();
 export const freeGroupSchema = z.object({
   id, name: title, parentId: id.optional(), moduleId: id.optional(),
+  properties: z.object({ PERO_OPENING_METHOD: title.optional(), PERO_HARDWARE_BRAND: title.optional() }).strict().optional(),
 }).strict();
 const partIds = z.array(z.string().trim().min(1).max(200)).min(1).max(200);
 export const motionSchema = z.object({

@@ -242,6 +242,8 @@ describe('Правка существующей кухни через planWebTur
     vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => {
       const body: RequestBody = JSON.parse(String(init.body));
       sent.push(body);
+      if (body.tools[0].function.name === 'furniture_compare_geometry')
+        return done('furniture_compare_geometry', { views: [{ image: 1, comparison: 'compared', differences: [] }] });
       return done('furniture_revise_kitchen', {
         island: { row: 'island', side: 'back', finish: 'light-stone' },
         sill: { worktop: windowTop, mode: 'remove' },
@@ -262,8 +264,11 @@ describe('Правка существующей кухни через planWebTur
         { role: 'assistant', text: 'Кухня построена.' },
       ],
     });
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
     expect(sent[0].tools.map((tool) => tool.function.name)).toEqual(['furniture_revise_kitchen']);
+    expect(sent[1].tools.map((tool) => tool.function.name)).toEqual(['furniture_compare_geometry']);
+    expect(JSON.stringify(sent[1].messages)).toContain(latest.data);
+    expect(JSON.stringify(sent[1].messages)).not.toContain(stale.data);
     expect(sent[0].tool_choice).toEqual({ type: 'function', function: { name: 'furniture_revise_kitchen' } });
     const prompt = JSON.stringify(sent[0].messages);
     expect(prompt).toContain(latest.data);
@@ -350,6 +355,7 @@ describe('Правка существующей кухни через planWebTur
       const comparison = 'data:image/png;base64,' + cadImage.toString('base64');
       const reads: number[] = [];
       const revisions: string[][] = [];
+      const reviewed: number[] = [];
       vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => {
         const body: RequestBody = JSON.parse(String(init.body));
         const name = body.tools[0].function.name;
@@ -364,6 +370,13 @@ describe('Правка существующей кухни через planWebTur
             requirements: ['Видимая отделка на источнике ' + index], measured: [], uncertainty: [],
           });
         }
+        if (name === 'furniture_compare_geometry') {
+          const ids = [...new Set([...JSON.stringify(message.content).matchAll(/Целевое изображение №(\d+)/gu)]
+            .map(match => Number(match[1])))];
+          reviewed.push(...ids);
+          expect(attachments).toEqual([...ids.map(id => urls[id - 1]), comparison]);
+          return done(name, { views: ids.map(image => ({ image, comparison: 'compared', differences: [] })) });
+        }
         expect(name).toBe('furniture_revise_kitchen');
         revisions.push(attachments);
         if (!oversized && revisions.length === 1) return new Response('Payload too large', { status: 413 });
@@ -377,9 +390,10 @@ describe('Правка существующей кухни через planWebTur
       if (answer.kind !== 'propose') throw Error(answer.text);
       const expectedIndices = photos.map((_, i) => i + 1);
       expect(reads).toEqual(expectedIndices);
-      expect(opened).toEqual(oversized ? expectedIndices : [...expectedIndices, ...expectedIndices]);
+      expect(opened).toEqual(oversized ? [...expectedIndices, ...expectedIndices] : [...expectedIndices, ...expectedIndices, ...expectedIndices]);
       expect(revisions).toEqual(oversized ? [[comparison]] : [[...urls, comparison], [comparison]]);
-      expect(makeReviewImage).toHaveBeenCalledTimes(1);
+      expect(reviewed).toEqual(expectedIndices);
+      expect(makeReviewImage).toHaveBeenCalledTimes(2);
       expect(compileScene(answer.spec).panels.filter(part => part.role === 'fixed-fascia')).toHaveLength(1);
     },
   );

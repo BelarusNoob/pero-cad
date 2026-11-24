@@ -445,7 +445,7 @@ it('на повторе первой кухни читает упорядоче�
       });
     if (name === 'furniture_kitchen_module')
       return completed(name, { id: 'cabinet', name: 'Тумба', width: 600, kind: 'doors' });
-    if (name === 'furniture_check_kitchen') return completed(name, { checks: [], unconfirmed: [] });
+    if (name === 'furniture_check_kitchen') return completed(name, { views: [{ image: 2, comparison: 'compared' }], checks: [] });
     throw Error('Лишний вызов ' + name);
   });
   const result = await planWebTurn({

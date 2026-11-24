@@ -126,6 +126,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
     try {
       emit({ stage: 'export', title: 'Собираю нативный файл БАЗИСа' });
       const b3d = await runtime.exportB3d(compiled.scene);
+      emit({ stage: 'export', title: 'Файл БАЗИСа прочитан и проверен' });
       return { status: 'ready', text, artifact: { spec, ...compiled, estimate: savedEstimate ?? compiled.estimate, b3d } };
     } catch {
       console.error('Сбой экспорта B3D:', job.id);

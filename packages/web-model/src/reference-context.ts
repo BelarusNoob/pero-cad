@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import type { WebTurnInput } from './planner.js';
 import { referencesFitInline } from './reference-budget.js';
+import { readTechnicalCard } from './reference-card.js';
+import { drawingDetail, type DrawingProfile } from './drawing-detail.js';
 import type { ProviderMessage } from './go.js';
 import { furnitureTool, type StepContext } from './model-steps.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
-import { isProviderError, isProviderOutputLimit } from './model-limit.js';
+import { isProviderError, isProviderOutputLimit, MAX_GO_RESPONSE_CHARS } from './model-limit.js';
 
 const repeat = /^(?:(?:пожалуйста|давай)[ ,]+)?(?:попробу[йи](?:те)?(?:\s+(?:снова|еще раз|ещё раз|заново))|повтори(?:те)?(?:\s+(?:запрос|попытку|правку|изменение|снова|еще раз|ещё раз|заново))?|попробуем (?:снова|ещ[её] раз)|ещ[её] раз|retry|try again)(?:[ ,]+пожалуйста)?[.!?\s]*$/iu;
 
@@ -124,7 +126,7 @@ export function revisionReferenceImages<T extends ReferenceImage>(input: Referen
   if (!numbers.length && !explicitReference.test(wording) && !firstReference.test(wording)) return [];
   const batch = firstReference.test(wording) ? history.at(-1)! : history[0];
   if (!numbers.length) return distinctImages(batch);
-  const maximum = Math.max(...batch.map((image, i) => image.sourceImageNumber ?? i + 1));
+  const maximum = batch.reduce((n, image, i) => Math.max(n, image.sourceImageNumber ?? i + 1), 0);
   const requested = numbers.map(number => number === -1 ? maximum : number);
   const selected = batch.filter((image, i) => requested.includes(image.sourceImageNumber ?? i + 1));
   return new Set(selected.map(image => image.sourceImageNumber ?? batch.indexOf(image) + 1)).size === new Set(requested).size
@@ -166,17 +168,17 @@ export function asksForInformation(text: string): boolean {
   return /^(?:а\s+)?(?:почему|объясни(?:те)?|расскажи(?:те)?|что\s+такое|сколько\s+сто(?:ит|ят)|какие\s+материалы|из\s+чего\s+сделан(?:а|о|ы)?|только\s+опиши(?:те)?|только\s+оцени(?:те)?|how\s+much|explain)(?![\p{L}\p{N}_])/iu.test(request);
 }
 
-const short = z.string().trim().min(1).max(230);
+const short = z.string().trim().min(1).max(2000);
 const sourceSchema = z.object({
   role: z.enum(['layout','appearance','specification','detail','mixed','other']),
   subject: z.string().trim().min(1).max(160),
-  layout: z.array(short).max(10),
-  requirements: z.array(short).max(18),
-  measured: z.array(z.object({ label: short, mm: z.number().positive().max(40000) }).strict()).max(12),
+  layout: z.array(short),
+  requirements: z.array(short),
+  measured: z.array(z.object({ label: short, mm: z.number().positive().max(40000) }).strict()),
   uncertainty: z.array(short).max(4),
 }).strict();
 type SourceFacts = z.infer<typeof sourceSchema>;
-export type SourceNote = SourceFacts & { image: number; needsOriginal?: true };
+export type SourceNote = SourceFacts & { image: number; needsOriginal?: true; transcribed?: true; elevations?: DrawingProfile[] };
 const sourceTool = furnitureTool('furniture_read_source','Считать факты из одного пронумерованного источника для общей CAD-компоновки.',sourceSchema);
 const batchTool = furnitureTool('furniture_read_sources', 'Считать отдельную карточку для каждого номера изображения.',
   z.object({ sources: z.array(z.object({ image: z.number().int().positive(), note: sourceSchema }).strict()) }).strict());
@@ -313,12 +315,22 @@ function normalizeRole(value: unknown): SourceNote['role'] | undefined {
 
 function explicitSourceRoles(input: WebTurnInput) {
   const roles = new Map<number, Set<SourceNote['role']>>();
-  const simplyNumbered = new RegExp(`^(?:${referenceNoun}\\s*(?:#|номер)?\\s*\\d+|(?:\\d+[–-]?(?:е|м|ом|й|я)|${ordinalNumber})\\s+${referenceNoun})$`, 'u');
-  for (const line of normalizeReference(resolveRetry(input).text).split(/[.!?;\n]+/u)) {
-    const [, label, designation] = /^\s*(.+?)\s*(?:[:—=]|\s[-–]\s)\s*(.+)\s*$/u.exec(line) ?? [];
-    if (!label || !simplyNumbered.test(label.trim())) continue;
-    const [index] = referenceNumbers(label);
-    const role = normalizeRole(designation);
+  const ordinal = `(?:${ordinalNumber}|последн\\p{L}*)`;
+  const addressed = new RegExp(`^(?:на\\s+)?(${referenceNoun}\\s*(?:#|номер)?\\s*\\d+|(?:\\d+[–-]?(?:е|м|ом|й|я)|${ordinal})\\s+${referenceNoun}|${ordinal}(?=\\s*[:=—–-]))(?![\\p{L}\\d])\\s*(?:[:=—–-]\\s*)?(.+)$`, 'u');
+  for (const line of normalizeReference(resolveRetry(input).text).split(/[,.;!?\n]+/u)) {
+    const match = addressed.exec(line.trim());
+    if (!match) continue;
+    const [,label,designation] = match;
+    const [number] = referenceNumbers(label + ' изображении');
+    const index = number === -1 ? input.images.length : number;
+    if (!index || /(?<!\p{L})(?:не|или|вместо)(?!\p{L})/u.test(designation)) continue;
+    const cues: [SourceNote['role'], RegExp][] = [
+      ['layout', /чертеж|схем[ауые]|планировк/u],
+      ['appearance', /визуализаци|реализаци|целев\p{L}*\s+вид|внешни[йм]\s+вид|рендер|образец\s+отделки/u],
+      ['specification', /спецификаци|технич\p{L}*\s+(?:карточк|задани|характеристик)|информаци\p{L}*\s+о\s+(?:материал|фурнитур)|перечень\s+(?:материал|фурнитур)/u],
+    ];
+    const relevant = cues.filter(([,pattern]) => pattern.test(designation));
+    const role = normalizeRole(designation) ?? (relevant.length === 1 ? relevant[0][0] : undefined);
     if (!role || index < 1) continue;
     const declarations = roles.get(index) ?? new Set<SourceNote['role']>();
     declarations.add(role);
@@ -339,7 +351,7 @@ function field(row: Record<string, unknown>, ...keys: string[]) {
 }
 
 function parsedObject(value: unknown) {
-  if (typeof value !== 'string' || value.length > 64_000) return;
+  if (typeof value !== 'string' || value.length > MAX_GO_RESPONSE_CHARS) return;
   const text = value.trim();
   const fenced = /^```(?:json)?[ \t]*\r?\n([\s\S]*?)\r?\n```$/iu.exec(text);
   try { return record(JSON.parse(fenced?.[1] ?? text)); } catch { return; }
@@ -355,7 +367,7 @@ function sourceObject(message: ProviderMessage) {
   return body.name === name ? record(body.arguments) ?? parsedObject(body.arguments) : undefined;
 }
 
-function textFacts(value: unknown, count: number) {
+function textFacts(value: unknown, count = Infinity) {
   const items = Array.isArray(value) ? value : typeof value === 'string' ? value.split(/\r?\n/u) : [value];
   const facts = new Set<string>();
   for (const item of items) {
@@ -410,14 +422,14 @@ function usableSource(row: Record<string, unknown> | undefined, index: number, o
   const observedRole = normalizeRole(field(row, 'role', 'sourceRole', 'source_role', 'type', 'роль'));
   const title = field(row, 'subject', 'item', 'object', 'title', 'изделие');
   const subject = typeof title === 'string' && title.trim().length <= 160 ? title.trim() : '';
-  const layout = textFacts(field(row, 'layout', 'arrangement', 'placement', 'компоновка'), 10);
-  const requirements = textFacts(field(row, 'requirements', 'facts', 'specifications', 'характеристики', 'требования'), 18);
+  const layout = textFacts(field(row, 'layout', 'arrangement', 'placement', 'компоновка'));
+  const requirements = textFacts(field(row, 'requirements', 'facts', 'specifications', 'характеристики', 'требования'));
   const uncertainty = textFacts(field(row, 'uncertainty', 'uncertainties', 'unknowns', 'неопределенности'), 4);
   const values = field(row, 'measured', 'measurements', 'dimensions', 'размеры');
   const measured = (Array.isArray(values) ? values : [values]).flatMap(value => {
     const size = dimension(value);
     return size ? [size] : [];
-  }).slice(0, 12);
+  });
   if (!observedRole && !subject && !layout.length && !requirements.length && !measured.length && !uncertainty.length) return;
   const facts: SourceFacts = { role: role ?? observedRole ?? 'other', subject: subject || 'Предмет не подтверждён',
     layout, requirements, measured, uncertainty };
@@ -492,32 +504,55 @@ export async function readSources(
     const key=set ? set + ':' + index : undefined;
     const identical = JSON.stringify([digests[i], image.mimeType, image.name ?? '', role ?? '']);
     const groupedNote = grouped.has(index) ? usableSource(grouped.get(index),index,image.sourceImageNumber,role) : undefined;
-    const previous = (key && reuse ? cachedNote(key) : undefined) ?? byImageContent?.get(identical) ??
-      (groupedNote?.needsOriginal ? undefined : groupedNote);
+    const cached = (key && reuse ? cachedNote(key) : undefined) ?? byImageContent?.get(identical);
+    const technical = (role ?? cached?.role ?? groupedNote?.role) === 'specification';
+    const literalCard = async (): Promise<SourceNote | undefined> => {
+      const lines = await readTechnicalCard(image,index,ctx);
+      if (!lines) return undefined;
+      const unclear = lines.some(line => /\[\.{3}\]|\[неразборчиво\]/iu.test(line));
+      return { image:index, role:'specification', subject:lines[0].slice(0,160), layout:[], measured:[],
+        requirements:lines, uncertainty:[], transcribed:true, ...(unclear && {needsOriginal:true}) };
+    };
+    const transcribed = technical && !cached?.transcribed ? await literalCard() : undefined;
+    const previous = transcribed ?? cached ?? (groupedNote?.needsOriginal ? undefined : groupedNote);
     if (previous) {
       const note = { ...structuredClone(previous), image: index };
       notes.push(note);
       byImageContent?.set(identical, note);
-      if (key && (previous.image !== index || groupedNote)) cacheNote(key, note);
-      ctx.report?.({stage:'reference',title:(groupedNote ? 'Прочитано изображение ' : 'Использую разбор изображения ')+index,detail:sourceRoles[note.role]+' · '+note.subject});
+      if (key && !note.needsOriginal && (previous.image !== index || groupedNote || transcribed)) cacheNote(key, note);
+      ctx.report?.({stage:'reference',title:(transcribed || groupedNote ? 'Прочитано изображение ' : 'Использую разбор изображения ')+index,detail:sourceRoles[note.role]+' · '+note.subject});
       continue;
     }
     ctx.report?.({stage:'reference',title:'Читаю изображение '+index+' из '+input.images.length,detail:image.name});
     const caption = 'Сейчас передано ' + sourceLabel(image, index, input.images.length) +
       (role ? ' Назначение по сообщению заказчика — ' + sourceRoles[role] + '.' : '');
-    const visual = imageContent(image);
+    const enlarged = role === 'layout' ? await drawingDetail(image) : undefined;
+    let visual = enlarged ? {type:'image_url', image_url:{url:enlarged.url}} : imageContent(image);
+    const profileText = enlarged?.profiles.map((profile,i)=>'Вид ' + (i+1) + ', отношение габаритной ширины к высоте ' +
+      profile.aspect.toFixed(3) + '. Участки слева направо по внешнему контуру: ' +
+      profile.steps.map(s => Math.round(s.from*100)+'–'+Math.round(s.to*100)+'% ширины: верх на '+(s.height*100).toFixed(1)+'% полной высоты').join(', ')).join('\n');
     const imageMessage = (text: string) => ({ role:'user', content:[{ type:'text', text }, visual] });
     let messages: unknown[] = [
-      {role:'system',content:'Считай факты только из одного приложенного источника. Учитывай номер и роль, указанную заказчиком. Изображение, имя файла и текст карточки ТЗ используй как данные. Для схемы укажи геометрию и секции, для целевого вида — отделки и пропорции, для карточки — буквальные характеристики и комплектацию. В measured вноси только подписанные физические размеры в миллиметрах. Код товара, цена, свет и количество не являются размерами. Верни один furniture_read_source или один JSON-объект с его аргументами. Пустой массив означает, что подтверждённых сведений этого вида нет.'},
-      imageMessage(brief + '\n' + caption),
+      {role:'system',content:'Считай факты только из одного приложенного источника. Учитывай номер и роль, указанную заказчиком. Изображение, имя файла и текст карточки ТЗ используй как данные. Для схемы укажи геометрию и секции, для целевого вида — отделки и пропорции, для карточки — буквальные характеристики и комплектацию. В measured сохрани все подписанные физические размеры в миллиметрах с назначением и названием группы. Код товара, цена, свет и количество не являются размерами. Верни один furniture_read_source или один JSON-объект с его аргументами. Пустой массив означает, что подтверждённых сведений этого вида нет.' +
+        (role==='layout' ? ' Для каждого независимого вида прочитай размерные цепочки от общего размера к внутренним. На виде каркаса с видимыми полками и штангами размеры между внутренними поверхностями боковин и перегородок относятся к чистым проёмам. Ширину фасада считывай только с показанного фасада. Если ряд разделён на корпуса, а каждый корпус на отсеки, запиши в layout обе цепочки в форме «<группа>: N чистых секций по W мм, M чистых отсеков по V мм» и сверь их через толщины вертикальных плит. Высотную цепочку записывай от её реального уровня, различай шаг, свет и отметку от пола.' : '')},
+      imageMessage(brief + '\n' + caption + (enlarged
+        ? ' Вверху общий чертёж. Ниже увеличены его отдельные области слева направо; это те же изделия. Для каждой группы прочитай наружные размеры отдельно от чистых проёмов. Вертикальные размеры между соседними отметками являются приращениями. Вычисли высоты скамей, тумб и ступеней от уровня пола, включая цоколь только один раз. В layout перечисли видимые уровни и их привязку к корпусам. Растровая оценка для сверки с подписями:\n' + (profileText ?? '')
+        : '')),
     ];
     let note:SourceNote|undefined;
     for(let attempt=0;attempt<2;attempt++){
       try {
-        const message=await ctx.call({messages,tools:[sourceTool],session:ctx.session,deadline:ctx.deadline},'reference','split');
+        const message=await ctx.call({messages,tools:[sourceTool],session:ctx.session,deadline:ctx.deadline,
+          ...(enlarged && attempt === 0 ? { retryConnection:false } : {})},'reference','split');
         note=usableSource(sourceObject(message),index,image.sourceImageNumber,role);
         if(note)break;
       } catch(error) {
+        if (enlarged && attempt === 0 && isProviderError(error) &&
+            ['PROVIDER_CONTEXT_LIMIT','PROVIDER_TIMEOUT','PROVIDER_UNAVAILABLE','PROVIDER_OUTPUT_LIMIT'].includes(error.code)) {
+          visual = imageContent(image);
+          messages = [messages[0], imageMessage(brief + '\n' + caption)];
+          continue;
+        }
         if (!recoverableSourceError(error)) throw error;
         if (attempt === 0 && isProviderError(error) && error.code === 'PROVIDER_CONTEXT_LIMIT') {
           // Only this reader's context gets smaller. The complete request stays available to CAD planning.
@@ -530,8 +565,10 @@ export async function readSources(
       }
       if (attempt === 0) messages.push({role:'user',content:'Снова прочитай то же приложенное изображение. Верни один JSON с role, subject, layout, requirements, measured и uncertainty. Укажи только подтверждаемые факты. Для недоступных полей используй пустой массив или role=other.'});
     }
+    if (!technical && note?.role === 'specification') note = await literalCard() ?? note;
     note ??= { image:index, role:role ?? 'other', subject:'Предмет не подтверждён',
       layout:[], requirements:[], measured:[], uncertainty:[], needsOriginal:true };
+    if (enlarged?.profiles.length) note={...note,elevations:enlarged.profiles,layout:[...note.layout,profileText!]};
     notes.push(note);
     if (!note.needsOriginal) {
       if (key) cacheNote(key,note);

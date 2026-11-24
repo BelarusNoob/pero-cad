@@ -3,6 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ActivityReporter } from './activity.js';
 import type { KitchenRevisionEvidence } from './kitchen-revision-evidence.js';
 import { referenceObservation, geometryObservation } from './activity.js';
+import { AppearanceReviewError, appearanceTargets, verifyAndCorrectAppearance } from './appearance-review.js';
 import {
   catalogQuerySchema,
   describeEdits,
@@ -47,8 +48,8 @@ import { planKitchen } from './kitchen-generation.js';
 import { buildInParts } from './chunked-construction.js';
 import { makeValidatedStepCache } from './validated-step-cache.js';
 import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
-import { storageCompositionSchema } from './storage-composition.js';
-import { specifiedStorageInventory, verifiedStorageComposition } from './storage-inventory.js';
+import { buildStorageInStages } from './storage-stages.js';
+import { storageAcceptance } from './storage-acceptance.js';
 import { expandSelectionEdits, selectionEditSchema } from './edit-selection.js';
 import { isKitchenVisualRevision, planKitchenReferenceRevision } from './kitchen-reference-revision.js';
 import { isKitchenAssembly } from './kitchen-revision-inventory.js';
@@ -374,12 +375,6 @@ function buildCasework(input: WebTurnInput, args: unknown, design?: ReferenceInt
     design,
   );
 }
-const storageTool = tool(
-  'furniture_build_storage',
-  'Построить прихожую или гардеробную из нескольких связанных блоков и самостоятельных деталей. Сохрани отдельные корпуса, фасады, зеркала, рейки и штанги в их реальном взаимном положении.',
-  storageCompositionSchema,
-);
-
 const tools = [
   tool(
     'furniture_edit_selection',
@@ -581,6 +576,29 @@ function invalidMessage(e: unknown) {
   return e instanceof Error ? e.message.slice(0, 450) : 'Недопустимая спецификация.';
 }
 
+function validateVisualCorrection(input: WebTurnInput, result: Extract<WebTurnResult, { kind: 'propose' }>, design?: ReferenceIntent) {
+  const spec = withoutUnconfirmedFittingFlags(result.spec);
+  const locked = explicitEnvelope(input.text);
+  if (spec.modules.length === 1 && Object.entries(locked).some(([key, value]) =>
+    spec.modules[0][key as 'width' | 'depth' | 'height'] !== value))
+    throw new AppearanceReviewError('Визуальная правка изменила явно заданные габариты.');
+  if (design) {
+    const problems = checkReference(design, compileScene(spec), spec, Object.keys(locked).length > 0, verifiedReferenceCounts(input.text));
+    if (problems.length) throw new AppearanceReviewError('После визуальной правки нарушены условия проекта. ' + problems[0]);
+  }
+  return spec === result.spec ? result : { ...result, spec };
+}
+
+async function verifyUnchangedAppearance(
+  spec: WebSpec, verify: (proposal: Extract<WebTurnResult, { kind: 'propose' }>) => Promise<WebTurnResult>,
+): Promise<WebTurnResult> {
+  const base = withoutUnconfirmedFittingFlags(spec);
+  const checked = await verify({ kind: 'propose', spec: base, text: 'Проверен внешний вид текущей модели.' });
+  return checked.kind === 'propose' && isDeepStrictEqual(checked.spec, base)
+    ? { kind: 'answer', text: 'Внешний вид текущей модели соответствует целевому изображению.' }
+    : checked;
+}
+
 function requestsStorageComposition(text: string, design: ReferenceIntent | undefined, notes: readonly SourceNote[]) {
   const location = /прихож\p{L}*|гардеробн\p{L}*|входн\p{L}*\s+зон\p{L}*|\bhallway\b|\bentryway\b|\bwalk[- ]in closet\b/iu;
   const ensemble = /ансамбл\p{L}*|композици\p{L}*\s+(?:мебели\s+)?(?:прихож|гардеробн)\p{L}*|комплект\p{L}*\s+(?:мебели|шкафов)|многомодульн\p{L}*|многосекцион\p{L}*|\bensemble\b/iu;
@@ -592,7 +610,8 @@ function requestsStorageComposition(text: string, design: ReferenceIntent | unde
   const visual = notes
     .filter(note => note.role === 'layout' || note.role === 'mixed' || note.role === 'appearance')
     .flatMap(note => [note.subject, ...note.layout, ...note.requirements]);
-  const evidence = [text, design?.subject ?? '', ...(design?.observations ?? []), ...visual].join('\n');
+  const written=notes.filter(note=>note.role==='specification').flatMap(note=>[note.subject,...note.requirements]);
+  const evidence = [text, design?.subject ?? '', ...(design?.observations ?? []), ...visual,...written].join('\n');
   return location.test(evidence) && (design?.coverage === 'ensemble' || multiple(evidence));
 }
 
@@ -620,7 +639,16 @@ export async function planWebTurn(requested: WebTurnInput): Promise<WebTurnResul
   const result = await planTurn(requested, false);
   if (result.kind !== 'propose') return result;
   const verified = alignKitchenStoneDirection(result.spec,grain);
-  return verified.changed ? {...result,spec:verified.spec,text:result.text+'\nПосле проверки направления по CAD. '+caption} : result;
+  if (!verified.changed) return result;
+  const changed = {...result,spec:verified.spec,text:result.text+'\nПосле проверки направления по CAD. '+caption};
+  const visualInput = { ...effective, images: revisionReferenceImages(requested) };
+  if (!appearanceTargets(visualInput, []).length) return changed;
+  const review = createStepContext(effective.modelId, effective.sessionId ?? randomUUID(), Infinity, effective.onActivity);
+  const notes = visualInput.images.length > 1
+    ? await readSources(visualInput, review, effective !== requested || requested.resume === true) : [];
+  return verifyAndCorrectAppearance(visualInput, notes, review, changed, {
+    validate: proposal => validateVisualCorrection(effective, { ...proposal, spec: alignKitchenStoneDirection(proposal.spec, grain).spec }),
+  });
 }
 
 async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, pendingEdit?: string): Promise<WebTurnResult> {
@@ -648,6 +676,12 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
     }
     return notes;
   };
+  const stagedStorage = async (reference?: ReferenceIntent, compact = false) => {
+    const sources=await sourceNotes();
+    return {kind:'propose' as const,...await buildStorageInStages(input,sources,ctx,{
+      reference,compact,audit:storageAcceptance(input,sources,ctx),
+    })};
+  };
   if (resuming)
     report?.({ stage: 'context', title: 'Восстановил исходную просьбу и порядок референсов' });
   if (newDesign && (input.images.length > 1 || explicitKitchen)) {
@@ -662,17 +696,34 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
     )
       return planKitchen(input, notes, ctx);
   }
+  if (newDesign && requestsStorageComposition(input.text, undefined, notes)) {
+    const result = await stagedStorage();
+    return { ...result, spec: withoutUnconfirmedFittingFlags(result.spec) };
+  }
   if(!continuingObjectEdit && input.current && !asksForInformation(input.text) && isKitchenVisualRevision(input)){
+    const original = input.current;
+    const finishRevision = async (result: WebTurnResult) => {
+      if (result.kind === 'clarify' || !appearanceTargets(input, notes).length) return result;
+      if (!sourcesRead && input.images.length > 1) {
+        // The specialized kitchen pass may have read these exact sources already.
+        notes = await readSources(input, ctx, true);
+        sourcesRead = true;
+      }
+      if (!appearanceTargets(input, notes).length) return result;
+      const verify = (proposal: Extract<WebTurnResult, { kind: 'propose' }>) =>
+        verifyAndCorrectAppearance(input, notes, ctx, proposal, { validate: next => validateVisualCorrection(input, next) });
+      return result.kind === 'propose' ? verify(result) : verifyUnchangedAppearance(original, verify);
+    };
     const revision=await planKitchenReferenceRevision(input,ctx);
     if(revision?.additionalChange){
       const remaining=await planTurn({...input,current:revision.kind==='propose'?revision.spec:input.current,
         history:[],text:'Исходная просьба: '+input.text+'\nУже выполненные действия: '+revision.text+
         '\nЗаверши только оставшуюся часть просьбы: '+revision.additionalChange},true,revision.additionalChange);
-      if(remaining.kind==='propose')return {...remaining,text:[revision.kind==='propose'?revision.text:'',remaining.text].filter(Boolean).join('\n')};
-      if(remaining.kind==='answer'&&revision.kind==='propose')return {kind:'propose',spec:revision.spec,text:revision.text+'\n'+remaining.text};
+      if(remaining.kind==='propose')return finishRevision({...remaining,text:[revision.kind==='propose'?revision.text:'',remaining.text].filter(Boolean).join('\n')});
+      if(remaining.kind==='answer'&&revision.kind==='propose')return finishRevision({kind:'propose',spec:revision.spec,text:revision.text+'\n'+remaining.text});
       return remaining;
     }
-    if(revision)return revision;
+    if(revision)return finishRevision(revision);
   }
   const handleEdit = handleAxisRequest(input.text, input.current);
   let beforeScene: ReturnType<typeof compileScene> | undefined;
@@ -788,6 +839,12 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       'Зафиксировать видимые признаки изделия и требования заказчика.',
       referenceSchema,
     );
+    const useSourceEvidence = async () => {
+      await sourceNotes();
+      contents = designContents();
+      report?.({ stage: 'reference', title: 'Передаю исходные данные конструктору',
+        detail: 'Сохраняю доступные наблюдения и привязки к вложениям.' });
+    };
     for (let i = 0; i < 2; i++) {
       const referenceRequest = {
         messages: inspection,
@@ -802,7 +859,8 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
           refreshInspection,
         );
       } catch (error) {
-        if (!isProviderOutputLimit(error) || sourcesRead) throw error;
+        if (!isProviderOutputLimit(error)) throw error;
+        if (sourcesRead) { await useSourceEvidence(); break; }
         report?.({
           stage: 'reference',
           title: 'Разбираю источники по отдельности после ограничения длины',
@@ -811,13 +869,16 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
         contents = designContents();
         inspection.splice(1);
         refreshInspection();
-        msg = await callWithReferences(
-          () => call({
-            ...referenceRequest,
-            forceTool: visualTool.function.name,
-          }, 'reference'),
-          refreshInspection,
-        );
+        try {
+          msg = await callWithReferences(
+            () => call({ ...referenceRequest, forceTool: visualTool.function.name }, 'reference'),
+            refreshInspection,
+          );
+        } catch (retryError) {
+          if (!isProviderOutputLimit(retryError)) throw retryError;
+          await useSourceEvidence();
+          break;
+        }
       }
       try {
         const call = msg.tool_calls?.find((c) => c.function.name === 'furniture_read_reference');
@@ -829,7 +890,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
         });
         break;
       } catch {
-        if (i) throw modelError('MODEL_INVALID', 'Не удалось надёжно прочитать референс изделия.');
+        if (i) { await useSourceEvidence(); break; }
         inspection.push({
           role: 'user',
           content:
@@ -914,6 +975,11 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       }
     }
   }
+  if (newDesign && design?.wantsDesign && requestsStorageComposition(input.text, design, notes)) {
+    contents = [];
+    const result = await stagedStorage(design, compactSources);
+    return { ...result, spec: withoutUnconfirmedFittingFlags(result.spec) };
+  }
   const handleTargets = (input.current?.assemblies ?? [])
     .filter((a) => a.template === 'round-drawer-430')
     .map((a) => a.id);
@@ -966,8 +1032,6 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
           .join(', ') +
         '.'
       : '');
-  const storageDesign = newDesign && (!design || design.wantsDesign) &&
-    requestsStorageComposition(input.text, design, notes);
   const userMessage = { role: 'user', content: contents };
   const messages: unknown[] = [
     {
@@ -975,10 +1039,6 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       content: objectEdit
         ? editInstruction
         : instruction +
-          (storageDesign
-            ? '\nПострой весь ансамбль мебели через furniture_build_storage. Сохрани различимые независимые блоки, ритм фасадов и привязки стеновых деталей. У размеров на чертежах приоритет перед оценкой по пикселям. Открытую нишу над банкеткой сформируй низким корпусом и отдельными стеновыми деталями.'
-              + ' Проверь фактическое количество внутренних полок, штанг, ящиков, откидных фасадов, зеркальных дверей и крючков по всей композиции. Антресольные дверцы могут быть распашными. Отдельное настенное зеркало не является дверью. Наружная навесная полка не входит в количество внутренних. Подтверждённые суммарные количества по заданию: ' + JSON.stringify(specifiedStorageInventory(input.text, notes)) + '.'
-            : '') +
           '\nКаталог: ' +
           JSON.stringify(
             materialOptions().map(({ id, name, kind, thickness }) => ({
@@ -1000,6 +1060,11 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       .map((x) => ({ role: x.role, content: x.text.slice(0, 5000) })),
     userMessage,
   ];
+  async function hasTargetAppearance() {
+    if (continuingObjectEdit || !appearanceTargets(input, notes).length) return false;
+    if (input.images.length > 1) await sourceNotes();
+    return appearanceTargets(input, notes).length > 0;
+  }
   async function checked(result: WebTurnResult): Promise<WebTurnResult> {
     if (result.kind !== 'propose') return result;
     const spec = withoutUnconfirmedFittingFlags(result.spec);
@@ -1012,6 +1077,22 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       ].filter(Boolean);
       if (details.length) result = { ...result, spec: checkedEdit.spec, text: [result.text, ...details].join(' ') };
     }
+    if (continuingObjectEdit) return result; // The complete kitchen revision is reviewed after all of its edits.
+    if (await hasTargetAppearance()) {
+      return verifyAndCorrectAppearance(input, notes, ctx, result, {
+        ...(detailImage ? { detail: { image: design?.detailRegions?.[0]?.image ?? 1, bytes: detailImage } } : {}),
+        validate: proposal => {
+          const next = validateVisualCorrection(input, proposal, design);
+          if (input.current?.modules.length && cabinet.shelves.length) {
+            const edited = verifyCabinetEdit(input.current, inspectScene(), next.spec, cabinet);
+            return { ...next, spec: edited.spec };
+          }
+          return next;
+        },
+      });
+    }
+    if ((notes.length && notes.every(note => note.role === 'layout' || note.role === 'specification')) ||
+        /(?:по|из)\s+(?:размерному\s+)?(?:чертеж[ау]|схем[ые])/iu.test(input.text.replace(/ё/giu, 'е'))) return result;
     if (!design?.wantsDesign || !detailImage) return result;
     report?.({
       stage: 'review',
@@ -1102,7 +1183,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
     const verdict = visualVerdict.parse(
       JSON.parse(comparisonTool?.function.arguments ?? compare.content ?? ''),
     );
-    if (!verdict.matches && verdict.differences.length) {
+    if (!verdict.matches) {
       const features = {
         layout: 'компоновка',
         silhouette: 'силуэт',
@@ -1118,7 +1199,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       });
       throw Error(
         'Сверка реальной геометрии с фото: ' +
-          verdict.differences.map((d) => d.observation + ' ' + d.correction).join(' '),
+        (verdict.differences.map((d) => d.observation + ' ' + d.correction).join(' ') || 'Сверка выявила расхождение без описания.'),
       );
     }
     report?.({ stage: 'review', title: 'Сверка с референсом завершена' });
@@ -1143,12 +1224,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       design.frontMachining === 'profiled-frame' &&
       (design.drawers ?? 0) > 0 &&
       attempt < 2;
-    const activeTools = storageDesign
-      ? [
-          storageTool,
-          ...palette.filter(t => fullTools || ['furniture_operations', 'furniture_clarify'].includes(t.function.name)),
-        ]
-      : fullTools
+    const activeTools = fullTools
       ? palette
       : compactHandleTool
         ? [
@@ -1293,6 +1369,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
         if (!result.changed) {
           if (input.current.modules.length && cabinet.shelves.length)
             verifyCabinetEdit(input.current, inspectScene(), result.spec, cabinet);
+          if (await hasTargetAppearance()) return await verifyUnchangedAppearance(result.spec, checked);
           return { kind: 'answer', text: 'В модели уже установлены указанные параметры.' };
         }
         const handle =
@@ -1350,8 +1427,6 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       }
       if (call.name === 'furniture_build_casework')
         return await checked(buildCasework(input, args, design));
-      if (call.name === 'furniture_build_storage' && storageDesign)
-        return await checked({ kind: 'propose', ...await verifiedStorageComposition(args, input.text, notes, ctx) });
       if (call.name === 'furniture_set_assembly_state') {
         const change = motion.parse(args),
           instance = input.current?.assemblies?.find((a) => a.id === change.id);
@@ -1445,6 +1520,10 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
         throw Error(
           'Указано выполненное изменение. Сначала примени подходящую CAD-операцию и проверь геометрию.',
         );
+      if (call.name === 'furniture_answer' && !asksForInformation(input.text) && await hasTargetAppearance()) {
+        if (input.current) return await verifyUnchangedAppearance(input.current, checked);
+        throw Error('Для визуальной сверки целевого изображения сначала предложи конструкцию CAD.');
+      }
       if (call.name === 'furniture_clarify' || call.name === 'furniture_answer')
         return {
           kind: call.name === 'furniture_clarify' ? 'clarify' : 'answer',
@@ -1452,6 +1531,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
         };
       throw Error('Неизвестная операция.');
     } catch (e) {
+      if (e instanceof AppearanceReviewError) throw e;
       if (
         e instanceof Error &&
         'code' in e &&

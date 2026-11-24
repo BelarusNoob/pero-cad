@@ -4,6 +4,8 @@ import { planWebTurn, type WebTurnInput } from '../src/planner.js';
 import { compileScene } from '../src/scene.js';
 import { compileWebModel } from '../src/index.js';
 import { providerRequestTooLarge } from '../src/model-limit.js';
+import { webSpecSchema } from '../src/spec.js';
+import { appearanceTargets } from '../src/appearance-review.js';
 
 type Part =
   | { type: 'text'; text: string }
@@ -42,6 +44,11 @@ const reference = {
   allowScaleEstimate: true,
   wantsDesign: true,
 };
+it('считает явное точное фото целевым даже при карточке компоновки, исключая размерный чертёж', () => {
+  const layout = { ...source('layout', []), image: 1 } as const;
+  expect(appearanceTargets({ text: 'Сделай точно как на фото.', images: [images[1]] }, [layout])).toEqual([1]);
+  expect(appearanceTargets({ text: 'Сделай точно по размерному чертежу.', images: [images[0]] }, [layout])).toEqual([]);
+});
 const cabinet = {
   id: 'cabinet', name: 'Шкаф', width: 600, height: 720, depth: 400,
   bottomAboveFloor: 0, drawerCount: 0, drawerLayout: 'stacked', doors: 2, shelves: 1,
@@ -63,6 +70,12 @@ function completed(name: string, args: unknown) {
   }] });
 }
 
+function compared(body: RequestBody, differences: unknown[] = []) {
+  const indices = [...new Set([...JSON.stringify(body.messages).matchAll(/Целевое изображение №(\d+)/gu)]
+    .map(match => Number(match[1])))];
+  return completed('furniture_compare_geometry', { views: indices.map(image => ({ image, comparison: 'compared', differences })) });
+}
+
 function sourceReply(name: string, body: RequestBody) {
   // A corrupt first pass remains confined to the source being read.
   const ids = originalUrls(body);
@@ -77,20 +90,21 @@ function sourceReply(name: string, body: RequestBody) {
   }
 }
 
-function mockProvider(answer: (name: string, body: RequestBody) => Response) {
+function mockProvider(answer: (name: string, body: RequestBody) => Response, review = compared) {
   vi.stubEnv('OPENCODE_GO_API_KEY', 'fixture');
   const recorded: { name: string; body: RequestBody }[] = [];
   vi.stubGlobal('fetch', async (_url: unknown, options: RequestInit) => {
     const body: RequestBody = JSON.parse(String(options.body));
     const name = body.tools[0].function.name;
     recorded.push({ name, body });
-    return answer(name, body);
+    return name === 'furniture_compare_geometry' ? review(body) : answer(name, body);
   });
   return recorded;
 }
 
 vi.mock('../src/reference-preview.js', () => ({
-  makeReviewImage: async () => Buffer.from('CAD preview fixture'),
+  makeReviewImage: async (scene: ReturnType<typeof compileScene>) =>
+    Buffer.from(JSON.stringify(scene.panels.filter(panel => panel.role === 'front').map(panel => panel.materialId))),
 }));
 
 afterEach(() => {
@@ -111,8 +125,8 @@ it('передаёт чертёж, внешний вид и непрочитан
   expect(compileScene(result.spec).panels.filter(panel => panel.role === 'front')).toHaveLength(2);
 
   const toolCalls = recorded.filter(call => call.name !== 'furniture_read_source');
-  expect(toolCalls.map(call => call.name)).toEqual(['furniture_read_reference', 'furniture_build_casework']);
-  for (const { body } of toolCalls) {
+  expect(toolCalls.map(call => call.name)).toEqual(['furniture_read_reference', 'furniture_build_casework', 'furniture_compare_geometry']);
+  for (const { body } of toolCalls.slice(0, 2)) {
     expect(originalUrls(body)).toEqual(expected);
     const contents = JSON.stringify(body.messages);
     expect(contents).toContain('Глубина корпуса 400 мм');
@@ -120,6 +134,85 @@ it('передаёт чертёж, внешний вид и непрочитан
     expect(contents).toContain('finish.jpg');
     expect(contents).toContain('additional.png');
   }
+  expect(originalUrls(toolCalls[2].body).filter(url => urls.includes(url))).toEqual([urls[1]]);
+});
+
+it('правит некухонную модель по целевому виду и сравнивает новый CAD-кадр перед публикацией', async () => {
+  const rasters: string[] = [];
+  const recorded = mockProvider((name, body) => {
+    if (name === 'furniture_read_source') return sourceReply(name, body);
+    if (name === 'furniture_read_reference') return completed(name, reference);
+    if (name === 'furniture_build_casework') return completed(name, { ...cabinet, frontMaterialId: 'front-graphite' });
+    if (name === 'furniture_edit_objects') {
+      expect(JSON.stringify(body.messages)).toContain('На CAD тёмные фасады вместо зелёных');
+      return completed(name, { operations: [
+        { action: 'setParameters', target: { kind: 'module', id: cabinet.id }, params: { frontMaterial: 'front-sage' } },
+      ] });
+    }
+    throw Error('Неожиданный этап ' + name);
+  }, body => {
+    const attachments = originalUrls(body);
+    expect(attachments.filter(url => urls.includes(url))).toEqual([urls[1]]);
+    rasters.push(Buffer.from(attachments.at(-1)!.split(',')[1], 'base64').toString());
+    return compared(body, rasters.length === 1 ? [{ feature: 'material',
+      observation: 'На CAD тёмные фасады вместо зелёных', correction: 'Измени материал фасадов шкафа на front-sage' }] : []);
+  });
+  const result = await planWebTurn({ text: 'Спроектируй шкаф 600×720×400. Фасады точно как на фото.',
+    current: null, history: [], images: images.slice(0, 2) });
+  if (result.kind !== 'propose') throw Error(result.text);
+  expect(rasters).toEqual(['["front-graphite","front-graphite"]', '["front-sage","front-sage"]']);
+  expect(recorded.slice(-3).map(call => call.name)).toEqual(['furniture_compare_geometry', 'furniture_edit_objects', 'furniture_compare_geometry']);
+  expect(compileScene(result.spec).panels.filter(panel => panel.role === 'front').map(panel => panel.materialId))
+    .toEqual(['front-sage', 'front-sage']);
+});
+
+it.each(['unreadable', 'provider'])('обязательная сверка одного фото не публикует результат при %s', async problem => {
+  const recorded = mockProvider(name => {
+    if (name === 'furniture_read_reference') return completed(name, reference);
+    if (name === 'furniture_build_casework') return completed(name, cabinet);
+    throw Error('Неожиданный этап ' + name);
+  }, body => {
+    expect(originalUrls(body)).toHaveLength(2);
+    expect(originalUrls(body)[0]).toBe(urls[1]);
+    expect(JSON.stringify(body.messages)).toContain('Целевое изображение №1');
+    return problem === 'provider' ? new Response('Service unavailable', { status: 503 }) :
+      completed('furniture_compare_geometry', { views: [{ image: 1, comparison: 'unreadable', differences: [] }] });
+  });
+  await expect(planWebTurn({ text: 'Сделай шкаф точно как на фото.', current: null, history: [], images: [images[1]] }))
+    .rejects.toMatchObject({ code: problem === 'provider' ? 'PROVIDER_UNAVAILABLE' : 'MODEL_INVALID' });
+  expect(recorded.filter(call => call.name === 'furniture_build_casework')).toHaveLength(1);
+  expect(recorded.some(call => call.name === 'furniture_edit_objects')).toBe(false);
+});
+
+it('сверяет текущую модель с явным целевым фото даже после CAD-операции без изменений', async () => {
+  const current = webSpecSchema.parse({ version: 1, name: 'Шкаф', modules: [
+    { id: cabinet.id, name: cabinet.name, width: 600, height: 720, depth: 400, doors: 2, frontMaterial: 'front-sage' },
+  ] });
+  const recorded = mockProvider((name, body) => {
+    if (body.tools.some(tool => tool.function.name === 'furniture_edit_objects')) return completed('furniture_edit_objects', {
+      operations: [{ action: 'setParameters', target: { kind: 'module', id: cabinet.id }, params: { frontMaterial: 'front-sage' } }],
+    });
+    throw Error('Неожиданный этап ' + name);
+  });
+  const result = await planWebTurn({ text: 'Исправь шкаф, чтобы он был как на новом фото.', current, history: [], images: [images[1]] });
+  expect(result.kind).toBe('answer');
+  expect(recorded).toHaveLength(2);
+  expect(recorded[0].body.tools.some(tool => tool.function.name === 'furniture_edit_objects')).toBe(true);
+  expect(recorded[1].name).toBe('furniture_compare_geometry');
+  expect(originalUrls(recorded[1].body)[0]).toBe(urls[1]);
+});
+
+it('продолжает настоящее построение по файлам, если необязательная сводная карточка дважды не прошла схему', async () => {
+  const recorded = mockProvider((name, body) => {
+    if (name === 'furniture_read_source') return sourceReply(name, body);
+    if (name === 'furniture_read_reference') return completed(name, { subject:'Шкаф' });
+    if (name === 'furniture_build_casework') return completed(name, cabinet);
+    throw Error('Неожиданный этап ' + name);
+  });
+  const result = await planWebTurn({ text:'Спроектируй шкаф по чертежу и фото.', current:null, history:[], images:images.slice(0,2) });
+  expect(result.kind).toBe('propose');
+  expect(recorded.filter(step => step.name === 'furniture_read_reference')).toHaveLength(2);
+  expect(originalUrls(recorded.find(call => call.name === 'furniture_build_casework')!.body)).toEqual(urls.slice(0,2));
 });
 
 it('восстанавливает multimodal-вход при разборе снимка после ограничения длины', async () => {
@@ -157,7 +250,7 @@ it('передаёт геометрию, внешний вид и непрочи
     if (name === 'furniture_kitchen_run') return completed(name, {
       runId: 'wall', modules: [{ id: 'box', name: 'Тумба', kind: 'doors', width: 600 }],
     });
-    if (name === 'furniture_check_kitchen') return completed(name, { checks: [], unconfirmed: [] });
+    if (name === 'furniture_check_kitchen') return completed(name, { views: [{ image: 2, comparison: 'compared' }], checks: [] });
     throw Error('Неожиданный этап ' + name);
   });
   const result = await planWebTurn({ text: 'Спроектируй кухню с одним нижним рядом по вложениям.',
@@ -172,6 +265,59 @@ it('передаёт геометрию, внешний вид и непрочи
   expect(originalUrls(toolCalls[0].body)).toEqual(expected);
   expect(JSON.stringify(toolCalls[0].body.messages)).toContain('Глубина корпуса 400 мм');
   expect(originalUrls(toolCalls[1].body)).toEqual([]);
+});
+
+it.each([false, true])('после исправления одного кухонного ряда снова сверяет его вид (расхождение сохраняется: %s)', async unmatched => {
+  const projected: string[] = [];
+  let builtRows = 0;
+  const recorded = mockProvider((name, body) => {
+    if (name === 'furniture_read_source') return sourceReply(name, body);
+    if (name === 'furniture_kitchen_overview') return completed(name, {
+      name: 'Нижняя кухня', plans: [{ id: 'wall', name: 'Нижний ряд', kind: 'lower', length: 600, height: 900, depth: 600,
+        placement: { type: 'wall', wall: 'back' }, purpose: 'Нижняя тумба' }],
+    });
+    if (name === 'furniture_kitchen_run') {
+      builtRows++;
+      if (builtRows === 2) expect(JSON.stringify(body.messages)).toContain('Фасады должны быть зелёными');
+      return completed(name, { runId: 'wall', modules: [{ id: 'box', name: 'Тумба', kind: 'doors', width: 600,
+        finishes: { frontMaterial: builtRows === 1 ? 'front-graphite' : 'front-sage' } }] });
+    }
+    if (name === 'furniture_check_kitchen') {
+      expect(originalUrls(body).filter(url => urls.includes(url))).toEqual([urls[1]]);
+      projected.push(Buffer.from(originalUrls(body).at(-1)!.split(',')[1], 'base64').toString());
+      return completed(name, { views: [{ image: 2, comparison: 'compared' }],
+        checks: projected.length === 1 || unmatched
+          ? [{ runId: 'wall', scope: 'row', instruction: 'Фасады должны быть зелёными' }] : [],
+      });
+    }
+    throw Error('Неожиданный этап ' + name);
+  });
+  const turn = planWebTurn({ text: 'Спроектируй кухню с одним нижним рядом и видом со второго снимка.',
+    current: null, history: [], images: images.slice(0, 2) });
+  if (unmatched) await expect(turn).rejects.toThrow(/сохранилось видимое расхождение/);
+  else {
+    const result = await turn;
+    expect(result.kind).toBe('propose');
+  }
+  expect(recorded.slice(-3).map(call => call.name)).toEqual(['furniture_check_kitchen', 'furniture_kitchen_run', 'furniture_check_kitchen']);
+  expect(projected).toEqual(['["front-graphite"]', '["front-sage"]']);
+});
+
+it('для кухни по размерному чертежу оставляет геометрическую проверку без сравнения внешнего вида', async () => {
+  const recorded = mockProvider((name, body) => {
+    if (name === 'furniture_read_source') return sourceReply(name, body);
+    if (name === 'furniture_kitchen_overview') return completed(name, {
+      name: 'Тумба', plans: [{ id: 'run', name: 'Ряд', kind: 'lower', length: 600, height: 900, depth: 600,
+        placement: { type: 'wall', wall: 'back' }, purpose: 'Проверенные размеры' }],
+    });
+    if (name === 'furniture_kitchen_run') return completed(name, {
+      runId: 'run', modules: [{ id: 'case', name: 'Тумба', kind: 'doors', width: 600 }],
+    });
+    throw Error('Неожиданный этап ' + name);
+  });
+  expect((await planWebTurn({ text: 'Спроектируй кухню по размерному чертежу.', current: null, history: [], images: [images[0]] })).kind)
+    .toBe('propose');
+  expect(recorded.map(call => call.name)).toEqual(['furniture_read_source', 'furniture_kitchen_overview', 'furniture_kitchen_run']);
 });
 
 function numberedFixtures(declaredBytes?: number) {
@@ -221,9 +367,11 @@ it('передаёт все 20 изображений и принимает об
   expect(compileScene(result.spec).panels.filter(panel => panel.role === 'front')).toHaveLength(2);
   const reads = recorded.filter(call => call.name === 'furniture_read_source' || call.name === 'furniture_read_sources');
   expect(reads.flatMap(call => originalUrls(call.body))).toEqual(bodies);
-  const actual = recorded.filter(call => !reads.includes(call));
+  const actual = recorded.filter(call => !reads.includes(call) && call.name !== 'furniture_compare_geometry');
   expect(actual.map(call => call.name)).toEqual(['furniture_read_reference', 'furniture_build_casework']);
   for (const { body } of actual) expect(originalUrls(body)).toEqual(bodies);
+  expect(recorded.filter(call => call.name === 'furniture_compare_geometry')
+    .flatMap(call => originalUrls(call.body).filter(value => bodies.includes(value)))).toEqual(bodies);
 });
 
 it('после HTTP 422 дочитывает только неразобранный №20 и повторяет реальный CAD-запрос компактно', async () => {
@@ -277,12 +425,15 @@ it('не материализует большую партию целиком, 
   const result = await planWebTurn({ text: 'Построй шкаф по данным вложениям.',
     current: null, history: [], images: photos, sessionId: 'twenty-lazy-large-views' });
   expect(result.kind).toBe('propose');
-  expect(opened).toEqual(photos.map((_, index) => index + 1));
-  const toolCalls = recorded.filter(call => call.name !== 'furniture_read_source');
+  const all = photos.map((_, index) => index + 1);
+  expect(opened).toEqual([...all, ...all]);
+  const toolCalls = recorded.filter(call => !['furniture_read_source', 'furniture_compare_geometry'].includes(call.name));
   for (const { body } of toolCalls) {
     expect(originalUrls(body)).toEqual([]);
     expect(JSON.stringify(body.messages)).toContain('Прочитан источник 20');
   }
+  expect(recorded.filter(call => call.name === 'furniture_compare_geometry')
+    .flatMap(call => originalUrls(call.body).filter(value => bodies.includes(value)))).toEqual(bodies);
 });
 
 it('различает реальный размер запроса и обычную ошибку входных данных', () => {
@@ -301,7 +452,7 @@ it('оставляет явно заказанный один шкаф обыч�
       ...reference, subject: 'Ансамбль прихожей', coverage: 'ensemble',
     });
     if (name === 'furniture_build_casework') {
-      expect(body.tools.some(tool => tool.function.name === 'furniture_build_storage')).toBe(false);
+      expect(body.tools.some(tool => tool.function.name === 'furniture_layout_storage')).toBe(false);
       return completed(name, cabinet);
     }
     throw Error('Неожиданный этап ' + name);
@@ -313,41 +464,91 @@ it('оставляет явно заказанный один шкаф обыч�
   expect(recorded.at(-1)?.name).toBe('furniture_build_casework');
 });
 
-it('собирает прихожую по двум фото через узкий CAD-инструмент с настоящей геометрией и сметой', async () => {
-  const recorded = mockProvider((name, body) => {
-    if (name === 'furniture_read_source') return completed(name,
-      originalUrls(body)[0] === urls[0]
-        ? source('layout', ['Прихожая: два отдельных корпуса, один из них открытый'])
-        : source('appearance', ['Матовые фасады закрытого блока']));
-    if (name === 'furniture_read_reference')
-      return completed(name, { ...reference, subject: 'Мебель по чертежу' });
-    if (name === 'furniture_build_storage') {
-      expect(body.tools.map(tool => tool.function.name)).toEqual([
-        'furniture_build_storage', 'furniture_operations', 'furniture_clarify',
-      ]);
-      expect(originalUrls(body)).toEqual(urls.slice(0, 2));
-      return completed(name, {
-        name: 'Прихожая',
-        blocks: [
-          { id: 'l', name: 'Закрытый шкаф', width: 700, height: 1800, depth: 500,
-            bays: [{ id: 'one', name: 'Отсек', width: 700,
-              zones: [{ id: 'body', name: 'Шкаф', height: 1800, shelves: 2, front: { kind: 'doors', count: 2 } }] }] },
-          { id: 'r', name: 'Открытый корпус', x: 700, width: 500, height: 1800, depth: 500,
-            bays: [{ id: 'one', name: 'Отсек', width: 500,
-              zones: [{ id: 'body', name: 'Зона', height: 1800, shelves: 1 }] }] },
-        ],
-      });
-    }
-    throw Error('Неожиданный этап ' + name);
+it.each(['source-cards', 'aggregate-reference'])(
+  'собирает подтверждённую прихожую отдельными блоками и исправляет только число полок (%s)',
+  async (evidence) => {
+    const blocks: string[] = [];
+    const recorded = mockProvider((name, body) => {
+      if (name === 'furniture_read_source') {
+        const picture = urls.indexOf(originalUrls(body)[0]);
+        if (picture === 0) return completed(name, source('layout', [
+          evidence === 'source-cards'
+            ? 'Прихожая: два отдельных корпуса, один из них открытый'
+            : 'Два вида мебели на чертеже',
+        ]));
+        if (picture === 1) return completed(name, source('appearance', ['Матовые фасады закрытого блока']));
+        return completed(name, source('specification', ['Всего 2 внутренних полки.']));
+      }
+      if (name === 'furniture_read_reference')
+        return completed(name, { ...reference, subject: 'Ансамбль прихожей', coverage: 'ensemble' });
+      expect(body.tools.map(tool => tool.function.name)).toEqual([name]);
+      if (name === 'furniture_layout_storage') {
+        expect(originalUrls(body)).toEqual(urls.slice(0, 3));
+        expect(JSON.stringify(body.messages)).not.toContain('furniture_edit_selection');
+        const inventory = { shelves: 0, rods: 0, drawers: 0, flaps: 0, mirrors: 0 };
+        return completed(name, {
+          name: 'Прихожая',
+          blocks: [
+            { id: 'l', name: 'Закрытый шкаф', x: 0, y: 0, z: 0, width: 700, height: 1800, depth: 500,
+              purpose: 'Закрытое хранение', inventory: { ...inventory, shelves: 2 }, imageNumbers: [1, 2] },
+            { id: 'r', name: 'Открытый корпус', x: 700, y: 0, z: 0, width: 500, height: 1800, depth: 500,
+              purpose: 'Открытое хранение', inventory, imageNumbers: [1] },
+          ],
+        });
+      }
+      if (name === 'furniture_define_storage_block') {
+        const prompt = body.messages.filter(message => message.role === 'user').flatMap(message =>
+          typeof message.content === 'string' ? [message.content] :
+            message.content.flatMap(part => part.type === 'text' ? [part.text] : [])).join('\n');
+        const prefix = 'Блок (зафиксированная компоновка): ';
+        const row = prompt.split('\n').find(line => line.startsWith(prefix));
+        if (!row) throw Error('Нет идентификатора блока в запросе');
+        const block = JSON.parse(row.slice(prefix.length)) as { id: string; width: number };
+        blocks.push(block.id);
+        const left = block.id === 'l';
+        return completed(name, {
+          bays: [{ id: 'one', name: 'Отсек', width: block.width,
+            zones: [{ id: 'body', name: 'Зона хранения', height: 1800, shelves: left ? 2 : 1,
+              ...(left ? { front: { kind: 'doors', count: 2 } } : {}) }] }],
+        });
+      }
+      if (name === 'furniture_adjust_storage') {
+        expect(originalUrls(body)).toEqual([]);
+        expect(JSON.stringify(body.messages)).toContain('внутренних полок по карточке 2, в конструкции 3');
+        return completed(name, {
+          changes: [{ action: 'set', path: ['blocks', 1, 'bays', 0, 'zones', 0, 'shelves'], value: 0 }],
+        });
+      }
+      if (name === 'furniture_review_storage') return completed(name, {views:[{image:2,comparison:'compared',issues:[]}]});
+      throw Error('Неожиданный этап ' + name);
+    });
+    const result = await planWebTurn({ text: 'Сделай по картинкам.',
+      current: null, history: [], images: images.slice(0, 3) });
+    if (result.kind !== 'propose') throw Error(result.text);
+    const { scene, estimate, glb } = compileWebModel(result.spec);
+    expect(scene.bounds.max[0] - scene.bounds.min[0]).toBeCloseTo(1200);
+    expect(scene.panels.filter(panel => panel.role === 'front')).toHaveLength(2);
+    expect(scene.panels.filter(panel => panel.role === 'shelf')).toHaveLength(2);
+    expect(estimate.partCount).toBe(scene.panels.length + (scene.solids?.length ?? 0));
+    expect(estimate.boardAreaM2).toBeGreaterThan(0);
+    expect(glb.toString('ascii', 0, 4)).toBe('glTF');
+    expect(blocks.sort()).toEqual(['l', 'r']);
+    expect(recorded.map(call => call.name)).toEqual([
+      'furniture_read_source', 'furniture_read_source', 'furniture_read_source',
+      ...(evidence === 'aggregate-reference' ? ['furniture_read_reference'] : []),
+      'furniture_layout_storage', 'furniture_define_storage_block', 'furniture_define_storage_block',
+      'furniture_adjust_storage','furniture_review_storage',
+    ]);
+  },
+);
+
+it('оставляет вопрос о составной прихожей информационному маршруту', async () => {
+  const recorded = mockProvider((_name, body) => {
+    expect(body.tools.some(tool => tool.function.name === 'furniture_layout_storage')).toBe(false);
+    return completed('furniture_answer', { text: 'Две отдельные зоны хранения.' });
   });
-  const result = await planWebTurn({ text: 'Сделай по картинкам.',
-    current: null, history: [], images: images.slice(0, 2) });
-  if (result.kind !== 'propose') throw Error(result.text);
-  const { scene, estimate, glb } = compileWebModel(result.spec);
-  expect(scene.bounds.max[0] - scene.bounds.min[0]).toBeCloseTo(1200);
-  expect(scene.panels.filter(panel => panel.role === 'front')).toHaveLength(2);
-  expect(estimate.partCount).toBe(scene.panels.length + (scene.solids?.length ?? 0));
-  expect(estimate.boardAreaM2).toBeGreaterThan(0);
-  expect(glb.toString('ascii', 0, 4)).toBe('glTF');
-  expect(recorded.at(-1)?.name).toBe('furniture_build_storage');
+  const result = await planWebTurn({ text: 'Сколько шкафов в прихожей с двумя отдельными корпусами?',
+    current: null, images: [], history: [] });
+  expect(result.kind).toBe('answer');
+  expect(recorded).toHaveLength(1);
 });

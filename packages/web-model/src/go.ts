@@ -44,6 +44,8 @@ export interface ModelCall {
   modelId?: string;
   stage?: WebStage;
   forceTool?: string;
+  /** A caller that can retry with a smaller representation handles this disconnect itself. */
+  retryConnection?: boolean;
   recovery?: { reasoningEffort: 'high' | 'low' };
   live?: LiveModelCall;
 }

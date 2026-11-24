@@ -19,6 +19,8 @@ export { loadPublishedRates } from './estimate.js';
 import { estimateScene, type RateSnapshot } from './estimate.js';
 import { compileScene } from './scene.js';
 import { makeGlb } from './glb.js';
+import { verifyGlbParts } from './verify-glb.js';
+import { verifySharedSides } from './shared-sides.js';
 import { deriveMotions } from './motion.js';
 import { libraryInstance } from './library.js';
 import type { Scene, WebSpec } from './spec.js';
@@ -47,10 +49,13 @@ export function previewScene(scene: Scene, spec: WebSpec): Scene {
 }
 
 export function compileWebModel(spec: WebSpec, rates?: RateSnapshot | null) {
+  verifySharedSides(spec.modules);
   const scene = compileScene(spec);
+  const glb=makeGlb(scene);
+  verifyGlbParts(glb,scene);
   return {
     scene,
     estimate: estimateScene(scene, spec, rates ?? undefined),
-    glb: makeGlb(scene),
+    glb,
   };
 }

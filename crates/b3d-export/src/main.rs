@@ -49,8 +49,16 @@ fn run() -> Result<(), Box<dyn std::error::Error>> {
 
     let scene = serde_json::from_slice(&input)?;
     let model = native::build(&scene)?;
-    write_file(Path::new(&output), &b3d::write(&model))?;
+    write_file(Path::new(&output), &verified_bytes(&model)?)?;
     Ok(())
+}
+
+fn verified_bytes(model: &b3d::File) -> Result<Vec<u8>, Box<dyn std::error::Error>> {
+    let bytes = b3d::write(model);
+    if &b3d::parse(&bytes)? != model {
+        return Err("B3D readback differs from the native model".into());
+    }
+    Ok(bytes)
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> io::Result<()> {
