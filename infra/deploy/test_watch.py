@@ -257,24 +257,70 @@ class WatchTests(unittest.TestCase):
 
 
 class BrowserSummaryTests(unittest.TestCase):
-    def test_full_requires_valid_free_case_after_only_explicit_upstream_failures(self):
-        report = {
+    def report(self, mode="public"):
+        def phase(number, width, shelves, leaves):
+            return {"revision": {"id": f"revision-{number}", "number": number},
+                    "artifacts": {"dimensions": [width, 720, 400], "leaves": leaves, "shelves": shelves},
+                    "providerCalls": [{"providerId": "opencode-go", "modelId": "glm-5.3-flash", "stage": "planning",
+                                       "status": "completed", "validation": "command-validated"}]}
+
+        return {
             "schema": 1, "origin": "https://cad.peromebel.by", "status": "passed",
-            "mode": "public", "releaseDigest": release("a")["web"].split("@")[1],
+            "mode": mode, "releaseDigest": release("a")["web"].split("@")[1],
             "cases": [
-                {"status": "passed", "editRequested": True, "expectedLeaves": 2, "modelId": "opencode-go/glm"},
-                {"status": "passed", "editRequested": True, "expectedLeaves": 3, "modelId": "opencode-go/glm"},
-                {"status": "unavailable", "editRequested": False, "modelId": "opencode/first",
-                 "providerErrorCode": "PROVIDER_RATE_LIMIT"},
-                {"status": "passed", "editRequested": False, "modelId": "opencode/second"},
+                {"status": "passed", "editRequested": True, "expectedLeaves": count, "firstRevisionPreserved": True,
+                 "modelId": "opencode-go/glm-5.3-flash", "create": phase(1, 600, 1, count), "edit": phase(2, 800, 2, count)}
+                for count in ((2,) if mode == "mini" else (2, 3))
             ],
         }
-        verify_acceptance(report, release("a"), "public")
-        report["cases"][2]["providerErrorCode"] = "MODEL_INVALID"
-        with self.assertRaisesRegex(ReleaseError, "free vision"):
-            verify_acceptance(report, release("a"), "public")
+
+    def test_expected_glm_cases_pass_full_and_mini(self):
+        for mode in ("public", "mini"):
+            verify_acceptance(self.report(mode), release("a"), mode)
         with self.assertRaisesRegex(ReleaseError, "expected release"):
-            verify_acceptance(report, release("b"), "public")
+            verify_acceptance(self.report(), release("b"), "public")
+
+    def test_full_rejects_duplicate_images_and_extra_cases(self):
+        report = self.report()
+        report["cases"][1]["expectedLeaves"] = 2
+        with self.assertRaisesRegex(ReleaseError, "required source images"):
+            verify_acceptance(report, release("a"), "public")
+        report = self.report()
+        report["cases"].append({"status": "passed", "modelId": "opencode/optional"})
+        with self.assertRaisesRegex(ReleaseError, "required source images"):
+            verify_acceptance(report, release("a"), "public")
+
+    def test_every_phase_requires_exact_model_and_validated_cad(self):
+        for mode in ("public", "mini"):
+            for phase in ("create", "edit"):
+                with self.subTest(mode=mode, phase=phase):
+                    report = self.report(mode)
+                    calls = report["cases"][0][phase]["providerCalls"]
+                    calls.append({**calls[0], "modelId": "glm-other", "status": "failed"})
+                    with self.assertRaisesRegex(ReleaseError, f"{phase}.*receipts"):
+                        verify_acceptance(report, release("a"), mode)
+                    report["cases"][0][phase]["providerCalls"] = []
+                    with self.assertRaisesRegex(ReleaseError, f"{phase}.*receipts"):
+                        verify_acceptance(report, release("a"), mode)
+
+    def test_case_requires_both_changes_and_preserved_original(self):
+        report = self.report()
+        case = report["cases"][1]
+        case["modelId"] = "opencode-go/alternate"
+        with self.assertRaisesRegex(ReleaseError, "cabinet case"):
+            verify_acceptance(report, release("a"), "public")
+        case["modelId"] = "opencode-go/glm-5.3-flash"
+        edit = case.pop("edit")
+        with self.assertRaisesRegex(ReleaseError, "Missing browser QA edit"):
+            verify_acceptance(report, release("a"), "public")
+        case["edit"] = edit
+        edit["artifacts"]["shelves"] = 1
+        with self.assertRaisesRegex(ReleaseError, "requested width, leaves and shelves"):
+            verify_acceptance(report, release("a"), "public")
+        edit["artifacts"]["shelves"] = 2
+        case["firstRevisionPreserved"] = False
+        with self.assertRaisesRegex(ReleaseError, "preserve the original"):
+            verify_acceptance(report, release("a"), "public")
 
 
 if __name__ == "__main__":

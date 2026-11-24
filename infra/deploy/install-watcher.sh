@@ -4,6 +4,7 @@ set -euo pipefail
 source_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 root=/opt/pero-cad
 for file in web.env opencode.env db.env go.env acceptance.invite; do test -s "$root/secrets/$file"; done
+python3 "$source_dir/bootstrap-secrets.py"
 install -d -m 700 "$root/deploy" "$root/state" "$root/reports"
 for file in watch.py accept-release.sh check-provider.py check-provider.mjs verify-migrated-project.mjs; do
   install -m 700 "$source_dir/$file" "$root/deploy/$file"

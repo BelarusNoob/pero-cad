@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const help = 'Usage: node scripts/web-live-check.mjs --base-url URL --mode ci|mini|public\n' +
-  'Optional: --output DIR --digest sha256:HEX --model ID --free-model ID --leaves 2|3 --idle-seconds N\n' +
+  'Optional: --output DIR --digest sha256:HEX --leaves 2|3 --idle-seconds N\n' +
   'Provide the invitation through PERO_ACCEPTANCE_INVITE_FILE or PERO_ACCEPTANCE_INVITE.\n' +
   'Use PERO_ACCEPTANCE_CHROME to point at an installed Chrome executable.';
 const modes = new Set(['ci', 'mini', 'public']);
@@ -35,8 +35,7 @@ try {
   const { values } = parseArgs({ options: {
     help: { type: 'boolean', short: 'h' },
     'base-url': { type: 'string' }, mode: { type: 'string', default: 'mini' },
-    output: { type: 'string' }, digest: { type: 'string' }, model: { type: 'string' },
-    'free-model': { type: 'string' }, leaves: { type: 'string', default: '2' },
+    output: { type: 'string' }, digest: { type: 'string' }, leaves: { type: 'string', default: '2' },
     'idle-seconds': { type: 'string', default: '300' },
   } });
   if (values.help) {
@@ -51,8 +50,6 @@ try {
     if (![2, 3].includes(miniLeaves)) throw new Error('--leaves must be 2 or 3.');
     if (!Number.isSafeInteger(idleSeconds) || idleSeconds < 10 || idleSeconds > 7200)
       throw new Error('Set an inactivity interval of 10 to 7200 seconds.');
-    if (mode === 'ci' && values.model && values.model !== 'opencode/qa-vision')
-      throw new Error('CI is restricted to the deterministic local model.');
     const output = resolve(values.output ?? join('evidence', 'private', 'web-acceptance', new Date().toISOString().slice(0, 10) + '-' + randomUUID().slice(0, 8)));
     const filename = join(output, 'acceptance.json');
     await mkdir(output, { recursive: true });
@@ -76,7 +73,7 @@ try {
     }
     const browser = await import('./acceptance/browser/driver.mjs');
     await browser.runBrowserAcceptance({ mode, base, output, idleMs: idleSeconds * 1000, miniLeaves,
-      model: values.model, freeModel: values['free-model'], chrome: process.env.PERO_ACCEPTANCE_CHROME, probe, record }, invite, report);
+      chrome: process.env.PERO_ACCEPTANCE_CHROME, probe, record }, invite, report);
     report.status = 'passed';
     report.finishedAt = new Date().toISOString();
     await record();

@@ -26,6 +26,10 @@ const counts: Record<string, number> = {
   сорок: 40, сорока: 40,
 };
 const ones = Object.keys(counts).filter(key => counts[key] > 0 && counts[key] < 10).join('|');
+const ordinals: Record<string, number> = {
+  первую: 1, вторую: 2, третью: 3, четвертую: 4, пятую: 5,
+  шестую: 6, седьмую: 7, восьмую: 8, девятую: 9, десятую: 10,
+};
 const quantity = '(?:\\d{1,3}|(?:двадцать|двадцати|тридцать|тридцати)\\s+(?:' + ones + ')|' + Object.keys(counts).join('|') + ')';
 const shelves = '(?:полк(?:а|у|и|ой|ами|ах|е)|полок)';
 const qualifiers = '(?:(?:общ\\p{L}*|внутренн\\p{L}*|горизонтальн\\p{L}*|дополнительн\\p{L}*)\\s+)*';
@@ -35,6 +39,7 @@ const set = 'доведи|доведите|довести|измени|изме�
 const actions = plus + '|' + minus + '|' + set + '|замени\\p{L}*|поменяй\\p{L}*|переделай\\p{L}*|покрась\\p{L}*|заменить|перенес\\p{L}*|перемест\\p{L}*|сделай\\p{L}*|установи\\p{L}*|нарежь|углуби|просверли\\p{L}*';
 const separator = new RegExp('\\.(?!\\d)|[!?;\\n]|\\s+(?:и|затем|также|плюс)\\s+(?=(?:' + actions + ')(?!\\p{L}))', 'u');
 const relative = new RegExp('^\\s*(?:пожалуйста[\\s,]+)?(' + plus + '|' + minus + ')(?!\\p{L})\\s+(?:(?:еще|дополнительно)\\s+)?(?:(' + quantity + ')\\s+)?' + qualifiers + '(' + shelves + ')(?!\\p{L})', 'u');
+const ordinalAdd = new RegExp('^\\s*(?:' + plus + ')\\s+(?:еще\\s+)?(\\d{1,2}-ю|' + Object.keys(ordinals).join('|') + ')\\s+' + qualifiers + 'полку(?!\\p{L})', 'u');
 const absolute = [
   new RegExp('^\\s*(?:' + set + ')\\s+(?:(?:число|количество)\\s+)?' + qualifiers + shelves + '\\s+до\\s+(' + quantity + ')(?![\\p{L}\\p{N}])', 'u'),
   new RegExp('^\\s*(?:сделай|сделайте|оставь|оставьте|установи|установите|доведи\\s+до)\\s+(?:(?:всего|ровно)\\s+)?(' + quantity + ')\\s+' + qualifiers + shelves + '(?!\\p{L})', 'u'),
@@ -71,14 +76,16 @@ export function requestedCabinetEdit(text: string, current: WebSpec | null): Con
     if (!part.trim()) continue;
     const offset = relative.exec(part);
     const total = absolute.map(expression => expression.exec(part)).find(Boolean);
-    if (offset || total) {
+    const numbered = ordinalAdd.exec(part);
+    if (offset || total || numbered) {
       changesShelves = true;
-      const match = total ?? offset!;
-      const count = total ? valueOf(total[1]) : offset?.[2] ? valueOf(offset[2]) : /полку$/u.test(offset?.[3] ?? '') ? 1 : undefined;
-      if (count !== undefined) rules.push(total ? { kind: 'count', value: count } :
+      const match = total ?? numbered ?? offset!;
+      const count = total ? valueOf(total[1]) : numbered ? ordinals[numbered[1]] ?? Number.parseInt(numbered[1], 10) :
+        offset?.[2] ? valueOf(offset[2]) : /полку$/u.test(offset?.[3] ?? '') ? 1 : undefined;
+      if (count !== undefined) rules.push(total || numbered ? { kind: 'count', value: count } :
         { kind: 'delta', value: new RegExp('^(?:' + minus + ')$', 'u').test(offset![1]) ? -count : count });
       const residual = part.slice(match[0].length).replace(/^[«»",\s]+|[«»",\s]+$/gu, '');
-      if (count === undefined || residual && !/^(?:в|у|для)\s+(?:(?:этом|этом же|этого|этого же|данном)\s+)?(?:модуле|модуля|шкафу|шкафа|корпусе|корпуса)$/u.test(residual)) {
+      if (count === undefined || residual && !/^(?:в|у|для)\s+(?:(?:этом|этом же|этого|этого же|данном)\s+)?(?:модуле|модуля|шкаф|шкафу|шкафа|корпус|корпусе|корпуса)$/u.test(residual)) {
         onlyParameters = false;
         additional ||= otherPart.test(residual) || otherAction.test(residual);
       }

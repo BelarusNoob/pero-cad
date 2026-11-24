@@ -64,11 +64,6 @@ if [[ -s "$root/secrets/probe" ]]; then
   proof+=(--mount "type=bind,src=$root/secrets/probe,dst=/run/qa/probe,readonly"
     --env PERO_ACCEPTANCE_PROBE_FILE=/run/qa/probe)
 fi
-options=()
-if [[ "$mode" == public && -n "${PERO_ACCEPTANCE_FREE_MODEL:-}" ]]; then
-  options+=(--free-model "$PERO_ACCEPTANCE_FREE_MODEL")
-fi
-
 docker run --rm --name "$qa_name" --user 0:0 --init --shm-size=1g --cap-drop ALL --security-opt no-new-privileges \
   --read-only --tmpfs /tmp:rw,nosuid --env HOME=/tmp \
   "${source_mount[@]}" --mount "$deps_mount,readonly" \
@@ -76,4 +71,4 @@ docker run --rm --name "$qa_name" --user 0:0 --init --shm-size=1g --cap-drop ALL
   --env PERO_ACCEPTANCE_INVITE_FILE=/run/qa/invite \
   --mount "type=bind,src=$output,dst=/acceptance" "${proof[@]}" \
   -w /qa "$browser" node scripts/web-live-check.mjs --base-url "$base_url" --mode "$mode" \
-  --digest "${image##*@}" --output /acceptance "${options[@]}" >"$output/browser.log" 2>&1
+  --digest "${image##*@}" --output /acceptance >"$output/browser.log" 2>&1

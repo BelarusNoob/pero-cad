@@ -4,5 +4,6 @@
 !infra/Dockerfile.opencode.dockerignore
 !infra/opencode-free.json
 !infra/opencode/
+!infra/opencode/LICENSE
 !infra/opencode/package.json
 !infra/opencode/package-lock.json

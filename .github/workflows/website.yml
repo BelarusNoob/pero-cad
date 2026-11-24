@@ -80,7 +80,7 @@ jobs:
             bash scripts/ci/install-registry-tools.sh
           fi
           npm ci --no-audit --no-fund --prefix scripts/acceptance/browser
-          node --test scripts/acceptance/acceptance.test.mjs
+          node --test scripts/acceptance/*.test.mjs
           npm exec --prefix scripts/acceptance/browser -- playwright install --with-deps chromium
       - id: load
         name: Load the exact OCI digest for browser acceptance

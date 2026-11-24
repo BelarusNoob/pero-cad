@@ -11,6 +11,7 @@ const session = `/session/${id}`;
 
 vi.mock('../src/model-catalog.js', () => ({
   runtimeUrl: () => 'http://native-standin',
+  runtimeProtocol: () => 1,
   runtimeHeaders: () => ({}),
   freeRuntimeModel: async () => ({ variants: [], model: { vision: true } }),
   noteFreeLimit: vi.fn(),

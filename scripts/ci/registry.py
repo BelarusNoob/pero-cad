@@ -43,6 +43,7 @@ BUILD_INPUTS = (
     "infra/Dockerfile.opencode",
     "infra/Dockerfile.opencode.dockerignore",
     "infra/opencode-free.json",
+    "infra/opencode/LICENSE",
     "infra/opencode/package-lock.json",
     "infra/opencode/package.json",
 )

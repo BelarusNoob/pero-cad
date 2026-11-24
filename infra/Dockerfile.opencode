@@ -1,12 +1,24 @@
-FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS distribution
 WORKDIR /opt/opencode
 COPY infra/opencode/package.json infra/opencode/package-lock.json ./
 RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --no-audit --no-fund
-ENV HOME=/home/node OPENCODE_CONFIG=/opt/pero/opencode.json OPENCODE_DISABLE_AUTOUPDATE=1
-ENV PATH=/opt/opencode/node_modules/.bin:$PATH
+# The official npm postinstall selects the native binary for this libc and CPU.
+RUN mkdir /distribution /distribution/docs \
+    && install -m 0755 node_modules/@opencode/cli/bin/opencode.exe /distribution/opencode \
+    && cp node_modules/@opencode/cli/package.json /distribution/docs/npm-package.json \
+    && for package in node_modules/@opencode/cli*; do \
+        for notice in "$package"/LICENSE* "$package"/NOTICE* "$package"/COPYING*; do \
+          if [ -f "$notice" ]; then cp "$notice" "/distribution/docs/${package##*/}-${notice##*/}"; fi; \
+        done; \
+      done
+
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 WORKDIR /workspace
-COPY infra/opencode-free.json /opt/pero/opencode.json
+COPY --from=distribution /distribution/opencode /usr/local/bin/opencode
+COPY --from=distribution /distribution/docs/ /usr/share/doc/opencode/
+COPY infra/opencode/LICENSE /usr/share/doc/opencode/LICENSE
+COPY infra/opencode-free.json /etc/opencode/opencode.json
 RUN chown node:node /workspace
 USER node
 EXPOSE 4096
-CMD ["opencode","serve","--pure","--hostname","0.0.0.0","--port","4096"]
+CMD ["opencode","serve","--hostname","0.0.0.0","--port","4096"]

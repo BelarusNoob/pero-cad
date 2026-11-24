@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { countFixtureDoors, decodePng, designPrompt, sketchName, wardrobeSketch } from './fixtures.mjs';
 import { inspectB3d, inspectGlb, inspectStudioPng } from './artifacts.mjs';
-import { releaseProbeHeaders, upstreamUnavailable, verifyReceipt } from './browser/driver.mjs';
+import { acceptanceModel, releaseProbeHeaders, verifyReceipt } from './browser/driver.mjs';
 
 test('the rendered sketches differ in the leaf count and carry no textual answer', () => {
   const a = wardrobeSketch(2), b = wardrobeSketch(3);
@@ -49,12 +49,17 @@ test('the release probe is scoped to the exact production HTTPS origin', () => {
     assert.deepEqual(releaseProbeHeaders(url, 'test'), {});
 });
 
-test('the free model can only be retried after an explicit final upstream failure', () => {
-  const attempt = (status, lastStatus, errorCode) => ({ create: { activity: { status },
-    providerCalls: [{ status: 'failed', errorCode: 'PROVIDER_RATE_LIMIT' }, { status: lastStatus, errorCode }] } });
-  assert.equal(upstreamUnavailable(attempt('error', 'failed', 'PROVIDER_RATE_LIMIT')), 'PROVIDER_RATE_LIMIT');
-  assert.equal(upstreamUnavailable(attempt('error', 'failed', 'MODEL_UNAVAILABLE')), 'MODEL_UNAVAILABLE');
-  assert.equal(upstreamUnavailable(attempt('error', 'completed')), undefined);
-  assert.equal(upstreamUnavailable(attempt('ready', 'failed', 'PROVIDER_RATE_LIMIT')), undefined);
-  assert.equal(upstreamUnavailable(attempt('error', 'failed', 'MODEL_INVALID')), undefined);
+test('live uses the exact default Go model and isolated CI uses only its deterministic model', () => {
+  const go = { id: 'opencode-go/glm-5.3-flash', provider: 'opencode-go', available: true, vision: true };
+  const fake = { ...go, id: 'opencode/qa-vision', provider: 'opencode' };
+  const other = { ...go, id: 'opencode-go/other' };
+  const catalogue = { defaultId: go.id, models: [other, fake, go] };
+  for (const mode of ['public', 'mini']) {
+    assert.equal(acceptanceModel(mode, catalogue), go);
+    assert.throws(() => acceptanceModel(mode, { ...catalogue, defaultId: other.id }), /default live model/u);
+    assert.throws(() => acceptanceModel(mode, { ...catalogue, models: [other, fake, { ...go, available: false }] }), /unavailable/u);
+    assert.throws(() => acceptanceModel(mode, { ...catalogue, models: [other, fake, { ...go, provider: 'opencode' }] }), /unavailable/u);
+  }
+  assert.equal(acceptanceModel('ci', catalogue), fake);
+  assert.throws(() => acceptanceModel('ci', { ...catalogue, models: [go] }), /unavailable/u);
 });

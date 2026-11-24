@@ -1,5 +1,5 @@
 import { setTimeout as delay } from 'node:timers/promises';
-import { freeRuntimeModel, runtimeUrl, runtimeHeaders, noteFreeLimit } from './model-catalog.js';
+import { freeRuntimeModel, runtimeUrl, runtimeHeaders, runtimeProtocol, noteFreeLimit } from './model-catalog.js';
 import { modelError } from './spec.js';
 import type { ModelCall, ProviderMessage, ReceiveProviderMessage } from './go.js';
 import { beginProviderReceipt, type ProviderReceiptAttempt } from './provider-receipt.js';
@@ -7,6 +7,7 @@ import type { PublicModelProgress } from './public-progress.js';
 import { eventData } from './provider-stream.js';
 import { isProviderError, isRateLimitStatus, modelOutputLimit, tokenCount } from './model-limit.js';
 import { createInferenceWatchdog } from './inference-watchdog.js';
+import { runFreeV2Session } from './free-v2.js';
 
 const STATUS_POLL_MS = 2_200;
 const SHORT_CALL_MS = 240_000;
@@ -224,9 +225,12 @@ export async function callFreeModel(
   const watchdog = createInferenceWatchdog(call.deadline);
   let attempt: ProviderReceiptAttempt | undefined;
   try {
-    const raw = await runFreeSession(call, modelId, progress, watchdog, async model => {
+    const beforePrompt = async (model: string) => {
       attempt = await beginProviderReceipt('opencode', model, call.stage ?? call.live?.stage);
-    });
+    };
+    const raw = runtimeProtocol() === 2
+      ? await runFreeV2Session(call, modelId, await untilAbort(freeRuntimeModel(modelId), watchdog.signal), progress, watchdog, beforePrompt)
+      : await runFreeSession(call, modelId, progress, watchdog, beforePrompt);
     const accepted = receive?.(raw, !!attempt);
     const receipt = attempt;
     attempt = undefined;

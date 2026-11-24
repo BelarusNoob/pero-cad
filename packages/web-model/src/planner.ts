@@ -592,7 +592,7 @@ export async function planWebTurn(requested: WebTurnInput): Promise<WebTurnResul
   return verified.changed ? {...result,spec:verified.spec,text:result.text+'\nПосле проверки направления по CAD. '+caption} : result;
 }
 
-async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean): Promise<WebTurnResult> {
+async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, pendingEdit?: string): Promise<WebTurnResult> {
   const resolved=resolveRetry(requested);
   const resuming=resolved!==requested;
   const replacement=resolved.current && !asksForInformation(resolved.text) && !generalEditRequest(resolved.text,resolved.current);
@@ -633,7 +633,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean):
     if(revision?.additionalChange){
       const remaining=await planTurn({...input,current:revision.kind==='propose'?revision.spec:input.current,
         history:[],text:'Исходная просьба: '+input.text+'\nУже выполненные действия: '+revision.text+
-        '\nЗаверши только оставшуюся часть просьбы: '+revision.additionalChange},true);
+        '\nЗаверши только оставшуюся часть просьбы: '+revision.additionalChange},true,revision.additionalChange);
       if(remaining.kind==='propose')return {...remaining,text:[revision.kind==='propose'?revision.text:'',remaining.text].filter(Boolean).join('\n')};
       if(remaining.kind==='answer'&&revision.kind==='propose')return {kind:'propose',spec:revision.spec,text:revision.text+'\n'+remaining.text};
       return remaining;
@@ -646,9 +646,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean):
     if (!input.current) throw modelError('MODEL_INVALID', 'Проект ещё не содержит объектов.');
     return (beforeScene ??= compileScene(input.current));
   };
-  const cabinet = requestedCabinetEdit(input.text, input.current);
-  if (input.current?.modules.length && cabinet.changesShelves && !cabinet.shelves.length)
-    return { kind: 'clarify', text: 'Уточните, сколько полок добавить, убрать или оставить в корпусе.' };
+  const cabinet = requestedCabinetEdit(pendingEdit ?? input.text, input.current);
   if (input.current?.modules.length && cabinet.shelves.length && !cabinet.moduleId)
     return { kind: 'clarify', text: 'Какому корпусу изменить полки? Укажите его название или идентификатор.' };
   if (input.current?.modules.length && cabinet.conflict)

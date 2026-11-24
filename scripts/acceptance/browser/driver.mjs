@@ -17,7 +17,7 @@ export function releaseProbeHeaders(url, probe) {
   return probe && new URL(url).origin === production ? { 'X-Pero-Release-Probe': probe } : {};
 }
 
-async function installProbe(context, page, base, probe) {
+export async function installProbe(context, page, base, probe) {
   if (!probe) return;
   assert.equal(base.origin, production);
   const cdp = await context.newCDPSession(page);
@@ -346,7 +346,6 @@ async function exerciseCase(page, config, entry, model, directory) {
   assert.equal(first.number, 1);
   const before = await captureRevision(page, config, first, { width: 600, shelves: 1, doors: entry.expectedLeaves }, directory, 'initial');
   original.artifacts = before.data;
-  if (!entry.editRequested) return;
   const update = entry.edit = {};
   const updated = await submit(page, config, project, model, editPrompt, undefined, update);
   assert.equal(updated.number, 2);
@@ -374,32 +373,25 @@ async function exerciseCase(page, config, entry, model, directory) {
   entry.png = await verifyRender(page, directory);
 }
 
-export function upstreamUnavailable(entry) {
-  if (entry.create?.activity?.status !== 'error') return undefined;
-  const lastCall = entry.create.providerCalls?.at(-1);
-  return lastCall?.status === 'failed' && ['PROVIDER_RATE_LIMIT', 'MODEL_UNAVAILABLE'].includes(lastCall.errorCode)
-    ? lastCall.errorCode : undefined;
+export function acceptanceModel(mode, catalogue) {
+  const ci = mode === 'ci';
+  const provider = ci ? 'opencode' : 'opencode-go';
+  const id = ci ? 'opencode/qa-vision' : 'opencode-go/glm-5.3-flash';
+  if (!ci) assert.equal(catalogue.defaultId, id, 'The default live model must be OpenCode Go GLM-5.3-Flash.');
+  const model = catalogue.models.find(model => model.id === id && model.provider === provider &&
+    model.available && model.vision && model.chat !== false);
+  assert.ok(model, `The required vision model (${id}) is unavailable.`);
+  return model;
 }
 
-async function runCase(page, config, report, model, leaves, edit, allowUnavailable = false) {
+async function runCase(page, config, report, model, leaves) {
   const key = 'case-' + String(report.cases.length + 1).padStart(2, '0');
-  const entry = { key, expectedLeaves: leaves, modelId: model.id, editRequested: edit, status: 'running' };
+  const entry = { key, expectedLeaves: leaves, modelId: model.id, editRequested: true, status: 'running' };
   report.cases.push(entry);
-  try {
-    await exerciseCase(page, config, entry, model, join(config.output, key));
-  } catch (error) {
-    const reason = allowUnavailable && upstreamUnavailable(entry);
-    if (!reason) throw error;
-    entry.status = 'unavailable';
-    entry.providerErrorCode = reason;
-    await config.record();
-    console.log(key + ' unavailable (' + model.id + ', ' + reason + ').');
-    return false;
-  }
+  await exerciseCase(page, config, entry, model, join(config.output, key));
   entry.status = 'passed';
   await config.record();
   console.log(key + ' passed (' + model.id + ').');
-  return true;
 }
 
 export async function runBrowserAcceptance(config, invite, report) {
@@ -415,23 +407,9 @@ export async function runBrowserAcceptance(config, invite, report) {
       await installProbe(context, page, config.base, config.probe);
       await login(page, config.base, invite);
       const catalogue = await (await get(page, config.base, '/api/web/models')).json();
-      const available = catalogue.models.filter(model => model.available && model.vision && model.chat !== false);
-      const chosenId = config.model ?? (config.mode === 'ci' ? 'opencode/qa-vision' : catalogue.defaultId);
-      const chosen = available.find(model => model.id === chosenId);
-      assert.ok(chosen, 'The requested primary vision model is not available.');
-      if (config.mode !== 'ci') assert.equal(chosen.provider, 'opencode-go', 'Primary live acceptance uses OpenCode Go.');
-      const isVl = model => /(?:^|[^a-z0-9])(?:vl|vision)(?:$|[^a-z0-9])/iu.test(model.id + ' ' + model.name);
-      const free = config.mode === 'public' ? available.filter(model => model.free && model.provider === 'opencode' &&
-        (!config.freeModel || model.id === config.freeModel)).sort((a, b) => Number(isVl(b)) - Number(isVl(a))) : [];
-      if (config.mode === 'public') assert.ok(free.length, 'No available free vision model for initial acceptance.');
+      const chosen = acceptanceModel(config.mode, catalogue);
       const fixtures = config.mode === 'mini' ? [config.miniLeaves] : [2, 3];
-      for (const leaves of fixtures) await runCase(page, config, report, chosen, leaves, true);
-      let verifiedFree = false;
-      for (const model of free) {
-        verifiedFree = await runCase(page, config, report, model, 2, false, !config.freeModel);
-        if (verifiedFree) break;
-      }
-      if (config.mode === 'public') assert.ok(verifiedFree, 'No available free model completed a valid vision case.');
+      for (const leaves of fixtures) await runCase(page, config, report, chosen, leaves);
       assert.equal(pageErrors, 0, 'A browser page error interrupted the acceptance run.');
       report.pageErrors = pageErrors;
     } finally {

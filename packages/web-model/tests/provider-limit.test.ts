@@ -182,6 +182,7 @@ it('различает native MessageOutputLengthError и 429, даёт явны
   const native = 'limit-fixture-free';
   const modelId = 'opencode/' + native;
   vi.stubEnv('PERO_OPENCODE_URL', origin);
+  vi.stubEnv('PERO_OPENCODE_PROTOCOL', '1');
   vi.stubEnv('PERO_OPENCODE_PASSWORD', undefined);
   const bodies: { model: { providerID: string; modelID: string }; variant?: string; format: { schema: object } }[] = [];
   const mock = vi.fn(async (url: string, init?: RequestInit) => {

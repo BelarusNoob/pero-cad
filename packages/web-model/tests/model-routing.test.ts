@@ -24,6 +24,7 @@ afterEach(() => {
 
 it('использует выбранную бесплатную модель для фото, уточнения, планирования и визуальной сверки', async () => {
   vi.stubEnv('PERO_OPENCODE_URL', origin);
+  vi.stubEnv('PERO_OPENCODE_PROTOCOL', '1');
   vi.stubEnv('PERO_OPENCODE_PASSWORD', undefined);
   const completions = [
     reference, reference,

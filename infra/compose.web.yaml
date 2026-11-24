@@ -27,7 +27,8 @@ services:
       API_PORT: 8787
       BAZIS_B3D_EXPORTER: /usr/local/bin/pero-b3d-export
       PERO_OPENCODE_URL: http://opencode:4096
-      PERO_OPENCODE_USERNAME: pero
+      PERO_OPENCODE_PROTOCOL: "2"
+      PERO_OPENCODE_USERNAME: opencode
       PERO_OPENCODE_PASSWORD: ${PERO_OPENCODE_PASSWORD:?Run npm run web:setup}
       PERO_TEXTURE_DIR: /catalog/textures
     volumes:
@@ -46,10 +47,7 @@ services:
       dockerfile: infra/Dockerfile.opencode
     init: true
     environment:
-      OPENCODE_SERVER_USERNAME: pero
-      OPENCODE_SERVER_PASSWORD: ${PERO_OPENCODE_PASSWORD:?Run npm run web:setup}
-      # OpenCode 1.19.6 takes min(model.limit.output, this cap). Leave the model's own limit in control.
-      OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX: "9007199254740991"
+      OPENCODE_PASSWORD: ${PERO_OPENCODE_PASSWORD:?Run npm run web:setup}
     tmpfs:
       - /home/node/.local:uid=1000,gid=1000,mode=0700
       - /home/node/.cache:uid=1000,gid=1000,mode=0700

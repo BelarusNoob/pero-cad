@@ -3,7 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 const goUrl = 'https://opencode.ai/inference/go/v1/models';
 const publicUrl = 'https://opencode.ai/inference/v1/models';
 const nativeBase = 'http://opencode-runtime.invalid';
-const nativeUrl = nativeBase + '/config/providers';
+const nativeUrl = nativeBase + '/api/model?types=chat';
 const id = 'glm-5.3-flash';
 const fallback = { context: 1_000_000, output: 131_072 };
 const row = (context: unknown, output: unknown, model = id) => ({ id: model, limit: { context, output } });
@@ -12,7 +12,7 @@ function endpoints(go: () => Response | Promise<Response>) {
   const fetch = vi.fn<typeof globalThis.fetch>(async (url) => {
     if (url === goUrl) return go();
     if (url === publicUrl) return Response.json({ data: [] });
-    if (url === nativeUrl) return Response.json({ providers: [{ id: 'opencode', models: {} }] });
+    if (url === nativeUrl) return Response.json({ location: { directory: '/workspace' }, data: [] });
     throw new Error('Unexpected URL ' + url);
   });
   vi.stubGlobal('fetch', fetch);
