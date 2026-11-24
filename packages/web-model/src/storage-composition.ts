@@ -1,0 +1,526 @@
+import { createHash } from 'node:crypto';
+import { rotateY, transformedAabb, yawMatrix } from '@bazis/geometry';
+import { z } from 'zod';
+import { axes, rectangle } from './contours.js';
+import { compileScene } from './scene.js';
+import { material, modelError, moduleSchema, webSpecSchema, type Frame, type FreePanel, type Module, type Plane,
+  type Segment, type Vec2, type Vec3, type WebSpec } from './spec.js';
+
+const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u);
+const caption = z.string().trim().min(1).max(140);
+const mm = z.number().finite().positive().max(12_000);
+const coordinate = z.number().finite().min(-24_000).max(24_000).default(0);
+const offset = z.number().finite().min(0).max(24_000).default(0);
+const count = (max: number) => z.number().int().min(1).max(max);
+const placement = {
+  id, name: caption, x: coordinate.optional(), y: coordinate, z: coordinate,
+  yaw: moduleSchema.shape.yaw.describe('Поворот всего блока вокруг вертикали. Не меняет локальные размеры или направление открывания.'),
+};
+const finishes = z.object({
+  boardMaterial: id.optional(), frontMaterial: id.optional(), backMaterial: id.optional(), edgeMaterial: id.optional(),
+  exteriorMaterial: id.optional().describe('Плита той же толщины для наружных боковин и крышки.'),
+  plinthMaterial: id.optional().describe('Отделка цоколя, плитный материал той же толщины.'),
+}).strict();
+const hardwareArticle = z.string().trim().min(1).max(120).optional();
+const facePull = z.object({
+  kind: z.enum(['edge', 'bar']),
+  length: mm.max(3000), width: mm.max(100).default(16), projection: mm.max(100).default(22),
+  orientation: z.enum(['vertical', 'horizontal']).default('vertical'),
+  side: z.enum(['free', 'left', 'right']).default('free'),
+  materialId: id.default('metal-aluminum-graphite'), sku: hardwareArticle,
+}).strict();
+const front = z.object({
+  kind: z.enum(['open', 'doors', 'mirror', 'flap', 'drawers']),
+  count: count(12).optional().describe('Количество равных створок или ящиков в зоне. Для откидных створок — число независимых фасадов в горизонтальном ряду.'),
+  materialId: id.optional().describe('Материал фасада; для зеркальной двери — материал несущей плиты под стеклом.'),
+  mirrorMaterialId: id.optional().describe('Материал зеркального стекла только для kind=mirror.'),
+  hinge: z.enum(['top', 'bottom']).optional().describe('Горизонтальная ось откидной створки. По умолчанию снизу.'),
+  boxMaterialId: id.optional(), bottomMaterialId: id.optional(),
+  travel: mm.optional().describe('Ход ящика в мм. Не задавай, если он не подтверждён.'),
+  pull: facePull.optional().describe('Торцевая ручка или отдельная ручка-скоба, крепится к каждой створке зоны.'),
+}).strict();
+const rod = z.object({
+  y: mm.describe('Высота оси штанги от низа зоны, мм.'),
+  z: mm.optional().describe('Расстояние оси штанги от фасадной плоскости, мм. Пропусти для установки по середине свободной глубины.'),
+  diameter: mm.max(100).default(25), materialId: id.default('metal-stainless'), sku: hardwareArticle,
+}).strict();
+const zone = z.object({
+  id, name: caption,
+  height: mm.describe('Наружная высота зоны, считая до оси горизонтальной перегородки, мм.'),
+  shelves: z.union([z.number().int().min(0).max(40), z.array(mm).max(40)]).default(0)
+    .describe('Количество равномерных полок или высоты нижних плоскостей полок от низа зоны. Перегородки между зонами в это число не включаются.'),
+  front: front.optional(),
+  rods: z.array(rod).max(12).optional(),
+}).strict();
+const bay = z.object({
+  id, name: caption,
+  width: mm.describe('Наружная ширина колонки до оси общей перегородки. Сумма bay.width равна block.width.'),
+  zones: z.array(zone).min(1).max(20).describe('Зоны снизу вверх. Сумма их высот равна block.height минус цоколь и общая антресоль.'),
+}).strict();
+const block = z.object({
+  ...placement, width: mm.min(100), height: mm.min(100), depth: mm.min(60),
+  plinth: z.number().finite().min(0).max(300).default(0).describe('Высота цоколя входит в общую высоту блока.'),
+  back: z.boolean().default(true), finishes: finishes.optional(),
+  bays: z.array(bay).min(1).max(20),
+  topTier: zone.optional().describe('Общая антресоль на всю ширину этого блока. Её высота входит в block.height.'),
+}).strict();
+const slats = z.object({
+  count: count(120), width: mm, projection: mm.max(100), materialId: id,
+  spacing: mm.optional().describe('Шаг центров; при отсутствии рейки равномерно распределяются по панели.'),
+}).strict();
+const hookRow = z.object({
+  count: count(40), x: offset, y: offset,
+  width: mm.optional().describe('Ширина занятой области вдоль панели. Если отсутствует, до правой кромки.'),
+  hookWidth: mm.max(160).default(20), height: mm.max(160).default(50), projection: mm.max(160).default(38),
+  spacing: mm.optional(), materialId: id.default('metal-stainless'), sku: hardwareArticle,
+  mountRail: z.object({ height: mm.max(180), thickness: mm.max(60), materialId: id }).strict().optional(),
+}).strict();
+const wallShelf = z.object({
+  id, name: caption, x: offset, y: offset,
+  width: mm, depth: mm, thickness: mm.max(150).optional(), materialId: id, edgeMaterial: id.optional(),
+}).strict();
+const wallPanel = z.object({
+  ...placement, x: coordinate, width: mm, height: mm, materialId: id,
+  thickness: mm.max(150).optional(), backingMaterialId: id.optional(),
+  slats: slats.optional(), hookRows: z.array(hookRow).max(8).optional(), shelves: z.array(wallShelf).max(16).optional(),
+}).strict();
+
+export const storageCompositionSchema = z.object({
+  name: caption, finishes: finishes.optional(),
+  blocks: z.array(block).min(1).max(24).describe(
+    'Положение блоков задаётся в мировых миллиметрах. Напольные блоки без x ставятся слева направо. Отдельная общая антресоль над несколькими корпусами может быть своим блоком с указанной высотой y. Открытую стеновую нишу над скамьёй задавай настенной панелью над отдельным низким блоком.',
+  ),
+  wallPanels: z.array(wallPanel).max(20).optional().describe('Зеркала, настенные основы с рейками и ряды крючков.'),
+  sharedPlinths: z.array(z.object({ id, name: caption, blockIds: z.array(id).min(2).max(24) }).strict()).max(12).optional(),
+  assumptions: z.array(z.string().trim().min(1).max(300)).max(18).optional(),
+}).strict();
+
+type Block = z.infer<typeof block> & { x: number };
+type StorageZone = z.infer<typeof zone>;
+type Front = z.infer<typeof front>;
+type WallPanel = z.infer<typeof wallPanel>;
+type Placement = Pick<Block, 'id' | 'name' | 'x' | 'y' | 'z' | 'yaw'>;
+type Parts = {
+  panels: NonNullable<z.input<typeof webSpecSchema.shape.panels>>;
+  solids: NonNullable<z.input<typeof webSpecSchema.shape.solids>>;
+  groups: NonNullable<WebSpec['groups']>;
+  motions: NonNullable<WebSpec['motions']>;
+  objectEdits: NonNullable<WebSpec['objectEdits']>;
+};
+type Cabinet = {
+  frame: Block;
+  material: string;
+  edge: string;
+  frontMaterial: string;
+  backMaterial: string;
+  thickness: number;
+  frontSpace: number;
+  innerBack: number;
+};
+type Cell = { left: number; right: number; bottom: number; top: number };
+const EPS = 0.05;
+const FACE_GAP = 2;
+const mirrorStock = 'front-mirror-silver-4';
+
+function fail(label: string, detail: string): never {
+  throw modelError('MODEL_INVALID', label + ' — ' + detail);
+}
+function key(...parts: string[]) {
+  const text = parts.join('-');
+  return text.length <= 64 ? text : text.slice(0, 44) + '-' + createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 19);
+}
+function unique(items: readonly { id: string; name: string }[], parent: string) {
+  const seen = new Set<string>();
+  for (const item of items) {
+    if (seen.has(item.id)) fail(parent, 'повторяется идентификатор «' + item.id + '».');
+    seen.add(item.id);
+  }
+}
+function position(frame: Placement, vector: Vec3): Vec3 {
+  const [x, y, z] = rotateY(vector, yawMatrix(frame.yaw));
+  return [frame.x + x, frame.y + y, frame.z + z];
+}
+function vector(frame: Placement, local: Vec3) {
+  return rotateY(local, yawMatrix(frame.yaw));
+}
+function rotation(degrees: number): Frame['rotation'] {
+  const half = degrees * Math.PI / 360;
+  return [0, Math.sin(half), 0, Math.cos(half)];
+}
+function stock(materialId: string) {
+  const value = material(materialId);
+  if (!(value.thickness > 0) || !['board', 'front', 'back'].includes(value.kind))
+    fail(value.name, 'нужна плитная заготовка известной толщины.');
+  return value.thickness;
+}
+function panel(parts: Parts, frame: Placement, groupId: string, part: {
+  id: string; name: string; role: FreePanel['role']; materialId: string; from: Vec3; size: Vec3;
+  normal: 0 | 1 | 2; edge?: string;
+}) {
+  const { from, size, normal } = part;
+  if (size.some(n => !Number.isFinite(n) || n < EPS)) fail(part.name, 'деталь не помещается в заданные габариты.');
+  const to = from.map((value, i) => value + size[i]) as Vec3;
+  const world = transformedAabb(from, to, frame.yaw, [frame.x, frame.y, frame.z]);
+  const axis = normal === 1 || frame.yaw % 180 === 0 ? normal : 2 - normal;
+  const plane: Plane = axis === 0 ? 'yz' : axis === 1 ? 'xz' : 'xy';
+  const [u, v, thickness] = axes[plane].map(i => world.max[i] - world.min[i]);
+  parts.panels.push({
+    id: part.id, name: part.name.slice(0, 140), groupId, materialId: part.materialId, role: part.role,
+    plane, uSize: u, vSize: v, thickness, x: world.min[0], y: world.min[1], z: world.min[2],
+    ...(part.edge ? { band: true, edgeMaterial: part.edge } : {}),
+  });
+  return part.id + '/panel';
+}
+function leafLayers(front: Front, cabinetMaterial: string): { materialId: string; depth: number }[] {
+  const backing = front.materialId ?? cabinetMaterial;
+  const layers = [{ materialId: backing, depth: stock(backing) }];
+  if (front.kind !== 'mirror') return layers;
+  const glass = front.mirrorMaterialId ?? mirrorStock;
+  if (glass === backing || backing === mirrorStock) fail('Зеркальный фасад', 'укажите отдельную несущую плиту и зеркальное стекло.');
+  return [{ materialId: glass, depth: stock(glass) }, ...layers];
+}
+function faceCount(front: Front, label: string) {
+  if (front.hinge && front.kind !== 'flap') fail(label, 'горизонтальная ось применяется только к откидной створке.');
+  return front.count ?? 1;
+}
+function shelfPositions(zone: StorageZone, cell: Cell, outerBottom: number, thickness: number) {
+  const bed = zone.shelves;
+  const gap = typeof bed === 'number' ? (cell.top - cell.bottom - bed * thickness) / (bed + 1) : 0;
+  if (typeof bed === 'number' && bed && gap < 12) fail(zone.name, 'указанное число полок не помещается по высоте.');
+  const positions = typeof bed === 'number'
+    ? Array.from({ length: bed }, (_, i) => cell.bottom + gap * (i + 1) + thickness * i)
+    : bed.map(y => y + outerBottom).sort((a, b) => a - b);
+  if (positions.some((y, i) => y < cell.bottom - EPS || y + thickness > cell.top + EPS ||
+      (i > 0 && positions[i - 1] + thickness > y + EPS)))
+    fail(zone.name, 'полки выходят за пределы отделения или пересекаются.');
+  return positions;
+}
+function composeRods(parts: Parts, cabinet: Cabinet, section: StorageZone, cell: Cell,
+  bottom: number, shelves: readonly number[], groupId: string) {
+  const { frame, frontSpace, innerBack, thickness } = cabinet;
+  for (const [i, rod] of (section.rods ?? []).entries()) {
+    const y = bottom + rod.y, z = rod.z ?? (frontSpace + innerBack) / 2, r = rod.diameter / 2;
+    if (y - r < cell.bottom - EPS || y + r > cell.top + EPS || z - r < frontSpace - EPS || z + r > innerBack + EPS ||
+        shelves.some(shelf => y + r > shelf + EPS && y - r < shelf + thickness - EPS))
+      fail(section.name, 'штанга №' + (i + 1) + ' задевает полку или стенки.');
+    material(rod.materialId);
+    const [x, py, pz] = position(frame, [cell.left, y, z]);
+    parts.solids.push({
+      id: key(groupId, 'rod', String(i + 1)), name: 'Штанга ' + (i + 1), groupId,
+      role: 'hardware', ...(rod.sku ? { sku: rod.sku } : {}), materialId: rod.materialId,
+      x, y: py, z: pz, rotation: rotation(frame.yaw + 90),
+      geometry: { kind: 'revolution', height: cell.right - cell.left, bottomRadius: r, topRadius: r },
+    });
+  }
+}
+function mountPull(parts: Parts, frame: Placement, groupId: string, handle: z.infer<typeof facePull> | undefined,
+  outer: Cell, faceZ: number, hingeRight = false): string[] {
+  if (!handle) return [];
+  material(handle.materialId);
+  const vertical = handle.orientation === 'vertical';
+  const spanX = outer.right - outer.left, spanY = outer.top - outer.bottom;
+  const w = vertical ? handle.width : handle.length, h = vertical ? handle.length : handle.width;
+  if (w + 2 > spanX || h + 2 > spanY) fail(frame.name, 'ручка не помещается на фасаде.');
+  const atRight = handle.side === 'free' ? !hingeRight : handle.side === 'right';
+  const x = vertical && handle.kind === 'edge'
+    ? (atRight ? outer.right - w - 1 : outer.left + 1)
+    : outer.left + (spanX - w) / 2;
+  const y = !vertical && handle.kind === 'edge' ? outer.top - h - 1 : outer.bottom + (spanY - h) / 2;
+  const ids: string[] = [];
+  const add = (suffix: string, role: string, origin: Vec3, width: number, height: number, depth: number) => {
+    const [x, y, z] = position(frame, origin), id = key(groupId, 'pull', suffix);
+    parts.solids.push({
+      id, name: role === 'handle' ? (handle.kind === 'edge' ? 'Торцевая ручка' : 'Ручка-скоба') : 'Опора ручки',
+      groupId, role, materialId: handle.materialId, ...(role === 'handle' && handle.sku ? { sku: handle.sku } : {}),
+      x, y, z, rotation: rotation(frame.yaw),
+      geometry: { kind: 'extrusion', height: depth, contours: [rectangle(width, height)] },
+    });
+    ids.push(id + '/solid');
+  };
+  const shaft = handle.kind === 'edge' ? handle.projection : Math.min(handle.projection, Math.max(1, handle.width / 2));
+  add('bar', 'handle', [x, y, faceZ - handle.projection], w, h, shaft);
+  if (handle.projection > shaft + EPS) {
+    const foot = Math.min(handle.width, handle.length / 4);
+    for (let i = 0; i < 2; i++) {
+      const along = i ? handle.length - foot : 0;
+      add(String(i + 1), 'handle-post', [x + (vertical ? 0 : along), y + (vertical ? along : 0), faceZ - handle.projection + shaft],
+        vertical ? w : foot, vertical ? foot : h, handle.projection - shaft);
+    }
+  }
+  return ids;
+}
+function composeDrawers(parts: Parts, cabinet: Cabinet, front: Front, section: StorageZone,
+  partId: string, outer: Cell, inside: Cell, layers: ReturnType<typeof leafLayers>, quantity: number) {
+  const { frame, edge, frontSpace, innerBack } = cabinet;
+  const wall = front.boxMaterialId ?? cabinet.material, bottomMat = front.bottomMaterialId ?? cabinet.backMaterial;
+  const t = stock(wall), base = stock(bottomMat), span = (inside.top - inside.bottom) / quantity;
+  const w = inside.right - inside.left - 26, d = innerBack - frontSpace - 12;
+  const height = span - 12, x = inside.left + 13, travel = front.travel ?? d;
+  if (Math.min(w - 2 * t, d - 2 * t, height - base) < 15 || travel > d + EPS)
+    fail(section.name, 'коробка ящика или её ход выходят за свободное отделение.');
+  const faceSpan = (outer.top - outer.bottom) / quantity;
+  for (let i = 0; i < quantity; i++) {
+    const id = key(partId, 'drawer', String(i + 1)), name = 'Ящик ' + (i + 1) + ' · ' + section.name;
+    const y = inside.bottom + i * span + 6;
+    parts.groups.push({ id, name: name.slice(0, 140), moduleId: frame.id });
+    const facade = layers[0];
+    const face = { left: outer.left + FACE_GAP, bottom: outer.bottom + i * faceSpan + FACE_GAP,
+      right: outer.right - FACE_GAP, top: outer.bottom + (i + 1) * faceSpan - FACE_GAP };
+    const moving = [panel(parts, frame, id, {
+      id: key(id, 'face'), name: 'Фасад ' + name, materialId: facade.materialId, role: 'drawer-front', normal: 2,
+      from: [face.left, face.bottom, frontSpace - facade.depth],
+      size: [face.right - face.left, face.top - face.bottom, facade.depth], edge,
+    })];
+    moving.push(...mountPull(parts, frame, id, front.pull, face, frontSpace - facade.depth));
+    const add = (suffix: string, label: string, from: Vec3, size: Vec3, normal: 0 | 1 | 2, materialId = wall) =>
+      moving.push(panel(parts, frame, id, { id: key(id, suffix), name: label, materialId, role: 'loose', from, size, normal }));
+    add('bottom', 'Дно ' + name, [x, y, frontSpace], [w, base, d], 1, bottomMat);
+    add('left', 'Левая боковина ' + name, [x, y + base, frontSpace], [t, height - base, d], 0);
+    add('right', 'Правая боковина ' + name, [x + w - t, y + base, frontSpace], [t, height - base, d], 0);
+    add('inner-front', 'Передняя стенка ' + name, [x + t, y + base, frontSpace], [w - 2 * t, height - base, t], 2);
+    add('back', 'Задняя стенка ' + name, [x + t, y + base, frontSpace + d - t], [w - 2 * t, height - base, t], 2);
+    parts.motions.push({ id, label: name.slice(0, 140), kind: 'drawer', base: 0,
+      tracks: [{ type: 'slide', partIds: moving, offset: vector(frame, [0, 0, -travel]) }] });
+  }
+}
+function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, partId: string, outer: Cell, inside: Cell) {
+  const front = section.front;
+  if (!front) return;
+  if (front.kind === 'open') {
+    if (front.count !== undefined || front.hinge || front.pull)
+      fail(section.name, 'открытый проём не содержит створок и ручек.');
+    return;
+  }
+  const quantity = faceCount(front, section.name), layers = leafLayers(front, cabinet.frontMaterial);
+  if (front.kind === 'drawers') {
+    if ((typeof section.shelves === 'number' ? section.shelves : section.shelves.length) || section.rods?.length)
+      fail(section.name, 'в объёме выдвижных коробок не должно быть полок или штанг.');
+    composeDrawers(parts, cabinet, front, section, partId, outer, inside, layers, quantity);
+    return;
+  }
+  const span = (outer.right - outer.left) / quantity;
+  const { frame, edge, frontSpace } = cabinet;
+  for (let i = 0; i < quantity; i++) {
+    const id = key(partId, front.kind, String(i + 1));
+    const name = (front.kind === 'mirror' ? 'Зеркальная створка' : front.kind === 'flap' ? 'Откидной фасад' : 'Распашная створка') +
+      ' ' + (i + 1) + ' · ' + section.name;
+    parts.groups.push({ id, name: name.slice(0, 140), moduleId: frame.id });
+    const x = outer.left + i * span + FACE_GAP, y = outer.bottom + FACE_GAP, w = span - 2 * FACE_GAP;
+    const h = outer.top - outer.bottom - 2 * FACE_GAP, stop = frontSpace - layers.reduce((n, layer) => n + layer.depth, 0);
+    let z = stop;
+    const moving = layers.map((layer, j) => {
+      const part = panel(parts, frame, id, {
+        id: key(id, j ? 'backing' : 'face'), name: j ? 'Подложка · ' + name : name,
+        role: j ? 'loose' : 'front', normal: 2, materialId: layer.materialId,
+        from: [x, y, z], size: [w, h, layer.depth],
+        ...(front.kind !== 'mirror' || j ? { edge } : {}),
+      });
+      z += layer.depth;
+      return part;
+    });
+    const flap = front.kind === 'flap', top = front.hinge === 'top', right = i % 2 !== 0;
+    moving.push(...mountPull(parts, frame, id, front.pull, { left: x, right: x + w, bottom: y, top: y + h }, stop, right));
+    const pivot: Vec3 = flap ? [x, top ? y + h : y, stop] : [right ? x + w : x, y, stop];
+    parts.motions.push({ id, label: name.slice(0, 140), kind: 'door', base: 0,
+      tracks: [{ type: 'hinge', partIds: moving, axis: vector(frame, flap ? [1, 0, 0] : [0, 1, 0]),
+        pivot: position(frame, pivot), angleDegrees: (flap ? top : !right) ? 90 : -90 }] });
+  }
+}
+function composeZone(parts: Parts, cabinet: Cabinet, groupId: string, partId: string,
+  section: StorageZone, outer: Cell, inside: Cell) {
+  if (inside.right - inside.left < 24 || inside.top - inside.bottom < 20)
+    fail(section.name, 'отделение слишком мало с учётом толщины каркаса.');
+  const shelves = shelfPositions(section, inside, outer.bottom, cabinet.thickness);
+  const { frame, material, edge, frontSpace, innerBack, thickness } = cabinet;
+  for (const [i, y] of shelves.entries()) {
+    panel(parts, frame, groupId, {
+      id: key(partId, 'shelf', String(i + 1)), name: section.name + ' · Полка ' + (i + 1),
+      role: 'shelf', normal: 1, materialId: material, edge,
+      from: [inside.left, y, frontSpace + 3], size: [inside.right - inside.left, thickness, innerBack - frontSpace - 3],
+    });
+  }
+  composeRods(parts, cabinet, section, inside, outer.bottom, shelves, groupId);
+  composeFacades(parts, cabinet, section, partId, outer, inside);
+}
+function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof finishes>): Module {
+  const { id, name, height, width, depth, plinth, bays, topTier } = input;
+  unique(bays, name);
+  if (Math.abs(bays.reduce((sum, b) => sum + b.width, 0) - width) > EPS)
+    fail(name, 'ширины вертикальных секций должны давать заданную ширину блока.');
+  const finish = { ...defaults, ...input.finishes };
+  const material = finish.boardMaterial ?? 'board-oak', frontMaterial = finish.frontMaterial ?? material;
+  const edge = finish.edgeMaterial ?? 'edge-oak', backMaterial = finish.backMaterial ?? 'back-hdf';
+  const thickness = stock(material), innerBack = depth - (input.back ? stock(backMaterial) : 0);
+  const faces = [...bays.flatMap(b => b.zones), ...(topTier ? [topTier] : [])]
+    .flatMap(section => section.front && section.front.kind !== 'open' ? [section.front] : []);
+  const frontSpace = Math.max(0, ...faces.map(front => leafLayers(front, frontMaterial).reduce((n, layer) => n + layer.depth, 0)));
+  const cabinet = { frame: input, material, edge, frontMaterial, backMaterial, thickness, innerBack, frontSpace };
+  const topStart = height - (topTier?.height ?? 0), half = thickness / 2;
+  if (topStart - plinth < 2 * thickness + 20 || innerBack - frontSpace < 35)
+    fail(name, 'внутренние размеры блока недостаточны после установки фасадов и перегородок.');
+  const groupId = key(id, 'inside');
+  parts.groups.push({ id: groupId, name: (name + ' · Отделения').slice(0, 140), moduleId: id });
+  const addPartition = (id: string, label: string, from: Vec3, size: Vec3, normal: 0 | 1) =>
+    panel(parts, input, groupId, { id, name: label, role: 'partition', materialId: material, edge, from, size, normal });
+  const clearDepth = innerBack - frontSpace;
+  let left = 0;
+  for (const [i, b] of bays.entries()) {
+    unique(b.zones, b.name);
+    const right = left + b.width;
+    if (Math.abs(b.zones.reduce((sum, section) => sum + section.height, 0) - (topStart - plinth)) > EPS)
+      fail(b.name, 'высоты зон не совпадают с высотой блока за вычетом цоколя и антресоли.');
+    const start = left + (i === 0 ? thickness : half), end = right - (i === bays.length - 1 ? thickness : half);
+    let bottom = plinth;
+    for (const [j, section] of b.zones.entries()) {
+      const top = bottom + section.height, partId = key(id, 'bay', b.id, section.id);
+      const inside = { left: start, right: end, bottom: bottom + (j === 0 ? thickness : half),
+        top: top - (j === b.zones.length - 1 && !topTier ? thickness : half) };
+      composeZone(parts, cabinet, groupId, partId, section, { left, right, bottom, top }, inside);
+      if (j < b.zones.length - 1)
+        addPartition(key(partId, 'divider'), b.name + ' · Межсекционная перегородка',
+          [start, top - half, frontSpace], [end - start, thickness, clearDepth], 1);
+      bottom = top;
+    }
+    if (i < bays.length - 1)
+      addPartition(key(id, 'bay-divider', b.id), b.name + ' · Вертикальная перегородка',
+        [right - half, plinth + thickness, frontSpace],
+        [thickness, topStart - (topTier ? half : thickness) - plinth - thickness, clearDepth], 0);
+    left = right;
+  }
+  if (topTier) {
+    addPartition(key(id, 'top-tier-divider'), 'Общая перегородка под антресолью',
+      [thickness, topStart - half, frontSpace], [width - 2 * thickness, thickness, clearDepth], 1);
+    composeZone(parts, cabinet, groupId, key(id, 'top-tier', topTier.id), topTier,
+      { left: 0, right: width, bottom: topStart, top: height },
+      { left: thickness, right: width - thickness, bottom: topStart + half, top: height - thickness });
+  }
+  return moduleSchema.parse({ id, name, x: input.x, y: input.y, z: input.z, yaw: input.yaw,
+    width, height, depth, plinth, back: input.back, boardMaterial: material, backMaterial, edgeMaterial: edge, frontClearance: frontSpace });
+}
+function rowPositions(span: number, width: number, count: number, spacing?: number) {
+  const gap = spacing === undefined ? (span - width * count) / (count + 1) : spacing - width;
+  const used = width * count + gap * (count - 1), start = (span - used) / 2;
+  if (gap < -EPS && count > 1 || used > span + EPS) return;
+  return Array.from({ length: count }, (_, i) => start + i * (width + gap));
+}
+function polygon(vertices: Vec2[]): Segment[] {
+  return vertices.map((start, i) => ({ type: 'line' as const, start, end: vertices[(i + 1) % vertices.length] }));
+}
+function composeWallPanel(parts: Parts, input: WallPanel) {
+  const { id, name, width, height, materialId, backingMaterialId, slats } = input;
+  const thickness = input.thickness ?? stock(materialId);
+  const groupId = key(id, 'panel-assembly');
+  parts.groups.push({ id: groupId, name });
+  panel(parts, input, groupId, { id, name, materialId, normal: 2, role: 'fixed-fascia',
+    from: [0, 0, 0], size: [width, height, thickness] });
+  if (backingMaterialId) panel(parts, input, groupId, {
+    id: key(id, 'backing'), name: name + ' · Подложка', materialId: backingMaterialId, normal: 2, role: 'loose',
+    from: [0, 0, thickness], size: [width, height, stock(backingMaterialId)],
+  });
+  const slatStarts = slats ? rowPositions(width, slats.width, slats.count, slats.spacing) : [];
+  if (!slatStarts) fail(name, 'рейки не помещаются в заданную ширину и шаг.');
+  if (slats) for (const [i, x] of slatStarts.entries()) panel(parts, input, groupId, {
+    id: key(id, 'slat', String(i + 1)), name: name + ' · Рейка ' + (i + 1), normal: 2, role: 'loose',
+    materialId: slats.materialId, from: [x, 0, -slats.projection], size: [slats.width, height, slats.projection],
+  });
+  const mountZ = -(slats?.projection ?? 0);
+  unique(input.shelves ?? [], name);
+  for (const shelf of input.shelves ?? []) {
+    const thickness = shelf.thickness ?? stock(shelf.materialId);
+    if (shelf.x + shelf.width > width + EPS || shelf.y + thickness > height + EPS)
+      fail(shelf.name, 'настенная полка выходит за ширину или высоту опорной панели.');
+    panel(parts, input, groupId, {
+      id: key(id, 'wall-shelf', shelf.id), name: shelf.name, materialId: shelf.materialId,
+      normal: 1, role: 'shelf', edge: shelf.edgeMaterial,
+      from: [shelf.x, shelf.y, mountZ - shelf.depth], size: [shelf.width, thickness, shelf.depth],
+    });
+  }
+  for (const [rowIndex, row] of (input.hookRows ?? []).entries()) {
+    const span = row.width ?? width - row.x, rail = row.mountRail;
+    if (row.x + span > width + EPS || span < row.hookWidth - EPS ||
+        row.y + Math.max(row.height, rail?.height ?? 0) > height + EPS)
+      fail(name, 'ряд крючков выходит за заданную область панели.');
+    let starts = rowPositions(span, row.hookWidth, row.count, row.spacing)?.map(x => x + row.x);
+    if (slats && !rail && row.spacing === undefined) {
+      const centres = slatStarts.map(x => x + slats.width / 2)
+        .filter(x => x - row.hookWidth / 2 >= row.x - EPS && x + row.hookWidth / 2 <= row.x + span + EPS);
+      if (centres.length >= row.count) starts = Array.from({ length: row.count }, (_, i) => {
+        const n = row.count === 1 ? Math.round((centres.length - 1) / 2) : Math.round(i * (centres.length - 1) / (row.count - 1));
+        return centres[n] - row.hookWidth / 2;
+      });
+    }
+    if (!starts || starts.some((x, i) => i > 0 && x < starts![i - 1] + row.hookWidth - EPS) ||
+        (slats && !rail && starts.some(x => !slatStarts.some(slat => {
+          const centre = x + row.hookWidth / 2;
+          return centre >= slat - EPS && centre <= slat + slats.width + EPS;
+        }))))
+      fail(name, 'крючки не помещаются или центры крепления требуют общей монтажной планки.');
+    if (rail) panel(parts, input, groupId, {
+      id: key(id, 'hook-rail', String(rowIndex + 1)), name: name + ' · Планка ряда крючков',
+      materialId: rail.materialId, normal: 2, role: 'fixed-fascia',
+      from: [row.x, row.y, mountZ - rail.thickness], size: [span, rail.height, rail.thickness],
+    });
+    material(row.materialId);
+    const a = Math.min(row.projection, row.height) * 0.22, p = row.projection, h = row.height;
+    const contour = polygon([[0, 0], [p, 0], [p, h * 0.62], [p - a, h * 0.62], [p - a, a], [a, a], [a, h], [0, h]]);
+    for (const [i, x] of starts.entries()) {
+      const [px, y, z] = position(input, [x, row.y, mountZ - (rail?.thickness ?? 0)]);
+      parts.solids.push({
+        id: key(id, 'hook', String(rowIndex + 1), String(i + 1)), name: 'Крючок ' + (i + 1), groupId,
+        role: 'hardware', materialId: row.materialId, ...(row.sku ? { sku: row.sku } : {}),
+        x: px, y, z, rotation: rotation(input.yaw + 90), geometry: { kind: 'extrusion', height: row.hookWidth, contours: [contour] },
+      });
+    }
+  }
+}
+
+export function buildStorageComposition(args: unknown): { spec: WebSpec; text: string } {
+  const input = storageCompositionSchema.parse(args);
+  unique([...input.blocks, ...(input.wallPanels ?? []), ...(input.sharedPlinths ?? [])], input.name);
+  const parts: Parts = { panels: [], solids: [], groups: [], motions: [], objectEdits: [] };
+  let nextX: number | undefined;
+  const placed: Block[] = input.blocks.map(block => {
+    const bounds = transformedAabb([0, 0, 0], [block.width, block.height, block.depth], block.yaw, [0, 0, 0]);
+    const onFloor = Math.abs(block.y) < EPS;
+    const x = block.x ?? (onFloor ? (nextX ?? 0) - bounds.min[0] : 0);
+    if (onFloor) nextX = Math.max(nextX ?? x + bounds.max[0], x + bounds.max[0]);
+    return { ...block, x };
+  });
+  const modules = placed.map(block => composeBlock(parts, block, input.finishes));
+  for (const wall of input.wallPanels ?? []) composeWallPanel(parts, wall);
+  const sharedRuns = input.sharedPlinths?.map(run => ({ id: run.id, name: run.name, kind: 'plinth', moduleIds: run.blockIds }));
+  const moduleById = new Map(modules.map(module => [module.id, module]));
+  const shared = new Set((sharedRuns ?? []).flatMap(run => run.moduleIds));
+  const plinthMaterials = new Map<string, string>();
+  const switchMaterial = (partId: string, materialId: string, module: Module) => {
+    if (materialId === module.boardMaterial) return;
+    if (Math.abs(stock(materialId) - stock(module.boardMaterial)) > EPS)
+      fail(module.name, 'отделка корпуса или цоколя должна соответствовать толщине исходной плиты.');
+    parts.objectEdits.push({ action: 'setMaterial', target: { kind: 'part', id: partId }, materialId });
+  };
+  for (const [i, block] of placed.entries()) {
+    const module = modules[i], finish = { ...input.finishes, ...block.finishes };
+    if (finish.exteriorMaterial) {
+      for (const side of ['side-l', 'side-r', 'top'])
+        switchMaterial(module.id + '/' + side, finish.exteriorMaterial, module);
+    }
+    if (module.plinth) {
+      const finishId = finish.plinthMaterial ?? module.boardMaterial;
+      plinthMaterials.set(module.id, finishId);
+      if (!shared.has(module.id)) switchMaterial(module.id + '/plinth', finishId, module);
+    }
+  }
+  for (const run of sharedRuns ?? []) {
+    const [first] = run.moduleIds.map(id => moduleById.get(id));
+    const materials = new Set(run.moduleIds.map(id => plinthMaterials.get(id)));
+    if (!first || materials.has(undefined) || materials.size !== 1)
+      fail(run.name, 'единый цоколь требует непрерывного ряда блоков с совместимой отделкой цоколя.');
+    switchMaterial(run.id + '/run', [...materials][0]!, first);
+  }
+  const assumptions = [...new Set(input.assumptions ?? [])];
+  if (parts.motions.length) assumptions.push('Монтаж, грузоподъёмность и привязку механизмов нужно проверить по паспортам фактически выбранной фурнитуры.');
+  const spec = webSpecSchema.parse({ version: 1, name: input.name, modules, ...parts, sharedRuns, assumptions });
+  compileScene(spec);
+  const summary = input.blocks.map(({ name, width, height, depth }) => name + ' — ' + [width, height, depth].join(' × ') + ' мм.');
+  return { spec, text: [input.name, ...summary, ...assumptions].join('\n\n') };
+}

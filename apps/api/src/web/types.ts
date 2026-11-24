@@ -35,13 +35,14 @@ export interface WebModelCatalog {
 export interface Upload {
   name: string;
   mimeType: ImageMime;
-  bytes: Buffer;
+  path: string;
+  hash: string;
 }
 
 export type History = Array<{ role: 'assistant' | 'user'; text: string }>;
 export type WorkRequest =
   | { kind: 'demo'; text: string; spec?: WebSpec }
-  | { kind: 'chat'; text: string; modelId?: string; modelName?: string; referenceMode?: ReferenceMode }
+  | { kind: 'chat'; text: string; modelId?: string; modelName?: string; referenceMode?: ReferenceMode; retryGeneration?: number }
   | { kind: 'rebuild'; text: string; baseRevisionId: string }
   | { kind: 'material'; text: string; baseRevisionId: string; fromId: string; toId: string };
 

@@ -1,4 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { isRetryText, listTextureAssets, makeGlb, previewScene, PREVIEW_VERSION, revisionReferenceImages } from '@bazis/web-model';
 import type { ProviderCallReceipt } from '@bazis/web-model';
@@ -17,6 +20,7 @@ interface ProjectRow {
   name: string;
   is_demo: boolean;
   updated_at: Date;
+  pending?: boolean;
 }
 
 interface TurnRow {
@@ -27,6 +31,7 @@ interface TurnRow {
 }
 
 interface MessageRow extends TurnRow {
+  request_key: string;
   text: string;
   kind: WorkRequest['kind'];
   model_id: string | null;
@@ -104,12 +109,13 @@ function requestHash(request: WorkRequest, uploads: Upload[]): string {
   }
   return digest(JSON.stringify({
     request: identity,
-    images: uploads.map(({ name, mimeType, bytes }) => ({ name, mimeType, hash: digest(bytes) })),
+    images: uploads.map(({ name, mimeType, hash }) => ({ name, mimeType, hash })),
   }));
 }
 
 function projectSummary(project: ProjectRow) {
-  return { id: project.id, name: project.name, updatedAt: project.updated_at, demo: project.is_demo };
+  return { id: project.id, name: project.name, updatedAt: project.updated_at, demo: project.is_demo,
+    pending: project.pending ?? false };
 }
 
 function artifactName(project: Pick<ProjectRow, 'name'>, number: number, kind: ArtifactKind): string {
@@ -174,7 +180,9 @@ export class WebStore {
 
   async listProjects(ownerKey: string) {
     const result = await this.pool.query<ProjectRow>(
-      'SELECT id,name,is_demo,updated_at FROM web_projects WHERE owner_key=$1 ORDER BY updated_at DESC,id',
+      `SELECT p.id,p.name,p.is_demo,p.updated_at,
+              EXISTS(SELECT 1 FROM web_turns t WHERE t.project_id=p.id AND t.status IN ('queued','running')) AS pending
+       FROM web_projects p WHERE p.owner_key=$1 ORDER BY p.updated_at DESC,p.id`,
       [ownerKey],
     );
     return result.rows.map(projectSummary);
@@ -236,7 +244,7 @@ export class WebStore {
     return this.transaction(async (client) => {
       const row = await this.ownedProject(client, ownerKey, projectId);
       const turns = await client.query<MessageRow>(
-        `SELECT t.id,t.status,t.request->>'text' AS text,t.reply_text,t.error,t.created_at,t.completed_at,
+        `SELECT t.id,t.status,t.request_key,t.request->>'text' AS text,t.reply_text,t.error,t.created_at,t.completed_at,
                 COALESCE((t.request->>'retryStartedAt')::timestamptz,t.created_at) AS started_at,
                 COALESCE((t.request->>'retryGeneration')::integer,0) AS retry_generation,
                 t.request->>'kind' AS kind, t.request->>'modelId' AS model_id,
@@ -263,6 +271,10 @@ export class WebStore {
         const user = {
           id: turn.id, role: 'user', text: turn.text, createdAt: turn.created_at,
           images: turn.images.map((image) => ({ ...image, url: `${projectUrl}/attachments/${image.id}` })),
+          ...(turn.kind === 'chat' && { requestKey: turn.request_key }),
+          ...(turn.kind === 'chat' && turn.status === 'failed' && !turn.revision_id && {
+            retry: { turnId: turn.id, generation: turn.retry_generation }, error: publicTurnError(turn.error),
+          }),
           ...context, ...model,
         };
         if (turn.reply_text === null) return [user];
@@ -284,10 +296,13 @@ export class WebStore {
           },
         };
       });
-      const latest = turns.rows.at(-1);
+      // A retried historical turn stays under its original message and may now be the active job.
+      const latest = turns.rows.find(turn => turn.status === 'queued' || turn.status === 'running') ??
+        turns.rows.reduce<MessageRow | undefined>((last, turn) =>
+          !last || (turn.completed_at ?? turn.started_at) >= (last.completed_at ?? last.started_at) ? turn : last, undefined);
       const status = latest ? turnResult(latest).status : 'idle';
       return {
-        ...projectSummary(row), messages, revisions, activeRevisionId: revisions[0]?.id,
+        ...projectSummary({ ...row, pending: status === 'pending' }), messages, revisions, activeRevisionId: revisions[0]?.id,
         status: status === 'failed' ? 'error' : status,
         ...(latest && status === 'pending' ? { activeTurnId: latest.id, activeTurnStartedAt: latest.started_at.toISOString() } : {}),
         ...(latest?.status === 'failed' && latest.kind === 'chat' && !latest.revision_id
@@ -389,15 +404,16 @@ export class WebStore {
     return this.transaction(async (client) => {
       await this.checkReleaseGate(client, ownerKey);
       await this.ownedProject(client, ownerKey, projectId, true);
-      const latest = await client.query<TurnRow & { kind: WorkRequest['kind']; retry_generation: number }>(
+      const target = await client.query<TurnRow & { kind: WorkRequest['kind']; retry_generation: number }>(
         `SELECT t.id,t.status,t.request_hash,r.id AS revision_id,t.request->>'kind' AS kind,
                 COALESCE((t.request->>'retryGeneration')::integer,0) AS retry_generation
          FROM web_turns t LEFT JOIN web_revisions r ON r.turn_id=t.id
-         WHERE t.project_id=$1 ORDER BY t.position DESC LIMIT 1 FOR UPDATE OF t`,
-        [projectId],
+         WHERE t.project_id=$1 AND t.id=$2 FOR UPDATE OF t`,
+        [projectId, turnId],
       );
-      const row = latest.rows[0];
-      if (row?.id !== turnId || row.kind !== 'chat') throw new WebError(409, 'Можно повторить только последний неудавшийся запрос проекта.');
+      const row = target.rows[0];
+      if (!row) throw new WebError(404, 'Сообщение не найдено.');
+      if (row.kind !== 'chat') throw new WebError(409, 'Повтор доступен для сообщений чата.');
       if (generation === row.retry_generation - 1) return turnResult(row);
       if (row.status !== 'failed' || row.revision_id) throw new WebError(409, 'Этот запрос уже обработан или выполняется.');
       if (generation !== row.retry_generation) throw new WebError(409, 'Состояние запроса изменилось. Обновите проект.');
@@ -532,10 +548,11 @@ export class WebStore {
     return { lastSuccess: latest('completed'), lastError: latest('failed') };
   }
 
-  async currentSpec(projectId: string): Promise<WebSpec | null> {
+  async currentSpec(job: Job): Promise<WebSpec | null> {
     const result = await this.pool.query<{ spec: WebSpec }>(
-      'SELECT spec FROM web_revisions WHERE project_id=$1 ORDER BY number DESC LIMIT 1',
-      [projectId],
+      `SELECT r.spec FROM web_turns t JOIN web_revisions r ON r.project_id=t.project_id AND r.created_at<=t.created_at
+       WHERE t.project_id=$1 AND t.id=$2 ORDER BY r.number DESC LIMIT 1`,
+      [job.project_id, job.id],
     );
     return result.rows[0]?.spec ?? null;
   }
@@ -547,7 +564,7 @@ export class WebStore {
        JOIN web_turns active ON active.id=$2 AND active.project_id=r.project_id AND active.lease_token=$3
          AND active.status='running' AND active.lease_until>clock_timestamp()
        WHERE r.project_id=$1 AND r.number=$4
-         AND r.number < (SELECT max(number) FROM web_revisions WHERE project_id=$1)`,
+         AND r.number < (SELECT max(other.number) FROM web_revisions other WHERE other.project_id=$1 AND other.created_at<=active.created_at)`,
       [job.project_id, job.id, job.lease_token, number],
     );
     return result.rows[0] ?? null;
@@ -572,10 +589,10 @@ export class WebStore {
 
   async history(job: Job): Promise<History> {
     const result = await this.pool.query<{ text: string; reply_text: string | null }>(
-      `SELECT request->>'text' AS text,reply_text FROM web_turns
-       WHERE project_id=$1 AND position < (SELECT position FROM web_turns WHERE id=$2)
-         AND (request->>'kind') IS DISTINCT FROM 'rebuild'
-       ORDER BY position DESC LIMIT 24`,
+      `SELECT t.request->>'text' AS text,CASE WHEN t.completed_at<=active.created_at THEN t.reply_text END AS reply_text
+       FROM web_turns t JOIN web_turns active ON active.project_id=t.project_id AND active.id=$2
+       WHERE t.project_id=$1 AND t.position<active.position AND (t.request->>'kind') IS DISTINCT FROM 'rebuild'
+       ORDER BY t.position DESC LIMIT 24`,
       [job.project_id, job.id],
     );
     return result.rows.reverse().flatMap(({ text, reply_text }): History => {
@@ -584,18 +601,18 @@ export class WebStore {
     });
   }
 
-  async images(job: Job) {
+  async images(job: Job, directory: string) {
     const text = job.request.text;
     const history = isRetryText(text) ? await this.history(job) : [];
     const referenced = [text, ...history.filter(item => item.role === 'user').map(item => item.text)].join('\n');
     const scope = [job.project_id, job.id, job.lease_token];
     const { rows } = await this.pool.query<{
       id: string; name: string; mime_type: Upload['mimeType']; turn_id: string;
-      turn_offset: number | null; image_number: number; has_revision: boolean;
+      turn_offset: number | null; image_number: number; has_revision: boolean; byte_length: number;
     }>(
       `WITH active AS (
-        SELECT position, EXISTS (SELECT 1 FROM web_revisions WHERE project_id=$1) AS has_revision
-        FROM web_turns WHERE project_id=$1 AND id=$2 AND lease_token=$3 AND status='running' AND lease_until>clock_timestamp()
+        SELECT position, EXISTS (SELECT 1 FROM web_revisions r WHERE r.project_id=$1 AND r.created_at<=t.created_at) AS has_revision
+        FROM web_turns t WHERE project_id=$1 AND id=$2 AND lease_token=$3 AND status='running' AND lease_until>clock_timestamp()
       ), recent AS (
         SELECT t.id,(row_number() OVER (ORDER BY t.position DESC)-1)::integer AS turn_offset
         FROM web_turns t CROSS JOIN active
@@ -614,7 +631,7 @@ export class WebStore {
       ), candidates AS (
         SELECT id FROM recent UNION SELECT id FROM original UNION SELECT id FROM named
       )
-      SELECT a.id,a.name,a.mime_type,a.turn_id,recent.turn_offset,a.position+1 AS image_number,active.has_revision
+      SELECT a.id,a.name,a.mime_type,a.turn_id,recent.turn_offset,a.position+1 AS image_number,active.has_revision,octet_length(a.bytes) AS byte_length
       FROM candidates c JOIN web_turns t ON t.id=c.id JOIN web_attachments a ON a.turn_id=c.id
       LEFT JOIN recent ON recent.id=c.id CROSS JOIN active
       ORDER BY t.position DESC,a.position`,
@@ -623,30 +640,41 @@ export class WebStore {
     const catalogue = rows.map(row => ({ name: row.name, mimeType: row.mime_type,
       source: row.turn_id === job.id ? 'current' as const : 'project' as const,
       sourceTurnId: row.turn_id, sourceTurnOffset: row.turn_offset ?? undefined,
-      sourceImageNumber: row.image_number, data: row.id }));
+      sourceImageNumber: row.image_number, data: row.id, byteLength: row.byte_length }));
     const addressed = revisionReferenceImages({ text, history, images: catalogue });
     // Keep the latest batch available during clarification before the first design exists.
     const selected = addressed.length || rows[0]?.has_revision ? addressed :
       catalogue.filter(image => image.sourceTurnId === catalogue[0]?.sourceTurnId);
     if (!selected.length) return [];
-    const result = await this.pool.query<{ id: string; bytes: Buffer }>(
-      `SELECT a.id,a.bytes FROM web_attachments a JOIN web_turns t ON t.id=a.turn_id
-       JOIN web_turns active ON active.id=$2 AND active.project_id=t.project_id AND active.lease_token=$3 AND active.status='running'
-         AND active.lease_until>clock_timestamp()
-       WHERE t.project_id=$1 AND t.position<=active.position AND a.id=ANY($4::uuid[])`,
-      [...scope, selected.map(image => image.data)],
-    );
-    const bytes = new Map(result.rows.map(row => [row.id, row.bytes.toString('base64')]));
-    // A historical reference can name two different positions for the same photo, so keep both
-    // addresses until the planner resolves the requested positions and deduplicates their data.
-    const deduplicate = !rows[0]?.has_revision || selected[0].source === 'current';
-    const seen = new Set<string>();
-    return selected.flatMap(image => {
-      const data = bytes.get(image.data);
-      if (!data || deduplicate && seen.has(data)) return [];
-      seen.add(data);
-      return [{ ...image, data }];
-    });
+    // Keep database buffers bounded even when the user attaches many large originals.
+    const memoryBudget = 16 * 1024 * 1024;
+    const spool = selected.reduce((sum, image) => sum + image.byteLength, 0) > memoryBudget;
+    const images = [];
+    for (let start = 0; start < selected.length;) {
+      let end = start + 1, size = selected[start].byteLength;
+      while (end < selected.length && size + selected[end].byteLength <= memoryBudget) size += selected[end++].byteLength;
+      const batch = selected.slice(start, end);
+      const result = await this.pool.query<{ id: string; bytes: Buffer }>(
+        `SELECT a.id,a.bytes FROM web_attachments a JOIN web_turns t ON t.id=a.turn_id
+         JOIN web_turns active ON active.id=$2 AND active.project_id=t.project_id AND active.lease_token=$3 AND active.status='running'
+           AND active.lease_until>clock_timestamp()
+         WHERE t.project_id=$1 AND t.position<=active.position AND a.id=ANY($4::uuid[])`,
+        [...scope, batch.map(image => image.data)],
+      );
+      const buffers = new Map(result.rows.map(row => [row.id, row.bytes]));
+      for (const item of batch) {
+        const bytes = buffers.get(item.data);
+        if (!bytes) throw new Error('Не удалось загрузить исходное вложение.');
+        const contentHash = digest(bytes);
+        if (spool) {
+          const path = join(directory, item.data);
+          await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
+          images.push({ ...item, contentHash, get data() { return readFileSync(path, 'base64'); } });
+        } else images.push({ ...item, contentHash, data: bytes.toString('base64') });
+      }
+      start = end;
+    }
+    return images;
   }
 
   async finish(job: Job, result: Outcome): Promise<boolean> {
@@ -706,7 +734,7 @@ export class WebStore {
     for (const [position, upload] of uploads.entries()) {
       await client.query(
         'INSERT INTO web_attachments (turn_id,position,name,mime_type,bytes) VALUES ($1,$2,$3,$4,$5)',
-        [turn.id, position, upload.name, upload.mimeType, upload.bytes],
+          [turn.id, position, upload.name, upload.mimeType, await readFile(upload.path)],
       );
     }
     return turn;

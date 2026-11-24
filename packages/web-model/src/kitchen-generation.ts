@@ -17,8 +17,9 @@ import {
   placeKitchenPhotoOverview,
 } from './kitchen-placement.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
-import { isProviderOutputLimit } from './model-limit.js';
-import { imageContent, notesText, userBrief, type SourceNote } from './reference-context.js';
+import { isProviderInputLimit, isProviderOutputLimit } from './model-limit.js';
+import { imageContent, notesText, sourceImageContent, sourceImageIndices, userBrief, type SourceNote } from './reference-context.js';
+import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { materialOptions, modelError, type WebSpec } from './spec.js';
 import { compileScene } from './scene.js';
@@ -169,15 +170,14 @@ function rowInstructions() {
     'Системы и марки из ТЗ сохрани. Для комплектующих без подтверждённых артикула и размеров укажи это в допущениях. Не выдавай принятый эскизный размер за обмер.'
   );
 }
-function overviewContent(input: WebTurnInput, notes: SourceNote[], brief: string, repair?: string) {
-  const parts: unknown[] = [textPart(brief)];
-  const layout = notes.find((n) => n.role === 'layout') ?? notes.find((n) => n.role === 'mixed');
-  if (layout && input.images[layout.image - 1]) {
-    parts.push(
-      textPart('Геометрическая привязка, изображение №' + layout.image),
-      imageContent(input.images[layout.image - 1]),
-    );
-  }
+const keepOverviewImage = (note: SourceNote) =>
+  note.role === 'layout' || note.role === 'appearance' || note.role === 'mixed';
+
+function overviewContent(input: WebTurnInput, notes: SourceNote[], brief: string, compact: boolean, repair?: string) {
+  const parts = [
+    textPart(brief),
+    ...(compact ? [] : sourceImageContent(input, notes, keepOverviewImage)),
+  ];
   if (repair) parts.push(textPart(repair));
   return parts;
 }
@@ -640,8 +640,17 @@ export async function planKitchen(
   input: WebTurnInput,
   notes: SourceNote[],
   ctx: StepContext,
+  compactSources = false,
 ): Promise<WebTurnResult> {
-  const brief = 'Задание заказчика: ' + userBrief(input) + '\n' + notesText(notes);
+  const userText = userBrief(input);
+  const describe = () => 'Задание заказчика: ' + userText + '\n' + notesText(notes);
+  async function compactReferences() {
+    notes = await completeSourceNotes(input, notes, ctx);
+    compactSources = true;
+  }
+  if (!compactSources && !referencesFitInline(input, sourceImageIndices(input, notes, keepOverviewImage)))
+    await compactReferences();
+  let brief = describe();
   const overviewSystem =
     roleInstruction +
     ' ' +
@@ -652,50 +661,52 @@ export async function planKitchen(
     catalogRule;
   const photoLayout =
     input.images.length > 0 &&
-    !/(?:координат|origin|yaw|(?:^|\s)[xyz]\s*[:=]\s*-?\d)/iu.test(userBrief(input));
+    !/(?:координат|origin|yaw|(?:^|\s)[xyz]\s*[:=]\s*-?\d)/iu.test(userText);
   const offsetWords =
     /отступ|простенок|разрыв|от\s+угла|расстояние\s+между|ширина\s+прохода|от\s+начала\s+стены/iu;
-  const hasMeasuredOffset =
-    notes.some((n) => n.measured.some((m) => offsetWords.test(m.label))) ||
-    userBrief(input)
-      .split(/[.!?\n]/u)
-      .some((sentence) => offsetWords.test(sentence) && /\d/.test(sentence));
-  const fromPhoto = photoLayout && !hasMeasuredOffset;
-  const place = fromPhoto ? placeKitchenPhotoOverview : placeKitchenOverview;
-  function checkArrangement(
-    layout: z.infer<typeof kitchenPlacementSchema>,
-    issues: z.RefinementCtx,
-  ) {
-    if (
-      requiredPulloutColumnWidth(userBrief(input), notes) !== undefined &&
-      !layout.plans.some((p) => p.kind === 'tall')
-    )
-      issues.addIssue({
-        code: 'custom',
-        message: 'ТЗ задаёт высокую выдвижную колонну. Предусмотри ряд пеналов для этой колонны.',
-      });
+  const hasTextOffset = userText.split(/[.!?\n]/u)
+    .some((sentence) => offsetWords.test(sentence) && /\d/.test(sentence));
+  async function readOverview(repair?: string) {
+    const hasMeasuredOffset = hasTextOffset || notes.some(n => n.measured.some(m => offsetWords.test(m.label)));
+    const fromPhoto = photoLayout && !hasMeasuredOffset;
+    const place = fromPhoto ? placeKitchenPhotoOverview : placeKitchenOverview;
+    function checkArrangement(layout: z.infer<typeof kitchenPlacementSchema>, issues: z.RefinementCtx) {
+      if (requiredPulloutColumnWidth(userText, notes) !== undefined && !layout.plans.some(p => p.kind === 'tall'))
+        issues.addIssue({
+          code: 'custom',
+          message: 'ТЗ задаёт высокую выдвижную колонну. Предусмотри ряд пеналов для этой колонны.',
+        });
+      try {
+        place(layout);
+      } catch (e) {
+        issues.addIssue({ code: 'custom', message: errorText(e) });
+      }
+    }
+    const arrangementSchema = fromPhoto
+      ? kitchenPhotoPlacementSchema.superRefine(checkArrangement)
+      : photoLayout
+        ? kitchenRelativePlacementSchema.superRefine(checkArrangement)
+        : kitchenPlacementSchema.superRefine(checkArrangement);
+    return place(await ask(
+      ctx,
+      'furniture_kitchen_overview',
+      'Компоновка кухонных рядов',
+      arrangementSchema,
+      overviewSystem,
+      overviewContent(input, notes, brief, compactSources, repair),
+    ));
+  }
+  async function overviewFn(repair?: string) {
     try {
-      place(layout);
-    } catch (e) {
-      issues.addIssue({ code: 'custom', message: errorText(e) });
+      return await readOverview(repair);
+    } catch (error) {
+      if (!isProviderInputLimit(error) || compactSources || !sourceImageIndices(input, notes, keepOverviewImage).length)
+        throw error;
+      await compactReferences();
+      brief = describe();
+      return readOverview(repair);
     }
   }
-  const arrangementSchema = fromPhoto
-    ? kitchenPhotoPlacementSchema.superRefine(checkArrangement)
-    : photoLayout
-      ? kitchenRelativePlacementSchema.superRefine(checkArrangement)
-      : kitchenPlacementSchema.superRefine(checkArrangement);
-  const overviewFn = async (repair?: string) =>
-    place(
-      await ask(
-        ctx,
-        'furniture_kitchen_overview',
-        'Компоновка кухонных рядов',
-        arrangementSchema,
-        overviewSystem,
-        overviewContent(input, notes, brief, repair),
-      ),
-    );
   ctx.report?.({ stage: 'planning', title: 'Размещаю ряды кухни и технику' });
   let overview = await overviewFn();
   let inventory = await assignInventory(input, notes, overview, ctx);

@@ -19,7 +19,7 @@ import {
   inspectForEdit,
   survivingFeatures,
 } from './edit-plan.js';
-import { isProviderOutputLimit } from './model-limit.js';
+import { isProviderInputLimit, isProviderOutputLimit } from './model-limit.js';
 import {
   referenceSchema,
   referenceInstruction,
@@ -38,12 +38,17 @@ import {
   describesKitchen,
   notesText,
   readSources,
+  sourceImageContent,
+  sourceImageIndices,
   resolveRetry,
   type SourceNote,
 } from './reference-context.js';
 import { planKitchen } from './kitchen-generation.js';
 import { buildInParts } from './chunked-construction.js';
 import { makeValidatedStepCache } from './validated-step-cache.js';
+import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
+import { storageCompositionSchema } from './storage-composition.js';
+import { specifiedStorageInventory, verifiedStorageComposition } from './storage-inventory.js';
 import { expandSelectionEdits, selectionEditSchema } from './edit-selection.js';
 import { isKitchenVisualRevision, planKitchenReferenceRevision } from './kitchen-reference-revision.js';
 import { isKitchenAssembly } from './kitchen-revision-inventory.js';
@@ -70,6 +75,8 @@ export interface WebTurnInput {
     mimeType: 'image/jpeg' | 'image/png';
     data: string;
     name?: string;
+    byteLength?: number;
+    contentHash?: string;
     source?: 'current' | 'project';
     sourceTurnId?: string; sourceTurnOffset?: number; sourceImageNumber?: number;
   }>;
@@ -79,6 +86,8 @@ export interface WebTurnInput {
   /** Server-side source for exact restoration of the requested, previously published parts. */
   referenceSpec?: WebSpec;
   sessionId?: string;
+  /** Reuse previously validated steps when an employee retries this same saved turn. */
+  resume?: boolean;
   modelId?: string;
   onActivity?: ActivityReporter;
 }
@@ -365,6 +374,12 @@ function buildCasework(input: WebTurnInput, args: unknown, design?: ReferenceInt
     design,
   );
 }
+const storageTool = tool(
+  'furniture_build_storage',
+  'Построить прихожую или гардеробную из нескольких связанных блоков и самостоятельных деталей. Сохрани отдельные корпуса, фасады, зеркала, рейки и штанги в их реальном взаимном положении.',
+  storageCompositionSchema,
+);
+
 const tools = [
   tool(
     'furniture_edit_selection',
@@ -565,6 +580,22 @@ function invalidMessage(e: unknown) {
       .join('. ');
   return e instanceof Error ? e.message.slice(0, 450) : 'Недопустимая спецификация.';
 }
+
+function requestsStorageComposition(text: string, design: ReferenceIntent | undefined, notes: readonly SourceNote[]) {
+  const location = /прихож\p{L}*|гардеробн\p{L}*|входн\p{L}*\s+зон\p{L}*|\bhallway\b|\bentryway\b|\bwalk[- ]in closet\b/iu;
+  const ensemble = /ансамбл\p{L}*|композици\p{L}*\s+(?:мебели\s+)?(?:прихож|гардеробн)\p{L}*|комплект\p{L}*\s+(?:мебели|шкафов)|многомодульн\p{L}*|многосекцион\p{L}*|\bensemble\b/iu;
+  const corps = /(?:нескольк\p{L}*|дв[ае]|три|четыре|\d+)\s+(?:(?:отдельн|независим)\p{L}*\s+)?(?:корпус|шкаф|блок|модул)\p{L}*|\b(?:multiple|several|two|three)\s+(?:separate\s+)?(?:cabinets|units|modules)\b/iu;
+  const wallPiece = /(?:отдельн|независим|настенн)\p{L}*\s+(?:(?:стенов|декоративн)\p{L}*\s+)?(?:панел|зеркал|рейк|тумб)\p{L}*/iu;
+  const multiple = (value: string) => ensemble.test(value) || corps.test(value) || wallPiece.test(value);
+  const singleCabinet = /(?:один|одного|одиночн\p{L}*)\s+(?:(?:прост|отдельн)\p{L}*\s+)?(?:шкаф|пенал|корпус)\p{L}*/iu;
+  if (singleCabinet.test(text) && !multiple(text)) return false;
+  const visual = notes
+    .filter(note => note.role === 'layout' || note.role === 'mixed' || note.role === 'appearance')
+    .flatMap(note => [note.subject, ...note.layout, ...note.requirements]);
+  const evidence = [text, design?.subject ?? '', ...(design?.observations ?? []), ...visual].join('\n');
+  return location.test(evidence) && (design?.coverage === 'ensemble' || multiple(evidence));
+}
+
 export async function planWebTurn(requested: WebTurnInput): Promise<WebTurnResult> {
   const effective = resolveRetry(requested);
   const grain = effective.current && isKitchenAssembly(effective.current) && !asksForInformation(effective.text)
@@ -594,7 +625,7 @@ export async function planWebTurn(requested: WebTurnInput): Promise<WebTurnResul
 
 async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, pendingEdit?: string): Promise<WebTurnResult> {
   const resolved=resolveRetry(requested);
-  const resuming=resolved!==requested;
+  const resuming=resolved!==requested || requested.resume === true;
   const replacement=resolved.current && !asksForInformation(resolved.text) && !generalEditRequest(resolved.text,resolved.current);
   const input: WebTurnInput=continuingObjectEdit ? requested : resolved.current
     ? {...resolved,current:replacement?null:resolved.current,images:revisionReferenceImages(requested)}
@@ -609,9 +640,12 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
   if (newDesign) ctx.cache = makeValidatedStepCache(input, resuming);
   const explicitKitchen = newDesign && describesKitchen(input.text);
   let notes: SourceNote[] = [];
+  let sourcesRead = false;
   const sourceNotes = async () => {
-    if (!notes.length && input.images.length)
+    if (!sourcesRead && input.images.length) {
       notes = await readSources(input, ctx, resuming);
+      sourcesRead = true;
+    }
     return notes;
   };
   if (resuming)
@@ -689,31 +723,46 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
             : t,
         )
       : applicableTools;
-  const contents: unknown[] = [
+  const briefContents: unknown[] = [
     {
       type: 'text',
       text: input.text || 'Спроектируй изделие по приложенному референсу.',
     },
   ];
-  if (input.current?.modules.length && cabinet.shelves.length) contents.push({ type: 'text',
+  if (input.current?.modules.length && cabinet.shelves.length) briefContents.push({ type: 'text',
     text: 'Правка полок относится к корпусу ' + cabinet.moduleId + '. Проверьте исходное число полок. Для добавления или удаления вычислите итоговое число от исходной редакции, для «довести до» задайте названное число. Передайте все требуемые изменения в одной транзакции furniture_edit_objects. Габариты и shelves можно изменить вместе в setParameters.' });
-  if (notes.length) contents.push({ type: 'text', text: notesText(notes) });
-  for (const im of notes.length ? [] : input.images) {
-    contents.push({
-      type: 'text',
-      text:
-        (im.source === 'project' ? 'Референс из этой переписки' : 'Приложение к текущей просьбе') +
-        (im.name ? ' — ' + im.name : ''),
-    });
-    contents.push({
-      type: 'image_url',
-      image_url: { url: 'data:' + im.mimeType + ';base64,' + im.data },
-    });
-  }
+  const controlView: unknown[] = [];
   if (objectEdit && input.current && input.images.length) {
     const before = await makeReviewImage(inspectScene());
-    contents.push({ type: 'text', text: 'Контрольный вид CAD до правки. Сравни геометрию с референсом выше и меняй только запрошенные детали.' },
+    controlView.push({ type: 'text', text: 'Контрольный вид CAD до правки. Сравни геометрию с референсом выше и меняй только запрошенные детали.' },
       { type: 'image_url', image_url: { url: 'data:image/png;base64,' + before.toString('base64') } });
+  }
+  const keepVisual = (note: SourceNote) => note.role !== 'specification';
+  let compactSources = false;
+  const compactReferences = async () => {
+    notes = await completeSourceNotes(input, notes, ctx);
+    sourcesRead = true;
+    compactSources = true;
+  };
+  const designContents = () => [
+    ...briefContents,
+    ...(notes.length ? [{ type: 'text', text: notesText(notes) }] : []),
+    ...(compactSources ? [] : sourceImageContent(input, notes, keepVisual)),
+    ...controlView,
+  ];
+  if (!referencesFitInline(input, sourceImageIndices(input, notes, keepVisual))) await compactReferences();
+  let contents = designContents();
+  async function callWithReferences<T>(send: () => Promise<T>, refresh: () => void): Promise<T> {
+    try {
+      return await send();
+    } catch (error) {
+      if (!isProviderInputLimit(error) || compactSources || !sourceImageIndices(input, notes, keepVisual).length)
+        throw error;
+      await compactReferences();
+      contents = designContents();
+      refresh();
+      return send();
+    }
   }
   let design: ReferenceIntent | undefined;
   let detailImage: Buffer | undefined;
@@ -728,13 +777,12 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       .slice(-12)
       .map((m) => m.text)
       .join('\n');
-    const inspection: unknown[] = [
-      { role: 'system', content: referenceInstruction },
-      {
-        role: 'user',
-        content: [{ type: 'text', text: 'Предыдущие указания заказчика: ' + history }, ...contents],
-      },
-    ];
+    const inspection: unknown[] = [{ role: 'system', content: referenceInstruction }];
+    const refreshInspection = () => {
+      inspection[1] = { role: 'user',
+        content: [{ type: 'text', text: 'Предыдущие указания заказчика: ' + history }, ...contents] };
+    };
+    refreshInspection();
     const visualTool = tool(
       'furniture_read_reference',
       'Зафиксировать видимые признаки изделия и требования заказчика.',
@@ -749,24 +797,26 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       };
       let msg;
       try {
-        msg = await call(referenceRequest, 'reference', notes.length ? 'retry' : 'split');
+        msg = await callWithReferences(
+          () => call(referenceRequest, 'reference', sourcesRead ? 'retry' : 'split'),
+          refreshInspection,
+        );
       } catch (error) {
-        if (!isProviderOutputLimit(error) || notes.length) throw error;
+        if (!isProviderOutputLimit(error) || sourcesRead) throw error;
         report?.({
           stage: 'reference',
           title: 'Разбираю источники по отдельности после ограничения длины',
         });
         await sourceNotes();
-        inspection.splice(1, inspection.length - 1, {
-          role: 'user',
-          content: history + '\n' + input.text + '\n' + notesText(notes),
-        });
-        msg = await call(
-          {
+        contents = designContents();
+        inspection.splice(1);
+        refreshInspection();
+        msg = await callWithReferences(
+          () => call({
             ...referenceRequest,
             forceTool: visualTool.function.name,
-          },
-          'reference',
+          }, 'reference'),
+          refreshInspection,
         );
       }
       try {
@@ -788,7 +838,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       }
     }
     if (newDesign && design?.wantsDesign && describesKitchen(design.subject))
-      return planKitchen(input, await sourceNotes(), ctx);
+      return planKitchen(input, await sourceNotes(), ctx, compactSources);
     if (
       design?.wantsDesign &&
       ['profiled-frame', 'grooves', 'pocket'].includes(design.frontMachining)
@@ -916,12 +966,19 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
           .join(', ') +
         '.'
       : '');
+  const storageDesign = newDesign && (!design || design.wantsDesign) &&
+    requestsStorageComposition(input.text, design, notes);
+  const userMessage = { role: 'user', content: contents };
   const messages: unknown[] = [
     {
       role: 'system',
       content: objectEdit
         ? editInstruction
         : instruction +
+          (storageDesign
+            ? '\nПострой весь ансамбль мебели через furniture_build_storage. Сохрани различимые независимые блоки, ритм фасадов и привязки стеновых деталей. У размеров на чертежах приоритет перед оценкой по пикселям. Открытую нишу над банкеткой сформируй низким корпусом и отдельными стеновыми деталями.'
+              + ' Проверь фактическое количество внутренних полок, штанг, ящиков, откидных фасадов, зеркальных дверей и крючков по всей композиции. Антресольные дверцы могут быть распашными. Отдельное настенное зеркало не является дверью. Наружная навесная полка не входит в количество внутренних. Подтверждённые суммарные количества по заданию: ' + JSON.stringify(specifiedStorageInventory(input.text, notes)) + '.'
+            : '') +
           '\nКаталог: ' +
           JSON.stringify(
             materialOptions().map(({ id, name, kind, thickness }) => ({
@@ -941,7 +998,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
     ...input.history
       .slice(handleEdit ? -2 : objectEdit ? -5 : -16)
       .map((x) => ({ role: x.role, content: x.text.slice(0, 5000) })),
-    { role: 'user', content: contents },
+    userMessage,
   ];
   async function checked(result: WebTurnResult): Promise<WebTurnResult> {
     if (result.kind !== 'propose') return result;
@@ -1086,7 +1143,12 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       design.frontMachining === 'profiled-frame' &&
       (design.drawers ?? 0) > 0 &&
       attempt < 2;
-    const activeTools = fullTools
+    const activeTools = storageDesign
+      ? [
+          storageTool,
+          ...palette.filter(t => fullTools || ['furniture_operations', 'furniture_clarify'].includes(t.function.name)),
+        ]
+      : fullTools
       ? palette
       : compactHandleTool
         ? [
@@ -1144,16 +1206,15 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
                   : tools;
     let msg;
     try {
-      msg = await call(
-        {
+      msg = await callWithReferences(
+        () => call({
           messages,
           tools: activeTools,
           session,
           deadline,
           ...(requestedBatch && !fullTools ? { forceTool: 'furniture_edit_selection' } : {}),
-        },
-        'planning',
-        newDesign ? 'split' : 'retry',
+        }, 'planning', newDesign ? 'split' : 'retry'),
+        () => { userMessage.content = contents; },
       );
     } catch (error) {
       if (!isProviderOutputLimit(error) || !newDesign) throw error;
@@ -1162,10 +1223,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
         title: 'Разделяю изделие на конструктивные узлы',
         detail: 'Каждый узел получит отдельный вызов модели и проверку размеров.',
       });
-      const brief = notes.length
-        ? [notesText(notes), design ? JSON.stringify(design) : ''].filter(Boolean).join('\n')
-        : design;
-      const separate = await buildInParts(input, brief, ctx);
+      const separate = await buildInParts(input, design, ctx, { notes, compact: compactSources });
       if (separate.kind === 'propose' && design) {
         const problems = checkReference(
           design,
@@ -1292,6 +1350,8 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       }
       if (call.name === 'furniture_build_casework')
         return await checked(buildCasework(input, args, design));
+      if (call.name === 'furniture_build_storage' && storageDesign)
+        return await checked({ kind: 'propose', ...await verifiedStorageComposition(args, input.text, notes, ctx) });
       if (call.name === 'furniture_set_assembly_state') {
         const change = motion.parse(args),
           instance = input.current?.assemblies?.find((a) => a.id === change.id);

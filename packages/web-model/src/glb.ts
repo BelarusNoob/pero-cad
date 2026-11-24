@@ -543,6 +543,7 @@ export function makeGlb(scene: Scene): Buffer {
           baseIndex !== undefined &&
           m.color.toLowerCase() !== scene.materials[baseIndex].color.toLowerCase();
         const metal = m.kind === 'metal' || baseId === 'metal-brass';
+        const mirror = baseId === 'front-mirror-silver-4';
         const opacity = baseId === 'front-glass-bronze-6' ? .37 : baseId === 'front-glass-graphite-6' ? 0.38 : baseId === 'front-glass-clear-6' ? 0.17 : 1;
         return {
           name: m.name,
@@ -562,8 +563,8 @@ export function makeGlb(scene: Scene): Buffer {
                     linear(m.color.slice(5, 7)),
                     opacity,
                   ],
-            metallicFactor: metal ? 0.48 : 0,
-            roughnessFactor: opacity < 1 || baseId === 'component-appliance-glass' ? 0.16 : metal ? 0.32 : tex === 'cast-concrete' ? 0.9
+            metallicFactor: mirror ? 1 : metal ? 0.48 : 0,
+            roughnessFactor: mirror ? 0.035 : opacity < 1 || baseId === 'component-appliance-glass' ? 0.16 : metal ? 0.32 : tex === 'cast-concrete' ? 0.9
               : tex === 'light-travertine-grain' ? 0.6 : 0.67,
           },
         };

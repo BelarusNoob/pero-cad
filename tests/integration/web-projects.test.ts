@@ -363,14 +363,98 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       await turn('Сравни plan.png и detail.png.', 'ready');
       expect(observed).toMatchObject([
         [expected('plan.png', 'current', originalTurn, 1, bytes[0]), expected('finish.png', 'current', originalTurn, 2, bytes[1])],
-        [expected('detail.png', 'current', failedTurn, 1, bytes[2]), expected('repeat.png', 'current', failedTurn, 2, bytes[0])],
-        [expected('detail.png', 'project', failedTurn, 1, bytes[2]), expected('repeat.png', 'project', failedTurn, 2, bytes[0])],
+        [expected('detail.png', 'current', failedTurn, 1, bytes[2]), expected('repeat.png', 'current', failedTurn, 2, bytes[0]), expected('duplicate.png', 'current', failedTurn, 3, bytes[2])],
+        [expected('detail.png', 'project', failedTurn, 1, bytes[2]), expected('repeat.png', 'project', failedTurn, 2, bytes[0]), expected('duplicate.png', 'project', failedTurn, 3, bytes[2])],
         [], [expected('finish.png', 'project', originalTurn, 2, bytes[1])],
-        [expected('detail.png', 'project', failedTurn, 1, bytes[2])], [],
+        [expected('detail.png', 'project', failedTurn, 1, bytes[2]), expected('duplicate.png', 'project', failedTurn, 3, bytes[2])], [],
       ]);
     } finally {
       controlledPlan = undefined;
     }
+  });
+
+  it('повторяет старый ход с исходным контекстом и двадцатью вложениями без повторной загрузки', async () => {
+    const owner = sessionCookie((await send('POST', '/api/web/session', undefined, { token: aliceInvite })).headers['set-cookie']);
+    const { project } = (await send('POST', '/api/web/projects', owner, { name: 'Большая партия' })).json();
+    const messages = url(project.id) + '/messages';
+    const form = new FormData();
+    form.append('text', 'По всем изображениям');
+    const hashes: string[] = [];
+    for (let index = 0; index < 20; index++) {
+      const pixels = randomBytes(540 * 540 * 3);
+      const png = await sharp(pixels, { raw: { width: 540, height: 540, channels: 3 } }).png().toBuffer();
+      form.append('images', new Blob([new Uint8Array(png)], { type: 'image/png' }), index + '.png');
+      hashes.push(digest(png));
+    }
+    const body = new Request('http://localhost', { method: 'POST', body: form });
+    const multipart = Buffer.from(await body.arrayBuffer());
+    expect(multipart.length).toBeGreaterThan(16 * 1024 * 1024);
+    const key = randomUUID();
+    const headers = { 'idempotency-key': key, 'content-type': body.headers.get('content-type')! };
+    let readings = 0;
+    controlledPlan = async input => {
+      if (input.text === 'По всем изображениям') {
+        readings++;
+        expect(input.current).toBeNull();
+        expect(input.history).toEqual([]);
+        expect(input.images.map(image => digest(Buffer.from(image.data, 'base64')))).toEqual(hashes);
+        expect(input.images.map(image => image.sourceImageNumber)).toEqual(hashes.map((_, i) => i + 1));
+        if (readings === 1) throw Object.assign(new Error('Соединение прервалось.'), { code: 'PROVIDER_TIMEOUT' });
+      }
+      return { kind: 'propose', text: 'Собрано', spec: { ...original, name: input.text } };
+    };
+    try {
+      const accepted = await send('POST', messages, owner, multipart, headers);
+      expect(accepted.statusCode).toBe(202);
+      const turnId = accepted.json().turn.id;
+      const failed = await waitProject(owner, project.id, 'error');
+      expect(failed.messages[0]).toMatchObject({ id: turnId, requestKey: key, retry: { turnId, generation: 0 } });
+      await send('POST', messages, owner, { text: 'Второе изделие' }, { 'idempotency-key': randomUUID() });
+      const next = await waitProject(owner, project.id, 'ready');
+      const archive = next.revisions[0].bazis.url;
+      const previous = (await send('GET', archive, owner)).rawPayload;
+      const retryPath = url(project.id) + '/turns/' + turnId + '/retry';
+      const retries = await Promise.all([0, 1].map(() => send('POST', retryPath, owner, { generation: 0 })));
+      for (const result of retries) expect(result.json().turn.id).toBe(turnId);
+      const final = await waitProject(owner, project.id, 'ready');
+      expect(readings).toBe(2);
+      expect(final.revisions).toHaveLength(2);
+      expect(final.messages.filter((message: {role: string}) => message.role === 'user')).toHaveLength(2);
+      expect(final.messages[0].images).toHaveLength(20);
+      expect(final.messages[0].retry).toBeUndefined();
+      expect((await send('GET', archive, owner)).rawPayload).toEqual(previous);
+    } finally { controlledPlan = undefined; }
+  }, 30_000);
+
+  it('продолжает обработку двух проектов при переходе между ними', async () => {
+    const owner = sessionCookie((await send('POST', '/api/web/session', undefined, { token: aliceInvite })).headers['set-cookie']);
+    const first = (await send('POST', '/api/web/projects', owner, { name: 'Фоновая сборка' })).json().project.id;
+    const second = (await send('POST', '/api/web/projects', owner, { name: 'Текущий проект' })).json().project.id;
+    const started = [deferred<void>(), deferred<void>()], finish = [deferred<void>(), deferred<void>()];
+    const pending = async (id: string) => (await send('GET', '/api/web/projects', owner)).json().projects
+      .find((p: {id: string}) => p.id === id)?.pending;
+    controlledPlan = async input => {
+      const lane = input.text === 'Первый' ? 0 : 1;
+      started[lane].resolve();
+      await finish[lane].promise;
+      return { kind: 'propose', text: 'Собрано', spec: original };
+    };
+    try {
+      await send('POST', url(first) + '/messages', owner, { text: 'Первый' }, { 'idempotency-key': randomUUID() });
+      await started[0].promise;
+      expect((await send('GET', url(second), owner)).json().project.pending).toBe(false);
+      await send('POST', url(second) + '/messages', owner, { text: 'Второй' }, { 'idempotency-key': randomUUID() });
+      await started[1].promise;
+      expect(await pending(first)).toBe(true);
+      expect(await pending(second)).toBe(true);
+      finish[1].resolve();
+      await waitProject(owner, second, 'ready');
+      expect(await pending(first)).toBe(true);
+      expect(await pending(second)).toBe(false);
+      finish[0].resolve();
+      expect((await waitProject(owner, first, 'ready')).revisions).toHaveLength(1);
+      expect(await pending(first)).toBe(false);
+    } finally { finish.forEach(gate => gate.resolve()); controlledPlan = undefined; }
   });
 
   it('передаёт явно указанную опубликованную опору из того же проекта и сохраняет историю', async () => {
@@ -948,6 +1032,9 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       expect(failed.retry).toEqual({ turnId, generation: 0 });
       expect(failed.error).not.toMatch(/frontMilling|JSON/);
       const message = failed.messages.at(-1);
+      const { retry: firstAttempt, error: firstError, ...savedMessage } = message;
+      expect(firstAttempt).toEqual(failed.retry);
+      expect(firstError).toBe(failed.error);
       expect(message).toMatchObject({ id: turnId, role: 'user', text });
       expect(message.images).toHaveLength(1);
       expect((await send('POST', retry, other, { generation: 0 })).statusCode).toBe(404);
@@ -960,7 +1047,7 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       expect(again.retry).toEqual({ turnId, generation: 1 });
       expect(again.error).toBe('Истекло время ответа OpenCode Go.');
       expect(observed).toHaveLength(2);
-      expect(again.messages.at(-1)).toEqual(message);
+      expect(again.messages.at(-1)).toEqual({ ...savedMessage, retry: again.retry, error: again.error });
       expect(again.revisions.map((item: { id: string }) => item.id)).toEqual([revision.id]);
 
       successful = true;
@@ -970,7 +1057,8 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       expect(completed.retry).toBeUndefined();
       const user = completed.messages.filter((item: { id: string }) => item.id === turnId);
       expect(user).toHaveLength(1);
-      expect(user[0]).toMatchObject({ ...message, modelId: glm.id });
+      expect(user[0]).toMatchObject({ ...savedMessage, modelId: glm.id });
+      expect(user[0]).not.toHaveProperty('retry');
       expect(observed).toHaveLength(3);
       for (const input of observed) {
         expect(input.text).toBe(text);

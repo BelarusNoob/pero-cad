@@ -2,7 +2,9 @@ import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import type { ProviderMessage } from './go.js';
-import { imageContent } from './reference-context.js';
+import { isProviderInputLimit } from './model-limit.js';
+import { notesText, sourceImageContent, type SourceNote } from './reference-context.js';
+import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 import { makeReviewImage } from './reference-preview.js';
 import {
   isKitchenAssembly,
@@ -621,40 +623,38 @@ export async function planKitchenReferenceRevision(
   }));
   const schema = contract(rows, !!input.referenceSpec),
     toolName = 'furniture_revise_kitchen';
-  const source: unknown[] = [
-    text(
-      'Просьба заказчика: ' +
-        input.text +
-        '\nИсходные ряды и адреса колонн:\n' +
-        JSON.stringify(summary) +
-        '\nДетали в текущей CAD-редакции:\n' +
-        JSON.stringify(kitchenRevisionEvidence(base, scene)) +
-        (input.referenceEvidence
-          ? '\nДля явно запрошенного восстановления деталей из указанной редакции:\n' +
-            JSON.stringify(input.referenceEvidence)
-          : ''),
-    ),
-  ];
-  for (const [i, photo] of input.images.entries())
-    source.push(
-      text(
-        'Референс заказчика ' +
-          (i + 1) +
-          (photo.name ? ' — ' + photo.name : '') +
-          '. Его назначение определяется просьбой заказчика.',
-      ),
-      imageContent(photo),
-    );
-  if (input.images.length) {
+  const source = text(
+    'Просьба заказчика: ' +
+      input.text +
+      '\nИсходные ряды и адреса колонн:\n' +
+      JSON.stringify(summary) +
+      '\nДетали в текущей CAD-редакции:\n' +
+      JSON.stringify(kitchenRevisionEvidence(base, scene)) +
+      (input.referenceEvidence
+        ? '\nДля явно запрошенного восстановления деталей из указанной редакции:\n' +
+          JSON.stringify(input.referenceEvidence)
+        : ''),
+  );
+  const indices = input.images.map((_, i) => i + 1);
+  let notes: SourceNote[] | undefined;
+  if (!referencesFitInline(input, indices)) notes = await completeSourceNotes(input, [], ctx, indices);
+  const comparison: unknown[] = [];
+  if (indices.length) {
     ctx.report?.({ stage: 'reference', title: 'Сравниваю актуальный референс с существующей кухней' });
-    source.push(text('Для сравнения — фактическая геометрия исходной редакции CAD. Это состояние ДО правки.'), {
+    comparison.push(text('Для сравнения — фактическая геометрия исходной редакции CAD. Это состояние ДО правки.'), {
       type: 'image_url',
       image_url: { url: 'data:image/png;base64,' + (await makeReviewImage(scene)).toString('base64') },
     });
   }
+  const sourceContents = () => [
+    source,
+    ...(notes ? [text(notesText(notes))] : sourceImageContent(input, [])),
+    ...comparison,
+  ];
+  const userMessage = { role: 'user', content: sourceContents() };
   const messages: unknown[] = [
     { role: 'system', content: guidance },
-    { role: 'user', content: source },
+    userMessage,
   ];
   let accepted: Proposal | undefined, scope: keyof Proposal | undefined;
   for (let attempt = 0; attempt < 3; attempt++) {
@@ -668,10 +668,20 @@ export async function planKitchenReferenceRevision(
       stage: 'planning',
       title: scope ? 'Уточняю параметры выбранной операции' : 'Подбираю изменения по рядам кухни',
     });
-    const answer = await ctx.call(
+    const request = () => ctx.call(
       { session: ctx.session, deadline: ctx.deadline, tools: [fn], forceTool: toolName, messages },
       'planning',
     );
+    let answer: ProviderMessage;
+    try {
+      answer = await request();
+    } catch (error) {
+      if (!isProviderInputLimit(error) || notes || !indices.length) throw error;
+      userMessage.content = [source, ...comparison];
+      notes = await completeSourceNotes(input, [], ctx, indices);
+      userMessage.content = sourceContents();
+      answer = await request();
+    }
     try {
       const { fields: next, needsInspection } = readKitchenAction(answer, toolName, shape, input.text);
       if (

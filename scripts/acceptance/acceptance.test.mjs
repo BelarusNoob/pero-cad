@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { countFixtureDoors, decodePng, designPrompt, sketchName, wardrobeSketch } from './fixtures.mjs';
+import { countFixtureDoors, decodePng, designPrompt, sketchName, wardrobeReferences, wardrobeSketch } from './fixtures.mjs';
 import { inspectB3d, inspectGlb, inspectStudioPng } from './artifacts.mjs';
 import { acceptanceModel, releaseProbeHeaders, verifyReceipt } from './browser/driver.mjs';
 
@@ -10,6 +10,13 @@ test('the rendered sketches differ in the leaf count and carry no textual answer
   assert.equal(countFixtureDoors(b), 3);
   assert.equal(sketchName, 'эскиз.png');
   assert.doesNotMatch(designPrompt, /(?:два|две|три|[23])\s+(?:фасад|створк)/u);
+  assert.doesNotMatch(designPrompt, /антрацит|полк/iu);
+  const references = wardrobeReferences(2);
+  assert.deepEqual(references.map(file => file.mimeType), ['image/png', 'image/jpeg', 'image/png']);
+  assert.ok(references[0].buffer.equals(a) && !references[0].buffer.equals(references[2].buffer));
+  const twenty = wardrobeReferences(3, 20);
+  assert.equal(new Set(twenty.map(file => file.buffer.toString('base64'))).size, 20);
+  assert.ok(twenty.at(-1).buffer.equals(references[2].buffer));
   for (const image of [a, b]) {
     let offset = 8;
     const fields = [];

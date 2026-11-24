@@ -1,5 +1,9 @@
 import multipart from '@fastify/multipart';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { buffer } from 'node:stream/consumers';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { ActivityFeed } from './activity.js';
@@ -79,8 +83,8 @@ function chatPreferences(modelId: unknown, mode: unknown): { modelId?: string; r
   };
 }
 
-async function chatInput(request: FastifyRequest) {
-  if (!request.isMultipart()) {
+async function chatInput(request: FastifyRequest, staging?: string) {
+  if (!staging) {
     const body = request.body as { text?: unknown; modelId?: unknown; referenceMode?: unknown } | undefined;
     return {
       text: stringValue(body?.text, 'текст сообщения', 8_000), images: [],
@@ -98,7 +102,8 @@ async function chatInput(request: FastifyRequest) {
       fields.set(part.fieldname, part.value);
       continue;
     }
-    const bytes = await part.toBuffer();
+    // toBuffer() retains every part on the multipart request until it finishes.
+    const bytes = await buffer(part.file);
     if (part.file.truncated || bytes.length > IMAGE_LIMIT) {
       throw new WebError(413, 'Размер изображения не должен превышать 8 МиБ.');
     }
@@ -108,7 +113,9 @@ async function chatInput(request: FastifyRequest) {
     }
     const fileName = part.filename?.split(/[\\/]/).at(-1)?.replace(/[\u0000-\u001F]/g, '').trim();
     const name = (fileName || (mimeType === 'image/png' ? 'эскиз.png' : 'фото.jpg')).slice(0, 160);
-    images.push({ mimeType, bytes, name });
+    const path = join(staging, String(images.length));
+    await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
+    images.push({ mimeType, path, hash: digest(bytes), name });
   }
   const input = fields.get('text');
   const selection = chatPreferences(fields.get('modelId'), fields.get('referenceMode'));
@@ -131,7 +138,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   const activity = new ActivityFeed();
   const worker = createWebWorker(store, options.runtime, activity);
   await app.register(multipart, {
-    limits: { files: 4, fileSize: IMAGE_LIMIT + 1, fields: 3, fieldSize: 32_000, parts: 8, headerPairs: 30 },
+    limits: { files: Infinity, parts: Infinity, fileSize: IMAGE_LIMIT + 1, fields: 3, fieldSize: 32_000, headerPairs: 30 },
   });
 
   app.addHook('onRoute', (route) => {
@@ -171,7 +178,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     const status = (error as { statusCode?: number }).statusCode;
     if (status === 413) {
       const message = request.routeOptions.url?.endsWith('/messages')
-        ? 'Допустимо до четырёх JPEG или PNG, до 8 МиБ каждый.'
+        ? 'Проверьте размер каждого изображения (до 8 МиБ) и длину полей сообщения.'
         : 'Размер запроса превышает допустимый.';
       return reply.code(413).send({ error: message });
     }
@@ -315,15 +322,20 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     const owner = await requireSession(request, true);
     const projectId = id(request.params.id, 'Проект не найден.');
     const key = requestKey(request);
-    const { text, images, modelId, referenceMode } = await chatInput(request);
-    const catalog = await options.runtime.listModels().catch(() => undefined);
-    const chosenId = modelId ?? catalog?.defaultId ?? LEGACY_GLM_MODEL.id;
-    const selected = catalog ? catalog.models.find((model) => model.id === chosenId) ?? null : undefined;
-    const turn = await store.enqueue(owner, projectId, key, {
-      kind: 'chat', text, modelId: chosenId, referenceMode,
-    }, images, selected);
-    worker.wake();
-    return reply.code(turn.status === 'pending' ? 202 : 200).send({ project: await store.project(owner, projectId), turn });
+    const staging = request.isMultipart() ? await mkdtemp(join(tmpdir(), 'pero-cad-upload-')) : undefined;
+    try {
+      const { text, images, modelId, referenceMode } = await chatInput(request, staging);
+      const catalog = await options.runtime.listModels().catch(() => undefined);
+      const chosenId = modelId ?? catalog?.defaultId ?? LEGACY_GLM_MODEL.id;
+      const selected = catalog ? catalog.models.find((model) => model.id === chosenId) ?? null : undefined;
+      const turn = await store.enqueue(owner, projectId, key, {
+        kind: 'chat', text, modelId: chosenId, referenceMode,
+      }, images, selected);
+      worker.wake();
+      return reply.code(turn.status === 'pending' ? 202 : 200).send({ project: await store.project(owner, projectId), turn });
+    } finally {
+      if (staging) await rm(staging, { recursive: true, force: true });
+    }
   });
 
   app.post<{ Params: { id: string; turnId: string } }>('/projects/:id/turns/:turnId/retry', { bodyLimit: 1_024 }, async (request, reply) => {

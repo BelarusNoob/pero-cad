@@ -15,6 +15,8 @@ import {
   hasRateLimitCode,
   isProviderError,
   modelOutputLimit,
+  providerRequestTooLarge,
+  readProviderRejection,
   tokenCount,
   type OutputLimitContext,
 } from './model-limit.js';
@@ -179,9 +181,12 @@ async function callGo(
         if (res.status === 502 || res.status === 503)
           throw modelError('PROVIDER_UNAVAILABLE', 'OpenCode Go временно недоступен.');
         if ([400, 413, 422].includes(res.status)) {
-          const rejection = await res.json().catch(() => undefined);
-          if (hasRateLimitCode(rejection?.error) || hasRateLimitCode(rejection))
+          const rejection = await readProviderRejection(res);
+          const error = rejection && typeof rejection === 'object' && 'error' in rejection ? rejection.error : undefined;
+          if (hasRateLimitCode(error) || hasRateLimitCode(rejection))
             throw modelError('PROVIDER_RATE_LIMIT', 'Достигнут лимит OpenCode Go.');
+          if (providerRequestTooLarge(res.status, rejection))
+            throw modelError('PROVIDER_CONTEXT_LIMIT', 'OpenCode Go отклонил размер запроса или число изображений.');
           const context = goContextRejection(rejection, capacity.context);
           if (context) {
             const reachedLimit = modelError('PROVIDER_CONTEXT_LIMIT', 'Достигнут предел контекста OpenCode Go для этого запроса.');

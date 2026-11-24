@@ -2,6 +2,9 @@ import { z } from 'zod';
 import { geometryObservation } from './activity.js';
 import { id, title } from './geometry-schema.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
+import { isProviderInputLimit } from './model-limit.js';
+import { notesText, type SourceNote } from './reference-context.js';
+import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 import type { WebTurnInput } from './planner.js';
 import type { ReferenceIntent } from './reference-intent.js';
 import { compileScene } from './scene.js';
@@ -125,11 +128,18 @@ const commonInstructions = [
 ].join('\n');
 
 /** The caller enters this fallback only after exhausting the regular planning output limit. */
-export async function buildInParts(input: WebTurnInput, brief: string | ReferenceIntent | undefined, ctx: StepContext): Promise<BuildResult> {
+export async function buildInParts(
+  input: WebTurnInput,
+  brief: string | ReferenceIntent | undefined,
+  ctx: StepContext,
+  options: { notes?: readonly SourceNote[]; compact?: boolean } = {},
+): Promise<BuildResult> {
   if (input.current) invalid('Сборка по узлам предназначена для первой редакции изделия.');
   const report = ctx.report ?? input.onActivity;
   const context = requirements(input, brief);
   const allImages = input.images.map((_, i) => i + 1);
+  const manifestTool = 'furniture_plan_parts';
+  let sourceNotes = [...(options.notes ?? [])];
   const materials = JSON.stringify([...materialOptions(), ...finishOptions()].map(({ id, name, kind, thickness }) => ({ id, name, kind, thickness })));
 
   async function invoke<T extends z.ZodTypeAny>({ name, description, schema, instruction, pictureIds, label }: {
@@ -138,30 +148,48 @@ export async function buildInParts(input: WebTurnInput, brief: string | Referenc
     remaining(ctx.deadline);
     const tool = furnitureTool(name, description, schema);
     const system = `${commonInstructions}\n${instruction}`;
-    const content = [{ type: 'text', text: context }, ...photoContext(input, pictureIds)];
-    const key = ctx.cache?.key(name, system, content, tool.function.parameters);
-    const saved = key ? ctx.cache?.get(key, schema) : undefined;
-    if (saved !== undefined && accept(saved)) {
+    const referenced = new Set(pictureIds);
+    const useOriginals = pictureIds.length > 0 && !(name === manifestTool && options.compact) &&
+      referencesFitInline(input, pictureIds);
+    const send = async (withOriginals: boolean) => {
+      const localNotes = sourceNotes.filter(note => !referenced.size || referenced.has(note.image));
+      const content = [
+        { type: 'text', text: context },
+        ...(localNotes.length ? [{ type: 'text', text: notesText(localNotes) }] : []),
+        ...(withOriginals ? photoContext(input, pictureIds) : []),
+      ];
+      const key = ctx.cache?.key(name, system, content, tool.function.parameters);
+      const saved = key ? ctx.cache?.get(key, schema) : undefined;
+      if (saved !== undefined && accept(saved)) {
+        remaining(ctx.deadline);
+        report?.({ stage: 'planning', title: 'Использую проверенный шаг', detail: label });
+        return saved;
+      }
+      const result = await ctx.call({
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content },
+        ],
+        tools: [tool], forceTool: name, session: ctx.session,
+        deadline: ctx.deadline, modelId: input.modelId,
+      }, 'planning', 'retry');
       remaining(ctx.deadline);
-      report?.({ stage: 'planning', title: 'Использую проверенный шаг', detail: label });
-      return saved;
+      const value = parseStage(result, name, schema, label);
+      if (accept(value) && key) ctx.cache?.put(key, value);
+      return value;
+    };
+    if (!useOriginals && pictureIds.length)
+      sourceNotes = await completeSourceNotes(input, sourceNotes, ctx, pictureIds);
+    try {
+      return await send(useOriginals);
+    } catch (error) {
+      if (!useOriginals || !isProviderInputLimit(error)) throw error;
+      sourceNotes = await completeSourceNotes(input, sourceNotes, ctx, pictureIds);
+      return send(false);
     }
-    const result = await ctx.call({
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content },
-      ],
-      tools: [tool], forceTool: name, session: ctx.session,
-      deadline: ctx.deadline, modelId: input.modelId,
-    }, 'planning', 'retry');
-    remaining(ctx.deadline);
-    const value = parseStage(result, name, schema, label);
-    if (accept(value) && key) ctx.cache?.put(key, value);
-    return value;
   }
 
   report?.({ stage: 'planning', title: 'Составляю ведомость изделия' });
-  const manifestTool = 'furniture_plan_parts';
   const plan = await invoke({ name: manifestTool, description: 'Ведомость узлов или уточнение.', schema: manifestReply,
     label: 'Ведомость узлов', pictureIds: allImages, instruction: [
       'Запиши компактную ведомость узлов. Узел module — параметрический корпус, assembly — библиотечный узел, совпадающий с подтверждёнными параметрами заказа, panel и solid — самостоятельные детали, group — группа.',

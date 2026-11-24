@@ -32,6 +32,12 @@ export function verifyScene(scene, estimate, expected) {
   const fronts = scene.panels.filter(panel => panel.role === 'front');
   const shelves = scene.panels.filter(panel => panel.role === 'shelf');
   assert.equal(fronts.length, expected.doors, 'The modeled leaf count disagrees with the image.');
+  const materials = new Map(scene.materials.map(material => [material.id, material]));
+  for (const front of fronts) {
+    const material = materials.get(front.materialId);
+    assert.ok(material && /антрацит|anthracite/iu.test(material.name) && material.thickness === 18,
+      'The doors do not use the 18 mm anthracite MDF shown on the finish sample.');
+  }
   assert.equal(shelves.length, expected.shelves, 'Wrong number of shelves.');
   assert.ok(shelves.every(panel => dimensions(panel).some(value => Math.abs(value - 16) < .1)), 'Shelves must be 16 mm.');
   assert.equal(scene.motions?.filter(motion => motion.kind === 'door').length, expected.doors, 'Each leaf must be operable.');

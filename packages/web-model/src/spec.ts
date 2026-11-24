@@ -137,6 +137,7 @@ export const freePanelSchema = z
         'shelf',
         'side',
         'front',
+        'drawer-front',
         'partition',
         'back',
         'countertop',
@@ -383,6 +384,12 @@ export type Scene = {
 };
 
 const materials: Material[] = [
+  { id: 'board-egger-u702-st9-16', name: 'ЛДСП EGGER U702 ST9 Кашемир серый 16 мм', kind: 'board',
+    color: '#b8ada1', thickness: 16, unit: 'м²' },
+  { id: 'board-egger-h3157-st12-16', name: 'ЛДСП EGGER H3157 ST12 Дуб Виченца 16 мм', kind: 'board',
+    color: '#c9ac83', thickness: 16, unit: 'м²', texture: { image: 'pale-oak-grain', scaleMm: 700 } },
+  { id: 'front-mirror-silver-4', name: 'Зеркало серебряное 4 мм', kind: 'front',
+    color: '#edeeee', thickness: 4, unit: 'м²' },
   { id: 'front-oak-pale-19', name: 'МДФ 19 мм, светлый выбеленный дубовый шпон', kind: 'front',
     color:'#d7c3ad', thickness:19,unit:'м²',texture:{image:'pale-oak-grain',scaleMm:600} },
   { id: 'board-oak-pale-18', name: 'Дубовый декор светлый, плита 18 мм', kind:'board',

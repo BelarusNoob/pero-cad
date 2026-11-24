@@ -1,4 +1,7 @@
 import { kitchenRevisionEvidence, requestedKitchenEvidenceRevision, withProviderReceipts } from '@bazis/web-model';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { ActivityFeed } from './activity.js';
 import type { WebStore } from './storage.js';
 import { LEGACY_GLM_MODEL } from './types.js';
@@ -26,7 +29,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
   const running = new Set<Promise<void>>();
   let timer: NodeJS.Timeout | undefined;
 
-  async function processJob(job: Job, emit: (item: WebActivity) => void): Promise<Outcome> {
+  async function processJob(job: Job, emit: (item: WebActivity) => void, imageDirectory?: string): Promise<Outcome> {
     if (job.attempts > 3) {
       return { status: 'failed', error: 'Обработка несколько раз прервалась. Повторите запрос.' };
     }
@@ -63,9 +66,9 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         text = 'Заменил материал и пересчитал расход.';
       } else {
         const [images, history, current] = await Promise.all([
-          request.referenceMode === 'text-only' ? [] : store.images(job),
+          imageDirectory ? store.images(job, imageDirectory) : [],
           store.history(job),
-          store.currentSpec(job.project_id),
+          store.currentSpec(job),
         ]);
         const requestedRevision = requestedKitchenEvidenceRevision(request.text, history);
         const reference = requestedRevision === undefined ? null : await store.publishedReference(job, requestedRevision);
@@ -82,6 +85,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           const plan = await withProviderReceipts(receipt => store.writeProviderReceipt(job, receipt), () => runtime.plan({
             text: request.text, current, images, history, sessionId: job.project_id,
             modelId: request.modelId ?? LEGACY_GLM_MODEL.id,
+            ...(request.retryGeneration && { resume: true }),
             ...(reference && {
               referenceSpec: reference.spec,
               referenceEvidence: kitchenRevisionEvidence(reference.spec, reference.scene, {
@@ -151,8 +155,11 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           renewing = false;
         }
       }, 35_000).unref();
+      let imageDirectory: string | undefined;
       try {
-        const result = await processJob(job, emit);
+        if (job.request.kind === 'chat' && job.request.referenceMode !== 'text-only')
+          imageDirectory = await mkdtemp(join(tmpdir(), 'pero-cad-references-'));
+        const result = await processJob(job, emit, imageDirectory);
         emit({
           stage: 'save',
           title: result.status === 'ready' && result.artifact ? 'Сохраняю редакцию' : 'Сохраняю результат',
@@ -163,6 +170,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       } finally {
         clearInterval(heartbeat);
         activity.release(job);
+        if (imageDirectory) await rm(imageDirectory, { recursive: true, force: true });
       }
     }
   }

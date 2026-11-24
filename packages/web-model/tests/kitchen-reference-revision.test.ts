@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import { flatPoint } from '../src/contours.js';
 import { framePoint } from '../src/frames.js';
 import { buildKitchenLayout } from '../src/kitchen-layout.js';
@@ -7,14 +8,16 @@ import { applyKitchenRevision } from '../src/kitchen-reference-revision.js';
 import { kitchenRevisionRows } from '../src/kitchen-revision-inventory.js';
 import { restyleKitchenFronts } from '../src/kitchen-revision-fronts.js';
 import { compileScene } from '../src/scene.js';
+import { makeReviewImage } from '../src/reference-preview.js';
 import { webSpecSchema, type ScenePanel, type Vec2 } from '../src/spec.js';
 
 const cadImage = Buffer.from('synthetic CAD control scene');
-vi.mock('../src/reference-preview.js', () => ({ makeReviewImage: async () => cadImage }));
+vi.mock('../src/reference-preview.js', () => ({ makeReviewImage: vi.fn(async () => cadImage) }));
 
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+  vi.mocked(makeReviewImage).mockClear();
 });
 
 const handle = { length: 128, centers: 96, projection: 26, barDiameter: 10, postDiameter: 10 };
@@ -322,6 +325,64 @@ describe('Правка существующей кухни через planWebTur
     expect(scene.panels.filter((p) => p.role === 'fixed-fascia')).toHaveLength(1);
     expect(scene.panels.filter((p) => p.name === 'Подоконник')).toHaveLength(1);
   });
+
+  it.each(['provider-413', 'large-batch'])(
+    'сохраняет все источники кухонной правки при %s и строит контрольный кадр один раз',
+    async (limit) => {
+      vi.stubEnv('OPENCODE_GO_API_KEY', 'test');
+      const oversized = limit === 'large-batch';
+      const opened: number[] = [];
+      const urls: string[] = [];
+      const photos = Array.from({ length: oversized ? 20 : 2 }, (_, i) => {
+        const bytes = Buffer.from('Source view ' + (i + 1));
+        const fixture = photo('source-' + (i + 1) + '.png', bytes.toString(), 'current', 0);
+        urls.push('data:image/png;base64,' + fixture.data);
+        return {
+          ...fixture,
+          byteLength: oversized ? 8 * 1024 * 1024 : bytes.length,
+          contentHash: createHash('sha256').update(bytes).digest('hex'),
+          get data() {
+            opened.push(i + 1);
+            return fixture.data;
+          },
+        };
+      });
+      const comparison = 'data:image/png;base64,' + cadImage.toString('base64');
+      const reads: number[] = [];
+      const revisions: string[][] = [];
+      vi.stubGlobal('fetch', async (_url: unknown, init: RequestInit) => {
+        const body: RequestBody = JSON.parse(String(init.body));
+        const name = body.tools[0].function.name;
+        const message = body.messages[1] as { content: { image_url?: { url: string } }[] };
+        const attachments = message.content.flatMap(part => part.image_url ? [part.image_url.url] : []);
+        if (name === 'furniture_read_source') {
+          expect(attachments).toHaveLength(1);
+          const index = urls.indexOf(attachments[0]) + 1;
+          reads.push(index);
+          return done(name, {
+            role: 'appearance', subject: 'Кухонный фасад', layout: [],
+            requirements: ['Видимая отделка на источнике ' + index], measured: [], uncertainty: [],
+          });
+        }
+        expect(name).toBe('furniture_revise_kitchen');
+        revisions.push(attachments);
+        if (!oversized && revisions.length === 1) return new Response('Payload too large', { status: 413 });
+        expect(JSON.stringify(message)).toContain('Видимая отделка на источнике ' + photos.length);
+        return done(name, {
+          island: { row: 'island', side: 'front', finish: 'light-stone' },
+          sill: { worktop: windowTop, mode: 'separate' },
+        });
+      });
+      const answer = await planWebTurn({ current: kitchen(), text: wording, history: [], images: photos });
+      if (answer.kind !== 'propose') throw Error(answer.text);
+      const expectedIndices = photos.map((_, i) => i + 1);
+      expect(reads).toEqual(expectedIndices);
+      expect(opened).toEqual(oversized ? expectedIndices : [...expectedIndices, ...expectedIndices]);
+      expect(revisions).toEqual(oversized ? [[comparison]] : [[...urls, comparison], [comparison]]);
+      expect(makeReviewImage).toHaveBeenCalledTimes(1);
+      expect(compileScene(answer.spec).panels.filter(part => part.role === 'fixed-fascia')).toHaveLength(1);
+    },
+  );
 
   it('принимает законченный план с подсказкой о направлении прожилок и выполняет независимую правку по реальному id', async () => {
     vi.stubEnv('OPENCODE_GO_API_KEY', 'test');

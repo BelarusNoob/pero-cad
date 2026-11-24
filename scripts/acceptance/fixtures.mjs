@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { deflateSync, inflateSync } from 'node:zlib';
 
 export const sketchName = 'эскиз.png';
-export const designPrompt = 'Спроектируй один шкаф по приложенному эскизу. Ширина 600, высота 720 и глубина 400 мм. Число распашных фасадов и их отделку определи по рисунку. Внутри одна общая полка. Корпус ЛДСП 16 мм, накладная спинка ХДФ 3 мм. Не добавляй выступающих ручек, перегородок, ящиков, цоколя или столешницы.';
+export const designPrompt = 'Спроектируй один шкаф по приложениям. На первом чертеже показано число распашных фасадов, на втором — образец их отделки. Последнее изображение — спецификация корпуса и внутреннего наполнения. Дополнительные образцы между ними показывают поверхность фасада крупным планом. Ширина 600, высота 720 и глубина 400 мм. Не добавляй выступающих ручек, перегородок, ящиков, цоколя или столешницы.';
 export const editPrompt = 'Увеличь ширину этого же шкафа до 800 мм и добавь ещё одну общую полку. Высоту, глубину, число фасадов и материалы сохрани.';
 
 export const pngSignature = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
@@ -47,8 +48,7 @@ export function wardrobeSketch(doors) {
   for (let leaf = 0; leaf < doors; leaf++) {
     const left = front.left + 4 + Math.round(usable * leaf / doors);
     const right = front.left + 4 + Math.round(usable * (leaf + 1) / doors);
-    paint(left + 1, front.top + 4, right - 1, front.bottom - 4, [159, 177, 163]);
-    paint(left + 3, front.top + 6, right - 3, front.top + 8, [180, 196, 181]);
+    paint(left + 1, front.top + 4, right - 1, front.bottom - 4, [232, 232, 232]);
   }
   const header = Buffer.alloc(13);
   header.writeUInt32BE(width, 0);
@@ -56,6 +56,34 @@ export function wardrobeSketch(doors) {
   header[8] = 8;
   header[9] = 2;
   return Buffer.concat([pngSignature, chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+function surfaceSample(index) {
+  const w = 96, h = 64, stride = w * 3 + 1;
+  const rows = Buffer.alloc(stride * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const highlight = Math.round(8 * Math.cos((x + index * 5 + y) / 13));
+    const pixel = stride * y + 1 + x * 3;
+    rows.set([81 + highlight, 87 + highlight, 86 + highlight], pixel);
+  }
+  const header = Buffer.alloc(13);
+  header.writeUInt32BE(w, 0);
+  header.writeUInt32BE(h, 4);
+  header[8] = 8;
+  header[9] = 2;
+  return Buffer.concat([pngSignature, chunk('IHDR', header), chunk('IDAT', deflateSync(rows)), chunk('IEND', Buffer.alloc(0))]);
+}
+
+export function wardrobeReferences(doors, count = 3) {
+  assert.ok(Number.isSafeInteger(count) && count >= 3, 'The wardrobe fixture needs a drawing, a finish and a specification.');
+  return [
+    { name: sketchName, mimeType: 'image/png', buffer: wardrobeSketch(doors) },
+    { name: 'Образец.jpg', mimeType: 'image/jpeg', buffer: readFileSync(new URL('./assets/finish.jpg', import.meta.url)) },
+    ...Array.from({ length: count - 3 }, (_, index) => ({
+      name: 'Фрагмент-' + (index + 1) + '.png', mimeType: 'image/png', buffer: surfaceSample(index),
+    })),
+    { name: 'Характеристики.png', mimeType: 'image/png', buffer: readFileSync(new URL('./assets/specification.png', import.meta.url)) },
+  ];
 }
 
 export function decodePng(bytes) {

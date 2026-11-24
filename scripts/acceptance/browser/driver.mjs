@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
-import { designPrompt, editPrompt, sketchName, wardrobeSketch } from '../fixtures.mjs';
+import { designPrompt, editPrompt, wardrobeReferences } from '../fixtures.mjs';
 import { inspectB3d, inspectGlb, inspectStudioPng, verifyScene } from '../artifacts.mjs';
 
 const visible = locator => locator.waitFor({ state: 'visible' });
@@ -176,7 +176,7 @@ async function waitForTurn(page, apiProject, turnId, idleMs) {
   }), { apiProject, turnId, idleMs, stages });
 }
 
-async function submit(page, config, projectId, model, text, image, progress) {
+async function submit(page, config, projectId, model, text, files, progress) {
   assert.equal(new URL(page.url()).origin, config.base.origin, 'The chat origin changed.');
   const apiProject = '/api/web/projects/' + projectId, path = apiProject + '/messages';
   const postRequests = [];
@@ -186,10 +186,10 @@ async function submit(page, config, projectId, model, text, image, progress) {
   };
   page.on('request', observe);
   try {
-    if (image) {
+    if (files.length) {
       const choose = page.getByRole('button', { name: 'Прикрепить фото', exact: true });
       const [dialog] = await Promise.all([page.waitForEvent('filechooser'), choose.click()]);
-      await dialog.setFiles({ name: sketchName, mimeType: 'image/png', buffer: image });
+      await dialog.setFiles(files);
     }
     await page.getByRole('textbox', { name: 'Сообщение' }).fill(text);
     const [response] = await Promise.all([responseFor(page, config.base, path, 'POST'),
@@ -212,11 +212,13 @@ async function submit(page, config, projectId, model, text, image, progress) {
     const responseMessage = project.messages.find(message => message.id === turnId + '-reply');
     const requestMessage = project.messages.find(message => message.id === turnId);
     assert.equal(requestMessage?.text, text);
-    assert.deepEqual((requestMessage?.images ?? []).map(file => file.name), image ? [sketchName] : []);
-    if (image) {
-      const saved = await (await get(page, config.base, requestMessage.images[0].url)).body();
-      assert.ok(saved.equals(image), 'The browser upload differs from the original image.');
+    const attachments = requestMessage?.images ?? [];
+    assert.deepEqual(attachments.map(file => file.name), files.map(file => file.name));
+    for (const [index, file] of files.entries()) {
+      const saved = await (await get(page, config.base, attachments[index].url)).body();
+      assert.ok(saved.equals(file.buffer), 'The stored attachment differs from ' + file.name);
     }
+    progress.attachments = attachments.map(file => file.name);
     assert.equal(responseMessage?.modelId, model.id, 'The published reply has a different model.');
     assert.ok(idPattern.test(responseMessage?.revisionId) && responseMessage.revisionId === project.activeRevisionId,
       'The accepted turn is missing its own published revision.');
@@ -342,12 +344,12 @@ async function exerciseCase(page, config, entry, model, directory) {
   await config.record();
   await selectModel(page, model);
   const original = entry.create = {};
-  const first = await submit(page, config, project, model, designPrompt, wardrobeSketch(entry.expectedLeaves), original);
+  const first = await submit(page, config, project, model, designPrompt, wardrobeReferences(entry.expectedLeaves, entry.referenceCount), original);
   assert.equal(first.number, 1);
   const before = await captureRevision(page, config, first, { width: 600, shelves: 1, doors: entry.expectedLeaves }, directory, 'initial');
   original.artifacts = before.data;
   const update = entry.edit = {};
-  const updated = await submit(page, config, project, model, editPrompt, undefined, update);
+  const updated = await submit(page, config, project, model, editPrompt, [], update);
   assert.equal(updated.number, 2);
   assert.notEqual(updated.id, first.id);
   const after = await captureRevision(page, config, updated, { width: 800, shelves: 2, doors: entry.expectedLeaves }, directory, 'changed');
@@ -386,7 +388,8 @@ export function acceptanceModel(mode, catalogue) {
 
 async function runCase(page, config, report, model, leaves) {
   const key = 'case-' + String(report.cases.length + 1).padStart(2, '0');
-  const entry = { key, expectedLeaves: leaves, modelId: model.id, editRequested: true, status: 'running' };
+  const referenceCount = config.referenceCount ?? (config.mode === 'ci' && leaves === 3 ? 20 : 3);
+  const entry = { key, expectedLeaves: leaves, referenceCount, modelId: model.id, editRequested: true, status: 'running' };
   report.cases.push(entry);
   await exerciseCase(page, config, entry, model, join(config.output, key));
   entry.status = 'passed';
@@ -416,6 +419,10 @@ export async function runBrowserAcceptance(config, invite, report) {
       const session = safePath(config.base, '/api/web/session').href;
       await context.request.delete(session, { maxRedirects: 0, timeout: 5000, headers: releaseProbeHeaders(session, config.probe) }).catch(() => {});
       await context.close();
+    }
+    if (config.mode === 'ci') {
+      const { verifyChatResilience } = await import('./chat-resilience.mjs');
+      report.chatResilience = await verifyChatResilience(browser, config.base);
     }
   } finally {
     await browser.close();

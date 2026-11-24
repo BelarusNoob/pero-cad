@@ -140,7 +140,8 @@ export function makeValidatedStepCache(input: WebTurnInput, allowRead: boolean):
   if (!session) return undefined;
   const frame = digest([
     'cad-frame-v1', session, input.modelId ?? DEFAULT_WEB_MODEL, userBrief(input),
-    input.images.map(({ mimeType, name, data }) => [mimeType, name ?? '', data]),
+    input.images.map(image => [image.mimeType, image.name ?? '', image.contentHash ??
+      createHash('sha256').update(image.data, 'base64').digest('hex')]),
   ]);
   const storageKey = (requestKey: string) => digest([frame, requestKey]);
 

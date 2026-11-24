@@ -1,10 +1,13 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { ModelCall, ProviderMessage } from '../src/go.js';
 import type { StepContext } from '../src/model-steps.js';
 import type { WebTurnInput } from '../src/planner.js';
 import {
-  asksForInformation, describesKitchen, notesText, readSources, resolveRetry, userBrief, type SourceNote,
+  asksForInformation, describesKitchen, notesText, readSources, resolveRetry,
+  sourceImageContent, sourceImageIndices, userBrief, type SourceNote,
 } from '../src/reference-context.js';
+import { modelError } from '../src/spec.js';
 
 const firstImage = {
   mimeType: 'image/png' as const, name: 'план.png', data: Buffer.from('original plan').toString('base64'),
@@ -32,7 +35,7 @@ function response(patch: Partial<Omit<SourceNote, 'image'>> = {}): ProviderMessa
     tool_calls: [{
       id: 'source', type: 'function',
       function: { name: 'furniture_read_source', arguments: JSON.stringify({
-        role: 'layout', subject: 'Кухня', layout: [], requirements: [], measured: [], uncertainty: [], ...patch,
+        role: 'layout', subject: 'Кухня', layout: ['Корпуса образуют один ряд'], requirements: [], measured: [], uncertainty: [], ...patch,
       }) },
     }],
   };
@@ -43,6 +46,31 @@ function context(reply: (request: ModelCall) => ProviderMessage | Promise<Provid
   const ctx: StepContext = { session: 'isolated-fixture', deadline: Date.now() + 5_000, call };
   return { ctx, call };
 }
+
+it('в большой партии восстанавливает пропущенный и неоднозначный номера отдельно', async () => {
+  const images = Array.from({ length: 20 }, (_, i) => ({ ...firstImage, sourceImageNumber: i + 1,
+    data: Buffer.from('drawing ' + i).toString('base64') }));
+  const task = inputFor('grouped-semantic-notes', { images });
+  const note = JSON.parse(response().tool_calls![0].function.arguments);
+  const reread: number[] = [];
+  const { ctx, call } = context(request => {
+    if (request.forceTool === 'furniture_read_sources') {
+      const entries = images.slice(0, 19).map((_, i) => ({ image: i + 1, note: { ...note, subject: 'Источник ' + (i + 1) } }));
+      entries.reverse();
+      entries.push(entries.find(entry => entry.image === 7)!);
+      return { role: 'assistant', tool_calls: [{ id: 'group', type: 'function', function: {
+        name: 'furniture_read_sources', arguments: JSON.stringify({ sources: entries }),
+      } }] };
+    }
+    const index = images.findIndex(image => received(request)[1].image_url.url.endsWith(',' + image.data)) + 1;
+    reread.push(index);
+    return response({ subject: 'Источник ' + index });
+  });
+  const notes = await readSources(task, ctx);
+  expect(call).toHaveBeenCalledTimes(3);
+  expect(reread).toEqual([7, 20]);
+  expect(notes.map(note => note.subject)).toEqual(images.map((_, i) => 'Источник ' + (i + 1)));
+});
 
 describe('Ввод и источники мебельного проекта', () => {
   it('распознаёт кириллические вопросы с корректными границами слов', () => {
@@ -114,6 +142,140 @@ describe('Ввод и источники мебельного проекта', (
     expect(facts).not.toMatch(/(?:Цена|Артикул|Температура света|Тёплый свет|Количество фасадов)[^\n]*мм/iu);
   });
 
+  it('читает JSON из content и несёт частичный разбор трёх разных источников вместе с их оригиналами', async () => {
+    const names = [firstImage, secondImage, { ...secondImage, name: 'техкарта.png', data: 'dGVjaG5pY2Fs' }];
+    const images = names.map((image, i) => ({
+      ...image, source: 'current' as const, sourceTurnId: 'synthetic-brief', sourceImageNumber: i + 1,
+    }));
+    const text = 'Фото №1 — размерный план.\nФото №2 — целевой интерьер.\nФото №3 — техническая карта.\nМойку оставь слева от панели.';
+    const task = inputFor('three-originals', { text, images });
+    const seen: number[] = [];
+    const { ctx, call } = context(request => {
+      expect(request.forceTool).toBeUndefined();
+      const [caption, attachment] = received(request);
+      const number = Number(/Сейчас передано изображение №(\d+)/u.exec(caption.text)?.[1]);
+      expect(caption.text).toContain('Мойку оставь слева от панели.');
+      expect(attachment.image_url.url).toContain(images[number - 1].data);
+      const prior = seen.includes(number);
+      seen.push(number);
+      if (number === 1) return {
+        role: 'assistant', tool_calls: [],
+        content: '```json\n' + response({ subject: 'План кухни' }).tool_calls![0].function.arguments + '\n```',
+      };
+      if (number === 2) {
+        if (!prior) return { role: 'assistant', tool_calls: [{ id: 'wrong', type: 'function',
+          function: { name: 'furniture_apply', arguments: '{"subject":"Заменить все шкафы"}' } }] };
+        return { role: 'assistant', tool_calls: [],
+          content: JSON.stringify({ role: 'detail', subject: 'Не тот снимок', image: 3 }) };
+      }
+      return { role: 'assistant', tool_calls: [], content: JSON.stringify({
+        name: 'furniture_read_source',
+        arguments: { source_role: 'technical-card', title: 'Ведомость материалов',
+          specifications: [{ text: 'МДФ под матовой эмалью' }, null, 'Подсветка 3000 K'],
+          measurements: [
+            { name: 'Ширина острова', value: '1,2', unit: 'm' },
+            { label: 'Высота пеналов', mm: '2\u202f400 мм' },
+            'Глубина ряда — 60 см',
+            { label: 'Цена', mm: 4800 },
+            { label: 'Температура света', value: 3000, unit: 'мм' },
+            { label: 'Ширина без единиц', value: 600 },
+            { label: 'Ширина с конфликтом единиц', value: '900 мм', unit: 'cm' },
+          ] },
+      }) };
+    });
+    const notes = await readSources(task, ctx);
+    expect(seen).toEqual([1, 2, 2, 3]);
+    expect(call).toHaveBeenCalledTimes(4);
+    expect(notes.map(({ image, role, needsOriginal }) => [image, role, needsOriginal])).toEqual([
+      [1, 'layout', undefined], [2, 'appearance', true], [3, 'specification', true],
+    ]);
+    expect(notes[1]).toMatchObject({ subject: 'Предмет не подтверждён', layout: [], requirements: [], measured: [] });
+    expect(notes[2]).toMatchObject({
+      requirements: ['МДФ под матовой эмалью', 'Подсветка 3000 K'],
+      measured: [{ label: 'Ширина острова', mm: 1200 }, { label: 'Высота пеналов', mm: 2400 }, { label: 'Глубина ряда', mm: 600 }],
+    });
+    expect(notesText(notes)).toContain('Карточка неполная.');
+    expect(notesText(notes)).not.toContain('Заменить все шкафы');
+    expect(sourceImageIndices(task, notes)).toEqual([2, 3]);
+    const parts = sourceImageContent(task, notes);
+    expect(parts).toEqual([
+      { type: 'text', text: expect.stringContaining('изображение №2') },
+      { type: 'image_url', image_url: { url: 'data:' + images[1].mimeType + ';base64,' + images[1].data } },
+      { type: 'text', text: expect.stringContaining('техническая карточка') },
+      { type: 'image_url', image_url: { url: 'data:' + images[2].mimeType + ';base64,' + images[2].data } },
+    ]);
+    expect(sourceImageIndices(task, notes, note => note.role === 'layout')).toEqual([1, 2, 3]);
+  });
+
+  it('сокращает запрос при ограничении контекста и сохраняет исходный файл и номер', async () => {
+    const text = 'Фото №20 — размерный план.\n' + 'Поставь мойку справа от окна.';
+    const task = inputFor('compact-source-context', {
+      text, images: [{ ...firstImage, sourceTurnId: 'past-batch', sourceImageNumber: 20 }],
+    });
+    let attempts = 0;
+    const { ctx, call } = context(request => {
+      const [caption, attachment] = received(request);
+      expect(caption.text).toContain('В исходной партии это изображение №20.');
+      expect(caption.text).toContain('Назначение по сообщению заказчика — схема компоновки.');
+      expect(attachment.image_url.url).toBe('data:image/png;base64,' + firstImage.data);
+      if (++attempts === 1) {
+        expect(caption.text).toContain(text);
+        throw modelError('PROVIDER_CONTEXT_LIMIT', 'Размер запроса превысил предел.');
+      }
+      expect(caption.text).not.toContain('Поставь мойку');
+      return response({ subject: 'План ряда' });
+    });
+    const notes = await readSources(task, ctx);
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(notes[0]).toMatchObject({ image: 1, role: 'layout', subject: 'План ряда' });
+    expect(userBrief(task)).toContain('Поставь мойку справа от окна.');
+    expect(sourceImageContent(task, notes, () => true)[0]).toMatchObject({ text: expect.stringContaining('изображение №20') });
+  });
+
+  it.each(['PROVIDER_RATE_LIMIT', 'PROVIDER_AUTH'])('сохраняет ошибку провайдера %s', async code => {
+    const { ctx, call } = context(() => { throw modelError(code, 'Проверка провайдера не прошла.'); });
+    await expect(readSources(inputFor(code), ctx)).rejects.toMatchObject({ code });
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('нумерует выбор из 20 снимков и читает байты только тех, которые нужны шагу', async () => {
+    const opened: number[] = [];
+    const images = Array.from({ length: 20 }, (_, i) => {
+      const index = i + 1, bytes = Buffer.from('original-' + index);
+      return { mimeType: 'image/png' as const, sourceTurnId: 'large-batch', sourceImageNumber: index,
+        name: 'source-' + index + '.png', contentHash: createHash('sha256').update(bytes).digest('hex'),
+        get data() { opened.push(index); return bytes.toString('base64'); },
+      };
+    });
+    const task = inputFor('twenty-attachment-slots', { images });
+    const original = context();
+    const subset = new Set([20, 2]);
+    const notes = await readSources(task, original.ctx, false, subset);
+    expect(opened).toEqual([2, 20]);
+    expect(original.call).toHaveBeenCalledTimes(2);
+    expect(notes.map(({ image }) => image)).toEqual([2, 20]);
+    expect(received(original.call.mock.calls[1][0])[0].text).toContain('изображение №20 из 20');
+    expect(sourceImageIndices(task, notes)).toEqual(Array.from({ length: 20 }, (_, i) => i + 1)
+      .filter(number => !subset.has(number)));
+    const resumed = context();
+    expect((await readSources(task, resumed.ctx, true, subset)).map(({ image }) => image)).toEqual([2, 20]);
+    expect(resumed.call).not.toHaveBeenCalled();
+    expect(opened).toEqual([2, 20]);
+  });
+
+  it('повторно использует полный разбор одинакового файла только без раздельных указаний', async () => {
+    const images = [1, 2].map(sourceImageNumber => ({ ...firstImage, sourceTurnId: 'duplicate', sourceImageNumber }));
+    const generic = inputFor('same-image-both-slots', { images });
+    const once = context();
+    expect((await readSources(generic, once.ctx)).map(({ image }) => image)).toEqual([1, 2]);
+    expect(once.call).toHaveBeenCalledTimes(1);
+    const requested = { ...generic, text: 'Фото №1 — схема.\nФото №2 — деталь.' };
+    const deliberate = context();
+    const notes = await readSources(requested, deliberate.ctx);
+    expect(deliberate.call).toHaveBeenCalledTimes(2);
+    expect(notes.map(({ image, role }) => [image, role])).toEqual([[1, 'layout'], [2, 'detail']]);
+  });
+
   it('сохраняет задание и два фото при повторах нескольких неудачных ходов', () => {
     const first = 'Спроектируй кухню. ' + 'Каркас по техническому заданию. '.repeat(60) + 'Мойка строго слева.';
     const repeated = Array.from({ length: 9 }, () => user('Попробуй снова.'));
@@ -133,8 +295,9 @@ describe('Срок и изоляция разбора фото', () => {
   it('пропускает не прошедшую схему карточку и повторно считывает её при возможности', async () => {
     const task = inputFor('source-invalid-card', { images: [firstImage] });
     const bad = context(() => response({ requirements: ['x'.repeat(270)] }));
-    await expect(readSources(task, bad.ctx)).rejects.toMatchObject({ code: 'MODEL_INVALID' });
-    expect(bad.call).toHaveBeenCalledTimes(2);
+    const [partial] = await readSources(task, bad.ctx);
+    expect(partial).toMatchObject({ image: 1, needsOriginal: true, requirements: [], layout: ['Корпуса образуют один ряд'] });
+    expect(bad.call).toHaveBeenCalledTimes(1);
     const fresh = context(() => response({ subject: 'Валидный план' }));
     expect((await readSources(task, fresh.ctx, true))[0].subject).toBe('Валидный план');
     expect(fresh.call).toHaveBeenCalledTimes(1);

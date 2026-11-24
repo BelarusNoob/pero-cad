@@ -1,5 +1,6 @@
 import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { millimetres } from './format';
 import { arcAngles, bounds, cameraDirection, floorY, groupHierarchy, panelAxes, partGroup, sceneParts } from './geometry';
 import type { View } from './geometry';
@@ -115,6 +116,18 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   controls.maxZoom = 4;
   controls.rotateSpeed = .68;
   const world = new T.Scene();
+  let reflection: T.WebGLRenderTarget | undefined;
+  if (scene.materials.some(material => (material.baseMaterialId ?? material.id) === 'front-mirror-silver-4')) {
+    const room = new RoomEnvironment();
+    const generator = new T.PMREMGenerator(renderer);
+    try {
+      reflection = generator.fromScene(room);
+      world.environment = reflection.texture;
+    } finally {
+      room.dispose();
+      generator.dispose();
+    }
+  }
   const modelFrame = new T.Group();
   modelFrame.scale.z = -1;
   world.add(modelFrame);
@@ -464,6 +477,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       for (const record of records) record.mesh.material = record.original;
       disposeScene(world, sharedMaterials);
       for (const material of sharedMaterials) material.dispose();
+      reflection?.dispose();
       renderer.dispose();
       renderer.forceContextLoss();
       renderer.domElement.remove();

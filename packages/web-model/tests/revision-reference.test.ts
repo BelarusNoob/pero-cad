@@ -50,11 +50,25 @@ describe('Привязка фото к ходу в редакции', () => {
   const edit = [png('общий вид.png', 'edit', 0, 1), png('крупный угол.png', 'edit', 0, 2)];
   const history = [user('Спроектируй шкаф.'), assistant('Готово.')];
 
-  it('выбирает текущий пакет в исходном порядке со схлопыванием копий', () => {
+  it('выбирает текущий пакет в исходном порядке и убирает повтор записи одной позиции', () => {
     const duplicate = { ...edit[0], name: 'копия.png', sourceImageNumber: 3 };
-    const images = [original[0], edit[1], duplicate, original[1], edit[0]];
-    expect(revisionReferenceImages({ text: correction, images, history })).toEqual(edit);
+    const images = [original[0], edit[1], duplicate, original[1], edit[0], { ...edit[0] }];
+    expect(revisionReferenceImages({ text: correction, images, history })).toEqual([...edit, duplicate]);
     expect(images[0]).toBe(original[0]);
+  });
+
+  it('выбирает высокие исходные номера и сохраняет позиции с одинаковыми байтами без чтения файлов', () => {
+    let opens = 0;
+    const images = Array.from({ length: 20 }, (_, i) => ({
+      ...png('позиция.png', 'large-reference-batch', 1, i + 1),
+      contentHash: 'ab'.repeat(32),
+      get data() { opens++; return 'b3JpZ2luYWw='; },
+    }));
+    const chosen = (text: string) => revisionReferenceImages({ text, history, images }).map(image => image.sourceImageNumber);
+    expect(chosen('Сверь по фото №2 и №20.')).toEqual([2, 20]);
+    expect(chosen('Сверь по пятнадцатому фото.')).toEqual([15]);
+    expect(chosen('Уточни по двадцатому фото.')).toEqual([20]);
+    expect(opens).toBe(0);
   });
 
   it('восстанавливает пакет неудачной правки и принимает вложение её повторной попытки', () => {

@@ -1,16 +1,29 @@
 import { Check, CircleAlert, Folder, Grid2X2, LogIn, LogOut, MessageSquare, Monitor, Moon, Sun, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { api, ApiError, errorText } from './api';
+import { api, ApiError, errorText, unconfirmedResponse } from './api';
 import { Chat } from './Chat';
+import { clearTabChatDrafts, loadChatDraft, removeChatDraft, saveChatDraft } from './chat-draft';
 import { Dialog } from './Dialog';
 import { Brand, ProjectList } from './ProjectList';
 import { Workspace } from './Workspace';
 import type { WorkspaceTab } from './Workspace';
-import type { FailedTurn, Project, ProjectSummary, Session } from './types';
+import type { ChatSubmission, FailedTurn, Project, ProjectSummary, Session, UnconfirmedSend } from './types';
 
 type Theme = 'dark' | 'light' | 'system';
 type MobilePane = 'projects' | 'workspace' | 'chat';
 type Route = { project?: string; revision?: string };
+type Recovery = { send?: UnconfirmedSend; retry?: FailedTurn };
+
+function matchesSubmission(project: Project, key: string) {
+  return project.messages.some(message => message.role === 'user' && message.requestKey === key);
+}
+
+function stillFailed(project: Project, retry: FailedTurn) {
+  if (project.activeTurnId === retry.turnId) return false;
+  const message = project.messages.find(message => message.role === 'user' && message.id === retry.turnId);
+  const failed = message?.retry ?? (project.retry?.turnId === retry.turnId ? project.retry : undefined);
+  return failed?.generation === retry.generation;
+}
 
 const themes = [
   { id: 'dark', name: 'Тёмная', icon: Moon },
@@ -73,6 +86,11 @@ export function App() {
   const [route, setRoute] = useState<Route>(readRoute);
   const routeRef = useRef(route);
   const current = useRef<Project | undefined>(undefined);
+  const recovery = useRef(new Map<string, Recovery>());
+  const [recoveries, setRecoveries] = useState(() => new Map<string, Recovery>());
+  const [restoredProject, setRestoredProject] = useState<string>();
+  const mutations = useRef(new Set<string>());
+  const summaryUpdates = useRef(new Map<string, number>());
   const workPoll = useRef<{ projectId: string; turnId?: string; refresh: () => void } | undefined>(undefined);
   const [tab, setTab] = useState<WorkspaceTab>('model');
   const [mobilePane, setMobilePane] = useState<MobilePane>('workspace');
@@ -93,6 +111,7 @@ export function App() {
   const revision = active?.revisions.find(item => item.id === route.revision) ??
     active?.revisions.find(item => item.id === active.activeRevisionId) ?? active?.revisions[0];
   const readOnly = !session?.authenticated || !!session.demoSession;
+  const activeRecovery = active ? recoveries.get(active.id) : undefined;
   const teamLogin = !starting && session?.authenticated === false && !session.demoAvailable;
   const formKind = teamLogin ? 'sign-in' : dialog;
 
@@ -107,19 +126,42 @@ export function App() {
     setRoute(next);
   }, []);
 
+  const updateRecovery = useCallback((id: string, patch: Recovery) => {
+    const next = { ...recovery.current.get(id), ...patch };
+    if (next.send || next.retry) recovery.current.set(id, next);
+    else recovery.current.delete(id);
+    setRecoveries(new Map(recovery.current));
+  }, []);
+
+  const resetRecovery = useCallback(() => {
+    recovery.current.clear();
+    summaryUpdates.current.clear();
+    setRecoveries(new Map());
+    setRestoredProject(undefined);
+    void clearTabChatDrafts();
+  }, []);
+
   const storeProject = useCallback((next: Project) => {
+    const previous = current.current;
+    if (previous?.id === next.id && previous.updatedAt > next.updatedAt) return;
+    const saved = recovery.current.get(next.id);
+    if (saved?.send && matchesSubmission(next, saved.send.submission.key)) {
+      updateRecovery(next.id, { send: undefined });
+      void removeChatDraft(next.id, saved.send.submission.key);
+    }
+    if (saved?.retry && !stillFailed(next, saved.retry)) updateRecovery(next.id, { retry: undefined });
+    summaryUpdates.current.set(next.id, performance.now());
     setProjects(previous => [...previous.filter(item => item.id !== next.id), {
-      id: next.id, name: next.name, updatedAt: next.updatedAt, demo: next.demo,
+      id: next.id, name: next.name, updatedAt: next.updatedAt, demo: next.demo, pending: next.pending ?? next.status === 'pending',
     }].sort(dateOrder));
     if (routeRef.current.project !== next.id) return;
-    const previous = current.current;
     if (previous?.id === next.id) {
       const revisions = new Map(previous.revisions.map(item => [item.id, item]));
       next = { ...next, revisions: next.revisions.map(item => revisions.get(item.id) ?? item) };
     }
     current.current = next;
     setProject(next);
-  }, []);
+  }, [updateRecovery]);
 
   const failRead = useCallback((failure: unknown) => {
     if (failure instanceof ApiError && failure.status === 401) {
@@ -128,9 +170,10 @@ export function App() {
       current.current = undefined;
       setProject(undefined);
       setProjects([]);
+      resetRecovery();
     }
     setError(errorText(failure));
-  }, []);
+  }, [resetRecovery]);
 
   const refreshCompletedTurn = useCallback((projectId: string, turnId: string) => {
     const poll = workPoll.current;
@@ -184,18 +227,50 @@ export function App() {
   useEffect(() => {
     if (!session?.authenticated) { setLoadingList(false); return; }
     const abort = new AbortController();
+    let timer: number;
+    let inFlight = false;
     setLoadingList(true);
-    api.list(abort.signal).then(({ projects: list }) => {
-      if (abort.signal.aborted) return;
-      const ordered = list.sort(dateOrder);
-      setProjects(ordered);
-      if (!routeRef.current.project || !ordered.some(item => item.id === routeRef.current.project)) {
-        navigate({ project: ordered[0]?.id }, true);
+
+    async function pollList(initial = false) {
+      if (inFlight || abort.signal.aborted) return;
+      inFlight = true;
+      const requested = performance.now();
+      let delay = 5000;
+      try {
+        const { projects: list } = await api.list(abort.signal);
+        if (abort.signal.aborted) return;
+        const ordered = list.sort(dateOrder);
+        const selectedId = routeRef.current.project;
+        const activeSummary = ordered.find(item => item.id === selectedId);
+        setProjects(previous => {
+          const summaries = new Map(previous.map(item => [item.id, item]));
+          const fresher = (id: string) => (summaryUpdates.current.get(id) ?? 0) > requested;
+          return [...ordered.map(item => fresher(item.id) ? summaries.get(item.id) ?? item : item),
+            ...previous.filter(item => fresher(item.id) && !ordered.some(remote => remote.id === item.id))].sort(dateOrder);
+        });
+        if (initial && (!selectedId || !activeSummary && current.current?.id !== selectedId)) navigate({ project: ordered[0]?.id }, true);
+        if (!session?.demoSession && activeSummary?.pending && current.current?.id === activeSummary.id &&
+          current.current.status !== 'pending' && !mutations.current.has(activeSummary.id)) {
+          const { project: found } = await api.project(activeSummary.id, abort.signal);
+          if (!abort.signal.aborted) storeProject(found);
+        }
+        if (ordered.some(item => item.pending)) delay = 1800;
+      } catch (failure) {
+        if (!abort.signal.aborted && (initial || failure instanceof ApiError && failure.status === 401)) failRead(failure);
+      } finally {
+        inFlight = false;
+        if (!abort.signal.aborted) {
+          if (initial) setLoadingList(false);
+          if (!session?.demoSession) timer = window.setTimeout(pollList, delay);
+        }
       }
-    }).catch(failure => { if (!abort.signal.aborted) failRead(failure); })
-      .finally(() => { if (!abort.signal.aborted) setLoadingList(false); });
-    return () => abort.abort();
-  }, [session, navigate, reload, failRead]);
+    }
+
+    const connected = () => { if (!inFlight) { window.clearTimeout(timer); void pollList(); } };
+    window.addEventListener('online', connected);
+    void pollList(true);
+    return () => { abort.abort(); window.clearTimeout(timer); window.removeEventListener('online', connected); };
+  }, [session, navigate, reload, failRead, storeProject]);
 
   useEffect(() => {
     if (!route.project || !session?.authenticated || current.current?.id === route.project) return;
@@ -249,6 +324,48 @@ export function App() {
     };
   }, [active?.id, active?.status, active?.activeTurnId, storeProject, failRead]);
 
+  useEffect(() => {
+    const id = active?.id;
+    if (!id || readOnly) return;
+    if (recovery.current.get(id)?.send || mutations.current.has(id)) { setRestoredProject(id); return; }
+    let disposed = false;
+    void loadChatDraft(id).then(submission => {
+      const snapshot = current.current;
+      if (disposed || !submission || snapshot?.id !== id || recovery.current.get(id)?.send || mutations.current.has(id)) return;
+      if (matchesSubmission(snapshot, submission.key)) void removeChatDraft(id, submission.key);
+      else updateRecovery(id, { send: { submission, durable: true } });
+    }).finally(() => { if (!disposed) setRestoredProject(id); });
+    return () => { disposed = true; };
+  }, [active?.id, readOnly, updateRecovery]);
+
+  useEffect(() => {
+    const id = active?.id;
+    if (!id || readOnly || (!activeRecovery?.send && !activeRecovery?.retry)) return;
+    const abort = new AbortController();
+    let timer: number;
+    let inFlight = false;
+    async function confirm() {
+      if (!id || inFlight || abort.signal.aborted) return;
+      inFlight = true;
+      try {
+        if (!mutations.current.has(id)) {
+          const { project: found } = await api.project(id, abort.signal);
+          if (!abort.signal.aborted) storeProject(found);
+        }
+      } catch (failure) {
+        if (!abort.signal.aborted && failure instanceof ApiError && failure.status === 401) failRead(failure);
+      } finally {
+        inFlight = false;
+        if (!abort.signal.aborted && (recovery.current.get(id)?.send || recovery.current.get(id)?.retry))
+          timer = window.setTimeout(confirm, 3500);
+      }
+    }
+    const connected = () => { if (!inFlight) { window.clearTimeout(timer); void confirm(); } };
+    window.addEventListener('online', connected);
+    void confirm();
+    return () => { abort.abort(); window.clearTimeout(timer); window.removeEventListener('online', connected); };
+  }, [active?.id, activeRecovery?.send?.submission.key, activeRecovery?.retry, readOnly, storeProject, failRead]);
+
   function openDialog(next: 'sign-in' | 'new-project') {
     if (accountBusy) return;
     setFormValue('');
@@ -273,6 +390,7 @@ export function App() {
       if (formKind === 'sign-in') {
         const login = await api.signIn(formValue.trim());
         sessionVersion.current++;
+        resetRecovery();
         current.current = undefined;
         setProjects([]);
         setProject(undefined);
@@ -317,6 +435,7 @@ export function App() {
     try {
       const next = await api.signOut();
       sessionVersion.current++;
+      resetRecovery();
       setSession(next);
       current.current = undefined;
       setProjects([]);
@@ -330,13 +449,53 @@ export function App() {
     }
   }
 
-  async function send(text: string, files: File[], key: string, modelId?: string) {
-    if (!active || (revision && revision.id !== active.activeRevisionId)) return;
-    const version = sessionVersion.current;
-    const { project: updated } = await api.send(active.id, text, files, key, modelId);
+  async function catchUp(id: string, version: number) {
     if (version !== sessionVersion.current) return;
-    if (routeRef.current.project === active.id && routeRef.current.revision) navigate({ project: active.id }, true);
-    storeProject(updated);
+    try {
+      const { project: found } = await api.project(id);
+      if (version === sessionVersion.current) { storeProject(found); return found; }
+    } catch (failure) {
+      if (version === sessionVersion.current && failure instanceof ApiError && failure.status === 401) failRead(failure);
+    }
+  }
+
+  async function send(submission: ChatSubmission) {
+    if (!active || readOnly || (revision && revision.id !== active.activeRevisionId)) throw new ApiError(409, 'Откройте текущую редакцию.');
+    const id = active.id;
+    const prior = recovery.current.get(id)?.send;
+    if (mutations.current.has(id) || prior && prior.submission.key !== submission.key)
+      throw new ApiError(409, 'Сначала завершите предыдущую отправку.');
+    const version = sessionVersion.current;
+    mutations.current.add(id);
+    try {
+      const durable = prior?.durable || await saveChatDraft(id, submission);
+      if (version !== sessionVersion.current) return;
+      try {
+        const { project: updated } = await api.send(id, submission.text, submission.files, submission.key, submission.modelId);
+        if (version !== sessionVersion.current) return;
+        if (routeRef.current.project === id && routeRef.current.revision) navigate({ project: id }, true);
+        storeProject(updated);
+        if (prior) updateRecovery(id, { send: undefined });
+        await removeChatDraft(id, submission.key);
+      } catch (failure) {
+        if (version !== sessionVersion.current) return;
+        if (!unconfirmedResponse(failure) && !prior && !(failure instanceof ApiError && failure.status === 409)) {
+          await removeChatDraft(id, submission.key);
+          throw failure;
+        }
+        const found = await catchUp(id, version);
+        if (version !== sessionVersion.current) return;
+        if (found && matchesSubmission(found, submission.key)) {
+          await removeChatDraft(id, submission.key);
+        } else if (unconfirmedResponse(failure) || prior) {
+          const rejected = failure instanceof ApiError && [400, 413, 415, 422].includes(failure.status);
+          updateRecovery(id, { send: { submission, durable, error: !unconfirmedResponse(failure) ? errorText(failure) : undefined, rejected } });
+        } else {
+          await removeChatDraft(id, submission.key);
+          throw failure;
+        }
+      }
+    } finally { mutations.current.delete(id); }
   }
 
   async function changeMaterial(from: string, to: string, key: string) {
@@ -349,12 +508,30 @@ export function App() {
   }
 
   async function retry(turn: FailedTurn) {
-    if (!active || (revision && revision.id !== active.activeRevisionId)) return;
+    if (!active || readOnly || (revision && revision.id !== active.activeRevisionId)) throw new ApiError(409, 'Откройте текущую редакцию.');
+    const id = active.id;
+    if (mutations.current.has(id)) throw new ApiError(409, 'Отправка уже выполняется.');
     const version = sessionVersion.current;
-    const { project: updated } = await api.retryTurn(active.id, turn);
-    if (version !== sessionVersion.current) return;
-    if (routeRef.current.project === active.id && routeRef.current.revision) navigate({ project: active.id }, true);
-    storeProject(updated);
+    mutations.current.add(id);
+    try {
+      const { project: updated } = await api.retryTurn(id, turn);
+      if (version !== sessionVersion.current) return;
+      updateRecovery(id, { retry: undefined });
+      if (routeRef.current.project === id && routeRef.current.revision) navigate({ project: id }, true);
+      storeProject(updated);
+    } catch (failure) {
+      if (version !== sessionVersion.current) return;
+      if (unconfirmedResponse(failure)) updateRecovery(id, { retry: turn });
+      const found = await catchUp(id, version);
+      if (version !== sessionVersion.current || found && !stillFailed(found, turn)) return;
+      throw failure;
+    } finally { mutations.current.delete(id); }
+  }
+
+  function restoreDraft(submission: ChatSubmission) {
+    if (!active || recovery.current.get(active.id)?.send?.submission.key !== submission.key) return;
+    updateRecovery(active.id, { send: undefined });
+    void removeChatDraft(active.id, submission.key);
   }
 
   const selectedRevision = (id: string) => navigate({ project: route.project, revision: id === active?.activeRevisionId ? undefined : id });
@@ -390,7 +567,9 @@ export function App() {
         onOpen={openProject} onCreate={() => openDialog(readOnly ? 'sign-in' : 'new-project')} onDemo={() => { void showDemo(); }} />
       <Workspace project={active} revision={revision} tab={tab} dark={dark} loading={starting || loadingList || !!(route.project && loadingProject === route.project && session?.authenticated)} readOnly={readOnly} onTab={setTab}
         onRevision={selectedRevision} onChangeMaterial={changeMaterial} />
-      <Chat key={active?.id ?? 'empty'} project={active} revision={revision} readOnly={readOnly} accountBusy={accountBusy} onSignIn={() => openDialog('sign-in')}
+      <Chat key={active?.id ?? 'empty'} project={active} revision={revision} readOnly={readOnly}
+        accountBusy={accountBusy || (!!active && !readOnly && restoredProject !== active.id)} onSignIn={() => openDialog('sign-in')}
+        unconfirmed={activeRecovery?.send} reconnecting={activeRecovery?.retry} onRestoreDraft={restoreDraft}
         onSend={send} onRetry={retry} onWorkDone={refreshCompletedTurn} onSelectRevision={selectedRevision}
         onRevision={id => { selectedRevision(id); setTab('model'); setMobilePane('workspace'); }} />
     </div>

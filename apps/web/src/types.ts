@@ -134,6 +134,24 @@ export interface Message {
   revisionId?: string;
   modelId?: string;
   modelName?: string;
+  requestKey?: string;
+  retry?: FailedTurn;
+  error?: string;
+}
+
+export interface ChatSubmission {
+  key: string;
+  text: string;
+  files: File[];
+  modelId?: string;
+  createdAt: string;
+}
+
+export interface UnconfirmedSend {
+  submission: ChatSubmission;
+  durable: boolean;
+  error?: string;
+  rejected?: boolean;
 }
 
 export interface ChatModel {
@@ -157,6 +175,7 @@ export interface ProjectSummary {
   name: string;
   updatedAt: string;
   demo?: boolean;
+  pending?: boolean;
 }
 
 export interface FailedTurn {

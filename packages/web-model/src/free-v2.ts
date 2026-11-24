@@ -4,7 +4,7 @@ import type { ModelCall, ProviderMessage } from './go.js';
 import type { PublicModelProgress } from './public-progress.js';
 import type { createInferenceWatchdog } from './inference-watchdog.js';
 import { eventData } from './provider-stream.js';
-import { isRateLimitStatus, modelOutputLimit, tokenCount } from './model-limit.js';
+import { isRateLimitStatus, modelOutputLimit, providerRequestTooLarge, readProviderRejection, tokenCount } from './model-limit.js';
 import { modelError } from './spec.js';
 
 type Selection = Awaited<ReturnType<typeof freeRuntimeModel>>;
@@ -89,7 +89,8 @@ function providerFailure(modelId: string, status?: number, error?: NativeError) 
     return modelError('PROVIDER_AUTH', 'OpenCode отклонил запрос к бесплатной модели.');
   if (code === 408 || code === 504 || error?.type === 'provider.timeout')
     return modelError('PROVIDER_TIMEOUT', 'Время ответа бесплатной модели истекло.');
-  if (error?.type === 'provider.context-limit' || error?.type === 'provider.context-overflow')
+  if (error?.type === 'provider.context-limit' || error?.type === 'provider.context-overflow' ||
+      providerRequestTooLarge(code, error))
     return modelError('PROVIDER_CONTEXT_LIMIT', 'Запрос превышает предел контекста выбранной модели.');
   if (error && overload(error))
     return modelError('MODEL_UNAVAILABLE', 'Выбранная бесплатная модель OpenCode перегружена.');
@@ -242,7 +243,14 @@ export async function runFreeV2Session(
     interrupt = true;
     const sent = await request(path + '/prompt', { method: 'POST', body: JSON.stringify(prompt),
       signal: AbortSignal.any([resultSignal, AbortSignal.timeout(REQUEST_MS)]) });
-    if (sent.status !== 200) { await sent.body?.cancel(); throw providerFailure(modelId, sent.status); }
+    if (sent.status !== 200) {
+      if ([400, 413, 422].includes(sent.status)) {
+        const rejection = await readProviderRejection(sent);
+        if (providerRequestTooLarge(sent.status, rejection))
+          throw modelError('PROVIDER_CONTEXT_LIMIT', 'OpenCode отклонил размер запроса или число изображений.');
+      } else await sent.body?.cancel();
+      throw providerFailure(modelId, sent.status);
+    }
     inboxId = await readAdmission(sent, id);
     if (!inboxId) throw providerFailure(modelId);
     if (inboxId === cancelledInbox) failExecution(cancellationError());

@@ -4,14 +4,15 @@ import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { setTimeout } from 'node:timers';
-import { countFixtureDoors, designPrompt, editPrompt } from './fixtures.mjs';
+import { countFixtureDoors, decodePng, designPrompt, editPrompt, wardrobeReferences } from './fixtures.mjs';
 
 const modelID = 'qa-vision', providerID = 'opencode';
 const marker = 'PEROCAD_TOOL_CONTRACT: ';
 const location = { directory: '/workspace' };
 const module = { id: 'wardrobe', name: 'Шкаф по эскизу', width: 600, height: 720, depth: 400, shelves: 1,
   drawers: 0, partitions: 0, plinth: 0, countertop: false, back: true, boardMaterial: 'board-white',
-  frontMaterial: 'front-sage', backMaterial: 'back-white', edgeMaterial: 'edge-white' };
+  frontMaterial: 'front-graphite', backMaterial: 'back-white', edgeMaterial: 'edge-white' };
+const [, finish, specification] = wardrobeReferences(2);
 
 function photoCount(files) {
   const image = files.find(file => file.source?.type === 'inline' && file.name === 'reference-1.png' &&
@@ -24,6 +25,20 @@ function fixtureCommand(available, text, images) {
   const giving = (name, args) => { assert.ok(available.includes(name)); return { name, arguments: args }; };
   const edit = text.includes(editPrompt);
   assert.ok(edit || text.includes(designPrompt), 'This provider is only for the declared synthetic scenarios.');
+  if (available.includes('furniture_read_sources')) {
+    assert.ok(images.length > 3);
+    // All recognizable samples return a note; omit the drawing to exercise per-image recovery.
+    const sources = images.slice(1).map((file, pos) => {
+      const bytes = Buffer.from(file.uri.split(',', 2)[1], 'base64');
+      const card = bytes.equals(specification.buffer), swatch = bytes.equals(finish.buffer);
+      if (!swatch && !card) assert.equal(decodePng(bytes).width, 96);
+      return { image: pos + 2, note: { role: card ? 'specification' : swatch ? 'appearance' : 'detail',
+        subject: card ? 'Спецификация шкафа' : 'Образец отделки', layout: [], measured: [], uncertainty: [],
+        requirements: card ? ['Одна общая полка из ЛДСП 16 мм', 'Белая накладная ХДФ 3 мм'] : ['МДФ Антрацит 18 мм'],
+      } };
+    });
+    return giving('furniture_read_sources', { sources });
+  }
   if (available.includes('furniture_read_reference')) return giving('furniture_read_reference', {
     subject: 'Шкаф с распашными фасадами', mounting: 'floor', coverage: 'single-full',
     drawers: 0, doors: photoCount(images), drawerArrangement: 'unclear', frontMachining: 'none',
@@ -33,9 +48,23 @@ function fixtureCommand(available, text, images) {
   });
   if (available.includes('furniture_compare_geometry')) return giving('furniture_compare_geometry', { matches: true, differences: [] });
   if (available.includes('furniture_read_source')) {
+    assert.equal(images.length, 1, 'Read each original in its own context.');
+    const bytes = Buffer.from(images[0].uri.split(',', 2)[1], 'base64');
+    if (bytes.equals(finish.buffer)) return giving('furniture_read_source', {
+      role: 'appearance', subject: 'Образец отделки фасада', layout: [], requirements: ['МДФ Антрацит 18 мм'], measured: [], uncertainty: [],
+    });
+    if (bytes.equals(specification.buffer)) return giving('furniture_read_source', {
+      role: 'specification', subject: 'Спецификация шкафа', layout: [], measured: [], uncertainty: [],
+      requirements: ['Белая ЛДСП 16 мм', 'Белая накладная ХДФ 3 мм', 'Одна общая полка из ЛДСП 16 мм'],
+    });
+    const raster = decodePng(bytes);
+    if (raster.width === 96 && raster.height === 64) return giving('furniture_read_source', {
+      role: 'detail', subject: 'Фрагмент отделки', layout: [], requirements: ['Матовая тёмная поверхность'], measured: [], uncertainty: [],
+    });
     photoCount(images);
+    // A completed provider call with unusable arguments must not discard the drawing.
     return giving('furniture_read_source', {
-      role: 'appearance', subject: 'Шкаф с распашными фасадами', layout: [], requirements: [], measured: [], uncertainty: [],
+      layout: null, measured: [{ mm: 'unreadable' }],
     });
   }
   if (edit) {

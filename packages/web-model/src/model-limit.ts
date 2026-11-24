@@ -49,6 +49,37 @@ export function isProviderError(error: unknown): error is Error & { code: string
     /^(?:PROVIDER_|MODEL_|NEEDS_CONFIGURATION$)/.test(error.code);
 }
 
+export function isProviderInputLimit(error: unknown): boolean {
+  return isProviderError(error) && error.code === 'PROVIDER_CONTEXT_LIMIT';
+}
+
+/** Recognize request size and explicit image-count rejections, without retrying auth or ordinary bad input. */
+export function providerRequestTooLarge(status: unknown, payload: unknown): boolean {
+  if (status === 413 || status === '413') return true;
+  if (status !== 400 && status !== 422 && status !== '400' && status !== '422') return false;
+  const candidates: unknown[] = [payload];
+  if (payload && typeof payload === 'object' && 'error' in payload) candidates.push(payload.error);
+  for (const candidate of candidates) {
+    const fields = candidate && typeof candidate === 'object'
+      ? [Reflect.get(candidate, 'message'), Reflect.get(candidate, 'code'), Reflect.get(candidate, 'type')]
+      : [candidate];
+    if (fields.some(field => typeof field === 'string' && (
+      /^(?:too_many_images|(?:max_)?image_count_exceeded|image_limit_exceeded|request_entity_too_large|payload_too_large)$/i.test(field) ||
+      /\b(?:too many images|at most\s+\d+\s+images?|(?:maximum|max)\s+(?:of\s+)?\d+\s+images?)\b/i.test(field)
+    ))) return true;
+  }
+  return false;
+}
+
+export async function readProviderRejection(response: Response): Promise<unknown> {
+  const body = await response.text().catch(() => '');
+  try {
+    return JSON.parse(body);
+  } catch {
+    return body;
+  }
+}
+
 export function isRateLimitStatus(value: unknown) {
   return value === 429 || value === '429';
 }

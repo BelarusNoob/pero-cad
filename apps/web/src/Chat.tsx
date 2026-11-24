@@ -1,4 +1,4 @@
-import { ArrowUp, Bot, CircleAlert, Clock3, Images, LoaderCircle, MessageSquare, Paperclip, X } from 'lucide-react';
+import { ArrowUp, Bot, CircleAlert, Clock3, Images, LoaderCircle, MessageSquare, Paperclip, RotateCcw, X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, FormEvent } from 'react';
 import { actionKey, errorText } from './api';
@@ -7,19 +7,25 @@ import { ChatModelPicker, useModelSelection } from './ChatModelPicker';
 import { clockTime } from './format';
 import { ProjectHeading } from './ProjectHeading';
 import { WorkActivity } from './WorkActivity';
-import type { Attachment, FailedTurn, Project, Revision } from './types';
+import type { Attachment, ChatSubmission, FailedTurn, Project, Revision, UnconfirmedSend } from './types';
 
 const ACCEPTED = ['image/jpeg', 'image/png'];
-const MAX_FILES = 4;
 const MAX_BYTES = 8 * 1024 * 1024;
+type DraftAttachment = { id: number; file: File };
 
 function AttachmentThumb({ file, onOpen }: { file: Attachment; onOpen: (file: Attachment) => void }) {
-  return <button className="attachment-thumb" type="button" aria-label={`Открыть ${file.name}`} onClick={() => onOpen(file)}>
+  return <button className="attachment-thumb" type="button" aria-label={`Открыть ${file.name}`} title={file.name} onClick={() => onOpen(file)}>
     <img src={file.url} alt={file.name} loading="lazy" />
   </button>;
 }
 
-function DraftThumb({ file, remove }: { file: File; remove: () => void }) {
+function LocalThumb({ id, file, disabled, onOpen, remove }: {
+  id: string;
+  file: File;
+  disabled?: boolean;
+  onOpen: (file: Attachment) => void;
+  remove?: () => void;
+}) {
   const [url, setUrl] = useState('');
   useEffect(() => {
     const imageUrl = URL.createObjectURL(file);
@@ -27,52 +33,65 @@ function DraftThumb({ file, remove }: { file: File; remove: () => void }) {
     return () => URL.revokeObjectURL(imageUrl);
   }, [file]);
   return <div className="draft-thumb">
-    {url && <img src={url} alt={file.name} title={file.name} />}
-    <button type="button" aria-label={`Удалить ${file.name}`} className="remove-image" onClick={remove}><X size={12} /></button>
+    {url && <AttachmentThumb file={{ id, name: file.name, url }} onOpen={onOpen} />}
+    {remove && <button type="button" aria-label={`Удалить ${file.name}`} className="remove-image" disabled={disabled} onClick={remove}><X size={12} /></button>}
   </div>;
+}
+
+function RetryButton({ disabled, waiting, onClick }: { disabled: boolean; waiting: boolean; onClick: () => void }) {
+  return <button type="button" className="button small secondary message-retry" disabled={disabled} onClick={onClick}>
+    {waiting ? <LoaderCircle size={14} className="spin" /> : <RotateCcw size={14} />}
+    {waiting ? 'Запускаем повтор…' : 'Повторить отправку'}
+  </button>;
 }
 
 const statusText: Record<Project['status'], string> = {
   idle: 'Новый', pending: 'В работе', ready: 'Готово', clarify: 'Уточнение', error: 'Ошибка',
 };
 
-export function Chat({ project, revision, readOnly, accountBusy, onSignIn, onSend, onRetry, onWorkDone, onSelectRevision, onRevision }: {
+export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, reconnecting, onSignIn, onSend, onRetry, onRestoreDraft, onWorkDone, onSelectRevision, onRevision }: {
   project?: Project;
   revision?: Revision;
   readOnly: boolean;
   accountBusy: boolean;
   onSignIn: () => void;
-  onSend: (text: string, files: File[], key: string, modelId?: string) => Promise<void>;
+  unconfirmed?: UnconfirmedSend;
+  reconnecting?: FailedTurn;
+  onSend: (submission: ChatSubmission) => Promise<void>;
   onRetry: (turn: FailedTurn) => Promise<void>;
+  onRestoreDraft: (submission: ChatSubmission) => void;
   onWorkDone: (projectId: string, turnId: string) => void;
   onSelectRevision: (id: string) => void;
   onRevision: (id: string) => void;
 }) {
   const [value, setValue] = useState('');
-  const [files, setFiles] = useState<File[]>([]);
+  const [files, setFiles] = useState<DraftAttachment[]>([]);
   const [preview, setPreview] = useState<Attachment>();
   const [busy, setBusy] = useState(false);
-  const [retrying, setRetrying] = useState(false);
+  const [retrying, setRetrying] = useState<FailedTurn>();
+  const [retryError, setRetryError] = useState<{ turn: FailedTurn; text: string }>();
   const [drop, setDrop] = useState(false);
   const [error, setError] = useState('');
   const modelNoticeId = useId();
   const draftKey = useRef<string | null>(null);
-  const retryInFlight = useRef(false);
+  const nextAttachmentId = useRef(0);
+  const actionInFlight = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const thread = useRef<HTMLDivElement>(null);
   const followingThread = useRef(true);
   const pending = project?.status === 'pending';
   const archived = revision && project?.activeRevisionId && revision.id !== project.activeRevisionId;
-  const disabled = !project || readOnly || !!archived || busy || retrying || pending || accountBusy;
+  const disabled = !project || readOnly || !!archived || busy || !!retrying || pending || accountBusy;
+  const composerDisabled = disabled || !!unconfirmed;
   const canSend = value.trim().length > 0 || files.length > 0;
   const history = project?.messages ?? [];
   const models = useModelSelection(project?.id, !!project && !readOnly);
   const modelProblem = !models.selected.available && !models.waiting ? 'Модель временно недоступна. Выберите другую модель.' : '';
-  const sendDisabled = disabled || !canSend || models.waiting || !!modelProblem;
+  const sendDisabled = composerDisabled || !canSend || models.waiting || !!modelProblem;
   const sampleReply = readOnly && project?.demo && revision
     ? history.findIndex(message => message.revisionId === revision.id) : -1;
   const messages = sampleReply < 0 ? history : history.slice(Math.max(0, sampleReply - 1), sampleReply + 1);
-  const lastMessageId = messages.at(-1)?.id;
+  const lastMessageId = unconfirmed?.submission.key ?? messages.at(-1)?.id;
   const lastMessage = history.at(-1);
   const workStartedAt = project?.activeTurnStartedAt ?? (lastMessage?.role === 'user' ? lastMessage.createdAt : undefined);
 
@@ -92,22 +111,22 @@ export function Chat({ project, revision, readOnly, accountBusy, onSignIn, onSen
   }, []);
 
   function addFiles(incoming: File[]) {
-    if (disabled || incoming.length === 0) return;
-    const accepted: File[] = [];
+    if (composerDisabled || incoming.length === 0) return;
+    const accepted: DraftAttachment[] = [];
     let message = '';
     for (const file of incoming) {
       if (!ACCEPTED.includes(file.type)) {
         message = 'Прикрепляйте изображения JPEG или PNG.';
       } else if (file.size > MAX_BYTES || file.size === 0) {
         message = 'Допустимый размер изображения до 8 МиБ.';
-      } else if (files.length + accepted.length === MAX_FILES) {
-        message = 'К сообщению можно приложить до четырёх изображений.';
       } else {
-        accepted.push(file);
+        accepted.push({ id: nextAttachmentId.current++, file });
       }
     }
-    if (accepted.length > 0) draftKey.current = null;
-    setFiles(previous => [...previous, ...accepted]);
+    if (accepted.length > 0) {
+      draftKey.current = null;
+      setFiles(previous => [...previous, ...accepted]);
+    }
     setError(message);
   }
 
@@ -123,35 +142,57 @@ export function Chat({ project, revision, readOnly, accountBusy, onSignIn, onSen
 
   async function send(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
-    if (sendDisabled || retryInFlight.current) return;
+    if (sendDisabled || actionInFlight.current) return;
     draftKey.current ??= actionKey();
+    actionInFlight.current = true;
     setBusy(true);
     setError('');
     try {
-      await onSend(value.trim(), files, draftKey.current, models.modelId);
+      await onSend({ text: value.trim(), files: files.map(attachment => attachment.file), key: draftKey.current,
+        modelId: models.modelId, createdAt: new Date().toISOString() });
       setValue('');
       setFiles([]);
       draftKey.current = null;
     } catch (failure) {
       setError(errorText(failure));
     } finally {
+      actionInFlight.current = false;
       setBusy(false);
     }
   }
 
-  async function retry() {
-    if (disabled || retryInFlight.current || !project?.retry) return;
-    retryInFlight.current = true;
-    setRetrying(true);
-    setError('');
+  async function retry(turn: FailedTurn) {
+    if (disabled || actionInFlight.current) return;
+    actionInFlight.current = true;
+    setRetrying(turn);
+    setRetryError(undefined);
     try {
-      await onRetry(project.retry);
+      await onRetry(turn);
     } catch (failure) {
-      setError(errorText(failure));
+      setRetryError({ turn, text: errorText(failure) });
     } finally {
-      retryInFlight.current = false;
-      setRetrying(false);
+      actionInFlight.current = false;
+      setRetrying(undefined);
     }
+  }
+
+  async function resend(submission: ChatSubmission) {
+    if (disabled || actionInFlight.current) return;
+    actionInFlight.current = true;
+    setBusy(true);
+    setError('');
+    try { await onSend(submission); }
+    catch (failure) { setError(errorText(failure)); }
+    finally { actionInFlight.current = false; setBusy(false); }
+  }
+
+  function restoreDraft(submission: ChatSubmission) {
+    setValue(submission.text);
+    setFiles(submission.files.map(file => ({ id: nextAttachmentId.current++, file })));
+    if (submission.modelId && models.options.some(model => model.id === submission.modelId)) models.choose(submission.modelId);
+    draftKey.current = null;
+    setError('');
+    onRestoreDraft(submission);
   }
 
   const lastAssistantText = [...messages].reverse().find(message => message.role === 'assistant')?.text;
@@ -163,7 +204,7 @@ export function Chat({ project, revision, readOnly, accountBusy, onSignIn, onSen
       const container = event.currentTarget;
       followingThread.current = container.scrollHeight - container.scrollTop - container.clientHeight <= 64;
     }}>
-      {messages.length === 0 && <div className="chat-intro">
+      {messages.length === 0 && !unconfirmed && <div className="chat-intro">
         <div className="assistant-icon"><Bot size={19} /></div>
         <h3>{project ? 'Опишите мебель' : 'Выберите проект'}</h3>
         <p>{project ? 'Укажите габариты, материалы и наполнение. Фото или эскиз помогут уточнить конструкцию.' : 'Здесь появится переписка по проекту.'}</p>
@@ -171,6 +212,10 @@ export function Chat({ project, revision, readOnly, accountBusy, onSignIn, onSen
       {messages.map(message => {
         const linked = message.revisionId && project?.revisions.find(item => item.id === message.revisionId);
         const assistant = message.role === 'assistant';
+        const failed = !assistant ? message.retry ?? (project?.retry?.turnId === message.id ? project.retry : undefined) : undefined;
+        const sameAttempt = (attempt?: FailedTurn) => !!failed && attempt?.turnId === failed.turnId && attempt.generation === failed.generation;
+        const nextError = sameAttempt(retryError?.turn) ? retryError?.text : undefined;
+        const originalError = message.error ?? (project?.retry?.turnId === message.id ? project.error : undefined);
         const modelName = message.modelName || (message.modelId && (models.catalog.models.find(model => model.id === message.modelId)?.name ?? message.modelId.split('/').at(-1)));
         return <article className={`chat-message ${assistant ? 'assistant-message' : 'user-message'}`} key={message.id}>
           <div className="message-heading">
@@ -179,14 +224,35 @@ export function Chat({ project, revision, readOnly, accountBusy, onSignIn, onSen
             {message.createdAt && <time dateTime={message.createdAt}>{clockTime(message.createdAt)}</time>}
           </div>
           {message.text && <p className="message-text">{message.text}</p>}
-          {!!message.images?.length && <div className="message-attachments">{message.images.map(file => <AttachmentThumb key={file.id} file={file} onOpen={setPreview} />)}</div>}
+          {!!message.images?.length && <div className="message-attachments scrollable" role="group" aria-label="Вложения сообщения" tabIndex={0}>
+            {message.images.map(file => <AttachmentThumb key={file.id} file={file} onOpen={setPreview} />)}
+          </div>}
+          {failed && <div className="message-recovery">
+            <p>{originalError ?? 'Работа по этому сообщению прервалась.'}</p>
+            {nextError && <p role="status">{sameAttempt(reconnecting) ? 'Повтор пока не подтверждён. Проверяем состояние сообщения.' : nextError}</p>}
+            {!readOnly && !archived && <RetryButton disabled={disabled} waiting={sameAttempt(retrying)} onClick={() => { void retry(failed); }} />}
+          </div>}
           {linked && <button type="button" className="revision-link" onClick={() => onRevision(linked.id)}><span>Редакция {linked.number}</span><span>{linked.id === revision?.id ? 'Открыта' : 'Открыть модель'}</span></button>}
         </article>;
       })}
+      {unconfirmed && <article className="chat-message user-message unconfirmed-message" aria-label="Неподтверждённая отправка">
+        <div className="message-heading"><span>Вы</span><time dateTime={unconfirmed.submission.createdAt}>{clockTime(unconfirmed.submission.createdAt)}</time></div>
+        {unconfirmed.submission.text && <p className="message-text">{unconfirmed.submission.text}</p>}
+        {!!unconfirmed.submission.files.length && <div className="message-attachments scrollable" role="group" aria-label="Вложения сообщения" tabIndex={0}>
+          {unconfirmed.submission.files.map((file, index) => <LocalThumb key={index} id={`${unconfirmed.submission.key}-${index}`} file={file} onOpen={setPreview} />)}
+        </div>}
+        <div className="message-recovery">
+          <p role="status">{unconfirmed.error ?? 'Сервер пока не подтвердил отправку.'}</p>
+          {!unconfirmed.durable && <p>Эта отправка хранится до закрытия или перезагрузки страницы.</p>}
+          {!readOnly && !archived && <div className="recovery-actions">
+            <RetryButton disabled={disabled} waiting={busy} onClick={() => { void resend(unconfirmed.submission); }} />
+            {unconfirmed.rejected && <button className="button small secondary" type="button" disabled={disabled} onClick={() => restoreDraft(unconfirmed.submission)}>Изменить черновик</button>}
+          </div>}
+        </div>
+      </article>}
       {project?.status === 'clarify' && extraClarifications.length > 0 && <div className="chat-state" role="status"><CircleAlert size={17} /><ul>{extraClarifications.map(text => <li key={text}>{text}</li>)}</ul></div>}
-      {project?.status === 'error' && <div className="chat-state failure" role="alert"><CircleAlert size={17} /><div><strong>Редакция не собрана</strong>{project.error && <p>{project.error}</p>}
-        {project.retry && !readOnly && !archived && <button type="button" className="button small secondary" disabled={disabled}
-          onClick={() => { void retry(); }}>{retrying ? 'Запускаю повтор…' : 'Повторить правку'}</button>}</div></div>}
+      {project?.status === 'error' && !project.retry && !messages.some(message => message.retry && message.error === project.error) &&
+        <div className="chat-state failure" role="alert"><CircleAlert size={17} /><div><strong>Редакция не собрана</strong>{project.error && <p>{project.error}</p>}</div></div>}
     </div>
     {project && pending && <WorkActivity key={project.activeTurnId ?? `${project.id}-pending`} projectId={project.id}
       turnId={project.activeTurnId} startedAt={workStartedAt} onDone={onWorkDone} />}
@@ -196,12 +262,14 @@ export function Chat({ project, revision, readOnly, accountBusy, onSignIn, onSen
     </div>}
     {project && !archived && <div className="chat-footer">
       <form className={`composer${drop ? ' over-drop' : ''}`} onSubmit={send} onDrop={receiveDrop}
-        onDragOver={event => { if (!disabled && event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDrop(true); } }}
+        onDragOver={event => { if (!composerDisabled && event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDrop(true); } }}
         onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDrop(false); }}>
-        {!!files.length && <div className="draft-attachments">{files.map((file, index) => <DraftThumb key={`${file.name}:${file.lastModified}:${index}`} file={file}
-          remove={() => { setFiles(previous => previous.filter((_, item) => item !== index)); draftKey.current = null; setError(''); }} />)}</div>}
+        {!!files.length && <div className="draft-attachments scrollable" role="group" aria-label="Прикреплённые изображения" tabIndex={0}>
+          {files.map(attachment => <LocalThumb key={attachment.id} id={`draft-${attachment.id}`} file={attachment.file} disabled={composerDisabled} onOpen={setPreview}
+            remove={() => { setFiles(previous => previous.filter(item => item.id !== attachment.id)); draftKey.current = null; setError(''); }} />)}
+        </div>}
         <textarea aria-label="Сообщение" placeholder={readOnly ? 'Войдите, чтобы начать свой проект' : 'Опишите изделие или задайте правку…'} value={value}
-          rows={2} maxLength={8000} disabled={disabled} onPaste={paste} onChange={event => { setValue(event.target.value); setError(''); draftKey.current = null; }}
+          rows={2} maxLength={8000} disabled={composerDisabled} onPaste={paste} onChange={event => { setValue(event.target.value); setError(''); draftKey.current = null; }}
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
               event.preventDefault();
@@ -213,9 +281,9 @@ export function Chat({ project, revision, readOnly, accountBusy, onSignIn, onSen
             addFiles(Array.from(event.currentTarget.files ?? []));
             event.currentTarget.value = '';
           }} />
-          <button className="icon-button attach-button" type="button" disabled={disabled || files.length >= MAX_FILES} title="Прикрепить фото JPEG или PNG" aria-label="Прикрепить фото" onClick={() => fileInput.current?.click()}><Paperclip size={17} /></button>
+          <button className="icon-button attach-button" type="button" disabled={composerDisabled} title="Прикрепить фото JPEG или PNG" aria-label="Прикрепить фото" onClick={() => fileInput.current?.click()}><Paperclip size={17} /></button>
           {readOnly ? <span className="attachment-hint"><Images size={13} /> JPEG / PNG</span> : <ChatModelPicker models={models.options}
-            selected={models.selected} disabled={disabled || models.waiting} descriptionId={modelProblem ? modelNoticeId : undefined} onChange={id => {
+            selected={models.selected} disabled={composerDisabled || models.waiting} descriptionId={modelProblem ? modelNoticeId : undefined} onChange={id => {
               models.choose(id);
               draftKey.current = null;
               setError('');

@@ -4,7 +4,7 @@ import { join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 
 const help = 'Usage: node scripts/web-live-check.mjs --base-url URL --mode ci|mini|public\n' +
-  'Optional: --output DIR --digest sha256:HEX --leaves 2|3 --idle-seconds N\n' +
+  'Optional: --output DIR --digest sha256:HEX --leaves 2|3 --idle-seconds N --reference-count N\n' +
   'Provide the invitation through PERO_ACCEPTANCE_INVITE_FILE or PERO_ACCEPTANCE_INVITE.\n' +
   'Use PERO_ACCEPTANCE_CHROME to point at an installed Chrome executable.';
 const modes = new Set(['ci', 'mini', 'public']);
@@ -37,6 +37,7 @@ try {
     'base-url': { type: 'string' }, mode: { type: 'string', default: 'mini' },
     output: { type: 'string' }, digest: { type: 'string' }, leaves: { type: 'string', default: '2' },
     'idle-seconds': { type: 'string', default: '300' },
+    'reference-count': { type: 'string' },
   } });
   if (values.help) {
     console.log(help);
@@ -47,6 +48,9 @@ try {
     const digest = values.digest ?? process.env.PERO_ACCEPTANCE_RELEASE_DIGEST;
     if (digest && !/^sha256:[a-f0-9]{64}$/u.test(digest)) throw new Error('The digest must be a SHA-256 image digest.');
     const miniLeaves = Number(values.leaves), idleSeconds = Number(values['idle-seconds']);
+    const referenceCount = values['reference-count'] === undefined ? undefined : Number(values['reference-count']);
+    if (referenceCount !== undefined && (!Number.isSafeInteger(referenceCount) || referenceCount < 3))
+      throw new Error('The fixture needs at least a drawing, a finish and a specification sheet.');
     if (![2, 3].includes(miniLeaves)) throw new Error('--leaves must be 2 or 3.');
     if (!Number.isSafeInteger(idleSeconds) || idleSeconds < 10 || idleSeconds > 7200)
       throw new Error('Set an inactivity interval of 10 to 7200 seconds.');
@@ -72,7 +76,7 @@ try {
       if (!/^[\x21-\x7e]{1,512}$/u.test(probe)) throw new Error('Invalid release probe format.');
     }
     const browser = await import('./acceptance/browser/driver.mjs');
-    await browser.runBrowserAcceptance({ mode, base, output, idleMs: idleSeconds * 1000, miniLeaves,
+    await browser.runBrowserAcceptance({ mode, base, output, idleMs: idleSeconds * 1000, miniLeaves, referenceCount,
       chrome: process.env.PERO_ACCEPTANCE_CHROME, probe, record }, invite, report);
     report.status = 'passed';
     report.finishedAt = new Date().toISOString();

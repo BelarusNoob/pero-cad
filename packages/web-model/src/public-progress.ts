@@ -43,6 +43,8 @@ export function progressContracts(tools: unknown[]): unknown[] {
 const actions: Record<string, string> = {
   furniture_resize: 'Уточняю новые габариты корпуса',
   furniture_build_casework: 'Задаю параметры корпуса и фасадов',
+  furniture_build_storage: 'Собираю секции, фасады и внутреннее наполнение',
+  furniture_adjust_storage: 'Сверяю комплектацию и положение секций',
   furniture_set_assembly_state: 'Определяю положение подвижной сборки',
   furniture_edit_objects: 'Готовлю изменения выбранных деталей',
   furniture_edit_selection: 'Применяю общие параметры к выбранным объектам',
@@ -55,6 +57,7 @@ const actions: Record<string, string> = {
   furniture_answer: 'Готовлю ответ',
   furniture_read_reference: 'Описываю признаки изделия на референсе',
   furniture_read_source: 'Считываю данные изображения',
+  furniture_read_sources: 'Сопоставляю данные приложенных изображений',
   furniture_kitchen_overview: 'Определяю размещение кухонных рядов',
   furniture_revise_kitchen: 'Сверяю фасады и устройство выбранных рядов кухни',
   furniture_kitchen_run: 'Формирую шкафы одного ряда',

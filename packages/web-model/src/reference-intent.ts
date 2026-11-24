@@ -44,7 +44,7 @@ export const referenceSchema = z.object({
   detailRegions: z
     .array(
       z.object({
-        image: z.number().int().min(1).max(4),
+        image: z.number().int().positive().max(Number.MAX_SAFE_INTEGER),
         box: z.tuple([coordinate, coordinate, coordinate, coordinate]),
         quad: z.tuple([corner, corner, corner, corner]).optional(),
       }),

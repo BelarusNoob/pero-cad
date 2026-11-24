@@ -1,4 +1,4 @@
-import { Box, Folder, FolderOpen, Plus, Search } from 'lucide-react';
+import { Box, Folder, FolderOpen, LoaderCircle, Plus, Search } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { dateLabel } from './format';
@@ -29,7 +29,10 @@ export function ProjectList({ projects, active, loading, accountBusy, demoAvaila
     <nav className="project-list scrollable" aria-label="Список проектов">
       {list.map(project => <button key={project.id} type="button" className="project-item" aria-current={active === project.id ? 'page' : undefined} onClick={() => onOpen(project.id)}>
         <span className="project-item-icon">{active === project.id ? <FolderOpen size={17} /> : <Folder size={17} />}</span>
-        <span className="project-item-content"><strong title={project.name}>{project.name}</strong><small>{project.demo ? 'Демонстрационный проект' : dateLabel(project.updatedAt)}</small></span>
+        <span className="project-item-content"><strong title={project.name}>{project.name}</strong>
+          {project.pending ? <small className="project-pending"><LoaderCircle size={12} className="spin" aria-hidden="true" />Идёт работа</small> :
+            <small>{project.demo ? 'Демонстрационный проект' : dateLabel(project.updatedAt)}</small>}
+        </span>
       </button>)}
       {list.length === 0 && <p className="list-empty">{loading ? 'Загрузка…' : query.trim() ? 'Проекты не найдены' : 'Здесь будут ваши проекты'}</p>}
       {demoAvailable && !projects.some(project => project.demo) && <button className="button secondary demo-button" type="button" disabled={accountBusy} onClick={onDemo}><FolderOpen size={15} /> Открыть пример</button>}

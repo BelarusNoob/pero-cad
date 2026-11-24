@@ -58,6 +58,10 @@ export function errorText(error: unknown): string {
   return error instanceof ApiError ? error.message : 'Нет связи с сервисом. Повторите попытку.';
 }
 
+export function unconfirmedResponse(error: unknown): boolean {
+  return !(error instanceof ApiError) || error.status < 300 || error.status === 408 || error.status >= 500;
+}
+
 // The workspace also runs on private HTTP origins, where randomUUID is unavailable.
 export function actionKey(): string {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
