@@ -22,15 +22,22 @@ REGISTRY = f"ghcr.io/{OWNER.lower()}"
 WEB = "pero-cad-web"
 OPENCODE = "pero-cad-opencode"
 RELEASE = "pero-cad-release"
+CACHE = "pero-cad-buildcache"
 PLATFORM = "linux/amd64"
 ARTIFACT_TYPE = "application/vnd.pero.cad.release.v1+json"
 IMAGE_TYPE = "application/vnd.oci.image.manifest.v1+json"
 DOCKER_IMAGE_TYPE = "application/vnd.docker.distribution.manifest.v2+json"
+CONFIG_TYPES = {
+    "application/vnd.oci.image.config.v1+json", "application/vnd.docker.container.image.v1+json",
+}
+BUILDKIT_CACHE_TYPE = "application/vnd.buildkit.cacheconfig.v0"
 LOCAL_REGISTRY_IMAGE = (
     "registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 )
 REVISION = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+RUN_NUMBER = re.compile(r"[1-9][0-9]*\Z")
+STAGED_TAG = re.compile(r"ci-([0-9a-f]{40})-([1-9][0-9]*)-([1-9][0-9]*)\Z")
 OPENCODE_INPUTS_LABEL = "io.pero.cad.opencode-inputs"
 BUILD_INPUTS = (
     "infra/Dockerfile.opencode",
@@ -205,12 +212,13 @@ def sidecar_inputs():
     return "sha256:" + hasher.hexdigest()
 
 
-def remote_image_labels(package, digest, inputs=None):
-    ref = registry_ref(package, digest)
-    config = json.loads(command(
-        "skopeo", "inspect", "--config", "--authfile", os.environ["REGISTRY_AUTH_FILE"], "docker://" + ref,
-    ))
-    return image_labels(config, inputs=inputs)
+def remote_image_labels(package, digest, revision=None, inputs=None):
+    manifest = manifest_bytes(package, digest)
+    check(manifest.get("mediaType") in (IMAGE_TYPE, DOCKER_IMAGE_TYPE) and not manifest.get("artifactType"),
+          f"Invalid image manifest for {registry_ref(package, digest)}")
+    config = manifest["config"]
+    check(config.get("mediaType") in CONFIG_TYPES, "Unexpected image config media type")
+    return image_labels(json.loads(read_blob(package, config, 1_000_000)), revision, inputs)
 
 
 def probe_sidecar(revision):
@@ -253,10 +261,22 @@ def manifest_bytes(package, digest):
         raw = path.read_bytes()
     check(sha256(raw) == digest, f"Registry manifest verification failed for {ref}")
     manifest = json.loads(raw)
-    check(manifest["schemaVersion"] == 2 and isinstance(manifest["layers"], list), f"Invalid manifest for {ref}")
+    check(isinstance(manifest, dict) and manifest.get("schemaVersion") == 2 and
+          isinstance(manifest.get("layers"), list), f"Invalid manifest for {ref}")
     for layer in manifest["layers"]:
         descriptor_digest(layer)
     return manifest
+
+
+def read_blob(package, descriptor, limit):
+    digest = descriptor_digest(descriptor)
+    check(descriptor["size"] <= limit, f"Unexpected blob size for {registry_ref(package, digest)}")
+    with TemporaryDirectory(prefix="pero-registry-blob-") as directory:
+        path = Path(directory) / "blob"
+        run_oras("blob", "fetch", "--output", str(path), registry_ref(package, digest))
+        raw = path.read_bytes()
+    check(len(raw) == descriptor["size"] and sha256(raw) == digest, f"Registry blob digest mismatch for {package}")
+    return raw
 
 
 def read_release(digest):
@@ -270,12 +290,7 @@ def read_release(digest):
           "Unexpected release layer type or size")
     check(layer.get("annotations", {}).get("org.opencontainers.image.title") == "release.json",
           "The release layer is not named release.json")
-    with TemporaryDirectory(prefix="pero-release-") as directory:
-        path = Path(directory) / "release.json"
-        run_oras("blob", "fetch", "--output", str(path), registry_ref(RELEASE, layer["digest"]))
-        raw = path.read_bytes()
-    check(len(raw) == layer["size"] and sha256(raw) == layer["digest"], "Release JSON verification failed")
-    data = json.loads(raw)
+    data = json.loads(read_blob(RELEASE, layer, 16_384))
     check(isinstance(data, dict) and set(data) == {
         "schemaVersion", "revision", "platform", "web", "opencode", "opencodeInputs",
     }, "Invalid release payload fields")
@@ -300,8 +315,7 @@ def tag_immutable(package, digest, tag):
         check(previous == digest, f"{registry_ref(package, tag)} already identifies another manifest")
 
 
-def upload_image(path, package, revision, digest):
-    tag = f"sha-{revision}"
+def upload_image(path, package, tag, digest):
     previous = resolve(package, tag, optional=True)
     if previous is None:
         destination = "docker://" + registry_ref(package, tag)
@@ -314,28 +328,56 @@ def upload_image(path, package, revision, digest):
     check(resolve(package, tag) == digest, f"GHCR did not store the verified digest for {package}")
 
 
-def publish(args):
+def require_release_run(revision):
     require_trusted_ref()
-    check(args.revision == os.environ["GITHUB_SHA"], "Archive revision and workflow revision differ")
+    check(os.environ.get("GITHUB_EVENT_NAME") == "push", "Image publication requires a trusted main push")
+    check(REVISION.fullmatch(revision) and revision == os.environ.get("GITHUB_SHA"),
+          "Image revision and workflow revision differ")
+
+
+def stage_web(revision, archive, verified_digest):
+    require_release_run(revision)
+    run, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
+    check(RUN_NUMBER.fullmatch(run) and RUN_NUMBER.fullmatch(attempt), "Invalid workflow run identity")
+    digest, _, config = inspect_archive(archive)
+    image_labels(config, revision)
+    check(digest == verified_digest, "Web archive differs from the image accepted by browser CI")
+    tag = f"ci-{revision}-{run}-{attempt}"
+    upload_image(archive, WEB, tag, digest)
+    output("tag", tag)
+
+
+def verify_staged_web(revision, tag, digest):
+    match = STAGED_TAG.fullmatch(tag)
+    check(match and match[1] == revision and match[2] == os.environ["GITHUB_RUN_ID"] and
+          int(match[3]) <= int(os.environ["GITHUB_RUN_ATTEMPT"]), "Web staging tag does not belong to this workflow run")
+    check(DIGEST.fullmatch(digest), "Missing browser-verified web digest")
+    check(resolve(WEB, tag) == digest, "Staged web manifest differs from the image accepted by browser CI")
+    remote_image_labels(WEB, digest, revision=revision)
+    return digest
+
+
+def publish(args):
+    require_release_run(args.revision)
     if head() != args.revision:
         print("main has advanced. No release was promoted.")
         return
-    web_digest, _, config = inspect_archive(args.web_archive)
-    image_labels(config, args.revision)
-    check(web_digest == args.web_digest, "Web archive differs from the image accepted by browser CI")
+    web_digest = verify_staged_web(args.revision, args.web_stage, args.web_digest)
     inputs = sidecar_inputs()
     check(inputs == args.opencode_inputs, "OpenCode inputs changed during the workflow")
     if args.opencode_archive is not None:
         opencode_digest, _, config = inspect_archive(args.opencode_archive)
         image_labels(config, args.revision, inputs)
         check(opencode_digest == args.opencode_digest, "OpenCode archive differs from the tested image")
-        upload_image(args.opencode_archive, OPENCODE, args.revision, opencode_digest)
+        upload_image(args.opencode_archive, OPENCODE, f"sha-{args.revision}", opencode_digest)
     else:
         opencode_digest = args.opencode_digest
         check(DIGEST.fullmatch(opencode_digest), "Missing tested OpenCode digest")
         remote_image_labels(OPENCODE, opencode_digest, inputs=inputs)
     tag_immutable(OPENCODE, opencode_digest, inputs.replace("sha256:", "input-", 1))
-    upload_image(args.web_archive, WEB, args.revision, web_digest)
+    web_tag = f"sha-{args.revision}"
+    tag_immutable(WEB, web_digest, web_tag)
+    check(resolve(WEB, web_tag) == web_digest, "The immutable web tag did not preserve the tested digest")
 
     data = {
         "schemaVersion": 1, "revision": args.revision, "platform": PLATFORM,
@@ -383,7 +425,7 @@ def publish(args):
 
 
 def version_path(package):
-    check(package in (RELEASE, WEB, OPENCODE), "Unexpected package name")
+    check(package in (RELEASE, WEB, OPENCODE, CACHE), "Unexpected package name")
     return f"users/{OWNER}/packages/container/{package}/versions"
 
 
@@ -413,7 +455,7 @@ def versions(package):
 def only_managed(tags, package):
     patterns = {
         RELEASE: r"(?:sha-|promoted-)[0-9a-f]{40}|stable",
-        WEB: r"sha-[0-9a-f]{40}",
+        WEB: r"sha-[0-9a-f]{40}|ci-[0-9a-f]{40}-[1-9][0-9]*-[1-9][0-9]*",
         OPENCODE: r"sha-[0-9a-f]{40}|input-[0-9a-f]{64}",
     }
     return bool(tags) and all(re.fullmatch(patterns[package], tag) for tag in tags)
@@ -508,6 +550,42 @@ def cleanup(apply):
             print(f"Deleted {package} {version_id} {digest}", flush=True)
 
 
+def cleanup_build_cache(apply):
+    require_trusted_ref()
+    active = resolve(CACHE, "web", optional=True)
+    if active is None:
+        print("No private BuildKit cache is available.")
+        return
+    inventory = versions(CACHE)
+    check([row[1] for row in inventory if "web" in row[2]] == [active],
+          "BuildKit cache inventory does not match its active tag")
+    cutoff = datetime.now(timezone.utc) - timedelta(days=7)
+    candidates = []
+    for row in inventory:
+        _, digest, tags, created = row
+        if tags or digest == active or created > cutoff:
+            continue
+        manifest = manifest_bytes(CACHE, digest)
+        if (manifest.get("mediaType") == IMAGE_TYPE and
+                manifest.get("config", {}).get("mediaType") == BUILDKIT_CACHE_TYPE):
+            candidates.append((row, sum(layer["size"] for layer in manifest["layers"])))
+    annotate_summary([
+        "## Private BuildKit cache",
+        f"Active web cache {active}",
+        f"{'Apply' if apply else 'Dry run'}: {len(candidates)} expired untagged cache manifests.",
+        *[f"- Version {row[0]} {row[1]}, {size} layer bytes" for row, size in candidates],
+    ])
+    if not apply:
+        return
+    for candidate, _ in candidates:
+        version_id, digest, _, _ = candidate
+        check(resolve(CACHE, "web") == active, "Active BuildKit cache changed during cleanup")
+        path = f"{version_path(CACHE)}/{version_id}"
+        check(parse_version(json.loads(github(path))) == candidate, "BuildKit cache version changed after the audit")
+        github("--method", "DELETE", path)
+        print(f"Deleted {CACHE} {version_id} {digest}", flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
@@ -518,9 +596,13 @@ def main():
     load.add_argument("--opencode-inputs")
     probe = sub.add_parser("probe-sidecar")
     probe.add_argument("revision")
+    stage = sub.add_parser("stage-web")
+    stage.add_argument("revision")
+    stage.add_argument("--archive", required=True)
+    stage.add_argument("--digest", required=True)
     push = sub.add_parser("publish")
     push.add_argument("revision")
-    push.add_argument("--web-archive", required=True)
+    push.add_argument("--web-stage", required=True)
     push.add_argument("--web-digest", required=True)
     push.add_argument("--opencode-archive")
     push.add_argument("--opencode-digest", required=True)
@@ -532,10 +614,13 @@ def main():
         load_image(args.archive, args.docker_tag, args.revision, args.opencode_inputs)
     elif args.action == "probe-sidecar":
         probe_sidecar(args.revision)
+    elif args.action == "stage-web":
+        stage_web(args.revision, args.archive, args.digest)
     elif args.action == "publish":
         publish(args)
     else:
         cleanup(args.apply)
+        cleanup_build_cache(args.apply)
 
 
 if __name__ == "__main__":

@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-sudo apt-get update -qq
-sudo apt-get install -y -qq --no-install-recommends skopeo
-
-if [[ "$#" -eq 0 ]]; then
-  exit 0
-fi
-
-if [[ "$#" -ne 1 || "$1" != --oras ]]; then
-  echo "Usage: $0 [--oras]" >&2
+option="${1:-}"
+if [[ "$#" -gt 1 || ( -n "$option" && "$option" != --oras && "$option" != --oras-only ) ]]; then
+  echo "Usage: $0 [--oras|--oras-only]" >&2
   exit 2
+fi
+if [[ "$option" != --oras-only ]]; then
+  sudo apt-get update -qq
+  sudo apt-get install -y -qq --no-install-recommends skopeo
+fi
+if [[ -z "$option" ]]; then
+  exit 0
 fi
 
 archive="$RUNNER_TEMP/oras_1.3.0_linux_amd64.tar.gz"

@@ -113,12 +113,13 @@ export const moduleSchema = z
     topMaterial: id.default('worktop-stone'),
     fittingsSchedule: z
       .object({
-        joinery: z.boolean().optional(),
-        hinges: z.boolean().optional(),
-        runners: z.boolean().optional(),
+        joinery: z.boolean().optional().describe('true только при подтверждённой ведомости крепежа этого корпуса.'),
+        hinges: z.boolean().optional().describe('true только при подтверждённой ведомости петель этого корпуса.'),
+        runners: z.boolean().optional().describe('true только при подтверждённой ведомости направляющих этого корпуса.'),
       })
       .strict()
-      .optional(),
+      .optional()
+      .describe('Признаки подтверждённой комплектации. Нужны позиции fittings с точным moduleId. Без ведомости пропусти поле.'),
   })
   .strict();
 export const freePanelSchema = z
@@ -243,6 +244,47 @@ export const webSpecSchema = z
   .strict();
 export type WebSpec = z.infer<typeof webSpecSchema>;
 export type Module = WebSpec['modules'][number];
+type FittingGroup = NonNullable<WebSpec['fittings']>[number]['group'];
+
+export function fittingGroupsByModule(fittings: WebSpec['fittings']): Map<string, Set<FittingGroup>> {
+  const groups = new Map<string, Set<FittingGroup>>();
+  for (const line of fittings ?? []) {
+    if (!line.moduleId) continue;
+    const linked = groups.get(line.moduleId) ?? new Set();
+    linked.add(line.group);
+    groups.set(line.moduleId, linked);
+  }
+  return groups;
+}
+
+export function confirmedFittingsSchedule(
+  schedule: Module['fittingsSchedule'],
+  groups?: ReadonlySet<FittingGroup>,
+): Module['fittingsSchedule'] {
+  if (!schedule) return schedule;
+  const unconfirmedFasteners = !groups?.has('fastener') && (schedule.joinery || schedule.hinges);
+  const unconfirmedRunners = !groups?.has('hardware') && schedule.runners;
+  if (!unconfirmedFasteners && !unconfirmedRunners) return schedule;
+  const confirmed = { ...schedule };
+  if (unconfirmedFasteners) {
+    if (confirmed.joinery === true) delete confirmed.joinery;
+    if (confirmed.hinges === true) delete confirmed.hinges;
+  }
+  if (unconfirmedRunners) delete confirmed.runners;
+  return Object.values(confirmed).some(value => value !== undefined) ? confirmed : undefined;
+}
+
+export function withoutUnconfirmedFittingFlags(spec: WebSpec): WebSpec {
+  const groups = fittingGroupsByModule(spec.fittings);
+  const modules = spec.modules.map(module => {
+    const { fittingsSchedule, ...body } = module;
+    const confirmed = confirmedFittingsSchedule(fittingsSchedule, groups.get(module.id));
+    if (confirmed === fittingsSchedule) return module;
+    return confirmed ? { ...body, fittingsSchedule: confirmed } : body;
+  });
+  return modules.some((module, index) => module !== spec.modules[index]) ? { ...spec, modules } : spec;
+}
+
 export type FreePanel = WebSpec['panels'][number];
 export type FreeSolid = z.infer<typeof freeSolidSchema>;
 export type Milling = z.infer<typeof millingSchema>;

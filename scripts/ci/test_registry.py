@@ -137,41 +137,102 @@ class ArchiveTest(unittest.TestCase):
 
 
 class PublishTest(unittest.TestCase):
-    def test_superseded_head_never_writes_to_registry(self):
-        args = SimpleNamespace(revision=revision(10))
-        env = {
+    def trusted_run(self, number=10):
+        return {
             "GITHUB_REPOSITORY": registry.REPOSITORY,
             "GITHUB_REF": "refs/heads/main",
-            "GITHUB_SHA": revision(10),
+            "GITHUB_EVENT_NAME": "push",
+            "GITHUB_SHA": revision(number),
+            "GITHUB_RUN_ID": "82",
+            "GITHUB_RUN_ATTEMPT": "2",
         }
-        with patch.dict(os.environ, env), patch.object(registry, "head", return_value=revision(11)), \
+
+    def test_superseded_head_never_writes_to_registry(self):
+        args = SimpleNamespace(revision=revision(10))
+        with patch.dict(os.environ, self.trusted_run()), patch.object(registry, "head", return_value=revision(11)), \
              patch.object(registry, "run_oras") as oras, patch.object(registry, "upload_image") as upload, \
              patch("builtins.print"):
             registry.publish(args)
             oras.assert_not_called()
             upload.assert_not_called()
 
-    def test_unverified_archive_never_writes_to_registry(self):
-        args = SimpleNamespace(revision=revision(10), web_archive="web.tar", web_digest=digest(1))
-        env = {
-            "GITHUB_REPOSITORY": registry.REPOSITORY,
-            "GITHUB_REF": "refs/heads/main",
-            "GITHUB_SHA": revision(10),
-        }
-        config = {
-            "architecture": "amd64", "os": "linux",
-            "config": {"Labels": {
-                "org.opencontainers.image.source": SOURCE,
-                "org.opencontainers.image.revision": args.revision,
-            }},
-        }
-        with patch.dict(os.environ, env), patch.object(registry, "head", return_value=args.revision), \
-             patch.object(registry, "inspect_archive", return_value=(digest(2), digest(3), config)), \
+    def test_changed_staged_digest_never_writes_to_registry(self):
+        rev = revision(10)
+        args = SimpleNamespace(revision=rev, web_stage=f"ci-{rev}-82-1", web_digest=digest(1))
+        with patch.dict(os.environ, self.trusted_run()), patch.object(registry, "head", return_value=rev), \
+             patch.object(registry, "resolve", return_value=digest(2)), \
              patch.object(registry, "run_oras") as oras, patch.object(registry, "upload_image") as upload:
             with self.assertRaisesRegex(ValueError, "differs from the image accepted"):
                 registry.publish(args)
             oras.assert_not_called()
             upload.assert_not_called()
+
+    def test_previous_attempt_of_same_run_can_promote_but_another_run_cannot(self):
+        rev = revision(10)
+        with patch.dict(os.environ, self.trusted_run()), patch.object(registry, "resolve", return_value=digest(1)) as resolve, \
+             patch.object(registry, "remote_image_labels") as labels:
+            with self.assertRaisesRegex(ValueError, "does not belong"):
+                registry.verify_staged_web(rev, f"ci-{rev}-83-1", digest(1))
+            resolve.assert_not_called()
+            self.assertEqual(registry.verify_staged_web(rev, f"ci-{rev}-82-1", digest(1)), digest(1))
+            labels.assert_called_once_with(WEB, digest(1), revision=rev)
+
+    def test_stage_checks_revision_platform_digest_and_publishes_exact_tag(self):
+        rev = revision(10)
+        config = {
+            "architecture": "amd64", "os": "linux",
+            "config": {"Labels": {
+                "org.opencontainers.image.source": SOURCE,
+                "org.opencontainers.image.revision": rev,
+            }},
+        }
+        with patch.dict(os.environ, self.trusted_run()), \
+             patch.object(registry, "inspect_archive", return_value=(digest(2), digest(3), config)), \
+             patch.object(registry, "output") as output, patch.object(registry, "upload_image") as upload:
+            with self.assertRaisesRegex(ValueError, "differs from the image accepted"):
+                registry.stage_web(rev, "web.tar", digest(1))
+            upload.assert_not_called()
+            registry.stage_web(rev, "web.tar", digest(2))
+            stage = f"ci-{rev}-82-2"
+            upload.assert_called_once_with("web.tar", WEB, stage, digest(2))
+            output.assert_called_once_with("tag", stage)
+            self.assertTrue(only_managed((f"sha-{rev}", stage), WEB))
+
+    def test_pull_request_cannot_stage_even_with_a_matching_archive(self):
+        env = self.trusted_run()
+        env["GITHUB_EVENT_NAME"] = "pull_request"
+        with patch.dict(os.environ, env), patch.object(registry, "upload_image") as upload:
+            with self.assertRaisesRegex(ValueError, "trusted main push"):
+                registry.stage_web(revision(10), "web.tar", digest(2))
+            upload.assert_not_called()
+
+
+class CacheRetentionTest(unittest.TestCase):
+    def test_only_old_untagged_buildkit_manifests_are_deleted(self):
+        old = datetime.now(timezone.utc) - timedelta(days=8)
+        young = datetime.now(timezone.utc) - timedelta(days=1)
+        active = (1, digest(1), ("web",), old)
+        obsolete = (2, digest(2), (), old)
+        pinned = (3, digest(3), ("keep",), old)
+        recent = (4, digest(4), (), young)
+        other_type = (5, digest(5), (), old)
+        old_version = {
+            "id": 2, "name": digest(2), "created_at": old.isoformat(),
+            "metadata": {"package_type": "container", "container": {"tags": []}},
+        }
+        with patch.object(registry, "require_trusted_ref"), \
+             patch.object(registry, "resolve", return_value=active[1]), \
+             patch.object(registry, "versions", return_value=[active, obsolete, pinned, recent, other_type]), \
+             patch.object(registry, "manifest_bytes", side_effect=[
+                 {"mediaType": IMAGE_TYPE, "config": {"mediaType": registry.BUILDKIT_CACHE_TYPE},
+                  "layers": [{"size": 40}]},
+                 {"mediaType": IMAGE_TYPE, "config": {"mediaType": "application/json"}},
+             ]), \
+             patch.object(registry, "github", side_effect=[json.dumps(old_version), b""]) as github, \
+             patch.object(registry, "annotate_summary"), patch("builtins.print"):
+            registry.cleanup_build_cache(apply=True)
+        path = f"{registry.version_path(registry.CACHE)}/2"
+        self.assertEqual([call.args for call in github.call_args_list], [(path,), ("--method", "DELETE", path)])
 
 
 if __name__ == "__main__":

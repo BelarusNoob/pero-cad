@@ -668,18 +668,6 @@ export function compileScene(input: WebSpec): Scene {
   }
   const envelopes: { id: string; name: string; lo: Vec3; hi: Vec3 }[] = [];
   for (const m of spec.modules) {
-    const list = (spec.fittings ?? []).filter((f) => f.moduleId === m.id);
-    if (
-      (m.fittingsSchedule?.joinery &&
-        !list.some((f) => f.group === 'fastener')) ||
-      (m.fittingsSchedule?.hinges &&
-        m.doors &&
-        !list.some((f) => f.group === 'fastener')) ||
-      (m.fittingsSchedule?.runners &&
-        m.drawers &&
-        !list.some((f) => f.group === 'hardware'))
-    )
-      fail(m.name + ' — укажите комплектующие подтверждённой схемы.');
     const opposite = rotateY([m.width, m.height, m.depth], yawMatrix(m.yaw)),
       origin: Vec3 = [m.x, m.y, m.z];
     const lo = origin.map((n, i) => n + Math.min(0, opposite[i])) as Vec3,

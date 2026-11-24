@@ -4,7 +4,11 @@ The GitHub workflow checks the API, worker, TypeScript packages and scripts with
 
 Required source fixtures include `agent/bazis-ai-agent.js`, `packages/catalogs/data/fasteners-boyard.config`, `packages/storage/migrations/`, `packages/web-model/assets/`, `crates/b3d-export/src/preview.png`, `crates/b3d-export/fixtures/*.json` and `scripts/acceptance/`. Production secrets, the evidence tree and generated native models stay outside the tests and image build context.
 
-The browser job builds one Linux amd64 OCI archive. Before the Playwright smoke test, Docker loads the original digest directly with its containerd store or pulls it from a temporary loopback registry with a legacy store. The web, PostgreSQL and fake OpenCode containers use an internal network. A loopback listener lets the local browser reach that web instance. The publisher downloads the tested archive and sends its original OCI manifest and blobs to GHCR using digest-preserving copy. Only the push job for the current `main` revision can publish.
+The browser job builds one Linux amd64 OCI archive on its runner. Before the Playwright smoke test, Docker loads the original digest directly with its containerd store or pulls it from a temporary loopback registry with a legacy store. The web, PostgreSQL and fake OpenCode containers use an internal network. A loopback listener lets the local browser reach that web instance.
+
+The pull request caller grants repository read access. The trusted push caller can stage the browser-tested digest in private GHCR under `pero-cad-web:ci-<revision>-<run>-<attempt>`. The publisher checks the staging tag, manifest digest, config digest, platform and revision. It applies the immutable revision tag to the same image and advances the release after both required jobs succeed. The OCI archive stays on the browser runner. Actions artifacts contain bounded failure diagnostics with a one-day retention.
+
+Trusted web builds use the private `pero-cad-buildcache:web` cache. The weekly audit keeps the active cache and prunes old untagged manifests of the BuildKit cache type. The web image has separate dependency and source layers. A fixed epoch lets BuildKit reproduce the compressed bytes of unchanged layers across releases.
 
 The OpenCode image is keyed by a hash of its Dockerfile, pinned base image, ignore rules, config, npm manifest and lock. The publisher builds and checks it offline when that key has no image yet. Both images carry their source repository and build revision labels.
 
@@ -19,3 +23,5 @@ The OpenCode image is keyed by a hash of its Dockerfile, pinned base image, igno
 The weekly workflow uses the repository's `GITHUB_TOKEN`. Each of the three CAD packages must grant the repository package admin access for deletion. The audit keeps stable plus the two most recently superseded stable releases, all images referenced by preserved releases, versions younger than seven days, and images with tags outside the workflow's naming convention. It checks the manifest contents and the package version IDs before deletion. The workflow summary reports the candidate manifest sizes. For a manual audit, dispatch **CAD registry retention** with **apply** unchecked.
 
 OCI layer sizes in the summary are logical sizes. GHCR can share those layers between image versions.
+
+The cutover push that changes the retention workflow directly after `f56ac6a` can remove the two old Actions archives. The migration checks the pinned artifact IDs and successful historical jobs, then verifies both archived releases and immutable web configs in GHCR. A manual run can retry the same two IDs with **cleanup_legacy**. The weekly registry audit uses its own package permissions.

@@ -59,6 +59,7 @@ import {
   modelError,
   moduleSchema,
   webSpecSchema,
+  withoutUnconfirmedFittingFlags,
   type WebSpec,
 } from './spec.js';
 
@@ -440,7 +441,7 @@ const instruction = [
   'В модулях shelves означает количество внутренних полок на секцию, doors — число распашных створок, drawers — полные выдвижные ящики. partitions — перегородки между секциями. Если обычный шкаф состоит из разных секций, используй несколько отдельных модулей. Мебельный каталог задан ниже, материал выбирай существующим id. Ширина, высота и глубина обязательны у нового корпуса. Текст и name должны быть на русском, стабильные id — латиницей.',
   'Для произвольной панели задай plane, x/y/z, uSize/vSize, thickness, materialId. Локальные u/v: xy=X,Y; xz=X,Z; yz=Y,Z. Для круглой полки outline=ellipse и равные uSize/vSize, для скруглённой outline=rounded и radius, либо точные контуры из линий и дуг для нестандартных очертаний. Для вертикального гнутого фасада задай plane=xy, bend={outerRadius,startDegrees,arcDegrees}, x,z центр гиба, y низ, vSize высота, uSize длина наружной развёртки. Угол ноль +X, увеличение к +Z. Не добавляй скрытую фурнитуру и обработку по одному лишь фото.',
   'При редактировании употребляй существующие id и меняй только запрошенные поля. Для уточнения учитывай предыдущие ответы и картинку. Для нового изделия с достаточным заданием вызывай furniture_apply сразу. Результат, полученные размеры и необходимые допущения кратко укажи в text.',
-  'Поле fittings — перечень закупки. Добавляй туда артикулы, количество и вид крепежа только из явно заданного пользователем перечня. fittingsSchedule отмечает известную комплектацию модуля. Неподтверждённые артикулы и цены не придумывай.',
+  'Поле fittings — перечень закупки. Добавляй туда артикулы, количество и вид крепежа только из явно заданного пользователем перечня. Указывай true в fittingsSchedule только для подтверждённой ведомости с позициями fittings того же moduleId. Если заказчик не дал ведомость, пропусти эти флаги и моделируй геометрию. Неподтверждённые артикулы и цены не придумывай.',
   'Есть инженерная библиотечная сборка round-drawer-430: круглая тумба Ø430 × 440 мм с выдвижным стальным лотком, гнутым деревянным фасадом и S-образной ручкой. Если пользователь просит именно этот эталон, помести экземпляр в assemblies с configuration=closed или open. Для изменения состояния сохрани тот же id. При другом размере не заявляй, что шаблон пересчитан: используй параметрические детали по новому ТЗ или уточни конструкцию.',
   'Для общих столешниц и цоколей задай sharedRuns со списком соприкасающихся модулей одного прямого ряда, по одному на плечо. Столешница входит в габарит корпуса. Если изменяешь состав ряда, актуализируй sharedRuns.',
 ].join('\n');
@@ -477,7 +478,7 @@ function apply(input: WebTurnInput, args: unknown, design?: ReferenceIntent): We
     ].map((x) => x.id),
   );
   if ([...remove].some((id) => !known.has(id))) throw Error('Удаление неизвестного элемента.');
-  const spec = webSpecSchema.parse({
+  const spec = withoutUnconfirmedFittingFlags(webSpecSchema.parse({
     version: 1,
     name:
       patch.name ??
@@ -498,7 +499,7 @@ function apply(input: WebTurnInput, args: unknown, design?: ReferenceIntent): We
     sharedRuns:
       patch.sharedRuns ??
       base?.sharedRuns?.filter((run) => !run.moduleIds.some((id) => remove.has(id))),
-  });
+  }));
   const locked = spec.modules.length === 1 ? explicitEnvelope(input.text) : {};
   const resized =
     spec.modules.length === 1 &&
@@ -521,7 +522,7 @@ function apply(input: WebTurnInput, args: unknown, design?: ReferenceIntent): We
       s.fittings ?? [],
       s.assumptions,
     ];
-    if (isDeepStrictEqual(normalized(webSpecSchema.parse(previous)), normalized(spec))) {
+    if (isDeepStrictEqual(normalized(withoutUnconfirmedFittingFlags(webSpecSchema.parse(previous))), normalized(spec))) {
       throw Error(
         'Параметры остались прежними. Выполни действительную правку. Для ящика библиотечной сборки вызови furniture_set_assembly_state с требуемым configuration. Если требование уже выполнено, ответь через furniture_answer.',
       );
@@ -933,7 +934,10 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean):
     { role: 'user', content: contents },
   ];
   async function checked(result: WebTurnResult): Promise<WebTurnResult> {
-    if (result.kind !== 'propose' || !design?.wantsDesign || !detailImage) return result;
+    if (result.kind !== 'propose') return result;
+    const spec = withoutUnconfirmedFittingFlags(result.spec);
+    if (spec !== result.spec) result = { ...result, spec };
+    if (!design?.wantsDesign || !detailImage) return result;
     report?.({
       stage: 'review',
       title: 'Строю контрольные виды из CAD-сетки',

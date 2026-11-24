@@ -1,7 +1,8 @@
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 import { area, axes, rectangle, segmentLength } from './contours.js';
-import { finishOptions, materialOptions, modelError, resolveEdgeMaterial, type Material, type Scene, type ScenePanel, type WebSpec } from './spec.js';
+import { confirmedFittingsSchedule, finishOptions, fittingGroupsByModule, materialOptions, modelError, resolveEdgeMaterial,
+  type Material, type Scene, type ScenePanel, type WebSpec } from './spec.js';
 
 const unitSchema = z.enum(['м²', 'м', 'шт']);
 type Unit = z.infer<typeof unitSchema>;
@@ -157,7 +158,7 @@ function priceLine(usage: Usage, rate: DatedRate | undefined): EstimateLine {
 
 function fittingsUsage(scene: Scene, spec: WebSpec): Usage[] {
   const tallies = new Map<string, FittingTally>();
-  const moduleRows = new Map<string, Set<FittingGroup>>();
+  const moduleRows = fittingGroupsByModule(spec.fittings);
   function collect(sku: string, group: FittingGroup, name: string): FittingTally {
     let tally = tallies.get(sku);
     if (!tally) {
@@ -169,11 +170,6 @@ function fittingsUsage(scene: Scene, spec: WebSpec): Usage[] {
   }
   for (const line of spec.fittings ?? []) {
     collect(line.sku, line.group, line.name).ordered += line.quantity;
-    if (line.moduleId) {
-      const groups = moduleRows.get(line.moduleId) ?? new Set();
-      groups.add(line.group);
-      moduleRows.set(line.moduleId, groups);
-    }
   }
   for (const solid of scene.solids ?? []) {
     if (solid.sku && (solid.role === 'hardware' || solid.role === 'fastener')) {
@@ -205,11 +201,10 @@ function fittingsUsage(scene: Scene, spec: WebSpec): Usage[] {
   let runnerDrawers = 0;
   let joineryModules = 0;
   for (const module of spec.modules) {
-    const linked = moduleRows.get(module.id);
-    const schedule = module.fittingsSchedule;
-    if (!schedule?.runners || !linked?.has('hardware')) runnerDrawers += module.drawers;
-    if (!schedule?.hinges || !linked?.has('fastener')) hingeDoors += module.doors;
-    if (!schedule?.joinery || !linked?.has('fastener')) joineryModules++;
+    const schedule = confirmedFittingsSchedule(module.fittingsSchedule, moduleRows.get(module.id));
+    if (!schedule?.runners) runnerDrawers += module.drawers;
+    if (!schedule?.hinges) hingeDoors += module.doors;
+    if (!schedule?.joinery) joineryModules++;
   }
   function awaiting(id: string, name: string, group: FittingGroup, count: number, issue: string) {
     if (count > 0) rows.push({ id, name, group, unit: 'шт', quantity: new Calculation(count), panels: new Set(), issue });
