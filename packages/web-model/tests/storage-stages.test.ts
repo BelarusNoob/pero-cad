@@ -115,6 +115,7 @@ describe('Короткие этапы составной компоновки', 
     const previous = context(async request => {
       const name = palette(request).name;
       if (name === overview) return response(name, fixtureLayout());
+      if (name === wall) return response(name, mount);
       if (name === splitBlock) throw modelError('PROVIDER_TIMEOUT', 'Истекло время разбиения оставшегося блока.');
       expect(name).toBe(cabinet);
       if (component(request).id === 'seat') throw modelError('PROVIDER_TIMEOUT', 'Истёк ответ по одному блоку.');
@@ -130,7 +131,8 @@ describe('Короткие этапы составной компоновки', 
     }, makeValidatedStepCache(input, true));
     const built = await buildStorageInStages(input, evidence, resumed);
     expect(actualInventory(built.spec).hooks).toBe(2);
-    expect(resumed.call.mock.calls.map(([request]) => palette(request).name)).toEqual([cabinet, wall]);
+    expect(previous.call.mock.calls.some(([request])=>palette(request).name===wall)).toBe(true);
+    expect(resumed.call.mock.calls.map(([request]) => palette(request).name)).toEqual([cabinet]);
     expect(resumed.report).toHaveBeenCalledWith(expect.objectContaining({ title: 'Использую проверенный этап', detail: 'Шкаф' }));
   });
 
@@ -398,6 +400,33 @@ describe('Короткие этапы составной компоновки', 
     expect(ctx.call.mock.calls.filter(([request]) => palette(request).name === cabinet && component(request).id === 'seat'))
       .toHaveLength(1);
     expect(actualInventory(built.spec)).toMatchObject({ shelves: 2, rods: 1, drawers: 1, mirrors: 1, hooks: 2 });
+  });
+
+  it.each([false, true])('передаёт независимую высоту полотна через этапы (раздельные отсеки %s)', async split => {
+    const input = task('storage-tier-front-' + split, { text: 'Шкаф с отдельной антресолью и двумя закрытыми отсеками.', images: [] });
+    const planned = { id: 'tall', name: 'Шкаф', purpose: 'Отсеки и антресоль', x: 0, y: 0, z: 0,
+      width: 900, height: 1620, depth: 480, plinth: 60, inventory: { shelves: 2, flaps: 2 }, ...(split ? { bayCount: 2 } : {}) };
+    const topTier = { id: 'upper', name: 'Антресоль', height: 260, frontHeight: 330, front: { kind: 'flap', count: 2 } };
+    const bays = [460, 440].map((width, i) => ({ id: 'bay' + i, name: 'Отсек ' + (i + 1), width }));
+    const zones = [{ id: 'inside', name: 'Нижний отсек', height: 1300, shelves: 1, front: { kind: 'doors' } }];
+    const ctx = context(async request => {
+      const { name, parameters } = palette(request);
+      if (name === overview) return response(name, { name: 'Шкаф', blocks: [planned] });
+      if (name === (split ? splitBlock : cabinet)) {
+        expect(JSON.stringify(parameters)).toContain('"frontHeight"');
+        return response(name, { topTier, bays: split ? bays.map(bay => ({ ...bay, purpose: 'За створкой' }))
+          : bays.map(bay => ({ ...bay, zones })) });
+      }
+      expect(name).toBe(bayDetail);
+      expect(texts(request)).toContain('доступная высота нижней части — 1300 мм');
+      return response(name, { zones });
+    });
+    const { spec } = await buildStorageInStages(input, [], ctx);
+    expect(ctx.call.mock.calls.map(([request]) => palette(request).name))
+      .toEqual(split ? [overview, splitBlock, bayDetail, bayDetail] : [overview, cabinet]);
+    expect(spec.panels.find(panel => panel.id === 'tall-top-tier-divider')?.y).toBe(1360);
+    expect(spec.panels.filter(panel => panel.role === 'front' && panel.id.startsWith('tall-top-tier-upper-')).map(panel => panel.vSize))
+      .toEqual([330, 330]);
   });
 
   it('в compact-детали читает сериализованные поля и восстанавливает две независимые стенки каждого пролёта', async () => {

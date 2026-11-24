@@ -4,6 +4,7 @@ import { verifiedStorageComposition } from '../src/storage-inventory.js';
 import { storageAcceptance } from '../src/storage-acceptance.js';
 import { buildStorageComposition } from '../src/storage-composition.js';
 import { verifyGlbParts } from '../src/verify-glb.js';
+import { alignStorageParameter } from '../src/storage-align.js';
 import type { StepContext } from '../src/model-steps.js';
 import type { SourceNote } from '../src/reference-context.js';
 import type { WebTurnInput } from '../src/planner.js';
@@ -72,6 +73,18 @@ it('строит полный ящик в единственном ярусе, �
   expect(scene.motions?.filter(m=>m.kind==='drawer')).toHaveLength(1);
   expect(scene.panels.filter(p=>p.role==='drawer-front')).toHaveLength(1);
   expect(scene.motions![0].tracks[0].partIds.length).toBeGreaterThanOrEqual(6);
+});
+
+it('совмещает видимую грань с требуемой мировой отметкой через реальный пересчёт локального параметра',()=>{
+  const shelf={id:'ledge',name:'Полка',width:400,depth:180,thickness:20,x:15,y:100,materialId:'board-oak'};
+  const wall={id:'wall',name:'Основа',x:740,y:350,width:600,height:1200,materialId:'board-oak',shelves:[shelf]};
+  const data={name:'Секция',blocks:[makeBlock('case',0,600,1350)],wallPanels:[wall]};
+  alignStorageParameter(data,shelf,'y',{partId:'wall-wall-shelf-ledge/panel',axis:'y',face:'max',value:970});
+  expect(shelf.y).toBe(600);
+  const {scene}=compileWebModel(buildStorageComposition(data).spec);
+  expect(scene.panels.find(p=>p.id==='wall-wall-shelf-ledge/panel')?.max[1]).toBe(970);
+  expect(()=>alignStorageParameter(data,shelf,'depth',{partId:'wall-wall-shelf-ledge/panel',axis:'y',face:'max',value:990})).toThrow();
+  expect(shelf.depth).toBe(180);
 });
 
 it('применяет буквальные коды материала и сохраняет тип открывания и марку в группах B3D',async()=>{

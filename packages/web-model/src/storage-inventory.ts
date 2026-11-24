@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import { notesText, type SourceNote } from './reference-context.js';
-import { buildStorageComposition } from './storage-composition.js';
+import { buildStorageComposition, storageCompositionSchema } from './storage-composition.js';
 import type { WebSpec } from './spec.js';
 import { isProviderError } from './model-limit.js';
 import { applyStorageOrder, recordStorageHardware, storageOrder } from './storage-order.js';
 import { verifySharedSides } from './shared-sides.js';
+import { alignStorageParameter } from './storage-align.js';
 
 const labels = { shelves: 'внутренних полок', rods: 'штанг', drawers: 'выдвижных ящиков',
   flaps: 'откидных секций', mirrors: 'зеркальных дверей', wallMirrors: 'настенных зеркал', hooks: 'крючков' } as const;
@@ -63,11 +64,35 @@ export function actualInventory(spec: WebSpec): Inventory {
   };
 }
 
-const adjustment = z.object({ changes: z.array(z.object({
-  action: z.enum(['set', 'remove']), path: z.array(z.union([z.string(), z.number().int().nonnegative()])).min(1).max(18),
+const fieldPath=z.array(z.union([z.string(),z.number().int().nonnegative()])).min(1).max(18);
+const simpleChange=z.object({
+  action: z.enum(['set', 'remove']), path: fieldPath,
   value: z.unknown().optional().describe('Новое JSON-значение для set. Элемент массива с индексом, равным его длине, будет добавлен.'),
-}).strict()).min(1).max(100) }).strict();
+}).strict();
+const alignChange=z.object({action:z.literal('align'),path:fieldPath,partId:z.string().min(1).max(220),
+  axis:z.enum(['x','y','z']),face:z.enum(['min','max','center']),value:z.number().finite()}).strict();
+const adjustment = z.object({ changes: z.array(z.union([simpleChange,alignChange])).min(1).max(100) }).strict();
 const repairTool = furnitureTool('furniture_adjust_storage', 'Исправить только указанные поля в предложенной компоновке шкафов.', adjustment);
+function storageRepairGuide() {
+  const block=storageCompositionSchema.shape.blocks.element;
+  const bay=block.shape.bays.element, zone=bay.shape.zones.element, front=zone.shape.front.unwrap();
+  const wall=storageCompositionSchema.shape.wallPanels.unwrap().element;
+  const nodes: [string,z.AnyZodObject][]=[
+    ['blocks[]',block],['bays[]',bay],['zones[]',zone],['topTier',block.shape.topTier.unwrap()],
+    ['front',front],['front.pull',front.shape.pull.unwrap()],['rods[]',zone.shape.rods.unwrap().element],
+    ['wallPanels[]',wall],['slats',wall.shape.slats.unwrap()],['hookRows[]',wall.shape.hookRows.unwrap().element],
+    ['shelves[] настенной панели',wall.shape.shelves.unwrap().element],['mirrors[] настенной панели',wall.shape.mirrors.unwrap().element],
+  ];
+  return 'Поля параметрической модели, в том числе ещё не заполненные:\n'+nodes.map(([name,schema])=>
+    name+' — '+Object.keys(schema.shape).join(', ')).join('\n')+
+    '\nДля стеновых деталей wallPanels[].y — мировой низ основы. Верх основы = y + height. '+
+    'У полки, зеркала и ряда крючков поле y локальное: требуемая отметка от пола минус мировой низ основы. '+
+    'Высота видимого верхнего полотна topTier.frontHeight независима от наружного размера самого короба topTier.height и его полки. '+
+    'Высокой створке через несколько внутренних зон соответствует bays[].front. У вертикальной ручки нет поля y: bottomOffset — расстояние от низа её собственной створки до низа ручки; edgeOffset — отступ от выбранной кромки. '+
+    'Если на целевом виде на верхнем отдельном полотне ручки нет, удали его pull. Внутренняя горизонтальная перегородка может отсчитываться по верхнему лицу через upperDatum=top, не меняя подписанную наружную высоту нижнего короба. '+
+    'При изменении только внешнего вида сохрани размеры внутренних коробов, чистых проёмов и существующих несущих деталей. '+
+    'Чтобы поставить реальную грань на мировую отметку по контрольному кадру, используй action=align: path — путь к управляющему числовому параметру, partId — точный id существующей детали или группы, axis — x/y/z, face — min/max/center, value — целевая мировая координата в мм. CAD сам пересчитает локальное значение и проверит результат. Например, высотой основы можно совместить её верх, а локальным y полки — её низ. Сначала set/remove для изменения состава, затем align по существующим деталям.';
+}
 
 function adjust(candidate: unknown, changes: z.infer<typeof adjustment>['changes']): unknown {
   const edited: unknown = structuredClone(candidate);
@@ -83,6 +108,9 @@ function adjust(candidate: unknown, changes: z.infer<typeof adjustment>['changes
       if (!last) {
         if (!Object.hasOwn(row, key)) throw Error('Поле компоновки отсутствует.');
         parent = row[key];
+      } else if (change.action==='align') {
+        if(typeof key!=='string') throw Error('Для привязки укажите путь к именованному параметру.');
+        alignStorageParameter(edited,row,key,change);
       } else if (change.action === 'remove') {
         if (!Object.hasOwn(row, key)) throw Error('Поле компоновки уже отсутствует.');
         if (Array.isArray(parent)) parent.splice(Number(key), 1);
@@ -126,13 +154,24 @@ export async function verifiedStorageComposition(args: unknown, brief: string, n
       attempts.set(issues,previous+1);
       ctx.report?.({stage:'validation',title:'Исправляю секции по чертежу и комплектации',
         detail:error instanceof z.ZodError ? 'Уточняю параметры деталей.' : issues.slice(0, 200)});
-      const result = await ctx.call({ messages: [
-        { role:'system',content:'Исправь существующую JSON-компоновку только в местах расхождений. Передай path массивом строк и целых индексов от нуля. Не возвращай весь проект. Соотнеси изменения с назначением деталей на источниках. У откидных створок горизонтальная ось; высокие и антресольные створки без указания механизма могут быть обычными распашными дверями. Сохрани корректные размеры, фасады, движение, отделку и остальные детали.' },
+      const messages:unknown[]=[
+        { role:'system',content:'Исправь существующую JSON-компоновку только в местах расхождений. Передай path массивом строк и целых индексов от нуля. Не возвращай весь проект. Соотнеси изменения с назначением деталей на источниках. У откидных створок горизонтальная ось; высокие и антресольные створки без указания механизма могут быть обычными распашными дверями. Сохрани корректные размеры, движение, отделку и остальные детали.\n'+storageRepairGuide() },
         { role:'user',content:brief + '\n' + notesText(notes) + '\nТребуется исправить: ' + issues + '\nТекущие параметры:\n' + JSON.stringify(candidate) },
-      ],tools:[repairTool],forceTool:repairTool.function.name,session:ctx.session,deadline:ctx.deadline},'planning');
-      const updated=adjust(candidate,readStep(result,repairTool.function.name,adjustment).changes);
-      if (JSON.stringify(updated)===JSON.stringify(candidate)) throw error;
-      candidate=updated;
+      ];
+      for (let operationAttempt=0; ; operationAttempt++) {
+        const result=await ctx.call({messages,tools:[repairTool],forceTool:repairTool.function.name,session:ctx.session,deadline:ctx.deadline},'planning');
+        try {
+          const updated=adjust(candidate,readStep(result,repairTool.function.name,adjustment).changes);
+          if (JSON.stringify(updated)===JSON.stringify(candidate)) throw error;
+          candidate=updated;
+          break;
+        } catch (operationError) {
+          if (operationError===error || operationAttempt || isProviderError(operationError) && operationError.code!=='MODEL_INVALID') throw operationError;
+          const reason=operationError instanceof Error ? operationError.message.slice(0,480) : 'Неверные параметры операции.';
+          messages.push({role:'user',content:'Операция отклонена, параметры конструкции сохранены. Причина: '+reason+
+            ' Повтори исправление только по существующим полям и объектам. Для выравнивания по мировым координатам доступен align.'});
+        }
+      }
     }
   }
 }

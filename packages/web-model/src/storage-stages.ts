@@ -100,6 +100,7 @@ function allocationMatches(spec: WebSpec, expected: Inventory) {
 function blockDetailFor(block: BlockLayout) {
   const bay = blockDetail.shape.bays.element;
   const zone = bay.shape.zones.element;
+  const tier = blockDetail.shape.topTier.unwrap();
   const availableHeight = block.height - block.plinth;
   const boundedZone = zone.extend({ height: zone.shape.height.max(availableHeight) });
   const residualZone = boundedZone.extend({ height: boundedZone.shape.height.optional().describe(
@@ -107,12 +108,14 @@ function blockDetailFor(block: BlockLayout) {
   ) });
   return blockDetail.extend({
     bays: z.array(bay.extend({ width: bay.shape.width.max(block.width), zones: z.array(residualZone).min(1).max(20) })).min(1).max(20),
-    topTier: boundedZone.optional(),
+    topTier: tier.extend({ height: tier.shape.height.max(availableHeight) }).optional(),
   });
 }
 
 const bayShape = blockDetail.shape.bays.element;
 const bayDetail = bayShape.pick({ zones: true, front: true });
+const tierFrontGuidance = 'Высоту короба антресоли задай в topTier.height по чертежу. Если на целевом виде шов фасадов проходит на другом уровне, ' +
+  'укажи фактическую высоту верхнего полотна в topTier.frontHeight. Пол у антресоли, внутренние зоны и ящики остаются на своих отметках. ';
 const bayHeader = bayShape.pick({ id: true, name: true, width: true }).extend({
   purpose: z.string().trim().min(1).max(200), requirements: facts, inventory: blockLayout.shape.inventory.optional(),
 });
@@ -508,16 +511,22 @@ export async function buildStorageInStages(input: WebTurnInput, notes: readonly 
     const relevantPhotos = () => indices.filter(number => !sources.some(note => note.image === number && !note.needsOriginal));
     const schema = bayManifestFor(item);
     const summary = global + '\nБлок (зафиксированная компоновка): ' + JSON.stringify(item);
-    const build = (detail: z.input<typeof blockDetail>) => buildStorageComposition({
-      name: item.name, finishes: layout.finishes, blocks: [{ ...locked(item), ...detail }],
-    });
+    const build = (detail: z.input<typeof blockDetail>, provisional = true) => {
+      // Incomplete bays are temporarily open. Check the overlay after their actual fronts are known.
+      const topTier = provisional && detail.topTier?.frontHeight !== undefined
+        ? { ...detail.topTier, frontHeight: undefined } : detail.topTier;
+      return buildStorageComposition({
+        name: item.name, finishes: layout.finishes, blocks: [{ ...locked(item), ...detail, topTier }],
+      });
+    };
     const manifest = await invoke({
       name: 'furniture_split_storage_block', schema, label: item.name, sources: indices, photos: relevantPhotos(),
       normalize: value => reconcileBayWidths(projectDetail(value, schema), item, layout.finishes),
       system: 'Дай только список вертикальных отсеков bays и одну общую верхнюю зону topTier при её наличии. ' +
         'Не перечисляй внутренние зоны, полки и фасады отсеков. Ширины bays — наружные, до оси перегородки; их сумма равна ширине блока. ' +
         'Чистые проёмы из ТЗ не подставляй вместо наружных ширин. Сохрани назначения разных групп фасадов; ' +
-        'общая антресоль уже входит в высоту корпуса и не повторяется в отсеках. Диапазон каждого отсека уточним отдельно.',
+        'общая антресоль уже входит в высоту корпуса и не повторяется в отсеках. ' + tierFrontGuidance +
+        'Диапазон каждого отсека уточним отдельно.',
       geometry: summary,
       repairContext: value => {
         const data = object(value);
@@ -565,7 +574,7 @@ export async function buildStorageInStages(input: WebTurnInput, notes: readonly 
         repairContext: value => blockSums(forBay(value), { ...item, width: bay.width }),
         validate: value => {
           const proposed = bays.map((current, i) => i === index ? { ...current, ...value } : current);
-          const actual = actualInventory(build(assembleBlock(manifest, proposed)).spec);
+          const actual = actualInventory(build(assembleBlock(manifest, proposed), index + 1 < manifest.bays.length).spec);
           return !baseline || Object.entries(bay.inventory!).every(([name, quantity]) =>
             actual[name as CountKey] - baseline[name as CountKey] === quantity);
         },
@@ -592,6 +601,7 @@ export async function buildStorageInStages(input: WebTurnInput, notes: readonly 
           system: 'Заполни только содержимое одного блока. Сумма наружных ширин bays равна ширине блока. ' +
             'Зоны снизу вверх в каждом отсеке занимают высоту блока за вычетом цоколя и общей антресоли. ' +
             'Антресоль topTier общая для блока, в bays её повторять не нужно. Высоту ровно одной остаточной зоны можно пропустить. ' +
+            tierFrontGuidance +
             'Учитывай отделку и распределение inventory из компоновки. Одна длинная дверь через несколько внутренних уровней задаётся в bays[].front. Не дроби видимые створки из-за полок за ними. Положение и длину ручек подбирай относительно этой двери по целевому изображению. Для вертикальных ручек доступен bottomOffset. Для открытого отсека оставь front=open. Не добавляй стеновых деталей.',
           geometry: global + '\nБлок (зафиксированная компоновка): ' + JSON.stringify(item),
           validate: value => {
@@ -621,11 +631,17 @@ export async function buildStorageInStages(input: WebTurnInput, notes: readonly 
     });
     walls[index] = { ...locked(item), ...detail };
   });
-  for (let i = 0; i < jobs.length; i += 2) {
-    const group = await Promise.allSettled(jobs.slice(i, i + 2).map(job => job()));
-    const failed = group.find(result => result.status === 'rejected');
-    if (failed?.status === 'rejected') throw failed.reason;
+  // A slow cabinet should not prevent the other worker from completing the next independent element.
+  let next=0, stopped=false;
+  async function lane() {
+    while (!stopped && next<jobs.length) {
+      const job=jobs[next++];
+      try {await job();} catch (error) {stopped=true;throw error;}
+    }
   }
+  const lanes=await Promise.allSettled(Array.from({length:Math.min(2,jobs.length)},lane));
+  const failed=lanes.find(result=>result.status==='rejected');
+  if (failed?.status==='rejected') throw failed.reason;
 
   report?.({ stage: 'validation', title: 'Проверяю геометрию и комплектность составной мебели' });
   const frozen = 'При ремонте сохрани расположение и наружный контур изделий, высоты, цоколь и независимые промежутки. ' +

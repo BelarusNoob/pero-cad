@@ -55,6 +55,11 @@ const zone = z.object({
   front: front.optional(),
   rods: z.array(rod).max(12).optional(),
 }).strict();
+const topTierZone = zone.extend({
+  frontHeight: mm.optional().describe(
+    'Фактическая высота видимой верхней створки, мм. Независима от height короба. Технологические зазоры рассчитываются отдельно.',
+  ),
+});
 const bay = z.object({
   id, name: caption,
   width: mm.describe('Наружная ширина колонки до оси общей перегородки. Сумма bay.width равна block.width.'),
@@ -66,7 +71,7 @@ const block = z.object({
   plinth: z.number().finite().min(0).max(300).default(0).describe('Высота цоколя входит в общую высоту блока.'),
   back: z.boolean().default(true), finishes: finishes.optional(), sharedSides: moduleSchema.shape.sharedSides,
   bays: z.array(bay).min(1).max(20),
-  topTier: zone.optional().describe('Общая антресоль на всю ширину. Её наружная высота считается от нижней поверхности пола антресоли до верха корпуса и входит в block.height.'),
+  topTier: topTierZone.optional().describe('Общая антресоль на всю ширину. Её наружная высота считается от нижней поверхности пола антресоли до верха корпуса и входит в block.height.'),
 }).strict();
 const slats = z.object({
   count: count(120), width: mm, projection: mm.max(100), materialId: id,
@@ -338,7 +343,7 @@ function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, pa
   }
 }
 function composeZone(parts: Parts, cabinet: Cabinet, groupId: string, partId: string,
-  section: StorageZone, outer: Cell, inside: Cell) {
+  section: StorageZone, outer: Cell, inside: Cell, frontBounds = outer) {
   if (inside.right - inside.left < 24 || inside.top - inside.bottom < 20)
     fail(section.name, 'отделение слишком мало с учётом толщины каркаса.');
   const shelves = shelfPositions(section, inside, outer.bottom, cabinet.thickness);
@@ -351,8 +356,13 @@ function composeZone(parts: Parts, cabinet: Cabinet, groupId: string, partId: st
     });
   }
   composeRods(parts, cabinet, section, inside, outer.bottom, shelves, groupId, partId);
-  composeFacades(parts, cabinet, section, partId, outer, inside);
+  composeFacades(parts, cabinet, section, partId, frontBounds, inside);
 }
+
+function hasLeaves(front: Front | undefined) {
+  return !!front && front.kind !== 'open' && front.kind !== 'drawers';
+}
+
 function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof finishes>): Module {
   const { id, name, height, width, depth, plinth, bays, topTier } = input;
   unique(bays, name);
@@ -383,6 +393,11 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
   const frontSpace = Math.max(0, ...faces.map(front => leafLayers(front, frontMaterial).reduce((n, layer) => n + layer.depth, 0)));
   const cabinet = { frame: input, material, edge, frontMaterial, backMaterial, thickness, innerBack, frontSpace };
   const topStart = height - (topTier?.height ?? 0), half = thickness / 2;
+  const frontHeight = topTier?.frontHeight;
+  // The partition remains at topStart. The visible seam is positioned between the two facade gaps.
+  const frontSeam = frontHeight === undefined ? topStart : height - frontHeight - 2 * FACE_GAP;
+  if (frontHeight !== undefined && (!hasLeaves(topTier?.front) || frontSeam <= plinth + 2 * FACE_GAP + EPS))
+    fail(name, 'высота верхней створки требует фасада антресоли и свободного места для нижних фасадов.');
   if (topStart - plinth < 2 * thickness + 20 || innerBack - frontSpace < 35)
     fail(name, 'внутренние размеры блока недостаточны после установки фасадов и перегородок.');
   const groupId = key(id, 'inside');
@@ -408,8 +423,12 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
       const nested=!!covered && section.front?.kind==='drawers';
       const beforeMotion=parts.motions.length;
       const nestedCabinet=nested ? {...cabinet,frontSpace:frontSpace+stock(section.front?.materialId ?? frontMaterial)+3} : cabinet;
+      const bounds = { left, right, bottom, top };
+      const adjoining = frontHeight !== undefined && !internal && !covered && hasLeaves(section.front);
+      if (frontHeight !== undefined && !internal && !covered && !adjoining && frontSeam < topStart - EPS)
+        fail(section.name, 'верхний фасад перекрывает открытый проём или выдвижную секцию.');
       composeZone(parts,nestedCabinet,groupId,partId,covered && !nested ? {...section,front:undefined} : section,
-        {left,right,bottom,top},inside);
+        bounds,inside,adjoining ? { ...bounds, top: frontSeam } : bounds);
       if (nested) insideMotions.push(...parts.motions.slice(beforeMotion));
       if (internal)
         addPartition(key(partId, 'divider'), b.name + ' · Межсекционная перегородка',
@@ -422,7 +441,7 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
       const n=parts.motions.length;
       const bounds={left,right,bottom:plinth,top:topStart};
       composeFacades(parts,cabinet,{id:b.id,name:b.name,height:topStart-plinth,shelves:0,front:covered},
-        key(id,'bay',b.id,'cover'),bounds,{...bounds,left:start,right:end});
+        key(id,'bay',b.id,'cover'),{...bounds,top:frontSeam},{...bounds,left:start,right:end});
       const doorIds=parts.motions.slice(n).map(m=>m.id);
       for (const motion of insideMotions) motion.requiresOpen=doorIds;
     }
@@ -437,7 +456,8 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
       [leftWall, topStart, frontSpace], [width - leftWall - rightWall, thickness, clearDepth], 1);
     composeZone(parts, cabinet, groupId, key(id, 'top-tier', topTier.id), topTier,
       { left: 0, right: width, bottom: topStart, top: height },
-      { left: leftWall, right: width - rightWall, bottom: topStart + thickness, top: height - thickness });
+      { left: leftWall, right: width - rightWall, bottom: topStart + thickness, top: height - thickness },
+      { left: 0, right: width, bottom: frontSeam, top: height });
   }
   return moduleSchema.parse({ id, name, x: input.x, y: input.y, z: input.z, yaw: input.yaw,
     width, height, depth, plinth, back: input.back, sharedSides:input.sharedSides, boardMaterial: material, backMaterial, edgeMaterial: edge, frontClearance: frontSpace });

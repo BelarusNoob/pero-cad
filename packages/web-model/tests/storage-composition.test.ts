@@ -149,6 +149,71 @@ describe('Параметрическая мебель из блоков и от�
     })));
   });
 
+  it.each([245, 375])('сдвигает только видимый шов антресоли для полотна %s мм', frontHeight => {
+    const block = {
+      id: 'high', name: 'Высокий шкаф', width: 1040, height: 1880, depth: 540, plinth: 60,
+      finishes: { boardMaterial: board, frontMaterial: exterior },
+      bays: [
+        { id: 'wide', name: 'Гардероб', width: 600,
+          front: { kind: 'mirror', mirrorMaterialId: mirror, pull: { kind: 'edge', length: 620, bottomOffset: 210 } },
+          zones: [
+            { id: 'drawer', name: 'Внутренний ящик', height: 300, front: { kind: 'drawers', travel: 220 } },
+            { id: 'clothes', name: 'Одежда за дверью', height: 1210, shelves: [280], rods: [{ y: 820 }] },
+          ],
+        },
+        { id: 'narrow', name: 'Открытая и закрытая зоны', width: 440, zones: [
+          { id: 'open', name: 'Открытый отсек', height: 500, shelves: 1 },
+          { id: 'door', name: 'Верхняя дверь', height: 1010, front: { kind: 'doors', pull: { kind: 'bar', length: 180 } } },
+        ] },
+      ],
+      topTier: { id: 'loft', name: 'Антресоль', height: 310, shelves: 1,
+        front: { kind: 'flap', hinge: 'bottom', count: 2, pull: { kind: 'bar', length: 100, orientation: 'horizontal' } } },
+    };
+    const before = compileWebModel(buildStorageComposition({ name: 'Шкаф', blocks: [block] }).spec).scene;
+    const { spec } = buildStorageComposition({ name: 'Шкаф', blocks: [{ ...block, topTier: { ...block.topTier, frontHeight } }] });
+    const { scene } = compileWebModel(spec);
+    const doorIds = new Set(scene.motions?.filter(motion => motion.kind === 'door').flatMap(motion => motion.tracks.flatMap(t => t.partIds)));
+    expect(scene.panels.filter(p => !doorIds.has(p.id))).toEqual(before.panels.filter(p => !doorIds.has(p.id)));
+    expect(scene.solids?.filter(p => !doorIds.has(p.id))).toEqual(before.solids?.filter(p => !doorIds.has(p.id)));
+    expect(scene.motions?.filter(m => m.kind === 'drawer')).toEqual(before.motions?.filter(m => m.kind === 'drawer'));
+    expect(spec.modules[0]).toMatchObject({ width: 1040, height: 1880, depth: 540 });
+    expect(findById(scene, 'high-top-tier-divider/panel').min[1]).toBe(1570);
+
+    const upper = scene.panels.filter(p => p.role === 'front' && p.id.startsWith('high-top-tier-'));
+    const lower = scene.panels.filter(p => p.role === 'front' && p.id.startsWith('high-bay-'));
+    expect(upper).toHaveLength(2);
+    expect(lower).toHaveLength(2);
+    for (const panel of upper) {
+      expect(size(panel)[1]).toBe(frontHeight);
+      expect(panel.max[1]).toBe(1878);
+      const hinge = scene.motions?.flatMap(motion => motion.tracks).find(track => track.partIds.includes(panel.id));
+      expect(hinge).toMatchObject({ type: 'hinge', axis: [1, 0, 0], pivot: [panel.min[0], panel.min[1], panel.min[2]] });
+    }
+    for (const panel of lower) {
+      expect(upper[0].min[1] - panel.max[1]).toBe(4);
+      const hinge = scene.motions?.flatMap(motion => motion.tracks).find(track => track.partIds.includes(panel.id));
+      expect(hinge).toMatchObject({ type: 'hinge', axis: [0, 1, 0] });
+    }
+    expect(scene.panels.filter(p => p.role === 'front').map(p => [p.id, p.materialId]))
+      .toEqual(before.panels.filter(p => p.role === 'front').map(p => [p.id, p.materialId]));
+    expect(scene.solids?.filter(p => p.role === 'handle').map(p => [p.id, p.materialId, size(p)]))
+      .toEqual(before.solids?.filter(p => p.role === 'handle').map(p => [p.id, p.materialId, size(p)]));
+  });
+
+  it('не даёт удлинённой створке антресоли перекрыть открытый проём', () => {
+    const open = cabinet('open', 800, 1200);
+    const block = {
+      ...open,
+      bays: [{ ...open.bays[0], zones: [{ id: 'body', name: 'Открытая ниша', height: 920 }] }],
+      topTier: { id: 'top', name: 'Антресоль', height: 280, frontHeight: 360, front: { kind: 'doors' } },
+    };
+    expect(() => buildStorageComposition({ name: 'Ниша', blocks: [block] })).toThrow(/перекрывает открытый проём/u);
+    const shaped = buildStorageComposition({ name: 'Ниша', blocks: [{ ...block, topTier: { ...block.topTier, frontHeight: 225 } }] });
+    const { scene } = compileWebModel(shaped.spec);
+    expect(scene.panels.filter(panel => panel.role === 'front').map(panel => size(panel)[1])).toEqual([225]);
+    expect(findById(scene, 'open-top-tier-divider/panel').min[1]).toBe(920);
+  });
+
   it('выдаёт адресную ошибку вместо потери заданных ширин, высот или явного размещения', () => {
     const base = fixture();
     base.blocks[0].bays[0].width++;
