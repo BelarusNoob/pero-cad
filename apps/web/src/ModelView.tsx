@@ -1,0 +1,210 @@
+import { Box, Check, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, Mouse, RotateCcw, Ruler, TriangleAlert } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { millimetres, count } from './format';
+import { bounds, floorY, groupHierarchy, partGroup, sceneParts, views } from './geometry';
+import type { View } from './geometry';
+import { PartActions } from './PartActions';
+import { sceneMotions } from './motions';
+import { createViewer } from './three-viewer';
+import type { DisplayOptions, PanelStyle, ViewerDimensions, ViewerPick } from './three-viewer';
+import type { CameraAngle } from './three-assets';
+import type { Motion, Revision } from './types';
+import { setMechanismOpen, type MotionTargets } from './viewer-motion';
+
+const groupNames = { board: 'Корпус', front: 'Фасады', back: 'Задние стенки', component: 'Комплектующие' };
+type Group = keyof typeof groupNames;
+const allGroups = Object.keys(groupNames) as Group[];
+const shown = { board: true, front: true, back: true, component: true };
+const panelStyles: { id: PanelStyle; label: string }[] = [
+  { id: 'wire', label: 'Каркас' },
+  { id: 'white', label: 'Белые панели' },
+  { id: 'color', label: 'Закрашенные панели' },
+];
+type Menu = 'groups' | 'parts' | ViewerPick;
+
+export default function ModelView({ revision, dark, onExport, onAngle }: {
+  revision: Revision; dark: boolean; onExport: () => void; onAngle: (id: string, angle: CameraAngle) => void;
+}) {
+  const scene = revision.scene;
+  const [view, setView] = useState<View>('iso');
+  const [dimensions, setDimensions] = useState(true);
+  const [panelStyle, setPanelStyle] = useState<PanelStyle>('color');
+  const [groups, setGroups] = useState(shown);
+  const [hiddenGroups, setHiddenGroups] = useState(new Set<string>());
+  const [selected, setSelected] = useState<string>();
+  const [hidden, setHidden] = useState(new Set<string>());
+  const [menu, setMenu] = useState<Menu>();
+  const [motionTargets, setMotionTargets] = useState<MotionTargets>(() => new Map());
+  const [poseDimensions, setPoseDimensions] = useState<ViewerDimensions>();
+  const [unavailable, setUnavailable] = useState(false);
+  const cameraHost = useRef<HTMLDivElement>(null);
+  const dimensionsOverlay = useRef<HTMLCanvasElement>(null);
+  const detailsButton = useRef<HTMLButtonElement>(null);
+  const controller = useRef<ReturnType<typeof createViewer> | null>(null);
+  const options: DisplayOptions = { groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets };
+  const settings = useRef(options);
+  settings.current = options;
+  const parts = useMemo(() => scene ? sceneParts(scene) : [], [scene]);
+  const motions = useMemo(() => scene ? sceneMotions(scene) : [], [scene]);
+  const mechanismByPart = useMemo(() => {
+    const partMap = new Map<string, Motion>();
+    for (const motion of motions) for (const track of motion.tracks) for (const id of track.partIds) partMap.set(id, motion);
+    return partMap;
+  }, [motions]);
+  const warnings = useMemo(() => {
+    const partIds = new Set(parts.map(item => item.id));
+    return new Map((scene?.motionWarnings ?? []).filter(warning => warning.message && partIds.has(warning.againstId) &&
+      mechanismByPart.get(warning.partId)?.id === warning.motionId && mechanismByPart.get(warning.againstId)?.id !== warning.motionId)
+      .map(warning => [warning.motionId, warning.message]));
+  }, [scene, parts, mechanismByPart]);
+  const activeWarnings = motions.filter(motion => motionTargets.has(motion.id) && motionTargets.get(motion.id) !== motion.base && warnings.has(motion.id));
+  const isOpen = (motion: Motion) => (motionTargets.get(motion.id) ?? motion.base) === 1;
+  const openCount = motions.filter(isOpen).length;
+  const allOpen = openCount === motions.length;
+  const part = parts.find(item => item.id === selected);
+  const mechanism = selected ? mechanismByPart.get(selected) : undefined;
+  const material = scene?.materials.find(item => item.id === part?.materialId);
+  const module = scene?.modules.find(item => item.id === part?.moduleId);
+  const groupName = scene?.groups?.find(item => item.id === part?.groupId)?.name;
+  const classification = useMemo(() => {
+    const parents = new Map(scene?.groups?.map(group => [group.id, group.parentId]));
+    return new Map(scene && parts.map(item => [item.id, { category: partGroup(item, scene), hierarchy: groupHierarchy(parents, item.groupId) }]));
+  }, [scene, parts]);
+  const presentGroups = allGroups.filter(group => [...classification.values()].some(item => item.category === group));
+  const limits = useMemo(() => scene && bounds(scene), [scene]);
+  const size = poseDimensions?.size ?? limits?.size;
+  const suspension = scene && limits ? (poseDimensions?.bottom ?? limits.min[1]) - floorY(scene, limits.min[1]) : 0;
+
+  useEffect(() => {
+    const host = cameraHost.current;
+    const overlay = dimensionsOverlay.current;
+    if (!host || !overlay || !scene || parts.length === 0 || unavailable) return;
+    try {
+      const instance = createViewer(host, overlay, scene, revision.glb?.url, motions, settings.current, pick => {
+        setSelected(pick?.id);
+        setMenu(pick);
+      }, setPoseDimensions, () => setUnavailable(true));
+      controller.current = instance;
+      return () => {
+        onAngle(revision.id, instance.angle());
+        controller.current = null;
+        instance.close();
+      };
+    } catch {
+      setUnavailable(true);
+    }
+  }, [scene, parts, motions, revision.id, revision.glb?.url, unavailable, onAngle]);
+
+  useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets]);
+
+  useEffect(() => {
+    if (!menu) return;
+    function close(event: KeyboardEvent) {
+      if (event.key !== 'Escape') return;
+      setMenu(undefined);
+      if (typeof menu === 'object' && !menu.touch) detailsButton.current?.focus({ preventScroll: true });
+    }
+    function outside(event: PointerEvent) {
+      if (!(event.target instanceof Element) || !event.target.closest('.viewer-popover, .viewport-toolbar, .details-button')) setMenu(undefined);
+    }
+    window.addEventListener('keydown', close);
+    window.addEventListener('pointerdown', outside, true);
+    return () => { window.removeEventListener('keydown', close); window.removeEventListener('pointerdown', outside, true); };
+  }, [menu]);
+
+  function changeView(next: View) {
+    setMenu(undefined);
+    setView(next);
+    controller.current?.setView(next);
+  }
+
+  function hidePart(id: string) {
+    setHidden(previous => new Set([...previous, id]));
+    setSelected(undefined);
+    setMenu(undefined);
+  }
+
+  function toggle(motion: Motion) {
+    setMotionTargets(previous => setMechanismOpen(motions, previous, motion.id, (previous.get(motion.id) ?? motion.base) === 1 ? 0 : 1));
+    setMenu(undefined);
+  }
+
+  if (!scene || !parts.length) return <div className="empty-state"><Box size={32} /><h2>Модель ещё не создана</h2><p>Опишите изделие в переписке, чтобы собрать первую редакцию.</p></div>;
+  if (unavailable) return <div className="empty-state"><Box size={29} /><h2>3D недоступно в браузере</h2>
+    {size && <p>Габариты Ш × В × Г {size.map(millimetres).join(' × ')} мм</p>}
+    {revision.bazis?.status === 'ready' && <button type="button" className="button secondary" onClick={onExport}><Download size={16} /> В Базис</button>}
+  </div>;
+
+  return <div className="model-body">
+    <div className="model-commands">
+      <div className="model-shading" role="group" aria-label="Отображение панелей">
+        {panelStyles.map(style => <button key={style.id} type="button" aria-pressed={style.id === panelStyle} onClick={() => setPanelStyle(style.id)}>{style.label}</button>)}
+      </div>
+      {motions.length > 0 && <><button className="button small secondary motion-all" type="button" onClick={() => {
+        setMotionTargets(new Map(motions.map(motion => [motion.id, allOpen ? 0 : 1])));
+        setMenu(undefined);
+      }}>{allOpen ? <DoorClosed size={16} /> : <DoorOpen size={16} />}{allOpen ? 'Закрыть всё' : 'Открыть всё'}</button>
+      <span className="sr-only" role="status" aria-live="polite">Открыто {openCount} из {motions.length}</span></>}
+    </div>
+    <div className="viewport">
+      <div className="viewport-host" ref={cameraHost} aria-label="Интерактивная 3D-модель" />
+      <canvas className="dimension-canvas" ref={dimensionsOverlay} aria-hidden="true" />
+      <div className="viewport-toolbar">
+        <div className="view-segment" aria-label="Виды модели">
+          {views.map(option => <button key={option.id} type="button" aria-pressed={view === option.id} onClick={() => changeView(option.id)}>{option.label}</button>)}
+          <button type="button" className="icon-button reset-view" title="Сбросить вид" aria-label="Сбросить вид" onClick={() => changeView('iso')}><RotateCcw size={15} /></button>
+        </div>
+        <div className="view-tools">
+          <button type="button" className="viewer-tool" aria-pressed={dimensions} title="Размеры" onClick={() => setDimensions(visible => !visible)}><Ruler size={16} /><span>Размеры</span></button>
+          <button type="button" className="viewer-tool" aria-expanded={menu === 'groups'} aria-label="Группы деталей" title="Группы деталей" onClick={() => setMenu(menu === 'groups' ? undefined : 'groups')}><Layers3 size={16} /><ChevronDown className="layers-arrow" size={12} /></button>
+        </div>
+      </div>
+      {typeof menu === 'object' && part && menu.id === part.id && <PartActions part={part} point={menu.point} touch={menu.touch} motion={mechanism}
+        warning={mechanism && warnings.get(mechanism.id)} open={!!mechanism && isOpen(mechanism)} onHide={() => hidePart(part.id)} onToggle={() => { if (mechanism) toggle(mechanism); }} />}
+      {activeWarnings.length > 0 && <div className="movement-warnings scrollable" role="status">{activeWarnings.map(motion => <div className="movement-warning" key={motion.id}><TriangleAlert size={15} /><span>{warnings.get(motion.id)}</span></div>)}</div>}
+      {typeof menu === 'string' && <div className={`viewer-popover ${menu === 'parts' ? 'part-popover' : ''}`}>
+        <h3>{menu === 'groups' ? 'Видимость групп' : 'Детали редакции'}</h3>
+        {menu === 'groups' ? <div className="layer-options scrollable">{presentGroups.map(group => <label className="layer-option" key={group}>
+          <input type="checkbox" checked={groups[group]} onChange={event => {
+            const checked = event.target.checked;
+            setGroups(previous => ({ ...previous, [group]: checked }));
+            if (!checked && selected && classification.get(selected)?.category === group) setSelected(undefined);
+          }} />{groupNames[group]}</label>)}
+          {!!scene.groups?.length && <div className="assembly-layers">{scene.groups.map(group => <label className="layer-option" key={group.id}>
+            <input type="checkbox" checked={!hiddenGroups.has(group.id)} onChange={event => {
+              const next = new Set(hiddenGroups);
+              if (event.target.checked) next.delete(group.id);
+              else {
+                next.add(group.id);
+                if (selected && classification.get(selected)?.hierarchy.includes(group.id)) setSelected(undefined);
+              }
+              setHiddenGroups(next);
+            }} />{group.name}</label>)}</div>}
+        </div> : <div className="part-options scrollable">{parts.map(item => {
+            const layer = classification.get(item.id);
+            const displayed = !!layer && groups[layer.category] && !hidden.has(item.id) && !layer.hierarchy.some(id => hiddenGroups.has(id));
+            return <button type="button" key={item.id} disabled={!displayed} onClick={() => {
+              setSelected(item.id);
+              setMenu({ id: item.id, point: [12, (cameraHost.current?.clientHeight ?? 200) - 22], touch: false });
+            }}>
+              <span>{item.name}</span>{selected === item.id ? <Check size={14} /> : !displayed ? <EyeOff size={14} /> : null}
+            </button>;
+          })}</div>}
+      </div>}
+      {part && <div className="selected-part" aria-live="polite"><div className="selected-label"><i style={{ background: material?.color }} /><div><strong>{part.name}</strong><span>{[module?.name, groupName, material?.name].filter(Boolean).join(' · ')}</span></div></div>
+        <span className="part-measures">{part.max.map((value, index) => millimetres(value - part.min[index])).join(' × ')} мм</span>
+        <button className="icon-button" type="button" title="Скрыть деталь" aria-label="Скрыть деталь" onClick={() => hidePart(part.id)}><EyeOff size={17} /></button></div>}
+      <div className="viewport-help"><Mouse size={16} /><span>Щелчок — деталь · Колесо — масштаб</span><span className="touch-help">Касание — деталь · Перетаскивание — вращение</span></div>
+    </div>
+    <div className="model-info">
+      <div className="model-stats">
+        <button ref={detailsButton} className="button small details-button" type="button" aria-expanded={menu === 'parts'} onClick={() => setMenu(menu === 'parts' ? undefined : 'parts')}><ListFilter size={15} />{count(parts.length, 'деталь', 'детали', 'деталей')}</button>
+        {hidden.size > 0 && <button className="button small text-action" type="button" onClick={() => setHidden(new Set())}>Вернуть скрытые ({hidden.size})</button>}
+        {suspension > 1 && <span className="floor-level">Низ от пола {millimetres(suspension)} мм</span>}
+        {size && <div className="model-size" aria-label={`Ширина ${millimetres(size[0])}, высота ${millimetres(size[1])}, глубина ${millimetres(size[2])} миллиметров`}>
+          <span><i>Ш</i>{millimetres(size[0])}</span><span><i>В</i>{millimetres(size[1])}</span><span><i>Г</i>{millimetres(size[2])}</span><small>мм</small>
+        </div>}
+      </div>
+    </div>
+  </div>;
+}

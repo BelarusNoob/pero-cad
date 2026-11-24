@@ -1,0 +1,594 @@
+import { ShapeUtils, Vector2 } from 'three';
+import { getTextureAsset } from './texture-library.js';
+import { milledTriangles, type LocalTriangle } from './machining-mesh.js';
+import { axes, flatPoint, rectangle, sample } from './contours.js';
+import type { Frame, Material, Scene, ScenePanel, Solid, Vec2, Vec3 } from './spec.js';
+
+type MeshData = { pos: number[]; norm: number[] };
+function position(frame: Frame, x: number, y: number, z: number): Vec3 {
+  const [a, b, c, w] = frame.rotation;
+  const tx = 2 * (b * z - c * y),
+    ty = 2 * (c * x - a * z),
+    tz = 2 * (a * y - b * x);
+  return [
+    frame.origin[0] + x + w * tx + b * tz - c * ty,
+    frame.origin[1] + y + w * ty + c * tx - a * tz,
+    frame.origin[2] + z + w * tz + a * ty - b * tx,
+  ];
+}
+function triangle(mesh: MeshData, a: Vec3, b: Vec3, c: Vec3, reverse: boolean) {
+  if (reverse) [b, c] = [c, b];
+  const u = b.map((v, i) => v - a[i]),
+    v = c.map((x, i) => x - a[i]);
+  const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+  const len = Math.hypot(...n);
+  if (len < 1e-8) return;
+  const normal = n.map((x) => x / len);
+  for (const vertex of [a, b, c]) {
+    mesh.pos.push(...vertex.map((x) => x / 1000));
+    mesh.norm.push(...normal);
+  }
+}
+function signed(points: Vec2[]) {
+  return (
+    points.reduce((s, p, i) => {
+      const q = points[(i + 1) % points.length];
+      return s + p[0] * q[1] - p[1] * q[0];
+    }, 0) / 2
+  );
+}
+function winding(points: Vec2[], positive: boolean): Vec2[] {
+  return signed(points) > 0 === positive ? points : [...points].reverse();
+}
+function panelMesh(p: ScenePanel, bands = new Map<string, MeshData>()): MeshData {
+  const [u, v, n] = axes[p.plane],
+    thick = p.bend?.thickness ?? p.frame?.thickness ?? p.max[n] - p.min[n];
+  const contours = p.contours ?? [
+    rectangle(
+      p.bend
+        ? (p.bend.outerRadius * p.bend.arcDegrees * Math.PI) / 180
+        : (p.frame?.width ?? p.max[u] - p.min[u]),
+      p.bend ? p.max[1] - p.min[1] : (p.frame?.height ?? p.max[v] - p.min[v]),
+    ),
+  ];
+  const loops = contours.map((s, i) => winding(sample(s), i === 0));
+  // Keep the actual sidewall triangles on the same part. Its tape can have a different finish.
+  const tapedSpans = (p.edges ?? []).flatMap((edge) => {
+    const segment = contours[edge.contourIndex ?? 0]?.[edge.segmentIndex];
+    if (!segment) return [];
+    const points = sample([segment]);
+    points.push(segment.type === 'circle' ? points[0] : segment.end);
+    return points
+      .slice(1)
+      .map((b, i) => {
+        const a = points[i],
+          dx = b[0] - a[0],
+          dy = b[1] - a[1],
+          length = Math.hypot(dx, dy);
+        return { a, dx, dy, length, id: edge.materialId };
+      })
+      .filter((span) => span.length > 1e-8);
+  });
+  const holes = p.holes.map((h) => ({
+    points: Array.from({ length: 40 }, (_, i) => {
+      const a = (-2 * Math.PI * i) / 40;
+      return [
+        h.center[0] + (h.diameter / 2) * Math.cos(a),
+        h.center[1] + (h.diameter / 2) * Math.sin(a),
+      ] as Vec2;
+    }),
+    low: h.face === 'min' ? 0 : Math.max(0, thick - h.depth),
+    high: h.face === 'min' ? Math.min(thick, h.depth) : thick,
+  }));
+  const mesh: MeshData = { pos: [], norm: [] },
+    flipped = !p.frame && p.plane === 'xz';
+  const bend = p.bend;
+  function sideMaterial(points: readonly (Vec2 | Vec3)[]): MeshData {
+    const eps = 0.002; // CSG vertices may have crossed the float32 boundary.
+    const hit = tapedSpans.find(({ a, dx, dy, length }) =>
+      points.every(([x, y]) => {
+        x -= a[0];
+        y -= a[1];
+        const along = (x * dx + y * dy) / length;
+        return along >= -eps && along <= length + eps && Math.abs(x * dy - y * dx) <= eps * length;
+      }),
+    );
+    if (!hit) return mesh;
+    let data = bands.get(hit.id);
+    if (!data) {
+      data = { pos: [], norm: [] };
+      bands.set(hit.id, data);
+    }
+    return data;
+  }
+  const strip = bend
+    ? 2 * bend.outerRadius * Math.acos(1 - Math.min(0.1, bend.outerRadius / 8) / bend.outerRadius)
+    : Infinity;
+  function at(pt: Vec2, t: number): Vec3 {
+    if (p.frame) return position(p.frame, pt[0], pt[1], t);
+    if (!bend) return flatPoint(p.plane, p.min, pt[0], pt[1], t);
+    const angle = (bend.startDegrees * Math.PI) / 180 + pt[0] / bend.outerRadius,
+      r = bend.outerRadius - t;
+    return [
+      bend.center[0] + r * Math.cos(angle),
+      p.min[1] + pt[1],
+      bend.center[1] + r * Math.sin(angle),
+    ];
+  }
+  function clip(points: Vec3[], q: number, keepRight: boolean) {
+    const result: Vec3[] = [];
+    for (let i = 0; i < points.length; i++) {
+      const a = points[(i + points.length - 1) % points.length],
+        b = points[i];
+      const ia = keepRight ? a[0] >= q : a[0] <= q,
+        ib = keepRight ? b[0] >= q : b[0] <= q;
+      if (ia !== ib) {
+        const f = (q - a[0]) / (b[0] - a[0]);
+        result.push([q, a[1] + f * (b[1] - a[1]), a[2] + f * (b[2] - a[2])]);
+      }
+      if (ib) result.push(b);
+    }
+    return result;
+  }
+  function surface(tri: LocalTriangle, reverse: boolean, output = mesh) {
+    const world = (p: Vec3) => at([p[0], p[1]], p[2]);
+    if (!bend) {
+      triangle(output, world(tri[0]), world(tri[1]), world(tri[2]), reverse);
+      return;
+    }
+    const first = Math.floor(Math.min(...tri.map((q) => q[0])) / strip),
+      last = Math.floor(Math.max(...tri.map((q) => q[0])) / strip);
+    for (let bin = first; bin <= last; bin++) {
+      const poly = clip(clip(tri, bin * strip, true), (bin + 1) * strip, false);
+      for (let i = 1; i < poly.length - 1; i++)
+        triangle(output, world(poly[0]), world(poly[i]), world(poly[i + 1]), reverse);
+    }
+  }
+  function cap(outer: Vec2[], inner: Vec2[][], t: number, positive: boolean) {
+    const toPoints = (list: Vec2[]) => list.map((q) => new Vector2(...q));
+    const idx = ShapeUtils.triangulateShape(toPoints(outer), inner.map(toPoints)),
+      all = [...outer, ...inner.flat()];
+    for (const [i, j, k] of idx) {
+      surface(
+        [
+          [...all[i], t],
+          [...all[j], t],
+          [...all[k], t],
+        ],
+        flipped === positive,
+      );
+    }
+  }
+  function wall(loop: Vec2[], low: number, high: number) {
+    for (let i = 0; i < loop.length; i++) {
+      const a = loop[i],
+        b = loop[(i + 1) % loop.length];
+      const output = tapedSpans.length ? sideMaterial([a, b]) : mesh;
+      const count = Math.max(1, Math.ceil(Math.abs(b[0] - a[0]) / strip));
+      let l = a;
+      for (let k = 1; k <= count; k++) {
+        const r: Vec2 = [a[0] + ((b[0] - a[0]) * k) / count, a[1] + ((b[1] - a[1]) * k) / count];
+        triangle(output, at(l, low), at(r, low), at(r, high), flipped);
+        triangle(output, at(l, low), at(r, high), at(l, high), flipped);
+        l = r;
+      }
+    }
+  }
+  if (p.milling?.length) {
+    for (const tri of milledTriangles(p, loops, thick)) {
+      const spansDepth =
+        Math.max(...tri.map((v) => v[2])) - Math.min(...tri.map((v) => v[2])) > 1e-6;
+      surface(tri, flipped, spansDepth && tapedSpans.length ? sideMaterial(tri) : mesh);
+    }
+    return mesh;
+  }
+  cap(
+    loops[0],
+    [...loops.slice(1), ...holes.filter((h) => h.low === 0).map((h) => h.points)],
+    0,
+    false,
+  );
+  cap(
+    loops[0],
+    [...loops.slice(1), ...holes.filter((h) => h.high === thick).map((h) => h.points)],
+    thick,
+    true,
+  );
+  for (const loop of loops) wall(loop, 0, thick);
+  for (const h of holes) {
+    wall(h.points, h.low, h.high);
+    if (h.low > 0) cap(winding(h.points, true), [], h.low, true);
+    if (h.high < thick) cap(winding(h.points, true), [], h.high, false);
+  }
+  return mesh;
+}
+function solidMesh(s: Solid): MeshData {
+  const g = s.geometry;
+  if (g.kind === 'extrusion')
+    return panelMesh({
+      id: s.id,
+      moduleId: s.moduleId,
+      name: s.name,
+      materialId: s.materialId,
+      role: s.role ?? 'component',
+      plane: 'xy',
+      min: s.min,
+      max: s.max,
+      holes: [],
+      edges: [],
+      contours: g.contours,
+      frame: { ...s.frame, width: 1, height: 1, thickness: g.height },
+    });
+  const mesh: MeshData = { pos: [], norm: [] };
+  if (g.kind === 'turned') {
+    const meridian = winding(sample(g.profile), true);
+    const radius = Math.max(...meridian.map(([r]) => r));
+    const divisions = Math.max(
+      20,
+      Math.ceil(Math.PI / Math.acos(1 - Math.min(0.1, radius / 8) / radius)),
+    );
+    const at = (phi: number, [r, z]: Vec2) =>
+      position(s.frame, Math.cos(phi) * r, Math.sin(phi) * r, z);
+    for (let i = 0; i < divisions; i++) {
+      const a = (i * Math.PI * 2) / divisions,
+        b = ((i + 1) * Math.PI * 2) / divisions;
+      for (let j = 0; j < meridian.length; j++) {
+        const p = meridian[j],
+          q = meridian[(j + 1) % meridian.length];
+        triangle(mesh, at(a, p), at(b, p), at(b, q), false);
+        triangle(mesh, at(a, p), at(b, q), at(a, q), false);
+      }
+    }
+    return mesh;
+  }
+  const steps = Math.max(
+    16,
+    Math.ceil(
+      Math.PI /
+        Math.acos(
+          1 -
+            Math.min(0.1, Math.max(g.bottomRadius, g.topRadius) / 8) /
+              Math.max(g.bottomRadius, g.topRadius),
+        ),
+    ),
+  );
+  const at = (angle: number, r: number, z: number) =>
+    position(s.frame, Math.cos(angle) * r, Math.sin(angle) * r, z);
+  const bottom = position(s.frame, 0, 0, 0),
+    top = position(s.frame, 0, 0, g.height);
+  for (let i = 0; i < steps; i++) {
+    const a = (i * 2 * Math.PI) / steps,
+      b = ((i + 1) * 2 * Math.PI) / steps;
+    const l = at(a, g.bottomRadius, 0),
+      r = at(b, g.bottomRadius, 0),
+      ll = at(a, g.topRadius, g.height),
+      rr = at(b, g.topRadius, g.height);
+    triangle(mesh, bottom, r, l, false);
+    triangle(mesh, top, ll, rr, false);
+    triangle(mesh, l, r, rr, false);
+    triangle(mesh, l, rr, ll, false);
+  }
+  return mesh;
+}
+function linear(hex: string): number {
+  const x = parseInt(hex, 16) / 255;
+  return x <= 0.04045 ? x / 12.92 : ((x + 0.055) / 1.055) ** 2.4;
+}
+function finishImage(material: Material): string | undefined {
+  if (material.texture)
+    return material.texture.image === 'none' ? undefined : material.texture.image;
+  const id = material.baseMaterialId ?? material.id;
+  if (id === 'reference-concrete') return 'cast-concrete';
+  if (['reference-oak', 'front-oak', 'front-oak-veneer-19', 'board-oak', 'worktop-oak', 'tone-oak-smoked'].includes(id))
+    return 'oak-veneer';
+}
+function surfaceUvs(
+  part: ScenePanel | Solid,
+  mesh: MeshData,
+  tile: number,
+  rotationDeg: number,
+  travertine: boolean,
+): number[] {
+  const uvs: number[] = [];
+  const rad = (rotationDeg * Math.PI) / 180,
+    cos = Math.cos(rad),
+    sin = Math.sin(rad);
+  // Rotate the grain on the workpiece. Sampling coordinates rotate in the opposite direction.
+  const add = (u: number, v: number) =>
+    uvs.push((cos * u + sin * v) / tile, (cos * v - sin * u) / tile);
+  const bend = 'bend' in part ? part.bend : undefined;
+  const lathe = 'geometry' in part && part.geometry.kind !== 'extrusion';
+  const frame = part.frame;
+  const origin = frame?.origin ?? part.min;
+  const basis: Vec3[] = frame
+    ? [
+        [1, 0, 0],
+        [0, 1, 0],
+        [0, 0, 1],
+      ].map(([x, y, z]) => position({ ...frame, origin: [0, 0, 0] }, x, y, z))
+    : axes['plane' in part ? part.plane : 'xy'].map(
+        (i) => [0, 1, 2].map((k) => +(k === i)) as Vec3,
+      );
+  const dot = (a: Vec3, x: number, y: number, z: number) => a[0] * x + a[1] * y + a[2] * z;
+  const alongWidth = travertine && 'plane' in part && !bend && Math.abs(basis[2][1]) > 0.85 &&
+    (part.frame ? part.frame.width > part.frame.height :
+      part.max[axes[part.plane][0]] - part.min[axes[part.plane][0]] > part.max[axes[part.plane][1]] - part.min[axes[part.plane][1]]);
+  for (let i = 0; i < mesh.pos.length; i += 9) {
+    let firstAngle: number | undefined;
+    // The tile's veins follow V. On upright faces V is the projection of world up,
+    // independently of the machining plane's choice of local U and V.
+    let grainBasis: [Vec3, Vec3] | undefined;
+    if (travertine && !bend && !lathe) {
+      const nx = mesh.norm[i], ny = mesh.norm[i + 1], nz = mesh.norm[i + 2];
+      const horizontal = Math.hypot(nx, nz), length = Math.hypot(nx, ny, nz);
+      if (horizontal > length * 0.85) grainBasis = [
+        [nz / horizontal, 0, -nx / horizontal],
+        [-nx * ny / (length * horizontal), horizontal / length, -nz * ny / (length * horizontal)],
+      ];
+    }
+    const normals = basis.map((axis) =>
+      Math.abs(dot(axis, mesh.norm[i], mesh.norm[i + 1], mesh.norm[i + 2])),
+    );
+    for (let v = 0; v < 3; v++) {
+      const j = i + v * 3,
+        x = mesh.pos[j] * 1000,
+        y = mesh.pos[j + 1] * 1000,
+        z = mesh.pos[j + 2] * 1000;
+      const [u, h, n] = basis.map((axis) => dot(axis, x - origin[0], y - origin[1], z - origin[2]));
+      if ((bend && Math.abs(mesh.norm[i + 1]) < 0.85) || (lathe && normals[2] < 0.85)) {
+        let angle = bend
+          ? Math.atan2(z - bend.center[1], x - bend.center[0]) - (bend.startDegrees * Math.PI) / 180
+          : Math.atan2(h, u);
+        angle = ((angle % (2 * Math.PI)) + 2 * Math.PI) % (2 * Math.PI);
+        if (firstAngle === undefined) firstAngle = angle;
+        while (angle - firstAngle > Math.PI) angle -= 2 * Math.PI;
+        while (angle - firstAngle < -Math.PI) angle += 2 * Math.PI;
+        add(angle * (bend?.outerRadius ?? Math.hypot(u, h)), bend ? y - part.min[1] : n);
+      } else if (bend) add(x - bend.center[0], z - bend.center[1]);
+      else if (grainBasis) {
+        const [across, up] = grainBasis;
+        add(dot(across, x - origin[0], y - origin[1], z - origin[2]), dot(up, x - origin[0], y - origin[1], z - origin[2]));
+      }
+      else if (normals[2] >= normals[0] && normals[2] >= normals[1]) {
+        if (alongWidth) add(h, u);
+        else add(u, h);
+      }
+      else if (normals[0] > normals[1]) add(n, h);
+      else add(u, n);
+    }
+  }
+  return uvs;
+}
+type Node = {
+  name: string;
+  children?: number[];
+  mesh?: number;
+  extras?: Record<string, string>;
+  translation?: Vec3;
+  extensions?: { KHR_lights_punctual: { light: number } };
+};
+export function makeGlb(scene: Scene): Buffer {
+  const materialIndex = new Map(scene.materials.map((m, i) => [m.id, i]));
+  const views: {
+    buffer: number;
+    byteOffset: number;
+    byteLength: number;
+    target?: number;
+  }[] = [];
+  const accessors: {
+    bufferView: number;
+    componentType: number;
+    count: number;
+    type: string;
+    min?: number[];
+    max?: number[];
+  }[] = [];
+  const nodes: Node[] = [],
+    binary: Buffer[] = [],
+    meshes: { name: string; primitives: unknown[] }[] = [];
+  let bytes = 0;
+  const cabinetLights: {name:string; type:'point'; color:number[]; intensity:number; range:number}[]=[];
+  function attribute(values: number[], bounds: boolean, dimensions: 2 | 3 = 3) {
+    if (!values.length || values.length % dimensions)
+      throw Error('Деталь без корректной поверхности.');
+    const b = Buffer.allocUnsafe(values.length * 4);
+    const min = [Infinity, Infinity, Infinity],
+      max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < values.length; i++) {
+      const value = Math.fround(values[i]);
+      b.writeFloatLE(value, i * 4);
+      if (bounds) {
+        min[i % 3] = Math.min(min[i % 3], value);
+        max[i % 3] = Math.max(max[i % 3], value);
+      }
+    }
+    const vi =
+      views.push({
+        buffer: 0,
+        byteOffset: bytes,
+        byteLength: b.length,
+        target: 34962,
+      }) - 1;
+    bytes += b.length;
+    binary.push(b);
+    return (
+      accessors.push({
+        bufferView: vi,
+        componentType: 5126,
+        count: values.length / dimensions,
+        type: dimensions === 2 ? 'VEC2' : 'VEC3',
+        ...(bounds ? { min, max } : {}),
+      }) - 1
+    );
+  }
+  const rootIndexes = new Map(
+    scene.modules.map((m) => [
+      m.id,
+      nodes.push({ name: m.name, children: [], extras: { moduleId: m.id } }) - 1,
+    ]),
+  );
+  const groupIndexes = new Map(
+    (scene.groups ?? []).map((g) => [
+      g.id,
+      nodes.push({
+        name: g.name,
+        children: [],
+        extras: { moduleId: g.moduleId, groupId: g.id },
+      }) - 1,
+    ]),
+  );
+  for (const g of scene.groups ?? []) {
+    const parent = g.parentId ? groupIndexes.get(g.parentId) : rootIndexes.get(g.moduleId);
+    if (parent === undefined) throw Error('Не найдена родительская группа ' + g.name);
+    nodes[parent].children!.push(groupIndexes.get(g.id)!);
+  }
+  function primitive(p: ScenePanel | Solid, data: MeshData, matId: string) {
+    const posAccessor = attribute(data.pos, true),
+      normal = attribute(data.norm, false);
+    const indexOfMaterial = materialIndex.get(matId);
+    if (indexOfMaterial === undefined) throw Error('У детали отсутствует материал ' + p.name);
+    const material = scene.materials[indexOfMaterial];
+    const texture = finishImage(material);
+    const attributes: Record<string, number> = {
+      POSITION: posAccessor,
+      NORMAL: normal,
+    };
+    if (texture)
+      attributes.TEXCOORD_0 = attribute(
+        surfaceUvs(
+          p,
+          data,
+          material.texture?.scaleMm ?? (texture === 'cast-concrete' ? 220 : 390),
+          material.texture?.rotationDeg ?? 0,
+          texture === 'light-travertine-grain',
+        ),
+        false,
+        2,
+      );
+    return {
+      attributes,
+      material: indexOfMaterial,
+      ...(matId === p.materialId ? {} : { extras: { edgeMaterialId: matId } }),
+    };
+  }
+  for (const p of [...scene.panels, ...(scene.solids ?? [])]) {
+    const bands = new Map<string, MeshData>();
+    const surface = 'geometry' in p ? solidMesh(p) : panelMesh(p, bands);
+    const primitives = [primitive(p, surface, p.materialId)];
+    for (const [matId, band] of bands)
+      if (band.pos.length) primitives.push(primitive(p, band, matId));
+    const mi = meshes.push({ name: p.name, primitives }) - 1;
+    const index =
+      nodes.push({
+        name: p.name,
+        mesh: mi,
+        extras: {
+          partId: p.id,
+          moduleId: p.moduleId,
+          materialId: p.materialId,
+          role: p.role ?? 'component',
+        },
+      }) - 1;
+    const parent = p.groupId ? groupIndexes.get(p.groupId) : rootIndexes.get(p.moduleId);
+    if (parent === undefined) throw Error('Не найдена группа детали ' + p.name);
+    nodes[parent].children!.push(index);
+    if(p.materialId==='component-light-diffuser'){
+      const extent=p.max.map((v,i)=>v-p.min[i]);
+      const axis=extent[0]>=extent[2]?0:2;
+      const length=extent[axis]/1000;
+      const count=length>.48?2:1;
+      const kelvin=Number(p.name.match(/(\d{4})\s*[KК]/iu)?.[1]??3000);
+      const warmth=Math.min(1,Math.max(0,(kelvin-2500)/4000));
+      nodes[index].children=[];
+      for(let k=0;k<count;k++){
+        const position=p.min.map((v,i)=>(i===1?v-24:v+extent[i]*(i===axis?(k+.5)/count:.5))/1000) as Vec3;
+        const light=cabinetLights.push({name:p.name,type:'point',color:[1,.53+.44*warmth,.28+.67*warmth],
+          intensity:Math.max(.18,length*.85)/count,range:Math.min(1.05,Math.max(.48,length+.12))})-1;
+        nodes[index].children!.push(nodes.push({name:p.name+' · свет',translation:position,extensions:{KHR_lights_punctual:{light}}})-1);
+      }
+    }
+  }
+  const imageKeys = [...new Set(scene.materials.map(finishImage).filter((x): x is string => !!x))];
+  const images = imageKeys.map((key) => {
+    const asset = getTextureAsset(key);
+    if (!asset) throw Error('В каталоге отсутствует текстура ' + key);
+    const data = asset.bytes,
+      index = views.push({ buffer: 0, byteOffset: bytes, byteLength: data.length }) - 1;
+    const aligned = Math.ceil(data.length / 4) * 4;
+    binary.push(data, Buffer.alloc(aligned - data.length));
+    bytes += aligned;
+    return { name: key, bufferView: index, mimeType: asset.mimeType };
+  });
+  const json = Buffer.from(
+    JSON.stringify({
+      asset: { version: '2.0', generator: 'PERO CAD' },
+      scene: 0,
+      scenes: [{ name: scene.name, nodes: [...rootIndexes.values()] }],
+      nodes,
+      meshes,
+      ...(cabinetLights.length?{extensionsUsed:['KHR_lights_punctual'],extensions:{KHR_lights_punctual:{lights:cabinetLights}}}:{}),
+      ...(images.length
+        ? {
+            images,
+            textures: images.map((_, source) => ({ sampler: 0, source })),
+            samplers: [{ magFilter: 9729, minFilter: 9987, wrapS: 10497, wrapT: 10497 }],
+          }
+        : {}),
+      materials: scene.materials.map((m) => {
+        const tex = finishImage(m);
+        const baseId = m.baseMaterialId ?? m.id;
+        const baseIndex = materialIndex.get(baseId);
+        const tint =
+          m.baseMaterialId &&
+          baseIndex !== undefined &&
+          m.color.toLowerCase() !== scene.materials[baseIndex].color.toLowerCase();
+        const metal = m.kind === 'metal' || baseId === 'metal-brass';
+        const opacity = baseId === 'front-glass-bronze-6' ? .37 : baseId === 'front-glass-graphite-6' ? 0.38 : baseId === 'front-glass-clear-6' ? 0.17 : 1;
+        return {
+          name: m.name,
+          extras: { materialId: m.id },
+          ...(opacity < 1 ? { alphaMode: 'BLEND' } : {}),
+          ...(baseId === 'component-light-diffuser' ? { emissiveFactor: [0.9, 0.56, 0.24] } : {}),
+          pbrMetallicRoughness: {
+            ...(tex ? { baseColorTexture: { index: imageKeys.indexOf(tex) } } : {}),
+            baseColorFactor:
+              tex && !tint
+                ? baseId === 'tone-oak-smoked'
+                  ? [0.48, 0.39, 0.31, opacity]
+                  : [1, 1, 1, opacity]
+                : [
+                    linear(m.color.slice(1, 3)),
+                    linear(m.color.slice(3, 5)),
+                    linear(m.color.slice(5, 7)),
+                    opacity,
+                  ],
+            metallicFactor: metal ? 0.48 : 0,
+            roughnessFactor: opacity < 1 || baseId === 'component-appliance-glass' ? 0.16 : metal ? 0.32 : tex === 'cast-concrete' ? 0.9
+              : tex === 'light-travertine-grain' ? 0.6 : 0.67,
+          },
+        };
+      }),
+      buffers: [{ byteLength: bytes }],
+      bufferViews: views,
+      accessors,
+    }),
+    'utf8',
+  );
+  const aligned = Math.ceil(json.length / 4) * 4,
+    out = Buffer.alloc(28 + aligned + bytes);
+  out.write('glTF');
+  out.writeUInt32LE(2, 4);
+  out.writeUInt32LE(out.length, 8);
+  out.writeUInt32LE(aligned, 12);
+  out.write('JSON', 16);
+  out.fill(0x20, 20, 20 + aligned);
+  json.copy(out, 20);
+  out.writeUInt32LE(bytes, 20 + aligned);
+  out.write('BIN\0', 24 + aligned);
+  let offset = 28 + aligned;
+  for (const chunk of binary) {
+    chunk.copy(out, offset);
+    offset += chunk.length;
+  }
+  return out;
+}

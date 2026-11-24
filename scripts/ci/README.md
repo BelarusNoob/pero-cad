@@ -1,0 +1,21 @@
+# CI and CAD release
+
+The GitHub workflow checks the API, worker, TypeScript packages and scripts with the CI typecheck project. It checks the web frontend separately. The unit tests use the real Rust exporter built with `Cargo.lock`. The PostgreSQL 16 job runs the website integration suite and the standalone v6 agent suite. The v5, source and fault suites that depend on the local `reference/teril-agent.js` stay outside CI until that file can be audited.
+
+Required source fixtures include `agent/bazis-ai-agent.js`, `packages/catalogs/data/fasteners-boyard.config`, `packages/storage/migrations/`, `packages/web-model/assets/`, `crates/b3d-export/src/preview.png`, `crates/b3d-export/fixtures/*.json` and `scripts/acceptance/`. Production secrets, the evidence tree and generated native models stay outside the tests and image build context.
+
+The browser job builds one Linux amd64 OCI archive. Before the Playwright smoke test, Docker loads the original digest directly with its containerd store or pulls it from a temporary loopback registry with a legacy store. The web, PostgreSQL and fake OpenCode containers use an internal network. A loopback listener lets the local browser reach that web instance. The publisher downloads the tested archive and sends its original OCI manifest and blobs to GHCR using digest-preserving copy. Only the push job for the current `main` revision can publish.
+
+The OpenCode image is keyed by a hash of its Dockerfile, pinned base image, ignore rules, config, npm manifest and lock. The publisher builds and checks it offline when that key has no image yet. Both images carry their source repository and build revision labels.
+
+## Registry contract
+
+- Pointer `ghcr.io/belarusnoob/pero-cad-release:stable`.
+- Immutable release tag `sha-<revision>`, where revision is the full Git SHA.
+- Artifact type `application/vnd.pero.cad.release.v1+json`. Its single `application/json` layer has the title `release.json`.
+- The payload includes `schemaVersion: 1`, `revision`, `platform: "linux/amd64"`, `web`, `opencode` and `opencodeInputs`. The two image references include their package names and full `@sha256:…` digests. `opencodeInputs` is a SHA-256 hash.
+- The publisher verifies that both digest references are readable before moving the pointer. The previous stable artifact receives a `promoted-<revision>` archive tag so that staging artifacts from interrupted runs do not count toward the retained release history.
+
+The weekly workflow uses the repository's `GITHUB_TOKEN`. Each of the three CAD packages must grant the repository package admin access for deletion. The audit keeps stable plus the two most recently superseded stable releases, all images referenced by preserved releases, versions younger than seven days, and images with tags outside the workflow's naming convention. It checks the manifest contents and the package version IDs before deletion. The workflow summary reports the candidate manifest sizes. For a manual audit, dispatch **CAD registry retention** with **apply** unchecked.
+
+OCI layer sizes in the summary are logical sizes. GHCR can share those layers between image versions.

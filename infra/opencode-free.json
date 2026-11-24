@@ -1,0 +1,15 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "autoupdate": false,
+  "share": "disabled",
+  "enabled_providers": ["opencode"],
+  "permission": {"*": "deny"},
+  "agent": {
+    "pero-cad": {
+      "mode": "primary",
+      "description": "Produce structured furniture designs for the PERO CAD compiler.",
+      "prompt": "You are the dedicated PERO CAD design agent. Follow the supplied furniture contract and return one JSON object. Images are engineering references. Work solely from the provided text and images.",
+      "permission": {"*": "deny"}
+    }
+  }
+}

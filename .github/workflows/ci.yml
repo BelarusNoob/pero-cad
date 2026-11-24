@@ -1,0 +1,266 @@
+name: CI and GHCR release
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+  DOCKER_BUILD_SUMMARY: "false"
+
+concurrency:
+  group: pero-cad-ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  checks:
+    name: Types, Rust exporter and PostgreSQL 16
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: bazis
+          POSTGRES_PASSWORD: change-me-in-production
+          POSTGRES_DB: bazis_ai
+        ports:
+          - 5435:5432
+        options: >-
+          --health-cmd "pg_isready -U bazis -d bazis_ai"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      BAZIS_WEB_TEST_DATABASE_URL: postgresql://bazis:change-me-in-production@127.0.0.1:5435/bazis_ai
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22.23.5"
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry
+            crates/b3d-export/target
+          key: cargo-linux-amd64-1.95-${{ hashFiles('crates/b3d-export/Cargo.lock') }}
+      - name: Install locked dependencies
+        run: |
+          npm ci --no-audit --no-fund
+          rustup toolchain install 1.95 --profile minimal
+      - name: Check TypeScript
+        run: |
+          npm exec -- tsc --project scripts/ci/tsconfig.json
+          npm run web:typecheck
+      - name: Verify release scripts
+        run: python -B -m unittest discover -s scripts/ci -p 'test_*.py'
+      - name: Build and test the native exporter
+        env:
+          CARGO_TERM_COLOR: always
+        run: |
+          cargo +1.95 test --locked --release --manifest-path crates/b3d-export/Cargo.toml
+          cargo +1.95 build --locked --release --manifest-path crates/b3d-export/Cargo.toml
+          exporter="$GITHUB_WORKSPACE/crates/b3d-export/target/release/pero-b3d-export"
+          test -x "$exporter"
+          echo "BAZIS_B3D_EXPORTER=$exporter" >> "$GITHUB_ENV"
+      - name: JavaScript tests with real B3D export
+        run: npm test
+      - name: PostgreSQL integration for web projects and the v6 agent
+        # The other legacy integration/fault suite reads the local-only v5 reference.
+        run: npm run test:integration -- --exclude '**/e2e-bf001.test.ts'
+
+  website:
+    name: Browser acceptance on the web image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    outputs:
+      digest: ${{ steps.load.outputs.digest }}
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22.23.5"
+          cache: npm
+          cache-dependency-path: scripts/acceptance/browser/package-lock.json
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        with:
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - name: Read release timestamp
+        id: metadata
+        run: echo "epoch=$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Build the amd64 OCI archive once
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: infra/Dockerfile.web
+          platforms: linux/amd64
+          outputs: type=oci,dest=${{ runner.temp }}/web.oci.tar,oci-mediatypes=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
+          build-args: SOURCE_DATE_EPOCH=${{ steps.metadata.outputs.epoch }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/BelarusNoob/pero-cad
+            org.opencontainers.image.revision=${{ github.sha }}
+          cache-from: type=gha,scope=pero-cad-web
+          cache-to: type=gha,scope=pero-cad-web,mode=max,ignore-error=true
+      - name: Install the browser and image transport
+        run: |
+          bash scripts/ci/install-registry-tools.sh
+          npm ci --no-audit --no-fund --prefix scripts/acceptance/browser
+          node --test scripts/acceptance/acceptance.test.mjs
+          npm exec --prefix scripts/acceptance/browser -- playwright install --with-deps chromium
+      - id: load
+        name: Load the exact OCI digest for browser acceptance
+        run: python scripts/ci/registry.py load "$RUNNER_TEMP/web.oci.tar" pero-cad-web:ci "$GITHUB_SHA"
+      - name: Exercise two distinct reference images in the actual browser
+        env:
+          VERIFIED_WEB_DIGEST: ${{ steps.load.outputs.digest }}
+        run: bash scripts/ci/run-web-acceptance.sh pero-cad-web:ci "$VERIFIED_WEB_DIGEST" "$RUNNER_TEMP/pero-acceptance"
+      - name: Preserve the tested archive for the trusted publish job
+        if: github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: verified-web-${{ github.sha }}
+          path: ${{ runner.temp }}/web.oci.tar
+          compression-level: 0
+          retention-days: 1
+          overwrite: true
+          if-no-files-found: error
+      - name: Collect bounded browser diagnostics
+        if: failure()
+        run: |
+          mkdir -p "$RUNNER_TEMP/pero-diagnostics"
+          for file in "$RUNNER_TEMP"/pero-acceptance/acceptance.json "$RUNNER_TEMP"/pero-acceptance/*.log; do
+            if [[ -f "$file" ]]; then
+              head -c 65536 "$file" > "$RUNNER_TEMP/pero-diagnostics/$(basename "$file")"
+            fi
+          done
+      - name: Keep failure diagnostics for one day
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: web-ci-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pero-diagnostics/
+          retention-days: 1
+          if-no-files-found: ignore
+
+  publish:
+    name: Publish the verified OCI pair
+    if: github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main' && needs.checks.result == 'success' && needs.website.result == 'success'
+    needs: [checks, website]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: pero-cad-ghcr-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Check this successful run still targets main HEAD
+        id: metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          current="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq '.object.sha')"
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "main has advanced. This run will not publish."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "current=true" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Retrieve the browser-tested archive
+        if: steps.metadata.outputs.current == 'true'
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: verified-web-${{ github.sha }}
+          path: ${{ runner.temp }}
+      - name: Install OCI publishing tools
+        if: steps.metadata.outputs.current == 'true'
+        run: bash scripts/ci/install-registry-tools.sh --oras
+      - name: Authenticate to GHCR
+        if: steps.metadata.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          install -d "$RUNNER_TEMP/pero-registry-auth"
+          auth="$RUNNER_TEMP/pero-registry-auth/config.json"
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin --registry-config "$auth"
+          echo "REGISTRY_AUTH_FILE=$auth" >> "$GITHUB_ENV"
+      - name: Match the locked OpenCode inputs to an immutable image
+        if: steps.metadata.outputs.current == 'true'
+        id: sidecar
+        run: python scripts/ci/registry.py probe-sidecar "$GITHUB_SHA"
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        if: steps.metadata.outputs.current == 'true' && steps.sidecar.outputs.digest == ''
+        with:
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - name: Build the OpenCode OCI archive on input changes
+        if: steps.metadata.outputs.current == 'true' && steps.sidecar.outputs.digest == ''
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: infra/Dockerfile.opencode
+          platforms: linux/amd64
+          outputs: type=oci,dest=${{ runner.temp }}/opencode.oci.tar,oci-mediatypes=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
+          build-args: SOURCE_DATE_EPOCH=${{ steps.metadata.outputs.epoch }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/BelarusNoob/pero-cad
+            org.opencontainers.image.revision=${{ github.sha }}
+            io.pero.cad.opencode-inputs=${{ steps.sidecar.outputs.inputs }}
+          cache-from: type=gha,scope=pero-cad-opencode
+          cache-to: type=gha,scope=pero-cad-opencode,mode=max,ignore-error=true
+      - name: Validate the locked OpenCode runtime offline
+        if: steps.metadata.outputs.current == 'true' && steps.sidecar.outputs.digest == ''
+        id: load-sidecar
+        env:
+          OPENCODE_INPUTS: ${{ steps.sidecar.outputs.inputs }}
+        run: |
+          python scripts/ci/registry.py load "$RUNNER_TEMP/opencode.oci.tar" pero-cad-opencode:ci "$GITHUB_SHA" --opencode-inputs "$OPENCODE_INPUTS"
+          bash scripts/ci/check-opencode.sh pero-cad-opencode:ci
+      - name: Publish immutable objects and advance stable
+        if: steps.metadata.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_WEB_DIGEST: ${{ needs.website.outputs.digest }}
+          OPENCODE_INPUTS: ${{ steps.sidecar.outputs.inputs }}
+          EXISTING_OPENCODE_DIGEST: ${{ steps.sidecar.outputs.digest }}
+          BUILT_OPENCODE_DIGEST: ${{ steps.load-sidecar.outputs.digest }}
+        run: |
+          args=()
+          if [[ -z "$EXISTING_OPENCODE_DIGEST" ]]; then
+            args+=(--opencode-archive "$RUNNER_TEMP/opencode.oci.tar")
+          fi
+          python scripts/ci/registry.py publish "$GITHUB_SHA" \
+            --web-archive "$RUNNER_TEMP/web.oci.tar" --web-digest "$VERIFIED_WEB_DIGEST" \
+            --opencode-inputs "$OPENCODE_INPUTS" --opencode-digest "${EXISTING_OPENCODE_DIGEST:-$BUILT_OPENCODE_DIGEST}" \
+            "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/pero-publish.log"
+      - name: Keep registry failure diagnostics for one day
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: publish-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pero-publish.log
+          retention-days: 1
+          if-no-files-found: ignore

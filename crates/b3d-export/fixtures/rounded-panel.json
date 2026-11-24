@@ -1,0 +1,30 @@
+{
+  "units": "mm",
+  "name": "Полка с радиусом и вырезом",
+  "modules": [{ "id": "shelf-module", "name": "Полка" }],
+  "materials": [
+    { "id": "oak", "name": "ЛДСП Дуб", "color": "#BA9368" },
+    { "id": "edge-oak", "name": "Кромка ABS Дуб", "color": "#AB7E50" }
+  ],
+  "panels": [
+    {
+      "id": "shelf", "moduleId": "shelf-module", "name": "Полка с радиусом", "materialId": "oak", "plane": "xz",
+      "min": [-50, 40, -100], "max": [250, 58, 80],
+      "contours": [
+        [
+          { "type": "line", "start": [0, 0], "end": [300, 0] },
+          { "type": "line", "start": [300, 0], "end": [300, 140] },
+          { "type": "arc", "start": [300, 140], "end": [260, 180], "center": [260, 140], "clockwise": false },
+          { "type": "line", "start": [260, 180], "end": [0, 180] },
+          { "type": "line", "start": [0, 180], "end": [0, 0] }
+        ],
+        [
+          { "type": "arc", "start": [140, 90], "end": [100, 90], "center": [120, 90], "clockwise": true },
+          { "type": "arc", "start": [100, 90], "end": [140, 90], "center": [120, 90], "clockwise": true }
+        ]
+      ],
+      "edges": [{ "segmentIndex": 1, "materialId": "edge-oak", "thickness": 1 }],
+      "holes": [{ "center": [250, 155], "diameter": 8, "depth": 8, "face": "min" }]
+    }
+  ]
+}

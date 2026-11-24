@@ -1,0 +1,24 @@
+{
+  "name": "@bazis/web-model",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "src/index.ts",
+  "types": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@bazis/domain": "*",
+    "@bazis/geometry": "*",
+    "decimal.js": "^10.6.0",
+    "manifold-3d": "3.5.5",
+    "sharp": "0.34.5",
+    "three": "^0.178.0",
+    "zod": "^3.25.0",
+    "zod-to-json-schema": "^3.25.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.178.0"
+  }
+}

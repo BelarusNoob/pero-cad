@@ -1,0 +1,49 @@
+import { DoorClosed, DoorOpen, EyeOff, TriangleAlert } from 'lucide-react';
+import { useLayoutEffect, useRef } from 'react';
+import type { Motion, Part, Vec2 } from './types';
+
+export function PartActions({ part, point, touch, motion, warning, open, onHide, onToggle }: {
+  part: Part;
+  point: Vec2;
+  touch: boolean;
+  motion?: Motion;
+  warning?: string;
+  open: boolean;
+  onHide: () => void;
+  onToggle: () => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const menu = ref.current;
+    const stage = menu?.parentElement;
+    if (!menu || !stage) return;
+    function place() {
+      if (!menu || !stage) return;
+      const margin = 8;
+      const maxX = stage.clientWidth - menu.offsetWidth - margin;
+      const maxY = stage.clientHeight - menu.offsetHeight - margin;
+      const left = point[0] > maxX ? point[0] - menu.offsetWidth - margin : point[0] + margin;
+      const top = point[1] > maxY ? point[1] - menu.offsetHeight - margin : point[1] + margin;
+      menu.style.left = `${Math.max(margin, Math.min(maxX, left))}px`;
+      menu.style.top = `${Math.max(margin, Math.min(maxY, top))}px`;
+    }
+    place();
+    if (!touch) menu.querySelector('button')?.focus({ preventScroll: true });
+    const resize = new ResizeObserver(place);
+    resize.observe(stage);
+    return () => resize.disconnect();
+  }, [point, touch]);
+
+  return <div ref={ref} className="viewer-popover part-context" role="menu" aria-label={`Действия с деталью ${part.name}`} onKeyDown={event => {
+    const items = Array.from(event.currentTarget.querySelectorAll('button'));
+    const current = items.indexOf(document.activeElement as HTMLButtonElement);
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 :
+      event.key === 'ArrowUp' ? (current + items.length - 1) % items.length : event.key === 'ArrowDown' ? (current + 1) % items.length : undefined;
+    if (next !== undefined) { event.preventDefault(); items[next]?.focus(); }
+  }}>
+    <h3 title={part.name}>{motion?.label.split(' · ').find(label => /ящик|фасад|двер/i.test(label) && label.length < 23) ?? part.name.split(' · ').at(-1)}</h3>
+    {motion && <button type="button" role="menuitem" onClick={onToggle}>{open ? <DoorClosed size={16} /> : <DoorOpen size={16} />}{open ? 'Закрыть' : 'Открыть'}</button>}
+    <button type="button" role="menuitem" onClick={onHide}><EyeOff size={16} />Скрыть</button>
+    {warning && <div className="movement-warning"><TriangleAlert size={14} /><span>{warning}</span></div>}
+  </div>;
+}

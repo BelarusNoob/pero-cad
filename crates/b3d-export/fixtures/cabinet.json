@@ -1,0 +1,17 @@
+{
+  "units": "mm",
+  "name": "Шкаф PERO 600 × 720 × 400",
+  "modules": [{ "id": "cabinet", "name": "Корпус шкафа" }],
+  "materials": [
+    { "id": "oak", "name": "ЛДСП Дуб", "color": "#BA9368" },
+    { "id": "backer", "name": "ХДФ Дуб", "color": "#7E6950" }
+  ],
+  "panels": [
+    { "id": "left", "moduleId": "cabinet", "name": "Боковина левая", "materialId": "oak", "plane": "yz", "min": [0, 0, 0], "max": [18, 720, 400] },
+    { "id": "right", "moduleId": "cabinet", "name": "Боковина правая", "materialId": "oak", "plane": "yz", "min": [582, 0, 0], "max": [600, 720, 400] },
+    { "id": "bottom", "moduleId": "cabinet", "name": "Дно", "materialId": "oak", "plane": "xz", "min": [18, 0, 4], "max": [582, 18, 400] },
+    { "id": "top", "moduleId": "cabinet", "name": "Крышка", "materialId": "oak", "plane": "xz", "min": [18, 702, 4], "max": [582, 720, 400] },
+    { "id": "shelf", "moduleId": "cabinet", "name": "Полка", "materialId": "oak", "plane": "xz", "min": [18, 351, 4], "max": [582, 369, 390] },
+    { "id": "back", "moduleId": "cabinet", "name": "Стенка задняя", "materialId": "backer", "plane": "xy", "min": [18, 0, 0], "max": [582, 720, 4] }
+  ]
+}

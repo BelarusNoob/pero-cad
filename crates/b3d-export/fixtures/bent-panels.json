@@ -1,0 +1,170 @@
+{
+  "units": "mm",
+  "name": "Reference circular bent panels",
+  "modules": [
+    {
+      "id": "bend-reference",
+      "name": "Circular bent panels"
+    }
+  ],
+  "materials": [
+    {
+      "id": "oak",
+      "name": "BAZIS_AUTO_DRAWER_OAK",
+      "color": "#92704A"
+    },
+    {
+      "id": "steel",
+      "name": "BAZIS_AUTO_DRAWER_STEEL",
+      "color": "#1B1B1C"
+    }
+  ],
+  "panels": [
+    {
+      "id": "fixed_wall",
+      "moduleId": "bend-reference",
+      "name": "fixed_wall",
+      "materialId": "oak",
+      "plane": "xy",
+      "min": [
+        -199.78621127040117,
+        190,
+        72.39032580815065
+      ],
+      "max": [
+        199.78621127040117,
+        424,
+        214.0
+      ],
+      "bend": {
+        "center": [
+          0,
+          0
+        ],
+        "outerRadius": 214.0,
+        "thickness": 12.0,
+        "startDegrees": 21,
+        "arcDegrees": 138
+      },
+      "holes": []
+    },
+    {
+      "id": "fascia",
+      "moduleId": "bend-reference",
+      "name": "fascia",
+      "materialId": "oak",
+      "plane": "xy",
+      "min": [
+        -214.0,
+        190,
+        -214.0
+      ],
+      "max": [
+        214.0,
+        421,
+        73.19231067169315
+      ],
+      "bend": {
+        "center": [
+          0,
+          0
+        ],
+        "outerRadius": 214.0,
+        "thickness": 12.0,
+        "startDegrees": 160,
+        "arcDegrees": 220
+      },
+      "holes": [
+        {
+          "name": "handle_wood_8",
+          "center": [
+            361.5484452091294,
+            89.0
+          ],
+          "diameter": 4.5,
+          "depth": 12.0,
+          "face": "max"
+        },
+        {
+          "name": "handle_wood_20",
+          "center": [
+            361.5484452091294,
+            101.0
+          ],
+          "diameter": 4.5,
+          "depth": 12.0,
+          "face": "max"
+        },
+        {
+          "name": "bracket_wood_248",
+          "center": [
+            410.85050591946515,
+            58
+          ],
+          "diameter": 3,
+          "depth": 11,
+          "face": "max"
+        },
+        {
+          "name": "bracket_wood_258",
+          "center": [
+            410.85050591946515,
+            68
+          ],
+          "diameter": 3,
+          "depth": 11,
+          "face": "max"
+        }
+      ]
+    },
+    {
+      "id": "fascia_bracket",
+      "moduleId": "bend-reference",
+      "name": "fascia_bracket",
+      "materialId": "steel",
+      "plane": "xy",
+      "min": [
+        -4.999489444781614,
+        240,
+        -202.0
+      ],
+      "max": [
+        4.99948944478154,
+        264,
+        -200.438581461602
+      ],
+      "bend": {
+        "center": [
+          0,
+          0
+        ],
+        "outerRadius": 202.0,
+        "thickness": 1.5,
+        "startDegrees": 268.5817876358148,
+        "arcDegrees": 2.836424728370412
+      },
+      "holes": [
+        {
+          "name": "bracket_clear_248",
+          "center": [
+            4.999999999999959,
+            8
+          ],
+          "diameter": 4.5,
+          "depth": 1.5,
+          "face": "max"
+        },
+        {
+          "name": "bracket_clear_258",
+          "center": [
+            4.999999999999959,
+            18
+          ],
+          "diameter": 4.5,
+          "depth": 1.5,
+          "face": "max"
+        }
+      ]
+    }
+  ]
+}

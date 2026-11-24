@@ -1,0 +1,56 @@
+export { planWebTurn } from './planner.js';
+export { revisionReferenceImages, isRetryText } from './reference-context.js';
+export { kitchenRevisionEvidence, requestedKitchenEvidenceRevision } from './kitchen-revision-evidence.js';
+export type { KitchenRevisionEvidence } from './kitchen-revision-evidence.js';
+export {listWebModels,DEFAULT_WEB_MODEL} from './model-catalog.js';
+export type { WebTurnInput, WebTurnResult } from './planner.js';
+export { withProviderReceipts } from './provider-receipt.js';
+export type { ProviderCallReceipt } from './provider-receipt.js';
+export type {WebActivity,WebStage,ActivityReporter} from './activity.js';
+export {
+  changeWebMaterial,
+  demoWebSpec,
+  finishOptions,
+  materialOptions,
+  webSpecSchema,
+} from './spec.js';
+export type { WebSpec, Scene, ScenePanel } from './spec.js';
+export { loadPublishedRates } from './estimate.js';
+import { estimateScene, type RateSnapshot } from './estimate.js';
+import { compileScene } from './scene.js';
+import { makeGlb } from './glb.js';
+import { deriveMotions } from './motion.js';
+import { libraryInstance } from './library.js';
+import type { Scene, WebSpec } from './spec.js';
+
+export const PREVIEW_VERSION = 3;
+export { makeGlb };
+export { listTextureAssets } from './texture-library.js';
+export function previewScene(scene: Scene, spec: WebSpec): Scene {
+  if (scene.motions) return scene;
+  const inferred = deriveMotions(scene, spec);
+  const library = (spec.assemblies ?? []).flatMap(
+    (a) => libraryInstance(a).motions ?? [],
+  );
+  const parts = new Set(
+    library.flatMap((m) => m.tracks.flatMap((t) => t.partIds)),
+  );
+  return {
+    ...scene,
+    motions: [
+      ...inferred.filter(
+        (m) => !m.tracks.some((t) => t.partIds.some((id) => parts.has(id))),
+      ),
+      ...library,
+    ],
+  };
+}
+
+export function compileWebModel(spec: WebSpec, rates?: RateSnapshot | null) {
+  const scene = compileScene(spec);
+  return {
+    scene,
+    estimate: estimateScene(scene, spec, rates ?? undefined),
+    glb: makeGlb(scene),
+  };
+}

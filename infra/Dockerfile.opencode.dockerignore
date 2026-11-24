@@ -1,0 +1,8 @@
+**
+!infra/
+!infra/Dockerfile.opencode
+!infra/Dockerfile.opencode.dockerignore
+!infra/opencode-free.json
+!infra/opencode/
+!infra/opencode/package.json
+!infra/opencode/package-lock.json

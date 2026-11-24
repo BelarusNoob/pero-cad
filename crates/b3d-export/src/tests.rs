@@ -1,0 +1,328 @@
+use std::collections::{BTreeSet, HashMap};
+
+use serde_json::json;
+
+use crate::b3d::{self, File, Node};
+use crate::contour::{self, Seg};
+use crate::native;
+use crate::scene::Scene;
+
+fn export(json: &str) -> File {
+    let scene: Scene = serde_json::from_str(json).unwrap();
+    b3d::parse(&b3d::write(&native::build(&scene).unwrap())).unwrap()
+}
+
+fn model(file: &File) -> &Node {
+    file.section("Document").unwrap().get("Model").unwrap()
+}
+
+fn parts<'a>(list: &'a Node, below: &mut Vec<&'a Node>) {
+    for object in &list.children {
+        below.push(object);
+        if let Some(children) = object.get("Objs") {
+            parts(children, below);
+        }
+    }
+}
+
+fn objects(file: &File) -> Vec<&Node> {
+    let mut all = Vec::new();
+    parts(model(file), &mut all);
+    all
+}
+
+#[test]
+fn editable_panel_uses_native_10_13_fields() {
+    let file = export(include_str!("../fixtures/panel.json"));
+    let header = file.section("Header").unwrap();
+    let doc = file.section("Document").unwrap();
+    assert_eq!(header.int("Version"), Some(13));
+    assert_eq!(doc.int("VersionMajor"), Some(10));
+    assert_eq!(doc.int("VersionMinor"), Some(13));
+    assert!(doc.get("Estimate").is_some());
+    assert!(doc.get("AppVersion").is_none());
+    assert_eq!(doc.get("ModelParams").unwrap().str("Name"), Some("Model"));
+
+    let all = objects(&file);
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].int("Type"), Some(4001));
+    assert_eq!(all[1].int("Type"), Some(4002));
+    assert_eq!(all[1].f64("Thick"), Some(18.0));
+    assert_eq!(all[1].str("Mat"), Some("ЛДСП Дуб"));
+    let outline = contour::parse(all[1].blob("Contour").unwrap()).unwrap();
+    assert_eq!(outline.len(), 4);
+    assert_eq!(
+        contour::bounds(&outline),
+        Some(([0.0, 0.0], [200.0, 100.0]))
+    );
+}
+
+#[test]
+fn reflected_contour_keeps_edge_and_cut_positions() {
+    let file = export(include_str!("../fixtures/rounded-panel.json"));
+    let panel = objects(&file)[1];
+    let outline = contour::parse(panel.blob("Contour").unwrap()).unwrap();
+    assert_eq!(outline.len(), 7);
+    let butt = &panel.get("Butts").unwrap().children[0];
+    let edge = outline[butt.int("Elem").unwrap() as usize];
+    assert_eq!(
+        edge,
+        Seg::Line {
+            a: [300.0, 40.0],
+            b: [300.0, 180.0]
+        }
+    );
+
+    let cut = &panel.get("Cuts").unwrap().children[0];
+    let path = contour::parse(cut.blob("Trajectory").unwrap()).unwrap();
+    assert_eq!(
+        path,
+        vec![Seg::Circle {
+            c: [250.0, 25.0],
+            r: 4.0
+        }]
+    );
+    let section = contour::parse(cut.blob("Contour").unwrap()).unwrap();
+    assert_eq!(contour::bounds(&section), Some(([0.0, -0.1], [4.0, 8.0])));
+}
+
+#[test]
+fn reference_poses_keep_all_groups_bends_and_cuts() {
+    let closed = export(include_str!("../fixtures/reference-tumba.json"));
+    let open = export(include_str!("../fixtures/reference-tumba-open.json"));
+    let mut cut_names_per_pose = Vec::new();
+    let mut object_ids_per_pose = Vec::new();
+    for file in [&closed, &open] {
+        let all = objects(file);
+        assert_eq!(all.len(), 106);
+        let mut counts = HashMap::new();
+        let mut ids = HashMap::new();
+        let mut bends = 0;
+        let mut cut_names = BTreeSet::new();
+        for object in all {
+            *counts.entry(object.int("Type").unwrap()).or_insert(0) += 1;
+            ids.insert(object.str("Name").unwrap(), object.int("ID").unwrap());
+            bends += usize::from(object.get("BentContour").is_some());
+            if let Some(cuts) = object.get("Cuts") {
+                for cut in &cuts.children {
+                    assert!(cut_names.insert(cut.str("Name").unwrap()));
+                }
+            }
+        }
+        assert_eq!(
+            counts,
+            HashMap::from([(4001, 26), (4002, 42), (2001, 33), (2004, 5)])
+        );
+        assert_eq!(bends, 3);
+        assert_eq!(cut_names.len(), 32);
+        cut_names_per_pose.push(cut_names);
+        object_ids_per_pose.push(ids);
+    }
+    assert_eq!(cut_names_per_pose[0], cut_names_per_pose[1]);
+    assert_eq!(object_ids_per_pose[0], object_ids_per_pose[1]);
+    let open_objects = objects(&open);
+    for (name, travel) in [("drawer_group", -80.0), ("intermediate_group", -40.0)] {
+        let group = open_objects
+            .iter()
+            .find(|object| object.str("Name") == Some(name))
+            .unwrap();
+        assert_eq!(group.get("Trans").unwrap().f64("Z"), Some(travel));
+    }
+}
+
+#[test]
+fn invalid_operations_report_the_affected_panel_or_group() {
+    let mut scene: Scene =
+        serde_json::from_str(include_str!("../fixtures/panel-machining.json")).unwrap();
+    scene.panels[0].holes[0].center = [1.0, 1.0];
+    let error = native::build(&scene).unwrap_err();
+    assert!(error.contains("panel \"panel\""));
+    assert!(error.contains("circle must fit inside"));
+
+    let mut scene: Scene =
+        serde_json::from_str(include_str!("../fixtures/reference-tumba.json")).unwrap();
+    scene.groups[0].parent_id = Some(scene.groups[0].id.clone());
+    let error = native::build(&scene).unwrap_err();
+    assert!(error.contains("cyclic"));
+}
+
+#[test]
+fn milling_keeps_a_closed_native_path_and_the_exact_section_at_the_face() {
+    let mut scene: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/panel.json")).unwrap();
+    scene["motions"] = json!([{
+        "id": "explore", "label": "Drawer", "kind": "drawer", "base": 0,
+        "tracks": [{"partIds": ["panel"], "type": "slide", "offset": [0, 0, 80]}]
+    }]);
+    scene["motionWarnings"] = json!([]);
+    scene["panels"][0]["milling"] = json!([{
+        "id": "outer", "name": "Поясок", "face": "max",
+        "path": [
+            {"type": "line", "start": [20, 20], "end": [180, 20]},
+            {"type": "line", "start": [180, 20], "end": [180, 80]},
+            {"type": "line", "start": [180, 80], "end": [20, 80]},
+            {"type": "line", "start": [20, 80], "end": [20, 20]}
+        ],
+        "profile": [[-2, 0], [0, 0], [4, 0], [2, 3], [-1, 3]]
+    }]);
+    scene["panels"][0]["holes"] = json!([{
+        "name": "Ручка", "center": [100, 50], "diameter": 5, "depth": 18, "face": "max"
+    }]);
+    scene["panels"][0]["edges"] = json!([{"segmentIndex": 2, "materialId": "oak", "thickness": 1}]);
+
+    let file = export(&scene.to_string());
+    let panel = objects(&file)[1];
+    let cuts = &panel.get("Cuts").unwrap().children;
+    assert_eq!(cuts.len(), 2);
+    assert_eq!(cuts[1].str("Name"), Some("Ручка"));
+    let cut = &cuts[0];
+    assert_eq!(cut.str("Name"), Some("Поясок"));
+    assert_eq!(cut.str("Sign"), Some("PERO_MILLING_V1:outer"));
+    let path = contour::parse(cut.blob("Trajectory").unwrap()).unwrap();
+    assert_eq!(path.len(), 4);
+    let position = panel.get("Trans").unwrap();
+    let world = |[x, y]: [f64; 2]| {
+        [
+            x + position.f64("X").unwrap(),
+            y + position.f64("Y").unwrap(),
+        ]
+    };
+    assert_eq!(world([0.0, 0.0]), [100.0, 50.0]);
+    let (lo, hi) = contour::bounds(&path).unwrap();
+    assert_eq!((world(lo), world(hi)), ([20.0, 20.0], [180.0, 80.0]));
+    assert_eq!(position.f64("Z"), Some(0.0));
+    let holes = contour::parse(cuts[1].blob("Trajectory").unwrap()).unwrap();
+    let Seg::Circle { c, r } = holes[0] else {
+        panic!("expected a circular bore")
+    };
+    assert_eq!((world(c), r), ([100.0, 50.0], 2.5));
+    let outline = contour::parse(panel.blob("Contour").unwrap()).unwrap();
+    let (a, b) = contour::ends(
+        &outline[panel.get("Butts").unwrap().children[0].int("Elem").unwrap() as usize],
+    );
+    assert_eq!((world(a), world(b)), ([200.0, 100.0], [0.0, 100.0]));
+    let section = contour::parse(cut.blob("Contour").unwrap()).unwrap();
+    assert_eq!(section.len(), 6);
+    assert_eq!(contour::bounds(&section), Some(([-2.0, 15.0], [4.0, 18.1])));
+    let bevel = Seg::Line {
+        a: [4.0, 18.0],
+        b: [2.0, 15.0],
+    };
+    assert!(section.contains(&bevel) || section.contains(&contour::reversed(&bevel)));
+}
+
+#[test]
+fn reflected_milling_flips_signed_offsets_and_rejects_excess_depth() {
+    let mut scene: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/panel.json")).unwrap();
+    let panel = &mut scene["panels"][0];
+    panel["plane"] = json!("xz");
+    panel["max"] = json!([200, 18, 100]);
+    panel["milling"] = json!([{
+        "id": "offset", "name": "Offset groove", "face": "min",
+        "path": [{"type": "line", "start": [20, 40], "end": [180, 40]}],
+        "profile": [[1, 0], [6, 0], [4, 2], [1, 2]]
+    }]);
+    panel["holes"] = json!([{"center": [100, 75], "diameter": 6, "depth": 9, "face": "min"}]);
+    panel["edges"] = json!([{"segmentIndex": 1, "materialId": "oak", "thickness": 1}]);
+    let file = export(&scene.to_string());
+    let native = objects(&file)[1];
+    let cuts = &native.get("Cuts").unwrap().children;
+    let cut = &cuts[0];
+    let path = contour::parse(cut.blob("Trajectory").unwrap()).unwrap();
+    let position = native.get("Trans").unwrap();
+    let world = |[u, v]: [f64; 2]| {
+        [
+            position.f64("X").unwrap() + u,
+            position.f64("Y").unwrap(),
+            position.f64("Z").unwrap() - v,
+        ]
+    };
+    let near = |actual: [f64; 3], expected: [f64; 3]| {
+        assert!(
+            actual
+                .into_iter()
+                .zip(expected)
+                .all(|(a, b)| (a - b).abs() < 1e-8)
+        );
+    };
+    near(world([0.0, 0.0]), [100.0, 0.0, 50.0]);
+    let (a, b) = contour::ends(&path[0]);
+    near(world(a), [20.0, 0.0, 40.0]);
+    near(world(b), [180.0, 0.0, 40.0]);
+    let bore = contour::parse(cuts[1].blob("Trajectory").unwrap()).unwrap();
+    let Seg::Circle { c, r } = bore[0] else {
+        panic!("expected a circular bore")
+    };
+    assert_eq!(r, 3.0);
+    near(world(c), [100.0, 0.0, 75.0]);
+    let outline = contour::parse(native.blob("Contour").unwrap()).unwrap();
+    let (a, b) = contour::ends(
+        &outline[native.get("Butts").unwrap().children[0]
+            .int("Elem")
+            .unwrap() as usize],
+    );
+    let mut endpoints = [world(a), world(b)];
+    endpoints.sort_by(|a, b| a[2].total_cmp(&b[2]));
+    near(endpoints[0], [200.0, 0.0, 0.0]);
+    near(endpoints[1], [200.0, 0.0, 100.0]);
+    let section = contour::parse(cut.blob("Contour").unwrap()).unwrap();
+    assert_eq!(contour::bounds(&section), Some(([-6.0, -0.1], [-1.0, 2.0])));
+
+    scene["panels"][0]["milling"][0]["profile"][2][1] = json!(18.5);
+    let rejected: Scene = serde_json::from_value(scene).unwrap();
+    let error = native::build(&rejected).unwrap_err();
+    assert!(error.contains("milling \"offset\""));
+    assert!(error.contains("depth must stay within"));
+}
+
+#[test]
+fn turned_profile_keeps_arcs_and_uses_analytic_bounds_under_rotation() {
+    let theta = std::f64::consts::PI / 12.0;
+    let circle_radius = 5.0;
+    let center_radius = 22.0;
+    let width = center_radius * (2.0 * theta).cos() + circle_radius;
+    let depth = center_radius * (2.0 * theta).sin() + circle_radius;
+    let scene = json!({
+        "units": "mm", "name": "Turned body", "modules": [{"id": "m", "name": "m"}],
+        "materials": [{"id": "wood", "name": "Wood", "color": "#CCAA99"}],
+        "panels": [],
+        "solids": [{
+            "id": "turned", "moduleId": "m", "name": "Turned ring", "materialId": "wood",
+            "min": [-width, -27, -depth], "max": [width, 27, depth],
+            "frame": {"origin": [0, 0, 0], "rotation": [0, theta.sin(), 0, theta.cos()]},
+            "geometry": {"kind": "turned", "profile": [
+                {"type": "arc", "start": [27, 0], "end": [17, 0], "center": [22, 0], "clockwise": false},
+                {"type": "arc", "start": [17, 0], "end": [27, 0], "center": [22, 0], "clockwise": false}
+            ]}
+        }]
+    });
+    let file = export(&scene.to_string());
+    let solid = objects(&file)[1];
+    assert_eq!(solid.int("Type"), Some(2001));
+    let path = contour::parse(solid.blob("Trajectory").unwrap()).unwrap();
+    assert_eq!(
+        path,
+        vec![Seg::Circle {
+            c: [0.0; 2],
+            r: 27.0
+        }]
+    );
+    let section = contour::parse(solid.blob("Contour").unwrap()).unwrap();
+    assert_eq!(section.len(), 2);
+    assert!(section.iter().all(|s| matches!(
+        s,
+        Seg::Arc {
+            c: [5.0, 0.0],
+            ccw: false,
+            ..
+        }
+    )));
+
+    let mut bad_scene = scene;
+    bad_scene["solids"][0]["geometry"]["profile"] =
+        json!([{"type": "circle", "center": [2, 0], "radius": 5}]);
+    let rejected: Scene = serde_json::from_value(bad_scene).unwrap();
+    let error = native::build(&rejected).unwrap_err();
+    assert!(error.contains("nonnegative radii"));
+}

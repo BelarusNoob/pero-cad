@@ -1,0 +1,42 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "share": false,
+  "autoupdate": false,
+  "agent": {
+    "primary": {
+      "mode": "primary",
+      "prompt": "Ты — проектировщик корпусной мебели для BAZIS AI. Работай ТОЛЬКО через инструменты furniture_*. Никакого bash, правок файлов и веб-запросов."
+    }
+  },
+  "permission": {
+    "edit": "deny",
+    "bash": "deny",
+    "webfetch": "deny"
+  },
+  "tools": {
+    "furniture_context": true,
+    "furniture_catalog": true,
+    "furniture_preview": true,
+    "furniture_validate": true,
+    "furniture_submit_plan": true,
+    "furniture_clarify": true,
+    "bash": false,
+    "edit": false,
+    "write": false,
+    "webfetch": false,
+    "read": false,
+    "grep": false,
+    "glob": false
+  },
+  "provider": {
+    "opencode-go": {
+      "npm": "@ai-sdk/openai-compatible",
+      "options": {
+        "baseURL": "https://opencode.ai/zen/go/v1"
+      },
+      "models": {
+        "glm-5.1": {}
+      }
+    }
+  }
+}

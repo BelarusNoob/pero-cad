@@ -1,0 +1,12 @@
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+WORKDIR /opt/opencode
+COPY infra/opencode/package.json infra/opencode/package-lock.json ./
+RUN --mount=type=cache,target=/root/.npm npm ci --omit=dev --no-audit --no-fund
+ENV HOME=/home/node OPENCODE_CONFIG=/opt/pero/opencode.json OPENCODE_DISABLE_AUTOUPDATE=1
+ENV PATH=/opt/opencode/node_modules/.bin:$PATH
+WORKDIR /workspace
+COPY infra/opencode-free.json /opt/pero/opencode.json
+RUN chown node:node /workspace
+USER node
+EXPOSE 4096
+CMD ["opencode","serve","--pure","--hostname","0.0.0.0","--port","4096"]

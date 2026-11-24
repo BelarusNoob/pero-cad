@@ -1,0 +1,9 @@
+{
+  "units": "mm",
+  "name": "Панель PERO 200 × 100 × 18",
+  "modules": [{ "id": "panel-module", "name": "Панель PERO" }],
+  "materials": [{ "id": "oak", "name": "ЛДСП Дуб", "color": "#BA9368" }],
+  "panels": [
+    { "id": "panel", "moduleId": "panel-module", "name": "Панель", "materialId": "oak", "plane": "xy", "min": [0, 0, 0], "max": [200, 100, 18] }
+  ]
+}

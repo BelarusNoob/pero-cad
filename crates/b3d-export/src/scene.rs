@@ -1,0 +1,258 @@
+use std::collections::BTreeMap;
+
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Scene {
+    pub units: Units,
+    pub name: String,
+    pub modules: Vec<Module>,
+    pub materials: Vec<Material>,
+    pub panels: Vec<Panel>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
+    #[serde(default)]
+    pub solids: Vec<Solid>,
+    #[serde(rename = "bounds")]
+    pub _bounds: Option<Bounds>,
+    #[serde(default, rename = "motions")]
+    pub _motions: Vec<serde_json::Value>,
+    #[serde(default, rename = "motionWarnings")]
+    pub _motion_warnings: Vec<serde_json::Value>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Bounds {
+    #[serde(rename = "min")]
+    pub _min: [f64; 3],
+    #[serde(rename = "max")]
+    pub _max: [f64; 3],
+}
+
+#[derive(Debug, Deserialize)]
+pub enum Units {
+    #[serde(rename = "mm")]
+    Millimetres,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Module {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Group {
+    pub id: String,
+    pub module_id: String,
+    pub parent_id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub translation: [f64; 3],
+    #[serde(default)]
+    pub properties: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Material {
+    pub id: String,
+    pub name: String,
+    pub color: String,
+    #[serde(rename = "kind")]
+    pub _kind: Option<String>,
+    #[serde(rename = "thickness")]
+    pub _thickness: Option<f64>,
+    #[serde(rename = "unit")]
+    pub _unit: Option<MaterialUnit>,
+    #[serde(rename = "stockWidth")]
+    pub _stock_width: Option<f64>,
+    #[serde(rename = "baseMaterialId")]
+    pub base_material_id: Option<String>,
+    pub texture: Option<MaterialTexture>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MaterialTexture {
+    pub image: String,
+    pub rotation_deg: Option<f64>,
+    pub scale_mm: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub enum MaterialUnit {
+    #[serde(rename = "м²")]
+    SquareMetres,
+    #[serde(rename = "м")]
+    Metres,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Panel {
+    pub id: String,
+    pub module_id: String,
+    pub group_id: Option<String>,
+    pub name: String,
+    pub material_id: String,
+    pub plane: Plane,
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+    #[serde(rename = "role")]
+    pub _role: Option<String>,
+    pub frame: Option<PanelFrame>,
+    pub bend: Option<Bend>,
+    pub contours: Option<Vec<Vec<Segment>>>,
+    #[serde(default)]
+    pub edges: Vec<Edge>,
+    #[serde(default)]
+    pub holes: Vec<Hole>,
+    #[serde(default)]
+    pub milling: Vec<Milling>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Milling {
+    pub id: String,
+    pub name: String,
+    pub face: Face,
+    pub path: Vec<Segment>,
+    pub profile: Vec<[f64; 2]>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PanelFrame {
+    pub origin: [f64; 3],
+    pub rotation: [f64; 4],
+    pub width: f64,
+    pub height: f64,
+    pub thickness: f64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Solid {
+    pub id: String,
+    pub module_id: String,
+    pub group_id: Option<String>,
+    pub name: String,
+    pub material_id: String,
+    pub min: [f64; 3],
+    pub max: [f64; 3],
+    #[serde(rename = "role")]
+    pub _role: Option<String>,
+    pub sku: Option<String>,
+    pub frame: SolidFrame,
+    pub geometry: SolidGeometry,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SolidFrame {
+    pub origin: [f64; 3],
+    pub rotation: [f64; 4],
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase",
+    deny_unknown_fields
+)]
+pub enum SolidGeometry {
+    Extrusion {
+        height: f64,
+        contours: Vec<Vec<Segment>>,
+    },
+    Revolution {
+        height: f64,
+        bottom_radius: f64,
+        top_radius: f64,
+    },
+    Turned {
+        profile: Vec<Segment>,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Bend {
+    pub center: [f64; 2],
+    pub outer_radius: f64,
+    pub thickness: f64,
+    pub start_degrees: f64,
+    pub arc_degrees: f64,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Plane {
+    Xy,
+    Xz,
+    Yz,
+}
+
+impl Plane {
+    pub fn axes(self) -> (usize, usize, usize) {
+        match self {
+            Self::Xy => (0, 1, 2),
+            Self::Xz => (0, 2, 1),
+            Self::Yz => (1, 2, 0),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
+pub enum Segment {
+    Line {
+        start: [f64; 2],
+        end: [f64; 2],
+    },
+    Arc {
+        start: [f64; 2],
+        end: [f64; 2],
+        center: [f64; 2],
+        clockwise: bool,
+    },
+    Circle {
+        center: [f64; 2],
+        radius: f64,
+    },
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Edge {
+    #[serde(default)]
+    pub contour_index: usize,
+    pub segment_index: usize,
+    pub material_id: String,
+    pub thickness: f64,
+    pub width: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Hole {
+    pub name: Option<String>,
+    pub center: [f64; 2],
+    pub diameter: f64,
+    pub depth: f64,
+    pub face: Face,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Face {
+    Min,
+    Max,
+}

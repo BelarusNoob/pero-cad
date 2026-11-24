@@ -1,0 +1,241 @@
+import { readFileSync } from 'node:fs';
+import { modelError } from './spec.js';
+import { DEFAULT_WEB_MODEL, goModelLimits } from './model-catalog.js';
+import { createInferenceWatchdog } from './inference-watchdog.js';
+import { goContextRejection } from './go-context.js';
+import { callFreeModel } from './free-agent.js';
+import {
+  progressContracts,
+  publicNoteInstruction,
+  PublicModelProgress,
+  type LiveModelCall,
+} from './public-progress.js';
+import { checkGoFinish, readGoStream } from './provider-stream.js';
+import {
+  hasRateLimitCode,
+  isProviderError,
+  modelOutputLimit,
+  tokenCount,
+  type OutputLimitContext,
+} from './model-limit.js';
+import type { WebStage } from './activity.js';
+import { beginProviderReceipt, commandMatchesReceiptSchema, type ProviderReceiptAttempt, type ReceiptValidation } from './provider-receipt.js';
+
+export type ProviderMessage = {
+  role: 'assistant';
+  content?: string | null;
+  tool_calls?: {
+    id: string;
+    type: string;
+    function: { name: string; arguments: string };
+  }[];
+};
+export type ReceiveProviderMessage = (message: ProviderMessage, validate: boolean) => {
+  message: ProviderMessage;
+  validation: ReceiptValidation;
+};
+export interface ModelCall {
+  messages: unknown[];
+  tools: unknown[];
+  session: string;
+  deadline: number;
+  modelId?: string;
+  stage?: WebStage;
+  forceTool?: string;
+  recovery?: { reasoningEffort: 'high' | 'low' };
+  live?: LiveModelCall;
+}
+export function goReasoningEffort(): 'max' | 'high' | 'low' {
+  const value = process.env.OPENCODE_GO_REASONING_EFFORT?.trim();
+  if (!value || value === 'max') return 'max';
+  if (value === 'high' || value === 'low') return value;
+  throw modelError('NEEDS_CONFIGURATION', 'Допустимый уровень рассуждения GLM: max, high или low.');
+}
+function apiKey() {
+  if (process.env.OPENCODE_GO_API_KEY?.trim()) return process.env.OPENCODE_GO_API_KEY.trim();
+  try {
+    const file = readFileSync(new URL('../../../.env.local', import.meta.url), 'utf8');
+    const key = file.match(/^OPENCODE_GO_API_KEY=([^\r\n]+)$/m)?.[1]?.trim();
+    if (key) return key;
+  } catch {
+    /* Compose supplies the secret directly. */
+  }
+  throw modelError('NEEDS_CONFIGURATION', 'Для проектирования нужен серверный ключ OpenCode Go.');
+}
+export async function callModel(input: ModelCall): Promise<ProviderMessage> {
+  const id = input.modelId ?? DEFAULT_WEB_MODEL;
+  const toolName = (tool: unknown) =>
+    (tool as { function?: { name?: string } } | null)?.function?.name;
+  const tools =
+    input.forceTool === undefined
+      ? input.tools
+      : input.tools.filter((tool) => toolName(tool) === input.forceTool);
+  if (input.forceTool !== undefined && (!input.forceTool || tools.length !== 1))
+    throw modelError('MODEL_INVALID', 'Выбранный для вызова инструмент отсутствует в запросе.');
+  if (
+    input.recovery &&
+    input.recovery.reasoningEffort !== 'high' &&
+    input.recovery.reasoningEffort !== 'low'
+  )
+    throw modelError('MODEL_INVALID', 'Некорректная глубина для повторного вызова.');
+  const names = tools.map(toolName).filter((name): name is string => typeof name === 'string');
+  const progress = input.live ? new PublicModelProgress(input.live, new Set(names)) : undefined;
+  const call: ModelCall = {
+    ...input,
+    stage: input.stage ?? input.live?.stage,
+    tools: progress ? progressContracts(tools) : tools,
+    messages: progress
+      ? input.messages.map((m, i) =>
+          i === 0 && (m as { role?: string }).role === 'system'
+            ? {
+                ...(m as object),
+                content: (m as { content: string }).content + '\n' + publicNoteInstruction,
+              }
+            : m,
+        )
+      : input.messages,
+  };
+  const receive: ReceiveProviderMessage = (raw, validate) => {
+    if (raw.tool_calls != null && (!Array.isArray(raw.tool_calls) || raw.tool_calls.some(c =>
+      !c || typeof c.function?.name !== 'string' || typeof c.function.arguments !== 'string')))
+      throw modelError('PROVIDER_ERROR', 'Провайдер вернул некорректный формат команды.');
+    if (input.forceTool && (raw.tool_calls?.length !== 1 || raw.tool_calls[0].function.name !== input.forceTool))
+      throw modelError('MODEL_INVALID', 'Модель не вернула единственный вызов выбранного инструмента.');
+    const content = typeof raw.content === 'string' ? raw.content : null;
+    if (!content?.trim() && !raw.tool_calls?.length)
+      throw modelError('PROVIDER_ERROR', 'Провайдер вернул пустой ответ.');
+    // Keep only the fields the CAD planner actually consumes, including on repair turns.
+    const message: ProviderMessage = {
+      role: 'assistant', content,
+      tool_calls: raw.tool_calls?.map(c => ({ id: c.id, type: c.type, function: {
+        name: c.function.name,
+        arguments: progress ? progress.cleanArguments(c.function.name, c.function.arguments) : c.function.arguments,
+      } })),
+    };
+    const commands = message.tool_calls ?? [];
+    const validated = validate && commands.length > 0 && commands.every(c =>
+      commandMatchesReceiptSchema(tools.find(tool => toolName(tool) === c.function.name), c.function.arguments));
+    return { message, validation: validated ? 'command-validated' : 'response-completed' };
+  };
+  return id === DEFAULT_WEB_MODEL ? callGo(call, names, receive, progress) : callFreeModel(call, id, progress, receive);
+}
+async function callGo(
+  { messages, tools, session, deadline, recovery, forceTool, stage }: ModelCall,
+  allowedTools: string[],
+  receive: ReceiveProviderMessage,
+  progress?: PublicModelProgress,
+): Promise<ProviderMessage> {
+  const key = apiKey();
+  const effort = recovery?.reasoningEffort ?? goReasoningEffort();
+  const capacity = goModelLimits();
+  const watch = createInferenceWatchdog(deadline);
+  let outputTokens = capacity.output;
+  let attempt: ProviderReceiptAttempt | undefined;
+  const modelId = 'glm-5.3-flash';
+  const checkModel = (reported: unknown) => {
+    if (reported != null && reported !== modelId && reported !== DEFAULT_WEB_MODEL)
+      throw modelError('PROVIDER_MODEL_MISMATCH', 'OpenCode Go указал другую модель в ответе.');
+  };
+  const takeAttempt = () => {
+    const selected = attempt;
+    attempt = undefined;
+    return selected;
+  };
+  async function accept(raw: ProviderMessage) {
+    const result = receive(raw, !!attempt);
+    await takeAttempt()?.complete(result.validation);
+    return result.message;
+  }
+  try {
+    for (;;) {
+      const body = JSON.stringify({
+        model: modelId, reasoning_effort: effort, max_tokens: outputTokens, messages, tools,
+        tool_choice: forceTool ? { type: 'function', function: { name: forceTool } } : 'auto', stream: true,
+      });
+      watch.signal.throwIfAborted();
+      attempt = await beginProviderReceipt('opencode-go', modelId, stage);
+      const res = await fetch('https://opencode.ai/inference/go/openai/v1/chat/completions', {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          authorization: 'Bearer ' + key,
+          'content-type': 'application/json',
+          'user-agent': 'pero-cad-local/0.2',
+          'x-opencode-session': session,
+        },
+        signal: watch.signal,
+        body,
+      });
+      if (!res.ok) {
+        if ([401, 403].includes(res.status))
+          throw modelError(
+            'PROVIDER_AUTH',
+            'OpenCode Go отклонил серверный ключ или доступ к модели.',
+          );
+        if (res.status === 429)
+          throw modelError('PROVIDER_RATE_LIMIT', 'Достигнут лимит OpenCode Go.');
+        if ([408, 504].includes(res.status))
+          throw modelError('PROVIDER_TIMEOUT', 'Время ответа OpenCode Go истекло.');
+        if (res.status === 502 || res.status === 503)
+          throw modelError('PROVIDER_UNAVAILABLE', 'OpenCode Go временно недоступен.');
+        if ([400, 413, 422].includes(res.status)) {
+          const rejection = await res.json().catch(() => undefined);
+          if (hasRateLimitCode(rejection?.error) || hasRateLimitCode(rejection))
+            throw modelError('PROVIDER_RATE_LIMIT', 'Достигнут лимит OpenCode Go.');
+          const context = goContextRejection(rejection, capacity.context);
+          if (context) {
+            const reachedLimit = modelError('PROVIDER_CONTEXT_LIMIT', 'Достигнут предел контекста OpenCode Go для этого запроса.');
+            const available = context.availableOutput;
+            // Retry once when the provider's exact input count leaves less than the model's maximum output.
+            if (
+              outputTokens === capacity.output &&
+              available !== undefined &&
+              available > 0 &&
+              available < outputTokens
+            ) {
+              await takeAttempt()?.fail(reachedLimit);
+              outputTokens = available;
+              continue;
+            }
+            throw reachedLimit;
+          }
+        }
+        throw modelError('PROVIDER_ERROR', 'OpenCode Go вернул HTTP ' + res.status + '.');
+      }
+      const limit: OutputLimitContext = {
+        stage,
+        requestedOutputTokens: outputTokens,
+        allowedTools,
+      };
+      if (res.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
+        if (!res.body) throw modelError('PROVIDER_ERROR', 'OpenCode Go вернул пустой поток.');
+        return await accept(await readGoStream(res.body, progress, limit, watch.touch, checkModel));
+      }
+      const payload: {
+        model?: unknown;
+        error?: unknown;
+        choices?: { message?: ProviderMessage; finish_reason?: string }[];
+        usage?: { completion_tokens?: number };
+      } = await res.json();
+      if (hasRateLimitCode(payload?.error))
+        throw modelError('PROVIDER_RATE_LIMIT', 'Достигнут лимит OpenCode Go.');
+      checkModel(payload?.model);
+      const choice = payload?.choices?.[0];
+      if (choice?.finish_reason === 'length')
+        throw modelOutputLimit(limit, choice.message, tokenCount(payload?.usage?.completion_tokens));
+      checkGoFinish(choice?.finish_reason);
+      if (!choice?.message) throw modelError('PROVIDER_ERROR', 'OpenCode Go не вернул сообщение.');
+      return await accept(choice.message);
+    }
+  } catch (error) {
+    const failure = error instanceof Error && 'code' in error && error.code === 'RECEIPT_UNAVAILABLE' ? error
+      : watch.signal.aborted ? modelError('PROVIDER_TIMEOUT', 'Истекло время ожидания данных от OpenCode Go.')
+      : isProviderError(error) ? error
+      : error instanceof SyntaxError ? modelError('PROVIDER_ERROR', 'Не удалось прочитать ответ OpenCode Go.')
+      : modelError('PROVIDER_UNAVAILABLE', 'Соединение с OpenCode Go прервалось до получения результата.');
+    await takeAttempt()?.fail(failure);
+    throw failure;
+  } finally {
+    watch.close();
+  }
+}

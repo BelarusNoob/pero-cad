@@ -1,0 +1,545 @@
+#!/usr/bin/env python3
+"""Verify an OCI build, then publish or retain the three paired CAD releases."""
+
+import argparse
+from datetime import datetime, timedelta, timezone
+import hashlib
+from http.client import HTTPConnection, HTTPException
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import tarfile
+from tempfile import TemporaryDirectory
+from time import sleep
+
+
+OWNER = "BelarusNoob"
+REPOSITORY = f"{OWNER}/pero-cad"
+SOURCE = f"https://github.com/{REPOSITORY}"
+REGISTRY = f"ghcr.io/{OWNER.lower()}"
+WEB = "pero-cad-web"
+OPENCODE = "pero-cad-opencode"
+RELEASE = "pero-cad-release"
+PLATFORM = "linux/amd64"
+ARTIFACT_TYPE = "application/vnd.pero.cad.release.v1+json"
+IMAGE_TYPE = "application/vnd.oci.image.manifest.v1+json"
+DOCKER_IMAGE_TYPE = "application/vnd.docker.distribution.manifest.v2+json"
+LOCAL_REGISTRY_IMAGE = (
+    "registry:2@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+)
+REVISION = re.compile(r"[0-9a-f]{40}\Z")
+DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
+OPENCODE_INPUTS_LABEL = "io.pero.cad.opencode-inputs"
+BUILD_INPUTS = (
+    "infra/Dockerfile.opencode",
+    "infra/Dockerfile.opencode.dockerignore",
+    "infra/opencode-free.json",
+    "infra/opencode/package-lock.json",
+    "infra/opencode/package.json",
+)
+
+
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def sha256(data):
+    return "sha256:" + hashlib.sha256(data).hexdigest()
+
+
+def registry_ref(package, tag_or_digest):
+    separator = "@" if DIGEST.fullmatch(tag_or_digest) else ":"
+    return f"{REGISTRY}/{package}{separator}{tag_or_digest}"
+
+
+def command(*args, cwd=None, timeout=900, missing_manifest=None):
+    result = subprocess.run(args, cwd=cwd, check=False, capture_output=True, timeout=timeout)
+    if result.returncode:
+        error = result.stderr.decode(errors="replace").strip()
+        # ORAS reports a missing manifest as "<ref>: not found". Keep permission and
+        # transport failures distinct from an absent build input.
+        if missing_manifest and missing_manifest in error and (
+            error.endswith(": not found") or "MANIFEST_UNKNOWN" in error or "NAME_UNKNOWN" in error
+        ):
+            return None
+        raise RuntimeError(f"{' '.join(args)} failed: {error[-3000:]}")
+    return result.stdout
+
+
+def output(name, value):
+    print(f"{name}={value}", flush=True)
+    if path := os.environ.get("GITHUB_OUTPUT"):
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write(f"{name}={value}\n")
+
+
+def annotate_summary(lines):
+    if path := os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(path, "a", encoding="utf-8") as stream:
+            stream.write("\n".join(lines) + "\n")
+    print("\n".join(lines), flush=True)
+
+
+def run_oras(*args, cwd=None, missing_manifest=None):
+    return command(
+        "oras", *args, "--registry-config", os.environ["REGISTRY_AUTH_FILE"],
+        cwd=cwd, missing_manifest=missing_manifest,
+    )
+
+
+def resolve(package, tag_or_digest, optional=False):
+    ref = registry_ref(package, tag_or_digest)
+    result = run_oras("resolve", ref, missing_manifest=ref if optional else None)
+    if result is None:
+        return None
+    digest = result.decode().strip()
+    check(DIGEST.fullmatch(digest), f"Invalid digest returned for {ref}")
+    return digest
+
+
+def descriptor_digest(descriptor):
+    digest = descriptor.get("digest", "")
+    check(isinstance(digest, str) and DIGEST.fullmatch(digest), "Invalid OCI descriptor digest")
+    size = descriptor.get("size")
+    check(type(size) is int and size >= 0, "Invalid OCI descriptor size")
+    return digest
+
+
+def inspect_archive(path):
+    with tarfile.open(path, "r:*") as archive:
+        def extract(name):
+            member = archive.getmember(name)
+            check(member.isfile() and member.size <= 1_000_000, f"Invalid OCI archive file {name}")
+            with archive.extractfile(member) as stream:
+                return stream.read()
+
+        def blob(descriptor):
+            digest = descriptor_digest(descriptor)
+            raw = extract("blobs/sha256/" + digest.removeprefix("sha256:"))
+            check(len(raw) == descriptor["size"] and sha256(raw) == digest, "OCI archive blob mismatch")
+            return json.loads(raw)
+
+        index = json.loads(extract("index.json"))
+        descriptors = index["manifests"]
+        check(len(descriptors) == 1, "Expected a single linux/amd64 image in the OCI archive")
+        descriptor = descriptors[0]
+        check(descriptor["mediaType"] == IMAGE_TYPE, "Expected an OCI image, without an index or attestations")
+        manifest = blob(descriptor)
+        check(manifest["mediaType"] == IMAGE_TYPE and not manifest.get("artifactType"), "Invalid OCI image manifest")
+        config = blob(manifest["config"])
+    return descriptor["digest"], manifest["config"]["digest"], config
+
+
+def image_labels(config, revision=None, inputs=None):
+    check(f"{config.get('os')}/{config.get('architecture')}" == PLATFORM, "Unexpected image platform")
+    labels = config["config"]["Labels"]
+    check(labels["org.opencontainers.image.source"] == SOURCE, "Unexpected image source repository")
+    built_revision = labels.get("org.opencontainers.image.revision", "")
+    check(REVISION.fullmatch(built_revision), "Missing immutable source revision on image")
+    if revision is not None:
+        check(built_revision == revision, "Image was built from another revision")
+    if inputs is not None:
+        check(labels.get(OPENCODE_INPUTS_LABEL) == inputs, "OpenCode build inputs do not match")
+    return built_revision
+
+
+def load_image(path, docker_tag, revision, inputs=None):
+    digest, config_digest, config = inspect_archive(path)
+    image_labels(config, revision, inputs)
+    storage = json.loads(command("docker", "info", "--format", "{{json .DriverStatus}}"))
+    if ["driver-type", "io.containerd.snapshotter.v1"] in (storage or []):
+        # The containerd store can import the original OCI manifest directly.
+        imported = command("docker", "load", "--input", path).decode()
+        # Docker reports the config ID on older APIs and the manifest ID on newer ones.
+        match = re.search(r"Loaded image ID: (sha256:[0-9a-f]{64})", imported)
+        image_id = match.group(1) if match else digest
+        check(image_id in (digest, config_digest), "Docker imported an unexpected image")
+        command("docker", "tag", image_id, docker_tag)
+        loaded = command("docker", "image", "inspect", "--format", "{{.Id}}", docker_tag).decode().strip()
+        check(loaded in (digest, config_digest), "Smoke tests would run a different image than the OCI archive")
+    else:
+        # Legacy Docker stores pull the checked manifest through Distribution.
+        pull_checked_image(path, docker_tag, digest)
+    output("digest", digest)
+
+
+def pull_checked_image(path, docker_tag, digest):
+    container = command("docker", "run", "-d", "-p", "127.0.0.1::5000", LOCAL_REGISTRY_IMAGE).decode().strip()
+    try:
+        address = command("docker", "port", container, "5000/tcp").decode().strip()
+        check(re.fullmatch(r"127\.0\.0\.1:[0-9]{1,5}", address), "Local OCI registry needs a loopback port")
+        for _ in range(30):
+            connection = HTTPConnection("127.0.0.1", int(address.split(":")[1]), timeout=1)
+            try:
+                connection.request("GET", "/v2/")
+                if connection.getresponse().status == 200:
+                    break
+            except (OSError, HTTPException):
+                pass
+            finally:
+                connection.close()
+            sleep(0.5)
+        else:
+            raise RuntimeError("Local OCI registry did not become healthy")
+
+        repository = address + "/pero/ci"
+        command("skopeo", "copy", "--preserve-digests", "--dest-tls-verify=false",
+                "oci-archive:" + path, "docker://" + repository + ":checked")
+        reference = repository + "@" + digest
+        command("docker", "pull", reference)
+        command("docker", "tag", reference, docker_tag)
+        digests = json.loads(command("docker", "image", "inspect", "--format", "{{json .RepoDigests}}", docker_tag))
+        check(reference in digests, "Smoke tests would run a different digest than the OCI archive")
+    finally:
+        subprocess.run(["docker", "rm", "-fv", container], check=False, capture_output=True, timeout=30)
+
+
+def sidecar_inputs():
+    hasher = hashlib.sha256(PLATFORM.encode() + b"\0")
+    for name in sorted(BUILD_INPUTS):
+        contents = Path(name).read_bytes()
+        hasher.update(name.encode() + b"\0" + hashlib.sha256(contents).digest())
+    return "sha256:" + hasher.hexdigest()
+
+
+def remote_image_labels(package, digest, inputs=None):
+    ref = registry_ref(package, digest)
+    config = json.loads(command(
+        "skopeo", "inspect", "--config", "--authfile", os.environ["REGISTRY_AUTH_FILE"], "docker://" + ref,
+    ))
+    return image_labels(config, inputs=inputs)
+
+
+def probe_sidecar(revision):
+    inputs = sidecar_inputs()
+    ref = inputs.replace("sha256:", "input-", 1)
+    existing = resolve(OPENCODE, ref, optional=True)
+    if existing is None:
+        # A prior run may have transferred the archive just before the input tag write failed.
+        existing = resolve(OPENCODE, f"sha-{revision}", optional=True)
+    if existing is not None:
+        remote_image_labels(OPENCODE, existing, inputs=inputs)
+    output("inputs", inputs)
+    output("digest", existing or "")
+
+
+def github(*args):
+    return command("gh", "api", "-H", "Accept: application/vnd.github+json",
+                   "-H", "X-GitHub-Api-Version: 2022-11-28", *args)
+
+
+def head():
+    ref = json.loads(github(f"repos/{REPOSITORY}/git/ref/heads/main"))
+    revision = ref["object"]["sha"]
+    check(REVISION.fullmatch(revision), "GitHub returned an invalid main HEAD")
+    return revision
+
+
+def require_trusted_ref():
+    check(os.environ.get("GITHUB_REPOSITORY", "").lower() == REPOSITORY.lower(),
+          "Registry writes are restricted to the CAD repository")
+    check(os.environ.get("GITHUB_REF") == "refs/heads/main",
+          "Registry writes are restricted to the main branch")
+
+
+def manifest_bytes(package, digest):
+    ref = registry_ref(package, digest)
+    with TemporaryDirectory(prefix="pero-manifest-") as directory:
+        path = Path(directory) / "manifest.json"
+        run_oras("manifest", "fetch", "--output", str(path), ref)
+        raw = path.read_bytes()
+    check(sha256(raw) == digest, f"Registry manifest verification failed for {ref}")
+    manifest = json.loads(raw)
+    check(manifest["schemaVersion"] == 2 and isinstance(manifest["layers"], list), f"Invalid manifest for {ref}")
+    for layer in manifest["layers"]:
+        descriptor_digest(layer)
+    return manifest
+
+
+def read_release(digest):
+    manifest = manifest_bytes(RELEASE, digest)
+    check(manifest["mediaType"] == IMAGE_TYPE and manifest.get("artifactType") == ARTIFACT_TYPE,
+          "Unknown release manifest format")
+    layers = manifest["layers"]
+    check(len(layers) == 1, "A release manifest must contain one JSON layer")
+    layer = layers[0]
+    check(layer["mediaType"] == "application/json" and layer["size"] <= 16_384,
+          "Unexpected release layer type or size")
+    check(layer.get("annotations", {}).get("org.opencontainers.image.title") == "release.json",
+          "The release layer is not named release.json")
+    with TemporaryDirectory(prefix="pero-release-") as directory:
+        path = Path(directory) / "release.json"
+        run_oras("blob", "fetch", "--output", str(path), registry_ref(RELEASE, layer["digest"]))
+        raw = path.read_bytes()
+    check(len(raw) == layer["size"] and sha256(raw) == layer["digest"], "Release JSON verification failed")
+    data = json.loads(raw)
+    check(isinstance(data, dict) and set(data) == {
+        "schemaVersion", "revision", "platform", "web", "opencode", "opencodeInputs",
+    }, "Invalid release payload fields")
+    check(type(data.get("schemaVersion")) is int and data["schemaVersion"] == 1, "Unknown release schema")
+    check(data["platform"] == PLATFORM, "Invalid release platform")
+    check(isinstance(data["revision"], str) and REVISION.fullmatch(data["revision"]), "Invalid release revision")
+    check(isinstance(data["opencodeInputs"], str) and DIGEST.fullmatch(data["opencodeInputs"]),
+          "Invalid OpenCode inputs in release")
+    for key, package in (("web", WEB), ("opencode", OPENCODE)):
+        prefix = f"{REGISTRY}/{package}@"
+        ref = data[key]
+        check(isinstance(ref, str) and ref.startswith(prefix) and DIGEST.fullmatch(ref.removeprefix(prefix)),
+              f"Unexpected image reference in release: {key}")
+    return data
+
+
+def tag_immutable(package, digest, tag):
+    previous = resolve(package, tag, optional=True)
+    if previous is None:
+        run_oras("tag", registry_ref(package, digest), tag)
+    else:
+        check(previous == digest, f"{registry_ref(package, tag)} already identifies another manifest")
+
+
+def upload_image(path, package, revision, digest):
+    tag = f"sha-{revision}"
+    previous = resolve(package, tag, optional=True)
+    if previous is None:
+        destination = "docker://" + registry_ref(package, tag)
+        command(
+            "skopeo", "copy", "--preserve-digests", "--dest-authfile", os.environ["REGISTRY_AUTH_FILE"],
+            "oci-archive:" + path, destination,
+        )
+    else:
+        check(previous == digest, f"Immutable image {registry_ref(package, tag)} conflicts with the verified build")
+    check(resolve(package, tag) == digest, f"GHCR did not store the verified digest for {package}")
+
+
+def publish(args):
+    require_trusted_ref()
+    check(args.revision == os.environ["GITHUB_SHA"], "Archive revision and workflow revision differ")
+    if head() != args.revision:
+        print("main has advanced. No release was promoted.")
+        return
+    web_digest, _, config = inspect_archive(args.web_archive)
+    image_labels(config, args.revision)
+    check(web_digest == args.web_digest, "Web archive differs from the image accepted by browser CI")
+    inputs = sidecar_inputs()
+    check(inputs == args.opencode_inputs, "OpenCode inputs changed during the workflow")
+    if args.opencode_archive is not None:
+        opencode_digest, _, config = inspect_archive(args.opencode_archive)
+        image_labels(config, args.revision, inputs)
+        check(opencode_digest == args.opencode_digest, "OpenCode archive differs from the tested image")
+        upload_image(args.opencode_archive, OPENCODE, args.revision, opencode_digest)
+    else:
+        opencode_digest = args.opencode_digest
+        check(DIGEST.fullmatch(opencode_digest), "Missing tested OpenCode digest")
+        remote_image_labels(OPENCODE, opencode_digest, inputs=inputs)
+    tag_immutable(OPENCODE, opencode_digest, inputs.replace("sha256:", "input-", 1))
+    upload_image(args.web_archive, WEB, args.revision, web_digest)
+
+    data = {
+        "schemaVersion": 1, "revision": args.revision, "platform": PLATFORM,
+        "web": registry_ref(WEB, web_digest), "opencode": registry_ref(OPENCODE, opencode_digest),
+        "opencodeInputs": inputs,
+    }
+    tag = f"sha-{args.revision}"
+    digest = resolve(RELEASE, tag, optional=True)
+    if digest is None:
+        with TemporaryDirectory(prefix="pero-release-") as directory:
+            Path(directory, "release.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+            run_oras(
+                "push", registry_ref(RELEASE, tag), "--artifact-type", ARTIFACT_TYPE,
+                "--annotation", f"org.opencontainers.image.source={SOURCE}",
+                "--annotation", f"org.opencontainers.image.revision={args.revision}",
+                "release.json:application/json", cwd=directory,
+            )
+        digest = resolve(RELEASE, tag)
+    check(read_release(digest) == data, "The immutable release does not match the verified pair")
+    for package, child in ((WEB, web_digest), (OPENCODE, opencode_digest)):
+        check(resolve(package, child) == child, f"The release image {package} is not readable")
+
+    previous = resolve(RELEASE, "stable", optional=True)
+    if previous == digest:
+        print(f"The verified release {digest} is already stable.")
+        return
+    if previous is not None:
+        stable_revision = read_release(previous)["revision"]
+        check(resolve(RELEASE, f"sha-{stable_revision}") == previous, "Current stable lacks its immutable release tag")
+        # This archive marker is added only to an artifact observed behind stable.
+        # It distinguishes completed releases from staging artifacts during retention.
+        tag_immutable(RELEASE, previous, f"promoted-{stable_revision}")
+    if head() != args.revision:
+        print("main has advanced. No release was promoted.")
+        return
+
+    annotate_summary([
+        f"## Release {args.revision}",
+        "",
+        f"- Web {data['web']}",
+        f"- OpenCode {data['opencode']}",
+        f"- Release manifest {registry_ref(RELEASE, digest)}",
+    ])
+    run_oras("tag", registry_ref(RELEASE, digest), "stable")
+
+
+def version_path(package):
+    check(package in (RELEASE, WEB, OPENCODE), "Unexpected package name")
+    return f"users/{OWNER}/packages/container/{package}/versions"
+
+
+def parse_version(version):
+    version_id = version.get("id")
+    digest = version.get("name", "")
+    check(type(version_id) is int and version_id > 0 and DIGEST.fullmatch(digest), "Unexpected GHCR version metadata")
+    metadata = version.get("metadata", {})
+    check(metadata.get("package_type") == "container", "Unexpected GitHub Packages version type")
+    tags = metadata["container"]["tags"]
+    check(isinstance(tags, list) and all(isinstance(tag, str) and tag for tag in tags), "Invalid GHCR tags")
+    created = datetime.fromisoformat(version["created_at"].replace("Z", "+00:00"))
+    check(created.tzinfo is not None, "Package version timestamp has no timezone")
+    return version_id, digest, tuple(sorted(tags)), created
+
+
+def versions(package):
+    pages = json.loads(github("--paginate", "--slurp", version_path(package) + "?state=active&per_page=100"))
+    check(isinstance(pages, list) and all(isinstance(page, list) for page in pages),
+          f"Could not audit complete version history for {package}")
+    result = sorted(parse_version(row) for page in pages for row in page)
+    check(len({row[0] for row in result}) == len(result) and len({row[1] for row in result}) == len(result),
+          f"Duplicate package version in registry inventory for {package}")
+    return result
+
+
+def only_managed(tags, package):
+    patterns = {
+        RELEASE: r"(?:sha-|promoted-)[0-9a-f]{40}|stable",
+        WEB: r"sha-[0-9a-f]{40}",
+        OPENCODE: r"sha-[0-9a-f]{40}|input-[0-9a-f]{64}",
+    }
+    return bool(tags) and all(re.fullmatch(patterns[package], tag) for tag in tags)
+
+
+def plan_retention(snapshot, stable_digest, now, release_reader):
+    """Keep three promoted releases, their dependencies, and all versions within the grace period."""
+    cutoff = now - timedelta(days=7)
+    release_versions = snapshot[RELEASE]
+    stable_rows = [row for row in release_versions if "stable" in row[2]]
+    check(len(stable_rows) == 1 and stable_rows[0][1] == stable_digest,
+          "GHCR inventory does not agree with the stable release pointer")
+    def known_release(row):
+        _, digest, tags, _ = row
+        payload = release_reader(digest)
+        revision = payload["revision"]
+        check(f"sha-{revision}" in tags, f"Missing immutable revision tag for release {digest}")
+        archive_markers = [tag for tag in tags if re.fullmatch(r"promoted-[0-9a-f]{40}", tag)]
+        check(not archive_markers or archive_markers == [f"promoted-{revision}"],
+              f"Archive marker does not match release {digest}")
+        return payload
+
+    audit = {row[1]: known_release(row) for row in release_versions if row[2]}
+    history = sorted(
+        (row for row in release_versions if row[1] != stable_digest and
+         any(re.fullmatch(r"promoted-[0-9a-f]{40}", tag) for tag in row[2])),
+        key=lambda row: (row[3], row[0]), reverse=True,
+    )
+    protected = {stable_digest, *(row[1] for row in history[:2])}
+    expired = {RELEASE: [], WEB: [], OPENCODE: []}
+    referenced = {WEB: set(), OPENCODE: set()}
+    for row in release_versions:
+        _, digest, tags, created = row
+        if digest not in protected and created <= cutoff and only_managed(tags, RELEASE):
+            expired[RELEASE].append(row)
+        else:
+            # A previously tagged OCI manifest with no tags may be pinned outside this
+            # workflow. Preserve it and its references if it is a valid release.
+            payload = audit.get(digest) or release_reader(digest)
+            referenced[WEB].add(payload["web"].split("@", 1)[1])
+            referenced[OPENCODE].add(payload["opencode"].split("@", 1)[1])
+    for package in (WEB, OPENCODE):
+        check(referenced[package] <= {row[1] for row in snapshot[package]},
+              f"Registry inventory is missing images referenced by retained releases: {package}")
+        for row in snapshot[package]:
+            _, digest, tags, created = row
+            if digest not in referenced[package] and created <= cutoff and only_managed(tags, package):
+                expired[package].append(row)
+    return expired, referenced
+
+
+def cleanup(apply):
+    require_trusted_ref()
+    stable = resolve(RELEASE, "stable", optional=True)
+    if stable is None:
+        print("No stable OCI release exists yet. Retention did not remove any versions.")
+        return
+    snapshot = {package: versions(package) for package in (RELEASE, WEB, OPENCODE)}
+    plan, referenced = plan_retention(snapshot, stable, datetime.now(timezone.utc), read_release)
+    for package, digests in referenced.items():
+        for digest in sorted(digests):
+            check(resolve(package, digest) == digest, f"Unreadable image referenced by a retained release: {package}")
+    check(resolve(RELEASE, "stable") == stable, "Stable changed during the retention audit")
+    rows = ["## GHCR weekly retention", "", f"Stable digest {stable}", "",
+            "| Package | Version | Manifest | Layer bytes |", "| --- | ---: | --- | ---: |"]
+    for package, candidates in plan.items():
+        for version_id, digest, _, _ in candidates:
+            manifest = manifest_bytes(package, digest)
+            expected_types = {IMAGE_TYPE} if package == RELEASE else {IMAGE_TYPE, DOCKER_IMAGE_TYPE}
+            check(manifest.get("mediaType") in expected_types, f"Unknown media type for {package} {digest}")
+            size = sum(layer["size"] for layer in manifest["layers"])
+            rows.append(f"| {package} | {version_id} | {digest} | {size} |")
+    rows.extend(["", f"{'Apply' if apply else 'Dry run'}: {sum(map(len, plan.values()))} eligible versions.",
+                 "Layer sizes are manifest sizes. GHCR may share layers across retained images."])
+    annotate_summary(rows)
+
+    if not apply or not any(plan.values()):
+        return
+    check(all(versions(package) == inventory for package, inventory in snapshot.items()),
+          "Registry inventory changed during the retention audit")
+    for package, candidates in plan.items():
+        if package != RELEASE and candidates:
+            expected = [row for row in snapshot[RELEASE] if row not in plan[RELEASE]]
+            check(versions(RELEASE) == expected, "Release inventory changed before dependent image cleanup")
+        for candidate in candidates:
+            version_id, digest, _, _ = candidate
+            check(resolve(RELEASE, "stable") == stable, "Stable changed before a version deletion")
+            path = f"{version_path(package)}/{version_id}"
+            current = parse_version(json.loads(github(path)))
+            check(current == candidate, f"Package version {version_id} changed after the audit")
+            github("--method", "DELETE", path)
+            print(f"Deleted {package} {version_id} {digest}", flush=True)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="action", required=True)
+    load = sub.add_parser("load")
+    load.add_argument("archive")
+    load.add_argument("docker_tag")
+    load.add_argument("revision")
+    load.add_argument("--opencode-inputs")
+    probe = sub.add_parser("probe-sidecar")
+    probe.add_argument("revision")
+    push = sub.add_parser("publish")
+    push.add_argument("revision")
+    push.add_argument("--web-archive", required=True)
+    push.add_argument("--web-digest", required=True)
+    push.add_argument("--opencode-archive")
+    push.add_argument("--opencode-digest", required=True)
+    push.add_argument("--opencode-inputs", required=True)
+    prune = sub.add_parser("cleanup")
+    prune.add_argument("--apply", action="store_true")
+    args = parser.parse_args()
+    if args.action == "load":
+        load_image(args.archive, args.docker_tag, args.revision, args.opencode_inputs)
+    elif args.action == "probe-sidecar":
+        probe_sidecar(args.revision)
+    elif args.action == "publish":
+        publish(args)
+    else:
+        cleanup(args.apply)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyError, OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
+        raise SystemExit(f"CAD registry: {error}") from error

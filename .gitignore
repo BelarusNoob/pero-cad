@@ -1,0 +1,26 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.env
+.env.*
+!.env.example
+*.log
+coverage/
+.tmp/
+/tmp/
+/evidence/*
+!/evidence/README.md
+/reference/
+/runtime/textures/
+**/target/
+**/out/
+**/__pycache__/
+*.pyc
+*.dump
+*.b3d
+*.pem
+*.key
+*.pfx
+*.secret
+# Закрытые базы материалов и локальные ключи
+*.dat

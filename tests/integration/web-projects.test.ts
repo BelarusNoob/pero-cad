@@ -1,0 +1,999 @@
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as pause } from 'node:timers/promises';
+import type { FastifyInstance } from 'fastify';
+import { unzipSync } from 'fflate';
+import pg from 'pg';
+import sharp from 'sharp';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { changeWebMaterial, compileWebModel, materialOptions, PREVIEW_VERSION, revisionReferenceImages, webSpecSchema, type WebTurnInput, type WebTurnResult } from '@bazis/web-model';
+import { buildApp } from '../../apps/api/src/app.js';
+import { ActivityFeed, type ActivitySnapshot } from '../../apps/api/src/web/activity.js';
+import { digest, WebStore } from '../../apps/api/src/web/storage.js';
+import { LEGACY_GLM_MODEL, type Job, type WebModelChoice } from '../../apps/api/src/web/types.js';
+
+// Set BAZIS_WEB_TEST_DATABASE_URL to a PostgreSQL login with CREATE SCHEMA rights.
+// Each run applies the web migrations in a fresh schema that it owns.
+const connectionString = process.env.BAZIS_WEB_TEST_DATABASE_URL;
+const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN7kAAAAASUVORK5CYII=';
+const aliceInvite = 'control-invite-one';
+const bobInvite = 'control-invite-two';
+const glm: WebModelChoice = {
+  ...LEGACY_GLM_MODEL, provider: 'opencode-go', free: false, vision: true, available: true,
+};
+const textModel: WebModelChoice = {
+  id: 'opencode/control-text-free', name: 'Проверочный Free', provider: 'opencode', free: true, vision: false, available: true,
+};
+const unavailable: WebModelChoice = {
+  ...textModel, id: 'opencode/control-offline', available: false, reason: 'Провайдер приостановил модель.',
+};
+const limitedVision: WebModelChoice = {
+  ...glm, id: 'opencode/control-limited-vision', provider: 'opencode', free: true,
+  available: false, reason: 'Достигнут лимит.', chat: true,
+};
+const specializedVision: WebModelChoice = {
+  ...limitedVision, id: 'opencode/control-specialized-vision', chat: false,
+};
+const allModels = [glm, textModel, unavailable, limitedVision, specializedVision];
+const original = webSpecSchema.parse({
+  version: 1, name: 'Контрольный шкаф',
+  modules: [{ id: 'cabinet', name: 'Шкаф', width: 600, height: 720, depth: 400, shelves: 1 }],
+});
+
+function deferred<T>() {
+  let resolve!: (result: T) => void;
+  const promise = new Promise<T>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+type LiveFrame =
+  | { event: 'activity'; data: ActivitySnapshot }
+  | { event: 'done'; data: { turnId: string } };
+
+async function openActivity(address: string, cookie: string) {
+  const controller = new AbortController();
+  const response = await fetch(address, {
+    headers: { cookie },
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(7_000)]),
+  });
+  expect(response.status).toBe(200);
+  expect(response.headers.get('content-type')).toContain('text/event-stream');
+  const reader = response.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = '';
+  return {
+    close: () => controller.abort(),
+    async read(): Promise<LiveFrame | null> {
+      for (;;) {
+        const end = buffer.indexOf('\n\n');
+        if (end >= 0) {
+          const [event, data] = buffer.slice(0, end).split('\n');
+          buffer = buffer.slice(end + 2);
+          if (event === 'event: activity') return { event: 'activity', data: JSON.parse(data.slice(6)) };
+          if (event === 'event: done') return { event: 'done', data: JSON.parse(data.slice(6)) };
+          continue;
+        }
+        const chunk = await reader.read();
+        if (chunk.done) return null;
+        buffer += decoder.decode(chunk.value, { stream: true });
+      }
+    },
+  };
+}
+
+function activityFrame(frame: LiveFrame | null): ActivitySnapshot {
+  if (frame?.event !== 'activity') throw new Error('Ожидался снимок активного хода.');
+  return frame.data;
+}
+
+describe.skipIf(!connectionString)('веб-проекты и публикация редакций', () => {
+  const schema = `web_api_test_${randomUUID().replaceAll('-', '')}`;
+  let admin: pg.Pool;
+  let pool: pg.Pool;
+  let app: FastifyInstance;
+  let alice: string;
+  let bob: string;
+  let seenImage: string | undefined;
+  let seenModel: string | undefined;
+  let seenRevision: string | undefined;
+  let catalogModels = allModels;
+  let plannerCalls = 0;
+  let exporterVersion = 'first';
+  let exports = 0;
+  let rateLoads = 0;
+  let publishedRates: NonNullable<Parameters<typeof compileWebModel>[1]> | undefined;
+  let controlledPlan: ((input: WebTurnInput) => Promise<WebTurnResult>) | undefined;
+  let eventOrigin: string;
+
+  async function start(version = 1) {
+    const sample = version === 1 ? original : {
+      ...original,
+      modules: original.modules.map((module) => ({ ...module, width: 800 })),
+    };
+    app = await buildApp({
+      cfg: {
+        postgres: { host: '', port: 0, database: '', user: '', password: '' },
+        apiHost: '127.0.0.1', apiPort: 0, masterKey: 'integration',
+        opencodeUrl: '', publicApiUrl: 'http://localhost',
+      },
+      pool,
+      web: {
+        demoEnabled: true, demoRecipeVersion: version, staticRoot: 'apps/web/dist', secureCookies: false,
+        invites: new Map([['employee:alice', digest(aliceInvite)], ['employee:bob', digest(bobInvite)]]),
+        runtime: {
+          demo: () => sample,
+          compile: (spec, usePublishedRates) => {
+            if (usePublishedRates) rateLoads++;
+            return compileWebModel(spec, usePublishedRates ? publishedRates : undefined);
+          },
+          materials: materialOptions,
+          changeMaterial: changeWebMaterial,
+          listModels: async () => ({ defaultId: glm.id, models: catalogModels }),
+          plan: async (input) => {
+            const { text, images, current, modelId } = input;
+            plannerCalls++;
+            seenImage = images[0]?.data;
+            seenModel = modelId;
+            seenRevision = current?.name;
+            if (controlledPlan) return controlledPlan(input);
+            const base = current ?? original;
+            return { kind: 'propose', text: 'Собрано', spec: { ...base, name: text } };
+          },
+          exportB3d: async (scene) => {
+            exports++;
+            if (scene.name === 'Проверка отката') throw new Error(aliceInvite + image);
+            const checksum = createHash('sha256').update(exporterVersion).update(JSON.stringify(scene)).digest();
+            return Buffer.concat([Buffer.from('BZ85'), checksum]);
+          },
+        },
+      },
+    });
+    await app.ready();
+  }
+
+  beforeAll(async () => {
+    admin = new pg.Pool({ connectionString });
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    pool = new pg.Pool({ connectionString, options: `-c search_path=${schema},pg_catalog` });
+    for (const name of ['004_web_projects.sql', '005_shared_web_demo.sql', '006_web_viewer_cache.sql', '007_web_model_receipts.sql', '008_web_release_gate.sql']) {
+      await pool.query(await readFile(new URL(`../../packages/storage/migrations/${name}`, import.meta.url), 'utf8'));
+    }
+    await start();
+  });
+
+  afterAll(async () => {
+    await app?.close();
+    await pool?.end();
+    if (admin) {
+      await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await admin.end();
+    }
+  });
+
+  const url = (id: string) => `/api/web/projects/${id}`;
+  const send = (
+    method: 'GET' | 'POST' | 'DELETE', path: string, cookie?: string, payload?: object | Buffer,
+    headers: Record<string, string> = {},
+  ) => app.inject({ method, url: path, payload, headers: { ...headers, ...(cookie ? { cookie } : {}) } });
+
+  async function waitProject(cookie: string, id: string, status: string) {
+    for (let attempt = 0; attempt < 120; attempt++) {
+      const response = await send('GET', url(id), cookie);
+      expect(response.statusCode).toBe(200);
+      const { project } = response.json();
+      if (project.status === status) return project;
+      if (project.status === 'error') throw new Error(project.error);
+      await pause(25);
+    }
+    throw new Error(`Состояние ${status} не достигнуто.`);
+  }
+
+  function sessionCookie(header: string | string[] | undefined) {
+    expect(typeof header).toBe('string');
+    return String(header).split(';')[0];
+  }
+
+  it('ограничивает доступ, дедуплицирует изменения и сохраняет предыдущий B3D при сбое', async () => {
+    expect((await send('GET', '/api/web/projects')).statusCode).toBe(401);
+    expect((await send('GET', '/api/web/models')).json()).toEqual({ defaultId: glm.id, models: [glm, limitedVision] });
+    alice = sessionCookie((await send('POST', '/api/web/session', undefined, { token: aliceInvite })).headers['set-cookie']);
+    bob = sessionCookie((await send('POST', '/api/web/session', undefined, { token: bobInvite })).headers['set-cookie']);
+    const created = await send('POST', '/api/web/projects', alice, { name: 'Контрольный проект' });
+    expect(created.statusCode).toBe(201);
+    const { id } = created.json().project;
+    expect((await send('GET', url(id), bob)).statusCode).toBe(404);
+
+    const form = new FormData();
+    form.append('text', original.name);
+    form.append('images', new Blob([Buffer.from(image, 'base64')], { type: 'image/png' }), 'ref.png');
+    const upload = new Request('http://localhost', { method: 'POST', body: form });
+    const payload = Buffer.from(await upload.arrayBuffer());
+    const headers = {
+      'idempotency-key': randomUUID(),
+      'content-type': upload.headers.get('content-type') ?? '',
+    };
+    const [first, duplicate] = await Promise.all([
+      send('POST', `${url(id)}/messages`, alice, payload, headers),
+      send('POST', `${url(id)}/messages`, alice, payload, headers),
+    ]);
+    expect(first.json().turn.id).toBe(duplicate.json().turn.id);
+    const initial = await waitProject(alice, id, 'ready');
+    expect(seenImage).toBe(image);
+    expect(initial.revisions).toHaveLength(1);
+    expect(initial.messages).toMatchObject([
+      { modelId: glm.id, modelName: glm.name }, { modelId: glm.id, modelName: glm.name },
+    ]);
+    const oldHash = digest(JSON.stringify({
+      request: { kind: 'chat', text: original.name },
+      images: [{ name: 'ref.png', mimeType: 'image/png', hash: digest(Buffer.from(image, 'base64')) }],
+    }));
+    const saved = await pool.query('SELECT request_hash FROM web_turns WHERE id=$1', [first.json().turn.id]);
+    expect(saved.rows[0].request_hash).toBe(oldHash);
+    await pool.query("UPDATE web_turns SET request=request-'modelId'-'modelName'-'referenceMode' WHERE id=$1", [first.json().turn.id]);
+    const historical = await waitProject(alice, id, 'ready');
+    expect(historical.messages.map((message: { modelId: string }) => message.modelId)).toEqual([glm.id, glm.id]);
+    const firstRevision = initial.revisions[0];
+    const attachment = initial.messages[0].images[0].url;
+    expect((await send('GET', attachment, bob)).statusCode).toBe(404);
+    expect((await send('GET', attachment, alice)).rawPayload.toString('base64')).toBe(image);
+    const firstFile = (await send('GET', firstRevision.bazis.url, alice)).rawPayload;
+    expect(firstFile.subarray(0, 4).toString()).toBe('BZ85');
+    expect((await send('GET', firstRevision.bazis.url, bob)).statusCode).toBe(404);
+    expect((await send('GET', firstRevision.glb.url, alice)).rawPayload.subarray(0, 4).toString()).toBe('glTF');
+    const oldPreview=Buffer.from('glTF legacy preview sample');
+    await pool.query('UPDATE web_revisions SET preview_version=1, glb=$2 WHERE id=$1',[firstRevision.id,oldPreview]);
+    const repaired=await send('GET',firstRevision.glb.url,alice);
+    expect(repaired.rawPayload.subarray(0,4).toString()).toBe('glTF');
+    expect(repaired.rawPayload.length).toBeGreaterThan(oldPreview.length);
+    expect((await send('GET',firstRevision.glb.url,bob)).statusCode).toBe(404);
+    const preserved=await pool.query('SELECT glb,b3d FROM web_revisions WHERE id=$1',[firstRevision.id]);
+    expect(preserved.rows[0].glb).toEqual(oldPreview);
+    expect(preserved.rows[0].b3d).toEqual(firstFile);
+
+    const changes = { baseRevisionId: firstRevision.id, fromId: 'board-oak', toId: 'board-white' };
+    const key = { 'idempotency-key': randomUUID() };
+    expect((await send('POST', `${url(id)}/materials`, alice, changes, key)).statusCode).toBe(202);
+    const second = await waitProject(alice, id, 'ready');
+    expect(second.revisions.map((revision: { number: number }) => revision.number)).toEqual([2, 1]);
+    expect(second.messages.at(-1).modelId).toBeUndefined();
+    const replay = await send('POST', `${url(id)}/materials`, alice, changes, key);
+    expect(replay.json().turn.revisionId).toBe(second.activeRevisionId);
+    expect((await send('POST', `${url(id)}/materials`, alice, changes, { 'idempotency-key': randomUUID() })).statusCode).toBe(409);
+    expect(plannerCalls).toBe(1);
+
+    const logs = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const failed = await send('POST', `${url(id)}/messages`, alice, { text: 'Проверка отката' }, { 'idempotency-key': randomUUID() });
+      expect(failed.statusCode).toBe(202);
+      const afterFailure = await waitProject(alice, id, 'error');
+      expect(seenImage).toBeUndefined();
+      expect(afterFailure.activeRevisionId).toBe(second.activeRevisionId);
+      expect(afterFailure.revisions).toHaveLength(2);
+      expect((await send('GET', firstRevision.bazis.url, alice)).rawPayload).toEqual(firstFile);
+      expect(logs.mock.calls.length).toBeGreaterThan(0);
+      const serializedLogs = JSON.stringify(logs.mock.calls);
+      expect(serializedLogs).not.toContain(aliceInvite);
+      expect(serializedLogs).not.toContain(image);
+    } finally {
+      logs.mockRestore();
+    }
+  });
+
+  it('привязывает свежие и повторные фото к одному ходу и сохраняет явную ссылку на исходное вложение', async () => {
+    const owner = alice ?? sessionCookie((await send('POST', '/api/web/session', undefined, { token: aliceInvite })).headers['set-cookie']);
+    const { project } = (await send('POST', '/api/web/projects', owner, { name: 'Партии изображений' })).json();
+    const messages = `${url(project.id)}/messages`;
+    const bytes = await Promise.all(['#601830', '#ad5421', '#415779'].map(background =>
+      sharp({ create: { width: 2, height: 2, channels: 3, background } }).png().toBuffer()));
+    const expected = (name: string, source: 'current' | 'project', sourceTurnId: string, sourceImageNumber: number, file: Buffer) =>
+      ({ name, source, sourceTurnId, sourceImageNumber, data: file.toString('base64') });
+    async function turn(text: string, status: 'ready' | 'error', attachments: { name: string; file: Buffer }[] = []) {
+      const headers: Record<string, string> = { 'idempotency-key': randomUUID() };
+      let payload: object | Buffer = { text };
+      if (attachments.length) {
+        const form = new FormData();
+        form.append('text', text);
+        for (const { name, file } of attachments) form.append('images', new Blob([new Uint8Array(file)], { type: 'image/png' }), name);
+        const request = new Request('http://localhost', { method: 'POST', body: form });
+        payload = Buffer.from(await request.arrayBuffer());
+        headers['content-type'] = request.headers.get('content-type')!;
+      }
+      const response = await send('POST', messages, owner, payload, headers);
+      expect(response.statusCode).toBe(202);
+      await waitProject(owner, project.id, status);
+      return response.json().turn.id as string;
+    }
+
+    const observed: WebTurnInput['images'][] = [];
+    controlledPlan = async input => {
+      observed.push(input.current ? revisionReferenceImages(input) : input.images);
+      if (!input.current) return { kind: 'propose', text: 'Собрано.', spec: original };
+      if (input.text.startsWith('Не похоже')) throw Object.assign(new Error('Ошибка проверочного планировщика.'), { code: 'MODEL_INVALID' });
+      return { kind: 'answer', text: 'Параметры считаны.' };
+    };
+    try {
+      const originalTurn = await turn('Проект шкафа', 'ready', [
+        { name: 'plan.png', file: bytes[0] }, { name: 'finish.png', file: bytes[1] },
+      ]);
+      const failedTurn = await turn('Не похоже, исправь угол', 'error', [
+        { name: 'detail.png', file: bytes[2] }, { name: 'repeat.png', file: bytes[0] }, { name: 'duplicate.png', file: bytes[2] },
+      ]);
+      await turn('Попробуй снова.', 'ready');
+      await turn('Смести верхнюю полку.', 'ready');
+      await turn('Проверь по исходному фото №2.', 'ready');
+      await turn('Проверь detail.png и duplicate.png.', 'ready');
+      await turn('Сравни plan.png и detail.png.', 'ready');
+      expect(observed).toMatchObject([
+        [expected('plan.png', 'current', originalTurn, 1, bytes[0]), expected('finish.png', 'current', originalTurn, 2, bytes[1])],
+        [expected('detail.png', 'current', failedTurn, 1, bytes[2]), expected('repeat.png', 'current', failedTurn, 2, bytes[0])],
+        [expected('detail.png', 'project', failedTurn, 1, bytes[2]), expected('repeat.png', 'project', failedTurn, 2, bytes[0])],
+        [], [expected('finish.png', 'project', originalTurn, 2, bytes[1])],
+        [expected('detail.png', 'project', failedTurn, 1, bytes[2])], [],
+      ]);
+    } finally {
+      controlledPlan = undefined;
+    }
+  });
+
+  it('передаёт явно указанную опубликованную опору из того же проекта и сохраняет историю', async () => {
+    const owner = alice ?? sessionCookie((await send('POST', '/api/web/session', undefined, { token: aliceInvite })).headers['set-cookie']);
+    const otherOwner = bob ?? sessionCookie((await send('POST', '/api/web/session', undefined, { token: bobInvite })).headers['set-cookie']);
+    const { project } = (await send('POST', '/api/web/projects', owner, { name: 'Редакции кухни' })).json();
+    const { project: other } = (await send('POST', '/api/web/projects', otherOwner, { name: 'Другой проект' })).json();
+    const prior = webSpecSchema.parse({ version: 1, name: 'Рамочная кухня', modules: [{ id: 'base', name: 'Шкаф',
+      kitchenRow: { id: 'lower', name: 'Нижний ряд', kind: 'lower' }, width: 650, height: 780, depth: 420, doors: 1,
+      frontMilling: { count: 1, inset: 22, spacing: 20, cornerRadius: 6, profile: [[-2, 0], [0, 2], [2, 0]] } }] });
+    const latest = webSpecSchema.parse({ ...prior, name: 'Гладкая кухня', modules: prior.modules.map(m => ({ ...m, frontMilling: undefined })) });
+    const seen: WebTurnInput[] = [];
+    controlledPlan = async input => {
+      seen.push(input);
+      if (!input.current) return { kind: 'propose', text: 'Исходная редакция.', spec: prior };
+      if (input.text === 'Замени отделку.') return { kind: 'propose', text: 'Отделка изменена.', spec: latest };
+      return { kind: 'answer', text: 'Сверка завершена.' };
+    };
+    async function post(id: string, cookie: string, text: string, status = 'ready') {
+      const result = await send('POST', `${url(id)}/messages`, cookie, { text }, { 'idempotency-key': randomUUID() });
+      expect(result.statusCode).toBe(202);
+      return waitProject(cookie, id, status);
+    }
+    try {
+      const initial = await post(project.id, owner, 'Создай первую редакцию.');
+      const originalB3d = (await send('GET', initial.revisions[0].bazis.url, owner)).rawPayload;
+      await post(project.id, owner, 'Замени отделку.');
+      expect(seen.every(input => input.referenceEvidence === undefined && input.referenceSpec === undefined)).toBe(true);
+      const verified = await post(project.id, owner, 'Сверь с полками из редакции 01.');
+      expect(verified.revisions).toHaveLength(2);
+      expect(seen.at(-1)).toMatchObject({ current: { name: latest.name }, referenceSpec: prior, images: [],
+        referenceEvidence: { source: 'published-cad', publication: { number: 1, publishedAt: expect.any(String) },
+          rows: [{ id: 'lower', opaqueFronts: 1, milledFronts: 1 }] } });
+      expect(seen.at(-1)?.current?.modules[0].frontMilling).toBeUndefined();
+      expect((await send('GET', initial.revisions[0].bazis.url, owner)).rawPayload).toEqual(originalB3d);
+      const calls = seen.length;
+      await post(other.id, otherOwner, 'Сверь как в редакции 01.', 'clarify');
+      await post(project.id, owner, 'Сверь как в редакции 02.', 'clarify');
+      expect(seen).toHaveLength(calls);
+    } finally {
+      controlledPlan = undefined;
+    }
+  });
+
+  it('фиксирует выбор модели и даёт явно исключить референсы при текстовом ходе', async () => {
+    const created = await send('POST', '/api/web/projects', alice, { name: 'Сравнение моделей' });
+    expect(created.statusCode).toBe(201);
+    const { id } = created.json().project;
+    const key = () => ({ 'idempotency-key': randomUUID() });
+    const post = (body: object, headers = key()) => send('POST', `${url(id)}/messages`, alice, body, headers);
+    expect((await post({ text: 'Проверка', modelId: 'opencode/invalid' })).statusCode).toBe(400);
+    const offline = await post({ text: 'Проверка', modelId: unavailable.id });
+    expect(offline.statusCode).toBe(422);
+    expect(offline.json().error).toBe(unavailable.reason);
+
+    const sendReference = async (modelId: string, referenceMode = 'with-references', headers = key()) => {
+      const data = new FormData();
+      data.append('text', 'Корпус с фото');
+      data.append('modelId', modelId);
+      data.append('referenceMode', referenceMode);
+      data.append('images', new Blob([Buffer.from(image, 'base64')], { type: 'image/png' }), 'photo.png');
+      const request = new Request('http://localhost', { method: 'POST', body: data });
+      return send('POST', `${url(id)}/messages`, alice, Buffer.from(await request.arrayBuffer()), {
+        ...headers, 'content-type': request.headers.get('content-type') ?? '',
+      });
+    };
+    const unsupportedUpload = await sendReference(textModel.id);
+    expect(unsupportedUpload.statusCode).toBe(422);
+    expect(unsupportedUpload.json().error).toMatch(/не принимает фото/);
+    const textWithUpload = await sendReference(glm.id, 'text-only');
+    expect(textWithUpload.statusCode).toBe(422);
+    expect(textWithUpload.json().error).toMatch(/Уберите новые фото/);
+
+    const visionKey = key();
+    const withPhoto = await sendReference(glm.id, 'with-references', visionKey);
+    expect(withPhoto.statusCode).toBe(202);
+    await waitProject(alice, id, 'ready');
+    expect(seenModel).toBe(glm.id);
+    expect(seenImage).toBe(image);
+    const explicitReplay = await sendReference(glm.id, 'with-references', visionKey);
+    expect(explicitReplay.json().turn.id).toBe(withPhoto.json().turn.id);
+
+    const inherited = await post({ text: 'Правка', modelId: textModel.id });
+    expect(inherited.statusCode).toBe(422);
+    expect(inherited.json().error).toMatch(/Только текст/);
+    const settings = { text: 'Сравнение текстовой модели', modelId: textModel.id, referenceMode: 'text-only' };
+    const textKey = key();
+    const text = await post(settings, textKey);
+    expect(text.statusCode).toBe(202);
+    const result = await waitProject(alice, id, 'ready');
+    expect(seenModel).toBe(textModel.id);
+    expect(seenImage).toBeUndefined();
+    expect(seenRevision).toBe('Корпус с фото');
+    expect(result.messages.slice(-2)).toMatchObject([
+      { modelId: textModel.id, modelName: textModel.name, referenceMode: 'text-only' },
+      { modelId: textModel.id, modelName: textModel.name, referenceMode: 'text-only' },
+    ]);
+    expect((await post({ ...settings, modelId: glm.id }, textKey)).statusCode).toBe(409);
+    expect((await post({ ...settings, referenceMode: 'with-references' }, textKey)).statusCode).toBe(409);
+
+    catalogModels = allModels.filter((model) => model !== textModel);
+    try {
+      const replay = await post(settings, textKey);
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json().turn.id).toBe(text.json().turn.id);
+    } finally {
+      catalogModels = allModels;
+    }
+  });
+
+  it('выдаёт владельцу ZIP конкретной редакции из исходных B3D и GLB, даже при новом preview', async () => {
+    const created = await send('POST', '/api/web/projects', alice, { name: 'Мебель с материалами' });
+    const { id } = created.json().project;
+    const accepted = await send('POST', `${url(id)}/messages`, alice, { text: 'Комплект для БАЗИСа' }, {
+      'idempotency-key': randomUUID(),
+    });
+    expect(accepted.statusCode).toBe(202);
+    const project = await waitProject(alice, id, 'ready');
+    const revision = project.revisions[0];
+    expect(revision.bazis.packageFileName).toBe('Мебель с материалами-r1-materials.zip');
+    expect(revision.bazis.packageUrl).toBe(`${url(id)}/revisions/${revision.id}/bazis-package`);
+    const oldB3d = (await send('GET', revision.bazis.url, alice)).rawPayload;
+    const originalGlb = (await pool.query('SELECT glb FROM web_revisions WHERE id=$1', [revision.id])).rows[0].glb;
+    const derived = Buffer.from('glTF placeholder derived preview');
+    await pool.query('UPDATE web_revisions SET preview_version=$2 WHERE id=$1', [revision.id, PREVIEW_VERSION - 1]);
+    await pool.query('INSERT INTO web_derived_previews (revision_id,version,glb) VALUES ($1,$2,$3)', [revision.id, PREVIEW_VERSION, derived]);
+    expect((await send('GET', revision.glb.url, alice)).rawPayload).toEqual(derived);
+
+    const path = revision.bazis.packageUrl;
+    expect((await send('GET', path)).statusCode).toBe(401);
+    expect((await send('GET', path, bob)).statusCode).toBe(404);
+    expect((await send('GET', `${url(randomUUID())}/revisions/${revision.id}/bazis-package`, alice)).statusCode).toBe(404);
+    const archive = await send('GET', path, alice);
+    expect(archive.statusCode).toBe(200);
+    expect(archive.headers['content-type']).toBe('application/zip');
+    expect(archive.headers['cache-control']).toBe('private, no-store');
+    expect(archive.headers['content-disposition']).toContain("filename*=UTF-8''");
+    const files = unzipSync(archive.rawPayload);
+    expect(Buffer.from(files['model.b3d'])).toEqual(oldB3d);
+    const manifest = JSON.parse(Buffer.from(files['manifest.json']).toString('utf8'));
+    expect(manifest.revisionId).toBe(revision.id);
+    const oak = manifest.textures.find((asset: { imageIds: string[] }) => asset.imageIds.includes('oak-veneer'));
+    expect(oak.mimeType).toBe('image/jpeg');
+    expect(Buffer.from(files[oak.file])).toEqual(await readFile(new URL('../../packages/web-model/assets/oak-veneer.jpg', import.meta.url)));
+    const saved = (await pool.query('SELECT glb,b3d FROM web_revisions WHERE id=$1', [revision.id])).rows[0];
+    expect(saved.glb).toEqual(originalGlb);
+    expect(saved.b3d).toEqual(oldB3d);
+  });
+
+  it('сохраняет архивный GLB и PNG в ZIP после удаления внешней текстуры из каталога', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'pero-archive-texture-'));
+    const texturePath = join(directory, 'Контрольная.png');
+    vi.stubEnv('PERO_TEXTURE_DIR', directory);
+    try {
+      const bytes = await sharp({ create: { width: 8, height: 8, channels: 3, background: '#c29d70' } }).png().toBuffer();
+      await writeFile(texturePath, bytes);
+      const imageId = 'texture-' + digest(bytes).slice(0, 40);
+      const target = compileWebModel(original).scene.panels[0].id;
+      const styled = webSpecSchema.parse({
+        ...original,
+        objectEdits: [{
+          action: 'setAppearance', target: { kind: 'part', id: target },
+          texture: { image: imageId, rotationDeg: 26, scaleMm: 420 },
+        }],
+      });
+      controlledPlan = async () => ({ kind: 'propose', text: 'Сделано.', spec: styled });
+      const created = await send('POST', '/api/web/projects', alice, { name: 'Архив PNG' });
+      const { id } = created.json().project;
+      await send('POST', `${url(id)}/messages`, alice, { text: 'Добавьте образец' }, { 'idempotency-key': randomUUID() });
+      const project = await waitProject(alice, id, 'ready');
+      const revision = project.revisions[0];
+      const savedGlb = (await send('GET', revision.glb.url, alice)).rawPayload;
+      await rm(texturePath);
+      await pool.query('UPDATE web_revisions SET preview_version=$2 WHERE id=$1', [revision.id, PREVIEW_VERSION - 1]);
+      const preview = await send('GET', revision.glb.url, alice);
+      expect(preview.statusCode).toBe(200);
+      expect(preview.rawPayload).toEqual(savedGlb);
+      expect((await pool.query('SELECT revision_id FROM web_derived_previews WHERE revision_id=$1', [revision.id])).rowCount).toBe(0);
+
+      const archive = await send('GET', revision.bazis.packageUrl, alice);
+      expect(archive.statusCode).toBe(200);
+      const files = unzipSync(archive.rawPayload);
+      const manifest = JSON.parse(Buffer.from(files['manifest.json']).toString('utf8'));
+      const assignment = manifest.materials.find((entry: { textureId: string }) => entry.textureId === imageId);
+      expect(assignment).toMatchObject({ rotationDeg: 26, scaleMm: 420, partIds: [target] });
+      expect(assignment.nativeMat).toContain('[appearance-');
+      expect(Buffer.from(files[assignment.textureFile])).toEqual(bytes);
+      expect(Buffer.from(files['model.b3d'])).toEqual((await send('GET', revision.bazis.url, alice)).rawPayload);
+    } finally {
+      controlledPlan = undefined;
+      vi.unstubAllEnvs();
+      await rm(texturePath, { force: true });
+      await rmdir(directory);
+    }
+  });
+
+  it('пересобирает актуальную спецификацию со старой сметой, сохраняя архивные байты и идемпотентность', async () => {
+    publishedRates = {
+      version: 'production-at-confirmation', effectiveFrom: '2026-01-10', currency: 'BYN',
+      items: [{ id: 'board-oak', sku: 'QA-OAK', unit: 'м²', purchaseUnitSize: '1', price: '24.50' }],
+    };
+    try {
+      const created = await send('POST', '/api/web/projects', alice, { name: 'Пересборка B3D' });
+      expect(created.statusCode).toBe(201);
+      const { id } = created.json().project;
+      const accepted = await send('POST', `${url(id)}/messages`, alice, { text: 'Шкаф для пересборки' }, {
+        'idempotency-key': randomUUID(),
+      });
+      expect(accepted.statusCode).toBe(202);
+      const initial = await waitProject(alice, id, 'ready');
+      const base = initial.revisions[0];
+      expect(base.estimate.priceList.version).toBe('production-at-confirmation');
+      expect(base.estimate.subtotal).not.toBe('0.00');
+      const archived = (await send('GET', base.bazis.url, alice)).rawPayload;
+      const rebuild = `${url(id)}/revisions/${base.id}/rebuild`;
+      const key = { 'idempotency-key': randomUUID() };
+      expect((await send('POST', rebuild, undefined, undefined, key)).statusCode).toBe(401);
+      expect((await send('POST', rebuild, bob, undefined, key)).statusCode).toBe(404);
+      expect((await send('POST', rebuild, alice)).statusCode).toBe(400);
+
+      publishedRates = {
+        ...publishedRates, version: 'today', effectiveFrom: '2026-02-10',
+        items: [{ id: 'board-oak', sku: 'QA-OAK', unit: 'м²', purchaseUnitSize: '1', price: '88.00' }],
+      };
+      exporterVersion = 'second';
+      const observed = { plannerCalls, rateLoads, exports };
+      const [first, duplicate] = await Promise.all([
+        send('POST', rebuild, alice, undefined, key),
+        send('POST', rebuild, alice, undefined, key),
+      ]);
+      expect([first.statusCode, duplicate.statusCode]).toContain(202);
+      expect(first.json().turn.id).toBe(duplicate.json().turn.id);
+      const updated = await waitProject(alice, id, 'ready');
+      const current = updated.revisions[0];
+      expect(updated.revisions.map((revision: { number: number }) => revision.number)).toEqual([2, 1]);
+      expect(updated.activeRevisionId).toBe(current.id);
+      expect(current.estimate).toEqual(base.estimate);
+      expect(updated.messages).toEqual(initial.messages);
+      expect(plannerCalls).toBe(observed.plannerCalls);
+      expect(rateLoads).toBe(observed.rateLoads);
+      expect(exports).toBe(observed.exports + 1);
+
+      const versions = await pool.query(
+        'SELECT spec,estimate FROM web_revisions WHERE project_id=$1 ORDER BY number', [id],
+      );
+      expect(versions.rows).toHaveLength(2);
+      expect(versions.rows[1]).toEqual(versions.rows[0]);
+      expect((await send('GET', base.bazis.url, alice)).rawPayload).toEqual(archived);
+      const newFile = (await send('GET', current.bazis.url, alice)).rawPayload;
+      expect(newFile.subarray(0, 4).toString()).toBe('BZ85');
+      expect(newFile).not.toEqual(archived);
+      expect((await send('GET', current.glb.url, alice)).rawPayload.subarray(0, 4).toString()).toBe('glTF');
+
+      const replay = await send('POST', rebuild, alice, undefined, key);
+      expect(replay.statusCode).toBe(200);
+      expect(replay.json().turn.revisionId).toBe(current.id);
+      expect((await send('POST', rebuild, alice, undefined, { 'idempotency-key': randomUUID() })).statusCode).toBe(409);
+      expect((await send('POST', `${url(id)}/revisions/${current.id}/rebuild`, alice, undefined, key)).statusCode).toBe(409);
+      expect(exports).toBe(observed.exports + 1);
+    } finally {
+      publishedRates = undefined;
+      exporterVersion = 'first';
+    }
+  });
+
+  it('передаёт заметку до финала, восстанавливает снимок после переподключения и очищает его после commit', async () => {
+    eventOrigin = await app.listen({ host: '127.0.0.1', port: 0 });
+    const entered = deferred<WebTurnInput>();
+    const proceed = deferred<void>();
+    const watch = vi.spyOn(ActivityFeed.prototype, 'watch');
+    const peers: Awaited<ReturnType<typeof openActivity>>[] = [];
+    controlledPlan = async (input) => {
+      input.onActivity?.({ stage: 'reference', title: 'Проверяю референс' });
+      input.onActivity?.({
+        stage: 'planning', title: 'Контрольная заметка', detail: 'Ширина 800 мм', updateKey: 'note',
+      });
+      entered.resolve(input);
+      await proceed.promise;
+      return { kind: 'propose', text: 'Редакция готова.', spec: original };
+    };
+    try {
+      const created = await send('POST', '/api/web/projects', alice, { name: 'Ход сборки' });
+      const { id } = created.json().project;
+      const request = await send('POST', `${url(id)}/messages`, alice, { text: 'Соберите шкаф' }, {
+        'idempotency-key': randomUUID(),
+      });
+      const pending = request.json();
+      expect(pending.project.status).toBe('pending');
+      expect(pending.project.activeTurnId).toBe(pending.turn.id);
+      const turnId = pending.turn.id;
+      const path = `${url(id)}/turns/${turnId}/activity`;
+      const input = await entered.promise;
+      expect((await send('GET', path)).statusCode).toBe(401);
+      expect((await send('GET', path, bob)).statusCode).toBe(404);
+      expect((await send('GET', `${url(randomUUID())}/turns/${turnId}/activity`, alice)).statusCode).toBe(404);
+      expect((await send('GET', `${url(id)}/turns/${randomUUID()}/activity`, alice)).statusCode).toBe(404);
+
+      const first = await openActivity(eventOrigin + path, alice);
+      peers.push(first);
+      const snapshot = activityFrame(await first.read());
+      expect(snapshot).toMatchObject({ turnId, startedAt: pending.project.activeTurnStartedAt });
+      expect(new Date(snapshot.startedAt).toISOString()).toBe(snapshot.startedAt);
+      expect(snapshot.steps.map((step) => step.stage)).toEqual(['queue', 'context', 'planning', 'reference', 'planning']);
+      const note = snapshot.steps.find((step) => step.title === 'Контрольная заметка')!;
+      expect(note.detail).toBe('Ширина 800 мм');
+      expect(note).not.toHaveProperty('updateKey');
+      input.onActivity?.({
+        stage: 'planning', title: 'Контрольная заметка', detail: 'Ширина\u0000 800 мм и 2 секции', updateKey: 'note',
+      });
+      const updated = activityFrame(await first.read());
+      expect(updated.sequence).toBeGreaterThan(snapshot.sequence);
+      expect(updated.steps).toHaveLength(snapshot.steps.length);
+      expect(updated.steps.at(-1)).toMatchObject({ seq: note.seq, at: note.at, detail: 'Ширина 800 мм и 2 секции' });
+      const pendingProject = (await send('GET', url(id), alice)).json().project;
+      expect(pendingProject.messages.map((message: { role: string }) => message.role)).toEqual(['user']);
+      expect(pendingProject.revisions).toHaveLength(0);
+
+      const subscription = watch.mock.results.at(-1)?.value;
+      const detach = vi.spyOn(subscription!, 'detach');
+      first.close();
+      await vi.waitFor(() => expect(detach).toHaveBeenCalledTimes(1));
+      for (let i = 0; i < 35; i++) {
+        input.onActivity?.({ stage: 'validation', title: `Проверка ${i}`, detail: 'x'.repeat(350) });
+      }
+      const second = await openActivity(eventOrigin + path, alice);
+      peers.push(second);
+      const resumed = activityFrame(await second.read());
+      expect(resumed.sequence).toBeGreaterThan(updated.sequence);
+      expect(resumed.steps).toHaveLength(32);
+      expect(resumed.steps.at(-1)).toMatchObject({ stage: 'validation', title: 'Проверка 34', detail: 'x'.repeat(300) });
+
+      const active = watch.mock.results.at(-1)?.value;
+      proceed.resolve();
+      const frames: LiveFrame[] = [];
+      for (let item = await second.read(); item; item = await second.read()) frames.push(item);
+      expect(frames.filter((item) => item.event === 'done')).toEqual([{ event: 'done', data: { turnId } }]);
+      expect(frames.at(-1)?.event).toBe('done');
+      const latestActivity = frames.filter((item) => item.event === 'activity').at(-1);
+      expect(latestActivity?.data.steps.map((step) => step.stage)).toEqual(expect.arrayContaining(['compile', 'export', 'save']));
+      expect(active?.snapshot().steps).toEqual([]);
+
+      const final = (await send('GET', url(id), alice)).json().project;
+      expect(final.status).toBe('ready');
+      expect(final).not.toHaveProperty('activeTurnId');
+      expect(final).not.toHaveProperty('activeTurnStartedAt');
+      expect(final.messages.filter((message: { role: string }) => message.role === 'assistant')).toHaveLength(1);
+      expect(final.messages.at(-1).text).toBe('Редакция готова.');
+      const completed = await send('GET', path, alice);
+      expect(completed.body).toBe(`event: done\ndata: ${JSON.stringify({ turnId })}\n\n`);
+      const stored = await pool.query('SELECT request,reply_text FROM web_turns WHERE id=$1', [turnId]);
+      expect(JSON.stringify(stored.rows)).not.toContain('Контрольная заметка');
+      expect(JSON.stringify(stored.rows)).not.toContain('Проверка 34');
+    } finally {
+      proceed.resolve();
+      controlledPlan = undefined;
+      for (const stream of peers) stream.close();
+      watch.mockRestore();
+    }
+  });
+
+  it.each(['error', 'clarify'] as const)('закрывает поток после фиксации статуса %s и прекращает выдачу отозванной сессии', async (status) => {
+    const entered = deferred<void>();
+    const proceed = deferred<void>();
+    const peers: Awaited<ReturnType<typeof openActivity>>[] = [];
+    controlledPlan = async (input) => {
+      input.onActivity?.({ stage: 'review', title: 'Проверяю результат' });
+      entered.resolve();
+      await proceed.promise;
+      if (status === 'error') throw Object.assign(new Error('Сборка невозможна.'), { code: 'MODEL_INVALID' });
+      return { kind: 'clarify', text: 'Уточните глубину шкафа.' };
+    };
+    try {
+      const project = (await send('POST', '/api/web/projects', alice, { name: 'Терминальное состояние' })).json().project;
+      const response = await send('POST', `${url(project.id)}/messages`, alice, { text: 'Проверьте проект' }, {
+        'idempotency-key': randomUUID(),
+      });
+      const turnId = response.json().turn.id;
+      const path = `${url(project.id)}/turns/${turnId}/activity`;
+      await entered.promise;
+      const otherSession = sessionCookie((await send('POST', '/api/web/session', undefined, { token: aliceInvite })).headers['set-cookie']);
+      const revoked = await openActivity(eventOrigin + path, otherSession);
+      peers.push(revoked);
+      activityFrame(await revoked.read());
+      expect((await send('DELETE', '/api/web/session', otherSession)).statusCode).toBe(200);
+      expect(await revoked.read()).toBeNull();
+      expect((await send('GET', path, otherSession)).statusCode).toBe(401);
+      const live = await openActivity(eventOrigin + path, alice);
+      peers.push(live);
+      activityFrame(await live.read());
+      proceed.resolve();
+      const frames: LiveFrame[] = [];
+      for (let item = await live.read(); item; item = await live.read()) frames.push(item);
+      expect(frames.filter((item) => item.event === 'done')).toEqual([{ event: 'done', data: { turnId } }]);
+      const final = await waitProject(alice, project.id, status);
+      expect(final).not.toHaveProperty('activeTurnId');
+      expect(final).not.toHaveProperty('activeTurnStartedAt');
+      expect((await send('GET', path, alice)).body).toBe(`event: done\ndata: ${JSON.stringify({ turnId })}\n\n`);
+      const assistant = final.messages.filter((message: { role: string }) => message.role === 'assistant');
+      if (status === 'error') {
+        expect(assistant).toHaveLength(0);
+        expect(final.error).toBe('Сборка невозможна.');
+      } else {
+        expect(assistant).toMatchObject([{ text: 'Уточните глубину шкафа.' }]);
+      }
+    } finally {
+      proceed.resolve();
+      controlledPlan = undefined;
+      for (const stream of peers) stream.close();
+    }
+  });
+
+  it('сбрасывает старый снимок при перехвате аренды и принимает done только от нового владельца', async () => {
+    const attempts = [0, 1].map(() => ({ entered: deferred<WebTurnInput>(), proceed: deferred<void>() }));
+    let pass = 0;
+    let stream: Awaited<ReturnType<typeof openActivity>> | undefined;
+    controlledPlan = async (input) => {
+      const number = pass++;
+      input.onActivity?.({ stage: 'planning', title: number ? 'Новая попытка' : 'Старая попытка' });
+      attempts[number].entered.resolve(input);
+      await attempts[number].proceed.promise;
+      return { kind: 'propose', text: number ? 'Новая попытка завершилась.' : 'Старый ответ.', spec: original };
+    };
+    try {
+      const project = (await send('POST', '/api/web/projects', alice, { name: 'Повторная аренда' })).json().project;
+      const response = await send('POST', `${url(project.id)}/messages`, alice, { text: 'Соберите проект' }, {
+        'idempotency-key': randomUUID(),
+      });
+      const turnId = response.json().turn.id;
+      const path = `${url(project.id)}/turns/${turnId}/activity`;
+      const old = await attempts[0].entered.promise;
+      const store = new WebStore(pool);
+      const oldJob = (await pool.query<Job>(
+        'SELECT id,project_id,request,lease_token,lease_until,created_at,attempts FROM web_turns WHERE id=$1', [turnId],
+      )).rows[0];
+      const openReceipt = { id: randomUUID(), providerId: 'opencode-go' as const, modelId: 'lease-fixture',
+        stage: 'planning' as const, startedAt: new Date().toISOString(), status: 'running' as const };
+      await store.writeProviderReceipt(oldJob, openReceipt);
+      stream = await openActivity(eventOrigin + path, alice);
+      const initial = activityFrame(await stream.read());
+      expect(initial.steps.at(-1)?.title).toBe('Старая попытка');
+      await pool.query("UPDATE web_turns SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1", [turnId]);
+      const replacement = await attempts[1].entered.promise;
+      expect((await send('GET', `${url(project.id)}/turns/${turnId}/receipt`, alice)).json().calls).toMatchObject([
+        { id: openReceipt.id, status: 'failed', errorCode: 'PROVIDER_INTERRUPTED' },
+      ]);
+      await expect(store.writeProviderReceipt(oldJob, { ...openReceipt, status: 'completed', validation: 'command-validated',
+        finishedAt: new Date().toISOString() })).rejects.toThrow('no longer owns');
+      let current: ActivitySnapshot;
+      do {
+        current = activityFrame(await stream.read());
+      } while (current.steps.at(-1)?.title !== 'Новая попытка');
+      expect(current.sequence).toBeGreaterThan(initial.sequence);
+      expect(current.steps.some((step) => step.title === 'Старая попытка')).toBe(false);
+
+      old.onActivity?.({ stage: 'review', title: 'Просроченный статус' });
+      attempts[0].proceed.resolve();
+      replacement.onActivity?.({ stage: 'review', title: 'Новый владелец выполняет проверку' });
+      const verified = activityFrame(await stream.read());
+      expect(verified.steps.at(-1)?.title).toBe('Новый владелец выполняет проверку');
+      expect(verified.steps.some((step) => step.title === 'Просроченный статус')).toBe(false);
+      attempts[1].proceed.resolve();
+      const remaining: LiveFrame[] = [];
+      for (let item = await stream.read(); item; item = await stream.read()) remaining.push(item);
+      expect(remaining.filter((item) => item.event === 'done')).toEqual([{ event: 'done', data: { turnId } }]);
+      const final = await waitProject(alice, project.id, 'ready');
+      expect(final.messages.at(-1).text).toBe('Новая попытка завершилась.');
+      expect(final.revisions).toHaveLength(1);
+    } finally {
+      for (const attempt of attempts) attempt.proceed.resolve();
+      controlledPlan = undefined;
+      stream?.close();
+    }
+  });
+
+  it('даёт done без снимка, если сборка завершилась между чтением статуса и подпиской', async () => {
+    const releasePlan = deferred<void>(), statusRead = deferred<void>(), allowConnection = deferred<void>();
+    const read = WebStore.prototype.activityTurn;
+    const spy = vi.spyOn(WebStore.prototype, 'activityTurn').mockImplementationOnce(async function (
+      this: WebStore, ...args: Parameters<WebStore['activityTurn']>
+    ) {
+      const status = await read.apply(this, args);
+      statusRead.resolve();
+      await allowConnection.promise;
+      return status;
+    });
+    let peer: Awaited<ReturnType<typeof openActivity>> | undefined;
+    controlledPlan = async () => {
+      await releasePlan.promise;
+      return { kind: 'answer', text: 'Ответ сохранён.' };
+    };
+    try {
+      const project = (await send('POST', '/api/web/projects', alice, { name: 'Подключение во время commit' })).json().project;
+      const request = await send('POST', `${url(project.id)}/messages`, alice, { text: 'Ответьте на вопрос' }, {
+        'idempotency-key': randomUUID(),
+      });
+      const turnId = request.json().turn.id;
+      const connecting = openActivity(`${eventOrigin}${url(project.id)}/turns/${turnId}/activity`, alice);
+      await statusRead.promise;
+      releasePlan.resolve();
+      await waitProject(alice, project.id, 'ready');
+      allowConnection.resolve();
+      peer = await connecting;
+      expect(await peer.read()).toEqual({ event: 'done', data: { turnId } });
+      expect(await peer.read()).toBeNull();
+    } finally {
+      releasePlan.resolve();
+      allowConnection.resolve();
+      controlledPlan = undefined;
+      peer?.close();
+      spy.mockRestore();
+    }
+  });
+
+  it('закрывает активный SSE при остановке сервера до завершения рабочего задания', async () => {
+    const releasePlan = deferred<void>();
+    let peer: Awaited<ReturnType<typeof openActivity>> | undefined;
+    let closing: Promise<unknown> | undefined;
+    controlledPlan = async () => {
+      await releasePlan.promise;
+      return { kind: 'answer', text: 'Ответ сохранён.' };
+    };
+    try {
+      const project = (await send('POST', '/api/web/projects', alice, { name: 'Остановка сервера' })).json().project;
+      const request = await send('POST', `${url(project.id)}/messages`, alice, { text: 'Ответьте на вопрос' }, {
+        'idempotency-key': randomUUID(),
+      });
+      const turnId = request.json().turn.id;
+      peer = await openActivity(`${eventOrigin}${url(project.id)}/turns/${turnId}/activity`, alice);
+      activityFrame(await peer.read());
+      closing = app.close();
+      expect(await peer.read()).toBeNull();
+    } finally {
+      releasePlan.resolve();
+      controlledPlan = undefined;
+      peer?.close();
+      if (closing) {
+        await closing;
+        await start();
+      }
+    }
+  });
+
+  it('повторяет только последний неудавшийся ход и сохраняет сообщение, вложение и редакции', async () => {
+    const owner = sessionCookie((await send('POST', '/api/web/session', undefined, { token: aliceInvite })).headers['set-cookie']);
+    const other = sessionCookie((await send('POST', '/api/web/session', undefined, { token: bobInvite })).headers['set-cookie']);
+    const projectId = (await send('POST', '/api/web/projects', owner, { name: 'Повтор той же правки' })).json().project.id;
+    const originalMessage = await send('POST', `${url(projectId)}/messages`, owner, { text: 'Исходный шкаф' }, {
+      'idempotency-key': randomUUID(),
+    });
+    const initial = await waitProject(owner, projectId, 'ready');
+    const revision = initial.revisions[0];
+    const originalArtifact = (await send('GET', revision.bazis.url, owner)).rawPayload;
+    const observed: WebTurnInput[] = [];
+    let successful = false;
+    controlledPlan = async (input) => {
+      observed.push(input);
+      if (successful) return { kind: 'propose', text: 'Правка выполнена', spec: { ...original, name: 'Обновлённый шкаф' } };
+      if (observed.length === 1) throw Object.assign(new Error('Поле frontMilling отсутствует в JSON инструмента.'), { code: 'MODEL_INVALID' });
+      throw Object.assign(new Error('Истекло время ответа OpenCode Go.'), { code: 'PROVIDER_TIMEOUT' });
+    };
+    try {
+      const text = 'Исправьте фасад по фото.';
+      const form = new FormData();
+      form.set('text', text);
+      form.set('modelId', glm.id);
+      form.append('images', new Blob([Buffer.from(image, 'base64')], { type: 'image/png' }), 'face.png');
+      const body = new Request('http://localhost', { method: 'POST', body: form });
+      const sent = await send('POST', `${url(projectId)}/messages`, owner, Buffer.from(await body.arrayBuffer()), {
+        'idempotency-key': randomUUID(), 'content-type': body.headers.get('content-type')!,
+      });
+      expect(sent.statusCode).toBe(202);
+      const turnId = sent.json().turn.id;
+      const retry = `${url(projectId)}/turns/${turnId}/retry`;
+      const failed = await waitProject(owner, projectId, 'error');
+      expect(failed.retry).toEqual({ turnId, generation: 0 });
+      expect(failed.error).not.toMatch(/frontMilling|JSON/);
+      const message = failed.messages.at(-1);
+      expect(message).toMatchObject({ id: turnId, role: 'user', text });
+      expect(message.images).toHaveLength(1);
+      expect((await send('POST', retry, other, { generation: 0 })).statusCode).toBe(404);
+      expect((await send('POST', `${url(projectId)}/turns/${originalMessage.json().turn.id}/retry`, owner, { generation: 0 })).statusCode).toBe(409);
+
+      const attempts = await Promise.all([send('POST', retry, owner, { generation: 0 }), send('POST', retry, owner, { generation: 0 })]);
+      expect(attempts.map(result => result.json().turn.id)).toEqual([turnId, turnId]);
+      expect(attempts.every(result => [200, 202].includes(result.statusCode))).toBe(true);
+      const again = await waitProject(owner, projectId, 'error');
+      expect(again.retry).toEqual({ turnId, generation: 1 });
+      expect(again.error).toBe('Истекло время ответа OpenCode Go.');
+      expect(observed).toHaveLength(2);
+      expect(again.messages.at(-1)).toEqual(message);
+      expect(again.revisions.map((item: { id: string }) => item.id)).toEqual([revision.id]);
+
+      successful = true;
+      const accepted = await send('POST', retry, owner, { generation: 1 });
+      expect(accepted.statusCode).toBe(202);
+      const completed = await waitProject(owner, projectId, 'ready');
+      expect(completed.retry).toBeUndefined();
+      const user = completed.messages.filter((item: { id: string }) => item.id === turnId);
+      expect(user).toHaveLength(1);
+      expect(user[0]).toMatchObject({ ...message, modelId: glm.id });
+      expect(observed).toHaveLength(3);
+      for (const input of observed) {
+        expect(input.text).toBe(text);
+        expect(input.modelId).toBe(glm.id);
+        expect(input.images).toMatchObject([{ name: 'face.png', data: image }]);
+      }
+      expect(completed.revisions.map((item: { number: number }) => item.number)).toEqual([2, 1]);
+      expect((await send('GET', revision.bazis.url, owner)).rawPayload).toEqual(originalArtifact);
+      expect((await send('POST', retry, owner, { generation: 1 })).statusCode).toBe(200);
+      expect((await send('POST', retry, owner, { generation: 0 })).statusCode).toBe(409);
+      expect(observed).toHaveLength(3);
+    } finally {
+      controlledPlan = undefined;
+    }
+  });
+
+  it('переиспользует общий демопроект, сохраняет его редакции и очищает только истёкшие копии', async () => {
+    const sessions = await pool.query('SELECT count(*)::int AS count FROM web_sessions');
+    const visits = await Promise.all(Array.from({ length: 8 }, () => send('POST', '/api/web/demo')));
+    const ids = new Set(visits.map((visit) => visit.json().project.id));
+    expect(ids.size).toBe(1);
+    expect((await pool.query('SELECT count(*)::int AS count FROM web_sessions')).rows).toEqual(sessions.rows);
+    const id = visits[0].json().project.id;
+    const marker = sessionCookie(visits[0].headers['set-cookie']);
+    const demo = await waitProject(marker, id, 'ready');
+    expect(demo.revisions).toHaveLength(1);
+    expect(demo.messages.every((message: { modelId?: string }) => !message.modelId)).toBe(true);
+    const oldFileUrl = demo.revisions[0].bazis.url;
+    const oldFile = (await send('GET', oldFileUrl, marker)).rawPayload;
+    expect((await send('POST', `${url(id)}/messages`, marker, { text: 'Правка' }, { 'idempotency-key': randomUUID() })).statusCode).toBe(403);
+    expect((await send('GET', url(id), bob)).statusCode).toBe(404);
+
+    const oldOwner = `demo:${randomUUID()}`;
+    const oldToken = randomBytes(32).toString('base64url');
+    const legacy = await pool.query(
+      "INSERT INTO web_projects (owner_key,name,is_demo) VALUES ($1,'Прежний образец',true) RETURNING id", [oldOwner],
+    );
+    await pool.query(
+      "INSERT INTO web_sessions (token_hash,owner_key,expires_at) VALUES ($1,$2,now()+interval '1 hour')",
+      [digest(oldToken), oldOwner],
+    );
+    await app.close();
+    await start(2);
+    const legacyId = legacy.rows[0].id;
+    const legacyCookie = `pero_web_session=${oldToken}`;
+    expect((await send('GET', url(legacyId), legacyCookie)).statusCode).toBe(200);
+
+    const resumed = await send('POST', '/api/web/demo');
+    expect(resumed.json().project.id).toBe(id);
+    const current = await waitProject(marker, id, 'ready');
+    expect(current.revisions.map((revision: { number: number }) => revision.number)).toEqual([2, 1]);
+    expect((await send('GET', oldFileUrl, marker)).rawPayload).toEqual(oldFile);
+    expect(current.revisions[0].scene.bounds.max[0]).toBe(800);
+
+    await pool.query("UPDATE web_sessions SET expires_at=now()-interval '1 second' WHERE token_hash=$1", [digest(oldToken)]);
+    expect((await send('GET', url(legacyId), legacyCookie)).statusCode).toBe(401);
+    await app.close();
+    await start(2);
+    expect((await pool.query('SELECT id FROM web_projects WHERE id=$1', [legacyId])).rowCount).toBe(0);
+    expect((await send('GET', url(id), marker)).statusCode).toBe(200);
+  });
+});

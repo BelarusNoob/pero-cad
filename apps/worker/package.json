@@ -1,0 +1,17 @@
+{
+  "name": "@bazis/worker",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/main.ts",
+  "dependencies": {
+    "@bazis/contracts": "*",
+    "@bazis/geometry": "*",
+    "@bazis/catalogs": "*",
+    "@bazis/domain": "*",
+    "@bazis/validation": "*",
+    "@bazis/bazis": "*",
+    "@bazis/storage": "*",
+    "pg": "^8.13.0"
+  },
+  "devDependencies": { "tsx": "*" }
+}

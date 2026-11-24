@@ -1,0 +1,14 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "declaration": false,
+    "declarationMap": false
+  },
+  "include": [
+    "../../apps/api/src/**/*.ts",
+    "../../apps/worker/src/**/*.ts",
+    "../../packages/*/src/**/*.ts",
+    "../../scripts/*.ts"
+  ]
+}

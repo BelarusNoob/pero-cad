@@ -1,0 +1,82 @@
+import type { Panel, Scene, Segment, Solid, Vec3 } from './types';
+
+export type View = 'iso' | 'front' | 'left' | 'side' | 'top';
+
+export const views: { id: View; label: string }[] = [
+  { id: 'iso', label: 'Изометрия' },
+  { id: 'front', label: 'Спереди' },
+  { id: 'left', label: 'Слева' },
+  { id: 'side', label: 'Справа' },
+  { id: 'top', label: 'Сверху' },
+];
+
+export const sceneParts = (scene: Scene): (Panel | Solid)[] => [...scene.panels, ...(scene.solids ?? [])];
+
+export function bounds(scene: Scene) {
+  const min: Vec3 = scene.bounds?.min ?? [Infinity, Infinity, Infinity];
+  const max: Vec3 = scene.bounds?.max ?? [-Infinity, -Infinity, -Infinity];
+  if (!scene.bounds) {
+    for (const panel of sceneParts(scene)) {
+      for (let axis = 0; axis < 3; axis++) {
+        min[axis] = Math.min(min[axis], panel.min[axis]);
+        max[axis] = Math.max(max[axis], panel.max[axis]);
+      }
+    }
+  }
+  const size: Vec3 = [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+  return { min, max, size };
+}
+
+export function floorY(scene: Scene, bottom: number): number {
+  return Number.isFinite(scene.floorY) ? scene.floorY! : Math.min(0, bottom);
+}
+
+export function cameraDirection(scene: Scene, view: View): Vec3 {
+  if (view === 'front') return [0, 0, 1];
+  if (view === 'left') return [-1, 0, 0];
+  if (view === 'side') return [1, 0, 0];
+  if (view === 'top') return [0, 1, .00001];
+  const round = scene.panels.find(panel => (panel.bend?.arcDegrees ?? 0) > 180 &&
+    scene.solids?.some(solid => solid.moduleId === panel.moduleId && solid.geometry.kind !== 'extrusion'));
+  if (round?.bend) {
+    const drawer = scene.motions?.find(motion => motion.kind === 'drawer' && motion.tracks.some(track => track.partIds.includes(round.id)));
+    const wall = scene.panels.find(panel => panel.id === `${round.moduleId}~fixed_wall` && panel.bend);
+    const savedOpen = drawer ? drawer.base === 1 : !!wall?.bend && Math.abs(round.bend.center[1] - wall.bend.center[1]) > 40;
+    const azimuth = (savedOpen ? 25 : -24) * Math.PI / 180;
+    const elevation = (savedOpen ? 13 : 11) * Math.PI / 180;
+    return [Math.sin(azimuth) * Math.cos(elevation), Math.sin(elevation), Math.cos(azimuth) * Math.cos(elevation)];
+  }
+  const bottom = bounds(scene).min[1];
+  return bottom - floorY(scene, bottom) > 1 ? [-.83, .68, 1.57] : [1.13, .78, 1.57];
+}
+
+export const panelAxes = (plane: Panel['plane']): [number, number, number] =>
+  plane === 'xy' ? [0, 1, 2] : plane === 'xz' ? [0, 2, 1] : [1, 2, 0];
+
+export function partGroup(part: Panel | Solid, scene: Scene): 'board' | 'front' | 'back' | 'component' {
+  const materialKind = scene.materials.find(material => material.id === part.materialId)?.kind;
+  if ('geometry' in part) return 'component';
+  if (materialKind === 'front' || ['facade', 'front', 'door', 'drawer-front'].includes(part.role ?? '')) return 'front';
+  if (materialKind === 'back' || part.role === 'back' || part.role === 'back_panel') return 'back';
+  return 'board';
+}
+
+export function groupHierarchy(parents: ReadonlyMap<string, string | undefined>, id: string | undefined): string[] {
+  const hierarchy = new Set<string>();
+  while (id && !hierarchy.has(id)) {
+    hierarchy.add(id);
+    id = parents.get(id);
+  }
+  return [...hierarchy];
+}
+
+export function arcAngles(segment: Extract<Segment, { type: 'arc' }>) {
+  const [x, y] = segment.center;
+  const start = Math.atan2(segment.start[1] - y, segment.start[0] - x);
+  const end = Math.atan2(segment.end[1] - y, segment.end[0] - x);
+  const radius = Math.hypot(segment.start[0] - x, segment.start[1] - y);
+  const period = 2 * Math.PI;
+  const magnitude = segment.clockwise ? (start - end + period) % period : (end - start + period) % period;
+  const sweep = (magnitude || period) * (segment.clockwise ? -1 : 1);
+  return { start, end: start + sweep, radius, sweep };
+}

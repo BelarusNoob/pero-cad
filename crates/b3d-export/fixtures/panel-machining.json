@@ -1,0 +1,20 @@
+{
+  "units": "mm",
+  "name": "Панель с кромкой и отверстиями",
+  "modules": [{ "id": "panel-module", "name": "Панель PERO" }],
+  "materials": [
+    { "id": "oak", "name": "ЛДСП Дуб", "color": "#BA9368" },
+    { "id": "edge-oak", "name": "Кромка ABS Дуб", "color": "#AB7E50" }
+  ],
+  "panels": [
+    {
+      "id": "panel", "moduleId": "panel-module", "name": "Панель", "materialId": "oak", "plane": "xy", "min": [0, 0, 0], "max": [200, 100, 18],
+      "edges": [{ "segmentIndex": 2, "materialId": "edge-oak", "thickness": 1, "width": 22 }],
+      "holes": [
+        { "center": [50, 38], "diameter": 8, "depth": 10, "face": "min" },
+        { "center": [100, 50], "diameter": 12, "depth": 8, "face": "max" },
+        { "center": [150, 62], "diameter": 10, "depth": 18, "face": "min" }
+      ]
+    }
+  ]
+}

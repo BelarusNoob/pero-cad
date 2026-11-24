@@ -1,0 +1,112 @@
+import type { KitchenRun } from './kitchen-layout.js';
+import type { SourceNote } from './reference-context.js';
+
+type RequirementNote = { role: SourceNote['role']; requirements: readonly string[] };
+type MeasurementNote = RequirementNote & { measured?: readonly SourceNote['measured'][number][] };
+
+const words: Record<string, number> = {
+  ноль: 0, один: 1, два: 2, две: 2, двумя: 2, три: 3, тремя: 3, четыре: 4, четырьмя: 4,
+  пять: 5, пятью: 5, шесть: 6, семь: 7, восемь: 8, девять: 9, десять: 10, одиннадцать: 11,
+  двенадцать: 12, тринадцать: 13, четырнадцать: 14, пятнадцать: 15, шестнадцать: 16,
+  семнадцать: 17, восемнадцать: 18, девятнадцать: 19, двадцать: 20,
+};
+const number = `(?:[0-9]{1,3}|${Object.keys(words).join('|')})`;
+const adjective = '(?:выдвижн|обычн|стандартн|нижн|внутренн|мебельн|кухонн)[а-я]*';
+const drawer = 'ящик(?:ами|ах|ам|ов|а|и)?';
+const start = '(?<![\\p{L}\\p{N}])';
+const end = '(?![\\p{L}\\p{N}])';
+const countFirst = `${start}(?<count>${number})(?:\\s+шт\\.?)?\\s+(?:${adjective}\\s+){0,3}${drawer}${end}`;
+const drawerFirst = `${start}ящик(?:а|ов|и)?${end}(?:\\s+[a-z][a-z0-9-]{1,18}${end})?[\\s:—–=-]+(?<count>${number})${end}`;
+const specification = /^(?:тз|по тз|карточка\s+(?:тз|комплектации)|спецификация)\s*[:—–-]/u;
+
+function normalized(text: string) {
+  return text.normalize('NFKC').toLowerCase().replace(/ё/g, 'е');
+}
+function isSpecificationText(note: RequirementNote, value: string) {
+  return note.role === 'specification' || note.role === 'mixed' && specification.test(normalized(value).trim());
+}
+function sources(text: string, notes: readonly RequirementNote[]) {
+  return [text, ...notes.flatMap(note => note.requirements.filter(value => isSpecificationText(note, value)))];
+}
+function clauses(text: string) {
+  return normalized(text).replace(/шт\.(?=\s|$)/gu, 'шт').split(/[\n;!?]+|(?<!\d)\.(?!\d)/u);
+}
+
+function scope(text: string) {
+  const options: [RegExp, string][] = [
+    [/(?<![а-я])остров[аеуы]?(?![а-я])/u, 'island'], [/нижн[а-я]*\s+(?:ярус|ряд|шкаф)/u, 'lower'],
+    [/верхн[а-я]*\s+(?:ярус|ряд|шкаф)/u, 'upper'], [/слева|лев[а-я]*\s+(?:ряд|секци|половин)/u, 'left'],
+    [/справа|прав[а-я]*\s+(?:ряд|секци|половин)/u, 'right'],
+  ];
+  return options.filter(([pattern]) => pattern.test(text)).map(([, name]) => name);
+}
+
+type Count = { value: number; total: boolean; scopes: string[] };
+
+function candidateCounts(value: string): Count[] {
+  const results: Count[] = [];
+  for (const line of clauses(value)) {
+    const matches = [countFirst, drawerFirst].flatMap(pattern => [...line.matchAll(new RegExp(pattern, 'gu'))]);
+    for (const match of matches) {
+      const at = match.index ?? 0;
+      const before = line.slice(0, at).trimEnd();
+      const after = line.slice(at + match[0].length).trimStart();
+      const remainder = after.replace(/^шт(?:\s+|$)/u, '');
+      const localBefore = before.split(/[,;]|(?:^|\s)(?:и|а|плюс)\s+/u).at(-1) ?? '';
+      const total = /(?:^|\s)(?:всего|итого|суммарно|в сумме|общее количество)\s*[:=—–-]?\s*$/u.test(localBefore) ||
+        /(?:^|\s)общее\s+количество\s+ящик/u.test(line);
+      const qualifier = /(?:^|\s)(?:по|от|до|свыше|более|менее|больше|меньше|минимум|максимум|около|примерно|приблизительно|порядка|или|либо|не|двадцать|тридцать|сорок|пятьдесят|шестьдесят|семьдесят|восемьдесят|девяносто)\s*$/u;
+      if (qualifier.test(localBefore) || /\d\s*[-–—/,\.]\s*$|[~≈]\s*$/u.test(before) ||
+          /^[-–—/,\.]\s*\d|^(?:или|либо)\s|^\+|^(?:мм|см|руб|₽|%)(?![а-я])/u.test(after)) continue;
+      if (/(?:^|\s)(?:можно|например|возможно)(?:\s|$)|(?:^|\s)вариант(?:\s+с)?\s*$/u.test(localBefore)) continue;
+      if (/(?:мусор|ведр|сортиров|кофемашин|колонн|лоток|сушк)/u.test(localBefore) ||
+          /^(?:для|под|в)\s+(?:(?:встроенн|выдвижн|мусорн|высок)[а-я]*\s+){0,2}(?:мусор|ведр|сортиров|кофемашин|колонн|лотк|сушк)/u.test(remainder)) continue;
+      if (!total && (/^\s*(?:в\s+кажд|на\s+(?:кажд|модул|шкаф|секци)|из\s+расчета)/u.test(remainder) ||
+          /(?:в\s+кажд[а-я]*\s+|на\s+кажд[а-я]*\s+)[^,;]*$/u.test(localBefore))) continue;
+      const token = match.groups!.count;
+      results.push({ value: words[token] ?? Number(token), total, scopes: scope(localBefore + ' ' + after.split(/[,:]/u)[0]) });
+    }
+  }
+  return results;
+}
+
+function single(values: number[]): number | undefined {
+  const distinct = new Set(values);
+  return distinct.size === 1 ? values[0] : undefined;
+}
+
+export function requiredDrawerCount(userText: string, notes: readonly RequirementNote[]): number | undefined {
+  const counts = sources(userText, notes).flatMap(candidateCounts);
+  const totals = counts.filter(c => c.total);
+  if (totals.length) return single([...totals, ...counts.filter(c => !c.scopes.length)].map(c => c.value));
+  const scopes = new Set(counts.flatMap(c => c.scopes));
+  return scopes.size > 1 ? undefined : single(counts.map(c => c.value));
+}
+
+export function ordinaryDrawers(run: Pick<KitchenRun, 'modules'>): number {
+  let total = 0;
+  for (const module of run.modules) {
+    const sections = (module.zones ?? [module]).filter(section => section.kind === 'drawers' || section.kind === 'doors');
+    for (const section of sections) total += section.drawers ?? (section.kind === 'drawers' ? 3 : 0);
+    if (!module.zones || module.drawers === undefined) continue;
+    const dedicated = sections.filter(section => section.kind === 'drawers' || section.drawers !== undefined);
+    const candidates = dedicated.length ? dedicated : sections;
+    // The compiler only transfers a parent count to a single unassigned drawer section.
+    if (candidates.length === 1 && candidates[0].drawers === undefined)
+      total += module.drawers - (candidates[0].kind === 'drawers' ? 3 : 0);
+  }
+  return total;
+}
+
+const column = '(?:(?:высок[а-я]*\\s+)?выдвижн[а-я]*(?:\\s+высок[а-я]*)?\\s+колонн[а-я]*)';
+const width = new RegExp(`(?:ширин[а-я]*\\s+${column}|${column}\\s+ширин[а-я]*)\\s*[:=—–-]?\\s*([0-9]{1,5}(?:[.,][0-9]+)?)\\s*мм${end}`, 'gu');
+
+export function requiredPulloutColumnWidth(userText: string, notes: readonly MeasurementNote[]): number | undefined {
+  const written = sources(userText, notes).flatMap(text => Array.from(normalized(text).matchAll(width), match => Number(match[1].replace(',', '.'))));
+  const measured = notes.flatMap(note => (note.measured ?? []).flatMap(({ label, mm }) => {
+    const value = normalized(label);
+    return isSpecificationText(note, label) && /ширин/u.test(value) && !/высот|глубин|толщин|длин/u.test(value) &&
+      new RegExp(column, 'u').test(value) ? [mm] : [];
+  }));
+  return single([...written, ...measured].filter(value => Number.isFinite(value) && value > 0));
+}

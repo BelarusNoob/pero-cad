@@ -1,0 +1,45 @@
+FROM rust:1.95-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS cad
+WORKDIR /build
+COPY crates/b3d-export/Cargo.toml crates/b3d-export/Cargo.lock ./
+RUN mkdir src && printf 'fn main() {}\n' > src/main.rs && cargo build --release --locked
+COPY crates/b3d-export/src/ ./src/
+COPY crates/b3d-export/fixtures/*.json ./fixtures/
+COPY crates/b3d-export/LICENSE-DOWEL crates/b3d-export/NOTICE-DOWEL.md ./
+RUN touch src/main.rs && cargo build --release --locked
+
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS dependencies
+WORKDIR /app
+COPY package.json package-lock.json ./
+COPY apps/api/package.json ./apps/api/
+COPY apps/web/package.json ./apps/web/
+COPY apps/worker/package.json ./apps/worker/
+COPY packages/bazis/package.json ./packages/bazis/
+COPY packages/catalogs/package.json ./packages/catalogs/
+COPY packages/contracts/package.json ./packages/contracts/
+COPY packages/domain/package.json ./packages/domain/
+COPY packages/geometry/package.json ./packages/geometry/
+COPY packages/opencode/package.json ./packages/opencode/
+COPY packages/storage/package.json ./packages/storage/
+COPY packages/validation/package.json ./packages/validation/
+COPY packages/web-model/package.json ./packages/web-model/
+RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
+
+FROM dependencies AS site
+COPY tsconfig*.json ./
+COPY apps/ ./apps/
+COPY packages/ ./packages/
+RUN npm run build --workspace @bazis/web
+
+FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
+WORKDIR /app
+ENV NODE_ENV=production BAZIS_B3D_EXPORTER=/usr/local/bin/pero-b3d-export
+COPY --from=site /app /app
+COPY --from=cad /build/target/release/pero-b3d-export /usr/local/bin/pero-b3d-export
+COPY --from=cad /build/LICENSE-DOWEL /build/NOTICE-DOWEL.md /usr/share/doc/pero-b3d-export/
+COPY --from=cad /build/fixtures/reference-tumba*.json /app/crates/b3d-export/fixtures/
+COPY scripts/web-live-check.mjs ./scripts/
+COPY scripts/acceptance/ ./scripts/acceptance/
+USER node
+EXPOSE 8787
+HEALTHCHECK --interval=20s --start-period=15s --timeout=4s CMD node -e "fetch('http://127.0.0.1:8787/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"
+CMD ["node","--import","tsx","apps/api/src/main.ts"]

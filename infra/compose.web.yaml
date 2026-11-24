@@ -1,0 +1,61 @@
+name: pero-cad-web
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?}
+      POSTGRES_USER: ${POSTGRES_USER:?}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?}
+    ports:
+      - "127.0.0.1:${POSTGRES_PORT:-55435}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 4s
+      timeout: 4s
+      retries: 15
+  web:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.web
+    env_file: ../.env.local
+    environment:
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: 5432
+      API_HOST: 0.0.0.0
+      API_PORT: 8787
+      BAZIS_B3D_EXPORTER: /usr/local/bin/pero-b3d-export
+      PERO_OPENCODE_URL: http://opencode:4096
+      PERO_OPENCODE_USERNAME: pero
+      PERO_OPENCODE_PASSWORD: ${PERO_OPENCODE_PASSWORD:?Run npm run web:setup}
+      PERO_TEXTURE_DIR: /catalog/textures
+    volumes:
+      - type: bind
+        source: ${PERO_TEXTURE_HOST_DIR:-../runtime/textures}
+        target: /catalog/textures
+        read_only: true
+    ports:
+      - "127.0.0.1:${API_PORT:-8787}:8787"
+    depends_on:
+      postgres:
+        condition: service_healthy
+  opencode:
+    build:
+      context: ..
+      dockerfile: infra/Dockerfile.opencode
+    init: true
+    environment:
+      OPENCODE_SERVER_USERNAME: pero
+      OPENCODE_SERVER_PASSWORD: ${PERO_OPENCODE_PASSWORD:?Run npm run web:setup}
+      # OpenCode 1.19.6 takes min(model.limit.output, this cap). Leave the model's own limit in control.
+      OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX: "9007199254740991"
+    tmpfs:
+      - /home/node/.local:uid=1000,gid=1000,mode=0700
+      - /home/node/.cache:uid=1000,gid=1000,mode=0700
+      - /home/node/.config:uid=1000,gid=1000,mode=0700
+      - /workspace:uid=1000,gid=1000,mode=0700
+    expose:
+      - "4096"
+volumes:
+  pgdata:

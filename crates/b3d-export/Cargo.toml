@@ -1,0 +1,15 @@
+[package]
+name = "pero-b3d-export"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+flate2 = "1.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["float_roundtrip"] }
+tempfile = { version = "3", default-features = false }
+
+[lints.rust]
+unsafe_code = "forbid"

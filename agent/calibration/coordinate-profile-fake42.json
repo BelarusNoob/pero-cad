@@ -1,0 +1,28 @@
+{
+  "nativeApiVersion": 42,
+  "createdAt": "2026-09-10T10:26:28.432Z",
+  "planes": [
+    {
+      "plane": "vert",
+      "thinAxis": "x",
+      "thicknessSign": "+",
+      "aAxis": "y",
+      "bAxis": "z"
+    },
+    {
+      "plane": "horiz",
+      "thinAxis": "y",
+      "thicknessSign": "+",
+      "aAxis": "x",
+      "bAxis": "z"
+    },
+    {
+      "plane": "front",
+      "thinAxis": "z",
+      "thicknessSign": "+",
+      "aAxis": "x",
+      "bAxis": "y"
+    }
+  ],
+  "verified": true
+}

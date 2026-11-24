@@ -1,0 +1,49 @@
+name: CAD registry retention
+
+on:
+  schedule:
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Delete only CAD package versions accepted by the retention audit
+        type: boolean
+        default: false
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  retain:
+    name: Retain three promoted OCI releases
+    if: github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: pero-cad-ghcr-release
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - run: bash scripts/ci/install-registry-tools.sh --oras
+      - name: Audit and retain the CAD packages
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APPLY_RETENTION: ${{ github.event_name == 'schedule' || inputs.apply }}
+        run: |
+          umask 077
+          install -d "$RUNNER_TEMP/pero-registry-auth"
+          export REGISTRY_AUTH_FILE="$RUNNER_TEMP/pero-registry-auth/config.json"
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin --registry-config "$REGISTRY_AUTH_FILE"
+          if [[ "$APPLY_RETENTION" == true ]]; then
+            python scripts/ci/registry.py cleanup --apply
+          else
+            python scripts/ci/registry.py cleanup
+          fi

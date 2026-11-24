@@ -1,0 +1,64 @@
+import type { FailedTurn, ModelCatalog, Project, ProjectSummary, Session } from './types';
+
+export class ApiError extends Error {
+  constructor(readonly status: number, message: string) {
+    super(message);
+  }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`/api/web${path}`, { cache: 'no-store', ...init });
+  const data = await response.json().catch(() => null);
+  if (!response.ok || data === null) {
+    throw new ApiError(response.status, typeof data?.error === 'string' ? data.error : 'Сервис временно недоступен.');
+  }
+  return data as T;
+}
+
+function json(body: unknown, idempotencyKey?: string): RequestInit {
+  return {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...(idempotencyKey && { 'Idempotency-Key': idempotencyKey }),
+    },
+    body: JSON.stringify(body),
+  };
+}
+
+export const api = {
+  session: (signal?: AbortSignal) => request<Session>('/session', { signal }),
+  signIn: (token: string) => request<Session>('/session', json({ token })),
+  signOut: () => request<Session>('/session', { method: 'DELETE' }),
+  list: (signal?: AbortSignal) => request<{ projects: ProjectSummary[] }>('/projects', { signal }),
+  project: (id: string, signal?: AbortSignal) => request<{ project: Project }>(`/projects/${encodeURIComponent(id)}`, { signal }),
+  create: (name: string) => request<{ project: Project }>('/projects', json({ name })),
+  demo: () => request<{ project: Project }>('/demo', { method: 'POST' }),
+  models: (signal?: AbortSignal) => request<ModelCatalog>('/models', { signal }),
+  send: (id: string, message: string, files: File[], key: string, modelId?: string) => {
+    const path = `/projects/${encodeURIComponent(id)}/messages`;
+    if (modelId && !files.length) return request<{ project: Project }>(path, json({ text: message, modelId }, key));
+    const form = new FormData();
+    form.append('text', message);
+    if (modelId) form.append('modelId', modelId);
+    for (const file of files) form.append('images', file);
+    return request<{ project: Project }>(path, {
+      method: 'POST',
+      body: form,
+      headers: { 'Idempotency-Key': key },
+    });
+  },
+  retryTurn: (id: string, { turnId, generation }: FailedTurn) =>
+    request<{ project: Project }>(`/projects/${encodeURIComponent(id)}/turns/${encodeURIComponent(turnId)}/retry`, json({ generation })),
+  changeMaterial: (id: string, baseRevisionId: string, fromId: string, toId: string, key: string) =>
+    request<{ project: Project }>(`/projects/${encodeURIComponent(id)}/materials`, json({ baseRevisionId, fromId, toId }, key)),
+};
+
+export function errorText(error: unknown): string {
+  return error instanceof ApiError ? error.message : 'Нет связи с сервисом. Повторите попытку.';
+}
+
+// The workspace also runs on private HTTP origins, where randomUUID is unavailable.
+export function actionKey(): string {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');
+}

@@ -1,0 +1,3632 @@
+{
+  "units": "mm",
+  "name": "Контрольная тумба PERO Ø430 × 440",
+  "modules": [
+    {
+      "id": "reference-tumba",
+      "name": "Контрольная тумба PERO Ø430 × 440"
+    }
+  ],
+  "materials": [
+    {
+      "id": "oak",
+      "name": "BAZIS_AUTO_DRAWER_OAK",
+      "color": "#92704A",
+      "kind": "front",
+      "unit": "м²"
+    },
+    {
+      "id": "plywood",
+      "name": "BAZIS_AUTO_DRAWER_PLYWOOD",
+      "color": "#1E1D1C",
+      "kind": "board",
+      "unit": "м²"
+    },
+    {
+      "id": "concrete",
+      "name": "BAZIS_AUTO_DRAWER_CONCRETE",
+      "color": "#B3B2AC",
+      "kind": "component"
+    },
+    {
+      "id": "steel",
+      "name": "BAZIS_AUTO_DRAWER_STEEL",
+      "color": "#1B1B1C",
+      "kind": "metal",
+      "unit": "м²"
+    },
+    {
+      "id": "plastic",
+      "name": "BAZIS_AUTO_DRAWER_PLASTIC",
+      "color": "#35393D",
+      "kind": "component"
+    },
+    {
+      "id": "leather",
+      "name": "BAZIS_AUTO_DRAWER_LEATHER",
+      "color": "#1D1B19",
+      "kind": "finish",
+      "unit": "м²"
+    }
+  ],
+  "bounds": {
+    "min": [
+      -215.0,
+      0.0,
+      -238.63483122917387
+    ],
+    "max": [
+      215.0,
+      440.0,
+      215.0
+    ]
+  },
+  "groups": [
+    {
+      "id": "drawer_group",
+      "name": "drawer_group",
+      "moduleId": "reference-tumba",
+      "translation": [
+        0,
+        0,
+        0
+      ],
+      "properties": {
+        "BAZIS_AUTO_ROLE": "drawer"
+      }
+    },
+    {
+      "id": "intermediate_group",
+      "name": "intermediate_group",
+      "moduleId": "reference-tumba",
+      "translation": [
+        0,
+        0,
+        0
+      ],
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy"
+      }
+    },
+    {
+      "id": "handle",
+      "name": "handle",
+      "moduleId": "reference-tumba",
+      "parentId": "drawer_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom reference-based sculpted handle"
+      }
+    },
+    {
+      "id": "rail_left_0",
+      "name": "rail_left_0",
+      "moduleId": "reference-tumba",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom nested U-profile dimensional proxy"
+      }
+    },
+    {
+      "id": "rail_left_1",
+      "name": "rail_left_1",
+      "moduleId": "reference-tumba",
+      "parentId": "intermediate_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom nested U-profile dimensional proxy"
+      }
+    },
+    {
+      "id": "rail_left_2",
+      "name": "rail_left_2",
+      "moduleId": "reference-tumba",
+      "parentId": "drawer_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom nested U-profile dimensional proxy"
+      }
+    },
+    {
+      "id": "rail_right_0",
+      "name": "rail_right_0",
+      "moduleId": "reference-tumba",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom nested U-profile dimensional proxy"
+      }
+    },
+    {
+      "id": "rail_right_1",
+      "name": "rail_right_1",
+      "moduleId": "reference-tumba",
+      "parentId": "intermediate_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom nested U-profile dimensional proxy"
+      }
+    },
+    {
+      "id": "rail_right_2",
+      "name": "rail_right_2",
+      "moduleId": "reference-tumba",
+      "parentId": "drawer_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom nested U-profile dimensional proxy"
+      }
+    },
+    {
+      "id": "screw_cabinet_left_fix_37",
+      "name": "screw_cabinet_left_fix_37",
+      "moduleId": "reference-tumba",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "https://publications.blum.com/2024/catalogue/en/428/; headD7/H1.5 proxy dimensions assumed"
+      }
+    },
+    {
+      "id": "screw_cabinet_left_fix_69",
+      "name": "screw_cabinet_left_fix_69",
+      "moduleId": "reference-tumba",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "https://publications.blum.com/2024/catalogue/en/428/; headD7/H1.5 proxy dimensions assumed"
+      }
+    },
+    {
+      "id": "screw_cabinet_left_fix_197",
+      "name": "screw_cabinet_left_fix_197",
+      "moduleId": "reference-tumba",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "https://publications.blum.com/2024/catalogue/en/428/; headD7/H1.5 proxy dimensions assumed"
+      }
+    },
+    {
+      "id": "rear_pin_left",
+      "name": "rear_pin_left",
+      "moduleId": "reference-tumba",
+      "parentId": "drawer_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom headed rear-hook pin proxy, NOT a screw or OEM hook CAD; 5.8mm pin in documented6mm rear bore,4mm plate+10mm insertion"
+      }
+    },
+    {
+      "id": "screw_clip_left_fix_5",
+      "name": "screw_clip_left_fix_5",
+      "moduleId": "reference-tumba",
+      "parentId": "drawer_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom 3.5x27 screw for provisional 12mm clip body and15mm wood engagement; validate against actual purchased T51.0501.20"
+      }
+    },
+    {
+      "id": "screw_clip_left_fix_15",
+      "name": "screw_clip_left_fix_15",
+      "moduleId": "reference-tumba",
+      "parentId": "drawer_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom 3.5x27 screw for provisional 12mm clip body and15mm wood engagement; validate against actual purchased T51.0501.20"
+      }
+    },
+    {
+      "id": "screw_cabinet_right_fix_37",
+      "name": "screw_cabinet_right_fix_37",
+      "moduleId": "reference-tumba",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "https://publications.blum.com/2024/catalogue/en/428/; headD7/H1.5 proxy dimensions assumed"
+      }
+    },
+    {
+      "id": "screw_cabinet_right_fix_69",
+      "name": "screw_cabinet_right_fix_69",
+      "moduleId": "reference-tumba",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "https://publications.blum.com/2024/catalogue/en/428/; headD7/H1.5 proxy dimensions assumed"
+      }
+    },
+    {
+      "id": "screw_cabinet_right_fix_197",
+      "name": "screw_cabinet_right_fix_197",
+      "moduleId": "reference-tumba",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "https://publications.blum.com/2024/catalogue/en/428/; headD7/H1.5 proxy dimensions assumed"
+      }
+    },
+    {
+      "id": "rear_pin_right",
+      "name": "rear_pin_right",
+      "moduleId": "reference-tumba",
+      "parentId": "drawer_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom headed rear-hook pin proxy, NOT a screw or OEM hook CAD; 5.8mm pin in documented6mm rear bore,4mm plate+10mm insertion"
+      }
+    },
+    {
+      "id": "screw_clip_right_fix_5",
+      "name": "screw_clip_right_fix_5",
+      "moduleId": "reference-tumba",
+      "parentId": "drawer_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom 3.5x27 screw for provisional 12mm clip body and15mm wood engagement; validate against actual purchased T51.0501.20"
+      }
+    },
+    {
+      "id": "screw_clip_right_fix_15",
+      "name": "screw_clip_right_fix_15",
+      "moduleId": "reference-tumba",
+      "parentId": "drawer_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom 3.5x27 screw for provisional 12mm clip body and15mm wood engagement; validate against actual purchased T51.0501.20"
+      }
+    },
+    {
+      "id": "handle_bolt_8",
+      "name": "handle_bolt_8",
+      "moduleId": "reference-tumba",
+      "parentId": "drawer_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom M4x24 hypothesis, twelve mm wood pass-through plus twelve mm steel engagement; verify thread and screw procurement"
+      }
+    },
+    {
+      "id": "handle_bolt_20",
+      "name": "handle_bolt_20",
+      "moduleId": "reference-tumba",
+      "parentId": "drawer_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom M4x24 hypothesis, twelve mm wood pass-through plus twelve mm steel engagement; verify thread and screw procurement"
+      }
+    },
+    {
+      "id": "bracket_screw_248",
+      "name": "bracket_screw_248",
+      "moduleId": "reference-tumba",
+      "parentId": "drawer_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom4x12 wood screw hypothesis; validate pull-out and curved plywood manufacture"
+      }
+    },
+    {
+      "id": "bracket_screw_258",
+      "name": "bracket_screw_258",
+      "moduleId": "reference-tumba",
+      "parentId": "drawer_group",
+      "properties": {
+        "BAZIS_AUTO_ROLE": "hardware_proxy",
+        "BAZIS_AUTO_REPRESENTATION": "parametric_proxy",
+        "BAZIS_AUTO_SOURCE": "Custom4x12 wood screw hypothesis; validate pull-out and curved plywood manufacture"
+      }
+    }
+  ],
+  "panels": [
+    {
+      "id": "flange",
+      "moduleId": "reference-tumba",
+      "name": "flange",
+      "materialId": "steel",
+      "min": [
+        -105.0,
+        140.0,
+        -105.0
+      ],
+      "max": [
+        105.0,
+        146.0,
+        105.0
+      ],
+      "role": "structural",
+      "plane": "xy",
+      "frame": {
+        "origin": [
+          -105.0,
+          140.0,
+          105.0
+        ],
+        "rotation": [
+          -0.7071067811865475,
+          0.0,
+          0.0,
+          0.7071067811865476
+        ],
+        "width": 210.0,
+        "height": 210.0,
+        "thickness": 6
+      },
+      "contours": [
+        [
+          {
+            "type": "circle",
+            "center": [
+              105.0,
+              105.0
+            ],
+            "radius": 105
+          }
+        ]
+      ],
+      "holes": []
+    },
+    {
+      "id": "cabinet_floor",
+      "moduleId": "reference-tumba",
+      "name": "cabinet_floor",
+      "materialId": "plywood",
+      "min": [
+        -180.0,
+        196.0,
+        -180.0
+      ],
+      "max": [
+        180.0,
+        204.0,
+        180.0
+      ],
+      "role": "structural",
+      "plane": "xy",
+      "frame": {
+        "origin": [
+          -180.0,
+          196.0,
+          180.0
+        ],
+        "rotation": [
+          -0.7071067811865475,
+          0.0,
+          0.0,
+          0.7071067811865476
+        ],
+        "width": 360.0,
+        "height": 360.0,
+        "thickness": 8
+      },
+      "contours": [
+        [
+          {
+            "type": "circle",
+            "center": [
+              180.0,
+              180.0
+            ],
+            "radius": 180
+          }
+        ]
+      ],
+      "holes": []
+    },
+    {
+      "id": "fixed_wall",
+      "moduleId": "reference-tumba",
+      "name": "fixed_wall",
+      "materialId": "oak",
+      "min": [
+        -199.78621127040117,
+        190.0,
+        72.39032580815065
+      ],
+      "max": [
+        199.78621127040117,
+        424.0,
+        214.0
+      ],
+      "role": "structural",
+      "plane": "xy",
+      "bend": {
+        "center": [
+          0,
+          0
+        ],
+        "outerRadius": 214.0,
+        "thickness": 12.0,
+        "startDegrees": 21,
+        "arcDegrees": 138
+      },
+      "holes": []
+    },
+    {
+      "id": "fascia",
+      "moduleId": "reference-tumba",
+      "name": "fascia",
+      "materialId": "oak",
+      "min": [
+        -214.0,
+        190.0,
+        -213.99999999999997
+      ],
+      "max": [
+        213.99999999999997,
+        421.0,
+        73.19231067169315
+      ],
+      "role": "structural",
+      "groupId": "drawer_group",
+      "plane": "xy",
+      "bend": {
+        "center": [
+          0,
+          0
+        ],
+        "outerRadius": 214.0,
+        "thickness": 12.0,
+        "startDegrees": 160,
+        "arcDegrees": 220
+      },
+      "holes": [
+        {
+          "name": "handle_wood_8",
+          "center": [
+            361.5484452091294,
+            89.0
+          ],
+          "diameter": 4.5,
+          "depth": 12.0,
+          "face": "max"
+        },
+        {
+          "name": "handle_wood_20",
+          "center": [
+            361.5484452091294,
+            101.0
+          ],
+          "diameter": 4.5,
+          "depth": 12.0,
+          "face": "max"
+        },
+        {
+          "name": "bracket_wood_248",
+          "center": [
+            410.85050591946515,
+            58
+          ],
+          "diameter": 3,
+          "depth": 11,
+          "face": "max"
+        },
+        {
+          "name": "bracket_wood_258",
+          "center": [
+            410.85050591946515,
+            68
+          ],
+          "diameter": 3,
+          "depth": 11,
+          "face": "max"
+        }
+      ]
+    },
+    {
+      "id": "top",
+      "moduleId": "reference-tumba",
+      "name": "top",
+      "materialId": "oak",
+      "min": [
+        -215.0,
+        424.0,
+        -215.0
+      ],
+      "max": [
+        215.0,
+        440.0,
+        215.0
+      ],
+      "role": "structural",
+      "plane": "xy",
+      "frame": {
+        "origin": [
+          -215.0,
+          424.0,
+          215.0
+        ],
+        "rotation": [
+          -0.7071067811865475,
+          0.0,
+          0.0,
+          0.7071067811865476
+        ],
+        "width": 430.0,
+        "height": 430.0,
+        "thickness": 16
+      },
+      "contours": [
+        [
+          {
+            "type": "circle",
+            "center": [
+              215.0,
+              215.0
+            ],
+            "radius": 215.0
+          }
+        ]
+      ],
+      "holes": []
+    },
+    {
+      "id": "cabinet_left",
+      "moduleId": "reference-tumba",
+      "name": "cabinet_left",
+      "materialId": "plywood",
+      "min": [
+        -146,
+        204,
+        -136
+      ],
+      "max": [
+        -130,
+        264,
+        136
+      ],
+      "role": "structural",
+      "plane": "yz",
+      "holes": [
+        {
+          "name": "cabinet_left_fix_37",
+          "center": [
+            17,
+            53
+          ],
+          "diameter": 2.5,
+          "depth": 15,
+          "face": "max"
+        },
+        {
+          "name": "cabinet_left_fix_69",
+          "center": [
+            17,
+            85
+          ],
+          "diameter": 2.5,
+          "depth": 15,
+          "face": "max"
+        },
+        {
+          "name": "cabinet_left_fix_197",
+          "center": [
+            17,
+            213
+          ],
+          "diameter": 2.5,
+          "depth": 15,
+          "face": "max"
+        }
+      ]
+    },
+    {
+      "id": "cabinet_right",
+      "moduleId": "reference-tumba",
+      "name": "cabinet_right",
+      "materialId": "plywood",
+      "min": [
+        130,
+        204,
+        -136
+      ],
+      "max": [
+        146,
+        264,
+        136
+      ],
+      "role": "structural",
+      "plane": "yz",
+      "holes": [
+        {
+          "name": "cabinet_right_fix_37",
+          "center": [
+            17,
+            53
+          ],
+          "diameter": 2.5,
+          "depth": 15,
+          "face": "min"
+        },
+        {
+          "name": "cabinet_right_fix_69",
+          "center": [
+            17,
+            85
+          ],
+          "diameter": 2.5,
+          "depth": 15,
+          "face": "min"
+        },
+        {
+          "name": "cabinet_right_fix_197",
+          "center": [
+            17,
+            213
+          ],
+          "diameter": 2.5,
+          "depth": 15,
+          "face": "min"
+        }
+      ]
+    },
+    {
+      "id": "cassette_left",
+      "moduleId": "reference-tumba",
+      "name": "cassette_left",
+      "materialId": "plywood",
+      "min": [
+        -125,
+        231,
+        -136
+      ],
+      "max": [
+        -109,
+        264,
+        120
+      ],
+      "role": "structural",
+      "groupId": "drawer_group",
+      "plane": "yz",
+      "holes": []
+    },
+    {
+      "id": "cassette_right",
+      "moduleId": "reference-tumba",
+      "name": "cassette_right",
+      "materialId": "plywood",
+      "min": [
+        109,
+        231,
+        -136
+      ],
+      "max": [
+        125,
+        264,
+        120
+      ],
+      "role": "structural",
+      "groupId": "drawer_group",
+      "plane": "yz",
+      "holes": []
+    },
+    {
+      "id": "cassette_bottom",
+      "moduleId": "reference-tumba",
+      "name": "cassette_bottom",
+      "materialId": "plywood",
+      "min": [
+        -109,
+        244,
+        -120
+      ],
+      "max": [
+        109,
+        256,
+        104
+      ],
+      "role": "structural",
+      "groupId": "drawer_group",
+      "plane": "xz",
+      "holes": []
+    },
+    {
+      "id": "cassette_front",
+      "moduleId": "reference-tumba",
+      "name": "cassette_front",
+      "materialId": "plywood",
+      "min": [
+        -109,
+        244,
+        -136
+      ],
+      "max": [
+        109,
+        264,
+        -120
+      ],
+      "role": "structural",
+      "groupId": "drawer_group",
+      "plane": "xz",
+      "holes": [
+        {
+          "name": "clip_left_fix_5",
+          "center": [
+            11,
+            8
+          ],
+          "diameter": 2.5,
+          "depth": 15,
+          "face": "min"
+        },
+        {
+          "name": "clip_left_fix_15",
+          "center": [
+            21,
+            8
+          ],
+          "diameter": 2.5,
+          "depth": 15,
+          "face": "min"
+        },
+        {
+          "name": "clip_right_fix_5",
+          "center": [
+            197,
+            8
+          ],
+          "diameter": 2.5,
+          "depth": 15,
+          "face": "min"
+        },
+        {
+          "name": "clip_right_fix_15",
+          "center": [
+            207,
+            8
+          ],
+          "diameter": 2.5,
+          "depth": 15,
+          "face": "min"
+        }
+      ]
+    },
+    {
+      "id": "cassette_back",
+      "moduleId": "reference-tumba",
+      "name": "cassette_back",
+      "materialId": "plywood",
+      "min": [
+        -109,
+        244,
+        104
+      ],
+      "max": [
+        109,
+        264,
+        120
+      ],
+      "role": "structural",
+      "groupId": "drawer_group",
+      "plane": "xy",
+      "holes": [
+        {
+          "name": "rear_hook_left",
+          "center": [
+            7,
+            11
+          ],
+          "diameter": 6,
+          "depth": 10,
+          "face": "max"
+        },
+        {
+          "name": "rear_hook_right",
+          "center": [
+            211,
+            11
+          ],
+          "diameter": 6,
+          "depth": 10,
+          "face": "max"
+        }
+      ]
+    },
+    {
+      "id": "tray_platform",
+      "moduleId": "reference-tumba",
+      "name": "tray_platform",
+      "materialId": "plywood",
+      "min": [
+        -200.0,
+        264.0,
+        -200.0
+      ],
+      "max": [
+        200.0,
+        276.0,
+        132.0
+      ],
+      "role": "structural",
+      "groupId": "drawer_group",
+      "plane": "xy",
+      "frame": {
+        "origin": [
+          -200.0,
+          264.0,
+          132.0
+        ],
+        "rotation": [
+          -0.7071067811865475,
+          0.0,
+          0.0,
+          0.7071067811865476
+        ],
+        "width": 400.0,
+        "height": 332.0,
+        "thickness": 12
+      },
+      "contours": [
+        [
+          {
+            "type": "arc",
+            "start": [
+              350.2531197679436,
+              0.0
+            ],
+            "end": [
+              49.74688023205641,
+              0.0
+            ],
+            "center": [
+              200.0,
+              132.0
+            ],
+            "clockwise": false
+          },
+          {
+            "type": "line",
+            "start": [
+              49.74688023205641,
+              0.0
+            ],
+            "end": [
+              350.2531197679436,
+              0.0
+            ]
+          }
+        ]
+      ],
+      "holes": []
+    },
+    {
+      "id": "tray_floor",
+      "moduleId": "reference-tumba",
+      "name": "tray_floor",
+      "materialId": "steel",
+      "min": [
+        -200.0,
+        276.0,
+        -200.0
+      ],
+      "max": [
+        200.0,
+        277.5,
+        132.0
+      ],
+      "role": "steel_tray",
+      "groupId": "drawer_group",
+      "plane": "xy",
+      "frame": {
+        "origin": [
+          -200.0,
+          276.0,
+          132.0
+        ],
+        "rotation": [
+          -0.7071067811865475,
+          0.0,
+          0.0,
+          0.7071067811865476
+        ],
+        "width": 400.0,
+        "height": 332.0,
+        "thickness": 1.5
+      },
+      "contours": [
+        [
+          {
+            "type": "arc",
+            "start": [
+              350.2531197679436,
+              0.0
+            ],
+            "end": [
+              49.74688023205641,
+              0.0
+            ],
+            "center": [
+              200.0,
+              132.0
+            ],
+            "clockwise": false
+          },
+          {
+            "type": "line",
+            "start": [
+              49.74688023205641,
+              0.0
+            ],
+            "end": [
+              350.2531197679436,
+              0.0
+            ]
+          }
+        ]
+      ],
+      "holes": []
+    },
+    {
+      "id": "leather_liner",
+      "moduleId": "reference-tumba",
+      "name": "leather_liner",
+      "materialId": "leather",
+      "min": [
+        -198.5,
+        277.5,
+        -198.5
+      ],
+      "max": [
+        198.5,
+        279.5,
+        130.5
+      ],
+      "role": "liner",
+      "groupId": "drawer_group",
+      "plane": "xy",
+      "frame": {
+        "origin": [
+          -198.5,
+          277.5,
+          130.5
+        ],
+        "rotation": [
+          -0.7071067811865475,
+          0.0,
+          0.0,
+          0.7071067811865476
+        ],
+        "width": 397.0,
+        "height": 329.0,
+        "thickness": 2
+      },
+      "contours": [
+        [
+          {
+            "type": "arc",
+            "start": [
+              348.0727247863059,
+              0.0
+            ],
+            "end": [
+              48.92727521369412,
+              0.0
+            ],
+            "center": [
+              198.5,
+              130.5
+            ],
+            "clockwise": false
+          },
+          {
+            "type": "line",
+            "start": [
+              48.92727521369412,
+              0.0
+            ],
+            "end": [
+              348.0727247863059,
+              0.0
+            ]
+          }
+        ]
+      ],
+      "holes": []
+    },
+    {
+      "id": "rail_left_0.section0",
+      "moduleId": "reference-tumba",
+      "name": "rail_left_0.section0",
+      "materialId": "steel",
+      "min": [
+        -130.0,
+        211,
+        -120
+      ],
+      "max": [
+        -107.0,
+        212,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_left_0",
+      "plane": "xz",
+      "holes": []
+    },
+    {
+      "id": "rail_left_0.section1",
+      "moduleId": "reference-tumba",
+      "name": "rail_left_0.section1",
+      "materialId": "steel",
+      "min": [
+        -130.0,
+        212,
+        -120
+      ],
+      "max": [
+        -129.0,
+        231,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_left_0",
+      "plane": "yz",
+      "holes": [
+        {
+          "name": "rail_left_clear_37",
+          "center": [
+            9,
+            37
+          ],
+          "diameter": 3.8,
+          "depth": 1,
+          "face": "max"
+        },
+        {
+          "name": "rail_left_clear_69",
+          "center": [
+            9,
+            69
+          ],
+          "diameter": 3.8,
+          "depth": 1,
+          "face": "max"
+        },
+        {
+          "name": "rail_left_clear_197",
+          "center": [
+            9,
+            197
+          ],
+          "diameter": 3.8,
+          "depth": 1,
+          "face": "max"
+        }
+      ]
+    },
+    {
+      "id": "rail_left_0.section2",
+      "moduleId": "reference-tumba",
+      "name": "rail_left_0.section2",
+      "materialId": "steel",
+      "min": [
+        -108.0,
+        212,
+        -120
+      ],
+      "max": [
+        -107.0,
+        231,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_left_0",
+      "plane": "yz",
+      "holes": []
+    },
+    {
+      "id": "rail_left_1.section0",
+      "moduleId": "reference-tumba",
+      "name": "rail_left_1.section0",
+      "materialId": "steel",
+      "min": [
+        -127.5,
+        214,
+        -120
+      ],
+      "max": [
+        -109.5,
+        215,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_left_1",
+      "plane": "xz",
+      "holes": []
+    },
+    {
+      "id": "rail_left_1.section1",
+      "moduleId": "reference-tumba",
+      "name": "rail_left_1.section1",
+      "materialId": "steel",
+      "min": [
+        -127.5,
+        215,
+        -120
+      ],
+      "max": [
+        -126.5,
+        231,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_left_1",
+      "plane": "yz",
+      "holes": []
+    },
+    {
+      "id": "rail_left_1.section2",
+      "moduleId": "reference-tumba",
+      "name": "rail_left_1.section2",
+      "materialId": "steel",
+      "min": [
+        -110.5,
+        215,
+        -120
+      ],
+      "max": [
+        -109.5,
+        231,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_left_1",
+      "plane": "yz",
+      "holes": []
+    },
+    {
+      "id": "rail_left_2.section0",
+      "moduleId": "reference-tumba",
+      "name": "rail_left_2.section0",
+      "materialId": "steel",
+      "min": [
+        -125.0,
+        217,
+        -120
+      ],
+      "max": [
+        -112.0,
+        218,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_left_2",
+      "plane": "xz",
+      "holes": []
+    },
+    {
+      "id": "rail_left_2.section1",
+      "moduleId": "reference-tumba",
+      "name": "rail_left_2.section1",
+      "materialId": "steel",
+      "min": [
+        -125.0,
+        218,
+        -120
+      ],
+      "max": [
+        -124.0,
+        231,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_left_2",
+      "plane": "yz",
+      "holes": []
+    },
+    {
+      "id": "rail_left_2.section2",
+      "moduleId": "reference-tumba",
+      "name": "rail_left_2.section2",
+      "materialId": "steel",
+      "min": [
+        -113.0,
+        218,
+        -120
+      ],
+      "max": [
+        -112.0,
+        231,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_left_2",
+      "plane": "yz",
+      "holes": []
+    },
+    {
+      "id": "clip_left",
+      "moduleId": "reference-tumba",
+      "name": "clip_left",
+      "materialId": "plastic",
+      "min": [
+        -103,
+        232,
+        -136
+      ],
+      "max": [
+        -83,
+        244,
+        -120
+      ],
+      "role": "hardware_envelope",
+      "groupId": "drawer_group",
+      "plane": "xz",
+      "holes": [
+        {
+          "name": "clip_clear_left5",
+          "center": [
+            5,
+            8
+          ],
+          "diameter": 3.8,
+          "depth": 12,
+          "face": "min"
+        },
+        {
+          "name": "clip_clear_left15",
+          "center": [
+            15,
+            8
+          ],
+          "diameter": 3.8,
+          "depth": 12,
+          "face": "min"
+        }
+      ]
+    },
+    {
+      "id": "hook_left",
+      "moduleId": "reference-tumba",
+      "name": "hook_left",
+      "materialId": "steel",
+      "min": [
+        -114,
+        231,
+        120
+      ],
+      "max": [
+        -98,
+        259,
+        124
+      ],
+      "role": "hardware_envelope",
+      "groupId": "drawer_group",
+      "plane": "xy",
+      "holes": [
+        {
+          "name": "hook_plate_left",
+          "center": [
+            12,
+            24
+          ],
+          "diameter": 6,
+          "depth": 4,
+          "face": "max"
+        }
+      ]
+    },
+    {
+      "id": "rail_right_0.section0",
+      "moduleId": "reference-tumba",
+      "name": "rail_right_0.section0",
+      "materialId": "steel",
+      "min": [
+        107.0,
+        211,
+        -120
+      ],
+      "max": [
+        130.0,
+        212,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_right_0",
+      "plane": "xz",
+      "holes": []
+    },
+    {
+      "id": "rail_right_0.section1",
+      "moduleId": "reference-tumba",
+      "name": "rail_right_0.section1",
+      "materialId": "steel",
+      "min": [
+        107.0,
+        212,
+        -120
+      ],
+      "max": [
+        108.0,
+        231,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_right_0",
+      "plane": "yz",
+      "holes": []
+    },
+    {
+      "id": "rail_right_0.section2",
+      "moduleId": "reference-tumba",
+      "name": "rail_right_0.section2",
+      "materialId": "steel",
+      "min": [
+        129.0,
+        212,
+        -120
+      ],
+      "max": [
+        130.0,
+        231,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_right_0",
+      "plane": "yz",
+      "holes": [
+        {
+          "name": "rail_right_clear_37",
+          "center": [
+            9,
+            37
+          ],
+          "diameter": 3.8,
+          "depth": 1,
+          "face": "min"
+        },
+        {
+          "name": "rail_right_clear_69",
+          "center": [
+            9,
+            69
+          ],
+          "diameter": 3.8,
+          "depth": 1,
+          "face": "min"
+        },
+        {
+          "name": "rail_right_clear_197",
+          "center": [
+            9,
+            197
+          ],
+          "diameter": 3.8,
+          "depth": 1,
+          "face": "min"
+        }
+      ]
+    },
+    {
+      "id": "rail_right_1.section0",
+      "moduleId": "reference-tumba",
+      "name": "rail_right_1.section0",
+      "materialId": "steel",
+      "min": [
+        109.5,
+        214,
+        -120
+      ],
+      "max": [
+        127.5,
+        215,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_right_1",
+      "plane": "xz",
+      "holes": []
+    },
+    {
+      "id": "rail_right_1.section1",
+      "moduleId": "reference-tumba",
+      "name": "rail_right_1.section1",
+      "materialId": "steel",
+      "min": [
+        109.5,
+        215,
+        -120
+      ],
+      "max": [
+        110.5,
+        231,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_right_1",
+      "plane": "yz",
+      "holes": []
+    },
+    {
+      "id": "rail_right_1.section2",
+      "moduleId": "reference-tumba",
+      "name": "rail_right_1.section2",
+      "materialId": "steel",
+      "min": [
+        126.5,
+        215,
+        -120
+      ],
+      "max": [
+        127.5,
+        231,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_right_1",
+      "plane": "yz",
+      "holes": []
+    },
+    {
+      "id": "rail_right_2.section0",
+      "moduleId": "reference-tumba",
+      "name": "rail_right_2.section0",
+      "materialId": "steel",
+      "min": [
+        112.0,
+        217,
+        -120
+      ],
+      "max": [
+        125.0,
+        218,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_right_2",
+      "plane": "xz",
+      "holes": []
+    },
+    {
+      "id": "rail_right_2.section1",
+      "moduleId": "reference-tumba",
+      "name": "rail_right_2.section1",
+      "materialId": "steel",
+      "min": [
+        112.0,
+        218,
+        -120
+      ],
+      "max": [
+        113.0,
+        231,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_right_2",
+      "plane": "yz",
+      "holes": []
+    },
+    {
+      "id": "rail_right_2.section2",
+      "moduleId": "reference-tumba",
+      "name": "rail_right_2.section2",
+      "materialId": "steel",
+      "min": [
+        124.0,
+        218,
+        -120
+      ],
+      "max": [
+        125.0,
+        231,
+        130
+      ],
+      "role": "hardware_envelope",
+      "groupId": "rail_right_2",
+      "plane": "yz",
+      "holes": []
+    },
+    {
+      "id": "clip_right",
+      "moduleId": "reference-tumba",
+      "name": "clip_right",
+      "materialId": "plastic",
+      "min": [
+        83,
+        232,
+        -136
+      ],
+      "max": [
+        103,
+        244,
+        -120
+      ],
+      "role": "hardware_envelope",
+      "groupId": "drawer_group",
+      "plane": "xz",
+      "holes": [
+        {
+          "name": "clip_clear_right5",
+          "center": [
+            5,
+            8
+          ],
+          "diameter": 3.8,
+          "depth": 12,
+          "face": "min"
+        },
+        {
+          "name": "clip_clear_right15",
+          "center": [
+            15,
+            8
+          ],
+          "diameter": 3.8,
+          "depth": 12,
+          "face": "min"
+        }
+      ]
+    },
+    {
+      "id": "hook_right",
+      "moduleId": "reference-tumba",
+      "name": "hook_right",
+      "materialId": "steel",
+      "min": [
+        98,
+        231,
+        120
+      ],
+      "max": [
+        114,
+        259,
+        124
+      ],
+      "role": "hardware_envelope",
+      "groupId": "drawer_group",
+      "plane": "xy",
+      "holes": [
+        {
+          "name": "hook_plate_right",
+          "center": [
+            4,
+            24
+          ],
+          "diameter": 6,
+          "depth": 4,
+          "face": "max"
+        }
+      ]
+    },
+    {
+      "id": "fascia_bracket",
+      "moduleId": "reference-tumba",
+      "name": "fascia_bracket",
+      "materialId": "steel",
+      "min": [
+        -4.999489444781614,
+        240.0,
+        -202.0
+      ],
+      "max": [
+        4.99948944478154,
+        264.0,
+        -200.438581461602
+      ],
+      "role": "structural",
+      "groupId": "drawer_group",
+      "plane": "xy",
+      "bend": {
+        "center": [
+          0,
+          0
+        ],
+        "outerRadius": 202.0,
+        "thickness": 1.5,
+        "startDegrees": 268.5817876358148,
+        "arcDegrees": 2.836424728370412
+      },
+      "holes": [
+        {
+          "name": "bracket_clear_248",
+          "center": [
+            4.999999999999959,
+            8
+          ],
+          "diameter": 4.5,
+          "depth": 1.5,
+          "face": "max"
+        },
+        {
+          "name": "bracket_clear_258",
+          "center": [
+            4.999999999999959,
+            18
+          ],
+          "diameter": 4.5,
+          "depth": 1.5,
+          "face": "max"
+        }
+      ]
+    },
+    {
+      "id": "bracket_arm_lower",
+      "moduleId": "reference-tumba",
+      "name": "bracket_arm_lower",
+      "materialId": "steel",
+      "min": [
+        -5,
+        240,
+        -200.43764616458657
+      ],
+      "max": [
+        5,
+        242,
+        -138.0
+      ],
+      "role": "structural",
+      "groupId": "drawer_group",
+      "plane": "xz",
+      "holes": []
+    },
+    {
+      "id": "bracket_arm_upper",
+      "moduleId": "reference-tumba",
+      "name": "bracket_arm_upper",
+      "materialId": "steel",
+      "min": [
+        -5,
+        262,
+        -200.43764616458657
+      ],
+      "max": [
+        5,
+        264,
+        -138.0
+      ],
+      "role": "structural",
+      "groupId": "drawer_group",
+      "plane": "xz",
+      "holes": []
+    },
+    {
+      "id": "bracket_upright",
+      "moduleId": "reference-tumba",
+      "name": "bracket_upright",
+      "materialId": "steel",
+      "min": [
+        -48.0,
+        240,
+        -138
+      ],
+      "max": [
+        48.0,
+        264,
+        -136
+      ],
+      "role": "structural",
+      "groupId": "drawer_group",
+      "plane": "xy",
+      "holes": []
+    },
+    {
+      "id": "handle.foot",
+      "moduleId": "reference-tumba",
+      "name": "handle.foot",
+      "materialId": "steel",
+      "min": [
+        -64.25147156274781,
+        271.0,
+        -238.63483122917387
+      ],
+      "max": [
+        -40.1048760778219,
+        295.0,
+        -206.2907273838604
+      ],
+      "role": "handle",
+      "groupId": "handle",
+      "plane": "xy",
+      "frame": {
+        "origin": [
+          -40.1048760778219,
+          271.0,
+          -210.40104304585222
+        ],
+        "rotation": [
+          -0.0,
+          -0.9933727656003963,
+          -0.0,
+          0.11493715049286665
+        ],
+        "width": 18.0,
+        "height": 24.0,
+        "thickness": 29
+      },
+      "contours": [
+        [
+          {
+            "type": "arc",
+            "start": [
+              0.0,
+              9.0
+            ],
+            "end": [
+              18.0,
+              9.0
+            ],
+            "center": [
+              9.0,
+              9.0
+            ],
+            "clockwise": false
+          },
+          {
+            "type": "line",
+            "start": [
+              18.0,
+              9.0
+            ],
+            "end": [
+              18.0,
+              24.0
+            ]
+          },
+          {
+            "type": "line",
+            "start": [
+              18.0,
+              24.0
+            ],
+            "end": [
+              0.0,
+              24.0
+            ]
+          },
+          {
+            "type": "line",
+            "start": [
+              0.0,
+              24.0
+            ],
+            "end": [
+              0.0,
+              9.0
+            ]
+          }
+        ]
+      ],
+      "holes": [
+        {
+          "name": "handle_foot_8",
+          "center": [
+            9.0,
+            8.0
+          ],
+          "diameter": 3.3,
+          "depth": 12,
+          "face": "min"
+        },
+        {
+          "name": "handle_foot_20",
+          "center": [
+            9.0,
+            20.0
+          ],
+          "diameter": 3.3,
+          "depth": 12,
+          "face": "min"
+        }
+      ]
+    }
+  ],
+  "solids": [
+    {
+      "id": "base",
+      "moduleId": "reference-tumba",
+      "name": "base",
+      "materialId": "concrete",
+      "min": [
+        -166.0,
+        0.0,
+        -166.0
+      ],
+      "max": [
+        166.0,
+        140.0,
+        166.0
+      ],
+      "role": "structural",
+      "geometry": {
+        "kind": "revolution",
+        "height": 140,
+        "bottomRadius": 166,
+        "topRadius": 153
+      },
+      "frame": {
+        "origin": [
+          0,
+          0,
+          0
+        ],
+        "rotation": [
+          -0.7071067811865475,
+          0.0,
+          0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "stem",
+      "moduleId": "reference-tumba",
+      "name": "stem",
+      "materialId": "steel",
+      "min": [
+        -76.0,
+        146.0,
+        -76.0
+      ],
+      "max": [
+        76.0,
+        196.0,
+        76.0
+      ],
+      "role": "structural",
+      "geometry": {
+        "kind": "extrusion",
+        "height": 50,
+        "contours": [
+          [
+            {
+              "type": "arc",
+              "start": [
+                76.0,
+                -0.0
+              ],
+              "end": [
+                4.653657836759942e-15,
+                -76.0
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": true
+            },
+            {
+              "type": "arc",
+              "start": [
+                4.653657836759942e-15,
+                -76.0
+              ],
+              "end": [
+                -76.0,
+                -9.307315673519884e-15
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": true
+            },
+            {
+              "type": "arc",
+              "start": [
+                -76.0,
+                -9.307315673519884e-15
+              ],
+              "end": [
+                -1.3960973510279826e-14,
+                76.0
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": true
+            },
+            {
+              "type": "arc",
+              "start": [
+                -1.3960973510279826e-14,
+                76.0
+              ],
+              "end": [
+                76.0,
+                1.8614631347039768e-14
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": true
+            }
+          ],
+          [
+            {
+              "type": "arc",
+              "start": [
+                73.0,
+                1.7879843267551357e-14
+              ],
+              "end": [
+                -1.3409882450663516e-14,
+                73.0
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": false
+            },
+            {
+              "type": "arc",
+              "start": [
+                -1.3409882450663516e-14,
+                73.0
+              ],
+              "end": [
+                -73.0,
+                -8.939921633775678e-15
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": false
+            },
+            {
+              "type": "arc",
+              "start": [
+                -73.0,
+                -8.939921633775678e-15
+              ],
+              "end": [
+                4.469960816887839e-15,
+                -73.0
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": false
+            },
+            {
+              "type": "arc",
+              "start": [
+                4.469960816887839e-15,
+                -73.0
+              ],
+              "end": [
+                73.0,
+                -0.0
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": false
+            }
+          ]
+        ]
+      },
+      "frame": {
+        "origin": [
+          0,
+          146,
+          0
+        ],
+        "rotation": [
+          -0.7071067811865475,
+          0.0,
+          0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "cabinet_floor_rear_ledge",
+      "moduleId": "reference-tumba",
+      "name": "cabinet_floor_rear_ledge",
+      "materialId": "plywood",
+      "min": [
+        -188.58324615243475,
+        196.0,
+        64.50623091815403
+      ],
+      "max": [
+        188.58324615243475,
+        204.0,
+        202.0
+      ],
+      "role": "structural",
+      "geometry": {
+        "kind": "extrusion",
+        "height": 8,
+        "contours": [
+          [
+            {
+              "type": "arc",
+              "start": [
+                188.58324615243475,
+                -72.39032580815065
+              ],
+              "end": [
+                1.2368932671388267e-14,
+                -202.0
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": true
+            },
+            {
+              "type": "arc",
+              "start": [
+                1.2368932671388267e-14,
+                -202.0
+              ],
+              "end": [
+                -188.58324615243475,
+                -72.39032580815065
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": true
+            },
+            {
+              "type": "line",
+              "start": [
+                -188.58324615243475,
+                -72.39032580815065
+              ],
+              "end": [
+                -168.04447676949633,
+                -64.50623091815403
+              ]
+            },
+            {
+              "type": "arc",
+              "start": [
+                -168.04447676949633,
+                -64.50623091815403
+              ],
+              "end": [
+                1.1021821192326179e-14,
+                -180.0
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": false
+            },
+            {
+              "type": "arc",
+              "start": [
+                1.1021821192326179e-14,
+                -180.0
+              ],
+              "end": [
+                168.04447676949633,
+                -64.50623091815405
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": false
+            },
+            {
+              "type": "line",
+              "start": [
+                168.04447676949633,
+                -64.50623091815405
+              ],
+              "end": [
+                188.58324615243475,
+                -72.39032580815065
+              ]
+            }
+          ]
+        ]
+      },
+      "frame": {
+        "origin": [
+          0,
+          196,
+          0
+        ],
+        "rotation": [
+          -0.7071067811865475,
+          0.0,
+          0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "tray_wall",
+      "moduleId": "reference-tumba",
+      "name": "tray_wall",
+      "materialId": "steel",
+      "min": [
+        -200.0,
+        277.5,
+        -200.0
+      ],
+      "max": [
+        200.0,
+        400.0,
+        132.0
+      ],
+      "role": "steel_tray",
+      "groupId": "drawer_group",
+      "geometry": {
+        "kind": "extrusion",
+        "height": 122.5,
+        "contours": [
+          [
+            {
+              "type": "arc",
+              "start": [
+                150.2531197679436,
+                -132
+              ],
+              "end": [
+                -150.2531197679436,
+                -132
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": false
+            },
+            {
+              "type": "line",
+              "start": [
+                -150.2531197679436,
+                -132
+              ],
+              "end": [
+                150.2531197679436,
+                -132
+              ]
+            }
+          ],
+          [
+            {
+              "type": "arc",
+              "start": [
+                -149.57272478630588,
+                -130.5
+              ],
+              "end": [
+                149.57272478630588,
+                -130.5
+              ],
+              "center": [
+                0,
+                0
+              ],
+              "clockwise": true
+            },
+            {
+              "type": "line",
+              "start": [
+                149.57272478630588,
+                -130.5
+              ],
+              "end": [
+                -149.57272478630588,
+                -130.5
+              ]
+            }
+          ]
+        ]
+      },
+      "frame": {
+        "origin": [
+          0,
+          277.5,
+          0
+        ],
+        "rotation": [
+          -0.7071067811865475,
+          0.0,
+          0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "handle.transition",
+      "moduleId": "reference-tumba",
+      "name": "handle.transition",
+      "materialId": "steel",
+      "min": [
+        -64.25147156274781,
+        295.0,
+        -238.63483122917387
+      ],
+      "max": [
+        -40.1048760778219,
+        327.0,
+        -206.29072738386043
+      ],
+      "role": "handle",
+      "groupId": "handle",
+      "geometry": {
+        "kind": "extrusion",
+        "height": 18,
+        "contours": [
+          [
+            {
+              "type": "line",
+              "start": [
+                0,
+                0
+              ],
+              "end": [
+                0,
+                29
+              ]
+            },
+            {
+              "type": "line",
+              "start": [
+                0,
+                29
+              ],
+              "end": [
+                32,
+                29
+              ]
+            },
+            {
+              "type": "line",
+              "start": [
+                32,
+                29
+              ],
+              "end": [
+                32,
+                24
+              ]
+            },
+            {
+              "type": "arc",
+              "start": [
+                32,
+                24
+              ],
+              "end": [
+                16.0,
+                12.0
+              ],
+              "center": [
+                32,
+                7.333333333333332
+              ],
+              "clockwise": false
+            },
+            {
+              "type": "arc",
+              "start": [
+                16.0,
+                12.0
+              ],
+              "end": [
+                0,
+                0
+              ],
+              "center": [
+                0,
+                16.666666666666668
+              ],
+              "clockwise": true
+            }
+          ]
+        ]
+      },
+      "frame": {
+        "origin": [
+          -40.1048760778219,
+          295.0,
+          -210.40104304585222
+        ],
+        "rotation": [
+          -0.43921780755376494,
+          -0.43921780755376494,
+          0.5541549580466315,
+          0.5541549580466315
+        ]
+      }
+    },
+    {
+      "id": "handle.grip",
+      "moduleId": "reference-tumba",
+      "name": "handle.grip",
+      "materialId": "steel",
+      "min": [
+        -64.25147156274781,
+        327.0,
+        -238.63483122917384
+      ],
+      "max": [
+        -45.585296960477635,
+        371.0,
+        -229.65662105281623
+      ],
+      "role": "handle",
+      "groupId": "handle",
+      "geometry": {
+        "kind": "extrusion",
+        "height": 5,
+        "contours": [
+          [
+            {
+              "type": "line",
+              "start": [
+                -9.0,
+                0
+              ],
+              "end": [
+                9.0,
+                0
+              ]
+            },
+            {
+              "type": "line",
+              "start": [
+                9.0,
+                0
+              ],
+              "end": [
+                9.0,
+                35.0
+              ]
+            },
+            {
+              "type": "arc",
+              "start": [
+                9.0,
+                35.0
+              ],
+              "end": [
+                -9.0,
+                35.0
+              ],
+              "center": [
+                0,
+                35.0
+              ],
+              "clockwise": false
+            },
+            {
+              "type": "line",
+              "start": [
+                -9.0,
+                35.0
+              ],
+              "end": [
+                -9.0,
+                0
+              ]
+            }
+          ]
+        ]
+      },
+      "frame": {
+        "origin": [
+          -54.34750708633608,
+          327.0,
+          -231.71177888381214
+        ],
+        "rotation": [
+          -0.0,
+          -0.9933727656003963,
+          -0.0,
+          0.11493715049286665
+        ]
+      }
+    },
+    {
+      "id": "screw_cabinet_left_fix_37.shaft",
+      "moduleId": "reference-tumba",
+      "name": "screw_cabinet_left_fix_37.shaft",
+      "materialId": "steel",
+      "min": [
+        -144.0,
+        219.25,
+        -84.75
+      ],
+      "max": [
+        -129.0,
+        222.75,
+        -81.25
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_cabinet_left_fix_37",
+      "geometry": {
+        "kind": "revolution",
+        "height": 15,
+        "bottomRadius": 1.75,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          -129,
+          221,
+          -83
+        ],
+        "rotation": [
+          0.0,
+          -0.7071067811865475,
+          -0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "screw_cabinet_left_fix_37.head",
+      "moduleId": "reference-tumba",
+      "name": "screw_cabinet_left_fix_37.head",
+      "materialId": "steel",
+      "min": [
+        -129.0,
+        217.5,
+        -86.5
+      ],
+      "max": [
+        -127.5,
+        224.5,
+        -79.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_cabinet_left_fix_37",
+      "geometry": {
+        "kind": "revolution",
+        "height": 1.5,
+        "bottomRadius": 3.5,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          -127.5,
+          221.0,
+          -83.0
+        ],
+        "rotation": [
+          0.0,
+          -0.7071067811865475,
+          -0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "screw_cabinet_left_fix_69.shaft",
+      "moduleId": "reference-tumba",
+      "name": "screw_cabinet_left_fix_69.shaft",
+      "materialId": "steel",
+      "min": [
+        -144.0,
+        219.25,
+        -52.75
+      ],
+      "max": [
+        -129.0,
+        222.75,
+        -49.25
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_cabinet_left_fix_69",
+      "geometry": {
+        "kind": "revolution",
+        "height": 15,
+        "bottomRadius": 1.75,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          -129,
+          221,
+          -51
+        ],
+        "rotation": [
+          0.0,
+          -0.7071067811865475,
+          -0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "screw_cabinet_left_fix_69.head",
+      "moduleId": "reference-tumba",
+      "name": "screw_cabinet_left_fix_69.head",
+      "materialId": "steel",
+      "min": [
+        -129.0,
+        217.5,
+        -54.5
+      ],
+      "max": [
+        -127.5,
+        224.5,
+        -47.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_cabinet_left_fix_69",
+      "geometry": {
+        "kind": "revolution",
+        "height": 1.5,
+        "bottomRadius": 3.5,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          -127.5,
+          221.0,
+          -51.0
+        ],
+        "rotation": [
+          0.0,
+          -0.7071067811865475,
+          -0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "screw_cabinet_left_fix_197.shaft",
+      "moduleId": "reference-tumba",
+      "name": "screw_cabinet_left_fix_197.shaft",
+      "materialId": "steel",
+      "min": [
+        -144.0,
+        219.25,
+        75.25
+      ],
+      "max": [
+        -129.0,
+        222.75,
+        78.75
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_cabinet_left_fix_197",
+      "geometry": {
+        "kind": "revolution",
+        "height": 15,
+        "bottomRadius": 1.75,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          -129,
+          221,
+          77
+        ],
+        "rotation": [
+          0.0,
+          -0.7071067811865475,
+          -0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "screw_cabinet_left_fix_197.head",
+      "moduleId": "reference-tumba",
+      "name": "screw_cabinet_left_fix_197.head",
+      "materialId": "steel",
+      "min": [
+        -129.0,
+        217.5,
+        73.5
+      ],
+      "max": [
+        -127.5,
+        224.5,
+        80.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_cabinet_left_fix_197",
+      "geometry": {
+        "kind": "revolution",
+        "height": 1.5,
+        "bottomRadius": 3.5,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          -127.5,
+          221.0,
+          77.0
+        ],
+        "rotation": [
+          0.0,
+          -0.7071067811865475,
+          -0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "rear_pin_left.shaft",
+      "moduleId": "reference-tumba",
+      "name": "rear_pin_left.shaft",
+      "materialId": "steel",
+      "min": [
+        -104.9,
+        252.1,
+        110.0
+      ],
+      "max": [
+        -99.1,
+        257.9,
+        124.0
+      ],
+      "role": "hardware_proxy",
+      "groupId": "rear_pin_left",
+      "geometry": {
+        "kind": "revolution",
+        "height": 14,
+        "bottomRadius": 2.9,
+        "topRadius": 2.9
+      },
+      "frame": {
+        "origin": [
+          -102,
+          255,
+          124
+        ],
+        "rotation": [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "rear_pin_left.head",
+      "moduleId": "reference-tumba",
+      "name": "rear_pin_left.head",
+      "materialId": "steel",
+      "min": [
+        -106.0,
+        251.0,
+        124.0
+      ],
+      "max": [
+        -98.0,
+        259.0,
+        125.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "rear_pin_left",
+      "geometry": {
+        "kind": "revolution",
+        "height": 1.5,
+        "bottomRadius": 4.0,
+        "topRadius": 2.9
+      },
+      "frame": {
+        "origin": [
+          -102.0,
+          255.0,
+          125.5
+        ],
+        "rotation": [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "screw_clip_left_fix_5.shaft",
+      "moduleId": "reference-tumba",
+      "name": "screw_clip_left_fix_5.shaft",
+      "materialId": "steel",
+      "min": [
+        -99.75,
+        232.0,
+        -129.75
+      ],
+      "max": [
+        -96.25,
+        259.0,
+        -126.25
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_clip_left_fix_5",
+      "geometry": {
+        "kind": "revolution",
+        "height": 27,
+        "bottomRadius": 1.75,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          -98,
+          232,
+          -128
+        ],
+        "rotation": [
+          -0.5,
+          -0.5,
+          -0.5,
+          0.5
+        ]
+      }
+    },
+    {
+      "id": "screw_clip_left_fix_5.head",
+      "moduleId": "reference-tumba",
+      "name": "screw_clip_left_fix_5.head",
+      "materialId": "steel",
+      "min": [
+        -101.5,
+        230.5,
+        -131.5
+      ],
+      "max": [
+        -94.5,
+        232.0,
+        -124.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_clip_left_fix_5",
+      "geometry": {
+        "kind": "revolution",
+        "height": 1.5,
+        "bottomRadius": 3.5,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          -98.0,
+          230.5,
+          -128.0
+        ],
+        "rotation": [
+          -0.5,
+          -0.5,
+          -0.5,
+          0.5
+        ]
+      }
+    },
+    {
+      "id": "screw_clip_left_fix_15.shaft",
+      "moduleId": "reference-tumba",
+      "name": "screw_clip_left_fix_15.shaft",
+      "materialId": "steel",
+      "min": [
+        -89.75,
+        232.0,
+        -129.75
+      ],
+      "max": [
+        -86.25,
+        259.0,
+        -126.25
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_clip_left_fix_15",
+      "geometry": {
+        "kind": "revolution",
+        "height": 27,
+        "bottomRadius": 1.75,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          -88,
+          232,
+          -128
+        ],
+        "rotation": [
+          -0.5,
+          -0.5,
+          -0.5,
+          0.5
+        ]
+      }
+    },
+    {
+      "id": "screw_clip_left_fix_15.head",
+      "moduleId": "reference-tumba",
+      "name": "screw_clip_left_fix_15.head",
+      "materialId": "steel",
+      "min": [
+        -91.5,
+        230.5,
+        -131.5
+      ],
+      "max": [
+        -84.5,
+        232.0,
+        -124.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_clip_left_fix_15",
+      "geometry": {
+        "kind": "revolution",
+        "height": 1.5,
+        "bottomRadius": 3.5,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          -88.0,
+          230.5,
+          -128.0
+        ],
+        "rotation": [
+          -0.5,
+          -0.5,
+          -0.5,
+          0.5
+        ]
+      }
+    },
+    {
+      "id": "screw_cabinet_right_fix_37.shaft",
+      "moduleId": "reference-tumba",
+      "name": "screw_cabinet_right_fix_37.shaft",
+      "materialId": "steel",
+      "min": [
+        129.0,
+        219.25,
+        -84.75
+      ],
+      "max": [
+        144.0,
+        222.75,
+        -81.25
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_cabinet_right_fix_37",
+      "geometry": {
+        "kind": "revolution",
+        "height": 15,
+        "bottomRadius": 1.75,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          129,
+          221,
+          -83
+        ],
+        "rotation": [
+          0.0,
+          0.7071067811865475,
+          0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "screw_cabinet_right_fix_37.head",
+      "moduleId": "reference-tumba",
+      "name": "screw_cabinet_right_fix_37.head",
+      "materialId": "steel",
+      "min": [
+        127.5,
+        217.5,
+        -86.5
+      ],
+      "max": [
+        129.0,
+        224.5,
+        -79.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_cabinet_right_fix_37",
+      "geometry": {
+        "kind": "revolution",
+        "height": 1.5,
+        "bottomRadius": 3.5,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          127.5,
+          221.0,
+          -83.0
+        ],
+        "rotation": [
+          0.0,
+          0.7071067811865475,
+          0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "screw_cabinet_right_fix_69.shaft",
+      "moduleId": "reference-tumba",
+      "name": "screw_cabinet_right_fix_69.shaft",
+      "materialId": "steel",
+      "min": [
+        129.0,
+        219.25,
+        -52.75
+      ],
+      "max": [
+        144.0,
+        222.75,
+        -49.25
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_cabinet_right_fix_69",
+      "geometry": {
+        "kind": "revolution",
+        "height": 15,
+        "bottomRadius": 1.75,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          129,
+          221,
+          -51
+        ],
+        "rotation": [
+          0.0,
+          0.7071067811865475,
+          0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "screw_cabinet_right_fix_69.head",
+      "moduleId": "reference-tumba",
+      "name": "screw_cabinet_right_fix_69.head",
+      "materialId": "steel",
+      "min": [
+        127.5,
+        217.5,
+        -54.5
+      ],
+      "max": [
+        129.0,
+        224.5,
+        -47.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_cabinet_right_fix_69",
+      "geometry": {
+        "kind": "revolution",
+        "height": 1.5,
+        "bottomRadius": 3.5,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          127.5,
+          221.0,
+          -51.0
+        ],
+        "rotation": [
+          0.0,
+          0.7071067811865475,
+          0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "screw_cabinet_right_fix_197.shaft",
+      "moduleId": "reference-tumba",
+      "name": "screw_cabinet_right_fix_197.shaft",
+      "materialId": "steel",
+      "min": [
+        129.0,
+        219.25,
+        75.25
+      ],
+      "max": [
+        144.0,
+        222.75,
+        78.75
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_cabinet_right_fix_197",
+      "geometry": {
+        "kind": "revolution",
+        "height": 15,
+        "bottomRadius": 1.75,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          129,
+          221,
+          77
+        ],
+        "rotation": [
+          0.0,
+          0.7071067811865475,
+          0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "screw_cabinet_right_fix_197.head",
+      "moduleId": "reference-tumba",
+      "name": "screw_cabinet_right_fix_197.head",
+      "materialId": "steel",
+      "min": [
+        127.5,
+        217.5,
+        73.5
+      ],
+      "max": [
+        129.0,
+        224.5,
+        80.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_cabinet_right_fix_197",
+      "geometry": {
+        "kind": "revolution",
+        "height": 1.5,
+        "bottomRadius": 3.5,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          127.5,
+          221.0,
+          77.0
+        ],
+        "rotation": [
+          0.0,
+          0.7071067811865475,
+          0.0,
+          0.7071067811865476
+        ]
+      }
+    },
+    {
+      "id": "rear_pin_right.shaft",
+      "moduleId": "reference-tumba",
+      "name": "rear_pin_right.shaft",
+      "materialId": "steel",
+      "min": [
+        99.1,
+        252.1,
+        110.0
+      ],
+      "max": [
+        104.9,
+        257.9,
+        124.0
+      ],
+      "role": "hardware_proxy",
+      "groupId": "rear_pin_right",
+      "geometry": {
+        "kind": "revolution",
+        "height": 14,
+        "bottomRadius": 2.9,
+        "topRadius": 2.9
+      },
+      "frame": {
+        "origin": [
+          102,
+          255,
+          124
+        ],
+        "rotation": [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "rear_pin_right.head",
+      "moduleId": "reference-tumba",
+      "name": "rear_pin_right.head",
+      "materialId": "steel",
+      "min": [
+        98.0,
+        251.0,
+        124.0
+      ],
+      "max": [
+        106.0,
+        259.0,
+        125.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "rear_pin_right",
+      "geometry": {
+        "kind": "revolution",
+        "height": 1.5,
+        "bottomRadius": 4.0,
+        "topRadius": 2.9
+      },
+      "frame": {
+        "origin": [
+          102.0,
+          255.0,
+          125.5
+        ],
+        "rotation": [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "screw_clip_right_fix_5.shaft",
+      "moduleId": "reference-tumba",
+      "name": "screw_clip_right_fix_5.shaft",
+      "materialId": "steel",
+      "min": [
+        86.25,
+        232.0,
+        -129.75
+      ],
+      "max": [
+        89.75,
+        259.0,
+        -126.25
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_clip_right_fix_5",
+      "geometry": {
+        "kind": "revolution",
+        "height": 27,
+        "bottomRadius": 1.75,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          88,
+          232,
+          -128
+        ],
+        "rotation": [
+          -0.5,
+          -0.5,
+          -0.5,
+          0.5
+        ]
+      }
+    },
+    {
+      "id": "screw_clip_right_fix_5.head",
+      "moduleId": "reference-tumba",
+      "name": "screw_clip_right_fix_5.head",
+      "materialId": "steel",
+      "min": [
+        84.5,
+        230.5,
+        -131.5
+      ],
+      "max": [
+        91.5,
+        232.0,
+        -124.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_clip_right_fix_5",
+      "geometry": {
+        "kind": "revolution",
+        "height": 1.5,
+        "bottomRadius": 3.5,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          88.0,
+          230.5,
+          -128.0
+        ],
+        "rotation": [
+          -0.5,
+          -0.5,
+          -0.5,
+          0.5
+        ]
+      }
+    },
+    {
+      "id": "screw_clip_right_fix_15.shaft",
+      "moduleId": "reference-tumba",
+      "name": "screw_clip_right_fix_15.shaft",
+      "materialId": "steel",
+      "min": [
+        96.25,
+        232.0,
+        -129.75
+      ],
+      "max": [
+        99.75,
+        259.0,
+        -126.25
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_clip_right_fix_15",
+      "geometry": {
+        "kind": "revolution",
+        "height": 27,
+        "bottomRadius": 1.75,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          98,
+          232,
+          -128
+        ],
+        "rotation": [
+          -0.5,
+          -0.5,
+          -0.5,
+          0.5
+        ]
+      }
+    },
+    {
+      "id": "screw_clip_right_fix_15.head",
+      "moduleId": "reference-tumba",
+      "name": "screw_clip_right_fix_15.head",
+      "materialId": "steel",
+      "min": [
+        94.5,
+        230.5,
+        -131.5
+      ],
+      "max": [
+        101.5,
+        232.0,
+        -124.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "screw_clip_right_fix_15",
+      "geometry": {
+        "kind": "revolution",
+        "height": 1.5,
+        "bottomRadius": 3.5,
+        "topRadius": 1.75
+      },
+      "frame": {
+        "origin": [
+          98.0,
+          230.5,
+          -128.0
+        ],
+        "rotation": [
+          -0.5,
+          -0.5,
+          -0.5,
+          0.5
+        ]
+      }
+    },
+    {
+      "id": "handle_bolt_8.shaft",
+      "moduleId": "reference-tumba",
+      "name": "handle_bolt_8.shaft",
+      "materialId": "steel",
+      "min": [
+        -53.55445445075453,
+        277.0,
+        -220.48553378955557
+      ],
+      "max": [
+        -44.17971795660615,
+        281.0,
+        -196.20623664015707
+      ],
+      "role": "hardware_proxy",
+      "groupId": "handle_bolt_8",
+      "geometry": {
+        "kind": "revolution",
+        "height": 24,
+        "bottomRadius": 2.0,
+        "topRadius": 2.0
+      },
+      "frame": {
+        "origin": [
+          -46.12687576235247,
+          279.0,
+          -196.6629383803784
+        ],
+        "rotation": [
+          -0.0,
+          -0.9933727656003963,
+          -0.0,
+          0.11493715049286665
+        ]
+      }
+    },
+    {
+      "id": "handle_bolt_8.head",
+      "moduleId": "reference-tumba",
+      "name": "handle_bolt_8.head",
+      "materialId": "steel",
+      "min": [
+        -49.5644896336238,
+        275.0,
+        -197.1196401205997
+      ],
+      "max": [
+        -41.77585841063851,
+        283.0,
+        -193.80237709418947
+      ],
+      "role": "hardware_proxy",
+      "groupId": "handle_bolt_8",
+      "geometry": {
+        "kind": "revolution",
+        "height": 2,
+        "bottomRadius": 4.0,
+        "topRadius": 2.0
+      },
+      "frame": {
+        "origin": [
+          -45.67017402213116,
+          279.0,
+          -194.71578057463208
+        ],
+        "rotation": [
+          -0.0,
+          -0.9933727656003963,
+          -0.0,
+          0.11493715049286665
+        ]
+      }
+    },
+    {
+      "id": "handle_bolt_20.shaft",
+      "moduleId": "reference-tumba",
+      "name": "handle_bolt_20.shaft",
+      "materialId": "steel",
+      "min": [
+        -53.55445445075453,
+        289.0,
+        -220.48553378955557
+      ],
+      "max": [
+        -44.17971795660615,
+        293.0,
+        -196.20623664015707
+      ],
+      "role": "hardware_proxy",
+      "groupId": "handle_bolt_20",
+      "geometry": {
+        "kind": "revolution",
+        "height": 24,
+        "bottomRadius": 2.0,
+        "topRadius": 2.0
+      },
+      "frame": {
+        "origin": [
+          -46.12687576235247,
+          291.0,
+          -196.6629383803784
+        ],
+        "rotation": [
+          -0.0,
+          -0.9933727656003963,
+          -0.0,
+          0.11493715049286665
+        ]
+      }
+    },
+    {
+      "id": "handle_bolt_20.head",
+      "moduleId": "reference-tumba",
+      "name": "handle_bolt_20.head",
+      "materialId": "steel",
+      "min": [
+        -49.5644896336238,
+        287.0,
+        -197.1196401205997
+      ],
+      "max": [
+        -41.77585841063851,
+        295.0,
+        -193.80237709418947
+      ],
+      "role": "hardware_proxy",
+      "groupId": "handle_bolt_20",
+      "geometry": {
+        "kind": "revolution",
+        "height": 2,
+        "bottomRadius": 4.0,
+        "topRadius": 2.0
+      },
+      "frame": {
+        "origin": [
+          -45.67017402213116,
+          291.0,
+          -194.71578057463208
+        ],
+        "rotation": [
+          -0.0,
+          -0.9933727656003963,
+          -0.0,
+          0.11493715049286665
+        ]
+      }
+    },
+    {
+      "id": "bracket_screw_248.shaft",
+      "moduleId": "reference-tumba",
+      "name": "bracket_screw_248.shaft",
+      "materialId": "steel",
+      "min": [
+        -2.0,
+        246.0,
+        -212.5
+      ],
+      "max": [
+        2.0,
+        250.0,
+        -200.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "bracket_screw_248",
+      "geometry": {
+        "kind": "revolution",
+        "height": 12,
+        "bottomRadius": 2.0,
+        "topRadius": 2.0
+      },
+      "frame": {
+        "origin": [
+          0,
+          248,
+          -200.5
+        ],
+        "rotation": [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "bracket_screw_248.head",
+      "moduleId": "reference-tumba",
+      "name": "bracket_screw_248.head",
+      "materialId": "steel",
+      "min": [
+        -4.0,
+        244.0,
+        -200.5
+      ],
+      "max": [
+        4.0,
+        252.0,
+        -198.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "bracket_screw_248",
+      "geometry": {
+        "kind": "revolution",
+        "height": 2,
+        "bottomRadius": 4.0,
+        "topRadius": 2.0
+      },
+      "frame": {
+        "origin": [
+          0.0,
+          248.0,
+          -198.5
+        ],
+        "rotation": [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "bracket_screw_258.shaft",
+      "moduleId": "reference-tumba",
+      "name": "bracket_screw_258.shaft",
+      "materialId": "steel",
+      "min": [
+        -2.0,
+        256.0,
+        -212.5
+      ],
+      "max": [
+        2.0,
+        260.0,
+        -200.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "bracket_screw_258",
+      "geometry": {
+        "kind": "revolution",
+        "height": 12,
+        "bottomRadius": 2.0,
+        "topRadius": 2.0
+      },
+      "frame": {
+        "origin": [
+          0,
+          258,
+          -200.5
+        ],
+        "rotation": [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": "bracket_screw_258.head",
+      "moduleId": "reference-tumba",
+      "name": "bracket_screw_258.head",
+      "materialId": "steel",
+      "min": [
+        -4.0,
+        254.0,
+        -200.5
+      ],
+      "max": [
+        4.0,
+        262.0,
+        -198.5
+      ],
+      "role": "hardware_proxy",
+      "groupId": "bracket_screw_258",
+      "geometry": {
+        "kind": "revolution",
+        "height": 2,
+        "bottomRadius": 4.0,
+        "topRadius": 2.0
+      },
+      "frame": {
+        "origin": [
+          0.0,
+          258.0,
+          -198.5
+        ],
+        "rotation": [
+          0.0,
+          1.0,
+          0.0,
+          0.0
+        ]
+      }
+    }
+  ]
+}

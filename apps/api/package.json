@@ -1,0 +1,21 @@
+{
+  "name": "@bazis/api",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "src/main.ts",
+  "dependencies": {
+    "@bazis/contracts": "*",
+    "@bazis/geometry": "*",
+    "@bazis/catalogs": "*",
+    "@bazis/domain": "*",
+    "@bazis/validation": "*",
+    "@bazis/bazis": "*",
+    "@bazis/storage": "*",
+    "@bazis/web-model": "*",
+    "@fastify/multipart": "^9.0.0",
+    "fastify": "^5.2.0",
+    "fflate": "0.8.3",
+    "pg": "^8.13.0"
+  },
+  "devDependencies": { "@types/pg": "^8.11.0", "tsx": "*" }
+}

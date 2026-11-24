@@ -1,0 +1,44 @@
+import { resolve } from 'node:path';
+import { digest } from './storage.js';
+import type { WebRuntime } from './types.js';
+
+export interface WebOptions {
+  demoEnabled: boolean;
+  demoRecipeVersion: number;
+  invites: ReadonlyMap<string, string>;
+  publicOrigin?: string;
+  secureCookies: boolean;
+  staticRoot: string;
+  runtime: WebRuntime;
+}
+
+export function webConfig(env: Record<string, string>, root: string, publicUrl: string) {
+  const invites = new Map<string, string>();
+  const hashes = new Set<string>();
+  for (const entry of (env.BAZIS_WEB_INVITES ?? '').split(',').map((value) => value.trim()).filter(Boolean)) {
+    const separator = entry.indexOf(':');
+    const handle = entry.slice(0, separator).trim();
+    const secret = entry.slice(separator + 1).trim();
+    const owner = `employee:${handle}`;
+    if (separator < 1 || !/^[\p{L}\p{N}_.-]{1,80}$/u.test(handle) || !secret || secret.length > 256) {
+      throw new Error('BAZIS_WEB_INVITES: ожидается список идентификатор:ключ через запятую.');
+    }
+    const hash = digest(secret);
+    if (invites.has(owner) || hashes.has(hash)) {
+      throw new Error('BAZIS_WEB_INVITES: идентификаторы и ключи должны быть уникальны.');
+    }
+    invites.set(owner, hash);
+    hashes.add(hash);
+  }
+  const publicOrigin = new URL(publicUrl).origin;
+  const secureCookies = env.BAZIS_WEB_SESSION_SECURE
+    ? env.BAZIS_WEB_SESSION_SECURE === '1'
+    : new URL(publicOrigin).protocol === 'https:';
+  const exporter = env.BAZIS_B3D_EXPORTER || 'pero-b3d-export';
+  return {
+    invites, publicOrigin, secureCookies,
+    demoEnabled: (env.WEB_DEMO_ENABLED ?? env.BAZIS_WEB_DEMO) === '1',
+    staticRoot: resolve(root, env.BAZIS_WEB_DIST || 'apps/web/dist'),
+    exporter: exporter.includes('/') || exporter.includes('\\') ? resolve(root, exporter) : exporter,
+  };
+}

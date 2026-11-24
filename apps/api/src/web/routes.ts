@@ -1,0 +1,407 @@
+import multipart from '@fastify/multipart';
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import type { Pool } from 'pg';
+import { ActivityFeed } from './activity.js';
+import { streamActivity } from './activity-stream.js';
+import { buildBazisPackage } from './bazis-package.js';
+import type { WebOptions } from './config.js';
+import { digest, LEGACY_DEMO_OWNER, PUBLIC_DEMO_OWNER, WebStore } from './storage.js';
+import type { Session } from './storage.js';
+import { LEGACY_GLM_MODEL, WebError } from './types.js';
+import type { ImageMime, ReferenceMode, Upload } from './types.js';
+import { createWebWorker } from './worker.js';
+
+const SESSION_COOKIE = 'pero_web_session';
+const DEMO_COOKIE = 'pero_web_demo';
+const SESSION_SECONDS = 7 * 24 * 60 * 60;
+const DEMO_SESSION_SECONDS = 24 * 60 * 60;
+const IMAGE_LIMIT = 8 * 1024 * 1024;
+const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const PNG_END = Buffer.from([0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]);
+const JPEG_END = Buffer.from([0xff, 0xd9]);
+const PUBLIC_DEMO: Session = { owner_key: PUBLIC_DEMO_OWNER, invite_hash: null };
+const legacyDemo = new RegExp(LEGACY_DEMO_OWNER);
+
+function cookie(request: FastifyRequest, name: string): string | undefined {
+  const entry = request.headers.cookie?.split(';').map((part) => part.trim())
+    .find((part) => part.startsWith(`${name}=`));
+  return entry?.slice(name.length + 1);
+}
+
+function cookieHash(request: FastifyRequest): string | undefined {
+  const token = cookie(request, SESSION_COOKIE);
+  return token && /^[A-Za-z0-9_-]{43}$/.test(token) ? digest(token) : undefined;
+}
+
+function sessionCookie(reply: FastifyReply, name: string, token: string, maxAge: number, secure: boolean) {
+  reply.header('Set-Cookie', `${name}=${token}; Path=/api/web; Max-Age=${maxAge}; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`);
+}
+
+function stringValue(value: unknown, field: string, limit: number): string {
+  if (typeof value !== 'string' || value.length > limit || value.includes('\u0000') || !value.trim()) {
+    throw new WebError(400, `Укажите ${field} (до ${limit} символов).`);
+  }
+  return value.trim();
+}
+
+function id(value: string, message: string): string {
+  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)) {
+    throw new WebError(404, message);
+  }
+  return value.toLowerCase();
+}
+
+function requestKey(request: FastifyRequest): string {
+  const key = request.headers['idempotency-key'];
+  if (typeof key !== 'string' || !/^[a-z0-9._:-]{1,128}$/i.test(key)) {
+    throw new WebError(400, 'Для сохранения запроса требуется заголовок Idempotency-Key.');
+  }
+  return key;
+}
+
+function imageType(bytes: Buffer): ImageMime | null {
+  if (bytes.length >= 45 && bytes.subarray(0, 8).equals(PNG_SIGNATURE) && bytes.subarray(-12).equals(PNG_END) &&
+      bytes.readUInt32BE(8) === 13 && bytes.toString('ascii', 12, 16) === 'IHDR' &&
+      bytes.readUInt32BE(16) > 0 && bytes.readUInt32BE(20) > 0) return 'image/png';
+  if (bytes.length >= 12 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff &&
+      bytes.lastIndexOf(JPEG_END) > 3) return 'image/jpeg';
+  return null;
+}
+
+function chatPreferences(modelId: unknown, mode: unknown): { modelId?: string; referenceMode: ReferenceMode } {
+  if (mode !== undefined && mode !== 'text-only' && mode !== 'with-references') {
+    throw new WebError(400, 'Выберите режим «Только текст» или «С референсами».');
+  }
+  return {
+    modelId: modelId === undefined ? undefined : stringValue(modelId, 'модель для сообщения', 180),
+    referenceMode: mode ?? 'with-references',
+  };
+}
+
+async function chatInput(request: FastifyRequest) {
+  if (!request.isMultipart()) {
+    const body = request.body as { text?: unknown; modelId?: unknown; referenceMode?: unknown } | undefined;
+    return {
+      text: stringValue(body?.text, 'текст сообщения', 8_000), images: [],
+      ...chatPreferences(body?.modelId, body?.referenceMode),
+    };
+  }
+  const fields = new Map<string, unknown>();
+  const images: Upload[] = [];
+  for await (const part of request.parts()) {
+    if (part.type === 'field') {
+      if (!['text', 'modelId', 'referenceMode'].includes(part.fieldname) || fields.has(part.fieldname)) {
+        throw new WebError(400, 'Проверьте поля сообщения. Текст, модель и режим передаются по одному разу.');
+      }
+      if (part.valueTruncated) throw new WebError(413, 'Поле сообщения слишком длинное.');
+      fields.set(part.fieldname, part.value);
+      continue;
+    }
+    const bytes = await part.toBuffer();
+    if (part.file.truncated || bytes.length > IMAGE_LIMIT) {
+      throw new WebError(413, 'Размер изображения не должен превышать 8 МиБ.');
+    }
+    const mimeType = imageType(bytes);
+    if (part.fieldname !== 'images' || !mimeType || mimeType !== part.mimetype.toLowerCase()) {
+      throw new WebError(400, 'Прикрепите изображения JPEG или PNG.');
+    }
+    const fileName = part.filename?.split(/[\\/]/).at(-1)?.replace(/[\u0000-\u001F]/g, '').trim();
+    const name = (fileName || (mimeType === 'image/png' ? 'эскиз.png' : 'фото.jpg')).slice(0, 160);
+    images.push({ mimeType, bytes, name });
+  }
+  const input = fields.get('text');
+  const selection = chatPreferences(fields.get('modelId'), fields.get('referenceMode'));
+  if (images.length && (input === undefined || (typeof input === 'string' && !input.trim()))) {
+    return { text: '', images, ...selection };
+  }
+  return { text: stringValue(input, 'текст сообщения', 8_000), images, ...selection };
+}
+
+function disposition(name: string, number: number) {
+  const extension = name.slice(name.lastIndexOf('.') + 1);
+  const ascii = `pero-r${number}.${extension}`;
+  const encoded = encodeURIComponent(name).replace(/['()*]/g, (character) =>
+    '%' + character.charCodeAt(0).toString(16).toUpperCase());
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}
+
+export async function registerWebRoutes(app: FastifyInstance, pool: Pool, options: WebOptions) {
+  const store = new WebStore(pool);
+  const activity = new ActivityFeed();
+  const worker = createWebWorker(store, options.runtime, activity);
+  await app.register(multipart, {
+    limits: { files: 4, fileSize: IMAGE_LIMIT + 1, fields: 3, fieldSize: 32_000, parts: 8, headerPairs: 30 },
+  });
+
+  app.addHook('onRoute', (route) => {
+    route.config = { ...route.config, webEndpoint: true };
+  });
+  let sessionCleanup: NodeJS.Timeout | undefined;
+  const pruneSessions = () => store.pruneExpiredSessions().catch(() => {
+    console.error('Сайт: очистка истёкших сессий не завершена.');
+  });
+  app.addHook('onReady', async () => {
+    worker.start();
+    await pruneSessions();
+    sessionCleanup = setInterval(() => void pruneSessions(), 60 * 60_000).unref();
+  });
+  app.addHook('onClose', async () => {
+    clearInterval(sessionCleanup);
+    await worker.stop();
+  });
+  app.addHook('preClose', async () => activity.shutdown());
+  app.addHook('onRequest', async (request, reply) => {
+    reply.header('Cache-Control', 'private, no-store');
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Cross-Origin-Resource-Policy', 'same-origin');
+    const changing = request.method === 'POST' || request.method === 'DELETE';
+    if (!changing) return;
+    const fetchSite = request.headers['sec-fetch-site'];
+    const origin = request.headers.origin;
+    const directOrigin = `${request.protocol}://${request.host}`;
+    if (fetchSite === 'cross-site' || fetchSite === 'same-site' ||
+        (origin && origin !== directOrigin && origin !== options.publicOrigin)) {
+      throw new WebError(403, 'Откройте сайт по его основному адресу и повторите действие.');
+    }
+  });
+
+  app.setErrorHandler((error, request, reply) => {
+    if (error instanceof WebError) return reply.code(error.statusCode).send({ error: error.message });
+    const status = (error as { statusCode?: number }).statusCode;
+    if (status === 413) {
+      const message = request.routeOptions.url?.endsWith('/messages')
+        ? 'Допустимо до четырёх JPEG или PNG, до 8 МиБ каждый.'
+        : 'Размер запроса превышает допустимый.';
+      return reply.code(413).send({ error: message });
+    }
+    if (status && status >= 400 && status < 500) {
+      return reply.code(status).send({ error: 'Проверьте формат и поля запроса.' });
+    }
+    console.error('Ошибка API сайта:', request.method, request.routeOptions.url);
+    return reply.code(500).send({ error: 'Сайт временно не может выполнить запрос.' });
+  });
+
+  async function currentSession(request: FastifyRequest): Promise<Session | null> {
+    const hash = cookieHash(request);
+    if (hash) {
+      const session = await store.session(hash);
+      if (session) {
+        if (session.invite_hash === null) {
+          if (options.demoEnabled && legacyDemo.test(session.owner_key)) return session;
+        } else if (options.invites.get(session.owner_key) === session.invite_hash) {
+          return session;
+        }
+      }
+    }
+    return options.demoEnabled && cookie(request, DEMO_COOKIE) === '1' ? PUBLIC_DEMO : null;
+  }
+
+  async function requireSession(request: FastifyRequest, write = false): Promise<string> {
+    const session = await currentSession(request);
+    if (!session) throw new WebError(401, 'Войдите по ключу приглашения.');
+    if (write && session.invite_hash === null) {
+      throw new WebError(403, 'Для изменения проекта войдите по ключу приглашения.');
+    }
+    return session.owner_key;
+  }
+
+  async function establishSession(request: FastifyRequest, reply: FastifyReply, session: Session) {
+    const token = randomBytes(32).toString('base64url');
+    const replaced = cookieHash(request);
+    await store.createSession(digest(token), session, SESSION_SECONDS, replaced);
+    if (replaced) activity.disconnectSession(replaced);
+    sessionCookie(reply, SESSION_COOKIE, token, SESSION_SECONDS, options.secureCookies);
+    if (cookie(request, DEMO_COOKIE)) sessionCookie(reply, DEMO_COOKIE, '', 0, options.secureCookies);
+  }
+
+  app.get('/session', async (request) => {
+    const session = await currentSession(request);
+    return { authenticated: Boolean(session), demoAvailable: options.demoEnabled, demoSession: session?.invite_hash === null };
+  });
+
+  app.post('/session', { bodyLimit: 4_096 }, async (request, reply) => {
+    const body = request.body as { token?: unknown } | undefined;
+    const token = stringValue(body?.token, 'ключ приглашения', 256);
+    const hash = digest(token);
+    const candidate = Buffer.from(hash, 'hex');
+    let owner: string | undefined;
+    for (const [key, stored] of options.invites) {
+      if (timingSafeEqual(Buffer.from(stored, 'hex'), candidate)) owner = key;
+    }
+    if (!owner) throw new WebError(401, 'Ключ приглашения не распознан.');
+    await establishSession(request, reply, { owner_key: owner, invite_hash: hash });
+    return { authenticated: true, demoAvailable: options.demoEnabled, demoSession: false };
+  });
+
+  app.delete('/session', async (request, reply) => {
+    const hash = cookieHash(request);
+    if (hash) {
+      await store.deleteSession(hash);
+      activity.disconnectSession(hash);
+    }
+    sessionCookie(reply, SESSION_COOKIE, '', 0, options.secureCookies);
+    sessionCookie(reply, DEMO_COOKIE, '', 0, options.secureCookies);
+    return { authenticated: false, demoAvailable: options.demoEnabled, demoSession: false };
+  });
+
+  app.post('/demo', async (request, reply) => {
+    if (!options.demoEnabled) throw new WebError(404, 'Демонстрационный проект недоступен.');
+    const session = await currentSession(request) ?? PUBLIC_DEMO;
+    if (session.invite_hash === null) sessionCookie(reply, DEMO_COOKIE, '1', DEMO_SESSION_SECONDS, options.secureCookies);
+    const projectId = await store.createDemo(session.owner_key, options.runtime.demo(), options.demoRecipeVersion);
+    worker.wake();
+    const project = await store.project(session.owner_key, projectId);
+    return reply.code(project.status === 'pending' ? 202 : 200).send({ project });
+  });
+
+  app.get('/materials', async (request) => {
+    await requireSession(request);
+    return { materials: await options.runtime.materials() };
+  });
+
+  app.get('/models', async () => {
+    const catalog = await options.runtime.listModels();
+    return { defaultId: catalog.defaultId, models: catalog.models.filter((model) => model.vision && model.chat !== false) };
+  });
+
+  app.get('/provider-status', async (request) => {
+    const session = await currentSession(request);
+    if (!session) throw new WebError(401, 'Войдите по ключу приглашения.');
+    if (session.invite_hash === null) throw new WebError(403, 'Состояние провайдера доступно сотрудникам.');
+    return store.lastProviderOutcomes(session.owner_key);
+  });
+
+  app.get('/projects', async (request) => {
+    const owner = await requireSession(request);
+    return { projects: await store.listProjects(owner) };
+  });
+
+  app.post('/projects', { bodyLimit: 4_096 }, async (request, reply) => {
+    const owner = await requireSession(request, true);
+    const body = request.body as { name?: unknown } | undefined;
+    const projectId = await store.createProject(owner, stringValue(body?.name, 'название проекта', 120));
+    return reply.code(201).send({ project: await store.project(owner, projectId) });
+  });
+
+  app.get<{ Params: { id: string } }>('/projects/:id', async (request) => {
+    const owner = await requireSession(request);
+    return { project: await store.project(owner, id(request.params.id, 'Проект не найден.')) };
+  });
+
+  app.get<{ Params: { id: string; turnId: string } }>('/projects/:id/turns/:turnId/activity', async (request, reply) => {
+    const session = await currentSession(request);
+    if (!session) throw new WebError(401, 'Войдите по ключу приглашения.');
+    const projectId = id(request.params.id, 'Задача не найдена.');
+    const turnId = id(request.params.turnId, 'Задача не найдена.');
+    const owner = session.owner_key;
+    const initial = await store.activityTurn(owner, projectId, turnId);
+    if (!initial) throw new WebError(404, 'Задача не найдена.');
+    await streamActivity(reply, activity, initial, async () => {
+      const current = await currentSession(request);
+      return current?.owner_key === owner ? store.activityTurn(owner, projectId, turnId) : null;
+    }, cookieHash(request), session.expires_at?.valueOf());
+  });
+
+  app.get<{ Params: { id: string; turnId: string } }>('/projects/:id/turns/:turnId/receipt', async (request) => {
+    const owner = await requireSession(request);
+    const receipt = await store.providerReceipt(owner, id(request.params.id, 'Задача не найдена.'),
+      id(request.params.turnId, 'Задача не найдена.'));
+    if (!receipt) throw new WebError(404, 'Задача не найдена.');
+    return receipt;
+  });
+
+  app.post<{ Params: { id: string } }>('/projects/:id/messages', async (request, reply) => {
+    const owner = await requireSession(request, true);
+    const projectId = id(request.params.id, 'Проект не найден.');
+    const key = requestKey(request);
+    const { text, images, modelId, referenceMode } = await chatInput(request);
+    const catalog = await options.runtime.listModels().catch(() => undefined);
+    const chosenId = modelId ?? catalog?.defaultId ?? LEGACY_GLM_MODEL.id;
+    const selected = catalog ? catalog.models.find((model) => model.id === chosenId) ?? null : undefined;
+    const turn = await store.enqueue(owner, projectId, key, {
+      kind: 'chat', text, modelId: chosenId, referenceMode,
+    }, images, selected);
+    worker.wake();
+    return reply.code(turn.status === 'pending' ? 202 : 200).send({ project: await store.project(owner, projectId), turn });
+  });
+
+  app.post<{ Params: { id: string; turnId: string } }>('/projects/:id/turns/:turnId/retry', { bodyLimit: 1_024 }, async (request, reply) => {
+    const owner = await requireSession(request, true);
+    const projectId = id(request.params.id, 'Проект не найден.');
+    const turnId = id(request.params.turnId, 'Задача не найдена.');
+    const generation = (request.body as { generation?: unknown } | undefined)?.generation;
+    if (typeof generation !== 'number' || !Number.isSafeInteger(generation) || generation < 0 || generation >= 2_147_483_647)
+      throw new WebError(400, 'Обновите проект и повторите запрос.');
+    const turn = await store.retry(owner, projectId, turnId, generation);
+    if (turn.status === 'pending') worker.wake();
+    return reply.code(turn.status === 'pending' ? 202 : 200).send({ project: await store.project(owner, projectId), turn });
+  });
+
+  app.post<{ Params: { id: string } }>('/projects/:id/materials', { bodyLimit: 4_096 }, async (request, reply) => {
+    const owner = await requireSession(request, true);
+    const projectId = id(request.params.id, 'Проект не найден.');
+    const key = requestKey(request);
+    const body = request.body as { baseRevisionId?: unknown; fromId?: unknown; toId?: unknown } | undefined;
+    const baseRevisionId = id(stringValue(body?.baseRevisionId, 'редакцию проекта', 36), 'Редакция не найдена.');
+    const fromId = stringValue(body?.fromId, 'исходный материал', 120);
+    const toId = stringValue(body?.toId, 'новый материал', 120);
+    if (fromId === toId) throw new WebError(400, 'Выберите другой материал.');
+    const materials = await options.runtime.materials();
+    const target = materials.find((material) => material.id === toId);
+    if (!target) throw new WebError(400, 'Выберите материал из каталога.');
+    const turn = await store.enqueue(owner, projectId, key, {
+      kind: 'material', text: `Замените материал на «${target.name}».`, baseRevisionId, fromId, toId,
+    });
+    worker.wake();
+    return reply.code(turn.status === 'pending' ? 202 : 200).send({ project: await store.project(owner, projectId), turn });
+  });
+
+  app.get<{ Params: { id: string; attachmentId: string } }>('/projects/:id/attachments/:attachmentId', async (request, reply) => {
+    const owner = await requireSession(request);
+    const image = await store.attachment(owner, id(request.params.id, 'Проект не найден.'), id(request.params.attachmentId, 'Вложение не найдено.'));
+    return reply.type(image.mime_type).send(image.bytes);
+  });
+
+  app.get<{ Params: { id: string; revisionId: string } }>('/projects/:id/revisions/:revisionId/bazis-package', async (request, reply) => {
+    const owner = await requireSession(request);
+    const projectId = id(request.params.id, 'Проект не найден.');
+    const revisionId = id(request.params.revisionId, 'Редакция не найдена.');
+    const source = await store.bazisPackageSource(owner, projectId, revisionId);
+    const archive = buildBazisPackage(source);
+    return reply.header('Content-Disposition', disposition(source.fileName, source.revision))
+      .type('application/zip').send(archive);
+  });
+
+  app.get<{ Params: { id: string; revisionId: string; asset: string } }>('/projects/:id/revisions/:revisionId/:asset', async (request, reply) => {
+    const owner = await requireSession(request);
+    const kind = request.params.asset;
+    if (kind !== 'scene' && kind !== 'estimate' && kind !== 'glb' && kind !== 'bazis') {
+      throw new WebError(404, 'Артефакт редакции не найден.');
+    }
+    const artifact = await store.artifact(owner, id(request.params.id, 'Проект не найден.'), id(request.params.revisionId, 'Редакция не найдена.'), kind);
+    if (kind === 'bazis') reply.header('Content-Disposition', disposition(artifact.name, artifact.number));
+    return reply.type(artifact.contentType).send(artifact.data);
+  });
+
+  app.post<{ Params: { id: string; revisionId: string } }>('/projects/:id/revisions/:revisionId/rebuild', async (request, reply) => {
+    const owner = await requireSession(request, true);
+    const projectId = id(request.params.id, 'Проект не найден.');
+    const baseRevisionId = id(request.params.revisionId, 'Редакция не найдена.');
+    const turn = await store.enqueue(owner, projectId, requestKey(request), {
+      kind: 'rebuild', baseRevisionId, text: 'Пересборка редакции',
+    });
+    worker.wake();
+    return reply.code(turn.status === 'pending' ? 202 : 200).send({ project: await store.project(owner, projectId), turn });
+  });
+
+  // B3D, GLB и ведомость публикуются вместе. Повторный выпуск этой редакции
+  // возвращает уже сохранённую выгрузку через ту же ссылку.
+  app.post<{ Params: { id: string; revisionId: string } }>('/projects/:id/revisions/:revisionId/bazis', async (request) => {
+    const owner = await requireSession(request);
+    const project = await store.project(owner, id(request.params.id, 'Проект не найден.'));
+    const revisionId = id(request.params.revisionId, 'Редакция не найдена.');
+    if (!project.revisions.some((revision) => revision.id === revisionId)) throw new WebError(404, 'Редакция не найдена.');
+    return { project };
+  });
+}
