@@ -8,6 +8,10 @@ on:
       - 'scripts/ci/legacy_artifacts.py'
   schedule:
     - cron: "41 3 * * 1"
+  workflow_run:
+    workflows: ['CI and GHCR release']
+    branches: [main]
+    types: [completed]
   workflow_dispatch:
     inputs:
       apply:
@@ -24,7 +28,14 @@ defaults:
 jobs:
   retain:
     name: Retain three promoted OCI releases
-    if: github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main' && github.event_name != 'push'
+    if: >-
+      github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main' &&
+      (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.head_branch == 'main' &&
+        github.event.workflow_run.head_repository.full_name == 'BelarusNoob/pero-cad'))
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -41,17 +52,17 @@ jobs:
       - name: Audit and retain the CAD packages
         env:
           GH_TOKEN: ${{ github.token }}
-          APPLY_RETENTION: ${{ github.event_name == 'schedule' || inputs.apply }}
+          APPLY_RETENTION: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_run' || inputs.apply }}
+          EXPECTED_REVISION: ${{ github.event.workflow_run.head_sha }}
         run: |
           umask 077
           install -d "$RUNNER_TEMP/pero-registry-auth"
           export REGISTRY_AUTH_FILE="$RUNNER_TEMP/pero-registry-auth/config.json"
           printf '%s' "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin --registry-config "$REGISTRY_AUTH_FILE"
-          if [[ "$APPLY_RETENTION" == true ]]; then
-            python scripts/ci/registry.py cleanup --apply
-          else
-            python scripts/ci/registry.py cleanup
-          fi
+          args=()
+          if [[ "$APPLY_RETENTION" == true ]]; then args+=(--apply); fi
+          if [[ "$GITHUB_EVENT_NAME" == workflow_run ]]; then args+=(--expected-revision "$EXPECTED_REVISION"); fi
+          python -B scripts/ci/registry.py cleanup "${args[@]}"
 
   remove-legacy-archives:
     name: Remove the two duplicated Actions archives

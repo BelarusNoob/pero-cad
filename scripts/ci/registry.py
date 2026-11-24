@@ -463,12 +463,13 @@ def only_managed(tags, package):
 
 
 def plan_retention(snapshot, stable_digest, now, release_reader):
-    """Keep three promoted releases, their dependencies, and all versions within the grace period."""
+    """Keep stable, its two predecessors, and recently staged candidates."""
     cutoff = now - timedelta(days=7)
     release_versions = snapshot[RELEASE]
     stable_rows = [row for row in release_versions if "stable" in row[2]]
     check(len(stable_rows) == 1 and stable_rows[0][1] == stable_digest,
           "GHCR inventory does not agree with the stable release pointer")
+
     def known_release(row):
         _, digest, tags, _ = row
         payload = release_reader(digest)
@@ -486,12 +487,19 @@ def plan_retention(snapshot, stable_digest, now, release_reader):
         key=lambda row: (row[3], row[0]), reverse=True,
     )
     protected = {stable_digest, *(row[1] for row in history[:2])}
+    superseded = {row[1] for row in history[2:]}
     expired = {RELEASE: [], WEB: [], OPENCODE: []}
     referenced = {WEB: set(), OPENCODE: set()}
+    superseded_images = {WEB: set(), OPENCODE: set()}
     for row in release_versions:
         _, digest, tags, created = row
-        if digest not in protected and created <= cutoff and only_managed(tags, RELEASE):
+        if (digest not in protected and only_managed(tags, RELEASE) and
+                (digest in superseded or created <= cutoff)):
             expired[RELEASE].append(row)
+            if digest in superseded:
+                payload = audit[digest]
+                superseded_images[WEB].add(payload["web"].split("@", 1)[1])
+                superseded_images[OPENCODE].add(payload["opencode"].split("@", 1)[1])
         else:
             # A previously tagged OCI manifest with no tags may be pinned outside this
             # workflow. Preserve it and its references if it is a valid release.
@@ -503,24 +511,34 @@ def plan_retention(snapshot, stable_digest, now, release_reader):
               f"Registry inventory is missing images referenced by retained releases: {package}")
         for row in snapshot[package]:
             _, digest, tags, created = row
-            if digest not in referenced[package] and created <= cutoff and only_managed(tags, package):
+            if (digest not in referenced[package] and only_managed(tags, package) and
+                    (digest in superseded_images[package] or created <= cutoff)):
                 expired[package].append(row)
     return expired, referenced
 
 
-def cleanup(apply):
+def cleanup(apply, expected_revision=None):
     require_trusted_ref()
+    if expected_revision is not None:
+        check(REVISION.fullmatch(expected_revision), "Invalid release revision for retention")
     stable = resolve(RELEASE, "stable", optional=True)
     if stable is None:
         print("No stable OCI release exists yet. Retention did not remove any versions.")
-        return
+        return None
+    if expected_revision is not None:
+        revision = read_release(stable)["revision"]
+        if revision != expected_revision:
+            print(f"Stable points to {revision}. Skipping retention for completed run {expected_revision}.")
+            return None
+        check(resolve(RELEASE, f"sha-{expected_revision}") == stable,
+              "Stable does not match the completed run's immutable release")
     snapshot = {package: versions(package) for package in (RELEASE, WEB, OPENCODE)}
     plan, referenced = plan_retention(snapshot, stable, datetime.now(timezone.utc), read_release)
     for package, digests in referenced.items():
         for digest in sorted(digests):
             check(resolve(package, digest) == digest, f"Unreadable image referenced by a retained release: {package}")
     check(resolve(RELEASE, "stable") == stable, "Stable changed during the retention audit")
-    rows = ["## GHCR weekly retention", "", f"Stable digest {stable}", "",
+    rows = ["## GHCR release retention", "", f"Stable digest {stable}", "",
             "| Package | Version | Manifest | Layer bytes |", "| --- | ---: | --- | ---: |"]
     for package, candidates in plan.items():
         for version_id, digest, _, _ in candidates:
@@ -534,7 +552,7 @@ def cleanup(apply):
     annotate_summary(rows)
 
     if not apply or not any(plan.values()):
-        return
+        return stable
     check(all(versions(package) == inventory for package, inventory in snapshot.items()),
           "Registry inventory changed during the retention audit")
     for package, candidates in plan.items():
@@ -543,15 +561,16 @@ def cleanup(apply):
             check(versions(RELEASE) == expected, "Release inventory changed before dependent image cleanup")
         for candidate in candidates:
             version_id, digest, _, _ = candidate
-            check(resolve(RELEASE, "stable") == stable, "Stable changed before a version deletion")
             path = f"{version_path(package)}/{version_id}"
             current = parse_version(json.loads(github(path)))
             check(current == candidate, f"Package version {version_id} changed after the audit")
+            check(resolve(RELEASE, "stable") == stable, "Stable changed before a version deletion")
             github("--method", "DELETE", path)
             print(f"Deleted {package} {version_id} {digest}", flush=True)
+    return stable
 
 
-def cleanup_build_cache(apply):
+def cleanup_build_cache(apply, stable=None):
     require_trusted_ref()
     active = resolve(CACHE, "web", optional=True)
     if active is None:
@@ -583,6 +602,8 @@ def cleanup_build_cache(apply):
         check(resolve(CACHE, "web") == active, "Active BuildKit cache changed during cleanup")
         path = f"{version_path(CACHE)}/{version_id}"
         check(parse_version(json.loads(github(path))) == candidate, "BuildKit cache version changed after the audit")
+        if stable is not None:
+            check(resolve(RELEASE, "stable") == stable, "Stable changed before a cache version deletion")
         github("--method", "DELETE", path)
         print(f"Deleted {CACHE} {version_id} {digest}", flush=True)
 
@@ -610,6 +631,7 @@ def main():
     push.add_argument("--opencode-inputs", required=True)
     prune = sub.add_parser("cleanup")
     prune.add_argument("--apply", action="store_true")
+    prune.add_argument("--expected-revision")
     args = parser.parse_args()
     if args.action == "load":
         load_image(args.archive, args.docker_tag, args.revision, args.opencode_inputs)
@@ -620,8 +642,9 @@ def main():
     elif args.action == "publish":
         publish(args)
     else:
-        cleanup(args.apply)
-        cleanup_build_cache(args.apply)
+        stable = cleanup(args.apply, args.expected_revision)
+        if stable is not None or args.expected_revision is None:
+            cleanup_build_cache(args.apply, stable)
 
 
 if __name__ == "__main__":

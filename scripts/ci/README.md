@@ -20,8 +20,14 @@ The OpenCode image is keyed by a hash of its Dockerfile, pinned base image, igno
 - The payload includes `schemaVersion: 1`, `revision`, `platform: "linux/amd64"`, `web`, `opencode` and `opencodeInputs`. The two image references include their package names and full `@sha256:…` digests. `opencodeInputs` is a SHA-256 hash.
 - The publisher verifies that both digest references are readable before moving the pointer. The previous stable artifact receives a `promoted-<revision>` archive tag so that staging artifacts from interrupted runs do not count toward the retained release history.
 
-The weekly workflow uses the repository's `GITHUB_TOKEN`. Each of the three CAD packages must grant the repository package admin access for deletion. The audit keeps stable plus the two most recently superseded stable releases, all images referenced by preserved releases, versions younger than seven days, and images with tags outside the workflow's naming convention. It checks the manifest contents and the package version IDs before deletion. The workflow summary reports the candidate manifest sizes. For a manual audit, dispatch **CAD registry retention** with **apply** unchecked.
+Retention runs after a successful main release workflow and weekly. Automatic cleanup after a release requires the completed revision's immutable manifest to match the live `stable` digest. The same concurrency group serializes cleanup with publishing, and the audit checks the current pointer and the package version IDs before deletion.
+
+The audit keeps stable and its two most recent promoted predecessors, all images they reference, and versions with tags outside the workflow's naming convention. A release that falls outside those three and its exclusive images are eligible immediately. Unpromoted candidates and their dependencies have a seven-day grace period. The audit also keeps the active BuildKit cache and gives untagged cache revisions seven days.
+
+The watcher can restore its locally cached accepted images by digest. To retain an older release and both images for registry recovery, add a deliberate manual tag such as `hold-rollback` to that release manifest.
+
+Each CAD package must grant the repository package admin access for deletion via `GITHUB_TOKEN`. The workflow summary reports candidate manifest sizes. For a manual audit, dispatch **CAD registry retention** with **apply** unchecked.
 
 OCI layer sizes in the summary are logical sizes. GHCR can share those layers between image versions.
 
-A trusted main push that changes the retention workflow or the legacy archive script checks the two old Actions archives. The migration checks the pinned artifact IDs and successful historical jobs, then compares the immutable GHCR manifests and web configs with the digests recorded from those jobs. Cleanup-only changes skip the web release workflow. The weekly registry audit uses its own package permissions.
+A trusted main push that changes the retention workflow or the legacy archive script checks the two old Actions archives. The migration checks the pinned artifact IDs and successful historical jobs, then compares the immutable GHCR manifests and web configs with the digests recorded from those jobs. Cleanup-only changes skip the web release workflow. The registry audit uses its own package permissions.

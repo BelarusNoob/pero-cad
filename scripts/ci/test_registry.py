@@ -73,6 +73,44 @@ class RetentionTest(unittest.TestCase):
         self.assertFalse(only_managed((), WEB))
         self.assertFalse(only_managed(("stable",), OPENCODE))
 
+    def test_recent_fourth_promoted_and_its_exclusive_images_expire_immediately(self):
+        inventory = self.inventory()
+        inventory[RELEASE][:4] = [
+            (version_id, digest_value, tags, self.now - timedelta(days=5 - version_id))
+            for version_id, digest_value, tags, _ in inventory[RELEASE][:4]
+        ]
+        inventory[WEB][0] = self.image(101, f"ci-{revision(1)}-123-1", created=self.recent)
+        inventory[OPENCODE][0] = self.image(201, created=self.recent)
+        plan, referenced = plan_retention(inventory, digest(4), self.now, self.payload)
+        self.assertEqual([row[0] for row in plan[RELEASE]], [1, 7])
+        self.assertEqual([row[0] for row in plan[WEB]], [101, 107])
+        self.assertEqual([row[0] for row in plan[OPENCODE]], [201, 203])
+        self.assertIn(digest(105), referenced[WEB])  # Young candidate and its pair remain protected.
+
+    def test_manual_rollback_tag_keeps_the_full_promoted_pair(self):
+        inventory = self.inventory()
+        inventory[RELEASE][0] = self.release(1, f"promoted-{revision(1)}", "hold-rollback")
+        plan, referenced = plan_retention(inventory, digest(4), self.now, self.payload)
+        self.assertNotIn(1, [row[0] for row in plan[RELEASE]])
+        self.assertIn(digest(101), referenced[WEB])
+        self.assertIn(digest(201), referenced[OPENCODE])
+
+    def test_candidate_references_and_manual_image_tags_protect_superseded_images(self):
+        inventory = self.inventory()
+        inventory[WEB][0] = self.image(101, "hold-image")
+
+        def candidate_shares_opencode(value):
+            release = self.payload(value)
+            if value == digest(5):
+                release["opencode"] = f"{REGISTRY}/{OPENCODE}@{digest(201)}"
+            return release
+
+        plan, referenced = plan_retention(inventory, digest(4), self.now, candidate_shares_opencode)
+        self.assertIn(1, [row[0] for row in plan[RELEASE]])
+        self.assertNotIn(101, [row[0] for row in plan[WEB]])
+        self.assertIn(digest(201), referenced[OPENCODE])
+        self.assertNotIn(201, [row[0] for row in plan[OPENCODE]])
+
     def test_unknown_stable_or_missing_image_aborts_audit(self):
         inventory = self.inventory()
         with self.assertRaisesRegex(ValueError, "stable release pointer"):
@@ -86,6 +124,37 @@ class RetentionTest(unittest.TestCase):
         inventory[RELEASE][0] = self.release(1, f"promoted-{revision(3)}")
         with self.assertRaisesRegex(ValueError, "Archive marker"):
             plan_retention(inventory, digest(4), self.now, self.payload)
+
+    def test_completed_run_which_is_no_longer_stable_cannot_delete_anything(self):
+        with patch.object(registry, "require_trusted_ref"), \
+             patch.object(registry, "resolve", return_value=digest(4)), \
+             patch.object(registry, "read_release", return_value=self.payload(digest(4))), \
+             patch.object(registry, "versions") as versions, patch.object(registry, "github") as github, \
+             patch("builtins.print"):
+            self.assertIsNone(registry.cleanup(True, expected_revision=revision(3)))
+            versions.assert_not_called()
+            github.assert_not_called()
+
+    def test_ref_is_rechecked_after_loading_version_metadata_and_before_delete(self):
+        inventory = self.inventory()
+        version_id, digest_value, tags, created = inventory[RELEASE][0]
+        candidate = (version_id, digest_value, tuple(sorted(tags)), created)
+        path = f"{registry.version_path(RELEASE)}/{candidate[0]}"
+        metadata = {
+            "id": candidate[0], "name": candidate[1], "created_at": candidate[3].isoformat(),
+            "metadata": {"package_type": "container", "container": {"tags": list(candidate[2])}},
+        }
+        with patch.object(registry, "require_trusted_ref"), \
+             patch.object(registry, "resolve", side_effect=[digest(4), digest(4), digest(5)]), \
+             patch.object(registry, "versions", side_effect=inventory.__getitem__), \
+             patch.object(registry, "plan_retention", return_value=(
+                 {RELEASE: [candidate], WEB: [], OPENCODE: []}, {WEB: set(), OPENCODE: set()},
+             )), patch.object(registry, "manifest_bytes", return_value={"mediaType": IMAGE_TYPE, "layers": []}), \
+             patch.object(registry, "github", return_value=json.dumps(metadata)) as github, \
+             patch.object(registry, "annotate_summary"):
+            with self.assertRaisesRegex(ValueError, "Stable changed before a version deletion"):
+                registry.cleanup(True)
+            github.assert_called_once_with(path)
 
 
 class ArchiveTest(unittest.TestCase):
