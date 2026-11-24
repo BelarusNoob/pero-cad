@@ -18,7 +18,7 @@ import {
 } from './kitchen-placement.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import { isProviderInputLimit, isProviderOutputLimit } from './model-limit.js';
-import { AppearanceReviewError, appearanceTargets, comparedViews, requireCompared, reviewTargetBatches, targetPictures } from './appearance-review.js';
+import { AppearanceReviewError, appearanceTargets, comparedViews, singleComparedView, requireCompared, reviewTargetBatches, targetPictures } from './appearance-review.js';
 import { notesText, sourceImageContent, sourceImageIndices, userBrief, type SourceNote } from './reference-context.js';
 import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
@@ -93,7 +93,7 @@ async function ask<T extends z.ZodTypeAny>(
   schema: T,
   system: string,
   content: unknown[],
-  options: { stage?: WebStage; splitOnLimit?: boolean } = {},
+  options: { stage?: WebStage; splitOnLimit?: boolean; decode?: (raw: unknown) => z.infer<T> } = {},
 ): Promise<z.infer<T>> {
   const messages: unknown[] = [
     { role: 'system', content: system },
@@ -126,7 +126,7 @@ async function ask<T extends z.ZodTypeAny>(
         options.splitOnLimit ? 'split' : 'retry',
       );
       lastArguments = answer.tool_calls?.find((t) => t.function.name === name)?.function.arguments;
-      const accepted = readStep(answer, name, schema);
+      const accepted = options.decode ? options.decode(readStep(answer, name, z.unknown())) : readStep(answer, name, schema);
       if (key) cache?.put(key, accepted);
       return accepted;
     } catch (error) {
@@ -840,6 +840,7 @@ export async function planKitchen(
       checks: z.array(z.object({ runId: z.string(), scope: z.enum(['row', 'placement']).default('row'), instruction: note }).strict()).max(6),
     })
     .strict();
+  const singleReviewSchema = singleComparedView.extend({ checks: reviewSchema.shape.checks });
   for (let pass = 0; pass < 2; pass++) {
     const scene = compileScene(built.spec);
     const raster = 'data:image/png;base64,' + (await makeReviewImage(scene)).toString('base64');
@@ -850,23 +851,36 @@ export async function planKitchen(
       materials: scene.materials.map(({ id, name, color, texture }) => ({ id, name, color, texture })),
     });
     const verdicts = await reviewTargetBatches(input, targets, ctx, async ids => {
+      const single = ids.length === 1;
       ctx.report?.({ stage: 'review', title: 'Сверяю итоговый вид кухни', detail: ids.map(id => '№' + id).join(', ') });
-      const verdict = await ask(ctx, 'furniture_check_kitchen', 'Сверка итоговой геометрии кухни', reviewSchema,
-        'Сравни фактические изображения каждой целевой фотографии и последнего контрольного CAD-кадра. ' +
-        'Верни отдельные views для каждого номера и поставь unreadable только если сравнение действительно невозможно. ' +
+      const system = (single
+        ? 'Сравни один приложенный целевой вид с последним контрольным CAD-кадром. Верни один результат с comparison и checks. '
+        : 'Сравни каждую целевую фотографию с последним контрольным CAD-кадром. Верни отдельный результат views по каждому номеру. ') +
+        'Поставь unreadable только если сравнение действительно невозможно. ' +
         'Проверь видимые ряды, остров, проёмы, ритм фасадов, отделку и детали. Не меняй подтверждённые размеры ради перспективы. ' +
         'Образец отделки проверяй по цвету и материалу, крупный план — по показанному участку. ' +
         'Не оценивай освещение, фон, скрытое оснащение и интерьер. Список checks содержит только видимые исправимые расхождения. ' +
         'У каждого расхождения должен быть фактический runId ряда. Для положения или разворота ряда используй scope=placement, ' +
-        'для отделки, фасадов и шкафов — scope=row. При подтверждённом совпадении checks пуст.',
-        [
-          textPart(brief + '\nФактическое состояние рядов и материалов CAD:\n' + geometry),
-          ...targetPictures(input, ids),
-          textPart('Итоговые контрольные проекции этой CAD-модели. Изометрия сверху и вид спереди снизу.'),
-          { type: 'image_url', image_url: { url: raster } },
-        ],
-        { stage: 'review', splitOnLimit: ids.length > 1 },
-      );
+        'для отделки, фасадов и шкафов — scope=row. При подтверждённом совпадении checks пуст.';
+      const content = [
+        textPart(brief + '\nФактическое состояние рядов и материалов CAD:\n' + geometry),
+        ...targetPictures(input, ids),
+        textPart('Итоговые контрольные проекции этой CAD-модели. Изометрия сверху и вид спереди снизу.'),
+        { type: 'image_url', image_url: { url: raster } },
+      ];
+      const name = 'furniture_check_kitchen', description = 'Сверка итоговой геометрии кухни';
+      const verdict = single ? await ask(ctx, name, description, singleReviewSchema, system, content, {
+        stage: 'review',
+        decode: raw => {
+          const direct = singleReviewSchema.safeParse(raw);
+          if (direct.success) return direct.data;
+          const legacy = reviewSchema.safeParse(raw);
+          if (legacy.success && legacy.data.views.length === 1 && legacy.data.views[0].image === ids[0])
+            return { comparison: legacy.data.views[0].comparison, checks: legacy.data.checks };
+          throw direct.error;
+        },
+      }).then(result => ({ views: [{ image: ids[0], comparison: result.comparison }], checks: result.checks })) :
+        await ask(ctx, name, description, reviewSchema, system, content, { stage: 'review', splitOnLimit: true });
       requireCompared(ids, verdict.views);
       if (verdict.checks.some(check => !rows.has(check.runId)))
         throw new AppearanceReviewError('Сверка кухни указала на ряд, которого нет в фактической модели.');

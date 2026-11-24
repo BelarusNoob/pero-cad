@@ -3,9 +3,10 @@ import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import Mock
 
 from watch import (
-    MEDIA, ORIGIN, RELEASE_TYPE, REPOSITORY, PLATFORM, Registry, ReleaseError,
+    DEFERRED, MEDIA, ORIGIN, RELEASE_TYPE, REPOSITORY, PLATFORM, Registry, ReleaseError, Runtime,
     Watcher, atomic_json, hash_bytes, verify_acceptance,
 )
 
@@ -111,9 +112,22 @@ class FakeRuntime:
         self.fail_qa = False
         self.fail_opening = False
         self.fail_drain = False
+        self.paused = False
+        self.turns = {}
+        self.enqueue_during_pull = None
+        self.interrupt_after_claim = False
+
+    def enqueue(self, project, status="queued"):
+        if self.paused:
+            return False
+        self.turns[project] = status
+        return True
 
     def images(self, target, pull=True):
         self.events.append(("images", target["revision"][0], pull))
+        if self.enqueue_during_pull:
+            project, self.enqueue_during_pull = self.enqueue_during_pull, None
+            self.enqueue(project)
 
     def preflight(self):
         self.events.append(("preflight",))
@@ -122,6 +136,20 @@ class FakeRuntime:
         self.events.append(("gate", paused))
         if not paused and self.fail_opening:
             raise ReleaseError("Could not reopen the admission gate.")
+        self.paused = paused
+
+    def active_turns(self):
+        self.events.append(("active",))
+        return sum(status in ("queued", "running") for status in self.turns.values())
+
+    def gate_when_idle(self):
+        self.events.append(("claim-idle",))
+        if self.paused or any(status in ("queued", "running") for status in self.turns.values()):
+            return False
+        self.paused = True
+        if self.interrupt_after_claim:
+            raise KeyboardInterrupt
+        return True
 
     def drain(self):
         self.events.append(("drain",))
@@ -169,7 +197,10 @@ class WatchTests(unittest.TestCase):
         self.assertEqual(self.runtime.events, [])
         self.registry.data = release("b")
         self.watcher().run()
-        self.assertIn(("accept", "b", "mini"), self.runtime.events)
+        self.assertEqual(self.runtime.events, [
+            ("active",), ("images", "b", True), ("claim-idle",), ("drain",),
+            ("install", "b"), ("preflight",), ("accept", "b", "mini"), ("gate", False),
+        ])
         saved = self.watcher().state
         self.assertEqual(saved["accepted"]["web"], release("b")["web"])
         self.assertEqual(saved["previous"]["web"], release("a")["web"])
@@ -210,9 +241,62 @@ class WatchTests(unittest.TestCase):
         with self.assertRaisesRegex(ReleaseError, "did not drain"):
             self.watcher().run()
         self.assertEqual(self.runtime.events, [
-            ("images", "b", True), ("gate", True), ("drain",), ("gate", False),
+            ("active",), ("images", "b", True), ("claim-idle",), ("drain",), ("gate", False),
         ])
         self.assertEqual(self.watcher().state["accepted"]["web"], release("a")["web"])
+
+    def test_busy_projects_do_not_pause_admission_or_reject_the_release(self):
+        self.watcher().run()
+        self.registry.data = release("b")
+        self.assertTrue(self.runtime.enqueue("project-one", "running"))
+        self.assertTrue(self.runtime.enqueue("project-two", "queued"))
+        self.runtime.events.clear()
+        self.assertEqual(self.watcher().run(), DEFERRED)
+        self.assertEqual(self.runtime.events, [("active",)])
+        self.assertFalse(self.runtime.paused)
+        self.assertTrue(self.runtime.enqueue("project-three"))
+        self.runtime.turns["project-one"] = "ready"
+        self.runtime.turns["project-two"] = "ready"
+        self.assertEqual(self.watcher().run(), DEFERRED)
+        state = self.watcher().state
+        self.assertEqual(state["accepted"]["web"], release("a")["web"])
+        self.assertNotIn("failed", state)
+        self.assertNotIn("transaction", state)
+        self.runtime.turns["project-three"] = "ready"
+        self.watcher().run()
+        self.assertIn(("install", "b"), self.runtime.events)
+        self.assertFalse(self.runtime.paused)
+
+    def test_turn_admitted_during_image_preparation_wins_the_race(self):
+        self.watcher().run()
+        self.registry.data = release("b")
+        self.runtime.events.clear()
+        self.runtime.enqueue_during_pull = "new-project"
+        self.assertEqual(self.watcher().run(), DEFERRED)
+        self.assertEqual(self.runtime.events, [("active",), ("images", "b", True), ("claim-idle",)])
+        self.assertFalse(self.runtime.paused)
+        self.assertEqual(self.runtime.turns["new-project"], "queued")
+        state = self.watcher().state
+        self.assertEqual(state["accepted"]["web"], release("a")["web"])
+        self.assertNotIn("transaction", state)
+        self.assertNotIn("failed", state)
+
+    def test_interrupted_reservation_reopens_gate_and_can_retry_candidate(self):
+        self.watcher().run()
+        self.registry.data = release("b")
+        self.runtime.interrupt_after_claim = True
+        with self.assertRaises(KeyboardInterrupt):
+            self.watcher().run()
+        self.assertTrue(self.runtime.paused)
+        self.assertEqual(self.watcher().state["transaction"]["phase"], "reserving")
+        self.runtime.events.clear()
+        self.runtime.interrupt_after_claim = False
+        self.assertIn("Recovered", self.watcher().run())
+        self.assertEqual(self.runtime.events, [("gate", False)])
+        self.assertFalse(self.runtime.paused)
+        self.assertNotIn("failed", self.watcher().state)
+        self.watcher().run()
+        self.assertEqual(self.watcher().state["accepted"]["web"], release("b")["web"])
 
     def test_recover_opening_after_qa_without_repeating_or_rolling_back(self):
         self.runtime.fail_opening = True
@@ -254,6 +338,22 @@ class WatchTests(unittest.TestCase):
         (self.root / "secrets/web.env").write_text("PERO_OPENCODE_URL=http://new-native:4096\n")
         self.watcher().run()
         self.assertIn(("accept", "a", "public"), self.runtime.events)
+
+
+class RuntimeGateTests(unittest.TestCase):
+    def test_claim_checks_active_turns_after_trying_the_exclusive_row_lock(self):
+        runtime = Runtime(Path("."), 30)
+        runtime.pg = Mock(side_effect=["busy", "claimed", "missing"])
+        self.assertFalse(runtime.gate_when_idle())
+        self.assertTrue(runtime.gate_when_idle())
+        with self.assertRaisesRegex(ReleaseError, "migration 008"):
+            runtime.gate_when_idle()
+        query, = runtime.pg.call_args.args
+        order = ["BEGIN ISOLATION LEVEL READ COMMITTED", "FOR UPDATE SKIP LOCKED",
+                 "\\gset", "\\if :gate_locked", "FROM web_turns", "\nCOMMIT;"]
+        offsets = [query.index(fragment) for fragment in order]
+        self.assertEqual(offsets, sorted(offsets))
+        self.assertIn("status IN ('queued', 'running')", query)
 
 
 class BrowserSummaryTests(unittest.TestCase):

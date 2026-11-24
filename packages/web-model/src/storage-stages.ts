@@ -334,11 +334,14 @@ function sameExterior(before: readonly Envelope[], after: readonly Envelope[], b
   }
   return true;
 }
-function checkPlacements(spec: WebSpec, layout: Layout) {
+function checkPlacements(spec: WebSpec, layout: Layout, reviewWallGeometry: boolean) {
   // Internal compartments may need a different number of physical shells to meet the signed clear widths.
   // Preserve the exterior silhouette, gaps, orientation and plinth envelope across that repair.
   if (!sameExterior(layout.blocks,spec.modules,false) || !sameExterior(layout.blocks,spec.modules,true))
     invalid('Исправление комплектации изменило зафиксированное размещение корпуса или наружный контур группы.');
+  // Wall panels and mirror positions inferred from a picture may change during visual repair.
+  // The production audit measures their stated dimensions and checks the rebuilt view.
+  if (reviewWallGeometry) return;
   for (const expected of layout.wallPanels ?? []) {
     const actual = spec.panels.find(panel => panel.id === expected.id);
     if (!actual) invalid('После исправления отсутствует настенная деталь «' + expected.name + '».');
@@ -638,7 +641,7 @@ export async function buildStorageInStages(input: WebTurnInput, notes: readonly 
     name: layout.name, finishes: layout.finishes, assumptions: layout.assumptions, sharedPlinths: layout.sharedPlinths,
     blocks, ...(walls.length ? { wallPanels: walls } : {}),
   }, brief, sources, verification, async spec => {
-    checkPlacements(spec,layout);
+    checkPlacements(spec,layout,!!options.audit);
     return options.audit ? options.audit(spec) : {issues:[]};
   });
   return result;

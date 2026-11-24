@@ -31,7 +31,35 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 REVISION = re.compile(r"[0-9a-f]{40}\Z")
 CONTAINER_ID = re.compile(r"[0-9a-f]{12,64}\Z")
 PAYLOAD_KEYS = {"schemaVersion", "revision", "platform", "web", "opencode", "opencodeInputs"}
-ACTIVE = "SELECT count(*) FROM web_turns WHERE status IN ('queued', 'running');"
+ACTIVE_TURNS = "FROM web_turns WHERE status IN ('queued', 'running')"
+ACTIVE = f"SELECT count(*) {ACTIVE_TURNS};"
+DEFERRED = "Release deferred until a free admission window is available."
+
+# An enqueue holds FOR SHARE until its turn has been inserted and committed.
+# Lock first, then observe the latest turns in a separate READ COMMITTED
+# statement. SKIP LOCKED lets an already started admission finish unhindered.
+CLAIM_IDLE = rf"""BEGIN ISOLATION LEVEL READ COMMITTED;
+WITH locked_gate AS (
+  SELECT singleton FROM web_release_gate WHERE singleton AND NOT paused
+  FOR UPDATE SKIP LOCKED
+)
+SELECT EXISTS (SELECT 1 FROM locked_gate) AS gate_locked,
+       EXISTS (SELECT 1 FROM web_release_gate WHERE singleton) AS gate_present
+\gset
+\if :gate_locked
+WITH claimed AS (
+  UPDATE web_release_gate SET paused=true
+  WHERE singleton AND NOT EXISTS (SELECT 1 {ACTIVE_TURNS})
+  RETURNING singleton
+)
+SELECT CASE WHEN EXISTS (SELECT 1 FROM claimed) THEN 'claimed' ELSE 'busy' END;
+\elif :gate_present
+SELECT 'busy';
+\else
+SELECT 'missing';
+\endif
+COMMIT;
+"""
 
 
 class ReleaseError(RuntimeError):
@@ -289,12 +317,20 @@ class Runtime:
                          f"SET paused={word} WHERE singleton=true RETURNING paused;\n")
         check(result == ("t" if paused else "f"), "Apply migration 008 and initialize the singleton release gate.")
 
+    def active_turns(self):
+        rows = self.pg(ACTIVE + "\n")
+        check(rows is not None and rows.isdecimal(), "Invalid active turn count.")
+        return int(rows)
+
+    def gate_when_idle(self):
+        result = self.pg(CLAIM_IDLE)
+        check(result in ("claimed", "busy"), "Apply migration 008 and initialize the singleton release gate.")
+        return result == "claimed"
+
     def drain(self):
         deadline = monotonic() + self.drain_seconds
         while True:
-            rows = self.pg(ACTIVE + "\n")
-            check(rows is not None and rows.isdecimal(), "Invalid active turn count.")
-            if rows == "0":
+            if self.active_turns() == 0:
                 return
             if monotonic() >= deadline:
                 raise ReleaseError("Queued or running turns did not drain. Workers were left running.")
@@ -396,8 +432,10 @@ class Watcher:
             return
         target = record(transaction["release"])
         phase = transaction["phase"]
-        check(phase in ("draining", "installing", "testing", "opening"), "Unknown interrupted release phase.")
-        if phase == "opening":
+        check(phase in ("reserving", "draining", "installing", "testing", "opening"), "Unknown interrupted release phase.")
+        if phase in ("reserving", "opening"):
+            # Reservation can commit just before the next phase is recorded.
+            # Opening instead follows an already recorded acceptance.
             self.runtime.gate(False)
         else:
             if not self.state.get("failed") or self.state["failed"]["manifestDigest"] != target["manifestDigest"]:
@@ -434,15 +472,27 @@ class Watcher:
         failed = self.state.get("failed", {})
         if not force_retry and failed.get("manifestDigest") == candidate["manifestDigest"] and failed.get("fingerprint") == config:
             return "The candidate was rejected. Use --force-retry after resolving the cause."
+        if accepted and self.runtime.active_turns():
+            return DEFERRED
         mode = "public" if full or credentials_changed else "mini"
         output = self.root / "state/acceptance" / (candidate["manifestDigest"][7:19] + "-" + secrets.token_hex(5))
         transaction = {"release": candidate, "fingerprint": config, "mode": mode, "phase": "draining",
                        "report": str(output / "acceptance.json"), "startedAt": now()}
         try:
             self.runtime.images(candidate)
+            if accepted:
+                transaction["phase"] = "reserving"
             self.state["transaction"] = transaction
             self.save()
-            self.runtime.gate(True)
+            if accepted:
+                if not self.runtime.gate_when_idle():
+                    self.state.pop("transaction")
+                    self.save()
+                    return DEFERRED
+                transaction["phase"] = "draining"
+                self.save()
+            else:
+                self.runtime.gate(True)
             self.runtime.drain()
             transaction["phase"] = "installing"
             self.save()
@@ -455,7 +505,8 @@ class Watcher:
                   "Provider configuration changed during acceptance.")
         except (ReleaseError, OSError, ValueError, KeyError, TypeError) as error:
             detail = str(error) if isinstance(error, ReleaseError) else "Release metadata or an output file is invalid."
-            self.failed(transaction, detail)
+            if transaction["phase"] != "reserving":
+                self.failed(transaction, detail)
             if self.state.get("transaction"):
                 self.recover()
             raise ReleaseError(detail) from None

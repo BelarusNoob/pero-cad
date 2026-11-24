@@ -48,7 +48,8 @@ const rod = z.object({
 }).strict();
 const zone = z.object({
   id, name: caption,
-  height: mm.describe('Наружная высота зоны, считая до оси горизонтальной перегородки, мм.'),
+  height: mm.describe('Высота зоны до указанной размерной плоскости верхней перегородки, мм.'),
+  upperDatum: z.enum(['center','top','bottom']).optional().describe('Для внутренней горизонтальной перегородки: верхняя/нижняя поверхность или ось, до которой подписана высота зоны. По умолчанию center.'),
   shelves: z.union([z.number().int().min(0).max(40), z.array(mm).max(40)]).default(0)
     .describe('Количество равномерных полок или высоты нижних плоскостей полок от низа зоны. Перегородки между зонами в это число не включаются.'),
   front: front.optional(),
@@ -65,7 +66,7 @@ const block = z.object({
   plinth: z.number().finite().min(0).max(300).default(0).describe('Высота цоколя входит в общую высоту блока.'),
   back: z.boolean().default(true), finishes: finishes.optional(), sharedSides: moduleSchema.shape.sharedSides,
   bays: z.array(bay).min(1).max(20),
-  topTier: zone.optional().describe('Общая антресоль на всю ширину этого блока. Её высота входит в block.height.'),
+  topTier: zone.optional().describe('Общая антресоль на всю ширину. Её наружная высота считается от нижней поверхности пола антресоли до верха корпуса и входит в block.height.'),
 }).strict();
 const slats = z.object({
   count: count(120), width: mm, projection: mm.max(100), materialId: id,
@@ -396,22 +397,24 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
     if (Math.abs(b.zones.reduce((sum, section) => sum + section.height, 0) - (topStart - plinth)) > EPS)
       fail(b.name, 'высоты зон не совпадают с высотой блока за вычетом цоколя и антресоли.');
     const start = left + (i === 0 ? leftWall : half), end = right - (i === bays.length - 1 ? rightWall : half);
-    let bottom = plinth;
+    let bottom = plinth, insideBottom=plinth+thickness;
     const covered=b.front && b.front.kind!=='open' ? b.front : undefined;
     const insideMotions: NonNullable<WebSpec['motions']> = [];
     for (const [j, section] of b.zones.entries()) {
       const top = bottom + section.height, partId = key(id, 'bay', b.id, section.id);
-      const inside = { left: start, right: end, bottom: bottom + (j === 0 ? thickness : half),
-        top: top - (j === b.zones.length - 1 && !topTier ? thickness : half) };
+      const internal=j<b.zones.length-1;
+      const dividerY=top-(section.upperDatum==='top' ? thickness : section.upperDatum==='bottom' ? 0 : half);
+      const inside = {left:start,right:end,bottom:insideBottom,top:internal ? dividerY : top-(topTier ? 0 : thickness)};
       const nested=!!covered && section.front?.kind==='drawers';
       const beforeMotion=parts.motions.length;
       const nestedCabinet=nested ? {...cabinet,frontSpace:frontSpace+stock(section.front?.materialId ?? frontMaterial)+3} : cabinet;
       composeZone(parts,nestedCabinet,groupId,partId,covered && !nested ? {...section,front:undefined} : section,
         {left,right,bottom,top},inside);
       if (nested) insideMotions.push(...parts.motions.slice(beforeMotion));
-      if (j < b.zones.length - 1)
+      if (internal)
         addPartition(key(partId, 'divider'), b.name + ' · Межсекционная перегородка',
-          [start, top - half, frontSpace], [end - start, thickness, clearDepth], 1);
+          [start, dividerY, frontSpace], [end - start, thickness, clearDepth], 1);
+      insideBottom=dividerY+thickness;
       bottom = top;
     }
     if (covered) {
@@ -426,15 +429,15 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
     if (i < bays.length - 1)
       addPartition(key(id, 'bay-divider', b.id), b.name + ' · Вертикальная перегородка',
         [right - half, plinth + thickness, frontSpace],
-        [thickness, topStart - (topTier ? half : thickness) - plinth - thickness, clearDepth], 0);
+        [thickness, topStart - (topTier ? 0 : thickness) - plinth - thickness, clearDepth], 0);
     left = right;
   }
   if (topTier) {
     addPartition(key(id, 'top-tier-divider'), 'Общая перегородка под антресолью',
-      [leftWall, topStart - half, frontSpace], [width - leftWall - rightWall, thickness, clearDepth], 1);
+      [leftWall, topStart, frontSpace], [width - leftWall - rightWall, thickness, clearDepth], 1);
     composeZone(parts, cabinet, groupId, key(id, 'top-tier', topTier.id), topTier,
       { left: 0, right: width, bottom: topStart, top: height },
-      { left: leftWall, right: width - rightWall, bottom: topStart + half, top: height - thickness });
+      { left: leftWall, right: width - rightWall, bottom: topStart + thickness, top: height - thickness });
   }
   return moduleSchema.parse({ id, name, x: input.x, y: input.y, z: input.z, yaw: input.yaw,
     width, height, depth, plinth, back: input.back, sharedSides:input.sharedSides, boardMaterial: material, backMaterial, edgeMaterial: edge, frontClearance: frontSpace });

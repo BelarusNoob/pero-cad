@@ -58,6 +58,7 @@ function fixtureCommand(available, text, images) {
     if (!ids.length) return giving('furniture_compare_geometry', { matches: true, differences: [] });
     assert.ok(images.length >= ids.length + 1, 'The comparison needs originals and a CAD projection.');
     assert.ok(images.at(-1).uri?.startsWith('data:image/png;base64,'), 'The real CAD projection must be a PNG.');
+    if (ids.length === 1) return giving('furniture_compare_geometry', { comparison: 'compared', differences: [] });
     return giving('furniture_compare_geometry', { views: ids.map(image => ({ image, comparison: 'compared', differences: [] })) });
   }
   if (available.includes('furniture_read_source')) {

@@ -19,7 +19,8 @@ export type StorageDimensionBinding = z.infer<typeof binding>;
 type End = z.infer<typeof end>;
 type Axis = z.infer<typeof axis>;
 type Hint = 'width' | 'height' | 'depth';
-type Mode = 'clear' | 'shell-clear' | 'pitch' | 'tier' | 'clear-tier' | 'plinth' | 'from-plinth' | 'top' | 'wall-shelf';
+type Mode = 'clear' | 'shell-clear' | 'pitch' | 'tier' | 'clear-tier' | 'lower-box' | 'clear-lower-box' |
+  'case-height' | 'below-tier' | 'plinth' | 'from-plinth' | 'top' | 'wall-shelf' | 'associated-wall-shelf';
 type Dimension = {
   id: string; image?: number; label: string; mm: number; mode?: Mode; hint?: Hint; repeat?: number;
 };
@@ -43,6 +44,7 @@ export type StorageDimensionReview = {
 };
 
 const TOLERANCE_MM = .1;
+const COINCIDENCE_MM = 1e-6;
 const PLANES = { xy: 'z', xz: 'y', yz: 'x' } as const;
 const AXES = { x: 0, y: 1, z: 2 } as const;
 const directions: Axis[] = ['x', 'y', 'z'];
@@ -98,6 +100,77 @@ function repeatedWidths(line: string) {
   });
 }
 
+const clauses = (lines: readonly string[]) => lines.flatMap(line => line.split(/[;\n!?]|\.(?=\s+\p{L})/u));
+const subject = (label: string) => /^\s*([^:]{1,80})\s*:\s*(.+)$/u.exec(label);
+const nameKey = (name: string) => normalize(name).replace(/^(?:лев|прав|средн|центральн)\p{L}*\s+/u, '');
+const upperBox = /верхн\p{L}*\s+короб/u;
+const lowerBox = /нижн\p{L}*\s+короб/u;
+const clearBox = /чист\p{L}*|в\s+свету/u;
+const outerBox = /наружн\p{L}*|внешн\p{L}*/u;
+const decimal = '[0-9]+(?:[.,][0-9]+)?';
+const decimalMm = (value: string) => Number(value.replace(',', '.'));
+const boxedPair = new RegExp('^(?:по высоте\\s+|высот\\p{L}*\\s+)?(?<box>верхн|нижн)\\p{L}*\\s+короб\\p{L}*' +
+  '\\s*:?[\\s–—]*(?<outer>' + decimal + ')\\s*(?:мм\\s*)?(?:наружн|внешн)\\p{L}*' +
+  '\\s*(?:\\(|[,/])\\s*(?:чист\\p{L}*|в свету)\\s+(?<clear>' + decimal + ')(?![0-9])', 'iu');
+
+function signedBoxes(note: SourceNote) {
+  return clauses(note.layout).flatMap(line => {
+    const title = subject(line);
+    if (!title) return [];
+    const pair = boxedPair.exec(title[2])?.groups;
+    if (!pair || !/высот|вертикал|ниже|выше|надстройк|над\s+полк|от\s+пола/iu.test(title[2]) ||
+        /(?:по\s+|это\s+)(?:ширин|глубин)/iu.test(title[2])) return [];
+    const outside = decimalMm(pair.outer), clear = decimalMm(pair.clear);
+    return outside > clear && clear > 0 ? [{ owner: nameKey(title[1]), upper: pair.box.toLowerCase() === 'верхн', outside, clear }] : [];
+  });
+}
+
+function outsideHeights(input: WebTurnInput, notes: readonly SourceNote[]) {
+  const written = [input.text, ...notes.filter(note => note.role === 'specification' && (!note.needsOriginal || note.transcribed))
+    .flatMap(note => note.requirements)];
+  return clauses(written).flatMap(line => {
+    const match = /^(?<name>[^\d×]{1,100}?)\s*(?<width>\d+(?:[.,]\d+)?)\s*[×хx]\s*(?<height>\d+(?:[.,]\d+)?)\s*[×хx]\s*\d+(?:[.,]\d+)?\s*(?<unit>мм|см|mm|cm)\.?\s*$/iu.exec(line.trim())?.groups;
+    if (!match || !/блок|издели|шкаф|корпус|композици/u.test(normalize(match.name)) ||
+        /панел|полк|фасад|ширин|\([^)]+\)|ориентировоч|примерно/u.test(normalize(match.name))) return [];
+    const scale = /см|cm/i.test(match.unit) ? 10 : 1;
+    return [{ width: decimalMm(match.width) * scale, height: decimalMm(match.height) * scale }];
+  });
+}
+
+function belowTierEvidence(note: SourceNote, title: RegExpExecArray, mm: number, boxes: ReturnType<typeof signedBoxes>,
+  outside: ReturnType<typeof outsideHeights>) {
+  const chain = /размер\s+модул\p{L}*\s+([\d,.]+)\s*\+\s*(\d+)\s*[×хx]\s*([\d,.]+)$/iu.exec(title[2]);
+  if (!chain) return false;
+  const owner = nameKey(title[1]);
+  const boxHeights = new Set(boxes.filter(box => box.owner === owner && box.upper).map(box => box.outside));
+  if (boxHeights.size !== 1) return false;
+  const [boxHeight] = boxHeights;
+  if (decimalMm(chain[1]) !== boxHeight || Math.abs(boxHeight + Number(chain[2]) * decimalMm(chain[3]) - mm) > COINCIDENCE_MM)
+    return false;
+  const clusters = note.layout.flatMap(line => {
+    const match = /^\s*(группа\s+\d+)\s*,\s*габарит\s+(\d+(?:[.,]\d+)?)\s*:\s*(.+)$/iu.exec(line);
+    return match?.[3].split(/;|,/u).some(item => (' ' + normalize(item).replace(/[():]/g, ' ') + ' ').includes(' ' + owner + ' '))
+      ? [{ name: normalize(match[1]), width: decimalMm(match[2]) }] : [];
+  });
+  if (clusters.length !== 1) return false;
+  const [{ name, width }] = clusters;
+  const plinths = new Set(note.measured.filter(item => {
+    const label = subject(item.label);
+    return label && normalize(label[1]) === name && /цокол/u.test(label[2]) && /высот/u.test(label[2]);
+  }).map(item => item.mm));
+  const heights = new Set(outside.filter(envelope => envelope.width === width).map(envelope => envelope.height));
+  if (plinths.size !== 1 || heights.size !== 1) return false;
+  return Math.abs([...plinths][0] + mm + boxHeight - [...heights][0]) <= COINCIDENCE_MM;
+}
+
+function observedWallShelf(notes: readonly SourceNote[], image: number | undefined) {
+  const observations = notes.filter(note => note.image !== image && (note.role === 'appearance' || note.role === 'mixed'))
+    .flatMap(note => note.layout.map(normalize)).filter(words =>
+      /настенн|навесн|открыт\p{L}*\s+зон|реечн\p{L}*\s+(?:панел|секци)/u.test(words));
+  return observations.some(words => /(?<!\p{L})полка(?!\p{L})/u.test(words)) &&
+    !observations.some(words => /(?:несколько|две|двух|три|[2-9]|\d{2,})\s+(?:(?:настенн|навесн)\p{L}*\s+)?пол(?:к|ок)/u.test(words));
+}
+
 function dimensions(input: WebTurnInput, notes: readonly SourceNote[]): Dimension[] {
   const result: Dimension[] = [];
   const seen = new Set<string>();
@@ -109,6 +182,8 @@ function dimensions(input: WebTurnInput, notes: readonly SourceNote[]): Dimensio
     result.push({ id: 'd' + (result.length + 1), image, label, mm, mode, hint, repeat });
   };
   const relevant = notes.filter(note => ['layout', 'specification', 'mixed'].includes(note.role));
+  const outside = outsideHeights(input, relevant);
+  const sourceBoxes = new Map(relevant.map(note => [note, signedBoxes(note)]));
   for (const note of relevant) for (const { label, mm } of note.measured) {
     const words = normalize(label);
     if (/общ\p{L}*\s+габарит|габарит\p{L}*\s+(?:изделия|блока|композиции)/u.test(words)) continue;
@@ -118,12 +193,20 @@ function dimensions(input: WebTurnInput, notes: readonly SourceNote[]): Dimensio
       for (const item of repeated) add(item.label, item.mm, note.image, item.mode, 'width', item.repeat);
       continue;
     }
-    const clear = /чист\p{L}*|проем/u.test(words);
+    const clear = clearBox.test(words) || /проем/u.test(words);
     const hint = /ширин/u.test(words) ? 'width' : /глубин/u.test(words) ? 'depth'
       : /высот|по вертикали/u.test(words) ? 'height' : undefined;
+    const title = subject(label);
+    const boxes = sourceBoxes.get(note) ?? [];
+    const isUpper = upperBox.test(words), isLower = lowerBox.test(words);
+    const boxMatches = title && (isUpper || isLower) && (clear || outerBox.test(words))
+      ? boxes.filter(box => box.owner === nameKey(title[1]) && box.upper === isUpper) : [];
+    const supportedBoxHeight = hint === 'height' || (hint === undefined && boxMatches.length > 0 &&
+      boxMatches.every(box => (clear ? box.clear : box.outside) === mm));
     if (/от пола/u.test(words) && /верх|высот|отметк/u.test(words)) {
       add(label, mm, note.image, 'top', 'height');
-    } else if (/(?:над|от)\s+цокол/u.test(words) && /приращен|высот|отсек/u.test(words)) {
+    } else if (/(?:над|от)\s+(?:(?:верха|верхней\s+(?:грани|плоскости|стороны))\s+)?цокол/u.test(words) &&
+      /приращен|высот|отсек|проем|уровень|расстояни/u.test(words)) {
       add(label, mm, note.image, 'from-plinth', 'height');
     } else if (/цокол/u.test(words) && /высот/u.test(words)) {
       add(label, mm, note.image, 'plinth', 'height');
@@ -131,8 +214,15 @@ function dimensions(input: WebTurnInput, notes: readonly SourceNote[]): Dimensio
       const repeated = /[×хx]\s*(\d+)/iu.exec(label);
       const repeat = repeated ? Number(repeated[1]) : undefined;
       add(label, mm, note.image, clear ? 'clear' : 'pitch', 'height', repeat);
-    } else if (/антресол|верхн\p{L}*\s+короб/u.test(words) && hint === 'height') {
+    } else if ((isUpper && supportedBoxHeight) || (/антресол/u.test(words) && hint === 'height')) {
       add(label, mm, note.image, clear ? 'clear-tier' : 'tier', 'height');
+    } else if (isLower && supportedBoxHeight) {
+      add(label, mm, note.image, clear ? 'clear-lower-box' : 'lower-box', 'height');
+    } else if (title && hint === 'height' && /(?:наружн|внешн)\p{L}*\s+высот\p{L}*\s+корпус/u.test(words) &&
+      !/цокол|антресол|с\s+ножк/u.test(words)) {
+      add(label, mm, note.image, 'case-height', 'height');
+    } else if (title && belowTierEvidence(note, title, mm, boxes, outside)) {
+      add(label, mm, note.image, 'below-tier', 'height');
     } else if (clear && hint && !/проем\s*\/\s*двер/u.test(words)) {
       add(label, mm, note.image, 'clear', hint);
     } else {
@@ -142,16 +232,19 @@ function dimensions(input: WebTurnInput, notes: readonly SourceNote[]): Dimensio
 
   const written = [{ image: undefined, lines: [input.text] }, ...relevant.map(note =>
     ({ image: note.image, lines: [...note.layout, ...note.requirements] }))];
-  for (const { image, lines } of written) for (const line of lines.flatMap(text => text.split(/[;\n!?]|\.(?=\s+\p{L})/u))) {
+  for (const { image, lines } of written) for (const line of clauses(lines)) {
     for (const item of repeatedWidths(line)) add(item.label, item.mm, image, item.mode, 'width', item.repeat);
     // A wall shelf is conventionally specified as width × depth × thickness.
     const shelf = /^(?<name>[^:=–—]{0,80}?полк\p{L}*[^:=–—\d]{0,65})\s*[:=–—-]?\s*(?<w>\d+(?:[.,]\d+)?)\s*[хx×]\s*(?<d>\d+(?:[.,]\d+)?)\s*[хx×]\s*(?<t>\d+(?:[.,]\d+)?)\s*(?<unit>мм|см|mm|cm)\.?\s*$/iu.exec(line.trim())?.groups;
-    if (shelf && !/панел\p{L}*\s+и|рейк\p{L}*\s+и|внутренн/iu.test(shelf.name)) {
+    if (shelf && !/внутренн/iu.test(shelf.name)) {
+      const paired = /(?:панел|рейк)\p{L}*\s+и\s+полк/iu.test(shelf.name);
+      if (paired && (!/^(?:реечн\p{L}*\s+панел|рейк)\p{L}*\s+и\s+полк/iu.test(shelf.name.trim()) ||
+        !observedWallShelf(notes, image))) continue;
       const scale = /см|cm/i.test(shelf.unit) ? 10 : 1;
       const size = [shelf.w, shelf.d, shelf.t].map(value => Number(value.replace(',', '.')) * scale);
       if (size[2] >= Math.min(size[0], size[1])) continue;
       for (const [index, hint] of (['width', 'depth', 'height'] as const).entries())
-        add(shelf.name.trim(), size[index], image, 'wall-shelf', hint);
+        add(shelf.name.trim(), size[index], image, paired ? 'associated-wall-shelf' : 'wall-shelf', hint);
     }
     const top = /^([^:]{1,80}):.*?(?<!\p{L})верх(?:\s*\([^)]+\)|\s+(?:сиденья|корпуса|изделия|блока))?\s+на\s+(\d+(?:[.,]\d+)?)\s*(мм|см|mm|cm)?\s+от пола/iu.exec(line.trim());
     if (top) add(top[1].trim() + ': верх от пола', Number(top[2].replace(',', '.')) *
@@ -248,11 +341,12 @@ function suppliesSide(panel: ScenePanel, owner: Module, group: Box, direction: A
     commonFootprint([panel, group], i);
 }
 
-function widthEnclosure(d: Dimension, g: Geometry): readonly Module[] | undefined {
+function dimensionEnclosure(d: Dimension, g: Geometry): readonly Module[] | undefined {
   const owner = dimensionOwner(d, g);
   const prefix = normalize(d.label.split(':')[0]);
   const named = /^(?<direction>лев\p{L}*|прав\p{L}*|средн\p{L}*|центральн\p{L}*)\s+(?:блок|издели|корпус|композици)\p{L}*$/u.exec(prefix);
-  if (!named || g.modules.some(m => m.yaw !== 0 || Math.abs(m.y - g.modules[0].y) > TOLERANCE_MM ||
+  const ordinal = /^групп[аы]\s*(?:no)?\s*([1-9]\d*)$/u.exec(prefix);
+  if ((!named && !ordinal) || g.modules.some(m => m.yaw !== 0 || Math.abs(m.y - g.modules[0].y) > TOLERANCE_MM ||
       Math.abs(m.z - g.modules[0].z) > TOLERANCE_MM)) return owner ? [owner] : undefined;
   const groups: Module[][] = [];
   for (const module of [...g.modules].sort((a, b) => a.x - b.x)) {
@@ -262,18 +356,78 @@ function widthEnclosure(d: Dimension, g: Geometry): readonly Module[] | undefine
     if (gap <= TOLERANCE_MM) groups.at(-1)!.push(module);
     else groups.push([module]);
   }
+  if (ordinal) {
+    const index = Number(ordinal[1]) - 1;
+    return groups.length && Number.isSafeInteger(index) ? groups[index] ?? [] : undefined;
+  }
   if (groups.length < 2) return owner ? [owner] : undefined;
-  const direction = named.groups!.direction;
+  const direction = named!.groups!.direction;
   const result = direction.startsWith('лев') ? groups[0] : direction.startsWith('прав') ? groups.at(-1) :
     groups.length % 2 ? groups[Math.floor(groups.length / 2)] : undefined;
   return owner && !result?.some(module => module.id === owner.id) ? undefined : result;
+}
+
+function plinthSupports(part: ScenePanel, moduleId: string, g: Geometry) {
+  return part.moduleId === moduleId || g.sharedPlinths.get(part.moduleId)?.includes(moduleId);
+}
+
+function plinthParts(g: Geometry, scope?: readonly Module[]) {
+  return g.panels.filter(part => plinth(part) && (scope === undefined || scope.some(m => plinthSupports(part, m.id, g))));
+}
+
+function relativeFace(label: string): 'min' | 'max' | undefined {
+  const words = normalize(label);
+  if (/до\s+(?:низа|нижн\p{L}*\s+(?:грани|плоскости|стороны))/u.test(words)) return 'min';
+  if (/до\s+(?:верха|верхн\p{L}*\s+(?:грани|плоскости|стороны))|наружн\p{L}*\s+высот/u.test(words)) return 'max';
+}
+
+const boxHeightMode = (mode: Mode | undefined) => mode === 'tier' || mode === 'clear-tier' || mode === 'lower-box' ||
+  mode === 'clear-lower-box' || mode === 'case-height' || mode === 'below-tier';
+const shelfMode = (mode: Mode | undefined) => mode === 'wall-shelf' || mode === 'associated-wall-shelf';
+
+function boxHeightBinding(d: Dimension, g: Geometry): StorageDimensionBinding | undefined {
+  const named = dimensionOwner(d, g);
+  const candidates = g.panels.filter(divider);
+  const owner = named ?? (!d.label.includes(':') && candidates.length === 1
+    ? g.modules.find(module => module.id === candidates[0].moduleId) : undefined);
+  if (!owner) return undefined;
+  const parts = g.panels.filter(part => part.moduleId === owner.id && PLANES[part.plane] === 'y' && !part.bend);
+  const bottom = parts.find(part => part.id === owner.id + '/bottom');
+  const top = parts.find(part => part.id === owner.id + '/top');
+  if (!bottom || !top) return undefined;
+  const supports = plinthParts(g, [owner]);
+  const plinthTop = supports.length === 1 ? face(supports[0].id, 'max') : undefined;
+  const span = (from: End, to: End): StorageDimensionBinding => ({ dimensionId: d.id, axis: 'y', from, to });
+  if (d.mode === 'case-height') {
+    const base = owner.plinth ? plinthTop : face(bottom.id, 'min');
+    return base ? span(base, face(top.id, 'max')) : undefined;
+  }
+  const width = AXES[worldAxis('width', top, g)!];
+  const separators = parts.filter(part => part.role === 'partition' && /-divider\/panel$/u.test(part.id) &&
+    part.min[1] >= bottom.max[1] - COINCIDENCE_MM && part.max[1] <= top.min[1] + COINCIDENCE_MM &&
+    part.min[width] <= top.min[width] + COINCIDENCE_MM && part.max[width] >= top.max[width] - COINCIDENCE_MM &&
+    commonFootprint([bottom, part, top], 1));
+  if (d.mode === 'lower-box' || d.mode === 'clear-lower-box') {
+    const lowerCeiling = [...separators].sort((a, b) => a.min[1] - b.min[1])[0];
+    if (!lowerCeiling || separators.some(part => part !== lowerCeiling && Math.abs(part.min[1] - lowerCeiling.min[1]) <= COINCIDENCE_MM))
+      return undefined;
+    return d.mode === 'lower-box'
+      ? span(face(bottom.id, 'min'), face(lowerCeiling.id, 'max'))
+      : span(face(bottom.id, 'max'), face(lowerCeiling.id, 'min'));
+  }
+  const upperFloor = separators.find(divider) ?? (separators.length === 1 ? separators[0] : undefined);
+  if (!upperFloor) return undefined;
+  if (d.mode === 'below-tier') return plinthTop ? span(plinthTop, face(upperFloor.id, 'min')) : undefined;
+  return d.mode === 'clear-tier'
+    ? span(face(upperFloor.id, 'max'), face(top.id, 'min'))
+    : span(face(upperFloor.id, 'min'), face(top.id, 'max'));
 }
 
 type WidthInterval = { binding: StorageDimensionBinding; mm: number };
 
 /** A repeated width must describe every physical opening of the named body or run. */
 function widthIntervals(d: Dimension, g: Geometry): WidthInterval[] | undefined {
-  const modules = widthEnclosure(d, g);
+  const modules = dimensionEnclosure(d, g);
   if (!modules?.length) return undefined;
   const result: WidthInterval[] = [];
   for (const module of modules) {
@@ -306,43 +460,35 @@ function widthIntervals(d: Dimension, g: Geometry): WidthInterval[] | undefined 
 }
 
 function deterministic(d: Dimension, g: Geometry): StorageDimensionBinding | undefined {
+  if (boxHeightMode(d.mode)) return boxHeightBinding(d, g);
   const owner = dimensionOwner(d, g);
   const scoped = owner ? g.panels.filter(panel => panel.moduleId === owner.id) : g.panels;
   const single = (part: ScenePanel, direction: Axis): StorageDimensionBinding =>
     ({ dimensionId: d.id, axis: direction, from: face(part.id, 'min'), to: face(part.id, 'max') });
-  if (d.mode === 'wall-shelf') {
+  if (shelfMode(d.mode)) {
     const name = normalize(d.label);
     const shelves = g.panels.filter(wallShelf);
     const named = shelves.filter(panel => normalize(panel.name) === name);
     const generic = /^(?:верхняя\s+|настенная\s+|навесная\s+)?полка$/u.test(name);
-    const candidates = named.length ? named : generic ? shelves : [];
+    const candidates = d.mode === 'associated-wall-shelf' ? shelves : named.length ? named : generic ? shelves : [];
     if (candidates.length !== 1) return undefined;
     const direction = worldAxis(d.hint, candidates[0], g);
     if (direction) return single(candidates[0], direction);
   }
-  if (d.mode === 'plinth' && (owner || !d.label.includes(':'))) {
-    const pieces = scoped.filter(plinth);
-    if (pieces.length === 1) return single(pieces[0], 'y');
-  }
-  if (d.mode === 'tier' || d.mode === 'clear-tier') {
-    const supports = scoped.filter(divider);
-    if (supports.length === 1 && (owner || !d.label.includes(':'))) {
-      const lower = supports[0];
-      const upper = scoped.find(panel => panel.moduleId === lower.moduleId && panel.role === 'top');
-      if (upper) return {
-        dimensionId: d.id, axis: 'y',
-        from: face(lower.id, d.mode === 'tier' ? 'center' : 'max'),
-        to: face(upper.id, d.mode === 'tier' ? 'max' : 'min'),
-      };
-    }
+  if (d.mode === 'plinth') {
+    const scope = dimensionEnclosure(d, g);
+    const pieces = scope || !d.label.includes(':') ? plinthParts(g, scope) : [];
+    const first = pieces[0];
+    if (first && pieces.every(part => Math.abs((part.max[1] - part.min[1]) - (first.max[1] - first.min[1])) <= COINCIDENCE_MM))
+      return single(first, 'y');
   }
   if (d.mode === 'top' && owner) {
     const upper = scoped.find(panel => panel.role === 'top');
     if (upper) return { dimensionId: d.id, axis: 'y', from: { kind: 'floor', face: 'min' }, to: face(upper.id, 'max') };
   }
-  if (d.mode === 'from-plinth' && owner && /верх|наружн\p{L}*\s+высот/u.test(normalize(d.label))) {
-    const supports = g.panels.filter(part => plinth(part) && (part.moduleId === owner.id ||
-      g.sharedPlinths.get(part.moduleId)?.includes(owner.id)));
+  if (d.mode === 'from-plinth' && owner && relativeFace(d.label) === 'max' &&
+      !/полк|отсек|проем|антресол|перегород/u.test(normalize(d.label))) {
+    const supports = plinthParts(g, [owner]);
     const upper = scoped.find(panel => panel.role === 'top');
     if (supports.length === 1 && upper)
       return { dimensionId: d.id, axis: 'y', from: face(supports[0].id, 'max'), to: face(upper.id, 'max') };
@@ -416,6 +562,24 @@ function recordWidthChain(item: Dimension, g: Geometry, review: StorageDimension
 function measure(d: Dimension, b: StorageDimensionBinding, g: Geometry): number[] | undefined {
   const i = AXES[b.axis], right = endpoint(b.to, g);
   if (!right) return undefined;
+  if (boxHeightMode(d.mode)) {
+    const actual = boxHeightBinding(d, g);
+    const same = (x: End, y: End) => x.kind === y.kind && x.id === y.id && x.face === y.face;
+    if (!actual || b.axis !== 'y' || !same(actual.from, b.from) || !same(actual.to, b.to)) return undefined;
+    const left = endpoint(actual.from, g);
+    if (!left) return undefined;
+    const distance = position(right, b.to.face, i) - position(left, b.from.face, i);
+    return distance > 0 ? [distance] : undefined;
+  }
+  if (d.mode === 'plinth') {
+    const piece = right.part;
+    const scope = dimensionEnclosure(d, g);
+    if (!piece || !plinth(piece) || b.axis !== 'y' || b.to.face !== 'max' || b.from.face !== 'min' ||
+        (scope && !scope.some(module => plinthSupports(piece, module.id, g)))) return undefined;
+    const samePart = b.from.kind === 'part' && b.from.id === piece.id;
+    const floorAtBottom = b.from.kind === 'floor' && Math.abs(piece.min[1]) <= COINCIDENCE_MM;
+    return samePart || floorAtBottom ? [piece.max[1] - piece.min[1]] : undefined;
+  }
   const owner = dimensionOwner(d, g);
   if (owner && owner.id !== right.owner && d.mode !== 'clear') return undefined;
   if (d.mode === 'top') {
@@ -431,18 +595,18 @@ function measure(d: Dimension, b: StorageDimensionBinding, g: Geometry): number[
   if (worldAxis(d.hint, z, g) !== b.axis) return undefined;
   const first = position(a, b.from.face, i), last = position(z, b.to.face, i);
   if (last <= first) return undefined;
-  if (d.mode === 'wall-shelf' || d.mode === 'plinth') {
-    if (a.id !== z.id || b.from.face !== 'min' || b.to.face !== 'max' ||
-        !(d.mode === 'plinth' ? plinth(a) : wallShelf(a))) return undefined;
-    return [last - first];
-  }
-  if (d.mode === 'tier' || d.mode === 'clear-tier') {
-    if (!divider(a) || z.role !== 'top' || b.from.face !== (d.mode === 'tier' ? 'center' : 'max') ||
-        b.to.face !== (d.mode === 'tier' ? 'max' : 'min')) return undefined;
+  if (shelfMode(d.mode)) {
+    if (a.id !== z.id || b.from.face !== 'min' || b.to.face !== 'max' || !wallShelf(a)) return undefined;
+    if (d.mode === 'associated-wall-shelf' && g.panels.filter(wallShelf).length !== 1) return undefined;
     return [last - first];
   }
   if (d.mode === 'from-plinth') {
-    if (!plinth(a) || !structure(z) || b.from.face !== 'max' || PLANES[z.plane] !== 'y' ||
+    const intendedFace = relativeFace(d.label);
+    const datum = plinth(a) && b.from.face === 'max' && plinthSupports(a, z.moduleId, g);
+    const coincidentBottom = a.role === 'bottom' && a.moduleId === z.moduleId && PLANES[a.plane] === 'y' && b.from.face === 'min' &&
+      plinthParts(g).some(part => plinthSupports(part, z.moduleId, g) && Math.abs(part.max[1] - first) <= COINCIDENCE_MM);
+    if ((!datum && !coincidentBottom) || !structure(z) || PLANES[z.plane] !== 'y' ||
+        (intendedFace && b.to.face !== intendedFace) ||
         (Math.min(a.max[0], z.max[0]) - Math.max(a.min[0], z.min[0]) <= TOLERANCE_MM &&
           Math.min(a.max[2], z.max[2]) - Math.max(a.min[2], z.min[2]) <= TOLERANCE_MM)) return undefined;
     return [last - first];
@@ -535,12 +699,16 @@ export async function reviewStorageDimensions(
   const g = geometry(spec);
   const known = new Map(previous.map(item => [item.dimensionId, item]));
   const fixed = new Set(known.keys());
+  const collective = new Set<string>();
   const missing: Dimension[] = [];
   for (const item of requested) {
     if (!item.mode || repeatedWidth(item) || known.has(item.id)) continue;
     const local = deterministic(item, g);
-    if (local) known.set(item.id, local);
-    else missing.push(item);
+    if (local) {
+      known.set(item.id, local);
+      if (item.mode === 'plinth' && plinthParts(g, dimensionEnclosure(item, g)).length > 1) collective.add(item.id);
+    }
+    else if (!boxHeightMode(item.mode) && item.mode !== 'associated-wall-shelf') missing.push(item);
   }
   for (const item of await bindUnaddressed(missing, g, ctx)) known.set(item.dimensionId, item);
   for (const item of requested) {
@@ -560,11 +728,13 @@ export async function reviewStorageDimensions(
       recordUnresolved(item, review);
       continue;
     }
-    review.bindings.push(selected);
+    // Recheck candidate agreement after each rebuild when no unique plinth was identified.
+    if (!collective.has(item.id)) review.bindings.push(selected);
     if (actual.some(value => Math.abs(value - item.mm) > TOLERANCE_MM)) {
       const describe = ({ id, face, kind }: End) => kind === 'floor' ? 'пол' : id + ' [' + face + ']';
       review.issues.push(labelled(item) + ': на чертеже ' + item.mm + ' мм, в CAD ' + actual.map(rounded).join(', ') +
-        ' мм по ' + selected.axis.toUpperCase() + ' от ' + describe(selected.from) + ' до ' + describe(selected.to) + '.');
+        ' мм по ' + selected.axis.toUpperCase() + ' от ' + describe(selected.from) + ' до ' + describe(selected.to) + '.' +
+        (item.mode === 'lower-box' ? ' Верхняя граница нижнего короба — верхняя плоскость общей перегородки (upperDatum: top).' : ''));
       continue;
     }
     review.verified.push({ id: item.id, image: item.image, label: item.label, expectedMm: item.mm,

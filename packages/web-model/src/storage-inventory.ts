@@ -117,6 +117,7 @@ export async function verifiedStorageComposition(args: unknown, brief: string, n
       if (review?.summary) result.text += '\n\n' + review.summary;
       return result;
     } catch (error) {
+      if (error instanceof Error && 'evidenceFailure' in error && error.evidenceFailure === true) throw error;
       if (isProviderError(error) && error.code !== 'MODEL_INVALID') throw error;
       const issues = error instanceof z.ZodError ? error.issues.slice(0, 8).map(i => i.path.join('.') + ' ' + i.message).join('. ') :
         error instanceof Error ? error.message : 'Компоновка не проходит проверку.';

@@ -29,8 +29,8 @@ it('сравнивает реальный растр, исправляет от�
       .filter(p=>p.type==='image_url').at(-1)?.image_url.url;
     expect(frame).toMatch(/^data:image\/png;base64,/u);
     frames.push(frame);
-    return full(op,{views:[{image:1,comparison:'compared',issues:frames.length===1?[{feature:'material',target:'Фасады шкафа',
-      observation:'Фасады светлые.',correction:'Применить тёмный антрацит.'}]:[]}]});
+    return full(op,{comparison:'compared',issues:frames.length===1?[{feature:'material',target:'Фасады шкафа',
+      observation:'Фасады светлые.',correction:'Применить тёмный антрацит.'}]:[]});
   }};
   const result=await verifiedStorageComposition({name:'Шкаф',blocks:[makeBlock('a',0,650,900)]},
     input.text,notes,ctx,storageAcceptance(input,notes,ctx));

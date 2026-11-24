@@ -11,7 +11,7 @@ type Part =
   | { type: 'text'; text: string }
   | { type: 'image_url'; image_url: { url: string } };
 type RequestBody = {
-  tools: { function: { name: string } }[];
+  tools: { function: { name: string; parameters?: { properties?: Record<string, unknown> } } }[];
   messages: { role: string; content: string | Part[] }[];
 };
 
@@ -71,6 +71,8 @@ function completed(name: string, args: unknown) {
 }
 
 function compared(body: RequestBody, differences: unknown[] = []) {
+  if (Object.hasOwn(body.tools[0].function.parameters?.properties ?? {}, 'comparison'))
+    return completed('furniture_compare_geometry', { comparison: 'compared', differences });
   const indices = [...new Set([...JSON.stringify(body.messages).matchAll(/Целевое изображение №(\d+)/gu)]
     .map(match => Number(match[1])))];
   return completed('furniture_compare_geometry', { views: indices.map(image => ({ image, comparison: 'compared', differences })) });
@@ -135,6 +137,36 @@ it('передаёт чертёж, внешний вид и непрочитан
     expect(contents).toContain('additional.png');
   }
   expect(originalUrls(toolCalls[2].body).filter(url => urls.includes(url))).toEqual([urls[1]]);
+  expect(toolCalls[2].body.tools[0].function.parameters?.properties).toHaveProperty('comparison');
+  expect(toolCalls[2].body.tools[0].function.parameters?.properties).not.toHaveProperty('views');
+  expect(originalUrls(toolCalls[2].body)).toHaveLength(2);
+});
+
+it('при неверном покрытии группового ответа связывает одиночные вердикты с реально отправленными оригиналами', async () => {
+  const targets: string[][] = [];
+  const originals = [images[0], images[1], images[3]];
+  mockProvider((name, body) => {
+    if (name === 'furniture_read_source') {
+      const [attached] = originalUrls(body);
+      return completed(name, attached === urls[0] ? source('layout', ['Размеры корпуса']) : source('appearance', ['Отделка фасада']));
+    }
+    if (name === 'furniture_read_reference') return completed(name, reference);
+    if (name === 'furniture_build_casework') return completed(name, cabinet);
+    throw Error('Неожиданный этап ' + name);
+  }, body => {
+    const files = originalUrls(body).filter(url => urls.includes(url));
+    targets.push(files);
+    const properties = body.tools[0].function.parameters?.properties;
+    if (files.length > 1) {
+      expect(properties).toHaveProperty('views');
+      return completed('furniture_compare_geometry', { views: [2, 2].map(image => ({ image, comparison: 'compared', differences: [] })) });
+    }
+    expect(properties).toHaveProperty('comparison');
+    expect(properties).not.toHaveProperty('views');
+    return completed('furniture_compare_geometry', { comparison: 'compared', differences: [] });
+  });
+  expect((await planWebTurn({ text: 'Спроектируй шкаф по вложениям.', current: null, history: [], images: originals })).kind).toBe('propose');
+  expect(targets).toEqual([[urls[1], urls[3]], [urls[1]], [urls[3]]]);
 });
 
 it('правит некухонную модель по целевому виду и сравнивает новый CAD-кадр перед публикацией', async () => {
@@ -176,7 +208,7 @@ it.each(['unreadable', 'provider'])('обязательная сверка од�
     expect(originalUrls(body)[0]).toBe(urls[1]);
     expect(JSON.stringify(body.messages)).toContain('Целевое изображение №1');
     return problem === 'provider' ? new Response('Service unavailable', { status: 503 }) :
-      completed('furniture_compare_geometry', { views: [{ image: 1, comparison: 'unreadable', differences: [] }] });
+      completed('furniture_compare_geometry', { comparison: 'unreadable', differences: [] });
   });
   await expect(planWebTurn({ text: 'Сделай шкаф точно как на фото.', current: null, history: [], images: [images[1]] }))
     .rejects.toMatchObject({ code: problem === 'provider' ? 'PROVIDER_UNAVAILABLE' : 'MODEL_INVALID' });
@@ -284,8 +316,11 @@ it.each([false, true])('после исправления одного кухо�
     }
     if (name === 'furniture_check_kitchen') {
       expect(originalUrls(body).filter(url => urls.includes(url))).toEqual([urls[1]]);
+      expect(originalUrls(body)).toHaveLength(2);
+      expect(body.tools[0].function.parameters?.properties).toHaveProperty('comparison');
+      expect(body.tools[0].function.parameters?.properties).not.toHaveProperty('views');
       projected.push(Buffer.from(originalUrls(body).at(-1)!.split(',')[1], 'base64').toString());
-      return completed(name, { views: [{ image: 2, comparison: 'compared' }],
+      return completed(name, { comparison: 'compared',
         checks: projected.length === 1 || unmatched
           ? [{ runId: 'wall', scope: 'row', instruction: 'Фасады должны быть зелёными' }] : [],
       });
@@ -519,7 +554,7 @@ it.each(['source-cards', 'aggregate-reference'])(
           changes: [{ action: 'set', path: ['blocks', 1, 'bays', 0, 'zones', 0, 'shelves'], value: 0 }],
         });
       }
-      if (name === 'furniture_review_storage') return completed(name, {views:[{image:2,comparison:'compared',issues:[]}]});
+      if (name === 'furniture_review_storage') return completed(name, {comparison:'compared',issues:[]});
       throw Error('Неожиданный этап ' + name);
     });
     const result = await planWebTurn({ text: 'Сделай по картинкам.',

@@ -280,7 +280,7 @@ describe('Короткие этапы составной компоновки', 
     expect(built.spec.panels.filter(panel => panel.role === 'partition')).toHaveLength(multiple ? 2 : 1);
     expect(actualInventory(built.spec).shelves).toBe(1);
     const separator = built.spec.panels.find(panel => panel.id === 'tall-top-tier-divider');
-    expect(separator?.y).toBe(2150 - 350 - separator!.thickness / 2);
+    expect(separator?.y).toBe(2150 - 350);
   });
 
   it('показывает прежний вариант и размерную цепочку вместо удаления неоднозначной верхней секции', async () => {

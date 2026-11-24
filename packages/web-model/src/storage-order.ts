@@ -5,6 +5,7 @@ import type { SourceNote } from './reference-context.js';
 type Role = 'boardMaterial' | 'frontMaterial';
 export type StorageOrder = Partial<Record<Role,string>> & {
   exteriorMatchesFront: boolean; pushDrawer: boolean; pushFlap: boolean; edgeMirrorPull:boolean; brand?:string;
+  lowerOutsideHeights:{owner:string;mm:number}[];
 };
 const normalize = (s:string) => s.normalize('NFKC').toLowerCase().replaceAll('ё','е');
 const decor = /(?<![a-zа-я\d])([uwhf]\d{3,5})\s+(st\s*\d{1,3})(?![a-zа-я\d])/giu;
@@ -32,7 +33,13 @@ export function storageOrder(brief: string, notes: readonly SourceNote[]): Stora
       if (/откидн|flap/u.test(s)) pushFlap=true;
     }
   }
-  const order: StorageOrder = {exteriorMatchesFront,pushDrawer,pushFlap,edgeMirrorPull,...(brands.size===1&&{brand:[...brands][0]})};
+  const lowerOutsideHeights=notes.filter(n=>n.role==='layout' || n.role==='mixed').flatMap(n=>n.measured.flatMap(({label,mm})=>{
+    const [owner,measurement]=normalize(label).split(/:\s*/u);
+    if (!measurement || !/нижн\p{L}*\s+(?:короб|отсек|секци)/u.test(measurement) || !/наружн|до верхн\p{L}*\s+плоскости/u.test(measurement) ||
+        /ширин|глубин|от пола|от оси/u.test(measurement)) return [];
+    return [{owner:owner.trim(),mm}];
+  }));
+  const order: StorageOrder = {exteriorMatchesFront,pushDrawer,pushFlap,edgeMirrorPull,lowerOutsideHeights,...(brands.size===1&&{brand:[...brands][0]})};
   for (const role of ['boardMaterial','frontMaterial'] as const) {
     if (found[role].size!==1) continue;
     const required=[...found[role]][0];
@@ -44,13 +51,22 @@ export function storageOrder(brief: string, notes: readonly SourceNote[]): Stora
 
 /** Use unambiguous printed material codes for the very parameters that manufacture the parts. */
 export function applyStorageOrder(candidate: unknown, order: StorageOrder): unknown {
-  if (!order.boardMaterial && !order.frontMaterial && !order.pushDrawer && !order.pushFlap && !order.edgeMirrorPull) return candidate;
+  if (!order.boardMaterial && !order.frontMaterial && !order.pushDrawer && !order.pushFlap && !order.edgeMirrorPull &&
+      !order.lowerOutsideHeights.length) return candidate;
   const parsed=storageCompositionSchema.safeParse(candidate);
   if (!parsed.success) return candidate;
   const value=parsed.data;
   const primary={...(order.boardMaterial&&{boardMaterial:order.boardMaterial}),...(order.frontMaterial&&{frontMaterial:order.frontMaterial}),
     ...(order.exteriorMatchesFront && order.frontMaterial && {exteriorMaterial:order.frontMaterial,plinthMaterial:order.frontMaterial})};
   value.finishes={...value.finishes,...primary};
+  // A signed outside height of a lower box ends at the top face of its cap.
+  // The nominal height stays fixed; only the datum of the already specified divider changes.
+  for (const height of order.lowerOutsideHeights) {
+    const owners=value.blocks.filter(b=>normalize(b.name).includes(height.owner));
+    if (owners.length!==1) continue;
+    const bays=owners[0].bays.filter(b=>b.zones.length>1 && Math.abs(b.zones[0].height-height.mm)<.05);
+    if (bays.length===1) bays[0].zones[0].upperDatum='top';
+  }
   for (const block of value.blocks) {
     block.finishes={...block.finishes,...primary};
     const fronts=[...block.bays.flatMap(b=>[b.front,...b.zones.map(z=>z.front)]),block.topTier?.front];

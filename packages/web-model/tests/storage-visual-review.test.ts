@@ -53,13 +53,24 @@ const row = (image: number, issues: Issue[] = [], comparison = 'compared'): Row 
 const facade: Issue = { feature: 'facades', target: 'Антресоль шкафа', observation: 'Вместо четырёх видны две створки.',
   correction: 'Разделить антресоль на четыре равных вертикальных фасада.' };
 
-function reply(views: Row[]): ProviderMessage {
+function result(args: { views: Row[] } | Omit<Row, 'image'>): ProviderMessage {
   return { role: 'assistant', tool_calls: [{ id: 'review', type: 'function',
-    function: { name: 'furniture_review_storage', arguments: JSON.stringify({ views }) } }] };
+    function: { name: 'furniture_review_storage', arguments: JSON.stringify(args) } }] };
 }
 
-function context(call: StepContext['call'] = async request => reply(numbered(request).map(image => row(image)))) {
-  return { session: 'storage-review-test', deadline: 12345, call: vi.fn(call), report: vi.fn() };
+function reply(views: Row[]): ProviderMessage {
+  return result({ views });
+}
+
+function replies(request: ModelCall, views: Row[]) {
+  const target = numbered(request);
+  const single = views[0];
+  return target.length === 1 && views.length === 1 && single.image === target[0]
+    ? result({ comparison: single.comparison, issues: single.issues }) : reply(views);
+}
+
+function context(call: StepContext['call'] = async request => replies(request, numbered(request).map(image => row(image)))) {
+  return { session: 'storage-review-test', deadline: Infinity, call: vi.fn(call), report: vi.fn() };
 }
 
 beforeEach(() => vi.mocked(makeReviewImage).mockReset().mockResolvedValue(mockPng));
@@ -81,7 +92,7 @@ describe('сверка видимых признаков хранения пер
     const ctx = context(async (request, stage, recovery) => {
       expect(stage).toBe('review');
       expect(recovery).toBe('split');
-      expect(request).toMatchObject({ session: 'storage-review-test', deadline: 12345 });
+      expect(request).toMatchObject({ session: 'storage-review-test', deadline: Infinity });
       expect(numbered(request)).toEqual([2, 4]);
       const parts = contents(request);
       expect(parts).toContainEqual({ type: 'text', text: 'Целевое изображение №4 · Мебель 4 · В исходной партии №7' });
@@ -91,8 +102,8 @@ describe('сверка видимых признаков хранения пер
       expect(final?.type).toBe('image_url');
       const png = Buffer.from(final && final.type === 'image_url' ? final.image_url.url.split(',')[1] : '', 'base64');
       expect(png.subarray(0, 8)).toEqual(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]));
-      expect(parts[0]).toMatchObject({ type: 'text', text: expect.stringContaining('"wallMirrors":1') });
-      expect(parts[0]).toMatchObject({ type: 'text', text: expect.stringContaining('Зеркало серебряное') });
+      expect(parts).toContainEqual({ type: 'text', text: expect.stringContaining('"wallMirrors":1') });
+      expect(parts).toContainEqual({ type: 'text', text: expect.stringContaining('Зеркало серебряное') });
       return reply([row(4), row(2, [facade])]);
     });
     const result = await reviewStorageAppearance(data,
@@ -129,13 +140,35 @@ describe('сверка видимых признаков хранения пер
     expect(numbered(ctx.call.mock.calls[0][0])).toEqual(data.images.map((_, index) => index + 1));
   });
 
+  it('привязывает одно изображение к исходному номеру без повторного номера модели', async () => {
+    const ctx = context(async request => {
+      expect(numbered(request)).toEqual([2]);
+      expect(request.tools[0]).toMatchObject({ function: { parameters: { required: ['comparison', 'issues'] } } });
+      return result({ comparison: 'compared', issues: [facade] });
+    });
+    await expect(reviewStorageAppearance(input(3), [source(1, 'layout'), source(2, 'appearance'), source(3, 'specification')], ctx, spec))
+      .resolves.toEqual({ issues: [expect.stringContaining('Вид №2')] });
+  });
+
+  it('после неверного одиночного результата один раз упрощает команду, сохраняя оба кадра', async () => {
+    let check = 0;
+    const ctx = context(async () => ++check === 1 ? reply([row(1)]) : result({ comparison: 'compared', issues: [facade] }));
+    await expect(reviewStorageAppearance(input(3), [source(2, 'appearance')], ctx, spec))
+      .resolves.toEqual({ issues: [expect.stringContaining('Вид №2')] });
+    const [first, second] = ctx.call.mock.calls.map(([request]) => request);
+    expect(ctx.call).toHaveBeenCalledTimes(2);
+    expect(contents(second).filter(part => part.type === 'image_url')).toEqual(contents(first).filter(part => part.type === 'image_url'));
+    expect(JSON.stringify(second.messages).length).toBeLessThan(JSON.stringify(first.messages).length);
+    expect(makeReviewImage).toHaveBeenCalledTimes(1);
+  });
+
   it.each([
     modelError('PROVIDER_CONTEXT_LIMIT', 'Провайдер не вернул проверку.'), modelOutputLimit({ stage: 'review' }),
   ])('разделяет пакет при $code, не скрывает ошибку отдельного кадра', async limit => {
     const ctx = context(async request => {
       const ids = numbered(request);
       if (ids.length > 1 || ids[0] === 3) throw limit;
-      return reply([row(ids[0])]);
+      return replies(request, [row(ids[0])]);
   });
     await expect(reviewStorageAppearance(input(3), [source(1, 'appearance'), source(3, 'mixed', true)], ctx, spec))
       .rejects.toBe(limit);
@@ -156,20 +189,21 @@ describe('сверка видимых признаков хранения пер
   it('не принимает неполное подтверждение, а нечитабельный вид пересматривает отдельно', async () => {
     const ctx = context(async request => {
       const ids = numbered(request);
-      return reply(ids.length > 1 ? [row(2, [facade]), row(1, [], 'unreadable')] : [row(ids[0])]);
+      return replies(request, ids.length > 1 ? [row(2, [facade]), row(1, [], 'unreadable')] : [row(ids[0])]);
     });
     await expect(reviewStorageAppearance(input(2), [source(1, 'appearance'), source(2, 'appearance')], ctx, spec))
       .resolves.toEqual({ issues: [expect.stringContaining('Вид №2')] });
     expect(ctx.call.mock.calls.map(([request]) => numbered(request))).toEqual([[1, 2], [1]]);
     const incomplete = context(async () => reply([row(9)]));
     await expect(reviewStorageAppearance(input(2), [source(1, 'appearance'), source(2, 'appearance')], incomplete, spec))
-      .rejects.toThrow(/Нет полного результата/u);
-    expect(incomplete.call.mock.calls.map(([request]) => numbered(request))).toEqual([[1, 2], [1]]);
+      .rejects.toMatchObject({ message: expect.stringContaining('Нет полного результата'), code: 'MODEL_INVALID', evidenceFailure: true });
+    expect(incomplete.call.mock.calls.map(([request]) => numbered(request))).toEqual([[1, 2], [1], [1]]);
   });
 
   it('честно возвращает сбой, если единственный назначенный вид недоступен', async () => {
-    await expect(reviewStorageAppearance(input(1), [source(2, 'appearance')], context(), spec)).rejects.toThrow(/№2 отсутствует/u);
-    await expect(reviewStorageAppearance(input(1), [source(1, 'appearance')], context(async () => reply([row(1, [], 'unreadable')])), spec))
-      .rejects.toThrow(/Не удалось сравнить/u);
+    await expect(reviewStorageAppearance(input(1), [source(2, 'appearance')], context(), spec))
+      .rejects.toMatchObject({ message: expect.stringContaining('№2 отсутствует'), code: 'MODEL_INVALID', evidenceFailure: true });
+    await expect(reviewStorageAppearance(input(1), [source(1, 'appearance')], context(async () => result({ comparison: 'unreadable', issues: [] })), spec))
+      .rejects.toMatchObject({ message: expect.stringContaining('Не удалось сравнить'), code: 'MODEL_INVALID', evidenceFailure: true });
   });
 });

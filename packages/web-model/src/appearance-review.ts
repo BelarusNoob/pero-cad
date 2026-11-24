@@ -50,6 +50,7 @@ export function targetPictures(input: Pick<WebTurnInput, 'images'>, ids: readonl
 export const comparedViews = z.array(z.object({
   image: z.number().int().positive(), comparison: z.enum(['compared', 'unreadable']),
 }).strict()).min(1);
+export const singleComparedView = comparedViews.element.pick({ comparison: true });
 
 export function requireCompared(ids: readonly number[], views: z.infer<typeof comparedViews>) {
   const seen = new Set(views.map(view => view.image));
@@ -89,7 +90,9 @@ const difference = z.object({
 const verdictSchema = z.object({
   views: z.array(comparedViews.element.extend({ differences: z.array(difference).max(4) })).min(1),
 }).strict();
+const singleVerdictSchema = singleComparedView.extend({ differences: z.array(difference).max(4) });
 const reviewTool = furnitureTool('furniture_compare_geometry', 'Сверить видимые признаки фактической геометрии CAD с целевыми изображениями.', verdictSchema);
+const singleReviewTool = furnitureTool('furniture_compare_geometry', 'Сверить один целевой вид с контрольными проекциями CAD.', singleVerdictSchema);
 
 function sceneEvidence(scene: Scene) {
   const visible = (role: string | undefined) => role === 'front' || role === 'drawer-front' || role === 'fixed-fascia' ||
@@ -118,6 +121,8 @@ export async function verifyAndCorrectAppearance(
     const geometry = sceneEvidence(scene);
     const raster = 'data:image/png;base64,' + (await makeReviewImage(scene)).toString('base64');
     const groups = await reviewTargetBatches(input, targets, ctx, async ids => {
+      const single = ids.length === 1;
+      const tool = single ? singleReviewTool : reviewTool;
       ctx.report?.({ stage: 'review', title: 'Сверяю фактическую модель с целевым видом', detail: ids.map(id => '№' + id).join(', ') });
       const detail = options.detail && ids.includes(options.detail.image) ? options.detail : undefined;
       const content = [
@@ -129,10 +134,12 @@ export async function verifyAndCorrectAppearance(
         { type: 'text', text: 'Фактические контрольные виды текущей CAD-модели. Изометрия сверху, фронтальный вид снизу.' },
         { type: 'image_url', image_url: { url: raster } },
       ];
-      const reply = await ctx.call({ session: ctx.session, deadline: ctx.deadline, tools: [reviewTool],
-        forceTool: reviewTool.function.name, messages: [
-          { role: 'system', content: 'Сравни пиксели каждого целевого изображения и фактических контрольных видов CAD. ' +
-            'Оставь отдельный результат по каждому номеру. Сверь силуэт, форму, назначение видимых секций, ритм фасадов, ручки, ' +
+      const reply = await ctx.call({ session: ctx.session, deadline: ctx.deadline, tools: [tool],
+        forceTool: tool.function.name, messages: [
+          { role: 'system', content: (single
+            ? 'Сравни один приложенный целевой вид с последним контрольным кадром CAD. Приложенный фрагмент, если есть, показывает часть того же исходника. Верни один результат с comparison и differences. '
+            : 'Сравни пиксели каждого целевого изображения с последним контрольным кадром CAD. Верни отдельный результат по каждому номеру. ') +
+            'Сверь силуэт, форму, назначение видимых секций, ритм фасадов, ручки, ' +
             'лишние или недостающие видимые детали, рисунок и материал по ведомости. Явные пожелания и размеры заказчика важнее перспективы и теней. ' +
             'У образца отделки проверяй показанный цвет и поверхность, а у крупного плана — только видимый участок изделия. ' +
             'Не считай интерьер, свет, скрытый крепёж или разницу ракурсов дефектами. Если кадр нельзя прочитать, укажи unreadable. ' +
@@ -141,7 +148,13 @@ export async function verifyAndCorrectAppearance(
         ], ...(ids.length > 1 ? { retryConnection: false } : {}),
       }, 'review', 'split');
       let views: z.infer<typeof verdictSchema>['views'];
-      try { views = readStep(reply, reviewTool.function.name, verdictSchema).views; }
+      try {
+        const raw = readStep(reply, tool.function.name, z.unknown());
+        const direct = single ? singleVerdictSchema.safeParse(raw) : undefined;
+        // The CAD frame is not a target. Bind an unnumbered verdict to the
+        // actual original sent in this request; legacy views keep strict IDs.
+        views = direct?.success ? [{ image: ids[0], ...direct.data }] : verdictSchema.parse(raw).views;
+      }
       catch { throw new AppearanceReviewError('Модель не вернула проверяемый результат визуальной сверки.'); }
       requireCompared(ids, views);
       return views;

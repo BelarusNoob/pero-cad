@@ -207,8 +207,9 @@ async function submit(page, config, projectId, model, text, files, progress) {
     assert.equal(postRequests.length, 1, 'One user action must send exactly one message.');
     const receipt = await (await get(page, config.base, apiProject + '/turns/' + turnId + '/receipt')).json();
     progress.providerCalls = safeCalls(receipt.calls);
-    assert.equal(activity.status, 'ready', 'The model did not publish a revision.');
     const { project } = await (await get(page, config.base, apiProject)).json();
+    assert.equal(activity.status, 'ready', 'The model did not publish a revision. ' +
+      String(project.error ?? project.clarifications?.[0] ?? activity.status).slice(0, 280));
     const responseMessage = project.messages.find(message => message.id === turnId + '-reply');
     const requestMessage = project.messages.find(message => message.id === turnId);
     assert.equal(requestMessage?.text, text);
