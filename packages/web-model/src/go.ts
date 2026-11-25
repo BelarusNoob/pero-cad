@@ -48,6 +48,7 @@ export interface ModelCall {
   forceTool?: string;
   /** Validate a plain assistant JSON result as an identified operation before writing its receipt. */
   outputValidator?: { operation: string; validate: (message: ProviderMessage) => boolean };
+  jsonObject?: boolean;
   /** A caller that can retry with a smaller representation handles this disconnect itself. */
   retryConnection?: boolean;
   recovery?: { reasoningEffort: 'high' | 'low' };
@@ -139,7 +140,7 @@ export async function callModel(input: ModelCall): Promise<ProviderMessage> {
   return id === DEFAULT_WEB_MODEL ? callGo(call, names, receive, progress) : callFreeModel(call, id, progress, receive);
 }
 async function callGo(
-  { messages, tools, session, deadline, recovery, forceTool, stage }: ModelCall,
+  { messages, tools, session, deadline, recovery, forceTool, stage, jsonObject }: ModelCall,
   allowedTools: string[],
   receive: ReceiveProviderMessage,
   progress?: PublicModelProgress,
@@ -171,6 +172,7 @@ async function callGo(
     for (;;) {
       const body = JSON.stringify({
         model: modelId, reasoning_effort: effort, max_tokens: outputTokens, messages, tools,
+        ...(jsonObject && !tools.length && {response_format:{type:'json_object'}}),
         tool_choice: forceTool ? { type: 'function', function: { name: forceTool } } : 'auto', stream: true,
         stream_options: { include_usage: true },
       });

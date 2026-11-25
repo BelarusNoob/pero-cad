@@ -84,6 +84,7 @@ const normalizedWire = normalized.superRefine(checkAnnotation);
 export const fastPerceptionSchema = normalized.extend({
   blocks: z.array(normalized.shape.blocks.element.extend({
     observedClosureBottom: z.number().int().min(0).max(1000).optional(),
+    mounting: normalized.shape.blocks.element.shape.mounting.unwrap().extend({ floorBand: fastBoxSchema.optional() }).optional(),
     faces: z.array(normalized.shape.blocks.element.shape.faces.element.extend({
       proposal: z.object({ kind: z.literal('under-seat'), seatId: id }).strict().optional(),
     })),

@@ -18,6 +18,7 @@ import { isProviderError, isProviderInputLimit } from './model-limit.js';
 import { collectFastSources, type FastSources } from './fast-sources.js';
 import { mentionsPhotoReference, namedReferenceDimensions, quotedLengthMm, requestsReferenceScale, withoutReferenceMeasurements } from './reference-measurements.js';
 import { explicitEnvelope } from './dimensions.js';
+import { choosePhotoConstruction } from './photo-construction-choice.js';
 import type { PhotoDimensionPerception, PhotoScaleAnchor } from './photo-dimension-perception.js';
 import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 
@@ -190,6 +191,16 @@ export async function answerDimensionReview(input:WebTurnInput,readPhoto?:ReadPh
       const result=await reviseGeneralDimensionReview(input,draft,readPhoto);
       return result.draft?dimensionQuestion(result.draft,result.text,result.local):
         {kind:'answer',text:result.text,...(result.local&&{execution:'local-parameters' as const})};
+    }
+    if(!input.images.some(image=>image.source!=='project')){
+      const choice=choosePhotoConstruction(draft,input.text);
+      if(choice){
+        try{buildReviewedCasework(choice.draft);}
+        catch(error){
+          return dimensionQuestion(draft,'Уточните выбранную конструкцию. '+(error instanceof Error?error.message:''),true);
+        }
+        return dimensionQuestion(choice.draft,choice.message,true);
+      }
     }
     const rescaled=await updatePhotoReference(input,draft,readPhoto);
     if(rescaled)return rescaled;

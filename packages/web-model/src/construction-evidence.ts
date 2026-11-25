@@ -134,16 +134,20 @@ type Accessory = FastPerception['accessories'][number];
 type Box = Block['bbox'];
 type Pull = NonNullable<Face['pull']>;
 type CabinetPhoto = Extract<PhotoDimensionPerception, { kind: 'cabinet' }>;
+type BodyCorners = z.infer<typeof frontCornerEvidence>;
 const overlapsX = (left: Box, right: Box) => Math.max(0, Math.min(left[2], right[2]) - Math.max(left[0], right[0]));
 const centerY = (box: Box) => (box[1] + box[3]) / 2;
 const ownsWidth = (left: Box, right: Box) => overlapsX(left, right) >= .65 * Math.min(left[2] - left[0], right[2] - right[0]);
 
 export const drawerTopSketchNote = 'Верхний захват ящиков принят для эскиза. Профиль и глубину нужно подтвердить. Варианты при уточнении — лицевой паз или открывание нажатием.';
+export const bodyReturnSketchNote = 'Скругление выполнено на неподвижной обвязке по видимому профилю. Радиус и сопряжение приняты для эскиза.';
+export const bodyReturnUnknownNote = 'Переход лицевой поверхности в боковину не подтверждён. Для радиуса нужен боковой вид или размер перехода.';
 
-function repeatedDrawerRow(faces: readonly Face[]) {
-  if (faces.length === 1) return (faces[0].count ?? 1) >= 2 && !!faces[0].repeat;
+function repeatedDrawerRow(faces: readonly Face[], vertical = false) {
+  if (faces.length === 1) return (faces[0].count ?? 1) >= 2 && (vertical ? faces[0].repeat === 'y' : !!faces[0].repeat);
   if (faces.length < 2 || faces.some(face => (face.count ?? 1) !== 1)) return false;
-  return ([0, 1] as const).some(axis => {
+  const axes: readonly (0 | 1)[] = vertical ? [1] : [0, 1];
+  return axes.some(axis => {
     const other = 1 - axis;
     const ordered = [...faces].sort((a, b) => a.bbox[axis] - b.bbox[axis]);
     const [first] = ordered;
@@ -159,6 +163,78 @@ function repeatedDrawerRow(faces: readonly Face[]) {
   });
 }
 
+const cabinetBody = /корпус|боковин|боков\p{L}*\s+стенк|обвязк|\b(?:carcass|cabinet body|stationary frame)\b/iu;
+const curvature = /скругл|закругл|округл|радиус|\b(?:round(?:ed|ing)?|radius|curved)\b/iu;
+
+function squareBody(text: string) {
+  return cabinetBody.test(text) && /прям\p{L}*\s+(?:стык|угол|торец|боковин)|(?:стык|угол|торец|боковин)\p{L}*\s+прям|\b90\s*°|без\s+(?:радиус|скругл|закругл)|не\s+скругл|\bsquare (?:corner|edge|joint)|\bunrounded\b/iu.test(text);
+}
+
+function isolatedLeafRadius(text: string) {
+  return curvature.test(text) && /фасад|наклад|\b(?:front|leaf|drawer face)\b/iu.test(text) &&
+    /только|лишь|в пределах|\bonly\b/iu.test(text);
+}
+
+function turningShell(text: string) {
+  const roundedSide = /(?:скругл|закругл|радиусн|округл)\p{L}*\s+(?:обе\s+)?боковин|боковин\p{L}*\s+(?:скругл|закругл|радиусн|округл)|\b(?:round(?:ed)?|curved)\s+(?:side panels?|cabinet sides?)\b/iu.test(text) &&
+    !/(?:верх|нижн)\p{L}*\s+(?:кромк|угл)|только\s+сверху|только\s+снизу/iu.test(text);
+  return cabinetBody.test(text) && curvature.test(text) &&
+    (roundedSide || /передн\p{L}*\s+(?:торц|кромк|угл)|боков\p{L}*\s+обвязк|переход|непрерывн|поворачива|\b(?:front edge|return|continuous|wrap)\b/iu.test(text)) &&
+    !/не\s+(?:вид|различ|чита|подтверж)|неясн|возможн|предполож|сделай|добавь|скругли\s|\b(?:uncertain|maybe|add)\b/iu.test(text) && !squareBody(text);
+}
+
+function stationaryDrawerSides(photo: CabinetPhoto) {
+  const faces = photo.cabinet?.faces ?? [];
+  if (!faces.every(face => face.kind === 'drawer') || !repeatedDrawerRow(faces, true) ||
+      (photo.overview.framing !== 'full' && photo.overview.framing !== 'bottom-obscured')) return [];
+  const xs = photo.overview.quad.map(([x]) => x), ys = photo.overview.quad.map(([, y]) => y);
+  const left = Math.min(...xs), right = Math.max(...xs), width = right - left;
+  const bodyHeight = Math.max(...ys) - Math.min(...ys);
+  const covered = Math.max(...faces.map(face => face.bbox[3])) - Math.min(...faces.map(face => face.bbox[1]));
+  if (width <= 0 || bodyHeight <= 0 || covered < bodyHeight * .65) return [];
+  return (['left', 'right'] as const).filter(side => faces.every(({ bbox }) => {
+    const reveal = side === 'left' ? bbox[0] - left : right - bbox[2];
+    return reveal >= width * .025 && reveal <= width * .22;
+  }));
+}
+
+function signedConstructionText(brief: string, notes: readonly SourceNote[]) {
+  return [brief, ...notes.filter(note => note.role === 'specification' && note.transcribed && !note.needsOriginal)
+    .flatMap(note => note.requirements)].join('\n');
+}
+
+/** Combine a description of the visible outer turn with a separate moving bank in the same view. */
+export function resolveObservedBodyCorners(photo: CabinetPhoto, brief: string, notes: readonly SourceNote[] = [],
+  current = photo.cabinet?.frontCorners): { corners?: BodyCorners; settled: boolean } {
+  if (!photo.sources.some(source => source.image === photo.overview.image && source.role === 'appearance')) return { corners: current, settled: false };
+  const signed = signedConstructionText(brief, notes);
+  const stated = readConstructionInstructions(signed).frontCorners;
+  if (signed.split(/[;!?\n]|\.(?!\d)/u).some(squareBody)) {
+    return { corners: stated?.kind === 'face-only' ? { ...stated, round: true, evidence: 'brief' } :
+      current?.kind === 'face-only' ? current : undefined, settled: true };
+  }
+  if (stated) {
+    return { corners: { ...(current?.kind === stated.kind ? current : undefined), ...stated, round: true, evidence: 'brief' }, settled: true };
+  }
+  if (current?.kind === 'front-to-side' || current?.evidence === 'brief') return { corners: current, settled: true };
+  const observed = [current?.basis ?? '', ...(photo.observations ?? [])].flatMap(line => line.split(/[;!?\n]|\.(?!\d)/u));
+  if (observed.some(squareBody) || current?.kind === 'face-only' && observed.some(isolatedLeafRadius))
+    return { corners: current, settled: true };
+  const sides = stationaryDrawerSides(photo);
+  if (sides.length && observed.some(turningShell))
+    return { corners: { round: true, kind: 'front-to-side', sides, basis: bodyReturnSketchNote }, settled: true };
+  return { corners: current, settled: false };
+}
+
+export function applyObservedBodyCorners(layout: FastPerception, photo: CabinetPhoto, brief: string, notes: readonly SourceNote[]) {
+  if (!photo.cabinet || layout.visualImage !== photo.overview.image || layout.blocks.length !== 1 ||
+      !layout.sources.some(source => source.image === layout.visualImage && source.role === 'appearance')) return layout;
+  const [block] = layout.blocks;
+  const { corners, settled } = resolveObservedBodyCorners(photo, brief, notes, block.frontCorners);
+  if (!settled || corners === block.frontCorners) return layout;
+  return { ...layout, blocks: [{ ...block, frontCorners: corners }] };
+}
+
 function localizedTopChannel(face: Face, box: Box | undefined): Box | undefined {
   if (!box) return;
   const [left, top, right, bottom] = face.bbox;
@@ -169,16 +245,14 @@ function localizedTopChannel(face: Face, box: Box | undefined): Box | undefined 
   return [Math.max(left, box[0]), top, Math.min(right, box[2]), top + band];
 }
 
-function contradictsTopGrip(brief: string, notes: readonly SourceNote[]) {
-  const printed = notes.filter(note => note.role === 'specification' && note.transcribed && !note.needsOriginal)
-    .flatMap(note => note.requirements);
-  return [brief, ...printed].some(text => text.split(/[;!?\n]|\.(?!\d)/u).some(part => {
+export function contradictsTopGrip(brief: string, notes: readonly SourceNote[]) {
+  return signedConstructionText(brief, notes).split(/[;!?\n]|\.(?!\d)/u).some(part => {
     if (/двер|створк|откидн|\b(?:doors?|flaps?)\b/iu.test(part) && !/ящик|\bdrawers?\b/iu.test(part)) return false;
-    return noMilling(part) ||
+    return noMilling(part) || /(?:гладк\p{L}*\s+фасад|фасад\p{L}*\s+(?:ящик\p{L}*\s+)?гладк)|\bsmooth\s+(?:drawer )?fronts?\b/iu.test(part) ||
       /(?:от|при)\s+нажати|откры\p{L}*\s+нажати|push[- ]to[- ]open|tip[- ]on|лицев\p{L}*\s+паз|не\s+доход\p{L}*\s+до\s+кромк/iu.test(part) ||
       /(?:выступающ|накладн|наружн)\p{L}*\s+ручк|ручк\p{L}*[- ]скоб/iu.test(part) &&
       !/(?:^|[^\p{L}])(?:без|нет|отсутств\p{L}*|убрать|снять|не\s+добавляй)(?!\p{L})/iu.test(part);
-  }));
+  });
 }
 
 function recessedDrawerCandidate(face: Face) {
@@ -308,6 +382,7 @@ export function applyConstructionInstructions(layout: FastPerception, brief: str
     if (requirements.frontCorners) block.frontCorners = { ...block.frontCorners, ...requirements.frontCorners, round: true, evidence: 'brief' };
     if (requirements.mounting) block.mounting = {
       ...(block.mounting?.support === requirements.mounting.support ? block.mounting : undefined),
+      ...(requirements.mounting.support === 'wall' && block.mounting?.floorBand && { floorBand: block.mounting.floorBand }),
       ...requirements.mounting, evidence: 'brief',
     };
     const request = requirements.pocket;

@@ -1,8 +1,9 @@
 import sharp from 'sharp';
 import { expect, it, vi } from 'vitest';
-import { applyConstructionInstructions, applyObservedDrawerSketch, drawerTopSketchNote, readConstructionInstructions } from '../src/construction-evidence.js';
+import { applyConstructionInstructions, applyObservedDrawerSketch, bodyReturnSketchNote, bodyReturnUnknownNote, drawerTopSketchNote,
+  readConstructionInstructions } from '../src/construction-evidence.js';
 import { constructionPhotoDetails } from '../src/construction-photos.js';
-import { applyConstructionReview, planConstructionReview } from '../src/construction-review.js';
+import { applyConstructionReview, planConstructionReview, retainObservedConstruction } from '../src/construction-review.js';
 import { buildReviewedCasework, emptyDimensionSources, prepareCaseworkDimensions } from '../src/dimension-casework.js';
 import { compileScene } from '../src/scene.js';
 import { modelError } from '../src/spec.js';
@@ -424,4 +425,64 @@ it('строит замкнутую выборку по видимому кон�
     expect(cuts).toHaveLength(2);
     expect(cuts.every(cut => cut && cut.boundary !== 'edge-open')).toBe(true);
   }
+});
+
+function framedDrawerPhoto(observations: string[], withFixedSides = true) {
+  const photo = drawerPhoto(undefined, observations);
+  const faces = photo.cabinet!.faces.map(face => ({ ...face,
+    bbox: [withFixedSides ? 79 : 50, face.bbox[1], withFixedSides ? 322 : 350, face.bbox[3]] as typeof face.bbox }));
+  return { ...photo, cabinet: { faces, frontCorners: { round: true, kind: 'face-only' } as const } };
+}
+
+it('применяет видимый поворот к неподвижной обвязке при новом чтении, повторной сверке и открытии старой карточки', () => {
+  const photo = framedDrawerPhoto(['Передние торцы корпуса закруглены. Непрерывная обвязка идёт вдоль отдельных ящиков.']);
+  const expected = { round: true, kind: 'front-to-side', sides: ['left', 'right'], basis: bodyReturnSketchNote };
+  expect(asCaseworkPhotoObservation(photo, sizes)?.blocks[0].frontCorners).toEqual(expected);
+  const sideOnly=framedDrawerPhoto(['Шпонированный фасад дуба, скруглённые боковины.']);
+  expect(asCaseworkPhotoObservation(sideOnly,sizes)?.blocks[0].frontCorners).toEqual(expected);
+  const topOnly=framedDrawerPhoto(['Скруглены только верхние кромки боковин.']);
+  expect(asCaseworkPhotoObservation(topOnly,sizes)?.blocks[0].frontCorners?.kind).not.toBe('front-to-side');
+  const retained = retainObservedConstruction({ ...photo, constructionUncertainty: [bodyReturnUnknownNote] }, '');
+  expect(retained).toMatchObject({ cabinet: { frontCorners: expected } });
+  expect(retained.constructionUncertainty).toContain(bodyReturnSketchNote);
+  expect(retained.constructionUncertainty).not.toContain(bodyReturnUnknownNote);
+  const plan = { features: ['returns' as const], regions: [], message: '' };
+  expect(applyConstructionReview(photo, framedDrawerPhoto([]), plan, '').cabinet?.frontCorners).toEqual(expected);
+  const first = framedDrawerPhoto([]);
+  const detail = { ...first, cabinet: { ...first.cabinet, frontCorners: { round: true, kind: 'uncertain',
+    basis: 'Передние кромки неподвижной обвязки плавно поворачивают в округлые боковины.' } as const } };
+  expect(applyConstructionReview(first, detail, plan, '').cabinet?.frontCorners).toEqual(expected);
+  const checked = framedDrawerPhoto([]);
+  Object.assign(checked.cabinet.frontCorners, { basis: 'У корпуса хорошо виден прямой стык, скруглены только углы накладок.' });
+  expect(applyConstructionReview(photo, checked, plan, '').cabinet?.frontCorners?.kind).toBe('face-only');
+
+  const brief = 'Габариты изделия 935 × 790 × 435 мм.';
+  const saved = asCaseworkPhotoObservation(framedDrawerPhoto([]), sizes, brief)!;
+  const draft = prepareCaseworkDimensions(saved, brief, { ...emptyDimensionSources(), sizes }, photo);
+  const built = buildReviewedCasework(draft);
+  const scene = compileScene(built.spec);
+  const fixed = scene.solids?.filter(part => part.role === 'front-corner') ?? [];
+  expect(fixed).toHaveLength(4);
+  expect(fixed.every(part => part.geometry.kind === 'extrusion' && part.geometry.contours.flat().some(segment => segment.type === 'arc'))).toBe(true);
+  const moving = scene.motions?.filter(motion => motion.kind === 'drawer') ?? [];
+  expect(moving).toHaveLength(2);
+  expect(moving.every(motion => motion.tracks.every(track => !fixed.some(part => track.partIds.includes(part.id))))).toBe(true);
+  expect(built.text).toContain(bodyReturnSketchNote);
+});
+
+it('не принимает обычную обвязку или радиус накладки за поворот корпуса', () => {
+  const positive = 'Округлён передний профиль наружной обвязки, переходящий в боковины.';
+  for (const photo of [framedDrawerPhoto([]), framedDrawerPhoto([positive], false),
+    framedDrawerPhoto([positive, 'У корпуса прямой угол с боковиной.']),
+    framedDrawerPhoto([positive, 'Скруглены лишь кромки отдельных накладок.'])]) {
+    expect(asCaseworkPhotoObservation(photo, sizes)?.blocks[0].frontCorners?.kind).toBe('face-only');
+  }
+  for (const brief of ['Боковины корпуса без скругления.', 'Скругли только углы фасада, радиус 12 мм.']) {
+    const photo = framedDrawerPhoto([positive]);
+    expect(asCaseworkPhotoObservation(photo, sizes, brief)?.blocks[0].frontCorners?.kind).toBe('face-only');
+  }
+  const signed = emptyDimensionSources();
+  signed.notes.push({ image: 2, role: 'specification', transcribed: true, subject: 'Чертёж', requirements: ['Стык с боковиной корпуса под 90°'],
+    measured: [], layout: [], appearance: [], uncertainty: [] });
+  expect(asCaseworkPhotoObservation(framedDrawerPhoto([positive]), sizes, '', signed.notes)?.blocks[0].frontCorners?.kind).toBe('face-only');
 });

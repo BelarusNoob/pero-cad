@@ -1,7 +1,9 @@
 import sharp from 'sharp';
 import { expect, it } from 'vitest';
 import { refineFacadeLayout } from '../src/fast-appearance.js';
+import { compileFastCasework } from '../src/fast-casework.js';
 import type { FastPerception } from '../src/fast-perception.js';
+import { compileScene } from '../src/scene.js';
 
 type Box = FastPerception['blocks'][number]['bbox'];
 const width = 500, height = 640;
@@ -67,4 +69,65 @@ it('сохраняет подтверждённый описатель и тре
   input.accessories[1].pocketId = 'lit-bay';
   input.blocks[0].pockets = [{ id: 'lit-bay', shape: 'surface', evidence: 'brief', opening: normalized([308, 345, 447, 368]) }];
   expect((await refineFacadeLayout(input, image, [], [])).blocks[0].pockets).toEqual(input.blocks[0].pockets);
+});
+
+function withoutLinks() {
+  const source = observation();
+  source.accessories.forEach(part => {
+    delete part.pocketId;
+    delete part.projection;
+  });
+  const [shelf, light] = source.accessories;
+  shelf.bbox = normalized([307, 339, 450, 352]);
+  light.bbox = normalized([307, 327, 450, 342]);
+  return source;
+}
+
+it('привязывает смещённые отметки света и откоса по общему пролёту без pocketId', async () => {
+  const input = withoutLinks();
+  const result = await refineFacadeLayout(input, await photograph('rim'), [], []);
+  const [pocket] = result.blocks[0].pockets!;
+  const [, top, , bottom] = pocket.opening.map((coordinate, axis) => coordinate * (axis % 2 ? height : width) / 1000);
+  expect(Math.abs(top - 350)).toBeLessThan(3);
+  expect(Math.abs(bottom - 424)).toBeLessThan(3);
+  expect(result.accessories.find(part => part.kind === 'shelf')).toMatchObject({ pocketId: pocket.id, projection: 'flush' });
+  expect(result.accessories.find(part => part.kind === 'light')?.pocketId).toBe(pocket.id);
+  expect(pocket.setbackMm).toBeUndefined();
+
+  const built = compileFastCasework({ layout: result, brief: 'Габариты корпуса 1100 × 1700 × 420 мм.' });
+  const scene = compileScene(built.spec);
+  const facing = scene.panels.find(part => part.name === 'Передняя стенка кармана')!;
+  const sill = scene.panels.find(part => part.name === 'Нижний откос кармана')!;
+  const lights = scene.solids!.filter(part => part.role === 'lighting');
+  const seat = scene.solids!.find(part => part.role === 'seat')!;
+  expect(lights).toHaveLength(1);
+  expect(lights[0].min[2]).toBeCloseTo(sill.min[2], 3);
+  expect(seat.max[2]).toBeCloseTo(facing.min[2], 3);
+  expect(scene.panels.filter(part => part.role === 'shelf')).toHaveLength(0);
+
+  result.accessories.find(part => part.kind === 'shelf')!.projection = 'projecting';
+  const separate = compileFastCasework({ layout: result, brief: 'Габариты корпуса 1100 × 1700 × 420 мм.' });
+  expect(compileScene(separate.spec).panels.filter(part => part.role === 'shelf')).toHaveLength(1);
+});
+
+it('сохраняет раздельные или неоднозначные физические элементы даже при двух видимых линиях', async () => {
+  const image = await photograph('rim');
+  const projecting = withoutLinks();
+  projecting.accessories[0].projection = 'projecting';
+  const projected = await refineFacadeLayout(projecting, image, [], []);
+  expect(projected.blocks[0].pockets).toBeUndefined();
+  expect(projected.accessories[0]).toEqual(projecting.accessories[0]);
+
+  const surface = withoutLinks();
+  surface.blocks[0].pockets = [{ id: 'different-surface', shape: 'surface', evidence: 'visual', opening: normalized([308, 350, 447, 424]) }];
+  expect((await refineFacadeLayout(surface, image, [], [])).blocks[0].pockets).toEqual(surface.blocks[0].pockets);
+
+  const ambiguous = withoutLinks();
+  ambiguous.accessories.push({ ...ambiguous.accessories[1], id: 'light-two' });
+  expect((await refineFacadeLayout(ambiguous, image, [], [])).blocks[0].pockets).toBeUndefined();
+
+  const separate = withoutLinks();
+  separate.accessories[0].bbox = normalized([308, 382, 447, 391]);
+  expect((await refineFacadeLayout(separate, image, [], [])).blocks[0].pockets).toBeUndefined();
+  expect((await refineFacadeLayout(withoutLinks(), await photograph('light-only'), [], [])).blocks[0].pockets).toBeUndefined();
 });

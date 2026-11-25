@@ -21,8 +21,26 @@ function uprightContrast(image: Pixels, x: number, y: number, side: number, both
   return center - (bothSides ? Math.max(left, right) / 3 : (left + right) / 6);
 }
 
-/** Localize the hooks of an already counted group. Leave unclear projections unchanged. */
-export function refinePhotographicHookRows(layout: FastPerception, image: Pixels) {
+function rowsOfMarks(peaks: Mark[], tolerance: number) {
+  const rows: Mark[][] = [];
+  for (const mark of [...peaks].sort((a, b) => a.y - b.y)) {
+    const row = rows.at(-1);
+    if (row && mark.y - row[0].y <= tolerance) row.push(mark);
+    else rows.push([mark]);
+  }
+  return rows;
+}
+
+function staggeredRows(rows: Mark[][]) {
+  if (rows.length !== 2) return false;
+  const [long, short] = [...rows].sort((a, b) => b.length - a.length)
+    .map(row => row.map(mark => mark.x).sort((a, b) => a - b));
+  return long.length >= 3 && short.length === long.length - 1 &&
+    short.every((x, i) => Math.abs(x - (long[i] + long[i + 1]) / 2) < (long[i + 1] - long[i]) * .24);
+}
+
+/** Refine the localized group in the photograph. Staggered rows can disambiguate a visual count. */
+export function refinePhotographicHookRows(layout: FastPerception, image: Pixels, context: HookCountContext = {}) {
   const used = new Set([...layout.blocks, ...layout.accessories].map(item => item.id));
   layout.accessories = layout.accessories.flatMap(addon => {
     const count = addon.count ?? 0;
@@ -30,10 +48,11 @@ export function refinePhotographicHookRows(layout: FastPerception, image: Pixels
     const scale = [image.width, image.height, image.width, image.height];
     const [l, t, r, b] = addon.bbox.map((x, i) => Math.round(x * scale[i] / 1000));
     if (r - l < 45 || b - t < 44 || (r - l) * (b - t) > 180_000) return [addon];
-    const side = clamp(Math.round((r - l) / 32), 4, 10), half = clamp(Math.round((b - t) * .071), 6, 20);
+    const side = clamp(Math.floor((r - l) / 32), 4, 10), half = clamp(Math.round((b - t) * .071), 6, 20);
     const countY = 2 * half + 1;
     const candidates: Mark[] = [];
-    const left = Math.max(side + 2, l), right = Math.min(image.width - side - 3, r);
+    const pad = Math.round((r - l) * .08);
+    const left = Math.max(side + 2, l - pad), right = Math.min(image.width - side - 3, r + pad);
     const top = Math.max(half, t - half), bottom = Math.min(image.height - half - 1, b + half);
     for (let x = left; x <= right; x++) {
       // Sliding statistic over a short upright highlight, measured against wood at both sides.
@@ -50,19 +69,24 @@ export function refinePhotographicHookRows(layout: FastPerception, image: Pixels
           candidates.push({ x, y: top - half + i - half, score: sum * supported / (countY ** 2) });
       }
     }
-    const peaks: Mark[] = [];
-    for (const mark of candidates.sort((a, b) => b.score - a.score)) {
-      if (peaks.every(other => Math.abs(mark.x - other.x) > side * 2 || Math.abs(mark.y - other.y) > half * 2)) peaks.push(mark);
-      if (peaks.length > count) break;
-    }
-    if (peaks.length < count || peaks[count] && peaks[count - 1].score < peaks[count].score * 1.22) return [addon];
-    const rows: Mark[][] = [];
-    for (const mark of peaks.slice(0, count).sort((a, b) => a.y - b.y)) {
-      const row = rows.at(-1);
-      if (row && mark.y - row[0].y <= half * 1.25) row.push(mark);
-      else rows.push([mark]);
-    }
-    if (rows.length < 2 || rows.some(row => row.length < 2)) return [addon];
+    candidates.sort((a, b) => b.score - a.score);
+    const visualCount = layout.sources.some(source => source.image === layout.visualImage && source.role === 'appearance') &&
+      !hasSpecifiedHookCount(context.brief, context.notes);
+    const locate = (extend: number) => {
+      const peaks: Mark[] = [];
+      for (const mark of candidates) {
+        if (mark.x < l - extend || mark.x > r + extend) continue;
+        if (peaks.every(other => Math.abs(mark.x - other.x) > side * 2 || Math.abs(mark.y - other.y) > half * 2)) peaks.push(mark);
+        if (peaks.length > count + 1) break;
+      }
+      for (const n of visualCount ? [count, count-1, count+1] : [count]) {
+        if (peaks.length < n || peaks[n] && peaks[n-1].score < peaks[n].score * 1.22) continue;
+        const rows = rowsOfMarks(peaks.slice(0,n),half * 1.25);
+        if (rows.length >= 2 && rows.every(row=>row.length >= 2) && (n===count||staggeredRows(rows))) return rows;
+      }
+    };
+    const rows = locate(0) ?? locate(pad);
+    if (!rows) return [addon];
     return rows.map((row, index) => {
       const base = addon.id.slice(0, 24) + '-row-' + (index + 1);
       let id = base;

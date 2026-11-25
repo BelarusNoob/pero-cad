@@ -126,6 +126,132 @@ function measure(p: Pixels, left: Box, right: Box, hint: Box | undefined): {box:
 function pixels(box: Box, p: Pixels): Box {
   return box.map((value, i) => Math.round(value / 1000 * (i % 2 ? p.height : p.width))) as Box;
 }
+
+const intersection = (a: Box, b: Box, axis: 0 | 1) => Math.max(0, Math.min(a[axis + 2], b[axis + 2]) - Math.max(a[axis], b[axis]));
+type ObservedFace = { face: Face; box: Box };
+
+function sameDoorRow(a: Box, b: Box) {
+  const h = Math.min(height(a), height(b));
+  return Math.abs(a[1] - b[1]) <= h * .08 && Math.abs(a[3] - b[3]) <= h * .08;
+}
+
+function sameFacing(p: Pixels, a: Box, b: Box, top: number, bottom: number) {
+  const color = (box: Box, y: number) => {
+    const samples = [.24, .49, .74].map(t => ((y * p.width + Math.round(box[0] + width(box) * t)) * 3));
+    return [0, 1, 2].map(channel => samples.reduce((sum, index) => sum + p.data[index + channel], 0) / samples.length);
+  };
+  let support = 0, rows = 0;
+  for (let y = top; y < bottom; y += Math.max(3, Math.floor((bottom - top) / 65))) {
+    const [ar, ag, ab] = color(a, y), [br, bg, bb] = color(b, y);
+    if (Math.abs(.3 * (ar - br) + .59 * (ag - bg) + .11 * (ab - bb)) <= 34 &&
+        Math.abs(ar - ag - br + bg) <= 12 && Math.abs(ag - ab - bg + bb) <= 12) support++;
+    rows++;
+  }
+  return rows > 0 && support >= rows * .69;
+}
+
+function separatingEdge(p: Pixels, edge: number, top: number, bottom: number, radius: number) {
+  if (findJoint(p, edge, top, bottom, radius) !== undefined) return true;
+  for (let x = Math.max(6, edge - radius); x <= Math.min(p.width - 7, edge + radius); x++) {
+    let positive = 0, negative = 0, rows = 0;
+    for (let y = top; y < bottom; y += Math.max(3, Math.floor((bottom - top) / 80))) {
+      const delta = (luma(p, x + 4, y) + luma(p, x + 6, y) - luma(p, x - 4, y) - luma(p, x - 6, y)) / 2;
+      if (delta >= 15) positive++;
+      if (delta <= -15) negative++;
+      rows++;
+    }
+    if (rows && Math.max(positive, negative) >= rows * .57) return true;
+  }
+  return false;
+}
+
+function sharedHorizontalEdge(p: Pixels, joint: number, box: Box, w: number) {
+  const radius = Math.max(4, Math.min(21, Math.ceil(height(box) * .025)));
+  for (const at of [box[1], box[3]]) for (let y = at - radius; y <= at + radius; y++)
+    if (horizontalBoundary(p, joint, y, w, Math.max(6, Math.min(25, Math.floor(w * .11))))) return true;
+  return false;
+}
+
+function pullFitsLeaf(pull: Face['pull'], leaf: Face) {
+  if (!pull?.bbox || pull.kind === 'recessed') return true;
+  const center = (pull.bbox[0] + pull.bbox[2]) / 2;
+  return center >= leaf.bbox[0] && center < leaf.bbox[2];
+}
+
+function inheritDoorPresentation(leaf: Face, pair: Face) {
+  if (!leaf.finish && pair.finish) leaf.finish = pair.finish;
+  if (!leaf.pull && pair.pull && pullFitsLeaf(pair.pull, leaf)) leaf.pull = { ...pair.pull };
+}
+
+/** A repeat can describe the whole group or just its representative leaf. Recover the latter only with independent borders. */
+function normalizeRepeatedDoorPairs(block: Block, p: Pixels) {
+  const housing = pixels(block.bbox, p);
+  for (const face of [...block.faces]) {
+    if (face.kind !== 'door' || face.count !== 2 || face.repeat === 'y') continue;
+    const box = pixels(face.bbox, p), w = width(box), h = height(box);
+    if (w < 36 || h < 60 || box[0] < 0 || box[2] > p.width) continue;
+    const top = Math.max(1, box[1] + Math.round(h * .04)), bottom = Math.min(p.height - 2, box[3] - Math.round(h * .04));
+    const peers = block.faces.filter(other => other !== face).map(other => ({ face: other, box: pixels(other.bbox, p) }));
+    const single = peers.filter(peer => peer.face.kind === 'door' && (peer.face.count ?? 1) === 1 && sameDoorRow(box, peer.box));
+    const center = (box[0] + box[2]) / 2;
+    const inner = findJoint(p, center, top, bottom, Math.max(3, Math.min(18, Math.ceil(w * .065))));
+    if (inner !== undefined) {
+      // Independently labeled halves take precedence over a redundant group annotation.
+      const margin = Math.max(3, w * .055);
+      const left = single.filter(peer => Math.abs(peer.box[0] - box[0]) <= margin && Math.abs(peer.box[2] - inner) <= margin);
+      const right = single.filter(peer => Math.abs(peer.box[0] - inner) <= margin && Math.abs(peer.box[2] - box[2]) <= margin);
+      if (left.length <= 1 && right.length <= 1 && (left.length || right.length)) {
+        for (const peer of [...left, ...right]) inheritDoorPresentation(peer.face, face);
+        if (left.length && right.length) {
+          block.faces = block.faces.filter(other => other !== face);
+        } else {
+          face.count = 1;
+          delete face.repeat;
+          const declaredEdge = left.length ? left[0].box[2] : right[0].box[0];
+          face.bbox[left.length ? 0 : 2] = Math.round(declaredEdge * 1000 / p.width);
+          if (!pullFitsLeaf(face.pull, face)) delete face.pull;
+        }
+      }
+      continue;
+    }
+
+    const margin = Math.max(3, w * .035), search = Math.max(4, Math.min(17, Math.ceil(w * .075)));
+    const fits: { edge: 0 | 2; far: number; declared?: ObservedFace }[] = [];
+    for (const edge of [0, 2] as const) {
+      const direction = edge === 2 ? 1 : -1, start = box[edge];
+      if (direction * (housing[edge] - start) < w * .72) continue;
+      const joint = findJoint(p, start, top, bottom, search);
+      if (joint === undefined) continue;
+      const nearby = single.filter(peer => Math.abs(peer.box[2 - edge] - joint) <= search &&
+        width(peer.box) >= w * .76 && width(peer.box) <= w * 1.24);
+      if (nearby.length > 1) continue;
+      const declared = nearby[0];
+      const occupied = peers.filter(peer => peer !== declared && intersection(peer.box, box, 1) > Math.min(height(peer.box), h) * .58 &&
+        direction * (peer.box[2 - edge] - joint) >= -margin);
+      const distances = occupied.map(peer => direction * (peer.box[2 - edge] - joint));
+      const distance = declared ? direction * (declared.box[edge] - joint) : Math.min(direction * (housing[edge] - joint), ...distances);
+      if (distance < w * .76 || distance > w * 1.24) continue;
+      const far = joint + direction * distance;
+      if (far < 0 || far > p.width || direction * (far - housing[edge]) > margin) continue;
+      const mate: Box = edge === 2 ? [joint, box[1], far, box[3]] : [far, box[1], joint, box[3]];
+      const overlap = (area: Box) => intersection(mate, area, 0) > margin && intersection(mate, area, 1) > Math.min(height(area), h) * .5;
+      if (peers.some(peer => peer !== declared && overlap(peer.box)) || block.pockets?.some(pocket => overlap(pixels(pocket.opening, p)))) continue;
+      if (!sameFacing(p, box, mate, top, bottom)) continue;
+      if (!declared && (!separatingEdge(p, far, top, bottom, search) || !sharedHorizontalEdge(p, joint, box, Math.min(w, distance)))) continue;
+      fits.push({ edge, far, declared });
+    }
+    if (fits.length !== 1) continue;
+    const { edge, far, declared } = fits[0];
+    if (declared) {
+      face.count = 1;
+      delete face.repeat;
+      inheritDoorPresentation(declared.face, face);
+    } else {
+      face.bbox[edge] = Math.round(far * 1000 / p.width);
+    }
+  }
+}
+
 function compatible(face: Face, edge: 'left' | 'right') {
   const p = face.pull;
   return !p || p.kind === 'recessed' && p.form !== 'projecting' && p.form !== 'seam' &&
@@ -134,8 +260,13 @@ function compatible(face: Face, edge: 'left' | 'right') {
 }
 
 /** Keep existing measurements on ambiguous pairs, including when a per-leaf line could shorten the grip. */
-export function refinePairedEdgePulls(block: Block, p: Pixels): Set<Face> {
+export function refinePairedEdgePulls(block: Block, p: Pixels, brief = ''): Set<Face> {
+  normalizeRepeatedDoorPairs(block, p);
   const handled = new Set<Face>();
+  // A mixed hardware brief does not assign push-to-open to either door.
+  const mixed = /фрезер|выборк|высверл/iu.test(brief) && /нажати|push[- ]to[- ]open/iu.test(brief) &&
+    !/(?:двер|створк|лев\p{L}*\s+фасад|прав\p{L}*\s+фасад)[^.;\n]{0,55}(?:нажати|push[- ]to[- ]open)|(?:нажати|push[- ]to[- ]open)[^.;\n]{0,45}(?:двер|створк)/iu.test(brief);
+  const unassignedPush = (face: Face) => mixed && face.pull?.kind === 'push' && face.pull.evidence !== 'brief';
   const refine = (faces: Face[], left: Box, right: Box) => {
     const grips = faces.flatMap(face => face.pull ? [face.pull] : []);
     const seam = (left[2] + right[0]) / 2, leafWidth = Math.min(width(left), width(right));
@@ -145,6 +276,7 @@ export function refinePairedEdgePulls(block: Block, p: Pixels): Set<Face> {
     for (const face of faces) handled.add(face);
     const observed = measure(p, left, right, near[0]);
     if (!observed) return;
+    const resolvedMixedPair=faces.length===2 && faces.some(unassignedPush);
     // The measured channel includes both leaves and the reveal. A pull box
     // belongs to one leaf: duplicating the full channel would double its width.
     const partWidth=Math.max(1,(width(observed.box)-observed.jointWidth)/2);
@@ -153,7 +285,8 @@ export function refinePairedEdgePulls(block: Block, p: Pixels): Set<Face> {
         [right[0],observed.box[1],right[0]+partWidth,observed.box[3]];
       const bbox=perLeaf.map((value,axis)=>Math.round(value*1000/(axis%2?p.height:p.width))) as Box;
       const pull = face.pull ?? grips[0];
-      face.pull = { ...pull, bbox, milling: 'edge-open', openEdge: pull.evidence === 'brief' ? pull.openEdge ?? 'free' : 'free', form: 'recess',
+      const openEdge=resolvedMixedPair ? (i===0?'right':'left') : pull.evidence === 'brief' ? pull.openEdge ?? 'free' : 'free';
+      face.pull = { ...pull, kind:'recessed', bbox, milling: 'edge-open', openEdge, form: 'recess',
         ...(pull.evidence !== 'brief' && { evidence: undefined,
           basis: 'Эскиз: связанное расширение канала по обе стороны стыка видно на фото. Сечение выборки требует подтверждения.' }) };
     }
@@ -167,7 +300,9 @@ export function refinePairedEdgePulls(block: Block, p: Pixels): Set<Face> {
   const doors = block.faces.filter(face => face.kind === 'door' && (face.count ?? 1) === 1).map(face => ({ face, box: pixels(face.bbox, p) }));
   const pairs = doors.flatMap(left => doors.flatMap(right => {
     if (left === right || left.box[0] >= right.box[0] || Math.abs(left.box[2] - right.box[0]) > Math.min(width(left.box), width(right.box)) * .08 ||
-        !compatible(left.face, 'right') || !compatible(right.face, 'left') || !left.face.pull && !right.face.pull) return [];
+        !(compatible(left.face,'right') || unassignedPush(left.face) && right.face.pull?.kind==='recessed') ||
+        !(compatible(right.face,'left') || unassignedPush(right.face) && left.face.pull?.kind==='recessed') ||
+        !left.face.pull && !right.face.pull) return [];
     const sharedHeight = Math.min(height(left.box), height(right.box));
     return Math.abs(left.box[1] - right.box[1]) <= sharedHeight * .08 && Math.abs(left.box[3] - right.box[3]) <= sharedHeight * .08
       ? [{ left, right }] : [];

@@ -5,7 +5,8 @@ import { refineFacadeLayout } from './fast-appearance.js';
 import { repairAppearanceOnOriginal } from './fast-appearance-repair.js';
 import { applyFastCabinetEdit } from './fast-cabinet-edit.js';
 import { editCaseworkConstruction, requestsCaseworkConstruction } from './casework-construction-edit.js';
-import { applyConstructionInstructions, readConstructionInstructions } from './construction-evidence.js';
+import { applyConstructionInstructions, bodyReturnSketchNote, bodyReturnUnknownNote, drawerTopSketchNote, readConstructionInstructions } from './construction-evidence.js';
+import { photoMountingQuestion } from './fast-appearance-mount.js';
 import { compileFastCasework, reconcilePhotoCaseworkLayout } from './fast-casework.js';
 import { underSeatDrawerAssumptions } from './fast-casework-observation.js';
 import { drawingFacadeInstructions, readDrawingFacadeEvidence, reconcileDrawingFacades, verifyDrawingFacades,
@@ -316,7 +317,15 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
         if(shaped?.frontCorners)notes.push('Переход фасада к боковине выполнен по радиусу '+shaped.frontCorners.radiusMm+' мм.');
         if(b?.mounting?.support==='wall')notes.push('Корпус подвесной. Крепление к стене требует данных об основании.');
         if(b?.pockets?.some(p=>p.shape==='inset'))notes.push('В облицовке предусмотрен карман с углублённой задней стенкой.');
-        notes.push(...(observation.constructionUncertainty??[]));
+        const offeredDrawer = observed.blocks.some(block=>block.faces.some(face=>face.pull?.basis===drawerTopSketchNote));
+        const offeredRadius = built.spec.assumptions.includes(bodyReturnSketchNote);
+        const height = draft.groups.find(group=>group.id==='product')?.dimensions.find(row=>row.id==='height')?.valueMm;
+        const mounting = photoMountingQuestion(observed,height);
+        if(offeredDrawer)notes.push(drawerTopSketchNote);
+        if(offeredRadius)notes.push(bodyReturnSketchNote);
+        if(mounting)notes.push(mounting);
+        notes.push(...(observation.constructionUncertainty??[]).filter(note=>
+          !(offeredRadius && note===bodyReturnUnknownNote) && !(mounting && /тип опоры|уточните монтаж/iu.test(note))));
       }
       return { draft,built,message:notes.length ? [...new Set(notes),wording??'Подходят ли конструкция и размеры для построения?'].join('\n') : wording };
     } catch (error) {

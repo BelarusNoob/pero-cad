@@ -10,6 +10,7 @@ export type PocketSectionProof = { owner: NichePlacement; moduleId: string; fron
   materialId: string; frontPanelIds: string[]; rearPanelId: string; liners: string[]; sills: { id:string; top:number }[]; seatIds: string[];
   openings: NicheOpening[] };
 const EPS = .05;
+export const minimumPocketOpening = 20;
 const width = (r: NicheBox) => r.right - r.left;
 const height = (r: NicheBox) => r.top - r.bottom;
 const nearly = (a: number, b: number) => Math.abs(a - b) <= EPS;
@@ -31,14 +32,16 @@ export function overlapOf(a: NicheBox, b: NicheBox) {
 }
 
 export function pocketFrontPlane(rearFace: number, clearFront: number, thickness: number, setbackMm: number | undefined,
-  fixedSeatDepth: number | undefined, assumptions: Set<string>) {
+  fixedSeatDepth: number | undefined, assumptions: Set<string>, allowOmission = false) {
   const available = rearFace - clearFront;
   const maximum = available - Math.max(32, fixedSeatDepth ?? 0);
   const minimum = thickness + 10;
   const inferred = Math.min(maximum, thickness + Math.min(95, Math.max(22, Math.round(available * .17))));
   const setback = setbackMm ?? inferred;
-  if (!(setback >= minimum && setback <= maximum + EPS))
+  if (!(setback >= minimum && setback <= maximum + EPS)) {
+    if (allowOmission && setbackMm === undefined) return;
     throw modelError('MODEL_INVALID', 'Ниша — отступ задней стенки не помещается между передней плоскостью, сиденьем и корпусом. Уточните глубину кармана или сиденья.');
+  }
   if (setbackMm === undefined) assumptions.add('Глубина кармана в двойной стенке принята для эскиза по остаточной глубине корпуса.');
   return rearFace - setback;
 }
@@ -70,21 +73,32 @@ function internalTo(a: NicheBox, b: NicheBox) {
   return a.left - b.left > EPS && b.right - a.right > EPS && a.bottom - b.bottom > EPS && b.top - a.top > EPS;
 }
 
+export function pocketOpeningProblem(cover: NicheBox, openings: readonly NicheOpening[], thickness: number) {
+  if (!openings.length || openings.some(({ bounds }, index) =>
+    !Object.values(bounds).every(Number.isFinite) || bounds.left < cover.left - EPS || bounds.right > cover.right + EPS ||
+    bounds.bottom < cover.bottom - EPS || bounds.top > cover.top + EPS ||
+    width(bounds) < minimumPocketOpening || height(bounds) < minimumPocketOpening ||
+    openings.slice(0, index).some(hole => overlapOf(hole.bounds, bounds))))
+    return 'Ниша — проём кармана выходит за облицовку или пересекает соседний проём. Уточните положение отверстия.';
+  for (const [i, {bounds:a}] of openings.entries()) for (const {bounds:b} of openings.slice(0,i)) {
+    const commonX = Math.min(a.right,b.right)-Math.max(a.left,b.left), commonY = Math.min(a.top,b.top)-Math.max(a.bottom,b.bottom);
+    if (commonY > EPS && -commonX < 2*thickness-EPS || commonX > EPS && -commonY < 2*thickness-EPS)
+      return 'Ниша — между проёмами не помещаются два откоса. Уточните ширину простенка.';
+  }
+  if (openings.some(({bounds:b}) => nearly(b.left,cover.left) && nearly(b.right,cover.right) &&
+    nearly(b.bottom,cover.bottom) && nearly(b.top,cover.top)))
+    return 'Проём кармана занял всю переднюю стенку. Уточните границы облицовки.';
+}
+
 export function buildPocketLining(input: {
   id: string; groupId: string; owner: NichePlacement; cover: NicheBox; openings: NicheOpening[];
   frontFace: number; rearFace: number; materialId: string; thickness: number;
 }) {
   const { id, groupId, owner, cover, frontFace, rearFace, thickness, materialId, openings } = input;
   const wallEnd = frontFace + thickness, air = rearFace - wallEnd;
-  if (!(air > EPS) || !openings.length || openings.some(({ bounds }, index) =>
-    bounds.left < cover.left - EPS || bounds.right > cover.right + EPS || bounds.bottom < cover.bottom - EPS || bounds.top > cover.top + EPS ||
-    width(bounds) < 20 || height(bounds) < 20 || openings.slice(0, index).some(hole => overlapOf(hole.bounds, bounds))))
-    throw modelError('MODEL_INVALID', 'Ниша — проём кармана выходит за облицовку или пересекает соседний проём. Уточните положение отверстия.');
-  for (const [i,{bounds:a}] of openings.entries()) for (const {bounds:b} of openings.slice(0,i)) {
-    const commonX = Math.min(a.right,b.right)-Math.max(a.left,b.left), commonY = Math.min(a.top,b.top)-Math.max(a.bottom,b.bottom);
-    if (commonY > EPS && -commonX < 2*thickness-EPS || commonX > EPS && -commonY < 2*thickness-EPS)
-      throw modelError('MODEL_INVALID', 'Ниша — между проёмами не помещаются два откоса. Уточните ширину простенка.');
-  }
+  const problem = pocketOpeningProblem(cover, openings, thickness);
+  if (problem) throw modelError('MODEL_INVALID', problem);
+  if (!(air > EPS)) throw modelError('MODEL_INVALID', 'Ниша — между стенками кармана нет места для откосов.');
 
   const panels: FreePanel[] = [];
   const yaw = owner.yaw * Math.PI / 360;

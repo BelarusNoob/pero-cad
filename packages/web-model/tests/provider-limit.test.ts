@@ -177,6 +177,21 @@ it('оставляет max по умолчанию и отправляет то�
   expect(mock).toHaveBeenCalledTimes(2);
 });
 
+it('просит у Go нативный JSON-объект только для объявленного объектного ответа', async () => {
+  vi.stubEnv('OPENCODE_GO_API_KEY','test');
+  const captured:Record<string,unknown>[]=[];
+  vi.stubGlobal('fetch',vi.fn(async (_url:string,init:RequestInit)=>{
+    captured.push(JSON.parse(String(init.body)));
+    return Response.json({choices:[{message:{role:'assistant',content:'{"visible":true}'}}]});
+  }));
+  const plain={tools:[],stage:'reference' as const};
+  await callModel(request({...plain,jsonObject:true,outputValidator:{operation:'furniture_perceive_photo_dimensions',
+    validate:message=>JSON.parse(message.content??'null')?.visible===true}}));
+  await callModel(request(plain));
+  expect(captured[0].response_format).toEqual({type:'json_object'});
+  expect(captured[1].response_format).toBeUndefined();
+});
+
 it('различает native MessageOutputLengthError и 429, даёт явный вариант low той же модели', async () => {
   const origin = 'http://127.0.0.1:35163';
   const native = 'limit-fixture-free';

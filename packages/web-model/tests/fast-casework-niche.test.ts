@@ -270,6 +270,69 @@ describe('Подвесной корпус с карманом в двойной 
     expect(sills[1].min[0]-sills[0].max[0]).toBeGreaterThan(38);
   });
 
+  it('разрешает пересечение визуальных рамок по подтверждённой подсветке и нижнему откосу', () => {
+    const layout = fixture(1540,2280,490,0,72,235);
+    const [body] = layout.blocks;
+    body.pockets = [
+      { id:'loose-box',shape:'inset',opening:[665,561,929,711],evidence:'visual' },
+      { id:'lit-opening',shape:'inset',opening:[694,588,910,659],evidence:'visual',back:[698,595,904,652] },
+    ];
+    for (const part of layout.accessories.filter(item=>item.id==='return-edge'||item.kind==='light')) part.pocketId='lit-opening';
+    const {spec} = compileFastCasework({layout,brief});
+    const {scene,glb} = compileWebModel(spec);
+    const sills = scene.panels.filter(part=>part.name==='Нижний откос кармана');
+    expect(sills.map(part=>part.id)).toEqual([expect.stringContaining('lit-opening')]);
+    const front = scene.panels.find(part=>part.name==='Передняя стенка кармана')!;
+    expect(front.contours).toHaveLength(2);
+    const seat = scene.solids!.find(part=>part.role==='seat')!;
+    const light = scene.solids!.find(part=>part.role==='lighting')!;
+    expect(seat.max[2]).toBeCloseTo(front.min[2],3);
+    expect(sills[0].max[1]-seat.max[1]).toBeGreaterThan(19);
+    expect(light.min[2]).toBeCloseTo(front.max[2],3);
+    expect(scene.motions?.filter(move=>move.kind==='drawer')).toHaveLength(1);
+    expect(spec.assumptions.join(' ')).toMatch(/показаны только согласованные проёмы/u);
+    expect(glb.toString('ascii',0,4)).toBe('glTF');
+    if (hasB3dExporter) {
+      const panel=exportB3dForTest(scene).find(part=>child(part,'Name')?.value==='Передняя стенка кармана')!;
+      expect((child(panel,'Contour').value as Buffer).readUInt32LE(0)).toBe(8);
+    }
+  });
+
+  it('оставляет рабочую секцию при неподтверждённом пересечении и отклоняет те же заданные проёмы', () => {
+    const layout = fixture(1540,2280,490,0,72,235);
+    const [body] = layout.blocks;
+    body.pockets = [
+      { id:'first-box',shape:'inset',opening:[661,596,825,697],evidence:'visual' },
+      { id:'second-box',shape:'inset',opening:[773,615,915,719],evidence:'visual' },
+    ];
+    layout.accessories = layout.accessories.filter(item=>item.kind!=='light'&&item.id!=='return-edge');
+    const {spec} = compileFastCasework({layout,brief});
+    const {scene} = compileWebModel(spec);
+    expect(scene.panels.some(part=>part.name==='Передняя стенка кармана')).toBe(false);
+    expect(scene.panels.some(part=>part.name==='Отделка открытой ниши')).toBe(true);
+    expect(scene.solids?.filter(part=>part.role==='seat')).toHaveLength(1);
+    expect(scene.solids?.filter(part=>part.role==='lighting')).toHaveLength(1);
+    expect(scene.motions?.filter(move=>move.kind==='drawer')).toHaveLength(1);
+    expect(spec.assumptions.join(' ')).toMatch(/границы кармана по снимку не подтверждены/iu);
+
+    for (const pocket of body.pockets) pocket.evidence='brief';
+    expect(()=>compileFastCasework({layout,brief})).toThrow(/пересекает соседний проём/u);
+  });
+
+  it('сохраняет точную чистую ширину, высоту и нижнюю отметку проёма', () => {
+    const layout=fixture(1540,2280,490,0,72,235);
+    layout.blocks[0].pockets![0].evidence='visual';
+    const {scene}=compileWebModel(compileFastCasework({layout,
+      brief:brief+' Чистая ширина проёма кармана 345 мм. Высота проёма кармана 160 мм. Низ кармана 900 мм от пола.'}).spec);
+    const sill=scene.panels.find(part=>part.name==='Нижний откос кармана')!;
+    const header=scene.panels.find(part=>part.name==='Верхний откос кармана')!;
+    expect(sill.max[0]-sill.min[0]).toBeCloseTo(345,3);
+    expect(sill.max[1]).toBe(900);
+    expect(header.min[1]-sill.max[1]).toBe(160);
+    expect(()=>compileFastCasework({layout,brief:brief+' Чистая ширина проёма кармана 2000 мм.'}))
+      .toThrow(/выходит за облицовку/u);
+  });
+
   it('ставит отдельные опоры под обычным шкафом и оставляет подвесный вариант без ножек', () => {
     const layout: FastPerception = { visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{
       id:'small-cabinet',kind:'cabinet',bbox:[65,95,925,880],dimensions:{widthMm:840,heightMm:900,depthMm:410,yaw:90,plinthMm:45},

@@ -364,6 +364,8 @@ export async function editCaseworkConstruction(
   let result: ReturnType<typeof compileFastCasework>;
   try {
     result = compileFastCasework(source);
+    if (literal.pocket && !result.spec.panels.some(part => part.name === 'Передняя стенка кармана'))
+      throw modelError('MODEL_INVALID', 'Ниша — не удалось совместить заданный карман с открытым отсеком.');
   } catch (error) {
     // A photographed pocket outline is an estimate. If it cannot be placed
     // inside this bay, use the previously verified boundaries of the same bay.
@@ -393,6 +395,7 @@ export async function editCaseworkConstruction(
     fixed.blocks[0].mounting=currentBlock.mounting;
     source={...source,layout:fixed};
     result=compileFastCasework(source);
+    if (!result.spec.panels.some(part => part.name === 'Передняя стенка кармана')) throw error;
     recovery='Проём кармана согласован с границами сохранённого отсека и положением сиденья.';
   }
   const after = compileScene(result.spec),

@@ -1,5 +1,5 @@
 import { explicitEnvelope, type Envelope } from './dimensions.js';
-import { applyObservedDrawerSketch, drawerTopSketchNote } from './construction-evidence.js';
+import { applyObservedBodyCorners, applyObservedDrawerSketch, bodyReturnSketchNote, bodyReturnUnknownNote, drawerTopSketchNote } from './construction-evidence.js';
 import type { DimensionBinding, DimensionGroup, DimensionReviewDraft, DimensionValue } from './dimension-review-types.js';
 import { compileFastCasework, type CaseworkInput } from './fast-casework.js';
 import type { FastSources } from './fast-sources.js';
@@ -135,7 +135,8 @@ export function reviewedCaseworkInput(draft:DimensionReviewDraft):CaseworkInput 
   const s=draft.snapshot;
   if(s.kind!=='casework')throw Error('Требуется эскиз корпусного изделия.');
   const saved=structuredClone(s.layout);
-  const layout=s.perception?.kind==='cabinet'?applyObservedDrawerSketch(saved,s.perception,s.brief,s.notes):saved;
+  const layout=s.perception?.kind==='cabinet'?applyObservedBodyCorners(applyObservedDrawerSketch(saved,s.perception,s.brief,s.notes),
+    s.perception,s.brief,s.notes):saved;
   const values=new Map(draft.groups.flatMap(g=>g.dimensions).map(row=>[row.id,row.valueMm]));
   for(const b of s.bindings){
     const mm=values.get(b.row);
@@ -159,9 +160,10 @@ export function reviewedCaseworkInput(draft:DimensionReviewDraft):CaseworkInput 
 export function buildReviewedCasework(draft:DimensionReviewDraft) {
   const input=reviewedCaseworkInput(draft);
   const result=compileFastCasework(input);
-  const unresolved=draft.snapshot.kind==='casework'?draft.snapshot.perception?.constructionUncertainty:undefined;
+  const bodySketch=input.layout.blocks.some(block=>block.frontCorners?.basis===bodyReturnSketchNote);
+  const unresolved=draft.snapshot.kind==='casework'?draft.snapshot.perception?.constructionUncertainty?.filter(note=>!bodySketch||note!==bodyReturnUnknownNote):undefined;
   const observedSketch=input.layout.blocks.some(block=>block.faces.some(face=>face.pull?.basis===drawerTopSketchNote));
-  const added=observedSketch&&!unresolved?.includes(drawerTopSketchNote)?[drawerTopSketchNote]:[];
+  const added=[...(observedSketch?[drawerTopSketchNote]:[]),...(bodySketch?[bodyReturnSketchNote]:[])].filter(note=>!unresolved?.includes(note));
   if(!unresolved?.length&&!added.length)return {spec:result.spec,text:result.text};
   return {spec:{...result.spec,assumptions:[...new Set([...added,...(unresolved??[]),...result.spec.assumptions])].slice(0,20)},
     text:[result.text,...added].join('\n')};

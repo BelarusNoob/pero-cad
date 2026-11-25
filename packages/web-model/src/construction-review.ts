@@ -1,5 +1,6 @@
 import type { ConstructionPhotoRegion } from './construction-photos.js';
-import { drawerTopSketchNote, readConstructionInstructions, sketchObservedDrawerTopEdges, visiblePlinthJoint } from './construction-evidence.js';
+import { bodyReturnSketchNote, bodyReturnUnknownNote, drawerTopSketchNote, readConstructionInstructions, resolveObservedBodyCorners,
+  sketchObservedDrawerTopEdges, visiblePlinthJoint } from './construction-evidence.js';
 import type { FastImageSize } from './fast-perception.js';
 import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
 import { photoCaseworkHardware } from './fast-casework-hardware.js';
@@ -14,13 +15,16 @@ type Box = Face['bbox'];
 type Feature = 'pulls' | 'returns' | 'pocket' | 'mount' | 'drawers';
 export type ConstructionReview = { features: Feature[]; regions: ConstructionPhotoRegion[]; message: string; signedDrawers?: number };
 
-export function retainObservedDrawerSketch(observation: PhotoDimensionPerception, brief: string, notes: readonly SourceNote[] = []): PhotoDimensionPerception {
+export function retainObservedConstruction(observation: PhotoDimensionPerception, brief: string, notes: readonly SourceNote[] = []): PhotoDimensionPerception {
   if (observation.kind !== 'cabinet' || !observation.cabinet || !observation.sources.some(source =>
     source.image === observation.overview.image && source.role === 'appearance')) return observation;
   const faces = sketchObservedDrawerTopEdges(observation.cabinet.faces, brief, notes);
-  if (faces === observation.cabinet.faces) return observation;
-  const uncertainties = [...(observation.constructionUncertainty ?? []), drawerTopSketchNote];
-  return { ...observation, cabinet: { ...observation.cabinet, faces }, constructionUncertainty: [...new Set(uncertainties)] };
+  const { corners, settled } = resolveObservedBodyCorners(observation, brief, notes);
+  const uncertainties = (observation.constructionUncertainty ?? []).filter(note => !settled || note !== bodyReturnUnknownNote);
+  if (corners?.basis === bodyReturnSketchNote) uncertainties.push(bodyReturnSketchNote);
+  if (faces !== observation.cabinet.faces) uncertainties.push(drawerTopSketchNote);
+  return { ...observation, cabinet: { ...observation.cabinet, faces, frontCorners: corners },
+    constructionUncertainty: uncertainties.length ? [...new Set(uncertainties)] : undefined };
 }
 
 const width = (b: Box) => b[2] - b[0];
@@ -59,8 +63,6 @@ const certainPocket = (cabinet: Body) => candidatePockets(cabinet).length > 0;
 const certainSupport = (cabinet: Body) => cabinet.mounting?.support && cabinet.mounting.support !== 'unknown' &&
   !(cabinet.mounting.support === 'wall' && !cabinet.mounting.gap) &&
   !(cabinet.mounting.support === 'plinth' && (cabinet.mounting.gap || !visiblePlinthJoint(cabinet.mounting.basis)));
-const certainReturn = (cabinet: Body) => cabinet.frontCorners?.kind === 'front-to-side' ||
-  cabinet.frontCorners?.kind === 'face-only' && /(?:прям\p{L}*\s+(?:стык|угол|бок)|боков\p{L}*[^.!?]{0,25}без\s+скруг)/iu.test(cabinet.frontCorners.basis ?? '');
 
 const drawerCount = (faces: readonly Face[]) => faces.reduce((sum, face) => sum + (face.kind === 'drawer' ? face.count ?? 1 : 0), 0);
 function signedVisibleDrawers(brief: string, notes: readonly SourceNote[]) {
@@ -74,7 +76,7 @@ function signedVisibleDrawers(brief: string, notes: readonly SourceNote[]) {
 
 const focus: Record<Feature, string> = {
   pulls: 'Проверь боковые и верхние кромки каждого различимого фасада. Отличи обычный шов, паз с замкнутым контуром и выборку, открытую на конкретную кромку. Если рельеф не виден, оставь milling=uncertain. Включи bbox реально видимого захвата. Наружную деталь называй ручкой только при явном выступе и собственном контуре.',
-  returns: 'Пройди по наружному контуру сверху и по переходам фасада в боковины. Сверь обе стороны. Отметь front-to-side при видимом непрерывном повороте поверхности и face-only при скруглённом контуре отдельного фасада. Не назначай радиус в миллиметрах.',
+  returns: 'Сверь с обеих сторон неподвижную обвязку за пределами отдельных выдвижных фасадов. Укажи front-to-side, если её передняя плоскость поворачивает в боковину. Face-only — радиус самого подвижного фасада. Опиши видимый стык или поворот в basis. Не назначай радиус в миллиметрах.',
   pocket: 'Сверь вход освещённого кармана, ближний слой стены и видимую глубинную плоскость. Найди нижний откос окна отдельно от сиденья. Если между окном и сиденьем есть глухая часть, останови opening на действительном дне окна. Отдели его от выступающей полки. Укажи opening, wallFront и back именно как отдельные рамки, где эти границы видно. Не повторяй одну рамку для трёх плоскостей. Разметь видимые seat, light и ряды hooks. Если под сиденьем различим отдельный выдвижной фасад, укажи его как drawer.',
   mount: 'Сверь полосу пола под корпусом и отдельно детали у задней стенки. Цвет полосы не означает опору. Для цоколя опиши видимый торец или физический стык опоры с корпусом. Если сопряжение не видно, support=unknown. Подтверждённый просвет всё равно верни в gap.',
   drawers: 'Сверь неподписанные полосы фасадов и нижнюю область под видимым сиденьем. Отметь bbox каждого отдельно различимого выдвижного фасада (faces.kind=drawer), включая настоящий нижний шов. Сиденье и декоративное дно остаются отдельными деталями. Скрытые ящики не размечай как видимые.',
@@ -100,7 +102,7 @@ export function planConstructionReview(observation: PhotoDimensionPerception, br
     openings.some(face => /ниш|карман|углублен|подсветк/iu.test(face.finish ?? '')));
   const features: Feature[] = [];
   if (doubtfulDrawers || doubtfulDoors) features.push('pulls');
-  if (doubtfulDrawers && !certainReturn(cabinet)) features.push('returns');
+  if (doubtfulDrawers && !resolveObservedBodyCorners(observation, brief, notes).settled) features.push('returns');
   if (pocketArea && (!certainPocket(cabinet) || unresolvedOwners.length > 0 ||
     relevant.some(item => item.kind === 'seat' && (!item.projection || item.projection === 'uncertain')))) features.push('pocket');
   if ((drawerRow || pocketArea) && !certainSupport(cabinet)) features.push('mount');
@@ -232,7 +234,7 @@ function commonFloorStrip(previous: Cabinet, revised: Body | undefined) {
 
 const uncertain: Record<Feature, string> = {
   pulls: 'По исходному виду не подтверждено сечение захватов. При изготовлении уточните открытый край, лицевой паз или гладкий фасад.',
-  returns: 'Переход лицевой поверхности в боковину не подтверждён. Для радиуса нужен боковой вид или размер перехода.',
+  returns: bodyReturnUnknownNote,
   pocket: 'Задняя плоскость кармана или посадка сиденья не читается. Уточните уступ глубины и переднюю границу сиденья.',
   mount: 'Тип опоры по снимку не определён. Уточните монтаж на стену, цоколь или ножки и расстояние до пола.',
   drawers: 'Заданное число выдвижных ящиков пока не сопоставлено с видимыми фасадами. Уточните нижнюю секцию или укажите скрытые ящики.',
@@ -258,7 +260,7 @@ function mergeVisibleDrawers(primary: Cabinet, stored: Body, measured: Body, exp
 }
 
 export function applyConstructionReview(previous: Cabinet, next: PhotoDimensionPerception | undefined,
-  plan: ConstructionReview, brief: string, recheckUsed = true): Cabinet {
+  plan: ConstructionReview, brief: string, recheckUsed = true, sources: readonly SourceNote[] = []): Cabinet {
   const model = structuredClone(previous), cabinet = model.cabinet!;
   const sameSource = next?.kind === 'cabinet' && next.overview.image === previous.overview.image;
   const revised = sameSource ? next.cabinet : undefined;
@@ -278,7 +280,13 @@ export function applyConstructionReview(previous: Cabinet, next: PhotoDimensionP
     hypotheticalPull = repeatTopHypothesis(cabinet);
     hypotheticalMeetingEdge = meetingEdgeHypothesis(cabinet, revised, brief);
   }
-  if (has('returns') && revised?.frontCorners?.kind && revised.frontCorners.kind !== 'uncertain') cabinet.frontCorners = revised.frontCorners;
+  let bodyReturn = resolveObservedBodyCorners(model, brief, sources);
+  if (has('returns') && sameSource && revised?.frontCorners) {
+    const checked = resolveObservedBodyCorners({ ...model, observations: next.observations,
+      cabinet: { ...cabinet, frontCorners: revised.frontCorners } }, brief, sources);
+    if (checked.settled && (!bodyReturn.settled || checked.corners?.basis !== bodyReturnSketchNote)) bodyReturn = checked;
+  }
+  cabinet.frontCorners = bodyReturn.corners;
   if (has('mount') && revised?.mounting && certainSupport(revised)) cabinet.mounting = revised.mounting;
   if (revised && (has('pocket') || has('drawers'))) {
     const pockets = has('pocket') ? candidatePockets(revised) : [];
@@ -307,7 +315,7 @@ export function applyConstructionReview(previous: Cabinet, next: PhotoDimensionP
     .reduce((sum, face) => sum + (face.count ?? 1), 0) >= 2;
   const unresolved = plan.features.filter(field => {
     if (field === 'drawers') return drawerCount(cabinet.faces) !== plan.signedDrawers;
-    if (field === 'returns') return !certainReturn(cabinet);
+    if (field === 'returns') return !bodyReturn.settled;
     if (field === 'mount') return !certainSupport(cabinet);
     if (field === 'pocket') return !certainPocket(cabinet) || cabinet.accessories?.some(item => item.kind === 'seat' && (!item.projection || item.projection === 'uncertain'));
     const targets = cabinet.faces.filter(face => (checkedDrawerRow && face.kind === 'drawer') || face.pull?.kind === 'recessed');

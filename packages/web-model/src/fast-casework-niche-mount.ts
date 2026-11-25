@@ -1,4 +1,5 @@
 import { inLoop, sample } from './contours.js';
+import { estimatePhotoFloorBand } from './fast-appearance-mount.js';
 import type { FastCaseworkView } from './fast-casework.js';
 import type { FastPerception } from './fast-perception.js';
 import { modelError, type Scene, type ScenePanel, type WebSpec } from './spec.js';
@@ -95,6 +96,12 @@ export function resolvePhotoMount(block: Block, heightMm: number, lines: readonl
     assumptions.add(support==='wall' ? 'Просвет под подвесным корпусом около ' + visual + ' мм оценён по виду. Монтажная отметка требует обмера.' :
       'Просвет под корпусом около ' + visual + ' мм оценён по снимку, способ опоры скрыт.');
     return { mounting:{elevation:visual,source:'visual',support},suppressPlinth:true };
+  }
+  const estimated = estimatePhotoFloorBand(block, heightMm);
+  if (estimated !== undefined) {
+    assumptions.add('Низ корпуса принят для эскиза примерно в ' + estimated + ' мм над полом по высоте видимой полосы. ' +
+      (support === 'wall' ? 'Монтажную отметку нужно проверить обмером.' : 'Способ опоры требует подтверждения.'));
+    return { mounting: { elevation: estimated, source: 'assumed', support }, suppressPlinth: true };
   }
   if (support==='unknown') {
     if(mount || block.observedClosureBottom!==undefined)

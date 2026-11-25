@@ -1,6 +1,8 @@
 import sharp from 'sharp';
 import type { FastPerception } from './fast-perception.js';
 import { refinePairedEdgePulls } from './fast-appearance-edge-pull.js';
+import { refinePhotographicMounting } from './fast-appearance-mount.js';
+import { refinePhotoDrawerGaps } from './fast-appearance-drawer.js';
 import { refineOrphanPhotoPockets } from './fast-appearance-pocket.js';
 import type { DimensionedView } from './fast-drawing.js';
 import type { SourceNote } from './reference-context.js';
@@ -237,7 +239,7 @@ export async function refineConstructionDetails(layout:FastPerception,image:Buff
   const pixels:Pixels={data:raster.data,width:raster.info.width,height:raster.info.height};
   const photograph=output.sources.some(source=>source.image===output.visualImage&&source.role==='appearance');
   if(hasPulls)for(const block of output.blocks){
-    const paired=photograph?refinePairedEdgePulls(block,pixels):undefined;
+    const paired=photograph?refinePairedEdgePulls(block,pixels,options.brief):undefined;
     for(const face of block.faces){
       if(paired?.has(face)||face.pull?.kind!=='recessed'||!face.pull.bbox||face.pull.milling!=='edge-open')continue;
       const refined=refitPull(pixels,coordinates(face.bbox,pixels,true),coordinates(face.pull.bbox,pixels,true),true);
@@ -412,7 +414,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
     block.bbox=coordinates(bounds,p,false);
     const view=views.length===ordered.length?views[index]:undefined;
     if(view)fitRepeatedDoors(block,view,p,bounds);
-    const paired=photograph?refinePairedEdgePulls(block,p):undefined;
+    const paired=photograph?refinePairedEdgePulls(block,p,brief):undefined;
     const tier=view?.topBox?.heightMm??block.dimensions?.topTierMm;
     const blockHeight=view?.heightMm??block.dimensions?.heightMm;
     const extra:Block['faces']=[];
@@ -447,6 +449,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
     }
     if(view)alignMeasuredFaceWidths(block,view,p,bounds);
     if(view)alignLowCompartments(block,view,p,bounds);
+    if (photograph) refinePhotoDrawerGaps(block, p, brief, notes);
     const wall=layout.accessories.find(a=>a.parentId===block.id && a.kind==='slats');
     if(wall && view?.shells.length){
       const lower=view.shells.filter(s=>s.topMm<view.heightMm*.82);
@@ -480,6 +483,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   matchMirrorFinish(layout,p,notes);
   if (photograph) refineOrphanPhotoPockets(layout, p);
   if(photograph)refinePhotographicShortHookRows(layout,p,{brief,notes});
-  if (!views.length) refinePhotographicHookRows(layout, p);
+  if (!views.length) refinePhotographicHookRows(layout, p, {brief,notes});
+  if (photograph && !views.length) refinePhotographicMounting(layout, source, p);
   return refineSlatAppearance(layout,p,views,notes);
 }

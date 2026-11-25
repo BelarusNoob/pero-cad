@@ -37,6 +37,20 @@ it('сохраняет исходную разметку при слабых, п
   }
 });
 
+it('различает два шахматных ряда, если общий маркер обрезал крайние крючки', () => {
+  const marks = [[47,68], [112,70], [182,71], [80,180], [147,180]] as const;
+  const observed = observedHooks(6);
+  observed.accessories[0].bbox = [214,185,743,816];
+  const measured = structuredClone(observed);
+  refinePhotographicHookRows(measured,picture(marks));
+  expect(measured.accessories.map(item=>item.count)).toEqual([3,2]);
+  refinePhotographicHookRows(observed,picture(marks),{brief:'Требуется 6 крючков.'});
+  expect(observed.accessories.map(item=>item.count)).toEqual([6]);
+  const unmatched=observedHooks(6);
+  refinePhotographicHookRows(unmatched,picture([[47,68],[112,70],[182,71],[47,180],[182,180]]));
+  expect(unmatched.accessories.map(item=>item.count)).toEqual([6]);
+});
+
 function shortRow(count: 2 | 3 = 3) {
   const layout = observedHooks(count);
   layout.accessories[0].bbox = [250, 680, 733, 780];

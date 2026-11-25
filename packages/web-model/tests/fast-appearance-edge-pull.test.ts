@@ -1,20 +1,23 @@
 import sharp from 'sharp';
 import { expect, it } from 'vitest';
 import { refineConstructionPulls, refineFacadeLayout } from '../src/fast-appearance.js';
+import { compileFastCasework } from '../src/fast-casework.js';
 import type { FastPerception } from '../src/fast-perception.js';
+import { compileWebModel } from '../src/index.js';
+import { child, exportB3dForTest, hasB3dExporter } from './b3d-test-helper.js';
 
 type Box = FastPerception['blocks'][number]['bbox'];
 const normalize = (box: Box) => box.map((value, axis) => Math.round(value * 1000 / (axis % 2 ? 500 : 480))) as Box;
 
-async function photograph(style: 'continuous' | 'separate' | 'seam' | 'bar', endsAt = 468) {
+async function photograph(style: 'continuous' | 'separate' | 'seam' | 'bar' | 'flat', endsAt = 468, mateBrightness = 165) {
   const raw = Buffer.alloc(480 * 500 * 3, 219);
   function fill([left, top, right, bottom]: Box, brightness: number) {
     for (let y = top; y < bottom; y++) raw.fill(brightness, (y * 480 + left) * 3, (y * 480 + right) * 3);
   }
   fill([65, 30, 239, 468], 171);
-  fill([241, 30, 411, 468], 165);
+  fill([241, 30, 411, 468], mateBrightness);
   fill([65, 468, 411, 482], 105);
-  fill([239, 30, 241, 468], 77);
+  fill([239, 30, 241, 468], style === 'flat' ? 167 : 77);
   if (style === 'continuous') {
     fill([231, 340, 250, endsAt], 103);
     fill([239, 340, 241, endsAt], 62);
@@ -38,6 +41,116 @@ function observation(repeat: boolean): FastPerception {
     ] }] };
 }
 
+function oneLeafInPair() {
+  const raw = observation(true);
+  const block = raw.blocks[0];
+  block.bbox = normalize([65, 30, 469, 468]);
+  block.dimensions = { widthMm: 1200, heightMm: 2000, depthMm: 475 };
+  block.faces[0].bbox = normalize([65, 30, 240, 468]);
+  block.faces.push({ kind: 'open', bbox: normalize([411, 30, 469, 468]) });
+  return raw;
+}
+
+it('проверяет смежные кромки при общем упоминании двух способов открывания и сохраняет явно назначенное нажатие', async()=>{
+  const raw=observation(false),[left,right]=raw.blocks[0].faces;
+  left.pull={kind:'recessed',milling:'uncertain',form:'recess'};
+  right.pull={kind:'push'};
+  const image=await photograph('continuous');
+  const brief='Ручки фрезерованные и без них, от нажатия.';
+  const checked=await refineFacadeLayout(raw,image,[],[],brief);
+  expect(checked.blocks[0].faces.map(f=>f.pull?.openEdge)).toEqual(['right','left']);
+  right.pull.evidence='brief';
+  const signed=await refineFacadeLayout(raw,image,[],[],'Правая створка открывается от нажатия. Левая с фрезеровкой.');
+  expect(signed.blocks[0].faces[1].pull?.kind).toBe('push');
+});
+
+it('достраивает пару до видимой границы ниши и выпускает две реальные выборки', async () => {
+  const image = await photograph('continuous');
+  const raw = oneLeafInPair();
+  const layout = await refineConstructionPulls(raw, image);
+  const expected = observation(true).blocks[0].faces[0].bbox;
+  const [pair, niche] = layout.blocks[0].faces;
+  expect(pair).toMatchObject({ bbox: expected, count: 2, repeat: 'x',
+    pull: { kind: 'recessed', openEdge: 'free', milling: 'edge-open' } });
+  expect(niche).toEqual(raw.blocks[0].faces[1]);
+  expect(layout.blocks[0]).toMatchObject({ bbox: raw.blocks[0].bbox, dimensions: raw.blocks[0].dimensions });
+  expect(raw.blocks[0].faces[0].bbox).toEqual(normalize([65, 30, 240, 468]));
+  const full = await refineFacadeLayout(raw, image, [], []);
+  expect(full.blocks[0].faces[0]).toMatchObject({ bbox: expected, count: 2, pull: { openEdge: 'free' } });
+  const { spec } = compileFastCasework({ layout, brief: 'Шкаф 1200 × 2000 × 475 мм с открытым отсеком.' });
+  const { scene, glb } = compileWebModel(spec);
+  const doors = scene.panels.filter(part => part.role === 'front');
+  expect(scene.bounds).toEqual({ min: [0, 0, 0], max: [1200, 2000, 475] });
+  expect(doors).toHaveLength(2);
+  expect(doors.every(leaf => leaf.milling?.[0].boundary === 'edge-open')).toBe(true);
+  expect(scene.motions?.filter(motion => motion.kind === 'door')).toHaveLength(2);
+  expect(glb.toString('ascii', 0, 4)).toBe('glTF');
+  if (hasB3dExporter) {
+    const pieces = exportB3dForTest(scene);
+    const nativeDoors = pieces.filter(piece => child(piece, 'Type')?.value === 4002 &&
+      doors.some(door => door.name === child(piece, 'Name')?.value));
+    expect(nativeDoors).toHaveLength(2);
+    for (const door of nativeDoors) {
+      const cuts = child(door, 'Cuts').children;
+      expect(cuts).toHaveLength(1);
+      expect(child(cuts[0], 'Sign').value).toMatch(/^PERO_MILLING_V1:finger-pull/u);
+    }
+  }
+});
+
+it.each(['шов исчез', 'поверхность несхожа', 'проём уже занят'] as const)('сохраняет неполную разметку при неоднозначности: %s', async reason => {
+  const raw = oneLeafInPair();
+  if (reason === 'проём уже занят') raw.blocks[0].faces[1].bbox[0] = raw.blocks[0].faces[0].bbox[2];
+  const source = await photograph(reason === 'шов исчез' ? 'flat' : 'continuous', 468, reason === 'поверхность несхожа' ? 113 : 165);
+  const result = await refineConstructionPulls(raw, source);
+  expect(result.blocks[0].faces).toEqual(raw.blocks[0].faces);
+});
+
+it('находит левую створку, если указан был охват правой', async () => {
+  const raw = oneLeafInPair();
+  raw.blocks[0].faces[0].bbox[0] = normalize([240, 30, 411, 468])[0];
+  raw.blocks[0].faces[0].bbox[2] = raw.blocks[0].faces[1].bbox[0];
+  const layout = await refineConstructionPulls(raw, await photograph('continuous'));
+  expect(layout.blocks[0].faces[0]).toMatchObject({ bbox: normalize([65, 30, 411, 468]), count: 2,
+    pull: { openEdge: 'free' } });
+});
+
+it.each(['одна створка в общей рамке', 'вторая рядом', 'обе в общей рамке'] as const)('считает каждую створку однажды: %s', async example => {
+  const raw = oneLeafInPair();
+  const [left, right] = observation(false).blocks[0].faces;
+  if (example !== 'вторая рядом') raw.blocks[0].faces[0].bbox = normalize([65, 30, 411, 468]);
+  if (example === 'обе в общей рамке') raw.blocks[0].faces.push(left);
+  raw.blocks[0].faces.push(right);
+  const result = await refineConstructionPulls(raw, await photograph('continuous'));
+  const doors = result.blocks[0].faces.filter(face => face.kind === 'door');
+  expect(doors.map(face => face.count ?? 1)).toEqual([1, 1]);
+  expect(doors.map(face => face.bbox).sort((a, b) => a[0] - b[0])).toEqual([left.bbox, right.bbox]);
+  expect(doors.every(face => face.pull?.milling === 'edge-open')).toBe(true);
+});
+
+it('сохраняет обозначенные наружные ручки при оптическом уточнении охвата пары', async () => {
+  const raw = oneLeafInPair();
+  raw.blocks[0].faces[0].pull = { kind: 'bar', form: 'projecting', bbox: normalize([226, 340, 238, 468]) };
+  const result = await refineFacadeLayout(raw, await photograph('bar'), [], []);
+  expect(result.blocks[0].faces[0]).toMatchObject({
+    bbox: normalize([65, 30, 411, 468]), count: 2, pull: { kind: 'bar', form: 'projecting' },
+  });
+  expect(result.blocks[0].faces[0].pull?.milling).toBeUndefined();
+});
+
+it('при исключении дубля переносит скобу только на ту створку, где она наблюдалась', async () => {
+  const raw = oneLeafInPair();
+  const [left] = observation(false).blocks[0].faces;
+  delete left.pull;
+  raw.blocks[0].faces[0] = { kind: 'door', count: 2, repeat: 'x', bbox: normalize([65, 30, 411, 468]),
+    pull: { kind: 'bar', form: 'projecting', bbox: normalize([226, 340, 238, 468]) } };
+  raw.blocks[0].faces.push(left);
+  const layout = await refineFacadeLayout(raw, await photograph('bar'), [], []);
+  const doors = layout.blocks[0].faces.filter(face => face.kind === 'door').sort((a, b) => a.bbox[0] - b.bbox[0]);
+  expect(doors.map(door => door.count ?? 1)).toEqual([1, 1]);
+  expect(doors.map(door => door.pull?.kind)).toEqual(['bar', undefined]);
+});
+
 it.each([true, false])('измеряет расширение вдоль нижней грани при repeat=%s и исправляет старый короткий диапазон', async repeat => {
   const image = await photograph('continuous');
   const raw = observation(repeat);
@@ -55,6 +168,7 @@ it.each([true, false])('измеряет расширение вдоль ниж�
     }
   }
   expect(raw.blocks[0].faces[0].pull?.milling).toBe('uncertain');
+  if (repeat) expect((await refineConstructionPulls(raw, image)).blocks[0].faces[0].bbox).toEqual(raw.blocks[0].faces[0].bbox);
 });
 
 it('возвращает два видимых конца и сохраняет точное требование пользователя к сечению', async () => {

@@ -12,9 +12,10 @@ import { rememberReceiptValidator } from './provider-receipt.js';
 import { explicitEnvelope } from './dimensions.js';
 import { mentionsPhotoReference, quotedLengthMm, requestsReferenceScale, withoutReferenceMeasurements } from './reference-measurements.js';
 import { cropPhotoScale, type ScaleCrop } from './photo-dimension-crop.js';
-import { applyConstructionInstructions, applyObservedDrawerSketch, constructionVisionGuide, constructionWire, frontCornerEvidence } from './construction-evidence.js';
+import { applyConstructionInstructions, applyObservedBodyCorners, applyObservedDrawerSketch, constructionVisionGuide, constructionWire,
+  frontCornerEvidence } from './construction-evidence.js';
 import { constructionDetailContent, constructionPhotoDetails, localizedConstructionDetails, type ConstructionPhotoDetail } from './construction-photos.js';
-import { applyConstructionReview, planConstructionReview, retainObservedDrawerSketch } from './construction-review.js';
+import { applyConstructionReview, planConstructionReview, retainObservedConstruction } from './construction-review.js';
 import { proposePhotoEnvelope } from './photo-dimension-scale.js';
 import { referencesFitInline } from './reference-budget.js';
 
@@ -505,7 +506,7 @@ export function photoDimensionRequest(input: WebTurnInput, context: Pick<StepCon
   return { ...context, retryConnection: false,
     ...((input.modelId === undefined || input.modelId === DEFAULT_WEB_MODEL) && { recovery: { reasoningEffort: 'low' as const } }),
     tools: format === 'tool' ? [tool] : [],
-    ...(format === 'tool' ? { forceTool: operation } : { outputValidator: { operation,
+    ...(format === 'tool' ? { forceTool: operation } : { jsonObject:true, outputValidator: { operation,
       validate: (message: ProviderMessage) => Boolean(readPhotoDimensions(message, imageSizes, 'json', options.reviewBase, options.reviewAnchors)) } }),
     messages: [{ role: 'system', content: [options.engineeringPrompt, options.reviewBase
       ? 'Перепроверь только запрошенные признаки в увеличенных фрагментах. Уточнённую конструкцию верни в cabinet.' +
@@ -597,7 +598,7 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
         try {
           const detail = await read('tool', plan.message + (needsScale ? '\nПроверь названный ориентир в anchors. ' + namedScaleGuide : ''),
             undefined, { focal, base, anchors: needsScale, deadline });
-          result = applyConstructionReview(base, detail, plan, input.text);
+          result = applyConstructionReview(base, detail, plan, input.text, true, options.constructionNotes);
           if (needsScale && detail.anchors?.length) {
             const anchors = new Map((base.anchors ?? []).map(item => [item.id, item]));
             for (const item of detail.anchors) anchors.set(item.id, item);
@@ -606,7 +607,7 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
           }
         } catch (error) {
           if (!optionalObservationFailure(error)) throw error;
-          result = applyConstructionReview(base, undefined, plan, input.text);
+          result = applyConstructionReview(base, undefined, plan, input.text, true, options.constructionNotes);
         }
         reviewed = true;
       }
@@ -638,10 +639,10 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
   if (missingScale(result)) result = { ...result, scaleUnresolved: true };
   if (!reviewed && result.kind === 'cabinet') {
     const pending = constructionPlan(result);
-    if (pending) result = applyConstructionReview(result, undefined, pending, input.text, retried);
+    if (pending) result = applyConstructionReview(result, undefined, pending, input.text, retried, options.constructionNotes);
   }
   if (retried) result = { ...result, visualRecheckUsed: true };
-  return result.kind === 'partition' ? refinePartitionPhotoEvidence(input, result) : retainObservedDrawerSketch(result, input.text, options.constructionNotes);
+  return result.kind === 'partition' ? refinePartitionPhotoEvidence(input, result) : retainObservedConstruction(result, input.text, options.constructionNotes);
 }
 
 export function asCaseworkPhotoObservation(perception: PhotoDimensionPerception, sizes: readonly FastImageSize[], brief = '',
@@ -666,5 +667,5 @@ export function asCaseworkPhotoObservation(perception: PhotoDimensionPerception,
       faces: (perception.cabinet?.faces ?? []).map(item => ({ ...item, bbox: normalize(item.bbox), finish: item.finish?.slice(0, 160),
         pull: item.pull && { ...item.pull, bbox: item.pull.bbox && normalize(item.pull.bbox) } })) }],
   }, brief, { strictProjection: true });
-  return applyObservedDrawerSketch(layout, perception, brief, notes);
+  return applyObservedBodyCorners(applyObservedDrawerSketch(layout, perception, brief, notes), perception, brief, notes);
 }

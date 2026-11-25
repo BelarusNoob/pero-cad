@@ -4,6 +4,7 @@ type Block = FastPerception['blocks'][number];
 type Accessory = FastPerception['accessories'][number];
 type Box = Block['bbox'];
 type Pixels = { data: Buffer; width: number; height: number };
+type Reading = { opening: Box; ledge: 'header' | 'sill' };
 const width = (box: Box) => box[2] - box[0];
 const overlapX = (a: Box, b: Box) => Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
 const sharesLane = (a: Box, b: Box) => overlapX(a, b) >= .72 * Math.min(width(a), width(b));
@@ -50,44 +51,75 @@ function strongestLine(image: Pixels, left: number, right: number, low: number, 
   if (best && !candidates.some(candidate => Math.abs(candidate.y - best.y) >= 8 && candidate.score > best.score * .76)) return best.y;
 }
 
-function observePocket(block: Block, shelf: Accessory, light: Accessory, seats: Accessory[], image: Pixels): Box | undefined {
-  const open = block.faces.filter(face => face.kind === 'open' && sharesLane(face.bbox, light.bbox) &&
-    light.bbox[1] >= face.bbox[1] - 5 && light.bbox[3] <= face.bbox[3] + 8);
+function observePocket(block: Block, shelf: Accessory, light: Accessory, seats: Accessory[], image: Pixels): Reading | undefined {
+  const open = block.faces.filter(face => face.kind === 'open' && [light, shelf].every(part =>
+    sharesLane(face.bbox, part.bbox) && part.bbox[1] >= face.bbox[1] - 5 && part.bbox[3] <= face.bbox[3] + 8));
   if (open.length !== 1 || !sharesLane(shelf.bbox, light.bbox)) return;
-  const seat = seats.filter(part => sharesLane(part.bbox, light.bbox) && part.bbox[1] > light.bbox[3])
+  const seat = seats.filter(part => sharesLane(part.bbox, light.bbox) && part.bbox[1] > light.bbox[3] &&
+    part.bbox[1] < open[0].bbox[3])
     .sort((a, b) => a.bbox[1] - b.bbox[1])[0];
   if (!seat && shelf.bbox[1] <= light.bbox[3] + 12) return;
 
   const bay = pixels(open[0].bbox, image), lightBox = pixels(light.bbox, image), ledge = pixels(shelf.bbox, image);
   const left = Math.max(bay[0], lightBox[0], ledge[0]), right = Math.min(bay[2], lightBox[2], ledge[2]);
   const span = right - left;
-  if (span < 36) return;
-  const header = strongestLine(image, left, right, Math.max(bay[1], lightBox[1] - 6), Math.min(bay[3], lightBox[3] + 6), 'header');
+  if (span < 36 || span < .65 * Math.max(width(lightBox), width(ledge))) return;
+  const reach = Math.max(6, Math.min(22, Math.round(span * .105)));
+  const header = strongestLine(image, left, right, Math.max(bay[1], lightBox[1] - reach), Math.min(bay[3], lightBox[3] + reach), 'header');
   if (header === undefined) return;
   const seatTop = seat ? pixels(seat.bbox, image)[1] : bay[3];
   const distinctLedge = ledge[1] > lightBox[3] + .10 * span;
+  const ledgeError = !shelf.projection && !shelf.pocketId && seat ? Math.min(34,span*.20) : span*.11;
   const bottom = strongestLine(image, left, right,
-    Math.max(header + Math.max(18, span * .16), distinctLedge ? ledge[1] - span * .11 : 0),
-    Math.min(seatTop - Math.max(6, span * .055), header + span * .90, bay[3] - 4, distinctLedge ? ledge[3] + span * .11 : image.height), 'sill');
+    Math.max(header + Math.max(18, span * .16), distinctLedge ? ledge[1] - ledgeError : 0),
+    Math.min(seatTop - Math.max(6, span * .055), header + span * .90, bay[3] - 4, distinctLedge ? ledge[3] + ledgeError : image.height), 'sill');
   if (bottom === undefined) return;
-  return [left, header, right, bottom].map((coordinate, i) => Math.round(1000 * coordinate / (i % 2 ? image.height : image.width))) as Box;
+  const distance = (line: number) => Math.max(ledge[1] - line, line - ledge[3], 0);
+  if (Math.min(distance(header), distance(bottom)) > Math.max(reach,ledgeError)) return;
+  const opening = [left, header, right, bottom].map((coordinate, i) =>
+    Math.round(1000 * coordinate / (i % 2 ? image.height : image.width))) as Box;
+  return { opening, ledge: distance(header) <= distance(bottom) ? 'header' : 'sill' };
 }
 
-/** Recover a missing aperture only from a shared flush-shelf/LED identity and two independently visible boundaries. */
+const sameOpening = (a: Box, b: Box) => overlap(a, b) > Math.min(area(a), area(b)) * .35;
+
+/** Recover a missing aperture from an unambiguous light/reveal pair and two independently visible boundaries. */
 export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels): void {
+  const reserved = new Set([...layout.blocks.flatMap(block => (block.pockets ?? []).map(pocket => pocket.id)),
+    ...layout.accessories.flatMap(part => part.pocketId ? [part.pocketId] : [])]);
+  function nextId(light: Accessory) {
+    const name = 'pocket-' + light.id.slice(0, 18);
+    let id = name;
+    for (let i = 2; reserved.has(id); i++) id = name + '-' + i;
+    return id;
+  }
   for (const block of layout.blocks) {
     const parts = layout.accessories.filter(part => part.parentId === block.id);
-    const shelves = parts.filter(part => part.kind === 'shelf' && part.projection === 'flush' && part.pocketId);
+    const shelves = parts.filter(part => part.kind === 'shelf' && part.projection !== 'projecting' && part.projection !== 'inset' && part.depthMm === undefined);
+    const lights = parts.filter(part => part.kind === 'light' && part.projection !== 'projecting');
     const seats = parts.filter(part => part.kind === 'seat');
-    for (const shelf of shelves) {
-      const id = shelf.pocketId!;
-      if (block.pockets?.some(pocket => pocket.id === id) ||
-          shelves.filter(item => item.pocketId === id).length !== 1) continue;
-      const lights = parts.filter(part => part.kind === 'light' && part.pocketId === id);
-      if (lights.length !== 1) continue;
-      const opening = observePocket(block, shelf, lights[0], seats, image);
-      if (!opening || block.pockets?.some(pocket => (pocket.shape === 'inset' || pocket.evidence === 'brief') &&
-          overlap(pocket.opening, opening) > Math.min(area(pocket.opening), area(opening)) * .35)) continue;
+    const pairs = shelves.flatMap(shelf => lights.flatMap(light => {
+      if (shelf.pocketId && light.pocketId && shelf.pocketId !== light.pocketId) return [];
+      const id = light.pocketId ?? shelf.pocketId;
+      if (id && layout.blocks.some(owner => owner.pockets?.some(pocket => pocket.id === id))) return [];
+      if (id && layout.accessories.some(part => part.pocketId === id && part.parentId !== block.id)) return [];
+      const read = observePocket(block, shelf, light, seats, image);
+      if (!read || block.pockets?.some(pocket => (pocket.shape !== 'uncertain' || pocket.evidence === 'brief') &&
+          sameOpening(pocket.opening, read.opening))) return [];
+      return [{ shelf, light, id, read, linked: Boolean(shelf.pocketId && light.pocketId) }];
+    }));
+    for (const pair of pairs) {
+      const { shelf, light, read: { opening, ledge } } = pair;
+      if (pairs.some(other => other !== pair && (other.linked || !pair.linked) &&
+        (other.shelf === shelf || other.light === light || other.id && other.id === pair.id ||
+          sameOpening(other.read.opening, opening)))) continue;
+      const id = pair.id ?? nextId(light);
+      reserved.add(id);
+      const [left, top, right, bottom] = opening, stripe = Math.max(2, Math.round(3000 / image.height));
+      light.pocketId = shelf.pocketId = id;
+      shelf.projection = 'flush';
+      light.bbox = [left, top, right, top + stripe];
+      shelf.bbox = ledge === 'header' ? [...light.bbox] : [left, bottom - stripe, right, bottom];
       block.pockets = [...(block.pockets ?? []),
         { id, shape: 'inset', evidence: 'visual', opening,
           basis: 'На исходном виде различимы верхняя граница освещённого проёма и отдельный нижний откос.' }];
