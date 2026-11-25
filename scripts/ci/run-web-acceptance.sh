@@ -60,7 +60,7 @@ docker run -d --pull never --name "$web" --network "$network" --network-alias we
   -e POSTGRES_HOST=postgres -e POSTGRES_PORT=5432 -e POSTGRES_USER=pero_ci \
   -e POSTGRES_DB=pero_ci -e POSTGRES_PASSWORD=isolated-ci \
   -e API_HOST=0.0.0.0 -e API_PORT=8787 -e PUBLIC_API_URL="$base_url" \
-  -e BAZIS_WEB_SESSION_SECURE=0 -e BAZIS_WEB_INVITES="ci:$invite" -e WEB_DEMO_ENABLED=1 \
+  -e BAZIS_WEB_SESSION_SECURE=0 -e BAZIS_WEB_INVITES="ci:$invite" -e WEB_DEMO_ENABLED=0 \
   -e PERO_OPENCODE_PROTOCOL=2 -e PERO_OPENCODE_URL=http://fake-provider:8909 "$image" >/dev/null
 wait_for web docker exec "$web" node -e \
   "fetch('http://127.0.0.1:8787/healthz').then(r=>{if(!r.ok)process.exit(1)})"
@@ -78,6 +78,18 @@ docker run -d --pull never --no-healthcheck --name "$proxy" --network "$ingress"
 ' >/dev/null
 docker network connect "$network" "$proxy"
 wait_for web curl --fail --silent --max-time 2 "$base_url/healthz"
+wait_for frontend curl --fail --silent --max-time 2 "$base_url/"
+node --input-type=module - "$base_url" <<'NODE'
+try {
+  const response = await fetch(new URL('/api/web/session', process.argv[2]), { redirect: 'error', signal: AbortSignal.timeout(5_000) });
+  if (!response.ok) throw Error();
+  const { authenticated, demoAvailable, demoSession } = await response.json();
+  if (authenticated !== false || demoAvailable !== false || demoSession !== false) throw Error();
+} catch {
+  console.error('CI_EMPLOYEE_ENTRY_UNAVAILABLE');
+  process.exitCode = 1;
+}
+NODE
 
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/web-live-check.mjs \
   --base-url "$base_url" --mode ci --digest "$digest" --output "$output"

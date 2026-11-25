@@ -51,23 +51,90 @@ const responseFor = (page, base, path, method) => page.waitForResponse(response 
   return url.origin === base.origin && url.pathname === path && response.request().method() === method;
 }, { timeout: 30_000 });
 
-export async function login(page, base, invite) {
-  await page.goto(base.href, { waitUntil: 'domcontentloaded' });
-  assert.equal(new URL(page.url()).origin, base.origin, 'The site redirected the browser before login.');
-  const open = page.getByRole('button', { name: 'Войти', exact: true }).first();
-  let form = page.getByRole('region', { name: 'Вход в PERO' });
-  await visible(form.getByLabel('Код приглашения').or(open).first());
-  if (!await form.getByLabel('Код приглашения').isVisible()) {
-    await open.click();
-    form = page.getByRole('dialog', { name: 'Вход в PERO' });
+const loginError = (code, retryable = false) => Object.assign(new Error(`Browser login failed [${code}].`), { code, retryable });
+const employee = session => session?.authenticated === true && session.demoSession === false;
+
+async function invitationForm(page, base, timeout, diagnostics) {
+  const deadline = Date.now() + timeout;
+  const remaining = () => Math.max(1, deadline - Date.now());
+  diagnostics.phase = 'navigation';
+  let document;
+  try { document = await page.goto(base.href, { waitUntil: 'domcontentloaded', timeout: remaining() }); }
+  catch { throw loginError('LOGIN_FRONTEND_NAVIGATION', true); }
+  if (new URL(page.url()).origin !== base.origin) throw loginError('LOGIN_ORIGIN_CHANGED');
+  const status = document?.status();
+  if (status !== undefined && status !== 200) {
+    diagnostics.documentStatus = status;
+    throw loginError('LOGIN_FRONTEND_HTTP', [408, 502, 503, 504].includes(status));
   }
-  assert.equal(new URL(page.url()).origin, base.origin, 'The login origin changed.');
-  const invitation = form.getByLabel('Код приглашения');
-  await invitation.fill(invite);
-  const [response] = await Promise.all([responseFor(page, base, '/api/web/session', 'POST'),
-    form.getByRole('button', { name: 'Войти', exact: true }).click()]);
-  assert.ok(response.ok(), 'Invitation login failed with HTTP ' + response.status() + '.');
-  await invitation.waitFor({ state: 'hidden' });
+  delete diagnostics.documentStatus;
+
+  diagnostics.phase = 'entry';
+  const inline = page.getByRole('region', { name: 'Вход в PERO', exact: true });
+  const field = inline.getByLabel('Код приглашения', { exact: true }).filter({ visible: true });
+  const launcher = page.getByRole('button', { name: 'Войти', exact: true })
+    .and(page.locator('button[type="button"]')).filter({ visible: true }).first();
+  try { await field.or(launcher).first().waitFor({ state: 'visible', timeout: remaining() }); }
+  catch { throw loginError('LOGIN_ENTRY_UNAVAILABLE', true); }
+  if (await field.isVisible()) return inline;
+
+  diagnostics.phase = 'dialog';
+  const dialog = page.getByRole('dialog', { name: 'Вход в PERO', exact: true });
+  try {
+    await launcher.click({ timeout: remaining() });
+    await dialog.getByLabel('Код приглашения', { exact: true }).waitFor({ state: 'visible', timeout: remaining() });
+  } catch { throw loginError('LOGIN_DIALOG_UNAVAILABLE', true); }
+  return dialog;
+}
+
+export async function login(page, base, invite, diagnostics = {}) {
+  let form;
+  try {
+    diagnostics.attempts = 1;
+    try { form = await invitationForm(page, base, 18_000, diagnostics); }
+    catch (error) {
+      if (!error.retryable) throw error;
+      diagnostics.retried = error.code;
+      diagnostics.attempts = 2;
+      form = await invitationForm(page, base, 25_000, diagnostics);
+    }
+
+    diagnostics.phase = 'input';
+    if (new URL(page.url()).origin !== base.origin) throw loginError('LOGIN_ORIGIN_CHANGED');
+    const invitation = form.getByLabel('Код приглашения', { exact: true });
+    try { await invitation.fill(invite, { timeout: 8_000 }); }
+    catch { throw loginError('LOGIN_INPUT_UNAVAILABLE'); }
+
+    diagnostics.phase = 'submit';
+    if (new URL(page.url()).origin !== base.origin) throw loginError('LOGIN_ORIGIN_CHANGED');
+    diagnostics.submitted = true;
+    let response;
+    try {
+      [response] = await Promise.all([responseFor(page, base, '/api/web/session', 'POST'),
+        form.getByRole('button', { name: 'Войти', exact: true }).click({ timeout: 10_000 })]);
+    } catch { throw loginError('LOGIN_SUBMIT_UNCONFIRMED'); }
+    diagnostics.submitStatus = response.status();
+    if (!response.ok()) throw loginError('LOGIN_SUBMIT_HTTP');
+
+    diagnostics.phase = 'session';
+    const address = safePath(base, '/api/web/session').href;
+    try {
+      const session = await page.request.get(address, { maxRedirects: 0, timeout: 10_000, headers: releaseProbeHeaders(address, probeByPage.get(page)) });
+      diagnostics.sessionStatus = session.status();
+      if (!employee(await response.json()) || !session.ok() || !employee(await session.json())) throw loginError('LOGIN_EMPLOYEE_SESSION_REQUIRED');
+    } catch (error) { throw error.code === 'LOGIN_EMPLOYEE_SESSION_REQUIRED' ? error : loginError('LOGIN_SESSION_UNVERIFIED'); }
+
+    diagnostics.phase = 'workspace';
+    try {
+      await invitation.waitFor({ state: 'hidden', timeout: 18_000 });
+      await page.getByRole('button', { name: 'Выйти', exact: true }).filter({ visible: true }).first().waitFor({ state: 'visible', timeout: 8_000 });
+    } catch { throw loginError('LOGIN_WORKSPACE_UNAVAILABLE'); }
+    diagnostics.phase = 'ready';
+  } catch (error) {
+    // Never include Playwright call logs here: those can contain the filled invitation.
+    diagnostics.code = typeof error?.code === 'string' && /^LOGIN_[A-Z_]+$/u.test(error.code) ? error.code : 'LOGIN_UNEXPECTED';
+    throw loginError(diagnostics.code);
+  }
 }
 
 async function createProject(page, base) {
@@ -466,7 +533,8 @@ export async function runBrowserAcceptance(config, invite, report) {
       let pageErrors = 0;
       page.on('pageerror', () => pageErrors++);
       await installProbe(context, page, config.base, config.probe);
-      await login(page, config.base, invite);
+      report.login = {};
+      await login(page, config.base, invite, report.login);
       const catalogue = await (await get(page, config.base, '/api/web/models')).json();
       const chosen = acceptanceModel(config.mode, catalogue);
       const fixtures = config.mode === 'mini' ? [config.miniLeaves] : [2, 3];
@@ -476,7 +544,7 @@ export async function runBrowserAcceptance(config, invite, report) {
       report.pageErrors = pageErrors;
     } finally {
       const session = safePath(config.base, '/api/web/session').href;
-      await context.request.delete(session, { maxRedirects: 0, timeout: 5000, headers: releaseProbeHeaders(session, config.probe) }).catch(() => {});
+      if (report.login?.submitted) await context.request.delete(session, { maxRedirects: 0, timeout: 5000, headers: releaseProbeHeaders(session, config.probe) }).catch(() => {});
       await context.close();
     }
     if (config.mode === 'ci') {
