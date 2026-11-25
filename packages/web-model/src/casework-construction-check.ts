@@ -1,6 +1,7 @@
 import { rotateY, yawMatrix } from '@bazis/geometry';
 import { axes, rectangle } from './contours.js';
 import { readConstructionInstructions } from './construction-evidence.js';
+import { verifyDrawerGripAccess } from './drawer-grip-check.js';
 import type { FastPerception } from './fast-perception.js';
 import { validateMilling } from './milling.js';
 import { modelError, type Scene, type ScenePanel, type Vec3, type WebSpec } from './spec.js';
@@ -37,10 +38,11 @@ export function verifyCaseworkConstruction(
   scene: Scene,
   resolvedWall?: boolean,
 ): string[] {
-  if (layout.blocks.length !== 1) return [];
+  const drawerProof = verifyDrawerGripAccess(layout, brief, scene);
+  if (layout.blocks.length !== 1) return drawerProof;
   const block = layout.blocks[0],
     required = readConstructionInstructions(brief),
-    proof: string[] = [];
+    proof: string[] = [...drawerProof];
   const handles = new Set(scene.solids?.filter((p) => p.role === 'handle').map((p) => p.id));
   for (const [kind, family] of [
     ['door', 'doors'],
@@ -118,19 +120,23 @@ export function verifyCaseworkConstruction(
   const corners = block.frontCorners;
   if (corners?.kind === 'front-to-side' || required.frontCorners?.kind === 'front-to-side') {
     const sides = required.frontCorners?.sides ?? corners?.sides ?? ['left', 'right'];
+    const profile = spec.modules.find((m) => m.frontCorners)?.frontCorners;
+    if (!profile) invalid('Радиус перехода должен быть задан в конструкции корпуса.');
+    const result: string[] = [];
     for (const side of sides) {
+      const radius = profile.sideRadiiMm?.[side] ?? profile.radiusMm;
       const returned = scene.solids?.some(
         (p) =>
           p.role === 'front-corner' &&
           p.id.endsWith('/round-' + side) &&
           p.geometry.kind === 'extrusion' &&
-          p.geometry.contours.some((loop) => loop.some((s) => s.type === 'arc')),
+          p.geometry.contours.some((loop) => loop.some((s) => s.type === 'arc' &&
+            Math.abs(Math.hypot(s.start[0] - s.center[0], s.start[1] - s.center[1]) - radius) < .01)),
       );
       if (!returned) invalid('В горизонтальном сечении корпуса отсутствует заданный радиусный переход к боковине.');
+      result.push(radius + ' мм ' + (side === 'left' ? 'слева' : 'справа'));
     }
-    const radius = spec.modules.find((m) => m.frontCorners)?.frontCorners?.radiusMm;
-    if (!radius) invalid('Радиус перехода должен быть задан в конструкции корпуса.');
-    proof.push('Радиус перехода фасада к боковине — ' + radius + ' мм.');
+    proof.push('Радиус перехода фасада к боковине — ' + (profile.sideRadiiMm ? result.join(', ') : profile.radiusMm + ' мм') + '.');
   }
   return proof;
 }

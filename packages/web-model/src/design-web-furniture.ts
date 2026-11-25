@@ -316,7 +316,13 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
         const b=observed.blocks[0], features=b?.faces.flatMap(f=>f.pull?.kind==='recessed'&&f.pull.milling==='edge-open'?[f]:[])??[];
         if(features.length)notes.push('Захваты предусмотрены выборкой материала у кромок.');
         const shaped=built.spec.modules.find(m=>m.frontCorners);
-        if(shaped?.frontCorners)notes.push('Переход фасада к боковине выполнен по радиусу '+shaped.frontCorners.radiusMm+' мм.');
+        if(shaped?.frontCorners){
+          const corners=shaped.frontCorners;
+          const sizes=corners.sideRadiiMm ? (corners.sides??['left','right'] as const).map(side=>
+            (corners.sideRadiiMm?.[side]??corners.radiusMm)+' мм '+(side==='left'?'слева':'справа')).join(' и ') :
+            corners.radiusMm+' мм';
+          notes.push('Эскизный радиус перехода от фасада к боковине — '+sizes+'.');
+        }
         if(b?.mounting?.support==='wall')notes.push('Корпус подвесной. Крепление к стене требует данных об основании.');
         if(built.spec.panels.some(panel=>panel.name==='Задняя стенка кармана'))notes.push('В облицовке предусмотрен карман с углублённой задней стенкой.');
         notes.push(...built.spec.assumptions.filter(note=>note===unconfirmedPocket||note===partlyConfirmedPocket));

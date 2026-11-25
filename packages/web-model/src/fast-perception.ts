@@ -81,10 +81,15 @@ function checkAnnotation(answer: z.infer<ReturnType<typeof annotationSchema>>, c
 
 const normalized = annotationSchema(fastBoxSchema);
 const normalizedWire = normalized.superRefine(checkAnnotation);
+const pixelColumn = z.number().int().nonnegative().max(40_000);
+const photoCornerProfile = z.object({ image: imageNumber, widthPx: pixelColumn.positive(),
+  columns: z.tuple([pixelColumn, pixelColumn, pixelColumn, pixelColumn]) }).strict().refine(({ widthPx, columns }) =>
+  columns[3] < widthPx && columns.every((x, index) => index === 0 || x > columns[index - 1]));
 export const fastPerceptionSchema = normalized.extend({
   blocks: z.array(normalized.shape.blocks.element.extend({
     observedClosureBottom: z.number().int().min(0).max(1000).optional(),
     mounting: normalized.shape.blocks.element.shape.mounting.unwrap().extend({ floorBand: fastBoxSchema.optional() }).optional(),
+    frontCorners: frontCornerEvidence.extend({ photoProfile: photoCornerProfile.optional() }).optional(),
     faces: z.array(normalized.shape.blocks.element.shape.faces.element.extend({
       proposal: z.object({ kind: z.literal('under-seat'), seatId: id }).strict().optional(),
     })),

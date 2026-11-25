@@ -3,6 +3,7 @@ import type { z } from 'zod';
 import { explicitEnvelope, type Envelope } from './dimensions.js';
 import { photoMaterialSchedule, printedSheetStock } from './fast-stock.js';
 import { verifyCaseworkConstruction } from './casework-construction-check.js';
+import { photographedCornerBands } from './fast-appearance-corners.js';
 import { readConstructionInstructions } from './construction-evidence.js';
 import { applyPhotoCaseworkHardware, describedCaseworkName, photoCaseworkHardware } from './fast-casework-hardware.js';
 import { furnishPhotoNiches, outsideCabinet, type PhotoNiche } from './fast-casework-niche.js';
@@ -449,7 +450,7 @@ function rowsOf(leaves: Leaf[]) {
   return rows.map(row => row.sort((a, b) => a.shape.left - b.shape.left));
 }
 
-type Finishing = { front: string; metal: string; edgeMirrorPull: boolean; pushDrawer: boolean; pushFlap: boolean; assumptions: Set<string>;
+type Finishing = { front: string; metal: string; edgeMirrorPull: boolean; pushDrawer: boolean; pushFlap: boolean; assumptions: Set<string>; visualImage: number;
   recessSizes: RecessSizes;
   photo: boolean; niches: PhotoNiche[]; };
 
@@ -511,7 +512,12 @@ function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: F
   const leafWidth = w / row.length - 2 * gap, leafHeight = h - 2 * gap;
   if (face.pull.kind === 'recessed') {
     if (face.pull.milling === 'uncertain') return spec;
-    spec.pull = observedRecess(leaf, row.length, leafWidth, leafHeight, finishing.recessSizes);
+    const recess = observedRecess(leaf, row.length, leafWidth, leafHeight, finishing.recessSizes);
+    if (recess && kind === 'drawers' && (recess.openEdge === 'top' || recess.openEdge === 'free') &&
+        finishing.recessSizes.width === undefined && finishing.recessSizes.depth === undefined) {
+      const { width: _width, projection: _depth, ...grip } = recess;
+      spec.pull = { ...grip, profile: 'top-j', openEdge: 'top', orientation: 'horizontal' };
+    } else spec.pull = recess;
     finishing.assumptions.add('Фрезерованные захваты показаны с эскизным сечением; профиль инструмента и перемычки подлежат согласованию.');
     return spec;
   }
@@ -589,7 +595,8 @@ function photographicDrawerStack(rows: Leaf[][], spans: number[], left: number, 
     ...(Object.values(drawerFrame).some(Boolean) && { drawerFrame }) };
 }
 
-function photoFrontCorners(body: Placed, shell: Shell, bays: Bay[], many: boolean, assumptions: Set<string>): Block['frontCorners'] {
+function photoFrontCorners(body: Placed, shell: Shell, bays: Bay[], many: boolean,
+  { assumptions, visualImage, front: defaultFront }: Finishing): Block['frontCorners'] {
   const observed = body.visual.frontCorners;
   if (observed?.kind !== 'front-to-side') return;
   const front = bays.length === 1 && bays[0].zones.length === 1 ? bays[0].zones[0].front : undefined;
@@ -599,15 +606,43 @@ function photoFrontCorners(body: Placed, shell: Shell, bays: Bay[], many: boolea
     return;
   }
   const sides = [...new Set(observed.sides ?? ['left', 'right'] as const)];
-  const radiusMm = observed.radiusMm ?? round(Math.min(28, shell.width * .028, body.depth * .08));
-  const original = front.drawerFrame ?? { left: 0, right: 0, top: 0, bottom: 0 };
-  const required = radiusMm + 2;
-  const frame = { ...original, ...Object.fromEntries(sides.map(side => [side, Math.max(original[side], required)])) };
-  if (radiusMm >= body.depth || frame.left + frame.right > shell.width - 60)
-    fail(body.name + ' — радиус ' + radiusMm + ' мм и неподвижные стойки не оставляют рабочего проёма.');
+  const bands = photographedCornerBands(body.visual, shell.width, visualImage);
+  const frame = { ...(front.drawerFrame ?? { left: 0, right: 0, top: 0, bottom: 0 }) };
+  if (bands) {
+    // Small pixel differences are within the accuracy of a seam read on a textured photograph.
+    const common = sides.length === 2 && Math.abs(bands.left - bands.right) <= 2.01 * bands.mmPerPixel ?
+      (bands.left + bands.right) / 2 : undefined;
+    frame.left = Math.max(0, Math.round(common ?? bands.left) - gap);
+    frame.right = Math.max(0, Math.round(common ?? bands.right) - gap);
+    assumptions.add('Видимая ширина неподвижных щёк около ' + Math.round(bands.left) + ' мм слева и ' + Math.round(bands.right) +
+      ' мм справа по пропорции фронтального фото.');
+  }
+  const maximum = Math.min(3000, body.depth - gap);
+  const savedStyleRadius = round(Math.min(28, shell.width * .028, body.depth * .08));
+  const sideRadiiMm: Partial<Record<'left' | 'right', number>> = {};
+  for (const side of sides) {
+    // Leave a straight assembly land between the circular shoulder and the drawer gap.
+    const radius = observed.radiusMm ?? (bands ? Math.min(maximum, Math.round(frame[side] - gap)) : savedStyleRadius);
+    if (radius <= 0 || radius >= body.depth || shell.sharedSides?.[side])
+      fail(body.name + ' — радиус ' + radius + ' мм не помещается в отдельном корпусе глубиной ' + body.depth + ' мм.');
+    sideRadiiMm[side] = radius;
+    frame[side] = Math.max(frame[side], radius + gap);
+  }
+  if (frame.left + frame.right > shell.width - 60)
+    fail(body.name + ' — неподвижные щёки выбранного радиуса не оставляют рабочего проёма для ящиков в ширине ' + shell.width + ' мм.');
   front.drawerFrame = frame;
-  if (observed.radiusMm === undefined) assumptions.add('Радиус перехода корпуса ' + radiusMm + ' мм принят для эскиза по фото.');
-  return { radiusMm, sides };
+  const radii = sides.map(side => sideRadiiMm[side]!);
+  const radiusMm = Math.min(...radii), asymmetric = new Set(radii).size > 1;
+  if (observed.radiusMm === undefined) {
+    const label = asymmetric ? sides.map(side => sideRadiiMm[side] + ' мм ' + (side === 'left' ? 'слева' : 'справа')).join(' и ') : radiusMm + ' мм';
+    assumptions.add('Для эскиза принят круговой переход ' + label + (bands ? ' по видимой ширине щёк. ' : '. Ширина щёк по фото не подтверждена. ') +
+      'Глубину поворота и профиль нужно сверить по виду сверху или обмеру.');
+  } else if (bands && sides.some(side => frame[side] + gap > bands[side] + gap * 2)) {
+    assumptions.add('Для заданного радиуса R' + radiusMm + ' мм ширина неподвижных щёк увеличена за счёт проёма ящиков.');
+  }
+  const cheekMaterialId = bands ? front.materialId ?? defaultFront : undefined;
+  if (cheekMaterialId) assumptions.add('Щёки облицованы в отделке фасадов по всей дуге и прямой боковине. Для эскиза принят припуск облицовки 0,8 мм.');
+  return { radiusMm, sides, ...(asymmetric && { sideRadiiMm }), ...(cheekMaterialId && { cheekMaterialId }) };
 }
 
 function makeShell(body: Placed, shell: Shell, index: number, many: boolean, leaves: Leaf[], thickness: number,
@@ -704,7 +739,7 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
       lo: tierBottom + thickness, hi: shell.height - thickness, thickness, concealed: !!front });
   }
   const [dx, dy, dz] = rotateY([shell.left, 0, 0], yawMatrix(body.yaw));
-  const frontCorners = photoFrontCorners(body, shell, bays, many, finishing.assumptions);
+  const frontCorners = photoFrontCorners(body, shell, bays, many, finishing);
   return { id, name, width: shell.width, height: shell.height, depth: body.depth, plinth: body.plinth,
     x: round(body.x + dx), y: round(body.y + dy), z: round(body.z + dz), yaw: body.yaw, bays, topTier, sharedSides: shell.sharedSides, frontCorners,
     flushFacades: true };
@@ -1286,7 +1321,8 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   }
   const cavities: Cavity[] = [], tierSeams = new Map<string, number>();
   const niches: PhotoNiche[] = [];
-  const finishing = { front, metal, edgeMirrorPull: order.edgeMirrorPull, pushDrawer: order.pushDrawer, pushFlap: order.pushFlap, assumptions, photo, niches, recessSizes };
+  const finishing = { front, metal, edgeMirrorPull: order.edgeMirrorPull, pushDrawer: order.pushDrawer, pushFlap: order.pushFlap,
+    assumptions, photo, visualImage: layout.visualImage, niches, recessSizes };
   const groups = bodies.map(body => makeBlocks(body, thickness, finishing, cavities, expected, tierSeams));
   settleTopTier(groups, bodies, inventory, [input.brief, ...clauses].join('\n'), assumptions, tierSeams);
   countClosings(groups, expected, cavities, assumptions, order.pushDrawer && order.pushFlap);

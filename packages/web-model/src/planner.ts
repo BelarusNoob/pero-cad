@@ -1214,6 +1214,9 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
   }
   let inspections = 0,
     fullTools = false;
+  const lookupTools=new Set(['furniture_inspect','furniture_operations','furniture_features']);
+  const seenLookupResults=new Set<string>();
+  let repeatedReads=0;
   for (let attempt = 0; attempt < 3; ) {
     report?.({
       stage: 'planning',
@@ -1231,7 +1234,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       design.frontMachining === 'profiled-frame' &&
       (design.drawers ?? 0) > 0 &&
       attempt < 2;
-    const activeTools = fullTools
+    const availableTools = fullTools
       ? palette
       : compactHandleTool
         ? [
@@ -1287,6 +1290,10 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
                       ].includes(t.function.name),
                     )
                   : tools;
+    // Read-only calls never change the scene. Once repeated lookups stop
+    // contributing evidence, give the model the existing data and an edit decision.
+    const decisionDue=repeatedReads>=2 || inspections>=16;
+    const activeTools=decisionDue?availableTools.filter(t=>!lookupTools.has(t.function.name)):availableTools;
     let msg;
     try {
       msg = await callWithReferences(
@@ -1328,17 +1335,14 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       if (calls.length !== 1) throw Error('Нужен один вызов мебельного инструмента.');
       const call = calls[0].function,
         args: unknown = JSON.parse(call.arguments);
+      if(decisionDue && lookupTools.has(call.name))return { kind:'clarify',
+        text:'Какую часть изделия нужно изменить? Можно назвать секцию, положение детали и нужный результат.' };
       const partialResize = call.name === 'furniture_resize' && cabinet.moduleId && cabinet.shelves.length &&
         cabinet.onlyParameters && !requestedBatch && Object.keys(cabinet.dimensions).length > 0;
       if (!activeTools.some((t) => t.function.name === call.name) && !partialResize)
         throw Error('Модель запросила операцию вне переданного контракта.');
-      if (
-        call.name === 'furniture_inspect' ||
-        call.name === 'furniture_operations' ||
-        call.name === 'furniture_features'
-      ) {
-        if (++inspections > 16)
-          throw modelError('MODEL_INVALID', 'Для выбора детали нужно уточнить объект правки.');
+      if (lookupTools.has(call.name)) {
+        inspections++;
         const info =
           call.name === 'furniture_inspect'
             ? inspectForEdit(inspectScene(), editInspectQuerySchema.parse(args))
@@ -1356,13 +1360,19 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
                 : 'Проверил доступные операции',
           detail: 'total' in info ? 'Найдено записей: ' + info.total : undefined,
         });
+        const content=JSON.stringify(info),key=call.name+'\n'+content;
+        const repeated=seenLookupResults.has(key);
+        repeatedReads=repeated?repeatedReads+1:0;
+        seenLookupResults.add(key);
         messages.push(msg, {
           role: 'tool',
           tool_call_id: calls[0].id,
-          content: JSON.stringify(info),
+          content: repeated ? JSON.stringify({alreadyReturned:true,
+            next:'Результат совпадает с предыдущим чтением. Используй уже полученные объекты и параметры, чтобы применить правку или задать один вопрос о недостающем выборе.'}) : content,
         });
         continue;
       }
+      repeatedReads=0;
       if (call.name === 'furniture_edit_objects' || call.name === 'furniture_edit_selection') {
         if (!input.current) throw Error('Сначала создайте изделие.');
         report?.({ stage: 'validation', title: 'Проверяю правки и привязки деталей' });

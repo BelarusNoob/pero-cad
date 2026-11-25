@@ -1,0 +1,119 @@
+import sharp from 'sharp';
+import type { FastPerception } from './fast-perception.js';
+
+type Block = FastPerception['blocks'][number];
+type Box = Block['bbox'];
+type Profile = NonNullable<NonNullable<Block['frontCorners']>['photoProfile']>;
+type Raster = { data: Buffer; width: number; height: number };
+
+const width = (box: Box) => box[2] - box[0];
+const height = (box: Box) => box[3] - box[1];
+const toPixels = (box: Box, raster: Raster) => box.map((n, i) => Math.round(n * (i % 2 ? raster.height : raster.width) / 1000)) as Box;
+const middle = (values: number[]) => values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+
+function light(pixels: Raster, x: number, y: number) {
+  const i = (y * pixels.width + x) * 3;
+  return (pixels.data[i] + pixels.data[i + 1] + pixels.data[i + 2]) / 3;
+}
+
+function verticalBoundary(pixels: Raster, rows: number[][], window: [number, number], kind: 'outline' | 'joint', expected?: number) {
+  const candidates: { x: number; score: number }[] = [];
+  for (let x = Math.max(3, Math.ceil(window[0])); x <= Math.min(pixels.width - 4, Math.floor(window[1])); x++) {
+    const byQuarter = rows.map(region => region.reduce((total, y) => {
+      const before = (light(pixels, x - 3, y) + light(pixels, x - 2, y)) / 2;
+      const after = (light(pixels, x + 2, y) + light(pixels, x + 3, y)) / 2;
+      const step = Math.abs(before - after);
+      const center = Math.min(light(pixels, x, y), light(pixels, x - 1, y));
+      const sharpEdge = Math.abs(light(pixels, x, y) - light(pixels, x - 1, y));
+      const energy = kind === 'outline' ? step + sharpEdge * .35 : Math.max(step * .56, (Math.min(before, after) - center) * 1.3);
+      return total + Math.min(65, energy);
+    }, 0) / region.length);
+    const score = byQuarter.reduce((a, b) => a + b, 0) / byQuarter.length;
+    const minimum = kind === 'outline' ? 9 : 6;
+    if (score < minimum || byQuarter.filter(n => n >= minimum * .65).length < 3) continue;
+    candidates.push({ x, score: score / (1 + (expected === undefined ? 0 : Math.abs(x - expected) * .018)) });
+  }
+  const [best, ...rest] = candidates.sort((a, b) => b.score - a.score);
+  if (!best || rest.some(candidate => Math.abs(candidate.x - best.x) > 4 && candidate.score > best.score * .91)) return;
+  if (kind === 'joint') {
+    const samples = rows.flat();
+    const from = Math.max(0, best.x - 5), to = Math.min(pixels.width - 1, best.x + 5);
+    const values = Array.from({ length: to - from + 1 }, (_, i) => {
+      const x = from + i;
+      return samples.reduce((total, y) => total + light(pixels, x, y), 0) / samples.length;
+    });
+    const low = Math.min(...values), contrast = Math.min(values[0], values.at(-1)!) - low;
+    if (contrast >= 4) {
+      const at = values.flatMap((value, i) => value <= low + contrast * .19 ? [from + i] : []);
+      return Math.round((at[0] + at.at(-1)!) / 2);
+    }
+  }
+  return best.x;
+}
+
+function visibleCornerProfile(block: Block, pixels: Raster, image: number): Profile | undefined {
+  const drawers = block.faces.filter(face => face.kind === 'drawer');
+  if (drawers.length !== block.faces.length || !drawers.length || drawers.reduce((n, face) => n + (face.count ?? 1), 0) < 2 ||
+      drawers.some(face => (face.count ?? 1) > 1 && face.repeat !== 'y')) return;
+  const bounds = toPixels(block.bbox, pixels);
+  const wide = width(bounds), high = height(bounds);
+  if (wide < 90 || high < 75) return;
+  const leaves = drawers.map(face => toPixels(face.bbox, pixels));
+  const leftHint = middle(leaves.map(box => box[0])), rightHint = middle(leaves.map(box => box[2]));
+  if (rightHint - leftHint < wide * .48 || leaves.some(box =>
+    Math.abs(box[0] - leftHint) > wide * .057 || Math.abs(box[2] - rightHint) > wide * .057)) return;
+  const bankTop = Math.max(bounds[1], Math.min(...leaves.map(box => box[1])));
+  const bankBottom = Math.min(bounds[3], Math.max(...leaves.map(box => box[3]))), bankHeight = bankBottom - bankTop;
+  if (bankHeight < high * .63) return;
+  const rows = Array.from({ length: 4 }, (_, part) => Array.from({ length: 21 }, (_, i) =>
+    Math.round(bankTop + bankHeight * (part + (i + .5) / 21) / 4)).filter(y => y >= 0 && y < pixels.height &&
+      leaves.some(leaf => y >= leaf[1] + height(leaf) * .10 && y <= leaf[3] - height(leaf) * .10)));
+  if (rows.some(quarter => quarter.length < 5)) return;
+
+  const pad = Math.max(5, Math.round(wide * .064));
+  const outerLeft = verticalBoundary(pixels, rows, [bounds[0] - pad, bounds[0] + pad], 'outline', bounds[0]);
+  const outerRight = verticalBoundary(pixels, rows, [bounds[2] - pad, bounds[2] + pad], 'outline', bounds[2]);
+  if (outerLeft === undefined || outerRight === undefined || outerRight - outerLeft < wide * .8) return;
+  const outside = outerRight - outerLeft, insetMin = Math.max(5, outside * .023), insetMax = outside * .23;
+  const inner = (side: 'left' | 'right', hint: number) => {
+    const from = side === 'left' ? outerLeft + insetMin : outerRight - insetMax;
+    const to = side === 'left' ? outerLeft + insetMax : outerRight - insetMin;
+    const trustHint = hint >= from && hint <= to;
+    const near = Math.max(7, outside * .045);
+    const window: [number, number] = trustHint ? [Math.max(from, hint - near), Math.min(to, hint + near)] : [from, to];
+    return verticalBoundary(pixels, rows, window, 'joint', trustHint ? hint : undefined);
+  };
+  const innerLeft = inner('left', leftHint), innerRight = inner('right', rightHint);
+  if (innerLeft === undefined || innerRight === undefined || innerRight - innerLeft < outside * .54) return;
+  return { image, widthPx: pixels.width, columns: [outerLeft, innerLeft, innerRight, outerRight] };
+}
+
+function hasAppearance(layout: FastPerception) {
+  return layout.sources.some(source => source.image === layout.visualImage && source.role === 'appearance');
+}
+
+export function applyRasterCornerProfiles(layout: FastPerception, pixels: Raster): FastPerception {
+  if (!hasAppearance(layout)) return layout;
+  const blocks = layout.blocks.map(block => {
+    if (block.frontCorners?.kind !== 'front-to-side') return block;
+    const profile = visibleCornerProfile(block, pixels, layout.visualImage);
+    return profile ? { ...block, frontCorners: { ...block.frontCorners, photoProfile: profile } } : block;
+  });
+  return blocks.some((block, i) => block !== layout.blocks[i]) ? { ...layout, blocks } : layout;
+}
+
+/** Read a saved drawer bank's fixed sides from its original view without changing any other feature. */
+export async function refineCaseworkCornerProfile(layout: FastPerception, image: Buffer): Promise<FastPerception> {
+  if (!hasAppearance(layout) || !layout.blocks.some(block => block.frontCorners?.kind === 'front-to-side')) return layout;
+  const result = await sharp(image, { limitInputPixels: 40_000_000 }).rotate().resize({ width: 1500, height: 1300,
+    fit: 'inside', withoutEnlargement: true }).removeAlpha().toColourspace('srgb').raw().toBuffer({ resolveWithObject: true });
+  return applyRasterCornerProfiles(layout, { data: result.data, width: result.info.width, height: result.info.height });
+}
+
+export function photographedCornerBands(block: Block, widthMm: number, image: number) {
+  const profile = block.frontCorners?.photoProfile;
+  if (!profile || profile.image !== image) return;
+  const [outerLeft, innerLeft, innerRight, outerRight] = profile.columns;
+  const scale = widthMm / (outerRight - outerLeft);
+  return { left: (innerLeft - outerLeft) * scale, right: (outerRight - innerRight) * scale, mmPerPixel: scale };
+}

@@ -42,6 +42,27 @@ const axisEdit = {
 const handleRequest =
   'ручка для открытия ящика находится не ровно по середине, не по оси ящика, поставь ее ровно';
 
+it('завершает выбор после повторного чтения той же геометрии без ошибки и серии одинаковых запросов',async()=>{
+  vi.stubEnv('OPENCODE_GO_API_KEY','test');
+  const calls:string[][]=[];
+  vi.stubGlobal('fetch',async (_url:unknown,init:RequestInit)=>{
+    const body=JSON.parse(String(init.body));
+    const names=body.tools.map((t:{function:{name:string}})=>t.function.name);
+    calls.push(names);
+    expect(calls.length).toBeLessThanOrEqual(4);
+    const lookup=names.includes('furniture_features');
+    return Response.json({choices:[{finish_reason:'tool_calls',message:{role:'assistant',tool_calls:[
+      {id:'step-'+calls.length,type:'function',function:{name:lookup?'furniture_features':'furniture_clarify',
+        arguments:JSON.stringify(lookup?{}:{text:'Какую опору переставить — левую или правую?'})}},
+    ]}}]});
+  });
+  const r=await planWebTurn({current:round,history:[],images:[],text:'Переставь опору ближе к фасаду.'});
+  expect(r.kind).toBe('clarify');
+  expect(calls.length).toBe(4);
+  expect(calls.at(-1)).toContain('furniture_edit_objects');
+  expect(calls.at(-1)).not.toContain('furniture_inspect');
+});
+
 it('отдаёт публичную заметку до окончания SSE, собирает кадры UTF-8 и удаляет заметку из ответа', async () => {
   let wire!: ReadableStreamDefaultController<Uint8Array>;
   const stream = new ReadableStream<Uint8Array>({

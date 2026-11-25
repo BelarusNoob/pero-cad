@@ -292,6 +292,35 @@ function textureProjection(material: Material): [tile: number, rotationDeg: numb
   if (texture) return [material.texture?.scaleMm ?? (texture === 'cast-concrete' ? 220 : 390),
     material.texture?.rotationDeg ?? 0, texture === 'light-travertine-grain'];
 }
+
+function wrappedGrain(part: Solid) {
+  if (part.role !== 'front-corner' || !/\/round-cheek\/round-(?:left|right)$/u.test(part.id) || part.geometry.kind !== 'extrusion') return;
+  const loop = sample(part.geometry.contours[0]), inward = part.id.endsWith('/round-left') ? 1 : -1;
+  // The texture join belongs on the inner return behind the drawer rather than the exposed front edge.
+  const seam = loop.reduce((best, [x, depth], index) => {
+    const edge = inward * (x - loop[best][0]);
+    return edge > 1e-6 || Math.abs(edge) <= 1e-6 && depth < loop[best][1] ? index : best;
+  }, 0);
+  const points = [...loop.slice(seam), ...loop.slice(0, seam)];
+  let length = 0;
+  const spans = points.flatMap(([x, y], index) => {
+    const next = points[(index + 1) % points.length], dx = next[0] - x, dy = next[1] - y;
+    const span = Math.hypot(dx, dy), start = length;
+    length += span;
+    return span > 0 ? [{ x, y, dx, dy, span, start }] : [];
+  });
+  function station(u: number, v: number) {
+    let closest = Infinity, result = 0;
+    for (const { x, y, dx, dy, span, start } of spans) {
+      const fraction = Math.max(0, Math.min(1, ((u - x) * dx + (v - y) * dy) / (span * span)));
+      const distance = Math.hypot(u - x - dx * fraction, v - y - dy * fraction);
+      if (distance < closest) { closest = distance; result = start + fraction * span; }
+    }
+    return result;
+  }
+  return { length, station };
+}
+
 function surfaceUvs(
   part: ScenePanel | Solid,
   mesh: MeshData,
@@ -308,6 +337,7 @@ function surfaceUvs(
     uvs.push((cos * u + sin * v) / tile, (cos * v - sin * u) / tile);
   const bend = 'bend' in part ? part.bend : undefined;
   const lathe = 'geometry' in part && part.geometry.kind !== 'extrusion';
+  const wrap = 'geometry' in part ? wrappedGrain(part) : undefined;
   const frame = part.frame;
   const origin = frame?.origin ?? part.min;
   const basis: Vec3[] = frame
@@ -339,13 +369,21 @@ function surfaceUvs(
     const normals = basis.map((axis) =>
       Math.abs(dot(axis, mesh.norm[i], mesh.norm[i + 1], mesh.norm[i + 2])),
     );
+    const wrapped = wrap && normals[2] < .25 ? [0, 3, 6].map(offset => {
+      const local = origin.map((v, axis) => mesh.pos[i + offset + axis] * 1000 - v) as Vec3;
+      return wrap.station(dot(basis[0], ...local), dot(basis[1], ...local));
+    }) : undefined;
+    const crossesJoin = !!wrap && !!wrapped && Math.max(...wrapped) - Math.min(...wrapped) > wrap.length / 2;
     for (let v = 0; v < 3; v++) {
       const j = i + v * 3,
         x = mesh.pos[j] * 1000,
         y = mesh.pos[j + 1] * 1000,
         z = mesh.pos[j + 2] * 1000;
       const [u, h, n] = basis.map((axis) => dot(axis, x - origin[0], y - origin[1], z - origin[2]));
-      if ((bend && Math.abs(mesh.norm[i + 1]) < 0.85) || (lathe && normals[2] < 0.85)) {
+      if (wrap && wrapped) {
+        const at = wrapped[v];
+        add(at + (crossesJoin && at < .01 ? wrap.length : 0), n);
+      } else if ((bend && Math.abs(mesh.norm[i + 1]) < 0.85) || (lathe && normals[2] < 0.85)) {
         let angle = bend
           ? Math.atan2(z - bend.center[1], x - bend.center[0]) - (bend.startDegrees * Math.PI) / 180
           : Math.atan2(h, u);

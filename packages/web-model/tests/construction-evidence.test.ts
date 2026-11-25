@@ -484,7 +484,8 @@ it('применяет видимый поворот к неподвижной �
   const built = buildReviewedCasework(draft);
   const scene = compileScene(built.spec);
   const fixed = scene.solids?.filter(part => part.role === 'front-corner') ?? [];
-  expect(fixed).toHaveLength(4);
+  expect(fixed.filter(part => part.id.endsWith('/round-left'))).toHaveLength(2);
+  expect(fixed.filter(part => part.id.endsWith('/round-right'))).toHaveLength(2);
   expect(fixed.every(part => part.geometry.kind === 'extrusion' && part.geometry.contours.flat().some(segment => segment.type === 'arc'))).toBe(true);
   const moving = scene.motions?.filter(motion => motion.kind === 'drawer') ?? [];
   expect(moving).toHaveLength(2);

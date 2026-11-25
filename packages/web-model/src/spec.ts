@@ -85,7 +85,9 @@ export const moduleSchema = z
     frontClearance: z.number().finite().min(0).max(150).optional(),
     sharedSides: z.object({left:z.boolean().optional(),right:z.boolean().optional()}).strict().optional()
       .describe('На указанной стороне корпус примыкает к боковине соседнего корпуса и использует её как опору.'),
-    frontCorners: z.object({ radiusMm: size.min(.01).max(3000), sides: z.array(z.enum(['left', 'right'])).min(1).max(2).optional() }).strict().optional()
+    frontCorners: z.object({ radiusMm: size.min(.01).max(3000), sides: z.array(z.enum(['left', 'right'])).min(1).max(2).optional(),
+      sideRadiiMm: z.object({ left: size.min(.01).max(3000).optional(), right: size.min(.01).max(3000).optional() }).strict().optional(),
+      cheekMaterialId: id.optional() }).strict().optional()
       .describe('Радиус перехода неподвижного переднего обрамления к наружным боковинам в плоскости XZ.'),
     hingeSides: z.array(z.enum(['left', 'right'])).max(12).optional(),
     doorAngle: scalar.min(5).max(170).optional(),

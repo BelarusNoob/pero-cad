@@ -3,8 +3,9 @@ import { Matrix4, Quaternion, Ray, Vector3 } from 'three';
 import { edgeFingerPull } from '../src/edge-recess.js';
 import { compileWebModel } from '../src/index.js';
 import { compileFastCasework } from '../src/fast-casework.js';
+import { applyRasterCornerProfiles, photographedCornerBands } from '../src/fast-appearance-corners.js';
 import { reconcilePhotoCaseworkLayout } from '../src/fast-casework-observation.js';
-import type { FastPerception } from '../src/fast-perception.js';
+import { fastPerceptionSchema, fastPixelAnnotationSchema, type FastPerception } from '../src/fast-perception.js';
 import { buildStorageComposition } from '../src/storage-composition.js';
 import { webSpecSchema, type Vec3 } from '../src/spec.js';
 import { child, exportB3dForTest, hasB3dExporter } from './b3d-test-helper.js';
@@ -198,4 +199,114 @@ it('сохраняет разные высоты коробок и отдель�
   expect(fronts.every(part => part.milling?.[0].boundary === 'edge-open')).toBe(true);
   expect(fronts).toHaveLength(4);
   expect(scene.solids?.filter(part => part.role === 'front-corner').length).toBeGreaterThan(1);
+});
+
+function observedDrawerBank(withJoints = true, leftLight = 68, rightLight = 158, right = 476) {
+  const width = 620, height = 575, outer = [66, 52, 558, 540], left = 122;
+  const normalized = (box: number[]) => box.map((value, index) =>
+    Math.round(value * 1000 / (index % 2 ? height : width))) as [number, number, number, number];
+  const data = Buffer.alloc(width * height * 3);
+  for (let y = 0; y < height; y++) for (let x = 0; x < width; x++) {
+    const outside = x < outer[0] || x >= outer[2] || y < outer[1] || y >= outer[3];
+    const joint = withJoints && (Math.abs(x - left) <= 1 || Math.abs(x - right) <= 1);
+    const grain = (x * 13 + y * 23) % 9;
+    const tone = outside ? 223 : joint ? 28 : !withJoints ? 125 : x < left ? leftLight : x > right ? rightLight : 121;
+    const pixel = (y * width + x) * 3;
+    data[pixel] = tone + grain + 12; data[pixel + 1] = tone + grain; data[pixel + 2] = tone + grain - 12;
+  }
+  const layout: FastPerception = { visualImage: 1, sources: [{ image: 1, role: 'appearance' }], accessories: [],
+    finishes: { body: 'board-white', front: 'front-oak-veneer-19' }, blocks: [{
+    id: 'bank', kind: 'cabinet', bbox: normalized(outer), dimensions: { widthMm: 1110, heightMm: 955, depthMm: 390 },
+    frontCorners: { round: true, kind: 'front-to-side' },
+    faces: [67, 165, 273, 398].map((y, index) => ({ kind: 'drawer', bbox: normalized([left - 3, y, right + 3, [165, 273, 398, 534][index]]),
+      pull: { kind: 'recessed', milling: 'edge-open', openEdge: 'top' } })),
+  }] };
+  return { layout, raster: { data, width, height }, columns: [outer[0], left, right, outer[2]] };
+}
+
+it('измеряет неподвижные щёки по двум стыкам ряда при разном освещении, включая явно неравную ширину', () => {
+  const first = observedDrawerBank(), second = observedDrawerBank(true, 151, 78);
+  const layouts = [first, second].map(({ layout, raster }) => applyRasterCornerProfiles(layout, raster));
+  const profiles = layouts.map(layout => layout.blocks[0].frontCorners?.photoProfile);
+  expect(profiles[0]).toBeDefined();
+  expect(profiles[1]).toBeDefined();
+  for (const profile of profiles) {
+    expect(profile!.widthPx).toBe(first.raster.width);
+    profile!.columns.forEach((x, i) => expect(Math.abs(x - first.columns[i]), `${i}: ${profile!.columns}`).toBeLessThanOrEqual(2));
+  }
+  profiles[0]!.columns.forEach((x, i) => expect(Math.abs(x - profiles[1]!.columns[i])).toBeLessThanOrEqual(2));
+  expect(fastPerceptionSchema.parse(layouts[0]).blocks[0].frontCorners?.photoProfile).toEqual(profiles[0]);
+  expect(fastPixelAnnotationSchema.safeParse(layouts[0]).success).toBe(false);
+  const noJoint = observedDrawerBank(false);
+  expect(applyRasterCornerProfiles(noJoint.layout, noJoint.raster)).toBe(noJoint.layout);
+});
+
+it('замыкает широкую дугу на обеих неподвижных деталях и оставляет зазор до ящиков в нативных сечениях', () => {
+  const { layout: original, raster } = observedDrawerBank();
+  const layout = applyRasterCornerProfiles(original, raster);
+  const bands = photographedCornerBands(layout.blocks[0], 1110, layout.visualImage)!;
+  const { spec } = compileFastCasework({ layout, brief: 'Четыре выдвижных ящика.' });
+  const corners = spec.modules[0].frontCorners!;
+  const radii = corners.sideRadiiMm!;
+  expect(radii.left).toBe(Math.round(bands.left) - 4);
+  expect(radii.right).toBe(Math.round(bands.right) - 4);
+  expect(radii.left).toBeGreaterThan(110);
+  expect(radii.right).toBeGreaterThan(radii.left! + 35);
+  expect(spec.assumptions.some(value => value.includes('Глубину поворота'))).toBe(true);
+
+  const { scene, glb } = compileWebModel(spec);
+  for (const [axis, value] of [1110, 955, 390].entries()) expect(scene.bounds.max[axis] - scene.bounds.min[axis]).toBeCloseTo(value, 6);
+  const moved = new Set(scene.motions!.flatMap(motion => motion.tracks.flatMap(track => track.partIds)));
+  expect(scene.motions!.filter(motion => motion.kind === 'drawer')).toHaveLength(4);
+  expect(scene.motionWarnings ?? []).toEqual([]);
+  const front = scene.panels.filter(panel => panel.role === 'drawer-front');
+  expect(front).toHaveLength(4);
+  for (const part of front) {
+    expect(part.min[0]).toBe(Math.round(bands.left));
+    expect(part.max[0]).toBe(1110 - Math.round(bands.right));
+    expect(part.milling?.[0].boundary).toBe('edge-open');
+  }
+  const fixed = new Set([...scene.panels, ...scene.solids!].filter(part => !moved.has(part.id)).map(part => part.id));
+  const mesh = triangles(glb, fixed);
+  const clad = scene.solids!.filter(part => part.role === 'front-corner');
+  expect(clad).toHaveLength(2);
+  expect(clad.every(part => part.materialId === 'front-oak-veneer-19' && part.id.includes('/round-cheek/'))).toBe(true);
+  const finishMesh = triangles(glb, new Set(clad.map(part => part.id)));
+  const substrateMesh = triangles(glb, new Set([...fixed].filter(id => !clad.some(part => part.id === id))));
+  expect(scene.panels.filter(part => part.role === 'side-l' || part.role === 'side-r').map(part => [part.materialId, Math.round(part.max[0] - part.min[0])]))
+    .toEqual([['board-white', 16], ['board-white', 16]]);
+  for (const side of ['left', 'right'] as const) for (const y of [7, 480, 948]) for (const theta of [.15, .38, .65, 1.02, 1.35]) {
+    const r = radii[side]!, sign = side === 'left' ? 1 : -1, offset = side === 'left' ? 0 : 1110;
+    const v: Vec3 = [-Math.cos(theta) * sign, 0, -Math.sin(theta)];
+    const start: Vec3 = [offset + sign * r + (r + 15) * v[0], y, r + (r + 15) * v[2]];
+    const direction: Vec3 = [-v[0], 0, -v[2]], hit = firstHit(mesh, start, direction);
+    expect(hit).toBeGreaterThan(14.98);
+    expect(hit).toBeLessThan(15.32);
+    expect(firstHit(finishMesh, start, direction)).toBeCloseTo(hit, 5);
+    expect(firstHit(substrateMesh, start, direction)).toBeGreaterThan(hit + .01);
+  }
+  expect(firstHit(finishMesh, [-10, 480, 345], [1, 0, 0])).toBeCloseTo(10, 4);
+  expect(firstHit(substrateMesh, [-10, 480, 345], [1, 0, 0])).toBeCloseTo(10.8, 4);
+  expect(firstHit(finishMesh, [1120, 480, 345], [-1, 0, 0])).toBeCloseTo(10, 4);
+  expect(firstHit(substrateMesh, [1120, 480, 345], [-1, 0, 0])).toBeCloseTo(10.8, 4);
+  if (hasB3dExporter) {
+    const native = exportB3dForTest(scene);
+    const cheeks = native.filter(object => /Облицованная щека/u.test(String(child(object, 'Name')?.value)));
+    expect(cheeks).toHaveLength(2);
+    const measured = cheeks.flatMap(object => nativeRadii(child(object, 'Contour').value as Buffer)).map(Math.round).sort((a, b) => a - b);
+    expect(measured).toEqual([radii.left, radii.right]);
+    expect(cheeks.every(object => /натуральный дубовый шпон/u.test(String(child(object, 'Mat')?.value)))).toBe(true);
+  }
+});
+
+it('оставляет заданный радиус при наличии масштаба фото и отклоняет невозможный размер', () => {
+  const replay = observedDrawerBank();
+  const block = replay.layout.blocks[0];
+  block.frontCorners = { ...block.frontCorners!, radiusMm: 152, evidence: 'brief' };
+  const layout = applyRasterCornerProfiles(replay.layout, replay.raster);
+  const { spec } = compileFastCasework({ layout, brief: 'Круговой переход по обеим сторонам, радиус 152 мм.' });
+  expect(spec.modules[0].frontCorners).toEqual({ radiusMm: 152, sides: ['left', 'right'], cheekMaterialId: 'front-oak-veneer-19' });
+  expect(compileWebModel(spec).scene.motionWarnings ?? []).toEqual([]);
+  layout.blocks[0].frontCorners!.radiusMm = 500;
+  expect(() => compileFastCasework({ layout, brief: '' })).toThrow(/радиус 500 мм не помещается/u);
 });

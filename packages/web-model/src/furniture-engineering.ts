@@ -10,9 +10,10 @@ const sourceTopics=[
   ['EGGER',/\begger\b|евродекор|eurodekor|облицовк|кромлени/iu],
   ['USDA',/влажност|усушк|набухани|движени\p{L}* древесин/iu],
   ['Häfele',/\bloox|\bled|светодиод|драйвер|рассеивател/iu],
+  ['Wealden Tool',/пальц|выемк|захват|finger[- ]?pull/iu],
 ] as const;
 const sources=(chapters.get('Первичные источники')??'').split(/\r?\n/);
-export const ENGINEERING_SKILL_VERSION = 'furniture-engineer/3';
+export const ENGINEERING_SKILL_VERSION = 'furniture-engineer/4';
 export function engineeringInstructions(stage: keyof typeof stages): string {
   return [ENGINEERING_SKILL_VERSION, ...(stage==='observe'?[]:['Основания']), ...stages[stage]].map((key,i) => {
     if (i===0) return key;

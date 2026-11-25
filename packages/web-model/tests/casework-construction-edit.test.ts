@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import sharp from 'sharp';
-import { editCaseworkConstruction } from '../src/casework-construction-edit.js';
+import { editCaseworkConstruction, needsCaseworkSource } from '../src/casework-construction-edit.js';
 import { verifyCaseworkConstruction } from '../src/casework-construction-check.js';
 import { compileFastCasework, type CaseworkInput } from '../src/fast-casework.js';
 import { buildReviewedCasework, emptyDimensionSources, prepareCaseworkDimensions } from '../src/dimension-casework.js';
@@ -30,6 +30,56 @@ function chest(count = 3): CaseworkInput {
   };
 }
 describe('правки конструктивных особенностей корпусной мебели', () => {
+  it('распознаёт функциональную жалобу и относительное скругление в обычной речи',()=>{
+    for(const text of ['Конструкция ручек не годится. Нужна выемка, в которую входят пальцы, чтобы потянуть ящик.',
+      'За верхнюю кромку ящика невозможно зацепиться рукой.', 'Скругление должно быть гораздо больше. На фото радиусный элемент занимает много места.',
+      'Скругление не похоже на референс.']) expect(needsCaseworkSource(text)).toBe(true);
+    for(const text of ['Как открыть такой ящик рукой?','Объясни, почему выемка меньше на фото.','Покажи список ящиков.'])
+      expect(needsCaseworkSource(text)).toBe(false);
+  });
+
+  it('связывает просьбу о хвате и широкой щеке с сохранённой сборкой и фото без повторного планирования',async()=>{
+    const source=chest(4),block=source.layout.blocks[0];
+    block.faces[0].bbox=[173,110,827,888];
+    block.frontCorners={kind:'front-to-side',round:true,radiusMm:28,evidence:'visual',sides:['left','right']};
+    const width=500,height=600,data=Buffer.alloc(width*height*3,225);
+    const fill=(x1:number,y1:number,x2:number,y2:number,tone:number)=>{
+      for(let y=y1; y<y2; y++)data.fill(tone,(y*width+x1)*3,(y*width+x2)*3);
+    };
+    fill(50,36,450,558,100);fill(86,66,414,532,147);
+    fill(85,66,87,532,65);fill(413,66,415,532,65);
+    const raster=await sharp(data,{raw:{width,height,channels:3}}).png().toBuffer();
+    const read=vi.fn(()=>{throw Error('Потребовалось лишнее обращение к модели');});
+    const current=compileFastCasework(source).spec;
+    const input={text:'Конструкция ручек не подходит. Должна быть выемка, в которую могут войти пальцы, чтобы потянуть ящик. Скругление должно быть гораздо больше. На референсе радиусный элемент занимает много места.',
+      current,caseworkSource:source,images:[{source:'project' as const,mimeType:'image/png' as const,data:raster.toString('base64')}],history:[]};
+    const result=await editCaseworkConstruction(input,read);
+    if(result?.kind!=='propose'||!result.caseworkSource)throw Error(result?.text);
+    expect(read).not.toHaveBeenCalled();
+    expect(result.execution).toBe('local-parameters');
+    expect(result.spec.modules[0].frontCorners!.radiusMm).toBeGreaterThan(50);
+    const scene=compileScene(result.spec);
+    expect(scene.motions?.filter(m=>m.kind==='drawer')).toHaveLength(4);
+    expect(scene.panels.filter(p=>p.role==='drawer-front').every(p=>p.milling?.some(m=>m.face==='max'&&m.boundary==='edge-open'))).toBe(true);
+    for(const [axis,expected] of [700,890,450].entries())expect(scene.bounds.max[axis]).toBeCloseTo(expected,4);
+    const again=await editCaseworkConstruction({...input,text:'Увеличь скругление ещё больше, как на фото.',
+      current:result.spec,caseworkSource:result.caseworkSource},read);
+    expect(again?.kind).toBe('clarify');
+    expect(read).not.toHaveBeenCalled();
+    expect(source.layout.blocks[0].frontCorners?.radiusMm).toBe(28);
+  });
+
+  it('применяет указанную прибавку к текущему радиусу без нового фото',async()=>{
+    const source=chest(4);
+    source.layout.blocks[0].frontCorners={kind:'front-to-side',round:true,radiusMm:24};
+    const read=vi.fn(),current=compileFastCasework(source).spec;
+    for(const [text,radius] of [['Увеличь радиус перехода вдвое.',48],['Сделай скругление больше на 10 мм.',34],
+      ['Уменьши радиус на 25%.',18]] as const){
+      const r=await editCaseworkConstruction({text,current,caseworkSource:source,images:[],history:[]},read);
+      expect(r?.kind==='propose'&&r.spec.modules[0].frontCorners?.radiusMm).toBe(radius);
+    }
+    expect(read).not.toHaveBeenCalled();
+  });
   it('создаёт физические выборки и скругление на сохранённой компоновке, не расходуя токены на заданные операции', async () => {
     const base = chest(),
       current = compileFastCasework(base).spec,

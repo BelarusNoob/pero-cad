@@ -1,4 +1,6 @@
 import { applyConstructionInstructions, readConstructionInstructions } from './construction-evidence.js';
+import { readCaseworkFeedback } from './casework-feedback.js';
+import { refineCaseworkCornerProfile } from './fast-appearance-corners.js';
 import { explicitEnvelope } from './dimensions.js';
 import { isProviderError } from './model-limit.js';
 import { requestedProductDimensions } from './reference-measurements.js';
@@ -10,7 +12,7 @@ import type { SourceNote } from './reference-context.js';
 import type { FastPerception } from './fast-perception.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { compileScene } from './scene.js';
-import { modelError, type Scene, type Vec3 } from './spec.js';
+import { modelError, type Module, type Scene, type Vec3 } from './spec.js';
 import { isDeepStrictEqual } from 'node:util';
 
 type Block = FastPerception['blocks'][number];
@@ -21,10 +23,11 @@ type EditScope = { pulls: boolean; mounting: boolean; corners: boolean; pocket: 
 
 function scope(text: string): EditScope {
   const exact = readConstructionInstructions(text);
-  const pulls = exact.pulls.length > 0 || /ручк|захват|finger pull/iu.test(text);
+  const feedback = readCaseworkFeedback(text);
+  const pulls = !feedback.keepHandles && (exact.pulls.length > 0 || feedback.mentionsHandles || feedback.functionalGrip);
   const mounting = !!exact.mounting || /подвес|навесн|цокол|ножк|wall.mount/iu.test(text);
-  const corners =
-    !!exact.frontCorners || /радиусн\p{L}*\s+переход|скругл\p{L}*[\s\S]{0,35}боков|front.to.side/iu.test(text);
+  const corners = !feedback.keepCorners && (
+    !!exact.frontCorners || feedback.matchCorners || /радиусн\p{L}*\s+переход|скругл\p{L}*[\s\S]{0,35}боков|front.to.side/iu.test(text));
   const pocket = !!exact.pocket || /ниш[а-я]*|карман|втор\p{L}*\s+стенк|двойн\p{L}*\s+стенк|pocket/iu.test(text);
   const hooks = /крюч|hooks?/iu.test(text);
   return { pulls, mounting, corners, pocket, hooks };
@@ -35,6 +38,7 @@ export function requestsCaseworkConstruction(text: string) {
   if (
     !text.trim() ||
     asksForInformation(text) ||
+    (/[?？]\s*$/u.test(text) && !/(?:исправ|сдела|передела|поменя|увелич|уменьш|добав|замени|поправ|измени)/iu.test(text)) ||
     /^(?:покажи список|открой|закрой)(?!\p{L})/iu.test(text.trim()) ||
     (/^(?:каки[ем]|кака[яю]|како[ей]|как|где|сколько)(?!\p{L})/iu.test(text.trim()) &&
       !/(?:исправь|переделай|сделай|измени|замени|построй|добавь|убери)/iu.test(text)) ||
@@ -68,6 +72,11 @@ export function needsCaseworkSource(text: string) {
 
 function numericFeature(text: string) {
   const normalized = text.toLowerCase().replaceAll('ё', 'е').trim();
+  const radiusNotation=/^(?:(?:установи|задай|сделай|поставь)(?:те)?\s+)?(?:радиус\s+)?[rр]\s*(\d+(?:[.,]\d+)?)\s*(мм|mm)?[.!]?$/iu.exec(normalized);
+  if(radiusNotation){
+    const mm=Number(radiusNotation[1].replace(',','.'));
+    if(mm>0&&mm<=3000)return {kind:'radius',mm};
+  }
   const match =
     /^(?:(?:поставь|сделай|задай|измени|увеличь|уменьши)\s+)?(радиус(?:\s+(?:перехода|закругления|скругления)(?:\s+(?:корпуса|боковин))?)?|(?:глубин[ау]|отступ)\s+(?:кармана|ниши)|просвет\s+(?:под\s+корпусом|от\s+пола)|отметк[ау]\s+низа\s+от\s+пола)\s*(?:(?:до|равн(?:ым|ой))\s+|[:=—-]\s*)?(\d+(?:[.,]\d+)?)\s*(мм|см|м)?\s*[.!]?$/u.exec(
       normalized,
@@ -202,6 +211,19 @@ const mechanisms = (scene: Scene) =>
     .join('|') ?? '';
 const sameSize = (a: Vec3, b: Vec3) => a.every((v, i) => Math.abs(v - b[i]) <= 0.11);
 
+function applyReachableDrawerPulls(block: Block){
+  for(const face of block.faces) if(face.kind==='drawer'){
+    const previous=face.pull?.kind==='recessed' ? face.pull : undefined;
+    face.pull={kind:'recessed', form:'recess', milling:'edge-open', openEdge:'top', evidence:'brief',
+      ...(previous?.openEdge==='top' && previous.bbox && {bbox:previous.bbox}), basis:'Для пальцев требуется захват за верхнюю кромку ящика.'};
+  }
+}
+
+type Corners=NonNullable<Module['frontCorners']>;
+const cornerSides=(corners:Corners):('left'|'right')[]=>corners.sides??['left','right'];
+const radiusOn=(corner:Corners,side:'left'|'right')=>corner.sideRadiiMm?.[side]??corner.radiusMm;
+const roundMm=(mm:number)=>Math.round(mm*1000)/1000;
+
 export async function editCaseworkConstruction(
   input: WebTurnInput,
   read: () => Promise<FastPerception | undefined>,
@@ -245,12 +267,54 @@ export async function editCaseworkConstruction(
   // Ask vision once when the request needs the original reference or a new view.
   const compare = /референс|фото|снимк|изображен|по\s+вид|как\s+нарисовано/iu.test(input.text);
   const literal = readConstructionInstructions(input.text);
+  const feedback = readCaseworkFeedback(input.text);
+  const original = input.images[base.layout.visualImage-1];
+  const newImages = input.images.some(image=>image.source!=='project');
+  const savedBlock = base.layout.blocks[0];
+  const drawers = savedBlock.faces.filter(face=>face.kind==='drawer');
+  const functionalGrip = feedback.functionalGrip && drawers.length>0 &&
+    (drawers.every(face=>face.pull?.kind==='recessed') || /выемк|фрезер|врезн|интегрирован|торцев\p{L}*\s+захват/iu.test(input.text));
+  const existingCorners=input.current.modules.find(module=>module.frontCorners)?.frontCorners;
+  const adjustment=feedback.adjustment;
+  let requestedRadius=literal.frontCorners?.radiusMm;
+  if(existingCorners && adjustment && feedback.direction){
+    const radii=cornerSides(existingCorners).map(side=>radiusOn(existingCorners,side));
+    if(new Set(radii).size>1)return {kind:'clarify',execution:'local-parameters',
+      text:'У сторон корпуса разные радиусы ('+radii.join(' и ')+' мм). Укажите целевой радиус для каждой стороны или один общий размер.'};
+    const initial=existingCorners.radiusMm, grow=feedback.direction==='larger', sign=grow?1:-1;
+    requestedRadius=roundMm(adjustment.kind==='times' ? (grow?initial*adjustment.amount:initial/adjustment.amount) :
+      adjustment.kind==='fraction' ? initial*(1+sign*adjustment.amount) : initial+sign*adjustment.amount);
+    if(requestedRadius<.01 || requestedRadius>3000)return {kind:'clarify',execution:'local-parameters',
+      text:'При таком изменении получится радиус '+requestedRadius+' мм. Укажите рабочий радиус перехода корпуса в миллиметрах.'};
+  }
+  const compareCorners = !parameter && !newImages && feedback.matchCorners && !!existingCorners &&
+    savedBlock.frontCorners?.kind==='front-to-side' && requestedRadius===undefined &&
+    !/(?:только|лишь)\s+(?:на\s+)?(?:фасад|двер|створк)|(?:угл|кромк)\p{L}*\s+(?:полк|столешниц|сидень|створк)/iu.test(input.text);
+  let savedLayout=base.layout;
+  if(compareCorners && original?.source==='project' && original.data){
+    try{
+      savedLayout=await refineCaseworkCornerProfile(savedLayout,Buffer.from(original.data,'base64'));
+    }catch{
+      // An old attachment may no longer decode. A saved, verified calibration is still usable.
+      if(!savedBlock.frontCorners?.photoProfile)return {kind:'clarify',execution:'local-parameters',
+        text:'Не удалось открыть исходное фото для измерения боковин. Приложите общий вид или укажите нужный радиус в миллиметрах.'};
+    }
+  }
+  const measuredCorners=compareCorners ? savedLayout.blocks[0].frontCorners?.photoProfile : undefined;
+  if(compareCorners && !measuredCorners && !original && feedback.direction)
+    return {kind:'clarify',execution:'local-parameters',
+      text:'Сейчас радиус перехода '+existingCorners.radiusMm+' мм. На сохранённой разметке нет масштаба ширины щеки. Укажите новый радиус или приложите вид, на котором видны обе её границы.'};
+  // A fabrication instruction plus a measurable reference can be solved even when
+  // the employee describes what failed instead of naming a CAD command or part id.
+  const locallyCovered = !newImages && !full && !what.hooks && !what.pocket && !what.mounting &&
+    (functionalGrip || !!measuredCorners || (requestedRadius!==undefined && !!existingCorners)) && (!what.pulls || functionalGrip || literal.pulls.length>0) &&
+    (!what.corners || measuredCorners || requestedRadius!==undefined);
   const removePulls =
     /(?:убери(?:те)?|удали(?:те)?|сними(?:те)?|без|не\s+(?:нужны|должно\s+быть))\s+(?:(?:все|отдельн|внешн|наружн|накладн|выступающ)\p{L}*\s+){0,3}руч(?:ек|к\p{L}*)/iu.test(
       input.text,
     );
   const examine =
-    !parameter &&
+    !parameter && !locallyCovered &&
     input.images.length > 0 &&
     (compare ||
       full ||
@@ -260,6 +324,7 @@ export async function editCaseworkConstruction(
     !examine &&
     !parameter &&
     !sizeOnly &&
+    !locallyCovered &&
     !removePulls &&
     !literal.pulls.length &&
     !literal.mounting &&
@@ -267,7 +332,7 @@ export async function editCaseworkConstruction(
     !literal.frontCorners
   )
     return;
-  let layout = base.layout,
+  let layout = savedLayout,
     observed = false;
   if (examine) {
     let observation: FastPerception | undefined;
@@ -296,13 +361,27 @@ export async function editCaseworkConstruction(
   layout = applyConstructionInstructions(layout, input.text);
   const saved = untouched.blocks[0],
     edited = layout.blocks[0];
-  if (!what.corners) edited.frontCorners = saved.frontCorners;
+  if (!what.corners) {
+    edited.frontCorners = saved.frontCorners;
+    if(existingCorners && !existingCorners.sideRadiiMm && edited.frontCorners && !edited.frontCorners.photoProfile && edited.frontCorners.radiusMm===undefined)
+      edited.frontCorners = {...edited.frontCorners,radiusMm:existingCorners.radiusMm};
+  }
   if (!what.mounting) edited.mounting = saved.mounting;
   if (!what.pocket) {
     edited.pockets = saved.pockets;
     layout.accessories = untouched.accessories;
   }
   if (!what.pulls) edited.faces = saved.faces;
+  if(functionalGrip)applyReachableDrawerPulls(edited);
+  if(requestedRadius!==undefined && existingCorners && edited.frontCorners?.kind==='front-to-side'){
+    Object.assign(edited.frontCorners,{radiusMm:requestedRadius,evidence:'brief',quote:input.text.slice(0,180)});
+  }
+  if(measuredCorners && feedback.direction && edited.frontCorners){
+    // A new comparison explicitly supersedes a previously chosen numerical radius.
+    delete edited.frontCorners.radiusMm;
+    delete edited.frontCorners.quote;
+    edited.frontCorners.evidence='visual';
+  }
   if (removePulls) {
     const drawerOnly = /ящик/iu.test(input.text) && !/створк|двер/iu.test(input.text);
     const doorOnly = /створк|двер/iu.test(input.text) && !/ящик/iu.test(input.text);
@@ -311,7 +390,6 @@ export async function editCaseworkConstruction(
       if (f.pull && ['edge', 'knob', 'bar'].includes(f.pull.kind)) delete f.pull;
     }
   }
-  const original = input.images[base.layout.visualImage - 1];
   if (original?.source === 'project' && original.data && (what.pulls || what.hooks || what.pocket))
     layout = await refineConstructionDetails(layout, Buffer.from(original.data, 'base64'), {
       pulls: what.pulls,
@@ -320,12 +398,13 @@ export async function editCaseworkConstruction(
       notes: base.notes,
     });
   if (parameter) {
-    if (parameter.kind === 'radius' && edited.frontCorners)
-      Object.assign(edited.frontCorners, { radiusMm: parameter.mm, evidence: 'brief', quote: input.text });
-    if (parameter.kind === 'gap' && edited.mounting)
-      Object.assign(edited.mounting, { floorElevationMm: parameter.mm, evidence: 'brief', quote: input.text });
+    const target=layout.blocks[0];
+    if (parameter.kind === 'radius' && target.frontCorners)
+      Object.assign(target.frontCorners, { radiusMm: parameter.mm, evidence: 'brief', quote: input.text });
+    if (parameter.kind === 'gap' && target.mounting)
+      Object.assign(target.mounting, { floorElevationMm: parameter.mm, evidence: 'brief', quote: input.text });
     if (parameter.kind === 'pocket') {
-      const pocket = edited.pockets?.find((p) => p.shape === 'inset');
+      const pocket = target.pockets?.find((p) => p.shape === 'inset');
       if (pocket) Object.assign(pocket, { setbackMm: parameter.mm, evidence: 'brief', quote: input.text });
     }
   }
@@ -351,11 +430,8 @@ export async function editCaseworkConstruction(
   };
   const block = layout.blocks[0],
     turned = Math.abs(block.dimensions?.yaw ?? 0) % 180 === 90;
-  const expected: Vec3 = [
-    changed.width ?? outer[turned ? 2 : 0],
-    changed.height ?? outer[1],
-    changed.depth ?? outer[turned ? 0 : 2],
-  ];
+  const expected: Vec3 = [roundMm(changed.width ?? outer[turned ? 2 : 0]),roundMm(changed.height ?? outer[1]),
+    roundMm(changed.depth ?? outer[turned ? 0 : 2])];
   const requestText = 'Габариты изделия ' + expected.join(' × ') + ' мм.';
   const brief = base.brief.trim() + '\n' + input.text.trim();
   let source: CaseworkInput = { ...base, brief, requestText, layout };
@@ -400,6 +476,15 @@ export async function editCaseworkConstruction(
   }
   const after = compileScene(result.spec),
     actual = extents(after);
+  if(feedback.direction && existingCorners && what.corners){
+    const next=result.spec.modules.find(module=>module.frontCorners)?.frontCorners;
+    const sign=feedback.direction==='larger'?1:-1;
+    if(!next || cornerSides(existingCorners).some(side=>sign*(radiusOn(next,side)-radiusOn(existingCorners,side))<.005)){
+      const sizes=cornerSides(existingCorners).map(side=>radiusOn(existingCorners,side));
+      return {kind:'clarify',execution:observed?'fast-casework':'local-parameters',
+        text:'Текущий радиус '+[...new Set(sizes)].join(' / ')+' мм. По границам видимой щеки дальнейшее изменение в эту сторону не подтверждается. Какой радиус задать в миллиметрах?'};
+    }
+  }
   if (
     !sameSize(actual, turned ? [expected[2], expected[1], expected[0]] : expected) ||
     mechanisms(before) !== mechanisms(after)
