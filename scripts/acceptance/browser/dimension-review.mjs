@@ -176,7 +176,10 @@ async function exercise(browser, base, width) {
     const ordinary = chat.getByRole('textbox', { name: 'Сообщение', exact: true });
     await ordinary.fill('Сохраняю работу в другом проекте.');
     await chat.getByRole('button', { name: 'Отправить сообщение', exact: true }).click();
-    await chat.getByText('Сохраняю работу в другом проекте.', { exact: true }).waitFor();
+    // The composer still contains the submitted text while its IndexedDB draft is cleared.
+    const savedMessage = chat.locator('article.user-message:not(.unconfirmed-message)').getByText('Сохраняю работу в другом проекте.', { exact: true });
+    await savedMessage.waitFor();
+    assert.equal(await savedMessage.count(), 1);
     assert.equal(cabinet.pending, true);
     releaseCorrection();
     await open(/Проект размеров/u);
