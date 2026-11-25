@@ -7,7 +7,8 @@ import { ProjectHeading } from './ProjectHeading';
 import type { CameraAngle } from './three-assets';
 import type { Project, Revision } from './types';
 
-const ModelView = lazy(() => import('./ModelView'));
+export const loadModelView = () => import('./ModelView');
+const ModelView = lazy(loadModelView);
 const RenderView = lazy(() => import('./RenderView'));
 const tabs = [
   { id: 'model', label: '3D', icon: Box },

@@ -20,7 +20,7 @@ const reviewSubmission = (review: Pick<DimensionReview, 'id' | 'version'>, revie
 
 function AttachmentThumb({ file, onOpen }: { file: Attachment; onOpen: (file: Attachment) => void }) {
   return <button className="attachment-thumb" type="button" aria-label={`Открыть ${file.name}`} title={file.name} onClick={() => onOpen(file)}>
-    <img src={file.url} alt={file.name} loading="lazy" />
+    <img src={file.url} alt={file.name} loading="lazy" decoding="async" fetchPriority="low" />
   </button>;
 }
 

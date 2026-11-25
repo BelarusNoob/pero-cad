@@ -1,5 +1,5 @@
-import { LineSegments, LoadingManager, Mesh, Texture } from 'three';
-import type { Material, Object3D } from 'three';
+import { LoadingManager, Texture } from 'three';
+import type { BufferGeometry, LineSegments, Material, Mesh, Object3D } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import type { Vec3 } from './types';
 
@@ -28,15 +28,18 @@ export async function loadLocalGlb(url: string, signal: AbortSignal) {
 }
 
 export function disposeScene(root: Object3D, sharedMaterials?: ReadonlySet<Material>) {
+  const geometries = new Set<BufferGeometry>();
   const materials = new Set<Material>();
   const textures = new Set<Texture>();
   const bitmaps = new Set<ImageBitmap>();
-  root.traverse(object => {
-    if (!(object instanceof Mesh || object instanceof LineSegments)) return;
-    object.geometry.dispose();
+  root.traverse(node => {
+    const object = node as Mesh & LineSegments;
+    if (!object.isMesh && !object.isLineSegments) return;
+    geometries.add(object.geometry);
     const collection: Material[] = Array.isArray(object.material) ? object.material : [object.material];
     for (const material of collection) if (!sharedMaterials?.has(material)) materials.add(material);
   });
+  for (const geometry of geometries) geometry.dispose();
   for (const material of materials) {
     for (const value of Object.values(material)) if (value instanceof Texture) textures.add(value);
     material.dispose();

@@ -420,6 +420,13 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     }
     const artifact = await store.artifact(owner, id(request.params.id, 'Проект не найден.'), id(request.params.revisionId, 'Редакция не найдена.'), kind);
     if (kind === 'bazis') reply.header('Content-Disposition', disposition(artifact.name, artifact.number));
+    if (kind === 'glb' && Buffer.isBuffer(artifact.data)) {
+      const etag = `"${digest(artifact.data)}"`;
+      reply.header('ETag', etag).header('Cache-Control', 'private, no-cache').header('Vary', 'Cookie');
+      const previous = request.headers['if-none-match'];
+      if (previous?.split(',').some(value => value.trim() === '*' || value.trim().replace(/^W\//u, '') === etag))
+        return reply.code(304).send();
+    }
     return reply.type(artifact.contentType).send(artifact.data);
   });
 

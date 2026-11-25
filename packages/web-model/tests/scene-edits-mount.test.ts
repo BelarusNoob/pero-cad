@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { Box3, Matrix4, Quaternion, Vector3 } from 'three';
 import { framePoint } from '../src/frames.js';
 import { compileWebModel, webSpecSchema } from '../src/index.js';
 import { setLibraryHandlePlacement } from '../src/library.js';
@@ -15,6 +16,32 @@ const solid = (scene: Scene, id: string) => scene.solids!.find((s) => s.id === i
 
 function near(actual: Vec3, expected: Vec3) {
   for (let axis = 0; axis < 3; axis++) expect(actual[axis]).toBeCloseTo(expected[axis], 7);
+}
+
+function worldVertices(glb: Buffer, partId: string) {
+  const jsonEnd = 20 + glb.readUInt32LE(12);
+  const doc = JSON.parse(glb.toString('utf8', 20, jsonEnd));
+  let index = doc.nodes.findIndex((node: { extras?: { partId?: string } }) => node.extras?.partId === partId);
+  const mesh = doc.meshes[doc.nodes[index].mesh];
+  const world = new Matrix4();
+  while (index >= 0) {
+    const node = doc.nodes[index];
+    const local = node.matrix ? new Matrix4().fromArray(node.matrix) : new Matrix4().compose(
+      new Vector3(...(node.translation ?? [0, 0, 0])), new Quaternion(...(node.rotation ?? [0, 0, 0, 1])),
+      new Vector3(...(node.scale ?? [1, 1, 1])),
+    );
+    world.premultiply(local);
+    index = doc.nodes.findIndex((parent: { children?: number[] }) => parent.children?.includes(index));
+  }
+  return mesh.primitives.flatMap((primitive: { attributes: { POSITION: number } }) => {
+    const accessor = doc.accessors[primitive.attributes.POSITION];
+    const start = jsonEnd + 8 + doc.bufferViews[accessor.bufferView].byteOffset;
+    return Array.from({ length: accessor.count }, (_, vertex) => {
+      const offset = start + vertex * 12;
+      return new Vector3(glb.readFloatLE(offset), glb.readFloatLE(offset + 4), glb.readFloatLE(offset + 8))
+        .applyMatrix4(world).multiplyScalar(1000);
+    });
+  }) as Vector3[];
 }
 
 const fixture = webSpecSchema.parse({
@@ -56,7 +83,7 @@ const savedEdit = webSpecSchema.parse({ ...fixture, objectEdits: [operation] });
 
 describe('Перенос крепления с присадкой', () => {
   it('сдвигает тела и отверстия в локальных UV, сохраняя петлю и форму GLB', () => {
-    const before = compileScene(fixture);
+    const { scene: before, glb: previousGlb } = compileWebModel(fixture);
     const { scene, glb } = compileWebModel(savedEdit);
     const host = panel(scene, 'host/panel');
     expect(host.frame).toEqual(panel(before, host.id).frame);
@@ -72,11 +99,24 @@ describe('Перенос крепления с присадкой', () => {
     expect(scene.motions).toEqual(before.motions);
     expect(compileScene(webSpecSchema.parse(JSON.parse(JSON.stringify(savedEdit))))).toEqual(scene);
 
-    const index = JSON.parse(glb.toString('utf8', 20, 20 + glb.readUInt32LE(12)));
-    const node = index.nodes.find((entry: { extras?: { partId?: string } }) => entry.extras?.partId === first.id);
-    const attribute = index.accessors[index.meshes[node.mesh].primitives[0].attributes.POSITION];
-    expect(attribute.min).toEqual([212, 167, 18].map((mm) => Math.fround(mm / 1000)));
-    expect(attribute.max).toEqual([218, 173, 30].map((mm) => Math.fround(mm / 1000)));
+    const toleranceMm = .00005;
+    for (const [index, id] of ['mount-0/solid', 'mount-1/solid', 'bolt/solid'].entries()) {
+      const actual = worldVertices(glb, id);
+      const delta = new Vector3(-15, 20, 0);
+      const previous = worldVertices(previousGlb, id);
+      expect(actual).toHaveLength(previous.length);
+      expect(actual.every((point, i) => point.distanceTo(previous[i].add(delta)) < toleranceMm)).toBe(true);
+      if (index < 2) {
+        const bounds = new Box3().setFromPoints(actual);
+        expect(bounds.min.distanceTo(new Vector3(212, 167 + index * 80, 18))).toBeLessThan(toleranceMm);
+        expect(bounds.max.distanceTo(new Vector3(218, 173 + index * 80, 30))).toBeLessThan(toleranceMm);
+      }
+    }
+    const board = worldVertices(glb, host.id);
+    for (const { center, diameter } of host.holes) {
+      const lip = new Vector3(...framePoint(host.frame!, [center[0] + diameter / 2, center[1], 18]));
+      expect(board.some(point => point.distanceTo(lip) < toleranceMm)).toBe(true);
+    }
   });
 
   it('отклоняет недостающую, несовместимую и повреждающую присадку целиком', () => {

@@ -11,6 +11,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { changeWebMaterial, compileWebModel, materialOptions, PREVIEW_VERSION, revisionReferenceImages, webSpecSchema, type WebTurnInput, type WebTurnResult } from '@bazis/web-model';
 import { buildApp } from '../../apps/api/src/app.js';
 import { ActivityFeed, type ActivitySnapshot } from '../../apps/api/src/web/activity.js';
+import { archivedPreviewTextures } from '../../apps/api/src/web/bazis-package.js';
 import { digest, WebStore } from '../../apps/api/src/web/storage.js';
 import { LEGACY_GLM_MODEL, type Job, type WebModelChoice } from '../../apps/api/src/web/types.js';
 
@@ -243,13 +244,41 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
     expect(firstFile.subarray(0, 4).toString()).toBe('BZ85');
     expect((await send('GET', firstRevision.bazis.url, bob)).statusCode).toBe(404);
     expect((await send('GET', firstRevision.glb.url, alice)).rawPayload.subarray(0, 4).toString()).toBe('glTF');
-    const oldPreview=Buffer.from('glTF legacy preview sample');
-    await pool.query('UPDATE web_revisions SET preview_version=1, glb=$2 WHERE id=$1',[firstRevision.id,oldPreview]);
-    const repaired=await send('GET',firstRevision.glb.url,alice);
-    expect(repaired.rawPayload.subarray(0,4).toString()).toBe('glTF');
-    expect(repaired.rawPayload.length).toBeGreaterThan(oldPreview.length);
-    expect((await send('GET',firstRevision.glb.url,bob)).statusCode).toBe(404);
-    const preserved=await pool.query('SELECT glb,b3d FROM web_revisions WHERE id=$1',[firstRevision.id]);
+    const oldPreview = Buffer.from('glTF legacy preview sample');
+    await pool.query('UPDATE web_revisions SET preview_version=1, glb=$2 WHERE id=$1', [firstRevision.id, oldPreview]);
+    const queries = vi.spyOn(pool, 'query');
+    try {
+      const [repaired, concurrent] = await Promise.all([
+        send('GET', firstRevision.glb.url, alice),
+        send('GET', firstRevision.glb.url, alice),
+      ]);
+      expect(repaired.statusCode).toBe(200);
+      expect(repaired.rawPayload.subarray(0, 4).toString()).toBe('glTF');
+      expect(repaired.rawPayload.length).toBeGreaterThan(oldPreview.length);
+      expect(concurrent.rawPayload).toEqual(repaired.rawPayload);
+      const cache = await pool.query('SELECT version,glb FROM web_derived_previews WHERE revision_id=$1', [firstRevision.id]);
+      expect(cache.rows).toEqual([{ version: PREVIEW_VERSION, glb: repaired.rawPayload }]);
+      const sourceQueries = queries.mock.calls.flatMap(([sql], index) => typeof sql === 'string' && sql.includes('AS archived')
+        ? [queries.mock.results[index].value as Promise<pg.QueryResult<{ scene: unknown }>>] : []);
+      const sources = await Promise.all(sourceQueries);
+      expect(sources.filter(source => source.rows[0]?.scene)).toHaveLength(1);
+
+      queries.mockClear();
+      expect(repaired.headers['cache-control']).toBe('private, no-cache');
+      expect(repaired.headers.vary).toBe('Cookie');
+      expect(repaired.headers.etag).toMatch(/^"[a-f0-9]{64}"$/u);
+      const conditional = { 'if-none-match': String(repaired.headers.etag) };
+      const unchanged = await send('GET', firstRevision.glb.url, alice, undefined, conditional);
+      expect(unchanged.statusCode).toBe(304);
+      expect(unchanged.rawPayload).toHaveLength(0);
+      expect((await send('GET', firstRevision.glb.url, alice)).rawPayload).toEqual(repaired.rawPayload);
+      expect((await send('GET', firstRevision.glb.url, bob, undefined, conditional)).statusCode).toBe(404);
+      expect((await send('GET', firstRevision.glb.url, undefined, undefined, conditional)).statusCode).toBe(401);
+      expect(queries.mock.calls.some(([sql]) => typeof sql === 'string' && sql.includes('AS archived'))).toBe(false);
+    } finally {
+      queries.mockRestore();
+    }
+    const preserved = await pool.query('SELECT glb,b3d FROM web_revisions WHERE id=$1', [firstRevision.id]);
     expect(preserved.rows[0].glb).toEqual(oldPreview);
     expect(preserved.rows[0].b3d).toEqual(firstFile);
 
@@ -604,7 +633,7 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
     expect(saved.b3d).toEqual(oldB3d);
   });
 
-  it('сохраняет архивный GLB и PNG в ZIP после удаления внешней текстуры из каталога', async () => {
+  it('сохраняет PNG в обновлённом предпросмотре и архивном ZIP после удаления текстуры из каталога', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'pero-archive-texture-'));
     const texturePath = join(directory, 'Контрольная.png');
     vi.stubEnv('PERO_TEXTURE_DIR', directory);
@@ -631,8 +660,10 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       await pool.query('UPDATE web_revisions SET preview_version=$2 WHERE id=$1', [revision.id, PREVIEW_VERSION - 1]);
       const preview = await send('GET', revision.glb.url, alice);
       expect(preview.statusCode).toBe(200);
-      expect(preview.rawPayload).toEqual(savedGlb);
-      expect((await pool.query('SELECT revision_id FROM web_derived_previews WHERE revision_id=$1', [revision.id])).rowCount).toBe(0);
+      expect(archivedPreviewTextures(preview.rawPayload)?.get(imageId)?.bytes).toEqual(bytes);
+      expect((await pool.query('SELECT version FROM web_derived_previews WHERE revision_id=$1', [revision.id])).rows)
+        .toEqual([{ version: PREVIEW_VERSION }]);
+      expect((await pool.query('SELECT glb FROM web_revisions WHERE id=$1', [revision.id])).rows[0].glb).toEqual(savedGlb);
 
       const archive = await send('GET', revision.bazis.packageUrl, alice);
       expect(archive.statusCode).toBe(200);
@@ -643,6 +674,21 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       expect(assignment.nativeMat).toContain('[appearance-');
       expect(Buffer.from(files[assignment.textureFile])).toEqual(bytes);
       expect(Buffer.from(files['model.b3d'])).toEqual((await send('GET', revision.bazis.url, alice)).rawPayload);
+
+      // A valid archive without a trustworthy alias must keep its actual texture binding.
+      const unlabelled = Buffer.from(savedGlb);
+      const textureName = '"name":"' + imageId + '"';
+      const offset = unlabelled.indexOf(textureName, 20, 'utf8');
+      expect(offset).toBeGreaterThan(20);
+      unlabelled.write('x'.repeat(imageId.length), offset + '"name":"'.length, 'utf8');
+      expect(archivedPreviewTextures(unlabelled)?.has(imageId)).toBe(false);
+      await writeFile(texturePath, bytes);
+      await pool.query('DELETE FROM web_derived_previews WHERE revision_id=$1', [revision.id]);
+      await pool.query('UPDATE web_revisions SET glb=$2 WHERE id=$1', [revision.id, unlabelled]);
+      const fallback = await send('GET', revision.glb.url, alice);
+      expect(fallback.statusCode).toBe(200);
+      expect(fallback.rawPayload).toEqual(unlabelled);
+      expect((await pool.query('SELECT version FROM web_derived_previews WHERE revision_id=$1', [revision.id])).rowCount).toBe(0);
     } finally {
       controlledPlan = undefined;
       vi.unstubAllEnvs();

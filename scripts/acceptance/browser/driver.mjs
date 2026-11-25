@@ -484,6 +484,8 @@ export async function runBrowserAcceptance(config, invite, report) {
       report.chatResilience = await verifyChatResilience(browser, config.base);
       const { verifyDimensionReview } = await import('./dimension-review.mjs');
       report.dimensionReview = await verifyDimensionReview(browser, config.base);
+      const { verifyProgressiveViewer } = await import('./viewer-paint.mjs');
+      report.viewerFirstFrame = await verifyProgressiveViewer(browser, config.base);
     }
   } finally {
     await browser.close();

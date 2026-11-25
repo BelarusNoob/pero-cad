@@ -1,4 +1,4 @@
-import { Box, Check, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, Mouse, RotateCcw, Ruler, TriangleAlert } from 'lucide-react';
+import { Box, Check, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, TriangleAlert } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { millimetres, count } from './format';
 import { bounds, floorY, groupHierarchy, partGroup, sceneParts, views } from './geometry';
@@ -6,7 +6,7 @@ import type { View } from './geometry';
 import { PartActions } from './PartActions';
 import { sceneMotions } from './motions';
 import { createViewer } from './three-viewer';
-import type { DisplayOptions, PanelStyle, ViewerDimensions, ViewerPick } from './three-viewer';
+import type { DisplayOptions, PanelStyle, ViewerDimensions, ViewerPick, ViewerState } from './three-viewer';
 import type { CameraAngle } from './three-assets';
 import type { Motion, Revision } from './types';
 import { setMechanismOpen, type MotionTargets } from './viewer-motion';
@@ -25,7 +25,10 @@ type Menu = 'groups' | 'parts' | ViewerPick;
 export default function ModelView({ revision, dark, onExport, onAngle }: {
   revision: Revision; dark: boolean; onExport: () => void; onAngle: (id: string, angle: CameraAngle) => void;
 }) {
-  const scene = revision.scene;
+  const glbUrl = revision.glb?.url;
+  const hasScene = Boolean(revision.scene);
+  // A published revision is immutable. Chat polling may deserialize the same scene repeatedly.
+  const scene = useMemo(() => revision.scene, [revision.id, glbUrl, hasScene]);
   const [view, setView] = useState<View>('iso');
   const [dimensions, setDimensions] = useState(true);
   const [panelStyle, setPanelStyle] = useState<PanelStyle>('color');
@@ -36,7 +39,8 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
   const [menu, setMenu] = useState<Menu>();
   const [motionTargets, setMotionTargets] = useState<MotionTargets>(() => new Map());
   const [poseDimensions, setPoseDimensions] = useState<ViewerDimensions>();
-  const [unavailable, setUnavailable] = useState(false);
+  const [viewer, setViewer] = useState<ViewerState>({ phase: 'loading', parts: 0 });
+  const unavailable = viewer.phase === 'unavailable' || viewer.phase === 'failed';
   const cameraHost = useRef<HTMLDivElement>(null);
   const dimensionsOverlay = useRef<HTMLCanvasElement>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
@@ -80,10 +84,10 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
     const overlay = dimensionsOverlay.current;
     if (!host || !overlay || !scene || parts.length === 0 || unavailable) return;
     try {
-      const instance = createViewer(host, overlay, scene, revision.glb?.url, motions, settings.current, pick => {
+      const instance = createViewer(host, overlay, scene, glbUrl, motions, settings.current, pick => {
         setSelected(pick?.id);
         setMenu(pick);
-      }, setPoseDimensions, () => setUnavailable(true));
+      }, setPoseDimensions, setViewer);
       controller.current = instance;
       return () => {
         onAngle(revision.id, instance.angle());
@@ -91,9 +95,9 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
         instance.close();
       };
     } catch {
-      setUnavailable(true);
+      setViewer({ phase: 'unavailable', parts: 0 });
     }
-  }, [scene, parts, motions, revision.id, revision.glb?.url, unavailable, onAngle]);
+  }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle]);
 
   useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets]);
 
@@ -130,7 +134,7 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
   }
 
   if (!scene || !parts.length) return <div className="empty-state"><Box size={32} /><h2>Модель ещё не создана</h2><p>Опишите изделие в переписке, чтобы собрать первую редакцию.</p></div>;
-  if (unavailable) return <div className="empty-state"><Box size={29} /><h2>3D недоступно в браузере</h2>
+  if (unavailable) return <div className="empty-state"><Box size={29} /><h2>{viewer.phase === 'failed' ? '3D-модель не загрузилась' : '3D недоступно в браузере'}</h2>
     {size && <p>Габариты Ш × В × Г {size.map(millimetres).join(' × ')} мм</p>}
     {revision.bazis?.status === 'ready' && <button type="button" className="button secondary" onClick={onExport}><Download size={16} /> В Базис</button>}
   </div>;
@@ -147,8 +151,11 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
       <span className="sr-only" role="status" aria-live="polite">Открыто {openCount} из {motions.length}</span></>}
     </div>
     <div className="viewport">
-      <div className="viewport-host" ref={cameraHost} aria-label="Интерактивная 3D-модель" />
+      <div className="viewport-host" ref={cameraHost} aria-label="Интерактивная 3D-модель" data-model-phase={viewer.phase} data-rendered-parts={viewer.parts} />
       <canvas className="dimension-canvas" ref={dimensionsOverlay} aria-hidden="true" />
+      {(viewer.phase === 'preview' || viewer.phase === 'loading') && <div className="viewport-load" role="status"><LoaderCircle size={14} className="spin" />Загружаем полную 3D-модель…</div>}
+      {viewer.phase === 'limited' && <div className="viewport-load"><span role="status"><TriangleAlert size={14} />Упрощённая модель</span>
+        {glbUrl && <button type="button" className="text-action" onClick={() => controller.current?.loadFullModel()}>Повторить загрузку</button>}</div>}
       <div className="viewport-toolbar">
         <div className="view-segment" aria-label="Виды модели">
           {views.map(option => <button key={option.id} type="button" aria-pressed={view === option.id} onClick={() => changeView(option.id)}>{option.label}</button>)}

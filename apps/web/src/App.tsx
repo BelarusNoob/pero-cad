@@ -5,7 +5,7 @@ import { Chat } from './Chat';
 import { clearTabChatDrafts, loadChatDraft, removeChatDraft, saveChatDraft } from './chat-draft';
 import { Dialog } from './Dialog';
 import { Brand, ProjectList } from './ProjectList';
-import { Workspace } from './Workspace';
+import { Workspace, loadModelView } from './Workspace';
 import type { WorkspaceTab } from './Workspace';
 import type { ChatSubmission, FailedTurn, Project, ProjectSummary, Session, UnconfirmedSend } from './types';
 
@@ -271,6 +271,11 @@ export function App() {
     void pollList(true);
     return () => { abort.abort(); window.clearTimeout(timer); window.removeEventListener('online', connected); };
   }, [session, navigate, reload, failRead, storeProject]);
+
+  // Fetch the viewer code alongside the project data on a cold entry into 3D.
+  useEffect(() => {
+    if (route.project && session?.authenticated && tab === 'model') void loadModelView().catch(() => {});
+  }, [route.project, session?.authenticated, tab]);
 
   useEffect(() => {
     if (!route.project || !session?.authenticated || current.current?.id === route.project) return;

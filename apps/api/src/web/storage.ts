@@ -3,13 +3,14 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
-import { isRetryText, listTextureAssets, makeGlb, needsDimensionReviewImages, previewScene, PREVIEW_VERSION, readDimensionCorrections,
+import { isRetryText, needsDimensionReviewImages, previewScene, PREVIEW_VERSION, readDimensionCorrections,
   revisionReferenceImages } from '@bazis/web-model';
 import type { DimensionGroup, DimensionReviewDraft, ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
 import type { DimensionReview, DimensionReviewCommand, DimensionReviewContext, DimensionReviewState, Estimate, History, Job, Outcome,
   PublicDimensionGroup, ReferenceMode, ReviewAttachment, Scene, Upload, WebModelSelection, WebSpec, WorkRequest } from './types.js';
+import { deriveViewerPreview } from './viewer-preview.js';
 
 const DEMO_KEY = 'initial-demo';
 const NEED_MODEL = Symbol('need model selection');
@@ -180,6 +181,9 @@ function publicTurnError(error: string | null | undefined): string | undefined {
 }
 
 export class WebStore {
+  private readonly previewFlights = new Map<string, Promise<Buffer>>();
+  private previewTail: Promise<unknown> = Promise.resolve();
+
   constructor(private readonly pool: Pool) {}
 
   async createSession(hash: string, session: Session, maxAge: number, replaceHash?: string): Promise<void> {
@@ -586,37 +590,50 @@ export class WebStore {
 
   async artifact(ownerKey: string, projectId: string, revisionId: string, kind: ArtifactKind) {
     const [field, contentType] = artifactFields[kind];
-    const glb=kind==='glb';
-    const selection=glb?'CASE WHEN r.preview_version=$4 THEN r.glb ELSE cache.glb END':'r.'+field;
+    const isViewerAsset = kind === 'glb';
+    const selection = isViewerAsset ? 'CASE WHEN r.preview_version=$4 THEN r.glb ELSE cache.glb END' : `r.${field}`;
+    const values = isViewerAsset ? [revisionId, projectId, ownerKey, PREVIEW_VERSION] : [revisionId, projectId, ownerKey];
     const result = await this.pool.query<ProjectRow & {
-      number: number; spec?: WebSpec; scene?: Scene; archived_glb?: Buffer; content: Buffer | Scene | Estimate;
+      number: number; spec?: WebSpec; content: Buffer | Scene | Estimate | null;
     }>(
-      `SELECT p.name,r.number,${selection} AS content
-         ${glb?',CASE WHEN r.preview_version<>$4 AND cache.glb IS NULL THEN r.scene END AS scene':''}
-         ${glb?',CASE WHEN r.preview_version<>$4 AND cache.glb IS NULL THEN r.glb END AS archived_glb':''}
-         ${kind==='scene'?',r.spec':''}
+      `SELECT p.name,r.number,${selection} AS content${kind === 'scene' ? ',r.spec' : ''}
        FROM web_revisions r JOIN web_projects p ON p.id=r.project_id
-       ${glb?'LEFT JOIN web_derived_previews cache ON cache.revision_id=r.id AND cache.version=$4':''}
-       WHERE r.id=$1 AND p.id=$2 AND p.owner_key=$3`,glb?[revisionId, projectId, ownerKey,PREVIEW_VERSION]:[revisionId, projectId, ownerKey],
+       ${isViewerAsset ? 'LEFT JOIN web_derived_previews cache ON cache.revision_id=r.id AND cache.version=$4' : ''}
+       WHERE r.id=$1 AND p.id=$2 AND p.owner_key=$3`, values,
     );
     const row = result.rows[0];
     if (!row) throw new WebError(404, 'Редакция не найдена.');
-    if (glb && row.scene) {
-      const external = row.scene.materials.flatMap(({ texture }) =>
-        texture?.image.startsWith('texture-') ? [texture.image] : []);
-      const available = external.length ? new Set(listTextureAssets().map(({ id }) => id)) : undefined;
-      if (available && external.some((id) => !available.has(id))) {
-        row.content = row.archived_glb!;
-      } else {
-        row.content = makeGlb(row.scene);
-        await this.pool.query(
-          'INSERT INTO web_derived_previews(revision_id,version,glb) VALUES($1,$2,$3) ON CONFLICT DO NOTHING',
-          [revisionId, PREVIEW_VERSION, row.content],
-        );
-      }
-    }
-    if(kind==='scene'&&row.spec)row.content=previewScene(row.content as Scene,row.spec);
+    if (isViewerAsset && !row.content) row.content = await this.viewerPreview(ownerKey, projectId, revisionId);
+    if (kind === 'scene' && row.spec) row.content = previewScene(row.content as Scene, row.spec);
     return { contentType, data: row.content, name: artifactName(row, row.number, kind), number: row.number };
+  }
+
+  private viewerPreview(ownerKey: string, projectId: string, revisionId: string) {
+    // The caller already scoped the revision to its owner. One cold request per revision and one renderer per process.
+    const pending = this.previewFlights.get(revisionId);
+    if (pending) return pending;
+    const task = this.previewTail.then(async () => {
+      const result = await this.pool.query<{ current: Buffer | null; archived: Buffer | null; scene: Scene | null }>(
+        `SELECT cache.glb AS current,CASE WHEN cache.glb IS NULL THEN r.glb END AS archived,
+                CASE WHEN cache.glb IS NULL THEN r.scene END AS scene
+         FROM web_revisions r JOIN web_projects p ON p.id=r.project_id
+         LEFT JOIN web_derived_previews cache ON cache.revision_id=r.id AND cache.version=$4
+         WHERE r.id=$1 AND p.id=$2 AND p.owner_key=$3`, [revisionId, projectId, ownerKey, PREVIEW_VERSION],
+      );
+      const source = result.rows[0];
+      if (!source) throw new WebError(404, 'Редакция не найдена.');
+      if (source.current) return source.current;
+      if (!source.scene || !source.archived) throw new WebError(422, 'Предпросмотр редакции недоступен.');
+      let derived: Buffer;
+      try { derived = await deriveViewerPreview(source.scene, source.archived); }
+      catch { return source.archived; }
+      await this.pool.query(`INSERT INTO web_derived_previews(revision_id,version,glb)
+        SELECT id,$2,$3 FROM web_revisions WHERE id=$1 ON CONFLICT DO NOTHING`, [revisionId, PREVIEW_VERSION, derived]);
+      return derived;
+    }).finally(() => this.previewFlights.delete(revisionId));
+    this.previewFlights.set(revisionId, task);
+    this.previewTail = task.catch(() => undefined);
+    return task;
   }
 
   async bazisPackageSource(ownerKey: string, projectId: string, revisionId: string) {

@@ -30,7 +30,7 @@ import { deriveMotions } from './motion.js';
 import { libraryInstance } from './library.js';
 import type { Scene, WebSpec } from './spec.js';
 
-export const PREVIEW_VERSION = 3;
+export const PREVIEW_VERSION = 4;
 export { makeGlb };
 export { listTextureAssets } from './texture-library.js';
 export function previewScene(scene: Scene, spec: WebSpec): Scene {

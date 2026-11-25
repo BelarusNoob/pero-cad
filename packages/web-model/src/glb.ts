@@ -16,6 +16,11 @@ function position(frame: Frame, x: number, y: number, z: number): Vec3 {
     frame.origin[2] + z + w * tz + a * ty - b * tx,
   ];
 }
+function pointInFrame(point: Vec3, frame: Frame): Vec3 {
+  const [x, y, z, w] = frame.rotation;
+  return position({ origin: [0, 0, 0], rotation: [-x, -y, -z, w] },
+    point[0] - frame.origin[0], point[1] - frame.origin[1], point[2] - frame.origin[2]);
+}
 function triangle(mesh: MeshData, a: Vec3, b: Vec3, c: Vec3, reverse: boolean) {
   if (reverse) [b, c] = [c, b];
   const u = b.map((v, i) => v - a[i]),
@@ -282,6 +287,11 @@ function finishImage(material: Material): string | undefined {
   if (['reference-oak', 'front-oak', 'front-oak-veneer-19', 'board-oak', 'worktop-oak', 'tone-oak-smoked'].includes(id))
     return 'oak-veneer';
 }
+function textureProjection(material: Material): [tile: number, rotationDeg: number, travertine: boolean] | undefined {
+  const texture = finishImage(material);
+  if (texture) return [material.texture?.scaleMm ?? (texture === 'cast-concrete' ? 220 : 390),
+    material.texture?.rotationDeg ?? 0, texture === 'light-travertine-grain'];
+}
 function surfaceUvs(
   part: ScenePanel | Solid,
   mesh: MeshData,
@@ -365,9 +375,14 @@ type Node = {
   mesh?: number;
   extras?: Record<string, string>;
   translation?: Vec3;
+  rotation?: Frame['rotation'];
   extensions?: { KHR_lights_punctual: { light: number } };
 };
-export function makeGlb(scene: Scene): Buffer {
+type GlbImage = Pick<NonNullable<ReturnType<typeof getTextureAsset>>, 'bytes' | 'mimeType'>;
+type SharedGeometry = { position: number; normal: number };
+type SolidAttributes = SharedGeometry & { data: MeshData; uvs: Map<string, { values: number[]; accessor?: number }> };
+
+export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbImage>): Buffer {
   const materialIndex = new Map(scene.materials.map((m, i) => [m.id, i]));
   const views: {
     buffer: number;
@@ -386,8 +401,21 @@ export function makeGlb(scene: Scene): Buffer {
   const nodes: Node[] = [],
     binary: Buffer[] = [],
     meshes: { name: string; primitives: unknown[] }[] = [];
+  const solidAttributes = new Map<string, SolidAttributes>();
+  const solidMeshes = new Map<string, number>();
+  const solidKeys = new Map<Solid, string>();
+  const solidUses = new Map<string, number>();
   let bytes = 0;
   const cabinetLights: {name:string; type:'point'; color:number[]; intensity:number; range:number}[]=[];
+  for (const solid of scene.solids ?? []) {
+    const material = scene.materials[materialIndex.get(solid.materialId) ?? -1];
+    // The grain on flat travertine faces is defined relative to world up.
+    if (Math.abs(Math.hypot(...solid.frame.rotation) - 1) >= 1e-8 ||
+        (solid.geometry.kind === 'extrusion' && material && finishImage(material) === 'light-travertine-grain')) continue;
+    const key = JSON.stringify(solid.geometry);
+    solidKeys.set(solid, key);
+    solidUses.set(key, (solidUses.get(key) ?? 0) + 1);
+  }
   function attribute(values: number[], bounds: boolean, dimensions: 2 | 3 = 3) {
     if (!values.length || values.length % dimensions)
       throw Error('Деталь без корректной поверхности.');
@@ -442,46 +470,81 @@ export function makeGlb(scene: Scene): Buffer {
     if (parent === undefined) throw Error('Не найдена родительская группа ' + g.name);
     nodes[parent].children!.push(groupIndexes.get(g.id)!);
   }
-  function primitive(p: ScenePanel | Solid, data: MeshData, matId: string) {
-    const posAccessor = attribute(data.pos, true),
-      normal = attribute(data.norm, false);
+  function primitive(p: ScenePanel | Solid, data: MeshData, matId: string, shared?: SharedGeometry, uv?: number) {
     const indexOfMaterial = materialIndex.get(matId);
     if (indexOfMaterial === undefined) throw Error('У детали отсутствует материал ' + p.name);
     const material = scene.materials[indexOfMaterial];
-    const texture = finishImage(material);
     const attributes: Record<string, number> = {
-      POSITION: posAccessor,
-      NORMAL: normal,
+      POSITION: shared?.position ?? attribute(data.pos, true),
+      NORMAL: shared?.normal ?? attribute(data.norm, false),
     };
-    if (texture)
-      attributes.TEXCOORD_0 = attribute(
-        surfaceUvs(
-          p,
-          data,
-          material.texture?.scaleMm ?? (texture === 'cast-concrete' ? 220 : 390),
-          material.texture?.rotationDeg ?? 0,
-          texture === 'light-travertine-grain',
-        ),
-        false,
-        2,
-      );
+    const projection = textureProjection(material);
+    if (projection) attributes.TEXCOORD_0 = uv ?? attribute(surfaceUvs(p, data, ...projection), false, 2);
     return {
       attributes,
       material: indexOfMaterial,
       ...(matId === p.materialId ? {} : { extras: { edgeMaterialId: matId } }),
     };
   }
+  function reusableSolid(p: Solid, key: string) {
+    const local: Solid = { ...p, frame: { origin: [0, 0, 0], rotation: [0, 0, 0, 1] } };
+    let shared = solidAttributes.get(key);
+    if (!shared) {
+      const data = solidMesh(local);
+      shared = { data, position: attribute(data.pos, true), normal: attribute(data.norm, false), uvs: new Map() };
+      solidAttributes.set(key, shared);
+    }
+    const material = scene.materials[materialIndex.get(p.materialId) ?? -1];
+    const projection = material && textureProjection(material);
+    let uv: number | undefined;
+    if (projection) {
+      const world = solidMesh(p);
+      if (world.pos.length !== shared.data.pos.length) {
+        const mesh = meshes.push({ name: p.name, primitives: [primitive(p, world, p.materialId)] }) - 1;
+        return { mesh, local: false };
+      }
+      const recipe = JSON.stringify(projection);
+      let common = shared.uvs.get(recipe);
+      if (!common) {
+        common = { values: surfaceUvs(local, shared.data, ...projection) };
+        shared.uvs.set(recipe, common);
+      }
+      // Rotation roundoff can put a vertex on the other side of a polar texture seam.
+      // In that case reuse the geometry and keep that instance's original UV projection.
+      const legacy = surfaceUvs(p, world, ...projection);
+      uv = legacy.some((value, index) => Math.abs(value - common.values[index]) > 1e-9)
+        ? attribute(legacy, false, 2)
+        : (common.accessor ??= attribute(common.values, false, 2));
+    }
+    const materialKey = JSON.stringify([key, p.materialId, uv]);
+    const reused = solidMeshes.get(materialKey);
+    if (reused !== undefined) return { mesh: reused, local: true };
+    const mesh = meshes.push({ name: p.name, primitives: [primitive(local, shared.data, p.materialId, shared, uv)] }) - 1;
+    solidMeshes.set(materialKey, mesh);
+    return { mesh, local: true };
+  }
   for (const p of [...scene.panels, ...(scene.solids ?? [])]) {
-    const bands = new Map<string, MeshData>();
-    const surface = 'geometry' in p ? solidMesh(p) : panelMesh(p, bands);
-    const primitives = [primitive(p, surface, p.materialId)];
-    for (const [matId, band] of bands)
-      if (band.pos.length) primitives.push(primitive(p, band, matId));
-    const mi = meshes.push({ name: p.name, primitives }) - 1;
+    const key = 'geometry' in p ? solidKeys.get(p) : undefined;
+    const reusable = key !== undefined && (solidUses.get(key) ?? 0) > 1 ? key : undefined;
+    let mi: number;
+    let pose: Pick<Node, 'translation' | 'rotation'> | undefined;
+    if (reusable !== undefined && 'geometry' in p) {
+      const reuse = reusableSolid(p, reusable);
+      mi = reuse.mesh;
+      if (reuse.local) pose = { translation: p.frame.origin.map(value => value / 1000) as Vec3, rotation: p.frame.rotation };
+    } else {
+      const bands = new Map<string, MeshData>();
+      const surface = 'geometry' in p ? solidMesh(p) : panelMesh(p, bands);
+      const primitives = [primitive(p, surface, p.materialId)];
+      for (const [matId, band] of bands)
+        if (band.pos.length) primitives.push(primitive(p, band, matId));
+      mi = meshes.push({ name: p.name, primitives }) - 1;
+    }
     const index =
       nodes.push({
         name: p.name,
         mesh: mi,
+        ...pose,
         extras: {
           partId: p.id,
           moduleId: p.moduleId,
@@ -501,16 +564,19 @@ export function makeGlb(scene: Scene): Buffer {
       const warmth=Math.min(1,Math.max(0,(kelvin-2500)/4000));
       nodes[index].children=[];
       for(let k=0;k<count;k++){
-        const position=p.min.map((v,i)=>(i===1?v-24:v+extent[i]*(i===axis?(k+.5)/count:.5))/1000) as Vec3;
+        const worldPoint=p.min.map((v,i)=>i===1 ? v-24 : v+extent[i]*(i===axis?(k+.5)/count:.5)) as Vec3;
+        // The light must move with its part and retain the same world position in the closed model.
+        const localPoint=pose && 'geometry' in p ? pointInFrame(worldPoint,p.frame) : worldPoint;
         const light=cabinetLights.push({name:p.name,type:'point',color:[1,.53+.44*warmth,.28+.67*warmth],
           intensity:Math.max(.18,length*.85)/count,range:Math.min(1.05,Math.max(.48,length+.12))})-1;
-        nodes[index].children!.push(nodes.push({name:p.name+' · свет',translation:position,extensions:{KHR_lights_punctual:{light}}})-1);
+        nodes[index].children!.push(nodes.push({name:p.name+' · свет',translation:localPoint.map(value => value / 1000) as Vec3,
+          extensions:{KHR_lights_punctual:{light}}})-1);
       }
     }
   }
   const imageKeys = [...new Set(scene.materials.map(finishImage).filter((x): x is string => !!x))];
   const images = imageKeys.map((key) => {
-    const asset = getTextureAsset(key);
+    const asset = archivedImages ? archivedImages.get(key) : getTextureAsset(key);
     if (!asset) throw Error('В каталоге отсутствует текстура ' + key);
     const data = asset.bytes,
       index = views.push({ buffer: 0, byteOffset: bytes, byteLength: data.length }) - 1;

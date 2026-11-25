@@ -165,6 +165,19 @@ function archivedImages(document: JsonObject, binary?: Buffer) {
   return { files, byIndex, skipped };
 }
 
+/** Retain the exact embedded texture bytes when deriving a newer viewer asset from an old revision. */
+export function archivedPreviewTextures(glb: Buffer) {
+  let saved: ReturnType<typeof readGlb>;
+  try { saved = readGlb(glb); }
+  catch { return undefined; } // Early placeholder assets had no embedded image data.
+  const textures = new Map<string, Pick<ArchivedImage, 'mimeType' | 'bytes'>>();
+  for (const image of archivedImages(saved.document, saved.binary).files.values()) for (const alias of image.aliases) {
+    if (textures.has(alias)) throw new WebError(422, 'В сохранённом GLB повторяется название текстуры.');
+    textures.set(alias, image);
+  }
+  return textures;
+}
+
 function textureBindings(document: JsonObject, scene: Scene, images: Map<number, TextureUse>): TextureBindings {
   const parts = new Map([...scene.panels, ...(scene.solids ?? [])].map((part) => [part.id, part]));
   const meshes = array(document.meshes), materials = array(document.materials), textures = array(document.textures);

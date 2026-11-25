@@ -2,9 +2,10 @@ import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { millimetres } from './format';
-import { arcAngles, bounds, cameraDirection, floorY, groupHierarchy, panelAxes, partGroup, sceneParts } from './geometry';
+import { bounds, cameraDirection, floorY, groupHierarchy, partGroup, sceneParts } from './geometry';
 import type { View } from './geometry';
-import type { Motion, Scene, Segment, Vec2, Vec3 } from './types';
+import { createScenePreview } from './scene-preview';
+import type { Motion, Scene, Vec2, Vec3 } from './types';
 import { MotionPlayer } from './viewer-motion';
 import type { MotionTargets } from './viewer-motion';
 import { disposeScene, loadLocalGlb } from './three-assets';
@@ -29,7 +30,7 @@ interface PartMesh {
   mesh: T.Mesh;
   anchor: T.Object3D;
   original: T.Material | T.Material[];
-  edges: T.LineSegments;
+  edges?: T.LineSegments;
 }
 
 export interface ViewerPick {
@@ -43,66 +44,12 @@ export interface ViewerDimensions {
   bottom: number;
 }
 
-function trace(path: T.Path, segments: Segment[]) {
-  const first = segments[0];
-  if (first.type !== 'circle') path.moveTo(...first.start);
-  for (const segment of segments) {
-    if (segment.type === 'line') path.lineTo(...segment.end);
-    else if (segment.type === 'circle') path.absarc(...segment.center, segment.radius, 0, Math.PI * 2, false);
-    else {
-      const { start, end, radius } = arcAngles(segment);
-      path.absarc(...segment.center, radius, start, end, segment.clockwise);
-    }
-  }
-  path.closePath();
-}
-
-function fallbackModel(scene: Scene) {
-  const model = new T.Group();
-  const paint = new Map(scene.materials.map(material => [material.id,
-    new T.MeshStandardMaterial({ color: material.color || '#c2b5a1', roughness: .78 })]));
-  const defaultPaint = new T.MeshStandardMaterial({ color: '#c2b5a1', roughness: .78 });
-  for (const panel of scene.panels) {
-    if (panel.bend) continue;
-    const [x, y, z] = panel.max.map((value, index) => (value - panel.min[index]) * .001);
-    const material = paint.get(panel.materialId) ?? defaultPaint;
-    if (panel.contours?.[0]?.length) {
-      const shape = new T.Shape();
-      trace(shape, panel.contours[0]);
-      for (const contour of panel.contours.slice(1)) {
-        if (!contour.length) continue;
-        const hole = new T.Path();
-        trace(hole, contour);
-        shape.holes.push(hole);
-      }
-      const [u, v, normal] = panelAxes(panel.plane);
-      const thickness = panel.max[normal] - panel.min[normal];
-      const geometry = new T.ExtrudeGeometry(shape, { depth: thickness, bevelEnabled: false, curveSegments: 24 });
-      const mesh = new T.Mesh(geometry, material);
-      const axis = [new T.Vector3(), new T.Vector3(), new T.Vector3()];
-      axis[0].setComponent(u, .001);
-      axis[1].setComponent(v, .001);
-      axis[2].setComponent(normal, .001);
-      mesh.matrix.makeBasis(...axis as [T.Vector3, T.Vector3, T.Vector3]);
-      mesh.matrix.setPosition(...panel.min.map(value => value * .001) as [number, number, number]);
-      mesh.matrixAutoUpdate = false;
-      mesh.userData.partId = panel.id;
-      model.add(mesh);
-    } else {
-      const mesh = new T.Mesh(new T.BoxGeometry(x, y, z), material);
-      mesh.position.set(panel.min[0] * .001 + x / 2, panel.min[1] * .001 + y / 2, panel.min[2] * .001 + z / 2);
-      mesh.userData.partId = panel.id;
-      model.add(mesh);
-    }
-  }
-  const usedMaterials = new Set(model.children.map(child => (child as T.Mesh).material));
-  for (const material of [...paint.values(), defaultPaint]) if (!usedMaterials.has(material)) material.dispose();
-  return model;
-}
+export type ViewerPhase = 'loading' | 'preview' | 'ready' | 'limited' | 'failed' | 'unavailable';
+export interface ViewerState { phase: ViewerPhase; parts: number }
 
 export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, scene: Scene, url: string | undefined,
   motions: Motion[], initial: DisplayOptions, onSelect: (pick?: ViewerPick) => void,
-  onDimensions: (dimensions: ViewerDimensions) => void, onContextLost: () => void) {
+  onDimensions: (dimensions: ViewerDimensions) => void, onState: (state: ViewerState) => void) {
   const renderer = new T.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearColor(0x000000, 0);
@@ -182,11 +129,14 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let records: PartMesh[] = [];
   let recordIds = new Map<T.Object3D, string>();
   let model: T.Object3D | undefined;
+  const outlines = new Map<T.BufferGeometry, T.EdgesGeometry>();
+  let nextOutline = 0;
   let cssWidth = 1;
   let cssHeight = 1;
   let projectedWidth = 1;
   let projectedHeight = 1;
   let currentView: View = 'iso';
+  let loadingFullModel = false;
   let pointer: { id: number; x: number; y: number } | undefined;
 
   const asPixel = (worldPoint: T.Vector3) => {
@@ -324,21 +274,42 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     render();
   }
 
+  function applyDisplay(part: PartMesh) {
+    const group = parts.get(part.id)!;
+    part.mesh.visible = options.groups[group.category] && !options.hidden.has(part.id) && !group.hierarchy.some(id => options.hiddenGroups.has(id));
+    const selected = options.selected === part.id;
+    const wire = options.panelStyle === 'wire';
+    part.mesh.material = wire && part.edges ? invisible : selected ? selection : options.panelStyle === 'white' ? white : part.original;
+    if (part.edges) part.edges.material = selected ? selectedEdge : wire ? wireEdge : standardEdge;
+  }
+
   function setOptions(next: DisplayOptions) {
     options = next;
     const motionChanged = motionPlayer.setTargets(next.motionTargets, performance.now(), reducedMotion.matches);
     if (motionChanged && motionPlayer.settled) refreshDimensions();
     gridPaint.color.set(next.dark ? '#465760' : '#859ba1');
     wireEdge.color.set(next.dark ? '#b3c5cd' : '#43565f');
-    const wire = options.panelStyle === 'wire';
-    for (const part of records) {
-      const group = parts.get(part.id);
-      if (group) part.mesh.visible = options.groups[group.category] && !options.hidden.has(part.id) && !group.hierarchy.some(id => options.hiddenGroups.has(id));
-      const selected = options.selected === part.id;
-      part.mesh.material = wire ? invisible : selected ? selection : options.panelStyle === 'white' ? white : part.original;
-      part.edges.material = selected ? selectedEdge : wire ? wireEdge : standardEdge;
-    }
+    for (const part of records) applyDisplay(part);
     render();
+  }
+
+  function addOutlines() {
+    if (nextOutline >= records.length) return false;
+    const frameBudget = performance.now() + 3;
+    // Legacy GLBs have separate vertex buffers for repeated details. Limit outline work to a few milliseconds per frame.
+    do {
+      const part = records[nextOutline++];
+      const source = part.mesh.geometry;
+      let geometry = outlines.get(source);
+      if (!geometry) {
+        geometry = new T.EdgesGeometry(source, 26);
+        outlines.set(source, geometry);
+      }
+      part.edges = new T.LineSegments(geometry, standardEdge);
+      part.mesh.add(part.edges);
+      applyDisplay(part);
+    } while (nextOutline < records.length && performance.now() < frameBudget);
+    return true;
   }
 
   function refreshDimensions() {
@@ -352,15 +323,14 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   function install(next: T.Object3D) {
     const nextRecords: PartMesh[] = [];
     next.traverse(object => {
-      if (!(object instanceof T.Mesh)) return;
+      if (!(object as T.Mesh).isMesh) return;
+      const mesh = object as T.Mesh;
       let node: T.Object3D | null = object;
       while (node && !parts.has(node.userData.partId)) node = node.parent;
       if (!node) return;
-      nextRecords.push({ id: node.userData.partId, mesh: object, anchor: node, original: object.material,
-        edges: new T.LineSegments(new T.EdgesGeometry(object.geometry, 26), standardEdge) });
+      nextRecords.push({ id: node.userData.partId, mesh, anchor: node, original: mesh.material });
     });
     if (!nextRecords.length || new Set(nextRecords.map(part => part.id)).size !== parts.size) {
-      for (const part of nextRecords) part.edges.geometry.dispose();
       disposeScene(next, sharedMaterials);
       return false;
     }
@@ -373,6 +343,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     root.add(next);
     model = root;
     records = nextRecords;
+    nextOutline = 0;
+    outlines.clear();
     recordIds = new Map(records.map(record => [record.mesh, record.id]));
     for (const record of records) {
       for (const material of Array.isArray(record.original) ? record.original : [record.original]) {
@@ -380,7 +352,6 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
         material.polygonOffsetFactor = 1;
         material.polygonOffsetUnits = 1;
       }
-      record.mesh.add(record.edges);
     }
     modelFrame.add(root);
     const anchors = new Map<string, Set<T.Object3D>>();
@@ -426,7 +397,20 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const id = touched && recordIds.get(touched.object);
     onSelect(id ? { id, point: [event.clientX - rect.left, event.clientY - rect.top], touch: event.pointerType === 'touch' } : undefined);
   };
-  const contextLost = (event: Event) => { event.preventDefault(); onContextLost(); };
+  const report = (phase: ViewerPhase) => onState({ phase, parts: model ? parts.size : 0 });
+  const contextLost = (event: Event) => { event.preventDefault(); abort.abort(); report('unavailable'); };
+  function loadFullModel() {
+    if (!url || loadingFullModel || abort.signal.aborted) return;
+    loadingFullModel = true;
+    report(model ? 'preview' : 'loading');
+    void loadLocalGlb(url, abort.signal)
+      .then(gltf => {
+        if (abort.signal.aborted) disposeScene(gltf.scene, sharedMaterials);
+        else report(install(gltf.scene) ? 'ready' : model ? 'limited' : 'failed');
+      })
+      .catch(() => { if (!abort.signal.aborted) report(model ? 'limited' : 'failed'); })
+      .finally(() => { loadingFullModel = false; });
+  }
 
   const observer = new ResizeObserver(resize);
   observer.observe(host);
@@ -439,24 +423,21 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   renderer.setAnimationLoop(time => {
     const moving = motionPlayer.advance(time);
     if (moving && motionPlayer.settled) refreshDimensions();
+    const addedOutlines = addOutlines();
     const orbiting = controls.update();
-    if (moving && !orbiting) render();
+    if ((moving || addedOutlines) && !orbiting) render();
   });
   setView('iso');
-  if (!scene.solids?.length && !scene.panels.some(panel => panel.bend || panel.frame || panel.holes?.length || panel.milling?.length)) install(fallbackModel(scene));
   resize();
-
-  if (url) void loadLocalGlb(url, abort.signal)
-    .then(gltf => {
-      if (abort.signal.aborted) disposeScene(gltf.scene, sharedMaterials);
-      else if (!install(gltf.scene) && !model) onContextLost();
-    })
-    .catch(() => { if (!abort.signal.aborted && !model) onContextLost(); });
-  else if (!model) onContextLost();
+  // Draw the saved CAD data before asking the network for the richer mesh and textures.
+  try { install(createScenePreview(scene)); } catch { /* The GLB may still load when a preview shape is unavailable. */ }
+  if (url) loadFullModel();
+  else report(model ? 'limited' : 'failed');
 
   return {
     setView,
     setOptions,
+    loadFullModel,
     angle(): CameraAngle {
       return {
         direction: camera.getWorldDirection(new T.Vector3()).negate().toArray(),
