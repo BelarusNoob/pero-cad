@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { modelError } from './spec.js';
 import { DEFAULT_WEB_MODEL, goModelLimits } from './model-catalog.js';
+import { withEngineeringInstructions } from './furniture-engineering.js';
 import { createInferenceWatchdog } from './inference-watchdog.js';
 import { goContextRejection } from './go-context.js';
 import { callFreeModel } from './free-agent.js';
@@ -89,12 +90,13 @@ export async function callModel(input: ModelCall): Promise<ProviderMessage> {
     throw modelError('MODEL_INVALID', 'Некорректная глубина для повторного вызова.');
   const names = tools.map(toolName).filter((name): name is string => typeof name === 'string');
   const progress = input.live ? new PublicModelProgress(input.live, new Set(names)) : undefined;
+  const messages = id === DEFAULT_WEB_MODEL ? withEngineeringInstructions(input) : input.messages;
   const call: ModelCall = {
     ...input,
     stage: input.stage ?? input.live?.stage,
     tools: progress ? progressContracts(tools) : tools,
     messages: progress && tools.length
-      ? input.messages.map((m, i) =>
+      ? messages.map((m, i) =>
           i === 0 && (m as { role?: string }).role === 'system'
             ? {
                 ...(m as object),
@@ -102,7 +104,7 @@ export async function callModel(input: ModelCall): Promise<ProviderMessage> {
               }
             : m,
         )
-      : input.messages,
+      : messages,
   };
   const receive: ReceiveProviderMessage = (raw, validate) => {
     if (raw.tool_calls != null && (!Array.isArray(raw.tool_calls) || raw.tool_calls.some(c =>

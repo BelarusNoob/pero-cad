@@ -1,4 +1,4 @@
-import type { WebTurnExecution } from '@bazis/web-model';
+import type { DimensionGroup, DimensionReviewDraft, DimensionValue, WebTurnExecution } from '@bazis/web-model';
 
 type Model = typeof import('@bazis/web-model');
 type Compile = Model['compileWebModel'];
@@ -34,6 +34,8 @@ export interface WebModelCatalog {
   models: readonly WebModelChoice[];
 }
 
+export type WebModelSelection = { id: string; model: WebModelChoice | null | undefined };
+
 export interface Upload {
   name: string;
   mimeType: ImageMime;
@@ -42,9 +44,17 @@ export interface Upload {
 }
 
 export type History = Array<{ role: 'assistant' | 'user'; text: string }>;
+export type DimensionReviewCommand = { id: string; version: number; action: 'confirm' | 'decline' | 'revise' | 'prepare' };
+export type DimensionReviewState = 'pending' | 'declined' | 'confirmed' | 'superseded';
+export type PublicDimensionGroup = Omit<DimensionGroup, 'dimensions'> & { dimensions: Omit<DimensionValue, 'scale'>[] };
+export type DimensionReview = { id: string; version: number; state: DimensionReviewState; groups: PublicDimensionGroup[] };
+export type DimensionReviewContext = { draft?: DimensionReviewDraft; sourceIds: string[]; brief: string };
+export type ReviewAttachment = { name: string; mimeType: ImageMime; source: 'current' | 'project'; sourceTurnId: string;
+  sourceTurnOffset?: number; sourceImageNumber: number; attachmentId: string; byteLength: number; data: string; contentHash: string };
 export type WorkRequest =
   | { kind: 'demo'; text: string; spec?: WebSpec }
-  | { kind: 'chat'; text: string; modelId?: string; modelName?: string; referenceMode?: ReferenceMode; retryGeneration?: number; execution?: WebTurnExecution }
+  | { kind: 'chat'; text: string; modelId?: string; modelName?: string; referenceMode?: ReferenceMode; retryGeneration?: number; execution?: WebTurnExecution;
+      dimensionReview?: DimensionReviewCommand; dimensionReviewRecovery?: { sourceIds: string[]; brief: string }; localDimensionReview?: true }
   | { kind: 'rebuild'; text: string; baseRevisionId: string }
   | { kind: 'material'; text: string; baseRevisionId: string; fromId: string; toId: string };
 
@@ -68,7 +78,8 @@ export interface Artifact {
 
 export type Outcome =
   | { status: 'ready'; text: string; artifact?: Artifact; execution?: WebTurnExecution }
-  | { status: 'clarify'; text: string; execution?: WebTurnExecution }
+  | { status: 'clarify'; text: string; execution?: WebTurnExecution;
+      dimensionReview?: { draft: DimensionReviewDraft; sourceIds: string[]; brief: string } }
   | { status: 'failed'; error: string };
 
 export interface WebRuntime {

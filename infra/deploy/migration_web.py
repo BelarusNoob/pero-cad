@@ -22,6 +22,10 @@ BACKUP_ROOT = Path(BACKUP_ROOT_NAME)
 TARGET_CATALOG = Path('/opt/pero-cad/textures')
 PRIMARY = ('web_projects', 'web_turns', 'web_attachments', 'web_revisions')
 RECEIPTS = 'web_model_receipts'
+DIMENSION_REVIEWS = 'web_dimension_reviews'
+DIMENSION_PROVENANCE = 'web_revision_dimension_reviews'
+DIMENSIONS = (DIMENSION_REVIEWS, DIMENSION_PROVENANCE)
+OPTIONAL = (RECEIPTS, *DIMENSIONS)
 RECEIPT_TELEMETRY = ('operation', 'duration_ms', 'prompt_tokens', 'completion_tokens', 'reasoning_tokens', 'cached_tokens')
 RECEIPT_BEFORE_TELEMETRY = 'pre-009'
 RECEIPT_WITH_TELEMETRY = '009'
@@ -32,6 +36,8 @@ TABLE_FIELDS = {
     'web_projects': 'to_jsonb(t)',
     'web_turns': 'to_jsonb(t)',
     RECEIPTS: 'to_jsonb(t)',
+    DIMENSION_REVIEWS: 'to_jsonb(t)',
+    DIMENSION_PROVENANCE: 'to_jsonb(t)',
     'web_attachments': "jsonb_build_array(t.id,t.turn_id,t.position,t.name,t.mime_type,encode(sha256(t.bytes),'hex'))",
     'web_revisions': """jsonb_build_array(t.id,t.project_id,t.turn_id,t.number,t.spec,t.scene,t.estimate,t.preview_version,t.created_at,
                       encode(sha256(t.glb),'hex'),encode(sha256(t.b3d),'hex'))""",
@@ -98,9 +104,11 @@ def artifact_check(revision_id, sha256):
 
 
 def table_fingerprint(table, payload):
+    key = "t.id::text || ':' || t.version::text" if table == DIMENSION_REVIEWS else 't.id::text'
+    order = 't.id,t.version' if table == DIMENSION_REVIEWS else 't.id'
     return f"""(SELECT jsonb_build_object('count',count(*),'sha256',
-              encode(sha256(convert_to(coalesce(string_agg(t.id::text || '|' ||
-                encode(sha256(convert_to(({payload})::text,'UTF8')),'hex'),E'\\n' ORDER BY t.id),''),'UTF8')),'hex'))
+              encode(sha256(convert_to(coalesce(string_agg({key} || '|' ||
+                encode(sha256(convert_to(({payload})::text,'UTF8')),'hex'),E'\\n' ORDER BY {order}),''),'UTF8')),'hex'))
               FROM public.{table} t)"""
 
 
@@ -168,6 +176,23 @@ SELECT 'PERO_MANIFEST=' || jsonb_build_object(
 """
 
 
+def archive_tables(names):
+    present = set(names)
+    tables = tuple(table for table in (*PRIMARY, *OPTIONAL) if table in present)
+    if set(tables) != present or not set(PRIMARY).issubset(present):
+        raise RuntimeError('The archive has an unexpected table scope')
+    if bool(DIMENSION_REVIEWS in present) != bool(DIMENSION_PROVENANCE in present):
+        raise RuntimeError('The dimension review schema is incomplete')
+    return tables
+
+
+def present_tables(connection):
+    selection = ','.join(f"{sql_literal(table)},to_regclass('public.{table}') IS NOT NULL" for table in OPTIONAL)
+    send(connection, f"SELECT 'PERO_RELATIONS=' || jsonb_build_object({selection})::text;")
+    optional = tagged(connection, 'PERO_RELATIONS')
+    return archive_tables((*PRIMARY, *(table for table in OPTIONAL if optional[table])))
+
+
 def digest_stream(source, destination=None):
     digest, size = hashlib.sha256(), 0
     for chunk in iter(lambda: source.read(BLOCK), b''):
@@ -225,10 +250,9 @@ def capture(container, database, catalog, sink, artifact=None):
     with session(container, database) as source:
         send(source, """BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY;
 SELECT 'PERO_SNAPSHOT=' || to_jsonb(pg_export_snapshot())::text;
-SELECT 'PERO_RECEIPTS=' || (to_regclass('public.web_model_receipts') IS NOT NULL)::text;
 """)
         snapshot = tagged(source, 'PERO_SNAPSHOT')
-        tables = PRIMARY + ((RECEIPTS,) if tagged(source, 'PERO_RECEIPTS') else ())
+        tables = present_tables(source)
         projection = receipt_projection(source) if RECEIPTS in tables else None
         send(source, manifest_query(tables, control[0] if control else None))
         state = tagged(source, 'PERO_MANIFEST')
@@ -293,9 +317,7 @@ def load_archive(archive):
     manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
     if manifest.get('format') != 1 or set(manifest['files']) != {'data.dump', 'textures.tar'}:
         raise RuntimeError('The archive format is invalid')
-    tables = tuple(name for name in (*PRIMARY, RECEIPTS) if name in manifest['snapshot']['tables'])
-    if set(tables) != set(manifest['snapshot']['tables']) or not set(PRIMARY).issubset(tables):
-        raise RuntimeError('The archive has an unexpected table scope')
+    tables = archive_tables(manifest['snapshot']['tables'])
     if 'receiptProjection' in manifest and (RECEIPTS not in tables or manifest['receiptProjection'] not in
                                             (RECEIPT_BEFORE_TELEMETRY, RECEIPT_WITH_TELEMETRY)):
         raise RuntimeError('The archive has an unknown receipt projection')
@@ -332,14 +354,16 @@ def restore(archive, database):
         raise RuntimeError('Unfinished turns are outside the archive scope')
     artifact_id = expected['artifact']['id'] if expected['artifact'] is not None else None
     with session(TARGET_CONTAINER, database) as destination:
-        send(destination, 'BEGIN; LOCK TABLE ' + ','.join('public.' + t for t in (*PRIMARY, RECEIPTS)) + ' IN EXCLUSIVE MODE;')
-        target_tables = tables if RECEIPTS in tables else (*tables, RECEIPTS)
+        send(destination, 'BEGIN;')
+        target_tables = present_tables(destination)
+        if not set(tables).issubset(target_tables):
+            raise RuntimeError('The target is missing a migration required by the archive')
+        send(destination, 'LOCK TABLE ' + ','.join('public.' + t for t in target_tables) + ' IN EXCLUSIVE MODE;')
         send(destination, manifest_query(target_tables, artifact_id))
         before = tagged(destination, 'PERO_MANIFEST')
-        if RECEIPTS not in tables:
-            extra = before['tables'].pop(RECEIPTS)
-            if extra['count']:
-                raise RuntimeError('The target contains receipt data outside the archive scope')
+        for table in set(target_tables) - set(tables):
+            if before['tables'].pop(table)['count']:
+                raise RuntimeError('The target contains data outside the archive scope')
         equivalent = matching_snapshot(destination, before, expected, projection)
         if equivalent is not None:
             send(destination, 'COMMIT;')

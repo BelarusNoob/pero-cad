@@ -1,0 +1,149 @@
+import { explicitEnvelope, type Envelope } from './dimensions.js';
+import type { DimensionBinding, DimensionGroup, DimensionReviewDraft, DimensionValue } from './dimension-review-types.js';
+import { compileFastCasework } from './fast-casework.js';
+import type { FastSources } from './fast-sources.js';
+import { printedEnvelopes } from './fast-sources.js';
+import type { FastPerception } from './fast-perception.js';
+import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
+import { proposePhotoEnvelope } from './photo-dimension-scale.js';
+import { material } from './spec.js';
+import { storageOrder } from './storage-order.js';
+import type { SourceNote } from './reference-context.js';
+import { approximateDimension } from './dimension-certainty.js';
+
+const axes = ['width','height','depth'] as const;
+const titles = { width:'Ширина',height:'Высота',depth:'Глубина' };
+const fields = { width:'widthMm',height:'heightMm',depth:'depthMm' } as const;
+export const emptyDimensionSources = (): FastSources => ({ notes:[],views:[],hints:[],sizes:[],roles:[] });
+export function requestsDimensionEstimate(text:string) {
+  const candidate=text.normalize('NFKC').toLowerCase().replaceAll('ё','е');
+  const dimension=/размер|габарит|размерност|ширин|высот|глубин|толщин|диаметр|сечени|шаг|длин|dimensions?|size|width|depth|height/iu;
+  const estimate=/оцен[иьяк]|прикин|определ\p{L}*[^.!?]{0,25}\s+по|примерн|приблизит|неизвестн|нет\s+(?:точн\p{L}*\s+)?(?:размер|замер|габарит)|по\s+пропорци|estimate|approximate/iu;
+  return (dimension.test(candidate) && estimate.test(candidate) || approximateDimension(candidate) && /\d\s*(?:[×xх]|мм|см|mm|cm)/iu.test(candidate)) &&
+    !/не\s+(?:оценивай|прикидывай)/u.test(candidate);
+}
+export function isSlatPartition(brief:string, notes:readonly SourceNote[]) {
+  return /(?:реечн\p{L}*|декоративн\p{L}*)\s+перегородк|перегородк\p{L}*[^.!?\n]{0,30}(?:реек|рейк)|slat(?:ted)?\s+(?:room\s+divider|partition)/iu
+    .test([brief,...notes.flatMap(n=>[n.subject,...n.requirements])].join('\n'));
+}
+export function completeOuterSize(brief:string,sources:FastSources):boolean {
+  const stated=explicitEnvelope(brief);
+  if(axes.every(axis=>stated[axis]!==undefined))return true;
+  if(printedEnvelopes(sources.notes.filter(n=>n.role==='specification').flatMap(n=>n.requirements)).length)return true;
+  return sources.views.length>0 && sources.views.every(v=>axes.every(axis=>v[fields[axis]]!==undefined || stated[axis]!==undefined));
+}
+export function allBlocksDimensioned(layout:FastPerception,brief:string,sources:FastSources):boolean {
+  if(layout.blocks.length===1)return completeOuterSize(brief,sources);
+  const envelopes=[...sources.views,...printedEnvelopes([brief,...sources.notes.filter(n=>n.role==='specification').flatMap(n=>n.requirements)])];
+  return layout.blocks.every(block=>{
+    const size=block.dimensions;
+    return size && axes.every(axis=>size[fields[axis]]!==undefined) && envelopes.some(e=>axes.every(axis=>
+      e[fields[axis]]!==undefined && Math.abs(e[fields[axis]]!-size[fields[axis]]!)<=.1));
+  });
+}
+export function textCaseworkLayout(brief:string):FastPerception|undefined {
+  const name=/стеллаж|комод|тумб|гардероб|шкаф|пенал|книжн\p{L}*\s+стеллаж/iu.exec(brief)?.[0];
+  if(!name)return;
+  const counts:Record<string,number>={одной:1,одна:1,одну:1,одним:1,две:2,двумя:2,два:2,три:3,тремя:3,четыре:4};
+  const count=(item:string)=>{
+    const m=new RegExp('(\\d+|'+Object.keys(counts).join('|')+')\\s+(?:(?:внутренн|распашн|выдвижн)\\p{L}*\\s+)?(?:'+item+')','iu').exec(brief);
+    return m?counts[m[1].toLowerCase()]??Number(m[1]):undefined;
+  };
+  const drawers=count('ящик|ящич'), doors=count('двер|створк|створок'), shelves=count('полк|полок');
+  const open=/стеллаж|открыт\p{L}*\s+(?:шкаф|полк)|без\s+(?:двер|фасад)/iu.test(brief);
+  const faces:FastPerception['blocks'][number]['faces']=drawers&&doors?[
+    {kind:'drawer',count:drawers,repeat:'y',bbox:[0,0,1000,350]},
+    {kind:'door',count:doors,repeat:'x',bbox:[0,350,1000,1000]},
+  ]:drawers?[{kind:'drawer',count:drawers,repeat:'y',bbox:[0,0,1000,1000]}]:
+    open || doors===0 ? [{kind:'open',bbox:[0,0,1000,1000]}]:[{kind:'door',count:doors??2,repeat:'x',bbox:[0,0,1000,1000]}];
+  return {visualImage:1,sources:[{image:1,role:'drawing'}],blocks:[{id:'case',name:name[0].toUpperCase()+name.slice(1),kind:'cabinet',bbox:[0,0,1000,1000],faces}],
+    accessories:[],inventory:{shelves:shelves??(open?3:1),...(drawers!==undefined&&{drawers})}};
+}
+
+function sketchDefaults(name:string):Envelope {
+  if (/тумб|nightstand/iu.test(name))return {width:450,height:550,depth:400};
+  if (/комод|dresser/iu.test(name))return {width:850,height:850,depth:450};
+  if (/стеллаж|книжн|bookcase/iu.test(name))return {width:800,height:1800,depth:300};
+  return {width:800,height:2000,depth:600};
+}
+
+export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sources:FastSources,
+  observation?:Extract<PhotoDimensionPerception,{kind:'cabinet'}>):DimensionReviewDraft {
+  const groups:DimensionGroup[]=[],bindings:DimensionBinding[]=[];
+  const single=layout.blocks.length===1, given=single?explicitEnvelope(brief):{};
+  const photoGroups=observation&&single?proposePhotoEnvelope(observation,{brief,notes:sources.notes,imageSizes:sources.sizes}):[];
+  const knownStock=storageOrder(brief,sources.notes);
+  for(const [i,block] of layout.blocks.entries()){
+    const photo=photoGroups.find(group=>group.id==='product');
+    const view=sources.views.length===layout.blocks.length?sources.views[i]:undefined;
+    const group:DimensionGroup={id:single?'product':block.id,label:block.name??'Корпус '+(i+1),dimensions:[]};
+    const usual=sketchDefaults(group.label);
+    for(const axis of axes){
+      const field=fields[axis],id=single?axis:block.id+'-'+axis;
+      const literal=given[axis], measured=view?.[field]??block.dimensions?.[field], observed=photo?.dimensions.find(row=>row.id===axis);
+      let row:DimensionValue;
+      if(literal!==undefined)row={id,label:titles[axis],valueMm:literal,source:approximateDimension(brief,axis)?'estimated':'user',
+        basis:approximateDimension(brief,axis)?'Приблизительный размер указан в задании.':'Размер указан в задании.'};
+      else if(view?.[field]!==undefined)row={id,label:titles[axis],valueMm:measured!,source:'measured',basis:'Размер проверен по выноскам чертежа и технической карточке.'};
+      else if(observed)row={...observed,id};
+      else if(measured!==undefined)row={id,label:titles[axis],valueMm:measured,source:'estimated',basis:'Предварительное чтение подписи по изображению. Требуется сверка с замером.'};
+      else row={id,label:titles[axis],valueMm:usual[axis]!,source:'assumed',basis:'Эскизный габарит для изделия «'+group.label+'». Можно заменить замером.'};
+      group.dimensions.push(row); bindings.push({row:id,kind:'block',id:block.id,axis:field});
+    }
+    groups.push(group);
+  }
+  for(const part of layout.accessories){
+    const target={shelf:/полк|полок/iu,slats:/рейк|реек|рееч/iu,mirror:/зеркал/iu,panel:/панел/iu,hooks:/крючк/iu}[part.kind];
+    if(!requestsDimensionEstimate(brief)||!target.test(brief))continue;
+    const block=layout.blocks.find(b=>b.id===part.parentId)??(single?layout.blocks[0]:undefined);
+    if(!block)continue;
+    const parent=groups.find(g=>g.id===(single?'product':block.id))!;
+    const group:DimensionGroup={id:'detail-'+part.id,label:{shelf:'Полка',slats:'Реечная панель',mirror:'Зеркало',panel:'Панель',hooks:'Планка крючков'}[part.kind],dimensions:[]};
+    const w=parent.dimensions[0],h=parent.dimensions[1],d=parent.dimensions[2];
+    const stock=knownStock.boardMaterial?material(knownStock.boardMaterial).thickness:18;
+    const values = [
+      ['widthMm','Ширина',w,(part.bbox[2]-part.bbox[0])/(block.bbox[2]-block.bbox[0])],
+      ['heightMm','Высота',h,(part.bbox[3]-part.bbox[1])/(block.bbox[3]-block.bbox[1])],
+      ['depthMm','Глубина',d,part.kind==='shelf'?.65:0],
+      ['thicknessMm','Толщина',undefined,0],
+    ] as const;
+    for(const [field,label,parentRow,ratio] of values){
+      if((field==='heightMm'&&part.kind==='shelf')||(field==='depthMm'&&part.kind!=='shelf'))continue;
+      const literal=part[field],id=part.id+'-'+field;
+      const visible=field==='heightMm'||field==='widthMm';
+      const valueMm=literal??(parentRow&&ratio>0?Math.max(1,Math.round(parentRow.valueMm*ratio)):(part.kind==='mirror'?4:stock));
+      group.dimensions.push({id,label:label+' · '+group.label,valueMm,source:literal!==undefined?'measured':visible?'estimated':'assumed',
+        basis:literal!==undefined?'Размер из приложенной спецификации.':visible?'По пропорции видимых граней к габариту изделия.':'Предварительный конструктивный размер для эскиза.',
+        ...(literal===undefined&&visible&&parentRow&&{scale:{anchorId:parentRow.id,factor:ratio}})});
+      bindings.push({row:id,kind:'accessory',id:part.id,axis:field});
+    }
+    if(group.dimensions.length)groups.push(group);
+  }
+  groups.push(...photoGroups.filter(g=>g.id!=='product'));
+  return {groups,snapshot:{kind:'casework',layout,bindings,views:sources.views,brief,notes:sources.notes,imageSizes:sources.sizes}};
+}
+
+export function buildReviewedCasework(draft:DimensionReviewDraft) {
+  const s=draft.snapshot;
+  if(s.kind!=='casework')throw Error('Требуется эскиз корпусного изделия.');
+  const layout=structuredClone(s.layout);
+  const values=new Map(draft.groups.flatMap(g=>g.dimensions).map(row=>[row.id,row.valueMm]));
+  for(const b of s.bindings){
+    const mm=values.get(b.row);
+    if(mm===undefined)throw Error('В карточке отсутствует согласованный размер.');
+    if(b.kind==='block'){
+      const block=layout.blocks.find(row=>row.id===b.id);
+      if(!block)throw Error('Не найден согласованный корпус.');
+      (block.dimensions??={})[b.axis]=mm;
+    }else{
+      const part=layout.accessories.find(row=>row.id===b.id);
+      if(!part)throw Error('Не найдена согласованная деталь.');
+      part[b.axis]=mm;
+    }
+  }
+  const product=draft.groups.find(g=>g.id==='product');
+  const size=product&&axes.map(axis=>values.get(axis));
+  const request=size?.every(mm=>mm!==undefined)?'Габариты изделия '+size.join(' × ')+' мм.':undefined;
+  const result=compileFastCasework({layout,views:s.views,brief:s.brief,requestText:request,notes:s.notes});
+  return {spec:result.spec,text:result.text};
+}

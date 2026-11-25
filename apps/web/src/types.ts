@@ -27,7 +27,8 @@ export interface SceneMaterial {
   name: string;
   color: string;
   kind: MaterialKind;
-  unit: 'м²' | 'м';
+  unit: 'м²' | 'м' | 'шт';
+  stockForm?: 'linear-profile' | 'turned-blank';
 }
 
 export interface Frame {
@@ -125,6 +126,27 @@ export interface Attachment {
   url: string;
 }
 
+export interface ReviewDimension {
+  id: string;
+  label: string;
+  valueMm: number;
+  source: 'measured' | 'estimated' | 'assumed' | 'user';
+  basis: string;
+}
+
+export interface DimensionReview {
+  id: string;
+  version: number;
+  state: 'pending' | 'declined' | 'confirmed' | 'superseded';
+  groups: { id: string; label: string; dimensions: ReviewDimension[] }[];
+}
+
+export interface ReviewSubmission {
+  reviewId: string;
+  reviewVersion: number;
+  reviewAction: 'confirm' | 'decline' | 'revise' | 'prepare';
+}
+
 export interface Message {
   id: string;
   role: 'user' | 'assistant';
@@ -137,6 +159,7 @@ export interface Message {
   requestKey?: string;
   retry?: FailedTurn;
   error?: string;
+  dimensionReview?: DimensionReview;
 }
 
 export interface ChatSubmission {
@@ -145,6 +168,7 @@ export interface ChatSubmission {
   files: File[];
   modelId?: string;
   createdAt: string;
+  review?: ReviewSubmission;
 }
 
 export interface UnconfirmedSend {
@@ -190,6 +214,7 @@ export interface Project extends ProjectSummary {
   activeTurnId?: string;
   activeTurnStartedAt?: string;
   retry?: FailedTurn;
+  dimensionReviewRecovery?: { turnId: string };
   status: 'idle' | 'pending' | 'ready' | 'clarify' | 'error';
   error?: string;
   clarifications?: string[];

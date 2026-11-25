@@ -69,6 +69,8 @@ pub struct Material {
     pub _thickness: Option<f64>,
     #[serde(rename = "unit")]
     pub _unit: Option<MaterialUnit>,
+    #[serde(rename = "stockForm")]
+    pub _stock_form: Option<MaterialStockForm>,
     #[serde(rename = "stockWidth")]
     pub _stock_width: Option<f64>,
     #[serde(rename = "baseMaterialId")]
@@ -90,6 +92,15 @@ pub enum MaterialUnit {
     SquareMetres,
     #[serde(rename = "м")]
     Metres,
+    #[serde(rename = "шт")]
+    Pieces,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MaterialStockForm {
+    LinearProfile,
+    TurnedBlank,
 }
 
 #[derive(Debug, Deserialize)]

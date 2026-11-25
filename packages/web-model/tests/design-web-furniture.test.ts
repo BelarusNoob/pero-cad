@@ -10,7 +10,9 @@ const call = vi.hoisted(() => vi.fn<(input: ModelCall) => Promise<ProviderMessag
 const collect = vi.hoisted(() => vi.fn<(input: WebTurnInput) => Promise<FastSources>>());
 const legacy = vi.hoisted(() => vi.fn());
 vi.mock('../src/go.js', () => ({ callModel: call }));
-vi.mock('../src/fast-sources.js', () => ({ collectFastSources: collect }));
+vi.mock('../src/fast-sources.js', async importOriginal => ({
+  ...await importOriginal<typeof import('../src/fast-sources.js')>(), collectFastSources: collect,
+}));
 vi.mock('../src/planner.js', () => ({ planWebTurn: legacy }));
 import { designWebFurniture } from '../src/design-web-furniture.js';
 import { compileScene } from '../src/scene.js';
@@ -150,18 +152,20 @@ describe('Рабочий вход конструктора', () => {
     const input = turn('Сделай как на фото.', [{ ...original, name: 'IMG_04.png' }]);
     collect.mockResolvedValue({ notes: [], views: [], hints: [], sizes: [{ width: 120, height: 120 }], roles: [undefined] });
     call.mockImplementation(async request => {
-      const response = subject === 'корпус' ? validated({ ...example, visualImage: 1, sources: [{ image: 1, role: 'appearance' }] })
-        : validated({ unsupported: 'curved' });
+      const sources=[{image:1,role:'appearance'}];
+      const response = subject === 'корпус' ? validated({kind:'cabinet',subject:'Шкаф',sources,
+        overview:{image:1,quad:[[10,10],[110,10],[110,110],[10,110]],framing:'full',pose:'front'},cabinet:{faces:example.blocks[0].faces}})
+        : validated({kind:'other',subject:'Неопознанная деталь',sources});
       expect(request.outputValidator?.validate(response)).toBe(true);
       return response;
     });
     const outcome = await designWebFurniture(input);
     if (subject === 'корпус') {
-      expect(outcome).toMatchObject({ kind: 'clarify', execution: 'fast-casework', text: expect.stringContaining('ширину, высоту и глубину') });
+      expect(outcome).toMatchObject({kind:'clarify',execution:'fast-casework',dimensionReview:{snapshot:{kind:'casework'}}});
       expect(legacy).not.toHaveBeenCalled();
     } else {
-      expect(outcome).toMatchObject({ kind: 'answer', text: 'Требуется общий конструктор.' });
-      expect(legacy).toHaveBeenCalledWith(input);
+      expect(outcome).toMatchObject({kind:'clarify',text:expect.stringContaining('какую деталь')});
+      expect(legacy).not.toHaveBeenCalled();
     }
     expect(call).toHaveBeenCalledTimes(1);
   });
@@ -171,7 +175,7 @@ describe('Рабочий вход конструктора', () => {
       const input = turn(text, await images());
       expect(await designWebFurniture(input)).toMatchObject({ kind: 'answer' });
       expect(legacy).toHaveBeenCalledWith(input);
-      expect(collect).not.toHaveBeenCalled();
+      expect(collect).toHaveBeenCalledTimes(text.startsWith('Объясни')?0:1);
     },
   );
 

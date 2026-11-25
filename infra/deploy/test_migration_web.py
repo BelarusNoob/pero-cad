@@ -63,5 +63,31 @@ class ReceiptProjectionTest(unittest.TestCase):
             self.assertIsNone(web.matching_snapshot(connection, current, deepcopy(current), web.RECEIPT_BEFORE_TELEMETRY))
 
 
+class DimensionReviewArchiveTest(unittest.TestCase):
+    def test_recognizes_old_archives_and_complete_dimension_ledger(self):
+        self.assertEqual(web.archive_tables(web.PRIMARY), web.PRIMARY)
+        optional = (*web.PRIMARY, web.RECEIPTS, *web.DIMENSIONS)
+        self.assertEqual(web.archive_tables(reversed(optional)), optional)
+        for partial in web.DIMENSIONS:
+            with self.assertRaisesRegex(RuntimeError, 'incomplete'):
+                web.archive_tables((*web.PRIMARY, partial))
+
+    def test_fingerprint_orders_versions_of_the_same_proposal(self):
+        verification = web.manifest_query((*web.PRIMARY, *web.DIMENSIONS))
+        self.assertIn("t.id::text || ':' || t.version::text", verification)
+        self.assertIn('ORDER BY t.id,t.version', verification)
+        self.assertIn('FROM public.web_dimension_reviews t', verification)
+        self.assertIn('FROM public.web_revision_dimension_reviews t', verification)
+
+    def test_dimension_drift_cannot_be_hidden_by_receipt_projection(self):
+        current = snapshot('full-row-hash')
+        current['tables'].update({table: {'count': 1, 'sha256': table} for table in web.DIMENSIONS})
+        expected = deepcopy(current)
+        expected['tables'][web.DIMENSION_REVIEWS]['sha256'] = 'different proposal payload'
+        with patch.object(web, 'send') as send:
+            self.assertIsNone(web.matching_snapshot(object(), current, expected, None))
+            send.assert_not_called()
+
+
 if __name__ == '__main__':
     unittest.main()

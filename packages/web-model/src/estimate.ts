@@ -233,8 +233,8 @@ function unpricedSolids(scene: Scene, purchaseMaterial: PurchaseMaterialLookup):
     const fitting = solid.role === 'hardware' || solid.role === 'fastener';
     if (fitting && (solid.sku || (solid.groupId && pricedGroups.has(assemblyKey(solid))))) continue;
     const proxy = fitting || solid.role === 'hardware_proxy';
-    const group = solid.role === 'fastener' ? 'fastener' : 'hardware';
     const material = purchaseMaterial(solid.materialId);
+    const group = material?.stockForm==='turned-blank'?'edge':solid.role === 'fastener' ? 'fastener' : 'hardware';
     const materialId = material?.id ?? solid.materialId;
     const id = `unpriced-solid:${group}:${proxy ? 'reference' : 'made'}:${materialId}`;
     let row = rows.get(id);
@@ -291,9 +291,11 @@ export function estimateScene(scene: Scene, spec: WebSpec, rates?: RateSnapshot)
       const squareM = new Calculation(squareMm).div(1_000_000);
       boardAreaM2 = boardAreaM2.plus(squareM);
       add('board', material, 'м²', squareM, panel.id);
+    } else if(material.unit==='шт'){
+      add('edge',material,'шт',1,panel.id);
     } else {
       const yaw = moduleYaw.get(panel.moduleId);
-      const swap = panel.frame ? false : yaw === undefined ? v > u : yaw === 90 || yaw === 270;
+      const swap = material.stockForm==='linear-profile'?v>u:panel.frame ? false : yaw === undefined ? v > u : yaw === 90 || yaw === 270;
       const [length, width] = swap ? [v, u] : [u, v];
       const issue = material.stockWidth && width > material.stockWidth + 0.01
         ? `Ширина детали превышает ${material.stockWidth} мм. Уточните раскрой погонажа.`

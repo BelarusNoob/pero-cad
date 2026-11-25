@@ -258,6 +258,10 @@ describe('Детерминированная сборка по распозна�
       .every(panel => panel.min[1] === 690 && panel.max[2] <= 460)).toBe(true);
 
     const tiered = structuredClone(stepped);
+    for (const face of tiered.blocks[0].faces.filter(face => face.kind === 'drawer')) {
+      const [left, top, right] = face.bbox;
+      face.pull = { kind: 'edge', bbox: [left, top, right, top + 6] };
+    }
     tiered.blocks.push({ id: 'loft', name: 'Высокий шкаф', kind: 'cabinet', bbox: [795, 100, 995, 900],
       dimensions: { widthMm: 720, heightMm: 1800, depthMm: 460 }, faces: [
         { kind: 'drawer', bbox: [795, 100, 995, 220], count: 4, repeat: 'x' },
@@ -267,14 +271,20 @@ describe('Детерминированная сборка по распозна�
       depthMm: 460, plinthMm: 70, topBox: { heightMm: 360, bottomMm: 1440 }, columns: [
         { leftMm: 16, rightMm: 704, bottomMm: 70, topMm: 1440, clearWidthMm: 688, shelfLevelsMm: [] },
       ] };
-    const adjusted = compileFastCasework({ layout: tiered, views: [measured, loftView],
-      brief: 'Один выдвижной ящик и две откидные секции. Открывание нажатием у ящика и откидных фасадов.' });
-    const finished = compileWebModel(adjusted.spec).scene;
-    const loftFaces = finished.panels.filter(panel => panel.role === 'front' && panel.id.startsWith('loft-top-tier-'));
-    expect(loftFaces).toHaveLength(4);
-    expect(loftFaces.map(panel => panel.min[1])).toEqual([1532, 1532, 1532, 1532]);
-    expect(finished.panels.find(panel => panel.id === 'loft-top-tier-divider/panel')?.min[1]).toBe(1440);
-    expect(actualInventory(adjusted.spec)).toMatchObject({ drawers: 1, flaps: 2 });
+    const brief = 'Один выдвижной ящик и две откидные секции. Открывание нажатием у ящика и откидных фасадов.';
+    for (const kind of ['drawer', 'flap'] as const) {
+      tiered.blocks[1].faces[0].kind = kind;
+      const adjusted = compileFastCasework({ layout: tiered, views: [measured, loftView], brief });
+      const finished = compileWebModel(adjusted.spec).scene;
+      const loftFaces = finished.panels.filter(panel => panel.role === 'front' && panel.id.startsWith('loft-top-tier-'));
+      expect(loftFaces).toHaveLength(4);
+      expect(loftFaces.map(panel => panel.min[1])).toEqual([1532, 1532, 1532, 1532]);
+      expect(finished.panels.find(panel => panel.id === 'loft-top-tier-divider/panel')?.min[1]).toBe(1440);
+      expect(actualInventory(adjusted.spec)).toMatchObject({ drawers: 1, flaps: 2 });
+      expect(finished.solids?.filter(part => part.role === 'handle') ?? []).toHaveLength(0);
+    }
+    expect(() => compileFastCasework({ layout: tiered, views: [measured, loftView],
+      brief: brief + '\nВерхние фасады антресоли откидные.' })).toThrow(/Комплектация/u);
   });
 
   it('привязывает только полный набор изолированных круглых обозначений штанг', async () => {

@@ -238,6 +238,25 @@ svg { flex-shrink: 0; }
 .user-message .message-heading { justify-content: flex-end; }
 .user-message .message-text { background: var(--raised); border: 1px solid var(--line); border-radius: 11px 11px 3px 11px; padding: 10px 11px; }
 .message-text { white-space: pre-wrap; color: var(--text); font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
+.dimension-review { display: grid; min-width: 0; margin-top: 8px; padding: 11px; gap: 10px; background: var(--raised); border: 1px solid var(--line-strong); border-radius: 9px; }
+.dimension-review-header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px 8px; }
+.dimension-review-header h3 { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 660; }
+.dimension-review-header h3 svg { color: var(--accent-ink); }
+.dimension-review-state { display: inline-flex; align-items: center; gap: 4px; color: var(--muted); font-size: 10.5px; line-height: 1.4; }
+.dimension-review[data-state='confirmed'] .dimension-review-state { color: var(--accent-ink); }
+.dimension-review-group { min-width: 0; }
+.dimension-review-group h4 { margin: 0 0 2px; color: var(--text); font-size: 12px; font-weight: 650; overflow-wrap: anywhere; }
+.dimension-review-group dl { margin: 0; }
+.dimension-review-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 8px; row-gap: 3px; padding: 5px 0; border-bottom: 1px solid var(--line-strong); }
+.dimension-review-row dt { color: var(--text); font-size: 12px; overflow-wrap: anywhere; }
+.dimension-review-row dd { margin: 0; }
+.dimension-review-value { color: var(--text); font: 650 12px var(--code); white-space: nowrap; }
+.dimension-review-basis { grid-column: 1 / -1; display: flex; column-gap: 7px; row-gap: 1px; flex-wrap: wrap; color: var(--muted); font-size: 10.5px; line-height: 1.4; overflow-wrap: anywhere; }
+.dimension-review-basis strong { color: var(--accent-ink); font-weight: 600; }
+.dimension-review-basis span { min-width: 0; }
+.dimension-review-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.dimension-review-actions .button { min-height: 35px; }
+.dimension-review-prepare { margin-top: 7px; }
 .message-recovery { margin-top: 6px; padding: 7px 8px; border-left: 2px solid var(--warning); color: var(--muted); font-size: 11.5px; line-height: 1.45; overflow-wrap: anywhere; }
 .message-recovery p + p { margin-top: 4px; }
 .message-retry, .recovery-actions { margin-top: 6px; }
@@ -445,6 +464,7 @@ svg { flex-shrink: 0; }
 @media (pointer: coarse) {
   .part-context button { min-height: 43px; }
   .chat-model-option { min-height: 43px; }
+  .dimension-review-actions .button, .dimension-review-prepare { min-height: 43px; }
   .viewport-help svg, .viewport-help span:not(.touch-help) { display: none; }
   .viewport-help .touch-help { display: inline; }
 }

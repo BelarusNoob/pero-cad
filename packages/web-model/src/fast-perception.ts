@@ -12,7 +12,7 @@ const mm = z.number().positive().max(40_000);
 const offset = z.number().min(-40_000).max(40_000);
 const quantity = z.number().int().nonnegative();
 const label = z.string().trim().min(1).max(160);
-const id = z.string().regex(/^[a-z][a-z0-9-]{0,31}$/u);
+const id = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u);
 const boxSchema = (maximum: number) => z.array(z.number().int().min(0).max(maximum)).length(4)
   .refine((bbox): bbox is [number, number, number, number] => bbox.length === 4 && bbox[0] < bbox[2] && bbox[1] < bbox[3],
     'Область должна иметь положительные ширину и высоту');

@@ -71,6 +71,7 @@ import {
 } from './spec.js';
 
 export interface WebTurnInput {
+  dimensionReview?: import('./dimension-review-types.js').DimensionReviewCommand;
   text: string;
   images: Array<{
     mimeType: 'image/jpeg' | 'image/png';
@@ -94,7 +95,8 @@ export interface WebTurnInput {
 }
 export type WebTurnExecution = 'local-parameters' | 'fast-casework';
 export type WebTurnResult = (
-  | { kind: 'answer' | 'clarify'; text: string }
+  | { kind: 'answer'; text: string }
+  | { kind: 'clarify'; text: string; dimensionReview?: import('./dimension-review-types.js').DimensionReviewDraft }
   | { kind: 'propose'; text: string; spec: WebSpec }
 ) & { execution?: WebTurnExecution };
 const keyId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);

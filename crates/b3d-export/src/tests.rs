@@ -58,6 +58,47 @@ fn editable_panel_uses_native_10_13_fields() {
 }
 
 #[test]
+fn custom_stock_metres_and_pieces_keep_native_panel_and_turned_body_geometry() {
+    let mut scene: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/panel.json")).unwrap();
+    scene["materials"] = json!([
+        {"id": "oak", "name": "Профиль с натуральным шпоном", "color": "#A88667", "kind": "component",
+         "thickness": 0, "unit": "м", "stockForm": "linear-profile"},
+        {"id": "turned-wood", "name": "Точёная деревянная вставка", "color": "#A88667", "kind": "component",
+         "thickness": 0, "unit": "шт", "stockForm": "turned-blank"}
+    ]);
+    scene["panels"][0]["max"][2] = json!(80);
+    scene["solids"] = json!([{
+        "id": "inlay", "moduleId": "panel-module", "name": "Вставка", "materialId": "turned-wood",
+        "min": [210, 0, 0], "max": [230, 20, 30],
+        "frame": {"origin": [220, 10, 0], "rotation": [0, 0, 0, 1]},
+        "geometry": {"kind": "turned", "profile": [
+            {"type": "line", "start": [2, 0], "end": [10, 0]},
+            {"type": "line", "start": [10, 0], "end": [10, 30]},
+            {"type": "line", "start": [10, 30], "end": [2, 30]},
+            {"type": "line", "start": [2, 30], "end": [2, 0]}
+        ]}
+    }]);
+    let file = export(&scene.to_string());
+    let shapes = objects(&file);
+    let panel = shapes
+        .iter()
+        .find(|shape| shape.int("Type") == Some(4002))
+        .unwrap();
+    let turned = shapes
+        .iter()
+        .find(|shape| shape.int("Type") == Some(2001))
+        .unwrap();
+    assert_eq!(panel.f64("Thick"), Some(80.0));
+    assert_eq!(panel.str("Mat"), Some("Профиль с натуральным шпоном"));
+    assert_eq!(turned.str("Mat"), Some("Точёная деревянная вставка"));
+    assert!(turned.blob("Trajectory").is_some());
+
+    scene["materials"][1]["stockForm"] = json!("unknown-form");
+    assert!(serde_json::from_value::<Scene>(scene).is_err());
+}
+
+#[test]
 fn reflected_contour_keeps_edge_and_cut_positions() {
     let file = export(include_str!("../fixtures/rounded-panel.json"));
     let panel = objects(&file)[1];
@@ -239,12 +280,10 @@ fn reflected_milling_flips_signed_offsets_and_rejects_excess_depth() {
         ]
     };
     let near = |actual: [f64; 3], expected: [f64; 3]| {
-        assert!(
-            actual
-                .into_iter()
-                .zip(expected)
-                .all(|(a, b)| (a - b).abs() < 1e-8)
-        );
+        assert!(actual
+            .into_iter()
+            .zip(expected)
+            .all(|(a, b)| (a - b).abs() < 1e-8));
     };
     near(world([0.0, 0.0]), [100.0, 0.0, 50.0]);
     let (a, b) = contour::ends(&path[0]);

@@ -1,4 +1,4 @@
-import type { FailedTurn, ModelCatalog, Project, ProjectSummary, Session } from './types';
+import type { FailedTurn, ModelCatalog, Project, ProjectSummary, ReviewSubmission, Session } from './types';
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -35,12 +35,17 @@ export const api = {
   create: (name: string) => request<{ project: Project }>('/projects', json({ name })),
   demo: () => request<{ project: Project }>('/demo', { method: 'POST' }),
   models: (signal?: AbortSignal) => request<ModelCatalog>('/models', { signal }),
-  send: (id: string, message: string, files: File[], key: string, modelId?: string) => {
+  send: (id: string, message: string, files: File[], key: string, modelId?: string, review?: ReviewSubmission) => {
     const path = `/projects/${encodeURIComponent(id)}/messages`;
-    if (modelId && !files.length) return request<{ project: Project }>(path, json({ text: message, modelId }, key));
+    if (modelId && !files.length && !review) return request<{ project: Project }>(path, json({ text: message, modelId }, key));
     const form = new FormData();
     form.append('text', message);
     if (modelId) form.append('modelId', modelId);
+    if (review) {
+      form.append('reviewId', review.reviewId);
+      form.append('reviewVersion', String(review.reviewVersion));
+      form.append('reviewAction', review.reviewAction);
+    }
     for (const file of files) form.append('images', file);
     return request<{ project: Project }>(path, {
       method: 'POST',

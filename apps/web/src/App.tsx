@@ -471,7 +471,7 @@ export function App() {
       const durable = prior?.durable || await saveChatDraft(id, submission);
       if (version !== sessionVersion.current) return;
       try {
-        const { project: updated } = await api.send(id, submission.text, submission.files, submission.key, submission.modelId);
+        const { project: updated } = await api.send(id, submission.text, submission.files, submission.key, submission.modelId, submission.review);
         if (version !== sessionVersion.current) return;
         if (routeRef.current.project === id && routeRef.current.revision) navigate({ project: id }, true);
         storeProject(updated);
@@ -488,7 +488,8 @@ export function App() {
         if (found && matchesSubmission(found, submission.key)) {
           await removeChatDraft(id, submission.key);
         } else if (unconfirmedResponse(failure) || prior) {
-          const rejected = failure instanceof ApiError && [400, 413, 415, 422].includes(failure.status);
+          const rejected = failure instanceof ApiError && ([400, 413, 415, 422].includes(failure.status) ||
+            Boolean(submission.review && failure.status === 409));
           updateRecovery(id, { send: { submission, durable, error: !unconfirmedResponse(failure) ? errorText(failure) : undefined, rejected } });
         } else {
           await removeChatDraft(id, submission.key);

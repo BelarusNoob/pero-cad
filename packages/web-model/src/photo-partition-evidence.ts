@@ -1,0 +1,253 @@
+import sharp from 'sharp';
+import { recognizeWords } from './local-ocr.js';
+import type { PartitionPerception, PartitionPixelPattern, PhotoView } from './photo-dimension-perception.js';
+import type { WebTurnInput } from './planner.js';
+
+type Raster = { data: Buffer; width: number; height: number };
+type LuminousPoint = { x: number; y: number; width: number; height: number };
+type Band = PartitionPerception['partition']['bands'][number];
+const mid = (values: number[]) => {
+  const sorted = [...values].sort((a, b) => a - b);
+  return sorted[Math.floor(sorted.length / 2)];
+};
+
+/** Read small colour-temperature digits in isolation. A whole-card pass can confuse 3 and 5. */
+export async function readPhotoLedKelvin(input: Buffer): Promise<number | undefined> {
+  try {
+    const image = sharp(input, { limitInputPixels: 40_000_000 }).rotate().flatten({ background: 'white' });
+    const { data, info } = await image.png().toBuffer({ resolveWithObject: true });
+    const words = await recognizeWords(data, { scale: Math.min(4.5, 2400 / Math.max(info.width, info.height)) });
+    const markers = words.filter(word => /^led:?$/i.test(word.text));
+    if (!markers.length) return;
+    const readings = await Promise.all(markers.map(async marker => {
+      const left = Math.ceil(marker.left + marker.width + marker.height * .12);
+      const top = Math.max(0, Math.floor(marker.top - marker.height * .28));
+      const width = Math.min(info.width - left, Math.round(marker.width * 2.5));
+      const height = Math.min(info.height - top, Math.round(marker.height * 2.1));
+      if (width < 9 || height < 5) return;
+      const cropped = await sharp(data).extract({ left, top, width, height }).png().toBuffer();
+      const scale = marker.height < 10 ? 8 : Math.max(2, 56 / marker.height);
+      const passes = await Promise.all([6, 11].map((mode) => recognizeWords(cropped, { numeric: true, mode: mode as 6 | 11, scale })));
+      const values = passes.map(result => result.find(word => /^\d{4}$/.test(word.text) &&
+        Number(word.text) >= 1800 && Number(word.text) <= 6500)?.text);
+      return values[0] && values[0] === values[1] ? Number(values[0]) : undefined;
+    }));
+    return readings[0] && readings.every(value => value === readings[0]) ? readings[0] : undefined;
+  } catch { return undefined; }
+}
+
+function luminousPoints(image: Raster): LuminousPoint[] {
+  const { data, width, height } = image, count = width * height;
+  const visited = new Uint8Array(count), result: LuminousPoint[] = [];
+  const warm = (id: number) => {
+    const r = data[id * 3], g = data[id * 3 + 1], b = data[id * 3 + 2];
+    return r > 204 && g > 176 && b > 120 && r - b > 8;
+  };
+  for (let id = 0; id < count; id++) {
+    if (visited[id] || !warm(id)) continue;
+    const queue = [id];
+    visited[id] = 1;
+    let left = width, right = 0, top = height, bottom = 0;
+    for (let at = 0; at < queue.length; at++) {
+      const current = queue[at], x = current % width, y = Math.floor(current / width);
+      left = Math.min(left, x); right = Math.max(right, x); top = Math.min(top, y); bottom = Math.max(bottom, y);
+      for (const next of [x ? current - 1 : -1, x + 1 < width ? current + 1 : -1, current - width, current + width]) {
+        if (next < 0 || next >= count || visited[next] || !warm(next)) continue;
+        visited[next] = 1;
+        queue.push(next);
+      }
+    }
+    const w = right - left + 1, h = bottom - top + 1;
+    if (w < width * .027 || w > width * .14 || h < 8 || h > height * .065 || w / h < .55 || w / h > 1.6 ||
+        queue.length < w * h * .53 || left < 2 || top < 2 || right >= width - 2 || bottom >= height - 2) continue;
+    result.push({ x: (left + right) / 2, y: (top + bottom) / 2, width: w, height: h });
+  }
+  return result;
+}
+
+const grey = (image: Raster, x: number, y: number) => {
+  const at = (y * image.width + x) * 3;
+  return image.data[at] * .299 + image.data[at + 1] * .587 + image.data[at + 2] * .114;
+};
+
+function repeatedRailEdges(image: Raster, points: LuminousPoint[], beadCentres: { x: number }[]) {
+  const gradient = new Float64Array(image.width), coherence = new Float64Array(image.width);
+  const stride = Math.max(4, Math.round(image.height / 120));
+  for (let x = 3; x + 3 < image.width; x++) {
+    const samples: number[] = [];
+    for (let y = Math.round(image.height * .12); y < image.height * .88; y += stride)
+      samples.push(grey(image, x + 3, y) - grey(image, x - 3, y));
+    const contrast = mid(samples);
+    gradient[x] = contrast;
+    coherence[x] = samples.filter(value => Math.sign(contrast) * value > 5).length / samples.length;
+  }
+  let best: { edges: number[]; pitch: number; score: number; sign: number; contrast: number } | undefined;
+  const smallest = Math.max(12, Math.ceil(image.width * .035), Math.floor(mid(points.map(point => point.width)) * .75));
+  for (let pitch = smallest; pitch <= Math.floor(image.width / 4); pitch++) {
+    for (let phase = 0; phase < pitch; phase++) for (const sign of [-1, 1]) {
+      const links: { x: number; contrast: number; error: number }[] = [];
+      let visible = 0;
+      for (let predicted = phase; predicted < image.width - 7; predicted += pitch) {
+        if (predicted <= 9) continue;
+        visible++;
+        let found: (typeof links)[number] | undefined;
+        for (let x = predicted - 3; x <= predicted + 3; x++) {
+          const contrast = gradient[x] * sign;
+          if (contrast >= 18 && coherence[x] >= .75 && (!found || contrast > found.contrast))
+            found = { x, contrast, error: Math.abs(x - predicted) };
+        }
+        if (found) links.push(found);
+      }
+      if (links.length < 4 || links.length !== visible) continue;
+      const typical = mid(links.map(edge => edge.contrast));
+      const variation = mid(links.map(edge => Math.abs(edge.contrast - typical)));
+      if (variation > typical * .25) continue;
+      const score = links.length * 8 + typical * .4 - variation - Math.max(...links.map(edge => edge.error)) * 3;
+      const edges = links.map(edge => edge.x);
+      if (beadCentres.some(center => edges.some(edge => Math.abs(edge - center.x) < pitch * .24))) continue;
+      if (!best || score > best.score) best = { edges, pitch, score, sign, contrast: typical };
+    }
+  }
+  return best;
+}
+
+function railSpan(image: Raster, rails: NonNullable<ReturnType<typeof repeatedRailEdges>>) {
+  const curve = Array.from({ length: image.height }, (_, y) => mid(rails.edges.map(x =>
+    rails.sign * (grey(image, x + 3, y) - grey(image, x - 3, y)))));
+  const threshold = Math.max(12, rails.contrast * .47), gap = Math.max(5, Math.round(image.height * .008));
+  const spans: { top: number; bottom: number }[] = [];
+  for (let y = 2; y + 2 < image.height; y++) {
+    if (mid(curve.slice(y - 2, y + 3)) < threshold) continue;
+    const last = spans.at(-1);
+    if (last && y - last.bottom <= gap) last.bottom = y;
+    else spans.push({ top: y, bottom: y });
+  }
+  const selected = spans.sort((a, b) => (b.bottom - b.top) - (a.bottom - a.top))[0];
+  if (!selected || selected.bottom - selected.top < image.height * .62) return;
+  const margin = Math.max(6, Math.round(image.height * .006));
+  return { ...selected, complete: selected.top > margin && selected.bottom < image.height - margin - 1 };
+}
+
+function beadRhythm(image: Raster, centers: { x: number; span: number }[]) {
+  const expected = mid(centers.map(item => item.span));
+  const first = Math.round(image.height * .06), last = Math.round(image.height * .94);
+  const arrays = centers.map(({ x, span }) => {
+    const at = Math.round(x), pitch = Math.max(2, Math.round(span * .09)), sample = (y: number) =>
+      [-2, -1, 0, 1, 2].reduce((sum, offset) => sum + grey(image, at + offset * pitch, y), 0) / 5;
+    const vector = Array.from({ length: image.height }, (_, y) => sample(y));
+    const radius = Math.max(3, Math.round(span * .21));
+    return vector.map((value, y) => {
+      if (y < radius || y + radius >= vector.length) return 0;
+      let local = 0;
+      for (let i = y - radius; i <= y + radius; i++) local += vector[i];
+      return Math.max(-45, Math.min(45, value - local / (2 * radius + 1)));
+    });
+  });
+  let best: { period: number; score: number; min: number } | undefined;
+  for (let period = Math.max(10, Math.ceil(expected * .83)); period <= expected * 1.42; period++) {
+    const support = arrays.map(signal => {
+      let covariance = 0, base = 0;
+      for (let y = first; y + period <= last; y++) { covariance += signal[y] * signal[y + period]; base += signal[y] ** 2; }
+      return covariance / Math.max(1, base);
+    });
+    const score = mid(support);
+    if (!best || score > best.score) best = { period, score, min: Math.min(...support) };
+  }
+  return best && best.score >= .48 && best.min >= .32 ? best.period : undefined;
+}
+
+function lampPeriod(points: LuminousPoint[], seed: number) {
+  const sorted = [...points].sort((a, b) => a.y - b.y);
+  const periods = sorted.slice(1).flatMap((point, i) => {
+    const gap = point.y - sorted[i].y, repetitions = Math.round(gap / seed);
+    const period = gap / repetitions;
+    return repetitions && Math.abs(period - seed) <= Math.min(1.4, seed * .07) ? [period] : [];
+  });
+  return periods.length ? mid(periods) : seed;
+}
+
+function visibleBeads(points: LuminousPoint[], period: number, span: { top: number; bottom: number }) {
+  const radius = mid(points.map(point => point.height)) / 2;
+  const origin = Math.min(...points.map(point => point.y));
+  const first = Math.ceil((span.top + radius - origin) / period);
+  const last = Math.floor((span.bottom - radius - origin) / period);
+  const count = last - first + 1;
+  return count >= points.length && count <= 80 ? count : undefined;
+}
+
+async function correctedBands(input: Buffer, view: PhotoView, bands: Band[]):
+  Promise<{ bands: Band[]; pattern?: PartitionPixelPattern } | undefined> {
+  if (view.pose !== 'front' || view.framing === 'bottom-obscured') return;
+  const beadColumns = bands.filter(band => band.kind === 'beads');
+  if (beadColumns.length < 2 || beadColumns.some(band => (band.lightLevels?.length ?? 0) > 12)) return;
+  const raster = sharp(input, { limitInputPixels: 40_000_000 }).rotate().flatten({ background: 'white' });
+  const { data: oriented, info: original } = await raster.png().toBuffer({ resolveWithObject: true });
+  const x = view.quad.map(point => point[0]), y = view.quad.map(point => point[1]);
+  const padX = Math.ceil((Math.max(...x) - Math.min(...x)) * .026);
+  const padY = Math.ceil((Math.max(...y) - Math.min(...y)) * .026);
+  // The annotation points to an observed region. Allow small pixel errors before deciding whether its ends are visible.
+  const left = Math.max(0, Math.min(...x) - padX), right = Math.min(original.width, Math.max(...x) + padX);
+  const top = Math.max(0, Math.min(...y) - padY), bottom = Math.min(original.height, Math.max(...y) + padY);
+  if (right - left < 100 || bottom - top < 200) return;
+  const { data, info } = await sharp(oriented).extract({ left, top, width: right - left, height: bottom - top })
+    .resize({ width: 760, height: 1800, fit: 'inside', withoutEnlargement: true }).removeAlpha().toColourspace('srgb')
+    .raw().toBuffer({ resolveWithObject: true });
+  if (info.channels !== 3) return;
+  const image: Raster = { data, width: info.width, height: info.height };
+  const spots = luminousPoints(image).sort((a, b) => a.x - b.x);
+  if (spots.length < 3) return;
+  const step = mid(spots.map(spot => spot.width)), lines: LuminousPoint[][] = [];
+  for (const spot of spots) {
+    const previous = lines.at(-1);
+    if (previous && spot.x - previous[0].x < step * .65) previous.push(spot);
+    else lines.push([spot]);
+  }
+  if (lines.length < 2 || lines.length > 30) return;
+  const centers = lines.map(items => ({ x: mid(items.map(item => item.x)), span: mid(items.map(item => item.height)) }));
+  const period = beadRhythm(image, centers);
+  const rails = repeatedRailEdges(image, spots, centers);
+  const span = rails && railSpan(image, rails);
+  const residue = bands.filter(band => band.kind !== 'led' || !band.lightLevels?.length);
+  const completePattern = !!(period && rails && span && residue.every(band => band.kind === 'beads' || band.kind === 'slat'));
+  if (!completePattern && lines.length !== beadColumns.length) return;
+  const periods = period ? lines.map(items => lampPeriod(items, period)) : [];
+  const vertical = span ?? { top: 0, bottom: image.height - 1, complete: false };
+  const counts = periods.map((candidate, i) => visibleBeads(lines[i], candidate, vertical));
+  const supported = lines.map((items, index): Band => ({ kind: 'beads',
+    beadCount: completePattern && vertical.complete ? counts[index] ?? beadColumns[index]?.beadCount : beadColumns[index]?.beadCount,
+    lightLevels: items.map(point => Math.max(0, Math.min(1, 1 - (point.y - vertical.top) / (vertical.bottom - vertical.top))))
+      .sort((a, b) => a - b) }));
+  if (completePattern && rails) {
+    const positions = rails.edges.map(x => ({ x, band: { kind: 'slat' } as Band }));
+    const widthScale = (right - left) / image.width, heightScale = (bottom - top) / image.height;
+    const clippedWidth = Math.min(rails.edges[0], image.width - 1 - rails.edges.at(-1)!) < rails.pitch * .31 || view.framing === 'side-cropped';
+    const pattern: PartitionPixelPattern = { image: view.image, visibleSlats: rails.edges.length, visibleBeadColumns: lines.length,
+      visibleBeads: counts.map(value => value ?? 0), heightPx: (vertical.bottom - vertical.top) * heightScale, pitchPx: rails.pitch * widthScale,
+      beadPeriodPx: mid(periods) * heightScale, beadDiameterPx: mid(spots.map(spot => spot.height)) * heightScale,
+      completeHeight: vertical.complete, clippedWidth };
+    return { bands: [...positions, ...centers.map((center, index) => ({ x: center.x, band: supported[index] }))]
+      .sort((a, b) => a.x - b.x).map(item => item.band), pattern };
+  }
+  let index = 0;
+  return { bands: residue.map(band => band.kind === 'beads' ? supported[index++] : band) };
+}
+
+export async function refinePartitionPhotoEvidence(input: Pick<WebTurnInput, 'images'>, perception: PartitionPerception) {
+  const { detail, sources, partition } = perception;
+  const sourceFiles = sources.filter(item => item.role === 'specification').map(item => input.images[item.image - 1]);
+  const photo = detail && input.images[detail.image - 1];
+  const [readings, geometry] = await Promise.all([
+    Promise.all(sourceFiles.map(file => file && readPhotoLedKelvin(Buffer.from(file.data, 'base64')))),
+    detail && photo && correctedBands(Buffer.from(photo.data, 'base64'), detail, partition.bands).catch(() => undefined),
+  ]);
+  const values = readings.filter(value => value !== undefined), kelvin = values[0];
+  const confirmed = kelvin !== undefined && values.every(value => value === kelvin);
+  const update = (lines: string[] | undefined) => confirmed ? lines?.map(line =>
+    line.replace(/(led\s*)(\d{4})(\s*[кk])(?!\p{L})/giu, (_, prefix: string, _digits: string, suffix: string) => prefix + kelvin + suffix)) : lines;
+  const pattern = geometry?.pattern;
+  const refinedDetail = detail && pattern ? { ...detail, framing: !pattern.completeHeight ? 'partial' as const :
+    pattern.clippedWidth ? 'side-cropped' as const : detail.framing } : detail;
+  return { ...perception, detail: refinedDetail, observations: update(perception.observations),
+    partition: { ...partition, bands: geometry?.bands ?? partition.bands, pixelPattern: pattern,
+    cardLines: update(partition.cardLines), ...(confirmed && { ledKelvin: kelvin, ledKelvinEvidence: 'local-ocr' as const }) } };
+}

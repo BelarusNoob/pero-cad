@@ -20,6 +20,7 @@ MIGRATIONS = (
     "007_web_model_receipts.sql",
     "008_web_release_gate.sql",
     "009_web_receipt_telemetry.sql",
+    "010_web_dimension_reviews.sql",
 )
 
 
@@ -61,10 +62,12 @@ SELECT jsonb_build_array(
         applied = tuple(applied or ())
         if applied == MIGRATIONS:
             return "already-ready"
-        if applied != MIGRATIONS[:-1]:
+        if not applied or applied != MIGRATIONS[:len(applied)]:
             raise RuntimeError("CT115 already has a different migration history")
-        name = MIGRATIONS[-1]
         expected = ','.join(sql_literal(item) for item in applied)
+        pending = '\n'.join((migrations / name).read_text(encoding='utf-8') +
+                            f"\nINSERT INTO public.schema_migrations(name) VALUES ({sql_literal(name)});"
+                            for name in MIGRATIONS[len(applied):])
         psql(database, f"""BEGIN;
 SELECT pg_advisory_xact_lock(115207001);
 DO $guard$ BEGIN
@@ -72,11 +75,10 @@ DO $guard$ BEGIN
      IS DISTINCT FROM ARRAY[{expected}]::text[]
   THEN RAISE EXCEPTION 'Migration registry changed'; END IF;
 END $guard$;
-{(migrations / name).read_text(encoding='utf-8')}
-INSERT INTO public.schema_migrations(name) VALUES ({sql_literal(name)});
+{pending}
 COMMIT;
 """)
-        return "applied-release-gate"
+        return "upgraded"
     if present:
         raise RuntimeError("CT115 database has relations without the expected migration history")
     sql = ["""BEGIN;

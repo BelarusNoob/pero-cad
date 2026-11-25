@@ -17,8 +17,15 @@ import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 import { modelError, webSpecSchema } from './spec.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 import { storageOrder } from './storage-order.js';
+import { requestsDimensionEstimate, completeOuterSize, allBlocksDimensioned, isSlatPartition, prepareCaseworkDimensions, textCaseworkLayout, emptyDimensionSources } from './dimension-casework.js';
+import { answerDimensionReview, dimensionQuestion } from './dimension-review.js';
+import { reviewExistingComponent, isExistingComponentDimensionRequest } from './dimension-existing.js';
+import { prepareDimensionRecipe } from './dimension-recipe.js';
+import { asCaseworkPhotoObservation, perceivePhotoDimensions, type PhotoDimensionPerception } from './photo-dimension-perception.js';
+import { proposeSlatPartitionDimensions, compileSlatPartition } from './slat-partition.js';
 
 const casework = /(?<![\p{L}\p{N}])(?:шкаф|тумб|комод|прихож|гардероб|стеллаж|пенал|casework|cabinet|wardrobe|sideboard|bookcase)\p{L}*/iu;
+const furnitureRecipe = /(?<![\p{L}\p{N}])(?:стол|столик|консол|table|console)\p{L}*/iu;
 const specialObject = /(?:кругл|овальн|цилиндрическ|радиусн|криволинейн|гнут|полукругл)\p{L}*\s+(?:тумб|шкаф|стеллаж|консол|комод|корпус|фасад|панел|издели)\p{L}*|фрезеров|фрезерован|токарн|скошенн\p{L}*\s+(?:панел|корпус)|arched|curved|round (?:cabinet|wardrobe)|\bmilling\b/iu;
 const specialty = (text: string) => describesKitchen(text) || specialObject.test(text);
 const allPositions = (input: WebTurnInput) => input.images.map((_, i) => i + 1);
@@ -223,30 +230,122 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
   return { layout: { ...result, visualImage: image, sources: roles, blocks }, notes };
 }
 
-/** Public web entry point. Only unambiguous ordinary casework takes the compact solver. */
+async function recognizeDimensions(input:WebTurnInput,sources:FastSources,ctx:StepContext) {
+  const positions=allPositions(input);
+  const options = { ocr:sources.hints,responseFormat:(!input.modelId||input.modelId===DEFAULT_WEB_MODEL?'json':'tool') as 'json'|'tool' };
+  const read=(request:WebTurnInput,sizes:FastSources['sizes'])=>perceivePhotoDimensions(request,ctx,{...options,imageSizes:sizes});
+  if(referencesFitInline(input,positions)){
+    try{return {observation:await read(input,sources.sizes),sources};}catch(e){if(!isProviderInputLimit(e))throw e;}
+  }
+  for(const length of [1280,720]){
+    const smaller=await smallerImages(input,sources,positions,length);
+    if(!smaller)continue;
+    try{return {observation:await read(smaller.input,smaller.imageSizes),sources:{...sources,sizes:smaller.imageSizes}};}
+    catch(e){if(!isProviderInputLimit(e))throw e;}
+  }
+  // Summarize all sources before selecting pixel canvases that fit the transport.
+  const notes=await completeSourceNotes(input,localDrawingNotes(sources),ctx);
+  const ordered=[...notes].sort((a,b)=>Number(b.role==='appearance')-Number(a.role==='appearance')||
+    Number(b.role==='detail')-Number(a.role==='detail')||a.image-b.image);
+  const selected:number[]=[];
+  for(const note of ordered){
+    if(note.role==='specification' || note.role==='other')continue;
+    if(referencesFitInline(input,[...selected,note.image]))selected.push(note.image);
+  }
+  if(!selected.length)selected.push(ordered[0].image);
+  const images=selected.map(i=>input.images[i-1]);
+  const request={...input,images,text:input.text+'\nСведения из всех приложений:\n'+notesText(notes)};
+  const subset={...sources,sizes:selected.map(i=>sources.sizes[i-1])};
+  const compact=await smallerImages(request,subset,allPositions(request),960);
+  if(!compact)throw modelError('MODEL_INVALID','Не удалось подготовить общий вид для оценки размеров.');
+  const result=await perceivePhotoDimensions(compact.input,ctx,{responseFormat:options.responseFormat,imageSizes:compact.imageSizes});
+  const index=(n:number)=>selected[n-1], sourcesByImage=new Map(result.sources.map(s=>[index(s.image),s.role]));
+  const observation:PhotoDimensionPerception={...result,sources:notes.map(note=>({image:note.image,role:sourcesByImage.get(note.image)??visualRole(note.role)??'other'})),
+    anchors:result.anchors?.map(anchor=>({...anchor,image:index(anchor.image)}))};
+  if(observation.kind!=='other')observation.overview.image=index(observation.overview.image);
+  if(observation.kind==='partition'){
+    observation.partition.image=index(observation.partition.image);
+    for(const sample of observation.partition.samples??[])sample.image=index(sample.image);
+  }
+  const sizes=[...sources.sizes];selected.forEach((n,i)=>{sizes[n-1]=compact.imageSizes[i];});
+  return {observation,sources:{...sources,notes,sizes}};
+}
+
+async function estimateDimensions(input:WebTurnInput, brief:string, sources:FastSources, ctx:StepContext,
+  explicit:boolean, existingLayout?:FastPerception):Promise<WebTurnResult> {
+  if(!input.images.length){
+    const layout=textCaseworkLayout(brief);
+    if(layout&&!specialty(brief)&&!input.current){
+      const fronts=layout.blocks[0].faces.map(face=>({door:'дверцы',drawer:'ящики',open:'открытый отсек',flap:'откидные фасады',mirror:'зеркальные двери'})[face.kind]+' — '+(face.count??1));
+      return dimensionQuestion(prepareCaseworkDimensions(layout,brief,sources),
+        'Предлагаю компоновку: '+[...fronts,'полки — '+(layout.inventory?.shelves??0)].join(', ')+'. Подходят ли размеры для построения?',true);
+    }
+    const recipe=await prepareDimensionRecipe(input,sources,brief);
+    return recipe?dimensionQuestion(recipe):{kind:'clarify',text:'Какое изделие или деталь вы хотите оценить? Можно указать название или приложить общий вид.'};
+  }
+  const analysis=await recognizeDimensions({...input,text:brief},sources,ctx);
+  const observation=analysis.observation, evidence=analysis.sources;
+  const options={brief,notes:evidence.notes,imageSizes:evidence.sizes};
+  if(observation.kind==='partition' && !input.current){
+    const groups=proposeSlatPartitionDimensions(observation,options);
+    if(!explicit && groups.every(g=>g.dimensions.every(d=>d.source==='measured'||d.source==='user'))){
+      const result=compileSlatPartition(observation,groups,options);
+      return {kind:'propose',execution:'fast-casework',...result};
+    }
+    return dimensionQuestion({groups,snapshot:{kind:'partition',perception:observation,...options}});
+  }
+  let layout=existingLayout;
+  if(!layout && observation.kind==='cabinet'&&!specialty(brief)&&!input.current){
+    const discovered=asCaseworkPhotoObservation(observation,evidence.sizes)!;
+    const visual=input.images[discovered.visualImage-1];
+    layout=authoritativeLayout(await refineFacadeLayout(discovered,Buffer.from(visual.data,'base64'),evidence.views,evidence.notes),evidence);
+  }
+  if(layout)return dimensionQuestion(prepareCaseworkDimensions(layout,brief,evidence,observation.kind==='cabinet'?observation:undefined));
+  const recipe=await prepareDimensionRecipe(input,evidence,observation.subject);
+  return recipe?dimensionQuestion(recipe):{kind:'clarify',text:'Уточните, какую деталь на общем виде нужно оценить. Исходные фотографии сохранены.'};
+}
+
+/** Public web entry point. Dimension approval resumes from the server's frozen observation. */
 export async function designWebFurniture(requested: WebTurnInput): Promise<WebTurnResult> {
+  if(requested.dimensionReview && requested.dimensionReview.action!=='prepare')return answerDimensionReview(requested);
   const input = resolveRetry(requested);
-  const local = applyFastCabinetEdit(input);
+  const componentRequest=!!input.current && isExistingComponentDimensionRequest(input);
+  const reviewing=input.dimensionReview?.action==='prepare' || requestsDimensionEstimate(input.text) || componentRequest;
+  if(componentRequest){
+    const draft=reviewExistingComponent(input);
+    return draft?dimensionQuestion(draft,undefined,true):{kind:'clarify',text:'Уточните элемент в текущей модели: укажите его название или секцию и нужный размер.'};
+  }
+  const local = !reviewing && applyFastCabinetEdit(input);
   if (local) {
     input.onActivity?.({ stage: 'validation', title: 'Проверил параметры и детали текущей редакции' });
     return { ...local, execution: 'local-parameters' };
   }
   const brief = userBrief(input);
-  if (input.current || asksForInformation(input.text) || specialty(brief)) return planWebTurn(requested);
+  if(reviewing && input.current && !input.images.some(im=>im.source==='current')){
+    const existing=await prepareDimensionRecipe(input,emptyDimensionSources(),input.current.name);
+    if(existing)return dimensionQuestion(existing,undefined,true);
+  }
+  if (!reviewing && (input.current || asksForInformation(input.text))) return planWebTurn(requested);
   const numeric = parameterCabinet(input);
-  if (numeric) return numeric;
-  if (!input.images.length) return planWebTurn(requested);
+  if (numeric && !reviewing) return numeric;
+  if (!input.images.length && !reviewing && (completeOuterSize(brief,emptyDimensionSources()) ||
+      !casework.test(brief) && !specialty(brief) && !furnitureRecipe.test(brief))) return planWebTurn(requested);
 
   input.onActivity?.({ stage: 'reference', title: 'Читаю размеры и комплектование из исходных файлов' });
-  const sources = await collectFastSources(input);
+  const sources = input.images.length?await collectFastSources(input):emptyDimensionSources();
   const literal = [brief, ...sources.notes.flatMap(note => [note.subject, ...note.requirements]), ...input.images.map(image => image.name ?? '')].join('\n');
-  if (specialty(literal)) return planWebTurn(requested);
   const ctx = createStepContext(input.modelId, input.sessionId ?? randomUUID(), Infinity, input.onActivity);
+  const measured=completeOuterSize(brief,sources);
+  if(reviewing || isSlatPartition(literal,sources.notes) ||
+    (!measured && (!input.images.length || !sources.views.length && !sources.roles.includes('layout')))){
+    return estimateDimensions(input,brief,sources,ctx,reviewing);
+  }
+  if (specialty(literal)) return planWebTurn(requested);
   let packet;
   try {
     packet = await perceivePacket({ ...input, text: brief }, sources, ctx, !casework.test(literal) && !sources.views.length);
   } catch (error) {
-    if (error instanceof UnsupportedCaseworkError) return planWebTurn(requested);
+    if (error instanceof UnsupportedCaseworkError) return measured?planWebTurn(requested):estimateDimensions(input,brief,sources,ctx,false);
     throw error;
   }
   if (packet.layout.blocks.some(block => specialty(block.name ?? ''))) return planWebTurn(requested);
@@ -258,6 +357,8 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
   };
   const compile = (layout: FastPerception) => compileFastCasework({ layout, views: sources.views, brief, requestText: input.text, notes: packet.notes });
   const layout = await refine(packet.layout);
+  if(!allBlocksDimensioned(layout,brief,sources))
+    return estimateDimensions(input,brief,{...sources,notes:packet.notes},ctx,false,layout);
   let result;
   try {
     result = compile(layout);
@@ -265,7 +366,7 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     if (!isProviderError(error) || error.code !== 'MODEL_INVALID') throw error;
     input.onActivity?.({ stage: 'validation', title: 'Проверяю недостающие размеры и комплектацию', detail: error.message.slice(0, 240) });
     if (!sources.views.length && /укажите наружные ширину и высоту/u.test(error.message))
-      return { kind: 'clarify', execution: 'fast-casework', text: 'Укажите наружные ширину, высоту и глубину корпуса в миллиметрах или приложите размерный вид.' };
+      return estimateDimensions(input,brief,{...sources,notes:packet.notes},ctx,false,layout);
     if (!packet.correctAppearance || !correctableAppearance(error.message)) throw error;
     input.onActivity?.({ stage: 'review', title: 'Уточняю обнаруженное расхождение по исходному виду' });
     result = compile(await refine(await packet.correctAppearance(error.message, layout)));

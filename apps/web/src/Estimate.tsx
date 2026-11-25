@@ -85,7 +85,7 @@ function MaterialDialog({ revision, editable, pending, onClose, onChange }: {
   const currentBase = current?.baseMaterialId ?? sourceId;
   const alternatives = current ? options.filter(material => {
     const candidateBase = material.baseMaterialId ?? material.id;
-    return candidateBase !== currentBase && material.kind === current.kind && material.unit === current.unit &&
+    return candidateBase !== currentBase && material.kind === current.kind && material.unit === current.unit && material.stockForm === current.stockForm &&
       materialFamily(candidateBase) === materialFamily(currentBase);
   }) : [];
   async function save() {

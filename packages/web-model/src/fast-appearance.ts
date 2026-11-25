@@ -87,7 +87,7 @@ function fitRepeatedDoors(block: Block, view: DimensionedView, pixels: Pixels, b
     bounds[0] + (columns[i].rightMm + col.leftMm) / 2 * scale), bounds[2]];
   for (const face of block.faces) {
     const count = face.count ?? 1;
-    if (count < 2 || count > columns.length || face.repeat === 'y' || !['door', 'mirror'].includes(face.kind)) continue;
+    if (count < 2 || count > columns.length || face.repeat === 'y' || face.kind === 'open') continue;
     const box = coordinates(face.bbox, pixels, true), width = span(box, 0), height = span(box, 1);
     const y1 = box[1] + height * .14, y2 = box[3] - height * .14;
     const line = (x: number, radius: number) => strongest(pixels, 0, x - radius, x + radius, y1, y2, 6, x);
@@ -174,8 +174,12 @@ function refitPull(p:Pixels,face:Box,hint:Box):Box|undefined {
   const cx=(hint[0]+hint[2])/2,cy=(hint[1]+hint[3])/2,h=span(face,1);
   const lo=Math.max(face[1]+2,hint[1]-h*.22),hi=Math.min(face[3]-2,hint[3]+h*.28);
   const margin=clamp(span(face,0)*.08,4,22);
+  // When the observation identifies an edge grip, also examine that edge of the same leaf.
+  const near=span(face,0)*.24;
+  const x0=cx-face[0]<=near?Math.min(cx-margin,face[0]+1):cx-margin;
+  const x1=face[2]-cx<=near?Math.max(cx+margin,face[2]-1):cx+margin;
   let best:{score:number;box:Box}|undefined;
-  for(let x=Math.ceil(Math.max(5,cx-margin));x<=Math.min(p.width-6,cx+margin);x++){
+  for(let x=Math.ceil(Math.max(5,face[0],x0));x<=Math.min(p.width-6,face[2],x1);x++){
     let start=-1,last=-1,total=0;
     for(let y=Math.max(2,Math.ceil(lo));y<=Math.min(p.height-2,hi+4);y++){
       const k=(y*p.width+x)*3;
@@ -316,7 +320,14 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
         const y=strongest(p,1,bounds[1]+Math.max(8,proposed*.5),bounds[1]+Math.min(span(bounds,1)*.38,proposed*1.5),
           measured[0]+3,measured[2]-3,17);
         if(y && y>measured[1]+5){
-          extra.push({kind:'door',bbox:coordinates([measured[0],measured[1],measured[2],y],p,false),
+          const upperAlreadyMarked=block.faces.some(other=>{
+            if(other===face||other.kind==='open')return false;
+            const b=coordinates(other.bbox,p,true);
+            const overlap=Math.min(b[2],measured[2])-Math.max(b[0],measured[0]);
+            return overlap>=span(measured,0)*.8 && Math.abs(b[1]-measured[1])<span(bounds,1)*.04 &&
+              Math.abs(b[3]-y)<Math.max(5,span(bounds,1)*.035);
+          });
+          if(!upperAlreadyMarked)extra.push({kind:'door',bbox:coordinates([measured[0],measured[1],measured[2],y],p,false),
             ...(face.count&&{count:face.count,repeat:'x'})});
           measured=[measured[0],y,measured[2],measured[3]];
         }

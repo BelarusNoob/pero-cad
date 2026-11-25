@@ -372,19 +372,20 @@ function rowsOf(leaves: Leaf[]) {
   return rows.map(row => row.sort((a, b) => a.shape.left - b.shape.left));
 }
 
-type Finishing = { front: string; metal: string; edgeMirrorPull: boolean; assumptions: Set<string> };
+type Finishing = { front: string; metal: string; edgeMirrorPull: boolean; pushDrawer: boolean; pushFlap: boolean; assumptions: Set<string> };
 function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: Finishing): Front | undefined {
   if (!row.length || row.every(({ face }) => face.kind === 'open')) return;
   const leaf = row[0];
   const { face } = leaf;
-  if (row.some(item => item.face.kind !== face.kind || item.face.finish !== face.finish || item.face.pull?.kind !== face.pull?.kind))
+  const push = face.kind === 'drawer' && finishing.pushDrawer || face.kind === 'flap' && finishing.pushFlap;
+  if (row.some(item => item.face.kind !== face.kind || item.face.finish !== face.finish || !push && item.face.pull?.kind !== face.pull?.kind))
     fail(label + ' — для разных фасадов в одном ряду нужны отдельные проёмы либо однозначные фасадные границы.');
   const kind = face.kind === 'door' ? 'doors' : face.kind === 'drawer' ? 'drawers' : face.kind;
   const finish = face.kind === 'mirror' && /зеркал|mirror/iu.test(face.finish ?? '') && !/egger|\b[a-z]\d{3,5}\s*st/iu.test(face.finish ?? '')
     ? undefined : face.finish;
   const materialId = resolveMaterial(finish, ['board', 'front'], finishing.front, finishing.assumptions);
   const spec: Front = { kind, count: row.length, materialId };
-  if (!face.pull || face.pull.kind === 'push') return spec;
+  if (push || !face.pull || face.pull.kind === 'push') return spec;
   const source = leaf.shape, pull = leaf.pull;
   const leafWidth = w / row.length - 2 * gap, leafHeight = h - 2 * gap;
   const pw = pull ? (pull.right - pull.left) * leafWidth / (source.right - source.left) : 16;
@@ -607,7 +608,7 @@ function countClosings(groups: Block[][], expected: RequiredClosings, cavities: 
 function settleTopTier(groups: Block[][], bodies: Placed[], proof: RequiredClosings, written: string,
   assumptions: Set<string>, tierSeams: ReadonlyMap<string, number>) {
   if (proof.drawers === undefined || proof.flaps === undefined || proof.drawers + proof.flaps === 0) return;
-  if (/(?:ящик|выдвижн)\p{L}*[^.;\n]{0,35}(?:в\s+антресол|верхн\p{L}*\s+ярус)|(?:верхн\p{L}*\s+(?:ярус|короб)|антресол\p{L}*)[^.;\n]{0,35}(?:выдвижн|ящик)/iu.test(written)) return;
+  if (/(?:ящик|выдвижн|откидн)\p{L}*[^.;\n]{0,35}(?:в\s+антресол|верхн\p{L}*\s+ярус)|(?:верхн\p{L}*\s+(?:ярус|короб|фасад)|антресол\p{L}*)[^.;\n]{0,35}(?:выдвижн|ящик|откидн)/iu.test(written)) return;
   const lower = groups.flatMap((blocks, i) => bodies[i].view?.columns?.length ? blocks.flatMap(block =>
     block.bays.flatMap(bay => bay.zones.flatMap(zone => zone.front && (zone.front.kind === 'flap' || zone.front.kind === 'drawers') ? [zone.front] : []))) : []);
   if (lower.length !== proof.drawers + proof.flaps || lower.some(front => (front.count ?? 1) !== 1)) return;
@@ -615,7 +616,7 @@ function settleTopTier(groups: Block[][], bodies: Placed[], proof: RequiredClosi
     if (!bodies[index].view?.topBox) continue;
     for (const block of blocks) {
       const tier = block.topTier, front = tier?.front;
-      if (!tier || front?.kind !== 'drawers' || front.travel || front.boxMaterialId || front.bottomMaterialId) continue;
+      if (!tier || !front || (front.kind !== 'drawers' && front.kind !== 'flap') || front.hinge || front.travel || front.boxMaterialId || front.bottomMaterialId) continue;
       front.kind = 'doors';
       tier.frontHeight = tierSeams.get(block.id);
       assumptions.add('Нижние отделения вмещают указанное число ящиков и откидных секций. Верхние фасады приняты распашными.');
@@ -993,7 +994,8 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
     return finalize(standard.spec, compileScene(standard.spec), standard.text, [{ ...bodies[0], blockIds: [bodies[0].id] }]);
   }
   const cavities: Cavity[] = [], tierSeams = new Map<string, number>();
-  const groups = bodies.map(body => makeBlocks(body, thickness, { front, metal, edgeMirrorPull: order.edgeMirrorPull, assumptions }, cavities, expected, tierSeams));
+  const finishing = { front, metal, edgeMirrorPull: order.edgeMirrorPull, pushDrawer: order.pushDrawer, pushFlap: order.pushFlap, assumptions };
+  const groups = bodies.map(body => makeBlocks(body, thickness, finishing, cavities, expected, tierSeams));
   settleTopTier(groups, bodies, inventory, [input.brief, ...clauses].join('\n'), assumptions, tierSeams);
   countClosings(groups, expected, cavities, assumptions, order.pushDrawer && order.pushFlap);
   completeFittings(cavities, expected, assumptions);

@@ -368,7 +368,8 @@ export type Material = {
   kind: 'board' | 'front' | 'back' | 'edge' | 'metal' | 'finish' | 'component';
   color: string;
   thickness: number;
-  unit: 'м²' | 'м';
+  unit: 'м²' | 'м' | 'шт';
+  stockForm?: 'linear-profile' | 'turned-blank';
   stockWidth?: number;
   /** A per-object finish keeps the procurement identity of the source material. */
   baseMaterialId?: string;
@@ -388,6 +389,14 @@ export type Scene = {
 };
 
 const materials: Material[] = [
+  { id:'profile-veneered-custom',name:'Профиль с натуральным шпоном и тонировкой, основа по согласованию',kind:'component',
+    color:'#805e48',thickness:0,unit:'м',stockForm:'linear-profile' },
+  { id:'profile-laminated-custom',name:'Профиль с ламинированной отделкой, сечение по детали',kind:'component',
+    color:'#a18b72',thickness:0,unit:'м',stockForm:'linear-profile' },
+  { id:'profile-solid-wood-custom',name:'Деревянный профиль из массива, порода по согласованию',kind:'component',
+    color:'#927660',thickness:0,unit:'м',stockForm:'linear-profile' },
+  { id:'turned-wood-custom',name:'Точёная деревянная вставка, порода по согласованию',kind:'component',
+    color:'#805e48',thickness:0,unit:'шт',stockForm:'turned-blank' },
   { id: 'board-egger-u702-st9-16', name: 'ЛДСП EGGER U702 ST9 Кашемир серый 16 мм', kind: 'board',
     color: '#b8ada1', thickness: 16, unit: 'м²' },
   { id: 'board-egger-h3157-st12-16', name: 'ЛДСП EGGER H3157 ST12 Дуб Виченца 16 мм', kind: 'board',
@@ -705,7 +714,7 @@ export function changeWebMaterial(
   }
   const from = sourceTone?.option ?? (selected?.kind === 'edge' ? selected : material(baseId));
   const to = sourceTone ? targetTone!.option : material(toId);
-  if (from.kind !== to.kind || from.unit !== to.unit) {
+  if (from.kind !== to.kind || from.unit !== to.unit || from.stockForm !== to.stockForm) {
     throw modelError(
       'MODEL_INVALID',
       'Выберите материал того же назначения и единицы закупки.',

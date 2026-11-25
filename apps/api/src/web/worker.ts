@@ -66,12 +66,15 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         }
         text = 'Заменил материал и пересчитал расход.';
       } else {
+        const decision = request.dimensionReview;
+        if (decision?.action === 'decline') return { status: 'clarify', text: 'Напишите поправку к размерам или приложите новый эскиз.', execution: 'local-parameters' };
+        const review = await store.dimensionReviewContext(job);
         const [images, history, current] = await Promise.all([
-          imageDirectory ? store.images(job, imageDirectory) : [],
+          imageDirectory ? store.images(job, imageDirectory, review) : [],
           store.history(job),
           store.currentSpec(job),
         ]);
-        const requestedRevision = requestedKitchenEvidenceRevision(request.text, history);
+        const requestedRevision = decision ? undefined : requestedKitchenEvidenceRevision(request.text, history);
         const reference = requestedRevision === undefined ? null : await store.publishedReference(job, requestedRevision);
         if (requestedRevision !== undefined && !reference) {
           return { status: 'clarify', text: 'Укажите номер предыдущей опубликованной редакции этого проекта. Редакция ' +
@@ -83,9 +86,17 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         });
         try {
           emit({ stage: 'planning', title: 'Передаю задачу планировщику' });
-          const plan = await withProviderReceipts(receipt => store.writeProviderReceipt(job, receipt), () => runtime.plan({
-            text: request.text, current, images, history, sessionId: job.project_id,
+          const textForPlanner = decision?.action === 'prepare' ? review!.brief : request.text;
+          let providerCalled = false;
+          const plan = await withProviderReceipts(receipt => {
+            if (decision?.action === 'confirm' || decision?.action === 'revise' && request.localDimensionReview)
+              throw new Error('Этот ход выполняется по сохранённой версии размеров.');
+            providerCalled = true;
+            return store.writeProviderReceipt(job, receipt);
+          }, () => runtime.plan({
+            text: textForPlanner, current, images, history, sessionId: job.project_id,
             modelId: request.modelId ?? LEGACY_GLM_MODEL.id,
+            ...(decision && { dimensionReview: { action: decision.action, draft: review?.draft } }),
             ...(request.retryGeneration && { resume: true }),
             ...(reference && {
               referenceSpec: reference.spec,
@@ -98,8 +109,13 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
               updateKey: item.updateKey ? `model-${item.updateKey}` : undefined,
             }),
           }));
-          execution = plan.execution;
-          if (plan.kind === 'clarify') return { status: 'clarify', text: plan.text, execution };
+          execution = decision && !providerCalled ? 'local-parameters' : plan.execution;
+          if (plan.kind === 'clarify') return { status: 'clarify', text: plan.text, execution,
+            ...(plan.dimensionReview && { dimensionReview: { draft: plan.dimensionReview, brief: review?.brief ?? textForPlanner,
+              sourceIds: images.length ? images.map(image => image.attachmentId) : review?.sourceIds ?? [] } }),
+          };
+          if (decision && decision.action !== 'confirm') return { status: 'clarify', execution,
+            text: plan.kind === 'answer' ? plan.text : 'Подтвердите согласованную версию размеров перед сборкой изделия.' };
           if (plan.kind === 'answer') return { status: 'ready', text: plan.text, execution };
           if (plan.kind !== 'propose') throw new Error('Нет спецификации изделия.');
           spec = plan.spec;
@@ -160,7 +176,8 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       }, 35_000).unref();
       let imageDirectory: string | undefined;
       try {
-        if (job.request.kind === 'chat' && job.request.referenceMode !== 'text-only')
+        if (job.request.kind === 'chat' && job.request.referenceMode !== 'text-only' && !job.request.localDimensionReview &&
+            job.request.dimensionReview?.action !== 'confirm')
           imageDirectory = await mkdtemp(join(tmpdir(), 'pero-cad-references-'));
         const result = await processJob(job, emit, imageDirectory);
         emit({

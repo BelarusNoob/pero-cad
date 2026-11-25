@@ -3,15 +3,20 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, FormEvent } from 'react';
 import { actionKey, errorText } from './api';
 import { Dialog } from './Dialog';
+import { DimensionReviewCard } from './DimensionReview';
 import { ChatModelPicker, useModelSelection } from './ChatModelPicker';
 import { clockTime } from './format';
 import { ProjectHeading } from './ProjectHeading';
 import { WorkActivity } from './WorkActivity';
-import type { Attachment, ChatSubmission, FailedTurn, Project, Revision, UnconfirmedSend } from './types';
+import type { Attachment, ChatSubmission, DimensionReview, FailedTurn, Project, ReviewSubmission, Revision, UnconfirmedSend } from './types';
 
 const ACCEPTED = ['image/jpeg', 'image/png'];
 const MAX_BYTES = 8 * 1024 * 1024;
 type DraftAttachment = { id: number; file: File };
+const reviewCommands = { confirm: 'Да, построить', decline: 'Нет, уточнить', prepare: 'Оценить по имеющимся фото', revise: 'Поправка к размерам' };
+const affirmative = (text: string) => /^(?:да|подтверждаю|строй по этим размерам)[.!]?$/iu.test(text.trim().replace(/\s+/gu, ' '));
+const reviewSubmission = (review: Pick<DimensionReview, 'id' | 'version'>, reviewAction: ReviewSubmission['reviewAction']): ReviewSubmission =>
+  ({ reviewId: review.id, reviewVersion: review.version, reviewAction });
 
 function AttachmentThumb({ file, onOpen }: { file: Attachment; onOpen: (file: Attachment) => void }) {
   return <button className="attachment-thumb" type="button" aria-label={`Открыть ${file.name}`} title={file.name} onClick={() => onOpen(file)}>
@@ -68,6 +73,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
   const [files, setFiles] = useState<DraftAttachment[]>([]);
   const [preview, setPreview] = useState<Attachment>();
   const [busy, setBusy] = useState(false);
+  const [reviewBusy, setReviewBusy] = useState<ReviewSubmission['reviewAction']>();
   const [retrying, setRetrying] = useState<FailedTurn>();
   const [retryError, setRetryError] = useState<{ turn: FailedTurn; text: string }>();
   const [drop, setDrop] = useState(false);
@@ -77,6 +83,8 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
   const nextAttachmentId = useRef(0);
   const actionInFlight = useRef(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const declineFocus = useRef<{ id: string; version: number } | undefined>(undefined);
   const thread = useRef<HTMLDivElement>(null);
   const followingThread = useRef(true);
   const pending = project?.status === 'pending';
@@ -85,12 +93,26 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
   const composerDisabled = disabled || !!unconfirmed;
   const canSend = value.trim().length > 0 || files.length > 0;
   const history = project?.messages ?? [];
+  const reviewMessage = history.slice().reverse().find(message => message.dimensionReview);
+  const latestReview = reviewMessage?.dimensionReview;
+  const activeReview = latestReview?.state === 'pending' || latestReview?.state === 'declined' ? latestReview : undefined;
+  const recoveryTurnId = !activeReview ? project?.dimensionReviewRecovery?.turnId : undefined;
+  const textReview = !!activeReview && files.length === 0;
+  const confirmFromComposer = textReview && affirmative(value);
   const models = useModelSelection(project?.id, !!project && !readOnly);
-  const modelProblem = !models.selected.available && !models.waiting ? 'Модель временно недоступна. Выберите другую модель.' : '';
-  const sendDisabled = composerDisabled || !canSend || models.waiting || !!modelProblem;
+  const modelProblem = !models.selected.available && !models.waiting
+    ? textReview ? 'Модель временно недоступна.' : 'Модель временно недоступна. Выберите другую модель.' : '';
+  const sendDisabled = composerDisabled || !canSend || !textReview && (models.waiting || !!modelProblem);
   const sampleReply = readOnly && project?.demo && revision
     ? history.findIndex(message => message.revisionId === revision.id) : -1;
-  const messages = sampleReply < 0 ? history : history.slice(Math.max(0, sampleReply - 1), sampleReply + 1);
+  const messages = (sampleReply < 0 ? history : history.slice(Math.max(0, sampleReply - 1), sampleReply + 1)).filter(message =>
+    message.text || message.images?.length || message.revisionId || message.dimensionReview || message.retry || message.error ||
+    recoveryTurnId && message.id === `${recoveryTurnId}-reply`);
+  const reviewAnchors = new Map(messages.flatMap(message => message.dimensionReview
+    ? [[`${message.dimensionReview.id}:${message.dimensionReview.version}`, message.id] as const] : []));
+  const rejectedReview = unconfirmed?.rejected && unconfirmed.submission.review;
+  const recoveryAction = unconfirmed?.submission.review?.reviewAction;
+  const unconfirmedText = unconfirmed?.submission.text || (recoveryAction && reviewCommands[recoveryAction]);
   const lastMessageId = unconfirmed?.submission.key ?? messages.at(-1)?.id;
   const lastMessage = history.at(-1);
   const workStartedAt = project?.activeTurnStartedAt ?? (lastMessage?.role === 'user' ? lastMessage.createdAt : undefined);
@@ -99,6 +121,16 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
     const container = thread.current;
     if (container && followingThread.current) container.scrollTop = container.scrollHeight;
   }, [lastMessageId, project?.status]);
+
+  useLayoutEffect(() => {
+    const focus = declineFocus.current;
+    if (focus && !composerDisabled && activeReview?.state === 'declined' && activeReview.id === focus.id && activeReview.version === focus.version) {
+      textarea.current?.focus();
+      declineFocus.current = undefined;
+    }
+  }, [composerDisabled, activeReview]);
+
+  useEffect(() => { draftKey.current = null; }, [activeReview?.id, activeReview?.version]);
 
   useEffect(() => {
     const container = thread.current;
@@ -142,23 +174,11 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
 
   async function send(event?: FormEvent<HTMLFormElement>) {
     event?.preventDefault();
-    if (sendDisabled || actionInFlight.current) return;
+    if (sendDisabled) return;
     draftKey.current ??= actionKey();
-    actionInFlight.current = true;
-    setBusy(true);
-    setError('');
-    try {
-      await onSend({ text: value.trim(), files: files.map(attachment => attachment.file), key: draftKey.current,
-        modelId: models.modelId, createdAt: new Date().toISOString() });
-      setValue('');
-      setFiles([]);
-      draftKey.current = null;
-    } catch (failure) {
-      setError(errorText(failure));
-    } finally {
-      actionInFlight.current = false;
-      setBusy(false);
-    }
+    await post({ text: confirmFromComposer ? '' : value.trim(), files: files.map(attachment => attachment.file), key: draftKey.current,
+      modelId: confirmFromComposer ? undefined : models.modelId, createdAt: new Date().toISOString(),
+      review: activeReview && reviewSubmission(activeReview, confirmFromComposer ? 'confirm' : 'revise') }, true);
   }
 
   async function retry(turn: FailedTurn) {
@@ -176,14 +196,31 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
     }
   }
 
-  async function resend(submission: ChatSubmission) {
+  async function post(submission: ChatSubmission, clearDraft = false) {
     if (disabled || actionInFlight.current) return;
     actionInFlight.current = true;
     setBusy(true);
+    setReviewBusy(submission.review?.reviewAction);
+    if (submission.review?.reviewAction === 'decline')
+      declineFocus.current = { id: submission.review.reviewId, version: submission.review.reviewVersion };
     setError('');
-    try { await onSend(submission); }
-    catch (failure) { setError(errorText(failure)); }
-    finally { actionInFlight.current = false; setBusy(false); }
+    try {
+      await onSend(submission);
+      if (clearDraft) { setValue(''); setFiles([]); draftKey.current = null; }
+    } catch (failure) {
+      declineFocus.current = undefined;
+      setError(errorText(failure));
+    } finally {
+      actionInFlight.current = false;
+      setBusy(false);
+      setReviewBusy(undefined);
+    }
+  }
+
+  function decide(review: ReviewSubmission) {
+    if (composerDisabled || actionInFlight.current) return;
+    const selected = review.reviewAction === 'prepare' && !models.waiting && models.selected.available ? models.modelId : undefined;
+    void post({ key: actionKey(), text: '', files: [], modelId: selected, createdAt: new Date().toISOString(), review });
   }
 
   function restoreDraft(submission: ChatSubmission) {
@@ -217,6 +254,10 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
         const nextError = sameAttempt(retryError?.turn) ? retryError?.text : undefined;
         const originalError = message.error ?? (project?.retry?.turnId === message.id ? project.error : undefined);
         const modelName = message.modelName || (message.modelId && (models.catalog.models.find(model => model.id === message.modelId)?.name ?? message.modelId.split('/').at(-1)));
+        const review = message.dimensionReview;
+        const hasReview = review && reviewAnchors.get(`${review.id}:${review.version}`) === message.id;
+        const canDecide = hasReview && activeReview === review && !readOnly && !archived;
+        const canPrepare = recoveryTurnId && message.id === `${recoveryTurnId}-reply` && !readOnly && !archived;
         return <article className={`chat-message ${assistant ? 'assistant-message' : 'user-message'}`} key={message.id}>
           <div className="message-heading">
             <span>{assistant && <span className="assistant-avatar"><Bot size={14} /></span>}
@@ -227,6 +268,13 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
           {!!message.images?.length && <div className="message-attachments scrollable" role="group" aria-label="Вложения сообщения" tabIndex={0}>
             {message.images.map(file => <AttachmentThumb key={file.id} file={file} onOpen={setPreview} />)}
           </div>}
+          {hasReview && <DimensionReviewCard review={review} disabled={composerDisabled} action={canDecide ? reviewBusy : undefined}
+            onConfirm={canDecide ? () => decide(reviewSubmission(review, 'confirm')) : undefined}
+            onDecline={canDecide && review.state === 'pending' ? () => decide(reviewSubmission(review, 'decline')) : undefined} />}
+          {canPrepare && <button className="button small secondary dimension-review-prepare" type="button" disabled={composerDisabled}
+            onClick={() => decide({ reviewId: recoveryTurnId, reviewVersion: 0, reviewAction: 'prepare' })}>
+            {reviewBusy === 'prepare' && <LoaderCircle size={14} className="spin" aria-hidden="true" />}Оценить по имеющимся фото
+          </button>}
           {failed && <div className="message-recovery">
             <p>{originalError ?? 'Работа по этому сообщению прервалась.'}</p>
             {nextError && <p role="status">{sameAttempt(reconnecting) ? 'Повтор пока не подтверждён. Проверяем состояние сообщения.' : nextError}</p>}
@@ -237,7 +285,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
       })}
       {unconfirmed && <article className="chat-message user-message unconfirmed-message" aria-label="Неподтверждённая отправка">
         <div className="message-heading"><span>Вы</span><time dateTime={unconfirmed.submission.createdAt}>{clockTime(unconfirmed.submission.createdAt)}</time></div>
-        {unconfirmed.submission.text && <p className="message-text">{unconfirmed.submission.text}</p>}
+        {unconfirmedText && <p className="message-text">{unconfirmedText}</p>}
         {!!unconfirmed.submission.files.length && <div className="message-attachments scrollable" role="group" aria-label="Вложения сообщения" tabIndex={0}>
           {unconfirmed.submission.files.map((file, index) => <LocalThumb key={index} id={`${unconfirmed.submission.key}-${index}`} file={file} onOpen={setPreview} />)}
         </div>}
@@ -245,8 +293,11 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
           <p role="status">{unconfirmed.error ?? 'Сервер пока не подтвердил отправку.'}</p>
           {!unconfirmed.durable && <p>Эта отправка хранится до закрытия или перезагрузки страницы.</p>}
           {!readOnly && !archived && <div className="recovery-actions">
-            <RetryButton disabled={disabled} waiting={busy} onClick={() => { void resend(unconfirmed.submission); }} />
-            {unconfirmed.rejected && <button className="button small secondary" type="button" disabled={disabled} onClick={() => restoreDraft(unconfirmed.submission)}>Изменить черновик</button>}
+            {!rejectedReview && <RetryButton disabled={disabled} waiting={busy} onClick={() => { void post(unconfirmed.submission); }} />}
+            {unconfirmed.rejected && <button className="button small secondary" type="button" disabled={disabled} onClick={() =>
+              recoveryAction && recoveryAction !== 'revise' ? onRestoreDraft(unconfirmed.submission) : restoreDraft(unconfirmed.submission)}>
+              {recoveryAction && recoveryAction !== 'revise' ? 'Закрыть' : 'Изменить черновик'}
+            </button>}
           </div>}
         </div>
       </article>}
@@ -268,7 +319,8 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
           {files.map(attachment => <LocalThumb key={attachment.id} id={`draft-${attachment.id}`} file={attachment.file} disabled={composerDisabled} onOpen={setPreview}
             remove={() => { setFiles(previous => previous.filter(item => item.id !== attachment.id)); draftKey.current = null; setError(''); }} />)}
         </div>}
-        <textarea aria-label="Сообщение" placeholder={readOnly ? 'Войдите, чтобы начать свой проект' : 'Опишите изделие или задайте правку…'} value={value}
+        <textarea ref={textarea} aria-label={activeReview ? 'Напишите поправку' : 'Сообщение'}
+          placeholder={readOnly ? 'Войдите, чтобы начать свой проект' : activeReview ? 'Напишите поправку' : 'Опишите изделие или задайте правку…'} value={value}
           rows={2} maxLength={8000} disabled={composerDisabled} onPaste={paste} onChange={event => { setValue(event.target.value); setError(''); draftKey.current = null; }}
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
@@ -288,7 +340,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
               draftKey.current = null;
               setError('');
             }} />}
-          {readOnly ? <button className="button primary sign-in-small" type="button" disabled={accountBusy} onClick={onSignIn}>Войти</button> : <button className="button primary send-button" type="submit" disabled={sendDisabled} aria-label="Отправить сообщение" aria-describedby={modelProblem ? modelNoticeId : undefined} title="Отправить сообщение">{busy ? <LoaderCircle size={19} className="spin" /> : <ArrowUp size={19} />}</button>}
+          {readOnly ? <button className="button primary sign-in-small" type="button" disabled={accountBusy} onClick={onSignIn}>Войти</button> : <button className="button primary send-button" type="submit" disabled={sendDisabled} aria-label="Отправить сообщение" aria-describedby={modelProblem && !textReview ? modelNoticeId : undefined} title="Отправить сообщение">{busy && !reviewBusy ? <LoaderCircle size={19} className="spin" /> : <ArrowUp size={19} />}</button>}
         </div>
         {!readOnly && modelProblem && <p id={modelNoticeId} className="composer-model-notice" role="status"><CircleAlert size={14} />{modelProblem}</p>}
         {!readOnly && models.failed && <p className="composer-model-notice"><span>Список моделей недоступен.</span><button className="text-action" type="button" onClick={models.retry}>Повторить</button></p>}

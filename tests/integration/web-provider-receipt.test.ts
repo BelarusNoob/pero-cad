@@ -42,7 +42,7 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
     admin = new pg.Pool({ connectionString });
     await admin.query(`CREATE SCHEMA "${schema}"`);
     pool = new pg.Pool({ connectionString, options: `-c search_path=${schema},pg_catalog` });
-    for (const name of ['004_web_projects.sql', '005_shared_web_demo.sql', '006_web_viewer_cache.sql', '007_web_model_receipts.sql', '008_web_release_gate.sql', '009_web_receipt_telemetry.sql'])
+    for (const name of ['004_web_projects.sql', '005_shared_web_demo.sql', '006_web_viewer_cache.sql', '007_web_model_receipts.sql', '008_web_release_gate.sql', '009_web_receipt_telemetry.sql', '010_web_dimension_reviews.sql'])
       await pool.query(await readFile(new URL(`../../packages/storage/migrations/${name}`, import.meta.url), 'utf8'));
 
     const sessions = new Map<string, { model: string; admitted: boolean; ready: boolean; rejectedStatus?: number;
@@ -212,7 +212,7 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
     gate = held.pending;
     let completedTurn: string;
     try {
-      completedTurn = await submit('Собери шкаф. ' + sensitive);
+      completedTurn = await submit('Собери шкаф 600 × 720 × 400 мм. ' + sensitive);
       const pending = await waitReceipt(completedTurn, receipt => receipt.calls.length > 0 && waits === 1);
       expect(pending).toMatchObject({ status: 'running', calls: [{ status: 'running', providerId: 'opencode', modelId: nativeModel }] });
       expect((await get(`${project}/turns/${completedTurn}/receipt`)).statusCode).toBe(401);
@@ -282,7 +282,7 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
     const project = '/api/web/projects/' + opened.json().project.id;
     const boundary = 'receipt-fast-' + randomUUID();
     const payload = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="text"\r\n\r\n` +
-      'Спроектируй шкаф по приложенному изображению. Всего 1 внутренняя полка.\r\n' +
+      'Спроектируй шкаф 660 × 760 × 420 мм по приложенному изображению. Всего 1 внутренняя полка.\r\n' +
       `--${boundary}\r\nContent-Disposition: form-data; name="modelId"\r\n\r\n${fastModelId}\r\n` +
       `--${boundary}\r\nContent-Disposition: form-data; name="images"; filename="view-render.png"\r\nContent-Type: image/png\r\n\r\n`),
       fixturePng, Buffer.from(`\r\n--${boundary}--\r\n`)]);

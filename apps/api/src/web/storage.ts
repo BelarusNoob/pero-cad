@@ -3,13 +3,16 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
-import { isRetryText, listTextureAssets, makeGlb, previewScene, PREVIEW_VERSION, revisionReferenceImages } from '@bazis/web-model';
-import type { ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
+import { isRetryText, listTextureAssets, makeGlb, needsDimensionReviewImages, previewScene, PREVIEW_VERSION, readDimensionCorrections,
+  revisionReferenceImages } from '@bazis/web-model';
+import type { DimensionGroup, DimensionReviewDraft, ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
-import type { Estimate, History, Job, Outcome, ReferenceMode, Scene, Upload, WebModelChoice, WebSpec, WorkRequest } from './types.js';
+import type { DimensionReview, DimensionReviewCommand, DimensionReviewContext, DimensionReviewState, Estimate, History, Job, Outcome,
+  PublicDimensionGroup, ReferenceMode, ReviewAttachment, Scene, Upload, WebModelSelection, WebSpec, WorkRequest } from './types.js';
 
 const DEMO_KEY = 'initial-demo';
+const NEED_MODEL = Symbol('need model selection');
 export const PUBLIC_DEMO_OWNER = 'demo:public';
 export const LEGACY_DEMO_OWNER = '^demo:[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$';
 
@@ -45,6 +48,7 @@ interface MessageRow extends TurnRow {
   completed_at: Date | null;
   retry_generation: number;
   images: Array<{ id: string; name: string }>;
+  dimension_review: DimensionReview | null;
 }
 
 interface RevisionRow {
@@ -54,7 +58,14 @@ interface RevisionRow {
   spec: WebSpec;
   estimate: Estimate;
   created_at: Date;
+  dimension_provenance: (Omit<DimensionReview, 'state'> & { sourceAttachmentIds: string[] }) | null;
 }
+
+type DimensionReviewRow = { id: string; version: number; state: DimensionReviewState; draft: DimensionReviewDraft;
+  source_attachment_ids: string[]; brief: string; decision_turn_id: string | null };
+
+type ImageRow = { id: string; name: string; mime_type: Upload['mimeType']; turn_id: string;
+  turn_offset: number | null; image_number: number; has_revision?: boolean; byte_length: number };
 
 type ReceiptRow = {
   id: string;
@@ -79,6 +90,11 @@ const receiptColumns = 'c.id,c.provider_id,c.model_id,c.stage,c.status,c.started
 
 function turnExecution(value: unknown): WebTurnExecution | undefined {
   return value === 'local-parameters' || value === 'fast-casework' ? value : undefined;
+}
+
+function publicDimensions(groups: readonly DimensionGroup[]): PublicDimensionGroup[] {
+  return groups.map(({ id, label, dimensions }) => ({ id, label,
+    dimensions: dimensions.map(({ id, label, valueMm, source, basis }) => ({ id, label, valueMm, source, basis })) }));
 }
 
 function receiptDto(row: ReceiptRow): ProviderCallReceipt {
@@ -127,6 +143,7 @@ function requestHash(request: WorkRequest, uploads: Upload[]): string {
       kind: request.kind, text: request.text,
       ...(request.modelId && request.modelId !== LEGACY_GLM_MODEL.id ? { modelId: request.modelId } : {}),
       ...(request.referenceMode === 'text-only' ? { referenceMode: request.referenceMode } : {}),
+      ...(request.dimensionReview && { dimensionReview: request.dimensionReview }),
     };
   }
   return digest(JSON.stringify({
@@ -273,14 +290,21 @@ export class WebStore {
                 t.request->>'modelName' AS model_name, t.request->>'referenceMode' AS reference_mode,
                 t.request->>'execution' AS execution,
                 r.id AS revision_id,
+                CASE WHEN d.id IS NOT NULL THEN jsonb_build_object('id',d.id,'version',d.version,'state',d.state,'groups',d.draft->'groups') END AS dimension_review,
                 COALESCE((SELECT jsonb_agg(jsonb_build_object('id',a.id,'name',a.name) ORDER BY a.position)
                           FROM web_attachments a WHERE a.turn_id=t.id),'[]'::jsonb) AS images
          FROM web_turns t LEFT JOIN web_revisions r ON r.turn_id=t.id
+         LEFT JOIN web_dimension_reviews d ON d.project_id=t.project_id AND d.turn_id=t.id
          WHERE t.project_id=$1 ORDER BY t.position`,
         [projectId],
       );
       const result = await client.query<RevisionRow>(
-        'SELECT id,number,spec,scene,estimate,created_at FROM web_revisions WHERE project_id=$1 ORDER BY number DESC',
+        `SELECT r.id,r.number,r.spec,r.scene,r.estimate,r.created_at,
+           CASE WHEN d.id IS NOT NULL THEN jsonb_build_object('id',d.id,'version',d.version,'groups',d.draft->'groups',
+             'sourceAttachmentIds',d.source_attachment_ids) END AS dimension_provenance
+         FROM web_revisions r LEFT JOIN web_revision_dimension_reviews p ON p.project_id=r.project_id AND p.id=r.id
+         LEFT JOIN web_dimension_reviews d ON d.project_id=p.project_id AND d.id=p.review_id AND d.version=p.review_version
+         WHERE r.project_id=$1 ORDER BY r.number DESC`,
         [projectId],
       );
       const projectUrl = `/api/web/projects/${projectId}`;
@@ -305,6 +329,7 @@ export class WebStore {
         return [user, {
           id: `${turn.id}-reply`, role: 'assistant', text: turn.reply_text,
           createdAt: turn.completed_at, revisionId: turn.revision_id ?? undefined,
+          ...(turn.dimension_review && { dimensionReview: { ...turn.dimension_review, groups: publicDimensions(turn.dimension_review.groups) } }),
           ...context, ...model, ...(execution && { execution }),
         }];
       });
@@ -312,6 +337,8 @@ export class WebStore {
         const url = `${projectUrl}/revisions/${revision.id}`;
         return {
           id: revision.id, number: revision.number, createdAt: revision.created_at,
+          ...(revision.dimension_provenance && { dimensionProvenance: { ...revision.dimension_provenance,
+            groups: publicDimensions(revision.dimension_provenance.groups) } }),
           scene: previewScene(revision.scene,revision.spec), estimate: revision.estimate, sceneUrl: `${url}/scene`, estimateUrl: `${url}/estimate`,
           glb: { url: `${url}/glb?v=${PREVIEW_VERSION}` },
           bazis: {
@@ -325,10 +352,13 @@ export class WebStore {
         turns.rows.reduce<MessageRow | undefined>((last, turn) =>
           !last || (turn.completed_at ?? turn.started_at) >= (last.completed_at ?? last.started_at) ? turn : last, undefined);
       const status = latest ? turnResult(latest).status : 'idle';
+      const recovery = status === 'clarify' && !turns.rows.some(turn => turn.dimension_review &&
+        (turn.dimension_review.state === 'pending' || turn.dimension_review.state === 'declined')) ? await this.legacyDimensionReview(client, projectId) : undefined;
       return {
         ...projectSummary({ ...row, pending: status === 'pending' }), messages, revisions, activeRevisionId: revisions[0]?.id,
         status: status === 'failed' ? 'error' : status,
         ...(latest && status === 'pending' ? { activeTurnId: latest.id, activeTurnStartedAt: latest.started_at.toISOString() } : {}),
+        ...(recovery && { dimensionReviewRecovery: { turnId: recovery.turnId } }),
         ...(latest?.status === 'failed' && latest.kind === 'chat' && !latest.revision_id
           ? { retry: { turnId: latest.id, generation: latest.retry_generation } } : {}),
         error: publicTurnError(latest?.error),
@@ -352,25 +382,81 @@ export class WebStore {
     } : null;
   }
 
+  private async activeDimensionReview(client: PoolClient, projectId: string) {
+    const result = await client.query<Pick<DimensionReviewRow, 'id' | 'version' | 'state'> & { groups: DimensionGroup[]; has_images: boolean }>(
+      `SELECT id,version,state,draft->'groups' AS groups,cardinality(source_attachment_ids)>0 AS has_images
+       FROM web_dimension_reviews WHERE project_id=$1 AND state IN ('pending','declined')`, [projectId],
+    );
+    return result.rows[0];
+  }
+
+  private async legacyDimensionReview(client: PoolClient, projectId: string): Promise<{ turnId: string; sourceIds: string[]; brief: string } | undefined> {
+    const result = await client.query<{ id: string; source_ids: string[]; instructions: string[] }>(
+      `WITH latest AS (
+         SELECT t.* FROM web_turns t WHERE t.project_id=$1 ORDER BY COALESCE(t.completed_at,t.created_at) DESC,t.position DESC LIMIT 1
+       ), batch AS (
+         SELECT t.id,t.position FROM web_turns t CROSS JOIN latest l
+         WHERE t.project_id=$1 AND t.position<=l.position AND t.request->>'kind'='chat'
+           AND EXISTS (SELECT 1 FROM web_attachments a WHERE a.turn_id=t.id)
+         ORDER BY t.position DESC LIMIT 1
+       )
+       SELECT l.id,(SELECT array_agg(a.id ORDER BY a.position) FROM web_attachments a WHERE a.turn_id=b.id) AS source_ids,
+              (SELECT array_agg(t.request->>'text' ORDER BY t.position) FROM web_turns t
+               WHERE t.project_id=$1 AND t.position BETWEEN b.position AND l.position AND t.request->>'kind'='chat') AS instructions
+       FROM latest l CROSS JOIN batch b WHERE l.status='clarify' AND l.request->>'kind'='chat' AND NOT (l.request ? 'dimensionReview')
+         AND NOT EXISTS (SELECT 1 FROM web_dimension_reviews d WHERE d.turn_id=l.id OR
+           (d.project_id=$1 AND d.state IN ('pending','declined')))`, [projectId],
+    );
+    const row = result.rows[0];
+    if (!row?.source_ids.length) return;
+    return { turnId: row.id, sourceIds: row.source_ids, brief: row.instructions.filter(Boolean).join('\n') };
+  }
+
+  private async bindDimensionReview(client: PoolClient, projectId: string, raw: Extract<WorkRequest, { kind: 'chat' }>, hasUploads: boolean) {
+    const { localDimensionReview: _local, ...request } = raw;
+    const active = await this.activeDimensionReview(client, projectId);
+    let command = request.dimensionReview;
+    if (!command && active) command = { action: 'revise', id: active.id, version: active.version };
+    if (!command) return { request, inheritedImages: false };
+    if (command.action === 'prepare') {
+      const recovery = active ? undefined : await this.legacyDimensionReview(client, projectId);
+      if (!recovery || recovery.turnId !== command.id) throw new WebError(409, 'Для этого сообщения согласование уже недоступно. Обновите проект.');
+      return { request: { ...request, dimensionReview: command,
+        dimensionReviewRecovery: { sourceIds: recovery.sourceIds, brief: recovery.brief } }, inheritedImages: true };
+    }
+    if (!active || command.id !== active.id || command.version !== active.version) {
+      const owned = await client.query('SELECT 1 FROM web_dimension_reviews WHERE project_id=$1 AND id=$2 LIMIT 1', [projectId, command.id]);
+      if (!owned.rowCount) throw new WebError(404, 'Предложение размеров не найдено.');
+      throw new WebError(409, 'Предложение размеров уже изменилось. Обновите проект.');
+    }
+    if (command.action === 'decline' && active.state === 'declined') throw new WebError(409, 'Уточнение размеров уже запрошено.');
+    const local = command.action === 'revise' && !hasUploads && !!readDimensionCorrections(request.text, active.groups)?.length;
+    const inheritedImages = command.action === 'revise' && active.has_images && !local && needsDimensionReviewImages(request.text, active.groups);
+    return { request: { ...request, dimensionReview: command, ...(local && { localDimensionReview: true as const }) }, inheritedImages };
+  }
+
   async enqueue(
-    ownerKey: string, projectId: string, key: string, request: WorkRequest, uploads: Upload[] = [],
-    selected?: WebModelChoice | null,
+    ownerKey: string, projectId: string, key: string, original: WorkRequest, uploads: Upload[] = [],
+    chooseModel?: () => Promise<WebModelSelection>,
   ) {
-    const hash = requestHash(request, uploads);
-    return this.transaction(async (client) => {
+    const attempt = (selection?: WebModelSelection) => this.transaction(async (client) => {
+      let request = original;
       await this.checkReleaseGate(client, ownerKey);
       await this.ownedProject(client, ownerKey, projectId, true);
-      const existing = await client.query<TurnRow>(
-        `SELECT t.id,t.status,t.request_hash,r.id AS revision_id
+      const existing = await client.query<TurnRow & { model_id: string | null }>(
+        `SELECT t.id,t.status,t.request_hash,t.request->>'modelId' AS model_id,r.id AS revision_id
          FROM web_turns t LEFT JOIN web_revisions r ON r.turn_id=t.id
          WHERE t.project_id=$1 AND t.request_key=$2`,
         [projectId, key],
       );
-      if (existing.rows[0]) {
-        if (existing.rows[0].request_hash !== hash) {
+      const saved = existing.rows[0];
+      if (saved) {
+        // An omitted model in a replay refers to the selection recorded by the initial request.
+        const identity = request.kind === 'chat' && !request.modelId ? { ...request, modelId: saved.model_id ?? undefined } : request;
+        if (saved.request_hash !== requestHash(identity, uploads)) {
           throw new WebError(409, 'Ключ повтора уже использован с другими данными.');
         }
-        return turnResult(existing.rows[0]);
+        return turnResult(saved);
       }
       const active = await client.query(
         "SELECT 1 FROM web_turns WHERE project_id=$1 AND status IN ('queued','running')",
@@ -378,23 +464,29 @@ export class WebStore {
       );
       if (active.rowCount) throw new WebError(409, 'Проект уже обрабатывается.');
       if (request.kind === 'chat') {
-        if (selected === undefined) throw new WebError(503, 'Каталог моделей временно недоступен. Повторите отправку.');
-        if (!selected || selected.id !== request.modelId) throw new WebError(400, 'Выберите модель из каталога.');
-        if (!selected.available) throw new WebError(422, selected.reason || 'Выбранная модель сейчас недоступна.');
-        if (request.referenceMode === 'text-only' && uploads.length) {
-          throw new WebError(422, 'Уберите новые фото из сообщения или выберите модель с фото и режим «С референсами».');
-        }
-        if (!selected.vision && request.referenceMode !== 'text-only') {
-          const prior = uploads.length ? null : await client.query(
-            `SELECT 1 FROM web_attachments a JOIN web_turns t ON t.id=a.turn_id
-             WHERE t.project_id=$1 LIMIT 1`,
-            [projectId],
-          );
-          if (uploads.length || prior?.rowCount) {
-            throw new WebError(422, `Модель «${selected.name}» не принимает фото. Выберите модель с поддержкой фото или режим «Только текст» без новых вложений.`);
+        const bound = await this.bindDimensionReview(client, projectId, request, uploads.length > 0);
+        request = bound.request;
+        const action = request.dimensionReview?.action;
+        if (action !== 'confirm' && action !== 'decline' && !(action === 'revise' && request.localDimensionReview)) {
+          if (!selection) return NEED_MODEL;
+          const selected = selection.model;
+          if (selected === undefined) throw new WebError(503, 'Каталог моделей временно недоступен. Повторите отправку.');
+          if (!selected || selected.id !== selection.id || (request.modelId !== undefined && request.modelId !== selected.id))
+            throw new WebError(400, 'Выберите модель из каталога.');
+          if (!selected.available) throw new WebError(422, selected.reason || 'Выбранная модель сейчас недоступна.');
+          if (request.referenceMode === 'text-only' && uploads.length) {
+            throw new WebError(422, 'Уберите новые фото из сообщения или выберите модель с фото и режим «С референсами».');
           }
+          if (!selected.vision && request.referenceMode !== 'text-only') {
+            const prior = !uploads.length && !action ? await client.query(
+              `SELECT 1 FROM web_attachments a JOIN web_turns t ON t.id=a.turn_id WHERE t.project_id=$1 LIMIT 1`, [projectId],
+            ) : null;
+            if (bound.inheritedImages || uploads.length || prior?.rowCount) {
+              throw new WebError(422, `Модель «${selected.name}» не принимает фото. Выберите модель с поддержкой фото или режим «Только текст» без новых вложений.`);
+            }
+          }
+          request = { ...request, modelId: selected.id, modelName: selected.name };
         }
-        request = { ...request, modelName: selected.name };
       }
       if (request.kind === 'material' || request.kind === 'rebuild') {
         const version = await client.query<{ id: string }>(
@@ -407,10 +499,29 @@ export class WebStore {
             : 'Выберите последнюю редакцию проекта и повторите смену материала.');
         }
       }
-      const turn = await this.insertTurn(client, projectId, key, hash, request, uploads);
+      const identity = original.kind === 'chat' && request.kind === 'chat' ? { ...original, modelId: request.modelId } : original;
+      const turn = await this.insertTurn(client, projectId, key, requestHash(identity, uploads), request, uploads);
+      const decision = request.kind === 'chat' ? request.dimensionReview : undefined;
+      if (decision?.action === 'confirm' || decision?.action === 'decline') {
+        await client.query(`UPDATE web_dimension_reviews SET state=$4,decision_turn_id=$5 WHERE project_id=$1 AND id=$2 AND version=$3`,
+          [projectId, decision.id, decision.version, decision.action === 'confirm' ? 'confirmed' : 'declined', turn.id]);
+        if (decision.action === 'decline') {
+          await client.query(`UPDATE web_turns SET status='clarify',reply_text=$2,completed_at=clock_timestamp(),
+              request=request || '{"execution":"local-parameters"}'::jsonb WHERE id=$1`,
+            [turn.id, 'Напишите, какие размеры нужно уточнить, или приложите новый эскиз.']);
+          turn.status = 'clarify';
+        }
+      }
       await client.query('UPDATE web_projects SET updated_at=clock_timestamp() WHERE id=$1', [projectId]);
       return turnResult(turn);
     });
+    const first = await attempt();
+    if (first !== NEED_MODEL) return first;
+    // Release the project lock while the catalogue loads. The write repeats the owner and version checks.
+    if (!chooseModel) throw new WebError(503, 'Каталог моделей временно недоступен. Повторите отправку.');
+    const second = await attempt(await chooseModel());
+    if (second === NEED_MODEL) throw new WebError(503, 'Каталог моделей временно недоступен. Повторите отправку.');
+    return second;
   }
 
   async attachment(ownerKey: string, projectId: string, attachmentId: string) {
@@ -428,8 +539,9 @@ export class WebStore {
     return this.transaction(async (client) => {
       await this.checkReleaseGate(client, ownerKey);
       await this.ownedProject(client, ownerKey, projectId, true);
-      const target = await client.query<TurnRow & { kind: WorkRequest['kind']; retry_generation: number }>(
+      const target = await client.query<TurnRow & { kind: WorkRequest['kind']; retry_generation: number; dimension_review: DimensionReviewCommand | null; position: string }>(
         `SELECT t.id,t.status,t.request_hash,r.id AS revision_id,t.request->>'kind' AS kind,
+                t.position,t.request->'dimensionReview' AS dimension_review,
                 COALESCE((t.request->>'retryGeneration')::integer,0) AS retry_generation
          FROM web_turns t LEFT JOIN web_revisions r ON r.turn_id=t.id
          WHERE t.project_id=$1 AND t.id=$2 FOR UPDATE OF t`,
@@ -443,6 +555,23 @@ export class WebStore {
       if (generation !== row.retry_generation) throw new WebError(409, 'Состояние запроса изменилось. Обновите проект.');
       const active = await client.query("SELECT 1 FROM web_turns WHERE project_id=$1 AND status IN ('queued','running')", [projectId]);
       if (active.rowCount) throw new WebError(409, 'Проект уже обрабатывается.');
+      const review = row.dimension_review;
+      if (review) {
+        const later = await client.query('SELECT 1 FROM web_turns WHERE project_id=$1 AND position>$2 LIMIT 1', [projectId, row.position]);
+        if (later.rowCount) throw new WebError(409, 'Появилось более новое согласование. Откройте актуальное сообщение.');
+        if (review.action !== 'prepare') {
+          const state = await client.query<Pick<DimensionReviewRow, 'state' | 'decision_turn_id'>>(
+            'SELECT state,decision_turn_id FROM web_dimension_reviews WHERE project_id=$1 AND id=$2 AND version=$3',
+            [projectId, review.id, review.version],
+          );
+          const draft = state.rows[0];
+          const valid = review.action === 'confirm' ? draft?.state === 'confirmed' && draft.decision_turn_id === turnId :
+            draft?.state === 'pending' || draft?.state === 'declined';
+          if (!valid) throw new WebError(409, 'Предложение размеров уже изменилось. Обновите проект.');
+        }
+      } else if (await this.activeDimensionReview(client, projectId)) {
+        throw new WebError(409, 'В проекте есть актуальное предложение размеров. Уточните или подтвердите его.');
+      }
 
       await client.query(
         `UPDATE web_turns SET status='queued', attempts=0, reply_text=NULL, error=NULL, completed_at=NULL,
@@ -630,15 +759,58 @@ export class WebStore {
     });
   }
 
-  async images(job: Job, directory: string) {
+  async dimensionReviewContext(job: Job): Promise<DimensionReviewContext | undefined> {
+    if (job.request.kind !== 'chat' || !job.request.dimensionReview) return;
+    const { dimensionReview: command, dimensionReviewRecovery } = job.request;
+    if (command.action === 'prepare') {
+      if (!dimensionReviewRecovery) throw new Error('У хода отсутствуют исходники для согласования размеров.');
+      return dimensionReviewRecovery;
+    }
+    const result = await this.pool.query<DimensionReviewRow>(
+      `SELECT d.id,d.version,d.draft,d.state,d.source_attachment_ids,d.brief,d.decision_turn_id
+       FROM web_dimension_reviews d JOIN web_turns t ON t.id=$4 AND t.project_id=d.project_id AND t.lease_token=$5
+         AND t.status='running' AND t.lease_until>clock_timestamp()
+       WHERE d.project_id=$1 AND d.id=$2 AND d.version=$3`,
+      [job.project_id, command.id, command.version, job.id, job.lease_token],
+    );
+    const row = result.rows[0];
+    if (!row || !(command.action === 'confirm' ? row.state === 'confirmed' && row.decision_turn_id === job.id :
+      row.state === 'pending' || row.state === 'declined')) throw new Error('Согласуемая версия размеров больше недоступна.');
+    return { draft: row.draft, sourceIds: row.source_attachment_ids, brief: row.brief };
+  }
+
+  private imageCatalogue(rows: ImageRow[], job: Job) {
+    return rows.map(row => ({ name: row.name, mimeType: row.mime_type,
+      source: row.turn_id === job.id ? 'current' as const : 'project' as const,
+      sourceTurnId: row.turn_id, sourceTurnOffset: row.turn_offset ?? undefined,
+      sourceImageNumber: row.image_number, attachmentId: row.id, data: row.id, byteLength: row.byte_length }));
+  }
+
+  async images(job: Job, directory: string, review?: DimensionReviewContext): Promise<ReviewAttachment[]> {
+    const action = job.request.kind === 'chat' ? job.request.dimensionReview?.action : undefined;
+    if (action === 'confirm' || action === 'decline') return [];
+    if (review) {
+      const consultOriginal = action==='revise' && review.draft && needsDimensionReviewImages(job.request.text,review.draft.groups);
+      const { rows } = await this.pool.query<ImageRow>(
+        `SELECT a.id,a.name,a.mime_type,a.turn_id,CASE WHEN t.id=active.id THEN 0 ELSE NULL END AS turn_offset,
+                a.position+1 AS image_number,octet_length(a.bytes) AS byte_length
+         FROM web_turns active JOIN web_turns t ON t.project_id=active.project_id AND t.position<=active.position
+         JOIN web_attachments a ON a.turn_id=t.id
+         WHERE active.project_id=$1 AND active.id=$2 AND active.lease_token=$3 AND active.status='running'
+           AND active.lease_until>clock_timestamp() AND (a.id=ANY($4::uuid[]) OR a.turn_id=active.id)
+           AND ($5::boolean OR EXISTS (SELECT 1 FROM web_attachments fresh WHERE fresh.turn_id=active.id))
+         ORDER BY array_position($4::uuid[],a.id) NULLS LAST,t.position,a.position`,
+        [job.project_id, job.id, job.lease_token, review.sourceIds, action === 'prepare' || !!consultOriginal],
+      );
+      if ((rows.length || action === 'prepare') && review.sourceIds.some((source) => !rows.some(row => row.id === source)))
+        throw new Error('Сохранённые исходники согласования недоступны.');
+      return this.readImages(job, directory, this.imageCatalogue(rows, job));
+    }
     const text = job.request.text;
     const history = isRetryText(text) ? await this.history(job) : [];
     const referenced = [text, ...history.filter(item => item.role === 'user').map(item => item.text)].join('\n');
     const scope = [job.project_id, job.id, job.lease_token];
-    const { rows } = await this.pool.query<{
-      id: string; name: string; mime_type: Upload['mimeType']; turn_id: string;
-      turn_offset: number | null; image_number: number; has_revision: boolean; byte_length: number;
-    }>(
+    const { rows } = await this.pool.query<ImageRow>(
       `WITH active AS (
         SELECT position, EXISTS (SELECT 1 FROM web_revisions r WHERE r.project_id=$1 AND r.created_at<=t.created_at) AS has_revision
         FROM web_turns t WHERE project_id=$1 AND id=$2 AND lease_token=$3 AND status='running' AND lease_until>clock_timestamp()
@@ -666,19 +838,21 @@ export class WebStore {
       ORDER BY t.position DESC,a.position`,
       [...scope, referenced],
     );
-    const catalogue = rows.map(row => ({ name: row.name, mimeType: row.mime_type,
-      source: row.turn_id === job.id ? 'current' as const : 'project' as const,
-      sourceTurnId: row.turn_id, sourceTurnOffset: row.turn_offset ?? undefined,
-      sourceImageNumber: row.image_number, data: row.id, byteLength: row.byte_length }));
+    const catalogue = this.imageCatalogue(rows, job);
     const addressed = revisionReferenceImages({ text, history, images: catalogue });
     // Keep the latest batch available during clarification before the first design exists.
     const selected = addressed.length || rows[0]?.has_revision ? addressed :
       catalogue.filter(image => image.sourceTurnId === catalogue[0]?.sourceTurnId);
+    return this.readImages(job, directory, selected);
+  }
+
+  private async readImages(job: Job, directory: string, selected: Omit<ReviewAttachment, 'contentHash'>[]): Promise<ReviewAttachment[]> {
     if (!selected.length) return [];
+    const scope = [job.project_id, job.id, job.lease_token];
     // Keep database buffers bounded even when the user attaches many large originals.
     const memoryBudget = 16 * 1024 * 1024;
     const spool = selected.reduce((sum, image) => sum + image.byteLength, 0) > memoryBudget;
-    const images = [];
+    const images: ReviewAttachment[] = [];
     for (let start = 0; start < selected.length;) {
       let end = start + 1, size = selected[start].byteLength;
       while (end < selected.length && size + selected[end].byteLength <= memoryBudget) size += selected[end++].byteLength;
@@ -688,15 +862,15 @@ export class WebStore {
          JOIN web_turns active ON active.id=$2 AND active.project_id=t.project_id AND active.lease_token=$3 AND active.status='running'
            AND active.lease_until>clock_timestamp()
          WHERE t.project_id=$1 AND t.position<=active.position AND a.id=ANY($4::uuid[])`,
-        [...scope, batch.map(image => image.data)],
+        [...scope, batch.map(image => image.attachmentId)],
       );
       const buffers = new Map(result.rows.map(row => [row.id, row.bytes]));
       for (const item of batch) {
-        const bytes = buffers.get(item.data);
+        const bytes = buffers.get(item.attachmentId);
         if (!bytes) throw new Error('Не удалось загрузить исходное вложение.');
         const contentHash = digest(bytes);
         if (spool) {
-          const path = join(directory, item.data);
+          const path = join(directory, item.attachmentId);
           await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
           images.push({ ...item, contentHash, get data() { return readFileSync(path, 'base64'); } });
         } else images.push({ ...item, contentHash, data: bytes.toString('base64') });
@@ -714,17 +888,54 @@ export class WebStore {
         [job.id, job.lease_token],
       );
       if (!lease.rowCount) return false;
+      const command = job.request.kind === 'chat' ? job.request.dimensionReview : undefined;
+      if (result.status === 'ready' && result.artifact && command && command.action !== 'confirm') {
+        result = { status: 'clarify', text: 'Подтвердите согласованную версию размеров перед сборкой изделия.', execution: result.execution };
+      }
       await client.query(
         `UPDATE web_model_receipts SET status='failed',finished_at=GREATEST(clock_timestamp(),started_at),error_code='PROVIDER_INTERRUPTED'
          WHERE turn_id=$1 AND status='running'`, [job.id],
       );
+      if (result.status === 'clarify' && result.dimensionReview) {
+        const { draft, sourceIds, brief } = result.dimensionReview;
+        const ids = [...new Set(sourceIds)];
+        if (ids.length) {
+          const membership = await client.query<{ same: boolean }>(
+            `SELECT count(*)=cardinality($3::uuid[]) AS same FROM web_attachments a
+             JOIN web_turns t ON t.id=a.turn_id JOIN web_turns active ON active.id=$2 AND active.project_id=t.project_id
+             WHERE t.project_id=$1 AND t.position<=active.position AND a.id=ANY($3::uuid[])`, [job.project_id, job.id, ids],
+          );
+          if (!membership.rows[0]?.same) throw new Error('Исходники согласования не принадлежат этому ходу.');
+        }
+        const continuing = command && command.action !== 'prepare';
+        if (continuing && command.action !== 'confirm') {
+          const changed = await client.query(`UPDATE web_dimension_reviews SET state='superseded'
+            WHERE project_id=$1 AND id=$2 AND version=$3 AND state IN ('pending','declined')`, [job.project_id, command.id, command.version]);
+          if (!changed.rowCount) throw new Error('Предложение размеров уже изменилось.');
+        }
+        await client.query(`INSERT INTO web_dimension_reviews(id,version,project_id,turn_id,state,draft,brief,source_attachment_ids)
+          VALUES ($1,$2,$3,$4,'pending',$5,$6,$7)`,
+          [continuing ? command.id : randomUUID(), continuing ? command.version + 1 : 1, job.project_id, job.id, draft, brief, ids]);
+      }
       if (result.status === 'ready' && result.artifact) {
         const { spec, scene, estimate, glb, b3d } = result.artifact;
-        await client.query(
+        const written = await client.query<{ id: string }>(
           `INSERT INTO web_revisions (project_id,turn_id,number,spec,scene,estimate,glb,b3d,preview_version)
-           VALUES ($1,$2,(SELECT COALESCE(MAX(number),0)+1 FROM web_revisions WHERE project_id=$1),$3,$4,$5,$6,$7,$8)`,
+           VALUES ($1,$2,(SELECT COALESCE(MAX(number),0)+1 FROM web_revisions WHERE project_id=$1),$3,$4,$5,$6,$7,$8) RETURNING id`,
           [job.project_id, job.id, JSON.stringify(spec), JSON.stringify(scene), JSON.stringify(estimate), glb, b3d,PREVIEW_VERSION],
         );
+        const id = written.rows[0].id;
+        if (command?.action === 'confirm') {
+          const linked = await client.query(`INSERT INTO web_revision_dimension_reviews(id,project_id,review_id,review_version)
+            SELECT $2,d.project_id,d.id,d.version FROM web_dimension_reviews d
+            WHERE d.project_id=$1 AND d.id=$3 AND d.version=$4 AND d.state='confirmed' AND d.decision_turn_id=$5`,
+            [job.project_id, id, command.id, command.version, job.id]);
+          if (!linked.rowCount) throw new Error('Подтверждённая версия размеров отсутствует.');
+        } else if (job.request.kind === 'material' || job.request.kind === 'rebuild') {
+          await client.query(`INSERT INTO web_revision_dimension_reviews(id,project_id,review_id,review_version)
+            SELECT $2,p.project_id,p.review_id,p.review_version FROM web_revision_dimension_reviews p WHERE p.project_id=$1 AND p.id=$3`,
+            [job.project_id, id, job.request.baseRevisionId]);
+        }
       }
       await client.query(
         `UPDATE web_turns SET status=$2,reply_text=$3,error=$4,completed_at=clock_timestamp(),

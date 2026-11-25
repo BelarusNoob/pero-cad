@@ -13,7 +13,7 @@ import type { WebOptions } from './config.js';
 import { digest, LEGACY_DEMO_OWNER, PUBLIC_DEMO_OWNER, WebStore } from './storage.js';
 import type { Session } from './storage.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
-import type { ImageMime, ReferenceMode, Upload } from './types.js';
+import type { DimensionReviewCommand, ImageMime, ReferenceMode, Upload } from './types.js';
 import { createWebWorker } from './worker.js';
 
 const SESSION_COOKIE = 'pero_web_session';
@@ -83,11 +83,38 @@ function chatPreferences(modelId: unknown, mode: unknown): { modelId?: string; r
   };
 }
 
+function dimensionReview(fields: { reviewId?: unknown; reviewVersion?: unknown; reviewAction?: unknown }): DimensionReviewCommand | undefined {
+  const { reviewId, reviewVersion, reviewAction } = fields;
+  if (reviewId === undefined && reviewVersion === undefined && reviewAction === undefined) return;
+  if (reviewAction !== 'confirm' && reviewAction !== 'decline' && reviewAction !== 'revise' && reviewAction !== 'prepare')
+    throw new WebError(400, 'Укажите действие согласования размеров.');
+  const version = typeof reviewVersion === 'string' && /^\d+$/u.test(reviewVersion) ? Number(reviewVersion) : reviewVersion;
+  if (typeof version !== 'number' || !Number.isSafeInteger(version) || version > 2_147_483_647 ||
+      (reviewAction === 'prepare' ? version !== 0 : version < 1)) throw new WebError(400, 'Укажите версию предложения размеров.');
+  return { action: reviewAction, id: id(stringValue(reviewId, 'предложение размеров', 36), 'Предложение размеров не найдено.'), version };
+}
+
+const reviewMessage = { confirm: 'Подтверждаю размеры.', decline: 'Нужно уточнить размеры.', prepare: 'Подготовить согласование размеров.' } as const;
+function messageText(input: unknown, images: readonly Upload[], review?: DimensionReviewCommand) {
+  const blank = input === undefined || typeof input === 'string' && input.trim() === '';
+  if (!review || review.action === 'revise') return blank && images.length ? '' : stringValue(input, 'текст сообщения', 8_000);
+  if (images.length) throw new WebError(400, 'Для новых изображений выберите уточнение размеров.');
+  if (blank) return reviewMessage[review.action];
+  const value = stringValue(input, 'текст сообщения', 8_000);
+  if (review.action === 'confirm' && !/^(?:да(?:\s*,?\s+подтверждаю)?|подтверждаю(?:\s+размеры)?|(?:строй|построй)\s+по\s+этим\s+размерам)[.!?]*$/iu.test(value))
+    throw new WebError(400, 'Отправьте поправку отдельным сообщением и подтвердите обновлённые размеры.');
+  if (review.action !== 'confirm' && value !== reviewMessage[review.action])
+    throw new WebError(400, 'Отправьте текст поправки как уточнение размеров.');
+  return value;
+}
+
 async function chatInput(request: FastifyRequest, staging?: string) {
   if (!staging) {
-    const body = request.body as { text?: unknown; modelId?: unknown; referenceMode?: unknown } | undefined;
+    const body = request.body as { text?: unknown; modelId?: unknown; referenceMode?: unknown;
+      reviewId?: unknown; reviewVersion?: unknown; reviewAction?: unknown } | undefined;
+    const review = dimensionReview(body ?? {});
     return {
-      text: stringValue(body?.text, 'текст сообщения', 8_000), images: [],
+      text: messageText(body?.text, [], review), images: [], review,
       ...chatPreferences(body?.modelId, body?.referenceMode),
     };
   }
@@ -95,8 +122,8 @@ async function chatInput(request: FastifyRequest, staging?: string) {
   const images: Upload[] = [];
   for await (const part of request.parts()) {
     if (part.type === 'field') {
-      if (!['text', 'modelId', 'referenceMode'].includes(part.fieldname) || fields.has(part.fieldname)) {
-        throw new WebError(400, 'Проверьте поля сообщения. Текст, модель и режим передаются по одному разу.');
+      if (!['text', 'modelId', 'referenceMode', 'reviewId', 'reviewVersion', 'reviewAction'].includes(part.fieldname) || fields.has(part.fieldname)) {
+        throw new WebError(400, 'Проверьте поля сообщения. Каждое поле передаётся один раз.');
       }
       if (part.valueTruncated) throw new WebError(413, 'Поле сообщения слишком длинное.');
       fields.set(part.fieldname, part.value);
@@ -117,12 +144,9 @@ async function chatInput(request: FastifyRequest, staging?: string) {
     await writeFile(path, bytes, { flag: 'wx', mode: 0o600 });
     images.push({ mimeType, path, hash: digest(bytes), name });
   }
-  const input = fields.get('text');
+  const review = dimensionReview({ reviewId: fields.get('reviewId'), reviewVersion: fields.get('reviewVersion'), reviewAction: fields.get('reviewAction') });
   const selection = chatPreferences(fields.get('modelId'), fields.get('referenceMode'));
-  if (images.length && (input === undefined || (typeof input === 'string' && !input.trim()))) {
-    return { text: '', images, ...selection };
-  }
-  return { text: stringValue(input, 'текст сообщения', 8_000), images, ...selection };
+  return { text: messageText(fields.get('text'), images, review), images, review, ...selection };
 }
 
 function disposition(name: string, number: number) {
@@ -138,7 +162,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   const activity = new ActivityFeed();
   const worker = createWebWorker(store, options.runtime, activity);
   await app.register(multipart, {
-    limits: { files: Infinity, parts: Infinity, fileSize: IMAGE_LIMIT + 1, fields: 3, fieldSize: 32_000, headerPairs: 30 },
+    limits: { files: Infinity, parts: Infinity, fileSize: IMAGE_LIMIT + 1, fields: 6, fieldSize: 32_000, headerPairs: 30 },
   });
 
   app.addHook('onRoute', (route) => {
@@ -324,13 +348,16 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     const key = requestKey(request);
     const staging = request.isMultipart() ? await mkdtemp(join(tmpdir(), 'pero-cad-upload-')) : undefined;
     try {
-      const { text, images, modelId, referenceMode } = await chatInput(request, staging);
-      const catalog = await options.runtime.listModels().catch(() => undefined);
-      const chosenId = modelId ?? catalog?.defaultId ?? LEGACY_GLM_MODEL.id;
-      const selected = catalog ? catalog.models.find((model) => model.id === chosenId) ?? null : undefined;
+      const { text, images, modelId, referenceMode, review } = await chatInput(request, staging);
+      const local = review?.action === 'confirm' || review?.action === 'decline';
       const turn = await store.enqueue(owner, projectId, key, {
-        kind: 'chat', text, modelId: chosenId, referenceMode,
-      }, images, selected);
+        kind: 'chat', text, modelId: local ? undefined : modelId, referenceMode: review?.action === 'prepare' ? 'with-references' : referenceMode,
+        ...(review && { dimensionReview: review }),
+      }, images, async () => {
+        const catalog = await options.runtime.listModels().catch(() => undefined);
+        const chosen = modelId ?? catalog?.defaultId ?? LEGACY_GLM_MODEL.id;
+        return { id: chosen, model: catalog ? catalog.models.find(model => model.id === chosen) ?? null : undefined };
+      });
       worker.wake();
       return reply.code(turn.status === 'pending' ? 202 : 200).send({ project: await store.project(owner, projectId), turn });
     } finally {
