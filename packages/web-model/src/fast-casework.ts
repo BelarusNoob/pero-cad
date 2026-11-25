@@ -82,6 +82,30 @@ function literalSize(text: string, label: string) {
   return Number(match[1].replace(',', '.')) * (/^см|^cm/iu.test(match[2]) ? 10 : match[2] === 'м' ? 1000 : 1);
 }
 
+type RecessSizes = Partial<Record<'length' | 'width' | 'depth', number>>;
+const recessLabel = /фрезерованн\p{L}*\s+(?:ручк|захват)\p{L}*|(?:ручк|захват)\p{L}*\s+фрезерованн\p{L}*/iu;
+function recessMeasurements(text: string): { envelopeText: string; sizes: RecessSizes } {
+  const values = { length: new Set<number>(), width: new Set<number>(), depth: new Set<number>() };
+  const envelopeText = text.split(/([;\n!?]|\.(?!\d))/u).map(clause => {
+    const label = recessLabel.exec(clause);
+    if (!label) return clause;
+    const start = label.index + label[0].length;
+    const context = clause.slice(start);
+    const exact = !/примерн|ориентировоч|оценоч|прикин|на глаз/iu.test(clause);
+    const withoutSizes = context.replace(/(?<!\p{L})(длин(?:а|ой)|ширин(?:а|ой)|глубин(?:а|ой))\s*(?:[:=–—-]\s*)?(\d+(?:[.,]\d+)?)\s*(мм|см|mm|cm)(?!\p{L})/giu,
+      (measurement, label: string) => {
+        const key = /^длин/iu.test(label) ? 'length' : /^ширин/iu.test(label) ? 'width' : 'depth';
+        const value = literalSize(measurement, label);
+        if (exact && value !== undefined && value > 0) values[key].add(value);
+        return ' ';
+      });
+    return clause.slice(0, start) + withoutSizes;
+  }).join('');
+  const sizes: RecessSizes = {};
+  for (const key of ['length', 'width', 'depth'] as const) if (values[key].size === 1) sizes[key] = [...values[key]][0];
+  return { envelopeText, sizes };
+}
+
 function prohibitsProtrudingPulls(text: string) {
   const wording = text.toLowerCase().replaceAll('ё', 'е');
   if (/не\s+(?:обязательно|нужно)\s+без\s+(?:выступающ\p{L}*\s+)?ручек/u.test(wording)) return false;
@@ -413,7 +437,31 @@ function rowsOf(leaves: Leaf[]) {
 }
 
 type Finishing = { front: string; metal: string; edgeMirrorPull: boolean; pushDrawer: boolean; pushFlap: boolean; assumptions: Set<string>;
+  recessSizes: RecessSizes;
   photo: boolean; niches: PhotoNiche[]; };
+
+function observedRecess(leaf: Leaf, count: number, w: number, h: number, sizes: RecessSizes): Front['pull'] {
+  const face = leaf.shape, grip = leaf.pull;
+  const width = face.right - face.left, height = face.top - face.bottom;
+  const projectedWidth = grip ? overlap(face.left, face.right, grip.left, grip.right) * w / width : 0;
+  const projectedHeight = grip ? overlap(face.bottom, face.top, grip.bottom, grip.top) * h / height : 0;
+  const visible = projectedWidth > 0 && projectedHeight > 0;
+  const vertical = visible && Math.max(projectedWidth, projectedHeight) > Math.min(projectedWidth, projectedHeight) * 1.3 ?
+    projectedHeight > projectedWidth : leaf.face.kind !== 'drawer';
+  const x = grip ? clamp((middle(grip.left, grip.right) - face.left) / width, 0, 1) : .94;
+  const y = grip ? clamp((middle(grip.bottom, grip.top) - face.bottom) / height, 0, 1) : .8;
+  const atEdge = vertical ? x < .35 || x > .65 : y > .65;
+  const side = !atEdge ? 'center' : count > 1 || !vertical ? 'free' : x < .5 ? 'left' : 'right';
+  const span = vertical ? h : w;
+  const length = sizes.length ?? Math.max(1, Math.min(3000, round(visible ? Math.max(projectedWidth, projectedHeight) : Math.min(130, span * .55))));
+  const mouth = sizes.width ?? Math.max(1, Math.min(100, round(visible ? Math.min(projectedWidth, projectedHeight) : 16)));
+  return { kind: 'recessed', length, width: mouth, projection: sizes.depth ?? 8, orientation: vertical ? 'vertical' : 'horizontal', side,
+    estimatedDimensions: (['length', 'width', 'depth'] as const).filter(key => sizes[key] === undefined),
+    ...(grip && vertical && { bottomOffset: round(Math.max(0, y * h - length / 2)) }),
+    ...(grip && atEdge && { edgeOffset: round(Math.max(0, (vertical ? Math.min(x, 1 - x) * w : (1 - y) * h) - mouth / 2)) }),
+  };
+}
+
 function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: Finishing): Front | undefined {
   if (!row.length || row.every(({ face }) => face.kind === 'open')) return;
   let leaf = row[0];
@@ -440,9 +488,13 @@ function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: F
   const materialId = resolveMaterial(finish, ['board', 'front'], finishing.front, finishing.assumptions);
   const spec: Front = { kind, count: row.length, materialId };
   if (push || !face.pull || face.pull.kind === 'push') return spec;
-  const recess = face.pull.kind === 'recessed';
-  const source = leaf.shape, pull = leaf.pull;
   const leafWidth = w / row.length - 2 * gap, leafHeight = h - 2 * gap;
+  if (face.pull.kind === 'recessed') {
+    spec.pull = observedRecess(leaf, row.length, leafWidth, leafHeight, finishing.recessSizes);
+    finishing.assumptions.add('Фрезерованные захваты показаны с эскизным сечением; профиль инструмента и перемычки подлежат согласованию.');
+    return spec;
+  }
+  const source = leaf.shape, pull = leaf.pull;
   const pw = pull ? (pull.right - pull.left) * leafWidth / (source.right - source.left) : 16;
   const ph = pull ? (pull.top - pull.bottom) * leafHeight / (source.top - source.bottom) : Math.min(130, leafHeight * .55);
   const vertical = ph >= pw;
@@ -452,16 +504,15 @@ function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: F
   const y = pull ? (pull.bottom - source.bottom) / (source.top - source.bottom) : undefined;
   const edge = face.pull.kind === 'edge' || face.kind === 'mirror' && finishing.edgeMirrorPull;
   let side: NonNullable<Front['pull']>['side'] = 'center';
-  if (row.length > 1 && (edge || recess)) side = 'free';
-  else if (edge || recess || x < .35 || x > .65) side = x < .5 ? 'left' : 'right';
-  spec.pull = { kind: recess ? 'recessed' : edge ? 'edge' : 'bar', length: face.pull.kind === 'knob' ? thickness : length,
+  if (row.length > 1 && edge) side = 'free';
+  else if (edge || x < .35 || x > .65) side = x < .5 ? 'left' : 'right';
+  spec.pull = { kind: edge ? 'edge' : 'bar', length: face.pull.kind === 'knob' ? thickness : length,
     width: thickness, orientation: vertical ? 'vertical' : 'horizontal', materialId: finishing.metal,
-    side, ...(recess && { projection: 8 }),
+    side,
     ...(vertical && y !== undefined && { bottomOffset: round(clamp(y * leafHeight, 0, leafHeight - length)) }),
     ...(!edge && vertical && pull && x !== .5 && { edgeOffset: round(clamp((x < .5 ? x : 1 - x) * leafWidth - thickness / 2, 0, leafWidth - thickness)) }),
   };
   if (face.pull.kind === 'knob') finishing.assumptions.add('В эскизе ручки-кнопки имеют компактный монтажный габарит.');
-  if (recess) finishing.assumptions.add('Фрезерованные захваты показаны с эскизным сечением; профиль инструмента и перемычки подлежат согласованию.');
   return spec;
 }
 
@@ -1024,6 +1075,9 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const specialStocks = lockFacadeStock(layout, order.frontMaterial, input.brief, notes);
   const printed = [input.brief, ...clauses];
   const photoHardware = photoCaseworkHardware(printed), photoStock = photoMaterialSchedule(printed);
+  const requestedRecess = recessMeasurements(input.brief);
+  const latestRecess = input.requestText ? recessMeasurements(input.requestText) : undefined;
+  const recessSizes = { ...recessMeasurements(clauses.join('\n')).sizes, ...requestedRecess.sizes, ...latestRecess?.sizes };
   for (const block of layout.blocks) for (const face of block.faces) {
     if (face.pull?.kind === 'recessed' && !face.pull.bbox && !photoHardware.recessed) delete face.pull;
   }
@@ -1083,7 +1137,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const inferredExterior = !order.boardMaterial && perceivedExterior && !backOnly ?
     resolveMaterial(perceivedExterior, ['front', 'board'], board, assumptions) : undefined;
   const exteriorMaterial = verifiedExterior ?? (inferredExterior && material(inferredExterior).thickness === thickness ? inferredExterior : undefined);
-  const numeric = layout.blocks.length === 1 ? dimensionsDeclared(input.brief, input.requestText) : {};
+  const numeric = layout.blocks.length === 1 ? dimensionsDeclared(requestedRecess.envelopeText, latestRecess?.envelopeText) : {};
   const bodies = placement(layout, input.views ?? [], input.brief, notes, assumptions, numeric, input.requestText);
   for (const body of bodies) {
     const allowance = allowances?.get(body.id);
@@ -1137,7 +1191,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   }
   const cavities: Cavity[] = [], tierSeams = new Map<string, number>();
   const niches: PhotoNiche[] = [];
-  const finishing = { front, metal, edgeMirrorPull: order.edgeMirrorPull, pushDrawer: order.pushDrawer, pushFlap: order.pushFlap, assumptions, photo, niches };
+  const finishing = { front, metal, edgeMirrorPull: order.edgeMirrorPull, pushDrawer: order.pushDrawer, pushFlap: order.pushFlap, assumptions, photo, niches, recessSizes };
   const groups = bodies.map(body => makeBlocks(body, thickness, finishing, cavities, expected, tierSeams));
   settleTopTier(groups, bodies, inventory, [input.brief, ...clauses].join('\n'), assumptions, tierSeams);
   countClosings(groups, expected, cavities, assumptions, order.pushDrawer && order.pushFlap);

@@ -59,6 +59,20 @@ export function namedReferenceDimensions(text: string, label: string): Envelope 
   return result;
 }
 
+/** Recover the object named in the design request, even when the vision model
+ * describes a cabinet by its room function or calls its own height an anchor. */
+export function requestedProductDimensions(brief:string,subject:string) {
+  const names:string[]=[normalize(subject).split(/[(:,;]|\s+(?:с|со|для|из|на)\s+/u,1)[0]];
+  const target=/(?:^|[.!?\n]\s*)(?:пожалуйста[, ]+)?(?:сделай(?:те)?|создай(?:те)?|построй(?:те)?|спроектируй(?:те)?|изготовь(?:те)?|нарисуй(?:те)?|нуж(?:ен|на|но))\s+(?:(?:мне|нам|этот|эту|это|такой|такую|такое|один|одну)\s+)*([^\n,.!?:;]{2,90})/gu;
+  for(const m of normalize(brief).matchAll(target)){
+    const name=m[1].split(/\d|\s+(?:как|в|по|с|со|для|из|на|под|высот\p{L}*|ширин\p{L}*|глубин\p{L}*)\s+/u,1)[0].trim();
+    if(name.length>=3 && mentionsPhotoReference(subject,name))names.push(name);
+  }
+  const envelope:Envelope={};
+  for(const name of new Set(names))Object.assign(envelope,namedReferenceDimensions(brief,name));
+  return {envelope,names:names.filter(Boolean)};
+}
+
 /** Preserve product dimensions in mixed briefs without interpreting a sized prop as furniture. */
 export function withoutReferenceMeasurements(text: string, labels: readonly string[]) {
   return clauses(text).filter(clause => !labels.some(label => describes(clause, label) && Object.keys(readAxes(clause)).length)).join('\n');

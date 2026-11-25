@@ -24,11 +24,14 @@ const finishes = z.object({
 const hardwareArticle = z.string().trim().min(1).max(120).optional();
 const facePull = z.object({
   kind: z.enum(['edge', 'bar', 'recessed']),
-  length: mm.max(3000), width: mm.max(100).default(16), projection: mm.max(100).default(22),
+  length: mm.max(3000), width: mm.max(100).optional(), projection: mm.max(100).optional()
+    .describe('Вылет накладной ручки или глубина фрезерованного захвата, мм.'),
   orientation: z.enum(['vertical', 'horizontal']).default('vertical'),
   side: z.enum(['free', 'left', 'right', 'center']).default('free'),
   bottomOffset: z.number().finite().nonnegative().optional().describe('Отступ нижнего края вертикальной ручки от низа отдельного фасада, мм.'),
   edgeOffset: z.number().finite().nonnegative().optional().describe('Отступ ручки от выбранной кромки фасада, мм.'),
+  estimatedDimensions: z.array(z.enum(['length', 'width', 'depth'])).max(3).optional()
+    .describe('Поля захвата, оценённые по фото. Их можно подогнать к пласти. Остальные размеры заданы точно.'),
   materialId: id.default('metal-aluminum-graphite'), sku: hardwareArticle,
 }).strict();
 const drawerInset = z.number().finite().min(0).max(300);
@@ -125,6 +128,7 @@ type Parts = {
   groups: NonNullable<WebSpec['groups']>;
   motions: NonNullable<WebSpec['motions']>;
   objectEdits: NonNullable<WebSpec['objectEdits']>;
+  omittedRecesses: number;
 };
 type Cabinet = {
   frame: Block;
@@ -239,7 +243,8 @@ function mountPull(parts: Parts, frame: Placement, groupId: string, handle: z.in
   material(handle.materialId);
   const vertical = handle.orientation === 'vertical';
   const spanX = outer.right - outer.left, spanY = outer.top - outer.bottom;
-  const w = vertical ? handle.width : handle.length, h = vertical ? handle.length : handle.width;
+  const width = handle.width ?? 16, projection = handle.projection ?? 22;
+  const w = vertical ? width : handle.length, h = vertical ? handle.length : width;
   if (w + 2 > spanX || h + 2 > spanY) fail(frame.name, 'ручка не помещается на фасаде.');
   const atRight = handle.side === 'free' ? !hingeRight : handle.side === 'right';
   const offset=handle.edgeOffset ?? (handle.kind==='edge'?1:Math.min(25,(spanX-w)/2));
@@ -259,17 +264,34 @@ function mountPull(parts: Parts, frame: Placement, groupId: string, handle: z.in
     });
     ids.push(id + '/solid');
   };
-  const shaft = handle.kind === 'edge' ? handle.projection : Math.min(handle.projection, Math.max(1, handle.width / 2));
-  add('bar', 'handle', [x, y, faceZ - handle.projection], w, h, shaft);
-  if (handle.projection > shaft + EPS) {
-    const foot = Math.min(handle.width, handle.length / 4);
+  const shaft = handle.kind === 'edge' ? projection : Math.min(projection, Math.max(1, width / 2));
+  add('bar', 'handle', [x, y, faceZ - projection], w, h, shaft);
+  if (projection > shaft + EPS) {
+    const foot = Math.min(width, handle.length / 4);
     for (let i = 0; i < 2; i++) {
       const along = i ? handle.length - foot : 0;
-      add(String(i + 1), 'handle-post', [x + (vertical ? 0 : along), y + (vertical ? along : 0), faceZ - handle.projection + shaft],
-        vertical ? w : foot, vertical ? foot : h, handle.projection - shaft);
+      add(String(i + 1), 'handle-post', [x + (vertical ? 0 : along), y + (vertical ? along : 0), faceZ - projection + shaft],
+        vertical ? w : foot, vertical ? foot : h, projection - shaft);
     }
   }
   return ids;
+}
+
+const recessMargin = 2;
+const recessWeb = 4;
+const minimumRecess = { length: 16, width: 6, depth: 2 } as const;
+function fitRecess(handle: z.infer<typeof facePull>, lengthMax: number, widthMax: number, depthMax: number) {
+  const photo = new Set(handle.estimatedDimensions);
+  function dimension(key: keyof typeof minimumRecess, wanted: number | undefined, limit: number, fallback: number) {
+    const minimum = minimumRecess[key];
+    if (limit < minimum) return;
+    if (wanted !== undefined && !photo.has(key)) return wanted >= minimum && wanted <= limit + 1e-7 ? wanted : undefined;
+    return Math.min(limit, wanted !== undefined && wanted >= minimum ? wanted : Math.max(minimum, fallback));
+  }
+  const length = dimension('length', handle.length, lengthMax, Math.min(110, lengthMax * .45));
+  const mouth = dimension('width', handle.width, widthMax, 16);
+  const depth = dimension('depth', handle.projection, depthMax, 8);
+  return length !== undefined && mouth !== undefined && depth !== undefined ? { length, mouth, depth } : undefined;
 }
 
 function millPull(parts: Parts, id: string, frame: Placement, handle: z.infer<typeof facePull> | undefined,
@@ -277,19 +299,31 @@ function millPull(parts: Parts, id: string, frame: Placement, handle: z.infer<ty
   if (handle?.kind !== 'recessed') return;
   const host = parts.panels.find(part => part.id + '/panel' === id);
   if (!host) fail(frame.name, 'не найдена пласть для фрезерованного захвата.');
-  const margin = 2, vertical = handle.orientation === 'vertical';
+  const margin = recessMargin;
+  let vertical = handle.orientation === 'vertical';
   const w = face.right - face.left, h = face.top - face.bottom;
-  const mouth = Math.min(handle.width, (vertical ? w : h) - 2 * margin);
-  const length = Math.min(handle.length, (vertical ? h : w) - 2 * margin);
-  const depth = Math.min(handle.projection, host.thickness - 4);
-  if (mouth < 6 || length < 16 || depth < 2) fail(host.name, 'не хватает места для фрезерованного захвата.');
+  const capacity = (upright: boolean) => [(upright ? h : w) - 2 * margin, (upright ? w : h) - 2 * margin, host.thickness - recessWeb] as const;
+  const limits = capacity(vertical);
+  let fitted = fitRecess(handle, ...limits);
+  const estimateOnly = handle.estimatedDimensions && new Set(handle.estimatedDimensions).size === 3;
+  if (!fitted && estimateOnly) {
+    vertical = !vertical;
+    fitted = fitRecess(handle, ...capacity(vertical));
+    if (!fitted) { parts.omittedRecesses++; return; }
+  }
+  if (!fitted) {
+    const shown = limits.map(limit => Math.max(0, limit).toFixed(1)).join(' × ');
+    fail(host.name, 'заданный фрезерованный захват не помещается. Доступные длина × ширина × глубина ' + shown +
+      ' мм при отступе по 2 мм и остатке материала 4 мм. Минимум для захвата 16 × 6 × 2 мм.');
+  }
+  const { mouth, length, depth } = fitted;
   const available = (vertical ? w : h) - mouth;
   const atRight = handle.side === 'free' ? !hingeRight : handle.side === 'right';
   const inset = Math.max(margin, Math.min(available - margin, handle.edgeOffset ?? margin));
   const x = vertical ? face.left + mouth / 2 + (handle.side === 'center' ? available / 2 : atRight ? available - inset : inset) :
     face.left + (w - length) / 2;
   const y = vertical ? face.bottom + Math.max(margin, Math.min(h - length - margin, handle.bottomOffset ?? (h - length) / 2)) :
-    face.top - mouth / 2 - inset;
+    face.top - mouth / 2 - (handle.side === 'center' ? available / 2 : inset);
   const [u, v, n] = axes[host.plane];
   const worldOrigin: Vec3 = [host.x ?? 0, host.y ?? 0, host.z ?? 0];
   const uv = (p: Vec3): Vec2 => {
@@ -400,7 +434,9 @@ function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, pa
       z += layer.depth;
       return part;
     });
-    const flap = front.kind === 'flap', top = front.hinge === 'top', right = i % 2 !== 0;
+    const flap = front.kind === 'flap', top = front.hinge === 'top';
+    const right = i % 2 !== 0 || quantity === 1 && front.pull?.kind === 'recessed' &&
+      front.pull.orientation === 'vertical' && front.pull.side === 'left';
     const face = { left: x, right: x + w, bottom: y, top: y + h };
     moving.push(...mountPull(parts, frame, id, front.pull, face, stop, right));
     millPull(parts, moving[0], frame, front.pull, face, stop, right);
@@ -619,9 +655,10 @@ function composeWallPanel(parts: Parts, input: WallPanel) {
 /** Validate one actual wall element without introducing a temporary cabinet into the design. */
 export function buildStorageWall(args: unknown): WebSpec {
   const wall = wallPanel.parse(args);
-  const parts: Parts = { panels: [], solids: [], groups: [], motions: [], objectEdits: [] };
+  const parts: Parts = { panels: [], solids: [], groups: [], motions: [], objectEdits: [], omittedRecesses: 0 };
   composeWallPanel(parts, wall);
-  const spec = webSpecSchema.parse({ version: 1, name: wall.name, ...parts });
+  const { omittedRecesses, ...objects } = parts;
+  const spec = webSpecSchema.parse({ version: 1, name: wall.name, ...objects });
   compileScene(spec);
   return spec;
 }
@@ -629,7 +666,7 @@ export function buildStorageWall(args: unknown): WebSpec {
 export function buildStorageComposition(args: unknown): { spec: WebSpec; text: string } {
   const input = storageCompositionSchema.parse(args);
   unique([...input.blocks, ...(input.wallPanels ?? []), ...(input.sharedPlinths ?? [])], input.name);
-  const parts: Parts = { panels: [], solids: [], groups: [], motions: [], objectEdits: [] };
+  const parts: Parts = { panels: [], solids: [], groups: [], motions: [], objectEdits: [], omittedRecesses: 0 };
   let nextX: number | undefined;
   const placed: Block[] = input.blocks.map(block => {
     const bounds = transformedAabb([0, 0, 0], [block.width, block.height, block.depth], block.yaw, [0, 0, 0]);
@@ -671,8 +708,10 @@ export function buildStorageComposition(args: unknown): { spec: WebSpec; text: s
       fail(run.name, 'единый цоколь требует непрерывного ряда блоков с совместимой отделкой цоколя.');
     switchMaterial(run.id + '/run', [...materials][0]!, first);
   }
-  const assumptions = [...new Set(input.assumptions ?? [])];
-  const spec = webSpecSchema.parse({ version: 1, name: input.name, modules, ...parts, sharedRuns, assumptions });
+  const { omittedRecesses, ...objects } = parts;
+  const note = 'Фрезерованные захваты требуют подбора на малых фасадах. Деталей без эскизного захвата — ' + omittedRecesses + '.';
+  const assumptions = [...new Set([...(input.assumptions ?? []), ...(omittedRecesses ? [note] : [])])];
+  const spec = webSpecSchema.parse({ version: 1, name: input.name, modules, ...objects, sharedRuns, assumptions });
   compileScene(spec);
   const summary = input.blocks.map(({ name, width, height, depth }) => name + ' — ' + [width, height, depth].join(' × ') + ' мм.');
   return { spec, text: [input.name, ...summary, ...assumptions].join('\n\n') };

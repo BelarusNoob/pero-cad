@@ -119,9 +119,23 @@ export async function login(page, base, invite, diagnostics = {}) {
     diagnostics.phase = 'session';
     const address = safePath(base, '/api/web/session').href;
     try {
-      const session = await page.request.get(address, { maxRedirects: 0, timeout: 10_000, headers: releaseProbeHeaders(address, probeByPage.get(page)) });
-      diagnostics.sessionStatus = session.status();
-      if (!employee(await response.json()) || !session.ok() || !employee(await session.json())) throw loginError('LOGIN_EMPLOYEE_SESSION_REQUIRED');
+      if (!employee(await response.json())) throw loginError('LOGIN_EMPLOYEE_SESSION_REQUIRED');
+      // Prove that the authenticated employee is visible to the same browser
+      // which submitted the invitation. Only the read-only check is retried.
+      let proof = await page.evaluate(async url => {
+        try {
+          const result = await fetch(url, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: AbortSignal.timeout(12_000) });
+          const data = result.ok ? await result.json() : undefined;
+          return { status: result.status, authenticated: data?.authenticated, demoSession: data?.demoSession };
+        } catch { return { status: 0 }; }
+      }, address).catch(() => ({ status: 0 }));
+      if (!proof.status || proof.status >= 500) {
+        diagnostics.sessionReadRetried = true;
+        const checked = await page.request.get(address, { maxRedirects: 0, timeout: 20_000, headers: releaseProbeHeaders(address, probeByPage.get(page)) });
+        proof = { status: checked.status(), ...(checked.ok() ? await checked.json() : {}) };
+      }
+      diagnostics.sessionStatus = proof.status;
+      if (proof.status !== 200 || !employee(proof)) throw loginError('LOGIN_EMPLOYEE_SESSION_REQUIRED');
     } catch (error) { throw error.code === 'LOGIN_EMPLOYEE_SESSION_REQUIRED' ? error : loginError('LOGIN_SESSION_UNVERIFIED'); }
 
     diagnostics.phase = 'workspace';

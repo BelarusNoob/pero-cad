@@ -225,6 +225,126 @@ describe.skipIf(!connectionString)('подтверждение версиони�
     expect(exports).not.toHaveBeenCalled();
   });
 
+  it('повторно подготавливает размеры после ответа без карточки с теми же фото и замороженным заданием', async () => {
+    let preparations = 0;
+    planner.mockImplementation(async input => input.dimensionReview?.action === 'prepare' && ++preparations === 2
+      ? suggestion(600) : { kind: 'clarify', text: 'Нужен более читаемый ориентир.' });
+    const project = await create();
+    const original = await upload(project, { text: 'Построй шкаф по общему виду.' }, 'reference.png');
+    const originalId: string = original.json().turn.id;
+    await wait(project, originalId, 'clarify');
+    const sizes = await send(project, { text: 'Высота шкафа 2400 мм.' });
+    const legacyId: string = sizes.json().turn.id;
+    await wait(project, legacyId, 'clarify');
+
+    const first = await send(project, address(legacyId, 0, 'prepare'), 'prepare-incomplete');
+    expect(first.statusCode).toBe(202);
+    const firstId: string = first.json().turn.id;
+    const interim = await wait(project, firstId, 'clarify');
+    expect(interim.dimensionReviewRecovery).toEqual({ turnId: firstId });
+    expect(proposal(interim, firstId)).toBeUndefined();
+    expect(interim.revisions).toHaveLength(0);
+    expect((await send(project, address(legacyId, 0, 'prepare'))).statusCode).toBe(409);
+    expect((await send(project, address(legacyId, 0, 'prepare'), 'prepare-incomplete')).json().turn.id).toBe(firstId);
+
+    const second = await send(project, address(firstId, 0, 'prepare'), 'prepare-second');
+    expect(second.statusCode).toBe(202);
+    const secondId: string = second.json().turn.id;
+    const finished = await wait(project, secondId, 'clarify');
+    const inputs = planner.mock.calls.map(([input]) => input).filter(input => input.sessionId === project && input.dimensionReview?.action === 'prepare');
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1].text).toBe(inputs[0].text);
+    expect(inputs[1].text).toBe('Построй шкаф по общему виду.\nВысота шкафа 2400 мм.');
+    expect(inputs[1].images).toEqual(inputs[0].images);
+    expect(inputs[1].images).toHaveLength(1);
+    expect(inputs[1].images[0]).toMatchObject({ name: 'reference.png', data: png.toString('base64'), sourceTurnId: originalId });
+    expect(finished.dimensionReviewRecovery).toBeUndefined();
+    expect(proposal(finished, secondId)).toMatchObject({ version: 1, state: 'pending' });
+    expect(finished.revisions).toHaveLength(0);
+  });
+
+  it('не предлагает повторную подготовку старого ответа без карточки при опубликованной редакции', async () => {
+    planner.mockImplementation(async input => input.text === 'Собери по точным габаритам.'
+      ? { kind: 'propose', text: 'Собрано.', spec: fixtureSpec(600) }
+      : { kind: 'clarify', text: 'Нужен различимый ориентир.' });
+    const project = await create();
+    const created = await send(project, { text: 'Собери по точным габаритам.' });
+    const published = await wait(project, created.json().turn.id, 'ready');
+    const initial = await upload(project, { text: 'Оцени размеры по виду.' }, 'reference.png');
+    const initialId: string = initial.json().turn.id;
+    const before = await wait(project, initialId, 'clarify');
+    expect(before.dimensionReviewRecovery).toEqual({ turnId: initialId });
+
+    const prepared = await send(project, address(initialId, 0, 'prepare'));
+    expect(prepared.statusCode).toBe(202);
+    const preparedId: string = prepared.json().turn.id;
+    const latest = await wait(project, preparedId, 'clarify');
+    expect(latest.dimensionReviewRecovery).toBeUndefined();
+    expect(latest.revisions.map(({ id }: { id: string }) => id)).toEqual([published.activeRevisionId]);
+    expect((await send(project, address(preparedId, 0, 'prepare'))).statusCode).toBe(409);
+  });
+
+  it.each(['casework', 'partition', 'recipe'] as const)('нормализует наблюдения %s при чтении карточки и решения, сохраняя данные в БД', async kind => {
+    const dimensions: DimensionReviewDraft['groups'] = [
+      { id: 'product', label: 'Шкаф', dimensions: [
+        { id: 'width', label: 'Ширина', valueMm: 600, source: 'estimated', basis: 'По фото', scale: { anchorId: 'anchor-door-b-height', factor: .3 } },
+        { id: 'height', label: 'Высота', valueMm: 720, source: 'estimated', basis: 'По фото' },
+      ] },
+      { id: 'scale-reference', label: 'Ориентиры', dimensions: ['a', 'b'].map(key =>
+        ({ id: `anchor-door-${key}-height`, label: 'Высота двери', valueMm: 2000, source: 'user', basis: 'По сообщению' })) },
+    ];
+    type Cabinet = NonNullable<Extract<DimensionReviewDraft['snapshot'], {kind:'casework'}>['perception']>;
+    const photo: Cabinet = { kind: 'cabinet', subject: 'Шкаф', sources: [{ image: 1, role: 'appearance' }],
+      overview: { image: 1, framing: 'full', pose: 'front', quad: [[0, 0], [100, 0], [100, 100], [0, 100]] },
+      anchors: ['a', 'b'].map(key => ({ id: 'door-' + key, kind: 'door', image: 1, label: 'Дверь', plane: 'coplanar',
+        basis: 'Видимый ориентир', quad: [[10, 10], [20, 10], [20, 40], [10, 40]] })) };
+    const context = { brief: `Высота шкафа 720 мм. ${hidden}`, notes: [], imageSizes: [{ width: 101, height: 101 }] };
+    const common = { ...context, perception: photo };
+    const snapshot: DimensionReviewDraft['snapshot'] = kind === 'casework'
+      ? { ...common, kind, layout: { visualImage: 1, sources: [{ image: 1, role: 'appearance' }], blocks: [], accessories: [] }, views: [], bindings: [] }
+      : kind === 'partition'
+        ? { ...common, kind, perception: { ...photo, kind: 'partition', partition: { image: 1, mounting: 'unknown', bands: [{ kind: 'slat' }],
+          finish: { wood: 'unknown', tone: 'unknown' } } } }
+        : { ...common, kind, recipe: { form: 'existing', spec: fixtureSpec(600) } };
+    const stored = { groups: dimensions, snapshot };
+    planner.mockImplementation(async input => input.dimensionReview?.action === 'confirm'
+      ? { kind: 'propose', text: 'Собрано.', spec: fixtureSpec(600) }
+      : input.dimensionReview?.action === 'revise'
+        ? { kind: 'answer', text: 'Проверено.' }
+        : { kind: 'clarify', text: 'Согласуйте размеры.', dimensionReview: stored });
+    const project = await create();
+    const original = await send(project, { text: 'Оцени размеры шкафа.' });
+    const turnId: string = original.json().turn.id;
+    const offered = proposal(await wait(project, turnId, 'clarify'), turnId);
+    expect(Object.keys(offered).sort()).toEqual(['groups', 'id', 'state', 'version']);
+    expect(offered.version).toBe(1);
+    expect(offered.groups).toMatchObject([
+      { id: 'product', dimensions: [ { id: 'width', valueMm: 600 }, { id: 'height', valueMm: 720, source: 'user' } ] },
+      { id: 'scale-reference', dimensions: [{ id: 'anchor-door-a-height', valueMm: 2000 }] },
+    ]);
+    expect(JSON.stringify(offered)).not.toMatch(/scale"|perception|private-planning-snapshot/u);
+
+    const available = models.getMockImplementation()!;
+    models.mockRejectedValue(new Error('каталог отключён для проверки локальной правки'));
+    try {
+      const corrected = await send(project, { ...address(offered.id, 1, 'revise'), text: 'Высота двери 2200 мм.' });
+      expect(corrected.statusCode).toBe(202);
+      await wait(project, corrected.json().turn.id, 'clarify');
+      const context = planner.mock.calls.at(-1)?.[0].dimensionReview?.draft;
+      expect(context?.groups[0].dimensions[0].scale?.anchorId).toBe('anchor-door-a-height');
+      expect(context?.groups[1].dimensions).toHaveLength(1);
+
+      const confirm = await send(project, address(offered.id, 1, 'confirm'));
+      expect(confirm.statusCode).toBe(202);
+      const finished = await wait(project, confirm.json().turn.id, 'ready');
+      expect(planner.mock.calls.at(-1)?.[0].dimensionReview?.draft?.groups).toEqual(context?.groups);
+      expect(finished.revisions[0].dimensionProvenance).toMatchObject({ id: offered.id, version: 1, groups: offered.groups });
+      expect(finished.revisions[0].dimensionProvenance).not.toHaveProperty('draft');
+      const raw = await pool.query('SELECT version,draft FROM web_dimension_reviews WHERE id=$1', [offered.id]);
+      expect(raw.rows).toEqual([{ version: 1, draft: stored }]);
+    } finally { models.mockImplementation(available); }
+  });
+
   it('заменяет неподходящую подтверждённую версию и строит единожды по исправленной карточке', async () => {
     planner.mockImplementation(async input => {
       if (input.dimensionReview?.action !== 'confirm') return suggestion(600);

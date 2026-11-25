@@ -1,7 +1,8 @@
 import type { DimensionGroup, DimensionValue } from './dimension-review-types.js';
 import { explicitEnvelope, type Envelope } from './dimensions.js';
 import { approximateDimension } from './dimension-certainty.js';
-import { mentionsPhotoReference, namedReferenceDimensions, quotedLengthMm, withoutReferenceMeasurements } from './reference-measurements.js';
+import { mentionsPhotoReference, namedReferenceDimensions, quotedLengthMm, requestedProductDimensions, withoutReferenceMeasurements } from './reference-measurements.js';
+import { normalizePhotoReviewGroups } from './photo-review-calibration.js';
 import type { FastImageSize } from './fast-perception.js';
 import { isPhotoQuad, type PhotoDimensionPerception, type PhotoQuad, type PhotoScaleAnchor, type PhotoView } from './photo-dimension-perception.js';
 import type { SourceNote } from './reference-context.js';
@@ -267,12 +268,20 @@ export function proposePhotoEnvelope(perception: PhotoDimensionPerception, optio
     if(credibleProductEdges({...perception,productEdges:[edge]},options).length)self.set(anchor.id,{axis,mm:s.valueMm});
   }
   if(self.size)perception={...perception,anchors:perception.anchors?.filter(a=>!self.has(a.id))};
+  const calibration=perception;
   const names = (perception.anchors ?? []).flatMap(anchor => anchor.label ? [anchor.label] : []);
   const productOptions = { ...options, brief: withoutReferenceMeasurements(options.brief, names) };
   const subject=normalize(perception.subject);
   const productName=subject.split(/[(:,;]|\s+(?:с|со|для|под|из|на)\s+/u,1)[0];
   const namedSize=namedReferenceDimensions(productOptions.brief,productName);
+  const requested=requestedProductDimensions(options.brief,perception.subject).envelope;
   for (const axis of ['width', 'height', 'depth'] as const) {
+    if(requested[axis]!==undefined){
+      const rough=approximateDimension(options.brief,axis);
+      proposed.set(axis,{id:axis,label:labels[axis],valueMm:requested[axis],source:rough?'estimated':'user',
+        basis:rough?'Приблизительный габарит изделия указан в сообщении.':'Габарит изделия указан вами в сообщении.'});
+      continue;
+    }
     const fact = signedProduct(productOptions, axis);
     if (fact) proposed.set(axis, fact);
     else if(namedSize[axis])proposed.set(axis,{id:axis,label:labels[axis],valueMm:namedSize[axis]!,
@@ -349,6 +358,7 @@ export function proposePhotoEnvelope(perception: PhotoDimensionPerception, optio
   for(const anchor of perception.anchors??[]){
     if(!anchor.label || !options.imageSizes[anchor.image-1])continue;
     for(const axis of ['height','width'] as const){
+      if(!anchor.quad&&anchor.span?.axis!==axis)continue;
       const ref=anchorDimension(anchor,axis,options);
       if(ref?.source==='user' && !anchors.has(ref.id))anchors.set(ref.id,ref);
     }
@@ -411,14 +421,7 @@ export function proposePhotoEnvelope(perception: PhotoDimensionPerception, optio
     if (height && door) anchors.set(height.id, { ...height,
       basis: height.basis + ' Дверь на фото №' + door.image + ' показана как отдельный ориентир. Перенос её масштаба на изделие не подтверждён.' });
   }
-  // GLM may mark two axes of the same object in two observations. Share the
-  // calibration row when label, dimension, amount and source all coincide.
-  const distinct=new Map<string,DimensionValue>();
-  for(const row of anchors.values()){
-    const key=[normalize(row.label),row.source,row.valueMm].join('|'),existing=distinct.get(key);
-    if(!existing){distinct.set(key,row);continue;}
-    for(const value of proposed.values())if(value.scale?.anchorId===row.id)value.scale.anchorId=existing.id;
-  }
-  return [{ id: 'product', label: perception.kind==='partition'?'Габариты перегородки':perception.subject, dimensions: ['width', 'height', 'depth'].map(axis => proposed.get(axis as Axis)!) },
-    ...(distinct.size ? [{ id: 'scale-reference', label: 'Ориентир масштаба', dimensions: [...distinct.values()] }] : [])];
+  const groups=[{ id: 'product', label: perception.kind==='partition'?'Габариты перегородки':perception.subject, dimensions: ['width', 'height', 'depth'].map(axis => proposed.get(axis as Axis)!) },
+    ...(anchors.size ? [{ id: 'scale-reference', label: 'Ориентир масштаба', dimensions: [...anchors.values()] }] : [])];
+  return normalizePhotoReviewGroups(groups,calibration,options.brief);
 }

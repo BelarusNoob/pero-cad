@@ -3,8 +3,8 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
-import { generalReviewIsLocal, isRetryText, needsDimensionReviewImages, previewScene, PREVIEW_VERSION, readDimensionCorrections,
-  revisionReferenceImages } from '@bazis/web-model';
+import { generalReviewIsLocal, isRetryText, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
+  readDimensionCorrections, revisionReferenceImages } from '@bazis/web-model';
 import type { DimensionGroup, DimensionReviewDraft, ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
@@ -49,7 +49,7 @@ interface MessageRow extends TurnRow {
   completed_at: Date | null;
   retry_generation: number;
   images: Array<{ id: string; name: string }>;
-  dimension_review: DimensionReview | null;
+  dimension_review: (Pick<DimensionReview, 'id' | 'version' | 'state'> & StoredReviewGroups) | null;
 }
 
 interface RevisionRow {
@@ -59,9 +59,11 @@ interface RevisionRow {
   spec: WebSpec;
   estimate: Estimate;
   created_at: Date;
-  dimension_provenance: (Omit<DimensionReview, 'state'> & { sourceAttachmentIds: string[] }) | null;
+  dimension_provenance: (Pick<DimensionReview, 'id' | 'version'> & StoredReviewGroups & { sourceAttachmentIds: string[] }) | null;
 }
 
+type StoredReviewGroups = { groups: DimensionGroup[];
+  calibration: (Parameters<typeof normalizePhotoReviewGroups>[1] & { brief: string }) | null };
 type DimensionReviewRow = { id: string; version: number; state: DimensionReviewState; draft: DimensionReviewDraft;
   source_attachment_ids: string[]; brief: string; decision_turn_id: string | null };
 
@@ -88,6 +90,10 @@ type ReceiptRow = {
 
 const receiptColumns = 'c.id,c.provider_id,c.model_id,c.stage,c.status,c.started_at,c.finished_at,c.validation,c.error_code,' +
   'c.operation,c.duration_ms,c.prompt_tokens,c.completion_tokens,c.reasoning_tokens,c.cached_tokens';
+const reviewCalibration = `CASE WHEN jsonb_typeof(d.draft#>'{snapshot,perception,subject}')='string'
+  AND jsonb_typeof(d.draft#>'{snapshot,brief}')='string' THEN jsonb_build_object(
+    'subject',d.draft#>>'{snapshot,perception,subject}', 'anchors',d.draft#>'{snapshot,perception,anchors}',
+    'brief',d.draft#>>'{snapshot,brief}') END`;
 
 function turnExecution(value: unknown): WebTurnExecution | undefined {
   return value === 'local-parameters' || value === 'fast-casework' ? value : undefined;
@@ -96,6 +102,10 @@ function turnExecution(value: unknown): WebTurnExecution | undefined {
 function publicDimensions(groups: readonly DimensionGroup[]): PublicDimensionGroup[] {
   return groups.map(({ id, label, dimensions }) => ({ id, label,
     dimensions: dimensions.map(({ id, label, valueMm, source, basis }) => ({ id, label, valueMm, source, basis })) }));
+}
+
+function readReviewGroups({ groups, calibration }: StoredReviewGroups): DimensionGroup[] {
+  return calibration ? normalizePhotoReviewGroups(groups, calibration, calibration.brief) : groups;
 }
 
 function receiptDto(row: ReceiptRow): ProviderCallReceipt {
@@ -294,7 +304,8 @@ export class WebStore {
                 t.request->>'modelName' AS model_name, t.request->>'referenceMode' AS reference_mode,
                 t.request->>'execution' AS execution,
                 r.id AS revision_id,
-                CASE WHEN d.id IS NOT NULL THEN jsonb_build_object('id',d.id,'version',d.version,'state',d.state,'groups',d.draft->'groups') END AS dimension_review,
+                CASE WHEN d.id IS NOT NULL THEN jsonb_build_object('id',d.id,'version',d.version,'state',d.state,
+                  'groups',d.draft->'groups','calibration',${reviewCalibration}) END AS dimension_review,
                 COALESCE((SELECT jsonb_agg(jsonb_build_object('id',a.id,'name',a.name) ORDER BY a.position)
                           FROM web_attachments a WHERE a.turn_id=t.id),'[]'::jsonb) AS images
          FROM web_turns t LEFT JOIN web_revisions r ON r.turn_id=t.id
@@ -305,7 +316,7 @@ export class WebStore {
       const result = await client.query<RevisionRow>(
         `SELECT r.id,r.number,r.spec,r.scene,r.estimate,r.created_at,
            CASE WHEN d.id IS NOT NULL THEN jsonb_build_object('id',d.id,'version',d.version,'groups',d.draft->'groups',
-             'sourceAttachmentIds',d.source_attachment_ids) END AS dimension_provenance
+             'calibration',${reviewCalibration},'sourceAttachmentIds',d.source_attachment_ids) END AS dimension_provenance
          FROM web_revisions r LEFT JOIN web_revision_dimension_reviews p ON p.project_id=r.project_id AND p.id=r.id
          LEFT JOIN web_dimension_reviews d ON d.project_id=p.project_id AND d.id=p.review_id AND d.version=p.review_version
          WHERE r.project_id=$1 ORDER BY r.number DESC`,
@@ -330,19 +341,22 @@ export class WebStore {
           ...context, ...model,
         };
         if (turn.reply_text === null) return [user];
+        const review = turn.dimension_review;
         return [user, {
           id: `${turn.id}-reply`, role: 'assistant', text: turn.reply_text,
           createdAt: turn.completed_at, revisionId: turn.revision_id ?? undefined,
-          ...(turn.dimension_review && { dimensionReview: { ...turn.dimension_review, groups: publicDimensions(turn.dimension_review.groups) } }),
+          ...(review && { dimensionReview: { id: review.id, version: review.version, state: review.state,
+            groups: publicDimensions(readReviewGroups(review)) } }),
           ...context, ...model, ...(execution && { execution }),
         }];
       });
       const revisions = result.rows.map((revision) => {
         const url = `${projectUrl}/revisions/${revision.id}`;
+        const review = revision.dimension_provenance;
         return {
           id: revision.id, number: revision.number, createdAt: revision.created_at,
-          ...(revision.dimension_provenance && { dimensionProvenance: { ...revision.dimension_provenance,
-            groups: publicDimensions(revision.dimension_provenance.groups) } }),
+          ...(review && { dimensionProvenance: { id: review.id, version: review.version, sourceAttachmentIds: review.sourceAttachmentIds,
+            groups: publicDimensions(readReviewGroups(review)) } }),
           scene: previewScene(revision.scene,revision.spec), estimate: revision.estimate, sceneUrl: `${url}/scene`, estimateUrl: `${url}/estimate`,
           glb: { url: `${url}/glb?v=${PREVIEW_VERSION}` },
           bazis: {
@@ -387,15 +401,20 @@ export class WebStore {
   }
 
   private async activeDimensionReview(client: PoolClient, projectId: string) {
-    const result = await client.query<Pick<DimensionReviewRow, 'id' | 'version' | 'state'> & { groups: DimensionGroup[]; has_images: boolean; draft_kind: string }>(
-      `SELECT id,version,state,draft->'groups' AS groups,draft->'snapshot'->>'kind' AS draft_kind,cardinality(source_attachment_ids)>0 AS has_images
-       FROM web_dimension_reviews WHERE project_id=$1 AND state IN ('pending','declined')`, [projectId],
+    const result = await client.query<Pick<DimensionReviewRow, 'id' | 'version' | 'state'> & StoredReviewGroups & { has_images: boolean; draft_kind: string }>(
+      `SELECT d.id,d.version,d.state,d.draft->'groups' AS groups,${reviewCalibration} AS calibration,
+              d.draft->'snapshot'->>'kind' AS draft_kind,cardinality(d.source_attachment_ids)>0 AS has_images
+       FROM web_dimension_reviews d WHERE d.project_id=$1 AND d.state IN ('pending','declined')`, [projectId],
     );
-    return result.rows[0];
+    const review = result.rows[0];
+    if (!review) return;
+    const { id, version, state, has_images, draft_kind } = review;
+    return { id, version, state, has_images, draft_kind, groups: readReviewGroups(review) };
   }
 
   private async legacyDimensionReview(client: PoolClient, projectId: string): Promise<{ turnId: string; sourceIds: string[]; brief: string } | undefined> {
-    const result = await client.query<{ id: string; source_ids: string[]; instructions: string[] }>(
+    const result = await client.query<{ id: string; source_ids: string[] | null; instructions: string[] | null;
+      prior: { sourceIds: string[]; brief: string } | null }>(
       `WITH latest AS (
          SELECT t.* FROM web_turns t WHERE t.project_id=$1 ORDER BY COALESCE(t.completed_at,t.created_at) DESC,t.position DESC LIMIT 1
        ), batch AS (
@@ -404,17 +423,27 @@ export class WebStore {
            AND EXISTS (SELECT 1 FROM web_attachments a WHERE a.turn_id=t.id)
          ORDER BY t.position DESC LIMIT 1
        )
-       SELECT l.id,(SELECT array_agg(a.id ORDER BY a.position) FROM web_attachments a WHERE a.turn_id=b.id) AS source_ids,
+       SELECT l.id,
+              CASE WHEN l.request->'dimensionReview'->>'action'='prepare' THEN l.request->'dimensionReviewRecovery' END AS prior,
+              (SELECT array_agg(a.id ORDER BY a.position) FROM web_attachments a WHERE a.turn_id=b.id) AS source_ids,
               (SELECT array_agg(t.request->>'text' ORDER BY t.position) FROM web_turns t
                WHERE t.project_id=$1 AND t.position BETWEEN b.position AND l.position AND t.request->>'kind'='chat'
                  AND COALESCE(t.request->'dimensionReview'->>'action','') NOT IN ('prepare','confirm','decline')) AS instructions
-       FROM latest l CROSS JOIN batch b WHERE l.status='clarify' AND l.request->>'kind'='chat' AND NOT (l.request ? 'dimensionReview')
+       FROM latest l LEFT JOIN batch b ON true WHERE l.status='clarify' AND l.request->>'kind'='chat'
+         AND (NOT (l.request ? 'dimensionReview') OR (l.request->'dimensionReview'->>'action'='prepare'
+           AND NOT EXISTS (SELECT 1 FROM web_revisions r WHERE r.project_id=$1)))
          AND NOT EXISTS (SELECT 1 FROM web_dimension_reviews d WHERE d.turn_id=l.id OR
            (d.project_id=$1 AND d.state IN ('pending','declined')))`, [projectId],
     );
     const row = result.rows[0];
-    if (!row?.source_ids.length) return;
-    return { turnId: row.id, sourceIds: row.source_ids, brief: row.instructions.filter(Boolean).join('\n') };
+    if (!row) return;
+    if (row.prior) {
+      const { sourceIds, brief } = row.prior;
+      if (Array.isArray(sourceIds) && sourceIds.length && typeof brief === 'string') return { turnId: row.id, sourceIds, brief };
+      return;
+    }
+    if (!row.source_ids?.length) return;
+    return { turnId: row.id, sourceIds: row.source_ids, brief: (row.instructions ?? []).filter(Boolean).join('\n') };
   }
 
   private async bindDimensionReview(client: PoolClient, projectId: string, raw: Extract<WorkRequest, { kind: 'chat' }>, hasUploads: boolean) {
@@ -796,7 +825,7 @@ export class WebStore {
     const row = result.rows[0];
     if (!row || !(command.action === 'confirm' ? row.state === 'confirmed' && row.decision_turn_id === job.id :
       row.state === 'pending' || row.state === 'declined')) throw new Error('Согласуемая версия размеров больше недоступна.');
-    return { draft: row.draft, sourceIds: row.source_attachment_ids, brief: row.brief };
+    return { draft: normalizeStoredPhotoReview(row.draft), sourceIds: row.source_attachment_ids, brief: row.brief };
   }
 
   private imageCatalogue(rows: ImageRow[], job: Job) {

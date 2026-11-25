@@ -6,6 +6,7 @@ import type { DimensionGroup } from '../src/dimension-review-types.js';
 import type { PhotoDimensionPerception, PhotoQuad } from '../src/photo-dimension-perception.js';
 import { proposePhotoEnvelope } from '../src/photo-dimension-scale.js';
 import { namedReferenceDimensions } from '../src/reference-measurements.js';
+import { normalizeStoredPhotoReview } from '../src/photo-review-calibration.js';
 
 const quad=(x:number,y:number,w:number,h:number):PhotoQuad=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
 const cabinet:Extract<PhotoDimensionPerception,{kind:'cabinet'}>={kind:'cabinet',subject:'Комод',sources:[{image:1,role:'appearance'}],
@@ -48,6 +49,40 @@ describe('estimates grounded in a user-sized reference',()=>{
     expect(groups.find(g=>g.id==='scale-reference')).toBeUndefined();
     const unfamiliar={...cabinet,kind:'other',subject:'Трюмо',anchors:[]} satisfies PhotoDimensionPerception;
     expect(field(solve(unfamiliar,'Трюмо 850 в высоту.'),'height')).toMatchObject({valueMm:850,source:'user'});
+  });
+  it('prefers the employee’s stated target even when the visual annotation gives its height a separate id or quotes only the number',()=>{
+    const subject={...cabinet,subject:'Встроенная прихожая: двухдверный шкаф с нишей',anchors:[{id:'full',label:'Общая высота шкафа',
+      image:1,kind:'other',plane:'unknown',relation:'on-product',basis:'Общая вертикаль.',span:{axis:'height',from:[80,200],to:[80,550],
+        valueMm:2400,quote:'2400',source:'user',projection:'front-parallel'}}]} satisfies PhotoDimensionPerception;
+    const brief='Сделай мне этот шкаф по фото. Шкаф 2400 в высоту, остальное оцени.';
+    const draft=prepareCaseworkDimensions(textCaseworkLayout('Шкаф с двумя дверями')!,brief,{...emptyDimensionSources(),sizes},subject);
+    const old=structuredClone(draft);
+    const height=field(old.groups,'height')!;
+    height.source='estimated';height.scale={anchorId:'anchor-full-height',factor:1};
+    old.groups.push({id:'scale-reference',label:'Ориентир',dimensions:[{id:'anchor-full-height',label:'Высота · Общая высота шкафа',
+      valueMm:2400,source:'user',basis:'Размер из сообщения.'}]});
+    const canonical=normalizeStoredPhotoReview(old);
+    expect(field(canonical.groups,'height')).toMatchObject({valueMm:2400,source:'user'});
+    expect(field(canonical.groups,'height')?.scale).toBeUndefined();
+    expect(field(canonical.groups,'anchor-full-height')).toBeUndefined();
+    expect(field(old.groups,'height')?.source).toBe('estimated');
+    expect(field(draft.groups,'height')?.source).toBe('user');
+  });
+  it('merges markings on the same physical reference and keeps a second similar object in another position independent',()=>{
+    const anchors=[{...cabinet.anchors![0],label:'Ваза на комоде'},
+      {...cabinet.anchors![0],id:'one-height',label:'Ваза — высота 32 см',quad:undefined,span:{axis:'height' as const,from:[140,120] as [number,number],
+        to:[140,200] as [number,number],projection:'front-parallel' as const,source:'user' as const,valueMm:320,quote:'32 см в высоту'}},
+      {...cabinet.anchors![0],id:'second',label:'Ваза на комоде',quad:quad(470,120,60,80)}];
+    const draft=prepareCaseworkDimensions(textCaseworkLayout('Комод')!,'Комод. Ваза на комоде — 32 см в высоту.',{...emptyDimensionSources(),sizes},{...cabinet,anchors});
+    draft.groups=draft.groups.filter(g=>g.id!=='scale-reference');
+    const row={label:'Высота · Ваза',valueMm:320,source:'user' as const,basis:'Высота из сообщения'};
+    draft.groups.push({id:'scale-reference',label:'Ориентиры',dimensions:[
+      {...row,id:'anchor-vase-height'},{...row,id:'anchor-one-height-height',label:'Высота · Ваза — высота 32 см'},{...row,id:'anchor-second-height'},
+    ]});
+    field(draft.groups,'height')!.scale={anchorId:'anchor-one-height-height',factor:4.375};
+    const cleaned=normalizeStoredPhotoReview(draft);
+    expect(cleaned.groups.at(-1)?.dimensions.map(r=>r.id)).toEqual(['anchor-vase-height','anchor-second-height']);
+    expect(field(cleaned.groups,'height')?.scale).toEqual({anchorId:'anchor-vase-height',factor:4.375});
   });
   it('does not scale from an unrelated object in the distance or a different frame',()=>{
     for(const anchor of [{...cabinet.anchors![0],relation:'unrelated' as const},{...cabinet.anchors![0],image:2}]){

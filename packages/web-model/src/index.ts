@@ -3,6 +3,7 @@ export type { DimensionReviewCommand, DimensionReviewDraft, DimensionGroup, Dime
 export { generalReviewIsLocal } from './dimension-general.js';
 export { needsDimensionReviewImages, readDimensionCorrections } from './dimension-review-edits.js';
 export { designWebFurniture } from './design-web-furniture.js';
+export { normalizePhotoReviewGroups, normalizeStoredPhotoReview } from './photo-review-calibration.js';
 export { revisionReferenceImages, isRetryText } from './reference-context.js';
 export { kitchenRevisionEvidence, requestedKitchenEvidenceRevision } from './kitchen-revision-evidence.js';
 export type { KitchenRevisionEvidence } from './kitchen-revision-evidence.js';

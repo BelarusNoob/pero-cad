@@ -4,6 +4,7 @@ import { refineFacadeLayout } from '../src/fast-appearance.js';
 import { compileFastCasework, reconcilePhotoCaseworkLayout } from '../src/fast-casework.js';
 import type { FastPerception } from '../src/fast-perception.js';
 import { compileWebModel } from '../src/index.js';
+import { buildStorageComposition } from '../src/storage-composition.js';
 import { child, exportB3dForTest, hasB3dExporter } from './b3d-test-helper.js';
 
 const height = (part: { min: number[]; max: number[] }) => part.max[1] - part.min[1];
@@ -121,4 +122,60 @@ it('сохраняет соседство высоких дверей и ниш�
   expect(lastDoor.max[0]).toBeLessThan(movingDrawer.min[0]);
   expect(scene.panels.some(part => part.name === 'Полка открытой ниши')).toBe(true);
   expect(scene.motions?.map(motion => motion.kind)).toEqual(['door', 'door', 'drawer']);
+});
+
+it.each([
+  { kind: 'короткая отметка в центре фасада', bbox: [234, 700, 236, 702], centered: true },
+  { kind: 'горизонтальный выброс за пределы створки', bbox: [927, 610, 937, 860], centered: false },
+  { kind: 'чрезмерно длинная линия', bbox: [355, 2, 360, 998], centered: false },
+] as const)('по фото строит пригодный захват и сохраняет оба фасада, случай $kind', ({ bbox, centered }) => {
+  const layout = nicheLayout();
+  layout.blocks[0].faces[0].pull = { kind: 'recessed', bbox: [...bbox] };
+  const { scene } = compileWebModel(compileFastCasework({ layout, brief: nicheBrief }).spec);
+  const doors = scene.panels.filter(p => p.role === 'front');
+  expect(doors).toHaveLength(2);
+  for (const door of doors) {
+    const op = door.milling?.[0];
+    expect(op).toBeDefined();
+    const path = op!.path[0];
+    if (path.type !== 'line') throw new Error('Expected straight groove');
+    const [width, panelHeight] = [door.max[0] - door.min[0], door.max[1] - door.min[1]];
+    const mouth = Math.max(...op!.profile.map(pt => pt[0])) - Math.min(...op!.profile.map(pt => pt[0]));
+    expect(mouth).toBeGreaterThanOrEqual(6);
+    expect(path.start[0] - mouth / 2).toBeGreaterThanOrEqual(2 - .000001);
+    expect(path.start[0] + mouth / 2).toBeLessThanOrEqual(width - 2 + .000001);
+    expect(path.end[1] - path.start[1]).toBeGreaterThanOrEqual(16);
+    expect(path.start[1]).toBeGreaterThanOrEqual(2 - .000001);
+    expect(path.end[1]).toBeLessThanOrEqual(panelHeight - 2 + .000001);
+    if (centered) expect(path.start[0]).toBeCloseTo(width / 2, 5);
+  }
+});
+
+it('сохраняет прямо заданные ширину, длину и глубину фрезеровки и объясняет несовместимость', () => {
+  const layout = nicheLayout();
+  const measured = nicheBrief + ' Фрезерованные ручки: длина 132 мм, ширина 10 мм, глубина 6 мм.';
+  const { scene } = compileWebModel(compileFastCasework({ layout, brief: measured }).spec);
+  expect(scene.bounds.max).toEqual([1540, 2280, 490]);
+  for (const door of scene.panels.filter(p => p.role === 'front')) {
+    const op = door.milling![0], line = op.path[0];
+    if (line.type !== 'line') throw new Error('Expected straight groove');
+    expect(line.end[1] - line.start[1]).toBeCloseTo(132, 7);
+    expect(Math.max(...op.profile.map(([x]) => x)) - Math.min(...op.profile.map(([x]) => x))).toBe(10);
+    expect(Math.max(...op.profile.map(([, depth]) => depth))).toBe(6);
+  }
+  const oversized = measured.replace('132 мм', '2700 мм');
+  expect(() => compileFastCasework({ layout, brief: oversized })).toThrow(/заданн.*не помещается.*Доступные длина × ширина × глубина/u);
+});
+
+it('сохраняет малые фасады с честной оговоркой для оценочного паза и отвергает несовместимый точный паз', () => {
+  const fixture = { name: 'Корпус с малыми створками', blocks: [{ id: 'narrow', name: 'Корпус', width: 120, height: 440, depth: 280,
+    bays: [{ id: 'bank', name: 'Отсек', width: 120, zones: [{ id: 'one', name: 'Зона', height: 440,
+      front: { kind: 'doors', count: 12, pull: { kind: 'recessed', length: 90, width: 10, projection: 6 } } }] }] }] };
+  expect(() => buildStorageComposition(fixture)).toThrow(/не помещается.*Доступные длина × ширина × глубина/u);
+  const pull = fixture.blocks[0].bays[0].zones[0].front.pull;
+  Object.assign(pull, { estimatedDimensions: ['length', 'width', 'depth'] });
+  const result = buildStorageComposition(fixture);
+  expect(result.spec.panels.filter(p => p.role === 'front')).toHaveLength(12);
+  expect(result.spec.panels.some(p => p.milling?.length)).toBe(false);
+  expect(result.spec.assumptions.join(' ')).toContain('Деталей без эскизного захвата — 12');
 });
