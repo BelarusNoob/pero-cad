@@ -253,10 +253,10 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
   return { layout: { ...result, visualImage: image, sources: roles, blocks }, notes };
 }
 
-async function recognizeDimensions(input:WebTurnInput,sources:FastSources,ctx:StepContext,purpose:'dimensions'|'construction'='dimensions') {
+async function recognizeDimensions(input:WebTurnInput,sources:FastSources,ctx:StepContext,purpose:'dimensions'|'construction'='dimensions',reviewConstruction=true) {
   const positions=allPositions(input);
   const options = { ocr:sources.hints,responseFormat:(purpose==='construction'?'tool':!input.modelId||input.modelId===DEFAULT_WEB_MODEL?'json':'tool') as 'json'|'tool',
-    purpose,constructionNotes:sources.notes,...(purpose==='construction'&&{retryInvalid:false,scaleCloseup:false,reviewConstruction:false}) };
+    purpose,constructionNotes:sources.notes,reviewConstruction,...(purpose==='construction'&&{retryInvalid:false,scaleCloseup:false}) };
   const read=(request:WebTurnInput,sizes:FastSources['sizes'])=>perceivePhotoDimensions(request,ctx,{...options,imageSizes:sizes});
   if(referencesFitInline(input,positions)){
     try{return {observation:await read(input,sources.sizes),sources};}catch(e){if(!isProviderInputLimit(e))throw e;}
@@ -422,10 +422,12 @@ async function changeConstruction(input:WebTurnInput){
     const sizes=await fastPerceptionImageSizes(input);
     const source=input.caseworkSource!;
     const sources={...emptyDimensionSources(),sizes,notes:[...(source.notes??[])]};
-    const ctx=createStepContext(input.modelId,input.sessionId??randomUUID(),Infinity,input.onActivity);
+    const ctx=createStepContext(input.modelId,input.sessionId??randomUUID(),Date.now()+90_000,input.onActivity);
     const text='Сверь конструкцию с исходными фотографиями. Наружные габариты уже приняты. Исследуй монтаж, участки контакта, края, профиль и плоскости глубины в запрошенных местах.\n'+
       'Текущая мебель: '+input.current!.name+'. Изменение: '+input.text;
-    const found=await recognizeDimensions({...input,text,history:[]},sources,ctx,'construction');
+    const named=readConstructionInstructions(input.text);
+    const unresolved=!(named.pulls.length||named.frontCorners||named.mounting||named.pocket);
+    const found=await recognizeDimensions({...input,text,history:[]},sources,ctx,'construction',unresolved);
     return asCaseworkPhotoObservation(found.observation,found.sources.sizes,input.text);
   });
 }

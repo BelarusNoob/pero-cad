@@ -8,6 +8,16 @@ type PhotoHardware = {
   push: boolean;
 };
 
+/** A visual caption may guess a runner series. Keep the series the order actually specifies. */
+export function describedCaseworkName(name:string|undefined,hardware:PhotoHardware):string|undefined {
+  const runner=hardware.drawers?.name;
+  if(!name||!runner)return name;
+  const brand=runner.split(' ')[0];
+  const match=/(?<!\p{L})(blum|boyard)\s+[\p{L}\d-]+/iu.exec(name);
+  if(!match || match[1].toUpperCase()!==brand || !/ящик|направляющ|drawer|runner/iu.test(name.slice(0,match.index).split(/[,;()]/u).at(-1)??''))return name;
+  return name.slice(0,match.index)+runner+name.slice(match.index+match[0].length);
+}
+
 export function photoCaseworkHardware(lines: readonly string[]): PhotoHardware {
   const drawers = new Map<string, Set<number>>();
   const hinges = new Set<string>(), light = new Set<number>();

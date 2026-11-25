@@ -15,6 +15,8 @@ import { cropPhotoScale, type ScaleCrop } from './photo-dimension-crop.js';
 import { applyConstructionInstructions, constructionVisionGuide, constructionWire, frontCornerEvidence } from './construction-evidence.js';
 import { constructionDetailContent, constructionPhotoDetails, localizedConstructionDetails, type ConstructionPhotoDetail } from './construction-photos.js';
 import { applyConstructionReview, planConstructionReview } from './construction-review.js';
+import { proposePhotoEnvelope } from './photo-dimension-scale.js';
+import { referencesFitInline } from './reference-budget.js';
 
 const imageNumber = z.number().int().positive();
 const px = z.number().int().nonnegative();
@@ -87,10 +89,12 @@ export type PhotoDimensionOptions = { ocr?: readonly FastPerceptionOcr[]; imageS
   responseFormat?: 'tool' | 'json'; engineeringPrompt?: string; retryInvalid?: boolean; scaleCloseup?: boolean;
   constructionDetails?: readonly ConstructionPhotoDetail[]; purpose?: 'dimensions' | 'construction'; reviewConstruction?: boolean;
   constructionNotes?: readonly SourceNote[];
-  reviewBase?: CabinetPerception };
+  reviewBase?: CabinetPerception; reviewAnchors?: boolean };
 
 const operation = 'furniture_perceive_photo_dimensions';
+const wireView = view.extend({ quad: quad.optional(), bbox: box.optional() });
 const wireSchema = z.object({ ...common, kind: z.enum(['cabinet', 'partition', 'other']), sources: common.sources.optional(),
+  overview: wireView.optional(), detail: wireView.optional(),
   coordinateSpace: coordinates.optional(), cabinet: cabinet.optional(), partition: partition.omit({ pixelPattern: true, ledKelvinEvidence: true }).optional(),
 }).omit({ scaleUnresolved: true, visualRecheckUsed: true, constructionUncertainty: true }).strict();
 const instrument = furnitureTool(operation, 'Распознать изделие, видимую компоновку и ориентиры на фотографиях.', wireSchema);
@@ -98,6 +102,8 @@ const constructionInstrument = furnitureTool(operation, 'Распознать в
   wireSchema.pick({ kind: true, subject: true, sources: true, overview: true, cabinet: true, coordinateSpace: true }));
 const recheckInstrument = furnitureTool(operation, 'Проверить спорные признаки в выбранных участках исходного снимка.',
   z.object({ cabinet: cabinet.partial() }).strict());
+const combinedRecheckInstrument = furnitureTool(operation, 'Уточнить конструкцию и масштабный ориентир независимо в тех же исходных кадрах.',
+  z.object({ cabinet: cabinet.partial().optional(), anchors: z.array(anchor).optional() }).strict());
 const scaleInstrument = furnitureTool(operation, 'Уточнить одну видимую меру названного масштабного ориентира.',
   wireSchema.pick({ subject: true, anchors: true }).extend({ kind: z.literal('other') }));
 const guide = [
@@ -278,13 +284,16 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
     return accepted(view, { image, quad: outline, framing: accepted(view.shape.framing, item.framing) ?? 'partial',
       pose: accepted(view.shape.pose, item.pose) ?? 'uncertain' });
   };
-  const overview = viewAt(wire.overview), detail = viewAt(wire.detail);
+  let overview = viewAt(wire.overview);
+  const detail = viewAt(wire.detail);
   const roles = new Map<number, z.infer<typeof source>['role']>();
+  const conflictingRoles = new Set<number>();
   for (const field of list(wire.sources)) {
     const item = record(field), image = imageOf(item.image);
     const role = accepted(source.shape.role, item.role === 'layout' ? 'drawing' : item.role);
     if (!image || !role) continue;
     const former = roles.get(image);
+    if (former && former !== role) conflictingRoles.add(image);
     roles.set(image, former && former !== role ? 'other' : role);
   }
   if (overview && !['drawing', 'specification'].includes(roles.get(overview.image) ?? '')) roles.set(overview.image, 'appearance');
@@ -330,10 +339,43 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
   const hasCabinet = list(record(wire.cabinet).faces).length > 0;
   const hasPartition = list(record(wire.partition).bands).length > 0;
   const knownType = (wire.kind === 'other' || wire.kind === undefined) && hasCabinet !== hasPartition ? (hasCabinet ? 'cabinet' : 'partition') : wire.kind;
+  let approximateFrame = false;
+  if (knownType === 'cabinet' && !overview) {
+    const candidates = [...roles].filter(([, role]) => role === 'appearance');
+    const image = candidates.length === 1 ? candidates[0][0] : sizes.length === 1 && !['detail', 'drawing', 'specification'].includes(roles.get(1) ?? '') ? 1 : undefined;
+    const declared = record(wire.overview);
+    if (image && !conflictingRoles.has(image) && (declared.image == null || imageOf(declared.image) === image)) {
+      const parts = list(record(wire.cabinet).faces).map(record);
+      const faces = parts.map(part => accepted(cabinetFace.shape.kind, part.kind) && (part.image == null || imageOf(part.image) === image) ?
+        boxAt(part.bbox, image, spaceOf(part)) : undefined);
+      if (faces.length >= 2 && faces.every((face): face is z.infer<typeof box> => !!face) && faces.every((a, index) =>
+        faces.slice(index + 1).every(b => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) *
+          Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1])) <= Math.min((a[2] - a[0]) * (a[3] - a[1]), (b[2] - b[0]) * (b[3] - b[1])) * .09))) {
+        const bounds: z.infer<typeof box> = [Math.min(...faces.map(face => face[0])), Math.min(...faces.map(face => face[1])),
+          Math.max(...faces.map(face => face[2])), Math.max(...faces.map(face => face[3]))];
+        for (const edge of productEdges) {
+          if (edge.image !== image || edge.projection !== 'front-parallel' || edge.axis === 'depth') continue;
+          const axis = edge.axis === 'width' ? 0 : 1, cross = 1 - axis;
+          const size = bounds[axis + 2] - bounds[axis];
+          const from = Math.min(edge.from[axis], edge.to[axis]), to = Math.max(edge.from[axis], edge.to[axis]);
+          const full = to - from;
+          const across = (edge.from[cross] + edge.to[cross]) / 2;
+          if (full < size * .8 || full > size * 1.25 || across < bounds[cross] || across > bounds[cross + 2] ||
+              Math.abs(edge.from[cross] - edge.to[cross]) > full * .10 || Math.min(bounds[axis + 2], to) - Math.max(bounds[axis], from) < size * .8) continue;
+          bounds[axis] = Math.min(bounds[axis], from);
+          bounds[axis + 2] = Math.max(bounds[axis + 2], to);
+        }
+        overview = viewAt({ image, bbox: bounds, coordinateSpace: 'pixels', framing: 'partial', pose: declared.pose });
+        approximateFrame = !!overview;
+        if (overview) roles.set(image, 'appearance');
+      }
+    }
+  }
   const title = accepted(short, wire.subject) ?? accepted(short, wire.name) ?? (hasCabinet && knownType === 'cabinet' ? 'Корпусное изделие' :
     hasPartition && knownType === 'partition' ? 'Реечная перегородка' : undefined);
   const result = { kind: knownType, subject: title, sources: sizes.map((_, index) => ({ image: index + 1, role: roles.get(index + 1) ?? 'other' })),
     overview, detail, anchors, ...(productEdges.length && { productEdges }),
+    ...(approximateFrame && { constructionUncertainty: ['Наружная граница оценена по видимым фасадам; полный контур корпуса требует сверки.'] }),
     observations: list(wire.observations).filter(item => accepted(short, item) !== undefined) };
   const pending = (recognition: z.infer<typeof recognizedKind>, unresolved: 'overview' | 'layout') =>
     ({ ...result, kind: 'other', recognizedKind: recognition, unresolved });
@@ -420,19 +462,21 @@ function validatedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
   return result;
 }
 
-function validatedReview(raw: unknown, sizes: readonly FastImageSize[], base: CabinetPerception) {
-  const body = record(record(raw).cabinet);
-  if (!['faces', 'accessories', 'frontCorners', 'mounting', 'pockets'].some(field => body[field] !== undefined))
+function validatedReview(raw: unknown, sizes: readonly FastImageSize[], base: CabinetPerception, reviewAnchors = false) {
+  const reply = record(raw), body = record(reply.cabinet);
+  const anchors = reviewAnchors && Array.isArray(reply.anchors) ? reply.anchors : undefined;
+  if (!anchors?.length && !['faces', 'accessories', 'frontCorners', 'mounting', 'pockets'].some(field => body[field] !== undefined))
     throw Error('No reviewed features');
-  return validatedPhoto({ kind: 'cabinet', subject: base.subject, sources: base.sources, overview: base.overview,
+  return validatedPhoto({ kind: 'cabinet', subject: base.subject, sources: base.sources, overview: base.overview, anchors,
     cabinet: { ...body, faces: list(body.faces).length ? body.faces : base.cabinet?.faces } }, sizes);
 }
 
-export function readPhotoDimensions(message: ProviderMessage, sizes: readonly FastImageSize[], format: 'json' | 'tool' = 'tool', reviewBase?: CabinetPerception) {
+export function readPhotoDimensions(message: ProviderMessage, sizes: readonly FastImageSize[], format: 'json' | 'tool' = 'tool',
+  reviewBase?: CabinetPerception, reviewAnchors = false) {
   try {
     const wrapped = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/iu.exec(message.content ?? '');
     const raw: unknown = format === 'json' ? JSON.parse(wrapped?.[1] ?? message.content ?? '') : readStep(message, operation, z.record(z.unknown()));
-    return reviewBase ? validatedReview(raw, sizes, reviewBase) : validatedPhoto(raw, sizes);
+    return reviewBase ? validatedReview(raw, sizes, reviewBase, reviewAnchors) : validatedPhoto(raw, sizes);
   } catch (error) {
     const invalid = modelError('MODEL_INVALID', 'Не удалось прочитать структурированное наблюдение по фотографии.');
     throw Object.assign(invalid, { invalidFields: error instanceof z.ZodError ? error.issues.map(issue => issue.path.join('.')) : [] });
@@ -454,15 +498,19 @@ export function photoDimensionRequest(input: WebTurnInput, context: Pick<StepCon
   const construction = options.purpose === 'construction' && !options.scaleCloseup;
   const output = format === 'json' ? options.reviewBase ? 'Один JSON: {cabinet:{только_перепроверенные_поля}}.' : construction ? constructionJson : jsonGuide :
     'Верни только единственный вызов ' + operation + '.';
-  const tool = { ...(options.reviewBase ? recheckInstrument : options.scaleCloseup ? scaleInstrument : construction ? constructionInstrument : instrument) };
-  if (format === 'tool') rememberReceiptValidator(tool, value => Boolean(options.reviewBase ? validatedReview(value, imageSizes, options.reviewBase) : validatedPhoto(value, imageSizes)));
+  const tool = { ...(options.reviewBase ? options.reviewAnchors ? combinedRecheckInstrument : recheckInstrument :
+    options.scaleCloseup ? scaleInstrument : construction ? constructionInstrument : instrument) };
+  if (format === 'tool') rememberReceiptValidator(tool, value => Boolean(options.reviewBase ?
+    validatedReview(value, imageSizes, options.reviewBase, options.reviewAnchors) : validatedPhoto(value, imageSizes)));
   return { ...context, retryConnection: false,
     ...((input.modelId === undefined || input.modelId === DEFAULT_WEB_MODEL) && { recovery: { reasoningEffort: 'low' as const } }),
     tools: format === 'tool' ? [tool] : [],
     ...(format === 'tool' ? { forceTool: operation } : { outputValidator: { operation,
-      validate: (message: ProviderMessage) => Boolean(readPhotoDimensions(message, imageSizes, 'json', options.reviewBase)) } }),
+      validate: (message: ProviderMessage) => Boolean(readPhotoDimensions(message, imageSizes, 'json', options.reviewBase, options.reviewAnchors)) } }),
     messages: [{ role: 'system', content: [options.engineeringPrompt, options.reviewBase
-      ? 'Перепроверь только запрошенные конструктивные признаки в увеличенных фрагментах. Верни только уточнённые поля cabinet. Исходный кадр, общий контур и размеры уже закреплены сервером. Не повторяй предыдущую разметку. Указывай только те границы, которые видны. Все боксы в пикселях оригинала.'
+      ? 'Перепроверь только запрошенные признаки в увеличенных фрагментах. Уточнённую конструкцию верни в cabinet.' +
+        (options.reviewAnchors ? ' Отдельно верни anchors для масштаба. Для каждой меры укажи номер и координаты оригинала, связь с изделием и буквальный источник размера или явно типовой размер.' : '') +
+        ' Сервер сохраняет исходный контур. Не повторяй предыдущую разметку. Все выходные координаты в пикселях оригинала, включая ориентир.'
       : options.scaleCloseup ? closeupGuide : construction ? constructionGuide : guide,
       !construction && requestsScaleInPhoto(input.text) && namedScaleGuide, !options.scaleCloseup && !options.reviewBase && constructionVisionGuide, output].filter(Boolean).join('\n') },
       { role: 'user', content: [{ type: 'text', text: summary }, ...input.images.flatMap((image, index) =>
@@ -471,25 +519,48 @@ export function photoDimensionRequest(input: WebTurnInput, context: Pick<StepCon
   };
 }
 
+function usedNamedReference(result: PhotoDimensionPerception, brief: string, sizes: readonly FastImageSize[], notes: readonly SourceNote[]) {
+  const named = result.anchors?.filter(item => item.quad && (item.relation === 'on-product' || item.relation === 'adjacent' || item.plane === 'coplanar') &&
+    mentionsPhotoReference(brief, item.label ?? (item.kind === 'door' ? 'дверь' : '')));
+  if (!named?.length) return false;
+  const groups = proposePhotoEnvelope(result, { brief, notes, imageSizes: sizes });
+  const refs = groups.find(group => group.id === 'scale-reference')?.dimensions.filter(row =>
+    (row.source === 'user' || row.source === 'measured') && named.some(item => row.id.startsWith(`anchor-${item.id}-`) ||
+      item.kind === 'door' && /^anchorDoor(?:Height|Width)$/u.test(row.id)));
+  return !!groups.find(group => group.id === 'product')?.dimensions.some(row => row.source === 'estimated' &&
+    refs?.some(ref => ref.id === row.scale?.anchorId));
+}
+
+function optionalObservationFailure(error: unknown) {
+  return isProviderError(error) && ['MODEL_INVALID', 'PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE', 'PROVIDER_CONTEXT_LIMIT', 'PROVIDER_OUTPUT_LIMIT'].includes(error.code);
+}
+
 export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepContext, options: PhotoDimensionOptions = {}) {
+  const startedAt = Date.now();
   const imageSizes = options.imageSizes ?? await fastPerceptionImageSizes(input);
   const responseFormat = options.responseFormat ?? (options.purpose === 'construction' ? 'tool' : 'json');
-  const details = options.constructionDetails ?? (options.scaleCloseup ? [] : await constructionPhotoDetails(input, imageSizes));
-  const read = async (format: 'json' | 'tool', focus?: string, crop?: ScaleCrop, inspection?: ConstructionPhotoDetail[], reviewBase?: CabinetPerception) => {
+  const scaleRequested = options.purpose !== 'construction' && requestsScaleInPhoto(input.text);
+  // Establish the measurement canvas before introducing local detail views.
+  const details = options.constructionDetails ?? (options.scaleCloseup || scaleRequested ? [] : await constructionPhotoDetails(input, imageSizes));
+  const read = async (format: 'json' | 'tool', focus?: string, crop?: ScaleCrop,
+    review?: { focal: ConstructionPhotoDetail[]; base: CabinetPerception; anchors: boolean; deadline: number }) => {
     const dimensions = crop ? [crop.size] : imageSizes;
-    const request = photoDimensionRequest(crop ? { ...input, images: [crop.image] } : input, ctx,
-      { ...options, ...(crop && { ocr: [], scaleCloseup: true }), ...(inspection && { purpose: 'construction' }),
-        imageSizes: dimensions, responseFormat: format, constructionDetails: crop ? [] : inspection ?? details, reviewBase });
+    const request = photoDimensionRequest(crop ? { ...input, images: [crop.image] } : input,
+      { session: ctx.session, deadline: review?.deadline ?? ctx.deadline },
+      { ...options, ...(crop && { ocr: [], scaleCloseup: true }), ...(review && { purpose: 'construction' }),
+        imageSizes: dimensions, responseFormat: format, constructionDetails: crop ? [] : review?.focal ?? details,
+        reviewBase: review?.base, reviewAnchors: review?.anchors });
     if (focus) request.messages.push({ role: 'user', content: focus });
-    const observed = readPhotoDimensions(await ctx.call(request, 'reference', 'split'), dimensions, format, reviewBase);
+    const observed = readPhotoDimensions(await ctx.call(request, 'reference', 'split'), dimensions, format, review?.base, review?.anchors);
     return crop ? { ...observed, anchors: observed.anchors?.map(item => crop.restore(item)), productEdges: undefined } : observed;
   };
   const mayRetry = () => responseFormat === 'json' && options.retryInvalid !== false && ctx.deadline - Date.now() >= 8000;
   const formatInvalid = (error: unknown) => isProviderError(error) && error.code === 'MODEL_INVALID';
   const retryInstruction = 'Повтори только чтение видимой геометрии. Укажи тип изделия, номер общего кадра и его наблюдаемые границы, ' +
-    'для шкафов — отдельные поля дверец, ящиков и ниш, для реечной перегородки — видимую последовательность. Масштаб может оставаться неизвестным.';
-  const scaleRequested = options.purpose !== 'construction' && requestsScaleInPhoto(input.text);
-  const hasScale = (result: PhotoDimensionPerception) => hasNamedScale(input.text, result, options.ocr);
+    'для прямоугольного фронтального вида можно дать overview.bbox [лево, верх, право, низ] целиком в пикселях оригинала. ' +
+    'Для шкафов — отдельные поля дверец, ящиков и ниш, для реечной перегородки — видимую последовательность. Масштаб может оставаться неизвестным.';
+  const hasScale = (result: PhotoDimensionPerception) => hasNamedScale(input.text, result, options.ocr) ||
+    usedNamedReference(result, input.text, imageSizes, options.constructionNotes ?? []);
   const missingScale = (result: PhotoDimensionPerception) => scaleRequested && !hasProductSize(input.text, result) && !hasScale(result);
   const scaleRepair = scaleRequested ? ' ' + namedScaleGuide : '';
   let result: PhotoDimensionPerception;
@@ -504,7 +575,44 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
   }
   const missingShape = result.kind === 'other' ? result.unresolved : undefined;
   const needsScale = missingScale(result);
-  if (!retried && mayRetry() && (missingShape || needsScale)) {
+  const constructionPlan = (observation: PhotoDimensionPerception) => options.reviewConstruction !== false
+    ? planConstructionReview(observation, input.text, imageSizes, options.constructionNotes) : undefined;
+  const plan = constructionPlan(result);
+  let reviewed = false;
+  if (plan && result.kind === 'cabinet' && !retried) {
+    const deadline = Math.min(ctx.deadline, startedAt + 100_000);
+    const base = result;
+    if (deadline - Date.now() >= 8000) {
+      const located = needsScale ? base.anchors?.find(item => item.label && mentionsPhotoReference(input.text, item.label)) : undefined;
+      const crop = located ? await cropPhotoScale(input, located, imageSizes[located.image - 1]) : undefined;
+      const focal = await localizedConstructionDetails(input, imageSizes, crop ? plan.regions.slice(0, 2) : plan.regions);
+      if (crop) {
+        const images = [...input.images, ...focal.map(item => item.file), crop.image];
+        if (referencesFitInline({ images }, images.map((_, index) => index + 1)))
+          focal.push({ image: crop.sourceImage, boundsPx: crop.boundsPx, size: crop.size, file: crop.image });
+      }
+      if (focal.length && deadline - Date.now() >= 1000) {
+        ctx.report?.({ stage: 'review', title: 'Сверяю спорные кромки и опору крупным планом' });
+        retried = true;
+        try {
+          const detail = await read('tool', plan.message + (needsScale ? '\nПроверь названный ориентир в anchors. ' + namedScaleGuide : ''),
+            undefined, { focal, base, anchors: needsScale, deadline });
+          result = applyConstructionReview(base, detail, plan, input.text);
+          if (needsScale && detail.anchors?.length) {
+            const anchors = new Map((base.anchors ?? []).map(item => [item.id, item]));
+            for (const item of detail.anchors) anchors.set(item.id, item);
+            const candidate = { ...result, anchors: [...anchors.values()] };
+            if (hasScale(candidate)) result = candidate;
+          }
+        } catch (error) {
+          if (!optionalObservationFailure(error)) throw error;
+          result = applyConstructionReview(base, undefined, plan, input.text);
+        }
+        reviewed = true;
+      }
+    }
+  }
+  if (!retried && !plan && mayRetry() && (missingShape || needsScale)) {
     const expected = result.kind === 'other' ? result.recognizedKind : result.kind;
     const focus = missingShape ? retryInstruction + (missingShape === 'overview'
       ? ' Сверь исходный номер и углы общего вида с размерами его холста.' : ' Дополни недостающую разметку видимых полей.') :
@@ -524,26 +632,13 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
       else if (needsScale && hasScale(repaired)) result = { ...result, anchors: repaired.anchors,
         productEdges: result.productEdges ?? repaired.productEdges };
     } catch (error) {
-      if (!formatInvalid(error) && !(needsScale && !missingShape && isProviderError(error))) throw error;
+      if (!formatInvalid(error) && !(needsScale && !missingShape && optionalObservationFailure(error))) throw error;
     }
   }
   if (missingScale(result)) result = { ...result, scaleUnresolved: true };
-  if (!retried && options.reviewConstruction !== false && result.kind === 'cabinet' && ctx.deadline - Date.now() >= 8000) {
-    const plan = planConstructionReview(result, input.text, imageSizes, options.constructionNotes);
-    if (plan) {
-      const focal = await localizedConstructionDetails(input, imageSizes, plan.regions);
-      if (focal.length) {
-        ctx.report?.({ stage: 'review', title: 'Сверяю спорные кромки и опору крупным планом' });
-        try {
-          const detail = await read('tool', plan.message, undefined, focal, result);
-          result = applyConstructionReview(result, detail, plan, input.text);
-        } catch (error) {
-          if (!isProviderError(error)) throw error;
-          result = applyConstructionReview(result, undefined, plan, input.text);
-        }
-        retried = true;
-      }
-    }
+  if (!reviewed && result.kind === 'cabinet') {
+    const pending = constructionPlan(result);
+    if (pending) result = applyConstructionReview(result, undefined, pending, input.text, retried);
   }
   if (retried) result = { ...result, visualRecheckUsed: true };
   return result.kind === 'partition' ? refinePartitionPhotoEvidence(input, result) : result;

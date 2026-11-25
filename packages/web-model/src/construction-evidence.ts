@@ -117,6 +117,13 @@ export function groundedConstructionLength(brief: string, valueMm: number | unde
   return valueMm !== undefined && quotedLengthMm(brief, literal, valueMm) ? valueMm : undefined;
 }
 
+/** A colored band under the facade does not establish a load-bearing plinth. */
+export function visiblePlinthJoint(basis = '') {
+  return !/не\s+(?:видн|чита|различ)|скрыт|не\s+подтверж|просвет|приподнят/iu.test(basis) &&
+    /(?:стык|сопряж|торец|угол|контакт|примыка|упира)\p{L}*/iu.test(basis) &&
+    /корпус|боковин|цокол/iu.test(basis);
+}
+
 type Block = FastPerception['blocks'][number];
 type Face = Block['faces'][number];
 type Accessory = FastPerception['accessories'][number];
@@ -202,6 +209,8 @@ export function applyConstructionInstructions(layout: FastPerception, brief: str
         block.mounting.evidence = 'visual';
       if (block.mounting?.support === 'wall' && !block.mounting.gap && (!singleBlock || requirements.mounting?.support !== 'wall'))
         block.mounting.support = 'unknown';
+      if (block.mounting?.support === 'plinth' && (!singleBlock || requirements.mounting?.support !== 'plinth') &&
+          (block.mounting.gap || !visiblePlinthJoint(block.mounting.basis))) block.mounting.support = 'unknown';
       for (const pocket of block.pockets ?? []) {
         pocket.setbackMm = groundedConstructionLength(brief, pocket.setbackMm, pocket.quote);
         if (pocket.evidence === 'brief' && (!singleBlock || !requirements.pocket)) pocket.evidence = 'visual';
@@ -246,6 +255,6 @@ export const constructionVisionGuide = [
   'Проверь конструктивные признаки в тех же исходных кадрах. Обычный стык, тень от зазора и декоративная полоска не ручка. Для bar/edge/knob form=projecting только при видимых выступе и собственном материале либо буквальном требовании наружной ручки. Push только при явном указании на открывание нажатием. При сомнении не размечай фурнитуру.',
   'Фрезерованному захвату соответствует pull.kind=recessed и form=recess. milling=edge-open, если выборка доходит до кромки, укажи openEdge. Узкая выборка целиком внутри лицевой плоскости — face-groove. Свободный край двух смежных дверей — free. Простой зазор без выборки не отмечай как фрезеровку.',
   'frontCorners.kind=front-to-side только если видно непрерывное закругление от фасада в боковую поверхность корпуса. Один округлый контур лица — face-only. Если бок не читается, отметь uncertain или пропусти. Радиус в мм только из явной подписи или требования.',
-  'mounting различает подвес на стене, тело до пола, цоколь и отдельные ножки. Для wall укажи видимый просвет gap; если опора скрыта, оставь unknown. Напольный референс может изображать другую конструкцию: явное текстовое требование имеет приоритет, пометь evidence=brief.',
+  'mounting различает подвес на стене, тело до пола, цоколь и ножки. Цветная полоса внизу сама по себе не опора. Для plinth опиши в basis видимый торец, угол или стык цоколя с корпусом. Если сопряжение скрыто, support=unknown, даже если виден просвет gap. Явное требование о монтаже имеет приоритет, evidence=brief.',
   'pockets: отличи утопленный карман с входом и задней стенкой от выступающей полки на накладной панели. Для кармана отметь opening, видимую рамку wallFront и различимую плоскость back; shape=inset только при видимых откосах или явном ТЗ. Если окно и сиденье разделяет глухой участок, нижний откос окна является отдельной границей opening. Сиденье и полку привяжи pocketId и отметь projection относительно передней плоскости. По фронтальной картинке не назначай глубину; для чисел из задания повтори короткую буквальную quote (для depthMm — depthQuote).',
 ].join('\n');

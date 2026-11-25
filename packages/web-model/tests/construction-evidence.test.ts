@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { applyConstructionInstructions, readConstructionInstructions } from '../src/construction-evidence.js';
 import { constructionPhotoDetails } from '../src/construction-photos.js';
 import { applyConstructionReview, planConstructionReview } from '../src/construction-review.js';
+import { modelError } from '../src/spec.js';
 import type { FastPerception } from '../src/fast-perception.js';
 import { fastPerceptionSchema, readFastPerception } from '../src/fast-perception.js';
 import type { StepContext } from '../src/model-steps.js';
@@ -230,4 +231,102 @@ it('пропускает локальное предложение ящика ч
   before.blocks[0].faces.at(-1)!.proposal = { kind: 'under-seat', seatId: 'seat' };
   expect(fastPerceptionSchema.parse(before).blocks[0].faces.at(-1)?.proposal).toEqual({ kind: 'under-seat', seatId: 'seat' });
   expect(() => readFastPerception(original(), { role: 'assistant', content: JSON.stringify(before) }, 'json')).toThrow(/разметку/u);
+});
+
+const scaleOverview = { ...enclosure, quad: [[50, 170], [350, 170], [350, 465], [50, 465]] };
+const scaleFaces = [{ kind: 'drawer', bbox: [60, 174, 340, 313] }, { kind: 'drawer', bbox: [60, 318, 340, 456] }];
+const kettle = { id: 'sample', image: 1, kind: 'other', label: 'Чайник', plane: 'different', relation: 'on-product',
+  basis: 'На поверхности корпуса.', quad: [[75, 98], [118, 98], [118, 168], [75, 168]] };
+const ambiguousCabinet = { faces: scaleFaces, frontCorners: { round: true, kind: 'face-only' },
+  mounting: { support: 'plinth', basis: 'Внизу видна деревянная полоса.' } };
+const resolvedCabinet = { mounting: { support: 'floor' }, frontCorners: { round: true, kind: 'front-to-side' },
+  faces: scaleFaces.map(face => ({ ...face, pull: { kind: 'recessed', form: 'recess', milling: 'edge-open', openEdge: 'top',
+    bbox: [65, face.bbox[1], 335, face.bbox[1] + 6] } })) };
+function answer(payload: object) {
+  return { role: 'assistant' as const, tool_calls: [{ id: 'follow-up', type: 'function', function: {
+    name: 'furniture_perceive_photo_dimensions', arguments: JSON.stringify(payload),
+  } }] };
+}
+
+it.each([true, false])('оставляет один повтор для конструкции и совмещает масштаб только при недостающей мере: %s', async stated => {
+  const image = await sharp({ create: { width: 400, height: 500, channels: 3, background: '#ac9d91' } }).png().toBuffer();
+  const input = original(stated ? 'Чайник на тумбе — 30 см в высоту и 15 в ширину, это ориентир масштаба.' :
+    'Возьми чайник как ориентир для примерных габаритов.', image.toString('base64'));
+  const reading = { kind: 'cabinet', subject: 'Тумба', overview: scaleOverview, anchors: [kettle], cabinet: {
+    ...ambiguousCabinet, ...(stated && { faces: scaleFaces.map(face => ({ ...face,
+      pull: { kind: 'recessed', form: 'recess', milling: 'face-groove', basis: 'Верхняя кромка; контур выборки не локализован.' } })) }),
+  } };
+  const call = vi.fn<StepContext['call']>().mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify(reading) })
+    .mockResolvedValueOnce(answer({ cabinet: resolvedCabinet, ...(!stated && { anchors: [{ ...kettle,
+      span: { from: [98, 99], to: [98, 167], axis: 'height', projection: 'front-parallel', source: 'typical', valueMm: 230,
+        basis: 'Высота прибора принята по силуэту.' } }] }) }));
+  const result = await perceivePhotoDimensions(input, { session: 'qa', deadline: Infinity, call }, { imageSizes: sizes });
+  expect(call).toHaveBeenCalledTimes(2);
+  expect(call.mock.calls[0][0].deadline).toBe(Infinity);
+  const [inspection] = call.mock.calls[1];
+  const tool = inspection.tools[0] as { function: { parameters: { properties: Record<string, unknown> } } };
+  expect(Object.keys(tool.function.parameters.properties)).toEqual(stated ? ['cabinet'] : ['cabinet', 'anchors']);
+  expect(JSON.stringify(inspection.messages)).toContain('Изображение №1');
+  expect(inspection.deadline - Date.now()).toBeGreaterThan(90_000);
+  expect(result.scaleUnresolved).toBeUndefined();
+  expect(result).toMatchObject({ overview: scaleOverview, visualRecheckUsed: true, cabinet: { mounting: { support: 'floor' },
+    frontCorners: { kind: 'front-to-side' } } });
+  if (result.kind !== 'cabinet') throw Error('Неверный вид изделия');
+  expect(result.cabinet?.faces.map(face => face.pull?.openEdge)).toEqual(['top', 'top']);
+  expect(result.anchors?.[0].quad).toEqual(kettle.quad);
+});
+
+it.each(['timeout', 'format', 'auth', 'quota'] as const)('сохраняет честное состояние после исчерпания второго шага: %s', async mode => {
+  const image = await sharp({ create: { width: 400, height: 500, channels: 3, background: '#ac9d91' } }).png().toBuffer();
+  const input = original('Распознай тумбу на фотографии.', image.toString('base64'));
+  const reading = { kind: 'cabinet', subject: 'Тумба', overview: scaleOverview, cabinet: { ...ambiguousCabinet,
+    mounting: { ...ambiguousCabinet.mounting, gap: [52, 465, 348, 477] } } };
+  const call = vi.fn<StepContext['call']>();
+  if (mode === 'format') call.mockResolvedValueOnce({ role: 'assistant', content: '{' }).mockResolvedValueOnce(answer(reading));
+  else call.mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify(reading) })
+    .mockRejectedValueOnce(modelError({ timeout: 'PROVIDER_TIMEOUT', auth: 'PROVIDER_AUTH', quota: 'PROVIDER_RATE_LIMIT' }[mode], 'Проверочный ответ провайдера.'));
+  const result = perceivePhotoDimensions(input, { session: 'qa', deadline: Infinity, call }, { imageSizes: sizes });
+  if (mode === 'auth' || mode === 'quota') await expect(result).rejects.toMatchObject({ code: mode === 'auth' ? 'PROVIDER_AUTH' : 'PROVIDER_RATE_LIMIT' });
+  else {
+    const observed = await result;
+    expect(observed).toMatchObject({ visualRecheckUsed: true, cabinet: { mounting: { support: 'unknown', gap: [52, 465, 348, 477] } } });
+    expect(observed.constructionUncertainty?.join(' ')).toMatch(/захватов.*Переход.*полоса пола/u);
+  }
+  expect(call).toHaveBeenCalledTimes(2);
+});
+
+it('сохраняет раздельные фасады без overview только в однозначном кадре и отмечает частичную рамку', () => {
+  const raw = { kind: 'cabinet', subject: 'Шкаф', sources: [{ image: 1, role: 'appearance' }], cabinet: { faces: scaleFaces },
+    productEdges: [{ image: 1, axis: 'height', from: [305, 170], to: [305, 465], projection: 'front-parallel' }] };
+  const read = (payload: object, frames = sizes) => readPhotoDimensions({ role: 'assistant', content: JSON.stringify(payload) }, frames, 'json');
+  const observed = read(raw);
+  expect(observed).toMatchObject({ kind: 'cabinet', overview: { image: 1, framing: 'partial',
+    quad: [[60, 170], [340, 170], [340, 465], [60, 465]] }, cabinet: { faces: scaleFaces } });
+  expect(observed.constructionUncertainty?.[0]).toMatch(/Наружная граница оценена/u);
+  expect(read({ ...raw, overview: { image: 2 } })).toMatchObject({ kind: 'other', unresolved: 'overview' });
+  expect(read({ ...raw, sources: [{ image: 1, role: 'appearance' }, { image: 2, role: 'appearance' }] }, [sizes[0], sizes[0]])).toMatchObject({
+    kind: 'other', unresolved: 'overview',
+  });
+  expect(read({ ...raw, cabinet: { faces: [scaleFaces[0], scaleFaces[0]] } })).toMatchObject({ kind: 'other', unresolved: 'overview' });
+});
+
+it('оставляет проверенную первую форму, если дополнительный осмотр уже не помещается в общее окно', async () => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  const began = Date.now();
+  try {
+    const image = await sharp({ create: { width: 400, height: 500, channels: 3, background: '#b19e83' } }).png().toBuffer();
+    const call = vi.fn<StepContext['call']>().mockImplementationOnce(async () => {
+      vi.setSystemTime(began + 100_001);
+      return { role: 'assistant', content: JSON.stringify({ kind: 'cabinet', subject: 'Комод', overview: scaleOverview, cabinet: ambiguousCabinet }) };
+    });
+    const result = await perceivePhotoDimensions(original('Опиши тумбу.', image.toString('base64')),
+      { session: 'qa', deadline: Infinity, call }, { imageSizes: sizes });
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(call.mock.calls[0][0].deadline).toBe(Infinity);
+    expect(result.visualRecheckUsed).toBeUndefined();
+    expect(result.constructionUncertainty?.length).toBeGreaterThan(1);
+    expect(result).toMatchObject({ kind: 'cabinet', overview: scaleOverview, cabinet: { faces: scaleFaces, mounting: { support: 'unknown' } } });
+  } finally {
+    vi.useRealTimers();
+  }
 });

@@ -4,7 +4,7 @@ import { explicitEnvelope, type Envelope } from './dimensions.js';
 import { photoMaterialSchedule, printedSheetStock } from './fast-stock.js';
 import { verifyCaseworkConstruction } from './casework-construction-check.js';
 import { readConstructionInstructions } from './construction-evidence.js';
-import { applyPhotoCaseworkHardware, photoCaseworkHardware } from './fast-casework-hardware.js';
+import { applyPhotoCaseworkHardware, describedCaseworkName, photoCaseworkHardware } from './fast-casework-hardware.js';
 import { furnishPhotoNiches, type PhotoNiche } from './fast-casework-niche.js';
 import { addPhotoLegs, checkPhotoLegs, resolvePhotoMount, viewAboveLegs } from './fast-casework-niche-mount.js';
 import { verifyPocketSections } from './fast-casework-niche-pocket.js';
@@ -1121,6 +1121,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const specialStocks = lockFacadeStock(layout, order.frontMaterial, input.brief, notes);
   const printed = [input.brief, ...clauses];
   const photoHardware = photoCaseworkHardware(printed), photoStock = photoMaterialSchedule(printed);
+  if(photo && !input.name)for(const block of layout.blocks)block.name=describedCaseworkName(block.name,photoHardware);
   const requestedRecess = recessMeasurements(input.brief);
   const latestRecess = input.requestText ? recessMeasurements(input.requestText) : undefined;
   const recessSizes = { ...recessMeasurements(clauses.join('\n')).sizes, ...requestedRecess.sizes, ...latestRecess?.sizes };

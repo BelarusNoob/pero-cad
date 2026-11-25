@@ -23,7 +23,8 @@ function scope(text: string): EditScope {
   const exact = readConstructionInstructions(text);
   const pulls = exact.pulls.length > 0 || /ручк|захват|finger pull/iu.test(text);
   const mounting = !!exact.mounting || /подвес|навесн|цокол|ножк|wall.mount/iu.test(text);
-  const corners = !!exact.frontCorners || /радиусн\p{L}*\s+переход|скругл\p{L}*[\s\S]{0,35}боков|front.to.side/iu.test(text);
+  const corners =
+    !!exact.frontCorners || /радиусн\p{L}*\s+переход|скругл\p{L}*[\s\S]{0,35}боков|front.to.side/iu.test(text);
   const pocket = !!exact.pocket || /ниш[а-я]*|карман|втор\p{L}*\s+стенк|двойн\p{L}*\s+стенк|pocket/iu.test(text);
   const hooks = /крюч|hooks?/iu.test(text);
   return { pulls, mounting, corners, pocket, hooks };
@@ -31,29 +32,46 @@ function scope(text: string): EditScope {
 
 /** Gates the reference-backed edit. Ordinary CAD edits and questions keep their usual entry points. */
 export function requestsCaseworkConstruction(text: string) {
-  if (!text.trim() || asksForInformation(text) || /^(?:покажи список|открой|закрой)(?!\p{L})/iu.test(text.trim()) ||
-    /^(?:каки[ем]|кака[яю]|како[ей]|как|где|сколько)(?!\p{L})/iu.test(text.trim()) &&
-    !/(?:исправь|переделай|сделай|измени|замени|построй|добавь|убери)/iu.test(text) ||
-    /(?:нов(?:ый|ую|ое)|друг(?:ой|ую|ое))\s+(?:шкаф|комод|тумб|издели)|перекрас|замени\s+материал/iu.test(text)) return false;
+  if (
+    !text.trim() ||
+    asksForInformation(text) ||
+    /^(?:покажи список|открой|закрой)(?!\p{L})/iu.test(text.trim()) ||
+    (/^(?:каки[ем]|кака[яю]|како[ей]|как|где|сколько)(?!\p{L})/iu.test(text.trim()) &&
+      !/(?:исправь|переделай|сделай|измени|замени|построй|добавь|убери)/iu.test(text)) ||
+    /(?:нов(?:ый|ую|ое)|друг(?:ой|ую|ое))\s+(?:шкаф|комод|тумб|издели)|перекрас|замени\s+материал/iu.test(text)
+  )
+    return false;
   if (numericFeature(text)) return true;
   const feature = scope(text);
-  return Object.values(feature).some(Boolean) ||
-    /(?:пересобери|исправь|переделай|сверь|не\s+похож)\p{L}*[^.!?]{0,90}(?:референс|фото|изображени)/iu.test(text);
+  return (
+    Object.values(feature).some(Boolean) ||
+    /(?:пересобери|исправь|переделай|сверь|не\s+похож)\p{L}*[^.!?]{0,90}(?:референс|фото|изображени)/iu.test(text)
+  );
 }
 
 function singleOuterEdit(text: string) {
-  const part = /^(?:измени(?:те)?|поставь(?:те)?|сделай(?:те)?|задай(?:те)?|увеличь(?:те)?|уменьши(?:те)?)\s+(ширину|высоту|глубину)(?:\s+(?:корпуса|шкафа|комода|тумбы|изделия))?\s*(?:до\s+|[:=–—]\s*)?(\d+(?:[.,]\d+)?)\s*(мм|см|м)?[.!]?\s*$/iu.exec(text.trim());
+  const part =
+    /^(?:измени(?:те)?|поставь(?:те)?|сделай(?:те)?|задай(?:те)?|увеличь(?:те)?|уменьши(?:те)?)\s+(ширину|высоту|глубину)(?:\s+(?:корпуса|шкафа|комода|тумбы|изделия))?\s*(?:до\s+|[:=–—]\s*)?(\d+(?:[.,]\d+)?)\s*(мм|см|м)?[.!]?\s*$/iu.exec(
+      text.trim(),
+    );
   if (!part) return;
   const mm = Number(part[2].replace(',', '.')) * (part[3] === 'см' ? 10 : part[3] === 'м' ? 1000 : 1);
   if (!(mm > 0 && mm <= 12000)) return;
-  return { [part[1].toLowerCase() === 'ширину' ? 'width' : part[1].toLowerCase() === 'высоту' ? 'height' : 'depth']: mm };
+  return {
+    [part[1].toLowerCase() === 'ширину' ? 'width' : part[1].toLowerCase() === 'высоту' ? 'height' : 'depth']: mm,
+  };
 }
 
-export function needsCaseworkSource(text: string) { return requestsCaseworkConstruction(text) || !!singleOuterEdit(text); }
+export function needsCaseworkSource(text: string) {
+  return requestsCaseworkConstruction(text) || !!singleOuterEdit(text);
+}
 
 function numericFeature(text: string) {
   const normalized = text.toLowerCase().replaceAll('ё', 'е').trim();
-  const match = /^(?:(?:поставь|сделай|задай|измени|увеличь|уменьши)\s+)?(радиус(?:\s+(?:перехода|закругления|скругления)(?:\s+(?:корпуса|боковин))?)?|(?:глубин[ау]|отступ)\s+(?:кармана|ниши)|просвет\s+(?:под\s+корпусом|от\s+пола)|отметк[ау]\s+низа\s+от\s+пола)\s*(?:(?:до|равн(?:ым|ой))\s+|[:=—-]\s*)?(\d+(?:[.,]\d+)?)\s*(мм|см|м)?\s*[.!]?$/u.exec(normalized);
+  const match =
+    /^(?:(?:поставь|сделай|задай|измени|увеличь|уменьши)\s+)?(радиус(?:\s+(?:перехода|закругления|скругления)(?:\s+(?:корпуса|боковин))?)?|(?:глубин[ау]|отступ)\s+(?:кармана|ниши)|просвет\s+(?:под\s+корпусом|от\s+пола)|отметк[ау]\s+низа\s+от\s+пола)\s*(?:(?:до|равн(?:ым|ой))\s+|[:=—-]\s*)?(\d+(?:[.,]\d+)?)\s*(мм|см|м)?\s*[.!]?$/u.exec(
+      normalized,
+    );
   if (!match) return;
   const mm = Number(match[2].replace(',', '.')) * (match[3] === 'см' ? 10 : match[3] === 'м' ? 1000 : 1);
   if (!Number.isFinite(mm) || mm <= 0 || mm > 12000) return;
@@ -61,63 +79,115 @@ function numericFeature(text: string) {
 }
 
 function mapBox(b: Box, from: Box, to: Box): Box {
-  const coord = (value: number, axis: 0 | 1) => Math.round(Math.max(0, Math.min(1000, to[axis] + (value - from[axis]) *
-    (to[axis + 2] - to[axis]) / (from[axis + 2] - from[axis]))));
-  const left = Math.min(999, coord(b[0], 0)), top = Math.min(999, coord(b[1], 1));
+  const coord = (value: number, axis: 0 | 1) =>
+    Math.round(
+      Math.max(
+        0,
+        Math.min(1000, to[axis] + ((value - from[axis]) * (to[axis + 2] - to[axis])) / (from[axis + 2] - from[axis])),
+      ),
+    );
+  const left = Math.min(999, coord(b[0], 0)),
+    top = Math.min(999, coord(b[1], 1));
   return [left, top, Math.max(left + 1, coord(b[2], 0)), Math.max(top + 1, coord(b[3], 1))];
 }
-const overlap = (a: Box, b: Box) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) *
-  Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+const overlap = (a: Box, b: Box) =>
+  Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
 
 function bestMatch<T extends { bbox: Box }>(box: Box, items: T[]): T | undefined {
-  const candidates = items.map(item => ({ item, score: overlap(box, item.bbox) })).filter(pair => pair.score > 0);
+  const candidates = items.map((item) => ({ item, score: overlap(box, item.bbox) })).filter((pair) => pair.score > 0);
   candidates.sort((a, b) => b.score - a.score);
   return candidates[0]?.item;
 }
 
-function projectDetails(base: FastPerception, observation: FastPerception, what: EditScope, brief: string, notes:readonly SourceNote[]) {
-  const output = structuredClone(base), target = output.blocks[0], newBlock = observation.blocks[0];
+function projectDetails(
+  base: FastPerception,
+  observation: FastPerception,
+  what: EditScope,
+  brief: string,
+  notes: readonly SourceNote[],
+) {
+  const output = structuredClone(base),
+    target = output.blocks[0],
+    newBlock = observation.blocks[0];
   const transform = (b: Box) => mapBox(b, newBlock.bbox, target.bbox);
   if (what.pulls) {
-    const faces = newBlock.faces.map(f => ({ ...f, bbox: transform(f.bbox), pull: f.pull && { ...f.pull, bbox: f.pull.bbox && transform(f.pull.bbox) } }));
-    const prescribedDrawerGrip=readConstructionInstructions(brief).pulls.some(r=>r.target==='drawers');
+    const faces = newBlock.faces.map((f) => ({
+      ...f,
+      bbox: transform(f.bbox),
+      pull: f.pull && { ...f.pull, bbox: f.pull.bbox && transform(f.pull.bbox) },
+    }));
+    const prescribedDrawerGrip = readConstructionInstructions(brief).pulls.some((r) => r.target === 'drawers');
     for (const f of target.faces) {
       if (f.kind === 'open') continue;
-      const observed = bestMatch(f.bbox, faces.filter(candidate => candidate.kind === f.kind));
-      if (observed && f.kind === 'drawer' && !prescribedDrawerGrip && /нажати|push[- ]?to[- ]?open/iu.test(brief) &&
-        !observed.pull?.bbox && newBlock.faces.some(other => other.kind === 'door' && other.pull?.kind === 'recessed'))
+      const observed = bestMatch(
+        f.bbox,
+        faces.filter((candidate) => candidate.kind === f.kind),
+      );
+      if (
+        observed &&
+        f.kind === 'drawer' &&
+        !prescribedDrawerGrip &&
+        /нажати|push[- ]?to[- ]?open/iu.test(brief) &&
+        !observed.pull?.bbox &&
+        newBlock.faces.some((other) => other.kind === 'door' && other.pull?.kind === 'recessed')
+      )
         f.pull = { kind: 'push' };
       else if (observed?.pull) f.pull = { ...observed.pull, bbox: observed.pull.bbox ?? f.pull?.bbox };
     }
   }
-  if (what.mounting && newBlock.mounting) target.mounting = { ...newBlock.mounting, gap: newBlock.mounting.gap && transform(newBlock.mounting.gap) };
+  if (what.mounting && newBlock.mounting)
+    target.mounting = { ...newBlock.mounting, gap: newBlock.mounting.gap && transform(newBlock.mounting.gap) };
   if (what.corners && newBlock.frontCorners) target.frontCorners = newBlock.frontCorners;
   if (what.pocket && newBlock.pockets?.length)
-    target.pockets = newBlock.pockets.map(p => ({ ...p, opening: transform(p.opening), wallFront: p.wallFront && transform(p.wallFront), back: p.back && transform(p.back) }));
+    target.pockets = newBlock.pockets.map((p) => ({
+      ...p,
+      opening: transform(p.opening),
+      wallFront: p.wallFront && transform(p.wallFront),
+      back: p.back && transform(p.back),
+    }));
   if (what.pocket || what.hooks) {
-    const observed = observation.accessories.filter(a => a.parentId === newBlock.id)
-      .map(a => ({ ...a, bbox: transform(a.bbox) }));
+    const observed = observation.accessories
+      .filter((a) => a.parentId === newBlock.id)
+      .map((a) => ({ ...a, bbox: transform(a.bbox) }));
     // Preserve accessory identities and their agreed stock. Only fill in the
     // newly observed depth relationships on the parts of the pocket.
-    for (const a of output.accessories.filter(a => a.parentId === target.id)) {
+    for (const a of output.accessories.filter((a) => a.parentId === target.id)) {
       if (!what.pocket && a.kind !== 'hooks') continue;
-      const same = bestMatch(a.bbox, observed.filter(item => item.kind === a.kind));
+      const same = bestMatch(
+        a.bbox,
+        observed.filter((item) => item.kind === a.kind),
+      );
       if (!same) continue;
       a.pocketId = same.pocketId;
       a.projection = same.projection;
       // A detail re-read may resolve two hook rows that used to have the
       // same assumed count. Do not copy the count for a combined multi-row box.
-      if (a.kind === 'hooks' && same.count !== undefined && (same.bbox[3] - same.bbox[1]) <= (a.bbox[3] - a.bbox[1]) * 2.5 &&
-        !hasSpecifiedHookCount(brief,notes)) {
+      if (
+        a.kind === 'hooks' &&
+        same.count !== undefined &&
+        same.bbox[3] - same.bbox[1] <= (a.bbox[3] - a.bbox[1]) * 2.5 &&
+        !hasSpecifiedHookCount(brief, notes)
+      ) {
         a.count = same.count;
       }
-      if (same.depthMm !== undefined) { a.depthMm = same.depthMm; a.depthQuote = same.depthQuote; }
+      if (same.depthMm !== undefined) {
+        a.depthMm = same.depthMm;
+        a.depthQuote = same.depthQuote;
+      }
     }
-    for (const a of observed.filter(a => a.kind === 'hooks' || what.pocket && (a.kind === 'seat' || a.kind === 'light'))) {
-      if (output.accessories.some(existing => existing.parentId === target.id && existing.kind === a.kind && overlap(existing.bbox, a.bbox) > 0)) continue;
-      const used = new Set(output.accessories.map(existing => existing.id));
+    for (const a of observed.filter(
+      (a) => a.kind === 'hooks' || (what.pocket && (a.kind === 'seat' || a.kind === 'light')),
+    )) {
+      if (
+        output.accessories.some(
+          (existing) =>
+            existing.parentId === target.id && existing.kind === a.kind && overlap(existing.bbox, a.bbox) > 0,
+        )
+      )
+        continue;
+      const used = new Set(output.accessories.map((existing) => existing.id));
       let id = a.id;
-      for (let n = 2; used.has(id); n++)id = a.id.slice(0, 25) + '-' + n;
+      for (let n = 2; used.has(id); n++) id = a.id.slice(0, 25) + '-' + n;
       output.accessories.push({ ...a, id, parentId: target.id } as Addon);
     }
   }
@@ -125,99 +195,198 @@ function projectDetails(base: FastPerception, observation: FastPerception, what:
 }
 
 const extents = (scene: Scene) => scene.bounds.max.map((n, i) => n - scene.bounds.min[i]) as Vec3;
-const mechanisms = (scene: Scene) => scene.motions?.map(m => m.kind).sort().join('|') ?? '';
-const sameSize = (a: Vec3, b: Vec3) => a.every((v, i) => Math.abs(v - b[i]) <= .11);
+const mechanisms = (scene: Scene) =>
+  scene.motions
+    ?.map((m) => m.kind)
+    .sort()
+    .join('|') ?? '';
+const sameSize = (a: Vec3, b: Vec3) => a.every((v, i) => Math.abs(v - b[i]) <= 0.11);
 
-export async function editCaseworkConstruction(input: WebTurnInput, read: () => Promise<FastPerception | undefined>): Promise<WebTurnResult | undefined> {
+export async function editCaseworkConstruction(
+  input: WebTurnInput,
+  read: () => Promise<FastPerception | undefined>,
+): Promise<WebTurnResult | undefined> {
   const base = input.caseworkSource;
   if (!input.current || !base || base.layout.blocks.length !== 1) return;
   const sizeOnly = singleOuterEdit(input.text);
   if (!sizeOnly && !requestsCaseworkConstruction(input.text)) return;
   // A request for a different interior or a particular indexed item should go
   // through scoped CAD editing instead of silently changing every facade.
-  if (/(?:добавь|убери|замени)\s+(?:ещ[её]\s+)?(?:\d+\s+)?(?:ящик|двер|створк|секци)|(?:только|лишь)\s+(?:лев|прав|верхн|нижн)\p{L}*\s+(?:двер|створк|ящик)/iu.test(input.text)) return;
-  const before = compileScene(input.current), outer = extents(before);
+  if (
+    /(?:добавь|убери|замени)\s+(?:ещ[её]\s+)?(?:\d+\s+)?(?:ящик|двер|створк|секци)|(?:только|лишь)\s+(?:лев|прав|верхн|нижн)\p{L}*\s+(?:двер|створк|ящик)/iu.test(
+      input.text,
+    )
+  )
+    return;
+  const before = compileScene(input.current),
+    outer = extents(before);
   const parameter = numericFeature(input.text);
   if (parameter) {
     const b = base.layout.blocks[0];
-    if (parameter.kind === 'radius' && b.frontCorners?.kind !== 'front-to-side' ||
-      parameter.kind === 'gap' && b.mounting?.support !== 'wall' ||
-      parameter.kind === 'pocket' && b.pockets?.filter(p => p.shape === 'inset').length !== 1) return;
+    if (
+      (parameter.kind === 'radius' && b.frontCorners?.kind !== 'front-to-side') ||
+      (parameter.kind === 'gap' && b.mounting?.support !== 'wall') ||
+      (parameter.kind === 'pocket' && b.pockets?.filter((p) => p.shape === 'inset').length !== 1)
+    )
+      return;
   }
   let what = scope(input.text);
-  if (parameter) what = { pulls: false, mounting: parameter.kind === 'gap', corners: parameter.kind === 'radius', pocket: parameter.kind === 'pocket', hooks: false };
+  if (parameter)
+    what = {
+      pulls: false,
+      mounting: parameter.kind === 'gap',
+      corners: parameter.kind === 'radius',
+      pocket: parameter.kind === 'pocket',
+      hooks: false,
+    };
   const full = !sizeOnly && !Object.values(what).some(Boolean);
   if (full) what = { pulls: true, mounting: true, corners: true, pocket: true, hooks: true };
   // An explicit fabrication instruction can be applied to frozen evidence.
   // Ask vision once when the request needs the original reference or a new view.
   const compare = /референс|фото|снимк|изображен|по\s+вид|как\s+нарисовано/iu.test(input.text);
   const literal = readConstructionInstructions(input.text);
-  const removePulls = /(?:убери(?:те)?|удали(?:те)?|сними(?:те)?|без|не\s+(?:нужны|должно\s+быть))\s+(?:(?:все|отдельн|внешн|наружн|накладн|выступающ)\p{L}*\s+){0,3}руч(?:ек|к\p{L}*)/iu.test(input.text);
-  const examine = !parameter && input.images.length > 0 && (compare || full || what.pocket && !base.layout.blocks[0].pockets?.length ||
-    input.images.some(im => im.source !== 'project'));
-  if (!examine && !parameter && !sizeOnly && !removePulls && !literal.pulls.length && !literal.mounting && !literal.pocket && !literal.frontCorners) return;
-  let layout = base.layout, observed = false;
+  const removePulls =
+    /(?:убери(?:те)?|удали(?:те)?|сними(?:те)?|без|не\s+(?:нужны|должно\s+быть))\s+(?:(?:все|отдельн|внешн|наружн|накладн|выступающ)\p{L}*\s+){0,3}руч(?:ек|к\p{L}*)/iu.test(
+      input.text,
+    );
+  const examine =
+    !parameter &&
+    input.images.length > 0 &&
+    (compare ||
+      full ||
+      (what.pocket && !base.layout.blocks[0].pockets?.length) ||
+      input.images.some((im) => im.source !== 'project'));
+  if (
+    !examine &&
+    !parameter &&
+    !sizeOnly &&
+    !removePulls &&
+    !literal.pulls.length &&
+    !literal.mounting &&
+    !literal.pocket &&
+    !literal.frontCorners
+  )
+    return;
+  let layout = base.layout,
+    observed = false;
   if (examine) {
     let observation: FastPerception | undefined;
-    try { observation = await read(); }
-    catch (error) {
-      if (!isProviderError(error) || error.code !== 'MODEL_INVALID' || full ||
-        !(literal.pulls.length || literal.mounting || literal.pocket || literal.frontCorners)) throw error;
+    try {
+      observation = await read();
+    } catch (error) {
+      if (
+        !isProviderError(error) ||
+          (error.code !== 'MODEL_INVALID' && error.code !== 'PROVIDER_TIMEOUT') ||
+          input.images.some(image => image.source !== 'project') ||
+        full ||
+        !(literal.pulls.length || literal.mounting || literal.pocket || literal.frontCorners)
+      )
+        throw error;
     }
-    if (observation?.blocks.length === 1) { layout = projectDetails(layout, observation, what, base.brief + '\n' + input.text,base.notes??[]); observed = true; }
-    else if (full) return { kind: 'clarify', text: 'На этом виде не удалось однозначно сопоставить корпус с текущей моделью. Укажите изменяемую секцию.' };
+    if (observation?.blocks.length === 1) {
+      layout = projectDetails(layout, observation, what, base.brief + '\n' + input.text, base.notes ?? []);
+      observed = true;
+    } else if (full)
+      return {
+        kind: 'clarify',
+        text: 'На этом виде не удалось однозначно сопоставить корпус с текущей моделью. Укажите изменяемую секцию.',
+      };
   }
   const untouched = layout;
   layout = applyConstructionInstructions(layout, input.text);
-  const saved = untouched.blocks[0], edited = layout.blocks[0];
+  const saved = untouched.blocks[0],
+    edited = layout.blocks[0];
   if (!what.corners) edited.frontCorners = saved.frontCorners;
   if (!what.mounting) edited.mounting = saved.mounting;
-  if (!what.pocket) { edited.pockets = saved.pockets; layout.accessories = untouched.accessories; }
+  if (!what.pocket) {
+    edited.pockets = saved.pockets;
+    layout.accessories = untouched.accessories;
+  }
   if (!what.pulls) edited.faces = saved.faces;
   if (removePulls) {
     const drawerOnly = /ящик/iu.test(input.text) && !/створк|двер/iu.test(input.text);
     const doorOnly = /створк|двер/iu.test(input.text) && !/ящик/iu.test(input.text);
     for (const f of edited.faces) {
-      if (drawerOnly && f.kind !== 'drawer' || doorOnly && f.kind !== 'door' && f.kind !== 'mirror') continue;
+      if ((drawerOnly && f.kind !== 'drawer') || (doorOnly && f.kind !== 'door' && f.kind !== 'mirror')) continue;
       if (f.pull && ['edge', 'knob', 'bar'].includes(f.pull.kind)) delete f.pull;
     }
   }
   const original = input.images[base.layout.visualImage - 1];
-  if (original?.source === 'project' && original.data && (what.pulls||what.hooks||what.pocket))
-    layout = await refineConstructionDetails(layout, Buffer.from(original.data, 'base64'),{
-      pulls:what.pulls,hooks:observed&&(what.pocket||what.hooks),brief:base.brief+'\n'+input.text,notes:base.notes
+  if (original?.source === 'project' && original.data && (what.pulls || what.hooks || what.pocket))
+    layout = await refineConstructionDetails(layout, Buffer.from(original.data, 'base64'), {
+      pulls: what.pulls,
+      hooks: observed && (what.pocket || what.hooks),
+      brief: base.brief + '\n' + input.text,
+      notes: base.notes,
     });
   if (parameter) {
-    if (parameter.kind === 'radius' && edited.frontCorners) Object.assign(edited.frontCorners, { radiusMm: parameter.mm, evidence: 'brief', quote: input.text });
-    if (parameter.kind === 'gap' && edited.mounting) Object.assign(edited.mounting, { floorElevationMm: parameter.mm, evidence: 'brief', quote: input.text });
+    if (parameter.kind === 'radius' && edited.frontCorners)
+      Object.assign(edited.frontCorners, { radiusMm: parameter.mm, evidence: 'brief', quote: input.text });
+    if (parameter.kind === 'gap' && edited.mounting)
+      Object.assign(edited.mounting, { floorElevationMm: parameter.mm, evidence: 'brief', quote: input.text });
     if (parameter.kind === 'pocket') {
-      const pocket = edited.pockets?.find(p => p.shape === 'inset');
+      const pocket = edited.pockets?.find((p) => p.shape === 'inset');
       if (pocket) Object.assign(pocket, { setbackMm: parameter.mm, evidence: 'brief', quote: input.text });
     }
   }
   // A local recess or finger-pull measurement cannot redefine the envelope.
   const snippets = input.text.split(/[;!?\n]|\.(?!\d)|,(?!\d)/u);
-  const namedOuter = input.text.match(/(?:ширин|высот|глубин)\p{L}*\s+(?:(?:самого|всего)\s+)?(?:изделия|корпуса|шкафа|комода|тумбы)\s*(?:[:=—–]|до)?\s*\d+(?:[.,]\d+)?\s*(?:мм|см|м(?!\p{L}))?/giu) ?? [];
-  const outerText = snippets.filter(line => !/ручк|захват|фрез|карман|ниш|сидень|полк|ящик|откос|цокол|ножк|просвет|кромк|створк|фасад|текстур/iu.test(line)).join('\n');
-  const changed = { ...explicitEnvelope(outerText), ...requestedProductDimensions(outerText, base.layout.blocks[0].name ?? input.current.name).envelope,
-    ...explicitEnvelope(namedOuter.join('\n')), ...sizeOnly };
-  const block = layout.blocks[0], turned = Math.abs(block.dimensions?.yaw ?? 0) % 180 === 90;
-  const expected: Vec3 = [changed.width ?? outer[turned ? 2 : 0], changed.height ?? outer[1], changed.depth ?? outer[turned ? 0 : 2]];
+  const namedOuter =
+    input.text.match(
+      /(?:ширин|высот|глубин)\p{L}*\s+(?:(?:самого|всего)\s+)?(?:изделия|корпуса|шкафа|комода|тумбы)\s*(?:[:=—–]|до)?\s*\d+(?:[.,]\d+)?\s*(?:мм|см|м(?!\p{L}))?/giu,
+    ) ?? [];
+  const outerText = snippets
+    .filter(
+      (line) =>
+        !/ручк|захват|фрез|карман|ниш|сидень|полк|ящик|откос|цокол|ножк|просвет|кромк|створк|фасад|текстур/iu.test(
+          line,
+        ),
+    )
+    .join('\n');
+  const changed = {
+    ...explicitEnvelope(outerText),
+    ...requestedProductDimensions(outerText, base.layout.blocks[0].name ?? input.current.name).envelope,
+    ...explicitEnvelope(namedOuter.join('\n')),
+    ...sizeOnly,
+  };
+  const block = layout.blocks[0],
+    turned = Math.abs(block.dimensions?.yaw ?? 0) % 180 === 90;
+  const expected: Vec3 = [
+    changed.width ?? outer[turned ? 2 : 0],
+    changed.height ?? outer[1],
+    changed.depth ?? outer[turned ? 0 : 2],
+  ];
   const requestText = 'Габариты изделия ' + expected.join(' × ') + ' мм.';
   const brief = base.brief.trim() + '\n' + input.text.trim();
   const source: CaseworkInput = { ...base, brief, requestText, layout };
   input.onActivity?.({ stage: 'validation', title: 'Проверяю сечения, открывание и габариты редакции' });
   const result = compileFastCasework(source);
-  const after = compileScene(result.spec), actual = extents(after);
-  if (!sameSize(actual, turned ? [expected[2], expected[1], expected[0]] : expected) || mechanisms(before) !== mechanisms(after))
-    throw modelError('MODEL_INVALID', 'При проверке конструктивной правки изменились наружный габарит или число подвижных фасадов.');
-  if (isDeepStrictEqual(before, after)) return {
-kind: 'answer', execution: observed ? 'fast-casework' : 'local-parameters',
-    text: full ? 'При сравнении с исходным видом не удалось уверенно выделить другую конструкцию. Обозначьте участок, который нужно изменить.' :
-      'Проверил текущую редакцию. Запрошенная операция уже отражена в геометрии.'
-};
+  const after = compileScene(result.spec),
+    actual = extents(after);
+  if (
+    !sameSize(actual, turned ? [expected[2], expected[1], expected[0]] : expected) ||
+    mechanisms(before) !== mechanisms(after)
+  )
+    throw modelError(
+      'MODEL_INVALID',
+      'При проверке конструктивной правки изменились наружный габарит или число подвижных фасадов.',
+    );
+  if (isDeepStrictEqual(before, after))
+    return {
+      kind: 'answer',
+      execution: observed ? 'fast-casework' : 'local-parameters',
+      text: full
+        ? 'При сравнении с исходным видом не удалось уверенно выделить другую конструкцию. Обозначьте участок, который нужно изменить.'
+        : 'Проверил текущую редакцию. Запрошенная операция уже отражена в геометрии.',
+    };
   return {
-kind: 'propose', execution: observed ? 'fast-casework' : 'local-parameters', caseworkSource: source,
-    preservedEnvelope: sameSize(outer, actual), spec: result.spec, text: result.text
-};
+    kind: 'propose',
+    execution: observed ? 'fast-casework' : 'local-parameters',
+    caseworkSource: source,
+    preservedEnvelope: sameSize(outer, actual),
+    spec: result.spec,
+    text: examine && !observed
+      ? 'Использовал сохранённую разметку исходного фото и конструкцию, указанную в поправке.\n' + result.text
+      : result.text,
+  };
 }

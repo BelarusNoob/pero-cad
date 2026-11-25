@@ -7,6 +7,7 @@ export type ScaleCrop = {
   image: WebTurnInput['images'][number];
   size: FastImageSize;
   sourceImage: number;
+  boundsPx: [number, number, number, number];
   restore(anchor: PhotoScaleAnchor): PhotoScaleAnchor;
 };
 
@@ -32,7 +33,7 @@ export async function cropPhotoScale(input: WebTurnInput, anchor: PhotoScaleAnch
     const point = ([x, y]: [number, number]): [number, number] =>
       [left + Math.round(x * width / info.width), top + Math.round(y * height / info.height)];
     return { image: { mimeType: 'image/png', data: data.toString('base64'), sourceImageNumber: image.sourceImageNumber },
-      size: { width: info.width, height: info.height }, sourceImage: anchor.image,
+      size: { width: info.width, height: info.height }, sourceImage: anchor.image, boundsPx: [left, top, left + width, top + height],
       restore: observation => ({ ...observation, image: anchor.image, relation: anchor.relation ?? observation.relation, plane: anchor.plane,
         quad: observation.quad?.map(point) as PhotoScaleAnchor['quad'],
         span: observation.span && { ...observation.span, from: point(observation.span.from), to: point(observation.span.to) } }),
