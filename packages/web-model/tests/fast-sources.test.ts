@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { cleanCardLines, printedEnvelopes } from '../src/fast-sources.js';
+import { cleanCardLines, printedEnvelopes, finishSampleNote } from '../src/fast-sources.js';
 import { printedSheetStock } from '../src/fast-stock.js';
 import { storageOrder } from '../src/storage-order.js';
+import { specifiedStorageInventory } from '../src/storage-inventory.js';
 import type { SourceNote } from '../src/reference-context.js';
 
 const card = (image: number, requirements: string[]): SourceNote => ({
@@ -35,6 +36,7 @@ describe('размеры и маркировка из технической к�
     const rows = cleanCardLines(['Спецификация шкафа', 'Корпус Белая ЛДСП, 16 мм',
       'Спинка Белая ХДФ, 3 мм, накладная', 'Наполнение Одна общая полка из ЛДСП 16 мм']);
     expect(storageOrder('', [card(3, rows)])).toMatchObject({ boardMaterial: 'board-white', backMaterial: 'back-white' });
+    expect(specifiedStorageInventory('', [card(3,rows)])).toMatchObject({shelves:1});
     expect(printedSheetStock('МДФ «Антрацит», 18 мм', ['front'])).toBe('front-graphite');
   });
 
@@ -44,5 +46,13 @@ describe('размеры и маркировка из технической к�
     expect(storageOrder('', [casing, front])).toMatchObject({ boardMaterial: 'board-white', frontMaterial: 'front-graphite' });
     expect(storageOrder('', [casing, card(2, ['Корпус: ЛДСП Графит 18 мм'])]).boardMaterial).toBeUndefined();
     expect(printedSheetStock('ЛДСП Белый Норвежский 16 мм', ['board'])).toBeUndefined();
+  });
+  it('привязывает подписанную отделку к указанной детали, сохраняя остальные требования карточки', () => {
+    const swatch = finishSampleNote(2,['Образец лицевой поверхности','МДФ «Антрацит», 18 мм'],'IMG_005.JPG')!;
+    expect(swatch).toMatchObject({role:'detail',image:2,transcribed:true});
+    const body = card(3,['Корпус Белая ЛДСП, 16 мм','Спинка Белая ХДФ, 3 мм','Фурнитура: BLUM.']);
+    expect(storageOrder('',[swatch,body])).toMatchObject({boardMaterial:'board-white',frontMaterial:'front-graphite',backMaterial:'back-white',brand:'BLUM'});
+    expect(finishSampleNote(2,['Образец материала','МДФ «Антрацит», 18 мм'],'sample.jpg')).toBeUndefined();
+    expect(finishSampleNote(2,['Образец правого фасада','МДФ «Антрацит», 18 мм'],'sample.jpg')).toBeUndefined();
   });
 });

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { countFixtureDoors, decodePng, designPrompt, sketchName, wardrobeReferences, wardrobeSketch } from './fixtures.mjs';
-import { inspectB3d, inspectGlb, inspectStudioPng } from './artifacts.mjs';
+import { inspectB3d, inspectGlb, inspectStudioPng, verifyScene } from './artifacts.mjs';
 import { acceptanceModel, aggregateProviderUsage, releaseProbeHeaders, verifyReceipt } from './browser/driver.mjs';
 
 test('the rendered sketches differ in the leaf count and carry no textual answer', () => {
@@ -47,6 +47,66 @@ test('the receipt gate requires the chosen provider and a validated planning com
 test('file magic without a real document does not pass an artifact gate', () => {
   assert.throws(() => inspectB3d(Buffer.from('BZ85'), {}), /signature/u);
   assert.throws(() => inspectGlb(Buffer.from('glTF'), {}), /header/u);
+});
+
+function cabinetProof(width, doors, shelves) {
+  const panel = (id, role, plane, min, max, materialId = 'board-white') => ({ id, role, plane, min, max, materialId });
+  const panels = [
+    panel('left', 'side-l', 'yz', [0, 0, 18], [16, 720, 397]),
+    panel('right', 'side-r', 'yz', [width - 16, 0, 18], [width, 720, 397]),
+    panel('top', 'top', 'xz', [16, 704, 18], [width - 16, 720, 397]),
+    panel('bottom', 'bottom', 'xz', [16, 0, 18], [width - 16, 16, 397]),
+    panel('back', 'back', 'xy', [0, 0, 397], [width, 720, 400], 'back-white'),
+    ...Array.from({ length: shelves }, (_, i) => panel(`shelf-${i}`, 'shelf', 'xz', [16, (i + 1) * 160, 18], [width - 16, (i + 1) * 160 + 16, 397])),
+    ...Array.from({ length: doors }, (_, i) => panel(`door-${i}`, 'front', 'xy', [i * width / doors + 2, 2, 0],
+      [(i + 1) * width / doors - 2, 718, 18], 'front-graphite')),
+  ];
+  const scene = { units: 'mm', modules: [{ id: 'cabinet' }], bounds: { min: [0, 0, 0], max: [width, 720, 400] }, panels,
+    motions: Array.from({ length: doors }, () => ({ kind: 'door' })),
+    materials: [
+      { id: 'board-white', kind: 'board', color: '#e7e3da', thickness: 16 },
+      { id: 'board-oak', kind: 'board', color: '#bc9974', thickness: 16 },
+      { id: 'back-white', kind: 'back', color: '#eeebe2', thickness: 3 },
+      { id: 'back-hdf', kind: 'back', color: '#b29879', thickness: 3 },
+      { id: 'front-graphite', kind: 'front', color: '#515756', thickness: 18 },
+    ] };
+  const estimate = { currency: 'BYN', partCount: panels.length, boardAreaM2: 2,
+    groups: ['board', 'edge', 'fastener', 'hardware'].map(id => ({ id, items: id === 'board' ? [{ quantity: 2 }] : [] })) };
+  return { scene, estimate, expected: { width, doors, shelves } };
+}
+
+test('both reference cabinet shapes pass only with white carcass, white back and all anthracite doors', () => {
+  for (const doors of [2, 3]) for (const [width, shelves] of [[600, 1], [800, 2]]) {
+    const { scene, estimate, expected } = cabinetProof(width, doors, shelves);
+    assert.deepEqual(verifyScene(scene, estimate, expected).dimensions, [width, 720, 400]);
+  }
+});
+
+test('the cabinet gate rejects stock substitutions, altered colors and false physical thickness', () => {
+  const change = (id, patch) => scene => Object.assign(scene.panels.find(part => part.id === id), patch);
+  for (const [mutate, error] of [
+    [change('right', { materialId: 'board-oak' }), /16 mm white laminated particleboard/u],
+    [change('shelf-0', { materialId: 'board-oak' }), /16 mm white laminated particleboard/u],
+    [change('shelf-0', { max: [584, 178, 397] }), /physical thickness 18 mm/u],
+    [change('back', { materialId: 'back-hdf' }), /3 mm white HDF/u],
+    [change('back', { min: [0, 0, 396] }), /physical thickness 4 mm/u],
+    [change('door-2', { materialId: 'board-white' }), /18 mm anthracite MDF/u],
+    [change('door-2', { max: [598, 718, 16] }), /physical thickness 16 mm/u],
+    [scene => { scene.materials.at(-1).color = '#e7e3da'; }, /18 mm anthracite MDF/u],
+  ]) {
+    const { scene, estimate, expected } = cabinetProof(600, 3, 1);
+    mutate(scene);
+    assert.throws(() => verifyScene(scene, estimate, expected), error);
+  }
+});
+
+test('the measured global bounds include every physical part, including projecting hardware', () => {
+  const { scene, estimate, expected } = cabinetProof(600, 2, 1);
+  scene.solids = [{ id: 'pull', min: [250, 300, -22], max: [275, 360, 0] }];
+  estimate.partCount++;
+  assert.throws(() => verifyScene(scene, estimate, expected), /declared global cabinet bounds/u);
+  scene.bounds.min[2] = -22;
+  assert.throws(() => verifyScene(scene, estimate, expected), /Wrong cabinet dimensions/u);
 });
 
 test('fast creation requires a single named validated perception for the exact selected model', () => {

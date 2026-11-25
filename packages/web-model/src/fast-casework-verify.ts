@@ -1,6 +1,6 @@
 import { rotateY, yawMatrix } from '@bazis/geometry';
 import type { FastCaseworkView } from './fast-casework.js';
-import { modelError, type Scene, type ScenePanel, type Vec3, type WebSpec } from './spec.js';
+import { material, modelError, type Scene, type ScenePanel, type Vec3, type WebSpec } from './spec.js';
 
 export type FastCaseworkCheck = {
   scope: string;
@@ -18,6 +18,15 @@ export type CheckGroup = {
   depthIncludesFittings?: boolean;
 };
 export type WallShelfCheck = { yaw: CheckGroup['yaw']; width?: number; depth?: number; thickness?: number };
+export type FastStockProof = {
+  front?: string;
+  board?: string;
+  back?: string;
+  exterior?: string;
+  exteriorUnspecified?: boolean;
+  specialFronts?: ReadonlyMap<string, string>;
+  specialModules?: ReadonlyMap<string, string>;
+};
 
 const counts = { shelves: 'Внутренние полки', rods: 'Штанги', drawers: 'Выдвижные ящики',
   flaps: 'Откидные фасады', mirrors: 'Зеркальные двери', wallMirrors: 'Настенные зеркала', hooks: 'Крючки', doors: 'Створки' } as const;
@@ -120,7 +129,44 @@ function inventory(scene: Scene, spec: WebSpec): Counts {
   };
 }
 
-export function verifyCompiledFastCasework(scene: Scene, spec: WebSpec, groups: CheckGroup[], expected: Partial<Counts>, wallShelf?: WallShelfCheck) {
+function verifyStock(scene: Scene, spec: WebSpec, proof: FastStockProof) {
+  const materials = new Map(scene.materials.map(item => [item.id, item]));
+  const cases = new Set(spec.modules.map(item => item.id));
+  const plinths = new Set(spec.sharedRuns?.filter(item => item.kind === 'plinth').map(item => item.id));
+  const accepted = new Map<string, FastCaseworkCheck>();
+  for (const panel of scene.panels) {
+    const outer = panel.role === 'side-l' || panel.role === 'side-r' || panel.role === 'top' || panel.role === 'plinth';
+    const facade = panel.role === 'front' || panel.role === 'drawer-front';
+    let id: string | undefined, scope: string;
+    if (facade && cases.has(panel.moduleId)) {
+      id = proof.specialFronts?.get(panel.id) ?? proof.specialModules?.get(panel.moduleId) ?? proof.front;
+      scope = 'Фасады';
+    } else if (panel.role === 'back' && cases.has(panel.moduleId)) {
+      id = proof.back;
+      scope = 'Спинки';
+    } else if (outer && (cases.has(panel.moduleId) || plinths.has(panel.moduleId))) {
+      id = proof.exterior ?? (proof.exteriorUnspecified ? undefined : proof.board);
+      scope = 'Наружные детали корпуса';
+    } else if (cases.has(panel.moduleId) && (panel.role === 'shelf' || panel.role === 'partition' || panel.role === 'bottom')) {
+      id = proof.board;
+      scope = 'Внутренние детали корпуса';
+    } else continue;
+    if (!id) continue;
+    const expected = material(id), actual = materials.get(panel.materialId);
+    const normal = { xy: 2, xz: 1, yz: 0 }[panel.plane];
+    const mm = panel.max[normal] - panel.min[normal];
+    if (!actual || (actual.baseMaterialId ?? actual.id) !== id || !near(expected.thickness, mm)) {
+      throw modelError('MODEL_INVALID', panel.name + ' — по спецификации «' + expected.name + '», ' + expected.thickness +
+        ' мм. В геометрии «' + (actual?.name ?? panel.materialId) + '», ' + round(mm) + ' мм.');
+    }
+    const label = 'Толщина · ' + expected.name;
+    accepted.set(scope + '/' + id, { scope, label, expected: expected.thickness, actual: round(mm), unit: 'mm', source: 'specification' });
+  }
+  return [...accepted.values()];
+}
+
+export function verifyCompiledFastCasework(scene: Scene, spec: WebSpec, groups: CheckGroup[], expected: Partial<Counts>, wallShelf?: WallShelfCheck,
+  stock?: FastStockProof) {
   const checks: FastCaseworkCheck[] = [];
   function check(scope: string, label: string, expected: number, actual: number | undefined, unit: FastCaseworkCheck['unit'], source: FastCaseworkCheck['source']) {
     if (actual === undefined || !Number.isFinite(actual) || !near(expected, actual)) {
@@ -154,5 +200,6 @@ export function verifyCompiledFastCasework(scene: Scene, spec: WebSpec, groups: 
   for (const kind of Object.keys(counts) as (keyof Counts)[]) {
     if (expected[kind] !== undefined) check('Комплектация', counts[kind], expected[kind], found[kind], 'count', 'specification');
   }
+  if (stock) checks.push(...verifyStock(scene, spec, stock));
   return checks;
 }

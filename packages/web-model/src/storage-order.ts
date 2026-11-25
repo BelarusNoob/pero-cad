@@ -18,7 +18,9 @@ export function storageOrder(brief: string, notes: readonly SourceNote[]): Stora
   const options=materialOptions().filter(m=>m.kind==='board' || m.kind==='front');
   const found: Record<Role,Set<string>>={boardMaterial:new Set(),frontMaterial:new Set()};
   const printed = {boardMaterial:new Set<string>(), frontMaterial:new Set<string>(), backMaterial:new Set<string>()};
-  for (const line of [brief,...cards.flatMap(card=>card.requirements)].flatMap(text=>text.split(/[;\n]|\.(?!\d)/u))) {
+  const materialNotes = notes.filter(note => note.role === 'specification' ||
+    (note.role === 'detail' && note.transcribed && !note.needsOriginal));
+  for (const line of [brief,...materialNotes.flatMap(card=>card.requirements)].flatMap(text=>text.split(/[;\n]|\.(?!\d)/u))) {
     const row=/(?:^|\s)(корпус|фасад(?:ы)?|спинка|задняя стенка)(?:\s*[:—–-]\s*|\s+)(.+)$/iu.exec(line);
     if (!row) continue;
     const role = /корпус/iu.test(row[1]) ? 'boardMaterial' : /фасад/iu.test(row[1]) ? 'frontMaterial' : 'backMaterial';

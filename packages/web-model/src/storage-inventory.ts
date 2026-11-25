@@ -32,12 +32,15 @@ export function specifiedStorageInventory(brief: string, notes: readonly SourceN
   const result: Partial<Inventory> = {};
   for (const key of kinds) {
     const counts = new Set<number>();
-    const pattern = new RegExp('(?<![\\p{L}\\d])' + quantity + '\\s*(?:шт\\.?\\s*)?(?:' + terms[key] + ')(?!\\p{L})', 'giu');
+    const counted = (term: string) => new RegExp('(?<![\\p{L}\\d])' + quantity + '\\s*(?:шт\\.?\\s*)?(?:' + term + ')(?!\\p{L})', 'giu');
+    const pattern = counted(terms[key]);
+    const interior = key === 'shelves' ? counted('(?:внутренн|общ)\\p{L}*\\s+пол(?:ок|к\\p{L}*)') : undefined;
     for (const source of sources) for (const phrase of source.toLowerCase().split(/[;.!?\n]/u)) {
       if (/примерно|ориентиров|предполага|на кажд|в кажд|для кажд/iu.test(phrase)) continue;
       const local = /(?:лев|прав|перв|втор|нижн|верхн)\p{L}*\s+(?:блок|корпус|секци|отделени|шкаф|тумб)\p{L}*|(?:в|для)\s+(?:блок|корпус|секци|отделени)\p{L}*\s*(?:№|#|\d)/iu.test(phrase);
       if (local && !/всего|суммарно|итого|на всю композицию|во вс[её]м изделии/iu.test(phrase)) continue;
-      for (const match of phrase.matchAll(pattern)) {
+      const scope = interior && /наполнени|внутри|внутренн/iu.test(phrase) ? interior : pattern;
+      for (const match of phrase.matchAll(scope)) {
         const before = phrase.slice(0, match.index);
         if (/(?:\b\d+\s*[-–—]|(?:до|от|или|по|не|около|минимум|максимум))\s*$/iu.test(before)) continue;
         const n = words[match[1]] ?? Number(match[1]);

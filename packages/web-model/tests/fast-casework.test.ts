@@ -7,6 +7,7 @@ import type { FastPerception } from '../src/fast-perception.js';
 import { compileWebModel } from '../src/index.js';
 import type { SourceNote } from '../src/reference-context.js';
 import { actualInventory } from '../src/storage-inventory.js';
+import { storageOrder } from '../src/storage-order.js';
 
 const source: FastPerception['sources'] = [{ image: 1, role: 'drawing' }];
 it('запрашивает уточнение разметки, если модель пропустила явно указанную настенную панель', () => {
@@ -61,6 +62,8 @@ describe('Детерминированная сборка по распозна�
     expect(scene.panels.filter(panel => panel.id.includes('top-tier-divider')).map(p => p.min[1])).toEqual([1550, 1550]);
     expect(scene.panels.filter(panel => panel.id.includes('bay-divider')).map(p => p.min[0])).toEqual([302, 922]);
     expect(scene.panels.filter(panel => panel.role === 'front' && panel.materialId === front)).toHaveLength(6);
+    expect(scene.panels.filter(panel => panel.role === 'front' && panel.materialId === 'front-mirror-silver-4')
+      .map(panel => panel.max[2] - panel.min[2])).toEqual([4, 4]);
     expect(scene.panels.filter(panel => panel.role === 'front').every(panel => panel.min[2] === 0)).toBe(true);
     expect(scene.panels.filter(panel => panel.name.startsWith('Подложка · Зеркальная створка')).map(panel => panel.min[2])).toEqual([4, 4]);
     expect(scene.motions?.filter(motion => motion.kind === 'door')).toHaveLength(8);
@@ -127,6 +130,62 @@ describe('Детерминированная сборка по распозна�
     requested.blocks[0].faces[0].pull = { kind: 'edge', bbox: [480, 600, 493, 750] };
     const custom = compileFastCasework({ layout: requested, brief: 'Две распашные двери.' });
     expect(custom.spec.solids?.filter(part => part.role === 'handle')).toHaveLength(1);
+  });
+
+  it.each(['cabinet', 'composition'] as const)('берёт МДФ 18 мм из подписанного образца в ветке %s', kind => {
+    const materials: SourceNote[] = [
+      { image: 2, role: 'detail', transcribed: true, subject: 'Подписанный образец отделки',
+        requirements: ['Фасад: МДФ Антрацит 18 мм'], layout: [], uncertainty: [], measured: [] },
+      { image: 3, role: 'specification', transcribed: true, subject: 'Спецификация шкафа', requirements: [
+        'Корпус Белая ЛДСП, 16 мм', 'Спинка Белая ХДФ, 3 мм, накладная', 'Всего 1 внутренняя полка.',
+      ], layout: [], uncertainty: [], measured: [] },
+    ];
+    const brief = 'Спроектируй один шкаф по приложениям. Ширина 600, высота 720 и глубина 400 мм. Не добавляй выступающих ручек.';
+    expect(storageOrder(brief, materials)).toMatchObject({ boardMaterial: 'board-white', frontMaterial: 'front-graphite', backMaterial: 'back-white' });
+    const input: FastPerception = { visualImage: 1, sources: [...source, { image: 2, role: 'detail' }, { image: 3, role: 'specification' }],
+      accessories: [], finishes: { front: 'МДФ «Антрасит», 18 мм', visibleEnds: 'Белая ХДФ, 3 мм, накладная' }, blocks: [{
+        id: 'wardrobe', name: 'Шкаф', kind, bbox: [30, 40, 930, 940], dimensions: { widthMm: 600, heightMm: 720, depthMm: 400 },
+        faces: [
+          { kind: 'door', bbox: [33, 42, 330, 936], finish: 'board-white', pull: { kind: 'edge' } },
+          { kind: 'door', bbox: [330, 42, 630, 936], finish: 'front-glass-graphite-6', pull: { kind: 'edge' } },
+          { kind: 'door', bbox: [630, 42, 928, 936], finish: 'МДФ «Антрасит», 18 мм', pull: { kind: 'edge' } },
+        ],
+      }],
+    };
+    const { spec, text, checks } = compileFastCasework({ layout: input, brief, notes: materials });
+    const { scene } = compileWebModel(spec);
+    expect(scene.bounds).toEqual({ min: [0, 0, 0], max: [600, 720, 400] });
+    expect(scene.panels.filter(panel => panel.role === 'front').map(panel => [panel.materialId, panel.max[2] - panel.min[2]]))
+      .toEqual([['front-graphite', 18], ['front-graphite', 18], ['front-graphite', 18]]);
+    expect(scene.panels.filter(panel => panel.role === 'shelf').map(panel => panel.materialId)).toEqual(['board-white']);
+    expect(scene.panels.find(panel => panel.role === 'back')?.materialId).toBe('back-white');
+    expect(scene.solids?.filter(part => part.role === 'handle') ?? []).toHaveLength(0);
+    expect(checks).toContainEqual(expect.objectContaining({ scope: 'Фасады', expected: 18, actual: 18, source: 'specification' }));
+    expect(text).not.toMatch(/Декор «.*(?:Антрасит|ХДФ)/u);
+    expect(spec.panels.some(panel => panel.role === 'front')).toBe(kind === 'composition');
+
+    const wrong = { ...scene, panels: scene.panels.map(panel => panel.role === 'front' ? { ...panel, materialId: 'board-white' } : panel) };
+    expect(() => verifyCompiledFastCasework(wrong, spec, [], {}, undefined, { front: 'front-graphite' }))
+      .toThrow(/спецификации.*Антрацит/u);
+    const thin = { ...scene, panels: scene.panels.map(panel => panel.role === 'front' ?
+      { ...panel, max: [panel.max[0], panel.max[1], panel.min[2] + 16] as typeof panel.max } : panel) };
+    expect(() => verifyCompiledFastCasework(thin, spec, [], {}, undefined, { front: 'front-graphite' }))
+      .toThrow(/В геометрии.*16 мм/u);
+  });
+
+  it('сохраняет явно подписанное стекло только на верхних фасадах', () => {
+    const input: FastPerception = { visualImage: 1, sources: source, accessories: [],
+      blocks: [{ id: 'display', name: 'Витрина', kind: 'composition', bbox: [100, 100, 900, 900],
+        dimensions: { widthMm: 800, heightMm: 1480, depthMm: 400 }, faces: [
+          { kind: 'door', bbox: [100, 100, 900, 500], finish: 'front-glass-clear-6' },
+          { kind: 'door', bbox: [100, 500, 900, 900], finish: 'front-glass-clear-6' },
+        ],
+      }],
+    };
+    const { spec } = compileFastCasework({ layout: input, brief: 'Собери витрину. Фасад: МДФ Антрацит 18 мм. Верхние фасады: стекло прозрачное 6 мм.' });
+    const { scene } = compileWebModel(spec);
+    expect(scene.panels.filter(panel => panel.role === 'front').map(panel => [panel.materialId, panel.max[2] - panel.min[2]]))
+      .toEqual([['front-graphite', 18], ['front-glass-clear-6', 6]]);
   });
 
   it.each([

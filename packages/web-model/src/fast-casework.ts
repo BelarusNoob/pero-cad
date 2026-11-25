@@ -3,7 +3,8 @@ import type { z } from 'zod';
 import { explicitEnvelope, type Envelope } from './dimensions.js';
 import { printedSheetStock } from './fast-stock.js';
 import { fastPerceptionSchema, type FastPerception } from './fast-perception.js';
-import { closedCaseworkSize, verifyCompiledFastCasework, type CheckGroup, type FastCaseworkCheck, type WallShelfCheck } from './fast-casework-verify.js';
+import { closedCaseworkSize, verifyCompiledFastCasework, type CheckGroup, type FastCaseworkCheck, type FastStockProof,
+  type WallShelfCheck } from './fast-casework-verify.js';
 import { cutFastWallPanels, type WallStep } from './fast-casework-wall.js';
 import type { SourceNote } from './reference-context.js';
 import { verifiedReferenceCounts } from './reference-intent.js';
@@ -322,6 +323,39 @@ function resolveMaterial(input: string | undefined, allowed: readonly string[], 
   try { if (allowed.includes(material(input).kind)) return input; } catch { /* A printed name may lack a catalog id. */ }
   assumptions.add('Декор «' + input + '» требует уточнения артикула. Для эскиза использован «' + material(fallback).name + '».');
   return fallback;
+}
+
+/** An appearance guess may only override the signed common front stock with an expressly assigned local material. */
+function lockFacadeStock(layout: FastPerception, confirmed: string | undefined, brief: string, notes: readonly SourceNote[]) {
+  const exceptions = new Set<string>();
+  if (!confirmed) return exceptions;
+  const clauses = [brief, ...notes.filter(note => !note.needsOriginal && (note.role === 'specification' || note.role === 'detail' && note.transcribed))
+    .flatMap(note => [...note.requirements, ...note.layout])].flatMap(line => line.split(/[;\n.!?]+/u))
+    .filter(line => /фасад|створк|дверц|витрин|двер[ьи]/iu.test(line) &&
+      !/(?<!\p{L})(?:без|отказаться|по желанию|или|вместо|не\s+(?:использу|став|дела|из|стекл|мдф|лдсп)\p{L}*)(?!\p{L})/iu.test(line));
+  const contains = (text: string, value: string) => (' ' + normalize(text) + ' ').includes(' ' + normalize(value) + ' ');
+  for (const block of layout.blocks) for (const face of block.faces) {
+    if (face.kind === 'open') continue;
+    const candidate: string = face.kind !== 'mirror' ? resolveMaterial(face.finish, ['front', 'board'], confirmed, new Set()) : confirmed;
+    const specific = candidate !== confirmed && clauses.some(line => {
+      if ([candidate, material(candidate).name].every(value => !contains(line, value))) return false;
+      if (layout.blocks.length > 1) {
+        const owners = layout.blocks.filter(owner => [owner.id, owner.name].some(value => value &&
+          !/^(?:шкаф|блок|корпус|тумба|витрина)$/iu.test(value) && contains(line, value)));
+        if (owners.length !== 1 || owners[0] !== block) return false;
+      }
+      const region = [...line.toLowerCase().matchAll(/(?<!\p{L})(верх|ниж|лев|прав)\p{L}*\s+(?:(?:стеклян|зеркальн|глух)\p{L}*\s+)?(?:фасад|двер|створк|ряд)\p{L}*/gu)]
+        .map(match => match[1]);
+      const x = middle(face.bbox[0], face.bbox[2]) - middle(block.bbox[0], block.bbox[2]);
+      const y = middle(face.bbox[1], face.bbox[3]) - middle(block.bbox[1], block.bbox[3]);
+      return region.every(side => side === 'верх' ? y < 0 : side === 'ниж' ? y > 0 : side === 'лев' ? x < 0 : x > 0);
+    });
+    if (specific) {
+      face.finish = candidate;
+      exceptions.add(candidate);
+    } else delete face.finish;
+  }
+  return exceptions;
 }
 
 function rowsOf(leaves: Leaf[]) {
@@ -883,6 +917,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
       !layout.accessories.some(a => a.kind === 'shelf'))
     fail('По карточке требуется настенная полка. Уточни её видимую область на референсе.');
   const order = storageOrder(input.brief, notes);
+  const specialStocks = lockFacadeStock(layout, order.frontMaterial, input.brief, notes);
   const handleFree = prohibitsProtrudingPulls(input.requestText ?? input.brief);
   if (handleFree) {
     // Do not reproduce an inferred edge or bar as an external solid against a literal brief.
@@ -899,7 +934,11 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const metal = resolveMaterial(hardware && !prohibitsProtrudingPulls(hardware) && !(handleFree && !layout.accessories.some(item => item.kind === 'hooks')) &&
     normalize(hardware) !== normalize(order.brand ?? '') && !/^(?:blum|hettich|hafele|grass|camar)$/iu.test(hardware)
     ? hardware : undefined, ['metal'], 'metal-aluminum-graphite', assumptions);
-  const exteriorMaterial = layout.finishes?.visibleEnds ? resolveMaterial(layout.finishes.visibleEnds, ['front', 'board'], board, assumptions) : undefined;
+  const verifiedExterior = order.exteriorMatchesFront ? order.frontMaterial : undefined;
+  const perceivedExterior = layout.finishes?.visibleEnds;
+  const backOnly = order.backMaterial && perceivedExterior &&
+    (perceivedExterior === order.backMaterial || printedSheetStock(perceivedExterior, ['back']) === order.backMaterial);
+  const exteriorMaterial = verifiedExterior ?? (perceivedExterior && !backOnly ? resolveMaterial(perceivedExterior, ['front', 'board'], board, assumptions) : undefined);
   const thickness = material(board).thickness;
   const numeric = layout.blocks.length === 1 ? dimensionsDeclared(input.brief, input.requestText) : {};
   const bodies = placement(layout, input.views ?? [], input.brief, notes, assumptions, numeric, input.requestText);
@@ -914,7 +953,14 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const unresolved = [...new Set(bodies.flatMap(body => (body.view?.unresolved ?? []).map(issue => body.name + ' — ' + issue)))];
   function finalize(spec: WebSpec, scene: Scene, text: string, targets: CheckGroup[], shelfCheck?: WallShelfCheck,
     attachments?: ReadonlyMap<string, string[]>): CaseworkResult {
-    const checks = verifyCompiledFastCasework(scene, spec, targets, expected, shelfCheck);
+    const stock: FastStockProof = { front: order.frontMaterial, board: order.boardMaterial, back: order.backMaterial,
+      exterior: verifiedExterior, exteriorUnspecified: exteriorMaterial !== undefined && exteriorMaterial !== board && !verifiedExterior,
+      specialFronts: new Map(spec.panels.filter(part => (part.role === 'front' || part.role === 'drawer-front') &&
+        (part.materialId === silverMirror || specialStocks.has(part.materialId))).map(part => [part.id + '/panel', part.materialId])),
+      specialModules: new Map(spec.modules.filter(module => !!(module.doors || module.drawers) && specialStocks.has(module.frontMaterial))
+        .map(module => [module.id, module.frontMaterial])),
+    };
+    const checks = verifyCompiledFastCasework(scene, spec, targets, expected, shelfCheck, stock);
     const padding = new Map<string, number>(), reports: string[] = [];
     const wholeScene = bodies.length === 1 && !layout.accessories.length;
     for (const [i, target] of targets.entries()) {
@@ -958,9 +1004,10 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
         (i > 0 && !close(b.x!, blocks[i - 1].x! + blocks[i - 1].width)))) return [];
     return [{ id: bodies[index].id + '-plinth', name: 'Общий цоколь · ' + first.name.slice(0, 120), blockIds: blocks.map(b => b.id) }];
   });
-  const params: Composition = { name, finishes: { boardMaterial: board, frontMaterial: front, exteriorMaterial },
+  const params: Composition = { name, finishes: { boardMaterial: board, frontMaterial: front, exteriorMaterial, plinthMaterial: verifiedExterior },
     blocks: groups.flat(), wallPanels, sharedPlinths, assumptions: [...assumptions] };
-  const result = buildStorageComposition(applyStorageOrder(params, order));
+  // The fast path has already applied the common stock to each planned facade and certified its local exceptions.
+  const result = buildStorageComposition(applyStorageOrder(params, { ...order, frontMaterial: undefined }));
   const spec = recordStorageHardware({ ...result.spec, panels: [...cutFastWallPanels(result.spec.panels, cuts), ...loose] }, order);
   const mechanisms = new Map<string, 'drawer-slide' | 'flap-horizontal'>();
   for (const motion of spec.motions ?? []) {

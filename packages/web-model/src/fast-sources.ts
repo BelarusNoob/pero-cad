@@ -22,8 +22,13 @@ const triple=new RegExp(number+'\\s*[×хx*«=]\\s*'+number+'\\s*[×хx*«=]\\s*
 export function cleanCardLines(lines:readonly string[]):string[] {
   const flat=lines.join(' ').replace(/[\u00a0\u202f]/gu,' ').replace(/(\d)\s*(?:[×хx*«=])\s*(?=\d)/giu,'$1 × ')
     .replace(/(?<=\d)\s*\]\s+(?=\p{L})/gu,' ').replace(/(?<=\d)\s+(?:ым|мп)(?=\s|[.,;]|$)/giu,' мм');
-  const pieces=flat.split(/\s+(?:[\d$§А-Я]{1,2}[.)]\s*)?(?=(?:корпус|фасад|спинка|задняя стенка|вставки и ручки|фурнитура|внутреннее наполнение)\s*[:—–])|\s+(?=(?:корпус|спинка|задняя стенка|фасад)\s+(?:(?:бел\p{L}*|натуральн\p{L}*)\s+)?(?:ЛДСП|МДФ|ХДФ)(?!\p{L}))|\s+(?=наполнение\s+(?:одн|дв|\d))|(?=ПРИМЕЧАНИЕ)/giu)
+  const pieces=flat.split(/\s+(?:[\d$§А-Я]{1,2}[.)]\s*)?(?=(?:корпус|фасад|спинка|задняя стенка|вставки и ручки|фурнитура|(?:внутреннее )?наполнение)\s*[:—–])|\s+(?=(?:корпус|спинка|задняя стенка|фасад)\s+(?:(?:бел\p{L}*|натуральн\p{L}*)\s+)?(?:ЛДСП|МДФ|ХДФ)(?!\p{L}))|\s+(?=наполнение\s+(?:одн|дв|\d))|(?=ПРИМЕЧАНИЕ)/giu)
     .map(line=>line.trim()).filter(Boolean);
+  for (let i=pieces.length-2;i>=0;i--) {
+    if (/^внутреннее$/iu.test(pieces[i]) && /^наполнение/iu.test(pieces[i+1])) {
+      pieces.splice(i,2,pieces[i]+' '+pieces[i+1]);
+    }
+  }
   return pieces.map(line=>{
     const normalized=folded(line);
     const matches=materialOptions().flatMap(material=>{
@@ -74,13 +79,58 @@ export function printedEnvelopes(lines:readonly string[]):DrawingEnvelope[] {
 function cardNote(image:number,lines:string[]):SourceNote {
   return {image,role:'specification',subject:'Карточка изделия',requirements:lines,layout:[],measured:[],uncertainty:[],transcribed:true};
 }
-async function readCard(bytes:Buffer,index:number) {
+
+/** Material swatches can be both an image reference and an exact, printed component specification. */
+export function finishSampleNote(index: number, rows: readonly string[], filename: string): SourceNote | undefined {
+  const title = (filename + ' ' + rows.filter(line => /образец|отделк|поверхност|swatch|finish/iu.test(line)).join(' ')).toLowerCase();
+  if (!/образ(?:ец|цы)|выкрас|sample|swatch/iu.test(title)) return;
+  const roles = [
+    { caption: 'Фасад', name: /фасад|лицев\p{L}*\s+поверхност|door\s+(?:finish|sample)|front\s+(?:finish|surface)/iu, field: 'frontMaterial' as const },
+    { caption: 'Корпус', name: /корпу[сз]|carcass/iu, field: 'boardMaterial' as const },
+    { caption: 'Спинка', name: /спинк|задн\p{L}*\s+стенк|back\s+panel/iu, field: 'backMaterial' as const },
+  ].filter(role => role.name.test(title));
+  if (roles.length !== 1 || /част[ьи]|частично|прав\p{L}*\s+(?:фасад|двер)|лев\p{L}*\s+(?:фасад|двер)/iu.test(title)) return;
+  const role = roles[0];
+  const labelled = rows.map(line => line.trim()).filter(line => /ЛДСП|МДФ|ХДФ|\bMDF\b|\bHDF\b/iu.test(line));
+  const found = new Set(labelled.map(line => storageOrder('',[cardNote(index,[role.caption+': '+line])])[role.field]));
+  if (found.size !== 1 || found.has(undefined)) return;
+  const stock = material([...found][0]!);
+  return {...cardNote(index,[role.caption + ': ' + stock.name]), role:'detail', subject:'Подписанный образец отделки'};
+}
+
+async function mightHaveFinishCaption(bytes: Buffer, filename: string): Promise<boolean> {
+  if (/образец|выкрас|swatch|sample/iu.test(filename)) return true;
+  const { data } = await sharp(bytes,{limitInputPixels:40_000_000}).resize({width:96,height:72,fit:'inside'})
+    .flatten({background:'white'}).removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true});
+  let paper = 0;
+  for (let i=0;i<data.length;i+=3) {
+    const lo = Math.min(data[i],data[i+1],data[i+2]);
+    if(lo>227 && Math.max(data[i],data[i+1],data[i+2])-lo<22) paper++;
+  }
+  return paper/(data.length/3)>.40;
+}
+
+async function readCard(bytes:Buffer,index:number,filename:string) {
   const meta=await sharp(bytes).metadata();
   const scale=Math.min(6,2100/Math.max(meta.width??800,meta.height??600));
   const passes=await Promise.all([recognizeWords(bytes),recognizeWords(bytes,{scale})]);
   const variants=passes.map(words=>cleanCardLines(ocrLines(words)));
+  const identified = (lines: string[]) => {
+    const order=storageOrder('',[cardNote(index,lines)]);
+    return [order.boardMaterial,order.frontMaterial,order.backMaterial].filter(Boolean).length;
+  };
+  // A dense text pass can discard pairs of widely separated label/value columns entirely.
+  if (!variants.some(lines => identified(lines)>=2)) {
+    const sparse = await recognizeWords(bytes,{mode:11});
+    const swatch = finishSampleNote(index,ocrLines(sparse.filter(word=>word.confidence>=65)),filename);
+    if (swatch) return swatch;
+    variants.push(cleanCardLines(ocrLines(sparse)));
+  }
+  // Prefer an independent pass that recognizes the complete technical terms. Never fabricate a missing word.
+  const terms=/реечная\s+панель|настенное\s+зеркало|торцев\p{L}*\s+ручк\p{L}*|внутреннее\s+наполнение|открывание\s+нажатием/giu;
   const score=(lines:string[])=>Object.keys(specifiedStorageInventory('',[cardNote(index,lines)])).length*5+
-    printedEnvelopes(lines).length*3+(lines.join(' ').match(/\b[UWHF]\d{3,5}\s+ST\d+\b/giu)?.length??0)*2;
+    printedEnvelopes(lines).length*3+identified(lines)*5+(lines.join(' ').match(/\b[UWHF]\d{3,5}\s+ST\d+\b/giu)?.length??0)*2+
+    (lines.join(' ').match(terms)?.length??0);
   const best=variants.sort((a,b)=>score(b)-score(a))[0];
   // Keep the stronger independent reading of a single clause when one scale lost a material identifier.
   const headings=['корпус','спинка','задняя стенка','фасад','вставки','фурнитура','внутреннее','наполнение','примечание'];
@@ -133,8 +183,20 @@ export async function collectFastSources(input:WebTurnInput):Promise<FastSources
         if(roles[i]==='layout'){
           const words=await drawingWords(bytes);drawings.push({image:index,words});
         }else if(roles[i]==='specification'){
-          const note=await readCard(bytes,index);
-          if(note.requirements.length){notes.push(note);hints.push({image:index,text:note.requirements.join('\n')});}
+          const note=await readCard(bytes,index,image.name??'');
+          if(note.requirements.length){
+            roles[i]=note.role;
+            notes.push(note);
+            hints.push({image:index,text:note.requirements.join('\n')});
+          }
+        }else if(await mightHaveFinishCaption(bytes,image.name??'')){
+          const words=await recognizeWords(bytes,{mode:11});
+          const note=finishSampleNote(index,ocrLines(words.filter(w=>w.confidence>=65)),image.name??'');
+          if(note){
+            roles[i]='detail';
+            notes.push(note);
+            hints.push({image:index,text:note.subject + '. Форма и число створок заданы на общем виде. ' + note.requirements.join('\n')});
+          }
         }
       }catch(error){
         input.onActivity?.({stage:'reference',title:'Использую исходное изображение №'+index,detail:'Локальное чтение не дало надёжных подписей.'});

@@ -25,29 +25,60 @@ function rotate(point, [x, y, z, w]) {
   return [a + w * dx + y * dz - z * dy, b + w * dy + z * dx - x * dz, c + w * dz + x * dy - y * dx];
 }
 
+const stock = {
+  carcass: { id: 'board-white', kind: 'board', color: '#e7e3da', thickness: 16 },
+  back: { id: 'back-white', kind: 'back', color: '#eeebe2', thickness: 3 },
+  front: { id: 'front-graphite', kind: 'front', color: '#515756', thickness: 18 },
+};
+const thicknessAxis = { xy: 2, xz: 1, yz: 0 };
+const carcassRoles = new Set(['side-l', 'side-r', 'bottom', 'top', 'partition', 'shelf']);
+
+function verifyPanelStock(panels, materials, expected, label) {
+  for (const panel of panels) {
+    const material = materials.get(panel.materialId);
+    const axis = thicknessAxis[panel.plane];
+    const exactStock = material?.id === expected.id && material.kind === expected.kind &&
+      material.thickness === expected.thickness && material.color?.toLowerCase() === expected.color;
+    const actualThickness = dimensions(panel)[axis];
+    assert.ok(exactStock && Number.isFinite(actualThickness) && Math.abs(actualThickness - expected.thickness) <= .1,
+      `${label} (${panel.id}, material ${panel.materialId}, physical thickness ${actualThickness ?? 'unknown'} mm).`);
+  }
+}
+
 export function verifyScene(scene, estimate, expected) {
   assert.equal(scene.units, 'mm');
   assert.equal(scene.modules.length, 1, 'The test fixture is one cabinet.');
-  assert.ok(close(dimensions(scene.bounds), [expected.width, 720, 400]), 'Wrong cabinet dimensions.');
+  const parts = allParts(scene);
+  const globalBounds = box();
+  for (const part of parts) {
+    assert.ok(part.min.length === 3 && part.max.length === 3 && part.min.every((min, axis) =>
+      Number.isFinite(min) && Number.isFinite(part.max[axis]) && min <= part.max[axis]), 'Invalid world-space part bounds.');
+    include(globalBounds, part.min);
+    include(globalBounds, part.max);
+  }
+  compareBounds(globalBounds, scene.bounds, 'The declared global cabinet bounds do not match its actual parts.');
+  assert.ok(close(dimensions(globalBounds), [expected.width, 720, 400]), 'Wrong cabinet dimensions.');
   const fronts = scene.panels.filter(panel => panel.role === 'front');
   const shelves = scene.panels.filter(panel => panel.role === 'shelf');
+  const carcass = scene.panels.filter(panel => carcassRoles.has(panel.role));
+  const backs = scene.panels.filter(panel => panel.role === 'back');
   assert.equal(fronts.length, expected.doors, 'The modeled leaf count disagrees with the image.');
-  const materials = new Map(scene.materials.map(material => [material.id, material]));
-  for (const front of fronts) {
-    const material = materials.get(front.materialId);
-    assert.ok(material && /антрацит|anthracite/iu.test(material.name) && material.thickness === 18,
-      'The doors do not use the 18 mm anthracite MDF shown on the finish sample.');
-  }
   assert.equal(shelves.length, expected.shelves, 'Wrong number of shelves.');
-  assert.ok(shelves.every(panel => dimensions(panel).some(value => Math.abs(value - 16) < .1)), 'Shelves must be 16 mm.');
+  assert.ok(['side-l', 'side-r', 'bottom', 'top'].every(role => carcass.some(panel => panel.role === role)),
+    'The cabinet has missing carcass panels.');
+  assert.equal(backs.length, 1, 'The cabinet must have its specified back panel.');
+  const materials = new Map(scene.materials.map(material => [material.id, material]));
+  verifyPanelStock(fronts, materials, stock.front, 'The doors do not use the 18 mm anthracite MDF shown on the finish sample');
+  verifyPanelStock(carcass, materials, stock.carcass, 'The carcass and shelves must use 16 mm white laminated particleboard');
+  verifyPanelStock(backs, materials, stock.back, 'The back panel must use 3 mm white HDF');
   assert.equal(scene.motions?.filter(motion => motion.kind === 'door').length, expected.doors, 'Each leaf must be operable.');
   assert.equal(estimate.currency, 'BYN');
-  assert.equal(estimate.partCount, allParts(scene).length);
+  assert.equal(estimate.partCount, parts.length);
   assert.ok(estimate.boardAreaM2 > 0 && Number.isFinite(estimate.boardAreaM2), 'Board quantities are missing.');
   assert.deepEqual(unique(estimate.groups.map(group => group.id)), ['board', 'edge', 'fastener', 'hardware']);
   assert.ok(estimate.groups.find(group => group.id === 'board').items.some(item => item.quantity > 0));
-  return { dimensions: dimensions(scene.bounds).map(value => Math.round(value * 1000) / 1000), leaves: fronts.length,
-    shelves: shelves.length, parts: allParts(scene).length, materials: unique(scene.panels.map(panel => panel.materialId)),
+  return { dimensions: dimensions(globalBounds).map(value => Math.round(value * 1000) / 1000), leaves: fronts.length,
+    shelves: shelves.length, parts: parts.length, materials: unique(scene.panels.map(panel => panel.materialId)),
     estimate: { currency: estimate.currency, partCount: estimate.partCount, boardAreaM2: estimate.boardAreaM2,
       groups: estimate.groups.map(group => ({ id: group.id, items: group.items.length })) } };
 }
