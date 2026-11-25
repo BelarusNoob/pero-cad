@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { isRetryText, listTextureAssets, makeGlb, previewScene, PREVIEW_VERSION, revisionReferenceImages } from '@bazis/web-model';
-import type { ProviderCallReceipt } from '@bazis/web-model';
+import type { ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
 import type { Estimate, History, Job, Outcome, ReferenceMode, Scene, Upload, WebModelChoice, WebSpec, WorkRequest } from './types.js';
@@ -37,6 +37,7 @@ interface MessageRow extends TurnRow {
   model_id: string | null;
   model_name: string | null;
   reference_mode: ReferenceMode | null;
+  execution: string | null;
   reply_text: string | null;
   error: string | null;
   created_at: Date;
@@ -65,14 +66,35 @@ type ReceiptRow = {
   finished_at: Date | null;
   validation: ProviderCallReceipt['validation'] | null;
   error_code: string | null;
+  operation: string | null;
+  duration_ms: number | null;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  reasoning_tokens: number | null;
+  cached_tokens: number | null;
 };
 
+const receiptColumns = 'c.id,c.provider_id,c.model_id,c.stage,c.status,c.started_at,c.finished_at,c.validation,c.error_code,' +
+  'c.operation,c.duration_ms,c.prompt_tokens,c.completion_tokens,c.reasoning_tokens,c.cached_tokens';
+
+function turnExecution(value: unknown): WebTurnExecution | undefined {
+  return value === 'local-parameters' || value === 'fast-casework' ? value : undefined;
+}
+
 function receiptDto(row: ReceiptRow): ProviderCallReceipt {
+  const usage = {
+    ...(typeof row.prompt_tokens === 'number' && { promptTokens: row.prompt_tokens }),
+    ...(typeof row.completion_tokens === 'number' && { completionTokens: row.completion_tokens }),
+    ...(typeof row.reasoning_tokens === 'number' && { reasoningTokens: row.reasoning_tokens }),
+    ...(typeof row.cached_tokens === 'number' && { cachedTokens: row.cached_tokens }),
+  };
   return {
     id: row.id, providerId: row.provider_id, modelId: row.model_id, status: row.status,
     startedAt: row.started_at.toISOString(),
     ...(row.stage && { stage: row.stage }), ...(row.finished_at && { finishedAt: row.finished_at.toISOString() }),
     ...(row.validation && { validation: row.validation }), ...(row.error_code && { errorCode: row.error_code }),
+    ...(row.operation && { operation: row.operation }), ...(typeof row.duration_ms === 'number' && { durationMs: row.duration_ms }),
+    ...(Object.keys(usage).length && { usage }),
   };
 }
 
@@ -249,6 +271,7 @@ export class WebStore {
                 COALESCE((t.request->>'retryGeneration')::integer,0) AS retry_generation,
                 t.request->>'kind' AS kind, t.request->>'modelId' AS model_id,
                 t.request->>'modelName' AS model_name, t.request->>'referenceMode' AS reference_mode,
+                t.request->>'execution' AS execution,
                 r.id AS revision_id,
                 COALESCE((SELECT jsonb_agg(jsonb_build_object('id',a.id,'name',a.name) ORDER BY a.position)
                           FROM web_attachments a WHERE a.turn_id=t.id),'[]'::jsonb) AS images
@@ -264,7 +287,8 @@ export class WebStore {
       const messages = turns.rows.flatMap((turn) => {
         if (turn.kind === 'rebuild') return [];
         const context = turn.kind === 'chat' ? { referenceMode: turn.reference_mode ?? 'with-references' } : {};
-        const model = turn.kind === 'chat' && turn.reply_text !== null ? {
+        const execution = turn.kind === 'chat' && turn.reply_text !== null ? turnExecution(turn.execution) : undefined;
+        const model = turn.kind === 'chat' && turn.reply_text !== null && execution !== 'local-parameters' ? {
           modelId: turn.model_id ?? LEGACY_GLM_MODEL.id,
           modelName: turn.model_name ?? LEGACY_GLM_MODEL.name,
         } : {};
@@ -281,7 +305,7 @@ export class WebStore {
         return [user, {
           id: `${turn.id}-reply`, role: 'assistant', text: turn.reply_text,
           createdAt: turn.completed_at, revisionId: turn.revision_id ?? undefined,
-          ...context, ...model,
+          ...context, ...model, ...(execution && { execution }),
         }];
       });
       const revisions = result.rows.map((revision) => {
@@ -422,7 +446,7 @@ export class WebStore {
 
       await client.query(
         `UPDATE web_turns SET status='queued', attempts=0, reply_text=NULL, error=NULL, completed_at=NULL,
-                request=request || jsonb_build_object('retryStartedAt',clock_timestamp(),'retryGeneration',$2::integer)
+                request=(request - 'execution') || jsonb_build_object('retryStartedAt',clock_timestamp(),'retryGeneration',$2::integer)
          WHERE id=$1`,
         [turnId, generation + 1],
       );
@@ -514,27 +538,32 @@ export class WebStore {
         SELECT $4,id,$5,$6,$7,'running',$8 FROM active`,
       [...scope, receipt.providerId, receipt.modelId, receipt.stage ?? null, receipt.startedAt])
       : await this.pool.query(`${active}
-        UPDATE web_model_receipts c SET status=$5,finished_at=$6,validation=$7,error_code=$8
+        UPDATE web_model_receipts c SET status=$5,finished_at=$6,validation=$7,error_code=$8,operation=$9,
+          duration_ms=$10,prompt_tokens=$11,completion_tokens=$12,reasoning_tokens=$13,cached_tokens=$14
         FROM active WHERE c.id=$4 AND c.turn_id=active.id AND c.status='running'`,
-      [...scope, receipt.status, receipt.finishedAt, receipt.validation ?? null, receipt.errorCode ?? null]);
+      [...scope, receipt.status, receipt.finishedAt, receipt.validation ?? null, receipt.errorCode ?? null,
+        receipt.operation ?? null, receipt.durationMs ?? null, receipt.usage?.promptTokens ?? null,
+        receipt.usage?.completionTokens ?? null, receipt.usage?.reasoningTokens ?? null, receipt.usage?.cachedTokens ?? null]);
     if (result.rowCount !== 1) throw new Error('The turn no longer owns the provider receipt.');
   }
 
   async providerReceipt(owner: string, projectId: string, turnId: string) {
-    const result = await this.pool.query<ReceiptRow & { turn_status: Status }>(
-      `SELECT t.status AS turn_status,c.id,c.provider_id,c.model_id,c.stage,c.status,c.started_at,c.finished_at,c.validation,c.error_code
+    const result = await this.pool.query<ReceiptRow & { turn_status: Status; turn_execution: string | null }>(
+      `SELECT t.status AS turn_status,t.request->>'execution' AS turn_execution,${receiptColumns}
        FROM web_projects p JOIN web_turns t ON t.project_id=p.id
        LEFT JOIN web_model_receipts c ON c.turn_id=t.id
        WHERE p.owner_key=$1 AND p.id=$2 AND t.id=$3 ORDER BY c.started_at,c.id`,
       [owner, projectId, turnId],
     );
     const first = result.rows[0];
-    return first ? { turnId, status: first.turn_status, calls: result.rows.filter(row => row.id).map(receiptDto) } : null;
+    if (!first) return null;
+    const execution = turnExecution(first.turn_execution);
+    return { turnId, status: first.turn_status, calls: result.rows.filter(row => row.id).map(receiptDto), ...(execution && { execution }) };
   }
 
   async lastProviderOutcomes(owner: string) {
     const result = await this.pool.query<ReceiptRow & { turn_id: string; project_id: string }>(
-      `SELECT DISTINCT ON (c.status) c.id,c.provider_id,c.model_id,c.stage,c.status,c.started_at,c.finished_at,c.validation,c.error_code,
+      `SELECT DISTINCT ON (c.status) ${receiptColumns},
               t.id AS turn_id,p.id AS project_id
        FROM web_model_receipts c JOIN web_turns t ON t.id=c.turn_id JOIN web_projects p ON p.id=t.project_id
        WHERE p.owner_key=$1 AND c.status IN ('completed','failed') AND c.finished_at IS NOT NULL
@@ -699,8 +728,11 @@ export class WebStore {
       }
       await client.query(
         `UPDATE web_turns SET status=$2,reply_text=$3,error=$4,completed_at=clock_timestamp(),
+                              request=CASE WHEN $5::text IS NULL THEN request - 'execution'
+                                           ELSE jsonb_set(request,'{execution}',to_jsonb($5::text)) END,
                               lease_token=NULL,lease_until=NULL WHERE id=$1`,
-        [job.id, result.status, result.status === 'failed' ? null : result.text, result.status === 'failed' ? result.error : null],
+        [job.id, result.status, result.status === 'failed' ? null : result.text, result.status === 'failed' ? result.error : null,
+          job.request.kind === 'chat' && result.status !== 'failed' ? turnExecution(result.execution) ?? null : null],
       );
       await client.query('UPDATE web_projects SET updated_at=clock_timestamp() WHERE id=$1', [job.project_id]);
       return true;

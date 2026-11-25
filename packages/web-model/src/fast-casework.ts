@@ -1,0 +1,872 @@
+import { rotateY, transformedAabb, yawMatrix } from '@bazis/geometry';
+import type { z } from 'zod';
+import { printedSheetStock } from './fast-stock.js';
+import { fastPerceptionSchema, type FastPerception } from './fast-perception.js';
+import { verifyCompiledFastCasework, type FastCaseworkCheck, type WallShelfCheck } from './fast-casework-verify.js';
+import { cutFastWallPanels, type WallStep } from './fast-casework-wall.js';
+import type { SourceNote } from './reference-context.js';
+import { verifiedReferenceCounts } from './reference-intent.js';
+import { compileScene } from './scene.js';
+import { verifySharedSides } from './shared-sides.js';
+import { freePanelSchema, material, materialOptions, modelError, webSpecSchema, type Scene, type Vec3, type WebSpec } from './spec.js';
+import { buildStorageComposition, storageCompositionSchema } from './storage-composition.js';
+import { storageWidthBudget } from './storage-dimensions.js';
+import { applyStorageEnvelopes } from './storage-envelope.js';
+import { specifiedStorageInventory } from './storage-inventory.js';
+import { applyStorageOrder, recordStorageHardware, storageOrder } from './storage-order.js';
+
+/** Local drawing coordinates are in mm from the left edge and floor of a single elevation. */
+export type FastCaseworkView = {
+  image?: number;
+  bounds: { left: number; top: number; right: number; bottom: number };
+  widthMm: number; heightMm: number; depthMm?: number; plinthMm?: number;
+  shells?: readonly { leftMm: number; rightMm: number; widthMm: number; topMm: number; clearWidthMm?: number;
+    sharedSides?: { left?: true; right?: true } }[];
+  columns?: readonly { leftMm: number; rightMm: number; clearWidthMm?: number; bottomMm: number; topMm: number;
+    clearWidthSource?: string; shelfLevelsMm: readonly number[]; shelves?: readonly { levelMm: number; confirmed: boolean }[];
+    rodLevelsMm?: readonly number[] }[];
+  topBox?: { heightMm: number; bottomMm: number; clearHeightMm?: number };
+  unresolved?: readonly string[];
+};
+
+type Composition = z.input<typeof storageCompositionSchema>;
+type Block = Composition['blocks'][number];
+type Bay = Block['bays'][number];
+type Zone = Bay['zones'][number];
+type Front = NonNullable<Bay['front']>;
+type Yaw = NonNullable<Block['yaw']>;
+type Wall = NonNullable<Composition['wallPanels']>[number];
+type VisualBlock = FastPerception['blocks'][number];
+type Accessory = FastPerception['accessories'][number];
+type Face = VisualBlock['faces'][number];
+type Box = readonly [left: number, top: number, right: number, bottom: number];
+type Column = NonNullable<FastCaseworkView['columns']>[number];
+type Shell = { left: number; width: number; height: number; clear?: number; sharedSides?: Block['sharedSides'] };
+type Shape = { left: number; right: number; bottom: number; top: number };
+type Leaf = { face: Face; shape: Shape; pull?: Shape };
+type Placed = { visual: VisualBlock; view?: FastCaseworkView; id: string; name: string; width: number; height: number; depth: number;
+  x: number; y: number; z: number; yaw: Yaw; plinth: number; signedDepth: boolean; signedPlinth: boolean };
+
+const gap = 2;
+const eps = .05;
+const round = (value: number) => Math.round(value * 1000) / 1000;
+const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
+const close = (a: number, b: number, tolerance = .2) => Math.abs(a - b) <= tolerance;
+const width = (box: Box) => box[2] - box[0];
+const height = (box: Box) => box[3] - box[1];
+const middle = (lo: number, hi: number) => (lo + hi) / 2;
+const overlap = (a: number, b: number, c: number, d: number) => Math.max(0, Math.min(b, d) - Math.max(a, c));
+const sum = (values: readonly number[]) => values.reduce((total, value) => total + value, 0);
+const ordinaryBoard = 'board-oak';
+const silverMirror = 'front-mirror-silver-4';
+const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replaceAll('ё', 'е').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+function fail(message: string): never { throw modelError('MODEL_INVALID', message); }
+
+function cabinetYaw(raw = 0): Yaw {
+  const yaw = ((raw % 360) + 360) % 360;
+  if (yaw === 0 || yaw === 90 || yaw === 180 || yaw === 270) return yaw;
+  return fail('Сборка по фронтальному виду поддерживает подтверждённый поворот корпуса с шагом 90°.');
+}
+
+function literalSize(text: string, label: string) {
+  const match = new RegExp('(?:^|[^\\p{L}])(?:' + label + ')\\s*[:=–—-]?\\s*(\\d+(?:[.,]\\d+)?)\\s*(мм|см|мм\\.|mm|cm|м)(?!\\p{L})', 'iu').exec(text);
+  if (!match) return;
+  return Number(match[1].replace(',', '.')) * (/^см|^cm/iu.test(match[2]) ? 10 : match[2] === 'м' ? 1000 : 1);
+}
+
+function matchViews(blocks: VisualBlock[], views: readonly FastCaseworkView[], drawingImages: ReadonlySet<number>) {
+  const selected = new Map<VisualBlock, FastCaseworkView>();
+  const remaining = new Set(views);
+  for (const block of blocks) {
+    const d = block.dimensions;
+    const source = d?.sourceImage && drawingImages.has(d.sourceImage) ? d.sourceImage : undefined;
+    const size = d?.widthMm !== undefined || d?.heightMm !== undefined;
+    if (!size && source === undefined) continue;
+    const matches = [...remaining].filter(view => (source === undefined || view.image === undefined || view.image === source) &&
+      (d?.widthMm === undefined || close(d.widthMm, view.widthMm)) && (d?.heightMm === undefined || close(d.heightMm, view.heightMm)));
+    if (matches.length === 1) {
+      selected.set(block, matches[0]);
+      remaining.delete(matches[0]);
+    }
+  }
+  const unmatched = blocks.filter(block => !selected.has(block));
+  if (unmatched.length && unmatched.length === remaining.size) {
+    const drawings = [...remaining].sort((a, b) => (a.image ?? 0) - (b.image ?? 0) || a.bounds.left - b.bounds.left);
+    const sameSheet = drawings.every(view => view.image === drawings[0].image);
+    unmatched.forEach((block, i) => {
+      const view = drawings[i], d = block.dimensions;
+      const source = d?.sourceImage && drawingImages.has(d.sourceImage) ? d.sourceImage : undefined;
+      if ((sameSheet || unmatched.length === 1 || source === view.image) &&
+          (source === undefined || view.image === undefined || source === view.image) &&
+          (d?.widthMm === undefined || close(d.widthMm, view.widthMm)) && (d?.heightMm === undefined || close(d.heightMm, view.heightMm)))
+        selected.set(block, view);
+    });
+  }
+  return selected;
+}
+
+function placement(layout: FastPerception, views: readonly FastCaseworkView[], brief: string, notes: readonly SourceNote[],
+  assumptions: Set<string>): Placed[] {
+  const visual = [...layout.blocks].sort((a, b) => a.bbox[0] - b.bbox[0]);
+  const matched = matchViews(visual, views, new Set(layout.sources.filter(item => item.role === 'drawing').map(item => item.image)));
+  const numeric = visual.length === 1 ? {
+    width: literalSize(brief, 'ширина|width'), height: literalSize(brief, 'высота|height'), depth: literalSize(brief, 'глубина|depth'),
+  } : {};
+  const draft = visual.map((block, index) => {
+    const d = block.dimensions, view = matched.get(block);
+    return {
+      id: block.id, name: (block.name ?? (visual.length === 1 ? 'Шкаф' : `Блок ${index + 1}`)).slice(0, 140),
+      width: numeric.width ?? view?.widthMm ?? d?.widthMm ?? Math.max(100, width(block.bbox)),
+      height: numeric.height ?? view?.heightMm ?? d?.heightMm ?? Math.max(100, height(block.bbox)),
+      depth: numeric.depth ?? view?.depthMm ?? d?.depthMm ?? 440,
+      x: 0, y: 0, z: 0, plinth: view?.plinthMm ?? d?.plinthMm ?? 0,
+    };
+  });
+  // A temporary row associates labeled, signed envelopes with distinct visual groups.
+  let offset = 0;
+  for (const row of draft) {
+    row.x = offset;
+    offset += row.width + 100;
+  }
+  const corrected = applyStorageEnvelopes({ blocks: draft }, brief, notes);
+  const anchored = new Set(corrected.adjustments.flatMap(adjustment => adjustment.blockIds));
+  const shapes = corrected.layout.blocks.map((row, index): Placed => {
+    const block = visual[index], d = block.dimensions, view = matched.get(block);
+    const known = view || anchored.has(block.id) || ((d?.widthMm ?? numeric.width) && (d?.heightMm ?? numeric.height));
+    if (!known) fail(row.name + ' — укажите наружные ширину и высоту или приложите размерный вид.');
+    if (view && (!close(row.width, view.widthMm) || !close(row.height, view.heightMm)))
+      fail(row.name + ' — наружные размеры чертежа и задания расходятся.');
+    const signedDepth = anchored.has(block.id) || (view?.depthMm ?? d?.depthMm ?? numeric.depth) !== undefined;
+    if (!signedDepth)
+      assumptions.add(row.name + ' — глубина ' + row.depth + ' мм принята для эскиза.');
+    return { ...row, visual: block, view, x: 0, y: d?.yMm ?? 0, z: d?.zMm ?? 0, yaw: cabinetYaw(d?.yaw),
+      signedDepth, signedPlinth: (view?.plinthMm ?? d?.plinthMm) !== undefined && row.plinth > 0 };
+  });
+  const distance = shapes.length === 2 ? literalSize([brief, ...notes.filter(n => n.role === 'specification').flatMap(n => n.requirements)].join('\n'),
+    'зазор\\s+между\\s+(?:двумя\\s+)?(?:блоками|корпусами|шкафами|изделиями)') : undefined;
+  let previous: Placed | undefined;
+  for (const block of shapes) {
+    const d = block.visual.dimensions;
+    if (d?.xMm !== undefined) block.x = d.xMm;
+    else if (previous) {
+      const a = previous.visual.bbox, b = block.visual.bbox;
+      const scale = middle(previous.width / width(a), block.width / width(b));
+      const visualGap = (b[0] - a[2]) * scale;
+      const stacked = overlap(a[0], a[2], b[0], b[2]) > Math.min(width(a), width(b)) * .5 && b[3] < a[1];
+      if (stacked) {
+        block.x = round(previous.x + (b[0] - a[0]) * previous.width / width(a));
+        block.y = d?.yMm ?? round(previous.y + previous.height + (a[1] - b[3]) * previous.height / height(a));
+      } else {
+        const opening = distance ?? Math.round(Math.max(0, visualGap));
+        block.x = round(previous.x + previous.width + opening);
+        if (distance === undefined && previous.visual.dimensions?.xMm === undefined && opening > 0 &&
+            previous.y === block.y && previous.z === block.z && previous.yaw === block.yaw)
+          assumptions.add('Зазор между соседними блоками оценён по общему виду примерно в ' + opening + ' мм.');
+      }
+    }
+    previous = block;
+  }
+  return shapes;
+}
+
+function asShape(box: Box, body: Placed): Shape {
+  const origin = body.visual.bbox, sx = body.width / width(origin), sy = body.height / height(origin);
+  return { left: (box[0] - origin[0]) * sx, right: (box[2] - origin[0]) * sx,
+    bottom: (origin[3] - box[3]) * sy, top: (origin[3] - box[1]) * sy };
+}
+
+function expandFaces(body: Placed) {
+  return body.visual.faces.flatMap((face): Leaf[] => {
+    const shape = asShape(face.bbox, body), pull = face.pull?.bbox && asShape(face.pull.bbox, body);
+    const n = face.count ?? 1, vertical = face.repeat === 'y';
+    if (n > 24 || (face.kind === 'open' && n > 1)) fail(body.name + ' — уточните количество и положение фасадов.');
+    const step = (vertical ? shape.top - shape.bottom : shape.right - shape.left) / n;
+    const template = pull && clamp(Math.floor((vertical ? shape.top - middle(pull.bottom, pull.top) :
+      middle(pull.left, pull.right) - shape.left) / step), 0, n - 1);
+    const pairSeam = pull && !vertical && n > 1 && n % 2 === 0 && pull.right - pull.left < .2 * step ?
+      shape.left + (2 * Math.floor((template ?? 0) / 2) + 1) * step : undefined;
+    return Array.from({ length: n }, (_, i) => {
+      const delta = i * step;
+      let handleDelta = (i - (template ?? 0)) * step;
+      if (pull && pairSeam !== undefined && (face.kind === 'door' || face.kind === 'mirror')) {
+        const center = middle(pull.left, pull.right), distance = Math.abs(center - pairSeam);
+        if (distance < .37 * step) handleDelta = shape.left + (2 * Math.floor(i / 2) + 1) * step + (i % 2 ? distance : -distance) - center;
+      }
+      return vertical ? { face, shape: { ...shape, top: shape.top - delta, bottom: shape.top - delta - step },
+        pull: pull && { ...pull, top: pull.top - handleDelta, bottom: pull.bottom - handleDelta } } :
+        { face, shape: { ...shape, left: shape.left + delta, right: shape.left + delta + step },
+          pull: pull && { ...pull, left: pull.left + handleDelta, right: pull.right + handleDelta } };
+    });
+  });
+}
+
+function drawingShells(body: Placed, thickness: number): Shell[] {
+  const drawing = body.view;
+  if (!drawing?.shells?.length) return [{ left: 0, width: body.width, height: body.height }];
+  const rows = [...drawing.shells].sort((a, b) => a.leftMm - b.leftMm);
+  const columns = drawing.columns ?? [];
+  const clearShell = rows[0].clearWidthMm, clearBay = columns[0]?.clearWidthMm;
+  const equal = clearShell && clearBay && rows.every(row => close(row.clearWidthMm ?? -1, clearShell)) &&
+    columns.every(column => close(column.clearWidthMm ?? -1, clearBay));
+  const budget = equal ? storageWidthBudget({ outerWidth: body.width, thickness,
+    sections: { count: rows.length, clearWidth: clearShell! }, compartments: { count: columns.length, clearWidth: clearBay! } }) : undefined;
+  const shells = rows.map((row, i): Shell => ({ left: budget ? i * budget.sectionWidth : round(row.leftMm),
+    width: budget?.sectionWidth ?? round(row.widthMm), height: round(row.topMm), clear: row.clearWidthMm,
+    ...(row.sharedSides && !budget && { sharedSides: row.sharedSides }) }));
+  if (!close(shells[0].left, 0, 2) || !close(shells.at(-1)!.left + shells.at(-1)!.width, body.width, 2) ||
+      shells.some(shell => shell.height > body.height + eps || shell.height <= body.plinth + 2 * thickness))
+    fail(body.name + ' — наружный контур размерного вида не согласован с корпусами.');
+  if (budget || rows.length < 2 || shells.some(shell => shell.sharedSides)) return shells;
+  // A common side is assigned only when the measured clear chain needs exactly one plate per seam.
+  const continuous = shells.every((shell, i) => i === 0 || close(shell.left, shells[i - 1].left + shells[i - 1].width));
+  const oneWall = continuous && shells.every(shell => shell.clear !== undefined) &&
+    close(sum(shells.map(shell => shell.clear!)) + (shells.length + 1) * thickness, body.width);
+  if (oneWall) for (let i = 1; i < shells.length; i++) {
+    const left = shells[i - 1], right = shells[i];
+    if (left.height + eps >= right.height) right.sharedSides = { ...right.sharedSides, left: true };
+    else left.sharedSides = { ...left.sharedSides, right: true };
+  }
+  return shells;
+}
+
+function baySpans(shell: Shell, columns: readonly Column[], leaves: Leaf[], thickness: number) {
+  if (columns.length) {
+    const stocks = columns.map((_, index) => (index === 0 ? Number(!shell.sharedSides?.left) : .5) * thickness +
+      (index === columns.length - 1 ? Number(!shell.sharedSides?.right) : .5) * thickness);
+    const known = sum(columns.map(column => column.clearWidthMm ?? 0));
+    const estimated = sum(columns.map(column => column.clearWidthMm === undefined ? column.rightMm - column.leftMm : 0));
+    const available = shell.width - sum(stocks) - known;
+    if (estimated ? available <= 0 : !close(available, 0, .3))
+      fail('Чистые ширины проёмов и толщина плит не укладываются в наружный размер.');
+    const widths = columns.map((column, index) => round(stocks[index] +
+      (column.clearWidthMm ?? (column.rightMm - column.leftMm) * available / estimated)));
+    widths[widths.length - 1] = round(widths.at(-1)! + shell.width - sum(widths));
+    if (widths.some((w, i) => w - stocks[i] < 24)) fail('Чистый проём слишком узкий для конструкции.');
+    return widths;
+  }
+  // A repeat is a facade count, not evidence of a material divider behind every leaf.
+  const labels = [...new Set(leaves.map(leaf => leaf.face))];
+  const boxes = labels.flatMap(face => {
+    const same = leaves.filter(leaf => leaf.face === face);
+    if (face.kind === 'drawer' && face.repeat !== 'y') return same.map(leaf => leaf.shape);
+    return [{ left: Math.min(...same.map(leaf => leaf.shape.left)), right: Math.max(...same.map(leaf => leaf.shape.right)) }];
+  }).sort((a, b) => a.left - b.left);
+  const edges = [shell.left];
+  for (let i = 1; i < boxes.length; i++) {
+    const previous = boxes[i - 1], next = boxes[i];
+    const seam = middle(previous.right, next.left), margin = 2 * thickness + 24;
+    if (previous.left + margin > next.left || previous.right > next.left + shell.width * .02 ||
+        seam - edges.at(-1)! < margin || shell.left + shell.width - seam < margin ||
+        boxes.some(box => box.left < seam - shell.width * .03 && box.right > seam + shell.width * .03)) continue;
+    edges.push(seam);
+  }
+  edges.push(shell.left + shell.width);
+  return edges.slice(1).map((edge, i) => round(edge - edges[i]));
+}
+
+function resolveMaterial(input: string | undefined, allowed: readonly string[], fallback: string, assumptions: Set<string>) {
+  if (!input) return fallback;
+  const name = normalize(input);
+  const sku = name.match(/\b([a-z]\d{3,5})\s*(st\s*\d+)\b/u)?.[0].replaceAll(' ', '');
+  const valid = materialOptions().filter(item => allowed.includes(item.kind));
+  const matches = valid.filter(item => item.id === input || normalize(item.name) === name ||
+    (sku && normalize(item.name).replaceAll(' ', '').includes(sku)));
+  if (matches.length === 1) return matches[0].id;
+  const stock = printedSheetStock(input, allowed);
+  if (stock) return stock;
+  if (!sku && !matches.length) {
+    const described = valid.filter(item => {
+      const decor = /\begger\s+[a-z]\d{3,5}\s+st\s*\d+\s+(.+?)\s+\d+\s+мм$/u.exec(normalize(item.name))?.[1];
+      return decor && (' ' + name + ' ').includes(' ' + decor + ' ');
+    });
+    if (described.length === 1) return described[0].id;
+  }
+  try { if (allowed.includes(material(input).kind)) return input; } catch { /* A printed name may lack a catalog id. */ }
+  assumptions.add('Декор «' + input + '» требует уточнения артикула. Для эскиза использован «' + material(fallback).name + '».');
+  return fallback;
+}
+
+function rowsOf(leaves: Leaf[]) {
+  const rows: Leaf[][] = [];
+  for (const leaf of [...leaves].sort((a, b) => a.shape.bottom - b.shape.bottom)) {
+    const a = leaf.shape;
+    const row = rows.find(items => {
+      const b = items[0].shape;
+      return overlap(a.bottom, a.top, b.bottom, b.top) > .6 * Math.min(a.top - a.bottom, b.top - b.bottom);
+    });
+    if (row) row.push(leaf);
+    else rows.push([leaf]);
+  }
+  return rows.map(row => row.sort((a, b) => a.shape.left - b.shape.left));
+}
+
+type Finishing = { front: string; metal: string; edgeMirrorPull: boolean; assumptions: Set<string> };
+function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: Finishing): Front | undefined {
+  if (!row.length || row.every(({ face }) => face.kind === 'open')) return;
+  const leaf = row[0];
+  const { face } = leaf;
+  if (row.some(item => item.face.kind !== face.kind || item.face.finish !== face.finish || item.face.pull?.kind !== face.pull?.kind))
+    fail(label + ' — для разных фасадов в одном ряду нужны отдельные проёмы либо однозначные фасадные границы.');
+  const kind = face.kind === 'door' ? 'doors' : face.kind === 'drawer' ? 'drawers' : face.kind;
+  const finish = face.kind === 'mirror' && /зеркал|mirror/iu.test(face.finish ?? '') && !/egger|\b[a-z]\d{3,5}\s*st/iu.test(face.finish ?? '')
+    ? undefined : face.finish;
+  const materialId = resolveMaterial(finish, ['board', 'front'], finishing.front, finishing.assumptions);
+  const spec: Front = { kind, count: row.length, materialId };
+  if (!face.pull || face.pull.kind === 'push') return spec;
+  const source = leaf.shape, pull = leaf.pull;
+  const leafWidth = w / row.length - 2 * gap, leafHeight = h - 2 * gap;
+  const pw = pull ? (pull.right - pull.left) * leafWidth / (source.right - source.left) : 16;
+  const ph = pull ? (pull.top - pull.bottom) * leafHeight / (source.top - source.bottom) : Math.min(130, leafHeight * .55);
+  const vertical = ph >= pw;
+  const length = round(clamp(Math.max(pw, ph), 4, (vertical ? leafHeight : leafWidth) - 2));
+  const thickness = round(clamp(Math.min(pw, ph), 4, Math.min(100, (vertical ? leafWidth : leafHeight) - 2)));
+  const x = pull ? (middle(pull.left, pull.right) - source.left) / (source.right - source.left) : .95;
+  const y = pull ? (pull.bottom - source.bottom) / (source.top - source.bottom) : undefined;
+  const edge = face.pull.kind === 'edge' || face.kind === 'mirror' && finishing.edgeMirrorPull;
+  let side: NonNullable<Front['pull']>['side'] = 'center';
+  if (row.length > 1 && edge) side = 'free';
+  else if (edge || x < .35 || x > .65) side = x < .5 ? 'left' : 'right';
+  spec.pull = { kind: edge ? 'edge' : 'bar', length: face.pull.kind === 'knob' ? thickness : length,
+    width: thickness, orientation: vertical ? 'vertical' : 'horizontal', materialId: finishing.metal,
+    side,
+    ...(vertical && y !== undefined && { bottomOffset: round(clamp(y * leafHeight, 0, leafHeight - length)) }),
+    ...(!edge && vertical && pull && x !== .5 && { edgeOffset: round(clamp((x < .5 ? x : 1 - x) * leafWidth - thickness / 2, 0, leafWidth - thickness)) }),
+  };
+  if (face.pull.kind === 'knob') finishing.assumptions.add('В эскизе ручки-кнопки имеют компактный монтажный габарит.');
+  return spec;
+}
+
+type Cavity = { zone: Zone; column: string; bottom: number; lo: number; hi: number; thickness: number; concealed: boolean; fixed?: Set<number> };
+
+function dividerLevels(rows: Leaf[][], bottom: number, top: number, shelves: readonly number[], thickness: number) {
+  const result = [bottom];
+  for (let i = 1; i < rows.length; i++) {
+    const previous = rows[i - 1], next = rows[i];
+    const seam = middle(Math.max(...previous.map(part => part.shape.top)), Math.min(...next.map(part => part.shape.bottom)));
+    const drawn = [...shelves].sort((a, b) => Math.abs(a - seam) - Math.abs(b - seam))[0];
+    const exact = drawn !== undefined && Math.abs(drawn - seam) < Math.max(2 * thickness, (top - bottom) * .02);
+    const y = exact ? drawn : round(seam);
+    if (y - result.at(-1)! < 2 * thickness + 24 || top - y < 2 * thickness + 24)
+      fail('Распознанный горизонтальный ряд не помещается в отделение.');
+    result.push(y);
+  }
+  return [...result, top];
+}
+
+function makeShell(body: Placed, shell: Shell, index: number, many: boolean, leaves: Leaf[], thickness: number,
+  finishing: Finishing, cavities: Cavity[]): Block {
+  const id = many ? `${body.id}-b${index + 1}` : body.id;
+  const name = many ? body.name.slice(0, 125) + ' · Корпус ' + (index + 1) : body.name;
+  const drawnTier = body.view?.topBox;
+  const fullHeight = close(shell.height, body.height);
+  const tier = fullHeight ? drawnTier?.heightMm ?? body.visual.dimensions?.topTierMm : undefined;
+  const tierBottom = tier === undefined ? shell.height : shell.height - tier;
+  if (drawnTier && fullHeight && !close(tierBottom, drawnTier.bottomMm, .5))
+    fail(name + ' — высота антресоли не совпадает с размерной отметкой её пола.');
+  const tierLeaves = tier === undefined ? [] : leaves.filter(({ shape }) => shape.top >= shell.height - shell.height * .10 &&
+    (middle(shape.bottom, shape.top) >= tierBottom || close(shape.bottom, tierBottom, shell.height * .06)));
+  const lower = leaves.filter(leaf => !tierLeaves.includes(leaf));
+  if (drawnTier && fullHeight && !tierLeaves.length) {
+    const closed = lower.filter(({ face, shape }) => (face.kind === 'door' || face.kind === 'mirror') &&
+      shape.bottom < tierBottom * .5 && Math.abs(shape.top - tierBottom) <= shell.height * .09 && shape.top < shell.height - 28);
+    const span = sum(closed.map(({ shape }) => overlap(shape.left, shape.right, shell.left, shell.left + shell.width)));
+    if (closed.length && span >= shell.width * .82 && closed.every(leaf => close(leaf.shape.top, closed[0].shape.top, 30))) {
+      tierLeaves.push(...closed.map(({ shape, face }): Leaf => ({ face: { kind: 'door', bbox: face.bbox },
+        shape: { ...shape, bottom: shape.top, top: shell.height } })));
+      finishing.assumptions.add('Тип закрывания верхнего ряда без разметки принят по размерному коробу и шву соседних створок.');
+    }
+  }
+  const columns = [...(body.view?.columns ?? [])].filter(c => {
+    const x = middle(c.leftMm, c.rightMm);
+    return x >= shell.left - eps && x < shell.left + shell.width + eps;
+  }).sort((a, b) => a.leftMm - b.leftMm);
+  const widths = baySpans(shell, columns, lower, thickness);
+  const bays: Bay[] = [];
+  let left = shell.left;
+  for (const [bayIndex, w] of widths.entries()) {
+    const right = left + w, column = columns[bayIndex];
+    const local = lower.filter(({ shape }) => {
+      const x = middle(shape.left, shape.right);
+      return x >= left - eps && (bayIndex === widths.length - 1 || x < right - eps);
+    });
+    const groups = rowsOf(local);
+    const levels = [...new Set(column?.shelfLevelsMm ?? [])].filter(Number.isFinite).sort((a, b) => a - b);
+    const limits = dividerLevels(groups, body.plinth, tierBottom, levels, thickness);
+    const zones: Zone[] = [];
+    for (let i = 1; i < limits.length; i++) {
+      const lo = limits[i - 1], hi = limits[i], h = hi - lo;
+      const group = groups[i - 1] ?? [];
+      const front = frontFor(group, w, h, name, finishing);
+      // A measured internal seam is represented by the physical bottom face of its divider.
+      const upperDatum = i < limits.length - 1 ? 'bottom' : undefined;
+      const firstShelf = lo + thickness;
+      const lastShelf = hi - thickness - (i === limits.length - 1 && tier === undefined ? thickness : 0);
+      const shelves = levels.filter(y => y >= firstShelf - eps && y <= lastShelf + eps).map(y => round(y - lo));
+      const measuredRods = (column?.rodLevelsMm ?? []).filter(level => level > lo && level < hi).map(level => ({ y: round(level - lo) }));
+      if (front?.kind === 'drawers' && (shelves.length || measuredRods.length))
+        fail(name + ' — чертёж показывает полку или штангу в объёме выдвижной коробки.');
+      const zone: Zone = { id: `z${i}`, name: front?.kind === 'drawers' ? 'Выдвижное отделение' : 'Отделение ' + i,
+        height: round(h), shelves, ...(measuredRods.length && { rods: measuredRods }), ...(front && { front }), ...(upperDatum && { upperDatum }) };
+      if (front?.kind !== 'drawers') cavities.push({ zone, column: `${id}/${bayIndex + 1}`, bottom: lo,
+        lo: firstShelf, hi: lastShelf + thickness, thickness, concealed: !!front, fixed: new Set(shelves.filter(level => !column?.shelves ||
+          column.shelves.some(item => item.confirmed && close(item.levelMm, level + lo)))) });
+      zones.push(zone);
+    }
+    bays.push({ id: `c${bayIndex + 1}`, name: 'Вертикальный отсек ' + (bayIndex + 1), width: w, zones });
+    left = right;
+  }
+
+  let topTier: Block['topTier'];
+  if (tier !== undefined) {
+    const bottom = tierLeaves.length ? sum(tierLeaves.map(leaf => leaf.shape.bottom)) / tierLeaves.length : tierBottom;
+    const visualHeight = round(shell.height - bottom - 2 * gap);
+    const adjacent = bays.every(bay => {
+      const f = bay.zones.at(-1)?.front;
+      return f && (f.kind === 'doors' || f.kind === 'mirror' || f.kind === 'flap');
+    });
+    const frontHeight = tierLeaves.length && (bottom >= tierBottom || adjacent) && !close(bottom, tierBottom, 2) &&
+      visualHeight > 20 && visualHeight < shell.height - body.plinth - 4 * gap ? visualHeight : undefined;
+    const front = frontFor(tierLeaves, shell.width, frontHeight === undefined ? tier : frontHeight + 2 * gap, name + ' · Антресоль', finishing);
+    topTier = { id: 'loft', name: 'Антресоль', height: tier, shelves: [], ...(front && { front }),
+      ...(frontHeight !== undefined && front?.kind !== 'drawers' && { frontHeight }) };
+    if (front?.kind !== 'drawers') cavities.push({ zone: topTier, column: `${id}/upper`, bottom: tierBottom,
+      lo: tierBottom + thickness, hi: shell.height - thickness, thickness, concealed: !!front });
+  }
+  const [dx, dy, dz] = rotateY([shell.left, 0, 0], yawMatrix(body.yaw));
+  return { id, name, width: shell.width, height: shell.height, depth: body.depth, plinth: body.plinth,
+    x: round(body.x + dx), y: round(body.y + dy), z: round(body.z + dz), yaw: body.yaw, bays, topTier, sharedSides: shell.sharedSides,
+    flushFacades: true };
+}
+
+type RequiredClosings = { drawers?: number; flaps?: number };
+
+function placeLowLeaves(body: Placed, shell: Shell, leaves: Leaf[], thickness: number, expected: RequiredClosings) {
+  if (!body.view || shell.height >= body.height * .65 || expected.drawers === undefined || expected.flaps === undefined) return leaves;
+  const proved = body.view.columns?.filter(column => column.leftMm >= shell.left - eps &&
+    column.rightMm <= shell.left + shell.width + eps);
+  const moving = leaves.filter(item => item.face.kind === 'drawer' || item.face.kind === 'flap');
+  if (proved?.length !== 1 || !moving.length || leaves.some(item => item.face.kind === 'door' || item.face.kind === 'mirror')) return leaves;
+  const column = proved[0];
+  const levels = [body.plinth, ...column.shelfLevelsMm.filter(level => level > body.plinth + 2 * thickness + 30 &&
+    level < shell.height - 2 * thickness - 30), shell.height].sort((a, b) => a - b);
+  const visualBottom = Math.min(...moving.map(leaf => leaf.shape.bottom));
+  const visualTop = Math.max(...moving.map(leaf => leaf.shape.top));
+  const rise = (height: number) => body.plinth + (height - visualBottom) * (shell.height - body.plinth) / (visualTop - visualBottom);
+  const visualRows = rowsOf(moving);
+  const own: Leaf[] = [];
+  for (let i = 1; i < levels.length; i++) {
+    const bottom = levels[i - 1], top = levels[i];
+    const candidates = visualRows.length === levels.length - 1 ? visualRows[i - 1] : moving;
+    const best = candidates.map(leaf => ({ leaf, span: overlap(bottom, top, rise(leaf.shape.bottom), rise(leaf.shape.top)) }))
+      .sort((a, b) => b.span - a.span)[0];
+    if (candidates === moving && best.span < (top - bottom) * .3) return leaves;
+    const { shape, pull, face } = best.leaf;
+    const x = (value: number) => shell.left + (value - shape.left) * shell.width / (shape.right - shape.left);
+    const y = (value: number) => bottom + (value - shape.bottom) * (top - bottom) / (shape.top - shape.bottom);
+    own.push({ face, shape: { left: shell.left, right: shell.left + shell.width, bottom, top },
+      pull: pull && { left: x(pull.left), right: x(pull.right), bottom: y(pull.bottom), top: y(pull.top) } });
+  }
+  return own;
+}
+
+function makeBlocks(body: Placed, thickness: number, finishing: Finishing, cavities: Cavity[], expected: RequiredClosings) {
+  const shells = drawingShells(body, thickness);
+  const perShell = shells.map((): Leaf[] => []);
+  for (const leaf of expandFaces(body)) {
+    const x = middle(leaf.shape.left, leaf.shape.right);
+    let index = shells.findIndex(shell => x >= shell.left - eps && x <= shell.left + shell.width + eps);
+    if (index < 0) {
+      const coverage = shells.map(shell => overlap(shell.left, shell.left + shell.width, leaf.shape.left, leaf.shape.right));
+      const span = Math.max(...coverage);
+      if (span > (leaf.shape.right - leaf.shape.left) / 2) index = coverage.indexOf(span);
+    }
+    if (index < 0 || leaf.shape.bottom >= shells[index].height - eps) {
+      if (leaf.face.kind === 'open') continue; // Open wall above a stepped corpus is a void, not another cabinet.
+      fail(body.name + ' — видимый фасад не сопоставлен ни с одним корпусом на чертеже.');
+    }
+    perShell[index].push(leaf);
+  }
+  return shells.map((shell, i) => makeShell(body, shell, i, shells.length > 1,
+    placeLowLeaves(body, shell, perShell[i], thickness, expected), thickness, finishing, cavities));
+}
+
+function countClosings(groups: Block[][], expected: RequiredClosings, cavities: Cavity[], assumptions: Set<string>, pushes: boolean) {
+  if (expected.drawers === undefined || expected.flaps === undefined) return;
+  const rows = groups.flatMap(blocks => {
+    const tall = Math.max(...blocks.map(block => block.height));
+    return blocks.flatMap(block => {
+      const low = block.height < tall * .65;
+      const zones = block.bays.flatMap(bay => bay.zones);
+      const bench = low && zones.length === 1 && blocks.some(other => other.height > block.height && other.height < tall * .65 &&
+        (close(other.x! + other.width, block.x!) || close(block.x! + block.width, other.x!)));
+      return [...zones, ...(block.topTier ? [block.topTier] : [])].flatMap(zone => zone.front && (zone.front.kind === 'drawers' || zone.front.kind === 'flap')
+        ? [{ zone, front: zone.front, bench, bank: low ? zones.length : 1, label: block.name }] : []);
+    });
+  });
+  const actual = sum(rows.filter(row => row.front.kind === 'drawers').map(row => row.front.count ?? 1));
+  const measuredGrouping = pushes && rows.some(row => row.bench) && rows.some(row => row.bank > 1);
+  if (actual === expected.drawers && !measuredGrouping) return;
+  if (rows.length !== expected.drawers + expected.flaps || rows.some(row => (row.front.count ?? 1) !== 1)) return;
+  // Equal-looking push fronts can share a photo appearance while the literal card assigns different functions.
+  const eligible = rows.filter(({ zone, front }) => (pushes || !front.pull) && !front.hinge && !front.travel && !zone.rods?.length &&
+    !(Array.isArray(zone.shelves) ? zone.shelves.length : zone.shelves));
+  const preserveDrawers = rows.filter(row => !eligible.includes(row) && row.front.kind === 'drawers').length;
+  const count = expected.drawers - preserveDrawers;
+  if (count < 0 || count > eligible.length) return;
+  const ordered = [...eligible].sort((a, b) => Number(b.bench) - Number(a.bench) || a.bank - b.bank ||
+    Number(b.front.kind === 'drawers') - Number(a.front.kind === 'drawers') || a.zone.height - b.zone.height);
+  let reassigned = false;
+  for (const [index, { zone, front }] of ordered.entries()) {
+    const kind = index < count ? 'drawers' : 'flap';
+    reassigned ||= front.kind !== kind;
+    front.kind = kind;
+    zone.name = index < count ? 'Выдвижное отделение' : 'Откидное отделение';
+    const cell = cavities.findIndex(item => item.zone === zone);
+    if (index < count && cell >= 0) cavities.splice(cell, 1);
+  }
+  if (reassigned) {
+    const locations = [...new Set(ordered.slice(0, count).map(row => row.label))];
+    const assignment = locations.length ? ' Эскизная привязка ящика: ' + locations.join(', ') + '.' : '';
+    assumptions.add(('Число ящиков и откидных секций взято из карточки.' + assignment).slice(0, 300));
+  }
+}
+
+function shelfLevels(cell: Cavity) { return Array.isArray(cell.zone.shelves) ? cell.zone.shelves : []; }
+
+function clearHeights(cell: Cavity) {
+  const seats = shelfLevels(cell).map(level => ({ low: level + cell.bottom, high: level + cell.bottom + cell.thickness }));
+  for (const rod of cell.zone.rods ?? []) seats.push({ low: rod.y + cell.bottom - 300, high: rod.y + cell.bottom + 22 });
+  const result: { cell: Cavity; low: number; high: number }[] = [];
+  let base = cell.lo;
+  for (const seat of [...seats.sort((a, b) => a.low - b.low), { low: cell.hi, high: cell.hi }]) {
+    if (seat.low > base + eps) result.push({ cell, low: base, high: seat.low });
+    base = Math.max(base, seat.high);
+  }
+  return result;
+}
+
+function completeFittings(cavities: Cavity[], expected: { shelves?: number; rods?: number }, assumptions: Set<string>) {
+  if (expected.shelves !== undefined) {
+    let remove = sum(cavities.map(cell => shelfLevels(cell).length)) - expected.shelves;
+    for (const cell of cavities) {
+      if (remove <= 0) break;
+      cell.zone.shelves = shelfLevels(cell).filter(level => {
+        if (remove <= 0 || cell.fixed?.has(level)) return true;
+        remove--;
+        return false;
+      });
+    }
+    if (remove > 0) fail('Число однозначно начерченных полок превышает количество по спецификации.');
+  }
+  const missingRods = (expected.rods ?? 0) - sum(cavities.map(cell => cell.zone.rods?.length ?? 0));
+  if (missingRods > 0) {
+    const available = cavities.filter(cell => cell.concealed).flatMap(clearHeights)
+      .filter(span => span.high - span.low >= 250)
+      .sort((a, b) => (b.high - b.low) - (a.high - a.low));
+    const used = new Set(cavities.filter(cell => cell.zone.rods?.length).map(cell => cell.column));
+    for (let count = 0; count < missingRods; count++) {
+      const fresh = available.findIndex(span => !used.has(span.cell.column));
+      const span = available.splice(fresh >= 0 ? fresh : 0, 1)[0];
+      if (!span) fail('Штанги по спецификации не помещаются в распознанные закрытые отделения.');
+      const { cell, high } = span;
+      (cell.zone.rods ??= []).push({ y: round(high - 60 - cell.bottom) });
+      used.add(cell.column);
+    }
+    assumptions.add('Отметки штанг в свободных отделениях приняты для эскиза.');
+  }
+  const missing = (expected.shelves ?? 0) - sum(cavities.map(cell => shelfLevels(cell).length));
+  for (let count = 0; count < missing; count++) {
+    const available = cavities.filter(cell => cell.concealed).flatMap(clearHeights)
+      .filter(span => span.high - span.low >= span.cell.thickness + 60)
+      .sort((a, b) => (b.high - b.low) - (a.high - a.low));
+    const span = available[0];
+    if (!span) fail('Полки по спецификации не помещаются в распознанные закрытые отделения.');
+    const { cell, low, high } = span;
+    cell.zone.shelves = [...shelfLevels(cell), round(middle(low, high - cell.thickness) - cell.bottom)].sort((a, b) => a - b);
+  }
+  if (missing > 0) assumptions.add('Неподписанные отметки части внутренних полок распределены по доступным отделениям.');
+}
+
+type WallMount = { wall: Wall; body: Placed; shape: Shape; steps?: WallStep[] };
+
+function slatFootprint(body: Placed, observed: Shape): Pick<WallMount, 'shape' | 'steps'> {
+  const shells = body.view?.shells?.filter(shell => shell.topMm < body.height * .7 &&
+    overlap(observed.left, observed.right, shell.leftMm, shell.rightMm) >= shell.widthMm * .65);
+  if (!shells?.length || !shells.some(shell => close(observed.bottom, shell.topMm, body.height * .06))) return { shape: observed };
+  const left = Math.min(...shells.map(shell => shell.leftMm)), right = Math.max(...shells.map(shell => shell.rightMm));
+  const shape = { left: close(observed.left, left, body.width * .04) ? left : observed.left,
+    right: close(observed.right, right, body.width * .04) ? right : observed.right,
+    bottom: Math.min(...shells.map(shell => shell.topMm)), top: close(observed.top, body.height, body.height * .025) ? body.height : observed.top };
+  const boundaries = [...new Set([shape.left, shape.right, ...shells.flatMap(shell => [shell.leftMm, shell.rightMm])])]
+    .filter(value => value >= shape.left && value <= shape.right).sort((a, b) => a - b);
+  const steps = boundaries.slice(1).map((end, i) => {
+    const start = boundaries[i], center = middle(start, end);
+    const support = shells.find(shell => center >= shell.leftMm && center < shell.rightMm);
+    return { left: round(start - shape.left), right: round(end - shape.left), bottom: support?.topMm ?? shape.bottom };
+  });
+  return { shape, steps };
+}
+
+function signedWallShelf(brief: string, notes: readonly SourceNote[]) {
+  const text = [brief, ...notes.filter(note => note.role === 'specification').flatMap(note => note.requirements)].join('\n');
+  const results = [...text.matchAll(/полк\p{L}*\s*[:—–-]?\s*(\d+(?:[.,]\d+)?)\s*[×xх]\s*(\d+(?:[.,]\d+)?)\s*[×xх]\s*(\d+(?:[.,]\d+)?)\s*(мм|см|mm|cm)(?!\p{L})/giu)];
+  const sizes = results.map(([, w, d, t, unit]) => {
+    const multiplier = /^(?:cm|см)$/iu.test(unit) ? 10 : 1;
+    const mm = (value: string) => Number(value.replace(',', '.')) * multiplier;
+    return { width: mm(w), depth: mm(d), thickness: mm(t) };
+  });
+  const [first] = sizes;
+  if (first && sizes.every(size => size.width === first.width && size.depth === first.depth && size.thickness === first.thickness)) return first;
+}
+
+function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, metal: string, expectedHooks: number | undefined,
+  brief: string, notes: readonly SourceNote[], assumptions: Set<string>) {
+  const byId = new Map(bodies.map(body => [body.id, body]));
+  const accessories = new Map(layout.accessories.map(item => [item.id, item]));
+  const walls = new Map<string, WallMount>();
+  const loose: WebSpec['panels'] = [];
+  const wallMaterial = resolveMaterial(layout.finishes?.wall, ['board', 'front'], board, assumptions);
+  const explicitSlatCounts = new Set([brief, ...notes.filter(note => note.role === 'specification').flatMap(note => note.requirements)]
+    .flatMap(text => [...text.matchAll(/(?<![\p{L}\d])([1-9]\d*)\s+(?:реек|рейки|рейка)(?!\p{L})/giu)].map(match => Number(match[1]))));
+  function bodyFor(accessory: Accessory): Placed {
+    let id = accessory.parentId;
+    while (!byId.has(id)) id = accessories.get(id)!.parentId;
+    return byId.get(id)!;
+  }
+  function createWall(accessory: Accessory, materialId: string, name: string, offset = 0) {
+    const body = bodyFor(accessory), visual = asShape(accessory.bbox, body);
+    const { shape: observed, steps } = accessory.kind === 'slats' && accessory.widthMm === undefined && accessory.heightMm === undefined ?
+      slatFootprint(body, visual) : { shape: visual };
+    const shape = { ...observed, right: accessory.widthMm === undefined ? observed.right : observed.left + accessory.widthMm,
+      top: accessory.heightMm === undefined ? observed.top : observed.bottom + accessory.heightMm };
+    const thickness = accessory.thicknessMm ?? material(materialId).thickness;
+    const clearance = (steps ? -thickness : 0) - offset;
+    const [dx, y, dz] = rotateY([shape.left, shape.bottom, body.depth + clearance], yawMatrix(body.yaw));
+    const wall: Wall = { id: accessory.id, name, x: round(body.x + dx), y: round(body.y + y), z: round(body.z + dz), yaw: body.yaw,
+      width: round(shape.right - shape.left), height: round(shape.top - shape.bottom), materialId, thickness: accessory.thicknessMm };
+    const mount = { wall, body, shape, steps };
+    walls.set(accessory.id, mount);
+    return mount;
+  }
+  const bases = layout.accessories.filter(item => item.kind === 'panel' || item.kind === 'slats');
+  const oneSlatRow = bases.filter(item => item.kind === 'slats').length === 1;
+  for (const accessory of [...bases.filter(item => item.kind === 'panel'), ...bases.filter(item => item.kind === 'slats')]) {
+    const mat = resolveMaterial(accessory.finish, ['board', 'front'], wallMaterial, assumptions);
+    if (accessory.kind === 'panel') createWall(accessory, mat, 'Настенная панель');
+    else {
+      const parent = walls.get(accessory.parentId), shape = asShape(accessory.bbox, bodyFor(accessory));
+      const same = parent && (['left', 'right', 'bottom', 'top'] as const).every(axis => close(shape[axis], parent.shape[axis], 10));
+      const row = same ? createWall({ ...accessory, id: parent.wall.id, thicknessMm: parent.wall.thickness }, parent.wall.materialId, 'Реечная панель') :
+        createWall(accessory, mat, 'Реечная панель', parent ? parent.wall.thickness ?? material(parent.wall.materialId).thickness : 0);
+      if (same) walls.set(accessory.id, row);
+      const single = row.wall.width <= 120 && accessory.count === 1;
+      const observed = accessory.slatWidthMm && accessory.slatPitchMm && accessory.slatWidthMm < accessory.slatPitchMm && accessory.slatWidthMm <= row.wall.width;
+      const proven = oneSlatRow && explicitSlatCounts.size === 1 ? [...explicitSlatCounts][0] : undefined;
+      const observedCount = observed ? 1 + Math.floor((row.wall.width - accessory.slatWidthMm!) / accessory.slatPitchMm!) : undefined;
+      const parsedCount = accessory.count && (accessory.count > 1 || single) ? accessory.count : undefined;
+      const measuredCount = parsedCount && observedCount !== undefined && parsedCount <= observedCount ? parsedCount : observedCount;
+      const count = proven ?? measuredCount ?? parsedCount ?? clamp(Math.round(row.wall.width / 42), 1, 120);
+      const step = row.wall.width / count;
+      const measuredFit = observed && count <= observedCount!;
+      row.wall.slats = { count, width: measuredFit ? accessory.slatWidthMm! : round(step * .52), projection: accessory.depthMm ?? 12, materialId: mat,
+        ...(measuredFit && { spacing: accessory.slatPitchMm }) };
+      if (!measuredFit) assumptions.add('Ширина и шаг реек без подписанных размеров приняты для эскиза.');
+      if (accessory.depthMm === undefined) assumptions.add('Глубина реек без подписанного размера принята для эскиза.');
+    }
+  }
+  function mountFor(accessory: Accessory, body: Placed, shape: Shape, w: number, h: number) {
+    const explicit = walls.get(accessory.parentId);
+    const fits = ({ shape: boundary, body: owner, steps }: WallMount) => owner === body && shape.left >= boundary.left - eps &&
+      shape.left + w <= boundary.right + eps && shape.bottom >= boundary.bottom - eps && shape.bottom + h <= boundary.top + eps &&
+      !steps?.some(step => overlap(step.left + boundary.left, step.right + boundary.left, shape.left, shape.left + w) > eps && shape.bottom < step.bottom - eps);
+    if (explicit && fits(explicit)) return explicit;
+    return [...walls.values()].filter(fits).sort((a, b) => Number(!!b.wall.slats) - Number(!!a.wall.slats) ||
+      a.wall.width * a.wall.height - b.wall.width * b.wall.height)[0];
+  }
+  const shelves = layout.accessories.filter(item => item.kind === 'shelf');
+  const signed = shelves.length === 1 ? signedWallShelf(brief, notes) : undefined;
+  let shelfCheck: WallShelfCheck | undefined;
+  const rows = layout.accessories.filter(item => item.kind === 'hooks');
+  for (const addon of layout.accessories) {
+    if (addon.kind === 'panel' || addon.kind === 'slats') continue;
+    const body = bodyFor(addon), shape = asShape(addon.bbox, body);
+    const w = signed && addon.kind === 'shelf' ? signed.width : addon.widthMm ?? round(shape.right - shape.left);
+    const h = addon.heightMm ?? round(shape.top - shape.bottom);
+    const finish = /^(?:полк|вешалк|настенное зеркало)/iu.test(addon.finish ?? '') && !/egger|шпон|мдф|лдсп|акрил/iu.test(addon.finish ?? '')
+      ? undefined : addon.finish;
+    const mat = addon.kind === 'mirror' ? silverMirror : resolveMaterial(finish, ['board', 'front'], wallMaterial, assumptions);
+    const t = signed && addon.kind === 'shelf' ? signed.thickness : addon.thicknessMm ?? material(mat).thickness;
+    const mount = mountFor(addon, body, shape, w, addon.kind === 'shelf' ? t : h);
+    const x = mount ? round(Math.max(0, shape.left - mount.shape.left)) : 0;
+    const y = mount ? round(Math.max(0, shape.bottom - mount.shape.bottom)) : 0;
+    if (addon.kind === 'mirror') {
+      if (mount) (mount.wall.mirrors ??= []).push({ id: addon.id, name: 'Настенное зеркало', x, y, width: w, height: h,
+        materialId: mat, thickness: addon.thicknessMm });
+      else createWall(addon, mat, 'Настенное зеркало');
+      continue;
+    }
+    if (addon.kind === 'shelf') {
+      const depth = signed?.depth ?? addon.depthMm ?? 220;
+      if (shelves.length === 1 && (signed || addon.widthMm || addon.depthMm || addon.thicknessMm))
+        shelfCheck = { yaw: body.yaw, width: signed?.width ?? addon.widthMm, depth: signed?.depth ?? addon.depthMm,
+          thickness: signed?.thickness ?? addon.thicknessMm };
+      if (!signed && addon.depthMm === undefined) assumptions.add('Глубина настенной полки без подписанного размера принята для эскиза.');
+      if (mount) (mount.wall.shelves ??= []).push({ id: addon.id, name: 'Настенная полка', x, y, width: w, depth, thickness: t, materialId: mat });
+      else {
+        const from: Vec3 = [shape.left, shape.bottom, body.depth - depth];
+        const to: Vec3 = [shape.left + w, shape.bottom + t, body.depth];
+        const bounds = transformedAabb(from, to, body.yaw, [body.x, body.y, body.z]);
+        loose.push(freePanelSchema.parse({ id: addon.id, name: 'Настенная полка', role: 'shelf', materialId: mat, plane: 'xz', thickness: t,
+          uSize: round(bounds.max[0] - bounds.min[0]), vSize: round(bounds.max[2] - bounds.min[2]),
+          x: round(bounds.min[0]), y: round(bounds.min[1]), z: round(bounds.min[2]) }));
+      }
+      continue;
+    }
+    const count = (rows.length === 1 ? expectedHooks : undefined) ?? addon.count;
+    if (!count) fail('Число крючков не определено по исходному виду или карточке.');
+    const target = mount?.wall ?? createWall(addon, mat, 'Планка вешалки').wall;
+    const hookHeight = round(clamp(h * .8, Math.min(8, h), Math.min(65, h)));
+    (target.hookRows ??= []).push({ count, x, y, width: w, height: hookHeight, materialId: metal,
+      hookWidth: round(Math.min(20, w / (count * 1.5))),
+      ...(mount?.wall.slats && { mountRail: { height: Math.min(h, 32), thickness: 12, materialId: mat } }) });
+  }
+  const mounts = [...new Set(walls.values())];
+  return { wallPanels: mounts.map(entry => entry.wall), loose, shelfCheck,
+    cuts: mounts.flatMap(({ wall, steps, body }) => steps ? [{ id: wall.id, steps, yaw: body.yaw, y: body.y }] : []) };
+}
+
+function standardCasework(layout: FastPerception, bodies: Placed[], board: string, front: string, exterior: string | undefined,
+  expected: ReturnType<typeof specifiedStorageInventory>, name: string, assumptions: Set<string>, backMaterial?: string) {
+  if (bodies.length !== 1 || (exterior && exterior !== board) || layout.accessories.length || expected.rods || expected.mirrors || expected.wallMirrors ||
+      expected.hooks || expected.flaps || layout.finishes?.grain === 'horizontal') return;
+  const body = bodies[0], { view, visual } = body;
+  if (visual.kind !== 'cabinet' || view?.topBox || visual.dimensions?.topTierMm || (view?.shells?.length ?? 0) > 1 ||
+      (view?.columns?.length ?? 0) > 1 || view?.columns?.some(column => column.shelfLevelsMm.length || column.rodLevelsMm?.length)) return;
+  const [face] = visual.faces;
+  if (visual.faces.some(item => item.kind !== face.kind || item.pull || item.kind === 'mirror' || item.kind === 'flap' ||
+      (item.kind === 'door' && item.repeat === 'y'))) return;
+  const leaves = expandFaces(body);
+  const doors = face?.kind === 'door' ? leaves.length : 0;
+  if (visual.faces.length > 1) {
+    if (!doors || rowsOf(leaves).length !== 1 || doors > 12) return;
+    const span = body.width / doors, margin = span * .16;
+    const sorted = [...leaves].sort((a, b) => a.shape.left - b.shape.left);
+    if (sorted.some(({ shape }, i) => !close(shape.left, i * span, margin) || !close(shape.right, (i + 1) * span, margin) ||
+        shape.bottom > body.plinth + body.height * .08 || shape.top < body.height * .92)) return;
+  }
+  const drawers = face?.kind === 'drawer' ? face.count ?? 1 : 0;
+  if (expected.drawers !== undefined && expected.drawers !== drawers) return;
+  const finishes = new Set(visual.faces.map(item => resolveMaterial(item.finish, ['front', 'board'], front, assumptions)));
+  if (finishes.size > 1) return;
+  const chosen = [...finishes][0] ?? front;
+  const facing = material(chosen).kind === 'front' ? chosen : !layout.finishes?.front && chosen === board ? 'front-sage' : undefined;
+  if (!facing) return;
+  const parallel = drawers > 1 && face?.repeat === 'x';
+  const spec = webSpecSchema.parse({ version: 1, name, panels: [], assumptions: [...assumptions], modules: [{
+    id: body.id, name: body.name, x: body.x, y: body.y, z: body.z, yaw: body.yaw,
+    width: body.width, height: body.height, depth: body.depth, plinth: body.plinth,
+    boardMaterial: board, frontMaterial: facing, shelves: expected.shelves ?? 0, doors, drawers, ...(backMaterial && { backMaterial }),
+    ...(parallel && { drawerLayout: 'side-by-side', partitions: drawers - 1 }),
+  }] });
+  const summary = body.name + ' — ' + [body.width, body.height, body.depth].join(' × ') + ' мм.';
+  return { spec, text: [name, summary, ...assumptions].join('\n\n') };
+}
+
+function orientPulledDoors(spec: WebSpec, scene: Scene) {
+  const modules = new Map(spec.modules.map(module => [module.id, module]));
+  const panels = new Map(scene.panels.filter(part => part.role === 'front').map(part => [part.id, part]));
+  const handles = new Map((scene.solids ?? []).filter(part => part.role === 'handle').map(part => [part.id, part]));
+  let changed = false;
+  for (const motion of spec.motions ?? []) for (const track of motion.tracks) {
+    if (track.type !== 'hinge' || Math.abs(track.axis[1]) < .999) continue;
+    const door = track.partIds.map(id => panels.get(id)).find(Boolean);
+    const pull = track.partIds.map(id => handles.get(id)).find(Boolean);
+    const module = door && modules.get(door.moduleId);
+    if (!door || !pull || !module) continue;
+    const side = rotateY([1, 0, 0], yawMatrix(module.yaw));
+    const axis = Math.abs(side[0]) > .5 ? 0 : 2;
+    const span = door.max[axis] - door.min[axis], center = middle(door.min[axis], door.max[axis]);
+    const grip = middle(pull.min[axis], pull.max[axis]) - center;
+    const hinge = track.pivot[axis] - center;
+    if (Math.abs(grip) < span * .25 || grip * hinge <= 0) continue;
+    track.pivot[axis] = round(center - hinge);
+    track.angleDegrees = -track.angleDegrees;
+    changed = true;
+  }
+  return changed;
+}
+
+export function compileFastCasework(input: {
+  layout: FastPerception; views?: readonly FastCaseworkView[]; brief: string; notes?: readonly SourceNote[]; name?: string;
+}): { spec: WebSpec; text: string; checks: FastCaseworkCheck[]; unresolved: string[] } {
+  const layout = fastPerceptionSchema.parse(input.layout);
+  const notes = input.notes ?? [], assumptions = new Set<string>();
+  // A named wall element on the technical sheet must survive a visual annotation that omitted it.
+  const clauses = notes.filter(note => note.role === 'specification').flatMap(note => note.requirements)
+    .flatMap(line => line.split(/[.;\n]/u)).filter(line => !/без\s+|не\s+(?:треб|нуж|предусмотр)|убра(?:ть|н)|вместо\s+/iu.test(line));
+  if (clauses.some(line => /реечная\s+(?:стеновая\s+)?панель/iu.test(line)) && !layout.accessories.some(a => a.kind === 'slats'))
+    fail('По карточке требуется реечная панель. Уточни её видимую область на референсе.');
+  if (clauses.some(line => /(?:настенная\s+полка|реечная\s+панель\s+и\s+полка)\s*[:—–-]?\s*\d/iu.test(line)) &&
+      !layout.accessories.some(a => a.kind === 'shelf'))
+    fail('По карточке требуется настенная полка. Уточни её видимую область на референсе.');
+  const order = storageOrder(input.brief, notes);
+  const absolute = verifiedReferenceCounts(input.brief);
+  const expected = { ...layout.inventory, ...specifiedStorageInventory(input.brief, notes),
+    ...(absolute.drawers !== undefined && { drawers: absolute.drawers }), ...(absolute.doors !== undefined && { doors: absolute.doors }) };
+  const board = order.boardMaterial ?? resolveMaterial(layout.finishes?.body, ['board'], ordinaryBoard, assumptions);
+  const front = order.frontMaterial ?? resolveMaterial(layout.finishes?.front, ['front', 'board'], board, assumptions);
+  const hardware = layout.finishes?.hardware;
+  const metal = resolveMaterial(hardware && normalize(hardware) !== normalize(order.brand ?? '') && !/^(?:blum|hettich|hafele|grass|camar)$/iu.test(hardware)
+    ? hardware : undefined, ['metal'], 'metal-aluminum-graphite', assumptions);
+  const exteriorMaterial = layout.finishes?.visibleEnds ? resolveMaterial(layout.finishes.visibleEnds, ['front', 'board'], board, assumptions) : undefined;
+  const thickness = material(board).thickness;
+  const bodies = placement(layout, input.views ?? [], input.brief, notes, assumptions);
+  const name = (input.name ?? (bodies.length === 1 ? bodies[0].name : 'Мебельная композиция')).slice(0, 140);
+  const unresolved = [...new Set(bodies.flatMap(body => (body.view?.unresolved ?? []).map(issue => body.name + ' — ' + issue)))];
+  const standard = !order.brand && !order.pushDrawer && !order.pushFlap ?
+    standardCasework(layout, bodies, board, front, exteriorMaterial, expected, name, assumptions, order.backMaterial) : undefined;
+  if (standard) {
+    const checks = verifyCompiledFastCasework(compileScene(standard.spec), standard.spec, [{ ...bodies[0], blockIds: [bodies[0].id] }], expected);
+    return { ...standard, checks, unresolved };
+  }
+  const cavities: Cavity[] = [];
+  const groups = bodies.map(body => makeBlocks(body, thickness, { front, metal, edgeMirrorPull: order.edgeMirrorPull, assumptions }, cavities, expected));
+  countClosings(groups, expected, cavities, assumptions, order.pushDrawer && order.pushFlap);
+  completeFittings(cavities, expected, assumptions);
+  const { wallPanels, loose, shelfCheck, cuts } = makeWallParts(layout, bodies, front, metal, expected.hooks, input.brief, notes, assumptions);
+  const sharedPlinths = groups.flatMap((blocks, index) => {
+    const first = blocks[0];
+    if (blocks.length < 2 || !first.plinth || first.yaw !== 0 || blocks.some((b, i) => !close(b.depth, first.depth) ||
+        (i > 0 && !close(b.x!, blocks[i - 1].x! + blocks[i - 1].width)))) return [];
+    return [{ id: bodies[index].id + '-plinth', name: 'Общий цоколь · ' + first.name.slice(0, 120), blockIds: blocks.map(b => b.id) }];
+  });
+  const params: Composition = { name, finishes: { boardMaterial: board, frontMaterial: front, exteriorMaterial },
+    blocks: groups.flat(), wallPanels, sharedPlinths, assumptions: [...assumptions] };
+  const result = buildStorageComposition(applyStorageOrder(params, order));
+  const spec = recordStorageHardware({ ...result.spec, panels: [...cutFastWallPanels(result.spec.panels, cuts), ...loose] }, order);
+  const mechanisms = new Map<string, 'drawer-slide' | 'flap-horizontal'>();
+  for (const motion of spec.motions ?? []) {
+    if (motion.kind === 'drawer') mechanisms.set(motion.id, 'drawer-slide');
+    else if (motion.tracks.some(track => track.type === 'hinge' && Math.abs(track.axis[1]) < .001))
+      mechanisms.set(motion.id, 'flap-horizontal');
+  }
+  if (spec.groups && mechanisms.size) spec.groups = spec.groups.map(group => {
+    const motion = mechanisms.get(group.id);
+    if (!motion) return group;
+    return { ...group, properties: { ...group.properties, PERO_MECHANISM_TYPE: motion } };
+  });
+  if (layout.finishes?.grain === 'horizontal') {
+    const revisions = spec.panels.flatMap(part => {
+      const texture = material(part.materialId).texture;
+      return part.role === 'front' && part.plane !== 'xz' && texture ? [{ action: 'setAppearance' as const,
+        target: { kind: 'part' as const, id: part.id + '/panel' }, texture: { ...texture, rotationDeg: 90 } }] : [];
+    });
+    if (revisions.length) spec.objectEdits = [...(spec.objectEdits ?? []), ...revisions];
+  }
+  verifySharedSides(spec.modules);
+  const scene = compileScene(spec);
+  const established = orientPulledDoors(spec, scene) ? compileScene(spec) : scene;
+  const checks = verifyCompiledFastCasework(established, spec, bodies.map((body, i) => ({ ...body, blockIds: groups[i].map(b => b.id) })), expected, shelfCheck);
+  return { ...result, spec, checks, unresolved };
+}

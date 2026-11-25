@@ -144,3 +144,8 @@ export function countFixtureDoors(bytes) {
   assert.ok(leaves === 2 || leaves === 3, 'A recognized fixture must show two or three leaves.');
   return leaves;
 }
+
+export function wardrobeSketchGeometry(bytes) {
+  return { bbox: [front.left, front.top, front.right, front.bottom],
+    faces: [front.left + 4, front.top + 4, front.right - 4, front.bottom - 4], count: countFixtureDoors(bytes) };
+}

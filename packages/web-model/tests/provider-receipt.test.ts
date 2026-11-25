@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { callModel, type ModelCall } from '../src/go.js';
+import { fastPerceptionCall } from '../src/fast-perception.js';
 import { furnitureTool } from '../src/model-steps.js';
 import { withProviderReceipts, type ProviderCallReceipt } from '../src/provider-receipt.js';
 
@@ -36,12 +37,17 @@ afterEach(() => {
 });
 
 describe('Квитанция фактического запроса модели', () => {
-  it('пишет только адрес модели и этап, подтверждая валидную JSON-команду из реального потока', async () => {
+  it('пишет идентичность валидной команды и числовую usage из последнего события потока', async () => {
     const call = request();
-    const fetch = vi.fn(async () => sse([
-      { model: 'glm-5.3-flash', choices: [{ index: 0, delta: { reasoning_content: sensitive } }] },
-      command('{"width":680}'), { choices: [{ index: 0, finish_reason: 'tool_calls' }] },
-    ]));
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      expect(JSON.parse(String(init.body))).toMatchObject({ stream: true, stream_options: { include_usage: true } });
+      return sse([
+        { model: 'glm-5.3-flash', choices: [{ index: 0, delta: { reasoning_content: sensitive } }] },
+        command('{"width":680}'), { choices: [{ index: 0, finish_reason: 'tool_calls' }] },
+        { choices: [], usage: { prompt_tokens: 4852, completion_tokens: 938,
+          completion_tokens_details: { reasoning_tokens: 223 }, prompt_tokens_details: { cached_tokens: 0 }, unrelated: sensitive } },
+      ]);
+    });
     vi.stubGlobal('fetch', fetch);
     const { receipts, result } = trace(() => callModel(call));
     const accepted = await result;
@@ -51,10 +57,61 @@ describe('Квитанция фактического запроса модел�
     const [start, finish] = receipts;
     expect(start).toEqual({ id: expect.any(String), providerId: 'opencode-go', modelId: 'glm-5.3-flash',
       stage: 'planning', status: 'running', startedAt: expect.any(String) });
-    expect(finish).toEqual({ ...start, status: 'completed', finishedAt: expect.any(String), validation: 'command-validated' });
+    expect(finish).toEqual({ ...start, status: 'completed', finishedAt: expect.any(String), validation: 'command-validated',
+      operation: 'furniture_apply', durationMs: expect.any(Number),
+      usage: { promptTokens: 4852, completionTokens: 938, reasoningTokens: 223, cachedTokens: 0 },
+    });
+    expect(finish.durationMs).toBeGreaterThanOrEqual(0);
     expect(Date.parse(finish.finishedAt!)).toBeGreaterThanOrEqual(Date.parse(start.startedAt));
     expect(JSON.stringify(receipts)).not.toContain(sensitive);
     expect(JSON.stringify(receipts)).not.toContain('private-provider-tool');
+  });
+
+  it('пишет валидированную операцию reference только после семантического разбора plain JSON', async () => {
+    const base = request();
+    const input = { text: 'Спроектируй шкаф.', history: [], current: null, images: [{ mimeType: 'image/png' as const, data: 'AA==' }] };
+    const call = { ...fastPerceptionCall(input, base, { responseFormat: 'json', imageSizes: [{ width: 1280, height: 720 }] }), stage: 'reference' as const };
+    const modelJson = { visualImage: 1, sources: [{ image: 1, role: 'appearance' }], blocks: [
+      { id: 'cabinet', kind: 'cabinet', bbox: [1000, 50, 1200, 650], faces: [
+        { kind: 'door', bbox: [1010, 55, 1195, 640] },
+      ] },
+    ] };
+    const plain = (content: unknown) => sse([
+      { choices: [{ delta: { content: JSON.stringify(content) }, finish_reason: 'stop' }], model: 'glm-5.3-flash' },
+      { choices: [], usage: { prompt_tokens: 100, completion_tokens: 25 } },
+    ]);
+    vi.stubGlobal('fetch', async () => plain(modelJson));
+    const parsed = trace(() => callModel(call));
+    await parsed.result;
+    expect(parsed.receipts.at(-1)).toMatchObject({ status: 'completed', stage: 'reference', validation: 'command-validated',
+      operation: 'furniture_perceive_casework', usage: { promptTokens: 100, completionTokens: 25 } });
+    vi.stubGlobal('fetch', async () => plain({ ...modelJson, sources: [{ image: 2, role: 'appearance' }], visualImage: 2 }));
+    const invalid = trace(() => callModel(call));
+    await expect(invalid.result).rejects.toMatchObject({ code: 'MODEL_INVALID' });
+    expect(invalid.receipts.at(-1)).toMatchObject({ status: 'failed', errorCode: 'MODEL_INVALID', usage: { promptTokens: 100, completionTokens: 25 } });
+    expect(invalid.receipts.at(-1)).not.toHaveProperty('operation');
+    expect(invalid.receipts.at(-1)).not.toHaveProperty('validation');
+  });
+
+  it('фиксирует фактическое usage после finish_reason length без признака принятой команды', async () => {
+    const call = request();
+    vi.stubGlobal('fetch', async () => sse([command('{"width":680}'), { choices: [{ finish_reason: 'length' }] },
+      { choices: [], usage: { completion_tokens: 35, prompt_tokens_details: { cached_tokens: 0 } } }]));
+    const { receipts, result } = trace(() => callModel(call));
+    await expect(result).rejects.toMatchObject({ code: 'PROVIDER_OUTPUT_LIMIT', limit: { reportedOutputTokens: 35 } });
+    expect(receipts.at(-1)).toMatchObject({ status: 'failed', errorCode: 'PROVIDER_OUTPUT_LIMIT', usage: { completionTokens: 35, cachedTokens: 0 } });
+    expect(receipts.at(-1)).not.toHaveProperty('operation');
+  });
+
+  it('не сохраняет строковые, отрицательные, чрезмерные и отсутствующие счётчики', async () => {
+    const call = request();
+    vi.stubGlobal('fetch', async () => Response.json({ model: 'glm-5.3-flash', choices: [{ finish_reason: 'tool_calls', message: {
+      role: 'assistant', tool_calls: [{ id: 'fixture', type: 'function', function: { name: 'furniture_apply', arguments: '{"width":680}' } }],
+    } }], usage: { prompt_tokens: '600', completion_tokens: -1, completion_tokens_details: { reasoning_tokens: 4_000_000_000 } } }));
+    const { receipts, result } = trace(() => callModel(call));
+    await result;
+    expect(receipts.at(-1)).not.toHaveProperty('usage');
+    expect(receipts.at(-1)).toMatchObject({ status: 'completed', operation: 'furniture_apply' });
   });
 
   it.each([

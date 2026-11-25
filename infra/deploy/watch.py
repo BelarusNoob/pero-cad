@@ -244,7 +244,8 @@ def fingerprint(root, sidecar_inputs):
 def verify_acceptance(summary, release, mode):
     check(isinstance(summary, dict), "Invalid browser QA summary.")
     cases = summary.get("cases")
-    check(summary.get("schema") == 1 and summary.get("origin") == "https://cad.peromebel.by"
+    schema = summary.get("schema")
+    check(type(schema) is int and schema in (1, 2) and summary.get("origin") == "https://cad.peromebel.by"
           and summary.get("status") == "passed" and summary.get("mode") == mode
           and summary.get("releaseDigest") == release["web"].split("@", 1)[1] and isinstance(cases, list)
           and all(isinstance(case, dict) for case in cases),
@@ -253,21 +254,60 @@ def verify_acceptance(summary, release, mode):
     leaves = [case.get("expectedLeaves") for case in cases]
     check(len(leaves) == (1 if mode == "mini" else 2) and all(count in (2, 3) for count in leaves)
           and (mode == "mini" or leaves[0] != leaves[1]), "Browser QA did not verify the required source images.")
+
+    fields = ("promptTokens", "completionTokens", "reasoningTokens", "cachedTokens")
+
+    def count(value):
+        return type(value) is int and 0 <= value <= 2**53 - 1
+
+    def usage_totals(calls):
+        per_call = [call.get("usage") if isinstance(call.get("usage"), dict) else {} for call in calls]
+        totals = {"calls": len(calls), "callsWithUsage": sum(any(count(item.get(field)) for field in fields) for item in per_call)}
+        for field in fields:
+            if all(count(item.get(field)) for item in per_call):
+                value = sum(item[field] for item in per_call)
+                if count(value):
+                    totals[field] = value
+        return totals
+
+    def check_totals(summary_usage, calls, message):
+        check(isinstance(summary_usage, dict) and all(count(value) for value in summary_usage.values())
+              and summary_usage == usage_totals(calls), message)
+
+    all_calls = []
     for case, leaf_count in zip(cases, leaves):
         check(case.get("status") == "passed" and case.get("editRequested") is True
               and case.get("modelId") == "opencode-go/glm-5.3-flash",
               "The OpenCode Go GLM-5.3-Flash cabinet case did not pass.")
         revision_ids = []
+        b3d_digests = []
+        case_calls = []
         for name, number, width, shelves in (("create", 1, 600, 1), ("edit", 2, 800, 2)):
             phase = case.get(name)
             check(isinstance(phase, dict), f"Missing browser QA {name} evidence.")
             calls = phase.get("providerCalls")
-            check(isinstance(calls, list) and calls and all(
+            check(isinstance(calls, list) and all(
                 isinstance(call, dict) and call.get("providerId") == "opencode-go"
                 and call.get("modelId") == "glm-5.3-flash" for call in calls
-            ) and any(call.get("stage") == "planning" and call.get("status") == "completed"
-                      and call.get("validation") == "command-validated" for call in calls),
-                  f"Browser QA {name} is missing validated OpenCode Go GLM-5.3-Flash receipts.")
+            ), f"Browser QA {name} did not use exact OpenCode Go GLM-5.3-Flash receipts.")
+            if schema == 1:
+                check(any(call.get("stage") == "planning" and call.get("status") == "completed"
+                          and call.get("validation") == "command-validated" for call in calls),
+                      f"Browser QA {name} is missing validated OpenCode Go GLM-5.3-Flash receipts.")
+            elif name == "edit":
+                check(not calls and phase.get("execution") == "local-parameters",
+                      "Browser QA edit is missing a verified local parameter change with zero model calls.")
+            else:
+                check(len(calls) == 1 and calls[0].get("stage") == "reference"
+                      and calls[0].get("status") == "completed" and calls[0].get("validation") == "command-validated"
+                      and calls[0].get("operation") == "furniture_perceive_casework",
+                      "Browser QA create did not prove one validated furniture perception call.")
+                one = calls[0]
+                use = one.get("usage")
+                check(count(one.get("durationMs")) and isinstance(use, dict)
+                      and all(count(use.get(field)) and use[field] > 0 for field in fields[:2])
+                      and all(key in fields and count(value) for key, value in use.items()),
+                      "Browser QA create is missing measured provider duration or tokens.")
             revision, artifacts = phase.get("revision"), phase.get("artifacts")
             check(isinstance(revision, dict) and revision.get("number") == number
                   and isinstance(revision.get("id"), str) and revision["id"],
@@ -277,9 +317,26 @@ def verify_acceptance(summary, release, mode):
                   and isinstance(dimensions[0], (int, float)) and abs(dimensions[0] - width) <= 0.101
                   and artifacts.get("leaves") == leaf_count and artifacts.get("shelves") == shelves,
                   f"Browser QA {name} did not verify the requested width, leaves and shelves.")
+            if schema == 2:
+                check_totals(phase.get("tokenUsage"), calls, f"Browser QA {name} token totals differ from its receipts.")
+                elapsed, published, inspected = phase.get("elapsedToB3dMs"), phase.get("downloadableB3d"), artifacts.get("b3d")
+                check(count(elapsed) and elapsed > 0 and (not calls or elapsed >= calls[0]["durationMs"])
+                      and isinstance(published, dict) and isinstance(inspected, dict)
+                      and count(published.get("bytes")) and published["bytes"] > 12 and published["bytes"] == inspected.get("bytes")
+                      and isinstance(published.get("sha256"), str) and re.fullmatch(r"[a-f0-9]{64}", published["sha256"])
+                      and published["sha256"] == inspected.get("sha256"),
+                      f"Browser QA {name} is missing the timed published B3D download.")
+                b3d_digests.append(published["sha256"])
+                case_calls.extend(calls)
             revision_ids.append(revision["id"])
         check(revision_ids[0] != revision_ids[1] and case.get("firstRevisionPreserved") is True,
               "Browser QA did not preserve the original cabinet revision.")
+        if schema == 2:
+            check(b3d_digests[0] != b3d_digests[1], "Browser QA edit published the unchanged B3D.")
+            check_totals(case.get("tokenUsage"), case_calls, "Browser QA cabinet token totals differ from its receipts.")
+            all_calls.extend(case_calls)
+    if schema == 2:
+        check_totals(summary.get("tokenUsage"), all_calls, "Browser QA token totals differ from the accepted cases.")
 
 
 class Runtime:

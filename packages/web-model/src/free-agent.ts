@@ -234,7 +234,7 @@ export async function callFreeModel(
     const accepted = receive?.(raw, !!attempt);
     const receipt = attempt;
     attempt = undefined;
-    await receipt?.complete(accepted?.validation ?? 'response-completed');
+    await receipt?.complete(accepted?.validation ?? 'response-completed', { operation: accepted?.operation });
     return accepted?.message ?? raw;
   } catch (error) {
     const rejected = error instanceof Error && 'code' in error && error.code === 'RECEIPT_UNAVAILABLE' || isProviderError(error) ? error

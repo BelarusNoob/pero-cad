@@ -37,6 +37,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
     let spec: WebSpec;
     let text: string;
     let savedEstimate: Estimate | undefined;
+    let execution: Extract<Outcome, { status: 'ready' }>['execution'];
     if (request.kind === 'demo') {
       emit({ stage: 'context', title: 'Загружаю демонстрационную конструкцию' });
       try {
@@ -97,8 +98,9 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
               updateKey: item.updateKey ? `model-${item.updateKey}` : undefined,
             }),
           }));
-          if (plan.kind === 'clarify') return { status: 'clarify', text: plan.text };
-          if (plan.kind === 'answer') return { status: 'ready', text: plan.text };
+          execution = plan.execution;
+          if (plan.kind === 'clarify') return { status: 'clarify', text: plan.text, execution };
+          if (plan.kind === 'answer') return { status: 'ready', text: plan.text, execution };
           if (plan.kind !== 'propose') throw new Error('Нет спецификации изделия.');
           spec = plan.spec;
           text = plan.text;
@@ -127,7 +129,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       emit({ stage: 'export', title: 'Собираю нативный файл БАЗИСа' });
       const b3d = await runtime.exportB3d(compiled.scene);
       emit({ stage: 'export', title: 'Файл БАЗИСа прочитан и проверен' });
-      return { status: 'ready', text, artifact: { spec, ...compiled, estimate: savedEstimate ?? compiled.estimate, b3d } };
+      return { status: 'ready', text, execution, artifact: { spec, ...compiled, estimate: savedEstimate ?? compiled.estimate, b3d } };
     } catch {
       console.error('Сбой экспорта B3D:', job.id);
       return { status: 'failed', error: 'Не удалось собрать файл БАЗИСа для этой редакции.' };

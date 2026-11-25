@@ -4,8 +4,8 @@
 
 import pg from 'pg';
 import {
-  changeWebMaterial, compileWebModel, demoWebSpec, finishOptions, listWebModels, loadPublishedRates,
-  materialOptions, planWebTurn,
+  changeWebMaterial, compileWebModel, demoWebSpec, designWebFurniture, finishOptions, listWebModels, loadPublishedRates,
+  materialOptions,
 } from '@bazis/web-model';
 import { config, loadEnv, ROOT_DIR } from './config.js';
 import { buildApp } from './app.js';
@@ -42,7 +42,7 @@ async function main() {
       ...site,
       demoRecipeVersion: 3, // Версия геометрии и правил расчёта публичного образца.
       runtime: {
-        plan: planWebTurn, demo: demoWebSpec, listModels: listWebModels,
+        plan: designWebFurniture, demo: demoWebSpec, listModels: listWebModels,
         compile: async (spec, usePublishedRates) => compileWebModel(spec, usePublishedRates ? await loadPublishedRates(env) : undefined),
         changeMaterial: changeWebMaterial,
         materials: () => [...materialOptions(), ...finishOptions()],

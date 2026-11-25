@@ -5,15 +5,19 @@ import { setTimeout as pause } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { changeWebMaterial, compileWebModel, demoWebSpec, materialOptions, planWebTurn } from '@bazis/web-model';
+import { changeWebMaterial, compileWebModel, demoWebSpec, designWebFurniture, materialOptions } from '@bazis/web-model';
 import { buildApp } from '../../apps/api/src/app.js';
-import { digest } from '../../apps/api/src/web/storage.js';
+import { digest, WebStore } from '../../apps/api/src/web/storage.js';
+import type { Job } from '../../apps/api/src/web/types.js';
 
 const connectionString = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const nativeModel = 'receipt-vision-fixture';
 const modelId = 'opencode/' + nativeModel;
+const fastNativeModel = 'receipt-fast-vision-fixture';
+const fastModelId = 'opencode/' + fastNativeModel;
 const sensitive = 'PROVIDER-RECEIPT-TEST-CONTENT';
 const nativePassword = 'receipt-loopback-fixture';
+const fixturePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAHgAAAB4CAIAAAC2BqGFAAAACXBIWXMAAAPoAAAD6AG1e1JrAAABmElEQVR4nO3UUY0DARTDwHI2i/JZfiXQ316eTiMFgeX49byz5/cQXig/f6Ia0AHdf3obowO6uYaMbg5OOro5jQ7o5hoyujk46ejmNDqgm2vI6ObgpKOb0+iAbq4ho5uDk45uTqMDurmGjG4OTjq6OY0O6OYaMro5OOno5jQ6oJtryOjm4KSjm9PogG6uIaObg5OObk6jA7q5hoxuDk46ujmNDujmGjK6OTjp6OY0OqCba8jo5uCko5vT6IBuriGjm4OTjm5OowO6uYaMbg5OOro5jQ7o5hoyujk46ejmNDqgm2vI6ObgpKOb0+iAbq4ho5uDk45uTqMDurmGjG4OTjq6OY0O6OYaMro5OOno5jQ6oJtryOjm4KSjm9PogG6uIaObg5OObk6jA7q5hoxuDk46ujmNDujmGjK6OTjp6OY0OqCba8jo5uCko5vT6IBuriGjm4OTjm5OowO6uYaMbg5OOro5jQ7o5hoyujk46ejmNDqgm2vI6ObgpKOb0+iAbq4ho5uDk45uTqMDurmGjG4OTjqaM/26D2c6YhKpBcRRAAAAAElFTkSuQmCC', 'base64');
 
 function deferred() {
   let release!: () => void;
@@ -32,15 +36,17 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
   let waits = 0;
   let rejectedStatus: number | undefined;
   let gate: Promise<void> | undefined;
+  let planningError: unknown;
 
   beforeAll(async () => {
     admin = new pg.Pool({ connectionString });
     await admin.query(`CREATE SCHEMA "${schema}"`);
     pool = new pg.Pool({ connectionString, options: `-c search_path=${schema},pg_catalog` });
-    for (const name of ['004_web_projects.sql', '005_shared_web_demo.sql', '006_web_viewer_cache.sql', '007_web_model_receipts.sql', '008_web_release_gate.sql'])
+    for (const name of ['004_web_projects.sql', '005_shared_web_demo.sql', '006_web_viewer_cache.sql', '007_web_model_receipts.sql', '008_web_release_gate.sql', '009_web_receipt_telemetry.sql'])
       await pool.query(await readFile(new URL(`../../packages/storage/migrations/${name}`, import.meta.url), 'utf8'));
 
-    const sessions = new Map<string, { admitted: boolean; ready: boolean; rejectedStatus?: number }>();
+    const sessions = new Map<string, { model: string; admitted: boolean; ready: boolean; rejectedStatus?: number;
+      operation?: 'furniture_apply' | 'furniture_perceive_casework' }>();
     let serial = 0;
     native = createServer(async (request, reply) => {
       const address = request.url;
@@ -53,12 +59,12 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
       const noContent = () => { reply.writeHead(204); reply.end(); };
       if (request.headers.authorization !== 'Basic ' + Buffer.from('opencode:' + nativePassword).toString('base64'))
         return json({ error: 'unauthorized' }, 401);
-      if (address === '/api/model?types=chat') return json({ location: { directory: '/workspace' }, data: [{
-        id: nativeModel, modelID: nativeModel, providerID: 'opencode', name: 'Проверочный HTTP',
+      if (address === '/api/model?types=chat') return json({ location: { directory: '/workspace' }, data: [nativeModel, fastNativeModel].map(id => ({
+        id, modelID: id, providerID: 'opencode', name: 'Проверочный HTTP',
         type: 'chat', status: 'active', enabled: true, variants: [],
         cost: [{ input: 0, output: 0, cache: { read: 0, write: 0 } }],
         capabilities: { input: ['text', 'image'], output: ['text'], tools: true },
-      }] });
+      })) });
       if (address === '/api/event') {
         reply.writeHead(200, { 'content-type': 'text/event-stream' });
         reply.end('data: {"type":"server.connected"}\n\n');
@@ -66,12 +72,12 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
       }
       if (address === '/api/session' && request.method === 'POST') {
         const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        if (body.model?.id !== nativeModel || body.model?.providerID !== 'opencode' ||
+        if (![nativeModel, fastNativeModel].includes(body.model?.id) || body.model?.providerID !== 'opencode' ||
             !body.permissions?.some((permission: { action: string; resource: string; effect: string }) =>
               permission.action === 'tool.use' && permission.resource === '*' && permission.effect === 'deny'))
           return json({ error: 'unexpected model or permissions' }, 400);
         const id = 'ses_receipt_' + ++serial;
-        sessions.set(id, { admitted: false, ready: false });
+        sessions.set(id, { model: body.model.id, admitted: false, ready: false });
         return json({ data: { id } });
       }
       const match = /^\/api\/(experimental\/)?session\/(ses_receipt_\d+)(.*)$/u.exec(address ?? '');
@@ -86,6 +92,7 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
         prompts++;
         session.admitted = true;
         session.rejectedStatus = rejectedStatus;
+        session.operation = body.text.includes('furniture_perceive_casework') ? 'furniture_perceive_casework' : 'furniture_apply';
         return json({ data: { id: 'msg_receipt_' + serial, sessionID, type: 'user', delivery: 'queue' } });
       }
       if (experimental && operation === '/wait' && request.method === 'POST') {
@@ -98,16 +105,22 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
       if (!experimental && operation === '/message?limit=1&order=desc&type=assistant') {
         if (!session.ready) return json({ data: [], cursor: {} });
         const assistant = {
-          id: 'msg_assistant_' + sessionID, type: 'assistant', model: { providerID: 'opencode', id: nativeModel },
+          id: 'msg_assistant_' + sessionID, type: 'assistant', model: { providerID: 'opencode', id: session.model },
           time: { completed: Date.now() },
         };
+        const operation = session.operation === 'furniture_perceive_casework' ? {
+          name: session.operation, arguments: { visualImage: 1, sources: [{ image: 1, role: 'appearance' }], accessories: [],
+            blocks: [{ id: 'casework', name: 'Шкаф', kind: 'cabinet', bbox: [8, 6, 112, 115],
+              dimensions: { widthMm: 660, heightMm: 760, depthMm: 420 },
+              faces: [{ kind: 'door', bbox: [8, 6, 112, 115], count: 2, repeat: 'x' }],
+            }],
+          },
+        } : { name: 'furniture_apply', arguments: { text: 'Построил шкаф.', modules: [
+          { id: 'fixture', name: 'Шкаф', width: 600, height: 720, depth: 400, shelves: 1 },
+        ] } };
         return json({ data: [session.rejectedStatus ? { ...assistant, finish: 'error', content: [],
           error: { type: 'provider.free-limit', status: session.rejectedStatus, message: sensitive },
-        } : { ...assistant, finish: 'stop', content: [{ type: 'text', text: JSON.stringify({
-          name: 'furniture_apply', arguments: { text: 'Построил шкаф.', modules: [
-            { id: 'fixture', name: 'Шкаф', width: 600, height: 720, depth: 400, shelves: 1 },
-          ] },
-        }) }] }], cursor: {} });
+        } : { ...assistant, finish: 'stop', content: [{ type: 'text', text: JSON.stringify(operation) }] }], cursor: {} });
       }
       if (!experimental && operation === '' && request.method === 'DELETE') {
         sessions.delete(sessionID);
@@ -137,9 +150,13 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
       apiHost: '127.0.0.1', apiPort: 0, publicApiUrl: 'http://localhost', masterKey: 'receipt-integration', opencodeUrl: '',
     }, pool, web: { demoEnabled: false, demoRecipeVersion: 1, staticRoot: 'apps/web/dist', secureCookies: false, invites,
       runtime: {
-        plan: planWebTurn, compile: (spec) => compileWebModel(spec), materials: materialOptions, changeMaterial: changeWebMaterial, demo: demoWebSpec,
-        listModels: async () => ({ defaultId: modelId, models: [{ id: modelId, name: 'Проверочный HTTP', provider: 'opencode',
-          free: true, vision: true, available: true }] }),
+        plan: async (input) => {
+          try { return await designWebFurniture(input); }
+          catch (error) { planningError = error; throw error; }
+        },
+        compile: (spec) => compileWebModel(spec), materials: materialOptions, changeMaterial: changeWebMaterial, demo: demoWebSpec,
+        listModels: async () => ({ defaultId: modelId, models: [modelId, fastModelId].map(id => ({ id, name: 'Проверочный HTTP', provider: 'opencode',
+          free: true, vision: true, available: true })) }),
         exportB3d: async () => Buffer.from('BZ85local-receipt-fixture'),
       },
     } });
@@ -206,7 +223,7 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
     }
     const accepted = await waitReceipt(completedTurn!, receipt => receipt.status === 'ready');
     expect(prompts).toBe(1);
-    expect(accepted).toMatchObject({ turnId: completedTurn, calls: [{ providerId: 'opencode', modelId: nativeModel,
+    expect(accepted).toMatchObject({ turnId: completedTurn, calls: [{ providerId: 'opencode', modelId: nativeModel, operation: 'furniture_apply',
       stage: 'planning', status: 'completed', validation: 'command-validated', startedAt: expect.any(String), finishedAt: expect.any(String) }] });
     const { revisions } = (await get(project, owner)).json().project;
     expect(revisions).toHaveLength(1);
@@ -216,7 +233,7 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
     expect(archive.rawPayload).toEqual(Buffer.from('BZ85local-receipt-fixture'));
 
     rejectedStatus = 429;
-    const failed = await waitReceipt(await submit('Добавь полку.'), receipt => receipt.status === 'failed');
+    const failed = await waitReceipt(await submit('Измени отделку корпуса на белый матовый цвет.'), receipt => receipt.status === 'failed');
     expect(failed.calls).toMatchObject([{ status: 'failed', errorCode: 'PROVIDER_RATE_LIMIT' }]);
     expect(prompts).toBe(2);
     expect((await get(project, owner)).json().project.revisions.map((revision: { id: string }) => revision.id))
@@ -238,5 +255,90 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
     expect((await get(status, foreign)).json()).toEqual({ lastSuccess: null, lastError: null });
     expect((await get(status)).statusCode).toBe(401);
     expect(JSON.stringify([accepted, failed, outcomes])).not.toContain(sensitive);
+
+    const edit = await submit('Увеличь ширину до 800 мм и добавь вторую полку.');
+    const executed = await waitReceipt(edit, receipt => receipt.status === 'ready');
+    expect(executed).toEqual({ turnId: edit, status: 'ready', execution: 'local-parameters', calls: [] });
+    expect(prompts).toBe(2);
+    expect((await get(`${project}/turns/${edit}/receipt`, foreign)).statusCode).toBe(404);
+    const updated = (await get(project, owner)).json().project;
+    expect(updated.revisions).toHaveLength(2);
+    const latest = updated.messages.find((message: {id: string}) => message.id === edit + '-reply');
+    expect(latest).toMatchObject({ execution: 'local-parameters', text: expect.stringContaining('800 мм') });
+    expect(latest).not.toHaveProperty('modelName');
+    expect(latest).not.toHaveProperty('modelId');
+    const current = await pool.query('SELECT spec FROM web_revisions WHERE id=$1', [latest.revisionId]);
+    expect(current.rows[0].spec.modules[0]).toMatchObject({ width: 800, shelves: 2 });
+    expect((await get(archivePath, owner)).rawPayload).toEqual(archive.rawPayload);
+  });
+
+  it('публикует быстрый корпус по PNG через реально вызванный инструмент V2', async () => {
+    rejectedStatus = undefined;
+    planningError = undefined;
+    const before = prompts;
+    const login = await app.inject({ method: 'POST', url: '/api/web/session', payload: { token: 'owner-fixture' } });
+    const cookie = String(login.headers['set-cookie']).split(';')[0];
+    const opened = await app.inject({ method: 'POST', url: '/api/web/projects', headers: { cookie }, payload: { name: 'Быстрый корпус' } });
+    const project = '/api/web/projects/' + opened.json().project.id;
+    const boundary = 'receipt-fast-' + randomUUID();
+    const payload = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="text"\r\n\r\n` +
+      'Спроектируй шкаф по приложенному изображению. Всего 1 внутренняя полка.\r\n' +
+      `--${boundary}\r\nContent-Disposition: form-data; name="modelId"\r\n\r\n${fastModelId}\r\n` +
+      `--${boundary}\r\nContent-Disposition: form-data; name="images"; filename="view-render.png"\r\nContent-Type: image/png\r\n\r\n`),
+      fixturePng, Buffer.from(`\r\n--${boundary}--\r\n`)]);
+    const submitted = await app.inject({ method: 'POST', url: project + '/messages', payload, headers: { cookie,
+      'idempotency-key': randomUUID(), 'content-type': `multipart/form-data; boundary=${boundary}` } });
+    expect(submitted.statusCode).toBe(202);
+    const turnId = submitted.json().turn.id;
+    const url = `${project}/turns/${turnId}/receipt`;
+    const receipt = await vi.waitFor(async () => {
+      const value = (await app.inject({ method: 'GET', url, headers: { cookie } })).json();
+      if (value.status === 'failed') return value;
+      expect(value.status).toBe('ready');
+      return value;
+    }, { timeout: 8000, interval: 25 });
+    if (receipt.status === 'failed') {
+      const failed = (await app.inject({ method: 'GET', url: project, headers: { cookie } })).json().project.error;
+      throw Error(`Быстрый тестовый ход завершился ошибкой: ${failed}. Квитанция: ${JSON.stringify(receipt)}.`, { cause: planningError });
+    }
+    expect(receipt).toMatchObject({ turnId, execution: 'fast-casework', calls: [{ status: 'completed', validation: 'command-validated',
+      operation: 'furniture_perceive_casework', stage: 'reference', providerId: 'opencode', modelId: fastNativeModel }] });
+    expect(receipt.calls).toHaveLength(1);
+    expect(prompts - before).toBe(1);
+    const saved = await pool.query('SELECT spec,glb,b3d FROM web_revisions WHERE turn_id=$1', [turnId]);
+    expect(saved.rows[0].spec.modules[0]).toMatchObject({ width: 660, height: 760, depth: 420, doors: 2, shelves: 1 });
+    expect(saved.rows[0].glb.subarray(0, 4).toString('ascii')).toBe('glTF');
+    expect(saved.rows[0].b3d.toString('ascii')).toBe('BZ85local-receipt-fixture');
+  });
+
+  it('записывает только числовую телеметрию и валидированное имя операции в квитанцию Go', async () => {
+    const store = new WebStore(pool);
+    const ownerKey = 'employee:receipt-owner';
+    const projectId = await store.createProject(ownerKey, 'Числовая квитанция');
+    const createdAt = new Date();
+    const leaseUntil = new Date(createdAt.valueOf() + 60_000);
+    const job: Job = { id: randomUUID(), project_id: projectId, lease_token: randomUUID(), lease_until: leaseUntil,
+      created_at: createdAt, attempts: 1,
+      request: { kind: 'chat', text: sensitive, modelId: 'opencode-go/glm-5.3-flash', referenceMode: 'with-references' },
+    };
+    await pool.query(`INSERT INTO web_turns (id,project_id,request_key,request_hash,request,status,lease_token,lease_until)
+      VALUES ($1,$2,$3,$4,$5,'running',$6,$7)`, [job.id, projectId, randomUUID(), digest(sensitive), job.request, job.lease_token, leaseUntil]);
+    const call = { id: randomUUID(), providerId: 'opencode-go' as const, modelId: 'glm-5.3-flash', stage: 'reference' as const,
+      status: 'running' as const, startedAt: createdAt.toISOString() };
+    await store.writeProviderReceipt(job, call);
+    const metrics = { operation: 'furniture_perceive_casework', durationMs: 7906,
+      usage: { promptTokens: 4852, completionTokens: 938, reasoningTokens: 223, cachedTokens: 0 } };
+    const finishedAt = new Date(createdAt.valueOf() + metrics.durationMs).toISOString();
+    await expect(store.writeProviderReceipt(job, { ...call, ...metrics, status: 'completed', validation: 'response-completed', finishedAt }))
+      .rejects.toMatchObject({ code: '23514' });
+    await store.writeProviderReceipt(job, { ...call, ...metrics, status: 'completed', validation: 'command-validated', finishedAt });
+    const login = await app.inject({ method: 'POST', url: '/api/web/session', payload: { token: 'owner-fixture' } });
+    const cookie = String(login.headers['set-cookie']).split(';')[0];
+    const response = await app.inject({ method: 'GET', url: `/api/web/projects/${projectId}/turns/${job.id}/receipt`, headers: { cookie } });
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({ turnId: job.id, status: 'running', calls: [
+      { ...call, ...metrics, status: 'completed', validation: 'command-validated', finishedAt },
+    ] });
+    expect(response.body).not.toContain(sensitive);
   });
 });

@@ -70,6 +70,7 @@ const block = z.object({
   ...placement, width: mm.min(100), height: mm.min(100), depth: mm.min(60),
   plinth: z.number().finite().min(0).max(300).default(0).describe('Высота цоколя входит в общую высоту блока.'),
   back: z.boolean().default(true), finishes: finishes.optional(), sharedSides: moduleSchema.shape.sharedSides,
+  flushFacades: z.boolean().optional().describe('Привязка наружных поверхностей фасадов к общей лицевой плоскости блока при разной толщине створок.'),
   bays: z.array(bay).min(1).max(20),
   topTier: topTierZone.optional().describe('Общая антресоль на всю ширину. Её наружная высота считается от нижней поверхности пола антресоли до верха корпуса и входит в block.height.'),
 }).strict();
@@ -129,6 +130,7 @@ type Cabinet = {
   backMaterial: string;
   thickness: number;
   frontSpace: number;
+  frontDatum?: number;
   innerBack: number;
 };
 type Cell = { left: number; right: number; bottom: number; top: number };
@@ -271,6 +273,8 @@ function composeDrawers(parts: Parts, cabinet: Cabinet, front: Front, section: S
   const wall = front.boxMaterialId ?? cabinet.material, bottomMat = front.bottomMaterialId ?? cabinet.backMaterial;
   const t = stock(wall), base = stock(bottomMat), span = (inside.top - inside.bottom) / quantity;
   const w = inside.right - inside.left - 26, d = innerBack - frontSpace - 12;
+  const facade = layers[0], stop = cabinet.frontDatum ?? frontSpace - facade.depth;
+  const boxFront = stop + facade.depth;
   const height = span - 12, x = inside.left + 13, travel = front.travel ?? d;
   if (Math.min(w - 2 * t, d - 2 * t, height - base) < 15 || travel > d + EPS)
     fail(section.name, 'коробка ящика или её ход выходят за свободное отделение.');
@@ -279,22 +283,21 @@ function composeDrawers(parts: Parts, cabinet: Cabinet, front: Front, section: S
     const id = key(partId, 'drawer', String(i + 1)), name = 'Ящик ' + (i + 1) + ' · ' + section.name;
     const y = inside.bottom + i * span + 6;
     parts.groups.push({ id, name: name.slice(0, 140), moduleId: frame.id });
-    const facade = layers[0];
     const face = { left: outer.left + FACE_GAP, bottom: outer.bottom + i * faceSpan + FACE_GAP,
       right: outer.right - FACE_GAP, top: outer.bottom + (i + 1) * faceSpan - FACE_GAP };
     const moving = [panel(parts, frame, id, {
       id: key(id, 'face'), name: 'Фасад ' + name, materialId: facade.materialId, role: 'drawer-front', normal: 2,
-      from: [face.left, face.bottom, frontSpace - facade.depth],
+      from: [face.left, face.bottom, stop],
       size: [face.right - face.left, face.top - face.bottom, facade.depth], edge,
     })];
-    moving.push(...mountPull(parts, frame, id, front.pull, face, frontSpace - facade.depth));
+    moving.push(...mountPull(parts, frame, id, front.pull, face, stop));
     const add = (suffix: string, label: string, from: Vec3, size: Vec3, normal: 0 | 1 | 2, materialId = wall) =>
       moving.push(panel(parts, frame, id, { id: key(id, suffix), name: label, materialId, role: 'loose', from, size, normal }));
-    add('bottom', 'Дно ' + name, [x, y, frontSpace], [w, base, d], 1, bottomMat);
-    add('left', 'Левая боковина ' + name, [x, y + base, frontSpace], [t, height - base, d], 0);
-    add('right', 'Правая боковина ' + name, [x + w - t, y + base, frontSpace], [t, height - base, d], 0);
-    add('inner-front', 'Передняя стенка ' + name, [x + t, y + base, frontSpace], [w - 2 * t, height - base, t], 2);
-    add('back', 'Задняя стенка ' + name, [x + t, y + base, frontSpace + d - t], [w - 2 * t, height - base, t], 2);
+    add('bottom', 'Дно ' + name, [x, y, boxFront], [w, base, d], 1, bottomMat);
+    add('left', 'Левая боковина ' + name, [x, y + base, boxFront], [t, height - base, d], 0);
+    add('right', 'Правая боковина ' + name, [x + w - t, y + base, boxFront], [t, height - base, d], 0);
+    add('inner-front', 'Передняя стенка ' + name, [x + t, y + base, boxFront], [w - 2 * t, height - base, t], 2);
+    add('back', 'Задняя стенка ' + name, [x + t, y + base, boxFront + d - t], [w - 2 * t, height - base, t], 2);
     parts.motions.push({ id, label: name.slice(0, 140), kind: 'drawer', base: 0,
       tracks: [{ type: 'slide', partIds: moving, offset: vector(frame, [0, 0, -travel]) }] });
   }
@@ -322,7 +325,8 @@ function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, pa
       ' ' + (i + 1) + ' · ' + section.name;
     parts.groups.push({ id, name: name.slice(0, 140), moduleId: frame.id });
     const x = outer.left + i * span + FACE_GAP, y = outer.bottom + FACE_GAP, w = span - 2 * FACE_GAP;
-    const h = outer.top - outer.bottom - 2 * FACE_GAP, stop = frontSpace - layers.reduce((n, layer) => n + layer.depth, 0);
+    const h = outer.top - outer.bottom - 2 * FACE_GAP;
+    const stop = cabinet.frontDatum ?? frontSpace - layers.reduce((n, layer) => n + layer.depth, 0);
     let z = stop;
     const moving = layers.map((layer, j) => {
       const part = panel(parts, frame, id, {
@@ -391,7 +395,8 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
   const faces = [...bays.flatMap(b => [b.front,...b.zones.map(zone=>zone.front)]),topTier?.front]
     .filter((face): face is Front => !!face && face.kind!=='open');
   const frontSpace = Math.max(0, ...faces.map(front => leafLayers(front, frontMaterial).reduce((n, layer) => n + layer.depth, 0)));
-  const cabinet = { frame: input, material, edge, frontMaterial, backMaterial, thickness, innerBack, frontSpace };
+  const cabinet = { frame: input, material, edge, frontMaterial, backMaterial, thickness, innerBack, frontSpace,
+    ...(input.flushFacades && { frontDatum: 0 }) };
   const topStart = height - (topTier?.height ?? 0), half = thickness / 2;
   const frontHeight = topTier?.frontHeight;
   // The partition remains at topStart. The visible seam is positioned between the two facade gaps.
@@ -422,7 +427,7 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
       const inside = {left:start,right:end,bottom:insideBottom,top:internal ? dividerY : top-(topTier ? 0 : thickness)};
       const nested=!!covered && section.front?.kind==='drawers';
       const beforeMotion=parts.motions.length;
-      const nestedCabinet=nested ? {...cabinet,frontSpace:frontSpace+stock(section.front?.materialId ?? frontMaterial)+3} : cabinet;
+      const nestedCabinet=nested ? {...cabinet,frontDatum:undefined,frontSpace:frontSpace+stock(section.front?.materialId ?? frontMaterial)+3} : cabinet;
       const bounds = { left, right, bottom, top };
       const adjoining = frontHeight !== undefined && !internal && !covered && hasLeaves(section.front);
       if (frontHeight !== undefined && !internal && !covered && !adjoining && frontSeam < topStart - EPS)

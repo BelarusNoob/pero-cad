@@ -313,7 +313,7 @@ function normalizeRole(value: unknown): SourceNote['role'] | undefined {
     name === role || name === normalizeReference(sourceRoles[role]) || roleAliases[role].includes(name));
 }
 
-function explicitSourceRoles(input: WebTurnInput) {
+export function explicitSourceRoles(input: WebTurnInput) {
   const roles = new Map<number, Set<SourceNote['role']>>();
   const ordinal = `(?:${ordinalNumber}|последн\\p{L}*)`;
   const addressed = new RegExp(`^(?:на\\s+)?(${referenceNoun}\\s*(?:#|номер)?\\s*\\d+|(?:\\d+[–-]?(?:е|м|ом|й|я)|${ordinal})\\s+${referenceNoun}|${ordinal}(?=\\s*[:=—–-]))(?![\\p{L}\\d])\\s*(?:[:=—–-]\\s*)?(.+)$`, 'u');

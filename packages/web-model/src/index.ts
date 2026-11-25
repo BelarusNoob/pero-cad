@@ -1,9 +1,12 @@
 export { planWebTurn } from './planner.js';
+export { designWebFurniture } from './design-web-furniture.js';
 export { revisionReferenceImages, isRetryText } from './reference-context.js';
 export { kitchenRevisionEvidence, requestedKitchenEvidenceRevision } from './kitchen-revision-evidence.js';
 export type { KitchenRevisionEvidence } from './kitchen-revision-evidence.js';
 export {listWebModels,DEFAULT_WEB_MODEL} from './model-catalog.js';
-export type { WebTurnInput, WebTurnResult } from './planner.js';
+export type { WebTurnInput, WebTurnResult, WebTurnExecution } from './planner.js';
+export { compileFastCasework, type FastCaseworkView } from './fast-casework.js';
+export type { FastCaseworkCheck } from './fast-casework-verify.js';
 export { withProviderReceipts } from './provider-receipt.js';
 export type { ProviderCallReceipt } from './provider-receipt.js';
 export type {WebActivity,WebStage,ActivityReporter} from './activity.js';

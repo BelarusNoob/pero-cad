@@ -5,6 +5,12 @@ import { modelError } from './spec.js';
 
 export type ProviderId = 'opencode-go' | 'opencode';
 export type ReceiptValidation = 'response-completed' | 'command-validated';
+export type ProviderUsage = {
+  promptTokens?: number;
+  completionTokens?: number;
+  reasoningTokens?: number;
+  cachedTokens?: number;
+};
 export type ProviderCallReceipt = {
   id: string;
   providerId: ProviderId;
@@ -15,6 +21,9 @@ export type ProviderCallReceipt = {
   finishedAt?: string;
   validation?: ReceiptValidation;
   errorCode?: string;
+  operation?: string;
+  durationMs?: number;
+  usage?: ProviderUsage;
 };
 
 type ReceiptWriter = (receipt: ProviderCallReceipt) => Promise<void>;
@@ -25,6 +34,37 @@ const approvedErrors = new Set([
 ]);
 const stages = new Set<WebStage>(['queue', 'context', 'reference', 'detail', 'planning', 'validation', 'review', 'compile', 'export', 'save']);
 const validators = new WeakMap<object, (value: unknown) => boolean>();
+
+export function receiptOperation(value: unknown): value is string {
+  return typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(value);
+}
+
+function counter(value: unknown): number | undefined {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 2_147_483_647 ? value : undefined;
+}
+
+function numericUsage(values: Record<keyof ProviderUsage, unknown>): ProviderUsage | undefined {
+  const fields: ProviderUsage = {};
+  for (const field of ['promptTokens', 'completionTokens', 'reasoningTokens', 'cachedTokens'] as const) {
+    const value = counter(values[field]);
+    if (value !== undefined) fields[field] = value;
+  }
+  return Object.keys(fields).length ? fields : undefined;
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+export function readProviderUsage(value: unknown): ProviderUsage | undefined {
+  const usage = record(value);
+  return usage && numericUsage({
+    promptTokens: usage.prompt_tokens,
+    completionTokens: usage.completion_tokens,
+    reasoningTokens: record(usage.completion_tokens_details)?.reasoning_tokens,
+    cachedTokens: record(usage.prompt_tokens_details)?.cached_tokens,
+  });
+}
 
 export function withProviderReceipts<T>(writer: ReceiptWriter, work: () => Promise<T>): Promise<T> {
   return writers.run(writer, work);
@@ -47,8 +87,8 @@ export function commandMatchesReceiptSchema(tool: unknown, args: string): boolea
 }
 
 export type ProviderReceiptAttempt = {
-  complete(validation: ReceiptValidation): Promise<void>;
-  fail(error: unknown): Promise<void>;
+  complete(validation: ReceiptValidation, details?: { operation?: string; usage?: ProviderUsage }): Promise<void>;
+  fail(error: unknown, usage?: ProviderUsage): Promise<void>;
 };
 
 /** Register only at the transport's generation request, after local preparation succeeds. */
@@ -71,13 +111,21 @@ export async function beginProviderReceipt(providerId: ProviderId, modelId: stri
     }
   }
   await write(receipt);
-  const stamp = () => new Date(Math.max(start, Date.now())).toISOString();
+  const requestStarted = performance.now();
+  function finish(values?: ProviderUsage) {
+    const durationMs = counter(Math.round(performance.now() - requestStarted));
+    const usage = values && numericUsage({ promptTokens: values.promptTokens, completionTokens: values.completionTokens,
+      reasoningTokens: values.reasoningTokens, cachedTokens: values.cachedTokens });
+    return { finishedAt: new Date(Math.max(start, Date.now())).toISOString(),
+      ...(durationMs !== undefined && { durationMs }), ...(usage && { usage }) };
+  }
   return {
-    complete: (validation) => write({ ...receipt, finishedAt: stamp(), status: 'completed', validation }),
-    fail: (error) => {
+    complete: (validation, details) => write({ ...receipt, ...finish(details?.usage), status: 'completed', validation,
+      ...(validation === 'command-validated' && receiptOperation(details?.operation) && { operation: details.operation }) }),
+    fail: (error, usage) => {
       const asserted = error instanceof Error && 'code' in error ? error.code : undefined;
       const errorCode = typeof asserted === 'string' && approvedErrors.has(asserted) ? asserted : 'PROVIDER_ERROR';
-      return write({ ...receipt, finishedAt: stamp(), status: 'failed', errorCode });
+      return write({ ...receipt, ...finish(usage), status: 'failed', errorCode });
     },
   };
 }

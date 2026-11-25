@@ -36,6 +36,7 @@ RUN npm run build --workspace @bazis/web
 FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 WORKDIR /app
 ENV NODE_ENV=production BAZIS_B3D_EXPORTER=/usr/local/bin/pero-b3d-export
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked --mount=type=cache,target=/var/lib/apt/lists,sharing=locked apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends tesseract-ocr tesseract-ocr-rus
 # The dependency stage contains only lockfile inputs and installed packages.
 # This also preserves workspace-local node_modules (e.g. the native Sharp build).
 COPY --link --from=dependencies /app/ ./

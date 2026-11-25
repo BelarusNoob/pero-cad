@@ -4,100 +4,37 @@ import { randomUUID } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { setTimeout } from 'node:timers';
-import { countFixtureDoors, decodePng, designPrompt, editPrompt, wardrobeReferences } from './fixtures.mjs';
+import { designPrompt, wardrobeReferences, wardrobeSketchGeometry } from './fixtures.mjs';
 
 const modelID = 'qa-vision', providerID = 'opencode';
 const marker = 'PEROCAD_TOOL_CONTRACT: ';
 const location = { directory: '/workspace' };
-const module = { id: 'wardrobe', name: 'Шкаф по эскизу', width: 600, height: 720, depth: 400, shelves: 1,
-  drawers: 0, partitions: 0, plinth: 0, countertop: false, back: true, boardMaterial: 'board-white',
-  frontMaterial: 'front-graphite', backMaterial: 'back-white', edgeMaterial: 'edge-white' };
-const [, finish, specification] = wardrobeReferences(2);
+const perception = 'furniture_perceive_casework';
 
-function photoCount(files) {
-  const image = files.find(file => file.source?.type === 'inline' && file.name === 'reference-1.png' &&
-    file.uri?.startsWith('data:image/png;base64,'));
-  assert.ok(image, 'Missing original image.');
-  return countFixtureDoors(Buffer.from(image.uri.split(',', 2)[1], 'base64'));
-}
-
-function fixtureCommand(available, text, images) {
-  const giving = (name, args) => { assert.ok(available.includes(name)); return { name, arguments: args }; };
-  const edit = text.includes(editPrompt);
-  if (available.includes('furniture_transcribe_card')) {
-    assert.equal(images.length, 1);
-    const raster = decodePng(Buffer.from(images[0].uri.split(',', 2)[1], 'base64'));
-    assert.ok(raster.width >= 760 && raster.height >= 360);
-    return giving('furniture_transcribe_card', {lines:['Спецификация шкафа','Корпус: белая ЛДСП, 16 мм.',
-      'Спинка: белая ХДФ, 3 мм, накладная.', 'Наполнение: одна общая полка из ЛДСП 16 мм.']});
-  }
-  assert.ok(edit || text.includes(designPrompt), 'This provider is only for the declared synthetic scenarios.');
-  if (available.includes('furniture_read_sources')) {
-    assert.ok(images.length > 3);
-    // All recognizable samples return a note; omit the drawing to exercise per-image recovery.
-    const sources = images.slice(1).map((file, pos) => {
-      const bytes = Buffer.from(file.uri.split(',', 2)[1], 'base64');
-      const card = bytes.equals(specification.buffer), swatch = bytes.equals(finish.buffer);
-      if (!swatch && !card) assert.equal(decodePng(bytes).width, 96);
-      return { image: pos + 2, note: { role: card ? 'specification' : swatch ? 'appearance' : 'detail',
-        subject: card ? 'Спецификация шкафа' : 'Образец отделки', layout: [], measured: [], uncertainty: [],
-        requirements: card ? ['Одна общая полка из ЛДСП 16 мм', 'Белая накладная ХДФ 3 мм'] : ['МДФ Антрацит 18 мм'],
-      } };
-    });
-    return giving('furniture_read_sources', { sources });
-  }
-  if (available.includes('furniture_read_reference')) return giving('furniture_read_reference', {
-    subject: 'Шкаф с распашными фасадами', mounting: 'floor', coverage: 'single-full',
-    drawers: 0, doors: photoCount(images), drawerArrangement: 'unclear', frontMachining: 'none',
-    ringsPerFront: 0, handles: 'none', widthToHeight: null, carcass: 'laminated-board', front: 'laminated-board',
-    hardware: [], observations: ['По рисунку различимы стыки между отдельными распашными фасадами.'],
-    allowScaleEstimate: false, wantsDesign: true,
+function fixturePerception(text, files) {
+  assert.ok(text.includes(designPrompt), 'Only the synthetic create brief is accepted by this provider.');
+  assert.ok(files.length >= 3, 'The source set must include the drawing, finish and specification.');
+  const images = files.map((file, index) => {
+    const match = /^data:(image\/(?:png|jpeg));base64,([a-z\d+/=]+)$/iu.exec(file.uri ?? '');
+    assert.ok(match && file.source?.type === 'inline', 'Expected an actual attached raster.');
+    const [, mime, base64] = match;
+    assert.equal(file.name, 'reference-' + (index + 1) + (mime === 'image/png' ? '.png' : '.jpg'));
+    return Buffer.from(base64, 'base64');
   });
-  if (available.includes('furniture_compare_geometry')) {
-    const ids = [...new Set([...text.matchAll(/Целевое изображение №(\d+)/gu)].map(match => Number(match[1])))];
-    if (!ids.length) return giving('furniture_compare_geometry', { matches: true, differences: [] });
-    assert.ok(images.length >= ids.length + 1, 'The comparison needs originals and a CAD projection.');
-    assert.ok(images.at(-1).uri?.startsWith('data:image/png;base64,'), 'The real CAD projection must be a PNG.');
-    if (ids.length === 1) return giving('furniture_compare_geometry', { comparison: 'compared', differences: [] });
-    return giving('furniture_compare_geometry', { views: ids.map(image => ({ image, comparison: 'compared', differences: [] })) });
-  }
-  if (available.includes('furniture_read_source')) {
-    assert.equal(images.length, 1, 'Read each original in its own context.');
-    const bytes = Buffer.from(images[0].uri.split(',', 2)[1], 'base64');
-    if (bytes.equals(finish.buffer)) return giving('furniture_read_source', {
-      role: 'appearance', subject: 'Образец отделки фасада', layout: [], requirements: ['МДФ Антрацит 18 мм'], measured: [], uncertainty: [],
-    });
-    if (bytes.equals(specification.buffer)) return giving('furniture_read_source', {
-      role: 'specification', subject: 'Спецификация шкафа', layout: [], measured: [], uncertainty: [],
-      requirements: ['Белая ЛДСП 16 мм', 'Белая накладная ХДФ 3 мм', 'Одна общая полка из ЛДСП 16 мм'],
-    });
-    const raster = decodePng(bytes);
-    if (raster.width === 96 && raster.height === 64) return giving('furniture_read_source', {
-      role: 'detail', subject: 'Фрагмент отделки', layout: [], requirements: ['Матовая тёмная поверхность'], measured: [], uncertainty: [],
-    });
-    photoCount(images);
-    // A completed provider call with unusable arguments must not discard the drawing.
-    return giving('furniture_read_source', {
-      layout: null, measured: [{ mm: 'unreadable' }],
-    });
-  }
-  if (edit) {
-    const params = { width: 800, shelves: 2 };
-    if (available.includes('furniture_edit_objects')) return giving('furniture_edit_objects', {
-      operations: [{ action: 'setParameters', target: { kind: 'module', id: module.id }, params }],
-    });
-    if (available.includes('furniture_edit_selection')) return giving('furniture_edit_selection', {
-      changes: [{ action: 'setParameters', kind: 'module', ids: [module.id], params }],
-    });
-    return giving('furniture_apply', { text: 'Ширина изменена, добавлена полка.', modules: [{ id: module.id, ...params }] });
-  }
-  const doors = photoCount(images);
-  if (available.includes('furniture_apply')) return giving('furniture_apply', {
-    text: 'Собран шкаф по эскизу.', modules: [{ ...module, doors }],
-  });
-  return giving('furniture_build_casework', { id: module.id, name: module.name, width: 600, height: 720, depth: 400,
-    bottomAboveFloor: 0, drawerCount: 0, drawerLayout: 'stacked', doors, shelves: 1,
-    bodyMaterialId: module.boardMaterial, frontMaterialId: module.frontMaterial });
+  const drawing = wardrobeSketchGeometry(images[0]);
+  const expected = wardrobeReferences(drawing.count, images.length);
+  assert.ok(images.every((image, index) => image.equals(expected[index].buffer)),
+    'Every original synthetic reference must arrive in its uploaded order.');
+  return { name: perception, arguments: {
+    visualImage: 1,
+    sources: images.map((_, index) => ({ image: index + 1, role: index === 0 ? 'drawing' : index === images.length - 1 ? 'specification' : 'detail' })),
+    blocks: [{ id: 'wardrobe', name: 'Шкаф по эскизу', kind: 'cabinet', bbox: drawing.bbox,
+      dimensions: { widthMm: 600, heightMm: 720, depthMm: 400 },
+      faces: [{ kind: 'door', bbox: drawing.faces, count: drawing.count, repeat: 'x' }],
+    }],
+    accessories: [], finishes: { body: 'Белая ЛДСП 16 мм', front: 'МДФ Антрацит 18 мм' },
+    inventory: { shelves: 1, drawers: 0, flaps: 0 },
+  } };
 }
 
 function action(body) {
@@ -107,10 +44,9 @@ function action(body) {
   const wire = lines.pop();
   assert.ok(wire?.startsWith(marker), 'No typed CAD tool contract.');
   const tools = JSON.parse(wire.slice(marker.length));
-  assert.ok(Array.isArray(tools) && tools.length && tools.every(tool =>
-    typeof tool.name === 'string' && /^furniture_[a-z_]+$/u.test(tool.name) &&
-    typeof tool.parameters === 'object' && tool.parameters !== null));
-  return fixtureCommand(tools.map(tool => tool.name), lines.join('\n'), body.files ?? []);
+  assert.ok(Array.isArray(tools) && tools.length === 1 && tools[0].name === perception &&
+    typeof tools[0].parameters === 'object' && tools[0].parameters !== null, 'The fixture only supplies the selected perception tool.');
+  return fixturePerception(lines.join('\n'), body.files ?? []);
 }
 
 async function readJson(request) {

@@ -1,3 +1,5 @@
+import type { WebTurnExecution } from '@bazis/web-model';
+
 type Model = typeof import('@bazis/web-model');
 type Compile = Model['compileWebModel'];
 type Compiled = Awaited<ReturnType<Compile>>;
@@ -42,7 +44,7 @@ export interface Upload {
 export type History = Array<{ role: 'assistant' | 'user'; text: string }>;
 export type WorkRequest =
   | { kind: 'demo'; text: string; spec?: WebSpec }
-  | { kind: 'chat'; text: string; modelId?: string; modelName?: string; referenceMode?: ReferenceMode; retryGeneration?: number }
+  | { kind: 'chat'; text: string; modelId?: string; modelName?: string; referenceMode?: ReferenceMode; retryGeneration?: number; execution?: WebTurnExecution }
   | { kind: 'rebuild'; text: string; baseRevisionId: string }
   | { kind: 'material'; text: string; baseRevisionId: string; fromId: string; toId: string };
 
@@ -65,8 +67,8 @@ export interface Artifact {
 }
 
 export type Outcome =
-  | { status: 'ready'; text: string; artifact?: Artifact }
-  | { status: 'clarify'; text: string }
+  | { status: 'ready'; text: string; artifact?: Artifact; execution?: WebTurnExecution }
+  | { status: 'clarify'; text: string; execution?: WebTurnExecution }
   | { status: 'failed'; error: string };
 
 export interface WebRuntime {

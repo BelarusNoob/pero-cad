@@ -1,9 +1,10 @@
 import { materialOptions, type WebSpec } from './spec.js';
+import { printedSheetStock } from './fast-stock.js';
 import { storageCompositionSchema } from './storage-composition.js';
 import type { SourceNote } from './reference-context.js';
 
 type Role = 'boardMaterial' | 'frontMaterial';
-export type StorageOrder = Partial<Record<Role,string>> & {
+export type StorageOrder = Partial<Record<Role | 'backMaterial',string>> & {
   exteriorMatchesFront: boolean; pushDrawer: boolean; pushFlap: boolean; edgeMirrorPull:boolean; brand?:string;
   lowerOutsideHeights:{owner:string;mm:number}[];
 };
@@ -16,6 +17,18 @@ export function storageOrder(brief: string, notes: readonly SourceNote[]): Stora
   const evidence = [brief, ...(cards.length===1 ? [...cards[0].requirements,...cards[0].layout] : [])];
   const options=materialOptions().filter(m=>m.kind==='board' || m.kind==='front');
   const found: Record<Role,Set<string>>={boardMaterial:new Set(),frontMaterial:new Set()};
+  const printed = {boardMaterial:new Set<string>(), frontMaterial:new Set<string>(), backMaterial:new Set<string>()};
+  for (const line of [brief,...cards.flatMap(card=>card.requirements)].flatMap(text=>text.split(/[;\n]|\.(?!\d)/u))) {
+    const row=/(?:^|\s)(корпус|фасад(?:ы)?|спинка|задняя стенка)(?:\s*[:—–-]\s*|\s+)(.+)$/iu.exec(line);
+    if (!row) continue;
+    const role = /корпус/iu.test(row[1]) ? 'boardMaterial' : /фасад/iu.test(row[1]) ? 'frontMaterial' : 'backMaterial';
+    if (!/(?:ЛДСП|МДФ|ХДФ|MDF|HDF|EGGER)/iu.test(row[2])) continue;
+    const kinds = role === 'boardMaterial' ? ['board'] : role === 'backMaterial' ? ['back'] : ['front','board'];
+    const sku = codes(row[2]);
+    const identified = sku.length === 1 ? materialOptions().filter(item=>kinds.includes(item.kind) && codes(item.name).includes(sku[0])) : [];
+    const id = identified.length === 1 ? identified[0].id : printedSheetStock(row[2],kinds);
+    printed[role].add(id ?? 'unknown');
+  }
   const brands=new Set<string>();
   let exteriorMatchesFront=false, pushDrawer=false, pushFlap=false, edgeMirrorPull=false;
   for (const line of evidence.flatMap(s=>s.split(/[.;\n]/u))) {
@@ -46,17 +59,23 @@ export function storageOrder(brief: string, notes: readonly SourceNote[]): Stora
     const matches=options.filter(m=>codes(m.name).includes(required));
     if (matches.length===1) order[role]=matches[0].id;
   }
+  for (const role of ['boardMaterial','frontMaterial','backMaterial'] as const) {
+    const candidates=printed[role];
+    if (candidates.size===1 && !candidates.has('unknown')) order[role]=[...candidates][0];
+    if (candidates.size>1) delete order[role];
+  }
   return order;
 }
 
 /** Use unambiguous printed material codes for the very parameters that manufacture the parts. */
 export function applyStorageOrder(candidate: unknown, order: StorageOrder): unknown {
-  if (!order.boardMaterial && !order.frontMaterial && !order.pushDrawer && !order.pushFlap && !order.edgeMirrorPull &&
+  if (!order.boardMaterial && !order.frontMaterial && !order.backMaterial && !order.pushDrawer && !order.pushFlap && !order.edgeMirrorPull &&
       !order.lowerOutsideHeights.length) return candidate;
   const parsed=storageCompositionSchema.safeParse(candidate);
   if (!parsed.success) return candidate;
   const value=parsed.data;
   const primary={...(order.boardMaterial&&{boardMaterial:order.boardMaterial}),...(order.frontMaterial&&{frontMaterial:order.frontMaterial}),
+    ...(order.backMaterial&&{backMaterial:order.backMaterial}),
     ...(order.exteriorMatchesFront && order.frontMaterial && {exteriorMaterial:order.frontMaterial,plinthMaterial:order.frontMaterial})};
   value.finishes={...value.finishes,...primary};
   // A signed outside height of a lower box ends at the top face of its cap.

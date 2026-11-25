@@ -1,0 +1,201 @@
+import { describe, expect, it } from 'vitest';
+import sharp from 'sharp';
+import { compileFastCasework, type FastCaseworkView } from '../src/fast-casework.js';
+import { attachFastDrawingRods } from '../src/fast-casework-rods.js';
+import { verifyCompiledFastCasework } from '../src/fast-casework-verify.js';
+import type { FastPerception } from '../src/fast-perception.js';
+import { compileWebModel } from '../src/index.js';
+import type { SourceNote } from '../src/reference-context.js';
+import { actualInventory } from '../src/storage-inventory.js';
+
+const source: FastPerception['sources'] = [{ image: 1, role: 'drawing' }];
+it('запрашивает уточнение разметки, если модель пропустила явно указанную настенную панель', () => {
+  const layout: FastPerception = { visualImage: 1, sources: source,
+    blocks: [{ id: 'simple', kind: 'cabinet', bbox: [80, 90, 800, 940],
+      dimensions: { widthMm: 600, heightMm: 1200, depthMm: 400 }, faces: [] }], accessories: [] };
+  const note: SourceNote = { image: 2, role: 'specification', subject: 'Отделка',
+    requirements: ['Реечная панель и полка 800 × 220 × 18 мм.'], layout: [], measured: [], uncertainty: [], transcribed: true };
+  expect(() => compileFastCasework({ layout, brief: 'Собери шкаф', notes: [note] })).toThrow('По карточке требуется реечная панель');
+});
+const dimensions = { widthMm: 1240, heightMm: 1900, depthMm: 450, plinthMm: 80 };
+const front = 'board-egger-h3157-st12-16';
+const body = 'board-egger-u702-st9-16';
+const card: SourceNote = { image: 2, role: 'specification', subject: 'Материалы и размеры', layout: [], measured: [], uncertainty: [],
+  requirements: ['Корпус: ЛДСП EGGER U702 ST9.', 'Фасад: ЛДСП EGGER H3157 ST12.',
+    '2 зеркальные двери с торцевыми ручками, настенное зеркало, вешалка на 4 крючка.',
+    'Полка 500 × 210 × 20 мм.', 'Всего 3 внутренних полки, 4 штанги.', 'Фурнитура: BLUM.'] };
+const layout: FastPerception = {
+  visualImage: 1, sources: [...source, { image: 2, role: 'specification' }],
+  blocks: [{ id: 'closet', name: 'Гардероб', kind: 'composition', bbox: [100, 100, 600, 900], dimensions: { ...dimensions, sourceImage: 2 }, faces: [
+    { kind: 'door', bbox: [100, 100, 600, 232], count: 4, repeat: 'x' },
+    { kind: 'mirror', bbox: [100, 232, 350, 866], count: 2, repeat: 'x', pull: { kind: 'edge', bbox: [216, 612, 222, 818] } },
+    { kind: 'door', bbox: [350, 232, 600, 866], count: 2, repeat: 'x' },
+  ] }],
+  accessories: [
+    { id: 'backing', kind: 'slats', parentId: 'closet', bbox: [630, 260, 895, 754], count: 16, finish: 'Реечная панель, Кашемир серый' },
+    { id: 'rail', kind: 'hooks', parentId: 'backing', bbox: [640, 460, 748, 482], count: 4 },
+    { id: 'ledge', kind: 'shelf', parentId: 'backing', bbox: [635, 306, 845, 322] },
+    { id: 'mirror', kind: 'mirror', parentId: 'backing', bbox: [764, 380, 881, 701] },
+  ],
+};
+const view: FastCaseworkView = { image: 1, bounds: { left: 12, top: 30, right: 322, bottom: 505 }, ...dimensions,
+  shells: [{ leftMm: 0, rightMm: 620, widthMm: 620, clearWidthMm: 588, topMm: 1900 },
+    { leftMm: 620, rightMm: 1240, widthMm: 620, clearWidthMm: 588, topMm: 1900 }],
+  topBox: { heightMm: 350, bottomMm: 1550, clearHeightMm: 318 },
+  columns: [16, 318, 636, 938].map((leftMm, index) => ({ leftMm, rightMm: leftMm + 286,
+    bottomMm: 80, topMm: 1550, clearWidthMm: 286, shelfLevelsMm: index < 3 ? [index * 80 + 280] : [],
+    rodLevelsMm: [[1410], [850, 1350], [1370], []][index],
+  })),
+};
+
+describe('Детерминированная сборка по распознанным фасадам и чертежу', () => {
+  it('сохраняет наружный размер, вложенные числовые проёмы, материал и подвижные закрытия', () => {
+    const { spec, checks, unresolved } = compileFastCasework({ layout, views: [{ ...view, unresolved: ['Одна подпись неразборчива.'] }],
+      brief: 'Фасады и отделения по чертежу.', notes: [card] });
+    const { scene, glb } = compileWebModel(spec);
+    expect(scene.units).toBe('mm');
+    expect(glb.toString('ascii', 0, 4)).toBe('glTF');
+    expect(spec.modules.map(m => [m.x, m.width, m.height, m.depth, m.boardMaterial])).toEqual([
+      [0, 620, 1900, 450, body], [620, 620, 1900, 450, body],
+    ]);
+    expect(scene.panels.filter(panel => panel.id.includes('top-tier-divider')).map(p => p.min[1])).toEqual([1550, 1550]);
+    expect(scene.panels.filter(panel => panel.id.includes('bay-divider')).map(p => p.min[0])).toEqual([302, 922]);
+    expect(scene.panels.filter(panel => panel.role === 'front' && panel.materialId === front)).toHaveLength(6);
+    expect(scene.panels.filter(panel => panel.role === 'front').every(panel => panel.min[2] === 0)).toBe(true);
+    expect(scene.panels.filter(panel => panel.name.startsWith('Подложка · Зеркальная створка')).map(panel => panel.min[2])).toEqual([4, 4]);
+    expect(scene.motions?.filter(motion => motion.kind === 'door')).toHaveLength(8);
+    const handles = scene.solids!.filter(solid => solid.role === 'handle');
+    expect(handles).toHaveLength(2);
+    expect(handles[0].min[0]).toBeGreaterThan(265);
+    expect(handles[1].max[0]).toBeLessThan(355);
+    for (const handle of handles) {
+      const motion = scene.motions!.flatMap(item => item.tracks).find(track => track.partIds.includes(handle.id));
+      expect(motion?.type).toBe('hinge');
+      if (motion?.type === 'hinge') expect(Math.abs(motion.pivot[0] - handle.min[0])).toBeGreaterThan(250);
+    }
+    expect(scene.panels.filter(panel => panel.role === 'shelf' && panel.moduleId.startsWith('closet')).map(p => p.min[1])).toEqual([280, 360, 440]);
+    expect(actualInventory(spec)).toMatchObject({ mirrors: 2, wallMirrors: 1, hooks: 4, rods: 4, shelves: 3 });
+    expect(scene.solids!.filter(part => /^Штанга /u.test(part.name)).map(part => part.min[1] + 12.5)).toEqual([1410, 850, 1350, 1370]);
+    const wallShelf = spec.panels.find(panel => panel.name === 'Настенная полка');
+    expect(wallShelf).toMatchObject({ uSize: 500, vSize: 210, thickness: 20 });
+    const slats = scene.panels.filter(panel => /Рейка \d+$/u.test(panel.name));
+    expect(slats).toHaveLength(16);
+    expect(slats.every(panel => panel.materialId === body)).toBe(true);
+    expect(spec.groups?.some(group => group.properties?.PERO_HARDWARE_BRAND === 'BLUM')).toBe(true);
+    expect(checks.filter(check => check.label.startsWith('Чистая ширина отсека')).map(check => [check.expected, check.actual]))
+      .toEqual([[286, 286], [286, 286], [286, 286], [286, 286]]);
+    expect(checks.filter(check => check.scope === 'Настенная полка').map(check => check.actual)).toEqual([500, 210, 20]);
+    expect(checks.some(check => check.label === 'Высота цоколя' && check.actual === 80)).toBe(true);
+    expect(unresolved).toEqual(['Гардероб — Одна подпись неразборчива.']);
+
+    const drift = { ...scene, panels: scene.panels.map(panel => panel.id === 'closet-b1/side-l' ?
+      { ...panel, max: [panel.max[0] + 1, panel.max[1], panel.max[2]] as typeof panel.max } : panel) };
+    expect(() => verifyCompiledFastCasework(drift, spec, [{ id: 'closet', name: 'Гардероб', view, yaw: 0, x: 0, y: 0, z: 0,
+      width: 1240, height: 1900, depth: 450, plinth: 80, signedDepth: true, signedPlinth: true, blockIds: ['closet-b1', 'closet-b2'] }], {}))
+      .toThrow(/Чистая ширина корпуса.*в геометрии 587/u);
+  });
+
+  it('строит и переоткрывает один размерный шкаф при числовой правке 2 → 3 створки', () => {
+    const make = (count: number): FastPerception => ({ visualImage: 1, sources: source, accessories: [],
+      blocks: [{ id: 'case', kind: 'cabinet', bbox: [80, 140, 920, 880], dimensions: { widthMm: 900, heightMm: 700, depthMm: 380 },
+        faces: [{ kind: 'door', bbox: [80, 140, 920, 880], count, repeat: 'x' }] }] });
+    const before = compileFastCasework({ layout: make(2), brief: 'Две двери.' });
+    const after = compileFastCasework({ layout: make(3), brief: 'Добавь третью дверь.' });
+    const originals = compileWebModel(before.spec).scene, edited = compileWebModel(after.spec).scene;
+    expect(before.spec.panels).toHaveLength(0);
+    expect(after.spec.modules[0]).toMatchObject({ width: 900, height: 700, doors: 3 });
+    expect(originals.panels.filter(p => p.role === 'front')).toHaveLength(2);
+    expect(edited.panels.filter(p => p.role === 'front').map(p => p.max[0] - p.min[0])).toEqual([296, 296, 296]);
+    expect(edited.panels.filter(p => p.role !== 'front')).toEqual(originals.panels.filter(p => p.role !== 'front'));
+    expect(edited.motions?.filter(m => m.kind === 'door')).toHaveLength(3);
+    const widened = { ...after.spec, modules: [{ ...after.spec.modules[0], width: 1020, shelves: 2 }] };
+    const next = compileWebModel(widened).scene;
+    expect(next.panels.filter(p => p.role === 'front').map(p => p.max[0] - p.min[0])).toEqual([336, 336, 336]);
+    expect(next.panels.filter(p => p.role === 'shelf')).toHaveLength(2);
+  });
+
+  it('выдаёт обычный редактируемый модуль для отдельных одинаковых створок с общей отделкой', () => {
+    const simple: FastPerception = { visualImage: 1, sources: source, accessories: [], inventory: { shelves: 1 },
+      blocks: [{ id: 'uniform', kind: 'cabinet', bbox: [50, 100, 950, 900], dimensions: { widthMm: 630, heightMm: 810, depthMm: 390 },
+        faces: [{ kind: 'door', bbox: [53, 105, 500, 895], finish: 'front-graphite' },
+          { kind: 'door', bbox: [500, 105, 946, 895], finish: 'front-graphite' }],
+      }] };
+    const { spec } = compileFastCasework({ layout: simple, brief: 'Одна полка и две распашные двери.' });
+    expect(spec.panels).toHaveLength(0);
+    expect(spec.modules[0]).toMatchObject({ doors: 2, shelves: 1, frontMaterial: 'front-graphite' });
+    const requested = structuredClone(simple);
+    requested.blocks[0].faces[0].pull = { kind: 'edge', bbox: [480, 600, 493, 750] };
+    const custom = compileFastCasework({ layout: requested, brief: 'Две распашные двери.' });
+    expect(custom.spec.solids?.filter(part => part.role === 'handle')).toHaveLength(1);
+  });
+
+  it('восстанавливает закрывания по низким размерным проёмам и сохраняет нишу над сиденьем', () => {
+    const stepped: FastPerception = { visualImage: 1, sources: source, inventory: { drawers: 1, flaps: 2 },
+      accessories: [{ id: 'slats', parentId: 'step', kind: 'slats', bbox: [340, 100, 750, 596], count: 16 }],
+      blocks: [{ id: 'step', kind: 'composition', bbox: [100, 100, 750, 900], dimensions: { widthMm: 1300, heightMm: 1800, depthMm: 460 },
+        faces: [{ kind: 'door', bbox: [100, 100, 340, 900] },
+          { kind: 'open', bbox: [340, 180, 510, 714] },
+          { kind: 'drawer', bbox: [340, 738, 510, 872], count: 2, repeat: 'y', pull: { kind: 'push' } },
+          { kind: 'drawer', bbox: [510, 609, 750, 873], pull: { kind: 'push' } },
+        ] }] };
+    const measured: FastCaseworkView = { bounds: { left: 10, top: 10, right: 270, bottom: 370 }, widthMm: 1300, heightMm: 1800, plinthMm: 70,
+      shells: [{ leftMm: 0, rightMm: 480, widthMm: 480, topMm: 1800 },
+        { leftMm: 480, rightMm: 820, widthMm: 340, topMm: 400, sharedSides: { left: true, right: true } },
+        { leftMm: 820, rightMm: 1300, widthMm: 480, topMm: 690 }],
+      columns: [[16, 464, 1800], [480, 820, 400], [836, 1284, 690]].map(([leftMm, rightMm, topMm]) => ({
+        leftMm, rightMm, topMm, bottomMm: 70, clearWidthMm: rightMm - leftMm, shelfLevelsMm: topMm === 690 ? [400] : [],
+      })),
+    };
+    const { spec } = compileFastCasework({ layout: stepped, views: [measured], brief: 'Открывание нажатием у ящика и откидных фасадов.' });
+    expect(spec.modules.map(m => [m.width, m.height, m.plinth, m.sharedSides])).toEqual([
+      [480, 1800, 70, undefined], [340, 400, 70, { left: true, right: true }], [480, 690, 70, undefined],
+    ]);
+    expect(actualInventory(spec)).toMatchObject({ drawers: 1, flaps: 2, shelves: 0 });
+    const scene = compileWebModel(spec).scene;
+    expect(scene.panels.find(panel => panel.role === 'drawer-front')).toMatchObject({ moduleId: 'step-b2', min: [482, 72, 0] });
+    const hinged = scene.motions?.filter(motion => motion.tracks.some(track => track.type === 'hinge' && track.axis[1] === 0));
+    expect(hinged?.every(motion => motion.id.startsWith('step-b3'))).toBe(true);
+    expect(scene.groups?.filter(group => group.properties?.PERO_MECHANISM_TYPE).map(group => group.properties)).toEqual([
+      { PERO_OPENING_METHOD: 'Открывание нажатием', PERO_MECHANISM_TYPE: 'drawer-slide' },
+      { PERO_OPENING_METHOD: 'Открывание нажатием', PERO_MECHANISM_TYPE: 'flap-horizontal' },
+      { PERO_OPENING_METHOD: 'Открывание нажатием', PERO_MECHANISM_TYPE: 'flap-horizontal' },
+    ]);
+    expect(scene.panels.filter(panel => panel.moduleId === 'step-b2').every(panel => panel.max[1] <= 400)).toBe(true);
+    const backing = scene.panels.find(panel => panel.id === 'slats/panel')!;
+    expect(backing.min).toEqual([480, 400, 444]);
+    expect(backing.max).toEqual([1300, 1800, 460]);
+    expect(backing.contours?.[0].map(segment => segment.start)).toEqual([
+      [0, 0], [340, 0], [340, 290], [820, 290], [820, 1400], [0, 1400],
+    ]);
+    expect(scene.panels.filter(panel => panel.id.startsWith('slats-slat-') && panel.min[0] >= 820)
+      .every(panel => panel.min[1] === 690 && panel.max[2] <= 460)).toBe(true);
+  });
+
+  it('привязывает только полный набор изолированных круглых обозначений штанг', async () => {
+    const width = 180, height = 240;
+    const pixels = Buffer.alloc(width * height, 255);
+    for (const [cx, cy] of [[50, 54], [50, 132], [130, 76]]) {
+      for (let y = cy - 5; y <= cy + 5; y++) for (let x = cx - 5; x <= cx + 5; x++) {
+        const radius = Math.hypot(cx - x, cy - y);
+        if (radius >= 3.6 && radius <= 4.8) pixels[y * width + x] = 20;
+      }
+    }
+    // A full shelf and a filled symbol do not count as rod ends.
+    pixels.fill(20, 160 * width + 12, 160 * width + 168);
+    for (let y = 85; y < 95; y++) pixels.fill(20, y * width + 45, y * width + 55);
+    const png = await sharp(pixels, { raw: { width, height, channels: 1 } }).png().toBuffer();
+    const rect: FastCaseworkView = { bounds: { left: 10, top: 20, right: 170, bottom: 220 }, widthMm: 800, heightMm: 1000,
+      columns: [[0, 400], [400, 800]].map(([leftMm, rightMm]) => ({ leftMm, rightMm, bottomMm: 60, topMm: 1000, shelfLevelsMm: [300] })) };
+    const result = await attachFastDrawingRods(png, [rect], 3);
+    expect(result[0].columns?.map(column => column.rodLevelsMm)).toEqual([[440, 830], [720]]);
+    expect(await attachFastDrawingRods(png, [rect], 4)).toEqual([rect]);
+    expect(rect.columns?.[0].rodLevelsMm).toBeUndefined();
+  });
+
+  it('не принимает ошибочные подтверждённые пролёты и потерю видимого или подписанного предмета', () => {
+    const malformed = { ...view, columns: view.columns!.map(column => ({ ...column, clearWidthMm: column.clearWidthMm! + 18 })) };
+    expect(() => compileFastCasework({ layout, views: [malformed], brief: '', notes: [card] })).toThrow(/ширины проёмов/u);
+    const noMirror = { ...layout, accessories: layout.accessories.filter(item => item.kind !== 'mirror') };
+    expect(() => compileFastCasework({ layout: noMirror, views: [view], brief: '', notes: [card] })).toThrow(/Настенные зеркала.*в геометрии 0/u);
+  });
+});

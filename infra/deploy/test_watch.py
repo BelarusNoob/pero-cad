@@ -357,15 +357,30 @@ class RuntimeGateTests(unittest.TestCase):
 
 
 class BrowserSummaryTests(unittest.TestCase):
-    def report(self, mode="public"):
+    def report(self, mode="public", schema=1):
+        usage = {"promptTokens": 4100, "completionTokens": 600, "reasoningTokens": 150, "cachedTokens": 0}
+
+        def totals(calls):
+            return {"calls": calls, "callsWithUsage": calls, **{key: value * calls for key, value in usage.items()}}
+
         def phase(number, width, shelves, leaves):
-            return {"revision": {"id": f"revision-{number}", "number": number},
+            proof = {"revision": {"id": f"revision-{number}", "number": number},
                     "artifacts": {"dimensions": [width, 720, 400], "leaves": leaves, "shelves": shelves},
                     "providerCalls": [{"providerId": "opencode-go", "modelId": "glm-5.3-flash", "stage": "planning",
                                        "status": "completed", "validation": "command-validated"}]}
+            if schema == 2:
+                proof.update(elapsedToB3dMs=4800 if number == 1 else 350, tokenUsage=totals(2 - number),
+                             downloadableB3d={"bytes": 2500, "sha256": f"{number:064x}"})
+                proof["artifacts"]["b3d"] = dict(proof["downloadableB3d"])
+                if number == 1:
+                    proof["providerCalls"][0].update(stage="reference", operation="furniture_perceive_casework", durationMs=3500,
+                                                     usage=dict(usage))
+                else:
+                    proof.update(providerCalls=[], execution="local-parameters")
+            return proof
 
-        return {
-            "schema": 1, "origin": "https://cad.peromebel.by", "status": "passed",
+        report = {
+            "schema": schema, "origin": "https://cad.peromebel.by", "status": "passed",
             "mode": mode, "releaseDigest": release("a")["web"].split("@")[1],
             "cases": [
                 {"status": "passed", "editRequested": True, "expectedLeaves": count, "firstRevisionPreserved": True,
@@ -373,12 +388,56 @@ class BrowserSummaryTests(unittest.TestCase):
                 for count in ((2,) if mode == "mini" else (2, 3))
             ],
         }
+        if schema == 2:
+            report["tokenUsage"] = totals(len(report["cases"]))
+            for case in report["cases"]:
+                case["tokenUsage"] = totals(1)
+        return report
 
     def test_expected_glm_cases_pass_full_and_mini(self):
         for mode in ("public", "mini"):
             verify_acceptance(self.report(mode), release("a"), mode)
+            verify_acceptance(self.report(mode, schema=2), release("a"), mode)
         with self.assertRaisesRegex(ReleaseError, "expected release"):
             verify_acceptance(self.report(), release("b"), "public")
+
+    def test_fast_create_requires_named_reference_and_real_measured_usage(self):
+        for key, bad in (("operation", "other"), ("stage", "planning"), ("validation", "response-completed")):
+            with self.subTest(key=key):
+                report = self.report("mini", schema=2)
+                report["cases"][0]["create"]["providerCalls"][0][key] = bad
+                with self.assertRaisesRegex(ReleaseError, "validated furniture perception"):
+                    verify_acceptance(report, release("a"), "mini")
+        for key, bad in (("durationMs", "1"), ("usage", {"promptTokens": 19, "completionTokens": 0})):
+            report = self.report("mini", schema=2)
+            report["cases"][0]["create"]["providerCalls"][0][key] = bad
+            with self.assertRaisesRegex(ReleaseError, "provider duration or tokens"):
+                verify_acceptance(report, release("a"), "mini")
+
+    def test_fast_edit_requires_zero_calls_and_an_explicit_local_method(self):
+        report = self.report(schema=2)
+        case = report["cases"][1]
+        case["edit"]["execution"] = "remote"
+        with self.assertRaisesRegex(ReleaseError, "local parameter change"):
+            verify_acceptance(report, release("a"), "public")
+        case["edit"]["execution"] = "local-parameters"
+        case["edit"]["providerCalls"] = case["create"]["providerCalls"]
+        with self.assertRaisesRegex(ReleaseError, "zero model calls"):
+            verify_acceptance(report, release("a"), "public")
+
+    def test_fast_measured_report_totals_and_download_matches_native_artifact(self):
+        report = self.report("mini", schema=2)
+        report["tokenUsage"]["promptTokens"] += 1
+        with self.assertRaisesRegex(ReleaseError, "token totals differ"):
+            verify_acceptance(report, release("a"), "mini")
+        report = self.report("mini", schema=2)
+        report["cases"][0]["edit"]["downloadableB3d"]["sha256"] = "f" * 64
+        with self.assertRaisesRegex(ReleaseError, "timed published B3D download"):
+            verify_acceptance(report, release("a"), "mini")
+        report = self.report("mini", schema=2)
+        report["cases"][0]["create"]["elapsedToB3dMs"] = 200
+        with self.assertRaisesRegex(ReleaseError, "timed published B3D download"):
+            verify_acceptance(report, release("a"), "mini")
 
     def test_full_rejects_duplicate_images_and_extra_cases(self):
         report = self.report()

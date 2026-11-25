@@ -22,6 +22,9 @@ BACKUP_ROOT = Path(BACKUP_ROOT_NAME)
 TARGET_CATALOG = Path('/opt/pero-cad/textures')
 PRIMARY = ('web_projects', 'web_turns', 'web_attachments', 'web_revisions')
 RECEIPTS = 'web_model_receipts'
+RECEIPT_TELEMETRY = ('operation', 'duration_ms', 'prompt_tokens', 'completion_tokens', 'reasoning_tokens', 'cached_tokens')
+RECEIPT_BEFORE_TELEMETRY = 'pre-009'
+RECEIPT_WITH_TELEMETRY = '009'
 MAX_TEXTURE = 8 * 1024 * 1024
 BLOCK = 1024 * 1024
 
@@ -94,14 +97,63 @@ def artifact_check(revision_id, sha256):
     return str(uuid.UUID(revision_id)), sha256.lower()
 
 
+def table_fingerprint(table, payload):
+    return f"""(SELECT jsonb_build_object('count',count(*),'sha256',
+              encode(sha256(convert_to(coalesce(string_agg(t.id::text || '|' ||
+                encode(sha256(convert_to(({payload})::text,'UTF8')),'hex'),E'\\n' ORDER BY t.id),''),'UTF8')),'hex'))
+              FROM public.{table} t)"""
+
+
+def receipt_columns_sql():
+    return 'ARRAY[' + ','.join(sql_literal(field) for field in RECEIPT_TELEMETRY) + ']::text[]'
+
+
+def receipt_projection(source):
+    send(source, f"""
+SELECT 'PERO_RECEIPT_PROJECTION=' || to_jsonb((CASE count(*)
+  WHEN 0 THEN '{RECEIPT_BEFORE_TELEMETRY}'
+  WHEN {len(RECEIPT_TELEMETRY)} THEN '{RECEIPT_WITH_TELEMETRY}'
+  ELSE 'unsupported' END)::text)::text
+FROM pg_catalog.pg_attribute
+WHERE attrelid=to_regclass('public.{RECEIPTS}') AND attnum>0 AND NOT attisdropped
+  AND attname::text=ANY({receipt_columns_sql()});
+""")
+    projection = tagged(source, 'PERO_RECEIPT_PROJECTION')
+    if projection not in (RECEIPT_BEFORE_TELEMETRY, RECEIPT_WITH_TELEMETRY):
+        raise RuntimeError('The receipt table has an incomplete telemetry schema')
+    return projection
+
+
+def matching_snapshot(destination, actual, expected, projection):
+    expected_receipts = expected['tables'].get(RECEIPTS)
+    if actual == expected:
+        if projection != RECEIPT_BEFORE_TELEMETRY or not expected_receipts['count']:
+            return actual
+        if receipt_projection(destination) == RECEIPT_BEFORE_TELEMETRY:
+            return actual
+    actual_receipts = actual['tables'].get(RECEIPTS)
+    if (projection == RECEIPT_WITH_TELEMETRY or expected_receipts is None or actual_receipts is None or
+            actual_receipts['count'] != expected_receipts['count']):
+        return None
+    projected = {**actual, 'tables': {**actual['tables'], RECEIPTS: expected_receipts}}
+    if projected != expected:
+        return None
+    fields = ' OR '.join(f't.{field} IS NOT NULL' for field in RECEIPT_TELEMETRY)
+    payload = f"({TABLE_FIELDS[RECEIPTS]}) - {receipt_columns_sql()}"
+    send(destination, f"""
+SELECT 'PERO_LEGACY_RECEIPTS=' || jsonb_build_object(
+ 'allTelemetryNull', NOT EXISTS (SELECT 1 FROM public.{RECEIPTS} t WHERE {fields}),
+ 'fingerprint', {table_fingerprint(RECEIPTS, payload)}
+)::text;
+""")
+    legacy = tagged(destination, 'PERO_LEGACY_RECEIPTS')
+    return projected if legacy['allTelemetryNull'] is True and legacy['fingerprint'] == expected_receipts else None
+
+
 def manifest_query(tables, artifact_id=None):
     values = []
     for table in tables:
-        payload = TABLE_FIELDS[table]
-        values.extend((sql_literal(table), f"""(SELECT jsonb_build_object('count',count(*),'sha256',
-              encode(sha256(convert_to(coalesce(string_agg(t.id::text || '|' ||
-                encode(sha256(convert_to(({payload})::text,'UTF8')),'hex'),E'\\n' ORDER BY t.id),''),'UTF8')),'hex'))
-              FROM public.{table} t)"""))
+        values.extend((sql_literal(table), table_fingerprint(table, TABLE_FIELDS[table])))
     artifact = 'NULL::jsonb'
     if artifact_id is not None:
         artifact = f"""(SELECT jsonb_build_object('id',id,'projectId',project_id,'number',number,'bytes',octet_length(b3d),
@@ -177,6 +229,7 @@ SELECT 'PERO_RECEIPTS=' || (to_regclass('public.web_model_receipts') IS NOT NULL
 """)
         snapshot = tagged(source, 'PERO_SNAPSHOT')
         tables = PRIMARY + ((RECEIPTS,) if tagged(source, 'PERO_RECEIPTS') else ())
+        projection = receipt_projection(source) if RECEIPTS in tables else None
         send(source, manifest_query(tables, control[0] if control else None))
         state = tagged(source, 'PERO_MANIFEST')
         if state['unfinished']:
@@ -198,6 +251,8 @@ SELECT 'PERO_RECEIPTS=' || (to_regclass('public.web_model_receipts') IS NOT NULL
     images = sink('textures.tar', texture_archive(files))
     manifest = {'format': 1, 'capturedUtc': created, 'snapshot': state, 'textures': texture_manifest(files),
                 'files': {'data.dump': dump, 'textures.tar': images}}
+    if projection is not None:
+        manifest['receiptProjection'] = projection
     sink('manifest.json', io.BytesIO(json.dumps(manifest, indent=2, ensure_ascii=False).encode('utf-8')))
     return manifest
 
@@ -241,6 +296,9 @@ def load_archive(archive):
     tables = tuple(name for name in (*PRIMARY, RECEIPTS) if name in manifest['snapshot']['tables'])
     if set(tables) != set(manifest['snapshot']['tables']) or not set(PRIMARY).issubset(tables):
         raise RuntimeError('The archive has an unexpected table scope')
+    if 'receiptProjection' in manifest and (RECEIPTS not in tables or manifest['receiptProjection'] not in
+                                            (RECEIPT_BEFORE_TELEMETRY, RECEIPT_WITH_TELEMETRY)):
+        raise RuntimeError('The archive has an unknown receipt projection')
     artifact = manifest['snapshot'].setdefault('artifact', None)
     if artifact is not None:
         if not isinstance(artifact, dict) or not artifact_check(artifact.get('id'), artifact.get('sha256')):
@@ -269,6 +327,7 @@ def restore(archive, database):
     database = target_database(database)
     manifest, tables, textures = load_archive(archive)
     expected = manifest['snapshot']
+    projection = manifest.get('receiptProjection')
     if expected['unfinished']:
         raise RuntimeError('Unfinished turns are outside the archive scope')
     artifact_id = expected['artifact']['id'] if expected['artifact'] is not None else None
@@ -281,9 +340,10 @@ def restore(archive, database):
             extra = before['tables'].pop(RECEIPTS)
             if extra['count']:
                 raise RuntimeError('The target contains receipt data outside the archive scope')
-        if before == expected:
+        equivalent = matching_snapshot(destination, before, expected, projection)
+        if equivalent is not None:
             send(destination, 'COMMIT;')
-            return {'database': database, 'result': 'already-equivalent', 'snapshot': before}
+            return {'database': database, 'result': 'already-equivalent', 'snapshot': equivalent}
         if any(item['count'] for item in before['tables'].values()):
             raise RuntimeError('The target contains different data')
         with (archive / 'data.dump').open('rb') as data:
@@ -301,8 +361,8 @@ def restore(archive, database):
                 if proc.wait() != 0:
                     raise RuntimeError('The archive decoder failed')
         send(destination, manifest_query(tables, artifact_id))
-        restored = tagged(destination, 'PERO_MANIFEST')
-        if restored != expected:
+        restored = matching_snapshot(destination, tagged(destination, 'PERO_MANIFEST'), expected, projection)
+        if restored is None:
             raise RuntimeError('Restored content differs from the archive')
         send(destination, """DO $sequence$ BEGIN
   EXECUTE format('ALTER SEQUENCE %s RESTART WITH %s',

@@ -5,9 +5,12 @@ source_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 root=/opt/pero-cad
 for file in web.env opencode.env db.env go.env acceptance.invite; do test -s "$root/secrets/$file"; done
 python3 "$source_dir/bootstrap-secrets.py"
-install -d -m 700 "$root/deploy" "$root/state" "$root/reports"
+install -d -m 700 "$root/deploy" "$root/state" "$root/reports" "$root/migration-tools"
 for file in watch.py accept-release.sh check-provider.py check-provider.mjs verify-migrated-project.mjs; do
   install -m 700 "$source_dir/$file" "$root/deploy/$file"
+done
+for file in backup_web.py migration_schema.py migration_web.py; do
+  install -m 700 "$source_dir/$file" "$root/migration-tools/$file"
 done
 for file in compose.yaml db.compose.yaml; do install -m 600 "$source_dir/$file" "$root/$file"; done
 for file in pero-cad-watch.service pero-cad-watch.timer; do

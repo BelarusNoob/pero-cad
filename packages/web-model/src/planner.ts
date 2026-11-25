@@ -92,9 +92,11 @@ export interface WebTurnInput {
   modelId?: string;
   onActivity?: ActivityReporter;
 }
-export type WebTurnResult =
+export type WebTurnExecution = 'local-parameters' | 'fast-casework';
+export type WebTurnResult = (
   | { kind: 'answer' | 'clarify'; text: string }
-  | { kind: 'propose'; text: string; spec: WebSpec };
+  | { kind: 'propose'; text: string; spec: WebSpec }
+) & { execution?: WebTurnExecution };
 const keyId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
 const edits = z
   .object({

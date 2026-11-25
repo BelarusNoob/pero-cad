@@ -190,7 +190,8 @@ export const freeSolidSchema = z.object({
 }).strict();
 export const freeGroupSchema = z.object({
   id, name: title, parentId: id.optional(), moduleId: id.optional(),
-  properties: z.object({ PERO_OPENING_METHOD: title.optional(), PERO_HARDWARE_BRAND: title.optional() }).strict().optional(),
+  properties: z.object({ PERO_OPENING_METHOD: title.optional(), PERO_HARDWARE_BRAND: title.optional(),
+    PERO_MECHANISM_TYPE: z.enum(['drawer-slide', 'flap-horizontal']).optional() }).strict().optional(),
 }).strict();
 const partIds = z.array(z.string().trim().min(1).max(200)).min(1).max(200);
 export const motionSchema = z.object({

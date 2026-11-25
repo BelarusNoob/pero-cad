@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { countFixtureDoors, decodePng, designPrompt, sketchName, wardrobeReferences, wardrobeSketch } from './fixtures.mjs';
 import { inspectB3d, inspectGlb, inspectStudioPng } from './artifacts.mjs';
-import { acceptanceModel, releaseProbeHeaders, verifyReceipt } from './browser/driver.mjs';
+import { acceptanceModel, aggregateProviderUsage, releaseProbeHeaders, verifyReceipt } from './browser/driver.mjs';
 
 test('the rendered sketches differ in the leaf count and carry no textual answer', () => {
   const a = wardrobeSketch(2), b = wardrobeSketch(3);
@@ -47,6 +47,42 @@ test('the receipt gate requires the chosen provider and a validated planning com
 test('file magic without a real document does not pass an artifact gate', () => {
   assert.throws(() => inspectB3d(Buffer.from('BZ85'), {}), /signature/u);
   assert.throws(() => inspectGlb(Buffer.from('glTF'), {}), /header/u);
+});
+
+test('fast creation requires a single named validated perception for the exact selected model', () => {
+  const model = { id: 'opencode-go/glm-5.3-flash', provider: 'opencode-go' };
+  const call = { id: 'perception', providerId: 'opencode-go', modelId: 'glm-5.3-flash', stage: 'reference',
+    status: 'completed', validation: 'command-validated', operation: 'furniture_perceive_casework', durationMs: 1620,
+    usage: { promptTokens: 3800, completionTokens: 460, reasoningTokens: 100, cachedTokens: 0, internal: 'private' },
+    startedAt: '2026-01-01T01:00:00.000Z', finishedAt: '2026-01-01T01:00:01.620Z' };
+  const receipt = { turnId: 'turn', status: 'ready', calls: [call] };
+  const paths = verifyReceipt(receipt, 'turn', model, 'create');
+  assert.deepEqual(paths[0].usage, { promptTokens: 3800, completionTokens: 460, reasoningTokens: 100, cachedTokens: 0 });
+  assert.equal(paths[0].operation, call.operation);
+  for (const invalid of [{ ...call, modelId: 'other' }, { ...call, stage: 'planning' },
+    { ...call, validation: 'response-completed' }, { ...call, operation: 'different_operation' },
+    { ...call, usage: {} }, { ...call, durationMs: undefined }]) {
+    assert.throws(() => verifyReceipt({ ...receipt, calls: [invalid] }, 'turn', model, 'create'));
+  }
+  assert.throws(() => verifyReceipt({ ...receipt, calls: [call, call] }, 'turn', model, 'create'), /exactly one/u);
+});
+
+test('local edit requires an empty invocation ledger and the exact local execution marker', () => {
+  const model = { id: 'opencode/qa-vision', provider: 'opencode' };
+  const receipt = { turnId: 'turn', status: 'ready', execution: 'local-parameters', calls: [] };
+  assert.deepEqual(verifyReceipt(receipt, 'turn', model, 'edit'), []);
+  assert.throws(() => verifyReceipt({ ...receipt, execution: undefined }, 'turn', model, 'edit'), /local parameter/u);
+  assert.throws(() => verifyReceipt({ ...receipt, calls: [{ providerId: 'opencode' }] }, 'turn', model, 'edit'), /never invoke/u);
+});
+
+test('aggregate counters reflect all actual receipts with complete accounting', () => {
+  const first = { usage: { promptTokens: 17, completionTokens: 2, cachedTokens: 0 } };
+  const second = { usage: { promptTokens: 6, completionTokens: 4, reasoningTokens: 3, cachedTokens: 5 } };
+  assert.deepEqual(aggregateProviderUsage([first, second]),
+    { calls: 2, callsWithUsage: 2, promptTokens: 23, completionTokens: 6, cachedTokens: 5 });
+  assert.deepEqual(aggregateProviderUsage([first, {}]), { calls: 2, callsWithUsage: 1 });
+  assert.deepEqual(aggregateProviderUsage([]),
+    { calls: 0, callsWithUsage: 0, promptTokens: 0, completionTokens: 0, reasoningTokens: 0, cachedTokens: 0 });
 });
 
 test('the release probe is scoped to the exact production HTTPS origin', () => {

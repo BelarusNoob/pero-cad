@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { designPrompt, editPrompt, wardrobeReferences } from '../fixtures.mjs';
-import { inspectB3d, inspectGlb, inspectStudioPng, verifyScene } from '../artifacts.mjs';
+import { hashBytes, inspectB3d, inspectGlb, inspectStudioPng, verifyScene } from '../artifacts.mjs';
 
 const visible = locator => locator.waitFor({ state: 'visible' });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -95,19 +95,51 @@ async function selectModel(page, model) {
   assert.equal(await field.getAttribute('title'), model.name);
 }
 
-const safeCalls = calls => (calls ?? []).map(({ id, stage, providerId, modelId, status, validation, startedAt, finishedAt, errorCode }) =>
-  ({ id, stage, providerId, modelId, status, validation, startedAt, finishedAt, errorCode }));
+const tokenFields = ['promptTokens', 'completionTokens', 'reasoningTokens', 'cachedTokens'];
+const count = value => Number.isSafeInteger(value) && value >= 0;
+const safeUsage = value => Object.fromEntries(tokenFields.filter(field => count(value?.[field])).map(field => [field, value[field]]));
+const safeCalls = calls => (Array.isArray(calls) ? calls : []).map(({ id, stage, providerId, modelId, status, validation, startedAt, finishedAt, errorCode, operation, durationMs, usage }) => {
+  const tokens = safeUsage(usage);
+  return { id, stage, providerId, modelId, status, validation, startedAt, finishedAt, errorCode,
+    ...(typeof operation === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(operation) && { operation }),
+    ...(count(durationMs) && { durationMs }), ...(Object.keys(tokens).length && { usage: tokens }) };
+});
 
-export function verifyReceipt(receipt, turnId, model) {
+export function aggregateProviderUsage(calls) {
+  const measured = { calls: calls.length, callsWithUsage: calls.filter(call => Object.keys(safeUsage(call.usage)).length).length };
+  for (const field of tokenFields) {
+    if (!calls.every(call => count(call.usage?.[field]))) continue;
+    const total = calls.reduce((sum, call) => sum + call.usage[field], 0);
+    if (count(total)) measured[field] = total;
+  }
+  return measured;
+}
+
+export function verifyReceipt(receipt, turnId, model, phase = 'legacy') {
   assert.equal(receipt.turnId, turnId);
   assert.equal(receipt.status, 'ready', 'The receipt has no completed revision.');
-  assert.ok(Array.isArray(receipt.calls) && receipt.calls.length, 'No provider invocation was recorded.');
+  assert.ok(Array.isArray(receipt.calls), 'No provider invocation ledger was returned.');
+  if (phase === 'edit') {
+    assert.equal(receipt.execution, 'local-parameters', 'The edit was not confirmed as an exact local parameter change.');
+    assert.deepEqual(receipt.calls, [], 'A local parameter edit must never invoke a model.');
+    return [];
+  }
+  assert.ok(receipt.calls.length, 'No provider invocation was recorded.');
   const modelId = model.id.slice(model.provider.length + 1);
   assert.ok(receipt.calls.every(call => call.providerId === model.provider && call.modelId === modelId),
     'The provider receipt identifies a different model.');
-  const validated = receipt.calls.filter(call => call.stage === 'planning' && call.status === 'completed' &&
-    call.validation === 'command-validated');
-  assert.ok(validated.length > 0, 'No planning call completed with a validated CAD command.');
+  const fast = phase === 'create';
+  const validated = receipt.calls.filter(call => call.status === 'completed' && call.validation === 'command-validated' &&
+    (fast ? call.stage === 'reference' && call.operation === 'furniture_perceive_casework' : call.stage === 'planning'));
+  if (fast) {
+    assert.equal(receipt.calls.length, 1, 'Fast construction requires exactly one model call.');
+    assert.equal(validated.length, 1, 'No validated furniture perception was recorded.');
+    const [actual] = validated;
+    assert.ok(count(actual.durationMs), 'No measured provider duration.');
+    if (model.provider === 'opencode-go')
+      assert.ok(count(actual.usage?.promptTokens) && count(actual.usage?.completionTokens) && actual.usage.promptTokens > 0 && actual.usage.completionTokens > 0,
+        'OpenCode Go did not report input and output token counts.');
+  } else assert.ok(validated.length > 0, 'No planning call completed with a validated CAD command.');
   for (const call of validated) assert.ok(Number.isFinite(Date.parse(call.startedAt)) &&
     Date.parse(call.finishedAt) >= Date.parse(call.startedAt), 'Invalid provider timing.');
   return safeCalls(receipt.calls);
@@ -176,7 +208,7 @@ async function waitForTurn(page, apiProject, turnId, idleMs) {
   }), { apiProject, turnId, idleMs, stages });
 }
 
-async function submit(page, config, projectId, model, text, files, progress) {
+async function submit(page, config, projectId, model, text, files, progress, phase) {
   assert.equal(new URL(page.url()).origin, config.base.origin, 'The chat origin changed.');
   const apiProject = '/api/web/projects/' + projectId, path = apiProject + '/messages';
   const postRequests = [];
@@ -192,6 +224,7 @@ async function submit(page, config, projectId, model, text, files, progress) {
       await dialog.setFiles(files);
     }
     await page.getByRole('textbox', { name: 'Сообщение' }).fill(text);
+    const started = performance.now();
     const [response] = await Promise.all([responseFor(page, config.base, path, 'POST'),
       page.getByRole('button', { name: 'Отправить сообщение', exact: true }).click()]);
     assert.ok(response.ok(), 'The browser send returned HTTP ' + response.status() + '.');
@@ -200,34 +233,49 @@ async function submit(page, config, projectId, model, text, files, progress) {
     assert.ok(idPattern.test(turnId), 'No accepted turn ID.');
     progress.turnId = turnId;
     await config.record();
-    const inProgress = page.getByRole('region', { name: 'Ход работы' }).waitFor({ state: 'visible', timeout: 8000 })
+    const inProgress = phase === 'create' && page.getByRole('region', { name: 'Ход работы' }).waitFor({ state: 'visible', timeout: 8000 })
       .then(() => true, () => false);
     const activity = await waitForTurn(page, apiProject, turnId, config.idleMs);
     progress.activity = activity;
     assert.equal(postRequests.length, 1, 'One user action must send exactly one message.');
+    const { project } = await (await get(page, config.base, apiProject)).json();
+    const responseMessage = project.messages.find(message => message.id === turnId + '-reply');
+    const revision = project.revisions.find(item => item.id === responseMessage?.revisionId && item.id === project.activeRevisionId);
+    if (activity.status === 'ready' && revision?.bazis?.status === 'ready') {
+      assert.equal(safePath(config.base, revision.bazis.url).pathname, `${apiProject}/revisions/${revision.id}/bazis`,
+        'The download does not belong to the accepted project and revision.');
+      const native = await (await get(page, config.base, revision.bazis.url)).body();
+      progress.elapsedToB3dMs = Math.round(performance.now() - started);
+      assert.ok(native.length > 12 && native.subarray(0, 4).toString('ascii') === 'BZ85', 'The published download is not native B3D.');
+      progress.downloadableB3d = { bytes: native.length, sha256: hashBytes(native) };
+    }
     const receipt = await (await get(page, config.base, apiProject + '/turns/' + turnId + '/receipt')).json();
     progress.providerCalls = safeCalls(receipt.calls);
-    const { project } = await (await get(page, config.base, apiProject)).json();
+    progress.tokenUsage = aggregateProviderUsage(progress.providerCalls);
+    if (phase === 'edit' && receipt.execution === 'local-parameters') progress.execution = receipt.execution;
     assert.equal(activity.status, 'ready', 'The model did not publish a revision. ' +
       String(project.error ?? project.clarifications?.[0] ?? activity.status).slice(0, 280));
-    const responseMessage = project.messages.find(message => message.id === turnId + '-reply');
+    assert.ok(progress.downloadableB3d, 'The accepted turn never published a downloadable B3D.');
     const requestMessage = project.messages.find(message => message.id === turnId);
     assert.equal(requestMessage?.text, text);
     const attachments = requestMessage?.images ?? [];
     assert.deepEqual(attachments.map(file => file.name), files.map(file => file.name));
     for (const [index, file] of files.entries()) {
+      assert.ok(safePath(config.base, attachments[index].url).pathname.startsWith(apiProject + '/attachments/'),
+        'The attachment URL does not belong to the accepted project.');
       const saved = await (await get(page, config.base, attachments[index].url)).body();
       assert.ok(saved.equals(file.buffer), 'The stored attachment differs from ' + file.name);
     }
     progress.attachments = attachments.map(file => file.name);
-    assert.equal(responseMessage?.modelId, model.id, 'The published reply has a different model.');
+    if (phase === 'create') assert.equal(responseMessage?.modelId, model.id, 'The published reply has a different model.');
     assert.ok(idPattern.test(responseMessage?.revisionId) && responseMessage.revisionId === project.activeRevisionId,
       'The accepted turn is missing its own published revision.');
-    progress.providerCalls = verifyReceipt(receipt, turnId, model);
-    assert.ok(activity.activityEvents > 0 && activity.stages.includes('planning'), 'No live planning activity was received.');
-    assert.ok(await inProgress, 'No live activity panel appeared in the browser.');
+    verifyReceipt(receipt, turnId, model, phase);
+    if (phase === 'create') {
+      assert.ok(activity.activityEvents > 0 && activity.stages.includes('reference'), 'No live reference activity was received.');
+      assert.ok(await inProgress, 'No live activity panel appeared in the browser.');
+    }
     await page.getByRole('region', { name: 'Ход работы' }).waitFor({ state: 'hidden' });
-    const revision = project.revisions.find(item => item.id === responseMessage.revisionId);
     assert.ok(revision, 'Revision data is absent.');
     progress.revision = { id: revision.id, number: revision.number };
     return revision;
@@ -270,7 +318,7 @@ async function captureRevision(page, config, revision, expected, directory, name
   return { native, scene, data };
 }
 
-async function verifyViewer(page, base, revision, scene, directory) {
+export async function verifyViewer(page, base, revision, scene, directory) {
   const url = safePath(base, revision.glb.url);
   const [asset] = await Promise.all([responseFor(page, base, url.pathname, 'GET'), tab(page, '3D')]);
   assert.ok(asset.ok(), 'The browser did not load the published GLB.');
@@ -283,8 +331,8 @@ async function verifyViewer(page, base, revision, scene, directory) {
     .flatMap(motion => motion.tracks.flatMap(track => track.partIds)));
   const partNames = new Set(scene.panels.filter(part => doors.has(part.id)).map(part => part.name));
   const menu = page.getByRole('menu', { name: /^Действия с деталью/u });
-  let picked;
-  for (const [u, v] of [[.46,.52],[.57,.52],[.43,.4],[.65,.48],[.36,.58],[.51,.68]]) {
+  let picked, pointer;
+  for (const [u, v] of [[.46,.52],[.57,.52],[.43,.4],[.65,.48],[.36,.58],[.51,.68],[.73,.48],[.28,.52]]) {
     await page.keyboard.press('Escape');
     await page.mouse.click(x + u * width, y + v * height);
     await delay(120);
@@ -292,10 +340,15 @@ async function verifyViewer(page, base, revision, scene, directory) {
     const name = (await menu.getAttribute('aria-label'))?.slice('Действия с деталью '.length);
     if (partNames.has(name) && await menu.getByRole('menuitem', { name: 'Открыть', exact: true }).isVisible()) {
       picked = name;
+      pointer = { x: x + u * width, y: y + v * height };
       break;
     }
   }
   assert.ok(picked, 'A real pointer click did not open a door context menu.');
+  await menu.getByRole('menuitem', { name: 'Скрыть', exact: true }).click();
+  await page.getByRole('button', { name: 'Вернуть скрытые (1)', exact: true }).click();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.mouse.click(pointer.x, pointer.y);
   await menu.getByRole('menuitem', { name: 'Открыть', exact: true }).click();
   const expected = scene.motions.length;
   const status = '.model-commands [role="status"]';
@@ -311,7 +364,7 @@ async function verifyViewer(page, base, revision, scene, directory) {
   await page.getByRole('button', { name: 'Изометрия', exact: true }).click();
   await delay(500);
   await page.locator('.model-body').screenshot({ path: join(directory, 'viewer.png') });
-  return { pointerSelectedPart: picked, individualOpened: 1, totalMechanisms: expected, allOpenedAndClosed: true };
+  return { pointerSelectedPart: picked, individualOpened: 1, totalMechanisms: expected, allOpenedAndClosed: true, hiddenAndRestored: true };
 }
 
 async function verifyEstimate(page) {
@@ -345,16 +398,19 @@ async function exerciseCase(page, config, entry, model, directory) {
   await config.record();
   await selectModel(page, model);
   const original = entry.create = {};
-  const first = await submit(page, config, project, model, designPrompt, wardrobeReferences(entry.expectedLeaves, entry.referenceCount), original);
+  const first = await submit(page, config, project, model, designPrompt, wardrobeReferences(entry.expectedLeaves, entry.referenceCount), original, 'create');
   assert.equal(first.number, 1);
   const before = await captureRevision(page, config, first, { width: 600, shelves: 1, doors: entry.expectedLeaves }, directory, 'initial');
   original.artifacts = before.data;
+  assert.equal(before.data.b3d.sha256, original.downloadableB3d.sha256, 'The first UI download changed after publication.');
   const update = entry.edit = {};
-  const updated = await submit(page, config, project, model, editPrompt, [], update);
+  const updated = await submit(page, config, project, model, editPrompt, [], update, 'edit');
   assert.equal(updated.number, 2);
   assert.notEqual(updated.id, first.id);
   const after = await captureRevision(page, config, updated, { width: 800, shelves: 2, doors: entry.expectedLeaves }, directory, 'changed');
   update.artifacts = after.data;
+  assert.equal(after.data.b3d.sha256, update.downloadableB3d.sha256, 'The edited UI download changed after publication.');
+  entry.tokenUsage = aggregateProviderUsage([...original.providerCalls, ...update.providerCalls]);
   assert.deepEqual(after.data.materials, before.data.materials, 'The edit changed the cabinet materials.');
   const nextMaterials = new Map(after.scene.panels.map(panel => [panel.id, panel.materialId]));
   assert.ok(before.scene.panels.every(panel => nextMaterials.get(panel.id) === panel.materialId),
@@ -399,6 +455,7 @@ async function runCase(page, config, report, model, leaves) {
 }
 
 export async function runBrowserAcceptance(config, invite, report) {
+  report.schema = 2;
   const browser = await chromium.launch({ headless: true, executablePath: config.chrome || undefined,
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   try {
@@ -414,6 +471,7 @@ export async function runBrowserAcceptance(config, invite, report) {
       const chosen = acceptanceModel(config.mode, catalogue);
       const fixtures = config.mode === 'mini' ? [config.miniLeaves] : [2, 3];
       for (const leaves of fixtures) await runCase(page, config, report, chosen, leaves);
+      report.tokenUsage = aggregateProviderUsage(report.cases.flatMap(item => [...item.create.providerCalls, ...item.edit.providerCalls]));
       assert.equal(pageErrors, 0, 'A browser page error interrupted the acceptance run.');
       report.pageErrors = pageErrors;
     } finally {

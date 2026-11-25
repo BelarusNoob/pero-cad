@@ -1,0 +1,310 @@
+import sharp from 'sharp';
+import type { FastPerception } from './fast-perception.js';
+import type { DimensionedView } from './fast-drawing.js';
+import type { SourceNote } from './reference-context.js';
+import { specifiedStorageInventory } from './storage-inventory.js';
+import { refineSlatAppearance } from './fast-appearance-slats.js';
+
+type Box=[number,number,number,number];
+type Block=FastPerception['blocks'][number];
+type Pixels={data:Buffer;width:number;height:number};
+const clamp=(v:number,lo:number,hi:number)=>Math.max(lo,Math.min(hi,v));
+const span=(b:Box,axis:0|1)=>b[axis+2]-b[axis];
+const union=(boxes:Box[]):Box=>[Math.min(...boxes.map(b=>b[0])),Math.min(...boxes.map(b=>b[1])),Math.max(...boxes.map(b=>b[2])),Math.max(...boxes.map(b=>b[3]))];
+const valid=(b:Box)=>b[2]>b[0] && b[3]>b[1];
+function coordinates(b:Box,p:Pixels,inPixels:boolean):Box {
+  const k=[p.width,p.height,p.width,p.height];
+  return b.map((v,i)=>inPixels?Math.round(v*k[i]/1000):clamp(Math.round(v*1000/k[i]),0,1000)) as Box;
+}
+
+/** Evidence for a real, straight boundary: strength and fraction of the span supporting it. */
+function seam(p:Pixels,axis:0|1,pos:number,from:number,to:number) {
+  const limit=axis===0?p.width:p.height, cross=axis===0?p.height:p.width;
+  if(pos<3 || pos+3>=limit) return {strength:0,coverage:0};
+  from=clamp(Math.round(from),0,cross-1);to=clamp(Math.round(to),from+1,cross);
+  let sum=0,supported=0,count=0;
+  for(let i=from;i<to;i+=Math.max(1,Math.floor((to-from)/180))) {
+    const offset=(axis===0 ? i*p.width+pos : pos*p.width+i)*3, step=axis===0?3:3*p.width;
+    let evidence=0;
+    for(let c=0;c<3;c++){
+      const before=(p.data[offset-3*step+c]+p.data[offset-2*step+c])/2,
+        after=(p.data[offset+3*step+c]+p.data[offset+2*step+c])/2;
+      evidence+=Math.max(Math.abs(before-after),((before+after)/2-p.data[offset+c])*1.4)/3;
+    }
+    sum+=Math.min(70,evidence);if(evidence>=7)supported++;count++;
+  }
+  return {strength:sum/count,coverage:supported/count};
+}
+function strongest(p:Pixels,axis:0|1,lo:number,hi:number,from:number,to:number,minStrength:number,expected?:number) {
+  let best:number|undefined,bestScore=0;
+  for(let at=Math.ceil(lo);at<=Math.floor(hi);at++){
+    const e=seam(p,axis,at,from,to);
+    if(e.strength<minStrength || e.coverage<.54)continue;
+    const score=e.strength*e.coverage/(1+(expected===undefined?0:Math.abs(at-expected)*.025));
+    if(score>bestScore){bestScore=score;best=at;}
+  }
+  return best;
+}
+function snap(p:Pixels,box:Box,fraction=.04): Box {
+  const out:Box=[...box];
+  for(const axis of [0,1] as const){
+    const cross=axis===0?1:0, inset=Math.max(2,span(box,cross)*.045), radius=clamp(span(box,axis)*fraction,3,22);
+    for(const edge of [axis,axis+2]){
+      const mark=box[edge];
+      out[edge]=strongest(p,axis,mark-radius,mark+radius,box[cross]+inset,box[cross+2]-inset,7,mark)??mark;
+    }
+  }
+  return valid(out)?out:box;
+}
+function groupByDrawing(layout:FastPerception,views:readonly DimensionedView[]) {
+  if(!views.length || layout.blocks.length<=views.length)return;
+  const sorted=[...layout.blocks].sort((a,b)=>a.bbox[0]-b.bbox[0] || b.bbox[2]-a.bbox[2]);
+  const gaps:{index:number;gap:number}[]=[];let end=sorted[0].bbox[2];
+  for(let i=1;i<sorted.length;i++){gaps.push({index:i,gap:sorted[i].bbox[0]-end});end=Math.max(end,sorted[i].bbox[2]);}
+  const splits=gaps.sort((a,b)=>b.gap-a.gap).slice(0,views.length-1);
+  if(splits.some(g=>g.gap<20))return;
+  const cuts=[0,...splits.map(x=>x.index).sort((a,b)=>a-b),sorted.length];
+  const groups=views.map((_,i)=>sorted.slice(cuts[i],cuts[i+1]));
+  const boxes=groups.map(arr=>union(arr.map(b=>b.bbox)));
+  const scale=boxes.map((b,i)=>span(b,0)/views[i].widthMm);
+  if(Math.max(...scale)>Math.min(...scale)*1.28)return;
+  const mapping=new Map<string,string>();
+  layout.blocks=groups.map((parts,i)=>{
+    const base=parts.find(p=>p.dimensions?.widthMm===views[i].widthMm)??parts[0];
+    for(const sub of parts)mapping.set(sub.id,base.id);
+    return {...base,bbox:boxes[i],dimensions:{...base.dimensions,widthMm:views[i].widthMm,heightMm:views[i].heightMm,
+      ...(views[i].depthMm&&{depthMm:views[i].depthMm})},faces:parts.flatMap(p=>p.faces)};
+  });
+  for(const item of layout.accessories)item.parentId=mapping.get(item.parentId)??item.parentId;
+}
+
+/** Some visual annotations give the bounds of one repeated door. Compare both readings with the real face seams. */
+function fitRepeatedDoors(block: Block, view: DimensionedView, pixels: Pixels, bounds: Box) {
+  const columns = [...view.columns].sort((a, b) => a.leftMm - b.leftMm);
+  if (columns.length < 2) return;
+  const scale = span(bounds, 0) / view.widthMm;
+  const grid = [bounds[0], ...columns.slice(1).map((col, i) =>
+    bounds[0] + (columns[i].rightMm + col.leftMm) / 2 * scale), bounds[2]];
+  for (const face of block.faces) {
+    const count = face.count ?? 1;
+    if (count < 2 || count > columns.length || face.repeat === 'y' || !['door', 'mirror'].includes(face.kind)) continue;
+    const box = coordinates(face.bbox, pixels, true), width = span(box, 0), height = span(box, 1);
+    const y1 = box[1] + height * .14, y2 = box[3] - height * .14;
+    const line = (x: number, radius: number) => strongest(pixels, 0, x - radius, x + radius, y1, y2, 6, x);
+    // Keep an already complete run, including multiple smaller doors on a single physical cupboard.
+    if (Array.from({ length: count - 1 }, (_, i) => line(box[0] + (i + 1) * width / count, Math.max(2, width / count * .045)))
+      .every(x => x !== undefined)) continue;
+    const peers = block.faces.filter(other => other !== face).map(other => coordinates(other.bbox, pixels, true))
+      .filter(b => Math.min(b[3], box[3]) - Math.max(b[1], box[1]) > height * .58);
+    const candidates: { left: number; right: number }[] = [];
+    for (let start = 0; start + count < grid.length; start++) {
+      const left = grid[start], right = grid[start + count], cell = (right - left) / count;
+      if (Math.abs(width - cell) > .17 * cell || peers.some(b => Math.min(right, b[2]) - Math.max(left, b[0]) > .20 * cell)) continue;
+      const exemplar = grid.slice(start, start + count).some((x, offset) =>
+        Math.abs(x - box[0]) < .13 * cell && Math.abs(grid[start + offset + 1] - box[2]) < .13 * cell);
+      if (!exemplar) continue;
+      const boundaries = grid.slice(start + 1, start + count);
+      if (boundaries.some(x => line(x, Math.max(2, cell * .065)) === undefined)) continue;
+      candidates.push({ left, right });
+    }
+    if (candidates.length !== 1) continue;
+    const [{ left, right }] = candidates;
+    face.bbox = coordinates([left, box[1], right, box[3]], pixels, false);
+  }
+}
+
+function shelfSize(notes:readonly SourceNote[]) {
+  const sizes=notes.filter(n=>n.role==='specification').flatMap(n=>n.requirements.flatMap(text=>
+    [...text.matchAll(/полк\p{L}*[^.\d]{0,30}(\d+(?:[.,]\d+)?)\s*[×xх]\s*(\d+(?:[.,]\d+)?)\s*[×хx]\s*(\d+(?:[.,]\d+)?)\s*мм/giu)]
+      .map(m=>m.slice(1,4).map(v=>Number(v.replace(',','.'))))));
+  return sizes.length && sizes.every(a=>a.every((v,i)=>v===sizes[0][i])) ? sizes[0] : undefined;
+}
+function refitPull(p:Pixels,face:Box,hint:Box):Box|undefined {
+  if(span(hint,1)<span(hint,0)*2.5 || span(face,1)<45)return;
+  const cx=(hint[0]+hint[2])/2,cy=(hint[1]+hint[3])/2,h=span(face,1);
+  const lo=Math.max(face[1]+2,hint[1]-h*.22),hi=Math.min(face[3]-2,hint[3]+h*.28);
+  const margin=clamp(span(face,0)*.08,4,22);
+  let best:{score:number;box:Box}|undefined;
+  for(let x=Math.ceil(Math.max(5,cx-margin));x<=Math.min(p.width-6,cx+margin);x++){
+    let start=-1,last=-1,total=0;
+    for(let y=Math.max(2,Math.ceil(lo));y<=Math.min(p.height-2,hi+4);y++){
+      const k=(y*p.width+x)*3;
+      const contrast=[0,1,2].reduce((v,c)=>v+(p.data[k-15+c]+p.data[k+15+c])/6-p.data[k+c]/3,0);
+      if(y<=hi && contrast>12){if(start<0)start=y;last=y;total+=Math.min(70,contrast);}
+      else if(start>=0 && y-last>2) {
+        const height=last-start+1, middle=(start+last)/2;
+        // A long door seam clipped by the search window is not the pair of endpoints of a pull.
+        if(start>Math.ceil(lo)+2 && last<Math.floor(hi)-2 &&
+            height>=Math.max(12,h*.1) && height<=h*.84 && Math.abs(middle-cy)<h*.24){
+          const score=total/(1+Math.abs(cx-x)*.08+Math.abs(middle-cy)/h);
+          if(!best||score>best.score){
+            const midY=Math.round(middle), inside=clamp(Math.round(height*.25),3,20);
+            const dark=(column:number)=>{
+              if(column<5||column>=p.width-5)return false;
+              let hits=0;
+              for(let yy=midY-inside;yy<=midY+inside;yy++){
+                const i=(yy*p.width+column)*3;
+                const contrast=[0,1,2].reduce((v,c)=>v+(p.data[i-15+c]+p.data[i+15+c])/6-p.data[i+c]/3,0);
+                if(contrast>12)hits++;
+              }
+              return hits>(2*inside+1)*.7;
+            };
+            let l=x,r=x;
+            while(l>x-5 && dark(l-1))l--;
+            while(r<x+5 && dark(r+1))r++;
+            best={score,box:[l,start,r+1,last+1]};
+          }
+        }
+        start=-1;total=0;
+      }
+    }
+  }
+  return best?.box;
+}
+
+function alignLowCompartments(block:Block,view:DimensionedView,p:Pixels,bounds:Box) {
+  if(!view.plinthMm || !view.columns.length)return;
+  const sx=span(bounds,0)/view.widthMm,sy=span(bounds,1)/view.heightMm;
+  for(const col of view.columns) {
+    if(col.topMm>view.heightMm*.8) continue;
+    const left=bounds[0]+col.leftMm*sx, right=bounds[0]+col.rightMm*sx;
+    const movable=block.faces.filter(f=>{
+      const b=coordinates(f.bbox,p,true), x=(b[0]+b[2])/2;
+      return (f.kind==='drawer'||f.kind==='flap') && x>=left-2 && x<=right+2;
+    });
+    if(!movable.length || movable.some(f=>(f.count??1)>1 && f.repeat==='x'))continue;
+    const distinct=(values:number[])=>[...new Set(values)].sort((a,b)=>b-a);
+    const confirmed=col.shelves.filter(s=>s.confirmed && s.toMm>view.plinthMm! && s.toMm<col.topMm-10);
+    const splits=confirmed.filter(s=>{
+      const y=bounds[3]-s.toMm*sy, radius=clamp(span(bounds,1)*.047,7,34);
+      return strongest(p,1,y-radius,y+radius,left+4,right-4,12,y)!==undefined;
+    });
+    if(!splits.length && movable.length>1)continue;
+    const levels=distinct([col.topMm,...splits.map(s=>s.toMm),view.plinthMm]);
+    const xlo=Math.min(...movable.map(f=>f.bbox[0])),xhi=Math.max(...movable.map(f=>f.bbox[2]));
+    const ordered=[...movable].sort((a,b)=>a.bbox[1]-b.bbox[1]);
+    block.faces=block.faces.filter(f=>!movable.includes(f));
+    for(let i=1;i<levels.length;i++){
+      const source=ordered[Math.min(i-1,ordered.length-1)];
+      // The visible seam identifies which signed horizontal panel separates these exterior faces.
+      // Use its actual millimetres instead of measuring the rendered perspective in millimetres.
+      const y1=Math.round((bounds[3]-levels[i-1]*sy)*1000/p.height),y2=Math.round((bounds[3]-levels[i]*sy)*1000/p.height);
+      block.faces.push({...source,count:1,repeat:undefined,bbox:[xlo,y1,xhi,y2]});
+    }
+  }
+}
+
+function surfaceSignature(p:Pixels, b:Box):number[] {
+  const values:number[]=[];
+  for(const fraction of [.13,.32,.51,.73,.88]) {
+    const colors:[number[],number[],number[]]=[[],[],[]];
+    for(let x=1;x<=9;x++) for(const dy of [-.025,0,.025]){
+      const xx=clamp(Math.round(b[0]+span(b,0)*(.12+.76*x/10)),0,p.width-1),
+        yy=clamp(Math.round(b[1]+span(b,1)*(fraction+dy)),0,p.height-1), k=(yy*p.width+xx)*3;
+      for(let c=0;c<3;c++)colors[c].push(p.data[k+c]);
+    }
+    const [r,g,bl]=colors.map(row=>row.sort((a,b)=>a-b)[Math.floor(row.length/2)]);
+    values.push((r+g+bl)/5,r-g,g-bl);
+  }
+  return values;
+}
+function matchMirrorFinish(layout:FastPerception,p:Pixels,notes:readonly SourceNote[]) {
+  const required=specifiedStorageInventory('',notes).mirrors;
+  if(required===undefined)return;
+  const known=layout.blocks.flatMap(b=>b.faces).filter(f=>f.kind==='mirror').reduce((sum,f)=>sum+(f.count??1),0);
+  if(known<=0 || known>=required)return;
+  const dist=(a:number[],b:number[])=>a.reduce((s,v,i)=>s+Math.abs(v-b[i]),0)/a.length;
+  const candidates:{face:Block['faces'][number];score:number}[]=[];
+  for(const block of layout.blocks){
+    const mirrors=block.faces.filter(f=>f.kind==='mirror').map(f=>coordinates(f.bbox,p,true));
+    if(!mirrors.length)continue;
+    // Compare only physically neighbouring doors in the same band. Light wood in a different product is not a mirror.
+    for(const face of block.faces.filter(f=>f.kind==='door')){
+      const bounds=coordinates(face.bbox,p,true), sig=surfaceSignature(p,bounds);
+      const similar=mirrors.filter(m=>Math.abs(m[1]-bounds[1])<span(bounds,1)*.09 && Math.abs(m[3]-bounds[3])<span(bounds,1)*.09);
+      if(!similar.length)continue;
+      const score=Math.min(...similar.map(m=>dist(sig,surfaceSignature(p,m))));
+      const other=block.faces.filter(f=>f!==face && f.kind==='door' &&
+        Math.abs(f.bbox[1]-face.bbox[1])<(face.bbox[3]-face.bbox[1])*.08);
+      const wood=other.length?Math.min(...other.map(f=>dist(sig,surfaceSignature(p,coordinates(f.bbox,p,true))))):Infinity;
+      if(score<9 && score*1.35<wood) candidates.push({face,score});
+    }
+  }
+  let remaining=required-known;
+  for(const {face} of candidates.sort((a,b)=>a.score-b.score)){
+    if((face.count??1)>remaining)continue;
+    face.kind='mirror'; if(face.pull)face.pull.kind='edge';
+    remaining-=face.count??1;
+    if(!remaining)break;
+  }
+}
+
+export async function refineFacadeLayout(source:FastPerception, image:Buffer, views:readonly DimensionedView[], notes:readonly SourceNote[]) {
+  const layout=structuredClone(source), raster=await sharp(image,{limitInputPixels:40_000_000}).rotate().resize({
+    width:1500,height:1300,fit:'inside',withoutEnlargement:true}).removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true});
+  const p:Pixels={data:raster.data,width:raster.info.width,height:raster.info.height};
+  const observedShelf=shelfSize(notes);
+  groupByDrawing(layout,views);
+  const ordered=[...layout.blocks].sort((a,b)=>a.bbox[0]-b.bbox[0]);
+  for(const [index,block] of ordered.entries()){
+    const original=coordinates(block.bbox,p,true), bounds=snap(p,original,.022);
+    // A recessed plinth often makes a stronger stripe than the bottom of the product.
+    // Keep the exterior envelope distinct from this interior seam.
+    if (Math.abs(bounds[3]-original[3])>Math.max(4,span(original,1)*.015)) bounds[3]=original[3];
+    block.bbox=coordinates(bounds,p,false);
+    const view=views.length===ordered.length?views[index]:undefined;
+    if(view)fitRepeatedDoors(block,view,p,bounds);
+    const tier=view?.topBox?.heightMm??block.dimensions?.topTierMm;
+    const blockHeight=view?.heightMm??block.dimensions?.heightMm;
+    const extra:Block['faces']=[];
+    for(const face of block.faces) {
+      if(face.kind==='open')continue;
+      let measured=snap(p,coordinates(face.bbox,p,true),.025);
+      if(tier && blockHeight && span(measured,1)>span(bounds,1)*.60 && Math.abs(measured[1]-bounds[1])<span(bounds,1)*.06 &&
+          (face.kind==='door'||face.kind==='mirror')){
+        const proposed=span(bounds,1)*tier/blockHeight;
+        const y=strongest(p,1,bounds[1]+Math.max(8,proposed*.5),bounds[1]+Math.min(span(bounds,1)*.38,proposed*1.5),
+          measured[0]+3,measured[2]-3,17);
+        if(y && y>measured[1]+5){
+          extra.push({kind:'door',bbox:coordinates([measured[0],measured[1],measured[2],y],p,false),
+            ...(face.count&&{count:face.count,repeat:'x'})});
+          measured=[measured[0],y,measured[2],measured[3]];
+        }
+      }
+      face.bbox=coordinates(measured,p,false);
+      if(face.pull?.bbox){const better=refitPull(p,measured,coordinates(face.pull.bbox,p,true));if(better)face.pull.bbox=coordinates(better,p,false);}
+    }
+    block.faces.push(...extra);
+    if(view)alignLowCompartments(block,view,p,bounds);
+    const wall=layout.accessories.find(a=>a.parentId===block.id && a.kind==='slats');
+    if(wall && view?.shells.length){
+      const lower=view.shells.filter(s=>s.topMm<view.heightMm*.82);
+      const sx=(x:number)=>block.bbox[0]+x*span(block.bbox,0)/view.widthMm;
+      const sy=(y:number)=>block.bbox[3]-y*span(block.bbox,1)/view.heightMm;
+      const support=lower.filter(s=>sx(s.rightMm)>wall.bbox[0]+6 && sx(s.leftMm)<wall.bbox[2]-6);
+      if(support.length) {
+        const x1=sx(support[0].leftMm), x2=sx(support.at(-1)!.rightMm), low=sy(Math.min(...support.map(s=>s.topMm)));
+        if(Math.abs(x1-wall.bbox[0])<span(block.bbox,0)*.07 && Math.abs(x2-wall.bbox[2])<span(block.bbox,0)*.07) {
+          wall.bbox[0]=Math.round(x1); wall.bbox[2]=Math.round(x2);
+          if(Math.abs(wall.bbox[3]-low)<span(block.bbox,1)*.14)wall.bbox[3]=Math.round(low);
+          if(Math.abs(wall.bbox[1]-block.bbox[1])<span(block.bbox,1)*.04)wall.bbox[1]=block.bbox[1];
+        }
+      }
+    }
+    if(!wall || !observedShelf || layout.accessories.some(a=>a.kind==='shelf' && (a.parentId===block.id || a.parentId===wall.id)))continue;
+    const physicalWidth=view?.widthMm??block.dimensions?.widthMm;
+    if(!physicalWidth || !blockHeight)continue;
+    const wallBox=coordinates(wall.bbox,p,true);
+    const w=observedShelf[0]*span(bounds,0)/physicalWidth, thick=observedShelf[2]*span(bounds,1)/blockHeight;
+    if(w<10 || w>span(wallBox,0)*1.17)continue;
+    const x=(wallBox[0]+wallBox[2]-w)/2;
+    const y=strongest(p,1,wallBox[1]+8,wallBox[1]+span(wallBox,1)*.56,x+4,x+w-4,20);
+    if(!y)continue;
+    let id='wall-shelf-'+(index+1);
+    while([...layout.blocks,...layout.accessories].some(item=>item.id===id))id+='s';
+    layout.accessories.push({id,parentId:wall.id,kind:'shelf',bbox:coordinates([x,y-Math.max(2,thick),x+w,y],p,false),
+      depthMm:observedShelf[1],thicknessMm:observedShelf[2]});
+  }
+  matchMirrorFinish(layout,p,notes);
+  return refineSlatAppearance(layout,p,views,notes);
+}

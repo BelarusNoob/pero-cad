@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { test } from 'node:test';
 import { createFakeProvider } from './fake-provider.mjs';
-import { designPrompt, editPrompt, wardrobeSketch } from './fixtures.mjs';
+import { designPrompt, editPrompt, wardrobeReferences } from './fixtures.mjs';
 
 async function withFixture(work) {
   const server = createFakeProvider().listen(0, '127.0.0.1');
@@ -29,16 +29,18 @@ async function session(api) {
   return (await response.json()).data.id;
 }
 
-function prompt(text, name, leaves) {
+function prompt(text, name, references = []) {
   const tools = [{ name, description: 'Запрошенная операция CAD', parameters: { type: 'object' } }];
   return {
     text: text + '\nPEROCAD_TOOL_CONTRACT: ' + JSON.stringify(tools),
-    files: leaves ? [{ name: 'reference-1.png', source: { type: 'inline' },
-      uri: 'data:image/png;base64,' + wardrobeSketch(leaves).toString('base64') }] : [],
+    files: references.map(({ mimeType, buffer }, index) => ({
+      name: `reference-${index + 1}.${mimeType === 'image/png' ? 'png' : 'jpg'}`, source: { type: 'inline' },
+      uri: `data:${mimeType};base64,` + buffer.toString('base64'),
+    })),
   };
 }
 
-test('V2 fixture has a real PNG-dependent outcome after the prompt and advertises no V1 API', async () => {
+test('V2 fixture returns a single typed perception for all the attached sources in order', async () => {
   await withFixture(async api => {
     const noLegacy = await api.get('/config/providers');
     assert.equal(noLegacy.status, 404);
@@ -56,38 +58,47 @@ test('V2 fixture has a real PNG-dependent outcome after the prompt and advertise
       const endpoint = '/api/session/' + id;
       const messages = endpoint + '/message?order=desc&limit=1&type=assistant';
       assert.deepEqual((await (await api.get(messages)).json()).data, []);
-      const noImage = await api.post(endpoint + '/prompt', prompt(designPrompt, 'furniture_read_reference'));
+      const noImage = await api.post(endpoint + '/prompt', prompt(designPrompt, 'furniture_perceive_casework'));
       assert.equal(noImage.status, 422);
       await noImage.body.cancel();
       assert.deepEqual((await (await api.get(messages)).json()).data, []);
+      const refs = wardrobeReferences(leaves, leaves === 3 ? 20 : 3);
+      const wrongOrder = await api.post(endpoint + '/prompt', prompt(designPrompt, 'furniture_perceive_casework',
+        [refs[0], refs.at(-1), ...refs.slice(1, -1)]));
+      assert.equal(wrongOrder.status, 422);
+      await wrongOrder.body.cancel();
       const events = (await api.get('/api/event')).text();
-      assert.equal((await api.post(endpoint + '/prompt', prompt(designPrompt, 'furniture_read_reference', leaves))).status, 200);
+      assert.equal((await api.post(endpoint + '/prompt', prompt(designPrompt, 'furniture_perceive_casework', refs))).status, 200);
       assert.equal((await api.post('/api/experimental/session/' + id + '/wait')).status, 204);
       const reply = (await (await api.get(messages)).json()).data[0];
       assert.deepEqual(reply.model, { providerID: 'opencode', id: 'qa-vision' });
       assert.ok(reply.time.completed > 0 && reply.type === 'assistant' && reply.finish === 'stop');
       const body = JSON.parse(reply.content[0].text);
-      assert.equal(body.name, 'furniture_read_reference');
-      assert.equal(body.arguments.doors, leaves);
+      assert.equal(body.name, 'furniture_perceive_casework');
+      assert.equal(body.arguments.visualImage, 1);
+      assert.equal(body.arguments.blocks[0].faces[0].count, leaves);
+      assert.deepEqual(body.arguments.blocks[0].dimensions, { widthMm: 600, heightMm: 720, depthMm: 400 });
+      assert.equal(body.arguments.sources.length, refs.length);
+      assert.equal(body.arguments.sources.at(-1).image, refs.length);
+      assert.equal(body.arguments.sources.at(-1).role, 'specification');
+      assert.equal(body.arguments.inventory.shelves, 1);
       assert.match(await events, /session\.execution\.succeeded/u);
       assert.equal((await api.remove(endpoint)).status, 204);
     }
   });
 });
 
-test('V2 fixture returns a typed edit containing both changes', async () => {
+test('V2 fixture rejects the exact change prompt instead of simulating a local edit', async () => {
   await withFixture(async api => {
     const id = await session(api);
     const endpoint = '/api/session/' + id;
-    const reply = await api.post(endpoint + '/prompt', prompt(editPrompt, 'furniture_edit_objects'));
-    assert.equal(reply.status, 200);
-    assert.ok((await reply.json()).data.id);
-    await api.post('/api/experimental/session/' + id + '/wait');
+    for (const operation of ['furniture_edit_objects', 'furniture_perceive_casework']) {
+      const reply = await api.post(endpoint + '/prompt', prompt(editPrompt, operation, wardrobeReferences(2)));
+      assert.equal(reply.status, 422);
+      await reply.body.cancel();
+    }
     const { data } = await (await api.get(endpoint + '/message?limit=1&order=desc&type=assistant')).json();
-    const edit = JSON.parse(data[0].content[0].text);
-    assert.deepEqual(edit, { name: 'furniture_edit_objects', arguments: { operations: [
-      { action: 'setParameters', target: { kind: 'module', id: 'wardrobe' }, params: { width: 800, shelves: 2 } },
-    ] } });
+    assert.deepEqual(data, []);
     assert.equal((await api.remove(endpoint)).status, 204);
   });
 });

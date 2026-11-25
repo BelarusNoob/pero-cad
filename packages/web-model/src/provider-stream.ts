@@ -3,10 +3,10 @@ import {
   hasRateLimitCode,
   MAX_GO_RESPONSE_CHARS,
   modelOutputLimit,
-  tokenCount,
   type OutputLimitContext,
 } from './model-limit.js';
 import type { ProviderMessage } from './go.js';
+import { readProviderUsage, type ProviderUsage } from './provider-receipt.js';
 import { publicNotePrefixChars, type PublicModelProgress } from './public-progress.js';
 
 /** Decode SSE framing independently of HTTP chunks, including CRLF and multiline data. */
@@ -69,7 +69,7 @@ type WireCall = { index?: number; id?: string; function?: { name?: string; argum
 type WireChunk = {
   model?: unknown;
   error?: unknown;
-  usage?: { completion_tokens?: unknown };
+  usage?: unknown;
   choices?: {
     index?: number;
     finish_reason?: string | null;
@@ -93,6 +93,7 @@ export async function readGoStream(
   limit: OutputLimitContext = {},
   onProgress?: () => void,
   checkModel?: (model: unknown) => void,
+  onUsage?: (usage: ProviderUsage) => void,
 ): Promise<ProviderMessage> {
   const calls = new Map<number, { id: string; name: string; args: string[]; notePrefix: string }>();
   const content: string[] = [];
@@ -140,7 +141,11 @@ export async function readGoStream(
       throw modelError('PROVIDER_ERROR', 'OpenCode Go прервал передачу результата.');
     }
     checkModel?.(chunk.model);
-    reportedTokens = tokenCount(chunk.usage?.completion_tokens) ?? reportedTokens;
+    const usage = readProviderUsage(chunk.usage);
+    if (usage) {
+      reportedTokens = usage.completionTokens ?? reportedTokens;
+      onUsage?.(usage);
+    }
     const choice = chunk.choices?.find((c) => (c.index ?? 0) === 0);
     if (!choice) continue;
     const d = choice.delta;
@@ -176,10 +181,10 @@ export async function readGoStream(
         }
       }
     }
-    if (choice.finish_reason === 'length') throw modelOutputLimit(limit, output(), reportedTokens);
-    checkGoFinish(choice.finish_reason);
+    if (choice.finish_reason !== 'length') checkGoFinish(choice.finish_reason);
     if (choice.finish_reason) finish = choice.finish_reason;
   }
+  if (finish === 'length') throw modelOutputLimit(limit, output(), reportedTokens);
   if (!done && finish !== 'tool_calls' && finish !== 'stop')
     throw modelError(
       'PROVIDER_UNAVAILABLE',

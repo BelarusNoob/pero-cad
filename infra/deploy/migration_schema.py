@@ -19,6 +19,7 @@ MIGRATIONS = (
     "006_web_viewer_cache.sql",
     "007_web_model_receipts.sql",
     "008_web_release_gate.sql",
+    "009_web_receipt_telemetry.sql",
 )
 
 
