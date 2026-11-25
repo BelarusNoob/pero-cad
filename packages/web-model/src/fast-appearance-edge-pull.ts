@@ -1,5 +1,5 @@
 import type { FastPerception } from './fast-perception.js';
-import { readConstructionInstructions } from './construction-evidence.js';
+import { documentedDoorPushSides, readConstructionInstructions } from './construction-evidence.js';
 
 type Block = FastPerception['blocks'][number];
 type Face = Block['faces'][number];
@@ -295,7 +295,7 @@ function compatible(face: Face, edge: 'left' | 'right') {
     (!p.openEdge || p.openEdge === 'free' || p.openEdge === edge || p.openEdge === 'bottom' && p.evidence !== 'brief');
 }
 
-function allowsUnmarkedDoorPull(brief: string) {
+export function requestsPhotographicDoorMilling(brief: string) {
   if (/без\s+фрезеровк|не\s+фрезеру|\bno\s+milling\b/iu.test(brief)) return false;
   const demand = readConstructionInstructions(brief).pulls.filter(pull => pull.target !== 'drawers').at(-1);
   if (demand) return demand.milling !== 'face-groove' && (!demand.openEdge || demand.openEdge === 'free');
@@ -305,60 +305,107 @@ function allowsUnmarkedDoorPull(brief: string) {
     !drawerPull.test(clause) && !/(?:^|\s)не\s/iu.test(clause));
 }
 
-/** Keep existing measurements on ambiguous pairs, including when a per-leaf line could shorten the grip. */
+/** Contrast on an independently located handle or groove, with its own background on both sides. */
+function visiblePullMark(p: Pixels, box: Box) {
+  const vertical = height(box) >= width(box), axis = vertical ? 0 : 1;
+  const thickness = box[axis + 2] - box[axis], across = axis === 0 ? p.width : p.height, along = axis === 0 ? p.height : p.width;
+  if (thickness < 2 || box[axis] < 4 || box[axis + 2] + 4 >= across || box[1 - axis] < 0 || box[3 - axis] > along) return false;
+  const lo = box[1 - axis], hi = box[3 - axis], stride = Math.max(1, Math.floor((hi - lo) / 50));
+  const sample = vertical ? (a: number, b: number) => luma(p, a, b) : (a: number, b: number) => luma(p, b, a);
+  let rows = 0, hits = 0;
+  for (let s = lo + Math.floor((hi - lo) * .12); s < hi - Math.floor((hi - lo) * .12); s += stride) {
+    const first = sample(box[axis] - 3, s), last = sample(box[axis + 2] + 3, s);
+    const inside = [.22, .50, .78].map(t => sample(box[axis] + Math.floor(t * thickness), s));
+    if (Math.min(first, last) - Math.min(...inside) >= 12 || Math.max(...inside) - Math.max(first, last) >= 16) hits++;
+    rows++;
+  }
+  return rows >= 3 && hits >= rows * .60;
+}
+
+function independentPull(p: Pixels, leaf: ObservedFace, meetingEdge: 'left' | 'right', channel: Box) {
+  const pull = leaf.face.pull;
+  if (!pull?.bbox || pull.kind === 'push') return false;
+  const inRelief = pull.kind !== 'recessed' && pull.form === 'projecting';
+  const elsewhere = pull.kind === 'recessed' && pull.form !== 'projecting' &&
+    (pull.milling === 'face-groove' || pull.openEdge && pull.openEdge !== 'free' && pull.openEdge !== meetingEdge);
+  if (!inRelief && !elsewhere) return false;
+  const mark = pixels(pull.bbox, p);
+  const separated = mark[2] + 2 <= channel[0] || channel[2] + 2 <= mark[0] || mark[3] + 2 <= channel[1] || channel[3] + 2 <= mark[1];
+  return separated && intersection(mark, leaf.box, 0) >= width(mark) * .70 &&
+    intersection(mark, leaf.box, 1) >= height(mark) * .70 && visiblePullMark(p, mark);
+}
+
+/** Geometry nominates the joints. Unassigned annotations cannot prevent a positive optical check. */
 export function refinePairedEdgePulls(block: Block, p: Pixels, brief = ''): Set<Face> {
   normalizeRepeatedDoorPairs(block, p, brief);
   const handled = new Set<Face>();
-  const unmarked = allowsUnmarkedDoorPull(brief);
-  // A mixed hardware brief does not assign push-to-open to either door.
-  const mixed = /фрезер|выборк|высверл/iu.test(brief) && /нажати|push[- ]to[- ]open/iu.test(brief) &&
-    !/(?:двер|створк|лев\p{L}*\s+фасад|прав\p{L}*\s+фасад)[^.;\n]{0,55}(?:нажати|push[- ]to[- ]open)|(?:нажати|push[- ]to[- ]open)[^.;\n]{0,45}(?:двер|створк)/iu.test(brief);
-  const unassignedPush = (face: Face) => mixed && face.pull?.kind === 'push' && face.pull.evidence !== 'brief';
-  const refine = (faces: Face[], left: Box, right: Box) => {
+  const required = requestsPhotographicDoorMilling(brief);
+  const pushSides = documentedDoorPushSides(brief);
+  const probe = (left: ObservedFace, right: ObservedFace) => {
+    const faces = [...new Set([left.face, right.face])];
+    const sides = [{ leaf:left, edge:'right' },{ leaf:right, edge:'left' }] as const;
     const grips = faces.flatMap(face => face.pull ? [face.pull] : []);
-    const seam = (left[2] + right[0]) / 2, leafWidth = Math.min(width(left), width(right));
-    const hints = grips.flatMap(pull => pull.bbox ? [pixels(pull.bbox, p)] : []);
-    const near = hints.filter(box => height(box) >= 2 * width(box) && Math.abs((box[0] + box[2]) / 2 - seam) <= leafWidth * .24);
-    if (hints.length ? near.length !== hints.length :
-      grips.length < faces.length && !grips.some(pull => pull.openEdge === 'free') && !(unmarked && !grips.length)) return;
-    for (const face of faces) handled.add(face);
-    const observed = measure(p, left, right, near[0], !grips.length);
+    const protectedByBrief = sides.some(({leaf,edge}) => pushSides.has(edge === 'right' ? 'left' : 'right') ||
+      leaf.face.pull?.evidence === 'brief' && !compatible(leaf.face, edge));
+    if (protectedByBrief) {
+      for (const face of faces) handled.add(face);
+      return;
+    }
+    let hint: Box | undefined;
+    if (!required) {
+      const eligible = ({leaf,edge}:typeof sides[number]) => compatible(leaf.face,edge);
+      if (!(faces.length === 1 ? sides.some(eligible) : sides.every(eligible))) return;
+      const seam = (left.box[2] + right.box[0]) / 2, leafWidth = Math.min(width(left.box), width(right.box));
+      const hints = grips.flatMap(pull => pull.bbox ? [pixels(pull.bbox,p)] : []);
+      const near = hints.filter(box => height(box) >= 2 * width(box) && Math.abs((box[0] + box[2]) / 2 - seam) <= leafWidth * .24);
+      if (hints.length ? near.length !== hints.length : grips.length < faces.length && !grips.some(pull => pull.openEdge === 'free')) return;
+      [hint] = near;
+      for (const face of faces) handled.add(face);
+    }
+    // Under a milling request the pixels alone must yield one unique, bilateral channel.
+    const observed = measure(p, left.box, right.box, hint, required);
     if (!observed) return;
-    const resolvedMixedPair=faces.length===2 && faces.some(unassignedPush);
+    if (sides.some(({leaf,edge}) => independentPull(p,leaf,edge,observed.box))) {
+      for (const face of faces) handled.add(face);
+      return;
+    }
+    return { left, right, faces, observed };
+  };
+  const apply = ({left,right,faces,observed}:NonNullable<ReturnType<typeof probe>>) => {
     // The measured channel includes both leaves and the reveal. A pull box
     // belongs to one leaf: duplicating the full channel would double its width.
     const partWidth=Math.max(1,(width(observed.box)-observed.jointWidth)/2);
     for (const [i,face] of faces.entries()) {
-      const perLeaf:Box=i===0?[left[2]-partWidth,observed.box[1],left[2],observed.box[3]]:
-        [right[0],observed.box[1],right[0]+partWidth,observed.box[3]];
+      const perLeaf:Box=i===0?[left.box[2]-partWidth,observed.box[1],left.box[2],observed.box[3]]:
+        [right.box[0],observed.box[1],right.box[0]+partWidth,observed.box[3]];
       const bbox=perLeaf.map((value,axis)=>Math.round(value*1000/(axis%2?p.height:p.width))) as Box;
-      const pull: NonNullable<Face['pull']> = face.pull ?? grips[0] ?? { kind:'recessed' };
-      const openEdge=resolvedMixedPair ? (i===0?'right':'left') : pull.evidence === 'brief' ? pull.openEdge ?? 'free' : 'free';
-      face.pull = { ...pull, kind:'recessed', bbox, milling: 'edge-open', openEdge, form: 'recess',
-        ...(pull.evidence !== 'brief' && { evidence: undefined,
-          basis: 'Эскиз: связанное расширение канала по обе стороны стыка видно на фото. Сечение выборки требует подтверждения.' }) };
+      const authored = face.pull?.evidence === 'brief' ? face.pull : undefined;
+      const openEdge = authored?.openEdge ?? (required && faces.length === 2 ? (i===0?'right':'left') : 'free');
+      face.pull = { ...authored, kind:'recessed', bbox, milling:'edge-open', openEdge, form:'recess',
+        ...(!authored && {basis:'Эскиз: связанное расширение канала по обе стороны стыка видно на фото. Сечение выборки требует подтверждения.'}) };
+      handled.add(face);
     }
   };
   for (const face of block.faces) if (face.kind === 'door' && face.count === 2 && face.repeat !== 'y' &&
-    (face.pull?.kind === 'recessed' || !face.pull && unmarked) &&
-    (compatible(face, 'left') || compatible(face, 'right'))) {
+    (required || face.pull?.kind === 'recessed')) {
     const box = pixels(face.bbox, p), center = Math.round((box[0] + box[2]) / 2);
-    refine([face], [box[0], box[1], center, box[3]], [center, box[1], box[2], box[3]]);
+    const measured=probe({face,box:[box[0],box[1],center,box[3]]},{face,box:[center,box[1],box[2],box[3]]});
+    if (measured) apply(measured);
   }
 
   const doors = block.faces.filter(face => face.kind === 'door' && (face.count ?? 1) === 1).map(face => ({ face, box: pixels(face.bbox, p) }));
   const pairs = doors.flatMap(left => doors.flatMap(right => {
     if (left === right || left.box[0] >= right.box[0] || Math.abs(left.box[2] - right.box[0]) > Math.min(width(left.box), width(right.box)) * .08 ||
-        !(compatible(left.face,'right') || unassignedPush(left.face) && right.face.pull?.kind==='recessed') ||
-        !(compatible(right.face,'left') || unassignedPush(right.face) && left.face.pull?.kind==='recessed') ||
-        !unmarked && !left.face.pull && !right.face.pull) return [];
-    const sharedHeight = Math.min(height(left.box), height(right.box));
-    return Math.abs(left.box[1] - right.box[1]) <= sharedHeight * .08 && Math.abs(left.box[3] - right.box[3]) <= sharedHeight * .08
-      ? [{ left, right }] : [];
+        !sameDoorRow(left.box,right.box)) return [];
+    return [{ left, right }];
   }));
-  for (const { left, right } of pairs) {
-    if (pairs.filter(pair => pair.left === left || pair.right === left || pair.left === right || pair.right === right).length === 1)
-      refine([left.face, right.face], left.box, right.box);
+  const unique = ({left,right}:{left:ObservedFace;right:ObservedFace}, others:typeof pairs) =>
+    others.filter(pair => pair.left === left || pair.right === left || pair.left === right || pair.right === right).length === 1;
+  const measured = (required ? pairs : pairs.filter(pair => unique(pair,pairs)))
+    .flatMap(({left,right}) => { const hit = probe(left,right); return hit ? [hit] : []; });
+  for (const hit of measured) {
+    if (unique(hit,measured)) apply(hit);
+    else for (const face of hit.faces) handled.add(face);
   }
   return handled;
 }

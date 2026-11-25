@@ -194,7 +194,6 @@ export function refineUnderSeatDrawerDatums(layout: FastPerception, image: Param
 }
 
 function groupFingerPullDoors(block: FastPerception['blocks'][number]) {
-  type Face = typeof block.faces[number];
   const candidates = block.faces.filter(face => face.kind === 'door' && (face.count ?? 1) === 1)
     .sort((a, b) => a.bbox[0] - b.bbox[0]);
   const pairs: [Face, Face, NonNullable<Face['pull']>][] = [];
@@ -204,11 +203,18 @@ function groupFingerPullDoors(block: FastPerception['blocks'][number]) {
     if (a.finish !== b.finish || Math.abs(a.bbox[2] - b.bbox[0]) > Math.min(w1, w2) * .045 ||
         Math.abs(w1 - w2) > Math.max(w1, w2) * .12 || Math.abs(a.bbox[1] - b.bbox[1]) > h * .035 ||
         Math.abs(a.bbox[3] - b.bbox[3]) > h * .035) continue;
-    if ([a, b].some(face => face.pull && face.pull.kind !== 'recessed')) continue;
-    const seam = (a.bbox[2] + b.bbox[0]) / 2;
-    const grip = [a.pull, b.pull].find(pull => pull?.kind === 'recessed' && pull.bbox &&
-      Math.abs((pull.bbox[0] + pull.bbox[2]) / 2 - seam) < Math.min(w1, w2) * .18);
-    if (grip) pairs.push([a, b, grip]);
+    const left = a.pull, right = b.pull;
+    if (left?.kind !== 'recessed' || right?.kind !== 'recessed' || left.milling !== 'edge-open' || right.milling !== 'edge-open' ||
+        !left.bbox || !right.bbox || left.form === 'projecting' || right.form === 'projecting' ||
+        (left.openEdge !== 'right' && left.openEdge !== 'free') || (right.openEdge !== 'left' && right.openEdge !== 'free') ||
+        left.evidence !== right.evidence || left.quote !== right.quote) continue;
+    const leftMouth = span(left.bbox,0), rightMouth = span(right.bbox,0);
+    const margin = Math.max(3, Math.min(w1,w2) * .06);
+    if (Math.abs(left.bbox[2] - a.bbox[2]) > margin || Math.abs(right.bbox[0] - b.bbox[0]) > margin ||
+        Math.abs(leftMouth - rightMouth) > Math.max(2, .2 * Math.max(leftMouth,rightMouth)) ||
+        Math.abs(left.bbox[1] - right.bbox[1]) > Math.max(3, .013*h) || Math.abs(left.bbox[3] - right.bbox[3]) > Math.max(3, .013*h)) continue;
+    // A repeated pair stores one section. Its shared edge must resolve independently on each leaf.
+    pairs.push([a, b, { ...left, openEdge:'free' }]);
   }
   for (const [a, b, pull] of pairs) {
     if (pairs.filter(pair => pair.includes(a) || pair.includes(b)).length !== 1) continue;

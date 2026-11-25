@@ -2,7 +2,7 @@ import sharp from 'sharp';
 import { expect, it, vi } from 'vitest';
 import { applyConstructionInstructions, applyObservedDrawerSketch, bodyReturnSketchNote, bodyReturnUnknownNote, drawerTopSketchNote,
   readConstructionInstructions } from '../src/construction-evidence.js';
-import { constructionPhotoDetails } from '../src/construction-photos.js';
+import { constructionDetailContent, constructionPhotoDetails, markConstructionReview, type ConstructionPhotoDetail } from '../src/construction-photos.js';
 import { applyConstructionReview, planConstructionReview, retainObservedConstruction } from '../src/construction-review.js';
 import { buildReviewedCasework, emptyDimensionSources, prepareCaseworkDimensions } from '../src/dimension-casework.js';
 import { compileScene } from '../src/scene.js';
@@ -116,6 +116,28 @@ it('передаёт два фрагмента в одном запросе и �
   const mapped = asCaseworkPhotoObservation(result, sizes, input.text);
   expect(mapped?.blocks[0].pockets).toEqual([expect.objectContaining({ opening: [600, 404, 875, 764], back: [637, 428, 853, 784], shape: 'inset' })]);
   expect(mapped?.accessories[0]).toMatchObject({ pocketId: 'opening', projection: 'inset' });
+});
+
+it('рисует номера поверх копии общего вида и оставляет исходные фото для независимой проверки рамок',async()=>{
+  const raster=await sharp({create:{width:400,height:500,channels:3,background:'#303030'}}).png().toBuffer();
+  const input=original('Проверь нишу и сиденье.',raster.toString('base64'));
+  const photo=readPhotoDimensions({role:'assistant',content:JSON.stringify({kind:'cabinet',overview:enclosure,cabinet:{
+    faces:[{kind:'open',bbox:[80,80,320,445]}],accessories:[{id:'pad',kind:'seat',bbox:[80,360,320,390]}]}})},sizes,'json');
+  if(photo.kind!=='cabinet')throw Error('Не распознан корпус');
+  const details:ConstructionPhotoDetail[]=[];
+  await markConstructionReview(input,sizes,photo,details);
+  expect(details).toHaveLength(1);
+  expect(details[0].markLegend).toBe('1=open, 2=seat');
+  expect(details[0].boundsPx).toEqual([0,0,400,500]);
+  expect(input.images[0].data).toBe(raster.toString('base64'));
+  const bytes=await sharp(Buffer.from(details[0].file.data,'base64')).raw().toBuffer();
+  const at=(x:number,y:number)=>bytes.subarray((y*400+x)*3,(y*400+x)*3+3);
+  expect(Math.max(...at(80,220))).toBeGreaterThan(80);
+  expect(Math.max(...at(160,220))).toBeLessThan(60);
+  expect(JSON.stringify(constructionDetailContent(details,[1]))).toContain('координаты чистого исходника 400×500');
+  const mismatched:ConstructionPhotoDetail[]=[];
+  await markConstructionReview(input,[{width:500,height:400}],photo,mismatched);
+  expect(mismatched).toEqual([]);
 });
 
 it('одним повторным осмотром дополняет только спорные bbox и сохраняет исходный кадр, поля и размеры', async () => {

@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { expect, it } from 'vitest';
-import { refineConstructionPulls, refineFacadeLayout } from '../src/fast-appearance.js';
+import { applyConstructionInstructions } from '../src/construction-evidence.js';
+import { refineConstructionDetails, refineConstructionPulls, refineFacadeLayout } from '../src/fast-appearance.js';
 import { compileFastCasework } from '../src/fast-casework.js';
 import type { FastPerception } from '../src/fast-perception.js';
 import { compileWebModel } from '../src/index.js';
@@ -9,8 +10,8 @@ import { child, exportB3dForTest, hasB3dExporter } from './b3d-test-helper.js';
 type Box = FastPerception['blocks'][number]['bbox'];
 const normalize = (box: Box) => box.map((value, axis) => Math.round(value * 1000 / (axis % 2 ? 500 : 480))) as Box;
 
-async function photograph(style: 'continuous' | 'separate' | 'seam' | 'bar' | 'flat' | 'one-sided',
-  endsAt = 468, mateBrightness = 165, horizontal: 'none' | 'continuous' | 'short' = 'none') {
+async function photograph(style: 'continuous' | 'separate' | 'seam' | 'bar' | 'flat' | 'one-sided' | 'two-channels',
+  endsAt = 468, mateBrightness = 165, horizontal: 'none' | 'continuous' | 'short' = 'none', feature?: 'inner' | 'outer' | 'third') {
   const raw = Buffer.alloc(480 * 500 * 3, 219);
   function fill([left, top, right, bottom]: Box, brightness: number) {
     for (let y = top; y < bottom; y++) raw.fill(brightness, (y * 480 + left) * 3, (y * 480 + right) * 3);
@@ -30,6 +31,17 @@ async function photograph(style: 'continuous' | 'separate' | 'seam' | 'bar' | 'f
     fill([226, 340, 235, endsAt - 4], 196);
   } else if (style === 'one-sided') {
     fill([226, 340, 239, endsAt], 106);
+  } else if (style === 'two-channels') {
+    for (const [start,end] of [[155,225],[335,410]]) {
+      fill([231,start,250,end],103);
+      fill([239,start,241,end],62);
+    }
+  }
+  if (feature === 'inner') fill([105,320,117,412],69);
+  if (feature === 'outer') fill([67,320,79,412],69);
+  if (feature === 'third') {
+    fill([411,30,413,468],77);
+    fill([413,30,469,468],171);
   }
   if (horizontal !== 'none') fill([65, 248, horizontal === 'continuous' ? 411 : 120, 251], 76);
   return sharp(raw, { raw: { width: 480, height: 500, channels: 3 } }).png().toBuffer();
@@ -66,6 +78,72 @@ it('проверяет смежные кромки при общем упоми�
   right.pull.evidence='brief';
   const signed=await refineFacadeLayout(raw,image,[],[],'Правая створка открывается от нажатия. Левая с фрезеровкой.');
   expect(signed.blocks[0].faces[1].pull?.kind).toBe('push');
+});
+
+const directBrief = 'У дверей фрезерованные захваты.';
+const mixedBrief = 'У дверей ручки фрезерованные или открывание от нажатия.';
+
+it.each([directBrief,mixedBrief])('измеряет стык даже после исчезновения противоречивого обозначения: %s', async brief => {
+  const raw=observation(false),[left,right]=raw.blocks[0].faces;
+  left.pull={kind:'push'};
+  right.pull={kind:'recessed',form:'projecting',milling:'uncertain',bbox:normalize([231,337,250,465])};
+  const observed=applyConstructionInstructions(raw,brief,{strictProjection:true});
+  expect(observed.blocks[0].faces[1].pull).toBeUndefined();
+  if (brief===mixedBrief) expect(observed.blocks[0].faces[0].pull?.kind).toBe('push');
+  const image=await photograph('continuous');
+  for (const result of [await refineFacadeLayout(raw,image,[],[],brief),
+    await refineConstructionDetails(observed,image,{brief,pulls:true})]) {
+    const stable=applyConstructionInstructions(result,brief,{checkPhotographedDoorPulls:true});
+    expect(stable.blocks[0].faces.map(f=>[f.pull?.milling,f.pull?.openEdge])).toEqual([
+      ['edge-open','right'],['edge-open','left'],
+    ]);
+  }
+});
+
+it('сохраняет конкретно назначенное открывание нажатием без метки evidence', async () => {
+  const raw=observation(false);
+  raw.blocks[0].faces[0].pull={kind:'push'};
+  delete raw.blocks[0].faces[1].pull;
+  const brief=directBrief+' Левая дверца открывается от нажатия.';
+  const normalized=applyConstructionInstructions(raw,brief,{strictProjection:true});
+  const result=await refineFacadeLayout(normalized,await photograph('continuous'),[],[],brief);
+  expect(result.blocks[0].faces.map(face=>face.pull?.kind)).toEqual(['push',undefined]);
+});
+
+it.each(['скоба','лицевой паз','отдельная левая кромка'] as const)('сохраняет подтверждённый отдельный элемент при общем ТЗ: %s', async kind => {
+  const raw=observation(false);
+  const separate=normalize(kind==='отдельная левая кромка'?[67,320,79,412]:[105,320,117,412]);
+  const [left,right]=raw.blocks[0].faces;
+  left.pull=kind==='скоба' ? {kind:'bar',form:'projecting',bbox:separate} :
+    {kind:'recessed',form:'recess',bbox:separate,milling:kind==='лицевой паз'?'face-groove':'edge-open',
+      ...(kind==='отдельная левая кромка'&&{openEdge:'left' as const})};
+  delete right.pull;
+  const image=await photograph('continuous',468,165,'none',kind==='отдельная левая кромка'?'outer':'inner');
+  const normalized=applyConstructionInstructions(raw,directBrief,{strictProjection:true});
+  const result=await refineFacadeLayout(normalized,image,[],[],directBrief);
+  const stable=applyConstructionInstructions(result,directBrief,{checkPhotographedDoorPulls:true});
+  expect(stable.blocks[0].faces.map(face=>face.pull)).toEqual([left.pull,undefined]);
+});
+
+it('две отдельные выборки вдоль стыка не сливаются по подсказке модели', async () => {
+  const raw=observation(false);
+  raw.blocks[0].dimensions={widthMm:920,heightMm:2000,depthMm:450};
+  raw.blocks[0].faces[0].pull={kind:'recessed',milling:'uncertain',bbox:normalize([232,165,248,212])};
+  delete raw.blocks[0].faces[1].pull;
+  const result=await refineFacadeLayout(raw,await photograph('two-channels'),[],[],directBrief);
+  expect(result.blocks[0].faces.every(face=>face.pull?.milling!=='edge-open')).toBe(true);
+  expect(()=>compileFastCasework({layout:result,brief:directBrief})).toThrow(/физическая выборка.*0 из 2/u);
+  const {spec}=compileFastCasework({layout:result,brief:mixedBrief});
+  expect(compileWebModel(spec).scene.panels.filter(panel=>panel.role==='front').every(panel=>!panel.milling?.length)).toBe(true);
+});
+
+it('проверяет оба стыка трёх дверей и меняет только единственную подтверждённую пару', async () => {
+  const raw=observation(false), block=raw.blocks[0];
+  block.bbox=normalize([65,30,469,468]);
+  block.faces.push({kind:'door',bbox:normalize([411,30,469,468])});
+  for (const face of block.faces) delete face.pull;
+  const result=await refineFacadeLayout(raw,await photograph('continuous',468,165,'none','third'),[],[],directBrief);
+  expect(result.blocks[0].faces.map(face=>face.pull?.openEdge)).toEqual(['right','left',undefined]);
 });
 
 it.each(['x','y'] as const)('достраивает пару до границы ниши и экспортирует две реальные выборки при входном repeat=%s', async repeat => {

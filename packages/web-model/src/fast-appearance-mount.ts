@@ -1,4 +1,5 @@
 import type { FastPerception } from './fast-perception.js';
+import { visiblePlinthJoint } from './construction-evidence.js';
 
 type Block = FastPerception['blocks'][number];
 type Box = Block['bbox'];
@@ -26,12 +27,17 @@ const chromaDistance = (a: Color, b: Color) => Math.hypot(a.red - b.red, a.green
 
 /** Locate two material boundaries in the original projected elevation. This says nothing about the hidden support. */
 function floorBand(block: Block, pixels: Raster): Box | undefined {
-  const [left, top, right, bottom] = boxInPixels(block.bbox, pixels);
-  const width = right - left, height = bottom - top;
-  if (width < 80 || height < 110 || left < 0 || right >= pixels.width) return;
+  const [outerLeft, top, outerRight, bottom] = boxInPixels(block.bbox, pixels);
+  const height = bottom - top;
+  if (height < 110) return;
   const faces = block.faces.filter(face => face.kind !== 'open').map(face => boxInPixels(face.bbox, pixels))
     .filter(box => box[3] >= bottom - height * .055 && box[3] <= bottom + height * .025);
   if (!faces.length) return;
+  // Use the lower fronts for the sampling span. A loose overview may include a wall jamb on one side.
+  const left = Math.max(outerLeft, Math.min(...faces.map(box => box[0])));
+  const right = Math.min(outerRight, Math.max(...faces.map(box => box[2])));
+  const width = right - left;
+  if (width < Math.max(80, (outerRight - outerLeft) * .60) || left < 0 || right >= pixels.width) return;
   const zones: [number[], number[]] = [[], []];
   for (let i = 2; i < 62; i++) {
     const x = Math.round(left + (i + .5) * width / 64);
@@ -44,7 +50,10 @@ function floorBand(block: Block, pixels: Raster): Box | undefined {
   for (let y = Math.max(6, frontDatum - pad); y <= Math.min(pixels.height - 8, frontDatum + pad); y++) {
     const measurements = zones.map(xs => xs.map(x => Math.abs(step(pixels, x, y, 1).light)));
     if (measurements.some(rows => rows.filter(value => value >= 10).length < rows.length * .65)) continue;
-    const strength = measurements.flat().reduce((sum, n) => sum + Math.min(42, n), 0);
+    const broad = measurements.flat().reduce((sum, n) => sum + Math.min(42, n), 0);
+    const sharp = zones.flat().reduce((sum, x) => sum + Math.min(42,
+      Math.abs(scanColor(pixels, x, y - 1, y - 1).light - scanColor(pixels, x, y, y).light)), 0);
+    const strength = broad + sharp * .35;
     if (strength > score) { upper = y; score = strength; }
   }
   if (upper < 0) return;
@@ -82,9 +91,15 @@ function floorBand(block: Block, pixels: Raster): Box | undefined {
     Math.round(n * 1000 / (i % 2 ? pixels.height : pixels.width))) as Box;
 }
 
+export function unverifiedPhotoPlinth(mount: Block['mounting']): boolean {
+  return mount?.support === 'plinth' && mount.evidence !== 'brief' && (!!mount.gap || !visiblePlinthJoint(mount.basis));
+}
+
 export function refinePhotographicMounting(layout: FastPerception, source: FastPerception, pixels: Raster) {
   for (const block of layout.blocks) {
-    if (block.dimensions?.plinthMm !== undefined || block.mounting?.gap || block.mounting?.floorBand ||
+    if (block.dimensions?.plinthMm !== undefined) continue;
+    if (block.mounting && unverifiedPhotoPlinth(block.mounting)) block.mounting = { ...block.mounting, support: 'unknown' };
+    if (block.mounting?.gap || block.mounting?.floorBand ||
         block.mounting && block.mounting.support !== 'unknown' && block.mounting.support !== 'wall') continue;
     const initial = source.blocks.find(item => item.id === block.id);
     if (!initial) continue;

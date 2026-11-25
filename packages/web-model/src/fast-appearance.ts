@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import type { FastPerception } from './fast-perception.js';
-import { refinePairedEdgePulls } from './fast-appearance-edge-pull.js';
+import { refinePairedEdgePulls, requestsPhotographicDoorMilling } from './fast-appearance-edge-pull.js';
 import { refinePhotographicMounting } from './fast-appearance-mount.js';
 import { refineUnderSeatDrawerDatums } from './fast-casework-observation.js';
 import { refinePhotoDrawerGaps } from './fast-appearance-drawer.js';
@@ -230,7 +230,8 @@ function refitPull(p:Pixels,face:Box,hint:Box,openAtEdge=false):Box|undefined {
 /** Refine existing grips and short hook rows from one raster of the original view. */
 export async function refineConstructionDetails(layout:FastPerception,image:Buffer,
   options:{pulls?:boolean;hooks?:boolean;brief?:string;notes?:readonly SourceNote[]}):Promise<FastPerception>{
-  const hasPulls=options.pulls&&layout.blocks.some(b=>b.faces.some(f=>f.pull?.kind==='recessed'));
+  const hasPulls=options.pulls&&(requestsPhotographicDoorMilling(options.brief??'')||
+    layout.blocks.some(b=>b.faces.some(f=>f.pull?.kind==='recessed')));
   const hasHooks=options.hooks&&layout.accessories.some(a=>a.kind==='hooks'&&(a.count===2||a.count===3));
   if(!image.length||!hasPulls&&!hasHooks)return layout;
   const raster=await sharp(image,{limitInputPixels:40_000_000}).rotate().resize({width:1500,height:1300,fit:'inside',withoutEnlargement:true})
@@ -483,7 +484,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   }
   matchMirrorFinish(layout,p,notes);
   if (photograph && !views.length) refineUnderSeatDrawerDatums(layout, p, brief, notes);
-  if (photograph) refineOrphanPhotoPockets(layout, p);
+  if (photograph) refineOrphanPhotoPockets(layout, p, !views.length, brief, notes);
   if(photograph)refinePhotographicShortHookRows(layout,p,{brief,notes});
   if (!views.length) refinePhotographicHookRows(layout, p, {brief,notes});
   if (photograph && !views.length) refinePhotographicMounting(layout, source, p);

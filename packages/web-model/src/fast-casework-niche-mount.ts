@@ -1,5 +1,5 @@
 import { inLoop, sample } from './contours.js';
-import { estimatePhotoFloorBand } from './fast-appearance-mount.js';
+import { estimatePhotoFloorBand, unverifiedPhotoPlinth } from './fast-appearance-mount.js';
 import type { FastCaseworkView } from './fast-casework.js';
 import type { FastPerception } from './fast-perception.js';
 import { modelError, type Scene, type ScenePanel, type WebSpec } from './spec.js';
@@ -66,7 +66,7 @@ export function resolvePhotoMount(block: Block, heightMm: number, lines: readonl
   const supportLine = newest.find(line=>authoredSupport(line)!==undefined || noLegs.test(line) || lengthFrom(line,literalPlinth)!==undefined);
   const literalSupport = supportLine && (authoredSupport(supportLine) ?? (lengthFrom(supportLine,literalPlinth)!==undefined?'plinth':undefined));
   const unreliableLegs = mount?.support==='legs' && (supportLine && noLegs.test(supportLine) || !mount.gap && mount.evidence!=='visual');
-  const declared = literalSupport || (unreliableLegs ? 'unknown' : mount?.support ?? 'unknown');
+  const declared = literalSupport || (unreliableLegs || unverifiedPhotoPlinth(mount) ? 'unknown' : mount?.support ?? 'unknown');
   const support = !literalSupport && declared==='floor' && exact!==undefined && exact>0 ? 'unknown' : declared;
   const plinthDirective = newest.find(line=>noPlinth.test(line) || lengthFrom(line,literalPlinth)!==undefined || authoredSupport(line)==='plinth');
   const suppressPlinth = plinthDirective!==undefined && noPlinth.test(plinthDirective);

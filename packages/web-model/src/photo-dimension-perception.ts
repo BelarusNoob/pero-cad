@@ -14,7 +14,7 @@ import { mentionsPhotoReference, quotedLengthMm, requestsReferenceScale, without
 import { cropPhotoScale, type ScaleCrop } from './photo-dimension-crop.js';
 import { applyConstructionInstructions, applyObservedBodyCorners, applyObservedDrawerSketch, constructionVisionGuide, constructionWire,
   frontCornerEvidence } from './construction-evidence.js';
-import { constructionDetailContent, constructionPhotoDetails, localizedConstructionDetails, type ConstructionPhotoDetail } from './construction-photos.js';
+import { constructionDetailContent, constructionPhotoDetails, localizedConstructionDetails, markConstructionReview, type ConstructionPhotoDetail } from './construction-photos.js';
 import { applyConstructionReview, planConstructionReview, retainObservedConstruction } from './construction-review.js';
 import { proposePhotoEnvelope } from './photo-dimension-scale.js';
 import { referencesFitInline } from './reference-budget.js';
@@ -592,6 +592,8 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
         if (referencesFitInline({ images }, images.map((_, index) => index + 1)))
           focal.push({ image: crop.sourceImage, boundsPx: crop.boundsPx, size: crop.size, file: crop.image });
       }
+      if(focal.length && (plan.features.includes('pocket') || plan.features.includes('drawers')))
+        await markConstructionReview(input,imageSizes,base,focal);
       if (focal.length && deadline - Date.now() >= 1000) {
         ctx.report?.({ stage: 'review', title: 'Сверяю спорные кромки и опору крупным планом' });
         retried = true;

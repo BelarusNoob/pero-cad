@@ -9,7 +9,7 @@ type Box = FastPerception['blocks'][number]['bbox'];
 const width = 500, height = 640;
 const normalized = (box: Box) => box.map((value, axis) => Math.round(value * 1000 / (axis % 2 ? height : width))) as Box;
 
-async function photograph(kind: 'rim' | 'light-only' | 'obscured') {
+async function photograph(kind: 'rim' | 'light-only' | 'obscured' | 'two' | 'paint' | 'joint' | 'shelf-toe') {
   const raw = Buffer.alloc(width * height * 3, 222);
   function fill([left, top, right, bottom]: Box, tone: number) {
     for (let y = top; y < bottom; y++) raw.fill(tone, (y * width + left) * 3, (y * width + right) * 3);
@@ -19,11 +19,20 @@ async function photograph(kind: 'rim' | 'light-only' | 'obscured') {
   for (let y = 350; y < 515; y++) {
     const value = Math.max(60, Math.round(132 - (y - 350) * .83));
     fill([308, y, 447, y + 1], value);
+    if (kind === 'paint' && y < 420) for (let x = 308; x < 447; x++)
+      raw.set([value + 52, value - 9, Math.max(0, value - 50)], 3 * (y * width + x));
   }
   if (kind !== 'light-only') {
     fill([308, 420, kind === 'obscured' ? 360 : 447, 424], 113);
     fill([308, 424, 447, 515], 52);
   }
+  if (kind === 'two') {
+    for (let y = 145; y < 215; y++) fill([308, y, 447, y + 1], Math.round(133 - (y - 145) * .86));
+    fill([308, 215, 447, 219], 112);
+    fill([308, 219, 447, 310], 52);
+  }
+  if (kind === 'joint') fill([308, 380, 447, 386], 19);
+  if (kind === 'shelf-toe') fill([308, 435, 447, 438], 100);
   fill([309, 515, 448, 537], 137);
   fill([309, 537, 448, 590], 82);
   return sharp(raw, { raw: { width, height, channels: 3 } }).png().toBuffer();
@@ -130,4 +139,115 @@ it('сохраняет раздельные или неоднозначные ф
   separate.accessories[0].bbox = normalized([308, 382, 447, 391]);
   expect((await refineFacadeLayout(separate, image, [], [])).blocks[0].pockets).toBeUndefined();
   expect((await refineFacadeLayout(withoutLinks(), await photograph('light-only'), [], [])).blocks[0].pockets).toBeUndefined();
+});
+
+function displaced(division?: number) {
+  const input = withoutLinks(), [block] = input.blocks;
+  input.accessories[0].bbox = normalized([308, 464, 447, 475]);
+  input.accessories[0].pocketId = input.accessories[2].pocketId = 'estimate';
+  input.accessories[1].bbox = normalized([308, 462, 447, 476]);
+  block.pockets = [{ id: 'estimate', shape: 'uncertain', opening: normalized([308, 470, 447, 530]) }];
+  if (division !== undefined) {
+    block.faces.splice(1, 1,
+      { kind: 'open', bbox: normalized([308, 48, 447, division]) },
+      { kind: 'open', bbox: normalized([308, division, 447, 537]) });
+  }
+  return input;
+}
+
+it.each([undefined, 470, 384])('ищет реальные границы по всему пролёту, даже при смещённой разметке и делении %s', async division => {
+  const input = displaced(division), [original] = input.blocks;
+  original.pockets!.push({ id: 'signed', shape: 'inset', evidence: 'brief', opening: normalized([327, 94, 422, 147]) });
+  input.accessories.push({ id: 'separate-shelf', parentId: original.id, kind: 'shelf', projection: 'projecting',
+    bbox: normalized([316, 447, 430, 455]), depthMm: 100 });
+  const result = await refineFacadeLayout(input, await photograph('rim'), [], []);
+  const [block] = result.blocks;
+  expect(block.faces.filter(face => face.kind === 'open')).toHaveLength(1);
+  expect(block.pockets).toHaveLength(2);
+  expect(block.pockets?.find(pocket => pocket.id === 'signed')).toEqual(original.pockets![1]);
+  const aperture = block.pockets!.find(pocket => pocket.id === 'estimate')!;
+  expect(aperture.shape).toBe('inset');
+  expect(Math.abs(aperture.opening[1] * height / 1000 - 350)).toBeLessThan(3);
+  expect(Math.abs(aperture.opening[3] * height / 1000 - 424)).toBeLessThan(3);
+  expect(result.accessories.find(part => part.kind === 'light')?.pocketId).toBe('estimate');
+  expect(result.accessories.find(part => part.id === 'separate-shelf')).toEqual(input.accessories.at(-1));
+
+  const scene = compileScene(compileFastCasework({ layout: result, brief: 'Габариты корпуса 1100 × 1700 × 420 мм.' }).spec);
+  expect(scene.panels.filter(part => part.name === 'Нижний откос кармана')).toHaveLength(2);
+  expect(scene.panels.filter(part => part.role === 'shelf')).toHaveLength(1);
+  const seat = scene.solids!.find(part => part.role === 'seat')!;
+  expect(seat.max[2]).toBeCloseTo(scene.panels.find(part => part.name === 'Передняя стенка кармана')!.min[2], 3);
+});
+
+it.each(['two', 'paint', 'light-only', 'joint'] as const)('не создаёт карман при неоднозначном или физически прерванном сигнале: %s', async kind => {
+  const input = displaced(kind === 'joint' ? 384 : 470);
+  const result = await refineFacadeLayout(input, await photograph(kind), [], []);
+  expect(result.blocks[0].pockets).toEqual(input.blocks[0].pockets);
+  expect(result.blocks[0].faces.filter(face => face.kind === 'open')).toHaveLength(2);
+});
+
+it('не объединяет открытую полосу сквозь закрытый фасад', async () => {
+  const input = displaced();
+  input.blocks[0].faces.splice(1, 1,
+    { kind: 'open', bbox: normalized([308, 48, 447, 379]) },
+    { kind: 'door', bbox: normalized([308, 379, 447, 400]) },
+    { kind: 'open', bbox: normalized([308, 400, 447, 537]) });
+  const result = await refineFacadeLayout(input, await photograph('rim'), [], []);
+  expect(result.blocks[0].pockets).toEqual(input.blocks[0].pockets);
+  expect(result.blocks[0].faces.filter(face => face.kind === 'door')).toHaveLength(2);
+});
+
+it.each(['отмечен свет', 'свет в ТЗ'] as const)('восстанавливает реальное отверстие без метки полки, когда %s', async lights => {
+  const input = displaced(470), [block] = input.blocks;
+  input.accessories = input.accessories.filter(part => part.kind !== 'shelf' && (lights === 'отмечен свет' || part.kind !== 'light'));
+  // Cabin cladding and a separate seat localize the submitted light even if it has no own box.
+  input.accessories.push({ id: 'lining', kind: 'panel', parentId: block.id, bbox: normalized([308, 48, 447, 510]) });
+  const brief = lights === 'свет в ТЗ' ? 'Габариты корпуса 1100 × 1700 × 420 мм. Подсветка LED 3000 К.' : 'Габариты корпуса 1100 × 1700 × 420 мм.';
+  const result = await refineFacadeLayout(input, await photograph('rim'), [], [], brief);
+  expect(result.blocks[0].pockets).toEqual([expect.objectContaining({ id: 'estimate', shape: 'inset' })]);
+  expect(result.accessories.filter(part => part.kind === 'light')).toHaveLength(1);
+  expect(result.accessories.filter(part => part.kind === 'shelf')).toEqual([]);
+  const scene = compileScene(compileFastCasework({ layout: result, brief }).spec);
+  expect(scene.solids?.filter(part => part.role === 'lighting')).toHaveLength(1);
+  expect(scene.panels.filter(part => part.name === 'Нижний откос кармана')).toHaveLength(1);
+  if (lights === 'свет в ТЗ') {
+    expect((await refineFacadeLayout(input, await photograph('rim'), [], [])).blocks[0].pockets).toEqual(block.pockets);
+    expect((await refineFacadeLayout(input, await photograph('light-only'), [], [], brief)).blocks[0].pockets).toEqual(block.pockets);
+  }
+});
+
+it('сохраняет подтверждённую локальную привязку прежних схем со смещённой нижней отметкой', async () => {
+  const input = withoutLinks();
+  input.accessories[0].bbox = normalized([308, 390, 447, 401]);
+  input.accessories[1].bbox = normalized([308, 344, 447, 358]);
+  const result = await refineFacadeLayout(input, await photograph('rim'), [], []);
+  const opening = result.blocks[0].pockets![0].opening;
+  expect(Math.abs(opening[3] * height / 1000 - 424)).toBeLessThan(3);
+});
+
+it('выбирает несколько пиксельно измеренных границ по локально подтверждённому свету, когда другая метка сдвинута', async () => {
+  const input = displaced(470);
+  input.accessories[0].bbox = normalized([308, 413, 447, 429]);
+  input.accessories.push({ ...input.accessories[1], id: 'checked-light', bbox: normalized([308, 347, 447, 360]) });
+  const result = await refineFacadeLayout(input, await photograph('rim'), [], []);
+  expect(result.blocks[0].pockets).toEqual([expect.objectContaining({ id: 'estimate', shape: 'inset' })]);
+  expect(result.accessories.find(part => part.id === 'checked-light')?.pocketId).toBe('estimate');
+  expect(result.accessories.find(part => part.id === 'light')?.pocketId).toBeUndefined();
+});
+
+it.each([undefined, 'projecting'] as const)('убирает повтор уже измеренного откоса без собственного выступа: %s', async projection => {
+  const input = observation();
+  input.blocks[0].pockets = [{ id: 'settled', shape: 'inset', opening: normalized([308, 347, 447, 421]) }];
+  const shelf = input.accessories[0];
+  delete shelf.pocketId;
+  shelf.projection = projection;
+  shelf.bbox = normalized([308, 418, 447, 437]);
+  const image = await photograph('rim');
+  const result = await refineFacadeLayout(input, image, [], []);
+  expect(result.blocks[0].pockets).toEqual(input.blocks[0].pockets);
+  expect(result.accessories.some(part => part.id === shelf.id)).toBe(false);
+  expect((await refineFacadeLayout(input, await photograph('shelf-toe'), [], [])).accessories.some(part => part.id === shelf.id)).toBe(true);
+  expect((await refineFacadeLayout(input, image, [], [], 'Оставь отдельную дубовую полку.')).accessories.some(part => part.id === shelf.id)).toBe(true);
+  shelf.depthMm = 80;
+  expect((await refineFacadeLayout(input, image, [], [])).accessories.some(part => part.id === shelf.id)).toBe(true);
 });

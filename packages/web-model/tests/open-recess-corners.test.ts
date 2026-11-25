@@ -3,6 +3,7 @@ import { Matrix4, Quaternion, Ray, Vector3 } from 'three';
 import { edgeFingerPull } from '../src/edge-recess.js';
 import { compileWebModel } from '../src/index.js';
 import { compileFastCasework } from '../src/fast-casework.js';
+import { reconcilePhotoCaseworkLayout } from '../src/fast-casework-observation.js';
 import type { FastPerception } from '../src/fast-perception.js';
 import { buildStorageComposition } from '../src/storage-composition.js';
 import { webSpecSchema, type Vec3 } from '../src/spec.js';
@@ -91,6 +92,50 @@ it('открывает парные захваты к одному шву и о�
     expect(hinge.angleDegrees).toBe(i ? -90 : 90);
   }
   expect(scene.motionWarnings ?? []).toEqual([]);
+});
+
+it.each(['зеркальная пара','две правые кромки','разная длина'] as const)('сохраняет руку и сечение от наблюдения до GLB и B3D: %s', shape => {
+  const facing = shape !== 'две правые кромки';
+  const layout: FastPerception = { visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{
+    id:'cabinet',kind:'cabinet',bbox:[90,100,910,950],dimensions:{widthMm:1240,heightMm:2040,depthMm:480},faces:[
+      {kind:'door',bbox:[90,100,498,950],pull:{kind:'recessed',form:'recess',milling:'edge-open',openEdge:'right',bbox:[483,588,498,840]}},
+      {kind:'door',bbox:[502,100,910,950],pull:{kind:'recessed',form:'recess',milling:'edge-open',
+        openEdge:facing?'left':'right',bbox:[facing?502:895,shape==='разная длина'?660:588,facing?517:910,840]}},
+    ],
+  }] };
+  const grouped=reconcilePhotoCaseworkLayout(layout,'').blocks[0].faces;
+  expect(grouped.map(face=>[face.count??1,face.pull?.openEdge])).toEqual(shape==='зеркальная пара'
+    ? [[2,'free']] : [[1,'right'],[1,facing?'left':'right']]);
+  const {spec}=compileFastCasework({layout,brief:''});
+  const {scene,glb}=compileWebModel(spec);
+  const doors=scene.panels.filter(panel=>panel.role==='front').sort((a,b)=>a.min[0]-b.min[0]);
+  expect(doors).toHaveLength(2);
+  const model=hasB3dExporter?exportB3dForTest(scene):undefined;
+  const lengths:number[]=[];
+  for (const [i,door] of doors.entries()) {
+    const cut=door.milling?.[0], span=cut?.path[0];
+    if (span?.type!=='line') throw Error('Expected one straight edge cut');
+    const left=i===1&&facing, inward=left?1:-1;
+    const inside=(left?door.min[0]:door.max[0])+inward*2;
+    const other=(left?door.max[0]:door.min[0])-inward*2;
+    const y=door.min[1]+(span.start[1]+span.end[1])/2;
+    const mesh=triangles(glb,new Set([door.id]));
+    expect(firstHit(mesh,[inside,y,door.min[2]-16],[0,0,1])).toBeCloseTo(24,3);
+    expect(firstHit(mesh,[other,y,door.min[2]-16],[0,0,1])).toBeCloseTo(16,3);
+    const hinge=scene.motions!.find(motion=>motion.tracks.some(track=>track.partIds.includes(door.id)))!.tracks[0];
+    expect(hinge).toMatchObject({type:'hinge',pivot:[left?door.max[0]:door.min[0],expect.any(Number),expect.any(Number)]});
+    lengths.push(Math.abs(span.end[1]-span.start[1]));
+    if (model) {
+      const native=model.filter(piece=>child(piece,'Type')?.value===4002 &&
+        child(piece,'Params') && child(child(piece,'Params'),'User')?.children.some(property=>
+          child(property,'Name')?.value==='PERO_PANEL_ID' && child(property,'Value')?.value===door.id));
+      expect(native).toHaveLength(1);
+      const route=child(child(native[0],'Cuts').children[0],'Trajectory').value as Buffer;
+      expect(Math.sign(route.readDoubleLE(5))).toBe(left?-1:1);
+    }
+  }
+  if (shape==='разная длина') expect(lengths[0]-lengths[1]).toBeGreaterThan(120);
+  else expect(lengths[0]).toBeCloseTo(lengths[1],3);
 });
 
 const nominal = { width: 920, height: 880, depth: 420 };

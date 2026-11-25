@@ -62,7 +62,7 @@ export function readConstructionInstructions(text: string): ConstructionInstruct
     const scope = line.trim();
     if (/^не\s+(?:делай|надо|нуж|добавляй|подвешивай)/u.test(scope)) continue;
     const addressed = /ящик|двер|створк|\b(?:drawers?|doors?)\b/u.test(scope);
-    const unassignedMixed = !addressed && /нажати|push[- ]?to[- ]?open|tip[- ]?on/u.test(scope);
+    const unassignedMixed = (!addressed || /(?:или|либо)\s/u.test(scope)) && /нажати|push[- ]?to[- ]?open|tip[- ]?on/u.test(scope);
     if (/ручк|захват|\bpull\b/u.test(scope) && /фрезер|высверл|проточ|выборк\p{L}*\s+материал|выреза\p{L}*\s+в\s+материал|milled|recessed/u.test(scope) &&
         !unassignedMixed && !noMilling(scope) && !/и\s+без\s+них|часть[^.!?]{0,24}нажати|не\s+высверли/u.test(scope)) {
       const prior = clauses[index - 1]?.trim() ?? '';
@@ -123,9 +123,13 @@ export function groundedConstructionLength(brief: string, valueMm: number | unde
 
 /** A colored band under the facade does not establish a load-bearing plinth. */
 export function visiblePlinthJoint(basis = '') {
-  return !/не\s+(?:видн|чита|различ)|скрыт|не\s+подтверж|просвет|приподнят/iu.test(basis) &&
-    /(?:стык|сопряж|торец|угол|контакт|примыка|упира)\p{L}*/iu.test(basis) &&
-    /корпус|боковин|цокол/iu.test(basis);
+  const plinth = String.raw`(?:(?:передн|боков|заглубл)\p{L}*\s+)?(?:цокольн\p{L}*\s+планк\p{L}*|цокол\p{L}*)`;
+  const fixed = String.raw`(?:(?:лев|прав|нижн)\p{L}*\s+)?(?:корпус\p{L}*|боковин\p{L}*|боков\p{L}*\s+стенк\p{L}*|днищ\p{L}*|дн[оаеу]|дном|пол(?:ом|а|у|е)?)(?!\p{L})`;
+  const touches = String.raw`(?:примыка\p{L}*\s+к|стыку\p{L}*\s+с|сопряга\p{L}*\s+с|упира\p{L}*\s+в|опира\p{L}*\s+на|соедин\p{L}*\s+с|соприкаса\p{L}*\s+с|образу\p{L}*\s+угол\s+с|каса\p{L}*)`;
+  const contact = new RegExp(String.raw`(?:стык|шов|контакт|сопряжени|соединени)\p{L}*\s+(?:между\s+${plinth}\s+и\s+${fixed}|${plinth}\s+с\s+${fixed}|${fixed}\s+с\s+${plinth})|${plinth}(?:,\s+котор\p{L}*)?(?:\s+(?:плотно|вплотную|слева|справа|непосредственно|боковым\s+торцом)){0,3}\s+${touches}\s+${fixed}|${fixed}\s+${touches}\s+${plinth}`, 'iu');
+  const english = /\b(?:plinth|toe[- ]kick|kickboard)\s+(?:meets|touches|abuts|joins|rests\s+on)\s+(?:the\s+)?(?:floor|side panel|bottom panel|cabinet)\b/iu;
+  return basis.split(/[;.!?\n]/u).some(line => !/не\s+(?:вид|чита|различ|подтверж|ясн|каса|примыка|упира|стыку)|скрыт|похож|возможн|вероятн|\b(?:unclear|hidden|perhaps)\b/iu.test(line) &&
+    (contact.test(line) || english.test(line)));
 }
 
 type Block = FastPerception['blocks'][number];
@@ -338,12 +342,31 @@ export function safeObservedPull(pull: Pull | undefined, strict: boolean, brief:
   return !strict || (pull.bbox && pull.form === 'projecting') || documented ? pull : undefined;
 }
 
+export function documentedDoorPushSides(brief: string) {
+  const sides = new Set<'left' | 'right'>();
+  for (const clause of brief.split(/[;.!?\n]|,\s*(?:а\s+)?(?=(?:лев|прав|left|right))/iu)) {
+    if (!/нажати|нажим|\bpush(?:[- ]?to[- ]?open)?\b|tip[- ]?on/iu.test(clause) ||
+        /(?:^|\s)не\s|(?:или|либо|и\s+без\s+них)/iu.test(clause)) continue;
+    if (/лев\p{L}*\s+(?:двер|створк|фасад)|\bleft(?:[- ]hand)?\s+(?:door|leaf)/iu.test(clause)) sides.add('left');
+    if (/прав\p{L}*\s+(?:двер|створк|фасад)|\bright(?:[- ]hand)?\s+(?:door|leaf)/iu.test(clause)) sides.add('right');
+    if (/(?:обе|две|все)\s+(?:двер|створк)|\b(?:both|all)\s+doors/iu.test(clause)) {
+      sides.add('left');
+      sides.add('right');
+    }
+  }
+  return sides;
+}
+
 /** Publish only visibly supported geometry or a specific command scoped to this part. */
-export function applyConstructionInstructions(layout: FastPerception, brief: string, options: { strictProjection?: boolean } = {}): FastPerception {
+export function applyConstructionInstructions(layout: FastPerception, brief: string,
+  options: { strictProjection?: boolean; checkPhotographedDoorPulls?: boolean } = {}): FastPerception {
   const corrected = structuredClone(layout);
   const requirements = readConstructionInstructions(brief);
   const singleBlock = corrected.blocks.length === 1;
   const readFromProvider = options.strictProjection === true;
+  const opticalDoors = (readFromProvider || options.checkPhotographedDoorPulls) &&
+    corrected.sources.some(source => source.image === corrected.visualImage && source.role === 'appearance');
+  const pushSides = opticalDoors ? documentedDoorPushSides(brief) : undefined;
   for (const block of corrected.blocks) {
     const owned = corrected.accessories.filter(item => item.parentId === block.id);
     for (const face of block.faces) {
@@ -354,6 +377,9 @@ export function applyConstructionInstructions(layout: FastPerception, brief: str
       const target = face.kind === 'drawer' ? 'drawers' : 'doors';
       const demand = [...requirements.pulls].reverse().find(item => item.target === target || item.target === 'faces');
       if (!demand || !singleBlock && demand.target === 'faces') continue;
+      // A general milling request does not define which photographed leaf has a cut, or the shape of that cut.
+      if (opticalDoors && target === 'doors' && (demand.milling === 'uncertain' ||
+          face.pull?.kind === 'push' && (face.pull.evidence === 'brief' || pushSides?.size))) continue;
       const measured = face.pull?.kind === 'recessed' ? face.pull : undefined;
       const milling = demand.milling === 'uncertain' ? measured?.milling ?? demand.milling : demand.milling;
       const openEdge = milling === 'edge-open' ? demand.openEdge ?? measured?.openEdge : undefined;

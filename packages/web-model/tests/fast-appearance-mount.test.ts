@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { applyConstructionInstructions } from '../src/construction-evidence.js';
+import { applyConstructionInstructions, visiblePlinthJoint } from '../src/construction-evidence.js';
 import { estimatePhotoFloorBand, photoMountingQuestion, refinePhotographicMounting } from '../src/fast-appearance-mount.js';
 import { resolvePhotoMount } from '../src/fast-casework-niche-mount.js';
 import { compileFastCasework } from '../src/fast-casework.js';
@@ -77,4 +77,49 @@ it.each(['plinth', 'legs', 'floor'] as const)('сохраняет подтвер
   refinePhotographicMounting(layout, input, photo('two-lines'));
   expect(layout.blocks[0].mounting).toEqual(input.blocks[0].mounting);
   expect(photoMountingQuestion(layout)).toBeUndefined();
+});
+
+it('признаёт стык самой цокольной детали с корпусом или полом', () => {
+  for (const basis of ['Виден стык цоколя с боковиной корпуса.', 'Торец цокольной планки вплотную упирается в дно.',
+    'Виден передний цоколь, который опирается на пол.', 'Боковая обратка цоколя соединяется с боковиной.']) {
+    expect(visiblePlinthJoint(basis), basis).toBe(true);
+  }
+  for (const basis of ['Нижний торец корпуса читается полосой по полу', 'Виден отдельный торец цоколя.',
+    'Виден торец цоколя, а боковина корпуса упирается в пол.', 'Стык цоколя с боковиной не читается.',
+    'Цоколь, вероятно, опирается на пол.', 'Верхний торец цоколя примыкает к полосе на стене.']) {
+    expect(visiblePlinthJoint(basis), basis).toBe(false);
+  }
+});
+
+it('находит две границы по фасадам при лишней полосе стены в общей рамке', () => {
+  const initial = markout();
+  initial.blocks[0].mounting = { support: 'plinth', basis: 'Нижний торец корпуса читается полосой по полу' };
+  const canonical = structuredClone(initial);
+  const broad = structuredClone(initial);
+  broad.blocks[0].bbox = normal(54, 43, 550, 518);
+  const recalculated = structuredClone(broad), raster = photo('two-lines');
+  refinePhotographicMounting(recalculated, broad, raster);
+  refinePhotographicMounting(canonical, initial, raster);
+  expect(recalculated.blocks[0].mounting?.support).toBe('unknown');
+  expect(recalculated.blocks[0].mounting?.floorBand).toEqual(canonical.blocks[0].mounting?.floorBand);
+  expect(recalculated.blocks[0].mounting?.floorBand).toBeDefined();
+  expect(photoMountingQuestion(recalculated)).toContain('заглублённом цоколе');
+  expect(initial.blocks[0].mounting?.support).toBe('plinth');
+  expect(resolvePhotoMount(initial.blocks[0], 2340, [], true, new Set()).inferPlinth).toBeUndefined();
+});
+
+it('отдаёт приоритет видимому стыку и прямым указаниям о цоколе', () => {
+  const layout = markout(), initial = structuredClone(layout);
+  const [block] = layout.blocks;
+  block.mounting = { support: 'plinth', evidence: 'visual', basis: 'Виден стык переднего цоколя с боковиной.' };
+  refinePhotographicMounting(layout, initial, photo('two-lines'));
+  expect(block.mounting.support).toBe('plinth');
+  expect(block.mounting.floorBand).toBeUndefined();
+  expect(resolvePhotoMount(block, 2340, [], true, new Set()).inferPlinth).toBe(true);
+
+  const base = 'Габариты изделия 1250 × 2340 × 480 мм.';
+  const without = compileFastCasework({ layout, brief: base + ' Шкаф без цоколя.' });
+  expect(without.spec.modules.every(module => module.plinth === 0 && !module.hanging)).toBe(true);
+  const required = compileFastCasework({ layout: markout(), brief: base + ' Шкаф на цоколе. Высота цоколя 120 мм.' });
+  expect(required.spec.modules.some(module => module.plinth === 120)).toBe(true);
 });

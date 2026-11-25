@@ -306,7 +306,8 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
   const verify = (shape: FastPerception): { draft: DimensionReviewDraft; built:ReturnType<typeof buildReviewedCasework>; message?:string } | { problem: string } => {
     try {
       const corrected = proof ? reconcileDrawingFacades(shape, proof, brief) : shape;
-      const observed = input.images.length ? reconcilePhotoCaseworkLayout(applyConstructionInstructions(corrected,brief), brief, sources.notes,{views:sources.views}) : corrected;
+      const observed = input.images.length ? reconcilePhotoCaseworkLayout(
+        applyConstructionInstructions(corrected,brief,{checkPhotographedDoorPulls:true}), brief, sources.notes,{views:sources.views}) : corrected;
       const draft = prepareCaseworkDimensions(observed, brief, sources, observation);
       const built = buildReviewedCasework(draft);
       if (proof) verifyDrawingFacades(compileScene(built.spec), proof, brief);
@@ -543,7 +544,8 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     return authoritativeLayout(await refineFacadeLayout(perception, Buffer.from(original.data, 'base64'), sources.views, packet.notes,brief), sources);
   };
   const compile = (layout: FastPerception) => {
-    const caseworkSource={ layout:applyConstructionInstructions(layout,brief), views:sources.views, brief, requestText:input.text, notes:packet.notes };
+    const caseworkSource={ layout:applyConstructionInstructions(layout,brief,{checkPhotographedDoorPulls:true}),
+      views:sources.views, brief, requestText:input.text, notes:packet.notes };
     const result = compileFastCasework(caseworkSource);
     if (drawingFacades) result.checks.push(verifyDrawingFacades(compileScene(result.spec), drawingFacades, brief));
     return {...result,caseworkSource};
