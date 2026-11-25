@@ -132,7 +132,10 @@ describe('Детерминированная сборка по распозна�
     expect(custom.spec.solids?.filter(part => part.role === 'handle')).toHaveLength(1);
   });
 
-  it.each(['cabinet', 'composition'] as const)('берёт МДФ 18 мм из подписанного образца в ветке %s', kind => {
+  it.each([
+    ['cabinet', 'Белая ХДФ, 3 мм, накладная'], ['composition', 'Белая ХДФ, 3 мм, накладная'],
+    ['cabinet', 'front-graphite'], ['composition', 'МДФ Антрацит 18 мм'], ['composition', 'board-oak'],
+  ] as const)('разносит материалы корпуса и фасада в ветке %s при визуальном предположении %s', (kind, visibleEnds) => {
     const materials: SourceNote[] = [
       { image: 2, role: 'detail', transcribed: true, subject: 'Подписанный образец отделки',
         requirements: ['Фасад: МДФ Антрацит 18 мм'], layout: [], uncertainty: [], measured: [] },
@@ -140,10 +143,10 @@ describe('Детерминированная сборка по распозна�
         'Корпус Белая ЛДСП, 16 мм', 'Спинка Белая ХДФ, 3 мм, накладная', 'Всего 1 внутренняя полка.',
       ], layout: [], uncertainty: [], measured: [] },
     ];
-    const brief = 'Спроектируй один шкаф по приложениям. Ширина 600, высота 720 и глубина 400 мм. Не добавляй выступающих ручек.';
+    const brief = 'Спроектируй один шкаф по приложениям. Ширина 600, высота 720 и глубина 400 мм. Не добавляй выступающих ручек, перегородок, ящиков, цоколя или столешницы.';
     expect(storageOrder(brief, materials)).toMatchObject({ boardMaterial: 'board-white', frontMaterial: 'front-graphite', backMaterial: 'back-white' });
     const input: FastPerception = { visualImage: 1, sources: [...source, { image: 2, role: 'detail' }, { image: 3, role: 'specification' }],
-      accessories: [], finishes: { front: 'МДФ «Антрасит», 18 мм', visibleEnds: 'Белая ХДФ, 3 мм, накладная' }, blocks: [{
+      accessories: [], finishes: { front: 'МДФ «Антрасит», 18 мм', visibleEnds }, blocks: [{
         id: 'wardrobe', name: 'Шкаф', kind, bbox: [30, 40, 930, 940], dimensions: { widthMm: 600, heightMm: 720, depthMm: 400 },
         faces: [
           { kind: 'door', bbox: [33, 42, 330, 936], finish: 'board-white', pull: { kind: 'edge' } },
@@ -158,6 +161,13 @@ describe('Детерминированная сборка по распозна�
     expect(scene.panels.filter(panel => panel.role === 'front').map(panel => [panel.materialId, panel.max[2] - panel.min[2]]))
       .toEqual([['front-graphite', 18], ['front-graphite', 18], ['front-graphite', 18]]);
     expect(scene.panels.filter(panel => panel.role === 'shelf').map(panel => panel.materialId)).toEqual(['board-white']);
+    const carcass = scene.panels.filter(panel => ['side-l', 'side-r', 'top', 'bottom', 'shelf'].includes(panel.role));
+    expect(carcass).toHaveLength(5);
+    expect(carcass.map(panel => {
+      const axis = panel.plane === 'yz' ? 0 : panel.plane === 'xz' ? 1 : 2;
+      return [panel.materialId, panel.max[axis] - panel.min[axis]];
+    })).toEqual(Array.from({ length: 5 }, () => ['board-white', 16]));
+    expect(scene.panels.some(panel => panel.role === 'plinth')).toBe(false);
     expect(scene.panels.find(panel => panel.role === 'back')?.materialId).toBe('back-white');
     expect(scene.solids?.filter(part => part.role === 'handle') ?? []).toHaveLength(0);
     expect(checks).toContainEqual(expect.objectContaining({ scope: 'Фасады', expected: 18, actual: 18, source: 'specification' }));
@@ -171,6 +181,20 @@ describe('Детерминированная сборка по распозна�
       { ...panel, max: [panel.max[0], panel.max[1], panel.min[2] + 16] as typeof panel.max } : panel) };
     expect(() => verifyCompiledFastCasework(thin, spec, [], {}, undefined, { front: 'front-graphite' }))
       .toThrow(/В геометрии.*16 мм/u);
+  });
+
+  it.each([false, true])('сохраняет заданную наружную отделку и цоколь из плиты исходной толщины (%s)', decor => {
+    const layout: FastPerception = { visualImage: 1, sources: source, accessories: [], finishes: { visibleEnds: 'front-graphite' },
+      blocks: [{ id: 'wardrobe', kind: 'composition', bbox: [100, 100, 900, 900],
+        dimensions: { widthMm: 600, heightMm: 730, depthMm: 400, plinthMm: 70 },
+        faces: [{ kind: 'door', bbox: [100, 100, 900, 810], count: 3, repeat: 'x' }] }] };
+    const brief = 'Корпус: белая ЛДСП 16 мм. ' + (decor
+      ? 'Фасады: ЛДСП EGGER H3157 ST12. Видимые боковины и цоколь в декоре фасадов.'
+      : 'Фасады: МДФ Антрацит 18 мм. Боковины и цоколь из той же ЛДСП, что и корпус.');
+    const { scene } = compileWebModel(compileFastCasework({ layout, brief }).spec);
+    const outer = scene.panels.filter(panel => ['side-l', 'side-r', 'plinth'].includes(panel.role));
+    expect(outer).toHaveLength(3);
+    expect(outer.every(panel => panel.materialId === (decor ? front : 'board-white'))).toBe(true);
   });
 
   it('сохраняет явно подписанное стекло только на верхних фасадах', () => {

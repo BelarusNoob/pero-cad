@@ -1076,10 +1076,13 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
     ? hardware : undefined, ['metal'], 'metal-aluminum-graphite', assumptions);
   const verifiedExterior = order.exteriorMatchesFront ? order.frontMaterial : undefined;
   const perceivedExterior = layout.finishes?.visibleEnds;
+  const thickness = material(board).thickness;
   const backOnly = order.backMaterial && perceivedExterior &&
     (perceivedExterior === order.backMaterial || printedSheetStock(perceivedExterior, ['back']) === order.backMaterial);
-  const exteriorMaterial = verifiedExterior ?? (perceivedExterior && !backOnly ? resolveMaterial(perceivedExterior, ['front', 'board'], board, assumptions) : undefined);
-  const thickness = material(board).thickness;
+  // A confirmed carcass stock includes its exterior unless the brief assigns a separate finish.
+  const inferredExterior = !order.boardMaterial && perceivedExterior && !backOnly ?
+    resolveMaterial(perceivedExterior, ['front', 'board'], board, assumptions) : undefined;
+  const exteriorMaterial = verifiedExterior ?? (inferredExterior && material(inferredExterior).thickness === thickness ? inferredExterior : undefined);
   const numeric = layout.blocks.length === 1 ? dimensionsDeclared(input.brief, input.requestText) : {};
   const bodies = placement(layout, input.views ?? [], input.brief, notes, assumptions, numeric, input.requestText);
   for (const body of bodies) {
