@@ -1,4 +1,6 @@
+import sharp from 'sharp';
 import { expect, it } from 'vitest';
+import { refineFacadeLayout } from '../src/fast-appearance.js';
 import { reconcilePhotoCaseworkLayout, underSeatDrawerAssumptions } from '../src/fast-casework-observation.js';
 import { compileFastCasework } from '../src/fast-casework.js';
 import { fastPerceptionSchema, type FastPerception } from '../src/fast-perception.js';
@@ -89,4 +91,59 @@ it('проверяет положение принятого эскиза пов
   expect(underSeatDrawerAssumptions(pending)).toHaveLength(1);
   pending.blocks[0].dimensions = { widthMm: 240, heightMm: 600, depthMm: 350 };
   expect(() => reconcilePhotoCaseworkLayout(pending, brief)).toThrow(/на разметке 0/u);
+});
+
+it.each(['open до низа', 'open до верха сиденья', 'нижняя пустая секция', 'короткий ошибочный drawer'] as const)(
+  'дополняет свободное нижнее место без наложения фасадов: %s', variant => {
+    const layout = illustration(), block = layout.blocks[0], opening = block.faces[2];
+    if (variant === 'open до низа' || variant === 'короткий ошибочный drawer') opening.bbox[3] = 910;
+    if (variant === 'open до верха сиденья' || variant === 'нижняя пустая секция') opening.bbox[3] = 706;
+    if (variant === 'нижняя пустая секция') block.faces.push({ kind: 'open', bbox: [602, 753, 910, 910] });
+    if (variant === 'короткий ошибочный drawer') block.faces.push({ kind: 'drawer', bbox: [602, 727, 910, 777] });
+    const proposed = reconcilePhotoCaseworkLayout(layout, brief), [body] = proposed.blocks;
+    expect(body.faces.find(face => face.kind === 'drawer')).toMatchObject({ bbox: [602, 752, 910, 910],
+      proposal: { kind: 'under-seat', seatId: 'pad' } });
+    expect(underSeatDrawerAssumptions(proposed)).toHaveLength(1);
+    expect(reconcilePhotoCaseworkLayout(proposed, brief)).toEqual(proposed);
+    const { spec } = compileFastCasework({ layout: proposed, brief });
+    const scene = compileScene(spec);
+    expect(scene.motions?.filter(motion => motion.kind === 'drawer')).toHaveLength(1);
+    expect(scene.panels.filter(part => part.role === 'drawer-front')).toHaveLength(1);
+  });
+
+it('сохраняет заданную полку и приоритет размерного вида для того же корпуса', () => {
+  const layout = illustration();
+  const drawing = { bounds: { left: 10, top: 10, right: 120, bottom: 200 }, widthMm: 1260, heightMm: 2190,
+    columns: [{ leftMm: 810, rightMm: 1244, clearWidthMm: 434, bottomMm: 0, topMm: 2190, shelfLevelsMm: [230] }] };
+  expect(() => reconcilePhotoCaseworkLayout(layout, brief, [], { views: [drawing] })).toThrow(/на разметке 0/u);
+  layout.blocks[0].faces.push({ kind: 'open', bbox: [602, 752, 910, 910], finish: 'Открытая полка под сиденьем' });
+  expect(() => reconcilePhotoCaseworkLayout(layout, brief)).toThrow(/на разметке 0/u);
+});
+
+it('измеряет низ подушки и фасада отдельно при широких ошибочных полях фото', async () => {
+  const width = 600, height = 550, rgb = Buffer.alloc(width * height * 3, 206);
+  const x = (n: number) => Math.round(n * 1000 / width), y = (n: number) => Math.round(n * 1000 / height);
+  const box = (left: number, top: number, right: number, bottom: number): [number, number, number, number] =>
+    [x(left), y(top), x(right), y(bottom)];
+  function stock(left: number, top: number, right: number, bottom: number, tone: [number, number, number]) {
+    for (let row = top; row < bottom; row++) for (let col = left; col < right; col++) rgb.set(tone, 3 * (row * width + col));
+  }
+  stock(50, 49, 360, 483, [167, 151, 132]);
+  stock(360, 49, 545, 383, [86, 63, 47]);
+  stock(360, 383, 545, 410, [107, 96, 92]);
+  stock(360, 410, 545, 412, [35, 22, 13]);
+  stock(360, 412, 545, 483, [132, 85, 52]);
+  stock(50, 483, 545, 500, [183, 131, 88]);
+  const image = await sharp(rgb, { raw: { width, height, channels: 3 } }).png().toBuffer();
+  const layout = illustration(), body = layout.blocks[0];
+  body.bbox = box(50, 49, 545, 500);
+  body.faces = [{ kind: 'door', bbox: box(50, 49, 360, 483), count: 2, repeat: 'x' },
+    { kind: 'open', bbox: box(360, 49, 545, 500) }];
+  layout.accessories = [{ kind: 'seat', id: 'pad', parentId: body.id, bbox: box(360, 383, 545, 492) }];
+  const refined = await refineFacadeLayout(layout, image, [], [], brief);
+  expect(Math.abs(refined.accessories[0].bbox[3] * height / 1000 - 411)).toBeLessThan(3);
+  expect(Math.abs(refined.blocks[0].observedClosureBottom! * height / 1000 - 483)).toBeLessThan(3);
+  const planned = reconcilePhotoCaseworkLayout(refined, brief);
+  expect(planned.blocks[0].faces.find(face => face.kind === 'drawer')?.proposal?.seatId).toBe('pad');
+  expect(compileScene(compileFastCasework({ layout: planned, brief }).spec).motions?.filter(motion => motion.kind === 'drawer')).toHaveLength(1);
 });

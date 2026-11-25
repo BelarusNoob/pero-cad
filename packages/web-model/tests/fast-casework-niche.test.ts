@@ -290,7 +290,7 @@ describe('Подвесной корпус с карманом в двойной 
     expect(sills[0].max[1]-seat.max[1]).toBeGreaterThan(19);
     expect(light.min[2]).toBeCloseTo(front.max[2],3);
     expect(scene.motions?.filter(move=>move.kind==='drawer')).toHaveLength(1);
-    expect(spec.assumptions.join(' ')).toMatch(/показаны только согласованные проёмы/u);
+    expect(spec.assumptions.join(' ')).toMatch(/удалось определить отдельные границы/u);
     expect(glb.toString('ascii',0,4)).toBe('glTF');
     if (hasB3dExporter) {
       const panel=exportB3dForTest(scene).find(part=>child(part,'Name')?.value==='Передняя стенка кармана')!;

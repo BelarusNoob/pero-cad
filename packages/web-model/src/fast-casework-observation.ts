@@ -1,5 +1,7 @@
 import { photoCaseworkHardware } from './fast-casework-hardware.js';
 import { explicitEnvelope } from './dimensions.js';
+import { readUnderSeatBoundaries } from './fast-appearance-seat-drawer.js';
+import type { FastCaseworkView } from './fast-casework.js';
 import type { FastPerception } from './fast-perception.js';
 import type { SourceNote } from './reference-context.js';
 import { verifiedReferenceCounts } from './reference-intent.js';
@@ -16,7 +18,8 @@ const coincides = (a: Box, b: Box) => overlap(a, b, 0) >= .82 * Math.max(span(a,
 type Block = FastPerception['blocks'][number];
 type Face = Block['faces'][number];
 type Accessory = FastPerception['accessories'][number];
-type DrawerSite = { block: Block; seat: Accessory; opening: Face; bbox: [number, number, number, number] };
+type DrawerSite = { block: Block; seat: Accessory; opening: Face; bbox: Face['bbox']; empty?: Face; placeholder?: Face };
+type CaseworkEvidence = { views?: readonly FastCaseworkView[]; requestText?: string };
 
 const separateTopRequirements = [
   /(?:столешниц|козыр[её]к)\p{L}*/iu,
@@ -85,35 +88,52 @@ function drawerHasOtherAssignment(lines: readonly string[], site: DrawerSite, bl
     (assignedDrawer.test(line) || /без\s+(?:выдвижн\p{L}*\s+)?ящик|не\s+добавля\p{L}*[^.!?;\n]{0,26}ящик/iu.test(line) || matchesAssignment(line)));
 }
 
-function visibleBottom(block: Block, opening: Face) {
+function sameSeatLane(a: Box, b: Box) {
+  return overlap(a, b, 0) >= .80 * Math.max(span(a, 0), span(b, 0));
+}
+
+function underSeatOpening(block: Block, seat: Accessory) {
+  const slack = Math.max(6, span(seat.bbox, 1) * .33);
+  const openings = block.faces.filter(face => face.kind === 'open' && sameSeatLane(face.bbox, seat.bbox) &&
+    face.bbox[1] < seat.bbox[1] && face.bbox[3] >= seat.bbox[1] - slack);
+  if (openings.length === 1) return openings[0];
+}
+
+function nearbySides(block: Block, opening: Face) {
+  const height = span(block.bbox, 1), bottom = block.bbox[3];
+  return block.faces.filter(face => face.kind !== 'open' && face.kind !== 'drawer' &&
+    span(face.bbox, 1) >= height * .50 && overlap(face.bbox, opening.bbox, 0) < span(opening.bbox, 0) * .12 &&
+    Math.min(Math.abs(face.bbox[0] - opening.bbox[2]), Math.abs(face.bbox[2] - opening.bbox[0])) < span(block.bbox, 0) * .055 &&
+    Math.abs(face.bbox[3] - bottom) < height * .085);
+}
+
+function visibleBottom(block: Block, opening: Face, seat: Accessory) {
   const [, , , bottom] = block.bbox;
   const closure = block.observedClosureBottom;
-  if (closure !== undefined) return closure > block.bbox[1] && closure <= bottom ? closure : undefined;
-  const gap = block.mounting?.gap;
-  if (gap && overlap(gap, opening.bbox, 0) >= .8 * span(opening.bbox, 0) && Math.abs(gap[1] - bottom) < span(block.bbox, 1) * .04) return bottom;
-  const adjacent = block.faces.some(face => face.kind !== 'open' && face.kind !== 'drawer' &&
-    overlap(face.bbox, opening.bbox, 0) < span(opening.bbox, 0) * .12 && Math.min(
-      Math.abs(face.bbox[0] - opening.bbox[2]), Math.abs(face.bbox[2] - opening.bbox[0])) < span(block.bbox, 0) * .055 &&
-    Math.abs(face.bbox[3] - bottom) < span(block.bbox, 1) * .045);
-  return adjacent ? bottom : undefined;
+  const height = span(block.bbox, 1), lowest = seat.bbox[3];
+  const usable = (edge: number) => edge > lowest && edge <= bottom + height * .02 && bottom - edge <= height * .14;
+  if (closure !== undefined) return usable(closure) ? Math.min(closure, bottom) : undefined;
+  const band = block.mounting?.gap ?? block.mounting?.floorBand;
+  if (band && usable(band[1]) && overlap(band, opening.bbox, 0) >= .68 * span(opening.bbox, 0)) return Math.min(band[1], bottom);
+  const values = nearbySides(block, opening).map(face => face.bbox[3]).filter(usable);
+  if (values.length && Math.max(...values) - Math.min(...values) <= Math.max(5, height * .012)) return Math.min(bottom, ...values);
+  if (!values.length && opening.bbox[3] >= lowest + height * .05 && Math.abs(opening.bbox[3] - bottom) < height * .025)
+    return Math.min(opening.bbox[3], bottom);
 }
 
 function freeDrawerSites(layout: FastPerception, envelope: ReturnType<typeof explicitEnvelope>, stock: { board: number; front: number; back: number }) {
   const sites: DrawerSite[] = [];
   for (const block of layout.blocks) {
     const included = layout.accessories.filter(addon => addon.parentId === block.id);
-    const h = block.dimensions?.heightMm ?? envelope.height;
-    const w = block.dimensions?.widthMm ?? envelope.width;
-    const d = block.dimensions?.depthMm ?? envelope.depth;
+    const h = envelope.height ?? block.dimensions?.heightMm;
+    const w = envelope.width ?? block.dimensions?.widthMm;
+    const d = envelope.depth ?? block.dimensions?.depthMm;
     if (d !== undefined && d < stock.front + stock.back + 2 * stock.board + 27) continue;
     for (const seat of included.filter(addon => addon.kind === 'seat')) {
-      const openings = block.faces.filter(face => face.kind === 'open' &&
-        overlap(face.bbox, seat.bbox, 0) >= .82 * Math.max(span(face.bbox, 0), span(seat.bbox, 0)) &&
-        face.bbox[1] < seat.bbox[1] && face.bbox[3] >= seat.bbox[1] &&
-        Math.abs(face.bbox[3] - seat.bbox[3]) <= span(seat.bbox, 1) * .42);
-      if (openings.length !== 1) continue;
-      const opening = openings[0];
-      const bottom = visibleBottom(block, opening);
+      const slack = Math.max(6, span(seat.bbox, 1) * .33);
+      const opening = underSeatOpening(block, seat);
+      if (!opening) continue;
+      const bottom = visibleBottom(block, opening, seat);
       if (bottom === undefined) continue;
       const low = h && block.dimensions?.plinthMm ? Math.round(block.bbox[3] - block.dimensions.plinthMm * span(block.bbox, 1) / h) : bottom;
       const bbox: DrawerSite['bbox'] = [Math.max(block.bbox[0], opening.bbox[0]), seat.bbox[3],
@@ -122,9 +142,18 @@ function freeDrawerSites(layout: FastPerception, envelope: ReturnType<typeof exp
       if (bayWidth <= 0 || bayHeight <= 0 || (w !== undefined ? w * bayWidth < 4 * stock.board + 41 : bayWidth < .10) ||
           (h !== undefined ? h * bayHeight < 2 * stock.board + 24 : bayHeight < .045)) continue;
       const obstructs = (box: Box) => overlap(box, bbox, 0) > span(bbox, 0) * .08 && overlap(box, bbox, 1) > span(bbox, 1) * .06;
-      if (block.faces.some(face => face !== opening && obstructs(face.bbox)) ||
+      const empty = block.faces.filter(face => face !== opening && face.kind === 'open' && sameSeatLane(face.bbox, bbox) &&
+        !/полк|shelf/iu.test(face.finish ?? '') && Math.abs(face.bbox[1] - bbox[1]) <= slack &&
+        Math.abs(face.bbox[3] - bbox[3]) <= slack);
+      const placeholders = block.faces.filter(face => face.kind === 'drawer' && (face.count ?? 1) === 1 &&
+        face.pull?.evidence !== 'brief' && sameSeatLane(face.bbox, seat.bbox) &&
+        face.bbox[1] >= seat.bbox[1] - slack && face.bbox[1] <= bbox[1] + slack &&
+        face.bbox[3] >= bbox[1] - slack && (face.bbox[3] <= bbox[1] + slack ||
+          overlap(face.bbox, bbox, 1) <= span(bbox, 1) * .48 && face.bbox[3] < bbox[3] - slack));
+      if (empty.length > 1 || placeholders.length > 1 ||
+          block.faces.some(face => face !== opening && face !== empty[0] && face !== placeholders[0] && obstructs(face.bbox)) ||
           included.some(addon => addon !== seat && obstructs(addon.bbox)) || block.pockets?.some(pocket => obstructs(pocket.opening))) continue;
-      sites.push({ block, seat, opening, bbox });
+      sites.push({ block, seat, opening, bbox, empty: empty[0], placeholder: placeholders[0] });
     }
   }
   return sites;
@@ -132,8 +161,36 @@ function freeDrawerSites(layout: FastPerception, envelope: ReturnType<typeof exp
 
 export function underSeatDrawerAssumptions(layout: FastPerception): string[] {
   return layout.blocks.some(block => block.faces.some(face => face.proposal?.kind === 'under-seat')) ? [
-    'Ящик под сиденьем предусмотрен по комплектации и границам свободного проёма. Положение фасада принято для эскиза.',
+    'Ящик под сиденьем включён по комплектации и границам свободного проёма. Положение фасада принято для эскиза и требует подтверждения.',
   ] : [];
+}
+
+function signedDrawers(brief: string, notes: readonly SourceNote[]) {
+  const literal = [brief, ...notes.filter(note => note.role === 'specification' && (!note.needsOriginal || note.transcribed)).flatMap(note => note.requirements)];
+  const hardware = photoCaseworkHardware(literal);
+  const ordered = [...new Set([hardware.drawers?.count, specifiedStorageInventory(brief, notes).drawers,
+    verifiedReferenceCounts(brief).drawers].filter((n): n is number => n !== undefined))];
+  return { literal, hardware, ordered, visible: !literal.some(clause => innerDrawer.test(clause)) };
+}
+
+export function refineUnderSeatDrawerDatums(layout: FastPerception, image: Parameters<typeof readUnderSeatBoundaries>[0],
+  brief: string, notes: readonly SourceNote[]) {
+  const { ordered, visible, literal } = signedDrawers(brief, notes);
+  if (!visible || ordered.length !== 1 || !ordered[0]) return;
+  for (const block of layout.blocks) {
+    const seats = layout.accessories.filter(part => part.kind === 'seat' && part.parentId === block.id);
+    if (seats.length !== 1) continue;
+    const [seat] = seats, opening = underSeatOpening(block, seat);
+    if (!opening || drawerHasOtherAssignment(literal, { block, seat, opening, bbox: opening.bbox }, layout.blocks)) continue;
+    const sides = nearbySides(block, opening).map(face => face.bbox);
+    const found = readUnderSeatBoundaries(image, block.bbox, seat.bbox, sides, block.observedClosureBottom);
+    if (!found) continue;
+    if (found.seatBottom !== undefined && found.seatBottom > seat.bbox[1] && found.seatBottom < found.facadeBottom) {
+      seat.bbox[3] = found.seatBottom;
+      if (opening.bbox[3] < found.seatBottom) opening.bbox[3] = found.seatBottom;
+    }
+    if (block.observedClosureBottom === undefined && found.facadeBottom > seat.bbox[3]) block.observedClosureBottom = found.facadeBottom;
+  }
 }
 
 function groupFingerPullDoors(block: FastPerception['blocks'][number]) {
@@ -162,17 +219,14 @@ function groupFingerPullDoors(block: FastPerception['blocks'][number]) {
 }
 
 /** Resolve independent observations about the same visible component before dimension confirmation. */
-export function reconcilePhotoCaseworkLayout(source: FastPerception, brief: string, notes: readonly SourceNote[] = []): FastPerception {
+export function reconcilePhotoCaseworkLayout(source: FastPerception, brief: string, notes: readonly SourceNote[] = [],
+  evidence: CaseworkEvidence = {}): FastPerception {
   if (!source.sources.some(image => image.image === source.visualImage && image.role === 'appearance')) return source;
   const layout = structuredClone(source);
   removeRepeatedCabinetTop(layout, brief, notes);
-  const literal = [brief, ...notes.filter(note => note.role === 'specification' && (!note.needsOriginal || note.transcribed)).flatMap(note => note.requirements)];
-  const hardware = photoCaseworkHardware(literal);
-  const ordered = new Set([hardware.drawers?.count, specifiedStorageInventory(brief, notes).drawers,
-    verifiedReferenceCounts(brief).drawers].filter((n): n is number => n !== undefined));
-  if (ordered.size > 1) throw modelError('MODEL_INVALID', 'Количество выдвижных ящиков и комплектов направляющих в задании различается.');
-  const expected = [...ordered][0];
-  const expectedIsVisible = !literal.some(clause => innerDrawer.test(clause));
+  const { literal, hardware, ordered, visible: expectedIsVisible } = signedDrawers(brief, notes);
+  if (ordered.length > 1) throw modelError('MODEL_INVALID', 'Количество выдвижных ящиков и комплектов направляющих в задании различается.');
+  const [expected] = ordered;
   // Recheck a constructive proposal against the current geometry and approved sizes on each pass.
   for (const block of layout.blocks) block.faces = block.faces.filter(face => face.proposal?.kind !== 'under-seat');
   let found = 0;
@@ -201,19 +255,23 @@ export function reconcilePhotoCaseworkLayout(source: FastPerception, brief: stri
     for (const block of layout.blocks) block.faces = block.faces.filter(face => !duplicates.has(face));
     found -= duplicates.size;
   }
-  if (expected !== undefined && expected - found === 1 && expectedIsVisible) {
-    const envelope = layout.blocks.length === 1 ? explicitEnvelope(brief) : {};
+  const authoritativeDrawing = evidence.views?.some(view => view.columns?.length || view.shells?.length);
+  if (expected !== undefined && (expected === found || expected - found === 1) && expectedIsVisible && !authoritativeDrawing) {
+    const envelope = layout.blocks.length === 1 ? { ...explicitEnvelope(brief), ...explicitEnvelope(evidence.requestText ?? '') } : {};
     const order = storageOrder(brief, notes), catalog = materialOptions();
     const t = (primary: string | undefined, guess: string | undefined, fallback: number) =>
       catalog.find(item => item.id === (primary ?? guess))?.thickness || fallback;
     const sites = freeDrawerSites(layout, envelope, { board: t(order.boardMaterial, layout.finishes?.body, 16),
-      front: t(order.frontMaterial, layout.finishes?.front, 22), back: t(order.backMaterial, undefined, 3) });
+      front: t(order.frontMaterial, layout.finishes?.front, 22), back: t(order.backMaterial, undefined, 3) }).filter(site =>
+      expected - found + Number(!!site.placeholder) === 1);
     if (sites.length === 1 && !drawerHasOtherAssignment(literal, sites[0], layout.blocks)) {
-      const { block, seat, opening, bbox } = sites[0];
+      const { block, seat, opening, bbox, empty, placeholder } = sites[0];
+      const finish = placeholder?.finish ?? empty?.finish ?? opening.finish;
       opening.bbox[3] = bbox[1];
-      block.faces.push({ kind: 'drawer', bbox, ...(opening.finish && { finish: opening.finish }),
+      block.faces = block.faces.filter(face => face !== empty && face !== placeholder);
+      block.faces.push({ kind: 'drawer', bbox, ...(finish && { finish }), ...(placeholder?.pull?.kind === 'push' && { pull: placeholder.pull }),
         proposal: { kind: 'under-seat', seatId: seat.id } });
-      found++;
+      if (!placeholder) found++;
     }
   }
   if (expected !== undefined && expectedIsVisible && found !== expected) {
@@ -227,7 +285,8 @@ export function reconcilePhotoCaseworkLayout(source: FastPerception, brief: stri
         seat.bbox[3] > face.bbox[1] && seat.bbox[3] < face.bbox[3] - 4);
       if (owned.length !== 1) continue;
       const drawer = owned[0];
-      const below = [...block.faces].filter(face => face.kind === 'open' && face.bbox[1] < seat.bbox[1] && face.bbox[3] <= seat.bbox[3] &&
+      const below = [...block.faces].filter(face => face.kind === 'open' && face.bbox[1] < seat.bbox[1] &&
+        face.bbox[3] >= seat.bbox[1] - Math.max(6, span(seat.bbox, 1) * .33) &&
         overlap(face.bbox, seat.bbox, 0) >= .8 * span(seat.bbox, 0)).sort((a, b) => b.bbox[3] - a.bbox[3]);
       if (!below.length) continue;
       drawer.bbox[1] = seat.bbox[3];

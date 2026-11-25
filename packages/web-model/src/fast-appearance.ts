@@ -2,6 +2,7 @@ import sharp from 'sharp';
 import type { FastPerception } from './fast-perception.js';
 import { refinePairedEdgePulls } from './fast-appearance-edge-pull.js';
 import { refinePhotographicMounting } from './fast-appearance-mount.js';
+import { refineUnderSeatDrawerDatums } from './fast-casework-observation.js';
 import { refinePhotoDrawerGaps } from './fast-appearance-drawer.js';
 import { refineOrphanPhotoPockets } from './fast-appearance-pocket.js';
 import type { DimensionedView } from './fast-drawing.js';
@@ -481,6 +482,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
       depthMm:observedShelf[1],thicknessMm:observedShelf[2]});
   }
   matchMirrorFinish(layout,p,notes);
+  if (photograph && !views.length) refineUnderSeatDrawerDatums(layout, p, brief, notes);
   if (photograph) refineOrphanPhotoPockets(layout, p);
   if(photograph)refinePhotographicShortHookRows(layout,p,{brief,notes});
   if (!views.length) refinePhotographicHookRows(layout, p, {brief,notes});

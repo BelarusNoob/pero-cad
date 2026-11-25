@@ -1114,7 +1114,7 @@ export function compileFastCasework(input: CaseworkInput): CaseworkResult {
 
 function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, number>): CaseworkResult {
   const notes = input.notes ?? [], assumptions = new Set<string>();
-  const layout = reconcilePhotoCaseworkLayout(fastPerceptionSchema.parse(input.layout), input.brief, notes);
+  const layout = reconcilePhotoCaseworkLayout(fastPerceptionSchema.parse(input.layout), input.brief, notes, input);
   for(const note of underSeatDrawerAssumptions(layout))assumptions.add(note);
   const photo = layout.sources.some(source => source.image === layout.visualImage && source.role === 'appearance');
   // A named wall element on the technical sheet must survive a visual annotation that omitted it.

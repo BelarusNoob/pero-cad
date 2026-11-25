@@ -1,4 +1,5 @@
 import type { FastPerception } from './fast-perception.js';
+import { readConstructionInstructions } from './construction-evidence.js';
 
 type Block = FastPerception['blocks'][number];
 type Face = Block['faces'][number];
@@ -17,19 +18,25 @@ function luma(p: Pixels, x: number, y: number) {
   return (299 * p.data[i] + 587 * p.data[i + 1] + 114 * p.data[i + 2]) / 1000;
 }
 
-function findJoint(p: Pixels, expected: number, top: number, bottom: number, search: number) {
+function findJoint(p: Pixels, expected: number, top: number, bottom: number, search: number, axis: 0 | 1 = 0, continuous = false) {
   const stride = Math.max(2, Math.floor((bottom - top) / 130));
+  const limit = axis === 0 ? p.width : p.height;
+  const sample = axis === 0 ? (at: number, along: number) => luma(p, at, along) : (at: number, along: number) => luma(p, along, at);
   let best: { x: number; score: number } | undefined;
-  for (let x = Math.max(7, Math.floor(expected - search)); x <= Math.min(p.width - 8, Math.ceil(expected + search)); x++) {
+  for (let x = Math.max(7, Math.floor(expected - search)); x <= Math.min(limit - 8, Math.ceil(expected + search)); x++) {
     let hits = 0, rows = 0, strength = 0;
+    const bands = [0, 0, 0], scanned = [0, 0, 0];
     for (let y = top; y < bottom; y += stride) {
-      const dark = luma(p, x, y);
-      const side = Math.min((luma(p, x - 4, y) + luma(p, x - 6, y)) / 2, (luma(p, x + 4, y) + luma(p, x + 6, y)) / 2);
+      const dark = sample(x, y);
+      const side = Math.min((sample(x - 4, y) + sample(x - 6, y)) / 2, (sample(x + 4, y) + sample(x + 6, y)) / 2);
       const rise = side - dark;
-      if (rise >= 11) { hits++; strength += Math.min(70, rise); }
+      const third = Math.min(2, Math.floor(3 * (y - top) / (bottom - top)));
+      if (rise >= 11) { hits++; strength += Math.min(70, rise); bands[third]++; }
+      scanned[third]++;
       rows++;
     }
     const score = strength / (rows * (1 + .012 * Math.abs(x - expected)));
+    if (continuous && (hits < rows * .57 || bands.some((n, i) => n < scanned[i] * .34))) continue;
     if (hits >= rows * .40 && score >= 8 && (!best || score > best.score)) best = { x, score };
   }
   return best?.x;
@@ -67,7 +74,7 @@ function horizontalBoundary(p: Pixels, x: number, y: number, leafWidth: number, 
 }
 
 /** Measure a bilateral widening along a pre-identified meeting joint in source pixels. */
-function measure(p: Pixels, left: Box, right: Box, hint: Box | undefined): {box:Box;jointWidth:number}|undefined {
+function measure(p: Pixels, left: Box, right: Box, hint: Box | undefined, unmarked = false): {box:Box;jointWidth:number}|undefined {
   const top = Math.max(left[1], right[1]), bottom = Math.min(left[3], right[3]);
   const h = bottom - top, w = Math.min(width(left), width(right));
   if (h < 55 || w < 34) return;
@@ -87,8 +94,12 @@ function measure(p: Pixels, left: Box, right: Box, hint: Box | undefined): {box:
   const normalLeft = quantile(baseline.map(row => row.center - row.left), .7);
   const normalRight = quantile(baseline.map(row => row.right - row.center - 1), .7);
   const growth = Math.max(2, Math.floor(w * .012));
-  const widened = (row: Channel | undefined) => !!row && row.center - row.left >= normalLeft + growth &&
-    row.right - row.center - 1 >= normalRight + growth && row.right - row.left >= regularWidth + 2 * growth;
+  const widened = (row: Channel | undefined) => {
+    if (!row) return false;
+    const l = row.center - row.left - normalLeft, r = row.right - row.center - 1 - normalRight;
+    return l >= growth && r >= growth && row.right - row.left >= regularWidth + 2 * growth &&
+      (!unmarked || Math.min(l, r) * 2.25 >= Math.max(l, r));
+  };
   const interval = Math.max(7, Math.round(h * .034));
   const narrowEnd = (from: number, to: number) => rows.slice(Math.max(0, from), Math.min(rows.length, to)).filter(narrow).length >= interval * .64;
   function meetsBoundary(y: number, boundary: number) {
@@ -183,19 +194,40 @@ function inheritDoorPresentation(leaf: Face, pair: Face) {
   if (!leaf.pull && pair.pull && pullFitsLeaf(pair.pull, leaf)) leaf.pull = { ...pair.pull };
 }
 
+function requestedDoorRepeat(brief: string) {
+  const directions = new Set<'x' | 'y'>();
+  for (const clause of brief.split(/[.;!?\n]/u)) {
+    if (!/двер|створк|фасад|\bdoors?\b/iu.test(clause) || /(?:^|\s)не\s/iu.test(clause)) continue;
+    if (/друг\s+над\s+друг\p{L}*|од(?:ин|на)\s+над\s+друг\p{L}*|в\s+два\s+яруса|\bstacked\b/iu.test(clause)) directions.add('y');
+    if (/друг\s+рядом\s+с\s+друг\p{L}*|бок\s+о\s+бок|в\s+один\s+горизонтальн\p{L}*\s+ряд|\bside[- ]by[- ]side\b/iu.test(clause)) directions.add('x');
+  }
+  return directions.size === 1 ? [...directions][0] : undefined;
+}
+
+function transverseJoint(p: Pixels, box: Box) {
+  const inset = Math.max(3, Math.round(width(box) * .08));
+  return findJoint(p, (box[1] + box[3]) / 2, box[0] + inset, box[2] - inset,
+    Math.max(4, Math.min(24, Math.ceil(height(box) * .07))), 1, true);
+}
+
 /** A repeat can describe the whole group or just its representative leaf. Recover the latter only with independent borders. */
-function normalizeRepeatedDoorPairs(block: Block, p: Pixels) {
+function normalizeRepeatedDoorPairs(block: Block, p: Pixels, brief: string) {
   const housing = pixels(block.bbox, p);
+  const requested = requestedDoorRepeat(brief);
   for (const face of [...block.faces]) {
-    if (face.kind !== 'door' || face.count !== 2 || face.repeat === 'y') continue;
+    if (face.kind !== 'door' || face.count !== 2) continue;
     const box = pixels(face.bbox, p), w = width(box), h = height(box);
     if (w < 36 || h < 60 || box[0] < 0 || box[2] > p.width) continue;
+    const stacked = face.repeat === 'y', cross = transverseJoint(p, box);
+    if (stacked && (requested === 'y' || cross !== undefined)) continue;
     const top = Math.max(1, box[1] + Math.round(h * .04)), bottom = Math.min(p.height - 2, box[3] - Math.round(h * .04));
     const peers = block.faces.filter(other => other !== face).map(other => ({ face: other, box: pixels(other.bbox, p) }));
     const single = peers.filter(peer => peer.face.kind === 'door' && (peer.face.count ?? 1) === 1 && sameDoorRow(box, peer.box));
     const center = (box[0] + box[2]) / 2;
-    const inner = findJoint(p, center, top, bottom, Math.max(3, Math.min(18, Math.ceil(w * .065))));
-    if (inner !== undefined) {
+    const inner = findJoint(p, center, top, bottom, Math.max(3, Math.min(18, Math.ceil(w * .065))), 0, stacked || cross !== undefined);
+    if (inner !== undefined && (!stacked || sameFacing(p, [box[0], box[1], inner, box[3]], [inner, box[1], box[2], box[3]], top, bottom) &&
+        sharedHorizontalEdge(p, inner, box, Math.min(inner - box[0], box[2] - inner)))) {
+      if (stacked) face.repeat = 'x';
       // Independently labeled halves take precedence over a redundant group annotation.
       const margin = Math.max(3, w * .055);
       const left = single.filter(peer => Math.abs(peer.box[0] - box[0]) <= margin && Math.abs(peer.box[2] - inner) <= margin);
@@ -220,7 +252,7 @@ function normalizeRepeatedDoorPairs(block: Block, p: Pixels) {
     for (const edge of [0, 2] as const) {
       const direction = edge === 2 ? 1 : -1, start = box[edge];
       if (direction * (housing[edge] - start) < w * .72) continue;
-      const joint = findJoint(p, start, top, bottom, search);
+      const joint = findJoint(p, start, top, bottom, search, 0, stacked || cross !== undefined);
       if (joint === undefined) continue;
       const nearby = single.filter(peer => Math.abs(peer.box[2 - edge] - joint) <= search &&
         width(peer.box) >= w * .76 && width(peer.box) <= w * 1.24);
@@ -240,7 +272,10 @@ function normalizeRepeatedDoorPairs(block: Block, p: Pixels) {
       if (!declared && (!separatingEdge(p, far, top, bottom, search) || !sharedHorizontalEdge(p, joint, box, Math.min(w, distance)))) continue;
       fits.push({ edge, far, declared });
     }
-    if (fits.length !== 1) continue;
+    if (fits.length !== 1) {
+      if (!stacked && !fits.length && cross !== undefined && requested !== 'x') face.repeat = 'y';
+      continue;
+    }
     const { edge, far, declared } = fits[0];
     if (declared) {
       face.count = 1;
@@ -248,6 +283,7 @@ function normalizeRepeatedDoorPairs(block: Block, p: Pixels) {
       inheritDoorPresentation(declared.face, face);
     } else {
       face.bbox[edge] = Math.round(far * 1000 / p.width);
+      if (stacked) face.repeat = 'x';
     }
   }
 }
@@ -259,10 +295,21 @@ function compatible(face: Face, edge: 'left' | 'right') {
     (!p.openEdge || p.openEdge === 'free' || p.openEdge === edge || p.openEdge === 'bottom' && p.evidence !== 'brief');
 }
 
+function allowsUnmarkedDoorPull(brief: string) {
+  if (/без\s+фрезеровк|не\s+фрезеру|\bno\s+milling\b/iu.test(brief)) return false;
+  const demand = readConstructionInstructions(brief).pulls.filter(pull => pull.target !== 'drawers').at(-1);
+  if (demand) return demand.milling !== 'face-groove' && (!demand.openEdge || demand.openEdge === 'free');
+  // A mixed brief can name milling and push-to-open without assigning either to a specific door.
+  const drawerPull = /(?:у|на|для)\s+(?:(?:выдвижн|верхн|нижн|вс)\p{L}*\s+){0,2}ящик|ящик\p{L}*\s+с\s+(?:фрезер|ручк|захват)|\bdrawer\s+pull/iu;
+  return brief.split(/[.;!?\n]/u).some(clause => /ручк|захват|\bpulls?\b/iu.test(clause) && /фрезер|\bmilled\b/iu.test(clause) &&
+    !drawerPull.test(clause) && !/(?:^|\s)не\s/iu.test(clause));
+}
+
 /** Keep existing measurements on ambiguous pairs, including when a per-leaf line could shorten the grip. */
 export function refinePairedEdgePulls(block: Block, p: Pixels, brief = ''): Set<Face> {
-  normalizeRepeatedDoorPairs(block, p);
+  normalizeRepeatedDoorPairs(block, p, brief);
   const handled = new Set<Face>();
+  const unmarked = allowsUnmarkedDoorPull(brief);
   // A mixed hardware brief does not assign push-to-open to either door.
   const mixed = /фрезер|выборк|высверл/iu.test(brief) && /нажати|push[- ]to[- ]open/iu.test(brief) &&
     !/(?:двер|створк|лев\p{L}*\s+фасад|прав\p{L}*\s+фасад)[^.;\n]{0,55}(?:нажати|push[- ]to[- ]open)|(?:нажати|push[- ]to[- ]open)[^.;\n]{0,45}(?:двер|створк)/iu.test(brief);
@@ -272,9 +319,10 @@ export function refinePairedEdgePulls(block: Block, p: Pixels, brief = ''): Set<
     const seam = (left[2] + right[0]) / 2, leafWidth = Math.min(width(left), width(right));
     const hints = grips.flatMap(pull => pull.bbox ? [pixels(pull.bbox, p)] : []);
     const near = hints.filter(box => height(box) >= 2 * width(box) && Math.abs((box[0] + box[2]) / 2 - seam) <= leafWidth * .24);
-    if (hints.length ? near.length !== hints.length : grips.length < faces.length && !grips.some(pull => pull.openEdge === 'free')) return;
+    if (hints.length ? near.length !== hints.length :
+      grips.length < faces.length && !grips.some(pull => pull.openEdge === 'free') && !(unmarked && !grips.length)) return;
     for (const face of faces) handled.add(face);
-    const observed = measure(p, left, right, near[0]);
+    const observed = measure(p, left, right, near[0], !grips.length);
     if (!observed) return;
     const resolvedMixedPair=faces.length===2 && faces.some(unassignedPush);
     // The measured channel includes both leaves and the reveal. A pull box
@@ -284,14 +332,15 @@ export function refinePairedEdgePulls(block: Block, p: Pixels, brief = ''): Set<
       const perLeaf:Box=i===0?[left[2]-partWidth,observed.box[1],left[2],observed.box[3]]:
         [right[0],observed.box[1],right[0]+partWidth,observed.box[3]];
       const bbox=perLeaf.map((value,axis)=>Math.round(value*1000/(axis%2?p.height:p.width))) as Box;
-      const pull = face.pull ?? grips[0];
+      const pull: NonNullable<Face['pull']> = face.pull ?? grips[0] ?? { kind:'recessed' };
       const openEdge=resolvedMixedPair ? (i===0?'right':'left') : pull.evidence === 'brief' ? pull.openEdge ?? 'free' : 'free';
       face.pull = { ...pull, kind:'recessed', bbox, milling: 'edge-open', openEdge, form: 'recess',
         ...(pull.evidence !== 'brief' && { evidence: undefined,
           basis: 'Эскиз: связанное расширение канала по обе стороны стыка видно на фото. Сечение выборки требует подтверждения.' }) };
     }
   };
-  for (const face of block.faces) if (face.kind === 'door' && face.count === 2 && face.repeat !== 'y' && face.pull?.kind === 'recessed' &&
+  for (const face of block.faces) if (face.kind === 'door' && face.count === 2 && face.repeat !== 'y' &&
+    (face.pull?.kind === 'recessed' || !face.pull && unmarked) &&
     (compatible(face, 'left') || compatible(face, 'right'))) {
     const box = pixels(face.bbox, p), center = Math.round((box[0] + box[2]) / 2);
     refine([face], [box[0], box[1], center, box[3]], [center, box[1], box[2], box[3]]);
@@ -302,7 +351,7 @@ export function refinePairedEdgePulls(block: Block, p: Pixels, brief = ''): Set<
     if (left === right || left.box[0] >= right.box[0] || Math.abs(left.box[2] - right.box[0]) > Math.min(width(left.box), width(right.box)) * .08 ||
         !(compatible(left.face,'right') || unassignedPush(left.face) && right.face.pull?.kind==='recessed') ||
         !(compatible(right.face,'left') || unassignedPush(right.face) && left.face.pull?.kind==='recessed') ||
-        !left.face.pull && !right.face.pull) return [];
+        !unmarked && !left.face.pull && !right.face.pull) return [];
     const sharedHeight = Math.min(height(left.box), height(right.box));
     return Math.abs(left.box[1] - right.box[1]) <= sharedHeight * .08 && Math.abs(left.box[3] - right.box[3]) <= sharedHeight * .08
       ? [{ left, right }] : [];

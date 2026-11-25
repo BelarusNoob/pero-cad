@@ -23,7 +23,7 @@ const openingWidth = new RegExp(String.raw`(?:чистая\s+)?ширин\p{L}*\
 export const requestsDistinctPocketOpenings = (brief: string) =>
   /(?<![\p{L}\d])(?:[2-9]|[1-9]\d+|дв(?:а|е|ух)|тр(?:и|[её]х)|четыр\p{L}*|нескольк\p{L}*|разн\p{L}*|отдельны[ех]|кажд\p{L}*)\s+(?:(?:отдельн|встроенн|врезанн|соседн|светов)\p{L}*\s+){0,2}(?:про[её]м|карман|ниш|отверсти)\p{L}*/iu.test(brief);
 export const unconfirmedPocket = 'Границы кармана по снимку не подтверждены. Открытая секция показана со сплошной задней стенкой.';
-const partlyConfirmedPocket = 'Совпадающие или непоместившиеся чтения проёмов по фотографии не подтверждают отдельные карманы. В эскизе показаны только согласованные проёмы.';
+export const partlyConfirmedPocket = 'На фото часть границ совпадает. В эскизе сохранены проёмы, для которых удалось определить отдельные границы.';
 
 function sameObservedOpening(a: Bounds, b: Bounds) {
   const [aw, ah, bw, bh] = [a[2] - a[0], a[3] - a[1], b[2] - b[0], b[3] - b[1]];

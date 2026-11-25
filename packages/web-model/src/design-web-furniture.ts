@@ -7,6 +7,7 @@ import { applyFastCabinetEdit } from './fast-cabinet-edit.js';
 import { editCaseworkConstruction, requestsCaseworkConstruction } from './casework-construction-edit.js';
 import { applyConstructionInstructions, bodyReturnSketchNote, bodyReturnUnknownNote, drawerTopSketchNote, readConstructionInstructions } from './construction-evidence.js';
 import { photoMountingQuestion } from './fast-appearance-mount.js';
+import { partlyConfirmedPocket, unconfirmedPocket } from './fast-casework-niche-opening.js';
 import { compileFastCasework, reconcilePhotoCaseworkLayout } from './fast-casework.js';
 import { underSeatDrawerAssumptions } from './fast-casework-observation.js';
 import { drawingFacadeInstructions, readDrawingFacadeEvidence, reconcileDrawingFacades, verifyDrawingFacades,
@@ -305,7 +306,7 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
   const verify = (shape: FastPerception): { draft: DimensionReviewDraft; built:ReturnType<typeof buildReviewedCasework>; message?:string } | { problem: string } => {
     try {
       const corrected = proof ? reconcileDrawingFacades(shape, proof, brief) : shape;
-      const observed = input.images.length ? reconcilePhotoCaseworkLayout(applyConstructionInstructions(corrected,brief), brief, sources.notes) : corrected;
+      const observed = input.images.length ? reconcilePhotoCaseworkLayout(applyConstructionInstructions(corrected,brief), brief, sources.notes,{views:sources.views}) : corrected;
       const draft = prepareCaseworkDimensions(observed, brief, sources, observation);
       const built = buildReviewedCasework(draft);
       if (proof) verifyDrawingFacades(compileScene(built.spec), proof, brief);
@@ -316,7 +317,8 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
         const shaped=built.spec.modules.find(m=>m.frontCorners);
         if(shaped?.frontCorners)notes.push('Переход фасада к боковине выполнен по радиусу '+shaped.frontCorners.radiusMm+' мм.');
         if(b?.mounting?.support==='wall')notes.push('Корпус подвесной. Крепление к стене требует данных об основании.');
-        if(b?.pockets?.some(p=>p.shape==='inset'))notes.push('В облицовке предусмотрен карман с углублённой задней стенкой.');
+        if(built.spec.panels.some(panel=>panel.name==='Задняя стенка кармана'))notes.push('В облицовке предусмотрен карман с углублённой задней стенкой.');
+        notes.push(...built.spec.assumptions.filter(note=>note===unconfirmedPocket||note===partlyConfirmedPocket));
         const offeredDrawer = observed.blocks.some(block=>block.faces.some(face=>face.pull?.basis===drawerTopSketchNote));
         const offeredRadius = built.spec.assumptions.includes(bodyReturnSketchNote);
         const height = draft.groups.find(group=>group.id==='product')?.dimensions.find(row=>row.id==='height')?.valueMm;
@@ -334,7 +336,8 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
     }
   };
   const deliver=(found:Extract<ReturnType<typeof verify>,{draft:DimensionReviewDraft}>):WebTurnResult=>{
-    if(publishMeasured && found.draft.groups.filter(g=>g.id!=='scale-reference').every(g=>g.dimensions.every(d=>d.source==='user'||d.source==='measured')))
+    const provisionalDrawer = found.draft.snapshot.kind==='casework' && underSeatDrawerAssumptions(found.draft.snapshot.layout).length>0;
+    if(publishMeasured && !provisionalDrawer && found.draft.groups.filter(g=>g.id!=='scale-reference').every(g=>g.dimensions.every(d=>d.source==='user'||d.source==='measured')))
       return {kind:'propose',execution:'fast-casework',caseworkSource:reviewedCaseworkInput(found.draft),spec:found.built.spec,
         text:[found.built.text,...(observation?.constructionUncertainty??[])].join('\n')};
     return dimensionQuestion(found.draft,found.message,!input.images.length);
@@ -354,6 +357,12 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
     } catch (error) {
       if (!isProviderError(error) || error.code !== 'MODEL_INVALID') throw error;
     }
+  }
+  const missing=/В ТЗ (\d+) выдвижных ящиков, на разметке (\d+)\./u.exec(problem);
+  if(missing){
+    const locations=layout.accessories.some(part=>part.kind==='seat')?'под сиденьем, за дверцей или в другой секции':'за дверцей или с отдельным наружным фасадом';
+    return {kind:'clarify',text:'Количество ящиков в задании — '+missing[1]+'. На фото удалось разместить '+missing[2]+
+      '. Где должны находиться ящики — '+locations+'?'};
   }
   return { kind: 'clarify' as const, text: problem + '\nУточните указанное расхождение перед согласованием размеров.' };
 }
