@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { quotedLengthMm } from './reference-measurements.js';
 import type { FastPerception } from './fast-perception.js';
 import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
+import type { SourceNote } from './reference-context.js';
 
 const origin = z.enum(['visual', 'brief']);
 const quote = z.string().trim().min(1).max(180);
@@ -49,6 +50,8 @@ function dimension(text: string, label: string) {
   return value >= 0 && value <= 12000 ? value : undefined;
 }
 
+const noMilling = (text: string) => /без\s+фрезеровк|не\s+фрезеру|no\s+milling/iu.test(text);
+
 /** Commands have precedence where the user names the operation and the part it applies to. */
 export function readConstructionInstructions(text: string): ConstructionInstructions {
   const source = text.normalize('NFKC').toLowerCase().replaceAll('ё', 'е');
@@ -61,7 +64,7 @@ export function readConstructionInstructions(text: string): ConstructionInstruct
     const addressed = /ящик|двер|створк|\b(?:drawers?|doors?)\b/u.test(scope);
     const unassignedMixed = !addressed && /нажати|push[- ]?to[- ]?open|tip[- ]?on/u.test(scope);
     if (/ручк|захват|\bpull\b/u.test(scope) && /фрезер|высверл|проточ|выборк\p{L}*\s+материал|выреза\p{L}*\s+в\s+материал|milled|recessed/u.test(scope) &&
-        !unassignedMixed && !/и\s+без\s+них|часть[^.!?]{0,24}нажати|не\s+(?:фрезеруй|высверли)/u.test(scope)) {
+        !unassignedMixed && !noMilling(scope) && !/и\s+без\s+них|часть[^.!?]{0,24}нажати|не\s+высверли/u.test(scope)) {
       const prior = clauses[index - 1]?.trim() ?? '';
       const context = addressed || !/^(?:у|для|на)\s/u.test(prior) ? scope : prior;
       const drawer = /ящик|\bdrawers?\b/u.test(context), door = /двер|створк|\bdoors?\b/u.test(context);
@@ -135,7 +138,7 @@ const overlapsX = (left: Box, right: Box) => Math.max(0, Math.min(left[2], right
 const centerY = (box: Box) => (box[1] + box[3]) / 2;
 const ownsWidth = (left: Box, right: Box) => overlapsX(left, right) >= .65 * Math.min(left[2] - left[0], right[2] - right[0]);
 
-export const drawerTopSketchNote = 'Открытые выборки по верхним кромкам ящиков показаны эскизно. Профиль инструмента и глубину нужно подтвердить.';
+export const drawerTopSketchNote = 'Верхний захват ящиков принят для эскиза. Профиль и глубину нужно подтвердить. Варианты при уточнении — лицевой паз или открывание нажатием.';
 
 function repeatedDrawerRow(faces: readonly Face[]) {
   if (faces.length === 1) return (faces[0].count ?? 1) >= 2 && !!faces[0].repeat;
@@ -145,67 +148,74 @@ function repeatedDrawerRow(faces: readonly Face[]) {
     const ordered = [...faces].sort((a, b) => a.bbox[axis] - b.bbox[axis]);
     const [first] = ordered;
     const tolerance = (first.bbox[other + 2] - first.bbox[other]) * .07;
-    return ordered.every(({ bbox }, index) => Math.abs(bbox[other] - first.bbox[other]) <= tolerance &&
-      Math.abs(bbox[other + 2] - first.bbox[other + 2]) <= tolerance &&
-      (!index || bbox[axis] >= ordered[index - 1].bbox[axis + 2] - (bbox[axis + 2] - bbox[axis]) * .055));
+    return ordered.every(({ bbox }, index) => {
+      if (Math.abs(bbox[other] - first.bbox[other]) > tolerance || Math.abs(bbox[other + 2] - first.bbox[other + 2]) > tolerance) return false;
+      if (!index) return true;
+      const previous = ordered[index - 1].bbox;
+      const span = Math.min(bbox[axis + 2] - bbox[axis], previous[axis + 2] - previous[axis]);
+      const gap = bbox[axis] - previous[axis + 2];
+      return gap >= -.055 * span && gap <= .15 * span;
+    });
   });
 }
 
-function localizedTopChannel(face: Face) {
-  const box = face.pull?.bbox;
-  if (!box) return false;
-  const h = face.bbox[3] - face.bbox[1], w = face.bbox[2] - face.bbox[0];
+function localizedTopChannel(face: Face, box: Box | undefined): Box | undefined {
+  if (!box) return;
+  const [left, top, right, bottom] = face.bbox;
   const band = box[3] - box[1];
-  return band > 0 && band <= h * .19 && box[2] - box[0] >= 2.8 * band &&
-    Math.abs(box[1] - face.bbox[1]) <= Math.max(2, h * .075) && overlapsX(face.bbox, box) >= w * .22;
+  const tolerance = Math.max(2, (bottom - top) * .075);
+  if (band <= 0 || band > (bottom - top) * .19 || box[2] - box[0] < 2.8 * band ||
+      Math.min(Math.abs(box[1] - top), Math.abs(box[3] - top)) > tolerance || overlapsX(face.bbox, box) < (right - left) * .22) return;
+  return [Math.max(left, box[0]), top, Math.min(right, box[2]), top + band];
 }
 
-function observedUpperGrip(text: string) {
-  // Values in observations describe visible shape. Do not interpret them as commands.
-  if (/(?:^|[^\p{L}])(?:сделай\p{L}*|построй\p{L}*|добавь\p{L}*|замени\p{L}*|фрезеруй\p{L}*|разметь\p{L}*|проектируй\p{L}*|назначь\p{L}*|укажи\p{L}*|должн\p{L}*|следует|нужно|требуется)(?!\p{L})/iu.test(text)) return false;
-  const group = /фасад(?:ы|ов|ах|ами)|ящик(?:и|ов|ах|ами)|весь\s+ряд|кажд\p{L}*\s+(?:фасад|ящик)|\b(?:drawers|fronts)\b/iu;
-  const visible = /вид(?:н|ен|им)|читается|подтвержда\p{L}*|на\s+(?:фото|снимке)|различ\p{L}*|shows?|visible/iu;
-  const top = '(?<!\\p{L})(?:(?:по|у|на|вдоль|от)\\s+верхн\\p{L}*\\s+(?:кра[йяюем]\\p{L}*|кромк\\p{L}*|торц\\p{L}*)|(?:at|on|along)\\s+(?:the\\s+)?(?:upper|top)[- ]edge)';
-  const grip = '(?<!\\p{L})(?:фрезерован|выборк|углублен|врезан|recessed)\\p{L}*[^.!?]{0,24}(?:захват|ручк|pull|grip)\\p{L}*';
-  const related = new RegExp(`(?:${grip})[^.!?]{0,42}(?:${top})|(?:${top})[^.!?]{0,42}(?:${grip})`, 'iu');
-  return group.test(text) && visible.test(text) && related.test(text) &&
-    !/не\s+(?:видн|виден|чита|различ|подтверж)|неизвест|возможно|под\s+вопросом|внутри\s+плоскости|замкнут\p{L}*\s+паз|не\s+доход\p{L}*\s+до/iu.test(text);
+function contradictsTopGrip(brief: string, notes: readonly SourceNote[]) {
+  const printed = notes.filter(note => note.role === 'specification' && note.transcribed && !note.needsOriginal)
+    .flatMap(note => note.requirements);
+  return [brief, ...printed].some(text => text.split(/[;!?\n]|\.(?!\d)/u).some(part => {
+    if (/двер|створк|откидн|\b(?:doors?|flaps?)\b/iu.test(part) && !/ящик|\bdrawers?\b/iu.test(part)) return false;
+    return noMilling(part) ||
+      /(?:от|при)\s+нажати|откры\p{L}*\s+нажати|push[- ]to[- ]open|tip[- ]on|лицев\p{L}*\s+паз|не\s+доход\p{L}*\s+до\s+кромк/iu.test(part) ||
+      /(?:выступающ|накладн|наружн)\p{L}*\s+ручк|ручк\p{L}*[- ]скоб/iu.test(part) &&
+      !/(?:^|[^\p{L}])(?:без|нет|отсутств\p{L}*|убрать|снять|не\s+добавляй)(?!\p{L})/iu.test(part);
+  }));
 }
 
-function contradictsTopGrip(text: string) {
-  return text.split(/[;.!?\n]/u).some(part =>
-    /(?:от|при)\s+нажати|(?:открыван|открыва)\p{L}*\s+нажати|push[- ]to[- ]open|tip[- ]on|лицев\p{L}*\s+паз|внутри\s+плоскости|не\s+доход\p{L}*\s+до\s+кромк/iu.test(part) ||
-    /(?:выступающ|накладн|наружн)\p{L}*\s+ручк|ручк\p{L}*[- ]скоб/iu.test(part) &&
-    !/(?:^|[^\p{L}])(?:без|нет|отсутств\p{L}*|убрать|снять|не\s+добавляй)(?!\p{L})/iu.test(part));
+function recessedDrawerCandidate(face: Face) {
+  const p = face.pull;
+  return p?.kind === 'recessed' && (p.form === undefined || p.form === 'recess') && p.milling !== 'face-groove' &&
+    (p.openEdge === undefined || p.openEdge === 'top') && (p.milling === 'edge-open' || p.evidence !== 'brief');
 }
 
-/** Infer topology only. All dimensions and measured grip boxes stay with their respective faces. */
-export function sketchObservedDrawerTopEdges<F extends Face>(faces: F[], observations: readonly string[], brief: string) {
+/** A consistent bank with visible recesses gets a provisional grip when the section cannot be read. */
+export function sketchObservedDrawerTopEdges<F extends Face>(faces: F[], brief: string, notes: readonly SourceNote[] = []) {
   const drawers = faces.filter(face => face.kind === 'drawer');
-  if (!repeatedDrawerRow(drawers) || contradictsTopGrip(brief) || observations.some(line =>
-    /(?:захват|ручк|паз|фасад|drawer)/iu.test(line) && contradictsTopGrip(line)) || drawers.some(face => {
-    const p = face.pull;
-    return !p || p.kind !== 'recessed' || (p.form !== undefined && p.form !== 'recess') || p.milling === 'face-groove' ||
-      (p.openEdge !== undefined && p.openEdge !== 'top') || contradictsTopGrip(p.basis ?? '') ||
-      (p.milling !== 'edge-open' && (p.evidence === 'brief' || p.bbox && !localizedTopChannel(face)));
-  })) return faces;
-  const local = drawers.filter(localizedTopChannel);
-  if (!(local.length >= 2 || local.length === 1 && drawers.length === 1 || observations.some(observedUpperGrip))) return faces;
+  if (!repeatedDrawerRow(drawers) || !drawers.every(recessedDrawerCandidate) || contradictsTopGrip(brief, notes)) return faces;
   if (!drawers.some(face => face.pull?.milling !== 'edge-open')) return faces;
-  return faces.map(face => face.kind === 'drawer' && face.pull?.milling !== 'edge-open' ? {
-    ...face, pull: { ...face.pull!, kind: 'recessed', milling: 'edge-open', openEdge: 'top', form: 'recess',
-      evidence: undefined, basis: drawerTopSketchNote },
-  } : face);
+  return faces.map(face => {
+    if (face.kind !== 'drawer' || face.pull?.milling === 'edge-open') return face;
+    const own = localizedTopChannel(face, face.pull?.bbox);
+    // An opening may be drawn on either side of a shared seam. Its visible
+    // span can still be used for the proposed upper grip of the lower drawer.
+    const shared = own ? [] : drawers.flatMap(other => {
+      if (other === face || other.pull?.milling === 'edge-open' || other.bbox[1] >= face.bbox[1]) return [];
+      const band = localizedTopChannel(face, other.pull?.bbox);
+      return band ? [band] : [];
+    });
+    const bbox = own ?? (shared.length === 1 ? shared[0] : undefined);
+    const pull: Pull = { kind: 'recessed', milling: 'edge-open', openEdge: 'top', form: 'recess', basis: drawerTopSketchNote,
+      ...(bbox && { bbox }) };
+    return { ...face, pull };
+  });
 }
 
-export function applyObservedDrawerSketch(layout: FastPerception, photo: CabinetPhoto, brief = ''): FastPerception {
+export function applyObservedDrawerSketch(layout: FastPerception, photo: CabinetPhoto, brief = '', notes: readonly SourceNote[] = []): FastPerception {
   if (!photo.cabinet || layout.visualImage !== photo.overview.image || layout.blocks.length !== 1 ||
       !layout.sources.some(source => source.image === layout.visualImage && source.role === 'appearance')) return layout;
   const [block] = layout.blocks;
   const count = (faces: readonly Face[]) => faces.reduce((sum, face) => sum + (face.kind === 'drawer' ? face.count ?? 1 : 0), 0);
-  if (count(block.faces) !== count(photo.cabinet.faces) || photo.cabinet.faces.some(face => face.kind === 'drawer' &&
-      (!face.pull || face.pull.kind !== 'recessed' || face.pull.milling === 'face-groove' || face.pull.form === 'seam' || face.pull.form === 'projecting'))) return layout;
-  const faces = sketchObservedDrawerTopEdges(block.faces, photo.observations ?? [], brief);
+  if (count(block.faces) !== count(photo.cabinet.faces) || photo.cabinet.faces.some(face => face.kind === 'drawer' && !recessedDrawerCandidate(face))) return layout;
+  const faces = sketchObservedDrawerTopEdges(block.faces, brief, notes);
   return faces === block.faces ? layout : { ...layout, blocks: [{ ...block, faces }] };
 }
 

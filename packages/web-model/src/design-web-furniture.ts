@@ -381,7 +381,7 @@ async function estimateDimensions(input:WebTurnInput, brief:string, sources:Fast
   const namedCabinet=casework.test(brief)&&!furnitureRecipe.test(brief);
   if(!layout && !input.current && (observation.kind==='cabinet'||namedCabinet) &&
     (!specialty(brief,true)||observation.kind==='cabinet'&&supportedCabinetDetails(brief))){
-    const observed=asCaseworkPhotoObservation(observation,evidence.sizes,brief);
+    const observed=asCaseworkPhotoObservation(observation,evidence.sizes,brief,evidence.notes);
     if(observed?.blocks.every(block=>block.faces.length))layout=observed;
     else if(observation.kind!=='other'||!observation.unresolved){
       try{
@@ -428,7 +428,7 @@ async function changeConstruction(input:WebTurnInput){
     const named=readConstructionInstructions(input.text);
     const unresolved=!(named.pulls.length||named.frontCorners||named.mounting||named.pocket);
     const found=await recognizeDimensions({...input,text,history:[]},sources,ctx,'construction',unresolved);
-    return asCaseworkPhotoObservation(found.observation,found.sources.sizes,input.text);
+    return asCaseworkPhotoObservation(found.observation,found.sources.sizes,input.text,found.sources.notes);
   });
 }
 

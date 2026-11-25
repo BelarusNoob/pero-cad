@@ -135,7 +135,7 @@ export function reviewedCaseworkInput(draft:DimensionReviewDraft):CaseworkInput 
   const s=draft.snapshot;
   if(s.kind!=='casework')throw Error('Требуется эскиз корпусного изделия.');
   const saved=structuredClone(s.layout);
-  const layout=s.perception?.kind==='cabinet'?applyObservedDrawerSketch(saved,s.perception,s.brief):saved;
+  const layout=s.perception?.kind==='cabinet'?applyObservedDrawerSketch(saved,s.perception,s.brief,s.notes):saved;
   const values=new Map(draft.groups.flatMap(g=>g.dimensions).map(row=>[row.id,row.valueMm]));
   for(const b of s.bindings){
     const mm=values.get(b.row);

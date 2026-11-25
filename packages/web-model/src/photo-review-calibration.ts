@@ -1,7 +1,7 @@
 import { approximateDimension } from './dimension-certainty.js';
 import type { DimensionGroup, DimensionReviewDraft, DimensionValue } from './dimension-review-types.js';
 import type { PhotoDimensionPerception, PhotoScaleAnchor } from './photo-dimension-perception.js';
-import { mentionsPhotoReference, requestedProductDimensions } from './reference-measurements.js';
+import { mentionsPhotoReference, namedReferenceDimensions, requestedProductDimensions } from './reference-measurements.js';
 
 const axes=['width','height','depth'] as const;
 const measures=[...axes,'length','diameter','thickness'] as const;
@@ -30,8 +30,38 @@ function sameReference(a:PhotoScaleAnchor,b:PhotoScaleAnchor){
       Math.max(3,.14*Math.max(x[2]-x[0],x[3]-x[1],y[2]-y[0],y[3]-y[1]));
 }
 
-/** Only provenance and equivalent reference aliases change. This also applies
- * to existing cards without changing any offered or previously accepted length. */
+const referenceAxisLabels={width:'Ширина',height:'Высота',depth:'Глубина'} as const;
+
+/** A second dimension from the employee is still a fact if vision only marked
+ * one edge. Record it without giving it a pixel scale or changing the product. */
+function additionalReferenceDimensions(rows:DimensionValue[],anchors:PhotoScaleAnchor[],brief:string){
+  const added:DimensionValue[]=[];
+  const rowId=(a:PhotoScaleAnchor,axis:typeof measures[number])=>a.kind==='door' && (axis==='height'||axis==='width')
+    ? (axis==='height'?'anchorDoorHeight':'anchorDoorWidth') : 'anchor-'+a.id+'-'+axis;
+  for(const anchor of anchors){
+    if(!anchor.span||anchor.quad||!anchor.label)continue;
+    const observedRow=rowId(anchor,anchor.span.axis);
+    if(!rows.some(row=>row.id===observedRow))continue;
+    const name=anchor.label.split(/\s+[—–-]\s*(?:ширин|высот|диаметр|длин|глубин|толщин)/iu)[0];
+    const stated=namedReferenceDimensions(brief,name);
+    if(!Object.keys(stated).length)continue;
+    const equivalents=anchors.filter(other=>sameReference(anchor,other));
+    // Do not assign a dimension of an unnamed member of a group of identical props.
+    if(anchors.some(other=>other.label && identity(other.label)===identity(name) && !sameReference(anchor,other)))continue;
+    for(const axis of axes){
+      const valueMm=stated[axis];
+      if(valueMm===undefined || equivalents.some(other=>other.span?.axis===axis ||
+        (other.quad && axis!=='depth') || rows.some(row=>row.id===rowId(other,axis)) ||
+        added.some(row=>row.id===rowId(other,axis))))continue;
+      added.push({id:rowId(anchor,axis),label:referenceAxisLabels[axis]+' · '+name,valueMm,source:'user',
+        basis:'Размер ориентира указан вами в сообщении. На фотографии отрезок по этой оси не размечен.'});
+    }
+  }
+  return added;
+}
+
+/** Normalize provenance and recover stated reference sizes in new and saved
+ * cards while preserving every offered or previously accepted product length. */
 export function normalizePhotoReviewGroups(groups:DimensionGroup[],observation:Pick<PhotoDimensionPerception,'subject'|'anchors'>,brief:string){
   const product=groups.find(g=>g.id==='product');
   if(!product)return groups;
@@ -67,7 +97,8 @@ export function normalizePhotoReviewGroups(groups:DimensionGroup[],observation:P
     if(prior){aliases.set(row.id,prior.row.id);continue;}
     kept.push({row,axis,anchor});
   }
-  if(!rewritten.size&&!aliases.size)return groups;
+  const added=references?additionalReferenceDimensions(references.dimensions.filter(row=>!aliases.has(row.id)),observation.anchors??[],brief):[];
+  if(!rewritten.size&&!aliases.size&&!added.length)return groups;
   return groups.flatMap(g=>{
     const dimensions=g.dimensions.filter(row=>!aliases.has(row.id)).map(row=>{
       const value=rewritten.get(row.id)??row;
@@ -78,6 +109,7 @@ export function normalizePhotoReviewGroups(groups:DimensionGroup[],observation:P
       else delete updated.scale;
       return updated;
     });
+    if(g===references)dimensions.push(...added);
     return dimensions.length?[{...g,dimensions}]:[];
   });
 }

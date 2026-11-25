@@ -14,17 +14,18 @@ type Box = Face['bbox'];
 type Feature = 'pulls' | 'returns' | 'pocket' | 'mount' | 'drawers';
 export type ConstructionReview = { features: Feature[]; regions: ConstructionPhotoRegion[]; message: string; signedDrawers?: number };
 
-export function retainObservedDrawerSketch(observation: PhotoDimensionPerception, brief: string): PhotoDimensionPerception {
+export function retainObservedDrawerSketch(observation: PhotoDimensionPerception, brief: string, notes: readonly SourceNote[] = []): PhotoDimensionPerception {
   if (observation.kind !== 'cabinet' || !observation.cabinet || !observation.sources.some(source =>
     source.image === observation.overview.image && source.role === 'appearance')) return observation;
-  const faces = sketchObservedDrawerTopEdges(observation.cabinet.faces, observation.observations ?? [], brief);
+  const faces = sketchObservedDrawerTopEdges(observation.cabinet.faces, brief, notes);
   if (faces === observation.cabinet.faces) return observation;
-  const notes = [...(observation.constructionUncertainty ?? []), drawerTopSketchNote];
-  return { ...observation, cabinet: { ...observation.cabinet, faces }, constructionUncertainty: [...new Set(notes)] };
+  const uncertainties = [...(observation.constructionUncertainty ?? []), drawerTopSketchNote];
+  return { ...observation, cabinet: { ...observation.cabinet, faces }, constructionUncertainty: [...new Set(uncertainties)] };
 }
 
 const width = (b: Box) => b[2] - b[0];
 const height = (b: Box) => b[3] - b[1];
+const area = (b: Box) => width(b) * height(b);
 const union = (rows: Box[]): Box => [Math.min(...rows.map(b => b[0])), Math.min(...rows.map(b => b[1])),
   Math.max(...rows.map(b => b[2])), Math.max(...rows.map(b => b[3]))];
 const overlap = (a: Box, b: Box) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) *
@@ -92,13 +93,16 @@ export function planConstructionReview(observation: PhotoDimensionPerception, br
   const doubtfulDrawers = drawerRow && drawers.some(face => !certainPull(face));
   const doubtfulDoors = cabinet.faces.some(face => face.kind === 'door' && face.pull?.kind === 'recessed' && !certainPull(face));
   const relevant = cabinet.accessories?.filter(item => item.kind === 'seat' || item.kind === 'light') ?? [];
+  const unresolvedOwners = (cabinet.accessories ?? []).filter(item => item.pocketId &&
+    !cabinet.pockets?.some(pocket => pocket.id === item.pocketId && pocket.shape === 'inset'));
   const openings = cabinet.faces.filter(face => face.kind === 'open');
-  const pocketArea = openings.length > 0 && (relevant.length > 0 || !!cabinet.pockets?.length ||
+  const pocketArea = openings.length > 0 && (relevant.length > 0 || unresolvedOwners.length > 0 || !!cabinet.pockets?.length ||
     openings.some(face => /ниш|карман|углублен|подсветк/iu.test(face.finish ?? '')));
   const features: Feature[] = [];
   if (doubtfulDrawers || doubtfulDoors) features.push('pulls');
   if (doubtfulDrawers && !certainReturn(cabinet)) features.push('returns');
-  if (pocketArea && (!certainPocket(cabinet) || relevant.some(item => item.kind === 'seat' && (!item.projection || item.projection === 'uncertain')))) features.push('pocket');
+  if (pocketArea && (!certainPocket(cabinet) || unresolvedOwners.length > 0 ||
+    relevant.some(item => item.kind === 'seat' && (!item.projection || item.projection === 'uncertain')))) features.push('pocket');
   if ((drawerRow || pocketArea) && !certainSupport(cabinet)) features.push('mount');
   if (signedDrawers !== undefined && signedDrawers > countedDrawers) features.push('drawers');
   if (!features.length) return;
@@ -122,7 +126,8 @@ export function planConstructionReview(observation: PhotoDimensionPerception, br
   }
   if (features.includes('returns')) regions.push(pad([body[0], body[1], body[2], Math.round(body[1] + height(body) * .32)]));
   if (features.includes('pocket')) {
-    const located = relevant.length ? relevant.map(item => item.bbox) : cabinet.pockets?.length ? cabinet.pockets.map(pocket => pocket.opening) :
+    const attachments = [...new Set([...relevant, ...unresolvedOwners])];
+    const located = attachments.length ? attachments.map(item => item.bbox) : cabinet.pockets?.length ? cabinet.pockets.map(pocket => pocket.opening) :
       openings.filter(face => /ниш|карман|углублен|подсветк/iu.test(face.finish ?? '')).map(face => face.bbox);
     if (located.length) regions.push(pad(union(located), .11 * width(body), .075 * height(body)));
   }
@@ -143,7 +148,11 @@ export function planConstructionReview(observation: PhotoDimensionPerception, br
   const message = 'Уточни только перечисленные сомнения по тем же исходным пикселям. Сохрани тип, исходный overview и различимые ранее поля. ' +
     'Изменяй только наблюдения утверждённых участков. Видимые поля первой разметки, для поиска, не как ответ: ' +
     JSON.stringify({ overview, faces: cabinet.faces.map(({ kind, bbox, count, pull }) => ({ kind, bbox, count, pull })),
-      accessories: cabinet.accessories?.map(({ id, kind, bbox }) => ({ id, kind, bbox })) }) + '\n' + features.map(field => focus[field]).join('\n') +
+      accessories: cabinet.accessories?.map(({ id, kind, bbox, pocketId, projection }) => ({ id, kind, bbox, pocketId, projection })) }) + '\n' + features.map(field => focus[field]).join('\n') +
+    (features.includes('pocket') && unresolvedOwners.length ? '\nУ части деталей указан pocketId без соответствующего проёма. ' +
+      'Для каждого такого узла проверь на фото, есть ли углубление. При видимых границах верни pockets с тем же id, ' +
+      'границами входа от верхней до нижней кромки и видимой задней плоскостью. Если узел плоский или перекрыт, отметь неопределённость. ' +
+      'Рамка светильника обозначает сам светильник. Она не задаёт высоту окна.' : '') +
     (features.includes('drawers') ? `\nВ задании ${signedDrawers} ящик(а), с видимыми фасадами сопоставлено ${countedDrawers}.` : '') +
     (pocketArea && !cabinet.accessories?.some(item => item.kind === 'hooks') ?
       '\nВ верхней открытой секции на полном исходном кадре проверь отдельные видимые ряды крючков. Сохрани bbox каждого прочитанного ряда; крупный план ниши может их не охватывать.' : '');
@@ -273,7 +282,11 @@ export function applyConstructionReview(previous: Cabinet, next: PhotoDimensionP
   if (has('mount') && revised?.mounting && certainSupport(revised)) cabinet.mounting = revised.mounting;
   if (revised && (has('pocket') || has('drawers'))) {
     const pockets = has('pocket') ? candidatePockets(revised) : [];
-    if (pockets.length) cabinet.pockets = pockets;
+    if (pockets.length) {
+      const retained = candidatePockets(cabinet).filter(known => !pockets.some(measured => known.id === measured.id ||
+        overlap(known.opening, measured.opening) >= .7 * Math.max(area(known.opening), area(measured.opening))));
+      cabinet.pockets = [...retained, ...pockets];
+    }
     const existentKinds = new Set(cabinet.accessories?.map(item => item.kind));
     for (const part of revised.accessories ?? []) {
       if (!(has('pocket') ? ['seat', 'light', 'shelf', 'hooks'].includes(part.kind) : part.kind === 'seat') || existentKinds.has(part.kind) ||

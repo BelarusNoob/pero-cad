@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { explicitEnvelope } from '../src/dimensions.js';
 import { emptyDimensionSources, prepareCaseworkDimensions, textCaseworkLayout } from '../src/dimension-casework.js';
 import { answerDimensionReview } from '../src/dimension-review.js';
+import { applyDimensionCorrections } from '../src/dimension-review-edits.js';
 import type { DimensionGroup } from '../src/dimension-review-types.js';
 import type { PhotoDimensionPerception, PhotoQuad } from '../src/photo-dimension-perception.js';
 import { proposePhotoEnvelope } from '../src/photo-dimension-scale.js';
@@ -32,6 +33,25 @@ describe('estimates grounded in a user-sized reference',()=>{
     expect(field(groups,'width')).toMatchObject({valueMm:1200,source:'estimated',scale:{anchorId:'height'}});
     expect(field(groups,'depth')?.source).toBe('assumed');
     expect(field(groups,'height')?.basis).toContain('двум осям');
+  });
+  it('retains a second stated prop size when only its vertical span was visible, including saved cards',()=>{
+    const observation={...cabinet,anchors:[{...cabinet.anchors![0],id:'cup',label:'Кружка на тумбе',quad:undefined,
+      span:{axis:'height',from:[140,120],to:[140,200],projection:'front-parallel',source:'user',
+        valueMm:300,quote:'30 см в высоту'}}]} satisfies PhotoDimensionPerception;
+    const brief='Кружка на тумбе — 30 см в высоту и 15 в ширину.';
+    const draft=prepareCaseworkDimensions(textCaseworkLayout('Комод')!,brief,{...emptyDimensionSources(),sizes},observation);
+    const cupWidth=field(draft.groups,'anchor-cup-width');
+    expect(cupWidth).toMatchObject({source:'user',valueMm:150});
+    expect(field(draft.groups,'height')?.scale?.anchorId).toBe('anchor-cup-height');
+    expect(draft.groups.flatMap(g=>g.dimensions).some(row=>row.scale?.anchorId==='anchor-cup-width')).toBe(false);
+    const stored=structuredClone(draft);
+    const refs=stored.groups.find(g=>g.id==='scale-reference')!;
+    refs.dimensions=refs.dimensions.filter(row=>row.id!=='anchor-cup-width');
+    const recovered=normalizeStoredPhotoReview(stored);
+    expect(field(recovered.groups,'anchor-cup-width')).toEqual(cupWidth);
+    const corrected=applyDimensionCorrections(recovered.groups,[{id:'anchor-cup-width',valueMm:175,source:'user',basis:'Уточнение'}]);
+    expect(corrected[0]).toEqual(draft.groups[0]);
+    expect(field(normalizeStoredPhotoReview({...draft,groups:corrected}).groups,'anchor-cup-width')?.valueMm).toBe(175);
   });
   it('uses the signed cabinet height even when the lower edge is partly obscured',()=>{
     const groups=solve({...cabinet,overview:{...cabinet.overview,framing:'bottom-obscured'}},'Шкаф 2400 в высоту. Ваза на нём высотой 300 мм.');

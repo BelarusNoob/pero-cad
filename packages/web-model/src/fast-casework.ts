@@ -1134,7 +1134,8 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const latestRecess = input.requestText ? recessMeasurements(input.requestText) : undefined;
   const recessSizes = { ...recessMeasurements(clauses.join('\n')).sizes, ...requestedRecess.sizes, ...latestRecess?.sizes };
   for (const block of layout.blocks) for (const face of block.faces) {
-    if (face.pull?.kind === 'recessed' && !face.pull.bbox && !photoHardware.recessed && face.pull.milling !== 'edge-open') delete face.pull;
+    if (face.pull?.kind === 'recessed' && !face.pull.bbox && !photoHardware.recessed && face.pull.milling !== 'edge-open' &&
+        !(face.pull.milling === 'face-groove' && face.pull.evidence === 'brief')) delete face.pull;
   }
   const handleFree = prohibitsProtrudingPulls(input.requestText ?? input.brief);
   if(photoHardware.recessed && photoHardware.push && !readConstructionInstructions(input.brief).pulls.some(item=>item.target==='drawers')){

@@ -129,7 +129,8 @@ function pixels(box: Box, p: Pixels): Box {
 function compatible(face: Face, edge: 'left' | 'right') {
   const p = face.pull;
   return !p || p.kind === 'recessed' && p.form !== 'projecting' && p.form !== 'seam' &&
-    !(p.evidence === 'brief' && p.milling === 'face-groove') && (!p.openEdge || p.openEdge === 'free' || p.openEdge === edge);
+    !(p.evidence === 'brief' && p.milling === 'face-groove') &&
+    (!p.openEdge || p.openEdge === 'free' || p.openEdge === edge || p.openEdge === 'bottom' && p.evidence !== 'brief');
 }
 
 /** Keep existing measurements on ambiguous pairs, including when a per-leaf line could shorten the grip. */

@@ -67,6 +67,19 @@ it('возвращает два видимых конца и сохраняет 
   expect(Math.abs(pull!.bbox![3] - 878)).toBeLessThan(6);
 });
 
+it.each([true, false])('проверяет видимый стык даже при распознанном нижнем выходе: repeat=%s', async repeat => {
+  const raw = observation(repeat);
+  for (const face of raw.blocks[0].faces) face.pull = { kind: 'recessed', form: 'recess', milling: 'edge-open',
+    openEdge: 'bottom', bbox: normalize([231, 340, 250, 468]) };
+  const result = await refineConstructionPulls(raw, await photograph('continuous'));
+  expect(result.blocks[0].faces.every(face => face.pull?.openEdge === 'free' && face.pull.bbox?.[3] === 936)).toBe(true);
+  const justSeam = await refineConstructionPulls(raw, await photograph('seam'));
+  expect(justSeam.blocks[0].faces.every(face => face.pull?.openEdge === 'bottom')).toBe(true);
+  raw.blocks[0].faces[0].pull!.evidence = 'brief';
+  const signed = await refineConstructionPulls(raw, await photograph('continuous'));
+  expect(signed.blocks[0].faces[0].pull?.openEdge).toBe('bottom');
+});
+
 it.each(['separate', 'seam'] as const)('сохраняет прежнюю разметку без связанного расширения: %s', async style => {
   const raw = observation(false);
   if (style === 'separate') for (const face of raw.blocks[0].faces) face.pull!.milling = 'face-groove';

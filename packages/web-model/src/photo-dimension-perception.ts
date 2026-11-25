@@ -641,10 +641,11 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
     if (pending) result = applyConstructionReview(result, undefined, pending, input.text, retried);
   }
   if (retried) result = { ...result, visualRecheckUsed: true };
-  return result.kind === 'partition' ? refinePartitionPhotoEvidence(input, result) : retainObservedDrawerSketch(result, input.text);
+  return result.kind === 'partition' ? refinePartitionPhotoEvidence(input, result) : retainObservedDrawerSketch(result, input.text, options.constructionNotes);
 }
 
-export function asCaseworkPhotoObservation(perception: PhotoDimensionPerception, sizes: readonly FastImageSize[], brief = ''): FastPerception | undefined {
+export function asCaseworkPhotoObservation(perception: PhotoDimensionPerception, sizes: readonly FastImageSize[], brief = '',
+  notes: readonly SourceNote[] = []): FastPerception | undefined {
   if (perception.kind !== 'cabinet') return undefined;
   const { image, quad } = perception.overview, size = sizes[image - 1];
   if (!size) return undefined;
@@ -665,5 +666,5 @@ export function asCaseworkPhotoObservation(perception: PhotoDimensionPerception,
       faces: (perception.cabinet?.faces ?? []).map(item => ({ ...item, bbox: normalize(item.bbox), finish: item.finish?.slice(0, 160),
         pull: item.pull && { ...item.pull, bbox: item.pull.bbox && normalize(item.pull.bbox) } })) }],
   }, brief, { strictProjection: true });
-  return applyObservedDrawerSketch(layout, perception, brief);
+  return applyObservedDrawerSketch(layout, perception, brief, notes);
 }
