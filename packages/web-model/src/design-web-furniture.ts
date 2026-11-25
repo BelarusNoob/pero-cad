@@ -5,6 +5,8 @@ import { refineFacadeLayout } from './fast-appearance.js';
 import { repairAppearanceOnOriginal } from './fast-appearance-repair.js';
 import { applyFastCabinetEdit } from './fast-cabinet-edit.js';
 import { compileFastCasework, reconcilePhotoCaseworkLayout } from './fast-casework.js';
+import { drawingFacadeInstructions, readDrawingFacadeEvidence, reconcileDrawingFacades, verifyDrawingFacades,
+  type DrawingFacadeEvidence } from './fast-drawing-facades.js';
 import { perceiveCasework, UnsupportedCaseworkError, type FastPerception, type FastPerceptionOptions } from './fast-perception.js';
 import { collectFastSources, type FastSources } from './fast-sources.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
@@ -178,9 +180,11 @@ async function rereadAppearance(input: WebTurnInput, sources: FastSources, ctx: 
   return repairAppearanceOnOriginal(input, sources.sizes[previous.visualImage - 1], ctx, notes, previous, problem);
 }
 
-async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: StepContext, neutral: boolean): Promise<PerceivedPacket> {
+async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: StepContext, neutral: boolean,
+  drawingFacades?: DrawingFacadeEvidence): Promise<PerceivedPacket> {
   const local = localDrawingNotes(sources);
-  const opts = { ...providerOptions(input, sources, locallyReadPacket(sources, input)), allowUnsupported: neutral };
+  const opts = { ...providerOptions(input, sources, drawingFacades ? undefined : locallyReadPacket(sources, input)), allowUnsupported: neutral };
+  const directed = drawingFacades ? { ...input, text: input.text + drawingFacadeInstructions(drawingFacades) } : input;
   const active = opts.purpose === 'appearance-only' ? opts.knownSources!.filter(source => source.role === 'appearance' || source.role === 'detail')
     .map(source => source.image) : allPositions(input);
   let repaired = false;
@@ -199,14 +203,14 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
   };
   if (referencesFitInline(input, active)) {
     try {
-      const layout = await send(input, opts);
+      const layout = await send(directed, opts);
       const correctAppearance: PerceivedPacket['correctAppearance'] = !repaired && opts.responseFormat === 'json'
         ? (problem, previous) => rereadAppearance(input, sources, ctx, local, previous, problem) : undefined;
       return { layout, notes: local, correctAppearance };
     }
     catch (error) { if (!isProviderInputLimit(error)) throw error; }
   }
-  const compact = await smallerImages(input, sources, active);
+  const compact = await smallerImages(directed, sources, active);
   if (compact) {
     try { return { layout: await send(compact.input, { ...opts, imageSizes: compact.imageSizes }), notes: local }; }
     catch (error) { if (!isProviderInputLimit(error)) throw error; }
@@ -214,11 +218,12 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
   // Every additional payload is still read with its original ordinal before narrowing the CAD coordinate frame.
   const notes = await completeSourceNotes(input, local, ctx);
   const visual = notes.find(note => note.role === 'appearance' || note.role === 'mixed') ?? notes.find(note => note.role === 'layout');
-  if (!visual) throw modelError('MODEL_INVALID', 'Среди проверенных вложений нет общего вида для построения корпуса.');
-  const image = visual.image, compactFacts = notes.map(note => ({ ...note, layout: note.layout.slice(0, 2),
+  if (!visual && !drawingFacades) throw modelError('MODEL_INVALID', 'Среди проверенных вложений нет общего вида для построения корпуса.');
+  const image = drawingFacades?.image ?? visual!.image, compactFacts = notes.map(note => ({ ...note, layout: note.layout.slice(0, 2),
     requirements: note.role === 'specification' ? note.requirements : note.requirements.slice(0, 2), uncertainty: note.uncertainty.slice(0, 1) }));
   const final = { ...input, images: [input.images[image - 1]], text: input.text + '\nКадр для координат — исходное изображение №' +
-    image + '. Остальные исходники прочитаны отдельно.\n' + notesText(compactFacts) };
+    image + '. Остальные исходники прочитаны отдельно.\n' + notesText(compactFacts) +
+    (drawingFacades ? drawingFacadeInstructions({ image: 1 }) : '') };
   const settings: PacketOptions = { ...providerOptions(final, sources), ocr: [], imageSizes: [sources.sizes[image - 1]], allowUnsupported: neutral };
   let result: FastPerception;
   try { result = await send(final, settings); }
@@ -280,11 +285,14 @@ async function recognizeDimensions(input:WebTurnInput,sources:FastSources,ctx:St
 
 async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources: FastSources, layout: FastPerception, ctx: StepContext,
   observation?: Extract<PhotoDimensionPerception, { kind: 'cabinet' }>, wording?: string) {
+  const proof = input.images.length ? await readDrawingFacadeEvidence(input, sources, brief) : undefined;
   const verify = (shape: FastPerception): { draft: DimensionReviewDraft } | { problem: string } => {
     try {
-      const observed = input.images.length ? reconcilePhotoCaseworkLayout(shape, brief, sources.notes) : shape;
+      const corrected = proof ? reconcileDrawingFacades(shape, proof, brief) : shape;
+      const observed = input.images.length ? reconcilePhotoCaseworkLayout(corrected, brief, sources.notes) : corrected;
       const draft = prepareCaseworkDimensions(observed, brief, sources, observation);
-      buildReviewedCasework(draft);
+      const built = buildReviewedCasework(draft);
+      if (proof) verifyDrawingFacades(compileScene(built.spec), proof, brief);
       return { draft };
     } catch (error) {
       if (isProviderError(error) && error.code !== 'MODEL_INVALID') throw error;
@@ -416,21 +424,27 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     return estimateDimensions(input,brief,sources,ctx,reviewing);
   }
   if (specialty(literal)) return planWebTurn(requested);
+  const drawingFacades = casework.test(literal) ? await readDrawingFacadeEvidence(input, sources, brief) : undefined;
   let packet;
   try {
-    packet = await perceivePacket({ ...input, text: brief }, sources, ctx, !casework.test(literal) && !sources.views.length);
+    packet = await perceivePacket({ ...input, text: brief }, sources, ctx, !casework.test(literal) && !sources.views.length, drawingFacades);
   } catch (error) {
     if (error instanceof UnsupportedCaseworkError) return measured?planWebTurn(requested):estimateDimensions(input,brief,sources,ctx,false);
     throw error;
   }
   if (packet.layout.blocks.some(block => specialty(block.name ?? ''))) return planWebTurn(requested);
-  const refine = async (perception: FastPerception) => {
+  const refine = async (observation: FastPerception) => {
+    const perception = drawingFacades ? reconcileDrawingFacades(observation, drawingFacades, brief) : observation;
     const original = input.images[perception.visualImage - 1];
     if (!original) throw modelError('MODEL_INVALID', 'Не удалось привязать фасадную разметку к исходному изображению.');
     input.onActivity?.({ stage: 'validation', title: 'Сверяю грани шкафа с исходным видом и подписями' });
     return authoritativeLayout(await refineFacadeLayout(perception, Buffer.from(original.data, 'base64'), sources.views, packet.notes), sources);
   };
-  const compile = (layout: FastPerception) => compileFastCasework({ layout, views: sources.views, brief, requestText: input.text, notes: packet.notes });
+  const compile = (layout: FastPerception) => {
+    const result = compileFastCasework({ layout, views: sources.views, brief, requestText: input.text, notes: packet.notes });
+    if (drawingFacades) result.checks.push(verifyDrawingFacades(compileScene(result.spec), drawingFacades, brief));
+    return result;
+  };
   const layout = await refine(packet.layout);
   if(!allBlocksDimensioned(layout,brief,sources))
     return estimateDimensions(input,brief,{...sources,notes:packet.notes},ctx,false,layout);
@@ -447,6 +461,7 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     result = compile(await refine(await packet.correctAppearance(error.message, layout)));
   }
   return { kind: 'propose', execution: 'fast-casework', spec: result.spec, text: [result.text,
+    ...(drawingFacades ? ['Распашных створок на чертеже №' + drawingFacades.image + ' и в модели — ' + drawingFacades.leaves.length + '.'] : []),
     'Проверено размеров и количеств по готовой модели — ' + result.checks.length + '.',
     ...result.unresolved,
   ].join('\n') };
