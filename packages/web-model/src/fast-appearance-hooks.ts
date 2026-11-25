@@ -5,6 +5,7 @@ import { specifiedStorageInventory } from './storage-inventory.js';
 type Pixels = { data: Buffer; width: number; height: number };
 type Box = [number, number, number, number];
 type Mark = { x: number; y: number; score: number };
+type Accessory = FastPerception['accessories'][number];
 const clamp = (n: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, n));
 const intensity = (image: Pixels, x: number, y: number) => {
   const at = 3 * (y * image.width + x);
@@ -39,65 +40,121 @@ function staggeredRows(rows: Mark[][]) {
     short.every((x, i) => Math.abs(x - (long[i] + long[i + 1]) / 2) < (long[i + 1] - long[i]) * .24);
 }
 
-/** Refine the localized group in the photograph. Staggered rows can disambiguate a visual count. */
-export function refinePhotographicHookRows(layout: FastPerception, image: Pixels, context: HookCountContext = {}) {
-  const used = new Set([...layout.blocks, ...layout.accessories].map(item => item.id));
-  layout.accessories = layout.accessories.flatMap(addon => {
-    const count = addon.count ?? 0;
-    if (addon.kind !== 'hooks' || count < 4 || count > 20 || layout.accessories.some(item => item.parentId === addon.id)) return [addon];
-    const scale = [image.width, image.height, image.width, image.height];
-    const [l, t, r, b] = addon.bbox.map((x, i) => Math.round(x * scale[i] / 1000));
-    if (r - l < 45 || b - t < 44 || (r - l) * (b - t) > 180_000) return [addon];
-    const side = clamp(Math.floor((r - l) / 32), 4, 10), half = clamp(Math.round((b - t) * .071), 6, 20);
-    const countY = 2 * half + 1;
-    const candidates: Mark[] = [];
-    const pad = Math.round((r - l) * .08);
-    const left = Math.max(side + 2, l - pad), right = Math.min(image.width - side - 3, r + pad);
-    const top = Math.max(half, t - half), bottom = Math.min(image.height - half - 1, b + half);
-    for (let x = left; x <= right; x++) {
-      // Sliding statistic over a short upright highlight, measured against wood at both sides.
-      const contrasts = Array.from({ length: bottom - top + 2 * half + 1 }, (_, i) => uprightContrast(image, x, top - half + i, side));
-      let sum = 0, supported = 0;
-      for (let i = 0; i < contrasts.length; i++) {
-        const add = contrasts[i];
-        sum += clamp(add, 0, 55); supported += Number(add > 12);
-        if (i >= countY) {
-          const remove = contrasts[i - countY];
-          sum -= clamp(remove, 0, 55); supported -= Number(remove > 12);
-        }
-        if (i >= countY - 1 && supported >= Math.ceil(countY * .64) && sum * supported / (countY ** 2) >= 16)
-          candidates.push({ x, y: top - half + i - half, score: sum * supported / (countY ** 2) });
+const xspan = (box: Box) => box[2] - box[0];
+const yspan = (box: Box) => box[3] - box[1];
+const area = (box: Box) => xspan(box) * yspan(box);
+const shared = (a: Box, b: Box) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0])) *
+  Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+
+function nestedObservation(group: Accessory, item: Accessory) {
+  return group !== item && group.parentId === item.parentId &&
+    (!group.pocketId || !item.pocketId || group.pocketId === item.pocketId) &&
+    area(item.bbox) < area(group.bbox) * .38 && shared(group.bbox, item.bbox) >= area(item.bbox) * .86;
+}
+
+function hookSupport(layout: FastPerception, addon: Accessory): Box | undefined {
+  const parent = layout.accessories.find(item => item.id === addon.parentId && (item.kind === 'panel' || item.kind === 'slats'));
+  if (parent && shared(addon.bbox, parent.bbox) >= area(addon.bbox) * .86) return parent.bbox;
+  const block = layout.blocks.find(item => item.id === addon.parentId);
+  const lanes = block?.faces.filter(face => face.kind === 'open' && shared(addon.bbox, face.bbox) >= area(addon.bbox) * .86);
+  if (lanes?.length === 1) return lanes[0].bbox;
+}
+
+function hookCandidates(image: Pixels, [left, top, right, bottom]: Box, side: number, half: number, bothSides: boolean) {
+  const countY = 2 * half + 1, candidates: Mark[] = [];
+  for (let x = left; x <= right; x++) {
+    // A true upright fitting can be bright against the surface on both sides. A single bright lip on a shadow often is not.
+    const contrasts = Array.from({ length: bottom - top + 2 * half + 1 }, (_, i) => uprightContrast(image, x, top - half + i, side, bothSides));
+    let sum = 0, supported = 0;
+    for (let i = 0; i < contrasts.length; i++) {
+      const add = contrasts[i];
+      sum += clamp(add, 0, 55); supported += Number(add > 12);
+      if (i >= countY) {
+        const remove = contrasts[i - countY];
+        sum -= clamp(remove, 0, 55); supported -= Number(remove > 12);
       }
+      const score = sum * supported / (countY ** 2);
+      if (i >= countY - 1 && supported >= Math.ceil(countY * .64) && score >= 16)
+        candidates.push({ x, y: top + i - 2 * half, score });
     }
-    candidates.sort((a, b) => b.score - a.score);
-    const visualCount = layout.sources.some(source => source.image === layout.visualImage && source.role === 'appearance') &&
-      !hasSpecifiedHookCount(context.brief, context.notes);
-    const locate = (extend: number) => {
-      const peaks: Mark[] = [];
-      for (const mark of candidates) {
-        if (mark.x < l - extend || mark.x > r + extend) continue;
-        if (peaks.every(other => Math.abs(mark.x - other.x) > side * 2 || Math.abs(mark.y - other.y) > half * 2)) peaks.push(mark);
-        if (peaks.length > count + 1) break;
-      }
-      for (const n of visualCount ? [count, count-1, count+1] : [count]) {
-        if (peaks.length < n || peaks[n] && peaks[n-1].score < peaks[n].score * 1.22) continue;
-        const rows = rowsOfMarks(peaks.slice(0,n),half * 1.25);
-        if (rows.length >= 2 && rows.every(row=>row.length >= 2) && (n===count||staggeredRows(rows))) return rows;
+  }
+  return candidates.sort((a, b) => b.score - a.score);
+}
+
+function nearMark(a: Mark, b: Mark, side: number, half: number) {
+  return Math.abs(a.x - b.x) <= side * 2 && Math.abs(a.y - b.y) <= half * 2;
+}
+
+function distinctMarks(candidates: Mark[], side: number, half: number, limit: number) {
+  const peaks: Mark[] = [];
+  for (const mark of candidates) {
+    if (peaks.every(other => !nearMark(mark, other, side, half))) peaks.push(mark);
+    if (peaks.length === limit) break;
+  }
+  return peaks;
+}
+
+const inside = (mark: Mark, [l, t, r, b]: Box) => mark.x >= l && mark.x <= r && mark.y >= t && mark.y <= b;
+
+/** Split an observed group into rows and reconcile smaller annotations only against a positive complete reading. */
+export function refinePhotographicHookRows(layout: FastPerception, image: Pixels, context: HookCountContext = {}) {
+  const original = layout.accessories, used = new Set([...layout.blocks, ...original].map(item => item.id));
+  const parents = new Set(original.map(item => item.parentId));
+  const visualCount = layout.sources.some(source => source.image === layout.visualImage && source.role === 'appearance') &&
+    !hasSpecifiedHookCount(context.brief, context.notes);
+  const scale = [image.width, image.height, image.width, image.height];
+  const pixels = (box: Box) => box.map((point, i) => Math.round(point * scale[i] / 1000)) as Box;
+  const normalized = (box: Box) => box.map((point, i) => clamp(Math.round(point * 1000 / scale[i]), 0, 1000)) as Box;
+  const split = new Map<Accessory, Accessory[]>(), aliases = new Map<Accessory, number>();
+  for (const addon of original) {
+    const count = addon.count ?? 0;
+    if (addon.kind !== 'hooks' || count < 4 || count > 20 || parents.has(addon.id)) continue;
+    const box = pixels(addon.bbox), [l, t, r, b] = box, w = xspan(box), h = yspan(box);
+    if (w < 45 || h < 44 || w * h > 180_000) continue;
+    const side = clamp(Math.floor(w / 32), 4, 10), half = clamp(Math.round(h * .071), 6, 20);
+    const support = hookSupport(layout, addon), domain = support && pixels(support);
+    const xpad = Math.round(w * (domain ? .18 : .08)), ypad = half + (domain ? Math.max(4, Math.round(h * .07)) : 0);
+    const bounds: Box = [Math.max(side + 2, l - xpad, domain?.[0] ?? 0), Math.max(half, t - ypad, domain?.[1] ?? 0),
+      Math.min(image.width - side - 3, r + xpad, domain?.[2] ?? image.width),
+      Math.min(image.height - half - 1, b + ypad, domain?.[3] ?? image.height)];
+    if (xspan(bounds) < 30 || yspan(bounds) < half * 2) continue;
+    const siblings = original.filter(other => other !== addon && other.kind === 'hooks' && other.parentId === addon.parentId);
+    const foreign = siblings.filter(other => !nestedObservation(addon, other) && shared(addon.bbox, other.bbox) < area(other.bbox) * .4)
+      .map(other => pixels(other.bbox));
+    const candidates = (bothSides: boolean) => hookCandidates(image, bounds, side, half, bothSides)
+      .filter(mark => !foreign.some(mount => inside(mark, mount)));
+    const strict = candidates(true);
+    const locate = (marks: Mark[], extend: number) => {
+      const peaks = distinctMarks(marks.filter(mark => mark.x >= l - extend && mark.x <= r + extend), side, half, count + 2);
+      for (const n of visualCount ? [count, count - 1, count + 1] : [count]) {
+        if (peaks.length < n || peaks[n] && peaks[n - 1].score < peaks[n].score * 1.22) continue;
+        const rows = rowsOfMarks(peaks.slice(0, n), half * 1.25);
+        if (rows.length >= 2 && rows.every(row => row.length >= 2) && (n === count || staggeredRows(rows))) return rows;
       }
     };
-    const rows = locate(0) ?? locate(pad);
-    if (!rows) return [addon];
-    return rows.map((row, index) => {
+    const proven = locate(strict, xpad);
+    const rows = proven ?? locate(candidates(false), xpad);
+    if (!rows) continue;
+    if (visualCount && proven) for (const other of siblings.filter(item => item.count === 1 && !parents.has(item.id) && nestedObservation(addon, item))) {
+      const [x0, y0, x1, y1] = pixels(other.bbox);
+      const observation: Box = [x0 - side, y0 - half / 2, x1 + side, y1 + half / 2];
+      const occupied = proven.flat();
+      const extra = strict.some(mark => inside(mark, observation) && occupied.every(known => !nearMark(mark, known, side, half)));
+      if (!extra) aliases.set(other, (aliases.get(other) ?? 0) + 1);
+    }
+    split.set(addon, rows.map((row, index) => {
       const base = addon.id.slice(0, 24) + '-row-' + (index + 1);
       let id = base;
       for (let next = 2; used.has(id); next++) id = base + '-' + next;
       used.add(id);
       const centerY = row.reduce((sum, hook) => sum + hook.y, 0) / row.length;
-      const box: Box = [Math.min(...row.map(hook => hook.x)) - side, centerY - half,
-        Math.max(...row.map(hook => hook.x)) + side, centerY + half * 1.35];
-      return { ...addon, id, count: row.length, bbox: box.map((point, i) => clamp(Math.round(point * 1000 / scale[i]), 0, 1000)) as Box };
-    });
-  });
+      const box: Box = [Math.max(domain?.[0] ?? 0, Math.min(...row.map(hook => hook.x)) - side),
+        Math.max(domain?.[1] ?? 0, centerY - half), Math.min(domain?.[2] ?? image.width, Math.max(...row.map(hook => hook.x)) + side),
+        Math.min(domain?.[3] ?? image.height, centerY + half * 1.35)];
+      return { ...addon, id, count: row.length, bbox: normalized(box) };
+    }));
+  }
+  layout.accessories = original.flatMap(addon => split.get(addon) ?? (aliases.get(addon) === 1 ? [] : [addon]));
 }
 
 type HookCountContext = { brief?: string; notes?: readonly SourceNote[] };

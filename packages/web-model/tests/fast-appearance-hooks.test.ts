@@ -101,3 +101,45 @@ it('сохраняет заданные числа и пропускает сл�
   refinePhotographicShortHookRows(noLabel, clear);
   expect(noLabel.accessories.map(item => item.kind)).toEqual(['panel']);
 });
+
+const marks = [[48, 67], [111, 68], [178, 68], [80, 163], [145, 163]] as const;
+const box = (left: number, top: number, right: number, bottom: number): [number, number, number, number] =>
+  [left * 1000 / 240, top * 4, right * 1000 / 240, bottom * 4].map(Math.round) as [number, number, number, number];
+
+function nestedFrame() {
+  const layout = observedHooks(5);
+  layout.blocks[0].faces = [{ kind: 'open', bbox: box(39, 42, 188, 219) },
+    { kind: 'door', bbox: box(188, 42, 222, 219) }];
+  layout.accessories[0].bbox = box(62, 79, 166, 195);
+  layout.accessories.push({ id: 'individual', parentId: 'frame', kind: 'hooks', bbox: box(133, 105, 158, 135), count: 1 });
+  return layout;
+}
+
+it('дочитывает обрезанные ряды только в своём пролёте и не считает кромку заграждения креплением', () => {
+  const input = nestedFrame();
+  input.accessories.push({ id: 'repeat-mark', parentId: 'frame', kind: 'hooks', bbox: box(135, 154, 156, 174), count: 1 });
+  input.accessories.push({ id: 'independent', parentId: 'frame', kind: 'hooks', bbox: box(192, 109, 211, 138), count: 1 });
+  const raster = picture([...marks, [199, 121]]);
+  for (let y = 104; y < 167; y++) {
+    raster.data.fill(19, 3 * (y * raster.width + 151), 3 * (y * raster.width + 172));
+    raster.data.fill(79, 3 * (y * raster.width + 151), 3 * (y * raster.width + 155));
+  }
+  refinePhotographicHookRows(input, raster);
+  expect(input.accessories.map(item => [item.id, item.count])).toEqual([['hooks-row-1', 3], ['hooks-row-2', 2], ['independent', 1]]);
+  expect(input.accessories[0].bbox[0]).toBeLessThan(56 * 1000 / raster.width);
+  expect(input.accessories[0].bbox[1]).toBeLessThan(79 * 4);
+});
+
+it('сохраняет шестой отдельно читаемый крючок и число сотрудника под заграждением', () => {
+  const input = nestedFrame();
+  const raster = picture(marks);
+  // A real, weaker fitting has contrast against the support on both sides.
+  for (let y = 110; y <= 130; y++) for (let x = 145; x <= 149; x++)
+    raster.data.set([113, 108, 98], 3 * (y * raster.width + x));
+  refinePhotographicHookRows(input, raster);
+  expect(input.accessories.map(item => [item.id, item.count])).toEqual([['hooks-row-1', 3], ['hooks-row-2', 2], ['individual', 1]]);
+  const confirmed = nestedFrame();
+  refinePhotographicHookRows(confirmed, picture(marks), { brief: 'Итого 6 крючков.' });
+  expect(confirmed.accessories.reduce((total, item) => total + (item.count ?? 0), 0)).toBe(6);
+  expect(confirmed.accessories.some(item => item.id === 'individual')).toBe(true);
+});
