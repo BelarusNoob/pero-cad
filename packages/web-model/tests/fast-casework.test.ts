@@ -129,6 +129,34 @@ describe('Детерминированная сборка по распозна�
     expect(custom.spec.solids?.filter(part => part.role === 'handle')).toHaveLength(1);
   });
 
+  it.each([
+    { wording: 'Ширина 600, высота 720 и глубина 400 мм. Не добавляй выступающих ручек, перегородок, ящиков, цоколя или столешницы.',
+      handles: 0, depth: 400, total: 400 },
+    { wording: 'Ширина 600, высота 720 и глубина 400 мм. Добавь длинные торцевые ручки.', handles: 2, depth: 378, total: 400 },
+    { wording: 'Ширина 600, высота 720, глубина корпуса 400 мм. Добавь длинные торцевые ручки.', handles: 2, depth: 400, total: 422 },
+    { wording: 'Ширина 600, высота 720 и глубина 400 мм без учёта выступающих ручек. Добавь торцевые ручки.', handles: 2, depth: 400, total: 422 },
+  ])('сверяет полный габарит с фактической фурнитурой, корпус $depth мм, полный размер $total мм', ({ wording, handles, depth, total }) => {
+    // The public failure's closed body was 400 mm, with two inferred pulls projecting 22 mm each.
+    const photographed: FastPerception = { visualImage: 1, sources: source, accessories: [], inventory: { shelves: 1 },
+      finishes: { hardware: 'Без выступающих ручек', front: 'front-graphite' },
+      blocks: [{ id: 'wardrobe', kind: 'cabinet', name: 'Шкаф распашной', bbox: [120, 145, 860, 930],
+        dimensions: { widthMm: 618, heightMm: 739, depthMm: 415 }, faces: [{ kind: 'door', bbox: [127, 150, 853, 925], count: 2, repeat: 'x',
+          pull: { kind: 'edge', bbox: [470, 430, 484, 720] } }] }],
+    };
+    const { spec, checks, text } = compileFastCasework({ layout: photographed, brief: 'Спроектируй один шкаф по приложениям. ' + wording });
+    const { scene } = compileWebModel(spec);
+    expect(scene.bounds.max.map((mm, axis) => mm - scene.bounds.min[axis])).toEqual([600, 720, total]);
+    expect(spec.modules[0]).toMatchObject({ width: 600, height: 720, depth });
+    expect(scene.solids?.filter(part => part.role === 'handle') ?? []).toHaveLength(handles);
+    expect(scene.panels.filter(part => part.role === 'front')).toHaveLength(2);
+    expect(scene.panels.filter(part => part.role === 'shelf')).toHaveLength(1);
+    expect(text).not.toContain('Декор «Без выступающих ручек»');
+    const proof = checks.find(check => check.label === 'Полная глубина');
+    if (total === 400) expect(proof).toMatchObject({ actual: 400, expected: 400 });
+    else expect(proof).toBeUndefined();
+    if (handles) expect(text).toContain(`Полная глубина с фурнитурой ${total} мм`);
+  });
+
   it('восстанавливает закрывания по низким размерным проёмам и сохраняет нишу над сиденьем', () => {
     const stepped: FastPerception = { visualImage: 1, sources: source, inventory: { drawers: 1, flaps: 2 },
       accessories: [{ id: 'slats', parentId: 'step', kind: 'slats', bbox: [340, 100, 750, 596], count: 16 }],
@@ -169,6 +197,25 @@ describe('Детерминированная сборка по распозна�
     ]);
     expect(scene.panels.filter(panel => panel.id.startsWith('slats-slat-') && panel.min[0] >= 820)
       .every(panel => panel.min[1] === 690 && panel.max[2] <= 460)).toBe(true);
+
+    const tiered = structuredClone(stepped);
+    tiered.blocks.push({ id: 'loft', name: 'Высокий шкаф', kind: 'cabinet', bbox: [795, 100, 995, 900],
+      dimensions: { widthMm: 720, heightMm: 1800, depthMm: 460 }, faces: [
+        { kind: 'drawer', bbox: [795, 100, 995, 220], count: 4, repeat: 'x' },
+        { kind: 'door', bbox: [795, 220, 995, 870], count: 2, repeat: 'x' },
+      ] });
+    const loftView = { bounds: { left: 310, top: 10, right: 454, bottom: 370 }, widthMm: 720, heightMm: 1800,
+      depthMm: 460, plinthMm: 70, topBox: { heightMm: 360, bottomMm: 1440 }, columns: [
+        { leftMm: 16, rightMm: 704, bottomMm: 70, topMm: 1440, clearWidthMm: 688, shelfLevelsMm: [] },
+      ] };
+    const adjusted = compileFastCasework({ layout: tiered, views: [measured, loftView],
+      brief: 'Один выдвижной ящик и две откидные секции. Открывание нажатием у ящика и откидных фасадов.' });
+    const finished = compileWebModel(adjusted.spec).scene;
+    const loftFaces = finished.panels.filter(panel => panel.role === 'front' && panel.id.startsWith('loft-top-tier-'));
+    expect(loftFaces).toHaveLength(4);
+    expect(loftFaces.map(panel => panel.min[1])).toEqual([1532, 1532, 1532, 1532]);
+    expect(finished.panels.find(panel => panel.id === 'loft-top-tier-divider/panel')?.min[1]).toBe(1440);
+    expect(actualInventory(adjusted.spec)).toMatchObject({ drawers: 1, flaps: 2 });
   });
 
   it('привязывает только полный набор изолированных круглых обозначений штанг', async () => {

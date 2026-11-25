@@ -14,6 +14,8 @@ export type CheckGroup = {
   id: string; name: string; view?: FastCaseworkView; yaw: 0 | 90 | 180 | 270;
   x: number; y: number; z: number; width: number; height: number; depth: number; plinth: number;
   signedDepth: boolean; signedPlinth: boolean; blockIds: string[];
+  requestedDepth?: number;
+  depthIncludesFittings?: boolean;
 };
 export type WallShelfCheck = { yaw: CheckGroup['yaw']; width?: number; depth?: number; thickness?: number };
 
@@ -24,18 +26,32 @@ const round = (n: number) => Math.round(n * 1000) / 1000;
 const tolerance = .1;
 const near = (a: number, b: number) => Math.abs(a - b) <= tolerance;
 
-function local(part: ScenePanel, group: Pick<CheckGroup, 'x' | 'y' | 'z' | 'yaw'>) {
+function local<T extends { min: Vec3; max: Vec3 }>(part: T, group: Pick<CheckGroup, 'x' | 'y' | 'z' | 'yaw'>) {
   const inverse = yawMatrix(((360 - group.yaw) % 360) as CheckGroup['yaw']);
   const a = rotateY([part.min[0] - group.x, part.min[1] - group.y, part.min[2] - group.z], inverse);
   const b = rotateY([part.max[0] - group.x, part.max[1] - group.y, part.max[2] - group.z], inverse);
   return { part, min: a.map((v, i) => Math.min(v, b[i])) as Vec3, max: a.map((v, i) => Math.max(v, b[i])) as Vec3 };
 }
-type Datum = ReturnType<typeof local>;
+type Datum = ReturnType<typeof local<ScenePanel>>;
 type Add = (label: string, expected: number, actual: number | undefined, source?: FastCaseworkCheck['source']) => void;
 
-function extents(parts: Datum[], axis: 0 | 1 | 2) {
+function extents(parts: { min: Vec3; max: Vec3 }[], axis: 0 | 1 | 2) {
   if (!parts.length) return undefined;
   return Math.max(...parts.map(p => p.max[axis])) - Math.min(...parts.map(p => p.min[axis]));
+}
+
+/** Physical closed bounds, including moving hardware in its authored closed position. */
+export function closedCaseworkSize(scene: Scene, spec: WebSpec, group: CheckGroup, extras: readonly string[], wholeScene: boolean): Vec3 {
+  if (wholeScene) {
+    const { min, max } = local(scene.bounds, group);
+    return [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+  }
+  const owned = new Set([...group.blockIds, ...extras]);
+  for (const run of spec.sharedRuns ?? []) {
+    if (run.kind === 'plinth' && run.moduleIds.every(id => owned.has(id))) owned.add(run.id);
+  }
+  const parts = [...scene.panels, ...(scene.solids ?? [])].filter(part => owned.has(part.moduleId)).map(part => local(part, group));
+  return [extents(parts, 0) ?? 0, extents(parts, 1) ?? 0, extents(parts, 2) ?? 0];
 }
 
 function readWidths(parts: Datum[], shell: Datum[], left: number, right: number) {
@@ -121,7 +137,8 @@ export function verifyCompiledFastCasework(scene: Scene, spec: WebSpec, groups: 
     const add: Add = (label, expectedMm, actual, source = 'drawing') => check(group.name, label, expectedMm, actual, 'mm', source);
     add('Габаритная ширина', group.width, extents(parts, 0), group.view ? 'drawing' : 'size');
     add('Габаритная высота', group.height, extents(parts, 1), group.view ? 'drawing' : 'size');
-    if (group.signedDepth) add('Габаритная глубина', group.depth, extents(parts, 2), group.view?.depthMm ? 'drawing' : 'size');
+    if (group.signedDepth) add('Глубина корпуса', group.depth, extents(parts, 2),
+      group.view?.depthMm === group.depth && !group.depthIncludesFittings ? 'drawing' : 'size');
     if (group.signedPlinth) add('Высота цоколя', group.plinth, extents(parts.filter(p => p.part.role === 'plinth'), 1), group.view?.plinthMm ? 'drawing' : 'size');
     viewChecks(group, parts, add);
   }

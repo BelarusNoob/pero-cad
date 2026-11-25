@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { explicitEnvelope } from './dimensions.js';
 import { refineFacadeLayout } from './fast-appearance.js';
+import { repairAppearanceOnOriginal } from './fast-appearance-repair.js';
 import { applyFastCabinetEdit } from './fast-cabinet-edit.js';
 import { compileFastCasework } from './fast-casework.js';
 import { perceiveCasework, UnsupportedCaseworkError, type FastPerception, type FastPerceptionOptions } from './fast-perception.js';
@@ -163,31 +164,7 @@ function correctableAppearance(message: string) {
 
 async function rereadAppearance(input: WebTurnInput, sources: FastSources, ctx: StepContext, notes: SourceNote[],
   previous: FastPerception, problem: string) {
-  const number = previous.visualImage;
-  const corrected = { ...input, images: [input.images[number - 1]] };
-  const role = previous.sources.find(source => source.image === number)?.role;
-  const scoped: PacketOptions = { requestFormat: 'json', responseFormat: 'json', imageSizes: [sources.sizes[number - 1]],
-    ...(role === 'appearance' && { purpose: 'appearance-only', knownSources: [{ image: 1, role: 'appearance' }], knownUnitCount: previous.blocks.length }) };
-  const observations = {
-    blocks: previous.blocks.map(({ id, kind, bbox, faces }) => ({ id, kind, bbox,
-      faces: faces.map(({ kind, bbox, count, repeat, pull }) => ({ kind, bbox, count, repeat, pull })) })),
-    accessories: previous.accessories.map(({ id, parentId, kind, bbox, count }) => ({ id, parentId, kind, bbox, count })),
-  };
-  const fix: StepContext = { ...ctx, call: (request, stage, policy) => ctx.call({ ...request, messages: [...request.messages, {
-    role: 'user', content: 'Целевой кадр — исходное изображение №' + number + '. Уточни только видимую разметку по этому кадру. ' +
-      'Сохрани правильные участки, идентификаторы блоков, подтверждённые размеры, материалы и остальные требования. ' +
-      'Один bbox с count должен охватывать все повторения, а не одну створку. Не угадывай скрытое открывание.\n' +
-      'Замечание проверки: ' + problem + '\nПодтверждающие источники:\n' + notesText(notes) +
-      '\nПредыдущие видимые поля:\n' + JSON.stringify(observations),
-  }] }, stage, policy) };
-  const answer = await perceiveCasework(corrected, fix, scoped);
-  const blocks = answer.blocks.map(block => {
-    const base = previous.blocks.find(other => other.id === block.id);
-    const dimensions = base?.dimensions ?? (block.dimensions?.sourceImage !== undefined
-      ? { ...block.dimensions, sourceImage: number } : block.dimensions);
-    return { ...block, dimensions };
-  });
-  return { ...answer, blocks, visualImage: number, sources: previous.sources, finishes: previous.finishes, inventory: previous.inventory };
+  return repairAppearanceOnOriginal(input, sources.sizes[previous.visualImage - 1], ctx, notes, previous, problem);
 }
 
 async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: StepContext, neutral: boolean): Promise<PerceivedPacket> {
@@ -279,7 +256,7 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     input.onActivity?.({ stage: 'validation', title: 'Сверяю грани шкафа с исходным видом и подписями' });
     return authoritativeLayout(await refineFacadeLayout(perception, Buffer.from(original.data, 'base64'), sources.views, packet.notes), sources);
   };
-  const compile = (layout: FastPerception) => compileFastCasework({ layout, views: sources.views, brief, notes: packet.notes });
+  const compile = (layout: FastPerception) => compileFastCasework({ layout, views: sources.views, brief, requestText: input.text, notes: packet.notes });
   const layout = await refine(packet.layout);
   let result;
   try {

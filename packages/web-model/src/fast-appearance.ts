@@ -113,6 +113,56 @@ function fitRepeatedDoors(block: Block, view: DimensionedView, pixels: Pixels, b
   }
 }
 
+function alignMeasuredFaceWidths(block: Block, view: DimensionedView, p: Pixels, bounds: Box) {
+  const columns = [...view.columns].sort((a, b) => a.leftMm - b.leftMm);
+  if (!columns.length) return;
+  const walls = [...new Set(view.shells.flatMap(shell => [shell.leftMm, shell.rightMm]))];
+  const grid = [0, ...columns.slice(1).map((col, i) => {
+    const edge = walls.find(w => w >= columns[i].rightMm && w <= col.leftMm);
+    return edge ?? (columns[i].rightMm + col.leftMm) / 2;
+  }), view.widthMm].map(x => bounds[0] + x / view.widthMm * span(bounds, 0));
+  for (const face of block.faces) {
+    if (face.kind === 'open') continue;
+    const b = coordinates(face.bbox, p, true), h = span(b, 1);
+    const tol = clamp(span(b, 0) * .075, 3, 13);
+    const edges = [b[0], b[2]].map(raw => {
+      const near = grid.filter(x => Math.abs(x - raw) <= tol);
+      if (near.length !== 1) return raw;
+      const x = near[0];
+      if (x === grid[0] || x === grid.at(-1)) return x;
+      return strongest(p, 0, x-3, x+3, b[1]+.13*h, b[3]-.13*h, 7, x) ?? raw;
+    });
+    if (edges[1] > edges[0]) face.bbox = coordinates([edges[0], b[1], edges[1], b[3]], p, false);
+  }
+}
+
+function mountWallAccessories(layout: FastPerception, block: Block, view: DimensionedView, p: Pixels, bounds: Box, shelf?: number[]) {
+  const walls = layout.accessories.filter(a => a.kind === 'slats' && a.parentId === block.id);
+  for (const part of layout.accessories) {
+    if (!['shelf', 'mirror', 'hooks'].includes(part.kind)) continue;
+    const b = coordinates(part.bbox, p, true);
+    const owners = walls.filter(wall => {
+      if (part.parentId !== block.id && part.parentId !== wall.id) return false;
+      const wallBox = coordinates(wall.bbox, p, true);
+      const overlapX = Math.min(b[2],wallBox[2])-Math.max(b[0],wallBox[0]);
+      const overlapY = Math.min(b[3],wallBox[3])-Math.max(b[1],wallBox[1]);
+      return overlapX >= span(b,0)*.89 && overlapY >= span(b,1)*.89;
+    });
+    if (owners.length !== 1) continue;
+    const wall = owners[0];
+    part.parentId = wall.id;
+    if (part.kind !== 'shelf' || !shelf) continue;
+    const panel = coordinates(wall.bbox,p,true);
+    const width = shelf[0]/view.widthMm*span(bounds,0), thickness = shelf[2]/view.heightMm*span(bounds,1);
+    if (width > span(panel,0) || Math.abs(width - span(b,0)) > width*.13) continue;
+    const center = (b[0]+b[2])/2, middle = (panel[0]+panel[2])/2;
+    const x = Math.abs(center-middle) <= Math.max(3,span(panel,0)*.035) ? middle-width/2 : center-width/2;
+    if (x < panel[0] || x+width > panel[2]) continue;
+    const y = strongest(p,1,b[1]-4,b[3]+4,x+3,x+width-3,15,b[3]);
+    if (y !== undefined) part.bbox = coordinates([x,y-Math.max(2,thickness),x+width,y],p,false);
+  }
+}
+
 function shelfSize(notes:readonly SourceNote[]) {
   const sizes=notes.filter(n=>n.role==='specification').flatMap(n=>n.requirements.flatMap(text=>
     [...text.matchAll(/полк\p{L}*[^.\d]{0,30}(\d+(?:[.,]\d+)?)\s*[×xх]\s*(\d+(?:[.,]\d+)?)\s*[×хx]\s*(\d+(?:[.,]\d+)?)\s*мм/giu)]
@@ -275,6 +325,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
       if(face.pull?.bbox){const better=refitPull(p,measured,coordinates(face.pull.bbox,p,true));if(better)face.pull.bbox=coordinates(better,p,false);}
     }
     block.faces.push(...extra);
+    if(view)alignMeasuredFaceWidths(block,view,p,bounds);
     if(view)alignLowCompartments(block,view,p,bounds);
     const wall=layout.accessories.find(a=>a.parentId===block.id && a.kind==='slats');
     if(wall && view?.shells.length){
@@ -291,6 +342,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
         }
       }
     }
+    if(view && wall)mountWallAccessories(layout,block,view,p,bounds,observedShelf);
     if(!wall || !observedShelf || layout.accessories.some(a=>a.kind==='shelf' && (a.parentId===block.id || a.parentId===wall.id)))continue;
     const physicalWidth=view?.widthMm??block.dimensions?.widthMm;
     if(!physicalWidth || !blockHeight)continue;

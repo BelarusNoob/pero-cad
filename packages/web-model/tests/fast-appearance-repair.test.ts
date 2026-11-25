@@ -1,0 +1,83 @@
+import sharp from 'sharp';
+import { describe, expect, it, vi } from 'vitest';
+import { repairAppearanceOnOriginal } from '../src/fast-appearance-repair.js';
+import type { FastPerception } from '../src/fast-perception.js';
+import type { ProviderMessage } from '../src/go.js';
+import type { StepContext } from '../src/model-steps.js';
+
+const previous: FastPerception = {
+  visualImage: 2,
+  sources: [{ image: 1, role: 'drawing' }, { image: 2, role: 'appearance' }],
+  blocks: [
+    { id: 'left', name: 'Левая часть', kind: 'composition', bbox: [45, 150, 360, 950],
+      dimensions: { widthMm: 1650, heightMm: 2400, depthMm: 400, sourceImage: 1 },
+      faces: [{ kind: 'mirror', bbox: [60, 250, 155, 905] }] },
+    { id: 'right', kind: 'cabinet', bbox: [535, 150, 950, 950],
+      dimensions: { widthMm: 2160, heightMm: 2400, depthMm: 460, sourceImage: 1 }, faces: [] },
+  ],
+  accessories: [{ id: 'shelf', parentId: 'left', kind: 'shelf', bbox: [175, 250, 348, 268], depthMm: 250, thicknessMm: 30 }],
+  finishes: { body: 'ЛДСП' }, inventory: { shelves: 3 },
+};
+
+const reply = () => ({ visualImage: 1, coordinates: 'normalized-1000', blocks: [
+  { id: 'right', kind: 'cabinet', bbox: [536, 149, 949, 932], faces: [{ kind: 'door', bbox: [537, 151, 948, 243], count: 4, repeat: 'x' }] },
+  { id: 'left', kind: 'composition', bbox: [46, 149, 363, 932], faces: [{ kind: 'door', bbox: [60, 250, 155, 898] }] },
+], accessories: [{ id: 'shelf', parentId: 'left', kind: 'shelf', bbox: [177, 252, 348, 269] }] });
+const response = (value: unknown): ProviderMessage => ({ role: 'assistant', content: JSON.stringify(value) });
+
+async function originals() {
+  const drawing = await sharp({ create: { width: 90, height: 110, channels: 3, background: 'white' } }).png().toBuffer();
+  const target = await sharp({ create: { width: 1280, height: 720, channels: 3, background: '#aea599' } }).jpeg().toBuffer();
+  return { images: [
+    { mimeType: 'image/png' as const, data: drawing.toString('base64') },
+    { mimeType: 'image/jpeg' as const, data: target.toString('base64') },
+  ] };
+}
+
+describe('Уточнение разметки исходного холста', () => {
+  it('посылает только JPEG №2 как локальный №1 и сохраняет исходные номера и глубины без повторного масштабирования', async () => {
+    const input = await originals();
+    const call = vi.fn<StepContext['call']>(async request => {
+      const answer = response(reply());
+      expect(request.outputValidator?.validate(answer)).toBe(true);
+      return answer;
+    });
+    const snapshot = structuredClone(previous);
+    const result = await repairAppearanceOnOriginal(input, { width: 1280, height: 720 }, { session: 'ref', deadline: Infinity, call },
+      [], previous, 'Исправь верхний ряд.');
+    expect(call).toHaveBeenCalledTimes(1);
+    const [request, stage, policy] = call.mock.calls[0];
+    expect(stage).toBe('reference');
+    expect(policy).toBe('split');
+    expect(request).toMatchObject({ retryConnection: false, outputValidator: { operation: 'furniture_perceive_casework' } });
+    expect((request.messages[0] as { content: string }).content).toContain('coordinates="normalized-1000"');
+    const sent = (request.messages[1] as { content: Array<{ type: string; text?: string }> }).content;
+    expect(sent.slice(1)).toEqual([{ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + input.images[1].data } }]);
+    expect(sent[0].text).toContain('Приложенный кадр №1 — исходное изображение №2');
+    const anchor = JSON.parse(sent[0].text!.split('Предыдущие видимые поля:\n')[1]);
+    expect(anchor.canvas).toEqual({ visualImage: 1, sourceImage: 2, coordinates: 'normalized-1000', pixels: { width: 1280, height: 720 } });
+    expect(anchor.blocks[0].bbox).toEqual(previous.blocks[0].bbox);
+    expect(result.visualImage).toBe(2);
+    expect(result.sources).toEqual(snapshot.sources);
+    expect(result.blocks.map(block => block.id)).toEqual(['left', 'right']);
+    expect(result.blocks.map(block => block.dimensions)).toEqual(snapshot.blocks.map(block => block.dimensions));
+    expect(result.blocks[1].bbox).toEqual([536, 149, 949, 932]);
+    expect(result.blocks[1].faces[0]).toMatchObject({ kind: 'door', count: 4 });
+    expect(result.accessories[0]).toMatchObject({ bbox: [177, 252, 348, 269], depthMm: 250, thicknessMm: 30 });
+    expect(result.finishes).toEqual(snapshot.finishes);
+    expect(result.inventory).toEqual(snapshot.inventory);
+    expect(previous).toEqual(snapshot);
+  });
+
+  it.each([
+    { ...reply(), coordinates: 'pixels' }, { ...reply(), coordinates: undefined }, { ...reply(), visualImage: 2 },
+    { ...reply(), blocks: reply().blocks.map(block => ({ ...block, bbox: [0, 10, 1100, 720] })) },
+    { ...reply(), accessories: [] },
+  ])('отклоняет неоднозначную шкалу и потерю доказанного размера без дополнительного вызова', async invalid => {
+    const input = await originals();
+    const call = vi.fn<StepContext['call']>(async () => response(invalid));
+    await expect(repairAppearanceOnOriginal(input, { width: 1280, height: 720 }, { session: 'ref', deadline: Infinity, call },
+      [], previous, 'Уточни верхние створки.')).rejects.toMatchObject({ code: 'MODEL_INVALID' });
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+});

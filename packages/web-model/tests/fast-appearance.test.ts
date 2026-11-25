@@ -53,3 +53,23 @@ it('отличает рамку одной повторяющейся створ
     expect(actual.blocks[0].faces[0]).toMatchObject({ count: 4, bbox: [0, 0, 1000, 1000] });
   }
 });
+
+it('привязывает размеченную рядом с краем полку к видимой основе по её подписанной ширине', async () => {
+  const strip = await sharp({ create: { width: 216, height: 5, channels: 3, background: '#e8e8e0' } }).png().toBuffer();
+  const image = await sharp({ create: { width: 300, height: 200, channels: 3, background: '#6a6058' } })
+    .composite([{ left: 50, top: 50, input: strip }]).png().toBuffer();
+  const layout = structuredClone(example);
+  layout.accessories = [
+    { id: 'backing', kind: 'slats', parentId: 'cabinet', bbox: [150,0,900,800] },
+    { id: 'board', kind: 'shelf', parentId: 'cabinet', bbox: [175,235,913,280] },
+  ];
+  const view: DimensionedView = { widthMm: 1000, heightMm: 1000, bounds: { left: 0, top: 0, right: 300, bottom: 200 },
+    imageSize: { width: 300, height: 200 }, mmPerPixel: 3.33, profile: { aspect: 1, steps: [] },
+    shells: [], columns: [], measurements: [], unresolved: [] };
+  const out = await refineFacadeLayout(layout,image,[view],[{...note, requirements: ['Реечная панель и полка 720 × 200 × 25 мм.']}]);
+  const shelf = out.accessories.find(a => a.kind === 'shelf')!;
+  expect(shelf.parentId).toBe('backing');
+  expect(shelf.bbox[0]).toBeGreaterThan(150);
+  expect(shelf.bbox[2]).toBeLessThan(900);
+  expect(shelf.bbox[2]-shelf.bbox[0]).toBeCloseTo(720,-1);
+});

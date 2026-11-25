@@ -100,14 +100,16 @@ describe('Рабочий вход конструктора', () => {
       call.mockImplementationOnce(async () => variant === 'уже был повтор JSON' ? { role: 'assistant', content: '{' } : validated(observations));
       call.mockImplementationOnce(async request => {
         expect(payloads(request).filter(part => part.type === 'image_url')).toHaveLength(1);
-        if (variant !== 'уже был повтор JSON') {
-          const correction = request.messages.at(-1) as { content: string };
-          expect(correction.content).toContain('исходное изображение №2');
-          expect(correction.content).toContain('Комплектация · Створки по заданию 2, в геометрии 1');
-          expect(correction.content).toContain('Предыдущие видимые поля');
-        }
-        return validated(variant === 'исправлено' ? { ...example, visualImage: 1 } :
-          { ...observations, visualImage: variant === 'уже был повтор JSON' ? 2 : 1 });
+        if (variant === 'уже был повтор JSON') return validated(observations);
+        const correction = payloads(request).find(part => part.type === 'text')?.text;
+        expect(correction).toContain('исходное изображение №2');
+        expect(correction).toContain('Комплектация · Створки по заданию 2, в геометрии 1');
+        expect(correction).toContain('Предыдущие видимые поля');
+        const prior = variant === 'исправлено' ? example : observations;
+        const box = (value: number[]) => value.map(pixel => Math.round(pixel / 120 * 1000));
+        return validated({ visualImage: 1, coordinates: 'normalized-1000', accessories: [], blocks: prior.blocks.map(block => ({ ...block,
+          bbox: box(block.bbox), faces: block.faces.map(face => ({ ...face, bbox: box(face.bbox) })),
+        })) });
       });
       const result = designWebFurniture(turn('Собери шкаф. Две распашные двери.', await images()));
       if (variant === 'исправлено') {

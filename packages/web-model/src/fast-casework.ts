@@ -1,8 +1,9 @@
 import { rotateY, transformedAabb, yawMatrix } from '@bazis/geometry';
 import type { z } from 'zod';
+import { explicitEnvelope, type Envelope } from './dimensions.js';
 import { printedSheetStock } from './fast-stock.js';
 import { fastPerceptionSchema, type FastPerception } from './fast-perception.js';
-import { verifyCompiledFastCasework, type FastCaseworkCheck, type WallShelfCheck } from './fast-casework-verify.js';
+import { closedCaseworkSize, verifyCompiledFastCasework, type CheckGroup, type FastCaseworkCheck, type WallShelfCheck } from './fast-casework-verify.js';
 import { cutFastWallPanels, type WallStep } from './fast-casework-wall.js';
 import type { SourceNote } from './reference-context.js';
 import { verifiedReferenceCounts } from './reference-intent.js';
@@ -45,7 +46,8 @@ type Shell = { left: number; width: number; height: number; clear?: number; shar
 type Shape = { left: number; right: number; bottom: number; top: number };
 type Leaf = { face: Face; shape: Shape; pull?: Shape };
 type Placed = { visual: VisualBlock; view?: FastCaseworkView; id: string; name: string; width: number; height: number; depth: number;
-  x: number; y: number; z: number; yaw: Yaw; plinth: number; signedDepth: boolean; signedPlinth: boolean };
+  x: number; y: number; z: number; yaw: Yaw; plinth: number; signedDepth: boolean; signedPlinth: boolean;
+  requestedDepth?: number; depthIncludesFittings?: boolean };
 
 const gap = 2;
 const eps = .05;
@@ -73,6 +75,32 @@ function literalSize(text: string, label: string) {
   const match = new RegExp('(?:^|[^\\p{L}])(?:' + label + ')\\s*[:=–—-]?\\s*(\\d+(?:[.,]\\d+)?)\\s*(мм|см|мм\\.|mm|cm|м)(?!\\p{L})', 'iu').exec(text);
   if (!match) return;
   return Number(match[1].replace(',', '.')) * (/^см|^cm/iu.test(match[2]) ? 10 : match[2] === 'м' ? 1000 : 1);
+}
+
+function prohibitsProtrudingPulls(text: string) {
+  const wording = text.toLowerCase().replaceAll('ё', 'е');
+  if (/не\s+(?:обязательно|нужно)\s+без\s+(?:выступающ\p{L}*\s+)?ручек/u.test(wording)) return false;
+  return /(?<!\p{L})(?:без\s+|(?:не\s+(?:добавля\p{L}*|устанавлива\p{L}*|предусматрива\p{L}*|став\p{L}*|дела\p{L}*|нужн\p{L}*|использу\p{L}*)|убер\p{L}*|исключ\p{L}*)\s+)(?:люб\p{L}*\s+)?(?:(?:выступающ\p{L}*|наружн\p{L}*|накладн\p{L}*)\s+)?руч(?:ек|к\p{L}*)(?!\p{L})/u.test(wording);
+}
+
+function nominalDepth(text: string) {
+  return /(?<!\p{L})(?:глубин|габарит|размер)\p{L}*\s+(?:самого\s+)?(?:корпуса|каркаса)(?!\p{L})|(?:без\s+уч[её]та|не\s+считая|исключая)\s+(?:(?:вылет|выступающ|наружн)\p{L}*\s+){0,2}ручек/iu.test(text);
+}
+
+function dimensionsDeclared(brief: string, latest?: string): Envelope {
+  return Object.fromEntries(Object.entries({
+    width: literalSize(brief, 'ширина|width'), height: literalSize(brief, 'высота|height'), depth: literalSize(brief, 'глубина|depth'),
+    ...explicitEnvelope(brief), ...explicitEnvelope(latest ?? ''),
+  }).filter(([, amount]) => amount !== undefined));
+}
+
+function printedDepths(lines: readonly string[]) {
+  return lines.flatMap(text => text.split(/[;\n]|\.(?=\s+\p{L})/u)).flatMap(line => {
+    if (!/блок|издели|композици|шкаф|корпус|стеллаж|пенал|тумб/iu.test(line) || /приблизительно|примерно|ориентировочно/iu.test(line)) return [];
+    const size = explicitEnvelope('Габарит: ' + line);
+    if (size.width === undefined || size.height === undefined || size.depth === undefined) return [];
+    return [{ ...size, bodyOnly: nominalDepth(line) || /^\s*(?:наружн\p{L}*\s+)?(?:корпус|каркас)(?!\p{L})/iu.test(line) }];
+  });
 }
 
 function matchViews(blocks: VisualBlock[], views: readonly FastCaseworkView[], drawingImages: ReadonlySet<number>) {
@@ -107,12 +135,15 @@ function matchViews(blocks: VisualBlock[], views: readonly FastCaseworkView[], d
 }
 
 function placement(layout: FastPerception, views: readonly FastCaseworkView[], brief: string, notes: readonly SourceNote[],
-  assumptions: Set<string>): Placed[] {
-  const visual = [...layout.blocks].sort((a, b) => a.bbox[0] - b.bbox[0]);
+  assumptions: Set<string>, numeric: Envelope, requestText?: string): Placed[] {
+  const written = notes.filter(note => note.role === 'specification' && (!note.needsOriginal || note.transcribed)).flatMap(note => note.requirements);
+  const depthFacts = printedDepths([requestText ?? brief, ...written]);
+  const visual = [...layout.blocks].sort((a, b) => a.bbox[0] - b.bbox[0]).map(block => layout.blocks.length !== 1 ? block : ({
+    ...block, dimensions: { ...block.dimensions,
+      ...(numeric.width !== undefined && { widthMm: numeric.width }), ...(numeric.height !== undefined && { heightMm: numeric.height }),
+    },
+  }));
   const matched = matchViews(visual, views, new Set(layout.sources.filter(item => item.role === 'drawing').map(item => item.image)));
-  const numeric = visual.length === 1 ? {
-    width: literalSize(brief, 'ширина|width'), height: literalSize(brief, 'высота|height'), depth: literalSize(brief, 'глубина|depth'),
-  } : {};
   const draft = visual.map((block, index) => {
     const d = block.dimensions, view = matched.get(block);
     return {
@@ -131,17 +162,23 @@ function placement(layout: FastPerception, views: readonly FastCaseworkView[], b
   }
   const corrected = applyStorageEnvelopes({ blocks: draft }, brief, notes);
   const anchored = new Set(corrected.adjustments.flatMap(adjustment => adjustment.blockIds));
-  const shapes = corrected.layout.blocks.map((row, index): Placed => {
+  const shapes = corrected.layout.blocks.map((resolved, index): Placed => {
+    const row = { ...resolved, ...numeric };
     const block = visual[index], d = block.dimensions, view = matched.get(block);
     const known = view || anchored.has(block.id) || ((d?.widthMm ?? numeric.width) && (d?.heightMm ?? numeric.height));
     if (!known) fail(row.name + ' — укажите наружные ширину и высоту или приложите размерный вид.');
     if (view && (!close(row.width, view.widthMm) || !close(row.height, view.heightMm)))
       fail(row.name + ' — наружные размеры чертежа и задания расходятся.');
     const signedDepth = anchored.has(block.id) || (view?.depthMm ?? d?.depthMm ?? numeric.depth) !== undefined;
+    const relevant = depthFacts.filter(fact => close(row.width, fact.width!) && close(row.height, fact.height!) && close(row.depth, fact.depth!));
+    const bodyOnlyDepth = nominalDepth(requestText ?? brief) || (numeric.depth === undefined && relevant.some(fact => fact.bodyOnly));
+    const provedDepth = signedDepth && (numeric.depth !== undefined || relevant.length > 0 || view?.depthMm !== undefined);
+    const totalDepth = !bodyOnlyDepth && (numeric.depth !== undefined || relevant.some(fact => !fact.bodyOnly));
     if (!signedDepth)
       assumptions.add(row.name + ' — глубина ' + row.depth + ' мм принята для эскиза.');
     return { ...row, visual: block, view, x: 0, y: d?.yMm ?? 0, z: d?.zMm ?? 0, yaw: cabinetYaw(d?.yaw),
-      signedDepth, signedPlinth: (view?.plinthMm ?? d?.plinthMm) !== undefined && row.plinth > 0 };
+      signedDepth, signedPlinth: (view?.plinthMm ?? d?.plinthMm) !== undefined && row.plinth > 0,
+      ...(provedDepth && { requestedDepth: row.depth, depthIncludesFittings: totalDepth }) };
   });
   const distance = shapes.length === 2 ? literalSize([brief, ...notes.filter(n => n.role === 'specification').flatMap(n => n.requirements)].join('\n'),
     'зазор\\s+между\\s+(?:двумя\\s+)?(?:блоками|корпусами|шкафами|изделиями)') : undefined;
@@ -355,7 +392,7 @@ function dividerLevels(rows: Leaf[][], bottom: number, top: number, shelves: rea
 }
 
 function makeShell(body: Placed, shell: Shell, index: number, many: boolean, leaves: Leaf[], thickness: number,
-  finishing: Finishing, cavities: Cavity[]): Block {
+  finishing: Finishing, cavities: Cavity[], tierSeams: Map<string, number>): Block {
   const id = many ? `${body.id}-b${index + 1}` : body.id;
   const name = many ? body.name.slice(0, 125) + ' · Корпус ' + (index + 1) : body.name;
   const drawnTier = body.view?.topBox;
@@ -427,6 +464,7 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
     });
     const frontHeight = tierLeaves.length && (bottom >= tierBottom || adjacent) && !close(bottom, tierBottom, 2) &&
       visualHeight > 20 && visualHeight < shell.height - body.plinth - 4 * gap ? visualHeight : undefined;
+    if (frontHeight !== undefined) tierSeams.set(id, frontHeight);
     const front = frontFor(tierLeaves, shell.width, frontHeight === undefined ? tier : frontHeight + 2 * gap, name + ' · Антресоль', finishing);
     topTier = { id: 'loft', name: 'Антресоль', height: tier, shelves: [], ...(front && { front }),
       ...(frontHeight !== undefined && front?.kind !== 'drawers' && { frontHeight }) };
@@ -470,7 +508,7 @@ function placeLowLeaves(body: Placed, shell: Shell, leaves: Leaf[], thickness: n
   return own;
 }
 
-function makeBlocks(body: Placed, thickness: number, finishing: Finishing, cavities: Cavity[], expected: RequiredClosings) {
+function makeBlocks(body: Placed, thickness: number, finishing: Finishing, cavities: Cavity[], expected: RequiredClosings, tierSeams: Map<string, number>) {
   const shells = drawingShells(body, thickness);
   const perShell = shells.map((): Leaf[] => []);
   for (const leaf of expandFaces(body)) {
@@ -488,7 +526,7 @@ function makeBlocks(body: Placed, thickness: number, finishing: Finishing, cavit
     perShell[index].push(leaf);
   }
   return shells.map((shell, i) => makeShell(body, shell, i, shells.length > 1,
-    placeLowLeaves(body, shell, perShell[i], thickness, expected), thickness, finishing, cavities));
+    placeLowLeaves(body, shell, perShell[i], thickness, expected), thickness, finishing, cavities, tierSeams));
 }
 
 function countClosings(groups: Block[][], expected: RequiredClosings, cavities: Cavity[], assumptions: Set<string>, pushes: boolean) {
@@ -529,6 +567,25 @@ function countClosings(groups: Block[][], expected: RequiredClosings, cavities: 
     const locations = [...new Set(ordered.slice(0, count).map(row => row.label))];
     const assignment = locations.length ? ' Эскизная привязка ящика: ' + locations.join(', ') + '.' : '';
     assumptions.add(('Число ящиков и откидных секций взято из карточки.' + assignment).slice(0, 300));
+  }
+}
+
+function settleTopTier(groups: Block[][], bodies: Placed[], proof: RequiredClosings, written: string,
+  assumptions: Set<string>, tierSeams: ReadonlyMap<string, number>) {
+  if (proof.drawers === undefined || proof.flaps === undefined || proof.drawers + proof.flaps === 0) return;
+  if (/(?:ящик|выдвижн)\p{L}*[^.;\n]{0,35}(?:в\s+антресол|верхн\p{L}*\s+ярус)|(?:верхн\p{L}*\s+(?:ярус|короб)|антресол\p{L}*)[^.;\n]{0,35}(?:выдвижн|ящик)/iu.test(written)) return;
+  const lower = groups.flatMap((blocks, i) => bodies[i].view?.columns?.length ? blocks.flatMap(block =>
+    block.bays.flatMap(bay => bay.zones.flatMap(zone => zone.front && (zone.front.kind === 'flap' || zone.front.kind === 'drawers') ? [zone.front] : []))) : []);
+  if (lower.length !== proof.drawers + proof.flaps || lower.some(front => (front.count ?? 1) !== 1)) return;
+  for (const [index, blocks] of groups.entries()) {
+    if (!bodies[index].view?.topBox) continue;
+    for (const block of blocks) {
+      const tier = block.topTier, front = tier?.front;
+      if (!tier || front?.kind !== 'drawers' || front.travel || front.boxMaterialId || front.bottomMaterialId) continue;
+      front.kind = 'doors';
+      tier.frontHeight = tierSeams.get(block.id);
+      assumptions.add('Нижние отделения вмещают указанное число ящиков и откидных секций. Верхние фасады приняты распашными.');
+    }
   }
 }
 
@@ -626,6 +683,12 @@ function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, 
   const accessories = new Map(layout.accessories.map(item => [item.id, item]));
   const walls = new Map<string, WallMount>();
   const loose: WebSpec['panels'] = [];
+  const attached = new Map<string, string[]>();
+  function countPart(bodyId: string, moduleId: string) {
+    const list = attached.get(bodyId) ?? [];
+    list.push(moduleId);
+    attached.set(bodyId, list);
+  }
   const wallMaterial = resolveMaterial(layout.finishes?.wall, ['board', 'front'], board, assumptions);
   const explicitSlatCounts = new Set([brief, ...notes.filter(note => note.role === 'specification').flatMap(note => note.requirements)]
     .flatMap(text => [...text.matchAll(/(?<![\p{L}\d])([1-9]\d*)\s+(?:реек|рейки|рейка)(?!\p{L})/giu)].map(match => Number(match[1]))));
@@ -720,6 +783,7 @@ function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, 
         loose.push(freePanelSchema.parse({ id: addon.id, name: 'Настенная полка', role: 'shelf', materialId: mat, plane: 'xz', thickness: t,
           uSize: round(bounds.max[0] - bounds.min[0]), vSize: round(bounds.max[2] - bounds.min[2]),
           x: round(bounds.min[0]), y: round(bounds.min[1]), z: round(bounds.min[2]) }));
+        countPart(body.id, addon.id);
       }
       continue;
     }
@@ -732,8 +796,9 @@ function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, 
       ...(mount?.wall.slats && { mountRail: { height: Math.min(h, 32), thickness: 12, materialId: mat } }) });
   }
   const mounts = [...new Set(walls.values())];
+  for (const mount of mounts) countPart(mount.body.id, mount.wall.id + '-panel-assembly');
   return { wallPanels: mounts.map(entry => entry.wall), loose, shelfCheck,
-    cuts: mounts.flatMap(({ wall, steps, body }) => steps ? [{ id: wall.id, steps, yaw: body.yaw, y: body.y }] : []) };
+    cuts: mounts.flatMap(({ wall, steps, body }) => steps ? [{ id: wall.id, steps, yaw: body.yaw, y: body.y }] : []), attached };
 }
 
 function standardCasework(layout: FastPerception, bodies: Placed[], board: string, front: string, exterior: string | undefined,
@@ -797,9 +862,16 @@ function orientPulledDoors(spec: WebSpec, scene: Scene) {
   return changed;
 }
 
-export function compileFastCasework(input: {
-  layout: FastPerception; views?: readonly FastCaseworkView[]; brief: string; notes?: readonly SourceNote[]; name?: string;
-}): { spec: WebSpec; text: string; checks: FastCaseworkCheck[]; unresolved: string[] } {
+type CaseworkInput = {
+  layout: FastPerception; views?: readonly FastCaseworkView[]; brief: string; requestText?: string; notes?: readonly SourceNote[]; name?: string;
+};
+type CaseworkResult = { spec: WebSpec; text: string; checks: FastCaseworkCheck[]; unresolved: string[] };
+
+export function compileFastCasework(input: CaseworkInput): CaseworkResult {
+  return solveCasework(input);
+}
+
+function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, number>): CaseworkResult {
   const layout = fastPerceptionSchema.parse(input.layout);
   const notes = input.notes ?? [], assumptions = new Set<string>();
   // A named wall element on the technical sheet must survive a visual annotation that omitted it.
@@ -811,30 +883,75 @@ export function compileFastCasework(input: {
       !layout.accessories.some(a => a.kind === 'shelf'))
     fail('По карточке требуется настенная полка. Уточни её видимую область на референсе.');
   const order = storageOrder(input.brief, notes);
+  const handleFree = prohibitsProtrudingPulls(input.requestText ?? input.brief);
+  if (handleFree) {
+    // Do not reproduce an inferred edge or bar as an external solid against a literal brief.
+    for (const block of layout.blocks) for (const face of block.faces) if (face.pull?.kind !== 'push') delete face.pull;
+    order.edgeMirrorPull = false;
+  }
   const absolute = verifiedReferenceCounts(input.brief);
-  const expected = { ...layout.inventory, ...specifiedStorageInventory(input.brief, notes),
+  const inventory = specifiedStorageInventory(input.brief, notes);
+  const expected = { ...layout.inventory, ...inventory,
     ...(absolute.drawers !== undefined && { drawers: absolute.drawers }), ...(absolute.doors !== undefined && { doors: absolute.doors }) };
   const board = order.boardMaterial ?? resolveMaterial(layout.finishes?.body, ['board'], ordinaryBoard, assumptions);
   const front = order.frontMaterial ?? resolveMaterial(layout.finishes?.front, ['front', 'board'], board, assumptions);
   const hardware = layout.finishes?.hardware;
-  const metal = resolveMaterial(hardware && normalize(hardware) !== normalize(order.brand ?? '') && !/^(?:blum|hettich|hafele|grass|camar)$/iu.test(hardware)
+  const metal = resolveMaterial(hardware && !prohibitsProtrudingPulls(hardware) && !(handleFree && !layout.accessories.some(item => item.kind === 'hooks')) &&
+    normalize(hardware) !== normalize(order.brand ?? '') && !/^(?:blum|hettich|hafele|grass|camar)$/iu.test(hardware)
     ? hardware : undefined, ['metal'], 'metal-aluminum-graphite', assumptions);
   const exteriorMaterial = layout.finishes?.visibleEnds ? resolveMaterial(layout.finishes.visibleEnds, ['front', 'board'], board, assumptions) : undefined;
   const thickness = material(board).thickness;
-  const bodies = placement(layout, input.views ?? [], input.brief, notes, assumptions);
+  const numeric = layout.blocks.length === 1 ? dimensionsDeclared(input.brief, input.requestText) : {};
+  const bodies = placement(layout, input.views ?? [], input.brief, notes, assumptions, numeric, input.requestText);
+  for (const body of bodies) {
+    const allowance = allowances?.get(body.id);
+    if (allowance !== undefined) {
+      body.depth = round(body.depth - allowance);
+      if (body.depth < 60) fail(body.name + ' — фурнитура и корпус не помещаются в заданную общую глубину.');
+    }
+  }
   const name = (input.name ?? (bodies.length === 1 ? bodies[0].name : 'Мебельная композиция')).slice(0, 140);
   const unresolved = [...new Set(bodies.flatMap(body => (body.view?.unresolved ?? []).map(issue => body.name + ' — ' + issue)))];
+  function finalize(spec: WebSpec, scene: Scene, text: string, targets: CheckGroup[], shelfCheck?: WallShelfCheck,
+    attachments?: ReadonlyMap<string, string[]>): CaseworkResult {
+    const checks = verifyCompiledFastCasework(scene, spec, targets, expected, shelfCheck);
+    const padding = new Map<string, number>(), reports: string[] = [];
+    const wholeScene = bodies.length === 1 && !layout.accessories.length;
+    for (const [i, target] of targets.entries()) {
+      const body = bodies[i];
+      const extras = body.visual.kind === 'composition' ? attachments?.get(target.id) ?? [] : [];
+      const actual = closedCaseworkSize(scene, spec, target, extras, wholeScene);
+      const needsOverall = target.requestedDepth !== undefined && target.depthIncludesFittings;
+      const dimensions = wholeScene ? [numeric.width ?? target.view?.widthMm, numeric.height ?? target.view?.heightMm,
+        needsOverall ? target.requestedDepth : undefined] :
+        [undefined, undefined, needsOverall ? target.requestedDepth : undefined];
+      for (const [axis, size] of dimensions.entries()) {
+        if (size === undefined) continue;
+        const label = ['Полная ширина', 'Полная высота', 'Полная глубина'][axis];
+        if (!close(size, actual[axis], .1)) {
+          if (axis === 2 && !allowances && actual[2] > size) padding.set(target.id, round(actual[2] - size));
+          else fail(target.name + ' — ' + label.toLowerCase() + ' по заданию ' + size + ' мм, в сборке ' + round(actual[axis]) + ' мм.');
+        } else checks.push({ scope: target.name, label, expected: size, actual: round(actual[axis]), unit: 'mm',
+          source: target.view?.depthMm === size && axis === 2 ? 'drawing' : 'size' });
+      }
+      if (target.signedDepth && !close(target.depth, actual[2], .1)) {
+        reports.push(target.name + ' — глубина корпуса ' + round(target.depth) + ' мм. Полная глубина с фурнитурой ' + round(actual[2]) + ' мм.');
+      }
+    }
+    if (padding.size) return solveCasework(input, padding);
+    return { spec, text: [text, ...reports].join('\n'), checks, unresolved };
+  }
   const standard = !order.brand && !order.pushDrawer && !order.pushFlap ?
     standardCasework(layout, bodies, board, front, exteriorMaterial, expected, name, assumptions, order.backMaterial) : undefined;
   if (standard) {
-    const checks = verifyCompiledFastCasework(compileScene(standard.spec), standard.spec, [{ ...bodies[0], blockIds: [bodies[0].id] }], expected);
-    return { ...standard, checks, unresolved };
+    return finalize(standard.spec, compileScene(standard.spec), standard.text, [{ ...bodies[0], blockIds: [bodies[0].id] }]);
   }
-  const cavities: Cavity[] = [];
-  const groups = bodies.map(body => makeBlocks(body, thickness, { front, metal, edgeMirrorPull: order.edgeMirrorPull, assumptions }, cavities, expected));
+  const cavities: Cavity[] = [], tierSeams = new Map<string, number>();
+  const groups = bodies.map(body => makeBlocks(body, thickness, { front, metal, edgeMirrorPull: order.edgeMirrorPull, assumptions }, cavities, expected, tierSeams));
+  settleTopTier(groups, bodies, inventory, [input.brief, ...clauses].join('\n'), assumptions, tierSeams);
   countClosings(groups, expected, cavities, assumptions, order.pushDrawer && order.pushFlap);
   completeFittings(cavities, expected, assumptions);
-  const { wallPanels, loose, shelfCheck, cuts } = makeWallParts(layout, bodies, front, metal, expected.hooks, input.brief, notes, assumptions);
+  const { wallPanels, loose, shelfCheck, cuts, attached } = makeWallParts(layout, bodies, front, metal, expected.hooks, input.brief, notes, assumptions);
   const sharedPlinths = groups.flatMap((blocks, index) => {
     const first = blocks[0];
     if (blocks.length < 2 || !first.plinth || first.yaw !== 0 || blocks.some((b, i) => !close(b.depth, first.depth) ||
@@ -867,6 +984,5 @@ export function compileFastCasework(input: {
   verifySharedSides(spec.modules);
   const scene = compileScene(spec);
   const established = orientPulledDoors(spec, scene) ? compileScene(spec) : scene;
-  const checks = verifyCompiledFastCasework(established, spec, bodies.map((body, i) => ({ ...body, blockIds: groups[i].map(b => b.id) })), expected, shelfCheck);
-  return { ...result, spec, checks, unresolved };
+  return finalize(spec, established, result.text, bodies.map((body, i) => ({ ...body, blockIds: groups[i].map(b => b.id) })), shelfCheck, attached);
 }
