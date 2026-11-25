@@ -133,8 +133,16 @@ pub struct Milling {
     pub id: String,
     pub name: String,
     pub face: Face,
+    #[serde(default)]
+    pub boundary: Option<MillingBoundary>,
     pub path: Vec<Segment>,
     pub profile: Vec<[f64; 2]>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum MillingBoundary {
+    EdgeOpen,
 }
 
 #[derive(Debug, Deserialize)]

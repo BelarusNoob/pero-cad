@@ -1,0 +1,251 @@
+import { z } from 'zod';
+import { quotedLengthMm } from './reference-measurements.js';
+import type { FastPerception } from './fast-perception.js';
+
+const origin = z.enum(['visual', 'brief']);
+const quote = z.string().trim().min(1).max(180);
+const mm = z.number().finite().min(0).max(12000);
+const short = z.string().trim().min(1).max(150);
+const id = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u);
+
+export const pullEdge = z.enum(['left', 'right', 'top', 'bottom', 'free']);
+export const pullMilling = z.enum(['edge-open', 'face-groove', 'uncertain']);
+export const accessoryProjection = z.enum(['inset', 'flush', 'projecting', 'uncertain']);
+export const frontCornerEvidence = z.object({ round: z.literal(true),
+  kind: z.enum(['front-to-side', 'face-only', 'uncertain']), sides: z.array(z.enum(['left', 'right'])).min(1).max(2).optional(),
+  radiusMm: mm.positive().optional(), evidence: origin.optional(), basis: short.optional(), quote: quote.optional(),
+}).strict();
+
+/** The same observations use source pixels over the wire and normalized boxes in the CAD input. */
+export function constructionWire<B extends z.ZodTypeAny>(box: B) {
+  return {
+    pull: z.object({ kind: z.enum(['edge', 'bar', 'knob', 'push', 'recessed']), bbox: box.optional(),
+      milling: pullMilling.optional(), openEdge: pullEdge.optional(),
+      form: z.enum(['projecting', 'recess', 'seam', 'uncertain']).optional(),
+      evidence: origin.optional(), basis: short.optional(), quote: quote.optional(), }).strict(),
+    mounting: z.object({ support: z.enum(['wall', 'floor', 'plinth', 'legs', 'unknown']), gap: box.optional(),
+      floorElevationMm: mm.optional(), evidence: origin.optional(), basis: short.optional(), quote: quote.optional(), }).strict(),
+    pocket: z.object({ id, opening: box, wallFront: box.optional(), back: box.optional(),
+      shape: z.enum(['inset', 'surface', 'uncertain']), setbackMm: mm.positive().optional(),
+      wallLayers: z.literal(2).optional(),
+      evidence: origin.optional(), basis: short.optional(), quote: quote.optional(), }).strict(),
+    accessory: { pocketId: id.optional(), projection: accessoryProjection.optional(), depthQuote: quote.optional() },
+  };
+}
+
+export type ConstructionInstructions = {
+  pulls: { target: 'doors' | 'drawers' | 'faces'; milling: z.infer<typeof pullMilling>; openEdge?: z.infer<typeof pullEdge> }[];
+  frontCorners?: { kind: 'front-to-side' | 'face-only'; radiusMm?: number; sides?: ('left' | 'right')[] };
+  mounting?: { support: 'wall' | 'floor' | 'plinth' | 'legs'; floorElevationMm?: number };
+  pocket?: { shape: 'inset'; wallLayers?: 2; forbidProjectingShelf?: true; seatWithinOpening?: true; seatProjection?: 'flush' | 'inset';
+    setbackMm?: number; seatDepthMm?: number };
+};
+
+function dimension(text: string, label: string) {
+  const match = new RegExp(label + '\\s*(?:[:=–—-]\\s*)?(\\d+(?:[.,]\\d+)?)\\s*(мм|см|м)?(?![\\d\\p{L}])', 'iu').exec(text);
+  if (!match) return;
+  const value = Number(match[1].replace(',', '.')) * (match[2] === 'см' ? 10 : match[2] === 'м' ? 1000 : 1);
+  return value >= 0 && value <= 12000 ? value : undefined;
+}
+
+/** Commands have precedence where the user names the operation and the part it applies to. */
+export function readConstructionInstructions(text: string): ConstructionInstructions {
+  const source = text.normalize('NFKC').toLowerCase().replaceAll('ё', 'е');
+  const clauses = source.split(/[;!?\n]|\.(?!\d)|,\s+(?:а|но)\s+/u).filter(clause => clause.trim());
+  const outcome: ConstructionInstructions = { pulls: [] };
+  const supports = new Set<NonNullable<ConstructionInstructions['mounting']>['support']>();
+  for (const [index, line] of clauses.entries()) {
+    const scope = line.trim();
+    if (/^не\s+(?:делай|надо|нуж|добавляй|подвешивай)/u.test(scope)) continue;
+    const addressed = /ящик|двер|створк|\b(?:drawers?|doors?)\b/u.test(scope);
+    const unassignedMixed = !addressed && /нажати|push[- ]?to[- ]?open|tip[- ]?on/u.test(scope);
+    if (/ручк|захват|\bpull\b/u.test(scope) && /фрезер|высверл|проточ|выборк\p{L}*\s+материал|выреза\p{L}*\s+в\s+материал|milled|recessed/u.test(scope) &&
+        !unassignedMixed && !/и\s+без\s+них|часть[^.!?]{0,24}нажати|не\s+(?:фрезеруй|высверли)/u.test(scope)) {
+      const prior = clauses[index - 1]?.trim() ?? '';
+      const context = addressed || !/^(?:у|для|на)\s/u.test(prior) ? scope : prior;
+      const drawer = /ящик|\bdrawers?\b/u.test(context), door = /двер|створк|\bdoors?\b/u.test(context);
+      const face = /внутри\s+(?:лицев\p{L}*|плоскост)|лицев\p{L}*\s+паз|не\s+доход\p{L}*\s+до\s+кромк/u.test(scope);
+      const edge = /открыт\p{L}*\s+(?:на|к)\s+(?:краю|кромк)|(?:у|по|на|с)\s+(?:смежн\p{L}*\s+|вертикальн\p{L}*\s+|верхн\p{L}*\s+|нижн\p{L}*\s+)?(?:кра[яюем]|кромк)|open\s+edge/u.test(scope);
+      const openEdge = /верхн\p{L}*\s+(?:кра|кромк)|сверху\s+по\s+кромк/u.test(scope) ? 'top' :
+        /нижн\p{L}*\s+(?:кра|кромк)/u.test(scope) ? 'bottom' : /лев\p{L}*\s+(?:кра|кромк)/u.test(scope) ? 'left' :
+          /прав\p{L}*\s+(?:кра|кромк)/u.test(scope) ? 'right' : /смежн\p{L}*|внутренн\p{L}*\s+кра/u.test(scope) ? 'free' : undefined;
+      outcome.pulls.push({ target: drawer === door ? 'faces' : drawer ? 'drawers' : 'doors',
+        milling: face ? 'face-groove' : edge || openEdge ? 'edge-open' : 'uncertain',
+        ...(!face && openEdge && { openEdge }) });
+    }
+    if (/радиусн|скругл|округл|curved/u.test(scope) && !/не\s+(?:скругл|радиус)/u.test(scope)) {
+      const continuity = /(?:от|между)\s+фасад\p{L}*[^.!?]{0,40}(?:до|к|и)\s+бок|(?:фасад|передн\p{L}*)[^.!?]{0,35}переход\p{L}*[^.!?]{0,24}бок|front[- ]to[- ]side/u.test(scope);
+      const onlyFace = /угл\p{L}*\s+фасад|угл\p{L}*\s+двер|только\s+фасад/u.test(scope);
+      if (continuity || onlyFace) {
+        const radiusMm = dimension(scope, '(?:радиус(?:ом)?|(?<!\\p{L})r)(?!\\p{L})');
+        outcome.frontCorners = { kind: continuity ? 'front-to-side' : 'face-only', ...(radiusMm && { radiusMm }),
+          ...(/обо(?:их|им)|двух\s+передн/u.test(scope) && { sides: ['left', 'right'] }) };
+      }
+    }
+    if (!/^не\s/u.test(scope)) {
+      if (/подвесн\p{L}*|навесн\p{L}*|закреп\p{L}*\s+(?:к|на)\s+стен|опора\s*[:—-]\s*подвес|wall[- ]mounted/u.test(scope)) supports.add('wall');
+      if (/напольн\p{L}*|(?:стоит|ставить)\s+на\s+пол/u.test(scope)) supports.add('floor');
+      if (/опира\p{L}*\s+на\s+цокол|(?:сделай|оставь)\p{L}*[^.!?]{0,25}\s+на\s+цокол|опора\s*[:—-]\s*цокол/u.test(scope) &&
+          !/без\s+цокол|убер\p{L}*\s+цокол/u.test(scope)) supports.add('plinth');
+      if (/опира\p{L}*\s+на\s+ножк|(?:сделай|оставь)\p{L}*[^.!?]{0,25}\s+на\s+ножк|опора\s*[:—-]\s*ножк/u.test(scope) &&
+          !/без\s+ножк|убер\p{L}*\s+ножк/u.test(scope)) supports.add('legs');
+    }
+  }
+  if (supports.size === 2 && supports.has('floor') && (supports.has('plinth') || supports.has('legs'))) supports.delete('floor');
+  if (supports.size === 1) {
+    const support = [...supports][0];
+    const floorElevationMm = dimension(source, String.raw`(?:зазор\s+от\s+пола|отметка\s+низа\s+от\s+пола|над\s+полом(?:\s+на)?)`);
+    outcome.mounting = { support, ...(floorElevationMm !== undefined && { floorElevationMm }) };
+  }
+  const doubleWall = /двойн\p{L}*\s+(?:стенк|панел)|две\s+(?:наружн\p{L}*\s+)?стенк/u.test(source);
+  const inset = /(?:ниш|карман|углублен)\p{L}*[^.!?]{0,45}(?:внутри|утоплен|врезан)|(?:внутри|утоплен|врезан)\p{L}*[^.!?]{0,45}(?:ниш|карман|углублен)/u.test(source);
+  if ((doubleWall && /ниш|карман|углублен/u.test(source)) || inset) {
+    const seatLine = clauses.find(line => /седушк|сидень|банкетк|\bseat\b/u.test(line));
+    const setbackMm = dimension(source, String.raw`(?:глубин[аыу]\s+(?:карман\p{L}*|ниш\p{L}*)|отступ\s+задн\p{L}*\s+стенк\p{L}*\s+ниши)`);
+    const seatDepthMm = dimension(source, String.raw`глубин[аыу]\s+(?:сидень\p{L}*|седушк\p{L}*)`);
+    outcome.pocket = { shape: 'inset', ...(doubleWall && { wallLayers: 2 }),
+      ...(setbackMm && { setbackMm }), ...(seatDepthMm && { seatDepthMm }),
+      ...(/лишн\p{L}*\s+полк|(?:без|убери\p{L}*)\s+выступающ\p{L}*\s+полк|полк\p{L}*\s+не\s+выступа/u.test(source) && { forbidProjectingShelf: true }),
+      ...(seatLine && { seatWithinOpening: true,
+        ...(/передн\p{L}*\s+плоскост|заподлицо/u.test(seatLine) ? { seatProjection: 'flush' as const } :
+          /утопл|внутри\s+проем/u.test(seatLine) ? { seatProjection: 'inset' as const } : {}) }) };
+  }
+  return outcome;
+}
+
+export function groundedConstructionLength(brief: string, valueMm: number | undefined, literal: string | undefined) {
+  return valueMm !== undefined && quotedLengthMm(brief, literal, valueMm) ? valueMm : undefined;
+}
+
+type Block = FastPerception['blocks'][number];
+type Face = Block['faces'][number];
+type Accessory = FastPerception['accessories'][number];
+type Box = Block['bbox'];
+type Pull = NonNullable<Face['pull']>;
+const overlapsX = (left: Box, right: Box) => Math.max(0, Math.min(left[2], right[2]) - Math.max(left[0], right[0]));
+const centerY = (box: Box) => (box[1] + box[3]) / 2;
+const ownsWidth = (left: Box, right: Box) => overlapsX(left, right) >= .65 * Math.min(left[2] - left[0], right[2] - right[0]);
+
+function singlePocketOpening(block: Block, accessories: Accessory[]) {
+  const open = block.faces.filter(face => face.kind === 'open');
+  const lit = open.filter(face => accessories.some(item => item.kind === 'light' && ownsWidth(face.bbox, item.bbox) &&
+    centerY(item.bbox) >= face.bbox[1] - 8 && centerY(item.bbox) <= face.bbox[1] + .35 * (face.bbox[3] - face.bbox[1])));
+  if (lit.length === 1) return lit[0].bbox;
+  const named = open.filter(face => /углубл|карман|освещенн\p{L}*\s+ниш|ниш\p{L}*\s+с\s+подсветк/iu.test(face.finish ?? ''));
+  return named.length === 1 ? named[0].bbox : undefined;
+}
+
+function openingAboveSeat(opening: Box, accessories: Accessory[]) {
+  const seat = accessories.filter(item => item.kind === 'seat' && ownsWidth(item.bbox, opening) && item.bbox[1] > opening[1])
+    .sort((a, b) => a.bbox[1] - b.bbox[1])[0];
+  if (!seat || opening[3] < seat.bbox[1] - 4) return opening;
+  const light = accessories.filter(item => item.kind === 'light' && ownsWidth(item.bbox, opening) && Math.abs(centerY(item.bbox) - opening[1]) < 26)
+    .sort((a, b) => centerY(a.bbox) - centerY(b.bbox))[0];
+  const top = light ? centerY(light.bbox) : opening[1];
+  const sills = accessories.filter(item => item.kind === 'shelf' && item.projection !== 'projecting' && ownsWidth(item.bbox, opening) &&
+    item.bbox[1] >= top + Math.max(16, (seat.bbox[1] - top) * .14) && item.bbox[3] < seat.bbox[1] - 6);
+  return sills.length === 1 ? [opening[0], opening[1], opening[2], sills[0].bbox[1]] as Box : undefined;
+}
+
+function checkMilledEdge(face: Face, pull: Pull | undefined) {
+  if (!pull?.bbox || !pull.openEdge || pull.openEdge === 'free' || pull.milling !== 'edge-open') return pull;
+  const edge = { left: 0, top: 1, right: 2, bottom: 3 }[pull.openEdge];
+  const axis = edge % 2;
+  const tolerance = Math.max(8, (face.bbox[axis + 2] - face.bbox[axis]) * .065);
+  if (Math.abs(face.bbox[edge] - pull.bbox[edge]) <= tolerance) return pull;
+  return { ...pull, milling: 'uncertain' as const, openEdge: undefined };
+}
+
+export function safeObservedPull(pull: Pull | undefined, strict: boolean, brief: string): Pull | undefined {
+  if (!pull || pull.form === 'seam' || pull.form === 'uncertain') return;
+  if (pull.kind === 'recessed') {
+    const milling = pull.milling ?? (pull.openEdge ? 'edge-open' : undefined);
+    if (pull.form === 'projecting' && (!milling || milling === 'uncertain')) return;
+    return { ...pull, milling, ...(milling && milling !== 'uncertain' && { form: 'recess' }),
+      openEdge: milling && milling !== 'edge-open' ? undefined : pull.openEdge };
+  }
+  if (pull.kind === 'push') return !pull.form && (!strict || /нажати|push[- ]?to[- ]?open|tip[- ]?on/iu.test(brief)) ? pull : undefined;
+  if (pull.milling || pull.openEdge || pull.form === 'recess') return;
+  const documented = /(?:накладн|выступающ|скоб|кнопк)\p{L}*\s+ручк|ручк\p{L}*\s+(?:скоб|кнопк)|protruding\s+handle/iu.test(brief) &&
+    !/без\s+(?:наружн\p{L}*\s+)?(?:накладн|выступающ)\p{L}*\s+ручк|не\s+добавляй[^.!?]{0,35}ручк/iu.test(brief);
+  return !strict || (pull.bbox && pull.form === 'projecting') || documented ? pull : undefined;
+}
+
+/** Publish only visibly supported geometry or a specific command scoped to this part. */
+export function applyConstructionInstructions(layout: FastPerception, brief: string, options: { strictProjection?: boolean } = {}): FastPerception {
+  const corrected = structuredClone(layout);
+  const requirements = readConstructionInstructions(brief);
+  const singleBlock = corrected.blocks.length === 1;
+  const readFromProvider = options.strictProjection === true;
+  for (const block of corrected.blocks) {
+    const owned = corrected.accessories.filter(item => item.parentId === block.id);
+    for (const face of block.faces) {
+      const pull = face.pull;
+      const visible = safeObservedPull(pull, readFromProvider, brief);
+      face.pull = readFromProvider ? checkMilledEdge(face, visible) : visible;
+      if (face.kind === 'open' || face.kind === 'flap') continue;
+      const target = face.kind === 'drawer' ? 'drawers' : 'doors';
+      const demand = [...requirements.pulls].reverse().find(item => item.target === target || item.target === 'faces');
+      if (!demand || !singleBlock && demand.target === 'faces') continue;
+      const measured = face.pull?.kind === 'recessed' ? face.pull : undefined;
+      const milling = demand.milling === 'uncertain' ? measured?.milling ?? demand.milling : demand.milling;
+      const openEdge = milling === 'edge-open' ? demand.openEdge ?? measured?.openEdge : undefined;
+      const grip = measured?.bbox ?? (pull?.form !== 'seam' ? pull?.bbox : undefined);
+      face.pull = { kind: 'recessed', form: 'recess', evidence: 'brief', milling, ...(openEdge && { openEdge }), ...(grip && { bbox: grip }) };
+    }
+    if (readFromProvider) {
+      if (block.frontCorners) block.frontCorners.radiusMm = groundedConstructionLength(brief, block.frontCorners.radiusMm, block.frontCorners.quote);
+      if (block.mounting) block.mounting.floorElevationMm = groundedConstructionLength(brief, block.mounting.floorElevationMm, block.mounting.quote);
+      if (block.frontCorners?.evidence === 'brief' && (!singleBlock || requirements.frontCorners?.kind !== block.frontCorners.kind))
+        block.frontCorners.evidence = 'visual';
+      if (block.mounting?.evidence === 'brief' && (!singleBlock || requirements.mounting?.support !== block.mounting.support))
+        block.mounting.evidence = 'visual';
+      if (block.mounting?.support === 'wall' && !block.mounting.gap && (!singleBlock || requirements.mounting?.support !== 'wall'))
+        block.mounting.support = 'unknown';
+      for (const pocket of block.pockets ?? []) {
+        pocket.setbackMm = groundedConstructionLength(brief, pocket.setbackMm, pocket.quote);
+        if (pocket.evidence === 'brief' && (!singleBlock || !requirements.pocket)) pocket.evidence = 'visual';
+        if (pocket.shape === 'inset' && !pocket.back && !pocket.wallFront && (!singleBlock || !requirements.pocket)) pocket.shape = 'uncertain';
+      }
+      for (const item of owned) if (item.kind === 'seat' || item.depthQuote) item.depthMm = groundedConstructionLength(brief, item.depthMm, item.depthQuote);
+    }
+    if (!singleBlock) continue;
+    if (requirements.frontCorners) block.frontCorners = { ...block.frontCorners, ...requirements.frontCorners, round: true, evidence: 'brief' };
+    if (requirements.mounting) block.mounting = {
+      ...(block.mounting?.support === requirements.mounting.support ? block.mounting : undefined),
+      ...requirements.mounting, evidence: 'brief',
+    };
+    const request = requirements.pocket;
+    if (!request) continue;
+    const existing = block.pockets?.length === 1 ? block.pockets[0] : undefined;
+    const proposed = existing?.opening ?? (!block.pockets?.length ? singlePocketOpening(block, owned) : undefined);
+    const opening = proposed && (existing?.back && existing.wallFront ? proposed : openingAboveSeat(proposed, owned));
+    if (!opening) {
+      if (existing) existing.shape = 'uncertain';
+      continue;
+    }
+    const pocket = { ...existing, id: existing?.id ?? 'observed-pocket', opening, shape: 'inset' as const, wallLayers: request.wallLayers ?? existing?.wallLayers,
+      setbackMm: request.setbackMm ?? existing?.setbackMm,
+      evidence: 'brief' as const };
+    block.pockets = [pocket];
+    for (const item of owned) if (ownsWidth(item.bbox, opening) && (item.pocketId === undefined || item.pocketId === pocket.id)) {
+      if (item.kind === 'seat' && request.seatWithinOpening && item.bbox[1] >= opening[1] && item.bbox[1] <= opening[3] + 30) {
+        item.pocketId = pocket.id;
+        item.projection = request.seatProjection ?? 'inset';
+        if (request.seatDepthMm) item.depthMm = request.seatDepthMm;
+      }
+    }
+    if (request.forbidProjectingShelf) corrected.accessories = corrected.accessories.filter(item => item.parentId !== block.id || item.kind !== 'shelf' ||
+      item.projection !== 'projecting' || !(item.pocketId === pocket.id || ownsWidth(item.bbox, opening) && centerY(item.bbox) >= opening[1] && centerY(item.bbox) <= opening[3] + 12));
+  }
+  return corrected;
+}
+
+export const constructionVisionGuide = [
+  'Название изделия или блока короткое, без догадок о марке и артикуле. Марка материала или механизма берётся только из исходного задания.',
+  'Проверь конструктивные признаки в тех же исходных кадрах. Обычный стык, тень от зазора и декоративная полоска не ручка. Для bar/edge/knob form=projecting только при видимых выступе и собственном материале либо буквальном требовании наружной ручки. Push только при явном указании на открывание нажатием. При сомнении не размечай фурнитуру.',
+  'Фрезерованному захвату соответствует pull.kind=recessed и form=recess. milling=edge-open, если выборка доходит до кромки, укажи openEdge. Узкая выборка целиком внутри лицевой плоскости — face-groove. Свободный край двух смежных дверей — free. Простой зазор без выборки не отмечай как фрезеровку.',
+  'frontCorners.kind=front-to-side только если видно непрерывное закругление от фасада в боковую поверхность корпуса. Один округлый контур лица — face-only. Если бок не читается, отметь uncertain или пропусти. Радиус в мм только из явной подписи или требования.',
+  'mounting различает подвес на стене, тело до пола, цоколь и отдельные ножки. Для wall укажи видимый просвет gap; если опора скрыта, оставь unknown. Напольный референс может изображать другую конструкцию: явное текстовое требование имеет приоритет, пометь evidence=brief.',
+  'pockets: отличи утопленный карман с входом и задней стенкой от выступающей полки на накладной панели. Для кармана отметь opening, видимую рамку wallFront и различимую плоскость back; shape=inset только при видимых откосах или явном ТЗ. Если окно и сиденье разделяет глухой участок, нижний откос окна является отдельной границей opening. Сиденье и полку привяжи pocketId и отметь projection относительно передней плоскости. По фронтальной картинке не назначай глубину; для чисел из задания повтори короткую буквальную quote (для depthMm — depthQuote).',
+].join('\n');

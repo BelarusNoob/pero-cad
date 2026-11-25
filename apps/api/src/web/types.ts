@@ -1,4 +1,4 @@
-import type { DimensionGroup, DimensionReviewDraft, DimensionValue, WebTurnExecution } from '@bazis/web-model';
+import type { CaseworkInput, DimensionGroup, DimensionReviewDraft, DimensionValue, WebTurnExecution } from '@bazis/web-model';
 
 type Model = typeof import('@bazis/web-model');
 type Compile = Model['compileWebModel'];
@@ -76,8 +76,11 @@ export interface Artifact {
   b3d: Buffer;
 }
 
+export type StoredCaseworkSource = { input: CaseworkInput; sourceIds: string[] };
+
 export type Outcome =
-  | { status: 'ready'; text: string; artifact?: Artifact; execution?: WebTurnExecution }
+  | { status: 'ready'; text: string; artifact?: Artifact; execution?: WebTurnExecution;
+      caseworkSource?: StoredCaseworkSource; dimensionParentId?: string }
   | { status: 'clarify'; text: string; execution?: WebTurnExecution;
       dimensionReview?: { draft: DimensionReviewDraft; sourceIds: string[]; brief: string } }
   | { status: 'failed'; error: string };

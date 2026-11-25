@@ -1,4 +1,4 @@
-import { kitchenRevisionEvidence, requestedKitchenEvidenceRevision, withProviderReceipts } from '@bazis/web-model';
+import { kitchenRevisionEvidence, needsCaseworkSource, requestedKitchenEvidenceRevision, withProviderReceipts } from '@bazis/web-model';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -38,6 +38,8 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
     let text: string;
     let savedEstimate: Estimate | undefined;
     let execution: Extract<Outcome, { status: 'ready' }>['execution'];
+    let caseworkSource: Extract<Outcome, { status: 'ready' }>['caseworkSource'];
+    let dimensionParentId: string | undefined;
     if (request.kind === 'demo') {
       emit({ stage: 'context', title: 'Загружаю демонстрационную конструкцию' });
       try {
@@ -69,8 +71,9 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         const decision = request.dimensionReview;
         if (decision?.action === 'decline') return { status: 'clarify', text: 'Напишите поправку к размерам или приложите новый эскиз.', execution: 'local-parameters' };
         const review = await store.dimensionReviewContext(job);
+        const construction = !decision && needsCaseworkSource(request.text) ? await store.currentCaseworkSource(job) : undefined;
         const [images, history, current] = await Promise.all([
-          imageDirectory ? store.images(job, imageDirectory, review) : [],
+          imageDirectory ? store.images(job, imageDirectory, review, construction) : [],
           store.history(job),
           store.currentSpec(job),
         ]);
@@ -95,6 +98,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
             return store.writeProviderReceipt(job, receipt);
           }, () => runtime.plan({
             text: textForPlanner, current, images, history, sessionId: job.project_id,
+            ...(construction && {caseworkSource:construction.input}),
             modelId: request.modelId ?? LEGACY_GLM_MODEL.id,
             ...(decision && { dimensionReview: { action: decision.action, draft: review?.draft } }),
             ...(request.retryGeneration && { resume: true }),
@@ -120,6 +124,10 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           if (plan.kind !== 'propose') throw new Error('Нет спецификации изделия.');
           spec = plan.spec;
           text = plan.text;
+          if(plan.caseworkSource){
+            caseworkSource={input:plan.caseworkSource,sourceIds:images.length?images.map(image=>image.attachmentId):construction?.sourceIds??[]};
+            if(construction&&plan.preservedEnvelope)dimensionParentId=construction.revisionId;
+          }
         } catch (error) {
           return { status: 'failed', error: safeError(error, 'Не удалось получить ответ планировщика мебели.') };
         }
@@ -145,7 +153,8 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       emit({ stage: 'export', title: 'Собираю нативный файл БАЗИСа' });
       const b3d = await runtime.exportB3d(compiled.scene);
       emit({ stage: 'export', title: 'Файл БАЗИСа прочитан и проверен' });
-      return { status: 'ready', text, execution, artifact: { spec, ...compiled, estimate: savedEstimate ?? compiled.estimate, b3d } };
+      return { status: 'ready', text, execution, caseworkSource, dimensionParentId,
+        artifact: { spec, ...compiled, estimate: savedEstimate ?? compiled.estimate, b3d } };
     } catch {
       console.error('Сбой экспорта B3D:', job.id);
       return { status: 'failed', error: 'Не удалось собрать файл БАЗИСа для этой редакции.' };

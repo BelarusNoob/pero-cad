@@ -63,6 +63,9 @@ fn milling_cut(
         );
     }
     ensure_contact(&path, &section, panel_profile)?;
+    if milling.boundary.is_some() {
+        ensure_edge_open(&path, &section, reverse_offset, panel_profile, thickness)?;
+    }
 
     // In a native Cut the section's y coordinate is measured along the panel normal
     // from the min face. On a noncircular path x points to the path's local left.
@@ -185,6 +188,81 @@ fn ensure_contact(path: &[Seg], section: &[[f64; 2]], panel: &Profile) -> Result
     let offset = section.iter().map(|p| p[0].abs()).fold(0.0, f64::max);
     if (0..2).any(|i| path_max[i] + offset < panel_min[i] || path_min[i] - offset > panel_max[i]) {
         return Err("path and section are outside the panel".into());
+    }
+    Ok(())
+}
+
+fn ensure_edge_open(
+    path: &[Seg],
+    section: &[[f64; 2]],
+    reflected: bool,
+    panel: &Profile,
+    thickness: f64,
+) -> Result<(), String> {
+    if section.iter().any(|p| p[1] >= thickness - EPS) {
+        return Err("an edge-open groove must leave material behind it".into());
+    }
+    let [Seg::Line { a, b }] = path else {
+        return Err("an edge-open groove needs one straight path".into());
+    };
+    let length = distance(*a, *b);
+    let left = [-(b[1] - a[1]) / length, (b[0] - a[0]) / length];
+    let section: Vec<_> = section
+        .iter()
+        .map(|[x, d]| [if reflected { -*x } else { *x }, *d])
+        .collect();
+    let low = section.iter().map(|p| p[0]).fold(f64::INFINITY, f64::min);
+    let high = section
+        .iter()
+        .map(|p| p[0])
+        .fold(f64::NEG_INFINITY, f64::max);
+    let shift = |p: [f64; 2], offset: f64| [p[0] + left[0] * offset, p[1] + left[1] * offset];
+    let footprint = [
+        shift(*a, low),
+        shift(*b, low),
+        shift(*b, high),
+        shift(*a, high),
+    ];
+    let side = |p: [f64; 2], q: [f64; 2], r: [f64; 2]| {
+        (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
+    };
+    let crosses = |p: [f64; 2], q: [f64; 2], r: [f64; 2], s: [f64; 2]| {
+        side(p, q, r) * side(p, q, s) < -1e-7 && side(r, s, p) * side(r, s, q) < -1e-7
+    };
+    let crossed: Vec<_> = panel
+        .segments
+        .iter()
+        .enumerate()
+        .filter(|(_, edge)| {
+            let mut points = contour::tessellate(edge, 0.01);
+            points.push(contour::ends(edge).1);
+            points.windows(2).any(|pair| {
+                (0..4).any(|i| crosses(pair[0], pair[1], footprint[i], footprint[(i + 1) % 4]))
+            })
+        })
+        .collect();
+    let [(index, Seg::Line { a: start, b: end })] = crossed.as_slice() else {
+        return Err("an edge-open groove must intersect exactly one straight outer edge".into());
+    };
+    if !panel.segment_indices[0].contains(index)
+        || ((end[0] - start[0]) * left[0] + (end[1] - start[1]) * left[1]).abs() > EPS
+    {
+        return Err("an edge-open groove must follow the intersected outer edge".into());
+    }
+    let offset = (start[0] - a[0]) * left[0] + (start[1] - a[1]) * left[1];
+    let has_depth = (0..section.len()).any(|index| {
+        let [p, q] = [section[index], section[(index + 1) % section.len()]];
+        if offset < p[0].min(q[0]) || offset > p[0].max(q[0]) {
+            return false;
+        }
+        let x = q[0] - p[0];
+        if x.abs() < EPS {
+            return p[1].max(q[1]) > EPS;
+        }
+        p[1] + (offset - p[0]) / x * (q[1] - p[1]) > EPS
+    });
+    if !has_depth {
+        return Err("the groove must enter the edge below the face".into());
     }
     Ok(())
 }

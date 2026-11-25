@@ -12,7 +12,7 @@ const sourceTopics=[
   ['Häfele',/\bloox|\bled|светодиод|драйвер|рассеивател/iu],
 ] as const;
 const sources=(chapters.get('Первичные источники')??'').split(/\r?\n/);
-export const ENGINEERING_SKILL_VERSION = 'furniture-engineer/2';
+export const ENGINEERING_SKILL_VERSION = 'furniture-engineer/3';
 export function engineeringInstructions(stage: keyof typeof stages): string {
   return [ENGINEERING_SKILL_VERSION, ...(stage==='observe'?[]:['Основания']), ...stages[stage]].map((key,i) => {
     if (i===0) return key;

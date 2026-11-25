@@ -1,0 +1,255 @@
+import { rotateY, yawMatrix } from '@bazis/geometry';
+import { describe, expect, it } from 'vitest';
+import { inLoop, sample } from '../src/contours.js';
+import { compileFastCasework } from '../src/fast-casework.js';
+import { resolvePhotoMount } from '../src/fast-casework-niche-mount.js';
+import { fitPocketAboveSeat } from '../src/fast-casework-niche-opening.js';
+import { buildPocketLining } from '../src/fast-casework-niche-pocket.js';
+import type { FastPerception } from '../src/fast-perception.js';
+import { compileWebModel } from '../src/index.js';
+import type { Vec3 } from '../src/spec.js';
+import { child, exportB3dForTest, hasB3dExporter } from './b3d-test-helper.js';
+
+const brief = 'Подвесной шкаф, без ножек и цоколя. Низ шкафа 130 мм от пола. Корпус ЛДСП. Открытая часть — шпон дуба. Карман в двойной стенке. Выдвижные ящики: 1 шт — BOYARD СТАРТ. LED 3000 К.';
+function fixture(width: number, height: number, depth: number, yaw: 0|90|180|270, recess: number, seatDepth: number): FastPerception {
+  const parentId = 'entry-kit';
+  return { visualImage: 1, sources: [{ image: 1, role: 'appearance' }], blocks: [{ id: parentId, name: 'Шкаф с открытым отсеком', kind: 'cabinet',
+    bbox: [100, 80, 940, 920], dimensions: { widthMm: width, heightMm: height, depthMm: depth, yaw, plinthMm: 90 },
+    mounting: { support: 'wall', evidence: 'visual', gap: [100, 920, 940, 964] },
+    pockets: [{ id: 'alcove', shape: 'inset', opening: [694, 588, 910, 659],
+      wallFront: [645, 100, 937, 780], evidence: 'brief', setbackMm: recess }], faces: [
+      { kind: 'door', bbox: [100, 80, 642, 920], count: 2, repeat: 'x' },
+      { kind: 'open', bbox: [642, 100, 940, 588] }, { kind: 'open', bbox: [642, 588, 940, 790] },
+      { kind: 'drawer', bbox: [642, 818, 940, 920], pull: { kind: 'push' } },
+    ] }], accessories: [
+      { id: 'return-edge', parentId, kind: 'shelf', bbox: [688, 659, 917, 665], pocketId: 'alcove', projection: 'flush' },
+      { id: 'separate', parentId, kind: 'shelf', bbox: [674, 421, 901, 430], depthMm: 150 },
+      { id: 'led', parentId, kind: 'light', bbox: [710, 586, 901, 593], pocketId: 'alcove' },
+      { id: 'seat', parentId, kind: 'seat', bbox: [650, 755, 926, 814], widthMm: 375, thicknessMm: 48, depthMm: seatDepth },
+    ],
+  };
+}
+
+function relative(part: { min: Vec3; max: Vec3 }, yaw: 0|90|180|270, elevation: number) {
+  const inverse = (360-yaw) % 360 as 0|90|180|270;
+  const points = [part.min,part.max].map(([x,y,z])=>rotateY([x,y-elevation,z], yawMatrix(inverse)));
+  return { min: points[0].map((n,i)=>Math.min(n,points[1][i])), max: points[0].map((n,i)=>Math.max(n,points[1][i])) };
+}
+
+describe('Подвесной корпус с карманом в двойной стенке', () => {
+  it.each([
+    { w: 1540, h: 2280, d: 490, yaw: 0, setback: 72, seatDepth: 235 },
+    { w: 1810, h: 2510, d: 550, yaw: 90, setback: 92, seatDepth: 270 },
+    { w: 1690, h: 2410, d: 505, yaw: 180, setback: 81, seatDepth: 240 },
+  ] as const)('выдерживает сечение, посадку и ход ящика при $yaw°', item => {
+    const { w,h,d,yaw,setback,seatDepth } = item;
+    const result = compileFastCasework({ layout: fixture(w,h,d,yaw,setback,seatDepth), brief });
+    const {scene,glb} = compileWebModel(result.spec);
+    expect(scene.bounds.min[1]).toBe(130);
+    expect(scene.bounds.max[1] - scene.bounds.min[1]).toBe(h);
+    expect(scene.panels.some(part=>part.role==='plinth')).toBe(false);
+    expect(result.spec.modules.every(module=>module.y===130 && module.plinth===0 && !module.hanging)).toBe(true);
+    expect(result.checks).toContainEqual(expect.objectContaining({ label:'Низ корпуса от пола', expected:130, actual:130 }));
+
+    const front = scene.panels.find(part=>part.name==='Передняя стенка кармана')!;
+    const rear = scene.panels.find(part=>part.name==='Задняя стенка кармана')!;
+    const lower = scene.panels.find(part=>part.name==='Нижний откос кармана')!;
+    const liner = scene.panels.filter(part=>part.name.includes('откос кармана'));
+    expect([front,rear,...liner].every(part=>part.materialId==='front-oak-veneer-19')).toBe(true);
+    expect(front.contours).toHaveLength(2);
+    const [outer, aperture] = front.contours!.map(sample);
+    const center: [number,number] = [0,1].map(axis=>aperture.reduce((sum,point)=>sum+point[axis],0)/aperture.length) as [number,number];
+    expect(inLoop(center,outer)).toBe(true);
+    expect(inLoop(center,aperture)).toBe(true);
+    expect(inLoop([4,4],aperture)).toBe(false);
+
+    const a=relative(front,yaw,130), b=relative(rear,yaw,130), c=relative(lower,yaw,130);
+    expect(b.min[2]-a.min[2]).toBeCloseTo(setback,3);
+    expect(c.min[2]).toBeCloseTo(a.max[2],3);
+    expect(c.max[2]).toBeCloseTo(b.min[2],3);
+    expect(c.max[1]-c.min[1]).toBeCloseTo(19,3);
+    expect(c.max[0]-c.min[0]).toBeLessThan((a.max[0]-a.min[0])*.9);
+    expect(scene.panels.filter(part=>part.role==='shelf')).toHaveLength(1);
+    expect(scene.panels.some(part=>part.id.includes('return-edge'))).toBe(false);
+    expect(scene.panels.some(part=>part.id.includes('separate'))).toBe(true);
+
+    const cushion=relative(scene.solids!.find(part=>part.role==='seat')!,yaw,130);
+    expect(cushion.max[2]).toBeCloseTo(a.min[2],3);
+    expect(cushion.max[2]-cushion.min[2]).toBeCloseTo(seatDepth,3);
+    expect(cushion.max[1]-cushion.min[1]).toBeCloseTo(48,3);
+    expect(cushion.max[0]-cushion.min[0]).toBeCloseTo(375,3);
+    const support = scene.panels.filter(part=>part.role==='partition').map(part=>relative(part,yaw,130)).find(part=>
+      Math.abs(part.max[1]-cushion.min[1])<.01 && part.min[0]<=cushion.min[0] && part.max[0]>=cushion.max[0] && part.min[2]<=cushion.min[2]);
+    expect(support).toBeDefined();
+    const lighting=relative(scene.solids!.find(part=>part.role==='lighting')!,yaw,130);
+    expect(lighting.min[2]).toBeCloseTo(a.max[2],3);
+    expect(lighting.max[2]).toBeLessThan(b.min[2]);
+
+    const drawers=scene.motions!.filter(motion=>motion.kind==='drawer');
+    expect(drawers).toHaveLength(1);
+    expect(scene.motionWarnings?.some(warning=>warning.motionId===drawers[0].id) ?? false).toBe(false);
+    const slide = drawers[0].tracks[0];
+    expect(slide.type).toBe('slide');
+    if(slide.type!=='slide')throw Error('Expected drawer travel');
+    const moving = scene.panels.filter(part=>slide.partIds.includes(part.id)).map(part=>relative(part,yaw,130));
+    expect(moving).toHaveLength(6);
+    expect(moving.every(part=>part.max[1]<=cushion.min[1])).toBe(true);
+    expect(Math.hypot(...slide.offset)).toBeGreaterThan(40);
+    expect(glb.subarray(0,4).toString('ascii')).toBe('glTF');
+    if(hasB3dExporter){
+      const native=exportB3dForTest(scene);
+      expect(native.some(object=>String(child(object,'Name')?.value)==='Передняя стенка кармана')).toBe(true);
+      expect(native.some(object=>String(child(object,'Name')?.value)==='Нижний откос кармана')).toBe(true);
+    }
+  });
+
+  it('оставляет полный проём поперёк отсека между изготовляемыми верхом и низом пласти', () => {
+    const panels=buildPocketLining({ id:'lining',groupId:'inside',owner:{x:17,y:120,z:49,yaw:270},
+      cover:{left:4,right:504,bottom:40,top:740},openings:[{id:'pocket',bounds:{left:4,right:504,bottom:320,top:460}}],
+      frontFace:230,rearFace:310,thickness:19,materialId:'front-oak-veneer-19' });
+    expect(panels.filter(part=>part.name==='Передняя стенка кармана')).toHaveLength(2);
+    expect(panels.filter(part=>part.name.includes('откос кармана')).map(part=>part.name)).toEqual(['Нижний откос кармана','Верхний откос кармана']);
+    expect(panels.every(part=>part.role!=='shelf')).toBe(true);
+  });
+
+  it('оценивает только видимый просвет и оставляет обычный напольный корпус без изменения позы', () => {
+    const layout=fixture(1540,2280,490,0,72,225);
+    const body=layout.blocks[0];
+    const assumptions=new Set<string>();
+    expect(resolvePhotoMount(body,2280,['Без ножек и цоколя.'],true,assumptions)).toEqual({mounting:{elevation:119,source:'visual',support:'wall'},suppressPlinth:true});
+    expect([...assumptions].join(' ')).toContain('оценён по виду');
+    expect(resolvePhotoMount(body,2280,['Шкаф стоит на полу без цоколя.'],true,new Set())).toEqual({suppressPlinth:true});
+    expect(resolvePhotoMount({...body,mounting:undefined},2280,['Корпус без ножек.'],true,new Set())).toEqual({suppressPlinth:false});
+  });
+
+  it('воспроизводит видимый просвет при скрытой опоре, сохраняя высоту и геометрию закрытого корпуса', () => {
+    const layout=fixture(1540,2280,490,90,72,225);
+    const [body]=layout.blocks;
+    body.dimensions!.plinthMm=undefined;
+    body.observedClosureBottom=890;
+    body.mounting={support:'unknown',gap:[100,920,940,964],evidence:'visual'};
+    const brief='Шкаф с открытой нишей. Открытая часть — шпон дуба. Выдвижные ящики: 1 шт — BOYARD СТАРТ. LED 3000 К.';
+    const result=compileFastCasework({layout,brief});
+    const {scene}=compileWebModel(result.spec);
+    expect(scene.bounds.min[1]).toBe(119);
+    expect(scene.bounds.max[1]-scene.bounds.min[1]).toBe(2280);
+    expect(scene.panels.some(part=>part.role==='plinth')).toBe(false);
+    expect(scene.solids?.some(part=>part.role==='leg')).toBe(false);
+    expect(result.spec.modules.every(module=>module.y===119 && !module.hanging)).toBe(true);
+    const assumptions=result.spec.assumptions.join('\n');
+    expect(assumptions).toContain('Просвет под корпусом около 119 мм оценён по снимку, способ опоры скрыт.');
+    expect(assumptions).not.toMatch(/подвесн|высота цоколя .* оценена/iu);
+
+    delete body.mounting.gap;
+    const sketch=compileFastCasework({layout,brief});
+    const actual=compileWebModel(sketch.spec).scene;
+    expect(actual.bounds.min[1]).toBe(0);
+    expect(actual.panels.some(part=>part.role==='plinth')).toBe(false);
+    expect(sketch.spec.assumptions.join('\n')).toContain('Просвет и способ опоры на снимке не определены.');
+  });
+
+  it('сохраняет подтверждённую опору и размер цоколя при противоречащем визуальном просвете', () => {
+    const layout=fixture(1540,2280,490,0,72,225);
+    const [body]=layout.blocks;
+    const gap=[100,920,940,964] as [number,number,number,number];
+    for(const support of ['floor','plinth'] as const) {
+      body.mounting={support,gap,evidence:'visual'};
+      const found=resolvePhotoMount(body,2280,[],true,new Set());
+      expect(found.mounting).toBeUndefined();
+      expect(found.suppressPlinth).toBe(false);
+    }
+    body.mounting={support:'unknown',gap,evidence:'visual'};
+    const withBase=compileFastCasework({layout,brief:'Шкаф под шпон дуба. Высота цоколя 85 мм.'});
+    const {scene}=compileWebModel(withBase.spec);
+    expect(scene.bounds.min[1]).toBe(0);
+    expect(scene.panels.find(part=>part.role==='plinth')?.max[1]).toBe(85);
+    expect(withBase.spec.assumptions.join('\n')).not.toContain('Просвет под корпусом');
+
+    body.mounting={support:'wall',gap,evidence:'visual'};
+    const floor=compileFastCasework({layout,brief:'Шкаф стоит на полу без цоколя.'});
+    expect(compileWebModel(floor.spec).scene.bounds.min[1]).toBe(0);
+    expect(floor.spec.modules.every(module=>module.plinth===0)).toBe(true);
+
+    body.mounting={support:'floor',gap,evidence:'visual'};
+    expect(resolvePhotoMount(body,2280,['Низ шкафа 140 мм от пола.'],true,new Set()).mounting)
+      .toEqual({elevation:140,source:'user',support:'unknown'});
+  });
+
+  it('отклоняет заданный проём, который оставит сиденье без места', () => {
+    expect(()=>compileFastCasework({layout:fixture(1540,2280,400,0,170,250),brief})).toThrow(/глубину кармана или сиденья/u);
+  });
+
+  it('ставит отдельные опоры под обычным шкафом и оставляет подвесный вариант без ножек', () => {
+    const layout: FastPerception = { visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{
+      id:'small-cabinet',kind:'cabinet',bbox:[65,95,925,880],dimensions:{widthMm:840,heightMm:900,depthMm:410,yaw:90,plinthMm:45},
+      mounting:{support:'legs',evidence:'visual',gap:[65,880,925,977]},faces:[{kind:'door',bbox:[68,99,922,877],count:2,repeat:'x',
+        pull:{kind:'bar',form:'projecting',bbox:[448,373,466,599]}}],
+    }] };
+    const text='Габариты шкафа 840 × 900 × 410 мм. Шкаф на ножках высотой 120 мм. Накладные ручки как на фото.';
+    const result=compileFastCasework({layout,brief:text});
+    const {scene,glb}=compileWebModel(result.spec);
+    const bottom=scene.panels.find(part=>part.role==='bottom')!;
+    const legs=scene.solids!.filter(part=>part.role==='leg');
+    expect(legs).toHaveLength(4);
+    expect(legs.every(part=>part.moduleId===bottom.moduleId && !part.sku && Math.abs(part.min[1])<.01 && Math.abs(part.max[1]-120)<.01)).toBe(true);
+    expect(bottom.min[1]).toBe(120);
+    expect(legs.every(part=>[0,2].every(axis=>part.min[axis]>bottom.min[axis] && part.max[axis]<bottom.max[axis]))).toBe(true);
+    expect(scene.bounds.max.map((max,i)=>Math.round(max-scene.bounds.min[i]))).toEqual([410,900,840]);
+    expect(scene.panels.some(part=>part.role==='plinth')).toBe(false);
+    expect(scene.solids!.some(part=>part.role==='handle')).toBe(true);
+    expect(result.spec.assumptions.join(' ')).toContain('четыре эскизные опоры');
+    expect(result.checks).toContainEqual(expect.objectContaining({label:'Высота ножек',expected:120,actual:120}));
+    expect(glb.subarray(0,4).toString('ascii')).toBe('glTF');
+    if(hasB3dExporter) expect(exportB3dForTest(scene).filter(object=>String(child(object,'Name')?.value)==='Эскизная ножка')).toHaveLength(4);
+
+    const observed=compileFastCasework({layout,brief:'Шкаф с габаритами 840 × 900 × 410 мм.'});
+    const visual=compileWebModel(observed.spec).scene;
+    expect(visual.panels.find(part=>part.role==='bottom')?.min[1]).toBe(99);
+    expect(observed.spec.assumptions.join(' ')).toContain('99 мм оценена по снимку');
+
+    const wall=compileFastCasework({layout,brief:'Подвесной шкаф 840 × 900 × 410 мм, без ножек и цоколя. Низ шкафа 120 мм от пола.'});
+    const hanging=compileWebModel(wall.spec).scene;
+    expect(hanging.bounds.min[1]).toBe(120);
+    expect(hanging.bounds.max[1]).toBe(1020);
+    expect(hanging.solids?.some(part=>part.role==='leg') ?? false).toBe(false);
+  });
+
+  it.each([true,false])('разделяет объединённый проём и сиденье при наличии старого box=%s и сохраняет отдельную полку', legacy => {
+    const initial = fixture(1540,2280,490,0,72,235);
+    const [block] = initial.blocks;
+    block.faces[2].bbox[3] = 814;
+    block.pockets = legacy ? [{id:'legacy-opening',shape:'inset',opening:[642,588,940,814],evidence:'brief'}] : undefined;
+    initial.accessories = initial.accessories.filter(addon=>addon.id!=='return-edge');
+    const lamp = initial.accessories.find(addon=>addon.kind==='light')!;
+    lamp.pocketId = undefined;
+    initial.accessories.push({id:'header-alias',parentId:block.id,kind:'shelf',bbox:[685,580,917,602]},
+      {id:'seat-alias',parentId:block.id,kind:'shelf',bbox:[667,772,924,800]});
+    const instruction = brief + ' В толще двойной стенки карман с подсветкой, убери выступающую полку. Сиденье у передней плоскости.';
+    const result = compileFastCasework({layout:initial,brief:instruction});
+    const {scene} = compileWebModel(result.spec);
+    const seat=scene.solids!.find(part=>part.role==='seat')!;
+    const sill=scene.panels.find(part=>part.name==='Нижний откос кармана')!;
+    const header=scene.panels.find(part=>part.name==='Верхний откос кармана')!;
+    const face=scene.panels.find(part=>part.name==='Передняя стенка кармана')!;
+    expect(sill.max[1]-seat.max[1]).toBeGreaterThan(40);
+    expect(header.min[1]-sill.max[1]).toBeGreaterThan(40);
+    expect(seat.max[2]).toBeCloseTo(face.min[2],3);
+    expect(seat.max[1]-seat.min[1]).toBeCloseTo(48,3);
+    expect(seat.max[2]-seat.min[2]).toBeCloseTo(235,3);
+    expect(scene.panels.filter(part=>part.role==='shelf').map(part=>part.id)).toEqual([expect.stringContaining('separate')]);
+    expect(result.spec.assumptions.some(value=>/Нижний откос кармана принят для эскиза/u.test(value))).toBe(true);
+  });
+
+  it('использует отдельную линию откоса и уступает явно указанным отметке и высоте', () => {
+    const bounds = {left:0,right:420,bottom:180,top:660};
+    const cushion = {left:20,right:400,bottom:180,top:275};
+    const assumptions = new Set<string>();
+    const request = {id:'cutout',bounds,cover:{...bounds,bottom:0,top:900},seats:[{bounds:cushion,observed:cushion}],wallThickness:19,elevation:120,
+      markers:[{kind:'light' as const,bounds:{...bounds,bottom:646,top:660}}, {kind:'shelf' as const,bounds:{...bounds,bottom:445,top:453}}],assumptions};
+    expect(fitPocketAboveSeat({...request,brief:''})).toEqual({...bounds,bottom:453});
+    expect([...assumptions][0]).toContain('по отдельной видимой линии');
+    const explicit = fitPocketAboveSeat({...request,brief:'Низ кармана 510 мм от пола. Чистая высота проёма кармана 150 мм.'});
+    expect(explicit).toEqual({...bounds,bottom:390,top:540});
+    expect(()=>fitPocketAboveSeat({...request,brief:'Низ кармана 370 мм от пола.'})).toThrow(/заданный нижний откос пересекает сиденье/u);
+  });
+});

@@ -6,6 +6,8 @@ import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import type { WebTurnInput } from './planner.js';
 import { imageContent } from './reference-context.js';
 import { modelError } from './spec.js';
+import { applyConstructionInstructions, constructionVisionGuide, constructionWire, frontCornerEvidence } from './construction-evidence.js';
+import { constructionDetailContent, constructionPhotoDetails, type ConstructionPhotoDetail } from './construction-photos.js';
 
 const imageNumber = z.number().int().positive();
 const mm = z.number().positive().max(40_000);
@@ -27,12 +29,14 @@ const inventory = z.object({ shelves: quantity.optional(), rods: quantity.option
 const sourceSchema = z.object({ image: imageNumber, role: z.enum(['drawing', 'appearance', 'specification', 'detail']) }).strict();
 
 function visibleShapes(bbox: typeof fastBoxSchema) {
-  const pull = z.object({ kind: z.enum(['edge', 'bar', 'knob', 'push', 'recessed']), bbox: bbox.optional() }).strict();
+  const evidence = constructionWire(bbox);
+  const pull = evidence.pull;
   const face = z.object({ kind: z.enum(['door', 'mirror', 'drawer', 'flap', 'open']), bbox,
     count: quantity.positive().optional(), repeat: z.enum(['x', 'y']).optional(), pull: pull.optional() }).strict();
-  const block = z.object({ id, name: label.optional(), kind: z.enum(['cabinet', 'composition']), bbox, faces: z.array(face) }).strict();
+  const block = z.object({ id, name: label.optional(), kind: z.enum(['cabinet', 'composition']), bbox, faces: z.array(face),
+    frontCorners: frontCornerEvidence.optional(), mounting: evidence.mounting.optional(), pockets: z.array(evidence.pocket).optional() }).strict();
   const accessory = z.object({ id, parentId: id, kind: z.enum(['panel', 'slats', 'mirror', 'shelf', 'hooks', 'light', 'seat']),
-    bbox, count: quantity.positive().optional() }).strict();
+    bbox, count: quantity.positive().optional(), ...evidence.accessory }).strict();
   return { face, block, accessory };
 }
 
@@ -78,7 +82,12 @@ function checkAnnotation(answer: z.infer<ReturnType<typeof annotationSchema>>, c
 const normalized = annotationSchema(fastBoxSchema);
 const normalizedWire = normalized.superRefine(checkAnnotation);
 export const fastPerceptionSchema = normalized.extend({
-  blocks: z.array(normalized.shape.blocks.element.extend({ observedClosureBottom: z.number().int().min(0).max(1000).optional() })).min(1),
+  blocks: z.array(normalized.shape.blocks.element.extend({
+    observedClosureBottom: z.number().int().min(0).max(1000).optional(),
+    faces: z.array(normalized.shape.blocks.element.shape.faces.element.extend({
+      proposal: z.object({ kind: z.literal('under-seat'), seatId: id }).strict().optional(),
+    })),
+  })).min(1),
   accessories: z.array(normalized.shape.accessories.removeDefault().element.extend({ slatWidthMm: mm.optional(), slatPitchMm: mm.optional() })).default([]),
 }).superRefine(checkAnnotation);
 export const fastPixelAnnotationSchema = annotationSchema(boxSchema(1_000_000)).superRefine(checkAnnotation);
@@ -109,6 +118,8 @@ export type FastPerceptionOptions = {
   allowUnsupported?: boolean;
   requestFormat?: 'text' | 'json';
   responseFormat?: 'tool' | 'json';
+  strictProjection?: boolean;
+  constructionDetails?: readonly ConstructionPhotoDetail[];
 };
 
 const toolName = 'furniture_perceive_casework';
@@ -139,7 +150,8 @@ const appearanceGuide = [
 const appearanceJson = [
   'Верни один JSON, без текста и Markdown. Объект: {visualImage, blocks, accessories?}.',
   'block: {id, kind:cabinet|composition, bbox, faces, name?}. face: {kind:door|mirror|drawer|flap|open, bbox, count?, repeat:x|y?, pull?}.',
-  'pull: {kind:edge|bar|knob|push|recessed, bbox?}. accessory: {id, parentId, kind:panel|slats|mirror|shelf|hooks|light|seat, bbox, count?}.',
+  'pull: {kind:edge|bar|knob|push|recessed, bbox?, form?, milling?, openEdge?, evidence?, basis?, quote?}. accessory: {id, parentId, kind:panel|slats|mirror|shelf|hooks|light|seat, bbox, count?, pocketId?, projection?, depthQuote?}.',
+  'block supports optional frontCorners:{round:true,kind,sides?,radiusMm?,evidence?,quote?}, mounting:{support,gap?,floorElevationMm?,evidence?,quote?}, pockets:[{id,opening,wallFront?,back?,shape,setbackMm?,evidence?,quote?}].',
   'bbox — массив четырёх целых чисел. id — короткий строчный ASCII-идентификатор, уникальный в ответе. Поля с ? необязательны.',
 ].join('\n');
 
@@ -217,9 +229,10 @@ export function fastPerceptionCall(input: WebTurnInput, context: Pick<StepContex
       },
     } } : { forceTool: toolName }),
     messages: [
-      { role: 'system', content: (assigned ? visualRules : guide + '\n' + coordinates) + selection + '\n' + output },
+      { role: 'system', content: (assigned ? visualRules : guide + '\n' + coordinates) + selection + '\n' + constructionVisionGuide + '\n' + output },
       { role: 'user', content: [{ type: 'text', text: overview }, ...ids.flatMap(id =>
-        [{ type: 'text', text: 'Изображение №' + id }, imageContent(input.images[id - 1])])] },
+        [{ type: 'text', text: 'Изображение №' + id }, imageContent(input.images[id - 1])]),
+        ...constructionDetailContent(options.constructionDetails ?? [], ids)] },
     ],
   };
 }
@@ -230,21 +243,69 @@ function normalizePixels(answer: FastPerception, size: FastImageSize): FastPerce
     return fastBoxSchema.parse([left / size.width, top / size.height, right / size.width, bottom / size.height]
       .map(unit => Math.round(unit * 1000)));
   }
+  function optional(box: z.infer<typeof fastBoxSchema> | undefined) {
+    if (box) try { return normalized(box); } catch { /* An unlocated optional feature cannot drive CAD. */ }
+  }
   return { ...answer,
-    blocks: answer.blocks.map(block => ({ ...block, bbox: normalized(block.bbox), faces: block.faces.map(face => ({ ...face,
-      bbox: normalized(face.bbox), ...(face.pull?.bbox && { pull: { ...face.pull, bbox: normalized(face.pull.bbox) } }),
-    })) })),
+    blocks: answer.blocks.map(block => ({ ...block, bbox: normalized(block.bbox),
+      mounting: block.mounting && { ...block.mounting, gap: optional(block.mounting.gap) },
+      pockets: block.pockets?.flatMap(pocket => {
+        const opening = optional(pocket.opening);
+        return opening ? [{ ...pocket, opening, wallFront: optional(pocket.wallFront), back: optional(pocket.back) }] : [];
+      }), faces: block.faces.map(face => ({ ...face,
+        bbox: normalized(face.bbox), pull: face.pull && { ...face.pull, bbox: optional(face.pull.bbox) },
+      })) })),
     accessories: answer.accessories.map(part => ({ ...part, bbox: normalized(part.bbox) })),
   };
 }
 
-export function readFastPerception(input: Pick<WebTurnInput, 'images'>, message: ProviderMessage, responseFormat: 'tool' | 'json' = 'tool',
+function sanitizeConstruction(raw: unknown, imageSizes: readonly FastImageSize[] | undefined) {
+  const record = (value: unknown): Record<string, unknown> | undefined => {
+    if (value && typeof value === 'object' && !Array.isArray(value)) return value as Record<string, unknown>;
+  };
+  const answer = record(raw);
+  if (!answer || !Array.isArray(answer.blocks)) return raw;
+  const evidence = constructionWire(imageSizes ? boxSchema(1_000_000) : fastBoxSchema);
+  function observation(shape: z.AnyZodObject, raw: unknown) {
+    const value = record(raw);
+    if (!value) return;
+    const accepted = Object.fromEntries(Object.entries(shape.shape).flatMap(([key, field]) => {
+      if (value[key] === undefined) return [];
+      const result = (field as z.ZodTypeAny).safeParse(value[key]);
+      return result.success ? [[key, result.data]] : [];
+    }));
+    const parsed = shape.safeParse(accepted);
+    return parsed.success ? parsed.data : undefined;
+  }
+  const blocks = answer.blocks.map(value => {
+    const block = record(value);
+    if (!block) return value;
+    return { ...block, frontCorners: observation(frontCornerEvidence, block.frontCorners), mounting: observation(evidence.mounting, block.mounting),
+      pockets: Array.isArray(block.pockets) ? block.pockets.flatMap(pocket => {
+        const parsed = observation(evidence.pocket, pocket);
+        return parsed ? [parsed] : [];
+      }) : undefined, faces: Array.isArray(block.faces) ? block.faces.map(field => {
+        const face = record(field);
+        return face ? { ...face, pull: observation(evidence.pull, face.pull) } : field;
+      }) : block.faces };
+  });
+  const accessories = Array.isArray(answer.accessories) ? answer.accessories.map(value => {
+    const item = record(value);
+    if (!item) return value;
+    const optional = observation(z.object(evidence.accessory), item);
+    return { ...item, pocketId: optional?.pocketId, projection: optional?.projection, depthQuote: optional?.depthQuote };
+  }) : answer.accessories;
+  return { ...answer, blocks, accessories };
+}
+
+export function readFastPerception(input: Pick<WebTurnInput, 'images'> & Partial<Pick<WebTurnInput, 'text'>>, message: ProviderMessage, responseFormat: 'tool' | 'json' = 'tool',
   imageSizes?: readonly FastImageSize[], options: FastPerceptionOptions = {}): FastPerception {
   const assigned = assignedSources(input, options);
   try {
     const schema = imageSizes ? fastPixelAnnotationSchema : normalizedWire;
-    const parse = <T extends z.ZodTypeAny>(expected: T): z.infer<T> => responseFormat === 'tool'
-      ? readStep(message, toolName, expected) : expected.parse(JSON.parse(message.content ?? ''));
+    const raw = responseFormat === 'tool' ? readStep(message, toolName, z.record(z.unknown())) : JSON.parse(message.content ?? '');
+    const prepared = sanitizeConstruction(raw, imageSizes);
+    const parse = <T extends z.ZodTypeAny>(expected: T): z.infer<T> => expected.parse(prepared);
     const answer = assigned ? schema.parse({ ...parse(fastAppearanceSchema), sources: assigned }) : options.allowUnsupported
       ? parse(imageSizes ? pixelProbe : normalizedProbe) : parse(schema);
     if ('unsupported' in answer) throw new UnsupportedCaseworkError(answer.unsupported);
@@ -254,7 +315,8 @@ export function readFastPerception(input: Pick<WebTurnInput, 'images'>, message:
       throw new Error('Не совпадает подтверждённое число самостоятельных блоков');
     if (answer.sources.length !== input.images.length || answer.sources.some(({ image }) => image > input.images.length))
       throw new Error('Получены результаты не для всех приложений');
-    return imageSizes ? normalizePixels(answer, imageSizes[answer.visualImage - 1]) : answer;
+    const normalized = imageSizes ? normalizePixels(answer, imageSizes[answer.visualImage - 1]) : answer;
+    return applyConstructionInstructions(normalized, input.text ?? '', { strictProjection: options.strictProjection });
   } catch (error) {
     if (error instanceof UnsupportedCaseworkError) throw error;
     throw modelError('MODEL_INVALID', 'Модель не вернула полную проверяемую разметку исходных изображений.');
@@ -263,8 +325,10 @@ export function readFastPerception(input: Pick<WebTurnInput, 'images'>, message:
 
 export async function perceiveCasework(input: WebTurnInput, ctx: StepContext, options: FastPerceptionOptions = {}): Promise<FastPerception> {
   const imageSizes = options.imageSizes ?? await fastPerceptionImageSizes(input);
-  const request = fastPerceptionCall(input, { session: ctx.session, deadline: ctx.deadline }, { ...options, imageSizes });
+  const settings = { ...options, imageSizes, strictProjection: options.strictProjection ?? true,
+    constructionDetails: options.constructionDetails ?? await constructionPhotoDetails(input, imageSizes) };
+  const request = fastPerceptionCall(input, { session: ctx.session, deadline: ctx.deadline }, settings);
   ctx.report?.(options.purpose === 'appearance-only' ? { stage: 'reference', title: 'Считываю видимые фасады и настенные детали' } :
     { stage: 'reference', title: 'Считываю компоновку и подписанные размеры', detail: 'Сопоставляю чертёж, целевой вид и спецификацию.' });
-  return readFastPerception(input, await ctx.call(request, 'reference', 'split'), options.responseFormat, imageSizes, options);
+  return readFastPerception(input, await ctx.call(request, 'reference', 'split'), options.responseFormat, imageSizes, settings);
 }

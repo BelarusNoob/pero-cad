@@ -5,6 +5,7 @@ import type { StepContext } from './model-steps.js';
 import type { WebTurnInput } from './planner.js';
 import { imageContent, notesText, type SourceNote } from './reference-context.js';
 import { modelError } from './spec.js';
+import { constructionVisionGuide } from './construction-evidence.js';
 
 const coordinates = 'normalized-1000';
 const repairSchema = fastAppearanceSchema.extend({ visualImage: z.literal(1), coordinates: z.literal(coordinates) });
@@ -44,6 +45,7 @@ const guide = [
   'В ответе coordinates="normalized-1000". Все bbox — четыре целых числа от 0 до 1000 в порядке [лево,верх,право,низ]. Верх и лево — 0, нижняя и правая границы кадра — 1000, независимо от W/H. Предыдущие bbox уже в этой шкале.',
   'Исправь указанное расхождение, сохрани идентификаторы прежних блоков и подтверждённых деталей. Один bbox с count охватывает все повторения. Не угадывай скрытое открывание и не пересказывай размеры.',
   'Ответ — один JSON {visualImage:1, coordinates:"normalized-1000", blocks, accessories}. Для блока верни id,kind,bbox,faces. Поле фасада содержит kind,bbox и при наличии count,repeat,pull. Деталь содержит id,parentId,kind,bbox и при наличии count.',
+  constructionVisionGuide,
 ].join('\n');
 
 export async function repairAppearanceOnOriginal(input: Pick<WebTurnInput, 'images'>, size: FastImageSize | undefined, ctx: StepContext,

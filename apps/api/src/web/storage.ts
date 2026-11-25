@@ -4,12 +4,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { generalReviewIsLocal, isRetryText, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
-  readDimensionCorrections, revisionReferenceImages } from '@bazis/web-model';
+  readDimensionCorrections, requestsCaseworkConstruction, reviewedCaseworkInput, revisionReferenceImages } from '@bazis/web-model';
 import type { DimensionGroup, DimensionReviewDraft, ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
 import type { DimensionReview, DimensionReviewCommand, DimensionReviewContext, DimensionReviewState, Estimate, History, Job, Outcome,
-  PublicDimensionGroup, ReferenceMode, ReviewAttachment, Scene, Upload, WebModelSelection, WebSpec, WorkRequest } from './types.js';
+  PublicDimensionGroup, ReferenceMode, ReviewAttachment, Scene, StoredCaseworkSource, Upload, WebModelSelection, WebSpec, WorkRequest } from './types.js';
 import { deriveViewerPreview } from './viewer-preview.js';
 
 const DEMO_KEY = 'initial-demo';
@@ -464,10 +464,11 @@ export class WebStore {
       throw new WebError(409, 'Предложение размеров уже изменилось. Обновите проект.');
     }
     if (command.action === 'decline' && active.state === 'declined') throw new WebError(409, 'Уточнение размеров уже запрошено.');
-    const local = command.action === 'revise' && !hasUploads && (active.draft_kind === 'general'
+    const construction=active.draft_kind==='casework'&&requestsCaseworkConstruction(request.text);
+    const local = command.action === 'revise' && !hasUploads && !construction && (active.draft_kind === 'general'
       ? generalReviewIsLocal(request.text, active.groups) : !!readDimensionCorrections(request.text, active.groups)?.length);
     const inheritedImages = command.action === 'revise' && active.has_images && !local &&
-      (active.draft_kind === 'general' || needsDimensionReviewImages(request.text, active.groups));
+      (construction || active.draft_kind === 'general' || needsDimensionReviewImages(request.text, active.groups));
     return { request: { ...request, dimensionReview: command, ...(local && { localDimensionReview: true as const }) }, inheritedImages };
   }
 
@@ -764,6 +765,25 @@ export class WebStore {
     return result.rows[0]?.spec ?? null;
   }
 
+  async currentCaseworkSource(job: Job): Promise<(StoredCaseworkSource & {revisionId:string}) | undefined> {
+    // Read only the recipe that produced this revision. An unrelated intervening
+    // edit must never be reverted by replaying an older dimension approval.
+    const result=await this.pool.query<{id:string;source:StoredCaseworkSource|null;draft:DimensionReviewDraft|null;source_ids:string[]|null}>(
+      `SELECT r.id, built.request->'caseworkSource' AS source,
+        CASE WHEN built.request->'dimensionReview'->>'action'='confirm' AND d.draft#>>'{snapshot,kind}'='casework' THEN d.draft END AS draft,
+        d.source_attachment_ids AS source_ids
+      FROM web_turns t
+      JOIN LATERAL (SELECT id,turn_id FROM web_revisions WHERE project_id=t.project_id AND created_at<=t.created_at ORDER BY number DESC LIMIT 1) r ON true
+      JOIN web_turns built ON built.project_id=t.project_id AND built.id=r.turn_id
+      LEFT JOIN web_revision_dimension_reviews p ON p.project_id=t.project_id AND p.id=r.id
+      LEFT JOIN web_dimension_reviews d ON d.project_id=p.project_id AND d.id=p.review_id AND d.version=p.review_version
+      WHERE t.project_id=$1 AND t.id=$2 AND t.lease_token=$3 AND t.status='running' AND t.lease_until>clock_timestamp()`,
+      [job.project_id,job.id,job.lease_token]);
+    const row=result.rows[0];
+    if(row?.source)return {...row.source,revisionId:row.id};
+    if(row?.draft)return {input:reviewedCaseworkInput(normalizeStoredPhotoReview(row.draft)),sourceIds:row.source_ids??[],revisionId:row.id};
+  }
+
   async publishedReference(job: Job, number: number) {
     const result = await this.pool.query<{ spec: WebSpec; scene: Scene; number: number; created_at: Date }>(
       `SELECT r.spec,r.scene,r.number,r.created_at FROM web_revisions r
@@ -835,12 +855,14 @@ export class WebStore {
       sourceImageNumber: row.image_number, attachmentId: row.id, data: row.id, byteLength: row.byte_length }));
   }
 
-  async images(job: Job, directory: string, review?: DimensionReviewContext): Promise<ReviewAttachment[]> {
+  async images(job: Job, directory: string, review?: DimensionReviewContext, construction?:StoredCaseworkSource): Promise<ReviewAttachment[]> {
     const action = job.request.kind === 'chat' ? job.request.dimensionReview?.action : undefined;
     if (action === 'confirm' || action === 'decline') return [];
-    if (review) {
-      const consultOriginal = action==='revise' && review.draft &&
-        (review.draft.snapshot.kind === 'general' || needsDimensionReviewImages(job.request.text,review.draft.groups));
+    if (review || construction) {
+      const sourceIds=review?.sourceIds??construction!.sourceIds;
+      const consultOriginal = !!construction || action==='revise' && review?.draft &&
+        (review.draft.snapshot.kind === 'general' || review.draft.snapshot.kind==='casework'&&requestsCaseworkConstruction(job.request.text) ||
+          needsDimensionReviewImages(job.request.text,review.draft.groups));
       const { rows } = await this.pool.query<ImageRow>(
         `SELECT a.id,a.name,a.mime_type,a.turn_id,CASE WHEN t.id=active.id THEN 0 ELSE NULL END AS turn_offset,
                 a.position+1 AS image_number,octet_length(a.bytes) AS byte_length
@@ -850,9 +872,9 @@ export class WebStore {
            AND active.lease_until>clock_timestamp() AND (a.id=ANY($4::uuid[]) OR a.turn_id=active.id)
            AND ($5::boolean OR EXISTS (SELECT 1 FROM web_attachments fresh WHERE fresh.turn_id=active.id))
          ORDER BY array_position($4::uuid[],a.id) NULLS LAST,t.position,a.position`,
-        [job.project_id, job.id, job.lease_token, review.sourceIds, action === 'prepare' || !!consultOriginal],
+        [job.project_id, job.id, job.lease_token, sourceIds, action === 'prepare' || !!consultOriginal],
       );
-      if ((rows.length || action === 'prepare') && review.sourceIds.some((source) => !rows.some(row => row.id === source)))
+      if ((rows.length || action === 'prepare' || construction) && sourceIds.some((source) => !rows.some(row => row.id === source)))
         throw new Error('Сохранённые исходники согласования недоступны.');
       return this.readImages(job, directory, this.imageCatalogue(rows, job));
     }
@@ -984,19 +1006,24 @@ export class WebStore {
             WHERE d.project_id=$1 AND d.id=$3 AND d.version=$4 AND d.state='confirmed' AND d.decision_turn_id=$5`,
             [job.project_id, id, command.id, command.version, job.id]);
           if (!linked.rowCount) throw new Error('Подтверждённая версия размеров отсутствует.');
-        } else if (job.request.kind === 'material' || job.request.kind === 'rebuild') {
+        } else if (job.request.kind === 'material' || job.request.kind === 'rebuild' || result.dimensionParentId) {
+          const parent=job.request.kind==='material'||job.request.kind==='rebuild'?job.request.baseRevisionId:result.dimensionParentId;
           await client.query(`INSERT INTO web_revision_dimension_reviews(id,project_id,review_id,review_version)
-            SELECT $2,p.project_id,p.review_id,p.review_version FROM web_revision_dimension_reviews p WHERE p.project_id=$1 AND p.id=$3`,
-            [job.project_id, id, job.request.baseRevisionId]);
+            SELECT $2,p.project_id,p.review_id,p.review_version FROM web_revision_dimension_reviews p
+            JOIN web_dimension_reviews d ON d.project_id=p.project_id AND d.id=p.review_id AND d.version=p.review_version
+            WHERE p.project_id=$1 AND p.id=$3 AND ($4::boolean OR NOT EXISTS (
+              SELECT 1 FROM jsonb_array_elements(d.draft->'groups') g WHERE g->>'id' NOT IN ('product','scale-reference')
+            ))`, [job.project_id,id,parent,!result.dimensionParentId]);
         }
       }
       await client.query(
         `UPDATE web_turns SET status=$2,reply_text=$3,error=$4,completed_at=clock_timestamp(),
-                              request=CASE WHEN $5::text IS NULL THEN request - 'execution'
-                                           ELSE jsonb_set(request,'{execution}',to_jsonb($5::text)) END,
+                              request=(CASE WHEN $5::text IS NULL THEN request - 'execution'
+                                           ELSE jsonb_set(request,'{execution}',to_jsonb($5::text)) END) || $6::jsonb,
                               lease_token=NULL,lease_until=NULL WHERE id=$1`,
         [job.id, result.status, result.status === 'failed' ? null : result.text, result.status === 'failed' ? result.error : null,
-          job.request.kind === 'chat' && result.status !== 'failed' ? turnExecution(result.execution) ?? null : null],
+          job.request.kind === 'chat' && result.status !== 'failed' ? turnExecution(result.execution) ?? null : null,
+          JSON.stringify(result.status==='ready'&&result.artifact&&result.caseworkSource?{caseworkSource:result.caseworkSource}:{})],
       );
       await client.query('UPDATE web_projects SET updated_at=clock_timestamp() WHERE id=$1', [job.project_id]);
       return true;

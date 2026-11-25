@@ -76,6 +76,9 @@ function changeEdge(scene: Scene, panel: ScenePanel, loops: Segment[][], edit: E
   if (scene.materials.find(material => material.id === edge.materialId)?.kind !== 'edge')
     fail(panel, `материал «${edge.materialId}» отсутствует в списке кромок проекта.`);
   const t = dimensions(panel)[2];
+  if (contourIndex === 0 && panel.milling?.some(operation => operation.boundary === 'edge-open') &&
+      validateMilling(panel.milling, loops, t, panel.holes, panel.name).has(segmentIndex))
+    fail(panel, 'участок кромки занят открытой торцевой выборкой.');
   const width = edge.width ?? Math.max(19, t + 2);
   if (width < t - EPS) fail(panel, 'ширина кромки меньше толщины панели.');
   const edges = [...panel.edges];
@@ -298,8 +301,9 @@ export function applyPanelEdit(scene: Scene, panel: ScenePanel, edit: PanelEdit)
     case 'addMilling':
     case 'replaceMilling': {
       const milling = edit.action === 'addMilling' ? [...(panel.milling ?? []), edit.operation] : edit.operations;
-      validateMilling(milling, contours, dimensions(panel)[2], panel.holes, panel.name);
-      return { ...panel, milling };
+      const opened = validateMilling(milling, contours, dimensions(panel)[2], panel.holes, panel.name);
+      const edges = panel.edges.filter(edge => (edge.contourIndex ?? 0) !== 0 || !opened.has(edge.segmentIndex));
+      return { ...panel, milling, edges };
     }
   }
 }

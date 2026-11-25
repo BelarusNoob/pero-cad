@@ -19,6 +19,7 @@ export const planeSchema = z.enum(['xy', 'xz', 'yz']);
 export const face = z.enum(['min', 'max']);
 export const millingSchema = z.object({
   id, name: title, face,
+  boundary: z.literal('edge-open').optional().describe('Выборка с преднамеренным выходом через один прямой наружный торец.'),
   path: z.array(segment).min(1).max(120),
   profile: z.array(vec2).min(3).max(32),
 }).strict();

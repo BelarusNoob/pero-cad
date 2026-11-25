@@ -71,6 +71,8 @@ import {
 } from './spec.js';
 
 export interface WebTurnInput {
+  /** Verified construction input for the specific current revision, loaded only for structural edits. */
+  caseworkSource?: import('./fast-casework.js').CaseworkInput;
   dimensionReview?: import('./dimension-review-types.js').DimensionReviewCommand;
   text: string;
   images: Array<{
@@ -97,7 +99,7 @@ export type WebTurnExecution = 'local-parameters' | 'fast-casework';
 export type WebTurnResult = (
   | { kind: 'answer'; text: string }
   | { kind: 'clarify'; text: string; dimensionReview?: import('./dimension-review-types.js').DimensionReviewDraft }
-  | { kind: 'propose'; text: string; spec: WebSpec }
+  | { kind: 'propose'; text: string; spec: WebSpec; caseworkSource?: import('./fast-casework.js').CaseworkInput; preservedEnvelope?:boolean }
 ) & { execution?: WebTurnExecution };
 const keyId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
 const edits = z
@@ -442,6 +444,7 @@ const tools = [
   ),
 ];
 const instruction = [
+  'При выборе по референсу различай полость и накладную деталь. У фрезерованного захвата, выходящего на кромку, задай milling.boundary="edge-open" с прямой траекторией вдоль торца и профилем, который пересекает этот торец и сохраняет материал за выборкой. В корпусной композиции используй front.pull.kind="recessed" и openEdge; free означает свободную сторону створки. Радиусный переход корпуса к боковине задаётся frontCorners в горизонтальном сечении. Для кармана в стенке нужны входная плоскость с проёмом, откосы и вторая, заглублённая плоскость. Соседнее сиденье доведи до входной стенки. Габарит изделия и его отметка над полом задаются отдельно.',
   'Для текущей сцены доступны общие мебельные операции. Самостоятельно вызывай furniture_inspect, чтобы найти существующий id, и furniture_operations, чтобы сверить применимость и точную схему params. Выполняй правки через furniture_edit_objects одной транзакцией. Для группы двигай связанную сборку. Для параметрического узла используй setParameters — параметры пересчитывают зависимые детали и крепления. Не пересоздавай остальные предметы ради локального изменения.',
   'Ты инженер-конструктор PERO. Твоя работа — написать параметры мебели для CAD-компилятора. Отвечай по-русски, одним вызовом мебельного инструмента. В свободном ответе не заявляй, что изменил модель.',
   'Для единичного шкафа, консоли и навесного изделия с ящиками и декоративными фасадами используй furniture_build_casework, особенно когда нужно воссоздать изделие по фото. Когда заказчик просит пересобрать весь неверный одиночный проект, replaceGeometry=true снимает устаревшие детали в НОВОЙ редакции. Чётко различай два ящика рядом и два яруса; отметка подвеса — низ изделия, верх=низ+высота. ЛДСП коробок и МДФ корпуса/фасадов задаются независимо.',

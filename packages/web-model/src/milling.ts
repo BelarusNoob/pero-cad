@@ -59,13 +59,38 @@ function trackDistance(p: Vec2, from: Vec2, to: Vec2) {
   return distance(p, [from[0] + ratio * dx, from[1] + ratio * dy]);
 }
 
+function openEdge(operation: Milling, contour: Segment[], loop: Vec2[], footprint: Vec2[], rails: [Vec2, Vec2][]) {
+  const path = operation.path[0];
+  if (operation.path.length !== 1 || path.type !== 'line' ||
+      !footprint.some(point => inLoop(point, loop)) || footprint.every(point => inLoop(point, loop))) return;
+  const hits = contour.flatMap((segment, index) => {
+    const points = [...sample([segment]), endpoint(segment, true)];
+    return edges(points, false).some(([a, b]) => rails.some(([c, d]) => crosses(a, b, c, d))) ? [index] : [];
+  });
+  if (hits.length !== 1) return;
+  const edge = contour[hits[0]];
+  if (edge.type !== 'line') return;
+  const dx = path.end[0] - path.start[0], dy = path.end[1] - path.start[1];
+  const length = Math.hypot(dx, dy);
+  if (Math.abs(dx * (edge.end[1] - edge.start[1]) - dy * (edge.end[0] - edge.start[0])) > EPS * length) return;
+  const offset = (dx * (edge.start[1] - path.start[1]) - dy * (edge.start[0] - path.start[0])) / length;
+  // The tool must cut the side below the face, not merely touch the stock at depth zero.
+  const cavity = edges(operation.profile, true).some(([a, b]) => {
+    if (offset < Math.min(a[0], b[0]) || offset > Math.max(a[0], b[0])) return false;
+    if (Math.abs(a[0] - b[0]) < 1e-8) return Math.max(a[1], b[1]) > EPS;
+    return a[1] + (offset - a[0]) / (b[0] - a[0]) * (b[1] - a[1]) > EPS;
+  });
+  return cavity ? hits[0] : undefined;
+}
+
 export function validateMilling(
   operations: Milling[], contours: Segment[][], thickness: number, holes: Hole[], panelName: string,
 ) {
   const loops = contours.map(sample);
-  const boundaries = loops.flatMap((loop) => edges(loop, true));
+  const outside = edges(loops[0], true), cutoutEdges = loops.slice(1).flatMap(loop => edges(loop, true));
   const ids = new Set<string>();
   const names = new Set<string>();
+  const openedEdges = new Set<number>();
   for (const operation of operations) {
     const name = panelName + ' · ' + operation.name;
     if (ids.has(operation.id) || names.has(operation.name))
@@ -85,19 +110,28 @@ export function validateMilling(
     const low = offsetPath(path, lo), high = offsetPath(path, hi);
     const footprint = closed ? [low, high] : [[...low, ...high.slice().reverse()]];
     const rails = footprint.flatMap((loop) => edges(loop, true));
-    if (footprint.some((loop) => loop.some((point) =>
-      !inLoop(point, loops[0]) || loops.slice(1).some((cutout) => inLoop(point, cutout)))) ||
-        rails.some(([a, b]) => boundaries.some(([c, d]) => crosses(a, b, c, d))) ||
+    const depth = Math.max(...operation.profile.map(([, d]) => d));
+    if (operation.boundary === 'edge-open') {
+      const edge = !closed && openEdge(operation, contours[0], loops[0], footprint[0], rails);
+      if (edge === false || edge === undefined || thickness - depth <= EPS)
+        invalid(name, 'торцевая выборка должна заходить в один прямой край и сохранять материал по толщине детали.');
+      openedEdges.add(edge);
+    } else if (footprint.some(loop => loop.some(point => !inLoop(point, loops[0]))) ||
+      rails.some(([a, b]) => outside.some(([c, d]) => crosses(a, b, c, d))))
+      invalid(name, 'фрезеровка выходит на торец детали или пересекает вырез.');
+    if (footprint.some(loop => loop.some(point => loops.slice(1).some(cutout => inLoop(point, cutout)))) ||
+        rails.some(([a, b]) => cutoutEdges.some(([c, d]) => crosses(a, b, c, d))) ||
         loops.slice(1).some(([point]) => closed
           ? inLoop(point, low) !== inLoop(point, high)
           : inLoop(point, footprint[0])))
       invalid(name, 'фрезеровка выходит на торец детали или пересекает вырез.');
     if (holes.some((hole) =>
-      (hole.face === operation.face || hole.depth + Math.max(...operation.profile.map(([, d]) => d)) >= thickness) &&
+      (hole.face === operation.face || hole.depth + depth >= thickness) &&
       ((closed ? inLoop(hole.center, low) !== inLoop(hole.center, high) : inLoop(hole.center, footprint[0])) ||
        rails.some(([a, b]) => trackDistance(hole.center, a, b) < hole.diameter / 2 - EPS))))
       invalid(name, 'пояс фрезеровки пересекает крепёжное отверстие.');
   }
+  return openedEdges;
 }
 
 export function frontMilling(

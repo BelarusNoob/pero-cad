@@ -15,7 +15,7 @@ const annotation = {
   sources: [{ image: 1, role: 'drawing' }, { image: 2, role: 'appearance' }, { image: 3, role: 'specification' }],
   blocks: [{ id: 'closet', name: 'Шкаф', kind: 'cabinet', bbox: [100, 100, 800, 900],
     dimensions: { widthMm: 680, heightMm: 1920, sourceImage: 1 },
-    faces: [{ kind: 'mirror', bbox: [105, 101, 410, 888], count: 2, repeat: 'x', pull: { kind: 'edge', bbox: [220, 450, 225, 830] } },
+    faces: [{ kind: 'mirror', bbox: [105, 101, 410, 888], count: 2, repeat: 'x', pull: { kind: 'edge', form: 'projecting', bbox: [220, 450, 225, 830] } },
       { kind: 'door', bbox: [413, 101, 794, 888] }],
   }],
   accessories: [{ id: 'panel', parentId: 'closet', kind: 'panel', bbox: [800, 200, 990, 700] },

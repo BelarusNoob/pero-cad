@@ -7,6 +7,7 @@ import { framedPanelBounds, geometryBounds, identity, multiplyRotation, unitQuat
 import { frontMilling, validateMilling, validatePath } from './milling.js';
 import { attachMotions, diagnoseMotions } from './motion.js';
 import { validateMeridian } from './turned.js';
+import { roundCabinetCorners } from './front-corners.js';
 import {
   area,
   axes,
@@ -803,7 +804,8 @@ export function compileScene(input: WebSpec): Scene {
         loops[0].map((_, i) => i),
       ).map((e) => ({ ...e, width: Math.max(19, p.thickness + 2) }));
     if (p.milling?.length) {
-      validateMilling(p.milling, loops, p.thickness, p.holes, p.name);
+      const opened = validateMilling(p.milling, loops, p.thickness, p.holes, p.name);
+      if (opened.size) panel.edges = panel.edges.filter(edge => (edge.contourIndex ?? 0) !== 0 || !opened.has(edge.segmentIndex));
       panel.milling = p.milling;
     }
     panels.push(panel);
@@ -832,6 +834,10 @@ export function compileScene(input: WebSpec): Scene {
       groupId: source.groupId, name: source.name, role: source.role, sku: source.sku,
       materialId: source.materialId, frame, geometry, ...geometryBounds(geometry, frame),
     });
+  }
+  if (spec.modules.some(module => module.frontCorners)) {
+    const rounded = roundCabinetCorners(panels, solids, spec.modules);
+    panels.splice(0, panels.length, ...rounded);
   }
   const used = new Set(
     [...panels.flatMap((p) => [p.materialId, ...p.edges.map((e) => e.materialId)]),
@@ -865,7 +871,13 @@ export function compileScene(input: WebSpec): Scene {
   };
   const motions = attachMotions(baseScene, spec, curatedMotions);
   if (motions.length) baseScene.motions = motions;
-  const scene = applySceneEdits(baseScene, spec.objectEdits);
+  const objectEdits = spec.modules.some(module => module.frontCorners) ? spec.objectEdits?.flatMap(edit => {
+    if (edit.target.kind !== 'part' || (edit.action !== 'setAppearance' && edit.action !== 'setMaterial')) return [edit];
+    const prefix = edit.target.id + '/round-';
+    return [edit, ...solids.filter(solid => solid.role === 'front-corner' && solid.id.startsWith(prefix))
+      .map(solid => ({ ...edit, target: { kind: 'part' as const, id: solid.id } }))];
+  }) : spec.objectEdits;
+  const scene = applySceneEdits(baseScene, objectEdits);
   const finalMaterials = new Map(scene.materials.map((material) => [material.id, material]));
   const usedEdges = new Set<string>();
   for (const panel of scene.panels) {

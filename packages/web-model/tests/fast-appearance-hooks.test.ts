@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
-import { refinePhotographicHookRows } from '../src/fast-appearance-hooks.js';
+import sharp from 'sharp';
+import { hasSpecifiedHookCount, refinePhotographicHookRows, refinePhotographicShortHookRows } from '../src/fast-appearance-hooks.js';
+import { refineConstructionDetails, refineFacadeLayout } from '../src/fast-appearance.js';
 import type { FastPerception } from '../src/fast-perception.js';
 
 function observedHooks(count?: number): FastPerception {
@@ -33,4 +35,55 @@ it('сохраняет исходную разметку при слабых, п
     refinePhotographicHookRows(layout, picture(marks));
     expect(layout).toEqual(observedHooks(count));
   }
+});
+
+function shortRow(count: 2 | 3 = 3) {
+  const layout = observedHooks(count);
+  layout.accessories[0].bbox = [250, 680, 733, 780];
+  return layout;
+}
+
+it('внутри размеченной короткой полосы уточняет число, сохраняя ID и остальные детали', async () => {
+  const input = shortRow();
+  input.accessories.push({ ...input.accessories[0], id: 'decor', kind: 'panel', bbox: [120, 520, 900, 900] });
+  const raster = picture([[70, 180], [163, 181]]);
+  const bytes = await sharp(raster.data, { raw: { width: raster.width, height: raster.height, channels: 3 } }).png().toBuffer();
+  for (const result of [await refineConstructionDetails(input, bytes, { hooks: true }), await refineFacadeLayout(input, bytes, [], [])]) {
+    expect(result.accessories[0]).toMatchObject({ id: 'hooks', count: 2, parentId: 'frame' });
+    expect(result.accessories[1]).toEqual(input.accessories[1]);
+    expect(result.accessories[0].bbox[0]).toBeGreaterThanOrEqual(input.accessories[0].bbox[0]);
+    expect(result.accessories[0].bbox[2]).toBeLessThanOrEqual(input.accessories[0].bbox[2]);
+  }
+  expect(input.accessories[0].count).toBe(3);
+  const three = shortRow(2);
+  refinePhotographicShortHookRows(three, picture([[70, 180], [115, 179], [163, 181]]));
+  expect(three.accessories[0].count).toBe(3);
+});
+
+it('сохраняет заданные числа и пропускает слабые, закрытые или неразмеченные участки', () => {
+  const clear = picture([[70, 180], [163, 181]]);
+  for (const brief of ['Три крючка.', 'Крючки: верхний ряд — 3, нижний — 2.', 'Для правой секции 3 крючка.']) {
+    expect(hasSpecifiedHookCount(brief)).toBe(true);
+    const layout = shortRow();
+    refinePhotographicShortHookRows(layout, clear, { brief });
+    expect(layout).toEqual(shortRow());
+  }
+  expect(hasSpecifiedHookCount('Оставь один ящик и крючки.')).toBe(false);
+  const obstructed = picture([[70, 180], [163, 181]]);
+  for (let y = 164; y < 202; y++) obstructed.data.fill(17, (y * obstructed.width + 105) * 3, (y * obstructed.width + 151) * 3);
+  const weak = picture([[70, 180], [163, 181]]);
+  weak.data = Buffer.from(weak.data.map(value => value > 100 ? 81 : 73));
+  const grain = picture([]);
+  for (let y = 138; y < 221; y++) for (const x of [70, 163])
+    grain.data.fill(203, (y * grain.width + x - 3) * 3, (y * grain.width + x + 4) * 3);
+  for (const image of [obstructed, weak, grain]) {
+    const layout = shortRow();
+    refinePhotographicShortHookRows(layout, image);
+    expect(layout).toEqual(shortRow());
+  }
+  const noLabel = shortRow();
+  noLabel.accessories[0].kind = 'panel';
+  delete noLabel.accessories[0].count;
+  refinePhotographicShortHookRows(noLabel, clear);
+  expect(noLabel.accessories.map(item => item.kind)).toEqual(['panel']);
 });

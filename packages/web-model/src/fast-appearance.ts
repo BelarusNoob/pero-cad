@@ -1,10 +1,11 @@
 import sharp from 'sharp';
 import type { FastPerception } from './fast-perception.js';
+import { refinePairedEdgePulls } from './fast-appearance-edge-pull.js';
 import type { DimensionedView } from './fast-drawing.js';
 import type { SourceNote } from './reference-context.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 import { refineSlatAppearance } from './fast-appearance-slats.js';
-import { refinePhotographicHookRows } from './fast-appearance-hooks.js';
+import { refinePhotographicHookRows, refinePhotographicShortHookRows } from './fast-appearance-hooks.js';
 
 type Box=[number,number,number,number];
 type Block=FastPerception['blocks'][number];
@@ -170,7 +171,7 @@ function shelfSize(notes:readonly SourceNote[]) {
       .map(m=>m.slice(1,4).map(v=>Number(v.replace(',','.'))))));
   return sizes.length && sizes.every(a=>a.every((v,i)=>v===sizes[0][i])) ? sizes[0] : undefined;
 }
-function refitPull(p:Pixels,face:Box,hint:Box):Box|undefined {
+function refitPull(p:Pixels,face:Box,hint:Box,openAtEdge=false):Box|undefined {
   if(span(hint,1)<span(hint,0)*2.5 || span(face,1)<45)return;
   const cx=(hint[0]+hint[2])/2,cy=(hint[1]+hint[3])/2,h=span(face,1);
   const lo=Math.max(face[1]+2,hint[1]-h*.22),hi=Math.min(face[3]-2,hint[3]+h*.28);
@@ -189,7 +190,12 @@ function refitPull(p:Pixels,face:Box,hint:Box):Box|undefined {
       else if(start>=0 && y-last>2) {
         const height=last-start+1, middle=(start+last)/2;
         // A long door seam clipped by the search window is not the pair of endpoints of a pull.
-        if(start>Math.ceil(lo)+2 && last<Math.floor(hi)-2 &&
+        const startVisible=start>Math.ceil(lo)+2, endVisible=last<Math.floor(hi)-2;
+        // A milled grip can terminate at the top or bottom of its leaf. Its other
+        // end must be independently visible. A continuous joint has neither end.
+        const atTop=openAtEdge&&lo<=face[1]+3&&start<=Math.ceil(lo)+2;
+        const atBottom=openAtEdge&&hi>=face[3]-3&&last>=Math.floor(hi)-2;
+        if((startVisible&&endVisible || startVisible&&atBottom || endVisible&&atTop) &&
             height>=Math.max(12,h*.1) && height<=h*.84 && Math.abs(middle-cy)<h*.24){
           const score=total/(1+Math.abs(cx-x)*.08+Math.abs(middle-cy)/h);
           if(!best||score>best.score){
@@ -215,6 +221,34 @@ function refitPull(p:Pixels,face:Box,hint:Box):Box|undefined {
     }
   }
   return best?.box;
+}
+
+/** Refine existing grips and short hook rows from one raster of the original view. */
+export async function refineConstructionDetails(layout:FastPerception,image:Buffer,
+  options:{pulls?:boolean;hooks?:boolean;brief?:string;notes?:readonly SourceNote[]}):Promise<FastPerception>{
+  const hasPulls=options.pulls&&layout.blocks.some(b=>b.faces.some(f=>f.pull?.kind==='recessed'));
+  const hasHooks=options.hooks&&layout.accessories.some(a=>a.kind==='hooks'&&(a.count===2||a.count===3));
+  if(!image.length||!hasPulls&&!hasHooks)return layout;
+  const raster=await sharp(image,{limitInputPixels:40_000_000}).rotate().resize({width:1500,height:1300,fit:'inside',withoutEnlargement:true})
+    .removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true}).catch(()=>undefined);
+  if(!raster)return layout;
+  const output=structuredClone(layout);
+  const pixels:Pixels={data:raster.data,width:raster.info.width,height:raster.info.height};
+  const photograph=output.sources.some(source=>source.image===output.visualImage&&source.role==='appearance');
+  if(hasPulls)for(const block of output.blocks){
+    const paired=photograph?refinePairedEdgePulls(block,pixels):undefined;
+    for(const face of block.faces){
+      if(paired?.has(face)||face.pull?.kind!=='recessed'||!face.pull.bbox||face.pull.milling!=='edge-open')continue;
+      const refined=refitPull(pixels,coordinates(face.bbox,pixels,true),coordinates(face.pull.bbox,pixels,true),true);
+      if(refined)face.pull.bbox=coordinates(refined,pixels,false);
+    }
+  }
+  if(hasHooks&&photograph)refinePhotographicShortHookRows(output,pixels,options);
+  return output;
+}
+
+export function refineConstructionPulls(layout:FastPerception,image:Buffer):Promise<FastPerception>{
+  return refineConstructionDetails(layout,image,{pulls:true});
 }
 
 function alignLowCompartments(block:Block,view:DimensionedView,p:Pixels,bounds:Box) {
@@ -361,11 +395,12 @@ function photographicClosureBottom(block: Block, p: Pixels, bounds: Box) {
   if (best !== undefined) block.observedClosureBottom = Math.round(best * 1000 / p.height);
 }
 
-export async function refineFacadeLayout(source:FastPerception, image:Buffer, views:readonly DimensionedView[], notes:readonly SourceNote[]) {
+export async function refineFacadeLayout(source:FastPerception, image:Buffer, views:readonly DimensionedView[], notes:readonly SourceNote[], brief='') {
   const layout=structuredClone(source), raster=await sharp(image,{limitInputPixels:40_000_000}).rotate().resize({
     width:1500,height:1300,fit:'inside',withoutEnlargement:true}).removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true});
   const p:Pixels={data:raster.data,width:raster.info.width,height:raster.info.height};
   const observedShelf=shelfSize(notes);
+  const photograph=layout.sources.some(source=>source.image===layout.visualImage&&source.role==='appearance');
   groupByDrawing(layout,views);
   const ordered=[...layout.blocks].sort((a,b)=>a.bbox[0]-b.bbox[0]);
   for(const [index,block] of ordered.entries()){
@@ -376,6 +411,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
     block.bbox=coordinates(bounds,p,false);
     const view=views.length===ordered.length?views[index]:undefined;
     if(view)fitRepeatedDoors(block,view,p,bounds);
+    const paired=photograph?refinePairedEdgePulls(block,p):undefined;
     const tier=view?.topBox?.heightMm??block.dimensions?.topTierMm;
     const blockHeight=view?.heightMm??block.dimensions?.heightMm;
     const extra:Block['faces']=[];
@@ -401,7 +437,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
         }
       }
       face.bbox=coordinates(measured,p,false);
-      if(face.pull?.bbox){const better=refitPull(p,measured,coordinates(face.pull.bbox,p,true));if(better)face.pull.bbox=coordinates(better,p,false);}
+      if(!paired?.has(face)&&face.pull?.bbox){const better=refitPull(p,measured,coordinates(face.pull.bbox,p,true),face.pull.milling==='edge-open');if(better)face.pull.bbox=coordinates(better,p,false);}
     }
     block.faces.push(...extra);
     if (!views.length) {
@@ -441,6 +477,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
       depthMm:observedShelf[1],thicknessMm:observedShelf[2]});
   }
   matchMirrorFinish(layout,p,notes);
+  if(photograph)refinePhotographicShortHookRows(layout,p,{brief,notes});
   if (!views.length) refinePhotographicHookRows(layout, p);
   return refineSlatAppearance(layout,p,views,notes);
 }

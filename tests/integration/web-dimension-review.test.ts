@@ -3,10 +3,10 @@ import { readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { changeWebMaterial, compileWebModel, materialOptions, webSpecSchema, type DimensionReviewDraft,
+import { changeWebMaterial, compileWebModel, materialOptions, webSpecSchema, type CaseworkInput, type DimensionReviewDraft,
   type WebTurnInput, type WebTurnResult } from '@bazis/web-model';
 import { buildApp } from '../../apps/api/src/app.js';
-import { digest } from '../../apps/api/src/web/storage.js';
+import { digest, WebStore } from '../../apps/api/src/web/storage.js';
 import { LEGACY_GLM_MODEL } from '../../apps/api/src/web/types.js';
 import { beginProviderReceipt } from '../../packages/web-model/src/provider-receipt.js';
 
@@ -27,7 +27,7 @@ describe.skipIf(!connectionString)('подтверждение версиони�
   const schema = `web_dimension_test_${randomUUID().replaceAll('-', '')}`;
   let admin: pg.Pool, pool: pg.Pool, app: FastifyInstance;
   let owner: string, other: string;
-  const exports = vi.fn(async () => Buffer.from('BZ85dimension-review-fixture'));
+  const exports = vi.fn<(scene: ReturnType<typeof compileWebModel>['scene']) => Promise<Buffer>>(async () => Buffer.from('BZ85dimension-review-fixture'));
   const planner = vi.fn<(input: WebTurnInput) => Promise<WebTurnResult>>();
   const models = vi.fn(async () => ({ defaultId: LEGACY_GLM_MODEL.id, models: [{
     ...LEGACY_GLM_MODEL, provider: 'opencode-go', free: false, vision: true, available: true,
@@ -375,6 +375,143 @@ describe.skipIf(!connectionString)('подтверждение версиони�
     expect(final.revisions[0].dimensionProvenance).toMatchObject({ id: proposed.id, version: 2 });
     expect(final.revisions[0].scene.bounds.max[0]).toBe(710);
     expect(exports).toHaveBeenCalledTimes(1);
+  });
+
+  it('передаёт конструктивный источник от актуальной редакции, сохраняет архив и соблюдает текстовый режим', async () => {
+    const privateSource = 'frozen-private-construction-fixture';
+    const initialSpec = fixtureSpec(600);
+    const installed = (y: number) => ({ ...initialSpec, modules: initialSpec.modules.map(module => ({ ...module, y })) });
+    const layout: CaseworkInput['layout'] = { visualImage: 1, sources: [{ image: 1, role: 'appearance' }], accessories: [], blocks: [{
+      id: 'cabinet', name: 'Шкаф', kind: 'cabinet', bbox: [100, 100, 900, 900], dimensions: { widthMm: 580 },
+      faces: [{ kind: 'door', count: 2, repeat: 'x', bbox: [100, 100, 900, 900] }],
+    }] };
+    const agreed: DimensionReviewDraft = { groups: [{ id: 'product', label: 'Шкаф', dimensions: [
+      { id: 'width', label: 'Ширина', valueMm: 600, source: 'user', basis: 'По заданию' },
+      { id: 'height', label: 'Высота', valueMm: 720, source: 'user', basis: 'По заданию' },
+      { id: 'depth', label: 'Глубина', valueMm: 400, source: 'estimated', basis: 'Согласовано по виду' },
+    ] }], snapshot: { kind: 'casework', layout, notes: [], views: [], brief: privateSource, imageSizes: [{ width: 1, height: 1 }],
+      bindings: [{ row: 'width', kind: 'block', id: 'cabinet', axis: 'widthMm' },
+        { row: 'height', kind: 'block', id: 'cabinet', axis: 'heightMm' }, { row: 'depth', kind: 'block', id: 'cabinet', axis: 'depthMm' }] } };
+    const inherited: CaseworkInput = { layout: { ...layout, blocks: [{ ...layout.blocks[0], dimensions: { widthMm: 600, heightMm: 720, depthMm: 400 } }] },
+      notes: [], views: [], brief: privateSource, requestText: 'Габариты изделия 600 × 720 × 400 мм.' };
+    function revisedSource(y: number): CaseworkInput {
+      const [block] = inherited.layout.blocks;
+      return { ...inherited, brief: `${privateSource}. Низ шкафа ${y} мм от пола.`,
+        layout: { ...inherited.layout, blocks: [{ ...block, dimensions: { ...block.dimensions, yMm: y } }] } };
+    }
+    const referenceEdit = 'Исправь положение корпуса по референсу.';
+    const textEdit = 'Пересобери корпус по референсу. Низ шкафа 180 мм от пола.';
+    const afterMaterial = 'Сверь расположение корпуса по референсу.';
+    planner.mockImplementation(async input => {
+      if (input.dimensionReview?.action === 'confirm') return { kind: 'propose', text: 'Готова исходная редакция.', spec: initialSpec };
+      if (input.text === referenceEdit) return { kind: 'propose', text: 'Уточнено положение.', spec: installed(150),
+        preservedEnvelope: true, caseworkSource: revisedSource(150) };
+      if (input.text === textEdit) return { kind: 'propose', text: 'Изменена отметка.', spec: installed(180),
+        preservedEnvelope: true, caseworkSource: revisedSource(180) };
+      if (input.text === afterMaterial) return { kind: 'answer', text: 'Проверена текущая редакция.' };
+      return { kind: 'clarify', text: 'Подтвердите размеры.', dimensionReview: agreed };
+    });
+    const originalExport = exports.getMockImplementation()!;
+    const imageReads = vi.spyOn(WebStore.prototype, 'images');
+    exports.mockImplementation(async scene => Buffer.from('BZ85:' + JSON.stringify(scene.bounds)));
+    try {
+      const project = await create();
+      const inputs = (text: string) => planner.mock.calls.map(([input]) => input).filter(input => input.sessionId === project && input.text === text);
+      const start = await upload(project, { text: 'Оцени размеры шкафа по исходному фото.' }, 'original-cabinet.png');
+      expect(start.statusCode).toBe(202);
+      const initialTurn: string = start.json().turn.id;
+      const initial = await wait(project, initialTurn, 'clarify');
+      const offered = proposal(initial, initialTurn);
+      const photo = initial.messages.find((message: { id: string }) => message.id === initialTurn).images[0];
+      const confirm = await send(project, address(offered.id, 1, 'confirm'));
+      expect(confirm.statusCode).toBe(202);
+      const confirmTurn: string = confirm.json().turn.id;
+      const first = (await wait(project, confirmTurn, 'ready')).revisions[0];
+      const archivedRow = async () => (await pool.query('SELECT spec,scene,estimate,b3d,glb FROM web_revisions WHERE project_id=$1 AND id=$2',
+        [project, first.id])).rows[0];
+      const archive = await archivedRow();
+      const artifact = (url: string, cookie = owner) => app.inject({ method: 'GET', url, headers: { cookie } });
+      expect((await pool.query("SELECT request ? 'caseworkSource' AS saved FROM web_turns WHERE id=$1", [confirmTurn])).rows[0].saved).toBe(false);
+      expect(first.scene.bounds).toEqual({ min: [0, 0, 0], max: [600, 720, 400] });
+      expect(first.dimensionProvenance).toMatchObject({ id: offered.id, version: 1, sourceAttachmentIds: [photo.id], groups: offered.groups });
+
+      const key = 'construction-edit-once';
+      const [edit, duplicate] = await Promise.all([send(project, { text: referenceEdit }, key), send(project, { text: referenceEdit }, key)]);
+      expect(edit.statusCode).toBe(202);
+      expect(duplicate.json().turn.id).toBe(edit.json().turn.id);
+      const secondTurn: string = edit.json().turn.id;
+      const secondProject = await wait(project, secondTurn, 'ready');
+      const second = secondProject.revisions[0];
+      expect(second.number).toBe(2);
+      expect(inputs(referenceEdit)).toHaveLength(1);
+      const [used] = inputs(referenceEdit);
+      expect(used.current).toEqual(initialSpec);
+      expect(used.caseworkSource).toEqual(inherited);
+      expect(used.images).toEqual([expect.objectContaining({ name: 'original-cabinet.png', mimeType: 'image/png', data: png.toString('base64'),
+        source: 'project', sourceImageNumber: 1, sourceTurnId: initialTurn })]);
+      expect(imageReads.mock.calls.some(([job]) => job.id === secondTurn)).toBe(true);
+      expect(second.scene.bounds.min[1]).toBe(150);
+      expect(second.dimensionProvenance).toEqual(first.dimensionProvenance);
+      const storedSource = async (id: string) => (await pool.query("SELECT request->'caseworkSource' AS source FROM web_turns WHERE id=$1", [id])).rows[0].source;
+      expect(await storedSource(secondTurn)).toEqual({ input: revisedSource(150), sourceIds: [photo.id] });
+
+      const editWithoutImages = await send(project, { text: textEdit, referenceMode: 'text-only' });
+      expect(editWithoutImages.statusCode).toBe(202);
+      const thirdTurn: string = editWithoutImages.json().turn.id;
+      const thirdProject = await wait(project, thirdTurn, 'ready');
+      const third = thirdProject.revisions[0];
+      expect(thirdProject.revisions.map((revision: { number: number }) => revision.number)).toEqual([3, 2, 1]);
+      expect(inputs(textEdit)).toHaveLength(1);
+      const [textOnly] = inputs(textEdit);
+      expect(textOnly.current).toEqual(installed(150));
+      expect(textOnly.caseworkSource).toEqual(revisedSource(150));
+      expect(textOnly.images).toEqual([]);
+      expect(imageReads.mock.calls.some(([job]) => job.id === thirdTurn)).toBe(false);
+      expect(await storedSource(thirdTurn)).toEqual({ input: revisedSource(180), sourceIds: [photo.id] });
+      expect(third.scene.bounds.min[1]).toBe(180);
+      expect(third.dimensionProvenance).toEqual(first.dimensionProvenance);
+      expect((await send(project, { text: referenceEdit }, key)).json().turn.id).toBe(secondTurn);
+      expect(inputs(referenceEdit)).toHaveLength(1);
+
+      const beforeMaterial = planner.mock.calls.length;
+      const change = await app.inject({ method: 'POST', url: `${base}/${project}/materials`, headers: { cookie: owner, 'idempotency-key': randomUUID() },
+        payload: { baseRevisionId: third.id, fromId: 'board-oak', toId: 'board-white' } });
+      expect(change.statusCode).toBe(202);
+      const changeTurn: string = change.json().turn.id;
+      const fourth = (await wait(project, changeTurn, 'ready')).revisions[0];
+      expect(planner).toHaveBeenCalledTimes(beforeMaterial);
+      expect(await storedSource(changeTurn)).toBeNull();
+      expect(fourth.dimensionProvenance).toEqual(first.dimensionProvenance);
+      const followup = await send(project, { text: afterMaterial, referenceMode: 'text-only' });
+      expect(followup.statusCode).toBe(202);
+      const finished = await wait(project, followup.json().turn.id, 'ready');
+      expect(finished.activeRevisionId).toBe(fourth.id);
+      expect(inputs(afterMaterial)).toHaveLength(1);
+      expect(inputs(afterMaterial)[0].current?.modules[0]).toMatchObject({ y: 180, boardMaterial: 'board-white' });
+      expect(inputs(afterMaterial)[0]).not.toHaveProperty('caseworkSource');
+
+      expect((await get(project, other)).statusCode).toBe(404);
+      expect((await send(project, { text: referenceEdit }, randomUUID(), other)).statusCode).toBe(404);
+      expect((await artifact(photo.url, other)).statusCode).toBe(404);
+      expect((await artifact(photo.url)).rawPayload).toEqual(png);
+      for (const [url, before] of [[first.bazis.url, archive.b3d], [first.glb.url, archive.glb]] as const) {
+        expect((await artifact(url, other)).statusCode).toBe(404);
+        const response = await artifact(url);
+        expect(response.statusCode).toBe(200);
+        expect(response.rawPayload).toEqual(before);
+      }
+      expect((await artifact(third.bazis.url)).rawPayload).not.toEqual(archive.b3d);
+      expect((await artifact(third.glb.url)).rawPayload).not.toEqual(archive.glb);
+      expect(await archivedRow()).toEqual(archive);
+      expect((await pool.query('SELECT owner_key FROM web_projects WHERE id=$1', [project])).rows[0].owner_key).toBe('employee:dimension-reviewer');
+      const original = finished.revisions.at(-1);
+      expect(original.scene.bounds).toEqual(first.scene.bounds);
+      expect(original.dimensionProvenance).toEqual(first.dimensionProvenance);
+      expect(JSON.stringify([secondProject, thirdProject, finished])).not.toMatch(new RegExp(`caseworkSource|${privateSource}`, 'u'));
+    } finally {
+      imageReads.mockRestore();
+      exports.mockImplementation(originalExport);
+    }
   });
 
   it('после сбоя экспорта повторяет тот же подтверждённый ход и ту же версию', async () => {

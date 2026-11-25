@@ -1,0 +1,101 @@
+import { describe, expect, it, vi } from 'vitest';
+import sharp from 'sharp';
+import { editCaseworkConstruction } from '../src/casework-construction-edit.js';
+import { verifyCaseworkConstruction } from '../src/casework-construction-check.js';
+import { compileFastCasework, type CaseworkInput } from '../src/fast-casework.js';
+import { buildReviewedCasework, emptyDimensionSources, prepareCaseworkDimensions } from '../src/dimension-casework.js';
+import { designWebFurniture } from '../src/design-web-furniture.js';
+import { compileScene } from '../src/scene.js';
+
+const edit = 'У всех ящиков ручки сделаны выборкой материала по верхней кромке. Переход от фасада к боковинам радиусный с обоих боков, радиус 24 мм.';
+function chest(count = 3): CaseworkInput {
+  return {
+brief: 'Комод. Габариты изделия 700 × 890 × 450 мм. Фасады — шпон дуба.', requestText: 'Габариты изделия 700 × 890 × 450 мм.',
+    layout: {
+visualImage: 1, sources: [{ image: 1, role: 'appearance' }], blocks: [{
+id: 'case', name: 'Комод', kind: 'cabinet', bbox: [90, 80, 910, 920],
+        faces: [{ kind: 'drawer', bbox: [147, 110, 853, 888], count, repeat: 'y', pull: { kind: 'edge' } }]
+}], accessories: []
+}
+};
+}
+describe('правки конструктивных особенностей корпусной мебели', () => {
+  it('создаёт физические выборки и скругление на сохранённой компоновке, не расходуя токены на заданные операции', async () => {
+    const base = chest(), current = compileFastCasework(base).spec, read = vi.fn();
+    const result = await editCaseworkConstruction({ text: edit, current, caseworkSource: base, history: [], images: [] }, read);
+    expect(result?.kind).toBe('propose');
+    if (result?.kind !== 'propose') throw Error(result?.text);
+    expect(read).not.toHaveBeenCalled();
+    expect(result).toMatchObject({ preservedEnvelope: true, execution: 'local-parameters' });
+    const scene = compileScene(result.spec);
+    const movers = scene.panels.filter(p => p.role === 'drawer-front');
+    expect(movers).toHaveLength(3);
+    expect(movers.every(p => p.milling?.some(c => c.boundary === 'edge-open'))).toBe(true);
+    expect(scene.solids?.some(p => p.role === 'handle')).toBe(false);
+    expect(result.spec.modules[0].frontCorners?.radiusMm).toBe(24);
+    expect(() => verifyCaseworkConstruction(result.caseworkSource!.layout, edit, current, compileScene(current))).toThrow(/выборка|переход/u);
+    const next = await editCaseworkConstruction({
+text: 'Измени радиус перехода до 19 мм.', current: result.spec,
+      caseworkSource: result.caseworkSource!, history: [], images: []
+}, read);
+    expect(next?.kind === 'propose' && next.spec.modules[0].frontCorners?.radiusMm).toBe(19);
+    expect(next?.kind === 'propose' && compileScene(next.spec).panels.filter(p => p.role === 'drawer-front')
+      .every(p => p.milling?.some(c => c.boundary === 'edge-open'))).toBe(true);
+    if (next?.kind !== 'propose') throw Error(next?.text);
+    const resized = await editCaseworkConstruction({ text: 'Увеличь ширину до 830 мм.', current: next.spec, caseworkSource: next.caseworkSource, images: [], history: [] }, read);
+    expect(resized?.kind === 'propose' && resized.spec.modules[0]).toMatchObject({ width: 830, frontCorners: { radiusMm: 19 } });
+    expect(read).toHaveBeenCalledTimes(0);
+  });
+
+  it('сохраняет измеренную длину захвата, когда новое наблюдение сообщает только вид выборки', async () => {
+    const base = chest(), block = base.layout.blocks[0];
+    block.name = 'Пенал'; block.faces = [{
+kind: 'door', count: 2, repeat: 'x', bbox: [100, 100, 900, 900],
+      pull: { kind: 'recessed', bbox: [480, 590, 500, 880] }
+}];
+    base.brief = 'Пенал, ручки фрезерованные. Габариты изделия 700 × 1800 × 450 мм.'; base.requestText = 'Габариты изделия 700 × 1800 × 450 мм.';
+    const observation = structuredClone(base.layout);
+    observation.blocks[0].faces[0].pull = { kind: 'recessed', milling: 'edge-open', openEdge: 'free' };
+    const image = await sharp({ create: { width: 80, height: 150, channels: 3, background: '#ece5cf' } }).png().toBuffer();
+    const result = await editCaseworkConstruction({
+text: 'Сверь по фото. На двух дверцах ручки сделаны фрезеровкой у смежных краёв.',
+      caseworkSource: base, current: compileFastCasework(base).spec, history: [], images: [{ source: 'project', data: image.toString('base64'), mimeType: 'image/png' }]
+}, async () => observation);
+    if (result?.kind !== 'propose') throw Error(result?.text);
+    const faces = compileScene(result.spec).panels.filter(p => p.role === 'front');
+    expect(faces).toHaveLength(2);
+    expect(faces.every(p => p.milling?.[0].path.some(s => s.type === 'line' && Math.abs(s.end[1] - s.start[1]) > 500))).toBe(true);
+  });
+
+  it('сопоставляет наблюдение с прежними деталями и игнорирует непрошенное изменение отделки и числа ящиков', async () => {
+    const base = chest(4), current = compileFastCasework(base).spec;
+    const observed = structuredClone(chest(2).layout);
+    observed.blocks[0].id = 'other-id';
+    observed.blocks[0].bbox = [25, 30, 980, 950];
+    observed.finishes = { front: 'МДФ графит 18 мм' };
+    observed.blocks[0].frontCorners = { round: true, kind: 'front-to-side' };
+    const read = vi.fn().mockResolvedValue(observed);
+    const result = await editCaseworkConstruction({
+text: 'Исправь по референсу. ' + edit, current, history: [], caseworkSource: base,
+      images: [{ data: 'already-loaded', mimeType: 'image/png', source: 'project' }]
+}, read);
+    expect(read).toHaveBeenCalledTimes(1);
+    if (result?.kind !== 'propose') throw Error(result?.text);
+    expect(result.caseworkSource?.layout.blocks[0].id).toBe('case');
+    const scene = compileScene(result.spec), before = compileScene(current);
+    expect(scene.motions?.filter(m => m.kind === 'drawer')).toHaveLength(4);
+    expect(scene.panels.find(p => p.role === 'drawer-front')?.materialId).toBe(before.panels.find(p => p.role === 'drawer-front')?.materialId);
+  });
+
+  it('правка к открытой карточке меняет конструкцию и сохраняет её для локального подтверждения', async () => {
+    const source = chest();
+    const pending = prepareCaseworkDimensions(source.layout, source.brief, emptyDimensionSources());
+    const result = await designWebFurniture({ text: edit, current: null, images: [], history: [], dimensionReview: { action: 'revise', draft: pending } });
+    expect(result.kind).toBe('clarify');
+    if (result.kind !== 'clarify' || !result.dimensionReview) throw Error(result.text);
+    expect(result.dimensionReview.groups).toEqual(pending.groups);
+    const accepted = buildReviewedCasework(result.dimensionReview);
+    expect(accepted.spec.modules[0].frontCorners?.radiusMm).toBe(24);
+    expect(compileScene(accepted.spec).panels.filter(p => p.role === 'drawer-front').every(p => p.milling?.[0].boundary === 'edge-open')).toBe(true);
+  });
+});

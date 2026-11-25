@@ -2,9 +2,13 @@ import { rotateY, transformedAabb, yawMatrix } from '@bazis/geometry';
 import type { z } from 'zod';
 import { explicitEnvelope, type Envelope } from './dimensions.js';
 import { photoMaterialSchedule, printedSheetStock } from './fast-stock.js';
+import { verifyCaseworkConstruction } from './casework-construction-check.js';
+import { readConstructionInstructions } from './construction-evidence.js';
 import { applyPhotoCaseworkHardware, photoCaseworkHardware } from './fast-casework-hardware.js';
 import { furnishPhotoNiches, type PhotoNiche } from './fast-casework-niche.js';
-import { reconcilePhotoCaseworkLayout } from './fast-casework-observation.js';
+import { addPhotoLegs, checkPhotoLegs, resolvePhotoMount, viewAboveLegs } from './fast-casework-niche-mount.js';
+import { verifyPocketSections } from './fast-casework-niche-pocket.js';
+import { reconcilePhotoCaseworkLayout, underSeatDrawerAssumptions } from './fast-casework-observation.js';
 import { fastPerceptionSchema, type FastPerception } from './fast-perception.js';
 import { closedCaseworkSize, verifyCompiledFastCasework, type CheckGroup, type FastCaseworkCheck, type FastStockProof,
   type WallShelfCheck } from './fast-casework-verify.js';
@@ -52,7 +56,8 @@ type Shape = { left: number; right: number; bottom: number; top: number };
 type Leaf = { face: Face; shape: Shape; pull?: Shape };
 type Placed = { visual: VisualBlock; view?: FastCaseworkView; id: string; name: string; width: number; height: number; depth: number;
   x: number; y: number; z: number; yaw: Yaw; plinth: number; signedDepth: boolean; signedPlinth: boolean;
-  requestedDepth?: number; depthIncludesFittings?: boolean };
+  requestedDepth?: number; depthIncludesFittings?: boolean; mounting?: ReturnType<typeof resolvePhotoMount>['mounting'];
+  legs?: ReturnType<typeof resolvePhotoMount>['legs'] };
 
 const gap = 2;
 const eps = .05;
@@ -198,7 +203,12 @@ function placement(layout: FastPerception, views: readonly FastCaseworkView[], b
     if (!known) fail(row.name + ' — укажите наружные ширину и высоту или приложите размерный вид.');
     if (view && (!close(row.width, view.widthMm) || !close(row.height, view.heightMm)))
       fail(row.name + ' — наружные размеры чертежа и задания расходятся.');
-    if (!view && d?.plinthMm === undefined && block.observedClosureBottom !== undefined) {
+    const { mounting, legs, suppressPlinth, inferPlinth, plinthMm } = resolvePhotoMount(block, row.height,
+      [...written, brief, requestText ?? ''], visual.length===1, assumptions, view?.plinthMm ?? d?.plinthMm);
+    if (suppressPlinth) row.plinth = 0;
+    else if (plinthMm !== undefined) row.plinth = plinthMm;
+    if (mounting?.support==='wall') assumptions.add('Подвесное крепление требует подтверждённой монтажной схемы и присадки.');
+    if (inferPlinth && !suppressPlinth && !view && plinthMm === undefined && d?.plinthMm === undefined && block.observedClosureBottom !== undefined) {
       const estimated = (block.bbox[3] - block.observedClosureBottom) * row.height / height(block.bbox);
       if (estimated >= 18 && estimated <= Math.min(300, row.height * .11)) {
         row.plinth = Math.round(estimated);
@@ -212,8 +222,10 @@ function placement(layout: FastPerception, views: readonly FastCaseworkView[], b
     const totalDepth = !bodyOnlyDepth && (numeric.depth !== undefined || relevant.some(fact => !fact.bodyOnly));
     if (!signedDepth)
       assumptions.add(row.name + ' — глубина ' + row.depth + ' мм принята для эскиза.');
-    return { ...row, visual: block, view, x: 0, y: d?.yMm ?? 0, z: d?.zMm ?? 0, yaw: cabinetYaw(d?.yaw),
-      signedDepth, signedPlinth: (view?.plinthMm ?? d?.plinthMm) !== undefined && row.plinth > 0,
+    return { ...row, height: legs ? round(row.height - legs.height) : row.height, visual: block,
+      view: legs && view ? viewAboveLegs(view, legs.height) : view,
+      x: 0, y: mounting?.elevation ?? (d?.yMm ?? 0) + (legs?.height ?? 0), z: d?.zMm ?? 0, yaw: cabinetYaw(d?.yaw), mounting, legs,
+      signedDepth, signedPlinth: (plinthMm ?? view?.plinthMm ?? d?.plinthMm) !== undefined && row.plinth > 0,
       ...(provedDepth && { requestedDepth: row.depth, depthIncludesFittings: totalDepth }) };
   });
   const distance = shapes.length === 2 ? literalSize([brief, ...notes.filter(n => n.role === 'specification').flatMap(n => n.requirements)].join('\n'),
@@ -227,9 +239,10 @@ function placement(layout: FastPerception, views: readonly FastCaseworkView[], b
       const scale = middle(previous.width / width(a), block.width / width(b));
       const visualGap = (b[0] - a[2]) * scale;
       const stacked = overlap(a[0], a[2], b[0], b[2]) > Math.min(width(a), width(b)) * .5 && b[3] < a[1];
-      if (stacked) {
+      if (stacked && !block.legs) {
         block.x = round(previous.x + (b[0] - a[0]) * previous.width / width(a));
-        block.y = d?.yMm ?? round(previous.y + previous.height + (a[1] - b[3]) * previous.height / height(a));
+        if (!block.mounting || block.mounting.source === 'assumed')
+          block.y = d?.yMm ?? round(previous.y + previous.height + (a[1] - b[3]) * previous.height / height(a));
       } else {
         const opening = distance ?? Math.round(Math.max(0, visualGap));
         block.x = round(previous.x + previous.width + opening);
@@ -446,19 +459,26 @@ function observedRecess(leaf: Leaf, count: number, w: number, h: number, sizes: 
   const projectedWidth = grip ? overlap(face.left, face.right, grip.left, grip.right) * w / width : 0;
   const projectedHeight = grip ? overlap(face.bottom, face.top, grip.bottom, grip.top) * h / height : 0;
   const visible = projectedWidth > 0 && projectedHeight > 0;
-  const vertical = visible && Math.max(projectedWidth, projectedHeight) > Math.min(projectedWidth, projectedHeight) * 1.3 ?
+  const evidence = leaf.face.pull;
+  const openEdge = evidence?.milling === 'edge-open' || !evidence?.milling && evidence?.openEdge ?
+    evidence?.openEdge ?? (leaf.face.kind === 'drawer' ? 'top' : 'free') : undefined;
+  const vertical = openEdge ? openEdge === 'left' || openEdge === 'right' || (openEdge === 'free' && leaf.face.kind !== 'drawer') :
+    visible && Math.max(projectedWidth, projectedHeight) > Math.min(projectedWidth, projectedHeight) * 1.3 ?
     projectedHeight > projectedWidth : leaf.face.kind !== 'drawer';
   const x = grip ? clamp((middle(grip.left, grip.right) - face.left) / width, 0, 1) : .94;
   const y = grip ? clamp((middle(grip.bottom, grip.top) - face.bottom) / height, 0, 1) : .8;
   const atEdge = vertical ? x < .35 || x > .65 : y > .65;
   const side = !atEdge ? 'center' : count > 1 || !vertical ? 'free' : x < .5 ? 'left' : 'right';
   const span = vertical ? h : w;
-  const length = sizes.length ?? Math.max(1, Math.min(3000, round(visible ? Math.max(projectedWidth, projectedHeight) : Math.min(130, span * .55))));
-  const mouth = sizes.width ?? Math.max(1, Math.min(100, round(visible ? Math.min(projectedWidth, projectedHeight) : 16)));
+  const inferredLength = visible ? (vertical ? projectedHeight : projectedWidth) : openEdge && !vertical ? span * .86 : Math.min(130, span * .55);
+  const inferredMouth = visible ? (vertical ? projectedWidth : projectedHeight) : 16;
+  const length = sizes.length ?? Math.max(1, Math.min(3000, round(inferredLength)));
+  const mouth = sizes.width ?? Math.max(1, Math.min(100, round(inferredMouth)));
   return { kind: 'recessed', length, width: mouth, projection: sizes.depth ?? 8, orientation: vertical ? 'vertical' : 'horizontal', side,
     estimatedDimensions: (['length', 'width', 'depth'] as const).filter(key => sizes[key] === undefined),
+    ...(openEdge && { openEdge }),
     ...(grip && vertical && { bottomOffset: round(Math.max(0, y * h - length / 2)) }),
-    ...(grip && atEdge && { edgeOffset: round(Math.max(0, (vertical ? Math.min(x, 1 - x) * w : (1 - y) * h) - mouth / 2)) }),
+    ...(grip && atEdge && !openEdge && { edgeOffset: round(Math.max(0, (vertical ? Math.min(x, 1 - x) * w : (1 - y) * h) - mouth / 2)) }),
   };
 }
 
@@ -490,6 +510,7 @@ function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: F
   if (push || !face.pull || face.pull.kind === 'push') return spec;
   const leafWidth = w / row.length - 2 * gap, leafHeight = h - 2 * gap;
   if (face.pull.kind === 'recessed') {
+    if (face.pull.milling === 'uncertain') return spec;
     spec.pull = observedRecess(leaf, row.length, leafWidth, leafHeight, finishing.recessSizes);
     finishing.assumptions.add('Фрезерованные захваты показаны с эскизным сечением; профиль инструмента и перемычки подлежат согласованию.');
     return spec;
@@ -552,10 +573,10 @@ function adjacentOpenRows(rows: Leaf[][]): Leaf[][] {
 
 function photographicDrawerStack(rows: Leaf[][], spans: number[], left: number, right: number, label: string, finishing: Finishing) {
   if (rows.length < 2 || rows.length > 12 || rows.some(row => row.length !== 1 || row[0].face.kind !== 'drawer' ||
-    row[0].face.pull && row[0].face.pull?.kind !== 'push' || row[0].face.finish !== rows[0][0].face.finish)) return;
+    row[0].face.finish !== rows[0][0].face.finish)) return;
   const width = right - left, height = spans.at(-1)! - spans[0], shapes = rows.map(row => row[0].shape);
   if (shapes.some(shape => !close(shape.left, shapes[0].left, width * .043) || !close(shape.right, shapes[0].right, width * .043))) return;
-  const chosen = frontFor(rows[0], width, height, label, finishing);
+  const chosen = frontFor(rows[0], width, spans[1] - spans[0], label, finishing);
   if (!chosen) return;
   const margin = (n: number, span: number) => n > Math.max(5, span * .014) && n < span * .18 ? round(n - gap) : 0;
   const drawerFrame = { left: margin(Math.min(...shapes.map(shape => shape.left)) - left, width),
@@ -563,7 +584,30 @@ function photographicDrawerStack(rows: Leaf[][], spans: number[], left: number, 
     bottom: margin(shapes[0].bottom - spans[0], height), top: margin(spans.at(-1)! - shapes.at(-1)!.top, height) };
   if (spans[1] - spans[0] - drawerFrame.bottom < 42 || spans.at(-1)! - spans.at(-2)! - drawerFrame.top < 42) return;
   const drawerHeights = spans.slice(1).map((y, index) => round(y - spans[index]));
-  return { ...chosen, count: rows.length, drawerHeights, ...(Object.values(drawerFrame).some(Boolean) && { drawerFrame }) };
+  const drawerPulls = rows.map((row, index) => frontFor(row, width, drawerHeights[index], label, finishing)?.pull ?? null);
+  return { ...chosen, pull: undefined, count: rows.length, drawerHeights, ...(drawerPulls.some(Boolean) && { drawerPulls }),
+    ...(Object.values(drawerFrame).some(Boolean) && { drawerFrame }) };
+}
+
+function photoFrontCorners(body: Placed, shell: Shell, bays: Bay[], many: boolean, assumptions: Set<string>): Block['frontCorners'] {
+  const observed = body.visual.frontCorners;
+  if (observed?.kind !== 'front-to-side') return;
+  const front = bays.length === 1 && bays[0].zones.length === 1 ? bays[0].zones[0].front : undefined;
+  if (many || front?.kind !== 'drawers') {
+    if (observed.radiusMm !== undefined) fail(body.name + ' — заданному радиусу нужно отдельное неподвижное обрамление корпуса.');
+    assumptions.add('Радиусный переход виден на фото. Конструкция неподвижного обрамления требует согласования.');
+    return;
+  }
+  const sides = [...new Set(observed.sides ?? ['left', 'right'] as const)];
+  const radiusMm = observed.radiusMm ?? round(Math.min(28, shell.width * .028, body.depth * .08));
+  const original = front.drawerFrame ?? { left: 0, right: 0, top: 0, bottom: 0 };
+  const required = radiusMm + 2;
+  const frame = { ...original, ...Object.fromEntries(sides.map(side => [side, Math.max(original[side], required)])) };
+  if (radiusMm >= body.depth || frame.left + frame.right > shell.width - 60)
+    fail(body.name + ' — радиус ' + radiusMm + ' мм и неподвижные стойки не оставляют рабочего проёма.');
+  front.drawerFrame = frame;
+  if (observed.radiusMm === undefined) assumptions.add('Радиус перехода корпуса ' + radiusMm + ' мм принят для эскиза по фото.');
+  return { radiusMm, sides };
 }
 
 function makeShell(body: Placed, shell: Shell, index: number, many: boolean, leaves: Leaf[], thickness: number,
@@ -660,8 +704,9 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
       lo: tierBottom + thickness, hi: shell.height - thickness, thickness, concealed: !!front });
   }
   const [dx, dy, dz] = rotateY([shell.left, 0, 0], yawMatrix(body.yaw));
+  const frontCorners = photoFrontCorners(body, shell, bays, many, finishing.assumptions);
   return { id, name, width: shell.width, height: shell.height, depth: body.depth, plinth: body.plinth,
-    x: round(body.x + dx), y: round(body.y + dy), z: round(body.z + dz), yaw: body.yaw, bays, topTier, sharedSides: shell.sharedSides,
+    x: round(body.x + dx), y: round(body.y + dy), z: round(body.z + dz), yaw: body.yaw, bays, topTier, sharedSides: shell.sharedSides, frontCorners,
     flushFacades: true };
 }
 
@@ -994,7 +1039,7 @@ function standardCasework(layout: FastPerception, bodies: Placed[], board: strin
   if (bodies.length !== 1 || (exterior && exterior !== board) || layout.accessories.length || expected.rods || expected.mirrors || expected.wallMirrors ||
       expected.hooks || expected.flaps || layout.finishes?.grain === 'horizontal') return;
   const body = bodies[0], { view, visual } = body;
-  if (visual.kind !== 'cabinet' || view?.topBox || visual.dimensions?.topTierMm || (view?.shells?.length ?? 0) > 1 ||
+  if (visual.kind !== 'cabinet' || visual.frontCorners?.kind === 'front-to-side' || visual.pockets?.some(pocket=>pocket.shape==='inset') || view?.topBox || visual.dimensions?.topTierMm || (view?.shells?.length ?? 0) > 1 ||
       (view?.columns?.length ?? 0) > 1 || view?.columns?.some(column => column.shelfLevelsMm.length || column.rodLevelsMm?.length)) return;
   const [face] = visual.faces;
   if (visual.faces.some(item => item.kind !== face.kind || item.pull || item.kind === 'mirror' || item.kind === 'flap' ||
@@ -1022,7 +1067,7 @@ function standardCasework(layout: FastPerception, bodies: Placed[], board: strin
     boardMaterial: board, frontMaterial: facing, shelves: expected.shelves ?? 0, doors, drawers, ...(backMaterial && { backMaterial }),
     ...(parallel && { drawerLayout: 'side-by-side', partitions: drawers - 1 }),
   }] });
-  const summary = body.name + ' — ' + [body.width, body.height, body.depth].join(' × ') + ' мм.';
+  const summary = body.name + ' — ' + [body.width, body.height, body.depth].join(' × ') + ' мм' + (body.legs ? ' без ножек.' : '.');
   return { spec, text: [name, summary, ...assumptions].join('\n\n') };
 }
 
@@ -1050,7 +1095,7 @@ function orientPulledDoors(spec: WebSpec, scene: Scene) {
   return changed;
 }
 
-type CaseworkInput = {
+export type CaseworkInput = {
   layout: FastPerception; views?: readonly FastCaseworkView[]; brief: string; requestText?: string; notes?: readonly SourceNote[]; name?: string;
 };
 type CaseworkResult = { spec: WebSpec; text: string; checks: FastCaseworkCheck[]; unresolved: string[] };
@@ -1062,6 +1107,7 @@ export function compileFastCasework(input: CaseworkInput): CaseworkResult {
 function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, number>): CaseworkResult {
   const notes = input.notes ?? [], assumptions = new Set<string>();
   const layout = reconcilePhotoCaseworkLayout(fastPerceptionSchema.parse(input.layout), input.brief, notes);
+  for(const note of underSeatDrawerAssumptions(layout))assumptions.add(note);
   const photo = layout.sources.some(source => source.image === layout.visualImage && source.role === 'appearance');
   // A named wall element on the technical sheet must survive a visual annotation that omitted it.
   const clauses = notes.filter(note => note.role === 'specification').flatMap(note => note.requirements)
@@ -1079,9 +1125,18 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const latestRecess = input.requestText ? recessMeasurements(input.requestText) : undefined;
   const recessSizes = { ...recessMeasurements(clauses.join('\n')).sizes, ...requestedRecess.sizes, ...latestRecess?.sizes };
   for (const block of layout.blocks) for (const face of block.faces) {
-    if (face.pull?.kind === 'recessed' && !face.pull.bbox && !photoHardware.recessed) delete face.pull;
+    if (face.pull?.kind === 'recessed' && !face.pull.bbox && !photoHardware.recessed && face.pull.milling !== 'edge-open') delete face.pull;
   }
   const handleFree = prohibitsProtrudingPulls(input.requestText ?? input.brief);
+  if(photoHardware.recessed && photoHardware.push && !readConstructionInstructions(input.brief).pulls.some(item=>item.target==='drawers')){
+    for(const block of layout.blocks){
+      if(!block.faces.some(face=>face.kind==='door'&&face.pull?.kind==='recessed'))continue;
+      for(const face of block.faces)if(face.kind==='drawer' && (!face.pull ||
+        face.pull.kind==='recessed'&&!face.pull.bbox&&!face.pull.openEdge&&face.pull.evidence!=='brief')){
+        face.pull={kind:'push'};
+      }
+    }
+  }
   if (handleFree || photoHardware.recessed && photoHardware.push) {
     for (const block of layout.blocks) for (const face of block.faces) {
       if (!face.pull || face.pull.kind === 'push' || face.pull.kind === 'recessed') continue;
@@ -1150,6 +1205,14 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const unresolved = [...new Set(bodies.flatMap(body => (body.view?.unresolved ?? []).map(issue => body.name + ' — ' + issue)))];
   function finalize(spec: WebSpec, scene: Scene, text: string, targets: CheckGroup[], shelfCheck?: WallShelfCheck,
     attachments?: ReadonlyMap<string, string[]>): CaseworkResult {
+    const supports = targets.flatMap((target, i) => {
+      const legs = bodies[i].legs;
+      return legs ? target.blockIds.map(id => ({ id, height: legs.height })) : [];
+    });
+    if (supports.length) {
+      spec = addPhotoLegs(spec, scene, supports);
+      scene = compileScene(spec);
+    }
     const stock: FastStockProof = { front: order.frontMaterial, board: order.boardMaterial, back: order.backMaterial,
       exterior: verifiedExterior, exteriorUnspecified: exteriorMaterial !== undefined && exteriorMaterial !== board && !verifiedExterior,
       specialFronts: new Map(spec.panels.filter(part => (part.role === 'front' || part.role === 'drawer-front') &&
@@ -1162,10 +1225,27 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
     const wholeScene = bodies.length === 1 && !layout.accessories.length;
     for (const [i, target] of targets.entries()) {
       const body = bodies[i];
+      if (body.mounting) {
+        const owned = new Set(target.blockIds);
+        const shell = scene.panels.filter(part=>owned.has(part.moduleId) && ['side-l','side-r','top','bottom','back','plinth'].includes(part.role));
+        const low = Math.min(...shell.map(part=>part.min[1])), high = Math.max(...shell.map(part=>part.max[1]));
+        const hasLegs = scene.solids?.some(part=>owned.has(part.moduleId) && part.role==='leg');
+        const addedWallHardware = body.mounting.support==='unknown' && spec.modules.some(module=>owned.has(module.id)&&module.hanging);
+        if (shell.some(part=>part.role==='plinth') || hasLegs || addedWallHardware || !close(low, body.y, .1) || !close(high-low,body.height,.1))
+          fail(target.name + ' — отметка низа, высота или опора корпуса расходятся с геометрией.');
+        if (body.mounting.source==='user') checks.push({ scope:target.name,label:'Низ корпуса от пола',expected:body.y,actual:round(low),unit:'mm',source:'size' });
+      }
       const extras = body.visual.kind === 'composition' ? attachments?.get(target.id) ?? [] : [];
       const actual = closedCaseworkSize(scene, spec, target, extras, wholeScene);
+      if (body.legs) {
+        const {height,source} = body.legs;
+        for (const id of target.blockIds) checkPhotoLegs(scene,id,height,body.y-height);
+        if (!close(actual[1],body.height+height,.1)) fail(target.name+' — полная высота корпуса с ножками расходится с геометрией.');
+        reports.push(target.name + ' — высота с ножками ' + round(actual[1]) + ' мм.');
+        if (source==='user') checks.push({scope:target.name,label:'Высота ножек',expected:height,actual:height,unit:'mm',source:'size'});
+      }
       const needsOverall = target.requestedDepth !== undefined && target.depthIncludesFittings;
-      const dimensions = wholeScene ? [numeric.width ?? target.view?.widthMm, numeric.height ?? target.view?.heightMm,
+      const dimensions = wholeScene ? [numeric.width ?? target.view?.widthMm, numeric.height ?? (target.view && target.view.heightMm + (body.legs?.height ?? 0)),
         needsOverall ? target.requestedDepth : undefined] :
         [undefined, undefined, needsOverall ? target.requestedDepth : undefined];
       for (const [axis, size] of dimensions.entries()) {
@@ -1182,6 +1262,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
       }
     }
     if (padding.size) return solveCasework(input, padding);
+    reports.push(...verifyCaseworkConstruction(layout,input.brief,spec,scene,bodies[0]?.mounting?.support==='wall'));
     return { spec, text: [text, ...reports].join('\n'), checks, unresolved };
   }
   const standard = !order.brand && !order.pushDrawer && !order.pushFlap && !photoHardware.drawers && !photoHardware.hinges && !photoHardware.push ?
@@ -1197,7 +1278,8 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   countClosings(groups, expected, cavities, assumptions, order.pushDrawer && order.pushFlap);
   completeFittings(cavities, expected, assumptions);
   const niche = furnishPhotoNiches(layout, niches, { veneer: photoStock.veneeredOpen ? veneer : undefined, board,
-    back: order.backMaterial ?? 'back-hdf', metal: photoStock.veneeredOpen ? 'metal-bronze-satin' : metal, lightKelvin: photoHardware.lightKelvin, assumptions });
+    back: order.backMaterial ?? 'back-hdf', metal: photoStock.veneeredOpen ? 'metal-bronze-satin' : metal, lightKelvin: photoHardware.lightKelvin, assumptions,
+    brief: [input.brief,input.requestText].filter(Boolean).join('\n') });
   if (photoHardware.lightKelvin !== undefined && !niche.lights) unresolved.push('Монтажное место подсветки по исходному виду не определено.');
   const rest = layout.accessories.flatMap(item => {
     if (niche.consumed.has(item.id)) return [];
@@ -1215,7 +1297,8 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
     blocks: groups.flat(), wallPanels: [...wallPanels, ...niche.wallPanels], sharedPlinths, assumptions: [...assumptions] };
   // The fast path has already applied the common stock to each planned facade and certified its local exceptions.
   const result = buildStorageComposition(applyStorageOrder(params, { ...order, frontMaterial: undefined, pushDrawer: false, pushFlap: false }));
-  let spec = recordStorageHardware({ ...result.spec, panels: [...cutFastWallPanels(result.spec.panels, cuts), ...loose],
+  const panels = cutFastWallPanels(result.spec.panels, cuts).flatMap(panel => niche.panelReplacements.get(panel.id) ?? [panel]);
+  let spec = recordStorageHardware({ ...result.spec, panels: [...panels, ...loose],
     solids: [...(result.spec.solids ?? []), ...niche.solids],
     groups: result.spec.groups?.map(group => niche.groupOwners.has(group.id) ? { ...group, moduleId: niche.groupOwners.get(group.id) } : group) }, order);
   const mechanisms = new Map<string, 'drawer-slide' | 'flap-horizontal'>();
@@ -1248,5 +1331,6 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   verifySharedSides(spec.modules);
   const scene = compileScene(spec);
   const established = orientPulledDoors(spec, scene) ? compileScene(spec) : scene;
+  verifyPocketSections(established,niche.sections);
   return finalize(spec, established, result.text, bodies.map((body, i) => ({ ...body, blockIds: groups[i].map(b => b.id) })), shelfCheck, attached);
 }

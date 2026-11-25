@@ -253,6 +253,52 @@ fn milling_keeps_a_closed_native_path_and_the_exact_section_at_the_face() {
 }
 
 #[test]
+fn edge_open_milling_writes_the_uncapped_workpiece_edge_and_keeps_the_depth() {
+    let mut scene: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/panel.json")).unwrap();
+    // Left of this downward trajectory points into the board. The other side of
+    // the section travels 0.25 mm beyond the outer edge through the full 8 mm depth.
+    scene["panels"][0]["milling"] = json!([{
+        "id":"grip", "name":"Edge grip", "face":"min", "boundary":"edge-open",
+        "path":[{"type":"line", "start":[9,80], "end":[9,20]}],
+        "profile":[[-9.25,0],[9,0],[3.24,8],[-9.25,8]]
+    }]);
+    for plane in ["xy", "xz", "yz"] {
+        scene["panels"][0]["plane"] = json!(plane);
+        scene["panels"][0]["max"] = match plane {
+            "xy" => json!([200, 100, 18]),
+            "xz" => json!([200, 18, 100]),
+            _ => json!([18, 200, 100]),
+        };
+        let file = export(&scene.to_string());
+        let parts = objects(&file);
+        let leaf = parts
+            .iter()
+            .find(|part| part.int("Type") == Some(4002))
+            .unwrap();
+        let grip = &leaf.get("Cuts").unwrap().children[0];
+        assert_eq!(grip.str("Sign"), Some("PERO_MILLING_V1:grip"));
+        let path = contour::parse(grip.blob("Trajectory").unwrap()).unwrap();
+        assert_eq!(path.len(), 1);
+        assert_eq!(contour::length(&path[0]), 60.0);
+        let section = contour::parse(grip.blob("Contour").unwrap()).unwrap();
+        let (lo, hi) = contour::bounds(&section).unwrap();
+        assert_eq!(lo[1], -0.1);
+        assert_eq!(hi[1], 8.0);
+        assert_eq!(hi[0] - lo[0], 18.25);
+        assert_eq!(if plane == "xz" { hi[0] } else { -lo[0] }, 9.25);
+    }
+    scene["panels"][0]["milling"][0]["path"][0]["start"][0] = json!(30);
+    scene["panels"][0]["milling"][0]["path"][0]["end"][0] = json!(30);
+    let parsed: Scene = serde_json::from_value(scene).unwrap();
+    assert!(
+        native::build(&parsed)
+            .unwrap_err()
+            .contains("exactly one straight outer edge")
+    );
+}
+
+#[test]
 fn reflected_milling_flips_signed_offsets_and_rejects_excess_depth() {
     let mut scene: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/panel.json")).unwrap();

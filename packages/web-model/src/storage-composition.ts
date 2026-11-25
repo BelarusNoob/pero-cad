@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import { rotateY, transformedAabb, yawMatrix } from '@bazis/geometry';
 import { z } from 'zod';
-import { axes, rectangle } from './contours.js';
+import { axes, rectangle, transformPath } from './contours.js';
+import { edgeFingerPull } from './edge-recess.js';
 import { compileScene } from './scene.js';
 import { material, modelError, moduleSchema, webSpecSchema, type Frame, type FreePanel, type Module, type Plane,
   type Milling, type Segment, type Vec2, type Vec3, type WebSpec } from './spec.js';
@@ -28,6 +29,8 @@ const facePull = z.object({
     .describe('Вылет накладной ручки или глубина фрезерованного захвата, мм.'),
   orientation: z.enum(['vertical', 'horizontal']).default('vertical'),
   side: z.enum(['free', 'left', 'right', 'center']).default('free'),
+  openEdge: z.enum(['left', 'right', 'top', 'bottom', 'free']).optional()
+    .describe('Открыть фрезеровку к этому торцу. free выбирает свободный край напротив петли или верх горизонтального захвата.'),
   bottomOffset: z.number().finite().nonnegative().optional().describe('Отступ нижнего края вертикальной ручки от низа отдельного фасада, мм.'),
   edgeOffset: z.number().finite().nonnegative().optional().describe('Отступ ручки от выбранной кромки фасада, мм.'),
   estimatedDimensions: z.array(z.enum(['length', 'width', 'depth'])).max(3).optional()
@@ -39,6 +42,7 @@ const front = z.object({
   kind: z.enum(['open', 'doors', 'mirror', 'flap', 'drawers']),
   count: count(12).optional().describe('Количество равных створок или ящиков в зоне. Для откидных створок — число независимых фасадов в горизонтальном ряду.'),
   drawerHeights: z.array(mm).min(2).max(12).optional().describe('Высоты соседних ярусов ящиков снизу вверх, включая фасадные зазоры. Сумма равна высоте зоны.'),
+  drawerPulls: z.array(facePull.nullable()).min(1).max(12).optional().describe('Захваты отдельных ящиков снизу вверх. null означает отсутствие захвата.'),
   drawerFrame: z.object({ left: drawerInset, right: drawerInset, bottom: drawerInset, top: drawerInset }).strict().optional()
     .describe('Ширины неподвижного обрамления всего вертикального ряда; ноль на стороне без обрамления.'),
   materialId: id.optional().describe('Материал фасада; для зеркальной двери — материал несущей плиты под стеклом.'),
@@ -77,6 +81,7 @@ const block = z.object({
   ...placement, width: mm.min(100), height: mm.min(100), depth: mm.min(60),
   plinth: z.number().finite().min(0).max(300).default(0).describe('Высота цоколя входит в общую высоту блока.'),
   back: z.boolean().default(true), finishes: finishes.optional(), sharedSides: moduleSchema.shape.sharedSides,
+  frontCorners: moduleSchema.shape.frontCorners,
   flushFacades: z.boolean().optional().describe('Привязка наружных поверхностей фасадов к общей лицевой плоскости блока при разной толщине створок.'),
   bays: z.array(bay).min(1).max(20),
   topTier: topTierZone.optional().describe('Общая антресоль на всю ширину. Её наружная высота считается от нижней поверхности пола антресоли до верха корпуса и входит в block.height.'),
@@ -300,15 +305,18 @@ function millPull(parts: Parts, id: string, frame: Placement, handle: z.infer<ty
   const host = parts.panels.find(part => part.id + '/panel' === id);
   if (!host) fail(frame.name, 'не найдена пласть для фрезерованного захвата.');
   const margin = recessMargin;
-  let vertical = handle.orientation === 'vertical';
+  const edge = handle.openEdge === 'free' ? handle.orientation === 'horizontal' ? 'top' : hingeRight ? 'left' : 'right' : handle.openEdge;
+  let vertical = edge ? edge === 'left' || edge === 'right' : handle.orientation === 'vertical';
   const w = face.right - face.left, h = face.top - face.bottom;
-  const capacity = (upright: boolean) => [(upright ? h : w) - 2 * margin, (upright ? w : h) - 2 * margin, host.thickness - recessWeb] as const;
+  const capacity = (upright: boolean) => [(upright ? h : w) - 2 * margin, (upright ? w : h) - (edge ? margin : 2 * margin), host.thickness - recessWeb] as const;
   const limits = capacity(vertical);
   let fitted = fitRecess(handle, ...limits);
   const estimateOnly = handle.estimatedDimensions && new Set(handle.estimatedDimensions).size === 3;
   if (!fitted && estimateOnly) {
-    vertical = !vertical;
-    fitted = fitRecess(handle, ...capacity(vertical));
+    if (!edge) {
+      vertical = !vertical;
+      fitted = fitRecess(handle, ...capacity(vertical));
+    }
     if (!fitted) { parts.omittedRecesses++; return; }
   }
   if (!fitted) {
@@ -317,21 +325,32 @@ function millPull(parts: Parts, id: string, frame: Placement, handle: z.infer<ty
       ' мм при отступе по 2 мм и остатке материала 4 мм. Минимум для захвата 16 × 6 × 2 мм.');
   }
   const { mouth, length, depth } = fitted;
-  const available = (vertical ? w : h) - mouth;
-  const atRight = handle.side === 'free' ? !hingeRight : handle.side === 'right';
-  const inset = Math.max(margin, Math.min(available - margin, handle.edgeOffset ?? margin));
-  const x = vertical ? face.left + mouth / 2 + (handle.side === 'center' ? available / 2 : atRight ? available - inset : inset) :
-    face.left + (w - length) / 2;
-  const y = vertical ? face.bottom + Math.max(margin, Math.min(h - length - margin, handle.bottomOffset ?? (h - length) / 2)) :
-    face.top - mouth / 2 - (handle.side === 'center' ? available / 2 : inset);
   const [u, v, n] = axes[host.plane];
   const worldOrigin: Vec3 = [host.x ?? 0, host.y ?? 0, host.z ?? 0];
   const uv = (p: Vec3): Vec2 => {
     const world = position(frame, p);
     return [world[u] - worldOrigin[u], world[v] - worldOrigin[v]];
   };
+  const surface = vector(frame, [0, 0, 1])[n] > 0 ? 'min' : 'max';
+  const bottom = Math.max(margin, Math.min(h - length - margin, handle.bottomOffset ?? (h - length) / 2));
+  if (edge) {
+    const cut = edgeFingerPull(edge, [w, h], length, mouth, depth, vertical ? bottom : (w - length) / 2, surface);
+    const rotate = ([x, y]: Vec2) => uv([face.left + x, face.bottom + y, z]);
+    const [a, b, c] = [rotate([0, 0]), rotate([1, 0]), rotate([0, 1])];
+    const mirrored = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]) < 0;
+    host.milling = [...(host.milling ?? []), { ...cut, path: transformPath(cut.path, rotate),
+      profile: mirrored ? cut.profile.map(([offset, d]) => [-offset, d]) : cut.profile }];
+    return;
+  }
+  const available = (vertical ? w : h) - mouth;
+  const atRight = handle.side === 'free' ? !hingeRight : handle.side === 'right';
+  const inset = Math.max(margin, Math.min(available - margin, handle.edgeOffset ?? margin));
+  const x = vertical ? face.left + mouth / 2 + (handle.side === 'center' ? available / 2 : atRight ? available - inset : inset) :
+    face.left + (w - length) / 2;
+  const y = vertical ? face.bottom + bottom :
+    face.top - mouth / 2 - (handle.side === 'center' ? available / 2 : inset);
   const half = mouth / 2;
-  const mill: Milling = { id: 'finger-pull', name: 'Фрезерованный захват', face: vector(frame, [0, 0, 1])[n] > 0 ? 'min' : 'max',
+  const mill: Milling = { id: 'finger-pull', name: 'Фрезерованный захват', face: surface,
     path: [{ type: 'line', start: uv([x, y, z]), end: uv([x + (vertical ? 0 : length), y + (vertical ? length : 0), z]) }],
     profile: [[-half, 0], [-half * .66, depth], [half * .66, depth], [half, 0]] };
   host.milling = [...(host.milling ?? []), mill];
@@ -350,6 +369,8 @@ function composeDrawers(parts: Parts, cabinet: Cabinet, front: Front, section: S
   const w = x1 - x, travel = front.travel ?? d;
   const faceSpan = (outer.top - outer.bottom) / quantity;
   const heights = front.drawerHeights;
+  if (front.drawerPulls && front.drawerPulls.length !== quantity)
+    fail(section.name, 'назначьте по одному положению захвата на каждый ящик.');
   if (heights && (heights.length !== quantity || Math.abs(heights.reduce((a, b) => a + b, 0) - faceSpan * quantity) > EPS))
     fail(section.name, 'число и сумма высот ящиков должны совпадать с заявленным рядом и высотой зоны.');
   const border = (end: string, label: string, x: number, y: number, w: number, h: number) => {
@@ -383,8 +404,10 @@ function composeDrawers(parts: Parts, cabinet: Cabinet, front: Front, section: S
       from: [face.left, face.bottom, stop],
       size: [face.right - face.left, face.top - face.bottom, facade.depth], edge,
     })];
-    moving.push(...mountPull(parts, frame, id, front.pull, face, stop));
-    millPull(parts, moving[0], frame, front.pull, face, stop);
+    const pull = front.drawerPulls ? front.drawerPulls[i] ?? undefined : front.pull;
+    if (pull?.openEdge && pull.kind !== 'recessed') fail(section.name, 'открытый к торцу паз задаётся только для фрезерованного захвата.');
+    moving.push(...mountPull(parts, frame, id, pull, face, stop));
+    millPull(parts, moving[0], frame, pull, face, stop);
     const add = (suffix: string, label: string, from: Vec3, size: Vec3, normal: 0 | 1 | 2, materialId = wall) =>
       moving.push(panel(parts, frame, id, { id: key(id, suffix), name: label, materialId, role: 'loose', from, size, normal }));
     add('bottom', 'Дно ' + name, [x, y, boxFront], [w, base, d], 1, bottomMat);
@@ -399,7 +422,8 @@ function composeDrawers(parts: Parts, cabinet: Cabinet, front: Front, section: S
 function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, partId: string, outer: Cell, inside: Cell) {
   const front = section.front;
   if (!front) return;
-  if ((front.drawerHeights || front.drawerFrame) && front.kind !== 'drawers')
+  if (front.pull?.openEdge && front.pull.kind !== 'recessed') fail(section.name, 'открытый к торцу паз задаётся только для фрезерованного захвата.');
+  if ((front.drawerHeights || front.drawerFrame || front.drawerPulls) && front.kind !== 'drawers')
     fail(section.name, 'высоты ярусов и обрамление применяются только к выдвижным ящикам.');
   if (front.kind === 'open') {
     if (front.count !== undefined || front.hinge || front.pull)
@@ -435,8 +459,9 @@ function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, pa
       return part;
     });
     const flap = front.kind === 'flap', top = front.hinge === 'top';
-    const right = i % 2 !== 0 || quantity === 1 && front.pull?.kind === 'recessed' &&
-      front.pull.orientation === 'vertical' && front.pull.side === 'left';
+    const pickedEdge = front.pull?.openEdge;
+    const right = pickedEdge === 'left' ? true : pickedEdge === 'right' ? false : i % 2 !== 0 ||
+      quantity === 1 && !pickedEdge && front.pull?.kind === 'recessed' && front.pull.orientation === 'vertical' && front.pull.side === 'left';
     const face = { left: x, right: x + w, bottom: y, top: y + h };
     moving.push(...mountPull(parts, frame, id, front.pull, face, stop, right));
     millPull(parts, moving[0], frame, front.pull, face, stop, right);
@@ -565,7 +590,8 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
       { left: 0, right: width, bottom: frontSeam, top: height });
   }
   return moduleSchema.parse({ id, name, x: input.x, y: input.y, z: input.z, yaw: input.yaw,
-    width, height, depth, plinth, back: input.back, sharedSides:input.sharedSides, boardMaterial: material, backMaterial, edgeMaterial: edge, frontClearance: frontSpace });
+    width, height, depth, plinth, back: input.back, sharedSides:input.sharedSides, frontCorners: input.frontCorners,
+    boardMaterial: material, backMaterial, edgeMaterial: edge, frontClearance: frontSpace });
 }
 function rowPositions(span: number, width: number, count: number, spacing?: number) {
   const gap = spacing === undefined ? (span - width * count) / (count + 1) : spacing - width;

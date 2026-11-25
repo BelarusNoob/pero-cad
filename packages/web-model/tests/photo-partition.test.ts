@@ -201,7 +201,7 @@ describe('Фото и ориентиры согласования размеро
     expect(call).toHaveBeenCalledTimes(1);
     expect(result).toMatchObject({ kind: 'cabinet', overview: { image: 1, quad: square(100, 100, 350, 800) }, anchors: [] });
     expect(result.detail).toBeUndefined();
-    const layout = asCaseworkPhotoObservation(result, sizes);
+    const layout = asCaseworkPhotoObservation(result, sizes, 'Ящик открывается от нажатия.');
     expect(layout?.blocks[0].faces).toMatchObject([{ kind: 'door', count: 2, repeat: 'x', pull: { kind: 'recessed' } },
       { kind: 'open', finish: 'шпон' }, { kind: 'drawer', pull: { kind: 'push' } }]);
     expect(layout?.accessories).toMatchObject([{ kind: 'hooks', count: 3, parentId: 'photo-cabinet' }, { kind: 'light' }, { kind: 'seat' }]);

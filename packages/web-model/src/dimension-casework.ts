@@ -1,6 +1,6 @@
 import { explicitEnvelope, type Envelope } from './dimensions.js';
 import type { DimensionBinding, DimensionGroup, DimensionReviewDraft, DimensionValue } from './dimension-review-types.js';
-import { compileFastCasework } from './fast-casework.js';
+import { compileFastCasework, type CaseworkInput } from './fast-casework.js';
 import type { FastSources } from './fast-sources.js';
 import { printedEnvelopes } from './fast-sources.js';
 import type { FastPerception } from './fast-perception.js';
@@ -130,7 +130,7 @@ export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sou
     ...(observation&&{perception:observation})}};
 }
 
-export function buildReviewedCasework(draft:DimensionReviewDraft) {
+export function reviewedCaseworkInput(draft:DimensionReviewDraft):CaseworkInput {
   const s=draft.snapshot;
   if(s.kind!=='casework')throw Error('Требуется эскиз корпусного изделия.');
   const layout=structuredClone(s.layout);
@@ -151,6 +151,12 @@ export function buildReviewedCasework(draft:DimensionReviewDraft) {
   const product=draft.groups.find(g=>g.id==='product');
   const size=product&&axes.map(axis=>values.get(axis));
   const request=size?.every(mm=>mm!==undefined)?'Габариты изделия '+size.join(' × ')+' мм.':undefined;
-  const result=compileFastCasework({layout,views:s.views,brief:s.brief,requestText:request,notes:s.notes});
-  return {spec:result.spec,text:result.text};
+  return {layout,views:s.views,brief:s.brief,requestText:request,notes:s.notes};
+}
+
+export function buildReviewedCasework(draft:DimensionReviewDraft) {
+  const result=compileFastCasework(reviewedCaseworkInput(draft));
+  const unresolved=draft.snapshot.kind==='casework'?draft.snapshot.perception?.constructionUncertainty:undefined;
+  if(!unresolved?.length)return {spec:result.spec,text:result.text};
+  return {spec:{...result.spec,assumptions:[...new Set([...unresolved,...result.spec.assumptions])].slice(0,20)},text:result.text};
 }
