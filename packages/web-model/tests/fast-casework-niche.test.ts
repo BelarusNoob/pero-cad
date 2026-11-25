@@ -179,6 +179,97 @@ describe('Подвесной корпус с карманом в двойной 
     expect(()=>compileFastCasework({layout:fixture(1540,2280,400,0,170,250),brief})).toThrow(/глубину кармана или сиденья/u);
   });
 
+  it('привязывает ряд у перспективного края ниши к её реальной стенке и проверяет габарит целиком', () => {
+    const layout = fixture(1540,2280,490,0,72,235);
+    const [body] = layout.blocks;
+    for (const face of body.faces.filter(face=>face.kind==='open')) face.bbox[2]=882;
+    layout.accessories.push({id:'edge-hooks',parentId:body.id,kind:'hooks',bbox:[867,223,908,271],count:5});
+    const run = (layout: FastPerception) => compileFastCasework({layout,brief,requestText:'Габариты изделия 1540 × 2280 × 490 мм.'});
+    const result = run(layout);
+    const {scene} = compileWebModel(result.spec);
+    expect(scene.bounds.max.map((max, axis)=>max-scene.bounds.min[axis])).toEqual([1540,2280,490]);
+    expect(result.checks.filter(check=>check.label.startsWith('Полна')).map(check=>[check.expected,check.actual]))
+      .toEqual([[1540,1540],[2280,2280],[490,490]]);
+    expect(scene.panels.some(part=>part.name==='Планка вешалки')).toBe(false);
+    const hooks=scene.solids!.filter(part=>part.name.startsWith('Крючок '));
+    expect(hooks).toHaveLength(5);
+    const plane=scene.panels.find(part=>part.name==='Передняя стенка кармана' && part.min[1]<hooks[0].min[1] && part.max[1]>hooks[0].max[1])!;
+    expect(hooks.every(part=>part.moduleId===body.id && Math.abs(part.max[2]-plane.min[2])<.002 &&
+      part.min[0]>=plane.min[0] && part.max[0]<=plane.max[0])).toBe(true);
+
+    const outsideNiche = structuredClone(layout);
+    outsideNiche.accessories.at(-1)!.bbox=[250,223,340,271];
+    expect(()=>run(outsideNiche)).toThrow(/Крючки не удалось совместить с опорой/u);
+    const falseBacking = structuredClone(layout);
+    falseBacking.accessories.push({id:'detached-error',parentId:body.id,kind:'panel',bbox:[230,226,460,312]});
+    expect(()=>run(falseBacking)).toThrow(/выходит за заднюю плоскость корпуса/u);
+  });
+
+  it('оставляет отдельную стеновую сборку слева и проверяет согласованный корпус отдельно', () => {
+    const layout = fixture(1540,2280,490,0,72,235);
+    const [body] = layout.blocks;
+    layout.accessories.push(
+      {id:'left-slats',parentId:body.id,kind:'slats',bbox:[9,185,87,578],count:5},
+      {id:'wall-hooks',parentId:'left-slats',kind:'hooks',bbox:[17,270,80,290],count:2},
+    );
+    const result=compileFastCasework({layout,brief,requestText:'Габариты изделия 1540 × 2280 × 490 мм.'});
+    const {scene}=compileWebModel(result.spec);
+    const wall=scene.panels.find(part=>part.id==='left-slats/panel')!;
+    expect(wall.min[0]).toBeCloseTo((9-100)*1540/840,2);
+    expect(wall.max[0]).toBeCloseTo((87-100)*1540/840,2);
+    expect(wall.moduleId).toBe('left-slats-panel-assembly');
+    expect(scene.panels.filter(part=>part.id.startsWith('left-slats-slat-'))).toHaveLength(5);
+    expect(scene.solids?.filter(part=>part.moduleId===wall.moduleId&&part.name.startsWith('Крючок '))).toHaveLength(2);
+    expect(scene.panels.some(part=>part.name==='Планка вешалки')).toBe(false);
+    expect(result.checks.filter(check=>check.label.startsWith('Полна')).map(check=>[check.expected,check.actual]))
+      .toEqual([[1540,1540],[2280,2280],[490,490]]);
+  });
+
+  it('сводит два чтения одного освещённого проёма и сохраняет привязки подсветки и откоса', () => {
+    const layout = fixture(1540,2280,490,0,72,235);
+    const [body] = layout.blocks;
+    body.pockets = [
+      { id:'frame-reading',shape:'inset',opening:[692,589,930,658],evidence:'visual',
+        wallFront:[642,100,937,780],back:[700,600,921,652] },
+      { id:'lit-reading',shape:'inset',opening:[694,590,933,659],evidence:'visual' },
+    ];
+    layout.accessories.find(item=>item.kind==='light')!.pocketId='lit-reading';
+    layout.accessories.find(item=>item.id==='return-edge')!.pocketId='lit-reading';
+    const result=compileFastCasework({layout,brief});
+    const {scene}=compileWebModel(result.spec);
+    const sills=scene.panels.filter(part=>part.name==='Нижний откос кармана');
+    expect(sills).toHaveLength(1);
+    expect(sills[0].id).toContain('frame-reading');
+    const rear=scene.panels.find(part=>part.name==='Задняя стенка кармана')!;
+    expect(sills[0].max[0]).toBeCloseTo(rear.max[0], 3);
+    expect(scene.panels.some(part=>part.name==='Правый откос кармана')).toBe(false);
+    const lights=scene.solids!.filter(part=>part.role==='lighting');
+    expect(lights).toHaveLength(1);
+    expect(lights[0].min[2]).toBeCloseTo(sills[0].min[2],3);
+    expect(scene.panels.some(part=>part.id.includes('return-edge'))).toBe(false);
+
+    expect(()=>compileFastCasework({layout,brief:brief+' Два отдельных проёма в передней стенке.'}))
+      .toThrow(/пересекает соседний проём/u);
+    for(const [index,pocket] of body.pockets.entries()){
+      pocket.evidence='brief';
+      pocket.setbackMm=65+15*index;
+    }
+    expect(()=>compileFastCasework({layout,brief})).toThrow(/разные отступы/u);
+  });
+
+  it('сохраняет два физически разных внутренних проёма и разделяющий их простенок', () => {
+    const layout=fixture(1540,2280,490,0,72,235);
+    layout.blocks[0].pockets=[
+      {id:'left-opening',shape:'inset',opening:[662,583,752,656],evidence:'visual'},
+      {id:'right-opening',shape:'inset',opening:[804,585,919,664],evidence:'visual'},
+    ];
+    layout.accessories=layout.accessories.filter(item=>item.kind!=='light'&&item.id!=='return-edge');
+    const {scene}=compileWebModel(compileFastCasework({layout,brief:brief.replace(' LED 3000 К.','')}).spec);
+    const sills=scene.panels.filter(part=>part.name==='Нижний откос кармана');
+    expect(sills).toHaveLength(2);
+    expect(sills[1].min[0]-sills[0].max[0]).toBeGreaterThan(38);
+  });
+
   it('ставит отдельные опоры под обычным шкафом и оставляет подвесный вариант без ножек', () => {
     const layout: FastPerception = { visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{
       id:'small-cabinet',kind:'cabinet',bbox:[65,95,925,880],dimensions:{widthMm:840,heightMm:900,depthMm:410,yaw:90,plinthMm:45},

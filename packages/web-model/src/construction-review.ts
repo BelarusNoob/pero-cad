@@ -1,5 +1,5 @@
 import type { ConstructionPhotoRegion } from './construction-photos.js';
-import { readConstructionInstructions, visiblePlinthJoint } from './construction-evidence.js';
+import { drawerTopSketchNote, readConstructionInstructions, sketchObservedDrawerTopEdges, visiblePlinthJoint } from './construction-evidence.js';
 import type { FastImageSize } from './fast-perception.js';
 import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
 import { photoCaseworkHardware } from './fast-casework-hardware.js';
@@ -13,6 +13,15 @@ type Face = Body['faces'][number];
 type Box = Face['bbox'];
 type Feature = 'pulls' | 'returns' | 'pocket' | 'mount' | 'drawers';
 export type ConstructionReview = { features: Feature[]; regions: ConstructionPhotoRegion[]; message: string; signedDrawers?: number };
+
+export function retainObservedDrawerSketch(observation: PhotoDimensionPerception, brief: string): PhotoDimensionPerception {
+  if (observation.kind !== 'cabinet' || !observation.cabinet || !observation.sources.some(source =>
+    source.image === observation.overview.image && source.role === 'appearance')) return observation;
+  const faces = sketchObservedDrawerTopEdges(observation.cabinet.faces, observation.observations ?? [], brief);
+  if (faces === observation.cabinet.faces) return observation;
+  const notes = [...(observation.constructionUncertainty ?? []), drawerTopSketchNote];
+  return { ...observation, cabinet: { ...observation.cabinet, faces }, constructionUncertainty: [...new Set(notes)] };
+}
 
 const width = (b: Box) => b[2] - b[0];
 const height = (b: Box) => b[3] - b[1];

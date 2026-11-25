@@ -5,12 +5,12 @@ import { photoMaterialSchedule, printedSheetStock } from './fast-stock.js';
 import { verifyCaseworkConstruction } from './casework-construction-check.js';
 import { readConstructionInstructions } from './construction-evidence.js';
 import { applyPhotoCaseworkHardware, describedCaseworkName, photoCaseworkHardware } from './fast-casework-hardware.js';
-import { furnishPhotoNiches, type PhotoNiche } from './fast-casework-niche.js';
+import { furnishPhotoNiches, outsideCabinet, type PhotoNiche } from './fast-casework-niche.js';
 import { addPhotoLegs, checkPhotoLegs, resolvePhotoMount, viewAboveLegs } from './fast-casework-niche-mount.js';
 import { verifyPocketSections } from './fast-casework-niche-pocket.js';
 import { reconcilePhotoCaseworkLayout, underSeatDrawerAssumptions } from './fast-casework-observation.js';
 import { fastPerceptionSchema, type FastPerception } from './fast-perception.js';
-import { closedCaseworkSize, verifyCompiledFastCasework, type CheckGroup, type FastCaseworkCheck, type FastStockProof,
+import { closedCaseworkBounds, verifyCompiledFastCasework, type CheckGroup, type FastCaseworkCheck, type FastStockProof,
   type WallShelfCheck } from './fast-casework-verify.js';
 import { cutFastWallPanels, type WallStep } from './fast-casework-wall.js';
 import type { SourceNote } from './reference-context.js';
@@ -878,7 +878,7 @@ function completeFittings(cavities: Cavity[], expected: { shelves?: number; rods
   if (missing > 0) assumptions.add('Неподписанные отметки части внутренних полок распределены по доступным отделениям.');
 }
 
-type WallMount = { wall: Wall; body: Placed; shape: Shape; steps?: WallStep[] };
+type WallMount = { wall: Wall; body: Placed; shape: Shape; steps?: WallStep[]; separate: boolean };
 
 function slatFootprint(body: Placed, observed: Shape): Pick<WallMount, 'shape' | 'steps'> {
   const shells = body.view?.shells?.filter(shell => shell.topMm < body.height * .7 &&
@@ -917,7 +917,12 @@ function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, 
   const walls = new Map<string, WallMount>();
   const loose: WebSpec['panels'] = [];
   const attached = new Map<string, string[]>();
-  function countPart(bodyId: string, moduleId: string) {
+  const separate = new Set<string>();
+  function countPart(bodyId: string, moduleId: string, standalone: boolean) {
+    if (standalone) {
+      separate.add(moduleId);
+      return;
+    }
     const list = attached.get(bodyId) ?? [];
     list.push(moduleId);
     attached.set(bodyId, list);
@@ -941,7 +946,7 @@ function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, 
     const [dx, y, dz] = rotateY([shape.left, shape.bottom, body.depth + clearance], yawMatrix(body.yaw));
     const wall: Wall = { id: accessory.id, name, x: round(body.x + dx), y: round(body.y + y), z: round(body.z + dz), yaw: body.yaw,
       width: round(shape.right - shape.left), height: round(shape.top - shape.bottom), materialId, thickness: accessory.thicknessMm };
-    const mount = { wall, body, shape, steps };
+    const mount = { wall, body, shape, steps, separate: outsideCabinet(shape, body) };
     walls.set(accessory.id, mount);
     return mount;
   }
@@ -1016,12 +1021,15 @@ function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, 
         loose.push(freePanelSchema.parse({ id: addon.id, name: 'Настенная полка', role: 'shelf', materialId: mat, plane: 'xz', thickness: t,
           uSize: round(bounds.max[0] - bounds.min[0]), vSize: round(bounds.max[2] - bounds.min[2]),
           x: round(bounds.min[0]), y: round(bounds.min[1]), z: round(bounds.min[2]) }));
-        countPart(body.id, addon.id);
+        countPart(body.id, addon.id, outsideCabinet({ ...shape, right: shape.left + w, top: shape.bottom + t }, body));
       }
       continue;
     }
     const count = (rows.length === 1 ? expectedHooks : undefined) ?? addon.count;
     if (!count) fail('Число крючков не определено по исходному виду или карточке.');
+    if (!mount && (walls.has(addon.parentId) || !outsideCabinet(shape, body) ||
+      body.visual.kind !== 'composition' && !/настенн\p{L}*\s+вешалк|отдельн\p{L}*\s+вешалк|крючк\p{L}*[^.!?\n]{0,32}на\s+стене\s+(?:слева|справа|рядом)/iu.test(brief)))
+      fail('Крючки не удалось совместить с опорой корпуса или отдельной стеновой вешалкой. Уточните их место на общем виде.');
     const target = mount?.wall ?? createWall(addon, mat, 'Планка вешалки').wall;
     const hookHeight = round(clamp(h * .8, Math.min(8, h), Math.min(65, h)));
     (target.hookRows ??= []).push({ count, x, y, width: w, height: hookHeight, materialId: metal,
@@ -1029,9 +1037,9 @@ function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, 
       ...(mount?.wall.slats && { mountRail: { height: Math.min(h, 32), thickness: 12, materialId: mat } }) });
   }
   const mounts = [...new Set(walls.values())];
-  for (const mount of mounts) countPart(mount.body.id, mount.wall.id + '-panel-assembly');
+  for (const mount of mounts) countPart(mount.body.id, mount.wall.id + '-panel-assembly', mount.separate);
   return { wallPanels: mounts.map(entry => entry.wall), loose, shelfCheck,
-    cuts: mounts.flatMap(({ wall, steps, body }) => steps ? [{ id: wall.id, steps, yaw: body.yaw, y: body.y }] : []), attached };
+    cuts: mounts.flatMap(({ wall, steps, body }) => steps ? [{ id: wall.id, steps, yaw: body.yaw, y: body.y }] : []), attached, separate };
 }
 
 function standardCasework(layout: FastPerception, bodies: Placed[], board: string, front: string, exterior: string | undefined,
@@ -1205,7 +1213,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const name = (input.name ?? (bodies.length === 1 ? bodies[0].name : 'Мебельная композиция')).slice(0, 140);
   const unresolved = [...new Set(bodies.flatMap(body => (body.view?.unresolved ?? []).map(issue => body.name + ' — ' + issue)))];
   function finalize(spec: WebSpec, scene: Scene, text: string, targets: CheckGroup[], shelfCheck?: WallShelfCheck,
-    attachments?: ReadonlyMap<string, string[]>): CaseworkResult {
+    attachments?: ReadonlyMap<string, string[]>, separate?: ReadonlySet<string>): CaseworkResult {
     const supports = targets.flatMap((target, i) => {
       const legs = bodies[i].legs;
       return legs ? target.blockIds.map(id => ({ id, height: legs.height })) : [];
@@ -1223,7 +1231,8 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
     };
     const checks = verifyCompiledFastCasework(scene, spec, targets, expected, shelfCheck, stock);
     const padding = new Map<string, number>(), reports: string[] = [];
-    const wholeScene = bodies.length === 1 && !layout.accessories.length;
+    const oneProduct = bodies.length === 1;
+    const wholeScene = oneProduct && !separate?.size;
     for (const [i, target] of targets.entries()) {
       const body = bodies[i];
       if (body.mounting) {
@@ -1236,8 +1245,9 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
           fail(target.name + ' — отметка низа, высота или опора корпуса расходятся с геометрией.');
         if (body.mounting.source==='user') checks.push({ scope:target.name,label:'Низ корпуса от пола',expected:body.y,actual:round(low),unit:'mm',source:'size' });
       }
-      const extras = body.visual.kind === 'composition' ? attachments?.get(target.id) ?? [] : [];
-      const actual = closedCaseworkSize(scene, spec, target, extras, wholeScene);
+      const extras = attachments?.get(target.id) ?? [];
+      const closed = closedCaseworkBounds(scene, spec, target, extras, wholeScene);
+      const actual = closed.max.map((end, axis) => end - closed.min[axis]);
       if (body.legs) {
         const {height,source} = body.legs;
         for (const id of target.blockIds) checkPhotoLegs(scene,id,height,body.y-height);
@@ -1246,9 +1256,11 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
         if (source==='user') checks.push({scope:target.name,label:'Высота ножек',expected:height,actual:height,unit:'mm',source:'size'});
       }
       const needsOverall = target.requestedDepth !== undefined && target.depthIncludesFittings;
-      const dimensions = wholeScene ? [numeric.width ?? target.view?.widthMm, numeric.height ?? (target.view && target.view.heightMm + (body.legs?.height ?? 0)),
+      const dimensions = oneProduct ? [target.width, target.height + (body.legs?.height ?? 0),
         needsOverall ? target.requestedDepth : undefined] :
         [undefined, undefined, needsOverall ? target.requestedDepth : undefined];
+      if (oneProduct && closed.max[2] > target.depth + .1)
+        fail(target.name + ' — привязанная деталь выходит за заднюю плоскость корпуса. Проверьте опору и принадлежность настенных элементов.');
       for (const [axis, size] of dimensions.entries()) {
         if (size === undefined) continue;
         const label = ['Полная ширина', 'Полная высота', 'Полная глубина'][axis];
@@ -1287,7 +1299,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
     if (item.kind === 'light' || item.kind === 'seat') { unresolved.push('Нет однозначной опоры для элемента «' + item.id + '».'); return []; }
     return [{ ...item, parentId: niche.consumed.get(item.parentId) ?? item.parentId }];
   });
-  const { wallPanels, loose, shelfCheck, cuts, attached } = makeWallParts({ ...layout, accessories: rest }, bodies, front, metal, expected.hooks, input.brief, notes, assumptions);
+  const { wallPanels, loose, shelfCheck, cuts, attached, separate } = makeWallParts({ ...layout, accessories: rest }, bodies, front, metal, expected.hooks, input.brief, notes, assumptions);
   const sharedPlinths = groups.flatMap((blocks, index) => {
     const first = blocks[0];
     if (blocks.length < 2 || !first.plinth || first.yaw !== 0 || blocks.some((b, i) => !close(b.depth, first.depth) ||
@@ -1333,5 +1345,5 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const scene = compileScene(spec);
   const established = orientPulledDoors(spec, scene) ? compileScene(spec) : scene;
   verifyPocketSections(established,niche.sections);
-  return finalize(spec, established, result.text, bodies.map((body, i) => ({ ...body, blockIds: groups[i].map(b => b.id) })), shelfCheck, attached);
+  return finalize(spec, established, result.text, bodies.map((body, i) => ({ ...body, blockIds: groups[i].map(b => b.id) })), shelfCheck, attached, separate);
 }

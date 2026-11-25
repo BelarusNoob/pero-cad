@@ -2,7 +2,7 @@ import type { z } from 'zod';
 import { readConstructionInstructions } from './construction-evidence.js';
 import { roundedRect } from './contours.js';
 import type { FastPerception } from './fast-perception.js';
-import { fitPocketAboveSeat } from './fast-casework-niche-opening.js';
+import { consolidatePocketObservations, fitPocketAboveSeat, snapObservedPocket } from './fast-casework-niche-opening.js';
 import { buildPocketLining, nichePartId, nichePosition, overlapOf, pocketFrontPlane, type NicheBox, type NicheOpening, type PocketSectionProof } from './fast-casework-niche-pocket.js';
 import { freeSolidSchema, material, modelError, type FreePanel, type Vec3, type WebSpec } from './spec.js';
 import type { storageCompositionSchema } from './storage-composition.js';
@@ -33,6 +33,20 @@ function shapeOnOwner(bbox: Box, body: Owner): Shape {
 }
 
 const occupied = (a: Shape,b: Shape) => { const shape=overlapOf(a,b); return shape ? width(shape)*height(shape) : 0; };
+export function outsideCabinet(shape: Shape, body: Pick<Owner, 'width' | 'height'>) {
+  return occupied(shape, { left: 0, right: body.width, bottom: 0, top: body.height }) <= width(shape) * height(shape) * .15;
+}
+
+function hookAtNicheEdge(shape: Shape, { observed, inside, body }: PhotoNiche) {
+  const center = blend(shape.left, shape.right);
+  const tolerance = clamp(width(observed) * .085, 10, 42);
+  const sight = Math.min(shape.right, observed.right) - Math.max(shape.left, observed.left);
+  const support = Math.min(shape.right, inside.right) - Math.max(shape.left, inside.left);
+  const rise = Math.min(shape.top, inside.top) - Math.max(shape.bottom, inside.bottom);
+  return !outsideCabinet(shape, body) && center >= observed.left - tolerance && center <= observed.right + tolerance &&
+    sight >= width(shape) * .18 && support >= width(shape) * .35 && rise >= height(shape) * .65;
+}
+
 const asksPocket = (brief: string) => /карман|ниш/iu.test(brief) &&
   /двойн\p{L}*\s+стенк|(?:карман|ниш)\p{L}*[^.!?\n]{0,56}(?:в\s+толщ\p{L}*|внутри\s+стенк)|(?:передн|задн)\p{L}*\s+(?:стенк|плоскост)\p{L}*[^.!?\n]{0,65}(?:карман|ниш)\p{L}*/iu.test(brief);
 
@@ -93,23 +107,36 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
     const target = candidates[0], plans = pocketPlans.get(target) ?? [];
     pocketPlans.set(target, [...plans, pocket]);
   }
+  const readings = new Map([...pocketPlans].map(([niche, candidates]) =>
+    [niche, consolidatePocketObservations(candidates, options.brief ?? '')]));
+  const hasAlias = (niche: PhotoNiche, id: string) => readings.get(niche)?.some(item => item.aliases.includes(id));
   for (const addon of layout.accessories) {
     let owner = addon.parentId;
-    while (byId.has(owner)) owner = byId.get(owner)!.parentId;
+    const parents: Accessory[] = [];
+    while (byId.has(owner)) {
+      const parent = byId.get(owner)!;
+      parents.push(parent);
+      owner = parent.parentId;
+    }
     if (addon.kind === 'slats') continue;
     const candidates = niches.filter(niche => {
       if (niche.body.id !== owner) return false;
-      if (addon.pocketId && pocketPlans.get(niche)?.some(pocket => pocket.id === addon.pocketId)) return true;
-      if (addon.pocketId && [...pocketPlans.values()].some(pockets => pockets.some(pocket => pocket.id === addon.pocketId))) return false;
+      if (parents.some(part => part.kind === 'slats' || part.kind === 'panel' && outsideCabinet(shapeOnOwner(part.bbox, niche.body), niche.body)))
+        return false;
       const a = shapeOnOwner(addon.bbox, niche.body), b = niche.observed;
+      if (outsideCabinet(a, niche.body)) return false;
+      if (addon.pocketId && hasAlias(niche, addon.pocketId)) return true;
+      if (addon.pocketId && niches.some(other => other.body.id === owner && hasAlias(other, addon.pocketId!))) return false;
       const x = blend(a.left, a.right), y = blend(a.bottom, a.top);
       const inset = addon.kind === 'seat' ? Math.min(100, niche.body.height * .08) : 30;
-      return x >= b.left && x <= b.right && y >= Math.min(b.bottom, niche.inside.bottom) - inset && y <= b.top + 30 &&
+      const centerInOpening = x >= b.left && x <= b.right && y >= Math.min(b.bottom, niche.inside.bottom) - inset && y <= b.top + 30 &&
         Math.min(a.right, b.right) - Math.max(a.left, b.left) >= width(a) * .60;
+      return centerInOpening || addon.kind === 'hooks' && hookAtNicheEdge(a, niche);
     });
     if (candidates.length !== 1) continue;
     const niche = candidates[0], list = bindings.get(niche) ?? [];
-    list.push(addon);
+    const canonical = addon.pocketId && readings.get(niche)?.find(item => item.aliases.includes(addon.pocketId!))?.pocket.id;
+    list.push(canonical ? { ...addon, pocketId: canonical } : addon);
     bindings.set(niche, list);
   }
   const lightObserved = layout.accessories.some(addon => addon.kind === 'light');
@@ -118,7 +145,7 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
   for (const niche of niches) {
     const selected = bindings.get(niche) ?? [], inside = niche.inside, body = niche.body;
     const inferred = observedPocket(niche, selected, options.brief ?? '');
-    const plans = pocketPlans.get(niche) ?? (inferred ? [inferred.pocket] : []);
+    const plans = readings.get(niche)?.map(item => item.pocket) ?? (inferred ? [inferred.pocket] : []);
     // A literal LED requirement can be assigned without ambiguity when there is a single niche.
     const useDefaultLight = options.lightKelvin !== undefined && !lightObserved && niches.length === 1;
     if (!selected.length && !options.veneer && !useDefaultLight && !plans.length) continue;
@@ -133,8 +160,11 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
       bounds:shapeOnOwner(item.bbox,body),pocketId:item.pocketId,projecting:item.projection==='projecting'}] : []);
     const onePocket=(layout.blocks.length===1 && (plans.length===1 && pocketPlans.size<=1) && (!inferred||niches.length===1));
     const openings: NicheOpening[] = plans.map(pocket => {
-      const bounds = overlapOf(shapeOnOwner(pocket.opening,body),inside);
-      if (!bounds) throw modelError('MODEL_INVALID', 'Ниша — карман находится за пределами внутренней облицовки.');
+      const clipped = overlapOf(shapeOnOwner(pocket.opening,body),inside);
+      if (!clipped) throw modelError('MODEL_INVALID', 'Ниша — карман находится за пределами внутренней облицовки.');
+      const picture = body.visual.bbox;
+      const bounds = pocket.evidence === 'brief' ? clipped : snapObservedPocket(clipped, inside,
+        body.width / (picture[2] - picture[0]), body.height / (picture[3] - picture[1]));
       return { id: pocket.id, bounds:fitPocketAboveSeat({id:pocket.id,bounds,cover:inside,seats:[...seats.values()],markers,
         wallThickness:t,elevation:body.y,brief:onePocket?options.brief??'':'',assumptions:options.assumptions}) };
     });
@@ -212,12 +242,21 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
         consumed.set(addon.id, body.id);
         continue;
       }
-      if (addon.kind === 'hooks' && addon.count && w >= addon.count * 8) {
-        const h = clamp(height(shape), 10, 70), hw = clamp(w / (addon.count * 2.4), 6, 20);
-        const shift = clamp(y, inside.bottom, inside.top - h);
-        (support.hookRows ??= []).push({ count: addon.count, x: round(l - inside.left), y: round(shift - inside.bottom),
-          width: round(w), hookWidth: round(hw), height: round(h), materialId: options.metal,
-          ...(addon.count > 1 && { spacing: (round(w) - round(hw)) / (addon.count - 1) }) });
+      if (addon.kind === 'hooks' && addon.count) {
+        const boundary = support === rear && pocket ? pocket.bounds : inside;
+        const span = Math.min(width(shape), width(boundary));
+        const h = Math.min(clamp(height(shape), 10, 70), height(boundary));
+        const left = clamp(shape.left, boundary.left, boundary.right - span);
+        const bottom = clamp(shape.bottom, boundary.bottom, boundary.top - h);
+        const projection = Math.min(38, support === rear ? rearFace - wallZ - t : clearDepth);
+        const row = { left, right: left + span, bottom, top: bottom + h };
+        if (occupied(shape, boundary) < width(shape) * height(shape) * .22 || span < addon.count * 8 || h < 10 || projection < 8 ||
+          support === wall && openings.some(({bounds}) => occupied(row, bounds) > .1))
+          throw modelError('MODEL_INVALID', 'Ряд крючков не помещается на сплошной опоре ниши. Уточните положение крючков.');
+        const hw = clamp(span / (addon.count * 2.4), 6, 20);
+        (support.hookRows ??= []).push({ count: addon.count, x: round(left - inside.left), y: round(bottom - inside.bottom),
+          width: round(span), hookWidth: round(hw), height: round(h), projection: round(projection), materialId: options.metal,
+          ...(addon.count > 1 && { spacing: (round(span) - round(hw)) / (addon.count - 1) }) });
       } else if (addon.kind === 'shelf') {
         if (seatConflict && support===wall) throw modelError('MODEL_INVALID','Ниша — отдельная полка пересекает сиденье. Уточните положение полки.');
         const available = support === rear ? rearFace - wallZ - t : clearDepth;

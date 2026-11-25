@@ -12,9 +12,9 @@ import { rememberReceiptValidator } from './provider-receipt.js';
 import { explicitEnvelope } from './dimensions.js';
 import { mentionsPhotoReference, quotedLengthMm, requestsReferenceScale, withoutReferenceMeasurements } from './reference-measurements.js';
 import { cropPhotoScale, type ScaleCrop } from './photo-dimension-crop.js';
-import { applyConstructionInstructions, constructionVisionGuide, constructionWire, frontCornerEvidence } from './construction-evidence.js';
+import { applyConstructionInstructions, applyObservedDrawerSketch, constructionVisionGuide, constructionWire, frontCornerEvidence } from './construction-evidence.js';
 import { constructionDetailContent, constructionPhotoDetails, localizedConstructionDetails, type ConstructionPhotoDetail } from './construction-photos.js';
-import { applyConstructionReview, planConstructionReview } from './construction-review.js';
+import { applyConstructionReview, planConstructionReview, retainObservedDrawerSketch } from './construction-review.js';
 import { proposePhotoEnvelope } from './photo-dimension-scale.js';
 import { referencesFitInline } from './reference-budget.js';
 
@@ -641,7 +641,7 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
     if (pending) result = applyConstructionReview(result, undefined, pending, input.text, retried);
   }
   if (retried) result = { ...result, visualRecheckUsed: true };
-  return result.kind === 'partition' ? refinePartitionPhotoEvidence(input, result) : result;
+  return result.kind === 'partition' ? refinePartitionPhotoEvidence(input, result) : retainObservedDrawerSketch(result, input.text);
 }
 
 export function asCaseworkPhotoObservation(perception: PhotoDimensionPerception, sizes: readonly FastImageSize[], brief = ''): FastPerception | undefined {
@@ -653,7 +653,7 @@ export function asCaseworkPhotoObservation(perception: PhotoDimensionPerception,
   const x = quad.map(point => point[0]), y = quad.map(point => point[1]);
   const id = 'photo-cabinet';
   const cabinet = perception.cabinet;
-  return applyConstructionInstructions({ visualImage: image, sources: perception.sources.map(item => ({ ...item, role: item.role === 'other' ? 'detail' : item.role })),
+  const layout = applyConstructionInstructions({ visualImage: image, sources: perception.sources.map(item => ({ ...item, role: item.role === 'other' ? 'detail' : item.role })),
     accessories: (perception.cabinet?.accessories ?? []).filter(item => item.id !== id).map(item => ({ ...item, parentId: id,
       bbox: normalize(item.bbox), finish: item.finish?.slice(0, 160) })),
     blocks: [{ id, name: perception.subject.slice(0, 140), kind: 'cabinet',
@@ -665,4 +665,5 @@ export function asCaseworkPhotoObservation(perception: PhotoDimensionPerception,
       faces: (perception.cabinet?.faces ?? []).map(item => ({ ...item, bbox: normalize(item.bbox), finish: item.finish?.slice(0, 160),
         pull: item.pull && { ...item.pull, bbox: item.pull.bbox && normalize(item.pull.bbox) } })) }],
   }, brief, { strictProjection: true });
+  return applyObservedDrawerSketch(layout, perception, brief);
 }

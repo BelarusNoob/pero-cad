@@ -358,9 +358,43 @@ export async function editCaseworkConstruction(
   ];
   const requestText = 'Габариты изделия ' + expected.join(' × ') + ' мм.';
   const brief = base.brief.trim() + '\n' + input.text.trim();
-  const source: CaseworkInput = { ...base, brief, requestText, layout };
+  let source: CaseworkInput = { ...base, brief, requestText, layout };
   input.onActivity?.({ stage: 'validation', title: 'Проверяю сечения, открывание и габариты редакции' });
-  const result = compileFastCasework(source);
+  let recovery: string | undefined;
+  let result: ReturnType<typeof compileFastCasework>;
+  try {
+    result = compileFastCasework(source);
+  } catch (error) {
+    // A photographed pocket outline is an estimate. If it cannot be placed
+    // inside this bay, use the previously verified boundaries of the same bay.
+    // Measured dimensions, fronts, stock, mounting, and the other features
+    // still come from the current revision and the current instructions.
+    if (!observed || !literal.pocket || input.images.some(image => image.source !== 'project') ||
+        !isProviderError(error) || error.code !== 'MODEL_INVALID' ||
+        !/ниш|карман|откос|облицовк|плоскост\p{L}*\s+стен/iu.test(error.message) ||
+        /перенес|перемест|передвин|вторую\s+нишу|ещ[её]\s+одн/iu.test(input.text)) throw error;
+    const originalBlock = base.layout.blocks[0];
+    if (!originalBlock.faces.some(face=>face.kind==='open') ||
+        !base.layout.accessories.some(item=>item.kind==='seat'||item.kind==='light')) throw error;
+    const reconciled=structuredClone(layout);
+    reconciled.blocks[0].pockets=structuredClone(originalBlock.pockets);
+    const previous=new Map(base.layout.accessories.map(item=>[item.id,item]));
+    for(const item of reconciled.accessories){
+      const known=previous.get(item.id);
+      if(!known||!['seat','shelf','panel','light'].includes(item.kind))continue;
+      item.bbox=known.bbox;
+      item.pocketId=known.pocketId;
+      item.projection=known.projection;
+    }
+    const fixed=applyConstructionInstructions(reconciled,input.text);
+    const currentBlock=layout.blocks[0];
+    fixed.blocks[0].faces=currentBlock.faces;
+    fixed.blocks[0].frontCorners=currentBlock.frontCorners;
+    fixed.blocks[0].mounting=currentBlock.mounting;
+    source={...source,layout:fixed};
+    result=compileFastCasework(source);
+    recovery='Проём кармана согласован с границами сохранённого отсека и положением сиденья.';
+  }
   const after = compileScene(result.spec),
     actual = extents(after);
   if (
@@ -385,8 +419,7 @@ export async function editCaseworkConstruction(
     caseworkSource: source,
     preservedEnvelope: sameSize(outer, actual),
     spec: result.spec,
-    text: examine && !observed
-      ? 'Использовал сохранённую разметку исходного фото и конструкцию, указанную в поправке.\n' + result.text
-      : result.text,
+    text: [recovery ?? (examine && !observed ? 'Использовал сохранённую разметку исходного фото и конструкцию, указанную в поправке.' : undefined),
+      result.text].filter(Boolean).join('\n'),
   };
 }

@@ -1,4 +1,5 @@
 import { explicitEnvelope, type Envelope } from './dimensions.js';
+import { applyObservedDrawerSketch, drawerTopSketchNote } from './construction-evidence.js';
 import type { DimensionBinding, DimensionGroup, DimensionReviewDraft, DimensionValue } from './dimension-review-types.js';
 import { compileFastCasework, type CaseworkInput } from './fast-casework.js';
 import type { FastSources } from './fast-sources.js';
@@ -133,7 +134,8 @@ export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sou
 export function reviewedCaseworkInput(draft:DimensionReviewDraft):CaseworkInput {
   const s=draft.snapshot;
   if(s.kind!=='casework')throw Error('Требуется эскиз корпусного изделия.');
-  const layout=structuredClone(s.layout);
+  const saved=structuredClone(s.layout);
+  const layout=s.perception?.kind==='cabinet'?applyObservedDrawerSketch(saved,s.perception,s.brief):saved;
   const values=new Map(draft.groups.flatMap(g=>g.dimensions).map(row=>[row.id,row.valueMm]));
   for(const b of s.bindings){
     const mm=values.get(b.row);
@@ -155,8 +157,12 @@ export function reviewedCaseworkInput(draft:DimensionReviewDraft):CaseworkInput 
 }
 
 export function buildReviewedCasework(draft:DimensionReviewDraft) {
-  const result=compileFastCasework(reviewedCaseworkInput(draft));
+  const input=reviewedCaseworkInput(draft);
+  const result=compileFastCasework(input);
   const unresolved=draft.snapshot.kind==='casework'?draft.snapshot.perception?.constructionUncertainty:undefined;
-  if(!unresolved?.length)return {spec:result.spec,text:result.text};
-  return {spec:{...result.spec,assumptions:[...new Set([...unresolved,...result.spec.assumptions])].slice(0,20)},text:result.text};
+  const observedSketch=input.layout.blocks.some(block=>block.faces.some(face=>face.pull?.basis===drawerTopSketchNote));
+  const added=observedSketch&&!unresolved?.includes(drawerTopSketchNote)?[drawerTopSketchNote]:[];
+  if(!unresolved?.length&&!added.length)return {spec:result.spec,text:result.text};
+  return {spec:{...result.spec,assumptions:[...new Set([...added,...(unresolved??[]),...result.spec.assumptions])].slice(0,20)},
+    text:[result.text,...added].join('\n')};
 }

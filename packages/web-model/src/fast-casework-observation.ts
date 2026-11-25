@@ -18,6 +18,54 @@ type Face = Block['faces'][number];
 type Accessory = FastPerception['accessories'][number];
 type DrawerSite = { block: Block; seat: Accessory; opening: Face; bbox: [number, number, number, number] };
 
+const separateTopRequirements = [
+  /(?:столешниц|козыр[её]к)\p{L}*/iu,
+  /(?:отдельн|настенн|навесн|подвесн)\p{L}*\s+полк\p{L}*/iu,
+  /полк\p{L}*[^.!?;]{0,28}\s+над\s+(?:тумб|комод|шкаф|корпус)\p{L}*|над\s+(?:тумб|комод|шкаф|корпус)\p{L}*[^.!?;]{0,25}\s+полк\p{L}*/iu,
+  /(?:крышк|верхн\p{L}*\s+панел)\p{L}*[^.!?;]{0,25}\s+(?:со?\s+)?(?:свес|вылет|выступ)\p{L}*/iu,
+  /полк\p{L}*\s*[:—–-]?\s*\d+(?:[.,]\d+)?\s*[×xх]\s*\d/iu,
+  /(?:остав|сохран|замен|перемест|увелич|укорот|перекрас)\p{L}*[^.!?;]{0,24}\s+полк\p{L}*/iu,
+];
+
+function separateTopSpecified(brief: string, notes: readonly SourceNote[]) {
+  const written = notes.filter(note => (note.role === 'specification' && (!note.needsOriginal || note.transcribed)) ||
+    (note.role === 'detail' && note.transcribed && !note.needsOriginal)).flatMap(note => [...note.requirements, ...note.layout]);
+  return [brief, ...written].flatMap(line => line.split(/[;\n!?]|\.(?!\d)|,\s*(?:а|но|зато)\s+|,\s*(?=крышк)/iu)).some(line => {
+    if (/(?:без\s+|не\s+(?:добавля|устанавлива|нуж|надо)\p{L}*[^;.!?]{0,140}\s+)(?:(?:отдельн|настенн|навесн|подвесн)\p{L}*\s+)?(?:полк|столешниц|козырьк|свес)\p{L}*/iu.test(line)) return false;
+    return separateTopRequirements.some(requirement => requirement.test(line));
+  });
+}
+
+function isCabinetTopBand(item: Accessory, block: Block) {
+  if (item.kind !== 'shelf' || item.parentId !== block.id || item.pocketId || item.depthQuote ||
+      item.widthMm !== undefined || item.heightMm !== undefined || item.depthMm !== undefined || item.thicknessMm !== undefined) return false;
+  const [left, top, right] = block.bbox;
+  const [a, b, c, d] = item.bbox;
+  const width = span(block.bbox, 0), height = span(block.bbox, 1), band = span(item.bbox, 1);
+  if (band > .085 * height || Math.abs(top - b) > .032 * height || overlap(item.bbox, block.bbox, 1) < .62 * band ||
+      Math.abs(left - a) > .025 * width || Math.abs(right - c) > .025 * width || overlap(item.bbox, block.bbox, 0) < .95 * Math.max(width, c - a)) return false;
+  // A continuous run of closed fronts makes this an enclosure's top edge, rather than an isolated wall shelf.
+  const widths = block.faces.filter(face => face.kind !== 'open' && face.bbox[1] <= top + height * .18 && face.bbox[3] > d)
+    .map(face => [Math.max(left, face.bbox[0]), Math.min(right, face.bbox[2])]).sort((p, q) => p[0] - q[0]);
+  let covered = 0, end = left;
+  for (const [from, to] of widths) {
+    covered += Math.max(0, to - Math.max(from, end));
+    end = Math.max(end, to);
+  }
+  return covered >= width * .72;
+}
+
+function removeRepeatedCabinetTop(layout: FastPerception, brief: string, notes: readonly SourceNote[]) {
+  if (separateTopSpecified(brief, notes)) return;
+  const parents = new Set(layout.accessories.map(item => item.parentId));
+  const duplicated = new Set<string>();
+  for (const block of layout.blocks) {
+    const matches = layout.accessories.filter(item => !parents.has(item.id) && isCabinetTopBand(item, block));
+    if (matches.length === 1) duplicated.add(matches[0].id);
+  }
+  if (duplicated.size) layout.accessories = layout.accessories.filter(item => !duplicated.has(item.id));
+}
+
 const innerDrawer = /внутренн\p{L}*\s+(?:выдвижн\p{L}*\s+)?ящик|ящик\p{L}*\s+за\s+двер|(?:внутри|за\s+двер\p{L}*)[^.!?;\n]{0,35}ящик|internal\s+drawer|drawer\s+behind\s+(?:a\s+)?door/iu;
 const assignedDrawer = /(?:в|для)\s+(?:друг\p{L}*|соседн\p{L}*|отдельн\p{L}*|верхн\p{L}*)\s+(?:секци|отсек|корпус|модул|блок|колонн|шкаф|пенал|тумб)\p{L}*|(?:в|для)\s+(?:модул|корпус|секци|отсек|блок)\p{L}*\s*(?:№|#|\d)|(?:верх|боков)\p{L}*\s+(?:выдвижн\p{L}*\s+)?ящик|ящик\p{L}*[^.!?;\n]{0,22}\s+под\s+(?:столешниц|полк|мойк)\p{L}*/iu;
 
@@ -117,6 +165,7 @@ function groupFingerPullDoors(block: FastPerception['blocks'][number]) {
 export function reconcilePhotoCaseworkLayout(source: FastPerception, brief: string, notes: readonly SourceNote[] = []): FastPerception {
   if (!source.sources.some(image => image.image === source.visualImage && image.role === 'appearance')) return source;
   const layout = structuredClone(source);
+  removeRepeatedCabinetTop(layout, brief, notes);
   const literal = [brief, ...notes.filter(note => note.role === 'specification' && (!note.needsOriginal || note.transcribed)).flatMap(note => note.requirements)];
   const hardware = photoCaseworkHardware(literal);
   const ordered = new Set([hardware.drawers?.count, specifiedStorageInventory(brief, notes).drawers,

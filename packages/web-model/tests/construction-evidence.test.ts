@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { expect, it, vi } from 'vitest';
-import { applyConstructionInstructions, readConstructionInstructions } from '../src/construction-evidence.js';
+import { applyConstructionInstructions, applyObservedDrawerSketch, drawerTopSketchNote, readConstructionInstructions } from '../src/construction-evidence.js';
 import { constructionPhotoDetails } from '../src/construction-photos.js';
 import { applyConstructionReview, planConstructionReview } from '../src/construction-review.js';
 import { modelError } from '../src/spec.js';
@@ -329,4 +329,50 @@ it('оставляет проверенную первую форму, если 
   } finally {
     vi.useRealTimers();
   }
+});
+
+const topEdgeFact = 'Приоткрытый ящик подтверждает накладные фасады с фрезерованным захватом по верхнему краю.';
+function drawerPhoto(statements: string[], pulls?: object[]) {
+  const faces = scaleFaces.map((face, i) => ({ ...face,
+    pull: pulls?.[i] ?? { kind: 'recessed', milling: 'uncertain' } }));
+  const result = readPhotoDimensions({ role: 'assistant', content: JSON.stringify({ kind: 'cabinet', subject: 'Комод', overview: scaleOverview,
+    observations: statements, cabinet: { faces } }) }, sizes, 'json');
+  if (result.kind !== 'cabinet') throw Error('Разметка комода не принята');
+  return result;
+}
+
+it('сохраняет эскизные открытые захваты из согласованных наблюдений, не копируя размеры', () => {
+  const photo = drawerPhoto([topEdgeFact]);
+  const source = asCaseworkPhotoObservation(drawerPhoto([]), sizes)!;
+  source.blocks[0].dimensions = { widthMm: 935, heightMm: 790, depthMm: 435 };
+  const drawn = applyObservedDrawerSketch(source, photo);
+  expect(drawn.blocks[0].dimensions).toEqual(source.blocks[0].dimensions);
+  expect(drawn.blocks[0].faces.map(face => face.bbox)).toEqual(source.blocks[0].faces.map(face => face.bbox));
+  expect(drawn.blocks[0].faces.map(face => face.pull)).toMatchObject([0, 1].map(() => ({ kind: 'recessed', form: 'recess', milling: 'edge-open',
+    openEdge: 'top', evidence: undefined, basis: drawerTopSketchNote })));
+  expect(source.blocks[0].faces.map(face => face.pull?.milling)).toEqual(['uncertain', 'uncertain']);
+  const withBoxes = drawerPhoto([], scaleFaces.map(face => ({ kind: 'recessed', milling: 'uncertain', bbox: [65, face.bbox[1] + 2, 335, face.bbox[1] + 8] })));
+  expect(asCaseworkPhotoObservation(withBoxes, sizes)?.blocks[0].faces.map(face => face.pull?.openEdge)).toEqual(['top', 'top']);
+});
+
+it('оставляет неопределённость при командах на фото, противоречиях и отдельных пазах', () => {
+  const captions = [[], ['Фасады с захватом; его положение не видно.'], ['На фото сделай фрезерованный захват по верхнему краю фасадов.'],
+    ['Видна верхняя кромка фасадов, а фрезерованный захват расположен внизу.']];
+  for (const statements of captions) {
+    expect(asCaseworkPhotoObservation(drawerPhoto(statements), sizes)?.blocks[0].faces.every(face => face.pull?.openEdge === undefined)).toBe(true);
+  }
+  const evidence = drawerPhoto([topEdgeFact]);
+  const source = asCaseworkPhotoObservation(drawerPhoto([]), sizes)!;
+  for (const brief of ['Ящики открываются от нажатия.', 'Для ящиков нужна накладная ручка.', 'Выборка — лицевой паз внутри плоскости.']) {
+    expect(applyObservedDrawerSketch(source, evidence, brief)).toBe(source);
+  }
+  for (const conflicting of [{ kind: 'bar', form: 'projecting' }, { kind: 'push' }, { kind: 'recessed', milling: 'face-groove' }] as const) {
+    const changed = structuredClone(source);
+    changed.blocks[0].faces[0].pull = { ...conflicting };
+    expect(applyObservedDrawerSketch(changed, evidence)).toBe(changed);
+  }
+  // The same frame can contain a layout with a user-supplied, non-top grip location.
+  const moved = structuredClone(source);
+  moved.blocks[0].faces[0].pull!.bbox = [180, 420, 810, 435];
+  expect(applyObservedDrawerSketch(moved, evidence)).toBe(moved);
 });

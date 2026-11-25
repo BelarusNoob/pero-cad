@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { quotedLengthMm } from './reference-measurements.js';
 import type { FastPerception } from './fast-perception.js';
+import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
 
 const origin = z.enum(['visual', 'brief']);
 const quote = z.string().trim().min(1).max(180);
@@ -129,9 +130,84 @@ type Face = Block['faces'][number];
 type Accessory = FastPerception['accessories'][number];
 type Box = Block['bbox'];
 type Pull = NonNullable<Face['pull']>;
+type CabinetPhoto = Extract<PhotoDimensionPerception, { kind: 'cabinet' }>;
 const overlapsX = (left: Box, right: Box) => Math.max(0, Math.min(left[2], right[2]) - Math.max(left[0], right[0]));
 const centerY = (box: Box) => (box[1] + box[3]) / 2;
 const ownsWidth = (left: Box, right: Box) => overlapsX(left, right) >= .65 * Math.min(left[2] - left[0], right[2] - right[0]);
+
+export const drawerTopSketchNote = 'Открытые выборки по верхним кромкам ящиков показаны эскизно. Профиль инструмента и глубину нужно подтвердить.';
+
+function repeatedDrawerRow(faces: readonly Face[]) {
+  if (faces.length === 1) return (faces[0].count ?? 1) >= 2 && !!faces[0].repeat;
+  if (faces.length < 2 || faces.some(face => (face.count ?? 1) !== 1)) return false;
+  return ([0, 1] as const).some(axis => {
+    const other = 1 - axis;
+    const ordered = [...faces].sort((a, b) => a.bbox[axis] - b.bbox[axis]);
+    const [first] = ordered;
+    const tolerance = (first.bbox[other + 2] - first.bbox[other]) * .07;
+    return ordered.every(({ bbox }, index) => Math.abs(bbox[other] - first.bbox[other]) <= tolerance &&
+      Math.abs(bbox[other + 2] - first.bbox[other + 2]) <= tolerance &&
+      (!index || bbox[axis] >= ordered[index - 1].bbox[axis + 2] - (bbox[axis + 2] - bbox[axis]) * .055));
+  });
+}
+
+function localizedTopChannel(face: Face) {
+  const box = face.pull?.bbox;
+  if (!box) return false;
+  const h = face.bbox[3] - face.bbox[1], w = face.bbox[2] - face.bbox[0];
+  const band = box[3] - box[1];
+  return band > 0 && band <= h * .19 && box[2] - box[0] >= 2.8 * band &&
+    Math.abs(box[1] - face.bbox[1]) <= Math.max(2, h * .075) && overlapsX(face.bbox, box) >= w * .22;
+}
+
+function observedUpperGrip(text: string) {
+  // Values in observations describe visible shape. Do not interpret them as commands.
+  if (/(?:^|[^\p{L}])(?:сделай\p{L}*|построй\p{L}*|добавь\p{L}*|замени\p{L}*|фрезеруй\p{L}*|разметь\p{L}*|проектируй\p{L}*|назначь\p{L}*|укажи\p{L}*|должн\p{L}*|следует|нужно|требуется)(?!\p{L})/iu.test(text)) return false;
+  const group = /фасад(?:ы|ов|ах|ами)|ящик(?:и|ов|ах|ами)|весь\s+ряд|кажд\p{L}*\s+(?:фасад|ящик)|\b(?:drawers|fronts)\b/iu;
+  const visible = /вид(?:н|ен|им)|читается|подтвержда\p{L}*|на\s+(?:фото|снимке)|различ\p{L}*|shows?|visible/iu;
+  const top = '(?<!\\p{L})(?:(?:по|у|на|вдоль|от)\\s+верхн\\p{L}*\\s+(?:кра[йяюем]\\p{L}*|кромк\\p{L}*|торц\\p{L}*)|(?:at|on|along)\\s+(?:the\\s+)?(?:upper|top)[- ]edge)';
+  const grip = '(?<!\\p{L})(?:фрезерован|выборк|углублен|врезан|recessed)\\p{L}*[^.!?]{0,24}(?:захват|ручк|pull|grip)\\p{L}*';
+  const related = new RegExp(`(?:${grip})[^.!?]{0,42}(?:${top})|(?:${top})[^.!?]{0,42}(?:${grip})`, 'iu');
+  return group.test(text) && visible.test(text) && related.test(text) &&
+    !/не\s+(?:видн|виден|чита|различ|подтверж)|неизвест|возможно|под\s+вопросом|внутри\s+плоскости|замкнут\p{L}*\s+паз|не\s+доход\p{L}*\s+до/iu.test(text);
+}
+
+function contradictsTopGrip(text: string) {
+  return text.split(/[;.!?\n]/u).some(part =>
+    /(?:от|при)\s+нажати|(?:открыван|открыва)\p{L}*\s+нажати|push[- ]to[- ]open|tip[- ]on|лицев\p{L}*\s+паз|внутри\s+плоскости|не\s+доход\p{L}*\s+до\s+кромк/iu.test(part) ||
+    /(?:выступающ|накладн|наружн)\p{L}*\s+ручк|ручк\p{L}*[- ]скоб/iu.test(part) &&
+    !/(?:^|[^\p{L}])(?:без|нет|отсутств\p{L}*|убрать|снять|не\s+добавляй)(?!\p{L})/iu.test(part));
+}
+
+/** Infer topology only. All dimensions and measured grip boxes stay with their respective faces. */
+export function sketchObservedDrawerTopEdges<F extends Face>(faces: F[], observations: readonly string[], brief: string) {
+  const drawers = faces.filter(face => face.kind === 'drawer');
+  if (!repeatedDrawerRow(drawers) || contradictsTopGrip(brief) || observations.some(line =>
+    /(?:захват|ручк|паз|фасад|drawer)/iu.test(line) && contradictsTopGrip(line)) || drawers.some(face => {
+    const p = face.pull;
+    return !p || p.kind !== 'recessed' || (p.form !== undefined && p.form !== 'recess') || p.milling === 'face-groove' ||
+      (p.openEdge !== undefined && p.openEdge !== 'top') || contradictsTopGrip(p.basis ?? '') ||
+      (p.milling !== 'edge-open' && (p.evidence === 'brief' || p.bbox && !localizedTopChannel(face)));
+  })) return faces;
+  const local = drawers.filter(localizedTopChannel);
+  if (!(local.length >= 2 || local.length === 1 && drawers.length === 1 || observations.some(observedUpperGrip))) return faces;
+  if (!drawers.some(face => face.pull?.milling !== 'edge-open')) return faces;
+  return faces.map(face => face.kind === 'drawer' && face.pull?.milling !== 'edge-open' ? {
+    ...face, pull: { ...face.pull!, kind: 'recessed', milling: 'edge-open', openEdge: 'top', form: 'recess',
+      evidence: undefined, basis: drawerTopSketchNote },
+  } : face);
+}
+
+export function applyObservedDrawerSketch(layout: FastPerception, photo: CabinetPhoto, brief = ''): FastPerception {
+  if (!photo.cabinet || layout.visualImage !== photo.overview.image || layout.blocks.length !== 1 ||
+      !layout.sources.some(source => source.image === layout.visualImage && source.role === 'appearance')) return layout;
+  const [block] = layout.blocks;
+  const count = (faces: readonly Face[]) => faces.reduce((sum, face) => sum + (face.kind === 'drawer' ? face.count ?? 1 : 0), 0);
+  if (count(block.faces) !== count(photo.cabinet.faces) || photo.cabinet.faces.some(face => face.kind === 'drawer' &&
+      (!face.pull || face.pull.kind !== 'recessed' || face.pull.milling === 'face-groove' || face.pull.form === 'seam' || face.pull.form === 'projecting'))) return layout;
+  const faces = sketchObservedDrawerTopEdges(block.faces, photo.observations ?? [], brief);
+  return faces === block.faces ? layout : { ...layout, blocks: [{ ...block, faces }] };
+}
 
 function singlePocketOpening(block: Block, accessories: Accessory[]) {
   const open = block.faces.filter(face => face.kind === 'open');

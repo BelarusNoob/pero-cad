@@ -49,18 +49,22 @@ function extents(parts: { min: Vec3; max: Vec3 }[], axis: 0 | 1 | 2) {
   return Math.max(...parts.map(p => p.max[axis])) - Math.min(...parts.map(p => p.min[axis]));
 }
 
-/** Physical closed bounds, including moving hardware in its authored closed position. */
-export function closedCaseworkSize(scene: Scene, spec: WebSpec, group: CheckGroup, extras: readonly string[], wholeScene: boolean): Vec3 {
+/** Physical bounds, including hardware in its authored closed position and owned accessories. */
+export function closedCaseworkBounds(scene: Scene, spec: WebSpec, group: CheckGroup, extras: readonly string[], wholeScene: boolean): { min: Vec3; max: Vec3 } {
   if (wholeScene) {
     const { min, max } = local(scene.bounds, group);
-    return [max[0] - min[0], max[1] - min[1], max[2] - min[2]];
+    return { min, max };
   }
   const owned = new Set([...group.blockIds, ...extras]);
   for (const run of spec.sharedRuns ?? []) {
     if (run.kind === 'plinth' && run.moduleIds.every(id => owned.has(id))) owned.add(run.id);
   }
   const parts = [...scene.panels, ...(scene.solids ?? [])].filter(part => owned.has(part.moduleId)).map(part => local(part, group));
-  return [extents(parts, 0) ?? 0, extents(parts, 1) ?? 0, extents(parts, 2) ?? 0];
+  if (!parts.length) throw modelError('MODEL_INVALID', 'Не найдены детали для проверки замкнутого габарита корпуса.');
+  return {
+    min: [0, 1, 2].map(i => Math.min(...parts.map(part => part.min[i]))) as Vec3,
+    max: [0, 1, 2].map(i => Math.max(...parts.map(part => part.max[i]))) as Vec3,
+  };
 }
 
 function readWidths(parts: Datum[], shell: Datum[], left: number, right: number) {

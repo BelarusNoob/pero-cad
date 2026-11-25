@@ -175,4 +175,36 @@ describe('правки конструктивных особенностей к�
         .every((p) => p.milling?.[0].boundary === 'edge-open'),
     ).toBe(true);
   });
+
+  it('сверяет спорный фото-проём с уже определённым отсеком без повторного запроса к модели', async () => {
+    const source: CaseworkInput = {
+      brief: 'Шкаф с открытой секцией под шпон дуба. LED 3000 К.',
+      requestText: 'Габариты изделия 1200 × 2000 × 420 мм.',
+      layout: {
+        visualImage: 1, sources: [{image: 1, role: 'appearance'}],
+        blocks: [{id: 'hall', name: 'Шкаф', kind: 'cabinet', bbox: [50,50,950,950], faces: [
+          {kind:'door',bbox:[50,50,600,950]}, {kind:'open',bbox:[600,50,950,780]},
+          {kind:'drawer',bbox:[600,790,950,950],pull:{kind:'push'}},
+        ], pockets:[{id:'p',shape:'inset',opening:[625,390,925,530]}]}],
+        accessories:[
+          {id:'lamp',parentId:'hall',kind:'light',bbox:[628,389,925,397],pocketId:'p'},
+          {id:'pad',parentId:'hall',kind:'seat',bbox:[610,730,940,778],projection:'flush'},
+        ],
+      },
+    };
+    const observed=structuredClone(source.layout);
+    observed.blocks[0].pockets=[{id:'bad1',shape:'inset',opening:[100,120,350,300]},
+      {id:'bad2',shape:'inset',opening:[240,140,480,330]}];
+    const read=vi.fn().mockResolvedValue(observed);
+    const result=await editCaseworkConstruction({caseworkSource:source,current:compileFastCasework(source).spec,history:[],
+      images:[{source:'project',mimeType:'image/png',data:''}],
+      text:'Исправь по исходному фото. Шкаф подвесной, без цоколя. Ниша утоплена в двойной стенке, сиденье доходит до её передней плоскости.'},read);
+    expect(read).toHaveBeenCalledTimes(1);
+    if(result?.kind!=='propose')throw Error(result?.text);
+    const scene=compileScene(result.spec);
+    expect(scene.bounds.min[1]).toBeGreaterThan(0);
+    expect(scene.panels.some(p=>p.name==='Передняя стенка кармана')).toBe(true);
+    expect(scene.panels.some(p=>p.name==='Нижний откос кармана')).toBe(true);
+    expect(scene.bounds.max[2]-scene.bounds.min[2]).toBeCloseTo(420,2);
+  });
 });
