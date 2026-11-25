@@ -29,3 +29,38 @@ export function printedSheetStock(description: string, allowed: readonly string[
     stockKind(item.name.toLowerCase()) === stock && tones.every(tone => tone.test(item.name.toLowerCase())));
   if (matches.length === 1) return matches[0].id;
 }
+
+export type PhotoMaterialSchedule = {
+  veneeredFronts: boolean;
+  veneeredOpen: boolean;
+  enamelFronts: boolean;
+  carcassBrands: string[];
+  matchingDecor?: string;
+  ral?: string;
+};
+
+const oakVeneer = /шпон\p{L}*\s+(?:натуральн\p{L}*\s+)?дуб\p{L}*|дубов\p{L}*\s+(?:натуральн\p{L}*\s+)?шпон\p{L}*|oak\s+veneer/iu;
+const openMarker = /(?:открыт\p{L}*\s+(?:часть|секци\p{L}*|отсек\p{L}*)|ниш\p{L}*)\s*[:—–-]?\s*/iu;
+
+export function photoMaterialSchedule(lines: readonly string[]): PhotoMaterialSchedule {
+  const evidence = lines.join('\n').normalize('NFKC').replaceAll('ё', 'е');
+  const open = [...evidence.split(/[;\n.]/u).flatMap(line => {
+    const marker = openMarker.exec(line);
+    return marker ? [line.slice(marker.index + marker[0].length).split(/(?<!\p{L})(?:корпус|фасады|ручки|фурнитура)(?!\p{L})/iu)[0]] : [];
+  })];
+  const main = evidence.split(/[;\n.]/u).map(line => line.split(openMarker)[0])
+    .filter(line => /фасад|створ|двер[ьи]|drawer fronts?/iu.test(line));
+  const rails = new Set<string>();
+  for (const line of evidence.split(/[;\n.]/u)) {
+    if (!/корпус|внутренн\p{L}*\s+лдсп/iu.test(line)) continue;
+    const core = line.split(/(?<!\p{L})фасад\p{L}*|петли|фурнитура/iu)[0];
+    if (/экстраверт|extraver[tc]/iu.test(core)) rails.add('Экстраверт');
+    if (/кроноспан|kronospan/iu.test(core)) rails.add('Кроноспан');
+  }
+  const colors = [...new Set([...evidence.matchAll(/\bRAL\s*([1-9]\d{3})(?!\d)/giu)].map(match => match[1]))];
+  const matchingDecor = /(?:цвет|тонировк\p{L}*)\s+(?:под|в\s+тон)\s+(?:ЛДСП\s+)?((?:Egger|Эггер)\s+(?:дуб\s+)?[\p{L}\d-]+)(?=\s|[,.!?;]|$)/iu.exec(evidence)?.[1];
+  return { veneeredFronts: main.some(line => oakVeneer.test(line) && !/без\s+шпона|вместо\s+шпона/iu.test(line)),
+    veneeredOpen: open.some(line => oakVeneer.test(line)),
+    enamelFronts: main.some(line => /эмал\p{L}*|\bRAL\b|enamel/iu.test(line) && !/без\s+эмали|вместо\s+эмали/iu.test(line)),
+    carcassBrands: [...rails], ...(matchingDecor && { matchingDecor }), ...(colors.length === 1 && { ral: colors[0] }) };
+}

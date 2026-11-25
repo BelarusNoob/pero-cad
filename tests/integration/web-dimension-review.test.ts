@@ -225,6 +225,38 @@ describe.skipIf(!connectionString)('подтверждение версиони�
     expect(exports).not.toHaveBeenCalled();
   });
 
+  it('заменяет неподходящую подтверждённую версию и строит единожды по исправленной карточке', async () => {
+    planner.mockImplementation(async input => {
+      if (input.dimensionReview?.action !== 'confirm') return suggestion(600);
+      const supplied = input.dimensionReview.draft?.groups[0].dimensions[0].valueMm;
+      if (supplied === 600) return { ...suggestion(710), text: 'Ширина 600 мм не вмещает выбранные детали. Предлагаю 710 мм.' };
+      return { kind: 'propose', text: 'Готова редакция шириной 710 мм.', spec: fixtureSpec(710) };
+    });
+    exports.mockClear();
+    const project = await create();
+    const original = await send(project, { text: 'Собери шкаф с предполагаемыми габаритами.' });
+    expect(original.statusCode).toBe(202);
+    const originalId = original.json().turn.id;
+    const proposed = proposal(await wait(project, originalId, 'clarify'), originalId);
+    const first = await send(project, { ...address(proposed.id, 1, 'confirm'), text: 'Да, построить.' });
+    expect(first.statusCode).toBe(202);
+    const attempt = first.json().turn.id;
+    const response = await wait(project, attempt, 'clarify');
+    expect(response.revisions).toHaveLength(0);
+    expect(proposal(response, originalId).state).toBe('superseded');
+    expect(proposal(response, attempt)).toMatchObject({ id: proposed.id, version: 2, state: 'pending' });
+    expect((await send(project, address(proposed.id, 1, 'confirm'))).statusCode).toBe(409);
+    expect(exports).not.toHaveBeenCalled();
+
+    const corrected = await send(project, address(proposed.id, 2, 'confirm'));
+    expect(corrected.statusCode).toBe(202);
+    const final = await wait(project, corrected.json().turn.id, 'ready');
+    expect(final.revisions).toHaveLength(1);
+    expect(final.revisions[0].dimensionProvenance).toMatchObject({ id: proposed.id, version: 2 });
+    expect(final.revisions[0].scene.bounds.max[0]).toBe(710);
+    expect(exports).toHaveBeenCalledTimes(1);
+  });
+
   it('после сбоя экспорта повторяет тот же подтверждённый ход и ту же версию', async () => {
     planner.mockImplementation(async input => input.dimensionReview?.action === 'confirm'
       ? { kind: 'propose', text: 'Принято.', spec: fixtureSpec(input.dimensionReview.draft!.groups[0].dimensions[0].valueMm) }

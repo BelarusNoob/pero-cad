@@ -8,6 +8,7 @@ import {
 } from '../src/photo-dimension-perception.js';
 import { proposePhotoEnvelope, rectifyPhotoQuad } from '../src/photo-dimension-scale.js';
 import { refinePartitionPhotoEvidence } from '../src/photo-partition-evidence.js';
+import { cropPhotoScale } from '../src/photo-dimension-crop.js';
 import type { WebTurnInput } from '../src/planner.js';
 import type { SourceNote } from '../src/reference-context.js';
 import { compileScene } from '../src/scene.js';
@@ -109,8 +110,10 @@ describe('Фото и ориентиры согласования размеро
     expect(call).toHaveBeenCalledTimes(2);
     expect(call.mock.calls[1][0].forceTool).toBe(recognizer);
     expect(result.kind).toBe('partition');
-    expect(() => readPhotoDimensions({ role: 'assistant', content: JSON.stringify({ ...observed(), sources: roles.slice(1) }) }, sizes,
-      'json')).toThrow(/ориентиры/);
+    const missingRole = readPhotoDimensions({ role: 'assistant', content: JSON.stringify({ ...observed(), sources: [roles[1]] }) }, sizes, 'json');
+    expect(missingRole.sources).toEqual([{ image: 1, role: 'appearance' }, roles[1], { image: 3, role: 'other' }]);
+    expect(() => readPhotoDimensions({ role: 'assistant', content: JSON.stringify({ ...observed(), kind: 'unrecognized' }) }, sizes,
+      'json')).toThrow(/наблюдение по фотографии/u);
   });
 
   it('однократно использует инструмент после MODEL_INVALID без полей от транспорта', async () => {
@@ -179,6 +182,139 @@ describe('Фото и ориентиры согласования размеро
       cabinet: { faces: [{ kind: 'door' as const, bbox: [100, 120, 400, 720] as [number, number, number, number], count: 2,
         repeat: 'x' as const }] } };
     expect(asCaseworkPhotoObservation(p, sizes)?.blocks[0]).toMatchObject({ bbox: [100, 100, 400, 600], faces: [{ count: 2, repeat: 'x' }] });
+  });
+
+  it('сохраняет корпус, ниши, фрезерованные захваты и реальные привязки без масштаба', async () => {
+    const raw = { kind: 'cabinet', subject: 'Шкаф с открытой секцией',
+      overview: { image: '№1', quad: [[450, 100], [450, 900], [100.2, 900], ['100', '100']], framing: 'full', pose: 'front' },
+      detail: { image: 2, quad: [[0, 0], [490, 1000], [0, 1000], [0, 0]], framing: 'partial' },
+      cabinet: { faces: [{ kind: 'door', bbox: [100, 100, 330, 900], count: '2', repeat: 'horizontal',
+        pull: { kind: 'recessed', bbox: [210, 480, 215, 800] }, finish: 'эмаль' },
+      { kind: 'open', bbox: [330, 100, 450, 780], finish: 'шпон' },
+      { kind: 'drawer', bbox: [330, 780, 450, 900], pull: { kind: 'push' } }],
+      accessories: [{ id: 'niche_hooks', kind: 'hooks', bbox: [340, 310, 440, 350], count: '3', finish: 'дуб' },
+        { id: 'niche-light', kind: 'light', bbox: [330, 550, 450, 552] },
+        { id: 'niche-seat', kind: 'seat', bbox: [330, 766, 450, 780], finish: 'серая ткань' }] },
+      anchors: [{ id: 'a', kind: 'door', image: 8, quad: square(1, 1, 30, 30), plane: 'coplanar' }] };
+    const call = vi.fn<StepContext['call']>().mockResolvedValue({ role: 'assistant', content: JSON.stringify(raw) });
+    const result = await perceivePhotoDimensions(photoInput(), { session: 'qa', deadline: Infinity, call }, { imageSizes: sizes });
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(result).toMatchObject({ kind: 'cabinet', overview: { image: 1, quad: square(100, 100, 350, 800) }, anchors: [] });
+    expect(result.detail).toBeUndefined();
+    const layout = asCaseworkPhotoObservation(result, sizes);
+    expect(layout?.blocks[0].faces).toMatchObject([{ kind: 'door', count: 2, repeat: 'x', pull: { kind: 'recessed' } },
+      { kind: 'open', finish: 'шпон' }, { kind: 'drawer', pull: { kind: 'push' } }]);
+    expect(layout?.accessories).toMatchObject([{ kind: 'hooks', count: 3, parentId: 'photo-cabinet' }, { kind: 'light' }, { kind: 'seat' }]);
+  });
+
+  it('принимает точный масштабный предмет на указанном кадре, не объявляя его соплоскостным', () => {
+    const raw = { observation: { kind: 'cabinet', subject: 'Тумба', coordinateSpace: 'normalized-1000',
+      overview: { bbox: [200, 400, 800, 950], framing: 'full', pose: 'front' },
+      anchors: [{ id: 'kettle_1', kind: 'other', label: 'Чайник', quad: square(315, 270, 120, 130),
+        plane: 'different', relation: 'on-product', basis: 'Стоит сверху, ручка видна.',
+        size: { widthMm: '150', heightMm: '300.0', source: 'signed' } }],
+      cabinet: { faces: Array.from({ length: 4 }, (_, index) => ({ kind: 'drawer', bbox: [210, 420 + 130 * index, 790, 550 + 130 * index] })) } } };
+    const result = readPhotoDimensions({ role: 'assistant', content: '```json ' + JSON.stringify(raw) + ' ```' }, [{ width: 650, height: 680 }], 'json');
+    expect(result).toMatchObject({ kind: 'cabinet', overview: { image: 1, quad: square(130, 272, 390, 374) },
+      anchors: [{ label: 'Чайник', relation: 'on-product', plane: 'different', size: { widthMm: 150, heightMm: 300, source: 'signed' } }] });
+    expect(asCaseworkPhotoObservation(result, [{ width: 650, height: 680 }])?.blocks[0].faces).toHaveLength(4);
+  });
+
+  it('сохраняет произвольный именованный отрезок, цитату и реальное ребро даже для другой мебели', () => {
+    const raw = { kind: 'other', subject: 'Письменный стол',
+      overview: { image: 1, bbox: [100, 270, 800, 800], framing: 'full', pose: 'oblique' },
+      anchors: [{ image: 1, label: 'Лист бумаги', relation: 'on-product', plane: 'coplanar', basis: 'На рабочей поверхности.',
+        span: { from: { x: '410.0', y: '285' }, to: [530, 288], axis: 'width', projection: 'front-parallel',
+          source: 'user', valueMm: '210', quote: 'лист А4' } },
+      { id: 'tile-seam', kind: 'other', image: 2, label: 'Квадратная облицовочная плитка', relation: 'adjacent',
+        basis: 'Соседние видимые швы.', span: { from: [100, 200], to: [200, 201], axis: 'width', projection: 'uncertain',
+          source: 'typical', valueMm: 300, basis: 'Эскизный номинал плитки видимого формата.' } },
+      { id: 'bad-span', kind: 'other', image: 3, span: { from: [700, 200], to: [900, 200], axis: 'length' } }],
+      productEdges: [{ image: 1, axis: 'depth', from: [110, 310], to: [220, 255], projection: 'foreshortened',
+        valueMm: '725', quote: '0,725 м', axisInferred: true },
+        { image: 4, axis: 'width', from: [110, 310], to: [220, 310], projection: 'front-parallel' },
+        { image: 1, axis: 'height', from: [110, 310], to: [110, 310], projection: 'front-parallel' }] };
+    const result = readPhotoDimensions({ role: 'assistant', content: JSON.stringify(raw) }, sizes, 'json');
+    expect(result).toMatchObject({ kind: 'other', overview: { image: 1 }, anchors: [
+      { id: 'photo-anchor-1', kind: 'other', label: 'Лист бумаги', relation: 'on-product', plane: 'unknown',
+        span: { from: [410, 285], axis: 'width', source: 'user', valueMm: 210, quote: 'лист А4' } },
+      { image: 2, span: { source: 'typical', valueMm: 300, projection: 'uncertain' } },
+    ], productEdges: [{ image: 1, axis: 'depth', projection: 'foreshortened', valueMm: 725, quote: '0,725 м', axisInferred: true }] });
+    expect(result.anchors?.[0].quad).toBeUndefined();
+    expect(result.anchors).toHaveLength(2);
+    expect(result.productEdges).toHaveLength(1);
+    expect(asCaseworkPhotoObservation(result, sizes)).toBeUndefined();
+  });
+
+  it('не нормализует закадровую разметку без явных координат и возвращает честное недостающее наблюдение', async () => {
+    const bad = { kind: 'cabinet', subject: 'Шкаф', overview: { image: 1, quad: square(350, 200, 450, 380) },
+      cabinet: { faces: [{ kind: 'door', bbox: [350, 200, 800, 580], count: 2 }] } };
+    const imageSizes = [{ width: 600, height: 650 }];
+    const input = { ...photoInput(), images: photoInput().images.slice(0, 1) };
+    const reread = modelError('MODEL_INVALID', 'Unverified response');
+    const call = vi.fn<StepContext['call']>().mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify(bad) }).mockRejectedValueOnce(reread);
+    const result = await perceivePhotoDimensions(input, { session: 'qa', deadline: Infinity, call }, { imageSizes });
+    expect(result).toMatchObject({ kind: 'other', subject: 'Шкаф', recognizedKind: 'cabinet', unresolved: 'overview' });
+    expect(result.overview).toBeUndefined();
+    expect(asCaseworkPhotoObservation(result, imageSizes)).toBeUndefined();
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(call.mock.calls[1][0].forceTool).toBe(recognizer);
+    expect(JSON.stringify(call.mock.calls[1][0].messages)).toContain('Сверь исходный номер и углы');
+  });
+
+  it.each(['found', 'unavailable', 'known-product'] as const)('проверяет названный ориентир, сохраняя уже прочитанную форму: %s', async mode => {
+    const text = (mode === 'known-product' ? 'Высота шкафа 2100 мм. ' : '') +
+      'Оцени размеры шкафа. Возьми кружку в кадре как ориентир.';
+    const base = { kind: 'cabinet', subject: 'Шкаф', overview: { image: 1, quad: square(100, 300, 530, 600),
+      pose: 'front', framing: 'full' }, cabinet: { faces: [{ kind: 'door', bbox: [100, 300, 630, 900] }] },
+    anchors: [{ id: 'cup', label: 'Кружка', image: 1, kind: 'other', relation: 'on-product', plane: 'different',
+      quad: square(325, 250, 60, 50), basis: 'Предмет стоит сверху.' }] };
+    const call = vi.fn<StepContext['call']>().mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify(base) });
+    const fallback = { kind: 'other', subject: 'Читается видимый край кружки', anchors: [{ ...base.anchors[0],
+      span: { from: [345, 252], to: [346, 297], axis: 'height', projection: 'front-parallel', valueMm: 95, source: 'typical',
+        basis: 'Принята высота типовой питьевой кружки для эскиза.' } }] };
+    if (mode === 'found') call.mockResolvedValueOnce({ role: 'assistant', tool_calls: [{ id: 'scale', type: 'function',
+      function: { name: recognizer, arguments: JSON.stringify(fallback) } }] });
+    else call.mockRejectedValueOnce(modelError('PROVIDER_TIMEOUT', 'Модель не успела ответить.'));
+    const result = await perceivePhotoDimensions(photoInput(text), { session: 'qa', deadline: Infinity, call }, { imageSizes: sizes });
+    expect(result).toMatchObject({ kind: 'cabinet', overview: base.overview, cabinet: { faces: base.cabinet.faces } });
+    expect(call).toHaveBeenCalledTimes(mode === 'known-product' ? 1 : 2);
+    if (mode !== 'known-product') {
+      expect(JSON.stringify(call.mock.calls[1][0].messages)).toContain('Пересмотри только названный ориентир');
+      expect(JSON.stringify(call.mock.calls[1][0].messages).match(/"type":"image_url"/g)).toHaveLength(3);
+    }
+    if (mode === 'found') expect(result.anchors?.[0].span).toMatchObject({ valueMm: 95, source: 'typical' });
+    expect(result.scaleUnresolved).toBe(mode === 'unavailable' ? true : undefined);
+  });
+
+  it('снимает предположительный размах группы и увеличивает исходный участок с обратной привязкой пикселей', async () => {
+    const group = { id: 'cups', kind: 'other', image: 2, label: 'Кружки', relation: 'adjacent', plane: 'different',
+      basis: 'Три кружки по 80 мм каждая, с промежутками.',
+      span: { from: [100, 110], to: [250, 110], axis: 'width', projection: 'front-parallel', valueMm: 240, source: 'typical' },
+      size: { widthMm: 240, source: 'typical' } };
+    const result = readPhotoDimensions({ role: 'assistant', content: JSON.stringify({ kind: 'other', subject: 'Стол', anchors: [group] }) }, sizes, 'json');
+    const sample = result.anchors?.[0];
+    expect(sample?.span).toMatchObject({ from: [100, 110], to: [250, 110] });
+    expect(sample?.span?.valueMm).toBeUndefined();
+    expect(sample?.size).toBeUndefined();
+    const input = photoInput();
+    input.images[1].data = (await sharp({ create: { width: 500, height: 1100, channels: 3, background: '#e9a676' } })
+      .png().toBuffer()).toString('base64');
+    const crop = await cropPhotoScale(input, sample!, sizes[1]);
+    expect(crop?.sourceImage).toBe(2);
+    expect(crop?.size).toEqual({ width: 744, height: 216 });
+    expect(crop?.restore({ ...sample!, image: 1, span: { ...sample!.span!, from: [72, 108], to: [672, 108] } }))
+      .toMatchObject({ image: 2, relation: 'adjacent', span: { from: [100, 110], to: [250, 110] } });
+  });
+
+  it('оставляет продольный размер соседнего предмета неопределённым до фактической меры', () => {
+    const adjacent = { id: 'bottle', kind: 'other', image: 1, label: 'Бутылка', relation: 'adjacent', plane: 'different',
+      basis: 'Предмет находится рядом с корпусом.', span: { from: [300, 350], to: [365, 353], axis: 'length',
+        projection: 'front-parallel', source: 'typical', valueMm: 280 } };
+    const explicit = { ...adjacent, id: 'length', span: { ...adjacent.span, source: 'user', quote: '28 см вдоль линейки' } };
+    const raw = { kind: 'other', subject: 'Стол', anchors: [adjacent, explicit] };
+    const result = readPhotoDimensions({ role: 'assistant', content: JSON.stringify(raw) }, sizes, 'json');
+    expect(result.anchors?.map(item => item.span?.projection)).toEqual(['uncertain', 'front-parallel']);
   });
 
   it('по световым пятнам совмещает сферы с колонками из вставок', async () => {

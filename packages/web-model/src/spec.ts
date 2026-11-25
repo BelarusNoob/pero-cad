@@ -429,6 +429,8 @@ const materials: Material[] = [
     color: '#353d40', thickness: 0, unit: 'м²' },
   { id: 'component-light-diffuser', name: 'Светорассеиватель LED', kind: 'component',
     color: '#fce1b0', thickness: 0, unit: 'м²' },
+  { id: 'component-upholstery-neutral', name: 'Мягкое сиденье, обивка и наполнение по согласованию', kind: 'component',
+    color: '#8d8579', thickness: 0, unit: 'м²' },
   { id: 'worktop-quartz-light-20', name: 'Кварцевый агломерат светлый 20 мм', kind: 'board',
     color: '#ddd1bf', thickness: 20, unit: 'м²' },
   { id: 'worktop-quartz-travertine-light-20', name: 'Кварцевый агломерат «Светлый травертин» 20 мм', kind: 'board',

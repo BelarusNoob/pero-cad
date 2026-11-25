@@ -4,6 +4,7 @@ import type { DimensionedView } from './fast-drawing.js';
 import type { SourceNote } from './reference-context.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 import { refineSlatAppearance } from './fast-appearance-slats.js';
+import { refinePhotographicHookRows } from './fast-appearance-hooks.js';
 
 type Box=[number,number,number,number];
 type Block=FastPerception['blocks'][number];
@@ -293,6 +294,73 @@ function matchMirrorFinish(layout:FastPerception,p:Pixels,notes:readonly SourceN
   }
 }
 
+/** Split a repeated drawer annotation only when the expected number of long photographic seams is visible. */
+function splitPhotographicDrawerStack(block: Block, p: Pixels, whole: Box) {
+  const singleColumn = block.faces.length > 1 && block.faces.length <= 12 && block.faces.every(face =>
+    face.kind === 'drawer' && (face.count ?? 1) === 1 && !face.pull?.bbox);
+  const faces = [...block.faces].sort((a, b) => a.bbox[1] - b.bbox[1]);
+  const stack = singleColumn && faces.every((face, i) => (!i || Math.abs(face.bbox[1] - faces[i - 1].bbox[3]) < 30) &&
+    Math.abs(face.bbox[0] - faces[0].bbox[0]) < 28 && Math.abs(face.bbox[2] - faces[0].bbox[2]) < 28);
+  const annotations: Block['faces'] = stack ? [{ ...faces[0], count: faces.length, repeat: 'y', bbox: union(faces.map(face => face.bbox)) }] : block.faces;
+  const refined = annotations.flatMap(face => {
+    const count = face.count ?? 1;
+    if (face.kind !== 'drawer' || count < 2 || count > 12 || face.repeat !== 'y' || face.pull?.bbox) return [face];
+    const box = coordinates(face.bbox, p, true), w = span(box, 0), h = span(box, 1);
+    const row = h / count;
+    if (w < 50 || row < 18) return [face];
+    const center = (box[1] + box[3]) / 2, y1 = center - h * .32, y2 = center + h * .32;
+    const broad = w > span(whole, 0) * .72;
+    const [edgeLeft, edgeRight] = broad ? [whole[0], whole[2]] : [box[0], box[2]];
+    const innerLeft = strongest(p, 0, edgeLeft + w * .025, edgeLeft + w * .16, y1, y2, 10);
+    const innerRight = strongest(p, 0, edgeRight - w * .16, edgeRight - w * .025, y1, y2, 10);
+    const hasFrame = innerLeft !== undefined && innerRight !== undefined && innerRight - innerLeft > w * .65 &&
+      Math.abs((innerLeft - whole[0]) - (whole[2] - innerRight)) < w * .085;
+    const left = hasFrame ? innerLeft : box[0], right = hasFrame ? innerRight : box[2];
+    const from = left + (right - left) * .10, to = right - (right - left) * .10;
+    const margin = Math.max(9, row * .41), candidates: { y: number; score: number }[] = [];
+    for (let y = Math.ceil(box[1] + margin); y <= box[3] - margin; y++) {
+      const edge = seam(p, 1, y, from, to);
+      if (edge.coverage >= .66 && edge.strength >= 16) candidates.push({ y, score: edge.coverage * edge.strength });
+    }
+    const seams: number[] = [];
+    for (const edge of candidates.sort((a, b) => b.score - a.score))
+      if (seams.every(y => Math.abs(y - edge.y) > margin * .9)) seams.push(edge.y);
+    if (seams.length !== count - 1) return [face];
+    const top = hasFrame ? strongest(p, 1, box[1] + 4, box[1] + Math.min(row * .34, 25), from, to, 16) ?? box[1] : box[1];
+    const reachesBottom = !block.dimensions?.plinthMm && broad && whole[3] > box[3] && whole[3] - box[3] < h * .16 &&
+      strongest(p, 1, Math.max(seams[0] + margin, box[3] - 4), whole[3] - 6, from, to, 14) === undefined;
+    const dividers = [top, ...seams.sort((a, b) => a - b), reachesBottom ? whole[3] : box[3]];
+    const heights = dividers.slice(1).map((y, i) => y - dividers[i]);
+    if (Math.min(...heights) < row * .32 || !hasFrame && Math.max(...heights) - Math.min(...heights) < row * .12) return [face];
+    return heights.map((_, i) => ({ ...(stack ? faces[i] : face), count: 1, repeat: undefined,
+      bbox: coordinates([left, dividers[i], right, dividers[i + 1]], p, false) }));
+  });
+  if (!stack || refined.length === faces.length) block.faces = refined;
+}
+
+/** Refine the bottom edge shared by two observed facade functions across one composition. */
+function photographicClosureBottom(block: Block, p: Pixels, bounds: Box) {
+  if (block.dimensions?.plinthMm !== undefined || !block.faces.some(face => face.kind === 'open')) return;
+  const w = span(bounds, 0), h = span(bounds, 1);
+  const doors = block.faces.filter(face => face.kind === 'door').map(face => coordinates(face.bbox, p, true))
+    .filter(box => box[3] >= bounds[3] - h * .07);
+  const drawers = block.faces.filter(face => face.kind === 'drawer').map(face => coordinates(face.bbox, p, true))
+    .filter(box => box[3] >= bounds[3] - h * .07);
+  if (!doors.length || !drawers.length) return;
+  const a = union(doors), b = union(drawers);
+  const common = Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]));
+  if (common > w * .04 || span(a, 0) + span(b, 0) - common < w * .76 || Math.min(span(a, 0), span(b, 0)) < w * .14) return;
+  const sample = (box: Box, at: number) => seam(p, 1, at, box[0] + span(box, 0) * .1, box[2] - span(box, 0) * .1);
+  let best: number | undefined, score = 0;
+  for (let y = Math.ceil(bounds[3] - h * .105); y <= bounds[3] - h * .017; y++) {
+    const left = sample(a, y), right = sample(b, y);
+    if (Math.min(left.coverage, right.coverage) < .78 || Math.min(left.strength, right.strength) < 14) continue;
+    const strength = Math.sqrt(left.coverage * left.strength * right.coverage * right.strength);
+    if (strength >= 23 && strength > score) { best = y; score = strength; }
+  }
+  if (best !== undefined) block.observedClosureBottom = Math.round(best * 1000 / p.height);
+}
+
 export async function refineFacadeLayout(source:FastPerception, image:Buffer, views:readonly DimensionedView[], notes:readonly SourceNote[]) {
   const layout=structuredClone(source), raster=await sharp(image,{limitInputPixels:40_000_000}).rotate().resize({
     width:1500,height:1300,fit:'inside',withoutEnlargement:true}).removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true});
@@ -336,6 +404,10 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
       if(face.pull?.bbox){const better=refitPull(p,measured,coordinates(face.pull.bbox,p,true));if(better)face.pull.bbox=coordinates(better,p,false);}
     }
     block.faces.push(...extra);
+    if (!views.length) {
+      splitPhotographicDrawerStack(block, p, bounds);
+      photographicClosureBottom(block, p, bounds);
+    }
     if(view)alignMeasuredFaceWidths(block,view,p,bounds);
     if(view)alignLowCompartments(block,view,p,bounds);
     const wall=layout.accessories.find(a=>a.parentId===block.id && a.kind==='slats');
@@ -369,5 +441,6 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
       depthMm:observedShelf[1],thicknessMm:observedShelf[2]});
   }
   matchMirrorFinish(layout,p,notes);
+  if (!views.length) refinePhotographicHookRows(layout, p);
   return refineSlatAppearance(layout,p,views,notes);
 }

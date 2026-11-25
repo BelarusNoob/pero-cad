@@ -4,7 +4,7 @@ import type { FastSources } from '../src/fast-sources.js';
 import type { ModelCall, ProviderMessage } from '../src/go.js';
 import type { WebTurnInput } from '../src/planner.js';
 import type { SourceNote } from '../src/reference-context.js';
-import { modelError } from '../src/spec.js';
+import { modelError, webSpecSchema } from '../src/spec.js';
 
 const call = vi.hoisted(() => vi.fn<(input: ModelCall) => Promise<ProviderMessage>>());
 const collect = vi.hoisted(() => vi.fn<(input: WebTurnInput) => Promise<FastSources>>());
@@ -15,6 +15,7 @@ vi.mock('../src/fast-sources.js', async importOriginal => ({
 }));
 vi.mock('../src/planner.js', () => ({ planWebTurn: legacy }));
 import { designWebFurniture } from '../src/design-web-furniture.js';
+import { userBrief } from '../src/reference-context.js';
 import { compileScene } from '../src/scene.js';
 
 const view = { image: 1, widthMm: 640, heightMm: 780, depthMm: 380,
@@ -168,6 +169,152 @@ describe('Рабочий вход конструктора', () => {
       expect(legacy).not.toHaveBeenCalled();
     }
     expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('предлагает размеры всего шкафа после уточнения вместо повторного вопроса о детали', async () => {
+    const [original] = await images();
+    const request = { ...turn('Оцени все детали шкафа.', [{ ...original, source: 'project', sourceImageNumber: 1 }]), history: [
+      { role: 'user' as const, text: 'Сделай шкаф по общему виду. Ручки фрезерованные и без них (от нажатия). Подсветка 3000 К. Шкаф 2400 в высоту.' },
+      { role: 'assistant' as const, text: 'Уточните, какую деталь на общем виде нужно оценить.' },
+    ] };
+    collect.mockResolvedValue({ notes: [], views: [], hints: [], sizes: [{ width: 120, height: 120 }], roles: ['appearance'] });
+    call.mockImplementation(async input => {
+      expect(input.outputValidator?.operation).toBe('furniture_perceive_photo_dimensions');
+      expect(payloads(input).filter(part => part.type === 'image_url')).toHaveLength(1);
+      const message = validated({kind:'cabinet',subject:'Шкаф с открытой нишей',sources:[{image:1,role:'appearance'}],
+        overview:{image:1,quad:[[10,10],[110,10],[110,110],[10,110]],framing:'full',pose:'front'},cabinet:{faces:[
+          {kind:'door',bbox:[10,10,65,110],count:2,repeat:'x'}, {kind:'open',bbox:[65,10,110,90]}, {kind:'drawer',bbox:[65,90,110,110]},
+        ]}});
+      expect(input.outputValidator?.validate(message)).toBe(true);
+      return message;
+    });
+    const result = await designWebFurniture(request);
+    if (result.kind !== 'clarify' || !result.dimensionReview) throw Error(result.text);
+    expect(result.dimensionReview.groups[0].dimensions).toContainEqual(expect.objectContaining({ id:'height', valueMm:2400, source:'user' }));
+    const snapshot = result.dimensionReview.snapshot;
+    expect(snapshot.kind).toBe('casework');
+    expect(snapshot.brief).toContain('Ручки фрезерованные и без них (от нажатия). Подсветка 3000 К.');
+    expect(snapshot.brief).not.toContain('Уточните, какую деталь');
+    if (snapshot.kind === 'casework') expect(snapshot.layout.blocks.flatMap(block => block.faces.map(face => face.kind))).toEqual(['door','open','drawer']);
+    expect(legacy).not.toHaveBeenCalled();
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('дочитывает раскладку по тому же фото, когда известен адресат шкафа, а первичная классификация неоднозначна', async () => {
+    const [original] = await images();
+    collect.mockResolvedValue({ notes: [], views: [], hints: [], sizes: [{ width: 120, height: 120 }], roles: ['appearance'] });
+    call.mockResolvedValueOnce(validated({kind:'other',subject:'Мебель по фото',sources:[{image:1,role:'appearance'}]}));
+    call.mockImplementationOnce(async input => {
+      expect(input.outputValidator?.operation).toBe('furniture_perceive_casework');
+      expect(payloads(input).filter(part => part.type === 'image_url').map(part=>part.image_url?.url)).toEqual(['data:image/png;base64,'+original.data]);
+      return validated({ ...example, visualImage: 1, sources: [{ image:1,role:'appearance' }] });
+    });
+    const result = await designWebFurniture(turn('Сделай шкаф по фото. Оцени ширину и высоту.', [original]));
+    expect(result).toMatchObject({ kind:'clarify', dimensionReview:{snapshot:{kind:'casework'}} });
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it('сообщает, какой части исходного вида не хватает, после одного уточнения разметки', async () => {
+    const [original] = await images();
+    collect.mockResolvedValue({ notes: [], views: [], hints: [], sizes: [{ width: 120, height: 120 }], roles: ['appearance'] });
+    const incomplete={kind:'cabinet',subject:'Шкаф',sources:[{image:1,role:'appearance'}],
+      overview:{image:1,quad:[[10,10],[110,10],[110,110],[10,110]],framing:'full',pose:'front'}};
+    call.mockResolvedValueOnce(validated(incomplete)).mockImplementationOnce(async input => {
+      expect(input.forceTool).toBe('furniture_perceive_photo_dimensions');
+      return { role:'assistant',tool_calls:[{id:'retry-photo',type:'function',function:{name:input.forceTool!,arguments:JSON.stringify(incomplete)}}] };
+    });
+    const result=await designWebFurniture(turn('Сделай шкаф по фото. Оцени размеры.', [original]));
+    expect(result).toMatchObject({kind:'clarify',text:expect.stringContaining('разделить детали')});
+    expect(call).toHaveBeenCalledTimes(2);
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it.each([true,false])('до показа карточки проверяет комплектацию и делает один адресный повтор (%s)', async repaired => {
+    const [original] = await images();
+    collect.mockResolvedValue({ notes:[],views:[],hints:[],sizes:[{width:120,height:120}],roles:['appearance'] });
+    call.mockResolvedValueOnce(validated({kind:'cabinet',subject:'Шкаф',sources:[{image:1,role:'appearance'}],
+      overview:{image:1,quad:[[12,12],[108,12],[108,108],[12,108]],framing:'full',pose:'front'},
+      cabinet:{faces:[{kind:'door',bbox:[12,12,108,108]}]}}));
+    call.mockImplementationOnce(async input => {
+      const initial = payloads(input)[0].text ?? '';
+      const layout = JSON.parse(initial.split('Предыдущие видимые поля:\n')[1]);
+      expect(initial).toContain('Створки по заданию 2');
+      expect(initial).toContain('Требования задания:');
+      expect(payloads(input).filter(part => part.type === 'image_url').map(part=>part.image_url?.url)).toEqual(['data:image/png;base64,'+original.data]);
+      const blocks = layout.blocks.map((block: typeof layout.blocks[number]) => ({ ...block, faces: block.faces.map((face: unknown) =>
+        ({ ...(face as object), ...(repaired && { count:2,repeat:'x' }) })) }));
+      return validated({visualImage:1,coordinates:'normalized-1000',blocks,accessories:[]});
+    });
+    const request=turn('Собери шкаф. Две распашные двери. Оцени размеры по фото.',[original]);
+    const found=await designWebFurniture(request);
+    expect(found.kind).toBe('clarify');
+    expect(call).toHaveBeenCalledTimes(2);
+    if(found.kind!=='clarify')throw Error(found.text);
+    if(!repaired){
+      expect(found.dimensionReview).toBeUndefined();
+      expect(found.text).toContain('Створки по заданию 2');
+      return;
+    }
+    expect(found.dimensionReview).toBeDefined();
+    const built=await designWebFurniture({...request,text:'',images:[],dimensionReview:{action:'confirm',draft:found.dimensionReview}});
+    if(built.kind!=='propose')throw Error(built.text);
+    expect(compileScene(built.spec).motions?.filter(motion=>motion.kind==='door')).toHaveLength(2);
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
+  it('сохраняет первый заказ до выпуска модели и не вносит служебные ответы согласования в задание', () => {
+    const first = 'Построй высокий шкаф 2400 в высоту по общему виду.';
+    const history: WebTurnInput['history'] = [{ role:'user',text:first }];
+    for(let i=0;i<9;i++)history.push({role:'assistant',text:'Нужны детали.'},{role:'user',text:`Материал уточнение ${i}.`});
+    history.push({role:'user',text:'Подготовить согласование размеров.'},{role:'user',text:'Нет, уточнить.'});
+    const brief = userBrief({ ...turn('Оцени по общему виду и не забудь подсветку.'), history });
+    expect(brief.startsWith(first)).toBe(true);
+    expect(brief).not.toMatch(/Нужны детали|Подготовить согласование|Нет, уточнить/u);
+    expect(brief.endsWith('Оцени по общему виду и не забудь подсветку.')).toBe(true);
+  });
+
+  it('для формы вне узких рецептов согласует реальный CAD, а поправку пересчитывает до подтверждения', async () => {
+    const [original] = await images();
+    collect.mockResolvedValue({ notes:[],views:[],hints:[],sizes:[{width:120,height:120}],roles:['appearance'] });
+    const staged = (width: number) => webSpecSchema.parse({version:1,name:'Декоративная подставка',panels:[{
+      id:'surface',name:'Опора со скруглениями',uSize:width,vSize:300,thickness:30,materialId:'board-oak',plane:'xz',outline:'rounded',radius:25,
+    }]});
+    legacy.mockResolvedValueOnce({kind:'propose',text:'Чертёж заполнен.',spec:staged(1200)})
+      .mockResolvedValueOnce({kind:'propose',text:'Размер обновлён.',spec:staged(1250)});
+    call.mockResolvedValueOnce(validated({kind:'other',subject:'Декоративная подставка',sources:[{image:1,role:'appearance'}],
+      overview:{image:1,quad:[[10,10],[110,10],[110,110],[10,110]],framing:'full',pose:'oblique'}}));
+    const initial = { ...turn('Сделай декоративную подставку. Ширина изделия 1200 мм. Оцени остальные габариты.', [original]) };
+    const preview = await designWebFurniture(initial);
+    if(preview.kind!=='clarify'||!preview.dimensionReview)throw Error(preview.text);
+    expect(preview.dimensionReview.snapshot).toMatchObject({kind:'general',extents:[1200,30,300]});
+    expect(preview.dimensionReview.groups[0].dimensions).toContainEqual(expect.objectContaining({id:'width',valueMm:1200,source:'user'}));
+    expect(legacy.mock.calls[0][0].images[0].data).toBe(original.data);
+    expect(legacy.mock.calls[0][0].text).toContain('Ширина изделия 1200 мм');
+
+    const revised=await designWebFurniture({...initial,text:'Ширина 1250 мм.',
+      images:[{...original,source:'project',sourceTurnOffset:1}],dimensionReview:{action:'revise',draft:preview.dimensionReview}});
+    if(revised.kind!=='clarify'||!revised.dimensionReview)throw Error(revised.text);
+    expect(revised.dimensionReview.snapshot).toMatchObject({kind:'general',extents:[1250,30,300]});
+    expect(legacy.mock.calls[1][0].images[0].data).toBe(original.data);
+    expect(legacy.mock.calls[1][0].text).toContain('Ширина изделия 1250 мм');
+
+    const built=await designWebFurniture({...initial,text:'',images:[],dimensionReview:{action:'confirm',draft:revised.dimensionReview}});
+    if(built.kind!=='propose')throw Error(built.text);
+    expect(built.execution).toBe('local-parameters');
+    expect(compileScene(built.spec).bounds.max[0]).toBe(1250);
+    expect(legacy).toHaveBeenCalledTimes(2);
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('не предлагает подтвердить произвольную форму с геометрией, нарушившей явно заданную ось', async () => {
+    const actual = webSpecSchema.parse({version:1,name:'Деталь',panels:[{
+      id:'part',name:'Полотно',plane:'xz',uSize:580,vSize:360,thickness:20,materialId:'board-oak',
+    }]});
+    legacy.mockResolvedValueOnce({kind:'propose',text:'Габарит будто бы точный.',spec:actual});
+    const result=await designWebFurniture(turn('Сделай опору. Ширина изделия 600 мм, оцени высоту и глубину.'));
+    expect(result).toMatchObject({kind:'clarify',text:expect.stringContaining('ширина 600 мм → 580 мм')});
+    expect(result).not.toHaveProperty('dimensionReview');
+    expect(legacy).toHaveBeenCalledTimes(1);
   });
 
   it.each(['Спроектируй круглую тумбу.', 'Создай полноценную угловую кухню.', 'Объясни, какие материалы нужны для шкафа.'])(

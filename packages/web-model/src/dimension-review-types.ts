@@ -2,7 +2,7 @@ import type { DimensionedView } from './fast-drawing.js';
 import type { FastPerception } from './fast-perception.js';
 import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
 import type { SourceNote } from './reference-context.js';
-import type { WebSpec } from './spec.js';
+import type { Vec3, WebSpec } from './spec.js';
 import type { ReviewRecipeSnapshot } from './dimension-recipe.js';
 
 export type DimensionSource = 'measured' | 'estimated' | 'assumed' | 'user';
@@ -29,9 +29,11 @@ export type DimensionBinding =
   | { row: string; kind: 'accessory'; id: string; axis: 'widthMm' | 'heightMm' | 'depthMm' | 'thicknessMm' | 'slatWidthMm' | 'slatPitchMm' };
 export type DimensionReviewSnapshot = Context & (
   | { kind:'partition'; perception:PhotoDimensionPerception }
-  | { kind:'casework'; layout:FastPerception; views:DimensionedView[]; bindings:DimensionBinding[] }
+  | { kind:'casework'; layout:FastPerception; views:DimensionedView[]; bindings:DimensionBinding[];
+      perception?:Extract<PhotoDimensionPerception,{kind:'cabinet'}> }
   | { kind:'component'; spec:WebSpec; bindings:{row:string;partId:string;axis:'uSize'|'vSize'|'thickness'}[] }
-  | { kind:'recipe'; recipe:ReviewRecipeSnapshot }
+  | { kind:'recipe'; recipe:ReviewRecipeSnapshot; perception?:PhotoDimensionPerception }
+  | { kind:'general'; spec:WebSpec; extents:Vec3; perception?:PhotoDimensionPerception }
 );
 export interface DimensionReviewDraft {
   groups: DimensionGroup[];

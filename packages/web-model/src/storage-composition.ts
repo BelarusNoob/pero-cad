@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { axes, rectangle } from './contours.js';
 import { compileScene } from './scene.js';
 import { material, modelError, moduleSchema, webSpecSchema, type Frame, type FreePanel, type Module, type Plane,
-  type Segment, type Vec2, type Vec3, type WebSpec } from './spec.js';
+  type Milling, type Segment, type Vec2, type Vec3, type WebSpec } from './spec.js';
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u);
 const caption = z.string().trim().min(1).max(140);
@@ -23,7 +23,7 @@ const finishes = z.object({
 }).strict();
 const hardwareArticle = z.string().trim().min(1).max(120).optional();
 const facePull = z.object({
-  kind: z.enum(['edge', 'bar']),
+  kind: z.enum(['edge', 'bar', 'recessed']),
   length: mm.max(3000), width: mm.max(100).default(16), projection: mm.max(100).default(22),
   orientation: z.enum(['vertical', 'horizontal']).default('vertical'),
   side: z.enum(['free', 'left', 'right', 'center']).default('free'),
@@ -31,15 +31,19 @@ const facePull = z.object({
   edgeOffset: z.number().finite().nonnegative().optional().describe('Отступ ручки от выбранной кромки фасада, мм.'),
   materialId: id.default('metal-aluminum-graphite'), sku: hardwareArticle,
 }).strict();
+const drawerInset = z.number().finite().min(0).max(300);
 const front = z.object({
   kind: z.enum(['open', 'doors', 'mirror', 'flap', 'drawers']),
   count: count(12).optional().describe('Количество равных створок или ящиков в зоне. Для откидных створок — число независимых фасадов в горизонтальном ряду.'),
+  drawerHeights: z.array(mm).min(2).max(12).optional().describe('Высоты соседних ярусов ящиков снизу вверх, включая фасадные зазоры. Сумма равна высоте зоны.'),
+  drawerFrame: z.object({ left: drawerInset, right: drawerInset, bottom: drawerInset, top: drawerInset }).strict().optional()
+    .describe('Ширины неподвижного обрамления всего вертикального ряда; ноль на стороне без обрамления.'),
   materialId: id.optional().describe('Материал фасада; для зеркальной двери — материал несущей плиты под стеклом.'),
   mirrorMaterialId: id.optional().describe('Материал зеркального стекла только для kind=mirror.'),
   hinge: z.enum(['top', 'bottom']).optional().describe('Горизонтальная ось откидной створки. По умолчанию снизу.'),
   boxMaterialId: id.optional(), bottomMaterialId: id.optional(),
   travel: mm.optional().describe('Ход ящика в мм. Не задавай, если он не подтверждён.'),
-  pull: facePull.optional().describe('Торцевая ручка или отдельная ручка-скоба, крепится к каждой створке зоны.'),
+  pull: facePull.optional().describe('Торцевая ручка, ручка-скоба или фрезерованный карман на лицевой пласти каждой створки зоны.'),
 }).strict();
 const rod = z.object({
   y: mm.describe('Высота оси штанги от низа зоны, мм.'),
@@ -231,7 +235,7 @@ function composeRods(parts: Parts, cabinet: Cabinet, section: StorageZone, cell:
 }
 function mountPull(parts: Parts, frame: Placement, groupId: string, handle: z.infer<typeof facePull> | undefined,
   outer: Cell, faceZ: number, hingeRight = false): string[] {
-  if (!handle) return [];
+  if (!handle || handle.kind === 'recessed') return [];
   material(handle.materialId);
   const vertical = handle.orientation === 'vertical';
   const spanX = outer.right - outer.left, spanY = outer.top - outer.bottom;
@@ -267,30 +271,86 @@ function mountPull(parts: Parts, frame: Placement, groupId: string, handle: z.in
   }
   return ids;
 }
+
+function millPull(parts: Parts, id: string, frame: Placement, handle: z.infer<typeof facePull> | undefined,
+  face: Cell, z: number, hingeRight = false) {
+  if (handle?.kind !== 'recessed') return;
+  const host = parts.panels.find(part => part.id + '/panel' === id);
+  if (!host) fail(frame.name, 'не найдена пласть для фрезерованного захвата.');
+  const margin = 2, vertical = handle.orientation === 'vertical';
+  const w = face.right - face.left, h = face.top - face.bottom;
+  const mouth = Math.min(handle.width, (vertical ? w : h) - 2 * margin);
+  const length = Math.min(handle.length, (vertical ? h : w) - 2 * margin);
+  const depth = Math.min(handle.projection, host.thickness - 4);
+  if (mouth < 6 || length < 16 || depth < 2) fail(host.name, 'не хватает места для фрезерованного захвата.');
+  const available = (vertical ? w : h) - mouth;
+  const atRight = handle.side === 'free' ? !hingeRight : handle.side === 'right';
+  const inset = Math.max(margin, Math.min(available - margin, handle.edgeOffset ?? margin));
+  const x = vertical ? face.left + mouth / 2 + (handle.side === 'center' ? available / 2 : atRight ? available - inset : inset) :
+    face.left + (w - length) / 2;
+  const y = vertical ? face.bottom + Math.max(margin, Math.min(h - length - margin, handle.bottomOffset ?? (h - length) / 2)) :
+    face.top - mouth / 2 - inset;
+  const [u, v, n] = axes[host.plane];
+  const worldOrigin: Vec3 = [host.x ?? 0, host.y ?? 0, host.z ?? 0];
+  const uv = (p: Vec3): Vec2 => {
+    const world = position(frame, p);
+    return [world[u] - worldOrigin[u], world[v] - worldOrigin[v]];
+  };
+  const half = mouth / 2;
+  const mill: Milling = { id: 'finger-pull', name: 'Фрезерованный захват', face: vector(frame, [0, 0, 1])[n] > 0 ? 'min' : 'max',
+    path: [{ type: 'line', start: uv([x, y, z]), end: uv([x + (vertical ? 0 : length), y + (vertical ? length : 0), z]) }],
+    profile: [[-half, 0], [-half * .66, depth], [half * .66, depth], [half, 0]] };
+  host.milling = [...(host.milling ?? []), mill];
+}
 function composeDrawers(parts: Parts, cabinet: Cabinet, front: Front, section: StorageZone,
   partId: string, outer: Cell, inside: Cell, layers: ReturnType<typeof leafLayers>, quantity: number) {
   const { frame, edge, frontSpace, innerBack } = cabinet;
   const wall = front.boxMaterialId ?? cabinet.material, bottomMat = front.bottomMaterialId ?? cabinet.backMaterial;
-  const t = stock(wall), base = stock(bottomMat), span = (inside.top - inside.bottom) / quantity;
-  const w = inside.right - inside.left - 26, d = innerBack - frontSpace - 12;
+  const t = stock(wall), base = stock(bottomMat);
+  const rail = front.drawerFrame ?? { left: 0, right: 0, bottom: 0, top: 0 };
+  const left = outer.left + rail.left, right = outer.right - rail.right;
+  const d = innerBack - frontSpace - 12;
   const facade = layers[0], stop = cabinet.frontDatum ?? frontSpace - facade.depth;
   const boxFront = stop + facade.depth;
-  const height = span - 12, x = inside.left + 13, travel = front.travel ?? d;
-  if (Math.min(w - 2 * t, d - 2 * t, height - base) < 15 || travel > d + EPS)
-    fail(section.name, 'коробка ящика или её ход выходят за свободное отделение.');
+  const x = Math.max(inside.left + 13, left + FACE_GAP + 2), x1 = Math.min(inside.right - 13, right - FACE_GAP - 2);
+  const w = x1 - x, travel = front.travel ?? d;
   const faceSpan = (outer.top - outer.bottom) / quantity;
+  const heights = front.drawerHeights;
+  if (heights && (heights.length !== quantity || Math.abs(heights.reduce((a, b) => a + b, 0) - faceSpan * quantity) > EPS))
+    fail(section.name, 'число и сумма высот ящиков должны совпадать с заявленным рядом и высотой зоны.');
+  const border = (end: string, label: string, x: number, y: number, w: number, h: number) => {
+    if (w <= EPS || h <= EPS) return;
+    panel(parts, frame, key(partId, 'drawer-frame'), { id: key(partId, 'frame', end), name: 'Обрамление ящиков · ' + label, role: 'fixed-fascia',
+      materialId: facade.materialId, from: [x, y, stop], size: [w, h, facade.depth], normal: 2, edge });
+  };
+  if (front.drawerFrame) {
+    parts.groups.push({ id: key(partId, 'drawer-frame'), name: 'Обрамление ящиков', moduleId: frame.id });
+    border('left', 'слева', outer.left, outer.bottom, rail.left, outer.top - outer.bottom);
+    border('right', 'справа', right, outer.bottom, rail.right, outer.top - outer.bottom);
+    border('bottom', 'снизу', left, outer.bottom, right - left, rail.bottom);
+    border('top', 'сверху', left, outer.top - rail.top, right - left, rail.top);
+  }
+  let bottom = outer.bottom;
   for (let i = 0; i < quantity; i++) {
     const id = key(partId, 'drawer', String(i + 1)), name = 'Ящик ' + (i + 1) + ' · ' + section.name;
-    const y = inside.bottom + i * span + 6;
+    const top = bottom + (heights?.[i] ?? faceSpan);
+    const insideSpan = (inside.top - inside.bottom) / quantity;
+    const rowBottom = bottom + (i === 0 ? rail.bottom : 0), rowTop = top - (i === quantity - 1 ? rail.top : 0);
+    const separate = heights || front.drawerFrame;
+    const y = (separate ? Math.max(inside.bottom, rowBottom) : inside.bottom + i * insideSpan) + 6;
+    const height = separate ? Math.min(inside.top, rowTop) - y - 6 : insideSpan - 12;
+    if (Math.min(w - 2 * t, d - 2 * t, height - base) < 15 || travel > d + EPS)
+      fail(section.name, 'коробка ящика или её ход выходят за свободное отделение.');
     parts.groups.push({ id, name: name.slice(0, 140), moduleId: frame.id });
-    const face = { left: outer.left + FACE_GAP, bottom: outer.bottom + i * faceSpan + FACE_GAP,
-      right: outer.right - FACE_GAP, top: outer.bottom + (i + 1) * faceSpan - FACE_GAP };
+    const face = { left: left + FACE_GAP, bottom: rowBottom + FACE_GAP, right: right - FACE_GAP, top: rowTop - FACE_GAP };
+    bottom = top;
     const moving = [panel(parts, frame, id, {
       id: key(id, 'face'), name: 'Фасад ' + name, materialId: facade.materialId, role: 'drawer-front', normal: 2,
       from: [face.left, face.bottom, stop],
       size: [face.right - face.left, face.top - face.bottom, facade.depth], edge,
     })];
     moving.push(...mountPull(parts, frame, id, front.pull, face, stop));
+    millPull(parts, moving[0], frame, front.pull, face, stop);
     const add = (suffix: string, label: string, from: Vec3, size: Vec3, normal: 0 | 1 | 2, materialId = wall) =>
       moving.push(panel(parts, frame, id, { id: key(id, suffix), name: label, materialId, role: 'loose', from, size, normal }));
     add('bottom', 'Дно ' + name, [x, y, boxFront], [w, base, d], 1, bottomMat);
@@ -305,6 +365,8 @@ function composeDrawers(parts: Parts, cabinet: Cabinet, front: Front, section: S
 function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, partId: string, outer: Cell, inside: Cell) {
   const front = section.front;
   if (!front) return;
+  if ((front.drawerHeights || front.drawerFrame) && front.kind !== 'drawers')
+    fail(section.name, 'высоты ярусов и обрамление применяются только к выдвижным ящикам.');
   if (front.kind === 'open') {
     if (front.count !== undefined || front.hinge || front.pull)
       fail(section.name, 'открытый проём не содержит створок и ручек.');
@@ -339,7 +401,9 @@ function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, pa
       return part;
     });
     const flap = front.kind === 'flap', top = front.hinge === 'top', right = i % 2 !== 0;
-    moving.push(...mountPull(parts, frame, id, front.pull, { left: x, right: x + w, bottom: y, top: y + h }, stop, right));
+    const face = { left: x, right: x + w, bottom: y, top: y + h };
+    moving.push(...mountPull(parts, frame, id, front.pull, face, stop, right));
+    millPull(parts, moving[0], frame, front.pull, face, stop, right);
     const pivot: Vec3 = flap ? [x, top ? y + h : y, stop] : [right ? x + w : x, y, stop];
     parts.motions.push({ id, label: name.slice(0, 140), kind: 'door', base: 0,
       tracks: [{ type: 'hinge', partIds: moving, axis: vector(frame, flap ? [1, 0, 0] : [0, 1, 0]),

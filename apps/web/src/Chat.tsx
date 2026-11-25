@@ -14,7 +14,7 @@ const ACCEPTED = ['image/jpeg', 'image/png'];
 const MAX_BYTES = 8 * 1024 * 1024;
 type DraftAttachment = { id: number; file: File };
 const reviewCommands = { confirm: 'Да, построить', decline: 'Нет, уточнить', prepare: 'Оценить по имеющимся фото', revise: 'Поправка к размерам' };
-const affirmative = (text: string) => /^(?:да|подтверждаю|строй по этим размерам)[.!]?$/iu.test(text.trim().replace(/\s+/gu, ' '));
+const affirmative = (text: string) => /^(?:да(?:\s*,?\s+(?:построить|подтверждаю))?|подтверждаю(?: размеры)?|(?:строй|построй) по этим размерам)[.!]*$/iu.test(text.trim().replace(/\s+/gu, ' '));
 const reviewSubmission = (review: Pick<DimensionReview, 'id' | 'version'>, reviewAction: ReviewSubmission['reviewAction']): ReviewSubmission =>
   ({ reviewId: review.id, reviewVersion: review.version, reviewAction });
 
@@ -93,9 +93,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
   const composerDisabled = disabled || !!unconfirmed;
   const canSend = value.trim().length > 0 || files.length > 0;
   const history = project?.messages ?? [];
-  const reviewMessage = history.slice().reverse().find(message => message.dimensionReview);
-  const latestReview = reviewMessage?.dimensionReview;
-  const activeReview = latestReview?.state === 'pending' || latestReview?.state === 'declined' ? latestReview : undefined;
+  const activeReview = history.slice().reverse().find(message => message.dimensionReview?.state === 'pending' || message.dimensionReview?.state === 'declined')?.dimensionReview;
   const recoveryTurnId = !activeReview ? project?.dimensionReviewRecovery?.turnId : undefined;
   const textReview = !!activeReview && files.length === 0;
   const confirmFromComposer = textReview && affirmative(value);

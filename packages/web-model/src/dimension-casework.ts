@@ -70,7 +70,9 @@ function sketchDefaults(name:string):Envelope {
 export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sources:FastSources,
   observation?:Extract<PhotoDimensionPerception,{kind:'cabinet'}>):DimensionReviewDraft {
   const groups:DimensionGroup[]=[],bindings:DimensionBinding[]=[];
-  const single=layout.blocks.length===1, given=single?explicitEnvelope(brief):{};
+  // Photo-based product and reference measurements have already been scoped to
+  // their respective owners. Re-reading the raw sentence can assign a prop's size to the cabinet.
+  const single=layout.blocks.length===1, given=single&&!observation?explicitEnvelope(brief):{};
   const photoGroups=observation&&single?proposePhotoEnvelope(observation,{brief,notes:sources.notes,imageSizes:sources.sizes}):[];
   const knownStock=storageOrder(brief,sources.notes);
   for(const [i,block] of layout.blocks.entries()){
@@ -84,6 +86,7 @@ export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sou
       let row:DimensionValue;
       if(literal!==undefined)row={id,label:titles[axis],valueMm:literal,source:approximateDimension(brief,axis)?'estimated':'user',
         basis:approximateDimension(brief,axis)?'Приблизительный размер указан в задании.':'Размер указан в задании.'};
+      else if(observed?.source==='user')row={...observed,id};
       else if(view?.[field]!==undefined)row={id,label:titles[axis],valueMm:measured!,source:'measured',basis:'Размер проверен по выноскам чертежа и технической карточке.'};
       else if(observed)row={...observed,id};
       else if(measured!==undefined)row={id,label:titles[axis],valueMm:measured,source:'estimated',basis:'Предварительное чтение подписи по изображению. Требуется сверка с замером.'};
@@ -93,6 +96,9 @@ export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sou
     groups.push(group);
   }
   for(const part of layout.accessories){
+    // The lighting and seat are constructed from their observed footprints and
+    // stock. Their component dimensions have no independent binding here.
+    if(part.kind==='light'||part.kind==='seat')continue;
     const target={shelf:/полк|полок/iu,slats:/рейк|реек|рееч/iu,mirror:/зеркал/iu,panel:/панел/iu,hooks:/крючк/iu}[part.kind];
     if(!requestsDimensionEstimate(brief)||!target.test(brief))continue;
     const block=layout.blocks.find(b=>b.id===part.parentId)??(single?layout.blocks[0]:undefined);
@@ -120,7 +126,8 @@ export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sou
     if(group.dimensions.length)groups.push(group);
   }
   groups.push(...photoGroups.filter(g=>g.id!=='product'));
-  return {groups,snapshot:{kind:'casework',layout,bindings,views:sources.views,brief,notes:sources.notes,imageSizes:sources.sizes}};
+  return {groups,snapshot:{kind:'casework',layout,bindings,views:sources.views,brief,notes:sources.notes,imageSizes:sources.sizes,
+    ...(observation&&{perception:observation})}};
 }
 
 export function buildReviewedCasework(draft:DimensionReviewDraft) {

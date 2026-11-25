@@ -1,0 +1,124 @@
+import sharp from 'sharp';
+import { expect, it } from 'vitest';
+import { refineFacadeLayout } from '../src/fast-appearance.js';
+import { compileFastCasework, reconcilePhotoCaseworkLayout } from '../src/fast-casework.js';
+import type { FastPerception } from '../src/fast-perception.js';
+import { compileWebModel } from '../src/index.js';
+import { child, exportB3dForTest, hasB3dExporter } from './b3d-test-helper.js';
+
+const height = (part: { min: number[]; max: number[] }) => part.max[1] - part.min[1];
+const gltf = (glb: Buffer) => JSON.parse(glb.toString('utf8', 20, 20 + glb.readUInt32LE(12)));
+
+it('сохраняет разноразмерные фасады, деревянное обрамление и четыре отдельные коробки по протяжённым фото-швам', async () => {
+  const image = await sharp(Buffer.from(`<svg width="600" height="680"><rect width="600" height="680" fill="#ddd8d2"/>
+    <rect x="112" y="220" width="365" height="382" fill="#785842"/>
+    <rect x="136" y="237" width="315" height="51" fill="#af8465"/>
+    <rect x="136" y="291" width="315" height="72" fill="#ad8262"/>
+    <rect x="136" y="366" width="315" height="97" fill="#b18666"/>
+    <rect x="136" y="466" width="315" height="136" fill="#aa7c5a"/></svg>`)).png().toBuffer();
+  const layout: FastPerception = { visualImage: 1, sources: [{ image: 1, role: 'appearance' }], accessories: [], blocks: [{
+    id: 'dresser', kind: 'cabinet', bbox: [187, 324, 794, 885], dimensions: { widthMm: 720, heightMm: 795, depthMm: 420 },
+    faces: [{ kind: 'drawer', bbox: [190, 327, 791, 885], count: 4, repeat: 'y' }],
+  }] };
+  const refined = await refineFacadeLayout(layout, image, [], []);
+  expect(refined.blocks[0].faces).toHaveLength(4);
+  const brief = 'Корпус ЛДСП Кроноспан. Фасады шпон дуба, цвет под ЛДСП Эггер Дуб Каселла. Выдвижные ящики: 4 шт — BLUM тандем.';
+  const result = compileFastCasework({ layout: refined, brief });
+  const { scene, glb } = compileWebModel(result.spec);
+  const fronts = scene.panels.filter(part => part.role === 'drawer-front').sort((a, b) => b.min[1] - a.min[1]);
+  expect(fronts).toHaveLength(4);
+  expect(fronts.every(part => part.materialId === 'front-oak-veneer-19' && !part.milling?.length)).toBe(true);
+  expect(fronts.slice(1).every((part, i) => height(part) > height(fronts[i]))).toBe(true);
+  expect(scene.panels.filter(part => part.role === 'fixed-fascia')).toHaveLength(3);
+  expect(scene.panels.filter(part => part.role === 'partition')).toHaveLength(0);
+  expect(scene.motions).toHaveLength(4);
+  expect(scene.motions?.every(move => move.tracks[0].type === 'slide' && move.tracks[0].partIds.length === 6)).toBe(true);
+  expect(scene.groups?.filter(group => group.properties?.PERO_HARDWARE_BRAND === 'BLUM TANDEM')).toHaveLength(4);
+  expect(result.text).toContain('Эггер Дуб Каселла');
+  expect(gltf(glb).nodes.filter((node: { extras?: { role?: string } }) => node.extras?.role === 'drawer-front')).toHaveLength(4);
+  if (hasB3dExporter) {
+    const native = exportB3dForTest(scene);
+    expect(native.filter(object => object.children.some(n => n.name === 'Objs') && /Ящик/u.test(String(child(object, 'Name')?.value)))).toHaveLength(4);
+  }
+});
+
+function nicheLayout(yaw: 0 | 90 | 180 = 0): FastPerception {
+  const parentId = 'entry';
+  return { visualImage: 1, sources: [{ image: 1, role: 'appearance' }], blocks: [{ id: parentId, kind: 'cabinet',
+    bbox: [100, 80, 940, 920], dimensions: { widthMm: 1540, heightMm: 2280, depthMm: 490, yaw }, faces: [
+      { kind: 'door', bbox: [100, 80, 643, 920], count: 2, repeat: 'x', pull: { kind: 'recessed', bbox: [360, 649, 370, 910] } },
+      { kind: 'open', bbox: [643, 100, 940, 586] }, { kind: 'open', bbox: [643, 586, 940, 789] },
+      { kind: 'drawer', bbox: [643, 819, 940, 920], pull: { kind: 'push' } },
+    ] }], accessories: [
+      { id: 'top-hooks', parentId, kind: 'hooks', bbox: [660, 237, 916, 259], count: 3 },
+      { id: 'low-hooks', parentId, kind: 'hooks', bbox: [729, 328, 853, 354], count: 2 },
+      { id: 'niche-light', parentId, kind: 'light', bbox: [655, 584, 925, 589] },
+      { id: 'niche-shelf', parentId, kind: 'shelf', bbox: [645, 654, 933, 662], depthMm: 155 },
+      { id: 'cushion', parentId, kind: 'seat', bbox: [642, 790, 930, 817] },
+    ],
+  };
+}
+
+const nicheBrief = 'Корпус из ЛДСП. Фасады окрашены в эмаль по RAL, открытая часть — шпон дуба. Ручки фрезерованные и открывание от нажатия. Петли BLUM. Выдвижные ящики: 1 шт — BOYARD СТАРТ. LED 3000 К.';
+
+it.each([0, 90, 180] as const)('компилирует открытую нишу и фрезерованные фасады при повороте корпуса %s°', yaw => {
+  const result = compileFastCasework({ layout: nicheLayout(yaw), brief: nicheBrief });
+  const { scene, glb } = compileWebModel(result.spec);
+  expect(result.unresolved).toEqual([]);
+  const fronts = scene.panels.filter(part => part.role === 'front');
+  expect(fronts).toHaveLength(2);
+  expect(fronts.every(part => part.materialId === 'front-enamel-ivory')).toBe(true);
+  expect(fronts.every(part => part.milling?.length === 1 && part.milling[0].profile.some(([, depth]) => depth === 8))).toBe(true);
+  const side = yaw === 180 ? 'max' : 'min';
+  expect(fronts.map(part => part.milling?.[0].face)).toEqual([side, side]);
+  expect(scene.panels.filter(part => part.role === 'drawer-front').map(part => part.materialId)).toEqual(['front-oak-veneer-19']);
+  expect(scene.panels.find(part => part.name === 'Отделка открытой ниши')?.materialId).toBe('front-oak-veneer-19');
+  expect(scene.panels.find(part => part.name === 'Полка открытой ниши')?.materialId).toBe('front-oak-veneer-19');
+  expect(scene.solids?.filter(part => part.name.startsWith('Крючок '))).toHaveLength(5);
+  expect(scene.solids?.filter(part => part.role === 'seat')).toHaveLength(1);
+  expect(scene.solids?.filter(part => part.role === 'handle')).toHaveLength(0);
+  const lighting = scene.solids?.filter(part => part.role === 'lighting');
+  expect(lighting).toHaveLength(1);
+  expect(lighting?.[0].name).toContain('3000 K');
+  expect(gltf(glb).extensions.KHR_lights_punctual.lights.length).toBeGreaterThan(0);
+  expect(scene.groups?.filter(group => group.properties?.PERO_HARDWARE_BRAND === 'BLUM')).toHaveLength(2);
+  expect(scene.groups?.find(group => group.properties?.PERO_HARDWARE_BRAND === 'BOYARD СТАРТ')?.properties?.PERO_OPENING_METHOD).toBe('Открывание нажатием');
+  if (hasB3dExporter) {
+    const native = exportB3dForTest(scene);
+    expect(native.filter(object => child(object, 'Cuts')?.children.length > 0)).toHaveLength(2);
+  }
+});
+
+it('разрешает конфликт полки с размеченным ящиком до карточки, сохраняя неподтверждённый второй ящик для сверки', () => {
+  const layout = nicheLayout();
+  const block = layout.blocks[0], shelf = layout.accessories.find(item => item.kind === 'shelf')!;
+  block.faces.push({ kind: 'drawer', bbox: [...shelf.bbox] });
+  const drawer = block.faces.find(face => face.kind === 'drawer')!;
+  drawer.bbox[1] = 740;
+  const repaired = reconcilePhotoCaseworkLayout(layout, nicheBrief);
+  const drawerFaces = repaired.blocks[0].faces.filter(face => face.kind === 'drawer');
+  expect(drawerFaces).toHaveLength(1);
+  expect(drawerFaces[0].bbox[1]).toBe(817);
+  expect(reconcilePhotoCaseworkLayout(repaired, nicheBrief)).toEqual(repaired);
+  const { scene } = compileWebModel(compileFastCasework({ layout: repaired, brief: nicheBrief }).spec);
+  expect(scene.panels.some(part => part.name === 'Полка открытой ниши')).toBe(true);
+  expect(scene.motions?.filter(motion => motion.kind === 'drawer')).toHaveLength(1);
+  block.faces.at(-1)!.bbox = [650, 705, 928, 738];
+  expect(() => reconcilePhotoCaseworkLayout(layout, nicheBrief)).toThrow(/В ТЗ 1 выдвижных ящиков, на разметке 2/u);
+});
+
+it('сохраняет соседство высоких дверей и ниши при небольших пересечениях разметки обеих осей', () => {
+  const layout = nicheLayout();
+  const [doors, upper, lower, drawer] = layout.blocks[0].faces;
+  doors.bbox[2] = 670;
+  upper.bbox[0] = 618;
+  lower.bbox[0] = 613;
+  lower.bbox[3] = 850;
+  drawer.bbox[0] = 635;
+  const { scene } = compileWebModel(compileFastCasework({ layout, brief: nicheBrief }).spec);
+  const lastDoor = scene.panels.filter(part => part.role === 'front').at(-1)!;
+  const movingDrawer = scene.panels.find(part => part.role === 'drawer-front')!;
+  expect(lastDoor.max[0]).toBeLessThan(movingDrawer.min[0]);
+  expect(scene.panels.some(part => part.name === 'Полка открытой ниши')).toBe(true);
+  expect(scene.motions?.map(motion => motion.kind)).toEqual(['door', 'door', 'drawer']);
+});

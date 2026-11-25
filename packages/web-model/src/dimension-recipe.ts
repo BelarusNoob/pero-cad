@@ -14,6 +14,9 @@ import { compileScene } from './scene.js';
 import { referencesFitInline } from './source-delivery.js';
 import { material, materialOptions, modelError, moduleSchema, webSpecSchema, type Vec3, type WebSpec } from './spec.js';
 import { storageOrder } from './storage-order.js';
+import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
+import { proposePhotoEnvelope } from './photo-dimension-scale.js';
+import { withoutReferenceMeasurements } from './reference-measurements.js';
 
 const axes = ['width', 'height', 'depth'] as const;
 const titles = { width: 'Ширина', height: 'Высота', depth: 'Глубина' };
@@ -110,7 +113,8 @@ function proposedDimensions(recipe: ProductRecipe, brief: string, sources: FastS
 }
 
 /** Keeps the recognized construction with its dimensions before the confirmation step. */
-export async function prepareDimensionRecipe(input: WebTurnInput, sources: FastSources, subject: string): Promise<DimensionReviewDraft | undefined> {
+export async function prepareDimensionRecipe(input: WebTurnInput, sources: FastSources, subject: string,
+  observation?:PhotoDimensionPerception): Promise<DimensionReviewDraft | undefined> {
   const brief = userBrief(input);
   const domain = input.dimensionReview?.action === 'prepare' ? brief : input.text;
   const context = { brief, notes: sources.notes, imageSizes: sources.sizes };
@@ -165,7 +169,7 @@ export async function prepareDimensionRecipe(input: WebTurnInput, sources: FastS
   if (recipe.form === 'console' && recipe.body.doors + recipe.body.drawers + recipe.body.shelves === 0) return;
   if (recipe.form === 'console' && recipe.mount === 'legs' && (!recipe.legs || !recipe.bodyHeightMm)) return;
   if (recipe.form === 'console' && recipe.mount !== 'wall' && recipe.body.hanging) return;
-  const groups: DimensionGroup[] = [{ id: 'product', label: recipe.name, dimensions: proposedDimensions(recipe, brief, sources) }];
+  const groups=recipePhotoDimensions(recipe,brief,sources,observation);
   if (recipe.legs && (recipe.form === 'table' || recipe.mount === 'legs')) {
     const fromBrief = /(?:сечение|диаметр)\s+(?:ножек|опор)\s*[:=—-]?\s*(\d+(?:[.,]\d+)?)\s*мм/iu.exec(brief);
     const supplied = fromBrief ? Number(fromBrief[1].replace(',', '.')) : undefined;
@@ -175,7 +179,18 @@ export async function prepareDimensionRecipe(input: WebTurnInput, sources: FastS
       valueMm, source: supplied !== undefined ? 'user' : 'assumed',
       basis: supplied !== undefined ? 'Размер указан в задании.' : 'Эскизное сечение одинаковых ножек.' }] });
   }
-  return { groups, snapshot: { ...context, kind: 'recipe', recipe } };
+  return { groups, snapshot: { ...context, kind: 'recipe', recipe, ...(observation&&{perception:observation}) } };
+}
+
+export function recipePhotoDimensions(recipe:ProductRecipe,brief:string,sources:FastSources,observation?:PhotoDimensionPerception):DimensionGroup[] {
+  const productText=observation?withoutReferenceMeasurements(brief,(observation.anchors??[]).flatMap(a=>a.label?[a.label]:[])):brief;
+  const defaults=proposedDimensions(recipe,productText,sources);
+  if(!observation)return [{id:'product',label:recipe.name,dimensions:defaults}];
+  const [projected,...anchors]=proposePhotoEnvelope(observation,{brief,notes:sources.notes,imageSizes:sources.sizes});
+  return [{id:'product',label:recipe.name,dimensions:defaults.map(row=>{
+    const seen=projected.dimensions.find(r=>r.id===row.id);
+    return seen && seen.source!=='assumed' && row.source!=='user' && row.source!=='measured'?seen:row;
+  })},...anchors];
 }
 
 function sceneSize(spec: WebSpec) {
@@ -214,10 +229,11 @@ function cabinetSpec(recipe: z.infer<typeof consoleSchema>, width: number, heigh
 /** Rebuilds the exact confirmed dimensions; every authored outline is measured after compilation. */
 export function buildDimensionRecipe(draft: DimensionReviewDraft): { spec: WebSpec; text: string } {
   if (draft.snapshot.kind !== 'recipe') return fail('Отсутствует согласованный рецепт изделия.');
-  const [product, supportsGroup] = draft.groups;
+  const groups=draft.groups.filter(group=>group.id!=='scale-reference');
+  const [product, supportsGroup] = groups;
   const loaded = draft.snapshot.recipe;
   const withLegs = loaded.form === 'table' || loaded.form === 'console' && loaded.mount === 'legs';
-  if (draft.groups.length !== (withLegs ? 2 : 1) || product.id !== 'product' || product.dimensions.length !== 3 ||
+  if (groups.length !== (withLegs ? 2 : 1) || product.id !== 'product' || product.dimensions.length !== 3 ||
       new Set(product.dimensions.map(row => row.id)).size !== 3) return fail('В согласованной версии отсутствуют три наружных габарита.');
   const size = axes.map(axis => mm.safeParse(product.dimensions.find(row => row.id === axis)?.valueMm));
   if (size.some(value => !value.success)) return fail('Ширина, высота и глубина должны быть положительными размерами в миллиметрах.');

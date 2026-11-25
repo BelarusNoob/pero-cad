@@ -1,4 +1,5 @@
 import type { DimensionGroup, DimensionValue } from './dimension-review-types.js';
+import { namedReferenceDimensions, requestsReferenceScale } from './reference-measurements.js';
 
 const normalize = (text:string) => text.normalize('NFKC').toLowerCase().replaceAll('ё','е');
 const numbers = /(?<![\p{L}\d])(-?\d+(?:[.,]\d+)?)\s*(мм|см|mm|cm|м(?!\p{L}))?(?![\p{L}\d])/giu;
@@ -40,6 +41,10 @@ function target(text:string, groups:DimensionGroup[]): DimensionValue|undefined 
 
 export function readDimensionCorrections(text:string, groups:DimensionGroup[]): DimensionChange[]|undefined {
   const phrase=normalize(text).trim();
+  if(requestsReferenceScale(phrase) && !groups.some(group=>group.id==='scale-reference' && group.dimensions.some(row=>{
+    const name=row.label.replace(/^(?:высота|ширина|длина)\s*(?:·\s*)?/iu,'');
+    return Object.keys(namedReferenceDimensions(phrase,name)).length>0;
+  })))return;
   if (!phrase || /\?|\b(?:or|maybe)\b|(?:^|\s)(?:или|между|не\s+\d|от\s+\d|до\s+\d+\s*[-–—]|если)(?:\s|$)|\d\s*[-–—]\s*\d/u.test(phrase)) return;
   const approximate=(s:string)=>/примерн|ориентировочн|приблизител|около|[≈~]/iu.test(s);
   const triplet=/(?:^|\s)(\d+(?:[.,]\d+)?)\s*[×хx]\s*(\d+(?:[.,]\d+)?)\s*[×хx]\s*(\d+(?:[.,]\d+)?)\s*(мм|см|м)?[.!]?$/u.exec(phrase);
@@ -103,6 +108,6 @@ export function applyDimensionCorrections(groups:DimensionGroup[], changes:Dimen
 }
 
 export function needsDimensionReviewImages(text:string, groups:DimensionGroup[]):boolean {
-  return /фото|кадр|ракурс|изображени|крупн\p{L}*\s+план|ориентир|относительно\s+двер|по\s+двери|сравни|сопостав|на\s+референсе/iu.test(text) &&
+  return (requestsReferenceScale(text) || /фото|кадр|ракурс|изображени|крупн\p{L}*\s+план|ориентир|относительно\s+двер|по\s+двери|сравни|сопостав|на\s+референсе/iu.test(text)) &&
     !readDimensionCorrections(text,groups);
 }

@@ -190,14 +190,15 @@ export function userBrief(input:WebTurnInput) {
   const effective = resolveRetry(input);
   const eligible = effective.history.flatMap((message, index) => {
     const text = message.text.trim();
-    return message.role === 'user' && text && !repeat.test(text) ? [{ text, index }] : [];
+    const reviewControl = /^(?:подготовить согласование размеров|да, построить|нет, уточнить)[.!\s]*$/iu.test(text);
+    return message.role === 'user' && text && !repeat.test(text) && !reviewControl ? [{ text, index }] : [];
   });
   const boundary = effective.history.map(({ role }) => role).lastIndexOf('assistant');
   const anchor = eligible.find(({ index }) => index > boundary);
-  const recent = eligible.slice(-6);
-  if (anchor && !recent.includes(anchor)) recent.unshift(anchor);
+  const firstRequest = effective.current ? undefined : eligible[0];
+  const included = new Set([...eligible.slice(-6), anchor, firstRequest]);
   return [
-    ...recent.map((message) => message === anchor ? message.text : message.text.slice(0,1600)),
+    ...eligible.filter(message => included.has(message)).map(message => message === anchor || message === firstRequest ? message.text : message.text.slice(0,1600)),
     effective.text.trim(),
   ].filter(Boolean).join('\n');
 }

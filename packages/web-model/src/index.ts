@@ -1,5 +1,6 @@
 export { planWebTurn } from './planner.js';
 export type { DimensionReviewCommand, DimensionReviewDraft, DimensionGroup, DimensionSource, DimensionValue } from './dimension-review-types.js';
+export { generalReviewIsLocal } from './dimension-general.js';
 export { needsDimensionReviewImages, readDimensionCorrections } from './dimension-review-edits.js';
 export { designWebFurniture } from './design-web-furniture.js';
 export { revisionReferenceImages, isRetryText } from './reference-context.js';

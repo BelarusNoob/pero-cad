@@ -1,3 +1,5 @@
+import { namedReferenceDimensions } from './reference-measurements.js';
+
 type Axis = 'width' | 'height' | 'depth';
 export type Envelope = Partial<Record<Axis, number>>;
 const keys: Record<string, Axis> = {
@@ -93,6 +95,13 @@ export function explicitEnvelope(text: string): Envelope {
     )
       continue;
     if (named || result[axis] === undefined) result[axis] = mm(m[1], m[2]);
+  }
+  // A dimension often follows the object directly, e.g. «шкаф 2400 в высоту».
+  // Keep «чайник на тумбе 30 см в высоту» attached to the explicitly named prop.
+  const names = ['шкаф', 'тумба', 'корпус', 'стеллаж', 'пенал', 'консоль', 'перегородка', 'изделие', 'комод'];
+  for (const clause of source.split(/[\n;!?]|\.(?!\d)|,(?!\d)/u)) {
+    if (!/\d[\d\s.,]*(?:мм|см|м|mm|cm)?\s+(?:в|по)\s+(?:высот|ширин|глубин)/u.test(clause)) continue;
+    for (const name of names) Object.assign(result, namedReferenceDimensions(clause, name));
   }
   return Object.fromEntries(
     Object.entries(result).filter(

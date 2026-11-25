@@ -1,0 +1,119 @@
+import { describe, expect, it, vi } from 'vitest';
+import { explicitEnvelope } from '../src/dimensions.js';
+import { emptyDimensionSources, prepareCaseworkDimensions, textCaseworkLayout } from '../src/dimension-casework.js';
+import { answerDimensionReview } from '../src/dimension-review.js';
+import type { DimensionGroup } from '../src/dimension-review-types.js';
+import type { PhotoDimensionPerception, PhotoQuad } from '../src/photo-dimension-perception.js';
+import { proposePhotoEnvelope } from '../src/photo-dimension-scale.js';
+import { namedReferenceDimensions } from '../src/reference-measurements.js';
+
+const quad=(x:number,y:number,w:number,h:number):PhotoQuad=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
+const cabinet:Extract<PhotoDimensionPerception,{kind:'cabinet'}>={kind:'cabinet',subject:'Комод',sources:[{image:1,role:'appearance'}],
+  overview:{image:1,quad:quad(80,200,300,350),framing:'full',pose:'front'},anchors:[
+    {id:'vase',kind:'other',label:'Ваза',relation:'on-product',image:1,quad:quad(110,120,60,80),plane:'different',basis:'Ваза стоит на столешнице.'},
+  ]};
+const sizes=[{width:600,height:700}];
+const field=(groups:DimensionGroup[],id:string)=>groups.flatMap(g=>g.dimensions).find(row=>row.id===id);
+const solve=(observation:PhotoDimensionPerception,brief:string)=>proposePhotoEnvelope(observation,{brief,notes:[],imageSizes:sizes});
+
+describe('estimates grounded in a user-sized reference',()=>{
+  it('keeps natural Russian dimensions and shorthand cm on the named object',()=>{
+    expect(explicitEnvelope('Шкаф 2400 в высоту, исходя из этого оцени остальные размеры.')).toEqual({height:2400});
+    expect(namedReferenceDimensions('Ваза на комоде — 30 см в высоту и 15 в ширину.','Ваза')).toEqual({height:300,width:150});
+    expect(explicitEnvelope('Ваза на тумбе — 30 см в высоту и 15 в ширину.')).toEqual({});
+    expect(namedReferenceDimensions('Чайник на тумбе 30 см в высоту.','Ваза')).toEqual({});
+  });
+  it('uses dimensions actually stated for the pictured object and the visible front aspect ratio',()=>{
+    const groups=solve(cabinet,'Ваза на комоде — 32 см в высоту и 15 в ширину, это ориентир масштаба.');
+    expect(field(groups,'anchor-vase-height')).toMatchObject({valueMm:320,source:'user'});
+    expect(field(groups,'anchor-vase-width')).toMatchObject({valueMm:150,source:'user'});
+    expect(field(groups,'height')).toMatchObject({valueMm:1400,source:'estimated',scale:{anchorId:'anchor-vase-height'}});
+    expect(field(groups,'width')).toMatchObject({valueMm:1200,source:'estimated',scale:{anchorId:'height'}});
+    expect(field(groups,'depth')?.source).toBe('assumed');
+    expect(field(groups,'height')?.basis).toContain('двум осям');
+  });
+  it('uses the signed cabinet height even when the lower edge is partly obscured',()=>{
+    const groups=solve({...cabinet,overview:{...cabinet.overview,framing:'bottom-obscured'}},'Шкаф 2400 в высоту. Ваза на нём высотой 300 мм.');
+    expect(field(groups,'height')).toMatchObject({source:'user',valueMm:2400});
+    expect(field(groups,'width')).toMatchObject({source:'estimated',scale:{anchorId:'height'}});
+    expect(field(groups,'width')?.basis).toContain('частично');
+  });
+  it('keeps an explicitly set product dimension when vision also marks it as a reference',()=>{
+    const subject={...cabinet,subject:'Шкаф с открытой секцией',anchors:[{id:'overall',kind:'other',image:1,label:'Общая высота шкафа',
+      plane:'unknown',basis:'Размер из сообщения.',span:{axis:'height',from:[180,200],to:[180,550],projection:'front-parallel',
+        valueMm:2400,source:'user',quote:'Шкаф 2400 в высоту'}}]} satisfies PhotoDimensionPerception;
+    const groups=solve(subject,'Шкаф 2400 в высоту, остальные размеры оцени.');
+    expect(field(groups,'height')).toMatchObject({source:'user',valueMm:2400});
+    expect(field(groups,'width')?.scale?.anchorId).toBe('height');
+    expect(groups.find(g=>g.id==='scale-reference')).toBeUndefined();
+    const unfamiliar={...cabinet,kind:'other',subject:'Трюмо',anchors:[]} satisfies PhotoDimensionPerception;
+    expect(field(solve(unfamiliar,'Трюмо 850 в высоту.'),'height')).toMatchObject({valueMm:850,source:'user'});
+  });
+  it('does not scale from an unrelated object in the distance or a different frame',()=>{
+    for(const anchor of [{...cabinet.anchors![0],relation:'unrelated' as const},{...cabinet.anchors![0],image:2}]){
+      const groups=solve({...cabinet,anchors:[anchor]},'Ваза на фото — 30 см в высоту.');
+      expect(field(groups,'height')?.source).toBe('assumed');
+    }
+  });
+  it('calibrates an arbitrary marked interval, including a diagonal and non-metric units',()=>{
+    const subject={...cabinet,anchors:[{id:'a',image:1,label:'Метки',kind:'other',plane:'coplanar',relation:'on-product',
+      basis:'Обе метки лежат на лицевой стенке.',span:{axis:'length',from:[100,230],to:[130,270],projection:'front-parallel',
+        valueMm:101.6,source:'user',quote:'4 дюйма'}}]} satisfies PhotoDimensionPerception;
+    const groups=solve(subject,'Между двумя метками 4 дюйма. Используй этот отрезок для масштаба.');
+    expect(field(groups,'anchor-a-length')).toMatchObject({valueMm:101.6,source:'user'});
+    expect(field(groups,'width')).toMatchObject({source:'estimated',valueMm:610});
+    expect(field(groups,'height')?.valueMm).toBe(710);
+    const invented=solve(subject,'На фото есть метки.');
+    expect(field(invented,'anchor-a-length')).toBeUndefined();
+  });
+  it('can use a named object without a number and exposes its nominal dimension for approval',()=>{
+    const subject={...cabinet,anchors:[{id:'a',image:1,label:'Лента',kind:'other',plane:'unknown',relation:'adjacent',
+      basis:'Лента видна рядом с мебелью.',span:{axis:'diameter',from:[20,300],to:[45,300],projection:'front-parallel',
+        valueMm:100,source:'typical',basis:'Для диаметра видимой катушки предложено рабочее значение.'}}]} satisfies PhotoDimensionPerception;
+    const groups=solve(subject,'Оцени размеры по катушке ленты.');
+    expect(field(groups,'anchor-a-diameter')).toMatchObject({source:'assumed',valueMm:100});
+    expect(field(groups,'height')).toMatchObject({source:'estimated',valueMm:1400});
+    expect(field(groups,'width')?.valueMm).toBe(1200);
+    const distorted=structuredClone(subject);
+    const span=distorted.anchors[0].span as {projection:string};span.projection='foreshortened';
+    expect(field(solve(distorted,'Оцени по катушке.'),'height')?.source).toBe('assumed');
+  });
+  it('transfers a given depth to another visible edge in the same side view',()=>{
+    const subject={...cabinet,overview:{...cabinet.overview,pose:'oblique'},anchors:[],productEdges:[
+      {axis:'depth',image:1,from:[30,550],to:[80,550],projection:'front-parallel'},
+      {axis:'height',image:1,from:[80,200],to:[80,550],projection:'front-parallel'},
+    ]} satisfies PhotoDimensionPerception;
+    const groups=solve(subject,'Глубина изделия 200 мм. Остальные размеры оцени по фотографии.');
+    expect(field(groups,'depth')).toMatchObject({valueMm:200,source:'user'});
+    expect(field(groups,'height')).toMatchObject({valueMm:1400,scale:{anchorId:'depth'}});
+  });
+  it('rejects product edges whose endpoints actually describe a small reference above the product',()=>{
+    const subject={...cabinet,anchors:[{...cabinet.anchors![0],span:{from:[110,200],to:[110,120],axis:'height',projection:'front-parallel',
+      valueMm:320,source:'user',quote:'32 см в высоту'}}],productEdges:[
+      {axis:'height',image:1,from:[110,120],to:[110,200],projection:'front-parallel',quote:'32 см в высоту',valueMm:320},
+      {axis:'width',image:1,from:[110,120],to:[170,120],projection:'front-parallel',quote:'15 в ширину',valueMm:150},
+    ]} satisfies PhotoDimensionPerception;
+    const groups=solve(subject,'Ваза на комоде — 32 см в высоту и 15 в ширину.');
+    expect(field(groups,'width')?.valueMm).toBe(1200);
+    expect(field(groups,'height')?.valueMm).toBe(1400);
+  });
+  it('recalculates a saved card from its reference without another model call',async()=>{
+    const sources={...emptyDimensionSources(),sizes};
+    const draft=prepareCaseworkDimensions(textCaseworkLayout('Комод с 4 ящиками')!,'Комод с 4 ящиками',sources,cabinet);
+    const read=vi.fn();
+    const review=await answerDimensionReview({text:'Ваза на комоде — 32 см в высоту и 15 в ширину, это ориентир масштаба.',
+      images:[],current:null,history:[],dimensionReview:{action:'revise',draft}},read);
+    expect(read).not.toHaveBeenCalled();
+    expect(review.kind==='clarify'&&field(review.dimensionReview!.groups,'height')).toMatchObject({valueMm:1400,source:'estimated'});
+  });
+  it('reads the original photo once when a new physical reference was not previously marked',async()=>{
+    const sources={...emptyDimensionSources(),sizes};
+    const draft=prepareCaseworkDimensions(textCaseworkLayout('Комод с 4 ящиками')!,'Комод с 4 ящиками',sources,{...cabinet,anchors:[]});
+    const read=vi.fn().mockResolvedValue({sources,observation:cabinet});
+    const review=await answerDimensionReview({text:'Ваза на фото — 32 см в высоту, это ориентир масштаба.',current:null,history:[],
+      images:[{source:'project',mimeType:'image/png',data:'stored-image'}],dimensionReview:{action:'revise',draft}},read);
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(read.mock.calls[0][0].images[0].data).toBe('stored-image');
+    expect(review.kind==='clarify'&&field(review.dimensionReview!.groups,'width')?.valueMm).toBe(1200);
+  });
+});

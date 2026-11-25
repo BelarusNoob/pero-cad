@@ -101,7 +101,7 @@ function messageText(input: unknown, images: readonly Upload[], review?: Dimensi
   if (images.length) throw new WebError(400, 'Для новых изображений выберите уточнение размеров.');
   if (blank) return reviewMessage[review.action];
   const value = stringValue(input, 'текст сообщения', 8_000);
-  if (review.action === 'confirm' && !/^(?:да(?:\s*,?\s+подтверждаю)?|подтверждаю(?:\s+размеры)?|(?:строй|построй)\s+по\s+этим\s+размерам)[.!?]*$/iu.test(value))
+  if (review.action === 'confirm' && !/^(?:да(?:\s*,?\s+(?:построить|подтверждаю))?|подтверждаю(?:\s+размеры)?|(?:строй|построй)\s+по\s+этим\s+размерам)[.!?]*$/iu.test(value))
     throw new WebError(400, 'Отправьте поправку отдельным сообщением и подтвердите обновлённые размеры.');
   if (review.action !== 'confirm' && value !== reviewMessage[review.action])
     throw new WebError(400, 'Отправьте текст поправки как уточнение размеров.');

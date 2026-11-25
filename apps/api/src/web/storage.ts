@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
-import { isRetryText, needsDimensionReviewImages, previewScene, PREVIEW_VERSION, readDimensionCorrections,
+import { generalReviewIsLocal, isRetryText, needsDimensionReviewImages, previewScene, PREVIEW_VERSION, readDimensionCorrections,
   revisionReferenceImages } from '@bazis/web-model';
 import type { DimensionGroup, DimensionReviewDraft, ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
@@ -387,8 +387,8 @@ export class WebStore {
   }
 
   private async activeDimensionReview(client: PoolClient, projectId: string) {
-    const result = await client.query<Pick<DimensionReviewRow, 'id' | 'version' | 'state'> & { groups: DimensionGroup[]; has_images: boolean }>(
-      `SELECT id,version,state,draft->'groups' AS groups,cardinality(source_attachment_ids)>0 AS has_images
+    const result = await client.query<Pick<DimensionReviewRow, 'id' | 'version' | 'state'> & { groups: DimensionGroup[]; has_images: boolean; draft_kind: string }>(
+      `SELECT id,version,state,draft->'groups' AS groups,draft->'snapshot'->>'kind' AS draft_kind,cardinality(source_attachment_ids)>0 AS has_images
        FROM web_dimension_reviews WHERE project_id=$1 AND state IN ('pending','declined')`, [projectId],
     );
     return result.rows[0];
@@ -406,7 +406,8 @@ export class WebStore {
        )
        SELECT l.id,(SELECT array_agg(a.id ORDER BY a.position) FROM web_attachments a WHERE a.turn_id=b.id) AS source_ids,
               (SELECT array_agg(t.request->>'text' ORDER BY t.position) FROM web_turns t
-               WHERE t.project_id=$1 AND t.position BETWEEN b.position AND l.position AND t.request->>'kind'='chat') AS instructions
+               WHERE t.project_id=$1 AND t.position BETWEEN b.position AND l.position AND t.request->>'kind'='chat'
+                 AND COALESCE(t.request->'dimensionReview'->>'action','') NOT IN ('prepare','confirm','decline')) AS instructions
        FROM latest l CROSS JOIN batch b WHERE l.status='clarify' AND l.request->>'kind'='chat' AND NOT (l.request ? 'dimensionReview')
          AND NOT EXISTS (SELECT 1 FROM web_dimension_reviews d WHERE d.turn_id=l.id OR
            (d.project_id=$1 AND d.state IN ('pending','declined')))`, [projectId],
@@ -434,8 +435,10 @@ export class WebStore {
       throw new WebError(409, 'Предложение размеров уже изменилось. Обновите проект.');
     }
     if (command.action === 'decline' && active.state === 'declined') throw new WebError(409, 'Уточнение размеров уже запрошено.');
-    const local = command.action === 'revise' && !hasUploads && !!readDimensionCorrections(request.text, active.groups)?.length;
-    const inheritedImages = command.action === 'revise' && active.has_images && !local && needsDimensionReviewImages(request.text, active.groups);
+    const local = command.action === 'revise' && !hasUploads && (active.draft_kind === 'general'
+      ? generalReviewIsLocal(request.text, active.groups) : !!readDimensionCorrections(request.text, active.groups)?.length);
+    const inheritedImages = command.action === 'revise' && active.has_images && !local &&
+      (active.draft_kind === 'general' || needsDimensionReviewImages(request.text, active.groups));
     return { request: { ...request, dimensionReview: command, ...(local && { localDimensionReview: true as const }) }, inheritedImages };
   }
 
@@ -807,7 +810,8 @@ export class WebStore {
     const action = job.request.kind === 'chat' ? job.request.dimensionReview?.action : undefined;
     if (action === 'confirm' || action === 'decline') return [];
     if (review) {
-      const consultOriginal = action==='revise' && review.draft && needsDimensionReviewImages(job.request.text,review.draft.groups);
+      const consultOriginal = action==='revise' && review.draft &&
+        (review.draft.snapshot.kind === 'general' || needsDimensionReviewImages(job.request.text,review.draft.groups));
       const { rows } = await this.pool.query<ImageRow>(
         `SELECT a.id,a.name,a.mime_type,a.turn_id,CASE WHEN t.id=active.id THEN 0 ELSE NULL END AS turn_offset,
                 a.position+1 AS image_number,octet_length(a.bytes) AS byte_length
@@ -925,9 +929,12 @@ export class WebStore {
           if (!membership.rows[0]?.same) throw new Error('Исходники согласования не принадлежат этому ходу.');
         }
         const continuing = command && command.action !== 'prepare';
-        if (continuing && command.action !== 'confirm') {
+        if (continuing) {
           const changed = await client.query(`UPDATE web_dimension_reviews SET state='superseded'
-            WHERE project_id=$1 AND id=$2 AND version=$3 AND state IN ('pending','declined')`, [job.project_id, command.id, command.version]);
+            WHERE project_id=$1 AND id=$2 AND version=$3 AND (
+              ($4::boolean AND state='confirmed' AND decision_turn_id=$5) OR
+              (NOT $4::boolean AND state IN ('pending','declined'))
+            )`, [job.project_id, command.id, command.version, command.action === 'confirm', job.id]);
           if (!changed.rowCount) throw new Error('Предложение размеров уже изменилось.');
         }
         await client.query(`INSERT INTO web_dimension_reviews(id,version,project_id,turn_id,state,draft,brief,source_attachment_ids)

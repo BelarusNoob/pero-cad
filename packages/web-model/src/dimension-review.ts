@@ -1,9 +1,11 @@
 import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { applyDimensionCorrections, needsDimensionReviewImages, readDimensionCorrections, type DimensionChange } from './dimension-review-edits.js';
-import { buildReviewedCasework } from './dimension-casework.js';
+import { buildReviewedCasework, prepareCaseworkDimensions } from './dimension-casework.js';
 import { buildReviewedComponent } from './dimension-existing.js';
-import { buildDimensionRecipe } from './dimension-recipe.js';
+import { buildReviewedGeneral, reviseGeneralDimensionReview } from './dimension-general.js';
+import { buildDimensionRecipe, recipePhotoDimensions } from './dimension-recipe.js';
+import { proposeSlatPartitionDimensions } from './slat-partition.js';
 import { compileSlatPartition } from './slat-partition.js';
 import { ENGINEERING_SKILL_VERSION } from './furniture-engineering.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
@@ -13,7 +15,10 @@ import type { ProviderMessage } from './go.js';
 import type { DimensionGroup, DimensionReviewDraft } from './dimension-review-types.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { isProviderError, isProviderInputLimit } from './model-limit.js';
-import { collectFastSources } from './fast-sources.js';
+import { collectFastSources, type FastSources } from './fast-sources.js';
+import { mentionsPhotoReference, namedReferenceDimensions, quotedLengthMm, requestsReferenceScale, withoutReferenceMeasurements } from './reference-measurements.js';
+import { explicitEnvelope } from './dimensions.js';
+import type { PhotoDimensionPerception, PhotoScaleAnchor } from './photo-dimension-perception.js';
 import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 
 const question='Подходят ли эти размеры для построения?';
@@ -36,6 +41,7 @@ function changedProposal(draft:DimensionReviewDraft, changes:DimensionChange[],m
     const updated={...draft,groups:applyDimensionCorrections(draft.groups,changes)};
     const problem=designProblem(updated);
     if(problem)return dimensionQuestion(draft,problem,local);
+    if(updated.snapshot.kind==='casework')buildReviewedCasework(updated);
     return dimensionQuestion(updated,message??'Обновил размеры. Подходит ли этот вариант?',local);
   }catch(error){
     return dimensionQuestion(draft,error instanceof Error?error.message:'Уточните изменяемый размер.',local);
@@ -116,11 +122,77 @@ async function interpretFeedback(input:WebTurnInput,draft:DimensionReviewDraft) 
   return changes.length?changedProposal(draft,changes,answer.text,false):dimensionQuestion(draft,answer.text);
 }
 
-export async function answerDimensionReview(input:WebTurnInput):Promise<WebTurnResult> {
+type ReadPhotoScale = (input:WebTurnInput)=>Promise<{observation:PhotoDimensionPerception;sources:FastSources}>;
+
+function anchorName(anchor:PhotoScaleAnchor) {
+  return anchor.label || (anchor.kind==='door'?'дверь':anchor.kind==='panel'?'панель':undefined);
+}
+
+/** A new measurement of a pictured object changes the scale, not the dimensions of the cabinet itself. */
+async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraft,readPhoto?:ReadPhotoScale) {
+  const s=draft.snapshot;
+  if((s.kind!=='casework'&&s.kind!=='recipe'&&s.kind!=='partition')||!s.imageSizes.length||!input.text.trim())return;
+  if(s.kind==='recipe'&&s.recipe.form==='existing')return;
+  const scaleRequest=requestsReferenceScale(input.text);
+  const mentioned=(anchor:PhotoScaleAnchor)=>{
+    const name=anchorName(anchor);
+    const span=anchor.span;
+    return name && (Object.keys(namedReferenceDimensions(input.text,name)).length>0 ||
+      scaleRequest && mentionsPhotoReference(input.text,name) && (span?.source==='typical'||span?.valueMm&&quotedLengthMm(input.text,span.quote,span.valueMm)));
+  };
+  const brief=s.brief+'\n'+input.text;
+  let fresh=false, perception=s.perception;
+  const views=s.kind==='casework'?s.views.flatMap(view=>'image' in view && typeof view.image==='number'?[{...view,image:view.image}]:[]):[];
+  let sources:FastSources={views,notes:s.notes,sizes:s.imageSizes,hints:[],roles:[]};
+  if(!perception?.anchors?.some(mentioned)||input.images.some(image=>image.source!=='project')){
+    if(!scaleRequest||!readPhoto||!input.images.length)return;
+    const result=await readPhoto({...input,text:brief});
+    if(!result.observation.overview)return dimensionQuestion(draft,'На этом виде не удалось связать указанный отрезок с границами изделия. Можно отметить его концы на фото или указать размер самого изделия.');
+    perception=result.observation;
+    sources={...sources,sizes:result.sources.sizes};
+    fresh=true;
+  }
+  if(!perception?.anchors?.some(mentioned) && !(fresh && perception?.anchors?.some(a=>a.span)))return dimensionQuestion(draft,
+    'На этом снимке не удалось уверенно выделить указанный ориентир. Можно отметить его концы на фото или выбрать другой видимый отрезок.');
+  let next:DimensionReviewDraft;
+  if(s.kind==='casework'&&perception.kind==='cabinet')next=prepareCaseworkDimensions(s.layout,brief,sources,perception);
+  else if(s.kind==='recipe'&&s.recipe.form!=='existing'){
+    const groups=recipePhotoDimensions(s.recipe,brief,sources,perception);
+    groups.push(...draft.groups.filter(g=>g.id!=='product'&&g.id!=='scale-reference'));
+    next={groups,snapshot:{...s,perception,imageSizes:sources.sizes,brief}};
+  }else if(s.kind==='partition' && s.perception.kind==='partition' && perception.kind==='partition'){
+    const combined={...s.perception,anchors:perception.anchors,productEdges:perception.productEdges};
+    const groups=proposeSlatPartitionDimensions(combined,{brief,notes:s.notes,imageSizes:sources.sizes});
+    next={groups,snapshot:{...s,perception:combined,imageSizes:sources.sizes,brief}};
+  }else return;
+  // Keep independent corrections the employee has already made on this card.
+  const newSize=explicitEnvelope(withoutReferenceMeasurements(input.text,(perception.anchors??[]).flatMap(a=>a.label?[a.label]:[])));
+  const fixed=draft.groups.filter(group=>group.id!=='scale-reference').flatMap(group=>group.dimensions)
+    .filter(row=>row.source==='user' && !Object.hasOwn(newSize,row.id) && next.groups.some(g=>g.dimensions.some(v=>v.id===row.id)))
+    .map(row=>({id:row.id,valueMm:row.valueMm,source:row.source,basis:row.basis}));
+  const groups=applyDimensionCorrections(next.groups,fixed);
+  if(next.snapshot.kind==='casework'){
+    try{buildReviewedCasework({...next,groups});}
+    catch(error){return {kind:'answer' as const,text:'После пересчёта этого ориентира размеры не складываются. '+
+      (error instanceof Error?error.message:'Проверьте габарит изделия и размер ориентира.'),...(fresh?{}:{execution:'local-parameters' as const})};}
+  }
+  const applied=groups.flatMap(g=>g.dimensions).some(v=>v.scale?.anchorId.startsWith('anchor'));
+  return dimensionQuestion({...next,groups},applied?'Пересчитал габариты по указанному ориентиру. Подходят ли эти размеры?':
+    'Размер ориентира учтён. В карточке указаны исходные размеры и основания для остальных оценок.',!fresh);
+}
+
+export async function answerDimensionReview(input:WebTurnInput,readPhoto?:ReadPhotoScale):Promise<WebTurnResult> {
   const command=input.dimensionReview, draft=command?.draft;
   if(!draft || !command || command.action==='prepare')throw Error('Для ответа на карточку необходим сохранённый вариант размеров.');
   if(command.action==='decline')return dimensionQuestion(draft,'Какие размеры вы хотите изменить?',true);
   if(command.action==='revise'){
+    if(draft.snapshot.kind==='general'){
+      const result=await reviseGeneralDimensionReview(input,draft,readPhoto);
+      return result.draft?dimensionQuestion(result.draft,result.text,result.local):
+        {kind:'answer',text:result.text,...(result.local&&{execution:'local-parameters' as const})};
+    }
+    const rescaled=await updatePhotoReference(input,draft,readPhoto);
+    if(rescaled)return rescaled;
     const changed=readDimensionCorrections(input.text,draft.groups);
     if(changed&&!input.images.some(im=>im.source!=='project'))return changedProposal(draft,changed);
     if(!input.text.trim()&&!input.images.length)return dimensionQuestion(draft,'Напишите, какой размер изменить.',true);
@@ -131,7 +203,7 @@ export async function answerDimensionReview(input:WebTurnInput):Promise<WebTurnR
   input.onActivity?.({stage:'validation',title:'Проверяю согласованные размеры и собираю детали'});
   try{
     const s=draft.snapshot;
-    const built=s.kind==='partition'?compileSlatPartition(s.perception,draft.groups,{brief:s.brief,notes:s.notes}):
+    const built=s.kind==='general'?buildReviewedGeneral(draft):s.kind==='partition'?compileSlatPartition(s.perception,draft.groups,{brief:s.brief,notes:s.notes}):
       s.kind==='component'?buildReviewedComponent(draft):s.kind==='recipe'?buildDimensionRecipe(draft):buildReviewedCasework(draft);
     const assumptions=draft.groups.flatMap(group=>group.dimensions.filter(r=>r.source==='estimated'||r.source==='assumed')
       .map(row=>(group.label+' · '+row.label+' ≈ '+row.valueMm+' мм, согласовано для эскиза.').slice(0,300)));

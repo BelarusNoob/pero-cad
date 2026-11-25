@@ -41,7 +41,7 @@ async function exercise(browser, base, width) {
     if (dimensionReview) cabinet.messages.push({ id: id + '-reply', role: 'assistant', text: '', dimensionReview });
     else if (extra.revisionId) cabinet.messages.push({ id: id + '-reply', role: 'assistant', text: 'Редакция собрана.', revisionId: extra.revisionId });
   };
-  const lastReview = () => cabinet.messages.slice().reverse().find(message => message.dimensionReview).dimensionReview;
+  const lastReview = () => cabinet.messages.slice().reverse().find(message => ['pending', 'declined'].includes(message.dimensionReview?.state)).dimensionReview;
   let otherMessages = 0;
 
   try {
@@ -181,6 +181,10 @@ async function exercise(browser, base, width) {
     releaseCorrection();
     await open(/Проект размеров/u);
     await card('pending').getByText('Задано вами', { exact: true }).waitFor();
+    // A historical retry can place the actionable proposal before a later inactive one in message order.
+    cabinet.messages.push({ id: 'inactive-review', role: 'assistant', text: '', dimensionReview: {
+      ...review(1, 'superseded'), id: '3de82561-043a-4396-b494-8fae0a3594c3',
+    } });
     await page.reload();
     await show('Чат');
     await card('pending').getByText('Поправка пользователя', { exact: true }).waitFor();
@@ -188,7 +192,7 @@ async function exercise(browser, base, width) {
     assert.deepEqual(cabinet.messages[0].images, storedAttachments);
     assert.equal(cabinet.revisions.length, 0);
     if (mobile) {
-      await editor.fill('Подтверждаю.');
+      await editor.fill('Да, построить.');
       await editor.press('Enter');
     } else {
       await card('pending').getByRole('button', { name: 'Да, построить', exact: true }).dblclick();
