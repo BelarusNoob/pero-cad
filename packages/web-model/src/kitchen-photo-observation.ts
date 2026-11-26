@@ -638,7 +638,12 @@ export function assembleKitchenObservation(source:Observation,brief:string,notes
           slots.push({id:next('cabinet-above'),name:'Глухое отделение над техникой',kind:'doors',doors:1,relativeHeight:330});
         }
         const minima=slots.map((zone,index)=>heightOf(zone)+(!index&&zone.kind==='appliance'?base.plinth:0));
-        const heights=divide(height,slots.map(zone=>bulky.includes(zone)?25:zone.relativeHeight??150),minima);
+        const lowerOven=slots.findIndex(zone=>zone.equipment?.kind==='oven');
+        const otherAppliance=slots.findIndex(zone=>zone.equipment?.kind==='microwave'||zone.equipment?.kind==='compact-device');
+        const adjacent=lowerOven>=0&&otherAppliance>=0&&Math.abs(lowerOven-otherAppliance)===1;
+        const reserve=slots.some((zone,index)=>index!==lowerOven&&index!==otherAppliance&&zone.kind==='doors'&&zone.front!=='lift');
+        const heights=divide(height,slots.map((zone,index)=>adjacent&&reserve&&(index===lowerOven||index===otherAppliance)?0:
+          bulky.includes(zone)?25:zone.relativeHeight??150),minima);
         return slots.map(({relativeHeight:_,...zone},i)=>estimatedAppliance({...zone,height:heights[i]}));
       })():undefined;
       if(row.kind==='tall'&&!zones&&front==='lift'&&height>=1500&&!/подъ[её]мн\p{L}*[^.\n;]{0,60}на\s+всю\s+высот/iu.test(facts)){

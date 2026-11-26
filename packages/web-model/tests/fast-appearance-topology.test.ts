@@ -214,6 +214,20 @@ it('уточняет короткие рамки по единственному
   expect(upper.every(face=>Math.abs(face.bbox[3]*height/1000-185)<5)).toBe(true);
 });
 
+it('отличает повторное наблюдение нижней части двери от второй створки по стыку на исходнике',()=>{
+  const {layout,p}=overlappingUpperRow();
+  const [block]=layout.blocks;
+  const original=block.faces.find(face=>face.bbox[0]===box(40,40,128,750)[0])!;
+  const fragment={...original,bbox:box(40,360,128,750)};
+  block.faces.push(fragment);
+  const split=structuredClone(block), actualJoin={...p,data:Buffer.from(p.data)};
+  for(let y=358;y<=362;y++) actualJoin.data.fill(34,(y*width+40)*3,(y*width+128)*3);
+  normalizePhotoFacadeLeaves(block,p,'');
+  expect(block.faces).not.toContain(fragment);
+  normalizePhotoFacadeLeaves(split,actualJoin,'');
+  expect(split.faces.some(face=>face.bbox[1]===fragment.bbox[1])).toBe(true);
+});
+
 it('сводит сгруппированные и отдельные неподвижные полосы к одним видимым горизонтальным границам',()=>{
   const seed=fixture(), capture=(grouped:boolean)=>{
     const layout=structuredClone(seed.layout), [block]=layout.blocks;
@@ -236,6 +250,31 @@ it('считает каждую видимую декоративную пане
   completePhotographicCasework(layout,p,'Шкаф по фото.',[]);
   expect(block.faces.filter(f=>f.kind==='fixed')).toHaveLength(3);
   expect(block.faces.some(f=>f.kind==='drawer')).toBe(false);
+});
+
+it('дочитывает укороченный разметкой ряд между двумя отсеками только при видимых швах и самостоятельной полке',()=>{
+  const {layout,p}=fixture();
+  const [block]=layout.blocks;
+  const short=box(218,535,360,590);
+  block.faces.find(face=>face.kind==='drawer')!.bbox=short;
+  block.faces.at(-1)!.bbox=box(218,646,360,750);
+  const unproved=structuredClone(layout), withMechanism=structuredClone(layout), occupied=structuredClone(layout);
+  completePhotographicCasework(layout,p,'Шкаф по фото.',[fillCard]);
+  const bands=block.faces.filter(face=>face.kind==='fixed').sort((a,b)=>a.bbox[1]-b.bbox[1]);
+  expect(bands).toHaveLength(3);
+  for(const [index,seam] of [579,618,657].entries())
+    expect(Math.abs(bands[index].bbox[3]*height/1000-seam)).toBeLessThan(4);
+  expect(layout.accessories.filter(part=>part.use==='shoe')).toHaveLength(1);
+  expect(layout.confirmedCounts?.drawers).toBe(0);
+
+  const withoutShelf={...p,data:Buffer.from(p.data)};
+  for(let y=680;y<720;y++)withoutShelf.data.fill(103,(y*width+218)*3,(y*width+360)*3);
+  completePhotographicCasework(unproved,withoutShelf,'Шкаф по фото.',[fillCard]);
+  completePhotographicCasework(withMechanism,p,'Шкаф с 3 выдвижными ящиками.',[fillCard]);
+  occupied.blocks[0].faces.push({kind:'door',bbox:box(218,600,360,638)});
+  completePhotographicCasework(occupied,p,'Шкаф по фото.',[fillCard]);
+  for(const candidate of [unproved,withMechanism,occupied])
+    expect(candidate.blocks[0].faces.find(face=>face.kind==='drawer')?.bbox).toEqual(short);
 });
 
 it('сохраняет геометрию видимых полос при неполном наборе швов и отдельно проверяет торец обувной полки',()=>{

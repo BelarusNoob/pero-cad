@@ -9,7 +9,7 @@ import { frontMilling, validateMilling, validatePath } from './milling.js';
 import { insetDoorFit } from './inset-doors.js';
 import { attachMotions, diagnoseMotions } from './motion.js';
 import { validateMeridian } from './turned.js';
-import { roundCabinetCorners } from './front-corners.js';
+import { parametricCornerOpening, roundCabinetCorners } from './front-corners.js';
 import {
   area,
   axes,
@@ -94,6 +94,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
   const f = m.doors || m.drawers ? thickness(m.frontMaterial) : m.frontClearance ?? 0,
     top = m.countertop ? m.worktopThickness ?? thickness(m.topMaterial) : 0;
   const leftWall=m.sharedSides?.left ? 0 : t, rightWall=m.sharedSides?.right ? 0 : t;
+  const cheeks = m.drawers || m.doors ? parametricCornerOpening(m, t) : undefined;
   const h = m.height - m.plinth - top,
     insideH = h - 2 * t,
     carcassD = d - f - b;
@@ -116,6 +117,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
   if (inset && (m.drawers || m.frontCorners || m.sharedSides?.left || m.sharedSides?.right || coversFronts ||
       m.countertop || (m.doorAngle??90)>90 || (inset.trim && material(inset.trim.materialId).kind==='edge')))
     fail(m.name+' — для вкладных створок нужен отдельный прямоугольный проём, угол до 90° и объёмный материал канта.');
+  if (cheeks && m.countertop) fail(m.name + ' — для отдельной столешницы нужно согласовать стык с радиусной облицовкой.');
   const doorLeaves = inset && insetDoorFit(m,t,f,inset);
   const mod: FurnitureModule = {
     id: m.id as FurnitureModule['id'],
@@ -160,7 +162,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     if (role==='bottom' || role==='top') { p.min[0]=leftWall; p.max[0]=w-rightWall; }
     if (grid && (role==='side-l'||role==='side-r'))p.min[1]=0;
     if (m.topStyle === 'overlap' || coversFronts) {
-      if (role.startsWith('side') || (coversFronts && role === 'back')) p.max[1] -= t;
+      if ((!cheeks && role.startsWith('side')) || (coversFronts && role === 'back')) p.max[1] -= t;
       if (role === 'top') {
         p.min[0] = 0;
         p.max[0] = w;
@@ -208,6 +210,14 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
   }
   const bottom = m.plinth + t,
     topY = m.plinth + h;
+  const apertureLeft = cheeks?.left ?? 0, apertureRight = cheeks?.right ?? w;
+  const apertureWidth = apertureRight - apertureLeft;
+  if (cheeks && cheeks.left > 0)
+    add('corner-stile-left', 'Неподвижная стойка слева', 'fixed-fascia', m.boardMaterial, 'xy',
+      [0, m.plinth, 0], [apertureLeft, topY, f]);
+  if (cheeks && cheeks.right < w)
+    add('corner-stile-right', 'Неподвижная стойка справа', 'fixed-fascia', m.boardMaterial, 'xy',
+      [apertureRight, m.plinth, 0], [w, topY, f]);
   const frontTop = topY - (coversFronts ? t : 0) - 2;
   const drawerHeight = m.drawers
     ? m.doors || m.shelves
@@ -244,10 +254,17 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     }
   }
   const shelfStart = m.drawers ? drawerTop : bottom;
-  const clearW = (w - leftWall - rightWall - m.partitions * t) / (m.partitions + 1);
+  const insideLeft = Math.max(leftWall, apertureLeft), insideRight = Math.min(w - rightWall, apertureRight);
+  if (cheeks) addHangers(hardware, m, t, topY, d - b, d, coversFronts ? topY - t : undefined, [insideLeft, insideRight]);
+  const hangerBodies = cheeks ? hardware.solids.filter(part => part.id.endsWith('/body')) : [];
+  const clearW = (insideRight - insideLeft - m.partitions * t) / (m.partitions + 1);
   if (clearW < 24) fail(m.name + ' — слишком много перегородок.');
+  const dividerX = (index: number) => cheeks && parallel ? apertureLeft + apertureWidth * index / m.drawers - t / 2 :
+    insideLeft + clearW * index + t * (index - 1);
+  const bayLeftAt = (index: number) => index === 0 ? insideLeft : dividerX(index) + t;
+  const bayRightAt = (index: number) => index === m.partitions ? insideRight : dividerX(index + 1);
   for (let i = 1; i <= m.partitions; i++) {
-    const x = leftWall + clearW * i + t * (i - 1);
+    const x = dividerX(i);
     add(
       'divider-' + i,
       'Перегородка ' + i,
@@ -265,7 +282,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     fail(m.name + ' — полки не помещаются по высоте.');
   for (let bay = 0; bay <= m.partitions; bay++)
     for (let i = 1; i <= m.shelves; i++) {
-      const x = leftWall + bay * (clearW + t),
+      const x = bayLeftAt(bay),
         y = shelfStart + opening * i + t * (i - 1);
       add(
         'shelf-' + bay + '-' + i,
@@ -274,14 +291,14 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
         m.boardMaterial,
         'xz',
         [x, y, f + 3],
-        [x + clearW, y + t, d - b],
+        [bayRightAt(bay), y + t, d - b],
         [0],
       );
     }
   const doorY = m.drawers ? drawerTop + 2 : m.plinth + 2;
   for (let i = 0; i < m.doors; i++) {
-    const span = w / m.doors;
-    const opening = doorLeaves?.[i] ?? {left:i*span+2,right:(i+1)*span-2,bottom:doorY,top:frontTop};
+    const span = apertureWidth / m.doors;
+    const opening = doorLeaves?.[i] ?? {left:apertureLeft+i*span+2,right:apertureLeft+(i+1)*span-2,bottom:doorY,top:frontTop};
     const trim = inset?.trim, rim = trim?.width??0;
     const front = add(
       'door-' + i,
@@ -319,10 +336,9 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
         !['back', 'board'].includes(material(floorMaterial).kind))
       fail(m.name + ' — для коробки и дна выберите плитный материал.');
     const customBox = Boolean(boxSpec) || parallel;
-    const boxHeight = boxSpec?.height ?? Math.min(row - 30, 234);
     const bottomInset = boxSpec?.bottomInset ?? (runner ? 13 : 0);
-    const bayLeft = parallel ? leftWall + i * (clearW + t) : leftWall;
-    const bayRight = parallel ? bayLeft + clearW : w - rightWall;
+    const bayLeft = parallel ? bayLeftAt(i) : insideLeft;
+    const bayRight = parallel ? bayRightAt(i) : insideRight;
     const movento = runner?.family === 'blum-movento';
     if (movento && (wall < 12 || wall > 16 || boxSpec?.sideClearance !== undefined))
       fail(m.name + ' — для MOVENTO задайте боковины 12–16 мм. Ширина коробки определяется световым проёмом.');
@@ -330,6 +346,13 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     const [x0, x1] = [bayLeft + clearance, bayRight - clearance];
     const z0 = f + (customBox ? 0 : 4);
     const z1 = runner ? z0 + runner.nominalLength - (movento ? 10 : 0) : d - b - 16;
+    const wallBottom = y + 6;
+    const aboveBox = hangerBodies.filter(part => x0 < part.max[0] && x1 > part.min[0] && z1 > part.min[2] &&
+      z0 < part.max[2] && wallBottom < part.max[1]);
+    const hangerClearance = Math.min(Infinity, ...aboveBox.map(part => part.min[1] - wallBottom - 2));
+    const boxHeight = boxSpec?.height ?? Math.min(row - 30, 234, hangerClearance);
+    if (boxHeight > hangerClearance)
+      fail(m.name + ' — заданная высота выдвижной коробки пересекает задний навес.');
     const requiredDepth = runner ? runner.nominalLength + 3 + (runner.sideStabilizer ? 12 : 0) : 0;
     const articleLength = /^760H(\d{3})0S$/i.exec(runner?.article ?? '')?.[1];
     if (runner && (d - b - z0 < requiredDepth || (runner.travel ?? 0) > runner.nominalLength ||
@@ -350,8 +373,8 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     };
     hardware.groups.push(assembly);
     const groupStart = basic.length;
-    const span = parallel ? w / m.drawers : w;
-    const faceLeft = parallel ? i * span : 0;
+    const span = parallel ? apertureWidth / m.drawers : apertureWidth;
+    const faceLeft = apertureLeft + (parallel ? i * span : 0);
     const front = add(
       key + 'front',
       label + 'фасад',
@@ -367,7 +390,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
       [0, 1, 2, 3],
     );
     finishFront(front, assembly);
-    const wallBottom = y + 6, wallTop = wallBottom + boxHeight;
+    const wallTop = wallBottom + boxHeight;
     for (const [side, x] of [
       ['левая', x0],
       ['правая', x1 - wall],
@@ -432,7 +455,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
       [0],
     );
   }
-  addHangers(hardware, m, t, topY, d - b, d, coversFronts ? topY - t : undefined);
+  if (!cheeks) addHangers(hardware, m, t, topY, d - b, d, coversFronts ? topY - t : undefined);
   if (top) {
     for (const part of basic)
       if (part.role !== 'plinth') {

@@ -17,7 +17,10 @@ export async function readReferenceSuite(root) {
   for(const c of manifest.cases){
     assert.match(c.key,/^[A-Za-z0-9_-]+$/);
     assert.ok(c.prompt && c.expected?.rules?.length);
-    for(const f of c.files) {
+    const extra=c.refinements??[];
+    assert.ok(Array.isArray(extra)&&extra.length<=2&&extra.every(step=>step.text&&Array.isArray(step.files)&&step.allowed?.length),
+      'A follow-up reference needs an ordinary request, source files and a scoped change.');
+    for(const f of [...c.files,...extra.flatMap(step=>step.files)]) {
       assert.equal(basename(f.path),f.path); assert.match(f.sha256,/^[0-9a-f]{64}$/);
       assert.equal(hashBytes(await readFile(join(root,f.path))),f.sha256,'Reference bytes changed.');
     }
@@ -92,7 +95,7 @@ async function turn(page,config,id,action,entry,expected) {
   assert.ok(user,'The accepted action has no user message.');
   if(action.text!==undefined)assert.equal(user.text.replace(/\r\n/gu,'\n'),action.text.trim().replace(/\r\n/gu,'\n'),
     'The stored source text differs from the submitted message.');
-  if(turnId!==entry.sourceTurnId)assert.deepEqual(user.images,[],'A follow-up unexpectedly replaced the attachments.');
+  if(turnId!==entry.sourceTurnId&&!action.additional?.files.length)assert.deepEqual(user.images,[],'A follow-up unexpectedly replaced the attachments.');
   const receipt=await(await get(page,config.base,path+'/turns/'+turnId+'/receipt')).json();
   const callStart=action.retry?Date.parse(response.headers().date??'')-1000:0;
   const calls=receipt.calls.filter(c=>!callStart||Date.parse(c.startedAt)>=callStart);
@@ -114,12 +117,22 @@ async function turn(page,config,id,action,entry,expected) {
   metric.sourceAttachments=await verifiedSources(page,config,project,path,entry.sourceTurnId,expected,entry.sourceAttachments);
   entry.sourceAttachments??=metric.sourceAttachments;
   entry.sourceHashes=entry.sourceAttachments.map(item=>item.sha256);
+  if(action.additional){
+    const attachments=await verifiedSources(page,config,project,path,turnId,action.additional.files);
+    metric.refinement={index:action.additional.index,textSha256:hashBytes(Buffer.from(user.text.replace(/\r\n/gu,'\n'))),attachments};
+  }
+  const additional=entry.turns.filter(t=>t.refinement);
+  for(const prior of additional.filter(t=>t!==metric)) {
+    await verifiedSources(page,config,project,path,prior.turnId,prior.refinement.attachments,prior.refinement.attachments);
+  }
+  const sourceIds=[...entry.sourceAttachments,...additional.flatMap(t=>t.refinement.attachments)].map(item=>item.id);
+  assert.equal(new Set(sourceIds).size,sourceIds.length,'Two attached files share an identity.');
   if(action.confirmation){
     assert.ok(rev?.dimensionProvenance,'The confirmed card has no published provenance.');
     assert.equal(rev.dimensionProvenance.id,action.confirmation.id,'A different card was used for the published revision.');
     assert.equal(rev.dimensionProvenance.version,action.confirmation.version,'A different card version was confirmed.');
     assert.deepEqual(rev.dimensionProvenance.groups,action.confirmation.groups,'The approved dimensions changed at export.');
-    assert.deepEqual(rev.dimensionProvenance.sourceAttachmentIds,entry.sourceAttachments.map(item=>item.id),
+    assert.deepEqual(rev.dimensionProvenance.sourceAttachmentIds,sourceIds,
       'The confirmed card refers to a different ordered source set.');
     metric.confirmation={id:rev.dimensionProvenance.id,version:rev.dimensionProvenance.version,
       groupsSha256:hashBytes(Buffer.from(JSON.stringify(rev.dimensionProvenance.groups))),
@@ -227,12 +240,29 @@ export async function exerciseReference(page,config,fixture,entry,{existing}={})
     for(const [i,image] of original.images.entries())assert.equal(hashBytes(await(await get(page,config.base,image.url)).body()),fixture.files[i].sha256);
   }
   let result=await turn(page,config,id,existing?{button:'Повторить отправку',retry:existing.turnId}:{text:fixture.prompt,files:f},entry,fixture.files);
-  const corrections=[...(fixture.corrections??[])], clarified=[...(fixture.replies??[])];
+  const corrections=[...(fixture.corrections??[])], clarified=[...(fixture.replies??[])], refinements=fixture.refinements??[];
+  let nextRefinement=0, priorToRefinement;
   let first;const history=[];
   while(entry.turns.length<=3){
     if(result.rev){
       first=await capture(page,config,result,join(dir,'revision-'+result.rev.number));
       await preserveHistory(page,config,result,history);
+      if(priorToRefinement){
+        const scope=verifyScopedEdit(priorToRefinement.scene,first.scene,refinements[nextRefinement-1].allowed);
+        const step=entry.turns.find(t=>t.refinement?.index===nextRefinement-1);
+        assert(step);
+        step.refinement.result={revisionId:result.rev.id,scope};
+        priorToRefinement=undefined;
+      }
+      if(nextRefinement<refinements.length){
+        assert(entry.turns.length<3,'The supplemental photo would exceed three user messages.');
+        const index=nextRefinement++, step=refinements[index];
+        priorToRefinement=first;
+        const files=await Promise.all(step.files.map(async file=>({name:file.name,mimeType:file.type,buffer:await readFile(join(config.root,file.path))})));
+        result=await turn(page,config,id,{text:step.text,files,additional:{index,files:step.files}},entry,fixture.files);
+        first=undefined;
+        continue;
+      }
       try {entry.measured=verifyReferenceEvidence(first.scene,fixture.expected);break;}
       catch(error){
         if(!corrections.length||entry.turns.length>=3)throw error;
@@ -248,8 +278,18 @@ export async function exerciseReference(page,config,fixture,entry,{existing}={})
     result=await turn(page,config,id,{...action,...(action.button==='Да, построить'&&{confirmation:result.reply.dimensionReview})},entry,fixture.files);
   }
   assert.ok(first&&entry.measured,'No verified first model.');
+  assert.equal(nextRefinement,refinements.length,'Missing supplemental reference turn.');
   entry.requestsToVerified=entry.turns.length;
   entry.activeMs=entry.turns.reduce((s,m)=>s+m.ms,0);entry.artifacts=first.parsed;
+  if(fixture.nativeMaterials){
+    const url=result.rev.bazis.packageUrl;
+    projectAsset(config,url,path+'/revisions/'+result.rev.id+'/bazis-package');
+    await tab(page,'В Базис');
+    const pkg=await download(page,page.getByRole('link',{name:'Скачать B3D с материалами',exact:true}),'.zip');
+    assert(pkg.length>result.native.length && pkg.subarray(0,2).toString()==='PK','The materials package did not download.');
+    await writeFile(join(dir,'revision-'+result.rev.number,'materials.zip'),pkg);
+    entry.materialPackage={revisionId:result.rev.id,bytes:pkg.length,sha256:hashBytes(pkg)};
+  }
   if(fixture.maxBuildMs)assert.ok(entry.activeMs<fixture.maxBuildMs,
     'Verified B3D took '+entry.activeMs+' ms; the expected budget is below '+fixture.maxBuildMs+' ms.');
   if(fixture.visionRequired!==false) assert.ok(entry.turns.flatMap(t=>t.calls).some(c=>c.model==='glm-5.3-flash'&&c.status==='completed'&&c.operation),'Missing a validated live GLM observation.');

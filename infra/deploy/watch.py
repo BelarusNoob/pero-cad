@@ -339,6 +339,31 @@ def verify_acceptance(summary, release, mode):
         check_totals(summary.get("tokenUsage"), all_calls, "Browser QA token totals differ from the accepted cases.")
 
 
+def reference_inventory(manifest_bytes, previous):
+    cases = json.loads(manifest_bytes).get("cases") or []
+    inventory = {}
+    for case in cases:
+        prompt = case.get("prompt")
+        sources = [item.get("sha256") for item in case.get("files", [])]
+        check(isinstance(prompt, str) and prompt.strip() and all(isinstance(value, str) and
+              re.fullmatch("[0-9a-f]{64}", value) for value in sources), "Incomplete source identity in the release corpus.")
+        steps = [{"textSha256": hashlib.sha256(step["text"].strip().replace("\r\n", "\n").encode()).hexdigest(),
+                  "sourceHashes": [f["sha256"] for f in step["files"]]} for step in case.get("refinements", [])]
+        inventory[case["key"]] = {"promptSha256": hashlib.sha256(prompt.encode()).hexdigest(), "sourceHashes": sources,
+                                  "refinements": steps}
+    for key, earlier in previous.items():
+        current = inventory.get(key)
+        check(current and current["promptSha256"] == earlier["promptSha256"],
+              f"The previous employee request is missing or was rewritten for {key}.")
+        # A second independent view may be added. Every earlier photo retains its ordering.
+        current_sources = iter(current["sourceHashes"])
+        check(all(wanted in current_sources for wanted in earlier["sourceHashes"]),
+              f"An earlier original attachment is missing or reordered for {key}.")
+        old_steps = earlier.get("refinements") or []
+        check(current["refinements"][:len(old_steps)] == old_steps, f"An earlier component request or reference is missing for {key}.")
+    return inventory
+
+
 def verify_reference_suite(summary, manifest_bytes, geometry):
     manifest = json.loads(manifest_bytes)
     ref = summary.get("references") or {}
@@ -358,7 +383,7 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
     def photo_ok(photo):
         return photo.get("pass") is True and fraction(photo.get("silhouetteIoU"), .95, 1) and fraction(photo.get("boundaryFraction"), 0, .01)
 
-    check(manifest.get("version") == 1 and isinstance(expected, list) and expected and
+    check(manifest.get("version") == 1 and isinstance(expected, list) and len(expected) >= 13 and
           all(isinstance(c, dict) and isinstance(c.get("key"), str) and isinstance(c.get("files"), list) for c in expected) and
           len({c["key"] for c in expected}) == len(expected), "Invalid configured furniture corpus.")
     check(isinstance(actual, list) and all(isinstance(c, dict) for c in actual) and
@@ -392,10 +417,27 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
         turn_ids = [turn.get("turnId") for turn in turns]
         check(all(identifier(value) for value in turn_ids) and len(set(turn_ids)) == len(turn_ids) and
               run.get("sourceTurnId") == turn_ids[0], f"The first source turn or its timeline was substituted for {key}.")
+        refinements = case.get("refinements") or []
+        amended = []
         for index, turn in enumerate(turns):
             check(type(turn.get("submissions")) is int and turn["submissions"] == 1 and turn.get("sourceAttachments") == attachments and
                   isinstance(turn.get("calls"), list) and type(turn.get("ms")) is int and turn["ms"] >= 0,
                   f"Missing per-turn source or timing evidence for {key}.")
+            if "refinement" in turn:
+                addition = turn["refinement"]
+                k = len(amended)
+                check(isinstance(addition, dict) and k < len(refinements) and index > 0 and index < count and
+                      turn.get("action") == "message" and addition.get("index") == k,
+                      f"Unexpected component reference in {key}.")
+                extra = addition.get("attachments") or []
+                original = refinements[k]
+                check([(f.get("name"), f.get("sha256")) for f in extra] == [(f["name"], f["sha256"]) for f in original["files"]]
+                      and addition.get("textSha256") == hashlib.sha256(original["text"].strip().replace("\r\n", "\n").encode()).hexdigest(),
+                      f"A component reference photo or request has changed in {key}.")
+                for file in extra:
+                    check(identifier(file.get("id")) and file["id"] not in source_ids, f"A component reference replaced a source in {key}.")
+                    source_ids.append(file["id"])
+                amended.append((turn["turnId"], addition))
             previous = turns[index - 1].get("pendingCard") if index else None
             confirmed = turn.get("confirmation")
             if confirmed is not None or turn.get("button") == "Да, построить":
@@ -431,6 +473,12 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
             history.append({field: stamp[field] for field in ("revisionId", "number", "b3dSha256", "glbSha256", "sceneSha256")})
             physical_by_id[revision] = capture
         physical = physical_by_id.get(build.get("revisionId"), {})
+        check(len(amended) == len(refinements), f"A component reference was not supplied in {key}.")
+        for turn_id, addition in amended:
+            changed = addition.get("result") or {}
+            proof = (physical_by_id.get(changed.get("revisionId")) or {}).get("refinement") or {}
+            check(proof.get("turnId") == turn_id and proof.get("index") == addition["index"] and
+                  changed.get("scope") and proof.get("scope") == changed["scope"], f"Missing scoped component edit in {key}.")
         if case.get("frozenProjection"):
             projected = physical.get("photo") or {}
             check(photo_ok(projected) and projected.get("sourceSha256") in hashes and hex_hash(case.get("frozenProjectionSha256")) and
@@ -460,6 +508,13 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
                   visible.get("b3dSha256") == physical.get("b3dSha256") and visible.get("glbSha256") == physical.get("glbSha256"),
                   f"The independent visible-feature audit failed for {key}.")
         artifacts = run.get("artifacts") or {}
+        if case.get("nativeMaterials"):
+            package = physical.get("materialPackage") or {}
+            check(hex_hash(package.get("sha256")) and package.get("revisionId") == build.get("revisionId")
+                  and package.get("modelSha256") == physical.get("b3dSha256")
+                  and package.get("assignedParts") == physical.get("parts")
+                  and {field: package.get(field) for field in ("revisionId", "bytes", "sha256")} == run.get("materialPackage"),
+                  f"Native appearance package does not match {key}.")
         if case.get("shelfProof"):
             shelf = physical.get("shelf") or {}
             check(shelf.get("pass") is True and shelf.get("sourceSha256") in hashes and
@@ -626,13 +681,17 @@ class Runtime:
 
     def accept(self, release, mode, output):
         script = Path(__file__).with_name("accept-release.sh")
+        manifest_bytes = (self.root / "state/reference-suite/manifest.json").read_bytes()
+        inventory_file = self.root / "state/reference-inventory.json"
+        previous = json.loads(inventory_file.read_text()) if inventory_file.exists() else {}
+        inventory = reference_inventory(manifest_bytes, previous)
         output.mkdir(parents=True, mode=0o700, exist_ok=False)
         self.execute(["bash", str(script), str(self.root), release["web"], mode, str(output)],
                      "Browser release acceptance", timeout=None)
         summary = json.loads((output / "acceptance.json").read_text())
         verify_acceptance(summary, release, mode)
-        verify_reference_suite(summary, (self.root / "state/reference-suite/manifest.json").read_bytes(),
-                               json.loads((output / "geometry.json").read_text()))
+        verify_reference_suite(summary, manifest_bytes, json.loads((output / "geometry.json").read_text()))
+        atomic_json(inventory_file, inventory)
 
 
 class Watcher:
@@ -652,6 +711,7 @@ class Watcher:
         self.state["failed"] = {
             "manifestDigest": transaction["release"]["manifestDigest"],
             "fingerprint": transaction["fingerprint"],
+            "referenceManifestSha256": transaction.get("referenceManifestSha256"),
             "mode": transaction["mode"],
             "reason": reason,
             "report": transaction.get("report"),
@@ -698,18 +758,22 @@ class Watcher:
             self.save()
         config = fingerprint(self.root, candidate["opencodeInputs"])
         accepted = self.state.get("accepted")
+        manifest_path = self.root / "state/reference-suite/manifest.json"
+        corpus = hashlib.sha256(manifest_path.read_bytes()).hexdigest() if manifest_path.is_file() else None
         credentials_changed = not accepted or accepted.get("fingerprint") != config
         same = accepted and accepted["manifestDigest"] == candidate["manifestDigest"]
-        if same and not credentials_changed and not full and not force_retry:
+        corpus_changed = accepted and accepted.get("referenceManifestSha256") and accepted["referenceManifestSha256"] != corpus
+        if same and not credentials_changed and not corpus_changed and not full and not force_retry:
             return "The stable release is already accepted."
         failed = self.state.get("failed", {})
-        if not force_retry and failed.get("manifestDigest") == candidate["manifestDigest"] and failed.get("fingerprint") == config:
+        if not force_retry and failed.get("manifestDigest") == candidate["manifestDigest"] and failed.get("fingerprint") == config and failed.get("referenceManifestSha256") == corpus:
             return "The candidate was rejected. Use --force-retry after resolving the cause."
         if accepted and self.runtime.active_turns():
             return DEFERRED
-        mode = "public" if full or credentials_changed else "mini"
+        mode = "public" if full or credentials_changed or corpus_changed else "mini"
         output = self.root / "state/acceptance" / (candidate["manifestDigest"][7:19] + "-" + secrets.token_hex(5))
         transaction = {"release": candidate, "fingerprint": config, "mode": mode, "phase": "draining",
+                       "referenceManifestSha256": corpus,
                        "report": str(output / "acceptance.json"), "startedAt": now()}
         try:
             self.runtime.images(candidate)
@@ -736,6 +800,8 @@ class Watcher:
             self.runtime.accept(candidate, mode, output)
             check(fingerprint(self.root, candidate["opencodeInputs"]) == config,
                   "Provider configuration changed during acceptance.")
+            if corpus is not None:
+                check(hashlib.sha256(manifest_path.read_bytes()).hexdigest() == corpus, "Reference corpus changed during acceptance.")
         except (ReleaseError, OSError, ValueError, KeyError, TypeError) as error:
             detail = str(error) if isinstance(error, ReleaseError) else "Release metadata or an output file is invalid."
             if transaction["phase"] != "reserving":
@@ -745,7 +811,8 @@ class Watcher:
             raise ReleaseError(detail) from None
         if accepted and accepted["manifestDigest"] != candidate["manifestDigest"]:
             self.state["previous"] = accepted
-        self.state["accepted"] = {**candidate, "fingerprint": config, "mode": mode, "at": now(), "report": transaction["report"]}
+        self.state["accepted"] = {**candidate, "fingerprint": config, "referenceManifestSha256": corpus,
+                                  "mode": mode, "at": now(), "report": transaction["report"]}
         self.state.pop("failed", None)
         transaction["phase"] = "opening"
         self.save()

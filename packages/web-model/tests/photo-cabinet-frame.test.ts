@@ -11,15 +11,15 @@ const observation:Extract<PhotoDimensionPerception,{kind:'cabinet'}>={
   productEdges:[{axis:'height',from:[305,26],to:[305,590],image:1,projection:'front-parallel',valueMm:2100,quote:'2100 мм'}],
 };
 
-async function picture(showCabinet=true){
+async function picture(showCabinet=true,left=0){
   const bytes=Buffer.alloc(size.width*size.height*3,230);
   const fill=(x0:number,y0:number,x1:number,y1:number,color:number)=>{
     for(let y=y0;y<y1;y++)bytes.fill(color,3*(y*size.width+x0),3*(y*size.width+x1));
   };
   if(showCabinet){
-    fill(0,25,330,555,165);
+    fill(left,25,330,555,165);
     fill(154,25,157,555,85);
-    fill(0,160,330,163,92);
+    fill(left,160,330,163,92);
   }
   // A line in the floor covering continues beyond the cabinet.
   fill(0,589,480,591,110);
@@ -42,4 +42,28 @@ it('keeps the source framing when only a floor line is visible or the view is ob
   expect(await calibrateCabinetPhoto(observation,await picture(false),size)).toEqual(observation);
   const other={...observation,overview:{...observation.overview,pose:'oblique' as const}};
   expect(await calibrateCabinetPhoto(other,await picture(),size)).toEqual(other);
+});
+
+it.each([false,true])('reads a visible cropped flank without absorbing a real margin (mirrored %s)',async mirrored=>{
+  const frame=structuredClone(observation);
+  frame.overview.framing='full';
+  frame.overview.quad=[[18,27],[326,27],[326,558],[18,558]];
+  frame.cabinet!.faces=[{kind:'door',bbox:[18,27,154,558]},{kind:'door',bbox:[156,27,326,558]}];
+  const reflect=(x:number)=>size.width-1-x;
+  if(mirrored){
+    const [a,b,c,d]=frame.overview.quad;
+    frame.overview.quad=[b,a,d,c].map(([x,y])=>[reflect(x),y]) as typeof frame.overview.quad;
+    for(const face of frame.cabinet!.faces){const [l,t,r,b]=face.bbox;face.bbox=[reflect(r),t,reflect(l),b];}
+  }
+  const image=async (show:boolean,left=0)=>{
+    const bytes=await picture(show,left);
+    return mirrored?sharp(bytes).flop().png().toBuffer():bytes;
+  };
+  const useful=await calibrateCabinetPhoto(frame,await image(true),size);
+  expect(useful.overview.framing).toBe('side-cropped');
+  expect(useful.overview.quad[mirrored?1:0][0]).toBe(mirrored?size.width-1:0);
+  const detached=await calibrateCabinetPhoto(frame,await image(true,18),size);
+  expect(detached.overview.framing).toBe('full');
+  const blank=await calibrateCabinetPhoto(frame,await image(false),size);
+  expect(blank.overview.framing).toBe('full');
 });

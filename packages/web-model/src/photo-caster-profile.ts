@@ -3,7 +3,8 @@ import { rectangle } from './contours.js';
 import type { FreeSolid, Segment, Vec2, Vec3 } from './spec.js';
 
 export type HoodedCaster = { diameterMm: number; treadWidthMm: number; axleSpanMm?: number; trailMm: number; plateWidthMm: number;
-  coverInsetMm?: number; cap?: {radiusMm:number; projectionMm:number} };
+  coverInsetMm?: number; hoodOuterRadiusMm?: number; cap?: {radiusMm:number; projectionMm:number};
+  plateHoles?: {pitchMm:number;diameterMm:number} };
 export type VisibleCasterAxle = { xMm: number; zMm: number; directionDeg: number };
 type CasterPart = { offset: Vec3; name: string; suffix: string; rotation: Quaternion; geometry: FreeSolid['geometry']; materialId: string };
 
@@ -48,14 +49,21 @@ export function hoodedCasterParts(axle:VisibleCasterAxle, profile:HoodedCaster, 
   const axisPose=rotation(0,1,Math.PI/2-heading),upright=rotation(1,0,-Math.PI/2);
   const pivot:Vec2=fixedPivot??[axle.xMm+trailMm*trailing[0],axle.zMm+trailMm*trailing[1]];
   const atAxle=(offset:number):Vec3=>[axle.xMm+along[0]*offset,radius,axle.zMm+along[1]*offset];
-  const plateThickness=Math.min(2.1,plateWidthMm*.062),inner=radius+.7, outer=inner+2.1;
+  const plateThickness=Math.min(2.1,plateWidthMm*.062),inner=radius+.7,outer=profile.hoodOuterRadiusMm??inner+2.1;
   const rimStandout=profile.coverInsetMm??Math.min(2.8,tread*.25);
   const stemRadius=Math.min(plateWidthMm*.19,(outer-trailMm)/2),stemY=radius+Math.sqrt(outer**2-trailMm**2)-.8;
-  if(![diameterMm,treadWidthMm,span,trailMm,plateWidthMm,rimStandout,axle.xMm,axle.zMm,axle.directionDeg,mountingHeight,
+  if(![diameterMm,treadWidthMm,span,trailMm,plateWidthMm,rimStandout,outer,axle.xMm,axle.zMm,axle.directionDeg,mountingHeight,
        ...(cap?[cap.radiusMm,capDepth]:[])].every(Number.isFinite)||
      Math.min(radius,tread,plateWidthMm,stemRadius,mountingHeight-plateThickness-stemY)<=0 || gap<=0 || trailMm<0 || trailMm>=outer ||
+     outer-inner<1 || profile.hoodOuterRadiusMm!==undefined&&outer>radius*1.3 || radius+outer>=mountingHeight-plateThickness ||
      rimStandout<0||span-2*rimStandout<=0||cap&&(cap.radiusMm<=0||cap.radiusMm>=radius-Math.min(1.8,tread*.18)||capDepth<=0)||
      Math.abs(trailing[0]*trailMm)>plateWidthMm/2 || Math.abs(trailing[1]*trailMm)>plateWidthMm/2)return;
+  const hole=profile.plateHoles;
+  if(hole&&(![hole.pitchMm,hole.diameterMm].every(Number.isFinite)||hole.diameterMm<2||hole.pitchMm<=hole.diameterMm+1||
+     hole.pitchMm+hole.diameterMm+2>plateWidthMm))return;
+  const bores=hole?[-1,1].flatMap(x=>[-1,1].map(y=>[{
+    type:'circle' as const,center:[(plateWidthMm+x*hole.pitchMm)/2,(plateWidthMm+y*hole.pitchMm)/2] as Vec2,radius:hole.diameterMm/2,
+  }])):[];
   const polymer='component-caster-tread',cover='component-caster-housing',metal='metal-stainless';
   const axleRadius=Math.min(5,radius*.19),seatDepth=Math.min(3,tread*.35),bearing=Math.min(11,radius*.44),play=Math.min(.2,gap*.10);
   const parts:CasterPart[]=[
@@ -70,7 +78,7 @@ export function hoodedCasterParts(axle:VisibleCasterAxle, profile:HoodedCaster, 
     {offset:[pivot[0],stemY,pivot[1]],name:'Поворотный шток роликовой опоры',suffix:'stem',rotation:upright,
       geometry:{kind:'revolution',height:mountingHeight-stemY-plateThickness,bottomRadius:stemRadius,topRadius:stemRadius},materialId:cover},
     {offset:[pivot[0]-plateWidthMm/2,mountingHeight-plateThickness,pivot[1]+plateWidthMm/2],name:'Монтажная пластина роликовой опоры',
-      suffix:'plate',rotation:upright,geometry:{kind:'extrusion',height:plateThickness,contours:[rectangle(plateWidthMm,plateWidthMm)]},materialId:metal},
+      suffix:'plate',rotation:upright,geometry:{kind:'extrusion',height:plateThickness,contours:[rectangle(plateWidthMm,plateWidthMm),...bores]},materialId:metal},
   ];
   // Only the cylindrical tread touches the floor. The edge radius and
   // the molded hub lower their profile before they reach the outside face.

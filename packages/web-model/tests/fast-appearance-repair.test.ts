@@ -91,6 +91,20 @@ describe('Уточнение разметки исходного холста', 
     expect(result.blocks[1].faces[0]).toMatchObject({kind:'door',count:4});
   });
 
+  it('при уточнении нижнего ряда одного блока сохраняет его верхние двери, ручку и габарит',async()=>{
+    const base=structuredClone(previous);
+    const block=base.blocks[1];
+    block.faces=[{kind:'door',bbox:[550,165,910,712],pull:{kind:'bar',bbox:[880,380,890,640]}},
+      {kind:'fixed',bbox:[550,716,910,897]}];
+    const correction={visualImage:1,coordinates:'normalized-1000',partial:true,blocks:[{id:block.id,kind:block.kind,
+      bbox:[536,154,944,918],faces:[{kind:'drawer',bbox:[550,716,910,805]},{kind:'drawer',bbox:[550,805,910,897]}]}],accessories:[]};
+    const call=vi.fn<StepContext['call']>(async()=>response(correction));
+    const result=await repairAppearanceOnOriginal(await originals(),{width:1280,height:720},{session:'ref',deadline:Infinity,call},
+      [],base,'Уточни только нижние фасады.');
+    expect(result.blocks[1].bbox).toEqual(block.bbox);
+    expect(result.blocks[1].faces).toEqual([block.faces[0],...correction.blocks[0].faces]);
+  });
+
   it('привязывает реечную панель, размеченную как блок, и сохраняет указанные за ней дочерние элементы',async()=>{
     const answer={visualImage:1,coordinates:'normalized-1000',partial:true,blocks:[{id:'new-slat',kind:'panel',bbox:[172,160,350,760],
       faces:[{kind:'fixed',bbox:[172,160,350,760],note:'Панель с вертикальными рейками'}]}],

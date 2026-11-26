@@ -162,16 +162,17 @@ export function addRunnerPair(
 
 export function addHangers(
   hardware: Hardware, module: Module, sideThickness: number, topY: number, backZ: number, depth: number,
-  coverUnderside?: number,
+  coverUnderside?: number, innerFaces?: readonly [number, number],
 ) {
   const profile = module.hanging;
   if (!profile) return;
   const label = 'CAMAR ' + profile.series + ' / ' + profile.railSeries;
-  if (module.plinth || module.width < sideThickness * 2 + 110 || topY - module.plinth < 125 ||
+  const [left, right] = innerFaces ?? [sideThickness, module.width - sideThickness];
+  if (module.plinth || right - left < 110 || topY - module.plinth < 125 ||
       backZ - 37 < depth * 0.55)
     throw modelError('MODEL_INVALID', module.name + ' — проверьте место для навесов в верхних задних углах.');
   const hangerTop = Math.min(topY - 21, coverUnderside ?? Infinity);
-  for (const [i, x] of [sideThickness + 3, module.width - sideThickness - 24].entries()) {
+  for (const [i, x] of [left + 3, right - 24].entries()) {
     const key = i === 0 ? 'left' : 'right';
     const group = mountGroup(hardware, module.id + '/hanger-' + key, module.id, label, 'CAMAR');
     const role = profile.article ? 'hardware' : 'hardware_proxy';

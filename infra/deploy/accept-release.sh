@@ -65,6 +65,7 @@ if [[ -s "$root/secrets/probe" ]]; then
   proof+=(--mount "type=bind,src=$root/secrets/probe,dst=/run/qa/probe,readonly"
     --env PERO_ACCEPTANCE_PROBE_FILE=/run/qa/probe)
 fi
+browser_status=0
 docker run --rm --name "$qa_name" --user 0:0 --init --shm-size=1g --cap-drop ALL --security-opt no-new-privileges \
   --read-only --tmpfs /tmp:rw,nosuid --env HOME=/tmp \
   "${source_mount[@]}" --mount "$deps_mount,readonly" \
@@ -73,8 +74,11 @@ docker run --rm --name "$qa_name" --user 0:0 --init --shm-size=1g --cap-drop ALL
   --mount "type=bind,src=$output,dst=/acceptance" "${proof[@]}" \
   --mount "type=bind,src=$root/state/reference-suite,dst=/reference-suite,readonly" \
   -w /qa "$browser" node scripts/web-live-check.mjs --base-url "$base_url" --mode "$mode" \
-  --digest "${image##*@}" --output /acceptance --reference-dir /reference-suite >"$output/browser.log" 2>&1
+  --digest "${image##*@}" --output /acceptance --reference-dir /reference-suite >"$output/browser.log" 2>&1 || browser_status=$?
+if [[ ! -s "$output/acceptance.json" ]]; then exit 1; fi
+geometry_status=0
 docker run --rm --network none --user 0:0 --read-only --tmpfs /tmp:rw,nosuid --env TSX_DISABLE_CACHE=1 \
   --mount "type=bind,src=$output,dst=/acceptance" \
   --mount "type=bind,src=$root/state/reference-suite,dst=/reference-suite,readonly" \
-  "$image" node --import tsx scripts/acceptance/verify-reference-release.mjs /reference-suite /acceptance >>"$output/browser.log" 2>&1
+  "$image" node --import tsx scripts/acceptance/verify-reference-release.mjs /reference-suite /acceptance >>"$output/browser.log" 2>&1 || geometry_status=$?
+(( browser_status == 0 && geometry_status == 0 ))

@@ -1,0 +1,158 @@
+import { randomUUID } from 'node:crypto';
+import { mkdtemp, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import pg from 'pg';
+import sharp from 'sharp';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { z } from 'zod';
+import { digest, WebStore } from '../../apps/api/src/web/storage.js';
+import { LEGACY_GLM_MODEL, type Job, type ReviewAttachment, type Upload, type WebModelChoice } from '../../apps/api/src/web/types.js';
+import { furnitureTool } from '../../packages/web-model/src/model-steps.js';
+import { observationCheckpoint } from '../../packages/web-model/src/observation-checkpoint.js';
+import { withTurnCheckpoints } from '../../packages/web-model/src/validated-step-cache.js';
+
+const connectionString = process.env.BAZIS_WEB_TEST_DATABASE_URL;
+const owner = 'employee:checkpoint-qa';
+const selectedModel: WebModelChoice = {...LEGACY_GLM_MODEL,provider:'opencode-go',vision:true,available:true,free:false};
+const otherModel: WebModelChoice = {id:'opencode/checkpoint-fixture-vision',name:'Изолированный каталог',
+  provider:'opencode',vision:true,available:true,free:true};
+const approval = 'Оцени размеры по фото.';
+const initial = 'Сделай кухню. Изображение №2 — целевой вид.';
+const observation = {lines:['Столешница из кварцевого агломерата.','Ширина по обмеру не известна.']};
+const operation = 'furniture_transcribe_card';
+const tool = furnitureTool(operation,'Буквальные сведения',z.object({lines:z.array(z.string()).nonempty()}).strict());
+
+function checkpoint(job:Job,images:ReviewAttachment[]) {
+  if(job.request.kind!=='chat')throw Error('Expected the actual model selected for a chat turn.');
+  return observationCheckpoint({session:job.project_id,deadline:Infinity,forceTool:operation,tools:[tool],messages:[
+    {role:'system',content:'Считай только техническую карточку.'},
+    {role:'user',content:images.map(image=>({type:'image_url',image_url:{url:`data:${image.mimeType};base64,${image.data}`}}))},
+  ]},'reference',job.request.modelId);
+}
+
+describe.skipIf(!connectionString)('PostgreSQL: повторное чтение проверенных наблюдений для уточнения',()=>{
+  const schema='web_checkpoints_test_'+randomUUID().replaceAll('-','');
+  let admin:pg.Pool;
+  let pool:pg.Pool;
+  let store:WebStore;
+  let sourcePictures:Upload[];
+  let changedPicture:Upload;
+  let folder:string|undefined;
+  const imagesOnDisk:string[]=[];
+
+  beforeAll(async()=>{
+    admin=new pg.Pool({connectionString});
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    pool=new pg.Pool({connectionString,options:`-c search_path=${schema},pg_catalog`});
+    for(const file of ['004_web_projects.sql','005_shared_web_demo.sql','006_web_viewer_cache.sql','007_web_model_receipts.sql',
+      '008_web_release_gate.sql','009_web_receipt_telemetry.sql','010_web_dimension_reviews.sql','011_web_turn_checkpoints.sql'])
+      await pool.query(await readFile(new URL(`../../packages/storage/migrations/${file}`,import.meta.url),'utf8'));
+    store=new WebStore(pool);
+    folder=await mkdtemp(join(tmpdir(),'pero-checkpoint-fixtures-'));
+    const picture=async (name:string,background:string):Promise<Upload>=>{
+      const bytes=await sharp({create:{width:84,height:100,channels:3,background}}).png().toBuffer();
+      const path=join(folder!,randomUUID()+'.png');
+      await writeFile(path,bytes,{flag:'wx'});
+      imagesOnDisk.push(path);
+      return {name,mimeType:'image/png',path,hash:digest(bytes)};
+    };
+    sourcePictures=await Promise.all([picture('чертёж.png','#64a180'),picture('техкарта.png','#fdfbf4')]);
+    changedPicture=await picture('техкарта.png','#a44036');
+  });
+
+  afterAll(async()=>{
+    if(folder){
+      await Promise.all(imagesOnDisk.map(path=>unlink(path)));
+      await rmdir(folder);
+    }
+    await pool?.end();
+    if(admin){
+      await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
+      await admin.end();
+    }
+  });
+
+  async function turn(projectId:string,text:string,uploads:Upload[]=[],model=selectedModel,ownerKey=owner) {
+    const emitted=await store.enqueue(ownerKey,projectId,randomUUID(),{kind:'chat',text,referenceMode:'with-references'},
+      uploads,async()=>({id:model.id,model}));
+    const active=await store.claim();
+    expect(active?.id).toBe(emitted.id);
+    return active!;
+  }
+
+  async function seed(projectId:string) {
+    const active=await turn(projectId,initial,sourcePictures);
+    const images=await store.images(active,tmpdir());
+    expect(images.map(image=>image.name)).toEqual(sourcePictures.map(picture=>picture.name));
+    await withTurnCheckpoints(await store.checkpoints(active),async()=>{
+      const step=checkpoint(active,images);
+      expect(step?.restore()).toBeUndefined();
+      await step?.save({role:'assistant',tool_calls:[{id:'validated-fixture',type:'function',
+        function:{name:operation,arguments:JSON.stringify(observation)}}]});
+    });
+    expect((await store.checkpoints(active)).values.size).toBe(1);
+    expect(await store.finish(active,{status:'clarify',text:'Согласуйте эскизные размеры.'})).toBe(true);
+    return active;
+  }
+
+  it('возвращает исходный подтверждённый расчёт после нескольких разрешений оценить размеры без новых фото',async()=>{
+    const project=await store.createProject(owner,'Один комплект исходников');
+    const original=await seed(project);
+    const clarification=await turn(project,approval);
+    const attachments=await store.images(clarification,tmpdir());
+    expect(attachments.every(image=>image.source==='project'&&image.sourceTurnId===original.id)).toBe(true);
+    const saved=await store.checkpoints(clarification);
+    expect(saved.values.size).toBe(1);
+    await withTurnCheckpoints(saved,async()=>{
+      const response=checkpoint(clarification,attachments)?.restore();
+      expect(JSON.parse(response!.tool_calls![0].function.arguments)).toEqual(observation);
+    });
+    expect(await store.finish(clarification,{status:'clarify',text:'Уточните ещё один параметр.'})).toBe(true);
+    const repeated=await turn(project,approval);
+    expect((await store.checkpoints(repeated)).values.size).toBe(1);
+    expect(await store.finish(repeated,{status:'ready',text:'Разбор готов.'})).toBe(true);
+  });
+
+  it('не переносит сведения в соседний проект даже с теми же файлами и той же выбранной моделью',async()=>{
+    const project=await store.createProject(owner,'Старый комплект');
+    await seed(project);
+    const neighbor=await store.createProject(owner,'Новый проект того же сотрудника');
+    const base=await turn(neighbor,initial,sourcePictures);
+    expect(await store.finish(base,{status:'clarify',text:'Разрешите оценку.'})).toBe(true);
+    const active=await turn(neighbor,approval);
+    const saved=await store.checkpoints(active);
+    expect(saved.values.size).toBe(0);
+    const files=await store.images(active,tmpdir());
+    await withTurnCheckpoints(saved,async()=>expect(checkpoint(active,files)?.restore()).toBeUndefined());
+    expect(await store.finish(active,{status:'ready',text:'Разбор готов.'})).toBe(true);
+  });
+
+  it('начинает чтение заново при загрузке нового фото под прежним именем',async()=>{
+    const project=await store.createProject(owner,'Замена исходного кадра');
+    await seed(project);
+    const active=await turn(project,approval,[changedPicture]);
+    const current=(await store.images(active,tmpdir())).find(image=>image.source==='current')!;
+    expect(current.name).toBe(sourcePictures[1].name);
+    expect(current.contentHash).not.toBe(sourcePictures[1].hash);
+    expect(Buffer.from(current.data,'base64')).toEqual(await readFile(changedPicture.path));
+    expect((await store.checkpoints(active)).values.size).toBe(0);
+    expect(await store.finish(active,{status:'ready',text:'Новый разбор готов.'})).toBe(true);
+  });
+
+  it('учитывает фактически записанную модель, даже когда PostgreSQL возвращает наблюдения по тем же файлам',async()=>{
+    const project=await store.createProject(owner,'Изменение выбранной модели');
+    const previous=await seed(project);
+    const active=await turn(project,approval,[],otherModel);
+    expect(active.request.kind==='chat'&&active.request.modelId).toBe(otherModel.id);
+    const saved=await store.checkpoints(active);
+    expect(saved.values.size).toBe(1);
+    const files=await store.images(active,tmpdir());
+    await withTurnCheckpoints(saved,async()=>{
+      // Only the original model fingerprint matches this physically stored record.
+      expect(checkpoint(previous,files)?.restore()).toBeDefined();
+      expect(checkpoint(active,files)?.restore()).toBeUndefined();
+    });
+    expect(await store.finish(active,{status:'ready',text:'Разбор новой моделью готов.'})).toBe(true);
+  });
+});

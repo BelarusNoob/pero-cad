@@ -1,7 +1,7 @@
 import sharp from 'sharp';
 import { expect, it, vi } from 'vitest';
 import { readObliqueDrawerBank, shouldReadDrawerBank } from '../src/casework-drawer-bank.js';
-import { locateDrawerNotchPlanes, observeDrawerNotchRows } from '../src/casework-drawer-bank-optics.js';
+import { locateDrawerNotchPlanes, observeDrawerNotchRows, refineFrontalDrawerSeams } from '../src/casework-drawer-bank-optics.js';
 import { compileFastCasework } from '../src/fast-casework.js';
 import type { FastPerception } from '../src/fast-perception.js';
 import { readPhotoDimensions } from '../src/photo-dimension-perception.js';
@@ -32,6 +32,20 @@ it('сохраняет частичный силуэт при небольшом
   expect(read().productEdges).toBeUndefined();
   raw.overview.quad[3][1]=1130;
   expect(read()).toMatchObject({kind:'other',recognizedKind:'cabinet',unresolved:'overview'});
+});
+
+it('связывает массив общих видов только с исходником, где находятся размеченные фасады',()=>{
+  const sizes=[{width:900,height:700},{width:1580,height:2400}];
+  const payload={kind:'cabinet',subject:'Тумба',sources:[{image:1,role:'appearance'},{image:2,role:'appearance'}],
+    overview:[{image:1,pose:'front',framing:'full',quad:[[480,63],[730,540],[730,585],[480,585]]},
+      {image:2,pose:'oblique',framing:'full',quad:[[180,1310],[650,1290],[630,2100],[178,2130]]}],
+    cabinet:{faces:[{kind:'drawer',bbox:[485,66,728,206]},{kind:'drawer',bbox:[485,206,728,344]},
+      {kind:'drawer',bbox:[485,344,728,539]}],mounting:{support:'casters'}}};
+  const decode=()=>readPhotoDimensions({role:'assistant',content:JSON.stringify(payload)},sizes,'json');
+  expect(decode()).toMatchObject({kind:'cabinet',overview:{image:1,pose:'front',framing:'partial',quad:[[485,66],[728,66],[728,539],[485,539]]},
+    cabinet:{mounting:{casters:true}}});
+  payload.overview[1]={...payload.overview[1],quad:[[460,55],[742,53],[745,565],[453,580]]};
+  expect(decode()).toMatchObject({kind:'other',unresolved:'overview',recognizedKind:'cabinet'});
 });
 
 it('уточняет нижний выбранный экземпляр отдельно от неверной верхней рамки и её опор',async()=>{
@@ -141,7 +155,7 @@ it('размещает вкладные ящики в настоящем про�
   expect(overlay.bounds.max).toEqual(shape.bounds.max);
 });
 
-it('восстанавливает подтверждённое число верхних выемок на исходном фронте после ошибки разбора',async()=>{
+it('измеряет подтверждённые швы и верхние выемки перед запросом уточнения',async()=>{
   const size={width:640,height:840},pixels=Buffer.alloc(size.width*size.height,180);
   for(const y0 of [116,198,282,403,529])for(let y=y0;y<y0+16;y++)pixels.fill(22,y*size.width+274,y*size.width+353);
   for(let y=651;y<685;y++)pixels.fill(93,y*size.width+156,y*size.width+463);
@@ -154,7 +168,34 @@ it('восстанавливает подтверждённое число ве�
   const call=vi.fn().mockRejectedValue(modelError('MODEL_INVALID','Рамка декодера не читается.'));
   const corrected=await readObliqueDrawerBank({text:'Тумба на роликах. Корпус 360 × 700 × 580 мм.',current:null,history:[],
     images:[{mimeType:'image/png',data:source.toString('base64')}]},layout,[size],{session:'optical-recovery',deadline:Infinity,call});
-  expect(call).toHaveBeenCalledTimes(1);
+  expect(call).not.toHaveBeenCalled();
   expect(corrected?.blocks[0].faces).toHaveLength(5);
   expect(corrected?.blocks[0].faces.every(face=>face.pull?.throughNotch)).toBe(true);
+});
+
+it('при недостатке видимых швов сохраняет типизированный отказ единственного уточнения',async()=>{
+  const data=await sharp({create:{...size,channels:3,background:'#b9b9b9'}}).png().toBuffer();
+  const layout:FastPerception={visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{id:'carcase',kind:'cabinet',
+    bbox:[180,95,690,850],mounting:{support:'legs',casters:true,evidence:'visual'},faces:[
+      {kind:'drawer',bbox:[180,95,690,272],pull:{kind:'recessed'}},{kind:'drawer',bbox:[180,272,690,540],pull:{kind:'recessed'}},
+      {kind:'drawer',bbox:[180,540,690,850],pull:{kind:'recessed'}}]}]};
+  const failed=modelError('MODEL_INVALID','Ответ о физическом положении ящиков не читается.');
+  const call=vi.fn().mockRejectedValue(failed);
+  const result=readObliqueDrawerBank({text:'Тумба на роликах. Корпус 485 × 675 × 490 мм.',current:null,history:[],
+    images:[{mimeType:'image/png',data:data.toString('base64')}]},layout,[size],{session:'invalid-optical',deadline:Infinity,call});
+  await expect(result).rejects.toBe(failed);
+  expect(call).toHaveBeenCalledTimes(1);
+});
+
+it('привязывает деление к цельным швам и нижнему шву фасада, а не к краю кадрировки',async()=>{
+  const width=280,height=700,texture=Buffer.alloc(width*height,175),physical=[28,117,208,343,480,615];
+  for(const y of physical)for(const offset of [0,1,2])texture.fill(20,(y+offset)*width,(y+offset+1)*width);
+  for(const y of physical.slice(0,-1))for(let row=y+4;row<y+19;row++)texture.fill(23,row*width+95,row*width+185);
+  const data=await sharp(texture,{raw:{width,height,channels:1}}).png().toBuffer();
+  const draft={count:5,seams:[.146,.300,.520,.735],topRatio:34/700,bottomRatio:633/700,bottomConfirmed:true,
+    centers:[] as [number,number][],notchWidth:.33,notchDepth:.027};
+  const resolved=await refineFrontalDrawerSeams(data,draft);
+  expect(Math.abs(resolved.bottomRatio*700-616)).toBeLessThanOrEqual(2);
+  const goal=physical.slice(1,-1).map(value=>(value-28)/(615-28));
+  expect(Math.max(...resolved.seams.map((value,i)=>Math.abs(value-goal[i])))).toBeLessThan(.01);
 });

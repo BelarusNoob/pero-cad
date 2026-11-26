@@ -61,7 +61,7 @@ describe('Геометрия выемки и роликовых опор', () =>
   it('собирает одинаковые кожухи с разными поворотами шин и держит площадки на физическом дне',()=>{
     const spec=webSpecSchema.parse({version:1,name:'Передвижной корпус',modules:[{id:'body',name:'Корпус',width:388,height:605,depth:500,y:75,yaw:90}]});
     const before=compileScene(spec),profile={diameterMm:52,treadWidthMm:32,trailMm:17,plateWidthMm:40,
-      axleSpanMm:42,coverInsetMm:1.8,cap:{radiusMm:22,projectionMm:2.2}};
+      axleSpanMm:42,coverInsetMm:1.8,hoodOuterRadiusMm:30.4,cap:{radiusMm:22,projectionMm:2.2}};
     const measured={profile,frontAxles:[{xMm:34,zMm:27,directionDeg:-39},{xMm:340,zMm:29,directionDeg:12}] as const};
     const mounted=addPhotoCasters(spec,before,[{moduleId:'body',height:75,measured}]);
     const after=compileScene(mounted),glb=makeGlb(after);
@@ -70,6 +70,7 @@ describe('Геометрия выемки и роликовых опор', () =>
     expect(covers).toHaveLength(4);
     expect(covers[0].geometry).toEqual(covers[1].geometry);
     expect(covers.every(part=>part.geometry.kind==='extrusion'&&part.geometry.height<profile.axleSpanMm)).toBe(true);
+    for(const cover of covers)expect(cover.max[1]).toBeCloseTo(profile.diameterMm/2+profile.hoodOuterRadiusMm,2);
     expect(covers[0].frame.rotation).not.toEqual(covers[1].frame.rotation);
     expect(treads).toHaveLength(8);
     expect(treads.every(part=>part.geometry.kind==='turned'&&Math.abs(part.min[1])<.001&&Math.abs(part.max[1]-52)<.001)).toBe(true);
@@ -85,6 +86,8 @@ describe('Геометрия выемки и роликовых опор', () =>
     if(hasB3dExporter)verifyB3dParts(exportB3dBytesForTest(after),after);
     const unsupported={...measured,frontAxles:[{xMm:5,zMm:10,directionDeg:-10},measured.frontAxles[1]] as const};
     expect(()=>addPhotoCasters(spec,before,[{moduleId:'body',height:75,measured:unsupported}])).toThrow(/пятно контакта/u);
+    const noClearance={...measured,profile:{...profile,hoodOuterRadiusMm:26.2}};
+    expect(()=>addPhotoCasters(spec,before,[{moduleId:'body',height:75,measured:noClearance}])).toThrow(/габарит/u);
     const turned=compileScene(addPhotoCasters(spec,before,[{moduleId:'body',height:75,measured:{...measured,rearDirections:[84,-60]}}]));
     expect(turned.solids!.filter(part=>part.name.startsWith('Монтажная пластина')))
       .toEqual(after.solids!.filter(part=>part.name.startsWith('Монтажная пластина')));
@@ -99,6 +102,7 @@ describe('Геометрия выемки и роликовых опор', () =>
     expect(requestedCasterFit(hardware+' '+axes)).toMatchObject({profile:{diameterMm:52,treadWidthMm:32,trailMm:17,plateWidthMm:40},
       frontAxles:[{xMm:34,zMm:27,directionDeg:-39},{xMm:340,zMm:29,directionDeg:12}]});
     expect(requestedCasterFit(hardware.slice(0,-1)+', общая осевая ширина пары 45 мм. '+axes)?.profile.axleSpanMm).toBe(45);
+    expect(requestedCasterFit(hardware.slice(0,-1)+', наружный радиус кожуха 30,4 мм. '+axes)?.profile.hoodOuterRadiusMm).toBe(30.4);
     expect(requestedCasterFit(hardware.replace('52 мм','около 52 мм')+' '+axes)).toBeUndefined();
   });
 
@@ -112,6 +116,10 @@ describe('Геометрия выемки и роликовых опор', () =>
     const made=compileFastCasework({layout,brief,requestText:brief,depthDatum:'closed-panels'}),scene=compileScene(made.spec);
     expect(made.checks).toContainEqual(expect.objectContaining({label:'Ширина корпуса',actual:420}));
     expect(scene.bounds.min[0]).toBeLessThan(-1);
+    const closed=brief.replace('Размер корпуса','Размер закрытого корпуса');
+    const withClosedBody=compileFastCasework({layout,brief:closed,requestText:closed,depthDatum:'closed-panels'});
+    expect(withClosedBody.spec.modules[0]).toMatchObject({width:420,height:630,depth:500,y:70});
+    expect(compileScene(withClosedBody.spec).bounds.max[1]).toBe(700);
     const full=brief+' Полная ширина изделия 420 мм.';
     expect(()=>compileFastCasework({layout,brief:full,requestText:full,depthDatum:'closed-panels'})).toThrow(/полная ширина/u);
   });

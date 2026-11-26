@@ -86,6 +86,25 @@ test('binds both published formats and the approved card to the first model and 
       assert.equal(wrongCard.pass, false);
       assert(wrongCard.results[0].errors.some(error => error.label === 'revision-1 provenance'));
       await writeFile(cardFile, originalCard);
+
+      const macroBytes=Buffer.from('supplier close-up of the selected surface'), macro={name:'Фактура.png',path:'detail.png',sha256:sha(macroBytes)};
+      const request='Замени покрытие полки по крупному плану.';
+      const withDetail=JSON.stringify({version:1,cases:[{key,files,expected,refinements:[{text:request,files:[macro],allowed}]}]});
+      await writeFile(join(sources,macro.path),macroBytes);
+      await writeFile(join(sources,'manifest.json'),withDetail);
+      const recorded=structuredClone(browser);
+      recorded.references.manifestSha256=sha(withDetail);
+      recorded.references.cases[0].requestsToVerified=3;
+      const amendment=recorded.references.cases[0].turns[2];
+      amendment.refinement={index:0,textSha256:sha(request),attachments:[{id:identity(90),name:macro.name,sha256:macro.sha256}],
+        result:{revisionId:amendment.revisionId,scope:proof.results[0].captures[1].scope}};
+      const scoped=await verifyReferenceRelease(sources,output,recorded);
+      assert(scoped.pass,JSON.stringify(scoped.results[0].errors));
+      amendment.refinement.attachments[0].id=attachments[0].id;
+      assert.equal((await verifyReferenceRelease(sources,output,recorded)).pass,false);
+      amendment.refinement.attachments[0].id=identity(90);
+      amendment.refinement.result.scope={altered:2,preserved:base.capture.parts-2};
+      assert.equal((await verifyReferenceRelease(sources,output,recorded)).pass,false);
     } finally {
       assert.equal(dirname(work), resolve(tmpdir()));
       await rm(work, { recursive: true, force: true });

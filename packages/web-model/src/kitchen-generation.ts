@@ -830,6 +830,7 @@ export async function planKitchen(
         const plans=value.layout.plans.filter(plan=>plan.kind==='island');
         if(plans.length!==1)return false;
         const plan=plans[0],run=value.runs.find(row=>row.runId===plan.id)!;
+        if(measuredTarget?.islandScreen)run.screen=measuredTarget.islandScreen;
         const {resized,standardWidths,cooktop}=fitDrawnIsland(run,drawn.island);
         if(resized){
           islandSpans.set(run.runId,standardWidths);
@@ -1047,7 +1048,7 @@ export async function planKitchen(
               overview:fitted.overview,
               lower:{runId:calibrated.lowerId,fields:calibrated.fields,framed:Boolean(requiredKitchenFront(userText,notes)),
                 matteEnamel:signedLowerKitchenEnamel(userText,notes)},
-              glazing:measured[0],island:{runId:island.id,...drawn.island},stackRun:verifiedStack,
+              glazing:measured[0],island:{runId:island.id,...drawn.island,screen:!!measuredTarget?.islandScreen},stackRun:verifiedStack,
               stackFromCorner:stackPosition?.fromCornerFraction,
             }:undefined;
           const measuredComparison=kitchenPhotoEvidence&&verifyMeasuredKitchen(compileScene(fitted.built.spec),
@@ -1225,6 +1226,7 @@ export async function planKitchen(
         ({ id, name, kind, width, height, depth, front, finishes })) })),
       materials: scene.materials.map(({ id, name, color, texture }) => ({ id, name, color, texture })),
       lights:scene.solids?.filter(part=>part.role==='lighting').map(({name,moduleId,min,max})=>({name,moduleId,min,max})),
+      fittings:scene.solids?.filter(part=>part.role==='island-screen').map(({name,moduleId,min,max})=>({name,moduleId,min,max})),
     });
     const verdicts = await reviewTargetBatches(input, targets, ctx, async ids => {
       const single = ids.length === 1;
@@ -1323,6 +1325,7 @@ export async function planKitchen(
           throw new AppearanceReviewError('Поправка нарушила наблюдаемые фасадные поля нижнего ряда.');
         if(patch?.outer===undefined&&saved.outer)run.outer=structuredClone(saved.outer);
         if(patch?.sill===undefined&&saved.sill)run.sill=structuredClone(saved.sill);
+        if(saved.screen)run.screen=structuredClone(saved.screen);
         retainObservedCooktop(run,saved);
       }
       const optical=await refineKitchenGlazing(revised,fast.targetBytes,signedGlassCount,fast.verifiedPanes,fast.alternateGlazing);

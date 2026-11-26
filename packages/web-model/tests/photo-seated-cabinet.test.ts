@@ -7,11 +7,11 @@ import { fastPerceptionSchema } from '../src/fast-perception.js';
 const imageSize = { width: 620, height: 760 };
 const box = (...points: [number, number, number, number]) => points.map((point, i) =>
   Math.round(1000 * point / (i % 2 ? imageSize.height : imageSize.width))) as typeof points;
-const drawing = (lit = false, staggered = false) => sharp(Buffer.from('<svg viewBox="0 0 620 760" width="620" height="760">' +
+const drawing = (lit = false, staggered = false, upholstery = true) => sharp(Buffer.from('<svg viewBox="0 0 620 760" width="620" height="760">' +
   '<path d="M0 0H620V760H0Z" fill="#dfd8ce"/><path d="M0 712H620V760H0Z" fill="#ada397"/>' +
   '<path d="M580 30H620V740H580Z" fill="#292622"/><path d="M38 25H399V676H38Z" fill="#aaa093"/>' +
   '<path d="M217 25H220V676H217Z" fill="#555045"/><path d="M399 44H533V675H399Z" fill="#825e43"/>' +
-  '<path d="M399 580H551V620H399Z" fill="#c0b6ae"/><path d="M399 620H551V676H399Z" fill="#876046"/>' +
+  `<path d="M399 580H551V620H399Z" fill="${upholstery ? '#c0b6ae' : '#876046'}"/><path d="M399 620H551V676H399Z" fill="#876046"/>` +
   '<path d="M38 676H530V712H38Z" fill="#6b4731"/>' +
   (staggered ? '<path d="M416 168h6v29h-6zm39 0h6v29h-6zm39 0h6v29h-6zm-59 85h6v29h-6zm40 0h6v29h-6z" fill="#e6b986"/>' :
     '<path d="M421 171H427V195H421ZM489 171H495V195H489Z" fill="#c4996c"/>') +
@@ -60,6 +60,25 @@ describe('Наблюдаемая передняя плоскость шкафа 
     const explicit = await refineFacadeLayout(measured, original, [], []);
     expect(explicit.blocks[0].photoFrontAspect).toBeUndefined();
     expect(explicit.blocks[0].dimensions?.plinthMm).toBe(85);
+  });
+
+  it('привязывает крючки к облицовке после чтения ткани внутри общей рамки сиденья и фасада', async () => {
+    const original = labels();
+    original.accessories.find(item => item.kind === 'seat')!.bbox = box(401, 577, 552, 675);
+    const projected = await refineFacadeLayout(original, await drawing(), [], []);
+    const [block] = projected.blocks;
+    const seat = projected.accessories.find(item => item.kind === 'seat')!;
+    const hooks = projected.accessories.find(item => item.kind === 'hooks')!;
+    const open = block.faces.find(face => face.kind === 'open')!;
+    expect(block.photoFrontAspect).toBeDefined();
+    expect(seat.bbox[3]).toBeCloseTo(box(0, 0, 0, 620)[3], -1);
+    expect(open.bbox[1]).toBeLessThan(hooks.bbox[1]);
+    expect(open.bbox[3]).toBeGreaterThan(hooks.bbox[3]);
+    expect(block.faces.some(face => face.kind === 'fixed')).toBe(false);
+
+    const uncertain = await refineFacadeLayout(original, await drawing(false, false, false), [], []);
+    expect(uncertain.blocks[0].photoFrontAspect).toBeUndefined();
+    expect(uncertain.blocks[0].faces.some(face => face.kind === 'fixed')).toBe(true);
   });
 
   it('объединяет фрагмент одной облицовки ниже крючков и сохраняет независимый нижний фасад', async () => {

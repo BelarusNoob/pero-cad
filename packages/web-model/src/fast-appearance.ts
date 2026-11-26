@@ -14,6 +14,7 @@ import { specifiedStorageInventory } from './storage-inventory.js';
 import { refineSlatAppearance } from './fast-appearance-slats.js';
 import { refinePhotographicHookRows, refinePhotographicShortHookRows } from './fast-appearance-hooks.js';
 import { preservePhotoFaceFinishes, refineNicheLining } from './fast-appearance-materials.js';
+import { recoverMeasuredWallParts } from './fast-measured-wall.js';
 import { registerSeatedCabinet } from './photo-seated-cabinet.js';
 
 type Box=[number,number,number,number];
@@ -457,6 +458,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
     }
   }
   groupByDrawing(layout,views);
+  if(photograph)recoverMeasuredWallParts(layout,views,p,notes,brief,(...args)=>strongest(p,...args));
   const ordered=[...layout.blocks].sort((a,b)=>a.bbox[0]-b.bbox[0]);
   for(const [index,block] of ordered.entries()){
     const original=coordinates(block.bbox,p,true), bounds=block.photoFrontAspect ? original : snap(p,original,.022);

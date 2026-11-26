@@ -20,6 +20,10 @@ export const emptyDimensionSources = (): FastSources => ({ notes:[],views:[],hin
 export function requestsDimensionEstimate(text:string) {
   const candidate=text.normalize('NFKC').toLowerCase().replaceAll('ё','е');
   const dimension=/размер|габарит|размерност|ширин|высот|глубин|толщин|диаметр|сечени|шаг|длин|dimensions?|size|width|depth|height/iu;
+  const approvalRequested=candidate.split(/[.!?;\n]+/u).some(clause=>dimension.test(clause) &&
+    !/без\s+(?:согласован|подтвержден)|не\s+(?:нужно|надо|согласовыва|спрашивай|показывай)/u.test(clause) &&
+    /(?:покаж|предлож|вынес)\p{L}*[^.!?;\n]{0,65}(?:для|на)\s+(?:согласован|подтвержден)|сначала\s+согласу|перед\s+(?:построени|сборк)\p{L}*[^.!?;\n]{0,28}согласу/iu.test(clause));
+  if(approvalRequested)return true;
   const estimate=/оцен[иьяк]|прикин|определ\p{L}*[^.!?]{0,25}\s+по|примерн|приблизит|неизвестн|нет\s+(?:точн\p{L}*\s+)?(?:размер|замер|габарит)|по\s+пропорци|estimate|approximate/iu;
   const dimensionalClause=candidate.split(/[.!?;\n]+/u).some(clause=>dimension.test(clause) && estimate.test(clause));
   return (dimensionalClause || /(?:остальн\p{L}*|остальное)\s+(?:габарит\p{L}*|параметр\p{L}*|размер\p{L}*)?[^.!?;]{0,38}(?:по\s+пропорци|оцени)/iu.test(candidate) ||

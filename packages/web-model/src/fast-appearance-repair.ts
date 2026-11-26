@@ -11,6 +11,22 @@ const coordinates = 'normalized-1000';
 const repairSchema = fastAppearanceSchema.extend({ visualImage: z.literal(1), coordinates: z.literal(coordinates),
   partial:z.literal(true).optional(), blocks:z.array(fastAppearanceSchema.shape.blocks.element) });
 type Accessory = FastPerception['accessories'][number];
+type Face = FastPerception['blocks'][number]['faces'][number];
+
+function correctedArea(box: Face['bbox'], updates: readonly Face[]) {
+  const clipped=updates.map(({bbox})=>[Math.max(box[0],bbox[0]),Math.max(box[1],bbox[1]),
+    Math.min(box[2],bbox[2]),Math.min(box[3],bbox[3])]).filter(([x,y,right,bottom])=>x<right&&y<bottom);
+  const stops=[...new Set(clipped.flatMap(rect=>[rect[0],rect[2]]))].sort((a,b)=>a-b);
+  let area=0;
+  for(let i=1;i<stops.length;i++) {
+    let end=-Infinity;
+    for(const [,top,,bottom] of clipped.filter(rect=>rect[0]<stops[i]&&rect[2]>stops[i-1]).sort((a,b)=>a[1]-b[1])) {
+      area+=(stops[i]-stops[i-1])*Math.max(0,bottom-Math.max(top,end));
+      end=Math.max(end,bottom);
+    }
+  }
+  return area/((box[2]-box[0])*(box[3]-box[1]));
+}
 
 function hasMeasuredDetails(item: Accessory) {
   return [item.widthMm, item.heightMm, item.depthMm, item.thicknessMm, item.slatPitchMm, item.slatWidthMm, item.finish]
@@ -48,7 +64,15 @@ function readRepair(message: ProviderMessage, previous: FastPerception) {
     if (correctedBlocks.size!==output.blocks.length||output.blocks.some(block=>!previous.blocks.some(old=>old.id===block.id))||
       !output.partial&&previous.blocks.some(block=>!correctedBlocks.has(block.id))||output.partial&&!output.blocks.length&&!output.accessories.length)
       throw new Error('Нарушена идентификация блоков');
-    const blocks = previous.blocks.map(block => ({ ...block, ...correctedBlocks.get(block.id) }));
+    const blocks = previous.blocks.map(block => {
+      const correction = correctedBlocks.get(block.id);
+      if (!correction || !output.partial) return { ...block, ...correction };
+      // A close-up reply can give the full outer box but describe only a few fronts.
+      // Split/merged observations can replace their own region, never a separate row or bay.
+      const untouched = block.faces.filter(old => correctedArea(old.bbox,correction.faces)<.6);
+      return { ...block, ...correction, ...(untouched.length && { bbox:block.bbox }),
+        faces:[...untouched, ...correction.faces] };
+    });
     const correctedParts = new Map(output.accessories.map(item => [item.id, item]));
     if (correctedParts.size !== output.accessories.length) throw new Error('Повтор идентификатора детали');
     const accessories = previous.accessories.flatMap(item => {
@@ -71,7 +95,7 @@ const guide = [
   'В ответе coordinates="normalized-1000". Все bbox — четыре целых числа от 0 до 1000 в порядке [лево,верх,право,низ]. Верх и лево — 0, нижняя и правая границы кадра — 1000, независимо от W/H. Предыдущие bbox уже в этой шкале.',
   'Исправь указанное расхождение, сохрани идентификаторы прежних блоков и подтверждённых деталей. Один bbox с count охватывает все повторения. Не угадывай скрытое открывание и не пересказывай размеры.',
   'Ответ — один JSON {visualImage:1, coordinates:"normalized-1000", blocks, accessories}. Для блока верни id,kind,bbox,faces. Поле фасада содержит kind,bbox и при наличии count,repeat,pull. Деталь содержит id,parentId,kind,bbox и при наличии count.',
-  'Если уточняешь только некоторые блоки или детали, добавь partial:true. Передай исправленный блок целиком только когда изменилось его наполнение. Все отсутствующие в частичном ответе блоки и детали сохраняются как были.',
+  'Если уточняешь только отдельные поля или детали, добавь partial:true и перечисли только затронутые поля. Как исходные координаты используй весь кадр. Остальные поля сохраняются на сервере.',
   constructionVisionGuide,
 ].join('\n');
 

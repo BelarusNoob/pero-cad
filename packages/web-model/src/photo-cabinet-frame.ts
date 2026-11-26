@@ -67,6 +67,28 @@ function perimeter(p:Raster,frame:Box,side:number):number|undefined{
   return (direction>0?Math.min:Math.max)(...neighbors.map(v=>v.at));
 }
 
+/** Recover only the visible width when both ends of a tall face continue to a cropped flank. */
+function cropBoundary(p:Raster,frame:Box,side:0|2) {
+  const left=side===0, edge=left?0:p.width-1, inward=left?1:-1;
+  const inset=Math.abs(frame[side]-edge);
+  if(inset<4||inset>Math.min(45,width(frame)*.075))return;
+  const light=reader(p,1);
+  const reach=Math.min(23,Math.max(5,height(frame)*.021));
+  const margin=[1,2,4,6].filter(off=>off<inset).map(off=>edge+off*inward);
+  const face=[5,9,14,20].map(off=>frame[side]+off*inward);
+  const runsThrough=(hint:number)=>{
+    for(let y=Math.max(4,Math.ceil(hint-reach));y<=Math.min(p.height-5,hint+reach);y++){
+      const contrast=(columns:number[])=>middle(columns.map(x=>{
+        const a=(light(y-3,x)+light(y-2,x))/2,b=(light(y+2,x)+light(y+3,x))/2;
+        return Math.max(Math.abs(a-b),(a+b)/2-light(y,x));
+      }));
+      if(contrast(margin)>=9&&contrast(face)>=13)return true;
+    }
+    return false;
+  };
+  return runsThrough(frame[1])&&runsThrough(frame[3])?edge:undefined;
+}
+
 function calibrated(p:Raster,frame:Box,faces:{bbox:Box}[],floor:boolean) {
   if(faces.length<2||width(frame)<90||height(frame)<140)return;
   const next:Box=[...frame];
@@ -74,8 +96,13 @@ function calibrated(p:Raster,frame:Box,faces:{bbox:Box}[],floor:boolean) {
     if(side===3&&!floor)continue;
     next[side]=perimeter(p,frame,side)??frame[side];
   }
+  let cropped=false;
+  for(const side of [0,2] as const)if(next[side]===frame[side]){
+    const boundary=cropBoundary(p,next,side);
+    if(boundary!==undefined){next[side]=boundary;cropped=true;}
+  }
   if(width(next)<width(frame)*.8||height(next)<height(frame)*.8)return;
-  return next;
+  return {bounds:next,cropped};
 }
 
 function fitted(box:Box,frame:Box,measured:Box,faces:readonly Box[]):Box{
@@ -118,9 +145,10 @@ export async function calibrateCabinetPhoto(observation:PhotoDimensionPerception
   const floor=allowFloor&&(!support||support==='unknown'||support==='floor');
   const candidate=calibrated(p,frame,observation.cabinet.faces,floor);
   if(!candidate)return observation;
-  const measured=candidate.map((v,i)=>Math.round(v/scale[axisOf(i)])) as Box;
+  const measured=candidate.bounds.map((v,i)=>Math.round(v/scale[axisOf(i)])) as Box;
   if(original.every((n,i)=>Math.abs(n-measured[i])<=1))return observation;
   const next=structuredClone(observation);
+  if(candidate.cropped&&view.framing==='full')next.overview.framing='side-cropped';
   const boxes=next.cabinet!.faces.map(f=>f.bbox);
   const fits=next.cabinet!.faces.map(face=>({face,original:face.bbox,updated:fitted(face.bbox,original,measured,boxes)}));
   for(const {face,updated} of fits)face.bbox=updated;

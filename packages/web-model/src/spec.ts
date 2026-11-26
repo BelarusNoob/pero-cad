@@ -90,6 +90,8 @@ export const moduleSchema = z
       .describe('На указанной стороне корпус примыкает к боковине соседнего корпуса и использует её как опору.'),
     frontCorners: z.object({ radiusMm: size.min(.01).max(3000), sides: z.array(z.enum(['left', 'right'])).min(1).max(2).optional(),
       sideRadiiMm: z.object({ left: size.min(.01).max(3000).optional(), right: size.min(.01).max(3000).optional() }).strict().optional(),
+      sideWidthsMm: z.object({ left: size.optional(), right: size.optional() }).strict().optional()
+        .describe('Минимальная ширина неподвижной щеки по видимому стыку, отдельно от радиуса её поворота.'),
       cheekMaterialId: id.optional() }).strict().optional()
       .describe('Радиус перехода неподвижного переднего обрамления к наружным боковинам в плоскости XZ.'),
     hingeSides: z.array(z.enum(['left', 'right'])).max(12).optional(),
@@ -408,6 +410,8 @@ export type Scene = {
 };
 
 const materials: Material[] = [
+  { id:'component-island-screen-light',name:'Светлая панель над столешницей, материал по согласованию',kind:'component',
+    color:'#d9d2c7',roughness:.62,thickness:0,unit:'шт',appearanceEstimate:true },
   { id:'component-kitchen-faucet-dark',name:'Смеситель тёмный, модель и отделка по согласованию',kind:'component',
     color:'#302b28',roughness:.30,thickness:0,unit:'шт',appearanceEstimate:true },
   { id:'board-graphite-16-sketch',name:'ЛДСП графитовая 16 мм, декор по эскизу',kind:'board',

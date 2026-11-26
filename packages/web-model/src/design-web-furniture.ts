@@ -8,6 +8,7 @@ import { flatCabinetElevation } from './flat-cabinet-elevation.js';
 import { repairAppearanceOnOriginal } from './fast-appearance-repair.js';
 import { applyFastCabinetEdit } from './fast-cabinet-edit.js';
 import { applyCurrentEdit } from './current-edit.js';
+import { editPhotoCasters } from './caster-photo-edit.js';
 import { editCaseworkConstruction, requestsCaseworkConstruction } from './casework-construction-edit.js';
 import { applyConstructionInstructions, bodyReturnSketchNote, bodyReturnUnknownNote, drawerTopSketchNote, readConstructionInstructions } from './construction-evidence.js';
 import { photoMountingQuestion } from './fast-appearance-mount.js';
@@ -31,6 +32,8 @@ import { builtCaseworkMessage } from './casework-chat.js';
 import { decorativeFacadeRequested } from './casework-front-relief.js';
 import { readCaseworkMountDatum } from './casework-mount-datum.js';
 import { readProfiledFrontDetails } from './casework-profile-perception.js';
+import { profiledCaseworkTargetQuestion, selectProfiledCaseworkTarget } from './casework-profile-target.js';
+import { squareProfiledReturns } from './casework-corner-crease.js';
 import { localizedConstructionDetails } from './construction-photos.js';
 import { addObservedUnits, restorePhotographicUnits } from './casework-appearance-units.js';
 import { readObliqueDrawerBank, selectsLowerDrawerBank, shouldReadDrawerBank } from './casework-drawer-bank.js';
@@ -565,17 +568,30 @@ async function designProfiledCasework(input: WebTurnInput, brief: string, source
         text:'Из общего вида не удалось надёжно выделить корпус. Укажите целевой снимок или приложите общий вид изделия.' };
       throw error;
     }
-    if (layout.blocks.length !== 1) return {kind:'clarify',text:'На снимке распознано несколько изделий. Укажите, у какого корпуса нужно повторить фрезеровку.'};
+    const selected=selectProfiledCaseworkTarget(layout,brief,authored,input.text);
+    if(!selected)return {kind:'clarify',text:profiledCaseworkTargetQuestion(layout)};
+    layout=selected;
     await saveTurnCheckpoint(overviewKey, layout);
   }
   const observation = await readProfiledFrontDetails({ ...input, text: brief }, layout, evidence.sizes, evidence.notes, ctx);
   if (!observation.details) return {kind:'clarify',text:observation.question ?? 'Уточните расположение рельефа на фасаде.'};
   const { features } = observation.details, [block] = layout.blocks;
-  const constructionKey = checkpointKey('profiled_casework_construction', overviewKey, observation.details, 'spatial-ownership-v3');
+  const constructionKey = checkpointKey('profiled_casework_construction', overviewKey, observation.details, 'spatial-ownership-crease-v4');
   let shape = readTurnCheckpoint(constructionKey, fastPerceptionSchema);
   if (!shape) {
     shape = structuredClone(layout);
     shape.blocks[0].profiledFront = observation.details;
+    const proposedCorner=shape.blocks[0].frontCorners, plane=observation.details.facadeQuad;
+    const sourceImage=observation.details.image-1;
+    if (proposedCorner?.kind==='front-to-side' && proposedCorner.evidence!=='brief' && proposedCorner.radiusMm===undefined &&
+      !readConstructionInstructions(authored).frontCorners && plane && evidence.sizes[sourceImage] && input.images[sourceImage]) {
+      const straight=await squareProfiledReturns(Buffer.from(input.images[sourceImage].data,'base64'),block.bbox,plane,evidence.sizes[sourceImage]);
+      if(straight.length){
+        const remaining=proposedCorner.sides?.filter(side=>!straight.includes(side));
+        if(remaining?.length)proposedCorner.sides=remaining;
+        else delete shape.blocks[0].frontCorners;
+      }
+    }
     if(!shape.blocks[0].name)shape.blocks[0].name=/тумб/iu.test(brief)?'Тумба':/консол/iu.test(brief)?'Консоль':
       /комод/iu.test(brief)?'Комод':/шкаф/iu.test(brief)?'Шкаф':'Изделие';
     shape.blocks[0].faces = [{kind:features.kind==='drawers'?'drawer':'door',count:features.count,repeat:features.arrangement,bbox:block.bbox}];
@@ -693,6 +709,8 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
   }
   const scopedEdit=applyCurrentEdit(input);
   if(scopedEdit)return scopedEdit;
+  const casterEdit=await editPhotoCasters(input);
+  if(casterEdit)return casterEdit;
   const structural=await changeConstruction(input);
   if(structural)return structural;
   const componentRequest=!!input.current && isExistingComponentDimensionRequest(input);
@@ -798,9 +816,14 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     input.onActivity?.({ stage: 'review', title: 'Уточняю обнаруженное расхождение по исходному виду' });
     result = compile(await refine(await packet.correctAppearance(error.message, layout)));
   }
-  return { kind: 'propose', execution: 'fast-casework', spec: result.spec, caseworkSource:result.caseworkSource, text: [builtCaseworkMessage(result.spec),
+  const allUnitsMeasured = layout.blocks.length > 1 && layout.blocks.length === sources.views.length &&
+    sources.views.every(view => view.depthMm !== undefined);
+  const dimensions = allUnitsMeasured ? 'Размеры отдельных изделий по чертежу — ' + sources.views.map(view =>
+    [view.widthMm, view.heightMm, view.depthMm].join(' × ') + ' мм').join(' и ') + '.' : undefined;
+  return { kind: 'propose', execution: 'fast-casework', spec: result.spec, caseworkSource:result.caseworkSource, text: [dimensions,
+    builtCaseworkMessage(result.spec, !allUnitsMeasured),
     ...(drawingFacades ? ['Распашных створок на чертеже №' + drawingFacades.image + ' и в модели — ' + drawingFacades.leaves.length + '.'] : []),
     ...(result.checks.length ? ['Проверено размеров и количеств — '+result.checks.length+'.'] : []),
     ...result.unresolved,
-  ].join('\n') };
+  ].filter(Boolean).join('\n') };
 }

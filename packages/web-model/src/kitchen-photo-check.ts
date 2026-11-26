@@ -7,7 +7,7 @@ export type KitchenPhotoEvidence = {
   overview:KitchenOverview;
   lower: {runId:string;fields:readonly RenderedKitchenField[];framed?:boolean;matteEnamel?:boolean};
   glazing: {runId:string;proportions:readonly number[]};
-  island: {runId:string;lengthInCooktops:number;cooktopFraction:number};
+  island: {runId:string;lengthInCooktops:number;cooktopFraction:number;screen?:boolean};
   stackRun: string;
   stackFromCorner?:number;
 };
@@ -71,6 +71,11 @@ export function verifyMeasuredKitchen(scene:Scene,spec:WebSpec,overview:KitchenO
   if(islandWorktop.length!==1||hob.length!==1||
     bodies(island.id).some(part=>part.role==='appliance-envelope'&&part.id.endsWith('-device-walls/solid')))return;
   const [top]=islandWorktop,[a,b]=bounds(islandWorktop,ix);
+  if(evidence.island.screen){
+    const screen=bodies(island.id).filter(part=>part.role==='island-screen');
+    if(screen.length!==1||Math.abs(screen[0].min[1]-top.max[1])>.1||screen[0].max[1]-screen[0].min[1]<125||
+      ![0,2].every(axis=>screen[0].min[axis]>=top.min[axis]&&screen[0].max[axis]<=top.max[axis]))return;
+  }
   const cladding=scene.panels.filter(part=>part.role==='fixed-fascia'&&part.max[1]-part.min[1]>(island.height??top.min[1])*.60&&
     Math.abs(part.max[1]-top.min[1])<45&&part.min[ix]>=a-45&&part.max[ix]<=b+45&&part.max[depth]-part.min[depth]<45&&
     Math.min(Math.abs(centre(part,depth)-top.min[depth]),Math.abs(centre(part,depth)-top.max[depth]))<45);

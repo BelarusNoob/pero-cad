@@ -43,8 +43,9 @@ const boundedRatio = (value:unknown) => {
 function parseDetail(value:unknown, previous?: PartialDetail, requiresPull=false) {
   const raw = object(value);
   if (raw.status !== 'read') return answer.parse(raw);
-  const features=object(raw.features), relief=object(features.relief), pull=object(features.pull);
-  const quad=facadeQuadSchema.safeParse(json(raw.facadeQuad));
+  const features={...raw,...object(raw.features)};
+  const relief={...object(raw.relief),...object(features.relief)}, pull={...object(raw.pull),...object(features.pull)};
+  const quad=facadeQuadSchema.safeParse(json(raw.facadeQuad??features.facadeQuad));
   const configured={kind:features.kind,count:numeric(features.count),arrangement:features.arrangement,
     basis:typeof features.basis==='string'?features.basis.trim().slice(0,220):features.basis,
     relief:{rings:numeric(relief.rings),style:relief.style,corners:relief.corners,insetRatio:boundedRatio(relief.insetRatio),
@@ -114,14 +115,14 @@ export async function readProfiledFrontDetails(input: WebTurnInput, layout: Fast
   const regions = facadeRegions(layout, size);
   const digest = original.contentHash ?? createHash('sha256').update(original.data).digest('hex');
   const key = checkpointKey(operation, digest, image, layout.blocks[0].faces.map(face => [face.kind, face.bbox, face.count, face.repeat]),
-    regions.map(region => region.boundsPx), input.text, notesText(notes),'registered-profile-v2');
+    regions.map(region => region.boundsPx), input.text, notesText(notes),'registered-profile-v3');
   const saved = readTurnCheckpoint(key, locatedProfiledFrontSchema);
   if (saved && (saved.ringEvidence!=='visual-reading'||!saved.facadeQuad)) return { details: saved };
   const partialKey=checkpointKey(operation,'partial',key);
   let partial=readTurnCheckpoint(partialKey,partialSchema);
   const crops = saved?[]:await localizedConstructionDetails(input, sizes, regions);
   const observations = layout.blocks[0].faces.map(f => ({ type: f.kind, box: f.bbox, count: f.count, repeat: f.repeat }));
-  const requiresPull=layout.blocks[0].faces.some(face=>face.pull?.bbox&&['bar','knob','edge'].includes(face.pull.kind))&&
+  const requiresPull=layout.blocks[0].faces.some(face=>face.pull && (['bar','knob'].includes(face.pull.kind) || face.pull.kind==='edge' && face.pull.bbox))&&
     !/без\s+(?:(?:накладн|выступающ)\p{L}*\s+)?ручек/iu.test(input.text);
   if(!saved)ctx.report?.({ stage: 'detail', title: 'Сверяю фрезеровку, стыки и ручки по крупным фрагментам' });
   const go = !input.modelId || input.modelId === DEFAULT_WEB_MODEL;

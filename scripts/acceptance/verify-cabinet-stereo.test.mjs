@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { rejects } from 'node:assert/strict';
+import { deepEqual, rejects } from 'node:assert/strict';
 import { test } from 'node:test';
-import { stereoCabinetFixture,verifyCabinetStereo } from './verify-cabinet-stereo.mjs';
+import { stereoCabinetFixture,unitedContourMask,verifyCabinetStereo } from './verify-cabinet-stereo.mjs';
+import { visibleScanExtents } from './caster-scanlines.mjs';
 
 const sha=bytes=>createHash('sha256').update(bytes).digest('hex');
 const frames=[Buffer.from('first distinct source'),Buffer.from('second distinct source')];
@@ -21,6 +22,23 @@ test('requires two distinct original inputs and accepts a sealed pair',()=>{
   stereoCabinetFixture.parse(candidate);
   candidate.views[1].source.sha256=candidate.views[0].source.sha256;
   if(stereoCabinetFixture.safeParse(candidate).success)throw Error('A duplicate source satisfied the two-view contract.');
+});
+
+test('keeps the physically visible caster extent on a scanline behind opaque stock',()=>{
+  const rectangle=(left,right,depth,group)=>[
+    {group,points:[[left,0,depth],[right,0,depth],[left,4,depth]]},
+    {group,points:[[right,0,depth],[right,4,depth],[left,4,depth]]},
+  ];
+  const parts=rectangle(2,8,1,'wheel').concat(rectangle(0,5,2,'stock'));
+  deepEqual(visibleScanExtents(parts,2,0,'wheel'),{minimum:5.25,maximum:8});
+  deepEqual(visibleScanExtents(parts.concat(rectangle(0,9,3,'hidden')),2,0,'wheel'),undefined);
+});
+
+test('does not cut a false gap where the silhouette of an attached part overlaps its enclosure',()=>{
+  const rectangle=(x,y,w,h)=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
+  const mask=unitedContourMask({contours:[rectangle(1,1,8,6),rectangle(2,5,4,4)],imageSize:{width:10,height:10},checkLongSide:10});
+  deepEqual([...mask.pixels.slice(50,60)],[0,1,1,1,1,1,1,1,1,0]);
+  deepEqual([...mask.pixels.slice(80,90)],[0,0,1,1,1,1,0,0,0,0]);
 });
 
 test('rejects reordered images and a changed legacy calibration before reading artifact data',async()=>{

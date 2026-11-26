@@ -8,6 +8,26 @@ type Side = 'left' | 'right';
 const EPS = .001;
 const roundedRoles = new Set(['side-l', 'side-r', 'top', 'bottom', 'fixed-fascia']);
 const cornerSides = ['left', 'right'] as const;
+const facingAllowance = .8;
+
+function cornerGeometry(option: NonNullable<Module['frontCorners']>) {
+  const sides = [...new Set(option.sides ?? cornerSides)];
+  const radius = (side: Side) => sides.includes(side) ? option.sideRadiiMm?.[side] ?? option.radiusMm : 0;
+  return { sides, radii: { left: radius('left'), right: radius('right') } };
+}
+
+/** The square fronts, box tracks and straight caps share the same inner planes of the fixed cheeks. */
+export function parametricCornerOpening(m: Pick<Module, 'width' | 'depth' | 'name' | 'frontCorners'>,
+  stock: number) {
+  const option = m.frontCorners;
+  if (!option) return;
+  const { radii } = cornerGeometry(option);
+  const cheek = (side: Side) => radii[side] > 0 ? Math.max(radii[side] + 2, stock + facingAllowance + 4, option.sideWidthsMm?.[side] ?? 0) : 0;
+  const left = cheek('left'), right = m.width - cheek('right');
+  if (Math.max(radii.left, radii.right) >= m.depth - EPS || right - left < 28)
+    throw modelError('MODEL_INVALID', m.name + ' — заданный радиус не оставляет рабочего проёма или глубины корпуса.');
+  return { left, right };
+}
 
 function root(radius: number, delta: number) {
   return Math.sqrt(Math.max(0, radius * radius - delta * delta));
@@ -86,7 +106,6 @@ function rectangularStock(panel: ScenePanel) {
 }
 
 type CornerStock = { panel: ScenePanel } & ReturnType<typeof localPanel>;
-const facingAllowance = .8;
 
 function cornerStock(trim: CornerStock[], m: Module, side: Side, radius: number) {
   const front = trim.find(({ panel, region }) => panel.role === 'fixed-fascia' && Math.abs(region.front) < EPS &&
@@ -105,18 +124,22 @@ function contourLines(points: Vec2[]) {
   });
 }
 
-function cladCheekContour(width: number, side: Side, rail: number, radius: number, join: number, back: number): Segment[] {
-  const outer: Vec2[] = [[rail, join], [facingAllowance, join], [facingAllowance, back], [0, back], [0, radius]];
+function cladCheekContour(width: number, side: Side, rail: number, radius: number, join: number, back: number,
+  innerReturn?: number): Segment[] {
+  const inside: Vec2[] = innerReturn === undefined ? [[rail, join]] :
+    [[rail, 0], [rail, back], [innerReturn, back], [innerReturn, join]];
+  const outer: Vec2[] = [...inside, [facingAllowance, join], [facingAllowance, back], [0, back], [0, radius]];
   const sweep = arc([0, radius], [radius, 0], [radius, radius]);
-  const left = [...contourLines(outer).slice(0, -1), sweep, ...contourLines([[radius, 0], [rail, 0], [rail, join]]).slice(0, -1)];
+  const left = [...contourLines(outer).slice(0, -1), sweep, line([radius, 0], [rail, 0])];
+  if (innerReturn === undefined) left.push(line([rail, 0], [rail, join]));
   return side === 'left' ? left : transformPath(left, ([x, z]) => [width - x, z], true);
 }
 
 /** A single curved blank and straight facing extend over each side. The rectangular carcass meets their inner faces. */
 function cladCabinet(m: Module, trim: CornerStock[], sides: Side[], radii: Record<Side, number>,
-  materialId: string, solids: Solid[]): Map<string, ScenePanel> {
+  materialId: string, solids: Solid[], fullReturn: boolean): Map<string, ScenePanel> {
   const adjusted = new Map(trim.map(item => [item.panel.id, item.panel]));
-  const supports: Partial<Record<Side, { rail: number; inner: number; join: number }>> = {};
+  const supports: Partial<Record<Side, { rail: number; inner: number; join: number; back: number }>> = {};
   for (const side of sides) {
     const r = radii[side], { front, flank } = cornerStock(trim, m, side, r);
     const join = Math.max(front.region.back, r);
@@ -127,8 +150,9 @@ function cladCabinet(m: Module, trim: CornerStock[], sides: Side[], radii: Recor
     if (r <= facingAllowance || join >= flank.region.back - EPS || [front, flank].some(({ panel }) =>
       panel.frame || panel.bend || panel.holes.length || panel.milling?.length || !rectangularStock(panel)))
       throw modelError('MODEL_INVALID', m.name + ' — непрерывная облицовка не помещается на боковине или перекрывает её обработку.');
-    supports[side] = { rail, inner, join };
-    const contour = cladCheekContour(m.width, side, rail, r, join, flank.region.back);
+    supports[side] = { rail, inner, join, back: flank.region.back };
+    const innerReturn = fullReturn ? (isLeft ? inner : m.width - inner) : undefined;
+    const contour = cladCheekContour(m.width, side, rail, r, join, flank.region.back, innerReturn);
     const cheek = solidFromSection({ ...front.panel, materialId }, m, contour, front.min[1], front.max[1] - front.min[1], 'cheek/round-' + side);
     solids.push({ ...cheek, name: m.name.slice(0, 105) + ' · Облицованная щека ' + (isLeft ? 'слева' : 'справа') });
     adjusted.delete(front.panel.id);
@@ -144,8 +168,10 @@ function cladCabinet(m: Module, trim: CornerStock[], sides: Side[], radii: Recor
     });
     adjusted.set(panel.id, { ...panel, ...extent, edges, ...(panel.contours && { contours: [boundary] }) });
     const edge = isLeft ? rail : m.width - rail;
-    if (trim.some(({ panel: item, region }) => item !== front.panel && item !== flank.panel &&
-      item.role !== 'top' && item.role !== 'bottom' && region.front < join - EPS && region.back > 0 &&
+    const innerDepth = fullReturn ? flank.region.back : join;
+    if (trim.some(({ panel: item, region, min, max }) => item !== front.panel && item !== flank.panel &&
+      item.role !== 'top' && item.role !== 'bottom' && region.front < innerDepth - EPS && region.back > 0 &&
+      Math.min(max[1], front.max[1]) - Math.max(min[1], front.min[1]) > EPS &&
       (isLeft ? region.left < edge - EPS && region.right > 0 : region.right > edge + EPS && region.left < m.width)))
       throw modelError('MODEL_INVALID', m.name + ' — деталь или подвижный фасад пересекает облицованную щёку.');
   }
@@ -158,6 +184,22 @@ function cladCabinet(m: Module, trim: CornerStock[], sides: Side[], radii: Recor
     const a = Math.max(region.left, l?.inner ?? region.left), b = Math.min(region.right, r?.inner ?? region.right);
     const from = Math.max(a, l?.rail ?? a), to = Math.min(b, r ? m.width - r.rail : b);
     const front = region.front, back = region.back;
+    if (fullReturn) {
+      const leftSide = trim.find(({panel}) => panel.role === 'side-l')?.region;
+      const rightSide = trim.find(({panel}) => panel.role === 'side-r')?.region;
+      const left = Math.max(from, leftSide?.right ?? region.left);
+      const right = Math.min(to, rightSide?.left ?? region.right);
+      if (right <= left + EPS) throw modelError('MODEL_INVALID', panel.name + ' — непрерывные щёки перекрывают деталь корпуса.');
+      const depth = Math.max(l?.back ?? leftSide?.back ?? front, r?.back ?? rightSide?.back ?? front);
+      // A covering top retains its rear overhang above the back panel. Below it the sides own the full outer thickness.
+      const points: Vec2[] = depth < back - EPS && depth > front + EPS ? [
+        [left, front], [right, front], [right, depth], [region.right, depth], [region.right, back],
+        [region.left, back], [region.left, depth], [left, depth],
+      ] : [[left, front], [right, front], [right, back], [left, back]];
+      const section = contourLines(points);
+      adjusted.set(panel.id, horizontalPanel(panel, m, section));
+      continue;
+    }
     const leftJoin = Math.max(front, l?.join ?? front), rightJoin = Math.max(front, r?.join ?? front);
     if (to <= from + EPS || Math.max(leftJoin, rightJoin) > back + EPS)
       throw modelError('MODEL_INVALID', panel.name + ' — щека не оставляет места для прямой детали корпуса.');
@@ -173,9 +215,7 @@ export function roundCabinetCorners(panels: ScenePanel[], solids: Solid[], modul
   const shaped = new Map(modules.flatMap(module => {
     const option = module.frontCorners;
     if (!option) return [];
-    const sides = [...new Set(option.sides ?? cornerSides)];
-    const radius = (side: Side) => sides.includes(side) ? option.sideRadiiMm?.[side] ?? option.radiusMm : 0;
-    return [[module.id, { module, sides, radii: { left: radius('left'), right: radius('right') } } as const] as const];
+    return [[module.id, { module, ...cornerGeometry(option) }] as const];
   }));
   const clad = new Map<string, Map<string, ScenePanel>>();
   for (const { module: m, sides, radii } of shaped.values()) {
@@ -183,8 +223,10 @@ export function roundCabinetCorners(panels: ScenePanel[], solids: Solid[], modul
         sides.some(side => m.sharedSides?.[side]))
       throw modelError('MODEL_INVALID', m.name + ' — радиус выходит из доступной площади отдельного корпуса.');
     const trim = panels.filter(panel => panel.moduleId === m.id).map(panel => ({ panel, ...localPanel(panel, m) }));
-    if (m.frontCorners?.cheekMaterialId) {
-      clad.set(m.id, cladCabinet(m, trim, sides, radii, m.frontCorners.cheekMaterialId, solids));
+    const fullReturn = Boolean(m.drawers || m.doors);
+    const cheekMaterial = m.frontCorners?.cheekMaterialId ?? (fullReturn ? m.boardMaterial : undefined);
+    if (cheekMaterial) {
+      clad.set(m.id, cladCabinet(m, trim, sides, radii, cheekMaterial, solids, fullReturn));
       continue;
     }
     for (const side of sides) {

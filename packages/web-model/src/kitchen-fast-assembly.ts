@@ -7,6 +7,7 @@ import { ordinaryDrawers, requiredDrawerCount, requiredPulloutColumnWidth, signe
 import { installKitchenContents, reserveKitchenWaste } from './kitchen-contents.js';
 import { resolveKitchenCornerMotions } from './kitchen-corner-motions.js';
 import { kitchenApplianceStackPlacements, placeKitchenCornerNiche, type KitchenStackPosition } from './kitchen-appliance-position.js';
+import { installKitchenIslandScreen } from './kitchen-island-screen.js';
 import { setKitchenIslandFace } from './kitchen-revision-fronts.js';
 import { kitchenSillChangeSchema, reviseKitchenSill } from './kitchen-revision-sill.js';
 import { rebuildBank } from './kitchen-revision-bank.js';
@@ -29,9 +30,11 @@ const worktop = kitchenRunHeaderSchema.shape.worktop.unwrap().unwrap().omit({win
 const sill = kitchenSillChangeSchema.pick({start:true,width:true,depth:true,topOffset:true}).required({start:true,width:true,depth:true});
 const outer = z.object({side:z.enum(['front','back']),materialId:worktop.shape.materialId.unwrap(),
   wrapEnds:z.enum(['start','end','both']).optional()}).strict();
+const screen=z.object({aspect:z.number().min(1.18).max(2.8),heightInGlazing:z.number().min(.4).max(1.6),
+  fromTall:z.number().min(.2).max(.8),widthInWorktop:z.number().min(.2).max(.72),heightInIsland:z.number().min(.17).max(.55).optional()}).strict();
 const run = kitchenRunHeaderSchema.omit({worktop:true}).extend({
   modules:z.array(layoutModule).min(1).max(24),worktop:worktop.nullable().optional(),
-  outer:outer.optional(),sill:sill.optional(),
+  outer:outer.optional(),sill:sill.optional(),screen:screen.optional(),
 }).strict();
 
 const shortPlan = kitchenPhotoPlacementSchema.shape.plans.element.omit({length:true});
@@ -45,7 +48,7 @@ export const kitchenFastAssemblySchema = z.object({
   glazing:z.array(glazedView).max(6).optional(),
 }).strict();
 type Packet = z.infer<typeof kitchenFastAssemblySchema>;
-type Treatments = Pick<Packet['runs'][number],'runId'|'outer'|'sill'>[];
+type Treatments = Pick<Packet['runs'][number],'runId'|'outer'|'sill'|'screen'>[];
 
 const invalid = (text:string):never => { throw modelError('MODEL_INVALID',text); };
 type SectionFacts = Pick<KitchenRun['modules'][number],'front'|'equipment'>;
@@ -311,12 +314,13 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
     packet.runs.some(row=>!ids.has(row.runId))||ids.size!==packet.layout.plans.length)
     invalid('У каждого объявленного ряда должен быть ровно один состав с тем же идентификатором.');
   const treatments: Treatments = [];
-  const rows=packet.runs.map(({outer,sill,...short})=>{
+  const rows=packet.runs.map(({outer,sill,screen,...short})=>{
     const plan=packet.layout.plans.find(item=>item.id===short.runId)!;
     if(outer && plan.kind!=='island')invalid('Отдельная облицовка острова должна относиться к ряду острова.');
+    if(screen && plan.kind!=='island')invalid('Вертикальная панель должна опираться на столешницу острова.');
     if(sill && plan.kind!=='lower')invalid('Подоконник нужно привязать к нижнему ряду под окном.');
-    if(outer||sill)treatments.push({runId:short.runId,
-      outer:outer&&exactQuartz&&/quartz|travertine/iu.test(outer.materialId)?{...outer,materialId:exactQuartz}:outer,sill});
+    if(outer||sill||screen)treatments.push({runId:short.runId,
+      outer:outer&&exactQuartz&&/quartz|travertine/iu.test(outer.materialId)?{...outer,materialId:exactQuartz}:outer,sill,screen});
     const modules=short.modules.map(module=>module.zones&&!module.height ?
       {...module,height:module.zones.reduce((height,zone)=>height+zone.height,0)}:module);
     const fittedStock=exactQuartz&&short.worktop&&(!short.worktop.thickness||short.worktop.thickness===20)?
@@ -447,7 +451,7 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
 export function finishKitchenPhotoPlan(result:{spec:WebSpec;text:string}, treatments:Treatments) {
   let spec=result.spec;
   const notes:string[]=[];
-  for(const {runId,outer,sill} of treatments){
+  for(const {runId,outer,sill,screen} of treatments){
     const modules=spec.modules.filter(module=>module.kitchenRow?.id===runId);
     if(!modules.length)invalid('Отделка привязана к отсутствующему ряду '+runId+'.');
     if(outer){
@@ -463,6 +467,10 @@ export function finishKitchenPhotoPlan(result:{spec:WebSpec;text:string}, treatm
       if(!worktopId)invalid('Для отдельного подоконника отсутствует столешница опорного ряда.');
       ({spec}=reviseKitchenSill(spec,{mode:'separate',...sill,worktopId}));
       notes.push('Подоконник сделан отдельной деталью.');
+    }
+    if(screen){
+      spec=installKitchenIslandScreen(spec,runId,screen);
+      notes.push('Вертикальная светлая панель острова воспроизведена по целевому виду. Её толщина эскизная. Назначение, крепление и механизм требуют уточнения.');
     }
   }
   if(treatments.length)compileScene(spec);

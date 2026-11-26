@@ -1,4 +1,5 @@
 import { applyConstructionInstructions, readConstructionInstructions } from './construction-evidence.js';
+import { requestsCasterPhotoEdit } from './caster-photo-edit.js';
 import { readCaseworkFeedback, readCaseworkTopologyFeedback } from './casework-feedback.js';
 import { applyScopedCaseworkTopology, type CaseworkEditTargets } from './casework-topology-edit.js';
 import { mergeCaseworkEdit, summarizeCaseworkEdit } from './casework-edit-scope.js';
@@ -76,7 +77,7 @@ function singleOuterEdit(text: string) {
 }
 
 export function needsCaseworkSource(text: string) {
-  return requestsCaseworkConstruction(text) || !!singleOuterEdit(text);
+  return requestsCasterPhotoEdit(text) || requestsCaseworkConstruction(text) || !!singleOuterEdit(text);
 }
 
 function numericFeature(text: string) {

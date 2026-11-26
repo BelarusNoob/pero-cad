@@ -305,7 +305,9 @@ it('оставляет заданный радиус при наличии ма�
   block.frontCorners = { ...block.frontCorners!, radiusMm: 152, evidence: 'brief' };
   const layout = applyRasterCornerProfiles(replay.layout, replay.raster);
   const { spec } = compileFastCasework({ layout, brief: 'Круговой переход по обеим сторонам, радиус 152 мм.' });
-  expect(spec.modules[0].frontCorners).toEqual({ radiusMm: 152, sides: ['left', 'right'], cheekMaterialId: 'front-oak-veneer-19' });
+  const bands = photographedCornerBands(layout.blocks[0], 1110, layout.visualImage)!;
+  expect(spec.modules[0].frontCorners).toEqual({ radiusMm: 152, sides: ['left', 'right'], cheekMaterialId: 'front-oak-veneer-19',
+    sideWidthsMm: { left: Math.max(154, Math.round(bands.left) - 2), right: Math.max(154, Math.round(bands.right) - 2) } });
   expect(compileWebModel(spec).scene.motionWarnings ?? []).toEqual([]);
   layout.blocks[0].frontCorners!.radiusMm = 500;
   expect(() => compileFastCasework({ layout, brief: '' })).toThrow(/радиус 500 мм не помещается/u);

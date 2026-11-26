@@ -16,6 +16,7 @@ export function requestedCasterFit(text:string):MeasuredCasterFit|undefined {
   const diameterMm=read('диаметр(?:\\s+колеса)?',specification),treadWidthMm=read('(?:осевая\\s+)?ширина\\s+шин',specification);
   const axleSpanMm=read('общая\\s+(?:осевая\\s+)?ширина\\s+(?:пары|узла)',specification);
   const coverInsetMm=read('отступ\\s+кожуха',specification),capRadius=read('радиус\\s+крышки',specification),capProjection=read('выступ\\s+крышки',specification);
+  const hoodOuterRadiusMm=read('(?:внешний|наружный)\\s+радиус\\s+кожуха',specification);
   const trailMm=read('вынос\\s+оси',specification),plateWidthMm=read('(?:сторона|ширина)\\s+площадки',specification);
   if(diameterMm===undefined||treadWidthMm===undefined||trailMm===undefined||plateWidthMm===undefined)return;
   const clause=(position:string,side:string)=>source.split(/[!?\n]|\.(?!\d)/u).find(line=>
@@ -35,6 +36,7 @@ export function requestedCasterFit(text:string):MeasuredCasterFit|undefined {
   if(!left||!right)return;
   const a=rear('левый'),b=rear('правый');
   return {profile:{diameterMm,treadWidthMm,trailMm,plateWidthMm,...(axleSpanMm!==undefined&&{axleSpanMm}),
-    ...(coverInsetMm!==undefined&&{coverInsetMm}),...(capRadius!==undefined&&capProjection!==undefined&&{cap:{radiusMm:capRadius,projectionMm:capProjection}})},frontAxles:[left,right],
+    ...(coverInsetMm!==undefined&&{coverInsetMm}),...(hoodOuterRadiusMm!==undefined&&{hoodOuterRadiusMm}),
+    ...(capRadius!==undefined&&capProjection!==undefined&&{cap:{radiusMm:capRadius,projectionMm:capProjection}})},frontAxles:[left,right],
     ...(a!==undefined&&b!==undefined&&Math.abs(a)<=360&&Math.abs(b)<=360&&{rearDirections:[a,b]})};
 }

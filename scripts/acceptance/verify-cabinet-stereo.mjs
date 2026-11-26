@@ -8,6 +8,7 @@ import { readGlbTriangles } from '../../packages/web-model/src/glb-artifact.ts';
 import { verifyB3dParts } from '../../packages/web-model/src/verify-b3d.ts';
 import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.ts';
 import { appearanceLimits, verifyPhotoProjection } from '../../packages/web-model/src/verify-photo-projection.ts';
+import { verifyCasterScanlines } from './caster-scanlines.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);
@@ -18,10 +19,16 @@ const xy = z.tuple([number, number]);
 const xyz = z.tuple([number, number, number]);
 const row = z.tuple([number, number, number, number]);
 const polygons = z.array(z.array(xy).min(3)).min(1);
+const imageLandmark = z.object({id:name,imagePx:xy,partRole:name.optional()});
 const cameraFixed = z.object({ imageSize:z.object({width:size,height:size}), fitLongSide:size, checkLongSide:size,
   camera:z.tuple([row,row,row]), fitLandmarkIds:z.array(name).min(4), contours:polygons, ignored:polygons.optional(),
-  heldOut:z.array(z.object({id:name,imagePx:xy,partRole:name.optional()})).min(3) });
+  heldOut:z.array(imageLandmark).min(3) });
 const view = z.object({id:name,source:z.object({path:name.refine(path=>basename(path)===path),sha256}),projection:cameraFixed,
+  overlappingParts:z.literal(true).optional(),
+  silhouetteUnobservable:z.object({polygons,basis:name}).optional(),
+  shellHeldOut:z.array(imageLandmark).min(1).optional(),
+  casterScans:z.array(z.object({side:z.enum(['left','right']),axis:z.enum(['horizontal','vertical']),at:number,
+    boundary:z.enum(['minimum','maximum']),value:number,split:z.enum(['fit','held-out'])})).min(2).optional(),
   calibration:z.object({mode:z.enum(['SQPnP-fixed-EXIF','SQPnP-observed-side']),landmarks:z.array(z.object({id:name,imagePx:xy,bodyMm:xyz})).min(4),
     lensEquivalentMm:number.positive(),focalPx:number.positive(),rmsPx:number.nonnegative(),
     contactReprojectionPx:z.tuple([xy,xy])}),facade:z.object({bodyQuadPx:z.tuple([xy,xy,xy,xy]),
@@ -54,6 +61,30 @@ function meshBounds(glb, scene) {
 function project(point,camera) {
   const [x,y,w] = camera.map(row=>row[3]+row.slice(0,3).reduce((sum,v,i)=>sum+v*point[i],0));
   return [x/w,y/w];
+}
+
+/** Independent component outlines overlap in photos. Their common interior remains foreground. */
+export function unitedContourMask({contours,imageSize,checkLongSide}) {
+  const scale=checkLongSide/Math.max(imageSize.width,imageSize.height);
+  const width=Math.round(imageSize.width*scale),height=Math.round(imageSize.height*scale);
+  const pixels=new Uint8Array(width*height);
+  for(const contour of contours){
+    const loop=contour.map(([x,y])=>[x*scale,y*scale]);
+    const edges=loop.map((point,i)=>[point,loop[(i+1)%loop.length]]);
+    const rows=loop.map(point=>point[1]);
+    const top=Math.max(0,Math.floor(Math.min(...rows))),bottom=Math.min(height,Math.ceil(Math.max(...rows)));
+    for(let y=top;y<bottom;y++){
+      const at=y+.5,crossings=[];
+      for(const [[a,b],[c,d]] of edges)
+        if((b>at)!==(d>at))crossings.push(a+(at-b)*(c-a)/(d-b));
+      crossings.sort((a,b)=>a-b);
+      for(let i=0;i+1<crossings.length;i+=2){
+        const left=Math.max(0,Math.ceil(crossings[i]-.5)),right=Math.min(width,Math.ceil(crossings[i+1]-.5));
+        if(left<right)pixels.fill(1,y*width+left,y*width+right);
+      }
+    }
+  }
+  return {width,height,pixels};
 }
 
 function frontMeshes(scene, glb, fixture) {
@@ -122,12 +153,16 @@ export async function verifyCabinetStereo({scene,glb,native,fixture:proposal,sou
   const oldProjection=verifyPhotoProjection(glb,JSON.parse(legacy),sources.get(previous.id),scene);
   const views=fixture.views.map(view=>{
     const original=sources.get(view.id);
-    const contour=verifyPhotoProjection(glb,{...view.projection,imageSha256:view.source.sha256},original,scene);
+    const contour=verifyPhotoProjection(glb,{...view.projection,imageSha256:view.source.sha256,
+      ...(view.overlappingParts&&{evaluationMask:unitedContourMask(view.projection)}),
+      ...(view.silhouetteUnobservable && { ignored:view.silhouetteUnobservable.polygons })},original,scene);
     const shell=verifyPhotoProjection(glb,{...view.projection,imageSha256:view.source.sha256,exteriorOnly:true,
-      contours:view.projection.contours.slice(0,1),heldOut:view.projection.heldOut.filter(point=>!point.partRole),partIds:parts.bodyIds},original,scene);
+      contours:view.projection.contours.slice(0,1),heldOut:[...view.projection.heldOut.filter(point=>!point.partRole),...(view.shellHeldOut??[])],
+      partIds:parts.bodyIds},original,scene);
     const face=visibleFacade(view,parts);
-    return {id:view.id,sourceSha256:view.source.sha256,calibrationRmsPx:view.calibration.rmsPx,contour,shell,face,
-      pass:contour.pass&&face?.pass!==false};
+    const casterScans=view.casterScans&&verifyCasterScanlines(glb,scene,view.projection,view.casterScans,appearanceLimits.boundaryFraction);
+    return {id:view.id,sourceSha256:view.source.sha256,calibrationRmsPx:view.calibration.rmsPx,contour,shell,face,casterScans,
+      silhouetteUnobservable:view.silhouetteUnobservable,pass:contour.pass&&shell.pass&&face?.pass!==false&&casterScans?.pass!==false};
   });
   const {report}=parts;
   return {kind:fixture.kind,nativeSha256:sha(native),glbSha256:sha(glb),limits:appearanceLimits,report,views,oldProjection,

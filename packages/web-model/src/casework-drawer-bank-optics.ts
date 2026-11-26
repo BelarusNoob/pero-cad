@@ -129,7 +129,42 @@ export async function observeDrawerNotchRows(rectified:Buffer,count?:number) {
   const proportions=[...pitches,bottom-positions.at(-1)!].map(pitch=>pitch/usable);
   if(Math.max(...proportions)>Math.min(...proportions)*2.8||proportions.some(span=>span<.055))return;
   return { count:slots.length, seams:positions.slice(1).map(mark=>(mark-positions[0])/usable),topRatio:positions[0]/height,bottomRatio:bottom/height,
+    bottomConfirmed:best>0,
     centers:centers.map((x,i):[number,number]=>[x/width,(positions[i]+depths[i]/2)/height]),
     notchWidth:median(slots.map(group=>median(group.map(mark=>mark.right-mark.left))))/width,
     notchDepth:median(depths)/usable };
+}
+
+/** Locate actual fascia joints away from the recesses on a frontal view. */
+export async function refineFrontalDrawerSeams(rectified:Buffer, rows:NonNullable<Awaited<ReturnType<typeof observeDrawerNotchRows>>>) {
+  const {data,info}=await sharp(rectified,{limitInputPixels:4_000_000}).resize({width:600,height:900,fit:'inside'}).greyscale()
+    .raw().toBuffer({resolveWithObject:true});
+  const {width,height}=info,bank=rows.bottomRatio-rows.topRatio;
+  const expected=[0,...rows.seams,1].map(position=>(rows.topRatio+position*bank)*height);
+  const scan=[...Array.from({length:32},(_,i)=>Math.round(width*(.09+.17*i/31))),
+    ...Array.from({length:32},(_,i)=>Math.round(width*(.72+.15*i/31)))];
+  const step=Math.max(3,Math.round(height*.0035));
+  const v=(x:number,y:number)=>data[y*width+x];
+  const joints=expected.map((before,i)=>{
+    const reach=height*(i===expected.length-1?.045:.022);
+    let best:{y:number;score:number}|undefined;
+    for(let y=Math.max(step+3,Math.floor(before-reach));y<Math.min(height-step-3,before+reach);y++){
+      for(const slope of [-.035,-.018,0,.018,.035]){
+        const signal=scan.flatMap(x=>{
+          const at=Math.round(y+slope*(x-width/2));
+          if(at<step||at>=height-step)return [];
+          return [Math.min(v(x,at-step),v(x,at+step))-v(x,at)];
+        });
+        if(signal.length<54||signal.filter(value=>value>11).length<signal.length*.65)continue;
+        const strength=median(signal)/(1+Math.abs(before-y)/reach*.30);
+        if(strength>=14&&(!best||strength>best.score))best={y,score:strength};
+      }
+    }
+    return best?.y;
+  });
+  if(joints.some(joint=>joint===undefined))return rows;
+  const landmarks=joints as number[],lo=landmarks[0],hi=landmarks.at(-1)!,length=hi-lo;
+  if(length<height*.75||landmarks.some((at,i)=>i>0&&at-landmarks[i-1]<height*.04))return rows;
+  return {...rows,topRatio:lo/height,bottomRatio:hi/height,bottomConfirmed:true,
+    seams:landmarks.slice(1,-1).map(f=> (f-lo)/length),notchDepth:rows.notchDepth*bank*height/length};
 }

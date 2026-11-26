@@ -136,7 +136,8 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const doors = block.faces.filter(face => face.kind === 'door' && span(relative(face.bbox, true), 1) >= h * .70);
   if (seats.length !== 1 || !doors.length || doors.some(face => face.repeat === 'y')) return;
   const [seat] = seats, seatHint = relative(seat.bbox, true), closed = envelope(doors.map(face => relative(face.bbox, true)));
-  if (seatHint[1] < raw[1] + h * .67 || span(seatHint, 0) < w * .19 || span(seatHint, 1) > h * .12) return;
+  const seatHintHeight = span(seatHint, 1);
+  if (seatHint[1] < raw[1] + h * .67 || span(seatHint, 0) < w * .19 || seatHintHeight > h * .20) return;
   // Visible fittings on the recessed lining distinguish this arrangement from independently divided open boxes.
   const hookParts = own.filter(item => item.kind === 'hooks');
   const inLane = hookParts.filter(item => item.bbox[3] < seat.bbox[1] && intersection(item.bbox, seat.bbox) >= span(item.bbox, 0) * .73);
@@ -159,6 +160,8 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const innerBench = Math.min(jamb, far), outerBench = Math.max(jamb, far);
   const sofa = seatEdges(size, seatHint, innerBench + (outerBench - innerBench) * .16,
     outerBench - (outerBench - innerBench) * .18, h, contrast);
+  // A visual marker may cover the drawer beneath the upholstery. Require both actual cushion edges in that case.
+  if (seatHintHeight > h * .12 && !sofa) return;
   const lowSeat = sofa?.[1] ?? seatHint[3];
   const margin = Math.max(12, w * .085);
   const facadeSide = panelEdge(size, contrast, 0, far - margin, far + margin,

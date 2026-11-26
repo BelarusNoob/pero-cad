@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { unzipSync } from 'fflate';
 import { verifyPhotoProjection } from '../../packages/web-model/src/verify-photo-projection.ts';
 import { verifyB3dParts } from '../../packages/web-model/src/verify-b3d.ts';
 import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.ts';
@@ -48,12 +49,23 @@ function verifyBrowserRecord(fixture, run) {
   const attachmentIds = run.sourceAttachments.map(attachment => attachment.id);
   assert(attachmentIds.every(id => uuid.test(id)) && new Set(attachmentIds).size === attachmentIds.length, 'Invalid source attachment identities.');
   const turnIds = new Set();
+  let refinementIndex=0;
   for (const [index, turn] of turns.entries()) {
     assert.match(turn.turnId ?? '', uuid);
     assert(!turnIds.has(turn.turnId), 'A turn was counted twice.');
     turnIds.add(turn.turnId);
     assert.equal(turn.submissions, 1, 'A recorded turn does not describe exactly one user submission.');
     assert.deepEqual(turn.sourceAttachments, run.sourceAttachments, 'The source set or order changed between turns.');
+    if(turn.refinement){
+      const supplied=turn.refinement, expected=fixture.refinements?.[refinementIndex++];
+      assert(expected && index>0 && index<count && supplied.index===refinementIndex-1 && turn.action==='message','Unexpected supplemental source turn.');
+      assert.equal(supplied.textSha256,sha(Buffer.from(expected.text.trim().replace(/\r\n/gu,'\n'))));
+      assert.deepEqual(supplied.attachments.map(({name,sha256})=>({name,sha256})),expected.files.map(({name,sha256})=>({name,sha256})));
+      for(const file of supplied.attachments){
+        assert.match(file.id,uuid);
+        assert(!attachmentIds.includes(file.id),'A supplemental reference replaced an earlier file.'); attachmentIds.push(file.id);
+      }
+    }
     assert(Number.isSafeInteger(turn.ms) && turn.ms >= 0, 'Missing turn timing.');
     if (turn.confirmation || turn.button === 'Да, построить') {
       const previous = turns[index - 1]?.pendingCard;
@@ -64,6 +76,7 @@ function verifyBrowserRecord(fixture, run) {
       assert.deepEqual(sourceAttachmentIds, attachmentIds, 'The confirmed card refers to a different ordered source set.');
     }
   }
+  assert.equal(refinementIndex,fixture.refinements?.length??0,'No verified readback for an additional reference.');
   assert.equal(turns[count - 1]?.status, 'ready', 'The verified build must publish a revision.');
 }
 
@@ -100,7 +113,7 @@ async function inspectCase(fixture, run, sources, output) {
   const errors = [], captures = [];
   await check(errors, 'browser evidence', () => verifyBrowserRecord(fixture, run));
   const sourcesByHash = new Map();
-  for (const file of fixture.files) {
+  for (const file of [...fixture.files,...(fixture.refinements??[]).flatMap(step=>step.files)]) {
     const image = await check(errors, 'reference source', () => signedFile(sources, file.path, file.sha256));
     if (image) sourcesByHash.set(file.sha256, image);
   }
@@ -108,7 +121,7 @@ async function inspectCase(fixture, run, sources, output) {
   const base = Number.isInteger(count) && count >= 1 && count <= turns.length ? turns[count - 1] : undefined;
   const editTurns = new Map(base ? turns.slice(count).map((turn, index) => [turn, fixture.edits?.[index]]) : []);
   const records = new Set(), numbers = new Set();
-  let prior;
+  let prior, previousCapture;
   for (const turn of turns.filter(turn => turn.revisionId)) {
     if (records.has(turn.revisionId) || numbers.has(turn.number)) {
       errors.push({ label: 'revision identity', message: 'A captured revision is duplicated.' });
@@ -118,6 +131,14 @@ async function inspectCase(fixture, run, sources, output) {
     const found = await check(errors, 'revision download', () => inspectCapture(output, fixture.key, turn, errors));
     if (!found) continue;
     const { scene, glb, native, accepted, capture } = found;
+    const amended=turns.find(entry=>entry.refinement?.result?.revisionId===turn.revisionId);
+    if(amended)capture.refinement=await check(errors,'scope of supplemental reference',()=>{
+      assert(previousCapture,'A supplemental reference did not amend an existing model.');
+      const index=amended.refinement.index, step=fixture.refinements[index];
+      const scope=verifyScopedEdit(previousCapture,scene,step.allowed);
+      assert.deepEqual(scope,amended.refinement.result.scope);
+      return {index,turnId:amended.turnId,scope};
+    });
     await check(errors, 'revision history', () => {
       assert.equal(turn.number, captures.length + 1, 'Revision numbers are incomplete or out of order.');
       assert.deepEqual(turn.preservedRevisions, captures.map(({ revisionId, number, b3dSha256, glbSha256, sceneSha256 }) =>
@@ -125,6 +146,22 @@ async function inspectCase(fixture, run, sources, output) {
     });
     if (turn === base) {
       capture.measured = await check(errors, 'independent physical requirements', () => verifyReferenceEvidence(scene, fixture.expected));
+      if (fixture.nativeMaterials) capture.materialPackage = await check(errors,'native material package',async()=>{
+        const zip=await readFile(join(output,fixture.key,'revision-'+turn.number,'materials.zip'));
+        const bundle=unzipSync(zip), manifest=readJson(Buffer.from(bundle['manifest.json']));
+        assert.equal(manifest.revisionId,turn.revisionId);
+        assert.equal(manifest.modelSha256,sha(native));
+        assert.equal(sha(bundle['model.b3d']),sha(native));
+        assert.equal(manifest.application.mode,'native-script');
+        assert(bundle[manifest.application.script]?.length>0);
+        assert.deepEqual(manifest.application.manualParts,[]);
+        const ids=[...scene.panels,...scene.solids??[]].map(part=>part.id).sort();
+        assert.deepEqual(manifest.application.partVariants.map(item=>item.partId).sort(),ids);
+        for(const image of manifest.textures) assert.equal(sha(bundle[image.file]),image.sha256);
+        const downloaded={revisionId:turn.revisionId,bytes:zip.length,sha256:sha(zip)};
+        assert.deepEqual(run.materialPackage,downloaded);
+        return {...downloaded,modelSha256:sha(native),assignedParts:ids.length,textures:manifest.textures.length};
+      });
       if (fixture.frozenProjection) capture.photo = await check(errors, 'independent projection', async () => {
         const calibration = readJson(await signedFile(sources, fixture.frozenProjection, fixture.frozenProjectionSha256));
         const source = sourcesByHash.get(calibration.imageSha256);
@@ -166,7 +203,10 @@ async function inspectCase(fixture, run, sources, output) {
       prior = scene;
     }
     captures.push(capture);
+    previousCapture=scene;
   }
+  if((fixture.refinements?.length??0)!==captures.filter(capture=>capture.refinement).length)
+    errors.push({label:'supplemental references',message:'A component edit did not produce independently verified geometry.'});
   if (!base?.revisionId || !captures.some(capture => capture.revisionId === base.revisionId))
     errors.push({ label: 'verified revision', message: 'No physical capture for the accepted build.' });
   if (turns.filter(turn => turn.revisionId).length !== captures.length)

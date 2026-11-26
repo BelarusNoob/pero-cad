@@ -51,11 +51,12 @@ describe('первый ход для прямоугольного корпуса
       accessories:[],blocks:[{id:'shell',kind:'cabinet',bbox:[100,100,900,900],faces:[{kind:'drawer',count:2,repeat:'x',bbox:[110,110,890,890]}]}]};
     const values=new Map<string,unknown>(), save=vi.fn(async()=>{});
     const call=vi.fn().mockResolvedValueOnce({role:'assistant',content:JSON.stringify({status:'read',features:{kind:'drawers',count:2,
-      arrangement:'x',basis:profile.basis}})}).mockResolvedValueOnce({role:'assistant',content:JSON.stringify({status:'read',features:{count:7,relief:profile.relief}})});
+      arrangement:'x',basis:profile.basis}})}).mockResolvedValueOnce({role:'assistant',content:JSON.stringify({
+        status:'read',features:{count:7,relief:profile.relief},pull:profile.pull})});
     const run=()=>withTurnCheckpoints({values,save},()=>readProfiledFrontDetails(original,layout,
       [{width:480,height:290},{width:480,height:290}],[],{call,session:'profiled',deadline:Infinity}));
     const result=await run();
-    expect(result.details?.features).toMatchObject({kind:'drawers',arrangement:'x',count:2,relief:{rings:3}});
+    expect(result.details?.features).toMatchObject({kind:'drawers',arrangement:'x',count:2,relief:{rings:3},pull:profile.pull});
     expect(call).toHaveBeenCalledTimes(2);
     expect(JSON.stringify(call.mock.calls[1][0].messages)).toContain('Перепроверь только недостающее relief');
     expect([...values.values()].some(value=>(value as {status?:string}).status==='partial')).toBe(true);

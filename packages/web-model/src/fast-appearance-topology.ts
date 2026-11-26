@@ -268,6 +268,21 @@ function alignFacadeSeams(faces:Face[],p:TopologyRaster,axis?:'x'|'y') {
 export function normalizePhotoFacadeLeaves(block:Block,p:TopologyRaster,brief:string,signedCount=verifiedReferenceCounts(brief).doors) {
   const original=[...block.faces].sort(orderedFaces), absorbed=new Set<Face>(), slots:Face[]=[];
   const axis=facadeSlotAxis(brief);
+  // A detail crop may label the same tall leaf again from its handle to its bottom.
+  // Keep an actual shorter door if a horizontal joint exists at its distinct end.
+  for (const fragment of original.filter(f=>['door','mirror'].includes(f.kind) && (f.count??1)===1 && f.pull?.evidence!=='brief')) {
+    const parents=original.filter(full=>full!==fragment && full.kind===fragment.kind && (full.count??1)===1 &&
+      h(fragment.bbox)<h(full.bbox)*.85 && overlapX(fragment.bbox,full.bbox)>=.91*Math.max(w(full.bbox),w(fragment.bbox)) &&
+      overlapArea(fragment.bbox,full.bbox)>=.95*area(fragment.bbox));
+    if(parents.length!==1)continue;
+    const [parent]=parents, sameTop=Math.abs(fragment.bbox[1]-parent.bbox[1])<.035*h(parent.bbox),
+      sameBottom=Math.abs(fragment.bbox[3]-parent.bbox[3])<.035*h(parent.bbox);
+    if(sameTop===sameBottom)continue;
+    const crop=px(fragment.bbox,p), edge=crop[sameTop?3:1], radius=Math.max(3,h(px(parent.bbox,p))*.012);
+    if(horizontalSeams(p,crop,edge-radius,edge+radius).some(mark=>mark.strength>=26))continue;
+    if(!parent.pull && fragment.pull?.bbox)parent.pull=fragment.pull;
+    absorbed.add(fragment);
+  }
   for(const group of original.filter(f=>f.kind!=='open'&&(f.count??1)>1).sort((a,b)=>area(b.bbox)-area(a.bbox)||(b.count??1)-(a.count??1)||orderedFaces(a,b))){
     if(absorbed.has(group))continue;
     const nested=slots.filter(leaf=>leaf.kind===group.kind&&overlapArea(leaf.bbox,group.bbox)>=area(leaf.bbox)*.87);
@@ -688,8 +703,23 @@ function hasVisibleDrawerMotion(face:Face) {
     /вид(?:н|ен)\p{L}*\s+(?:коробк|направляющ)|выдвинут\p{L}*\s+ящик/iu.test(face.basis??'');
 }
 
-/** A grouped label can include the openings below its last front. Keep the independently observed openings
- * when the intervening strip contains a complete bank of measured decorative seams. */
+function readGroupedBand(group:Face,p:TopologyRaster,top:number,bottom:number,registrationPx=0) {
+  const count=group.count??1,[left,,right]=group.bbox;
+  const at=(i:number)=>Math.round(top+(bottom-top)*i/count);
+  const leaves=Array.from({length:count},(_,i):Face=>({...group,count:undefined,repeat:undefined,bbox:[left,at(i),right,at(i+1)]}));
+  return fitFixedBand(leaves,p,registrationPx)?union(leaves.map(face=>face.bbox)):undefined;
+}
+
+function readShoeShelfLip(p:TopologyRaster, box:Box) {
+  const span=h(box);
+  if(span<35)return;
+  const [datum,next]=openingDividers(p,box,1,2).filter(mark=>mark.at>=box[1]+span*.19&&mark.at<=box[3]-span*.19)
+    .sort((a,b)=>b.strength-a.strength);
+  // Broad shadows and the cabinet-floor edge are insufficient evidence for a deck inside the bay.
+  return datum&&(!next||datum.strength>=next.strength*1.4)?datum.at:undefined;
+}
+
+/** Read a bank between two independent openings. Its label can run through the next bay or end after its first seam. */
 function registerOverlappingBank(block:Block,p:TopologyRaster) {
   for(const group of block.faces){
     const count=group.count??1;
@@ -699,13 +729,24 @@ function registerOverlappingBank(block:Block,p:TopologyRaster) {
     const above=lane.filter(f=>Math.abs(f.bbox[3]-band[1])<tolerance && f.bbox[1]<band[1]-tolerance);
     const beneath=lane.filter(f=>f.bbox[1]>band[1]+h(band)*.20 && f.bbox[1]<band[3]-h(band)*.18 && (
       f.bbox[3]>=band[3]-tolerance || lane.some(n=>n!==f && Math.abs(f.bbox[3]-n.bbox[1])<tolerance)));
-    if(above.length!==1||!beneath.length)continue;
-    const top=above[0].bbox[3],bottom=Math.min(...beneath.map(f=>f.bbox[1]));
-    if(bottom<=top||bottom-top>h(band)*.84)continue;
-    const sections=Array.from({length:count},(_,i):Face=>({...group,count:undefined,repeat:undefined,
-      bbox:[band[0],Math.round(top+(bottom-top)*i/count),band[2],Math.round(top+(bottom-top)*(i+1)/count)]}));
-    if(!fitFixedBand(sections,p))continue;
-    group.bbox=union(sections.map(f=>f.bbox));group.repeat='y';
+    if(above.length!==1)continue;
+    const top=above[0].bbox[3],bottom=beneath.length?Math.min(...beneath.map(f=>f.bbox[1])):undefined;
+    let measured=bottom!==undefined&&bottom>top&&bottom-top<=h(band)*.84?readGroupedBand(group,p,top,bottom):undefined;
+    if(!measured){
+      const additional=lane.filter(f=>f.bbox[1]>band[3]+Math.max(4,h(band)*.12)&&f.bbox[1]-band[3]<=h(band)*1.45)
+        .sort((a,b)=>a.bbox[1]-b.bbox[1]);
+      const [lower,next]=additional;
+      if(!lower||next&&next.bbox[1]-lower.bbox[1]<tolerance)continue;
+      const opening=lower.bbox,bound=opening[1],gap:Box=[band[0],band[3],band[2],bound];
+      if(h(opening)<h(band)*1.2||block.faces.some(f=>f!==group&&f.kind!=='open'&&sameLane(f.bbox,gap)&&overlapArea(f.bbox,gap)>w(gap)*3))continue;
+      const reach=Math.max(3,Math.round((bound-top)*p.height/1000*.20));
+      const registered=readGroupedBand(group,p,top,bound,reach);
+      if(!registered||registered[3]<=band[3]+h(band)*.20)continue;
+      const shelfBox=px([opening[0],registered[3],opening[2],opening[3]],p);
+      if(readShoeShelfLip(p,shelfBox)===undefined)continue;
+      measured=registered;
+    }
+    group.bbox=measured;group.repeat='y';
   }
 }
 
@@ -778,13 +819,10 @@ function fitShoeBay(layout:FastPerception, block:Block, fixed:Face[],p:TopologyR
   if(!fixed.length)return;
   const band=union(fixed.map(f=>f.bbox)),open=lowerOpenCells(block,band);
   if(!open.length||open.length>2||open.some(face=>(face.count??1)>2||(face.count??1)>1&&face.repeat==='x'))return;
-  const lane=union(open.map(f=>f.bbox)), box=px([lane[0],band[3],lane[2],lane[3]],p), span=h(box);
-  if(span<35)return;
-  const [datum,next]=openingDividers(p,box,1,2).filter(mark=>mark.at>=box[1]+span*.19&&mark.at<=box[3]-span*.19)
-    .sort((a,b)=>b.strength-a.strength);
-  // A shadow or an edge at the floor is a single transition. A shelf has a leading face with contrast on both sides.
-  if(!datum||next&&datum.strength<next.strength*1.4)return;
-  const y=Math.round(datum.at*1000/p.height);
+  const lane=union(open.map(f=>f.bbox)), box=px([lane[0],band[3],lane[2],lane[3]],p);
+  const datum=readShoeShelfLip(p,box);
+  if(datum===undefined)return;
+  const y=Math.round(datum*1000/p.height);
   const markerAllowance=Math.max(3,Math.min(h(band)*.30,h(lane)*.19));
   const floorAllowance=Math.min(h(block.bbox)*.065,h(lane)*.40);
   const atShellBottom=Math.abs(lane[3]-block.bbox[3])<=Math.max(4,h(block.bbox)*.025)&&

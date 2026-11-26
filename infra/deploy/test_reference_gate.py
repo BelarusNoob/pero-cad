@@ -3,7 +3,7 @@ import json
 import unittest
 from copy import deepcopy
 
-from watch import ReleaseError, verify_reference_suite
+from watch import ReleaseError, reference_inventory, verify_reference_suite
 
 
 def identity(number):
@@ -79,6 +79,23 @@ def corpus():
 
 
 class ReferenceReleaseGateTests(unittest.TestCase):
+    def test_past_requests_and_original_attachment_order_survive_corpus_updates(self):
+        _, original, _ = corpus()
+        previous = reference_inventory(original, {})
+        new = json.loads(original)
+        new["cases"][0]["files"].append({"sha256": sha(900)})
+        self.assertEqual(len(reference_inventory(json.dumps(new).encode(), previous)), 13)
+        new["cases"][0]["files"].reverse()
+        with self.assertRaisesRegex(ReleaseError, "original attachment"):
+            reference_inventory(json.dumps(new).encode(), previous)
+        new = json.loads(original)
+        new["cases"][0]["prompt"] = "New prompt with more dimensions"
+        with self.assertRaisesRegex(ReleaseError, "rewritten"):
+            reference_inventory(json.dumps(new).encode(), previous)
+        new["cases"].pop(0)
+        with self.assertRaisesRegex(ReleaseError, "missing"):
+            reference_inventory(json.dumps(new).encode(), previous)
+
     def test_complete_thirteen_case_corpus_with_exact_edits_and_approved_card(self):
         verify_reference_suite(*corpus())
 

@@ -321,6 +321,33 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
     if (former && former !== role) conflictingRoles.add(image);
     roles.set(image, former && former !== role ? 'other' : role);
   }
+  let matchedFrames = false;
+  if(!overview&&Array.isArray(wire.overview)){
+    const rows=list(record(wire.cabinet).faces).map(record).filter(item=>item.kind!==undefined&&item.bbox!==undefined);
+    const candidates=wire.overview.flatMap(value=>{
+      const decoded=viewAt(value);
+      if(!decoded||conflictingRoles.has(decoded.image)||['drawing','specification','detail'].includes(roles.get(decoded.image)??''))return [];
+      const x=decoded.quad.map(point=>point[0]),y=decoded.quad.map(point=>point[1]);
+      const bounds=[Math.min(...x),Math.min(...y),Math.max(...x),Math.max(...y)];
+      const boxes=rows.flatMap(part=>{
+        if(part.image!=null&&imageOf(part.image)!==decoded.image)return [];
+        const box=boxAt(part.bbox,decoded.image,spaceOf(part));
+        if(!box)return [];
+        const width=Math.max(0,Math.min(bounds[2],box[2])-Math.max(bounds[0],box[0]));
+        const height=Math.max(0,Math.min(bounds[3],box[3])-Math.max(bounds[1],box[1]));
+        return width*height>=.82*(box[2]-box[0])*(box[3]-box[1])?[box]:[];
+      });
+      if(rows.length<2||boxes.length!==rows.length)return [];
+      const [a,b,c,d]=decoded.quad,shape=bounds[3]-bounds[1];
+      const distorted=decoded.pose==='front'&&Math.max(Math.abs(a[1]-b[1]),Math.abs(c[1]-d[1]))>shape*.17;
+      if(!distorted)return [{view:decoded,estimated:false}];
+      const envelope=[Math.min(...boxes.map(p=>p[0])),Math.min(...boxes.map(p=>p[1])),
+        Math.max(...boxes.map(p=>p[2])),Math.max(...boxes.map(p=>p[3]))];
+      const frame=viewAt({image:decoded.image,bbox:envelope,coordinateSpace:'pixels',pose:'front',framing:'partial'});
+      return frame?[{view:frame,estimated:true}]:[];
+    });
+    if(candidates.length===1){overview=candidates[0].view;matchedFrames=candidates[0].estimated;}
+  }
   if (overview && !['drawing', 'specification'].includes(roles.get(overview.image) ?? '')) roles.set(overview.image, 'appearance');
   if (detail && !roles.has(detail.image)) roles.set(detail.image, 'detail');
   const anchorIds = new Set<string>();
@@ -364,7 +391,7 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
   const hasCabinet = list(record(wire.cabinet).faces).length > 0;
   const hasPartition = list(record(wire.partition).bands).length > 0;
   const knownType = (wire.kind === 'other' || wire.kind === undefined) && hasCabinet !== hasPartition ? (hasCabinet ? 'cabinet' : 'partition') : wire.kind;
-  let approximateFrame = false;
+  let approximateFrame = matchedFrames;
   if (knownType === 'cabinet' && !overview) {
     const candidates = [...roles].filter(([, role]) => role === 'appearance');
     const image = candidates.length === 1 ? candidates[0][0] : sizes.length === 1 && !['detail', 'drawing', 'specification'].includes(roles.get(1) ?? '') ? 1 : undefined;

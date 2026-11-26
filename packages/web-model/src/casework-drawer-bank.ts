@@ -4,7 +4,7 @@ import { z } from 'zod';
 import { facadeQuadSchema } from './casework-front-relief.js';
 import { requestedDrawerFrontFit } from './casework-front-fit.js';
 import { readPhotoCasterPlacement } from './casework-caster-optics.js';
-import { locateDrawerNotchPlanes, observeDrawerNotchRows } from './casework-drawer-bank-optics.js';
+import { locateDrawerNotchPlanes, observeDrawerNotchRows, refineFrontalDrawerSeams } from './casework-drawer-bank-optics.js';
 import { constructionDetailContent, localizedConstructionDetails } from './construction-photos.js';
 import { readConstructionInstructions } from './construction-evidence.js';
 import { explicitEnvelope } from './dimensions.js';
@@ -13,7 +13,6 @@ import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { isProviderError } from './model-limit.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
-import { requestedCasterFit } from './photo-caster-instructions.js';
 import type { WebTurnInput } from './planner.js';
 import { imageContent } from './reference-context.js';
 import { projectReferencePlane, rectifyReferencePlane } from './reference-detail.js';
@@ -50,9 +49,16 @@ export function shouldReadDrawerBank(result:PhotoDimensionPerception,brief=''):b
   if(result.kind!=='cabinet'||!result.cabinet?.faces.length)return false;
   const faces=result.cabinet.faces, drawers=faces.filter(face=>face.kind==='drawer');
   const total=drawers.reduce((count,face)=>count+(face.count??1),0);
-  if(total<3||total>12||drawers.length!==faces.length)return false;
+  if(total<3||total>12)return false;
   const literal=readConstructionInstructions(brief);
   if(literal.frontCorners?.kind==='front-to-side')return false;
+  const castors=literal.mounting?.casters===true||result.cabinet.mounting?.casters===true;
+  if(drawers.length!==faces.length){
+    const y=result.overview.quad.map(point=>point[1]), lower=Math.min(...y)+.68*(Math.max(...y)-Math.min(...y));
+    const canBeSupport=faces.filter(face=>face.kind!=='drawer').every(face=>face.kind==='fixed'&&face.bbox[1]>=lower&&
+      /ролик|кол[её]с|cast[eo]r|wheel/iu.test(face.basis??'')&&!/глух\p{L}*\s+(?:фасад|панел)|накладк|цокол/iu.test(face.basis??''));
+    if(!castors||!canBeSupport||/цокол|глух\p{L}*\s+(?:фасад|панел)|декоративн\p{L}*\s+наклад/iu.test(brief))return false;
+  }
   if(literal.mounting?.casters===true||result.cabinet.mounting?.casters===true||selectsLowerDrawerBank(brief))return true;
   if(result.overview.pose!=='oblique'||result.cabinet.frontCorners?.kind==='front-to-side')return false;
   const outer=Math.max(...result.overview.quad.map(p=>p[0]))-Math.min(...result.overview.quad.map(p=>p[0]));
@@ -95,17 +101,22 @@ type CameraRows=NonNullable<Awaited<ReturnType<typeof observeDrawerNotchRows>>>;
 async function rowsInFrontalCase(bytes:Buffer,outer:Box,size:FastImageSize,nominal:number,expected?:number) {
   const [l,t,r,b]=outer,w=r-l,h=b-t,ratio=w/h/nominal;
   if(ratio<.72||ratio>1.32)return;
-  const evidence:{plane:Reading['facadeQuad'];rows:CameraRows}[]=[];
-  for(const [left,right,top,bottom] of [[.10,.04,.004,.074],[.08,.024,0,.08],[.12,.03,.014,.07],[.04,.04,.002,.022]]){
-    const x=l+w*left,u=r-w*right,y=t+h*top,v=b-h*bottom;
+  const evidence:{plane:Reading['facadeQuad'];rows:CameraRows;end:number}[]=[];
+  for(const bottom of [.074,.028,-.025,-.066])for(const [left,right,top] of [[.10,.038,.004],[.076,.025,.012]]){
+    const x=l+w*left,u=r-w*right,y=t+h*top,v=Math.min(size.height-1,b-h*bottom);
     const plane:Reading['facadeQuad']=[[x,y],[u,y],[u,v],[x,v]];
     const call=await rectifyReferencePlane(bytes,plane.map(([x,y])=>[1000*x/size.width,1000*y/size.height]));
-    const rows=call&&await observeDrawerNotchRows(call,expected);
-    if(rows&&rows.topRatio<.085&&rows.bottomRatio>.90)evidence.push({plane,rows});
+    const openings=call&&await observeDrawerNotchRows(call,expected);
+    const rows=call&&openings&&await refineFrontalDrawerSeams(call,openings);
+    if(rows?.bottomConfirmed&&rows.topRatio<.085&&rows.bottomRatio>.83){
+      const delimiters=[0,...rows.seams,1],heights=delimiters.slice(1).map((end,i)=>end-delimiters[i]);
+      if(heights.at(-1)!>=Math.min(...heights.slice(0,-1))*.78)evidence.push({plane,rows,end:y+(v-y)*rows.bottomRatio});
+    }
   }
-  // Two physically different crops must reproduce the count and the entire pitch sequence.
+  // The overview may end at the lower fascia or include the wheels. Never
+  // turn the end of a crop into the last drawer's physical closing edge.
   return evidence.find((set,i)=>evidence.slice(i+1).some(other=>other.rows.count===set.rows.count&&
-    other.rows.seams.every((position,j)=>Math.abs(position-set.rows.seams[j])<.028)));
+    Math.abs(other.end-set.end)<Math.max(2,h*.012)&&other.rows.seams.every((position,j)=>Math.abs(position-set.rows.seams[j])<.023)));
 }
 
 /** Read the actual facade plane on an oblique image; never turn the photographed side panel into a second bay. */
@@ -126,10 +137,11 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
   const bytes=Buffer.from(target.data,'base64'),known=explicitEnvelope(input.text),writtenCount=verifiedReferenceCounts(input.text).drawers;
   let checked=readTurnCheckpoint(key,reading);
   let local:Awaited<ReturnType<typeof rowsInFrontalCase>>;
-  const examineFrontal=()=>known.width&&known.height&&body.faces.filter(face=>face.pull?.kind==='recessed').length>=2&&
+  const examineFrontal=()=>known.width&&known.height&&body.faces.filter(face=>face.kind==='drawer'&&face.pull?.kind==='recessed')
+    .reduce((sum,face)=>sum+(face.count??1),0)>=2&&
     (body.mounting?.casters||readConstructionInstructions(input.text).mounting?.casters===true)?
     rowsInFrontalCase(bytes,pixel(body.bbox),size,known.width/known.height,writtenCount):undefined;
-  if(!checked&&requestedCasterFit(input.text))local=await examineFrontal();
+  if(!checked&&!lower)local=await examineFrontal();
   if(!checked&&!local){
     const crops=await localizedConstructionDetails(input,sizes,regions.map(boundsPx=>({image,boundsPx})));
     if(!crops.length)return;
@@ -228,6 +240,7 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
   if(tryNotches&&!lower&&(!optical||optical.count<Math.min(earlierCount,checked.count)))await locate();
   const seams=optical?.seams??(checked.seams.length===checked.count-1?checked.seams:undefined);
   if(!seams)return;
+  if(!optical&&body.faces.some(face=>face.kind!=='drawer'))return;
   if(!optical&&(writtenCount===undefined?Math.abs(earlierCount-checked.count)>1:writtenCount!==checked.count))return;
   if(!optical&&lower&&checked.grip==='top-notch'&&checked.cabinetBounds&&spanX>(checked.cabinetBounds[2]-checked.cabinetBounds[0])*.54)
     return;
@@ -282,5 +295,13 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
   }
   if(optical&&/ближайш\p{L}*\s+экземпляр|только\s+(?:эту|одну)\s+тумб/iu.test(input.text))
     result.accessories=result.accessories.filter(part=>part.parentId!==block.id||!/(?:примыкающ|соседн|друг)\p{L}*\s+(?:тумб|предмет|корпус|издели)/iu.test(part.basis??''));
+  if(optical)result.accessories=result.accessories.filter(part=>{
+    if(part.parentId!==block.id||part.kind!=='shelf'||part.widthMm||part.depthMm||part.thicknessMm)return true;
+    const [pl,pt,pr,pb]=part.bbox;
+    const topPanel=/(?:верхн\p{L}*\s+(?:плит|панел)\p{L}*|крышк\p{L}*)\s+(?:закрыт\p{L}*\s+)?(?:корпус|каркас)\p{L}*|(?:top|upper)\s+(?:panel|board)\s+(?:of\s+)?(?:the\s+)?(?:carcase|cabinet)/iu;
+    if(!topPanel.test(part.basis??'')||/отдельн|съемн|откидн|накладн|приподнят/iu.test((part.basis??'').replaceAll('ё','е')))return true;
+    const shared=Math.min(pr,right)-Math.max(pl,left);
+    return shared<width*.79||Math.abs(pt-knownTop)>physicalHeight*.09||pb-pt>physicalHeight*.10;
+  });
   return result;
 }

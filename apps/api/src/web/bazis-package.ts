@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { zipSync } from 'fflate';
+import { buildNativeAppearancePlan, renderBazisAppearanceScript } from './bazis-appearance-script.js';
 import { WebError } from './types.js';
 import type { ImageMime, Scene } from './types.js';
 
@@ -287,34 +288,46 @@ export function buildBazisPackage(input: RevisionPackage): Buffer {
   const { document, binary } = readGlb(glb);
   const images = archivedImages(document, binary);
   const { materials, collisions } = assignments(scene, textureBindings(document, scene, images.byIndex));
+  const native = buildNativeAppearancePlan(b3d, scene, revisionId, materials);
+  const styleFile = 'apply-materials.js';
+  const manual = [
+    'Распакуйте архив и откройте model.b3d в БАЗИС-Мебельщике.',
+    'Сопоставьте nativeMat из manifest.json с карточкой в локальной базе материалов БАЗИСа.',
+    'Для варианта отделки используйте отдельное имя, цвет color и картинку textureFile, если она указана.',
+    'Для привязки проверяйте partIds и пользовательское свойство PERO_PANEL_ID или PERO_SOLID_ID.',
+  ];
+  const instructions = native ? [
+    manual[0],
+    'В редакторе скриптов БАЗИСа откройте apply-materials.js и запустите его.',
+    'В диалоге выберите папку этой распакованной редакции. Скрипт сверит активную модель и назначит ей отдельные варианты материалов PERO.',
+    'После подтверждения сохраните оформленную копию под новым именем. Оставьте папку textures на месте.',
+    'Отчёт о применении сохраняется рядом с manifest.json в apply-materials-result.json.',
+    'Кромки и недоступные назначения перечислены в manifest.json. Параметры rotationDeg и scaleMm относятся к GLB.',
+  ] : manual;
   const manifest = {
     format: 'pero-bazis-package',
     version: 1,
     projectName, revisionId, revision, createdAt: createdAt.toISOString(),
     modelFile: 'model.b3d',
+    modelSha256: sha256(b3d),
     textures: [...images.files.values()].map(({ bytes, aliases, ...asset }) => ({
       ...asset, byteLength: bytes.length, imageIds: [...aliases],
     })),
     materials,
     nativeMaterialConflicts: collisions,
     skippedImages: images.skipped,
-    application: {
-      mode: 'local-material-database',
-      instructions: [
-        'Распакуйте архив и откройте model.b3d в БАЗИС-Мебельщике.',
-        'Для строк с textureFile сопоставьте имя nativeMat с карточкой в локальной базе материалов БАЗИСа.',
-        'В карточке используйте изображение из textureFile и цвет color.',
-        'Параметры rotationDeg и scaleMm задают проекцию в GLB. Проверьте направление текстуры в БАЗИСе.',
-        'Строки без textureFile не имеют подходящей картинки в сохранённом GLB.',
-        'Для привязки к объекту используйте partIds и пользовательский параметр PERO_PANEL_ID или PERO_SOLID_ID.',
-        'Если одно имя перечислено в nativeMaterialConflicts, проверяйте разделение вариантов по partIds.',
-      ],
-    },
+    application: native ? {
+      mode: 'native-script', script: styleFile,
+      partVariants: native.parts.flatMap(p=>p.variant?[{partId:p.id,nativeMat:p.nativeMat,variantMat:p.variant}]:[]),
+      manualParts: native.skipped, manualEdges: materials.reduce((count,use)=>count+use.edges.length,0), instructions,
+    } : { mode: 'local-material-database', instructions },
   };
   const files: Record<string, Uint8Array> = {
     'model.b3d': b3d,
     'manifest.json': Buffer.from(JSON.stringify(manifest, null, 2) + '\n'),
+    'README-materials.txt': Buffer.from(instructions.join('\r\n')+'\r\n'),
   };
+  if (native) files[styleFile]=renderBazisAppearanceScript(native);
   for (const image of images.files.values()) files[image.file] = image.bytes;
   const archive = zipSync(files, { level: 0, mtime: createdAt });
   return Buffer.from(archive.buffer, archive.byteOffset, archive.byteLength);

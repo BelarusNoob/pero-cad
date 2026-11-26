@@ -6,7 +6,7 @@ import { hoodedCasterParts, type HoodedCaster, type VisibleCasterAxle } from './
 import { modelError, type FreeSolid, type Scene, type ScenePanel, type Vec2, type Vec3, type WebSpec } from './spec.js';
 
 export type MeasuredCasterFit = { profile: HoodedCaster; frontAxles: readonly [VisibleCasterAxle,VisibleCasterAxle];
-  rearDirections?: readonly [number,number] };
+  rearDirections?: readonly [number,number]; rearPivots?: readonly [Vec2,Vec2]; basis?: 'photo' };
 type Mount = { moduleId: string; height: number; count?: 4;
   placement?: { sideInsetMm:number; frontAxleMm:number; diameterMm:number }; measured?: MeasuredCasterFit };
 const compactId = (key: string) => key.length <= 64 ? key :
@@ -70,7 +70,7 @@ export function addPhotoCasters(spec: WebSpec, scene: Scene, placements: readonl
       if(left.xMm>=right.xMm||frontAxles.some(axle=>axle.zMm>module.depth*.40))return fail('уточните принадлежность видимых роликов передней стороне корпуса.');
       const visible=frontAxles.map(axle=>hoodedCasterParts(axle,profile,height));
       if(visible.some(item=>!item))return fail('проверьте габарит, вынос поворота и высоту колеса.');
-      const rearPivots:Vec2[]=visible.map(item=>[item!.pivot[0],module.depth-setback-profile.trailMm]);
+      const rearPivots=measured.rearPivots??visible.map((item):Vec2=>[item!.pivot[0],module.depth-setback-profile.trailMm]);
       const rear:VisibleCasterAxle[]=rearPivots.map(([pivotX,pivotZ],index)=>{
         const directionDeg=measured.rearDirections?.[index]??180,theta=directionDeg*Math.PI/180;
         return {xMm:pivotX+Math.sin(theta)*profile.trailMm,zMm:pivotZ-Math.cos(theta)*profile.trailMm,directionDeg};
@@ -117,6 +117,9 @@ export function addPhotoCasters(spec: WebSpec, scene: Scene, placements: readonl
     }
   }
   next.assumptions.push('Роликовые опоры показаны по месту. Артикул, крепление и допустимая нагрузка требуют согласования.');
-  if(placements.some(placement=>placement.measured))next.assumptions.push('Передние ролики размещены по заданным осям. Повороты задних роликов в эскизе можно согласовать отдельно.');
+  if(placements.some(placement=>placement.measured?.basis==='photo'))
+    next.assumptions.push('Чертёж роликовых опор составлен по крупному плану. Скрытая присадка и поворот задних роликов требуют согласования.');
+  if(placements.some(placement=>placement.measured&&!placement.measured.basis))
+    next.assumptions.push('Передние ролики размещены по заданным осям. Повороты задних роликов в эскизе можно согласовать отдельно.');
   return next;
 }

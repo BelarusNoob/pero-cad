@@ -294,6 +294,23 @@ function inspectCornerNiche(scene,feature){
   return {width:r-l,height:y1-y0,depth:niche.size[normal]-sizeOn(back,normal),upper:upper[0].id};
 }
 
+function inspectIslandScreen(scene,feature){
+  const screens=choose(scene,feature.selector),tops=choose(scene,feature.worktop),cooktops=choose(scene,feature.hob);
+  assert.equal(screens.length,1,feature.label+' · одна вертикальная панель');
+  assert.equal(tops.length,1,feature.label+' · опорная столешница острова');
+  const [screen]=screens,[top]=tops;
+  assert.ok(cooktops.length>=1,feature.label+' · отдельная варочная панель');
+  const sizes=[sizeOn(screen,0),sizeOn(screen,2)].sort((a,b)=>a-b),height=sizeOn(screen,1);
+  interval(height,feature.height,feature.label+' · высота выступа');
+  interval(sizes[1]/height,feature.aspect,feature.label+' · пропорции вертикальной плоскости');
+  interval(sizes[0],feature.thickness,feature.label+' · толщина');
+  assert.ok(Math.abs(screen.min[1]-top.max[1])<=.11,feature.label+' · основание в плоскости своей столешницы');
+  assert.ok([0,2].every(axis=>screen.min[axis]>=top.min[axis]&&screen.max[axis]<=top.max[axis]),feature.label+' · панель выходит за остров');
+  assert.ok(!cooktops.some(part=>[0,2].every(axis=>Math.min(screen.max[axis],part.max[axis])-Math.max(screen.min[axis],part.min[axis])>.2)),
+    feature.label+' · панель перекрывает зоны варочной');
+  return {part:screen.id,width:sizes[1],height,thickness:sizes[0],worktop:top.id};
+}
+
 function inspectSlots(scene, feature) {
   const axis = axes[feature.axis];
   assert.ok(axis !== undefined, feature.label + ' · ось');
@@ -324,6 +341,7 @@ export function verifyReferenceFeatures(scene, features = []) {
     if(feature.type==='bank-position')return {label:feature.label,checked:inspectBankPosition(scene,feature)};
     if(feature.type==='sink-faucet')return {label:feature.label,checked:inspectSinkFaucet(scene,feature)};
     if(feature.type==='corner-niche')return {label:feature.label,checked:inspectCornerNiche(scene,feature)};
+    if(feature.type==='island-screen')return {label:feature.label,checked:inspectIslandScreen(scene,feature)};
     assert.fail('Unknown reference criterion: '+feature.type);
   });
 }

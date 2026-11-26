@@ -15,7 +15,7 @@ import { applyPhotoCaseworkHardware, describedCaseworkName, photoCaseworkHardwar
 import { furnishPhotoNiches, outsideCabinet, type PhotoNiche } from './fast-casework-niche.js';
 import { cutRoundNicheSockets } from './fast-casework-niche-light.js';
 import { addPhotoLegs, checkPhotoLegs, resolvePhotoMount, viewAboveLegs } from './fast-casework-niche-mount.js';
-import { addPhotoCasters } from './photo-casters.js';
+import { addPhotoCasters, type MeasuredCasterFit } from './photo-casters.js';
 import { requestedCasterFit } from './photo-caster-instructions.js';
 import { verifyPocketSections } from './fast-casework-niche-pocket.js';
 import { reconcilePhotoCaseworkLayout, underSeatDrawerAssumptions } from './fast-casework-observation.js';
@@ -129,7 +129,7 @@ function prohibitsProtrudingPulls(text: string) {
 }
 
 export function nominalDepth(text: string) {
-  return /(?<!\p{L})(?:глубин|габарит|размер)\p{L}*\s+(?:самого\s+)?(?:корпуса|каркаса)(?!\p{L})|(?:без\s+уч[её]та|не\s+считая|исключая)\s+(?:(?:вылет|выступающ|наружн)\p{L}*\s+){0,2}ручек/iu.test(text);
+  return /(?<!\p{L})(?:глубин|габарит|размер)\p{L}*\s+(?:(?:самого|закрытого)\s+)?(?:корпуса|каркаса)(?!\p{L})|(?:без\s+уч[её]та|не\s+считая|исключая)\s+(?:(?:вылет|выступающ|наружн)\p{L}*\s+){0,2}ручек/iu.test(text);
 }
 
 function dimensionsDeclared(brief: string, latest?: string): Envelope {
@@ -214,7 +214,7 @@ function placement(layout: FastPerception, views: readonly FastCaseworkView[], b
     if (!known) fail(row.name + ' — укажите наружные ширину и высоту или приложите размерный вид.');
     if (view && (!close(row.width, view.widthMm) || !close(row.height, view.heightMm)))
       fail(row.name + ' — наружные размеры чертежа и задания расходятся.');
-    const bodyOnlyHeight=/(?<!\p{L})(?:габарит|размер|высот)\p{L}*\s+(?:самого\s+)?корпуса/iu.test(brief+'\n'+(requestText??''));
+    const bodyOnlyHeight=/(?<!\p{L})(?:габарит|размер|высот)\p{L}*\s+(?:(?:самого|закрытого)\s+)?(?:корпуса|каркаса)(?!\p{L})/iu.test(brief+'\n'+(requestText??''));
     const { mounting, legs, suppressPlinth, inferPlinth, plinthMm } = resolvePhotoMount(block, row.height,
       [...written, brief, requestText ?? ''], visual.length===1, assumptions, view?.plinthMm ?? d?.plinthMm,bodyOnlyHeight);
     if (suppressPlinth) row.plinth = 0;
@@ -841,6 +841,11 @@ function photoFrontCorners(body: Placed, shell: Shell, bays: Bay[], many: boolea
     assumptions.add('Радиусный переход виден на фото. Конструкция неподвижного обрамления требует согласования.');
     return;
   }
+  return fittedReturn(body,shell,front,observed,assumptions,visualImage,defaultFront);
+}
+
+function fittedReturn(body:Placed, shell:Pick<Shell,'width'|'sharedSides'>, front:Front,
+  observed:NonNullable<VisualBlock['frontCorners']>, assumptions:Set<string>, visualImage:number, defaultFront:string):Block['frontCorners'] {
   const sides = [...new Set(observed.sides ?? ['left', 'right'] as const)];
   const bands = photographedCornerBands(body.visual, shell.width, visualImage);
   const frame = { ...(front.drawerFrame ?? { left: 0, right: 0, top: 0, bottom: 0 }) };
@@ -878,7 +883,8 @@ function photoFrontCorners(body: Placed, shell: Shell, bays: Bay[], many: boolea
   }
   const cheekMaterialId = bands ? front.materialId ?? defaultFront : undefined;
   if (cheekMaterialId) assumptions.add('Щёки облицованы в отделке фасадов по всей дуге и прямой боковине. Для эскиза принят припуск облицовки 0,8 мм.');
-  return { radiusMm, sides, ...(asymmetric && { sideRadiiMm }), ...(cheekMaterialId && { cheekMaterialId }) };
+  const sideWidthsMm = bands ? Object.fromEntries(sides.map(side => [side, frame[side]])) : undefined;
+  return { radiusMm, sides, ...(asymmetric && { sideRadiiMm }), ...(sideWidthsMm && { sideWidthsMm }), ...(cheekMaterialId && { cheekMaterialId }) };
 }
 
 function makeShell(body: Placed, shell: Shell, index: number, many: boolean, leaves: Leaf[], thickness: number,
@@ -1049,10 +1055,14 @@ function makeBlocks(body: Placed, thickness: number, finishing: Finishing, cavit
       if (span > (leaf.shape.right - leaf.shape.left) / 2) index = coverage.indexOf(span);
     }
     const shell=shells[index];
-    if (body.view && shell && shell.height<body.height*.62 && leaf.face.kind==='fixed' &&
-      /сидень|скамь|банкетк/iu.test(leaf.face.basis??'') && !/мягк|обивк|подушк/iu.test(leaf.face.basis??'') &&
+    if (body.view && shell && shell.height<body.height*.65 && leaf.face.kind==='fixed' &&
+      !/мягк|обивк|подушк|фальш|накладк|отдельн\p{L}*\s+панел/iu.test(leaf.face.basis??'') &&
       Math.abs(leaf.shape.bottom-shell.height)<=Math.max(22,body.height*.045) && leaf.shape.top-leaf.shape.bottom<body.height*.08 &&
-      overlap(shell.left,shell.left+shell.width,leaf.shape.left,leaf.shape.right)>.72*shell.width) continue;
+      overlap(shell.left,shell.left+shell.width,leaf.shape.left,leaf.shape.right)>.72*shell.width &&
+      (/сидень|скамь|банкетк/iu.test(leaf.face.basis??'') || body.visual.faces.some(other=>
+        other!==leaf.face && ['door','flap','drawer'].includes(other.kind) &&
+        Math.abs(other.bbox[1]-leaf.face.bbox[3])<=(body.visual.bbox[3]-body.visual.bbox[1])*.045 &&
+        overlap(leaf.face.bbox[0],leaf.face.bbox[2],other.bbox[0],other.bbox[2])>.75*(leaf.face.bbox[2]-leaf.face.bbox[0])))) continue;
     if (index < 0 || leaf.shape.bottom >= shells[index].height - eps) {
       if (leaf.face.kind === 'open') continue; // Open wall above a stepped corpus is a void, not another cabinet.
       fail(body.name + ' — видимый фасад не сопоставлен ни с одним корпусом на чертеже.');
@@ -1413,6 +1423,7 @@ function orientPulledDoors(spec: WebSpec, scene: Scene) {
 
 export type CaseworkInput = {
   depthDatum?: 'closed-panels';
+  casterRevision?: {moduleId:string;height:number;measured:MeasuredCasterFit};
   layout: FastPerception; views?: readonly FastCaseworkView[]; brief: string; requestText?: string; notes?: readonly SourceNote[]; name?: string;
 };
 type CaseworkResult = { spec: WebSpec; text: string; checks: FastCaseworkCheck[]; unresolved: string[] };
@@ -1548,7 +1559,8 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
     const supports = targets.flatMap((target, i) => {
       const legs = bodies[i].legs;
       return legs ? target.blockIds.map(id => ({ id, height: legs.height, casters:legs.casters,
-        placement:bodies[i].visual.drawerBank?.casterPlacement,measured:casterMeasurements })) : [];
+        placement:bodies[i].visual.drawerBank?.casterPlacement,measured:casterMeasurements??
+          (input.casterRevision?.moduleId===id&&close(input.casterRevision.height,legs.height,.1)?input.casterRevision.measured:undefined) })) : [];
     });
     if (supports.length) {
       spec = addPhotoLegs(spec, scene, supports.filter(owner=>!owner.casters));
@@ -1582,7 +1594,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
       const extras = attachments?.get(target.id) ?? [];
       const closed = closedCaseworkBounds(scene, spec, target, extras, wholeScene);
       const actual = closed.max.map((end, axis) => end - closed.min[axis]);
-      const widthScope=/(?:размер|габарит|ширин)\p{L}*\s+(?:самого\s+)?корпуса/iu;
+      const widthScope=/(?<!\p{L})(?:размер|габарит|ширин)\p{L}*\s+(?:(?:самого|закрытого)\s+)?(?:корпуса|каркаса)(?!\p{L})/iu;
       const fullWidthScope=/ширин\p{L}*\s+(?:всего\s+)?издели|(?:общ|полн|наружн)\p{L}*\s+ширин\p{L}*\s+(?:с|вместе)\s+(?:колес|ролик)|включая\s+(?:колес|ролик)/iu;
       const current=input.requestText??'';
       const namedSize=widthScope.test(current)||fullWidthScope.test(current)?current:input.brief;
@@ -1658,10 +1670,13 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
     const specified = profile.kind === 'drawers' ? absolute.drawers ?? inventory.drawers ?? profiledRunnerCount(printed.join('\n')) : absolute.doors;
     if (specified !== undefined && specified !== profile.count)
       fail(body.name + ' — число движущихся фасадов по ТЗ и снимку различается.');
-    if (layout.accessories.length || body.legs || body.plinth || layout.blocks[0].pockets?.length || layout.blocks[0].frontCorners?.kind === 'front-to-side')
+    if (layout.accessories.length || body.legs || body.plinth || layout.blocks[0].pockets?.length)
       fail(body.name + ' — для рельефа на неоднородном корпусе необходимо разделить связанные фасадные поля.');
+    const corner=body.visual.frontCorners;
+    const returns=corner?.kind==='front-to-side' ? fittedReturn(body,{width:body.width},
+      {kind:profile.kind==='drawers'?'drawers':'doors',materialId:front},corner,assumptions,layout.visualImage,front) : undefined;
     const spec = buildProfiledCabinet(body, profile, { board, front, back: order.backMaterial }, printed.join('\n'),
-      body.mounting?.support === 'wall', inventory.shelves ?? 0, assumptions);
+      body.mounting?.support === 'wall', inventory.shelves ?? 0, assumptions, returns);
     return finalize(spec, compileScene(spec), [...assumptions].join('\n'), [{ ...body, blockIds: [body.id] }]);
   }
   const standard = !order.brand && !order.pushDrawer && !order.pushFlap && !photoHardware.drawers && !photoHardware.hinges && !photoHardware.push ?
@@ -1691,9 +1706,29 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
     writtenShelfRequirements: notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal).flatMap(note=>note.requirements),
     brief: [input.brief,input.requestText].filter(Boolean).join('\n') });
   if (photoHardware.lightKelvin !== undefined && !niche.lights) unresolved.push('Монтажное место подсветки по исходному виду не определено.');
+  const seatCaps = new Map<string, number>();
   const rest = accessoryLayout.accessories.flatMap(item => {
     if (niche.consumed.has(item.id)) return [];
-    if (item.kind === 'light' || item.kind === 'seat') { unresolved.push('Нет однозначной опоры для элемента «' + item.id + '».'); return []; }
+    if (item.kind === 'seat' && !item.thicknessMm && !item.depthMm && !item.widthMm &&
+      (!item.projection || item.projection === 'flush') && !/мягк|обивк|подушк|ткан|кожзам|upholster|cushion/iu.test(
+        [item.finish,item.basis,input.brief,...notes.flatMap(note=>note.requirements)].join(' '))) {
+      const ownerIndex=bodies.findIndex(body=>body.visual.id===item.parentId), owner=bodies[ownerIndex];
+      if(owner?.view?.shells) {
+        const surface=asShape(item.bbox,owner);
+        const caps=owner.view.shells.map((shell,i)=>({shell,module:groups[ownerIndex][i]})).filter(({shell,module})=>
+          module && shell.topMm<owner.height*.65 && surface.top-surface.bottom<owner.height*.085 &&
+          Math.abs(surface.bottom-shell.topMm)<owner.height*.07 &&
+          overlap(shell.leftMm,shell.rightMm,surface.left,surface.right)>.78*Math.max(shell.widthMm,surface.right-surface.left));
+        if(caps.length===1) {
+          seatCaps.set(caps[0].module.id,owner.y+caps[0].shell.topMm);
+          return [];
+        }
+      }
+    }
+    if (item.kind === 'light' || item.kind === 'seat') {
+      unresolved.push(item.kind === 'seat' ? 'По фото не удалось определить опору сиденья.' : 'По фото не удалось определить место крепления светильника.');
+      return [];
+    }
     return [{ ...item, parentId: niche.consumed.get(item.parentId) ?? item.parentId }];
   });
   const { wallPanels, loose, shelfCheck, cuts, attached, separate } = makeWallParts({ ...layout, accessories: rest }, bodies, front, metal, expected.hooks, input.brief, notes, assumptions);
@@ -1748,6 +1783,10 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   verifySharedSides(spec.modules);
   const scene = compileScene(spec);
   const established = orientPulledDoors(spec, scene) ? compileScene(spec) : scene;
+  for(const [moduleId,elevation] of seatCaps) {
+    const top=established.panels.find(panel=>panel.moduleId===moduleId && panel.role==='top');
+    if(!top || !close(top.max[1],elevation,.1)) fail('Высота опорной плоскости сиденья расходится с размерным чертежом.');
+  }
   verifyPocketSections(established,niche.sections);
   return finalize(spec, established, result.text, bodies.map((body, i) => ({ ...body, blockIds: groups[i].map(b => b.id) })), shelfCheck, attached, separate);
 }

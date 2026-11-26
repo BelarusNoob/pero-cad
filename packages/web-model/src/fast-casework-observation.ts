@@ -291,11 +291,51 @@ export function reconcileNamedMirrorFacades(layout:FastPerception,brief:string,n
     face.pull={kind:'edge',form:'projecting',evidence:'brief',...(face.pull?.bbox&&{bbox:face.pull.bbox})};
 }
 
+/** Flush push fronts do not visibly identify the hinge axis. A signed fitting schedule and
+ * dimensioned stepped drawing can allocate them when every low compartment is accounted for. */
+function registerPushCompartments(layout: FastPerception, views: readonly FastCaseworkView[], brief: string, notes: readonly SourceNote[]) {
+  const inventory=specifiedStorageInventory(brief,notes), order=storageOrder(brief,notes);
+  if (!order.pushDrawer || !order.pushFlap || !inventory.drawers || !inventory.flaps) return;
+  const assigned=[brief,...notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements)].join('\n');
+  if (verifiedReferenceCounts(assigned).doors!==undefined) return;
+  if (/(?:распашн|петл)\p{L}*[^.;\n]{0,32}(?:под\s+сидень|низк\p{L}*\s+секци)|(?:откидн|выдвижн)\p{L}*[^.;\n]{0,30}(?:верхн\p{L}*\s+ярус|антресол)/iu.test(assigned)) return;
+  const bareSeam = (face: Face) => face.pull?.form==='seam' && !face.pull.bbox && face.pull.evidence!=='brief';
+  const selected: Face[]=[];
+  for (const block of layout.blocks) {
+    const candidates=views.filter(view=>view.widthMm===block.dimensions?.widthMm && view.heightMm===block.dimensions?.heightMm);
+    if (candidates.length!==1) return;
+    const [view]=candidates;
+    for (const shell of view.shells??[]) {
+      if (shell.topMm>=view.heightMm*.65) continue;
+      const column=view.columns?.filter(cell=>cell.leftMm>=shell.leftMm-.1 && cell.rightMm<=shell.rightMm+.1);
+      if (column?.length!==1) return;
+      const base=view.plinthMm??0, clear=shell.topMm-base, bw=span(block.bbox,0), bh=span(block.bbox,1);
+      const rowCount=1+column[0].shelfLevelsMm.filter(level=>level>base+60 && level<shell.topMm-60).length;
+      const fields=block.faces.filter(face=>{
+        const x=((face.bbox[0]+face.bbox[2])/2-block.bbox[0])/bw*view.widthMm;
+        const y=(block.bbox[3]-(face.bbox[1]+face.bbox[3])/2)/bh*view.heightMm;
+        return x>=shell.leftMm && x<=shell.rightMm && y>=base-clear*.1 && y<=shell.topMm+clear*.1 &&
+          span(face.bbox,1)/bh*view.heightMm>clear*.22;
+      });
+      if (fields.length!==rowCount || fields.some(face=>!['door','flap','drawer'].includes(face.kind) ||
+        (face.count??1)!==1 || face.pull && face.pull.kind!=='push' && !bareSeam(face))) return;
+      selected.push(...fields);
+    }
+  }
+  if (selected.length!==inventory.drawers+inventory.flaps || layout.blocks.some(block=>block.faces.some(face=>
+    !selected.includes(face) && (face.kind==='drawer' || face.kind==='flap') && face.pull?.evidence==='brief'))) return;
+  for (const face of selected) {
+    if (bareSeam(face)) delete face.pull;
+    if (face.kind==='door') face.kind='flap';
+  }
+}
+
 export function reconcilePhotoCaseworkLayout(source: FastPerception, brief: string, notes: readonly SourceNote[] = [],
   evidence: CaseworkEvidence = {}): FastPerception {
   if (!source.sources.some(image => image.image === source.visualImage && image.role === 'appearance')) return source;
   const layout = structuredClone(source);
   reconcileNamedMirrorFacades(layout,brief,notes);
+  if(evidence.views?.length)registerPushCompartments(layout,evidence.views,brief,notes);
   removeRepeatedCabinetTop(layout, brief, notes);
   removeFloorBandAlias(layout,brief,notes);
   const { literal, hardware, ordered, visible: expectedIsVisible } = signedDrawers(brief, notes, layout.confirmedCounts?.drawers);

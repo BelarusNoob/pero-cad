@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import type { GlassQuad } from './kitchen-glazing-optics.js';
+import { readIslandScreen } from './kitchen-island-screen-optics.js';
 
 type Raster={pixels:Uint8Array;width:number;height:number};
 type Edge={a:number;b:number;quality:number;at:(x:number)=>number};
@@ -263,6 +264,8 @@ export async function readKitchenPhotoStructure(image:Buffer,hint?:GlassQuad){
     (result):result is NonNullable<typeof result>=>!!result).sort((a,b)=>b.quality-a.quality)[0]:globalKitchenRims(raster);
   if(!best)return;
   const ratios=paneCount(raster,best.bounds);
+  const niche=cornerNiche(raster,best.bounds);
   return {glazing:best.bounds.map(([x,y])=>[x*1000/width,y*1000/height]) as unknown as GlassQuad,
-    panes:ratios?.length,ratios,stack:darkStack(raster,best.bounds),niche:cornerNiche(raster,best.bounds)};
+    panes:ratios?.length,ratios,stack:darkStack(raster,best.bounds),niche,
+    islandScreen:niche&&readIslandScreen(raster,best.bounds,niche.side)};
 }
