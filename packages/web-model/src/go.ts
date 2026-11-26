@@ -48,6 +48,8 @@ export interface ModelCall {
   forceTool?: string;
   /** Validate a plain assistant JSON result as an identified operation before writing its receipt. */
   outputValidator?: { operation: string; validate: (message: ProviderMessage) => boolean };
+  /** Validate a forced tool using the same normalized domain schema consumed by the CAD step. */
+  validateToolResult?: (message:ProviderMessage)=>boolean;
   jsonObject?: boolean;
   /** A caller that can retry with a smaller representation handles this disconnect itself. */
   retryConnection?: boolean;
@@ -83,6 +85,8 @@ export async function callModel(input: ModelCall): Promise<ProviderMessage> {
     throw modelError('MODEL_INVALID', 'Выбранный для вызова инструмент отсутствует в запросе.');
   if (input.outputValidator && (tools.length || !receiptOperation(input.outputValidator.operation)))
     throw modelError('MODEL_INVALID', 'Проверка JSON-результата должна иметь собственное имя операции без инструментов.');
+  if (input.validateToolResult && !input.forceTool)
+    throw modelError('MODEL_INVALID','Для проверки ответа инструмента требуется его однозначное назначение.');
   if (
     input.recovery &&
     input.recovery.reasoningEffort !== 'high' &&
@@ -125,11 +129,25 @@ export async function callModel(input: ModelCall): Promise<ProviderMessage> {
       } })),
     };
     const commands = message.tool_calls ?? [];
+    const rejectedObservation=(operation:string,cause?:unknown)=>{
+      const reason=cause && typeof cause==='object' ? cause as {observationIssue?:string;observationField?:string} : undefined;
+      const subject=/drawer_bank/u.test(operation)?'границы и ход ящиков':/profiled_front/u.test(operation)?'профиль и расположение фасадов':
+        /open_shel|shelving/u.test(operation)?'расположение полок и стоек':/kitchen/u.test(operation)?'расположение кухонных секций':
+        /dimension/u.test(operation)?'размеры и ориентир масштаба':'принадлежность или положение деталей';
+      return Object.assign(modelError('MODEL_INVALID','Не удалось подтвердить '+subject+' по приложенным изображениям.'),
+        {cadOperation:operation,observationIssue:reason?.observationIssue??'invalid-fields',observationField:reason?.observationField});
+    };
+    if(input.validateToolResult && input.forceTool){
+      let accepted=false;
+      try{accepted=input.validateToolResult(message);}catch(cause){throw rejectedObservation(input.forceTool,cause);}
+      if(!accepted)throw rejectedObservation(input.forceTool);
+      return {message,validation:'command-validated',operation:input.forceTool};
+    }
     if (input.outputValidator) {
       let valid = false;
       try { valid = !commands.length && input.outputValidator.validate(message) === true; }
-      catch { /* Invalid model output is reported without exposing the response or schema diagnostics. */ }
-      if (!valid) throw modelError('MODEL_INVALID', 'Модель не вернула полную проверяемую разметку исходных изображений.');
+      catch(cause){throw rejectedObservation(input.outputValidator.operation,cause);}
+      if (!valid) throw rejectedObservation(input.outputValidator.operation);
       return { message, validation: 'command-validated', operation: input.outputValidator.operation };
     }
     const validated = validate && commands.length > 0 && commands.every(c =>

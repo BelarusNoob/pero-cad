@@ -344,41 +344,148 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
     ref = summary.get("references") or {}
     actual = ref.get("cases") or []
     expected = manifest.get("cases") or []
+    completed = geometry.get("results") or []
+
+    def hex_hash(value):
+        return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
+
+    def identifier(value):
+        return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", value) is not None
+
+    def fraction(value, lo, hi):
+        return type(value) in (int, float) and lo <= value <= hi
+
+    def photo_ok(photo):
+        return photo.get("pass") is True and fraction(photo.get("silhouetteIoU"), .95, 1) and fraction(photo.get("boundaryFraction"), 0, .01)
+
+    check(manifest.get("version") == 1 and isinstance(expected, list) and expected and
+          all(isinstance(c, dict) and isinstance(c.get("key"), str) and isinstance(c.get("files"), list) for c in expected) and
+          len({c["key"] for c in expected}) == len(expected), "Invalid configured furniture corpus.")
+    check(isinstance(actual, list) and all(isinstance(c, dict) for c in actual) and
+          isinstance(completed, list) and all(isinstance(c, dict) for c in completed), "Invalid reference acceptance records.")
     check(ref.get("manifestSha256") == hashlib.sha256(manifest_bytes).hexdigest() and expected
           and [c.get("key") for c in actual] == [c["key"] for c in expected],
           "The reference acceptance did not use the complete configured furniture corpus.")
     check(geometry.get("digest") == summary.get("releaseDigest") and geometry.get("manifestSha256") == ref["manifestSha256"] and
-          [g.get("key") for g in geometry.get("results", [])] == [c["key"] for c in expected],
+          geometry.get("pass") is True and geometry.get("errors") == [] and
+          [g.get("key") for g in completed] == [c["key"] for c in expected],
           "Independent CAD verification is missing for this release.")
     times = []
-    for run, case, inspected in zip(actual, expected, geometry["results"]):
+    project_ids = set()
+    for run, case, inspected in zip(actual, expected, completed):
         key, turns, count = case["key"], run.get("turns"), run.get("requestsToVerified")
+        project = run.get("projectId")
+        check(identifier(project) and project not in project_ids, f"Missing or reused QA project for {key}.")
+        project_ids.add(project)
+        files = case["files"]
+        hashes = [file["sha256"] for file in files]
         check(run.get("status") == "passed" and type(count) is int and 1 <= count <= 3
               and isinstance(turns, list) and len(turns) == count + len(case.get("edits", []))
-              and run.get("sourceHashes") == [f["sha256"] for f in case["files"]],
+              and all(isinstance(turn, dict) for turn in turns) and run.get("sourceHashes") == hashes,
               f"Missing verified furniture or source images for {key}.")
+        attachments = run.get("sourceAttachments")
+        check(isinstance(attachments, list) and len(attachments) == len(files) and
+              all(isinstance(a, dict) and identifier(a.get("id")) and a.get("sha256") == f["sha256"] and a.get("name") == f["name"]
+                  for a, f in zip(attachments, files)) and len({a["id"] for a in attachments}) == len(attachments),
+              f"The original ordered attachments lack owner-project verification for {key}.")
+        source_ids = [a["id"] for a in attachments]
+        turn_ids = [turn.get("turnId") for turn in turns]
+        check(all(identifier(value) for value in turn_ids) and len(set(turn_ids)) == len(turn_ids) and
+              run.get("sourceTurnId") == turn_ids[0], f"The first source turn or its timeline was substituted for {key}.")
+        for index, turn in enumerate(turns):
+            check(type(turn.get("submissions")) is int and turn["submissions"] == 1 and turn.get("sourceAttachments") == attachments and
+                  isinstance(turn.get("calls"), list) and type(turn.get("ms")) is int and turn["ms"] >= 0,
+                  f"Missing per-turn source or timing evidence for {key}.")
+            previous = turns[index - 1].get("pendingCard") if index else None
+            confirmed = turn.get("confirmation")
+            if confirmed is not None or turn.get("button") == "Да, построить":
+                check(isinstance(confirmed, dict) and isinstance(previous, dict) and turn.get("action") == "button" and
+                      turn.get("button") == "Да, построить" and turn.get("revisionId") and
+                      identifier(previous.get("id")) and type(previous.get("version")) is int and previous["version"] > 0 and hex_hash(previous.get("groupsSha256")) and
+                      confirmed == {**previous, "sourceAttachmentIds": source_ids}, f"A different dimension card or source set was confirmed for {key}.")
         build = turns[count - 1]
-        physical = next((r for r in inspected.get("captures", []) if r.get("revisionId") == build.get("revisionId")), {})
-        check(inspected.get("pass") is True and physical.get("b3dSha256") == build.get("sha256") and physical.get("parts", 0)>0,
+        captures = inspected.get("captures")
+        ready = [turn for turn in turns if turn.get("revisionId")]
+        check(inspected.get("pass") is True and inspected.get("errors") == [] and isinstance(captures, list) and ready and
+              len(captures) == len(ready) and all(isinstance(r, dict) for r in captures),
               f"No independent native and GLB readback for {key}.")
+        history = []
+        physical_by_id = {}
+        for number, (turn, capture) in enumerate(zip(ready, captures), 1):
+            revision = turn["revisionId"]
+            check(identifier(revision) and revision not in physical_by_id and turn.get("status") == "ready" and
+                  type(turn.get("number")) is int and turn["number"] == number, f"Invalid or repeated revision for {key}.")
+            stamp = {field: capture.get(field) for field in ("revisionId", "number", "b3dSha256", "glbSha256", "sceneSha256", "parts", "khronosErrors")}
+            if "approvedSha256" in capture:
+                stamp["approvedSha256"] = capture["approvedSha256"]
+            check(capture.get("nativeVerified") is True and capture.get("glbVerified") is True and
+                  type(stamp["khronosErrors"]) is int and stamp["khronosErrors"] == 0 and
+                  type(stamp["parts"]) is int and stamp["parts"] > 0 and
+                  stamp["revisionId"] == revision and stamp["number"] == number and
+                  all(hex_hash(stamp[key]) for key in ("b3dSha256", "glbSha256", "sceneSha256")) and
+                  ("approvedSha256" not in stamp or hex_hash(stamp["approvedSha256"])) and
+                  (not turn.get("confirmation") or "approvedSha256" in stamp) and
+                  stamp["b3dSha256"] == turn.get("sha256") and stamp == turn.get("capture"),
+                  f"The independent capture does not match the published revision bytes for {key}.")
+            check(turn.get("preservedRevisions") == history, f"The previous revisions were not rechecked after a write for {key}.")
+            history.append({field: stamp[field] for field in ("revisionId", "number", "b3dSha256", "glbSha256", "sceneSha256")})
+            physical_by_id[revision] = capture
+        physical = physical_by_id.get(build.get("revisionId"), {})
         if case.get("frozenProjection"):
             projected = physical.get("photo") or {}
-            check(projected.get("pass") is True and projected.get("silhouetteIoU", 0) >= .95 and projected.get("boundaryFraction", 1) <= .01,
+            check(photo_ok(projected) and projected.get("sourceSha256") in hashes and hex_hash(case.get("frozenProjectionSha256")) and
+                  projected.get("fixtureSha256") == case["frozenProjectionSha256"],
                   f"Source projection differs for {key}.")
         if case.get("visibleProof"):
-            check(physical.get("visible", {}).get("pass") is True, f"The independent visible-feature audit failed for {key}.")
+            visible = physical.get("visible") or {}
+            kind = visible.get("kind")
+            measures = (fraction(visible.get("maxHorizontal"), 0, .01) and fraction(visible.get("maxVertical"), 0, .01)
+                        if kind == "partition" else photo_ok(visible))
+            if kind == "rounded-drawers":
+                measures = measures and (visible.get("grip") or {}).get("pass") is True
+            if kind == "seated-cabinet":
+                measures = measures and fraction(visible.get("maxHookFraction"), 0, .01)
+            check(visible.get("pass") is True and measures and visible.get("sourceSha256") in hashes and
+                  hex_hash(case.get("visibleProofSha256")) and visible.get("fixtureSha256") == case["visibleProofSha256"] and
+                  visible.get("b3dSha256") == physical.get("b3dSha256") and visible.get("glbSha256") == physical.get("glbSha256"),
+                  f"The independent visible-feature audit failed for {key}.")
         artifacts = run.get("artifacts") or {}
-        check(build.get("status") == "ready" and build.get("sha256")
-              and build["sha256"] == artifacts.get("b3d", {}).get("sha256")
-              and artifacts.get("glb", {}).get("parts", 0) == artifacts.get("b3d", {}).get("parts", -1)
-              and run.get("measured", {}).get("checks"), f"No verified GLB/B3D and dimensions for {key}.")
+        if case.get("shelfProof"):
+            shelf = physical.get("shelf") or {}
+            check(shelf.get("pass") is True and shelf.get("sourceSha256") in hashes and
+                  shelf.get("fixtureSha256") == case.get("shelfProofSha256") and hex_hash(case.get("shelfProofSha256")) and
+                  shelf.get("perRow") == shelf.get("expectedRows") and shelf.get("expectedRows") and
+                  fraction(shelf.get("maxBoundaryFraction"), 0, .01),
+                  f"Shelf rows, dividers or visible positions differ for {key}.")
+        if case.get("stereoProof"):
+            stereo = physical.get("stereo") or {}
+            views = stereo.get("views") or []
+            check(stereo.get("pass") is True and (stereo.get("report") or {}).get("physical") is True
+                  and hex_hash(case.get("stereoProofSha256")) and stereo.get("fixtureSha256") == case["stereoProofSha256"]
+                  and stereo.get("nativeSha256") == physical.get("b3dSha256") and stereo.get("glbSha256") == physical.get("glbSha256")
+                  and len(views) >= 2 and len(set(v.get("sourceSha256") for v in views)) == len(views)
+                  and all(v.get("pass") is True and v.get("sourceSha256") in hashes and photo_ok(v.get("contour") or {}) for v in views),
+                  f"The physical assembly does not match all registered source views for {key}.")
+        b3d, glb = artifacts.get("b3d") or {}, artifacts.get("glb") or {}
+        check(physical and build.get("status") == "ready" and build.get("sha256") == b3d.get("sha256") and
+              glb.get("sha256") == physical.get("glbSha256") and type(glb.get("standardErrors")) is int and glb["standardErrors"] == 0 and
+              b3d.get("parts") == glb.get("parts") == physical.get("parts") and
+              (physical.get("measured") or {}).get("checks") and physical["measured"] == run.get("measured"),
+              f"No verified GLB/B3D and dimensions for {key}.")
         if case.get("visionRequired", True):
-            check(any(call.get("model") == "glm-5.3-flash" and call.get("status") == "completed" and call.get("operation")
+            check(any(isinstance(call, dict) and call.get("providerId") == "opencode-go" and call.get("model") == "glm-5.3-flash"
+                      and call.get("status") == "completed" and call.get("operation")
                       for turn in turns[:count] for call in turn.get("calls", [])), f"No real vision observation for {key}.")
+        previous_hash = build["sha256"]
         for edit, turn in zip(case.get("edits", []), turns[count:]):
-            check(turn.get("status") == "ready" and turn.get("scope", {}).get("altered", 0) > 0
-                  and turn.get("revisionId") and turn.get("sha256") != build["sha256"],
+            proof = physical_by_id.get(turn.get("revisionId"), {})
+            scope = proof.get("scope") or {}
+            changed = (scope.get("altered"), scope.get("added", 0))
+            check(turn.get("status") == "ready" and all(type(value) is int and value >= 0 for value in changed) and sum(changed) > 0 and
+                  proof.get("edit") == turn.get("edit") and (proof.get("edit") or {}).get("checks") and scope == turn.get("scope") and
+                  turn.get("sha256") != previous_hash,
                   f"A scoped edit was not independently verified for {key}.")
+            previous_hash = turn["sha256"]
             if edit.get("local"):
                 check(turn.get("calls") == [] and 0 < turn.get("ms", 0) <= 5000, f"Slow local edit for {key}.")
         if case.get("openDrawers"):
@@ -386,6 +493,9 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
                   f"The individual drawer controls or studio PNG failed for {key}.")
         active = sum(t["ms"] for t in turns[:count])
         check(active == run.get("activeMs") and active > 0, f"Missing active-time measurements for {key}.")
+        case_limit = case.get("maxBuildMs")
+        if case_limit is not None:
+            check(type(case_limit) is int and active < case_limit, f"The configured build time was exceeded for {key}.")
         times.append(active)
     times.sort()
     check(times[(len(times)-1)//2] <= 60000 and times[(95*len(times)+99)//100-1] <= 120000,

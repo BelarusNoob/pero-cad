@@ -1,4 +1,4 @@
-import { rectangle, roundedRect } from './contours.js';
+import { arc, line, rectangle, roundedRect } from './contours.js';
 import { geometryBounds, identity } from './frames.js';
 import {
   material, modelError, type Frame, type Group, type Module, type ScenePanel, type Solid, type Vec3,
@@ -41,9 +41,50 @@ function mountGroup(hardware: Hardware, id: string, moduleId: string, name: stri
   return group;
 }
 
+const handleStock = (id: string) => material(id).kind === 'metal' || id === 'component-wood-pull' || id === 'component-tonal-pull';
+
+function addKnobPull(hardware: Hardware, front: ScenePanel, spec: NonNullable<Module['frontHandle']>, parentId?: string) {
+  const [x, y, z] = front.min;
+  const [width, height, thickness] = front.max.map((value, i) => value - front.min[i]);
+  const { length, projection, postDiameter, screwDiameter, materialId, section } = spec;
+  const headWidth = section === 'round' || spec.orientation === 'horizontal' ? length : spec.barDiameter;
+  const headHeight = section === 'round' || spec.orientation === 'vertical' ? length : spec.barDiameter;
+  const headDepth = spec.barDepth ?? Math.min(length * .4, projection * .5);
+  const neck = projection - headDepth, stem = postDiameter / 2;
+  const [cx, cy] = [spec.xRatio * width, spec.yRatio * height];
+  if (spec.centers !== 0 || !handleStock(materialId) || neck < 6 || headDepth < 3 || screwDiameter >= postDiameter ||
+      postDiameter + 4 > Math.min(headWidth, headHeight) || cx - headWidth / 2 < 1 || cy - headHeight / 2 < 1 ||
+      cx + headWidth / 2 > width - 1 || cy + headHeight / 2 > height - 1)
+    throw modelError('MODEL_INVALID', front.name + ' — проверьте диаметр кнопки, просвет под головкой и место её крепления.');
+
+  const group = mountGroup(hardware, front.id + '-handle', front.moduleId, front.name + ' · ручка-кнопка');
+  group.parentId = parentId;
+  const role = spec.article ? 'hardware' : 'handle', direction: Frame['rotation'] = [1, 0, 0, 0];
+  const origin: Vec3 = [x + cx, y + cy, z];
+  if (section === 'round') {
+    const r = length / 2, fillet = Math.min(headDepth / 3, (r - stem) / 2);
+    const bottomCentre: [number, number] = [r - fillet, neck + fillet];
+    const topCentre: [number, number] = [r - fillet, projection - fillet];
+    add(hardware, group, 'knob', 'Ручка-кнопка', role, materialId, { origin, rotation: direction }, {
+      kind: 'turned', profile: [line([0, 0], [stem, 0]), line([stem, 0], [stem, neck]), line([stem, neck], [r - fillet, neck]),
+        arc([r - fillet, neck], [r, neck + fillet], bottomCentre), line([r, neck + fillet], [r, projection - fillet]),
+        arc([r, projection - fillet], [r - fillet, projection], topCentre), line([r - fillet, projection], [0, projection]),
+        line([0, projection], [0, 0])],
+    }, spec.article);
+  } else {
+    add(hardware, group, 'stem', 'Ручка-кнопка · ножка', role, materialId, { origin, rotation: direction },
+      { kind: 'revolution', height: neck, bottomRadius: stem, topRadius: stem });
+    add(hardware, group, 'knob', 'Ручка-кнопка · головка', role, materialId, {
+      origin: [origin[0] - headWidth / 2, origin[1] + headHeight / 2, z - neck], rotation: direction,
+    }, { kind: 'extrusion', height: headDepth, contours: [roundedRect(headWidth, headHeight, Math.min(2, headDepth / 3))] }, spec.article);
+  }
+  front.holes.push({ face: 'max', center: [cx, cy], diameter: screwDiameter, depth: thickness });
+}
+
 export function addBarPull(
   hardware: Hardware, front: ScenePanel, spec: NonNullable<Module['frontHandle']>, parentId?: string,
 ) {
+  if (spec.kind === 'knob') return addKnobPull(hardware, front, spec, parentId);
   const {
     length, centers, projection, barDiameter, postDiameter, screwDiameter, materialId, orientation, xRatio, yRatio, section,
   } = spec;
@@ -55,7 +96,7 @@ export function addBarPull(
   const horizontal = orientation === 'horizontal';
   const halfWidth = horizontal ? length / 2 : Math.max(barR, footR);
   const halfHeight = horizontal ? Math.max(barR, footR) : length / 2;
-  if (material(materialId).kind !== 'metal' || projection <= Math.max(barDiameter, barDepth) ||
+  if (!handleStock(materialId) || centers <= 0 || projection <= Math.max(barDiameter, barDepth) ||
       centers + postDiameter > length || screwDiameter >= postDiameter ||
       cx - halfWidth < 1 || cy - halfHeight < 1 ||
       cx + halfWidth > width - 1 || cy + halfHeight > height - 1)

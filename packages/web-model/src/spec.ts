@@ -35,8 +35,9 @@ const hangingSchema = z.object({
   article: fastenerSku.optional(),
 }).strict();
 const handleSchema = z.object({
+  kind: z.enum(['bar', 'knob']).optional(),
   length: size.max(1200),
-  centers: size.max(1150),
+  centers: z.number().finite().min(0).max(1150),
   projection: size.max(150),
   barDiameter: size.max(100),
   section: z.enum(['round', 'rectangular']).default('round'),
@@ -402,10 +403,26 @@ export type Scene = {
 };
 
 const materials: Material[] = [
+  { id:'component-cutlery-insert',name:'Вкладыш для столовых приборов',kind:'component',
+    color:'#777770',thickness:0,unit:'шт',appearanceEstimate:true },
+  { id:'component-drawer-drying-rack',name:'Сушка нижнего крепления',kind:'component',
+    color:'#a8afb2',thickness:0,unit:'шт',appearanceEstimate:true },
+  { id:'component-kitchen-waste-bin',name:'Съёмное мусорное ведро',kind:'component',
+    color:'#474948',thickness:0,unit:'шт',appearanceEstimate:true },
+  { id:'board-egger-light-18-sketch',name:'ЛДСП EGGER 18 мм, декор и толщина эскизные',kind:'board',
+    color:'#e5ded3',thickness:18,unit:'м²',appearanceEstimate:true,thicknessEstimate:true },
+  { id:'worktop-avant-5800-travertin-supp-20-sketch',name:'Кварцевый агломерат AVANT 5800 «Травертин Супп»',kind:'board',
+    color:'#ddd0be',thickness:20,unit:'м²',appearanceEstimate:true,thicknessEstimate:true,
+    texture:{image:'light-travertine-grain',scaleMm:1200,rotationDeg:0},
+    product:{manufacturer:'AVANT',article:'5800',decor:'Травертин Супп'} },
   { id:'component-caster-tread',name:'Колесо роликовой опоры, чёрный полимер',kind:'component',
     color:'#28282a',thickness:0,unit:'шт',appearanceEstimate:true },
+  { id:'component-caster-housing',name:'Кожух роликовой опоры, чёрный полимер',kind:'component',
+    color:'#1f2023',thickness:0,unit:'шт',appearanceEstimate:true },
   { id:'component-tonal-pull',name:'Накладная ручка в тон фасада, материал по согласованию',kind:'component',
     color:'#cfc3b4',thickness:0,unit:'шт',appearanceEstimate:true },
+  { id:'component-wood-pull',name:'Деревянная ручка, порода и артикул по согласованию',kind:'component',
+    color:'#805e48',thickness:0,unit:'шт',appearanceEstimate:true },
   { id:'profile-veneered-custom',name:'Профиль с натуральным шпоном и тонировкой, основа по согласованию',kind:'component',
     color:'#805e48',thickness:0,unit:'м',stockForm:'linear-profile' },
   { id:'profile-laminated-custom',name:'Профиль с ламинированной отделкой, сечение по детали',kind:'component',

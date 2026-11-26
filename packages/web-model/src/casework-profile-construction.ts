@@ -5,10 +5,13 @@ import { material, modelError, webSpecSchema, type Module, type WebSpec } from '
 type Placement = Pick<Module, 'id' | 'name' | 'x' | 'y' | 'z' | 'yaw' | 'width' | 'height' | 'depth'>;
 
 const mountBrand = /навес\p{L}*[^.!?\n]{0,22}\bcamar\b/iu;
+export const scheduledWallHangers=(authored:string)=>mountBrand.test(authored) &&
+  /(?:навес\p{L}*|креплен\p{L}*\s+к\s+стене)[^.!?\n]{0,40}camar|\bcamar\b[^.!?\n]{0,35}навес/iu.test(authored);
 const runnerBrand = /направляющ\p{L}*[^.!?\n]{0,35}\bblum\b/iu;
 const boardBox = /(?:короб\p{L}*|внутренн\p{L}*\s+ящик)\p{L}*[^.!?\n]{0,36}(?<!\p{L})лдсп(?!\p{L})/iu;
 const noPull = /(?:без\s+(?:(?:накладн|выступающ)\p{L}*\s+)?ручек|ручк\p{L}*\s+не\s+(?:нужн|стави|предусматр))/iu;
-const metals = { brass: 'metal-brass', steel: 'metal-stainless', black: 'metal-aluminum-graphite', wood: 'metal-aluminum-graphite', unclear: 'metal-aluminum-graphite' };
+const handleMaterials = { brass: 'metal-brass', steel: 'metal-stainless', black: 'metal-aluminum-graphite',
+  wood: 'component-wood-pull', unclear: 'component-tonal-pull' };
 
 export function profiledRunnerCount(text: string): number | undefined {
   const numbers = new Set([...text.matchAll(/(?:направляющ\p{L}*[^.!?\n]{0,36})\s+(\d{1,2})\s*(?:к[-–]?т|комплект)/giu)].map(match => Number(match[1])));
@@ -29,19 +32,25 @@ export function buildProfiledCabinet(body: Placement, profile: ProfiledFront, st
   const observedPull = noPull.test(authored) ? undefined : profile.pull;
   let frontHandle: Module['frontHandle'];
   if (observedPull) {
+    const knob = observedPull.kind === 'knob';
     const side = observedPull.orientation === 'vertical' ? frontHeight : frontWidth;
-    const length = signedLength ?? Math.min(side - 14, Math.round(side * observedPull.lengthRatio));
-    if (length < 12 || length > side - 12)
+    const capacity = knob && observedPull.section === 'round' ? Math.min(frontWidth, frontHeight) : side;
+    const length = signedLength ?? Math.min(capacity - 14, knob ? 64 : Infinity, Math.round(side * observedPull.lengthRatio));
+    if (length < 12 || length > capacity - 12)
       throw modelError('MODEL_INVALID', 'Указанная ручка не помещается на отдельном фасаде. Уточните длину ручки.');
     const barDiameter = Math.min(13, Math.max(7, Math.round(Math.min(frontWidth, frontHeight) * .05)));
-    frontHandle = { length, centers: observedPull.kind === 'knob' ? Math.max(4, length * .4) : length * .76,
-      projection: Math.max(16, barDiameter + 8), barDiameter, section: observedPull.section, barDepth: barDiameter,
-      postDiameter: Math.min(8, barDiameter), screwDiameter: 4.5, orientation: observedPull.orientation,
-      materialId: metals[observedPull.finish], xRatio: .5, yRatio: .5 };
+    const knobWidth = observedPull.section === 'round' ? length : Math.min(length, Math.max(14, length * .65));
+    if (knob && knobWidth > 100) throw modelError('MODEL_INVALID', 'Поперечник кнопки выходит за диапазон параметрической ручки.');
+    const headDepth = knob ? Math.max(6, Math.min(14, length * .38)) : barDiameter;
+    frontHandle = { ...(knob && { kind: 'knob' as const }), length, centers: knob ? 0 : length * .76,
+      projection: knob ? headDepth + 12 : Math.max(16, barDiameter + 8), barDiameter: knob ? knobWidth : barDiameter,
+      section: observedPull.section, barDepth: headDepth, postDiameter: knob ? Math.max(6, Math.min(13, knobWidth * .4)) : Math.min(8, barDiameter),
+      screwDiameter: 4.5, orientation: observedPull.orientation, materialId: handleMaterials[observedPull.finish], xRatio: .5, yRatio: .5 };
     assumptions.add('Отделка ручек выбрана по референсу. Сечение, вылет и присадка требуют сверки по каталогу.');
     if (signedLength === undefined) assumptions.add('Длина ручки принята ' + length + ' мм по доле фасада, видимой на снимке.');
   }
-  const cam = isWall && mountBrand.test(authored);
+  // A technical schedule can explicitly supply wall hangers even when the photograph hides them.
+  const cam = isWall && scheduledWallHangers(authored);
   const blum = drawers > 0 && runnerBrand.test(authored);
   const nominalLength = Math.floor((body.depth - thickness - material(stock.back ?? 'back-hdf').thickness - 17) / 50) * 50;
   const boxMaterial = boardBox.test(authored) ? 'board-plain-white-15' : undefined;

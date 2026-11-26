@@ -39,6 +39,8 @@ describe('первый ход для прямоугольного корпуса
     expect(readCaseworkMountDatum('Навесная тумба. Верхняя кромка корпуса на высоте 1,04 м от пола.')).toEqual({axis:'top',heightMm:1040});
     expect(readCaseworkMountDatum('Консоль подвесная. Центр корпуса на высоте 800 мм от пола.')).toEqual({axis:'center',heightMm:800});
     expect(readCaseworkMountDatum('Тумба подвесная. Ось монтажной шины на высоте 0,8 м.')).toEqual({axis:'hardware',heightMm:800});
+    expect(readCaseworkMountDatum('Сделай комод на роликах. Низ на высоте 59 мм.')).toEqual({axis:'bottom',heightMm:59});
+    expect(readCaseworkMountDatum('У шкафа дверцы на роликах. Низ на высоте 59 мм.')).toBeUndefined();
     expect(explicitEnvelope('Фрезерованная консоль 980×280×380 мм.')).toEqual({width:980,height:280,depth:380});
     expect(explicitEnvelope('Ширина изделия 980 мм; высота корпуса 280 мм; глубина 380 мм; крепится к стене на высоте 690 мм.'))
       .toEqual({width:980,height:280,depth:380});

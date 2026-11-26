@@ -107,12 +107,25 @@ function readMullions(quad:GlassQuad,panes:number,raster:Raster):Readout|undefin
     strength:peaks.slice(0,panes-1).reduce((sum,row)=>sum+row.score,0)/(panes-1)};
 }
 
-export async function measureGlassMullions(image:Buffer, normalized:GlassQuad, panes:number):Promise<number[]|undefined>{
+export async function measureGlassMullions(image:Buffer, normalized:GlassQuad, panes:number,verifiedRim=false):Promise<number[]|undefined>{
   if(!Number.isInteger(panes)||panes<2||panes>8)return;
   const {data,info:{width,height,channels}}=await sharp(image,{limitInputPixels:12_000_000}).rotate().greyscale().raw()
     .toBuffer({resolveWithObject:true});
   const raster={data,width,height,channels};
   const quad=normalized.map(([x,y])=>[x*width/1000,y*height/1000]) as unknown as GlassQuad;
+  if(verifiedRim){
+    const uncertainty=Math.max(2,Math.min(4,height*.005));
+    const shifts=[[0,0],[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[1,1],[-1,1],[1,-1],[-1.8,1.2],[1.2,-1.8]];
+    const attempts=shifts.flatMap(([top,bottom])=>{
+      const band=quad.map(([x,y],i)=>[x,y+(i<2?top:bottom)*uncertainty]) as unknown as GlassQuad;
+      const found=readMullions(band,panes,raster);return found?[found.ratios]:[];
+    });
+    if(attempts.length<5)return;
+    const stable=attempts[0].map((_,i)=>median(attempts.map(found=>found[i])));
+    if(attempts.filter(found=>found.every((share,i)=>Math.abs(share-stable[i])<.029)).length<5)return;
+    const sum=stable.reduce((a,b)=>a+b,0);
+    return stable.map(share=>share/sum);
+  }
   const primary=readMullions(quad,panes,raster);
   if(Math.abs(width-1000)<25&&Math.abs(height-1000)<25)return primary?.ratios;
   const native=readMullions(normalized,panes,raster);

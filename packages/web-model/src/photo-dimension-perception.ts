@@ -49,6 +49,7 @@ const verticalBand = z.object({ kind: z.enum(['slat', 'beads', 'flat-insert', 'l
 const pixelPattern = z.object({ image: imageNumber, visibleSlats: z.number().int().positive(), visibleBeadColumns: z.number().int().positive(),
   visibleBeads: z.array(z.number().int().nonnegative()), heightPx: z.number().positive(), pitchPx: z.number().positive(),
   beadPeriodPx: z.number().positive().optional(), beadDiameterPx: z.number().positive(),
+  slatWidthPx: z.number().positive().optional(),
   bandCentresPx: z.array(z.number().finite()).min(3).max(100).optional(),
   completeHeight: z.boolean(), clippedWidth: z.boolean() }).strict();
 const partition = z.object({ image: imageNumber, mounting: z.enum(['floor-ceiling', 'free-standing', 'unknown']),
@@ -69,7 +70,7 @@ const cabinetAccessory = z.object({ id, kind: z.enum(['panel', 'slats', 'mirror'
 const cabinet = z.object({ faces: z.array(cabinetFace).min(1).max(120), accessories: z.array(cabinetAccessory).max(120).optional(),
   frontCorners: frontCornerEvidence.optional(), mounting: evidence.mounting.optional(), pockets: z.array(evidence.pocket).optional() }).strict();
 const recognizedKind = z.enum(['cabinet', 'partition']);
-const coordinates = z.enum(['pixels', 'normalized-1000']);
+const coordinates = z.enum(['pixels', 'normalized-1000', 'normalized-1']);
 const common = { subject: short, sources: z.array(source).min(1), overview: view.optional(), detail: view.optional(),
   anchors: z.array(anchor).optional(), productEdges: z.array(productEdge).optional(), observations: z.array(short).optional(),
   scaleUnresolved: z.literal(true).optional(), visualRecheckUsed: z.literal(true).optional(), constructionUncertainty: z.array(z.string().max(300)).optional() };
@@ -250,14 +251,24 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
     return ordinal && Number.isSafeInteger(ordinal) && sizes[ordinal - 1] ? ordinal : undefined;
   };
   const spaceOf = (datum: Record<string, unknown>) => accepted(coordinates, datum.coordinateSpace) ?? dimensionSpace;
+  const pairOf = (value: unknown) => Array.isArray(value) ? value : [record(value).x, record(value).y];
+  const groupSpace = (points: readonly unknown[], space: z.infer<typeof coordinates>) => {
+    if (space === 'normalized-1') return space;
+    // A working box or measurement written entirely as fractions denotes one
+    // common normalized grid. A literal pixel at the image origin still stays a pixel.
+    const values = points.flatMap(point=>pairOf(point).map(numberValue));
+    return values.length >= 4 && values.every(x=>x!==undefined&&x>=0&&x<=1) &&
+      values.some(x=>x!==undefined&&x>0&&x<1) ? 'normalized-1' : space;
+  };
   const pointAt = (value: unknown, image: number, space: z.infer<typeof coordinates>, silhouette = false) => {
-    const pair = Array.isArray(value) ? value : [record(value).x, record(value).y];
+    const pair = pairOf(value);
     if (pair.length !== 2) return;
     const x = numberValue(pair[0]), y = numberValue(pair[1]), size = sizes[image - 1];
     if (!size || x === undefined || y === undefined || !Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) return;
-    if (space === 'normalized-1000' && (x > 1000 || y > 1000)) return;
-    const point: [number, number] = space === 'normalized-1000' ?
-      [Math.round(x * size.width / 1000), Math.round(y * size.height / 1000)] : [Math.round(x), Math.round(y)];
+    const limit = space === 'normalized-1' ? 1 : space === 'normalized-1000' ? 1000 : undefined;
+    if (limit && (x > limit || y > limit)) return;
+    const point: [number, number] = limit ?
+      [Math.round(x * size.width / limit), Math.round(y * size.height / limit)] : [Math.round(x), Math.round(y)];
     if (photoPointsFit(image, [point], sizes)) return point;
     // Bounded overshoot of a silhouette is a clipped observation. Measured segments stay strict.
     const permitsClip = (axis: number, max: number) => axis <= max + Math.min(16, max * .005);
@@ -268,17 +279,20 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
     const corners = list(value);
     if (corners.length !== 4 && corners.length !== 2) return;
     const [start,end]=corners.length===4?[corners.slice(0,2),corners.slice(2)]:corners;
-    const lo = pointAt(start, image, space, silhouette), hi = pointAt(end, image, space, silhouette);
+    const grid = groupSpace([start,end],space);
+    const lo = pointAt(start, image, grid, silhouette), hi = pointAt(end, image, grid, silhouette);
     return lo && hi ? accepted(box, [...lo, ...hi]) : undefined;
   };
   const lineAt = (item: Record<string, unknown>, image: number, space: z.infer<typeof coordinates>) => {
-    const from = pointAt(item.from, image, space), to = pointAt(item.to, image, space);
+    const grid = groupSpace([item.from,item.to],space);
+    const from = pointAt(item.from, image, grid), to = pointAt(item.to, image, grid);
     if (from && to && Math.hypot(from[0] - to[0], from[1] - to[1]) >= 2) return { from, to };
   };
   const quadAt = (item: Record<string, unknown>, image: number, silhouette = false) => {
     const space = spaceOf(item), named = record(item.quad);
     const values = Array.isArray(item.quad) ? item.quad : [named.topLeft, named.topRight, named.bottomRight, named.bottomLeft];
-    const parsed = accepted(quad, values.map(value => pointAt(value, image, space, silhouette)));
+    const grid = groupSpace(values,space);
+    const parsed = accepted(quad, values.map(value => pointAt(value, image, grid, silhouette)));
     const outline = parsed && orderedQuad(parsed);
     if (outline) return outline;
     const rectangle = boxAt(item.bbox, image, space, silhouette) ?? boxAt(item.quad, image, space, silhouette);
@@ -395,7 +409,8 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
     const samples = list(p.samples).flatMap(value => {
       const item = record(value), image = imageOf(item.image), space = spaceOf(item);
       if (!image) return [];
-      const sample = accepted(partSample, { kind: item.kind, image, from: pointAt(item.from, image, space), to: pointAt(item.to, image, space) });
+      const line = lineAt(item,image,space);
+      const sample = line && accepted(partSample, { kind: item.kind, image, ...line });
       if (!sample || Math.abs(sample.to[0] - sample.from[0]) < 2) return [];
       return [sample.to[0] > sample.from[0] ? sample : { ...sample, from: sample.to, to: sample.from }];
     });

@@ -674,6 +674,27 @@ function hasVisibleDrawerMotion(face:Face) {
     /вид(?:н|ен)\p{L}*\s+(?:коробк|направляющ)|выдвинут\p{L}*\s+ящик/iu.test(face.basis??'');
 }
 
+/** A grouped label can include the openings below its last front. Keep the independently observed openings
+ * when the intervening strip contains a complete bank of measured decorative seams. */
+function registerOverlappingBank(block:Block,p:TopologyRaster) {
+  for(const group of block.faces){
+    const count=group.count??1;
+    if(group.kind!=='drawer'||count<2||count>10||group.repeat==='x'||hasVisibleDrawerMotion(group))continue;
+    const lane=block.faces.filter(f=>f.kind==='open'&&sameLane(f.bbox,group.bbox));
+    const band=group.bbox,tolerance=Math.max(4,h(block.bbox)*.04);
+    const above=lane.filter(f=>Math.abs(f.bbox[3]-band[1])<tolerance && f.bbox[1]<band[1]-tolerance);
+    const beneath=lane.filter(f=>f.bbox[1]>band[1]+h(band)*.20 && f.bbox[1]<band[3]-h(band)*.18 && (
+      f.bbox[3]>=band[3]-tolerance || lane.some(n=>n!==f && Math.abs(f.bbox[3]-n.bbox[1])<tolerance)));
+    if(above.length!==1||!beneath.length)continue;
+    const top=above[0].bbox[3],bottom=Math.min(...beneath.map(f=>f.bbox[1]));
+    if(bottom<=top||bottom-top>h(band)*.84)continue;
+    const sections=Array.from({length:count},(_,i):Face=>({...group,count:undefined,repeat:undefined,
+      bbox:[band[0],Math.round(top+(bottom-top)*i/count),band[2],Math.round(top+(bottom-top)*(i+1)/count)]}));
+    if(!fitFixedBand(sections,p))continue;
+    group.bbox=union(sections.map(f=>f.bbox));group.repeat='y';
+  }
+}
+
 function fitObservedFixedBands(block:Block,p:TopologyRaster,brief:string) {
   if(/(?:глух|неподвиж)\p{L}*\s+(?:панел|фасад)\p{L}*[^.!?]{0,55}\d\s*(?:мм|см|mm|cm)/iu.test(brief))return;
   const bands:Face[][]=[];
@@ -800,6 +821,7 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
     fitObservedFixedBands(block,p,brief);
     photographDoorProfiles(block,p,brief);
     const signed=required.drawers??schedule.drawers??layout.confirmedCounts?.drawers;
+    if(documented && !signed)registerOverlappingBank(block,p);
     const shoeMarker=(opening:Box)=>!shoeForbidden&&layout.accessories.some(item=>item.parentId===block.id&&item.kind==='shelf'&&item.use==='shoe'&&
       center(item.bbox)[1]>=opening[1]&&center(item.bbox)[1]<=opening[3]&&sameLane(item.bbox,opening));
     if(!signed&&!movingDrawers)for(const {original,leaves} of panelBanks(block.faces.filter(f=>f.kind==='drawer'||f.kind==='fixed'))){

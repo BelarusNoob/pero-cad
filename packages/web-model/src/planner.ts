@@ -108,7 +108,8 @@ export type WebTurnResult = (
   | { kind: 'clarify'; text: string; dimensionReview?: import('./dimension-review-types.js').DimensionReviewDraft;
       pendingEdit?: import('./current-edit.js').PendingEdit;
       dimensionPrompt?: { missing: ('width'|'height'|'depth'|'elevation'|'handleLength')[]; canEstimate: boolean } }
-  | { kind: 'propose'; text: string; spec: WebSpec; caseworkSource?: import('./fast-casework.js').CaseworkInput; preservedEnvelope?:boolean }
+  | { kind: 'propose'; text: string; spec: WebSpec; caseworkSource?: import('./fast-casework.js').CaseworkInput; preservedEnvelope?:boolean;
+      kitchenPhotoEvidence?:import('./kitchen-photo-check.js').KitchenPhotoEvidence }
 ) & { execution?: WebTurnExecution };
 const keyId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
 const edits = z

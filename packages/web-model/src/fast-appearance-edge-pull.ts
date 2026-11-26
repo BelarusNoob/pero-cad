@@ -400,12 +400,35 @@ export function refinePairedEdgePulls(block: Block, p: Pixels, brief = ''): Set<
     return [{ left, right }];
   }));
   const unique = ({left,right}:{left:ObservedFace;right:ObservedFace}, others:typeof pairs) =>
-    others.filter(pair => pair.left === left || pair.right === left || pair.left === right || pair.right === right).length === 1;
+    others.filter(pair => [pair.left.face,pair.right.face].some(face=>face===left.face||face===right.face)).length === 1;
   const measured = (required ? pairs : pairs.filter(pair => unique(pair,pairs)))
-    .flatMap(({left,right}) => { const hit = probe(left,right); return hit ? [hit] : []; });
+    .flatMap(({left,right}) => {
+      const direct = probe(left,right);
+      if (direct) return [direct];
+      const w1=width(left.box), w2=width(right.box);
+      if (!required || handled.has(left.face) || handled.has(right.face) || Math.max(w1,w2)<Math.min(w1,w2)*1.65) return [];
+      const box:Box=[left.box[0],Math.max(left.box[1],right.box[1]),right.box[2],Math.min(left.box[3],right.box[3])];
+      const total=width(box), span=height(box), top=box[1]+Math.round(span*.05), bottom=box[3]-Math.round(span*.05);
+      // The two leaves already cover the complete photographed opening. An
+      // unrelated line on a face can have been mistaken for their meeting seam.
+      const joint=findJoint(p,(box[0]+box[2])/2,top,bottom,Math.min(45,Math.max(6,Math.round(total*.105))),0,true);
+      if(joint===undefined || Math.abs(joint-(left.box[2]+right.box[0])/2)<total*.075) return [];
+      const a:Box=[left.box[0],left.box[1],joint,left.box[3]], b:Box=[joint,right.box[1],right.box[2],right.box[3]];
+      if(!sameFacing(p,a,b,top,bottom)||!sharedHorizontalEdge(p,joint,box,Math.min(width(a),width(b))))return [];
+      const candidate=probe({face:left.face,box:a},{face:right.face,box:b});
+      return candidate?[{...candidate,correctedJoint:joint}]:[];
+    });
   for (const hit of measured) {
-    if (unique(hit,measured)) apply(hit);
-    else for (const face of hit.faces) handled.add(face);
+    if (!unique(hit,measured)) {
+      for (const face of hit.faces) handled.add(face);
+      continue;
+    }
+    if ('correctedJoint' in hit && typeof hit.correctedJoint === 'number') {
+      const joint=Math.round(hit.correctedJoint*1000/p.width);
+      hit.left.face.bbox[2]=joint;
+      hit.right.face.bbox[0]=joint;
+    }
+    apply(hit);
   }
   return handled;
 }

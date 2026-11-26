@@ -7,7 +7,7 @@ import { verifyReferenceEvidence, verifyScopedEdit } from '../reference-evidence
 import { createProject, download, get, verifyRender, waitForTurn, waitRevision } from './driver.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r,ms));
-const uuid = /^[a-f0-9-]{36}$/iu;
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const tab = (page,name) => page.getByRole('tab',{name,exact:true}).click();
 
 export async function readReferenceSuite(root) {
@@ -21,49 +21,120 @@ export async function readReferenceSuite(root) {
       assert.equal(basename(f.path),f.path); assert.match(f.sha256,/^[0-9a-f]{64}$/);
       assert.equal(hashBytes(await readFile(join(root,f.path))),f.sha256,'Reference bytes changed.');
     }
+    for(const key of ['frozenProjection','visibleProof','shelfProof','stereoProof','legacyProjection']){
+      if(!c[key])continue;
+      assert.equal(basename(c[key]),c[key]);
+      if(key==='visibleProof'||c[key+'Sha256']!==undefined){
+        assert.match(c[key+'Sha256'],/^[0-9a-f]{64}$/u);
+        assert.equal(hashBytes(await readFile(join(root,c[key]))),c[key+'Sha256'],'Independent calibration bytes changed.');
+      }
+    }
   }
   return manifest;
 }
 
-async function turn(page,config,id,action,entry) {
+function projectAsset(config,url,path) {
+  const resolved=new URL(url,config.base);
+  assert.ok(resolved.origin===config.base.origin&&resolved.pathname===path,'An artifact does not belong to the project and revision.');
+}
+
+async function verifiedSources(page,config,project,path,sourceTurnId,expected,previous) {
+  const source=project.messages.find(message=>message.role==='user'&&message.id===sourceTurnId);
+  assert.ok(source&&Array.isArray(source.images),'The source user message is missing.');
+  assert.deepEqual(source.images.map(item=>item.name),expected.map(item=>item.name),'The ordered attachment names changed.');
+  const seen=new Set();
+  for(const image of source.images){
+    assert.match(image.id,uuid);
+    assert.ok(!seen.has(image.id),'An attachment was repeated.');
+    seen.add(image.id);
+    projectAsset(config,image.url,path+'/attachments/'+image.id);
+  }
+  const actual=await Promise.all(source.images.map(async (image,index)=>{
+    const bytes=await (await get(page,config.base,image.url)).body(), sha256=hashBytes(bytes);
+    assert.equal(sha256,expected[index].sha256,'A stored source attachment differs from its frozen input.');
+    return {id:image.id,name:image.name,sha256};
+  }));
+  if(previous)assert.deepEqual(actual,previous,'The ordered source attachments changed between turns.');
+  return actual;
+}
+
+async function turn(page,config,id,action,entry,expected) {
   const path='/api/web/projects/'+id, endpoint=action.retry?path+'/turns/'+action.retry+'/retry':path+'/messages';
   if(action.files?.length) {
     const [picker]=await Promise.all([page.waitForEvent('filechooser'),page.getByRole('button',{name:'Прикрепить фото',exact:true}).click()]);
     await picker.setFiles(action.files);
   }
   if(action.text) await page.getByRole('textbox',{name:/^(?:Сообщение|Напишите поправку)$/u}).fill(action.text);
-  const start=performance.now(), [response]=await Promise.all([
-    page.waitForResponse(r=>new URL(r.url()).origin===config.base.origin && new URL(r.url()).pathname===endpoint && r.request().method()==='POST'),
-    page.getByRole('button',{name: action.button??'Отправить сообщение', exact:true}).filter({visible:true}).last().click(),
-  ]);
-  assert.equal(response.status(),202,'Submission was not accepted.');
-  const turnId=(await response.json()).turn?.id; assert.match(turnId,uuid);
-  if(action.retry) assert.equal(turnId,action.retry);
-  const metric={turnId,action:action.button?'button':'message'}; entry.turns.push(metric);
-  await config.record();
-  const live=await waitForTurn(page,path,turnId,config.idleMs);
+  const requestMatches=request=>request.method()==='POST'&&new URL(request.url()).origin===config.base.origin&&
+    new URL(request.url()).pathname===endpoint;
+  const start=performance.now();
+  let response,turnId,metric,live,postRequests=0;
+  const submitted=request=>{if(requestMatches(request))postRequests++;};
+  page.on('request',submitted);
+  try{
+    [response]=await Promise.all([
+      page.waitForResponse(r=>requestMatches(r.request())),
+      page.getByRole('button',{name:action.button??'Отправить сообщение',exact:true}).filter({visible:true}).last().click(),
+    ]);
+    assert.equal(response.status(),202,'Submission was not accepted.');
+    turnId=(await response.json()).turn?.id;assert.match(turnId,uuid);
+    if(action.retry)assert.equal(turnId,action.retry);
+    entry.sourceTurnId??=turnId;
+    metric={turnId,action:action.button?'button':'message',...(action.button&&{button:action.button})};entry.turns.push(metric);
+    await config.record();
+    live=await waitForTurn(page,path,turnId,config.idleMs);
+    assert.equal(postRequests,1,'One user action must submit exactly one turn.');
+    metric.submissions=postRequests;
+  }finally{page.off('request',submitted);}
   const project=(await(await get(page,config.base,path)).json()).project;
   const reply=project.messages.find(m=>m.id===turnId+'-reply');
+  const user=project.messages.find(m=>m.id===turnId&&m.role==='user');
+  assert.ok(user,'The accepted action has no user message.');
+  if(action.text!==undefined)assert.equal(user.text.replace(/\r\n/gu,'\n'),action.text.trim().replace(/\r\n/gu,'\n'),
+    'The stored source text differs from the submitted message.');
+  if(turnId!==entry.sourceTurnId)assert.deepEqual(user.images,[],'A follow-up unexpectedly replaced the attachments.');
   const receipt=await(await get(page,config.base,path+'/turns/'+turnId+'/receipt')).json();
   const callStart=action.retry?Date.parse(response.headers().date??'')-1000:0;
   const calls=receipt.calls.filter(c=>!callStart||Date.parse(c.startedAt)>=callStart);
-  Object.assign(metric,{status:live.status,stages:live.stages,calls:calls.map(c=>({model:c.modelId,status:c.status,stage:c.stage,
-    operation:c.operation,durationMs:c.durationMs,usage:c.usage})),reply:reply?.text,error:project.error});
+  Object.assign(metric,{status:live.status,stages:live.stages,calls:calls.map(c=>({providerId:c.providerId,model:c.modelId,
+    status:c.status,stage:c.stage,operation:c.operation,validation:c.validation,durationMs:c.durationMs,usage:c.usage})),reply:reply?.text,error:project.error});
+  if(reply?.dimensionReview?.state==='pending'){
+    const {id,version,groups}=reply.dimensionReview;
+    metric.pendingCard={id,version,groupsSha256:hashBytes(Buffer.from(JSON.stringify(groups)))};
+  }
   const rev=project.revisions.find(r=>r.id===reply?.revisionId);
+  let native;
   if(rev){
     assert.equal(project.activeRevisionId,rev.id);
-    const native=await(await get(page,config.base,rev.bazis.url)).body();
+    assert.match(rev.id,uuid);
+    projectAsset(config,rev.bazis.url,path+'/revisions/'+rev.id+'/bazis');
+    native=await(await get(page,config.base,rev.bazis.url)).body();
     Object.assign(metric,{revisionId:rev.id,number:rev.number,sha256:hashBytes(native),bytes:native.length,ms:Math.round(performance.now()-start)});
-    return {rev,native,project,metric,reply};
+  }else metric.ms=Math.round(performance.now()-start);
+  metric.sourceAttachments=await verifiedSources(page,config,project,path,entry.sourceTurnId,expected,entry.sourceAttachments);
+  entry.sourceAttachments??=metric.sourceAttachments;
+  entry.sourceHashes=entry.sourceAttachments.map(item=>item.sha256);
+  if(action.confirmation){
+    assert.ok(rev?.dimensionProvenance,'The confirmed card has no published provenance.');
+    assert.equal(rev.dimensionProvenance.id,action.confirmation.id,'A different card was used for the published revision.');
+    assert.equal(rev.dimensionProvenance.version,action.confirmation.version,'A different card version was confirmed.');
+    assert.deepEqual(rev.dimensionProvenance.groups,action.confirmation.groups,'The approved dimensions changed at export.');
+    assert.deepEqual(rev.dimensionProvenance.sourceAttachmentIds,entry.sourceAttachments.map(item=>item.id),
+      'The confirmed card refers to a different ordered source set.');
+    metric.confirmation={id:rev.dimensionProvenance.id,version:rev.dimensionProvenance.version,
+      groupsSha256:hashBytes(Buffer.from(JSON.stringify(rev.dimensionProvenance.groups))),
+      sourceAttachmentIds:rev.dimensionProvenance.sourceAttachmentIds};
   }
-  metric.ms=Math.round(performance.now()-start);
+  if(rev)return {rev,native,project,metric,reply};
   if(live.status!=='clarify')throw Error(project.error??reply?.text??'No revision was published.');
   return {project,reply,metric};
 }
 
 async function capture(page,config,result,dir) {
   await mkdir(dir,{recursive:true});
-  const {rev,native}=result;
+  const {rev,native,project,metric}=result;
+  const path='/api/web/projects/'+project.id+'/revisions/'+rev.id;
+  for(const [url,name] of [[rev.sceneUrl,'scene'],[rev.glb.url,'glb'],[rev.estimateUrl,'estimate']])projectAsset(config,url,path+'/'+name);
   await waitRevision(page,rev);
   await tab(page,'В Базис');
   assert.ok((await download(page,page.getByRole('link',{name:'Скачать B3D',exact:true}),'.b3d')).equals(native),'The B3D button downloaded a different file.');
@@ -71,14 +142,33 @@ async function capture(page,config,result,dir) {
     get(page,config.base,rev.sceneUrl).then(r=>r.json()),get(page,config.base,rev.glb.url).then(r=>r.body()),
     get(page,config.base,rev.estimateUrl).then(r=>r.json()),
   ]);
-  await Promise.all([writeFile(join(dir,'scene.json'),JSON.stringify(scene)),writeFile(join(dir,'estimate.json'),JSON.stringify(estimate)),
+  const sceneJson=JSON.stringify(scene), approved=rev.dimensionProvenance&&JSON.stringify(rev.dimensionProvenance);
+  await Promise.all([writeFile(join(dir,'scene.json'),sceneJson),writeFile(join(dir,'estimate.json'),JSON.stringify(estimate)),
     writeFile(join(dir,'model.b3d'),native),writeFile(join(dir,'preview.glb'),glb)]);
-  if(rev.dimensionProvenance)await writeFile(join(dir,'approved-dimensions.json'),JSON.stringify(rev.dimensionProvenance));
+  if(approved)await writeFile(join(dir,'approved-dimensions.json'),approved);
   const parsed={b3d:inspectB3d(native,scene,{complex:true}),glb:inspectGlb(glb,scene)};
   const standard=await gltfValidator.validateBytes(glb,{uri:'preview.glb',maxIssues:30});
   assert.equal(standard.issues.numErrors,0,'Khronos glTF validation: '+standard.issues.messages.filter(m=>m.severity===0).map(m=>m.code).join(', '));
   parsed.glb.standardErrors=standard.issues.numErrors;
+  metric.capture={revisionId:rev.id,number:rev.number,b3dSha256:parsed.b3d.sha256,glbSha256:parsed.glb.sha256,
+    sceneSha256:hashBytes(Buffer.from(sceneJson)),parts:parsed.b3d.parts,khronosErrors:standard.issues.numErrors,
+    ...(approved&&{approvedSha256:hashBytes(Buffer.from(approved))})};
   return {scene,parsed};
+}
+
+async function preserveHistory(page,config,result,history) {
+  const snapshots=await Promise.all(history.map(async ({rev,metric})=>{
+    const [native,glb,scene]=await Promise.all([
+      get(page,config.base,rev.bazis.url).then(r=>r.body()), get(page,config.base,rev.glb.url).then(r=>r.body()),
+      get(page,config.base,rev.sceneUrl).then(r=>r.json()),
+    ]);
+    const {revisionId,number}=metric.capture;
+    const observed={revisionId,number,b3dSha256:hashBytes(native),glbSha256:hashBytes(glb),sceneSha256:hashBytes(Buffer.from(JSON.stringify(scene)))};
+    for(const key of ['b3dSha256','glbSha256','sceneSha256'])assert.equal(observed[key],metric.capture[key],'An archived revision changed.');
+    return observed;
+  }));
+  result.metric.preservedRevisions=snapshots;
+  history.push(result);
 }
 
 export async function inspectDrawersInViewer(page,scene,dir) {
@@ -123,7 +213,7 @@ export async function inspectDrawersInViewer(page,scene,dir) {
 
 export async function exerciseReference(page,config,fixture,entry,{existing}={}) {
   const dir=join(config.output,fixture.key);
-  await mkdir(dir,{recursive:true});entry.turns??=[];
+  await mkdir(dir,{recursive:true});entry.turns??=[];delete entry.sourceHashes;
   const f=await Promise.all(fixture.files.map(async a=>({name:a.name,mimeType:a.type,buffer:await readFile(join(config.root,a.path))})));
   const id=existing?.projectId??await createProject(page,config.base,entry,config.record);
   entry.projectId=id;const path='/api/web/projects/'+id;
@@ -136,24 +226,26 @@ export async function exerciseReference(page,config,fixture,entry,{existing}={})
     assert.equal(original.images?.length,f.length);
     for(const [i,image] of original.images.entries())assert.equal(hashBytes(await(await get(page,config.base,image.url)).body()),fixture.files[i].sha256);
   }
-  let result=await turn(page,config,id,existing?{button:'Повторить отправку',retry:existing.turnId}:{text:fixture.prompt,files:f},entry);
+  let result=await turn(page,config,id,existing?{button:'Повторить отправку',retry:existing.turnId}:{text:fixture.prompt,files:f},entry,fixture.files);
   const corrections=[...(fixture.corrections??[])], clarified=[...(fixture.replies??[])];
-  let first;
+  let first;const history=[];
   while(entry.turns.length<=3){
     if(result.rev){
       first=await capture(page,config,result,join(dir,'revision-'+result.rev.number));
+      await preserveHistory(page,config,result,history);
       try {entry.measured=verifyReferenceEvidence(first.scene,fixture.expected);break;}
       catch(error){
         if(!corrections.length||entry.turns.length>=3)throw error;
         entry.turns.at(-1).mismatch=error.message;
-        result=await turn(page,config,id,{text:corrections.shift()},entry);first=undefined;continue;
+        result=await turn(page,config,id,{text:corrections.shift()},entry,fixture.files);first=undefined;continue;
       }
     }
     if(entry.turns.length>=3)throw Error('No verified revision in three requests. '+(result.reply?.text??''));
     const awaitingConfirmation=result.reply?.dimensionReview?.state==='pending';
-    const action=awaitingConfirmation&&!clarified[0]?.text?{button:'Да, построить'}:clarified.shift();
+    const action=clarified.length?clarified.shift():awaitingConfirmation?{button:'Да, построить'}:undefined;
     if(!action)throw Error('Unresolved question: '+(result.reply?.text??''));
-    result=await turn(page,config,id,action,entry);
+    if(action.button==='Да, построить')assert.ok(awaitingConfirmation,'There is no pending card to confirm.');
+    result=await turn(page,config,id,{...action,...(action.button==='Да, построить'&&{confirmation:result.reply.dimensionReview})},entry,fixture.files);
   }
   assert.ok(first&&entry.measured,'No verified first model.');
   entry.requestsToVerified=entry.turns.length;
@@ -169,19 +261,18 @@ export async function exerciseReference(page,config,fixture,entry,{existing}={})
     await view.locator('canvas').first().waitFor({timeout:60000});await page.getByRole('button',{name:'Спереди',exact:true}).click();
     await sleep(350);await view.screenshot({path:join(dir,'front.png')});
   }
-  const history=new Map([[result.rev.bazis.url,result.native]]);
   let prior=first.scene;
   for(const edit of existing?[]:(fixture.edits??[])) {
-    result=await turn(page,config,id,{text:edit.text},entry);
+    result=await turn(page,config,id,{text:edit.text},entry,fixture.files);
     assert.ok(result.rev,'The edit did not publish a new revision.');
     const file=await capture(page,config,result,join(dir,'revision-'+result.rev.number));
+    await preserveHistory(page,config,result,history);
     const metric=entry.turns.at(-1);
     metric.edit=verifyReferenceEvidence(file.scene,edit.expected);
     metric.scope=verifyScopedEdit(prior,file.scene,edit.allowed);
     if(edit.local){assert.equal(metric.calls.length,0,'Numeric or unambiguous material edit called a model.');assert.ok(metric.ms<=5000,'Local edit took '+metric.ms+' ms.');}
     if(edit.replyItems)assert.ok((metric.reply??'').trim().split(/\n+/u).length<=edit.replyItems+1,'The edit reply contains unrelated paragraphs.');
-    for(const [url,bytes] of history)assert.ok((await(await get(page,config.base,url)).body()).equals(bytes),'An archived B3D was rewritten.');
-    history.set(result.rev.bazis.url,result.native);prior=file.scene;
+    prior=file.scene;
   }
   entry.status='passed';await config.record();
 }

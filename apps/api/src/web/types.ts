@@ -15,6 +15,7 @@ export type Scene = Compiled['scene'];
 export type Estimate = Compiled['estimate'];
 export type ImageMime = 'image/jpeg' | 'image/png';
 export type TurnFailure = { code: string; stage: import('@bazis/web-model').WebStage; retryable: boolean;
+  operation?:string; issue?:string; field?:string;
   completedStages?: import('@bazis/web-model').WebStage[] };
 export type DimensionPrompt = {missing: ('width' | 'height' | 'depth' | 'elevation' | 'handleLength')[]; canEstimate: boolean};
 export type { WebActivity, WebStage as ActivityStage } from '@bazis/web-model';

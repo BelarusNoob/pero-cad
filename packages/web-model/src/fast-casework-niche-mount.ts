@@ -3,7 +3,7 @@ import { estimatePhotoFloorBand, unverifiedPhotoPlinth } from './fast-appearance
 import type { FastCaseworkView } from './fast-casework.js';
 import type { FastPerception } from './fast-perception.js';
 import { modelError, type Scene, type ScenePanel, type WebSpec } from './spec.js';
-import { readCaseworkMountDatum } from './casework-mount-datum.js';
+import { explicitCasterSupport, readCaseworkMountDatum } from './casework-mount-datum.js';
 
 type Block = FastPerception['blocks'][number];
 type Support = NonNullable<Block['mounting']>['support'];
@@ -15,8 +15,7 @@ const wall = new RegExp(String.raw`\b(?:wall-mounted|floating)\b|(?:навесн
 const floor = /(?:издели|шкаф|корпус|тумб|секци)\p{L}*[^.!?\n]{0,46}(?:стоит|устанавлива\p{L}*)\s+(?:прямо\s+)?на\s+полу|напольн\p{L}*\s+(?:шкаф|тумб|корпус)|не\s+висит\s+над\s+полом|\b(?:floor-standing|floor-mounted)\b/iu;
 const plinthSupport = /(?:опира\p{L}*|сто\p{L}*)\s+на\s+цокол|(?:шкаф|корпус|тумб)\p{L}*\s+на\s+цокол/iu;
 const legSupport = /(?:опира\p{L}*|стоит|постав\p{L}*)\s+на\s+ножк|(?:шкаф|корпус|тумб|комод|издели)\p{L}*\s+на\s+(?:четыр[её]х\s+)?ножк|(?:сдела\p{L}*|добав\p{L}*|нужн\p{L}*)\s+(?:отдельн\p{L}*\s+)?ножк/iu;
-const casterSupport=/(?:на\s+кол[её]с|роликов\p{L}*\s+опор|\bon\s+casters?\b)/iu;
-const noCaster=/(?:без|убери|не\s+добавляй)\s+кол[её]с/iu;
+const noCaster=/(?:без|убери|не\s+добавляй)\s+(?:кол[её]с|ролик)/iu;
 const noLegs = /без\s+(?:(?:цокол\p{L}*)\s*(?:,|и)\s*)?нож(?:ек|к\p{L}*)|(?:убери|не\s+(?:добавляй|делай|нужны))\s+ножк/iu;
 const literalLeg = /(?:высот\p{L}*\s+нож(?:ек|к\p{L}*)|нож(?:ек|к\p{L}*)(?:\s+высотой)?)\s*[:=—–-]?\s*(\d+(?:[.,]\d+)?)\s*(мм|см|м|mm|cm)(?!\p{L})/iu;
 const noPlinth = /без\s+(?:(?:ножек|опор)\s*(?:,|и)\s*)?цокол|(?:цокол\p{L}*\s+нет|убери\s+цоколь)/iu;
@@ -37,7 +36,7 @@ function lengthFrom(line: string, ...patterns: RegExp[]) {
 }
 
 function authoredSupport(line: string): Support | undefined {
-  if(casterSupport.test(line)&&!noCaster.test(line))return 'legs';
+  if(explicitCasterSupport(line)&&!noCaster.test(line))return 'legs';
   if (!noLegs.test(line) && (legSupport.test(line) || lengthFrom(line,literalLeg)!==undefined)) return 'legs';
   if (plinthSupport.test(line)) return 'plinth';
   if (floor.test(line)) return 'floor';
@@ -80,7 +79,7 @@ export function resolvePhotoMount(block: Block, heightMm: number, lines: readonl
   const suppressPlinth = plinthDirective!==undefined && noPlinth.test(plinthDirective);
   const base = { suppressPlinth, ...(!suppressPlinth && plinthMm !== undefined && { plinthMm }) };
   if (support==='legs') {
-    const casters=(mount?.casters||quoted.some(line=>casterSupport.test(line)))&&!quoted.some(line=>noCaster.test(line));
+    const casters=(mount?.casters||quoted.some(explicitCasterSupport))&&!quoted.some(line=>noCaster.test(line));
     const literal = newest.map(line=>lengthFrom(line,literalLeg)).find(mm=>mm!==undefined) ?? exact;
     const visual = observedClearance(block,heightMm,!bodyOnlyHeight);
     const height = literal ?? visual ?? Math.min(120,Math.max(25,Math.round(heightMm*.1/5)*5));

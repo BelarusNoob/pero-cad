@@ -303,6 +303,13 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     return store.lastProviderOutcomes(session.owner_key);
   });
 
+  app.get('/generation-metrics',async request=>{
+    const session=await currentSession(request);
+    if(!session)throw new WebError(401,'Войдите по ключу приглашения.');
+    if(session.invite_hash===null)throw new WebError(403,'Статистика проектирования доступна сотрудникам.');
+    return {firstRequests:await store.firstRequestMetrics(session.owner_key)};
+  });
+
   app.get('/projects', async (request) => {
     const owner = await requireSession(request);
     return { projects: await store.listProjects(owner) };

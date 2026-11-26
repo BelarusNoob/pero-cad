@@ -53,7 +53,10 @@ function photoMeasurements(perception: PartitionPerception, envelope: { width: D
     const view = channels.find(item => item.image === sample.image);
     if (!view) return [];
     const projected = frontalPhotoSize(view);
-    if (!projected || view.framing === 'partial' || Math.abs(sample.to[1] - sample.from[1]) > (sample.to[0] - sample.from[0]) * .32) return [];
+    const horizontal = sample.to[0] - sample.from[0];
+    const pattern = perception.partition.pixelPattern;
+    if (!projected || view.framing === 'partial' || Math.abs(sample.to[1] - sample.from[1]) > horizontal * .32 ||
+        id === 'slatWidth' && pattern?.image === sample.image && horizontal >= pattern.pitchPx) return [];
     if (view.framing === 'full') {
       const unit = rectifyPhotoQuad(view.quad);
       const a = unit?.(sample.from), b = unit?.(sample.to);
@@ -75,8 +78,9 @@ function profileDimension(id: ProfileId, perception: PartitionPerception, option
     note.measured.filter(item => partName(item.label) === id).map(item => item.mm))]);
   if (signed) return { id, label: labels[id], valueMm: signed, source: 'measured', basis: 'Буквальный размер в приложенной спецификации или чертеже.' };
   const pixels = perception.partition.pixelPattern;
-  if (pixels?.completeHeight && id !== 'slatWidth') {
-    const dots = id === 'slatPitch' ? pixels.pitchPx : pixels.beadDiameterPx;
+  const dots = !pixels?.completeHeight ? undefined : id === 'slatWidth' ? pixels.slatWidthPx :
+    id === 'slatPitch' ? pixels.pitchPx : pixels.beadDiameterPx;
+  if (pixels && dots !== undefined) {
     const valueMm = nominal(dots * envelope.height.valueMm / pixels.heightPx);
     return { id, label: labels[id], valueMm, source: 'estimated',
       basis: 'Пиксельный рисунок крупного плана №' + pixels.image + ' при принятой высоте перегородки.',

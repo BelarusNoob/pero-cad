@@ -21,6 +21,7 @@ export function observationCheckpoint(request: ModelCall, stage: string, modelId
   function valid(answer: ProviderMessage) {
     try {
       if (request.outputValidator) return request.outputValidator.validate(answer);
+      if (request.validateToolResult) return request.validateToolResult(answer);
       const command = answer.tool_calls?.[0];
       return answer.tool_calls?.length === 1 && !!command && command.function.name === operation &&
         commandMatchesReceiptSchema(tool, command.function.arguments);

@@ -6,6 +6,8 @@ import type { ProviderMessage } from './go.js';
 import type { StepContext } from './model-steps.js';
 import { imageContent } from './reference-context.js';
 import { rectifyMeasuredFace } from './facade-line-plane.js';
+import { isPhotoQuad, type PhotoQuad } from './photo-dimension-perception.js';
+import { refineOpenShelfPhoto } from './open-shelving-optics.js';
 import { explicitEnvelope } from './dimensions.js';
 import { compileFastCasework } from './fast-casework.js';
 import type { FastSources } from './fast-sources.js';
@@ -17,7 +19,7 @@ const units=z.number().min(1).max(40).int();
 const coord=z.number().min(0).max(1000);
 const detailSchema=z.object({
   rows:z.array(z.object({cells:units, lower:coord, widths:z.array(z.number().positive()).optional()})).min(1).max(40),
-  thickness:z.object({side:coord,top:coord,shelf:coord,divider:coord,plinth:coord}).partial().optional(),
+  thickness:z.object({side:coord,top:coord,shelf:coord,divider:coord,plinth:coord,plinthSetback:coord}).partial().optional(),
   back:z.enum(['panel','open','unknown']).catch('unknown'), tone:z.enum(['dark','light-wood','natural-wood','white','other']).catch('other'),
 });
 function unwrap(v:unknown):unknown {
@@ -38,13 +40,17 @@ export function readShelfRows(answer:ProviderMessage):OpenShelving|undefined {
     const d=detailSchema.parse({...raw,rows:records});
     const end=d.rows.at(-1)!.lower, scale=end<=1?1:end<=100 && end>=95?100:1000;
     // Optional stock thickness estimates may be absent or ambiguous. The CAD material supplies a nominal thickness.
-    const thickness=(n?:number,maximum=.15)=>n!==undefined && n/scale<=maximum ? n/scale : 0;
+    const thickness=(n?:number,maximum=.15)=>{
+      const fraction=n===undefined?0:n<1?n:n/scale;
+      return fraction<=maximum?fraction:0;
+    };
     return openShelvingSchema.parse({rows:d.rows.map((row,i)=>{
       let spans=row.widths?.length===row.cells?row.widths:Array(row.cells).fill(1) as number[];
       const sum=spans.reduce((a,b)=>a+b,0);let prefix=0;
       return { bottom:i===d.rows.length-1?1:row.lower/scale,dividers:spans.slice(0,-1).map(w=>(prefix+=w)/sum)};
     }),sideFraction:thickness(d.thickness?.side,.22),endFraction:thickness(d.thickness?.top,.22),shelfFraction:thickness(d.thickness?.shelf),
       verticalFraction:thickness(d.thickness?.divider),baseFraction:thickness(d.thickness?.plinth,.25),tone:d.tone??'other',
+      ...(d.thickness?.plinthSetback!==undefined && {baseSetbackFraction:thickness(d.thickness.plinthSetback,.35)}),
       back:d.back!=='open',backObserved:d.back==='open'||d.back==='panel'});
   } catch { return; }
 }
@@ -55,17 +61,54 @@ export function needsOpenShelfReading(layout:FastPerception) {
     block.faces.some(f=>(f.count??1)>1) && !layout.accessories.some(a=>['seat','slats','hooks','mirror','light'].includes(a.kind));
 }
 
+/** Optical coordinates refer to the uploaded frame, including its actual pixel dimensions. */
+export function normalizedShelfQuad(value:unknown,size:{width:number;height:number},space?:unknown):PhotoQuad|undefined {
+  const point=z.tuple([z.number().finite().nonnegative(),z.number().finite().nonnegative()]);
+  const unpacked=unwrap(value);
+  const object=unpacked&&typeof unpacked==='object'&&!Array.isArray(unpacked)?unpacked as Record<string,unknown>:undefined;
+  const corners=object?['topLeft','topRight','bottomRight','bottomLeft'].map(name=>
+    object[name]??object[name.replace(/[A-Z]/gu,letter=>'_'+letter.toLowerCase())]):unpacked;
+  const points=Array.isArray(corners)?corners.map(p=>p&&typeof p==='object'&&'x' in p&&'y' in p?[p.x,p.y]:p):corners;
+  const quad=z.tuple([point,point,point,point]).safeParse(points);
+  if(!quad.success||size.width<=0||size.height<=0)return;
+  const pixels=space==='pixels'||space==='native'||space==='px'||
+    (space!=='normalized'&&quad.data.some(p=>p.some(n=>n>1000)));
+  const normalized=quad.data.map(([x,y]):[number,number]=>pixels?[1000*x/size.width,1000*y/size.height]:[x,y]) as PhotoQuad;
+  const [a,b,c,d]=normalized;
+  if(normalized.some(p=>p.some(n=>n>1000))||!isPhotoQuad(normalized)||
+    b[0]<=a[0]||c[0]<=d[0]||d[1]<=a[1]||c[1]<=b[1]||
+    (b[0]+c[0]-a[0]-d[0])*.5<90||(c[1]+d[1]-a[1]-b[1])*.5<65)return;
+  return normalized;
+}
+
+type RecordValue = Record<string,unknown>;
+const objectRecord = (value:unknown):RecordValue|undefined =>
+  value&&typeof value==='object'&&!Array.isArray(value)?value as RecordValue:undefined;
+
+export function locateShelfFront(raw:RecordValue,size:{width:number;height:number}) {
+  const enclosing=[raw,...['front','frontFace','front_face','body','carcass','unit','overview','frame','product']
+    .flatMap(field=>{const child=objectRecord(raw[field]);return child?[child]:[];})];
+  for(const section of enclosing){
+    const space=section.coordinateSpace??section.units??raw.coordinateSpace??raw.units;
+    for(const candidate of [section.frontQuad,section.front_quad,section.quad]){
+      const normalized=normalizedShelfQuad(candidate,size,space);
+      if(normalized)return normalized;
+    }
+  }
+}
+
 export async function readOpenShelfStructure(input:WebTurnInput,layout:FastPerception,ctx:StepContext,
   frontQuad?:[number,number][],size?:{width:number;height:number}, observedBacking?:'panel'|'through'|'unclear'):Promise<FastPerception> {
   const image=input.images[layout.visualImage-1]; if(!image)return layout;
-  const normalized=frontQuad&&size?frontQuad.map(([x,y]):[number,number]=>[x/size.width*1000,y/size.height*1000]):undefined;
-  const crop=normalized && await rectifyMeasuredFace(Buffer.from(image.data,'base64'),normalized);
+  const normalized=frontQuad&&size?normalizedShelfQuad(frontQuad,size,'pixels'):undefined;
+  const original=normalized&&Buffer.from(image.data,'base64');
+  const crop=normalized&&original&&await rectifyMeasuredFace(original,normalized).catch(()=>undefined);
   const system='Рассмотри конструкцию открытого стеллажа на общем изображении и фрагменте. Сверху вниз считай только настоящие горизонтальные полки. '+
     'В каждом ярусе считай все физические открытые ячейки между стойками, включая пустые и заполненные вещами. Корешки книг, коробки и предметы внутри — содержимое ячеек. '+
     'Высоту и ширину сравнивай в плоскости передних торцов с поправкой на перспективу. Верни один короткий JSON. '+
     'rows — сверху вниз, для каждого {cells: число ячеек, lower: отметка середины нижней полки в тысячных чистой высоты сверху (у последнего ряда 1000), widths?: относительные ширины ячеек, только при явно неравных ширинах}. '+
     'thickness: {side,top,shelf,divider,plinth} — видимые толщина внешней боковины и вертикальной стойки в тысячных ширины, '+
-    'толщина верха, внутренней полки и высота цоколя в тысячных высоты. При отсутствии цоколя 0. '+
+    'толщина верха, внутренней полки и высота цоколя в тысячных высоты. При отсутствии цоколя 0. Только если у цоколя видна ступенька в глубину, укажи plinthSetback в тысячных глубины. '+
     'back=panel, если за содержимым видна сплошная задняя поверхность изделия; open только если сквозь открытые ячейки действительно просматривается комната; иначе unknown. tone: dark|light-wood|natural-wood|white|other.';
   ctx.report?.({stage:'detail',title:'Различаю полки и вертикальные стойки открытых ячеек'});
   const messages=[{role:'system',content:system},{role:'user',content:[{type:'text',text:input.text}, imageContent(image),
@@ -75,20 +118,28 @@ export async function readOpenShelfStructure(input:WebTurnInput,layout:FastPerce
       outputValidator:{operation:'furniture_read_open_shelves',validate:m=>!!readShelfRows(m)}},'detail','split');
   let answer:ProviderMessage;
   try{answer=await request(false);}catch(e){if(!isProviderError(e)||e.code!=='MODEL_INVALID')throw e;answer=await request(true);}
-  const shelfGrid=readShelfRows(answer); if(!shelfGrid)throw Error('Не удалось установить расположение полок.');
+  const estimated=readShelfRows(answer); if(!estimated)throw Error('Не удалось установить расположение полок.');
+  const measured=normalized&&original&&await refineOpenShelfPhoto(original,normalized,estimated).catch(()=>undefined);
+  const shelfGrid=measured?.grid??estimated;
   if(!shelfGrid.back && observedBacking && observedBacking!=='through'){
     shelfGrid.back=true;
     shelfGrid.backObserved=observedBacking==='panel';
   }
-  const first=layout.blocks[0];
+  const first=layout.blocks[0], bbox=measured?boundsOfQuad(measured.quad):first.bbox;
   const faces:Face[]=[];
   let top=0;
   for(const row of shelfGrid.rows){
-    const low=top; top=row.bottom;const stops=[0,...row.dividers,1], [l,t,r,b]=first.bbox;
+    const low=top; top=row.bottom;const stops=[0,...row.dividers,1], [l,t,r,b]=bbox;
     for(let i=1;i<stops.length;i++)faces.push({kind:'open',openingCell:true,bbox:[Math.round(l+(r-l)*stops[i-1]),Math.round(t+(b-t)*low),
       Math.round(l+(r-l)*stops[i]),Math.round(t+(b-t)*top)]});
   }
-  return {...layout,blocks:[{...first,shelfGrid,faces}],accessories:layout.accessories.filter(a=>!['shelf','panel'].includes(a.kind))};
+  return {...layout,blocks:[{...first,bbox,shelfGrid,faces}],accessories:layout.accessories.filter(a=>!['shelf','panel'].includes(a.kind))};
+}
+
+function boundsOfQuad(quad:PhotoQuad):Face['bbox'] {
+  const xs=quad.map(p=>p[0]),ys=quad.map(p=>p[1]);
+  const clamp=(n:number)=>Math.min(1000,Math.max(0,Math.round(n)));
+  return [clamp(Math.min(...xs)),clamp(Math.min(...ys)),clamp(Math.max(...xs)),clamp(Math.max(...ys))];
 }
 
 /** A named shelving unit has a single low-cost overview. The second read examines the shelf edges, not movable contents. */
@@ -99,25 +150,40 @@ export async function designNamedOpenShelf(input:WebTurnInput,sources:FastSource
   if(!width||!height||!depth)return;
   const candidates=input.images.map((_,i)=>i).filter(i=>sources.roles[i]!=='specification'&&sources.roles[i]!=='detail');
   if(candidates.length!==1)return;
-  const i=candidates[0],pic=input.images[i];
+  const i=candidates[0],pic=input.images[i],size=sources.sizes[i];
   const readOverview=(m:ProviderMessage)=>{
     try {
-      const raw=JSON.parse((m.content??'').trim().replace(/^\x60\x60\x60(?:json)?\s*/iu,'').replace(/\s*\x60\x60\x60$/u,''));
-      const kind=raw.kind??raw.type;if(!['open','mixed','other'].includes(kind))return;
-      const q=z.array(z.tuple([coord,coord])).length(4).safeParse(unwrap(raw.quad));
-      const backing=['panel','through','unclear'].includes(raw.back)?raw.back as 'panel'|'through'|'unclear':'unclear';
-      return {kind,quad:q.success?q.data:undefined,backing};
+      const raw=objectRecord(unwrap(JSON.parse((m.content??'').trim().replace(/^\x60\x60\x60(?:json)?\s*/iu,'').replace(/\s*\x60\x60\x60$/u,''))));
+      if(!raw)return;
+      const kind=raw.kind??raw.type;
+      if(kind!=='open'&&kind!=='mixed'&&kind!=='other')return;
+      const quad=locateShelfFront(raw,size);
+      const back=raw.back??objectRecord(raw.body)?.back??objectRecord(raw.unit)?.backPanel;
+      const backing:'panel'|'through'|'unclear'=back==='panel'||back==='through'?back:'unclear';
+      return {kind,quad,backing};
     }catch{return;}
   };
   ctx.report?.({stage:'reference',title:'Определяю лицевую плоскость стеллажа и тип его секций'});
-  const msg=await ctx.call({session:ctx.session,deadline:ctx.deadline,tools:[],jsonObject:true,recovery:{reasoningEffort:'low'},
-    messages:[{role:'system',content:'Найди именно заказанное изделие. Верни JSON: kind="open" для открытого стеллажа, "mixed" если есть реальные дверцы/выдвижные ящики, "other" для другого изделия. Книги и коробки в ячейках являются содержимым. quad — четыре угла всей передней плоскости корпуса, сверху слева по часовой стрелке, в координатах 0..1000 всего изображения. back="through" только если сквозь заднюю сторону явно видны элементы комнаты, "panel" при видимой задней стенке, иначе "unclear".'},{role:'user',content:[{type:'text',text:input.text},imageContent(pic)]}],
-    outputValidator:{operation:'furniture_locate_shelving',validate:m=>!!readOverview(m)}},'reference','split');
+  const locate=(repair:boolean)=>ctx.call({session:ctx.session,deadline:ctx.deadline,tools:[],jsonObject:true,recovery:{reasoningEffort:'low'},
+    messages:[{role:'system',content:'Найди именно заказанное изделие. Верни единственный компактный JSON с четырьмя корневыми полями kind, quad, coordinateSpace, back. kind="open" для открытого стеллажа, "mixed" если есть реальные дверцы/выдвижные ящики, "other" для другого изделия. Книги и коробки в ячейках являются содержимым. quad — четыре пары [x,y] передних углов корпуса, сверху слева по часовой стрелке. Включи ноги или цоколь до пола, исключи крышку в глубину и задние углы. Укажи coordinateSpace="pixels" для исходной сетки. back="through" только если сквозь заднюю сторону явно видны элементы комнаты, "panel" при видимой задней стенке, иначе "unclear".'+
+      (repair?' Сверь только четыре передних угла. Для kind="open" quad обязателен в корне.':'')},
+      {role:'user',content:[{type:'text',text:input.text+'\nИсходная сетка фото: '+size.width+' × '+size.height+' пикселей.'},imageContent(pic)]}],
+    outputValidator:{operation:'furniture_locate_shelving',validate:m=>{
+      const observed=readOverview(m);
+      return !!observed&&(observed.kind!=='open'||!!observed.quad);
+    }}},'reference','split');
+  let msg:ProviderMessage;
+  try{msg=await locate(false);}catch(error){
+    if(!isProviderError(error)||error.code!=='MODEL_INVALID')throw error;
+    try{msg=await locate(true);}catch(retry){
+      if(!isProviderError(retry)||retry.code!=='MODEL_INVALID')throw retry;
+      return;
+    }
+  }
   const overview=readOverview(msg);
   if(overview?.kind!=='open')return;
   const q=overview.quad;
-  const bbox:Face['bbox']=q?[Math.min(...q.map(p=>p[0])),Math.min(...q.map(p=>p[1])),Math.max(...q.map(p=>p[0])),Math.max(...q.map(p=>p[1]))]:[0,0,1000,1000];
-  const size=sources.sizes[i];
+  const bbox:Face['bbox']=q?boundsOfQuad(q):[0,0,1000,1000];
   const layout=await readOpenShelfStructure(input,{visualImage:i+1,sources:input.images.map((_,k)=>({image:k+1,role:k===i?'appearance':'specification'})),
     blocks:[{id:'shelving',kind:'cabinet',name:'Стеллаж',bbox,dimensions:{widthMm:width,heightMm:height,depthMm:depth},faces:[{kind:'open',bbox}]}],
     accessories:[]},ctx,q?.map(([x,y])=>[x*size.width/1000,y*size.height/1000]),size,overview.backing);

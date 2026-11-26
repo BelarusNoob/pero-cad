@@ -1,9 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { Ray, Triangle, Vector3 } from 'three';
 import { cutDrawerEdgeNotch } from '../src/drawer-edge-notch.js';
+import { compileFastCasework } from '../src/fast-casework.js';
+import type { FastPerception } from '../src/fast-perception.js';
 import { makeGlb } from '../src/glb.js';
 import { readGlbTriangles } from '../src/glb-artifact.js';
 import { addPhotoCasters } from '../src/photo-casters.js';
+import { requestedCasterFit } from '../src/photo-caster-instructions.js';
 import { compileScene } from '../src/scene.js';
 import { freePanelSchema, webSpecSchema } from '../src/spec.js';
 import { verifyB3dParts } from '../src/verify-b3d.js';
@@ -53,5 +56,63 @@ describe('Геометрия выемки и роликовых опор', () =>
     expect(scene.motions).toEqual(before.motions);
     expect(() => verifyGlbParts(makeGlb(scene), scene)).not.toThrow();
     if (hasB3dExporter) expect(() => verifyB3dParts(exportB3dBytesForTest(scene), scene)).not.toThrow();
+  });
+
+  it('собирает одинаковые кожухи с разными поворотами шин и держит площадки на физическом дне',()=>{
+    const spec=webSpecSchema.parse({version:1,name:'Передвижной корпус',modules:[{id:'body',name:'Корпус',width:388,height:605,depth:500,y:75,yaw:90}]});
+    const before=compileScene(spec),profile={diameterMm:52,treadWidthMm:32,trailMm:17,plateWidthMm:40,
+      axleSpanMm:42,coverInsetMm:1.8,cap:{radiusMm:22,projectionMm:2.2}};
+    const measured={profile,frontAxles:[{xMm:34,zMm:27,directionDeg:-39},{xMm:340,zMm:29,directionDeg:12}] as const};
+    const mounted=addPhotoCasters(spec,before,[{moduleId:'body',height:75,measured}]);
+    const after=compileScene(mounted),glb=makeGlb(after);
+    const covers=after.solids!.filter(part=>part.name.startsWith('Дуговой кожух'));
+    const treads=after.solids!.filter(part=>part.materialId==='component-caster-tread');
+    expect(covers).toHaveLength(4);
+    expect(covers[0].geometry).toEqual(covers[1].geometry);
+    expect(covers.every(part=>part.geometry.kind==='extrusion'&&part.geometry.height<profile.axleSpanMm)).toBe(true);
+    expect(covers[0].frame.rotation).not.toEqual(covers[1].frame.rotation);
+    expect(treads).toHaveLength(8);
+    expect(treads.every(part=>part.geometry.kind==='turned'&&Math.abs(part.min[1])<.001&&Math.abs(part.max[1]-52)<.001)).toBe(true);
+    const axles=after.solids!.filter(part=>part.name==='Ось колёс роликовой опоры');
+    const carriers=after.solids!.filter(part=>part.name==='Опора оси роликовой опоры');
+    expect(axles).toHaveLength(4);
+    expect(carriers).toHaveLength(4);
+    expect(axles[0].frame.rotation).toEqual(treads[0].frame.rotation);
+    expect(carriers.every(part=>part.geometry.kind==='extrusion'&&part.geometry.contours.length===2&&part.min[1]>0)).toBe(true);
+    expect(after.solids!.filter(part=>part.name.startsWith('Монтажная пластина')).every(part=>Math.abs(part.max[1]-75)<.001)).toBe(true);
+    expect(after.panels).toEqual(before.panels);
+    verifyGlbParts(glb,after);
+    if(hasB3dExporter)verifyB3dParts(exportB3dBytesForTest(after),after);
+    const unsupported={...measured,frontAxles:[{xMm:5,zMm:10,directionDeg:-10},measured.frontAxles[1]] as const};
+    expect(()=>addPhotoCasters(spec,before,[{moduleId:'body',height:75,measured:unsupported}])).toThrow(/пятно контакта/u);
+    const turned=compileScene(addPhotoCasters(spec,before,[{moduleId:'body',height:75,measured:{...measured,rearDirections:[84,-60]}}]));
+    expect(turned.solids!.filter(part=>part.name.startsWith('Монтажная пластина')))
+      .toEqual(after.solids!.filter(part=>part.name.startsWith('Монтажная пластина')));
+    expect(turned.solids!.filter(part=>part.name.startsWith('Дуговой кожух')).slice(2).map(part=>part.frame))
+      .not.toEqual(covers.slice(2).map(part=>part.frame));
+  });
+
+  it('читает размеры отдельного поворотного узла и двух явно заданных осей без выдуманного положения',()=>{
+    const hardware='Ролики: диаметр 52 мм, осевая ширина шин 32 мм, вынос оси 17 мм, сторона площадки 40 мм.';
+    const axes='Передний левый ролик: X 34 мм, Z 27 мм, поворот −39°. Передний правый ролик: X 340 мм, Z 29 мм, поворот 12°.';
+    expect(requestedCasterFit(hardware)).toBeUndefined();
+    expect(requestedCasterFit(hardware+' '+axes)).toMatchObject({profile:{diameterMm:52,treadWidthMm:32,trailMm:17,plateWidthMm:40},
+      frontAxles:[{xMm:34,zMm:27,directionDeg:-39},{xMm:340,zMm:29,directionDeg:12}]});
+    expect(requestedCasterFit(hardware.slice(0,-1)+', общая осевая ширина пары 45 мм. '+axes)?.profile.axleSpanMm).toBe(45);
+    expect(requestedCasterFit(hardware.replace('52 мм','около 52 мм')+' '+axes)).toBeUndefined();
+  });
+
+  it('сверяет подписанную ширину корпуса с панелями и явно заданную полную ширину со всеми опорами',()=>{
+    const layout:FastPerception={visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{id:'body',kind:'cabinet',
+      bbox:[100,100,900,900],faces:[{kind:'drawer',bbox:[100,100,900,300]},
+        {kind:'drawer',bbox:[100,300,900,550]},{kind:'drawer',bbox:[100,550,900,900]}]}]};
+    const brief='Тумба на роликах. Размер корпуса 420 × 630 × 500 мм. Низ на высоте 70 мм. Фасады вкладные. '+
+      'Ролики: диаметр 50 мм, ширина шин 27 мм, вынос оси 17,5 мм, сторона площадки 37 мм. '+
+      'Передний левый ролик: X 25 мм, Z 22 мм, поворот -46°. Передний правый ролик: X 380 мм, Z 19 мм, поворот 0°.';
+    const made=compileFastCasework({layout,brief,requestText:brief,depthDatum:'closed-panels'}),scene=compileScene(made.spec);
+    expect(made.checks).toContainEqual(expect.objectContaining({label:'Ширина корпуса',actual:420}));
+    expect(scene.bounds.min[0]).toBeLessThan(-1);
+    const full=brief+' Полная ширина изделия 420 мм.';
+    expect(()=>compileFastCasework({layout,brief:full,requestText:full,depthDatum:'closed-panels'})).toThrow(/полная ширина/u);
   });
 });

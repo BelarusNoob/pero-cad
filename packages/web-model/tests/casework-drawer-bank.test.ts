@@ -7,6 +7,7 @@ import type { FastPerception } from '../src/fast-perception.js';
 import { readPhotoDimensions } from '../src/photo-dimension-perception.js';
 import { rectifyReferencePlane } from '../src/reference-detail.js';
 import { compileScene } from '../src/scene.js';
+import { modelError } from '../src/spec.js';
 
 const brief='Сделай белую тумбу по фото. Размер корпуса 420 × 640 × 510 мм.';
 const size={width:800,height:1100};
@@ -138,4 +139,22 @@ it('размещает вкладные ящики в настоящем про�
   expect(overlay.panels.filter(part=>part.role==='side-l'||part.role==='side-r').every(part=>part.min[2]>0)).toBe(true);
   expect(overlay.panels.filter(part=>part.role==='drawer-front').every(part=>part.min[0]<sides[0].max[0])).toBe(true);
   expect(overlay.bounds.max).toEqual(shape.bounds.max);
+});
+
+it('восстанавливает подтверждённое число верхних выемок на исходном фронте после ошибки разбора',async()=>{
+  const size={width:640,height:840},pixels=Buffer.alloc(size.width*size.height,180);
+  for(const y0 of [116,198,282,403,529])for(let y=y0;y<y0+16;y++)pixels.fill(22,y*size.width+274,y*size.width+353);
+  for(let y=651;y<685;y++)pixels.fill(93,y*size.width+156,y*size.width+463);
+  const source=await sharp(pixels,{raw:{...size,channels:1}}).png().toBuffer();
+  const xy=(x:number,y:number)=>[x/size.width*1000,y/size.height*1000] as const;
+  const box=(l:number,t:number,r:number,b:number):[number,number,number,number]=>[...xy(l,t),...xy(r,b)].map(Math.round) as [number,number,number,number];
+  const layout:FastPerception={visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{id:'body',kind:'cabinet',
+    bbox:box(160,100,460,700),mounting:{support:'legs',casters:true,evidence:'visual'},
+    faces:[116,248,379,511].map(y=>({kind:'drawer',bbox:box(166,y,450,y+130),pull:{kind:'recessed',form:'recess'}}))}]};
+  const call=vi.fn().mockRejectedValue(modelError('MODEL_INVALID','Рамка декодера не читается.'));
+  const corrected=await readObliqueDrawerBank({text:'Тумба на роликах. Корпус 360 × 700 × 580 мм.',current:null,history:[],
+    images:[{mimeType:'image/png',data:source.toString('base64')}]},layout,[size],{session:'optical-recovery',deadline:Infinity,call});
+  expect(call).toHaveBeenCalledTimes(1);
+  expect(corrected?.blocks[0].faces).toHaveLength(5);
+  expect(corrected?.blocks[0].faces.every(face=>face.pull?.throughNotch)).toBe(true);
 });

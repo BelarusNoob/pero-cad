@@ -71,10 +71,13 @@ export async function flatCabinetElevation(input:WebTurnInput,sources:FastSource
   const source={layout,brief,requestText:brief,views:sources.views,notes:sources.notes,depthDatum:'closed-panels' as const};
   const built=compileFastCasework(source),initial=compileScene(built.spec);
   const stocked=initial.panels.find(p=>p.role==='side-l')!,back=initial.panels.find(p=>p.role==='back')!;
-  const pulls=shapes.flatMap((s,i)=>{if(!s?.pull)return [];const leaf=proof.leaves[i],grip=s.pull;
-    const w=leaf[2]-leaf[0],h=leaf[3]-leaf[1];
-    return [{x:((grip[0]+grip[2])/2-leaf[0])/w,y:1-((grip[1]+grip[3])/2-leaf[1])/h,
-      w:(grip[2]-grip[0])/w*(dims.width!/shapes.length-4),h:(grip[3]-grip[1])/h*(dims.height!-4)}];});
+  const [left,top,right,bottom]=proof.bounds, scaleX=dims.width/(right-left), scaleY=dims.height/(bottom-top);
+  const leafWidth=dims.width/shapes.length;
+  const pulls=shapes.flatMap((s,i)=>{if(!s?.pull)return [];const grip=s.pull;
+    // Work in the common cabinet datum. Different frame or reveal widths must not stretch the grip within its leaf.
+    const worldX=((grip[0]+grip[2])/2-left)*scaleX, worldY=(bottom-(grip[1]+grip[3])/2)*scaleY;
+    return [{x:(worldX-i*leafWidth-2)/(leafWidth-4),y:(worldY-2)/(dims.height!-4),
+      w:(grip[2]-grip[0])*scaleX,h:(grip[3]-grip[1])*scaleY}];});
   if(!stocked||!back||pulls.length && pulls.length!==shapes.length)return;
   const nominal=pulls[0],vertical=nominal&&nominal.h>=nominal.w;
   const length=nominal&&Math.max(nominal.w,nominal.h),section=nominal&&Math.max(4,Math.min(22,nominal.w,nominal.h));

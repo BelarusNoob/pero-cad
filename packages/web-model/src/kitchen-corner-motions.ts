@@ -1,0 +1,131 @@
+import { rotateY, yawMatrix } from '@bazis/geometry';
+import { replaceFixedDoors } from './kitchen-revision-bank.js';
+import { compileScene } from './scene.js';
+import type { Module, Scene, ScenePanel, Vec3, WebSpec } from './spec.js';
+
+type Bounds = Pick<ScenePanel,'min'|'max'>;
+const overlap=(a:Bounds,b:Bounds,axis:number)=>Math.min(a.max[axis],b.max[axis])-Math.max(a.min[axis],b.min[axis]);
+const allParts=(scene:Scene)=>[...scene.panels,...scene.solids??[]];
+
+function localBounds(part:Bounds,module:Module):Bounds {
+  const matrix=yawMatrix(module.yaw);
+  const reverse={c:matrix.c,s:-matrix.s};
+  const a=rotateY(part.min,reverse),b=rotateY(part.max,reverse);
+  return {min:a.map((value,i)=>Math.min(value,b[i])) as Vec3,max:a.map((value,i)=>Math.max(value,b[i])) as Vec3};
+}
+
+function fullyBlocked(leaf:ScenePanel,target:ReturnType<typeof allParts>[number],module:Module,at:number){
+  const panel=localBounds(leaf,module),blocker=localBounds(target,module);
+  const span=panel.max[0]-panel.min[0],occluded=overlap(panel,blocker,0);
+  return at<.075&&['side-l','side-r'].includes(target.role??'')&&
+    overlap(panel,blocker,1)>(panel.max[1]-panel.min[1])*.77&&occluded>span*.68&&span-occluded<120&&
+    Math.min(Math.abs(blocker.max[2]-panel.min[2]),Math.abs(blocker.min[2]-panel.max[2]))<=1;
+}
+
+function splitCornerFronts(spec:WebSpec,scene:Scene,owner:Module,leaves:ScenePanel[],blocked:ReadonlySet<string>,level:number){
+  const next=structuredClone(spec);
+  const originalIds=new Set(next.panels.map(panel=>panel.id));
+  replaceFixedDoors(next,[owner.id],scene);
+  const fixed=next.panels.filter(panel=>!originalIds.has(panel.id));
+  for(const [i,panel] of fixed.entries()){
+    const leaf=leaves[i],hinge=scene.motions?.flatMap(motion=>motion.tracks).find(track=>
+      track.type==='hinge'&&track.partIds.length===1&&track.partIds[0]===leaf.id);
+    if(hinge?.type!=='hinge'||Math.abs(hinge.axis[1])<.999)return;
+    const wasBlocked=blocked.has(leaf.id),y=wasBlocked?level+2:leaf.min[1];
+    const movable=wasBlocked?{...panel,id:panel.id+'-upper',y,vSize:leaf.max[1]-y}:panel;
+    movable.role='front';movable.name=wasBlocked?`Верхний фасад · ${owner.name}`.slice(0,140):leaf.name;
+    if(wasBlocked){panel.vSize=level-2-panel.y;next.panels.push(movable);}
+    (next.motions??=[]).push({id:movable.id,label:movable.name,kind:'door',base:0,
+      tracks:[{...hinge,pivot:[hinge.pivot[0],y,hinge.pivot[2]],partIds:[movable.id+'/panel']}]});
+  }
+  return next;
+}
+
+/** Choose a working swing for unassigned tall doors where a perpendicular lower run meets them. */
+export function resolveKitchenCornerMotions(source:WebSpec) {
+  let spec=source,scene=compileScene(spec);
+  const notes:string[]=[];
+  for(const {motionId} of scene.motionWarnings??[]){
+    const warning=scene.motionWarnings?.find(item=>item.motionId===motionId);
+    if(!warning)continue;
+    const leaf=scene.panels.find(part=>part.id===warning.partId),target=allParts(scene).find(part=>part.id===warning.againstId);
+    const motion=scene.motions?.find(item=>item.id===motionId);
+    const leafOwner=spec.modules.find(module=>module.id===leaf?.moduleId);
+    const targetOwner=spec.modules.find(module=>module.id===target?.moduleId);
+    const track=motion?.tracks[0];
+    if(!leaf||!target||!leafOwner||!targetOwner||leaf.role!=='front'||leafOwner.kitchenRow?.kind!=='tall'||
+      targetOwner.kitchenRow?.kind!=='lower'||(leafOwner.yaw-targetOwner.yaw)%180===0||
+      motion?.kind!=='door'||motion.base||motion.tracks.length!==1||track?.type!=='hinge'||Math.abs(track.axis[1])<.999||
+      motion.requiresOpen?.length||leafOwner.hingeSides?.length||leafOwner.doorAngle!==undefined||!leafOwner.doors||
+      leafOwner.frontHandle||leafOwner.frontMilling||leaf.holes.length||leaf.bend||leaf.milling?.length)continue;
+    const closed=localBounds(leaf,leafOwner), blocker=localBounds(target,leafOwner);
+    const lower=overlap(closed,blocker,1),width=closed.max[0]-closed.min[0];
+    if(lower<=.2)continue;
+    const previous=new Set(scene.motionWarnings?.map(item=>item.motionId));
+    const accept=(candidate:WebSpec)=>{
+      const result=compileScene(candidate);
+      if(result.motionWarnings?.some(item=>item.motionId===motionId||!previous.has(item.motionId)))return false;
+      spec=candidate;scene=result;return true;
+    };
+    const declaredIndex=spec.motions?.findIndex(item=>item.id===motionId||item.tracks.some(t=>t.partIds.includes(leaf.id)))??-1;
+    if(declaredIndex>=0){
+      const hasCoffeeFollower=scene.motions?.some(item=>item.kind==='drawer'&&item.requiresOpen?.includes(motionId)&&
+        item.tracks.some(t=>scene.solids?.some(part=>part.role==='appliance-envelope'&&t.partIds.includes(part.id)&&/кофе|coffee/iu.test(part.name))));
+      const degrees=Math.floor((Math.abs(track.angleDegrees)*warning.at-3)/5)*5;
+      if(hasCoffeeFollower&&degrees>=90&&degrees<Math.abs(track.angleDegrees)){
+        const folded=structuredClone(spec),swing=folded.motions![declaredIndex].tracks[0];
+        if(swing.type==='hinge')swing.angleDegrees=degrees*Math.sign(track.angleDegrees);
+        if(accept(folded))notes.push(`У створки перед кофемашиной предусмотрен ограничитель ${degrees}°. Полка выдвигается после открытия створки.`);
+      }
+      continue;
+    }
+    const leaves=scene.panels.filter(part=>part.moduleId===leafOwner.id&&part.role==='front');
+    const blockedReturn=leaves.length===leafOwner.doors&&leaves.every(part=>{
+      const hit=scene.motionWarnings?.find(item=>item.partId===part.id);
+      const obstacle=hit&&allParts(scene).find(item=>item.id===hit.againstId);
+      return hit&&obstacle?.moduleId===targetOwner.id&&!part.milling?.length&&!part.holes.length&&fullyBlocked(part,obstacle,leafOwner,hit.at);
+    });
+    if(blockedReturn){
+      const candidate=structuredClone(spec);
+      replaceFixedDoors(candidate,[leafOwner.id],scene);
+      if(accept(candidate))notes.push(`«${leafOwner.name}» за стыком рядов закрыт неподвижной панелью. Соседний нижний шкаф перекрывает её ход.`);
+      continue;
+    }
+    const cut=targetOwner.y+targetOwner.height;
+    const split=leaves.filter(part=>{
+      const hit=scene.motionWarnings?.find(item=>item.partId===part.id&&item.againstId===warning.againstId);
+      const physical=localBounds(part,leafOwner),span=physical.max[0]-physical.min[0];
+      return hit&&hit.at<.105&&['side-l','side-r'].includes(target.role??'')&&overlap(physical,blocker,0)>Math.max(10,span*.10)&&
+        part.min[1]+270<cut&&part.max[1]-cut>250&&!part.milling?.length&&!part.bend&&!part.holes.length&&
+        Math.abs(blocker.max[2]-physical.min[2])<=1;
+    });
+    if(split.some(part=>part.id===leaf.id)&&leaves.length===leafOwner.doors){
+      const candidate=splitCornerFronts(spec,scene,leafOwner,leaves,new Set(split.map(part=>part.id)),cut);
+      if(candidate&&accept(candidate))notes.push(`Нижняя часть «${leafOwner.name}» за примыканием — глухой возврат. Выше соседней столешницы сохранены открывающиеся створки.`);
+      continue;
+    }
+    if(leafOwner.doors!==1||width<180)continue;
+    const naturalHand=localBounds({min:track.pivot,max:track.pivot},leafOwner).min[0]<=closed.min[0]+1?'left':'right';
+    const hand=naturalHand==='left'?'right':'left';
+    const turned=structuredClone(spec);
+    turned.modules.find(module=>module.id===leafOwner.id)!.hingeSides=[hand];
+    if(accept(turned)){
+      notes.push(`Для фасада «${leafOwner.name}» выбрана сторона петель со свободным ходом ${Math.abs(track.angleDegrees)}°.`);
+      continue;
+    }
+    const near=allParts(scene).filter(part=>part.moduleId===targetOwner.id&&overlap(leaf,part,1)>.2&&
+      ['side-l','side-r','front','handle','countertop','back'].includes(part.role??'')).map(part=>localBounds(part,leafOwner));
+    if(!near.length)continue;
+    const left=(blocker.min[0]+blocker.max[0])/2<(closed.min[0]+closed.max[0])/2;
+    const clearance=left?Math.max(...near.map(part=>part.max[0]))+4-closed.min[0]:
+      closed.max[0]-Math.min(...near.map(part=>part.min[0]))+4;
+    if(clearance<2||clearance>Math.min(48,width*.085))continue;
+    turned.modules.find(module=>module.id===leafOwner.id)!.hingeSides=[left?'right':'left'];
+    const adjusted=Math.round((width-clearance)*10)/10;
+    const positiveWidth=leafOwner.yaw===0||leafOwner.yaw===270;
+    (turned.objectEdits??=[]).push({action:'resizePanel',target:{kind:'part',id:leaf.id},
+      size:leaf.plane==='xy'?{u:adjusted}:{v:adjusted},anchor:left===positiveWidth?'max':'min'});
+    if(accept(turned))notes.push(`Для фасада «${leafOwner.name}» оставлен торцевой зазор ${Math.round(clearance*10)/10} мм с учётом ручек соседнего ряда. Свободный ход ${Math.abs(track.angleDegrees)}°.`);
+  }
+  return {spec,scene,notes};
+}

@@ -446,7 +446,15 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   if(photograph && !views.length) {
     refineOpenBayBoundary(layout,p);
     completePhotographicCasework(layout,p,brief,notes);
-    registerSeatedCabinet(layout,p,(...args)=>strongest(p,...args),(...args)=>seam(p,...args),brief,notes);
+    const register=()=>registerSeatedCabinet(layout,p,(...args)=>strongest(p,...args),(...args)=>seam(p,...args),brief,notes);
+    register();
+    const [block]=layout.blocks;
+    if(layout.blocks.length===1&&!block.photoFrontAspect&&layout.accessories.some(item=>item.parentId===block.id&&item.kind==='seat')){
+      const previous=block.faces.filter(face=>face.kind==='door').map(face=>face.bbox.join(',')).join('|');
+      refinePairedEdgePulls(block,p,brief);
+      const revised=block.faces.filter(face=>face.kind==='door').map(face=>face.bbox.join(',')).join('|');
+      if(previous!==revised)register();
+    }
   }
   groupByDrawing(layout,views);
   const ordered=[...layout.blocks].sort((a,b)=>a.bbox[0]-b.bbox[0]);

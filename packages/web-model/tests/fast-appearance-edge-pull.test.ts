@@ -83,6 +83,20 @@ it('проверяет смежные кромки при общем упоми�
 const directBrief = 'У дверей фрезерованные захваты.';
 const mixedBrief = 'У дверей ручки фрезерованные или открывание от нажатия.';
 
+it('восстанавливает стык двух неравномерно размеченных створок по единственной общей выборке', async () => {
+  const raw=observation(false), [left,right]=raw.blocks[0].faces;
+  left.bbox=normalize([65,30,325,468]);
+  right.bbox=normalize([325,30,411,468]);
+  left.pull=right.pull={kind:'bar',form:'projecting',bbox:normalize([319,340,330,468])};
+  const actual=await refineFacadeLayout(raw,await photograph('continuous'),[],[],mixedBrief);
+  const [l,r]=actual.blocks[0].faces;
+  expect(Math.abs(l.bbox[2]-500)).toBeLessThan(8);
+  expect(r.bbox[0]).toBe(l.bbox[2]);
+  expect([l.pull?.openEdge,r.pull?.openEdge]).toEqual(['right','left']);
+  const unsupported=await refineFacadeLayout(raw,await photograph('seam'),[],[],mixedBrief);
+  expect(unsupported.blocks[0].faces.every(face=>face.pull?.milling!=='edge-open')).toBe(true);
+});
+
 it.each([directBrief,mixedBrief])('измеряет стык даже после исчезновения противоречивого обозначения: %s', async brief => {
   const raw=observation(false),[left,right]=raw.blocks[0].faces;
   left.pull={kind:'push'};

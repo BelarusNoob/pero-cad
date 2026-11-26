@@ -4,12 +4,15 @@ import type * as OpenCV from '@techstark/opencv-js';
 
 const require=createRequire(import.meta.url);
 let ready: Promise<{cv:typeof OpenCV}>|undefined;
-function openCv() {
-  return ready??=new Promise(resolve=>{
-    const cv=require('@techstark/opencv-js') as typeof OpenCV & {onRuntimeInitialized:()=>void};
-    if(typeof cv.Mat==='function')resolve({cv});
-    else cv.onRuntimeInitialized=()=>resolve({cv});
-  });
+export function openCv() {
+  if(!ready)ready=new Promise<{cv:typeof OpenCV}>((resolve,reject)=>{
+    const cv=require('@techstark/opencv-js') as typeof OpenCV & {onRuntimeInitialized:()=>void;onAbort?:(reason:unknown)=>void};
+    if(typeof cv.Mat==='function'){resolve({cv});return;}
+    const timer=setTimeout(()=>reject(Error('OpenCV initialization timed out.')),5000);
+    cv.onAbort=()=>{clearTimeout(timer);reject(Error('OpenCV could not initialize.'));};
+    cv.onRuntimeInitialized=()=>{clearTimeout(timer);resolve({cv});};
+  }).catch(error=>{ready=undefined;throw error;});
+  return ready;
 }
 type Point=[number,number];
 type Line={l:number;r:number;y:number;slope:number;len:number};
@@ -51,7 +54,9 @@ export async function rectifyMeasuredFace(image:Buffer,normalized:Point[]) {
 /** Find the physical front plane inside the wider silhouette of an obliquely photographed carcase. */
 export async function facadeLinePlanes(image:Buffer, sourceBox:readonly number[], sourceSize:{width:number;height:number},
   guide?:Point[]):Promise<Point[][]> {
-  const {cv}=await openCv();
+  const initialized=await openCv().catch(()=>undefined);
+  if(!initialized)return [];
+  const {cv}=initialized;
   const raw=await sharp(image,{limitInputPixels:40_000_000}).rotate().resize({width:1000,height:1000,fit:'inside',withoutEnlargement:true})
     .greyscale().raw().toBuffer({resolveWithObject:true});
   const {width,height}=raw.info;

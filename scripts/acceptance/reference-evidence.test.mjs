@@ -5,6 +5,31 @@ import { verifyReferenceEvidence,verifyScopedEdit } from './reference-evidence.m
 const part=(id,role,min,max)=>({id,name:id,role,min,max,materialId:'board'});
 const scene=(panels,solid=[],motions=[])=>({panels,solids:solid,motions,modules:[],materials:[{id:'board',color:'#48443a',kind:'board'}]});
 
+test('requires every independent opening to be clear when the fixture specifies it',()=>{
+  const kitchen=scene([part('face','front',[0,0,0],[400,650,18])]);
+  const expected={rules:[{label:'Фасад',roles:['front'],count:1}],noMotionWarnings:true};
+  assert.equal(verifyReferenceEvidence(kitchen,expected).checks.length,1);
+  kitchen.motionWarnings=[{motionId:'test',partId:'face',againstId:'corner',at:.6,message:'Пересечение'}];
+  assert.throws(()=>verifyReferenceEvidence(kitchen,expected),/opening paths contain collisions/u);
+  assert.equal(verifyReferenceEvidence(kitchen,{rules:expected.rules}).checks.length,1);
+});
+
+test('reads both appliance centers from the same joined end on mirrored or rotated cabinet banks',()=>{
+  const expected={rules:[{label:'cabinet bank'}],features:[{type:'bank-position',label:'Equipment from window corner',
+    selector:{roles:['appliance-envelope'],name:'oven|compact'},bank:{roles:['front']},edgeAnchor:{roles:['sink']},
+    count:2,fraction:[.65,.73]}]};
+  for(const rotated of [false,true])for(const reverse of [false,true]){
+    const a=reverse?310:690,b=reverse?920:80;
+    const p=(id,role,x0,y0,x1,y1)=>part(id,role,rotated?[0,y0,x0]:[x0,y0,0],rotated?[55,y1,x1]:[x1,y1,55]);
+    const source=scene([p('glazed','front',0,1900,1000,2300)],
+      [p('oven','appliance-envelope',a-35,500,a+35,1000),p('compact','appliance-envelope',a-35,1020,a+35,1350),
+        p('sink','sink',b-25,620,b+25,920)]);
+    assert.deepEqual(verifyReferenceEvidence(source,expected).checks.at(-1).checked.map(x=>x.fraction),[.69,.69]);
+    source.solids[0]=p('oven','appliance-envelope',470,500,530,1000);
+    assert.throws(()=>verifyReferenceEvidence(source,expected),/Equipment from window corner/u);
+  }
+});
+
 test('measures the drawer pose from stored tracks and keeps the fixed parts unchanged',()=>{
   const source=scene([
     part('body','side-l',[0,0,0],[16,800,430]),

@@ -233,6 +233,23 @@ function inspectRelation(scene, feature) {
   return { distance: separation };
 }
 
+function inspectBankPosition(scene, feature) {
+  const parts=choose(scene,feature.selector);
+  interval(parts.length,feature.count,feature.label+' · количество тел');
+  const bank=span(choose(scene,feature.bank)),anchor=span(choose(scene,feature.edgeAnchor));
+  const axis=bank.size[0]>=bank.size[2]?0:2;
+  assert.ok(bank.size[axis]>60,feature.label+' · нет измеримого фасадного ряда');
+  const middle=(anchor.min[axis]+anchor.max[axis])/2;
+  const first=Math.abs(middle-bank.min[axis]),last=Math.abs(middle-bank.max[axis]);
+  assert.ok(Math.abs(first-last)>bank.size[axis]*.16,feature.label+' · направление от угла неоднозначно');
+  return parts.map(part=>{
+    const centre=(part.min[axis]+part.max[axis])/2;
+    const fraction=first<last?(centre-bank.min[axis])/bank.size[axis]:(bank.max[axis]-centre)/bank.size[axis];
+    interval(fraction,feature.fraction,feature.label+' · '+part.name);
+    return {part:part.id,fraction,axis:axis===0?'x':'z',from:first<last?'min':'max'};
+  });
+}
+
 function inspectSlots(scene, feature) {
   const axis = axes[feature.axis];
   assert.ok(axis !== undefined, feature.label + ' · ось');
@@ -260,6 +277,7 @@ export function verifyReferenceFeatures(scene, features = []) {
     if(feature.type==='protrusion')return {label:feature.label,checked:inspectProtrusion(scene,feature)};
     if(feature.type==='seams')return {label:feature.label,checked:inspectSeams(scene,feature)};
     if(feature.type==='frontage')return {label:feature.label,checked:inspectFrontage(scene,feature)};
+    if(feature.type==='bank-position')return {label:feature.label,checked:inspectBankPosition(scene,feature)};
     assert.fail('Unknown reference criterion: '+feature.type);
   });
 }

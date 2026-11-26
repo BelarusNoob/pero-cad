@@ -1,9 +1,12 @@
+import { createHash } from 'node:crypto';
 import { appearanceTargets, verifyAndCorrectAppearance } from './appearance-review.js';
 import { createStepContext } from './model-steps.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { type Scene, modelError } from './spec.js';
 import { verifyArtifactReference } from './verify-artifact-reference.js';
 import { explicitEnvelope } from './dimensions.js';
+import { verifyMeasuredKitchen } from './kitchen-photo-check.js';
+import { verifyGlbParts } from './verify-glb.js';
 
 type Proposal=Extract<WebTurnResult,{kind:'propose'}>;
 export type ArtifactReview = {method:'drawing'|'pixel-projection'|'visual-comparison'|'engineering-observations';
@@ -48,12 +51,23 @@ function compareConstructionFeatures(proposal:Proposal, scene:Scene): number {
   return 0;
 }
 export async function reviewBuiltArtifact(input:WebTurnInput, proposal:Proposal, scene:Scene, glb:Buffer,
-  options:{approved:boolean;alreadyReviewed:boolean}):Promise<{proposal:Proposal;review:ArtifactReview}> {
+  options:{approved:boolean;alreadyReviewed:boolean;sourcePixels?:ReadonlyMap<number,Buffer>}):Promise<{proposal:Proposal;review:ArtifactReview}> {
+  const kitchen=proposal.kitchenPhotoEvidence;
+  if(kitchen){
+    const sourceMatches=kitchen.images.length>=2&&kitchen.images.every(({image,sha256})=>{
+      const original=options.sourcePixels?.get(image)??(input.images[image-1]&&Buffer.from(input.images[image-1].data,'base64'));
+      return original&&createHash('sha256').update(original).digest('hex')===sha256;
+    });
+    const proof=sourceMatches&&verifyMeasuredKitchen(scene,proposal.spec,kitchen.overview,kitchen);
+    if(!proof)throw modelError('MODEL_INVALID','Готовая кухня разошлась с проверенными фасадами, островом или приборами на исходных видах.');
+    verifyGlbParts(glb,scene);
+    return {proposal,review:{method:'engineering-observations',features:proof.fronts+proof.panes+5}};
+  }
   const source=proposal.caseworkSource;
   const features=compareConstructionFeatures(proposal,scene);
   const selected=new Set([...(source?.views??[]).map(v=>v.image),source?.layout.visualImage].filter((n):n is number=>!!n));
-  const original=new Map<number,Buffer>();
-  for(const number of selected)if(input.images[number-1])original.set(number,Buffer.from(input.images[number-1].data,'base64'));
+  const original=new Map(options.sourcePixels);
+  for(const number of selected)if(!original.has(number)&&input.images[number-1])original.set(number,Buffer.from(input.images[number-1].data,'base64'));
   const checked=await verifyArtifactReference({spec:proposal.spec,caseworkSource:source,scene,glb,images:original});
   if(checked.kind==='compared' && checked.pass) return {proposal,review:{method:'pixel-projection',image:checked.image,features,
     silhouetteIoU:checked.silhouetteIoU,boundaryFraction:checked.boundaryFraction}};

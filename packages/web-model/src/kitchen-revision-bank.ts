@@ -154,22 +154,24 @@ function upperSpec(scene: Scene, sources: Module[], request: NonNullable<Request
   return built;
 }
 
-function replaceFixedDoors(built: WebSpec, ids: readonly string[]) {
-  const scene = compileScene(built);
+export function replaceFixedDoors(built: WebSpec, ids: readonly string[], scene = compileScene(built)) {
   const fixed = new Set(ids);
   for (const module of built.modules.filter(value => fixed.has(value.id))) {
-    const leaf = scene.panels.find(part => part.id === `${module.id}/door-0`);
-    if (!leaf || module.doors !== 1 || leaf.bend || leaf.milling?.length) invalid('Для добора нужен один глухой плоский фасад.');
-    const a = local(leaf.min, module.yaw), b = local(leaf.max, module.yaw);
-    const corner: Vec3 = [Math.min(a[0], b[0]), a[1], Math.min(a[2], b[2])];
-    const thickness = Math.abs(b[2] - a[2]);
+    const leaves=scene.panels.filter(part=>part.moduleId===module.id&&part.role==='front'&&/\/door-\d+$/u.test(part.id));
+    if(!leaves.length||leaves.length!==module.doors||leaves.some(leaf=>leaf.bend||leaf.milling?.length||leaf.holes.length))
+      invalid('Для добора нужны глухие плоские фасады без обработки.');
+    const thickness=material(module.frontMaterial).thickness;
     const half = module.yaw * Math.PI / 360;
     const groupId = namespace('fixed', [module.id]);
     (built.groups ??= []).push({ id: groupId, moduleId: module.id, name: 'Глухой добор' });
-    built.panels.push({ id: `${groupId}-face`, groupId, name: `Глухая панель · ${module.name}`.slice(0, 140),
-      ...position(rotateY(corner, yawMatrix(module.yaw))), materialId: module.frontMaterial, plane: 'xy',
-      rotation: [0, Math.sin(half), 0, Math.cos(half)], uSize: Math.abs(b[0] - a[0]), vSize: b[1] - a[1], thickness,
-      role: 'fixed-fascia', outline: 'rectangle', radius: 0, band: leaf.edges.length > 0, edgeMaterial: module.edgeMaterial, holes: [] });
+    for(const [index,leaf] of leaves.entries()){
+      const a=local(leaf.min,module.yaw),b=local(leaf.max,module.yaw);
+      const corner:Vec3=[Math.min(a[0],b[0]),a[1],Math.min(a[2],b[2])];
+      built.panels.push({id:`${groupId}-face${index?'-'+(index+1):''}`,groupId,name:`Глухая панель · ${module.name}`.slice(0,140),
+        ...position(rotateY(corner,yawMatrix(module.yaw))),materialId:module.frontMaterial,plane:'xy',
+        rotation:[0,Math.sin(half),0,Math.cos(half)],uSize:Math.abs(b[0]-a[0]),vSize:b[1]-a[1],thickness,
+        role:'fixed-fascia',outline:'rectangle',radius:0,band:leaf.edges.length>0,edgeMaterial:module.edgeMaterial,holes:[]});
+    }
     module.doors = 0;
     module.frontClearance = thickness;
   }

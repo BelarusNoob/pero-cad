@@ -4,7 +4,7 @@ import { explicitEnvelope, type Envelope } from './dimensions.js';
 import { reconcileInteriorBoards, repeatedOpeningAxis, requestsSharedInterior } from './interior-observations.js';
 import { declaredCatalogStock, descriptiveSheetPreview, photoMaterialSchedule, printedSheetStock } from './fast-stock.js';
 import { verifyCaseworkConstruction } from './casework-construction-check.js';
-import { buildProfiledCabinet, profiledRunnerCount } from './casework-profile-construction.js';
+import { buildProfiledCabinet, profiledRunnerCount, scheduledWallHangers } from './casework-profile-construction.js';
 import { photographedCornerBands } from './fast-appearance-corners.js';
 import { locateRearGripRows } from './drawer-photo-datums.js';
 import { authoredFacadeFinishes } from './fast-appearance-materials.js';
@@ -16,6 +16,7 @@ import { furnishPhotoNiches, outsideCabinet, type PhotoNiche } from './fast-case
 import { cutRoundNicheSockets } from './fast-casework-niche-light.js';
 import { addPhotoLegs, checkPhotoLegs, resolvePhotoMount, viewAboveLegs } from './fast-casework-niche-mount.js';
 import { addPhotoCasters } from './photo-casters.js';
+import { requestedCasterFit } from './photo-caster-instructions.js';
 import { verifyPocketSections } from './fast-casework-niche-pocket.js';
 import { reconcilePhotoCaseworkLayout, underSeatDrawerAssumptions } from './fast-casework-observation.js';
 import { resolvePhotographicVerticalRows } from './fast-casework-repeat.js';
@@ -1444,6 +1445,10 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const profile = layout.blocks.length === 1 ? layout.blocks[0].profiledFront?.features : undefined;
   const specialStocks = lockFacadeStock(layout, order.frontMaterial, input.brief, notes, order.facadeAlternatives);
   const printed = [input.brief, ...clauses];
+  if(profile && scheduledWallHangers(printed.join('\n'))){
+    const block=layout.blocks[0];
+    if(!block.mounting||block.mounting.support==='unknown')block.mounting={support:'wall',evidence:'brief',basis:'В ведомости указаны настенные навесы.'};
+  }
   const writtenHardware=photoCaseworkHardware(printed);
   const photoHardware=layout.confirmedCounts?.drawers===0?{...writtenHardware,drawers:undefined}:writtenHardware;
   const photoStock = photoMaterialSchedule(printed);
@@ -1538,14 +1543,17 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const unresolved = [...new Set(bodies.flatMap(body => (body.view?.unresolved ?? []).map(issue => body.name + ' — ' + issue)))];
   function finalize(spec: WebSpec, scene: Scene, text: string, targets: CheckGroup[], shelfCheck?: WallShelfCheck,
     attachments?: ReadonlyMap<string, string[]>, separate?: ReadonlySet<string>): CaseworkResult {
+    const casterMeasurements=targets.length===1&&targets[0].blockIds.length===1 ?
+      requestedCasterFit(input.requestText??'')??requestedCasterFit(input.brief) : undefined;
     const supports = targets.flatMap((target, i) => {
       const legs = bodies[i].legs;
       return legs ? target.blockIds.map(id => ({ id, height: legs.height, casters:legs.casters,
-        placement:bodies[i].visual.drawerBank?.casterPlacement })) : [];
+        placement:bodies[i].visual.drawerBank?.casterPlacement,measured:casterMeasurements })) : [];
     });
     if (supports.length) {
       spec = addPhotoLegs(spec, scene, supports.filter(owner=>!owner.casters));
-      spec = addPhotoCasters(spec,scene,supports.filter(owner=>owner.casters).map(owner=>({moduleId:owner.id,height:owner.height,placement:owner.placement})));
+      spec = addPhotoCasters(spec,scene,supports.filter(owner=>owner.casters).map(owner=>({moduleId:owner.id,height:owner.height,
+        placement:owner.placement,measured:owner.measured})));
       scene = compileScene(spec);
     }
     const stock: FastStockProof = { front: order.frontMaterial, board: order.boardMaterial, back: order.backMaterial,
@@ -1574,7 +1582,12 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
       const extras = attachments?.get(target.id) ?? [];
       const closed = closedCaseworkBounds(scene, spec, target, extras, wholeScene);
       const actual = closed.max.map((end, axis) => end - closed.min[axis]);
-      const panelBounds = profile ? closedCaseworkBounds({ ...scene, solids: [] }, spec, target, [], false) : closed;
+      const widthScope=/(?:размер|габарит|ширин)\p{L}*\s+(?:самого\s+)?корпуса/iu;
+      const fullWidthScope=/ширин\p{L}*\s+(?:всего\s+)?издели|(?:общ|полн|наружн)\p{L}*\s+ширин\p{L}*\s+(?:с|вместе)\s+(?:колес|ролик)|включая\s+(?:колес|ролик)/iu;
+      const current=input.requestText??'';
+      const namedSize=widthScope.test(current)||fullWidthScope.test(current)?current:input.brief;
+      const closedCasterWidth=body.legs?.casters&&widthScope.test(namedSize)&&!fullWidthScope.test(namedSize);
+      const panelBounds = profile || closedCasterWidth ? closedCaseworkBounds({ ...scene, solids: [] }, spec, target, [], false) : closed;
       if (profile && target.requestedDepth !== undefined && !target.depthIncludesFittings) {
         const panelDepth = round(panelBounds.max[2] - panelBounds.min[2]);
         if (!close(panelDepth, target.requestedDepth, .1)) fail(target.name + ' — глубина панелей с фасадами не совпала с заданием.');
@@ -1610,12 +1623,15 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
         fail(target.name + ' — привязанная деталь выходит за заднюю плоскость корпуса. Проверьте опору и принадлежность настенных элементов.');
       for (const [axis, size] of dimensions.entries()) {
         if (size === undefined) continue;
-        const label = ['Полная ширина', 'Полная высота', 'Полная глубина'][axis];
-        if (!close(size, actual[axis], .1)) {
-          if (axis === 2 && !allowances && actual[2] > size) padding.set(target.id, round(actual[2] - size));
-          else fail(target.name + ' — ' + label.toLowerCase() + ' по заданию ' + size + ' мм, в сборке ' + round(actual[axis]) + ' мм.');
-        } else checks.push({ scope: target.name, label, expected: size, actual: round(actual[axis]), unit: 'mm',
+        const bodyWidth=axis===0&&closedCasterWidth, observed=bodyWidth?panelBounds.max[0]-panelBounds.min[0]:actual[axis];
+        const label = bodyWidth?'Ширина корпуса':['Полная ширина', 'Полная высота', 'Полная глубина'][axis];
+        if (!close(size, observed, .1)) {
+          if (axis === 2 && !allowances && observed > size) padding.set(target.id, round(observed - size));
+          else fail(target.name + ' — ' + label.toLowerCase() + ' по заданию ' + size + ' мм, в сборке ' + round(observed) + ' мм.');
+        } else checks.push({ scope: target.name, label, expected: size, actual: round(observed), unit: 'mm',
           source: target.view?.depthMm === size && axis === 2 ? 'drawing' : 'size' });
+        if(bodyWidth&&!close(size,actual[0],.1))reports.push(target.name+' — ширина корпуса '+round(size)+
+          ' мм. Полная ширина с повёрнутыми роликами '+round(actual[0])+' мм.');
       }
       if (target.signedDepth && !close(target.depth, actual[2], .1)) {
         reports.push(target.name + ' — глубина корпуса ' + round(target.depth) + ' мм. Полная глубина с фурнитурой ' + round(actual[2]) + ' мм.');

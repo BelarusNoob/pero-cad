@@ -11,7 +11,9 @@ import { explicitEnvelope } from './dimensions.js';
 import type { FastImageSize, FastPerception } from './fast-perception.js';
 import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
+import { isProviderError } from './model-limit.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
+import { requestedCasterFit } from './photo-caster-instructions.js';
 import type { WebTurnInput } from './planner.js';
 import { imageContent } from './reference-context.js';
 import { projectReferencePlane, rectifyReferencePlane } from './reference-detail.js';
@@ -88,6 +90,24 @@ function validPlane(read:Reading,frame:Box,size:FastImageSize,minimumHeight:numb
     l>=frame[0]-w*.22&&r<=frame[2]+w*.22&&t>=frame[1]-h*.18&&b<=frame[3]+h*.18;
 }
 
+type CameraRows=NonNullable<Awaited<ReturnType<typeof observeDrawerNotchRows>>>;
+
+async function rowsInFrontalCase(bytes:Buffer,outer:Box,size:FastImageSize,nominal:number,expected?:number) {
+  const [l,t,r,b]=outer,w=r-l,h=b-t,ratio=w/h/nominal;
+  if(ratio<.72||ratio>1.32)return;
+  const evidence:{plane:Reading['facadeQuad'];rows:CameraRows}[]=[];
+  for(const [left,right,top,bottom] of [[.10,.04,.004,.074],[.08,.024,0,.08],[.12,.03,.014,.07],[.04,.04,.002,.022]]){
+    const x=l+w*left,u=r-w*right,y=t+h*top,v=b-h*bottom;
+    const plane:Reading['facadeQuad']=[[x,y],[u,y],[u,v],[x,v]];
+    const call=await rectifyReferencePlane(bytes,plane.map(([x,y])=>[1000*x/size.width,1000*y/size.height]));
+    const rows=call&&await observeDrawerNotchRows(call,expected);
+    if(rows&&rows.topRatio<.085&&rows.bottomRatio>.90)evidence.push({plane,rows});
+  }
+  // Two physically different crops must reproduce the count and the entire pitch sequence.
+  return evidence.find((set,i)=>evidence.slice(i+1).some(other=>other.rows.count===set.rows.count&&
+    other.rows.seams.every((position,j)=>Math.abs(position-set.rows.seams[j])<.028)));
+}
+
 /** Read the actual facade plane on an oblique image; never turn the photographed side panel into a second bay. */
 export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerception, sizes:readonly FastImageSize[],ctx:StepContext) {
   const [body]=layout.blocks, image=layout.visualImage, target=input.images[image-1], size=sizes[image-1];
@@ -103,12 +123,18 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
     ...(front[2]-front[0]<w*.78?[pixel([front[0]-w*.10,t,front[2]+w*.07,b])]:[]),
     pixel([l-w*.10,b-h*.22,r+w*.08,b+h*.20])];
   const key=checkpointKey(operation,image,target.contentHash??createHash('sha256').update(target.data).digest('hex'),regions,input.text);
+  const bytes=Buffer.from(target.data,'base64'),known=explicitEnvelope(input.text),writtenCount=verifiedReferenceCounts(input.text).drawers;
   let checked=readTurnCheckpoint(key,reading);
-  if(!checked){
+  let local:Awaited<ReturnType<typeof rowsInFrontalCase>>;
+  const examineFrontal=()=>known.width&&known.height&&body.faces.filter(face=>face.pull?.kind==='recessed').length>=2&&
+    (body.mounting?.casters||readConstructionInstructions(input.text).mounting?.casters===true)?
+    rowsInFrontalCase(bytes,pixel(body.bbox),size,known.width/known.height,writtenCount):undefined;
+  if(!checked&&requestedCasterFit(input.text))local=await examineFrontal();
+  if(!checked&&!local){
     const crops=await localizedConstructionDetails(input,sizes,regions.map(boundsPx=>({image,boundsPx})));
     if(!crops.length)return;
     const go=!input.modelId||input.modelId===DEFAULT_WEB_MODEL;
-    const overview=await sharp(Buffer.from(target.data,'base64'),{limitInputPixels:40_000_000}).rotate().resize({width:1280,height:1280,
+    const overview=await sharp(bytes,{limitInputPixels:40_000_000}).rotate().resize({width:1280,height:1280,
       fit:'inside',withoutEnlargement:true}).jpeg({quality:86}).toBuffer();
     const chosen=lower?crops[0]:undefined;
     const convert=(message:Parameters<typeof readStep>[0]):Reading=>{
@@ -124,7 +150,9 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
         cabinetBounds:cabinet&&[...restore([cabinet[0],cabinet[1]]),...restore([cabinet[2],cabinet[3]])]};
     };
     ctx.report?.({stage:'detail',title:'Уточняю реальные швы ящиков, вырезы и опоры'});
-    const response=await ctx.call({session:ctx.session,deadline:Math.min(ctx.deadline,Date.now()+65_000),tools:go?[]:[tool],retryConnection:false,
+    let response:Parameters<typeof readStep>[0]|undefined;
+    try{
+      response=await ctx.call({session:ctx.session,deadline:Math.min(ctx.deadline,Date.now()+65_000),tools:go?[]:[tool],retryConnection:false,
       ...(go?{jsonObject:true,recovery:{reasoningEffort:'low' as const},outputValidator:{operation,validate:message=>validPlane(convert(message),search,size,minHeight)}}:{forceTool:operation}),
       messages:[{role:'system',content:[
         lower?'Заказчик явно выбрал ближний предмет внизу. Сначала найди его на широком фрагменте. Предварительная рамка может охватывать ДРУГОЙ экземпляр. Сравни предметы и привяжи все координаты и опоры только к выбранному нижнему переднему предмету.':
@@ -145,16 +173,25 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
           {type:'text',text:'Второй кадр — тот же снимок целиком, только для выбора экземпляра.'},imageContent({mimeType:'image/jpeg',data:overview.toString('base64')})]:
           [{type:'text',text:'Первый снимок уменьшен для контекста. Предварительная рамка 0…1000 '+JSON.stringify(body.bbox)+'; она может включать боковину.'},
           imageContent({mimeType:'image/jpeg',data:overview.toString('base64')}),...constructionDetailContent(crops,[image])])]}]},'detail','split');
-    try { checked=convert(response); } catch { return; }
-    if(!validPlane(checked,search,size,minHeight))return;
-    await saveTurnCheckpoint(key,checked);
+    }catch(error){
+      if(!isProviderError(error)||error.code!=='MODEL_INVALID')throw error;
+      local=await examineFrontal();
+      if(!local)throw error;
+    }
+    if(response){
+      try{checked=convert(response);}catch{ /* An independently recovered source geometry can still finish this read. */ }
+      if(checked&&validPlane(checked,search,size,minHeight))await saveTurnCheckpoint(key,checked);
+      else checked=undefined;
+    }
   }
-  const bytes=Buffer.from(target.data,'base64');
+  if(!checked&&!local)local=await examineFrontal();
+  if(local)checked={count:local.rows.count,facadeQuad:local.plane,seams:local.rows.seams,grip:'top-notch',support:'casters',
+    basis:'Две кадрировки исходного фронта подтвердили одни и те же отдельные швы и верхние выемки.'};
+  if(!checked)return;
   const approx=checked.facadeQuad, spanX=((approx[1][0]-approx[0][0])+(approx[2][0]-approx[3][0]))/2,
     spanY=((approx[3][1]-approx[0][1])+(approx[2][1]-approx[1][1]))/2;
-  const writtenCount=verifiedReferenceCounts(input.text).drawers;
   const earlierCount=body.faces.filter(face=>face.kind==='drawer').reduce((qty,face)=>qty+(face.count??1),0);
-  let plane:[number,number][]=approx, optical:Awaited<ReturnType<typeof observeDrawerNotchRows>>;
+  let plane:[number,number][]=approx, optical:Awaited<ReturnType<typeof observeDrawerNotchRows>>=local?.rows;
   const measure=async(candidate:[number,number][])=>{
     const outline=candidate.map(([x,y]):[number,number]=>[1000*x/size.width,1000*y/size.height]);
     const rectified=await rectifyReferencePlane(bytes,outline);
@@ -177,7 +214,7 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
   };
   // In a multi-item shot the positive short passages inside the requested window take precedence
   // over enlarging a coarse quad through the neighboring product or its support shelf.
-  if(tryNotches&&lower)await locate();
+  if(tryNotches&&lower&&!optical)await locate();
   if(tryNotches&&!optical)for(const {side,lower,upper,topShift,bottomShift} of candidates){
     if(optical&&upper&&Math.abs(earlierCount-checked.count)<=1&&optical.count>=checked.count&&optical.topRatio<.04)break;
     const candidate=approx.map(([x,y],i):[number,number]=>[
@@ -221,7 +258,6 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
       bbox:[Math.round(x-width*gripWidth/2),top,Math.round(x+width*gripWidth/2),Math.min(bottom-1,top+Math.max(2,Math.round(cut)))],
       basis:checked!.basis.slice(0,150)}})};
   });
-  const known=explicitEnvelope(input.text);
   const gripCenters=optical?.centers.flatMap(point=>{const mapped=projectReferencePlane(plane,point);return mapped?[mapped]:[];});
   let casterPlacement:Awaited<ReturnType<typeof readPhotoCasterPlacement>>;
   if(optical&&checked.support==='casters'&&known.width&&known.height&&known.depth){

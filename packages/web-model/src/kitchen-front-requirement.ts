@@ -54,6 +54,19 @@ export function requiredKitchenFront(userText: string, notes: readonly Technical
     return { scope: 'lower', style: 'frame' };
 }
 
+export function signedLowerKitchenEnamel(userText:string,notes:readonly TechnicalNote[]):boolean {
+  const documents=[userText,...notes.filter(note=>note.role==='specification').map(note=>note.requirements.join('\n'))];
+  return documents.some(text=>{
+    let lower=false;
+    for(const row of normalized(text).split(/[\n;]+/u)){
+      if(lowerTier.test(row)&&!otherTier.test(row))lower=true;
+      else if(otherTier.test(row)||/^\s*(?:корпус|столешниц|подоконник|наполнени)/u.test(row))lower=false;
+      if(lower&&/матов\p{L}*\s+эмал/iu.test(row)&&!/(?:не|без)\s+матов/iu.test(row))return true;
+    }
+    return false;
+  });
+}
+
 function hasEditableFront(section: Section) {
   const name = normalized(section.name);
   return section.kind !== 'open' && section.kind !== 'appliance' && !section.glass &&

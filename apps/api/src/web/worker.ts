@@ -41,9 +41,13 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
     const failure = (error: unknown, fallback: string, defaultCode: string): Outcome => {
       const cause = error instanceof Error && 'code' in error ? String(error.code) : defaultCode;
       const code = SAFE_ERROR_CODES.has(cause) ? cause : defaultCode;
+      const evidence=error as {cadOperation?:string;observationIssue?:string;observationField?:string}|null|undefined;
       return {status: 'failed', error: safeError(error, fallback), failure: {
         code, stage, retryable: !['PROVIDER_AUTH','PROVIDER_RATE_LIMIT','NEEDS_CONFIGURATION'].includes(code),
         completedStages: [...completed],
+        ...(evidence?.cadOperation && /^[a-z][a-z0-9_]{0,63}$/u.test(evidence.cadOperation) && {operation:evidence.cadOperation}),
+        ...(evidence?.observationIssue && /^[a-z-]{1,32}$/u.test(evidence.observationIssue) && {issue:evidence.observationIssue}),
+        ...(evidence?.observationField && /^[a-zA-Z0-9_.]{1,150}$/u.test(evidence.observationField) && {field:evidence.observationField}),
       }};
     };
     if (job.attempts > 3) {
@@ -174,16 +178,19 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           text = plan.text;
           const builtPlan=plan;
           checkpointVerified=()=>checkpoints.save(planKey,{kind:'propose',spec,text,execution:builtPlan.execution,
-            caseworkSource:builtPlan.caseworkSource,preservedEnvelope:builtPlan.preservedEnvelope,review:artifactReview});
+            caseworkSource:builtPlan.caseworkSource,kitchenPhotoEvidence:builtPlan.kitchenPhotoEvidence,
+            preservedEnvelope:builtPlan.preservedEnvelope,review:artifactReview});
           const inspect=runtime.reviewArtifact;
           if (inspect && !artifactReview && !base && (images.length || review?.sourceIds.length)) {
             const initial=plan;
             reviewArtifact=async (product,wasRepaired)=>{
-              const sourceImages=images.length?images:await store.confirmedImages(job,review?.sourceIds??[]);
+              const source=initial.caseworkSource;
+              const sourcePixels=!images.length && source && review ? await store.confirmedPixels(job,review.sourceIds,
+                [source.layout.visualImage,...(source.views??[]).flatMap(view=>view.image?[view.image]:[])]) : undefined;
               return withTurnCheckpoints(checkpoints,()=>withProviderReceipts(receipt=>store.writeProviderReceipt(job,receipt),()=>
-                inspect({text:review?.brief??textForPlanner,current:null,history,images:sourceImages,
+                inspect({text:review?.brief??textForPlanner,current:null,history,images,
                   modelId:request.modelId,sessionId:job.project_id,onActivity:emit},{...initial,spec},product.scene,product.glb,{
-                  approved:decision?.action==='confirm'||wasRepaired,alreadyReviewed:completed.has('review'),
+                  approved:decision?.action==='confirm'||wasRepaired,alreadyReviewed:completed.has('review'),sourcePixels,
                 })));
             };
           }

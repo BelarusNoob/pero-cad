@@ -1,0 +1,151 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { basename, dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { z } from 'zod';
+import { readGlbTriangles } from '../../packages/web-model/src/glb-artifact.ts';
+import { verifyB3dParts } from '../../packages/web-model/src/verify-b3d.ts';
+import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.ts';
+import { appearanceLimits, verifyPhotoProjection } from '../../packages/web-model/src/verify-photo-projection.ts';
+
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const sha256 = z.string().regex(/^[a-f0-9]{64}$/u);
+const name = z.string().min(1);
+const number = z.number().finite();
+const size = z.number().int().positive();
+const xy = z.tuple([number, number]);
+const xyz = z.tuple([number, number, number]);
+const row = z.tuple([number, number, number, number]);
+const polygons = z.array(z.array(xy).min(3)).min(1);
+const cameraFixed = z.object({ imageSize:z.object({width:size,height:size}), fitLongSide:size, checkLongSide:size,
+  camera:z.tuple([row,row,row]), fitLandmarkIds:z.array(name).min(4), contours:polygons, ignored:polygons.optional(),
+  heldOut:z.array(z.object({id:name,imagePx:xy,partRole:name.optional()})).min(3) });
+const view = z.object({id:name,source:z.object({path:name.refine(path=>basename(path)===path),sha256}),projection:cameraFixed,
+  calibration:z.object({mode:z.enum(['SQPnP-fixed-EXIF','SQPnP-observed-side']),landmarks:z.array(z.object({id:name,imagePx:xy,bodyMm:xyz})).min(4),
+    lensEquivalentMm:number.positive(),focalPx:number.positive(),rmsPx:number.nonnegative(),
+    contactReprojectionPx:z.tuple([xy,xy])}),facade:z.object({bodyQuadPx:z.tuple([xy,xy,xy,xy]),
+      seamSampleX:number,seamsPx:z.array(number).min(4),boxFaceIntervalPx:xy}).optional()});
+export const stereoCabinetFixture = z.object({version:z.literal(1),kind:z.literal('dual-caster-observation'),name,
+  views:z.tuple([view,view]).refine(views=>views[0].id!==views[1].id && views[0].source.sha256!==views[1].source.sha256),
+  bodyMm:xyz.refine(mm=>mm.every(d=>d>0)),datumLiftMm:number.positive(),drawerCount:size,darkCasterCount:size,
+  expectedWheelDiameterMm:xy.refine(([min,max])=>min>0&&max>min),
+  crossViewFit:z.object({contactPointsBodyMm:z.tuple([xyz,xyz]),fittedHeightMm:number.positive(),limitations:name}).passthrough(),
+  legacy:z.object({sourceId:name,projectionSha256:sha256})});
+
+const stockRoles = new Set(['side-l','side-r','top','bottom','back']);
+const round = value => Math.round(value * 1000) / 1000;
+const close = (a,b) => Math.abs(a-b) <= .101;
+const span = (boxes, axis) => Math.max(...boxes.map(box=>box.max[axis])) - Math.min(...boxes.map(box=>box.min[axis]));
+
+function meshBounds(glb, scene) {
+  const bounds = new Map();
+  for (const {partId,triangle} of readGlbTriangles(glb,scene)) {
+    const box = bounds.get(partId) ?? {min:[Infinity,Infinity,Infinity],max:[-Infinity,-Infinity,-Infinity]};
+    for(const point of triangle) for(let axis=0;axis<3;axis++){
+      box.min[axis]=Math.min(box.min[axis],point[axis]);
+      box.max[axis]=Math.max(box.max[axis],point[axis]);
+    }
+    bounds.set(partId,box);
+  }
+  return bounds;
+}
+
+function project(point,camera) {
+  const [x,y,w] = camera.map(row=>row[3]+row.slice(0,3).reduce((sum,v,i)=>sum+v*point[i],0));
+  return [x/w,y/w];
+}
+
+function frontMeshes(scene, glb, fixture) {
+  const boxes=meshBounds(glb,scene);
+  const stock=scene.panels.filter(part=>stockRoles.has(part.role));
+  const fronts=scene.panels.filter(part=>part.role==='drawer-front').sort((a,b)=>b.max[1]-a.max[1]);
+  const rollers=(scene.solids??[]).filter(part=>part.materialId==='component-caster-tread');
+  const casterIds=new Set(rollers.map(part=>part.groupId));
+  const colors=scene.materials.filter(part=>rollers.some(tyre=>tyre.materialId===part.id)).map(part=>part.color);
+  const envelopes=stock.concat(fronts).map(part=>boxes.get(part.id));
+  const dimensions=[0,1,2].map(axis=>round(span(envelopes,axis)));
+  const datum=round(Math.min(...envelopes.map(box=>box.min[1])));
+  const left=stock.find(part=>part.role==='side-l'), right=stock.find(part=>part.role==='side-r');
+  const bottom=stock.find(part=>part.role==='bottom'),top=stock.find(part=>part.role==='top');
+  const frame=[left,right,bottom,top].map(part=>part&&boxes.get(part.id));
+  const [minDiameter,maxDiameter]=fixture.expectedWheelDiameterMm;
+  const diameters=rollers.map(part=>round(span([boxes.get(part.id)],1)));
+  const independent=new Set();
+  for(const part of fronts){
+    const attached=scene.motions.filter(motion=>motion.kind==='drawer'&&motion.tracks.some(track=>track.partIds.includes(part.id)));
+    if(attached.length===1)independent.add(attached[0].id);
+  }
+  const heights=fronts.map(part=>round(span([boxes.get(part.id)],1)));
+  return {boxes,fronts,rollers,bodyIds:[...stock,...fronts].map(part=>part.id),report:{dimensions,datum,diameters,colors,casterCount:casterIds.size,drawerCount:fronts.length,heights,
+    physical:dimensions.every((value,axis)=>close(value,fixture.bodyMm[axis]))&&close(datum,fixture.datumLiftMm)&&
+      fronts.length===fixture.drawerCount&&independent.size===fronts.length&&
+      fronts.every(part=>part.contours?.[0]?.filter(segment=>segment.type==='arc').length>=2)&&
+      frame.every(box=>box&&close(box.min[2],0))&&fronts.every(part=>{
+        const box=boxes.get(part.id);
+        return box.min[0]>frame[0].max[0]&&box.max[0]<frame[1].min[0]&&box.min[1]>frame[2].max[1]&&box.max[1]<frame[3].min[1];
+      })&&casterIds.size===fixture.darkCasterCount&&rollers.every(part=>close(boxes.get(part.id).min[1],0))&&
+      diameters.every(d=>d>=minDiameter&&d<=maxDiameter)&&colors.every(color=>/^#(?:[0-5][0-9a-f]){3}$/iu.test(color)),
+  }};
+}
+
+function visibleFacade({facade,projection}, parts) {
+  if(!facade)return;
+  const {fronts,boxes}=parts;
+  const {seamSampleX,seamsPx}=facade;
+  if(fronts.length!==seamsPx.length-1)return {pass:false,reason:'Missing observed drawer rows'};
+  const corners=fronts.map(part=>boxes.get(part.id));
+  const upper=corners.map(box=>project([box.min[0],box.max[1],box.min[2]],projection.camera));
+  const xmax=corners.map(box=>project([box.max[0],box.max[1],box.min[2]],projection.camera));
+  const sample=(a,b)=>a[1]+(b[1]-a[1])*(seamSampleX-a[0])/(b[0]-a[0]);
+  const last=boxes.get(fronts.at(-1).id),y=last.min[1];
+  const extents=upper.map((point,index)=>sample(point,xmax[index]));
+  extents.push(sample(project([last.min[0],y,last.min[2]],projection.camera),project([last.max[0],y,last.min[2]],projection.camera)));
+  const height=seamsPx.at(-1)-seamsPx[0];
+  const comparisons=seamsPx.map((value,index)=>({expectedPx:value,actualPx:extents[index],
+    boundaryFraction:Math.abs(value-(extents[index]??Infinity))/height}));
+  const maxBoundaryFraction=Math.max(...comparisons.map(item=>item.boundaryFraction));
+  return {comparisons,maxBoundaryFraction,pass:extents.length===seamsPx.length&&maxBoundaryFraction<=appearanceLimits.boundaryFraction};
+}
+
+export async function verifyCabinetStereo({scene,glb,native,fixture:proposal,sources,legacy}) {
+  const fixture=stereoCabinetFixture.parse(proposal);
+  for (const view of fixture.views){
+    const original=sources.get(view.id);
+    assert.ok(original && sha(original)===view.source.sha256,'The original photograph does not match the frozen view '+view.id);
+  }
+  const previous=fixture.views.find(view=>view.id===fixture.legacy.sourceId);
+  assert.ok(previous && sha(legacy)===fixture.legacy.projectionSha256,'The legacy photo calibration bytes changed.');
+  verifyB3dParts(native,scene);
+  verifyGlbParts(glb,scene);
+  const parts=frontMeshes(scene,glb,fixture);
+  const oldProjection=verifyPhotoProjection(glb,JSON.parse(legacy),sources.get(previous.id),scene);
+  const views=fixture.views.map(view=>{
+    const original=sources.get(view.id);
+    const contour=verifyPhotoProjection(glb,{...view.projection,imageSha256:view.source.sha256},original,scene);
+    const shell=verifyPhotoProjection(glb,{...view.projection,imageSha256:view.source.sha256,exteriorOnly:true,
+      contours:view.projection.contours.slice(0,1),heldOut:view.projection.heldOut.filter(point=>!point.partRole),partIds:parts.bodyIds},original,scene);
+    const face=visibleFacade(view,parts);
+    return {id:view.id,sourceSha256:view.source.sha256,calibrationRmsPx:view.calibration.rmsPx,contour,shell,face,
+      pass:contour.pass&&face?.pass!==false};
+  });
+  const {report}=parts;
+  return {kind:fixture.kind,nativeSha256:sha(native),glbSha256:sha(glb),limits:appearanceLimits,report,views,oldProjection,
+    pass:report.physical&&views.every(view=>view.pass)};
+}
+
+const json = async path => JSON.parse(await readFile(path,'utf8'));
+if(process.argv[1]&&pathToFileURL(resolve(process.argv[1])).href===import.meta.url){
+  const [revision,fixturePath,digest,legacyPath]=process.argv.slice(2);
+  if(!legacyPath)throw Error('Usage: node --import tsx scripts/acceptance/verify-cabinet-stereo.mjs <revisionDir> <fixture.json> <fixtureSha256> <legacyFixture.json>');
+  const [scene,glb,native,bytes,legacy]=await Promise.all([json(join(revision,'scene.json')),readFile(join(revision,'preview.glb')),
+    readFile(join(revision,'model.b3d')),readFile(fixturePath),readFile(legacyPath)]);
+  assert.equal(sha(bytes),digest,'The independent stereo fixture bytes changed.');
+  const fixture=stereoCabinetFixture.parse(JSON.parse(bytes));
+  const sources=new Map(await Promise.all(fixture.views.map(async view=>[view.id,await readFile(join(dirname(fixturePath),view.source.path))])));
+  const result=await verifyCabinetStereo({scene,glb,native,fixture,sources,legacy});
+  await writeFile(join(revision,'dual-visible-proof.json'),JSON.stringify(result,null,2)+'\n');
+  console.log(JSON.stringify({pass:result.pass,physical:result.report.physical,views:result.views.map(({id,contour,face})=>
+    ({id,pass:contour.pass,iou:contour.silhouetteIoU,boundary:contour.boundaryFraction,face:face?.pass})),old:result.oldProjection.pass}));
+  if(!result.pass)process.exitCode=1;
+}

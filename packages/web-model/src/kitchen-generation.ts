@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { rotateY, yawMatrix } from '@bazis/geometry';
 import {
@@ -32,14 +33,19 @@ import { resolveKitchenSlot } from './kitchen-slot.js';
 import {
   applyKitchenFrontRequirement,
   requiredKitchenFront,
+  signedLowerKitchenEnamel,
   type KitchenFrontRequirement,
 } from './kitchen-front-requirement.js';
 import { compactCompartmentsSchema, moduleFromCompartments } from './kitchen-compartments.js';
-import { extendObservedIsland, finishKitchenPhotoPlan, fitFastKitchenPacket, fitObservedLowerFrontage,
+import { extendObservedIsland, finishKitchenPhotoPlan, fitDrawnIsland, fitFastKitchenPacket, fitObservedLowerFrontage,
   nominalKitchenPull, observedCooktopBay, refineKitchenGlazing, retainObservedCooktop } from './kitchen-fast-assembly.js';
 import { assembleKitchenObservation, completeObservedKitchenPlacement, decodeKitchenObservationLists, kitchenPhotoDetailSchema, kitchenPhotoObservationSchema, kitchenPhotoRepairSchema,
-  reviseKitchenObservation } from './kitchen-photo-observation.js';
-import { measureDrawnLowerFields } from './kitchen-glazing-optics.js';
+  reconcileDrawnKitchen, reviseKitchenObservation } from './kitchen-photo-observation.js';
+import { measureDrawnLowerFields, type GlassQuad } from './kitchen-glazing-optics.js';
+import { readRenderedKitchen } from './kitchen-render-frontage.js';
+import { readKitchenPhotoStructure } from './kitchen-photo-structure.js';
+import { verifyMeasuredKitchen, type KitchenPhotoEvidence } from './kitchen-photo-check.js';
+import type { KitchenStackPosition } from './kitchen-appliance-position.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import {
   requiredDrawerCount,
@@ -747,6 +753,8 @@ export async function planKitchen(
   const targetIds=explicitlyTargetedImages(input.text,input.images.length);
   const signedGlassCount=Number(/(?<!\d)(\d+)\s+(?:отдельн\p{L}*\s+)?(?:стеклянн|остекл[её]нн)\p{L}*\s+(?:створк|дверц|фасад)\p{L}*/iu.exec(
     userText+'\n'+notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements).join('\n'))?.[1])||undefined;
+  const multipleOvens=/(?<![\p{L}\p{N}])(?:две|два|2|двух)\s+(?:обычн\p{L}*\s+)?духов|втор\p{L}*\s+духов/iu.test(
+    userText+'\n'+notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements).join('\n'));
   const maskedDishwasher=!/посудомоечн\p{L}*|dishwasher/iu.test(userText+'\n'+notes
     .filter(note=>note.role==='specification').flatMap(note=>note.requirements).join('\n'));
   const photographicPacket=photoLayout&&!hasTextOffset&&
@@ -755,8 +763,31 @@ export async function planKitchen(
     targetIds.length>0&&notes.some(note=>note.role==='specification');
   let unbuiltPhoto: string | undefined;
   const fast = photographicPacket ? await (async () => {
+    const alternate=notes.filter(note=>!targetIds.includes(note.image)&&
+      (note.role==='layout'||note.role==='appearance')&&input.images[note.image-1]).map(note=>note.image);
+    const drawerCount=requiredDrawerCount(userText,notes);
+    const drawn=alternate.length===1&&drawerCount!==undefined?
+      await readRenderedKitchen(Buffer.from(input.images[alternate[0]-1].data,'base64'),drawerCount):undefined;
+    const drawnFrontage=drawn?.fields;
+    const applyDrawnTopology=(value:Parameters<typeof assembleKitchenObservation>[0])=>
+      drawn?reconcileDrawnKitchen(value,drawn,userText,notes,alternate[0]):value;
+    const compileObservation=(value:Parameters<typeof assembleKitchenObservation>[0])=>{
+      const packet=assembleKitchenObservation(applyDrawnTopology(value),userText,notes);
+      if(drawnFrontage){
+        const lower=packet.layout.plans.filter(plan=>plan.kind==='lower'),tall=packet.layout.plans.filter(plan=>plan.kind==='tall');
+        if(lower.length===1&&tall.length===1){
+          const plan=lower[0],wall=tall[0].placement;
+          const reverse=plan.placement.type==='wall'&&wall.type==='wall'&&
+            ({left:'front',right:'back',front:'right',back:'left'} as const)[plan.placement.wall]===wall.wall;
+          const fields=reverse?[...drawnFrontage].reverse():drawnFrontage;
+          const run=packet.runs.find(row=>row.runId===plan.id)!;
+          if(fitObservedLowerFrontage(run,fields,{maskedDishwasher,measured:true}))return {packet,fields,lowerId:plan.id};
+        }
+      }
+      return {packet};
+    };
     const schema = kitchenPhotoObservationSchema.superRefine((observed,issues)=>{
-      try {fitFastKitchenPacket(assembleKitchenObservation(observed,userText,notes),userText,notes);}
+      try {fitFastKitchenPacket(compileObservation(observed).packet,userText,notes);}
       catch(error){issues.addIssue({code:'custom',message:errorText(error)});}
     });
     try {
@@ -766,6 +797,8 @@ export async function planKitchen(
         'Непрерывный ряд витрин над пеналами приложи через above; не делай из него торцевой стык. Не задавай миллиметры, координаты помещения, углы или суммы. ' +
         'Каждый корпус отдельно. Несколько секций одного пенала — zones снизу вверх. Обычные ящики помечай drawers, карго в высоком корпусе — pullout. ' +
         'Каждый видимый прибор имеет собственную нишу; для выдвижной кофемашины укажи slideOut. Подъёмный фасад и подъёмная ниша не образуют ещё один ящик. ' +
+        'Для второй мойки нужна отдельная видимая чаша. Варочная с конфорками на острове не может быть мойкой. ' +
+        'Глухая панель не доказывает наличие холодильника или посудомоечной машины. Ставь equipment.exposed=true только для фактически видимой собственной дверцы холодильника. ' +
         'Для фасадов комнаты: doors / drawers / pullout / open / appliance / sink. Рамки frame, подъём lift, остекление glass. Если целевая сторона острова глухая, пометь outer. ' +
         'Отдельный подоконник — sill, его начало и ширина по нижнему ряду 0…1000. Относительные ширины и высоты только по чётким признакам, неизвестные пропусти. ' +
         'Если видна общая рамка верхнего ряда остекления, в glazing дай номер целевого снимка и четыре координаты рамки в 0…1000 по ширине и высоте полного кадра ' +
@@ -776,14 +809,63 @@ export async function planKitchen(
         {stage:'reference',splitOnLimit:true,jsonFacts:true,
           decode:raw=>schema.parse(decodeKitchenObservationLists(raw)),
           compactFacts:!input.modelId||input.modelId===DEFAULT_WEB_MODEL});
+      observed=applyDrawnTopology(observed);
       const targetBytes=new Map(targetIds.map(index=>[index,Buffer.from(input.images[index-1].data,'base64')]));
       const islandSpans=new Map<string,number>();
       const hobSources=new Map<string,number>();
       const lowerFrontages=new Map<string,NonNullable<z.infer<typeof kitchenPhotoDetailSchema>['frontage']>['fields']>();
-      const readWidths=(value: ReturnType<typeof assembleKitchenObservation>)=>refineKitchenGlazing(value,targetBytes,signedGlassCount);
-      let packet=assembleKitchenObservation(observed,userText,notes);
+      const verifiedPanes=new Map<string,number>();
+      const alternateGlazing=new Map<string,{image:number;quad:GlassQuad}>();
+      let verifiedStack:string|undefined;
+      let stackPosition:KitchenStackPosition|undefined;
+      const readWidths=(value: ReturnType<typeof assembleKitchenObservation>)=>
+        refineKitchenGlazing(value,targetBytes,signedGlassCount,verifiedPanes,alternateGlazing);
+      let calibrated=compileObservation(observed),packet=calibrated.packet;
+      const applyDrawnIsland=(value:typeof packet)=>{
+        if(!drawn?.island)return false;
+        const plans=value.layout.plans.filter(plan=>plan.kind==='island');
+        if(plans.length!==1)return false;
+        const plan=plans[0],run=value.runs.find(row=>row.runId===plan.id)!;
+        const {resized,standardWidths,cooktop}=fitDrawnIsland(run,drawn.island);
+        if(resized){
+          islandSpans.set(run.runId,standardWidths);
+          value.layout.assumptions.push('Длина острова оценена по измеренному отношению столешницы к варочной около 560 мм. Фактические размеры техники и острова сверить по обмеру.');
+        }
+        if(cooktop)hobSources.set(run.runId,alternate[0]);
+        return cooktop;
+      };
+      const proveTarget=async(value:typeof packet):Promise<typeof packet>=>{
+        const glazed=[];
+        for(const view of value.glazing??[]){
+          const image=targetBytes.get(view.image);
+          const glass=value.layout.plans.find(plan=>plan.id===view.runId&&plan.kind==='upper');
+          const proof=image&&glass?await readKitchenPhotoStructure(image,view.quad):undefined;
+          if(!proof||!glass){glazed.push(view);continue;}
+          glazed.push({...view,quad:[...proof.glazing.map(point=>[...point])] as typeof view.quad});
+          if(proof.panes)verifiedPanes.set(view.runId,proof.panes);
+          if(proof.stack&&glass.placement.type==='above'){
+            const fixed=completeObservedKitchenPlacement(observed,{stack:{
+              runId:glass.placement.aboveRun,image:view.image,upper:proof.stack.upper,
+            }},targetIds,!multipleOvens);
+            try{
+              const next=compileObservation(fixed);
+              fitFastKitchenPacket(next.packet,userText,notes);
+              if(drawn?.corner&&next.lowerId)stackPosition={tallRunId:glass.placement.aboveRun,lowerRunId:next.lowerId,
+                fromCornerFraction:drawn.corner==='left'?proof.stack.fraction:1-proof.stack.fraction};
+              observed=fixed;calibrated=next;value=next.packet;verifiedStack=glass.placement.aboveRun;
+            }catch(error){
+              if(!(error instanceof z.ZodError)&&!(error instanceof Error&&'code' in error&&error.code==='MODEL_INVALID'))throw error;
+            }
+          }
+        }
+        if(glazed.length)value.glazing=glazed;
+        return value;
+      };
+      packet=await proveTarget(packet);
+      if(calibrated.fields)
+        ctx.report?.({stage:'validation',title:'Считал реальные швы нижних фасадов',detail:'По исходному виду №'+alternate[0]+'.'});
       let optical=await readWidths(packet);
-      const needsGlazing=!optical.measured.length&&packet.layout.plans.some(row=>row.kind==='upper'&&
+      const needsGlazing=(!optical.measured.length||drawn?.island&&!verifiedPanes.size)&&packet.layout.plans.some(row=>row.kind==='upper'&&
         packet.runs.find(run=>run.runId===row.id)?.modules.some(module=>module.front==='glass'));
       const idsForIsland=packet.layout.plans.filter(row=>row.kind==='island'&&
         !packet.runs.find(run=>run.runId===row.id)?.outer).map(row=>row.id);
@@ -792,9 +874,7 @@ export async function planKitchen(
       const islandsWithoutHob=packet.layout.plans.filter(row=>row.kind==='island'&&
         !packet.runs.find(run=>run.runId===row.id)?.modules.some(module=>(module.zones??[module])
           .some(item=>item.equipment?.kind==='cooktop'))).map(row=>row.id);
-      const alternate=notes.filter(note=>!targetIds.includes(note.image)&&
-        (note.role==='layout'||note.role==='appearance')&&input.images[note.image-1]).map(note=>note.image);
-      const lowerRuns=alternate.length&&requiredDrawerCount(userText,notes)!==undefined?
+      const lowerRuns=alternate.length&&!calibrated.fields&&drawerCount!==undefined?
         packet.layout.plans.filter(row=>row.kind==='lower').map(row=>row.id):[];
       const stackRuns=packet.layout.plans.filter(row=>row.kind==='tall'&&packet.runs.find(run=>run.runId===row.id)
         ?.modules.some(module=>(module.zones??[module]).some(item=>item.equipment?.kind==='oven'))).map(row=>row.id);
@@ -855,12 +935,21 @@ export async function planKitchen(
                 !(error instanceof Error&&'code' in error&&error.code==='MODEL_INVALID'))throw error;
             }
           }
+          const exactRow=(id:string,allowed:readonly string[])=>allowed.includes(id)?id:allowed.length===1?allowed[0]:id;
+          if(hint.frontage)hint.frontage.runId=exactRow(hint.frontage.runId,lowerRuns);
+          if(hint.hob)hint.hob.runId=exactRow(hint.hob.runId,islandsWithoutHob);
+          if(hint.stack)hint.stack.runId=exactRow(hint.stack.runId,stackRuns);
+          const islandIds=packet.layout.plans.filter(plan=>plan.kind==='island').map(plan=>plan.id);
+          if(hint.island)hint.island.runId=exactRow(hint.island.runId,islandIds);
+          const topIds=packet.layout.plans.filter(plan=>plan.kind==='upper'&&packet.runs.find(run=>run.runId===plan.id)
+            ?.modules.some(module=>module.front==='glass')).map(plan=>plan.id);
+          for(const glaze of hint.glazing??[])glaze.runId=exactRow(glaze.runId,topIds);
           if(hint.corner||hint.stack){
             const fixed=completeObservedKitchenPlacement(observed,hint,inspected);
             try{
-              const next=assembleKitchenObservation(fixed,userText,notes);
-              fitFastKitchenPacket(next,userText,notes);
-              observed=fixed;packet=next;
+              const next=compileObservation(fixed);
+              fitFastKitchenPacket(next.packet,userText,notes);
+              observed=fixed;calibrated=next;packet=next.packet;
             }catch(error){
               if(!(error instanceof z.ZodError)&&!(error instanceof Error&&'code' in error&&error.code==='MODEL_INVALID'))throw error;
             }
@@ -868,12 +957,20 @@ export async function planKitchen(
           if(needsGlazing&&hint.glazing?.length){
             packet.glazing=hint.glazing.map(view=>({...view,
               image:targetIds.length===1&&view.image===1?targetIds[0]:view.image}));
+          }else for(const view of hint.glazing??[]){
+            const imageId=targetIds.length===1&&view.image===1?targetIds[0]:view.image;
+            const bytes=targetBytes.get(imageId);
+            if(!bytes||!verifiedPanes.has(view.runId))continue;
+            const independent=await readKitchenPhotoStructure(bytes,view.quad);
+            if(independent?.panes!==undefined&&independent.panes===verifiedPanes.get(view.runId))
+              alternateGlazing.set(view.runId,{image:imageId,quad:independent.glazing});
           }
+          packet=await proveTarget(packet);
           if(hint.island?.visibleSide==='closed'&&idsForIsland.includes(hint.island.runId)){
             const island=packet.runs.find(run=>run.runId===hint.island?.runId)!;
-            island.outer={side:'back',materialId:island.worktop?.materialId??'worktop-quartz-light-20'};
+            island.outer={side:'back',materialId:island.worktop?.materialId??'worktop-quartz-light-20',wrapEnds:'both'};
           }
-          if(hint.island?.estimatedStandardWidths&&hint.island.lengthImage&&inspected.includes(hint.island.lengthImage)&&
+          if(!drawn?.island&&hint.island?.estimatedStandardWidths&&hint.island.lengthImage&&inspected.includes(hint.island.lengthImage)&&
             shortIslands.includes(hint.island.runId)){
             const island=packet.runs.find(run=>run.runId===hint.island?.runId)!;
             if(extendObservedIsland(island,hint.island.estimatedStandardWidths)){
@@ -881,9 +978,22 @@ export async function planKitchen(
               packet.layout.assumptions.push('Длина острова принята для эскиза по видимой протяжённости. Обмер необходим перед изготовлением.');
             }
           }
-          if(hint.hob&&islandsWithoutHob.includes(hint.hob.runId)&&inspected.includes(hint.hob.image)){
+          const drawnCooktop=applyDrawnIsland(packet);
+          if(!drawnCooktop&&hint.hob&&islandsWithoutHob.includes(hint.hob.runId)&&inspected.includes(hint.hob.image)){
             const island=packet.runs.find(run=>run.runId===hint.hob?.runId)!;
-            const candidate=observedCooktopBay(island,(hint.hob.position??500)/1000);
+            const fraction=(hint.hob.position??500)/1000;
+            let candidate=observedCooktopBay(island,fraction);
+            if(!candidate&&island.modules.length<24){
+              const total=island.modules.reduce((sum,module)=>sum+module.width,0),at=fraction*total;
+              let end=0,index=island.modules.findIndex(module=>{end+=module.width;return end>=at;});
+              if(index<0)index=island.modules.length;
+              const ids=new Set(island.modules.map(module=>module.id));
+              let id='hob-support';
+              for(let n=2;ids.has(id);n++)id='hob-support-'+n;
+              candidate={id,name:'Опорный корпус под варочную',kind:'open',width:600,shelves:0};
+              island.modules.splice(index,0,candidate);
+              packet.layout.assumptions.push('Опорный корпус под видимой варочной принят по эскизу. Длину острова необходимо обмерить.');
+            }
             if(candidate){
               candidate.equipment={kind:'cooktop'};
               hobSources.set(island.runId,hint.hob.image);
@@ -910,16 +1020,33 @@ export async function planKitchen(
             !(error instanceof Error&&'code' in error&&error.code==='MODEL_INVALID'))throw error;
         }
       }
+      if(drawn?.island&&!hobSources.size){applyDrawnIsland(packet);optical=await readWidths(packet);}
       const {packet:resolved,measured}=optical;
       if(measured.length){
         try {
-          const fitted=fitFastKitchenPacket(resolved,userText,notes);
+          const fitted=fitFastKitchenPacket(resolved,userText,notes,stackPosition);
           ctx.report?.({stage:'validation',title:'Сверил расположение стеклянных переплётов на целевом виде',
             detail:measured.map(row=>row.proportions.map(part=>Math.round(part*100)+'%').join(' / ')).join('; ')});
-          return {...fitted,observed,sourcePacket:packet,targetBytes,islandSpans,lowerFrontages,hobSources};
+          const island=fitted.overview.plans.find(plan=>plan.kind==='island');
+          const images=[...new Set([alternate[0],...targetIds,...notes.filter(note=>note.role==='specification').map(note=>note.image)])]
+            .filter(image=>input.images[image-1]);
+          const kitchenPhotoEvidence:KitchenPhotoEvidence|undefined=calibrated.lowerId&&calibrated.fields&&drawn?.island&&island&&
+            verifiedStack&&measured.length===1&&verifiedPanes.has(measured[0].runId)?{
+              images:images.map(image=>({image,sha256:createHash('sha256').update(Buffer.from(input.images[image-1].data,'base64')).digest('hex')})),
+              overview:fitted.overview,
+              lower:{runId:calibrated.lowerId,fields:calibrated.fields,framed:Boolean(requiredKitchenFront(userText,notes)),
+                matteEnamel:signedLowerKitchenEnamel(userText,notes)},
+              glazing:measured[0],island:{runId:island.id,...drawn.island},stackRun:verifiedStack,
+              stackFromCorner:stackPosition?.fromCornerFraction,
+            }:undefined;
+          const measuredComparison=kitchenPhotoEvidence&&verifyMeasuredKitchen(compileScene(fitted.built.spec),
+            fitted.built.spec,fitted.overview,kitchenPhotoEvidence);
+          return {...fitted,observed,sourcePacket:packet,targetBytes,islandSpans,lowerFrontages,hobSources,compileObservation,verifiedPanes,
+            alternateGlazing,stackPosition,measuredComparison,kitchenPhotoEvidence};
         } catch { /* The unmodified checked arrangement remains usable when the measured widths cannot be built. */ }
       }
-      return {...fitFastKitchenPacket(packet,userText,notes),observed,sourcePacket:packet,targetBytes,islandSpans,lowerFrontages,hobSources};
+      return {...fitFastKitchenPacket(packet,userText,notes,stackPosition),observed,sourcePacket:packet,targetBytes,islandSpans,lowerFrontages,hobSources,compileObservation,verifiedPanes,
+        alternateGlazing,stackPosition,measuredComparison:undefined,kitchenPhotoEvidence:undefined};
     } catch (error) {
       if(!isProviderInputLimit(error)&&!isProviderOutputLimit(error)&&
         !(error instanceof z.ZodError)&&!(error instanceof Error&&'code' in error&&error.code==='MODEL_INVALID'))throw error;
@@ -1061,6 +1188,12 @@ export async function planKitchen(
   }
   let built = fast?.built ?? await assemble();
   if(fast)ctx.report?.({stage:'validation',title:'Проверил состав и привязки кухни',detail:geometryObservation(compileScene(built.spec))});
+  if(fast?.measuredComparison&&fast.kitchenPhotoEvidence){
+    const {fronts,panes,islandLength,applianceGap}=fast.measuredComparison;
+    ctx.report?.({stage:'review',title:'Сверил фактические детали кухни с измерениями по двум видам',
+      detail:`Нижние фасады ${fronts}, стеклянные секции ${panes}, остров ≈${islandLength} мм, промежуток приборов ${applianceGap} мм.`});
+    return {kind:'propose',...built,kitchenPhotoEvidence:fast.kitchenPhotoEvidence};
+  }
   const targets = appearanceTargets(input, notes);
   if (!targets.length) return { kind: 'propose', ...built };
   const reviewSchema = z
@@ -1158,14 +1291,18 @@ export async function planKitchen(
         {stage:'review',compactFacts:!input.modelId||input.modelId===DEFAULT_WEB_MODEL,jsonFacts:true,splitOnLimit:true,
           decode:raw=>refined.parse(decodeKitchenObservationLists(raw))});
       const observed=reviseKitchenObservation(fast.observed,update,scoped);
-      const revised=assembleKitchenObservation(observed,userText,notes);
+      const revised=fast.compileObservation(observed).packet;
       revised.glazing=fast.sourcePacket.glazing;
       for(const run of revised.runs){
         const saved=fast.sourcePacket.runs.find(old=>old.runId===run.runId);
         const patch=update.rows.find(row=>row.id===run.runId);
         if(!saved)continue;
         const islandSpan=fast.islandSpans.get(run.runId);
-        if(islandSpan!==undefined)extendObservedIsland(run,islandSpan);
+        if(islandSpan!==undefined){
+          const from=fast.kitchenPhotoEvidence?.island;
+          if(from?.runId===run.runId)fitDrawnIsland(run,from);
+          else extendObservedIsland(run,islandSpan);
+        }
         const frontage=fast.lowerFrontages.get(run.runId);
         if(frontage&&!fitObservedLowerFrontage(run,frontage,{maskedDishwasher}))
           throw new AppearanceReviewError('Поправка нарушила наблюдаемые фасадные поля нижнего ряда.');
@@ -1173,8 +1310,8 @@ export async function planKitchen(
         if(patch?.sill===undefined&&saved.sill)run.sill=structuredClone(saved.sill);
         retainObservedCooktop(run,saved);
       }
-      const optical=await refineKitchenGlazing(revised,fast.targetBytes,signedGlassCount);
-      const result=fitFastKitchenPacket(optical.packet,userText,notes);
+      const optical=await refineKitchenGlazing(revised,fast.targetBytes,signedGlassCount,fast.verifiedPanes,fast.alternateGlazing);
+      const result=fitFastKitchenPacket(optical.packet,userText,notes,fast.stackPosition);
       overview=result.overview;
       rows.clear();
       for(const row of result.rows)rows.set(row.runId,row);

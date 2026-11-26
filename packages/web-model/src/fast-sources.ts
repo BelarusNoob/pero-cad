@@ -155,16 +155,23 @@ async function namedRole(bytes:Buffer,name:string,declared:SourceNote['role']|un
   if(/рендер|образец|визуализац|render|finish/iu.test(name))return 'appearance';
   const {data,info}=await sharp(bytes,{limitInputPixels:40_000_000}).resize({width:225,height:160,fit:'inside'})
     .flatten({background:'white'}).greyscale().raw().toBuffer({resolveWithObject:true});
-  let white=0, ruled=0;
+  let white=0, dark=0, textRows=0, ruled=0;
   for(let y=0;y<info.height;y++){
-    let run=0;
+    let run=0, lightInk=0, lightRuns=0, priorLight=false;
     for(let x=0;x<info.width;x++){
       const pix=data[y*info.width+x];if(pix>=245)white++;
+      if(pix<65)dark++;
+      const light=pix>115;
+      if(light){lightInk++;if(!priorLight)lightRuns++;}
+      priorLight=light;
       if(pix<212)run++;else run=0;
       if(run===Math.ceil(info.width*.42))ruled++;
     }
+    if(lightRuns>=4 && lightInk<info.width*.55)textRows++;
   }
   if(white/data.length>.74)return ruled>=3?'layout':'specification';
+  // Dark screenshots need an OCR content check; a dark finish alone is never a specification.
+  if(dark/data.length>.68 && textRows>=4)return 'check-text';
   return undefined;
 }
 
@@ -179,13 +186,17 @@ export async function collectFastSources(input:WebTurnInput):Promise<FastSources
       const meta=await sharp(bytes,{limitInputPixels:40_000_000}).metadata();
       const rotated=(meta.orientation??0)>=5;
       sizes[i]={width:(rotated?meta.height:meta.width)??0,height:(rotated?meta.width:meta.height)??0};
-      roles[i]=await namedRole(bytes,image.name??'',declaration(image.sourceImageNumber??index));
+      const localRole=await namedRole(bytes,image.name??'',declaration(image.sourceImageNumber??index));
+      roles[i]=localRole==='check-text'?undefined:localRole;
       try{
         if(roles[i]==='layout'){
           const words=await drawingWords(bytes);drawings.push({image:index,words});
-        }else if(roles[i]==='specification'){
+        }else if(roles[i]==='specification'||localRole==='check-text'){
           const note=await readCard(bytes,index,image.name??'');
-          if(note.requirements.length){
+          const detectedText=note.requirements.join(' ');
+          const technical=[/материал|material/iu,/фасад|front/iu,/корпус|carcass/iu,/фурнитур|hardware/iu,/мдф|лдсп|хдф|mdf|hdf/iu]
+            .filter(term=>term.test(detectedText)).length;
+          if(note.requirements.length && (localRole!=='check-text'||technical>=2)){
             roles[i]=note.role;
             notes.push(note);
             hints.push({image:index,text:note.requirements.join('\n')});

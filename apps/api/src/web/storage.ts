@@ -622,7 +622,8 @@ export class WebStore {
 
       await client.query(
         `UPDATE web_turns SET status='queued', attempts=0, reply_text=NULL, error=NULL, completed_at=NULL,
-                request=(request - 'execution' - 'failure') || jsonb_build_object('retryStartedAt',clock_timestamp(),'retryGeneration',$2::integer)
+                request=(request - 'execution' - 'failure') || jsonb_build_object('retryStartedAt',clock_timestamp(),
+                  'retryGeneration',$2::integer,'firstOutcome',coalesce(request->>'firstOutcome','failed'))
          WHERE id=$1`,
         [turnId, generation + 1],
       );
@@ -767,6 +768,27 @@ export class WebStore {
     return { lastSuccess: latest('completed'), lastError: latest('failed') };
   }
 
+  /** First attempts on employee projects. Imported/retried rows that lack the original outcome stay unknown. */
+  async firstRequestMetrics(owner:string) {
+    const {rows:[counts]}=await this.pool.query<Record<string,number>>(
+      `WITH firsts AS (
+        SELECT picked.*,r.id AS revision_id FROM web_projects p
+        JOIN LATERAL (SELECT id,request,status FROM web_turns WHERE project_id=p.id AND request->>'kind'='chat'
+          ORDER BY position LIMIT 1) picked ON true
+        LEFT JOIN web_revisions r ON r.turn_id=picked.id WHERE p.owner_key=$1 AND NOT p.is_demo
+      ), statuses AS (
+        SELECT coalesce(request->>'firstOutcome',CASE WHEN coalesce((request->>'retryGeneration')::int,0)>0 THEN 'unknown'
+          WHEN status='ready' AND revision_id IS NOT NULL THEN 'built' WHEN status='ready' THEN 'answered'
+          WHEN status IN ('queued','running') THEN 'pending' ELSE status END) AS first FROM firsts)
+        SELECT count(*)::int AS total,count(*) FILTER(WHERE first='built')::int AS built,
+          count(*) FILTER(WHERE first='clarify')::int AS clarifications,count(*) FILTER(WHERE first='failed')::int AS failures,
+          count(*) FILTER(WHERE first='answered')::int AS answers,count(*) FILTER(WHERE first='pending')::int AS pending,
+          count(*) FILTER(WHERE first='unknown')::int AS unknown FROM statuses`,[owner]);
+    const decisions=counts.built+counts.clarifications+counts.failures;
+    return {...counts,decisions,shares:decisions?{built:counts.built/decisions,clarifications:counts.clarifications/decisions,
+      failures:counts.failures/decisions}:null};
+  }
+
   async currentRevision(job: Job) {
     const result = await this.pool.query<{ id: string; spec: WebSpec; scene: Scene }>(
       `SELECT r.id,r.spec,r.scene FROM web_turns t JOIN web_revisions r ON r.project_id=t.project_id AND r.created_at<=t.created_at
@@ -801,17 +823,16 @@ export class WebStore {
     };
   }
 
-  async confirmedImages(job: Job, ids: string[]): Promise<ReviewAttachment[]> {
-    if (!ids.length) return [];
-    const result=await this.pool.query<ImageRow & {bytes:Buffer}>(`SELECT a.id,a.name,a.mime_type,a.turn_id,
-      NULL::integer AS turn_offset,a.position+1 AS image_number,octet_length(a.bytes) AS byte_length,a.bytes
+  async confirmedPixels(job: Job, sourceIds: string[], numbers: readonly number[]): Promise<Map<number,Buffer>> {
+    const samples=new Map(numbers.filter(n=>Number.isInteger(n)&&n>=1&&n<=sourceIds.length).map(n=>[sourceIds[n-1],n]));
+    if (!samples.size) return new Map();
+    const result=await this.pool.query<{id:string;bytes:Buffer}>(`SELECT a.id,a.bytes
       FROM web_turns active JOIN web_turns source ON source.project_id=active.project_id AND source.position<=active.position
       JOIN web_attachments a ON a.turn_id=source.id WHERE active.id=$1 AND active.project_id=$2 AND active.lease_token=$3
         AND active.status='running' AND active.lease_until>clock_timestamp() AND a.id=ANY($4::uuid[])
-      ORDER BY array_position($4::uuid[],a.id)`,[job.id,job.project_id,job.lease_token,ids]);
-    if(result.rows.length!==new Set(ids).size)throw Error('Отсутствует исходный кадр для проверки подтверждённой конструкции.');
-    return this.imageCatalogue(result.rows,job).map((image,i)=>({...image,contentHash:digest(result.rows[i].bytes),
-      get data(){return result.rows[i].bytes.toString('base64');}}));
+      `,[job.id,job.project_id,job.lease_token,[...samples.keys()]]);
+    if(result.rows.length!==samples.size)throw Error('Отсутствует исходный кадр для проверки подтверждённой конструкции.');
+    return new Map(result.rows.map(row=>[samples.get(row.id)!,row.bytes]));
   }
 
   async currentCaseworkSource(job: Job): Promise<(StoredCaseworkSource & {revisionId:string}) | undefined> {
@@ -1069,13 +1090,17 @@ export class WebStore {
         `UPDATE web_turns SET status=$2,reply_text=$3,error=$4,completed_at=clock_timestamp(),
                               request=((CASE WHEN $5::text IS NULL THEN request - 'execution'
                                            ELSE jsonb_set(request,'{execution}',to_jsonb($5::text)) END)
-                                          - 'failure' - 'pendingEdit' - 'pendingEditBase' - 'dimensionPrompt') || $6::jsonb,
+                                          - 'failure' - 'pendingEdit' - 'pendingEditBase' - 'dimensionPrompt') || $6::jsonb ||
+                                 CASE WHEN request->>'kind'='chat' AND NOT(request ? 'firstOutcome')
+                                   AND coalesce((request->>'retryGeneration')::int,0)=0 THEN
+                                   jsonb_build_object('firstOutcome',$7::text) ELSE '{}'::jsonb END,
                               lease_token=NULL,lease_until=NULL WHERE id=$1`,
         [job.id, result.status, result.status === 'failed' ? null : result.text, result.status === 'failed' ? result.error : null,
           job.request.kind === 'chat' && result.status !== 'failed' ? turnExecution(result.execution) ?? null : null,
           JSON.stringify(result.status === 'failed' ? {failure: result.failure} : result.status === 'clarify'
             ? {pendingEdit: result.pendingEdit, pendingEditBase: result.pendingEditBase, dimensionPrompt: result.dimensionPrompt}
-            : result.artifact ? {caseworkSource:result.caseworkSource,artifactReview:result.artifactReview} : {})],
+            : result.artifact ? {caseworkSource:result.caseworkSource,artifactReview:result.artifactReview} : {}),
+          result.status==='ready'?(result.artifact?'built':'answered'):result.status],
       );
       await client.query('UPDATE web_projects SET updated_at=clock_timestamp() WHERE id=$1', [job.project_id]);
       return true;

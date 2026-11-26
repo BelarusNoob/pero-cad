@@ -1,0 +1,87 @@
+import sharp from 'sharp';
+import { describe, expect, it } from 'vitest';
+import { compileScene } from '../src/scene.js';
+import { webSpecSchema } from '../src/spec.js';
+import { refineOpenShelfPhoto } from '../src/open-shelving-optics.js';
+import { locateShelfFront, normalizedShelfQuad, readShelfRows } from '../src/open-shelving-vision.js';
+
+const rasterSize = { width: 980, height: 880 };
+const corners = [[106, 82], [902, 82], [902, 808], [106, 808]];
+const front = normalizedShelfQuad(corners, rasterSize, 'pixels')!;
+const observed = [3, 2, 1];
+const draft = readShelfRows({content: JSON.stringify({
+  back: 'panel', tone: 'light-wood', thickness: { side: .022, top: 26, shelf: 20, divider: 20, plinth: 40 },
+  rows: observed.map((cells,i)=>({ cells, lower: [240,560,1000][i] })),
+})})!;
+
+function photo(boards: boolean, rightCellEmpty = false, omitLowerUpright = false) {
+  const stroke = (x:number,y:number,w:number,h:number,c='#ba9774') => '<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" fill="'+c+'"/>';
+  const marks:string[] = [stroke(0,0,980,880,'#512e24'),stroke(106,82,796,726,'#474647')];
+  if(boards) {
+    const cards=['#e6cfe2','#577b84','#424541','#785938'];
+    for (const [a,y] of [133,316].entries()) for (let i=0;i<36;i++) {
+      const x=133+i*20;
+      if(rightCellEmpty && a===1 && x>644)continue;
+      marks.push(stroke(x,y+(i*37)%39,9+i%7,74-(i*37)%39,cards[(i+2*a)%cards.length]));
+    }
+    marks.push(stroke(106,82,18,726),stroke(884,82,18,726),stroke(124,82,760,19),stroke(124,240,760,12),
+      stroke(124,436,760,14),stroke(124,742,760,49));
+    for(const [top,bottom] of [[101,240],[252,436]])for(const x of [371,622]){
+      if(omitLowerUpright&&top===252&&x===622)continue;
+      marks.push(stroke(x,top,13,bottom-top));
+    }
+  }
+  return sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="980" height="880">'+marks.join('')+'</svg>')).png().toBuffer();
+}
+
+describe('open shelving from photographed structural edges', () => {
+  it('uses natural pixel coordinates, normalized coordinates and equivalent named points', () => {
+    expect(normalizedShelfQuad(corners.map(([x,y])=>({x,y})),rasterSize,'native')).toEqual(front);
+    const [topLeft,topRight,bottomRight,bottomLeft]=corners;
+    expect(normalizedShelfQuad({topLeft,topRight,bottomLeft,bottomRight},rasterSize,'pixels')).toEqual(front);
+    expect(locateShelfFront({coordinateSpace:'pixels',body:{frontQuad:corners}},rasterSize)).toEqual(front);
+    expect(normalizedShelfQuad(front,rasterSize,'normalized')).toEqual(front);
+    expect(normalizedShelfQuad([[101,90],[1400,100],[1450,1480],[100,1500]],{width:1800,height:1920})).toBeDefined();
+    expect(normalizedShelfQuad([corners[0],corners[2],corners[1],corners[3]],rasterSize,'px')).toBeUndefined();
+    expect(normalizedShelfQuad(corners,{width:800,height:800},'px')).toBeUndefined();
+  });
+
+  it('keeps fractional thicknesses when the interpreted row positions use thousandths', () => {
+    expect(draft.sideFraction).toBe(.022);
+    expect(draft.endFraction).toBe(.026);
+    expect(draft.baseFraction).toBe(.04);
+  });
+
+  it('finds a narrow separating board beside an empty opening, while the shelf continues underneath it', async () => {
+    const extracted=await refineOpenShelfPhoto(await photo(true,true),front,draft);
+    expect(extracted?.grid.rows.map(row=>row.dividers.length+1)).toEqual([3,3,1]);
+    const grid=extracted!.grid;
+    const spec=webSpecSchema.parse({version:1,name:'Test shelving',modules:[{
+      id:'case',name:'Case',width:1100,height:900,depth:320,doors:0,shelves:0,plinth:Math.round(grid.baseFraction*900),shelfGrid:grid,
+    }]});
+    const scene=compileScene(spec), shelves=scene.panels.filter(p=>p.role==='shelf');
+    expect(shelves).toHaveLength(2);
+    expect(scene.panels.filter(p=>p.role==='partition')).toHaveLength(4);
+    const l=scene.panels.find(p=>p.role==='side-l')!,r=scene.panels.find(p=>p.role==='side-r')!;
+    expect(shelves.every(p=>p.min[0]===l.max[0]&&p.max[0]===r.min[0])).toBe(true);
+    expect(1-(shelves[0].min[1]+shelves[0].max[1])/1800).toBeCloseTo((246-82)/726,2);
+    expect(1-(shelves[1].min[1]+shelves[1].max[1])/1800).toBeCloseTo((443-82)/726,2);
+  });
+
+  it('leaves reported estimates alone when no independent board edges are photographed', async () => {
+    expect(await refineOpenShelfPhoto(await photo(false),front,draft)).toBeUndefined();
+  });
+
+  it('preserves unequal row counts when the neighbouring slot has no divider', async () => {
+    const extracted=await refineOpenShelfPhoto(await photo(true,true,true),front,draft);
+    expect(extracted?.grid.rows.map(row=>row.dividers.length+1)).toEqual([3,2,1]);
+  });
+
+  it('drops an overcounted book spine when both rows support the smaller grid', async () => {
+    const estimate={...draft,rows:[
+      {...draft.rows[0],dividers:[.25,.5,.75]},{...draft.rows[1],dividers:[.33,.66]},draft.rows[2],
+    ]};
+    const extracted=await refineOpenShelfPhoto(await photo(true,true),front,estimate);
+    expect(extracted?.grid.rows.map(row=>row.dividers.length+1)).toEqual([3,3,1]);
+  });
+});

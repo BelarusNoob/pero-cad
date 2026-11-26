@@ -1,20 +1,24 @@
 import { z } from 'zod';
+import { rotateY, yawMatrix } from '@bazis/geometry';
 import { kitchenModuleSchema, kitchenRunHeaderSchema, kitchenRunSchema, buildKitchenLayout, type KitchenRun } from './kitchen-layout.js';
 import { kitchenPhotoPlacementSchema, placeKitchenPhotoOverview } from './kitchen-placement.js';
-import { applyKitchenFrontRequirement, requiredKitchenFront } from './kitchen-front-requirement.js';
-import { ordinaryDrawers, requiredDrawerCount, requiredPulloutColumnWidth, signedShowcaseLighting } from './kitchen-requirements.js';
+import { applyKitchenFrontRequirement, requiredKitchenFront, signedLowerKitchenEnamel } from './kitchen-front-requirement.js';
+import { ordinaryDrawers, requiredDrawerCount, requiredPulloutColumnWidth, signedKitchenContents, signedShowcaseLighting } from './kitchen-requirements.js';
+import { installKitchenContents, reserveKitchenWaste } from './kitchen-contents.js';
+import { resolveKitchenCornerMotions } from './kitchen-corner-motions.js';
+import { kitchenApplianceStackPlacements, type KitchenStackPosition } from './kitchen-appliance-position.js';
 import { setKitchenIslandFace } from './kitchen-revision-fronts.js';
 import { kitchenSillChangeSchema, reviseKitchenSill } from './kitchen-revision-sill.js';
 import { rebuildBank } from './kitchen-revision-bank.js';
 import type { SourceNote } from './reference-context.js';
 import { compileScene } from './scene.js';
-import { material, modelError, type WebSpec } from './spec.js';
-import { measureGlassMullions } from './kitchen-glazing-optics.js';
+import { material, modelError, type Vec3, type WebSpec } from './spec.js';
+import { measureGlassMullions, type GlassQuad } from './kitchen-glazing-optics.js';
 
 const moduleFields = { id:true,name:true,kind:true,height:true,doors:true,drawers:true,shelves:true,
   front:true,glass:true,finishes:true,lightingK:true,equipment:true,handle:true } as const;
 const simpleSection = kitchenModuleSchema.pick(moduleFields).extend({
-  equipment: kitchenModuleSchema.shape.equipment.unwrap().pick({kind:true,slideOut:true,height:true,surround:true}).optional(),
+  equipment: kitchenModuleSchema.shape.equipment.unwrap().pick({kind:true,slideOut:true,width:true,height:true,surround:true}).optional(),
 });
 const layoutModule = simpleSection.extend({
   width:kitchenModuleSchema.shape.width,
@@ -47,6 +51,25 @@ const invalid = (text:string):never => { throw modelError('MODEL_INVALID',text);
 type SectionFacts = Pick<KitchenRun['modules'][number],'front'|'equipment'>;
 const sections = (row:KitchenRun) => row.modules.flatMap<SectionFacts>(module=>module.zones??[module]);
 
+function orientIslandService(overview:ReturnType<typeof placeKitchenPhotoOverview>,packet:Packet,treatments:Treatments) {
+  for(const {runId,outer} of treatments){
+    if(outer?.side!=='back')continue;
+    const reference=packet.layout.plans.find(row=>row.id===runId)?.placement;
+    if(reference?.type!=='island'||!reference.parallelTo)continue;
+    const island=overview.plans.find(plan=>plan.id===runId),lower=overview.plans.find(plan=>plan.id===reference.parallelTo&&plan.kind==='lower');
+    if(!island||!lower||island.length===undefined||island.depth===undefined||lower.length===undefined||lower.depth===undefined||
+      (island.yaw-lower.yaw)%180!==0)continue;
+    const midpoint=(plan:typeof island)=>rotateY([plan.length!/2,0,plan.depth!/2],yawMatrix(plan.yaw))
+      .map((value,i)=>value+plan.origin[i]);
+    const [ix,,iz]=midpoint(island),[lx,,lz]=midpoint(lower);
+    const [nx,,nz]=rotateY([0,0,-1],yawMatrix(island.yaw));
+    if((lx-ix)*nx+(lz-iz)*nz>=0)continue;
+    const opposite=rotateY([island.length,0,island.depth],yawMatrix(island.yaw));
+    island.origin=island.origin.map((value,i)=>value+opposite[i]) as Vec3;
+    island.yaw=((island.yaw+180)%360) as typeof island.yaw;
+  }
+}
+
 export function nominalKitchenPull(width:number,leaves=1) {
   const length=Math.min(128,Math.floor(width/Math.max(1,leaves)-24));
   return kitchenModuleSchema.shape.handle.unwrap().parse({
@@ -78,8 +101,38 @@ export function observedCooktopBay(run:Packet['runs'][number],fraction:number) {
     start=end;
     return {module,distance};
   }).filter(({module,distance})=>['doors','open'].includes(module.kind)&&module.width>=480&&!module.zones&&
-    !module.equipment&&!module.drawers&&!module.front&&!module.shelves&&distance<=total*.14)
+    !module.equipment&&!module.drawers&&module.front!=='glass'&&module.front!=='lift'&&distance<=total*.14)
     .sort((a,b)=>a.distance-b.distance)[0]?.module;
+}
+
+/** Scale the measured top to an explicitly provisional four-zone appliance width. */
+export function fitDrawnIsland(run:Packet['runs'][number],reading:{lengthInCooktops:number;cooktopFraction:number},reverse=false) {
+  const cooktopNominalWidth=560;
+  const standardWidths=reading.lengthInCooktops*cooktopNominalWidth/600;
+  const extended=extendObservedIsland(run,standardWidths);
+  const existing=run.modules.filter(module=>module.equipment?.kind==='cooktop');
+  if(existing.length>1)return {extended,resized:extended,standardWidths,cooktop:false};
+  const position=reverse?1-reading.cooktopFraction:reading.cooktopFraction;
+  const bay=existing[0]??observedCooktopBay(run,position);
+  if(!bay)return {extended,resized:extended,standardWidths,cooktop:false};
+  const target=Math.round(600*standardWidths/10)*10;
+  const present=run.modules.reduce((sum,module)=>sum+module.width,0);
+  const minima=run.modules.map(module=>module===bay?Math.min(module.width,cooktopNominalWidth+32):
+    module.zones||module.equipment||module.kind==='pullout'?module.width:
+      Math.min(module.width,Math.max(220,(module.doors??1)*190,module.kind==='drawers'?320:0)));
+  const reserved=minima.reduce((sum,value)=>sum+value,0);
+  const contracted=present>target+55&&target>=reserved;
+  if(contracted){
+    const weights=run.modules.map((module,i)=>module.width-minima[i]);
+    const total=present-reserved,extra=target-reserved;
+    const widths=weights.map((weight,index)=>Math.round((minima[index]+extra*weight/total)*10)/10);
+    const last=weights.reduce((index,weight,i)=>weight>0?i:index,0);
+    widths[last]=Math.round((widths[last]+target-widths.reduce((sum,width)=>sum+width,0))*10)/10;
+    run.modules.forEach((module,i)=>{module.width=widths[i];});
+  }
+  if(!bay.equipment)bay.equipment={kind:'cooktop'};
+  if(bay.width>=cooktopNominalWidth+32)bay.equipment.width??=cooktopNominalWidth;
+  return {extended,resized:extended||contracted,standardWidths,cooktop:true};
 }
 
 export function retainObservedCooktop(run:Packet['runs'][number],source:Packet['runs'][number]) {
@@ -97,21 +150,37 @@ type FrontageField={type:'drawer-stack'|'door';drawers?:number;relativeWidth?:nu
 
 /** Match visible facade fields to the actual signed drawer count and existing technical bays. */
 export function fitObservedLowerFrontage(run:Packet['runs'][number],fields:readonly FrontageField[],
-  options:{maskedDishwasher?:boolean}={}) {
+  options:{maskedDishwasher?:boolean;measured?:boolean}={}) {
   let unconfirmedDishwasher=false;
-  const source=run.modules.map(module=>{
-    if(!options.maskedDishwasher||module.equipment?.kind!=='dishwasher'||module.zones)return module;
-    unconfirmedDishwasher=true;
-    const {equipment:_,...cabinet}=module;
-    return {...cabinet,name:'Глухой фасад нижнего ряда',kind:'doors' as const,doors:1,front:'frame' as const};
+  const totalSpan=run.modules.reduce((sum,module)=>sum+module.width,0);
+  const modules=options.measured?run.modules.flatMap(module=>{
+    if(!module.zones)return [module];
+    // The raster supplies the exterior. Recover technical donors from a hypothesis that grouped several visible fields in one bay.
+    const distinct=module.zones.filter(section=>section.kind!=='open'||section.equipment);
+    return distinct.map((section,i)=>({...section,id:(module.id.slice(0,14)+'-p'+(i+1)),width:module.width,
+      height:undefined,depth:module.depth,finishes:{...module.finishes,...section.finishes}}));
+  }):run.modules;
+  const source=modules.map(module=>{
+    if(options.maskedDishwasher&&module.equipment?.kind==='dishwasher'&&!module.zones){
+      unconfirmedDishwasher=true;
+      const {equipment:_,...cabinet}=module;
+      return {...cabinet,name:'Глухой фасад нижнего ряда',kind:'doors' as const,doors:1,front:'frame' as const};
+    }
+    return options.measured&&module.kind==='open'&&!module.equipment&&!module.zones?
+      {...module,kind:'doors' as const,doors:1,front:'frame' as const}:module;
   });
   if(source.some(module=>module.zones||module.kind==='appliance'||module.kind==='open'||
     module.kind!=='drawers'&&module.drawers))return false;
-  const moving=source.filter(module=>module.kind==='drawers'), fixed=source.filter(module=>module.kind!=='drawers');
+  const moving=source.filter(module=>module.kind==='drawers');
+  const fixed=source.filter(module=>module.kind!=='drawers');
+  if(options.measured)fixed.sort((a,b)=>Number(b.kind==='sink'||b.kind==='pullout')-Number(a.kind==='sink'||a.kind==='pullout'));
   const total=fields.reduce((sum,field)=>sum+(field.type==='drawer-stack'?(field.drawers??0):0),0);
-  if(!moving.length||!total||total!==moving.reduce((sum,module)=>sum+(module.drawers??3),0))return false;
-  const pitch=source.reduce((sum,module)=>sum+module.width,0), weights=fields.map(field=>field.relativeWidth??100);
+  if(!total||!options.measured&&total!==moving.reduce((sum,module)=>sum+(module.drawers??3),0))return false;
+  const weights=fields.map(field=>field.relativeWidth??100);
   const widthSum=weights.reduce((sum,value)=>sum+value,0);
+  const physicalMinimum=options.measured?Math.max(...fields.map((field,index)=>
+    (field.type==='drawer-stack'?320:260)*widthSum/weights[index])):0;
+  const pitch=Math.max(totalSpan,Math.ceil(physicalMinimum/10)*10);
   const widths=weights.map(value=>Math.round(pitch*value/widthSum*10)/10);
   widths[widths.length-1]=Math.round((pitch-widths.slice(0,-1).reduce((sum,value)=>sum+value,0))*10)/10;
   if(widths.some(width=>width<190))return false;
@@ -129,11 +198,11 @@ export function fitObservedLowerFrontage(run:Packet['runs'][number],fields:reado
     if(item.type==='drawer-stack'){
       if(!item.drawers)return false;
       const matching=moving[drawerIndex++];
-      if(matching&&(matching.drawers??3)!==item.drawers&&moving.length>1)return false;
-      const model=matching??moving.at(-1)!;
+      if(matching&&(matching.drawers??3)!==item.drawers&&moving.length>1&&!options.measured)return false;
+      const model=matching??moving.at(-1)??{name:'Выдвижные ящики',kind:'drawers' as const,front:'frame' as const};
       const width=widths[index];
       result.push({...model,id:matching?.id??newId('visible-drawers'),width,drawers:item.drawers,doors:undefined,
-        handle:model.handle&&nominalKitchenPull(width)});
+        handle:'handle' in model&&model.handle?nominalKitchenPull(width):undefined});
       continue;
     }
     const model=fixed[fixedIndex++];
@@ -144,7 +213,7 @@ export function fitObservedLowerFrontage(run:Packet['runs'][number],fields:reado
         front:'frame',finishes:parent?.finishes,handle:parent?.handle&&nominalKitchenPull(width)});
       continue;
     }
-    let count=model.kind==='pullout'?1:model.doors??1;
+    let count=options.measured||model.kind==='pullout'?1:model.doors??1;
     if(model.kind==='sink'&&widths[index]<465&&!item.drawers&&fields[index+1]?.type==='door')
       count=Math.max(2,count);
     if(count>1&&fields.slice(index,index+count).filter(field=>field.type==='door').length!==count)return false;
@@ -152,7 +221,8 @@ export function fitObservedLowerFrontage(run:Packet['runs'][number],fields:reado
     result.push({...model,width,doors:count,handle:model.handle&&nominalKitchenPull(width,count)});
     index+=count-1;
   }
-  if(fixedIndex<fixed.length||drawerIndex<moving.length)return false;
+  if(fixed.slice(fixedIndex).some(module=>!options.measured||module.equipment||module.zones||module.kind==='pullout')||
+    !options.measured&&drawerIndex<moving.length)return false;
   if(run.sill){
     let start=0;
     const sink=result.find(module=>{
@@ -174,7 +244,8 @@ export function fitObservedLowerFrontage(run:Packet['runs'][number],fields:reado
   return true;
 }
 
-export async function refineKitchenGlazing(packet:Packet, targets:ReadonlyMap<number,Buffer>, signedPanes?:number) {
+export async function refineKitchenGlazing(packet:Packet, targets:ReadonlyMap<number,Buffer>, signedPanes?:number,
+  provenCounts?:ReadonlyMap<string,number>,alternateQuads?:ReadonlyMap<string,{image:number;quad:GlassQuad}>) {
   const output=structuredClone(packet);
   const measured: Array<{runId:string;proportions:number[]}>= [];
   for(const view of output.glazing??[]){
@@ -184,29 +255,57 @@ export async function refineKitchenGlazing(packet:Packet, targets:ReadonlyMap<nu
     if(!image||!row||plan?.kind!=='upper'||row.modules.some(module=>module.zones||module.front!=='glass')||
       output.glazing?.filter(item=>item.runId===view.runId).length!==1)continue;
     const panes=row.modules.reduce((sum,module)=>sum+(module.doors??1),0);
-    let proportions=await measureGlassMullions(image,view.quad,panes);
-    if(!proportions&&signedPanes===undefined&&panes!==row.modules.length&&row.modules.length>=2){
-      proportions=await measureGlassMullions(image,view.quad,row.modules.length);
-      if(proportions)for(const module of row.modules)module.doors=1;
+    const proven=signedPanes??provenCounts?.get(view.runId);
+    let proportions=await measureGlassMullions(image,view.quad,proven??panes,Boolean(provenCounts?.has(view.runId)));
+    const alternate=alternateQuads?.get(view.runId);
+    if(proven&&alternate?.image===view.image){
+      const other=await measureGlassMullions(image,alternate.quad,proven,true);
+      if(other&&proportions&&other.every((share,i)=>Math.abs(proportions![i]-share)<.036))
+        proportions=other.map((share,i)=>(share+proportions![i])/2);
+    }
+    if(!proportions&&proven===undefined){
+      const alternatives: number[][]=[];
+      for(const candidate of [2,3,4,5,6,7,8].filter(value=>value!==panes)){
+        const read=await measureGlassMullions(image,view.quad,candidate);
+        if(read)alternatives.push(read);
+        if(alternatives.length>1)break;
+      }
+      if(alternatives.length===1)proportions=alternatives[0];
     }
     if(!proportions)continue;
     const width=row.modules.reduce((sum,module)=>sum+module.width,0);
-    const widths=proportions.map(ratio=>Math.round(width*ratio*10)/10);
+    // The independent photograph measures the reachable glazing field, which excludes the two exterior rails.
+    const rim=provenCounts?.has(view.runId)&&width/proportions.length>140?30:0;
+    const widths=proportions.map((ratio,i)=>Math.round(((width-2*rim)*ratio+(i===0||i===proportions!.length-1?rim:0))*10)/10);
     widths[widths.length-1]=Math.round((width-widths.slice(0,-1).reduce((sum,part)=>sum+part,0))*10)/10;
     if(widths.some(part=>part<100))continue;
-    let i=0;
-    row.modules=row.modules.flatMap(module=>(module.doors??1)===1?[{...module,width:widths[i++]}]:
-      Array.from({length:module.doors!},(_,index)=>({...module,id:module.id.slice(0,16)+'-g'+(index+1),
-        name:module.name.slice(0,150)+' · '+(index+1),doors:1,width:widths[i++]})));
+    if(proportions.length!==panes){
+      const old=row.modules;
+      row.modules=widths.map((width,index)=>{
+        const module=old[Math.min(old.length-1,Math.floor(index*old.length/widths.length))];
+        return {...module,id:module.id.slice(0,15)+'-s'+(index+1),doors:1,width};
+      });
+    }else{
+      let i=0;
+      row.modules=row.modules.flatMap(module=>(module.doors??1)===1?[{...module,width:widths[i++]}]:
+        Array.from({length:module.doors!},(_,index)=>({...module,id:module.id.slice(0,16)+'-g'+(index+1),
+          name:module.name.slice(0,150)+' · '+(index+1),doors:1,width:widths[i++]})));
+    }
     if(new Set(row.modules.map(part=>part.id)).size!==row.modules.length)return {packet,measured:[]};
     measured.push({runId:row.runId,proportions});
   }
   return {packet:output,measured};
 }
 
-export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNote[]) {
+export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNote[],stackPosition?:KitchenStackPosition) {
   const front=requiredKitchenFront(brief,notes);
+  const enamel=signedLowerKitchenEnamel(brief,notes);
   const lighting=signedShowcaseLighting(brief,notes);
+  const written=[brief,...notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements)].join('\n');
+  const contents=signedKitchenContents(brief,notes);
+  const exactQuartz=/\bAVANT\s*[-–:]?\s*5800\b/iu.test(written)&&/кварц|quartz|травертин|travertin/iu.test(written)?
+    'worktop-avant-5800-travertin-supp-20-sketch':undefined;
+  const egger=/\bEGGER\b/iu.test(written)&&/ЛДСП|ламинирован\p{L}*\s+дсп/iu.test(written)?'board-egger-light-18-sketch':undefined;
   const ids=new Set(packet.layout.plans.map(plan=>plan.id));
   if(packet.runs.length!==ids.size||new Set(packet.runs.map(row=>row.runId)).size!==ids.size||
     packet.runs.some(row=>!ids.has(row.runId))||ids.size!==packet.layout.plans.length)
@@ -216,20 +315,51 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
     const plan=packet.layout.plans.find(item=>item.id===short.runId)!;
     if(outer && plan.kind!=='island')invalid('Отдельная облицовка острова должна относиться к ряду острова.');
     if(sill && plan.kind!=='lower')invalid('Подоконник нужно привязать к нижнему ряду под окном.');
-    if(outer||sill)treatments.push({runId:short.runId,outer,sill});
+    if(outer||sill)treatments.push({runId:short.runId,
+      outer:outer&&exactQuartz&&/quartz|travertine/iu.test(outer.materialId)?{...outer,materialId:exactQuartz}:outer,sill});
     const modules=short.modules.map(module=>module.zones&&!module.height ?
       {...module,height:module.zones.reduce((height,zone)=>height+zone.height,0)}:module);
-    const parsed=kitchenRunSchema.parse({...short,modules});
+    const fittedStock=exactQuartz&&short.worktop&&(!short.worktop.thickness||short.worktop.thickness===20)?
+      {...short.worktop,materialId:exactQuartz}:short.worktop;
+    const parsed=kitchenRunSchema.parse({...short,worktop:fittedStock,modules});
+    if(egger)for(const module of parsed.modules){
+      if(!module.finishes?.boardMaterial||module.finishes.boardMaterial==='board-light-laminate-18')
+        module.finishes={...module.finishes,boardMaterial:egger};
+      for(const zone of module.zones??[])if(!zone.finishes?.boardMaterial||zone.finishes.boardMaterial==='board-light-laminate-18')
+        zone.finishes={...zone.finishes,boardMaterial:egger};
+    }
     if(plan.kind==='upper'&&lighting!==undefined)for(const module of parsed.modules)
       for(const section of module.zones??[module])if(section.front==='glass')section.lightingK=lighting;
     const fitted=applyKitchenFrontRequirement(parsed,plan,front);
     if(fitted.assumption)fitted.run.assumptions=[...new Set([...(fitted.run.assumptions??[]),fitted.assumption])];
+    if(plan.kind==='lower'&&enamel){
+      const signedEnamel=(id:string|undefined)=>id?.startsWith('front-enamel-')?id:'front-enamel-ivory';
+      fitted.run.finishes={...fitted.run.finishes,frontMaterial:signedEnamel(fitted.run.finishes?.frontMaterial)};
+      for(const module of fitted.run.modules){
+        const surfaces=module.zones??[module];
+        for(const surface of surfaces)if(surface.kind!=='appliance'&&surface.kind!=='open'&&surface.front!=='glass')
+          surface.finishes={...surface.finishes,frontMaterial:signedEnamel(surface.finishes?.frontMaterial??fitted.run.finishes.frontMaterial)};
+      }
+    }
     return fitted.run;
   });
+  const lowerIds=new Set(packet.layout.plans.filter(plan=>plan.kind==='lower').map(plan=>plan.id));
+  const waste=reserveKitchenWaste(rows,lowerIds,contents.bins);
   const byRun=new Map(rows.map(row=>[row.runId,row]));
   const overview=placeKitchenPhotoOverview({...packet.layout,plans:packet.layout.plans.map(plan=>({
     ...plan,length:byRun.get(plan.id)!.modules.reduce((sum,module)=>sum+module.width,0),
   }))});
+  let candidates=[rows];
+  if(stackPosition){
+    const tall=overview.plans.find(plan=>plan.id===stackPosition.tallRunId&&plan.kind==='tall');
+    const lower=overview.plans.find(plan=>plan.id===stackPosition.lowerRunId&&plan.kind==='lower');
+    const index=rows.findIndex(row=>row.runId===stackPosition.tallRunId);
+    const aligned=tall&&lower&&index>=0?kitchenApplianceStackPlacements(rows[index],tall,lower,stackPosition.fromCornerFraction):[];
+    if(!aligned.length)invalid('Не удалось привязать пару встроенных приборов к видимой колонне без изменения согласованных размеров и рабочих проходов.');
+    candidates=aligned.slice(0,4).map(row=>rows.map((item,i)=>i===index?row:item));
+    overview.assumptions.push('Встроенная техника привязана к наблюдаемому месту относительно края пеналов у нижнего ряда. Габариты установки эскизные.');
+  }
+  orientIslandService(overview,packet,treatments);
   const flat=rows.flatMap(sections), count=requiredDrawerCount(brief,notes);
   if(count!==undefined && rows.reduce((sum,row)=>sum+ordinaryDrawers(row),0)!==count)
     invalid('В технической карточке обычных выдвижных ящиков — '+count+'. Карго, мусорный блок и лоток под технику не входят в это число.');
@@ -237,7 +367,6 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
   if(cargo!==undefined && !rows.some(row=>overview.plans.find(plan=>plan.id===row.runId)?.kind==='tall' &&
     row.modules.some(module=>module.kind==='pullout'&&Math.abs(module.width-cargo)<.05)))
     invalid('В ряду пеналов нет высокой выдвижной колонны шириной '+cargo+' мм.');
-  const written=[brief,...notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements)].join('\n');
   const signedGlass=/стекл|glaz|glass/iu.test(written)&&/фасад|витрин|front/iu.test(written);
   if(signedGlass&&!flat.some(section=>section.front==='glass'))
     invalid('В составе нет остеклённых створок, указанных в технической карточке.');
@@ -246,18 +375,37 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
     !flat.some(section=>section.equipment?.kind==='coffee-machine'&&section.equipment.slideOut))
     invalid('Кофемашина по технической карточке должна стоять на выдвижной секции.');
   const signedLift=/подъ[её]мн\p{L}*\s+фасад/iu.test(written);
-  let built=finishKitchenPhotoPlan(buildKitchenLayout(overview,rows),treatments);
-  if(signedCoffee&&signedLift){
-    const scene=compileScene(built.spec);
-    const coffee=new Set(scene.solids?.filter(part=>part.role==='appliance-envelope'&&/кофемашин|coffee/iu.test(part.name))
-      .map(part=>part.moduleId).filter((value):value is string=>!!value));
-    if(coffee.size!==1)invalid('В составе отсутствует указанное место подъёмного фасада.');
-    const [moduleId]=coffee;
-    const opening=flat.some(section=>section.front==='lift')?'door':'lift';
-    const enclosed=rebuildBank(built.spec,{conceal:[{moduleId,opening}]});
-    built={spec:enclosed.spec,text:built.text+'\nВыкатная полка для кофемашины закрыта фасадом в цвет пеналов.'};
+  const assemble=(layout:KitchenRun[])=>{
+    let built=finishKitchenPhotoPlan(buildKitchenLayout(overview,layout),treatments);
+    if(signedCoffee&&signedLift){
+      const scene=compileScene(built.spec);
+      const coffee=new Set(scene.solids?.filter(part=>part.role==='appliance-envelope'&&/кофемашин|coffee/iu.test(part.name))
+        .map(part=>part.moduleId).filter((value):value is string=>!!value));
+      if(coffee.size!==1)invalid('В составе отсутствует указанное место подъёмного фасада.');
+      const [moduleId]=coffee;
+      const opening=flat.some(section=>section.front==='lift')?'door':'lift';
+      const enclosed=rebuildBank(built.spec,{conceal:[{moduleId,opening}]});
+      built={spec:enclosed.spec,text:built.text+'\nВыкатная полка для кофемашины закрыта фасадом в цвет пеналов.'};
+    }
+    const installed=installKitchenContents(built.spec,contents,waste);
+    const corners=resolveKitchenCornerMotions(installed.spec);
+    return {layout,scene:corners.scene,built:{spec:corners.spec,text:[built.text,...installed.notes,...corners.notes,
+      ...(/\bBLUM\b/iu.test(written)?['Фурнитура BLUM предусмотрена технической карточкой. Серии и артикулы подлежат согласованию.']:[])].join('\n')}};
+  };
+  let checked:ReturnType<typeof assemble>|undefined;
+  let obstacle:string|undefined;
+  for(const candidate of candidates){
+    try{
+      const result=assemble(candidate);
+      if(!stackPosition||!result.scene.motionWarnings?.length){checked=result;break;}
+      obstacle??=result.scene.motionWarnings[0].message;
+    }catch(error){
+      if(!stackPosition||!(error instanceof Error)||!('code' in error)||error.code!=='MODEL_INVALID')throw error;
+      obstacle??=error.message;
+    }
   }
-  const finished=compileScene(built.spec), motions=finished.motions??[];
+  if(!checked)return invalid('В наблюдаемой позиции приборов не удалось сохранить свободные ходы примыкающих фасадов и выдвижных секций. '+(obstacle??''));
+  const {built,scene:finished,layout}=checked,motions=finished.motions??[];
   const slides=motions.filter(motion=>motion.kind==='drawer')
     .flatMap(motion=>motion.tracks.filter(track=>track.type==='slide'&&Math.hypot(...track.offset)>0));
   const sliding=new Set(slides.flatMap(track=>track.partIds));
@@ -269,7 +417,7 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
     invalid('В CAD не подтверждён подъёмный фасад на горизонтальной оси.');
   if(lighting!==undefined&&signedGlass&&!finished.solids?.some(part=>part.role==='lighting'&&part.name.includes(String(lighting))))
     invalid('В CAD отсутствует предусмотренная ТЗ подсветка верхних витрин '+lighting+' К.');
-  return {overview,rows,treatments,built};
+  return {overview,rows:layout,treatments,built};
 }
 
 export function finishKitchenPhotoPlan(result:{spec:WebSpec;text:string}, treatments:Treatments) {

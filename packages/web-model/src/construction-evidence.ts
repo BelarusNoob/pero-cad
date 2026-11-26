@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { explicitCasterSupport } from './casework-mount-datum.js';
 import { quotedLengthMm } from './reference-measurements.js';
 import type { FastPerception } from './fast-perception.js';
 import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
@@ -96,7 +97,7 @@ export function readConstructionInstructions(text: string): ConstructionInstruct
           !/без\s+цокол|убер\p{L}*\s+цокол/u.test(scope)) supports.add('plinth');
       if (/опира\p{L}*\s+на\s+ножк|(?:сделай|оставь)\p{L}*[^.!?]{0,25}\s+на\s+ножк|опора\s*[:—-]\s*ножк/u.test(scope) &&
           !/без\s+ножк|убер\p{L}*\s+ножк/u.test(scope)) supports.add('legs');
-      if (/(?:на\s+колес|роликов\p{L}*\s+опор|\bon\s+casters?\b)/u.test(scope) && !/без\s+колес|не\s+на\s+колес/u.test(scope)) {
+      if (explicitCasterSupport(scope)) {
         supports.add('legs');casters=true;
       }
     }

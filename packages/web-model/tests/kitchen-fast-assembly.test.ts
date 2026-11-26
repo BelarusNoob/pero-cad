@@ -1,10 +1,15 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
-import { extendObservedIsland, kitchenFastAssemblySchema, fitFastKitchenPacket, fitObservedLowerFrontage,
+import { extendObservedIsland, kitchenFastAssemblySchema, fitDrawnIsland, fitFastKitchenPacket, fitObservedLowerFrontage,
   retainObservedCooktop } from '../src/kitchen-fast-assembly.js';
-import { assembleKitchenObservation, decodeKitchenObservationLists, kitchenPhotoObservationSchema, kitchenPhotoRepairSchema, reviseKitchenObservation } from '../src/kitchen-photo-observation.js';
+import { assembleKitchenObservation, completeObservedKitchenPlacement, decodeKitchenObservationLists, kitchenPhotoObservationSchema,
+  kitchenPhotoRepairSchema, reconcileDrawnKitchen, reviseKitchenObservation } from '../src/kitchen-photo-observation.js';
 import { planKitchen } from '../src/kitchen-generation.js';
 import type { ModelCall } from '../src/go.js';
 import { compileScene } from '../src/scene.js';
+import { estimateScene } from '../src/estimate.js';
+import { makeGlb } from '../src/glb.js';
+import { reviewBuiltArtifact } from '../src/review-built-artifact.js';
 import type { SourceNote } from '../src/reference-context.js';
 
 const notes:SourceNote[]=[{image:3,role:'specification',subject:'Кухня',layout:[],measured:[],uncertainty:[],
@@ -138,6 +143,118 @@ describe('единая параметрическая схема кухни по
     const occupied={...original,modules:original.modules.map(module=>({...module,kind:'drawers' as const,drawers:2,equipment:undefined}))};
     retainObservedCooktop(occupied,original);
     expect(occupied.modules).toEqual(original.modules);
+  });
+  it('применяет измеренную относительную длину острова и размещает подписанное наполнение в фактических индивидуальных ходах',()=>{
+    const packet=kitchenFastAssemblySchema.parse(raw());
+    const lower=packet.runs.find(row=>row.runId==='low')!;
+    lower.finishes={frontMaterial:'front-oak-pale-19'};
+    lower.modules.push({id:'waste',name:'Мусорный блок',kind:'pullout',width:460});
+    const island=packet.runs.find(row=>row.runId==='island')!;
+    expect(fitDrawnIsland(island,{cooktopFraction:.51,lengthInCooktops:2.65})).toMatchObject({extended:true,cooktop:true});
+    const card=[{...notes[0],requirements:[...notes[0].requirements,
+      'ЛДСП Egger. Кварцевый агломерат AVANT 5800 «Травертин Супл».',
+      'Рамочные фасады нижнего яруса','Матовая эмаль, цвет по RAL.','Столешница',
+      'Наполнение: 1 лоток для приборов; 2 сушки нижнего крепления в ящиках; блок с 2 мусорными вёдрами.',
+      'Выдвижные ящики: 4 шт. BOYARD.',
+    ]}];
+    const {spec}=fitFastKitchenPacket(packet,'Собери кухню.',card).built;
+    const scene=compileScene(spec),estimate=estimateScene(scene,spec);
+    expect(scene.panels.filter(part=>part.role==='drawer-front')).toHaveLength(4);
+    expect(scene.panels.filter(part=>part.role==='drawer-front').every(part=>part.materialId==='front-enamel-ivory')).toBe(true);
+    const contents=scene.solids?.filter(part=>['cutlery-insert','drawer-drying-rack','waste-bin'].includes(part.role));
+    expect(contents?.map(part=>part.role)).toEqual(['cutlery-insert','drawer-drying-rack','drawer-drying-rack','waste-bin','waste-bin']);
+    const holders=contents!.map(part=>scene.motions?.find(motion=>motion.tracks.some(track=>track.type==='slide'&&track.partIds.includes(part.id))));
+    expect(new Set(holders.slice(0,3)).size).toBe(3);
+    expect(holders[3]).toBe(holders[4]);
+    expect(holders.every(motion=>motion?.kind==='drawer')).toBe(true);
+    expect(scene.materials.find(stock=>stock.product?.article==='5800')?.thicknessEstimate).toBe(true);
+    expect(estimate.groups.flatMap(group=>group.items).find(item=>item.name.includes('BOYARD'))).toMatchObject({quantity:4,unitPrice:null});
+  });
+  it('по целой открытой столешнице убирает повторную гипотезу мойки, сохраняя заданную вторую чашу и приборы',()=>{
+    const source=kitchenPhotoObservationSchema.parse({name:'Кухня',rows:[
+      {id:'low',name:'Ряд под окном',kind:'lower',placement:{type:'wall',wall:'back'},modules:[{id:'sink',name:'Мойка',kind:'sink'}]},
+      {id:'tall',name:'Пеналы',kind:'tall',placement:{type:'wall',wall:'back'},modules:[
+        {id:'oven',name:'Духовка',kind:'appliance',equipment:{kind:'oven'}},
+        {id:'second',name:'Неопределённый прибор',kind:'appliance',equipment:{kind:'oven'}},
+      ]},
+      {id:'island',name:'Остров',kind:'island',placement:{type:'island',parallelTo:'low'},modules:[
+        {id:'unknown',name:'Вторая мойка',kind:'sink',equipment:{kind:'sink'}},
+        {id:'hob',name:'Варочная',kind:'open',equipment:{kind:'cooktop'}},
+      ]},
+      {id:'echo',name:'Повторная гипотеза',kind:'island',placement:{type:'wall',wall:'front'},modules:[{id:'sink',name:'Мойка',kind:'sink'}]},
+    ]});
+    const proof={corner:'left' as const,island:{completeTop:true}};
+    const resolved=reconcileDrawnKitchen(source,proof,'Собери кухню.',notes,7);
+    expect(resolved.rows[0].placement).toEqual({type:'wall',wall:'left'});
+    expect(resolved.rows.map(row=>row.id)).toEqual(['low','tall','island']);
+    expect(resolved.rows[2].modules.map(module=>module.equipment?.kind)).toEqual([undefined,'cooktop']);
+    expect(reconcileDrawnKitchen(source,proof,'Нужны две мойки.',notes,7).rows).toHaveLength(4);
+    expect(reconcileDrawnKitchen(source,{island:{completeTop:false}},'',notes,7).rows).toHaveLength(4);
+    const arranged=completeObservedKitchenPlacement(resolved,{stack:{runId:'tall',image:8,upper:'compact-device'}},[8]);
+    expect(arranged.rows[1].modules[0].zones?.map(zone=>zone.equipment?.kind)).toEqual(['oven','compact-device']);
+    expect(arranged.rows[1].modules[1].kind).toBe('doors');
+  });
+  it('связывает отдельно названную мойку у окна с тем же видимым нижним рядом и сохраняет адреса остальных частей',()=>{
+    const source=kitchenPhotoObservationSchema.parse({name:'Кухня',rows:[
+      {id:'lower',name:'Нижний ряд',kind:'lower',placement:{type:'wall',wall:'back'},modules:[
+        {id:'sink',name:'Мойка',kind:'sink'},{id:'draw',name:'Четыре ящика',kind:'drawers',drawers:4},
+      ]},
+      {id:'window',name:'Ряд под окном',kind:'lower',placement:{type:'wall',wall:'left'},modules:[{id:'sink',name:'Мойка у окна',kind:'sink'}]},
+      {id:'tall',name:'Пеналы',kind:'tall',placement:{type:'wall',wall:'back'},modules:[{id:'cup',name:'Пенал',kind:'doors'}]},
+      {id:'isle',name:'Остров',kind:'island',placement:{type:'island',parallelTo:'window'},modules:[{id:'hob',name:'Варочная',kind:'open'}]},
+    ]});
+    const proof={corner:'left' as const,island:{completeTop:true}};
+    const result=reconcileDrawnKitchen(source,proof,'Кухня под окном.',notes,4);
+    expect(result.rows.map(row=>row.id)).toEqual(['lower','tall','isle']);
+    expect(result.rows[0]).toMatchObject({name:'Ряд под окном',placement:{type:'wall',wall:'left'},modules:source.rows[0].modules});
+    expect(result.rows[2].placement).toEqual({type:'island',parallelTo:'lower'});
+    expect(reconcileDrawnKitchen(source,proof,'Установи две мойки.',notes,4)).toEqual(source);
+  });
+  it('выносит эскизное карго из перекрытого угла и опирается на самостоятельное чтение чаши',()=>{
+    const source=kitchenPhotoObservationSchema.parse({name:'Пеналы у окна',rows:[
+      {id:'win',name:'Ряд под окном',kind:'lower',placement:{type:'wall',wall:'left'},modules:[
+        {id:'boxes',name:'Выдвижные ящики',kind:'drawers',drawers:4},
+      ]},
+      {id:'wall',name:'Пеналы',kind:'tall',placement:{type:'wall',wall:'back'},modules:[
+        {id:'cargo',name:'Карго',kind:'pullout'},{id:'closet',name:'Пенал',kind:'doors',doors:2},
+      ]},
+    ]});
+    const proof={corner:'left' as const,island:{completeTop:true},sink:{centreFraction:.35}};
+    const observed=reconcileDrawnKitchen(source,proof,'Сделай кухню.',notes,1);
+    expect(observed.rows[0].modules.some(module=>module.equipment?.kind==='sink')).toBe(true);
+    expect(reconcileDrawnKitchen(source,proof,'Сделай без мойки.',notes,1)).toEqual(source);
+    const declared=notes.map(note=>({...note,requirements:note.requirements.slice(0,2)}));
+    const built=assembleKitchenObservation(observed,'Сделай кухню.',declared);
+    expect(built.runs.find(row=>row.runId==='wall')?.modules.map(module=>module.id)).toEqual(['closet','cargo']);
+    const signed=assembleKitchenObservation(observed,'Карго слева.',declared);
+    expect(signed.runs.find(row=>row.runId==='wall')?.modules[0].id).toEqual('cargo');
+  });
+  it('засчитывает измеренные части только на готовом GLB с теми же исходниками и оставляет нетронутый результат',async()=>{
+    const packet=kitchenFastAssemblySchema.parse(raw());
+    const low=packet.runs.find(row=>row.runId==='low')!;
+    low.modules=[{id:'one',name:'Левая пара',kind:'drawers',drawers:2,width:600},
+      {id:'two',name:'Правая пара',kind:'drawers',drawers:2,width:600},
+      {id:'sink',name:'Мойка',kind:'sink',doors:1,width:600},{id:'four',name:'Хранение',kind:'doors',doors:1,width:600}];
+    const fields=[{type:'drawer-stack' as const,drawers:2,relativeWidth:250},{type:'drawer-stack' as const,drawers:2,relativeWidth:250},
+      {type:'door' as const,relativeWidth:250},{type:'door' as const,relativeWidth:250}];
+    expect(fitObservedLowerFrontage(low,fields,{measured:true})).toBe(true);
+    const island={runId:'island',cooktopFraction:.5,lengthInCooktops:2.65};
+    expect(fitDrawnIsland(packet.runs.find(row=>row.runId===island.runId)!,island).cooktop).toBe(true);
+    const {built,overview}=fitFastKitchenPacket(packet,'Собери кухню.',notes);
+    const scene=compileScene(built.spec),glb=makeGlb(scene);
+    const images=['Первый растр','Второй растр'].map(text=>({name:'view.png',mimeType:'image/png' as const,data:Buffer.from(text).toString('base64')}));
+    const input={current:null,history:[],text:'Собери кухню.',images};
+    const kitchenPhotoEvidence={images:images.map(({data},i)=>({image:i+1,sha256:createHash('sha256').update(Buffer.from(data,'base64')).digest('hex')})),
+      overview,lower:{runId:'low',fields,framed:true},glazing:{runId:'upper',proportions:[1/3,1/3,1/3]},island,stackRun:'tall'};
+    const proposal={kind:'propose' as const,...built,kitchenPhotoEvidence};
+    const options={approved:false,alreadyReviewed:false};
+    expect(await reviewBuiltArtifact(input,proposal,scene,glb,options)).toMatchObject({review:{method:'engineering-observations'}});
+    const altered=structuredClone(scene);
+    altered.panels.find(part=>part.role==='drawer-front')!.milling=[];
+    await expect(reviewBuiltArtifact(input,proposal,altered,glb,options)).rejects.toMatchObject({code:'MODEL_INVALID'});
+    await expect(reviewBuiltArtifact({...input,images:[{...images[0],data:images[1].data},images[1]]},proposal,scene,glb,options))
+      .rejects.toMatchObject({code:'MODEL_INVALID'});
+    await expect(reviewBuiltArtifact(input,proposal,scene,Buffer.alloc(32),options)).rejects.toThrow();
   });
   it('после двух неконвергентных чтений просит уточнение вместо старого многоэтапного построения',async()=>{
     const selected=[];

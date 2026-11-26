@@ -256,8 +256,7 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
       if(opts.knownUnitCount&&layout.blocks.length!==opts.knownUnitCount){
         const fixed=restorePhotographicUnits(layout,[...sources.views].sort((a,b)=>a.bounds.left-b.bounds.left).map(view=>view.widthMm));
         if(fixed)layout=fixed;
-        else if(layout.blocks.length<opts.knownUnitCount&&!repaired){
-          repaired=true;
+        else if(layout.blocks.length<opts.knownUnitCount){
           const seen=layout.blocks.map(({id,bbox})=>({id,bbox}));
           const focus:StepContext={...ctx,call:(step,stage,policy)=>ctx.call({...step,messages:[...step.messages,{role:'user',
             content:'Уточнение только отсутствующего отдельного корпуса. Уже проверены области в шкале 0…1000 '+JSON.stringify(seen)+
@@ -268,7 +267,7 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
           layout=joined;
         }else throw modelError('MODEL_INVALID','Число визуальных блоков расходится с размерными видами. Укажите границы отдельных корпусов на общем виде.');
       }
-      const correctAppearance: PerceivedPacket['correctAppearance'] = !repaired && opts.responseFormat === 'json'
+      const correctAppearance: PerceivedPacket['correctAppearance'] = opts.responseFormat === 'json'
         ? (problem, previous) => rereadAppearance(input, sources, ctx, local, previous, problem) : undefined;
       return { layout, notes: local, correctAppearance };
     }

@@ -372,6 +372,34 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
     }
   });
 
+  it('считает исходный результат проекта после успешного повтора и разделяет владельцев', async () => {
+    const owner=sessionCookie((await send('POST','/api/web/session',undefined,{token:aliceInvite})).headers['set-cookie']);
+    const path='/api/web/generation-metrics';
+    expect((await send('GET',path)).statusCode).toBe(401);
+    const peer=sessionCookie((await send('POST','/api/web/session',undefined,{token:bobInvite})).headers['set-cookie']);
+    const peerCounts=(await send('GET',path,peer)).json();
+    const originalCounts=(await send('GET',path,owner)).json().firstRequests;
+    const project=(await send('POST','/api/web/projects',owner,{name:'Повтор и исходная статистика'})).json().project.id;
+    let repaired=false;
+    controlledPlan=async()=>{
+      if(!repaired)throw Object.assign(new Error('Провайдер временно недоступен.'),{code:'PROVIDER_UNAVAILABLE'});
+      return {kind:'propose',spec:original,text:'Собрано.'};
+    };
+    try {
+      const {turn}= (await send('POST',url(project)+'/messages',owner,{text:'Построй шкаф.'},{'idempotency-key':randomUUID()})).json();
+      await waitProject(owner,project,'error');
+      repaired=true;
+      expect((await send('POST',url(project)+'/turns/'+turn.id+'/retry',owner,{generation:0})).statusCode).toBe(202);
+      await waitProject(owner,project,'ready');
+      const metrics=(await send('GET',path,owner)).json().firstRequests;
+      expect(metrics.total).toBe(originalCounts.total+1);
+      expect(metrics.failures).toBe(originalCounts.failures+1);
+      expect(metrics.built).toBe(originalCounts.built);
+      expect(metrics.shares.failures).toBe(metrics.failures/metrics.decisions);
+      expect((await send('GET',path,peer)).json()).toEqual(peerCounts);
+    } finally { controlledPlan=undefined; }
+  });
+
   it('останавливает новые задания перед выпуском и возобновляет обычную очередь', async () => {
     const owner = alice ?? sessionCookie((await send('POST', '/api/web/session', undefined, { token: aliceInvite })).headers['set-cookie']);
     const acceptance = sessionCookie((await send('POST', '/api/web/session', undefined, { token: 'release-gate-fixture' })).headers['set-cookie']);

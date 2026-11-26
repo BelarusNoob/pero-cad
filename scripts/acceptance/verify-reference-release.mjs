@@ -1,49 +1,205 @@
 import assert from 'node:assert/strict';
-import {readFile, writeFile} from 'node:fs/promises';
-import {basename,join,resolve} from 'node:path';
-import {createHash} from 'node:crypto';
-import {verifyPhotoProjection} from '../../packages/web-model/src/verify-photo-projection.ts';
-import {verifyB3dParts} from '../../packages/web-model/src/verify-b3d.ts';
-import {verifyGlbParts} from '../../packages/web-model/src/verify-glb.ts';
-import {verifyVisibleFeatureProof} from './visible-feature-proof.mjs';
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { verifyPhotoProjection } from '../../packages/web-model/src/verify-photo-projection.ts';
+import { verifyB3dParts } from '../../packages/web-model/src/verify-b3d.ts';
+import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.ts';
+import { verifyReferenceEvidence, verifyScopedEdit } from './reference-evidence.mjs';
+import { verifyVisibleFeatureProof } from './visible-feature-proof.mjs';
+import { verifyOpenShelfFace } from './verify-open-shelf-face.mjs';
+import { verifyCabinetStereo } from './verify-cabinet-stereo.mjs';
 
-const [sources,output]=process.argv.slice(2).map(p=>resolve(p)), load=async p=>JSON.parse(await readFile(p,'utf8'));
-const manifest=await load(join(sources,'manifest.json')), browser=await load(join(output,'acceptance.json'));
-const digest=b=>createHash('sha256').update(b).digest('hex');
-const results=[];
-for(const fixture of manifest.cases){
-  assert.match(fixture.key,/^[a-zA-Z0-9_-]+$/);
-  const run=browser.references.cases.find(c=>c.key===fixture.key);assert.equal(run?.status,'passed');
-  const captures=[];
-  for(const turn of run.turns.filter(t=>t.revisionId)){
-    if(!Number.isInteger(turn.number)||turn.number<1)throw Error('Invalid revision number.');
-    const dir=join(output,fixture.key,'revision-'+turn.number);
-    const [scene,native,glb]=await Promise.all([load(join(dir,'scene.json')),readFile(join(dir,'model.b3d')),readFile(join(dir,'preview.glb'))]);
-    assert.equal(digest(native),turn.sha256,'The downloaded B3D does not belong to this turn.');
-    verifyB3dParts(native,scene);verifyGlbParts(glb,scene);
-    const capture={revisionId:turn.revisionId,b3dSha256:turn.sha256,glbSha256:digest(glb),parts:scene.panels.length+(scene.solids?.length??0)};
-    if(turn===run.turns[run.requestsToVerified-1]&&fixture.frozenProjection){
-      assert.equal(basename(fixture.frozenProjection),fixture.frozenProjection);
-      const calibration=await load(join(sources,fixture.frozenProjection));
-      const source=fixture.files.find(item=>item.sha256===calibration.imageSha256);
-      assert.ok(source && basename(source.path)===source.path);
-      capture.photo=verifyPhotoProjection(glb,calibration,await readFile(join(sources,source.path)),scene);
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const hex = /^[a-f0-9]{64}$/u;
+const imageTag = /^sha256:[a-f0-9]{64}$/u;
+const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
+const caseKey = /^[A-Za-z0-9_-]+$/u;
+const readJson = bytes => JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/u, ''));
+
+async function check(errors, label, read) {
+  try { return await read(); }
+  catch (error) {
+    errors.push({ label, message: (error instanceof Error ? error.message : String(error)).split(/\r?\n/u, 1)[0].slice(0, 320) });
+  }
+}
+
+async function signedFile(sources, name, digest) {
+  assert(typeof name === 'string' && name !== '.' && name !== '..' && !/[\\/]/u.test(name) && basename(name) === name,
+    'A fixture must reference a file in its own directory.');
+  assert.match(digest ?? '', hex, 'Missing SHA-256 for a frozen reference file.');
+  const bytes = await readFile(join(sources, name));
+  assert.equal(sha(bytes), digest, 'A frozen reference file changed.');
+  return bytes;
+}
+
+function verifyBrowserRecord(fixture, run) {
+  assert.equal(run?.status, 'passed', 'No passing browser record for this case.');
+  assert.match(run.projectId ?? '', uuid);
+  const turns = run.turns, count = run.requestsToVerified;
+  assert(Number.isSafeInteger(count) && count >= 1 && count <= 3 && Array.isArray(turns) &&
+    turns.length === count + (fixture.edits?.length ?? 0), 'Missing or extra user turns.');
+  assert.equal(run.sourceTurnId, turns[0].turnId, 'The originals are not attached to the first turn.');
+  assert.deepEqual(run.sourceHashes, fixture.files.map(file => file.sha256), 'The case claims a different ordered source set.');
+  assert.deepEqual(run.sourceAttachments?.map(({ name, sha256 }) => ({ name, sha256 })),
+    fixture.files.map(({ name, sha256 }) => ({ name, sha256 })), 'No owner-project readback of the source attachments.');
+  const attachmentIds = run.sourceAttachments.map(attachment => attachment.id);
+  assert(attachmentIds.every(id => uuid.test(id)) && new Set(attachmentIds).size === attachmentIds.length, 'Invalid source attachment identities.');
+  const turnIds = new Set();
+  for (const [index, turn] of turns.entries()) {
+    assert.match(turn.turnId ?? '', uuid);
+    assert(!turnIds.has(turn.turnId), 'A turn was counted twice.');
+    turnIds.add(turn.turnId);
+    assert.equal(turn.submissions, 1, 'A recorded turn does not describe exactly one user submission.');
+    assert.deepEqual(turn.sourceAttachments, run.sourceAttachments, 'The source set or order changed between turns.');
+    assert(Number.isSafeInteger(turn.ms) && turn.ms >= 0, 'Missing turn timing.');
+    if (turn.confirmation || turn.button === 'Да, построить') {
+      const previous = turns[index - 1]?.pendingCard;
+      assert.ok(previous && turn.confirmation && turn.revisionId && turn.action === 'button' && turn.button === 'Да, построить',
+        'Missing approved-card chronology.');
+      const { sourceAttachmentIds, ...card } = turn.confirmation;
+      assert.deepEqual(card, previous, 'The uploaded model belongs to a different dimension card.');
+      assert.deepEqual(sourceAttachmentIds, attachmentIds, 'The confirmed card refers to a different ordered source set.');
     }
-    if(turn===run.turns[run.requestsToVerified-1]&&fixture.visibleProof){
-      assert.equal(basename(fixture.visibleProof),fixture.visibleProof);
-      const frozen=await readFile(join(sources,fixture.visibleProof));
-      assert.equal(digest(frozen),fixture.visibleProofSha256);
-      const independent=JSON.parse(frozen);
-      const input=fixture.files.find(f=>f.sha256===independent.sourceSha256);
-      assert.ok(input,'The independent check references an attachment outside its case.');
-      const accepted=await load(join(dir,'approved-dimensions.json')).catch(e=>{if(e.code!=='ENOENT')throw e;});
-      capture.visible=await verifyVisibleFeatureProof({scene,glb,native,source:await readFile(join(sources,input.path)),
-        fixture:independent,accepted:accepted??fixture.signedDimensions});
+  }
+  assert.equal(turns[count - 1]?.status, 'ready', 'The verified build must publish a revision.');
+}
+
+async function inspectCapture(output, key, turn, errors) {
+  assert.match(turn.revisionId ?? '', uuid, 'Missing revision identity.');
+  assert(Number.isSafeInteger(turn.number) && turn.number > 0 && turn.status === 'ready', 'Invalid published revision number or state.');
+  const dir = join(output, key, 'revision-' + turn.number);
+  const [sceneBytes, native, glb, acceptedBytes] = await Promise.all([
+    readFile(join(dir, 'scene.json')), readFile(join(dir, 'model.b3d')), readFile(join(dir, 'preview.glb')),
+    readFile(join(dir, 'approved-dimensions.json')).catch(error => { if (error.code !== 'ENOENT') throw error; }),
+  ]);
+  const scene = readJson(sceneBytes), accepted = acceptedBytes && readJson(acceptedBytes);
+  const capture = { revisionId: turn.revisionId, number: turn.number, b3dSha256: sha(native), glbSha256: sha(glb),
+    sceneSha256: sha(sceneBytes), parts: scene.panels.length + (scene.solids?.length ?? 0),
+    ...(acceptedBytes && { approvedSha256: sha(acceptedBytes) }) };
+  await check(errors, 'revision-' + turn.number + ' provenance', () => {
+    assert.equal(capture.b3dSha256, turn.sha256, 'The downloaded B3D does not belong to this turn.');
+    assert.ok(capture.parts > 0, 'The captured scene has no parts.');
+    assert.deepEqual(turn.capture, { ...capture, khronosErrors: 0 }, 'Revision download data differ from the browser capture or Khronos validation is missing.');
+    if (turn.confirmation) {
+      assert.ok(accepted && Array.isArray(accepted.groups) && accepted.groups.length, 'Missing downloaded approved dimensions.');
+      const saved = { id: accepted.id, version: accepted.version, groupsSha256: sha(Buffer.from(JSON.stringify(accepted.groups))),
+        sourceAttachmentIds: accepted.sourceAttachmentIds };
+      assert.deepEqual(saved, turn.confirmation, 'The offline dimension card does not match what was approved.');
+    }
+    capture.khronosErrors = 0;
+  });
+  await check(errors, 'revision-' + turn.number + ' native B3D', () => { verifyB3dParts(native, scene); capture.nativeVerified = true; });
+  await check(errors, 'revision-' + turn.number + ' GLB', () => { verifyGlbParts(glb, scene); capture.glbVerified = true; });
+  return { scene, glb, native, accepted, capture };
+}
+
+async function inspectCase(fixture, run, sources, output) {
+  const errors = [], captures = [];
+  await check(errors, 'browser evidence', () => verifyBrowserRecord(fixture, run));
+  const sourcesByHash = new Map();
+  for (const file of fixture.files) {
+    const image = await check(errors, 'reference source', () => signedFile(sources, file.path, file.sha256));
+    if (image) sourcesByHash.set(file.sha256, image);
+  }
+  const turns = Array.isArray(run?.turns) ? run.turns : [], count = run?.requestsToVerified;
+  const base = Number.isInteger(count) && count >= 1 && count <= turns.length ? turns[count - 1] : undefined;
+  const editTurns = new Map(base ? turns.slice(count).map((turn, index) => [turn, fixture.edits?.[index]]) : []);
+  const records = new Set(), numbers = new Set();
+  let prior;
+  for (const turn of turns.filter(turn => turn.revisionId)) {
+    if (records.has(turn.revisionId) || numbers.has(turn.number)) {
+      errors.push({ label: 'revision identity', message: 'A captured revision is duplicated.' });
+      continue;
+    }
+    records.add(turn.revisionId); numbers.add(turn.number);
+    const found = await check(errors, 'revision download', () => inspectCapture(output, fixture.key, turn, errors));
+    if (!found) continue;
+    const { scene, glb, native, accepted, capture } = found;
+    await check(errors, 'revision history', () => {
+      assert.equal(turn.number, captures.length + 1, 'Revision numbers are incomplete or out of order.');
+      assert.deepEqual(turn.preservedRevisions, captures.map(({ revisionId, number, b3dSha256, glbSha256, sceneSha256 }) =>
+        ({ revisionId, number, b3dSha256, glbSha256, sceneSha256 })), 'The archived bytes were not checked after a revision.');
+    });
+    if (turn === base) {
+      capture.measured = await check(errors, 'independent physical requirements', () => verifyReferenceEvidence(scene, fixture.expected));
+      if (fixture.frozenProjection) capture.photo = await check(errors, 'independent projection', async () => {
+        const calibration = readJson(await signedFile(sources, fixture.frozenProjection, fixture.frozenProjectionSha256));
+        const source = sourcesByHash.get(calibration.imageSha256);
+        assert(source, 'The projection does not refer to an original attachment.');
+        return { ...verifyPhotoProjection(glb, calibration, source, scene), sourceSha256: calibration.imageSha256,
+          fixtureSha256: fixture.frozenProjectionSha256 };
+      });
+      if (fixture.visibleProof) capture.visible = await check(errors, 'independent visible features', async () => {
+        const independent = readJson(await signedFile(sources, fixture.visibleProof, fixture.visibleProofSha256));
+        const source = sourcesByHash.get(independent.sourceSha256);
+        assert(source, 'The independent geometry does not refer to an original attachment.');
+        return { ...await verifyVisibleFeatureProof({ scene, glb, native, source, fixture: independent, accepted: accepted ?? fixture.signedDimensions }),
+          fixtureSha256: fixture.visibleProofSha256 };
+      });
+      if (fixture.shelfProof) capture.shelf = await check(errors,'independent shelf faces',async()=>{
+        const frozen=readJson(await signedFile(sources,fixture.shelfProof,fixture.shelfProofSha256));
+        const source=sourcesByHash.get(frozen.sourceSha256);
+        assert(source,'The opening-level proof has no source image.');
+        return {...verifyOpenShelfFace({scene,glb,native,source,fixture:frozen}),fixtureSha256:fixture.shelfProofSha256};
+      });
+      if(fixture.stereoProof) capture.stereo=await check(errors,'independent multi-view geometry',async()=>{
+        const independent=readJson(await signedFile(sources,fixture.stereoProof,fixture.stereoProofSha256));
+        const legacy=await signedFile(sources,fixture.legacyProjection,independent.legacy.projectionSha256);
+        const originals=new Map(independent.views.map(view=>[view.id,sourcesByHash.get(view.source.sha256)]));
+        return {...await verifyCabinetStereo({scene,glb,native,fixture:independent,sources:originals,legacy}),
+          fixtureSha256:fixture.stereoProofSha256};
+      });
+      for (const [label, proof] of [['projection', capture.photo], ['visible features', capture.visible],
+        ['open shelf faces',capture.shelf],['multi-view geometry',capture.stereo]]) {
+        if (proof?.pass === false) errors.push({ label, message: 'The captured geometry differs from the frozen observation.' });
+      }
+      prior = scene;
+    } else if (editTurns.has(turn)) {
+      const edit = editTurns.get(turn);
+      capture.edit = await check(errors, 'independent edit requirements', () => verifyReferenceEvidence(scene, edit?.expected));
+      capture.scope = await check(errors, 'independent edit scope', () => verifyScopedEdit(prior, scene, edit?.allowed));
+      prior = scene;
     }
     captures.push(capture);
   }
-  results.push({key:fixture.key,captures,pass:captures.length>0&&captures.every(c=>c.photo?.pass!==false&&c.visible?.pass!==false)});
+  if (!base?.revisionId || !captures.some(capture => capture.revisionId === base.revisionId))
+    errors.push({ label: 'verified revision', message: 'No physical capture for the accepted build.' });
+  if (turns.filter(turn => turn.revisionId).length !== captures.length)
+    errors.push({ label: 'capture count', message: 'A published revision has no independent readback.' });
+  return { key: fixture.key, pass: errors.length === 0, errors, captures };
 }
-const report={digest:browser.releaseDigest,manifestSha256:browser.references.manifestSha256,results};
-await writeFile(join(output,'geometry.json'),JSON.stringify(report,null,2));
-assert.ok(results.every(r=>r.pass),'Reference geometry differs from a frozen camera or source.');
+
+export async function verifyReferenceRelease(sources, output, browserInput) {
+  const manifestBytes = await readFile(join(sources, 'manifest.json')), manifest = readJson(manifestBytes);
+  assert.equal(manifest.version, 1, 'Unsupported reference manifest.');
+  assert.ok(Array.isArray(manifest.cases) && manifest.cases.length && manifest.cases.every(fixture =>
+    caseKey.test(fixture.key) && Array.isArray(fixture.files)) && new Set(manifest.cases.map(fixture => fixture.key)).size === manifest.cases.length,
+  'Invalid or duplicate reference cases.');
+  const browser = browserInput ?? readJson(await readFile(join(output, 'acceptance.json')));
+  const actualCases = Array.isArray(browser.references?.cases) ? browser.references.cases : [];
+  const manifestSha256 = sha(manifestBytes), errors = [];
+  await check(errors, 'release provenance', () => {
+    assert.equal(browser.status, 'passed', 'The browser run was not fully accepted.');
+    assert.match(browser.releaseDigest ?? '', imageTag, 'Missing signed web image digest.');
+    assert.equal(browser.references?.manifestSha256, manifestSha256, 'The browser used a different fixture manifest.');
+    assert.deepEqual(actualCases.map(run => run?.key), manifest.cases.map(fixture => fixture.key),
+      'The browser report omits, duplicates, or reorders reference cases.');
+  });
+  const results = [];
+  for (const fixture of manifest.cases) {
+    results.push(await inspectCase(fixture, actualCases.find(run => run?.key === fixture.key), sources, output));
+  }
+  return { digest: browser.releaseDigest, manifestSha256, pass: errors.length === 0 && results.every(result => result.pass), errors, results };
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const [sources, output] = process.argv.slice(2);
+  if (!sources || !output) throw Error('Usage: node --import tsx scripts/acceptance/verify-reference-release.mjs <fixturesDir> <acceptanceDir>');
+  const report = await verifyReferenceRelease(resolve(sources), resolve(output));
+  await writeFile(join(output, 'geometry.json'), JSON.stringify(report, null, 2) + '\n');
+  console.log(JSON.stringify({ passed: report.results.filter(result => result.pass).length, cases: report.results.length,
+    failed: report.results.filter(result => !result.pass).map(result => ({ key: result.key, errors: result.errors })), errors: report.errors }));
+  if (!report.pass) process.exitCode = 1;
+}

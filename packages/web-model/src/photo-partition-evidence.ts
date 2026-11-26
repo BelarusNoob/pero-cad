@@ -111,7 +111,7 @@ function repeatedRailEdges(image: Raster, points: LuminousPoint[], beadCentres: 
   return best;
 }
 
-function railCentres(image: Raster, rails: NonNullable<ReturnType<typeof repeatedRailEdges>>) {
+function railSection(image: Raster, rails: NonNullable<ReturnType<typeof repeatedRailEdges>>) {
   const gradient = new Float64Array(image.width);
   const rows = Array.from({ length: 67 }, (_, i) => Math.round(image.height * (.16 + i * .68 / 67)));
   for (let x = 3; x + 3 < image.width; x++) {
@@ -140,7 +140,28 @@ function railCentres(image: Raster, rails: NonNullable<ReturnType<typeof repeate
     return neighbours.sort((a, b) => gradient[b] / (1 + Math.abs(b - at) * .15) -
       gradient[a] / (1 + Math.abs(a - at) * .15))[0] ?? at;
   };
-  return rails.edges.map(edge => (suit(edge + lo) + suit(edge + hi)) / 2);
+  const edges = rails.edges.map(edge => [suit(edge + lo), suit(edge + hi)] as const);
+  const spans = edges.flatMap(([left, right], i) => {
+    if (left < 3 || right >= image.width - 3 || gradient[left] < 9 || gradient[right] < 9) return [];
+    const whole = right - left, edge = rails.edges[i];
+    // At a close oblique angle both the front and the return of each rail can
+    // be seen. A persisting dark turn between two faces is not an outer edge.
+    // Use the larger visible face as the estimate when the pair is inseparable by tone.
+    const sample = (x: number) => mid(rows.map(y => grey(image, x, y)));
+    const middle = Array.from({ length: 9 }, (_, offset) => edge + offset - 4)
+      .filter(x => x > left + whole * .24 && x < right - whole * .24)
+      .map(x => ({x, level: sample(x)})).sort((a,b)=>a.level-b.level)[0];
+    if (!middle) return [{whole}];
+    const a = middle.x - left, b = right - middle.x;
+    const side = Math.min(sample(Math.round((middle.x + left) / 2)), sample(Math.round((middle.x + right) / 2)));
+    return [{whole, ...(side - middle.level >= 12 && {face: Math.max(a,b)})}];
+  });
+  const faces = spans.flatMap(span => span.face === undefined ? [] : [span.face]);
+  const widths = faces.length >= Math.max(3, Math.ceil(spans.length * .66)) ? faces : spans.map(span=>span.whole);
+  const typical = widths.length >= 3 ? mid(widths) : undefined;
+  const agreeing = typical === undefined ? [] : widths.filter(width => Math.abs(width - typical) <= Math.max(2, typical * .14));
+  return { centers: edges.map(([left, right]) => (left + right) / 2),
+    width: typical !== undefined && agreeing.length >= Math.max(3, Math.ceil(widths.length * .66)) ? mid(agreeing) : undefined };
 }
 
 function railSpan(image: Raster, rails: NonNullable<ReturnType<typeof repeatedRailEdges>>) {
@@ -250,8 +271,8 @@ async function correctedBands(input: Buffer, view: PhotoView, bands: Band[]):
     lightLevels: items.map(point => Math.max(0, Math.min(1, 1 - (point.y - vertical.top) / (vertical.bottom - vertical.top))))
       .sort((a, b) => a - b) }));
   if (completePattern && rails) {
-    const axes = railCentres(image, rails);
-    const positions = (axes ?? rails.edges).map(x => ({ x, band: { kind: 'slat' } as Band }));
+    const section = railSection(image, rails);
+    const positions = (section?.centers ?? rails.edges).map(x => ({ x, band: { kind: 'slat' } as Band }));
     const ordered = [...positions, ...centers.map((center, index) => ({ x: center.x, band: supported[index] }))].sort((a, b) => a.x - b.x);
     const widthScale = (right - left) / image.width, heightScale = (bottom - top) / image.height;
     const clippedWidth = Math.min(rails.edges[0], image.width - 1 - rails.edges.at(-1)!) < rails.pitch * .31 || view.framing === 'side-cropped';
@@ -259,7 +280,8 @@ async function correctedBands(input: Buffer, view: PhotoView, bands: Band[]):
       visibleBeads: counts.map(value => value ?? 0), heightPx: (vertical.bottom - vertical.top) * heightScale, pitchPx: rails.pitch * widthScale,
       beadPeriodPx: mid(periods) * heightScale, beadDiameterPx: mid(spots.map(spot => spot.height)) * heightScale,
       completeHeight: vertical.complete, clippedWidth,
-      ...(axes && { bandCentresPx: ordered.map(item => item.x * widthScale) }) };
+      ...(section && { bandCentresPx: ordered.map(item => item.x * widthScale) }),
+      ...(section?.width !== undefined && {slatWidthPx: section.width * widthScale}) };
     return { bands: ordered.map(item => item.band), pattern };
   }
   let index = 0;

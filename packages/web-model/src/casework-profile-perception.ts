@@ -190,7 +190,7 @@ export async function readProfiledFrontDetails(input: WebTurnInput, layout: Fast
   }
   const optical:typeof ringReadings=[];
   if(bytes && value.features.count>=2){
-    const hypotheses=await facadeLinePlanes(bytes,facadeSearchWindow(layout.blocks[0].bbox),size);
+    const hypotheses=await facadeLinePlanes(bytes,facadeSearchWindow(layout.blocks[0].bbox),size).catch(()=>[]);
     for(const proposed of hypotheses){
       const plane=await registerReliefPlane(bytes,proposed,size)??proposed;
       // Pixel edges are finite-width strokes; use the same observed top and lower lines under small lateral

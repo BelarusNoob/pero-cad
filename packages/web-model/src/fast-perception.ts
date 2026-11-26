@@ -257,7 +257,11 @@ export function fastPerceptionCall(input: WebTurnInput, context: Pick<StepContex
         catch (error) { if (!(error instanceof UnsupportedCaseworkError)) throw error; }
         return true;
       },
-    } } : { forceTool: toolName }),
+    } } : { forceTool: toolName, validateToolResult: (message:ProviderMessage)=>{
+      try{readFastPerception(input,message,'tool',imageSizes,options);}
+      catch(error){if(!(error instanceof UnsupportedCaseworkError))throw error;}
+      return true;
+    } }),
     messages: [
       { role: 'system', content: (assigned ? visualRules : guide + '\n' + coordinates) + selection + '\n' + constructionVisionGuide + '\n' + output },
       { role: 'user', content: [{ type: 'text', text: overview }, ...ids.flatMap(id =>
@@ -395,7 +399,11 @@ export function readFastPerception(input: Pick<WebTurnInput, 'images'> & Partial
     return applyConstructionInstructions(normalized, input.text ?? '', { strictProjection: options.strictProjection });
   } catch (error) {
     if (error instanceof UnsupportedCaseworkError) throw error;
-    throw modelError('MODEL_INVALID', 'Модель не вернула полную проверяемую разметку исходных изображений.');
+    const field=error instanceof z.ZodError?error.issues[0]?.path.filter(value=>typeof value==='number'||/^[A-Za-z_][A-Za-z0-9_]{0,39}$/u.test(String(value))).slice(0,8).join('.'):undefined;
+    throw Object.assign(modelError('MODEL_INVALID', 'Модель не вернула полную проверяемую разметку исходных изображений.'),{
+      observationIssue:error instanceof SyntaxError?'invalid-json':field?'invalid-field':'unmatched-source',
+      ...(field && {observationField:field}),
+    });
   }
 }
 

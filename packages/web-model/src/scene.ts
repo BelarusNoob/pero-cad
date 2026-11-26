@@ -213,9 +213,10 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
   if (grid) {
     if (m.drawers || m.doors || m.partitions || m.shelves) fail(m.name+' — наполнение открытых рядов задано дважды.');
     const endT = grid.endFraction ? Math.min(150,Math.max(3,Math.round(grid.endFraction*m.height))) : t;
+    const floorT = grid.bottomFraction ? Math.min(150,Math.max(3,Math.round(grid.bottomFraction*m.height))) : endT;
     const verticalT = grid.verticalFraction ? Math.max(3,Math.round(grid.verticalFraction*w)) : thickness(m.boardMaterial);
     const shelfT = grid.shelfFraction ? Math.max(3,Math.round(grid.shelfFraction*m.height)) : thickness(m.boardMaterial);
-    const low=m.plinth+endT, high=topY-endT, clearHeight=high-low, clearWidth=w-leftWall-rightWall;
+    const low=m.plinth+floorT, high=topY-endT, clearHeight=high-low, clearWidth=w-leftWall-rightWall;
     const floorPanel=basic.find(p=>p.role==='bottom'), ceilingPanel=basic.find(p=>p.role==='top');
     if(!floorPanel || !ceilingPanel)fail(m.name+' — отсутствуют детали корпуса стеллажа.');
     floorPanel!.max[1]=low; ceilingPanel!.min[1]=high;
@@ -404,17 +405,19 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     if (runner) addRunnerPair(hardware, m, runner,
       { drawerKey: key, left: x0, right: x1, y: wallBottom, z: z0, sideThickness: wall, length: z1 - z0 });
   }
-  if (m.plinth)
+  if (m.plinth) {
+    const setback=grid?(grid.baseSetbackFraction??0)*carcassD:Math.min(45,carcassD/3);
     add(
       'plinth',
       'Цоколь',
       'plinth',
       m.boardMaterial,
       'xy',
-      [grid?leftWall:0, 0, Math.min(45, carcassD / 3)],
-      [grid?w-rightWall:w, m.plinth, Math.min(45, carcassD / 3) + t],
+      [grid?leftWall:0, 0, setback],
+      [grid?w-rightWall:w, m.plinth, setback + t],
       [0],
     );
+  }
   addHangers(hardware, m, t, topY, d - b, d, coversFronts ? topY - t : undefined);
   if (top) {
     for (const part of basic)

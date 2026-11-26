@@ -109,7 +109,7 @@ describe('Рабочий вход конструктора', () => {
   });
 
   it.each(['исправлено', 'повторно не прошла сверка', 'уже был повтор JSON'] as const)(
-    'использует общий бюджет одного повтора на видимые расхождения: %s', async variant => {
+    'адресно исправляет видимое расхождение отдельно от восстановления формата: %s', async variant => {
       const observations = structuredClone(example);
       observations.blocks[0].faces[0].count = 1;
       call.mockImplementationOnce(async () => variant === 'уже был повтор JSON' ? { role: 'assistant', content: '{' } : validated(observations));
@@ -127,13 +127,19 @@ describe('Рабочий вход конструктора', () => {
           bbox: box(block.bbox), faces: block.faces.map(face => ({ ...face, bbox: box(face.bbox) })),
         })) });
       });
+      if(variant==='уже был повтор JSON')call.mockImplementationOnce(async request=>{
+        expect(JSON.stringify(request.messages)).toContain('Створки по заданию 2');
+        const normalized=(box:number[])=>box.map(v=>Math.round(v/120*1000));
+        return validated({visualImage:1,coordinates:'normalized-1000',accessories:[],blocks:example.blocks.map(block=>({...block,
+          bbox:normalized(block.bbox),faces:block.faces.map(face=>({...face,bbox:normalized(face.bbox)}))}))});
+      });
       const result = designWebFurniture(turn('Собери шкаф. Две распашные двери.', await images()));
-      if (variant === 'исправлено') {
+      if (variant !== 'повторно не прошла сверка') {
         const outcome = await result;
         if (outcome.kind !== 'propose') throw Error(outcome.text);
         expect(compileScene(outcome.spec).motions?.filter(motion => motion.kind === 'door')).toHaveLength(2);
       } else await expect(result).rejects.toMatchObject({ code: 'MODEL_INVALID', message: expect.stringContaining('Створки по заданию') });
-      expect(call).toHaveBeenCalledTimes(2);
+      expect(call).toHaveBeenCalledTimes(variant==='уже был повтор JSON'?3:2);
       expect(legacy).not.toHaveBeenCalled();
     },
   );

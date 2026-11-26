@@ -76,6 +76,8 @@ export function verifyReferenceEvidence(scene, expected) {
   assert.ok(expected && Array.isArray(expected.rules) && expected.rules.length, 'No independent reference expectations.');
   const all = partsOf(scene), materials = new Map(scene.materials.map(m => [m.id,m]));
   const motions = scene.motions ?? [];
+  if(expected.noMotionWarnings)assert.deepEqual(scene.motionWarnings??[],[],
+    'Independent opening paths contain collisions.');
   const dimensions = bounds(all);
   for (const [axis, value] of (expected.size ?? []).entries()) if (value != null) close(dimensions.size[axis], value, 'Overall size '+axis);
   const evidence = [];

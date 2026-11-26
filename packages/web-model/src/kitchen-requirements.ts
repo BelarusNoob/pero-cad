@@ -110,6 +110,22 @@ export function signedShowcaseLighting(userText:string,notes:readonly Requiremen
   return single(values.filter(value=>value>=2200&&value<=6500));
 }
 
+export function signedKitchenContents(brief:string,notes:readonly RequirementNote[]) {
+  const written=sources(brief,notes);
+  const count=(item:string)=>single(written.flatMap(text=>clauses(text).flatMap(line=>
+    [...line.matchAll(new RegExp(`${start}(?<quantity>${number})\\s+${item}${end}`,'gu'))].flatMap(match=>{
+      const value=words[match.groups!.quantity]??Number(match.groups!.quantity);
+      return Number.isSafeInteger(value)&&value>=1&&value<=8?[value]:[];
+    }))));
+  const kitchenText=written.join('\n').replace(/шт\.(?=[\s—–-])/giu,'шт');
+  return {
+    cutlery:count('лот(?:ок|ка|ков)\\s+(?:для|под)\\s+(?:столов[а-я]*\\s+)?прибор[а-я]*'),
+    dryers:count('суш(?:к[а-я]*|ител[а-я]*)\\s+(?:с\\s+)?нижн[а-я]*\\s+креплен[а-я]*'),
+    bins:count('(?:мусорн[а-я]*\\s+вед[её]?р[а-я]*|вед[её]?р[а-я]*\\s+(?:для|под)\\s+мусор[а-я]*)'),
+    drawerBrand:/ящик\p{L}*[^.\n!?]{0,72}\bBOYARD\b|\bBOYARD\b[^.\n!?]{0,52}ящик/iu.test(kitchenText)?'BOYARD':undefined,
+  };
+}
+
 export function ordinaryDrawers(run: Pick<KitchenRun, 'modules'>): number {
   let total = 0;
   for (const module of run.modules) {

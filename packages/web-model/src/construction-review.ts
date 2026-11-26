@@ -240,23 +240,41 @@ const uncertain: Record<Feature, string> = {
   drawers: 'Заданное число выдвижных ящиков пока не сопоставлено с видимыми фасадами. Уточните нижнюю секцию или укажите скрытые ящики.',
 };
 
-function mergeVisibleDrawers(primary: Cabinet, stored: Body, measured: Body, expected: number | undefined) {
+function mergeVisibleDrawers(primary: Cabinet, stored: Body, measured: Body, expected: number | undefined,
+  brief: string, notes: readonly SourceNote[]) {
   if (!expected || drawerCount(stored.faces) >= expected) return;
   const body = union(primary.overview.quad.map(([x, y]): Box => [x, y, x, y]));
   const closed = stored.faces.filter(face => face.kind !== 'open');
   const seats = stored.accessories?.filter(part => part.kind === 'seat') ?? [];
-  const areas = measured.faces.filter(face => {
-    const box = face.bbox, area = width(box) * height(box);
-    if (face.kind !== 'drawer' || width(box) < 8 || height(box) < 6 || overlap(box, body) < area * .85 ||
-        closed.some(other => overlap(box, other.bbox) > Math.min(area, width(other.bbox) * height(other.bbox)) * .10)) return false;
-    return expected !== 1 || !seats.length || seats.some(seat => {
+  const signed = [brief, ...notes.filter(note => note.role === 'specification' && (!note.needsOriginal || note.transcribed))
+    .flatMap(note => note.requirements)];
+  const stationary = signed.some(text => /(?:глух\p{L}*|неподвижн\p{L}*|фиксированн\p{L}*|\bfixed\b)[^.!?\n]{0,55}(?:под\s+сидень|под\s+подушк|under.+seat)|(?:под\s+(?:сидень|подушк)|under.+seat)[^.!?\n]{0,55}(?:глух|неподвижн|фиксированн|\bfixed\b)/iu.test(text));
+  const areas = measured.faces.flatMap(face => {
+    const box = face.bbox, faceArea = area(box);
+    if (face.kind !== 'drawer' || width(box) < 8 || height(box) < 6 || overlap(box, body) < faceArea * .85) return [];
+    const adjacent = seats.filter(seat => {
       const [l, top, r, bottom] = seat.bbox;
       return box[3] > bottom && box[1] >= top - 12 && Math.min(r, box[2]) - Math.max(l, box[0]) >= .62 * Math.min(width(box), r - l) &&
         overlap(box, seat.bbox) <= width(seat.bbox) * height(seat.bbox) * .30;
     });
+    if (expected === 1 && seats.length && !adjacent.length) return [];
+    const blockers = closed.filter(other => overlap(box, other.bbox) > Math.min(faceArea, area(other.bbox)) * .10);
+    // A second view can find the drawer seam in a panel initially labelled
+    // stationary. Replace that one duplicate face only in the same confirmed bay.
+    if (blockers.length) {
+      const fixed = blockers[0], seat = adjacent[0];
+      if (stationary || expected !== 1 || (face.count ?? 1) !== 1 || adjacent.length !== 1 || blockers.length !== 1 ||
+          !seat || fixed.kind !== 'fixed' || overlap(box, fixed.bbox) < area(fixed.bbox) * .87 ||
+          width(fixed.bbox) < width(box) * .75 || Math.abs(fixed.bbox[1] - box[1]) > Math.max(5, height(seat.bbox) * .24) ||
+          Math.abs(seat.bbox[3] - box[1]) > Math.max(7, height(seat.bbox) * .27)) return [];
+    }
+    return [{ face, alias: blockers[0] }];
   });
-  if (drawerCount(areas) === expected - drawerCount(stored.faces) && !areas.some((face, index) =>
-    areas.slice(index + 1).some(other => overlap(face.bbox, other.bbox) > 0))) stored.faces.push(...areas);
+  const added = areas.map(item => item.face);
+  if (drawerCount(added) !== expected - drawerCount(stored.faces) ||
+      added.some((face, index) => added.slice(index + 1).some(other => overlap(face.bbox, other.bbox) > 0))) return;
+  const aliases = new Set(areas.map(item => item.alias).filter(Boolean));
+  stored.faces = [...stored.faces.filter(face => !aliases.has(face)), ...added];
 }
 
 export function applyConstructionReview(previous: Cabinet, next: PhotoDimensionPerception | undefined,
@@ -309,7 +327,7 @@ export function applyConstructionReview(previous: Cabinet, next: PhotoDimensionP
       if (same.projection && same.projection !== 'uncertain') item.projection = same.projection;
       if (cabinet.pockets?.some(pocket => pocket.id === same.pocketId)) item.pocketId = same.pocketId;
     }
-    if (has('drawers')) mergeVisibleDrawers(previous, cabinet, revised, plan.signedDrawers);
+    if (has('drawers')) mergeVisibleDrawers(previous, cabinet, revised, plan.signedDrawers, brief, sources);
   }
   const checkedDrawerRow = (previous.cabinet?.faces ?? []).filter(face => face.kind === 'drawer')
     .reduce((sum, face) => sum + (face.count ?? 1), 0) >= 2;

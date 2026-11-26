@@ -1,4 +1,4 @@
-import sharp from 'sharp';
+import sharp, { type OutputInfo } from 'sharp';
 import type { DrawingProfile } from './drawing-detail.js';
 
 export type DrawingWord = {
@@ -590,7 +590,7 @@ function assembleShells(rows: readonly WidthRow[], stock: number, columns: reado
 /** Read a flat orthographic view using located printed dimensions and detected physical edges. */
 export async function readDimensionedViews(image: Uint8Array, words: readonly DrawingWord[], options: DrawingOptions = {}): Promise<DimensionedView[]> {
   if (!words.length && !options.envelopes?.length) return [];
-  let raster: { data: Buffer; info: sharp.OutputInfo }, original: { width: number; height: number };
+  let raster: { data: Buffer; info: OutputInfo }, original: { width: number; height: number };
   try {
     const file = sharp(image, { limitInputPixels: 40_000_000 });
     const meta = await file.metadata();

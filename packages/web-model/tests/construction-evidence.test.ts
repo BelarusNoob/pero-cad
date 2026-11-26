@@ -251,6 +251,28 @@ it('сверяет недостающий подписанный ящик в т�
   expect(applyConstructionReview(first, undefined, plan, brief).cabinet?.faces).toEqual(first.cabinet?.faces);
 });
 
+it('уточняет неподвижную на вид накладку под сиденьем как один видимый ящик на том же месте', () => {
+  const old = { kind: 'fixed', bbox: [213, 405, 356, 436], finish: 'Шпон' };
+  const door = { kind: 'door', bbox: [40, 30, 205, 465] };
+  const raw = { kind: 'cabinet', subject: 'Корпус с сиденьем', overview: enclosure, cabinet: {
+    faces: [door, { kind: 'open', bbox: [211, 40, 360, 405] }, old],
+    accessories: [{ id: 'seat', kind: 'seat', projection: 'flush', bbox: [213, 381, 356, 405] }],
+  } };
+  const read = (value: unknown) => readPhotoDimensions({role:'assistant',content:JSON.stringify(value)},sizes,'json');
+  const first = read(raw);
+  if (first.kind !== 'cabinet') throw Error('Expected cabinet');
+  const brief = 'Выдвижной ящик 1 шт. в изделии.';
+  const drawer = { kind: 'drawer', bbox: [216, 406, 354, 450] };
+  const verified = read({...raw,cabinet:{...raw.cabinet,faces:[door,drawer]}});
+  const plan = planConstructionReview(first,brief,sizes)!;
+  expect(plan.signedDrawers).toBe(1);
+  expect(applyConstructionReview(first,verified,plan,brief).cabinet?.faces).toMatchObject(raw.cabinet.faces.slice(0,2).concat(drawer));
+  const kept=applyConstructionReview(first,verified,plan,brief+' Под сиденьем глухая панель.').cabinet?.faces;
+  expect(kept).toMatchObject(raw.cabinet.faces);
+  const misplaced=read({...raw,cabinet:{...raw.cabinet,faces:[{...drawer,bbox:[66,406,203,450]}]}});
+  expect(applyConstructionReview(first,misplaced,plan,brief).cabinet?.faces).toMatchObject(raw.cabinet.faces);
+});
+
 it('передаёт исходные привязки и ищет границы второго кармана в том же запросе', () => {
   const cabinet={faces:[{kind:'open',bbox:[40,35,360,440]}],mounting:{support:'floor'},
     pockets:[{id:'known',shape:'inset',opening:[60,70,180,140],back:[70,75,173,138]}],

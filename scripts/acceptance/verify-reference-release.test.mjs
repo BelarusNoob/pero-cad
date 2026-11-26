@@ -1,0 +1,93 @@
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import { register } from 'tsx/esm/api';
+
+register();
+const { verifyReferenceRelease } = await import('./verify-reference-release.mjs');
+const { b3dExport } = await import('../../apps/api/src/web/export.ts');
+const { makeGlb } = await import('../../packages/web-model/src/glb.ts');
+const { compileScene } = await import('../../packages/web-model/src/scene.ts');
+const { material, webSpecSchema } = await import('../../packages/web-model/src/spec.ts');
+const executable = process.env.BAZIS_B3D_EXPORTER ?? fileURLToPath(new URL(
+  '../../crates/b3d-export/target/release/pero-b3d-export' + (process.platform === 'win32' ? '.exe' : ''), import.meta.url));
+const sha = bytes => createHash('sha256').update(bytes).digest('hex');
+const identity = index => '00000000-0000-4000-8000-' + index.toString(16).padStart(12, '0');
+
+test('binds both published formats and the approved card to the first model and a local edit',
+  { skip: !process.env.BAZIS_B3D_EXPORTER && !existsSync(executable) }, async () => {
+    const work = resolve(await mkdtemp(join(tmpdir(), 'pero-release-audit-')));
+    const sources = join(work, 'sources'), output = join(work, 'result');
+    try {
+      await mkdir(sources); await mkdir(output);
+      const key = 'cabinet', revision = number => join(output, key, 'revision-' + number);
+      const buffers = [Buffer.from('frozen construction source'), Buffer.from('frozen finish source')];
+      const files = buffers.map((bytes, i) => ({ name: `Вид ${i}.png`, path: `source-${i}.png`, sha256: sha(bytes) }));
+      await Promise.all(files.map((file, i) => writeFile(join(sources, file.path), buffers[i])));
+      const attachments = files.map(({ name, sha256 }, i) => ({ id: identity(10 + i), name, sha256 }));
+      const approved = { id: identity(14), version: 1, sourceAttachmentIds: attachments.map(item => item.id),
+        groups: [{ id: 'product', dimensions: [{ id: 'width', valueMm: 600 }] }] };
+      const review = { id: approved.id, version: approved.version, groupsSha256: sha(JSON.stringify(approved.groups)) };
+      const approvedBytes = JSON.stringify(approved);
+      const scene = compileScene(webSpecSchema.parse({ version: 1, name: 'Шкаф', modules: [
+        { id: 'case', name: 'Шкаф', width: 600, height: 400, depth: 300, shelves: 1 },
+      ] }));
+      const changed = structuredClone(scene), shelf = changed.panels.find(part => part.role === 'shelf');
+      const nextMaterial = shelf.materialId === 'board-oak' ? 'board-white' : 'board-oak';
+      if (!changed.materials.some(stock => stock.id === nextMaterial)) changed.materials.push(material(nextMaterial));
+      shelf.materialId = nextMaterial;
+      async function download(number, state, signed) {
+        const native = await b3dExport(executable)(state), glb = makeGlb(state), document = JSON.stringify(state);
+        const dir = revision(number);
+        await mkdir(dir, { recursive: true });
+        await Promise.all([writeFile(join(dir, 'model.b3d'), native), writeFile(join(dir, 'preview.glb'), glb),
+          writeFile(join(dir, 'scene.json'), document), ...(signed ? [writeFile(join(dir, 'approved-dimensions.json'), approvedBytes)] : [])]);
+        const present = { revisionId: identity(20 + number), number, b3dSha256: sha(native), glbSha256: sha(glb), sceneSha256: sha(document) };
+        const capture = { ...present, parts: state.panels.length + (state.solids?.length ?? 0), khronosErrors: 0,
+          ...(signed && { approvedSha256: sha(approvedBytes) }) };
+        return { capture, present, glb };
+      }
+      const base = await download(1, scene, true), edit = await download(2, changed, false);
+      const expected = { size: [600, 400, 300], rules: [{ label: 'Полка', roles: ['shelf'], count: 1 }] };
+      const allowed = [{ roles: ['shelf'], fields: ['materialId'] }];
+      const fixtures = JSON.stringify({ version: 1, cases: [{ key, files, expected, edits: [{ expected, allowed, local: true }] }] });
+      await writeFile(join(sources, 'manifest.json'), fixtures);
+      const original = identity(31);
+      const actual = { status: 'passed', projectId: identity(91), key, requestsToVerified: 2,
+        sourceTurnId: original, sourceHashes: attachments.map(item => item.sha256), sourceAttachments: attachments, turns: [
+          { turnId: original, action: 'message', status: 'clarify', pendingCard: review, submissions: 1, sourceAttachments: attachments, ms: 200 },
+          { turnId: identity(32), action: 'button', button: 'Да, построить', status: 'ready', confirmation: { ...review, sourceAttachmentIds: approved.sourceAttachmentIds },
+            sourceAttachments: attachments, submissions: 1, ms: 500, number: 1, revisionId: base.capture.revisionId,
+            sha256: base.capture.b3dSha256, capture: base.capture, preservedRevisions: [] },
+          { turnId: identity(33), action: 'message', status: 'ready', sourceAttachments: attachments, submissions: 1, ms: 300,
+            number: 2, revisionId: edit.capture.revisionId, sha256: edit.capture.b3dSha256, capture: edit.capture, preservedRevisions: [base.present] },
+        ] };
+      const browser = { status: 'passed', releaseDigest: 'sha256:' + sha('pinned image'),
+        references: { manifestSha256: sha(fixtures), cases: [actual] } };
+      const proof = await verifyReferenceRelease(sources, output, browser);
+      assert.equal(proof.pass, true, JSON.stringify(proof.errors.concat(proof.results.flatMap(row => row.errors))));
+      assert.deepEqual(proof.results[0].captures[1].scope, { altered: 1, preserved: base.capture.parts - 1 });
+
+      await writeFile(join(revision(2), 'preview.glb'), base.glb);
+      const swapped = await verifyReferenceRelease(sources, output, browser);
+      assert.equal(swapped.pass, false);
+      assert(swapped.results[0].errors.some(error => error.label === 'revision-2 provenance'));
+      assert(swapped.results[0].errors.some(error => error.label === 'revision-2 GLB'));
+      await writeFile(join(revision(2), 'preview.glb'), edit.glb);
+
+      const cardFile = join(revision(1), 'approved-dimensions.json'), originalCard = await readFile(cardFile);
+      await writeFile(cardFile, JSON.stringify({ ...approved, version: 7 }));
+      const wrongCard = await verifyReferenceRelease(sources, output, browser);
+      assert.equal(wrongCard.pass, false);
+      assert(wrongCard.results[0].errors.some(error => error.label === 'revision-1 provenance'));
+      await writeFile(cardFile, originalCard);
+    } finally {
+      assert.equal(dirname(work), resolve(tmpdir()));
+      await rm(work, { recursive: true, force: true });
+    }
+  });

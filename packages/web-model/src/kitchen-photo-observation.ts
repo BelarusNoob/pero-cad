@@ -11,7 +11,7 @@ const ratio = z.number().min(10).max(1000);
 const section = z.object({
   id:short.id,name:short.name,kind:short.kind,doors:short.doors,drawers:short.drawers,
   shelves:short.shelves,front:short.front,glass:short.glass,
-  equipment:short.equipment.unwrap().pick({kind:true,slideOut:true}).optional(),
+  equipment:short.equipment.unwrap().pick({kind:true,slideOut:true}).extend({exposed:z.literal(true).optional()}).optional(),
   relativeHeight:ratio.optional(),
 }).strict();
 const module = section.omit({relativeHeight:true}).extend({
@@ -63,7 +63,63 @@ type ReviewIssue={runId:string;scope:'row'|'placement';instruction:string};
 const fail=(message:string):never=>{throw modelError('MODEL_INVALID',message);};
 const mm=(value:number)=>Math.round(value*10)/10;
 
-export function completeObservedKitchenPlacement(observation:Observation,details:PhotoDetail,permitted:readonly number[]) {
+/** A complete ruled auxiliary view can disambiguate an island from a duplicate hypothesis. */
+export function reconcileDrawnKitchen(source:Observation,proof:{corner?:'left'|'right';island?:{completeTop:boolean};sink?:{centreFraction:number}},
+  brief:string,notes:readonly SourceNote[],image:number) {
+  let result=structuredClone(source);
+  const written=[brief,...notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements)].join('\n');
+  const secondSink=/(?<![\p{L}\p{N}])(?:2|две|двух)\s+мой|втор\p{L}*\s+мойк|мойк\p{L}*\s+(?:стоит\s+|будет\s+)?на\s+остров|на\s+остров\p{L}*\s+(?:есть\s+|будет\s+)?мойк/iu;
+  const sink=(module:Module)=>module.kind==='sink'||module.equipment?.kind==='sink';
+  let lower=result.rows.filter(row=>row.kind==='lower');
+  const tall=result.rows.filter(row=>row.kind==='tall');
+  if(proof.corner&&proof.island?.completeTop&&!secondSink.test(written)&&lower.length===2){
+    const duplicates=lower.filter(row=>row.modules.length===1&&!row.modules[0].zones&&sink(row.modules[0]));
+    const complete=lower.filter(row=>row.modules.length>=2&&row.modules.some(sink));
+    if(duplicates.length===1&&complete.length===1){
+      const [repeated]=duplicates,[actual]=complete;
+      if(/окн|window/iu.test(repeated.name)&&!/окн|window/iu.test(actual.name)){
+        actual.name=repeated.name;
+        if(repeated.placement?.type==='wall')actual.placement=repeated.placement;
+      }
+      result.rows=result.rows.filter(row=>row!==repeated);
+      for(const row of result.rows){
+        if(row.aboveRun===repeated.id)row.aboveRun=actual.id;
+        if(row.placement?.type==='above'&&row.placement.aboveRun===repeated.id)row.placement.aboveRun=actual.id;
+        if(row.placement?.type==='island'&&row.placement.parallelTo===repeated.id)row.placement.parallelTo=actual.id;
+      }
+      lower=[actual];
+    }
+  }
+  if(proof.corner&&lower.length===1&&tall.length===1)
+    result=completeObservedKitchenPlacement(result,{corner:{lowerRunId:lower[0].id,tallRunId:tall[0].id,
+      lowerSide:proof.corner,image}},[image]);
+  if(proof.sink&&lower.length===1&&!/без\s+мойк|мойк\p{L}*\s+не\s+нужн/iu.test(written)&&
+     !lower[0].modules.some(module=>sink(module)||module.zones?.some(sink))){
+    const run=result.rows.find(row=>row.id===lower[0].id)!;
+    let id='observed-sink';
+    for(let n=2;run.modules.some(module=>module.id===id);n++)id='observed-sink-'+n;
+    run.modules.push({id,name:'Мойка по вспомогательному виду',kind:'sink',equipment:{kind:'sink'},front:'frame'});
+  }
+  if(!proof.island?.completeTop||secondSink.test(written)||lower.length!==1||
+    !lower[0].modules.some(sink))return result;
+  const islands=result.rows.filter(row=>row.kind==='island');
+  const physical=islands.filter(row=>row.placement?.type==='island'||!row.placement);
+  if(physical.length!==1)return result;
+  const [island]=physical;
+  if(!/остров\p{L}*[^.;\n]{0,50}(?:перпендикуляр|под\s+углом|попер[её]к)/iu.test(written))
+    island.placement={...island.placement,type:'island',parallelTo:lower[0].id};
+  const ghost=islands.filter(row=>row!==island&&row.placement?.type==='wall'&&
+    row.modules.every(module=>!module.zones&&(module.kind==='sink'||module.equipment?.kind==='sink')));
+  result.rows=result.rows.filter(row=>!ghost.includes(row));
+  for(const module of island.modules){
+    if(module.zones||module.kind!=='sink'&&module.equipment?.kind!=='sink')continue;
+    module.kind='doors';module.name='Опорный шкаф острова';module.doors??=1;
+    delete module.equipment;
+  }
+  return result;
+}
+
+export function completeObservedKitchenPlacement(observation:Observation,details:PhotoDetail,permitted:readonly number[],verifiedPair=false) {
   const result=structuredClone(observation);
   if(details.corner&&permitted.includes(details.corner.image)){
     const lower=result.rows.find(row=>row.id===details.corner?.lowerRunId&&row.kind==='lower');
@@ -85,11 +141,41 @@ export function completeObservedKitchenPlacement(observation:Observation,details
     const cabinets=row?.modules.flatMap(module=>(module.zones??[module]).map(zone=>({module,zone})))??[];
     const ovens=cabinets.filter(({zone})=>zone.equipment?.kind==='oven');
     const compacts=cabinets.filter(({zone})=>zone.equipment?.kind==='microwave'||zone.equipment?.kind==='compact-device');
-    if(ovens.length===2&&compacts.length===0&&ovens[0].module===ovens[1].module){
+    if(verifiedPair&&ovens.length>1&&compacts.length===1&&
+      [...ovens,...compacts].every(item=>item.module===ovens[0].module)&&ovens[0].module.zones){
+      const zones=ovens[0].module.zones;
+      const lower=ovens.find(item=>/нижн/iu.test(item.zone.name))??ovens.find(item=>!/верхн/iu.test(item.zone.name))??ovens[0];
+      const upper=compacts[0].zone;
+      for(const {zone} of ovens.filter(item=>item!==lower)){
+        delete zone.equipment;zone.kind='doors';zone.name='Глухое хранение';zone.doors=1;zone.front='slab';
+      }
+      zones.splice(zones.indexOf(upper),1);
+      zones.splice(zones.indexOf(lower.zone)+1,0,upper);
+    }else if(ovens.length===2&&compacts.length===0&&ovens[0].module===ovens[1].module){
       const lower=ovens.find(item=>/нижн/iu.test(item.zone.name))??ovens[0];
       const upper=ovens.find(item=>item!==lower)!;
       upper.zone.equipment={...upper.zone.equipment!,kind:details.stack.upper};
-      upper.zone.name='Компактный прибор над духовым шкафом';
+      upper.zone.name='Ниша компактного прибора';
+    }else if(ovens.length+compacts.length===2&&ovens.length>0&&
+      new Set([...ovens,...compacts].map(item=>item.module.id)).size===2){
+      const lower=ovens.find(item=>/нижн/iu.test(item.zone.name))??ovens[0];
+      const upper=compacts[0]??ovens.find(item=>item!==lower)!;
+      const zones=lower.module.zones??[{id:'oven',name:lower.zone.name,kind:'appliance' as const,
+        equipment:lower.zone.equipment,relativeHeight:630}];
+      const index=lower.module.zones?zones.indexOf(lower.zone):0;
+      let newId='visible-compact';
+      for(let n=2;zones.some(item=>item.id===newId);n++)newId='visible-compact-'+n;
+      if(zones.length<8&&index>=0){
+        zones.splice(index+1,0,{id:newId,name:'Ниша компактного прибора',kind:'appliance',
+          equipment:{...upper.zone.equipment,kind:details.stack.upper},relativeHeight:440});
+        delete lower.module.equipment;
+        lower.module.kind='open';lower.module.zones=zones;
+        if(upper.module.zones)upper.module.zones=upper.module.zones.filter(zone=>zone!==upper.zone);
+        if(!upper.module.zones?.length){
+          delete upper.module.zones;delete upper.module.equipment;
+          upper.module.kind='doors';upper.module.name='Глухой пенал';upper.module.front='slab';
+        }
+      }
     }else if(ovens.length===1&&compacts.length===0){
       const {module,zone}=ovens[0];
       const zones=module.zones??[{id:'oven',name:module.name,kind:'appliance' as const,equipment:module.equipment,relativeHeight:630}];
@@ -97,19 +183,10 @@ export function completeObservedKitchenPlacement(observation:Observation,details
       let id='visible-compact';
       for(let n=2;zones.some(item=>item.id===id);n++)id='visible-compact-'+n;
       if(zones.length<8&&index>=0){
-        zones.splice(index+1,0,{id,name:'Компактный прибор над духовым шкафом',kind:'appliance',
+        zones.splice(index+1,0,{id,name:'Ниша компактного прибора',kind:'appliance',
           relativeHeight:440,equipment:{kind:details.stack.upper}});
         delete module.equipment;
         module.kind='open';module.zones=zones;
-      }
-    }else if(ovens.length===1&&compacts.length===1&&compacts[0].module!==ovens[0].module&&!compacts[0].module.zones){
-      const other=compacts[0].module, lower=ovens[0].module;
-      const zones=lower.zones??[{id:'oven',name:lower.name,kind:'appliance' as const,equipment:lower.equipment,relativeHeight:630}];
-      const index=lower.zones?zones.indexOf(ovens[0].zone):0;
-      if(zones.length<8&&index>=0&&!zones.some(zone=>zone.id===other.id)){
-        zones.splice(index+1,0,{id:other.id,name:other.name,kind:'appliance',equipment:other.equipment,relativeHeight:440});
-        delete lower.equipment;lower.kind='open';lower.zones=zones;
-        delete other.equipment;other.kind='doors';other.name='Глухой пенал';other.front='slab';
       }
     }
   }
@@ -137,6 +214,14 @@ export function decodeKitchenObservationLists(raw:unknown):unknown {
       value.drawers!==undefined?'drawers':undefined;
     return kind?{...value,kind}:value;
   };
+  const sectionStyle=(value:Record<string,unknown>)=>{
+    const {finish,...core}=value;
+    if(typeof finish==='string'&&!core.front){
+      if(/стекл|glass/iu.test(finish)&&core.kind==='doors')core.front='glass';
+      else if(/рамоч|framed/iu.test(finish))core.front='frame';
+    }
+    return typed(core);
+  };
   const rows=asList(record.rows);
   return {...record,rows:Array.isArray(rows)?rows.map(rawRow=>{
     const row=object(rawRow);
@@ -154,9 +239,9 @@ export function decodeKitchenObservationLists(raw:unknown):unknown {
             const kind=object(object(value)?.equipment)?.kind;
             return kind?[kind]:[];
           }).sort());
-      return typed({...module,...(duplicate&&{equipment:undefined}),zones:Array.isArray(zones)?zones.map(rawZone=>{
+      return sectionStyle({...module,...(duplicate&&{equipment:undefined}),zones:Array.isArray(zones)?zones.map(rawZone=>{
         const zone=object(rawZone);
-        return zone?typed(zone):rawZone;
+        return zone?sectionStyle(zone):rawZone;
       }):zones});
     }):modules};
   }):rows,...(Object.hasOwn(record,'glazing')&&{glazing:asList(record.glazing)})};
@@ -191,6 +276,23 @@ function resolveSignedDrawers(source:Observation,brief:string,notes:SourceNote[]
     (item.drawers!==undefined||drawerName.test(item.name)));
   const row=soleDrawerRow(brief,notes);
   const assigned=row?candidates.filter(item=>item.row===row):candidates;
+  if(row==='lower'&&!assigned.length){
+    const lowers=observation.rows.filter(item=>item.kind==='lower');
+    const stray=observation.rows.flatMap(item=>item.kind==='lower'?[]:item.modules)
+      .filter(module=>module.kind==='drawers'&&!module.equipment&&!module.zones);
+    if(lowers.length===1&&stray.length&&candidates.length===stray.length&&
+      stray.reduce((sum,module)=>sum+(module.drawers??3),0)===count){
+      const [target]=lowers, ids=new Set(target.modules.map(module=>module.id));
+      for(const slot of stray){
+        let id=slot.id;
+        for(let n=2;ids.has(id);n++)id=slot.id.slice(0,16)+'-'+n;
+        ids.add(id);
+        target.modules.unshift({...slot,id,name:'Обычные ящики нижнего ряда по ТЗ'});
+        slot.kind='doors';slot.name='Глухой шкаф острова';delete slot.drawers;delete slot.front;
+      }
+      return observation;
+    }
+  }
   const observed=assigned.length?assigned:candidates;
   if(row&&assigned.length)for(const {item,row:kind} of candidates)if(kind!==row&&item.kind==='drawers'){
     item.kind='doors';delete item.drawers;delete item.front;
@@ -232,7 +334,8 @@ function heightOf(zone:z.infer<typeof section>) {
   if(kind==='oven'||kind==='dishwasher')return 640;
   if(kind==='refrigerator')return 1450;
   if(kind==='coffee-machine')return 460;
-  if(kind==='compact-device'||kind==='microwave')return 440;
+  if(kind==='compact-device')return 500;
+  if(kind==='microwave')return 430;
   return zone.kind==='drawers'?Math.max(145,(zone.drawers??1)*125):140;
 }
 
@@ -340,16 +443,49 @@ function signedArrangement(observation:Observation,facts:string,pulloutWidth:num
   return notes;
 }
 
+function leaveClearPullout(row:Observation['rows'][number],widths:number[],lower:Observation['rows'][number]|undefined,
+  cargo:number|undefined,facts:string) {
+  if(row.kind!=='tall'||!cargo||row.placement?.type!=='wall'||lower?.placement?.type!=='wall'||
+    /(?:карго|колонн)\p{L}*[^.;\n]{0,32}(?:слева|справа|в\s+углу)|(?:слева|справа|углов)\p{L}*[^.;\n]{0,20}(?:карго|колонн)/iu.test(facts))return;
+  const neighbors={back:['left','right'],front:['right','left'],left:['front','back'],right:['back','front']} as const;
+  const adjacent:readonly string[]=neighbors[row.placement.wall], side=adjacent.indexOf(lower.placement.wall);
+  if(side<0)return;
+  const candidates=row.modules.flatMap((module,index)=>module.kind==='pullout'&&!module.zones&&widths[index]===cargo?[index]:[]);
+  if(candidates.length!==1)return;
+  const [index]=candidates, ordered=row.modules.map((cabinet,i)=>({cabinet,width:widths[i]}));
+  if(side===1)ordered.reverse();
+  const from=side===0?index:ordered.length-1-index;
+  const cutoff=kitchenRunDefaults.lower.depth+30;
+  if(ordered.slice(0,from).reduce((sum,item)=>sum+item.width,0)>=cutoff)return;
+  const [item]=ordered.splice(from,1);
+  let distance=0,at=0;
+  while(at<ordered.length&&distance<cutoff)distance+=ordered[at++].width;
+  if(distance<cutoff)return;
+  ordered.splice(at,0,item);
+  if(side===1)ordered.reverse();
+  ordered.forEach(({cabinet,width},i)=>{row.modules[i]=cabinet;widths[i]=width;});
+  return 'Положение выдвижной колонны принято в стороне от примыкающего нижнего ряда. Крепёж и окончательный размер прохода требуют обмера.';
+}
+
 /** Convert observed topology to a documented preliminary cabinet layout. No projected pixel is a millimetre measurement. */
 export function assembleKitchenObservation(source:Observation,brief:string,notes:SourceNote[]){
   const flattened=structuredClone(source);
+  const facts=[brief,...notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements)].join('\n');
   for(const row of flattened.rows)for(const cabinet of row.modules)if(cabinet.zones?.length===1){
     const {id:_,name:__,relativeHeight:___,...zone}=cabinet.zones[0];
     Object.assign(cabinet,zone);
     delete cabinet.zones;
   }
   for(const row of flattened.rows)for(const cabinet of row.modules)for(const item of cabinet.zones??[cabinet]){
-    if(item.equipment&&item.equipment.kind!=='sink'&&item.equipment.kind!=='cooktop'&&item.kind!=='pullout'&&
+    if(item.equipment?.kind==='refrigerator'&&notes.some(note=>note.role==='specification')&&
+      !item.equipment.exposed&&!/холодильни|refrigerator|fridge/iu.test(facts)){
+      item.kind='doors';item.doors??=1;
+      item.name='Глухой пенал';item.front='slab';
+      delete item.equipment;
+    }
+    if(item.equipment)delete item.equipment.exposed;
+    if(item.equipment&&item.equipment.kind!=='sink'&&item.equipment.kind!=='cooktop'&&
+      (item.kind!=='pullout'||item.equipment.kind==='coffee-machine')&&
       !item.drawers){
       item.kind='appliance';
       delete item.doors;delete item.shelves;delete item.front;delete item.glass;
@@ -368,6 +504,13 @@ export function assembleKitchenObservation(source:Observation,brief:string,notes
     for(const zone of cabinet.zones)if(zone.kind==='doors'||zone.kind==='drawers')zone.front??='slab';
     delete cabinet.front;
   }
+  for(const row of flattened.rows)for(const cabinet of row.modules)if(cabinet.zones&&cabinet.equipment){
+    const {kind,slideOut}=cabinet.equipment;
+    if(cabinet.zones.some(zone=>zone.equipment?.kind===kind&&
+      (slideOut===undefined||slideOut===zone.equipment.slideOut)))delete cabinet.equipment;
+    else if(kind==='refrigerator'&&!cabinet.equipment.exposed&&!/холодильни|refrigerator|fridge/iu.test(facts))delete cabinet.equipment;
+    else delete cabinet.equipment.exposed;
+  }
   for(const row of flattened.rows)for(const cabinet of row.modules)if(cabinet.zones&&cabinet.shelves!==undefined){
     if(cabinet.shelves===0){
       for(const zone of cabinet.zones)zone.shelves??=0;
@@ -380,7 +523,6 @@ export function assembleKitchenObservation(source:Observation,brief:string,notes
     }
   }
   const observation=resolveSignedDrawers(flattened,brief,notes);
-  const facts=[brief,...notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements)].join('\n');
   const lock=requiredPulloutColumnWidth(brief,notes), frame=requiredKitchenFront(brief,notes);
   const quartz=/травертин|(?:quartz|кварц)\p{L}*\s+агломерат|\bAVANT\s+5800\b/iu.test(facts);
   const ovenAbove=/духов\p{L}*[^.\n;]{0,30}\s+над\s+(?:свч|микроволн|компактн)|(?:свч|микроволн)\p{L}*[^.\n;]{0,30}\s+под\s+духов/iu.test(facts);
@@ -422,6 +564,8 @@ export function assembleKitchenObservation(source:Observation,brief:string,notes
         options.map(({module})=>module.relativeWidth!),options.map(({module})=>module.equipment?450:240));
       options.forEach(({index},i)=>{width[index]=sizes[i];});
     }
+    const cargoLocation=leaveClearPullout(row,width,lower,lock,facts);
+    if(cargoLocation)stagedNotes.push(cargoLocation);
     const length=width.reduce((sum,value)=>sum+value,0);
     placed.set(row.id,{length,height});
     const finishes=row.finish==='oak-veneer'||row.kind==='tall'&&/шпон.{0,30}дуб/iu.test(facts)

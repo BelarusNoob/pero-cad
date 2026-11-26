@@ -87,6 +87,18 @@ describe('Фото и ориентиры согласования размеро
     expect(result.anchors?.map(anchor => anchor.image)).toEqual([1]);
   });
 
+  it('приводит координаты целой рамки и образца из долей холста к исходным пикселям', () => {
+    const p = observed();
+    const raw={...p,overview:{...p.overview,quad:[[.42,.05],[.72,.05],[.72,.87],[.42,.87]]},
+      partition:{...p.partition,samples:[
+        {kind:'slatWidth',image:2,from:[.3,.5],to:[.35,.5]},
+        {kind:'slatPitch',image:2,from:[12,340],to:[72,340]},
+      ]}};
+    const result=readPhotoDimensions({role:'assistant',content:JSON.stringify(raw)},sizes,'json');
+    expect(result).toMatchObject({kind:'partition',overview:{quad:[[420,60],[720,60],[720,1044],[420,1044]]},
+      partition:{samples:[{from:[150,550],to:[175,550]},{from:[12,340],to:[72,340]}]}});
+  });
+
   it('сохраняет основной контур и серию деталей при неполной метаинформации', () => {
     const p = observed();
     const raw = { ...p, cameraNote: 'Фронтальный ракурс', overview: { ...p.overview, frameConfidence: .8 },
@@ -412,6 +424,17 @@ describe('Реечная перегородка из подтверждённы�
     expect(suspect.get('width')).toEqual(profile.get('width'));
     const spec = compileSlatPartition(p, confirmed(), { brief: '', notes: [] }).spec;
     expect(spec.solids?.filter(part => part.role === 'lighting').some(part => part.name.includes('4200'))).toBe(false);
+  });
+
+  it('берёт ширину реальной лицевой пласти и оставляет буквальную ширину приоритетной', () => {
+    const p=observed();
+    p.partition.samples=[{kind:'slatWidth',image:2,from:[120,400],to:[182,400]}];
+    p.partition.pixelPattern={image:2,visibleSlats:3,visibleBeadColumns:2,visibleBeads:[18,18],
+      heightPx:1000,pitchPx:52,slatWidthPx:16,beadDiameterPx:24,completeHeight:true,clippedWidth:true};
+    const measured=fields(proposeSlatPartitionDimensions(p,solveOptions('Высота 2500 мм.')));
+    expect(measured.get('slatWidth')).toMatchObject({valueMm:40,source:'estimated'});
+    const signed=fields(proposeSlatPartitionDimensions(p,solveOptions('Высота 2500 мм. Рейки по 45 мм.')));
+    expect(signed.get('slatWidth')).toMatchObject({valueMm:45,source:'user'});
   });
 
   it('отклоняет несовместимые подтверждённые размеры до экспорта вместо подгонки', () => {
