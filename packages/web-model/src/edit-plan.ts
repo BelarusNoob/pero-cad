@@ -25,6 +25,7 @@ import {
 import { setLibraryHandlePlacement } from './library.js';
 import { compileScene } from './scene.js';
 import { listTextureAssets } from './texture-library.js';
+import { formatEditReport } from './edit-request.js';
 
 const sources = {
   assembly: { field: 'assemblies', schema: assemblySchema },
@@ -56,14 +57,17 @@ const names = [
   ...featureActions,
   ...sceneEditSchema.options.map((op) => op.shape.action.value),
 ] as [string, ...string[]];
+const request = z.number().int().min(1).max(999).optional()
+  .describe('Номер пункта текущей просьбы. Все операции одного пункта используют один номер.');
 export const editObjectsSchema = z
   .object({
     operations: z
-      .array(z.object({ action: z.enum(names), target, params: z.record(z.unknown()) }).strict())
+      .array(z.object({ action: z.enum(names), target, params: z.record(z.unknown()), request }).strict())
       .min(1)
       .max(64),
   })
   .strict();
+export type EditObjectsPatch = z.infer<typeof editObjectsSchema>;
 // The model must see the nested parameter contract, especially when it combines several operations.
 // Generate it from the same schemas used by the compiler so a new operation appears automatically.
 const sourceTarget = target.extend({
@@ -74,6 +78,7 @@ const sourceContracts = sourceActions.map((action) =>
     .object({
       action: z.literal(action),
       target: sourceTarget,
+      request,
       params: action === 'removeSource' ? z.object({}).strict() : z.record(z.unknown()),
     })
     .strict(),
@@ -141,7 +146,7 @@ export function editObjectsToolSchema(scene?: Scene) {
           ]),
         })
         .optional();
-    return z.object({ action, target: targetContract, params: z.object(params).strict() }).strict();
+    return z.object({ action, target: targetContract, params: z.object(params).strict(), request }).strict();
   });
   const choices: [z.ZodTypeAny, z.ZodTypeAny, ...z.ZodTypeAny[]] = [
     sourceContracts[0],
@@ -153,6 +158,7 @@ export function editObjectsToolSchema(scene?: Scene) {
         action: z.literal('changeFeature'),
         target: sceneEditTargetSchema,
         params: changeFeature,
+        request,
       })
       .strict(),
     z
@@ -160,6 +166,7 @@ export function editObjectsToolSchema(scene?: Scene) {
         action: z.literal('removeFeature'),
         target: sceneEditTargetSchema,
         params: recorded,
+        request,
       })
       .strict(),
   ];
@@ -355,7 +362,7 @@ export function editSources(spec: WebSpec) {
 
 /** A free panel/solid produces exactly one physical part; both stable addresses identify it.
  * Modules and groups may contain many parts and must be inspected explicitly. */
-function geometryTarget(spec: WebSpec, address: z.infer<typeof target>): z.infer<typeof target> {
+export function geometryTarget(spec: WebSpec, address: z.infer<typeof target>): z.infer<typeof target> {
   if (address.kind !== 'part' && address.kind !== 'panel' && address.kind !== 'solid')
     return address;
   if (address.kind !== 'solid' && spec.panels.some((p) => p.id === address.id))
@@ -366,13 +373,16 @@ function geometryTarget(spec: WebSpec, address: z.infer<typeof target>): z.infer
 }
 
 export function describeEdits(
-  patch: z.infer<typeof editObjectsSchema>,
+  patch: EditObjectsPatch,
   scene: Scene,
   spec: WebSpec,
   previous?: WebSpec,
+  before?: Scene,
 ): string {
   const labels = new Map(
     [
+      ...(before ? [...before.modules, ...(before.groups ?? []), ...before.panels, ...(before.solids ?? [])] : []),
+      ...(previous ? editSources(previous) : []),
       ...scene.modules,
       ...(scene.groups ?? []),
       ...scene.panels,
@@ -383,8 +393,8 @@ export function describeEdits(
   const materials = new Map(scene.materials.map((m) => [m.id, m.name]));
   const mm = (n: unknown) =>
     typeof n === 'number' ? n.toLocaleString('ru', { maximumFractionDigits: 3 }) : '';
-  const descriptions = patch.operations.map(({ action, target, params }) => {
-    const name = labels.get(target.id) ?? target.id;
+  const descriptions = patch.operations.map(({ action, target, params, request }) => {
+    const name = labels.get(target.id) ?? labels.get(geometryTarget(spec,target).id) ?? target.id;
     if (action === 'changeFeature' && previous) {
       const update = changeFeature.parse(params);
       const feature = previous.objectEdits?.[update.index];
@@ -398,7 +408,16 @@ export function describeEdits(
     let text: string;
     if (action === 'addSource') text = 'добавлен элемент';
     else if (action === 'removeSource') text = 'элемент удалён';
-    else if (action === 'setParameters') text = 'обновлены заданные параметры';
+    else if (action === 'setParameters') {
+      const dimensions = Object.entries({width:'ширина',height:'высота',depth:'глубина'}).flatMap(([key,label]) =>
+        typeof params[key] === 'number' ? [label + ' ' + mm(params[key]) + ' мм'] : []);
+      text = [...dimensions, ...(typeof params.shelves === 'number' ? ['внутренних полок: '+params.shelves] : []),
+        ...(typeof params.frontMaterial === 'string' ? ['материал фасадов «' + (materials.get(params.frontMaterial) ?? params.frontMaterial) + '»'] : []),
+        ...(typeof params.configuration === 'string' ? [params.configuration === 'open' ? 'ящик открыт' : 'ящик закрыт'] : []),
+        ...(params.handlePlacement === 'centered' ? ['ручка установлена по центральной оси вместе с креплением и присадкой'] : []),
+        ...(params.handlePlacement === 'original' ? ['ручка, крепление и присадка возвращены на исходное место'] : []),
+      ].join(', ') || 'обновлены заданные параметры';
+    }
     else if (action === 'changeFeature' || action === 'removeFeature')
       text =
         action === 'changeFeature'
@@ -488,12 +507,25 @@ export function describeEdits(
           break;
       }
     }
-    return name + ' — ' + text + '.';
+    return { name, id:target.id, text, request };
   });
-  return [
-    ...descriptions.slice(0, 6),
-    ...(descriptions.length > 6 ? ['Всего выполнено операций — ' + descriptions.length + '.'] : []),
-  ].join('\n');
+  const explicit = descriptions.some(item => item.request !== undefined);
+  const groups = new Map<number | string, Map<string, Map<string, string>>>();
+  for (const item of descriptions) {
+    const key = explicit ? item.request ?? item.text : item.text;
+    const line = groups.get(key) ?? new Map();
+    const subject = line.get(item.text) ?? new Map();
+    subject.set(item.id,item.name);
+    line.set(item.text,subject);
+    groups.set(key,line);
+  }
+  const rows = [...groups.entries()].sort(([a],[b]) => typeof a === 'number' && typeof b === 'number' ? a-b : 0)
+    .map(([key,group],index) => ({number:typeof key==='number'?key:index+1,details:[...group].map(([text,selected])=>{
+      const names=[...new Set(selected.values())];
+      const label=selected.size===1?names[0]:names.length<=3?names.join(', ')+' ('+selected.size+' шт.)':'Выбранные детали ('+selected.size+' шт.)';
+      return label+' — '+text;
+    }).join('. ')+'.'}));
+  return formatEditReport(rows);
 }
 
 function editSource(

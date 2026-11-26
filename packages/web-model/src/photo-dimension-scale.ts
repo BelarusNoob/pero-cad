@@ -187,6 +187,28 @@ function recordScale(proposed:Map<Axis,DimensionValue>,candidate:PixelScale) {
     basis:candidate.basis,scale:{anchorId:candidate.ref.id,factor:valueMm/candidate.ref.valueMm}});
 }
 
+/** Within a calibrated front plane the visible part determines its own size. */
+function sizeInsideProduct(anchor:PhotoScaleAnchor, views:PhotoView[], proposed:Map<Axis,DimensionValue>) {
+  const span=anchor.span;
+  if(!span || anchor.relation!=='on-product' || anchor.plane==='different' ||
+      (span.axis!=='width' && span.axis!=='height'))return;
+  const overall=proposed.get(span.axis);
+  if(!overall)return;
+  const calibration=overall.scale ? proposed.get(overall.scale.anchorId as Axis) : overall;
+  if(!calibration || !['user','measured'].includes(calibration.source))return;
+  const view=views.find(v=>v.image===anchor.image && v.framing==='full' &&
+    (anchor.plane==='coplanar' || (v.pose==='front' && span.projection==='front-parallel')));
+  const project=view && rectifyPhotoQuad(view.quad);
+  const a=project?.(span.from), b=project?.(span.to);
+  if(!a||!b||[...a,...b].some(n=>n<-.015 || n>1.015))return;
+  const along=span.axis==='width'?0:1;
+  const fraction=Math.abs(b[along]-a[along]);
+  if(fraction<=.001 || fraction>1.01 || Math.abs(b[1-along]-a[1-along])>fraction*.12)return;
+  const mm=overall.valueMm*Math.min(fraction,1);
+  if(!valid(mm))return;
+  return { overall, mm:approximate(mm) };
+}
+
 function observedScales(perception:PhotoDimensionPerception,options:PhotoDimensionSolveOptions,views:PhotoView[],
   stored:Map<string,DimensionValue>,proposed:Map<Axis,DimensionValue>) {
   const candidates:PixelScale[]=[];
@@ -210,6 +232,13 @@ function observedScales(perception:PhotoDimensionPerception,options:PhotoDimensi
   for(const anchor of perception.anchors??[]){
     const s=anchor.span,ref=dimensionOfSpan(anchor,options);
     if(!s||!ref)continue;
+    const measured=ref.source==='assumed' && sizeInsideProduct(anchor,views,proposed);
+    if(measured){
+      stored.set(ref.id,{...ref,source:'estimated',valueMm:measured.mm,
+        basis:'По длине отмеченного отрезка на фото №'+anchor.image+' и габариту «'+measured.overall.label+'» '+measured.overall.valueMm+' мм.',
+        scale:{anchorId:measured.overall.id,factor:measured.mm/measured.overall.valueMm}});
+      continue;
+    }
     stored.set(ref.id,ref);
     const latest=options.brief.trim().split('\n').at(-1)??options.brief;
     const selected=anchor.label && mentionsPhotoReference(latest,anchor.label) || s.quote && normalize(latest).includes(normalize(s.quote));
@@ -256,12 +285,14 @@ export function proposePhotoEnvelope(perception: PhotoDimensionPerception, optio
   // A provider may put the user's *overall product height* in anchors. Identify
   // that attribution by both its original words and a full-length product edge.
   const self=new Map<string,{axis:Axis;mm:number}>();
+  const requested=requestedProductDimensions(options.brief,perception.subject).envelope;
   for(const anchor of perception.anchors??[]){
     const s=anchor.span;
     if(!s||!s.valueMm||!s.quote||!['width','height','depth'].includes(s.axis)||anchor.relation==='adjacent'||anchor.relation==='unrelated')continue;
     const axis=s.axis as Axis;
     if(!quotedLengthMm(options.brief,s.quote,s.valueMm))continue;
     const named=explicitEnvelope(s.quote)[axis]===s.valueMm ||
+      (anchor.relation==='on-product' && requested[axis]===s.valueMm && /издели|общая|общий|габарит/iu.test(anchor.label??'')) ||
       /общ(?:ая|ая наружная|ие)|наружн|габарит/u.test(normalize(anchor.label??'')) && namedReferenceDimensions(s.quote,perception.subject)[axis]===s.valueMm;
     if(!named)continue;
     const edge={image:anchor.image,axis,from:s.from,to:s.to,projection:s.projection};
@@ -274,7 +305,6 @@ export function proposePhotoEnvelope(perception: PhotoDimensionPerception, optio
   const subject=normalize(perception.subject);
   const productName=subject.split(/[(:,;]|\s+(?:с|со|для|под|из|на)\s+/u,1)[0];
   const namedSize=namedReferenceDimensions(productOptions.brief,productName);
-  const requested=requestedProductDimensions(options.brief,perception.subject).envelope;
   for (const axis of ['width', 'height', 'depth'] as const) {
     if(requested[axis]!==undefined){
       const rough=approximateDimension(options.brief,axis);

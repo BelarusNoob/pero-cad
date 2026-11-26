@@ -54,6 +54,7 @@ export interface EstimateLine {
   amount: string | null;
   note?: string;
   sku?: string;
+  priceStatus?: 'published' | 'estimated' | 'missing';
   rate?: Omit<PublishedRate, 'id' | 'effectiveFrom'> & { effectiveFrom: string };
 }
 
@@ -80,6 +81,8 @@ interface Usage {
   issue?: string;
   note?: string;
   sku?: string;
+  estimatedStock?: boolean;
+  identifiedSheet?: boolean;
 }
 
 type AppearanceMaterial = Material & { baseMaterialId?: string };
@@ -140,8 +143,11 @@ function priceLine(usage: Usage, rate: DatedRate | undefined): EstimateLine {
     sku: usage.sku,
   };
   if (usage.issue || !rate || usage.unit !== rate.unit) {
-    const note = usage.issue ?? (rate ? 'В прайсе указана другая единица расхода.' : usage.note ?? 'Цена в опубликованном прайсе отсутствует.');
-    return { ...measured, unitPrice: null, amount: null, note };
+    const note = usage.issue ?? (rate ? 'В прайсе указана другая единица расхода.' : usage.estimatedStock
+      ? [usage.note, 'Цена выбранного материала в опубликованном прайсе отсутствует.'].filter(Boolean).join(' ')
+      : usage.note ?? 'Цена в опубликованном прайсе отсутствует.');
+    return { ...measured, unitPrice: null, amount: null, note,
+      ...(usage.estimatedStock || usage.identifiedSheet ? { priceStatus: 'missing' as const } : {}) };
   }
   const purchasePrice = new Calculation(rate.price);
   const unitPrice = purchasePrice.div(rate.purchaseUnitSize);
@@ -153,6 +159,7 @@ function priceLine(usage: Usage, rate: DatedRate | undefined): EstimateLine {
     amount: money.toFixed(2),
     rate: snapshot,
     note: usage.note,
+    ...(usage.estimatedStock || usage.identifiedSheet ? { priceStatus: usage.estimatedStock ? 'estimated' as const : 'published' as const } : {}),
   };
 }
 
@@ -265,11 +272,14 @@ export function estimateScene(scene: Scene, spec: WebSpec, rates?: RateSnapshot)
   let boardAreaM2 = new Calculation(0);
   let edgeLengthM = new Calculation(0);
 
-  function add(group: GroupId, item: Pick<Material, 'id' | 'name'>, unit: Unit, measured: Decimal | number, panelId?: string, issue?: string) {
+  function add(group: GroupId, item: Pick<Material, 'id' | 'name' | 'product' | 'thicknessEstimate'>,
+    unit: Unit, measured: Decimal | number, panelId?: string, issue?: string) {
     const key = `${group}:${item.id}`;
     let row = usage.get(key);
     if (!row) {
-      row = { ...item, unit, group, quantity: new Calculation(0), panels: new Set() };
+      row = { id: item.id, name: item.name, unit, group, quantity: new Calculation(0), panels: new Set(),
+        ...(item.product && { sku: item.product.article, identifiedSheet: true }),
+        ...(item.thicknessEstimate && { estimatedStock: true, note: 'Отделка и номинальная толщина подлежат подтверждению.' }) };
       usage.set(key, row);
     }
     row.quantity = row.quantity.plus(measured);
@@ -330,7 +340,10 @@ export function estimateScene(scene: Scene, spec: WebSpec, rates?: RateSnapshot)
     const items = allUsage
       .filter((row) => row.group === group.id)
       .map((row) => {
-        const rate = row.sku
+        const rate = row.identifiedSheet
+          // Catalogue decor codes can cover several physical thicknesses. Use the selected stock ID for the rate.
+          ? pricesById.get(row.id) ?? pricesBySku.get(row.id)
+          : row.sku
           ? pricesBySku.get(row.sku) ?? pricesById.get(row.sku)
           : pricesById.get(row.id) ?? pricesBySku.get(row.id);
         return priceLine(row, rate ?? undefined);

@@ -14,18 +14,20 @@ import { drawingFacadeInstructions, readDrawingFacadeEvidence, reconcileDrawingF
   type DrawingFacadeEvidence } from './fast-drawing-facades.js';
 import { compactDrawingSources, perceiveDrawingCasework } from './fast-drawing-perception.js';
 import { fastPerceptionImageSizes, perceiveCasework, UnsupportedCaseworkError, type FastPerception, type FastPerceptionOptions } from './fast-perception.js';
-import { collectFastSources, type FastSources } from './fast-sources.js';
+import { cleanCardLines, collectFastSources, type FastSources } from './fast-sources.js';
+import { readTechnicalCard } from './reference-card.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { isProviderError, isProviderInputLimit } from './model-limit.js';
 import { createStepContext, type StepContext } from './model-steps.js';
 import { planWebTurn, type WebTurnInput, type WebTurnResult } from './planner.js';
 import { asksForInformation, describesKitchen, notesText, resolveRetry, userBrief, type SourceNote } from './reference-context.js';
 import { compileScene } from './scene.js';
+import { builtCaseworkMessage } from './casework-chat.js';
 import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 import { modelError, webSpecSchema } from './spec.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 import { storageOrder } from './storage-order.js';
-import { requestsDimensionEstimate, completeOuterSize, allBlocksDimensioned, isSlatPartition, prepareCaseworkDimensions, buildReviewedCasework, reviewedCaseworkInput, textCaseworkLayout, emptyDimensionSources } from './dimension-casework.js';
+import { requestsDimensionEstimate, completeOuterSize, allBlocksDimensioned, isSlatPartition, prepareCaseworkDimensions, buildReviewedCasework, reviewedCaseworkInput, caseworkObservationNotes, textCaseworkLayout, emptyDimensionSources } from './dimension-casework.js';
 import { applyDimensionCorrections } from './dimension-review-edits.js';
 import type { DimensionReviewDraft } from './dimension-review-types.js';
 import { answerDimensionReview, dimensionQuestion } from './dimension-review.js';
@@ -313,6 +315,8 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
       if (proof) verifyDrawingFacades(compileScene(built.spec), proof, brief);
       const notes=underSeatDrawerAssumptions(observed);
       if(observation){
+        const contents=builtCaseworkMessage(built.spec,false);
+        if(contents)notes.unshift(contents);
         const b=observed.blocks[0], features=b?.faces.flatMap(f=>f.pull?.kind==='recessed'&&f.pull.milling==='edge-open'?[f]:[])??[];
         if(features.length)notes.push('Захваты предусмотрены выборкой материала у кромок.');
         const shaped=built.spec.modules.find(m=>m.frontCorners);
@@ -333,7 +337,7 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
         if(offeredDrawer)notes.push(drawerTopSketchNote);
         if(offeredRadius)notes.push(bodyReturnSketchNote);
         if(mounting)notes.push(mounting);
-        notes.push(...(observation.constructionUncertainty??[]).filter(note=>
+        notes.push(...caseworkObservationNotes(observed,observation).filter(note=>
           !(offeredRadius && note===bodyReturnUnknownNote) && !(mounting && /тип опоры|уточните монтаж/iu.test(note))));
       }
       return { draft,built,message:notes.length ? [...new Set(notes),wording??'Подходят ли конструкция и размеры для построения?'].join('\n') : wording };
@@ -346,7 +350,7 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
     const provisionalDrawer = found.draft.snapshot.kind==='casework' && underSeatDrawerAssumptions(found.draft.snapshot.layout).length>0;
     if(publishMeasured && !provisionalDrawer && found.draft.groups.filter(g=>g.id!=='scale-reference').every(g=>g.dimensions.every(d=>d.source==='user'||d.source==='measured')))
       return {kind:'propose',execution:'fast-casework',caseworkSource:reviewedCaseworkInput(found.draft),spec:found.built.spec,
-        text:[found.built.text,...(observation?.constructionUncertainty??[])].join('\n')};
+        text:builtCaseworkMessage(found.built.spec)};
     return dimensionQuestion(found.draft,found.message,!input.images.length);
   };
   const first = verify(layout);
@@ -379,7 +383,7 @@ async function estimateDimensions(input:WebTurnInput, brief:string, sources:Fast
   if(!input.images.length){
     const layout=textCaseworkLayout(brief);
     if(layout&&!specialty(brief)&&!input.current){
-      const fronts=layout.blocks[0].faces.map(face=>({door:'дверцы',drawer:'ящики',open:'открытый отсек',flap:'откидные фасады',mirror:'зеркальные двери'})[face.kind]+' — '+(face.count??1));
+      const fronts=layout.blocks[0].faces.map(face=>({door:'дверцы',drawer:'ящики',fixed:'глухие панели',open:'открытый отсек',flap:'откидные фасады',mirror:'зеркальные двери'})[face.kind]+' — '+(face.count??1));
       return checkedCaseworkReview(input,brief,sources,layout,ctx,undefined,
         'Предлагаю компоновку: '+[...fronts,'полки — '+(layout.inventory?.shelves??0)].join(', ')+'. Подходят ли размеры для построения?');
     }
@@ -520,8 +524,19 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
 
   input.onActivity?.({ stage: 'reference', title: 'Читаю размеры и комплектование из исходных файлов' });
   const sources = input.images.length?await collectFastSources(input):emptyDimensionSources();
-  const literal = [brief, ...sources.notes.flatMap(note => [note.subject, ...note.requirements]), ...input.images.map(image => image.name ?? '')].join('\n');
   const ctx = createStepContext(input.modelId, input.sessionId ?? randomUUID(), Infinity, input.onActivity);
+  for(const [i,role] of sources.roles.entries()){
+    if(role!=='specification'||sources.notes.some(n=>n.image===i+1&&n.transcribed&&!n.needsOriginal))continue;
+    if(!/материал|фурнитур|технич|спецификац|наполнени|ведомост|характеристик|specification/iu.test(brief+' '+(input.images[i].name??'')))continue;
+    const lines=await readTechnicalCard(input.images[i],i+1,ctx);
+    if(!lines?.length)continue;
+    const requirements=cleanCardLines(lines);
+    sources.notes=sources.notes.filter(n=>n.image!==i+1);
+    sources.notes.push({image:i+1,role,subject:'Карточка изделия',requirements,measured:[],layout:[],uncertainty:[],transcribed:true,
+      ...(lines.some(s=>/\[(?:\.{3}|неразборчиво)\]/iu.test(s))&&{needsOriginal:true})});
+    sources.hints.push({image:i+1,text:requirements.join('\n')});
+  }
+  const literal = [brief, ...sources.notes.flatMap(note => [note.subject, ...note.requirements]), ...input.images.map(image => image.name ?? '')].join('\n');
   const measured=completeOuterSize(brief,sources);
   const pureCabinetPhoto=(!input.modelId||input.modelId===DEFAULT_WEB_MODEL)&&input.images.length>0&&casework.test(literal)&&
     (sources.roles.includes('appearance') || /фото|референс|визуализаци|рендер/iu.test(brief)&&!/черт[её]ж|размерн\p{L}*\s+(?:вид|эскиз)/iu.test(brief))&&
@@ -571,9 +586,9 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     input.onActivity?.({ stage: 'review', title: 'Уточняю обнаруженное расхождение по исходному виду' });
     result = compile(await refine(await packet.correctAppearance(error.message, layout)));
   }
-  return { kind: 'propose', execution: 'fast-casework', spec: result.spec, caseworkSource:result.caseworkSource, text: [result.text,
+  return { kind: 'propose', execution: 'fast-casework', spec: result.spec, caseworkSource:result.caseworkSource, text: [builtCaseworkMessage(result.spec),
     ...(drawingFacades ? ['Распашных створок на чертеже №' + drawingFacades.image + ' и в модели — ' + drawingFacades.leaves.length + '.'] : []),
-    'Проверено размеров и количеств по готовой модели — ' + result.checks.length + '.',
+    ...(result.checks.length ? ['Проверено размеров и количеств — '+result.checks.length+'.'] : []),
     ...result.unresolved,
   ].join('\n') };
 }

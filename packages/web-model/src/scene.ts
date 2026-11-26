@@ -1,6 +1,7 @@
 import { buildCabinet, rotateY, yawMatrix } from '@bazis/geometry';
 import { libraryInstance } from './library.js';
 import { applySceneEdits, sceneBounds } from './scene-edits.js';
+import { tintTonalPulls } from './facade-tonal-profile.js';
 import type { FurnitureModule } from '@bazis/domain';
 import { addBarPull, addHangers, addRunnerPair, type Hardware } from './cabinet-hardware.js';
 import { framedPanelBounds, geometryBounds, identity, multiplyRotation, unitQuaternion } from './frames.js';
@@ -877,7 +878,7 @@ export function compileScene(input: WebSpec): Scene {
     return [edit, ...solids.filter(solid => solid.role === 'front-corner' && solid.id.startsWith(prefix))
       .map(solid => ({ ...edit, target: { kind: 'part' as const, id: solid.id } }))];
   }) : spec.objectEdits;
-  const scene = applySceneEdits(baseScene, objectEdits);
+  const scene = tintTonalPulls(applySceneEdits(baseScene, objectEdits));
   const finalMaterials = new Map(scene.materials.map((material) => [material.id, material]));
   const usedEdges = new Set<string>();
   for (const panel of scene.panels) {

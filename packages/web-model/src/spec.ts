@@ -375,6 +375,12 @@ export type Material = {
   unit: 'м²' | 'м' | 'шт';
   stockForm?: 'linear-profile' | 'turned-blank';
   stockWidth?: number;
+  /** Identification from the manufacturer's catalogue. An estimate still needs a separate supplier rate. */
+  product?: { manufacturer: string; decor: string; article: string; collection?: string; source?: string };
+  appearanceEstimate?: boolean;
+  thicknessEstimate?: boolean;
+  /** Preview PBR parameter, not a measured gloss coefficient. */
+  roughness?: number;
   /** A per-object finish keeps the procurement identity of the source material. */
   baseMaterialId?: string;
   texture?: {image:string;rotationDeg?:number;scaleMm?:number};
@@ -393,6 +399,8 @@ export type Scene = {
 };
 
 const materials: Material[] = [
+  { id:'component-tonal-pull',name:'Накладная ручка в тон фасада, материал по согласованию',kind:'component',
+    color:'#cfc3b4',thickness:0,unit:'шт',appearanceEstimate:true },
   { id:'profile-veneered-custom',name:'Профиль с натуральным шпоном и тонировкой, основа по согласованию',kind:'component',
     color:'#805e48',thickness:0,unit:'м',stockForm:'linear-profile' },
   { id:'profile-laminated-custom',name:'Профиль с ламинированной отделкой, сечение по детали',kind:'component',
@@ -405,6 +413,20 @@ const materials: Material[] = [
     color: '#b8ada1', thickness: 16, unit: 'м²' },
   { id: 'board-egger-h3157-st12-16', name: 'ЛДСП EGGER H3157 ST12 Дуб Виченца 16 мм', kind: 'board',
     color: '#c9ac83', thickness: 16, unit: 'м²', texture: { image: 'pale-oak-grain', scaleMm: 700 } },
+  { id: 'front-eterno-symphony-etw01', name: 'МДФ IDM Eterno Symphony ETW01 18 мм', kind: 'front',
+    color: '#d7c9b9', thickness: 18, unit: 'м²', roughness: .86, appearanceEstimate: true, thicknessEstimate: true,
+    product: { manufacturer: 'IDM Eterno', decor: 'Symphony', article: 'ETW01', collection: 'Wood-1', source: 'https://idm-eterno.ru/designs/symphony' } },
+  { id: 'board-wood-light-preview-16', name: 'ЛДСП, светлый древесный декор · 16 мм эскизно', kind: 'board',
+    color: '#cdbca5', thickness: 16, unit: 'м²', roughness: .79, appearanceEstimate: true, thicknessEstimate: true,
+    texture: { image: 'pale-oak-grain', scaleMm: 700 } },
+  { id: 'board-beige-matte-preview-16', name: 'ЛДСП, однотонный тёплый бежевый · 16 мм эскизно', kind: 'board',
+    color: '#c7b9a6', thickness: 16, unit: 'м²', roughness: .87, appearanceEstimate: true, thicknessEstimate: true },
+  { id: 'front-beige-matte-preview-18', name: 'МДФ, бежевый матовый · 18 мм эскизно', kind: 'front',
+    color: '#d7c9b9', thickness: 18, unit: 'м²', roughness: .86, appearanceEstimate: true, thicknessEstimate: true },
+  { id: 'edge-beige-matte-preview', name: 'Кромка тёплая бежевая · 1 мм эскизно', kind: 'edge',
+    color: '#cfc0ad', thickness: 1, unit: 'м', roughness: .86, appearanceEstimate: true, thicknessEstimate: true },
+  { id: 'edge-wood-light-preview', name: 'Кромка светлая древесная · 1 мм эскизно', kind: 'edge',
+    color: '#c7b095', thickness: 1, unit: 'м', roughness: .8, appearanceEstimate: true, thicknessEstimate: true },
   { id: 'front-mirror-silver-4', name: 'Зеркало серебряное 4 мм', kind: 'front',
     color: '#edeeee', thickness: 4, unit: 'м²' },
   { id: 'front-oak-pale-19', name: 'МДФ 19 мм, светлый выбеленный дубовый шпон', kind: 'front',
@@ -433,6 +455,10 @@ const materials: Material[] = [
     color: '#353d40', thickness: 0, unit: 'м²' },
   { id: 'component-light-diffuser', name: 'Светорассеиватель LED', kind: 'component',
     color: '#fce1b0', thickness: 0, unit: 'м²' },
+  { id: 'component-light-ring', name: 'Кольцевой светорассеиватель', kind: 'component',
+    color: '#fff5df', thickness: 0, unit: 'шт', appearanceEstimate: true },
+  { id: 'component-light-housing', name: 'Корпус врезного светильника, материал по согласованию', kind: 'component',
+    color: '#37312b', thickness: 0, unit: 'шт', roughness: .7, appearanceEstimate: true },
   { id: 'component-upholstery-neutral', name: 'Мягкое сиденье, обивка и наполнение по согласованию', kind: 'component',
     color: '#8d8579', thickness: 0, unit: 'м²' },
   { id: 'worktop-quartz-light-20', name: 'Кварцевый агломерат светлый 20 мм', kind: 'board',

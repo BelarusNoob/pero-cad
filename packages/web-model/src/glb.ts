@@ -419,6 +419,20 @@ type Node = {
 type GlbImage = Pick<NonNullable<ReturnType<typeof getTextureAsset>>, 'bytes' | 'mimeType'>;
 type SharedGeometry = { position: number; normal: number };
 type SolidAttributes = SharedGeometry & { data: MeshData; uvs: Map<string, { values: number[]; accessor?: number }> };
+type CabinetLight = { name:string; color:number[]; intensity:number; range:number } & (
+  { type:'point' } | { type:'spot'; spot:{ innerConeAngle:number; outerConeAngle:number } }
+);
+
+function cabinetLightColor(name:string) {
+  const kelvin=Number(name.match(/(\d{4})\s*[KК]/iu)?.[1]??3000);
+  const warmth=Math.min(1,Math.max(0,(kelvin-2500)/4000));
+  return [1,.53+.44*warmth,.28+.67*warmth];
+}
+
+function roundCoverId(solid:Solid) {
+  if (solid.role!=='lighting'||solid.geometry.kind!=='extrusion'||solid.geometry.contours[0]?.[0]?.type!=='circle') return;
+  return solid.id.replace(solid.geometry.contours.length===2?/-ring\/solid$/u:/\/solid$/u,'-cover/solid');
+}
 
 export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbImage>): Buffer {
   const materialIndex = new Map(scene.materials.map((m, i) => [m.id, i]));
@@ -444,7 +458,8 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
   const solidKeys = new Map<Solid, string>();
   const solidUses = new Map<string, number>();
   let bytes = 0;
-  const cabinetLights: {name:string; type:'point'; color:number[]; intensity:number; range:number}[]=[];
+  const cabinetLights: CabinetLight[]=[];
+  const lenses=new Map(scene.solids?.filter(solid=>solid.role==='light-cover').map(solid=>[solid.id,solid]));
   for (const solid of scene.solids ?? []) {
     const material = scene.materials[materialIndex.get(solid.materialId) ?? -1];
     // The grain on flat travertine faces is defined relative to world up.
@@ -593,19 +608,30 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
     const parent = p.groupId ? groupIndexes.get(p.groupId) : rootIndexes.get(p.moduleId);
     if (parent === undefined) throw Error('Не найдена группа детали ' + p.name);
     nodes[parent].children!.push(index);
-    if(p.materialId==='component-light-diffuser'){
+    const coverId='geometry' in p?roundCoverId(p):undefined;
+    const lens=coverId?lenses.get(coverId):undefined;
+    if(lens&&'geometry' in p){
+      // KHR spotlights emit along local -Z. This face and its normal travel with the
+      // mounted fixture, and the origin is in the niche, in front of the glass.
+      const [x,y,z]=pointInFrame(lens.frame.origin,p.frame);
+      const localPoint:Vec3=[x,y,z-3];
+      const origin=pose?localPoint:position(p.frame,...localPoint);
+      const light=cabinetLights.push({name:p.name,type:'spot',color:cabinetLightColor(p.name),
+        intensity:1.35,range:.75,spot:{innerConeAngle:.31,outerConeAngle:1.02}})-1;
+      nodes[index].children=[nodes.push({name:p.name+' · свет',translation:origin.map(v=>v/1000) as Vec3,
+        ...(pose?{}:{rotation:p.frame.rotation}),extras:{fixture:'round-flush'},
+        extensions:{KHR_lights_punctual:{light}}})-1];
+    }else if(p.materialId==='component-light-diffuser'){
       const extent=p.max.map((v,i)=>v-p.min[i]);
       const axis=extent[0]>=extent[2]?0:2;
       const length=extent[axis]/1000;
       const count=length>.48?2:1;
-      const kelvin=Number(p.name.match(/(\d{4})\s*[KК]/iu)?.[1]??3000);
-      const warmth=Math.min(1,Math.max(0,(kelvin-2500)/4000));
       nodes[index].children=[];
       for(let k=0;k<count;k++){
         const worldPoint=p.min.map((v,i)=>i===1 ? v-24 : v+extent[i]*(i===axis?(k+.5)/count:.5)) as Vec3;
         // The light must move with its part and retain the same world position in the closed model.
         const localPoint=pose && 'geometry' in p ? pointInFrame(worldPoint,p.frame) : worldPoint;
-        const light=cabinetLights.push({name:p.name,type:'point',color:[1,.53+.44*warmth,.28+.67*warmth],
+        const light=cabinetLights.push({name:p.name,type:'point',color:cabinetLightColor(p.name),
           intensity:Math.max(.18,length*.85)/count,range:Math.min(1.05,Math.max(.48,length+.12))})-1;
         nodes[index].children!.push(nodes.push({name:p.name+' · свет',translation:localPoint.map(value => value / 1000) as Vec3,
           extensions:{KHR_lights_punctual:{light}}})-1);
@@ -623,6 +649,8 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
     bytes += aligned;
     return { name: key, bufferView: index, mimeType: asset.mimeType };
   });
+  const extensionsUsed=[...(cabinetLights.length?['KHR_lights_punctual']:[]),
+    ...(scene.materials.some(m=>(m.baseMaterialId??m.id)==='component-light-ring')?['KHR_materials_emissive_strength']:[])];
   const json = Buffer.from(
     JSON.stringify({
       asset: { version: '2.0', generator: 'PERO CAD' },
@@ -630,7 +658,8 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
       scenes: [{ name: scene.name, nodes: [...rootIndexes.values()] }],
       nodes,
       meshes,
-      ...(cabinetLights.length?{extensionsUsed:['KHR_lights_punctual'],extensions:{KHR_lights_punctual:{lights:cabinetLights}}}:{}),
+      ...(extensionsUsed.length?{extensionsUsed}:{}),
+      ...(cabinetLights.length?{extensions:{KHR_lights_punctual:{lights:cabinetLights}}}:{}),
       ...(images.length
         ? {
             images,
@@ -651,9 +680,12 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
         const opacity = baseId === 'front-glass-bronze-6' ? .37 : baseId === 'front-glass-graphite-6' ? 0.38 : baseId === 'front-glass-clear-6' ? 0.17 : 1;
         return {
           name: m.name,
-          extras: { materialId: m.id },
+          extras: { materialId: m.id, ...(m.product ? { product: m.product } : {}),
+            ...(m.appearanceEstimate ? { appearanceEstimate: true } : {}), ...(m.thicknessEstimate ? { thicknessEstimate: true } : {}) },
           ...(opacity < 1 ? { alphaMode: 'BLEND' } : {}),
           ...(baseId === 'component-light-diffuser' ? { emissiveFactor: [0.9, 0.56, 0.24] } : {}),
+          ...(baseId === 'component-light-ring' ? { emissiveFactor:[.98,.7,.36],
+            extensions:{KHR_materials_emissive_strength:{emissiveStrength:4.6}} } : {}),
           pbrMetallicRoughness: {
             ...(tex ? { baseColorTexture: { index: imageKeys.indexOf(tex) } } : {}),
             baseColorFactor:
@@ -668,8 +700,8 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
                     opacity,
                   ],
             metallicFactor: mirror ? 1 : metal ? 0.48 : 0,
-            roughnessFactor: mirror ? 0.035 : opacity < 1 || baseId === 'component-appliance-glass' ? 0.16 : metal ? 0.32 : tex === 'cast-concrete' ? 0.9
-              : tex === 'light-travertine-grain' ? 0.6 : 0.67,
+            roughnessFactor: m.roughness ?? (mirror ? 0.035 : opacity < 1 || baseId === 'component-appliance-glass' ? 0.16 : metal ? 0.32 :
+              tex === 'cast-concrete' ? 0.9 : tex === 'light-travertine-grain' ? 0.6 : 0.67),
           },
         };
       }),

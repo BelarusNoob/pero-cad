@@ -31,8 +31,8 @@ const sourceSchema = z.object({ image: imageNumber, role: z.enum(['drawing', 'ap
 function visibleShapes(bbox: typeof fastBoxSchema) {
   const evidence = constructionWire(bbox);
   const pull = evidence.pull;
-  const face = z.object({ kind: z.enum(['door', 'mirror', 'drawer', 'flap', 'open']), bbox,
-    count: quantity.positive().optional(), repeat: z.enum(['x', 'y']).optional(), pull: pull.optional() }).strict();
+  const face = z.object({ kind: z.enum(['door', 'mirror', 'drawer', 'flap', 'fixed', 'open']), bbox,
+    count: quantity.positive().optional(), repeat: z.enum(['x', 'y']).optional(), pull: pull.optional(), basis: label.optional() }).strict();
   const block = z.object({ id, name: label.optional(), kind: z.enum(['cabinet', 'composition']), bbox, faces: z.array(face),
     frontCorners: frontCornerEvidence.optional(), mounting: evidence.mounting.optional(), pockets: z.array(evidence.pocket).optional() }).strict();
   const accessory = z.object({ id, parentId: id, kind: z.enum(['panel', 'slats', 'mirror', 'shelf', 'hooks', 'light', 'seat']),
@@ -86,6 +86,7 @@ const photoCornerProfile = z.object({ image: imageNumber, widthPx: pixelColumn.p
   columns: z.tuple([pixelColumn, pixelColumn, pixelColumn, pixelColumn]) }).strict().refine(({ widthPx, columns }) =>
   columns[3] < widthPx && columns.every((x, index) => index === 0 || x > columns[index - 1]));
 export const fastPerceptionSchema = normalized.extend({
+  confirmedCounts: z.object({ doors: quantity.optional(), drawers: quantity.optional(), flaps: quantity.optional(), hooks: quantity.optional() }).strict().optional(),
   blocks: z.array(normalized.shape.blocks.element.extend({
     observedClosureBottom: z.number().int().min(0).max(1000).optional(),
     mounting: normalized.shape.blocks.element.shape.mounting.unwrap().extend({ floorBand: fastBoxSchema.optional() }).optional(),
@@ -155,7 +156,9 @@ const appearanceGuide = [
 ].join('\n');
 const appearanceJson = [
   'Верни один JSON, без текста и Markdown. Объект: {visualImage, blocks, accessories?}.',
-  'block: {id, kind:cabinet|composition, bbox, faces, name?}. face: {kind:door|mirror|drawer|flap|open, bbox, count?, repeat:x|y?, pull?}.',
+  'block: {id, kind:cabinet|composition, bbox, faces, name?}. face: {kind:door|mirror|drawer|flap|fixed|open, bbox, count?, repeat:x|y?, pull?,basis?}.',
+  'fixed — неподвижное фронтальное поле: швы или полосы декора сами по себе не означают выдвижение. Учитывай отдельно каждую верхнюю створку и нижнюю створку по действительным швам. Повторяющиеся лицевые поля не закрывают открытую полку или обувницу.',
+  'Круглый встроенный светильник на задней плоскости — отдельный light{fixture:"round-flush",projection:"flush",bbox} на каждый центр. Не своди круги в одну ленту или крючки. Однотонная планка-ручка может иметь sameFinish:true. Одной тёмной линии недостаточно для назначения выборки.',
   'pull: {kind:edge|bar|knob|push|recessed, bbox?, form?, milling?, openEdge?, evidence?, basis?, quote?}. accessory: {id, parentId, kind:panel|slats|mirror|shelf|hooks|light|seat, bbox, count?, pocketId?, projection?, depthQuote?}.',
   'block supports optional frontCorners:{round:true,kind,sides?,radiusMm?,evidence?,quote?}, mounting:{support,gap?,floorElevationMm?,evidence?,quote?}, pockets:[{id,opening,wallFront?,back?,shape,setbackMm?,evidence?,quote?}].',
   'bbox — массив четырёх целых чисел. id — короткий строчный ASCII-идентификатор, уникальный в ответе. Поля с ? необязательны.',

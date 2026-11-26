@@ -30,11 +30,12 @@ function readAxes(clause: string): Envelope {
 }
 
 export function mentionsPhotoReference(fragment: string, name: string) {
-  const identity=normalize(name).split(/\s+(?:на|под|перед|над|рядом с|возле)\s+/u,1)[0];
+  const identity=normalize(name).split(/\s+(?:на|под|перед|над|рядом с|возле|со?)\s+/u,1)[0];
   const words = identity.match(/[\p{L}]{3,}/gu) ?? [];
   // Match the same Russian noun in its inflected form. Adjectives and location words
   // are insufficient to transfer a measurement to a different object.
-  return words.filter(word => !/(?:ый|ий|ая|ое|ые|ный|ная)$/u.test(word)).some(word => {
+  return words.filter(word => !/^(?:ширин|высот|глубин|толщин|диаметр|габарит|длин)\p{L}*$/u.test(word)
+    && !/(?:ый|ий|ая|ое|ые|ный|ная)$/u.test(word)).some(word => {
     const stem = word.replace(/(?:ами|ями|ом|ем|ой|ей|а|я|ы|и|у|ю|е|ь)$/u, '');
     return stem.length >= 3 && new RegExp(String.raw`(?<!\p{L})` + stem + String.raw`(?:[а-я]{0,3})(?!\p{L})`, 'u').test(normalize(fragment));
   });

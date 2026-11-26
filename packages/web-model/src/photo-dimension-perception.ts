@@ -59,9 +59,9 @@ const partition = z.object({ image: imageNumber, mounting: z.enum(['floor-ceilin
 const box = z.tuple([px, px, px, px]).refine(([x0, y0, x1, y1]) => x0 < x1 && y0 < y1);
 const evidence = constructionWire(box);
 const pull = evidence.pull;
-const cabinetFace = z.object({ kind: z.enum(['door', 'mirror', 'drawer', 'flap', 'open']),
+const cabinetFace = z.object({ kind: z.enum(['door', 'mirror', 'drawer', 'flap', 'fixed', 'open']),
   bbox: box, count: z.number().int().min(1).max(60).optional(), repeat: z.enum(['x', 'y']).optional(),
-  pull: pull.optional(), finish: short.optional() }).strict();
+  pull: pull.optional(), finish: short.optional(), basis:short.optional() }).strict();
 const cabinetAccessory = z.object({ id, kind: z.enum(['panel', 'slats', 'mirror', 'shelf', 'hooks', 'light', 'seat']),
   bbox: box, count: z.number().int().min(1).max(100).optional(), finish: short.optional(), depthMm: mm.optional(), ...evidence.accessory }).strict();
 const cabinet = z.object({ faces: z.array(cabinetFace).min(1).max(120), accessories: z.array(cabinetAccessory).max(120).optional(),
@@ -168,7 +168,8 @@ const jsonGuide = [
   'anchor={id,kind:door|sofa|ceiling|socket|panel|other,label?,image,quad?,plane:coplanar|parallel-offset|different|unknown,relation:on-product|adjacent|unrelated?,basis,size?:{widthMm?,heightMm?,source:signed|typical},span?}. Нужен quad или span.',
   'span={from:[x,y],to:[x,y],axis:width|height|length|diameter|depth|thickness,projection:front-parallel|foreshortened|uncertain,valueMm?,source:user|typical|printed?,quote?,basis?}.',
   'productEdges=[{image,axis:width|height|depth,from:[x,y],to:[x,y],projection,valueMm?,quote?,axisInferred?}].',
-  'cabinet={faces:[{kind:door|mirror|drawer|flap|open,bbox,count?,repeat:x|y?,pull?:{kind:edge|bar|knob|push|recessed,bbox?,form?,milling?,openEdge?,evidence?,basis?},finish?}],accessories?:[{id,kind:panel|slats|mirror|shelf|hooks|light|seat,bbox,count?,finish?,pocketId?,projection?,depthMm?,depthQuote?}]}.',
+  'cabinet={faces:[{kind:door|mirror|drawer|flap|fixed|open,bbox,count?,repeat:x|y?,pull?:{kind:edge|bar|knob|push|recessed,bbox?,form?,milling?,openEdge?,evidence?,sameFinish?,basis?},finish?,basis?}],accessories?:[{id,kind:panel|slats|mirror|shelf|hooks|light|seat,bbox,count?,finish?,pocketId?,projection?,fixture?,use?,basis?,depthMm?,depthQuote?}]}.',
+  'Самостоятельные верхние и нижние створки размечай по реальным швам. Полосы отделки без подтверждения механизма — fixed. shelf.use=shoe для полки между ячейками обувницы. Для круглого встроенного светильника на задней стенке fixture=round-flush и отдельный bbox на каждый физический центр; не принимай светящийся круг за крючок.',
   'В cabinet возможны frontCorners:{round:true,kind,sides?,radiusMm?,evidence?,quote?}, mounting:{support,gap?,floorElevationMm?,evidence?,quote?}, pockets:[{id,opening,wallFront?,back?,shape,setbackMm?,evidence?,quote?}].',
   'partition={image,mounting:floor-ceiling|free-standing|unknown,bands:[{kind:slat|beads|flat-insert|led,beadCount?,lightLevels?}],samples?:[{kind:slatWidth|slatPitch|insertWidth,image,from,to}],finish:{wood:veneer|solid-wood|laminate|unknown,tone:light|medium|dark|unknown,description?,color?},cardLines?,ledKelvin?}.',
 ].join('\n');
@@ -177,11 +178,12 @@ const constructionGuide = [
   'Корпусная мебель, в том числе с радиусными переходами на её углах, — kind=cabinet; иной тип — kind=other или partition. Для image указывай номер исходника из списка, ни один увеличенный фрагмент не является новым источником. Короткое subject опиши своими словами без марок.',
   'overview={image,quad,framing,pose}. quad — четыре угла реального изделия в целых исходных пикселях: верхний левый, верхний правый, нижний правый, нижний левый. Не включай комнату и лежащие сверху вещи. Для мебели укажи все отдельные двери, открытые зоны и фасады ящиков. Box [лево,верх,право,низ], при count>1 — весь ряд. Ящики различной высоты — отдельные поля.',
   'Отдельно отметь физически различимые детали: panel, slats, mirror, shelf, hooks (раздельные видимые ряды), light, seat. Не превращай материальный шов или выступ дна ниши в дополнительный мебельный модуль. Сохрани видимые отношения поверхностей; приоритет у ясной команды пользователя.',
+  'Считай отдельные створки в каждом ряду, не объединяй верхнюю дверь с высокой нижней. Декоративная неподвижная панель — fixed; фронтальные швы сами по себе не доказывают механизм. Задние круглые светильники: один bbox на линзу, fixture=round-flush. Отметь реальную границу промежуточной обувной полки и корпуса внизу.',
 ].join('\n');
 const constructionJson = [
   'Один JSON {kind,subject,overview,cabinet?,sources?}. kind:cabinet|other|partition. overview:{image,quad,framing:full|bottom-obscured|side-cropped|partial,pose:front|oblique|uncertain}. sources?=[{image,role:appearance|detail|specification|drawing|other}].',
-  'cabinet:{faces,accessories?,frontCorners?,mounting?,pockets?}. face:{kind:door|mirror|drawer|flap|open,bbox,count?,repeat:x|y?,finish?,pull?}; pull:{kind:edge|bar|knob|push|recessed,bbox?,form?,milling?,openEdge?,evidence?,basis?}.',
-  'accessory:{id,kind,bbox,count?,pocketId?,projection?,finish?,depthMm?,depthQuote?}. frontCorners:{round:true,kind,sides?,radiusMm?,evidence?,basis?,quote?}. mounting:{support,gap?,floorElevationMm?,evidence?,basis?,quote?}. pocket:{id,opening,wallFront?,back?,shape,setbackMm?,evidence?,basis?,quote?}. Не заполняй отсутствующие поля.',
+  'cabinet:{faces,accessories?,frontCorners?,mounting?,pockets?}. face:{kind:door|mirror|drawer|flap|fixed|open,bbox,count?,repeat:x|y?,finish?,basis?,pull?}; pull:{kind:edge|bar|knob|push|recessed,bbox?,form?,milling?,openEdge?,evidence?,sameFinish?,basis?}.',
+  'accessory:{id,kind,bbox,count?,pocketId?,projection?,fixture?,use?,basis?,finish?,depthMm?,depthQuote?}. frontCorners:{round:true,kind,sides?,radiusMm?,evidence?,basis?,quote?}. mounting:{support,gap?,floorElevationMm?,evidence?,basis?,quote?}. pocket:{id,opening,wallFront?,back?,shape,setbackMm?,evidence?,basis?,quote?}. Не заполняй отсутствующие поля.',
 ].join('\n');
 
 function photoPointsFit(image: number, points: readonly (readonly [number, number])[], sizes: readonly FastImageSize[]) {
@@ -415,9 +417,10 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
       const repeat = accepted(cabinetFace.shape.repeat, item.repeat === 'horizontal' ? 'x' : item.repeat === 'vertical' ? 'y' : item.repeat);
       if (count && count > 1 && !repeat) return [];
       const face = accepted(cabinetFace, { kind: item.kind, bbox: boxAt(item.bbox, image, spaceOf(item)), count, repeat,
-        finish: accepted(short, item.finish), pull: accepted(pull, { kind: control.kind, bbox: boxAt(control.bbox, image, spaceOf(item)),
+        finish: accepted(short, item.finish), basis:accepted(short, item.basis), pull: accepted(pull, { kind: control.kind, bbox: boxAt(control.bbox, image, spaceOf(item)),
           form: accepted(pull.shape.form, control.form), milling: accepted(pull.shape.milling, control.milling),
           openEdge: accepted(pull.shape.openEdge, control.openEdge), evidence: accepted(pull.shape.evidence, control.evidence),
+          sameFinish: accepted(pull.shape.sameFinish, control.sameFinish),
           basis: accepted(pull.shape.basis, control.basis) ?? accepted(pull.shape.basis, control.evidence), quote: accepted(pull.shape.quote, control.quote) }) });
       return face ? [face] : [];
     });
@@ -428,6 +431,8 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
       const accessory = accepted(cabinetAccessory, { id: item.id, kind: item.kind, bbox: boxAt(item.bbox, overview.image, spaceOf(item)),
         count: accepted(cabinetAccessory.shape.count, numberValue(item.count)), finish: accepted(short, item.finish),
         pocketId: accepted(id, item.pocketId), projection: projectedPlacement(item.projection),
+        fixture: accepted(cabinetAccessory.shape.fixture, item.fixture), lightPattern: accepted(cabinetAccessory.shape.lightPattern, item.lightPattern),
+        use: accepted(cabinetAccessory.shape.use, item.use), basis:accepted(short,item.basis),
         depthMm: accepted(mm, numberValue(item.depthMm)), depthQuote: accepted(cabinetAccessory.shape.depthQuote, item.depthQuote) });
       if (!accessory || accessoryIds.has(accessory.id)) return [];
       accessoryIds.add(accessory.id);

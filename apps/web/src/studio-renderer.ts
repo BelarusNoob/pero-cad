@@ -85,17 +85,39 @@ function reflectionStudio() {
   return studio;
 }
 
-function cabinetLighting(world: T.Scene, scene?: Scene) {
+export function cabinetLighting(world: T.Scene, frame:T.Group, scene?: Scene) {
+  const fixtures=new Map<string,T.Object3D>();
+  frame.traverse(object=>{
+    if(typeof object.userData.partId==='string')fixtures.set(object.userData.partId,object);
+  });
   const led = new Set(scene?.materials.filter(material => (material.baseMaterialId ?? material.id) ===
     'component-light-diffuser').map(material => material.id));
+  const covers=new Map(scene?.solids?.filter(part=>part.role==='light-cover').map(part=>[part.id,part]));
   for (const strip of scene?.solids ?? []) {
+    const cover=strip.role==='lighting'&&strip.geometry.kind==='extrusion'&&strip.geometry.contours[0]?.[0]?.type==='circle'
+      ? covers.get(strip.id.replace(strip.geometry.contours.length===2?/-ring\/solid$/u:/\/solid$/u,'-cover/solid')) : undefined;
+    if(cover){
+      const asset=fixtures.get(strip.id);
+      // New GLBs already contain the oriented light under its fixture. Historical
+      // GLBs used a short-range point below the fixture; replace only that light.
+      if(asset?.children.some(child=>child instanceof T.SpotLight&&child.userData.fixture==='round-flush'))continue;
+      asset?.children.forEach(child=>{if(child instanceof T.PointLight)child.visible=false;});
+      const direction=new T.Vector3(0,0,-1).applyQuaternion(new T.Quaternion(...cover.frame.rotation));
+      direction.z*=-1;
+      const [x,y,z]=cover.frame.origin;
+      const light=new T.SpotLight(warmCabinetLight,1.35,.75,1.02,1-.31/1.02,2);
+      light.position.set(x*.001,y*.001,-z*.001).addScaledVector(direction,.003);
+      light.target.position.copy(light.position).add(direction);
+      world.add(light,light.target);
+      continue;
+    }
     if (!led.has(strip.materialId)) continue;
     const center = new T.Vector3((strip.min[0] + strip.max[0]) * .0005, strip.min[1] * .001 - .012,
       -(strip.min[2] + strip.max[2]) * .0005);
     const width = (strip.max[0] - strip.min[0]) * .001;
     const depth = (strip.max[2] - strip.min[2]) * .001;
     const along = width > depth ? new T.Vector3(width, 0, 0) : new T.Vector3(0, 0, depth);
-    const length = along.length();
+    const length = Math.max(width, depth);
     const samples = length > .42 ? [-.31, 0, .31] : [0];
     for (const offset of samples) {
       const light = new T.SpotLight(warmCabinetLight, length * .55 / samples.length, .6, Math.PI / 2.65, .72, 2);
@@ -221,7 +243,7 @@ export async function renderStudio(url: string, scene: Scene | undefined, angle:
     world.background = new T.Color(0xe1e5e7);
     const floor = scene ? floorY(scene, box.min.y * 1000) / 1000 : Math.min(0, box.min.y);
     const key = studioLights(world, box, floor);
-    cabinetLighting(world, scene);
+    cabinetLighting(world, frame, scene);
     for (const pass of passes) {
       try { return await renderPass(world, key, box, angle, pass, signal); }
       catch { signal.throwIfAborted(); }

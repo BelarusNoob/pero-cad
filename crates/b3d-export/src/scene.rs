@@ -75,7 +75,24 @@ pub struct Material {
     pub _stock_width: Option<f64>,
     #[serde(rename = "baseMaterialId")]
     pub base_material_id: Option<String>,
+    #[serde(rename = "appearanceEstimate")]
+    pub appearance_estimate: Option<bool>,
+    #[serde(rename = "thicknessEstimate")]
+    pub thickness_estimate: Option<bool>,
+    #[serde(rename = "roughness")]
+    pub _roughness: Option<f64>,
+    pub product: Option<MaterialProduct>,
     pub texture: Option<MaterialTexture>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialProduct {
+    pub manufacturer: String,
+    pub article: String,
+    pub decor: String,
+    pub collection: Option<String>,
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { randomUUID } from 'node:crypto';
 import { applyDimensionCorrections, needsDimensionReviewImages, readDimensionCorrections, type DimensionChange } from './dimension-review-edits.js';
 import { buildReviewedCasework, prepareCaseworkDimensions } from './dimension-casework.js';
+import { builtCaseworkMessage } from './casework-chat.js';
 import { buildReviewedComponent } from './dimension-existing.js';
 import { buildReviewedGeneral, reviseGeneralDimensionReview } from './dimension-general.js';
 import { buildDimensionRecipe, recipePhotoDimensions } from './dimension-recipe.js';
@@ -219,7 +220,8 @@ export async function answerDimensionReview(input:WebTurnInput,readPhoto?:ReadPh
     const assumptions=draft.groups.flatMap(group=>group.dimensions.filter(r=>r.source==='estimated'||r.source==='assumed')
       .map(row=>(group.label+' · '+row.label+' ≈ '+row.valueMm+' мм, согласовано для эскиза.').slice(0,300)));
     const spec={...built.spec,assumptions:[...new Set([...built.spec.assumptions,...assumptions])].slice(0,20)};
-    return {kind:'propose',execution:'local-parameters',spec,text:'Собрал по согласованным размерам.\n'+built.text};
+    return {kind:'propose',execution:'local-parameters',spec,text:'Собрал по согласованным размерам.\n'+
+      (s.kind==='casework'?builtCaseworkMessage(spec):built.text)};
   }catch(error){
     if(isProviderError(error)&&error.code!=='MODEL_INVALID')throw error;
     // Keep the approved draft available for correcting a physically incompatible dimension.

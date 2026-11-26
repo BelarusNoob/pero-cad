@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ActivityReporter } from './activity.js';
 import type { KitchenRevisionEvidence } from './kitchen-revision-evidence.js';
 import { referenceObservation, geometryObservation } from './activity.js';
-import { AppearanceReviewError, appearanceTargets, verifyAndCorrectAppearance } from './appearance-review.js';
+import { AppearanceReviewError, appearanceTargets, requestsWholeAppearance, verifyAndCorrectAppearance } from './appearance-review.js';
 import {
   catalogQuerySchema,
   describeEdits,
@@ -19,7 +19,10 @@ import {
   inspectFeatures,
   inspectForEdit,
   survivingFeatures,
+  type EditObjectsPatch,
 } from './edit-plan.js';
+import { editRequests } from './edit-request.js';
+import { scopeObjectEdits } from './edit-scope.js';
 import { isProviderInputLimit, isProviderOutputLimit } from './model-limit.js';
 import {
   referenceSchema,
@@ -486,6 +489,8 @@ function apply(input: WebTurnInput, args: unknown, design?: ReferenceIntent): We
     previous = input.current,
     base = patch.replaceGeometry ? null : previous,
     remove = new Set(patch.removeIds ?? []);
+  if (previous && patch.replaceGeometry)
+    throw modelError('MODEL_INVALID', 'Текущий запрос относится к сохранённой модели. Используйте изменение существующих узлов.');
   const known = new Set(
     [
       ...(base?.modules ?? []),
@@ -654,6 +659,7 @@ export async function planWebTurn(requested: WebTurnInput): Promise<WebTurnResul
   const notes = visualInput.images.length > 1
     ? await readSources(visualInput, review, effective !== requested || requested.resume === true) : [];
   return verifyAndCorrectAppearance(visualInput, notes, review, changed, {
+    existing: requestsWholeAppearance(visualInput) ? 'whole-product' : 'verify-only',
     validate: proposal => validateVisualCorrection(effective, { ...proposal, spec: alignKitchenStoneDirection(proposal.spec, grain).spec }),
   });
 }
@@ -718,7 +724,10 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       }
       if (!appearanceTargets(input, notes).length) return result;
       const verify = (proposal: Extract<WebTurnResult, { kind: 'propose' }>) =>
-        verifyAndCorrectAppearance(input, notes, ctx, proposal, { validate: next => validateVisualCorrection(input, next) });
+        verifyAndCorrectAppearance(input, notes, ctx, proposal, {
+          existing: requestsWholeAppearance(input) ? 'whole-product' : 'verify-only',
+          validate: next => validateVisualCorrection(input, next),
+        });
       return result.kind === 'propose' ? verify(result) : verifyUnchangedAppearance(original, verify);
     };
     const revision=await planKitchenReferenceRevision(input,ctx);
@@ -733,6 +742,10 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
     if(revision)return finishRevision(revision);
   }
   const handleEdit = handleAxisRequest(input.text, input.current);
+  const wholeAppearance = requestsWholeAppearance(input);
+  const readOnly = !!input.current && asksForInformation(pendingEdit ?? input.text);
+  const scoped = !!input.current && !wholeAppearance && !readOnly;
+  const currentRequests = scoped ? editRequests(pendingEdit ?? input.text) : [];
   let beforeScene: ReturnType<typeof compileScene> | undefined;
   const inspectScene = () => {
     if (!input.current) throw modelError('MODEL_INVALID', 'Проект ещё не содержит объектов.');
@@ -787,6 +800,10 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       text: input.text || 'Спроектируй изделие по приложенному референсу.',
     },
   ];
+  if (currentRequests.length>1) briefContents.push({ type:'text', text:
+    'Пункты для одной транзакции. Поле request связывает операцию с её пунктом. Если setParameters выполняет '+
+    'несколько пунктов, передай изменяемые поля отдельными записями для каждого пункта.\n'+
+    currentRequests.map(item=>item.number+'. '+item.text).join('\n') });
   if (input.current?.modules.length && cabinet.shelves.length) briefContents.push({ type: 'text',
     text: 'Правка полок относится к корпусу ' + cabinet.moduleId + '. Проверьте исходное число полок. Для добавления или удаления вычислите итоговое число от исходной редакции, для «довести до» задайте названное число. Передайте все требуемые изменения в одной транзакции furniture_edit_objects. Габариты и shelves можно изменить вместе в setParameters.' });
   const controlView: unknown[] = [];
@@ -1030,7 +1047,8 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
     (handleEdit
       ? 'У круглой сборки ручка может быть в исходном положении или выровнена по оси. Для осевой привязки используй setParameters на assembly с handlePlacement=centered. Координаты винтов перечислять не нужно. Если пользователь спрашивает, а не просит изменить, ответь через furniture_answer.'
       : 'Узнавай ID деталей, привязки и их возможности через furniture_inspect, параметры конкретного действия через furniture_operations. Для смещения целой сборки используй translate на group, для скругления treatCorners на part, для замены материала setMaterial, для текстуры setAppearance, для кромки setEdge. Добавление и удаление исходных узлов: addSource и removeSource, пересчёт параметров существующих: setParameters. Доступны module/assembly/panel/solid/group. Проверь каталог перед выводом о возможности операции.') +
-    ' Чтобы исправить прежнее скругление, кромку, поворот или другую операцию, запроси furniture_features и используй changeFeature/removeFeature. При необходимости запроси toolset=construction через furniture_operations для полной палитры. Правки исходников пересчитываются перед операциями над получившимися деталями.' +
+    ' Меняй только детали и свойства из текущей просьбы. Остальные сообщения и старые фото помогают найти детали и задуманный вид, но сами по себе не разрешают дополнительную правку.' +
+    ' Чтобы исправить прежнее скругление, кромку, поворот или другую операцию, запроси furniture_features и используй changeFeature/removeFeature. Правки исходников пересчитываются перед операциями над получившимися деталями.' +
     (objectEdit && !handleEdit
       ? ' Указывай настоящий id из каталога. Доступные цеховые кромки: ' +
         materialOptions()
@@ -1068,13 +1086,20 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
     userMessage,
   ];
   async function hasTargetAppearance() {
-    if (continuingObjectEdit || !appearanceTargets(input, notes).length) return false;
+    if (scoped || continuingObjectEdit || !appearanceTargets(input, notes).length) return false;
     if (input.images.length > 1) await sourceNotes();
     return appearanceTargets(input, notes).length > 0;
   }
   async function checked(result: WebTurnResult): Promise<WebTurnResult> {
     if (result.kind !== 'propose') return result;
-    const spec = withoutUnconfirmedFittingFlags(result.spec);
+    const supplied = result.spec;
+    const normalized = withoutUnconfirmedFittingFlags(supplied);
+    const spec = scoped && input.current && normalized !== supplied
+      ? { ...normalized, modules: normalized.modules.map((module,index)=>{
+        const previous=input.current?.modules.find(item=>item.id===module.id);
+        return isDeepStrictEqual(previous,supplied.modules[index]) ? supplied.modules[index] : module;
+      }) }
+      : normalized;
     if (spec !== result.spec) result = { ...result, spec };
     if (input.current?.modules.length && cabinet.shelves.length) {
       const checkedEdit = verifyCabinetEdit(input.current, inspectScene(), result.spec, cabinet);
@@ -1084,9 +1109,10 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       ].filter(Boolean);
       if (details.length) result = { ...result, spec: checkedEdit.spec, text: [result.text, ...details].join(' ') };
     }
-    if (continuingObjectEdit) return result; // The complete kitchen revision is reviewed after all of its edits.
+    if (scoped || continuingObjectEdit) return result; // Local CAD edits are validated against their explicit transaction.
     if (await hasTargetAppearance()) {
       return verifyAndCorrectAppearance(input, notes, ctx, result, {
+        ...(wholeAppearance && {existing:'whole-product' as const}),
         ...(detailImage ? { detail: { image: design?.detailRegions?.[0]?.image ?? 1, bytes: detailImage } } : {}),
         validate: proposal => {
           const next = validateVisualCorrection(input, proposal, design);
@@ -1212,6 +1238,45 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
     report?.({ stage: 'review', title: 'Сверка с референсом завершена' });
     return result;
   }
+  async function runObjectPatch(patch:EditObjectsPatch):Promise<WebTurnResult> {
+    if (!input.current) throw Error('Сначала создайте изделие.');
+    const result=editExisting(input.current,patch);
+    if (scoped) {
+      let proposal=await checked({kind:'propose',spec:result.spec,text:''});
+      if(proposal.kind!=='propose')return proposal;
+      const scene=proposal.spec===result.spec?result.scene:compileScene(proposal.spec);
+      const operations=[...patch.operations];
+      let shelfCompletion:number|undefined;
+      if(cabinet.moduleId&&cabinet.shelves.length){
+        const original=result.spec.modules.find(item=>item.id===cabinet.moduleId), final=proposal.spec.modules.find(item=>item.id===cabinet.moduleId);
+        if(original&&final){
+          const flags=['width','height','depth','shelves'] as const;
+          const missing=Object.fromEntries(flags.filter(key=>original[key]!==final[key]).map(key=>[key,final[key]]));
+          if(Object.keys(missing).length)operations.push({action:'setParameters',target:{kind:'module',id:cabinet.moduleId},params:missing});
+          if(original.shelves!==final.shelves)shelfCompletion=final.shelves;
+        }
+      }
+      const changed=scopeObjectEdits(input.current,inspectScene(),proposal.spec,scene,{operations},currentRequests);
+      if(!changed.operations.length)return {kind:'answer',text:'В модели уже установлены указанные параметры.'};
+      if(changed.skipped){
+        const clean=editExisting(input.current,{operations:changed.operations});
+        proposal=await checked({kind:'propose',spec:clean.spec,text:''});
+        if(proposal.kind!=='propose')return proposal;
+        const rebuilt=proposal.spec===clean.spec?clean.scene:compileScene(proposal.spec);
+        if(!isDeepStrictEqual(scene,rebuilt))throw modelError('MODEL_INVALID','Подтвердите отдельные конечные состояния. Часть операций взаимно отменяется.');
+      }
+      report?.({stage:'validation',title:'Проверил изменения выбранных деталей',detail:geometryObservation(scene)});
+      const text=describeEdits(changed,scene,proposal.spec,input.current,inspectScene());
+      return {...proposal,text:shelfCompletion===undefined?text:
+        text.replace('внутренних полок: '+shelfCompletion,'Полок после перерасчёта: '+shelfCompletion)};
+    }
+    if(!result.changed){
+      if(await hasTargetAppearance())return verifyUnchangedAppearance(result.spec,checked);
+      return {kind:'answer',text:'В модели уже установлены указанные параметры.'};
+    }
+    report?.({stage:'validation',title:'Правки проверены в геометрии',detail:geometryObservation(result.scene)});
+    return checked({kind:'propose',spec:result.spec,text:describeEdits(patch,result.scene,result.spec,input.current,inspectScene())});
+  }
   let inspections = 0,
     fullTools = false;
   const lookupTools=new Set(['furniture_inspect','furniture_operations','furniture_features']);
@@ -1235,7 +1300,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
       (design.drawers ?? 0) > 0 &&
       attempt < 2;
     const availableTools = fullTools
-      ? palette
+      ? scoped ? palette.filter(t=>!['furniture_apply','furniture_build_casework','furniture_bent_panel'].includes(t.function.name)) : palette
       : compactHandleTool
         ? [
             compactHandleTool,
@@ -1245,7 +1310,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
               ),
             ),
           ]
-        : explicitSets
+        : requestedBatch
           ? palette.filter((t) =>
               [
                 'furniture_edit_selection',
@@ -1293,7 +1358,8 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
     // Read-only calls never change the scene. Once repeated lookups stop
     // contributing evidence, give the model the existing data and an edit decision.
     const decisionDue=repeatedReads>=2 || inspections>=16;
-    const activeTools=decisionDue?availableTools.filter(t=>!lookupTools.has(t.function.name)):availableTools;
+    const activeTools=availableTools.filter(t=>
+      (!decisionDue||!lookupTools.has(t.function.name))&&(!readOnly||lookupTools.has(t.function.name)||['furniture_answer','furniture_clarify'].includes(t.function.name)));
     let msg;
     try {
       msg = await callWithReferences(
@@ -1382,31 +1448,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
             : editObjectsSchema.parse(
                 compactHandleSchema && !fullTools ? compactHandleSchema.parse(args) : args,
               );
-        const result = editExisting(input.current, patch);
-        if (!result.changed) {
-          if (input.current.modules.length && cabinet.shelves.length)
-            verifyCabinetEdit(input.current, inspectScene(), result.spec, cabinet);
-          if (await hasTargetAppearance()) return await verifyUnchangedAppearance(result.spec, checked);
-          return { kind: 'answer', text: 'В модели уже установлены указанные параметры.' };
-        }
-        const handle =
-          patch.operations.length === 1 &&
-          patch.operations[0].action === 'setParameters' &&
-          patch.operations[0].target.kind === 'assembly'
-            ? patch.operations[0].params.handlePlacement
-            : undefined;
-        const text =
-          handle === 'centered'
-            ? 'Ручка установлена по центральной оси ящика. Крепления ручки и ответные отверстия на фасаде перенесены вместе с ней.'
-            : handle === 'original'
-              ? 'Ручка, крепления и отверстия возвращены в исходное положение.'
-              : describeEdits(patch, result.scene, result.spec, input.current);
-        report?.({
-          stage: 'validation',
-          title: 'Правки проверены в геометрии',
-          detail: geometryObservation(result.scene),
-        });
-        return await checked({ kind: 'propose', spec: result.spec, text });
+        return await runObjectPatch(patch);
       }
       if (call.name === 'furniture_resize') {
         if (!allowResize && (!cabinet.shelves.length || cabinet.otherAction || !cabinet.onlyParameters))
@@ -1420,6 +1462,8 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
           depth: operation.depth ?? current.depth,
           ...locks,
         };
+        if(scoped)return await runObjectPatch({operations:[{action:'setParameters',target:{kind:'module',id:operation.id},
+          params:Object.fromEntries(Object.entries(dims).filter(([field])=>field in operation||field in locks))}]});
         if (
           dims.width === current.width &&
           dims.height === current.height &&
@@ -1448,6 +1492,8 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
         const change = motion.parse(args),
           instance = input.current?.assemblies?.find((a) => a.id === change.id);
         if (!instance) throw Error('Сборка с таким id отсутствует в текущей редакции.');
+        if(scoped)return await runObjectPatch({operations:[{action:'setParameters',target:{kind:'assembly',id:change.id},
+          params:{configuration:change.configuration}}]});
         if (instance.configuration === change.configuration)
           return {
             kind: 'answer',
@@ -1527,13 +1573,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
             'Проверь доступные мебельные операции: подвес задаётся отметкой Y, milling реальна, управляй раскладкой, профилями и ручками. При необходимости составь произвольную сборку из деталей.',
           );
       }
-      if (
-        objectEdit &&
-        call.name === 'furniture_answer' &&
-        /(?:^|\s)(?:перен[её]с|скруглил|перекрасил|поменял|установил|выдвинул|просверлил|добавил|поставил|изменил)(?:а|и)?(?:\s|[.!])/iu.test(
-          reply.parse(args).text,
-        )
-      )
+      if (scoped && call.name === 'furniture_answer')
         throw Error(
           'Указано выполненное изменение. Сначала примени подходящую CAD-операцию и проверь геометрию.',
         );

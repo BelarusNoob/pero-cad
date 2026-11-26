@@ -70,6 +70,24 @@ describe('estimates grounded in a user-sized reference',()=>{
     const unfamiliar={...cabinet,kind:'other',subject:'Трюмо',anchors:[]} satisfies PhotoDimensionPerception;
     expect(field(solve(unfamiliar,'Трюмо 850 в высоту.'),'height')).toMatchObject({valueMm:850,source:'user'});
   });
+  it('calibrates adjoining spans against the overall size instead of using their incompatible nominal estimates',()=>{
+    const observation={...cabinet,subject:'Шкаф с нишей',anchors:[
+      {id:'overall',kind:'other',image:1,plane:'unknown',relation:'on-product',label:'Высота изделия от пола до верха',basis:'Общий вид',
+        span:{axis:'height',from:[150,200],to:[150,550],valueMm:2100,quote:'2100 мм',source:'user',projection:'front-parallel'}},
+      ...[[80,280],[280,380]].map(([x,right],i)=>({id:'span'+i,kind:'other' as const,image:1,plane:'unknown' as const,
+        relation:'on-product' as const,label:i?'Ширина второй колонны':'Ширина левой секции со шкафом',basis:'Видимый отрезок',
+        span:{axis:'width' as const,from:[x,330] as [number,number],to:[right,330] as [number,number],valueMm:2000,source:'typical' as const,
+          projection:'front-parallel' as const}})),
+    ]} satisfies PhotoDimensionPerception;
+    const groups=solve(observation,'Сделай шкаф. Известна высота шкафа 2100 мм.');
+    expect(field(groups,'width')?.valueMm).toBe(1800);
+    expect(field(groups,'anchor-span0-width')).toMatchObject({valueMm:1200,source:'estimated',scale:{anchorId:'width'}});
+    expect(field(groups,'anchor-span1-width')?.valueMm).toBe(600);
+    expect(field(groups,'anchor-span0-height')).toBeUndefined();
+    expect(field(groups,'anchor-overall-height')).toBeUndefined();
+    const resized=applyDimensionCorrections(groups,[{id:'width',valueMm:1500,source:'user',basis:'Замер'}]);
+    expect(field(resized,'anchor-span0-width')?.valueMm).toBe(1000);
+  });
   it('prefers the employee’s stated target even when the visual annotation gives its height a separate id or quotes only the number',()=>{
     const subject={...cabinet,subject:'Встроенная прихожая: двухдверный шкаф с нишей',anchors:[{id:'full',label:'Общая высота шкафа',
       image:1,kind:'other',plane:'unknown',relation:'on-product',basis:'Общая вертикаль.',span:{axis:'height',from:[80,200],to:[80,550],

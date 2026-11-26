@@ -1,18 +1,23 @@
 import { applyConstructionInstructions, readConstructionInstructions } from './construction-evidence.js';
-import { readCaseworkFeedback } from './casework-feedback.js';
+import { readCaseworkFeedback, readCaseworkTopologyFeedback } from './casework-feedback.js';
+import { applyScopedCaseworkTopology, type CaseworkEditTargets } from './casework-topology-edit.js';
+import { mergeCaseworkEdit, summarizeCaseworkEdit } from './casework-edit-scope.js';
+import { CaseworkRevisionConflict, caseworkParameterExtent, mergeCaseworkParameterRevision, summarizeCaseworkParameters,
+  type ParameterRevisionScope } from './casework-parameter-revision.js';
+import { caseworkTopologyRaster, type TopologyRaster } from './fast-appearance-topology.js';
 import { refineCaseworkCornerProfile } from './fast-appearance-corners.js';
 import { explicitEnvelope } from './dimensions.js';
 import { isProviderError } from './model-limit.js';
 import { requestedProductDimensions } from './reference-measurements.js';
 import { asksForInformation } from './reference-context.js';
-import { compileFastCasework, type CaseworkInput } from './fast-casework.js';
+import { compileFastCasework, nominalDepth, type CaseworkInput } from './fast-casework.js';
 import { refineConstructionDetails } from './fast-appearance.js';
 import { hasSpecifiedHookCount } from './fast-appearance-hooks.js';
 import type { SourceNote } from './reference-context.js';
 import type { FastPerception } from './fast-perception.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { compileScene } from './scene.js';
-import { modelError, type Module, type Scene, type Vec3 } from './spec.js';
+import { modelError, type Module, type Scene, type Vec3, type WebSpec } from './spec.js';
 import { isDeepStrictEqual } from 'node:util';
 
 type Block = FastPerception['blocks'][number];
@@ -35,6 +40,8 @@ function scope(text: string): EditScope {
 
 /** Gates the reference-backed edit. Ordinary CAD edits and questions keep their usual entry points. */
 export function requestsCaseworkConstruction(text: string) {
+  const topology = readCaseworkTopologyFeedback(text);
+  const scheduled=!!(topology.fronts.length||topology.fixtures.length||topology.shoe);
   if (
     !text.trim() ||
     asksForInformation(text) ||
@@ -42,10 +49,12 @@ export function requestsCaseworkConstruction(text: string) {
     /^(?:покажи список|открой|закрой)(?!\p{L})/iu.test(text.trim()) ||
     (/^(?:каки[ем]|кака[яю]|како[ей]|как|где|сколько)(?!\p{L})/iu.test(text.trim()) &&
       !/(?:исправь|переделай|сделай|измени|замени|построй|добавь|убери)/iu.test(text)) ||
-    /(?:нов(?:ый|ую|ое)|друг(?:ой|ую|ое))\s+(?:шкаф|комод|тумб|издели)|перекрас|замени\s+материал/iu.test(text)
+    /(?:нов(?:ый|ую|ое)|друг(?:ой|ую|ое))\s+(?:шкаф|комод|тумб|издели)/iu.test(text) ||
+    !scheduled && /перекрас|замени\s+материал/iu.test(text)
   )
     return false;
   if (numericFeature(text)) return true;
+  if (scheduled) return true;
   const feature = scope(text);
   return (
     Object.values(feature).some(Boolean) ||
@@ -211,6 +220,33 @@ const mechanisms = (scene: Scene) =>
     .join('|') ?? '';
 const sameSize = (a: Vec3, b: Vec3) => a.every((v, i) => Math.abs(v - b[i]) <= 0.11);
 
+function alignScopedObservation(base:FastPerception, observation:FastPerception, sameFrame:boolean): FastPerception | undefined {
+  if(observation.blocks.length!==1)return;
+  if(sameFrame&&observation.visualImage===base.visualImage)return observation;
+  const copy=structuredClone(observation), [read]=copy.blocks;
+  const transform=(box:Box)=>mapBox(box,read.bbox,base.blocks[0].bbox);
+  for(const face of read.faces){face.bbox=transform(face.bbox);if(face.pull?.bbox)face.pull.bbox=transform(face.pull.bbox);}
+  for(const part of copy.accessories)part.bbox=transform(part.bbox);
+  read.bbox=base.blocks[0].bbox;
+  return copy;
+}
+
+function verifyMotionDelta(before:Scene, after:Scene, targets:CaseworkEditTargets) {
+  const final = (scene:Scene, role:'drawer'|'door') => scene.motions?.filter(m=>m.kind===role).length??0;
+  const membership = (kind:string, role:'drawer'|'door') => +((role==='door'&&(kind==='door'||kind==='flap'))||kind===role);
+  for(const role of ['drawer','door'] as const){
+    const change=targets.fronts.reduce((n,item)=>n+item.count*(membership(item.to,role)-membership(item.from,role)),0);
+    if(final(after,role)!==final(before,role)+change)throw modelError('MODEL_INVALID','Допустимое изменение количества подвижных фасадов не совпало с собранной редакцией.');
+  }
+  if(targets.fixtures.length){
+    const lights=(scene:Scene)=>scene.solids?.filter(p=>p.role==='lighting'&&p.name.startsWith('Круглый встроенный светильник')).length??0;
+    const covers=(scene:Scene)=>scene.solids?.filter(p=>p.role==='light-cover').length??0;
+    const expected=targets.fixtures.reduce((n,f)=>n+f.count,0);
+    if(lights(after)!==lights(before)+expected||covers(after)!==covers(before)+expected)
+      throw modelError('MODEL_INVALID','В построенной редакции не совпало число встроенных светильников и прозрачных накладок.');
+  }
+}
+
 function applyReachableDrawerPulls(block: Block){
   for(const face of block.faces) if(face.kind==='drawer'){
     const previous=face.pull?.kind==='recessed' ? face.pull : undefined;
@@ -232,16 +268,34 @@ export async function editCaseworkConstruction(
   if (!input.current || !base || base.layout.blocks.length !== 1) return;
   const sizeOnly = singleOuterEdit(input.text);
   if (!sizeOnly && !requestsCaseworkConstruction(input.text)) return;
+  const topology=readCaseworkTopologyFeedback(input.text);
+  const scoped=!!(topology.fronts.length||topology.fixtures.length||topology.shoe);
+  if(scoped&&topology.unhandled?.length)return {kind:'clarify',execution:'local-parameters',
+    text:'Чтобы выполнить все пункты одной редакцией, уточните, к какой детали и с какими параметрами относится «'+topology.unhandled[0]+'».'};
+  if(scoped&&topology.shoeAddress&&!topology.shoe)return {kind:'clarify',execution:'local-parameters',
+    text:'Выберите нужную полку в редакторе и укажите требуемое изменение.'};
   // A request for a different interior or a particular indexed item should go
   // through scoped CAD editing instead of silently changing every facade.
-  if (
+  if (!scoped && (topology.pullAddress||topology.shoeAddress||
     /(?:добавь|убери|замени)\s+(?:ещ[её]\s+)?(?:\d+\s+)?(?:ящик|двер|створк|секци)|(?:только|лишь)\s+(?:лев|прав|верхн|нижн)\p{L}*\s+(?:двер|створк|ящик)/iu.test(
       input.text,
     )
-  )
+  ))
     return;
-  const before = compileScene(input.current),
-    outer = extents(before);
+  const before = compileScene(input.current);
+  let outer=extents(before), frozen:{spec:WebSpec;scene:Scene}|undefined;
+  if(!scoped){
+    try{
+      const spec=compileFastCasework(base).spec;
+      frozen={spec,scene:compileScene(spec)};
+      outer=caseworkParameterExtent(before,frozen.scene);
+    }catch(error){
+      if(error instanceof CaseworkRevisionConflict||isProviderError(error)&&error.code==='MODEL_INVALID')
+        return {kind:'clarify',execution:'local-parameters',
+          text:'Не удалось связать сохранённый корпус с его исходной разметкой. Уточните изменяемую деталь или выберите её в редакторе.'};
+      throw error;
+    }
+  }
   const parameter = numericFeature(input.text);
   if (parameter) {
     const b = base.layout.blocks[0];
@@ -313,15 +367,17 @@ export async function editCaseworkConstruction(
     /(?:убери(?:те)?|удали(?:те)?|сними(?:те)?|без|не\s+(?:нужны|должно\s+быть))\s+(?:(?:все|отдельн|внешн|наружн|накладн|выступающ)\p{L}*\s+){0,3}руч(?:ек|к\p{L}*)/iu.test(
       input.text,
     );
+  if(scoped&&topology.pullAddress&&(literal.pulls.length||functionalGrip||removePulls))return {kind:'clarify',execution:'local-parameters',
+    text:'Выберите нужную ручку или фасад в редакторе, чтобы применить заданный профиль только к этой детали.'};
   const examine =
-    !parameter && !locallyCovered &&
+    !scoped && !parameter && !locallyCovered &&
     input.images.length > 0 &&
     (compare ||
       full ||
       (what.pocket && !base.layout.blocks[0].pockets?.length) ||
       input.images.some((im) => im.source !== 'project'));
   if (
-    !examine &&
+    !scoped && !examine &&
     !parameter &&
     !sizeOnly &&
     !locallyCovered &&
@@ -334,7 +390,23 @@ export async function editCaseworkConstruction(
     return;
   let layout = savedLayout,
     observed = false;
-  if (examine) {
+  let targets:CaseworkEditTargets | undefined;
+  if(scoped){
+    let raster:TopologyRaster|undefined;
+    if(!newImages&&original?.data){
+      try{raster=await caseworkTopologyRaster(Buffer.from(original.data,'base64'));}catch{/* Use a scoped visual read if the saved view is unavailable. */}
+    }
+    let stage=applyScopedCaseworkTopology(layout,topology,what.pulls,input.text,raster);
+    if(('unresolved' in stage||newImages)&&!('unresolved' in stage&&stage.addressed)&&input.images.length){
+      const readout=await read();
+      const evidence=readout&&alignScopedObservation(layout,readout,!newImages);
+      if(evidence){stage=applyScopedCaseworkTopology(layout,topology,what.pulls,input.text,raster,evidence);observed=true;}
+    }
+    if('unresolved' in stage)return {kind:'clarify',execution:observed?'fast-casework':'local-parameters',text:stage.unresolved};
+    if(Object.values(stage.targets).every(list=>list.length===0))return {kind:'answer',execution:'local-parameters',
+      text:'Перечисленные изменения уже отражены в текущей редакции.'};
+    layout=stage.layout;targets=stage.targets;
+  }else if (examine) {
     let observation: FastPerception | undefined;
     try {
       observation = await read();
@@ -367,12 +439,12 @@ export async function editCaseworkConstruction(
       edited.frontCorners = {...edited.frontCorners,radiusMm:existingCorners.radiusMm};
   }
   if (!what.mounting) edited.mounting = saved.mounting;
-  if (!what.pocket) {
+  if (!what.pocket && !scoped) {
     edited.pockets = saved.pockets;
     layout.accessories = untouched.accessories;
   }
-  if (!what.pulls) edited.faces = saved.faces;
-  if(functionalGrip)applyReachableDrawerPulls(edited);
+  if (!what.pulls && !scoped || scoped && topology.pullAddress) edited.faces = saved.faces;
+  if(functionalGrip && !(scoped&&topology.pullAddress))applyReachableDrawerPulls(edited);
   if(requestedRadius!==undefined && existingCorners && edited.frontCorners?.kind==='front-to-side'){
     Object.assign(edited.frontCorners,{radiusMm:requestedRadius,evidence:'brief',quote:input.text.slice(0,180)});
   }
@@ -382,7 +454,7 @@ export async function editCaseworkConstruction(
     delete edited.frontCorners.quote;
     edited.frontCorners.evidence='visual';
   }
-  if (removePulls) {
+  if (removePulls && !(scoped&&topology.pullAddress)) {
     const drawerOnly = /ящик/iu.test(input.text) && !/створк|двер/iu.test(input.text);
     const doorOnly = /створк|двер/iu.test(input.text) && !/ящик/iu.test(input.text);
     for (const f of edited.faces) {
@@ -390,7 +462,7 @@ export async function editCaseworkConstruction(
       if (f.pull && ['edge', 'knob', 'bar'].includes(f.pull.kind)) delete f.pull;
     }
   }
-  if (original?.source === 'project' && original.data && (what.pulls || what.hooks || what.pocket))
+  if (!scoped && original?.source === 'project' && original.data && (what.pulls || what.hooks || what.pocket))
     layout = await refineConstructionDetails(layout, Buffer.from(original.data, 'base64'), {
       pulls: what.pulls,
       hooks: observed && (what.pocket || what.hooks),
@@ -432,17 +504,30 @@ export async function editCaseworkConstruction(
     turned = Math.abs(block.dimensions?.yaw ?? 0) % 180 === 90;
   const expected: Vec3 = [roundMm(changed.width ?? outer[turned ? 2 : 0]),roundMm(changed.height ?? outer[1]),
     roundMm(changed.depth ?? outer[turned ? 0 : 2])];
-  const requestText = 'Габариты изделия ' + expected.join(' × ') + ' мм.';
-  const brief = base.brief.trim() + '\n' + input.text.trim();
+  const savedModule=input.current.modules.find(m=>m.id===savedBlock.id)??(input.current.modules.length===1?input.current.modules[0]:undefined);
+  const lockBody=targets&&savedModule&&Object.values(changed).every(mm=>mm===undefined);
+  const bodyDimensions:Vec3|undefined=!targets&&savedModule&&
+    (nominalDepth(input.text)||nominalDepth(base.requestText??base.brief)&&!/(?:габарит|глубин)\p{L}*\s+издели/iu.test(input.text))
+    ? [changed.width??savedModule.width,changed.height??savedModule.height,changed.depth??savedModule.depth]:undefined;
+  const requestText = lockBody ? `Ширина корпуса ${roundMm(savedModule.width)} мм, высота корпуса ${roundMm(savedModule.height)} мм, глубина корпуса ${roundMm(savedModule.depth)} мм.` :
+    bodyDimensions ? 'Габариты корпуса '+bodyDimensions.map(roundMm).join(' × ')+' мм.' : 'Габариты изделия ' + expected.join(' × ') + ' мм.';
+  const floor=parameter?.kind==='gap'?'\nНиз корпуса от пола '+parameter.mm+' мм.':'';
+  const brief = base.brief.trim() + '\n' + input.text.trim()+floor;
   let source: CaseworkInput = { ...base, brief, requestText, layout };
   input.onActivity?.({ stage: 'validation', title: 'Проверяю сечения, открывание и габариты редакции' });
-  let recovery: string | undefined;
+  const addressConflict=(error:unknown): WebTurnResult|undefined=>{
+    if(!scoped||!topology.pullAddress&&!topology.shoeAddress||!isProviderError(error)||error.code!=='MODEL_INVALID')return;
+    const detail=topology.pullAddress?'створку или ящик':'полку или открытый отсек';
+    return {kind:'clarify',execution:'local-parameters',text:error.message+' Выберите нужную деталь в редакторе — '+detail+'.'};
+  };
   let result: ReturnType<typeof compileFastCasework>;
   try {
     result = compileFastCasework(source);
     if (literal.pocket && !result.spec.panels.some(part => part.name === 'Передняя стенка кармана'))
       throw modelError('MODEL_INVALID', 'Ниша — не удалось совместить заданный карман с открытым отсеком.');
   } catch (error) {
+    const clarification=addressConflict(error);
+    if(clarification)return clarification;
     // A photographed pocket outline is an estimate. If it cannot be placed
     // inside this bay, use the previously verified boundaries of the same bay.
     // Measured dimensions, fronts, stock, mounting, and the other features
@@ -472,10 +557,32 @@ export async function editCaseworkConstruction(
     source={...source,layout:fixed};
     result=compileFastCasework(source);
     if (!result.spec.panels.some(part => part.name === 'Передняя стенка кармана')) throw error;
-    recovery='Проём кармана согласован с границами сохранённого отсека и положением сиденья.';
   }
-  const after = compileScene(result.spec),
-    actual = extents(after);
+  let after:Scene, actual:Vec3, parameterScope:ParameterRevisionScope|undefined;
+  if(targets){
+    try{
+      result={...result,spec:mergeCaseworkEdit({beforeSpec:input.current,candidateSpec:result.spec,beforeLayout:base.layout,afterLayout:layout,targets})};
+      after=compileScene(result.spec);actual=extents(after);
+      verifyMotionDelta(before,after,targets);
+    }catch(error){
+      const clarification=addressConflict(error);
+      if(clarification)return clarification;
+      throw error;
+    }
+  }else{
+    parameterScope={...what,bodyId:savedBlock.id,dimensions:changed,bodyDimensions,
+      radiusMm:parameter?.kind==='radius'?parameter.mm:requestedRadius,
+      gapMm:parameter?.kind==='gap'?parameter.mm:literal.mounting?.support==='wall'?literal.mounting.floorElevationMm:undefined,
+      setbackMm:parameter?.kind==='pocket'?parameter.mm:literal.pocket?.setbackMm};
+    try{
+      const merged=mergeCaseworkParameterRevision({saved:input.current,base:frozen!.spec,baseline:frozen!.scene,
+        candidate:result.spec,before,scope:parameterScope});
+      result={...result,spec:merged.spec};after=merged.after;actual=caseworkParameterExtent(after,merged.reference);
+    }catch(error){
+      if(error instanceof CaseworkRevisionConflict)return {kind:'clarify',execution:'local-parameters',text:error.message};
+      throw error;
+    }
+  }
   if(feedback.direction && existingCorners && what.corners){
     const next=result.spec.modules.find(module=>module.frontCorners)?.frontCorners;
     const sign=feedback.direction==='larger'?1:-1;
@@ -485,9 +592,13 @@ export async function editCaseworkConstruction(
         text:'Текущий радиус '+[...new Set(sizes)].join(' / ')+' мм. По границам видимой щеки дальнейшее изменение в эту сторону не подтверждается. Какой радиус задать в миллиметрах?'};
     }
   }
+  const revisedBody=bodyDimensions?result.spec.modules.find(module=>module.id===savedModule?.id):undefined;
+  if (bodyDimensions&&(!revisedBody||!sameSize([revisedBody.width,revisedBody.height,revisedBody.depth],bodyDimensions)))
+    return {kind:'clarify',execution:'local-parameters',text:'Правка расходится с согласованными размерами корпуса. Уточните нужный габарит.'};
   if (
-    !sameSize(actual, turned ? [expected[2], expected[1], expected[0]] : expected) ||
-    mechanisms(before) !== mechanisms(after)
+    (lockBody ? result.spec.modules.some(module=>module.id===savedModule.id&&!sameSize([module.width,module.height,module.depth],
+      [savedModule.width,savedModule.height,savedModule.depth])) : !bodyDimensions&&!sameSize(actual, turned ? [expected[2], expected[1], expected[0]] : expected)) ||
+    !targets && mechanisms(before) !== mechanisms(after)
   )
     throw modelError(
       'MODEL_INVALID',
@@ -501,13 +612,16 @@ export async function editCaseworkConstruction(
         ? 'При сравнении с исходным видом не удалось уверенно выделить другую конструкцию. Обозначьте участок, который нужно изменить.'
         : 'Проверил текущую редакцию. Запрошенная операция уже отражена в геометрии.',
     };
+  const text=targets?summarizeCaseworkEdit(before,after,targets,input.text):
+    summarizeCaseworkParameters(before,after,outer,actual,parameterScope!,input.text);
+  if(!text)return {kind:'clarify',execution:'local-parameters',
+    text:'В сохранённой сборке не удалось подтвердить запрошенное изменение. Уточните деталь или размер.'};
   return {
     kind: 'propose',
     execution: observed ? 'fast-casework' : 'local-parameters',
     caseworkSource: source,
     preservedEnvelope: sameSize(outer, actual),
     spec: result.spec,
-    text: [recovery ?? (examine && !observed ? 'Использовал сохранённую разметку исходного фото и конструкцию, указанную в поправке.' : undefined),
-      result.text].filter(Boolean).join('\n'),
+    text,
   };
 }

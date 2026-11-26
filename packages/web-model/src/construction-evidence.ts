@@ -24,14 +24,16 @@ export function constructionWire<B extends z.ZodTypeAny>(box: B) {
     pull: z.object({ kind: z.enum(['edge', 'bar', 'knob', 'push', 'recessed']), bbox: box.optional(),
       milling: pullMilling.optional(), openEdge: pullEdge.optional(),
       form: z.enum(['projecting', 'recess', 'seam', 'uncertain']).optional(),
-      evidence: origin.optional(), basis: short.optional(), quote: quote.optional(), }).strict(),
+      evidence: origin.optional(), basis: short.optional(), quote: quote.optional(), sameFinish: z.literal(true).optional(), }).strict(),
     mounting: z.object({ support: z.enum(['wall', 'floor', 'plinth', 'legs', 'unknown']), gap: box.optional(),
       floorElevationMm: mm.optional(), evidence: origin.optional(), basis: short.optional(), quote: quote.optional(), }).strict(),
     pocket: z.object({ id, opening: box, wallFront: box.optional(), back: box.optional(),
       shape: z.enum(['inset', 'surface', 'uncertain']), setbackMm: mm.positive().optional(),
       wallLayers: z.literal(2).optional(),
       evidence: origin.optional(), basis: short.optional(), quote: quote.optional(), }).strict(),
-    accessory: { pocketId: id.optional(), projection: accessoryProjection.optional(), depthQuote: quote.optional() },
+    accessory: { pocketId: id.optional(), projection: accessoryProjection.optional(), depthQuote: quote.optional(),
+      fixture: z.literal('round-flush').optional(), lightPattern: z.literal('ring').optional(),
+      use: z.literal('shoe').optional(), basis: short.optional() },
   };
 }
 
@@ -370,10 +372,11 @@ export function applyConstructionInstructions(layout: FastPerception, brief: str
   for (const block of corrected.blocks) {
     const owned = corrected.accessories.filter(item => item.parentId === block.id);
     for (const face of block.faces) {
+      if (face.kind === 'fixed' || face.kind === 'open') { delete face.pull; continue; }
       const pull = face.pull;
       const visible = safeObservedPull(pull, readFromProvider, brief);
       face.pull = readFromProvider ? checkMilledEdge(face, visible) : visible;
-      if (face.kind === 'open' || face.kind === 'flap') continue;
+      if (face.kind === 'flap') continue;
       const target = face.kind === 'drawer' ? 'drawers' : 'doors';
       const demand = [...requirements.pulls].reverse().find(item => item.target === target || item.target === 'faces');
       if (!demand || !singleBlock && demand.target === 'faces') continue;

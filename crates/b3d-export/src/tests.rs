@@ -58,6 +58,36 @@ fn editable_panel_uses_native_10_13_fields() {
 }
 
 #[test]
+fn identified_material_keeps_the_native_catalog_label_and_provenance() {
+    let mut scene: serde_json::Value =
+        serde_json::from_str(include_str!("../fixtures/panel.json")).unwrap();
+    scene["materials"][0]["name"] = json!("Фасадный материал A01");
+    scene["materials"][0]["product"] = json!({
+        "manufacturer": "Поставщик", "article": "A01", "decor": "Бежевый",
+        "collection": "Палитра"
+    });
+    scene["materials"][0]["appearanceEstimate"] = json!(true);
+    scene["materials"][0]["thicknessEstimate"] = json!(false);
+    scene["materials"][0]["roughness"] = json!(0.87);
+    let file = export(&scene.to_string());
+    let objects = objects(&file);
+    let panel = objects.iter().find(|p| p.int("Type") == Some(4002)).unwrap();
+    let user = panel.get("Params").unwrap().get("User").unwrap();
+    let get = |name| {
+        user.children
+            .iter()
+            .find(|property| property.str("Name") == Some(name))
+            .and_then(|property| property.str("Value"))
+    };
+    assert_eq!(panel.str("Mat"), Some("Фасадный материал A01"));
+    assert_eq!(get("PERO_MATERIAL_ARTICLE"), Some("A01"));
+    assert_eq!(get("PERO_MATERIAL_MANUFACTURER"), Some("Поставщик"));
+    assert_eq!(get("PERO_MATERIAL_DECOR"), Some("Бежевый"));
+    assert_eq!(get("PERO_MATERIAL_APPEARANCE_ESTIMATED"), Some("true"));
+    assert_eq!(get("PERO_MATERIAL_THICKNESS_ESTIMATED"), Some("false"));
+}
+
+#[test]
 fn custom_stock_metres_and_pieces_keep_native_panel_and_turned_body_geometry() {
     let mut scene: serde_json::Value =
         serde_json::from_str(include_str!("../fixtures/panel.json")).unwrap();

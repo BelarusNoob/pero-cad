@@ -1,10 +1,11 @@
 import { materialOptions, type WebSpec } from './spec.js';
-import { printedSheetStock } from './fast-stock.js';
+import { declaredCatalogStock, descriptiveSheetPreview, printedSheetStock, sheetMaterialClauses } from './fast-stock.js';
 import { storageCompositionSchema } from './storage-composition.js';
 import type { SourceNote } from './reference-context.js';
 
 type Role = 'boardMaterial' | 'frontMaterial';
 export type StorageOrder = Partial<Record<Role | 'backMaterial',string>> & {
+  facadeAlternatives?: string[];
   exteriorMatchesFront: boolean; pushDrawer: boolean; pushFlap: boolean; edgeMirrorPull:boolean; brand?:string;
   lowerOutsideHeights:{owner:string;mm:number}[];
 };
@@ -18,6 +19,7 @@ export function storageOrder(brief: string, notes: readonly SourceNote[]): Stora
   const options=materialOptions().filter(m=>m.kind==='board' || m.kind==='front');
   const found: Record<Role,Set<string>>={boardMaterial:new Set(),frontMaterial:new Set()};
   const printed = {boardMaterial:new Set<string>(), frontMaterial:new Set<string>(), backMaterial:new Set<string>()};
+  const declaredAlternatives = new Map<string, Set<string>>();
   const materialNotes = notes.filter(note => note.role === 'specification' ||
     (note.role === 'detail' && note.transcribed && !note.needsOriginal));
   for (const line of [brief,...materialNotes.flatMap(card=>card.requirements)].flatMap(text=>text.split(/[;\n]|\.(?!\d)/u))) {
@@ -26,9 +28,23 @@ export function storageOrder(brief: string, notes: readonly SourceNote[]): Stora
     const role = /корпус/iu.test(row[1]) ? 'boardMaterial' : /фасад/iu.test(row[1]) ? 'frontMaterial' : 'backMaterial';
     if (!/(?:ЛДСП|МДФ|ХДФ|MDF|HDF|EGGER)/iu.test(row[2])) continue;
     const kinds = role === 'boardMaterial' ? ['board'] : role === 'backMaterial' ? ['back'] : ['front','board'];
+    const official = declaredCatalogStock(row[2], kinds);
+    if (official) {
+      printed[role].add(official);
+      if (role === 'frontMaterial') {
+        const alternatives = declaredAlternatives.get(official) ?? new Set<string>();
+        for (const clause of sheetMaterialClauses(row[2])) {
+          const material = declaredCatalogStock(clause, kinds) ?? printedSheetStock(clause, kinds) ?? descriptiveSheetPreview(clause, kinds);
+          if (material && material !== official) alternatives.add(material);
+        }
+        if (alternatives.size) declaredAlternatives.set(official, alternatives);
+      }
+      continue;
+    }
     const sku = codes(row[2]);
     const identified = sku.length === 1 ? materialOptions().filter(item=>kinds.includes(item.kind) && codes(item.name).includes(sku[0])) : [];
-    const id = identified.length === 1 ? identified[0].id : printedSheetStock(row[2],kinds);
+    const id = identified.length === 1 ? identified[0].id : printedSheetStock(row[2],kinds) ??
+      (role === 'boardMaterial' && !sku.length ? descriptiveSheetPreview(row[2], kinds) : undefined);
     printed[role].add(id ?? 'unknown');
   }
   const brands=new Set<string>();
@@ -66,6 +82,8 @@ export function storageOrder(brief: string, notes: readonly SourceNote[]): Stora
     if (candidates.size===1 && !candidates.has('unknown')) order[role]=[...candidates][0];
     if (candidates.size>1) delete order[role];
   }
+  const alternatives = order.frontMaterial && declaredAlternatives.get(order.frontMaterial);
+  if (alternatives) order.facadeAlternatives = [...alternatives];
   return order;
 }
 
@@ -93,7 +111,8 @@ export function applyStorageOrder(candidate: unknown, order: StorageOrder): unkn
     const fronts=[...block.bays.flatMap(b=>[b.front,...b.zones.map(z=>z.front)]),block.topTier?.front];
     for (const front of fronts) {
       if (!front || front.kind==='open') continue;
-      if (order.frontMaterial && front.kind!=='mirror' && !/glass|mirror/iu.test(front.materialId ?? '')) front.materialId=order.frontMaterial;
+      if (order.frontMaterial && front.kind!=='mirror' && !/glass|mirror/iu.test(front.materialId ?? '') &&
+          !order.facadeAlternatives?.includes(front.materialId ?? '')) front.materialId=order.frontMaterial;
       if ((front.kind==='drawers' && order.pushDrawer) || (front.kind==='flap' && order.pushFlap)) delete front.pull;
       if (front.kind==='mirror' && order.edgeMirrorPull) {
         if (!front.pull) throw Error('По технической карточке у зеркальных дверей должны быть торцевые ручки. Задай ручки в front.pull по целевому виду.');

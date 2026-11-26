@@ -165,17 +165,17 @@ export function underSeatDrawerAssumptions(layout: FastPerception): string[] {
   ] : [];
 }
 
-function signedDrawers(brief: string, notes: readonly SourceNote[]) {
+function signedDrawers(brief: string, notes: readonly SourceNote[], confirmed?: number) {
   const literal = [brief, ...notes.filter(note => note.role === 'specification' && (!note.needsOriginal || note.transcribed)).flatMap(note => note.requirements)];
   const hardware = photoCaseworkHardware(literal);
-  const ordered = [...new Set([hardware.drawers?.count, specifiedStorageInventory(brief, notes).drawers,
+  const ordered = confirmed !== undefined ? [confirmed] : [...new Set([hardware.drawers?.count, specifiedStorageInventory(brief, notes).drawers,
     verifiedReferenceCounts(brief).drawers].filter((n): n is number => n !== undefined))];
   return { literal, hardware, ordered, visible: !literal.some(clause => innerDrawer.test(clause)) };
 }
 
 export function refineUnderSeatDrawerDatums(layout: FastPerception, image: Parameters<typeof readUnderSeatBoundaries>[0],
   brief: string, notes: readonly SourceNote[]) {
-  const { ordered, visible, literal } = signedDrawers(brief, notes);
+  const { ordered, visible, literal } = signedDrawers(brief, notes, layout.confirmedCounts?.drawers);
   if (!visible || ordered.length !== 1 || !ordered[0]) return;
   for (const block of layout.blocks) {
     const seats = layout.accessories.filter(part => part.kind === 'seat' && part.parentId === block.id);
@@ -230,7 +230,7 @@ export function reconcilePhotoCaseworkLayout(source: FastPerception, brief: stri
   if (!source.sources.some(image => image.image === source.visualImage && image.role === 'appearance')) return source;
   const layout = structuredClone(source);
   removeRepeatedCabinetTop(layout, brief, notes);
-  const { literal, hardware, ordered, visible: expectedIsVisible } = signedDrawers(brief, notes);
+  const { literal, hardware, ordered, visible: expectedIsVisible } = signedDrawers(brief, notes, layout.confirmedCounts?.drawers);
   if (ordered.length > 1) throw modelError('MODEL_INVALID', 'Количество выдвижных ящиков и комплектов направляющих в задании различается.');
   const [expected] = ordered;
   // Recheck a constructive proposal against the current geometry and approved sizes on each pass.

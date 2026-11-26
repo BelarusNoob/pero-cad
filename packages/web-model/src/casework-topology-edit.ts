@@ -1,0 +1,214 @@
+import type { CaseworkFeatureAddress, CaseworkTopologyFeedback } from './casework-feedback.js';
+import { isDeepStrictEqual } from 'node:util';
+import { fitFixedBand, fitShoeBay, locateRoundFixture, photographDoorProfiles, type TopologyBox, type TopologyRaster } from './fast-appearance-topology.js';
+import type { FastPerception } from './fast-perception.js';
+import type { WebSpec } from './spec.js';
+
+type Block = FastPerception['blocks'][number];
+type Face = Block['faces'][number];
+type Addon = FastPerception['accessories'][number];
+type Box = TopologyBox;
+type FrontChange = CaseworkTopologyFeedback['fronts'][number];
+export type CaseworkEditTargets = {
+  fronts: {from:FrontChange['from'];to:FrontChange['to'];boxes:Box[];afterBoxes:Box[];count:number;
+    position?: FrontChange['position']; replaceOverhang?: true}[];
+  fixtures: {oldIds:string[];newIds:string[];boxes:Box[];count:number}[];
+  pulls: Box[];
+  shoe: {id:string;bbox:Box}[];
+};
+export type CaseworkEditScopeInput = {beforeSpec:WebSpec;candidateSpec:WebSpec;beforeLayout:FastPerception;afterLayout:FastPerception;targets:CaseworkEditTargets};
+
+const count = (rows:readonly {count?:number}[]) => rows.reduce((n,part)=>n+(part.count??1),0);
+const area = (b:Box) => (b[2]-b[0])*(b[3]-b[1]);
+const overlap = (a:Box,b:Box) => Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0]))*Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
+const union = (boxes:Box[]):Box => [Math.min(...boxes.map(b=>b[0])),Math.min(...boxes.map(b=>b[1])),Math.max(...boxes.map(b=>b[2])),Math.max(...boxes.map(b=>b[3]))];
+const same = isDeepStrictEqual;
+const requestedRoleBasis = 'Тип детали указан в поправке пользователя.';
+
+function atPosition(box:Box, frame:Box, position:FrontChange['position']) {
+  const middle=(box[0]+box[2])/2, x=(middle-frame[0])/(frame[2]-frame[0]), height=frame[3]-frame[1];
+  return !(position.x==='right'&&x<.52||position.x==='left'&&x>.48||
+    position.y==='top'&&(box[1]-frame[1])>height*.21||position.y==='bottom'&&(frame[3]-box[3])>height*.32);
+}
+
+function frontArea(block:Block, change:FrontChange) {
+  let slots=block.faces.filter(f=>f.kind===change.from&&atPosition(f.bbox,block.bbox,change.position));
+  if(!slots.length)return;
+  if(change.position.y==='top'){
+    const edge=Math.min(...slots.map(f=>f.bbox[1])), span=block.bbox[3]-block.bbox[1];
+    slots=slots.filter(f=>Math.abs(f.bbox[1]-edge)<=span*.06);
+  }
+  if(change.from==='open'&&change.to==='door'&&slots.length!==1&&change.count===undefined)return;
+  if(change.count!==undefined&&count(slots)!==change.count)return;
+  return slots;
+}
+
+function withinAddress(box:Box, frame:Box, {position}:CaseworkFeatureAddress) {
+  const middleX=(frame[0]+frame[2])/2, middleY=(frame[1]+frame[3])/2;
+  const dx=(frame[2]-frame[0])*.015, dy=(frame[3]-frame[1])*.015;
+  return !(position.x==='left'&&box[2]>middleX+dx||position.x==='right'&&box[0]<middleX-dx||
+    position.y==='top'&&box[3]>middleY+dy||position.y==='bottom'&&box[1]<middleY-dy);
+}
+
+function exactPullTargets(block:Block, address:CaseworkFeatureAddress): Set<Face> | undefined {
+  if(address.ambiguous)return;
+  const accepted=block.faces.filter(face=>face.kind===(address.face??'door')&&withinAddress(face.bbox,block.bbox,address));
+  if(!accepted.length||address.single&&accepted.length!==1||accepted.some(face=>(face.count??1)!==1))return;
+  return new Set(accepted);
+}
+
+function unselectedShoeParts(layout:FastPerception, block:Block, address:CaseworkFeatureAddress) {
+  const outside=({bbox}: {bbox:Box})=>!withinAddress(bbox,block.bbox,address);
+  return {faces:block.faces.filter(outside),accessories:layout.accessories.filter(outside),
+    pockets:block.pockets?.filter(p=>outside({bbox:p.opening}))};
+}
+
+function observedCounterpart<T extends {bbox:Box}>(box:Box, rows:T[]):T|undefined {
+  const found=rows.map(row=>({row,score:overlap(box,row.bbox)/Math.max(area(box),area(row.bbox))})).filter(p=>p.score>=.52).sort((a,b)=>b.score-a.score);
+  if(!found.length||found[1]&&found[0].score-found[1].score<.12)return;
+  return found[0].row;
+}
+
+function distinctId(base:string, reserved:Set<string>) {
+  const head=base.slice(0,25);
+  for(let n=1;;n++){
+    const id=n===1?head:head+'-'+n;
+    if(!reserved.has(id)){reserved.add(id);return id;}
+  }
+}
+
+function observedShoe(layout:FastPerception, block:Block, observation:FastPerception, fixed:Face[]) {
+  const shelf=observation.accessories.filter(item=>item.kind==='shelf'&&item.use==='shoe');
+  if(shelf.length!==1||!fixed.length)return;
+  const band=union(fixed.map(face=>face.bbox));
+  const lanes=block.faces.filter(face=>face.kind==='open'&&face.bbox[3]>band[3]&&overlap(face.bbox,shelf[0].bbox)>0);
+  const lower=block.faces.filter(face=>face.kind==='open'&&face.bbox[1]>=band[3]-11&&
+    Math.min(face.bbox[2],band[2])-Math.max(face.bbox[0],band[0])>(band[2]-band[0])*.6);
+  if(lanes.length>2||lower.length!==2)return;
+  const box=union(lower.map(face=>face.bbox)), y=Math.round((shelf[0].bbox[1]+shelf[0].bbox[3])/2);
+  if(y<=box[1]+8||y>=box[3]-8)return;
+  lower.sort((a,b)=>a.bbox[1]-b.bbox[1]);
+  lower[0].bbox=[box[0],band[3],box[2],y];lower[1].bbox=[box[0],y,box[2],box[3]];
+  const old=layout.accessories.filter(a=>a.parentId===block.id&&a.kind==='shelf'&&overlap(a.bbox,box)>.5*area(a.bbox));
+  const id=old[0]?.id??distinctId(`${block.id}-shoe`,new Set(layout.accessories.map(a=>a.id)));
+  layout.accessories=layout.accessories.filter(item=>!old.includes(item));
+  layout.accessories.push({...shelf[0],id,parentId:block.id,projection:'flush',use:'shoe'});
+  return {id,bbox:box};
+}
+
+export function applyScopedCaseworkTopology(base:FastPerception, demand:CaseworkTopologyFeedback, pulls:boolean, brief:string,
+  raster?:TopologyRaster, observation?:FastPerception): {layout:FastPerception;targets:CaseworkEditTargets}|{unresolved:string;addressed?:true} {
+  const layout=structuredClone(base), [block]=layout.blocks;
+  const targets:CaseworkEditTargets={fronts:[],fixtures:[],pulls:[],shoe:[]};
+  const current=observation?.blocks[0];
+  const allowedCounts=new Set<keyof NonNullable<FastPerception['confirmedCounts']>>();
+  const pullAddress=pulls?demand.pullAddress:undefined;
+  const chosen=pullAddress&&exactPullTargets(block,pullAddress);
+  if(pullAddress&&!chosen)return {addressed:true,unresolved:'Выберите точную створку или ящик в редакторе. Сохранённая разметка не отделяет этот захват однозначно.'};
+  for(const change of demand.fronts){
+    const slots=frontArea(block,change);
+    const approved=block.faces.filter(f=>f.kind===change.to&&f.basis===requestedRoleBasis&&atPosition(f.bbox,block.bbox,change.position));
+    if(approved.length&&count(approved)===(change.count??1)&&(!slots || change.position.y==='top'&&
+      Math.min(...slots.map(f=>f.bbox[1]))>Math.min(...approved.map(f=>f.bbox[1]))+(block.bbox[3]-block.bbox[1])*.12))continue;
+    if(!slots){
+      return {unresolved:'Не удалось однозначно привязать замену фасадов к существующему отсеку.'};
+    }
+    const boxes=slots.map(face=>[...face.bbox] as Box);
+    for(const face of slots){
+      const counterpart=observedCounterpart(face.bbox,current?.faces.filter(f=>f.kind===change.to)??[]);
+      face.kind=change.to;delete face.pull;
+      face.basis=requestedRoleBasis;
+      if(change.to==='door') face.finish=counterpart?.finish??block.faces.find(item=>item.kind==='door'&&item!==face&&item.finish)?.finish??face.finish;
+    }
+    if(raster&&change.to==='fixed')fitFixedBand(slots,raster);
+    for(const value of [change.from,change.to]){
+      if(value==='drawer')allowedCounts.add('drawers');
+      if(value==='door')allowedCounts.add('doors');
+      if(value==='flap')allowedCounts.add('flaps');
+    }
+    targets.fronts.push({from:change.from,to:change.to,boxes,afterBoxes:slots.map(f=>f.bbox),count:count(slots),
+      ...((change.position.x||change.position.y)&&{position:change.position}),...(change.replaceOverhang&&{replaceOverhang:true})});
+  }
+  for(const change of demand.fixtures){
+    const replaced=layout.accessories.filter(a=>a.parentId===block.id&&a.kind===change.from&&atPosition(a.bbox,block.bbox,change.position));
+    if(!replaced.length){
+      const approved=layout.accessories.filter(a=>a.parentId===block.id&&a.kind==='light'&&a.fixture==='round-flush'&&atPosition(a.bbox,block.bbox,change.position));
+      if(approved.length&&(change.count===undefined||approved.length===change.count))continue;
+    }
+    if(!replaced.length||change.count!==undefined&&count(replaced)!==change.count||replaced.some(part=>(part.count??1)!==1))
+      return {unresolved:'Для встроенных светильников нужны отдельные места в существующей нише. Не удалось сопоставить все прежние крепления.'};
+    const cluster=union(replaced.map(a=>a.bbox));
+    const duplicates=layout.accessories.filter(a=>a.parentId===block.id&&a.kind==='light'&&a.fixture!=='round-flush'&&overlap(cluster,a.bbox)>.12*area(a.bbox));
+    const reserved=new Set(layout.accessories.map(a=>a.id));
+    const sameSource=observation?.accessories.filter(a=>a.kind==='light'&&a.fixture==='round-flush')??[];
+    const added:Addon[]=replaced.map(part=>{
+      const observed=observedCounterpart(part.bbox,sameSource);
+      const circle=raster&&locateRoundFixture(part.bbox,raster);
+      const ring=observed?.lightPattern==='ring'||raster&&locateRoundFixture(circle??observed?.bbox??part.bbox,raster,'ring');
+      return { id:distinctId(part.id+'-light',reserved),kind:'light',fixture:'round-flush',projection:'flush',parentId:block.id,
+        bbox:circle??observed?.bbox??part.bbox, count:1, ...(ring&&{lightPattern:'ring'}),
+        basis:'Назначение подтверждено пользователем; центр привязан к видимому круглому элементу.' };
+    });
+    const removed=[...replaced,...duplicates];
+    layout.accessories=layout.accessories.filter(a=>!removed.includes(a));
+    layout.accessories.push(...added);
+    targets.fixtures.push({oldIds:removed.map(part=>part.id),newIds:added.map(part=>part.id),boxes:added.map(part=>part.bbox),count:added.length});
+    allowedCounts.add('hooks');
+  }
+  if(pulls){
+    if(chosen&&[...chosen].some(face=>face.kind!==(pullAddress?.face??'door')))
+      return {addressed:true,unresolved:'Выбранный фасад в том же запросе меняет назначение. Уточните, на какой детали нужен захват.'};
+    const known=new Map(block.faces.map(f=>[f.bbox,f.pull]));
+    const matched=raster?photographDoorProfiles(block,raster,brief,chosen):[];
+    const checked=new Set(matched);
+    targets.pulls.push(...matched.filter(box=>!same(known.get(box),block.faces.find(face=>face.bbox===box)?.pull)));
+    if((!matched.length||chosen)&&current){
+      const candidates=current.faces.filter(face=>!!face.pull?.bbox&&(!chosen||(face.count??1)===1));
+      for(const door of chosen??block.faces.filter(face=>face.kind==='door')){
+        if(checked.has(door.bbox))continue;
+        const same=observedCounterpart(door.bbox,candidates.filter(face=>face.kind===door.kind));
+        if(!same?.pull)continue;
+        checked.add(door.bbox);
+        if(isDeepStrictEqual(same.pull,door.pull))continue;
+        door.pull=structuredClone(same.pull);targets.pulls.push(door.bbox);
+      }
+    }
+    if(chosen&&[...chosen].some(face=>!checked.has(face.bbox)))
+      return {unresolved:'На выбранной детали не различим точный профиль захвата. Приложите крупный вид или выберите ручку в редакторе.'};
+    if(!targets.pulls.length&&!matched.length&&!block.faces.some(face=>face.kind==='door'&&face.pull?.sameFinish&&face.pull.bbox))
+      return {unresolved:'По исходному виду нужно уточнить место и протяжённость захватов.'};
+  }
+  if(demand.shoe){
+    const address=demand.shoeAddress;
+    const inside=(bbox:Box)=>!address||withinAddress(bbox,block.bbox,address);
+    const fixed=block.faces.filter(face=>face.kind==='fixed'&&inside(face.bbox));
+    const saved=layout.accessories.filter(item=>item.kind==='shelf'&&item.use==='shoe'&&inside(item.bbox));
+    const scopedShoeError={addressed:true as const,unresolved:'Выберите конкретную полку или открытый отсек в редакторе. Сохранённая разметка не отделяет выбранную область однозначно.'};
+    if(address&&(address.ambiguous||!fixed.length||!address.position.x&&!address.position.y&&saved.length!==1||address.single&&saved.length>1))return scopedShoeError;
+    const before=address&&structuredClone(unselectedShoeParts(layout,block,address));
+    const shelf=raster&&fitShoeBay(layout,block,fixed,raster);
+    let measured=!!shelf;
+    if(shelf){
+      const box=union(block.faces.filter(face=>face.kind==='open'&&face.bbox[3]>shelf.bbox[3]-7&&
+        face.bbox[1]>=Math.min(...fixed.map(f=>f.bbox[3]))-4&&
+        Math.min(face.bbox[2],shelf.bbox[2])-Math.max(face.bbox[0],shelf.bbox[0])>(shelf.bbox[2]-shelf.bbox[0])*.65).map(f=>f.bbox));
+      if(!saved.some(item=>same(item.bbox,shelf.bbox)))targets.shoe.push({id:shelf.id,bbox:box});
+    }else if(observation){
+      const scopedView=address?{...observation,accessories:observation.accessories.filter(item=>inside(item.bbox))}:observation;
+      const layoutChange=observedShoe(layout,block,scopedView,fixed);
+      measured=!!layoutChange;
+      if(layoutChange&&!saved.some(item=>same(item.bbox,layout.accessories.find(a=>a.id===layoutChange.id)?.bbox)))targets.shoe.push(layoutChange);
+    }
+    if(address&&(!same(before,unselectedShoeParts(layout,block,address))||targets.shoe.some(item=>!inside(item.bbox))))return scopedShoeError;
+    if(address&&!measured)return {unresolved:'Уточните среднюю полку в выбранной обувной секции или приложите её крупный вид.'};
+    if(!targets.shoe.length&&!saved.length)return {unresolved:'Уточните положение полки в открытой обувной секции или приложите её крупный вид.'};
+  }
+  if(allowedCounts.size){
+    const counts={doors:count(block.faces.filter(f=>f.kind==='door'||f.kind==='mirror')),drawers:count(block.faces.filter(f=>f.kind==='drawer')),
+      flaps:count(block.faces.filter(f=>f.kind==='flap')),hooks:count(layout.accessories.filter(a=>a.kind==='hooks'))};
+    const confirmed={...layout.confirmedCounts};
+    for(const kind of allowedCounts)confirmed[kind]=counts[kind];
+    layout.confirmedCounts=confirmed;
+  }
+  return {layout,targets};
+}

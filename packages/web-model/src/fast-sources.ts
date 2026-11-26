@@ -7,6 +7,7 @@ import { drawingWords, ocrLines, recognizeWords, type OcrWord } from './local-oc
 import { readDimensionedViews, type DimensionedView, type DrawingEnvelope } from './fast-drawing.js';
 import { attachFastDrawingRods } from './fast-casework-rods.js';
 import { storageOrder } from './storage-order.js';
+import { normalizeDeclaredArticles } from './fast-stock.js';
 
 export type FastSources = {
   notes:SourceNote[];
@@ -42,7 +43,7 @@ export function cleanCardLines(lines:readonly string[]):string[] {
       // Use a catalogue identity only when both the printed base number and decor name corroborate it.
       return line.replace(/(?:EGGER|ЕГГЕР)\s+[A-ZА-Я\d]{3,7}\s+[$A-ZА-Я\d]{2,7}/iu,'EGGER '+matches[0].code);
     }
-    return line;
+    return normalizeDeclaredArticles(line);
   });
 }
 

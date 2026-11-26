@@ -5,6 +5,7 @@ import { compileFastCasework, type CaseworkInput } from './fast-casework.js';
 import type { FastSources } from './fast-sources.js';
 import { printedEnvelopes } from './fast-sources.js';
 import type { FastPerception } from './fast-perception.js';
+import { provisionalFixedBandBasis } from './fast-appearance-topology.js';
 import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
 import { proposePhotoEnvelope } from './photo-dimension-scale.js';
 import { material } from './spec.js';
@@ -157,11 +158,19 @@ export function reviewedCaseworkInput(draft:DimensionReviewDraft):CaseworkInput 
   return {layout,views:s.views,brief:s.brief,requestText:request,notes:s.notes};
 }
 
+export function caseworkObservationNotes(layout: FastPerception, observation?: PhotoDimensionPerception) {
+  const faces=layout.blocks.flatMap(block=>block.faces);
+  const notes=(observation?.constructionUncertainty??[]).filter(note=>note!==drawerTopSketchNote||faces.some(face=>face.kind==='drawer'&&face.pull?.basis===drawerTopSketchNote));
+  if(faces.some(face=>face.kind==='fixed'&&face.basis===provisionalFixedBandBasis))
+    notes.push('Полосы между открытыми отделениями приняты для эскиза как неподвижные панели. Подтвердите способ их установки.');
+  return [...new Set(notes)];
+}
+
 export function buildReviewedCasework(draft:DimensionReviewDraft) {
   const input=reviewedCaseworkInput(draft);
   const result=compileFastCasework(input);
   const bodySketch=input.layout.blocks.some(block=>block.frontCorners?.basis===bodyReturnSketchNote);
-  const unresolved=draft.snapshot.kind==='casework'?draft.snapshot.perception?.constructionUncertainty?.filter(note=>!bodySketch||note!==bodyReturnUnknownNote):undefined;
+  const unresolved=draft.snapshot.kind==='casework'?caseworkObservationNotes(input.layout,draft.snapshot.perception).filter(note=>!bodySketch||note!==bodyReturnUnknownNote):[];
   const observedSketch=input.layout.blocks.some(block=>block.faces.some(face=>face.pull?.basis===drawerTopSketchNote));
   const added=[...(observedSketch?[drawerTopSketchNote]:[]),...(bodySketch?[bodyReturnSketchNote]:[])].filter(note=>!unresolved?.includes(note));
   if(!unresolved?.length&&!added.length)return {spec:result.spec,text:result.text};

@@ -4,12 +4,13 @@ import { id as sourceId } from './geometry-schema.js';
 
 const operations = editObjectsSchema.shape.operations;
 const maxOperations = operations._def.maxLength!.value;
-const { action, target, params } = operations.element.shape;
+const { action, target, params, request } = operations.element.shape;
 const selection = z.object({
   action,
   kind: target.shape.kind,
   ids: z.array(target.shape.id).min(1).max(maxOperations),
   params,
+  request,
 }).strict();
 
 const sourceActions = new Set(['addSource', 'setParameters', 'removeSource']);
@@ -46,9 +47,9 @@ export const selectionEditSchema = z.object({
 export function expandSelectionEdits(raw: unknown): z.infer<typeof editObjectsSchema> {
   const { changes } = selectionEditSchema.parse(raw);
   return editObjectsSchema.parse({
-    operations: changes.flatMap(({ action, kind, ids, params }) => {
+    operations: changes.flatMap(({ action, kind, ids, params, request }) => {
       const targetKind = kind === 'assembly' && !sourceActions.has(action) ? 'module' : kind;
-      return ids.map(id => ({ action, target: { kind: targetKind, id }, params }));
+      return ids.map(id => ({ action, target: { kind: targetKind, id }, params, ...(request!==undefined&&{request}) }));
     }),
   });
 }

@@ -1,12 +1,13 @@
 import { rotateY, transformedAabb, yawMatrix } from '@bazis/geometry';
 import type { z } from 'zod';
 import { explicitEnvelope, type Envelope } from './dimensions.js';
-import { photoMaterialSchedule, printedSheetStock } from './fast-stock.js';
+import { declaredCatalogStock, descriptiveSheetPreview, photoMaterialSchedule, printedSheetStock } from './fast-stock.js';
 import { verifyCaseworkConstruction } from './casework-construction-check.js';
 import { photographedCornerBands } from './fast-appearance-corners.js';
 import { readConstructionInstructions } from './construction-evidence.js';
 import { applyPhotoCaseworkHardware, describedCaseworkName, photoCaseworkHardware } from './fast-casework-hardware.js';
 import { furnishPhotoNiches, outsideCabinet, type PhotoNiche } from './fast-casework-niche.js';
+import { cutRoundNicheSockets } from './fast-casework-niche-light.js';
 import { addPhotoLegs, checkPhotoLegs, resolvePhotoMount, viewAboveLegs } from './fast-casework-niche-mount.js';
 import { verifyPocketSections } from './fast-casework-niche-pocket.js';
 import { reconcilePhotoCaseworkLayout, underSeatDrawerAssumptions } from './fast-casework-observation.js';
@@ -118,7 +119,7 @@ function prohibitsProtrudingPulls(text: string) {
   return /(?<!\p{L})(?:без\s+|(?:не\s+(?:добавля\p{L}*|устанавлива\p{L}*|предусматрива\p{L}*|став\p{L}*|дела\p{L}*|нужн\p{L}*|использу\p{L}*)|убер\p{L}*|исключ\p{L}*)\s+)(?:люб\p{L}*\s+)?(?:(?:выступающ\p{L}*|наружн\p{L}*|накладн\p{L}*)\s+)?руч(?:ек|к\p{L}*)(?!\p{L})/u.test(wording);
 }
 
-function nominalDepth(text: string) {
+export function nominalDepth(text: string) {
   return /(?<!\p{L})(?:глубин|габарит|размер)\p{L}*\s+(?:самого\s+)?(?:корпуса|каркаса)(?!\p{L})|(?:без\s+уч[её]та|не\s+считая|исключая)\s+(?:(?:вылет|выступающ|наружн)\p{L}*\s+){0,2}ручек/iu.test(text);
 }
 
@@ -381,16 +382,36 @@ function photographicBayWidths(shell: Shell, observations: { left: number; right
   return widths;
 }
 
+function previewStock(id: string, assumptions: Set<string>) {
+  const resolved = material(id);
+  if (resolved.product && resolved.appearanceEstimate)
+    assumptions.add(resolved.product.manufacturer + ' ' + resolved.product.decor + ' ' + resolved.product.article +
+      ' сохранён по каталогу. Цвет и степень матовости в модели эскизные. ' + resolved.thickness + ' мм — выбранный вариант толщины для эскиза.');
+  else if (resolved.thicknessEstimate)
+    assumptions.add('«' + resolved.name + '». Фактическую отделку, толщину и цену нужно подтвердить.');
+  return id;
+}
+
+function finishEdge(materialId: string) {
+  if (materialId === 'board-wood-light-preview-16') return 'edge-wood-light-preview';
+  if (['front-eterno-symphony-etw01', 'front-beige-matte-preview-18', 'board-beige-matte-preview-16'].includes(materialId))
+    return 'edge-beige-matte-preview';
+}
+
 function resolveMaterial(input: string | undefined, allowed: readonly string[], fallback: string, assumptions: Set<string>) {
   if (!input) return fallback;
+  const catalog = declaredCatalogStock(input, allowed);
+  if (catalog) return previewStock(catalog, assumptions);
   const name = normalize(input);
   const sku = name.match(/\b([a-z]\d{3,5})\s*(st\s*\d+)\b/u)?.[0].replaceAll(' ', '');
   const valid = materialOptions().filter(item => allowed.includes(item.kind));
   const matches = valid.filter(item => item.id === input || normalize(item.name) === name ||
     (sku && normalize(item.name).replaceAll(' ', '').includes(sku)));
-  if (matches.length === 1) return matches[0].id;
+  if (matches.length === 1) return previewStock(matches[0].id, assumptions);
   const stock = printedSheetStock(input, allowed);
   if (stock) return stock;
+  const preview = !sku && descriptiveSheetPreview(input, allowed);
+  if (preview) return previewStock(preview, assumptions);
   if (!sku && !matches.length) {
     const described = valid.filter(item => {
       const decor = /\begger\s+[a-z]\d{3,5}\s+st\s*\d+\s+(.+?)\s+\d+\s+мм$/u.exec(normalize(item.name))?.[1];
@@ -404,7 +425,7 @@ function resolveMaterial(input: string | undefined, allowed: readonly string[], 
 }
 
 /** An appearance guess may only override the signed common front stock with an expressly assigned local material. */
-function lockFacadeStock(layout: FastPerception, confirmed: string | undefined, brief: string, notes: readonly SourceNote[]) {
+function lockFacadeStock(layout: FastPerception, confirmed: string | undefined, brief: string, notes: readonly SourceNote[], alternatives: string[] = []) {
   const exceptions = new Set<string>();
   if (!confirmed) return exceptions;
   const clauses = [brief, ...notes.filter(note => !note.needsOriginal && (note.role === 'specification' || note.role === 'detail' && note.transcribed))
@@ -428,7 +449,7 @@ function lockFacadeStock(layout: FastPerception, confirmed: string | undefined, 
       const y = middle(face.bbox[1], face.bbox[3]) - middle(block.bbox[1], block.bbox[3]);
       return region.every(side => side === 'верх' ? y < 0 : side === 'ниж' ? y > 0 : side === 'лев' ? x < 0 : x > 0);
     });
-    if (specific) {
+    if (specific || candidate !== confirmed && alternatives.includes(candidate)) {
       face.finish = candidate;
       exceptions.add(candidate);
     } else delete face.finish;
@@ -452,7 +473,7 @@ function rowsOf(leaves: Leaf[]) {
 
 type Finishing = { front: string; metal: string; edgeMirrorPull: boolean; pushDrawer: boolean; pushFlap: boolean; assumptions: Set<string>; visualImage: number;
   recessSizes: RecessSizes;
-  photo: boolean; niches: PhotoNiche[]; };
+  photo: boolean; niches: PhotoNiche[]; shelves: Accessory[]; structuralShelves: Set<string>; };
 
 function observedRecess(leaf: Leaf, count: number, w: number, h: number, sizes: RecessSizes): Front['pull'] {
   const face = leaf.shape, grip = leaf.pull;
@@ -483,11 +504,25 @@ function observedRecess(leaf: Leaf, count: number, w: number, h: number, sizes: 
   };
 }
 
-function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: Finishing): Front | undefined {
+function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: Finishing, outerBottom = 0): Front | undefined {
   if (!row.length || row.every(({ face }) => face.kind === 'open')) return;
+  const materialFor = (face:Face) => {
+    const genericMirror = face.kind==='mirror' && /зеркал|mirror/iu.test(face.finish??'') && !/egger|\b[a-z]\d{3,5}\s*st/iu.test(face.finish??'');
+    return resolveMaterial(genericMirror?undefined:face.finish,['board','front'],finishing.front,finishing.assumptions);
+  };
+  const stocks=row.map(({face})=>materialFor(face)), materialId=stocks[0];
+  if (row.every(({face})=>face.kind==='fixed')) {
+    const ordered=[...row].sort((a,b)=>a.shape.bottom-b.shape.bottom), first=ordered[0];
+    if(stocks.some(stock=>stock!==materialId))fail(label+' — неподвижные панели разной отделки требуют отдельных полей.');
+    const edgeMaterialId=finishEdge(materialId);
+    if(ordered.length===1)return {kind:'fixed',materialId,edgeMaterialId};
+    const low=first.shape.bottom, high=ordered.at(-1)!.shape.top;
+    const marks=[0,...ordered.slice(1).map(({shape},i)=>round(h*(middle(ordered[i].shape.top,shape.bottom)-low)/(high-low))),h];
+    return {kind:'fixed',count:ordered.length,materialId,edgeMaterialId,fixedHeights:marks.slice(1).map((value,i)=>round(value-marks[i]))};
+  }
   let leaf = row[0];
-  const commonRecess = finishing.photo && row.length === 2 && row.every(item => item.face.kind === 'door' &&
-    item.face.finish === leaf.face.finish && (!item.face.pull || item.face.pull.kind === 'recessed')) ?
+  const commonRecess = finishing.photo && row.length === 2 && row.every((item,i) => item.face.kind === 'door' &&
+    stocks[i]===materialId && (!item.face.pull || item.face.pull.kind === 'recessed')) ?
     row.find(item => item.face.pull?.kind === 'recessed' && item.pull) : undefined;
   let paired = false;
   if (commonRecess?.pull) {
@@ -501,13 +536,11 @@ function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: F
   }
   const { face } = leaf;
   const push = face.pull?.kind !== 'recessed' && (face.kind === 'drawer' && finishing.pushDrawer || face.kind === 'flap' && finishing.pushFlap);
-  if (row.some(item => item.face.kind !== face.kind || item.face.finish !== face.finish || !push && !paired && item.face.pull?.kind !== face.pull?.kind))
+  if (row.some((item,i) => item.face.kind !== face.kind || stocks[i]!==materialId || !push && !paired && item.face.pull?.kind !== face.pull?.kind))
     fail(label + ' — для разных фасадов в одном ряду нужны отдельные проёмы либо однозначные фасадные границы.');
   const kind = face.kind === 'door' ? 'doors' : face.kind === 'drawer' ? 'drawers' : face.kind;
-  const finish = face.kind === 'mirror' && /зеркал|mirror/iu.test(face.finish ?? '') && !/egger|\b[a-z]\d{3,5}\s*st/iu.test(face.finish ?? '')
-    ? undefined : face.finish;
-  const materialId = resolveMaterial(finish, ['board', 'front'], finishing.front, finishing.assumptions);
-  const spec: Front = { kind, count: row.length, materialId };
+  const edgeMaterialId = finishEdge(materialId);
+  const spec: Front = { kind, count: row.length, materialId, ...(edgeMaterialId && { edgeMaterialId }) };
   if (push || !face.pull || face.pull.kind === 'push') return spec;
   const leafWidth = w / row.length - 2 * gap, leafHeight = h - 2 * gap;
   if (face.pull.kind === 'recessed') {
@@ -522,23 +555,29 @@ function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: F
     return spec;
   }
   const source = leaf.shape, pull = leaf.pull;
-  const pw = pull ? (pull.right - pull.left) * leafWidth / (source.right - source.left) : 16;
-  const ph = pull ? (pull.top - pull.bottom) * leafHeight / (source.top - source.bottom) : Math.min(130, leafHeight * .55);
+  const inTone=face.pull.kind==='bar'&&face.pull.sameFinish===true;
+  // Tonal profiles keep the photographed height and datum on the two independent leaves.
+  const pw = pull ? (pull.right - pull.left) * (inTone?1:leafWidth/(source.right-source.left)) : 16;
+  const ph = pull ? (pull.top - pull.bottom) * (inTone?1:leafHeight/(source.top-source.bottom)) : Math.min(130, leafHeight * .55);
   const vertical = ph >= pw;
   const length = round(clamp(Math.max(pw, ph), 4, (vertical ? leafHeight : leafWidth) - 2));
   const thickness = round(clamp(Math.min(pw, ph), 4, Math.min(100, (vertical ? leafWidth : leafHeight) - 2)));
   const x = pull ? (middle(pull.left, pull.right) - source.left) / (source.right - source.left) : .95;
   const y = pull ? (pull.bottom - source.bottom) / (source.top - source.bottom) : undefined;
+  const bottomOffset=inTone&&pull?pull.bottom-outerBottom-gap:y===undefined?undefined:y*leafHeight;
   const edge = face.pull.kind === 'edge' || face.kind === 'mirror' && finishing.edgeMirrorPull;
   let side: NonNullable<Front['pull']>['side'] = 'center';
-  if (row.length > 1 && edge) side = 'free';
+  if (row.length > 1 && (edge || inTone)) side = 'free';
   else if (edge || x < .35 || x > .65) side = x < .5 ? 'left' : 'right';
   spec.pull = { kind: edge ? 'edge' : 'bar', length: face.pull.kind === 'knob' ? thickness : length,
-    width: thickness, orientation: vertical ? 'vertical' : 'horizontal', materialId: finishing.metal,
+    width: thickness, orientation: vertical ? 'vertical' : 'horizontal', materialId: inTone ? materialId : finishing.metal,
+    ...(inTone && { profile:'tonal-profile' as const, projection:22,
+      ...(face.pull.evidence!=='brief'&&{estimatedDimensions:['width','depth'] as ('width'|'depth')[]}) }),
     side,
-    ...(vertical && y !== undefined && { bottomOffset: round(clamp(y * leafHeight, 0, leafHeight - length)) }),
+    ...(vertical && bottomOffset !== undefined && { bottomOffset: round(clamp(bottomOffset, 0, leafHeight - length)) }),
     ...(!edge && vertical && pull && x !== .5 && { edgeOffset: round(clamp((x < .5 ? x : 1 - x) * leafWidth - thickness / 2, 0, leafWidth - thickness)) }),
   };
+  if(inTone)finishing.assumptions.add('Для ручек в тон принят эскизный профиль с вылетом 22 мм. Основание, отделка и крепёж требуют подтверждения.');
   if (face.pull.kind === 'knob') finishing.assumptions.add('В эскизе ручки-кнопки имеют компактный монтажный габарит.');
   return spec;
 }
@@ -560,21 +599,54 @@ function dividerLevels(rows: Leaf[][], bottom: number, top: number, shelves: rea
   return [...result, top];
 }
 
-function adjacentOpenRows(rows: Leaf[][]): Leaf[][] {
+function photographRows(rows: Leaf[][], body: Placed, finishing: Finishing) {
   const merged: Leaf[][] = [];
+  const shoeAt=new Map<number,number>();
+  const shelves=finishing.shelves.filter(a=>a.parentId===body.id).map(a=>({a,b:asShape(a.bbox,body)}));
+  const top=(row:Leaf[])=>Math.max(...row.map(leaf=>leaf.shape.top));
+  const floor=(row:Leaf[])=>Math.min(...row.map(leaf=>leaf.shape.bottom));
+  function boundShelves(previous:Leaf[],row:Leaf[]) {
+    const a=previous[0].shape,b=row[0].shape,y=middle(top(previous),floor(row));
+    const tolerance=Math.min(32,Math.max(10,body.height*.012));
+    return shelves.filter(({a:s,b:mark})=>!s.depthMm&&!s.widthMm&&!s.thicknessMm &&
+      overlap(mark.left,mark.right,Math.max(a.left,b.left),Math.min(a.right,b.right)) >= .68*Math.min(a.right-a.left,b.right-b.left) &&
+      Math.abs(middle(mark.bottom,mark.top)-y)<=tolerance);
+  }
   for (const row of rows) {
     const previous = merged.at(-1);
+    if(previous?.length&&row.length&&previous.every(({face})=>face.kind==='fixed')&&row.every(({face})=>face.kind==='fixed')){
+      const a=previous[0],b=row[0],w=Math.min(a.shape.right-a.shape.left,b.shape.right-b.shape.left);
+      const materialFor=(l:Leaf)=>resolveMaterial(l.face.finish,['front','board'],finishing.front,finishing.assumptions);
+      if (Math.abs(a.shape.left-b.shape.left)<=w*.08&&Math.abs(a.shape.right-b.shape.right)<=w*.08&&
+          Math.abs(top(previous)-floor(row))<Math.min(42,body.height*.02)&&materialFor(a)===materialFor(b)) {
+        previous.push(...row);
+        continue;
+      }
+    }
     if (previous?.length === 1 && row.length === 1 && previous[0].face.kind === 'open' && row[0].face.kind === 'open') {
       const a = previous[0].shape, b = row[0].shape;
       const span = Math.min(a.right - a.left, b.right - b.left);
       if (overlap(a.left, a.right, b.left, b.right) > span * .92) {
+        const shoe=boundShelves(previous,row).filter(({a:s})=>s.use==='shoe'||/обув\p{L}*\s+полк|полк\p{L}*\s+для\s+обув/iu.test(s.finish??''));
+        if(shoe.length>0){
+          const datum=shoe.map(({b:mark})=>mark.bottom);
+          if(Math.max(...datum)-Math.min(...datum)<=5){
+            shoeAt.set(merged.length,round(datum.reduce((sum,y)=>sum+y,0)/datum.length));
+            for(const {a:s} of shoe)finishing.structuralShelves.add(s.id);
+            merged.push(row);
+            continue;
+          }
+        }
         merged[merged.length - 1] = [{ face: row[0].face, shape: { left: Math.min(a.left, b.left), right: Math.max(a.right, b.right), bottom: a.bottom, top: b.top } }];
         continue;
       }
     }
+    if(previous && (previous.every(({face})=>face.kind==='fixed')&&row.every(({face})=>face.kind==='open') ||
+       previous.every(({face})=>face.kind==='open')&&row.every(({face})=>face.kind==='fixed')))
+      for(const {a:s} of boundShelves(previous,row).filter(({a:s})=>s.projection!=='projecting'))finishing.structuralShelves.add(s.id);
     merged.push(row);
   }
-  return merged;
+  return {groups:merged,shoeAt};
 }
 
 function photographicDrawerStack(rows: Leaf[][], spans: number[], left: number, right: number, label: string, finishing: Finishing) {
@@ -681,9 +753,10 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
       const x = middle(shape.left, shape.right);
       return x >= left - eps && (bayIndex === widths.length - 1 || x < right - eps);
     });
-    const groups = finishing.photo && !body.view ? adjacentOpenRows(rowsOf(local)) : rowsOf(local);
+    const rows=rowsOf(local);
+    const {groups,shoeAt}=finishing.photo&&!body.view?photographRows(rows,body,finishing):{groups:rows,shoeAt:new Map<number,number>()};
     const levels = [...new Set(column?.shelfLevelsMm ?? [])].filter(Number.isFinite).sort((a, b) => a - b);
-    const limits = dividerLevels(groups, body.plinth, tierBottom, levels, thickness);
+    const limits = dividerLevels(groups, body.plinth, tierBottom, [...levels,...shoeAt.values()], thickness);
     const zones: Zone[] = [];
     const drawerStack = finishing.photo && !body.view ? photographicDrawerStack(groups, limits, left, right, name, finishing) : undefined;
     if (drawerStack) {
@@ -695,7 +768,7 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
     for (let i = 1; i < limits.length; i++) {
       const lo = limits[i - 1], hi = limits[i], h = hi - lo;
       const group = groups[i - 1] ?? [];
-      const front = frontFor(group, w, h, name, finishing);
+      const front = frontFor(group, w, h, name, finishing,lo);
       // A measured internal seam is represented by the physical bottom face of its divider.
       const upperDatum = i < limits.length - 1 ? 'bottom' : undefined;
       const firstShelf = lo + thickness;
@@ -705,7 +778,8 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
       if (front?.kind === 'drawers' && (shelves.length || measuredRods.length))
         fail(name + ' — чертёж показывает полку или штангу в объёме выдвижной коробки.');
       const zone: Zone = { id: `z${i}`, name: front?.kind === 'drawers' ? 'Выдвижное отделение' : 'Отделение ' + i,
-        height: round(h), shelves, ...(measuredRods.length && { rods: measuredRods }), ...(front && { front }), ...(upperDatum && { upperDatum }) };
+        height: round(h), shelves, ...(measuredRods.length && { rods: measuredRods }), ...(front && { front }), ...(upperDatum && { upperDatum }),
+        ...(shoeAt.has(i)&&{upperDivider:'shoe-shelf'}) };
       if (front?.kind !== 'drawers') cavities.push({ zone, column: `${id}/${bayIndex + 1}`, bottom: lo,
         lo: firstShelf, hi: lastShelf + thickness, thickness, concealed: !!front, fixed: new Set(shelves.filter(level => !column?.shelves ||
           column.shelves.some(item => item.confirmed && close(item.levelMm, level + lo)))) });
@@ -732,7 +806,8 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
     const frontHeight = tierLeaves.length && (bottom >= tierBottom || adjacent) && !close(bottom, tierBottom, 2) &&
       visualHeight > 20 && visualHeight < shell.height - body.plinth - 4 * gap ? visualHeight : undefined;
     if (frontHeight !== undefined) tierSeams.set(id, frontHeight);
-    const front = frontFor(tierLeaves, shell.width, frontHeight === undefined ? tier : frontHeight + 2 * gap, name + ' · Антресоль', finishing);
+    const front = frontFor(tierLeaves, shell.width, frontHeight === undefined ? tier : frontHeight + 2 * gap, name + ' · Антресоль', finishing,
+      frontHeight===undefined?tierBottom:shell.height-frontHeight-2*gap);
     topTier = { id: 'loft', name: 'Антресоль', height: tier, shelves: [], ...(front && { front }),
       ...(frontHeight !== undefined && front?.kind !== 'drawers' && { frontHeight }) };
     if (front?.kind !== 'drawers') cavities.push({ zone: topTier, column: `${id}/upper`, bottom: tierBottom,
@@ -1085,7 +1160,7 @@ function standardCasework(layout: FastPerception, bodies: Placed[], board: strin
   if (visual.kind !== 'cabinet' || visual.frontCorners?.kind === 'front-to-side' || visual.pockets?.some(pocket=>pocket.shape==='inset') || view?.topBox || visual.dimensions?.topTierMm || (view?.shells?.length ?? 0) > 1 ||
       (view?.columns?.length ?? 0) > 1 || view?.columns?.some(column => column.shelfLevelsMm.length || column.rodLevelsMm?.length)) return;
   const [face] = visual.faces;
-  if (visual.faces.some(item => item.kind !== face.kind || item.pull || item.kind === 'mirror' || item.kind === 'flap' ||
+  if (visual.faces.some(item => item.kind !== face.kind || item.pull || item.kind === 'mirror' || item.kind === 'flap' || item.kind==='fixed' ||
       (item.kind === 'door' && item.repeat === 'y'))) return;
   const leaves = expandFaces(body);
   const doors = face?.kind === 'door' ? leaves.length : 0;
@@ -1161,9 +1236,11 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
       !layout.accessories.some(a => a.kind === 'shelf'))
     fail('По карточке требуется настенная полка. Уточни её видимую область на референсе.');
   const order = storageOrder(input.brief, notes);
-  const specialStocks = lockFacadeStock(layout, order.frontMaterial, input.brief, notes);
+  const specialStocks = lockFacadeStock(layout, order.frontMaterial, input.brief, notes, order.facadeAlternatives);
   const printed = [input.brief, ...clauses];
-  const photoHardware = photoCaseworkHardware(printed), photoStock = photoMaterialSchedule(printed);
+  const writtenHardware=photoCaseworkHardware(printed);
+  const photoHardware=layout.confirmedCounts?.drawers===0?{...writtenHardware,drawers:undefined}:writtenHardware;
+  const photoStock = photoMaterialSchedule(printed);
   if(photo && !input.name)for(const block of layout.blocks)block.name=describedCaseworkName(block.name,photoHardware);
   const requestedRecess = recessMeasurements(input.brief);
   const latestRecess = input.requestText ? recessMeasurements(input.requestText) : undefined;
@@ -1193,18 +1270,21 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const absolute = verifiedReferenceCounts(input.brief);
   const inventory = specifiedStorageInventory(input.brief, notes);
   const drawerCount = photoHardware.drawers?.count;
-  if (drawerCount !== undefined && [inventory.drawers, absolute.drawers].some(total => total !== undefined && total !== drawerCount))
+  if (layout.confirmedCounts?.drawers===undefined && drawerCount !== undefined &&
+      [inventory.drawers, absolute.drawers].some(total => total !== undefined && total !== drawerCount))
     fail('Количество выдвижных ящиков и комплектов направляющих в задании различается.');
   const observedHooks = layout.accessories.filter(item => item.kind === 'hooks');
   const hookCount = observedHooks.length && observedHooks.every(item => item.count !== undefined) ? sum(observedHooks.map(item => item.count!)) : undefined;
   const expected = { ...layout.inventory, ...inventory,
     ...(hookCount !== undefined && inventory.hooks === undefined && { hooks: hookCount }),
     ...(drawerCount !== undefined && { drawers: drawerCount }), ...(absolute.drawers !== undefined && { drawers: absolute.drawers }),
-    ...(absolute.doors !== undefined && { doors: absolute.doors }) };
-  const board = order.boardMaterial ?? resolveMaterial(layout.finishes?.body, ['board'], ordinaryBoard, assumptions);
+    ...(absolute.doors !== undefined && { doors: absolute.doors }), ...layout.confirmedCounts };
+  const board = order.boardMaterial ? previewStock(order.boardMaterial, assumptions) :
+    resolveMaterial(layout.finishes?.body, ['board'], ordinaryBoard, assumptions);
   const veneer = 'front-oak-veneer-19', enamel = 'front-enamel-ivory';
   const authoredFront = photoStock.enamelFronts !== photoStock.veneeredFronts ? photoStock.enamelFronts ? enamel : veneer : undefined;
-  const front = order.frontMaterial ?? authoredFront ?? resolveMaterial(layout.finishes?.front, ['front', 'board'], board, assumptions);
+  const front = order.frontMaterial ? previewStock(order.frontMaterial, assumptions) :
+    authoredFront ?? resolveMaterial(layout.finishes?.front, ['front', 'board'], board, assumptions);
   if (photoStock.matchingDecor && photoStock.veneeredFronts)
     assumptions.add('Отделка фасадов — натуральный дубовый шпон. Тонировку под «' + photoStock.matchingDecor + '» следует сверить на образце.');
   if (photoStock.carcassBrands.length && !order.boardMaterial)
@@ -1217,7 +1297,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   if (authoredFront && !order.frontMaterial) for (const block of layout.blocks) {
     const openings = block.faces.filter(face => face.kind === 'open');
     for (const face of block.faces) {
-      if (face.kind === 'open' || face.kind === 'mirror') continue;
+      if (face.kind === 'open' || face.kind === 'mirror' || face.kind==='fixed') continue;
       const byNiche = face.kind === 'drawer' && photoStock.veneeredOpen && openings.some(opening =>
         overlap(face.bbox[0], face.bbox[2], opening.bbox[0], opening.bbox[2]) >= width(face.bbox) * .75 && face.bbox[1] >= opening.bbox[1]);
       face.finish = byNiche ? veneer : front;
@@ -1322,16 +1402,22 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const cavities: Cavity[] = [], tierSeams = new Map<string, number>();
   const niches: PhotoNiche[] = [];
   const finishing = { front, metal, edgeMirrorPull: order.edgeMirrorPull, pushDrawer: order.pushDrawer, pushFlap: order.pushFlap,
-    assumptions, photo, visualImage: layout.visualImage, niches, recessSizes };
+    assumptions, photo, visualImage: layout.visualImage, niches, recessSizes,
+    shelves:layout.accessories.filter(a=>a.kind==='shelf'),structuralShelves:new Set<string>() };
   const groups = bodies.map(body => makeBlocks(body, thickness, finishing, cavities, expected, tierSeams));
   settleTopTier(groups, bodies, inventory, [input.brief, ...clauses].join('\n'), assumptions, tierSeams);
   countClosings(groups, expected, cavities, assumptions, order.pushDrawer && order.pushFlap);
-  completeFittings(cavities, expected, assumptions);
-  const niche = furnishPhotoNiches(layout, niches, { veneer: photoStock.veneeredOpen ? veneer : undefined, board,
+  const structuralShelves=groups.flat().flatMap(block=>block.bays.flatMap(bay=>bay.zones))
+    .filter(section=>section.upperDivider==='shoe-shelf').length;
+  completeFittings(cavities,{...expected,shelves:expected.shelves===undefined?undefined:Math.max(0,expected.shelves-structuralShelves)},assumptions);
+  const accessoryLayout={...layout,accessories:layout.accessories.filter(a=>!finishing.structuralShelves.has(a.id))};
+  const wallMaterial = layout.finishes?.wall ? resolveMaterial(layout.finishes.wall, ['board', 'front'], board, assumptions) : undefined;
+  const niche = furnishPhotoNiches(accessoryLayout, niches, { veneer: photoStock.veneeredOpen ? veneer : undefined, board,
+    wallMaterial,
     back: order.backMaterial ?? 'back-hdf', metal: photoStock.veneeredOpen ? 'metal-bronze-satin' : metal, lightKelvin: photoHardware.lightKelvin, assumptions,
     brief: [input.brief,input.requestText].filter(Boolean).join('\n') });
   if (photoHardware.lightKelvin !== undefined && !niche.lights) unresolved.push('Монтажное место подсветки по исходному виду не определено.');
-  const rest = layout.accessories.flatMap(item => {
+  const rest = accessoryLayout.accessories.flatMap(item => {
     if (niche.consumed.has(item.id)) return [];
     if (item.kind === 'light' || item.kind === 'seat') { unresolved.push('Нет однозначной опоры для элемента «' + item.id + '».'); return []; }
     return [{ ...item, parentId: niche.consumed.get(item.parentId) ?? item.parentId }];
@@ -1343,11 +1429,13 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
         (i > 0 && !close(b.x!, blocks[i - 1].x! + blocks[i - 1].width)))) return [];
     return [{ id: bodies[index].id + '-plinth', name: 'Общий цоколь · ' + first.name.slice(0, 120), blockIds: blocks.map(b => b.id) }];
   });
-  const params: Composition = { name, finishes: { boardMaterial: board, frontMaterial: front, exteriorMaterial, plinthMaterial: verifiedExterior },
+  const params: Composition = { name, finishes: { boardMaterial: board, frontMaterial: front, exteriorMaterial, plinthMaterial: verifiedExterior,
+    edgeMaterial: finishEdge(board) },
     blocks: groups.flat(), wallPanels: [...wallPanels, ...niche.wallPanels], sharedPlinths, assumptions: [...assumptions] };
   // The fast path has already applied the common stock to each planned facade and certified its local exceptions.
   const result = buildStorageComposition(applyStorageOrder(params, { ...order, frontMaterial: undefined, pushDrawer: false, pushFlap: false }));
-  const panels = cutFastWallPanels(result.spec.panels, cuts).flatMap(panel => niche.panelReplacements.get(panel.id) ?? [panel]);
+  const panels = cutFastWallPanels(result.spec.panels, cuts).flatMap(panel => niche.panelReplacements.get(panel.id) ?? [panel])
+    .map(panel=>niche.roundSockets.has(panel.id)?cutRoundNicheSockets(panel,niche.roundSockets.get(panel.id)!):panel);
   let spec = recordStorageHardware({ ...result.spec, panels: [...panels, ...loose],
     solids: [...(result.spec.solids ?? []), ...niche.solids],
     groups: result.spec.groups?.map(group => niche.groupOwners.has(group.id) ? { ...group, moduleId: niche.groupOwners.get(group.id) } : group) }, order);
@@ -1362,14 +1450,19 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
     if (!motion) return group;
     return { ...group, properties: { ...group.properties, PERO_MECHANISM_TYPE: motion } };
   });
-  if (layout.finishes?.grain === 'horizontal') {
-    const revisions = spec.panels.flatMap(part => {
-      const texture = material(part.materialId).texture;
-      return part.role === 'front' && part.plane !== 'xz' && texture ? [{ action: 'setAppearance' as const,
-        target: { kind: 'part' as const, id: part.id + '/panel' }, texture: { ...texture, rotationDeg: 90 } }] : [];
-    });
-    if (revisions.length) spec.objectEdits = [...(spec.objectEdits ?? []), ...revisions];
-  }
+  const publishedGrain = layout.finishes?.grain;
+  const revisions = spec.panels.flatMap(part => {
+    const facade = part.role === 'front' || part.role === 'drawer-front' ||
+      part.role === 'fixed-fascia' && /-fixed-band-\d+$/u.test(part.id);
+    const across = publishedGrain === 'horizontal' && part.role === 'front' ||
+      photo && facade && part.plane === 'xy' && part.materialId === 'board-wood-light-preview-16' &&
+        publishedGrain !== 'vertical' && part.uSize > part.vSize * 1.6;
+    const texture = across && part.plane !== 'xz' ? material(part.materialId).texture : undefined;
+    return texture ? [{
+      action: 'setAppearance' as const, target: { kind: 'part' as const, id: part.id + '/panel' }, texture: { ...texture, rotationDeg: 90 },
+    }] : [];
+  });
+  if (revisions.length) spec.objectEdits = [...(spec.objectEdits ?? []), ...revisions];
   const recessedCount = spec.panels.filter(panel => panel.milling?.some(operation => operation.id === 'finger-pull')).length;
   if (photoHardware.recessed && !recessedCount) unresolved.push('Положение фрезерованных захватов по исходному виду не определено.');
   const pushParts = new Set<string>();

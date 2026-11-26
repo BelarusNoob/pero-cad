@@ -2,6 +2,7 @@ import type { z } from 'zod';
 import { readConstructionInstructions } from './construction-evidence.js';
 import { roundedRect } from './contours.js';
 import type { FastPerception } from './fast-perception.js';
+import { mountRoundNicheLight, type RoundNicheSocket } from './fast-casework-niche-light.js';
 import { authoredPocketBounds, consolidatePocketObservations, requestsDistinctPocketOpenings, solvePocketOpenings, unconfirmedPocket } from './fast-casework-niche-opening.js';
 import { buildPocketLining, nichePartId, nichePosition, overlapOf, pocketFrontPlane, type NicheBox, type PocketSectionProof } from './fast-casework-niche-pocket.js';
 import { freeSolidSchema, material, modelError, type FreePanel, type Vec3, type WebSpec } from './spec.js';
@@ -57,7 +58,7 @@ function observedPocket(niche: PhotoNiche, selected: Accessory[], brief: string,
   const sharesLane=(a:Box,b:Box)=>Math.min(a[2],b[2])-Math.max(a[0],b[0])>=.60*Math.min(a[2]-a[0],b[2]-b[0]);
   const matches = selected.filter(item => item.kind === 'shelf' && item.projection !== 'projecting' &&
     seats.every(seat=>!sharesLane(item.bbox,seat.bbox)||item.bbox[3]<seat.bbox[1])).flatMap(shelf =>
-    selected.filter(item => item.kind === 'light' && shelf.bbox[1] > item.bbox[3] &&
+    selected.filter(item => item.kind === 'light' && item.fixture !== 'round-flush' && shelf.bbox[1] > item.bbox[3] &&
       Math.min(shelf.bbox[2], item.bbox[2]) - Math.max(shelf.bbox[0], item.bbox[0]) >= (shelf.bbox[2] - shelf.bbox[0]) * .6)
       .map(light => ({ shelf, light })));
   if (matches.length === 1) {
@@ -65,7 +66,8 @@ function observedPocket(niche: PhotoNiche, selected: Accessory[], brief: string,
     return {pocket:{id:shelf.id,shape:'inset',opening:[shelf.bbox[0],light.bbox[1],shelf.bbox[2],shelf.bbox[1]],evidence:'visual'},exactSill:true};
   }
   if (needVisibleSill) return;
-  const pairs = seats.flatMap(seat => selected.filter(item => item.kind === 'light' && item.bbox[3] < seat.bbox[1] && sharesLane(item.bbox,seat.bbox))
+  const pairs = seats.flatMap(seat => selected.filter(item => item.kind === 'light' && item.fixture !== 'round-flush' &&
+    item.bbox[3] < seat.bbox[1] && sharesLane(item.bbox,seat.bbox))
     .map(light=>({seat,light})));
   if(pairs.length!==1)return;
   const [{seat,light}]=pairs;
@@ -86,10 +88,11 @@ function seatFootprint(addon: Accessory, niche: PhotoNiche, hasPocket: boolean) 
 }
 
 export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[], options: {
-  veneer?: string; board: string; back: string; metal: string; lightKelvin?: number; assumptions: Set<string>; brief?: string;
+  veneer?: string; wallMaterial?:string; board: string; back: string; metal: string; lightKelvin?: number; assumptions: Set<string>; brief?: string;
 }) {
   const wallPanels: Wall[] = [], solids: NonNullable<WebSpec['solids']> = [];
   const panelReplacements = new Map<string, FreePanel[]>();
+  const roundSockets = new Map<string, RoundNicheSocket[]>();
   const sections: PocketSectionProof[] = [];
   const consumed = new Map<string, string>(), groupOwners = new Map<string, string>();
   const byId = new Map(layout.accessories.map(addon => [addon.id, addon]));
@@ -160,14 +163,14 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
     // A literal LED requirement can be assigned without ambiguity when there is a single niche.
     const useDefaultLight = options.lightKelvin !== undefined && !lightObserved && niches.length === 1;
     if (!selected.length && !options.veneer && !useDefaultLight && !readingsForNiche.length) continue;
-    const wallMaterial = options.veneer ?? options.board;
+    const wallMaterial = options.wallMaterial ?? options.veneer ?? options.board;
     const t = material(wallMaterial).thickness;
     const rearFace = round(body.depth - material(options.back).thickness - t);
     const seats = new Map(selected.filter(item=>item.kind==='seat').flatMap(item=>{
       const placed=seatFootprint(item,niche,Boolean(readingsForNiche.length));
       return placed ? [[item.id,placed] as const] : [];
     }));
-    const markers = selected.flatMap(item=>item.kind==='shelf'||item.kind==='light' ? [{kind:item.kind,
+    const markers = selected.flatMap(item=>item.kind==='shelf'||item.kind==='light'&&item.fixture!=='round-flush' ? [{kind:item.kind,
       bounds:shapeOnOwner(item.bbox,body),pocketId:item.pocketId,projecting:item.projection==='projecting'}] : []);
     const scoped = layout.blocks.length === 1 && pocketPlans.size <= 1 && (!inferred || niches.length === 1);
     const exact = [...new Set(readingsForNiche.flatMap(({pocket}) =>
@@ -298,7 +301,17 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
         if (addon.depthMm === undefined) options.assumptions.add('Глубина полки открытой ниши принята по доступному проёму и требует сверки.');
       } else if (addon.kind === 'light') {
         const kelvin = options.lightKelvin ?? 3000;
-        if (!pocket || !lightInPocket(addon.id,kelvin,pocket.bounds,l,r)) {
+        if(addon.fixture==='round-flush'){
+          if((addon.count??1)!==1)throw modelError('MODEL_INVALID','Для каждого круглого светильника требуется отдельный центр.');
+          const existing=roundSockets.get(support.id)??[];
+          const mounted=mountRoundNicheLight({id:addon.id,groupId,frame:body,cover:support===rear&&pocket?pocket.bounds:inside,observed:shape,
+            face:support===rear?rearFace:wallZ,stock:t,kelvin,diameterMm:addon.widthMm,pattern:addon.lightPattern,existing});
+          existing.push(mounted.socket);
+          roundSockets.set(support.id,existing);
+          solids.push(...mounted.solids);
+          lights++;
+          options.assumptions.add('Круглые светильники показаны заподлицо под прозрачными накладками. Монтажный диаметр и артикул требуют сверки.');
+        } else if (!pocket || !lightInPocket(addon.id,kelvin,pocket.bounds,l,r)) {
           add(addon.id, `Встроенный LED ${kelvin} K`, 'lighting', 'component-light-diffuser', l,
             clamp(y, inside.bottom + 12, inside.top - 8), 12, w, 8);
           lights++;
@@ -334,5 +347,5 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
     if (asksPocket(brief)) options.assumptions.add(unconfirmedPocket);
   }
   if (lights && options.lightKelvin === undefined) options.assumptions.add('Для наблюдаемой подсветки показан тёплый свет 3000 K; цветовая температура уточняется.');
-  return { wallPanels, solids, consumed, groupOwners, lights, panelReplacements, sections };
+  return { wallPanels, solids, consumed, groupOwners, lights, panelReplacements, roundSockets, sections };
 }

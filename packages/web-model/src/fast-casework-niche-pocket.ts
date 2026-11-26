@@ -150,6 +150,7 @@ export function verifyPocketSections(scene: Scene, sections: PocketSectionProof[
   if (!sections.length) return;
   const panels = new Map(scene.panels.map(part=>[part.id,part]));
   const solids = new Map((scene.solids ?? []).map(part=>[part.id,part]));
+  const stocks = new Map(scene.materials.map(material=>[material.id,material.baseMaterialId??material.id]));
   const fail = (reason: string): never => { throw modelError('MODEL_INVALID', 'Ниша — ' + reason); };
   for (const section of sections) {
     const { owner, moduleId, frontFace, rearFace, thickness, materialId } = section;
@@ -161,7 +162,10 @@ export function verifyPocketSections(scene: Scene, sections: PocketSectionProof[
     function onPlane(ids: string[], from: number, to: number) {
       return ids.map(id=>{
         const panel = panels.get(id);
-        if (!panel || panel.materialId !== materialId || panel.moduleId !== moduleId) return fail('не найдена облицовка или нарушен её материал.');
+        if (!panel) return fail('не найдена деталь облицовки «'+id+'».');
+        if (stocks.get(panel.materialId) !== materialId || panel.moduleId !== moduleId)
+          return fail('у детали «'+id+'» нарушено назначение облицовки ('+panel.materialId+', '+panel.moduleId+
+            ' вместо '+materialId+', '+moduleId+').');
         const box=local(panel);
         if (!nearly(box.min[2],from)||!nearly(box.max[2],to)) return fail('облицовка и откосы не совпадают по плоскостям.');
         return {panel,box};

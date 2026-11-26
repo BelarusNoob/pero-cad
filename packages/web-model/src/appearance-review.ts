@@ -11,7 +11,7 @@ import type { Scene } from './spec.js';
 
 type Proposal = Extract<WebTurnResult, { kind: 'propose' }>;
 type Detail = { image: number; bytes: Buffer };
-type Options = { detail?: Detail; validate?: (proposal: Proposal) => Proposal };
+type Options = { detail?: Detail; validate?: (proposal: Proposal) => Proposal; existing?: 'whole-product' | 'verify-only' };
 const visualSource = '(?:фото(?:графи\\p{L}*)?|сним(?:ок|к\\p{L}*)|изображени\\p{L}*|картинк\\p{L}*|рендер\\p{L}*|визуализаци\\p{L}*|референс\\p{L}*)';
 const sameAppearance = new RegExp(`(?:как\\s+на|точно\\s+по|(?:повтори|воссоздай|исправь|сделай)\\p{L}*[^.?!;\\n]{0,55}\\s+по)\\s+(?:(?:этом|этому|этой|данн\\p{L}*|нов\\p{L}*|свеж\\p{L}*|приложенн\\p{L}*|целев\\p{L}*|\\d+[-–]?(?:м|му|ом))\\s+){0,2}${visualSource}`, 'iu');
 const targetDesignation = new RegExp(`целев\\p{L}*\\s+${visualSource}|(?:внешн\\p{L}*\\s+вид|отделк\\p{L}*|цвет\\s+фасад\\p{L}*)[^.?!;\\n]{0,45}\\s+(?:по|с|как\\s+на)\\s+(?:этому\\s+)?${visualSource}`, 'iu');
@@ -36,6 +36,19 @@ export function appearanceTargets(input: Pick<WebTurnInput, 'text' | 'images'>, 
 
 export class AppearanceReviewError extends Error {
   readonly code = 'MODEL_INVALID';
+}
+
+/** Existing work is reviewed as a whole only when the current turn authorizes it. */
+export function requestsWholeAppearance(input: Pick<WebTurnInput,'current'|'text'|'images'>):boolean {
+  if (!input.current || !appearanceTargets(input,[]).length) return false;
+  const text=input.text.toLocaleLowerCase('ru').replaceAll('ё','е');
+  if (/(?<!\p{L})(?:только|исключительно|кроме|за исключением)(?!\p{L})/u.test(text)) return false;
+  if (/(?:всю|весь|все|полностью|целиком)\s+(?:(?:текущ\p{L}*|существующ\p{L}*|наш\p{L}*)\s+)?(?:модел|издели|шкаф|проект|кухн|внешн)[\p{L}]*/u.test(text))
+    return !/(?:не|без)\s+(?:передел\p{L}*|измен\p{L}*|пересоб\p{L}*)\s+(?:весь|всю|все|целиком|полностью)/u.test(text);
+  if (input.current.modules.length + (input.current.assemblies?.length??0) + input.current.panels.length + (input.current.solids?.length??0)>1)
+    return false;
+  return /(?:исправь|приведи|подгони|сделай)\s+(?:(?:внешн\p{L}*\s+вид)\s+)?(?:шкаф|пенал|тумб|комод|стол|консол|стеллаж|модел|издели)\p{L}*(?!\p{L})/u.test(text)&&
+    !/(?:ручк|рукоят|фасад|створк|полк|ящик|кромк|светильн|подсвет|петл|контур|торец|боковин|креплен|присадк)\p{L}*/u.test(text);
 }
 
 export function targetPictures(input: Pick<WebTurnInput, 'images'>, ids: readonly number[]) {
@@ -111,9 +124,10 @@ function sceneEvidence(scene: Scene) {
 export async function verifyAndCorrectAppearance(
   input: WebTurnInput, notes: readonly SourceNote[], ctx: StepContext, candidate: Proposal, options: Options = {},
 ): Promise<Proposal> {
+  if (input.current && !options.existing) return candidate;
   const targets = appearanceTargets(input, notes);
   if (!targets.length) return candidate;
-  const brief = userBrief(input);
+  const brief = input.current ? input.text : userBrief(input);
   const captions = notesText(notes.filter(note => targets.includes(note.image)));
   let result = candidate;
   for (let attempt = 0; attempt < 2; attempt++) {
@@ -163,6 +177,10 @@ export async function verifyAndCorrectAppearance(
       differences.map(issue => 'Изображение №' + image + ' · ' + issue.observation + ' · Правка — ' + issue.correction));
     if (!issues.length) {
       ctx.report?.({ stage: 'review', title: 'Целевые изображения сверены с итоговой моделью' });
+      return result;
+    }
+    if (options.existing==='verify-only') {
+      ctx.report?.({stage:'review',title:'Сверка выявила различия с контрольным видом'});
       return result;
     }
     if (attempt === 1) throw new AppearanceReviewError('После правки осталось визуальное расхождение. ' + issues[0].slice(0, 220));

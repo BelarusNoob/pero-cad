@@ -278,6 +278,17 @@ fn index_materials(materials: &[Material]) -> Result<HashMap<&str, &Material>, S
     for material in materials {
         text_value(&material.id, "material ID")?;
         text_value(&material.name, "material name")?;
+        if let Some(product) = &material.product {
+            text_value(&product.manufacturer, "material manufacturer")?;
+            text_value(&product.article, "material article")?;
+            text_value(&product.decor, "material decor")?;
+            if let Some(collection) = &product.collection {
+                text_value(collection, "material collection")?;
+            }
+            if let Some(source) = &product.source {
+                text_value(source, "material source")?;
+            }
+        }
         if !material
             .color
             .strip_prefix('#')
@@ -959,6 +970,29 @@ fn material_params(identity: (&str, &str), material: &Material, extra: &[(&str, 
         ("PERO_MATERIAL_COLOR", material.color.as_str()),
     ];
     values.extend_from_slice(extra);
+    if let Some(product) = &material.product {
+        values.push(("PERO_MATERIAL_MANUFACTURER", &product.manufacturer));
+        values.push(("PERO_MATERIAL_ARTICLE", &product.article));
+        values.push(("PERO_MATERIAL_DECOR", &product.decor));
+        if let Some(collection) = &product.collection {
+            values.push(("PERO_MATERIAL_COLLECTION", collection));
+        }
+        if let Some(source) = &product.source {
+            values.push(("PERO_MATERIAL_SOURCE", source));
+        }
+    }
+    if let Some(estimated) = material.appearance_estimate {
+        values.push((
+            "PERO_MATERIAL_APPEARANCE_ESTIMATED",
+            if estimated { "true" } else { "false" },
+        ));
+    }
+    if let Some(estimated) = material.thickness_estimate {
+        values.push((
+            "PERO_MATERIAL_THICKNESS_ESTIMATED",
+            if estimated { "true" } else { "false" },
+        ));
+    }
     if let Some(base) = &material.base_material_id {
         values.push(("PERO_MATERIAL_BASE_ID", base));
         values.push(("PERO_MATERIAL_BASE_NAME", &material.name));

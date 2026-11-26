@@ -3,6 +3,8 @@ import { rotateY, transformedAabb, yawMatrix } from '@bazis/geometry';
 import { z } from 'zod';
 import { axes, rectangle, transformPath } from './contours.js';
 import { edgeFingerPull, topFingerGrip, topFingerGripDefaults } from './edge-recess.js';
+import { tonalPullDimensions, tonalPullMaterial, tonalPullSection } from './facade-tonal-profile.js';
+import { multiplyRotation } from './frames.js';
 import { compileScene } from './scene.js';
 import { material, modelError, moduleSchema, webSpecSchema, type Frame, type FreePanel, type Module, type Plane,
   type Milling, type Segment, type Vec2, type Vec3, type WebSpec } from './spec.js';
@@ -31,7 +33,7 @@ const facePull = z.object({
   side: z.enum(['free', 'left', 'right', 'center']).default('free'),
   openEdge: z.enum(['left', 'right', 'top', 'bottom', 'free']).optional()
     .describe('Открыть фрезеровку к этому торцу. free выбирает свободный край напротив петли или верх горизонтального захвата.'),
-  profile: z.literal('top-j').optional().describe('Обратный захват с доступом через верхний зазор ящика. Фрезеровка со стороны задней пласти.'),
+  profile: z.enum(['top-j','tonal-profile']).optional().describe('Обратный вырез ящика либо накладной профиль в тон фасада.'),
   bottomOffset: z.number().finite().nonnegative().optional().describe('Отступ нижнего края вертикальной ручки от низа отдельного фасада, мм.'),
   edgeOffset: z.number().finite().nonnegative().optional().describe('Отступ ручки от выбранной кромки фасада, мм.'),
   estimatedDimensions: z.array(z.enum(['length', 'width', 'depth'])).max(3).optional()
@@ -41,13 +43,16 @@ const facePull = z.object({
 const drawerInset = z.number().finite().min(0).max(300);
 const drawerSideInset = z.number().finite().min(0).max(4000);
 const front = z.object({
-  kind: z.enum(['open', 'doors', 'mirror', 'flap', 'drawers']),
+  kind: z.enum(['open', 'doors', 'mirror', 'flap', 'drawers', 'fixed']),
   count: count(12).optional().describe('Количество равных створок или ящиков в зоне. Для откидных створок — число независимых фасадов в горизонтальном ряду.'),
+  fixedHeights: z.array(mm).min(2).max(12).optional()
+    .describe('Высоты неподвижных горизонтальных накладок снизу вверх вместе с зазорами. Сумма равна высоте закрытой зоны.'),
   drawerHeights: z.array(mm).min(2).max(12).optional().describe('Высоты соседних ярусов ящиков снизу вверх, включая фасадные зазоры. Сумма равна высоте зоны.'),
   drawerPulls: z.array(facePull.nullable()).min(1).max(12).optional().describe('Захваты отдельных ящиков снизу вверх. null означает отсутствие захвата.'),
   drawerFrame: z.object({ left: drawerSideInset, right: drawerSideInset, bottom: drawerInset, top: drawerInset }).strict().optional()
     .describe('Ширины неподвижного обрамления всего вертикального ряда; ноль на стороне без обрамления.'),
   materialId: id.optional().describe('Материал фасада; для зеркальной двери — материал несущей плиты под стеклом.'),
+  edgeMaterialId: id.optional().describe('Кромка для этой отделки фасада.'),
   mirrorMaterialId: id.optional().describe('Материал зеркального стекла только для kind=mirror.'),
   hinge: z.enum(['top', 'bottom']).optional().describe('Горизонтальная ось откидной створки. По умолчанию снизу.'),
   boxMaterialId: id.optional(), bottomMaterialId: id.optional(),
@@ -63,6 +68,7 @@ const zone = z.object({
   id, name: caption,
   height: mm.describe('Высота зоны до указанной размерной плоскости верхней перегородки, мм.'),
   upperDatum: z.enum(['center','top','bottom']).optional().describe('Для внутренней горизонтальной перегородки: верхняя/нижняя поверхность или ось, до которой подписана высота зоны. По умолчанию center.'),
+  upperDivider: z.literal('shoe-shelf').optional().describe('Верхняя перегородка разделяет две открытые обувные ячейки и служит единственной обувной полкой.'),
   shelves: z.union([z.number().int().min(0).max(40), z.array(mm).max(40)]).default(0)
     .describe('Количество равномерных полок или высоты нижних плоскостей полок от низа зоны. Перегородки между зонами в это число не включаются.'),
   front: front.optional(),
@@ -250,7 +256,14 @@ function mountPull(parts: Parts, frame: Placement, groupId: string, handle: z.in
   material(handle.materialId);
   const vertical = handle.orientation === 'vertical';
   const spanX = outer.right - outer.left, spanY = outer.top - outer.bottom;
-  const width = handle.width ?? 16, projection = handle.projection ?? 22;
+  const tonal=handle.profile==='tonal-profile', estimate=new Set(handle.estimatedDimensions);
+  const nominalWidth=handle.width ?? (tonal?tonalPullDimensions.width:16);
+  const width=tonal&&estimate.has('width')?Math.max(tonalPullDimensions.width,nominalWidth):nominalWidth;
+  const nominalProjection=handle.projection??22, projection=tonal&&estimate.has('depth')?
+    Math.max(tonalPullDimensions.projection,nominalProjection):nominalProjection;
+  if(tonal&&(!vertical||handle.side==='center'||width<tonalPullDimensions.width-EPS||
+      projection-tonalPullDimensions.flange<tonalPullDimensions.clearDepth-EPS))
+    fail(frame.name,'для тонального профиля нужен вертикальный край, ширина от 12 мм и свободный ход пальцев 18 мм. Уточните ширину или вылет ручки.');
   const w = vertical ? width : handle.length, h = vertical ? handle.length : width;
   if (w + 2 > spanX || h + 2 > spanY) fail(frame.name, 'ручка не помещается на фасаде.');
   const atRight = handle.side === 'free' ? !hingeRight : handle.side === 'right';
@@ -260,6 +273,15 @@ function mountPull(parts: Parts, frame: Placement, groupId: string, handle: z.in
     !vertical && handle.kind === 'edge' ? outer.top - h - 1 : outer.bottom + (spanY - h) / 2;
   if (x<outer.left-EPS || x+w>outer.right+EPS || y<outer.bottom-EPS || y+h>outer.top+EPS)
     fail(frame.name,'привязка ручки выходит за границу её фасада.');
+  if(tonal){
+    const anchor=position(frame,[x,y,faceZ]),id=key(groupId,'pull','bar');
+    const turn=Math.SQRT1_2;
+    parts.solids.push({id,name:'Профильная ручка в тон фасада',groupId,role:'handle',materialId:tonalPullMaterial,
+      ...(handle.sku&&{sku:handle.sku}),x:anchor[0],y:anchor[1],z:anchor[2],
+      rotation:multiplyRotation(rotation(frame.yaw),[-turn,0,0,turn]),
+      geometry:{kind:'extrusion',height:h,contours:[tonalPullSection(width,projection,atRight)]}});
+    return [id+'/solid'];
+  }
   const ids: string[] = [];
   const add = (suffix: string, role: string, origin: Vec3, width: number, height: number, depth: number) => {
     const [x, y, z] = position(frame, origin), id = key(groupId, 'pull', suffix);
@@ -445,15 +467,41 @@ function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, pa
   const front = section.front;
   if (!front) return;
   if (front.pull?.openEdge && front.pull.kind !== 'recessed') fail(section.name, 'открытый к торцу паз задаётся только для фрезерованного захвата.');
-  if (front.pull?.profile && front.kind !== 'drawers') fail(section.name, 'обратный верхний захват применяется только к фасаду ящика.');
+  if (front.pull?.profile==='top-j' && front.kind !== 'drawers') fail(section.name, 'обратный верхний захват применяется только к фасаду ящика.');
+  if (front.pull?.profile==='tonal-profile' && front.pull.kind!=='bar')
+    fail(section.name,'накладной профиль в тон требует отдельной фасадной ручки.');
   if ((front.drawerHeights || front.drawerFrame || front.drawerPulls) && front.kind !== 'drawers')
     fail(section.name, 'высоты ярусов и обрамление применяются только к выдвижным ящикам.');
+  if (front.fixedHeights && front.kind !== 'fixed')
+    fail(section.name, 'высоты неподвижных накладок применяются только к глухой облицовке.');
   if (front.kind === 'open') {
     if (front.count !== undefined || front.hinge || front.pull)
       fail(section.name, 'открытый проём не содержит створок и ручек.');
     return;
   }
   const quantity = faceCount(front, section.name), layers = leafLayers(front, cabinet.frontMaterial);
+  if (front.kind === 'fixed') {
+    if (front.pull || front.travel || front.hinge)
+      fail(section.name, 'глухие накладки не содержат ручек и механизмов движения.');
+    const { frame, frontSpace } = cabinet, layer = layers[0], edge=front.edgeMaterialId??cabinet.edge;
+    const height = outer.top - outer.bottom;
+    const bands = front.fixedHeights ?? Array.from({length:quantity},()=>height/quantity);
+    if (bands.length !== quantity || Math.abs(bands.reduce((total,h)=>total+h,0)-height)>EPS || bands.some(h=>h<=2*FACE_GAP+EPS))
+      fail(section.name, 'размеры неподвижных накладок не сходятся с высотой отсека.');
+    const group = key(partId, 'fixed-bands');
+    parts.groups.push({ id:group, name:'Неподвижные накладки', moduleId:frame.id });
+    let y = outer.bottom;
+    for (const [i, h] of bands.entries()) {
+      panel(parts, frame, group, {
+        id:key(partId,'fixed-band',String(i+1)), name:'Неподвижная отделочная панель '+(i+1), role:'fixed-fascia',
+        materialId:layer.materialId, normal:2, edge,
+        from:[outer.left+FACE_GAP,y+FACE_GAP,cabinet.frontDatum??frontSpace-layer.depth],
+        size:[outer.right-outer.left-2*FACE_GAP,h-2*FACE_GAP,layer.depth],
+      });
+      y += h;
+    }
+    return;
+  }
   if (front.kind === 'drawers') {
     if ((typeof section.shelves === 'number' ? section.shelves : section.shelves.length) || section.rods?.length)
       fail(section.name, 'в объёме выдвижных коробок не должно быть полок или штанг.');
@@ -461,7 +509,7 @@ function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, pa
     return;
   }
   const span = (outer.right - outer.left) / quantity;
-  const { frame, edge, frontSpace } = cabinet;
+  const { frame, frontSpace } = cabinet, edge=front.edgeMaterialId??cabinet.edge;
   for (let i = 0; i < quantity; i++) {
     const id = key(partId, front.kind, String(i + 1));
     const name = (front.kind === 'mirror' ? 'Зеркальная створка' : front.kind === 'flap' ? 'Откидной фасад' : 'Распашная створка') +
@@ -484,7 +532,8 @@ function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, pa
     const flap = front.kind === 'flap', top = front.hinge === 'top';
     const pickedEdge = front.pull?.openEdge;
     const right = pickedEdge === 'left' ? true : pickedEdge === 'right' ? false : i % 2 !== 0 ||
-      quantity === 1 && !pickedEdge && front.pull?.kind === 'recessed' && front.pull.orientation === 'vertical' && front.pull.side === 'left';
+      quantity === 1 && !pickedEdge && (front.pull?.kind === 'recessed'||front.pull?.profile==='tonal-profile') &&
+        front.pull.orientation === 'vertical' && front.pull.side === 'left';
     const face = { left: x, right: x + w, bottom: y, top: y + h };
     moving.push(...mountPull(parts, frame, id, front.pull, face, stop, right));
     millPull(parts, moving[0], frame, front.pull, face, stop, right);
@@ -571,6 +620,9 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
     for (const [j, section] of b.zones.entries()) {
       const top = bottom + section.height, partId = key(id, 'bay', b.id, section.id);
       const internal=j<b.zones.length-1;
+      if (section.upperDivider && (!internal || covered || section.front?.kind && section.front.kind!=='open' ||
+          b.zones[j+1].front?.kind && b.zones[j+1].front?.kind!=='open'))
+        fail(section.name,'обувная полка должна разделять две открытые ячейки.');
       const dividerY=top-(section.upperDatum==='top' ? thickness : section.upperDatum==='bottom' ? 0 : half);
       const inside = {left:start,right:end,bottom:insideBottom,top:internal ? dividerY : top-(topTier ? 0 : thickness)};
       const nested=!!covered && section.front?.kind==='drawers';
@@ -583,9 +635,12 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
       composeZone(parts,nestedCabinet,groupId,partId,covered && !nested ? {...section,front:undefined} : section,
         bounds,inside,adjoining ? { ...bounds, top: frontSeam } : bounds);
       if (nested) insideMotions.push(...parts.motions.slice(beforeMotion));
-      if (internal)
-        addPartition(key(partId, 'divider'), b.name + ' · Межсекционная перегородка',
-          [start, dividerY, frontSpace], [end - start, thickness, clearDepth], 1);
+      if (section.upperDivider==='shoe-shelf') panel(parts,input,groupId,{
+        id:key(partId,'shoe-shelf'),name:'Обувная полка',role:'shelf',materialId:material,edge,normal:1,
+        from:[start,dividerY,frontSpace],size:[end-start,thickness,clearDepth],
+      });
+      else if (internal) addPartition(key(partId, 'divider'), b.name + ' · Межсекционная перегородка',
+        [start, dividerY, frontSpace], [end - start, thickness, clearDepth], 1);
       insideBottom=dividerY+thickness;
       bottom = top;
     }

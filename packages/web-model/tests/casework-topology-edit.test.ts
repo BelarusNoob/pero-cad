@@ -1,0 +1,144 @@
+import { expect, it } from 'vitest';
+import { readCaseworkTopologyFeedback } from '../src/casework-feedback.js';
+import { applyScopedCaseworkTopology } from '../src/casework-topology-edit.js';
+import { reconcilePhotoCaseworkLayout } from '../src/fast-casework-observation.js';
+import { asCaseworkPhotoObservation, readPhotoDimensions } from '../src/photo-dimension-perception.js';
+import type { FastPerception } from '../src/fast-perception.js';
+
+const feedback = 'Планки-ручки и обувную полку исправь по фото. Два выдвижных ящика, которые ты сделал — это неподвижные панели. ' +
+  'Сверзу справа нависает планка, хотя там отдельное отделение с дверцей. Два крючка на самом деле встроенные светильники под стеклом.';
+function source():FastPerception {
+  return { visualImage:1,sources:[{image:1,role:'appearance'}],blocks:[{id:'body',kind:'cabinet',bbox:[70,35,930,970],
+    dimensions:{widthMm:1000,heightMm:2100,depthMm:490}, mounting:{support:'plinth',evidence:'brief'},faces:[
+      {kind:'door',bbox:[70,35,310,970],finish:'front-enamel-ivory'},
+      {kind:'door',bbox:[310,35,570,970],finish:'front-enamel-ivory'},
+      {kind:'open',bbox:[570,35,930,230]},
+      {kind:'open',bbox:[570,230,930,620]},
+      {kind:'drawer',bbox:[570,620,930,710]},
+      {kind:'drawer',bbox:[570,710,930,805]},
+      {kind:'open',bbox:[570,805,930,870]},
+      {kind:'open',bbox:[570,870,930,970]},
+    ]}],accessories:[
+      {id:'old-hook-up',parentId:'body',kind:'hooks',bbox:[800,347,831,370]},
+      {id:'old-hook-low',parentId:'body',kind:'hooks',bbox:[800,392,831,413]},
+      {id:'old-wide-light',parentId:'body',kind:'light',bbox:[790,342,825,410],count:2},
+      {id:'shoe-old',parentId:'body',kind:'shelf',bbox:[570,869,930,872]},
+      {id:'niche-floor',parentId:'body',kind:'shelf',bbox:[570,618,930,622]},
+    ]};
+}
+
+it('разбирает независимые уточнения ролей вместе с количеством и неоднозначным словом о верхе',()=>{
+  expect(readCaseworkTopologyFeedback(feedback)).toEqual({
+    fronts:[{from:'drawer',to:'fixed',count:2,position:{}},{from:'open',to:'door',count:undefined,position:{x:'right',y:'top'},replaceOverhang:true}],
+    fixtures:[{from:'hooks',to:'light',count:2,position:{}}],shoe:true,
+  });
+  expect(readCaseworkTopologyFeedback('Не заменяй два ящика на глухие панели. Дверцы и крючки оставь.')).toEqual({fronts:[],fixtures:[],shoe:false});
+  expect(readCaseworkTopologyFeedback('Сверху справа должно быть закрытое отделение с дверцей.').fronts[0]).not.toHaveProperty('replaceOverhang');
+});
+
+it('переносит только заявленные роли, ручки и полку, сохраняя размеры и положение старых дверей',()=>{
+  const old=source(), evidence=source(), first=evidence.blocks[0].faces[0], second=evidence.blocks[0].faces[1];
+  first.pull={kind:'bar',form:'projecting',sameFinish:true,bbox:[298,636,310,966]};
+  second.pull={kind:'bar',form:'projecting',sameFinish:true,bbox:[310,636,322,966]};
+  evidence.blocks[0].faces.push({kind:'door',bbox:[70,35,310,233],finish:'front-graphite'});
+  evidence.blocks[0].dimensions={widthMm:920,heightMm:1850,depthMm:400};
+  evidence.accessories.push({id:'suggestion',parentId:'body',kind:'shelf',bbox:[570,881,930,884],use:'shoe'});
+  const result=applyScopedCaseworkTopology(old,readCaseworkTopologyFeedback(feedback),true,feedback,undefined,evidence);
+  if(!('layout' in result))throw Error(result.unresolved);
+  const [closed]=result.layout.blocks;
+  expect(closed.dimensions).toEqual(old.blocks[0].dimensions);
+  expect(closed.mounting).toEqual(old.blocks[0].mounting);
+  expect(closed.faces.filter(f=>f.kind==='door')).toHaveLength(3);
+  expect(closed.faces.filter(f=>f.kind==='drawer')).toHaveLength(0);
+  expect(closed.faces.filter(f=>f.kind==='fixed')).toHaveLength(2);
+  expect(closed.faces.slice(0,2).map(f=>[f.bbox,f.finish])).toEqual(old.blocks[0].faces.slice(0,2).map(f=>[f.bbox,f.finish]));
+  expect(result.targets.pulls).toEqual(old.blocks[0].faces.slice(0,2).map(f=>f.bbox));
+  expect(result.targets.fixtures[0].oldIds).toEqual(['old-hook-up','old-hook-low','old-wide-light']);
+  expect(result.layout.accessories.filter(a=>a.kind==='light').map(a=>[a.fixture,a.projection])).toEqual([['round-flush','flush'],['round-flush','flush']]);
+  expect(result.layout.accessories.filter(a=>a.use==='shoe')).toHaveLength(1);
+  expect(result.layout.accessories.find(a=>a.id==='niche-floor')).toEqual(old.accessories.at(-1));
+  expect(result.layout.confirmedCounts).toEqual({drawers:0,doors:3,hooks:0});
+  expect(()=>reconcilePhotoCaseworkLayout(result.layout,feedback)).not.toThrow();
+  expect(old.blocks[0].faces.filter(f=>f.kind==='drawer')).toHaveLength(2);
+  const repeat=applyScopedCaseworkTopology(result.layout,readCaseworkTopologyFeedback(feedback),true,feedback,undefined,evidence);
+  expect('targets' in repeat&&Object.values(repeat.targets).every(items=>items.length===0)).toBe(true);
+});
+
+it('выделяет самостоятельную операцию, которую нельзя пропустить в составной поправке',()=>{
+  const extra=readCaseworkTopologyFeedback(feedback+' А ещё замени материал обувной полки и просверли отверстие справа.');
+  expect(extra.fronts).toHaveLength(2);
+  expect(extra.fixtures).toHaveLength(1);
+  expect(extra.unhandled).toEqual(['а еще замени материал обувной полки','просверли отверстие справа']);
+  const cut=readCaseworkTopologyFeedback('Укороти обувную полку в правой секции. Два крючка на самом деле светильники.');
+  expect(cut.shoeAddress?.position.x).toBe('right');
+  expect(cut.unhandled).toEqual(['укороти обувную полку в правой секции']);
+});
+
+it('уточняет адрес неполной команды, не превращая всю нишу в дверное отделение',()=>{
+  const old=source();
+  const vague=readCaseworkTopologyFeedback('Справа должно быть закрытое отделение с дверцей.');
+  expect(applyScopedCaseworkTopology(old,vague,false,'')).toHaveProperty('unresolved');
+  expect(old.blocks[0].faces.filter(part=>part.kind==='open')).toHaveLength(4);
+});
+
+it('привязывает новую ручку только к указанной верхней левой створке в составной правке',()=>{
+  const old=source(), [block]=old.blocks;
+  const left={...block.faces[0],bbox:[70,35,310,230] as typeof block.bbox};
+  block.faces[0].bbox=[70,230,310,970];block.faces.push(left);
+  const read=structuredClone(old);
+  for(const face of read.blocks[0].faces.filter(f=>f.kind==='door')){
+    face.pull={kind:'bar',form:'projecting',sameFinish:true,bbox:[face.bbox[2]-13,face.bbox[1]+40,face.bbox[2]-3,face.bbox[1]+90]};
+  }
+  const text='Исправь ручку по фото только у верхней левой дверцы. Два крючка на самом деле встроенные светильники.';
+  const demand=readCaseworkTopologyFeedback(text);
+  expect(demand.pullAddress).toMatchObject({position:{x:'left',y:'top'},face:'door',single:true});
+  const result=applyScopedCaseworkTopology(old,demand,true,text,undefined,read);
+  if(!('layout' in result))throw Error(result.unresolved);
+  expect(result.targets.pulls).toEqual([left.bbox]);
+  expect(result.layout.blocks[0].faces.filter(face=>face.pull).map(face=>face.bbox)).toEqual([left.bbox]);
+  expect(result.targets.fixtures[0].count).toBe(2);
+});
+
+it('не меняет общий профиль пары и не выбирает неизвестный ящик наугад',()=>{
+  const old=source(), [block]=old.blocks;
+  block.faces.splice(0,2,{kind:'door',count:2,repeat:'x',bbox:[70,35,570,960]});
+  for(const text of ['Поправь ручку только у правой створки по фото. Два крючка на самом деле светильники.',
+    'Поправь ручку только у одного ящика. Два крючка на самом деле светильники.']){
+    const demand=readCaseworkTopologyFeedback(text);
+    expect(demand.pullAddress).toBeDefined();
+    expect(applyScopedCaseworkTopology(old,demand,true,text)).toMatchObject({addressed:true});
+  }
+  expect(old.accessories.filter(a=>a.kind==='hooks')).toHaveLength(2);
+});
+
+it('сверяет обувную полку в своей секции, оставляя вторую секцию с её открытыми ячейками',()=>{
+  const old=source(),[block]=old.blocks;
+  block.faces[0].bbox=[70,35,310,650];
+  const opposite=block.faces.push({kind:'fixed',bbox:[70,650,310,805]},
+    {kind:'open',bbox:[70,805,310,875]},{kind:'open',bbox:[70,875,310,970]})-3;
+  old.accessories.push({id:'left-shoe',parentId:'body',kind:'shelf',use:'shoe',bbox:[70,874,310,877]});
+  const read=structuredClone(old);
+  read.accessories.push({id:'right-shoe',parentId:'body',kind:'shelf',use:'shoe',bbox:[570,884,930,888]});
+  const text='Исправь обувную полку по фото только в правой секции. Два ящика на самом деле неподвижные панели.';
+  const demand=readCaseworkTopologyFeedback(text);
+  const result=applyScopedCaseworkTopology(old,demand,false,text,undefined,read);
+  if(!('layout' in result))throw Error(result.unresolved);
+  expect(result.targets.shoe.map(item=>item.id)).toEqual(['shoe-old']);
+  expect(result.layout.blocks[0].faces.slice(opposite,opposite+3)).toEqual(block.faces.slice(opposite,opposite+3));
+  expect(result.layout.accessories.find(item=>item.id==='left-shoe')).toEqual(old.accessories.find(item=>item.id==='left-shoe'));
+});
+
+it('принимает физические масштабы исходника, неподвижную панель и отдельную круглую линзу с одного кадра',()=>{
+  const sizes=[{width:1200,height:1600}];
+  const read=readPhotoDimensions({role:'assistant',content:JSON.stringify({kind:'cabinet',subject:'Шкаф',sources:[{image:1,role:'appearance'}],
+    overview:{image:1,quad:[[100,80],[1020,80],[1020,1480],[100,1480]],framing:'full',pose:'front'},
+    cabinet:{faces:[{kind:'door',bbox:[100,80,530,1480],pull:{kind:'bar',form:'projecting',sameFinish:true,bbox:[509,971,524,1470]}},
+      {kind:'fixed',bbox:[530,880,1020,1040],basis:'Неподвижная полоса под нишей.'},{kind:'open',bbox:[530,1040,1020,1480]}],
+      accessories:[{id:'round',kind:'light',fixture:'round-flush',bbox:[790,395,830,435],projection:'flush'},
+        {id:'deck',kind:'shelf',use:'shoe',bbox:[530,1260,1020,1272]}]}})},sizes,'json');
+  const observed=asCaseworkPhotoObservation(read,sizes)!;
+  expect(observed.blocks[0].faces[0].pull?.sameFinish).toBe(true);
+  expect(observed.blocks[0].faces[1]).toMatchObject({kind:'fixed',bbox:[441,550,850,650]});
+  expect(observed.accessories.find(item=>item.id==='round')).toMatchObject({fixture:'round-flush',bbox:[658,246,692,272]});
+  expect(observed.accessories.find(item=>item.id==='deck')?.use).toBe('shoe');
+});

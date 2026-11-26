@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { axes, flatPoint, inLoop, rectangle, sample, transformPath } from './contours.js';
 import { framePoint, framedPanelBounds, geometryBounds, identity, multiplyRotation, unitQuaternion } from './frames.js';
 import { applyPanelEdit } from './scene-edits-panel.js';
@@ -391,6 +392,8 @@ function styleVariant(material: AppearanceMaterial, edit: SurfaceStyle): Appeara
   const baseMaterialId = material.baseMaterialId ?? material.id;
   const color = edit.color?.toLowerCase() ?? material.color;
   const texture = edit.texture ?? material.texture;
+  if (color.toLowerCase() === material.color.toLowerCase() && isDeepStrictEqual(texture, material.texture))
+    return material;
   const id = 'appearance-' + createHash('sha256').update(JSON.stringify([baseMaterialId, color, texture])).digest('hex').slice(0, 24);
   return { ...material, id, baseMaterialId, color, ...(texture ? { texture } : {}) };
 }

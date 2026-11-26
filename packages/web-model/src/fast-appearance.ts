@@ -3,6 +3,7 @@ import type { FastPerception } from './fast-perception.js';
 import { refinePairedEdgePulls, requestsPhotographicDoorMilling } from './fast-appearance-edge-pull.js';
 import { refinePhotographicMounting } from './fast-appearance-mount.js';
 import { applyRasterCornerProfiles } from './fast-appearance-corners.js';
+import { completePhotographicCasework } from './fast-appearance-topology.js';
 import { refineUnderSeatDrawerDatums } from './fast-casework-observation.js';
 import { refinePhotoDrawerGaps } from './fast-appearance-drawer.js';
 import { refineOrphanPhotoPockets } from './fast-appearance-pocket.js';
@@ -11,6 +12,7 @@ import type { SourceNote } from './reference-context.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 import { refineSlatAppearance } from './fast-appearance-slats.js';
 import { refinePhotographicHookRows, refinePhotographicShortHookRows } from './fast-appearance-hooks.js';
+import { refineNicheLining } from './fast-appearance-materials.js';
 
 type Box=[number,number,number,number];
 type Block=FastPerception['blocks'][number];
@@ -407,6 +409,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   const p:Pixels={data:raster.data,width:raster.info.width,height:raster.info.height};
   const observedShelf=shelfSize(notes);
   const photograph=layout.sources.some(source=>source.image===layout.visualImage&&source.role==='appearance');
+  if(photograph && !views.length) completePhotographicCasework(layout,p,brief,notes);
   groupByDrawing(layout,views);
   const ordered=[...layout.blocks].sort((a,b)=>a.bbox[0]-b.bbox[0]);
   for(const [index,block] of ordered.entries()){
@@ -443,7 +446,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
         }
       }
       face.bbox=coordinates(measured,p,false);
-      if(!paired?.has(face)&&face.pull?.bbox){const better=refitPull(p,measured,coordinates(face.pull.bbox,p,true),face.pull.milling==='edge-open');if(better)face.pull.bbox=coordinates(better,p,false);}
+      if(!paired?.has(face)&&face.pull?.bbox&&!face.pull.sameFinish){const better=refitPull(p,measured,coordinates(face.pull.bbox,p,true),face.pull.milling==='edge-open');if(better)face.pull.bbox=coordinates(better,p,false);}
     }
     block.faces.push(...extra);
     if (!views.length) {
@@ -489,5 +492,6 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   if(photograph)refinePhotographicShortHookRows(layout,p,{brief,notes});
   if (!views.length) refinePhotographicHookRows(layout, p, {brief,notes});
   if (photograph && !views.length) refinePhotographicMounting(layout, source, p);
+  if (photograph) refineNicheLining(layout, p, brief, notes);
   return refineSlatAppearance(photograph ? applyRasterCornerProfiles(layout,p) : layout,p,views,notes);
 }
