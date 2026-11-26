@@ -799,8 +799,18 @@ export async function planKitchen(
       return {packet};
     };
     const schema = kitchenPhotoObservationSchema.superRefine((observed,issues)=>{
-      try {fitFastKitchenPacket(compileObservation(observed).packet,userText,notes);}
-      catch(error){issues.addIssue({code:'custom',message:errorText(error)});}
+      let frontageResolved=false;
+      try {
+        const observation=compileObservation(observed);
+        frontageResolved=Boolean(observation.fields);
+        fitFastKitchenPacket(observation.packet,userText,notes);
+      } catch(error){
+        // Retain the validated topology while another supplied view can still
+        // locate the dedicated lower fronts. Final assembly verifies clearance.
+        if(!frontageResolved&&alternate.length===1&&drawerCount!==undefined&&error instanceof Error&&
+          'kitchenConstraint' in error&&error.kitchenConstraint==='waste-clearance')return;
+        issues.addIssue({code:'custom',message:errorText(error)});
+      }
     });
     try {
       let observed=await ask(ctx,'furniture_observe_kitchen','Видимые ряды, створки и техника кухни',schema,

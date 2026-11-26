@@ -6,7 +6,7 @@ import { emptyDimensionSources, prepareCaseworkDimensions, textCaseworkLayout } 
 import { answerDimensionReview } from '../src/dimension-review.js';
 import { applyDimensionCorrections } from '../src/dimension-review-edits.js';
 import type { DimensionGroup } from '../src/dimension-review-types.js';
-import type { PhotoDimensionPerception, PhotoQuad } from '../src/photo-dimension-perception.js';
+import type { PhotoDimensionPerception, PhotoQuad, PhotoScaleAnchor } from '../src/photo-dimension-perception.js';
 import { proposePhotoEnvelope } from '../src/photo-dimension-scale.js';
 import { namedReferenceDimensions } from '../src/reference-measurements.js';
 import { normalizeStoredPhotoReview } from '../src/photo-review-calibration.js';
@@ -105,6 +105,35 @@ describe('estimates grounded in a user-sized reference',()=>{
     expect(groups.find(g=>g.id==='scale-reference')).toBeUndefined();
     const unfamiliar={...cabinet,kind:'other',subject:'Трюмо',anchors:[]} satisfies PhotoDimensionPerception;
     expect(field(solve(unfamiliar,'Трюмо 850 в высоту.'),'height')).toMatchObject({valueMm:850,source:'user'});
+  });
+  it('keeps the product proportions and suppresses a nominal span of its own entire front',()=>{
+    const own:PhotoScaleAnchor={id:'own-width',kind:'other',image:1,plane:'unknown',label:'Ширина шкафа по фасадам',
+      basis:'Ширина оценена по пропорциям снимка.',span:{axis:'width',from:[82,354],to:[370,354],
+        projection:'front-parallel',source:'typical',valueMm:2330}};
+    const observation={...cabinet,subject:'Встроенная прихожая: шкаф с нишей',anchors:[own]} satisfies PhotoDimensionPerception;
+    const snapshot=structuredClone(observation);
+    const groups=solve(observation,'Сделай этот шкаф по фото. Шкаф 2400 в высоту, остальные размеры оцени.');
+    expect(field(groups,'height')).toMatchObject({valueMm:2400,source:'user'});
+    expect(field(groups,'width')).toMatchObject({valueMm:2055,source:'estimated',scale:{anchorId:'height'}});
+    expect(groups.find(group=>group.id==='scale-reference')).toBeUndefined();
+    expect(solve(observation,'Сделай этот шкаф по фото.').flatMap(group=>group.dimensions).some(row=>row.valueMm===2330)).toBe(false);
+    expect(observation).toEqual(snapshot);
+    const signed=solve(observation,'Сделай этот шкаф по фото. Высота шкафа 2400 мм. Ширина шкафа 1850 мм.');
+    expect(field(signed,'width')).toMatchObject({valueMm:1850,source:'user'});
+  });
+  it('retains a separate same-named cabinet and a full-width handle as scale references',()=>{
+    const named=(id:string,label:string,from:[number,number],to:[number,number],relation?:PhotoScaleAnchor['relation']):PhotoScaleAnchor=>({
+      id,label,kind:'other',plane:'unknown',image:1,relation,basis:'Видимая деталь.',
+      span:{axis:'width',from,to,projection:'front-parallel',source:'typical',valueMm:1100},
+    });
+    const anchors=[
+      named('explicit-neighbor','Ширина соседнего шкафа',[82,354],[370,354],'adjacent'),
+      named('second-cabinet','Ширина шкафа',[400,354],[580,354]),
+      named('full-handle','Ширина ручки шкафа',[82,365],[370,365],'on-product'),
+    ];
+    const observation={...cabinet,subject:'Шкаф',anchors};
+    const groups=solve(observation,'Сделай этот шкаф. Высота шкафа 2400 мм.');
+    for(const anchor of anchors)expect(field(groups,'anchor-'+anchor.id+'-width')).toBeDefined();
   });
   it('calibrates adjoining spans against the overall size instead of using their incompatible nominal estimates',()=>{
     const observation={...cabinet,subject:'Шкаф с нишей',anchors:[

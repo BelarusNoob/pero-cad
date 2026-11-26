@@ -5,6 +5,7 @@ import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { isProviderError } from './model-limit.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import { refinePartitionPhotoEvidence } from './photo-partition-evidence.js';
+import { recoverCabinetAccessories } from './photo-casework-accessories.js';
 import { markObservedTonalProfiles } from './casework-pull-localization.js';
 import type { WebTurnInput } from './planner.js';
 import { imageContent, type SourceNote } from './reference-context.js';
@@ -644,6 +645,7 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
     retried = true;
     result = await read('tool', retryInstruction + scaleRepair);
   }
+  result = await recoverCabinetAccessories(result, input.images, imageSizes, input.text);
   const missingShape = result.kind === 'other' ? result.unresolved : undefined;
   const needsScale = missingScale(result);
   const constructionPlan = (observation: PhotoDimensionPerception) => options.reviewConstruction !== false
@@ -701,6 +703,7 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
       if (missingShape && repaired.kind === expected) {
         const preserveScale = scaleRequested && hasScale(result) && !hasScale(repaired);
         result = preserveScale ? { ...repaired, anchors: result.anchors } : repaired;
+        result = await recoverCabinetAccessories(result, input.images, imageSizes, input.text);
       }
       else if (needsScale && hasScale(repaired)) result = { ...result, anchors: repaired.anchors,
         productEdges: result.productEdges ?? repaired.productEdges };

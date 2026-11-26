@@ -257,7 +257,7 @@ export function caseworkObservationNotes(layout: FastPerception, observation?: P
 
 export function buildReviewedCasework(draft:DimensionReviewDraft) {
   const input=reviewedCaseworkInput(draft);
-  const result=compileFastCasework(input);
+  const result=compileFastCasework(input,{verifySeatClearance:true});
   const bodySketch=input.layout.blocks.some(block=>block.frontCorners?.basis===bodyReturnSketchNote);
   const unresolved=draft.snapshot.kind==='casework'?caseworkObservationNotes(input.layout,draft.snapshot.perception).filter(note=>!bodySketch||note!==bodyReturnUnknownNote):[];
   const observedSketch=input.layout.blocks.some(block=>block.faces.some(face=>face.pull?.basis===drawerTopSketchNote));

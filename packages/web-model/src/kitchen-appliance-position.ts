@@ -58,7 +58,8 @@ export function placeKitchenCornerNiche(row:KitchenRun,tall:BankPlan,lower:BankP
   let width=mm(total*niche.widthFraction);
   const cornerClearance=(lower.depth??620)+16;
   if(cornerClearance-width>0&&cornerClearance-width<=55)width=cornerClearance;
-  const possible=row.modules.filter(cabinet=>canResize(cabinet)&&sections(cabinet).every(section=>!section.equipment&&section.front!=='lift'));
+  const possible=row.modules.filter(cabinet=>canResize(cabinet)&&!cabinet.zones&&!cabinet.equipment&&
+    cabinet.front!=='lift'&&cabinet.shelves===undefined);
   let owner=possible.sort((a,b)=>Math.abs(a.width-width)-Math.abs(b.width-width))[0];
   const ids=new Set(row.modules.map(cabinet=>cabinet.id));
   const id=(label:string)=>{
@@ -117,8 +118,9 @@ export function kitchenApplianceStackPlacements(input:KitchenRun,tall:BankPlan,l
   const [pair]=pairs,rest=input.modules.filter(cabinet=>cabinet!==pair);
   const nearStart=nearStartOfBank(tall,lower,total);
   const axis=nearStart?fromCornerFraction:1-fromCornerFraction;
-  const glassFitting=30;
-  const wanted=mm(glassFitting+axis*(total-2*glassFitting)-pair.width/2);
+  // The observed position is measured across the exterior front, not across a
+  // guessed opening inside its frame. It constrains the whole bank datum.
+  const wanted=mm(axis*total-pair.width/2), tolerance=total*.024;
   const free=Math.max(180,lower.depth+28);
   const storage=rest.flatMap((cabinet,i)=>cabinet.id!==lockedId&&canResize(cabinet)?[i]:[]);
   const orders=[rest,...storage.flatMap(from=>{
@@ -129,20 +131,23 @@ export function kitchenApplianceStackPlacements(input:KitchenRun,tall:BankPlan,l
   for(const order of orders)for(let i=0;i<=order.length;i++){
     const originalBefore=order.slice(0,i),originalAfter=order.slice(i);
     const [minBefore,maxBefore]=bounds(originalBefore,lockedId),[minAfter,maxAfter]=bounds(originalAfter,lockedId);
-    const min=Math.max(minBefore,total-pair.width-maxAfter),max=Math.min(maxBefore,total-pair.width-minAfter);
+    const min=Math.max(minBefore,total-pair.width-maxAfter,wanted-tolerance),
+      max=Math.min(maxBefore,total-pair.width-minAfter,wanted+tolerance);
     if(min>max+.051)continue;
-    const reached=mm(Math.max(min,Math.min(max,wanted))),error=Math.abs(reached-wanted);
-    if(error>(total-2*glassFitting)*.024)continue;
-    const before=fitLengths(originalBefore,reached,lockedId),after=fitLengths(originalAfter,mm(total-reached-pair.width),lockedId);
-    if(!before||!after)continue;
-    const result=[...before,pair,...after];
-    if(lockedId&&result[nearStart?0:result.length-1].id!==lockedId)continue;
-    const widthCost=Math.abs(length(originalBefore)-reached)+Math.abs(length(originalAfter)-(total-reached-pair.width));
-    const orderCost=Math.abs(input.modules.indexOf(pair)-i)*15+(order===rest?0:100);
-    const risk=cornerAccessPenalty(result,nearStart,free,(lower.height??900)+lower.origin[1]-tall.origin[1]);
-    const key=result.map(cabinet=>cabinet.id+':'+cabinet.width).join('|');
-    const cost=widthCost+orderCost+risk+error*7;
-    if(!candidates.has(key)||candidates.get(key)!.cost>cost)candidates.set(key,{modules:result,cost});
+    // A position on either side of the closest fit can keep a neighbouring
+    // slide clear. Keep each feasible fitting for actual motion validation.
+    for(const reached of new Set([mm(Math.max(min,Math.min(max,wanted))),mm(min),mm(max)])){
+      const before=fitLengths(originalBefore,reached,lockedId),after=fitLengths(originalAfter,mm(total-reached-pair.width),lockedId);
+      if(!before||!after)continue;
+      const result=[...before,pair,...after];
+      if(lockedId&&result[nearStart?0:result.length-1].id!==lockedId)continue;
+      const widthCost=Math.abs(length(originalBefore)-reached)+Math.abs(length(originalAfter)-(total-reached-pair.width));
+      const orderCost=Math.abs(input.modules.indexOf(pair)-i)*15+(order===rest?0:100);
+      const risk=cornerAccessPenalty(result,nearStart,free,(lower.height??900)+lower.origin[1]-tall.origin[1]);
+      const key=result.map(cabinet=>cabinet.id+':'+cabinet.width).join('|');
+      const cost=widthCost+orderCost+risk+Math.abs(reached-wanted)*7;
+      if(!candidates.has(key)||candidates.get(key)!.cost>cost)candidates.set(key,{modules:result,cost});
+    }
   }
   return [...candidates.values()].sort((a,b)=>a.cost-b.cost).map(({modules})=>({...input,modules}));
 }

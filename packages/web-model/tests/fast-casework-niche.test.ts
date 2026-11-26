@@ -212,6 +212,25 @@ describe('Подвесной корпус с карманом в двойной 
     expect(()=>compileFastCasework({layout:fixture(1540,2280,400,0,170,250),brief})).toThrow(/глубину кармана или сиденья/u);
   });
 
+  it('проверяет полезную глубину сиденья после двойной стенки и сохраняет подписанные 400 мм', () => {
+    const withBench = (depth:number, seatDepth?:number) => {
+      const layout=fixture(1540,2280,depth,0,72,seatDepth??250);
+      if(seatDepth===undefined) delete layout.accessories.find(part=>part.kind==='seat')!.depthMm;
+      layout.accessories.push({id:'coat-hooks',parentId:layout.blocks[0].id,kind:'hooks',bbox:[690,250,876,281],count:2});
+      return layout;
+    };
+    const input=(depth:number,seatDepth?:number)=>({layout:withBench(depth,seatDepth),brief});
+    expect(()=>compileFastCasework(input(400),{verifySeatClearance:true})).toThrow(/При глубине корпуса 400 мм.*Нужно 360 мм/u);
+    expect(()=>compileFastCasework(input(400,360),{verifySeatClearance:true})).toThrow(/При глубине корпуса 400 мм.*Нужно 360 мм/u);
+    const short=compileWebModel(compileFastCasework(input(400,250),{verifySeatClearance:true}).spec).scene;
+    const seat=short.solids!.find(part=>part.role==='seat')!;
+    expect(short.bounds.max[2]-short.bounds.min[2]).toBe(400);
+    expect(seat.max[2]-seat.min[2]).toBeCloseTo(250,3);
+    const comfortable=compileWebModel(compileFastCasework(input(510),{verifySeatClearance:true}).spec).scene;
+    const cushion=comfortable.solids!.find(part=>part.role==='seat')!;
+    expect(cushion.max[2]-cushion.min[2]).toBeGreaterThanOrEqual(360);
+  });
+
   it('привязывает ряд у перспективного края ниши к её реальной стенке и проверяет габарит целиком', () => {
     const layout = fixture(1540,2280,490,0,72,235);
     const [body] = layout.blocks;

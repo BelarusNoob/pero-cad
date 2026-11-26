@@ -22,7 +22,8 @@ function fullyBlocked(leaf:ScenePanel,target:ReturnType<typeof allParts>[number]
     Math.min(Math.abs(blocker.max[2]-panel.min[2]),Math.abs(blocker.min[2]-panel.max[2]))<=1;
 }
 
-function reshapeCornerFronts(spec:WebSpec,scene:Scene,owner:Module,leaves:ScenePanel[],blocked:ReadonlySet<string>,level?:number){
+function reshapeCornerFronts(spec:WebSpec,scene:Scene,owner:Module,leaves:ScenePanel[],blocked:ReadonlySet<string>,
+  level?:number, sideReturn?:{width:number;left:boolean}){
   const next=structuredClone(spec);
   const originalIds=new Set(next.panels.map(panel=>panel.id));
   replaceFixedDoors(next,[owner.id],scene);
@@ -32,6 +33,22 @@ function reshapeCornerFronts(spec:WebSpec,scene:Scene,owner:Module,leaves:SceneP
       track.type==='hinge'&&track.partIds.length===1&&track.partIds[0]===leaf.id);
     if(hinge?.type!=='hinge'||Math.abs(hinge.axis[1])<.999)return;
     const needsWork=blocked.has(leaf.id);
+    if(needsWork&&sideReturn){
+      const gap=4, free=panel.uSize-sideReturn.width, yaw=yawMatrix(owner.yaw);
+      const shift=(distance:number)=>{
+        const [x,,z]=rotateY([distance,0,0],yaw);
+        return {x:panel.x+x,z:panel.z+z};
+      };
+      const far=shift(sideReturn.left?panel.uSize:0);
+      const hinged={...panel,id:panel.id+'-swing',name:leaf.name,uSize:free,role:'front' as const,
+        ...shift(sideReturn.left?sideReturn.width:0)};
+      if(!sideReturn.left)Object.assign(panel,shift(free+gap));
+      panel.uSize=sideReturn.width-gap;
+      next.panels.push(hinged);
+      (next.motions??=[]).push({id:hinged.id,label:hinged.name,kind:'door',base:0,
+        tracks:[{...hinge,pivot:[far.x,hinged.y,far.z],angleDegrees:(sideReturn.left?-1:1)*Math.abs(hinge.angleDegrees),partIds:[hinged.id+'/panel']}]});
+      continue;
+    }
     if(needsWork&&level===undefined)continue;
     const split=needsWork&&level!==undefined?level:undefined;
     const y=split===undefined?leaf.min[1]:split+2;
@@ -147,7 +164,18 @@ export function resolveKitchenCornerMotions(source:WebSpec) {
     const left=(blocker.min[0]+blocker.max[0])/2<(closed.min[0]+closed.max[0])/2;
     const clearance=left?Math.max(...near.map(part=>part.max[0]))+4-closed.min[0]:
       closed.max[0]-Math.min(...near.map(part=>part.min[0]))+4;
-    if(clearance<2||clearance>Math.min(48,width*.085))continue;
+    if(clearance<2)continue;
+    if(clearance>Math.min(48,width*.085)){
+      // Keep the same cabinet and shelves. Cover the obstructed strip in the
+      // adjoining corner while leaving an independently accessible leaf.
+      const datum=Math.ceil(clearance*10)/10;
+      if(warning.at<.105&&datum>=18&&width-datum-2*material(leafOwner.boardMaterial).thickness>=190&&
+        leaves.length===leafOwner.doors){
+        const candidate=reshapeCornerFronts(spec,scene,leafOwner,leaves,new Set([leaf.id]),undefined,{width:datum,left});
+        if(candidate&&accept(candidate))notes.push(`За примыканием оставлен глухой добор ${datum-4} мм. Остальная часть фасада открывается.`);
+      }
+      continue;
+    }
     setHand(left?'right':'left');
     const adjusted=Math.round((width-clearance)*10)/10;
     const positiveWidth=leafOwner.yaw===0||leafOwner.yaw===270;

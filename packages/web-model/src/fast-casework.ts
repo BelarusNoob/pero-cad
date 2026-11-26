@@ -14,6 +14,7 @@ import { readConstructionInstructions } from './construction-evidence.js';
 import { requestedDrawerFrontFit, type DrawerFrontFit } from './casework-front-fit.js';
 import { applyPhotoCaseworkHardware, describedCaseworkName, photoCaseworkHardware } from './fast-casework-hardware.js';
 import { furnishPhotoNiches, outsideCabinet, type PhotoNiche } from './fast-casework-niche.js';
+import { seatedCaseworkRequirement } from './seated-casework-depth.js';
 import { cutRoundNicheSockets } from './fast-casework-niche-light.js';
 import { addPhotoLegs, checkPhotoLegs, resolvePhotoMount, viewAboveLegs } from './fast-casework-niche-mount.js';
 import { addPhotoCasters, type MeasuredCasterFit } from './photo-casters.js';
@@ -1479,12 +1480,13 @@ export type CaseworkInput = {
   layout: FastPerception; views?: readonly FastCaseworkView[]; brief: string; requestText?: string; notes?: readonly SourceNote[]; name?: string;
 };
 type CaseworkResult = { spec: WebSpec; text: string; checks: FastCaseworkCheck[]; unresolved: string[] };
+type CaseworkCheckOptions = { verifySeatClearance?: boolean };
 
-export function compileFastCasework(input: CaseworkInput): CaseworkResult {
-  return solveCasework(input);
+export function compileFastCasework(input: CaseworkInput, options?: CaseworkCheckOptions): CaseworkResult {
+  return solveCasework(input, options);
 }
 
-function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, number>, overlayProfile=false): CaseworkResult {
+function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, allowances?: ReadonlyMap<string, number>, overlayProfile=false): CaseworkResult {
   const notes = input.notes ?? [], assumptions = new Set<string>();
   const annotation = fastPerceptionSchema.parse(input.layout);
   const photo = annotation.sources.some(source => source.image === annotation.visualImage && source.role === 'appearance');
@@ -1707,7 +1709,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
         reports.push(target.name + ' — глубина корпуса ' + round(target.depth) + ' мм. Полная глубина с фурнитурой ' + round(actual[2]) + ' мм.');
       }
     }
-    if (padding.size) return solveCasework(input, padding, overlayProfile);
+    if (padding.size) return solveCasework(input, options, padding, overlayProfile);
     reports.push(...verifyCaseworkConstruction(layout,input.brief,spec,scene,bodies[0]?.mounting?.support==='wall'));
     return { spec, text: [text, ...reports].join('\n'), checks, unresolved };
   }
@@ -1729,7 +1731,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
     const heterogeneous=layout.accessories.length||body.legs||body.plinth||body.visual.pockets?.length||
       body.visual.faces.some(face=>face.kind!==moving)||body.visual.profiledFront?.targetFaces&&
       sum(body.visual.faces.filter(face=>face.kind===moving).map(face=>face.count??1))!==profile.count;
-    if(heterogeneous)return solveCasework(input,allowances,true);
+    if(heterogeneous)return solveCasework(input,options,allowances,true);
     const specified = profile.kind === 'drawers' ? absolute.drawers ?? inventory.drawers ?? profiledRunnerCount(printed.join('\n')) : absolute.doors;
     if (specified !== undefined && specified !== profile.count)
       fail(body.name + ' — число движущихся фасадов по ТЗ и снимку различается.');
@@ -1773,11 +1775,16 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   completeFittings(cavities,{...expected,shelves:expected.shelves===undefined?undefined:Math.max(0,expected.shelves-structuralShelves)},assumptions);
   const accessoryLayout={...layout,accessories:layout.accessories.filter(a=>!finishing.structuralShelves.has(a.id))};
   const wallMaterial = layout.finishes?.wall ? resolveMaterial(layout.finishes.wall, ['board', 'front'], board, assumptions) : undefined;
+  const seatingBrief=[input.brief,input.requestText].filter(Boolean).join('\n');
+  const minimumSeatDepth=options.verifySeatClearance ? new Map(accessoryLayout.blocks.flatMap(block=>{
+    const required=seatedCaseworkRequirement(accessoryLayout,block,seatingBrief,notes);
+    return required?[[required.seatId,required.useful] as const]:[];
+  })) : undefined;
   const niche = furnishPhotoNiches(accessoryLayout, niches, { veneer: photoStock.veneeredOpen ? veneer : undefined, board,
-    wallMaterial,
+    wallMaterial, minimumSeatDepth,
     back: order.backMaterial ?? 'back-hdf', metal: photoStock.veneeredOpen ? 'metal-bronze-satin' : metal, lightKelvin: photoHardware.lightKelvin, assumptions,
     writtenShelfRequirements: notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal).flatMap(note=>note.requirements),
-    brief: [input.brief,input.requestText].filter(Boolean).join('\n') });
+    brief: seatingBrief });
   if (photoHardware.lightKelvin !== undefined && !niche.lights) unresolved.push('Монтажное место подсветки по исходному виду не определено.');
   const seatCaps = new Map<string, number>();
   const rest = accessoryLayout.accessories.flatMap(item => {

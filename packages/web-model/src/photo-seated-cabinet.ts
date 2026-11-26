@@ -1,6 +1,7 @@
 import type { FastPerception } from './fast-perception.js';
 import { hasSpecifiedHookCount, refinePhotographicHookRows } from './fast-appearance-hooks.js';
 import type { SourceNote } from './reference-context.js';
+import { photographicSeatEdges } from './photo-raster-edges.js';
 
 type Block = FastPerception['blocks'][number];
 type Face = Block['faces'][number];
@@ -85,38 +86,6 @@ function doorSideInFrame(size:Pixels,outer:number,inner:1|-1,closed:Box,yBand:[n
     if(!best||score>best.score)best={x,score};
   }
   return best?.x;
-}
-
-function seatEdges(image: Pixels, hint: Box, from: number, to: number, height: number, contrast: Contrast) {
-  const getChroma = (at: number) => {
-    const values: number[] = [];
-    for (let x = Math.round(from); x <= Math.round(to); x += Math.max(1, Math.floor((to - from) / 37))) {
-      let r = 0, g = 0, b = 0;
-      for (let y = at - 2; y <= at + 2; y++) {
-        const i = (y * image.width + x) * 3;
-        r += image.data[i]; g += image.data[i + 1]; b += image.data[i + 2];
-      }
-      values.push((r - b) / Math.max(1, r + g + b));
-    }
-    return values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
-  };
-  const marks: { y: number; change: number; strength: number }[] = [];
-  for (let y = Math.max(8, Math.ceil(hint[1] - height * .035)); y <= Math.min(image.height - 9, hint[3] + height * .066); y++) {
-    const edge = contrast(1, y, from, to);
-    if (edge.coverage < .61 || edge.strength < 12) continue;
-    const change = getChroma(y + 6) - getChroma(y - 6);
-    if (Math.abs(change) >= .034) marks.push({ y, change, strength: Math.min(60, edge.strength) * edge.coverage });
-  }
-  let found: [number, number] | undefined, best = 0;
-  for (const top of marks) for (const bottom of marks) {
-    const thickness = bottom.y - top.y;
-    if (top.change >= 0 || bottom.change <= 0 || thickness < height * .016 || thickness > height * .11 ||
-        Math.min(bottom.y, hint[3]) - Math.max(top.y, hint[1]) < span(hint, 1) * .22) continue;
-    const score = (top.strength + bottom.strength) * Math.min(1, (bottom.change - top.change) / .16) /
-      (1 + Math.abs(top.y - hint[1]) / (height * .10));
-    if (score > best) { found = [top.y, bottom.y]; best = score; }
-  }
-  return found;
 }
 
 function continuousLining(image: Pixels, joint: number, left: number, right: number) {
@@ -206,8 +175,8 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
     at(0, outer, Math.max(10, w * .04), upper, lower, 16);
   if (jamb === undefined || side === undefined || Math.abs(jamb - side) < w * .44) return;
   const innerBench = Math.min(jamb, far), outerBench = Math.max(jamb, far);
-  const measureSeat = (hint:Box) => seatEdges(size,hint,innerBench + (outerBench - innerBench) * .16,
-    outerBench - (outerBench - innerBench) * .18,h,contrast);
+  const measureSeat = (hint:Box) => photographicSeatEdges(size,hint,innerBench + (outerBench - innerBench) * .16,
+    outerBench - (outerBench - innerBench) * .18,h);
   let sofa = measureSeat(seatHint);
   if(!sofa){
     const supports=block.faces.filter(face=>face.kind==='drawer'&&intersection(face.bbox,seat.bbox)>=span(seat.bbox,0)*.70)

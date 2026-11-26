@@ -5,6 +5,7 @@ import type { FastPerception } from './fast-perception.js';
 import { mountRoundNicheLight, type RoundNicheSocket } from './fast-casework-niche-light.js';
 import { authoredPocketBounds, consolidatePocketObservations, requestsDistinctPocketOpenings, solvePocketOpenings, unconfirmedPocket } from './fast-casework-niche-opening.js';
 import { buildPocketLining, nichePartId, nichePosition, overlapOf, pocketFrontPlane, type NicheBox, type PocketSectionProof } from './fast-casework-niche-pocket.js';
+import { seatClearanceConflict, seatFrontAllowance } from './seated-casework-depth.js';
 import { freeSolidSchema, material, modelError, type FreePanel, type Vec3, type WebSpec } from './spec.js';
 import type { storageCompositionSchema } from './storage-composition.js';
 
@@ -120,6 +121,7 @@ function seatFootprint(addon: Accessory, niche: PhotoNiche, hasPocket: boolean) 
 export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[], options: {
   veneer?: string; wallMaterial?:string; board: string; back: string; metal: string; lightKelvin?: number; assumptions: Set<string>; brief?: string;
   writtenShelfRequirements?: readonly string[];
+  minimumSeatDepth?: ReadonlyMap<string,number>;
 }) {
   const wallPanels: Wall[] = [], solids: NonNullable<WebSpec['solids']> = [];
   const panelReplacements = new Map<string, FreePanel[]>();
@@ -234,8 +236,19 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
     }
     const fixedSeat = Math.max(0,...selected.flatMap(item => item.kind === 'seat' && item.depthMm !== undefined ? [item.depthMm] : []));
     const setback = exact[0] ?? (scoped && resolution.openings.length === 1 ? instructions?.setbackMm : undefined);
-    const possibleWall = resolution.openings.length ?
+    const requiredSeats=selected.filter(item=>seats.has(item.id)).flatMap(seat=>{
+      const minimum=options.minimumSeatDepth?.get(seat.id);
+      return minimum===undefined?[]:[{minimum,frontSpace:seat.depthMm===undefined?seatFrontAllowance:0}];
+    });
+    const maximumSeat=rearFace-niche.clearFront-(setback??t+10);
+    if(resolution.openings.length&&fixedSeat>maximumSeat+.05&&requiredSeats.length)
+      throw seatClearanceConflict(body.depth,maximumSeat,fixedSeat);
+    let possibleWall = resolution.openings.length ?
       pocketFrontPlane(rearFace, niche.clearFront, t, setback, fixedSeat, options.assumptions, !strict) : undefined;
+    const reserve = Math.max(0,...requiredSeats.map(({minimum,frontSpace})=>minimum+frontSpace));
+    if(possibleWall!==undefined&&setback===undefined&&reserve>possibleWall-niche.clearFront+.05&&maximumSeat>=reserve){
+      possibleWall=pocketFrontPlane(rearFace,niche.clearFront,t,undefined,reserve,options.assumptions);
+    }
     const openings = possibleWall === undefined ? [] : resolution.openings;
     if (!openings.length && readingsForNiche.length) options.assumptions.add(unconfirmedPocket);
     const wallZ = possibleWall === undefined ? rearFace : round(possibleWall);
@@ -370,7 +383,10 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
         const h=height(seat), seatWidth=width(seat);
         if (openings.length && openings.some(({bounds}) => overlapOf(seat,bounds)))
           throw modelError('MODEL_INVALID', 'Ниша — сиденье попадает в проём кармана и теряет опору у передней стенки. Уточните высоту сиденья.');
-        const depth = openings.length && addon.depthMm !== undefined ? addon.depthMm : clamp(addon.depthMm ?? clearDepth - 8, 24, clearDepth);
+        const depth = openings.length && addon.depthMm !== undefined ? addon.depthMm :
+          clamp(addon.depthMm ?? clearDepth - seatFrontAllowance, 24, clearDepth);
+        const minimum=options.minimumSeatDepth?.get(addon.id);
+        if(minimum!==undefined&&depth<minimum-.05)throw seatClearanceConflict(body.depth,depth,minimum);
         add(addon.id, 'Мягкое сиденье', 'seat', 'component-upholstery-neutral', seat.left, seat.bottom, depth, seatWidth, h,
           Math.min(h * .2, seatWidth / 5, 12));
         section?.seatIds.push(addon.id+'/solid');
@@ -395,5 +411,7 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
     if (asksPocket(brief)) options.assumptions.add(unconfirmedPocket);
   }
   if (lights && options.lightKelvin === undefined) options.assumptions.add('Для наблюдаемой подсветки показан тёплый свет 3000 K; цветовая температура уточняется.');
+  if(options.minimumSeatDepth&&[...options.minimumSeatDepth.keys()].some(id=>!consumed.has(id)))
+    throw modelError('MODEL_INVALID','Не удалось разместить сиденье на опоре под открытым отсеком. Укажите отметку и глубину сиденья.');
   return { wallPanels, solids, consumed, groupOwners, lights, panelReplacements, roundSockets, sections };
 }

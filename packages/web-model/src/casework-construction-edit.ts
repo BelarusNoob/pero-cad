@@ -20,6 +20,7 @@ import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { compileScene } from './scene.js';
 import { modelError, type Module, type Scene, type Vec3, type WebSpec } from './spec.js';
 import { samePublishedShape } from './edit-scope.js';
+import { isSeatClearanceConflict } from './seated-casework-depth.js';
 
 type Block = FastPerception['blocks'][number];
 type Face = Block['faces'][number];
@@ -533,11 +534,15 @@ export async function editCaseworkConstruction(
     return {kind:'clarify',execution:'local-parameters',text:error.message+' Выберите нужную деталь в редакторе — '+detail+'.'};
   };
   let result: ReturnType<typeof compileFastCasework>;
+  const fitSeat={verifySeatClearance:changed.depth!==undefined||parameter?.kind==='pocket'||!!literal.pocket||full};
+  const explainSeatConflict=(error:Error):WebTurnResult=>({kind:'clarify',
+    execution:observed?'fast-casework':'local-parameters',text:error.message});
   try {
-    result = compileFastCasework(source);
+    result = compileFastCasework(source,fitSeat);
     if (literal.pocket && !result.spec.panels.some(part => part.name === 'Передняя стенка кармана'))
       throw modelError('MODEL_INVALID', 'Ниша — не удалось совместить заданный карман с открытым отсеком.');
   } catch (error) {
+    if(isSeatClearanceConflict(error))return explainSeatConflict(error);
     const clarification=addressConflict(error);
     if(clarification)return clarification;
     // A photographed pocket outline is an estimate. If it cannot be placed
@@ -567,7 +572,8 @@ export async function editCaseworkConstruction(
     fixed.blocks[0].frontCorners=currentBlock.frontCorners;
     fixed.blocks[0].mounting=currentBlock.mounting;
     source={...source,layout:fixed};
-    result=compileFastCasework(source);
+    try{result=compileFastCasework(source,fitSeat);}
+    catch(error){if(isSeatClearanceConflict(error))return explainSeatConflict(error);throw error;}
     if (!result.spec.panels.some(part => part.name === 'Передняя стенка кармана')) throw error;
   }
   let after:Scene, actual:Vec3, parameterScope:ParameterRevisionScope|undefined;

@@ -53,3 +53,28 @@ it('у высокой пары сохраняет две работающие в
   const pivots=scene.motions?.filter(motion=>motion.tracks.some(track=>track.partIds.some(id=>upper.some(part=>part.id===id))));
   expect(pivots?.map(motion=>motion.tracks[0]).map(track=>track.type==='hinge'&&track.angleDegrees)).toEqual([90,-90]);
 });
+
+it('оставляет полки и корпус, когда освободить можно только часть перекрытой сбоку створки',()=>{
+  const spec=webSpecSchema.parse({version:1,name:'Частично закрытый пенал',modules:[
+    {id:'storage',name:'Хранение',width:870,height:942,depth:640,x:430,z:900,plinth:100,doors:2,shelves:2,
+      kitchenRow:{id:'tall',name:'Пеналы',kind:'tall'}},
+    {id:'window',name:'Шкаф у окна',width:700,height:900,depth:620,yaw:270,x:620,z:200,plinth:100,doors:1,
+      countertop:true,worktopThickness:20,kitchenRow:{id:'lower',name:'Нижний ряд',kind:'lower'}},
+  ]});
+  const prior=compileScene(spec);
+  const result=resolveKitchenCornerMotions(spec);
+  expect(prior.motionWarnings?.some(warning=>warning.motionId==='storage/door-0')).toBe(true);
+  expect(result.scene.motionWarnings??[]).toEqual([]);
+  const sideRetained=result.scene.panels.find(part=>part.moduleId==='storage'&&part.role==='fixed-fascia')!;
+  const first=result.scene.panels.find(part=>part.moduleId==='storage'&&part.role==='front'&&part.name.endsWith('1'))!;
+  const original=prior.panels.find(part=>part.id==='storage/door-0')!;
+  expect(sideRetained.min).toEqual(original.min);
+  expect(first.min[0]-sideRetained.max[0]).toBeCloseTo(4,5);
+  expect(first.max).toEqual(original.max);
+  expect(first.materialId).toBe(original.materialId);
+  const shelving=(scene:typeof prior)=>scene.panels.filter(part=>part.moduleId==='storage'&&part.role==='shelf');
+  expect(shelving(result.scene)).toEqual(shelving(prior));
+  const authored=structuredClone(spec);
+  authored.modules[0].hingeSides=['left','right'];
+  expect(resolveKitchenCornerMotions(authored).spec).toBe(authored);
+});

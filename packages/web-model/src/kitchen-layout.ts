@@ -139,6 +139,10 @@ function key(...parts: string[]) {
   return combined.length <= 63 ? combined : `${combined.slice(0, 43)}-${createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 19)}`;
 }
 
+export function kitchenSectionId(runId: string, moduleId: string, zoneId?: string) {
+  return zoneId ? key(runId, moduleId, zoneId) : key(runId, moduleId);
+}
+
 function name(base: string, part: string) {
   return `${base} · ${part}`.slice(0, 140);
 }
@@ -778,7 +782,7 @@ function buildBase(plan: Plan, run: KitchenRun, overview: KitchenOverview, tallF
       const top = worktop && i === sections.length - 1 ? worktop : null;
       const sectionHeight = section.height ?? height;
       const sectionDepth = section.depth ?? depth;
-      const sectionId = m.zones ? key(plan.id, m.id, section.id) : key(plan.id, m.id);
+      const sectionId = kitchenSectionId(plan.id, m.id, m.zones ? section.id : undefined);
       const cargo = plan.kind === 'tall' && wholeKitchenPullout(m);
       const built = buildSection(result, cargo ? { ...section, name: kitchenCargoTitle(section.name) } : section, {
         id: sectionId, front: position(plan.origin, plan.yaw, [along, y, 0]), yaw: plan.yaw,

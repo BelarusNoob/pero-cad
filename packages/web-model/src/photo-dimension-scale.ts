@@ -160,6 +160,32 @@ function credibleProductEdges(perception:PhotoDimensionPerception,options:PhotoD
       Math.abs(a[cross]-b[cross])<=.22 && [a,b].every(p=>p.every(n=>n>=-.24 && n<=1.24));
   });
 }
+
+function dependentFrontEstimate(anchor:PhotoScaleAnchor,perception:PhotoDimensionPerception,options:PhotoDimensionSolveOptions,
+  productNames:readonly string[]) {
+  const span=anchor.span, view=perception.overview;
+  if(!span||span.source!=='typical'||span.projection!=='front-parallel'||(span.axis!=='width'&&span.axis!=='height')||
+    anchor.relation==='adjacent'||anchor.relation==='unrelated'||anchor.plane==='different'||anchor.plane==='parallel-offset'||
+    !view||view.image!==anchor.image||!options.imageSizes[anchor.image-1]||
+    view.framing!=='full'&&!(span.axis==='width'&&view.framing==='bottom-obscured')||
+    view.pose!=='front'&&!(view.pose==='oblique'&&anchor.plane==='coplanar'))return false;
+  const text=normalize(anchor.label??'');
+  const named=/^(?:(?:общ|наружн|полн)\p{L}*\s+|overall\s+)*(ширин\p{L}*|высот\p{L}*|width|height)\s+(?:of\s+(?:the\s+)?)?(.+)$/u.exec(text);
+  if(!named||(/^высот|^height$/u.test(named[1])?'height':'width')!==span.axis||
+    /(?<!\p{L})(?:соседн|отдельн|друг(?:ой|ого|ая)|лев(?:ый|ого)|прав(?:ый|ого)|слева|справа|рядом|adjacent|neighbor|separate|other)(?:[а-я]{0,5})(?!\p{L})/u
+      .test([text,normalize(anchor.basis)].join(' ')))return false;
+  // The first noun owns the size. A part such as a handle can span the
+  // complete width while the cabinet is mentioned later in the label.
+  const owner=(named[2].match(/[\p{L}-]+/gu)??[]).find(word=>
+    !/^(?:этого|самого|всего|всей|этой|данного|the|whole)$/u.test(word)&&!/(?:ого|его|ой|ей)$/u.test(word));
+  if(!owner||!(/^(?:издели|корпус)\p{L}*$/u.test(owner)||productNames.some(name=>mentionsPhotoReference(name,owner))))return false;
+  const rectify=rectifyPhotoQuad(view.quad), a=rectify?.(span.from), b=rectify?.(span.to);
+  const axis=span.axis==='width'?0:1, cross=1-axis;
+  if(!a||!b||Math.abs(a[cross]-b[cross])>.08||[a,b].some(point=>point[cross]<-.03||point[cross]>1.03))return false;
+  const [start,end]=[a[axis],b[axis]].sort((l,r)=>l-r);
+  return start>=-.06&&start<=.10&&end>=.90&&end<=1.06&&dimensionOfSpan(anchor,options)?.source==='assumed';
+}
+
 function frontalProportion(views:PhotoView[],knownHeight:DimensionValue|undefined) {
   const signedHeight=knownHeight && ['user','measured'].includes(knownHeight.source);
   const candidates=views.flatMap(view=>{
@@ -297,7 +323,7 @@ export function proposePhotoEnvelope(perception: PhotoDimensionPerception, optio
   // A provider may put the user's *overall product height* in anchors. Identify
   // that attribution by both its original words and a full-length product edge.
   const self=new Map<string,{axis:Axis;mm:number}>();
-  const requested=requestedProductDimensions(options.brief,perception.subject).envelope;
+  const {envelope:requested,names:productNames}=requestedProductDimensions(options.brief,perception.subject);
   for(const anchor of perception.anchors??[]){
     const s=anchor.span;
     if(!s||!s.valueMm||!s.quote||!['width','height','depth'].includes(s.axis)||anchor.relation==='adjacent'||anchor.relation==='unrelated')continue;
@@ -310,7 +336,8 @@ export function proposePhotoEnvelope(perception: PhotoDimensionPerception, optio
     const edge={image:anchor.image,axis,from:s.from,to:s.to,projection:s.projection};
     if(credibleProductEdges({...perception,productEdges:[edge]},options).length)self.set(anchor.id,{axis,mm:s.valueMm});
   }
-  if(self.size)perception={...perception,anchors:perception.anchors?.filter(a=>!self.has(a.id))};
+  if(perception.anchors?.length)perception={...perception,anchors:perception.anchors.filter(anchor=>
+    !self.has(anchor.id)&&!dependentFrontEstimate(anchor,perception,options,productNames))};
   const calibration=perception;
   const names = (perception.anchors ?? []).flatMap(anchor => anchor.label ? [anchor.label] : []);
   const productOptions = { ...options, brief: withoutReferenceMeasurements(options.brief, names) };

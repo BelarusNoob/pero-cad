@@ -387,8 +387,8 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
   if(cargo!==undefined&&!column)invalid('В ряду пеналов не удалось однозначно привязать высокую выдвижную колонну шириной '+cargo+' мм.');
   if(column)column.kind='pullout';
   const cargoRun=tallRows.find(row=>column&&row.modules.includes(column))?.runId;
-  const lowerIds=new Set(packet.layout.plans.filter(plan=>plan.kind==='lower').map(plan=>plan.id));
-  const waste=reserveKitchenWaste(rows,lowerIds,contents.bins);
+  const lowerPlans=packet.layout.plans.filter(plan=>plan.kind==='lower');
+  const waste=reserveKitchenWaste(rows,lowerPlans,contents.bins,packet.layout.room?.estimated===true);
   const span=(row:KitchenRun)=>row.modules.reduce((sum,module)=>sum+module.width,0);
   const resolveOverview=()=>{
     const byRun=new Map(rows.map(row=>[row.runId,row]));
@@ -433,7 +433,7 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
     const aligned=tall&&lower&&index>=0?kitchenApplianceStackPlacements(niche?niche.row:rows[index],tall,lower,
       stackPosition.fromCornerFraction,niche?niche.lockedId:undefined):[];
     if(!aligned.length)invalid('Не удалось привязать пару встроенных приборов к видимой колонне без изменения согласованных размеров и рабочих проходов.');
-    candidates=aligned.slice(0,4).map(row=>rows.map((item,i)=>i===index?row:item));
+    candidates=aligned.slice(0,8).map(row=>rows.map((item,i)=>i===index?row:item));
     overview.assumptions.push('Встроенная техника привязана к наблюдаемому месту относительно края пеналов у нижнего ряда. Габариты установки эскизные.');
   }
   orientIslandService(overview,packet,treatments);

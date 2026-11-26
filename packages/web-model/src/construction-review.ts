@@ -8,6 +8,7 @@ import type { SourceNote } from './reference-context.js';
 import { verifiedReferenceCounts } from './reference-intent.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 import { discardDisplacedProjectingPulls, observesPullOnFace } from './casework-pull-localization.js';
+import { excludesObservedSeat, ownsSeatBelowOpening } from './photo-casework-accessories.js';
 
 type Cabinet = Extract<PhotoDimensionPerception, { kind: 'cabinet' }>;
 type Body = NonNullable<Cabinet['cabinet']>;
@@ -318,9 +319,13 @@ export function applyConstructionReview(previous: Cabinet, next: PhotoDimensionP
       cabinet.pockets = [...retained, ...pockets];
     }
     const existentKinds = new Set(cabinet.accessories?.map(item => item.kind));
+    const seats = excludesObservedSeat(brief)?[]:(revised.accessories??[]).filter(part=>
+      part.kind==='seat'&&ownsSeatBelowOpening(model,part.bbox,true));
     for (const part of revised.accessories ?? []) {
-      if (!(has('pocket') ? ['seat', 'light', 'shelf', 'hooks'].includes(part.kind) : part.kind === 'seat') || existentKinds.has(part.kind) ||
-          !cabinet.faces.some(face => face.kind === 'open' && overlap(face.bbox, part.bbox) >= width(part.bbox) * height(part.bbox) * .23)) continue;
+      if (!(has('pocket') ? ['seat', 'light', 'shelf', 'hooks'].includes(part.kind) : part.kind === 'seat') || existentKinds.has(part.kind)) continue;
+      const inOpening = cabinet.faces.some(face => face.kind === 'open' &&
+        overlap(face.bbox, part.bbox) >= width(part.bbox) * height(part.bbox) * .23);
+      if (part.kind === 'seat' ? seats.length!==1 || seats[0]!==part : !inOpening) continue;
       const owner = cabinet.pockets?.find(pocket => pocket.id === part.pocketId && overlap(part.bbox, pocket.opening) > 0);
       (cabinet.accessories ??= []).push({ ...part, pocketId: owner?.id });
     }

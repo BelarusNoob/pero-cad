@@ -58,3 +58,16 @@ it('учитывает наблюдаемую нишу когда предвар
   expect(result.row.modules.filter(module=>onlyHardware.modules.some(previous=>previous.id===module.id))).toEqual(onlyHardware.modules);
   expect(result.row.modules[0].width).toBeGreaterThan(350);
 });
+
+it('сохраняет ширины заданной техники и карго у края допустимого диапазона полной фасадной плоскости',()=>{
+  const full=kitchenRunSchema.parse({runId:'bank',modules:[
+    {id:'niche',kind:'open',name:'Подтверждённая ниша',width:460},
+    {...run.modules[0],width:980}, {...run.modules[1],width:640}, {...run.modules[2],width:370},
+  ]});
+  const lower:KitchenOverview['plans'][number]={id:'lower',name:'Низ',kind:'lower',purpose:'Ряд',origin:[620,0,300],
+    yaw:270,length:1900,height:900,depth:620};
+  const candidates=kitchenApplianceStackPlacements(full,{...tall,length:2450},lower,.695,'niche');
+  const result=candidates.find(row=>row.modules.map(m=>m.id).join(',')==='niche,coffee,pair,cargo');
+  expect(result?.modules.map(m=>m.width)).toEqual([460,980,640,370]);
+  expect(result?.modules[2].zones).toEqual(full.modules[2].zones);
+});

@@ -56,6 +56,45 @@ function raw(){
 }
 
 describe('единая параметрическая схема кухни по назначенным видам',()=>{
+  it('проверяет реальные световые размеры контейнеров и сохраняет полки и ширину соседнего хранения',()=>{
+    const packet=kitchenFastAssemblySchema.parse(raw());
+    const low=packet.runs.find(row=>row.runId==='low')!;
+    low.modules.push({id:'waste',name:'Блок мусорных вёдер',kind:'pullout',width:216,shelves:2},
+      {id:'keep',name:'Шкаф с двумя полками',kind:'doors',width:430,doors:1,shelves:2});
+    const brief='Выдвижной блок с 2 мусорными вёдрами.';
+    const built=fitFastKitchenPacket(packet,brief,notes);
+    const scene=compileScene(built.built.spec);
+    const motion=scene.motions!.find(motion=>motion.id==='low-waste-carriage')!;
+    const trays=scene.panels.filter(part=>part.role==='shelf'&&part.moduleId==='low-waste');
+    const bins=scene.solids?.filter(part=>part.role==='waste-bin')??[];
+    expect(trays).toHaveLength(2);
+    expect(bins).toHaveLength(2);
+    expect(bins.every(bin=>motion.tracks[0].partIds.includes(bin.id)&&bin.max[1]<trays[1].min[1])).toBe(true);
+    expect(built.built.spec.modules.find(module=>module.id==='low-keep')).toMatchObject({width:430,shelves:2,doors:1});
+    low.modules.find(m=>m.id==='waste')!.width=165;
+    expect(()=>fitFastKitchenPacket(packet,brief,notes)).toThrow('свободный нижний отсек');
+    low.modules.push({id:'spare',name:'Свободный отсек',kind:'doors',width:238,doors:1});
+    const reassigned=compileScene(fitFastKitchenPacket(packet,brief,notes).built.spec);
+    const alternative=reassigned.motions?.find(item=>item.id==='low-spare-carriage');
+    expect(reassigned.solids?.filter(part=>part.role==='waste-bin')).toHaveLength(2);
+    expect(reassigned.solids?.filter(part=>part.role==='waste-bin').every(part=>alternative?.tracks[0].partIds.includes(part.id))).toBe(true);
+  });
+
+  it('распределяет подписанные контейнеры за отдельный видимый фасад внутри приблизительно сгруппированных дверей',()=>{
+    const packet=kitchenFastAssemblySchema.parse(raw());
+    const low=packet.runs.find(row=>row.runId==='low')!;
+    low.modules.push({id:'blank',name:'Глухой шкаф',kind:'doors',width:530,doors:2,front:'frame',
+      finishes:{frontMaterial:'front-enamel-ivory'}});
+    const built=fitFastKitchenPacket(packet,'Выдвижной блок с 2 мусорными вёдрами.',notes);
+    const slots=built.rows.find(row=>row.runId==='low')!.modules.slice(-2);
+    expect(slots.map(s=>[s.id,s.kind,s.width,s.finishes?.frontMaterial])).toEqual([
+      ['blank-bins','pullout',265,'front-enamel-ivory'],['blank','doors',265,'front-enamel-ivory'],
+    ]);
+    const scene=compileScene(built.built.spec);
+    expect(scene.panels.filter(part=>slots.some(slot=>'low-'+slot.id===part.moduleId)&&part.role==='front')).toHaveLength(2);
+    expect(scene.solids?.filter(part=>part.role==='waste-bin')).toHaveLength(2);
+  });
+
   it('строит ряд под окном, остекление, технику и отдельные плиты из одного проверяемого ответа',()=>{
     const result=fitFastKitchenPacket(kitchenFastAssemblySchema.parse(raw()),'Собери кухню.',notes);
     expect(result.overview.plans.map(plan=>plan.length)).toEqual([1800,1950,1950,1200]);

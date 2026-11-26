@@ -16,7 +16,8 @@ import { refinePhotographicHookRows, refinePhotographicShortHookRows } from './f
 import { preservePhotoFaceFinishes, refineNicheLining } from './fast-appearance-materials.js';
 import { recoverMeasuredWallParts } from './fast-measured-wall.js';
 import { registerSeatedCabinet } from './photo-seated-cabinet.js';
-import { readPhotoClosureSeam } from './fast-appearance-closure-seams.js';
+import { dimensionedPhotoClosureSeams } from './fast-appearance-closure-seams.js';
+import { photoSeam as seam } from './photo-raster-edges.js';
 
 type Box=[number,number,number,number];
 type Block=FastPerception['blocks'][number];
@@ -30,24 +31,6 @@ function coordinates(b:Box,p:Pixels,inPixels:boolean):Box {
   return b.map((v,i)=>inPixels?Math.round(v*k[i]/1000):clamp(Math.round(v*1000/k[i]),0,1000)) as Box;
 }
 
-/** Evidence for a real, straight boundary: strength and fraction of the span supporting it. */
-function seam(p:Pixels,axis:0|1,pos:number,from:number,to:number) {
-  const limit=axis===0?p.width:p.height, cross=axis===0?p.height:p.width;
-  if(pos<3 || pos+3>=limit) return {strength:0,coverage:0};
-  from=clamp(Math.round(from),0,cross-1);to=clamp(Math.round(to),from+1,cross);
-  let sum=0,supported=0,count=0;
-  for(let i=from;i<to;i+=Math.max(1,Math.floor((to-from)/180))) {
-    const offset=(axis===0 ? i*p.width+pos : pos*p.width+i)*3, step=axis===0?3:3*p.width;
-    let evidence=0;
-    for(let c=0;c<3;c++){
-      const before=(p.data[offset-3*step+c]+p.data[offset-2*step+c])/2,
-        after=(p.data[offset+3*step+c]+p.data[offset+2*step+c])/2;
-      evidence+=Math.max(Math.abs(before-after),((before+after)/2-p.data[offset+c])*1.4)/3;
-    }
-    sum+=Math.min(70,evidence);if(evidence>=7)supported++;count++;
-  }
-  return {strength:sum/count,coverage:supported/count};
-}
 function strongest(p:Pixels,axis:0|1,lo:number,hi:number,from:number,to:number,minStrength:number,expected?:number) {
   let best:number|undefined,bestScore=0;
   for(let at=Math.ceil(lo);at<=Math.floor(hi);at++){
@@ -263,10 +246,8 @@ export function refineConstructionPulls(layout:FastPerception,image:Buffer):Prom
   return refineConstructionDetails(layout,image,{pulls:true});
 }
 
-function alignLowCompartments(block:Block,view:DimensionedView,p:Pixels,bounds:Box,photograph:boolean) {
+function alignLowCompartments(block:Block,view:DimensionedView,p:Pixels,bounds:Box) {
   if(!view.plinthMm || !view.columns.length)return;
-  const closureSeams:NonNullable<Block['observedClosureSeams']>=[];
-  if(photograph)delete block.observedClosureSeams;
   const sx=span(bounds,0)/view.widthMm,sy=span(bounds,1)/view.heightMm;
   for(const col of view.columns) {
     if(col.topMm>view.heightMm*.8) continue;
@@ -286,29 +267,6 @@ function alignLowCompartments(block:Block,view:DimensionedView,p:Pixels,bounds:B
     const levels=distinct([col.topMm,...splits.map(s=>s.toMm),view.plinthMm]);
     const xlo=Math.min(...movable.map(f=>f.bbox[0])),xhi=Math.max(...movable.map(f=>f.bbox[2]));
     const ordered=[...movable].sort((a,b)=>a.bbox[1]-b.bbox[1]);
-    const projected=bounds[3];
-    const imageY=(mm:number)=>projected-mm*sy;
-    let rows:Box[]|undefined;
-    if(photograph&&ordered.every(face=>!face.surface||face.surface==='front')){
-      if(ordered.length===levels.length-1&&ordered.every(face=>(face.count??1)===1))
-        rows=ordered.map(face=>coordinates(face.bbox,p,true));
-      else if(ordered.length===1&&ordered[0].repeat==='y'&&ordered[0].count===levels.length-1){
-        const [l,t,r,b]=coordinates(ordered[0].bbox,p,true);
-        const guides=[t,...levels.slice(1,-1).map(imageY),b];
-        if(guides.every((y,i)=>!i||y-guides[i-1]>18))rows=guides.slice(1).map((y,i)=>[l,guides[i],r,y]);
-      }
-    }
-    if(rows){
-      for(let i=1;i<levels.length-1;i++){
-        const shelf=splits.find(s=>s.toMm===levels[i]);
-        if(!shelf)continue;
-        const observed=readPhotoClosureSeam(p,{left,right,expected:imageY(shelf.toMm),upper:rows[i-1],lower:rows[i]});
-        if(observed===undefined)continue;
-        const frontYmm=Math.round((bounds[3]-observed)*10/sy)/10;
-        if(frontYmm>view.plinthMm+10&&frontYmm<col.topMm-10&&Math.abs(frontYmm-shelf.levelMm)>1)
-          closureSeams.push({leftMm:col.leftMm,rightMm:col.rightMm,dividerBottomMm:shelf.levelMm,frontYmm});
-      }
-    }
     block.faces=block.faces.filter(f=>!movable.includes(f));
     for(let i=1;i<levels.length;i++){
       const source=ordered[Math.min(i-1,ordered.length-1)];
@@ -317,7 +275,6 @@ function alignLowCompartments(block:Block,view:DimensionedView,p:Pixels,bounds:B
       block.faces.push({...source,count:1,repeat:undefined,bbox:[xlo,y1,xhi,y2]});
     }
   }
-  if(photograph&&closureSeams.length)block.observedClosureSeams=closureSeams;
 }
 
 function surfaceSignature(p:Pixels, b:Box):number[] {
@@ -528,7 +485,12 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
       if (!block.photoFrontAspect) photographicClosureBottom(block, p, bounds);
     }
     if(view)alignMeasuredFaceWidths(block,view,p,bounds);
-    if(view)alignLowCompartments(block,view,p,bounds,photograph);
+    if(view&&photograph){
+      const closureSeams=dimensionedPhotoClosureSeams(p,view,bounds,(...args)=>strongest(p,...args));
+      if(closureSeams.length)block.observedClosureSeams=closureSeams;
+      else delete block.observedClosureSeams;
+    }
+    if(view)alignLowCompartments(block,view,p,bounds);
     if (photograph) refinePhotoDrawerGaps(block, p, brief, notes);
     const wall=layout.accessories.find(a=>a.parentId===block.id && a.kind==='slats');
     if(wall && view?.shells.length){
