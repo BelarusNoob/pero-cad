@@ -61,3 +61,22 @@ it('сохраняет оценку глубины по видимому реб�
   expect(measured.valueMm).toBeGreaterThan(395);
   expect(measured.valueMm).toBeLessThan(430);
 });
+
+it('не масштабирует ширину фронта как глубину и сохраняет подписанный размер изделия',()=>{
+  const mistaken:typeof observation={...observation,productEdges:[
+    {axis:'height',from:[20,30],to:[20,660],projection:'front-parallel',image:1,valueMm:2350,quote:'2350 мм'},
+    {axis:'depth',from:[20,614],to:[572,614],projection:'front-parallel',image:1,axisInferred:true,
+      valueMm:550,quote:'Глубина 550 мм'},
+  ]};
+  const guessed=prepareCaseworkDimensions(layout,brief,sources,mistaken);
+  expect(depth(guessed)).toMatchObject({source:'assumed',basis:expect.stringContaining('глубине сиденья')});
+  expect(guessed.snapshot.kind==='casework'&&guessed.snapshot.perception?.productEdges?.map(edge=>edge.axis)).toEqual(['height']);
+  expect(depth(prepareCaseworkDimensions(layout,brief+' Глубина шкафа 550 мм.',sources,mistaken))).toMatchObject({
+    source:'user',valueMm:550,
+  });
+  const shortSeat=depth(prepareCaseworkDimensions(layout,brief+' Глубина сиденья 260 мм.',sources,mistaken));
+  expect(shortSeat).toMatchObject({source:'assumed',basis:expect.stringContaining('сиденья 260 мм')});
+  expect(shortSeat.valueMm).toBeGreaterThan(260);
+  const angled={...mistaken,overview:{...mistaken.overview,pose:'oblique' as const}};
+  expect(depth(prepareCaseworkDimensions(layout,brief,sources,angled)).source).toBe('assumed');
+});

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { compileWebModel, designWebFurniture, webSpecSchema, type WebSpec, type WebTurnResult } from '../src/index.js';
 import { compileScene } from '../src/scene.js';
+import { applyCurrentEdit } from '../src/current-edit.js';
 import type { Scene } from '../src/spec.js';
 
 function cabinet() {
@@ -138,5 +139,69 @@ describe('точечная правка сохранённой мебели',()=
     expect(after.panels.filter(panel=>!panel.id.endsWith('~fascia')&&!panel.id.endsWith('~handle.foot'))
       .every(panel=>JSON.stringify(panel)===JSON.stringify(original.get(panel.id)))).toBe(true);
     expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('открывает исходный круглый ящик 80 мм и закрывает его без перестроения корпуса или обращения к модели',async()=>{
+    const fetch=blockModel();
+    const original=webSpecSchema.parse({version:1,name:'Круглая тумба',
+      assemblies:[{id:'round',name:'Круглая тумба PERO',template:'round-drawer-430',handlePlacement:'centered'}]});
+    const closed=snapshot(original), archived=structuredClone(closed);
+    const result=await send(original,closed,
+      'Выдвинь ящик этой же круглой тумбы на демонстрационные 80 мм, положение open. Сохрани корпус и материалы.');
+    expect(result).toMatchObject({execution:'local-parameters',text:expect.stringContaining('Ящик открыт на 80 мм.')});
+    const opened=built(result), next=snapshot(opened);
+    expect(opened.assemblies?.[0]).toMatchObject({configuration:'open',handlePlacement:'centered'});
+    const expected=new Map(closed.motions![0].tracks.flatMap(track=>track.type==='slide'?
+      track.partIds.map(part=>[part,track.offset] as const):[]));
+    const former=new Map([...closed.panels,...closed.solids!].map(part=>[part.id,part]));
+    for(const part of [...next.panels,...next.solids!]){
+      const old=former.get(part.id)!;
+      const movement=expected.get(part.id);
+      if(movement)expect(part.min.map((value,axis)=>Math.round((value-old.min[axis])*1000)/1000||0)).toEqual(movement);
+      else expect(part).toEqual(old);
+    }
+    expect(next.materials).toEqual(closed.materials);
+    const back=built(await send(opened,next,'Задвинь ящик на 8 см, положение closed.'));
+    expect(snapshot(back)).toEqual(archived);
+    expect(closed).toEqual(archived);
+    expect(await send(opened,next,'Открой ящик.')).toMatchObject({kind:'answer',execution:'local-parameters'});
+    expect(await send(original,closed,'Закрой ящик.')).toMatchObject({kind:'answer',execution:'local-parameters'});
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('оставляет смешанную команду целиком и уточняет несовместимый ход и адрес ящика',async()=>{
+    const fetch=blockModel();
+    const original=webSpecSchema.parse({version:1,name:'Две тумбы',assemblies:[
+      {id:'a',name:'Тумба у стены',template:'round-drawer-430'},
+      {id:'b',name:'Тумба у окна',template:'round-drawer-430',x:600},
+    ]});
+    const before=snapshot(original);
+    const mixed='Открой ящик «Тумба у окна» и измени цвет ручки.';
+    const hidden='Открой ящик «Тумба у окна». Сохрани корпус и покрась ручку.';
+    for(const text of [mixed,hidden])
+      expect(applyCurrentEdit({current:original,previousScene:before,text,history:[],images:[]})).toBeUndefined();
+    expect(await send(original,before,'Открой ящик.')).toMatchObject({kind:'clarify',text:expect.stringContaining('Уточните название корпуса')});
+    expect(await send(original,before,'Выдвинь ящик «Тумба у окна» до 79,9 мм.')).toMatchObject({
+      kind:'clarify',text:expect.stringContaining('80 мм'),
+    });
+    const opened=built(await send(original,before,'Открой ящик «Тумба у окна».'));
+    expect(opened.assemblies?.map(assembly=>assembly.configuration)).toEqual(['closed','open']);
+    expect(await send(opened,snapshot(opened),'Выдвинь ящик «Тумба у окна» ещё на 80 мм.')).toMatchObject({
+      kind:'clarify',text:expect.stringContaining('крайнем положении'),
+    });
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('передаёт позу обычного ящика прежнему маршруту при наличии или отсутствии библиотечной тумбы',()=>{
+    const ordinary=webSpecSchema.parse({version:1,name:'Обычная тумба',
+      modules:[{id:'cabinet',name:'Шкаф для прихожей',width:620,height:580,depth:430,drawers:1}]});
+    const both=webSpecSchema.parse({...ordinary,
+      assemblies:[{id:'round',name:'Круглая тумба',template:'round-drawer-430',x:800}]});
+    for(const [current,text] of [[ordinary,'Открой ящик.'],[ordinary,'Закрой ящик.'],
+      [both,'Открой ящик «Шкаф для прихожей».'],[both,'Закрой ящик «Шкаф для прихожей».']] as const){
+      const previousScene=snapshot(current);
+      expect(previousScene.motions?.some(motion=>motion.kind==='drawer')).toBe(true);
+      expect(applyCurrentEdit({current,previousScene,text,history:[],images:[]})).toBeUndefined();
+    }
   });
 });

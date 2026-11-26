@@ -14,6 +14,7 @@ import { rememberReceiptValidator } from './provider-receipt.js';
 import { explicitEnvelope } from './dimensions.js';
 import { mentionsPhotoReference, quotedLengthMm, requestsReferenceScale, withoutReferenceMeasurements } from './reference-measurements.js';
 import { cropPhotoScale, type ScaleCrop } from './photo-dimension-crop.js';
+import { refineNamedPhotoSpans } from './photo-anchor-outline.js';
 import { applyConstructionInstructions, applyObservedBodyCorners, applyObservedDrawerSketch, constructionVisionGuide, constructionWire,
   frontCornerEvidence } from './construction-evidence.js';
 import { constructionDetailContent, constructionPhotoDetails, localizedConstructionDetails, markConstructionReview, type ConstructionPhotoDetail } from './construction-photos.js';
@@ -707,6 +708,7 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
       if (!formatInvalid(error) && !(needsScale && !missingShape && optionalObservationFailure(error))) throw error;
     }
   }
+  if (scaleRequested) result = await refineNamedPhotoSpans(input,result,imageSizes);
   if (missingScale(result)) result = { ...result, scaleUnresolved: true };
   if (!reviewed && result.kind === 'cabinet') {
     const pending = constructionPlan(result);

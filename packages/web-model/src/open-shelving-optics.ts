@@ -8,13 +8,14 @@ type Point = [number, number];
 type Line = { at: number; slope: number; low: number; high: number };
 type Family = { offset: number; taper: number };
 type Edge = { at: number; confidence: number; polarity: number };
-type Strip = { low: number; high: number; confidence: number };
+type Strip = { low: number; high: number; confidence: number; joint?: number };
 type Raster = { width: number; height: number; luma: Float32Array; rgb: Buffer; channels: number; quad: PhotoQuad };
 
 const median = (numbers: readonly number[]) => [...numbers].sort((a,b) => a-b)[Math.floor(numbers.length/2)];
 const clamp = (n:number, low:number, high:number) => Math.max(low,Math.min(high,n));
 const span = ({low,high}: Line) => high-low;
 const middle = ({low,high}: Strip) => (low+high)/2;
+const frontScore = (strip:Strip) => strip.confidence+(strip.joint??0);
 
 // Inverse of the photo-to-plane map, so the optical samples are still taken from the source photograph.
 function sourceProjection(quad: PhotoQuad) {
@@ -370,7 +371,7 @@ function frontChroma(photo:Raster,quad:PhotoQuad) {
 
 function dividerStrips(
   sample:ReturnType<typeof sampler>,chroma:ReturnType<typeof frontChroma>,
-  rails:readonly Strip[], side:[number,number], row:[number,number],
+  rails:readonly Strip[], side:[number,number], row:[number,number], above:number,
 ) {
   const [left,right]=side, [top,bottom]=row, height=bottom-top;
   if(height<.038)return [];
@@ -381,7 +382,7 @@ function dividerStrips(
     const peaks=edgeScan(aligned,0,left+.038,right-.038,lane,undefined,.0026,.43);
     return reversedEdges(peaks,.005,.044).filter(strip=>strip.confidence>=5.3).map(strip=>({...strip,tilt}));
   });
-  const checked=strips.flatMap(strip=>{
+  const checked:Strip[]=strips.flatMap(strip=>{
     const x=middle(strip), stock=rails.flatMap(rail=>{
       const color=chroma(x,middle(rail));
       return color?[color]:[];
@@ -403,8 +404,32 @@ function dividerStrips(
     return (agreement>=.65||unmistakableRim&&agreement>=.43)&&confidence>=4.6?
       [{low:strip.low,high:strip.high,confidence}]:[];
   });
+  // An object inside the slot can have a straight bright spine. The nose of the
+  // upright rises all the way to the underside of the shelf above, with a matching finish.
+  // Read this short zone separately so an object hiding one rim cannot shift the whole board.
+  const junction:[number,number]=[top+height*.035,top+height*.145];
+  const caps=reversedEdges(edgeScan(sample,0,left+.038,right-.038,junction,undefined,.0026,.47),.006,.033)
+    .filter(strip=>strip.confidence>=10).flatMap(strip=>{
+      const x=middle(strip), upper=sample(x,above), stock=chroma(x,above);
+      const face=Array.from({length:7},(_,i)=>{
+        const y=junction[0]+(junction[1]-junction[0])*(i+.5)/7;
+        const value=sample(x,y), color=chroma(x,y);
+        if(value===undefined||upper===undefined)return false;
+        return Math.abs(value-upper)<=Math.max(17,upper*.26)&&
+          (!stock||color&&Math.hypot(color[0]-stock[0],color[1]-stock[1])<.037);
+      });
+      if(face.filter(Boolean).length<5)return [];
+      const core=checked.filter(item=>{
+        const overlap=Math.min(item.high,strip.high)-Math.max(item.low,strip.low);
+        return overlap>=.002||overlap>=-.0026&&item.high-item.low<strip.high-strip.low;
+      }).sort((a,b)=>Math.abs(middle(a)-x)-Math.abs(middle(b)-x))[0];
+      if(!core||Math.abs(middle(core)-x)>.016)return [];
+      const inset=core.high-core.low<(strip.high-strip.low)*.80;
+      const board=inset?{...strip,confidence:Math.min(strip.confidence,core.confidence)}:core;
+      return [{...board,joint:Math.min(12,strip.confidence*.58)}];
+    });
   const best:Strip[]=[];
-  for(const strip of checked.sort((a,b)=>b.confidence-a.confidence)){
+  for(const strip of [...checked,...caps].sort((a,b)=>frontScore(b)-frontScore(a))){
     if(!best.some(other=>Math.abs(middle(strip)-middle(other))<.005))best.push(strip);
   }
   return best.sort((a,b)=>a.low-b.low);
@@ -423,7 +448,7 @@ function supportedDividers(grid:OpenShelving, candidates:readonly Strip[][], sid
   function match(strips:readonly Strip[],stops:readonly number[],radius:number,positionWeight=15){
     const picks=stops.map(x=>strips.filter(strip=>Math.abs(middle(strip)-x)<radius)
       .sort((a,b)=>{
-        const score=(strip:Strip)=>strip.confidence-positionWeight*Math.abs(middle(strip)-x)/radius;
+        const score=(strip:Strip)=>frontScore(strip)-positionWeight*Math.abs(middle(strip)-x)/radius;
         return score(b)-score(a);
       })[0]);
     return picks.every((strip):strip is Strip=>!!strip)&&new Set(picks).size===picks.length?picks:undefined;
@@ -447,7 +472,7 @@ function supportedDividers(grid:OpenShelving, candidates:readonly Strip[][], sid
       .map(b=>{
         const aW=a.high-a.low,bW=b.high-b.low, visibleWidth=Math.max(aW,bW)<.027;
         const center=(middle(a)+middle(b))/2, width=visibleWidth?(aW+bW)/2:Math.min(aW,bW);
-        return {low:center-width/2,high:center+width/2,confidence:Math.min(a.confidence,b.confidence)+
+        return {low:center-width/2,high:center+width/2,joint:Math.min(a.joint??0,b.joint??0),confidence:Math.min(a.confidence,b.confidence)+
           (width>=.01&&width<=.022?4:0)};
       }));
     const keepOriginals=(strips:readonly Strip[])=>[i,i+1].some(row=>grid.rows[row].dividers.length>strips.length&&
@@ -511,7 +536,7 @@ async function measureShelfPlane(image:Buffer,guide:PhotoQuad,grid:OpenShelving,
     Math.abs(left.at-(1-right.at))<.031;
   const sideFraction=measuredSides?(left.at+1-right.at)/2:grid.sideFraction;
   const side:[number,number]=[sideFraction,1-sideFraction];
-  const scans=rows.map(row=>dividerStrips(sample,chroma,bands,side,row));
+  const scans=rows.map((row,i)=>dividerStrips(sample,chroma,bands,side,row,i?middle(bands[i-1]):top/2));
   const selections=supportedDividers(grid,scans,side,(row,strip)=>alignedDividerRims(sample,rows[row],strip));
   const dividers=selections.flatMap(items=>items??[]);
   // A reflection can show only the rim of a divider. Use the best-resolved

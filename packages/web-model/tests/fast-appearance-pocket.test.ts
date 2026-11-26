@@ -70,6 +70,29 @@ it.each(['light-only', 'obscured'] as const)('оставляет размеры 
   expect(result.blocks[0].pockets).toBeUndefined();
 });
 
+it('использует размеченную полоску как нижний откос только при независимых оптических границах', async()=>{
+  const input=observation(), [cabinet]=input.blocks;
+  cabinet.dimensions={widthMm:1610,heightMm:2190,depthMm:530};
+  cabinet.faces.splice(1,1,
+    {kind:'open',bbox:normalized([308,48,447,420])},
+    {kind:'fixed',bbox:normalized([308,420,447,437])},
+    {kind:'open',bbox:normalized([308,437,447,537])});
+  input.accessories=input.accessories.filter(part=>part.kind!=='shelf');
+  const result=await refineFacadeLayout(input,await photograph('rim'),[],[]);
+  expect(result.blocks[0].faces.filter(face=>face.kind==='fixed')).toHaveLength(0);
+  expect(result.blocks[0].pockets?.[0]).toMatchObject({id:'lit-bay',shape:'inset',evidence:'visual'});
+  const scene=compileScene(compileFastCasework({layout:result,brief:''}).spec);
+  expect(scene.panels.filter(part=>part.name==='Нижний откос кармана')).toHaveLength(1);
+  expect(scene.panels.filter(part=>part.role==='drawer-front')).toHaveLength(1);
+
+  const independent=await refineFacadeLayout(input,await photograph('shelf-toe'),[],[]);
+  expect(independent.blocks[0].faces.filter(face=>face.kind==='fixed')).toHaveLength(1);
+  const requested=await refineFacadeLayout(input,await photograph('rim'),[],[],
+    'Предусмотрите отдельную неподвижную горизонтальную планку между открытыми отсеками.');
+  expect(requested.blocks[0].faces.filter(face=>face.kind==='fixed')).toHaveLength(1);
+  expect(input.blocks[0].faces.filter(face=>face.kind==='fixed')).toHaveLength(1);
+});
+
 it('сохраняет подтверждённый описатель и требует общей ссылки для света и полки', async () => {
   const input = observation();
   const image = await photograph('rim');

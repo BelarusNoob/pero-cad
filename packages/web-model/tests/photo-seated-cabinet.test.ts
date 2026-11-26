@@ -7,9 +7,9 @@ import { fastPerceptionSchema } from '../src/fast-perception.js';
 const imageSize = { width: 620, height: 760 };
 const box = (...points: [number, number, number, number]) => points.map((point, i) =>
   Math.round(1000 * point / (i % 2 ? imageSize.height : imageSize.width))) as typeof points;
-const drawing = (lit = false, staggered = false, upholstery = true) => sharp(Buffer.from('<svg viewBox="0 0 620 760" width="620" height="760">' +
+const drawing = (lit = false, staggered = false, upholstery = true, cropped = false) => sharp(Buffer.from('<svg viewBox="0 0 620 760" width="620" height="760">' +
   '<path d="M0 0H620V760H0Z" fill="#dfd8ce"/><path d="M0 712H620V760H0Z" fill="#ada397"/>' +
-  '<path d="M580 30H620V740H580Z" fill="#292622"/><path d="M38 25H399V676H38Z" fill="#aaa093"/>' +
+  `<path d="M580 30H620V740H580Z" fill="#292622"/><path d="M${cropped?0:38} 25H399V676H${cropped?0:38}Z" fill="#aaa093"/>` +
   '<path d="M217 25H220V676H217Z" fill="#555045"/><path d="M399 44H533V675H399Z" fill="#825e43"/>' +
   `<path d="M399 580H551V620H399Z" fill="${upholstery ? '#c0b6ae' : '#876046'}"/><path d="M399 620H551V676H399Z" fill="#876046"/>` +
   '<path d="M38 676H530V712H38Z" fill="#6b4731"/>' +
@@ -60,6 +60,17 @@ describe('Наблюдаемая передняя плоскость шкафа 
     const explicit = await refineFacadeLayout(measured, original, [], []);
     expect(explicit.blocks[0].photoFrontAspect).toBeUndefined();
     expect(explicit.blocks[0].dimensions?.plinthMm).toBe(85);
+  });
+
+  it('восстанавливает боковую кромку внутри кадра при ошибочной кадрировке до самого края',async()=>{
+    const original=labels(), [body]=original.blocks;
+    body.bbox[0]=0;
+    body.faces[0].bbox[0]=0;
+    const found=await refineFacadeLayout(original,await drawing(),[],[]);
+    expect(found.blocks[0].bbox[0]).toBeCloseTo(box(38,0,0,0)[0],-1);
+    expect(found.blocks[0].photoFrontAspect).toBeCloseTo((551-38)/(676-25),2);
+    const cropped=await refineFacadeLayout(original,await drawing(false,false,true,true),[],[]);
+    expect(cropped.blocks[0].photoFrontAspect).toBeUndefined();
   });
 
   it('привязывает крючки к облицовке после чтения ткани внутри общей рамки сиденья и фасада', async () => {

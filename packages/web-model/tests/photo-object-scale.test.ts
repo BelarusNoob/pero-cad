@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import sharp from 'sharp';
+import { refineNamedPhotoSpans } from '../src/photo-anchor-outline.js';
 import { explicitEnvelope } from '../src/dimensions.js';
 import { emptyDimensionSources, prepareCaseworkDimensions, textCaseworkLayout } from '../src/dimension-casework.js';
 import { answerDimensionReview } from '../src/dimension-review.js';
@@ -19,6 +21,29 @@ const field=(groups:DimensionGroup[],id:string)=>groups.flatMap(g=>g.dimensions)
 const solve=(observation:PhotoDimensionPerception,brief:string)=>proposePhotoEnvelope(observation,{brief,notes:[],imageSizes:sizes});
 
 describe('estimates grounded in a user-sized reference',()=>{
+  it('measures the whole named object from a stable foreground outline and preserves an explicitly marked subspan',async()=>{
+    const width=280,height=240, rgb=Buffer.alloc(width*height*3,65);
+    for(let y=40;y<=112;y++)for(let x=93;x<=143;x++) {
+      const i=(y*width+x)*3; rgb[i]=192;rgb[i+1]=175;rgb[i+2]=158;
+    }
+    const bytes=await sharp(rgb,{raw:{width,height,channels:3}}).png().toBuffer();
+    const input={text:'Ваза на комоде — 30 см в высоту, используй как ориентир.',current:null,history:[],
+      images:[{mimeType:'image/png' as const,data:bytes.toString('base64')}]};
+    const anchor={...cabinet.anchors![0],quad:quad(95,45,47,58)};
+    const base={...cabinet,overview:{...cabinet.overview,quad:quad(70,114,120,120)},anchors:[anchor]};
+    const measured=await refineNamedPhotoSpans(input,base,[{width,height}]);
+    const span=measured.anchors![0].span!;
+    expect(span.axis).toBe('height');
+    expect(Math.min(span.from[1],span.to[1])).toBe(40);
+    expect(Math.max(span.from[1],span.to[1])).toBe(112);
+    const marked={...anchor,span:{axis:'length' as const,projection:'front-parallel' as const,from:[105,57] as [number,number],
+      to:[117,89] as [number,number],source:'user' as const,valueMm:150,quote:'150 мм'}};
+    const exact=await refineNamedPhotoSpans({...input,text:input.text+' Между отметками 150 мм.'},{...base,anchors:[marked]},[{width,height}]);
+    expect(exact.anchors?.[0]).toEqual(marked);
+    const plain=await sharp({create:{width,height,channels:3,background:'#4c4c4c'}}).png().toBuffer();
+    const weak=await refineNamedPhotoSpans({...input,images:[{...input.images[0],data:plain.toString('base64')}]},base,[{width,height}]);
+    expect(weak.anchors?.[0]).toEqual(anchor);
+  });
   it('keeps natural Russian dimensions and shorthand cm on the named object',()=>{
     expect(explicitEnvelope('Шкаф 2400 в высоту, исходя из этого оцени остальные размеры.')).toEqual({height:2400});
     expect(namedReferenceDimensions('Ваза на комоде — 30 см в высоту и 15 в ширину.','Ваза')).toEqual({height:300,width:150});

@@ -258,6 +258,18 @@ describe('Подвесной корпус с карманом в двойной 
       .toEqual([[1540,1540],[2280,2280],[490,490]]);
   });
 
+  it('сохраняет оптический центр крючков при ограничении их эскизной высоты',()=>{
+    const bodyHeight=2280, layout=fixture(1540,bodyHeight,490,0,72,235);
+    const [body]=layout.blocks, bbox:[number,number,number,number]=[690,257,900,325];
+    layout.accessories.push({id:'hooks-in-lining',parentId:body.id,kind:'hooks',bbox,count:3});
+    const {scene}=compileWebModel(compileFastCasework({layout,brief}).spec);
+    const row=scene.solids!.filter(solid=>/^Крючок \d/u.test(solid.name));
+    const mid=130+bodyHeight*(body.bbox[3]-(bbox[1]+bbox[3])/2)/(body.bbox[3]-body.bbox[1]);
+    expect(row).toHaveLength(3);
+    expect(row.every(hook=>Math.abs((hook.min[1]+hook.max[1])/2-mid)<.1)).toBe(true);
+    expect(row.every(hook=>Math.abs(hook.max[1]-hook.min[1]-70)<.1)).toBe(true);
+  });
+
   it('сводит два чтения одного освещённого проёма и сохраняет привязки подсветки и откоса', () => {
     const layout = fixture(1540,2280,490,0,72,235);
     const [body] = layout.blocks;

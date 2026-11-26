@@ -65,6 +65,27 @@ function panelEdge(image: Pixels, contrast: Contrast, axis: 0 | 1, low: number, 
   return local.sort((a, b) => b.gradient - a.gradient || Math.abs(a.at - point) - Math.abs(b.at - point))[0].at;
 }
 
+function doorSideInFrame(size:Pixels,outer:number,inner:1|-1,closed:Box,yBand:[number,number],w:number,h:number,
+  measure:Boundary,contrast:Contrast) {
+  const reach=Math.max(17,w*.062), roofReach=Math.min(45,h*.045);
+  let best:{x:number;score:number}|undefined;
+  for(let x=Math.max(9,Math.ceil(outer-w*.13));x<=Math.min(size.width-9,Math.floor(outer+w*.13));x++){
+    const side=contrast(0,x,...yBand);
+    if(side.coverage<.65||side.strength<15)continue;
+    const inside=[x+inner*6,x+inner*reach].sort((a,b)=>a-b) as [number,number];
+    const outside=[x-inner*5,x-inner*reach].map(value=>Math.max(2,Math.min(size.width-3,value)))
+      .sort((a,b)=>a-b) as [number,number];
+    if(outside[1]-outside[0]<10)continue;
+    const top=measure(1,closed[1]-roofReach,closed[1]+roofReach,...inside,16,closed[1]);
+    if(top===undefined)continue;
+    const localRoof=contrast(1,top,...inside), otherRoof=contrast(1,top,...outside);
+    if(localRoof.coverage<.67||otherRoof.coverage*otherRoof.strength>localRoof.coverage*localRoof.strength*.55)continue;
+    const score=side.coverage*side.strength+localRoof.coverage*localRoof.strength*.25;
+    if(!best||score>best.score)best={x,score};
+  }
+  return best?.x;
+}
+
 function seatEdges(image: Pixels, hint: Box, from: number, to: number, height: number, contrast: Contrast) {
   const getChroma = (at: number) => {
     const values: number[] = [];
@@ -155,7 +176,12 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const at = (axis: 0 | 1, value: number, margin: number, from: number, to: number, strength: number) =>
     measure(axis, value - margin, value + margin, from, to, strength, value);
   const jamb = at(0, near, Math.max(9, w * .048), upper, lower, 16);
-  const side = at(0, outer, Math.max(10, w * .04), upper, lower, 16);
+  const atImageEdge = right ? outer<=5 : outer>=size.width-5;
+  // The annotated flank may be clipped to the canvas even when the actual
+  // painted front begins further in. Locate where its top actually terminates.
+  const side = atImageEdge && jamb!==undefined ?
+    doorSideInFrame(size,outer,right?1:-1,closed,[upper,lower],w,h,measure,contrast) :
+    at(0, outer, Math.max(10, w * .04), upper, lower, 16);
   if (jamb === undefined || side === undefined || Math.abs(jamb - side) < w * .44) return;
   const innerBench = Math.min(jamb, far), outerBench = Math.max(jamb, far);
   const measureSeat = (hint:Box) => seatEdges(size,hint,innerBench + (outerBench - innerBench) * .16,

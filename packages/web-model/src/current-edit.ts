@@ -1,4 +1,5 @@
 import { requestedCabinetEdit } from './cabinet-edit.js';
+import { applyCurrentDrawerPose } from './current-motion-edit.js';
 import type { FixedDoorPair } from './fast-appearance-topology.js';
 import { applySurfaceColor } from './surface-color-edit.js';
 import { editExisting, handleAxisRequest, type EditObjectsPatch } from './edit-plan.js';
@@ -220,6 +221,8 @@ export function applyCurrentEdit(input:WebTurnInput):WebTurnResult|undefined {
       return askForEditDimension(input.pendingEdit);
     return;
   }
+  const pose=applyCurrentDrawerPose(input);
+  if(pose)return pose;
   const centered=!input.pendingEdit&&centerLibraryHandle(input,input.current);
   if(centered)return centered;
   if(input.pendingEdit&&!continuation&&/^(?:пункт\s+|глубин[ауеой]*(?!\p{L})|длин[ауеой]*\s+ручек(?!\p{L})|[0-9]+(?:[.,][0-9]+)?\s*(?:мм|см|м)?[.!]*$)/iu.test(input.text.trim()))

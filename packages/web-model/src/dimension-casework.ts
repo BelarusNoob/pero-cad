@@ -7,7 +7,7 @@ import { printedEnvelopes } from './fast-sources.js';
 import type { FastPerception } from './fast-perception.js';
 import { provisionalFixedBandBasis } from './fast-appearance-topology.js';
 import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
-import { proposePhotoEnvelope } from './photo-dimension-scale.js';
+import { proposePhotoEnvelope, rectifyPhotoQuad } from './photo-dimension-scale.js';
 import { seatedCaseworkDepth } from './seated-casework-depth.js';
 import { material } from './spec.js';
 import { storageOrder } from './storage-order.js';
@@ -91,8 +91,27 @@ function faceProjectionAspect(block:FastPerception['blocks'][number]):number|und
   return nearHorizontal&&nearVertical&&aspect>=.32&&aspect<=12?aspect:undefined;
 }
 
+/** A borrowed silhouette edge is not a measurement of the front-to-back span. */
+export function caseworkPhotoScaleEvidence(observation:Extract<PhotoDimensionPerception,{kind:'cabinet'}>) {
+  const edges=observation.productEdges;
+  if(!edges?.some(edge=>edge.axis==='depth'))return observation;
+  const scoped=edges.filter(edge=>{
+    if(edge.axis!=='depth')return true;
+    const view=[observation.overview,observation.detail].find(item=>item?.image===edge.image);
+    if(view?.pose!=='oblique')return false;
+    const rectify=rectifyPhotoQuad(view.quad), a=rectify?.(edge.from), b=rectify?.(edge.to);
+    if(!a||!b)return false;
+    // A nearly horizontal segment crossing the façade can be its width or a
+    // neighbouring plane. It cannot establish cabinet depth on the same raster.
+    const spansFront=Math.min(a[0],b[0])<=.18&&Math.max(a[0],b[0])>=.82&&Math.abs(a[1]-b[1])<.18;
+    return !spansFront;
+  });
+  return scoped.length===edges.length?observation:{...observation,productEdges:scoped};
+}
+
 export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sources:FastSources,
   observation?:Extract<PhotoDimensionPerception,{kind:'cabinet'}>):DimensionReviewDraft {
+  if(observation)observation=caseworkPhotoScaleEvidence(observation);
   const groups:DimensionGroup[]=[],bindings:DimensionBinding[]=[];
   // Photo-based product and reference measurements have already been scoped to
   // their respective owners. Re-reading the raw sentence can assign a prop's size to the cabinet.

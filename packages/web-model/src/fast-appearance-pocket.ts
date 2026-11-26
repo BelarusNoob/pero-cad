@@ -4,9 +4,11 @@ import type { SourceNote } from './reference-context.js';
 
 type Block = FastPerception['blocks'][number];
 type Accessory = FastPerception['accessories'][number];
+type Face = Block['faces'][number];
 type Box = Block['bbox'];
 type Pixels = { data: Buffer; width: number; height: number };
-type Lane = { bbox: Box; faces: Block['faces'] };
+type Lane = { bbox: Box; faces: Face[]; sillMarks: Face[] };
+type SillMark = { face: Face; upper: Face; lower: Face };
 type Reading = { opening: Box; ledge: 'header' | 'sill'; lane: Lane; locallyBound: boolean };
 type Pocket = NonNullable<Block['pockets']>[number];
 const width = (box: Box) => box[2] - box[0];
@@ -157,27 +159,49 @@ const blocksOpening = (a: Box, b: Box) => overlapX(a, b) > width(a) * .16 &&
 const isSeparateShelf = (part: Accessory) => part.kind === 'shelf' &&
   (part.projection === 'projecting' || part.projection === 'inset' || part.depthMm !== undefined);
 
-function openLanes(block: Block, anchors: Accessory[], obstacles: Box[], join: boolean) {
+function possibleSillMarks(block: Block, signed: readonly string[]): SillMark[] {
+  if (hasIndependentShelfOrder(signed) || signed.some(text=>
+    /(?:неподвижн|глух|отдельн)\p{L}*\s+(?:горизонтальн\p{L}*\s+)?(?:фальшпанел|планк|полос)|фальшпанел\p{L}*\s+(?:между|под|над)/iu.test(text))) return [];
+  const open = block.faces.filter(face=>face.kind==='open'&&!face.openingCell);
+  return block.faces.flatMap(face=>{
+    const box=face.bbox, span=width(box), height=box[3]-box[1];
+    if (face.kind!=='fixed'||face.pull||face.repeat||(face.count??1)!==1||face.openingCell||
+        height>Math.min(span*.19,(block.bbox[3]-block.bbox[1])*.045)||
+        /(?:фальшпанел|неподвижн\p{L}*\s+фасад)/iu.test(face.basis??'')) return [];
+    const aligned=open.filter(item=>overlapX(item.bbox,box)>=Math.max(width(item.bbox),span)*.85);
+    const before=aligned.filter(item=>item.bbox[1]<box[1]&&Math.abs(item.bbox[3]-box[1])<=9);
+    const after=aligned.filter(item=>item.bbox[3]>box[3]&&Math.abs(item.bbox[1]-box[3])<=9);
+    return before.length===1&&after.length===1?[{face,upper:before[0],lower:after[0]}]:[];
+  });
+}
+
+function openLanes(block: Block, anchors: Accessory[], obstacles: Box[], join: boolean, sillMarks: readonly SillMark[]) {
   const lanes: Lane[] = [];
   const open = block.faces.filter(face => face.kind === 'open' && anchors.every(part => sharesLane(face.bbox, part.bbox)))
     .sort((a, b) => a.bbox[1] - b.bbox[1]);
   for (const face of open) {
     const b = face.bbox;
-    const prior = lanes.filter(({ bbox: a }) => join && Math.abs(a[3] - b[1]) <= 9 &&
-      overlapX(a, b) >= .88 * Math.max(width(a), width(b)) &&
-      !obstacles.some(box => blocksOpening([Math.max(a[0], b[0]), b[1] - 5, Math.min(a[2], b[2]), a[3] + 6], box)));
-    if (prior.length !== 1) lanes.push({ bbox: b, faces: [face] });
+    const prior = lanes.flatMap(lane=>{
+      const a=lane.bbox, marks=sillMarks.filter(mark=>mark.upper===lane.faces.at(-1)&&mark.lower===face);
+      if (!join || marks.length>1 || (!marks.length&&Math.abs(a[3]-b[1])>9) ||
+          overlapX(a,b)<.88*Math.max(width(a),width(b))) return [];
+      const bridge:Box=[Math.max(a[0],b[0]),(marks.length?Math.min(a[3],b[1]):b[1])-5,
+        Math.min(a[2],b[2]),(marks.length?Math.max(a[3],b[1]):a[3])+6];
+      return obstacles.some(box=>box!==marks[0]?.face.bbox&&blocksOpening(bridge,box))?[]:[{lane,mark:marks[0]?.face}];
+    });
+    if (prior.length !== 1) lanes.push({ bbox: b, faces: [face], sillMarks: [] });
     else {
-      const previous = prior[0], a = previous.bbox;
+      const {lane:previous,mark}=prior[0], a=previous.bbox;
       previous.bbox = [Math.max(a[0], b[0]), a[1], Math.min(a[2], b[2]), Math.max(a[3], b[3])];
       previous.faces.push(face);
+      if (mark) previous.sillMarks.push(mark);
     }
   }
   return lanes;
 }
 
 function observePocket(block: Block, shelf: Accessory | undefined, light: Accessory | undefined, parts: Accessory[],
-  image: Pixels, join: boolean): Reading | undefined {
+  image: Pixels, join: boolean, possibleMarks: readonly SillMark[] = []): Reading | undefined {
   const anchors = [shelf, light].filter((part): part is Accessory => part !== undefined);
   if (anchors.length === 2 && !sharesLane(anchors[0].bbox, anchors[1].bbox)) return;
   const obstacles = [...block.faces.filter(face => face.kind !== 'open').map(face => face.bbox), ...parts.filter(isSeparateShelf).map(part => part.bbox)];
@@ -187,7 +211,7 @@ function observePocket(block: Block, shelf: Accessory | undefined, light: Access
   const knownLink = shelf?.projection === 'flush' || !!shelf?.pocketId && shelf.pocketId === light?.pocketId ||
     block.pockets?.some(pocket => pocket.shape === 'uncertain' && anchors.some(part => part.pocketId === pocket.id));
   const readings: Reading[] = [];
-  for (const lane of openLanes(block, anchors, obstacles, join)) {
+  for (const lane of openLanes(block, anchors, obstacles, join, possibleMarks)) {
     const bay = pixels(lane.bbox, image);
     const [left, , right] = bay, span = right - left;
     if (span < 36) continue;
@@ -222,7 +246,15 @@ function observePocket(block: Block, shelf: Accessory | undefined, light: Access
       if (!locallyBound && shelf && !knownLink && !shareMark && distance > Math.min(24, span * .13)) continue;
       const opening = [left, header, right, sill].map((coordinate, i) =>
         Math.round(1000 * coordinate / (i % 2 ? image.height : image.width))) as Box;
-      if (obstacles.some(box => blocksOpening(opening, box)) || protectedOpenings.some(pocket => sameOpening(pocket.opening, opening))) continue;
+      // A proposed band can be the visible edge of the sill. Consume it only after
+      // confirming an illuminated opening and excluding an independent horizontal joint.
+      if (lane.sillMarks.length && (!locallyBound || lane.sillMarks.length!==1 || lane.sillMarks.some(mark=>{
+        const box=pixels(mark.bbox,image);
+        return Math.max(box[1]-sill,sill-box[3],0)>Math.min(11,span*.075) ||
+          separateShelfEdge(image,columns,box[1],box[3],sill);
+      }))) continue;
+      if (obstacles.some(box=>!lane.sillMarks.some(mark=>mark.bbox===box)&&blocksOpening(opening,box)) ||
+          protectedOpenings.some(pocket => sameOpening(pocket.opening, opening))) continue;
       const separateJoint=joints.some(y=>y<header-8||y>sill+8);
       readings.push({ opening, locallyBound, ledge: ledgeDistance(header) <= ledgeDistance(sill) ? 'header' : 'sill',
         lane: separateJoint ? { ...lane, faces: [] } : lane });
@@ -236,9 +268,10 @@ function observePocket(block: Block, shelf: Accessory | undefined, light: Access
 const sameOpening = (a: Box, b: Box) => overlap(a, b) > Math.min(area(a), area(b)) * .35;
 
 /** Recover a missing aperture from an unambiguous light/reveal pair and two independently visible boundaries. */
-export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, join = true, brief = '', notes: readonly SourceNote[] = []): void {
+export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, join = true, brief = '', notes: readonly SourceNote[] = []) {
   const signed = [brief, ...notes.filter(note => note.role === 'specification' && (!note.needsOriginal || note.transcribed)).flatMap(note => note.requirements)];
   const signedLight = photoCaseworkHardware(signed).lightKelvin !== undefined;
+  let joinedSill=false;
   const reserved = new Set([...layout.blocks.flatMap(block => (block.pockets ?? []).map(pocket => pocket.id)),
     ...layout.blocks.map(block => block.id), ...layout.accessories.flatMap(part => part.pocketId ? [part.id, part.pocketId] : [part.id])]);
   function nextId(prefix: string, owner: string) {
@@ -253,6 +286,10 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
     const shelves = parts.filter(part => part.kind === 'shelf' && !isSeparateShelf(part));
     const lights = parts.filter(part => part.kind === 'light' && part.projection !== 'projecting');
     const lightOptions = lights.length ? lights : signedLight && !parts.some(part => part.kind === 'light') ? [undefined] : [];
+    const marks=join&&lights.length?possibleSillMarks(block,signed):[];
+    const observe=(shelf:Accessory|undefined,light:Accessory|undefined)=>
+      observePocket(block,shelf,light,parts,image,join)??(light&&marks.length ?
+        observePocket(block,shelf,light,parts,image,join,marks):undefined);
     const binding=(read:Reading,light:Accessory|undefined,shelf:Accessory|undefined)=>{
       const existing=block.pockets?.filter(pocket=>remappable(pocket,block)&&sameOpening(pocket.opening,read.opening))??[];
       const unconfirmed=block.pockets?.filter(pocket=>pocket.shape==='uncertain'&&pocket.evidence!=='brief'&&
@@ -269,14 +306,14 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
       const candidates = shelves.filter(shelf => !light || sharesLane(shelf.bbox, light.bbox));
       const matched=(candidates.length ? candidates : [undefined]).flatMap(shelf => {
         if (shelf?.pocketId && light?.pocketId && shelf.pocketId !== light.pocketId) return [];
-        const read = observePocket(block, shelf, light, parts, image, join);
+        const read = observe(shelf,light);
         if (!read) return [];
         const found=binding(read,light,shelf);
         return found?[{ shelf,light,...found,read,priority:Number(read.locallyBound)*2+Number(!!shelf?.pocketId&&!!light?.pocketId) }]:[];
       });
       if(matched.length||!signedLight||!light||!candidates.length||
         candidates.some(shelf=>shelf.pocketId&&light.pocketId&&shelf.pocketId!==light.pocketId))return matched;
-      const read=observePocket(block,undefined,light,parts,image,join);
+      const read=observe(undefined,light);
       if(!read?.locallyBound||candidates.some(shelf=>blocksOpening(read.opening,shelf.bbox)))return matched;
       const found=binding(read,light,undefined);
       return found?[{shelf:undefined,light,...found,read,priority:1}]:matched;
@@ -293,6 +330,10 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
       else layout.accessories.push({ id: nextId('led-', block.id), parentId: block.id, kind: 'light', pocketId: id, bbox: lightBox });
       if (shelf) Object.assign(shelf, { pocketId: id, projection: 'flush',
         bbox: ledge === 'header' ? [...lightBox] : [left, bottom - stripe, right, bottom] });
+      if (lane.sillMarks.length) {
+        block.faces=block.faces.filter(face=>!lane.sillMarks.includes(face));
+        joinedSill=true;
+      }
       if (lane.faces.length > 1) {
         const [first] = lane.faces;
         block.faces = block.faces.flatMap(face => {
@@ -306,4 +347,5 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
     }
     removeShelfDuplicates(layout, block, image, signed);
   }
+  return joinedSill;
 }

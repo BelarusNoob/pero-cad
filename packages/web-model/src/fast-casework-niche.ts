@@ -319,7 +319,8 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
         const span = Math.min(width(shape), width(boundary));
         const h = Math.min(clamp(height(shape), 10, 70), height(boundary));
         const left = clamp(shape.left, boundary.left, boundary.right - span);
-        const bottom = clamp(shape.bottom, boundary.bottom, boundary.top - h);
+        // A nominal hook smaller than the observed box keeps its photographed centre.
+        const bottom = clamp(blend(shape.bottom,shape.top)-h/2, boundary.bottom, boundary.top - h);
         const projection = Math.min(38, support === rear ? rearFace - wallZ - t : clearDepth);
         const row = { left, right: left + span, bottom, top: bottom + h };
         if (occupied(shape, boundary) < width(shape) * height(shape) * .22 || span < addon.count * 8 || h < 10 || projection < 8 ||

@@ -536,7 +536,8 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   }
   matchMirrorFinish(layout,p,notes);
   if (photograph && !views.length) refineUnderSeatDrawerDatums(layout, p, brief, notes);
-  if (photograph) refineOrphanPhotoPockets(layout, p, !views.length, brief, notes);
+  if (photograph && refineOrphanPhotoPockets(layout, p, !views.length, brief, notes) && !views.length)
+    registerSeatedCabinet(layout,p,(...args)=>strongest(p,...args),(...args)=>seam(p,...args),brief,notes);
   if(photograph)refinePhotographicShortHookRows(layout,p,{brief,notes});
   if (!views.length) refinePhotographicHookRows(layout, p, {brief,notes});
   if (photograph && !views.length) refinePhotographicMounting(layout, source, p);

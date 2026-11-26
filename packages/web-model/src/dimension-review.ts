@@ -19,6 +19,7 @@ import { collectFastSources, type FastSources } from './fast-sources.js';
 import { mentionsPhotoReference, namedReferenceDimensions, quotedLengthMm, requestsReferenceScale, withoutReferenceMeasurements } from './reference-measurements.js';
 import { explicitEnvelope } from './dimensions.js';
 import { choosePhotoConstruction } from './photo-construction-choice.js';
+import { refineNamedPhotoSpans } from './photo-anchor-outline.js';
 import type { PhotoDimensionPerception, PhotoScaleAnchor } from './photo-dimension-perception.js';
 import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 
@@ -161,6 +162,8 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
   }
   if(!perception?.anchors?.some(mentioned) && !(fresh && perception?.anchors?.some(a=>a.span)))return dimensionQuestion(draft,
     'На этом снимке не удалось уверенно выделить указанный ориентир. Можно отметить его концы на фото или выбрать другой видимый отрезок.');
+  if(!fresh && input.images.length===sources.sizes.length)
+    perception=await refineNamedPhotoSpans(input,perception,sources.sizes);
   let next:DimensionReviewDraft;
   if(s.kind==='casework'&&perception.kind==='cabinet')next=prepareCaseworkDimensions(s.layout,brief,sources,perception);
   else if(s.kind==='recipe'&&s.recipe.form!=='existing'){

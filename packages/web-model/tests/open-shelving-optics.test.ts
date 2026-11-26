@@ -57,6 +57,25 @@ function obliquePhoto() {
     raster:sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="980" height="880">'+parts.join('')+'</svg>')).png().toBuffer()};
 }
 
+function bookSpinesNextToUpright() {
+  const board='#bba384', voidColor='#474647';
+  const rectangle=(x:number,y:number,w:number,h:number,tone:string)=>
+    `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${tone}"/>`;
+  const parts=[rectangle(0,0,980,880,'#594b42'),rectangle(106,82,796,726,voidColor)];
+  for(const [y,shelf] of [[101,246],[263,416]]) {
+    // The two coincident pale spines have air above them. The manufactured
+    // upright is visible all the way to the board above each row.
+    parts.push(rectangle(294,y+28,8,shelf-y-35,'#ad9d87'));
+    for(const x of [312,500,686])parts.push(rectangle(x,y,14,shelf-y,board));
+  }
+  parts.push(rectangle(309,133,17,113,voidColor),rectangle(326,133,6,108,board),
+    rectangle(106,82,18,726,board),rectangle(884,82,18,726,board),
+    rectangle(124,82,760,19,board),rectangle(124,246,760,17,board),rectangle(124,416,760,17,board),
+    rectangle(124,622,760,17,board),rectangle(124,756,760,52,board));
+  const svg='<svg xmlns="http://www.w3.org/2000/svg" width="980" height="880">'+parts.join('')+'</svg>';
+  return sharp(Buffer.from(svg)).png().toBuffer();
+}
+
 describe('open shelving from photographed structural edges', () => {
   it('uses natural pixel coordinates, normalized coordinates and equivalent named points', () => {
     expect(normalizedShelfQuad(corners.map(([x,y])=>({x,y})),rasterSize,'native')).toEqual(front);
@@ -119,5 +138,18 @@ describe('open shelving from photographed structural edges', () => {
     expect(Math.abs(observed!.grid.shelfFraction-.070)).toBeLessThan(.01);
     expect(observed?.grid.verticalFraction).toBeCloseTo(.012,2);
     expect(observed?.grid.rows[0].bottom).toBeCloseTo(.500,2);
+  });
+
+  it('uses the joins at the leading shelves to recover an upright partly hidden by aligned book spines',async()=>{
+    const expected=readShelfRows({content:JSON.stringify({back:'panel',rows:
+      [{cells:4,lower:210},{cells:4,lower:430},{cells:1,lower:710},{cells:1,lower:1000}]})})!;
+    const found=await refineOpenShelfPhoto(await bookSpinesNextToUpright(),front,expected);
+    expect(found?.evidence).toMatchObject({measuredSides:true,dividerRows:2,dividers:6});
+    expect(found?.grid.rows.map(row=>row.dividers.length+1)).toEqual([4,4,1,1]);
+    const grid=found!.grid;
+    for(const row of grid.rows.slice(0,2)){
+      const center=grid.sideFraction+row.dividers[0]*(1-2*grid.sideFraction);
+      expect(Math.abs(center-(319-106)/796)).toBeLessThan(.008);
+    }
   });
 });
