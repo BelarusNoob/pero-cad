@@ -85,6 +85,7 @@ export function App() {
   const [project, setProject] = useState<Project>();
   const [route, setRoute] = useState<Route>(readRoute);
   const routeRef = useRef(route);
+  const selectionVersion = useRef(0);
   const current = useRef<Project | undefined>(undefined);
   const recovery = useRef(new Map<string, Recovery>());
   const [recoveries, setRecoveries] = useState(() => new Map<string, Recovery>());
@@ -102,6 +103,7 @@ export function App() {
   const [dialog, setDialog] = useState<'sign-in' | 'new-project'>();
   const [formValue, setFormValue] = useState('');
   const [formBusy, setFormBusy] = useState(false);
+  const submittingForm = useRef(false);
   const [formError, setFormError] = useState('');
   const [switchingAccount, setSwitchingAccount] = useState(false);
   const sessionVersion = useRef(0);
@@ -115,6 +117,12 @@ export function App() {
   const teamLogin = !starting && session?.authenticated === false && !session.demoAvailable;
   const formKind = teamLogin ? 'sign-in' : dialog;
 
+  const selectRoute = useCallback((next: Route) => {
+    if (routeRef.current.project !== next.project) selectionVersion.current++;
+    routeRef.current = next;
+    setRoute(next);
+  }, []);
+
   const navigate = useCallback((next: Route, replace = false) => {
     const location = new URL(window.location.href);
     if (next.project) location.searchParams.set('project', next.project);
@@ -122,9 +130,8 @@ export function App() {
     if (next.revision) location.searchParams.set('revision', next.revision);
     else location.searchParams.delete('revision');
     window.history[replace ? 'replaceState' : 'pushState'](null, '', location);
-    routeRef.current = next;
-    setRoute(next);
-  }, []);
+    selectRoute(next);
+  }, [selectRoute]);
 
   const updateRecovery = useCallback((id: string, patch: Recovery) => {
     const next = { ...recovery.current.get(id), ...patch };
@@ -180,18 +187,21 @@ export function App() {
     if (routeRef.current.project === projectId && poll?.projectId === projectId && poll.turnId === turnId) poll.refresh();
   }, []);
 
+  const projectRead = useCallback((id: string, signal: AbortSignal) => {
+    const selection = selectionVersion.current;
+    const account = sessionVersion.current;
+    return () => !signal.aborted && account === sessionVersion.current &&
+      selection === selectionVersion.current && routeRef.current.project === id;
+  }, []);
+
   useEffect(() => {
-    function pop() {
-      const next = readRoute();
-      routeRef.current = next;
-      setRoute(next);
-    }
+    const pop = () => selectRoute(readRoute());
     const preference = matchMedia('(prefers-color-scheme: dark)');
     const change = (event: MediaQueryListEvent) => setSystemDark(event.matches);
     window.addEventListener('popstate', pop);
     preference.addEventListener('change', change);
     return () => { window.removeEventListener('popstate', pop); preference.removeEventListener('change', change); };
-  }, []);
+  }, [selectRoute]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
@@ -229,37 +239,54 @@ export function App() {
     const abort = new AbortController();
     let timer: number;
     let inFlight = false;
+    let bootstrap = routeRef.current.project ? undefined : selectionVersion.current;
+    let pendingRead: { selection: number } | undefined;
+    const account = sessionVersion.current;
+    const validAccount = () => !abort.signal.aborted && account === sessionVersion.current;
     setLoadingList(true);
 
     async function pollList(initial = false) {
-      if (inFlight || abort.signal.aborted) return;
+      if (inFlight || !validAccount()) return;
       inFlight = true;
       const requested = performance.now();
       let delay = 5000;
       try {
         const { projects: list } = await api.list(abort.signal);
-        if (abort.signal.aborted) return;
+        if (!validAccount()) return;
         const ordered = list.sort(dateOrder);
+        const remoteIds = new Set(ordered.map(item => item.id));
         const selectedId = routeRef.current.project;
         const activeSummary = ordered.find(item => item.id === selectedId);
         setProjects(previous => {
           const summaries = new Map(previous.map(item => [item.id, item]));
           const fresher = (id: string) => (summaryUpdates.current.get(id) ?? 0) > requested;
           return [...ordered.map(item => fresher(item.id) ? summaries.get(item.id) ?? item : item),
-            ...previous.filter(item => fresher(item.id) && !ordered.some(remote => remote.id === item.id))].sort(dateOrder);
+            ...previous.filter(item => (fresher(item.id) || item.id === routeRef.current.project) && !remoteIds.has(item.id))].sort(dateOrder);
         });
-        if (initial && (!selectedId || !activeSummary && current.current?.id !== selectedId)) navigate({ project: ordered[0]?.id }, true);
+        // The list is a summary and may predate a navigation or omit an older
+        // deep link. Only use it to select a default on entry to the empty route.
+        if (bootstrap !== undefined && bootstrap === selectionVersion.current && !selectedId && ordered[0]) {
+          navigate({ project: ordered[0].id }, true);
+        }
+        bootstrap = undefined;
         if (!session?.demoSession && activeSummary?.pending && current.current?.id === activeSummary.id &&
-          current.current.status !== 'pending' && !mutations.current.has(activeSummary.id)) {
-          const { project: found } = await api.project(activeSummary.id, abort.signal);
-          if (!abort.signal.aborted) storeProject(found);
+          current.current.status !== 'pending' && !mutations.current.has(activeSummary.id) &&
+          pendingRead?.selection !== selectionVersion.current) {
+          const read = { selection: selectionVersion.current };
+          pendingRead = read;
+          const stillSelected = projectRead(activeSummary.id, abort.signal);
+          void api.project(activeSummary.id, abort.signal).then(({ project: found }) => {
+            if (stillSelected()) storeProject(found);
+          }).catch(failure => {
+            if (stillSelected() && failure instanceof ApiError && failure.status === 401) failRead(failure);
+          }).finally(() => { if (pendingRead === read) pendingRead = undefined; });
         }
         if (ordered.some(item => item.pending)) delay = 1800;
       } catch (failure) {
-        if (!abort.signal.aborted && (initial || failure instanceof ApiError && failure.status === 401)) failRead(failure);
+        if (validAccount() && (initial || failure instanceof ApiError && failure.status === 401)) failRead(failure);
       } finally {
         inFlight = false;
-        if (!abort.signal.aborted) {
+        if (validAccount()) {
           if (initial) setLoadingList(false);
           if (!session?.demoSession) timer = window.setTimeout(pollList, delay);
         }
@@ -270,7 +297,7 @@ export function App() {
     window.addEventListener('online', connected);
     void pollList(true);
     return () => { abort.abort(); window.clearTimeout(timer); window.removeEventListener('online', connected); };
-  }, [session, navigate, reload, failRead, storeProject]);
+  }, [session, navigate, reload, failRead, storeProject, projectRead]);
 
   // Fetch the viewer code alongside the project data on a cold entry into 3D.
   useEffect(() => {
@@ -279,35 +306,38 @@ export function App() {
 
   useEffect(() => {
     if (!route.project || !session?.authenticated || current.current?.id === route.project) return;
+    const id = route.project;
     const abort = new AbortController();
-    setLoadingProject(route.project);
-    api.project(route.project, abort.signal).then(({ project: found }) => {
-      if (!abort.signal.aborted) storeProject(found);
-    }).catch(failure => { if (!abort.signal.aborted) failRead(failure); })
-      .finally(() => { if (!abort.signal.aborted) setLoadingProject(undefined); });
+    const stillSelected = projectRead(id, abort.signal);
+    setLoadingProject(id);
+    api.project(id, abort.signal).then(({ project: found }) => {
+      if (stillSelected()) storeProject(found);
+    }).catch(failure => { if (stillSelected()) failRead(failure); })
+      .finally(() => { if (stillSelected()) setLoadingProject(undefined); });
     return () => abort.abort();
-  }, [route.project, session, reload, storeProject, failRead]);
+  }, [route.project, session, reload, storeProject, failRead, projectRead]);
 
   useEffect(() => {
     const id = active?.id;
     if (!id || active.status !== 'pending') return;
     const turnId = active.activeTurnId;
     const abort = new AbortController();
+    const stillSelected = projectRead(id, abort.signal);
     let timer: number;
     let hadFailure = false;
     let inFlight = false;
     let refreshRequested = false;
     async function poll() {
-      if (!id || abort.signal.aborted || routeRef.current.project !== id) return;
+      if (!id || !stillSelected()) return;
       inFlight = true;
       try {
         const { project: found } = await api.project(id, abort.signal);
-        if (abort.signal.aborted) return;
+        if (!stillSelected()) return;
         storeProject(found);
         if (hadFailure) setError('');
         if (found.status === 'pending') timer = window.setTimeout(poll, refreshRequested ? 0 : 1250);
       } catch (failure) {
-        if (abort.signal.aborted) return;
+        if (!stillSelected()) return;
         failRead(failure);
         hadFailure = true;
         if (!(failure instanceof ApiError && failure.status === 401)) timer = window.setTimeout(poll, 2500);
@@ -327,7 +357,7 @@ export function App() {
       window.clearTimeout(timer);
       if (workPoll.current?.refresh === refresh) workPoll.current = undefined;
     };
-  }, [active?.id, active?.status, active?.activeTurnId, storeProject, failRead]);
+  }, [active?.id, active?.status, active?.activeTurnId, storeProject, failRead, projectRead]);
 
   useEffect(() => {
     const id = active?.id;
@@ -347,21 +377,22 @@ export function App() {
     const id = active?.id;
     if (!id || readOnly || (!activeRecovery?.send && !activeRecovery?.retry)) return;
     const abort = new AbortController();
+    const stillSelected = projectRead(id, abort.signal);
     let timer: number;
     let inFlight = false;
     async function confirm() {
-      if (!id || inFlight || abort.signal.aborted) return;
+      if (!id || inFlight || !stillSelected()) return;
       inFlight = true;
       try {
         if (!mutations.current.has(id)) {
           const { project: found } = await api.project(id, abort.signal);
-          if (!abort.signal.aborted) storeProject(found);
+          if (stillSelected()) storeProject(found);
         }
       } catch (failure) {
-        if (!abort.signal.aborted && failure instanceof ApiError && failure.status === 401) failRead(failure);
+        if (stillSelected() && failure instanceof ApiError && failure.status === 401) failRead(failure);
       } finally {
         inFlight = false;
-        if (!abort.signal.aborted && (recovery.current.get(id)?.send || recovery.current.get(id)?.retry))
+        if (stillSelected() && (recovery.current.get(id)?.send || recovery.current.get(id)?.retry))
           timer = window.setTimeout(confirm, 3500);
       }
     }
@@ -369,7 +400,7 @@ export function App() {
     window.addEventListener('online', connected);
     void confirm();
     return () => { abort.abort(); window.clearTimeout(timer); window.removeEventListener('online', connected); };
-  }, [active?.id, activeRecovery?.send?.submission.key, activeRecovery?.retry, readOnly, storeProject, failRead]);
+  }, [active?.id, activeRecovery?.send?.submission.key, activeRecovery?.retry, readOnly, storeProject, failRead, projectRead]);
 
   function openDialog(next: 'sign-in' | 'new-project') {
     if (accountBusy) return;
@@ -388,12 +419,15 @@ export function App() {
   }
 
   async function submitForm() {
-    if (!formKind || !formValue.trim() || formBusy) return;
+    if (!formKind || !formValue.trim() || submittingForm.current) return;
+    const account = sessionVersion.current;
+    submittingForm.current = true;
     setFormBusy(true);
     setFormError('');
     try {
       if (formKind === 'sign-in') {
         const login = await api.signIn(formValue.trim());
+        if (account !== sessionVersion.current) return;
         sessionVersion.current++;
         resetRecovery();
         current.current = undefined;
@@ -404,16 +438,19 @@ export function App() {
         setError('');
       } else {
         const created = await api.create(formValue.trim());
+        if (account !== sessionVersion.current) return;
         navigate({ project: created.project.id });
         storeProject(created.project);
+        setError('');
         setTab('model');
         setMobilePane('chat');
       }
       setDialog(undefined);
       setFormValue('');
     } catch (failure) {
-      setFormError(errorText(failure));
+      if (account === sessionVersion.current) setFormError(errorText(failure));
     } finally {
+      submittingForm.current = false;
       setFormBusy(false);
     }
   }
@@ -460,7 +497,7 @@ export function App() {
       const { project: found } = await api.project(id);
       if (version === sessionVersion.current) { storeProject(found); return found; }
     } catch (failure) {
-      if (version === sessionVersion.current && failure instanceof ApiError && failure.status === 401) failRead(failure);
+      if (version === sessionVersion.current && routeRef.current.project === id && failure instanceof ApiError && failure.status === 401) failRead(failure);
     }
   }
 

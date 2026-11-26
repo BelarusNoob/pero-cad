@@ -51,6 +51,122 @@ function horizontalSeams(p:TopologyRaster, box:Box, lo:number, hi:number) {
   return maxima.sort((a,b)=>a.y-b.y);
 }
 
+type OpeningAxis=0|1;
+const spanAlong=(box:Box,axis:OpeningAxis)=>box[axis+2]-box[axis];
+
+/** A board shows opposite contrast on either side of a narrow strip in the opening. */
+function openingDividers(p:TopologyRaster, box:Box, axis:OpeningAxis, count:number) {
+  const along=spanAlong(box,axis), across=spanAlong(box,(1-axis) as OpeningAxis);
+  if(along<27||across<23)return [];
+  const half=Math.min(11,Math.round(along*.065),Math.floor(along/Math.max(count*3,5)));
+  const radii=[1,2,3,4,6,8,11].filter(r=>r<=half);
+  const frame=axis===0?p.width:p.height, side=axis===0?p.height:p.width;
+  const from=Math.max(0,Math.ceil(box[1-axis]+across*.13)),to=Math.min(side,Math.floor(box[3-axis]-across*.13));
+  const minCell=Math.max(7,Math.min(along*.17,along/Math.max(count*2.7,4)));
+  const lightAt=(pos:number,cross:number)=>axis===0?light(p,pos,cross):light(p,cross,pos);
+  const marks:{at:number;strength:number}[]=[];
+  for(let at=Math.max(half+3,Math.ceil(box[axis]+minCell));at<=Math.min(frame-half-4,box[axis+2]-minCell);at++){
+    let best=0;
+    for(const r of radii){
+      let above=0,below=0,strong=0,n=0;
+      for(let x=from;x<to;x+=Math.max(2,Math.floor((to-from)/64))){
+        const center=(lightAt(at,x)+lightAt(at-1,x))/2;
+        const a=center-(lightAt(at-r-1,x)+lightAt(at-r-2,x))/2;
+        const b=center-(lightAt(at+r+1,x)+lightAt(at+r+2,x))/2;
+        if(a>15&&b>15){above++;strong+=Math.min(70,a,b);}
+        if(a< -15&&b< -15){below++;strong+=Math.min(70,-a,-b);}
+        n++;
+      }
+      if(n&&Math.max(above,below)/n>=.75)best=Math.max(best,strong/n/(1+r*.03));
+    }
+    if(best>=24)marks.push({at,strength:best});
+  }
+  const distinct:typeof marks=[];
+  const separation=Math.max(6,Math.min(along*.075,along/(Math.max(2,count)*2.9)));
+  for(const mark of marks.sort((a,b)=>b.strength-a.strength))if(distinct.every(other=>Math.abs(other.at-mark.at)>separation))distinct.push(mark);
+  return distinct.sort((a,b)=>a.at-b.at);
+}
+
+const faceCells = (group:Face,axis:OpeningAxis,coordinates:number[]) => {
+  const cuts=[group.bbox[axis],...coordinates,group.bbox[axis+2]];
+  return cuts.slice(1).map((ending,i):Face=>{
+    const bbox=[...group.bbox] as Box;
+    bbox[axis]=cuts[i];bbox[axis+2]=ending;
+    return {...group,bbox,count:undefined,repeat:undefined,openingCell:true};
+  });
+};
+
+function describesOpenRun(group:Box, cell:Box, axis:OpeningAxis) {
+  const cross=(1-axis) as OpeningAxis, lane=spanAlong(group,cross), margin=Math.max(3,spanAlong(group,axis)*.055);
+  return Math.abs(group[cross]-cell[cross])<=lane*.18 && Math.abs(group[cross+2]-cell[cross+2])<=lane*.18 &&
+    cell[axis]>=group[axis]-margin&&cell[axis+2]<=group[axis+2]+margin&&spanAlong(cell,axis)<spanAlong(group,axis)*.91;
+}
+
+function completeOpenCells(group:Face, faces:Face[], axis:OpeningAxis) {
+  const cells=faces.filter(f=>f!==group&&f.kind==='open'&&(f.count??1)===1&&describesOpenRun(group.bbox,f.bbox,axis))
+    .sort((a,b)=>a.bbox[axis]-b.bbox[axis]);
+  if(cells.length<2)return [];
+  const extent=spanAlong(group.bbox,axis), tolerance=Math.max(4,extent*.075);
+  return Math.abs(cells[0].bbox[axis]-group.bbox[axis])<=tolerance&&
+    Math.abs(cells.at(-1)!.bbox[axis+2]-group.bbox[axis+2])<=tolerance&&
+    cells.every((face,i)=>!i||Math.abs(face.bbox[axis]-cells[i-1].bbox[axis+2])<=tolerance)?cells:[];
+}
+
+function markAdjacentOpenCells(faces:Face[],p:TopologyRaster) {
+  const cells=faces.filter(face=>face.kind==='open'&&(face.count??1)===1);
+  for(const [i,face] of cells.entries())for(const next of cells.slice(i+1)){
+    if(face.openingCell&&next.openingCell)continue;
+    for(const axis of [0,1] as const){
+      const packed=union([face.bbox,next.bbox]);
+      if(!describesOpenRun(packed,face.bbox,axis)||!describesOpenRun(packed,next.bbox,axis))continue;
+      const [a,b]=[face.bbox,next.bbox].sort((left,right)=>left[axis]-right[axis]);
+      const mid=(a[axis+2]+b[axis])/2, scale=axis===0?p.width:p.height;
+      const tolerance=Math.max(4,Math.min(spanAlong(a,axis),spanAlong(b,axis))*.145);
+      if(Math.abs(b[axis]-a[axis+2])>tolerance)continue;
+      if(openingDividers(p,px(packed,p),axis,2).some(mark=>Math.abs(mark.at*1000/scale-mid)<=tolerance)){
+        face.openingCell=true;next.openingCell=true;
+        break;
+      }
+    }
+  }
+}
+
+/** Resolve grouped openings in their own frame before constructing shelves or lining. */
+export function normalizePhotoOpenings(block:Block,p:TopologyRaster) {
+  const original=block.faces, remove=new Set<Face>(), replacements=new Map<Face,Face[]>();
+  const cellMarks=(box:Box,count:number,axis:OpeningAxis)=>openingDividers(p,px(box,p),axis,count);
+  for(const group of original){
+    if(group.kind!=='open'||remove.has(group))continue;
+    const axes=[0,1] as const;
+    const detailed=axes.map(axis=>completeOpenCells(group,original,axis)).filter(cells=>cells.length>0);
+    if(detailed.length===1){
+      remove.add(group);
+      detailed[0].forEach(face=>{face.openingCell=true;});
+      continue;
+    }
+    const count=group.count??1;
+    if(count<2||count>24)continue;
+    const decoded=axes.map(axis=>({axis,marks:cellMarks(group.bbox,count,axis)})).filter(option=>option.marks.length>0);
+    const sign=group.repeat==='x'?0:group.repeat==='y'?1:undefined;
+    const elected=decoded.length===1?decoded[0]:decoded.find(option=>option.axis===sign);
+    if(!elected||elected.marks.length>=24)continue;
+    const {axis,marks}=elected, size=axis===0?p.width:p.height;
+    const cuts=[...new Set(marks.map(item=>Math.round(item.at*1000/size)))].filter(at=>at>group.bbox[axis]&&at<group.bbox[axis+2]);
+    if(!cuts.length)continue;
+    const cells=faceCells(group,axis,cuts);
+    replacements.set(group,cells);
+    for(const duplicate of original){
+      if(duplicate===group||duplicate.kind!=='open'||(duplicate.count??1)!==1||!describesOpenRun(group.bbox,duplicate.bbox,axis))continue;
+      if(cells.some(cell=>Math.abs(cell.bbox[axis]-duplicate.bbox[axis])<=spanAlong(cell.bbox,axis)*.22&&
+          Math.abs(cell.bbox[axis+2]-duplicate.bbox[axis+2])<=spanAlong(cell.bbox,axis)*.22))remove.add(duplicate);
+    }
+  }
+  const assembled=original.flatMap(face=>remove.has(face)?[]:replacements.get(face)??[face]);
+  block.faces=assembled.filter((face,i)=>face.kind!=='open'||!assembled.slice(0,i).some(earlier=>earlier.kind==='open'&&
+    earlier.count===face.count&&earlier.repeat===face.repeat&&earlier.bbox.every((value,axis)=>value===face.bbox[axis])));
+  markAdjacentOpenCells(block.faces,p);
+}
+
 function verticalDividers(p:TopologyRaster, box:Box, y:number) {
   const scores:{x:number;strength:number}[]=[];
   for(let x=Math.max(4,Math.round(box[0]+w(box)*.17));x<=Math.min(p.width-5,box[2]-w(box)*.17);x++){
@@ -177,10 +293,11 @@ export function photographDoorProfiles(block:Block,p:TopologyRaster,brief:string
     if(wide<40||span<Math.max(130,wide*2.1)||Math.abs(a[2]-b[0])>wide*.065||Math.abs(a[3]-b[3])>span*.045 ||
       hasKnownDoorPull(left)||hasKnownDoorPull(right))continue;
     const guess=Math.round((a[2]+b[0])/2), search=Math.max(3,Math.round(wide*.035));
+    const registration=Math.max(search+3,Math.round(wide*.058));
     const strip=(x:number,y:number)=>light(p,x,y)-(light(p,x-search-8,y)+light(p,x+search+8,y))/2;
     const refRows=Array.from({length:12},(_,j)=>Math.round(top+span*(.20+j*.013)));
     let seam=guess,low=Infinity;
-    for(let x=guess-search;x<=guess+search;x++){
+    for(let x=guess-registration;x<=guess+registration;x++){
       if(x-search-14<0||x+search+14>=p.width)continue;
       const mean=refRows.reduce((n,y)=>n+light(p,x,y),0)/refRows.length;
       if(mean<low){low=mean;seam=x;}
@@ -348,6 +465,8 @@ export function fitShoeBay(layout:FastPerception, block:Block, fixed:Face[],p:To
   const open=block.faces.filter(f=>f.kind==='open'&&overlapX(f.bbox,band)>Math.min(w(f.bbox),w(band))*.78&&
     center(f.bbox)[1]>band[3]&&f.bbox[3]>band[3]);
   if(open.length!==1&&open.length!==2)return;
+  if(open.some(face=>(face.count??1)>2||(face.count??1)>1&&face.repeat==='x')||open.length===2&&
+      Math.min(open[0].bbox[3],open[1].bbox[3])-Math.max(open[0].bbox[1],open[1].bbox[1])>Math.min(h(open[0].bbox),h(open[1].bbox))*.20)return;
   const lane=union(open.map(f=>f.bbox)), box=px([lane[0],band[3],lane[2],lane[3]],p), span=h(box);
   if(span<35)return;
   const datum=horizontalSeams(p,box,box[1]+span*.29,box[1]+span*.68).sort((a,b)=>
@@ -357,6 +476,7 @@ export function fitShoeBay(layout:FastPerception, block:Block, fixed:Face[],p:To
   open.sort((a,b)=>a.bbox[1]-b.bbox[1]);
   if(open.length===1){open.push({...open[0]});block.faces.push(open[1]);}
   open[0].bbox=[lane[0],band[3],lane[2],y];open[1].bbox=[lane[0],y,lane[2],lane[3]];
+  for(const cell of open){delete cell.count;delete cell.repeat;cell.openingCell=true;}
   const old=layout.accessories.filter(a=>a.parentId===block.id&&a.kind==='shelf'&&center(a.bbox)[1]>=band[3]-3&&
     center(a.bbox)[1]<=lane[3]+3&&overlapX(a.bbox,lane)>w(lane)*.65);
   const nearest=old.sort((a,b)=>Math.abs(center(a.bbox)[1]-y)-Math.abs(center(b.bbox)[1]-y))[0];
@@ -384,6 +504,7 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
   const oldHookMarkers=layout.accessories.filter(item=>item.kind==='hooks').length;
   let fixedDrawerBand=false;
   for(const block of layout.blocks){
+    normalizePhotoOpenings(block,p);
     const expectedDoors=required.doors;
     if(!/не\s+(?:делай|ставь|добавляй)\s+(?:верхн\p{L}*\s+)?(?:двер|створк|антресол)|без\s+верхн\p{L}*\s+(?:двер|створк|антресол)|верхн\p{L}*[^.!?]{0,20}глух\p{L}*\s+панел/iu.test(brief)){
       const original=expectedDoors===undefined?undefined:structuredClone(block.faces);

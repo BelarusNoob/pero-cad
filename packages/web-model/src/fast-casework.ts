@@ -20,7 +20,7 @@ import { verifiedReferenceCounts } from './reference-intent.js';
 import { compileScene } from './scene.js';
 import { verifySharedSides } from './shared-sides.js';
 import { freePanelSchema, material, materialOptions, modelError, webSpecSchema, type Scene, type Vec3, type WebSpec } from './spec.js';
-import { buildStorageComposition, storageCompositionSchema } from './storage-composition.js';
+import { buildStorageComposition, storageCompositionSchema, storageConstructionLimits } from './storage-composition.js';
 import { storageWidthBudget } from './storage-dimensions.js';
 import { applyStorageEnvelopes } from './storage-envelope.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
@@ -55,7 +55,7 @@ type Box = readonly [left: number, top: number, right: number, bottom: number];
 type Column = NonNullable<FastCaseworkView['columns']>[number];
 type Shell = { left: number; width: number; height: number; clear?: number; sharedSides?: Block['sharedSides'] };
 type Shape = { left: number; right: number; bottom: number; top: number };
-type Leaf = { face: Face; shape: Shape; pull?: Shape };
+type Leaf = { face: Face; shape: Shape; pull?: Shape; openingCell?:true };
 type Placed = { visual: VisualBlock; view?: FastCaseworkView; id: string; name: string; width: number; height: number; depth: number;
   x: number; y: number; z: number; yaw: Yaw; plinth: number; signedDepth: boolean; signedPlinth: boolean;
   requestedDepth?: number; depthIncludesFittings?: boolean; mounting?: ReturnType<typeof resolvePhotoMount>['mounting'];
@@ -264,11 +264,103 @@ function asShape(box: Box, body: Placed): Shape {
     bottom: (origin[3] - box[3]) * sy, top: (origin[3] - box[1]) * sy };
 }
 
-function expandFaces(body: Placed) {
-  return body.visual.faces.flatMap((face): Leaf[] => {
+type OpeningAxis = 'x'|'y';
+const interval=(shape:Shape,axis:OpeningAxis)=>axis==='x'?[shape.left,shape.right]:[shape.bottom,shape.top];
+function distinctOpeningAnnotations(faces:Face[],name:string) {
+  const result:Face[]=[];
+  const known=new Map<string,number>();
+  for(const face of faces){
+    if(face.kind!=='open'){result.push(face);continue;}
+    const box=face.bbox.join(',');
+    const index=known.get(box);
+    if(index===undefined){known.set(box,result.length);result.push(face);continue;}
+    const previous=result[index], a=previous.count??1,b=face.count??1;
+    if(a>1&&b>1&&(a!==b||previous.repeat&&face.repeat&&previous.repeat!==face.repeat))
+      fail(name+' — для одного ряда открытых ячеек указаны разные числа или направления.');
+    if(b>a||b===a&&(!previous.repeat&&face.repeat||previous.repeat===face.repeat&&!previous.openingCell&&face.openingCell))
+      result[index]=face;
+  }
+  return result;
+}
+function openingRange(shape:Shape,axis:OpeningAxis,body:Placed,stock:number) {
+  const [start,end]=interval(shape,axis);
+  if(axis==='x')return [Math.max(start,stock),Math.min(end,body.width-stock)];
+  const upper=body.view?.topBox?.bottomMm??(body.visual.dimensions?.topTierMm===undefined?undefined:
+    body.height-body.visual.dimensions.topTierMm);
+  const floor=upper!==undefined&&shape.bottom>=upper-eps?upper:body.plinth;
+  return [Math.max(start,floor+stock),Math.min(end,body.height-stock)];
+}
+
+/** Independent cells can describe the same run more precisely than its aggregate count. */
+function openingAliases(faces:Face[], run:Face, shape:Shape, axis:OpeningAxis, count:number, body:Placed, stock:number) {
+  const [start,end]=interval(shape,axis), cross=axis==='x'?'y':'x';
+  const [low,high]=interval(shape,cross), margin=Math.max(stock*1.5,(end-start)*.04);
+  const possible=faces.flatMap(face=>{
+    if(face===run||face.kind!=='open'||(face.count??1)!==1)return [];
+    const box=asShape(face.bbox,body), bounds=interval(box,axis), crossBounds=interval(box,cross);
+    if(Math.abs(crossBounds[0]-low)>Math.max(stock,(high-low)*.055)||
+      Math.abs(crossBounds[1]-high)>Math.max(stock,(high-low)*.055)||
+      bounds[0]<start-margin||bounds[1]>end+margin||bounds[1]-bounds[0]>(end-start)*.93)return [];
+    return [{face,bounds}];
+  }).sort((a,b)=>a.bounds[0]-b.bounds[0]);
+  if(possible.length!==count||Math.abs(possible[0].bounds[0]-start)>margin||
+    Math.abs(possible.at(-1)!.bounds[1]-end)>margin)return;
+  if(possible.slice(1).some(({bounds},i)=>bounds[0]-possible[i].bounds[1]>2*stock||bounds[0]+3<possible[i].bounds[1]))return;
+  return possible.map(({face})=>face);
+}
+
+function planOpenings(faces:Face[],body:Placed,stock:number) {
+  const runs=new Map<Face,{axis:OpeningAxis;start:number;pitch:number;clear:number}>();
+  const matched=new Set<Face>(), aggregates=new Set<Face>();
+  for(const face of faces){
+    if(face.kind!=='open'||(face.count??1)<=1)continue;
+    const n=face.count!,shape=asShape(face.bbox,body);
+    const error=(message:string):never=>fail(body.name+' — открытые ячейки. '+message);
+    if(!Number.isSafeInteger(n)||n>storageConstructionLimits.extraPanels+1)
+      error('Для '+n+' ячеек потребуется больше допустимых '+storageConstructionLimits.extraPanels+' дополнительных панелей.');
+    if(faces.some(other=>{
+      if(other.kind==='open')return false;
+      const box=asShape(other.bbox,body);
+      return overlap(shape.left,shape.right,box.left,box.right)>Math.max(stock,(box.right-box.left)*.085)&&
+        overlap(shape.bottom,shape.top,box.bottom,box.top)>Math.max(stock,(box.top-box.bottom)*.085);
+    })) error('Ряд накладывается на ранее указанный закрытый фасад. Уточните его границы.');
+    const candidates=(['x','y'] as const).map(axis=>{
+      const [start,end]=openingRange(shape,axis,body,stock),clear=(end-start-(n-1)*stock)/n;
+      const usable=clear+eps>=(axis==='x'?storageConstructionLimits.width:storageConstructionLimits.height);
+      return {axis,start,clear,pitch:clear+stock,usable,
+        aliases:usable?openingAliases(faces,face,shape,axis,n,body,stock):undefined};
+    });
+    const physicallyPossible=candidates.filter(candidate=>candidate.usable);
+    const observed=physicallyPossible.filter(candidate=>candidate.aliases);
+    const plan=face.repeat?candidates.find(candidate=>candidate.axis===face.repeat):
+      observed.length===1?observed[0]:physicallyPossible.length===1?physicallyPossible[0]:undefined;
+    if(!physicallyPossible.length||plan&&!plan.usable)
+      error(n+' ячеек не помещаются в указанном проёме после учёта толщины плиты. Уточните число или габарит.');
+    if(!plan)return error('Укажите направление '+n+' ячеек — в ряд по ширине или одна над другой.');
+    if(plan.aliases){
+      aggregates.add(face);
+      for(const child of plan.aliases)matched.add(child);
+      continue;
+    }
+    runs.set(face,plan);
+  }
+  return {runs,matched,aggregates};
+}
+
+function expandFaces(body: Placed,stock:number) {
+  const faces=distinctOpeningAnnotations(body.visual.faces,body.name);
+  const {runs,matched,aggregates}=planOpenings(faces,body,stock);
+  return faces.flatMap((face): Leaf[] => {
     const shape = asShape(face.bbox, body), pull = face.pull?.bbox && asShape(face.pull.bbox, body);
     const n = face.count ?? 1, vertical = face.repeat === 'y';
-    if (n > 24 || (face.kind === 'open' && n > 1)) fail(body.name + ' — уточните количество и положение фасадов.');
+    if(aggregates.has(face))return [];
+    const opening=runs.get(face);
+    if(opening)return Array.from({length:n},(_,i)=>{
+      const a=opening.start+i*opening.pitch,b=a+opening.clear;
+      return {face,shape:opening.axis==='x'?{...shape,left:a,right:b}:{...shape,bottom:a,top:b},openingCell:true};
+    });
+    if(face.kind==='open')return [{face,shape,...(face.openingCell||matched.has(face)?{openingCell:true}:{})}];
+    if (n > 24) fail(body.name + ' — уточните количество и положение фасадов.');
     const step = (vertical ? shape.top - shape.bottom : shape.right - shape.left) / n;
     const template = pull && clamp(Math.floor((vertical ? shape.top - middle(pull.bottom, pull.top) :
       middle(pull.left, pull.right) - shape.left) / step), 0, n - 1);
@@ -584,15 +676,28 @@ function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: F
 
 type Cavity = { zone: Zone; column: string; bottom: number; lo: number; hi: number; thickness: number; concealed: boolean; fixed?: Set<number> };
 
-function dividerLevels(rows: Leaf[][], bottom: number, top: number, shelves: readonly number[], thickness: number) {
+type OpenDivider = {kind:'shoe-shelf'|'open-shelf';level?:number};
+const openRow=(row:Leaf[])=>row.length>0&&row.every(leaf=>leaf.face.kind==='open');
+const hasCells=(row:Leaf[])=>row.some(leaf=>leaf.openingCell);
+const splitOpenRows=(a:Leaf[],b:Leaf[])=>openRow(a)&&openRow(b)&&(hasCells(a)||hasCells(b));
+function observedOpenDividers(rows:Leaf[][]):Map<number,OpenDivider>{
+  return new Map(rows.slice(1).flatMap((row,i)=>splitOpenRows(rows[i],row)?[[i+1,{kind:'open-shelf'}]]:[]));
+}
+
+function dividerLevels(rows: Leaf[][], bottom: number, top: number, shelves: readonly number[], thickness: number,
+  separators:Map<number,OpenDivider>) {
   const result = [bottom];
   for (let i = 1; i < rows.length; i++) {
     const previous = rows[i - 1], next = rows[i];
     const seam = middle(Math.max(...previous.map(part => part.shape.top)), Math.min(...next.map(part => part.shape.bottom)));
     const drawn = [...shelves].sort((a, b) => Math.abs(a - seam) - Math.abs(b - seam))[0];
     const exact = drawn !== undefined && Math.abs(drawn - seam) < Math.max(2 * thickness, (top - bottom) * .02);
-    const y = exact ? drawn : round(seam);
-    if (y - result.at(-1)! < 2 * thickness + 24 || top - y < 2 * thickness + 24)
+    const divider=separators.get(i);
+    if(divider&&divider.level===undefined&&exact)divider.level=drawn;
+    const y=divider?.level??(exact?drawn:round(seam));
+    if(divider||separators.has(i-1)){
+      if(y-result.at(-1)!<eps||top-y<eps)fail('Открытые ячейки пересекаются по высоте. Уточните уровни полок.');
+    }else if (y - result.at(-1)! < 2 * thickness + 24 || top - y < 2 * thickness + 24)
       fail('Распознанный горизонтальный ряд не помещается в отделение.');
     result.push(y);
   }
@@ -601,15 +706,18 @@ function dividerLevels(rows: Leaf[][], bottom: number, top: number, shelves: rea
 
 function photographRows(rows: Leaf[][], body: Placed, finishing: Finishing) {
   const merged: Leaf[][] = [];
-  const shoeAt=new Map<number,number>();
+  const separators=new Map<number,OpenDivider>();
   const shelves=finishing.shelves.filter(a=>a.parentId===body.id).map(a=>({a,b:asShape(a.bbox,body)}));
   const top=(row:Leaf[])=>Math.max(...row.map(leaf=>leaf.shape.top));
   const floor=(row:Leaf[])=>Math.min(...row.map(leaf=>leaf.shape.bottom));
+  const left=(row:Leaf[])=>Math.min(...row.map(leaf=>leaf.shape.left));
+  const right=(row:Leaf[])=>Math.max(...row.map(leaf=>leaf.shape.right));
   function boundShelves(previous:Leaf[],row:Leaf[]) {
-    const a=previous[0].shape,b=row[0].shape,y=middle(top(previous),floor(row));
-    const tolerance=Math.min(32,Math.max(10,body.height*.012));
-    return shelves.filter(({a:s,b:mark})=>!s.depthMm&&!s.widthMm&&!s.thicknessMm &&
-      overlap(mark.left,mark.right,Math.max(a.left,b.left),Math.min(a.right,b.right)) >= .68*Math.min(a.right-a.left,b.right-b.left) &&
+    const sharedLeft=Math.max(left(previous),left(row)),sharedRight=Math.min(right(previous),right(row));
+    const y=middle(top(previous),floor(row)), ordinaryTolerance=Math.min(32,Math.max(10,body.height*.012));
+    const tolerance=splitOpenRows(previous,row)?Math.min(ordinaryTolerance,Math.min(top(previous)-floor(previous),top(row)-floor(row))*.46+2):ordinaryTolerance;
+    return shelves.filter(({a:s,b:mark})=>!s.depthMm&&!s.widthMm&&!s.thicknessMm&&!finishing.structuralShelves.has(s.id) &&
+      overlap(mark.left,mark.right,sharedLeft,sharedRight) >= .68*Math.min(right(previous)-left(previous),right(row)-left(row)) &&
       Math.abs(middle(mark.bottom,mark.top)-y)<=tolerance);
   }
   for (const row of rows) {
@@ -623,30 +731,52 @@ function photographRows(rows: Leaf[][], body: Placed, finishing: Finishing) {
         continue;
       }
     }
-    if (previous?.length === 1 && row.length === 1 && previous[0].face.kind === 'open' && row[0].face.kind === 'open') {
-      const a = previous[0].shape, b = row[0].shape;
-      const span = Math.min(a.right - a.left, b.right - b.left);
-      if (overlap(a.left, a.right, b.left, b.right) > span * .92) {
-        const shoe=boundShelves(previous,row).filter(({a:s})=>s.use==='shoe'||/обув\p{L}*\s+полк|полк\p{L}*\s+для\s+обув/iu.test(s.finish??''));
-        if(shoe.length>0){
-          const datum=shoe.map(({b:mark})=>mark.bottom);
+    if(previous&&openRow(previous)&&openRow(row)){
+      const marked=splitOpenRows(previous,row);
+      const span=Math.min(right(previous)-left(previous),right(row)-left(row));
+      if(overlap(left(previous),right(previous),left(row),right(row))>span*.92){
+        const nearby=boundShelves(previous,row);
+        const shoe=nearby.filter(({a:s})=>s.use==='shoe'||/обув\p{L}*\s+полк|полк\p{L}*\s+для\s+обув/iu.test(s.finish??''));
+        const evidence=shoe.length?shoe:marked?nearby.filter(({a:s})=>s.projection!=='projecting'):[];
+        if(evidence.length){
+          const datum=evidence.map(({b:mark})=>mark.bottom);
           if(Math.max(...datum)-Math.min(...datum)<=5){
-            shoeAt.set(merged.length,round(datum.reduce((sum,y)=>sum+y,0)/datum.length));
-            for(const {a:s} of shoe)finishing.structuralShelves.add(s.id);
+            const level=round(datum.reduce((sum,y)=>sum+y,0)/datum.length);
+            separators.set(merged.length,{kind:shoe.length?'shoe-shelf':'open-shelf',level});
+            for(const {a:s,b} of nearby)if(Math.abs(b.bottom-level)<=5&&s.projection!=='projecting'||evidence.some(mark=>mark.a.id===s.id))
+              finishing.structuralShelves.add(s.id);
             merged.push(row);
             continue;
           }
+          if(marked)fail(body.name+' — для одной разделяющей полки указаны несовместимые отметки.');
         }
-        merged[merged.length - 1] = [{ face: row[0].face, shape: { left: Math.min(a.left, b.left), right: Math.max(a.right, b.right), bottom: a.bottom, top: b.top } }];
-        continue;
+        if(!marked&&previous.length===1&&row.length===1){
+          merged[merged.length-1]=[{face:row[0].face,shape:{left:Math.min(left(previous),left(row)),
+            right:Math.max(right(previous),right(row)),bottom:floor(previous),top:top(row)}}];
+          continue;
+        }
       }
+      if(marked)separators.set(merged.length,{kind:'open-shelf'});
     }
     if(previous && (previous.every(({face})=>face.kind==='fixed')&&row.every(({face})=>face.kind==='open') ||
        previous.every(({face})=>face.kind==='open')&&row.every(({face})=>face.kind==='fixed')))
       for(const {a:s} of boundShelves(previous,row).filter(({a:s})=>s.projection!=='projecting'))finishing.structuralShelves.add(s.id);
     merged.push(row);
   }
-  return {groups:merged,shoeAt};
+  return {groups:merged,separators};
+}
+
+function rowOpenDividers(row:Leaf[],bayLeft:number,stock:number) {
+  if(row.length<2||!openRow(row)||!hasCells(row))return;
+  const sorted=[...row].sort((a,b)=>a.shape.left-b.shape.left);
+  const joints=sorted.slice(1).flatMap(({shape,openingCell},i)=>{
+    const prior=sorted[i];
+    if(!openingCell||!prior.openingCell)return [];
+    if(shape.left+stock*.35<prior.shape.right)
+      fail('Соседние открытые ячейки пересекаются по ширине. Уточните границы стоек.');
+    return [round(middle(prior.shape.right,shape.left)-bayLeft)];
+  });
+  return joints.length?joints:undefined;
 }
 
 function photographicDrawerStack(rows: Leaf[][], spans: number[], left: number, right: number, label: string, finishing: Finishing) {
@@ -727,8 +857,12 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
   const tierBottom = tier === undefined ? shell.height : shell.height - tier;
   if (drawnTier && fullHeight && !close(tierBottom, drawnTier.bottomMm, .5))
     fail(name + ' — высота антресоли не совпадает с размерной отметкой её пола.');
-  const tierLeaves = tier === undefined ? [] : leaves.filter(({ shape }) => shape.top >= shell.height - shell.height * .10 &&
-    (middle(shape.bottom, shape.top) >= tierBottom || close(shape.bottom, tierBottom, shell.height * .06)));
+  if(tier!==undefined&&leaves.some(({shape,openingCell})=>openingCell&&shape.bottom<tierBottom-thickness&&shape.top>tierBottom+thickness))
+    fail(name+' — граница антресоли пересекает открытую ячейку. Уточните высоту ярусов.');
+  const tierLeaves = tier === undefined ? [] : leaves.filter(({ shape,openingCell }) =>
+    openingCell ? middle(shape.bottom,shape.top)>=tierBottom :
+      shape.top >= shell.height - shell.height * .10 &&
+        (middle(shape.bottom, shape.top) >= tierBottom || close(shape.bottom, tierBottom, shell.height * .06)));
   const lower = leaves.filter(leaf => !tierLeaves.includes(leaf));
   if (drawnTier && fullHeight && !tierLeaves.length) {
     const closed = lower.filter(({ face, shape }) => (face.kind === 'door' || face.kind === 'mirror') &&
@@ -754,9 +888,9 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
       return x >= left - eps && (bayIndex === widths.length - 1 || x < right - eps);
     });
     const rows=rowsOf(local);
-    const {groups,shoeAt}=finishing.photo&&!body.view?photographRows(rows,body,finishing):{groups:rows,shoeAt:new Map<number,number>()};
+    const {groups,separators}=finishing.photo&&!body.view?photographRows(rows,body,finishing):{groups:rows,separators:observedOpenDividers(rows)};
     const levels = [...new Set(column?.shelfLevelsMm ?? [])].filter(Number.isFinite).sort((a, b) => a - b);
-    const limits = dividerLevels(groups, body.plinth, tierBottom, [...levels,...shoeAt.values()], thickness);
+    const limits = dividerLevels(groups, body.plinth, tierBottom, levels, thickness,separators);
     const zones: Zone[] = [];
     const drawerStack = finishing.photo && !body.view ? photographicDrawerStack(groups, limits, left, right, name, finishing) : undefined;
     if (drawerStack) {
@@ -768,9 +902,10 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
     for (let i = 1; i < limits.length; i++) {
       const lo = limits[i - 1], hi = limits[i], h = hi - lo;
       const group = groups[i - 1] ?? [];
+      const divider=separators.get(i),openDividers=rowOpenDividers(group,left,thickness);
       const front = frontFor(group, w, h, name, finishing,lo);
       // A measured internal seam is represented by the physical bottom face of its divider.
-      const upperDatum = i < limits.length - 1 ? 'bottom' : undefined;
+      const upperDatum = i < limits.length - 1 ? divider&&divider.level===undefined?'center':'bottom' : undefined;
       const firstShelf = lo + thickness;
       const lastShelf = hi - thickness - (i === limits.length - 1 && tier === undefined ? thickness : 0);
       const shelves = levels.filter(y => y >= firstShelf - eps && y <= lastShelf + eps).map(y => round(y - lo));
@@ -779,8 +914,8 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
         fail(name + ' — чертёж показывает полку или штангу в объёме выдвижной коробки.');
       const zone: Zone = { id: `z${i}`, name: front?.kind === 'drawers' ? 'Выдвижное отделение' : 'Отделение ' + i,
         height: round(h), shelves, ...(measuredRods.length && { rods: measuredRods }), ...(front && { front }), ...(upperDatum && { upperDatum }),
-        ...(shoeAt.has(i)&&{upperDivider:'shoe-shelf'}) };
-      if (front?.kind !== 'drawers') cavities.push({ zone, column: `${id}/${bayIndex + 1}`, bottom: lo,
+        ...(divider&&{upperDivider:divider.kind}),...(openDividers&&{openDividers}) };
+      if (front?.kind !== 'drawers'&&!openDividers) cavities.push({ zone, column: `${id}/${bayIndex + 1}`, bottom: lo,
         lo: firstShelf, hi: lastShelf + thickness, thickness, concealed: !!front, fixed: new Set(shelves.filter(level => !column?.shelves ||
           column.shelves.some(item => item.confirmed && close(item.levelMm, level + lo)))) });
       if (finishing.photo && group.length === 1 && group[0].face.kind === 'open') {
@@ -797,20 +932,28 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
 
   let topTier: Block['topTier'];
   if (tier !== undefined) {
+    const hasOpenCells=hasCells(tierLeaves);
+    if(hasOpenCells&&!openRow(tierLeaves))
+      fail(name+' — укажите отдельные границы закрытых фасадов и открытых ячеек в антресоли.');
     const bottom = tierLeaves.length ? sum(tierLeaves.map(leaf => leaf.shape.bottom)) / tierLeaves.length : tierBottom;
     const visualHeight = round(shell.height - bottom - 2 * gap);
     const adjacent = bays.every(bay => {
       const f = bay.zones.at(-1)?.front;
       return f && (f.kind === 'doors' || f.kind === 'mirror' || f.kind === 'flap');
     });
-    const frontHeight = tierLeaves.length && (bottom >= tierBottom || adjacent) && !close(bottom, tierBottom, 2) &&
+    const frontHeight = !hasOpenCells && tierLeaves.length && (bottom >= tierBottom || adjacent) && !close(bottom, tierBottom, 2) &&
       visualHeight > 20 && visualHeight < shell.height - body.plinth - 4 * gap ? visualHeight : undefined;
     if (frontHeight !== undefined) tierSeams.set(id, frontHeight);
     const front = frontFor(tierLeaves, shell.width, frontHeight === undefined ? tier : frontHeight + 2 * gap, name + ' · Антресоль', finishing,
       frontHeight===undefined?tierBottom:shell.height-frontHeight-2*gap);
-    topTier = { id: 'loft', name: 'Антресоль', height: tier, shelves: [], ...(front && { front }),
+    const topRows=hasOpenCells?rowsOf(tierLeaves):[];
+    if(topRows.length>1&&topRows.some(row=>row.length!==1))
+      fail(name+' — в антресоли совмещены стойки и полки нескольких ячеек. Уточните отдельные ярусы.');
+    const openDividers=topRows.length===1?rowOpenDividers(topRows[0],shell.left,thickness):undefined;
+    const shelves=topRows.slice(1).map(([leaf],i)=>round(middle(topRows[i][0].shape.top,leaf.shape.bottom)-thickness/2-tierBottom));
+    topTier = { id: 'loft', name: 'Антресоль', height: tier, shelves, ...(front && { front }),...(openDividers&&{openDividers}),
       ...(frontHeight !== undefined && front?.kind !== 'drawers' && { frontHeight }) };
-    if (front?.kind !== 'drawers') cavities.push({ zone: topTier, column: `${id}/upper`, bottom: tierBottom,
+    if (front?.kind !== 'drawers'&&!openDividers) cavities.push({ zone: topTier, column: `${id}/upper`, bottom: tierBottom,
       lo: tierBottom + thickness, hi: shell.height - thickness, thickness, concealed: !!front });
   }
   const [dx, dy, dz] = rotateY([shell.left, 0, 0], yawMatrix(body.yaw));
@@ -854,7 +997,7 @@ function placeLowLeaves(body: Placed, shell: Shell, leaves: Leaf[], thickness: n
 function makeBlocks(body: Placed, thickness: number, finishing: Finishing, cavities: Cavity[], expected: RequiredClosings, tierSeams: Map<string, number>) {
   const shells = drawingShells(body, thickness);
   const perShell = shells.map((): Leaf[] => []);
-  for (const leaf of expandFaces(body)) {
+  for (const leaf of expandFaces(body,thickness)) {
     const x = middle(leaf.shape.left, leaf.shape.right);
     let index = shells.findIndex(shell => x >= shell.left - eps && x <= shell.left + shell.width + eps);
     if (index < 0) {
@@ -1161,8 +1304,8 @@ function standardCasework(layout: FastPerception, bodies: Placed[], board: strin
       (view?.columns?.length ?? 0) > 1 || view?.columns?.some(column => column.shelfLevelsMm.length || column.rodLevelsMm?.length)) return;
   const [face] = visual.faces;
   if (visual.faces.some(item => item.kind !== face.kind || item.pull || item.kind === 'mirror' || item.kind === 'flap' || item.kind==='fixed' ||
-      (item.kind === 'door' && item.repeat === 'y'))) return;
-  const leaves = expandFaces(body);
+      (item.kind === 'door' && item.repeat === 'y') || item.kind==='open'&&((item.count??1)>1||item.openingCell))) return;
+  const leaves = expandFaces(body,material(board).thickness);
   const doors = face?.kind === 'door' ? leaves.length : 0;
   if (visual.faces.length > 1) {
     if (!doors || rowsOf(leaves).length !== 1 || doors > 12) return;
@@ -1408,7 +1551,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   settleTopTier(groups, bodies, inventory, [input.brief, ...clauses].join('\n'), assumptions, tierSeams);
   countClosings(groups, expected, cavities, assumptions, order.pushDrawer && order.pushFlap);
   const structuralShelves=groups.flat().flatMap(block=>block.bays.flatMap(bay=>bay.zones))
-    .filter(section=>section.upperDivider==='shoe-shelf').length;
+    .filter(section=>section.upperDivider).length;
   completeFittings(cavities,{...expected,shelves:expected.shelves===undefined?undefined:Math.max(0,expected.shelves-structuralShelves)},assumptions);
   const accessoryLayout={...layout,accessories:layout.accessories.filter(a=>!finishing.structuralShelves.has(a.id))};
   const wallMaterial = layout.finishes?.wall ? resolveMaterial(layout.finishes.wall, ['board', 'front'], board, assumptions) : undefined;

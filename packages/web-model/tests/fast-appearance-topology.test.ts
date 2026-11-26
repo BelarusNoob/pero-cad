@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
-import { completePhotographicCasework, photographDoorProfiles, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
+import { completePhotographicCasework, normalizePhotoOpenings, photographDoorProfiles, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
 import { drawerTopSketchNote } from '../src/construction-evidence.js';
 import { caseworkObservationNotes } from '../src/dimension-casework.js';
+import { asCaseworkPhotoObservation, readPhotoDimensions } from '../src/photo-dimension-perception.js';
 import type { FastPerception } from '../src/fast-perception.js';
 
 const width=440,height=800;
@@ -135,6 +136,9 @@ it('предлагает планки только с видимой светл�
   expect(photographDoorProfiles(selected,p,'',new Set([one]))).toEqual([one.bbox]);
   expect(one.pull?.kind).toBe('bar');
   expect(other.pull).toBeUndefined();
+  const shifted=structuredClone(block);
+  shifted.faces[0].bbox=box(40,40,204,750);shifted.faces[1].bbox=box(210,40,360,750);
+  expect(photographDoorProfiles(shifted,p,'')).toHaveLength(2);
   expect(photographDoorProfiles(block,p,'У ящиков ручки утопленные.')).toHaveLength(2);
   expect(block.faces.every(face=>face.pull?.kind==='bar'&&face.pull.sameFinish)).toBe(true);
 
@@ -142,4 +146,54 @@ it('предлагает планки только с видимой светл�
   const dark=structuredClone(marked);
   dark.faces.forEach(face=>{delete face.pull;});
   expect(photographDoorProfiles(dark,p,'')).toEqual([]);
+});
+
+function dividedOpening(axis:'x'|'y', count:number, repeat?:'x'|'y') {
+  const {layout,p}=fixture(), [block]=layout.blocks;
+  const frame:[number,number,number,number]=[45,300,383,625], cut=axis==='x'?192:489;
+  const [left,top,right,bottom]=frame;
+  for(let y=top;y<bottom;y++)for(let x=left;x<right;x++){
+    const pos=axis==='x'?x:y, value=Math.abs(pos-cut)<=3?210:pos<cut?83:97;
+    const i=(y*width+x)*3;p.data.fill(value,i,i+3);
+  }
+  block.bbox=box(...frame);block.faces=[{kind:'open',bbox:box(...frame),count,repeat}];
+  return {layout,block,p,cut,frame};
+}
+
+it.each([['x',2,'x'],['y',2,'y'],['y',3,'y'],['y',2,undefined],['x',2,'y']] as const)
+('размечает открытые ячейки по своему торцу, в кадре %s, в описании %s/%s',(axis,count,repeat)=>{
+  const {block,p,cut}=dividedOpening(axis,count,repeat);
+  const outer=[...block.faces[0].bbox], i=axis==='x'?0:1, size=axis==='x'?width:height;
+  normalizePhotoOpenings(block,p);
+  expect(block.faces).toHaveLength(2);
+  expect(block.faces.every(f=>f.openingCell&&f.count===undefined&&f.repeat===undefined)).toBe(true);
+  expect(block.faces[0].bbox[i]).toBe(outer[i]);
+  expect(block.faces[1].bbox[i+2]).toBe(outer[i+2]);
+  const boundary=block.faces[0].bbox[i+2];
+  expect(block.faces[1].bbox[i]).toBe(boundary);
+  expect(Math.abs(boundary*size/1000-cut)).toBeLessThan(6);
+});
+
+it('не дублирует две явные ячейки, если тот же проём описан одной группой',()=>{
+  const {block,p,cut,frame:[left,top,right,bottom]}=dividedOpening('y',2,'y');
+  block.faces.push({kind:'open',bbox:box(left,top,right,cut-3)},
+    {kind:'open',bbox:box(left,cut+3,right,bottom)});
+  const detail=block.faces.slice(1).map(f=>f.bbox);
+  normalizePhotoOpenings(block,p);
+  expect(block.faces.map(f=>f.bbox)).toEqual(detail);
+  expect(block.faces.every(f=>f.openingCell)).toBe(true);
+});
+
+it('сохраняет геометрию разметки без оптического подтверждения и принимает неуказанную ось на входе',()=>{
+  const {block,p}=dividedOpening('y',2);
+  const group=structuredClone(block.faces[0]);
+  normalizePhotoOpenings(block,{...p,data:Buffer.alloc(p.data.length,110)});
+  expect(block.faces[0]).toEqual(group);
+  const sizes=[{width,height}], observation=readPhotoDimensions({role:'assistant',content:JSON.stringify({kind:'cabinet',subject:'Корпус',
+    sources:[{image:1,role:'appearance'}],overview:{image:1,quad:[[45,300],[383,300],[383,625],[45,625]],framing:'full',pose:'front'},
+    cabinet:{faces:[{kind:'open',count:2,bbox:[45,300,383,625]}]}})},sizes,'json');
+  const found=asCaseworkPhotoObservation(observation,sizes)!;
+  normalizePhotoOpenings(found.blocks[0],p);
+  expect(found.blocks[0].faces).toHaveLength(2);
+  expect(found.blocks[0].faces.every(f=>f.openingCell)).toBe(true);
 });

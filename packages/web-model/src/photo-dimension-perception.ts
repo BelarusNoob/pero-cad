@@ -415,7 +415,7 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
       const item = record(value), control = record(item.pull), image = overview.image;
       const count = numberValue(item.count);
       const repeat = accepted(cabinetFace.shape.repeat, item.repeat === 'horizontal' ? 'x' : item.repeat === 'vertical' ? 'y' : item.repeat);
-      if (count && count > 1 && !repeat) return [];
+      if (count && count > 1 && !repeat && item.kind !== 'open') return [];
       const face = accepted(cabinetFace, { kind: item.kind, bbox: boxAt(item.bbox, image, spaceOf(item)), count, repeat,
         finish: accepted(short, item.finish), basis:accepted(short, item.basis), pull: accepted(pull, { kind: control.kind, bbox: boxAt(control.bbox, image, spaceOf(item)),
           form: accepted(pull.shape.form, control.form), milling: accepted(pull.shape.milling, control.milling),

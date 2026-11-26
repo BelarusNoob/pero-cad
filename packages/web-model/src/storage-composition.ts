@@ -15,6 +15,7 @@ const mm = z.number().finite().positive().max(12_000);
 const coordinate = z.number().finite().min(-24_000).max(24_000).default(0);
 const offset = z.number().finite().min(0).max(24_000).default(0);
 const count = (max: number) => z.number().int().min(1).max(max);
+export const storageConstructionLimits = { width: 24, height: 20, extraPanels: 200 } as const;
 const placement = {
   id, name: caption, x: coordinate.optional(), y: coordinate, z: coordinate,
   yaw: moduleSchema.shape.yaw.describe('Поворот всего блока вокруг вертикали. Не меняет локальные размеры или направление открывания.'),
@@ -68,8 +69,10 @@ const zone = z.object({
   id, name: caption,
   height: mm.describe('Высота зоны до указанной размерной плоскости верхней перегородки, мм.'),
   upperDatum: z.enum(['center','top','bottom']).optional().describe('Для внутренней горизонтальной перегородки: верхняя/нижняя поверхность или ось, до которой подписана высота зоны. По умолчанию center.'),
-  upperDivider: z.literal('shoe-shelf').optional().describe('Верхняя перегородка разделяет две открытые обувные ячейки и служит единственной обувной полкой.'),
-  shelves: z.union([z.number().int().min(0).max(40), z.array(mm).max(40)]).default(0)
+  upperDivider: z.enum(['shoe-shelf','open-shelf']).optional().describe('Верхняя перегородка служит полкой между двумя открытыми ячейками.'),
+  openDividers:z.array(mm).min(1).max(storageConstructionLimits.extraPanels).optional()
+    .describe('Координаты осей стоек в открытом ярусе, мм от левой границы внешнего отсека.'),
+  shelves: z.union([z.number().int().min(0).max(40), z.array(mm).max(storageConstructionLimits.extraPanels)]).default(0)
     .describe('Количество равномерных полок или высоты нижних плоскостей полок от низа зоны. Перегородки между зонами в это число не включаются.'),
   front: front.optional(),
   rods: z.array(rod).max(12).optional(),
@@ -83,7 +86,7 @@ const bay = z.object({
   id, name: caption,
   width: mm.describe('Наружная ширина колонки до оси общей перегородки. Сумма bay.width равна block.width.'),
   front: front.optional().describe('Общая высокая дверь или пара дверей на весь отсек. Для одной сплошной двери над несколькими внутренними уровнями задай front здесь; у зон пропусти front.'),
-  zones: z.array(zone).min(1).max(20).describe('Зоны снизу вверх. Сумма их высот равна block.height минус цоколь и общая антресоль.'),
+  zones: z.array(zone).min(1).max(storageConstructionLimits.extraPanels+1).describe('Зоны снизу вверх. Сумма их высот равна block.height минус цоколь и общая антресоль.'),
 }).strict();
 const block = z.object({
   ...placement, width: mm.min(100), height: mm.min(100), depth: mm.min(60),
@@ -91,7 +94,7 @@ const block = z.object({
   back: z.boolean().default(true), finishes: finishes.optional(), sharedSides: moduleSchema.shape.sharedSides,
   frontCorners: moduleSchema.shape.frontCorners,
   flushFacades: z.boolean().optional().describe('Привязка наружных поверхностей фасадов к общей лицевой плоскости блока при разной толщине створок.'),
-  bays: z.array(bay).min(1).max(20),
+  bays: z.array(bay).min(1).max(storageConstructionLimits.extraPanels+1),
   topTier: topTierZone.optional().describe('Общая антресоль на всю ширину. Её наружная высота считается от нижней поверхности пола антресоли до верха корпуса и входит в block.height.'),
 }).strict();
 const slats = z.object({
@@ -545,10 +548,23 @@ function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, pa
 }
 function composeZone(parts: Parts, cabinet: Cabinet, groupId: string, partId: string,
   section: StorageZone, outer: Cell, inside: Cell, frontBounds = outer) {
-  if (inside.right - inside.left < 24 || inside.top - inside.bottom < 20)
+  if (inside.right - inside.left < storageConstructionLimits.width || inside.top - inside.bottom < storageConstructionLimits.height)
     fail(section.name, 'отделение слишком мало с учётом толщины каркаса.');
   const shelves = shelfPositions(section, inside, outer.bottom, cabinet.thickness);
   const { frame, material, edge, frontSpace, innerBack, thickness } = cabinet;
+  if(section.openDividers){
+    if(section.front&&section.front.kind!=='open'||shelves.length||section.rods?.length)
+      fail(section.name,'сначала укажите отдельную открытую ячейку для фасада, дополнительной полки или штанги.');
+    const half=thickness/2, joints=section.openDividers.map(x=>outer.left+x).sort((a,b)=>a-b);
+    const starts=[inside.left,...joints.map(x=>x+half)], ends=[...joints.map(x=>x-half),inside.right];
+    if(ends.some((x,i)=>x-starts[i]<storageConstructionLimits.width-EPS))
+      fail(section.name,'открытые ячейки по ширине не помещаются с учётом толщины стоек и боковин.');
+    for(const [i,x] of joints.entries())panel(parts,frame,groupId,{
+      id:key(partId,'cell-divider',String(i+1)),name:'Стойка между открытыми ячейками',role:'partition',
+      materialId:material,edge,normal:0,from:[x-half,inside.bottom,frontSpace],
+      size:[thickness,inside.top-inside.bottom,innerBack-frontSpace],
+    });
+  }
   for (const [i, y] of shelves.entries()) {
     panel(parts, frame, groupId, {
       id: key(partId, 'shelf', String(i + 1)), name: section.name + ' · Полка ' + (i + 1),
@@ -622,7 +638,7 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
       const internal=j<b.zones.length-1;
       if (section.upperDivider && (!internal || covered || section.front?.kind && section.front.kind!=='open' ||
           b.zones[j+1].front?.kind && b.zones[j+1].front?.kind!=='open'))
-        fail(section.name,'обувная полка должна разделять две открытые ячейки.');
+        fail(section.name,'полка должна разделять две открытые ячейки.');
       const dividerY=top-(section.upperDatum==='top' ? thickness : section.upperDatum==='bottom' ? 0 : half);
       const inside = {left:start,right:end,bottom:insideBottom,top:internal ? dividerY : top-(topTier ? 0 : thickness)};
       const nested=!!covered && section.front?.kind==='drawers';
@@ -635,8 +651,9 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
       composeZone(parts,nestedCabinet,groupId,partId,covered && !nested ? {...section,front:undefined} : section,
         bounds,inside,adjoining ? { ...bounds, top: frontSeam } : bounds);
       if (nested) insideMotions.push(...parts.motions.slice(beforeMotion));
-      if (section.upperDivider==='shoe-shelf') panel(parts,input,groupId,{
-        id:key(partId,'shoe-shelf'),name:'Обувная полка',role:'shelf',materialId:material,edge,normal:1,
+      if (section.upperDivider) panel(parts,input,groupId,{
+        id:key(partId,section.upperDivider),name:section.upperDivider==='shoe-shelf'?'Обувная полка':'Полка между открытыми ячейками',
+        role:'shelf',materialId:material,edge,normal:1,
         from:[start,dividerY,frontSpace],size:[end-start,thickness,clearDepth],
       });
       else if (internal) addPartition(key(partId, 'divider'), b.name + ' · Межсекционная перегородка',
@@ -762,6 +779,8 @@ export function buildStorageWall(args: unknown): WebSpec {
   const parts: Parts = { panels: [], solids: [], groups: [], motions: [], objectEdits: [], omittedRecesses: 0 };
   composeWallPanel(parts, wall);
   const { omittedRecesses, ...objects } = parts;
+  if(parts.panels.length>storageConstructionLimits.extraPanels)fail(wall.name,
+    'детализированных панелей больше допустимых '+storageConstructionLimits.extraPanels+'. Разделите конструкцию на отдельные модели.');
   const spec = webSpecSchema.parse({ version: 1, name: wall.name, ...objects });
   compileScene(spec);
   return spec;
@@ -815,6 +834,8 @@ export function buildStorageComposition(args: unknown): { spec: WebSpec; text: s
   const { omittedRecesses, ...objects } = parts;
   const note = 'Фрезерованные захваты требуют подбора на малых фасадах. Деталей без эскизного захвата — ' + omittedRecesses + '.';
   const assumptions = [...new Set([...(input.assumptions ?? []), ...(omittedRecesses ? [note] : [])])];
+  if(parts.panels.length>storageConstructionLimits.extraPanels)fail(input.name,
+    'детализированных панелей больше допустимых '+storageConstructionLimits.extraPanels+'. Разделите конструкцию на отдельные модели.');
   const spec = webSpecSchema.parse({ version: 1, name: input.name, modules, ...objects, sharedRuns, assumptions });
   compileScene(spec);
   const summary = input.blocks.map(({ name, width, height, depth }) => name + ' — ' + [width, height, depth].join(' × ') + ' мм.');

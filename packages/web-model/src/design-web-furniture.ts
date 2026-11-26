@@ -183,10 +183,13 @@ function providerOptions(input: WebTurnInput, sources: FastSources, known?: Role
 type PerceivedPacket = { layout: FastPerception; notes: SourceNote[];
   correctAppearance?: (problem: string, previous: FastPerception) => Promise<FastPerception> };
 
+function ambiguousFacadeLayout(message:string) {
+  return /количество и положение фасадов|для разных фасадов в одном ряду|горизонтальный ряд не помещается|ось повторения открытых/iu.test(message);
+}
 function correctableAppearance(message: string) {
   if (/^Нужна локальная сверка фасадов\.|^По карточке требуется (?:реечная панель|настенная полка)\./u.test(message)) return true;
   return /^Комплектация · (?:Выдвижные ящики|Откидные фасады|Зеркальные двери|Настенные зеркала|Крючки|Створки) по заданию/u.test(message) ||
-    /видимый фасад не сопоставлен|для разных фасадов в одном ряду|распознанный горизонтальный ряд не помещается|настенная полка выходит|зеркало выходит за границу опорной панели|ряд крючков выходит за заданную область/iu.test(message);
+    ambiguousFacadeLayout(message) || /видимый фасад не сопоставлен|настенная полка выходит|зеркало выходит за границу опорной панели|ряд крючков выходит за заданную область/iu.test(message);
 }
 
 async function rereadAppearance(input: WebTurnInput, sources: FastSources, ctx: StepContext, notes: SourceNote[],
@@ -357,7 +360,10 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
   if ('draft' in first) return deliver(first);
   let problem = first.problem;
   const original = input.images[layout.visualImage - 1];
-  if (original && !observation?.visualRecheckUsed && (!input.modelId || input.modelId === DEFAULT_WEB_MODEL) && correctableAppearance(problem)) {
+  // A close-up of a pull cannot settle a row of cells. At most one targeted
+  // pass on the full elevation is needed after the local assembly check.
+  if (original && (!observation?.visualRecheckUsed || ambiguousFacadeLayout(problem)) &&
+      (!input.modelId || input.modelId === DEFAULT_WEB_MODEL) && correctableAppearance(problem)) {
     input.onActivity?.({ stage: 'review', title: 'Сверяю комплектование эскиза с исходным видом' });
     try {
       const corrected = await rereadAppearance(input, sources, ctx, sources.notes, layout, problem + '\nТребования задания: ' + brief);
@@ -375,7 +381,7 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
     return {kind:'clarify',text:'Количество ящиков в задании — '+missing[1]+'. На фото удалось разместить '+missing[2]+
       '. Где должны находиться ящики — '+locations+'?'};
   }
-  return { kind: 'clarify' as const, text: problem + '\nУточните указанное расхождение перед согласованием размеров.' };
+  return { kind: 'clarify' as const, text: problem };
 }
 
 async function estimateDimensions(input:WebTurnInput, brief:string, sources:FastSources, ctx:StepContext,

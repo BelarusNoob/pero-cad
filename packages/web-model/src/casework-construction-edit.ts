@@ -270,10 +270,9 @@ export async function editCaseworkConstruction(
   if (!sizeOnly && !requestsCaseworkConstruction(input.text)) return;
   const topology=readCaseworkTopologyFeedback(input.text);
   const scoped=!!(topology.fronts.length||topology.fixtures.length||topology.shoe);
-  if(scoped&&topology.unhandled?.length)return {kind:'clarify',execution:'local-parameters',
-    text:'Чтобы выполнить все пункты одной редакцией, уточните, к какой детали и с какими параметрами относится «'+topology.unhandled[0]+'».'};
-  if(scoped&&topology.shoeAddress&&!topology.shoe)return {kind:'clarify',execution:'local-parameters',
-    text:'Выберите нужную полку в редакторе и укажите требуемое изменение.'};
+  // The general object editor can address drilling, finishes, and selected
+  // shelves in the same transaction. Pass the full request and saved model.
+  if(scoped && (topology.unhandled?.length || topology.shoeAddress&&!topology.shoe))return;
   // A request for a different interior or a particular indexed item should go
   // through scoped CAD editing instead of silently changing every facade.
   if (!scoped && (topology.pullAddress||topology.shoeAddress||

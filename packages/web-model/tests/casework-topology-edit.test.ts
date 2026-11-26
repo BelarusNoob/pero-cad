@@ -1,5 +1,7 @@
 import { expect, it } from 'vitest';
 import { readCaseworkTopologyFeedback } from '../src/casework-feedback.js';
+import { editCaseworkConstruction } from '../src/casework-construction-edit.js';
+import { webSpecSchema } from '../src/spec.js';
 import { applyScopedCaseworkTopology } from '../src/casework-topology-edit.js';
 import { reconcilePhotoCaseworkLayout } from '../src/fast-casework-observation.js';
 import { asCaseworkPhotoObservation, readPhotoDimensions } from '../src/photo-dimension-perception.js';
@@ -72,6 +74,15 @@ it('выделяет самостоятельную операцию, котор
   const cut=readCaseworkTopologyFeedback('Укороти обувную полку в правой секции. Два крючка на самом деле светильники.');
   expect(cut.shoeAddress?.position.x).toBe('right');
   expect(cut.unhandled).toEqual(['укороти обувную полку в правой секции']);
+});
+
+it('передаёт полную смешанную правку общему редактору до изменения хотя бы одной детали',async()=>{
+  const current=webSpecSchema.parse({version:1,name:'Шкаф',modules:[{id:'body',name:'Шкаф',width:1000,height:2100,depth:490}],panels:[]});
+  const before=structuredClone(current);
+  const pass=await editCaseworkConstruction({text:feedback+' Просверли отверстие диаметром 6 мм по центру полки.',
+    current,caseworkSource:{layout:source(),brief:'Шкаф'},images:[],history:[]},async()=>{throw Error('Лишний запрос к модели');});
+  expect(pass).toBeUndefined();
+  expect(current).toEqual(before);
 });
 
 it('уточняет адрес неполной команды, не превращая всю нишу в дверное отделение',()=>{

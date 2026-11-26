@@ -92,6 +92,7 @@ export const fastPerceptionSchema = normalized.extend({
     mounting: normalized.shape.blocks.element.shape.mounting.unwrap().extend({ floorBand: fastBoxSchema.optional() }).optional(),
     frontCorners: frontCornerEvidence.extend({ photoProfile: photoCornerProfile.optional() }).optional(),
     faces: z.array(normalized.shape.blocks.element.shape.faces.element.extend({
+      openingCell: z.literal(true).optional(),
       proposal: z.object({ kind: z.literal('under-seat'), seatId: id }).strict().optional(),
     })),
   })).min(1),
