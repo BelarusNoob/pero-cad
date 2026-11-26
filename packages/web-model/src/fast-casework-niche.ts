@@ -67,12 +67,18 @@ function marksOpeningBoundary(addon: Accessory, shape: Shape, { observed, inside
 const asksPocket = (brief: string) => /карман|ниш/iu.test(brief) &&
   /двойн\p{L}*\s+стенк|(?:карман|ниш)\p{L}*[^.!?\n]{0,56}(?:в\s+толщ\p{L}*|внутри\s+стенк)|(?:передн|задн)\p{L}*\s+(?:стенк|плоскост)\p{L}*[^.!?\n]{0,65}(?:карман|ниш)\p{L}*/iu.test(brief);
 
-function repeatsNicheOutline(bounds: Shape, { observed, body }: PhotoNiche) {
-  const [left, top, right, bottom] = body.visual.bbox;
-  const x = Math.min(width(observed) * .03, 4 * body.width / (right - left));
-  const y = Math.min(height(observed) * .03, 4 * body.height / (bottom - top));
-  return Math.abs(observed.left - bounds.left) <= x && Math.abs(observed.right - bounds.right) <= x &&
-    Math.abs(observed.bottom - bounds.bottom) <= y && Math.abs(observed.top - bounds.top) <= y;
+function sameObservedOutline(a: Shape, b: Shape) {
+  const common = overlapOf(a, b);
+  return !!common && width(common) >= Math.max(width(a), width(b)) * .94 &&
+    height(common) >= Math.max(height(a), height(b)) * .94;
+}
+
+function repeatsNicheOutline(opening: Shape, front: Shape | undefined, observed: Shape) {
+  if (!sameObservedOutline(opening, observed)) return false;
+  if (!front || sameObservedOutline(front, observed)) return true;
+  // A narrow strip beside the opening can be a jamb of the ordinary compartment.
+  const widthRatio = width(front) / width(opening), heightRatio = height(front) / height(opening);
+  return Math.min(widthRatio, heightRatio) < .25 || Math.max(widthRatio, heightRatio) < .65;
 }
 
 function observedPocket(niche: PhotoNiche, selected: Accessory[], brief: string, needVisibleSill = false): { pocket: Pocket; exactSill: boolean } | undefined {
@@ -148,9 +154,8 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
     }
     const target = candidates[0];
     // A second reading of the full open compartment gives no separate front plane or aperture.
-    if (!required && !requestedPocket && pocket.evidence !== 'brief' &&
-        repeatsNicheOutline(shapeOnOwner(pocket.opening, target.body), target) &&
-        (!pocket.wallFront || repeatsNicheOutline(shapeOnOwner(pocket.wallFront, target.body), target))) {
+    if (!required && !requestedPocket && pocket.evidence !== 'brief' && repeatsNicheOutline(
+        shapeOnOwner(pocket.opening, target.body), pocket.wallFront && shapeOnOwner(pocket.wallFront, target.body), target.observed)) {
       options.assumptions.add(unconfirmedPocket);
       continue;
     }

@@ -5,6 +5,7 @@ import { refinePhotographicMounting } from './fast-appearance-mount.js';
 import { applyRasterCornerProfiles } from './fast-appearance-corners.js';
 import { completePhotographicCasework } from './fast-appearance-topology.js';
 import { refineUnderSeatDrawerDatums } from './fast-casework-observation.js';
+import { resolvePhotographicVerticalRows } from './fast-casework-repeat.js';
 import { refinePhotoDrawerGaps } from './fast-appearance-drawer.js';
 import { refineOrphanPhotoPockets } from './fast-appearance-pocket.js';
 import type { DimensionedView } from './fast-drawing.js';
@@ -409,6 +410,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   const p:Pixels={data:raster.data,width:raster.info.width,height:raster.info.height};
   const observedShelf=shelfSize(notes);
   const photograph=layout.sources.some(source=>source.image===layout.visualImage&&source.role==='appearance');
+  if (photograph && !views.length) for (const block of layout.blocks) resolvePhotographicVerticalRows(block);
   if(photograph)preservePhotoFaceFinishes(layout,p,brief,notes);
   if(photograph && !views.length) completePhotographicCasework(layout,p,brief,notes);
   groupByDrawing(layout,views);

@@ -12,5 +12,5 @@ export function builtCaseworkMessage(spec:WebSpec,includeSize=true){
     ['Обувных полок',scene.panels.filter(p=>p.role==='shelf'&&/обув/iu.test(p.name)).length],
     ['Встроенных светильников',scene.solids?.filter(s=>s.role==='lighting').length??0],
   ];
-  return [...(includeSize?[spec.name+' — '+sizes.join(' × ')+' мм.']:[]),...details.filter(([,n])=>n>0).map(([label,n])=>label+' — '+n+'.')].join(' ');
+  return [...(includeSize?['Габариты изделия — '+sizes.join(' × ')+' мм.']:[]),...details.filter(([,n])=>n>0).map(([label,n])=>label+' — '+n+'.')].join(' ');
 }

@@ -11,12 +11,11 @@ import { compileWebModel } from '../src/index.js';
 import type { Vec3 } from '../src/spec.js';
 import { child, exportB3dForTest, hasB3dExporter } from './b3d-test-helper.js';
 
-function ordinaryNiche(opening: [number, number, number, number], brief = '', duplicateFront = false) {
+function ordinaryNiche(opening: [number, number, number, number], brief = '', wallFront?: [number, number, number, number]) {
   const parentId = 'cabinet', face: [number, number, number, number] = [220,220,480,700];
   const layout: FastPerception = { visualImage:1, sources:[{image:1,role:'appearance'}], blocks:[{
     id:parentId,name:'Шкаф',kind:'cabinet',bbox:[100,100,500,900],faces:[{kind:'open',bbox:face}],
-    pockets:[{id:'opening',shape:'inset',opening,back:[230,233,470,686],
-      ...(duplicateFront && {wallFront:face})}],
+    pockets:[{id:'opening',shape:'inset',opening,back:[230,233,470,686],wallFront}],
   }], accessories:[
     {id:'upper-light',parentId,kind:'light',fixture:'round-flush',bbox:[350,360,368,378]},
     {id:'lower-light',parentId,kind:'light',fixture:'round-flush',bbox:[350,430,368,448]},
@@ -29,13 +28,18 @@ function ordinaryNiche(opening: [number, number, number, number], brief = '', du
 }
 
 it('сохраняет единую стенку ниши при повторе и небольшом расхождении её видимых границ', () => {
-  for (const result of [ordinaryNiche([220,220,480,700]), ordinaryNiche([219,222,481,698],'',true)]) {
+  for (const result of [
+    ordinaryNiche([220,220,480,700]),
+    ordinaryNiche([219,222,481,698],'',[220,220,480,700]),
+    ordinaryNiche([220,220,480,680],'',[220,220,243,700]),
+  ]) {
     expect(result.sections).toHaveLength(0);
     expect(result.wallPanels.map(panel=>panel.name)).toEqual(['Отделка открытой ниши']);
     expect(result.roundSockets.get('cabinet-niche')).toHaveLength(2);
     expect(result.solids.filter(part=>part.role==='light-cover')).toHaveLength(2);
   }
   expect(ordinaryNiche([244,288,448,580]).sections).toHaveLength(1);
+  expect(ordinaryNiche([220,220,480,680],'',[220,220,305,700]).sections).toHaveLength(1);
   expect(ordinaryNiche([220,220,480,700],'Карман в двойной стенке.').sections).toHaveLength(1);
 });
 

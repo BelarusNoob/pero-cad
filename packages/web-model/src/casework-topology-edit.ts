@@ -1,6 +1,6 @@
 import type { CaseworkFeatureAddress, CaseworkTopologyFeedback } from './casework-feedback.js';
 import { isDeepStrictEqual } from 'node:util';
-import { fitFixedBand, fitShoeBay, locateRoundFixture, photographDoorProfiles, type TopologyBox, type TopologyRaster } from './fast-appearance-topology.js';
+import { fitFixedBand, fitScopedShoeBay, locateRoundFixture, photographDoorProfiles, type TopologyBox, type TopologyRaster } from './fast-appearance-topology.js';
 import type { FastPerception } from './fast-perception.js';
 import type { WebSpec } from './spec.js';
 
@@ -186,7 +186,7 @@ export function applyScopedCaseworkTopology(base:FastPerception, demand:Casework
     const scopedShoeError={addressed:true as const,unresolved:'Выберите конкретную полку или открытый отсек в редакторе. Сохранённая разметка не отделяет выбранную область однозначно.'};
     if(address&&(address.ambiguous||!fixed.length||!address.position.x&&!address.position.y&&saved.length!==1||address.single&&saved.length>1))return scopedShoeError;
     const before=address&&structuredClone(unselectedShoeParts(layout,block,address));
-    const shelf=raster&&fitShoeBay(layout,block,fixed,raster);
+    const shelf=raster&&fitScopedShoeBay(layout,block,fixed,raster);
     let measured=!!shelf;
     if(shelf){
       const box=union(block.faces.filter(face=>face.kind==='open'&&face.bbox[3]>shelf.bbox[3]-7&&

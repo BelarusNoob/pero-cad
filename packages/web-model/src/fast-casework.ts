@@ -4,6 +4,7 @@ import { explicitEnvelope, type Envelope } from './dimensions.js';
 import { declaredCatalogStock, descriptiveSheetPreview, photoMaterialSchedule, printedSheetStock } from './fast-stock.js';
 import { verifyCaseworkConstruction } from './casework-construction-check.js';
 import { photographedCornerBands } from './fast-appearance-corners.js';
+import { authoredFacadeFinishes } from './fast-appearance-materials.js';
 import { readConstructionInstructions } from './construction-evidence.js';
 import { applyPhotoCaseworkHardware, describedCaseworkName, photoCaseworkHardware } from './fast-casework-hardware.js';
 import { furnishPhotoNiches, outsideCabinet, type PhotoNiche } from './fast-casework-niche.js';
@@ -11,6 +12,7 @@ import { cutRoundNicheSockets } from './fast-casework-niche-light.js';
 import { addPhotoLegs, checkPhotoLegs, resolvePhotoMount, viewAboveLegs } from './fast-casework-niche-mount.js';
 import { verifyPocketSections } from './fast-casework-niche-pocket.js';
 import { reconcilePhotoCaseworkLayout, underSeatDrawerAssumptions } from './fast-casework-observation.js';
+import { resolvePhotographicVerticalRows } from './fast-casework-repeat.js';
 import { fastPerceptionSchema, type FastPerception } from './fast-perception.js';
 import { closedCaseworkBounds, verifyCompiledFastCasework, type CheckGroup, type FastCaseworkCheck, type FastStockProof,
   type WallShelfCheck } from './fast-casework-verify.js';
@@ -519,14 +521,20 @@ function resolveMaterial(input: string | undefined, allowed: readonly string[], 
 /** An appearance guess may only override the signed common front stock with an expressly assigned local material. */
 function lockFacadeStock(layout: FastPerception, confirmed: string | undefined, brief: string, notes: readonly SourceNote[], alternatives: string[] = []) {
   const exceptions = new Set<string>();
+  const authored=authoredFacadeFinishes(layout,brief,notes);
+  for(const [face,stock] of authored){
+    face.finish=stock;
+    if(stock!==confirmed)exceptions.add(stock);
+  }
   if (!confirmed) return exceptions;
-  const clauses = [brief, ...notes.filter(note => !note.needsOriginal && (note.role === 'specification' || note.role === 'detail' && note.transcribed))
+  const clauses = [brief, ...notes.filter(note => !note.needsOriginal && note.transcribed && (note.role === 'specification' || note.role === 'detail'))
     .flatMap(note => [...note.requirements, ...note.layout])].flatMap(line => line.split(/[;\n.!?]+/u))
     .filter(line => /фасад|створк|дверц|витрин|двер[ьи]/iu.test(line) &&
       !/(?<!\p{L})(?:без|отказаться|по желанию|или|вместо|не\s+(?:использу|став|дела|из|стекл|мдф|лдсп)\p{L}*)(?!\p{L})/iu.test(line));
   const contains = (text: string, value: string) => (' ' + normalize(text) + ' ').includes(' ' + normalize(value) + ' ');
   for (const block of layout.blocks) for (const face of block.faces) {
     if (face.kind === 'open') continue;
+    if (authored.has(face)) continue;
     const candidate: string = face.kind !== 'mirror' ? resolveMaterial(face.finish, ['front', 'board'], confirmed, new Set()) : confirmed;
     const specific = candidate !== confirmed && clauses.some(line => {
       if ([candidate, material(candidate).name].every(value => !contains(line, value))) return false;
@@ -1367,9 +1375,11 @@ export function compileFastCasework(input: CaseworkInput): CaseworkResult {
 
 function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, number>): CaseworkResult {
   const notes = input.notes ?? [], assumptions = new Set<string>();
-  const layout = reconcilePhotoCaseworkLayout(fastPerceptionSchema.parse(input.layout), input.brief, notes, input);
+  const annotation = fastPerceptionSchema.parse(input.layout);
+  const photo = annotation.sources.some(source => source.image === annotation.visualImage && source.role === 'appearance');
+  if (photo && !input.views?.length) for (const block of annotation.blocks) resolvePhotographicVerticalRows(block);
+  const layout = reconcilePhotoCaseworkLayout(annotation, input.brief, notes, input);
   for(const note of underSeatDrawerAssumptions(layout))assumptions.add(note);
-  const photo = layout.sources.some(source => source.image === layout.visualImage && source.role === 'appearance');
   // A named wall element on the technical sheet must survive a visual annotation that omitted it.
   const clauses = notes.filter(note => note.role === 'specification').flatMap(note => note.requirements)
     .flatMap(line => line.split(/[.;\n]/u)).filter(line => !/без\s+|не\s+(?:треб|нуж|предусмотр)|убра(?:ть|н)|вместо\s+/iu.test(line));

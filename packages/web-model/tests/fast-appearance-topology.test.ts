@@ -1,13 +1,16 @@
 import { expect, it } from 'vitest';
-import { completePhotographicCasework, normalizePhotoFacadeLeaves, normalizePhotoOpenings, photographDoorProfiles, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
+import { completePhotographicCasework, fitFixedBand, normalizePhotoFacadeLeaves, normalizePhotoOpenings, photographDoorProfiles, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
 import { drawerTopSketchNote } from '../src/construction-evidence.js';
 import { caseworkObservationNotes } from '../src/dimension-casework.js';
 import { asCaseworkPhotoObservation, readPhotoDimensions } from '../src/photo-dimension-perception.js';
 import type { FastPerception } from '../src/fast-perception.js';
+import type { SourceNote } from '../src/reference-context.js';
 
 const width=440,height=800;
 const box = (left:number,top:number,right:number,bottom:number):TopologyBox => [left,top,right,bottom].map((v,i)=>
   Math.round(v*1000/(i%2?height:width))) as TopologyBox;
+const fillCard:SourceNote={image:2,role:'specification',transcribed:true,subject:'Карточка',
+  requirements:['Внутреннее наполнение: открытая ниша и обувная полка.'],layout:[],measured:[],uncertainty:[]};
 function fixture() {
   const data=Buffer.alloc(width*height*3);
   for(let y=0;y<height;y++)for(let x=0;x<width;x++){
@@ -76,6 +79,30 @@ it('даёт пять тех же створок при индивидуальн
   }
 });
 
+it.each([undefined,'x','y'] as const)('пересчитывает оценочную группу по двум сквозным осям, даже если repeat = %s', repeat=>{
+  const {layout,p}=fixture(), [base]=layout.blocks;
+  const group={...base.faces[0],count:2,repeat};
+  const physical={...structuredClone(base),faces:[structuredClone(group)]};
+  normalizePhotoFacadeLeaves(physical,p,'Шкаф по приложенному фото.');
+  expect(physical.faces).toHaveLength(4);
+  expect(physical.faces.every(face=>face.kind==='door'&&face.count===undefined)).toBe(true);
+  const signed={...structuredClone(base),faces:[structuredClone(group)]};
+  normalizePhotoFacadeLeaves(signed,p,'В шкафу ровно 2 дверцы.');
+  expect(signed.faces.reduce((n,face)=>n+(face.count??1),0)).toBe(2);
+  base.faces[0]=group;
+  completePhotographicCasework(layout,p,'Шкаф по фото.',[{...fillCard,requirements:['Количество дверей: 2.']}]);
+  expect(base.faces.reduce((n,face)=>n+(face.kind==='door'?face.count??1:0),0)).toBe(2);
+});
+
+it('не делит две створки по горизонтальной выборке, проходящей только на одной стороне',()=>{
+  const {layout,p}=fixture(), [block]=layout.blocks;
+  block.faces=[{...block.faces[0],count:2,repeat:'x'}];
+  // A dark line across part of the bank can be a surface groove. The other leaf has no matching edge.
+  for(let y=184;y<=186;y++)p.data.fill(177,(y*width+168)*3,(y*width+218)*3);
+  normalizePhotoFacadeLeaves(block,p,'Шкаф по фотографии.');
+  expect(block.faces.reduce((n,face)=>n+(face.count??1),0)).toBe(2);
+});
+
 it('локализует один наблюдаемый захват без тиражирования и сохраняет явно заданную общую операцию',()=>{
   const {layout,p}=fixture(), block=layout.blocks[0];
   const group:FastPerception['blocks'][number]['faces'][number]={kind:'door',bbox:box(40,185,218,750),count:2,repeat:'x',
@@ -110,6 +137,68 @@ it('проверяет рамку каждой верхней створки н�
   expect(explicit.blocks[0].faces.find(f=>f.basis==='верхняя ниша по первой разметке')).toMatchObject({kind:'open',bbox:upper});
 });
 
+it('совмещает нижнюю кромку верхней створки с открытым проёмом при перекрытии соседних рамок',()=>{
+  const {layout,p}=fixture(), [block]=layout.blocks;
+  const niche=block.faces[1];
+  niche.bbox=box(218,173,360,540);
+  block.faces.push({kind:'fixed',bbox:box(218,40,360,176)});
+  for(let y=43;y<185;y++)for(let x=218;x<360;x++){
+    if(y<46||x<221||x>=357){const pos=(y*width+x)*3;p.data.fill(75,pos,pos+3);}
+  }
+  completePhotographicCasework(layout,p,'Шкаф по фото.',[]);
+  const door=block.faces.find(face=>face.kind==='door'&&face.bbox[0]===niche.bbox[0]);
+  expect(door).toBeDefined();
+  expect(door?.bbox[3]).toBe(niche.bbox[1]);
+  expect(Math.abs(niche.bbox[1]*height/1000-185)).toBeLessThan(5);
+});
+
+function overlappingUpperRow() {
+  const {layout,p}=fixture(), [block]=layout.blocks;
+  type Face=typeof block.faces[number];
+  const leaves:Face[]=[{kind:'door',bbox:box(40,40,128,750)},{kind:'door',bbox:box(128,40,218,750)}];
+  const header:Face={kind:'fixed',bbox:box(40,40,218,185),basis:'Сверху закрытые панели, механизм не установлен по фото.'};
+  const parts:Face[]=leaves.map(leaf=>({...header,bbox:[leaf.bbox[0],header.bbox[1],leaf.bbox[2],header.bbox[3]]}));
+  block.faces.splice(0,1,...leaves);
+  for(let y=40;y<750;y++)p.data.fill(47,(y*width+217)*3,(y*width+220)*3);
+  return {layout,p,header,parts};
+}
+
+it('находит отдельные створки в уже отмеченном верхнем ряду в тех же пролётах',()=>{
+  const {layout,p,header,parts}=overlappingUpperRow();
+  for(const faceList of [[header],[{...header,count:2}],[{...header,count:2,repeat:'x' as const}],parts,
+    [header,...parts],[header,...parts.map(pane=>({...pane,kind:'door' as const}))]]){
+    const result=structuredClone(layout),[block]=result.blocks;
+    block.faces.push(...structuredClone(faceList));
+    completePhotographicCasework(result,p,'Повтори конструкцию по фото.',[]);
+    const lane=block.faces.filter(face=>face.bbox[0]<header.bbox[2]&&face.bbox[2]<=header.bbox[2]+4);
+    const upper=lane.filter(face=>face.bbox[1]<header.bbox[3]-20), lower=lane.filter(face=>!upper.includes(face));
+    expect(upper).toHaveLength(2);
+    expect(lower).toHaveLength(2);
+    expect(lane.every(face=>face.kind==='door'&&(face.count??1)===1)).toBe(true);
+    expect(upper.every(leaf=>Math.abs(leaf.bbox[3]-header.bbox[3])<=4)).toBe(true);
+  }
+});
+
+it('оставляет глухой верх без продолженного шва или при явной накладке либо имитации шва',()=>{
+  const {layout,p,header}=overlappingUpperRow();
+  layout.blocks[0].faces.push(header);
+  const noTopSeam={...p,data:Buffer.from(p.data)};
+  for(let y=40;y<181;y++)noTopSeam.data.fill(177,(y*width+125)*3,(y*width+132)*3);
+  const controls=[
+    {raster:noTopSeam,text:'Повтори конструкцию по фото.',notes:[]},
+    {raster:p,text:'Верхний ярус — неподвижные декоративные накладки.',notes:[]},
+    {raster:p,text:'Верхняя линия имитирует горизонтальный шов на цельных фасадах.',notes:[]},
+    {raster:p,text:'Собери шкаф по приложенному виду.',notes:[{...fillCard,requirements:['Глухие верхние панели.']}]},
+  ];
+  for(const {raster,text,notes} of controls){
+    const result=structuredClone(layout);
+    completePhotographicCasework(result,raster,text,notes);
+    const left=result.blocks[0].faces.filter(face=>face.bbox[0]<header.bbox[2]&&face.bbox[2]<=header.bbox[2]+4);
+    expect(left.filter(face=>face.kind==='door'),text).toHaveLength(2);
+    expect(left.some(face=>face.kind==='fixed'),text).toBe(true);
+  }
+});
+
 it('сводит сгруппированные и отдельные неподвижные полосы к одним видимым горизонтальным границам',()=>{
   const seed=fixture(), capture=(grouped:boolean)=>{
     const layout=structuredClone(seed.layout), [block]=layout.blocks;
@@ -132,6 +221,56 @@ it('считает каждую видимую декоративную пане
   completePhotographicCasework(layout,p,'Шкаф по фото.',[]);
   expect(block.faces.filter(f=>f.kind==='fixed')).toHaveLength(3);
   expect(block.faces.some(f=>f.kind==='drawer')).toBe(false);
+});
+
+it('сохраняет геометрию видимых полос при неполном наборе швов и отдельно проверяет торец обувной полки',()=>{
+  const {layout,p}=fixture(), [block]=layout.blocks;
+  block.faces[1].bbox=box(218,185,360,554);
+  const bands=[box(218,540,360,579),box(218,579,360,618),box(218,618,360,657)];
+  block.faces.splice(2,1,...bands.map((bbox,index):typeof block.faces[number]=>({kind:index===1?'fixed':'drawer',bbox})));
+  block.faces.at(-1)!.bbox=box(218,663,360,790);
+  for(let y=525;y<671;y++)p.data.fill(113,(y*width+218)*3,(y*width+360)*3);
+  Object.assign(layout.accessories[0],{bbox:box(218,646,360,650),count:2,depthMm:240});
+  // The false smooth change is closer to the centre of the oversized lower box than the true shelf lip.
+  for(let y=729;y<750;y++)p.data.fill(60,(y*width+218)*3,(y*width+360)*3);
+  const unspecified=structuredClone(layout), finiteStock=structuredClone(layout);
+  expect(fitFixedBand(structuredClone(block.faces.slice(2,5)),p)).toBe(false);
+  completePhotographicCasework(unspecified,p,'Шкаф по фото.',[]);
+  expect(unspecified.blocks[0].faces.filter(face=>face.kind==='drawer')).toHaveLength(2);
+  completePhotographicCasework(finiteStock,p,'Шкаф по фото.',[{...fillCard,transcribed:undefined}]);
+  expect(finiteStock.blocks[0].faces.filter(face=>face.kind==='drawer')).toHaveLength(2);
+
+  completePhotographicCasework(layout,p,'Шкаф по фото.',[fillCard]);
+  expect(block.faces.filter(face=>face.kind==='fixed').map(face=>face.bbox)).toEqual(bands);
+  expect(block.faces.filter(face=>face.kind==='drawer')).toHaveLength(0);
+  expect(layout.confirmedCounts?.drawers).toBe(0);
+  const shelf=layout.accessories.filter(part=>part.use==='shoe');
+  expect(shelf).toHaveLength(1);
+  expect(shelf[0]).toMatchObject({id:'deck',depthMm:240,count:undefined});
+  expect(Math.abs((shelf[0].bbox[1]+shelf[0].bbox[3])*height/2000-704)).toBeLessThan(4);
+  expect(caseworkObservationNotes(layout).join(' ')).toContain('Если полосы должны открываться, укажите механизм.');
+});
+
+it('сохраняет корпус с видимой фурнитурой и локализует предположение о движении только в соседней полосе',()=>{
+  const {layout,p}=fixture(), [block]=layout.blocks;
+  block.bbox=box(40,40,425,750);
+  const real:typeof block.faces[number]={kind:'drawer',bbox:box(373,540,419,600),pull:{kind:'bar',bbox:box(383,554,412,562)}};
+  block.faces.push(structuredClone(real));
+  const signed=structuredClone(layout);
+  signed.blocks[0].faces[2].pull={kind:'recessed',form:'recess',milling:'face-groove',evidence:'visual',bbox:box(230,547,350,560)};
+  completePhotographicCasework(signed,p,'Шкаф по фото.',[fillCard]);
+  expect(signed.blocks[0].faces.some(face=>face.kind==='drawer'&&face.pull?.milling==='face-groove')).toBe(true);
+  completePhotographicCasework(layout,p,'Шкаф по фото.',[fillCard]);
+  expect(block.faces.filter(face=>face.kind==='drawer')).toEqual([real]);
+  expect(layout.confirmedCounts?.drawers).toBe(1);
+});
+
+it('убирает прежнюю метку дна после уточнения контура и сохраняет отдельно заданную полку',()=>{
+  const {layout,p}=fixture();
+  layout.accessories.push({id:'stale-base',parentId:'shell',kind:'shelf',projection:'flush',bbox:box(219,765,359,770)},
+    {id:'independent',parentId:'shell',kind:'shelf',projection:'projecting',depthMm:180,bbox:box(219,770,359,776)});
+  completePhotographicCasework(layout,p,'Шкаф по фото.',[fillCard]);
+  expect(layout.accessories.filter(part=>part.kind==='shelf').map(part=>part.id).sort()).toEqual(['deck','independent']);
 });
 
 it('сохраняет настоящие ящики, когда механизм подписан пользователем',()=>{

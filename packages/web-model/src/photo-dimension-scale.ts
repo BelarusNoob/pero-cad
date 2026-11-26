@@ -161,18 +161,30 @@ function credibleProductEdges(perception:PhotoDimensionPerception,options:PhotoD
   });
 }
 function frontalProportion(views:PhotoView[],knownHeight:DimensionValue|undefined) {
-  return views.flatMap(view=>{
-    const partial=view.framing==='bottom-obscured' && ['user','measured'].includes(knownHeight?.source??'');
-    const size=(view.framing==='full'||partial)&&frontalPhotoSize(view);
-    return size?[{image:view.image,ratio:size.width/size.height,partial}]:[];
-  })[0];
+  const signedHeight=knownHeight && ['user','measured'].includes(knownHeight.source);
+  const candidates=views.flatMap(view=>{
+    const usable=view.framing==='full'||signedHeight&&(view.framing==='bottom-obscured'||view.framing==='side-cropped');
+    const size=usable&&frontalPhotoSize(view);
+    return size?[{image:view.image,ratio:size.width/size.height,framing:view.framing}]:[];
+  });
+  return candidates.find(view=>view.framing==='full')??candidates.find(view=>view.framing==='bottom-obscured')??candidates[0];
 }
 function useFrontProportion(proposed:Map<Axis,DimensionValue>,front:ReturnType<typeof frontalProportion>){
   if(!front)return;
+  if(front.framing==='side-cropped'){
+    const ref=proposed.get('height'), previous=proposed.get('width');
+    if(!ref||!['user','measured'].includes(ref.source)||previous&&['user','measured'].includes(previous.source))return;
+    const mm=Math.ceil(ref.valueMm*front.ratio/5)*5;
+    if(valid(mm)&&(!previous||previous.valueMm<mm-5))proposed.set('width',{id:'width',label:labels.width,valueMm:mm,source:'estimated',
+      basis:'По высоте '+ref.valueMm+' мм и видимому участку фасада на фото №'+front.image+
+        '. Боковой край обрезан. Для эскиза предложена ширина показанной части, за границей кадра изделие может продолжаться.',
+      scale:{anchorId:ref.id,factor:mm/ref.valueMm}});
+    return;
+  }
   for(const axis of ['width','height'] as const){
     const ref=proposed.get(axis==='width'?'height':'width');
     if(!ref||proposed.has(axis))continue;
-    const basis=front.partial?'По известной высоте и пропорциям фасада на фото №'+front.image+
+    const basis=front.framing==='bottom-obscured'?'По известной высоте и пропорциям фасада на фото №'+front.image+
       '. Нижняя кромка частично закрыта, поэтому ширина приблизительная.':
       'Пропорция полного фронтального вида №'+front.image+' при принятом смежном габарите.';
     recordScale(proposed,{axis,ref,factor:axis==='width'?front.ratio:1/front.ratio,basis,priority:0,image:front.image});
@@ -328,7 +340,9 @@ export function proposePhotoEnvelope(perception: PhotoDimensionPerception, optio
   }
   const views = [perception.overview, perception.detail].flatMap(view => view && options.imageSizes[view.image - 1] ? [view] : []);
   const front=frontalProportion(views,proposed.get('height'));
-  useFrontProportion(proposed,front);
+  // A crop provides a lower bound. Give an independent view of the entire
+  // product the first opportunity to determine its complete width.
+  if(front?.framing!=='side-cropped')useFrontProportion(proposed,front);
   const candidates = views.flatMap(view => (perception.anchors ?? []).flatMap(anchor => {
     const size = matchingPlaneSize(anchor, view);
     return size ? [{ anchor, size, view }] : [];

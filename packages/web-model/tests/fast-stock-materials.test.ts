@@ -128,7 +128,45 @@ describe('раздельные фактуры по технической кар
     expect(single.blocks[0].faces.every(face=>!face.finish)).toBe(true);
     expect(single.finishes?.wall).toBeUndefined();
     const explicitlyUniform=await refineFacadeLayout(unspecified,reference,[],[card],brief+' Все фасады только из МДФ ETW01.');
-    expect(explicitlyUniform.blocks[0].faces.every(face=>!face.finish)).toBe(true);
+    expect(explicitlyUniform.blocks[0].faces.filter(face=>face.kind!=='open').every(face=>face.finish===faceStock)).toBe(true);
+  });
+
+  it('исправляет обе выставленные моделью отделки по контрасту фактуры на одном фото',async()=>{
+    const swapped=structuredClone(base);
+    for(const face of swapped.blocks[0].faces){
+      if(face.kind==='door')face.finish='ЛДСП с древесным декором, светлый беж';
+      if(face.kind==='fixed')face.finish='МДФ Eterno Symphony ETW01, светлый глянец/эмаль';
+      if(face.kind==='open')face.finish='ЛДСП с древесным декором';
+    }
+    const refined=await refineFacadeLayout(swapped,await surfaceImage(),[],[card],brief);
+    expect(refined.blocks[0].faces.filter(face=>face.kind==='door').map(face=>face.finish)).toEqual([faceStock,faceStock]);
+    expect(refined.blocks[0].faces.filter(face=>face.kind==='fixed').map(face=>face.finish)).toEqual(Array(3).fill(carcassStock));
+    expect(refined.finishes?.wall).toBe(nicheStock);
+    const {spec}=compileFastCasework({layout:refined,brief,notes:[card],views:[]});
+    const scene=compileScene(spec);
+    expect(scene.panels.filter(panel=>panel.role==='front').every(panel=>panel.materialId===faceStock)).toBe(true);
+    expect(scene.materials.find(stock=>stock.id===faceStock)?.roughness).toBe(.86);
+  });
+
+  it('соблюдает адресную отделку по заданию и отличает её от предположений визуальной карточки',async()=>{
+    const opts=structuredClone(base);
+    for(const face of opts.blocks[0].faces)delete face.finish;
+    const command='Левые фасады: ЛДСП с древесным декором.';
+    const opposite='Левые дверцы: МДФ Eterno Symphony ETW01.';
+    const written={...card,requirements:[...card.requirements,command]};
+    const untrusted={...written,transcribed:undefined};
+    const image=await surfaceImage();
+    const finish=(layout:FastPerception)=>layout.blocks[0].faces.filter(face=>face.kind==='door').sort((a,b)=>a.bbox[0]-b.bbox[0])[0]?.finish;
+    const fromCard=await refineFacadeLayout(opts,image,[],[written],brief);
+    expect(finish(fromCard)).toBe(carcassStock);
+    const explicit=await refineFacadeLayout(opts,image,[],[written],brief+' '+opposite);
+    expect(finish(explicit)).toBe(faceStock);
+    const providerOnly=await refineFacadeLayout(opts,image,[],[untrusted,card],brief);
+    expect(finish(providerOnly)).toBe(faceStock);
+    const {spec}=compileFastCasework({layout:fromCard,brief,notes:[written],views:[]});
+    const actual=compileScene(spec).panels.filter(panel=>panel.role==='front').sort((a,b)=>a.min[0]-b.min[0]);
+    expect(actual[0].materialId).toBe(carcassStock);
+    expect(actual.at(-1)?.materialId).toBe(faceStock);
   });
 
   it('сохраняет объявленную пару отделок без привязки к одному производителю',()=>{

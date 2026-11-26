@@ -23,6 +23,8 @@ import { planWebTurn, type WebTurnInput, type WebTurnResult } from './planner.js
 import { asksForInformation, describesKitchen, notesText, resolveRetry, userBrief, type SourceNote } from './reference-context.js';
 import { compileScene } from './scene.js';
 import { builtCaseworkMessage } from './casework-chat.js';
+import { calibrateCabinetPhoto } from './photo-cabinet-frame.js';
+import { requestedProductDimensions } from './reference-measurements.js';
 import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 import { modelError, webSpecSchema } from './spec.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
@@ -407,7 +409,14 @@ async function estimateDimensions(input:WebTurnInput, brief:string, sources:Fast
     return {kind:'clarify',text:'Какое изделие или деталь вы хотите оценить? Можно указать название или приложить общий вид.'};
   }
   const analysis=await recognizeDimensions({...input,text:brief},sources,ctx);
-  const observation=analysis.observation, evidence=analysis.sources;
+  const evidence=analysis.sources;
+  let observation=analysis.observation;
+  if(!input.current&&!existingLayout&&!evidence.views.length&&observation.kind==='cabinet'&&
+      requestedProductDimensions(brief,observation.subject).envelope.height!==undefined){
+    const i=observation.overview.image-1, original=input.images[i], size=evidence.sizes[i];
+    const support=readConstructionInstructions(brief).mounting?.support;
+    if(original&&size)observation=await calibrateCabinetPhoto(observation,Buffer.from(original.data,'base64'),size,!support||support==='floor');
+  }
   const options={brief,notes:evidence.notes,imageSizes:evidence.sizes};
   if(observation.kind==='partition' && !input.current){
     const groups=proposeSlatPartitionDimensions(observation,options);

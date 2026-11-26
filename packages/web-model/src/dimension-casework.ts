@@ -162,7 +162,7 @@ export function caseworkObservationNotes(layout: FastPerception, observation?: P
   const faces=layout.blocks.flatMap(block=>block.faces);
   const notes=(observation?.constructionUncertainty??[]).filter(note=>note!==drawerTopSketchNote||faces.some(face=>face.kind==='drawer'&&face.pull?.basis===drawerTopSketchNote));
   if(faces.some(face=>face.kind==='fixed'&&face.basis===provisionalFixedBandBasis))
-    notes.push('Полосы между открытыми отделениями приняты для эскиза как неподвижные панели. Подтвердите способ их установки.');
+    notes.push('Полосы между открытыми отделениями приняты для эскиза как неподвижные панели. Если полосы должны открываться, укажите механизм.');
   return [...new Set(notes)];
 }
 

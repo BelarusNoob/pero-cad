@@ -12,8 +12,9 @@ export type StorageOrder = Partial<Record<Role | 'backMaterial',string>> & {
 const normalize = (s:string) => s.normalize('NFKC').toLowerCase().replaceAll('ё','е');
 const decor = /(?<![a-zа-я\d])([uwhf]\d{3,5})\s+(st\s*\d{1,3})(?![a-zа-я\d])/giu;
 const codes = (s:string) => [...normalize(s).matchAll(decor)].map(m => m[1] + m[2].replace(/\s/g,''));
+const facadePosition = /(?<!\p{L})(?:лев(?:ый|ая|ые|ых|ой|ую|ого)|прав(?:ый|ая|ые|ых|ой|ую|ого)|верхн\p{L}*|нижн\p{L}*|слева|справа|сверху|снизу)(?!\p{L})/iu;
 
-function printedMaterial(description: string, kinds: readonly string[], descriptive = false) {
+export function printedMaterial(description: string, kinds: readonly string[], descriptive = false) {
   const catalogue = declaredCatalogStock(description, kinds);
   if(catalogue)return catalogue;
   const sku=codes(description);
@@ -37,6 +38,8 @@ export function storageOrder(brief: string, notes: readonly SourceNote[]): Stora
     const row=/(?:^|\s)(корпус|фасад(?:ы)?|спинка|задняя стенка)(?:\s*[:—–-]\s*|\s+)(.+)$/iu.exec(line);
     if (!row) continue;
     const role = /корпус/iu.test(row[1]) ? 'boardMaterial' : /фасад/iu.test(row[1]) ? 'frontMaterial' : 'backMaterial';
+    const subject=line.slice(0,row.index)+row[2].split(/\s*[:—–]|\s+из\s+/u)[0].split(/(?:ЛДСП|МДФ|ХДФ|MDF|HDF)/iu)[0];
+    if (role==='frontMaterial'&&facadePosition.test(subject)) continue;
     if (!/(?:ЛДСП|МДФ|ХДФ|MDF|HDF|EGGER)/iu.test(row[2])) continue;
     const kinds = role === 'boardMaterial' ? ['board'] : role === 'backMaterial' ? ['back'] : ['front','board'];
     const clauses = sheetMaterialClauses(row[2]);
@@ -58,7 +61,7 @@ export function storageOrder(brief: string, notes: readonly SourceNote[]): Stora
       exteriorMatchesFront=true;
     const role: Role | undefined = /(?:^|\s)корпус\p{L}*\s*[:—–-]/u.test(s) ? 'boardMaterial' :
       /(?:^|\s)фасад\p{L}*\s*[:—–-]/u.test(s) ? 'frontMaterial' : undefined;
-    if (role) codes(s).forEach(value=>found[role].add(value));
+    if (role&&(role!=='frontMaterial'||!facadePosition.test(s.split(/[:—–]/u)[0]))) codes(s).forEach(value=>found[role].add(value));
     if (/зеркальн\p{L}*\s+(?:двер|створк)\p{L}*\s+с\s+торцев\p{L}*\s+ручк/iu.test(s)) edgeMirrorPull=true;
     const brand=/(?:[Фф]урнитура|[Hh]ardware)\s*[:—–-]\s*([\p{Lu}][\p{L}\d-]*)(?:\s*$|\s*[,;(])/u.exec(line.trim());
     if (brand) brands.add(brand[1]);

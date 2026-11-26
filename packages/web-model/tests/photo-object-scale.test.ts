@@ -59,6 +59,17 @@ describe('estimates grounded in a user-sized reference',()=>{
     expect(field(groups,'width')).toMatchObject({source:'estimated',scale:{anchorId:'height'}});
     expect(field(groups,'width')?.basis).toContain('частично');
   });
+  it('proposes at least the visible span of a side-cropped front and retains a signed full width when supplied',()=>{
+    const observation={...cabinet,subject:'Шкаф',anchors:[],overview:{image:1,quad:quad(0,35,300,620),pose:'front',framing:'side-cropped'}} satisfies PhotoDimensionPerception;
+    const clipped=solve(observation,'Высота шкафа 2400 мм, остальное оцени по виду.');
+    expect(field(clipped,'width')).toMatchObject({valueMm:1165,source:'estimated',scale:{anchorId:'height'}});
+    expect(field(clipped,'width')?.basis).toMatch(/видимому участку|показанной части/u);
+    expect(field(clipped,'depth')).toMatchObject({valueMm:550,source:'assumed'});
+    const measured=solve(observation,'Высота шкафа 2400 мм. Ширина шкафа 1900 мм.');
+    expect(field(measured,'width')).toMatchObject({valueMm:1900,source:'user'});
+    const oblique=solve({...observation,overview:{...observation.overview,pose:'oblique'}},'Высота шкафа 2400 мм.');
+    expect(field(oblique,'width')?.source).toBe('assumed');
+  });
   it('keeps an explicitly set product dimension when vision also marks it as a reference',()=>{
     const subject={...cabinet,subject:'Шкаф с открытой секцией',anchors:[{id:'overall',kind:'other',image:1,label:'Общая высота шкафа',
       plane:'unknown',basis:'Размер из сообщения.',span:{axis:'height',from:[180,200],to:[180,550],projection:'front-parallel',

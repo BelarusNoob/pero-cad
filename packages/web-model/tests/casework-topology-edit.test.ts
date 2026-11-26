@@ -5,6 +5,7 @@ import { webSpecSchema } from '../src/spec.js';
 import { applyScopedCaseworkTopology } from '../src/casework-topology-edit.js';
 import { reconcilePhotoCaseworkLayout } from '../src/fast-casework-observation.js';
 import { asCaseworkPhotoObservation, readPhotoDimensions } from '../src/photo-dimension-perception.js';
+import { completePhotographicCasework, type TopologyRaster } from '../src/fast-appearance-topology.js';
 import type { FastPerception } from '../src/fast-perception.js';
 
 const feedback = 'Планки-ручки и обувную полку исправь по фото. Два выдвижных ящика, которые ты сделал — это неподвижные панели. ' +
@@ -64,6 +65,39 @@ it('переносит только заявленные роли, ручки и
   expect(old.blocks[0].faces.filter(f=>f.kind==='drawer')).toHaveLength(2);
   const repeat=applyScopedCaseworkTopology(result.layout,readCaseworkTopologyFeedback(feedback),true,feedback,undefined,evidence);
   expect('targets' in repeat&&Object.values(repeat.targets).every(items=>items.length===0)).toBe(true);
+});
+
+it('правит сохранённые проёмы по исходному растру и использует отдельную проверку при создании',()=>{
+  const old=source(), [block]=old.blocks;
+  block.faces[6].bbox=[570,854,930,902];block.faces[7].bbox=[570,902,930,970];
+  const raster:TopologyRaster={width:1000,height:1000,data:Buffer.alloc(3_000_000,171)};
+  const paint=(left:number,top:number,right:number,bottom:number,color:number)=>{
+    for(let y=top;y<bottom;y++)raster.data.fill(color,(y*raster.width+left)*3,(y*raster.width+right)*3);
+  };
+  paint(570,805,930,970,94);
+  paint(570,879,930,886,217);
+  paint(309,35,312,970,73);
+  paint(301,645,306,968,212);paint(306,645,309,968,92);
+  paint(312,645,317,968,212);paint(317,645,321,968,92);
+  const original=structuredClone(old);
+  const edited=applyScopedCaseworkTopology(old,readCaseworkTopologyFeedback(feedback),true,feedback,raster);
+  if(!('layout' in edited))throw Error(edited.unresolved);
+  expect(edited.targets.pulls).toHaveLength(2);
+  expect(edited.targets.fronts.map(front=>[front.to,front.count])).toEqual([['fixed',2],['door',1]]);
+  expect(edited.targets.fixtures[0].count).toBe(2);
+  expect(edited.targets.shoe).toEqual([{id:'shoe-old',bbox:[570,805,930,970]}]);
+  expect(edited.layout.blocks[0].dimensions).toEqual(block.dimensions);
+  expect(edited.layout.blocks[0].faces.slice(0,2).map(face=>face.bbox)).toEqual(block.faces.slice(0,2).map(face=>face.bbox));
+  expect(edited.layout.accessories.find(part=>part.id==='niche-floor')).toEqual(old.accessories.at(-1));
+  expect(old).toEqual(original);
+
+  const initial=structuredClone(old), [observed]=initial.blocks;
+  for(const face of observed.faces)if(face.kind==='drawer')face.kind='fixed';
+  observed.faces[6].bbox=[570,805,930,902];
+  completePhotographicCasework(initial,raster,'Сделай шкаф с открытой нишей и обувной полкой по фото.',[]);
+  const newDeck=initial.accessories.filter(part=>part.use==='shoe');
+  expect(newDeck).toHaveLength(1);
+  expect(Math.abs((newDeck[0].bbox[1]+newDeck[0].bbox[3])/2-882)).toBeLessThan(6);
 });
 
 it('выделяет самостоятельную операцию, которую нельзя пропустить в составной поправке',()=>{
