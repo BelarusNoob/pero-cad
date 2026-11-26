@@ -442,6 +442,16 @@ class BrowserSummaryTests(unittest.TestCase):
         with self.assertRaisesRegex(ReleaseError, "expected release"):
             verify_acceptance(self.report(), release("b"), "public")
 
+    def test_controls_accept_reports_without_png_and_ignore_historical_png_metadata(self):
+        for mode in ("public", "mini"):
+            with self.subTest(mode=mode):
+                report = self.report(mode, schema=2)
+                self.assertTrue(all("png" not in case for case in report["cases"]))
+                verify_acceptance(report, release("a"), mode)
+                for case in report["cases"]:
+                    case["png"] = {"bytes": 0}
+                verify_acceptance(report, release("a"), mode)
+
     def test_fast_create_requires_named_reference_and_real_measured_usage(self):
         for key, bad in (("operation", "other"), ("stage", "planning"), ("validation", "response-completed")):
             with self.subTest(key=key):

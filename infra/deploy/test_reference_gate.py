@@ -32,6 +32,8 @@ def corpus():
             fixture.update(visibleProof="visible.json", visibleProofSha256=sha(n + 6))
         if ordinal == 1:
             fixture["edits"] = [{"text": "Еще одна полка", "local": True}]
+        if ordinal == 3:
+            fixture["openDrawers"] = True
         measured = {"size": [600, 720, 400], "checks": [{"label": "Shape", "parts": 8}]}
         capture = {"revisionId": identity(n + 4), "number": 1, "b3dSha256": sha(n + 4), "glbSha256": sha(n + 5),
                    "sceneSha256": sha(n + 6), "parts": 8, "khronosErrors": 0, "approvedSha256": sha(n + 7)}
@@ -69,6 +71,8 @@ def corpus():
                          "requestsToVerified": 2, "activeMs": 50_500, "turns": turns, "measured": deepcopy(measured),
                          "artifacts": {"b3d": {"sha256": capture["b3dSha256"], "parts": 8},
                                        "glb": {"sha256": capture["glbSha256"], "parts": 8, "standardErrors": 0}}})
+        if fixture.get("openDrawers"):
+            recorded[-1]["individuallyOpened"] = ["drawer-front-1/panel", "drawer-front-2/panel"]
         inspected.append({"key": key, "pass": True, "errors": [], "captures": captures})
         fixtures.append(fixture)
     manifest = json.dumps({"version": 1, "cases": fixtures}).encode()
@@ -98,6 +102,29 @@ class ReferenceReleaseGateTests(unittest.TestCase):
 
     def test_complete_thirteen_case_corpus_with_exact_edits_and_approved_card(self):
         verify_reference_suite(*corpus())
+
+    def test_release_accepts_missing_and_historical_studio_metadata(self):
+        summary, manifest, geometry = corpus()
+        drawers = summary["references"]["cases"][3]
+        self.assertNotIn("png", drawers)
+        verify_reference_suite(summary, manifest, geometry)
+        for png in ({"bytes": 5000, "sha256": sha(650)}, {"bytes": 0}, None):
+            with self.subTest(png=png):
+                drawers["png"] = png
+                verify_reference_suite(summary, manifest, geometry)
+
+    def test_drawer_case_still_requires_two_distinct_individual_controls(self):
+        summary, manifest, geometry = corpus()
+        drawers = summary["references"]["cases"][3]
+        drawers["png"] = {"bytes": 5000, "sha256": sha(650)}
+        left, right = drawers.pop("individuallyOpened")
+        with self.assertRaisesRegex(ReleaseError, "individual drawer controls failed for furniture-3"):
+            verify_reference_suite(summary, manifest, geometry)
+        for opened in ([left], [left, left], [left, right, left], [left, {}], [left, " "], {left: True, right: True}):
+            with self.subTest(opened=opened):
+                drawers["individuallyOpened"] = opened
+                with self.assertRaisesRegex(ReleaseError, "individual drawer controls failed for furniture-3"):
+                    verify_reference_suite(summary, manifest, geometry)
 
     def test_rejects_incomplete_browser_and_independent_results(self):
         summary, manifest, geometry = corpus()

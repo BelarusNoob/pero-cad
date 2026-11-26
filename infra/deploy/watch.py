@@ -640,8 +640,10 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
             if edit.get("local"):
                 check(turn.get("calls") == [] and 0 < turn.get("ms", 0) <= 5000, f"Slow local edit for {key}.")
         if case.get("openDrawers"):
-            check(len(set(run.get("individuallyOpened", []))) == 2 and run.get("png", {}).get("bytes", 0) > 0,
-                  f"The individual drawer controls or studio PNG failed for {key}.")
+            opened = run.get("individuallyOpened")
+            check(isinstance(opened, list) and len(opened) == 2 and
+                  all(isinstance(part, str) and part.strip() for part in opened) and len(set(opened)) == 2,
+                  f"The individual drawer controls failed for {key}.")
         active = sum(t["ms"] for t in turns[:count])
         check(active == run.get("activeMs") and active > 0, f"Missing active-time measurements for {key}.")
         case_limit = case.get("maxBuildMs")

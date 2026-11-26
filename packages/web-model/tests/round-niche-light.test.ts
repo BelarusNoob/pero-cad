@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { Group, Mesh, PointLight, Quaternion, Raycaster, Scene, SpotLight, Vector3 } from 'three';
+import { Mesh, PointLight, Quaternion, Raycaster, SpotLight, Vector3, type Group } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
-import { cabinetLighting } from '../../../apps/web/src/studio-renderer.js';
 import { locateRoundFixture } from '../src/fast-appearance-topology.js';
 import { mountRoundNicheLight } from '../src/fast-casework-niche-light.js';
 import { rectangle } from '../src/contours.js';
@@ -32,7 +31,7 @@ function readGlb(data:Buffer) {
 async function load(data:Buffer) {
   return (await new GLTFLoader().parseAsync(new Uint8Array(data).buffer,'')).scene;
 }
-function lights(world:Group|Scene) {
+function lights(world:Group) {
   const result: (PointLight | SpotLight)[]=[];
   world.traverse(object=>{if(object instanceof PointLight||object instanceof SpotLight)result.push(object);});
   return result;
@@ -53,19 +52,16 @@ describe('Круглые врезные светильники с прозрач
     expect(locateRoundFixture(box,raster(true),'ring')).toBeUndefined();
   });
 
-  it.each([0,90,180,270] as const)('светит из плоскости накладки в нишу при повороте %s°, без второго света в студии',async yaw=>{
+  it.each([0,90,180,270] as const)('направляет источники GLB из накладки в нишу при повороте %s°',async yaw=>{
     const cad=scene(mount(yaw));
     const data=makeGlb(cad), document=readGlb(data);
     const definitions=document.extensions.KHR_lights_punctual.lights;
     expect(definitions).toHaveLength(2);
     expect(definitions.every((light:{type:string})=>light.type==='spot')).toBe(true);
     expect(document.extensionsUsed).toContain('KHR_materials_emissive_strength');
-    const object=await load(data),world=new Scene(),frame=new Group();
-    frame.scale.z=-1;
-    frame.add(object);world.add(frame);
-    cabinetLighting(world,frame,cad);
-    world.updateMatrixWorld(true);
-    const actual=lights(world);
+    const asset=await load(data);
+    asset.updateMatrixWorld(true);
+    const actual=lights(asset);
     expect(actual).toHaveLength(2);
     for(const light of actual){
       expect(light instanceof SpotLight).toBe(true);
@@ -73,10 +69,9 @@ describe('Круглые врезные светильники с прозрач
       const id=parent.userData.partId.replace('-ring/solid','-cover/solid');
       const lens=cad.solids!.find(p=>p.id===id)!;
       const normal=new Vector3(0,0,-1).applyQuaternion(new Quaternion(...lens.frame.rotation));
-      normal.z*=-1;
       const [x,y,z]=lens.frame.origin;
       const start=spot.getWorldPosition(new Vector3());
-      expect(start.distanceTo(new Vector3(x/1000,y/1000,-z/1000).addScaledVector(normal,.003))).toBeLessThan(.000002);
+      expect(start.distanceTo(new Vector3(x/1000,y/1000,z/1000).addScaledVector(normal,.003))).toBeLessThan(.000002);
       const axis=spot.target.getWorldPosition(new Vector3()).sub(start).normalize();
       expect(axis.dot(normal)).toBeGreaterThan(.99999);
       expect(spot.angle).toBeCloseTo(1.02);
@@ -105,20 +100,12 @@ describe('Круглые врезные светильники с прозрач
     const data=makeGlb(cad), document=readGlb(data);
     expect(document.extensions.KHR_lights_punctual.lights.map((light:{type:string})=>light.type)).toEqual(['spot','point','point']);
     expect(document.extensionsUsed).not.toContain('KHR_materials_emissive_strength');
-    const asset=await load(data),world=new Scene(),frame=new Group();
-    frame.scale.z=-1; frame.add(asset); world.add(frame);
-    const previous=lights(asset).find(light=>light instanceof SpotLight)!;
-    const holder=previous.parent!;
-    previous.removeFromParent();
-    const spotFromOldGlb=new PointLight();
-    holder.add(spotFromOldGlb);
-    cabinetLighting(world,frame,cad);
-    world.updateMatrixWorld(true);
-    expect(spotFromOldGlb.visible).toBe(false);
-    const next=lights(world).filter(light=>light instanceof SpotLight);
-    expect(next).toHaveLength(4);
-    const physical=next.find(light=>light.angle===1.02)!;
+    const asset=await load(data);
+    asset.updateMatrixWorld(true);
+    const current=lights(asset);
+    expect(current.filter(light=>light instanceof PointLight)).toHaveLength(2);
+    const physical=current.find(light=>light instanceof SpotLight)!;
     const motion=physical.target.getWorldPosition(new Vector3()).sub(physical.getWorldPosition(new Vector3())).normalize();
-    expect(motion.toArray()).toEqual([0,0,1]);
+    expect(motion.toArray()).toEqual([0,0,-1]);
   });
 });

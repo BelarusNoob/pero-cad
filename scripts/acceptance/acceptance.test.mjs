@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { countFixtureDoors, decodePng, designPrompt, sketchName, wardrobeReferences, wardrobeSketch } from './fixtures.mjs';
-import { inspectB3d, inspectGlb, inspectStudioPng, verifyScene } from './artifacts.mjs';
+import { inspectB3d, inspectGlb, verifyScene } from './artifacts.mjs';
 import { acceptanceModel, aggregateProviderUsage, releaseProbeHeaders, verifyReceipt } from './browser/driver.mjs';
 
-test('the rendered sketches differ in the leaf count and carry no textual answer', () => {
+test('the input sketches differ in the leaf count and carry no textual answer', () => {
   const a = wardrobeSketch(2), b = wardrobeSketch(3);
   assert.equal(countFixtureDoors(a), 2);
   assert.equal(countFixtureDoors(b), 3);
@@ -27,7 +27,6 @@ test('the rendered sketches differ in the leaf count and carry no textual answer
     assert.deepEqual(fields, ['IHDR', 'IDAT', 'IEND']);
   }
   assert.throws(() => decodePng(a.subarray(0, a.length - 5)));
-  assert.throws(() => inspectStudioPng(a), /output size/u);
 });
 
 test('the receipt gate requires the chosen provider and a validated planning command', () => {

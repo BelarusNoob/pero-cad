@@ -5,7 +5,7 @@ import gltfValidator from 'gltf-validator';
 import { hashBytes, inspectB3d, inspectGlb } from '../artifacts.mjs';
 import { verifyReferenceEvidence, verifyScopedEdit } from '../reference-evidence.mjs';
 import { visibleFeatureFixtureSchema, verifyVisibleRegionDeclaration } from '../visible-feature-fixture.mjs';
-import { createProject, download, get, verifyRender, waitForTurn, waitRevision } from './driver.mjs';
+import { createProject, download, get, waitForTurn, waitForViewerModel, waitRevision } from './driver.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r,ms));
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
@@ -192,17 +192,17 @@ async function preserveHistory(page,config,result,history) {
   history.push(result);
 }
 
-export async function inspectDrawersInViewer(page,scene,dir) {
+export async function inspectDrawersInViewer(page,scene) {
   await tab(page,'3D');
-  const host=page.locator('.viewport-host[data-model-phase="ready"]');
-  const canvas=host.locator('canvas').first(); await canvas.waitFor({timeout:60000});
+  const canvas=await waitForViewerModel(page,scene);
   // Exercise the camera gesture before changing to the measured front view.
-  const {x,y,width,height}=await canvas.boundingBox();
+  const box=await canvas.boundingBox();
+  assert.ok(box,'The 3D canvas has no visible bounds.');
+  const {x,y,width,height}=box;
   await page.mouse.move(x+width*.45,y+height*.48); await page.mouse.down();
   await page.mouse.move(x+width*.58,y+height*.53,{steps:9});await page.mouse.up();
   await page.getByRole('button',{name:'Спереди',exact:true}).click();
   await sleep(420);
-  await host.screenshot({path:join(dir,'front.png')});
   const drawerFronts=scene.panels.filter(p=>p.role==='drawer-front').sort((a,b)=>a.min[0]-b.min[0]);
   assert.equal(drawerFronts.length,2);
   const status=page.locator('.model-commands [role="status"]');
@@ -222,7 +222,7 @@ export async function inspectDrawersInViewer(page,scene,dir) {
     }
     assert.ok(found,'Could not open the selected drawer in the 3D viewport: '+front.name);
     await status.filter({hasText:'Открыто 1 из 2'}).waitFor({state:'attached'});
-    await sleep(440);await host.screenshot({path:join(dir,'drawer-'+(picked.length+1)+'.png')});
+    await sleep(440);
     await page.getByRole('button',{name:'Открыть всё',exact:true}).click();
     await status.filter({hasText:'Открыто 2 из 2'}).waitFor({state:'attached'});
     await page.getByRole('button',{name:'Закрыть всё',exact:true}).click();
@@ -304,12 +304,13 @@ export async function exerciseReference(page,config,fixture,entry,{existing}={})
     'Verified B3D took '+entry.activeMs+' ms; the expected budget is below '+fixture.maxBuildMs+' ms.');
   if(fixture.visionRequired!==false) assert.ok(entry.turns.flatMap(t=>t.calls).some(c=>c.model==='glm-5.3-flash'&&c.status==='completed'&&c.operation),'Missing a validated live GLM observation.');
   if(fixture.openDrawers) {
-    entry.individuallyOpened=await inspectDrawersInViewer(page,first.scene,dir);
-    entry.png=await verifyRender(page,dir);
+    entry.individuallyOpened=await inspectDrawersInViewer(page,first.scene);
   }else{
-    await tab(page,'3D');const view=page.locator('.viewport-host[data-model-phase="ready"]');
-    await view.locator('canvas').first().waitFor({timeout:60000});await page.getByRole('button',{name:'Спереди',exact:true}).click();
-    await sleep(350);await view.screenshot({path:join(dir,'front.png')});
+    await tab(page,'3D');
+    await waitForViewerModel(page,first.scene);
+    const front=page.getByRole('button',{name:'Спереди',exact:true});
+    await front.click();
+    await front.and(page.locator('[aria-pressed="true"]')).waitFor({state:'visible'});
   }
   let prior=first.scene;
   for(const edit of existing?[]:(fixture.edits??[])) {

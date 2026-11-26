@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { designPrompt, editPrompt, wardrobeReferences } from '../fixtures.mjs';
-import { hashBytes, inspectB3d, inspectGlb, inspectStudioPng, verifyScene } from '../artifacts.mjs';
+import { hashBytes, inspectB3d, inspectGlb, verifyScene } from '../artifacts.mjs';
 
 const visible = locator => locator.waitFor({ state: 'visible' });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -459,15 +459,23 @@ async function captureRevision(page, config, revision, expected, directory, name
   return { native, scene, data };
 }
 
-export async function verifyViewer(page, base, revision, scene, directory) {
+export async function waitForViewerModel(page, scene) {
+  const parts = scene.panels.length + (scene.solids?.length ?? 0);
+  assert.ok(parts > 0, 'The 3D model has no parts.');
+  const canvas = page.locator(`.viewport-host[data-model-phase="ready"][data-rendered-parts="${parts}"] canvas`).first();
+  await canvas.waitFor({ state: 'visible', timeout: 60_000 });
+  return canvas;
+}
+
+export async function verifyViewer(page, base, revision, scene) {
   const url = safePath(base, revision.glb.url);
   const [asset] = await Promise.all([responseFor(page, base, url.pathname, 'GET'), tab(page, '3D')]);
   assert.ok(asset.ok(), 'The browser did not load the published GLB.');
-  const canvas = page.locator('.viewport-host canvas');
-  await visible(canvas);
+  const canvas = await waitForViewerModel(page, scene);
   await page.getByRole('button', { name: 'Спереди', exact: true }).click();
-  assert.ok(await canvas.boundingBox());
-  const { x, y, width, height } = await canvas.boundingBox();
+  const box = await canvas.boundingBox();
+  assert.ok(box, 'The 3D canvas has no visible bounds.');
+  const { x, y, width, height } = box;
   const doors = new Set(scene.motions.filter(motion => motion.kind === 'door')
     .flatMap(motion => motion.tracks.flatMap(track => track.partIds)));
   const partNames = new Set(scene.panels.filter(part => doors.has(part.id)).map(part => part.name));
@@ -502,9 +510,9 @@ export async function verifyViewer(page, base, revision, scene, directory) {
   await delay(430);
   await page.getByRole('button', { name: 'Закрыть всё', exact: true }).click();
   await verifyCount(0);
-  await page.getByRole('button', { name: 'Изометрия', exact: true }).click();
-  await delay(500);
-  await page.locator('.model-body').screenshot({ path: join(directory, 'viewer.png') });
+  const isometry = page.getByRole('button', { name: 'Изометрия', exact: true });
+  await isometry.click();
+  await visible(isometry.and(page.locator('[aria-pressed="true"]')));
   return { pointerSelectedPart: picked, individualOpened: 1, totalMechanisms: expected, allOpenedAndClosed: true, hiddenAndRestored: true };
 }
 
@@ -513,23 +521,6 @@ async function verifyEstimate(page) {
   for (const name of ['Плита', 'Кромка и погонаж', 'Фурнитура', 'Крепёж и петли'])
     await visible(page.getByRole('heading', { name, exact: true }));
   assert.match(await page.locator('.estimate-amount').innerText(), /BYN/u);
-}
-
-export async function verifyRender(page, directory) {
-  await tab(page, 'Рендер');
-  await page.getByRole('button', { name: 'Создать PNG', exact: true }).click();
-  const image = page.getByRole('img', { name: /^Рендер редакции /u });
-  await image.waitFor({ state: 'visible', timeout: 50_000 });
-  await image.evaluate(node => node.decode());
-  await page.getByRole('button', { name: 'Увеличить рендер', exact: true }).click();
-  const dialog = page.getByRole('dialog');
-  await visible(dialog);
-  const png = await download(page, dialog.getByRole('link', { name: 'Скачать PNG', exact: true }), '.png');
-  await writeFile(join(directory, 'render.png'), png);
-  const result = inspectStudioPng(png);
-  await page.keyboard.press('Escape');
-  await dialog.waitFor({ state: 'hidden' });
-  return result;
 }
 
 async function exerciseCase(page, config, entry, model, directory) {
@@ -565,10 +556,9 @@ async function exerciseCase(page, config, entry, model, directory) {
   await page.getByRole('button', { name: 'К текущей редакции', exact: true }).click();
   await waitRevision(page, updated);
   entry.firstRevisionPreserved = true;
-  entry.viewer = await verifyViewer(page, config.base, updated, after.scene, directory);
+  entry.viewer = await verifyViewer(page, config.base, updated, after.scene);
   await verifyEstimate(page);
   entry.estimateVisible = true;
-  entry.png = await verifyRender(page, directory);
 }
 
 export function acceptanceModel(mode, catalogue) {

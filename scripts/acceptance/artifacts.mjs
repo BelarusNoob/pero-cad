@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { inflateSync } from 'node:zlib';
-import { decodePng } from './fixtures.mjs';
 
 export const hashBytes = bytes => createHash('sha256').update(bytes).digest('hex');
 const allParts = scene => [...scene.panels, ...(scene.solids ?? [])];
@@ -237,27 +236,4 @@ export function inspectB3d(bytes, scene, { complex = false } = {}) {
   assert.equal(found.size, expected.size, 'Some CAD parts are absent from B3D.');
   assert.equal(nativePanels, scene.panels.length);
   return { version: '10.13', bytes: bytes.length, panels: nativePanels, parts: found.size, sha256: hashBytes(bytes) };
-}
-
-export function inspectStudioPng(bytes) {
-  const { width, height, channels, pixels } = decodePng(bytes);
-  assert.ok((width === 2048 && height === 1536) || (width === 1280 && height === 960), 'Unexpected studio output size.');
-  const samples = new Map();
-  let count = 0;
-  for (let y = 8; y < height; y += 13) for (let x = 8; x < width; x += 13) {
-    const i = (y * width + x) * channels;
-    const color = pixels[i] * 65536 + pixels[i + 1] * 256 + pixels[i + 2];
-    samples.set(color, (samples.get(color) ?? 0) + 1);
-    count++;
-  }
-  const [dominant, frequency] = [...samples.entries()].reduce((best, entry) => entry[1] > best[1] ? entry : best, [0, 0]);
-  const channelsOf = color => [color >>> 16, (color >>> 8) & 255, color & 255];
-  const background = channelsOf(dominant);
-  const contrasted = [...samples.entries()].reduce((total, [color, occurrences]) => {
-    const distance = channelsOf(color).reduce((sum, value, channel) => sum + Math.abs(value - background[channel]), 0);
-    return distance >= 24 ? total + occurrences : total;
-  }, 0);
-  assert.ok(samples.size >= 4 && frequency < .95 * count && contrasted >= .035 * count,
-    'Studio PNG is blank or missing the model (' + samples.size + ' colors, ' + contrasted + ' contrasting samples).');
-  return { width, height, bytes: bytes.length, sampledColors: samples.size, sha256: hashBytes(bytes) };
 }
