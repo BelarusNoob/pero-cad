@@ -2,18 +2,65 @@ import { topFingerGripDefaults } from './edge-recess.js';
 
 type Pixels = { data: Buffer; width: number; height: number };
 type Box = [number, number, number, number];
-export type DrawerPhotoDatums = { widthPx: number; aboveBottomPx: number[] };
+type DrawerElevation = { topPx: number; bottomPx: number; imageHeightPx: number };
+export type DrawerPhotoDatums = { widthPx: number; aboveBottomPx: number[]; elevation?: DrawerElevation };
+
+function luma(p: Pixels, x: number, y: number) {
+  const i = (y * p.width + x) * 3;
+  return .299 * p.data[i] + .587 * p.data[i + 1] + .114 * p.data[i + 2];
+}
 
 function plan(p: Pixels, center: number, left: number, right: number) {
   const positions = Array.from({ length: 43 }, (_, i) => Math.round(left + (right - left) * (i + .5) / 43));
   return (start: number, finish: number, x: number) => {
     let total = 0;
     for (let step = start; step <= finish; step++) {
-      const i = ((center + step) * p.width + positions[x]) * 3;
-      total += .299 * p.data[i] + .587 * p.data[i + 1] + .114 * p.data[i + 2];
+      total += luma(p, positions[x], center + step);
     }
     return total / (finish - start + 1);
   };
+}
+
+function sideTermination(p: Pixels, x: number, center: number, margin: number, inward: 1 | -1, down: 1 | -1) {
+  if (x < 4 || x > p.width - 5) return;
+  // Measure against the actual side line. A side patch farther inside the
+  // cabinet can meet the rear edge of the top several pixels earlier.
+  const edge = (y: number) => (luma(p, x + inward, y) + luma(p, x + 2 * inward, y) -
+    luma(p, x - 2 * inward, y) - luma(p, x - 3 * inward, y)) / 2;
+  const average = (y: number, direction: number, from: number, to: number) => {
+    let total = 0;
+    for (let distance = from; distance <= to; distance++) total += edge(y + direction * distance);
+    return total / (to - from + 1);
+  };
+  const candidates: { y: number; score: number }[] = [];
+  for (let y = Math.max(11, Math.ceil(center - margin)); y <= Math.min(p.height - 12, center + margin); y++) {
+    const interior = average(y, down, 2, 5), exterior = average(y, -down, 2, 5);
+    const continued = average(y, down, 6, 11), background = average(y, -down, 6, 11);
+    const step = Math.abs(interior), sign = Math.sign(interior), loss = sign * (interior - exterior);
+    if (step < 13 || continued * sign < Math.max(10, step * .56) ||
+        Math.max(Math.abs(exterior), Math.abs(background)) > step * .65 + 2 || loss < Math.max(9, step * .42)) continue;
+    const local = sign * (average(y, down, 0, 1) - average(y, -down, 1, 2));
+    const score = loss + Math.max(0, local) * .8;
+    candidates.push({ y, score });
+  }
+  const [best, ...others] = candidates.sort((a, b) => b.score - a.score);
+  if (!best || others.some(item => Math.abs(item.y - best.y) > 4 && item.score > best.score * .87)) return;
+  return best.y;
+}
+
+function drawerElevation(p: Pixels, frame: Box, columns: Box, ground: number): DrawerElevation | undefined {
+  const height = ground - frame[1], margin = Math.max(8, Math.min(33, height * .095));
+  const at = (center: number, search: number, down: 1 | -1) => [
+    sideTermination(p, columns[0], center, search, 1, down),
+    sideTermination(p, columns[3], center, search, -1, down),
+  ] as const;
+  const [upperLeft, upperRight] = at(frame[1], margin, 1);
+  const [lowerLeft, lowerRight] = at(ground, Math.max(5, Math.min(10, height * .026)), -1);
+  const tolerance = Math.max(3, height * .017);
+  if (upperLeft === undefined || upperRight === undefined || lowerLeft === undefined || lowerRight === undefined ||
+      Math.abs(upperLeft - upperRight) > tolerance || Math.abs(lowerLeft - lowerRight) > tolerance ||
+      Math.max(Math.abs(ground - lowerLeft), Math.abs(ground - lowerRight)) > tolerance) return;
+  return { topPx: (upperLeft + upperRight) / 2, bottomPx: (lowerLeft + lowerRight) / 2, imageHeightPx: p.height };
 }
 
 /** Observe only repeated narrow gaps across a verified near-frontal run of drawers. */
@@ -53,7 +100,9 @@ export function measureDrawerPhotoDatums(p: Pixels, frame: Box, columns: Box, co
   if (peaks.length !== count) return;
   const seams = peaks.sort((a, b) => a.y - b.y);
   if (seams[0].y - frame[1] > height * .22 || seams.at(-1)!.y - seams[0].y < height * .45) return;
-  return { widthPx, aboveBottomPx: seams.map(mark => bottom - mark.y) };
+  const elevation = drawerElevation(p, frame, columns, bottom);
+  const datum = elevation?.bottomPx ?? bottom;
+  return { widthPx, aboveBottomPx: seams.map(mark => datum - mark.y), ...(elevation && { elevation }) };
 }
 
 /** Keep the allowed J entrance and place its centre at the observed levels. */

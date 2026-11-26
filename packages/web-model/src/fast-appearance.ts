@@ -3,7 +3,7 @@ import type { FastPerception } from './fast-perception.js';
 import { refinePairedEdgePulls, requestsPhotographicDoorMilling } from './fast-appearance-edge-pull.js';
 import { refinePhotographicMounting } from './fast-appearance-mount.js';
 import { applyRasterCornerProfiles } from './fast-appearance-corners.js';
-import { completePhotographicCasework } from './fast-appearance-topology.js';
+import { completePhotographicCasework, refineShoeBandBoundaries } from './fast-appearance-topology.js';
 import { refineUnderSeatDrawerDatums } from './fast-casework-observation.js';
 import { resolvePhotographicVerticalRows } from './fast-casework-repeat.js';
 import { refinePhotoDrawerGaps } from './fast-appearance-drawer.js';
@@ -542,6 +542,8 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   if (!views.length) refinePhotographicHookRows(layout, p, {brief,notes});
   if (photograph && !views.length) refinePhotographicMounting(layout, source, p);
   if (photograph) {
+    if(!views.length)refineShoeBandBoundaries(layout,p,[brief,...notes
+      .filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal).flatMap(note=>note.requirements)].join('\n'));
     preservePhotoFaceFinishes(layout,p,brief,notes);
     refineNicheLining(layout,p,brief,notes);
   }

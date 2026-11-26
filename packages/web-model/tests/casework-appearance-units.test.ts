@@ -24,6 +24,25 @@ it('разделяет только независимые физически в
   expect(annotated).toEqual(before);
 });
 
+it('keeps the fronts and accessory ownership of a nested section when the drawing identifies two outer cases',()=>{
+  const two=restorePhotographicUnits(annotated,[1600,1780])!;
+  const [first,second]=two.blocks;
+  const drawers=first.faces.filter(face=>face.kind==='drawer');
+  const combined:FastPerception={...two,blocks:[{...first,faces:first.faces.filter(face=>face.kind!=='drawer')},
+    {id:'drawers',kind:'cabinet',bbox:drawers[0].bbox,faces:drawers},second],
+    accessories:[...two.accessories,{id:'nested-handle-row',kind:'panel',parentId:'drawers',bbox:drawers[0].bbox}]};
+  const result=restorePhotographicUnits(combined,[1600,1780]);
+  expect(result?.blocks).toEqual(two.blocks);
+  expect(result?.accessories.at(-1)?.parentId).toBe(first.id);
+  expect(result?.accessories.find(part=>part.id==='hooks')?.parentId).toBe('slats');
+  const distinct=structuredClone(combined);
+  distinct.blocks[1].dimensions={widthMm:700,heightMm:440};
+  expect(restorePhotographicUnits(distinct,[1600,1780])).toBeUndefined();
+  const independent=structuredClone(combined);
+  independent.blocks[0].faces.push({kind:'open',bbox:drawers[0].bbox});
+  expect(restorePhotographicUnits(independent,[1600,1780])).toBeUndefined();
+});
+
 it('дополняет только независимую часть, не изменяя уже прочитанные фасады',()=>{
   const split=restorePhotographicUnits(annotated,[1600,1780])!;
   const first={...split,blocks:split.blocks.slice(0,1)}, later={...split,blocks:split.blocks.slice(1),accessories:[]};

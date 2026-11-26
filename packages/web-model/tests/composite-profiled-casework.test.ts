@@ -17,19 +17,19 @@ function verify(scene:ReturnType<typeof compileScene>) {
   if(hasB3dExporter)verifyB3dParts(exportB3dBytesForTest(scene),scene);
 }
 
-it('машинно обрабатывает ящики подвесного корпуса с освещённой нишей и сохраняет согласованную комплектацию',()=>{
+it.each([430,350])('машинно обрабатывает ящики подвесного корпуса с освещённой нишей глубиной %i мм',depth=>{
   const layout:FastPerception={visualImage:1,sources:[{image:1,role:'appearance'}],blocks:[{
-    id:'console',kind:'cabinet',bbox:full,dimensions:{widthMm:1100,heightMm:520,depthMm:430},
+    id:'console',kind:'cabinet',bbox:full,dimensions:{widthMm:1100,heightMm:520,depthMm:depth},
     mounting:{support:'wall',floorElevationMm:800,evidence:'brief'},faces:[
       {kind:'drawer',count:2,repeat:'y',bbox:[100,100,540,900],finish:painted},
       {kind:'open',bbox:[540,100,900,900]},
     ],profiledFront:{image:1,regions:[[100,100,540,900]],features:{kind:'drawers',count:2,arrangement:'y',relief,
       pull:{kind:'bar',section:'round',orientation:'horizontal',lengthRatio:.28,finish:'brass'},basis:'На двух выдвижных фронтах замкнутые пояса.'}},
   }],accessories:[{id:'niche-light',parentId:'console',kind:'light',projection:'flush',bbox:[573,131,877,142]}]};
-  const brief='Подвесная консоль, корпус 1100 × 520 × 430 мм, низ корпуса на высоте 800 мм. '+
+  const brief='Подвесная консоль, корпус 1100 × 520 × '+depth+' мм, низ корпуса на высоте 800 мм. '+
     'Навесы CAMAR. Направляющие BLUM, 2 комплекта. Ниша с подсветкой 3000 K. Длина ручек 128 мм.';
   const result=compileFastCasework({layout,brief,requestText:brief}),scene=compileScene(result.spec);
-  expect(result.spec.modules[0]).toMatchObject({width:1100,height:520,depth:430,y:800,hanging:{family:'camar'}});
+  expect(result.spec.modules[0]).toMatchObject({width:1100,height:520,depth,y:800,hanging:{family:'camar'}});
   const facades=scene.panels.filter(panel=>panel.role==='drawer-front');
   expect(facades).toHaveLength(2);
   expect(facades.every(panel=>panel.materialId===painted&&panel.milling?.length===2&&panel.holes.length===2)).toBe(true);
@@ -41,7 +41,20 @@ it('машинно обрабатывает ящики подвесного ко
   expect(rails.every(part=>!part.sku)).toBe(true);
   const fixed=rails.filter(part=>part.name.includes('неподвижный профиль'));
   const fullStroke=Math.max(...moving.flatMap(motion=>motion.tracks.flatMap(track=>track.type==='slide'?[Math.hypot(...track.offset)]:[])));
+  expect(fixed).toHaveLength(4);
+  expect(new Set(rails.map(part=>part.groupId)).size).toBe(2);
   expect(fixed.every(part=>part.max[2]-part.min[2]>=fullStroke-.01)).toBe(true);
+  expect(fixed.every(part=>part.max[2]<=depth)).toBe(true);
+  if(depth===350){
+    expect(fullStroke).toBe(300);
+    expect(fixed.map(part=>part.max[2]-part.min[2])).toEqual([300,300,300,300]);
+    const signed=(addendum:string)=>compileFastCasework({layout,brief:brief+' '+addendum,requestText:brief});
+    expect(()=>signed('Длина направляющих 400 мм.')).toThrow(/400 мм не помещаются/iu);
+    expect(()=>signed('Нагрузка на ящик 80 кг.')).toThrow(/монтажную карточку.*нагрузкой/iu);
+    const explicit=compileScene(signed('Номинальная длина направляющих 300 мм. Ход ящика 250 мм.').spec);
+    const tracks=explicit.motions!.filter(motion=>motion.kind==='drawer').flatMap(motion=>motion.tracks);
+    expect(tracks.map(track=>track.type==='slide'?Math.hypot(...track.offset):0).sort((a,b)=>a-b)).toEqual([125,125,250,250]);
+  }
   expect(scene.solids!.filter(part=>part.role==='handle'&&part.materialId==='metal-brass')).toHaveLength(6);
   const grips=scene.solids!.filter(part=>part.name==='Ручка · перекладина');
   expect(grips.map(part=>Math.round(part.max[0]-part.min[0]))).toEqual([128,128]);

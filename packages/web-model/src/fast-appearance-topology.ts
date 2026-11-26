@@ -757,8 +757,10 @@ function registerOverlappingBank(block:Block,p:TopologyRaster) {
   }
 }
 
+const fixedBandSize=/(?:глух|неподвиж)\p{L}*\s+(?:панел|фасад|полос)\p{L}*[^.!?;\n]{0,55}\d\s*(?:мм|см|mm|cm)/iu;
+
 function fitObservedFixedBands(block:Block,p:TopologyRaster,brief:string) {
-  if(/(?:глух|неподвиж)\p{L}*\s+(?:панел|фасад)\p{L}*[^.!?]{0,55}\d\s*(?:мм|см|mm|cm)/iu.test(brief))return;
+  if(fixedBandSize.test(brief))return;
   const bands:Face[][]=[];
   for(const face of block.faces.filter(item=>item.kind==='fixed'&&(item.count??1)===1).sort(orderedFaces)){
     const stock=bands.find(band=>{
@@ -783,6 +785,54 @@ function lowerOpenCells(block:Block, band:Box) {
     connected.push(face);
   }
   return connected;
+}
+
+/** Recover the omitted end of a compressed, stationary bank when the following shelf is independently visible. */
+export function fitConnectedFixedBank(block:Block,faces:Face[],p:TopologyRaster,brief='') {
+  if(fixedBandSize.test(brief)||faces.some(face=>face.kind!=='fixed'||(face.count??1)!==1||hasVisibleDrawerMotion(face)))return false;
+  const ordered=[...faces].sort(orderedFaces), sides=openingsAroundBank(block,ordered);
+  if(!sides||fitFixedBand(structuredClone(ordered),p))return false;
+  const band=union(ordered.map(face=>face.bbox)), near=lowerOpenCells(block,band);
+  if(near.length<1||near.length>2||near[0]!==sides.below)return false;
+  const lane=union(near.map(face=>face.bbox)), raster=px(band,p), floor=lane[3]*p.height/1000;
+  const minimum=raster[3]+Math.max(5,h(raster)*.18);
+  const maximum=Math.min(floor-Math.max(38,w(raster)*.38),raster[1]+w(raster)*1.04);
+  const tolerance=Math.max(3,Math.round(w(raster)*.041));
+  const ends=horizontalSeams(p,raster,minimum,maximum);
+  const found:Face[][]=[];
+  for(const end of ends){
+    const bottom=Math.round(end.y*1000/p.height);
+    if(bottom>=near[0].bbox[3]-8)continue;
+    const bounding:Box=[band[0],band[3],band[2],bottom];
+    if(block.faces.some(face=>!ordered.includes(face)&&face.kind!=='open'&&
+      overlapArea(face.bbox,bounding)>w(bounding)*3))continue;
+    const line=(i:number)=>Math.round(band[1]+(bottom-band[1])*i/ordered.length);
+    const proposed=ordered.map((face,i):Face=>({...face,bbox:[face.bbox[0],line(i),face.bbox[2],line(i+1)]}));
+    if(!fitFixedBand(proposed,p,tolerance)||proposed.at(-1)!.bbox[3]<=band[3]+h(band)*.18)continue;
+    const measuredBottom=proposed.at(-1)!.bbox[3];
+    if(readShoeShelfLip(p,px([lane[0],measuredBottom,lane[2],lane[3]],p))===undefined)continue;
+    const same=found.some(other=>other.every((face,i)=>Math.abs(face.bbox[3]-proposed[i].bbox[3])<=3));
+    if(!same)found.push(proposed);
+  }
+  if(found.length!==1)return false;
+  const measured=found[0];
+  for(const [i,face] of ordered.entries())face.bbox=measured[i].bbox;
+  sides.above.bbox[3]=measured[0].bbox[1];
+  sides.below.bbox[1]=measured.at(-1)!.bbox[3];
+  return true;
+}
+
+export function refineShoeBandBoundaries(layout:FastPerception,p:TopologyRaster,brief:string) {
+  if(fixedBandSize.test(brief))return;
+  for(const block of layout.blocks)for(const {original,leaves} of panelBanks(block.faces.filter(face=>face.kind==='fixed'))){
+    if(original.length!==leaves.length||leaves.length<2)continue;
+    const band=union(original.map(face=>face.bbox)), open=lowerOpenCells(block,band);
+    if(!open.length)continue;
+    const lower=union(open.map(face=>face.bbox));
+    if(layout.accessories.some(part=>part.parentId===block.id&&part.kind==='shelf'&&part.use==='shoe'&&
+      sameLane(part.bbox,lower)&&center(part.bbox)[1]>band[3]&&center(part.bbox)[1]<lower[3]))
+      fitConnectedFixedBank(block,original,p);
+  }
 }
 
 function placeShoeShelf(layout:FastPerception,block:Block,open:Face[],band:Box,lane:Box,y:number,old:Accessory[],keepMarkerDetails:boolean) {

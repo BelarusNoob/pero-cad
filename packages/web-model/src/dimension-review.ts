@@ -156,7 +156,17 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
     if(!scaleRequest||!readPhoto||!input.images.length)return;
     const result=await readPhoto({...input,text:brief});
     if(!result.observation.overview)return dimensionQuestion(draft,'На этом виде не удалось связать указанный отрезок с границами изделия. Можно отметить его концы на фото или указать размер самого изделия.');
-    perception=result.observation;
+    const prior=s.perception, reread=result.observation;
+    const samePhotos=input.images.every(image=>image.source==='project') && s.imageSizes.length===result.sources.sizes.length &&
+      s.imageSizes.every((size,i)=>size.width===result.sources.sizes[i].width&&size.height===result.sources.sizes[i].height);
+    // A new scale reference in the same exposure changes the conversion to mm.
+    // Keep the product outline, faces and measured edges from the preceding turn.
+    if(scaleRequest && samePhotos && prior?.overview?.framing==='full' &&
+       prior.kind===reread.kind && prior.overview.image===reread.overview?.image && reread.anchors?.some(mentioned)) {
+      const updated=reread.anchors;
+      const retained=prior.anchors?.filter(old=>!updated.some(item=>item.id===old.id&&item.image===old.image))??[];
+      perception={...prior,scaleUnresolved:reread.scaleUnresolved,anchors:[...updated,...retained]};
+    } else perception=reread;
     sources={...sources,sizes:result.sources.sizes};
     fresh=true;
   }

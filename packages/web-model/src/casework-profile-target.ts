@@ -2,7 +2,7 @@ import { profiledRunnerCount } from './casework-profile-construction.js';
 import { readCaseworkMountDatum } from './casework-mount-datum.js';
 import { readConstructionInstructions } from './construction-evidence.js';
 import { explicitEnvelope } from './dimensions.js';
-import type { FastPerception } from './fast-perception.js';
+import type { FastImageSize, FastPerception } from './fast-perception.js';
 import { verifiedReferenceCounts } from './reference-intent.js';
 
 type Block = FastPerception['blocks'][number];
@@ -19,6 +19,53 @@ const horizontalCentre = (box:Box) => (box[0]+box[2])/2;
 const boxArea = ([left,top,right,bottom]:Box) => (right-left)*(bottom-top);
 const intersection = (a:Box,b:Box) => Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0])) *
   Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
+
+type FacePoint = [number, number];
+
+function planeCoverage(box:Box, quad:readonly FacePoint[]) {
+  let polygon = [...quad];
+  for(const [axis, edge, sign] of [[0,box[0],1],[0,box[2],-1],[1,box[1],1],[1,box[3],-1]]) {
+    polygon = polygon.flatMap((point,i)=>{
+      const next=polygon[(i+1)%polygon.length], offset=sign*(point[axis]-edge), following=sign*(next[axis]-edge);
+      if((offset>=0)===(following>=0))return offset>=0?[point]:[];
+      const ratio=offset/(offset-following);
+      const crossing:FacePoint=[point[0]+(next[0]-point[0])*ratio,point[1]+(next[1]-point[1])*ratio];
+      return offset>=0?[point,crossing]:[crossing];
+    });
+  }
+  const area=polygon.reduce((total,[x,y],i)=>{
+    const [u,v]=polygon[(i+1)%polygon.length];
+    return total+x*v-y*u;
+  },0);
+  return Math.abs(area)/(2*boxArea(box));
+}
+
+/** Reconcile a coarse fixed label only when it occupies a row of independently confirmed moving fronts. */
+export function completesProfiledDrawerRow(block:Block, size:FastImageSize|undefined, authored:string) {
+  const detail=block.profiledFront;
+  if(!size || detail?.features.kind!=='drawers' || detail.ringEvidence!=='rectified-image' ||
+    !detail.facadeQuad || detail.targetFaces || detail.features.count<2)return false;
+  const signed=verifiedReferenceCounts(authored).drawers??profiledRunnerCount(authored);
+  if(signed!==detail.features.count ||
+    /(?:неподвижн|фиксирован|декоративн)\p{L}*\s+(?:накладк|фальшпанел|полос|фасад|панел)|фальш[- ]?панел|\bfixed\s+(?:fascia|panels?|fronts?)/iu.test(authored))return false;
+  const moving=block.faces.filter(face=>face.kind==='drawer'), fixed=block.faces.filter(face=>face.kind==='fixed');
+  if(!moving.length||!fixed.length||moving.length+fixed.length!==block.faces.length || block.faces.length>detail.features.count ||
+    fixed.some(face=>face.finish && moving.some(drawer=>drawer.finish && drawer.finish!==face.finish)))return false;
+  const quad=detail.facadeQuad.map(([x,y]):FacePoint=>[x*1000/size.width,y*1000/size.height]);
+  const [l,t,r,b]=block.bbox;
+  if(quad.some(([x,y])=>x<l-(r-l)*.10||x>r+(r-l)*.10||y<t-(b-t)*.12||y>b+(b-t)*.12))return false;
+  const span=(axis:number)=>Math.max(...quad.map(point=>point[axis]))-Math.min(...quad.map(point=>point[axis]));
+  if(span(0)<(r-l)*.66||span(1)<(b-t)*.58)return false;
+  const axis=detail.features.arrangement==='x'?0:1;
+  const rows=[...block.faces].sort((a,b)=>a.bbox[axis]-b.bbox[axis]);
+  const segment=(face:Block['faces'][number])=>face.bbox[axis+2]-face.bbox[axis];
+  return rows.every((face,i)=>{
+    if(planeCoverage(face.bbox,quad)<.53)return false;
+    if(i===0)return true;
+    const previous=rows[i-1], gap=face.bbox[axis]-previous.bbox[axis+2];
+    return gap<=span(axis)*.14 && gap>=-.18*Math.min(segment(face),segment(previous));
+  });
+}
 
 /** A close-up of matching fronts cannot remove a separate door, fixed panel or opening. */
 export function hasOtherFrontFields(block:Block, family:'door'|'drawer') {

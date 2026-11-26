@@ -6,7 +6,7 @@ import type { FastSources } from './fast-sources.js';
 import { printedEnvelopes } from './fast-sources.js';
 import type { FastPerception } from './fast-perception.js';
 import { provisionalFixedBandBasis } from './fast-appearance-topology.js';
-import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
+import type { PhotoDimensionPerception, PhotoProductEdge, PhotoQuad, PhotoView } from './photo-dimension-perception.js';
 import { proposePhotoEnvelope, rectifyPhotoQuad } from './photo-dimension-scale.js';
 import { seatedCaseworkDepth } from './seated-casework-depth.js';
 import { material } from './spec.js';
@@ -109,6 +109,30 @@ export function caseworkPhotoScaleEvidence(observation:Extract<PhotoDimensionPer
   return scoped.length===edges.length?observation:{...observation,productEdges:scoped};
 }
 
+function registeredDrawerScale(observation:Extract<PhotoDimensionPerception,{kind:'cabinet'}>,layout:FastPerception,sources:FastSources) {
+  const block=layout.blocks[0],profile=block.frontCorners?.photoProfile,datums=block.drawerPhotoDatums;
+  if(!profile||!datums?.elevation||profile.image!==layout.visualImage)return observation;
+  const size=sources.sizes[profile.image-1];
+  const matches=(view:PhotoView|undefined)=>view?.image===profile.image&&view.pose==='front'&&view.framing==='full';
+  if(!size||![observation.overview,observation.detail].some(matches))return observation;
+  const [left,,,right]=profile.columns;
+  if(right-left!==datums.widthPx)return observation;
+  const { topPx,bottomPx,imageHeightPx }=datums.elevation;
+  const [x0,x1]=[left,right].map(x=>Math.round(x*size.width/profile.widthPx));
+  const [y0,y1]=[topPx,bottomPx].map(y=>Math.round(y*size.height/imageHeightPx));
+  const quad:PhotoQuad=[[x0,y0],[x1,y0],[x1,y1],[x0,y1]];
+  const refine=(view:PhotoView)=>matches(view)?{...view,quad}:view;
+  const middleX=Math.round((x0+x1)/2),middleY=Math.round((y0+y1)/2);
+  const edges:PhotoProductEdge[]=[
+    { image:profile.image,axis:'width',from:[x0,middleY],to:[x1,middleY],projection:'front-parallel' },
+    { image:profile.image,axis:'height',from:[middleX,y0],to:[middleX,y1],projection:'front-parallel' },
+  ];
+  // Keep signed evidence and all other views. Prefer the optically registered
+  // spans over the earlier coarse proposal when deriving the same scale.
+  return {...observation,overview:refine(observation.overview),
+    ...(observation.detail&&{detail:refine(observation.detail)}),productEdges:[...edges,...(observation.productEdges??[])]};
+}
+
 export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sources:FastSources,
   observation?:Extract<PhotoDimensionPerception,{kind:'cabinet'}>):DimensionReviewDraft {
   if(observation)observation=caseworkPhotoScaleEvidence(observation);
@@ -116,7 +140,8 @@ export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sou
   // Photo-based product and reference measurements have already been scoped to
   // their respective owners. Re-reading the raw sentence can assign a prop's size to the cabinet.
   const single=layout.blocks.length===1, given=single&&!observation?explicitEnvelope(brief):{};
-  const photoGroups=observation&&single?proposePhotoEnvelope(observation,{brief,notes:sources.notes,imageSizes:sources.sizes}):[];
+  const photoGroups=observation&&single?proposePhotoEnvelope(registeredDrawerScale(observation,layout,sources),
+    {brief,notes:sources.notes,imageSizes:sources.sizes}):[];
   const knownStock=storageOrder(brief,sources.notes);
   for(const [i,block] of layout.blocks.entries()){
     const photo=photoGroups.find(group=>group.id==='product');

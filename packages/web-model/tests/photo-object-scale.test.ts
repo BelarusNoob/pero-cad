@@ -225,4 +225,19 @@ describe('estimates grounded in a user-sized reference',()=>{
     expect(read.mock.calls[0][0].images[0].data).toBe('stored-image');
     expect(review.kind==='clarify'&&field(review.dimensionReview!.groups,'width')?.valueMm).toBe(1200);
   });
+  it('keeps the original product frame when another reading of the same photo only locates a scale reference',async()=>{
+    const sources={...emptyDimensionSources(),sizes};
+    const previous={...cabinet,anchors:[]};
+    const draft=prepareCaseworkDimensions(textCaseworkLayout('Комод с 4 ящиками')!,'Комод с 4 ящиками',sources,previous);
+    const changed={...cabinet,overview:{...cabinet.overview,quad:quad(65,210,355,325)}};
+    const read=vi.fn().mockResolvedValue({sources,observation:changed});
+    const result=await answerDimensionReview({text:'Ваза на фото — 32 см в высоту, это ориентир масштаба.',current:null,history:[],
+      images:[{source:'project',mimeType:'image/png',data:'original-from-storage'}],dimensionReview:{action:'revise',draft}},read);
+    expect(read).toHaveBeenCalledOnce();
+    expect(result.kind).toBe('clarify');
+    if(result.kind!=='clarify'||result.dimensionReview?.snapshot.kind!=='casework')throw Error('Expected a revised card');
+    expect(result.dimensionReview.snapshot.perception?.overview).toEqual(previous.overview);
+    expect(field(result.dimensionReview.groups,'height')?.valueMm).toBe(1400);
+    expect(field(result.dimensionReview.groups,'width')?.valueMm).toBe(1200);
+  });
 });

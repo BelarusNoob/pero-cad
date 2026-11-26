@@ -37,7 +37,8 @@ function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTarge
   const selected=new Set<string>(), wholeMotions=new Set<string>(), pullMotions=new Set<string>(), pullFaces=new Set<string>();
   const panels=new Map(scene.panels.map(p=>[p.id,p]));
   const boxes=(f:CaseworkEditTargets['fronts'][number])=>phase==='before'?f.boxes:f.afterBoxes;
-  const zones=targets.fronts.flatMap(boxes);
+  const changingGeometry=targets.fronts.filter(edit=>edit.reviewedFixedBank!=='finish');
+  const zones=changingGeometry.flatMap(boxes);
   const closureEdges:Box[]=[];
   for(const motion of scene.motions??[]){
     const ids=motion.tracks.flatMap(track=>track.partIds);
@@ -58,7 +59,7 @@ function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTarge
   }
   for(const p of scene.panels.filter(p=>p.moduleId===body.id&&p.role==='fixed-fascia')){
     const {box,z}=localView(body,frame,p);
-    if(z<=(body.frontClearance??0)+1 && targets.fronts.some(f=>f[phase==='before'?'from':'to']==='fixed'&&boxes(f).some(b=>covers(b,box,5))))
+    if(z<=(body.frontClearance??0)+1 && changingGeometry.some(f=>f[phase==='before'?'from':'to']==='fixed'&&boxes(f).some(b=>covers(b,box,5))))
       closureEdges.push(box);
   }
   for(const panel of scene.panels.filter(p=>p.moduleId===body.id)){
@@ -197,7 +198,13 @@ export function mergeCaseworkEdit({beforeSpec,candidateSpec,beforeLayout,afterLa
   const removed=new Set([...old.selected].filter(id=>!next.selected.has(id)));
   const priorParts=new Set(savedParts.map(p=>p.id));
   const recordedEdits=merged.objectEdits?.filter(op=>!removed.has(op.target.id)&&!old.wholeMotions.has(op.target.id))??[];
-  const newEdits=candidate.objectEdits?.filter(op=>op.target.kind==='part' && next.selected.has(op.target.id) && !priorParts.has(op.target.id))??[];
+  const revisedFinish=new Set(proposed.panels.filter(panel=>panel.role==='fixed-fascia'&&next.selected.has(panel.id)&&
+    targets.fronts.some(edit=>(edit.reviewedFixedBank==='finish'||edit.reviewedFixedBank==='both')&&
+      edit.afterBoxes.some(box=>covers(box,localView(newBody,newBlock.bbox,panel).box,5)))&&
+    !recordedEdits.some(edit=>edit.target.kind==='part'&&edit.target.id===panel.id&&
+      (edit.action==='setAppearance'||edit.action==='setMaterial'))).map(panel=>panel.id));
+  const newEdits=candidate.objectEdits?.filter(op=>op.target.kind==='part'&&next.selected.has(op.target.id)&&
+    (!priorParts.has(op.target.id)||revisedFinish.has(op.target.id)&&(op.action==='setAppearance'||op.action==='setMaterial')))??[];
   if(merged.objectEdits || newEdits.length)merged.objectEdits=[...recordedEdits,...newEdits];
   const drilled=seatLights(merged,body,targets,scene);
   const required=new Set([...merged.panels,...merged.solids].flatMap(p=>p.groupId?[p.groupId]:[]));
@@ -209,7 +216,8 @@ export function mergeCaseworkEdit({beforeSpec,candidateSpec,beforeLayout,afterLa
   }
   const affectedGroups=new Set(savedParts.filter(p=>p.groupId&&old.selected.has(p.id)).map(p=>p.groupId!));
   merged.groups=[...groups.values()].filter(g=>required.has(g.id)||(!old.wholeMotions.has(g.id)&&!affectedGroups.has(g.id)));
-  const after=seatScopedCasework({spec:merged,saved:scene,body,removed:old.selected,added:next.selected,wholeMotions:next.wholeMotions});
+  const after=seatScopedCasework({spec:merged,saved:scene,body,removed:old.selected,added:next.selected,
+    wholeMotions:next.wholeMotions,revisedFinish});
   const finalParts=new Map([...after.panels,...after.solids??[]].map(p=>[p.id,p]));
   for(const p of savedParts){
     if(old.selected.has(p.id)||drilled.has(p.id)||old.pullFaces.has(p.id))continue;
@@ -219,6 +227,8 @@ export function mergeCaseworkEdit({beforeSpec,candidateSpec,beforeLayout,afterLa
     return fail('Остановил правку до сохранения. Изменилось открывание соседней детали «'+m.label+'».');
   // A substituted piece must survive materialization, even if its source ID matched an older part.
   for(const part of freshParts)if(next.selected.has(part.id)&&!finalParts.has(part.id))return fail('Выбранная деталь «'+part.name+'» отсутствует в сборке.');
+  for(const part of proposed.panels)if(revisedFinish.has(part.id)&&finalParts.get(part.id)?.materialId!==part.materialId)
+    return fail('Отделка выбранной неподвижной полосы перекрыта сохранённой операцией. Уточните, какой материал оставить.');
   const drawers=after.motions?.some(m=>m.kind==='drawer');
   if(targets.fronts.some(f=>f.from==='drawer') && !drawers && merged.fittings){
     const replaced=new Set([...old.wholeMotions,body.id]);
@@ -277,6 +287,15 @@ export function summarizeCaseworkEdit(before:Scene,after:Scene,targets:CaseworkE
       continue;
     }
     const match=(c:string)=>readCaseworkTopologyFeedback(c).fronts.find(f=>f.from===(front.requestedFrom??front.from)&&f.to===front.to);
+    if(front.reviewedFixedBank){
+      const stockChanged=after.panels.some(part=>part.role==='fixed-fascia'&&
+        before.panels.some(old=>old.id===part.id&&old.materialId!==part.materialId));
+      const boundsChanged=front.reviewedFixedBank!=='finish';
+      const detail=stockChanged&&boundsChanged?'Границы и отделка неподвижных полос уточнены по исходному виду.':
+        stockChanged?'Отделка неподвижных полос уточнена по исходному виду.':'Границы неподвижных полос совмещены с видимыми швами.';
+      add(c=>!!match(c),detail);
+      continue;
+    }
     const position=clauses.map(match).find(Boolean)?.position;
     const where=[position?.y==='top'?'Сверху':position?.y==='bottom'?'Снизу':'',position?.x==='left'?'слева':position?.x==='right'?'справа':''].filter(Boolean).join(' ');
     const [one,few,many]=nouns[front.to], label=quantity(front.count,one,few,many);

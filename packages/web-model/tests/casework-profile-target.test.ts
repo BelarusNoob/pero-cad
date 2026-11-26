@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { profiledCaseworkTargetQuestion, selectProfiledCaseworkTarget } from '../src/casework-profile-target.js';
+import { completesProfiledDrawerRow, hasOtherFrontFields, profiledCaseworkTargetQuestion, selectProfiledCaseworkTarget } from '../src/casework-profile-target.js';
 import type { FastPerception } from '../src/fast-perception.js';
 
 type Block = FastPerception['blocks'][number];
@@ -36,4 +36,24 @@ it('не выбирает по имени декоративную плоско�
   const decorative:Block={id:'panel',name:'Тумба',kind:'composition',bbox:[450,200,780,400],faces:[{kind:'fixed',bbox:[450,200,780,400]}]};
   const reading=layout([decorative,target]);
   expect(selectProfiledCaseworkTarget(reading,brief,brief,brief)).toMatchObject({blocks:[target]});
+});
+
+it('связывает неподтверждённую панель с двумя независимыми фасадами на выпрямленной плоскости',()=>{
+  const block:Block={id:'body',kind:'cabinet',bbox:[100,300,900,655],faces:[
+    {kind:'drawer',bbox:[240,435,553,595],count:2,repeat:'x'},
+    {kind:'fixed',bbox:[551,385,890,520]},
+  ],profiledFront:{
+    image:1,regions:[[160,120,710,380]],ringEvidence:'rectified-image',
+    facadeQuad:[[192,224],[712,170],[712,316],[192,372]],
+    features:{kind:'drawers',count:2,arrangement:'x',relief:{rings:3,style:'stepped',corners:'square'},
+      basis:'На двух независимых фасадах повторяется фрезерованный профиль.'},
+  }};
+  const required='Подвесная тумба. Направляющие BLUM, 2 комплекта.';
+  const image={width:800,height:600};
+  expect(hasOtherFrontFields(block,'drawer')).toBe(true);
+  expect(completesProfiledDrawerRow(block,image,required)).toBe(true);
+  expect(completesProfiledDrawerRow(block,image,required+' Справа декоративная накладка.')).toBe(false);
+  expect(completesProfiledDrawerRow({...block,faces:[block.faces[0],{kind:'fixed',bbox:[551,534,890,654]}]},image,required)).toBe(false);
+  expect(completesProfiledDrawerRow({...block,profiledFront:{...block.profiledFront!,ringEvidence:'visual-reading'}},image,required)).toBe(false);
+  expect(completesProfiledDrawerRow(block,image,'Подвесная тумба. Направляющие на выбор.')).toBe(false);
 });

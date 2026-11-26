@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
+import { emptyDimensionSources, prepareCaseworkDimensions } from '../src/dimension-casework.js';
 import { locateRearGripRows, measureDrawerPhotoDatums } from '../src/drawer-photo-datums.js';
 import { compileFastCasework } from '../src/fast-casework.js';
-import type { FastPerception } from '../src/fast-perception.js';
+import { fastPerceptionSchema, type FastPerception } from '../src/fast-perception.js';
+import type { PhotoDimensionPerception } from '../src/photo-dimension-perception.js';
 import { compileScene } from '../src/scene.js';
 
 function image(lines: readonly number[]) {
@@ -20,6 +22,52 @@ describe('Передние межфасадные проёмы по исходн
     expect(read([76, 154, 254, 351])).toMatchObject({ widthPx: 320 });
     expect(read([76, 154, 351])).toBeUndefined();
     expect(read([76, 154, 212, 254, 351])).toBeUndefined();
+  });
+
+  it('проверяет, где обе наружные грани заканчиваются, и пропускает закрытый контур', () => {
+    const raster = image([76, 154, 254, 351]);
+    const measure = (view: typeof raster) => measureDrawerPhotoDatums(view, [88, 53, 415, 452], [91, 112, 390, 411], 4);
+    const observed = { widthPx: 320, elevation: { topPx: 57, bottomPx: 455, imageHeightPx: 540 } };
+    expect(measure(raster)).toMatchObject(observed);
+    for (const [left, top, right, bottom] of [[77, 20, 102, 108], [400, 428, 423, 490]]) {
+      const covered = { ...raster, data: Buffer.from(raster.data) };
+      for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) covered.data.set([128, 95, 75], 3 * (y * raster.width + x));
+      expect(measure(covered)?.aboveBottomPx).toHaveLength(4);
+      expect(measure(covered)?.elevation).toBeUndefined();
+    }
+  });
+
+  it('считает оба габарита по измеренному фасаду и не меняет заданные размеры или глубину', () => {
+    const { width, height, data } = image([76, 154, 254, 351]);
+    const layout = fastPerceptionSchema.parse({ visualImage: 1, sources: [{ image: 1, role: 'appearance' }], blocks: [{
+      id: 'cabinet', name: 'Комод', kind: 'cabinet', bbox: [176, 98, 830, 837],
+      faces: [{ kind: 'drawer', count: 4, repeat: 'y', bbox: [224, 140, 780, 837] }],
+      drawerPhotoDatums: measureDrawerPhotoDatums({ width, height, data }, [88, 53, 415, 452], [91, 112, 390, 411], 4),
+      frontCorners: { round: true, kind: 'front-to-side', photoProfile: { image: 1, widthPx: width, columns: [91, 112, 390, 411] } },
+    }], accessories: [] });
+    const observation: Extract<PhotoDimensionPerception, { kind: 'cabinet' }> = { kind: 'cabinet', subject: 'Комод',
+      sources: [{ image: 1, role: 'appearance' }],
+      overview: { image: 1, framing: 'full', pose: 'front', quad: [[100, 67], [400, 67], [400, 437], [100, 437]] },
+      productEdges: [
+        { image: 1, axis: 'width', from: [100, 230], to: [400, 230], projection: 'front-parallel' },
+        { image: 1, axis: 'height', from: [240, 67], to: [240, 437], projection: 'front-parallel' },
+        { image: 1, axis: 'depth', from: [100, 230], to: [400, 230], projection: 'front-parallel' },
+      ],
+      anchors: [{ id: 'vase', kind: 'other', label: 'Ваза', image: 1, plane: 'different', relation: 'on-product',
+        basis: 'Ваза стоит на крышке изделия.', span: { axis: 'height', from: [192, 4], to: [192, 84],
+          source: 'user', quote: '20 см в высоту', valueMm: 200, projection: 'front-parallel' },
+        quad: [[190, 4], [230, 4], [230, 84], [190, 84]] }],
+    };
+    const brief = 'Сделай комод по фото. Ваза на комоде — 20 см в высоту, используй как ориентир.';
+    const sources = { ...emptyDimensionSources(), sizes: [{ width, height }] };
+    const dimensions = prepareCaseworkDimensions(layout, brief, sources, observation).groups[0].dimensions;
+    expect(dimensions[0]).toMatchObject({ id: 'width', valueMm: 800, source: 'estimated' });
+    expect(dimensions[1]).toMatchObject({ id: 'height', valueMm: 995, source: 'estimated' });
+    expect(dimensions[2]).toMatchObject({ id: 'depth', valueMm: 400, source: 'assumed' });
+    const signed = prepareCaseworkDimensions(layout, brief + ' Габариты изделия 865 × 930 × 432 мм.', sources, observation);
+    expect(signed.groups[0].dimensions.map(row => [row.valueMm, row.source])).toEqual([[865, 'user'], [930, 'user'], [432, 'user']]);
+    const partial = prepareCaseworkDimensions(layout, brief, sources, { ...observation, overview: { ...observation.overview, framing: 'partial' } });
+    expect(partial.groups[0].dimensions.slice(0, 2).map(row => row.valueMm)).not.toEqual([800, 995]);
   });
 
   it('выставляет центры реальных проёмов и сохраняет заводские J-зазоры', () => {

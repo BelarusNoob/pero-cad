@@ -32,7 +32,7 @@ import { builtCaseworkMessage } from './casework-chat.js';
 import { decorativeFacadeRequested } from './casework-front-relief.js';
 import { readCaseworkMountDatum } from './casework-mount-datum.js';
 import { readProfiledFrontDetails } from './casework-profile-perception.js';
-import { hasOtherFrontFields, profiledCaseworkTargetQuestion, selectProfiledCaseworkTarget } from './casework-profile-target.js';
+import { completesProfiledDrawerRow, hasOtherFrontFields, profiledCaseworkTargetQuestion, selectProfiledCaseworkTarget } from './casework-profile-target.js';
 import { squareProfiledReturns } from './casework-corner-crease.js';
 import { localizedConstructionDetails } from './construction-photos.js';
 import { addObservedUnits, restorePhotographicUnits } from './casework-appearance-units.js';
@@ -576,7 +576,7 @@ async function designProfiledCasework(input: WebTurnInput, brief: string, source
   const observation = await readProfiledFrontDetails({ ...input, text: brief }, layout, evidence.sizes, evidence.notes, ctx);
   if (!observation.details) return {kind:'clarify',text:observation.question ?? 'Уточните расположение рельефа на фасаде.'};
   const { features } = observation.details, [block] = layout.blocks;
-  const constructionKey = checkpointKey('profiled_casework_construction', overviewKey, observation.details, 'profiled-source-ownership-v5');
+  const constructionKey = checkpointKey('profiled_casework_construction', overviewKey, observation.details, 'profiled-source-ownership-v6');
   let shape = readTurnCheckpoint(constructionKey, fastPerceptionSchema);
   if (!shape) {
     shape = structuredClone(layout);
@@ -595,7 +595,9 @@ async function designProfiledCasework(input: WebTurnInput, brief: string, source
     if(!shape.blocks[0].name)shape.blocks[0].name=/тумб/iu.test(brief)?'Тумба':/консол/iu.test(brief)?'Консоль':
       /комод/iu.test(brief)?'Комод':/шкаф/iu.test(brief)?'Шкаф':'Изделие';
     const family=features.kind==='drawers'?'drawer':'door';
-    const mixed=hasOtherFrontFields(block,family);
+    const verified=[brief,...evidence.notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal)
+      .flatMap(note=>note.requirements)].join('\n');
+    const mixed=hasOtherFrontFields(block,family)&&!completesProfiledDrawerRow(shape.blocks[0],evidence.sizes[sourceImage],verified);
     if(!mixed)
       shape.blocks[0].faces = [{kind:family,count:features.count,repeat:features.arrangement,bbox:block.bbox}];
     const [left,top,right,bottom]=block.bbox, gapX=(right-left)*.12,gapY=(bottom-top)*.12;
@@ -641,10 +643,12 @@ async function designProfiledCasework(input: WebTurnInput, brief: string, source
     const model=compileScene(result.spec), body=result.spec.modules[0], overall=model.bounds.max[2]-model.bounds.min[2];
     const mm=(value:number)=>Number(value.toFixed(1)).toLocaleString('ru-RU');
     const moving=features.kind==='drawers'?'Выдвижных ящиков':'Распашных створок';
+    const runnerNote=result.spec.assumptions.find(note=>note.startsWith('По ТЗ')&&note.includes('комплект')&&note.includes('направляющих BLUM.'));
     const notes=[body.name+' · '+[body.width,body.height,body.depth].map(mm).join(' × ')+' мм.',
       ...(body.y>0?['Низ корпуса — '+mm(body.y)+' мм от пола.']:[]),
       moving+' с фрезеровкой — '+features.count+'. Поясов на каждом выбранном фасаде — '+features.relief.rings+'.',
-      ...(overall>body.depth+.1?['Полная глубина с фурнитурой — '+mm(overall)+' мм.']:[])];
+      ...(overall>body.depth+.1?['Полная глубина с фурнитурой — '+mm(overall)+' мм.']:[]),
+      ...(runnerNote?[runnerNote]:[])];
     return { kind:'propose',execution:'fast-casework',caseworkSource,spec:result.spec,
       text:notes.join('\n') };
   } catch (error) {

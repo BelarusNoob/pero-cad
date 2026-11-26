@@ -1,9 +1,11 @@
 import type { CaseworkFeatureAddress, CaseworkTopologyFeedback } from './casework-feedback.js';
 import { discardDisplacedProjectingPulls, observesPullOnFace } from './casework-pull-localization.js';
 import { isDeepStrictEqual } from 'node:util';
-import { fitFixedBand, fitScopedShoeBay, hasUniqueFixedBank, locateRoundFixture, photographDoorProfiles, readFixedDoorPair,
+import { fitConnectedFixedBank, fitFixedBand, fitScopedShoeBay, hasUniqueFixedBank, locateRoundFixture, photographDoorProfiles, readFixedDoorPair,
   type FixedDoorPair, type TopologyBox, type TopologyRaster } from './fast-appearance-topology.js';
+import { preservePhotoFaceFinishes } from './fast-appearance-materials.js';
 import type { FastPerception } from './fast-perception.js';
+import type { SourceNote } from './reference-context.js';
 import type { WebSpec } from './spec.js';
 
 type Block = FastPerception['blocks'][number];
@@ -13,7 +15,8 @@ type Box = TopologyBox;
 type FrontChange = CaseworkTopologyFeedback['fronts'][number];
 export type CaseworkEditTargets = {
   fronts: {from:FrontChange['from'];to:FrontChange['to'];boxes:Box[];afterBoxes:Box[];count:number;
-    position?: FrontChange['position']; replaceOverhang?: true; requestedFrom?: FrontChange['from']; withHandles?: true}[];
+    position?: FrontChange['position']; replaceOverhang?: true; requestedFrom?: FrontChange['from']; withHandles?: true;
+    reviewedFixedBank?: 'bounds'|'finish'|'both'}[];
   fixtures: {oldIds:string[];newIds:string[];boxes:Box[];count:number}[];
   pulls: Box[];
   shoe: {id:string;bbox:Box}[];
@@ -146,7 +149,8 @@ function observedShoe(layout:FastPerception, block:Block, observation:FastPercep
 }
 
 export function applyScopedCaseworkTopology(base:FastPerception, demand:CaseworkTopologyFeedback, pulls:boolean, brief:string,
-  raster?:TopologyRaster, observation?:FastPerception, approvedPair?:FixedDoorPair):
+  raster?:TopologyRaster, observation?:FastPerception, approvedPair?:FixedDoorPair,
+  sourceEvidence?:{brief:string;notes:readonly SourceNote[]}):
   {layout:FastPerception;targets:CaseworkEditTargets;confirmDoorPair?:FixedDoorPair}|{unresolved:string;addressed?:true} {
   const layout=structuredClone(base), [block]=layout.blocks;
   const targets:CaseworkEditTargets={fronts:[],fixtures:[],pulls:[],shoe:[]};
@@ -174,6 +178,24 @@ export function applyScopedCaseworkTopology(base:FastPerception, demand:Casework
     if(approved.length&&count(approved)===(change.count??1)&&(!slots || change.position.y==='top'&&
       Math.min(...slots.map(f=>f.bbox[1]))>Math.min(...approved.map(f=>f.bbox[1]))+(block.bbox[3]-block.bbox[1])*.12)||
       alreadyHasFronts(block,change,previous)){
+      if(change.to==='fixed'&&change.count&&raster&&sourceEvidence){
+        const fixed=matchingFronts(block,'fixed',change);
+        if(fixed.length===change.count&&fixed.every(face=>(face.count??1)===1)&&hasUniqueFixedBank(block,fixed,change.count)){
+          const boxes=fixed.map(face=>[...face.bbox] as Box);
+          const written=[sourceEvidence.brief,brief,...sourceEvidence.notes.filter(note=>note.role==='specification'&&
+            note.transcribed&&!note.needsOriginal).flatMap(note=>note.requirements)].join('\n');
+          const registered=fitConnectedFixedBank(block,fixed,raster,written);
+          const candidate=structuredClone(layout);
+          preservePhotoFaceFinishes(candidate,raster,sourceEvidence.brief+'\n'+brief,sourceEvidence.notes);
+          let stockChanged=false;
+          for(const face of fixed){
+            const checked=candidate.blocks[0].faces[block.faces.indexOf(face)].finish;
+            if(checked&&checked!==face.finish){face.finish=checked;stockChanged=true;}
+          }
+          if(registered||stockChanged)targets.fronts.push({from:'fixed',to:'fixed',boxes,afterBoxes:fixed.map(face=>face.bbox),
+            count:change.count,requestedFrom:change.from,reviewedFixedBank:registered?(stockChanged?'both':'bounds'):'finish'});
+        }
+      }
       recordFrontCounts(change);
       continue;
     }

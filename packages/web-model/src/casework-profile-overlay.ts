@@ -5,6 +5,7 @@ import { axes, rectangle } from './contours.js';
 import { framePoint, geometryBounds, multiplyRotation } from './frames.js';
 import { facadeMilling, type LocatedProfiledFront } from './casework-front-relief.js';
 import { barPostPlacement, profiledHandle, profiledHandleCenters, profiledRunnerCount, scheduledWallHangers } from './casework-profile-construction.js';
+import { profiledRunnerLengths, profiledRunnerNote, readProfiledRunnerOrder, type ProfiledRunnerOrder } from './casework-profile-runners.js';
 import { frontMilling, validateMilling } from './milling.js';
 import type { SceneEdit } from './scene-edits-schema.js';
 import { compileScene } from './scene.js';
@@ -140,30 +141,46 @@ function overlapsPart(part:Pick<Solid,'min'|'max'>, other:Pick<Solid,'min'|'max'
   return part.min.every((point,axis)=>Math.min(part.max[axis],other.max[axis])-Math.max(point,other.min[axis])>.1);
 }
 
-function runnerParts(input:Overlay,scene:Scene,owner:OwnedFront,module:Module) {
+function runnerParts(scene:Scene,owner:OwnedFront,module:Module,order:ProfiledRunnerOrder) {
   const {motion,track,panel}=owner, actual=motion.tracks[track];
   if(actual.type!=='slide')return;
   const ids=new Set(actual.partIds), boxPanels=scene.panels.filter(part=>ids.has(part.id)&&part.id!==panel.id);
   if(!boxPanels.length)return;
   const estimate=localBounds(module,boxPanels),[left,y,z]=estimate.min,[right]=estimate.max;
-  const nominalLength=Math.ceil(Math.hypot(...actual.offset)/50)*50;
-  if(nominalLength<180)return;
-  const series=/\bblum\s+(tandem|тандем|movento|мовенто)(?!\p{L})/iu.exec(input.authored)?.[1];
-  const example:NonNullable<NonNullable<Module['drawerBox']>['runner']>={family:!series?'generic':/movento|мовенто/iu.test(series)?'blum-movento':'blum-tandem',
-    brand:'BLUM',nominalLength,sideStabilizer:false};
-  const trials=[{left,right,y:y-10.5,z,sideThickness:13},...(!series?[{left:left-14,right:right+14,y,z,sideThickness:0}]:[])];
+  const stroke=Math.hypot(...actual.offset);
+  if(!stroke||order.travel!==undefined&&order.travel>stroke+.01)return;
+  const lengths=profiledRunnerLengths(order,module.depth-z,Math.ceil(stroke/50)*50);
+  const trials=[
+    {left,right,y:y-10.5,z,sideThickness:13},
+    ...(order.family==='generic'?[{left:left-14,right:right+14,y,z,sideThickness:0}]:[]),
+  ];
   const frame=worldFrame(module,zero), obstacles=[...scene.panels,...scene.solids??[]];
-  for(const build of trials){
+  for(const nominalLength of lengths)for(const build of trials){
+    if(build.right-build.left<2*build.sideThickness+26 || build.y+1<-.01)continue;
+    const travel=order.travel??Math.min(stroke,nominalLength);
+    const example={family:order.family,brand:'BLUM',nominalLength,sideStabilizer:false};
     const kit:Hardware={groups:[],solids:[]};
     addRunnerPair(kit,module,example,{drawerKey:motion.id+'/',length:nominalLength-4,...build});
     const solids=kit.solids.map(part=>({...movedSolid(part,frame),groupId:namedId(kit.groups[0].id)}));
     // Confirm the mounting lanes against the actual boards before adding any rails.
     const placed=solids.map(part=>geometryBounds(part.geometry,{origin:[part.x,part.y,part.z],rotation:part.rotation}));
-    if(z+nominalLength>module.depth||placed.some(part=>obstacles.some(other=>overlapsPart(part,other))))continue;
+    if(placed.some(part=>obstacles.some(other=>overlapsPart(part,other))))continue;
+    // In the open pose the drawer and intermediate profiles track the same two lanes.
+    // Check the swept translation against stationary panels and fittings.
+    const stationary=obstacles.filter(part=>!ids.has(part.id));
+    const blocked=placed.some((part,i)=>{
+      const fraction=kit.solids[i].id.includes('/moving-')?1:kit.solids[i].id.includes('/intermediate-')?.5:0;
+      if(!fraction)return false;
+      const offset=actual.offset.map(axis=>axis*(travel/stroke)*fraction);
+      const sweep={ min:part.min.map((value,axis)=>value+Math.min(0,offset[axis])) as Vec3,
+        max:part.max.map((value,axis)=>value+Math.max(0,offset[axis])) as Vec3 };
+      return stationary.some(other=>overlapsPart(sweep,other));
+    });
+    if(blocked)continue;
     const label=kit.groups[0];
     const group={id:namedId(label.id),moduleId:module.id,name:label.name,properties:{PERO_HARDWARE_BRAND:'BLUM'}};
     return {group,solids,moving:solids.filter((_,i)=>kit.solids[i].id.includes('/moving-')).map(s=>s.id+'/solid'),
-      intermediate:solids.filter((_,i)=>kit.solids[i].id.includes('/intermediate-')).map(s=>s.id+'/solid')};
+      intermediate:solids.filter((_,i)=>kit.solids[i].id.includes('/intermediate-')).map(s=>s.id+'/solid'),travel,stroke};
   }
 }
 
@@ -179,9 +196,15 @@ export function applyCaseworkFacadeProfile(input:Overlay): {spec:WebSpec;scene:S
   }
   const chosen=chooseFronts(input,scene),edits:SceneEdit[]=[],groups=[...spec.groups??[]],solids=[...spec.solids??[]];
   const motions=new Map((spec.motions??[]).map(motion=>[motion.id,motion]));
-  const attach=(owner:OwnedFront,ids:string[],intermediate:string[]=[])=>{
+  const attach=(owner:OwnedFront,ids:string[],intermediate:string[]=[],travel?:number)=>{
     const motion=motions.get(owner.motion.id)??owner.motion;
-    const tracks=motion.tracks.map((track,index)=>index===owner.track?{...track,partIds:[...track.partIds,...ids]}:track);
+    const tracks=motion.tracks.map((track,index)=>{
+      if(index!==owner.track)return track;
+      const partIds=[...track.partIds,...ids];
+      if(track.type!=='slide'||travel===undefined)return {...track,partIds};
+      const stroke=Math.hypot(...track.offset);
+      return {...track,partIds,offset:track.offset.map(coordinate=>coordinate/stroke*travel) as Vec3};
+    });
     const track=tracks[owner.track];
     if(intermediate.length&&track.type==='slide')tracks.push({...track,partIds:intermediate,offset:track.offset.map(coordinate=>coordinate/2) as Vec3});
     motions.set(motion.id,{...motion,tracks});
@@ -204,19 +227,24 @@ export function applyCaseworkFacadeProfile(input:Overlay): {spec:WebSpec;scene:S
     }
     edits.push({action:'replaceMilling',target,operations});
   }
-  if(/направляющ\p{L}*[^.!?\n]{0,35}\bblum\b/iu.test(authored)){
+  const runnerOrder=readProfiledRunnerOrder(authored);
+  if(runnerOrder){
     const drawers=fronts(scene,ownerIds,'drawer'),signed=profiledRunnerCount(authored);
     if(signed!==undefined&&drawers.length!==signed)invalid('Укажите ящики для '+signed+' комплектов направляющих BLUM.');
     for(const drawer of drawers){
       const ids=new Set(drawer.motion.tracks.flatMap(track=>track.partIds));
       if(scene.solids?.some(part=>ids.has(part.id)&&/направляющ/iu.test(part.name)))continue;
       const module=spec.modules.find(module=>module.id===drawer.panel.moduleId);
-      const kit=module&&runnerParts(input,scene,drawer,module);
-      if(!kit)return invalid('Для '+drawer.panel.name+' уточните монтажную схему или длину направляющих BLUM.');
+      const kit=module&&runnerParts(scene,drawer,module,runnerOrder);
+      if(!kit)return invalid(runnerOrder.length!==undefined?
+        'Направляющие BLUM длиной '+runnerOrder.length+' мм не помещаются в монтажном канале «'+drawer.panel.name+'». Уточните длину или свободную глубину.' :
+        'Для «'+drawer.panel.name+'» нужен свободный монтажный канал направляющих BLUM. Уточните глубину или схему крепления.');
       groups.push(kit.group);
       solids.push(...kit.solids);
-      attach(drawer,kit.moving,kit.intermediate);
+      attach(drawer,kit.moving,kit.intermediate,kit.travel);
+      if(kit.travel<kit.stroke-.01)assumptions.add('Ход выдвижения принят '+Math.round(kit.travel*10)/10+' мм по доступной длине профилей.');
     }
+    if(drawers.length)assumptions.add(profiledRunnerNote(drawers.length));
   }
   assumptions.add('Пояса фрезеровки построены на выбранных фасадах. Глубина и сечение приняты для эскиза.');
   const result=webSpecSchema.parse({...spec,groups,solids,motions:[...motions.values()],assumptions:[...assumptions].slice(0,20),

@@ -100,7 +100,11 @@ export const fastPerceptionSchema = normalized.extend({
         wheels:z.array(z.object({cx:z.number(),cy:z.number(),rx:z.number().positive(),ry:z.number().positive()}).strict()).length(2) }).strict().optional() }).strict().optional(),
     observedClosureBottom: z.number().int().min(0).max(1000).optional(),
     photoFrontAspect: z.number().min(.15).max(10).optional(),
-    drawerPhotoDatums: z.object({ widthPx: z.number().positive(), aboveBottomPx: z.array(z.number().positive()).min(2).max(12) }).strict().optional(),
+    drawerPhotoDatums: z.object({ widthPx: z.number().positive(), aboveBottomPx: z.array(z.number().positive()).min(2).max(12),
+      elevation: z.object({ topPx: z.number().nonnegative().max(40_000), bottomPx: z.number().nonnegative().max(40_000),
+        imageHeightPx: pixelColumn.positive() })
+        .strict().refine(e => e.topPx < e.bottomPx && e.bottomPx < e.imageHeightPx).optional(),
+    }).strict().optional(),
     mounting: normalized.shape.blocks.element.shape.mounting.unwrap().extend({ floorBand: fastBoxSchema.optional() }).optional(),
     frontCorners: frontCornerEvidence.extend({ photoProfile: photoCornerProfile.optional() }).optional(),
     faces: z.array(normalized.shape.blocks.element.shape.faces.element.extend({

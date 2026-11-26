@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { completePhotographicCasework, fitFixedBand, normalizePhotoFacadeLeaves, normalizePhotoOpenings, photographDoorProfiles, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
+import { completePhotographicCasework, fitConnectedFixedBank, fitFixedBand, normalizePhotoFacadeLeaves, normalizePhotoOpenings,
+  photographDoorProfiles, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
 import { drawerTopSketchNote } from '../src/construction-evidence.js';
 import { caseworkObservationNotes, textCaseworkLayout } from '../src/dimension-casework.js';
 import { compileFastCasework } from '../src/fast-casework.js';
@@ -352,6 +353,22 @@ it('дочитывает укороченный разметкой ряд меж
   completePhotographicCasework(occupied,p,'Шкаф по фото.',[fillCard]);
   for(const candidate of [unproved,withMechanism,occupied])
     expect(candidate.blocks[0].faces.find(face=>face.kind==='drawer')?.bbox).toEqual(short);
+});
+
+it('дочитывает границы уже неподвижных полос в неполной визуальной разметке',()=>{
+  const {layout,p}=fixture(), [body]=layout.blocks;
+  const bounds=[540,553,566,580], fixed=bounds.slice(1).map((end,index):typeof body.faces[number]=>
+    ({kind:'fixed',bbox:box(218,bounds[index],360,end)}));
+  body.faces.splice(2,1,...fixed);
+  body.faces.at(-1)!.bbox=box(218,580,360,750);
+  const saved=structuredClone(body), incomplete={...p,data:Buffer.alloc(p.data.length,110)};
+  expect(fitConnectedFixedBank(body,fixed,p,'Неподвижные панели высотой 30 мм.')).toBe(false);
+  expect(fitConnectedFixedBank(body,fixed,incomplete)).toBe(false);
+  expect(body).toEqual(saved);
+  expect(fitConnectedFixedBank(body,fixed,p)).toBe(true);
+  for(const [index,cut] of [579,618,657].entries())
+    expect(Math.abs(fixed[index].bbox[3]*height/1000-cut)).toBeLessThan(4);
+  expect(body.faces.at(-1)!.bbox[1]).toBe(fixed.at(-1)!.bbox[3]);
 });
 
 it('сохраняет геометрию видимых полос при неполном наборе швов и отдельно проверяет торец обувной полки',()=>{

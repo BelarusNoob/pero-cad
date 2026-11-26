@@ -407,11 +407,12 @@ export async function editCaseworkConstruction(
     if(!newImages&&original?.data){
       try{raster=await caseworkTopologyRaster(Buffer.from(original.data,'base64'));}catch{/* Use a scoped visual read if the saved view is unavailable. */}
     }
-    let stage=applyScopedCaseworkTopology(layout,topology,what.pulls,input.text,raster,undefined,approval?.caseworkDoorPair);
+    const sourceEvidence={brief:base.brief,notes:base.notes??[]};
+    let stage=applyScopedCaseworkTopology(layout,topology,what.pulls,input.text,raster,undefined,approval?.caseworkDoorPair,sourceEvidence);
     if(!approval&&('unresolved' in stage||newImages)&&!('unresolved' in stage&&stage.addressed)&&input.images.length){
       const readout=await read();
       const evidence=readout&&alignScopedObservation(layout,readout,!newImages);
-      if(evidence){stage=applyScopedCaseworkTopology(layout,topology,what.pulls,input.text,raster,evidence);observed=true;}
+      if(evidence){stage=applyScopedCaseworkTopology(layout,topology,what.pulls,input.text,raster,evidence,undefined,sourceEvidence);observed=true;}
     }
     if('unresolved' in stage)return {kind:'clarify',execution:observed?'fast-casework':'local-parameters',text:stage.unresolved};
     if(Object.values(stage.targets).every(list=>list.length===0))return {kind:'answer',execution:'local-parameters',

@@ -1,4 +1,5 @@
 import { facadeMilling, type ProfiledFront } from './casework-front-relief.js';
+import { profiledRunnerLengths, profiledRunnerNote, readProfiledRunnerOrder } from './casework-profile-runners.js';
 import { rectangle } from './contours.js';
 import { parametricCornerOpening } from './front-corners.js';
 import { frontMilling as millingOnFront, validateMilling } from './milling.js';
@@ -10,7 +11,6 @@ type Placement = Pick<Module, 'id' | 'name' | 'x' | 'y' | 'z' | 'yaw' | 'width' 
 const mountBrand = /навес\p{L}*[^.!?\n]{0,22}\bcamar\b/iu;
 export const scheduledWallHangers=(authored:string)=>mountBrand.test(authored) &&
   /(?:навес\p{L}*|креплен\p{L}*\s+к\s+стене)[^.!?\n]{0,40}camar|\bcamar\b[^.!?\n]{0,35}навес/iu.test(authored);
-const runnerBrand = /направляющ\p{L}*[^.!?\n]{0,35}\bblum\b/iu;
 const boardBox = /(?:короб\p{L}*|внутренн\p{L}*\s+ящик)\p{L}*[^.!?\n]{0,36}(?<!\p{L})лдсп(?!\p{L})/iu;
 const noPull = /(?:без\s+(?:(?:накладн|выступающ)\p{L}*\s+)?ручек|ручк\p{L}*\s+не\s+(?:нужн|стави|предусматр))/iu;
 const handleMaterials = { brass: 'metal-brass', steel: 'metal-stainless', black: 'metal-aluminum-graphite',
@@ -118,15 +118,22 @@ export function buildProfiledCabinet(body: Placement, profile: ProfiledFront, st
   }
   // A technical schedule can explicitly supply wall hangers even when the photograph hides them.
   const cam = isWall && scheduledWallHangers(authored);
-  const blum = drawers > 0 && runnerBrand.test(authored);
-  const nominalLength = Math.floor((body.depth - thickness - material(stock.back ?? 'back-hdf').thickness - 17) / 50) * 50;
+  const order = drawers ? readProfiledRunnerOrder(authored) : undefined;
+  const depthBehindFront = body.depth - thickness - material(stock.back ?? 'back-hdf').thickness;
+  const nominalLength = order && profiledRunnerLengths(order,depthBehindFront-3,
+    Math.max(180,Math.floor((depthBehindFront-17)/50)*50))[0];
+  if(order&&nominalLength===undefined)throw modelError('MODEL_INVALID',body.name+
+    ' — для направляющих BLUM доступно '+Math.max(0,Math.floor(depthBehindFront-3))+
+    ' мм монтажной длины. Уточните длину комплекта или глубину корпуса.');
   const boxMaterial = profiledDrawerStock(authored);
-  const runner = blum && nominalLength >= 180 ? { family: 'generic', brand: 'BLUM', nominalLength } as const : undefined;
+  const runner = order && nominalLength!==undefined ?
+    { family:order.family, brand:'BLUM', nominalLength, ...(order.travel!==undefined&&{travel:order.travel}) } : undefined;
   assumptions.add('Количество и расположение замкнутых поясов определены по виду фасада. Глубина и сечение фрезеровки приняты для эскиза.');
   if (cam) assumptions.add('Навесы CAMAR указаны в ТЗ. В эскизе показана компоновка типовых навесов; серию и присадку согласуют отдельно.');
-  if (blum) {
-    const qty=profiledRunnerCount(authored)??drawers, noun=qty%10===1&&qty%100!==11?'комплект':qty%10>=2&&qty%10<=4&&!(qty%100>=12&&qty%100<=14)?'комплекта':'комплектов';
-    assumptions.add('По ТЗ — '+qty+' '+noun+' направляющих BLUM. В модели показаны типовые профили; серия, артикул и присадка требуют выбора.');
+  if (runner) {
+    const specified=profiledRunnerCount(authored);
+    if(specified!==undefined&&specified!==drawers)throw modelError('MODEL_INVALID','Уточните число ящиков для '+specified+' комплектов направляющих BLUM.');
+    assumptions.add(profiledRunnerNote(drawers));
   }
   const spec = webSpecSchema.parse({ version: 1, name: body.name, panels: [], assumptions: [...assumptions].slice(0,20), modules: [{
     id: body.id, name: body.name, x: body.x, y: body.y, z: body.z, yaw: body.yaw,

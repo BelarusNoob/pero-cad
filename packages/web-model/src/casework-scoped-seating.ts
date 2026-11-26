@@ -8,6 +8,7 @@ type Box = {min:Vec3;max:Vec3};
 type Frame = Pick<Module,'id'|'x'|'y'|'z'|'yaw'|'depth'|'frontClearance'>;
 type SeatInput = {
   spec:WebSpec; saved:Scene; body:Frame; removed:ReadonlySet<string>; added:ReadonlySet<string>; wholeMotions:ReadonlySet<string>;
+  revisedFinish?:ReadonlySet<string>;
 };
 const EPS=.035;
 const round=(n:number)=>Math.round(n*1000)/1000;
@@ -144,7 +145,7 @@ function translateNewFront(spec:WebSpec,id:string,delta:Vec3,wholeMotions:Readon
   }
 }
 
-export function seatScopedCasework({spec,saved,body,removed,added,wholeMotions}:SeatInput):Scene {
+export function seatScopedCasework({spec,saved,body,removed,added,wholeMotions,revisedFinish}:SeatInput):Scene {
   const projected=projections(body), old=saved.panels.filter(p=>p.moduleId===body.id).map(panel=>({panel,box:projected.read(panel)}));
   const retained=old.filter(p=>!removed.has(p.panel.id));
   const materials=new Map(saved.materials.map(m=>[m.id,m]));
@@ -158,12 +159,13 @@ export function seatScopedCasework({spec,saved,body,removed,added,wholeMotions}:
     const isFront=frontFace(face,box,body);
     if(!surface||!isFront&&!horizontal(face))continue;
     const donor=finishedDonor(proposed,old.filter(o=>isFront?frontFace(o.panel,o.box,body):horizontal(o.panel)),removed,isFront);
-    if(donor)copyStock(spec,surface,donor.panel,materials,isFront);
+    const stockChanged=revisedFinish?.has(face.id);
+    if(donor&&!stockChanged)copyStock(spec,surface,donor.panel,materials,isFront);
     if(isFront){
       const seated=copy(box);
       if(donor){
         seated.min[2]=donor.box.min[2];
-        seated.max[2]=seated.min[2]+span(donor.box,2);
+        seated.max[2]=seated.min[2]+span(stockChanged?box:donor.box,2);
       }
       const placed=projected.write(seated);
       const hit=retained.find(o=>intersectsPanelStock(placed,o.panel));

@@ -6,6 +6,10 @@ import { compileFastCasework } from '../src/fast-casework.js';
 import type { FastPerception } from '../src/fast-perception.js';
 import { declaredCatalogStock, normalizeDeclaredArticles } from '../src/fast-stock.js';
 import { makeGlb } from '../src/glb.js';
+import { readCaseworkTopologyFeedback } from '../src/casework-feedback.js';
+import { caseworkTopologyRaster } from '../src/fast-appearance-topology.js';
+import { applyScopedCaseworkTopology } from '../src/casework-topology-edit.js';
+import { mergeCaseworkEdit, summarizeCaseworkEdit } from '../src/casework-edit-scope.js';
 import type { SourceNote } from '../src/reference-context.js';
 import { compileScene } from '../src/scene.js';
 import { material } from '../src/spec.js';
@@ -146,6 +150,34 @@ describe('раздельные фактуры по технической кар
     const scene=compileScene(spec);
     expect(scene.panels.filter(panel=>panel.role==='front').every(panel=>panel.materialId===faceStock)).toBe(true);
     expect(scene.materials.find(stock=>stock.id===faceStock)?.roughness).toBe(.86);
+  });
+
+  it('исправляет отделку уже неподвижных полос по исходнику, сохраняя задник и дверцы прежней редакции',async()=>{
+    const frozen=structuredClone(base);
+    const [block]=frozen.blocks;
+    for(const face of block.faces.filter(face=>face.kind==='fixed'))face.finish=faceStock;
+    const source={layout:frozen,brief,notes:[card]};
+    const {spec:current}=compileFastCasework(source);
+    const previousScene=JSON.parse(JSON.stringify(compileScene(current)));
+    const raster=await caseworkTopologyRaster(await surfaceImage(false,true,true));
+    const text='3 ящика которые ты сделал - не соответствуют референсу, это глухие панели.';
+    const result=applyScopedCaseworkTopology(frozen,readCaseworkTopologyFeedback(text),false,text,raster,undefined,undefined,source);
+    if('unresolved' in result)throw Error(result.unresolved);
+    expect(result.targets.fronts).toMatchObject([{from:'fixed',to:'fixed',count:3,reviewedFixedBank:'finish'}]);
+    const candidate=compileFastCasework({...source,layout:result.layout});
+    const spec=mergeCaseworkEdit({beforeSpec:current,candidateSpec:candidate.spec,beforeLayout:frozen,
+      afterLayout:result.layout,targets:result.targets,beforeScene:previousScene});
+    const next=JSON.parse(JSON.stringify(compileScene(spec)));
+    expect(summarizeCaseworkEdit(previousScene,next,result.targets,text)).toContain('Отделка неподвижных полос');
+    const stock=(part:{materialId:string})=>next.materials.find((item:{id:string})=>item.id===part.materialId);
+    const band=next.panels.filter((part:{name:string})=>part.name.startsWith('Неподвижная отделочная панель'));
+    expect(band).toHaveLength(3);
+    expect(band.every((part:{materialId:string})=>(stock(part)?.baseMaterialId??part.materialId)===carcassStock)).toBe(true);
+    const other=(part:{name:string})=>!part.name.startsWith('Неподвижная отделочная панель');
+    expect(next.panels.filter(other).sort((a:{id:string},b:{id:string})=>a.id.localeCompare(b.id))).toEqual(
+      previousScene.panels.filter(other).sort((a:{id:string},b:{id:string})=>a.id.localeCompare(b.id)));
+    expect(next.solids).toEqual(previousScene.solids);
+    expect(next.motions).toEqual(previousScene.motions);
   });
 
   it('соблюдает адресную отделку по заданию и отличает её от предположений визуальной карточки',async()=>{
