@@ -1,8 +1,10 @@
 import {afterEach,expect,it,vi} from 'vitest';
+import sharp from 'sharp';
 import {readCasterCloseup} from '../src/caster-closeup.js';
 import {designWebFurniture} from '../src/design-web-furniture.js';
 import {needsCaseworkSource} from '../src/casework-construction-edit.js';
 import {addPhotoCasters} from '../src/photo-casters.js';
+import {groupCasterPhotos} from '../src/caster-photo-sources.js';
 import {compileScene} from '../src/scene.js';
 import {webSpecSchema} from '../src/spec.js';
 import {makeGlb} from '../src/glb.js';
@@ -70,4 +72,58 @@ it('запрашивает именно новый источник детали
   const result=await designWebFurniture({...request,images:request.images.slice(0,2)});
   expect(result).toMatchObject({kind:'clarify',text:expect.stringContaining('крупный план одной роликовой опоры')});
   expect(readCasterCloseup).not.toHaveBeenCalled();
+});
+
+it('ставит квадратную площадку с четырьмя заводскими отверстиями по подписанным размерам',async()=>{
+  const request=input();
+  const profile={diameterMm:51,axleSpanMm:46,treadWidthMm:33,trailMm:13,plateWidthMm:34,hoodOuterRadiusMm:29,
+    coverInsetMm:3,cap:{radiusMm:21,projectionMm:1.6}};
+  vi.mocked(readCasterCloseup).mockResolvedValue({profile,views:1});
+  const result=await designWebFurniture({...request,text:text+
+    ' Карточка опоры: площадка 40×40 мм, шаг отверстий 29 мм, диаметр отверстий 4,5 мм.'});
+  expect(result.kind).toBe('propose');
+  if(result.kind!=='propose')return;
+  expect(result.caseworkSource?.casterRevision?.measured.profile).toMatchObject({plateWidthMm:40,plateHoles:{pitchMm:29,diameterMm:4.5}});
+  const scene=compileScene(result.spec);
+  expect(scene.panels).toEqual(request.previousScene!.panels);
+  const plates=scene.solids!.filter(part=>part.name==='Монтажная пластина роликовой опоры');
+  expect(plates).toHaveLength(4);
+  for(const part of plates){
+    expect(part.geometry.kind).toBe('extrusion');
+    if(part.geometry.kind==='extrusion')expect(part.geometry.contours.slice(1)).toHaveLength(4);
+  }
+  verifyGlbParts(makeGlb(scene),scene);
+  if(hasB3dExporter)verifyB3dParts(exportB3dBytesForTest(scene),scene);
+});
+
+it('берёт полноразмерный дубль и сохраняет в группе подпись каждого исходника',async()=>{
+  const picture=(opened:boolean)=>sharp(Buffer.from(`<svg width="400" height="320">
+    <rect width="400" height="320" fill="#bbb"/><rect x="106" y="28" width="168" height="239" fill="#eee"/>
+    <rect x="110" y="${opened?78:114}" width="140" height="72" fill="#182222"/>
+    <circle cx="125" cy="270" r="17" fill="#202020"/><circle cx="249" cy="270" r="17" fill="#181818"/>
+  </svg>`)).jpeg({quality:91}).toBuffer();
+  const full=await picture(false), different=await picture(true);
+  const preview=await sharp(full).resize(200,160).jpeg({quality:86}).toBuffer();
+  const payload=[preview,full,different,full].map((buffer,index)=>({mimeType:'image/jpeg',data:buffer.toString('base64'),
+    source:index===0?'project' as const:'current' as const}));
+  const groups=await groupCasterPhotos(payload,new Set([1]),new Set([2,3,4]));
+  expect(groups.map(group=>({preferred:group.preferred.index,inputs:group.members.map(source=>source.index)}))).toEqual([
+    {preferred:2,inputs:[1,2,4]},{preferred:3,inputs:[3]},
+  ]);
+});
+
+it('проверяет все четыре крупные фотографии, выбирает более подтверждённую и сообщает о конфликте геометрии',async()=>{
+  const request=input(),current=request.images[2];
+  request.images=[...request.images.slice(0,2),...[1,2,3,4].map(n=>({...current,data:Buffer.from('macro-'+n).toString('base64')}))];
+  const profile={diameterMm:53,axleSpanMm:45,treadWidthMm:32,trailMm:14,plateWidthMm:38,hoodOuterRadiusMm:31,
+    coverInsetMm:3.4,cap:{radiusMm:22,projectionMm:1.6}};
+  const run=vi.mocked(readCasterCloseup);
+  run.mockImplementation(async bytes=>({profile:{...profile,diameterMm:bytes.toString()==='macro-4'?55:53},views:bytes.toString()==='macro-4'?3:1}));
+  const result=await designWebFurniture(request);
+  expect(run).toHaveBeenCalledTimes(4);
+  expect(result.kind).toBe('propose');
+  if(result.kind==='propose')expect(result.caseworkSource?.casterRevision?.measured.profile.diameterMm).toBe(55);
+  run.mockImplementation(async bytes=>({profile:{...profile,diameterMm:bytes.toString()==='macro-4'?69:53},views:1}));
+  const conflict=await designWebFurniture(request);
+  expect(conflict).toMatchObject({kind:'clarify',text:expect.stringContaining('разные конструкции роликов')});
 });

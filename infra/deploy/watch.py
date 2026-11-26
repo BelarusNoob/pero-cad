@@ -762,7 +762,10 @@ class Watcher:
         corpus = hashlib.sha256(manifest_path.read_bytes()).hexdigest() if manifest_path.is_file() else None
         credentials_changed = not accepted or accepted.get("fingerprint") != config
         same = accepted and accepted["manifestDigest"] == candidate["manifestDigest"]
-        corpus_changed = accepted and accepted.get("referenceManifestSha256") and accepted["referenceManifestSha256"] != corpus
+        # Upgrade a legacy installation with no stored corpus on its next actual deployment.
+        # Swapping in the new operator alone must not put the old release into maintenance.
+        prior_corpus = accepted and accepted.get("referenceManifestSha256")
+        corpus_changed = accepted and prior_corpus != corpus and (prior_corpus is not None or not same)
         if same and not credentials_changed and not corpus_changed and not full and not force_retry:
             return "The stable release is already accepted."
         failed = self.state.get("failed", {})

@@ -11,7 +11,7 @@ const observation:Extract<PhotoDimensionPerception,{kind:'cabinet'}>={
   productEdges:[{axis:'height',from:[305,26],to:[305,590],image:1,projection:'front-parallel',valueMm:2100,quote:'2100 мм'}],
 };
 
-async function picture(showCabinet=true,left=0){
+async function picture(showCabinet=true,left=0,roomLines=false){
   const bytes=Buffer.alloc(size.width*size.height*3,230);
   const fill=(x0:number,y0:number,x1:number,y1:number,color:number)=>{
     for(let y=y0;y<y1;y++)bytes.fill(color,3*(y*size.width+x0),3*(y*size.width+x1));
@@ -20,6 +20,11 @@ async function picture(showCabinet=true,left=0){
     fill(left,25,330,555,165);
     fill(154,25,157,555,85);
     fill(left,160,330,163,92);
+    if(roomLines){
+      fill(0,25,left,28,105);
+      fill(0,160,left,163,92);
+      fill(0,553,left,555,120);
+    }
   }
   // A line in the floor covering continues beyond the cabinet.
   fill(0,589,480,591,110);
@@ -55,8 +60,8 @@ it.each([false,true])('reads a visible cropped flank without absorbing a real ma
     frame.overview.quad=[b,a,d,c].map(([x,y])=>[reflect(x),y]) as typeof frame.overview.quad;
     for(const face of frame.cabinet!.faces){const [l,t,r,b]=face.bbox;face.bbox=[reflect(r),t,reflect(l),b];}
   }
-  const image=async (show:boolean,left=0)=>{
-    const bytes=await picture(show,left);
+  const image=async (show:boolean,left=0,roomLines=false)=>{
+    const bytes=await picture(show,left,roomLines);
     return mirrored?sharp(bytes).flop().png().toBuffer():bytes;
   };
   const useful=await calibrateCabinetPhoto(frame,await image(true),size);
@@ -64,6 +69,8 @@ it.each([false,true])('reads a visible cropped flank without absorbing a real ma
   expect(useful.overview.quad[mirrored?1:0][0]).toBe(mirrored?size.width-1:0);
   const detached=await calibrateCabinetPhoto(frame,await image(true,18),size);
   expect(detached.overview.framing).toBe('full');
+  const wall=await calibrateCabinetPhoto(frame,await image(true,18,true),size);
+  expect(wall.overview.framing).toBe('full');
   const blank=await calibrateCabinetPhoto(frame,await image(false),size);
   expect(blank.overview.framing).toBe('full');
 });

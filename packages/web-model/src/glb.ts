@@ -1,7 +1,7 @@
 import { ShapeUtils, Vector2 } from 'three';
 import { getTextureAsset } from './texture-library.js';
 import { milledTriangles, type LocalTriangle } from './machining-mesh.js';
-import { axes, flatPoint, rectangle, sample } from './contours.js';
+import { axes, flatPoint, rectangle, sample, sampleAtSag } from './contours.js';
 import type { Frame, Material, Scene, ScenePanel, Solid, Vec2, Vec3 } from './spec.js';
 
 type MeshData = { pos: number[]; norm: number[] };
@@ -226,11 +226,13 @@ function solidMesh(s: Solid): MeshData {
     });
   const mesh: MeshData = { pos: [], norm: [] };
   if (g.kind === 'turned') {
-    const meridian = winding(sample(g.profile), true);
+    // A rotated curved meridian can lose precision in both sampling steps.
+    const sagMm = 0.045;
+    const meridian = winding(sampleAtSag(g.profile,sagMm), true);
     const radius = Math.max(...meridian.map(([r]) => r));
     const divisions = Math.max(
       20,
-      Math.ceil(Math.PI / Math.acos(1 - Math.min(0.1, radius / 8) / radius)),
+      Math.ceil(Math.PI / Math.acos(1 - Math.min(sagMm, radius / 8) / radius)),
     );
     const at = (phi: number, [r, z]: Vec2) =>
       position(s.frame, Math.cos(phi) * r, Math.sin(phi) * r, z);

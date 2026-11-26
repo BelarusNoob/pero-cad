@@ -7,6 +7,7 @@ import { photoCaseworkHardware } from './fast-casework-hardware.js';
 import type { SourceNote } from './reference-context.js';
 import { verifiedReferenceCounts } from './reference-intent.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
+import { discardDisplacedProjectingPulls, observesPullOnFace } from './casework-pull-localization.js';
 
 type Cabinet = Extract<PhotoDimensionPerception, { kind: 'cabinet' }>;
 type Body = NonNullable<Cabinet['cabinet']>;
@@ -286,15 +287,18 @@ export function applyConstructionReview(previous: Cabinet, next: PhotoDimensionP
   let hypotheticalPull = false;
   let hypotheticalMeetingEdge = false;
   if (revised && has('pulls')) {
+    discardDisplacedProjectingPulls(cabinet.faces);
     for (const face of cabinet.faces) {
       if (certainPull(face)) continue;
       const found = matchFace(face, revised.faces);
-      if (found && certainPull(found)) face.pull = found.pull;
+      const grip=found?.pull;
+      if (found && certainPull(found) && grip && (grip.kind==='push' || grip.bbox&&observesPullOnFace(face.bbox,grip.bbox))) face.pull = grip;
       else {
         const top = measuredTopOfDrawer(face, revised.faces);
         if (top) face.pull = top;
       }
     }
+    discardDisplacedProjectingPulls(cabinet.faces);
     hypotheticalPull = repeatTopHypothesis(cabinet);
     hypotheticalMeetingEdge = meetingEdgeHypothesis(cabinet, revised, brief);
   }

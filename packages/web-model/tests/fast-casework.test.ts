@@ -10,6 +10,51 @@ import { actualInventory } from '../src/storage-inventory.js';
 import { storageOrder } from '../src/storage-order.js';
 
 const source: FastPerception['sources'] = [{ image: 1, role: 'drawing' }];
+it('проверяет сохранённые фото-ручки до сборки и не растягивает нижний захват на верхнюю дверцу',()=>{
+  const lower:[number,number,number,number]=[475,620,490,940];
+  const layout:FastPerception={visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{
+    id:'stack',kind:'cabinet',bbox:[80,80,920,950],dimensions:{widthMm:1000,heightMm:2000,depthMm:460},faces:[
+      {kind:'door',bbox:[80,310,500,950],finish:'front-white',pull:{kind:'bar',form:'projecting',sameFinish:true,bbox:lower,evidence:'visual'}},
+      {kind:'door',bbox:[80,80,500,310],finish:'front-graphite',pull:{kind:'bar',form:'projecting',bbox:lower,evidence:'visual'}},
+      {kind:'door',bbox:[500,80,920,950],finish:'front-white'},
+    ]}]};
+  const {scene}=compileWebModel(compileFastCasework({layout,brief:'Сделай шкаф по фото.'}).spec);
+  expect(scene.panels.filter(part=>part.role==='front')).toHaveLength(3);
+  const pulls=scene.solids?.filter(part=>part.role==='handle')??[];
+  expect(pulls).toHaveLength(1);
+  const owner=scene.panels.find(part=>part.groupId===pulls[0].groupId&&part.role==='front');
+  expect(owner?.max[1]).toBeLessThan(1600);
+  expect(owner?.materialId).not.toBe('front-graphite');
+  expect(pulls[0].name).toBe('Профильная ручка в тон фасада');
+});
+
+it('для двух створок в общем пролёте монтирует ручку на её створку и допускает явно указанный комплект',()=>{
+  const layout:FastPerception={visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{
+    id:'cabinet',kind:'cabinet',bbox:[80,80,920,950],dimensions:{widthMm:860,heightMm:1980,depthMm:510},faces:[
+      {kind:'door',bbox:[80,80,920,950],count:2,repeat:'x',finish:'front-graphite',
+        pull:{kind:'bar',form:'projecting',sameFinish:true,bbox:[502,512,518,781],evidence:'visual'}},
+    ]}]};
+  const brief='Шкаф по фото, две распашные двери в общем проёме и без вертикальной перегородки.';
+  const make=(text:string)=>compileWebModel(compileFastCasework({layout,brief:text}).spec).scene;
+  const scene=make(brief), fronts=scene.panels.filter(part=>part.role==='front').sort((a,b)=>a.min[0]-b.min[0]);
+  expect(fronts).toHaveLength(2);
+  expect(scene.panels.filter(part=>part.role==='partition')).toHaveLength(0);
+  const pull=scene.solids?.filter(part=>part.role==='handle')??[];
+  expect(pull).toHaveLength(1);
+  expect(pull[0].groupId).toBe(fronts[1].groupId);
+  const explicit=make(brief.slice(0,-1)+', на обеих створках одинаковые накладные ручки.');
+  expect(explicit.panels.filter(part=>part.role==='front')).toEqual(scene.panels.filter(part=>part.role==='front'));
+  expect(explicit.solids?.filter(part=>part.role==='handle')).toHaveLength(2);
+  layout.blocks[0].faces[0].pull!.bbox=[492,512,508,781];
+  expect(make(brief).solids?.filter(part=>part.role==='handle')??[]).toHaveLength(0);
+  const face=layout.blocks[0].faces[0];
+  layout.blocks[0].faces=[{...face,count:undefined,repeat:undefined,bbox:[80,80,500,950],pull:{...face.pull!,bbox:[480,622,498,843]}},
+    {...face,count:undefined,repeat:undefined,bbox:[500,80,920,950],pull:{...face.pull!,bbox:[502,512,518,781]}}];
+  const observed=make(brief),individual=observed.solids?.filter(part=>part.role==='handle')??[];
+  expect(new Set(individual.map(part=>part.groupId)).size).toBe(2);
+  expect(new Set(individual.map(part=>part.max[1]-part.min[1])).size).toBe(2);
+  expect(observed.panels.filter(part=>part.role==='partition')).toHaveLength(0);
+});
 it('запрашивает уточнение разметки, если модель пропустила явно указанную настенную панель', () => {
   const layout: FastPerception = { visualImage: 1, sources: source,
     blocks: [{ id: 'simple', kind: 'cabinet', bbox: [80, 90, 800, 940],
@@ -50,6 +95,19 @@ const view: FastCaseworkView = { image: 1, bounds: { left: 12, top: 30, right: 3
 };
 
 describe('Детерминированная сборка по распознанным фасадам и чертежу', () => {
+  it('проверяет число реек по видимым периодам и сохраняет прямо указанное количество',()=>{
+    const input=structuredClone(layout), panel=input.accessories.find(item=>item.kind==='slats')!;
+    Object.assign(panel,{count:2,slatWidthMm:12,slatPitchMm:25,slatMinimumCount:9});
+    const physical=(brief:string)=>{
+      const {spec}=compileFastCasework({layout:input,views:[view],brief,notes:[card]});
+      const {scene}=compileWebModel(spec);
+      return scene.panels.filter(part=>/Рейка \d+$/u.test(part.name));
+    };
+    const observed=physical('Собери по фото и чертежу.');
+    expect(observed.length).toBeGreaterThanOrEqual(9);
+    expect(observed[1].min[0]-observed[0].min[0]).toBeCloseTo(25);
+    expect(physical('Установи 8 реек.')).toHaveLength(8);
+  });
   it('сохраняет наружный размер, вложенные числовые проёмы, материал и подвижные закрытия', () => {
     const { spec, checks, unresolved } = compileFastCasework({ layout, views: [{ ...view, unresolved: ['Одна подпись неразборчива.'] }],
       brief: 'Фасады и отделения по чертежу.', notes: [card] });

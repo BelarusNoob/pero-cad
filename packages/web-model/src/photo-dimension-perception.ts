@@ -5,6 +5,7 @@ import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { isProviderError } from './model-limit.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import { refinePartitionPhotoEvidence } from './photo-partition-evidence.js';
+import { markObservedTonalProfiles } from './casework-pull-localization.js';
 import type { WebTurnInput } from './planner.js';
 import { imageContent, type SourceNote } from './reference-context.js';
 import { selectsLowerDrawerBank, shouldReadDrawerBank } from './casework-drawer-bank.js';
@@ -513,6 +514,7 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
           accepted(evidence.pocket.shape.basis, item.evidence) });
       return part ? [part] : [];
     });
+    if(roles.get(overview.image)==='appearance')markObservedTonalProfiles(faces);
     return { ...result, cabinet: { faces, accessories, frontCorners, mounting, ...(pockets.length && { pockets }) } };
   }
   return result;

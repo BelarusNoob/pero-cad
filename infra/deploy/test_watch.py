@@ -225,6 +225,34 @@ class WatchTests(unittest.TestCase):
         self.watcher().run(force_retry=True)
         self.assertIn(("accept", "b", "mini"), self.runtime.events)
 
+    def test_new_reference_corpus_is_checked_on_the_same_release_digest(self):
+        folder = self.root / "state/reference-suite"
+        folder.mkdir()
+        manifest = folder / "manifest.json"
+        manifest.write_text('{"version":1,"cases":["first"]}')
+        self.watcher().run()
+        previous = self.watcher().state["accepted"]["referenceManifestSha256"]
+        self.runtime.events.clear()
+        manifest.write_text('{"version":1,"cases":["first","new-original"]}')
+        self.watcher().run()
+        self.assertIn(("accept", "a", "public"), self.runtime.events)
+        self.assertNotEqual(self.watcher().state["accepted"]["referenceManifestSha256"], previous)
+        self.runtime.events.clear()
+        self.watcher().run()
+        self.assertEqual(self.runtime.events, [])
+
+    def test_legacy_release_waits_until_a_new_image_to_accept_the_first_corpus(self):
+        self.watcher().run()
+        directory=self.root / "state/reference-suite"
+        directory.mkdir()
+        (directory / "manifest.json").write_text('{"version":1,"cases":["historical"]}')
+        self.runtime.events.clear()
+        self.watcher().run()
+        self.assertEqual(self.runtime.events, [])
+        self.registry.data=release("b")
+        self.watcher().run()
+        self.assertIn(("accept", "b", "public"), self.runtime.events)
+
     def test_first_failure_stops_only_the_candidate(self):
         self.runtime.fail_qa = True
         with self.assertRaises(ReleaseError):

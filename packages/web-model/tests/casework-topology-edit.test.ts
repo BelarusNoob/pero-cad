@@ -126,6 +126,28 @@ it('уточняет адрес неполной команды, не превр
   expect(old.blocks[0].faces.filter(part=>part.kind==='open')).toHaveLength(4);
 });
 
+it('удаляет ложное крепление с верхней дверцы, когда остальные пункты уже отражены на исходном виде',()=>{
+  const stored=source(),[block]=stored.blocks;
+  const first=block.faces[0],second=block.faces[1],upper=block.faces[2];
+  const pair=(bbox:[number,number,number,number])=>({kind:'bar' as const,form:'projecting' as const,sameFinish:true,evidence:'visual' as const,bbox});
+  first.pull=pair([302,649,310,968]);second.pull=pair([310,649,318,968]);
+  upper.kind='door';upper.finish='front-graphite';upper.pull={kind:'bar',form:'projecting',evidence:'visual',bbox:[298,650,320,970]};
+  for(const face of block.faces.filter(f=>f.kind==='drawer')){face.kind='fixed';face.finish='board-oak';}
+  for(const hook of stored.accessories.filter(a=>a.kind==='hooks')){hook.kind='light';hook.fixture='round-flush';}
+  stored.accessories=stored.accessories.filter(item=>item.id!=='old-wide-light');
+  stored.accessories.find(a=>a.id==='shoe-old')!.use='shoe';
+  const raster:TopologyRaster={width:960,height:960,data:Buffer.alloc(960*960*3,171)};
+  const demand=readCaseworkTopologyFeedback(feedback);
+  const result=applyScopedCaseworkTopology(stored,demand,true,feedback,raster);
+  if(!('layout' in result))throw Error(result.unresolved);
+  expect(result.targets).toEqual({fronts:[],fixtures:[],pulls:[upper.bbox],shoe:[]});
+  const after=result.layout.blocks[0].faces;
+  expect(after[2]).toEqual({kind:'door',bbox:upper.bbox,finish:'front-graphite'});
+  expect(after.slice(0,2)).toEqual([first,second]);
+  expect(result.layout.accessories).toEqual(stored.accessories);
+  expect(upper.pull).toBeDefined();
+});
+
 it('привязывает новую ручку только к указанной верхней левой створке в составной правке',()=>{
   const old=source(), [block]=old.blocks;
   const left={...block.faces[0],bbox:[70,35,310,230] as typeof block.bbox};

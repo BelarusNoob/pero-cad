@@ -531,3 +531,20 @@ it('не принимает обычную обвязку или радиус н
     measured: [], layout: [], appearance: [], uncertainty: [] });
   expect(asCaseworkPhotoObservation(framedDrawerPhoto([positive]), sizes, '', signed.notes)?.blocks[0].frontCorners?.kind).toBe('face-only');
 });
+it('привязывает повторно прочитанную ручку к высоте её створки, даже если рядом есть вложенный верхний фасад',()=>{
+  const sizes=[{width:1200,height:1600}];
+  const base={kind:'cabinet',subject:'Шкаф',sources:[{image:1,role:'appearance'}],
+    overview:{image:1,pose:'front',framing:'full',quad:[[100,50],[920,50],[920,1500],[100,1500]]},
+    cabinet:{faces:[{kind:'door',bbox:[105,55,480,1500],finish:'front-white'},
+      {kind:'door',bbox:[105,55,480,400],finish:'front-graphite'},
+      {kind:'door',bbox:[484,55,915,400],finish:'front-white'}]}};
+  const photo=readPhotoDimensions({role:'assistant',content:JSON.stringify(base)},sizes,'json');
+  if(photo.kind!=='cabinet'||!photo.cabinet)throw Error('Отклонён исходный вид.');
+  const bar={kind:'bar' as const,form:'projecting' as const,bbox:[110,900,126,1300] as [number,number,number,number]};
+  const confirmed=structuredClone(photo);
+  if(!confirmed.cabinet)throw Error('Отклонены детали вида.');
+  confirmed.cabinet.faces=[{...confirmed.cabinet.faces[0],pull:bar}];
+  const checked=applyConstructionReview(photo,confirmed,{features:['pulls'],message:'Проверить ручку',regions:[]},'Шкаф по фото.');
+  expect(checked.cabinet?.faces.map(face=>face.pull)).toEqual([bar,undefined,undefined]);
+  expect(checked.cabinet?.faces.map(face=>face.finish)).toEqual(['front-white','front-graphite','front-white']);
+});

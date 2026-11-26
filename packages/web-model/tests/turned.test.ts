@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { arc, line } from '../src/contours.js';
+import { makeGlb } from '../src/glb.js';
+import { readGlbTriangles } from '../src/glb-artifact.js';
 import { compileScene } from '../src/scene.js';
 import { webSpecSchema, type Frame, type Segment, type Vec2, type Vec3 } from '../src/spec.js';
 
@@ -64,6 +66,17 @@ describe('Свободный токарный профиль', () => {
     for (let i = 0; i < 3; i++) {
       expect(scene.bounds.min[i]).toBeCloseTo(origin[i] - r, 9);
       expect(scene.bounds.max[i]).toBeCloseTo(origin[i] + r, 9);
+    }
+  });
+
+  it('оставляет фактические координаты повёрнутого свободного профиля в пределах 0,1 мм от нативного тела',()=>{
+    const profile=[arc([0,-33],[0,33],[0,0]),line([0,33],[0,-33])];
+    const scene=turned(profile,[90,52,-71],rotation);
+    const points=Array.from(readGlbTriangles(makeGlb(scene),scene)).flatMap(part=>part.triangle);
+    for(const axis of [0,1,2]){
+      const values=points.map(p=>p[axis]);
+      expect(Math.abs(Math.min(...values)-scene.bounds.min[axis])).toBeLessThan(.1);
+      expect(Math.abs(Math.max(...values)-scene.bounds.max[axis])).toBeLessThan(.1);
     }
   });
 

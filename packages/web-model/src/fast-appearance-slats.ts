@@ -9,9 +9,9 @@ type Span = [number, number];
 type Raster = { data: Buffer; width: number; height: number };
 type View = Pick<DimensionedView, 'bounds' | 'widthMm' | 'heightMm'> & { image?: number };
 type SlatGeometry = { slatPitchMm: number; slatWidthMm: number };
-type SlatMeasurement = SlatGeometry & { pitchPx: number; widthPx: number; bands: number };
+type SlatMeasurement = SlatGeometry & { pitchPx: number; widthPx: number; bands: number; minimumCount:number };
 type Strip = { x: number; y: number; profile: number[]; pitch: number; correlation: number };
-type Fold = { fraction: number; phase: number };
+type Fold = { fraction: number; phase: number; cycles:number };
 type Accessory = FastPerception['accessories'][number];
 type Block = FastPerception['blocks'][number];
 type Chroma = [number, number];
@@ -213,7 +213,7 @@ function foldedFace(strip: Strip, pitch: number): Fold | undefined {
     return (threshold - a) / (b - a);
   };
   const rise = from - 1 + cross(from - 1, from), fall = to - cross(to, to - 1);
-  return { fraction: (fall - rise) / bins, phase: ((rise + fall) / 2) % bins / bins * 2 * Math.PI };
+  return { fraction: (fall - rise) / bins, phase: ((rise + fall) / 2) % bins / bins * 2 * Math.PI, cycles };
 }
 
 /** Measures the visible light face of recurring ribs, without a projection/depth estimate. */
@@ -250,7 +250,7 @@ export function measureSlatAppearance(raster: Raster, area: Box, occluders: Box[
   const width = pitch * percentile(fractions, .5);
   if (width < 1.5 || pitch - width < 1.5) return;
   return { slatPitchMm: round(pitch * mmPerPixel), slatWidthMm: round(width * mmPerPixel),
-    pitchPx: pitch, widthPx: width, bands: folded.length };
+    pitchPx: pitch, widthPx: width, bands: folded.length, minimumCount:Math.max(...folded.map(strip=>strip.cycles)) };
 }
 
 function stockChroma(id: string | undefined) {
@@ -308,7 +308,7 @@ export function refineSlatAppearance(layout: FastPerception, raster: Raster, vie
     const measured = scale && verticalScale && Math.abs(scale - verticalScale) <= Math.min(scale, verticalScale) * .17
       ? measureSlatAppearance(raster, wall, obstacles, scale) : undefined;
     return finish || measured ? { ...part, ...(finish && { finish }),
-      ...(measured && { slatPitchMm: measured.slatPitchMm, slatWidthMm: measured.slatWidthMm }) } : part;
+      ...(measured && { slatPitchMm: measured.slatPitchMm, slatWidthMm: measured.slatWidthMm, slatMinimumCount:measured.minimumCount }) } : part;
   });
   const walls = result.filter(part => part.kind === 'slats');
   const sharedCard = [...shelfFinish.bodyCards].some(image => slatFinish.bodyCards.has(image));

@@ -48,6 +48,17 @@ it('связывает массив общих видов только с исх
   expect(decode()).toMatchObject({kind:'other',unresolved:'overview',recognizedKind:'cabinet'});
 });
 
+it('проверяет по фотографии ряд ящиков с ошибочной подписью опоры внизу и сохраняет настоящую накладку',()=>{
+  const payload={kind:'cabinet',subject:'Роликовый шкафчик',sources:[{image:1,role:'appearance'}],
+    overview:{image:1,pose:'front',framing:'full',quad:[[100,50],[650,50],[650,970],[100,970]]},
+    cabinet:{faces:[{kind:'drawer',bbox:[100,90,650,240],count:5,pull:{kind:'recessed'}},
+      {kind:'fixed',bbox:[100,850,650,970],basis:'Корпус с роликами под нижней кромкой'}],mounting:{support:'casters'}}};
+  const decode=()=>readPhotoDimensions({role:'assistant',content:JSON.stringify(payload)},[size],'json');
+  expect(shouldReadDrawerBank(decode())).toBe(true);
+  payload.cabinet.faces[1].basis='Глухая декоративная накладка перед роликами';
+  expect(shouldReadDrawerBank(decode())).toBe(false);
+});
+
 it('уточняет нижний выбранный экземпляр отдельно от неверной верхней рамки и её опор',async()=>{
   const selected='Возьми ближайший экземпляр внизу фотографии. Размер корпуса 420 × 640 × 510 мм.';
   const dimensions={width:800,height:1400};
@@ -162,7 +173,11 @@ it('измеряет подтверждённые швы и верхние вы�
   const source=await sharp(pixels,{raw:{...size,channels:1}}).png().toBuffer();
   const xy=(x:number,y:number)=>[x/size.width*1000,y/size.height*1000] as const;
   const box=(l:number,t:number,r:number,b:number):[number,number,number,number]=>[...xy(l,t),...xy(r,b)].map(Math.round) as [number,number,number,number];
-  const layout:FastPerception={visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{id:'body',kind:'cabinet',
+  const layout:FastPerception={visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[
+    {id:'alias',parentId:'body',kind:'shelf',bbox:box(160,100,460,120),basis:'Верхняя плита закрытого корпуса'},
+    {id:'real-tray',parentId:'body',kind:'shelf',bbox:box(160,100,460,120),basis:'Отдельная съёмная полка',depthMm:130},
+    {id:'casters',parentId:'body',kind:'shelf',bbox:box(160,557,460,603),basis:'Подвижные роликовые опоры'},
+  ],blocks:[{id:'body',kind:'cabinet',
     bbox:box(160,100,460,700),mounting:{support:'legs',casters:true,evidence:'visual'},
     faces:[116,248,379,511].map(y=>({kind:'drawer',bbox:box(166,y,450,y+130),pull:{kind:'recessed',form:'recess'}}))}]};
   const call=vi.fn().mockRejectedValue(modelError('MODEL_INVALID','Рамка декодера не читается.'));
@@ -171,6 +186,7 @@ it('измеряет подтверждённые швы и верхние вы�
   expect(call).not.toHaveBeenCalled();
   expect(corrected?.blocks[0].faces).toHaveLength(5);
   expect(corrected?.blocks[0].faces.every(face=>face.pull?.throughNotch)).toBe(true);
+  expect(corrected?.accessories.map(part=>part.id)).toEqual(['real-tray']);
 });
 
 it('при недостатке видимых швов сохраняет типизированный отказ единственного уточнения',async()=>{

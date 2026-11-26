@@ -47,7 +47,7 @@ export function fitMountedCastors(body:MountedBody,base:HoodedCaster,old:Pivots,
   if(fit.length<15||check.length<8)return;
   const diameter=base.diameterMm;
   const start=[old[0][0],old[0][1],-35,old[1][0],old[1][1],-15,base.axleSpanMm,base.coverInsetMm,base.hoodOuterRadiusMm,diameter];
-  const windows=[diameter*.64,diameter*.68,95,diameter*.64,diameter*.68,95,diameter*.34,diameter*.052,diameter*.072,diameterKnown?0:diameter*.055];
+  const windows=[diameter*.64,diameter*.68,95,diameter*.64,diameter*.68,95,diameter*.34,diameter*.052,diameter*.072,diameterKnown?0:diameter*.022];
   const steps=[6,6,17,6,6,17,6,1.2,1.25,1.5];
   function configuration(parameters:number[]) {
     const [x0,z0,b0,x1,z1,b1,axleSpanMm,coverInsetMm,hoodOuterRadiusMm,diameterMm]=parameters;

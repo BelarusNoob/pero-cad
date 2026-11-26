@@ -9,6 +9,7 @@ import { modelError } from './spec.js';
 import { applyConstructionInstructions, constructionVisionGuide, constructionWire, frontCornerEvidence } from './construction-evidence.js';
 import { constructionDetailContent, constructionPhotoDetails, type ConstructionPhotoDetail } from './construction-photos.js';
 import { facadeQuadSchema, locatedProfiledFrontSchema } from './casework-front-relief.js';
+import { markObservedTonalProfiles } from './casework-pull-localization.js';
 
 const imageNumber = z.number().int().positive();
 const mm = z.number().positive().max(40_000);
@@ -107,7 +108,8 @@ export const fastPerceptionSchema = normalized.extend({
       proposal: z.object({ kind: z.literal('under-seat'), seatId: id }).strict().optional(),
     })),
   })).min(1),
-  accessories: z.array(normalized.shape.accessories.removeDefault().element.extend({ slatWidthMm: mm.optional(), slatPitchMm: mm.optional() })).default([]),
+  accessories: z.array(normalized.shape.accessories.removeDefault().element.extend({ slatWidthMm: mm.optional(), slatPitchMm: mm.optional(),
+    slatMinimumCount:z.number().int().positive().optional() })).default([]),
 }).superRefine(checkAnnotation);
 export const fastPixelAnnotationSchema = annotationSchema(boxSchema(1_000_000)).superRefine(checkAnnotation);
 const unsupported = z.object({ unsupported: z.enum(['kitchen', 'curved', 'other']) }).strict();
@@ -308,7 +310,7 @@ function sanitizeConstruction(raw: unknown, imageSizes: readonly FastImageSize[]
     const block=record(item);
     return forbidden(block,['profiledFront','drawerBank','observedClosureBottom'])||forbidden(record(block?.mounting),['floorBand'])||
       forbidden(record(block?.frontCorners),['photoProfile'])||Array.isArray(block?.faces)&&block.faces.some(face=>forbidden(record(face),['proposal','openingCell']));
-  })||Array.isArray(answer.accessories)&&answer.accessories.some(item=>forbidden(record(item),['slatWidthMm','slatPitchMm'])))
+  })||Array.isArray(answer.accessories)&&answer.accessories.some(item=>forbidden(record(item),['slatWidthMm','slatPitchMm','slatMinimumCount'])))
     throw Error('Наблюдение содержит внутренние управляющие поля');
   const appearanceOnly=!!assigned;
   function bbox(value:unknown){
@@ -396,6 +398,8 @@ export function readFastPerception(input: Pick<WebTurnInput, 'images'> & Partial
     if (answer.sources.length !== input.images.length || answer.sources.some(({ image }) => image > input.images.length))
       throw new Error('Получены результаты не для всех приложений');
     const normalized = imageSizes ? normalizePixels(answer, imageSizes[answer.visualImage - 1]) : answer;
+    if(normalized.sources.some(source=>source.image===normalized.visualImage&&source.role==='appearance'))
+      for(const block of normalized.blocks)markObservedTonalProfiles(block.faces);
     return applyConstructionInstructions(normalized, input.text ?? '', { strictProjection: options.strictProjection });
   } catch (error) {
     if (error instanceof UnsupportedCaseworkError) throw error;

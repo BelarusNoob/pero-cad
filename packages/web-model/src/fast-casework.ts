@@ -16,6 +16,7 @@ import { furnishPhotoNiches, outsideCabinet, type PhotoNiche } from './fast-case
 import { cutRoundNicheSockets } from './fast-casework-niche-light.js';
 import { addPhotoLegs, checkPhotoLegs, resolvePhotoMount, viewAboveLegs } from './fast-casework-niche-mount.js';
 import { addPhotoCasters, type MeasuredCasterFit } from './photo-casters.js';
+import { discardDisplacedProjectingPulls, localizedProjectingPull, photoPullOwner, specifiesUniformDoorPulls } from './casework-pull-localization.js';
 import { requestedCasterFit } from './photo-caster-instructions.js';
 import { verifyPocketSections } from './fast-casework-niche-pocket.js';
 import { reconcilePhotoCaseworkLayout, underSeatDrawerAssumptions } from './fast-casework-observation.js';
@@ -360,7 +361,9 @@ function planOpenings(faces:Face[],body:Placed,stock:number) {
   return {runs,matched,aggregates};
 }
 
-function expandFaces(body: Placed,stock:number) {
+type DoorPullPattern = (kind:'door'|'mirror',count:number)=>boolean;
+
+function expandFaces(body: Placed,stock:number,locateDoorPulls?:DoorPullPattern) {
   const faces=distinctOpeningAnnotations(body.visual.faces,body.name);
   const {runs,matched,aggregates}=planOpenings(faces,body,stock);
   return faces.flatMap((face): Leaf[] => {
@@ -375,6 +378,15 @@ function expandFaces(body: Placed,stock:number) {
     if(face.kind==='open')return [{face,shape,...(face.openingCell||matched.has(face)?{openingCell:true}:{})}];
     if (n > 24) fail(body.name + ' — уточните количество и положение фасадов.');
     const step = (vertical ? shape.top - shape.bottom : shape.right - shape.left) / n;
+    const observed=n>1&&(face.kind==='door'||face.kind==='mirror')&&locateDoorPulls?.(face.kind,n)&&localizedProjectingPull(face);
+    if(observed){
+      const owner=photoPullOwner(face.bbox,observed,n,vertical?1:0);
+      return Array.from({length:n},(_,i)=>({
+        face:i===owner?face:{...face,pull:undefined},pull:i===owner?pull:undefined,
+        shape:vertical?{...shape,top:shape.top-i*step,bottom:shape.top-(i+1)*step}:
+          {...shape,left:shape.left+i*step,right:shape.left+(i+1)*step},
+      }));
+    }
     const template = pull && clamp(Math.floor((vertical ? shape.top - middle(pull.bottom, pull.top) :
       middle(pull.left, pull.right) - shape.left) / step), 0, n - 1);
     const pairSeam = pull && !vertical && n > 1 && n % 2 === 0 && pull.right - pull.left < .2 * step ?
@@ -585,7 +597,7 @@ function rowsOf(leaves: Leaf[]) {
 type Finishing = { front: string; metal: string; edgeMirrorPull: boolean; pushDrawer: boolean; pushFlap: boolean; assumptions: Set<string>; visualImage: number;
   sharedInterior: boolean; drawerFrontFit?: DrawerFrontFit;
   recessSizes: RecessSizes; preserveUpper?:boolean;
-  photo: boolean; niches: PhotoNiche[]; shelves: Accessory[]; structuralShelves: Set<string>; };
+  photo: boolean; uniformDoorPulls: DoorPullPattern; niches: PhotoNiche[]; shelves: Accessory[]; structuralShelves: Set<string>; };
 
 function observedRecess(leaf: Leaf, count: number, w: number, h: number, sizes: RecessSizes): Front['pull'] {
   const face = leaf.shape, grip = leaf.pull;
@@ -633,6 +645,13 @@ function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: F
     return {kind:'fixed',count:ordered.length,materialId,edgeMaterialId,fixedHeights:marks.slice(1).map((value,i)=>round(value-marks[i]))};
   }
   let leaf = row[0];
+  if(finishing.photo&&row.length>1&&(leaf.face.kind==='door'||leaf.face.kind==='mirror')&&
+    !finishing.uniformDoorPulls(leaf.face.kind,row.length)&&
+    row.every((item,i)=>item.face.kind===leaf.face.kind&&stocks[i]===materialId)&&row.some(item=>localizedProjectingPull(item.face))){
+    const edgeMaterialId=finishEdge(materialId);
+    const doorPulls=row.map(item=>frontFor([item],w/row.length,h,label,finishing,outerBottom)?.pull??null);
+    return {kind:leaf.face.kind==='door'?'doors':'mirror',count:row.length,materialId,doorPulls,...(edgeMaterialId&&{edgeMaterialId})};
+  }
   const commonRecess = finishing.photo && row.length === 2 && row.every((item,i) => item.face.kind === 'door' &&
     stocks[i]===materialId && (!item.face.pull || item.face.pull.kind === 'recessed')) ?
     row.find(item => item.face.pull?.kind === 'recessed' && item.pull) : undefined;
@@ -1046,7 +1065,8 @@ function placeLowLeaves(body: Placed, shell: Shell, leaves: Leaf[], thickness: n
 function makeBlocks(body: Placed, thickness: number, finishing: Finishing, cavities: Cavity[], expected: RequiredClosings, tierSeams: Map<string, number>) {
   const shells = drawingShells(body, thickness);
   const perShell = shells.map((): Leaf[] => []);
-  for (const leaf of expandFaces(body,thickness)) {
+  const locateDoorPulls:DoorPullPattern|undefined=finishing.photo?(kind,count)=>!finishing.uniformDoorPulls(kind,count):undefined;
+  for (const leaf of expandFaces(body,thickness,locateDoorPulls)) {
     const x = middle(leaf.shape.left, leaf.shape.right);
     let index = shells.findIndex(shell => x >= shell.left - eps && x <= shell.left + shell.width + eps);
     if (index < 0) {
@@ -1277,7 +1297,8 @@ function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, 
       const proven = oneSlatRow && explicitSlatCounts.size === 1 ? [...explicitSlatCounts][0] : undefined;
       const observedCount = observed ? 1 + Math.floor((row.wall.width - accessory.slatWidthMm!) / accessory.slatPitchMm!) : undefined;
       const parsedCount = accessory.count && (accessory.count > 1 || single) ? accessory.count : undefined;
-      const measuredCount = parsedCount && observedCount !== undefined && parsedCount <= observedCount ? parsedCount : observedCount;
+      const measuredCount = parsedCount && observedCount !== undefined && parsedCount <= observedCount &&
+        parsedCount>=(accessory.slatMinimumCount??1) ? parsedCount : observedCount;
       const count = proven ?? measuredCount ?? parsedCount ?? clamp(Math.round(row.wall.width / 42), 1, 120);
       const step = row.wall.width / count;
       const measuredFit = observed && count <= observedCount!;
@@ -1437,6 +1458,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const annotation = fastPerceptionSchema.parse(input.layout);
   const photo = annotation.sources.some(source => source.image === annotation.visualImage && source.role === 'appearance');
   if (photo && !input.views?.length) for (const block of annotation.blocks) resolvePhotographicVerticalRows(block);
+  if (photo) for (const block of annotation.blocks) discardDisplacedProjectingPulls(block.faces);
   const layout = reconcilePhotoCaseworkLayout(annotation, input.brief, notes, input);
   layout.accessories = reconcileInteriorBoards(layout,input.brief);
   for(const note of underSeatDrawerAssumptions(layout))assumptions.add(note);
@@ -1688,8 +1710,11 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const niches: PhotoNiche[] = [];
   const drawerFrontFit = layout.blocks.length===1 ? requestedDrawerFrontFit(input.requestText??'') ?? requestedDrawerFrontFit(input.brief) ??
     requestedDrawerFrontFit(notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal).flatMap(note=>note.requirements).join('\n')) : undefined;
+  const pullInstructions=printed.join('\n');
+  const uniformDoorPulls:DoorPullPattern=(kind,count)=>specifiesUniformDoorPulls(pullInstructions,kind,count);
   const finishing = { front, metal, edgeMirrorPull: order.edgeMirrorPull, pushDrawer: order.pushDrawer, pushFlap: order.pushFlap, drawerFrontFit,
     assumptions, photo, sharedInterior:requestsSharedInterior(input.brief), visualImage: layout.visualImage, niches, recessSizes,
+    uniformDoorPulls,
     preserveUpper:specifiedUpperTreatment(printed.join('\n')),
     shelves:layout.accessories.filter(a=>a.kind==='shelf'),structuralShelves:new Set<string>() };
   const groups = bodies.map(body => makeBlocks(body, thickness, finishing, cavities, expected, tierSeams));

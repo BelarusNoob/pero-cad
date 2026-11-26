@@ -158,8 +158,17 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const side = at(0, outer, Math.max(10, w * .04), upper, lower, 16);
   if (jamb === undefined || side === undefined || Math.abs(jamb - side) < w * .44) return;
   const innerBench = Math.min(jamb, far), outerBench = Math.max(jamb, far);
-  const sofa = seatEdges(size, seatHint, innerBench + (outerBench - innerBench) * .16,
-    outerBench - (outerBench - innerBench) * .18, h, contrast);
+  const measureSeat = (hint:Box) => seatEdges(size,hint,innerBench + (outerBench - innerBench) * .16,
+    outerBench - (outerBench - innerBench) * .18,h,contrast);
+  let sofa = measureSeat(seatHint);
+  if(!sofa){
+    const supports=block.faces.filter(face=>face.kind==='drawer'&&intersection(face.bbox,seat.bbox)>=span(seat.bbox,0)*.70)
+      .map(face=>relative(face.bbox,true)).filter(box=>Math.abs(box[1]-seatHint[1])<=h*.045&&box[3]>seatHint[3]+h*.035);
+    if(supports.length===1){
+      const bottom=Math.min(supports[0][3]-h*.035,seatHint[1]+h*.17);
+      if(bottom>seatHint[3])sofa=measureSeat([seatHint[0],seatHint[1],seatHint[2],bottom]);
+    }
+  }
   // A visual marker may cover the drawer beneath the upholstery. Require both actual cushion edges in that case.
   if (seatHintHeight > h * .12 && !sofa) return;
   const lowSeat = sofa?.[1] ?? seatHint[3];

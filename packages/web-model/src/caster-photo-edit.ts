@@ -4,6 +4,7 @@ import { Quaternion, Vector3 } from 'three';
 import { readCasterCloseup } from './caster-closeup.js';
 import { axleAtPivot, fitMountedCastors } from './caster-mounted-fit.js';
 import { readCasterView, type VisibleCasterView } from './caster-mounted-view.js';
+import { groupCasterPhotos, type CasterViewGroup } from './caster-photo-sources.js';
 import { locateDrawerNotchPlanes } from './casework-drawer-bank-optics.js';
 import { ocrLines, recognizeWords } from './local-ocr.js';
 import { addPhotoCasters, type MeasuredCasterFit } from './photo-casters.js';
@@ -11,7 +12,6 @@ import type { HoodedCaster } from './photo-caster-profile.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { compileScene } from './scene.js';
 import type { Scene, Vec2, Vec3, WebSpec } from './spec.js';
-import sharp from 'sharp';
 
 type SceneSolid=NonNullable<Scene['solids']>[number];
 
@@ -74,7 +74,8 @@ function labelledDimension(text:string,pattern:string) {
 }
 
 function casterDiameter(text:string) {
-  const value=labelledDimension(text,String.raw`(?:диаметр\s+(?:шин\p{L}*|колес\p{L}*)|wheel\s+diameter)`);
+  const value=labelledDimension(text,String.raw`(?:диаметр\s+(?:шин\p{L}*|колес\p{L}*)|wheel\s+diameter)`) ??
+    (castors.test(text)?labelledDimension(text,String.raw`(?:диаметр|diameter)`):undefined);
   const catalogue=/(?:caster|castor)\s+twin\s*[ø⌀Ø]\s*(\d+(?:[.,]\d+)?)(?!\d)/iu.exec(text);
   const known=value??(catalogue?Number(catalogue[1].replace(',','.')):undefined);
   return known!==undefined&&known>=15&&known<=160?known:undefined;
@@ -106,36 +107,91 @@ function cardProfile(text:string):HoodedCaster|undefined {
   return {diameterMm,axleSpanMm,treadWidthMm,trailMm,plateWidthMm,hoodOuterRadiusMm};
 }
 
-async function installViews(input:WebTurnInput,shape:NonNullable<ReturnType<typeof casterMounts>>['shape'],stock?:number) {
+function mountedReferenceIds(input:WebTurnInput) {
+  const layout=input.caseworkSource?.layout,original=layout&&input.images[layout.visualImage-1];
+  const ids=new Set(layout?.sources.filter(source=>source.role==='appearance'||source.role==='detail'&&
+    input.images[source.image-1]?.sourceTurnId===original?.sourceTurnId).map(source=>source.image));
+  if(original?.sourceTurnId)input.images.forEach((image,i)=>{
+    const role=layout?.sources.find(source=>source.image===i+1)?.role;
+    if(image.sourceTurnId===original.sourceTurnId&&(!role||role==='appearance'||role==='detail'))ids.add(i+1);
+  });
+  return ids;
+}
+
+async function installViews(input:WebTurnInput,shape:NonNullable<ReturnType<typeof casterMounts>>['shape'],stock:number|undefined,
+  groups:readonly CasterViewGroup[]) {
+  const mounted=new Set<CasterViewGroup>(),result:VisibleCasterView[]=[];
   const base=input.caseworkSource;
-  if(!base||base.layout.blocks.length!==1)return [];
+  if(!base||base.layout.blocks.length!==1)return {views:result,mounted};
   const layout=base.layout,bank=layout.blocks[0].drawerBank;
-  const original=input.images[layout.visualImage-1];
-  if(!bank||!original||original.source==='current')return [];
-  const bytes=Buffer.from(original.data,'base64');
+  const principal=groups.find(group=>group.members.some(item=>item.index===layout.visualImage&&!item.current));
+  if(!bank||!principal)return {views:result,mounted};
+  const original=principal.members.find(item=>item.index===layout.visualImage)!,preferred=principal.preferred;
+  const bytes=Buffer.from(preferred.image.data,'base64');
+  const count=bank.seams.length+1;
   const aperture=bank.frontFit==='inset'&&stock&&stock>=8&&stock<=40&&
     (bank.facadeQuad[1][0]-bank.facadeQuad[0][0])/(bank.facadeQuad[3][1]-bank.facadeQuad[0][1])>shape.width/shape.height*.86;
-  const first=await readCasterView(bytes,bank.facadeQuad,aperture?{...shape,frontInset:stock}:shape).catch(()=>undefined);
-  const result:VisibleCasterView[]=first?[first]:[];
-  const count=bank.seams.length+1;
+  const baseline=original.fingerprint, best=preferred.fingerprint;
+  const points=baseline&&best?bank.facadeQuad.map(([x,y]):Vec2=>[x*best.width/baseline.width,y*best.height/baseline.height]):bank.facadeQuad;
+  const x=points.map(p=>p[0]),y=points.map(p=>p[1]);
+  const l=Math.min(...x),r=Math.max(...x),t=Math.min(...y),b=Math.max(...y),w=r-l,h=b-t;
+  const tile=2**Math.floor(Math.log2(Math.max(16,w*.32)));
+  const outward=(n:number,finish=false)=>tile*(finish?Math.ceil(n/tile):Math.floor(n/tile));
+  const search:[number,number,number,number]=[outward(l-w*.64),outward(t-h*.11),outward(r+w*.64,true),outward(b+h*.19,true)];
+  const candidates=await locateDrawerNotchPlanes(bytes,search,count).catch(()=>[]);
+  const sameFront=candidates.filter(quad=>{
+    const approximate=quad.map(p=>p[0]);
+    return Math.abs((Math.min(...approximate)+Math.max(...approximate)-l-r)/2)<=w*.14;
+  });
+  for(const quad of [...sameFront,points]){
+    const first=await readCasterView(bytes,quad,aperture?{...shape,frontInset:stock}:shape).catch(()=>undefined);
+    if(first){result.push(first);mounted.add(principal);break;}
+  }
   // Additional original photographs are considered only if the same drawer front can be located in the requested area.
-  const originals=layout.sources.filter(source=>source.role==='appearance'&&source.image!==layout.visualImage)
-    .map(source=>input.images[source.image-1]).filter(image=>image&&image.source!=='current').slice(0,2);
-  for(const photo of originals){
-    const source=Buffer.from(photo.data,'base64');
-    const {width,height}=await sharp(source).metadata();
+  for(const group of groups){
+    if(group===principal||!group.preferred.fingerprint)continue;
+    const source=Buffer.from(group.preferred.image.data,'base64');
+    const {width,height}=group.preferred.fingerprint;
     const lower=/ближайш\p{L}*[^.!?]{0,40}внизу|нижн\p{L}*\s+(?:экземпляр|тумб|предмет)|\b(?:nearest|lowest)\b/iu.test(base.brief);
     const begin=lower?.52:0, end=lower?.85:1;
     const windows=await locateDrawerNotchPlanes(source,[0,height*begin,width,height*end],count).catch(()=>[]);
     for(const quad of windows){
       const view=await readCasterView(source,quad,shape).catch(()=>undefined);
-      if(view){result.push(view);break;}
+      if(view){result.push(view);mounted.add(group);break;}
     }
   }
-  return result;
+  return {views:result,mounted};
 }
 
 function need(text:string):WebTurnResult { return {kind:'clarify',execution:'local-parameters',text}; }
+
+function compatibleProfiles(a:HoodedCaster,b:HoodedCaster) {
+  const fields=['diameterMm','axleSpanMm','plateWidthMm','trailMm','hoodOuterRadiusMm'] as const;
+  return fields.every(field=>{
+    const x=a[field],y=b[field];
+    return x===undefined||y===undefined||Math.abs(x-y)<=Math.max(3,Math.min(x,y)*.17);
+  });
+}
+
+async function casterEvidence(groups:readonly CasterViewGroup[],mounted:ReadonlySet<CasterViewGroup>,height:number,diameter?:number) {
+  type Macro=NonNullable<Awaited<ReturnType<typeof readCasterCloseup>>>;
+  const closeups:{bytes:Buffer;read:Macro;pixels:number}[]=[];
+  const cards:{profile:ReturnType<typeof cardProfile>;plate:ReturnType<typeof plateFromText>;diameter:ReturnType<typeof casterDiameter>}[]=[];
+  for(const group of groups){
+    if(mounted.has(group)||!group.members.some(source=>source.current))continue;
+    const source=group.preferred,bytes=Buffer.from(source.image.data,'base64');
+    const read=await readCasterCloseup(bytes,height,diameter).catch(()=>undefined);
+    if(read){
+      const size=source.fingerprint;
+      closeups.push({bytes,read,pixels:size?size.width*size.height:0});
+      continue;
+    }
+    const text=(await recognizeWords(bytes,{mode:11}).then(ocrLines).catch(()=>[])).join('\n');
+    cards.push({profile:cardProfile(text),plate:plateFromText(text),diameter:casterDiameter(text)});
+  }
+  const macros=closeups.sort((a,b)=>b.read.views-a.read.views||b.pixels-a.pixels);
+  return {macros,cards};
+}
 
 /** Replace the mounted hardware on the existing revision. The cabinet itself comes from the published CAD. */
 export async function editPhotoCasters(input:WebTurnInput):Promise<WebTurnResult|undefined> {
@@ -146,34 +202,44 @@ export async function editPhotoCasters(input:WebTurnInput):Promise<WebTurnResult
   const sources=input.images.map((image,index)=>({image,index:index+1})).filter(({image})=>image.source==='current'||
     image.source===undefined&&!input.images.some(other=>other.source==='current'));
   if(!sources.length)return need('Приложите крупный план одной роликовой опоры, чтобы были видны колесо, кожух и площадка крепления.');
-  if(sources.length>3)return need('Укажите, на каком из новых снимков показана нужная опора.');
   const original=compileScene(input.current), target=casterMounts(input.current,original);
   if(!target)return need('Уточните, у какого корпуса заменить опоры. Для этой правки нужен корпус с четырьмя размеченными роликовыми опорами.');
   input.onActivity?.({stage:'detail',title:'Измеряю опору по крупному плану и проверяю основание корпуса'});
-  const fresh=sources.map(image=>({...image,bytes:Buffer.from(image.image.data,'base64')}));
-  const plate=await Promise.all(fresh.map(async item=>({item,read:await readCasterCloseup(item.bytes,target.shape.lift,casterDiameter(input.text)).catch(()=>undefined)})));
-  let active=plate.find(item=>item.read);
-  let profile=active?.read?.profile,knownDiameter=casterDiameter(input.text)!==undefined;
-  let factoryPlate=plateFromText(input.text);
-  if(!profile||fresh.length>1){
-    for(const item of fresh){
-      if(item.index===active?.item.index)continue;
-      const lines=await recognizeWords(item.bytes,{mode:11}).then(ocrLines).catch(()=>[]);
-      const text=lines.join('\n'), d=casterDiameter(text);
-      factoryPlate??=plateFromText(text);
-      const exact=cardProfile(text);
-      if(exact){active={item,read:{profile:exact,views:0}};profile=exact;knownDiameter=true;break;}
-      if(d&&active){
-        const known=await readCasterCloseup(active.item.bytes,target.shape.lift,d).catch(()=>undefined);
-        if(known){profile=known.profile;knownDiameter=true;break;}
-      }
-    }
+  const requestedDiameter=casterDiameter(input.text);
+  const groups=await groupCasterPhotos(input.images,mountedReferenceIds(input),new Set(sources.map(source=>source.index)));
+  const mounted=await installViews(input,target.shape,target.stock,groups);
+  const freshMounted=[...mounted.mounted].some(group=>group.members.some(source=>source.current));
+  const {macros,cards}=await casterEvidence(groups,mounted.mounted,target.shape.lift,requestedDiameter);
+  const exact=cards.flatMap(card=>card.profile?[card.profile]:[]);
+  const diameters=new Set(cards.flatMap(card=>card.diameter?[card.diameter]:[]));
+  const literalPlate=plateFromText(input.text);
+  const documentPlates=cards.flatMap(card=>card.plate?[card.plate]:[]);
+  const clearPlate=documentPlates.find(plate=>plate.plateHoles)??documentPlates[0];
+  if(exact.length>1&&exact.some(profile=>!compatibleProfiles(exact[0],profile))||
+    requestedDiameter===undefined&&diameters.size>1||!literalPlate&&clearPlate&&documentPlates.some(plate=>
+      plate.plateWidthMm!==clearPlate.plateWidthMm||plate.plateHoles&&clearPlate.plateHoles&&
+        (plate.plateHoles.pitchMm!==clearPlate.plateHoles.pitchMm||plate.plateHoles.diameterMm!==clearPlate.plateHoles.diameterMm)))
+    return need('В приложенных карточках указаны разные размеры опоры. Уточните, какая карточка относится к нужному ролику.');
+  if(!exact.length&&macros.length>1&&macros.some(item=>!compatibleProfiles(macros[0].read.profile,item.read.profile)))
+    return need('На крупных планах получились разные конструкции роликов. Укажите нужную опору или приложите её монтажную карточку.');
+  const active=macros[0],declaredDiameter=requestedDiameter??[...diameters][0];
+  let profile=exact[0]??active?.read.profile,knownDiameter=Boolean(exact.length||requestedDiameter!==undefined);
+  let cardOnly=false;
+  const factoryPlate=literalPlate??clearPlate;
+  if(active&&!knownDiameter&&declaredDiameter){
+    const known=await readCasterCloseup(active.bytes,target.shape.lift,declaredDiameter).catch(()=>undefined);
+    if(known){profile=known.profile;knownDiameter=true;}
   }
-  if(!profile||!active)return need('По приложению не удалось уверенно измерить ролик и его площадку. Приложите целый узел на светлом фоне или заводской чертёж с размерами.');
+  const saved=input.caseworkSource?.casterRevision;
+  if(!profile&&saved?.moduleId===target.module.id&&(freshMounted||declaredDiameter||factoryPlate)){
+    profile={...saved.measured.profile,...(declaredDiameter&&{diameterMm:declaredDiameter})};
+    knownDiameter=Boolean(declaredDiameter);cardOnly=!freshMounted;
+  }
+  if(!profile)return need('По приложению не удалось уверенно измерить ролик и его площадку. Приложите целый узел на светлом фоне или заводской чертёж с размерами.');
   if(factoryPlate)profile={...profile,plateWidthMm:factoryPlate.plateWidthMm,
     ...(factoryPlate.plateHoles&&{plateHoles:factoryPlate.plateHoles})};
   const pivots=[target.front[0].pivot,target.front[1].pivot] as const;
-  const views=await installViews(input,target.shape,target.stock);
+  const views=cardOnly?[]:mounted.views;
   const fit=fitMountedCastors(target.shape,profile,pivots,views,knownDiameter);
   const front:MeasuredCasterFit['frontAxles']=fit?.frontAxles??[
     axleAtPivot(pivots[0],target.front[0].angle,profile.trailMm),axleAtPivot(pivots[1],target.front[1].angle,profile.trailMm),
@@ -204,6 +270,7 @@ export async function editPhotoCasters(input:WebTurnInput):Promise<WebTurnResult
     ...sources.filter(item=>!base.layout.sources.some(old=>old.image===item.index)).map(item=>({image:item.index,role:'detail' as const}))]},
     casterRevision:{moduleId:target.module.id,height:target.shape.lift,measured}};
   return {kind:'propose',spec,caseworkSource,preservedEnvelope:true,execution:'local-parameters',
-    text:'Заменил четыре поворотные опоры по крупному плану. Корпус, ящики и фасады сохранены. '+
+    text:(cardOnly?'Уточнил размеры четырёх опор по заводской карточке.':'Заменил четыре поворотные опоры по крупному плану.')+
+      ' Корпус, ящики и фасады сохранены. '+
       (fit?'Посадку передних опор уточнил по исходным видам.':'Площадки оставил на прежних местах. Положение колёс принято для эскиза.')};
 }

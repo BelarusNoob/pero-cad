@@ -51,6 +51,7 @@ const front = z.object({
     .describe('Высоты неподвижных горизонтальных накладок снизу вверх вместе с зазорами. Сумма равна высоте закрытой зоны.'),
   drawerHeights: z.array(mm).min(2).max(12).optional().describe('Высоты соседних ярусов ящиков снизу вверх, включая фасадные зазоры. Сумма равна высоте зоны.'),
   drawerPulls: z.array(facePull.nullable()).min(1).max(12).optional().describe('Захваты отдельных ящиков снизу вверх. null означает отсутствие захвата.'),
+  doorPulls: z.array(facePull.nullable()).min(1).max(12).optional().describe('Ручки независимых створок слева направо. null означает отсутствие ручки.'),
   drawerFrame: z.object({ left: drawerSideInset, right: drawerSideInset, bottom: drawerInset, top: drawerInset }).strict().optional()
     .describe('Ширины неподвижного обрамления всего вертикального ряда; ноль на стороне без обрамления.'),
   materialId: id.optional().describe('Материал фасада; для зеркальной двери — материал несущей плиты под стеклом.'),
@@ -483,11 +484,15 @@ function composeDrawers(parts: Parts, cabinet: Cabinet, front: Front, section: S
 function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, partId: string, outer: Cell, inside: Cell) {
   const front = section.front;
   if (!front) return;
-  if (front.pull?.openEdge && front.pull.kind !== 'recessed') fail(section.name, 'открытый к торцу паз задаётся только для фрезерованного захвата.');
-  if (front.pull?.profile==='top-j' && front.kind !== 'drawers') fail(section.name, 'обратный верхний захват применяется только к фасаду ящика.');
-  if(front.pull?.profile==='edge-notch'&&front.kind!=='drawers')fail(section.name,'сквозная верхняя выемка применяется к фасаду ящика.');
-  if (front.pull?.profile==='tonal-profile' && front.pull.kind!=='bar')
-    fail(section.name,'накладной профиль в тон требует отдельной фасадной ручки.');
+  if(front.doorPulls&&(front.kind!=='doors'&&front.kind!=='mirror'||front.pull))
+    fail(section.name,'у распашных створок можно задать общий комплект либо отдельные ручки.');
+  for(const pull of front.doorPulls??[front.pull]){
+    if (pull?.openEdge && pull.kind !== 'recessed') fail(section.name, 'открытый к торцу паз задаётся только для фрезерованного захвата.');
+    if (pull?.profile==='top-j' && front.kind !== 'drawers') fail(section.name, 'обратный верхний захват применяется только к фасаду ящика.');
+    if(pull?.profile==='edge-notch'&&front.kind!=='drawers')fail(section.name,'сквозная верхняя выемка применяется к фасаду ящика.');
+    if (pull?.profile==='tonal-profile' && pull.kind!=='bar')
+      fail(section.name,'накладной профиль в тон требует отдельной фасадной ручки.');
+  }
   if ((front.drawerHeights || front.drawerFrame || front.drawerPulls) && front.kind !== 'drawers')
     fail(section.name, 'высоты ярусов и обрамление применяются только к выдвижным ящикам.');
   if (front.fixedHeights && front.kind !== 'fixed')
@@ -498,6 +503,7 @@ function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, pa
     return;
   }
   const quantity = faceCount(front, section.name), layers = leafLayers(front, cabinet.frontMaterial);
+  if(front.doorPulls&&front.doorPulls.length!==quantity)fail(section.name,'число позиций ручек не совпадает с числом створок.');
   if (front.kind === 'fixed') {
     if (front.pull || front.travel || front.hinge)
       fail(section.name, 'глухие накладки не содержат ручек и механизмов движения.');
@@ -548,13 +554,14 @@ function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, pa
       return part;
     });
     const flap = front.kind === 'flap', top = front.hinge === 'top';
-    const pickedEdge = front.pull?.openEdge;
+    const pull=front.doorPulls?front.doorPulls[i]??undefined:front.pull;
+    const pickedEdge = pull?.openEdge;
     const right = pickedEdge === 'left' ? true : pickedEdge === 'right' ? false : i % 2 !== 0 ||
-      quantity === 1 && !pickedEdge && (front.pull?.kind === 'recessed'||front.pull?.profile==='tonal-profile') &&
-        front.pull.orientation === 'vertical' && front.pull.side === 'left';
+      quantity === 1 && !pickedEdge && (pull?.kind === 'recessed'||pull?.profile==='tonal-profile') &&
+        pull.orientation === 'vertical' && pull.side === 'left';
     const face = { left: x, right: x + w, bottom: y, top: y + h };
-    moving.push(...mountPull(parts, frame, id, front.pull, face, stop, right));
-    millPull(parts, moving[0], frame, front.pull, face, stop, right);
+    moving.push(...mountPull(parts, frame, id, pull, face, stop, right));
+    millPull(parts, moving[0], frame, pull, face, stop, right);
     const pivot: Vec3 = flap ? [x, top ? y + h : y, stop] : [right ? x + w : x, y, stop];
     parts.motions.push({ id, label: name.slice(0, 140), kind: 'door', base: 0,
       tracks: [{ type: 'hinge', partIds: moving, axis: vector(frame, flap ? [1, 0, 0] : [0, 1, 0]),

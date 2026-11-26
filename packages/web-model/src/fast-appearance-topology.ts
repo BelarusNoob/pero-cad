@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { discardDisplacedProjectingPulls } from './casework-pull-localization.js';
 import { drawerTopSketchNote, readConstructionInstructions } from './construction-evidence.js';
 import { hasSpecifiedHookCount } from './fast-appearance-hooks.js';
 import type { FastPerception } from './fast-perception.js';
@@ -871,6 +872,7 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
       if(original&&doors!==expectedDoors)block.faces=original;
     }
     fitObservedFixedBands(block,p,brief);
+    discardDisplacedProjectingPulls(block.faces);
     photographDoorProfiles(block,p,brief);
     const signed=required.drawers??schedule.drawers??layout.confirmedCounts?.drawers;
     if(documented && !signed)registerOverlappingBank(block,p);

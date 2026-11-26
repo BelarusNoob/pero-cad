@@ -76,6 +76,12 @@ function cropBoundary(p:Raster,frame:Box,side:0|2) {
   const reach=Math.min(23,Math.max(5,height(frame)*.021));
   const margin=[1,2,4,6].filter(off=>off<inset).map(off=>edge+off*inward);
   const face=[5,9,14,20].map(off=>frame[side]+off*inward);
+  let sameSurface=0;
+  for(let i=0;i<16;i++){
+    const y=frame[1]+height(frame)*(.13+.68*i/15);
+    if(Math.abs(middle(margin.map(x=>light(y,x)))-middle(face.map(x=>light(y,x))))<=20)sameSurface++;
+  }
+  if(sameSurface<12)return;
   const runsThrough=(hint:number)=>{
     for(let y=Math.max(4,Math.ceil(hint-reach));y<=Math.min(p.height-5,hint+reach);y++){
       const contrast=(columns:number[])=>middle(columns.map(x=>{

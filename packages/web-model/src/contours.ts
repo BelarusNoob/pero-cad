@@ -188,13 +188,17 @@ export function area(loop: Segment[]): number {
   }, 0);
 }
 export function sample(loop: Segment[]): Vec2[] {
+  return sampleAtSag(loop,0.1);
+}
+
+export function sampleAtSag(loop: Segment[], maxSagMm: number): Vec2[] {
   const pts: Vec2[] = [];
   for (const s of loop) {
     if (s.type === 'circle') {
       const count = Math.max(
         12,
         Math.ceil(
-          Math.PI / Math.acos(1 - Math.min(0.1, s.radius / 8) / s.radius),
+          Math.PI / Math.acos(1 - Math.min(maxSagMm, s.radius / 8) / s.radius),
         ),
       );
       for (let i = 0; i < count; i++) {
@@ -215,7 +219,7 @@ export function sample(loop: Segment[]): Vec2[] {
         Math.max(
           2,
           Math.ceil(
-            Math.abs(angle) / (2 * Math.acos(Math.max(-1, 1 - 0.1 / r))),
+            Math.abs(angle) / (2 * Math.acos(Math.max(-1, 1 - maxSagMm / r))),
           ),
         ),
       );

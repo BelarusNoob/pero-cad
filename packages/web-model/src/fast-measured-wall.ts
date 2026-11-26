@@ -194,7 +194,7 @@ export function recoverMeasuredWallParts(layout: FastPerception, views: readonly
     layout.accessories.push({id,parentId,kind,bbox:normalized(box,raster),...extra});
     return id;
   }
-  const parentId=existing?.id??add('slats',block.id,base,{slatPitchMm:reading.slatPitchMm,slatWidthMm:reading.slatWidthMm});
+  const parentId=existing?.id??add('slats',block.id,base,{slatPitchMm:reading.slatPitchMm,slatWidthMm:reading.slatWidthMm,slatMinimumCount:reading.minimumCount});
   const mirror=signedMirror?reflectivePlate(raster,open,reading.pitchPx,seam):undefined;
   if(mirror)add('mirror',parentId,mirror);
   if(!signedHooks)return;

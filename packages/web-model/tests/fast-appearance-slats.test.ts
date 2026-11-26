@@ -91,6 +91,7 @@ describe('измерение реек по видимому ритму', () => {
     expect(result!.pitchPx).toBeCloseTo(12, 0);
     expect(result!.slatPitchMm).toBeCloseTo(30, 0);
     expect(result!.slatWidthMm).toBeGreaterThan(11.5);
+    expect(result!.minimumCount).toBeGreaterThan(4);
     expect(result!.slatWidthMm).toBeLessThan(13.5);
     expect(result!.bands).toBeGreaterThanOrEqual(5);
     expect(result).not.toHaveProperty('depthMm');

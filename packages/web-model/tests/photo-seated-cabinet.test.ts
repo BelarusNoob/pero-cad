@@ -81,6 +81,17 @@ describe('Наблюдаемая передняя плоскость шкафа 
     expect(uncertain.blocks[0].faces.some(face => face.kind === 'fixed')).toBe(true);
   });
 
+  it('восстанавливает положение ткани у единственного ящика при смещённой метке сиденья', async () => {
+    const original=labels();
+    original.accessories.find(item=>item.kind==='seat')!.bbox=box(401,516,552,559);
+    original.blocks[0].faces.find(face=>face.kind==='drawer')!.bbox=box(403,522,552,669);
+    const registered=await refineFacadeLayout(original,await drawing(),[],[]);
+    expect(registered.blocks[0].photoFrontAspect).toBeDefined();
+    const seat=registered.accessories.find(item=>item.kind==='seat')!;
+    expect(Math.abs(seat.bbox[1]*imageSize.height/1000-580)).toBeLessThan(4);
+    expect(Math.abs(seat.bbox[3]*imageSize.height/1000-620)).toBeLessThan(4);
+  });
+
   it('объединяет фрагмент одной облицовки ниже крючков и сохраняет независимый нижний фасад', async () => {
     const original = labels();
     const [block] = original.blocks;

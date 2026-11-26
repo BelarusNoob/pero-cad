@@ -290,8 +290,12 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
     const hasMeasuredGap=height!==undefined&&height<=.18&&knownBottom+Math.round(physicalHeight*height)<=1000;
     block.mounting={support:'legs', evidence:'visual',basis:checked.basis.slice(0,150),...(checked.support==='casters'&&{casters:true}),
       ...(hasMeasuredGap&&{gap:[left,knownBottom,right,knownBottom+Math.max(1,Math.round(physicalHeight*height!))]})};
-    if(checked.support==='casters')result.accessories=result.accessories.filter(part=>part.parentId!==block.id||
-      center(part.bbox,1)<b-h*.12||!/кол[её]с|ролик|caster|wheel/iu.test(part.id+' '+part.basis));
+    if(checked.support==='casters')result.accessories=result.accessories.filter(part=>{
+      if(part.parentId!==block.id)return true;
+      if(/^(?:cast[eo]rs?|wheels?|rollers?)(?:[-_]\d+)?$/iu.test(part.id))return false;
+      const underbody=center(part.bbox,1)>=knownBottom-physicalHeight*.08;
+      return !underbody||!/кол[её]с|ролик|cast[eo]r|wheel/iu.test(part.id+' '+(part.basis??''));
+    });
   }
   if(optical&&/ближайш\p{L}*\s+экземпляр|только\s+(?:эту|одну)\s+тумб/iu.test(input.text))
     result.accessories=result.accessories.filter(part=>part.parentId!==block.id||!/(?:примыкающ|соседн|друг)\p{L}*\s+(?:тумб|предмет|корпус|издели)/iu.test(part.basis??''));

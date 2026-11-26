@@ -248,13 +248,20 @@ export function summarizeCaseworkEdit(before:Scene,after:Scene,targets:CaseworkE
     messages.set(slot,[...(messages.get(slot)??[]),message]);
   };
   if(targets.pulls.length){
-    const handles=after.solids?.filter(s=>s.role==='handle' && !isDeepStrictEqual(s,before.solids?.find(old=>old.id===s.id)))??[];
+    const oldHandles=before.solids?.filter(s=>s.role==='handle')??[];
+    const nextHandles=after.solids?.filter(s=>s.role==='handle')??[];
+    const serialized=(part:Solid)=>JSON.parse(JSON.stringify(part));
+    const handles=nextHandles.filter(part=>{
+      const old=oldHandles.find(s=>s.id===part.id);
+      return !old||!isDeepStrictEqual(serialized(part),serialized(old));
+    });
+    const removed=oldHandles.filter(s=>!nextHandles.some(part=>part.id===s.id)).length;
     const tonal=handles.length && handles.every(s=>after.materials.find(m=>m.id===s.materialId)?.baseMaterialId==='component-tonal-pull' ||
       after.panels.some(p=>p.groupId===s.groupId&&p.role==='front'&&p.materialId===s.materialId));
     const vertical=handles.length && handles.every(s=>s.max[1]-s.min[1]>2*Math.max(s.max[0]-s.min[0],s.max[2]-s.min[2]));
     add(c=>readCaseworkFeedback(c).mentionsHandles,handles.length?
       'На дверях '+quantity(handles.length,vertical?'вертикальная ручка':'ручка',vertical?'вертикальные ручки':'ручки',vertical?'вертикальных ручек':'ручек')+
-        (tonal?' в тон фасадам':'')+'.':'Изменена выборка под захват на выбранных фасадах.');
+        (tonal?' в тон фасадам':'')+'.':removed===1?'Убрана лишняя ручка.':removed>1?'Убраны лишние ручки — '+removed+'.':'Изменена выборка под захват на выбранных фасадах.');
   }
   if(targets.shoe.length){
     const n=after.panels.filter(p=>p.role==='shelf'&&/обув/iu.test(p.name)).length;

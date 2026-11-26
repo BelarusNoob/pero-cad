@@ -97,6 +97,8 @@ function frontMeshes(scene, glb, fixture) {
   const envelopes=stock.concat(fronts).map(part=>boxes.get(part.id));
   const dimensions=[0,1,2].map(axis=>round(span(envelopes,axis)));
   const datum=round(Math.min(...envelopes.map(box=>box.min[1])));
+  const unexpectedUnderbody=[...scene.panels,...scene.solids??[]].filter(part=>
+    !casterIds.has(part.groupId) && boxes.get(part.id).min[1]<datum-.1).map(part=>part.id);
   const left=stock.find(part=>part.role==='side-l'), right=stock.find(part=>part.role==='side-r');
   const bottom=stock.find(part=>part.role==='bottom'),top=stock.find(part=>part.role==='top');
   const frame=[left,right,bottom,top].map(part=>part&&boxes.get(part.id));
@@ -108,8 +110,8 @@ function frontMeshes(scene, glb, fixture) {
     if(attached.length===1)independent.add(attached[0].id);
   }
   const heights=fronts.map(part=>round(span([boxes.get(part.id)],1)));
-  return {boxes,fronts,rollers,bodyIds:[...stock,...fronts].map(part=>part.id),report:{dimensions,datum,diameters,colors,casterCount:casterIds.size,drawerCount:fronts.length,heights,
-    physical:dimensions.every((value,axis)=>close(value,fixture.bodyMm[axis]))&&close(datum,fixture.datumLiftMm)&&
+  return {boxes,fronts,rollers,bodyIds:[...stock,...fronts].map(part=>part.id),report:{dimensions,datum,diameters,colors,casterCount:casterIds.size,drawerCount:fronts.length,heights,unexpectedUnderbody,
+    physical:!unexpectedUnderbody.length && dimensions.every((value,axis)=>close(value,fixture.bodyMm[axis]))&&close(datum,fixture.datumLiftMm)&&
       fronts.length===fixture.drawerCount&&independent.size===fronts.length&&
       fronts.every(part=>part.contours?.[0]?.filter(segment=>segment.type==='arc').length>=2)&&
       frame.every(box=>box&&close(box.min[2],0))&&fronts.every(part=>{

@@ -3,7 +3,7 @@ import { Matrix4, Quaternion, Ray, Triangle, Vector3 } from 'three';
 import { expect, it } from 'vitest';
 import type { z } from 'zod';
 import { compileFastCasework } from '../src/fast-casework.js';
-import type { FastPerception } from '../src/fast-perception.js';
+import { readFastPerception, type FastPerception } from '../src/fast-perception.js';
 import { makeGlb } from '../src/glb.js';
 import { compileScene } from '../src/scene.js';
 import { buildStorageComposition, storageCompositionSchema } from '../src/storage-composition.js';
@@ -186,6 +186,17 @@ it('сохраняет точные противоречащие размеры 
   const oldCenter=new Vector3((handle.min[0]+handle.max[0])/2,(handle.min[1]+handle.max[1])/2,-9.5);
   const impact=Math.min(...glbTriangles(glb,handle.id).map(t=>t.closestPointToPoint(oldCenter,closest).distanceTo(oldCenter)));
   expect(impact).toBeLessThan(8.9);
+});
+
+it('одна рукоятка в ответе фоторазметки не становится инженерной парой из сохранённого шаблона',()=>{
+  const raw=hall(0);
+  delete raw.confirmedCounts;
+  const layout=readFastPerception({images:[{mimeType:'image/png',data:''}]},
+    {role:'assistant',content:JSON.stringify(raw)},'json');
+  expect(layout.blocks[0].faces[1].pull?.evidence).toBe('visual');
+  const scene=compileScene(compileFastCasework({layout,brief:'Шкаф с нишей, глухими панелями и обувной полкой.'}).spec);
+  expect(scene.panels.filter(part=>part.role==='front')).toHaveLength(5);
+  expect(scene.solids?.filter(part=>part.role==='handle')).toHaveLength(1);
 });
 
 it('не заменяет отдельные врезные светильники одной планкой при пересечении разметки',()=>{

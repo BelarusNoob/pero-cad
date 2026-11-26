@@ -8,6 +8,7 @@ import type { FastPerception } from './fast-perception.js';
 import { provisionalFixedBandBasis } from './fast-appearance-topology.js';
 import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
 import { proposePhotoEnvelope } from './photo-dimension-scale.js';
+import { seatedCaseworkDepth } from './seated-casework-depth.js';
 import { material } from './spec.js';
 import { storageOrder } from './storage-order.js';
 import type { SourceNote } from './reference-context.js';
@@ -104,6 +105,14 @@ export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sou
     const usual=sketchDefaults(group.label);
     const faceAspect=single?faceProjectionAspect(block):undefined;
     const frontHeight=photo?.dimensions.find(row=>row.id==='height')?.valueMm??given.height??block.dimensions?.heightMm;
+    const photoDepth=photo?.dimensions.find(row=>row.id==='depth');
+    const depthAnchor=photoDepth?.scale?.anchorId;
+    const anchoredDepth=depthAnchor&&photoGroups.some(group=>group.dimensions.some(row=>
+      row.id===depthAnchor&&(row.source==='user'||row.source==='measured')));
+    const provenDepth=photoDepth?.source==='user'||photoDepth?.source==='measured'||
+      photoDepth?.source==='estimated'&&(!depthAnchor||anchoredDepth);
+    const seatedDepth=observation&&!given.depth&&view?.depthMm===undefined&&!provenDepth?
+      seatedCaseworkDepth(layout,block,brief,sources.notes):undefined;
     for(const axis of axes){
       const field=fields[axis],id=single?axis:block.id+'-'+axis;
       const literal=given[axis], measured=view?.[field]??block.dimensions?.[field], observed=photo?.dimensions.find(row=>row.id===axis);
@@ -113,13 +122,14 @@ export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sou
       let row:DimensionValue;
       if(literal!==undefined)row={id,label:titles[axis],valueMm:literal,source:approximateDimension(brief,axis)?'estimated':'user',
         basis:approximateDimension(brief,axis)?'Приблизительный размер указан в задании.':'Размер указан в задании.'};
-      else if(observed?.source==='user')row={...observed,id};
+      else if(observed?.source==='user'||observed?.source==='measured')row={...observed,id};
       else if(view?.[field]!==undefined)row={id,label:titles[axis],valueMm:measured!,source:'measured',basis:'Размер проверен по выноскам чертежа и технической карточке.'};
       else if(axis==='width'&&single&&frontHeight&&block.photoFrontAspect)row={id,label:titles[axis],
         valueMm:Math.round(frontHeight*block.photoFrontAspect),source:'estimated',
         basis:'По видимым передним границам корпуса и указанной высоте. Глубина открытой секции оценивается отдельно.',
         scale:{anchorId:'height',factor:block.photoFrontAspect}};
-      else if(axis==='depth'&&block.photoFrontAspect&&observation?.overview.pose==='front'&&measured===undefined)
+      else if(axis==='depth'&&seatedDepth)row={id,label:titles[axis],source:'assumed',...seatedDepth};
+      else if(axis==='depth'&&!provenDepth&&block.photoFrontAspect&&observation?.overview.pose==='front'&&measured===undefined)
         row={id,label:titles[axis],valueMm:usual.depth!,source:'assumed',
           basis:'По почти фронтальному виду глубина корпуса не читается. Размер принят для эскиза с сиденьем и может быть уточнён.'};
       else if(observed)row={...observed,id};
