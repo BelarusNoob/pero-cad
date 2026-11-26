@@ -40,7 +40,7 @@ describe.skipIf(!connectionString)('подтверждение версиони�
     await admin.query(`CREATE SCHEMA "${schema}"`);
     pool = new pg.Pool({ connectionString, options: `-c search_path=${schema},pg_catalog` });
     for (const file of ['004_web_projects.sql', '005_shared_web_demo.sql', '006_web_viewer_cache.sql', '007_web_model_receipts.sql',
-      '008_web_release_gate.sql', '009_web_receipt_telemetry.sql', '010_web_dimension_reviews.sql']) {
+      '008_web_release_gate.sql', '009_web_receipt_telemetry.sql', '010_web_dimension_reviews.sql', '011_web_turn_checkpoints.sql']) {
       await pool.query(await readFile(new URL(`../../packages/storage/migrations/${file}`, import.meta.url), 'utf8'));
     }
     app = await buildApp({
@@ -537,8 +537,7 @@ describe.skipIf(!connectionString)('подтверждение версиони�
     expect(published.revisions[0].scene.bounds.max[0]).toBe(680);
     const confirms = planner.mock.calls.map(([input]) => input).filter(input => input.dimensionReview?.action === 'confirm' &&
       input.sessionId === project);
-    expect(confirms).toHaveLength(2);
-    expect(confirms[0].dimensionReview).toEqual(confirms[1].dimensionReview);
+    expect(confirms).toHaveLength(1);
     expect(confirms.every(input => input.images.length === 0)).toBe(true);
   });
 

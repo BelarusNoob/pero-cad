@@ -2,6 +2,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { CaseworkEditScopeInput, CaseworkEditTargets } from './casework-topology-edit.js';
 import { readCaseworkFeedback, readCaseworkTopologyFeedback } from './casework-feedback.js';
 import { formatEditReport } from './edit-request.js';
+import { samePublishedShape } from './edit-scope.js';
 import { seatScopedCasework } from './casework-scoped-seating.js';
 import type { FastPerception } from './fast-perception.js';
 import { cutRoundNicheSockets, type RoundNicheSocket } from './fast-casework-niche-light.js';
@@ -163,8 +164,8 @@ function seatLights(spec:WebSpec, body:Module, targets:CaseworkEditTargets, save
 }
 
 /** Build the revision from the saved assembly and graft only addressed parts and their physical dependants. */
-export function mergeCaseworkEdit({beforeSpec,candidateSpec,beforeLayout,afterLayout,targets}:CaseworkEditScopeInput):WebSpec {
-  const scene=compileScene(beforeSpec), proposed=compileScene(candidateSpec);
+export function mergeCaseworkEdit({beforeSpec,candidateSpec,beforeLayout,afterLayout,targets,beforeScene}:CaseworkEditScopeInput & {beforeScene?:Scene}):WebSpec {
+  const scene=beforeScene??compileScene(beforeSpec), proposed=compileScene(candidateSpec);
   const block=beforeLayout.blocks[0], body=beforeSpec.modules.find(m=>m.id===block.id);
   const newBody=candidateSpec.modules.find(m=>m.id===body?.id), newBlock=afterLayout.blocks.find(b=>b.id===block.id);
   if(!body||!newBody||!newBlock)return fail('Не удалось связать выбранный отсек с исходным корпусом.');
@@ -212,9 +213,9 @@ export function mergeCaseworkEdit({beforeSpec,candidateSpec,beforeLayout,afterLa
   const finalParts=new Map([...after.panels,...after.solids??[]].map(p=>[p.id,p]));
   for(const p of savedParts){
     if(old.selected.has(p.id)||drilled.has(p.id)||old.pullFaces.has(p.id))continue;
-    if(!isDeepStrictEqual(p,finalParts.get(p.id)))return fail('Остановил правку до сохранения. Изменилась соседняя деталь «'+p.name+'».');
+    if(!samePublishedShape(p,finalParts.get(p.id)))return fail('Остановил правку до сохранения. Изменилась соседняя деталь «'+p.name+'».');
   }
-  for(const m of scene.motions??[])if(!selectedMotions.has(m.id)&&!isDeepStrictEqual(m,after.motions?.find(n=>n.id===m.id)))
+  for(const m of scene.motions??[])if(!selectedMotions.has(m.id)&&!samePublishedShape(m,after.motions?.find(n=>n.id===m.id)))
     return fail('Остановил правку до сохранения. Изменилось открывание соседней детали «'+m.label+'».');
   // A substituted piece must survive materialization, even if its source ID matched an older part.
   for(const part of freshParts)if(next.selected.has(part.id)&&!finalParts.has(part.id))return fail('Выбранная деталь «'+part.name+'» отсутствует в сборке.');

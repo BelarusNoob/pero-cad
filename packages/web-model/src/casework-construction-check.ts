@@ -1,5 +1,5 @@
 import { rotateY, yawMatrix } from '@bazis/geometry';
-import { axes, rectangle } from './contours.js';
+import { axes, inLoop, rectangle, sample } from './contours.js';
 import { readConstructionInstructions } from './construction-evidence.js';
 import { verifyDrawerGripAccess } from './drawer-grip-check.js';
 import type { FastPerception } from './fast-perception.js';
@@ -28,6 +28,13 @@ function cutSide(panel: ScenePanel, mod: WebSpec['modules'][number], index: numb
   if (Math.abs(a[1] - b[1]) < 0.05) return mid[1] > center[1] ? 'top' : 'bottom';
   const dir = rotateY([1, 0, 0], yawMatrix(mod.yaw));
   return (mid[0] - center[0]) * dir[0] + (mid[2] - center[2]) * dir[2] > 0 ? 'right' : 'left';
+}
+
+function hasThroughTopNotch(panel:ScenePanel) {
+  const contour=panel.contours?.[0], [u,v]=axes[panel.plane];
+  if(v!==1||!contour?.some(segment=>segment.type==='arc'))return false;
+  const w=panel.max[u]-panel.min[u],h=panel.max[v]-panel.min[v], path=sample(contour);
+  return !inLoop([w/2,h-3],path)&&inLoop([w*.12,h-3],path)&&inLoop([w*.88,h-3],path)&&inLoop([w/2,h*.4],path);
 }
 
 /** Check the actual stock and the moving pieces, before exporting or claiming success. */
@@ -60,13 +67,17 @@ export function verifyCaseworkConstruction(
     const visual = faces.filter((f) => f.pull?.kind === 'recessed' && f.pull.milling === 'edge-open');
     if (!demand && !visual.length) continue;
     const expected = (demand ? faces : visual).reduce((n, f) => n + (f.count ?? 1), 0);
-    let valid = 0;
+    const expectedNotches=kind==='drawer'?faces.filter(f=>f.pull?.throughNotch).reduce((n,f)=>n+(f.count??1),0):0;
+    let valid = 0,notches=0;
     for (const motion of scene.motions ?? []) {
       if (motion.kind !== kind) continue;
       const tracks = motion.tracks,
         ids = new Set(tracks.flatMap((t) => t.partIds));
       const face = scene.panels.find((p) => p.role === (kind === 'drawer' ? 'drawer-front' : 'front') && ids.has(p.id));
       if (!face || Array.from(ids).some((id) => handles.has(id))) continue;
+      if(expectedNotches&&demand?.milling!=='face-groove'&&(!demand?.openEdge||demand.openEdge==='top'||demand.openEdge==='free')&&hasThroughTopNotch(face)){
+        notches++;valid++;continue;
+      }
       const cut = face.milling?.find((c) => c.id === 'finger-pull');
       if (!cut) continue;
       const mod = spec.modules.find((m) => m.id === face.moduleId);
@@ -99,7 +110,7 @@ export function verifyCaseworkConstruction(
       }
       valid++;
     }
-    if (valid < expected)
+    if (valid < expected || notches < expectedNotches)
       invalid(
         'На готовых ' +
           (kind === 'door' ? 'дверцах' : 'ящиках') +
@@ -109,7 +120,8 @@ export function verifyCaseworkConstruction(
           expected +
           ' фасадов.',
       );
-    proof.push('Фрезерованные захваты на ' + (kind === 'door' ? 'дверцах' : 'ящиках') + ' — ' + valid + '.');
+    if(notches)proof.push('Сквозные верхние выемки проверены на '+notches+' фасадах.');
+    if(valid>notches)proof.push('Фрезерованные захваты на ' + (kind === 'door' ? 'дверцах' : 'ящиках') + ' — ' + (valid-notches) + '.');
   }
   if (resolvedWall ?? (required.mounting?.support ?? block.mounting?.support) === 'wall') {
     const gap = scene.bounds.min[1];

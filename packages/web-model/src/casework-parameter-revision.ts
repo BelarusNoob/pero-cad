@@ -1,5 +1,6 @@
 import { isDeepStrictEqual as equal } from 'node:util';
 import { formatEditReport } from './edit-request.js';
+import { samePublishedShape } from './edit-scope.js';
 import { compileScene } from './scene.js';
 import type { Scene, ScenePanel, Vec3, WebSpec } from './spec.js';
 
@@ -167,7 +168,7 @@ export function mergeCaseworkParameterRevision(input: {
       if(!actual||![prior.min,prior.max].every((point,index)=>point.every((v,axis)=>
         approximate(v+(axis===1?deltaY:0),[actual.min,actual.max][index][axis]))))
         return conflict('Сохранённая привязка детали «'+prior.name+'» мешает поднять корпус.');
-    }else if(!changed&&!equal(prior,actual))
+    }else if(!changed&&!samePublishedShape(prior,actual))
       return conflict('Изменение затрагивает соседнюю деталь «'+prior.name+'». Уточните её привязку.');
   }
   verifyParameters(before,after,baseline,reference,scope);

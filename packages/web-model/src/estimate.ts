@@ -163,6 +163,29 @@ function priceLine(usage: Usage, rate: DatedRate | undefined): EstimateLine {
   };
 }
 
+function brandedDrawerUsage(scene: Scene, spec: WebSpec): Usage[] {
+  const groups = new Map((scene.groups ?? []).map(group => [group.id, group]));
+  const tally = new Map<string, { name: string; count: number }>();
+  for (const motion of scene.motions ?? []) {
+    if (motion.kind !== 'drawer') continue;
+    const group = groups.get(motion.id), brand = group?.properties?.PERO_HARDWARE_BRAND;
+    if (typeof brand !== 'string' || !brand.trim()) continue;
+    const key = brand.trim().replace(/\s+/gu, ' ').toLocaleLowerCase('ru');
+    if ((spec.fittings ?? []).some(line => line.group === 'hardware' &&
+      (!line.moduleId || line.moduleId === group?.moduleId) &&
+      line.name.toLocaleLowerCase('ru').replace(/\s+/gu, ' ').includes(key))) continue;
+    const counted = tally.get(key);
+    if (counted) counted.count++;
+    else tally.set(key,{name:brand.trim(),count:1});
+  }
+  return [...tally].map(([key,{name,count}]) => ({
+    id:'runner-series:'+key, name:'Комплект направляющих '+name,
+    group:'hardware',unit:'шт',quantity:new Calculation(count),panels:new Set(),
+    note:'По одному комплекту заданной серии на выдвижной ящик.',
+    issue:'Артикул, монтажную длину, присадку и цену следует уточнить.',
+  }));
+}
+
 function fittingsUsage(scene: Scene, spec: WebSpec): Usage[] {
   const tallies = new Map<string, FittingTally>();
   const moduleRows = fittingGroupsByModule(spec.fittings);
@@ -222,7 +245,7 @@ function fittingsUsage(scene: Scene, spec: WebSpec): Usage[] {
     'Тип петель и число на створку определяются схемой присадки.');
   awaiting('joinery-layout', 'Корпуса без схемы крепежа', 'fastener', joineryModules,
     'Артикулы и количество соединительного крепежа уточняются по схеме сборки.');
-  return rows;
+  return [...rows, ...brandedDrawerUsage(scene,spec)];
 }
 
 function unpricedSolids(scene: Scene, purchaseMaterial: PurchaseMaterialLookup): Usage[] {

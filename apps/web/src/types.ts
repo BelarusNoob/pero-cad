@@ -141,6 +141,18 @@ export interface DimensionReview {
   groups: { id: string; label: string; dimensions: ReviewDimension[] }[];
 }
 
+export interface DimensionPrompt {
+  missing: ('width' | 'height' | 'depth' | 'elevation' | 'handleLength')[];
+  canEstimate: boolean;
+}
+
+export interface TurnFailure {
+  code: string;
+  stage: ActivityStage;
+  retryable: boolean;
+  completedStages?: ActivityStage[];
+}
+
 export interface ReviewSubmission {
   reviewId: string;
   reviewVersion: number;
@@ -159,7 +171,9 @@ export interface Message {
   requestKey?: string;
   retry?: FailedTurn;
   error?: string;
+  failure?: TurnFailure;
   dimensionReview?: DimensionReview;
+  dimensionPrompt?: DimensionPrompt;
 }
 
 export interface ChatSubmission {
@@ -215,8 +229,9 @@ export interface Project extends ProjectSummary {
   activeTurnStartedAt?: string;
   retry?: FailedTurn;
   dimensionReviewRecovery?: { turnId: string };
-  status: 'idle' | 'pending' | 'ready' | 'clarify' | 'error';
+  status: 'idle' | 'pending' | 'ready' | 'answered' | 'clarify' | 'error';
   error?: string;
+  failure?: TurnFailure;
   clarifications?: string[];
 }
 

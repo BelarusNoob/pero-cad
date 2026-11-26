@@ -39,7 +39,7 @@ function safePath(base, value) {
   return url;
 }
 
-async function get(page, base, path) {
+export async function get(page, base, path) {
   const url = safePath(base, path).href;
   const response = await page.request.get(url, { maxRedirects: 0, headers: releaseProbeHeaders(url, probeByPage.get(page)) });
   assert.ok(response.ok(), 'The API returned HTTP ' + response.status() + '.');
@@ -286,7 +286,7 @@ export function verifyReceipt(receipt, turnId, model, phase = 'legacy') {
   return safeCalls(receipt.calls);
 }
 
-async function waitForTurn(page, apiProject, turnId, idleMs) {
+export async function waitForTurn(page, apiProject, turnId, idleMs) {
   return page.evaluate(({ apiProject, turnId, idleMs, stages }) => new Promise((resolve, reject) => {
     const stream = new EventSource(apiProject + '/turns/' + turnId + '/activity');
     let lastSequence = -1, activityEvents = 0, done = false, retries = 0;
@@ -319,7 +319,7 @@ async function waitForTurn(page, apiProject, turnId, idleMs) {
         const { project } = await response.json();
         const requested = project.messages?.some(message => message.id === turnId && message.role === 'user');
         const lastUser = project.messages?.filter(message => message.role === 'user').at(-1)?.id;
-        if (requested && lastUser === turnId && ['ready', 'clarify', 'error'].includes(project.status)) finish(project.status);
+        if (requested && lastUser === turnId && ['ready', 'answered', 'clarify', 'error'].includes(project.status)) finish(project.status);
       } catch {
         // EventSource reconnects as the site's regular client does. The idle limit still applies.
       } finally {
@@ -428,14 +428,14 @@ async function submit(page, config, projectId, model, text, files, progress, pha
 const revisionPicker = page => page.getByRole('combobox', { name: 'Выбрать редакцию' }).first();
 const tab = (page, name) => page.getByRole('tab', { name, exact: true }).click();
 
-async function waitRevision(page, revision) {
+export async function waitRevision(page, revision) {
   const select = revisionPicker(page);
   await visible(select);
   await page.waitForFunction(({ id }) => [...document.querySelectorAll('select[aria-label="Выбрать редакцию"]')]
     .some(select => select.getClientRects().length && select.value === id), { id: revision.id });
 }
 
-async function download(page, control, suffix) {
+export async function download(page, control, suffix) {
   const [file] = await Promise.all([page.waitForEvent('download', { timeout: 45_000 }), control.click()]);
   assert.ok(file.suggestedFilename().toLowerCase().endsWith(suffix), 'Wrong downloaded file extension.');
   const path = await file.path();
@@ -515,7 +515,7 @@ async function verifyEstimate(page) {
   assert.match(await page.locator('.estimate-amount').innerText(), /BYN/u);
 }
 
-async function verifyRender(page, directory) {
+export async function verifyRender(page, directory) {
   await tab(page, 'Рендер');
   await page.getByRole('button', { name: 'Создать PNG', exact: true }).click();
   const image = page.getByRole('img', { name: /^Рендер редакции /u });
@@ -612,6 +612,29 @@ export async function runBrowserAcceptance(config, invite, report) {
       const fixtures = config.mode === 'mini' ? [config.miniLeaves] : [2, 3];
       for (const leaves of fixtures) await runCase(page, config, report, chosen, leaves);
       report.tokenUsage = aggregateProviderUsage(report.cases.flatMap(item => [...item.create.providerCalls, ...item.edit.providerCalls]));
+      if(config.referenceDir){
+        const {readReferenceSuite,exerciseReference}=await import('./reference-suite.mjs');
+        const suite=await readReferenceSuite(config.referenceDir);
+        report.references={manifestSha256:hashBytes(await readFile(join(config.referenceDir,'manifest.json'))),cases:[]};
+        for(const fixture of suite.cases){
+          const entry={key:fixture.key,status:'running',sourceHashes:fixture.files.map(f=>f.sha256),turns:[]};
+          report.references.cases.push(entry);await config.record();
+          try{await exerciseReference(page,{...config,root:config.referenceDir},fixture,entry);}
+          catch(error){entry.status='failed';entry.failure=String(error.message).slice(0,350);await config.record();}
+        }
+        const completed=report.references.cases.filter(c=>c.status==='passed');
+        const times=completed.map(c=>c.activeMs).sort((a,b)=>a-b);
+        const quantile=q=>times[Math.ceil(q*times.length)-1];
+        report.references.outcomes={
+          total:suite.cases.length,verified:completed.length,firstRevision:completed.filter(c=>c.requestsToVerified===1).length,
+          clarifications:report.references.cases.filter(c=>c.turns.some(t=>t.status==='clarify')).length,
+          errors:report.references.cases.filter(c=>c.status!=='passed').length,
+          medianMs:quantile(.5),p95Ms:quantile(.95),
+        };
+        await config.record();
+        assert.equal(completed.length,suite.cases.length,'One or more original reference cases failed.');
+        assert.ok(quantile(.5)<=60000 && quantile(.95)<=120000,'Reference suite exceeded its active-time budget.');
+      }
       assert.equal(pageErrors, 0, 'A browser page error interrupted the acceptance run.');
       report.pageErrors = pageErrors;
     } finally {

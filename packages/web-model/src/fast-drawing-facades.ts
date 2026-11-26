@@ -94,7 +94,40 @@ function lineOfFacades(raster: Pixels, threshold: number, ratio: number | undefi
   return rows.size === 1 ? [...rows.values()][0] : undefined;
 }
 
+/** In a filled elevation narrow paper gaps can be separate enclosed rectangles too.
+ * Identify the printed fascia fill before interpreting gaps as leaves. */
+async function filledElevation(bytes:Buffer, ratio:number|undefined) {
+  const {data,info}=await sharp(bytes,{limitInputPixels:40_000_000}).rotate()
+    .resize({width:1000,height:1000,fit:'inside',withoutEnlargement:true}).removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true});
+  const {width,height}=info,bg=data.readUIntBE(0,3),colors=new Map<number,number>();
+  for(const i of [width-1,(height-1)*width,width*height-1])if(data.readUIntBE(i*3,3)!==bg)return;
+  for(let i=0;i<width*height;i+=2){const c=data.readUIntBE(i*3,3);colors.set(c,(colors.get(c)??0)+1);}
+  const main=[...colors].sort((a,b)=>b[1]-a[1]);
+  if(main.slice(0,8).reduce((s,c)=>s+c[1],0)<width*height*.45)return;
+  const leaves:Box[]=[];
+  for(const [c,n] of main.slice(0,10)){
+    if(c===bg||n<width*height*.018)continue;
+    const mask=Buffer.alloc(width*height);
+    for(let i=0;i<mask.length;i++)if(data.readUIntBE(i*3,3)===c)mask[i]=255;
+    leaves.push(...enclosedFields({data:mask,width,height},200).filter(b=>widthOf(b)>.057*width));
+  }
+  leaves.sort((a,b)=>a[0]-b[0]);if(!leaves.length)return;
+  const row=leaves[0], tol=Math.max(2,heightOf(row)*.018);
+  if(leaves.some((b,i)=>Math.abs(b[1]-row[1])>tol||Math.abs(b[3]-row[3])>tol||
+    i>0&&(b[0]<leaves[i-1][2]||b[0]-leaves[i-1][2]>width*.10)))return;
+  const box:Box=[width,height,0,0];
+  for(let y=0;y<height;y++)for(let x=0;x<width;x++)if(data.readUIntBE((y*width+x)*3,3)!==bg){
+    box[0]=Math.min(box[0],x);box[1]=Math.min(box[1],y);box[2]=Math.max(box[2],x+1);box[3]=Math.max(box[3],y+1);
+  }
+  const areas=leaves.reduce((sum,b)=>sum+heightOf(b)*widthOf(b),0);
+  if(areas<widthOf(box)*heightOf(box)*.67 || ratio && Math.abs(widthOf(box)/heightOf(box)/ratio-1)>.16)return;
+  const normal=(b:Box)=>b.map((p,i)=>Math.round(1000*p/(i%2?height:width))) as Box;
+  return {bounds:normal(box),leaves:leaves.map(normal)};
+}
+
 async function readSceneLine(bytes: Buffer, ratio: number | undefined) {
+  const filled=await filledElevation(bytes,ratio);
+  if(filled)return filled;
   const { data, info } = await sharp(bytes, { limitInputPixels: 40_000_000 }).rotate()
     .resize({ width: 1200, height: 950, fit: 'inside', withoutEnlargement: true })
     .flatten({ background: 'white' }).greyscale().raw().toBuffer({ resolveWithObject: true });

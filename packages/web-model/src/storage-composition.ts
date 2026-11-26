@@ -3,10 +3,11 @@ import { rotateY, transformedAabb, yawMatrix } from '@bazis/geometry';
 import { z } from 'zod';
 import { axes, rectangle, transformPath } from './contours.js';
 import { edgeFingerPull, topFingerGrip, topFingerGripDefaults } from './edge-recess.js';
+import { cutDrawerEdgeNotch } from './drawer-edge-notch.js';
 import { tonalPullDimensions, tonalPullMaterial, tonalPullSection } from './facade-tonal-profile.js';
 import { multiplyRotation } from './frames.js';
 import { compileScene } from './scene.js';
-import { material, modelError, moduleSchema, webSpecSchema, type Frame, type FreePanel, type Module, type Plane,
+import { freePanelSchema, material, modelError, moduleSchema, webSpecSchema, type Frame, type FreePanel, type Module, type Plane,
   type Milling, type Segment, type Vec2, type Vec3, type WebSpec } from './spec.js';
 
 const id = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/u);
@@ -34,7 +35,7 @@ const facePull = z.object({
   side: z.enum(['free', 'left', 'right', 'center']).default('free'),
   openEdge: z.enum(['left', 'right', 'top', 'bottom', 'free']).optional()
     .describe('Открыть фрезеровку к этому торцу. free выбирает свободный край напротив петли или верх горизонтального захвата.'),
-  profile: z.enum(['top-j','tonal-profile']).optional().describe('Обратный вырез ящика либо накладной профиль в тон фасада.'),
+  profile: z.enum(['top-j','tonal-profile','edge-notch']).optional().describe('Обратный захват, сквозная верхняя выемка либо накладной профиль.'),
   bottomOffset: z.number().finite().nonnegative().optional().describe('Отступ нижнего края вертикальной ручки от низа отдельного фасада, мм.'),
   edgeOffset: z.number().finite().nonnegative().optional().describe('Отступ ручки от выбранной кромки фасада, мм.'),
   estimatedDimensions: z.array(z.enum(['length', 'width', 'depth'])).max(3).optional()
@@ -94,6 +95,7 @@ const block = z.object({
   back: z.boolean().default(true), finishes: finishes.optional(), sharedSides: moduleSchema.shape.sharedSides,
   frontCorners: moduleSchema.shape.frontCorners,
   flushFacades: z.boolean().optional().describe('Привязка наружных поверхностей фасадов к общей лицевой плоскости блока при разной толщине створок.'),
+  drawerFrontFit: z.literal('inset').optional().describe('Вкладные фасады единственного банка ящиков. Передние торцы деталей корпуса остаются видимыми.'),
   bays: z.array(bay).min(1).max(storageConstructionLimits.extraPanels+1),
   topTier: topTierZone.optional().describe('Общая антресоль на всю ширину. Её наружная высота считается от нижней поверхности пола антресоли до верха корпуса и входит в block.height.'),
 }).strict();
@@ -398,7 +400,10 @@ function composeDrawers(parts: Parts, cabinet: Cabinet, front: Front, section: S
   const { frame, edge, frontSpace, innerBack } = cabinet;
   const wall = front.boxMaterialId ?? cabinet.material, bottomMat = front.bottomMaterialId ?? cabinet.backMaterial;
   const t = stock(wall), base = stock(bottomMat);
-  const rail = front.drawerFrame ?? { left: 0, right: 0, bottom: 0, top: 0 };
+  const inset=frame.drawerFrontFit==='inset';
+  const rail = inset ? {left:Math.max(0,inside.left-outer.left),right:Math.max(0,outer.right-inside.right),
+    bottom:Math.max(0,inside.bottom-outer.bottom),top:Math.max(0,outer.top-inside.top)} :
+    front.drawerFrame ?? { left: 0, right: 0, bottom: 0, top: 0 };
   const left = outer.left + rail.left, right = outer.right - rail.right;
   const d = innerBack - frontSpace - 12;
   const facade = layers[0], stop = cabinet.frontDatum ?? frontSpace - facade.depth;
@@ -406,17 +411,19 @@ function composeDrawers(parts: Parts, cabinet: Cabinet, front: Front, section: S
   const x = Math.max(inside.left + 13, left + FACE_GAP + 2), x1 = Math.min(inside.right - 13, right - FACE_GAP - 2);
   const w = x1 - x, travel = front.travel ?? d;
   const faceSpan = (outer.top - outer.bottom) / quantity;
-  const heights = front.drawerHeights;
+  const authored = front.drawerHeights;
+  const heights = inset ? Array.from({length:quantity},(_,i)=>(authored?.[i]??faceSpan)*
+    (1-(rail.bottom+rail.top)/(outer.top-outer.bottom))+(i===0?rail.bottom:0)+(i===quantity-1?rail.top:0)) : authored;
   if (front.drawerPulls && front.drawerPulls.length !== quantity)
     fail(section.name, 'назначьте по одному положению захвата на каждый ящик.');
-  if (heights && (heights.length !== quantity || Math.abs(heights.reduce((a, b) => a + b, 0) - faceSpan * quantity) > EPS))
+  if (authored && (authored.length !== quantity || Math.abs(authored.reduce((a, b) => a + b, 0) - faceSpan * quantity) > EPS))
     fail(section.name, 'число и сумма высот ящиков должны совпадать с заявленным рядом и высотой зоны.');
   const border = (end: string, label: string, x: number, y: number, w: number, h: number) => {
     if (w <= EPS || h <= EPS) return;
     panel(parts, frame, key(partId, 'drawer-frame'), { id: key(partId, 'frame', end), name: 'Обрамление ящиков · ' + label, role: 'fixed-fascia',
       materialId: facade.materialId, from: [x, y, stop], size: [w, h, facade.depth], normal: 2, edge });
   };
-  if (front.drawerFrame) {
+  if (front.drawerFrame && !inset) {
     parts.groups.push({ id: key(partId, 'drawer-frame'), name: 'Обрамление ящиков', moduleId: frame.id });
     border('left', 'слева', outer.left, outer.bottom, rail.left, outer.top - outer.bottom);
     border('right', 'справа', right, outer.bottom, rail.right, outer.top - outer.bottom);
@@ -453,8 +460,15 @@ function composeDrawers(parts: Parts, cabinet: Cabinet, front: Front, section: S
       from: [face.left, face.bottom, stop],
       size: [face.right - face.left, face.top - face.bottom, facade.depth], edge,
     })];
-    moving.push(...mountPull(parts, frame, id, pull, face, stop));
-    millPull(parts, moving[0], frame, pull, face, stop);
+    if(pull?.profile==='edge-notch'){
+      const index=parts.panels.length-1;
+      parts.panels[index]=cutDrawerEdgeNotch(freePanelSchema.parse(parts.panels[index]),{
+        widthMm:pull.length,dropMm:pull.width??14,
+      });
+    }else{
+      moving.push(...mountPull(parts, frame, id, pull, face, stop));
+      millPull(parts, moving[0], frame, pull, face, stop);
+    }
     const add = (suffix: string, label: string, from: Vec3, size: Vec3, normal: 0 | 1 | 2, materialId = wall) =>
       moving.push(panel(parts, frame, id, { id: key(id, suffix), name: label, materialId, role: 'loose', from, size, normal }));
     add('bottom', 'Дно ' + name, [x, y, boxFront], [w, base, d], 1, bottomMat);
@@ -471,6 +485,7 @@ function composeFacades(parts: Parts, cabinet: Cabinet, section: StorageZone, pa
   if (!front) return;
   if (front.pull?.openEdge && front.pull.kind !== 'recessed') fail(section.name, 'открытый к торцу паз задаётся только для фрезерованного захвата.');
   if (front.pull?.profile==='top-j' && front.kind !== 'drawers') fail(section.name, 'обратный верхний захват применяется только к фасаду ящика.');
+  if(front.pull?.profile==='edge-notch'&&front.kind!=='drawers')fail(section.name,'сквозная верхняя выемка применяется к фасаду ящика.');
   if (front.pull?.profile==='tonal-profile' && front.pull.kind!=='bar')
     fail(section.name,'накладной профиль в тон требует отдельной фасадной ручки.');
   if ((front.drawerHeights || front.drawerFrame || front.drawerPulls) && front.kind !== 'drawers')
@@ -607,9 +622,11 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
   const leftWall=input.sharedSides?.left ? 0 : thickness, rightWall=input.sharedSides?.right ? 0 : thickness;
   const faces = [...bays.flatMap(b => [b.front,...b.zones.map(zone=>zone.front)]),topTier?.front]
     .filter((face): face is Front => !!face && face.kind!=='open');
+  if(input.drawerFrontFit && (topTier || bays.length!==1 || bays[0].zones.length!==1 || faces.length!==1 ||
+      faces[0].kind!=='drawers' || input.frontCorners)) fail(name,'вкладные фасады требуют одного прямоугольного проёма без верхней секции.');
   const frontSpace = Math.max(0, ...faces.map(front => leafLayers(front, frontMaterial).reduce((n, layer) => n + layer.depth, 0)));
   const cabinet = { frame: input, material, edge, frontMaterial, backMaterial, thickness, innerBack, frontSpace,
-    ...(input.flushFacades && { frontDatum: 0 }) };
+    ...((input.flushFacades || input.drawerFrontFit) && { frontDatum: 0 }) };
   const topStart = height - (topTier?.height ?? 0), half = thickness / 2;
   const frontHeight = topTier?.frontHeight;
   // The partition remains at topStart. The visible seam is positioned between the two facade gaps.
@@ -686,7 +703,7 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
   }
   return moduleSchema.parse({ id, name, x: input.x, y: input.y, z: input.z, yaw: input.yaw,
     width, height, depth, plinth, back: input.back, sharedSides:input.sharedSides, frontCorners: input.frontCorners,
-    boardMaterial: material, backMaterial, edgeMaterial: edge, frontClearance: frontSpace });
+    boardMaterial: material, backMaterial, edgeMaterial: edge, frontClearance: input.drawerFrontFit ? 0 : frontSpace });
 }
 function rowPositions(span: number, width: number, count: number, spacing?: number) {
   const gap = spacing === undefined ? (span - width * count) / (count + 1) : spacing - width;

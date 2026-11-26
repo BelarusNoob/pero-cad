@@ -57,7 +57,7 @@ const cutout = z.object({
 const equipment = z.object({
   kind: z.enum(['sink', 'cooktop', 'oven', 'microwave', 'compact-device', 'dishwasher', 'refrigerator', 'coffee-machine']),
   label: title.optional(), width: size.optional(), height: size.optional(), depth: size.optional(),
-  cutout: cutout.optional(), slideOut: z.boolean().optional(),
+  cutout: cutout.optional(), slideOut: z.boolean().optional(), surround: z.boolean().optional(),
 }).strict();
 const hardware = z.object({
   name: title, sku: z.string().trim().min(1).max(120).optional(), quantity: z.number().int().positive().max(500),
@@ -413,6 +413,28 @@ function equipmentFit(module: Module, device: Equipment): EquipmentFit {
   return { x: (module.width - width) / 2, y: module.plinth + t + tray, z: front + 2, width, height, depth };
 }
 
+function fillBuiltInOpening(run:RunBuild,module:Module,fit:EquipmentFit,front:Vec3) {
+  const {id,yaw,plinth,height,width}=module;
+  const {t}=innerClearance(module), stock=material(module.frontMaterial);
+  const left=t+1,right=width-t-1,bottom=plinth+t+1,top=height-t-1;
+  const margin=5, trimLeft=fit.x-margin,trimRight=fit.x+fit.width+margin;
+  const trimBottom=fit.y-margin,trimTop=fit.y+fit.height+margin;
+  const strips=[
+    ['lower',left,bottom,right-left,trimBottom-bottom],
+    ['upper',left,trimTop,right-left,top-trimTop],
+    ['left',left,Math.max(bottom,trimBottom),trimLeft-left,Math.min(top,trimTop)-Math.max(bottom,trimBottom)],
+    ['right',trimRight,Math.max(bottom,trimBottom),right-trimRight,Math.min(top,trimTop)-Math.max(bottom,trimBottom)],
+  ] as const;
+  const groupId=key(id,'surround');
+  const stable=strips.filter(([, , ,u,v])=>u>=6&&v>=6);
+  if(!stable.length)return;
+  run.groups.push({id:groupId,moduleId:id,name:name(module.name,'Облицовка монтажного проёма')});
+  for(const [side,x,y,u,v] of stable)addFlat(run,{id:key(groupId,side),name:name(module.name,'Облицовка вокруг прибора'),
+    groupId,yaw,origin:position(front,yaw,[x,y,Math.max(0,fit.z-2)]),materialId:stock.id,thickness:stock.thickness,
+    width:u,height:v,role:'fixed-fascia'});
+  run.notes.push(module.name+': поля облицовки вокруг техники эскизные. Вентиляционные зазоры следует сверить с паспортом прибора.');
+}
+
 function nicheDevice(run: RunBuild, module: Module, device: Equipment, front: Vec3) {
   const { id, yaw, width } = module;
   const fit = equipmentFit(module, device);
@@ -444,6 +466,7 @@ function nicheDevice(run: RunBuild, module: Module, device: Equipment, front: Ve
       face('grip', 'Ручка дверцы прибора', 'metal-stainless', fit.width * 0.11, fit.height * 0.73,
         windowWidth, Math.min(16, fit.height * 0.03), Math.min(17, inset)),
     );
+    if(device.surround&&!device.slideOut)fillBuiltInOpening(run,module,fit,front);
   }
   if (!device.slideOut) return;
   const { t, front: setback, back } = innerClearance(module);
@@ -462,7 +485,8 @@ function addLighting(run: RunBuild, module: Module, kelvin: number, origin: Vec3
   run.groups.push({ id: groupId, moduleId: module.id, name: label });
   addSolid(run, { id: key(groupId,'strip'), name: label, groupId, yaw: module.yaw,
     location: position(origin, module.yaw, [t + 9, module.height - (module.worktopThickness ?? 0) - t, front + 42]),
-    materialId: 'component-light-diffuser', horizontal: true, contours: [rectangle(module.width - 2 * t - 18, 12)], thickness: 5 });
+    materialId: 'component-light-diffuser', role:'lighting', horizontal: true,
+    contours: [rectangle(module.width - 2 * t - 18, 12)], thickness: 5 });
 }
 
 type SectionPlacement = {

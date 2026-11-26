@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { AsyncLocalStorage } from 'node:async_hooks';
 import type { z } from 'zod';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import type { WebTurnInput } from './planner.js';
@@ -29,7 +30,7 @@ interface Entry {
 export interface ValidatedStepCache {
   get<T>(requestKey: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>): T | undefined;
   /** Write the structured value after the caller has validated the CAD step. */
-  put(requestKey: string, validated: unknown): void;
+  put(requestKey: string, validated: unknown): Promise<void>;
   key(toolName: string, system: string, parts: unknown[], schemaDescription: unknown): string;
 }
 
@@ -79,13 +80,13 @@ function digest(input: unknown): string {
   return hash.digest('hex');
 }
 
-function snapshot(value: unknown): { json: string; bytes: number } | undefined {
+function snapshot(value: unknown, maxBytes = MAX_ENTRY_BYTES): { json: string; bytes: number } | undefined {
   if (!value || typeof value !== 'object') return undefined;
   const parents = new Set<object>();
   let chars = 0;
   function admissible(data: unknown, depth: number): boolean {
     chars += typeof data === 'string' ? data.length + 2 : Array.isArray(data) ? data.length + 2 : 1;
-    if (chars > MAX_ENTRY_BYTES / 2 || depth > 64) return false;
+    if (chars > maxBytes / 2 || depth > 64) return false;
     if (typeof data === 'string') return !/data:[^\s,;]+[;,]/i.test(data);
     if (data === null || data === undefined || typeof data === 'boolean') return true;
     if (typeof data === 'number') return Number.isFinite(data);
@@ -111,10 +112,46 @@ function snapshot(value: unknown): { json: string; bytes: number } | undefined {
     if (!admissible(value, 0)) return undefined;
     const json = JSON.stringify(value);
     const bytes = Math.max(json.length * 2, Buffer.byteLength(json)) + ENTRY_OVERHEAD;
-    return bytes <= MAX_ENTRY_BYTES ? { json, bytes } : undefined;
+    return bytes <= maxBytes ? { json, bytes } : undefined;
   } catch {
     return undefined;
   }
+}
+
+export interface TurnCheckpoints {
+  values: Map<string, unknown>;
+  save: (key: string, value: unknown) => Promise<void>;
+}
+
+const turnStorage = new AsyncLocalStorage<TurnCheckpoints>();
+
+export function withTurnCheckpoints<T>(checkpoints: TurnCheckpoints, work: () => Promise<T>): Promise<T> {
+  return turnStorage.run(checkpoints, work);
+}
+
+export function hasTurnCheckpoints(): boolean {
+  return !!turnStorage.getStore();
+}
+
+export function checkpointKey(operation: string, ...identity: unknown[]): string {
+  return digest(['turn-observation-v1', operation, ...identity]);
+}
+
+export function readTurnCheckpoint<T>(key: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>): T | undefined {
+  const storage = turnStorage.getStore();
+  if (!storage?.values.has(key)) return;
+  const parsed = schema.safeParse(storage.values.get(key));
+  return parsed.success ? parsed.data : undefined;
+}
+
+export async function saveTurnCheckpoint(key: string, value: unknown): Promise<void> {
+  const storage = turnStorage.getStore();
+  if (!storage) return;
+  const data = snapshot(value, Infinity);
+  if (!data) return;
+  const clean: unknown = JSON.parse(data.json);
+  await storage.save(key, clean);
+  storage.values.set(key, clean);
 }
 
 function remove(key: string) {
@@ -151,6 +188,8 @@ export function makeValidatedStepCache(input: WebTurnInput, allowRead: boolean):
     get<T>(requestKey: string, schema: z.ZodType<T, z.ZodTypeDef, unknown>) {
       if (!allowRead) return undefined;
       const key = storageKey(requestKey);
+      const persisted = readTurnCheckpoint(key, schema);
+      if (persisted !== undefined) return persisted;
       const entry = entries.get(key);
       if (!entry) return undefined;
       if (entry.expiresAt > Date.now()) {
@@ -169,9 +208,11 @@ export function makeValidatedStepCache(input: WebTurnInput, allowRead: boolean):
       if (entries.get(key) === entry) remove(key);
       return undefined;
     },
-    put(requestKey, validated) {
+    async put(requestKey, validated) {
+      const key = storageKey(requestKey);
       const value = snapshot(validated);
-      if (value) remember(storageKey(requestKey), value);
+      if (value) remember(key, value);
+      await saveTurnCheckpoint(key, validated);
     },
   };
 }

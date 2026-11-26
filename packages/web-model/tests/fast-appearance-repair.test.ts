@@ -80,4 +80,26 @@ describe('Уточнение разметки исходного холста', 
       [], previous, 'Уточни верхние створки.')).rejects.toMatchObject({ code: 'MODEL_INVALID' });
     expect(call).toHaveBeenCalledTimes(1);
   });
+
+  it('при частичном ответе сохраняет связанные и подписанные детали других корпусов',async()=>{
+    const data=reply();
+    const call=vi.fn<StepContext['call']>(async()=>response({...data,partial:true,blocks:[data.blocks[0]],accessories:[]}));
+    const result=await repairAppearanceOnOriginal(await originals(),{width:1280,height:720},{session:'ref',deadline:Infinity,call},
+      [],previous,'Уточни только верх правого корпуса.');
+    expect(result.blocks[0]).toEqual(previous.blocks[0]);
+    expect(result.accessories).toEqual(previous.accessories);
+    expect(result.blocks[1].faces[0]).toMatchObject({kind:'door',count:4});
+  });
+
+  it('привязывает реечную панель, размеченную как блок, и сохраняет указанные за ней дочерние элементы',async()=>{
+    const answer={visualImage:1,coordinates:'normalized-1000',partial:true,blocks:[{id:'new-slat',kind:'panel',bbox:[172,160,350,760],
+      faces:[{kind:'fixed',bbox:[172,160,350,760],note:'Панель с вертикальными рейками'}]}],
+      accessories:[{id:'rail',parentId:'new-slat',kind:'hook-rail',count:4,bbox:[177,302,339,337]}]};
+    const call=vi.fn<StepContext['call']>(async()=>response(answer));
+    const result=await repairAppearanceOnOriginal(await originals(),{width:1280,height:720},{session:'ref',deadline:Infinity,call},
+      [],previous,'Уточни реечную панель и крючки.');
+    expect(result.blocks).toEqual(previous.blocks);
+    expect(result.accessories).toContainEqual({id:'new-slat',parentId:'left',kind:'slats',bbox:[172,160,350,760]});
+    expect(result.accessories.find(item=>item.id==='rail')).toMatchObject({kind:'hooks',parentId:'new-slat',count:4});
+  });
 });

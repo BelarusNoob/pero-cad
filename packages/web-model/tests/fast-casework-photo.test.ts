@@ -25,7 +25,7 @@ it('сохраняет разноразмерные фасады, деревян
   expect(refined.blocks[0].faces).toHaveLength(4);
   const brief = 'Корпус ЛДСП Кроноспан. Фасады шпон дуба, цвет под ЛДСП Эггер Дуб Каселла. Выдвижные ящики: 4 шт — BLUM тандем.';
   const result = compileFastCasework({ layout: refined, brief });
-  const { scene, glb } = compileWebModel(result.spec);
+  const { scene, glb, estimate } = compileWebModel(result.spec);
   const fronts = scene.panels.filter(part => part.role === 'drawer-front').sort((a, b) => b.min[1] - a.min[1]);
   expect(fronts).toHaveLength(4);
   expect(fronts.every(part => part.materialId === 'front-oak-veneer-19' && !part.milling?.length)).toBe(true);
@@ -35,6 +35,9 @@ it('сохраняет разноразмерные фасады, деревян
   expect(scene.motions).toHaveLength(4);
   expect(scene.motions?.every(move => move.tracks[0].type === 'slide' && move.tracks[0].partIds.length === 6)).toBe(true);
   expect(scene.groups?.filter(group => group.properties?.PERO_HARDWARE_BRAND === 'BLUM TANDEM')).toHaveLength(4);
+  const runners=estimate.groups.find(group=>group.id==='hardware')?.items.filter(item=>item.name.includes('BLUM TANDEM'));
+  expect(runners).toEqual([expect.objectContaining({quantity:4,unitPrice:null,amount:null})]);
+  expect(runners?.[0].sku).toBeUndefined();
   expect(result.text).toContain('Эггер Дуб Каселла');
   expect(gltf(glb).nodes.filter((node: { extras?: { role?: string } }) => node.extras?.role === 'drawer-front')).toHaveLength(4);
   if (hasB3dExporter) {
@@ -106,6 +109,34 @@ it('разрешает конфликт полки с размеченным я�
   expect(scene.motions?.filter(motion => motion.kind === 'drawer')).toHaveLength(1);
   block.faces.at(-1)!.bbox = [650, 705, 928, 738];
   expect(() => reconcilePhotoCaseworkLayout(layout, nicheBrief)).toThrow(/В ТЗ 1 выдвижных ящиков, на разметке 2/u);
+});
+
+it('не считает само сиденье вторым ящиком при точном ТЗ и отдельном фасаде ниже', () => {
+  const layout = nicheLayout();
+  const block=layout.blocks[0], seat=layout.accessories.find(item=>item.kind==='seat')!;
+  const wronglyNamed={kind:'drawer' as const,bbox:[643,775,940,817] as [number,number,number,number]};
+  block.faces.push(wronglyNamed);
+  const cleaned=reconcilePhotoCaseworkLayout(layout,nicheBrief);
+  expect(cleaned.blocks[0].faces.filter(face=>face.kind==='drawer')).toHaveLength(1);
+  expect(cleaned.accessories.find(item=>item.kind==='seat')?.bbox).toEqual(seat.bbox);
+  const result=compileWebModel(compileFastCasework({layout:cleaned,brief:nicheBrief}).spec);
+  expect(result.scene.solids?.filter(part=>part.role==='seat')).toHaveLength(1);
+  expect(result.scene.motions?.filter(motion=>motion.kind==='drawer')).toHaveLength(1);
+  wronglyNamed.bbox[3]=793;
+  expect(()=>reconcilePhotoCaseworkLayout(layout,nicheBrief)).toThrow(/на разметке 2/u);
+});
+
+it('считает видимую облицовку продольной частью открытой зоны и не превращает полосу пола в шкафную деталь',()=>{
+  const layout=nicheLayout(), block=layout.blocks[0];
+  Object.assign(block.faces[1],{kind:'fixed',basis:'Открытая секция с крючками на задней облицовке'});
+  const [left, ,right,bottom]=block.bbox;
+  block.mounting={support:'unknown',floorBand:[left,bottom,right,Math.min(1000,bottom+41)]};
+  layout.accessories.push({id:'floor',parentId:block.id,kind:'panel',bbox:[left,bottom-2,right,Math.min(1000,bottom+31)]});
+  const refined=reconcilePhotoCaseworkLayout(layout,nicheBrief);
+  expect(refined.blocks[0].faces.find(item=>item.basis)?.kind).toBe('open');
+  expect(refined.accessories.some(item=>item.id==='floor')).toBe(false);
+  layout.accessories.at(-1)!.depthMm=16;
+  expect(reconcilePhotoCaseworkLayout(layout,nicheBrief).accessories.some(item=>item.id==='floor')).toBe(true);
 });
 
 it('сохраняет соседство высоких дверей и ниши при небольших пересечениях разметки обеих осей', () => {

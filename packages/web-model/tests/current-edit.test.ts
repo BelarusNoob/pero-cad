@@ -1,0 +1,132 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { compileWebModel, designWebFurniture, webSpecSchema, type WebSpec, type WebTurnResult } from '../src/index.js';
+import { compileScene } from '../src/scene.js';
+import type { Scene } from '../src/spec.js';
+
+function cabinet() {
+  return webSpecSchema.parse({ version: 1, name: 'Подвесная консоль',
+    modules: [{
+      id:'console', name:'Тумба', width:1100, height:240, depth:350, y:800, back:true,
+      drawers:2, drawerLayout:'side-by-side', partitions:1, topStyle:'cover-fronts', hanging:{family:'camar'},
+      drawerBox:{materialId:'board-plain-white-15',bottomMaterialId:'board-plain-white-15',
+        runner:{family:'blum-movento',nominalLength:300,article:'760H3000S'}},
+      frontHandle:{length:188,centers:160,projection:24,barDiameter:10,postDiameter:8,section:'rectangular',materialId:'metal-brass'},
+      frontMilling:{count:3,inset:27,spacing:26,cornerRadius:0,face:'min',profile:[[-4,0],[0,3],[4,0]]},
+      boardMaterial:'board-enamel-ivory',frontMaterial:'front-enamel-ivory',backMaterial:'back-white',
+    }],
+    panels:[{id:'independent',name:'Отдельная полка',plane:'xz',x:1350,y:700,z:20,uSize:300,vSize:240,
+      thickness:16,materialId:'board-oak',role:'loose'}],
+  });
+}
+
+const snapshot=(spec:WebSpec) => JSON.parse(JSON.stringify(compileScene(spec))) as Scene;
+const built=(result:WebTurnResult) => {
+  if(result.kind!=='propose')throw Error(result.text);
+  return result.spec;
+};
+const send=(spec:WebSpec,previousScene:Scene,text:string,pendingEdit?:import('../src/current-edit.js').PendingEdit) =>
+  designWebFurniture({current:spec,previousScene,pendingEdit,text,history:[],images:[]});
+const faces=(scene:Scene)=>scene.panels.filter(panel=>panel.role==='drawer-front');
+const grips=(scene:Scene)=>scene.solids!.filter(part=>part.role==='handle');
+const physicalDepth=(scene:Scene)=>Math.max(...scene.panels.filter(panel=>panel.moduleId==='console'&&panel.role==='back').map(panel=>panel.max[2]))-
+  Math.min(...faces(scene).map(panel=>panel.min[2]));
+
+afterEach(()=>vi.unstubAllGlobals());
+function blockModel() {
+  const fetch=vi.fn(async()=>{throw Error('Локальная правка не должна вызывать модель.');});
+  vi.stubGlobal('fetch',fetch);return fetch;
+}
+
+describe('точечная правка сохранённой мебели',()=>{
+  it('собирает глубину с фасадом, затем меняет только цвет ручек, сохраняя присадку, высоту и архив',async()=>{
+    const fetch=blockModel(), first=cabinet(), initial=snapshot(first), immutable=structuredClone(initial);
+    const deep=await send(first,initial,'Сделай тумбу глубиной 400 мм');
+    const second=built(deep), archive=snapshot(second);
+    expect(physicalDepth(initial)).toBe(350);
+    expect(physicalDepth(archive)).toBe(400);
+    expect(faces(archive)).toEqual(faces(initial));
+    expect(grips(archive)).toEqual(grips(initial));
+    expect(archive.panels.find(panel=>panel.id==='independent/panel')).toEqual(initial.panels.find(panel=>panel.id==='independent/panel'));
+    expect(archive.motions).toEqual(initial.motions);
+    expect(second.modules[0]).toMatchObject({depth:400,width:1100,height:240,y:800});
+    expect(deep).toMatchObject({execution:'local-parameters',text:'Выполнено 1 изменение.\n1. Глубина корпуса с фасадом — 400 мм.'});
+
+    const recolored=await send(second,archive,'Поменяй цвет ручек на чёрный');
+    const changed=built(recolored), result=snapshot(changed);
+    expect(recolored).toMatchObject({execution:'local-parameters',text:'Выполнено 1 изменение.\n1. Цвет ручек — чёрный.'});
+    expect(result.panels).toEqual(archive.panels);
+    expect(result.motions).toEqual(archive.motions);
+    expect(grips(result).map(part=>({...part,materialId:'metal-brass'}))).toEqual(grips(archive));
+    expect(grips(result).every(part=>result.materials.some(item=>item.id===part.materialId&&item.color==='#000000'&&item.baseMaterialId==='metal-brass'))).toBe(true);
+    expect(compileWebModel(changed).estimate).toEqual(compileWebModel(second).estimate);
+    expect(initial).toEqual(immutable);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('меняет сечение и длину ручек с сохранением двух фасадов и межосевой присадки',async()=>{
+    const fetch=blockModel(), first=cabinet(), initial=snapshot(first);
+    const result=await send(first,initial,'Замени ручки на круглые длиной 220 мм');
+    const after=snapshot(built(result));
+    const bars=grips(after).filter(part=>part.id.endsWith('/bar'));
+    expect(bars).toHaveLength(2);
+    expect(bars.every(part=>part.geometry.kind==='revolution'&&part.geometry.height===220)).toBe(true);
+    expect(after.panels).toEqual(initial.panels);
+    expect(after.motions).toEqual(initial.motions);
+    expect(result.text).toContain('Длина ручек — 220 мм.');
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await send(first,initial,'Замени ручки на круглые длиной 120 мм')).toMatchObject({kind:'clarify',
+      text:expect.stringMatching(/межосевое расстояние 160 мм/u)});
+  });
+
+  it('сохраняет незавершённые пункты, принимает короткий свободный ответ и затем публикует обе правки',async()=>{
+    const fetch=blockModel(), first=cabinet(), initial=snapshot(first);
+    const request='1. Сделай тумбу глубже.\n2. Сделай ручки длиннее.';
+    const prompt=await send(first,initial,request);
+    expect(prompt).toMatchObject({kind:'clarify',dimensionPrompt:{missing:['depth','handleLength'],canEstimate:false}});
+    if(prompt.kind!=='clarify')throw Error(prompt.text);
+    const ambiguous=await send(first,initial,'400 мм',prompt.pendingEdit);
+    expect(ambiguous).toEqual(prompt);
+    const next=await send(first,initial,'Глубина 400 мм',prompt.pendingEdit);
+    expect(next).toMatchObject({kind:'clarify',dimensionPrompt:{missing:['handleLength']}});
+    if(next.kind!=='clarify')throw Error(next.text);
+    const result=await send(first,initial,'220 мм',next.pendingEdit);
+    expect(result.text).toMatch(/Выполнено 2 изменения\.\n1\. Глубина корпуса с фасадом — 400 мм\.\n2\. Длина ручек — 220 мм\./u);
+    expect(physicalDepth(snapshot(built(result)))).toBe(400);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('удерживает остальные пункты при несовместимом размере и принимает только исправленный размер',async()=>{
+    const fetch=blockModel(), first=cabinet(), initial=snapshot(first);
+    const prompt=await send(first,initial,'1. Сделай тумбу глубиной 400 мм.\n2. Замени ручки на круглые длиной 120 мм.');
+    expect(prompt).toMatchObject({kind:'clarify',dimensionPrompt:{missing:['handleLength']}});
+    if(prompt.kind!=='clarify')throw Error(prompt.text);
+    const result=await send(first,initial,'220 мм',prompt.pendingEdit);
+    const model=built(result), after=snapshot(model);
+    expect(physicalDepth(after)).toBe(400);
+    expect(model.modules[0].frontHandle).toMatchObject({length:220,section:'round'});
+    expect(result.text.split('\n')).toHaveLength(3);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('сверяет соседние детали именно с опубликованной сценой и останавливает правку при расхождении',async()=>{
+    const fetch=blockModel(), first=cabinet(), initial=snapshot(first);
+    initial.panels.find(panel=>panel.id==='independent/panel')!.name='Ранее сохранённая полка';
+    const result=await send(first,initial,'Поменяй цвет ручек на чёрный');
+    expect(result).toMatchObject({kind:'clarify',text:expect.stringMatching(/Ранее сохранённая полка/u)});
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it.each(['closed','open'] as const)('центрирует связанную ручку библиотечной тумбы Ø430 в позе %s',async configuration=>{
+    const fetch=blockModel(), first=webSpecSchema.parse({version:1,name:'Круглая тумба',
+      assemblies:[{id:'round',name:'Круглая тумба',template:'round-drawer-430',configuration}]});
+    const old=snapshot(first);
+    const result=await send(first,old,'Поставь ручку по центру на оси ящика.');
+    const changed=built(result), after=snapshot(changed);
+    expect(changed.assemblies?.[0]).toMatchObject({configuration,handlePlacement:'centered'});
+    expect(after.motions).toEqual(old.motions);
+    const original=new Map(old.panels.map(panel=>[panel.id,panel]));
+    expect(after.panels.filter(panel=>!panel.id.endsWith('~fascia')&&!panel.id.endsWith('~handle.foot'))
+      .every(panel=>JSON.stringify(panel)===JSON.stringify(original.get(panel.id)))).toBe(true);
+    expect(fetch).not.toHaveBeenCalled();
+  });
+});

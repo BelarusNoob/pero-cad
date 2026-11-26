@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { kitchenRunSchema } from '../src/kitchen-layout.js';
-import { ordinaryDrawers, requiredDrawerCount, requiredPulloutColumnWidth } from '../src/kitchen-requirements.js';
+import { ordinaryDrawers, requiredDrawerCount, requiredPulloutColumnWidth, signedShowcaseLighting, soleDrawerRow } from '../src/kitchen-requirements.js';
 
 const card = (requirements: string[]) => ({ role: 'specification' as const, requirements });
 
@@ -15,6 +15,7 @@ describe('Явное количество обычных выдвижных ящ
     expect(requiredDrawerCount('Нужна кухня с четырьмя обычными ящиками', [])).toBe(4);
     expect(requiredDrawerCount('Поставьте 6 шт. выдвижных ящиков', [])).toBe(6);
     expect(requiredDrawerCount('Количество обычных ящиков — 5 шт.', [])).toBe(5);
+    expect(soleDrawerRow('Соберите кухню по фото и ТЗ',[facts])).toBe('lower');
   });
 
   it('берёт буквальное требование из карточки, а не оценку по виду', () => {
@@ -70,5 +71,13 @@ describe('Явная ширина выдвижной колонны', () => {
     expect(requiredPulloutColumnWidth('Ширина выдвижной колонны — 400 мм', [note])).toBeUndefined();
     expect(requiredPulloutColumnWidth('', [{ ...note, role: 'layout' }])).toBeUndefined();
     expect(requiredPulloutColumnWidth('Выдвижная колонна высотой 2200 мм', [])).toBeUndefined();
+    expect(requiredPulloutColumnWidth('',[card(['Наполнение: выдвижная высокая колонна 350 мм; подъёмный фасад.'])])).toBe(350);
+    expect(requiredPulloutColumnWidth('Выдвижная колонна 225 мм от стены.',[])).toBeUndefined();
   });
+});
+
+it('применяет написанную температуру к подписанному верхнему остеклению',()=>{
+  expect(signedShowcaseLighting('',[card(['Верхние фасады пеналов','Стекло графит в алюминиевой раме','Подсветка LED 3000К',
+    'Столешница','Подсветка рабочей зоны LED 4000К'])])).toBe(3000);
+  expect(signedShowcaseLighting('',[card(['Столешница','Подсветка рабочей зоны LED 4000К'])])).toBeUndefined();
 });

@@ -40,6 +40,7 @@ import { createStepContext, furnitureTool as tool } from './model-steps.js';
 import {
   asksForInformation,
   describesKitchen,
+  explicitlyTargetedImages,
   notesText,
   readSources,
   sourceImageContent,
@@ -74,6 +75,9 @@ import {
 } from './spec.js';
 
 export interface WebTurnInput {
+  /** Geometry as published by the compiler that produced the revision being edited. */
+  previousScene?: import('./spec.js').Scene;
+  pendingEdit?: import('./current-edit.js').PendingEdit;
   /** Verified construction input for the specific current revision, loaded only for structural edits. */
   caseworkSource?: import('./fast-casework.js').CaseworkInput;
   dimensionReview?: import('./dimension-review-types.js').DimensionReviewCommand;
@@ -101,7 +105,9 @@ export interface WebTurnInput {
 export type WebTurnExecution = 'local-parameters' | 'fast-casework';
 export type WebTurnResult = (
   | { kind: 'answer'; text: string }
-  | { kind: 'clarify'; text: string; dimensionReview?: import('./dimension-review-types.js').DimensionReviewDraft }
+  | { kind: 'clarify'; text: string; dimensionReview?: import('./dimension-review-types.js').DimensionReviewDraft;
+      pendingEdit?: import('./current-edit.js').PendingEdit;
+      dimensionPrompt?: { missing: ('width'|'height'|'depth'|'elevation'|'handleLength')[]; canEstimate: boolean } }
   | { kind: 'propose'; text: string; spec: WebSpec; caseworkSource?: import('./fast-casework.js').CaseworkInput; preservedEnvelope?:boolean }
 ) & { execution?: WebTurnExecution };
 const keyId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
@@ -684,7 +690,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
   let sourcesRead = false;
   const sourceNotes = async () => {
     if (!sourcesRead && input.images.length) {
-      notes = await readSources(input, ctx, resuming);
+      notes = await readSources(input, ctx, resuming, undefined, {compactFacts:explicitKitchen && !!explicitlyTargetedImages(input.text,input.images.length).length});
       sourcesRead = true;
     }
     return notes;
@@ -749,7 +755,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
   let beforeScene: ReturnType<typeof compileScene> | undefined;
   const inspectScene = () => {
     if (!input.current) throw modelError('MODEL_INVALID', 'Проект ещё не содержит объектов.');
-    return (beforeScene ??= compileScene(input.current));
+    return (beforeScene ??= !continuingObjectEdit && input.previousScene ? input.previousScene : compileScene(input.current));
   };
   const cabinet = requestedCabinetEdit(pendingEdit ?? input.text, input.current);
   if (input.current?.modules.length && cabinet.shelves.length && !cabinet.moduleId)

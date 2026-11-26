@@ -111,7 +111,7 @@ export function refinePhotographicHookRows(layout: FastPerception, image: Pixels
     if (addon.kind !== 'hooks' || count < 4 || count > 20 || parents.has(addon.id)) continue;
     const box = pixels(addon.bbox), [l, t, r, b] = box, w = xspan(box), h = yspan(box);
     if (w < 45 || h < 44 || w * h > 180_000) continue;
-    const side = clamp(Math.floor(w / 32), 4, 10), half = clamp(Math.round(h * .071), 6, 20);
+    const side = clamp(Math.floor(w / 32), 4, 10), half = clamp(Math.round(context.markerHalfHeight ?? h * .071), 6, 20);
     const support = hookSupport(layout, addon), domain = support && pixels(support);
     const xpad = Math.round(w * (domain ? .18 : .08)), ypad = half + (domain ? Math.max(4, Math.round(h * .07)) : 0);
     const bounds: Box = [Math.max(side + 2, l - xpad, domain?.[0] ?? 0), Math.max(half, t - ypad, domain?.[1] ?? 0),
@@ -126,14 +126,15 @@ export function refinePhotographicHookRows(layout: FastPerception, image: Pixels
     const strict = candidates(true);
     const locate = (marks: Mark[], extend: number) => {
       const peaks = distinctMarks(marks.filter(mark => mark.x >= l - extend && mark.x <= r + extend), side, half, count + 2);
-      for (const n of visualCount ? [count, count - 1, count + 1] : [count]) {
+      const alternatives=context.twoSidedOnly?[count,count-1,count-2]:[count,count-1,count+1];
+      for (const n of visualCount ? alternatives.filter(value=>value>=4) : [count]) {
         if (peaks.length < n || peaks[n] && peaks[n - 1].score < peaks[n].score * 1.22) continue;
         const rows = rowsOfMarks(peaks.slice(0, n), half * 1.25);
         if (rows.length >= 2 && rows.every(row => row.length >= 2) && (n === count || staggeredRows(rows))) return rows;
       }
     };
     const proven = locate(strict, xpad);
-    const rows = proven ?? locate(candidates(false), xpad);
+    const rows = proven ?? (!context.twoSidedOnly ? locate(candidates(false), xpad) : undefined);
     if (!rows) continue;
     if (visualCount && proven) for (const other of siblings.filter(item => item.count === 1 && !parents.has(item.id) && nestedObservation(addon, item))) {
       const [x0, y0, x1, y1] = pixels(other.bbox);
@@ -157,7 +158,7 @@ export function refinePhotographicHookRows(layout: FastPerception, image: Pixels
   layout.accessories = original.flatMap(addon => split.get(addon) ?? (aliases.get(addon) === 1 ? [] : [addon]));
 }
 
-type HookCountContext = { brief?: string; notes?: readonly SourceNote[] };
+type HookCountContext = { brief?: string; notes?: readonly SourceNote[]; twoSidedOnly?: boolean; markerHalfHeight?: number };
 const countWord = '(?:\\d{1,3}|од(?:ин|на|ну|ного)|дв[ае]|три|четыре|пять|шесть|семь|восемь|девять|десять)';
 const hookName = 'крюч(?:ок|к\\p{L}*)';
 const numberedHooks = new RegExp(`(?<![\\p{L}\\d])(?:${countWord}\\s+(?:шт\\.?\\s+)?(?:металлическ\\p{L}*\\s+)?${hookName}|` +
@@ -247,6 +248,27 @@ function clearMiddle(p: Pixels, parts: readonly Attachment[], [left, top, right,
   return true;
 }
 
+function confirmStaggeredRows(layout:FastPerception,image:Pixels,context:HookCountContext) {
+  const parents=[...new Set(layout.accessories.filter(item=>item.kind==='hooks').map(item=>item.parentId))];
+  for(const parent of parents){
+    const rows=layout.accessories.filter(item=>item.parentId===parent&&item.kind==='hooks').sort((a,b)=>a.bbox[1]-b.bbox[1]);
+    if(rows.length!==2||rows.some(row=>(row.count??0)<2||layout.accessories.some(item=>item.parentId===row.id)))continue;
+    const [upper,lower]=rows, support=hookSupport(layout,upper);
+    const expected=upper.count!+lower.count!;
+    if(!support||support!==hookSupport(layout,lower)||upper.bbox[3]>=lower.bbox[1]||
+      (upper.pocketId??'')!==(lower.pocketId??''))continue;
+    const other=layout.accessories.filter(item=>!rows.includes(item)), names=new Set(other.map(item=>item.id));
+    const hull:Box=[Math.min(upper.bbox[0],lower.bbox[0]),upper.bbox[1],Math.max(upper.bbox[2],lower.bbox[2]),lower.bbox[3]];
+    const sample={...layout,accessories:[...other,{...upper,bbox:hull,count:expected}]};
+    refinePhotographicHookRows(sample,image,{...context,twoSidedOnly:true});
+    const observed=sample.accessories.filter(item=>!names.has(item.id)).sort((a,b)=>a.bbox[1]-b.bbox[1]);
+    const measured=observed.reduce((sum,item)=>sum+(item.count??0),0);
+    if(observed.length!==2||measured>=expected||measured<expected-2||
+      observed.some((row,i)=>shared(row.bbox,rows[i].bbox)<area(row.bbox)*.48)) continue;
+    for(const [i,row] of rows.entries())Object.assign(row,{bbox:observed[i].bbox,count:observed[i].count});
+  }
+}
+
 /** Confirm a short, identified row, without searching for new places to add hardware. */
 export function refinePhotographicShortHookRows(layout: FastPerception, image: Pixels, context: HookCountContext = {}) {
   if (hasSpecifiedHookCount(context.brief, context.notes)) return;
@@ -262,4 +284,5 @@ export function refinePhotographicShortHookRows(layout: FastPerception, image: P
       last.box[2] + 3, Math.max(...parts.map(part => part.box[3])) + 2];
     return { ...addon, count: parts.length, bbox: extent.map((value, axis) => clamp(Math.round(value * 1000 / scale[axis]), 0, 1000)) as Box };
   });
+  confirmStaggeredRows(layout,image,context);
 }

@@ -11,6 +11,8 @@ import { LEGACY_GLM_MODEL, WebError } from './types.js';
 import type { DimensionReview, DimensionReviewCommand, DimensionReviewContext, DimensionReviewState, Estimate, History, Job, Outcome,
   PublicDimensionGroup, ReferenceMode, ReviewAttachment, Scene, StoredCaseworkSource, Upload, WebModelSelection, WebSpec, WorkRequest } from './types.js';
 import { deriveViewerPreview } from './viewer-preview.js';
+import type { DimensionPrompt, TurnFailure } from './types.js';
+import type { WebTurnInput } from '@bazis/web-model';
 
 const DEMO_KEY = 'initial-demo';
 const NEED_MODEL = Symbol('need model selection');
@@ -35,6 +37,8 @@ interface TurnRow {
 }
 
 interface MessageRow extends TurnRow {
+  failure: TurnFailure | null;
+  dimension_prompt: DimensionPrompt | null;
   request_key: string;
   text: string;
   kind: WorkRequest['kind'];
@@ -302,7 +306,7 @@ export class WebStore {
                 COALESCE((t.request->>'retryGeneration')::integer,0) AS retry_generation,
                 t.request->>'kind' AS kind, t.request->>'modelId' AS model_id,
                 t.request->>'modelName' AS model_name, t.request->>'referenceMode' AS reference_mode,
-                t.request->>'execution' AS execution,
+                t.request->>'execution' AS execution, t.request->'failure' AS failure, t.request->'dimensionPrompt' AS dimension_prompt,
                 r.id AS revision_id,
                 CASE WHEN d.id IS NOT NULL THEN jsonb_build_object('id',d.id,'version',d.version,'state',d.state,
                   'groups',d.draft->'groups','calibration',${reviewCalibration}) END AS dimension_review,
@@ -337,6 +341,7 @@ export class WebStore {
           ...(turn.kind === 'chat' && { requestKey: turn.request_key }),
           ...(turn.kind === 'chat' && turn.status === 'failed' && !turn.revision_id && {
             retry: { turnId: turn.id, generation: turn.retry_generation }, error: publicTurnError(turn.error),
+            ...(turn.failure && {failure: turn.failure}),
           }),
           ...context, ...model,
         };
@@ -345,6 +350,7 @@ export class WebStore {
         return [user, {
           id: `${turn.id}-reply`, role: 'assistant', text: turn.reply_text,
           createdAt: turn.completed_at, revisionId: turn.revision_id ?? undefined,
+          ...(turn.dimension_prompt && {dimensionPrompt: turn.dimension_prompt}),
           ...(review && { dimensionReview: { id: review.id, version: review.version, state: review.state,
             groups: publicDimensions(readReviewGroups(review)) } }),
           ...context, ...model, ...(execution && { execution }),
@@ -374,12 +380,13 @@ export class WebStore {
         (turn.dimension_review.state === 'pending' || turn.dimension_review.state === 'declined')) ? await this.legacyDimensionReview(client, projectId) : undefined;
       return {
         ...projectSummary({ ...row, pending: status === 'pending' }), messages, revisions, activeRevisionId: revisions[0]?.id,
-        status: status === 'failed' ? 'error' : status,
+        status: status === 'failed' ? 'error' : status === 'ready' && latest?.kind === 'chat' && !latest.revision_id ? 'answered' : status,
         ...(latest && status === 'pending' ? { activeTurnId: latest.id, activeTurnStartedAt: latest.started_at.toISOString() } : {}),
-        ...(recovery && { dimensionReviewRecovery: { turnId: recovery.turnId } }),
+        ...(recovery && { dimensionReviewRecovery: { turnId: recovery.turnId, ...latest?.dimension_prompt } }),
         ...(latest?.status === 'failed' && latest.kind === 'chat' && !latest.revision_id
           ? { retry: { turnId: latest.id, generation: latest.retry_generation } } : {}),
         error: publicTurnError(latest?.error),
+        ...(latest?.status === 'failed' && latest.failure && {failure: latest.failure}),
         clarifications: latest?.status === 'clarify' && latest.reply_text ? [latest.reply_text] : undefined,
       };
     }, 'BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY');
@@ -430,6 +437,9 @@ export class WebStore {
                WHERE t.project_id=$1 AND t.position BETWEEN b.position AND l.position AND t.request->>'kind'='chat'
                  AND COALESCE(t.request->'dimensionReview'->>'action','') NOT IN ('prepare','confirm','decline')) AS instructions
        FROM latest l LEFT JOIN batch b ON true WHERE l.status='clarify' AND l.request->>'kind'='chat'
+         AND NOT (l.request ? 'pendingEdit')
+         AND (l.request#>>'{dimensionPrompt,canEstimate}'='true' OR (NOT (l.request ? 'dimensionPrompt')
+           AND l.reply_text ~* '(размер|габарит|масштаб|ширин|высот|глубин|оценить|ориентир)'))
          AND (NOT (l.request ? 'dimensionReview') OR (l.request->'dimensionReview'->>'action'='prepare'
            AND NOT EXISTS (SELECT 1 FROM web_revisions r WHERE r.project_id=$1)))
          AND NOT EXISTS (SELECT 1 FROM web_dimension_reviews d WHERE d.turn_id=l.id OR
@@ -612,7 +622,7 @@ export class WebStore {
 
       await client.query(
         `UPDATE web_turns SET status='queued', attempts=0, reply_text=NULL, error=NULL, completed_at=NULL,
-                request=(request - 'execution') || jsonb_build_object('retryStartedAt',clock_timestamp(),'retryGeneration',$2::integer)
+                request=(request - 'execution' - 'failure') || jsonb_build_object('retryStartedAt',clock_timestamp(),'retryGeneration',$2::integer)
          WHERE id=$1`,
         [turnId, generation + 1],
       );
@@ -727,8 +737,8 @@ export class WebStore {
   }
 
   async providerReceipt(owner: string, projectId: string, turnId: string) {
-    const result = await this.pool.query<ReceiptRow & { turn_status: Status; turn_execution: string | null }>(
-      `SELECT t.status AS turn_status,t.request->>'execution' AS turn_execution,${receiptColumns}
+    const result = await this.pool.query<ReceiptRow & { turn_status: Status; turn_execution: string | null; artifact_review: unknown }>(
+      `SELECT t.status AS turn_status,t.request->>'execution' AS turn_execution,t.request->'artifactReview' AS artifact_review,${receiptColumns}
        FROM web_projects p JOIN web_turns t ON t.project_id=p.id
        LEFT JOIN web_model_receipts c ON c.turn_id=t.id
        WHERE p.owner_key=$1 AND p.id=$2 AND t.id=$3 ORDER BY c.started_at,c.id`,
@@ -737,7 +747,8 @@ export class WebStore {
     const first = result.rows[0];
     if (!first) return null;
     const execution = turnExecution(first.turn_execution);
-    return { turnId, status: first.turn_status, calls: result.rows.filter(row => row.id).map(receiptDto), ...(execution && { execution }) };
+    return { turnId, status: first.turn_status, calls: result.rows.filter(row => row.id).map(receiptDto), ...(execution && { execution }),
+      ...(first.artifact_review!==null && typeof first.artifact_review==='object' && {artifactReview:first.artifact_review}) };
   }
 
   async lastProviderOutcomes(owner: string) {
@@ -756,13 +767,51 @@ export class WebStore {
     return { lastSuccess: latest('completed'), lastError: latest('failed') };
   }
 
-  async currentSpec(job: Job): Promise<WebSpec | null> {
-    const result = await this.pool.query<{ spec: WebSpec }>(
-      `SELECT r.spec FROM web_turns t JOIN web_revisions r ON r.project_id=t.project_id AND r.created_at<=t.created_at
+  async currentRevision(job: Job) {
+    const result = await this.pool.query<{ id: string; spec: WebSpec; scene: Scene }>(
+      `SELECT r.id,r.spec,r.scene FROM web_turns t JOIN web_revisions r ON r.project_id=t.project_id AND r.created_at<=t.created_at
        WHERE t.project_id=$1 AND t.id=$2 ORDER BY r.number DESC LIMIT 1`,
       [job.project_id, job.id],
     );
-    return result.rows[0]?.spec ?? null;
+    return result.rows[0];
+  }
+
+  async pendingEdit(job: Job, baseId: string): Promise<WebTurnInput['pendingEdit']> {
+    const result = await this.pool.query<{pending: WebTurnInput['pendingEdit']}>(
+      `SELECT CASE WHEN previous.status='clarify' AND previous.request->>'pendingEditBase'=$3 THEN previous.request->'pendingEdit' END AS pending
+       FROM web_turns t JOIN LATERAL (SELECT status,request FROM web_turns WHERE project_id=t.project_id AND position<t.position
+         ORDER BY position DESC LIMIT 1) previous ON true WHERE t.project_id=$1 AND t.id=$2`,
+      [job.project_id, job.id, baseId]);
+    return result.rows[0]?.pending ?? undefined;
+  }
+
+  async checkpoints(job: Job) {
+    const {rows} = await this.pool.query<{steps: Record<string, unknown>}>('SELECT steps FROM web_turn_checkpoints WHERE id=$1', [job.id]);
+    return {
+      values: new Map(Object.entries(rows[0]?.steps ?? {})),
+      save: async (key: string, data: unknown) => {
+        const result = await this.pool.query(`WITH active AS (
+          SELECT id FROM web_turns WHERE id=$1 AND project_id=$2 AND lease_token=$3 AND status='running'
+            AND lease_until>clock_timestamp() FOR UPDATE)
+          INSERT INTO web_turn_checkpoints (id,steps) SELECT id,jsonb_build_object($4::text,$5::jsonb) FROM active
+          ON CONFLICT (id) DO UPDATE SET steps=web_turn_checkpoints.steps || EXCLUDED.steps`,
+        [job.id,job.project_id,job.lease_token,key,JSON.stringify(data)]);
+        if (result.rowCount !== 1) throw new Error('Ход передан другому обработчику.');
+      },
+    };
+  }
+
+  async confirmedImages(job: Job, ids: string[]): Promise<ReviewAttachment[]> {
+    if (!ids.length) return [];
+    const result=await this.pool.query<ImageRow & {bytes:Buffer}>(`SELECT a.id,a.name,a.mime_type,a.turn_id,
+      NULL::integer AS turn_offset,a.position+1 AS image_number,octet_length(a.bytes) AS byte_length,a.bytes
+      FROM web_turns active JOIN web_turns source ON source.project_id=active.project_id AND source.position<=active.position
+      JOIN web_attachments a ON a.turn_id=source.id WHERE active.id=$1 AND active.project_id=$2 AND active.lease_token=$3
+        AND active.status='running' AND active.lease_until>clock_timestamp() AND a.id=ANY($4::uuid[])
+      ORDER BY array_position($4::uuid[],a.id)`,[job.id,job.project_id,job.lease_token,ids]);
+    if(result.rows.length!==new Set(ids).size)throw Error('Отсутствует исходный кадр для проверки подтверждённой конструкции.');
+    return this.imageCatalogue(result.rows,job).map((image,i)=>({...image,contentHash:digest(result.rows[i].bytes),
+      get data(){return result.rows[i].bytes.toString('base64');}}));
   }
 
   async currentCaseworkSource(job: Job): Promise<(StoredCaseworkSource & {revisionId:string}) | undefined> {
@@ -1018,12 +1067,15 @@ export class WebStore {
       }
       await client.query(
         `UPDATE web_turns SET status=$2,reply_text=$3,error=$4,completed_at=clock_timestamp(),
-                              request=(CASE WHEN $5::text IS NULL THEN request - 'execution'
-                                           ELSE jsonb_set(request,'{execution}',to_jsonb($5::text)) END) || $6::jsonb,
+                              request=((CASE WHEN $5::text IS NULL THEN request - 'execution'
+                                           ELSE jsonb_set(request,'{execution}',to_jsonb($5::text)) END)
+                                          - 'failure' - 'pendingEdit' - 'pendingEditBase' - 'dimensionPrompt') || $6::jsonb,
                               lease_token=NULL,lease_until=NULL WHERE id=$1`,
         [job.id, result.status, result.status === 'failed' ? null : result.text, result.status === 'failed' ? result.error : null,
           job.request.kind === 'chat' && result.status !== 'failed' ? turnExecution(result.execution) ?? null : null,
-          JSON.stringify(result.status==='ready'&&result.artifact&&result.caseworkSource?{caseworkSource:result.caseworkSource}:{})],
+          JSON.stringify(result.status === 'failed' ? {failure: result.failure} : result.status === 'clarify'
+            ? {pendingEdit: result.pendingEdit, pendingEditBase: result.pendingEditBase, dimensionPrompt: result.dimensionPrompt}
+            : result.artifact ? {caseworkSource:result.caseworkSource,artifactReview:result.artifactReview} : {})],
       );
       await client.query('UPDATE web_projects SET updated_at=clock_timestamp() WHERE id=$1', [job.project_id]);
       return true;

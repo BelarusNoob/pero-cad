@@ -103,8 +103,9 @@ export function addRunnerPair(
   position: RunnerPosition,
 ) {
   const families = { 'blum-movento': 'Blum MOVENTO', 'blum-tandem': 'Blum TANDEM', generic: 'Направляющие' };
-  const label = families[spec.family] + ' · комплект ' + spec.nominalLength + ' мм';
-  const group = mountGroup(hardware, module.id + '/' + position.drawerKey + 'runners', module.id, label, families[spec.family]);
+  const family = spec.family === 'generic' && spec.brand ? 'Направляющие ' + spec.brand : families[spec.family];
+  const label = family + ' · комплект ' + spec.nominalLength + ' мм';
+  const group = mountGroup(hardware, module.id + '/' + position.drawerKey + 'runners', module.id, label, family);
   const role = spec.article ? 'hardware' : 'hardware_proxy';
   const { left, right, y, z, sideThickness, length } = position;
   const widths = [left + sideThickness + 2, right - sideThickness - 13];

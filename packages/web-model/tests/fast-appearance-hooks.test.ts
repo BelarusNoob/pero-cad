@@ -106,6 +106,23 @@ const marks = [[48, 67], [111, 68], [178, 68], [80, 163], [145, 163]] as const;
 const box = (left: number, top: number, right: number, bottom: number): [number, number, number, number] =>
   [left * 1000 / 240, top * 4, right * 1000 / 240, bottom * 4].map(Math.round) as [number, number, number, number];
 
+it('перепроверяет две соседние размеченные строки на одной облицовке, сохраняя их идентификаторы',()=>{
+  const setup=()=>{
+    const layout=observedHooks(3);
+    layout.blocks[0].faces=[{kind:'open',bbox:box(40,42,195,220)}];
+    layout.accessories[0].bbox=box(47,60,182,88);
+    layout.accessories.push({id:'low',kind:'hooks',parentId:'frame',bbox:box(45,154,184,179),count:3});
+    return layout;
+  };
+  const observed=setup(),raster=picture(marks);
+  for(let y=145;y<191;y++)raster.data.fill(21,3*(y*raster.width+158),3*(y*raster.width+176));
+  refinePhotographicShortHookRows(observed,raster);
+  expect(observed.accessories.map(item=>[item.id,item.count])).toEqual([['hooks',3],['low',2]]);
+  const realSixth=setup();
+  refinePhotographicShortHookRows(realSixth,picture([...marks,[178,163]]));
+  expect(realSixth.accessories.map(item=>item.count)).toEqual([3,3]);
+});
+
 function nestedFrame() {
   const layout = observedHooks(5);
   layout.blocks[0].faces = [{ kind: 'open', bbox: box(39, 42, 188, 219) },

@@ -1,6 +1,7 @@
 import { isDeepStrictEqual } from 'node:util';
 import { explicitEnvelope, type Envelope } from './dimensions.js';
 import { editExisting } from './edit-plan.js';
+import { samePublishedShape } from './edit-scope.js';
 import { compileScene } from './scene.js';
 import { modelError, withoutUnconfirmedFittingFlags, type Module, type Scene, type WebSpec } from './spec.js';
 
@@ -161,7 +162,7 @@ export function verifyCabinetEdit(before: WebSpec, beforeScene: Scene, proposal:
   const initialResult = observed(proposedScene, target);
   const unchangedOthers = isDeepStrictEqual(parameterRemainder(before, original.id, dimensions), parameterRemainder(proposal, target.id, dimensions));
   if (contract.onlyParameters && (!unchangedOthers ||
-      !isDeepStrictEqual(untouchedParts(beforeScene, original.id), untouchedParts(proposedScene, target.id))))
+      !samePublishedShape(untouchedParts(beforeScene, original.id), untouchedParts(proposedScene, target.id))))
     return fail('В составной правке изменены посторонние параметры или объекты.');
   if (contract.otherAction && unchangedOthers) return fail('Помимо габаритов и полок заказана ещё операция, которой нет в результате.');
   if (matches(initialResult)) return { spec: proposal };
@@ -184,7 +185,7 @@ export function verifyCabinetEdit(before: WebSpec, beforeScene: Scene, proposal:
   }] });
   if (!matches(observed(spec.scene, spec.spec.modules.find(module => module.id === target.id)!)))
     return fail('После пересчёта фактические габариты или число полок не совпали с заданием.');
-  if (!isDeepStrictEqual(untouchedParts(beforeScene, original.id), untouchedParts(spec.scene, target.id)))
+  if (!samePublishedShape(untouchedParts(beforeScene, original.id), untouchedParts(spec.scene, target.id)))
     return fail('Пересчёт затронул детали, принадлежащие другим объектам.');
   return { spec: spec.spec, ...(shelfMissing ? { completedShelves: expected } : {}),
     ...(missing.length ? { completedDimensions } : {}) };

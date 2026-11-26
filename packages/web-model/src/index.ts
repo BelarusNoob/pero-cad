@@ -15,6 +15,8 @@ export type { WebTurnInput, WebTurnResult, WebTurnExecution } from './planner.js
 export { compileFastCasework, type FastCaseworkView } from './fast-casework.js';
 export type { FastCaseworkCheck } from './fast-casework-verify.js';
 export { withProviderReceipts } from './provider-receipt.js';
+export { reviewBuiltArtifact, type ArtifactReview } from './review-built-artifact.js';
+export { checkpointKey, withTurnCheckpoints } from './validated-step-cache.js';
 export type { ProviderCallReceipt } from './provider-receipt.js';
 export type {WebActivity,WebStage,ActivityReporter} from './activity.js';
 export {

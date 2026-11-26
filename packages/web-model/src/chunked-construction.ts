@@ -175,7 +175,7 @@ export async function buildInParts(
       }, 'planning', 'retry');
       remaining(ctx.deadline);
       const value = parseStage(result, name, schema, label);
-      if (accept(value) && key) ctx.cache?.put(key, value);
+      if (accept(value) && key) await ctx.cache?.put(key, value);
       return value;
     };
     if (!useOriginals && pictureIds.length)

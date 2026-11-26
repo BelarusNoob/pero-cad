@@ -53,7 +53,7 @@ export function editRequests(value:string): EditRequest[] {
     const item=text.slice(mark.index!+mark[0].length,marks[i+1]?.index).trim();
     return {number:Number(mark[1]),text:item,kinds:requestedEditKinds(item)};
   });
-  const boundaries=/[;\n]+|[.!?]+(?=\s+\p{L})|,\s+(?:а\s+затем|затем|а\s+также)\s+|\s+и\s+(?=(?:добав|убер|удал|перекрас|покрас|перенес|смест|сдвин|выровн|поверн|измен|скруг|просверл)\p{L}*(?!\p{L}))/giu;
+  const boundaries=/[;\n]+|[.!?]+(?=\s+\p{L})|,\s+(?:а\s+затем|затем|а\s+также)\s+|\s+и\s+(?=(?:добав|убер|удал|перекрас|покрас|перенес|смест|сдвин|выровн|поверн|измен|поменяй|замени|сделай|скруг|просверл)\p{L}*(?!\p{L}))/giu;
   const clauses=text.split(boundaries).map(item=>item.replace(/^[-•]\s+/u,'').trim()).filter(Boolean);
   const items:string[]=[];
   for(const clause of clauses){

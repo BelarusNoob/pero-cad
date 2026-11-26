@@ -3,7 +3,7 @@ import { editExisting, editObjectsToolSchema } from './edit-plan.js';
 import { isProviderError, isProviderInputLimit, isProviderOutputLimit } from './model-limit.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
-import { imageContent, notesText, userBrief, type SourceNote } from './reference-context.js';
+import { explicitlyTargetedImages, imageContent, notesText, userBrief, type SourceNote } from './reference-context.js';
 import { makeReviewImage } from './reference-preview.js';
 import { referencesFitInline } from './reference-budget.js';
 import { compileScene } from './scene.js';
@@ -11,7 +11,8 @@ import type { Scene } from './spec.js';
 
 type Proposal = Extract<WebTurnResult, { kind: 'propose' }>;
 type Detail = { image: number; bytes: Buffer };
-type Options = { detail?: Detail; validate?: (proposal: Proposal) => Proposal; existing?: 'whole-product' | 'verify-only' };
+type Options = { detail?: Detail; validate?: (proposal: Proposal) => Proposal; existing?: 'whole-product' | 'verify-only';
+  publishedGlb?: Buffer; targetImages?: number[]; observations?: string };
 const visualSource = '(?:фото(?:графи\\p{L}*)?|сним(?:ок|к\\p{L}*)|изображени\\p{L}*|картинк\\p{L}*|рендер\\p{L}*|визуализаци\\p{L}*|референс\\p{L}*)';
 const sameAppearance = new RegExp(`(?:как\\s+на|точно\\s+по|(?:повтори|воссоздай|исправь|сделай)\\p{L}*[^.?!;\\n]{0,55}\\s+по)\\s+(?:(?:этом|этому|этой|данн\\p{L}*|нов\\p{L}*|свеж\\p{L}*|приложенн\\p{L}*|целев\\p{L}*|\\d+[-–]?(?:м|му|ом))\\s+){0,2}${visualSource}`, 'iu');
 const targetDesignation = new RegExp(`целев\\p{L}*\\s+${visualSource}|(?:внешн\\p{L}*\\s+вид|отделк\\p{L}*|цвет\\s+фасад\\p{L}*)[^.?!;\\n]{0,45}\\s+(?:по|с|как\\s+на)\\s+(?:этому\\s+)?${visualSource}`, 'iu');
@@ -22,6 +23,8 @@ export function appearanceTargets(input: Pick<WebTurnInput, 'text' | 'images'>, 
   if (!input.images.length ||
       /(?:только|исключительно)\s+(?:изменить\s+|проверь\s+|возьми\s+)?(?:габарит\p{L}*|размер\p{L}*)|без\s+сверки\s+внешн\p{L}*\s+вид\p{L}*/iu.test(text))
     return [];
+  const explicit = explicitlyTargetedImages(text, input.images.length);
+  if (explicit.length) return explicit;
   const declared = [...new Set(notes.filter(note => note.role === 'appearance' || note.role === 'mixed').map(note => note.image))]
     .sort((a, b) => a - b);
   if (declared.length) return declared;
@@ -125,7 +128,7 @@ export async function verifyAndCorrectAppearance(
   input: WebTurnInput, notes: readonly SourceNote[], ctx: StepContext, candidate: Proposal, options: Options = {},
 ): Promise<Proposal> {
   if (input.current && !options.existing) return candidate;
-  const targets = appearanceTargets(input, notes);
+  const targets = options.targetImages ?? appearanceTargets(input, notes);
   if (!targets.length) return candidate;
   const brief = input.current ? input.text : userBrief(input);
   const captions = notesText(notes.filter(note => targets.includes(note.image)));
@@ -133,14 +136,14 @@ export async function verifyAndCorrectAppearance(
   for (let attempt = 0; attempt < 2; attempt++) {
     const scene = compileScene(result.spec);
     const geometry = sceneEvidence(scene);
-    const raster = 'data:image/png;base64,' + (await makeReviewImage(scene)).toString('base64');
+    const raster = 'data:image/png;base64,' + (await makeReviewImage(scene, attempt === 0 ? options.publishedGlb : undefined)).toString('base64');
     const groups = await reviewTargetBatches(input, targets, ctx, async ids => {
       const single = ids.length === 1;
       const tool = single ? singleReviewTool : reviewTool;
       ctx.report?.({ stage: 'review', title: 'Сверяю фактическую модель с целевым видом', detail: ids.map(id => '№' + id).join(', ') });
       const detail = options.detail && ids.includes(options.detail.image) ? options.detail : undefined;
       const content = [
-        { type: 'text', text: brief + '\n' + captions + '\nПоложение, размеры и отделка CAD в миллиметрах:\n' + geometry },
+        { type: 'text', text: brief + '\n' + captions + '\n' + (options.observations ?? '') + '\nПоложение, размеры и отделка CAD в миллиметрах:\n' + geometry },
         ...targetPictures(input, ids),
         ...(detail ? [{ type: 'text', text: 'Фрагмент изображения №' + detail.image },
           { type: 'image_url', image_url: { url: 'data:' + (detail.bytes[0] === 137 ? 'image/png' : 'image/jpeg') +
@@ -148,7 +151,7 @@ export async function verifyAndCorrectAppearance(
         { type: 'text', text: 'Фактические контрольные виды текущей CAD-модели. Изометрия сверху, фронтальный вид снизу.' },
         { type: 'image_url', image_url: { url: raster } },
       ];
-      const reply = await ctx.call({ session: ctx.session, deadline: ctx.deadline, tools: [tool],
+      const reply = await ctx.call({ session: ctx.session, deadline: ctx.deadline, tools: [tool], recovery:{reasoningEffort:'low'},
         forceTool: tool.function.name, messages: [
           { role: 'system', content: (single
             ? 'Сравни один приложенный целевой вид с последним контрольным кадром CAD. Приложенный фрагмент, если есть, показывает часть того же исходника. Верни один результат с comparison и differences. '

@@ -1,24 +1,36 @@
 import { Matrix4, Quaternion, Vector3 } from 'three';
-import type { Scene } from './spec.js';
+import { projectedRange } from './contours.js';
+import { accessorLayout, badGlb, glbParts, glbTriangles, readGlbArtifact } from './glb-artifact.js';
+import { verifyGlbMachining } from './verify-glb-machining.js';
+import type { Scene, ScenePanel, Solid } from './spec.js';
 
-type Accessor = { type:string; componentType:number; count:number; bufferView:number; min:number[]; max:number[] };
-type Wire = { asset:{version:string}; scene:number; scenes:{nodes:number[]}[]; buffers:{byteLength:number}[];
-  nodes:{mesh?:number;children?:number[];extras?:{partId?:string;materialId?:string};
-    translation?:[number,number,number]; rotation?:[number,number,number,number]; scale?:[number,number,number]; matrix?:number[]}[];
-  meshes:{primitives:{material:number;attributes:{POSITION:number}}[]}[];
-  materials:{extras?:{materialId?:string}}[]; accessors:Accessor[]; bufferViews:{byteOffset:number;byteLength:number;buffer:number}[] };
+const linearChannel = (hex: string) => {
+  const srgb = Number.parseInt(hex, 16) / 255;
+  return srgb <= .04045 ? srgb / 12.92 : ((srgb + .055) / 1.055) ** 2.4;
+};
+
+function physicalBounds(part: ScenePanel | Solid) {
+  if ('geometry' in part || part.frame || part.bend || !part.contours?.length) return part;
+  const [u, v] = part.plane === 'xy' ? [0, 1] : part.plane === 'xz' ? [0, 2] : [1, 2];
+  const [uMin, uMax] = projectedRange(part.contours[0], [1, 0]);
+  const [vMin, vMax] = projectedRange(part.contours[0], [0, 1]);
+  const min = [...part.min], max = [...part.max];
+  min[u] += uMin;
+  min[v] += vMin;
+  max[u] = part.min[u] + uMax;
+  max[v] = part.min[v] + vMax;
+  return { min, max };
+}
 
 /** Inspect the final binary the browser will download, in the CAD encoder's metre coordinate system. */
-export function verifyGlbParts(bytes: Buffer, scene: Scene) {
-  const fail = (): never => { throw Error('Детали сохранённого GLB расходятся с CAD-моделью.'); };
-  if (bytes.length<28 || bytes.toString('ascii',0,4)!=='glTF' || bytes.readUInt32LE(4)!==2 ||
-      bytes.readUInt32LE(8)!==bytes.length || bytes.toString('ascii',16,20)!=='JSON') return fail();
-  const jsonEnd=20+bytes.readUInt32LE(12), binary=jsonEnd+8;
-  if (binary>bytes.length || bytes.toString('latin1',jsonEnd+4,binary)!=='BIN\0' ||
-      binary+bytes.readUInt32LE(jsonEnd)!==bytes.length) return fail();
-  const doc=JSON.parse(bytes.toString('utf8',20,jsonEnd)) as Wire;
-  if (doc.asset.version!=='2.0' || doc.buffers.length!==1 || doc.buffers[0].byteLength>bytes.length-binary) return fail();
+export function verifyGlbParts(bytes: Buffer, scene: Scene, { legacyMaterialNames = false } = {}) {
+  const asset = readGlbArtifact(bytes), { doc } = asset;
   const expected=new Map([...scene.panels,...(scene.solids??[])].map(p=>[p.id,p]));
+  const stock = new Map(scene.materials.map(material => [material.id, material]));
+  const checkedMaterials = new Set<number>();
+  for (const motion of scene.motions ?? []) for (const track of motion.tracks) {
+    if (track.partIds.some(id => !expected.has(id))) badGlb('Не найдена деталь траектории «' + motion.label + '».');
+  }
   const seenPositions=new Set<number>();
   const sharedPositions=new Set<number>();
   for (const node of doc.nodes) {
@@ -27,66 +39,85 @@ export function verifyGlbParts(bytes: Buffer, scene: Scene) {
     if(seenPositions.has(position))sharedPositions.add(position);
     else seenPositions.add(position);
   }
-  const visited=new Set<number>();
   const accessorBounds=new Map<number,{min:number[];max:number[]}>();
   function readBounds(position:number) {
     const cached=accessorBounds.get(position);
     if(cached)return cached;
-    const a=doc.accessors[position], view=a && doc.bufferViews[a.bufferView];
-    if(!view || view.buffer!==0 || a.type!=='VEC3' || a.componentType!==5126 || !Number.isSafeInteger(a.count) ||
-        a.count<=0 || a.count%3 || a.count*12!==view.byteLength || !Number.isSafeInteger(view.byteOffset) || view.byteOffset<0 ||
-        view.byteOffset+view.byteLength>doc.buffers[0].byteLength)return fail();
+    const {entry:a, at, stride}=accessorLayout(asset,position,12);
+    if(a.type!=='VEC3' || a.componentType!==5126)return badGlb();
     const min=[Infinity,Infinity,Infinity], max=[-Infinity,-Infinity,-Infinity];
-    const start=binary+view.byteOffset;
     for(let vertex=0;vertex<a.count;vertex++) for(let axis=0;axis<3;axis++) {
-      const coordinate=bytes.readFloatLE(start+12*vertex+4*axis);
-      if(!Number.isFinite(coordinate))return fail();
+      const coordinate=bytes.readFloatLE(at+stride*vertex+4*axis);
+      if(!Number.isFinite(coordinate))return badGlb();
       min[axis]=Math.min(min[axis],coordinate);
       max[axis]=Math.max(max[axis],coordinate);
     }
-    if(min.some((value,axis)=>value!==a.min?.[axis] || max[axis]!==a.max?.[axis]))return fail();
+    if(min.some((value,axis)=>value!==a.min?.[axis] || max[axis]!==a.max?.[axis]))return badGlb();
     const result={min,max};
     accessorBounds.set(position,result);
     return result;
   }
-  const identity=new Matrix4();
-  const pending=doc.scenes[doc.scene??0].nodes.map(index=>({index,parent:identity}));
-  while (pending.length) {
-    const {index,parent}=pending.pop()!, node=doc.nodes[index];
-    if (!node || visited.has(index)) return fail();
-    visited.add(index);
-    const transform=node.matrix ? new Matrix4().fromArray(node.matrix) : new Matrix4().compose(
-      new Vector3(...(node.translation??[0,0,0])),new Quaternion(...(node.rotation??[0,0,0,1])),new Vector3(...(node.scale??[1,1,1])));
-    if(transform.elements.some(value=>!Number.isFinite(value)))return fail();
-    const world=transform.premultiply(parent);
-    for (const child of node.children??[]) pending.push({index:child,parent:world});
-    if (node.mesh===undefined) continue;
-    const id=node.extras?.partId, part=id ? expected.get(id) : undefined;
-    const primitives=doc.meshes[node.mesh]?.primitives;
-    if (!id || !part || node.extras?.materialId!==part.materialId || !primitives?.length ||
-        doc.materials[primitives[0].material]?.extras?.materialId!==part.materialId) return fail();
+  for (const mesh of glbParts(asset)) {
+    const { id, materialId, world, primitives } = mesh, part = id ? expected.get(id) : undefined;
+    if (!id || !part || materialId!==part.materialId) return badGlb();
+    const materialIndex = primitives[0].material, encoded = doc.materials[materialIndex], expectedStock = stock.get(part.materialId);
+    const encodedId = encoded?.extras?.materialId;
+    if (encodedId !== part.materialId &&
+        !(legacyMaterialNames && encodedId === undefined && encoded?.name && encoded.name === expectedStock?.name))
+      return badGlb();
+    if (expectedStock && !checkedMaterials.has(materialIndex)) {
+      const base = expectedStock.baseMaterialId ? stock.get(expectedStock.baseMaterialId) : undefined;
+      const tinted = base && base.color.toLowerCase() !== expectedStock.color.toLowerCase();
+      const pbr = encoded.pbrMetallicRoughness;
+      if (!pbr?.baseColorTexture || tinted) {
+        const color = expectedStock.color;
+        if ([1, 3, 5].some((at, i) => Math.abs((pbr?.baseColorFactor?.[i] ?? Infinity) -
+          linearChannel(color.slice(at, at + 2))) > 1e-6)) badGlb('Изменилась фактическая окраска материала «' + expectedStock.id + '».');
+      }
+      if (!legacyMaterialNames && expectedStock.roughness !== undefined &&
+          Math.abs((pbr?.roughnessFactor ?? Infinity) - expectedStock.roughness) > 1e-6)
+        badGlb('Изменилась шероховатость материала «' + expectedStock.id + '».');
+      checkedMaterials.add(materialIndex);
+    }
     expected.delete(id);
     const lo=[Infinity,Infinity,Infinity], hi=[-Infinity,-Infinity,-Infinity];
     if ('geometry' in part && sharedPositions.has(primitives[0].attributes.POSITION)) {
       const frame=new Matrix4().compose(new Vector3(...part.frame.origin).multiplyScalar(.001),
         new Quaternion(...part.frame.rotation),new Vector3(1,1,1));
-      if(frame.elements.some((value,element)=>Math.abs(value-world.elements[element])>1e-7))return fail();
+      if(frame.elements.some((value,element)=>Math.abs(value-world.elements[element])>1e-7))return badGlb();
     }
-    const exactPanel='plane' in part && !part.contours?.length && !part.bend && !part.milling?.length;
+    const frame = world.elements;
+    if (frame[3] || frame[7] || frame[11] || frame[15] !== 1) return badGlb();
+    const axes = [0, 1, 2].map(i => [i, i + 4, i + 8].filter(j => Math.abs(frame[j]) > 1e-12));
     for (const primitive of primitives) {
-      const {min,max}=readBounds(primitive.attributes.POSITION);
-      if(!exactPanel)continue;
-      // Straight panels use scene-space vertices. Compose the node poses when checking their bounds.
-      for(const x of [min[0],max[0]]) for(const y of [min[1],max[1]]) for(const z of [min[2],max[2]]) {
-        const point=new Vector3(x,y,z).applyMatrix4(world).multiplyScalar(1000).toArray();
-        for(let axis=0;axis<3;axis++) {
-          lo[axis]=Math.min(lo[axis],point[axis]);
-          hi[axis]=Math.max(hi[axis],point[axis]);
+      const position = primitive.attributes.POSITION;
+      const { min, max } = readBounds(position);
+      if ((primitive.mode ?? 4) !== 4 || (primitive.indices === undefined && doc.accessors[position].count % 3))
+        return badGlb('Некорректная сетка.');
+      if (primitive.indices === undefined && axes.every(row => row.length === 1)) {
+        for (const [i, [j]] of axes.entries()) {
+          const axis = Math.floor(j / 4), direction = frame[j], translation = frame[i + 12];
+          lo[i] = Math.min(lo[i], ((direction < 0 ? max[axis] : min[axis]) * direction + translation) * 1000);
+          hi[i] = Math.max(hi[i], ((direction < 0 ? min[axis] : max[axis]) * direction + translation) * 1000);
         }
+        continue;
       }
+      // The transformed corners of a bounding box overestimate rotated curves and clipped surfaces.
+      for (const triangle of glbTriangles(asset, { ...mesh, primitives: [primitive] }))
+        for (const point of triangle) for (let axis = 0; axis < 3; axis++) {
+          lo[axis] = Math.min(lo[axis], point[axis]);
+          hi[axis] = Math.max(hi[axis], point[axis]);
+        }
     }
-    // Curves and milling are tessellated for display; plain rectangular boards have exact extents.
-    if (exactPanel && lo.some((v,i)=>Math.abs(v-part.min[i])>.1 || Math.abs(hi[i]-part.max[i])>.1)) return fail();
+    const { min, max } = physicalBounds(part);
+    const rectangular = 'plane' in part && !part.contours?.length && !part.bend && !part.milling?.length;
+    const tolerance = rectangular ? .1 : .25; // A turned mesh may lose up to .1 mm at each of its two sampling stages.
+    const subtractive = 'plane' in part && (part.bend || part.milling?.length);
+    if (lo.some((value, axis) => !Number.isFinite(value) || !Number.isFinite(hi[axis]) ||
+      value < min[axis] - tolerance || hi[axis] > max[axis] + tolerance ||
+      !subtractive && (value > min[axis] + tolerance || hi[axis] < max[axis] - tolerance)))
+      return badGlb('Изменились положение или габариты детали «' + id + '».');
+    if ('plane' in part && part.milling?.length) verifyGlbMachining(part, glbTriangles(asset, mesh));
   }
-  if (expected.size) fail();
+  if (expected.size) badGlb();
 }

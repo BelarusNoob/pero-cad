@@ -1,0 +1,70 @@
+import { facadeMilling, type ProfiledFront } from './casework-front-relief.js';
+import { compileScene } from './scene.js';
+import { material, modelError, webSpecSchema, type Module, type WebSpec } from './spec.js';
+
+type Placement = Pick<Module, 'id' | 'name' | 'x' | 'y' | 'z' | 'yaw' | 'width' | 'height' | 'depth'>;
+
+const mountBrand = /навес\p{L}*[^.!?\n]{0,22}\bcamar\b/iu;
+const runnerBrand = /направляющ\p{L}*[^.!?\n]{0,35}\bblum\b/iu;
+const boardBox = /(?:короб\p{L}*|внутренн\p{L}*\s+ящик)\p{L}*[^.!?\n]{0,36}(?<!\p{L})лдсп(?!\p{L})/iu;
+const noPull = /(?:без\s+(?:(?:накладн|выступающ)\p{L}*\s+)?ручек|ручк\p{L}*\s+не\s+(?:нужн|стави|предусматр))/iu;
+const metals = { brass: 'metal-brass', steel: 'metal-stainless', black: 'metal-aluminum-graphite', wood: 'metal-aluminum-graphite', unclear: 'metal-aluminum-graphite' };
+
+export function profiledRunnerCount(text: string): number | undefined {
+  const numbers = new Set([...text.matchAll(/(?:направляющ\p{L}*[^.!?\n]{0,36})\s+(\d{1,2})\s*(?:к[-–]?т|комплект)/giu)].map(match => Number(match[1])));
+  return numbers.size === 1 ? [...numbers][0] : undefined;
+}
+
+export function buildProfiledCabinet(body: Placement, profile: ProfiledFront, stock: { board: string; front: string; back?: string },
+  authored: string, isWall: boolean, shelves: number, assumptions: Set<string>): WebSpec {
+  const horizontal = profile.arrangement === 'x', drawers = profile.kind === 'drawers' ? profile.count : 0;
+  const frontWidth = (horizontal ? body.width / profile.count : body.width) - 4;
+  const frontHeight = (horizontal ? body.height : body.height / profile.count) - 4;
+  const thickness = material(stock.front).thickness;
+  if (material(stock.front).kind !== 'front' || Math.min(frontWidth, frontHeight) < 60)
+    throw modelError('MODEL_INVALID', 'Не хватает места под наблюдаемый рельеф. Уточните материал или габарит фасадного поля.');
+  const frontMilling = facadeMilling(profile.relief, frontWidth, frontHeight, thickness);
+  const readLength = /(?:длина\s+ручк\p{L}*|ручк\p{L}*\s+длин(?:ой|ою))\s*[:=—–-]?\s*(\d+(?:[.,]\d+)?)\s*(мм|см|м)(?!\p{L})/iu.exec(authored);
+  const signedLength = readLength ? Number(readLength[1].replace(',', '.')) * (readLength[2] === 'см' ? 10 : readLength[2] === 'м' ? 1000 : 1) : undefined;
+  const observedPull = noPull.test(authored) ? undefined : profile.pull;
+  let frontHandle: Module['frontHandle'];
+  if (observedPull) {
+    const side = observedPull.orientation === 'vertical' ? frontHeight : frontWidth;
+    const length = signedLength ?? Math.min(side - 14, Math.round(side * observedPull.lengthRatio));
+    if (length < 12 || length > side - 12)
+      throw modelError('MODEL_INVALID', 'Указанная ручка не помещается на отдельном фасаде. Уточните длину ручки.');
+    const barDiameter = Math.min(13, Math.max(7, Math.round(Math.min(frontWidth, frontHeight) * .05)));
+    frontHandle = { length, centers: observedPull.kind === 'knob' ? Math.max(4, length * .4) : length * .76,
+      projection: Math.max(16, barDiameter + 8), barDiameter, section: observedPull.section, barDepth: barDiameter,
+      postDiameter: Math.min(8, barDiameter), screwDiameter: 4.5, orientation: observedPull.orientation,
+      materialId: metals[observedPull.finish], xRatio: .5, yRatio: .5 };
+    assumptions.add('Отделка ручек выбрана по референсу. Сечение, вылет и присадка требуют сверки по каталогу.');
+    if (signedLength === undefined) assumptions.add('Длина ручки принята ' + length + ' мм по доле фасада, видимой на снимке.');
+  }
+  const cam = isWall && mountBrand.test(authored);
+  const blum = drawers > 0 && runnerBrand.test(authored);
+  const nominalLength = Math.floor((body.depth - thickness - material(stock.back ?? 'back-hdf').thickness - 17) / 50) * 50;
+  const boxMaterial = boardBox.test(authored) ? 'board-plain-white-15' : undefined;
+  const runner = blum && nominalLength >= 180 ? { family: 'generic', brand: 'BLUM', nominalLength } as const : undefined;
+  assumptions.add('Количество и расположение замкнутых поясов определены по виду фасада. Глубина и сечение фрезеровки приняты для эскиза.');
+  if (cam) assumptions.add('Навесы CAMAR указаны в ТЗ. В эскизе показана компоновка типовых навесов; серию и присадку согласуют отдельно.');
+  if (blum) {
+    const qty=profiledRunnerCount(authored)??drawers, noun=qty%10===1&&qty%100!==11?'комплект':qty%10>=2&&qty%10<=4&&!(qty%100>=12&&qty%100<=14)?'комплекта':'комплектов';
+    assumptions.add('По ТЗ — '+qty+' '+noun+' направляющих BLUM. В модели показаны типовые профили; серия, артикул и присадка требуют выбора.');
+  }
+  const spec = webSpecSchema.parse({ version: 1, name: body.name, panels: [], assumptions: [...assumptions].slice(0,20), modules: [{
+    id: body.id, name: body.name, x: body.x, y: body.y, z: body.z, yaw: body.yaw,
+    width: body.width, height: body.height, depth: body.depth, plinth: 0, topStyle: 'cover-fronts', doors: drawers ? 0 : profile.count, drawers, shelves,
+    ...(drawers > 0 && { drawerLayout: horizontal ? 'side-by-side' : 'stacked', partitions: horizontal ? drawers - 1 : 0 }),
+    boardMaterial: stock.board, frontMaterial: stock.front, backMaterial: stock.back, frontMilling, frontHandle,
+    ...(drawers && (boxMaterial || runner) && { drawerBox: { materialId: boxMaterial, bottomMaterialId: boxMaterial, runner } }),
+    ...(cam && { hanging: { family: 'camar' } }),
+  }] });
+  const scene = compileScene(spec);
+  const fronts = scene.panels.filter(panel => panel.role === (drawers ? 'drawer-front' : 'front'));
+  const motions = scene.motions?.filter(motion => motion.kind === (drawers ? 'drawer' : 'door')) ?? [];
+  if (fronts.length !== profile.count || motions.length !== profile.count ||
+      fronts.some(panel => panel.milling?.filter(cut => cut.id.startsWith('belt-')).length !== profile.relief.rings))
+    throw modelError('MODEL_INVALID', 'Пояса фрезеровки и независимые движения не совпали с подтверждённой фасадной разметкой.');
+  return spec;
+}

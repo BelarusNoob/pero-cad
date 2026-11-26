@@ -7,6 +7,7 @@ import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import { refinePartitionPhotoEvidence } from './photo-partition-evidence.js';
 import type { WebTurnInput } from './planner.js';
 import { imageContent, type SourceNote } from './reference-context.js';
+import { selectsLowerDrawerBank, shouldReadDrawerBank } from './casework-drawer-bank.js';
 import { modelError } from './spec.js';
 import { rememberReceiptValidator } from './provider-receipt.js';
 import { explicitEnvelope } from './dimensions.js';
@@ -48,6 +49,7 @@ const verticalBand = z.object({ kind: z.enum(['slat', 'beads', 'flat-insert', 'l
 const pixelPattern = z.object({ image: imageNumber, visibleSlats: z.number().int().positive(), visibleBeadColumns: z.number().int().positive(),
   visibleBeads: z.array(z.number().int().nonnegative()), heightPx: z.number().positive(), pitchPx: z.number().positive(),
   beadPeriodPx: z.number().positive().optional(), beadDiameterPx: z.number().positive(),
+  bandCentresPx: z.array(z.number().finite()).min(3).max(100).optional(),
   completeHeight: z.boolean(), clippedWidth: z.boolean() }).strict();
 const partition = z.object({ image: imageNumber, mounting: z.enum(['floor-ceiling', 'free-standing', 'unknown']),
   bands: z.array(verticalBand).min(1).max(100), samples: z.array(partSample).optional(),
@@ -248,7 +250,7 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
     return ordinal && Number.isSafeInteger(ordinal) && sizes[ordinal - 1] ? ordinal : undefined;
   };
   const spaceOf = (datum: Record<string, unknown>) => accepted(coordinates, datum.coordinateSpace) ?? dimensionSpace;
-  const pointAt = (value: unknown, image: number, space: z.infer<typeof coordinates>) => {
+  const pointAt = (value: unknown, image: number, space: z.infer<typeof coordinates>, silhouette = false) => {
     const pair = Array.isArray(value) ? value : [record(value).x, record(value).y];
     if (pair.length !== 2) return;
     const x = numberValue(pair[0]), y = numberValue(pair[1]), size = sizes[image - 1];
@@ -256,26 +258,30 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
     if (space === 'normalized-1000' && (x > 1000 || y > 1000)) return;
     const point: [number, number] = space === 'normalized-1000' ?
       [Math.round(x * size.width / 1000), Math.round(y * size.height / 1000)] : [Math.round(x), Math.round(y)];
-    return photoPointsFit(image, [point], sizes) ? point : undefined;
+    if (photoPointsFit(image, [point], sizes)) return point;
+    // Bounded overshoot of a silhouette is a clipped observation. Measured segments stay strict.
+    const permitsClip = (axis: number, max: number) => axis <= max + Math.min(16, max * .005);
+    if (silhouette && permitsClip(point[0], size.width) && permitsClip(point[1], size.height))
+      return [Math.min(point[0], size.width), Math.min(point[1], size.height)] as [number, number];
   };
-  const boxAt = (value: unknown, image: number, space: z.infer<typeof coordinates>) => {
+  const boxAt = (value: unknown, image: number, space: z.infer<typeof coordinates>, silhouette = false) => {
     const corners = list(value);
     if (corners.length !== 4 && corners.length !== 2) return;
     const [start,end]=corners.length===4?[corners.slice(0,2),corners.slice(2)]:corners;
-    const lo = pointAt(start, image, space), hi = pointAt(end, image, space);
+    const lo = pointAt(start, image, space, silhouette), hi = pointAt(end, image, space, silhouette);
     return lo && hi ? accepted(box, [...lo, ...hi]) : undefined;
   };
   const lineAt = (item: Record<string, unknown>, image: number, space: z.infer<typeof coordinates>) => {
     const from = pointAt(item.from, image, space), to = pointAt(item.to, image, space);
     if (from && to && Math.hypot(from[0] - to[0], from[1] - to[1]) >= 2) return { from, to };
   };
-  const quadAt = (item: Record<string, unknown>, image: number) => {
+  const quadAt = (item: Record<string, unknown>, image: number, silhouette = false) => {
     const space = spaceOf(item), named = record(item.quad);
     const values = Array.isArray(item.quad) ? item.quad : [named.topLeft, named.topRight, named.bottomRight, named.bottomLeft];
-    const parsed = accepted(quad, values.map(value => pointAt(value, image, space)));
+    const parsed = accepted(quad, values.map(value => pointAt(value, image, space, silhouette)));
     const outline = parsed && orderedQuad(parsed);
     if (outline) return outline;
-    const rectangle = boxAt(item.bbox, image, space) ?? boxAt(item.quad, image, space);
+    const rectangle = boxAt(item.bbox, image, space, silhouette) ?? boxAt(item.quad, image, space, silhouette);
     if (!rectangle) return;
     const [x0, y0, x1, y1] = rectangle;
     const bounds: PhotoQuad = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
@@ -283,9 +289,10 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
   };
   const viewAt = (value: unknown) => {
     const item = record(value);
-    const image = imageOf(item.image), outline = image && quadAt(item, image);
+    const image = imageOf(item.image), outline = image && quadAt(item, image, true);
     if (!image || !outline) return;
-    return accepted(view, { image, quad: outline, framing: accepted(view.shape.framing, item.framing) ?? 'partial',
+    const clipped = !quadAt(item, image);
+    return accepted(view, { image, quad: outline, framing: !clipped && accepted(view.shape.framing, item.framing) || 'partial',
       pose: accepted(view.shape.pose, item.pose) ?? 'uncertain' });
   };
   let overview = viewAt(wire.overview);
@@ -417,10 +424,11 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
       const control = record(item.pull), image = overview.image;
       const count = numberValue(item.count);
       const repeat = accepted(cabinetFace.shape.repeat, item.repeat === 'horizontal' ? 'x' : item.repeat === 'vertical' ? 'y' : item.repeat);
-      const face = accepted(cabinetFace, { kind: item.kind, bbox: boxAt(item.bbox, image, spaceOf(item)), count, repeat,
+      const face = accepted(cabinetFace, { kind: item.kind, bbox: boxAt(item.bbox, image, spaceOf(item), true), count, repeat,
         finish: accepted(short, item.finish), basis:accepted(short, item.basis), pull: accepted(pull, { kind: control.kind, bbox: boxAt(control.bbox, image, spaceOf(item)),
           form: accepted(pull.shape.form, control.form), milling: accepted(pull.shape.milling, control.milling),
           openEdge: accepted(pull.shape.openEdge, control.openEdge), evidence: accepted(pull.shape.evidence, control.evidence),
+          throughNotch: accepted(pull.shape.throughNotch,control.throughNotch),
           sameFinish: accepted(pull.shape.sameFinish, control.sameFinish),
           basis: accepted(pull.shape.basis, control.basis) ?? accepted(pull.shape.basis, control.evidence), quote: accepted(pull.shape.quote, control.quote) }) });
       return face ? [face] : [];
@@ -443,7 +451,12 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
     const frontCorners = accepted(frontCornerEvidence, { round: rawCorners.round ?? true, kind: rawCorners.kind, sides: rawCorners.sides,
       radiusMm: accepted(mm, numberValue(rawCorners.radiusMm)), evidence: accepted(frontCornerEvidence.shape.evidence, rawCorners.evidence),
       quote: accepted(frontCornerEvidence.shape.quote, rawCorners.quote), basis: accepted(frontCornerEvidence.shape.basis, rawCorners.basis) });
-    const mounting = accepted(evidence.mounting, { support: rawMounting.support, gap: boxAt(rawMounting.gap, overview.image, spaceOf(rawMounting)),
+    const observedSupport=[rawMounting.basis,rawMounting.evidence].filter(value=>typeof value==='string').join(' ');
+    const namedRollers=rawMounting.support==='legs'&&/кол[её]с|ролик|\bcast[eo]r|\bwheel/iu.test(observedSupport)&&
+      !/не\s+(?:видн|различ)|без\s+кол|возможн|похож/iu.test(observedSupport);
+    const casters=rawMounting.casters===true||namedRollers||typeof rawMounting.support==='string'&&/^(?:cast[eo]rs?|wheels?)$/iu.test(rawMounting.support);
+    const mounting = accepted(evidence.mounting, { support: casters?'legs':rawMounting.support, gap: boxAt(rawMounting.gap, overview.image, spaceOf(rawMounting)),
+      ...(casters&&{casters:true}),
       floorElevationMm: accepted(evidence.mounting.shape.floorElevationMm, numberValue(rawMounting.floorElevationMm)),
       evidence: accepted(evidence.mounting.shape.evidence, rawMounting.evidence),
       quote: accepted(evidence.mounting.shape.quote, rawMounting.quote), basis: accepted(evidence.mounting.shape.basis, rawMounting.basis) ??
@@ -519,6 +532,8 @@ export function photoDimensionRequest(input: WebTurnInput, context: Pick<StepCon
         (options.reviewAnchors ? ' Отдельно верни anchors для масштаба. Для каждой меры укажи номер и координаты оригинала, связь с изделием и буквальный источник размера или явно типовой размер.' : '') +
         ' Сервер сохраняет исходный контур. Не повторяй предыдущую разметку. Все выходные координаты в пикселях оригинала, включая ориентир.'
       : options.scaleCloseup ? closeupGuide : construction ? constructionGuide : guide,
+      !options.reviewBase && !options.scaleCloseup && selectsLowerDrawerBank(input.text) &&
+        'Заказчик выбрал предмет внизу ближе к наблюдателю. Сравни все видимые экземпляры на общем фото, затем проверь нижний передний. Контур корпуса, его фасады и опоры должны относиться к одному и тому же экземпляру.',
       !construction && requestsScaleInPhoto(input.text) && namedScaleGuide, !options.scaleCloseup && !options.reviewBase && constructionVisionGuide, output].filter(Boolean).join('\n') },
       { role: 'user', content: [{ type: 'text', text: summary }, ...input.images.flatMap((image, index) =>
         [{ type: 'text', text: 'Изображение №' + (index + 1) }, imageContent(image)]),
@@ -548,7 +563,11 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
   const responseFormat = options.responseFormat ?? (options.purpose === 'construction' ? 'tool' : 'json');
   const scaleRequested = options.purpose !== 'construction' && requestsScaleInPhoto(input.text);
   // Establish the measurement canvas before introducing local detail views.
-  const details = options.constructionDetails ?? (options.scaleCloseup || scaleRequested ? [] : await constructionPhotoDetails(input, imageSizes));
+  const largeOverview=options.purpose==='dimensions'&&imageSizes.some(size=>Math.max(size.width,size.height)>2400);
+  const target = !options.scaleCloseup && !scaleRequested && largeOverview && imageSizes.length===1 && selectsLowerDrawerBank(input.text) ? imageSizes[0] : undefined;
+  const details = options.constructionDetails ?? (target ? await localizedConstructionDetails(input,imageSizes,[{image:1,
+    boundsPx:[0,Math.floor(target.height*.42),target.width,target.height]}]) :
+    options.scaleCloseup || scaleRequested || largeOverview ? [] : await constructionPhotoDetails(input, imageSizes));
   const read = async (format: 'json' | 'tool', focus?: string, crop?: ScaleCrop,
     review?: { focal: ConstructionPhotoDetail[]; base: CabinetPerception; anchors: boolean; deadline: number }) => {
     const dimensions = crop ? [crop.size] : imageSizes;
@@ -584,7 +603,7 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
   const needsScale = missingScale(result);
   const constructionPlan = (observation: PhotoDimensionPerception) => options.reviewConstruction !== false
     ? planConstructionReview(observation, input.text, imageSizes, options.constructionNotes) : undefined;
-  const plan = constructionPlan(result);
+  const plan = !needsScale&&shouldReadDrawerBank(result,input.text)?undefined:constructionPlan(result);
   let reviewed = false;
   if (plan && result.kind === 'cabinet' && !retried) {
     const deadline = Math.min(ctx.deadline, startedAt + 100_000);

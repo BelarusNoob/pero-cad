@@ -22,11 +22,11 @@ export const frontCornerEvidence = z.object({ round: z.literal(true),
 export function constructionWire<B extends z.ZodTypeAny>(box: B) {
   return {
     pull: z.object({ kind: z.enum(['edge', 'bar', 'knob', 'push', 'recessed']), bbox: box.optional(),
-      milling: pullMilling.optional(), openEdge: pullEdge.optional(),
+      milling: pullMilling.optional(), openEdge: pullEdge.optional(), throughNotch: z.literal(true).optional(),
       form: z.enum(['projecting', 'recess', 'seam', 'uncertain']).optional(),
       evidence: origin.optional(), basis: short.optional(), quote: quote.optional(), sameFinish: z.literal(true).optional(), }).strict(),
     mounting: z.object({ support: z.enum(['wall', 'floor', 'plinth', 'legs', 'unknown']), gap: box.optional(),
-      floorElevationMm: mm.optional(), evidence: origin.optional(), basis: short.optional(), quote: quote.optional(), }).strict(),
+      casters: z.literal(true).optional(), floorElevationMm: mm.optional(), evidence: origin.optional(), basis: short.optional(), quote: quote.optional(), }).strict(),
     pocket: z.object({ id, opening: box, wallFront: box.optional(), back: box.optional(),
       shape: z.enum(['inset', 'surface', 'uncertain']), setbackMm: mm.positive().optional(),
       wallLayers: z.literal(2).optional(),
@@ -40,7 +40,7 @@ export function constructionWire<B extends z.ZodTypeAny>(box: B) {
 export type ConstructionInstructions = {
   pulls: { target: 'doors' | 'drawers' | 'faces'; milling: z.infer<typeof pullMilling>; openEdge?: z.infer<typeof pullEdge> }[];
   frontCorners?: { kind: 'front-to-side' | 'face-only'; radiusMm?: number; sides?: ('left' | 'right')[] };
-  mounting?: { support: 'wall' | 'floor' | 'plinth' | 'legs'; floorElevationMm?: number };
+  mounting?: { support: 'wall' | 'floor' | 'plinth' | 'legs'; casters?: true; floorElevationMm?: number };
   pocket?: { shape: 'inset'; wallLayers?: 2; forbidProjectingShelf?: true; seatWithinOpening?: true; seatProjection?: 'flush' | 'inset';
     setbackMm?: number; seatDepthMm?: number };
 };
@@ -60,6 +60,7 @@ export function readConstructionInstructions(text: string): ConstructionInstruct
   const clauses = source.split(/[;!?\n]|\.(?!\d)|,\s+(?:а|но)\s+/u).filter(clause => clause.trim());
   const outcome: ConstructionInstructions = { pulls: [] };
   const supports = new Set<NonNullable<ConstructionInstructions['mounting']>['support']>();
+  let casters=false;
   for (const [index, line] of clauses.entries()) {
     const scope = line.trim();
     if (/^не\s+(?:делай|надо|нуж|добавляй|подвешивай)/u.test(scope)) continue;
@@ -95,13 +96,16 @@ export function readConstructionInstructions(text: string): ConstructionInstruct
           !/без\s+цокол|убер\p{L}*\s+цокол/u.test(scope)) supports.add('plinth');
       if (/опира\p{L}*\s+на\s+ножк|(?:сделай|оставь)\p{L}*[^.!?]{0,25}\s+на\s+ножк|опора\s*[:—-]\s*ножк/u.test(scope) &&
           !/без\s+ножк|убер\p{L}*\s+ножк/u.test(scope)) supports.add('legs');
+      if (/(?:на\s+колес|роликов\p{L}*\s+опор|\bon\s+casters?\b)/u.test(scope) && !/без\s+колес|не\s+на\s+колес/u.test(scope)) {
+        supports.add('legs');casters=true;
+      }
     }
   }
   if (supports.size === 2 && supports.has('floor') && (supports.has('plinth') || supports.has('legs'))) supports.delete('floor');
   if (supports.size === 1) {
     const support = [...supports][0];
     const floorElevationMm = dimension(source, String.raw`(?:зазор\s+от\s+пола|отметка\s+низа\s+от\s+пола|над\s+полом(?:\s+на)?)`);
-    outcome.mounting = { support, ...(floorElevationMm !== undefined && { floorElevationMm }) };
+    outcome.mounting = { support, ...(support==='legs'&&casters&&{casters:true}), ...(floorElevationMm !== undefined && { floorElevationMm }) };
   }
   const doubleWall = /двойн\p{L}*\s+(?:стенк|панел)|две\s+(?:наружн\p{L}*\s+)?стенк/u.test(source);
   const inset = /(?:ниш|карман|углублен)\p{L}*[^.!?]{0,45}(?:внутри|утоплен|врезан)|(?:внутри|утоплен|врезан)\p{L}*[^.!?]{0,45}(?:ниш|карман|углублен)/u.test(source);

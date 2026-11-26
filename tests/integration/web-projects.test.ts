@@ -8,7 +8,7 @@ import { unzipSync } from 'fflate';
 import pg from 'pg';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { changeWebMaterial, compileWebModel, materialOptions, PREVIEW_VERSION, revisionReferenceImages, webSpecSchema, type WebTurnInput, type WebTurnResult } from '@bazis/web-model';
+import { changeWebMaterial, compileWebModel, designWebFurniture, materialOptions, PREVIEW_VERSION, revisionReferenceImages, webSpecSchema, type WebTurnInput, type WebTurnResult } from '@bazis/web-model';
 import { buildApp } from '../../apps/api/src/app.js';
 import { ActivityFeed, type ActivitySnapshot } from '../../apps/api/src/web/activity.js';
 import { archivedPreviewTextures } from '../../apps/api/src/web/bazis-package.js';
@@ -159,7 +159,7 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
     admin = new pg.Pool({ connectionString });
     await admin.query(`CREATE SCHEMA "${schema}"`);
     pool = new pg.Pool({ connectionString, options: `-c search_path=${schema},pg_catalog` });
-    for (const name of ['004_web_projects.sql', '005_shared_web_demo.sql', '006_web_viewer_cache.sql', '007_web_model_receipts.sql', '008_web_release_gate.sql', '009_web_receipt_telemetry.sql', '010_web_dimension_reviews.sql']) {
+    for (const name of ['004_web_projects.sql', '005_shared_web_demo.sql', '006_web_viewer_cache.sql', '007_web_model_receipts.sql', '008_web_release_gate.sql', '009_web_receipt_telemetry.sql', '010_web_dimension_reviews.sql', '011_web_turn_checkpoints.sql']) {
       await pool.query(await readFile(new URL(`../../packages/storage/migrations/${name}`, import.meta.url), 'utf8'));
     }
     await start();
@@ -197,7 +197,68 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
     return String(header).split(';')[0];
   }
 
+  it('сохраняет архив при последовательной правке глубины и ручек, возобновляет отложенные пункты',async()=>{
+    const cookie=sessionCookie((await send('POST','/api/web/session',undefined,{token:aliceInvite})).headers['set-cookie']);
+    const created=await send('POST','/api/web/projects',cookie,{name:'Служебная консоль'});
+    const {id}=created.json().project;
+    const spec=webSpecSchema.parse({version:1,name:'Подвесная консоль',modules:[{
+      id:'console',name:'Тумба',y:800,width:1100,height:240,depth:350,drawers:2,drawerLayout:'side-by-side',partitions:1,
+      topStyle:'cover-fronts',back:true,hanging:{family:'camar'},
+      drawerBox:{materialId:'board-plain-white-15',bottomMaterialId:'board-plain-white-15',runner:{family:'blum-movento',nominalLength:300,article:'760H3000S'}},
+      frontHandle:{length:188,centers:160,projection:24,barDiameter:10,postDiameter:8,section:'rectangular',materialId:'metal-brass'},
+      frontMilling:{count:3,inset:27,spacing:26,cornerRadius:0,face:'min',profile:[[-4,0],[0,3],[4,0]]},
+    }]});
+    const seen: WebTurnInput[]=[];
+    controlledPlan=async input=>{
+      seen.push(input);
+      if(!input.current)return {kind:'propose',spec,text:'Собрана служебная редакция.'};
+      expect(input.previousScene).toBeDefined();
+      return designWebFurniture(input);
+    };
+    async function message(text:string,status:string) {
+      const response=await send('POST',url(id)+'/messages',cookie,{text},{'idempotency-key':randomUUID()});
+      expect(response.statusCode).toBe(202);
+      const result=await waitProject(cookie,id,status);
+      return {result,turnId:response.json().turn.id};
+    }
+    try{
+      const {result:initial}=await message('Собери служебную тумбу.','ready');
+      const old=initial.revisions[0], b3d=(await send('GET',old.bazis.url,cookie)).rawPayload;
+      const {result:deep,turnId:depthId}=await message('Сделай тумбу глубиной 400 мм','ready');
+      const {result:black,turnId:handleId}=await message('Поменяй цвет ручек на чёрный','ready');
+      expect(deep.revisions[0].scene.bounds.max[2]).toBeCloseTo(402.5);
+      expect(black.revisions).toHaveLength(3);
+      expect(black.revisions[0].scene.panels).toEqual(deep.revisions[0].scene.panels);
+      expect(black.revisions[0].scene.motions).toEqual(deep.revisions[0].scene.motions);
+      const handles=black.revisions[0].scene.solids.filter((part:{role:string})=>part.role==='handle');
+      expect(handles).toHaveLength(6);
+      expect(handles.every((part:{materialId:string})=>black.revisions[0].scene.materials.some(
+        (material:{id:string;color:string;baseMaterialId?:string})=>material.id===part.materialId&&material.color==='#000000'&&material.baseMaterialId==='metal-brass'))).toBe(true);
+      for(const turnId of [depthId,handleId]){
+        const receipt=await send('GET',url(id)+'/turns/'+turnId+'/receipt',cookie);
+        expect(receipt.json()).toMatchObject({status:'ready',execution:'local-parameters',calls:[]});
+      }
+      expect(seen[2].previousScene).toEqual(deep.revisions[0].scene);
+      expect((await send('GET',old.bazis.url,cookie)).rawPayload.equals(b3d)).toBe(true);
+
+      const {result:already}=await message('Поменяй цвет ручек на чёрный','answered');
+      expect(already.revisions).toHaveLength(3);
+      const {result:pending}=await message('1. Сделай тумбу глубже.\n2. Сделай ручки длиннее.','clarify');
+      expect(pending.revisions).toHaveLength(3);
+      expect(pending.messages.at(-1).dimensionPrompt).toEqual({missing:['depth','handleLength'],canEstimate:false});
+      const {result:one}=await message('Глубина 420 мм','clarify');
+      expect(one.revisions).toHaveLength(3);
+      expect(one.messages.at(-1).dimensionPrompt).toEqual({missing:['handleLength'],canEstimate:false});
+      const {result:complete,turnId}=await message('220 мм','ready');
+      expect(complete.revisions).toHaveLength(4);
+      expect(complete.messages.at(-1).text).toMatch(/1\. Глубина корпуса с фасадом — 420 мм\.\n2\. Длина ручек — 220 мм\./u);
+      expect((await send('GET',url(id)+'/turns/'+turnId+'/receipt',cookie)).json()).toMatchObject({execution:'local-parameters',calls:[]});
+      expect((await send('GET',old.bazis.url,cookie)).rawPayload.equals(b3d)).toBe(true);
+    }finally{controlledPlan=undefined;}
+  });
+
   it('ограничивает доступ, дедуплицирует изменения и сохраняет предыдущий B3D при сбое', async () => {
+    const priorCalls=plannerCalls;
     expect((await send('GET', '/api/web/projects')).statusCode).toBe(401);
     expect((await send('GET', '/api/web/models')).json()).toEqual({ defaultId: glm.id, models: [glm, limitedVision] });
     alice = sessionCookie((await send('POST', '/api/web/session', undefined, { token: aliceInvite })).headers['set-cookie']);
@@ -291,7 +352,7 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
     const replay = await send('POST', `${url(id)}/materials`, alice, changes, key);
     expect(replay.json().turn.revisionId).toBe(second.activeRevisionId);
     expect((await send('POST', `${url(id)}/materials`, alice, changes, { 'idempotency-key': randomUUID() })).statusCode).toBe(409);
-    expect(plannerCalls).toBe(1);
+    expect(plannerCalls-priorCalls).toBe(1);
 
     const logs = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -354,7 +415,7 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       sharp({ create: { width: 2, height: 2, channels: 3, background } }).png().toBuffer()));
     const expected = (name: string, source: 'current' | 'project', sourceTurnId: string, sourceImageNumber: number, file: Buffer) =>
       ({ name, source, sourceTurnId, sourceImageNumber, data: file.toString('base64') });
-    async function turn(text: string, status: 'ready' | 'error', attachments: { name: string; file: Buffer }[] = []) {
+    async function turn(text: string, status: 'ready' | 'answered' | 'error', attachments: { name: string; file: Buffer }[] = []) {
       const headers: Record<string, string> = { 'idempotency-key': randomUUID() };
       let payload: object | Buffer = { text };
       if (attachments.length) {
@@ -385,11 +446,11 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       const failedTurn = await turn('Не похоже, исправь угол', 'error', [
         { name: 'detail.png', file: bytes[2] }, { name: 'repeat.png', file: bytes[0] }, { name: 'duplicate.png', file: bytes[2] },
       ]);
-      await turn('Попробуй снова.', 'ready');
-      await turn('Смести верхнюю полку.', 'ready');
-      await turn('Проверь по исходному фото №2.', 'ready');
-      await turn('Проверь detail.png и duplicate.png.', 'ready');
-      await turn('Сравни plan.png и detail.png.', 'ready');
+      await turn('Попробуй снова.', 'answered');
+      await turn('Смести верхнюю полку.', 'answered');
+      await turn('Проверь по исходному фото №2.', 'answered');
+      await turn('Проверь detail.png и duplicate.png.', 'answered');
+      await turn('Сравни plan.png и detail.png.', 'answered');
       expect(observed).toMatchObject([
         [expected('plan.png', 'current', originalTurn, 1, bytes[0]), expected('finish.png', 'current', originalTurn, 2, bytes[1])],
         [expected('detail.png', 'current', failedTurn, 1, bytes[2]), expected('repeat.png', 'current', failedTurn, 2, bytes[0]), expected('duplicate.png', 'current', failedTurn, 3, bytes[2])],
@@ -512,7 +573,7 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       const originalB3d = (await send('GET', initial.revisions[0].bazis.url, owner)).rawPayload;
       await post(project.id, owner, 'Замени отделку.');
       expect(seen.every(input => input.referenceEvidence === undefined && input.referenceSpec === undefined)).toBe(true);
-      const verified = await post(project.id, owner, 'Сверь с полками из редакции 01.');
+      const verified = await post(project.id, owner, 'Сверь с полками из редакции 01.', 'answered');
       expect(verified.revisions).toHaveLength(2);
       expect(seen.at(-1)).toMatchObject({ current: { name: latest.name }, referenceSpec: prior, images: [],
         referenceEvidence: { source: 'published-cad', publication: { number: 1, publishedAt: expect.any(String) },
@@ -1000,7 +1061,7 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       const connecting = openActivity(`${eventOrigin}${url(project.id)}/turns/${turnId}/activity`, alice);
       await statusRead.promise;
       releasePlan.resolve();
-      await waitProject(alice, project.id, 'ready');
+      await waitProject(alice, project.id, 'answered');
       allowConnection.resolve();
       peer = await connecting;
       expect(await peer.read()).toEqual({ event: 'done', data: { turnId } });
@@ -1078,7 +1139,8 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       expect(failed.retry).toEqual({ turnId, generation: 0 });
       expect(failed.error).not.toMatch(/frontMilling|JSON/);
       const message = failed.messages.at(-1);
-      const { retry: firstAttempt, error: firstError, ...savedMessage } = message;
+      const { retry: firstAttempt, error: firstError, failure: firstFailure, ...savedMessage } = message;
+      expect(firstFailure.code).toBe('MODEL_INVALID');
       expect(firstAttempt).toEqual(failed.retry);
       expect(firstError).toBe(failed.error);
       expect(message).toMatchObject({ id: turnId, role: 'user', text });
@@ -1093,7 +1155,8 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       expect(again.retry).toEqual({ turnId, generation: 1 });
       expect(again.error).toBe('Истекло время ответа OpenCode Go.');
       expect(observed).toHaveLength(2);
-      expect(again.messages.at(-1)).toEqual({ ...savedMessage, retry: again.retry, error: again.error });
+      expect(again.messages.at(-1)).toEqual({ ...savedMessage, retry: again.retry, error: again.error,
+        failure: {...firstFailure, code: 'PROVIDER_TIMEOUT'} });
       expect(again.revisions.map((item: { id: string }) => item.id)).toEqual([revision.id]);
 
       successful = true;

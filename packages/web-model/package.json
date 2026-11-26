@@ -11,6 +11,7 @@
   "dependencies": {
     "@bazis/domain": "*",
     "@bazis/geometry": "*",
+    "@techstark/opencv-js": "4.12.0-release.1",
     "decimal.js": "^10.6.0",
     "manifold-3d": "3.5.5",
     "sharp": "0.34.5",

@@ -38,6 +38,7 @@ try {
     output: { type: 'string' }, digest: { type: 'string' }, leaves: { type: 'string', default: '2' },
     'idle-seconds': { type: 'string', default: '300' },
     'reference-count': { type: 'string' },
+    'reference-dir': {type:'string'},
   } });
   if (values.help) {
     console.log(help);
@@ -77,6 +78,7 @@ try {
     }
     const browser = await import('./acceptance/browser/driver.mjs');
     await browser.runBrowserAcceptance({ mode, base, output, idleMs: idleSeconds * 1000, miniLeaves, referenceCount,
+      referenceDir:values['reference-dir'] && resolve(values['reference-dir']),
       chrome: process.env.PERO_ACCEPTANCE_CHROME, probe, record }, invite, report);
     report.status = 'passed';
     report.finishedAt = new Date().toISOString();

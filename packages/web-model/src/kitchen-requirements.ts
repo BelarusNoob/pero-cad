@@ -83,6 +83,33 @@ export function requiredDrawerCount(userText: string, notes: readonly Requiremen
   return scopes.size > 1 ? undefined : single(counts.map(c => c.value));
 }
 
+/** A row may consume the complete signed count even when the same total is repeated in another line of the card. */
+export function soleDrawerRow(userText:string,notes:readonly RequirementNote[]): 'lower'|'island'|'upper'|undefined {
+  const count=requiredDrawerCount(userText,notes);
+  if(count===undefined)return;
+  const scoped=sources(userText,notes).flatMap(candidateCounts).filter(item=>item.scopes.length);
+  const rows=[...new Set(scoped.flatMap(item=>item.scopes.filter(scope=>['lower','upper','island'].includes(scope))))];
+  const [row]=rows;
+  if(rows.length===1&&scoped.some(item=>item.value===count&&item.scopes.includes(row)))
+    return row as 'lower'|'island'|'upper';
+}
+
+export function signedShowcaseLighting(userText:string,notes:readonly RequirementNote[]):number|undefined {
+  const values=[];
+  const header=/верхн\p{L}*\s+(?:фасад|витрин|стекл)\p{L}*|(?:подсветк|освещени)\p{L}*\s+витрин|showcase lighting/iu;
+  const next=/^\s*(?:рамочн\p{L}*\s+фасад|нижн\p{L}*\s+(?:фасад|ярус)|глух\p{L}*\s+фасад|столешниц|наполнен|корпус)\p{L}*/iu;
+  for(const content of [userText,...notes.filter(note=>note.role==='specification').map(note=>note.requirements.join('\n'))]){
+    let showcase=false;
+    for(const row of content.split(/[\n;]+/u)){
+      if(header.test(row))showcase=true;
+      else if(next.test(row))showcase=false;
+      if(!showcase||!/\bLED\b|подсветк|светодиод|освещени/iu.test(row))continue;
+      for(const match of row.matchAll(/(?<!\d)([2-6]\d{3})\s*°?\s*[kк](?!\p{L})/giu))values.push(Number(match[1]));
+    }
+  }
+  return single(values.filter(value=>value>=2200&&value<=6500));
+}
+
 export function ordinaryDrawers(run: Pick<KitchenRun, 'modules'>): number {
   let total = 0;
   for (const module of run.modules) {
@@ -100,9 +127,11 @@ export function ordinaryDrawers(run: Pick<KitchenRun, 'modules'>): number {
 
 const column = '(?:(?:высок[а-я]*\\s+)?выдвижн[а-я]*(?:\\s+высок[а-я]*)?\\s+колонн[а-я]*)';
 const width = new RegExp(`(?:ширин[а-я]*\\s+${column}|${column}\\s+ширин[а-я]*)\\s*[:=—–-]?\\s*([0-9]{1,5}(?:[.,][0-9]+)?)\\s*мм${end}`, 'gu');
+const nominal = new RegExp(`${start}${column}\\s*[:=—–-]?\\s*([0-9]{1,5}(?:[.,][0-9]+)?)\\s*мм${end}(?=\\s*(?:[;,.]|$))`, 'gu');
 
 export function requiredPulloutColumnWidth(userText: string, notes: readonly MeasurementNote[]): number | undefined {
-  const written = sources(userText, notes).flatMap(text => Array.from(normalized(text).matchAll(width), match => Number(match[1].replace(',', '.'))));
+  const written = sources(userText, notes).flatMap(text => [width,nominal].flatMap(pattern =>
+    Array.from(normalized(text).matchAll(pattern), match => Number(match[1].replace(',', '.')))));
   const measured = notes.flatMap(note => (note.measured ?? []).flatMap(({ label, mm }) => {
     const value = normalized(label);
     return isSpecificationText(note, label) && /ширин/u.test(value) && !/высот|глубин|толщин|длин/u.test(value) &&

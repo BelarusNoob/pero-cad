@@ -1,0 +1,294 @@
+import type { FastPerception } from './fast-perception.js';
+import { hasSpecifiedHookCount, refinePhotographicHookRows } from './fast-appearance-hooks.js';
+import type { SourceNote } from './reference-context.js';
+
+type Block = FastPerception['blocks'][number];
+type Face = Block['faces'][number];
+type Accessory = FastPerception['accessories'][number];
+type Box = Block['bbox'];
+type Boundary = (axis: 0 | 1, low: number, high: number, from: number, to: number, strength: number, expected?: number) => number | undefined;
+type Contrast = (axis: 0 | 1, at: number, from: number, to: number) => { strength: number; coverage: number };
+type Pixels = { data: Buffer; width: number; height: number };
+
+const span = (b: Box, axis: 0 | 1) => b[axis + 2] - b[axis];
+const intersection = (a: Box, b: Box) => Math.max(0, Math.min(a[2], b[2]) - Math.max(a[0], b[0]));
+const envelope = (all: Box[]): Box => [Math.min(...all.map(b => b[0])), Math.min(...all.map(b => b[1])),
+  Math.max(...all.map(b => b[2])), Math.max(...all.map(b => b[3]))];
+const anchoredPanel = /крюч|open|открыт|задн\p{L}*\s+панел|облицов/iu;
+
+function panelEdge(image: Pixels, contrast: Contrast, axis: 0 | 1, low: number, high: number, cross: [number, number],
+  own: number, interior: -1 | 1) {
+  const limits = [image.width, image.height];
+  const colors = new Map<number, number[]>();
+  const color = (at: number) => {
+    const center = Math.round(at), prior = colors.get(center);
+    if (prior) return prior;
+    const lines: number[][] = [[], [], []];
+    for (let along = Math.ceil(cross[0]); along <= Math.floor(cross[1]); along += Math.max(1, Math.floor((cross[1] - cross[0]) / 65))) {
+      if (along < 0 || along >= limits[1 - axis]) continue;
+      for (const offset of [-1, 0, 1]) {
+        const line = center + offset;
+        if (line < 0 || line >= limits[axis]) continue;
+        const i = (axis === 0 ? along * image.width + line : line * image.width + along) * 3;
+        for (let c = 0; c < 3; c++) lines[c].push(image.data[i + c]);
+      }
+    }
+    const value = lines.map(row => row.sort((a, b) => a - b)[Math.floor(row.length / 2)]);
+    colors.set(center, value);
+    return value;
+  };
+  const sample = color(own);
+  const distance = (point: number[]) => Math.hypot(...point.map((value, i) => value - sample[i])) / Math.sqrt(3);
+  const roof = axis === 1 && interior === 1;
+  const nearPaint = (at: number) => {
+    if (!roof) return true;
+    const inside = color(at + 4), outside = color(at - 4);
+    return distance(inside) <= 10 || inside.reduce((sum, value, i) => sum + (value - sample[i]) * (outside[i] - sample[i]), 0) <= 0;
+  };
+  let found: number | undefined, score = 0;
+  for (let at = Math.max(6, Math.ceil(low)); at <= Math.min(limits[axis] - 7, Math.floor(high)); at++) {
+    const edge = contrast(axis, at, ...cross);
+    if (edge.coverage < .64 || edge.strength < 13) continue;
+    const inside = distance(color(at + interior * 5)), outside = distance(color(at - interior * 5));
+    if (inside >= 27 || !nearPaint(at) || !roof && !(outside - inside >= 11 && inside < outside * .73)) continue;
+    const separation = roof ? 1 : Math.min(1, (outside - inside) / 22);
+    const value = edge.coverage * edge.strength * separation / (1 + inside * .085);
+    if (value > score) { found = at; score = value; }
+  }
+  if (found === undefined) return;
+  const point = found;
+  const around = [point - 3, point - 2, point - 1, point, point + 1, point + 2, point + 3];
+  const local = around.filter(nearPaint).map(at => {
+    const before = color(at - 1), after = color(at + 1);
+    return { at, gradient: Math.hypot(...before.map((value, i) => value - after[i])) };
+  });
+  return local.sort((a, b) => b.gradient - a.gradient || Math.abs(a.at - point) - Math.abs(b.at - point))[0].at;
+}
+
+function seatEdges(image: Pixels, hint: Box, from: number, to: number, height: number, contrast: Contrast) {
+  const getChroma = (at: number) => {
+    const values: number[] = [];
+    for (let x = Math.round(from); x <= Math.round(to); x += Math.max(1, Math.floor((to - from) / 37))) {
+      let r = 0, g = 0, b = 0;
+      for (let y = at - 2; y <= at + 2; y++) {
+        const i = (y * image.width + x) * 3;
+        r += image.data[i]; g += image.data[i + 1]; b += image.data[i + 2];
+      }
+      values.push((r - b) / Math.max(1, r + g + b));
+    }
+    return values.sort((a, b) => a - b)[Math.floor(values.length / 2)];
+  };
+  const marks: { y: number; change: number; strength: number }[] = [];
+  for (let y = Math.max(8, Math.ceil(hint[1] - height * .035)); y <= Math.min(image.height - 9, hint[3] + height * .066); y++) {
+    const edge = contrast(1, y, from, to);
+    if (edge.coverage < .61 || edge.strength < 12) continue;
+    const change = getChroma(y + 6) - getChroma(y - 6);
+    if (Math.abs(change) >= .034) marks.push({ y, change, strength: Math.min(60, edge.strength) * edge.coverage });
+  }
+  let found: [number, number] | undefined, best = 0;
+  for (const top of marks) for (const bottom of marks) {
+    const thickness = bottom.y - top.y;
+    if (top.change >= 0 || bottom.change <= 0 || thickness < height * .016 || thickness > height * .11 ||
+        Math.min(bottom.y, hint[3]) - Math.max(top.y, hint[1]) < span(hint, 1) * .22) continue;
+    const score = (top.strength + bottom.strength) * Math.min(1, (bottom.change - top.change) / .16) /
+      (1 + Math.abs(top.y - hint[1]) / (height * .10));
+    if (score > best) { found = [top.y, bottom.y]; best = score; }
+  }
+  return found;
+}
+
+function continuousLining(image: Pixels, joint: number, left: number, right: number) {
+  const y = Math.round(joint);
+  if (y < 11 || y + 11 >= image.height || right - left < 30) return false;
+  let valid = 0, matching = 0;
+  for (let x = Math.ceil(left + (right - left) * .16); x < right - (right - left) * .18; x += 3) {
+    const tint = (low: number, high: number) => {
+      let r = 0, g = 0, b = 0;
+      for (let y = low; y <= high; y++) {
+        const i = (y * image.width + x) * 3;
+        r += image.data[i]; g += image.data[i + 1]; b += image.data[i + 2];
+      }
+      const sum = r + g + b;
+      return sum >= 120 ? [(r - b) / sum, (g - b) / sum] : undefined;
+    };
+    const upper = tint(y - 10, y - 5), lower = tint(y + 5, y + 10);
+    if (!upper || !lower) continue;
+    valid++;
+    if (Math.hypot(upper[0] - lower[0], upper[1] - lower[1]) < .065) matching++;
+  }
+  return valid >= 8 && matching / valid >= .67;
+}
+
+/** Register the tall closures and the bench on their visible front plane, keeping the recessed lining distinct. */
+export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
+  measure: Boundary, contrast: Contrast, brief = '', notes: readonly SourceNote[] = []): void {
+  if (layout.blocks.length !== 1) return;
+  const [block] = layout.blocks;
+  if (block.dimensions?.plinthMm !== undefined || block.dimensions?.yaw || block.shelfGrid || block.drawerBank) return;
+  const relative = (box: Box, toPixels: boolean) => box.map((value, i) => {
+    const k = i % 2 ? size.height : size.width;
+    return toPixels ? value * k / 1000 : Math.max(0, Math.min(1000, Math.round(value * 1000 / k)));
+  }) as Box;
+  const raw = relative(block.bbox, true), w = span(raw, 0), h = span(raw, 1);
+  if (h < 170 || w < 130) return;
+  const own = layout.accessories.filter(item => item.parentId === block.id);
+  const seats = own.filter(item => item.kind === 'seat');
+  const doors = block.faces.filter(face => face.kind === 'door' && span(relative(face.bbox, true), 1) >= h * .70);
+  if (seats.length !== 1 || !doors.length || doors.some(face => face.repeat === 'y')) return;
+  const [seat] = seats, seatHint = relative(seat.bbox, true), closed = envelope(doors.map(face => relative(face.bbox, true)));
+  if (seatHint[1] < raw[1] + h * .67 || span(seatHint, 0) < w * .19 || span(seatHint, 1) > h * .12) return;
+  // Visible fittings on the recessed lining distinguish this arrangement from independently divided open boxes.
+  const hookParts = own.filter(item => item.kind === 'hooks');
+  const inLane = hookParts.filter(item => item.bbox[3] < seat.bbox[1] && intersection(item.bbox, seat.bbox) >= span(item.bbox, 0) * .73);
+  const liningPanel = own.some(item => item.kind === 'panel' && /крюч|hooks?/iu.test(item.basis ?? '') &&
+    intersection(item.bbox, seat.bbox) >= span(seat.bbox, 0) * .8);
+  const canReadHooks = hookParts.length > 0 && !hasSpecifiedHookCount(brief, notes) &&
+    hookParts.every(item => !layout.accessories.some(child => child.parentId === item.id));
+  if (!inLane.length && (!liningPanel || !canReadHooks)) return;
+  const right = seatHint[0] + seatHint[2] > closed[0] + closed[2];
+  const near = seatHint[right ? 0 : 2], far = seatHint[right ? 2 : 0], outer = closed[right ? 0 : 2];
+  if (Math.abs(near - closed[right ? 2 : 0]) > w * .24 || Math.abs(outer - far) < w * .66) return;
+  const lanes = block.faces.filter(face => face.kind === 'open' && intersection(face.bbox, seat.bbox) >= span(seat.bbox, 0) * .65);
+  if (!lanes.length) return;
+  const upper = raw[1] + h * .17, lower = raw[1] + h * .52;
+  const at = (axis: 0 | 1, value: number, margin: number, from: number, to: number, strength: number) =>
+    measure(axis, value - margin, value + margin, from, to, strength, value);
+  const jamb = at(0, near, Math.max(9, w * .048), upper, lower, 16);
+  const side = at(0, outer, Math.max(10, w * .04), upper, lower, 16);
+  if (jamb === undefined || side === undefined || Math.abs(jamb - side) < w * .44) return;
+  const innerBench = Math.min(jamb, far), outerBench = Math.max(jamb, far);
+  const sofa = seatEdges(size, seatHint, innerBench + (outerBench - innerBench) * .16,
+    outerBench - (outerBench - innerBench) * .18, h, contrast);
+  const lowSeat = sofa?.[1] ?? seatHint[3];
+  const margin = Math.max(12, w * .085);
+  const facadeSide = panelEdge(size, contrast, 0, far - margin, far + margin,
+    [lowSeat + Math.max(7, h * .020), lowSeat + h * .065], (near + far) / 2, right ? -1 : 1);
+  if (facadeSide === undefined ||
+      (right ? facadeSide - jamb : jamb - facadeSide) < w * .17) return;
+  const [a, b] = right ? [side, jamb] : [jamb, side], [c, d] = right ? [jamb, facadeSide] : [facadeSide, jamb];
+  const [frontL, frontR] = right ? [side, facadeSide] : [facadeSide, side];
+  const safeSpan = (l: number, r: number): [number, number] => [l + (r - l) * .105, r - (r - l) * .105];
+  const doorSample = safeSpan(a, b), benchSample = safeSpan(c, d);
+  const top = panelEdge(size, contrast, 1, closed[1] - h * .04, closed[1] + h * .05, doorSample, closed[1] + h * .13, 1);
+  const pair = [...doors].sort((f, g) => f.bbox[0] - g.bbox[0]);
+  const count = pair.length > 1 ? pair.length : pair[0].count ?? 1;
+  const step = (b - a) / count;
+  if (top === undefined || step < 25) return;
+  const seamHints = pair.length > 1 ? pair.slice(1).map((face, i) => (relative(face.bbox, true)[0] + relative(pair[i].bbox, true)[2]) / 2) :
+    Array.from({ length: count - 1 }, (_, index) => a + (index + 1) * step);
+  const seams = seamHints.map(hint => at(0, hint, step * .25, upper, lower, 10));
+  if (seams.some(seam => seam === undefined)) return;
+  const faceLimits = [a, ...seams.filter(seam => seam !== undefined), b];
+  if (faceLimits.some((x, i) => i > 0 && x - faceLimits[i - 1] < step * .45)) return;
+  if (pair.length > 1 && pair.some((face, i) => {
+    const mark = relative(face.bbox, true);
+    return (face.count ?? 1) > 1 && (intersection(mark, [faceLimits[i], 0, faceLimits[i + 1], 0]) < span(mark, 0) * .78 ||
+      span(mark, 0) > (faceLimits[i + 1] - faceLimits[i]) * 1.2);
+  })) return;
+  const bottom = panelEdge(size, contrast, 1, Math.max(lowSeat + h * .028, raw[3] - h * .12),
+    raw[3] + h * .065, doorSample, raw[1] + h * .84, -1);
+  if (bottom === undefined || bottom - top < h * .83) return;
+  const seatTop = sofa?.[0] ?? at(1, seatHint[1], Math.max(7, h * .023), ...benchSample, 15);
+  const seatBottom = sofa?.[1] ?? at(1, seatHint[3], Math.max(7, h * .024), ...benchSample, 15);
+  if (seatTop === undefined || seatBottom === undefined || seatBottom - seatTop < h * .015 ||
+      seatBottom - seatTop > h * .105 || bottom - seatBottom < h * .035) return;
+
+  const backSide = panelEdge(size, contrast, 0, far - margin, far + margin, [upper, lower], jamb + (facadeSide - jamb) * .43,
+    right ? -1 : 1);
+  const lining = backSide !== undefined && Math.abs(backSide - facadeSide) <= (d - c) * .22 &&
+    (right ? backSide > c : backSide < d) ? (right ? [c, backSide] : [backSide, d]) : [c, d];
+  const drawer = block.faces.filter(face => face.kind === 'drawer' && intersection(face.bbox, seat.bbox) >= span(seat.bbox, 0) * .7)
+    .sort((m, n) => Math.abs(relative(m.bbox, true)[1] - seatBottom) - Math.abs(relative(n.bbox, true)[1] - seatBottom))[0];
+  const hosts = block.faces.filter(face => !doors.includes(face) && !lanes.includes(face) && face !== drawer);
+  // A trim or rear panel may have been boxed as a façade. Keep other explicitly observed closures.
+  if (hosts.some(face => {
+    const box = relative(face.bbox, true);
+    if (face.kind === 'drawer') return box[3] < seatTop - h * .025 || intersection(box, [c, top, d, bottom]) < span(box, 0) * .70;
+    if (face.kind !== 'fixed') return true;
+    const occupies = (panel: Box, item: Accessory) => item.kind === 'hooks' &&
+      intersection(panel, item.bbox) >= span(item.bbox, 0) * .78 && item.bbox[1] >= panel[1] && item.bbox[3] <= panel[3];
+    const joined = lanes.some(lane => {
+      const open = relative(lane.bbox, true);
+      const gap = [Math.abs(open[3] - box[1]), Math.abs(box[3] - open[1])];
+      const joint = gap[0] < gap[1] ? (open[3] + box[1]) / 2 : (box[3] + open[1]) / 2;
+      return Math.min(...gap) <= h * .024 && intersection(open, box) >= .83 * Math.max(span(open, 0), span(box, 0)) &&
+        own.some(item => occupies(lane.bbox, item)) && continuousLining(size, joint, Math.max(open[0], box[0]), Math.min(open[2], box[2]));
+    });
+    const carried = own.some(item => occupies(face.bbox, item));
+    const sameOpenPlane = lanes.some(lane => {
+      const opening = relative(lane.bbox, true);
+      return intersection(opening, box) >= .83 * Math.max(span(opening, 0), span(box, 0)) &&
+        Math.min(opening[3], box[3]) - Math.max(opening[1], box[1]) > Math.min(span(opening, 1), span(box, 1)) * .56;
+    });
+    const back = box[3] <= seatTop + h * .027 && (sameOpenPlane && carried || anchoredPanel.test(face.basis ?? '') && (carried || joined));
+    const occupied = sameOpenPlane && box[1] < seatTop && box[3] > seatBottom && own.some(item => {
+      if (item.kind !== 'light') return false;
+      const lamp = relative(item.bbox, true);
+      return intersection(lamp, box) >= span(lamp, 0) * .73 && lamp[1] >= box[1] - h * .025 && lamp[3] < seatTop - h * .04 &&
+        measure(1, lamp[1] - h * .016, lamp[3] + h * .025, ...benchSample, 21, lamp[1]) !== undefined;
+    });
+    return !back && !occupied && !(box[1] >= seatBottom && box[3] >= bottom - h * .02);
+  })) return;
+
+  const bay: Face = { ...lanes[0], bbox: relative([c, top, d, seatBottom], false), count: 1, repeat: undefined, openingCell: undefined };
+  const openings = lanes.filter(face => face.openingCell).length > 1 ? lanes : [bay];
+  if (canReadHooks && (!inLane.length || inLane.length === hookParts.length && hookParts.length > 1)) {
+    const count = hookParts.reduce((sum, item) => sum + (item.count ?? 0), 0);
+    const box = envelope(hookParts.map(part => relative(part.bbox, true)));
+    const lo = Math.max(upper - h * .045, box[1] - h * .018);
+    const hi = Math.min(lower, box[3] + h * (inLane.length ? .028 : .145));
+    let verified = false;
+    if (count >= 4 && hi - lo >= 50) {
+      const group: Accessory = { ...hookParts[0], count, pocketId: undefined,
+        bbox: relative([lining[0] + 5, lo, lining[1] - 5, hi], false) };
+      const separate = layout.accessories.filter(item => !hookParts.includes(item));
+      const sample: FastPerception = { ...layout, blocks: [{ ...block, faces: openings }], accessories: [...separate, group] };
+      const markerHalfHeight = Math.min(...hookParts.map(item => span(relative(item.bbox, true), 1))) * .29;
+      refinePhotographicHookRows(sample, size, { brief, notes, twoSidedOnly: true, markerHalfHeight });
+      const recovered = sample.accessories.filter(item => !separate.includes(item));
+      verified = recovered.length >= 2 && recovered.every(item => item !== group);
+      if (verified) layout.accessories = sample.accessories;
+    }
+    if (!verified && !inLane.length) return;
+  }
+  if (pair.length === 1) {
+    if (count > 1) pair[0].repeat = 'x';
+    pair[0].bbox = relative([a, top, b, bottom], false);
+  } else for (const [i, face] of pair.entries()) Object.assign(face, {
+    bbox: relative([faceLimits[i], top, faceLimits[i + 1], bottom], false), count: 1, repeat: undefined,
+  });
+  const base = drawer && { ...drawer, count: 1, repeat: undefined, bbox: relative([c, seatBottom, d, bottom], false) };
+  const placeholder: Face = { kind: 'open', bbox: relative([c, seatBottom, d, bottom], false) };
+  block.faces = [...pair, ...openings, base ?? placeholder];
+  block.bbox = relative([frontL, top, frontR, bottom], false);
+  block.photoFrontAspect = (frontR - frontL) / (bottom - top);
+  block.observedClosureBottom = block.bbox[3];
+  seat.bbox = relative([c, seatTop, d, seatBottom], false);
+  const singleHookArea = own.filter(item => item.kind === 'hooks').length === 1;
+  const rebase = (item: Accessory) => {
+    const box = relative(item.bbox, true);
+    if (intersection(box, [c, top, d, bottom]) < span(box, 0) * .75) return;
+    if (item.kind === 'hooks') {
+      const broad = singleHookArea && span(box, 1) >= h * .10 && span(box, 0) >= (lining[1] - lining[0]) * .56;
+      const left = broad ? lining[0] + 4 : Math.max(lining[0] + 3, box[0]);
+      const right = broad ? lining[1] - 4 : Math.min(lining[1] - 3, box[2]);
+      if (right - left >= span(box, 0) * .6) item.bbox = relative([left, box[1], right, box[3]], false);
+    }
+  };
+  own.forEach(rebase);
+
+  if (!block.mounting?.floorElevationMm && ['plinth', 'unknown', 'floor', undefined].includes(block.mounting?.support)) {
+    const floor = measure(1, bottom + h * .02, bottom + h * .063, ...benchSample, 14);
+    const band = floor === undefined ? undefined : relative([frontL, bottom, frontR, floor], false);
+    if (band || block.mounting) block.mounting = { support: 'unknown', evidence: 'visual',
+      ...(band && { floorBand: band }), basis: band ? 'На исходном фото видна нижняя полоса под фасадами. Скрытая опора по фото не установлена.' :
+        'Скрытая опора по фото не установлена.' };
+    if (floor !== undefined) layout.accessories = layout.accessories.filter(item => {
+      if (item.parentId !== block.id || item.kind !== 'panel' || item.widthMm || item.heightMm ||
+          layout.accessories.some(child => child.parentId === item.id)) return true;
+      const box = relative(item.bbox, true);
+      return !(box[1] >= bottom - h * .018 && box[3] > bottom && box[3] <= floor + h * .025 &&
+        intersection(box, [frontL, bottom, frontR, floor]) >= (frontR - frontL) * .77);
+    });
+  }
+}

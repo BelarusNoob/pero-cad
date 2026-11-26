@@ -1,19 +1,24 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
 import { explicitEnvelope } from './dimensions.js';
 import { refineFacadeLayout } from './fast-appearance.js';
+import { reconcileInteriorBoards } from './interior-observations.js';
+import { designNamedOpenShelf, needsOpenShelfReading, readOpenShelfStructure } from './open-shelving-vision.js';
+import { flatCabinetElevation } from './flat-cabinet-elevation.js';
 import { repairAppearanceOnOriginal } from './fast-appearance-repair.js';
 import { applyFastCabinetEdit } from './fast-cabinet-edit.js';
+import { applyCurrentEdit } from './current-edit.js';
 import { editCaseworkConstruction, requestsCaseworkConstruction } from './casework-construction-edit.js';
 import { applyConstructionInstructions, bodyReturnSketchNote, bodyReturnUnknownNote, drawerTopSketchNote, readConstructionInstructions } from './construction-evidence.js';
 import { photoMountingQuestion } from './fast-appearance-mount.js';
 import { partlyConfirmedPocket, unconfirmedPocket } from './fast-casework-niche-opening.js';
 import { compileFastCasework, reconcilePhotoCaseworkLayout } from './fast-casework.js';
-import { underSeatDrawerAssumptions } from './fast-casework-observation.js';
+import { reconcileNamedMirrorFacades, underSeatDrawerAssumptions } from './fast-casework-observation.js';
 import { drawingFacadeInstructions, readDrawingFacadeEvidence, reconcileDrawingFacades, verifyDrawingFacades,
   type DrawingFacadeEvidence } from './fast-drawing-facades.js';
 import { compactDrawingSources, perceiveDrawingCasework } from './fast-drawing-perception.js';
-import { fastPerceptionImageSizes, perceiveCasework, UnsupportedCaseworkError, type FastPerception, type FastPerceptionOptions } from './fast-perception.js';
+import { fastPerceptionImageSizes, fastPerceptionSchema, perceiveCasework, UnsupportedCaseworkError, type FastPerception, type FastPerceptionOptions } from './fast-perception.js';
+import { checkpointKey, readTurnCheckpoint, saveTurnCheckpoint } from './validated-step-cache.js';
 import { cleanCardLines, collectFastSources, type FastSources } from './fast-sources.js';
 import { readTechnicalCard } from './reference-card.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
@@ -23,6 +28,12 @@ import { planWebTurn, type WebTurnInput, type WebTurnResult } from './planner.js
 import { asksForInformation, describesKitchen, notesText, resolveRetry, userBrief, type SourceNote } from './reference-context.js';
 import { compileScene } from './scene.js';
 import { builtCaseworkMessage } from './casework-chat.js';
+import { decorativeFacadeRequested } from './casework-front-relief.js';
+import { readCaseworkMountDatum } from './casework-mount-datum.js';
+import { readProfiledFrontDetails } from './casework-profile-perception.js';
+import { localizedConstructionDetails } from './construction-photos.js';
+import { addObservedUnits, restorePhotographicUnits } from './casework-appearance-units.js';
+import { readObliqueDrawerBank, selectsLowerDrawerBank, shouldReadDrawerBank } from './casework-drawer-bank.js';
 import { calibrateCabinetPhoto } from './photo-cabinet-frame.js';
 import { requestedProductDimensions } from './reference-measurements.js';
 import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
@@ -177,9 +188,10 @@ function providerOptions(input: WebTurnInput, sources: FastSources, known?: Role
   const useKnown = go && known?.length;
   const distinctSheet = sources.views.length && new Set(sources.views.map(view => view.image)).size === 1;
   return { ocr: sources.hints, imageSizes: sources.sizes,
+    sourceRoles: sources.roles.map(visualRole),
     requestFormat: go ? 'json' : 'text', responseFormat: go ? 'json' : 'tool',
     ...(useKnown && { purpose: 'appearance-only', knownSources: known,
-      ...(distinctSheet && { knownUnitCount: sources.views.length }) }) };
+      ...(distinctSheet && { knownUnitCount: sources.views.length, acceptIncompleteUnits:true }) }) };
 }
 
 type PerceivedPacket = { layout: FastPerception; notes: SourceNote[];
@@ -189,7 +201,7 @@ function ambiguousFacadeLayout(message:string) {
   return /количество и положение фасадов|для разных фасадов в одном ряду|горизонтальный ряд не помещается|ось повторения открытых/iu.test(message);
 }
 function correctableAppearance(message: string) {
-  if (/^Нужна локальная сверка фасадов\.|^По карточке требуется (?:реечная панель|настенная полка)\./u.test(message)) return true;
+  if (/^Нужна локальная сверка фасадов\.|^По карточке требуется (?:реечная панель|настенная полка)[.,]/u.test(message)) return true;
   return /^Комплектация · (?:Выдвижные ящики|Откидные фасады|Зеркальные двери|Настенные зеркала|Крючки|Створки) по заданию/u.test(message) ||
     ambiguousFacadeLayout(message) || /видимый фасад не сопоставлен|настенная полка выходит|зеркало выходит за границу опорной панели|ряд крючков выходит за заданную область/iu.test(message);
 }
@@ -200,13 +212,27 @@ async function rereadAppearance(input: WebTurnInput, sources: FastSources, ctx: 
 }
 
 async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: StepContext, neutral: boolean,
-  drawingFacades?: DrawingFacadeEvidence): Promise<PerceivedPacket> {
+  drawingFacades?: DrawingFacadeEvidence, profiledSources?: RoleDeclaration[]): Promise<PerceivedPacket> {
   const local = localDrawingNotes(sources);
   if (drawingFacades && completeOuterSize(input.text, sources) && referencesFitInline(input, [drawingFacades.image])) {
     const roles = compactDrawingSources(input, sources, drawingFacades);
     if (roles) return { layout: await perceiveDrawingCasework(input, sources, drawingFacades, roles, ctx), notes: local };
   }
-  const opts = { ...providerOptions(input, sources, drawingFacades ? undefined : locallyReadPacket(sources, input)), allowUnsupported: neutral };
+  const opts = { ...providerOptions(input, sources, drawingFacades ? undefined : profiledSources ?? locallyReadPacket(sources, input)), allowUnsupported: neutral };
+  if(opts.purpose==='appearance-only'&&opts.knownUnitCount&&opts.knownUnitCount>1){
+    const picture=opts.knownSources!.find(source=>source.role==='appearance')?.image, size=picture&&sources.sizes[picture-1];
+    const written=local.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal).flatMap(note=>note.requirements).join('\n');
+    const schedule=specifiedStorageInventory(input.text,local);
+    opts.visibleRequirements=[...(/реечн\p{L}*\s+(?:стенов\p{L}*\s+)?панел/iu.test(written)?['реечная панель (slats)']:[]),
+      ...(/настенн\p{L}*\s+полк|реечная\s+панель\s+и\s+полка/iu.test(written)?['настенная полка (shelf)']:[]),
+      ...(schedule.hooks?['ряд крючков (hooks)']:[]),...(schedule.wallMirrors?['отдельное настенное зеркало (mirror)']:[])];
+    if(picture&&size&&opts.visibleRequirements.length){
+      const count=Math.min(3,opts.knownUnitCount);
+      opts.constructionDetails=await localizedConstructionDetails(input,sources.sizes,Array.from({length:count},(_,i)=>({image:picture,boundsPx:[
+        Math.max(0,Math.floor(size.width*(i-.17)/count)),0,Math.min(size.width,Math.ceil(size.width*(i+1.17)/count)),size.height,
+      ]})));
+    }
+  }
   const directed = drawingFacades ? { ...input, text: input.text + drawingFacadeInstructions(drawingFacades) } : input;
   const active = opts.purpose === 'appearance-only' ? opts.knownSources!.filter(source => source.role === 'appearance' || source.role === 'detail')
     .map(source => source.image) : allPositions(input);
@@ -221,12 +247,27 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
         role: 'user', content: 'Предыдущая разметка не прошла проверку JSON. Сверь номер основного вида, обязательные поля и границы прямоугольников ' +
           'с шириной и высотой переданного кадра. Верни один JSON по схеме.',
       }] }, stage, policy) };
-      return perceiveCasework(request, validationRetry, options);
+      return perceiveCasework(request, validationRetry, { ...options,responseFormat:'tool' });
     }
   };
   if (referencesFitInline(input, active)) {
     try {
-      const layout = await send(directed, opts);
+      let layout = await send(directed, opts);
+      if(opts.knownUnitCount&&layout.blocks.length!==opts.knownUnitCount){
+        const fixed=restorePhotographicUnits(layout,[...sources.views].sort((a,b)=>a.bounds.left-b.bounds.left).map(view=>view.widthMm));
+        if(fixed)layout=fixed;
+        else if(layout.blocks.length<opts.knownUnitCount&&!repaired){
+          repaired=true;
+          const seen=layout.blocks.map(({id,bbox})=>({id,bbox}));
+          const focus:StepContext={...ctx,call:(step,stage,policy)=>ctx.call({...step,messages:[...step.messages,{role:'user',
+            content:'Уточнение только отсутствующего отдельного корпуса. Уже проверены области в шкале 0…1000 '+JSON.stringify(seen)+
+            '. Верни только недостающие отдельно стоящие блоки и их собственные детали. Не переделывай и не дублируй подтверждённые области. Их координаты в исходном снимке по прежнему правилу.'}]},stage,policy)};
+          const supplement=await perceiveCasework(directed,focus,{...opts,knownUnitCount:opts.knownUnitCount-layout.blocks.length,acceptIncompleteUnits:false});
+          const joined=addObservedUnits(layout,supplement,opts.knownUnitCount);
+          if(!joined)throw modelError('MODEL_INVALID','Не удалось отделить недостающий корпус от уже прочитанного. Покажите оба корпуса с промежутком между ними.');
+          layout=joined;
+        }else throw modelError('MODEL_INVALID','Число визуальных блоков расходится с размерными видами. Укажите границы отдельных корпусов на общем виде.');
+      }
       const correctAppearance: PerceivedPacket['correctAppearance'] = !repaired && opts.responseFormat === 'json'
         ? (problem, previous) => rereadAppearance(input, sources, ctx, local, previous, problem) : undefined;
       return { layout, notes: local, correctAppearance };
@@ -235,7 +276,7 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
   }
   const compact = await smallerImages(directed, sources, active);
   if (compact) {
-    try { return { layout: await send(compact.input, { ...opts, imageSizes: compact.imageSizes }), notes: local }; }
+    try { return { layout: await send(compact.input, { ...opts, imageSizes: compact.imageSizes,acceptIncompleteUnits:false }), notes: local }; }
     catch (error) { if (!isProviderInputLimit(error)) throw error; }
   }
   // Every additional payload is still read with its original ordinal before narrowing the CAD coordinate frame.
@@ -247,7 +288,8 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
   const final = { ...input, images: [input.images[image - 1]], text: input.text + '\nКадр для координат — исходное изображение №' +
     image + '. Остальные исходники прочитаны отдельно.\n' + notesText(compactFacts) +
     (drawingFacades ? drawingFacadeInstructions({ image: 1 }) : '') };
-  const settings: PacketOptions = { ...providerOptions(final, sources), ocr: [], imageSizes: [sources.sizes[image - 1]], allowUnsupported: neutral };
+  const settings: PacketOptions = { ...providerOptions(final, sources), ocr: [], imageSizes: [sources.sizes[image - 1]],
+    sourceRoles: [visualRole(visual?.role)], allowUnsupported: neutral };
   let result: FastPerception;
   try { result = await send(final, settings); }
   catch (error) {
@@ -315,7 +357,10 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
       const corrected = proof ? reconcileDrawingFacades(shape, proof, brief) : shape;
       const observed = input.images.length ? reconcilePhotoCaseworkLayout(
         applyConstructionInstructions(corrected,brief,{checkPhotographedDoorPulls:true}), brief, sources.notes,{views:sources.views}) : corrected;
+      observed.accessories = reconcileInteriorBoards(observed,brief);
       const draft = prepareCaseworkDimensions(observed, brief, sources, observation);
+      if(!input.current && draft.snapshot.kind==='casework' && explicitEnvelope(input.text).depth!==undefined)
+        draft.snapshot.depthDatum='closed-panels';
       const built = buildReviewedCasework(draft);
       if (proof) verifyDrawingFacades(compileScene(built.spec), proof, brief);
       const notes=underSeatDrawerAssumptions(observed);
@@ -443,13 +488,29 @@ async function estimateDimensions(input:WebTurnInput, brief:string, sources:Fast
     if(layout){
       const visual=input.images[layout.visualImage-1];
       if(!visual)throw modelError('MODEL_INVALID','Не удалось привязать размеры и фасады к исходному изображению.');
-      layout=authoritativeLayout(await refineFacadeLayout(layout,Buffer.from(visual.data,'base64'),caseworkEvidence.views,caseworkEvidence.notes,brief),caseworkEvidence);
+      if(shouldReadDrawerBank(observation,brief)&&!caseworkEvidence.views.length){
+        try {
+          const stack=await readObliqueDrawerBank({...input,text:brief},layout,caseworkEvidence.sizes,ctx);
+          if(!stack)return {kind:'clarify',text:'Отметьте лицевую плоскость выбранной тумбы или приложите крупный вид её ящиков и основания.'};
+          layout=stack;
+        } catch(error){
+          if(!isProviderError(error)||error.code!=='MODEL_INVALID')throw error;
+          return {kind:'clarify',text:'Уточните границы ящиков и опоры выбранной тумбы отдельным крупным видом.'};
+        }
+      }
+      if(!caseworkEvidence.views.length && needsOpenShelfReading(layout) && observation.overview) {
+        layout=await readOpenShelfStructure({...input,text:brief},layout,ctx,observation.overview.quad,
+          caseworkEvidence.sizes[observation.overview.image-1]);
+      }
+      layout=authoritativeLayout(layout.blocks.some(block=>block.drawerBank || block.shelfGrid)?layout:
+        await refineFacadeLayout(layout,Buffer.from(visual.data,'base64'),caseworkEvidence.views,caseworkEvidence.notes,brief),caseworkEvidence);
     }
   }
   if(layout)return checkedCaseworkReview(input,brief,caseworkEvidence,layout,ctx,observation.kind==='cabinet'?observation:undefined,undefined,
     !explicit&&allBlocksDimensioned(layout,brief,caseworkEvidence));
   if(observation.kind==='other'&&observation.unresolved){
-    if(!input.current&&!explicit&&completeOuterSize(brief,evidence))return planWebTurn(input);
+    if(!input.current&&!explicit&&completeOuterSize(brief,evidence)&&
+       !(observation.recognizedKind==='cabinet'&&selectsLowerDrawerBank(brief)))return planWebTurn(input);
     return {kind:'clarify',text:observation.unresolved==='layout'
       ? 'На исходном виде не удалось уверенно разделить детали. Приложите более чёткий общий вид или перечислите видимые секции слева направо.'
       : 'На исходном фото изделие не видно целиком. Приложите общий вид, чтобы оценить габариты и взаимное положение деталей.'};
@@ -464,6 +525,109 @@ async function estimateDimensions(input:WebTurnInput, brief:string, sources:Fast
     return result.draft?dimensionQuestion(result.draft,result.text):{kind:'clarify',text:result.text};
   }
   return {kind:'clarify',text:'Уточните, какую деталь на общем виде нужно оценить. Исходные фотографии сохранены.'};
+}
+
+async function designProfiledCasework(input: WebTurnInput, brief: string, sources: FastSources, ctx: StepContext,
+  reviewing: boolean): Promise<WebTurnResult> {
+  const declaredRoles = sources.roles.map(visualRole);
+  const singleUnassignedView = declaredRoles.filter(role => role === undefined).length === 1 &&
+    declaredRoles.every(role => !role || role === 'specification' || role === 'detail');
+  const candidateRoles = declaredRoles.map(role => role ?? (singleUnassignedView ? 'appearance' : undefined));
+  const known = candidateRoles.every(role => role !== undefined) && candidateRoles.includes('appearance') ?
+    candidateRoles.map((role, i): RoleDeclaration => ({ image: i + 1, role: role! })) : undefined;
+  const requiredSize = explicitEnvelope(brief);
+  const authored = [brief, ...sources.notes.filter(note => note.role==='specification' && note.transcribed && !note.needsOriginal)
+    .flatMap(note => note.requirements)].join('\n');
+  const mounting = readConstructionInstructions(authored).mounting;
+  const datum = readCaseworkMountDatum(authored);
+  if (datum?.axis === 'hardware') return { kind: 'clarify',
+    text: 'На какой отметке должен находиться низ корпуса? Для высоты крепежа можно указать также расстояние от низа до оси крепежа.',
+    dimensionPrompt: { missing: ['elevation'], canEstimate: false } };
+  const missing: ('width'|'height'|'depth'|'elevation')[] = completeOuterSize(brief,sources) ? [] :
+    (['width','height','depth'] as const).filter(axis=>requiredSize[axis]===undefined);
+  if (mounting?.support === 'wall' && !datum && mounting.floorElevationMm === undefined) missing.push('elevation');
+  if (missing.length && !reviewing) {
+    const names = { width:'ширину', height:'высоту', depth:'глубину с фасадом', elevation:'отметку низа от пола' };
+    return { kind:'clarify', text:'Укажите ' + missing.map(axis=>names[axis]).join(', ') + ' или выберите оценку по фото.',
+      dimensionPrompt:{missing,canEstimate:true} };
+  }
+  const overviewKey = checkpointKey('profiled_casework_overview', input.modelId ?? DEFAULT_WEB_MODEL, brief, candidateRoles,
+    input.images.map(image=>[image.contentHash ?? createHash('sha256').update(image.data).digest('hex'), image.sourceImageNumber]),
+    sources.sizes, notesText(sources.notes));
+  let layout = readTurnCheckpoint(overviewKey, fastPerceptionSchema), evidence = sources;
+  if (!layout) {
+    try {
+      const packet = await perceivePacket({ ...input, text: brief }, sources, ctx, true, undefined, known);
+      layout = packet.layout;
+      evidence = { ...sources, notes: packet.notes };
+    } catch (error) {
+      if (error instanceof UnsupportedCaseworkError) return planWebTurn(input);
+      if (isProviderError(error) && error.code==='MODEL_INVALID') return { kind:'clarify',
+        text:'Из общего вида не удалось надёжно выделить корпус. Укажите целевой снимок или приложите общий вид изделия.' };
+      throw error;
+    }
+    if (layout.blocks.length !== 1) return {kind:'clarify',text:'На снимке распознано несколько изделий. Укажите, у какого корпуса нужно повторить фрезеровку.'};
+    await saveTurnCheckpoint(overviewKey, layout);
+  }
+  const observation = await readProfiledFrontDetails({ ...input, text: brief }, layout, evidence.sizes, evidence.notes, ctx);
+  if (!observation.details) return {kind:'clarify',text:observation.question ?? 'Уточните расположение рельефа на фасаде.'};
+  const { features } = observation.details, [block] = layout.blocks;
+  const constructionKey = checkpointKey('profiled_casework_construction', overviewKey, observation.details, 'spatial-ownership-v3');
+  let shape = readTurnCheckpoint(constructionKey, fastPerceptionSchema);
+  if (!shape) {
+    shape = structuredClone(layout);
+    shape.blocks[0].profiledFront = observation.details;
+    if(!shape.blocks[0].name)shape.blocks[0].name=/тумб/iu.test(brief)?'Тумба':/консол/iu.test(brief)?'Консоль':
+      /комод/iu.test(brief)?'Комод':/шкаф/iu.test(brief)?'Шкаф':'Изделие';
+    shape.blocks[0].faces = [{kind:features.kind==='drawers'?'drawer':'door',count:features.count,repeat:features.arrangement,bbox:block.bbox}];
+    const [left,top,right,bottom]=block.bbox, gapX=(right-left)*.12,gapY=(bottom-top)*.12;
+    const accessoryTerms={light:/подсветк|светильник|ламп/iu,shelf:/полк|полок/iu,panel:/панел|облицовк/iu,slats:/рейк|реечн/iu,
+      mirror:/зеркал/iu,hooks:/крюч/iu,seat:/сидень|седушк/iu};
+    // The declared item owns its shell and hardware. Remote fixtures in the same room are separate observations.
+    const byId=new Map(shape.accessories.map(a=>[a.id,a]));
+    const requestedParts=new Set<string>();
+    for(const part of shape.accessories)if(accessoryTerms[part.kind].test(authored)){
+      let id:string|undefined=part.id;
+      while(id&&byId.has(id)&&!requestedParts.has(id)){requestedParts.add(id);id=byId.get(id)?.parentId;}
+    }
+    const attached=new Set([block.id]);
+    const candidates=shape.accessories.filter(part=>{
+      const [x0,y0,x1,y1]=part.bbox;
+      if(requestedParts.has(part.id))return true;
+      const w=x1-x0,h=y1-y0, intersection=Math.max(0,Math.min(x1,right)-Math.max(x0,left))*
+        Math.max(0,Math.min(y1,bottom)-Math.max(y0,top));
+      const roomSurface=(h>2*(bottom-top)||w>2*(right-left)) && intersection<w*h*.45;
+      return !roomSurface && !(x1<left-gapX||x0>right+gapX||y1<top-gapY||y0>bottom+gapY);
+    });
+    for(let depth=0;depth<candidates.length;depth++){
+      const n=attached.size;
+      for(const part of candidates)if(attached.has(part.parentId))attached.add(part.id);
+      if(attached.size===n)break;
+    }
+    shape.accessories=candidates.filter(part=>attached.has(part.id));
+    if (shape.inventory) shape.inventory = { ...shape.inventory, drawers: features.kind==='drawers' ? features.count : 0 };
+    // Confirmed construction features are persisted independently of any final size approval.
+    await saveTurnCheckpoint(constructionKey, shape);
+  }
+  if (reviewing || missing.length) return checkedCaseworkReview(input,brief,evidence,shape,ctx,undefined,
+    'Проверьте размеры корпуса и монтажную отметку. Фасадные пояса и ручки перенесены с крупных фрагментов.');
+  const caseworkSource = { layout:applyConstructionInstructions(authoritativeLayout(shape,evidence),brief),
+    brief, requestText:input.text, notes:evidence.notes, views:evidence.views,depthDatum:'closed-panels' as const };
+  try {
+    const result=compileFastCasework(caseworkSource);
+    const model=compileScene(result.spec), body=result.spec.modules[0], overall=model.bounds.max[2]-model.bounds.min[2];
+    const mm=(value:number)=>Number(value.toFixed(1)).toLocaleString('ru-RU');
+    const moving=features.kind==='drawers'?'Выдвижных ящиков':'Распашных створок';
+    const notes=[body.name+' · '+[body.width,body.height,body.depth].map(mm).join(' × ')+' мм.',
+      ...(body.y>0?['Низ корпуса — '+mm(body.y)+' мм от пола.']:[]),
+      moving+' — '+features.count+'. У каждого фасада профильных поясов — '+features.relief.rings+'.',
+      ...(overall>body.depth+.1?['Полная глубина с фурнитурой — '+mm(overall)+' мм.']:[])];
+    return { kind:'propose',execution:'fast-casework',caseworkSource,spec:result.spec,
+      text:notes.join('\n') };
+  } catch (error) {
+    if (isProviderError(error) && error.code==='MODEL_INVALID') return {kind:'clarify',text:error.message};
+    throw error;
+  }
 }
 
 async function changeConstruction(input:WebTurnInput){
@@ -518,6 +682,18 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     });
   }
   const input = resolveRetry(requested);
+  // A named catalogue assembly already supplies dimensions, mechanisms and manufacturing geometry.
+  // A custom dimension or construction request still goes through the normal planner.
+  if(!input.current && !input.images.length && /\bround-drawer-430\b/u.test(input.text) && /библиотечн|эталон|по\s+инженерному\s+рецепту/iu.test(input.text) &&
+    !/измен|вместо|добав|замени|перекрас|скругли|передвин|увелич|уменьши/iu.test(input.text) &&
+    [...input.text.replaceAll('round-drawer-430','').matchAll(/\d+(?:[.,]\d+)?/gu)].every(m=>[430,440].includes(Number(m[0])))){
+    const spec=webSpecSchema.parse({version:1,name:'Круглая тумба PERO',modules:[],panels:[],assemblies:[{
+      id:'round-cabinet',template:'round-drawer-430',name:'Круглая тумба PERO',configuration:/открыт|выдвинут/iu.test(input.text)?'open':'closed',
+    }]});
+    return {kind:'propose',spec,execution:'local-parameters',text:'Круглая тумба Ø430 × 440 мм собрана по библиотечному рецепту. Гнутый фасад и стальной лоток открываются одним ящиком.'};
+  }
+  const scopedEdit=applyCurrentEdit(input);
+  if(scopedEdit)return scopedEdit;
   const structural=await changeConstruction(input);
   if(structural)return structural;
   const componentRequest=!!input.current && isExistingComponentDimensionRequest(input);
@@ -537,6 +713,10 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     if(existing)return dimensionQuestion(existing,undefined,true);
   }
   if (!reviewing && (input.current || asksForInformation(input.text))) return planWebTurn(requested);
+  if (!reviewing && describesKitchen(brief)) return planWebTurn(requested);
+  if(reviewing&&!input.current&&!input.dimensionReview&&input.images.length&&
+    input.images.every(image=>image.source==='project')&&describesKitchen(brief)&&!asksForInformation(input.text))
+    return planWebTurn({...input,text:brief,history:[]});
   const numeric = parameterCabinet(input);
   if (numeric && !reviewing) return numeric;
   if (!input.images.length && !reviewing && (completeOuterSize(brief,emptyDimensionSources()) ||
@@ -545,6 +725,12 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
   input.onActivity?.({ stage: 'reference', title: 'Читаю размеры и комплектование из исходных файлов' });
   const sources = input.images.length?await collectFastSources(input):emptyDimensionSources();
   const ctx = createStepContext(input.modelId, input.sessionId ?? randomUUID(), Infinity, input.onActivity);
+  if(!reviewing){
+    const elevation=await flatCabinetElevation(input,sources,ctx);
+    if(elevation)return elevation;
+    const shelving=await designNamedOpenShelf(input,sources,ctx);
+    if(shelving)return shelving;
+  }
   for(const [i,role] of sources.roles.entries()){
     if(role!=='specification'||sources.notes.some(n=>n.image===i+1&&n.transcribed&&!n.needsOriginal))continue;
     if(!/материал|фурнитур|технич|спецификац|наполнени|ведомост|характеристик|specification/iu.test(brief+' '+(input.images[i].name??'')))continue;
@@ -557,6 +743,10 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     sources.hints.push({image:i+1,text:requirements.join('\n')});
   }
   const literal = [brief, ...sources.notes.flatMap(note => [note.subject, ...note.requirements]), ...input.images.map(image => image.name ?? '')].join('\n');
+  if(!input.current && input.images.length && !describesKitchen(literal) && (casework.test(literal) || furnitureRecipe.test(literal)) &&
+    decorativeFacadeRequested([brief,...sources.notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal)
+      .flatMap(note=>note.requirements)].join('\n')))
+    return designProfiledCasework(input,brief,sources,ctx,reviewing);
   const measured=completeOuterSize(brief,sources);
   const pureCabinetPhoto=(!input.modelId||input.modelId===DEFAULT_WEB_MODEL)&&input.images.length>0&&casework.test(literal)&&
     (sources.roles.includes('appearance') || /фото|референс|визуализаци|рендер/iu.test(brief)&&!/черт[её]ж|размерн\p{L}*\s+(?:вид|эскиз)/iu.test(brief))&&
@@ -582,11 +772,14 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     const original = input.images[perception.visualImage - 1];
     if (!original) throw modelError('MODEL_INVALID', 'Не удалось привязать фасадную разметку к исходному изображению.');
     input.onActivity?.({ stage: 'validation', title: 'Сверяю грани шкафа с исходным видом и подписями' });
-    return authoritativeLayout(await refineFacadeLayout(perception, Buffer.from(original.data, 'base64'), sources.views, packet.notes,brief), sources);
+    const explicit = structuredClone(perception);
+    reconcileNamedMirrorFacades(explicit,brief,packet.notes);
+    return authoritativeLayout(await refineFacadeLayout(explicit, Buffer.from(original.data, 'base64'), sources.views, packet.notes,brief), sources);
   };
   const compile = (layout: FastPerception) => {
     const caseworkSource={ layout:applyConstructionInstructions(layout,brief,{checkPhotographedDoorPulls:true}),
-      views:sources.views, brief, requestText:input.text, notes:packet.notes };
+      views:sources.views, brief, requestText:input.text, notes:packet.notes,
+      ...(explicitEnvelope(input.text).depth!==undefined && {depthDatum:'closed-panels' as const}) };
     const result = compileFastCasework(caseworkSource);
     if (drawingFacades) result.checks.push(verifyDrawingFacades(compileScene(result.spec), drawingFacades, brief));
     return {...result,caseworkSource};

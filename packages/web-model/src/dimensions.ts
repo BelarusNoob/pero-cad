@@ -11,6 +11,7 @@ const keys: Record<string, Axis> = {
   d: 'depth',
 };
 const number = '(\\d+(?:[.,]\\d+)?)';
+const closedFronts = String.raw`(?:вместе\s+)?с\s+(?:(?:закрыт|установлен|навешенн)\p{L}*\s+)?(?:фасадом|фасадами)(?!\p{L})|(?:включая|с\s+уч[её]том)\s+фасад\p{L}*`;
 const mm = (raw: string, unit?: string) =>
   Number(raw.replace(',', '.')) *
   (unit === 'см' ? 10 : unit === 'м' ? 1000 : 1);
@@ -43,9 +44,11 @@ export function explicitEnvelope(text: string): Envelope {
     const envelope =
       labeled ||
       /габарит|корпус|размер|шкаф|консол|тумб|комод|стеллаж/u.test(preceding);
-    const part = /фрез|ящик|фасад|про[её]м|ниша|плит[аы]|панел|детал/u.test(
-      preceding.split(/[,.:;\n]/).at(-1) ?? '',
-    );
+    // An assembly may explicitly include the fascia in its outside dimensions.
+    const scope = (preceding.split(/[,.:;\n]/).at(-1) ?? '').replace(new RegExp(closedFronts,'gu'),' ');
+    const detail = [...scope.matchAll(/фрез|ящик|фасад|про[её]м|ниша|плит[аы]|панел|детал/gu)].at(-1)?.index ?? -1;
+    const whole = [...scope.matchAll(/габарит|корпус|размер|шкаф|консол|тумб|комод|стеллаж/gu)].at(-1)?.index ?? -1;
+    const part = detail > whole;
     if (envelope && !part) {
       const order = [
         m[1] || declared?.[1] || 'ш',
@@ -66,12 +69,13 @@ export function explicitEnvelope(text: string): Envelope {
     const re = new RegExp(
       '(?<![\\p{L}])' +
         word +
-      '[ауыеой]*(?:\\s+(?:(?:этого|того|данного|текущего|выбранного)(?:\\s+же)?\\s+)?(?:корпуса|изделия|консоли|шкафа|тумбы))?\\s*(?:=|:|—|до|равна|равной|в)?\\s*' +
+        '[ауыеой]*(?:\\s+(?:(?:этого|того|данного|текущего|выбранного)(?:\\s+же)?\\s+)?(?:корпуса|изделия|консоли|шкафа|тумбы)(?:\\s+(?:'+closedFronts+'))?)?\\s*(?:=|:|—|до|равна|равной|в)?\\s*' +
         number +
         '(?:\\s*(мм|см|м)(?![\\p{L}]))?',
       'gu',
     );
-    const found = [...source.matchAll(re)];
+    const found = [...source.matchAll(re)].filter(match=>axis!=='height'||
+      !/(?<!\p{L})на\s*$/u.test(source.slice(Math.max(0,match.index!-12),match.index)));
     if (found.length !== 1) continue;
     const m = found[0],
       before =

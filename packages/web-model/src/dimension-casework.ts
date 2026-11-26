@@ -21,7 +21,9 @@ export function requestsDimensionEstimate(text:string) {
   const candidate=text.normalize('NFKC').toLowerCase().replaceAll('ё','е');
   const dimension=/размер|габарит|размерност|ширин|высот|глубин|толщин|диаметр|сечени|шаг|длин|dimensions?|size|width|depth|height/iu;
   const estimate=/оцен[иьяк]|прикин|определ\p{L}*[^.!?]{0,25}\s+по|примерн|приблизит|неизвестн|нет\s+(?:точн\p{L}*\s+)?(?:размер|замер|габарит)|по\s+пропорци|estimate|approximate/iu;
-  return (dimension.test(candidate) && estimate.test(candidate) || approximateDimension(candidate) && /\d\s*(?:[×xх]|мм|см|mm|cm)/iu.test(candidate)) &&
+  const dimensionalClause=candidate.split(/[.!?;\n]+/u).some(clause=>dimension.test(clause) && estimate.test(clause));
+  return (dimensionalClause || /(?:остальн\p{L}*|остальное)\s+(?:габарит\p{L}*|параметр\p{L}*|размер\p{L}*)?[^.!?;]{0,38}(?:по\s+пропорци|оцени)/iu.test(candidate) ||
+    approximateDimension(candidate) && /\d\s*(?:[×xх]|мм|см|mm|cm)/iu.test(candidate)) &&
     !/не\s+(?:оценивай|прикидывай)/u.test(candidate);
 }
 export function isSlatPartition(brief:string, notes:readonly SourceNote[]) {
@@ -69,6 +71,20 @@ function sketchDefaults(name:string):Envelope {
   return {width:800,height:2000,depth:600};
 }
 
+function faceProjectionAspect(block:FastPerception['blocks'][number]):number|undefined {
+  const quad=block.profiledFront?.facadeQuad;
+  if(!quad)return;
+  const [a,b,c,d]=quad, length=(p:number[],q:number[])=>Math.hypot(p[0]-q[0],p[1]-q[1]);
+  const upper=length(a,b),lower=length(d,c),left=length(a,d),right=length(b,c);
+  // Only an almost frontal observation supplies a usable aspect. An oblique view does not give a precise scale.
+  if(Math.min(upper,lower,left,right)<12||Math.abs(upper-lower)>Math.max(upper,lower)*.13||
+     Math.abs(left-right)>Math.max(left,right)*.13) return;
+  const nearHorizontal=Math.abs(a[1]-b[1])<upper*.12&&Math.abs(d[1]-c[1])<lower*.12;
+  const nearVertical=Math.abs(a[0]-d[0])<left*.12&&Math.abs(b[0]-c[0])<right*.12;
+  const aspect=(upper+lower)/(left+right);
+  return nearHorizontal&&nearVertical&&aspect>=.32&&aspect<=12?aspect:undefined;
+}
+
 export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sources:FastSources,
   observation?:Extract<PhotoDimensionPerception,{kind:'cabinet'}>):DimensionReviewDraft {
   const groups:DimensionGroup[]=[],bindings:DimensionBinding[]=[];
@@ -82,16 +98,30 @@ export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sou
     const view=sources.views.length===layout.blocks.length?sources.views[i]:undefined;
     const group:DimensionGroup={id:single?'product':block.id,label:block.name??'Корпус '+(i+1),dimensions:[]};
     const usual=sketchDefaults(group.label);
+    const faceAspect=single?faceProjectionAspect(block):undefined;
+    const frontHeight=photo?.dimensions.find(row=>row.id==='height')?.valueMm??given.height??block.dimensions?.heightMm;
     for(const axis of axes){
       const field=fields[axis],id=single?axis:block.id+'-'+axis;
       const literal=given[axis], measured=view?.[field]??block.dimensions?.[field], observed=photo?.dimensions.find(row=>row.id===axis);
+      const relativeAxis=axis==='width'?'height':axis==='height'?'width':undefined;
+      const relative=relativeAxis&&given[relativeAxis],factor=faceAspect&&(axis==='width'?faceAspect:1/faceAspect);
+      const projected=relative&&factor?Math.round(relative*factor):undefined;
       let row:DimensionValue;
       if(literal!==undefined)row={id,label:titles[axis],valueMm:literal,source:approximateDimension(brief,axis)?'estimated':'user',
         basis:approximateDimension(brief,axis)?'Приблизительный размер указан в задании.':'Размер указан в задании.'};
       else if(observed?.source==='user')row={...observed,id};
       else if(view?.[field]!==undefined)row={id,label:titles[axis],valueMm:measured!,source:'measured',basis:'Размер проверен по выноскам чертежа и технической карточке.'};
+      else if(axis==='width'&&single&&frontHeight&&block.photoFrontAspect)row={id,label:titles[axis],
+        valueMm:Math.round(frontHeight*block.photoFrontAspect),source:'estimated',
+        basis:'По видимым передним границам корпуса и указанной высоте. Глубина открытой секции оценивается отдельно.',
+        scale:{anchorId:'height',factor:block.photoFrontAspect}};
+      else if(axis==='depth'&&block.photoFrontAspect&&observation?.overview.pose==='front'&&measured===undefined)
+        row={id,label:titles[axis],valueMm:usual.depth!,source:'assumed',
+          basis:'По почти фронтальному виду глубина корпуса не читается. Размер принят для эскиза с сиденьем и может быть уточнён.'};
       else if(observed)row={...observed,id};
       else if(measured!==undefined)row={id,label:titles[axis],valueMm:measured,source:'estimated',basis:'Предварительное чтение подписи по изображению. Требуется сверка с замером.'};
+      else if(projected&&projected<=12000&&relativeAxis&&factor)row={id,label:titles[axis],valueMm:projected,source:'estimated',
+        basis:'Черновая пропорция по почти фронтальной проекции фасадов и указанному габариту. Требуется сверка.',scale:{anchorId:relativeAxis,factor}};
       else row={id,label:titles[axis],valueMm:usual[axis]!,source:'assumed',basis:'Эскизный габарит для изделия «'+group.label+'». Можно заменить замером.'};
       group.dimensions.push(row); bindings.push({row:id,kind:'block',id:block.id,axis:field});
     }
@@ -155,7 +185,7 @@ export function reviewedCaseworkInput(draft:DimensionReviewDraft):CaseworkInput 
   const product=draft.groups.find(g=>g.id==='product');
   const size=product&&axes.map(axis=>values.get(axis));
   const request=size?.every(mm=>mm!==undefined)?'Габариты изделия '+size.join(' × ')+' мм.':undefined;
-  return {layout,views:s.views,brief:s.brief,requestText:request,notes:s.notes};
+  return {layout,views:s.views,brief:s.brief,requestText:request,notes:s.notes,depthDatum:s.depthDatum};
 }
 
 export function caseworkObservationNotes(layout: FastPerception, observation?: PhotoDimensionPerception) {

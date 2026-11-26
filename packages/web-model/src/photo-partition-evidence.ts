@@ -111,6 +111,38 @@ function repeatedRailEdges(image: Raster, points: LuminousPoint[], beadCentres: 
   return best;
 }
 
+function railCentres(image: Raster, rails: NonNullable<ReturnType<typeof repeatedRailEdges>>) {
+  const gradient = new Float64Array(image.width);
+  const rows = Array.from({ length: 67 }, (_, i) => Math.round(image.height * (.16 + i * .68 / 67)));
+  for (let x = 3; x + 3 < image.width; x++) {
+    const values = rows.map(y => grey(image, x + 2, y) - grey(image, x - 2, y));
+    const magnitude = mid(values);
+    if (values.filter(value => Math.sign(magnitude) * value >= 4).length >= rows.length * .68) gradient[x] = Math.abs(magnitude);
+  }
+  function observedOffset(direction: -1 | 1) {
+    const values: { offset: number; strength: number }[] = [];
+    for (let distance = Math.ceil(rails.pitch * .16); distance <= rails.pitch * .46; distance++) {
+      const offset = direction * distance;
+      const support = rails.edges.map(edge => edge + offset).filter(x => x >= 3 && x + 3 < image.width).map(x => gradient[x]);
+      if (support.length >= rails.edges.length - 1 && support.filter(amount => amount >= 10).length >= support.length * .66)
+        values.push({ offset, strength: mid(support) });
+    }
+    return values.sort((a, b) => b.strength - a.strength)[0]?.offset;
+  }
+  const lo = observedOffset(-1), hi = observedOffset(1);
+  if (lo === undefined || hi === undefined || hi - lo < rails.pitch * .32 || hi - lo > rails.pitch * .88) return;
+  const margin = Math.max(2, Math.round(rails.pitch * .056));
+  const suit = (at: number) => {
+    if (at < 3 || at >= image.width - 3) return at; // The already visible end rail is cut by the photograph.
+    const neighbours: number[] = [];
+    for (let x = Math.max(3, at - margin); x <= Math.min(image.width - 4, at + margin); x++)
+      if (gradient[x] >= 9) neighbours.push(x);
+    return neighbours.sort((a, b) => gradient[b] / (1 + Math.abs(b - at) * .15) -
+      gradient[a] / (1 + Math.abs(a - at) * .15))[0] ?? at;
+  };
+  return rails.edges.map(edge => (suit(edge + lo) + suit(edge + hi)) / 2);
+}
+
 function railSpan(image: Raster, rails: NonNullable<ReturnType<typeof repeatedRailEdges>>) {
   const curve = Array.from({ length: image.height }, (_, y) => mid(rails.edges.map(x =>
     rails.sign * (grey(image, x + 3, y) - grey(image, x - 3, y)))));
@@ -218,15 +250,17 @@ async function correctedBands(input: Buffer, view: PhotoView, bands: Band[]):
     lightLevels: items.map(point => Math.max(0, Math.min(1, 1 - (point.y - vertical.top) / (vertical.bottom - vertical.top))))
       .sort((a, b) => a - b) }));
   if (completePattern && rails) {
-    const positions = rails.edges.map(x => ({ x, band: { kind: 'slat' } as Band }));
+    const axes = railCentres(image, rails);
+    const positions = (axes ?? rails.edges).map(x => ({ x, band: { kind: 'slat' } as Band }));
+    const ordered = [...positions, ...centers.map((center, index) => ({ x: center.x, band: supported[index] }))].sort((a, b) => a.x - b.x);
     const widthScale = (right - left) / image.width, heightScale = (bottom - top) / image.height;
     const clippedWidth = Math.min(rails.edges[0], image.width - 1 - rails.edges.at(-1)!) < rails.pitch * .31 || view.framing === 'side-cropped';
     const pattern: PartitionPixelPattern = { image: view.image, visibleSlats: rails.edges.length, visibleBeadColumns: lines.length,
       visibleBeads: counts.map(value => value ?? 0), heightPx: (vertical.bottom - vertical.top) * heightScale, pitchPx: rails.pitch * widthScale,
       beadPeriodPx: mid(periods) * heightScale, beadDiameterPx: mid(spots.map(spot => spot.height)) * heightScale,
-      completeHeight: vertical.complete, clippedWidth };
-    return { bands: [...positions, ...centers.map((center, index) => ({ x: center.x, band: supported[index] }))]
-      .sort((a, b) => a.x - b.x).map(item => item.band), pattern };
+      completeHeight: vertical.complete, clippedWidth,
+      ...(axes && { bandCentresPx: ordered.map(item => item.x * widthScale) }) };
+    return { bands: ordered.map(item => item.band), pattern };
   }
   let index = 0;
   return { bands: residue.map(band => band.kind === 'beads' ? supported[index++] : band) };

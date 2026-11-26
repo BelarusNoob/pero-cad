@@ -14,6 +14,7 @@ import { specifiedStorageInventory } from './storage-inventory.js';
 import { refineSlatAppearance } from './fast-appearance-slats.js';
 import { refinePhotographicHookRows, refinePhotographicShortHookRows } from './fast-appearance-hooks.js';
 import { preservePhotoFaceFinishes, refineNicheLining } from './fast-appearance-materials.js';
+import { registerSeatedCabinet } from './photo-seated-cabinet.js';
 
 type Box=[number,number,number,number];
 type Block=FastPerception['blocks'][number];
@@ -337,6 +338,36 @@ function matchMirrorFinish(layout:FastPerception,p:Pixels,notes:readonly SourceN
   }
 }
 
+function refineOpenBayBoundary(layout:FastPerception,p:Pixels){
+  if(layout.blocks.length!==1)return;
+  const [block]=layout.blocks;
+  const seat=layout.accessories.find(item=>item.parentId===block.id&&item.kind==='seat');
+  const repeated=block.faces.filter(face=>face.kind==='door'&&(face.count??1)>1&&face.repeat!=='y');
+  if(!seat||repeated.length!==1||block.faces.some(face=>face.kind==='mirror'))return;
+  const openings=block.faces.filter(face=>face.kind==='open'&&
+    Math.min(face.bbox[2],seat.bbox[2])-Math.max(face.bbox[0],seat.bbox[0])>=span(seat.bbox,0)*.7);
+  if(!openings.length)return;
+  const door=repeated[0],face=coordinates(door.bbox,p,true),bay=coordinates(union(openings.map(open=>open.bbox)),p,true);
+  const width=span(coordinates(block.bbox,p,true),0), height=span(face,1);
+  const right=bay[0]-face[2], left=face[0]-bay[2];
+  const direction=right>0?1:left>0?-1:0;
+  const gap=direction===1?right:left;
+  if(!direction||gap<Math.max(9,width*.04)||gap>width*.25)return;
+  const mark=direction===1?bay[0]:bay[2];
+  const top=Math.max(face[1]+height*.16,bay[1]+height*.07), bottom=Math.min(face[1]+height*.59,bay[3]-height*.09);
+  if(bottom-top<height*.27)return;
+  const edge=strongest(p,0,mark-9,mark+9,top,bottom,18,mark);
+  if(edge===undefined)return;
+  const endpoint=direction===1?face[2]:face[0];
+  const strip=(x:number):Box=>[x-5,top,x+5,bottom];
+  const base=surfaceSignature(p,strip(endpoint-direction*14)), filled=surfaceSignature(p,strip((endpoint+edge)/2));
+  const opposite=surfaceSignature(p,strip(edge+direction*16));
+  const difference=(a:number[],b:number[])=>a.reduce((sum,value,i)=>sum+Math.abs(value-b[i]),0)/a.length;
+  const same=difference(base,filled);
+  if(same>14||difference(filled,opposite)<Math.max(13,same*1.8))return;
+  door.bbox[direction===1?2:0]=clamp(Math.round(1000*edge/p.width),0,1000);
+}
+
 /** Split a repeated drawer annotation only when the expected number of long photographic seams is visible. */
 function splitPhotographicDrawerStack(block: Block, p: Pixels, whole: Box) {
   const singleColumn = block.faces.length > 1 && block.faces.length <= 12 && block.faces.every(face =>
@@ -412,11 +443,15 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   const photograph=layout.sources.some(source=>source.image===layout.visualImage&&source.role==='appearance');
   if (photograph && !views.length) for (const block of layout.blocks) resolvePhotographicVerticalRows(block);
   if(photograph)preservePhotoFaceFinishes(layout,p,brief,notes);
-  if(photograph && !views.length) completePhotographicCasework(layout,p,brief,notes);
+  if(photograph && !views.length) {
+    refineOpenBayBoundary(layout,p);
+    completePhotographicCasework(layout,p,brief,notes);
+    registerSeatedCabinet(layout,p,(...args)=>strongest(p,...args),(...args)=>seam(p,...args),brief,notes);
+  }
   groupByDrawing(layout,views);
   const ordered=[...layout.blocks].sort((a,b)=>a.bbox[0]-b.bbox[0]);
   for(const [index,block] of ordered.entries()){
-    const original=coordinates(block.bbox,p,true), bounds=snap(p,original,.022);
+    const original=coordinates(block.bbox,p,true), bounds=block.photoFrontAspect ? original : snap(p,original,.022);
     // A recessed plinth often makes a stronger stripe than the bottom of the product.
     // Keep the exterior envelope distinct from this interior seam.
     if (Math.abs(bounds[3]-original[3])>Math.max(4,span(original,1)*.015)) bounds[3]=original[3];
@@ -454,7 +489,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
     block.faces.push(...extra);
     if (!views.length) {
       splitPhotographicDrawerStack(block, p, bounds);
-      photographicClosureBottom(block, p, bounds);
+      if (!block.photoFrontAspect) photographicClosureBottom(block, p, bounds);
     }
     if(view)alignMeasuredFaceWidths(block,view,p,bounds);
     if(view)alignLowCompartments(block,view,p,bounds);

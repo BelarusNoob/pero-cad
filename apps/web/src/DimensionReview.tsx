@@ -1,7 +1,7 @@
-import { Check, LoaderCircle, Ruler } from 'lucide-react';
+import { Camera, Check, LoaderCircle, Pencil, Ruler } from 'lucide-react';
 import { useId } from 'react';
 import { quantity } from './format';
-import type { DimensionReview, ReviewDimension, ReviewSubmission } from './types';
+import type { DimensionPrompt, DimensionReview, ReviewDimension, ReviewSubmission } from './types';
 
 const sources: Record<ReviewDimension['source'], string> = {
   measured: 'Измерено', estimated: 'Оценка', assumed: 'Допущение', user: 'Задано вами',
@@ -10,6 +10,42 @@ const sources: Record<ReviewDimension['source'], string> = {
 const status: Record<DimensionReview['state'], string> = {
   pending: 'На согласовании', declined: 'На уточнении', confirmed: 'Согласовано', superseded: 'Предыдущие размеры',
 };
+
+const requestedDimensions: Record<DimensionPrompt['missing'][number], string> = {
+  width: 'Ширина', height: 'Высота', depth: 'Глубина', elevation: 'Высота установки от пола', handleLength: 'Длина ручек',
+};
+
+export function DimensionChoiceCard({ prompt, message, disabled, estimating, onEnter, onEstimate, onAttach }: {
+  prompt: DimensionPrompt;
+  message?: string;
+  disabled: boolean;
+  estimating: boolean;
+  onEnter: () => void;
+  onEstimate?: () => void;
+  onAttach?: () => void;
+}) {
+  const title = useId();
+  const missing = [...new Set(prompt.missing.map(key => requestedDimensions[key]).filter(Boolean))];
+  return <section className="dimension-review dimension-choice" aria-labelledby={title}>
+    <header className="dimension-review-header">
+      <h3 id={title}><Ruler size={16} aria-hidden="true" />Уточните размеры</h3>
+    </header>
+    {message ? <p>{message}</p> : missing.length > 0 && <p>{missing.join(' · ')}</p>}
+    {!onEstimate && prompt.missing.length === 1 && prompt.missing[0] === 'depth' && <p>Измерьте расстояние от лицевой плоскости фасада до задней стенки.</p>}
+    <div className="dimension-review-actions">
+      <button type="button" className="button small primary" disabled={disabled} onClick={onEnter}>
+        <Pencil size={15} aria-hidden="true" />Ввести размер
+      </button>
+      {onEstimate && <button type="button" className="button small secondary" disabled={disabled} onClick={onEstimate}>
+        {estimating ? <LoaderCircle size={15} className="spin" aria-hidden="true" /> : <Camera size={15} aria-hidden="true" />}
+        Оценить по фото
+      </button>}
+      {!onEstimate && onAttach && <button type="button" className="button small secondary" disabled={disabled} onClick={onAttach}>
+        <Camera size={15} aria-hidden="true" />Добавить фото
+      </button>}
+    </div>
+  </section>;
+}
 
 export function DimensionReviewCard({ review, disabled, action, onConfirm, onDecline }: {
   review: DimensionReview;

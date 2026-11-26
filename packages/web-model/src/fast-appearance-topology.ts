@@ -337,7 +337,7 @@ function upperSlotFits(p:TopologyRaster, body:Box, upper:Box, lower:Box) {
   });
 }
 
-function specifiedUpperTreatment(text:string) {
+export function specifiedUpperTreatment(text:string) {
   return text.split(/[.!?;\n]/u).some(line=>{
     const upper=/верхн|вверху|сверху|антресол/iu.test(line);
     const closedTrim=/(?:неподвижн|глух|фиксированн)\p{L}*(?:\s+(?:верхн|декоративн)\p{L}*){0,2}\s+(?:панел|планк|наклад)|(?:панел|планк|наклад)\p{L}*\s+(?:неподвижн|не\s+открыва)|фальш[- ]?панел/iu.test(line);

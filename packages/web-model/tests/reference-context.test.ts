@@ -6,7 +6,7 @@ import type { ModelCall, ProviderMessage } from '../src/go.js';
 import type { StepContext } from '../src/model-steps.js';
 import type { WebTurnInput } from '../src/planner.js';
 import {
-  asksForInformation, describesKitchen, notesText, readSources, resolveRetry,
+  asksForInformation, describesKitchen, explicitlyTargetedImages, explicitSourceRoles, notesText, readSources, resolveRetry,
   sourceImageContent, sourceImageIndices, userBrief, type SourceNote,
 } from '../src/reference-context.js';
 import { modelError } from '../src/spec.js';
@@ -148,6 +148,34 @@ describe('Ввод и источники мебельного проекта', (
       'Поставь стул на кухню и полку в маленькой кухне.', 'Не кухня, а одна тумба.',
       'Сделай шкаф по фото кухни.',
     ]) expect(describesKitchen(text)).toBe(false);
+  });
+
+  it('различает пронумерованный предварительный рендер, выбранную цель и буквальную карточку', () => {
+    const text='На двух изображениях — кухня, 1 это рендер, 2 — референс, к которому нужно стремиться, 3 фото — известные характеристики.';
+    const input=inputFor('numbered-roles',{text,images:[firstImage,secondImage,firstImage]});
+    expect([1,2,3].map(explicitSourceRoles(input))).toEqual(['appearance','appearance','specification']);
+    expect(explicitlyTargetedImages(text,3)).toEqual([2]);
+    expect(explicitlyTargetedImages('1 — не целевой вид. 6 — целевой вид.',3)).toEqual([]);
+    expect(explicitlyTargetedImages('Второй снимок — целевой вид. Второй снимок — техническая карточка.',3)).toEqual([]);
+  });
+
+  it('не запрашивает повторный разбор двух явно назначенных видов перед кухонной компоновкой', async()=>{
+    const bytes=await sharp({create:{width:120,height:100,channels:3,background:'white'}}).png().toBuffer();
+    const images=Array.from({length:3},(_,index)=>({...firstImage,source:'current' as const,
+      name:'Источник '+(index+1)+'.png',sourceImageNumber:index+1,data:bytes.toString('base64')}));
+    const task=inputFor('declared-kitchen-sources',{images,
+      text:'Кухня. 1 это рендер. 2 — целевой вид. 3 фото — известные характеристики.'});
+    const {ctx,call}=context(request=>{
+      expect(request.forceTool).toBe('furniture_transcribe_card');
+      expect(request.recovery?.reasoningEffort).toBe('low');
+      return {role:'assistant',tool_calls:[{id:'card',type:'function',function:{name:'furniture_transcribe_card',
+        arguments:JSON.stringify({lines:['Рамочные фасады нижнего яруса.','4 выдвижных ящика.']})}}]};
+    });
+    const evidence=await readSources(task,ctx,false,undefined,{compactFacts:true});
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(evidence.map(note=>[note.image,note.role,note.transcribed])).toEqual(
+      [[1,'appearance',undefined],[2,'appearance',undefined],[3,'specification',true]]);
+    expect(evidence[1].needsOriginal).toBe(true);
   });
 
   it('считает явную команду исправления продолжением вопроса', () => {

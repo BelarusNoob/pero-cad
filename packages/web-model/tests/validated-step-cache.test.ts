@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import type { WebTurnInput } from '../src/planner.js';
-import { makeValidatedStepCache } from '../src/validated-step-cache.js';
+import { checkpointKey, makeValidatedStepCache, readTurnCheckpoint, saveTurnCheckpoint, withTurnCheckpoints } from '../src/validated-step-cache.js';
 
 const brief = 'Угловая кухня. Мойка должна остаться слева от варочной панели.';
 const photos = [
@@ -14,6 +14,23 @@ const request = (sessionId: string, changes: Partial<WebTurnInput> = {}): WebTur
 const cabinet = z.object({ panel: z.object({ width: z.number().positive() }) }).strict();
 const safe = { panel: { width: 600 } };
 const argumentsSchema = { type: 'object', properties: { width: { type: 'number' } } };
+
+it('восстанавливает проверенные поля из другого процесса только под той же схемой и источниками',async()=>{
+  const durable=new Map<string,unknown>(), id=checkpointKey('read', ['image-a','image-b'], 1);
+  const open=()=>({values:new Map(durable),save:async(k:string,v:unknown)=>{durable.set(k,structuredClone(v));}});
+  await withTurnCheckpoints(open(),async()=>{
+    await saveTurnCheckpoint(id,safe);
+    await saveTurnCheckpoint('raw',{role:'assistant',content:'внутренний ответ'});
+    await saveTurnCheckpoint('bytes',{photo:'data:image/png;base64,private'});
+  });
+  expect(durable.size).toBe(1);
+  await withTurnCheckpoints(open(),async()=>{
+    expect(readTurnCheckpoint(id,cabinet)).toEqual(safe);
+    expect(readTurnCheckpoint(id,z.object({width:z.string()}))).toBeUndefined();
+    expect(readTurnCheckpoint(checkpointKey('read',['image-b','image-a'],1),cabinet)).toBeUndefined();
+  });
+  expect(readTurnCheckpoint(id,cabinet)).toBeUndefined();
+});
 
 describe('Возобновление проверенных CAD-шагов', () => {
   it('держит результат на холодном ходе и читает его только по явному повтору в том же проекте', () => {

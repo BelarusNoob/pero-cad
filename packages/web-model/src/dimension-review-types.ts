@@ -29,7 +29,7 @@ export type DimensionBinding =
   | { row: string; kind: 'accessory'; id: string; axis: 'widthMm' | 'heightMm' | 'depthMm' | 'thicknessMm' | 'slatWidthMm' | 'slatPitchMm' };
 export type DimensionReviewSnapshot = Context & (
   | { kind:'partition'; perception:PhotoDimensionPerception }
-  | { kind:'casework'; layout:FastPerception; views:DimensionedView[]; bindings:DimensionBinding[];
+  | { kind:'casework'; layout:FastPerception; views:DimensionedView[]; bindings:DimensionBinding[]; depthDatum?:'closed-panels';
       perception?:Extract<PhotoDimensionPerception,{kind:'cabinet'}> }
   | { kind:'component'; spec:WebSpec; bindings:{row:string;partId:string;axis:'uSize'|'vSize'|'thickness'}[] }
   | { kind:'recipe'; recipe:ReviewRecipeSnapshot; perception?:PhotoDimensionPerception }

@@ -86,7 +86,8 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
   const coversFronts = m.topStyle === 'cover-fronts';
   const w = m.width,
     d = m.depth - overhang,
-    t = thickness(m.boardMaterial),
+    grid = m.shelfGrid,
+    t = grid?.sideFraction ? Math.min(150,Math.max(3,Math.round(grid.sideFraction*w))) : thickness(m.boardMaterial),
     b = m.back ? thickness(m.backMaterial) : 0;
   const f = m.doors || m.drawers ? thickness(m.frontMaterial) : m.frontClearance ?? 0,
     top = m.countertop ? m.worktopThickness ?? thickness(m.topMaterial) : 0;
@@ -108,6 +109,8 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     fail(m.name + ' — ряду ящиков нужна отдельная секция для каждого ящика.');
   if (m.hingeSides && m.hingeSides.length !== m.doors)
     fail(m.name + ' — задайте сторону петель для каждой дверцы.');
+  if (m.doorPullPositions && (!m.frontHandle || m.doorPullPositions.length!==m.doors))
+    fail(m.name+' — у каждой дверцы должна быть одна привязка ручки.');
   const mod: FurnitureModule = {
     id: m.id as FurnitureModule['id'],
     name: m.name,
@@ -149,6 +152,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
       shift(raw.max),
     );
     if (role==='bottom' || role==='top') { p.min[0]=leftWall; p.max[0]=w-rightWall; }
+    if (grid && (role==='side-l'||role==='side-r'))p.min[1]=0;
     if (m.topStyle === 'overlap' || coversFronts) {
       if (role.startsWith('side') || (coversFronts && role === 'back')) p.max[1] -= t;
       if (role === 'top') {
@@ -189,8 +193,8 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     basic.push(p);
     return p;
   }
-  function finishFront(front: ScenePanel, assembly?: Group) {
-    if (m.frontHandle) addBarPull(hardware, front, m.frontHandle, assembly?.id);
+  function finishFront(front: ScenePanel, assembly?: Group, position?: [number,number]) {
+    if (m.frontHandle) addBarPull(hardware, front, position?{...m.frontHandle,xRatio:position[0],yRatio:position[1]}:m.frontHandle, assembly?.id);
     if (!m.frontMilling) return;
     const [width, height, depth] = front.max.map((value, i) => value - front.min[i]);
     front.milling = frontMilling(m.frontMilling, width, height, depth, front.name);
@@ -206,6 +210,32 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     : 0;
   const drawerTop = bottom + drawerHeight;
   const dividerStart = m.drawers && !parallel ? drawerTop : bottom;
+  if (grid) {
+    if (m.drawers || m.doors || m.partitions || m.shelves) fail(m.name+' — наполнение открытых рядов задано дважды.');
+    const endT = grid.endFraction ? Math.min(150,Math.max(3,Math.round(grid.endFraction*m.height))) : t;
+    const verticalT = grid.verticalFraction ? Math.max(3,Math.round(grid.verticalFraction*w)) : thickness(m.boardMaterial);
+    const shelfT = grid.shelfFraction ? Math.max(3,Math.round(grid.shelfFraction*m.height)) : thickness(m.boardMaterial);
+    const low=m.plinth+endT, high=topY-endT, clearHeight=high-low, clearWidth=w-leftWall-rightWall;
+    const floorPanel=basic.find(p=>p.role==='bottom'), ceilingPanel=basic.find(p=>p.role==='top');
+    if(!floorPanel || !ceilingPanel)fail(m.name+' — отсутствуют детали корпуса стеллажа.');
+    floorPanel!.max[1]=low; ceilingPanel!.min[1]=high;
+    let above = high;
+    for(const [r,row] of grid.rows.entries()){
+      const last = r===grid.rows.length-1;
+      const center = high-clearHeight*row.bottom;
+      const below = last ? low : center+shelfT/2;
+      if(!last)add('cross-shelf-'+(r+1),'Горизонтальная полка '+(r+1),'shelf',m.boardMaterial,'xz',
+        [leftWall,center-shelfT/2,0],[w-rightWall,below,d-b],[0]);
+      if(above-below<12)fail(m.name+' — между полками недостаточно места.');
+      for(const [i,fraction] of row.dividers.entries()){
+        const x=leftWall+clearWidth*fraction;
+        if(x-verticalT/2<=leftWall||x+verticalT/2>=w-rightWall)fail(m.name+' — стойка выходит за стенку.');
+        add('row-'+(r+1)+'-divider-'+(i+1),'Ряд '+(r+1)+' · вертикальная перегородка '+(i+1),'partition',m.boardMaterial,'yz',
+          [x-verticalT/2,below,0],[x+verticalT/2,above,d-b],[0]);
+      }
+      above=center-shelfT/2;
+    }
+  }
   const shelfStart = m.drawers ? drawerTop : bottom;
   const clearW = (w - leftWall - rightWall - m.partitions * t) / (m.partitions + 1);
   if (clearW < 24) fail(m.name + ' — слишком много перегородок.');
@@ -261,7 +291,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
       hardware.groups.push(assembly);
       front.groupId = assembly.id;
     }
-    finishFront(front, assembly);
+    finishFront(front, assembly,m.doorPullPositions?.[i]);
   }
   for (let i = 0; i < m.drawers; i++) {
     const row = parallel ? drawerHeight : drawerHeight / m.drawers;
@@ -381,8 +411,8 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
       'plinth',
       m.boardMaterial,
       'xy',
-      [0, 0, Math.min(45, carcassD / 3)],
-      [w, m.plinth, Math.min(45, carcassD / 3) + t],
+      [grid?leftWall:0, 0, Math.min(45, carcassD / 3)],
+      [grid?w-rightWall:w, m.plinth, Math.min(45, carcassD / 3) + t],
       [0],
     );
   addHangers(hardware, m, t, topY, d - b, d, coversFronts ? topY - t : undefined);

@@ -27,7 +27,16 @@ function homography([a, b, c, d]: Pt[]) {
     h,
   ];
 }
-async function rectify(bytes: Buffer, quad: Pt[]) {
+
+/** Map a point from a rectified unit square back to the actual original photograph. */
+export function projectReferencePlane(quad:Pt[],point:Pt):Pt|undefined {
+  const h=homography(quad);
+  if(!h)return;
+  const [u,v]=point,den=h[6]*u+h[7]*v+1;
+  if(Math.abs(den)<1e-8)return;
+  return [(h[0]*u+h[1]*v+h[2])/den,(h[3]*u+h[4]*v+h[5])/den];
+}
+export async function rectifyReferencePlane(bytes: Buffer, quad: Pt[]) {
   const { data, info } = await sharp(bytes, { limitInputPixels: 40_000_000 })
     .rotate()
     .resize({
@@ -129,7 +138,7 @@ export async function detailViews(
       data,
     });
     if (region.quad) {
-      const flat = await rectify(normalized, region.quad);
+      const flat = await rectifyReferencePlane(normalized, region.quad);
       if (flat)
         views.push({
           caption: 'Та же плоскость фасада после исправления перспективы',

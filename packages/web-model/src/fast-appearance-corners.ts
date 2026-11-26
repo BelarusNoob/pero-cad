@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import type { FastPerception } from './fast-perception.js';
+import { measureDrawerPhotoDatums } from './drawer-photo-datums.js';
 
 type Block = FastPerception['blocks'][number];
 type Box = Block['bbox'];
@@ -97,7 +98,10 @@ export function applyRasterCornerProfiles(layout: FastPerception, pixels: Raster
   const blocks = layout.blocks.map(block => {
     if (block.frontCorners?.kind !== 'front-to-side') return block;
     const profile = visibleCornerProfile(block, pixels, layout.visualImage);
-    return profile ? { ...block, frontCorners: { ...block.frontCorners, photoProfile: profile } } : block;
+    if (!profile) return block;
+    const count = block.faces.reduce((total, face) => total + (face.count ?? 1), 0);
+    const drawerPhotoDatums = measureDrawerPhotoDatums(pixels, toPixels(block.bbox, pixels), profile.columns, count);
+    return { ...block, drawerPhotoDatums, frontCorners: { ...block.frontCorners, photoProfile: profile } };
   });
   return blocks.some((block, i) => block !== layout.blocks[i]) ? { ...layout, blocks } : layout;
 }

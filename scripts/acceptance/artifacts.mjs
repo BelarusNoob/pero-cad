@@ -186,7 +186,7 @@ function panelBounds(object, transform) {
   return actual;
 }
 
-export function inspectB3d(bytes, scene) {
+export function inspectB3d(bytes, scene, { complex = false } = {}) {
   const prefix = Buffer.from([0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0]);
   const marker = Buffer.from([1, 0, 0, 255, 1]);
   assert.ok(bytes.subarray(0, 9).equals(prefix), 'Invalid BZ85 signature.');
@@ -217,7 +217,15 @@ export function inspectB3d(bytes, scene) {
       if (mat.PERO_PANEL_ID) {
         nativePanels++;
         assert.equal(value(object, 'Type'), 4002);
-        compareBounds(panelBounds(object, transform), expected.get(id), 'Native panel geometry differs from the CAD part.');
+        const panel = expected.get(id);
+        if (!complex || (!panel.bend && !panel.contours && !panel.frame))
+          compareBounds(panelBounds(object, transform), panel, 'Native panel geometry differs from the CAD part.');
+        if (complex) {
+          const cuts = (slot(object, 'Cuts')?.children ?? []).filter(cut => String(value(cut, 'Sign')).startsWith('PERO_MILLING_V1:'));
+          assert.deepEqual(cuts.map(cut => value(cut, 'Sign')).sort(), (panel.milling ?? []).map(cut => 'PERO_MILLING_V1:' + cut.id).sort(),
+            'The downloaded B3D lost a milling operation on ' + id);
+          for (const cut of cuts) assert.ok(['Trajectory','Contour'].every(key => Buffer.isBuffer(value(cut,key)) && value(cut,key).length > 4));
+        }
       }
       found.add(id);
     }

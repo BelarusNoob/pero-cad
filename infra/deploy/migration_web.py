@@ -25,7 +25,8 @@ RECEIPTS = 'web_model_receipts'
 DIMENSION_REVIEWS = 'web_dimension_reviews'
 DIMENSION_PROVENANCE = 'web_revision_dimension_reviews'
 DIMENSIONS = (DIMENSION_REVIEWS, DIMENSION_PROVENANCE)
-OPTIONAL = (RECEIPTS, *DIMENSIONS)
+CHECKPOINTS = 'web_turn_checkpoints'
+OPTIONAL = (RECEIPTS, *DIMENSIONS, CHECKPOINTS)
 RECEIPT_TELEMETRY = ('operation', 'duration_ms', 'prompt_tokens', 'completion_tokens', 'reasoning_tokens', 'cached_tokens')
 RECEIPT_BEFORE_TELEMETRY = 'pre-009'
 RECEIPT_WITH_TELEMETRY = '009'
@@ -38,6 +39,7 @@ TABLE_FIELDS = {
     RECEIPTS: 'to_jsonb(t)',
     DIMENSION_REVIEWS: 'to_jsonb(t)',
     DIMENSION_PROVENANCE: 'to_jsonb(t)',
+    CHECKPOINTS: 'to_jsonb(t)',
     'web_attachments': "jsonb_build_array(t.id,t.turn_id,t.position,t.name,t.mime_type,encode(sha256(t.bytes),'hex'))",
     'web_revisions': """jsonb_build_array(t.id,t.project_id,t.turn_id,t.number,t.spec,t.scene,t.estimate,t.preview_version,t.created_at,
                       encode(sha256(t.glb),'hex'),encode(sha256(t.b3d),'hex'))""",

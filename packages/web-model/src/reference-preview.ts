@@ -1,5 +1,6 @@
 import sharp from 'sharp';
 import { makeGlb } from './glb.js';
+import { readGlbArtifact, readGlbTriangles } from './glb-artifact.js';
 import type { Scene, Vec3 } from './spec.js';
 
 const dot = (a: Vec3, b: Vec3) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
@@ -17,37 +18,27 @@ function litColor(channel: number, light: number) {
   const linear=(s<=.04045 ? s/12.92 : ((s+.055)/1.055)**2.4)*light;
   return Math.round(255*(linear<=.0031308 ? 12.92*linear : 1.055*linear**(1/2.4)-.055));
 }
-type Triangle = { p: [Vec3, Vec3, Vec3]; n: Vec3; c: Vec3; part:number };
+type Triangle = { p: [Vec3, Vec3, Vec3]; n: Vec3; c: Vec3; part:number; opacity:number };
+type ReviewViewOptions = { views?:readonly [Vec3,Vec3]; translucent?:boolean };
 /** Independent orthographic product views from the exported triangles, including milled faces. */
-export async function makeReviewImage(scene: Scene): Promise<Buffer> {
-  const glb = makeGlb(scene),
-    end = 20 + glb.readUInt32LE(12);
-  const doc = JSON.parse(glb.toString('utf8', 20, end));
+export async function makeReviewImage(scene: Scene, glb = makeGlb(scene), options:ReviewViewOptions={}): Promise<Buffer> {
   const tris: Triangle[] = [];
-  function vertices(accessor: number) {
-    const a = doc.accessors[accessor],
-      start =
-        end +
-        8 +
-        doc.bufferViews[a.bufferView].byteOffset +
-        (a.byteOffset ?? 0);
-    return Array.from(
-      { length: a.count },
-      (_, i): Vec3 =>
-        [0, 1, 2].map((j) => glb.readFloatLE(start + 12 * i + 4 * j)) as Vec3,
-    );
+  const colors = new Map(scene.materials.map(m => [m.id,[1,3,5].map(i=>parseInt(m.color.slice(i,i+2),16)) as Vec3]));
+  const codec=options.translucent?(readGlbArtifact(glb).doc as {
+    materials?:{alphaMode?:string;pbrMetallicRoughness?:{baseColorFactor?:number[]}}[];
+  }).materials:undefined;
+  const opacity=new Map(scene.materials.map((material,index)=>[material.id,
+    codec?.[index]?.alphaMode==='BLEND'?codec[index].pbrMetallicRoughness?.baseColorFactor?.[3]??1:1]));
+  const parts = new Map([...scene.panels,...scene.solids??[]].map((p,i) => [p.id,{
+    index:i,color:colors.get(p.materialId)!,opacity:opacity.get(p.materialId)??1,
+  }]));
+  for (const {partId,triangle} of readGlbTriangles(glb,scene)) {
+    const part = partId && parts.get(partId);
+    if (!part) continue;
+    const [a,b,c] = triangle;
+    const normal = cross([b[0]-a[0],b[1]-a[1],b[2]-a[2]],[c[0]-a[0],c[1]-a[1],c[2]-a[2]]);
+    if (Math.hypot(...normal)>1e-9) tris.push({p:triangle,n:normalize(normal),c:part.color,part:part.index,opacity:part.opacity});
   }
-  for (const [part,m] of doc.meshes.entries())
-    for (const prim of m.primitives) {
-      const p = vertices(prim.attributes.POSITION),
-        n = vertices(prim.attributes.NORMAL);
-      const mat = scene.materials[prim.material],
-        color = [1, 3, 5].map((i) =>
-          parseInt(mat.color.slice(i, i + 2), 16),
-        ) as Vec3;
-      for (let i = 0; i < p.length; i += 3)
-        tris.push({ p: [p[i], p[i + 1], p[i + 2]], n: n[i], c: color, part });
-    }
   const w = 1440,
     h = 1080,
     raw = Buffer.alloc(w * h * 3, 245);
@@ -78,7 +69,11 @@ export async function makeReviewImage(scene: Scene): Promise<Buffer> {
     );
     const ox = (w - scale * (xmax + xmin)) / 2,
       oy = (vh - scale * (ymax + ymin)) / 2;
-    for (let i = 0; i < tris.length; i++) {
+    const indices=tris.map((_,i)=>i);
+    const depthOf=(i:number)=>points[i].reduce((sum,p)=>sum+p[2],0);
+    const ordered=options.translucent?
+      [...indices.filter(i=>tris[i].opacity>=1),...indices.filter(i=>tris[i].opacity<1).sort((a,b)=>depthOf(a)-depthOf(b))]:indices;
+    for (const i of ordered) {
       const t = tris[i];
       if (dot(t.n, v) < -0.00001) continue;
       const [a, b, c] = points[i].map(([x, y, z]) => [
@@ -109,12 +104,11 @@ export async function makeReviewImage(scene: Scene): Promise<Buffer> {
           const depth = u * a[2] + q * b[2] + r * c[2],
             j = y * w + x;
           if (depth < zBuffer[j]) continue;
-          zBuffer[j] = depth;
+          if(t.opacity>=1)zBuffer[j] = depth;
           partAt[j]=t.part;
           const k = 3 * ((y + y0) * w + x);
-          raw[k] = rgb[0];
-          raw[k + 1] = rgb[1];
-          raw[k + 2] = rgb[2];
+          for(let channel=0;channel<3;channel++)
+            raw[k+channel]=Math.round(rgb[channel]*t.opacity+raw[k+channel]*(1-t.opacity));
         }
     }
     // Show real part boundaries even when a facade gap projects to less than one pixel.
@@ -126,8 +120,8 @@ export async function makeReviewImage(scene: Scene): Promise<Buffer> {
       for(let c=0;c<3;c++) raw[k+c]=Math.round(raw[k+c]*.68);
     }
   }
-  view([-0.6, 0.31, -1], 0, 540);
-  view([0, 0, -1], 540, 540);
+  view(options.views?.[0]??[-0.6, 0.31, -1], 0, 540);
+  view(options.views?.[1]??[0, 0, -1], 540, 540);
   return sharp(raw, { raw: { width: w, height: h, channels: 3 } })
     .png()
     .toBuffer();

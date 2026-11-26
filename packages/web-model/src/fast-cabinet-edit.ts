@@ -236,7 +236,7 @@ export function applyFastCabinetEdit(input: WebTurnInput): WebTurnResult | undef
   if (!plan || (!Object.keys(plan.requested).length && plan.shelves.every(rule => rule.kind === 'preserve'))) return;
   if (plan.shelves.filter(rule => rule.kind === 'delta').length > 1) return;
   try {
-    const before = compileScene(current);
+    const before = input.previousScene??compileScene(current);
     const free = hasSeparateConstruction(current, before, target);
     if (!hasExpectedDatum(before, target, plan.requested)) return;
     const beforeCount = before.panels.filter(panel => panel.moduleId === target.id && panel.role === 'shelf').length;

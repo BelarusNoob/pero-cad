@@ -119,6 +119,33 @@ it('привязывает смещённые отметки света и от�
   expect(compileScene(separate.spec).panels.filter(part => part.role === 'shelf')).toHaveLength(1);
 });
 
+it('проверяет подписанный свет и реальный откос, даже если отдельно размеченная полка находится намного выше',async()=>{
+  const input=withoutLinks();
+  const [shelf,light]=input.accessories;
+  shelf.bbox=normalized([308,275,447,283]);
+  light.bbox=normalized([308,354,447,366]);
+  input.blocks[0].faces[1].bbox[3]=normalized([308,48,447,500])[3];
+  const result=await refineFacadeLayout(input,await photograph('rim'),[],[],'LED 3000 К');
+  expect(result.blocks[0].pockets?.[0]?.opening[3]).toBeCloseTo(normalized([308,350,447,424])[3],-1);
+  expect(result.accessories.find(item=>item.id===shelf.id)?.bbox).toEqual(shelf.bbox);
+  expect(result.accessories.find(item=>item.id===light.id)?.pocketId).toBe(result.blocks[0].pockets?.[0]?.id);
+});
+
+it('связывает уже замеченный карман с видимыми гранями единого открытого пролёта',async()=>{
+  const input=withoutLinks(),[block]=input.blocks;
+  input.accessories.splice(0,1);
+  input.accessories[0].bbox=normalized([308,349,447,365]);
+  block.pockets=[{id:'existing',shape:'inset',evidence:'visual',wallLayers:2,opening:normalized([308,352,447,422]),
+    back:normalized([330,352,430,422])}];
+  const open=block.faces[1];
+  block.faces.splice(1,1,{...open,bbox:normalized([308,48,447,346])},
+    {...open,bbox:normalized([308,346,447,423])},{...open,bbox:normalized([308,423,447,537])});
+  const result=await refineFacadeLayout(input,await photograph('rim'),[],[],'LED 3000 К');
+  expect(result.blocks[0].pockets?.map(pocket=>pocket.id)).toEqual(['existing']);
+  expect(result.blocks[0].faces.filter(face=>face.kind==='open')).toHaveLength(1);
+  expect(result.accessories.find(item=>item.kind==='light')?.pocketId).toBe('existing');
+});
+
 it('сохраняет раздельные или неоднозначные физические элементы даже при двух видимых линиях', async () => {
   const image = await photograph('rim');
   const projecting = withoutLinks();

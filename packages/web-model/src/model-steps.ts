@@ -5,6 +5,7 @@ import { callModel, type ModelCall, type ProviderMessage } from './go.js';
 import { isProviderError, isProviderOutputLimit } from './model-limit.js';
 import { rememberReceiptValidator } from './provider-receipt.js';
 import type { ValidatedStepCache } from './validated-step-cache.js';
+import { observationCheckpoint } from './observation-checkpoint.js';
 
 export function furnitureTool(name: string, description: string, schema: z.ZodTypeAny) {
   const { $schema: _, ...parameters } = zodToJsonSchema(schema, {
@@ -45,13 +46,22 @@ export function createStepContext(
 ): StepContext {
   let invocation = 0;
   const call: StepCall = async (request, stage = 'planning', recovery = 'retry') => {
-    const send = (req: ModelCall) =>
-      callModel({
+    const send = async (req: ModelCall) => {
+      const observation = observationCheckpoint(req, stage, modelId);
+      const saved = observation?.restore();
+      if (saved) {
+        report?.({stage, title: 'Восстановил проверенные данные исходного изображения'});
+        return saved;
+      }
+      const message = await callModel({
         ...req,
         modelId,
         stage,
         live: report ? { stage, key: 'model-' + ++invocation, report } : undefined,
       });
+      await observation?.save(message);
+      return message;
+    };
     // No CAD mutation has happened until readStep accepts the complete reply.
     let reconnected = false;
     const invoke = async (req: ModelCall) => {

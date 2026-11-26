@@ -22,6 +22,7 @@ export async function verifyChatResilience(browser, base) {
   const failed = { turnId: 'ad7b96ef-49d0-4eb6-bebe-7f1619747490', generation: 4 };
   const acceptedTurn = 'c92948d1-b799-4f39-9946-bc4013f9faa6';
   const broken = { id: failed.turnId, text: original, role: 'user', retry: failed, error: 'Соединение прервалось.', images: attachments(first) };
+  broken.failure = { code: 'PROVIDER_TIMEOUT', stage: 'reference', retryable: true, completedStages: ['context'] };
   first.messages.push(broken, { id: 'later', text: 'Последующее сообщение первого проекта', role: 'user' });
   let retryPosts = 0;
   let releaseRetry;
@@ -39,6 +40,7 @@ export async function verifyChatResilience(browser, base) {
         assert.deepEqual(request.postDataJSON(), { generation: failed.generation });
         delete broken.retry;
         delete broken.error;
+        delete broken.failure;
         markPending(first, failed.turnId);
         await delayed;
         return route.fulfill({ status: 202, json: { project: first } });
@@ -80,6 +82,8 @@ export async function verifyChatResilience(browser, base) {
     const secondRow = sidebar.getByRole('button', { name: /Второй проект/u });
     const firstBusy = sidebar.getByRole('button', { name: /Первый проект Идёт работа/u });
     const retryOriginal = retry(chat.locator('article').filter({ hasText: original }));
+    await chat.getByText('Этап сбоя — чтение фото и чертежей.', { exact: true }).waitFor();
+    await chat.getByText('Завершённые этапы — загрузка проекта.', { exact: true }).waitFor();
     await retryOriginal.dblclick();
     await secondRow.click();
     await chat.getByRole('textbox', { name: 'Сообщение' }).fill(newMessage);

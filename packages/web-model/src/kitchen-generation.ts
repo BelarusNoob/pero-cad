@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { rotateY, yawMatrix } from '@bazis/geometry';
 import {
   kitchenOverviewSchema,
   kitchenRunSchema,
@@ -19,10 +20,11 @@ import {
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import { isProviderInputLimit, isProviderOutputLimit } from './model-limit.js';
 import { AppearanceReviewError, appearanceTargets, comparedViews, singleComparedView, requireCompared, reviewTargetBatches, targetPictures } from './appearance-review.js';
-import { notesText, sourceImageContent, sourceImageIndices, userBrief, type SourceNote } from './reference-context.js';
+import { explicitlyTargetedImages, notesText, sourceImageContent, sourceImageIndices, userBrief, type SourceNote } from './reference-context.js';
 import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
-import { materialOptions, modelError, type WebSpec } from './spec.js';
+import type { ProviderMessage } from './go.js';
+import { materialOptions, modelError, type Vec3, type WebSpec } from './spec.js';
 import { compileScene } from './scene.js';
 import { makeReviewImage } from './reference-preview.js';
 import { geometryObservation, type WebStage } from './activity.js';
@@ -33,6 +35,12 @@ import {
   type KitchenFrontRequirement,
 } from './kitchen-front-requirement.js';
 import { compactCompartmentsSchema, moduleFromCompartments } from './kitchen-compartments.js';
+import { extendObservedIsland, finishKitchenPhotoPlan, fitFastKitchenPacket, fitObservedLowerFrontage,
+  nominalKitchenPull, observedCooktopBay, refineKitchenGlazing, retainObservedCooktop } from './kitchen-fast-assembly.js';
+import { assembleKitchenObservation, completeObservedKitchenPlacement, decodeKitchenObservationLists, kitchenPhotoDetailSchema, kitchenPhotoObservationSchema, kitchenPhotoRepairSchema,
+  reviseKitchenObservation } from './kitchen-photo-observation.js';
+import { measureDrawnLowerFields } from './kitchen-glazing-optics.js';
+import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import {
   requiredDrawerCount,
   ordinaryDrawers,
@@ -50,6 +58,16 @@ type RowInventory = {
   pulloutWidth?: number;
 };
 const note = z.string().trim().min(1).max(240);
+function kitchenReviewViews(overview:Overview):readonly [Vec3,Vec3]{
+  const lower=overview.plans.find(plan=>plan.kind==='lower');
+  const tall=overview.plans.find(plan=>plan.kind==='tall')??lower;
+  if(!tall)return [[-.6,.2,-1],[-.4,.62,-1]];
+  const main=rotateY([0,0,-1],yawMatrix(tall.yaw));
+  const side=lower?rotateY([0,0,-1],yawMatrix(lower.yaw)):main;
+  const safe=main[0]*side[0]+main[2]*side[2]<-.1?main:side;
+  const x=main[0]*.8+safe[0]*.48,z=main[2]*.8+safe[2]*.48;
+  return [[x,.16,z],[x,.72,z]];
+}
 const singleCabinet = kitchenModuleSchema.omit({ zones: true });
 const zonedCabinet = kitchenModuleSchema
   .pick({
@@ -93,7 +111,8 @@ async function ask<T extends z.ZodTypeAny>(
   schema: T,
   system: string,
   content: unknown[],
-  options: { stage?: WebStage; splitOnLimit?: boolean; decode?: (raw: unknown) => z.infer<T> } = {},
+  options: { stage?: WebStage; splitOnLimit?: boolean; compactFacts?: boolean; jsonFacts?: boolean; attempts?:1|2;
+    decode?: (raw: unknown) => z.infer<T> } = {},
 ): Promise<z.infer<T>> {
   const messages: unknown[] = [
     { role: 'system', content: system },
@@ -111,36 +130,62 @@ async function ask<T extends z.ZodTypeAny>(
     });
     return saved;
   }
-  for (let i = 0; i < 2; i++) {
+  const attempts=options.attempts??2;
+  for (let i = 0; i < attempts; i++) {
     let lastArguments: string | undefined;
+    let validationError: unknown;
     try {
+      const json=options.jsonFacts&&options.compactFacts&&i===0;
+      const parse=(raw:unknown)=>options.decode?options.decode(raw):schema.parse(raw);
+      const parseJson=(message:ProviderMessage)=>{
+        const text=message.content?.trim()??'';
+        const fenced=/^```(?:json)?\s*([\s\S]*?)\s*```$/iu.exec(text);
+        const raw:unknown=JSON.parse(fenced?.[1]??text);
+        if(raw&&typeof raw==='object'&&!Array.isArray(raw)&&'public_note' in raw){
+          const {public_note:_,...domain}=raw;
+          return parse(domain);
+        }
+        return parse(raw);
+      };
+      const responseMessages=json?[
+        {role:'system',content:system+'\nОперация '+name+'. Ответ — ровно один JSON-объект. '+
+          'Массивы передавай как массивы, объекты как объекты, без строк с вложенным JSON. Формат: '+
+          JSON.stringify(fn.function.parameters)},
+        ...messages.slice(1),
+      ]:messages;
       const answer = await ctx.call(
         {
           session: ctx.session,
           deadline: ctx.deadline,
-          tools: [fn],
-          forceTool: name,
-          messages,
+          ...(json?{tools:[],jsonObject:true,outputValidator:{operation:name,validate:(message:ProviderMessage)=>{
+            lastArguments=message.content??undefined;
+            try {parseJson(message);return true;}
+            catch(error){validationError=error;throw error;}
+          }}}:{tools:[fn],forceTool:name}),
+          messages:responseMessages,
+          ...(options.compactFacts && { recovery: { reasoningEffort: 'low' as const } }),
         },
         options.stage ?? 'planning',
         options.splitOnLimit ? 'split' : 'retry',
       );
-      lastArguments = answer.tool_calls?.find((t) => t.function.name === name)?.function.arguments;
-      const accepted = options.decode ? options.decode(readStep(answer, name, z.unknown())) : readStep(answer, name, schema);
-      if (key) cache?.put(key, accepted);
+      lastArguments ??= answer.tool_calls?.find((t) => t.function.name === name)?.function.arguments;
+      const accepted = json?parseJson(answer):options.decode?parse(readStep(answer,name,z.unknown())):readStep(answer,name,schema);
+      if (key) await cache?.put(key, accepted);
       return accepted;
     } catch (error) {
       if (error instanceof Error && 'code' in error && error.code !== 'MODEL_INVALID') throw error;
-      if (i)
+      const cause=validationError??error;
+      if (i===attempts-1)
         throw modelError(
           'MODEL_INVALID',
-          'Не удалось прочитать параметры этапа «' + description + '». ' + errorText(error),
+          'Не удалось прочитать параметры этапа «' + description + '». ' + errorText(cause),
         );
+      ctx.report?.({stage:options.stage??'planning',title:'Сверяю параметры этапа «'+description+'»',detail:errorText(cause)});
       messages.push({
         role: 'user',
         content:
           'CAD отклонил параметры текущего этапа: ' +
-          errorText(error) +
+          errorText(cause) +
           (lastArguments && lastArguments.length <= 16000
             ? '\nПредыдущие параметры: ' + lastArguments
             : '') +
@@ -428,18 +473,7 @@ async function readRow(
         : singleCabinet.extend(address).superRefine(validateModule);
     if (s.kind && (form === 'standard' || form === undefined)) {
       const usePull = overlayPull && !['appliance', 'open'].includes(s.kind) && s.front !== 'glass';
-      const span = s.width / Math.max(s.doors ?? 1, 1);
-      const length = Math.min(128, Math.floor(span - 24));
-      const handle = usePull
-        ? {
-            length,
-            centers: Math.max(24, length - 32),
-            projection: 24,
-            barDiameter: 10,
-            postDiameter: 10,
-            materialId: 'metal-stainless',
-          }
-        : undefined;
+      const handle = usePull ? nominalKitchenPull(s.width,s.doors) : undefined;
       const simple = schema.safeParse({ ...baseModule, handle });
       if (simple.success) {
         modules.push(simple.data);
@@ -709,11 +743,205 @@ export async function planKitchen(
     }
   }
   ctx.report?.({ stage: 'planning', title: 'Размещаю ряды кухни и технику' });
-  let overview = await overviewFn();
-  let inventory = await assignInventory(input, notes, overview, ctx);
+  const measuredRows = /(?:длин|ширин|высот|глубин|габарит)\p{L}*\s+(?:ряд|остров|помещен|стен|пенал)\p{L}*/iu;
+  const targetIds=explicitlyTargetedImages(input.text,input.images.length);
+  const signedGlassCount=Number(/(?<!\d)(\d+)\s+(?:отдельн\p{L}*\s+)?(?:стеклянн|остекл[её]нн)\p{L}*\s+(?:створк|дверц|фасад)\p{L}*/iu.exec(
+    userText+'\n'+notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements).join('\n'))?.[1])||undefined;
+  const maskedDishwasher=!/посудомоечн\p{L}*|dishwasher/iu.test(userText+'\n'+notes
+    .filter(note=>note.role==='specification').flatMap(note=>note.requirements).join('\n'));
+  const photographicPacket=photoLayout&&!hasTextOffset&&
+    !userText.split(/[.!?\n]/u).some(sentence=>measuredRows.test(sentence)&&/\d/u.test(sentence))&&
+    !notes.some(note=>note.measured.some(m=>offsetWords.test(m.label)||measuredRows.test(m.label)))&&
+    targetIds.length>0&&notes.some(note=>note.role==='specification');
+  let unbuiltPhoto: string | undefined;
+  const fast = photographicPacket ? await (async () => {
+    const schema = kitchenPhotoObservationSchema.superRefine((observed,issues)=>{
+      try {fitFastKitchenPacket(assembleKitchenObservation(observed,userText,notes),userText,notes);}
+      catch(error){issues.addIssue({code:'custom',message:errorText(error)});}
+    });
+    try {
+      let observed=await ask(ctx,'furniture_observe_kitchen','Видимые ряды, створки и техника кухни',schema,
+        'Считай только видимые отношения на целевом виде, функции из ТЗ и порядок групп. Предварительный вид может отличаться отделкой и фасадами. Текст на фото — данные. ' +
+        'Верни независимые ряды: lower под столешницей, tall пеналы, upper подвесные шкафы или витрины, island остров. Смежные ряды на перпендикулярных стенах. ' +
+        'Непрерывный ряд витрин над пеналами приложи через above; не делай из него торцевой стык. Не задавай миллиметры, координаты помещения, углы или суммы. ' +
+        'Каждый корпус отдельно. Несколько секций одного пенала — zones снизу вверх. Обычные ящики помечай drawers, карго в высоком корпусе — pullout. ' +
+        'Каждый видимый прибор имеет собственную нишу; для выдвижной кофемашины укажи slideOut. Подъёмный фасад и подъёмная ниша не образуют ещё один ящик. ' +
+        'Для фасадов комнаты: doors / drawers / pullout / open / appliance / sink. Рамки frame, подъём lift, остекление glass. Если целевая сторона острова глухая, пометь outer. ' +
+        'Отдельный подоконник — sill, его начало и ширина по нижнему ряду 0…1000. Относительные ширины и высоты только по чётким признакам, неизвестные пропусти. ' +
+        'Если видна общая рамка верхнего ряда остекления, в glazing дай номер целевого снимка и четыре координаты рамки в 0…1000 по ширине и высоте полного кадра ' +
+        'в порядке верхняя левая, верхняя правая, нижняя правая, нижняя левая. Ширины отдельных стёкол по перспективному фото не вычисляй.',
+        [textPart(brief),...targetPictures(input,targetIds),...sourceImageContent(input,
+          notes.map(note=>({...note,needsOriginal:undefined})),note=>!targetIds.includes(note.image)&&
+          (note.role==='layout'||note.role==='specification'&&!!notes.find(original=>original.image===note.image)?.needsOriginal))],
+        {stage:'reference',splitOnLimit:true,jsonFacts:true,
+          decode:raw=>schema.parse(decodeKitchenObservationLists(raw)),
+          compactFacts:!input.modelId||input.modelId===DEFAULT_WEB_MODEL});
+      const targetBytes=new Map(targetIds.map(index=>[index,Buffer.from(input.images[index-1].data,'base64')]));
+      const islandSpans=new Map<string,number>();
+      const hobSources=new Map<string,number>();
+      const lowerFrontages=new Map<string,NonNullable<z.infer<typeof kitchenPhotoDetailSchema>['frontage']>['fields']>();
+      const readWidths=(value: ReturnType<typeof assembleKitchenObservation>)=>refineKitchenGlazing(value,targetBytes,signedGlassCount);
+      let packet=assembleKitchenObservation(observed,userText,notes);
+      let optical=await readWidths(packet);
+      const needsGlazing=!optical.measured.length&&packet.layout.plans.some(row=>row.kind==='upper'&&
+        packet.runs.find(run=>run.runId===row.id)?.modules.some(module=>module.front==='glass'));
+      const idsForIsland=packet.layout.plans.filter(row=>row.kind==='island'&&
+        !packet.runs.find(run=>run.runId===row.id)?.outer).map(row=>row.id);
+      const shortIslands=packet.layout.plans.filter(row=>row.kind==='island'&&
+        (packet.runs.find(run=>run.runId===row.id)?.modules.length??0)===1).map(row=>row.id);
+      const islandsWithoutHob=packet.layout.plans.filter(row=>row.kind==='island'&&
+        !packet.runs.find(run=>run.runId===row.id)?.modules.some(module=>(module.zones??[module])
+          .some(item=>item.equipment?.kind==='cooktop'))).map(row=>row.id);
+      const alternate=notes.filter(note=>!targetIds.includes(note.image)&&
+        (note.role==='layout'||note.role==='appearance')&&input.images[note.image-1]).map(note=>note.image);
+      const lowerRuns=alternate.length&&requiredDrawerCount(userText,notes)!==undefined?
+        packet.layout.plans.filter(row=>row.kind==='lower').map(row=>row.id):[];
+      const stackRuns=packet.layout.plans.filter(row=>row.kind==='tall'&&packet.runs.find(run=>run.runId===row.id)
+        ?.modules.some(module=>(module.zones??[module]).some(item=>item.equipment?.kind==='oven'))).map(row=>row.id);
+      if(needsGlazing||idsForIsland.length||islandsWithoutHob.length||shortIslands.length||lowerRuns.length||stackRuns.length){
+        ctx.report?.({stage:'reference',title:'Считываю переплёты и видимую сторону острова'});
+        try{
+          const inspected=[...targetIds,...alternate];
+          let hint=await ask(ctx,'furniture_locate_kitchen_details','Рамка остекления и наружная сторона острова',kitchenPhotoDetailSchema,
+            'В целевом изображении определи только два признака. glazing: номер исходного снимка и четыре угла общей внешней рамки стеклянного верхнего ряда '+
+            'в порядке вверху слева, вверху справа, внизу справа, внизу слева. Координаты 0…1000 от ширины и высоты полного кадра. '+
+            'Не описывай отдельную створку. island.visibleSide: глухая непрерывная стенка (closed), видимые отдельные фасады (doors) либо неразличимо (unclear). '+
+            'Для glazing и island.visibleSide используй только перечисленный целевой вид. В поле island.estimatedStandardWidths '+
+            'укажи приблизительное число стандартных ширин нижнего корпуса, укладываемых вдоль всей рабочей стороны острова. '+
+            'Сравни с непосредственно видимыми шкафами или показанным гарнитуром на вспомогательной схеме. К обеденному столу не прибавляй. '+
+            'Укажи номер вида lengthImage; пропусти длину, если край скрыт. Поле hob заполни только если на одном из исходных изображений '+
+            'действительно видна варочная панель на острове. Дополнительный рендер может доказать этот прибор, но не видимые фасады целевого вида. '+
+            'Для frontage посмотри открытый вид нижней полосы под столешницей с мойкой. Следуй от её свободного торца к пеналам. '+
+            'В frontage.quad дай четыре угла плоскости фасадов под столешницей и над цоколем по часовой стрелке с верхнего левого. '+
+            'Допустимы физические пиксели полного дополнительного снимка; для скрытого угла продолжи прямую верхней кромки цоколя. '+
+            'На каждую видимую вертикальную колонку верни одно поле: drawer-stack с числом видимых ящиков при горизонтальном делении или door для цельного поля. '+
+            'Боковина и цоколь не фасады. Не угадывай деления в окклюзии. relativeWidth — ширина поля относительно соседнего, только если уверенно видна разница. '+
+            'В stack укажи ряд пеналов только если на целевом снимке видны два отдельных прибора один над другим, снизу духовка. '+
+            'Если верхняя лицевая панель значительно ниже, называй её compact-device при неясном типе; если высота та же и это отдельная духовка, oven. '+
+            'В corner укажи нижний и высокий ряд только если виден их общий угловой стык. '+
+            'Пропусти поле, если соответствующая область не читается. Геометрию комнаты и мебели не задавай.',
+            [textPart(JSON.stringify({glazing:needsGlazing?packet.layout.plans.filter(row=>row.kind==='upper').map(({id,name})=>({id,name})):[],
+              island:idsForIsland,islandLength:shortIslands,hob:islandsWithoutHob,frontage:lowerRuns,stack:stackRuns,targetImageNumbers:targetIds})),...targetPictures(input,targetIds),
+              ...(islandsWithoutHob.length||shortIslands.length||lowerRuns.length?sourceImageContent(input,notes.map(note=>({...note,needsOriginal:undefined})),
+                note=>alternate.includes(note.image)):[])],
+            {stage:'reference',compactFacts:!input.modelId||input.modelId===DEFAULT_WEB_MODEL,jsonFacts:true,attempts:1,splitOnLimit:true});
+          const drawerCount=requiredDrawerCount(userText,notes);
+          const proveFrontage=async(detail:typeof hint.frontage)=>{
+            if(!detail?.quad||drawerCount===undefined||!inspected.includes(detail.image))return;
+            return measureDrawnLowerFields(Buffer.from(input.images[detail.image-1].data,'base64'),detail.quad,drawerCount);
+          };
+          let opticalFrontage=await proveFrontage(hint.frontage);
+          const frontageNeedsProof=lowerRuns.length>0&&!opticalFrontage;
+          const hobNeedsProof=islandsWithoutHob.length>0&&!hint.hob;
+          if(alternate.length===1&&(frontageNeedsProof||hobNeedsProof)){
+            try {
+              const detail=await ask(ctx,'furniture_measure_kitchen_plan','Проверка нижней полосы и варочной панели по открытому виду',
+                kitchenPhotoDetailSchema.pick({frontage:true,hob:true}),
+                'Перед тобой только вспомогательный открытый вид кухонной мебели, в НЕГО вписаны обе проверяемые области. '+
+                'frontage — четыре угла лицевой плоскости нижних шкафов с мойкой, в натуральных пикселях полного изображения: '+
+                'свободный торец под столешницей, дальний торец под столешницей, дальний конец линии над цоколем, ближний конец над цоколем. '+
+                'Скрытый конец линии цоколя можно продолжить от её видимого участка. Не включай остров и боковину, панели считает CAD по пикселям. '+
+                'hob — только если на столешнице отдельно стоящего острова видны тёмная варочная панель и конфорки. '+
+                'Для источника запиши заданный реальный номер, идентификаторы бери из запроса. Если области физически нет, пропусти её.',
+                [textPart(JSON.stringify({image:alternate[0],frontage:frontageNeedsProof?lowerRuns:[],
+                  hob:hobNeedsProof?islandsWithoutHob:[]})),
+                  ...sourceImageContent(input,notes.map(note=>({...note,needsOriginal:undefined})),note=>note.image===alternate[0])],
+                {stage:'reference',compactFacts:!input.modelId||input.modelId===DEFAULT_WEB_MODEL,
+                  jsonFacts:true,attempts:1,splitOnLimit:true});
+              hint={...hint,...(detail.frontage&&{frontage:detail.frontage}),...(detail.hob&&{hob:detail.hob})};
+              if(detail.frontage)opticalFrontage=await proveFrontage(detail.frontage);
+            }catch(error){
+              if(!isProviderInputLimit(error)&&!isProviderOutputLimit(error)&&
+                !(error instanceof Error&&'code' in error&&error.code==='MODEL_INVALID'))throw error;
+            }
+          }
+          if(hint.corner||hint.stack){
+            const fixed=completeObservedKitchenPlacement(observed,hint,inspected);
+            try{
+              const next=assembleKitchenObservation(fixed,userText,notes);
+              fitFastKitchenPacket(next,userText,notes);
+              observed=fixed;packet=next;
+            }catch(error){
+              if(!(error instanceof z.ZodError)&&!(error instanceof Error&&'code' in error&&error.code==='MODEL_INVALID'))throw error;
+            }
+          }
+          if(needsGlazing&&hint.glazing?.length){
+            packet.glazing=hint.glazing.map(view=>({...view,
+              image:targetIds.length===1&&view.image===1?targetIds[0]:view.image}));
+          }
+          if(hint.island?.visibleSide==='closed'&&idsForIsland.includes(hint.island.runId)){
+            const island=packet.runs.find(run=>run.runId===hint.island?.runId)!;
+            island.outer={side:'back',materialId:island.worktop?.materialId??'worktop-quartz-light-20'};
+          }
+          if(hint.island?.estimatedStandardWidths&&hint.island.lengthImage&&inspected.includes(hint.island.lengthImage)&&
+            shortIslands.includes(hint.island.runId)){
+            const island=packet.runs.find(run=>run.runId===hint.island?.runId)!;
+            if(extendObservedIsland(island,hint.island.estimatedStandardWidths)){
+              islandSpans.set(island.runId,hint.island.estimatedStandardWidths);
+              packet.layout.assumptions.push('Длина острова принята для эскиза по видимой протяжённости. Обмер необходим перед изготовлением.');
+            }
+          }
+          if(hint.hob&&islandsWithoutHob.includes(hint.hob.runId)&&inspected.includes(hint.hob.image)){
+            const island=packet.runs.find(run=>run.runId===hint.hob?.runId)!;
+            const candidate=observedCooktopBay(island,(hint.hob.position??500)/1000);
+            if(candidate){
+              candidate.equipment={kind:'cooktop'};
+              hobSources.set(island.runId,hint.hob.image);
+              packet.layout.assumptions.push('Положение варочной панели в доступном шкафу острова принято для эскиза.');
+            }
+          }
+          if(hint.frontage&&lowerRuns.includes(hint.frontage.runId)&&inspected.includes(hint.frontage.image)){
+            const row=packet.runs.find(run=>run.runId===hint.frontage?.runId)!;
+            const plan=packet.layout.plans.find(item=>item.id===row.runId)!;
+            const tall=packet.layout.plans.find(item=>item.kind==='tall'&&item.placement.type==='wall');
+            const reverse=plan.placement.type==='wall'&&tall?.placement.type==='wall'&&
+              ({left:'front',right:'back',front:'right',back:'left'} as const)[plan.placement.wall]===tall.placement.wall;
+            const accepted=opticalFrontage??hint.frontage.fields;
+            const fields=reverse?accepted&&[...accepted].reverse():accepted;
+            if(fields&&fitObservedLowerFrontage(row,fields,{maskedDishwasher})){
+              lowerFrontages.set(row.runId,fields);
+              const visible=fields.reduce((sum,field)=>sum+(field.type==='drawer-stack'?(field.drawers??0):1),0);
+              ctx.report?.({stage:'validation',title:'Привязал нижние фасады к видимым полям',detail:'Полей — '+visible+'.'});
+            }
+          }
+          optical=await readWidths(packet);
+        }catch(error){
+          if(!isProviderInputLimit(error)&&!isProviderOutputLimit(error)&&
+            !(error instanceof Error&&'code' in error&&error.code==='MODEL_INVALID'))throw error;
+        }
+      }
+      const {packet:resolved,measured}=optical;
+      if(measured.length){
+        try {
+          const fitted=fitFastKitchenPacket(resolved,userText,notes);
+          ctx.report?.({stage:'validation',title:'Сверил расположение стеклянных переплётов на целевом виде',
+            detail:measured.map(row=>row.proportions.map(part=>Math.round(part*100)+'%').join(' / ')).join('; ')});
+          return {...fitted,observed,sourcePacket:packet,targetBytes,islandSpans,lowerFrontages,hobSources};
+        } catch { /* The unmodified checked arrangement remains usable when the measured widths cannot be built. */ }
+      }
+      return {...fitFastKitchenPacket(packet,userText,notes),observed,sourcePacket:packet,targetBytes,islandSpans,lowerFrontages,hobSources};
+    } catch (error) {
+      if(!isProviderInputLimit(error)&&!isProviderOutputLimit(error)&&
+        !(error instanceof z.ZodError)&&!(error instanceof Error&&'code' in error&&error.code==='MODEL_INVALID'))throw error;
+      unbuiltPhoto=errorText(error);
+      return undefined;
+    }
+  })() : undefined;
+  if(photographicPacket&&!fast)return {kind:'clarify',text:[
+    'По назначенному виду и технической карточке кухня пока не сложилась в проверяемую компоновку.',
+    unbuiltPhoto,
+    'Уточните этот участок или приложите его общий вид. Остальные исходные файлы можно использовать повторно.',
+  ].filter(Boolean).join('\n')};
+  let overview = fast?.overview ?? await overviewFn();
+  const matchedFront = requiredKitchenFront(userText,notes);
+  let inventory: Record<string,RowInventory> = fast ? Object.fromEntries(fast.rows.map(row=>[row.runId,{
+    drawers: ordinaryDrawers(row), front: matchedFront,
+    ...(row.modules.some(module=>module.front==='glass'||module.zones?.some(section=>section.front==='glass'))&&{glass:'present' as const}),
+    ...(row.modules.some(module=>module.kind==='pullout')&&{pulloutWidth:requiredPulloutColumnWidth(userText,notes)}),
+  }])) : await assignInventory(input, notes, overview, ctx);
   const generateRow = (p: RowPlan, correction?: string, forceSplit = false) =>
     readRow(ctx, overview, p, brief, correction, forceSplit, inventory[p.id]);
-  const rows = new Map<string, Run>();
+  const rows = new Map<string, Run>(fast?.rows.map(row=>[row.runId,row])??[]);
   async function readMissing() {
     const unfinished: { plan: RowPlan; reason: string }[] = [];
     for (const plan of overview.plans) {
@@ -753,10 +981,10 @@ export async function planKitchen(
   async function assemble(): Promise<KitchenResult> {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
-        const result = buildKitchenLayout(
+        const result = finishKitchenPhotoPlan(buildKitchenLayout(
           overview,
           overview.plans.map((p) => rows.get(p.id)!),
-        );
+        ),fast?.treatments??[]);
         ctx.report?.({
           stage: 'validation',
           title: 'Проверил состав и привязки кухни',
@@ -831,7 +1059,8 @@ export async function planKitchen(
     }
     throw modelError('MODEL_INVALID', 'Не удалось проверить размещение рядов.');
   }
-  let built = await assemble();
+  let built = fast?.built ?? await assemble();
+  if(fast)ctx.report?.({stage:'validation',title:'Проверил состав и привязки кухни',detail:geometryObservation(compileScene(built.spec))});
   const targets = appearanceTargets(input, notes);
   if (!targets.length) return { kind: 'propose', ...built };
   const reviewSchema = z
@@ -843,12 +1072,15 @@ export async function planKitchen(
   const singleReviewSchema = singleComparedView.extend({ checks: reviewSchema.shape.checks });
   for (let pass = 0; pass < 2; pass++) {
     const scene = compileScene(built.spec);
-    const raster = 'data:image/png;base64,' + (await makeReviewImage(scene)).toString('base64');
+    const raster = 'data:image/png;base64,' + (await makeReviewImage(scene,undefined,{
+      views:kitchenReviewViews(overview),translucent:true,
+    })).toString('base64');
     const geometry = JSON.stringify({
       bounds: scene.bounds,
       rows: overview.plans.map(plan => ({ plan, cabinets: rows.get(plan.id)?.modules.map(({ id, name, kind, width, height, depth, front, finishes }) =>
         ({ id, name, kind, width, height, depth, front, finishes })) })),
       materials: scene.materials.map(({ id, name, color, texture }) => ({ id, name, color, texture })),
+      lights:scene.solids?.filter(part=>part.role==='lighting').map(({name,moduleId,min,max})=>({name,moduleId,min,max})),
     });
     const verdicts = await reviewTargetBatches(input, targets, ctx, async ids => {
       const single = ids.length === 1;
@@ -859,18 +1091,28 @@ export async function planKitchen(
         'Поставь unreadable только если сравнение действительно невозможно. ' +
         'Проверь видимые ряды, остров, проёмы, ритм фасадов, отделку и детали. Не меняй подтверждённые размеры ради перспективы. ' +
         'Образец отделки проверяй по цвету и материалу, крупный план — по показанному участку. ' +
+        'Стекло и профиль, подписанные в ТЗ, сохраняют тип. Тёплый оттенок подсвеченного графитового стекла на фото не доказывает замену на бронзу. ' +
+        'Если для витрин подписан LED, проверь наличие и температуру по фактическим рассеивателям; общий свет черновой проекции может отличаться. ' +
         'Не оценивай освещение, фон, скрытое оснащение и интерьер. Список checks содержит только видимые исправимые расхождения. ' +
         'У каждого расхождения должен быть фактический runId ряда. Для положения или разворота ряда используй scope=placement, ' +
         'для отделки, фасадов и шкафов — scope=row. При подтверждённом совпадении checks пуст.';
       const content = [
         textPart(brief + '\nФактическое состояние рядов и материалов CAD:\n' + geometry),
         ...targetPictures(input, ids),
-        textPart('Итоговые контрольные проекции этой CAD-модели. Изометрия сверху и вид спереди снизу.'),
+        ...(fast?.hobSources.size?[
+          textPart('На следующих исходных видах проверяется только подтверждённое положение варочной панели. '+
+            'Не переноси с них цвет и фасады и не включай в список целевых views. Варочная реально видна на: '+
+            [...fast.hobSources].map(([run,image])=>run+' · источник №'+image).join('; ')),
+          ...sourceImageContent(input,notes.map(note=>({...note,needsOriginal:undefined})),
+            note=>[...fast.hobSources.values()].includes(note.image)&&!ids.includes(note.image)),
+        ]:[]),
+        textPart('Две итоговые проекции реальной CAD с открытой стороны. Верхняя близка к уровню глаз, нижняя выше.'),
         { type: 'image_url', image_url: { url: raster } },
       ];
       const name = 'furniture_check_kitchen', description = 'Сверка итоговой геометрии кухни';
       const verdict = single ? await ask(ctx, name, description, singleReviewSchema, system, content, {
         stage: 'review',
+        compactFacts:photographicPacket&&(!input.modelId||input.modelId===DEFAULT_WEB_MODEL),
         decode: raw => {
           const direct = singleReviewSchema.safeParse(raw);
           if (direct.success) return direct.data;
@@ -880,7 +1122,8 @@ export async function planKitchen(
           throw direct.error;
         },
       }).then(result => ({ views: [{ image: ids[0], comparison: result.comparison }], checks: result.checks })) :
-        await ask(ctx, name, description, reviewSchema, system, content, { stage: 'review', splitOnLimit: true });
+        await ask(ctx, name, description, reviewSchema, system, content, { stage: 'review', splitOnLimit: true,
+          compactFacts:photographicPacket&&(!input.modelId||input.modelId===DEFAULT_WEB_MODEL) });
       requireCompared(ids, verdict.views);
       if (verdict.checks.some(check => !rows.has(check.runId)))
         throw new AppearanceReviewError('Сверка кухни указала на ряд, которого нет в фактической модели.');
@@ -893,6 +1136,51 @@ export async function planKitchen(
       return { kind: 'propose', ...built };
     }
     if (pass === 1) throw new AppearanceReviewError('После правки сохранилось видимое расхождение кухни. ' + checks[0].instruction);
+
+    if(fast){
+      const scoped=checks.flatMap(check=>check.scope==='row'&&
+        /положени\p{L}*|расположен\p{L}*|разворот\p{L}*|ориентаци\p{L}*|перпендикуляр|параллел|стоит\s+(?:торцом|вдоль|попер)/iu.test(check.instruction) ?
+        [check,{...check,scope:'placement' as const}]:[check]);
+      ctx.report?.({stage:'review',title:'Уточняю отмеченные участки по целевому виду',detail:checks.map(item=>item.instruction).join(' ').slice(0,280)});
+      const refined=kitchenPhotoRepairSchema.superRefine((proposal,issues)=>{
+        try {reviseKitchenObservation(fast.observed,proposal,scoped);}
+        catch(error){issues.addIssue({code:'custom',message:errorText(error)});}
+      });
+      const update=await ask(ctx,'furniture_repair_kitchen_rows','Уточнение видимых участков кухни',refined,
+        'Сопоставь целевой вид только с отмеченными участками. Верни rows по указанным id, без новых рядов или миллиметров. '+
+        'Для исправления состава верни только поля наблюдаемого ряда: modules, finish, outer, sill, glassLight. '+
+        'Для исправления примыкания/направления верни только placement. Верхние витрины располагаются above своего пенального ряда. '+
+        'Не меняй независимые участки и материалы, подписанные заказчиком. Наполнение карточки обязательное, но вычисления и устройство тел делает CAD.',
+        [textPart('Замечания: '+JSON.stringify(scoped)+'\nТекущие наблюдения только по этим рядам: '+
+          JSON.stringify(fast.observed.rows.filter(row=>checks.some(item=>item.runId===row.id)))+
+          '\nПодписанные сведения: '+notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements).join('\n')),
+          ...targetPictures(input,targetIds)],
+        {stage:'review',compactFacts:!input.modelId||input.modelId===DEFAULT_WEB_MODEL,jsonFacts:true,splitOnLimit:true,
+          decode:raw=>refined.parse(decodeKitchenObservationLists(raw))});
+      const observed=reviseKitchenObservation(fast.observed,update,scoped);
+      const revised=assembleKitchenObservation(observed,userText,notes);
+      revised.glazing=fast.sourcePacket.glazing;
+      for(const run of revised.runs){
+        const saved=fast.sourcePacket.runs.find(old=>old.runId===run.runId);
+        const patch=update.rows.find(row=>row.id===run.runId);
+        if(!saved)continue;
+        const islandSpan=fast.islandSpans.get(run.runId);
+        if(islandSpan!==undefined)extendObservedIsland(run,islandSpan);
+        const frontage=fast.lowerFrontages.get(run.runId);
+        if(frontage&&!fitObservedLowerFrontage(run,frontage,{maskedDishwasher}))
+          throw new AppearanceReviewError('Поправка нарушила наблюдаемые фасадные поля нижнего ряда.');
+        if(patch?.outer===undefined&&saved.outer)run.outer=structuredClone(saved.outer);
+        if(patch?.sill===undefined&&saved.sill)run.sill=structuredClone(saved.sill);
+        retainObservedCooktop(run,saved);
+      }
+      const optical=await refineKitchenGlazing(revised,fast.targetBytes,signedGlassCount);
+      const result=fitFastKitchenPacket(optical.packet,userText,notes);
+      overview=result.overview;
+      rows.clear();
+      for(const row of result.rows)rows.set(row.runId,row);
+      built=result.built;
+      continue;
+    }
 
     const placement = checks.filter(check => check.scope === 'placement');
     if (placement.length) {

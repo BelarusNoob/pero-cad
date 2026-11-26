@@ -28,7 +28,7 @@ async function exercise(browser, base, width) {
     pending: false, updatedAt: new Date().toISOString(), messages: [], revisions: [] };
   const storedAttachments = originals.map(({ name }, index) => ({ id: 'original-' + index, name, url: `${pathFor(cabinet)}/attachments/${index}` }));
   cabinet.messages = [{ id: originTurn, role: 'user', text: 'Соберите мебель по приложенным исходникам.', images: storedAttachments },
-    { id: originTurn + '-reply', role: 'assistant', text: 'Требуется уточнить размеры изделия.' }];
+    { id: originTurn + '-reply', role: 'assistant', text: 'Укажите глубину корпуса.', dimensionPrompt: { missing: ['depth'], canEstimate: true } }];
   const actions = [];
   const keys = new Set();
   let catalogUnavailable = false;
@@ -112,6 +112,8 @@ async function exercise(browser, base, width) {
         assert.equal(submission.reviewAction, undefined);
         otherMessages++;
         other.messages.push({ id: 'other-user', role: 'user', text: submission.text, requestKey: request.headers()['idempotency-key'] });
+        other.messages.push({ id: 'other-reply', role: 'assistant', text: 'Ответ без изменения модели.' });
+        other.status = 'answered';
         return route.fulfill({ status: 202, json: { project: other } });
       }
       if (request.method() !== 'GET') return route.abort();
@@ -143,7 +145,14 @@ async function exercise(browser, base, width) {
 
     await page.goto(new URL(`/?project=${cabinet.id}`, base).href);
     await show('Чат');
-    await chat.getByRole('button', { name: 'Оценить по имеющимся фото', exact: true }).click();
+    const choice = chat.getByRole('region', { name: 'Уточните размеры', exact: true });
+    await choice.getByRole('button', { name: 'Ввести размер', exact: true }).click();
+    await page.waitForFunction(() => document.activeElement?.getAttribute('placeholder') === 'Напишите размер в миллиметрах…');
+    assert.equal(await chat.getByText('Укажите глубину корпуса.', { exact: true }).count(), 1);
+    assert.equal(actions.length, 0);
+    assert.equal(cabinet.revisions.length, 0);
+    await choice.getByRole('button', { name: 'Оценить по фото', exact: true }).click();
+    await choice.waitFor({ state: 'hidden' });
     await card('pending').getByText('По пропорциям на целевом фото', { exact: true }).waitFor();
     assert.equal(await card('pending').getByText('≈ 400 мм', { exact: true }).count(), 1);
     assert.equal(await card('pending').getByText('Измерено', { exact: true }).count(), 2);
@@ -180,6 +189,7 @@ async function exercise(browser, base, width) {
     const savedMessage = chat.locator('article.user-message:not(.unconfirmed-message)').getByText('Сохраняю работу в другом проекте.', { exact: true });
     await savedMessage.waitFor();
     assert.equal(await savedMessage.count(), 1);
+    await chat.locator('.status-chip').getByText('Ответ', { exact: true }).waitFor();
     assert.equal(cabinet.pending, true);
     releaseCorrection();
     await open(/Проект размеров/u);
@@ -206,7 +216,8 @@ async function exercise(browser, base, width) {
     assert.equal(otherMessages, 1);
     assert.equal(cabinet.revisions.length, 1);
     return { width, confirmedOnce: true, correctionVersion: 2, originalAttachments: storedAttachments.length,
-      otherProjectIndependent: true, ...(mobile ? { correctionWithPhoto: true } : { correctionWithoutAvailableModel: true }) };
+      otherProjectIndependent: true, dimensionChoice: true, answerWithoutRevision: true,
+      ...(mobile ? { correctionWithPhoto: true } : { correctionWithoutAvailableModel: true }) };
   } finally {
     releaseCorrection();
     await context.close();

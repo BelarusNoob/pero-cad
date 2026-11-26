@@ -14,6 +14,7 @@ export const frontMillingSchema = z.object({
 const fastenerSku = z.string().trim().min(1).max(120);
 const runnerSchema = z.object({
   family: z.enum(['blum-movento', 'blum-tandem', 'generic']),
+  brand: z.string().trim().min(1).max(40).optional(),
   nominalLength: size.min(180).max(900),
   travel: size.max(900).optional(),
   article: fastenerSku.optional(),
@@ -80,6 +81,7 @@ export const moduleSchema = z
     drawerLayout: z.enum(['stacked', 'side-by-side']).optional(),
     drawerBox: drawerBoxSchema.optional(),
     partitions: z.number().int().min(0).max(12).default(0),
+    shelfGrid: openShelvingSchema.optional(),
     frontMilling: frontMillingSchema.optional(),
     frontHandle: handleSchema.optional(),
     frontClearance: z.number().finite().min(0).max(150).optional(),
@@ -90,6 +92,7 @@ export const moduleSchema = z
       cheekMaterialId: id.optional() }).strict().optional()
       .describe('Радиус перехода неподвижного переднего обрамления к наружным боковинам в плоскости XZ.'),
     hingeSides: z.array(z.enum(['left', 'right'])).max(12).optional(),
+    doorPullPositions: z.array(z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)])).max(12).optional(),
     doorAngle: scalar.min(5).max(170).optional(),
     topStyle: z.enum(['inset', 'overlap', 'cover-fronts']).optional(),
     edgeBanding: z.boolean().optional(),
@@ -399,6 +402,8 @@ export type Scene = {
 };
 
 const materials: Material[] = [
+  { id:'component-caster-tread',name:'Колесо роликовой опоры, чёрный полимер',kind:'component',
+    color:'#28282a',thickness:0,unit:'шт',appearanceEstimate:true },
   { id:'component-tonal-pull',name:'Накладная ручка в тон фасада, материал по согласованию',kind:'component',
     color:'#cfc3b4',thickness:0,unit:'шт',appearanceEstimate:true },
   { id:'profile-veneered-custom',name:'Профиль с натуральным шпоном и тонировкой, основа по согласованию',kind:'component',
@@ -1049,3 +1054,4 @@ export function demoWebSpec(): WebSpec {
     ],
   });
 }
+import { openShelvingSchema } from './open-shelving-definition.js';

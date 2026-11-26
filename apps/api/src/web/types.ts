@@ -14,6 +14,9 @@ export type WebSpec = Parameters<Compile>[0];
 export type Scene = Compiled['scene'];
 export type Estimate = Compiled['estimate'];
 export type ImageMime = 'image/jpeg' | 'image/png';
+export type TurnFailure = { code: string; stage: import('@bazis/web-model').WebStage; retryable: boolean;
+  completedStages?: import('@bazis/web-model').WebStage[] };
+export type DimensionPrompt = {missing: ('width' | 'height' | 'depth' | 'elevation' | 'handleLength')[]; canEstimate: boolean};
 export type { WebActivity, WebStage as ActivityStage } from '@bazis/web-model';
 export type ReferenceMode = 'text-only' | 'with-references';
 export const LEGACY_GLM_MODEL = { id: 'opencode-go/glm-5.3-flash', name: 'GLM‑5.3‑Flash' } as const;
@@ -80,13 +83,15 @@ export type StoredCaseworkSource = { input: CaseworkInput; sourceIds: string[] }
 
 export type Outcome =
   | { status: 'ready'; text: string; artifact?: Artifact; execution?: WebTurnExecution;
-      caseworkSource?: StoredCaseworkSource; dimensionParentId?: string }
-  | { status: 'clarify'; text: string; execution?: WebTurnExecution;
+      caseworkSource?: StoredCaseworkSource; dimensionParentId?: string; artifactReview?: import('@bazis/web-model').ArtifactReview }
+  | { status: 'clarify'; text: string; execution?: WebTurnExecution; dimensionPrompt?: DimensionPrompt;
+      pendingEdit?: import('@bazis/web-model').WebTurnInput['pendingEdit']; pendingEditBase?: string;
       dimensionReview?: { draft: DimensionReviewDraft; sourceIds: string[]; brief: string } }
-  | { status: 'failed'; error: string };
+  | { status: 'failed'; error: string; failure?: TurnFailure };
 
 export interface WebRuntime {
   plan: Model['planWebTurn'];
+  reviewArtifact?: Model['reviewBuiltArtifact'];
   listModels: () => Promise<WebModelCatalog>;
   compile: (spec: WebSpec, usePublishedRates: boolean) => Compiled | Promise<Compiled>;
   demo: Model['demoWebSpec'];

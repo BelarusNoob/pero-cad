@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { mkdtemp, readFile, rm, rmdir, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { verifyB3dParts } from '../../../../packages/web-model/src/verify-b3d.js';
 import type { Scene } from './types.js';
 
 const B3D_LIMIT = 32 * 1024 * 1024;
@@ -38,6 +39,7 @@ export function b3dExport(executable: string) {
       if (bytes.subarray(0, 4).toString('ascii') !== 'BZ85') {
         throw new Error('Экспортёр B3D вернул файл без заголовка BZ85.');
       }
+      verifyB3dParts(bytes, scene);
       return bytes;
     } finally {
       await rm(file, { force: true });

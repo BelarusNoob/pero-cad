@@ -1,0 +1,109 @@
+import sharp from 'sharp';
+import { describe, expect, it } from 'vitest';
+import { emptyDimensionSources, prepareCaseworkDimensions } from '../src/dimension-casework.js';
+import { refineFacadeLayout } from '../src/fast-appearance.js';
+import { fastPerceptionSchema } from '../src/fast-perception.js';
+
+const imageSize = { width: 620, height: 760 };
+const box = (...points: [number, number, number, number]) => points.map((point, i) =>
+  Math.round(1000 * point / (i % 2 ? imageSize.height : imageSize.width))) as typeof points;
+const drawing = (lit = false, staggered = false) => sharp(Buffer.from('<svg viewBox="0 0 620 760" width="620" height="760">' +
+  '<path d="M0 0H620V760H0Z" fill="#dfd8ce"/><path d="M0 712H620V760H0Z" fill="#ada397"/>' +
+  '<path d="M580 30H620V740H580Z" fill="#292622"/><path d="M38 25H399V676H38Z" fill="#aaa093"/>' +
+  '<path d="M217 25H220V676H217Z" fill="#555045"/><path d="M399 44H533V675H399Z" fill="#825e43"/>' +
+  '<path d="M399 580H551V620H399Z" fill="#c0b6ae"/><path d="M399 620H551V676H399Z" fill="#876046"/>' +
+  '<path d="M38 676H530V712H38Z" fill="#6b4731"/>' +
+  (staggered ? '<path d="M416 168h6v29h-6zm39 0h6v29h-6zm39 0h6v29h-6zm-59 85h6v29h-6zm40 0h6v29h-6z" fill="#e6b986"/>' :
+    '<path d="M421 171H427V195H421ZM489 171H495V195H489Z" fill="#c4996c"/>') +
+  (lit ? '<path d="M399 433H533V453H399Z" fill="#dfad73"/>' : '') +
+  '</svg>')).png().toBuffer();
+
+const labels = (distinctDoor = false) => fastPerceptionSchema.parse({ visualImage: 1,
+  sources: [{ image: 1, role: 'appearance' }], blocks: [{ id: 'case', kind: 'cabinet', name: 'Шкаф с сиденьем',
+    bbox: box(33, 20, 585, 709), mounting: { support: 'plinth' }, faces: [
+      { kind: 'door', bbox: box(37, 29, 224, 662) }, { kind: 'door', bbox: box(220, 28, 410, 693) },
+      { kind: distinctDoor ? 'door' : 'fixed', bbox: box(401, 46, 537, 412), basis: distinctDoor ? 'Закрытая дверца' : 'Задняя панель с крючками' },
+      { kind: 'open', bbox: box(402, 404, 533, 574) }, { kind: 'open', bbox: box(402, 529, 549, 638) },
+      { kind: 'drawer', bbox: box(403, 620, 552, 669) },
+    ] }], accessories: [
+      { id: 'seat', kind: 'seat', parentId: 'case', bbox: box(401, 577, 552, 619) },
+      { id: 'hooks', kind: 'hooks', parentId: 'case', bbox: box(416, 162, 504, 205), count: 2 },
+      { id: 'floor-band', kind: 'panel', parentId: 'case', bbox: box(38, 676, 531, 713) },
+    ] });
+
+describe('Наблюдаемая передняя плоскость шкафа с сиденьем', () => {
+  it('отделяет проём от перекрывающихся аннотаций и измеряет корпус по двум передним границам', async () => {
+    const layout = await refineFacadeLayout(labels(), await drawing(), [], [], 'Шкаф 2400 мм в высоту.');
+    const [block] = layout.blocks;
+    expect(block.photoFrontAspect).toBeCloseTo((551 - 38) / (676 - 25), 2);
+    expect(block.faces.filter(face => face.kind === 'open')).toHaveLength(1);
+    expect(block.faces.some(face => face.kind === 'fixed')).toBe(false);
+    expect(block.mounting).toMatchObject({ support: 'unknown' });
+    expect(layout.accessories.some(item => item.id === 'floor-band')).toBe(false);
+    expect(layout.accessories.find(item => item.id === 'hooks')?.count).toBe(2);
+    const sources = { ...emptyDimensionSources(), sizes: [imageSize] };
+    const inferred = prepareCaseworkDimensions(layout, 'Шкаф 2400 мм в высоту.', sources);
+    const proposed = inferred.groups[0].dimensions.find(row => row.id === 'width');
+    expect(proposed).toMatchObject({ source: 'estimated', scale: { anchorId: 'height' } });
+    expect(proposed!.valueMm).toBeGreaterThan(1830);
+    const authored = prepareCaseworkDimensions(layout, 'Размер 1760 × 2400 × 520 мм.', sources);
+    expect(authored.groups[0].dimensions.find(row => row.id === 'width')).toMatchObject({ valueMm: 1760, source: 'user' });
+  });
+
+  it('сохраняет действительно распознанную самостоятельную створку и точный видимый цоколь', async () => {
+    const original = await drawing();
+    const separate = await refineFacadeLayout(labels(true), original, [], []);
+    expect(separate.blocks[0].photoFrontAspect).toBeUndefined();
+    expect(separate.blocks[0].faces.filter(face => face.kind === 'door')).toHaveLength(3);
+    const measured = labels();
+    measured.blocks[0].dimensions = { plinthMm: 85 };
+    const explicit = await refineFacadeLayout(measured, original, [], []);
+    expect(explicit.blocks[0].photoFrontAspect).toBeUndefined();
+    expect(explicit.blocks[0].dimensions?.plinthMm).toBe(85);
+  });
+
+  it('объединяет фрагмент одной облицовки ниже крючков и сохраняет независимый нижний фасад', async () => {
+    const original = labels();
+    const [block] = original.blocks;
+    block.faces[2].bbox = box(401, 240, 537, 420);
+    block.faces[2].basis = 'Нижняя панель той же открытой секции';
+    block.faces.push({ kind: 'open', bbox: box(401, 44, 537, 240) });
+    const refined = await refineFacadeLayout(original, await drawing(), [], []);
+    expect(refined.blocks[0].photoFrontAspect).toBeDefined();
+    expect(refined.blocks[0].faces.map(face => face.kind)).toEqual(['door', 'door', 'open', 'drawer']);
+    expect(refined.accessories.some(item => item.kind === 'seat')).toBe(true);
+  });
+
+  it('разрешает двойную аннотацию сплошной панели только при видимой подсветке и сиденье в том же проёме', async () => {
+    const original = labels();
+    const [block] = original.blocks;
+    block.faces[2] = { kind: 'fixed', bbox: box(401, 419, 537, 660) };
+    block.faces.splice(3, 2, { kind: 'open', bbox: box(401, 45, 537, 619) });
+    original.accessories.push({ id: 'aperture-led', kind: 'light', parentId: 'case', bbox: box(401, 429, 537, 448) });
+    const seen = await refineFacadeLayout(original, await drawing(true), [], []);
+    expect(seen.blocks[0].photoFrontAspect).toBeDefined();
+    expect(seen.blocks[0].faces.some(face => face.kind === 'fixed')).toBe(false);
+    const uncertain = await refineFacadeLayout(original, await drawing(), [], []);
+    expect(uncertain.blocks[0].faces.some(face => face.kind === 'fixed')).toBe(true);
+  });
+
+  it('восстанавливает две физические створки и крепёж, отнесённый моделью к далёкому косяку', async () => {
+    const original = labels();
+    original.blocks[0].faces[0].count = 2;
+    const hooks = original.accessories.find(item => item.kind === 'hooks')!;
+    hooks.bbox = box(578, 120, 608, 151);
+    hooks.count = 3;
+    original.accessories.push({ ...hooks, id: 'other-row', bbox: box(578, 194, 608, 226), count: 2 }, {
+      id: 'wood-lining', bbox: box(401, 49, 533, 355), parentId: 'case', kind: 'panel', basis: 'Дубовая панель с крючками',
+    });
+    original.blocks[0].faces.splice(2, 1);
+    const found = await refineFacadeLayout(original, await drawing(false, true), [], []);
+    expect(found.blocks[0].photoFrontAspect).toBeDefined();
+    expect(found.blocks[0].faces.filter(face => face.kind === 'door').map(face => face.count)).toEqual([1, 1]);
+    const rows = found.accessories.filter(item => item.kind === 'hooks');
+    expect(rows.map(item => item.count)).toEqual([3, 2]);
+    expect(rows.every(item => item.bbox[2] < box(0, 0, 535, 0)[2])).toBe(true);
+    const unavailable = await refineFacadeLayout(original, await drawing(), [], []);
+    expect(unavailable.accessories.filter(item => item.kind === 'hooks')).toEqual(original.accessories.filter(item => item.kind === 'hooks'));
+  });
+});

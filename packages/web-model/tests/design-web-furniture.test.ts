@@ -115,7 +115,8 @@ describe('Рабочий вход конструктора', () => {
       call.mockImplementationOnce(async () => variant === 'уже был повтор JSON' ? { role: 'assistant', content: '{' } : validated(observations));
       call.mockImplementationOnce(async request => {
         expect(payloads(request).filter(part => part.type === 'image_url')).toHaveLength(1);
-        if (variant === 'уже был повтор JSON') return validated(observations);
+        if (variant === 'уже был повтор JSON') return {role:'assistant',tool_calls:[{id:'fixed-format',type:'function',
+          function:{name:'furniture_perceive_casework',arguments:JSON.stringify(observations)}}]};
         const correction = payloads(request).find(part => part.type === 'text')?.text;
         expect(correction).toContain('исходное изображение №2');
         expect(correction).toContain('Комплектация · Створки по заданию 2, в геометрии 1');
@@ -334,7 +335,7 @@ describe('Рабочий вход конструктора', () => {
       const input = turn(text, await images());
       expect(await designWebFurniture(input)).toMatchObject({ kind: 'answer' });
       expect(legacy).toHaveBeenCalledWith(input);
-      expect(collect).toHaveBeenCalledTimes(text.startsWith('Объясни')?0:1);
+      expect(collect).toHaveBeenCalledTimes(text.startsWith('Спроектируй круглую')?1:0);
     },
   );
 

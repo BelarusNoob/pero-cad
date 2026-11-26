@@ -450,7 +450,7 @@ export async function buildStorageInStages(input: WebTurnInput, notes: readonly 
         previous = step.normalize ? step.normalize(raw) : raw;
         const value = step.schema.parse(previous);
         draft=value;
-        if (step.validate(value) && key) ctx.cache?.put(key, value);
+        if (step.validate(value) && key) await ctx.cache?.put(key, value);
         return value;
       } catch (error) {
         if (photos.length && Date.now() < ctx.deadline && isStoragePlanningLimit(error)) {

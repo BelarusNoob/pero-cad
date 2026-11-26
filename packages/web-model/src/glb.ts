@@ -656,7 +656,7 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
       asset: { version: '2.0', generator: 'PERO CAD' },
       scene: 0,
       scenes: [{ name: scene.name, nodes: [...rootIndexes.values()] }],
-      nodes,
+      nodes: nodes.map(node => node.children?.length === 0 ? { ...node, children: undefined } : node),
       meshes,
       ...(extensionsUsed.length?{extensionsUsed}:{}),
       ...(cabinetLights.length?{extensions:{KHR_lights_punctual:{lights:cabinetLights}}}:{}),

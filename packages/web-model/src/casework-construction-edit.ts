@@ -18,7 +18,7 @@ import type { FastPerception } from './fast-perception.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { compileScene } from './scene.js';
 import { modelError, type Module, type Scene, type Vec3, type WebSpec } from './spec.js';
-import { isDeepStrictEqual } from 'node:util';
+import { samePublishedShape } from './edit-scope.js';
 
 type Block = FastPerception['blocks'][number];
 type Face = Block['faces'][number];
@@ -281,7 +281,7 @@ export async function editCaseworkConstruction(
     )
   ))
     return;
-  const before = compileScene(input.current);
+  const before = input.previousScene??compileScene(input.current);
   let outer=extents(before), frozen:{spec:WebSpec;scene:Scene}|undefined;
   if(!scoped){
     try{
@@ -560,7 +560,7 @@ export async function editCaseworkConstruction(
   let after:Scene, actual:Vec3, parameterScope:ParameterRevisionScope|undefined;
   if(targets){
     try{
-      result={...result,spec:mergeCaseworkEdit({beforeSpec:input.current,candidateSpec:result.spec,beforeLayout:base.layout,afterLayout:layout,targets})};
+      result={...result,spec:mergeCaseworkEdit({beforeSpec:input.current,candidateSpec:result.spec,beforeLayout:base.layout,afterLayout:layout,targets,beforeScene:before})};
       after=compileScene(result.spec);actual=extents(after);
       verifyMotionDelta(before,after,targets);
     }catch(error){
@@ -603,7 +603,7 @@ export async function editCaseworkConstruction(
       'MODEL_INVALID',
       'При проверке конструктивной правки изменились наружный габарит или число подвижных фасадов.',
     );
-  if (isDeepStrictEqual(before, after))
+  if (samePublishedShape(before, after))
     return {
       kind: 'answer',
       execution: observed ? 'fast-casework' : 'local-parameters',

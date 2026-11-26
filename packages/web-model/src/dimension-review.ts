@@ -6,8 +6,7 @@ import { builtCaseworkMessage } from './casework-chat.js';
 import { buildReviewedComponent } from './dimension-existing.js';
 import { buildReviewedGeneral, reviseGeneralDimensionReview } from './dimension-general.js';
 import { buildDimensionRecipe, recipePhotoDimensions } from './dimension-recipe.js';
-import { proposeSlatPartitionDimensions } from './slat-partition.js';
-import { compileSlatPartition } from './slat-partition.js';
+import { compileSlatPartition, proposeSlatPartitionDimensions, reviewSlatPartitionAxis } from './slat-partition.js';
 import { ENGINEERING_SKILL_VERSION } from './furniture-engineering.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { createStepContext, furnitureTool, readStep } from './model-steps.js';
@@ -25,6 +24,12 @@ import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 
 const question='Подходят ли эти размеры для построения?';
 export function dimensionQuestion(draft:DimensionReviewDraft, message=question, local=false):WebTurnResult {
+  const snapshot=draft.snapshot;
+  if(snapshot.kind==='partition'){
+    draft={...draft,groups:structuredClone(draft.groups)};
+    const alignment=reviewSlatPartitionAxis(snapshot.perception,draft.groups);
+    if(alignment)message=alignment+'\n'+message;
+  }
   const proposed = { ...draft, snapshot:{...draft.snapshot,engineeringSkillVersion:ENGINEERING_SKILL_VERSION} };
   return {kind:'clarify',text:message,dimensionReview:proposed,execution:local?'local-parameters':'fast-casework'};
 }

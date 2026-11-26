@@ -38,6 +38,7 @@ if [[ -n "$(find "$stage" -type l -print -quit)" ]]; then
 fi
 
 test -s "$root/secrets/acceptance.invite"
+test -s "$root/state/reference-suite/manifest.json"
 test -s "$stage/scripts/acceptance/browser/package-lock.json"
 mkdir -p "$stage/scripts/acceptance/browser/node_modules"
 if ! docker image inspect "$browser" >/dev/null 2>&1; then
@@ -70,5 +71,10 @@ docker run --rm --name "$qa_name" --user 0:0 --init --shm-size=1g --cap-drop ALL
   --mount "type=bind,src=$root/secrets/acceptance.invite,dst=/run/qa/invite,readonly" \
   --env PERO_ACCEPTANCE_INVITE_FILE=/run/qa/invite \
   --mount "type=bind,src=$output,dst=/acceptance" "${proof[@]}" \
+  --mount "type=bind,src=$root/state/reference-suite,dst=/reference-suite,readonly" \
   -w /qa "$browser" node scripts/web-live-check.mjs --base-url "$base_url" --mode "$mode" \
-  --digest "${image##*@}" --output /acceptance >"$output/browser.log" 2>&1
+  --digest "${image##*@}" --output /acceptance --reference-dir /reference-suite >"$output/browser.log" 2>&1
+docker run --rm --network none --user 0:0 --read-only --tmpfs /tmp:rw,nosuid --env TSX_DISABLE_CACHE=1 \
+  --mount "type=bind,src=$output,dst=/acceptance" \
+  --mount "type=bind,src=$root/state/reference-suite,dst=/reference-suite,readonly" \
+  "$image" node --import tsx scripts/acceptance/verify-reference-release.mjs /reference-suite /acceptance >>"$output/browser.log" 2>&1

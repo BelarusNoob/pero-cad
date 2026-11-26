@@ -12,7 +12,11 @@ type Members = { parts: Set<string>; groups: Set<string>; modules: Set<string> }
 const sourceFields = { module:'modules', assembly:'assemblies', panel:'panels', solid:'solids', group:'groups' } as const;
 const sourceRow = (spec:WebSpec, address:Address) => address.kind==='part'?undefined:
   spec[sourceFields[address.kind]]?.find(item=>item.id===address.id);
-const same = isDeepStrictEqual;
+// An archive is JSON, so absent optional fields and in-memory undefined fields
+// describe the same published object.
+export const samePublishedShape = (left:unknown,right:unknown) => isDeepStrictEqual(
+  JSON.parse(JSON.stringify(left??null)),JSON.parse(JSON.stringify(right??null)));
+const same = samePublishedShape;
 const moved = ['translate','rotate','align','moveTo','relocateMount'];
 const select = ():Members => ({parts:new Set(),groups:new Set(),modules:new Set()});
 const accumulate = (target:Members, source:Members) => {

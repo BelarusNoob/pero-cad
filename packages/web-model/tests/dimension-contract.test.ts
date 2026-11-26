@@ -2,6 +2,13 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { explicitEnvelope } from '../src/dimensions.js';
 import { planWebTurn, webSpecSchema } from '../src/index.js';
 
+it('оставляет подписанный размер корпуса с закрытыми фасадами точным и отличает размер фасада',()=>{
+  expect(explicitEnvelope('Размеры корпуса с закрытыми фасадами 425 × 695 × 520 мм. Оцените выемки по фото.'))
+    .toEqual({width:425,height:695,depth:520});
+  expect(explicitEnvelope('Глубина корпуса с навешенным фасадом 520 мм.')).toEqual({depth:520});
+  expect(explicitEnvelope('Фасады корпуса. Размеры фасада 425 × 695 × 16 мм.')).toEqual({});
+});
+
 afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();

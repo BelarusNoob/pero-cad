@@ -3,17 +3,20 @@ import { estimatePhotoFloorBand, unverifiedPhotoPlinth } from './fast-appearance
 import type { FastCaseworkView } from './fast-casework.js';
 import type { FastPerception } from './fast-perception.js';
 import { modelError, type Scene, type ScenePanel, type WebSpec } from './spec.js';
+import { readCaseworkMountDatum } from './casework-mount-datum.js';
 
 type Block = FastPerception['blocks'][number];
 type Support = NonNullable<Block['mounting']>['support'];
 type Mount = { elevation: number; source: 'user' | 'visual' | 'assumed'; support: 'wall' | 'unknown' };
-type LegMount = { height: number; source: 'user' | 'visual' | 'assumed' };
+type LegMount = { height: number; source: 'user' | 'visual' | 'assumed'; casters?:true };
 type MountResolution = { mounting?: Mount; legs?: LegMount; suppressPlinth: boolean; inferPlinth?: boolean; plinthMm?: number };
 const cabinet = 'шкаф|корпус|тумб|издели|блок|пенал|композици|секци';
 const wall = new RegExp(String.raw`\b(?:wall-mounted|floating)\b|(?:навесн|подвесн)\p{L}*\s+(?:${cabinet})\p{L}*|(?:${cabinet})\p{L}*[^.!?\n]{0,60}(?:подвешен|навешен|висит\s+(?:над\s+полом|на\s+стене)|креп\p{L}*\s+к\s+стене)|(?:навесить|подвесить|повесить)\s+(?:${cabinet})\p{L}*|^\s*(?:висит\s+над\s+полом|подвесить\s+над\s+полом)`, 'iu');
 const floor = /(?:издели|шкаф|корпус|тумб|секци)\p{L}*[^.!?\n]{0,46}(?:стоит|устанавлива\p{L}*)\s+(?:прямо\s+)?на\s+полу|напольн\p{L}*\s+(?:шкаф|тумб|корпус)|не\s+висит\s+над\s+полом|\b(?:floor-standing|floor-mounted)\b/iu;
 const plinthSupport = /(?:опира\p{L}*|сто\p{L}*)\s+на\s+цокол|(?:шкаф|корпус|тумб)\p{L}*\s+на\s+цокол/iu;
 const legSupport = /(?:опира\p{L}*|стоит|постав\p{L}*)\s+на\s+ножк|(?:шкаф|корпус|тумб|комод|издели)\p{L}*\s+на\s+(?:четыр[её]х\s+)?ножк|(?:сдела\p{L}*|добав\p{L}*|нужн\p{L}*)\s+(?:отдельн\p{L}*\s+)?ножк/iu;
+const casterSupport=/(?:на\s+кол[её]с|роликов\p{L}*\s+опор|\bon\s+casters?\b)/iu;
+const noCaster=/(?:без|убери|не\s+добавляй)\s+кол[её]с/iu;
 const noLegs = /без\s+(?:(?:цокол\p{L}*)\s*(?:,|и)\s*)?нож(?:ек|к\p{L}*)|(?:убери|не\s+(?:добавляй|делай|нужны))\s+ножк/iu;
 const literalLeg = /(?:высот\p{L}*\s+нож(?:ек|к\p{L}*)|нож(?:ек|к\p{L}*)(?:\s+высотой)?)\s*[:=—–-]?\s*(\d+(?:[.,]\d+)?)\s*(мм|см|м|mm|cm)(?!\p{L})/iu;
 const noPlinth = /без\s+(?:(?:ножек|опор)\s*(?:,|и)\s*)?цокол|(?:цокол\p{L}*\s+нет|убери\s+цоколь)/iu;
@@ -34,6 +37,7 @@ function lengthFrom(line: string, ...patterns: RegExp[]) {
 }
 
 function authoredSupport(line: string): Support | undefined {
+  if(casterSupport.test(line)&&!noCaster.test(line))return 'legs';
   if (!noLegs.test(line) && (legSupport.test(line) || lengthFrom(line,literalLeg)!==undefined)) return 'legs';
   if (plinthSupport.test(line)) return 'plinth';
   if (floor.test(line)) return 'floor';
@@ -54,14 +58,18 @@ function observedClearance(block: Block, heightMm: number, includesSupport = fal
 }
 
 export function resolvePhotoMount(block: Block, heightMm: number, lines: readonly string[], single: boolean,
-  assumptions: Set<string>, signedPlinthMm = block.dimensions?.plinthMm): MountResolution {
+  assumptions: Set<string>, signedPlinthMm = block.dimensions?.plinthMm, bodyOnlyHeight=false): MountResolution {
   const quoted = lines.flatMap(text => text.split(/[;\n]|\.(?!\d)/u)).filter(line => single ||
     /(?:вся\s+композици|вс[её]\s+издели|все\s+(?:корпуса|блоки))/iu.test(line) ||
     [block.id, block.name].some(name => name && !new RegExp(`^(?:${cabinet})\\p{L}*$`, 'iu').test(name) &&
       line.toLowerCase().includes(name.toLowerCase())));
   const mount = block.mounting;
   const newest = [...quoted].reverse();
-  const exact = newest.map(line=>lengthFrom(line,readElevation,readNamedGap,literalElev)).find(mm=>mm!==undefined);
+  const datum = readCaseworkMountDatum(quoted.join('\n'));
+  if (datum?.axis === 'hardware')
+    throw modelError('MODEL_INVALID', 'Указана высота крепежа. Уточните отметку низа корпуса или расстояние от его низа до оси крепежа.');
+  const exact = datum ? datum.heightMm - (datum.axis === 'top' ? heightMm : datum.axis === 'center' ? heightMm / 2 : 0) :
+    newest.map(line=>lengthFrom(line,readElevation,readNamedGap,literalElev)).find(mm=>mm!==undefined);
   const plinthMm = newest.map(line=>lengthFrom(line,literalPlinth)).find(mm=>mm!==undefined);
   const supportLine = newest.find(line=>authoredSupport(line)!==undefined || noLegs.test(line) || lengthFrom(line,literalPlinth)!==undefined);
   const literalSupport = supportLine && (authoredSupport(supportLine) ?? (lengthFrom(supportLine,literalPlinth)!==undefined?'plinth':undefined));
@@ -72,14 +80,15 @@ export function resolvePhotoMount(block: Block, heightMm: number, lines: readonl
   const suppressPlinth = plinthDirective!==undefined && noPlinth.test(plinthDirective);
   const base = { suppressPlinth, ...(!suppressPlinth && plinthMm !== undefined && { plinthMm }) };
   if (support==='legs') {
+    const casters=(mount?.casters||quoted.some(line=>casterSupport.test(line)))&&!quoted.some(line=>noCaster.test(line));
     const literal = newest.map(line=>lengthFrom(line,literalLeg)).find(mm=>mm!==undefined) ?? exact;
-    const visual = observedClearance(block,heightMm,true);
+    const visual = observedClearance(block,heightMm,!bodyOnlyHeight);
     const height = literal ?? visual ?? Math.min(120,Math.max(25,Math.round(heightMm*.1/5)*5));
     if (height < 10 || heightMm-height < 100) throw modelError('MODEL_INVALID', 'Уточните высоту ножек. Над ними должно остаться место для корпуса.');
     const source = literal!==undefined ? 'user' : visual!==undefined ? 'visual' : 'assumed';
-    if (source!=='user') assumptions.add('Высота ножек '+height+' мм '+(source==='visual'?'оценена по снимку.':'принята для эскиза.'));
-    assumptions.add('Под каждым корпусом показаны четыре эскизные опоры. Сечение, материал и способ крепления ножек подлежат согласованию.');
-    return {legs:{height,source},suppressPlinth:true};
+    if (source!=='user') assumptions.add('Высота '+(casters?'роликовых опор ':'ножек ')+height+' мм '+(source==='visual'?'оценена по снимку.':'принята для эскиза.'));
+    assumptions.add(casters?'В эскизе предусмотрены четыре роликовые опоры по углам дна.':'Под каждым корпусом показаны четыре эскизные опоры. Сечение, материал и способ крепления ножек подлежат согласованию.');
+    return {legs:{height,source,...(casters&&{casters:true})},suppressPlinth:true};
   }
   if (support==='floor'||support==='plinth')
     return { ...base, ...(support==='plinth'&&{inferPlinth:true}) };

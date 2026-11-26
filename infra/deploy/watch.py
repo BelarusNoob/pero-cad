@@ -339,6 +339,59 @@ def verify_acceptance(summary, release, mode):
         check_totals(summary.get("tokenUsage"), all_calls, "Browser QA token totals differ from the accepted cases.")
 
 
+def verify_reference_suite(summary, manifest_bytes, geometry):
+    manifest = json.loads(manifest_bytes)
+    ref = summary.get("references") or {}
+    actual = ref.get("cases") or []
+    expected = manifest.get("cases") or []
+    check(ref.get("manifestSha256") == hashlib.sha256(manifest_bytes).hexdigest() and expected
+          and [c.get("key") for c in actual] == [c["key"] for c in expected],
+          "The reference acceptance did not use the complete configured furniture corpus.")
+    check(geometry.get("digest") == summary.get("releaseDigest") and geometry.get("manifestSha256") == ref["manifestSha256"] and
+          [g.get("key") for g in geometry.get("results", [])] == [c["key"] for c in expected],
+          "Independent CAD verification is missing for this release.")
+    times = []
+    for run, case, inspected in zip(actual, expected, geometry["results"]):
+        key, turns, count = case["key"], run.get("turns"), run.get("requestsToVerified")
+        check(run.get("status") == "passed" and type(count) is int and 1 <= count <= 3
+              and isinstance(turns, list) and len(turns) == count + len(case.get("edits", []))
+              and run.get("sourceHashes") == [f["sha256"] for f in case["files"]],
+              f"Missing verified furniture or source images for {key}.")
+        build = turns[count - 1]
+        physical = next((r for r in inspected.get("captures", []) if r.get("revisionId") == build.get("revisionId")), {})
+        check(inspected.get("pass") is True and physical.get("b3dSha256") == build.get("sha256") and physical.get("parts", 0)>0,
+              f"No independent native and GLB readback for {key}.")
+        if case.get("frozenProjection"):
+            projected = physical.get("photo") or {}
+            check(projected.get("pass") is True and projected.get("silhouetteIoU", 0) >= .95 and projected.get("boundaryFraction", 1) <= .01,
+                  f"Source projection differs for {key}.")
+        if case.get("visibleProof"):
+            check(physical.get("visible", {}).get("pass") is True, f"The independent visible-feature audit failed for {key}.")
+        artifacts = run.get("artifacts") or {}
+        check(build.get("status") == "ready" and build.get("sha256")
+              and build["sha256"] == artifacts.get("b3d", {}).get("sha256")
+              and artifacts.get("glb", {}).get("parts", 0) == artifacts.get("b3d", {}).get("parts", -1)
+              and run.get("measured", {}).get("checks"), f"No verified GLB/B3D and dimensions for {key}.")
+        if case.get("visionRequired", True):
+            check(any(call.get("model") == "glm-5.3-flash" and call.get("status") == "completed" and call.get("operation")
+                      for turn in turns[:count] for call in turn.get("calls", [])), f"No real vision observation for {key}.")
+        for edit, turn in zip(case.get("edits", []), turns[count:]):
+            check(turn.get("status") == "ready" and turn.get("scope", {}).get("altered", 0) > 0
+                  and turn.get("revisionId") and turn.get("sha256") != build["sha256"],
+                  f"A scoped edit was not independently verified for {key}.")
+            if edit.get("local"):
+                check(turn.get("calls") == [] and 0 < turn.get("ms", 0) <= 5000, f"Slow local edit for {key}.")
+        if case.get("openDrawers"):
+            check(len(set(run.get("individuallyOpened", []))) == 2 and run.get("png", {}).get("bytes", 0) > 0,
+                  f"The individual drawer controls or studio PNG failed for {key}.")
+        active = sum(t["ms"] for t in turns[:count])
+        check(active == run.get("activeMs") and active > 0, f"Missing active-time measurements for {key}.")
+        times.append(active)
+    times.sort()
+    check(times[(len(times)-1)//2] <= 60000 and times[(95*len(times)+99)//100-1] <= 120000,
+          "The reference furniture corpus exceeded its median or 95th percentile.")
+
+
 class Runtime:
     def __init__(self, root, drain_seconds):
         self.root = root
@@ -456,7 +509,10 @@ class Runtime:
         output.mkdir(parents=True, mode=0o700, exist_ok=False)
         self.execute(["bash", str(script), str(self.root), release["web"], mode, str(output)],
                      "Browser release acceptance", timeout=None)
-        verify_acceptance(json.loads((output / "acceptance.json").read_text()), release, mode)
+        summary = json.loads((output / "acceptance.json").read_text())
+        verify_acceptance(summary, release, mode)
+        verify_reference_suite(summary, (self.root / "state/reference-suite/manifest.json").read_bytes(),
+                               json.loads((output / "geometry.json").read_text()))
 
 
 class Watcher:

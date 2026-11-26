@@ -1,5 +1,7 @@
 import type { DimensionGroup, DimensionValue } from './dimension-review-types.js';
 import { frontalPhotoSize, proposePhotoEnvelope, rectifyPhotoQuad, type PhotoDimensionSolveOptions } from './photo-dimension-scale.js';
+import { anchoredLightPositions } from './slat-light-positions.js';
+import { fitPartitionPhotoAxis } from './slat-photo-layout.js';
 import type { PartitionPerception, PhotoDimensionPerception } from './photo-dimension-perception.js';
 import type { SourceNote } from './reference-context.js';
 import { compileScene } from './scene.js';
@@ -121,8 +123,10 @@ export function proposeSlatPartitionDimensions(perception: PartitionPerception, 
     depth.valueMm = insertWidth.valueMm;
     depth.basis = 'Закладывает наружный поперечник деревянной шаровой вставки.';
   }
-  return [...groups, { id: 'partition-profile', label: 'Рейки и вставки', dimensions: [slatWidth, slatPitch,
+  const proposed = [...groups, { id: 'partition-profile', label: 'Рейки и вставки', dimensions: [slatWidth, slatPitch,
     ...(needsInserts(bands) ? [insertWidth] : [])] }];
+  reviewSlatPartitionAxis(perception, proposed);
+  return proposed;
 }
 
 function confirmationValues(groups: readonly DimensionGroup[], bands: readonly Band[]) {
@@ -138,6 +142,53 @@ function confirmationValues(groups: readonly DimensionGroup[], bands: readonly B
   const slatWidth = read('slatWidth', labels.slatWidth), slatPitch = read('slatPitch', labels.slatPitch);
   const insertWidth = needsInserts(bands) ? read('insertWidth', labels.insertWidth) : slatWidth;
   return { width, height, depth, slatWidth, slatPitch, insertWidth, ledWidth: Math.min(12, slatWidth) };
+}
+
+function observedAxis(perception: PartitionPerception, size: ReturnType<typeof confirmationValues>) {
+  const centres = perception.partition.pixelPattern?.bandCentresPx, { bands } = perception.partition;
+  if (!centres) return;
+  return fitPartitionPhotoAxis(bands.map(band => band.kind), centres, bands.map(band => spanWidth(band, size)));
+}
+
+/** Re-evaluate free estimates before offering the card. Stated or measured values stay intact. */
+export function reviewSlatPartitionAxis(perception: PhotoDimensionPerception, groups: readonly DimensionGroup[]) {
+  if (perception.kind !== 'partition' || !perception.partition.pixelPattern?.bandCentresPx) return;
+  const bands = perception.partition.bands;
+  let size: ReturnType<typeof confirmationValues>;
+  try { size = confirmationValues(groups, bands); } catch { return; }
+  const axis = observedAxis(perception, size);
+  if (!axis) return;
+  const entries = groups.flatMap(group => group.dimensions);
+  const width = entries.find(row => row.id === 'width')!, pitch = entries.find(row => row.id === 'slatPitch')!;
+  const signed = (value: DimensionValue) => value.source === 'user' || value.source === 'measured';
+  const widthHeld = signed(width), pitchHeld = signed(pitch);
+  const closestWidth = Math.ceil(axis.minWidthMm / 5) * 5;
+  const shownPitch = (size: number) => Math.round(axis.pitchAtWidth(size) * 10) / 10;
+  const confirmedLayout = (start: number, range: number, fixedStep?: number) => {
+    for (let extra = 0; extra <= range; extra += 5) {
+      const w = start + extra, p = fixedStep ?? shownPitch(w);
+      if (!(w >= closestWidth - 5 && w <= 12000 && p >= size.slatWidth)) continue;
+      const layout = axis.fit(w, p);
+      if (layout && layout.maxError <= .008) return { w, p };
+    }
+  };
+  const offeredWidth = widthHeld ? width.valueMm : pitchHeld ? Math.round(axis.widthAtPitch(pitch.valueMm)) : Math.max(width.valueMm, closestWidth);
+  const result = confirmedLayout(offeredWidth, widthHeld || pitchHeld ? 0 : 45, pitchHeld ? pitch.valueMm : undefined);
+  if (result) {
+    const { w, p } = result;
+    if (!widthHeld && !near(width.valueMm, w, .001)) Object.assign(width, { valueMm: w, source: 'estimated', scale: undefined,
+      basis: 'Оценка по наблюдаемым положениям полос с учётом ширин реек, вставок и выбранного шага.' });
+    if (!pitchHeld) Object.assign(pitch, { valueMm: p, source: 'estimated', scale: { anchorId: width.id, factor: p / w },
+      basis: 'Согласованный по видимому шагу центров и ширине перегородки. Вставки сохраняют отдельные промежутки.' });
+    return;
+  }
+  const suggested = confirmedLayout(Math.max(closestWidth, width.valueMm), 45);
+  const keepingPitch = pitchHeld && confirmedLayout(Math.round(axis.widthAtPitch(pitch.valueMm)), 5, pitch.valueMm);
+  const alternative = suggested ? `Для видимых пропорций можно принять ширину около ${suggested.w} мм и шаг около ${suggested.p} мм.` :
+    'Уточните габарит или размеры реек и вставок.';
+  const extra = keepingPitch && keepingPitch.w !== width.valueMm && keepingPitch.w !== suggested?.w ?
+    ` При сохранении заданного шага подойдёт ширина около ${keepingPitch.w} мм.` : '';
+  return `Заданные ширина, шаг и ширины деталей не складываются в наблюдаемое положение полос. ${alternative}${extra}`;
 }
 
 function layoutBands(bands: readonly Band[], size: ReturnType<typeof confirmationValues>) {
@@ -203,7 +254,10 @@ export function compileSlatPartition(raw: PhotoDimensionPerception, groups: read
   if (raw.kind !== 'partition') throw modelError('MODEL_INVALID', 'Для построения перегородки нужна её визуальная разметка.');
   const { bands, mounting, finish } = raw.partition;
   const size = confirmationValues(groups, bands), { width, height, depth } = size;
-  const { layout, alternateGapMm } = layoutBands(bands, size);
+  const axis = observedAxis(raw, size), measured = axis?.fit(width, size.slatPitch);
+  const matched = measured && measured.maxError <= .008;
+  const { layout, alternateGapMm } = matched ? { layout: bands.map((band, i) =>
+    ({ band, x: round(measured.positions[i]), width: spanWidth(band, size) })), alternateGapMm: undefined } : layoutBands(bands, size);
   const hasBeads = bands.some(band => band.kind === 'beads');
   if (hasBeads && (size.insertWidth > depth + .001 || 2 * size.insertWidth > height))
     throw modelError('MODEL_INVALID', 'Поперечник шаровой вставки не помещается в глубину или высоту перегородки.');
@@ -242,14 +296,16 @@ export function compileSlatPartition(raw: PhotoDimensionPerception, groups: read
     solids.push({ id: localId + '-rod', name: 'Ось деревянной колонки ' + n, groupId: hardware, role: 'hardware',
       x: xCenter, y: 0, z: zCenter, materialId: 'metal-aluminum-graphite', rotation: uprightRotation,
       geometry: { kind: 'revolution', height, bottomRadius: rodRadius, topRadius: rodRadius } });
-    const illuminated = lightSlots(band.lightLevels ?? [], count);
+    const measuredLights = pixelPattern?.completeHeight && observed === suggested ?
+      anchoredLightPositions(band.lightLevels ?? [], count, height, diameter) : undefined;
+    const illuminated = measuredLights?.illuminated ?? lightSlots(band.lightLevels ?? [], count);
     const geometry = beadShape(diameter, rodRadius + Math.min(.6, diameter / 16));
     for (let i = 0; i < count; i++) {
       const emits = illuminated.has(i);
       if (emits) nLights++;
       solids.push({ id: localId + '-insert-' + (i + 1), name: emits ? 'Световой шар LED' + displayKelvin + ' · ' + n + '.' + (i + 1) :
         'Точёная деревянная вставка ' + n + '.' + (i + 1), groupId: emits ? light : timber, role: emits ? 'lighting' : 'decor',
-        x: xCenter, y: round((i + .5) * pitch - diameter / 2), z: zCenter, rotation: uprightRotation,
+        x: xCenter, y: round((measuredLights?.positions[i] ?? (i + .5) * pitch) - diameter / 2), z: zCenter, rotation: uprightRotation,
         materialId: emits ? diffuser : woodBlank, geometry });
     }
   }
@@ -264,6 +320,8 @@ export function compileSlatPartition(raw: PhotoDimensionPerception, groups: read
     ...(pixelPattern?.clippedWidth ? ['На крупном плане различимо реек ' + pixelPattern.visibleSlats +
       ', колонок вставок ' + pixelPattern.visibleBeadColumns + '. Край кадра обрезан. Принята видимая последовательность.'] : []),
     ...(pixelPattern && !pixelPattern.completeHeight ? ['Оба конца шаровых колонок не видны. Число вставок по высоте принято предварительно.'] : []),
+    ...(axis ? [matched ? 'Положения реек и вставок перенесены с видимых осей при сохранении подтверждённых размеров.' :
+      'Межосевые положения отличаются от фото при сохранении заданной ширины, шага и сечения деталей.'] : []),
     ...(nLights ? ['Подсветка LED' + displayKelvin + ' представлена отдельными рассеивателями.'] : []),
     ...(mounting === 'floor-ceiling' ? ['Рейки и оси простираются между отметками пола и потолка.'] : []),
     ...(alternateGapMm !== undefined && !near(alternateGapMm, size.slatPitch - size.slatWidth) ?

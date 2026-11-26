@@ -53,15 +53,19 @@ const executable = process.env.BAZIS_B3D_EXPORTER ?? fileURLToPath(new URL(
 ));
 export const hasB3dExporter = Boolean(process.env.BAZIS_B3D_EXPORTER || existsSync(executable));
 
-export function exportB3dForTest(scene: Scene): Node[] {
+export function exportB3dBytesForTest(scene: Scene): Buffer {
   const sandbox = mkdtempSync(join(tmpdir(), 'pero-assessment-b3d-'));
   try {
     const file = join(sandbox, 'model.b3d');
     const result = spawnSync(executable, [file], { input: JSON.stringify(scene), encoding: 'utf8' });
     expect(result.status, result.stderr || result.error?.message).toBe(0);
-    return cadObjects(nativeModel(readFileSync(file)));
+    return readFileSync(file);
   } finally {
     for (const file of readdirSync(sandbox)) unlinkSync(join(sandbox, file));
     rmdirSync(sandbox);
   }
+}
+
+export function exportB3dForTest(scene: Scene): Node[] {
+  return cadObjects(nativeModel(exportB3dBytesForTest(scene)));
 }

@@ -3,12 +3,12 @@ import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, FormEvent } from 'react';
 import { actionKey, errorText } from './api';
 import { Dialog } from './Dialog';
-import { DimensionReviewCard } from './DimensionReview';
+import { DimensionChoiceCard, DimensionReviewCard } from './DimensionReview';
 import { ChatModelPicker, useModelSelection } from './ChatModelPicker';
 import { clockTime } from './format';
 import { ProjectHeading } from './ProjectHeading';
 import { WorkActivity } from './WorkActivity';
-import type { Attachment, ChatSubmission, DimensionReview, FailedTurn, Project, ReviewSubmission, Revision, UnconfirmedSend } from './types';
+import type { ActivityStage, Attachment, ChatSubmission, DimensionReview, FailedTurn, Project, ReviewSubmission, Revision, TurnFailure, UnconfirmedSend } from './types';
 
 const ACCEPTED = ['image/jpeg', 'image/png'];
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -51,8 +51,23 @@ function RetryButton({ disabled, waiting, onClick }: { disabled: boolean; waitin
 }
 
 const statusText: Record<Project['status'], string> = {
-  idle: 'Новый', pending: 'В работе', ready: 'Готово', clarify: 'Уточнение', error: 'Ошибка',
+  idle: 'Новый', pending: 'В работе', ready: 'Готово', answered: 'Ответ', clarify: 'Уточнение', error: 'Ошибка',
 };
+const failureStages: Record<ActivityStage, string> = {
+  queue: 'Ожидание запуска', context: 'Загрузка проекта', reference: 'Чтение фото и чертежей', detail: 'Уточнение деталей',
+  planning: 'Планирование', validation: 'Проверка конструкции', review: 'Сверка с референсом', compile: 'Сборка модели',
+  export: 'Подготовка файла БАЗИС', save: 'Сохранение редакции',
+};
+
+function FailureDetails({ failure }: { failure?: TurnFailure }) {
+  if (!failure || !failureStages[failure.stage]) return null;
+  const completed = [...new Set(failure.completedStages?.filter(stage => stage !== failure.stage && stage !== 'queue') ?? [])]
+    .map(stage => failureStages[stage]).filter(Boolean);
+  return <div className="failure-details">
+    <p>Этап сбоя — {failureStages[failure.stage].toLocaleLowerCase('ru')}.</p>
+    {completed.length > 0 && <p>Завершённые этапы — {completed.join(', ').toLocaleLowerCase('ru')}.</p>}
+  </div>;
+}
 
 export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, reconnecting, onSignIn, onSend, onRetry, onRestoreDraft, onWorkDone, onSelectRevision, onRevision }: {
   project?: Project;
@@ -78,6 +93,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
   const [retryError, setRetryError] = useState<{ turn: FailedTurn; text: string }>();
   const [drop, setDrop] = useState(false);
   const [error, setError] = useState('');
+  const [enteringDimension, setEnteringDimension] = useState(false);
   const modelNoticeId = useId();
   const draftKey = useRef<string | null>(null);
   const nextAttachmentId = useRef(0);
@@ -95,16 +111,21 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
   const history = project?.messages ?? [];
   const activeReview = history.slice().reverse().find(message => message.dimensionReview?.state === 'pending' || message.dimensionReview?.state === 'declined')?.dimensionReview;
   const recoveryTurnId = !activeReview ? project?.dimensionReviewRecovery?.turnId : undefined;
+  const promptMessage = project?.status === 'clarify' && !activeReview
+    ? history.find(message => message.id === `${recoveryTurnId}-reply`) ??
+      [...history].reverse().find(message => message.role === 'assistant') : undefined;
+  const dimensionPrompt = promptMessage?.dimensionPrompt;
   const textReview = !!activeReview && files.length === 0;
+  const textDimension = !!dimensionPrompt && files.length === 0;
   const confirmFromComposer = textReview && affirmative(value);
   const models = useModelSelection(project?.id, !!project && !readOnly);
   const modelProblem = !models.selected.available && !models.waiting
     ? textReview ? 'Модель временно недоступна.' : 'Модель временно недоступна. Выберите другую модель.' : '';
-  const sendDisabled = composerDisabled || !canSend || !textReview && (models.waiting || !!modelProblem);
+  const sendDisabled = composerDisabled || !canSend || !textReview && !textDimension && (models.waiting || !!modelProblem);
   const sampleReply = readOnly && project?.demo && revision
     ? history.findIndex(message => message.revisionId === revision.id) : -1;
   const messages = (sampleReply < 0 ? history : history.slice(Math.max(0, sampleReply - 1), sampleReply + 1)).filter(message =>
-    message.text || message.images?.length || message.revisionId || message.dimensionReview || message.retry || message.error ||
+    message.text || message.images?.length || message.revisionId || message.dimensionReview || message.dimensionPrompt || message.retry || message.error ||
     recoveryTurnId && message.id === `${recoveryTurnId}-reply`);
   const reviewAnchors = new Map(messages.flatMap(message => message.dimensionReview
     ? [[`${message.dimensionReview.id}:${message.dimensionReview.version}`, message.id] as const] : []));
@@ -129,6 +150,13 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
   }, [composerDisabled, activeReview]);
 
   useEffect(() => { draftKey.current = null; }, [activeReview?.id, activeReview?.version]);
+  useEffect(() => { setEnteringDimension(false); draftKey.current = null; }, [promptMessage?.id]);
+
+  function enterDimension() {
+    if (composerDisabled) return;
+    setEnteringDimension(true);
+    textarea.current?.focus();
+  }
 
   useEffect(() => {
     const container = thread.current;
@@ -175,7 +203,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
     if (sendDisabled) return;
     draftKey.current ??= actionKey();
     await post({ text: confirmFromComposer ? '' : value.trim(), files: files.map(attachment => attachment.file), key: draftKey.current,
-      modelId: confirmFromComposer ? undefined : models.modelId, createdAt: new Date().toISOString(),
+      modelId: confirmFromComposer || textDimension && !models.selected.available ? undefined : models.modelId, createdAt: new Date().toISOString(),
       review: activeReview && reviewSubmission(activeReview, confirmFromComposer ? 'confirm' : 'revise') }, true);
   }
 
@@ -251,32 +279,39 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
         const sameAttempt = (attempt?: FailedTurn) => !!failed && attempt?.turnId === failed.turnId && attempt.generation === failed.generation;
         const nextError = sameAttempt(retryError?.turn) ? retryError?.text : undefined;
         const originalError = message.error ?? (project?.retry?.turnId === message.id ? project.error : undefined);
+        const failure = message.failure ?? (project?.retry?.turnId === message.id ? project.failure : undefined);
         const modelName = message.modelName || (message.modelId && (models.catalog.models.find(model => model.id === message.modelId)?.name ?? message.modelId.split('/').at(-1)));
         const review = message.dimensionReview;
         const hasReview = review && reviewAnchors.get(`${review.id}:${review.version}`) === message.id;
         const canDecide = hasReview && activeReview === review && !readOnly && !archived;
         const canPrepare = recoveryTurnId && message.id === `${recoveryTurnId}-reply` && !readOnly && !archived;
+        const needsDimension = message.id === promptMessage?.id && dimensionPrompt;
         return <article className={`chat-message ${assistant ? 'assistant-message' : 'user-message'}`} key={message.id}>
           <div className="message-heading">
             <span>{assistant && <span className="assistant-avatar"><Bot size={14} /></span>}
               {assistant ? <span className="assistant-model" title={modelName}>{modelName || 'Помощник PERO'}</span> : 'Вы'}</span>
             {message.createdAt && <time dateTime={message.createdAt}>{clockTime(message.createdAt)}</time>}
           </div>
-          {message.text && <p className="message-text">{message.text}</p>}
+          {message.text && !needsDimension && <p className="message-text">{message.text}</p>}
           {!!message.images?.length && <div className="message-attachments scrollable" role="group" aria-label="Вложения сообщения" tabIndex={0}>
             {message.images.map(file => <AttachmentThumb key={file.id} file={file} onOpen={setPreview} />)}
           </div>}
           {hasReview && <DimensionReviewCard review={review} disabled={composerDisabled} action={canDecide ? reviewBusy : undefined}
             onConfirm={canDecide ? () => decide(reviewSubmission(review, 'confirm')) : undefined}
             onDecline={canDecide && review.state === 'pending' ? () => decide(reviewSubmission(review, 'decline')) : undefined} />}
-          {canPrepare && <button className="button small secondary dimension-review-prepare" type="button" disabled={composerDisabled}
+          {needsDimension && <DimensionChoiceCard prompt={needsDimension} message={message.text}
+            disabled={composerDisabled} estimating={reviewBusy === 'prepare'} onEnter={enterDimension}
+            onAttach={!project?.activeRevisionId && !needsDimension.canEstimate ? () => fileInput.current?.click() : undefined}
+            onEstimate={canPrepare && needsDimension.canEstimate ? () => decide({ reviewId: recoveryTurnId, reviewVersion: 0, reviewAction: 'prepare' }) : undefined} />}
+          {canPrepare && !needsDimension && <button className="button small secondary dimension-review-prepare" type="button" disabled={composerDisabled}
             onClick={() => decide({ reviewId: recoveryTurnId, reviewVersion: 0, reviewAction: 'prepare' })}>
             {reviewBusy === 'prepare' && <LoaderCircle size={14} className="spin" aria-hidden="true" />}Оценить по имеющимся фото
           </button>}
           {failed && <div className="message-recovery">
             <p>{originalError ?? 'Работа по этому сообщению прервалась.'}</p>
+            <FailureDetails failure={failure} />
             {nextError && <p role="status">{sameAttempt(reconnecting) ? 'Повтор пока не подтверждён. Проверяем состояние сообщения.' : nextError}</p>}
-            {!readOnly && !archived && <RetryButton disabled={disabled} waiting={sameAttempt(retrying)} onClick={() => { void retry(failed); }} />}
+            {!readOnly && !archived && failure?.retryable !== false && <RetryButton disabled={disabled} waiting={sameAttempt(retrying)} onClick={() => { void retry(failed); }} />}
           </div>}
           {linked && <button type="button" className="revision-link" onClick={() => onRevision(linked.id)}><span>Редакция {linked.number}</span><span>{linked.id === revision?.id ? 'Открыта' : 'Открыть модель'}</span></button>}
         </article>;
@@ -301,7 +336,8 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
       </article>}
       {project?.status === 'clarify' && extraClarifications.length > 0 && <div className="chat-state" role="status"><CircleAlert size={17} /><ul>{extraClarifications.map(text => <li key={text}>{text}</li>)}</ul></div>}
       {project?.status === 'error' && !project.retry && !messages.some(message => message.retry && message.error === project.error) &&
-        <div className="chat-state failure" role="alert"><CircleAlert size={17} /><div><strong>Редакция не собрана</strong>{project.error && <p>{project.error}</p>}</div></div>}
+        <div className="chat-state failure" role="alert"><CircleAlert size={17} /><div><strong>Редакция не собрана</strong>{project.error && <p>{project.error}</p>}
+          <FailureDetails failure={project.failure} /></div></div>}
     </div>
     {project && pending && <WorkActivity key={project.activeTurnId ?? `${project.id}-pending`} projectId={project.id}
       turnId={project.activeTurnId} startedAt={workStartedAt} onDone={onWorkDone} />}
@@ -318,7 +354,8 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
             remove={() => { setFiles(previous => previous.filter(item => item.id !== attachment.id)); draftKey.current = null; setError(''); }} />)}
         </div>}
         <textarea ref={textarea} aria-label={activeReview ? 'Напишите поправку' : 'Сообщение'}
-          placeholder={readOnly ? 'Войдите, чтобы начать свой проект' : activeReview ? 'Напишите поправку' : 'Опишите изделие или задайте правку…'} value={value}
+          placeholder={readOnly ? 'Войдите, чтобы начать свой проект' : activeReview ? 'Напишите поправку' :
+            enteringDimension ? 'Напишите размер в миллиметрах…' : 'Опишите изделие или задайте правку…'} value={value}
           rows={2} maxLength={8000} disabled={composerDisabled} onPaste={paste} onChange={event => { setValue(event.target.value); setError(''); draftKey.current = null; }}
           onKeyDown={event => {
             if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {

@@ -8,11 +8,14 @@ type Box = Block['bbox'];
 type Pixels = { data: Buffer; width: number; height: number };
 type Lane = { bbox: Box; faces: Block['faces'] };
 type Reading = { opening: Box; ledge: 'header' | 'sill'; lane: Lane; locallyBound: boolean };
+type Pocket = NonNullable<Block['pockets']>[number];
 const width = (box: Box) => box[2] - box[0];
 const overlapX = (a: Box, b: Box) => Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
 const sharesLane = (a: Box, b: Box) => overlapX(a, b) >= .72 * Math.min(width(a), width(b));
 const area = (box: Box) => width(box) * (box[3] - box[1]);
 const overlap = (a: Box, b: Box) => Math.max(0, overlapX(a, b)) * Math.max(0, Math.min(a[3], b[3]) - Math.max(a[1], b[1]));
+const remappable=(pocket:Pocket, owner:Block)=>pocket.shape==='inset'&&pocket.setbackMm===undefined&&
+  (pocket.evidence==='visual'||owner.photoFrontAspect!==undefined&&pocket.evidence===undefined);
 
 function pixels(box: Box, image: Pixels): Box {
   return box.map((coordinate, i) => Math.round(coordinate * (i % 2 ? image.height : image.width) / 1000)) as Box;
@@ -178,7 +181,8 @@ function observePocket(block: Block, shelf: Accessory | undefined, light: Access
   const anchors = [shelf, light].filter((part): part is Accessory => part !== undefined);
   if (anchors.length === 2 && !sharesLane(anchors[0].bbox, anchors[1].bbox)) return;
   const obstacles = [...block.faces.filter(face => face.kind !== 'open').map(face => face.bbox), ...parts.filter(isSeparateShelf).map(part => part.bbox)];
-  const protectedOpenings = (block.pockets ?? []).filter(pocket => pocket.shape !== 'uncertain' || pocket.evidence === 'brief');
+  const protectedOpenings = (block.pockets ?? []).filter(pocket =>
+    (pocket.shape !== 'uncertain' || pocket.evidence === 'brief')&&!remappable(pocket,block));
   const ledge = shelf && pixels(shelf.bbox, image), lamp = light && pixels(light.bbox, image);
   const knownLink = shelf?.projection === 'flush' || !!shelf?.pocketId && shelf.pocketId === light?.pocketId ||
     block.pockets?.some(pocket => pocket.shape === 'uncertain' && anchors.some(part => part.pocketId === pocket.id));
@@ -187,8 +191,9 @@ function observePocket(block: Block, shelf: Accessory | undefined, light: Access
     const bay = pixels(lane.bbox, image);
     const [left, , right] = bay, span = right - left;
     if (span < 36) continue;
+    const seatTolerance=Math.max(5,width(lane.bbox)*.14);
     const seats = parts.filter(part => part.kind === 'seat' && sharesLane(part.bbox, lane.bbox) &&
-      part.bbox[1] > lane.bbox[1] && part.bbox[1] <= lane.bbox[3] + 5).sort((a, b) => a.bbox[1] - b.bbox[1]);
+      part.bbox[1] > lane.bbox[1] && part.bbox[1] <= lane.bbox[3]+seatTolerance).sort((a, b) => a.bbox[1] - b.bbox[1]);
     const knownWall = parts.some(part => part.kind === 'panel' && sharesLane(part.bbox, lane.bbox) && overlap(part.bbox, lane.bbox) > area(lane.bbox) * .18) ||
       block.pockets?.some(pocket => sharesLane(pocket.opening, lane.bbox) && overlap(pocket.opening, lane.bbox) > 0);
     if (seats.length > 1 || !light && !knownWall || !seats.length && (!ledge || !lamp || ledge[1] <= lamp[3] + span * .08 && !knownLink)) continue;
@@ -218,8 +223,9 @@ function observePocket(block: Block, shelf: Accessory | undefined, light: Access
       const opening = [left, header, right, sill].map((coordinate, i) =>
         Math.round(1000 * coordinate / (i % 2 ? image.height : image.width))) as Box;
       if (obstacles.some(box => blocksOpening(opening, box)) || protectedOpenings.some(pocket => sameOpening(pocket.opening, opening))) continue;
+      const separateJoint=joints.some(y=>y<header-8||y>sill+8);
       readings.push({ opening, locallyBound, ledge: ledgeDistance(header) <= ledgeDistance(sill) ? 'header' : 'sill',
-        lane: joints.length ? { ...lane, faces: [] } : lane });
+        lane: separateJoint ? { ...lane, faces: [] } : lane });
     }
   }
   const bounded = readings.filter(reading => reading.locallyBound);
@@ -247,23 +253,36 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
     const shelves = parts.filter(part => part.kind === 'shelf' && !isSeparateShelf(part));
     const lights = parts.filter(part => part.kind === 'light' && part.projection !== 'projecting');
     const lightOptions = lights.length ? lights : signedLight && !parts.some(part => part.kind === 'light') ? [undefined] : [];
+    const binding=(read:Reading,light:Accessory|undefined,shelf:Accessory|undefined)=>{
+      const existing=block.pockets?.filter(pocket=>remappable(pocket,block)&&sameOpening(pocket.opening,read.opening))??[];
+      const unconfirmed=block.pockets?.filter(pocket=>pocket.shape==='uncertain'&&pocket.evidence!=='brief'&&
+        sharesLane(pocket.opening,read.lane.bbox)&&overlap(pocket.opening,read.lane.bbox)>0)??[];
+      if(existing.length>1)return;
+      const id=light?.pocketId??shelf?.pocketId??existing[0]?.id??(unconfirmed.length===1?unconfirmed[0].id:undefined);
+      if(existing[0]&&id!==existing[0].id)return;
+      if(id&&layout.blocks.some(owner=>owner.pockets?.some(pocket=>pocket.id===id&&
+        (owner!==block||pocket.evidence==='brief'||pocket.shape!=='uncertain'&&pocket!==existing[0]))))return;
+      if(id&&layout.accessories.some(part=>part.pocketId===id&&part.parentId!==block.id))return;
+      return {id,existing:existing.find(item=>item.id===id)};
+    };
     const pairs = lightOptions.flatMap(light => {
       const candidates = shelves.filter(shelf => !light || sharesLane(shelf.bbox, light.bbox));
-      return (candidates.length ? candidates : [undefined]).flatMap(shelf => {
+      const matched=(candidates.length ? candidates : [undefined]).flatMap(shelf => {
         if (shelf?.pocketId && light?.pocketId && shelf.pocketId !== light.pocketId) return [];
         const read = observePocket(block, shelf, light, parts, image, join);
         if (!read) return [];
-        const unconfirmed = block.pockets?.filter(pocket => pocket.shape === 'uncertain' && pocket.evidence !== 'brief' &&
-          sharesLane(pocket.opening, read.lane.bbox) && overlap(pocket.opening, read.lane.bbox) > 0) ?? [];
-        const id = light?.pocketId ?? shelf?.pocketId ?? (unconfirmed.length === 1 ? unconfirmed[0].id : undefined);
-        if (id && layout.blocks.some(owner => owner.pockets?.some(pocket => pocket.id === id &&
-          (owner !== block || pocket.shape !== 'uncertain' || pocket.evidence === 'brief')))) return [];
-        if (id && layout.accessories.some(part => part.pocketId === id && part.parentId !== block.id)) return [];
-        return [{ shelf, light, id, read, priority: Number(read.locallyBound) * 2 + Number(!!shelf?.pocketId && !!light?.pocketId) }];
+        const found=binding(read,light,shelf);
+        return found?[{ shelf,light,...found,read,priority:Number(read.locallyBound)*2+Number(!!shelf?.pocketId&&!!light?.pocketId) }]:[];
       });
+      if(matched.length||!signedLight||!light||!candidates.length||
+        candidates.some(shelf=>shelf.pocketId&&light.pocketId&&shelf.pocketId!==light.pocketId))return matched;
+      const read=observePocket(block,undefined,light,parts,image,join);
+      if(!read?.locallyBound||candidates.some(shelf=>blocksOpening(read.opening,shelf.bbox)))return matched;
+      const found=binding(read,light,undefined);
+      return found?[{shelf:undefined,light,...found,read,priority:1}]:matched;
     });
     for (const pair of pairs) {
-      const { shelf, light, read: { opening, ledge, lane } } = pair;
+      const { shelf, light, existing, read: { opening, ledge, lane } } = pair;
       if (pairs.some(other => other !== pair && other.priority >= pair.priority &&
         (shelf && other.shelf === shelf || other.light === light || other.id && other.id === pair.id ||
           sameOpening(other.read.opening, opening)))) continue;
@@ -282,7 +301,7 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
         });
       }
       block.pockets = [...(block.pockets ?? []).filter(pocket => pocket.id !== id),
-        { id, shape: 'inset', evidence: 'visual', opening,
+        { ...existing,id, shape: 'inset', evidence: 'visual', opening,
           basis: 'На исходном виде различимы верхняя граница освещённого проёма и отдельный нижний откос.' }];
     }
     removeShelfDuplicates(layout, block, image, signed);

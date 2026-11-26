@@ -18,6 +18,8 @@ services:
     env_file:
       - ./secrets/web.env
       - ./secrets/go.env
+    environment:
+      PERO_CAD_RELEASE_IMAGE: ${CAD_WEB_IMAGE}
     ports:
       - "10.203.0.115:8787:8787"
       - "127.0.0.1:8787:8787"
