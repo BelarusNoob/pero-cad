@@ -6,9 +6,12 @@ import { compileFastCasework } from './fast-casework.js';
 import { readDrawingFacadeEvidence, verifyDrawingFacades } from './fast-drawing-facades.js';
 import { compileScene } from './scene.js';
 import { editExisting } from './edit-plan.js';
-import { materialOptions, webSpecSchema } from './spec.js';
+import { material, materialOptions, webSpecSchema } from './spec.js';
 import { imageContent } from './reference-context.js';
 import { requestsSharedInterior } from './interior-observations.js';
+import { readFlatElevationTrim } from './flat-elevation-trim.js';
+import { insetDoorFit } from './inset-doors.js';
+import { storageOrder } from './storage-order.js';
 import type { StepContext } from './model-steps.js';
 import type { WebTurnInput,WebTurnResult } from './planner.js';
 
@@ -70,30 +73,53 @@ export async function flatCabinetElevation(input:WebTurnInput,sources:FastSource
   if(/внутри\s+(?:одна|1)\s+(?:(?:общая|горизонтальная)\s+)*полка/iu.test(brief))layout.inventory={shelves:1};
   const source={layout,brief,requestText:brief,views:sources.views,notes:sources.notes,depthDatum:'closed-panels' as const};
   const built=compileFastCasework(source),initial=compileScene(built.spec);
-  const stocked=initial.panels.find(p=>p.role==='side-l')!,back=initial.panels.find(p=>p.role==='back')!;
+  const stocked=initial.panels.find(p=>p.role==='side-l'),back=initial.panels.find(p=>p.role==='back');
+  if(!stocked||!back)return;
+  const width=dims.width, height=dims.height, count=shapes.length, stockMm=stocked.max[0]-stocked.min[0];
+  const observed=readFlatElevationTrim(pixels.data,pixels.info.width,pixels.info.height,proof,{width,height},stockMm,
+    shapes.map(shape=>shape!.color));
+  const insetDoors=observed?.insetDoors;
+  const leafFits=insetDoors&&insetDoorFit({width,height,plinth:0,doors:count},stockMm,material(stock.id).thickness,insetDoors);
+  const declaredBoard=storageOrder(brief,sources.notes).boardMaterial;
+  const graph=!!observed&&!declaredBoard&&stockMm===16;
+  const boardMaterial=graph?'board-graphite-16-sketch':stocked.materialId;
   const [left,top,right,bottom]=proof.bounds, scaleX=dims.width/(right-left), scaleY=dims.height/(bottom-top);
   const leafWidth=dims.width/shapes.length;
   const pulls=shapes.flatMap((s,i)=>{if(!s?.pull)return [];const grip=s.pull;
     // Work in the common cabinet datum. Different frame or reveal widths must not stretch the grip within its leaf.
     const worldX=((grip[0]+grip[2])/2-left)*scaleX, worldY=(bottom-(grip[1]+grip[3])/2)*scaleY;
-    return [{x:(worldX-i*leafWidth-2)/(leafWidth-4),y:(worldY-2)/(dims.height!-4),
+    const opening=leafFits?.[i]??{left:i*leafWidth+2,right:(i+1)*leafWidth-2,bottom:2,top:height-2};
+    const rim=insetDoors?.trim.width??0;
+    return [{x:(worldX-opening.left-rim)/(opening.right-opening.left-2*rim),y:(worldY-opening.bottom-rim)/(opening.top-opening.bottom-2*rim),
       w:(grip[2]-grip[0])*scaleX,h:(grip[3]-grip[1])*scaleY}];});
-  if(!stocked||!back||pulls.length && pulls.length!==shapes.length)return;
+  if(pulls.length && pulls.length!==shapes.length)return;
   const nominal=pulls[0],vertical=nominal&&nominal.h>=nominal.w;
   const length=nominal&&Math.max(nominal.w,nominal.h),section=nominal&&Math.max(4,Math.min(22,nominal.w,nominal.h));
   const standard=webSpecSchema.parse({version:1,name:'Шкаф по эскизу',modules:[{
-    id:'cabinet',name:'Шкаф',width:dims.width,height:dims.height,depth:dims.depth,boardMaterial:stocked.materialId,
+    id:'cabinet',name:'Шкаф',width:dims.width,height:dims.height,depth:dims.depth,boardMaterial,
     frontMaterial:stock.id,backMaterial:back.materialId,doors:shapes.length,drawers:0,
     shelves:initial.panels.filter(p=>p.role==='shelf').length,partitions:0,
+    ...(insetDoors&&{insetDoors}), ...(graph&&{edgeMaterial:'edge-graphite-sketch'}),
     ...(nominal&&{hingeSides:pulls.map(p=>p.x<.5?'right':'left'),doorPullPositions:pulls.map(p=>[p.x,p.y]),
       frontHandle:{length,centers:Math.max(3,length-Math.max(9,section*1.2)),projection:Math.max(22,section+3),
         barDiameter:section,barDepth:Math.min(6,section),postDiameter:Math.min(8,section),screwDiameter:3,
         orientation:vertical?'vertical':'horizontal',section:'rectangular',materialId:'metal-aluminum-graphite'}}),
-  }],panels:[],assumptions:nominal?['Вылет ручек принят для эскиза по типу скобы.']:[]});
+  }],panels:[],assumptions:[
+    ...(nominal?['Вылет ручек принят для эскиза по типу скобы.']:[]),
+    ...(insetDoors?['Видимая обвязка выполнена вкладными дверцами с отдельным контурным кантом. Способ изготовления канта принят для эскиза.']:[]),
+  ]});
   const scene=compileScene(standard);
   verifyDrawingFacades(scene,proof,brief);
   const fronts=scene.panels.filter(p=>p.role==='front').sort((a,b)=>a.min[0]-b.min[0]);
-  const operations=fronts.map((part,i)=>({action:'setAppearance' as const,target:{kind:'part' as const,id:part.id},params:{color:shapes[i]!.color}}));
+  const paint=(id:string,color:string)=>({action:'setAppearance' as const,target:{kind:'part' as const,id},params:{color}});
+  const operations=fronts.map((part,i)=>paint(part.id,shapes[i]!.color));
+  if(observed){
+    const sampled=scene.panels.filter(part=>part.role==='front-trim'||!declaredBoard&&['side-l','side-r','top','bottom'].includes(part.role));
+    for(const part of sampled){
+      const color=part.role==='front-trim'?observed.trimColor:observed.frameColor;
+      if(material(part.materialId).color!==color)operations.push(paint(part.id,color));
+    }
+  }
   const spec=editExisting(standard,{operations}).spec;
   return {kind:'propose',execution:'fast-casework',caseworkSource:source,spec,text:'Шкаф '+[dims.width,dims.height,dims.depth].join(' × ')+
     ' мм. Распашных створок — '+fronts.length+', внутренних полок — '+scene.panels.filter(p=>p.role==='shelf').length+'.'};

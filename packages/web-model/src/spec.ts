@@ -94,6 +94,11 @@ export const moduleSchema = z
       .describe('Радиус перехода неподвижного переднего обрамления к наружным боковинам в плоскости XZ.'),
     hingeSides: z.array(z.enum(['left', 'right'])).max(12).optional(),
     doorPullPositions: z.array(z.tuple([z.number().min(0).max(1),z.number().min(0).max(1)])).max(12).optional(),
+    insetDoors: z.object({
+      frameGap: size.min(.5).max(20),
+      meetingGap: size.min(1).max(30),
+      trim: z.object({width: size.min(.5).max(25), materialId: id}).strict().optional(),
+    }).strict().optional().describe('Вкладные двери в открытом проёме корпуса. Зазоры заданы в мм, кант имеет собственный контур.'),
     doorAngle: scalar.min(5).max(170).optional(),
     topStyle: z.enum(['inset', 'overlap', 'cover-fronts']).optional(),
     edgeBanding: z.boolean().optional(),
@@ -403,6 +408,14 @@ export type Scene = {
 };
 
 const materials: Material[] = [
+  { id:'component-kitchen-faucet-dark',name:'Смеситель тёмный, модель и отделка по согласованию',kind:'component',
+    color:'#302b28',roughness:.30,thickness:0,unit:'шт',appearanceEstimate:true },
+  { id:'board-graphite-16-sketch',name:'ЛДСП графитовая 16 мм, декор по эскизу',kind:'board',
+    color:'#313733',thickness:16,unit:'м²',appearanceEstimate:true },
+  { id:'edge-graphite-sketch',name:'Кромка графитовая 1 мм, декор по эскизу',kind:'edge',
+    color:'#313733',thickness:1,unit:'м',appearanceEstimate:true },
+  { id:'component-cabinet-door-trim',name:'Декоративный кант створки, профиль по эскизу',kind:'component',
+    color:'#353c36',thickness:0,unit:'м²',appearanceEstimate:true },
   { id:'component-cutlery-insert',name:'Вкладыш для столовых приборов',kind:'component',
     color:'#777770',thickness:0,unit:'шт',appearanceEstimate:true },
   { id:'component-drawer-drying-rack',name:'Сушка нижнего крепления',kind:'component',

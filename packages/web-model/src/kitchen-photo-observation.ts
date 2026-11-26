@@ -11,7 +11,7 @@ const ratio = z.number().min(10).max(1000);
 const section = z.object({
   id:short.id,name:short.name,kind:short.kind,doors:short.doors,drawers:short.drawers,
   shelves:short.shelves,front:short.front,glass:short.glass,
-  equipment:short.equipment.unwrap().pick({kind:true,slideOut:true}).extend({exposed:z.literal(true).optional()}).optional(),
+  equipment:short.equipment.unwrap().pick({kind:true,slideOut:true,faucet:true}).extend({exposed:z.literal(true).optional()}).optional(),
   relativeHeight:ratio.optional(),
 }).strict();
 const module = section.omit({relativeHeight:true}).extend({
@@ -62,6 +62,7 @@ type Repair=z.infer<typeof kitchenPhotoRepairSchema>;
 type ReviewIssue={runId:string;scope:'row'|'placement';instruction:string};
 const fail=(message:string):never=>{throw modelError('MODEL_INVALID',message);};
 const mm=(value:number)=>Math.round(value*10)/10;
+const namedHighColumn=(value:string)=>/карго|выдвижн\p{L}*\s+(?:высок\p{L}*\s+)?колонн|(?:tall\s+)?pull.?out\s+column/iu.test(value);
 
 /** A complete ruled auxiliary view can disambiguate an island from a duplicate hypothesis. */
 export function reconcileDrawnKitchen(source:Observation,proof:{corner?:'left'|'right';island?:{completeTop:boolean};sink?:{centreFraction:number}},
@@ -99,6 +100,12 @@ export function reconcileDrawnKitchen(source:Observation,proof:{corner?:'left'|'
     let id='observed-sink';
     for(let n=2;run.modules.some(module=>module.id===id);n++)id='observed-sink-'+n;
     run.modules.push({id,name:'Мойка по вспомогательному виду',kind:'sink',equipment:{kind:'sink'},front:'frame'});
+  }
+  if(proof.sink&&lower.length===1&&!/без\s+смесител|смесител\p{L}*\s+не\s+нуж/iu.test(written)){
+    const actual=result.rows.find(row=>row.id===lower[0].id)!;
+    const bowls=actual.modules.flatMap<z.infer<typeof section>>(module=>module.zones??[module]).filter(item=>
+      item.kind==='sink'||item.equipment?.kind==='sink');
+    if(bowls.length===1)bowls[0].equipment={...bowls[0].equipment,kind:'sink',faucet:'arched-dark'};
   }
   if(!proof.island?.completeTop||secondSink.test(written)||lower.length!==1||
     !lower[0].modules.some(sink))return result;
@@ -239,6 +246,13 @@ export function decodeKitchenObservationLists(raw:unknown):unknown {
             const kind=object(object(value)?.equipment)?.kind;
             return kind?[kind]:[];
           }).sort());
+      const devices=Array.isArray(module.equipment)?module.equipment.map(item=>object(item)):[];
+      const verticalPair=zones===undefined&&devices.length===2&&devices.every(device=>
+        device&&['oven','microwave','compact-device'].includes(String(device.kind)))&&devices.some(device=>device?.kind==='oven');
+      if(verticalPair)return sectionStyle({...module,kind:'open',equipment:undefined,zones:devices.map((device,i)=>({
+        id:'device-'+(i+1),name:device?.kind==='oven'?'Ниша духового шкафа':'Ниша компактного прибора',
+        kind:'appliance',equipment:device,
+      }))});
       return sectionStyle({...module,...(duplicate&&{equipment:undefined}),zones:Array.isArray(zones)?zones.map(rawZone=>{
         const zone=object(rawZone);
         return zone?sectionStyle(zone):rawZone;
@@ -351,7 +365,7 @@ function estimatedAppliance<T extends {equipment?:z.infer<typeof section>['equip
 function signedArrangement(observation:Observation,facts:string,pulloutWidth:number|undefined) {
   const notes:string[]=[];
   const tallRows=observation.rows.filter(row=>row.kind==='tall');
-  const namedColumn=(value:string)=>/карго|выдвижн\p{L}*\s+(?:высок\p{L}*\s+)?колонн|pull.?out/iu.test(value);
+  const namedColumn=namedHighColumn;
   const markedRows=tallRows.filter(row=>row.modules.some(module=>(module.zones??[module])
     .some(zone=>zone.kind==='pullout'||namedColumn(zone.name))));
   const crownTargets=new Set(observation.rows.filter(row=>row.kind==='upper')
@@ -367,6 +381,8 @@ function signedArrangement(observation:Observation,facts:string,pulloutWidth:num
         const retained=parent.zones!.filter(item=>item!==zone);
         if(zone.equipment)retained.push({id:zone.id,name:zone.name+' · техника',kind:'appliance',
           equipment:zone.equipment,relativeHeight:zone.relativeHeight});
+        if(namedColumn(parent.name)&&retained.length)parent.name=retained.some(item=>item.equipment?.kind==='coffee-machine')?
+          'Пенал с секцией под кофемашину':'Пенал с оставшимися отделениями';
         parent.zones=retained.length>=2?retained:undefined;
         if(retained.length===1){
           const {id:_,name:__,relativeHeight:___,...remaining}=retained[0];
@@ -390,7 +406,7 @@ function signedArrangement(observation:Observation,facts:string,pulloutWidth:num
   }
   const compiled=tallRows.flatMap(row=>row.modules);
   const bySection=()=>compiled.flatMap<z.infer<typeof section>>(module=>module.zones??[module]);
-  if(tall&&pulloutWidth!==undefined&&!compiled.some(item=>item.kind==='pullout')){
+  if(tall&&pulloutWidth!==undefined&&!compiled.some(item=>item.kind==='pullout'&&!item.zones&&!item.equipment)){
     const marked=compiled.filter(item=>!item.equipment&&!item.zones&&namedColumn(item.name));
     if(marked.length===1){
       const [item]=marked;
@@ -438,6 +454,17 @@ function signedArrangement(observation:Observation,facts:string,pulloutWidth:num
       ];
       delete item.shelves;delete item.front;delete item.doors;
       notes.push('Кофемашина с выдвижением и подъёмный фасад построены для согласования. Положение внутри пенального ряда оценочное.');
+    }else{
+      let id='signed-coffee';
+      for(let n=2;tall.modules.some(module=>module.id===id);n++)id='signed-coffee-'+n;
+      tall.modules.push({id,name:'Пенал с выдвижной кофемашиной',kind:'open',zones:[
+        {id:'storage',name:'Глухое хранение',kind:'doors',doors:1,relativeHeight:690},
+        {id:'coffee',name:'Выдвижная ниша для кофемашины',kind:'appliance',relativeHeight:340,
+          equipment:{kind:'coffee-machine',slideOut:true}},
+        {id:'upper',name:requiresLift&&!lifted?'Короткий подъёмный фасад над кофемашиной':'Верхнее хранение',kind:'doors',
+          doors:1,relativeHeight:170,...(requiresLift&&!lifted&&{front:'lift' as const})},
+      ]});
+      notes.push('Для предусмотренной ТЗ выдвижной секции под кофемашину добавлено отдельное место. Её положение и монтажные размеры эскизные.');
     }
   }
   return notes;
@@ -511,6 +538,7 @@ export function assembleKitchenObservation(source:Observation,brief:string,notes
     else if(kind==='refrigerator'&&!cabinet.equipment.exposed&&!/холодильни|refrigerator|fridge/iu.test(facts))delete cabinet.equipment;
     else delete cabinet.equipment.exposed;
   }
+  for(const row of flattened.rows)for(const cabinet of row.modules)if(cabinet.zones&&cabinet.kind==='pullout')cabinet.kind='open';
   for(const row of flattened.rows)for(const cabinet of row.modules)if(cabinet.zones&&cabinet.shelves!==undefined){
     if(cabinet.shelves===0){
       for(const zone of cabinet.zones)zone.shelves??=0;
@@ -524,6 +552,13 @@ export function assembleKitchenObservation(source:Observation,brief:string,notes
   }
   const observation=resolveSignedDrawers(flattened,brief,notes);
   const lock=requiredPulloutColumnWidth(brief,notes), frame=requiredKitchenFront(brief,notes);
+  const lowerColumnWritten=/нижн\p{L}*[^.;\n]{0,34}(?:карго|выдвижн\p{L}*\s+колонн)|(?:карго|колонн\p{L}*)[^.;\n]{0,32}нижн/iu.test(facts);
+  if(lock!==undefined&&!lowerColumnWritten)for(const row of observation.rows){
+    if(row.kind!=='lower'&&row.kind!=='island')continue;
+    for(const module of row.modules)if(module.kind==='pullout'&&!module.equipment&&!module.zones&&namedHighColumn(module.name)){
+      module.kind='doors';module.name='Шкаф нижней зоны';module.doors=1;module.shelves=undefined;
+    }
+  }
   const quartz=/травертин|(?:quartz|кварц)\p{L}*\s+агломерат|\bAVANT\s+5800\b/iu.test(facts);
   const ovenAbove=/духов\p{L}*[^.\n;]{0,30}\s+над\s+(?:свч|микроволн|компактн)|(?:свч|микроволн)\p{L}*[^.\n;]{0,30}\s+под\s+духов/iu.test(facts);
   const sillWritten=/подоконник|window\s+sill/iu.test(facts);
@@ -535,7 +570,7 @@ export function assembleKitchenObservation(source:Observation,brief:string,notes
   const placed=new Map<string,{length:number;height:number}>();
   const ids=new Set(observation.rows.map(row=>row.id));
   if(ids.size!==observation.rows.length)fail('Каждый физический ряд должен быть указан один раз.');
-  if(lock!==undefined && !observation.rows.some(row=>row.kind==='tall'&&row.modules.some(module=>module.kind==='pullout')))
+  if(lock!==undefined && !observation.rows.some(row=>row.kind==='tall'&&row.modules.some(module=>module.kind==='pullout'&&!module.zones&&!module.equipment)))
     fail('Не удалось привязать выдвижную колонну из технической карточки к одному ряду пеналов.');
   const single=(kind:Observation['rows'][number]['kind'])=>{
     const rows=observation.rows.filter(row=>row.kind===kind);
@@ -606,6 +641,13 @@ export function assembleKitchenObservation(source:Observation,brief:string,notes
         const heights=divide(height,slots.map(zone=>bulky.includes(zone)?25:zone.relativeHeight??150),minima);
         return slots.map(({relativeHeight:_,...zone},i)=>estimatedAppliance({...zone,height:heights[i]}));
       })():undefined;
+      if(row.kind==='tall'&&!zones&&front==='lift'&&height>=1500&&!/подъ[её]мн\p{L}*[^.\n;]{0,60}на\s+всю\s+высот/iu.test(facts)){
+        const liftHeight=Math.min(580,Math.max(380,Math.round(height*.24)));
+        return {id:module.id,name:module.name,kind:'open' as const,width:width[index],front:undefined,zones:[
+          {id:'storage-below-lift',name:'Глухое хранение под подъёмным фасадом',kind:'doors' as const,height:height-liftHeight,front:'slab' as const},
+          {id:'short-lift',name:'Подъёмный фасад верхней секции',kind:'doors' as const,height:liftHeight,front:'lift' as const,doors:1},
+        ]};
+      }
       const led=front==='glass'&&(row.glassLight??(row===upper&&observation.glassLight))?lightingK:undefined;
       return {...estimatedAppliance(observed),width:width[index],front,
         ...(front==='glass'&&{doors:module.doors??1}),...(front==='glass'&&row.kind==='upper'&&signedGraphite&&{glass:'graphite'}),

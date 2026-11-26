@@ -98,16 +98,31 @@ export function deriveMotions(scene: Scene, spec?: WebSpec): Motion[] {
     const handed = module?.hingeSides?.[Number(index)] ??
       (Number(index) % 2 === 0 ? 'left' : 'right');
     const hingeSign = handed === 'left' ? 1 : -1;
-    const pivot = center(front);
+    const trim = siblings.find(part=>part.id===front.id+'-rim'&&part.role==='front-trim'&&part.groupId===front.groupId);
+    const leaf = trim??front, pivot = center(leaf);
     const wideAxis = normalAxis === 2 ? 0 : 2;
-    pivot[normalAxis] = outward[normalAxis] > 0 ? front.max[normalAxis] : front.min[normalAxis];
-    pivot[wideAxis] = lateral[wideAxis] * hingeSign > 0 ? front.min[wideAxis] : front.max[wideAxis];
-    pivot[1] = front.min[1];
+    pivot[normalAxis] = outward[normalAxis] > 0 ? leaf.max[normalAxis] : leaf.min[normalAxis];
+    const towardLeaf = lateral[wideAxis] * hingeSign > 0;
+    pivot[wideAxis] = towardLeaf ? leaf.min[wideAxis] : leaf.max[wideAxis];
+    pivot[1] = leaf.min[1];
+    const handle = siblings.filter(part=>part.id.startsWith(front.id+'-handle/'));
+    let openingAngle=module?.doorAngle??90;
+    if(module?.insetDoors&&(handed==='left'?Number(index)>0:Number(index)<module.doors-1)){
+      const halfGap=module.insetDoors.meetingGap/2-.1;
+      for(const part of handle){
+        const reach=outward[normalAxis]>0?part.max[normalAxis]-pivot[normalAxis]:pivot[normalAxis]-part.min[normalAxis];
+        if(reach<=halfGap)continue;
+        const side=towardLeaf?part.min[wideAxis]-pivot[wideAxis]:pivot[wideAxis]-part.max[wideAxis];
+        // Every adjoining handle stays on its own side of the air gap,
+        // including when the other door is already open.
+        const angle=Math.acos(-halfGap/Math.hypot(side,reach))-Math.atan2(reach,side);
+        openingAngle=Math.min(openingAngle,Math.floor(angle*1800/Math.PI)/10);
+      }
+    }
     result.push({
       id: stableId, label: front.name, kind: 'door', base: 0,
-      tracks: [{ type: 'hinge', partIds: [front.id, ...siblings.filter((p) =>
-        p.id.startsWith(front.id + '-handle/')).map((p) => p.id)], axis: [0, 1, 0], pivot,
-        angleDegrees: hingeSign * (module?.doorAngle ?? 90) }],
+      tracks: [{ type: 'hinge', partIds: [front.id, ...(trim?[trim.id]:[]), ...handle.map(part=>part.id)],
+        axis: [0, 1, 0], pivot, angleDegrees: hingeSign*openingAngle }],
     });
   }
   return result;

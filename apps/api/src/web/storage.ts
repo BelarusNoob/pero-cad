@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
-import { generalReviewIsLocal, isRetryText, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
+import { generalReviewIsLocal, isPureEstimateApproval, isRetryText, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
   readDimensionCorrections, requestsCaseworkConstruction, reviewedCaseworkInput, revisionReferenceImages } from '@bazis/web-model';
 import type { DimensionGroup, DimensionReviewDraft, ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
@@ -809,8 +809,29 @@ export class WebStore {
 
   async checkpoints(job: Job) {
     const {rows} = await this.pool.query<{steps: Record<string, unknown>}>('SELECT steps FROM web_turn_checkpoints WHERE id=$1', [job.id]);
+    const reusable:Record<string,unknown>[]=[];
+    if(job.request.kind==='chat'&&!job.request.dimensionReview&&isPureEstimateApproval(job.request.text)){
+      const {rows:preceding}=await this.pool.query<{steps:Record<string,unknown>|null;status:string;text:string|null}>(
+        `SELECT saved.steps,previous.status,previous.request->>'text' AS text
+        FROM web_turns active JOIN LATERAL (
+          SELECT previous.id,previous.status,previous.request,previous.position FROM web_turns previous
+          WHERE previous.project_id=active.project_id AND previous.position<active.position
+          ORDER BY previous.position DESC LIMIT 3
+        ) previous ON true
+        LEFT JOIN web_turn_checkpoints saved ON saved.id=previous.id
+        WHERE active.id=$1 AND active.project_id=$2 AND active.lease_token=$3 AND active.status='running'
+          AND active.lease_until>clock_timestamp()
+          AND NOT EXISTS (SELECT 1 FROM web_attachments incoming WHERE incoming.turn_id=active.id)
+        ORDER BY previous.position DESC`,
+        [job.id,job.project_id,job.lease_token]);
+      for(const previous of preceding){
+        if(previous.status!=='clarify')break;
+        if(previous.steps)reusable.push(previous.steps);
+        if(!previous.text||!isPureEstimateApproval(previous.text))break;
+      }
+    }
     return {
-      values: new Map(Object.entries(rows[0]?.steps ?? {})),
+      values: new Map([...reusable.reverse().flatMap(steps=>Object.entries(steps)),...Object.entries(rows[0]?.steps??{})]),
       save: async (key: string, data: unknown) => {
         const result = await this.pool.query(`WITH active AS (
           SELECT id FROM web_turns WHERE id=$1 AND project_id=$2 AND lease_token=$3 AND status='running'

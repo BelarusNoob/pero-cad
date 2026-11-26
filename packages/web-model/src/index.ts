@@ -7,7 +7,7 @@ export { reviewedCaseworkInput } from './dimension-casework.js';
 export { needsCaseworkSource, requestsCaseworkConstruction } from './casework-construction-edit.js';
 export type { CaseworkInput } from './fast-casework.js';
 export { normalizePhotoReviewGroups, normalizeStoredPhotoReview } from './photo-review-calibration.js';
-export { revisionReferenceImages, isRetryText } from './reference-context.js';
+export { revisionReferenceImages, isRetryText, isPureEstimateApproval } from './reference-context.js';
 export { kitchenRevisionEvidence, requestedKitchenEvidenceRevision } from './kitchen-revision-evidence.js';
 export type { KitchenRevisionEvidence } from './kitchen-revision-evidence.js';
 export {listWebModels,DEFAULT_WEB_MODEL} from './model-catalog.js';

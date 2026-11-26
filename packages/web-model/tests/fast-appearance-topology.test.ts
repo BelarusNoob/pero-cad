@@ -199,6 +199,21 @@ it('оставляет глухой верх без продолженного �
   }
 });
 
+it('уточняет короткие рамки по единственному видимому стыку без дублирования верхних створок',()=>{
+  const {layout,p,parts}=overlappingUpperRow(), [block]=layout.blocks;
+  for (const leaf of block.faces.filter(face=>face.kind==='door')) leaf.bbox[1]=box(0,185,1,750)[1];
+  for(const part of parts) {
+    part.bbox[3]=box(0,40,1,148)[3];
+    block.faces.push(part);
+  }
+  completePhotographicCasework(layout,p,'Повтори шкаф по фото.',[]);
+  const left=block.faces.filter(face=>face.bbox[2]<=box(40,40,218,750)[2]+4);
+  expect(left.map(face=>face.kind)).toEqual(['door','door','door','door']);
+  const upper=left.filter(face=>face.bbox[1]<box(40,120,218,750)[1]);
+  expect(upper).toHaveLength(2);
+  expect(upper.every(face=>Math.abs(face.bbox[3]*height/1000-185)<5)).toBe(true);
+});
+
 it('сводит сгруппированные и отдельные неподвижные полосы к одним видимым горизонтальным границам',()=>{
   const seed=fixture(), capture=(grouped:boolean)=>{
     const layout=structuredClone(seed.layout), [block]=layout.blocks;

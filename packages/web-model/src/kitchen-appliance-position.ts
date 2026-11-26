@@ -3,7 +3,8 @@ import type { KitchenOverview, KitchenRun } from './kitchen-layout.js';
 
 type BankPlan=KitchenOverview['plans'][number];
 type Cabinet=KitchenRun['modules'][number];
-export type KitchenStackPosition={tallRunId:string;lowerRunId:string;fromCornerFraction:number};
+export type KitchenNichePosition={widthFraction:number;topBelowGlazing:number};
+export type KitchenStackPosition={tallRunId:string;lowerRunId:string;fromCornerFraction:number;niche?:KitchenNichePosition};
 const mm=(n:number)=>Math.round(n*10)/10;
 const length=(cabinets:readonly Cabinet[])=>cabinets.reduce((sum,cabinet)=>sum+cabinet.width,0);
 const sections=(cabinet:Cabinet)=>cabinet.zones??[cabinet];
@@ -11,25 +12,25 @@ const canResize=(cabinet:Cabinet)=>sections(cabinet).every(item=>
   ['doors','open','appliance'].includes(item.kind)&&!item.drawers&&!item.handle&&item.front!=='glass'&&
   (!item.equipment||item.equipment.kind==='coffee-machine'&&item.equipment.width===undefined));
 
-function limits(cabinet:Cabinet){
-  if(!canResize(cabinet))return [cabinet.width,cabinet.width] as const;
+function limits(cabinet:Cabinet,lockedId?:string){
+  if(cabinet.id===lockedId||!canResize(cabinet))return [cabinet.width,cabinet.width] as const;
   const actualUnits=sections(cabinet);
   const capacity=actualUnits.some(item=>item.equipment?.kind==='coffee-machine')?445:230;
   const min=Math.max(capacity,Math.max(...actualUnits.map(item=>(item.doors??1)*180)),cabinet.width*.66);
   return [Math.min(cabinet.width,min),cabinet.width*1.42] as const;
 }
 
-function bounds(cabinets:readonly Cabinet[]){
+function bounds(cabinets:readonly Cabinet[],lockedId?:string){
   return cabinets.reduce(([lo,hi],cabinet)=>{
-    const [min,max]=limits(cabinet);return [lo+min,hi+max];
+    const [min,max]=limits(cabinet,lockedId);return [lo+min,hi+max];
   },[0,0]);
 }
 
-function fitLengths(cabinets:readonly Cabinet[],wanted:number){
+function fitLengths(cabinets:readonly Cabinet[],wanted:number,lockedId?:string){
   const delta=wanted-length(cabinets),direction=Math.sign(delta);
   if(Math.abs(delta)<.06)return [...cabinets];
   const capacities=cabinets.map(cabinet=>{
-    const [min,max]=limits(cabinet);
+    const [min,max]=limits(cabinet,lockedId);
     return direction>0?max-cabinet.width:cabinet.width-min;
   });
   const capacity=capacities.reduce((sum,value)=>sum+value,0);
@@ -38,6 +39,55 @@ function fitLengths(cabinets:readonly Cabinet[],wanted:number){
   const adjustable=capacities.indexOf(Math.max(...capacities));
   result[adjustable].width=mm(result[adjustable].width+wanted-length(result));
   return result;
+}
+
+function nearStartOfBank(tall:BankPlan,lower:BankPlan,total:number){
+  const inTall=rotateY([1,0,0],yawMatrix(tall.yaw));
+  const lowerMid=rotateY([(lower.length??0)/2,0,(lower.depth??0)/2],yawMatrix(lower.yaw))
+    .map((value,i)=>value+lower.origin[i]-tall.origin[i]);
+  const joined=lowerMid[0]*inTall[0]+lowerMid[2]*inTall[2];
+  return Math.abs(joined)<Math.abs(total-joined);
+}
+
+/** A physically observed open bay gets its own clear aperture below a short working upper door. */
+export function placeKitchenCornerNiche(row:KitchenRun,tall:BankPlan,lower:BankPlan,upper:BankPlan,niche:KitchenNichePosition){
+  const total=length(row.modules),fullHeight=tall.height??2250;
+  const base=mm((lower.height??900)+lower.origin[1]-tall.origin[1]+6);
+  const top=mm(fullHeight-niche.topBelowGlazing*(upper.height??450));
+  if(niche.widthFraction<.10||niche.widthFraction>.36||base<330||top-base<220||fullHeight-top<270)return;
+  let width=mm(total*niche.widthFraction);
+  const cornerClearance=(lower.depth??620)+16;
+  if(cornerClearance-width>0&&cornerClearance-width<=55)width=cornerClearance;
+  const possible=row.modules.filter(cabinet=>canResize(cabinet)&&sections(cabinet).every(section=>!section.equipment&&section.front!=='lift'));
+  let owner=possible.sort((a,b)=>Math.abs(a.width-width)-Math.abs(b.width-width))[0];
+  const ids=new Set(row.modules.map(cabinet=>cabinet.id));
+  const id=(label:string)=>{
+    let value=label;
+    for(let n=2;ids.has(value);n++)value=label+'-'+n;
+    ids.add(value);return value;
+  };
+  const retained=row.modules.filter(cabinet=>cabinet!==owner),rest=owner?mm(owner.width-width):0;
+  if(owner&&rest>=230){
+    retained.push({...owner,id:id('photo-niche-storage'),name:'Пенал с глухим хранением у ниши',kind:'doors',width:rest,
+      zones:undefined,doors:1,front:'slab',shelves:1});
+  }
+  let fitted=owner&&width>=316?fitLengths(retained,mm(total-width)):undefined;
+  if(!fitted){
+    // A topology observation can omit the opaque field beside an actually visible opening.
+    const support=Math.max(320,Math.ceil(((lower.depth??620)-width+90)/50)*50);
+    width=Math.max(330,mm((total+support)*niche.widthFraction/(1-niche.widthFraction)));
+    if(cornerClearance-width>0&&cornerClearance-width<=55)width=cornerClearance;
+    owner={id:id('photo-corner-niche'),name:'Пенал с видимой нишей',kind:'open',width};
+    fitted=[...row.modules,{id:id('photo-niche-storage'),name:'Глухое поле между нишей и приборами',kind:'doors',
+      width:support,doors:1,shelves:1,front:'slab'}];
+  }
+  const cabinet:Cabinet={...owner,kind:'open',width,height:fullHeight,doors:undefined,shelves:undefined,front:undefined,zones:[
+    {id:'corner-low',name:'Глухая зона под нишей',kind:'doors',height:base,doors:1,front:'slab',shelves:0},
+    {id:'corner-niche',name:'Открытая ниша у края пеналов',kind:'open',height:mm(top-base),shelves:0},
+    {id:'corner-upper',name:'Короткий верхний фасад над нишей',kind:'doors',height:mm(fullHeight-top),doors:1,front:'slab',shelves:1},
+  ]};
+  const near=nearStartOfBank(tall,lower,total);
+  return {row:{...row,modules:near?[cabinet,...fitted]:[...fitted,cabinet]},lockedId:cabinet.id};
 }
 
 function cornerAccessPenalty(cabinets:readonly Cabinet[],nearStart:boolean,cutoff:number,height:number){
@@ -55,7 +105,7 @@ function cornerAccessPenalty(cabinets:readonly Cabinet[],nearStart:boolean,cutof
 }
 
 /** Locate a physically identified pair without resizing its own cabinet or the other signed mechanisms. */
-export function kitchenApplianceStackPlacements(input:KitchenRun,tall:BankPlan,lower:BankPlan,fromCornerFraction:number):KitchenRun[] {
+export function kitchenApplianceStackPlacements(input:KitchenRun,tall:BankPlan,lower:BankPlan,fromCornerFraction:number,lockedId?:string):KitchenRun[] {
   const total=length(input.modules);
   if(!Number.isFinite(fromCornerFraction)||fromCornerFraction<.08||fromCornerFraction>.92||
     (tall.yaw-lower.yaw)%180===0||!lower.length||!lower.depth)return [];
@@ -65,16 +115,12 @@ export function kitchenApplianceStackPlacements(input:KitchenRun,tall:BankPlan,l
   });
   if(pairs.length!==1)return [];
   const [pair]=pairs,rest=input.modules.filter(cabinet=>cabinet!==pair);
-  const inTall=rotateY([1,0,0],yawMatrix(tall.yaw));
-  const lowerMid=rotateY([lower.length/2,0,lower.depth/2],yawMatrix(lower.yaw))
-    .map((value,i)=>value+lower.origin[i]-tall.origin[i]);
-  const joins=lowerMid[0]*inTall[0]+lowerMid[2]*inTall[2];
-  const nearStart=Math.abs(joins)<Math.abs(total-joins);
+  const nearStart=nearStartOfBank(tall,lower,total);
   const axis=nearStart?fromCornerFraction:1-fromCornerFraction;
   const glassFitting=30;
   const wanted=mm(glassFitting+axis*(total-2*glassFitting)-pair.width/2);
   const free=Math.max(180,lower.depth+28);
-  const storage=rest.flatMap((cabinet,i)=>canResize(cabinet)?[i]:[]);
+  const storage=rest.flatMap((cabinet,i)=>cabinet.id!==lockedId&&canResize(cabinet)?[i]:[]);
   const orders=[rest,...storage.flatMap(from=>{
     const retained=rest.filter((_,i)=>i!==from);
     return rest.flatMap((_,to)=>to===from?[]:[[...retained.slice(0,to),rest[from],...retained.slice(to)]]);
@@ -82,14 +128,15 @@ export function kitchenApplianceStackPlacements(input:KitchenRun,tall:BankPlan,l
   const candidates=new Map<string,{modules:Cabinet[];cost:number}>();
   for(const order of orders)for(let i=0;i<=order.length;i++){
     const originalBefore=order.slice(0,i),originalAfter=order.slice(i);
-    const [minBefore,maxBefore]=bounds(originalBefore),[minAfter,maxAfter]=bounds(originalAfter);
+    const [minBefore,maxBefore]=bounds(originalBefore,lockedId),[minAfter,maxAfter]=bounds(originalAfter,lockedId);
     const min=Math.max(minBefore,total-pair.width-maxAfter),max=Math.min(maxBefore,total-pair.width-minAfter);
     if(min>max+.051)continue;
     const reached=mm(Math.max(min,Math.min(max,wanted))),error=Math.abs(reached-wanted);
     if(error>(total-2*glassFitting)*.024)continue;
-    const before=fitLengths(originalBefore,reached),after=fitLengths(originalAfter,mm(total-reached-pair.width));
+    const before=fitLengths(originalBefore,reached,lockedId),after=fitLengths(originalAfter,mm(total-reached-pair.width),lockedId);
     if(!before||!after)continue;
     const result=[...before,pair,...after];
+    if(lockedId&&result[nearStart?0:result.length-1].id!==lockedId)continue;
     const widthCost=Math.abs(length(originalBefore)-reached)+Math.abs(length(originalAfter)-(total-reached-pair.width));
     const orderCost=Math.abs(input.modules.indexOf(pair)-i)*15+(order===rest?0:100);
     const risk=cornerAccessPenalty(result,nearStart,free,(lower.height??900)+lower.origin[1]-tall.origin[1]);

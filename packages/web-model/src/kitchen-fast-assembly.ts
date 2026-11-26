@@ -6,7 +6,7 @@ import { applyKitchenFrontRequirement, requiredKitchenFront, signedLowerKitchenE
 import { ordinaryDrawers, requiredDrawerCount, requiredPulloutColumnWidth, signedKitchenContents, signedShowcaseLighting } from './kitchen-requirements.js';
 import { installKitchenContents, reserveKitchenWaste } from './kitchen-contents.js';
 import { resolveKitchenCornerMotions } from './kitchen-corner-motions.js';
-import { kitchenApplianceStackPlacements, type KitchenStackPosition } from './kitchen-appliance-position.js';
+import { kitchenApplianceStackPlacements, placeKitchenCornerNiche, type KitchenStackPosition } from './kitchen-appliance-position.js';
 import { setKitchenIslandFace } from './kitchen-revision-fronts.js';
 import { kitchenSillChangeSchema, reviseKitchenSill } from './kitchen-revision-sill.js';
 import { rebuildBank } from './kitchen-revision-bank.js';
@@ -18,7 +18,7 @@ import { measureGlassMullions, type GlassQuad } from './kitchen-glazing-optics.j
 const moduleFields = { id:true,name:true,kind:true,height:true,doors:true,drawers:true,shelves:true,
   front:true,glass:true,finishes:true,lightingK:true,equipment:true,handle:true } as const;
 const simpleSection = kitchenModuleSchema.pick(moduleFields).extend({
-  equipment: kitchenModuleSchema.shape.equipment.unwrap().pick({kind:true,slideOut:true,width:true,height:true,surround:true}).optional(),
+  equipment: kitchenModuleSchema.shape.equipment.unwrap().pick({kind:true,slideOut:true,width:true,height:true,surround:true,faucet:true}).optional(),
 });
 const layoutModule = simpleSection.extend({
   width:kitchenModuleSchema.shape.width,
@@ -345,16 +345,40 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
   });
   const lowerIds=new Set(packet.layout.plans.filter(plan=>plan.kind==='lower').map(plan=>plan.id));
   const waste=reserveKitchenWaste(rows,lowerIds,contents.bins);
-  const byRun=new Map(rows.map(row=>[row.runId,row]));
-  const overview=placeKitchenPhotoOverview({...packet.layout,plans:packet.layout.plans.map(plan=>({
-    ...plan,length:byRun.get(plan.id)!.modules.reduce((sum,module)=>sum+module.width,0),
-  }))});
+  const span=(row:KitchenRun)=>row.modules.reduce((sum,module)=>sum+module.width,0);
+  const resolveOverview=()=>{
+    const byRun=new Map(rows.map(row=>[row.runId,row]));
+    return placeKitchenPhotoOverview({...packet.layout,plans:packet.layout.plans.map(plan=>({
+      ...plan,length:span(byRun.get(plan.id)!),
+    }))});
+  };
+  let overview=resolveOverview();
   let candidates=[rows];
   if(stackPosition){
-    const tall=overview.plans.find(plan=>plan.id===stackPosition.tallRunId&&plan.kind==='tall');
-    const lower=overview.plans.find(plan=>plan.id===stackPosition.lowerRunId&&plan.kind==='lower');
+    let tall=overview.plans.find(plan=>plan.id===stackPosition.tallRunId&&plan.kind==='tall');
+    let lower=overview.plans.find(plan=>plan.id===stackPosition.lowerRunId&&plan.kind==='lower');
     const index=rows.findIndex(row=>row.runId===stackPosition.tallRunId);
-    const aligned=tall&&lower&&index>=0?kitchenApplianceStackPlacements(rows[index],tall,lower,stackPosition.fromCornerFraction):[];
+    const upper=overview.plans.find(plan=>plan.kind==='upper'&&packet.layout.plans.some(source=>source.id===plan.id&&
+      source.placement.type==='above'&&source.placement.aboveRun===stackPosition.tallRunId));
+    const niche=stackPosition.niche&&tall&&lower&&upper&&index>=0&&
+      placeKitchenCornerNiche(rows[index],tall,lower,upper,stackPosition.niche);
+    if(stackPosition.niche&&!niche)invalid('У края пеналов не удалось сохранить свободную нишу под коротким верхним фасадом.');
+    if(niche&&upper&&Math.abs(span(niche.row)-span(rows[index]))>.051){
+      const crown=rows.find(row=>row.runId===upper.id)!;
+      const adjusted=span(niche.row),before=span(crown);
+      const widths=crown.modules.map(module=>Math.round((module.width-30*(crown.modules[0]===module||crown.modules.at(-1)===module?1:0))*
+        (adjusted-60)/(before-60)*10)/10);
+      widths[0]+=30;widths[widths.length-1]+=30;
+      widths[widths.length-1]=Math.round((widths[widths.length-1]+adjusted-widths.reduce((sum,width)=>sum+width,0))*10)/10;
+      crown.modules=crown.modules.map((module,i)=>({...module,width:widths[i]}));
+      rows[index]=niche.row;
+      overview=resolveOverview();
+      tall=overview.plans.find(plan=>plan.id===stackPosition.tallRunId);
+      lower=overview.plans.find(plan=>plan.id===stackPosition.lowerRunId);
+      overview.assumptions.push('Ширина пеналов на фото не подписана. В компоновке учтена видимая ниша с глухим полем рядом.');
+    }
+    const aligned=tall&&lower&&index>=0?kitchenApplianceStackPlacements(niche?niche.row:rows[index],tall,lower,
+      stackPosition.fromCornerFraction,niche?niche.lockedId:undefined):[];
     if(!aligned.length)invalid('Не удалось привязать пару встроенных приборов к видимой колонне без изменения согласованных размеров и рабочих проходов.');
     candidates=aligned.slice(0,4).map(row=>rows.map((item,i)=>i===index?row:item));
     overview.assumptions.push('Встроенная техника привязана к наблюдаемому месту относительно края пеналов у нижнего ряда. Габариты установки эскизные.');
@@ -365,7 +389,7 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
     invalid('В технической карточке обычных выдвижных ящиков — '+count+'. Карго, мусорный блок и лоток под технику не входят в это число.');
   const cargo=requiredPulloutColumnWidth(brief,notes);
   if(cargo!==undefined && !rows.some(row=>overview.plans.find(plan=>plan.id===row.runId)?.kind==='tall' &&
-    row.modules.some(module=>module.kind==='pullout'&&Math.abs(module.width-cargo)<.05)))
+    row.modules.some(module=>module.kind==='pullout'&&!module.zones&&!module.equipment&&Math.abs(module.width-cargo)<.05)))
     invalid('В ряду пеналов нет высокой выдвижной колонны шириной '+cargo+' мм.');
   const signedGlass=/стекл|glaz|glass/iu.test(written)&&/фасад|витрин|front/iu.test(written);
   if(signedGlass&&!flat.some(section=>section.front==='glass'))

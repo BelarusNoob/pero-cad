@@ -31,6 +31,24 @@ export function resolveRetry(input: WebTurnInput): WebTurnInput {
   return i === -1 ? input : { ...input, text: input.history[i].text, history: input.history.slice(0, i) };
 }
 
+/** An estimate approval supplies no different facts about the original source images. */
+export function isPureEstimateApproval(text:string) {
+  return /^(?:да[,. ]+)?(?:(?:оцени(?:те)?|прикинь(?:те)?|прими(?:те)?)\s+(?:ориентировочн\p{L}*\s+)?(?:габариты|размеры)|можно\s+оценить\s+(?:габариты|размеры))(?:\s+по\s+(?:тем\s+же\s+|имеющимся\s+)?(?:фото|фотографиям|снимкам|изображениям|референсам))?[.!?\s]*$/iu
+    .test(text.trim());
+}
+
+export function restoreKitchenEstimateRequest(input:WebTurnInput):WebTurnInput {
+  if(input.current||!isPureEstimateApproval(input.text)||input.history.at(-1)?.role!=='assistant'||!input.images.length||
+    input.images.some(image=>image.source==='current')||new Set(input.images.map(image=>image.sourceTurnId)).size!==1)return input;
+  for(let index=input.history.length-2;index>=0;index--){
+    const prior=input.history[index];
+    if(prior.role!=='user'||isPureEstimateApproval(prior.text))continue;
+    if(!describesKitchen(prior.text)||!explicitlyTargetedImages(prior.text,input.images.length).length)return input;
+    return {...input,text:prior.text,history:input.history.slice(0,index)};
+  }
+  return input;
+}
+
 type ReferenceImage = WebTurnInput['images'][number];
 type ReferenceSelection<T extends ReferenceImage> = Pick<WebTurnInput, 'text' | 'history'> & { images: readonly T[] };
 const referenceNoun = '(?:фото|фотограф|сним(?:ок|к)|скриншот|кадр|картинк|изображени|референс|reference|image|pic)\\p{L}*';

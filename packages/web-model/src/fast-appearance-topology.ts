@@ -363,6 +363,20 @@ function completeUpperRow(block:Block,p:TopologyRaster) {
     (near(face.bbox[1])||Math.abs(face.bbox[1]-block.bbox[1])<h(block.bbox)*.065)&&
     horizontalSeams(p,px(face.bbox,p),seed.y-height*.008,seed.y+height*.008).some(mark=>mark.strength>26));
   if(!matched.length)return;
+  // An approximate vision box can stop inside an otherwise uninterrupted upper leaf.
+  // Check both its proposed boundary and the common physical seam before adding another face.
+  for(const row of top) {
+    const upper=row.face;
+    if(near(upper.bbox[3]) || upper.kind==='open' || Math.abs(row.box[3]-seed.y)>height*.14 ||
+        /неподвиж|намертво|без\s+открыван/iu.test(upper.basis??'')) continue;
+    const owners=matched.filter(lower=>overlapX(lower.bbox,upper.bbox)>.85*Math.max(w(lower.bbox),w(upper.bbox)));
+    if(owners.length!==1) continue;
+    const corrected:Box=[upper.bbox[0],upper.bbox[1],upper.bbox[2],y];
+    const atOriginal=horizontalSeams(p,row.box,row.box[3]-height*.008,row.box[3]+height*.008);
+    if(atOriginal.some(mark=>mark.strength>=26) || !upperSlotFits(p,body,px(corrected,p),px(owners[0].bbox,p))) continue;
+    upper.bbox=corrected;
+    row.box=px(corrected,p);
+  }
   const finish=matched.find(face=>!!face.finish)?.finish;
   for(const face of matched){
     const [left,top,right,bottom]=face.bbox;

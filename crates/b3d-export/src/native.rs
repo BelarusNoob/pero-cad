@@ -897,7 +897,9 @@ fn camera(min: [f64; 3], max: [f64; 3]) -> Node {
         .into_iter()
         .map(|i| max[i] - min[i])
         .fold(0.0, f64::max);
-    let (pitch, yaw) = (18.0_f64, -28.0_f64);
+    // BAZIS ViewDirection points into the scene. Furniture fronts face -Z, so the
+    // initial camera must look towards +Z to expose drawer faces and their milling.
+    let (pitch, yaw) = (18.0_f64, 152.0_f64);
     let (sx, cx) = (pitch.to_radians() / 2.0).sin_cos();
     let (sy, cy) = (yaw.to_radians() / 2.0).sin_cos();
     obj(

@@ -7,7 +7,7 @@ import type { StepContext } from '../src/model-steps.js';
 import type { WebTurnInput } from '../src/planner.js';
 import {
   asksForInformation, describesKitchen, explicitlyTargetedImages, explicitSourceRoles, notesText, readSources, resolveRetry,
-  sourceImageContent, sourceImageIndices, userBrief, type SourceNote,
+  sourceImageContent, sourceImageIndices, restoreKitchenEstimateRequest, isPureEstimateApproval,userBrief, type SourceNote,
 } from '../src/reference-context.js';
 import { modelError } from '../src/spec.js';
 
@@ -24,6 +24,23 @@ const inputFor = (sessionId: string, input: Partial<WebTurnInput> = {}): WebTurn
   text: brief, current: null, history: [], images: [firstImage, secondImage], sessionId, ...input,
 });
 const user = (text: string) => ({ role: 'user' as const, text });
+
+it('повторно использует исходное назначение фото после разрешения оценить размеры, сохраняя дальнейшие точные поправки',()=>{
+  const original='Построй кухню. Изображение №2 — целевой вид.';
+  const input=inputFor('only-this-project',{text:'Оцени размеры по фото.',
+    images:[firstImage,{...secondImage,source:'project'}].map(image=>({...image,sourceTurnId:'original'})),
+    history:[user(original),{role:'assistant',text:'Уточните размеры или разрешите их оценить по фото.'}],
+  });
+  const effective=restoreKitchenEstimateRequest(input);
+  expect(effective.text).toBe(original);
+  expect(userBrief(effective)).toBe(original);
+  expect(effective.images).toBe(input.images);
+  const revised={...input,text:'Оцени размеры по фото, но сделай шесть ящиков.'};
+  expect(isPureEstimateApproval(revised.text)).toBe(false);
+  expect(restoreKitchenEstimateRequest(revised)).toBe(revised);
+  const upload={...input,images:[firstImage,secondImage]};
+  expect(restoreKitchenEstimateRequest(upload)).toBe(upload);
+});
 
 function received(request: ModelCall) {
   return (request.messages[1] as {

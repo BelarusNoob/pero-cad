@@ -1,7 +1,7 @@
 import { rotateY, yawMatrix } from '@bazis/geometry';
 import { replaceFixedDoors } from './kitchen-revision-bank.js';
 import { compileScene } from './scene.js';
-import type { Module, Scene, ScenePanel, Vec3, WebSpec } from './spec.js';
+import { material, type Module, type Scene, type ScenePanel, type Vec3, type WebSpec } from './spec.js';
 
 type Bounds = Pick<ScenePanel,'min'|'max'>;
 const overlap=(a:Bounds,b:Bounds,axis:number)=>Math.min(a.max[axis],b.max[axis])-Math.max(a.min[axis],b.min[axis]);
@@ -22,7 +22,7 @@ function fullyBlocked(leaf:ScenePanel,target:ReturnType<typeof allParts>[number]
     Math.min(Math.abs(blocker.max[2]-panel.min[2]),Math.abs(blocker.min[2]-panel.max[2]))<=1;
 }
 
-function splitCornerFronts(spec:WebSpec,scene:Scene,owner:Module,leaves:ScenePanel[],blocked:ReadonlySet<string>,level:number){
+function reshapeCornerFronts(spec:WebSpec,scene:Scene,owner:Module,leaves:ScenePanel[],blocked:ReadonlySet<string>,level?:number){
   const next=structuredClone(spec);
   const originalIds=new Set(next.panels.map(panel=>panel.id));
   replaceFixedDoors(next,[owner.id],scene);
@@ -31,10 +31,13 @@ function splitCornerFronts(spec:WebSpec,scene:Scene,owner:Module,leaves:ScenePan
     const leaf=leaves[i],hinge=scene.motions?.flatMap(motion=>motion.tracks).find(track=>
       track.type==='hinge'&&track.partIds.length===1&&track.partIds[0]===leaf.id);
     if(hinge?.type!=='hinge'||Math.abs(hinge.axis[1])<.999)return;
-    const wasBlocked=blocked.has(leaf.id),y=wasBlocked?level+2:leaf.min[1];
-    const movable=wasBlocked?{...panel,id:panel.id+'-upper',y,vSize:leaf.max[1]-y}:panel;
-    movable.role='front';movable.name=wasBlocked?`Верхний фасад · ${owner.name}`.slice(0,140):leaf.name;
-    if(wasBlocked){panel.vSize=level-2-panel.y;next.panels.push(movable);}
+    const needsWork=blocked.has(leaf.id);
+    if(needsWork&&level===undefined)continue;
+    const split=needsWork&&level!==undefined?level:undefined;
+    const y=split===undefined?leaf.min[1]:split+2;
+    const movable=split===undefined?panel:{...panel,id:panel.id+'-upper',y,vSize:leaf.max[1]-y};
+    movable.role='front';movable.name=split===undefined?leaf.name:`Верхний фасад · ${owner.name}`.slice(0,140);
+    if(split!==undefined){panel.vSize=split-2-panel.y;next.panels.push(movable);}
     (next.motions??=[]).push({id:movable.id,label:movable.name,kind:'door',base:0,
       tracks:[{...hinge,pivot:[hinge.pivot[0],y,hinge.pivot[2]],partIds:[movable.id+'/panel']}]});
   }
@@ -51,7 +54,9 @@ export function resolveKitchenCornerMotions(source:WebSpec) {
     const leaf=scene.panels.find(part=>part.id===warning.partId),target=allParts(scene).find(part=>part.id===warning.againstId);
     const motion=scene.motions?.find(item=>item.id===motionId);
     const leafOwner=spec.modules.find(module=>module.id===leaf?.moduleId);
-    const targetOwner=spec.modules.find(module=>module.id===target?.moduleId);
+    const shared=target&&spec.sharedRuns?.find(run=>run.id===target.moduleId);
+    const targetOwner=spec.modules.find(module=>module.id===target?.moduleId)??(shared&&spec.modules
+      .find(module=>shared.moduleIds.includes(module.id)&&module.kitchenRow?.kind==='lower'));
     const track=motion?.tracks[0];
     if(!leaf||!target||!leafOwner||!targetOwner||leaf.role!=='front'||leafOwner.kitchenRow?.kind!=='tall'||
       targetOwner.kitchenRow?.kind!=='lower'||(leafOwner.yaw-targetOwner.yaw)%180===0||
@@ -79,48 +84,71 @@ export function resolveKitchenCornerMotions(source:WebSpec) {
       }
       continue;
     }
+    const lowerIds=new Set(shared?.moduleIds??[targetOwner.id]);
+    const sameCorner=allParts(scene).filter(part=>part.moduleId&&lowerIds.has(part.moduleId)&&
+      ['side-l','side-r','front','handle','countertop'].includes(part.role??''));
+    const unusedLowerLeaf=(part:ScenePanel,at:number)=>{
+      if(at>=.075||part.max[1]-(targetOwner.y+targetOwner.height)>145||!['side-l','side-r'].includes(target.role??''))return false;
+      const plane=localBounds(part,leafOwner),span=plane.max[0]-plane.min[0];
+      if(overlap(plane,blocker,0)<.26*span||overlap(plane,blocker,1)<(plane.max[1]-plane.min[1])*.77)return false;
+      const adjoining=sameCorner.filter(other=>overlap(part,other,1)>.2).map(other=>localBounds(other,leafOwner));
+      if(!adjoining.length)return false;
+      const left=blocker.min[0]<plane.min[0];
+      const remaining=left?plane.max[0]-Math.max(...adjoining.map(other=>other.max[0])):
+        Math.min(...adjoining.map(other=>other.min[0]))-plane.min[0];
+      return remaining-2*material(leafOwner.boardMaterial).thickness<190;
+    };
     const leaves=scene.panels.filter(part=>part.moduleId===leafOwner.id&&part.role==='front');
-    const blockedReturn=leaves.length===leafOwner.doors&&leaves.every(part=>{
+    const blockedReturn=leaves.filter(part=>{
       const hit=scene.motionWarnings?.find(item=>item.partId===part.id);
       const obstacle=hit&&allParts(scene).find(item=>item.id===hit.againstId);
-      return hit&&obstacle?.moduleId===targetOwner.id&&!part.milling?.length&&!part.holes.length&&fullyBlocked(part,obstacle,leafOwner,hit.at);
+      return hit&&obstacle?.moduleId===targetOwner.id&&!part.milling?.length&&!part.holes.length&&
+        (fullyBlocked(part,obstacle,leafOwner,hit.at)||unusedLowerLeaf(part,hit.at));
     });
-    if(blockedReturn){
-      const candidate=structuredClone(spec);
-      replaceFixedDoors(candidate,[leafOwner.id],scene);
-      if(accept(candidate))notes.push(`«${leafOwner.name}» за стыком рядов закрыт неподвижной панелью. Соседний нижний шкаф перекрывает её ход.`);
+    if(blockedReturn.some(part=>part.id===leaf.id)&&leaves.length===leafOwner.doors){
+      const candidate=reshapeCornerFronts(spec,scene,leafOwner,leaves,new Set(blockedReturn.map(part=>part.id)));
+      if(candidate&&accept(candidate))notes.push(`Неиспользуемая часть «${leafOwner.name}» за стыком рядов закрыта неподвижной панелью.`);
       continue;
     }
     const cut=targetOwner.y+targetOwner.height;
+    const sideBlockers=allParts(scene).filter(part=>part.moduleId&&lowerIds.has(part.moduleId)&&['side-l','side-r'].includes(part.role??''));
     const split=leaves.filter(part=>{
       const hit=scene.motionWarnings?.find(item=>item.partId===part.id&&item.againstId===warning.againstId);
       const physical=localBounds(part,leafOwner),span=physical.max[0]-physical.min[0];
-      return hit&&hit.at<.105&&['side-l','side-r'].includes(target.role??'')&&overlap(physical,blocker,0)>Math.max(10,span*.10)&&
-        part.min[1]+270<cut&&part.max[1]-cut>250&&!part.milling?.length&&!part.bend&&!part.holes.length&&
-        Math.abs(blocker.max[2]-physical.min[2])<=1;
+      const closeSide=sideBlockers.some(side=>{
+        const contact=localBounds(side,leafOwner);
+        return overlap(physical,contact,0)>Math.max(5,span*.025)&&Math.abs(contact.max[2]-physical.min[2])<=1;
+      });
+      return hit&&hit.at<.105&&closeSide&&part.min[1]+270<cut&&part.max[1]-cut>250&&
+        !part.milling?.length&&!part.bend&&!part.holes.length;
     });
     if(split.some(part=>part.id===leaf.id)&&leaves.length===leafOwner.doors){
-      const candidate=splitCornerFronts(spec,scene,leafOwner,leaves,new Set(split.map(part=>part.id)),cut);
+      const candidate=reshapeCornerFronts(spec,scene,leafOwner,leaves,new Set(split.map(part=>part.id)),cut);
       if(candidate&&accept(candidate))notes.push(`Нижняя часть «${leafOwner.name}» за примыканием — глухой возврат. Выше соседней столешницы сохранены открывающиеся створки.`);
       continue;
     }
-    if(leafOwner.doors!==1||width<180)continue;
+    const index=Number(/\/door-(\d+)$/u.exec(leaf.id)?.[1]);
+    if(!Number.isInteger(index)||index>=leafOwner.doors||width<180)continue;
     const naturalHand=localBounds({min:track.pivot,max:track.pivot},leafOwner).min[0]<=closed.min[0]+1?'left':'right';
     const hand=naturalHand==='left'?'right':'left';
     const turned=structuredClone(spec);
-    turned.modules.find(module=>module.id===leafOwner.id)!.hingeSides=[hand];
+    const setHand=(next:'left'|'right')=>{
+      const changed=turned.modules.find(module=>module.id===leafOwner.id)!;
+      changed.hingeSides=Array.from({length:changed.doors},(_,i)=>i===index?next:i%2?'right':'left');
+    };
+    setHand(hand);
     if(accept(turned)){
       notes.push(`Для фасада «${leafOwner.name}» выбрана сторона петель со свободным ходом ${Math.abs(track.angleDegrees)}°.`);
       continue;
     }
-    const near=allParts(scene).filter(part=>part.moduleId===targetOwner.id&&overlap(leaf,part,1)>.2&&
-      ['side-l','side-r','front','handle','countertop','back'].includes(part.role??'')).map(part=>localBounds(part,leafOwner));
+    const near=[target,...allParts(scene).filter(part=>part.moduleId&&lowerIds.has(part.moduleId)&&overlap(leaf,part,1)>.2&&
+      ['side-l','side-r','front','handle','countertop','back'].includes(part.role??''))].map(part=>localBounds(part,leafOwner));
     if(!near.length)continue;
     const left=(blocker.min[0]+blocker.max[0])/2<(closed.min[0]+closed.max[0])/2;
     const clearance=left?Math.max(...near.map(part=>part.max[0]))+4-closed.min[0]:
       closed.max[0]-Math.min(...near.map(part=>part.min[0]))+4;
     if(clearance<2||clearance>Math.min(48,width*.085))continue;
-    turned.modules.find(module=>module.id===leafOwner.id)!.hingeSides=[left?'right':'left'];
+    setHand(left?'right':'left');
     const adjusted=Math.round((width-clearance)*10)/10;
     const positiveWidth=leafOwner.yaw===0||leafOwner.yaw===270;
     (turned.objectEdits??=[]).push({action:'resizePanel',target:{kind:'part',id:leaf.id},

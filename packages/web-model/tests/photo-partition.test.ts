@@ -437,6 +437,26 @@ describe('Реечная перегородка из подтверждённы�
     expect(signed.get('slatWidth')).toMatchObject({valueMm:45,source:'user'});
   });
 
+  it('связывает ширину и шаг с масштабом того же полного крупного плана', () => {
+    const p=observed();
+    p.overview={...p.overview,pose:'front',framing:'full'};
+    p.anchors=[{...p.anchors![0],plane:'coplanar',relation:'adjacent',basis:'Нижняя часть дверного полотна за диваном.',
+      span:{from:[180,240],to:[180,950],axis:'height',projection:'front-parallel',source:'typical',valueMm:2100}}];
+    p.anchors.push({id:'self-height',kind:'panel',image:1,plane:'coplanar',relation:'on-product',label:'Высота перегородки',
+      basis:'Предположение по двери на заднем плане.',
+      span:{from:[510,70],to:[510,1030],axis:'height',projection:'front-parallel',source:'typical',valueMm:3300}});
+    p.partition.pixelPattern={image:2,visibleSlats:3,visibleBeadColumns:2,visibleBeads:[18,18],
+      heightPx:1000,pitchPx:70,slatWidthPx:15,beadDiameterPx:20,bandCentresPx:[30,66,136,170,206],
+      completeHeight:true,clippedWidth:true};
+    const preliminary=fields(proposeSlatPartitionDimensions(p,solveOptions()));
+    expect(preliminary.get('height')).toMatchObject({valueMm:2600,source:'assumed'});
+    expect(preliminary.get('width')).toMatchObject({valueMm:505,scale:{anchorId:'height'}});
+    expect(preliminary.get('slatPitch')?.valueMm).toBeCloseTo(183,0);
+    const exact=fields(proposeSlatPartitionDimensions(p,solveOptions('Ширина 640 мм. Высота 3000 мм.')));
+    expect(exact.get('width')).toMatchObject({valueMm:640,source:'user'});
+    expect(exact.get('height')).toMatchObject({valueMm:3000,source:'user'});
+  });
+
   it('отклоняет несовместимые подтверждённые размеры до экспорта вместо подгонки', () => {
     const group = confirmed();
     group[0].dimensions.find(item => item.id === 'depth')!.valueMm = 30;

@@ -8,7 +8,7 @@ import { child, exportB3dForTest, hasB3dExporter } from './b3d-test-helper.js';
 const opening = { x: 170, z: 120, width: 560, depth: 400, radius: 10 };
 
 function fixture(yaw: 0 | 90, options: {
-  kind?: 'sink' | 'cooktop'; width?: number; depth?: number; height?: number; radius?: number; shelves?: number; drawers?: number;
+  kind?: 'sink' | 'cooktop'; width?: number; depth?: number; height?: number; radius?: number; shelves?: number; drawers?: number; faucet?:boolean;
 } = {}) {
   const { kind = 'sink', width = 560, depth = 400, height = kind === 'sink' ? 220 : 55,
     radius = opening.radius, shelves, drawers } = options;
@@ -17,7 +17,7 @@ function fixture(yaw: 0 | 90, options: {
       length: 900, depth: 620, height: 720 },
   ] }, [{ runId: 'base', plinth: 100, worktop: { materialId: 'worktop-quartz-light-20', thickness: 20 }, modules: [
     { id: 'device', name: 'Монтажная тумба', kind: kind === 'sink' ? 'sink' : 'doors', width: 900, shelves, drawers,
-      equipment: { kind, width, depth, height, cutout: { ...opening, radius } } },
+      equipment: { kind, width, depth, height, cutout: { ...opening, radius },...(options.faucet&&{faucet:'arched-dark'}) } },
   ] }]);
 }
 
@@ -46,6 +46,19 @@ function expectGltfMeshes(glb: Buffer, parts: Solid[]) {
 }
 
 describe('Монтаж мойки и варочной панели', () => {
+  it.each([0,90] as const)('ставит наблюдаемый смеситель на столешницу с изливом над той же чашей при yaw %d',yaw=>{
+    const {spec}=fixture(yaw,{faucet:true});
+    const {scene,glb}=compileWebModel(spec);
+    const tap=scene.solids!.find(part=>part.role==='kitchen-faucet')!;
+    const bowl=scene.solids!.find(part=>part.id.endsWith('-walls/solid'))!;
+    expect(tap.groupId).toBe(bowl.groupId);
+    expect(tap.min[1]).toBeCloseTo(720,5);
+    expect(tap.max[1]-tap.min[1]).toBeCloseTo(278,5);
+    expect(extrusion(tap).contours[0].filter(segment=>segment.type==='arc')).toHaveLength(2);
+    for(const axis of [0,2])expect(Math.min(tap.max[axis],bowl.max[axis])-Math.max(tap.min[axis],bowl.min[axis])).toBeGreaterThan(9);
+    expectGltfMeshes(glb,[tap]);
+  });
+
   it.each([0, 90] as const)('сохраняет вырез, стенки и дно мойки заподлицо при yaw %d', yaw => {
     const { spec, text } = fixture(yaw, { shelves: 1 });
     const { scene, glb } = compileWebModel(spec);

@@ -10,6 +10,7 @@ import { compileScene } from '../src/scene.js';
 import { estimateScene } from '../src/estimate.js';
 import { makeGlb } from '../src/glb.js';
 import { reviewBuiltArtifact } from '../src/review-built-artifact.js';
+import { isConfirmedShowcaseReminder } from '../src/kitchen-review-facts.js';
 import type { SourceNote } from '../src/reference-context.js';
 
 const notes:SourceNote[]=[{image:3,role:'specification',subject:'Кухня',layout:[],measured:[],uncertainty:[],
@@ -111,6 +112,9 @@ describe('единая параметрическая схема кухни по
       .toEqual([module]);
     expect(()=>kitchenPhotoObservationSchema.parse(decodeKitchenObservationLists({name:'Кухня',rows:JSON.stringify([{...row,kind:'appliance'}])})))
       .toThrow('Invalid enum value');
+    const tower={id:'ovens',name:'Встроенная техника',kind:'appliance',equipment:[{kind:'oven'},{kind:'microwave'}]};
+    const decoded=kitchenPhotoObservationSchema.parse(decodeKitchenObservationLists({name:'Кухня',rows:[{...row,kind:'tall',modules:[tower]}]}));
+    expect(decoded.rows[0].modules[0].zones?.map(zone=>zone.equipment?.kind)).toEqual(['oven','microwave']);
   });
   it('строит каждое наблюдаемое видимое поле и сохраняет технику и движение',()=>{
     const source=kitchenFastAssemblySchema.parse(raw());
@@ -229,6 +233,32 @@ describe('единая параметрическая схема кухни по
     const signed=assembleKitchenObservation(observed,'Карго слева.',declared);
     expect(signed.runs.find(row=>row.runId==='wall')?.modules[0].id).toEqual('cargo');
   });
+  it('в высокой колонне оставляет подъёмный фасад в короткой верхней зоне при неизвестной высоте полотна',()=>{
+    const source=kitchenPhotoObservationSchema.parse({name:'Пеналы',rows:[
+      {id:'wall',name:'Пеналы',kind:'tall',placement:{type:'wall',wall:'back'},modules:[
+        {id:'cl',name:'Пенал с подъёмным фасадом',kind:'doors',front:'lift'},
+      ]},
+    ]});
+    const result=assembleKitchenObservation(source,'Пенал с подъёмным фасадом.',[]);
+    const sections=result.runs[0].modules[0].zones;
+    expect(sections?.map(section=>section.front)).toEqual(['slab','lift']);
+    expect(sections?.[1].height).toBeLessThan(600);
+    expect(sections?.reduce((sum,section)=>sum+section.height,0)).toBe(2400);
+  });
+  it('добавляет отдельную предусмотренную ТЗ кофейную нишу, когда распознавание оставило только колонны техники',()=>{
+    const source=kitchenPhotoObservationSchema.parse({name:'Пеналы',rows:[
+      {id:'wall',name:'Пеналы',kind:'tall',placement:{type:'wall',wall:'back'},modules:[
+        {id:'cl',name:'Духовой шкаф',kind:'appliance',equipment:{kind:'oven'}},
+        {id:'cargo',name:'Высокая выдвижная колонна',kind:'pullout'},
+      ]},
+    ]});
+    const result=assembleKitchenObservation(source,'Пеналы.',[{...notes[0],requirements:notes[0].requirements.slice(1)}]);
+    const tall=result.runs[0];
+    expect(tall.modules.find(module=>module.id==='cl')?.equipment?.kind).toBe('oven');
+    expect(tall.modules.find(module=>module.id==='cargo')?.width).toBe(350);
+    expect(tall.modules.find(module=>module.id==='signed-coffee')?.zones?.some(zone=>
+      zone.equipment?.kind==='coffee-machine'&&zone.equipment.slideOut)).toBe(true);
+  });
   it('засчитывает измеренные части только на готовом GLB с теми же исходниками и оставляет нетронутый результат',async()=>{
     const packet=kitchenFastAssemblySchema.parse(raw());
     const low=packet.runs.find(row=>row.runId==='low')!;
@@ -255,6 +285,18 @@ describe('единая параметрическая схема кухни по
     await expect(reviewBuiltArtifact({...input,images:[{...images[0],data:images[1].data},images[1]]},proposal,scene,glb,options))
       .rejects.toMatchObject({code:'MODEL_INVALID'});
     await expect(reviewBuiltArtifact(input,proposal,scene,Buffer.alloc(32),options)).rejects.toThrow();
+  });
+  it('решает напоминание о тёплом отражении проверкой реального стекла, рамы и LED, сохраняя геометрические замечания',()=>{
+    const source=[{...notes[0],requirements:[...notes[0].requirements,'Верхние фасады пеналов','Стекло графит в алюминиевой раме','Подсветка LED 3000 K']}];
+    const {built,overview}=fitFastKitchenPacket(kitchenFastAssemblySchema.parse(raw()),'',source);
+    const scene=compileScene(built.spec);
+    const check={runId:'upper',scope:'row' as const,instruction:'Витрины: на фото стекло тёплое/янтарное из-за подсветки — сохранить подписанное графитовое стекло 6 мм в алюминиевой раме, не менять тип'};
+    expect(isConfirmedShowcaseReminder(check,overview,built.spec,scene,'',source)).toBe(true);
+    const mixed={...check,instruction:check.instruction+' Но число створок нужно исправить.'};
+    expect(isConfirmedShowcaseReminder(mixed,overview,built.spec,scene,'',source)).toBe(false);
+    const wrong=structuredClone(scene);
+    wrong.solids!.find(part=>part.role==='lighting')!.name='Рассеиватель LED 4500 K';
+    expect(isConfirmedShowcaseReminder(check,overview,built.spec,wrong,'',source)).toBe(false);
   });
   it('после двух неконвергентных чтений просит уточнение вместо старого многоэтапного построения',async()=>{
     const selected=[];

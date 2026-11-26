@@ -222,6 +222,36 @@ function paneCount(raster:Raster,quad:GlassQuad) {
   return seams.slice(1).map((end,i)=>end-seams[i]);
 }
 
+function cornerNiche(raster:Raster,quad:GlassQuad){
+  const [tl,tr,br,bl]=quad,width=tr[0]-tl[0];
+  const candidates:{side:'left'|'right';widthFraction:number;topBelowGlazing:number;score:number}[]=[];
+  for(const side of ['left','right'] as const){
+    const from=side==='left'?tl[0]:tr[0],direction=side==='left'?1:-1;
+    const base=side==='left'?bl[1]:br[1],rise=side==='left'?bl[1]-tl[1]:br[1]-tr[1];
+    const at=(u:number,y:number)=>pixel(raster,from+direction*u*width,y)??0;
+    for(let end=.13;end<=.30;end+=.004)for(let y=Math.ceil(base+.8*rise);y<base+2.14*rise;y++){
+      let transition=0,cut=0;
+      for(let k=0;k<9;k++){
+        const u=.035+(end-.055)*k/8,above=at(u,y-5),below=at(u,y+4);
+        if(above-below>24&&below<122){transition+=above-below;cut++;}
+      }
+      if(cut<7)continue;
+      let jamb=0,contrast=0;
+      for(let k=0;k<24;k++){
+        const v=y+3+k*rise*.035;
+        const rim=at(end,v),outer=at(end+.018,v);
+        if(outer-rim>38&&outer>115){jamb++;contrast+=Math.min(105,outer-rim);}
+      }
+      if(jamb<15)continue;
+      const g=(bl[1]-tl[1])/(br[1]-tr[1])-1;
+      const fraction=side==='left'?end/(1+g*(1-end)):1-(1-end)/(1+g*end);
+      candidates.push({side,widthFraction:fraction,topBelowGlazing:(y-base)/rise,score:transition/9+contrast/24});
+    }
+  }
+  const best=candidates.sort((a,b)=>b.score-a.score)[0];
+  return best&&candidates.every(candidate=>candidate.side===best.side||candidate.score<best.score*.78)?best:undefined;
+}
+
 /** Recover the enclosing glazing plane and, when visible, the upper compact appliance and the oven beneath it. */
 export async function readKitchenPhotoStructure(image:Buffer,hint?:GlassQuad){
   const {data,info:{width,height,channels}}=await sharp(image,{limitInputPixels:12_000_000}).rotate()
@@ -234,5 +264,5 @@ export async function readKitchenPhotoStructure(image:Buffer,hint?:GlassQuad){
   if(!best)return;
   const ratios=paneCount(raster,best.bounds);
   return {glazing:best.bounds.map(([x,y])=>[x*1000/width,y*1000/height]) as unknown as GlassQuad,
-    panes:ratios?.length,ratios,stack:darkStack(raster,best.bounds)};
+    panes:ratios?.length,ratios,stack:darkStack(raster,best.bounds),niche:cornerNiche(raster,best.bounds)};
 }

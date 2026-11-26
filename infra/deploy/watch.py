@@ -436,6 +436,16 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
             check(photo_ok(projected) and projected.get("sourceSha256") in hashes and hex_hash(case.get("frozenProjectionSha256")) and
                   projected.get("fixtureSha256") == case["frozenProjectionSha256"],
                   f"Source projection differs for {key}.")
+            if case.get("finishScan"):
+                finish = projected.get("finish") or {}
+                expected_lines = [(axis, point) for axis in ("x", "y") for point in case["finishScan"][axis]]
+                lines = finish.get("lines") or []
+                check(finish.get("pass") is True and finish.get("sourceSha256") == projected["sourceSha256"]
+                      and finish.get("glbSha256") == physical.get("glbSha256")
+                      and len(finish.get("palette") or []) == len(case["finishScan"]["swatches"])
+                      and [(line.get("axis"), line.get("cross")) for line in lines] == expected_lines
+                      and all(line.get("pass") is True and fraction(line.get("boundaryFraction"), 0, .01) for line in lines),
+                      f"Visible material bands do not match the source drawing for {key}.")
         if case.get("visibleProof"):
             visible = physical.get("visible") or {}
             kind = visible.get("kind")

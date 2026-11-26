@@ -46,6 +46,7 @@ import {
   sourceImageContent,
   sourceImageIndices,
   resolveRetry,
+  restoreKitchenEstimateRequest,
   type SourceNote,
 } from './reference-context.js';
 import { planKitchen } from './kitchen-generation.js';
@@ -672,7 +673,7 @@ export async function planWebTurn(requested: WebTurnInput): Promise<WebTurnResul
 }
 
 async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, pendingEdit?: string): Promise<WebTurnResult> {
-  const resolved=resolveRetry(requested);
+  const resolved=resolveRetry(restoreKitchenEstimateRequest(requested));
   const resuming=resolved!==requested || requested.resume === true;
   const replacement=resolved.current && !asksForInformation(resolved.text) && !generalEditRequest(resolved.text,resolved.current);
   const input: WebTurnInput=continuingObjectEdit ? requested : resolved.current

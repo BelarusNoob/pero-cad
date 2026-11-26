@@ -39,6 +39,13 @@ fn editable_panel_uses_native_10_13_fields() {
     assert_eq!(header.int("Version"), Some(13));
     assert_eq!(doc.int("VersionMajor"), Some(10));
     assert_eq!(doc.int("VersionMinor"), Some(13));
+    let camera = doc.get("Camera").unwrap();
+    let pitch = camera.f64("AngleX").unwrap().to_radians();
+    let yaw = camera.f64("AngleY").unwrap().to_radians();
+    assert!(
+        -yaw.cos() * pitch.cos() > 0.8,
+        "inherited native view must look toward the front panels"
+    );
     assert!(doc.get("Estimate").is_some());
     assert!(doc.get("AppVersion").is_none());
     assert_eq!(doc.get("ModelParams").unwrap().str("Name"), Some("Model"));

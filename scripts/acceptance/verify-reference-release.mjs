@@ -10,6 +10,7 @@ import { verifyReferenceEvidence, verifyScopedEdit } from './reference-evidence.
 import { verifyVisibleFeatureProof } from './visible-feature-proof.mjs';
 import { verifyOpenShelfFace } from './verify-open-shelf-face.mjs';
 import { verifyCabinetStereo } from './verify-cabinet-stereo.mjs';
+import { verifyElevationFinish } from './verify-elevation-finish.mjs';
 
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const hex = /^[a-f0-9]{64}$/u;
@@ -128,7 +129,9 @@ async function inspectCase(fixture, run, sources, output) {
         const calibration = readJson(await signedFile(sources, fixture.frozenProjection, fixture.frozenProjectionSha256));
         const source = sourcesByHash.get(calibration.imageSha256);
         assert(source, 'The projection does not refer to an original attachment.');
-        return { ...verifyPhotoProjection(glb, calibration, source, scene), sourceSha256: calibration.imageSha256,
+        const projection = verifyPhotoProjection(glb, calibration, source, scene);
+        const finish = fixture.finishScan && await verifyElevationFinish({ source, glb, calibration, scan: fixture.finishScan });
+        return { ...projection, ...(finish && { finish, pass: projection.pass && finish.pass }), sourceSha256: calibration.imageSha256,
           fixtureSha256: fixture.frozenProjectionSha256 };
       });
       if (fixture.visibleProof) capture.visible = await check(errors, 'independent visible features', async () => {

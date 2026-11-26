@@ -32,13 +32,20 @@ function shelf(objectEdits: ReturnType<typeof edge>[]) {
 
 describe('Кромка и исходная закупочная позиция', () => {
   it('сохраняет прежние позиции 1 мм и регистрирует отдельные позиции 2 мм', () => {
-    expect(materialOptions().filter((item) => item.kind === 'edge').map(({ id, thickness }) => [id, thickness]))
+    expect(materialOptions().filter((item) => item.kind === 'edge' && item.id !== 'edge-graphite-sketch').map(({ id, thickness }) => [id, thickness]))
       .toEqual([['edge-beige-matte-preview', 1], ['edge-wood-light-preview', 1], ['edge-oak-pale', 1],
         ['edge-oak', 1], ['edge-white', 1], ['edge-oak-2', 2], ['edge-white-2', 2]]);
     expect(resolveEdgeMaterial('edge-oak', 2)).toMatchObject({
       id: 'edge-oak-2', name: 'Кромка ABS Дуб 2 мм', thickness: 2, unit: 'м',
     });
     expect(resolveEdgeMaterial('edge-white-2', 1)).toEqual(material('edge-white'));
+  });
+
+  it('учитывает графитовую кромку эскиза отдельно без заимствования цены дуба', () => {
+    const id='edge-graphite-sketch';
+    expect(resolveEdgeMaterial(id,1)).toMatchObject({id,kind:'edge',thickness:1,unit:'м',appearanceEstimate:true});
+    const compiled=compileWebModel(shelf([edge('bottom',id,1)]),rates);
+    expect(compiled.estimate.groups[1].items).toMatchObject([{id,quantity:.5,amount:null,unitPrice:null}]);
   });
 
   it('использует фактический Mat в сцене, GLB и смете прежней спецификации, сохраняя старые команды', () => {

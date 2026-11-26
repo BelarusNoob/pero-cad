@@ -46,6 +46,7 @@ import { readRenderedKitchen } from './kitchen-render-frontage.js';
 import { readKitchenPhotoStructure } from './kitchen-photo-structure.js';
 import { verifyMeasuredKitchen, type KitchenPhotoEvidence } from './kitchen-photo-check.js';
 import type { KitchenStackPosition } from './kitchen-appliance-position.js';
+import { isConfirmedShowcaseReminder } from './kitchen-review-facts.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import {
   requiredDrawerCount,
@@ -769,6 +770,8 @@ export async function planKitchen(
     const drawn=alternate.length===1&&drawerCount!==undefined?
       await readRenderedKitchen(Buffer.from(input.images[alternate[0]-1].data,'base64'),drawerCount):undefined;
     const drawnFrontage=drawn?.fields;
+    const measuredTarget=drawn&&targetIds.length===1?
+      await readKitchenPhotoStructure(Buffer.from(input.images[targetIds[0]-1].data,'base64')):undefined;
     const applyDrawnTopology=(value:Parameters<typeof assembleKitchenObservation>[0])=>
       drawn?reconcileDrawnKitchen(value,drawn,userText,notes,alternate[0]):value;
     const compileObservation=(value:Parameters<typeof assembleKitchenObservation>[0])=>{
@@ -821,6 +824,7 @@ export async function planKitchen(
       const readWidths=(value: ReturnType<typeof assembleKitchenObservation>)=>
         refineKitchenGlazing(value,targetBytes,signedGlassCount,verifiedPanes,alternateGlazing);
       let calibrated=compileObservation(observed),packet=calibrated.packet;
+      const mutableQuad=(quad:GlassQuad)=>quad.map(point=>[...point]) as [[number,number],[number,number],[number,number],[number,number]];
       const applyDrawnIsland=(value:typeof packet)=>{
         if(!drawn?.island)return false;
         const plans=value.layout.plans.filter(plan=>plan.kind==='island');
@@ -835,13 +839,19 @@ export async function planKitchen(
         return cooktop;
       };
       const proveTarget=async(value:typeof packet):Promise<typeof packet>=>{
+        const complete=measuredTarget?.panes&&measuredTarget.stack;
+        const banks=value.layout.plans.filter(plan=>plan.kind==='upper'&&plan.placement.type==='above'&&
+          value.runs.find(run=>run.runId===plan.id)?.modules.every(module=>module.front==='glass'&&!module.zones));
+        if(measuredTarget&&complete&&banks.length===1)value.glazing=[{runId:banks[0].id,image:targetIds[0],
+          quad:mutableQuad(measuredTarget.glazing)}];
         const glazed=[];
         for(const view of value.glazing??[]){
           const image=targetBytes.get(view.image);
           const glass=value.layout.plans.find(plan=>plan.id===view.runId&&plan.kind==='upper');
-          const proof=image&&glass?await readKitchenPhotoStructure(image,view.quad):undefined;
+          const proof=complete&&banks.length===1&&view.runId===banks[0].id?measuredTarget:
+            image&&glass?await readKitchenPhotoStructure(image,view.quad):undefined;
           if(!proof||!glass){glazed.push(view);continue;}
-          glazed.push({...view,quad:[...proof.glazing.map(point=>[...point])] as typeof view.quad});
+          glazed.push({...view,quad:mutableQuad(proof.glazing)});
           if(proof.panes)verifiedPanes.set(view.runId,proof.panes);
           if(proof.stack&&glass.placement.type==='above'){
             const fixed=completeObservedKitchenPlacement(observed,{stack:{
@@ -851,7 +861,8 @@ export async function planKitchen(
               const next=compileObservation(fixed);
               fitFastKitchenPacket(next.packet,userText,notes);
               if(drawn?.corner&&next.lowerId)stackPosition={tallRunId:glass.placement.aboveRun,lowerRunId:next.lowerId,
-                fromCornerFraction:drawn.corner==='left'?proof.stack.fraction:1-proof.stack.fraction};
+                fromCornerFraction:drawn.corner==='left'?proof.stack.fraction:1-proof.stack.fraction,
+                ...(proof.niche?.side===drawn.corner&&{niche:{widthFraction:proof.niche.widthFraction,topBelowGlazing:proof.niche.topBelowGlazing}})};
               observed=fixed;calibrated=next;value=next.packet;verifiedStack=glass.placement.aboveRun;
             }catch(error){
               if(!(error instanceof z.ZodError)&&!(error instanceof Error&&'code' in error&&error.code==='MODEL_INVALID'))throw error;
@@ -876,7 +887,7 @@ export async function planKitchen(
           .some(item=>item.equipment?.kind==='cooktop'))).map(row=>row.id);
       const lowerRuns=alternate.length&&!calibrated.fields&&drawerCount!==undefined?
         packet.layout.plans.filter(row=>row.kind==='lower').map(row=>row.id):[];
-      const stackRuns=packet.layout.plans.filter(row=>row.kind==='tall'&&packet.runs.find(run=>run.runId===row.id)
+      const stackRuns=stackPosition?[]:packet.layout.plans.filter(row=>row.kind==='tall'&&packet.runs.find(run=>run.runId===row.id)
         ?.modules.some(module=>(module.zones??[module]).some(item=>item.equipment?.kind==='oven'))).map(row=>row.id);
       if(needsGlazing||idsForIsland.length||islandsWithoutHob.length||shortIslands.length||lowerRuns.length||stackRuns.length){
         ctx.report?.({stage:'reference',title:'Считываю переплёты и видимую сторону острова'});
@@ -957,7 +968,7 @@ export async function planKitchen(
           if(needsGlazing&&hint.glazing?.length){
             packet.glazing=hint.glazing.map(view=>({...view,
               image:targetIds.length===1&&view.image===1?targetIds[0]:view.image}));
-          }else for(const view of hint.glazing??[]){
+          }else if(!measuredTarget?.panes)for(const view of hint.glazing??[]){
             const imageId=targetIds.length===1&&view.image===1?targetIds[0]:view.image;
             const bytes=targetBytes.get(imageId);
             if(!bytes||!verifiedPanes.has(view.runId))continue;
@@ -1263,7 +1274,11 @@ export async function planKitchen(
       return verdict;
     });
     const checks = [...new Map(verdicts.flatMap(verdict => verdict.checks)
-      .map(check => [JSON.stringify(check), check])).values()];
+      .map(check => [JSON.stringify(check), check])).values()].filter(check=>{
+        if(!isConfirmedShowcaseReminder(check,overview,built.spec,scene,userText,notes))return true;
+        ctx.report?.({stage:'review',title:'Сверил подписанные стекло, алюминиевую раму и подсветку по деталям модели'});
+        return false;
+      });
     if (!checks.length) {
       ctx.report?.({ stage: 'review', title: 'Итоговая кухня проверена по целевым изображениям' });
       return { kind: 'propose', ...built };

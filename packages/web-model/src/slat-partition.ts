@@ -100,8 +100,26 @@ const needsInserts = (bands: readonly Band[]) => bands.some(band => band.kind ==
 const spanWidth = (band: Band, datum: { slatWidth: number; insertWidth: number; ledWidth: number }) =>
   band.kind === 'slat' ? datum.slatWidth : band.kind === 'led' ? datum.ledWidth : datum.insertWidth;
 
+function usablePartitionScale(perception:PartitionPerception):PartitionPerception {
+  const hidden=/нижн\p{L}*\s+(?:часть|край)|(?<!\p{L})низ(?!\p{L})|конец\s+отрезка|bottom\s+(?:edge|end)/iu;
+  const occlusion=/скрыт|перекрыт|не\s+вид|за\s+(?:диван|кресл|мебел)|occlud|hidden|behind\s+(?:a\s+)?sofa/iu;
+  let bottom=false;
+  const anchors=perception.anchors?.flatMap(anchor=>{
+    const description=[anchor.span?.basis,anchor.basis].join(' ');
+    const obscured=anchor.span?.axis==='height'&&hidden.test(description)&&occlusion.test(description);
+    if(obscured&&anchor.relation==='on-product')bottom=true;
+    // A guessed dimension of this very partition supplies no independent ruler.
+    // A named fitting, a signed dimension or a printed measurement can still be one.
+    if(anchor.relation==='on-product'&&anchor.span?.source==='typical'&&
+       (anchor.kind==='panel'||/панел|перегородк|partition|screen/iu.test(anchor.label??'')))return [];
+    if(!obscured||!anchor.span)return [anchor];
+    return [{...anchor,plane:'unknown' as const,span:{...anchor.span,projection:'uncertain' as const}}];
+  });
+  return {...perception,anchors,overview:bottom?{...perception.overview,framing:'bottom-obscured'}:perception.overview};
+}
+
 export function proposeSlatPartitionDimensions(perception: PartitionPerception, options: PhotoDimensionSolveOptions): DimensionGroup[] {
-  const groups = proposePhotoEnvelope(perception, options);
+  const groups = proposePhotoEnvelope(usablePartitionScale(perception), options);
   const overall = groups[0].dimensions;
   const width = overall.find(item => item.id === 'width')!, height = overall.find(item => item.id === 'height')!;
   const depth = overall.find(item => item.id === 'depth')!, bands = perception.partition.bands;
@@ -166,6 +184,13 @@ export function reviewSlatPartitionAxis(perception: PhotoDimensionPerception, gr
   const width = entries.find(row => row.id === 'width')!, pitch = entries.find(row => row.id === 'slatPitch')!;
   const signed = (value: DimensionValue) => value.source === 'user' || value.source === 'measured';
   const widthHeld = signed(width), pitchHeld = signed(pitch);
+  const pattern=perception.partition.pixelPattern, marks=pattern.bandCentresPx!;
+  const endStock=(spanWidth(bands[0],size)+spanWidth(bands.at(-1)!,size))/2;
+  // Once both ends of the rails are visible in the close-up, keep the X
+  // scale tied to that same view's height. A guessed width in another view
+  // would stretch the already verified rhythm of the front plane.
+  const measuredAspectWidth=pattern.completeHeight&&marks.length===bands.length?
+    nominal(endStock+(marks.at(-1)!-marks[0])*size.height/pattern.heightPx):undefined;
   const closestWidth = Math.ceil(axis.minWidthMm / 5) * 5;
   const shownPitch = (size: number) => Math.round(axis.pitchAtWidth(size) * 10) / 10;
   const confirmedLayout = (start: number, range: number, fixedStep?: number) => {
@@ -176,17 +201,22 @@ export function reviewSlatPartitionAxis(perception: PhotoDimensionPerception, gr
       if (layout && layout.maxError <= .008) return { w, p };
     }
   };
-  const offeredWidth = widthHeld ? width.valueMm : pitchHeld ? Math.round(axis.widthAtPitch(pitch.valueMm)) : Math.max(width.valueMm, closestWidth);
+  const offeredWidth = widthHeld ? width.valueMm : pitchHeld ? Math.round(axis.widthAtPitch(pitch.valueMm)) :
+    Math.max(measuredAspectWidth??width.valueMm, closestWidth);
   const result = confirmedLayout(offeredWidth, widthHeld || pitchHeld ? 0 : 45, pitchHeld ? pitch.valueMm : undefined);
   if (result) {
     const { w, p } = result;
-    if (!widthHeld && !near(width.valueMm, w, .001)) Object.assign(width, { valueMm: w, source: 'estimated', scale: undefined,
-      basis: 'Оценка по наблюдаемым положениям полос с учётом ширин реек, вставок и выбранного шага.' });
+    if (!widthHeld && (!near(width.valueMm, w, .001) || measuredAspectWidth!==undefined&&!pitchHeld))
+      Object.assign(width, { valueMm:w, source:'estimated',
+        scale:measuredAspectWidth!==undefined&&!pitchHeld?{anchorId:'height',factor:w/size.height}:undefined,
+        basis:measuredAspectWidth!==undefined&&!pitchHeld?
+          'Ширина видимых полос по крупному плану в том же масштабе, что и принятая полная высота.':
+          'Оценка по наблюдаемым положениям полос с учётом ширин реек, вставок и выбранного шага.' });
     if (!pitchHeld) Object.assign(pitch, { valueMm: p, source: 'estimated', scale: { anchorId: width.id, factor: p / w },
       basis: 'Согласованный по видимому шагу центров и ширине перегородки. Вставки сохраняют отдельные промежутки.' });
     return;
   }
-  const suggested = confirmedLayout(Math.max(closestWidth, width.valueMm), 45);
+  const suggested = confirmedLayout(Math.max(closestWidth, measuredAspectWidth??width.valueMm), 45);
   const keepingPitch = pitchHeld && confirmedLayout(Math.round(axis.widthAtPitch(pitch.valueMm)), 5, pitch.valueMm);
   const alternative = suggested ? `Для видимых пропорций можно принять ширину около ${suggested.w} мм и шаг около ${suggested.p} мм.` :
     'Уточните габарит или размеры реек и вставок.';

@@ -58,6 +58,7 @@ const equipment = z.object({
   kind: z.enum(['sink', 'cooktop', 'oven', 'microwave', 'compact-device', 'dishwasher', 'refrigerator', 'coffee-machine']),
   label: title.optional(), width: size.optional(), height: size.optional(), depth: size.optional(),
   cutout: cutout.optional(), slideOut: z.boolean().optional(), surround: z.boolean().optional(),
+  faucet:z.literal('arched-dark').optional(),
 }).strict();
 const hardware = z.object({
   name: title, sku: z.string().trim().min(1).max(120).optional(), quantity: z.number().int().positive().max(500),
@@ -377,6 +378,7 @@ function topDevice(run: RunBuild, module: Module, device: Equipment, opening: Re
     }
     put('walls', 'Стенки чаши', [x, height, z], [openingPath, shifted], bowlHeight - floorThickness, 'metal-stainless');
     put('floor', 'Дно чаши', [x, bowlBottom + floorThickness, z], [openingPath], floorThickness, 'metal-stainless');
+    if(device.faucet)mountArchedFaucet(run,module,groupId,front,opening);
     if (!device.height) run.notes.push(`${label}: глубина чаши условно ${bowlHeight} мм.`);
   } else {
     const housingHeight = device.height ?? 55;
@@ -399,6 +401,28 @@ function topDevice(run: RunBuild, module: Module, device: Equipment, opening: Re
       ], markerThickness, 'metal-stainless');
     }
   }
+}
+
+function mountArchedFaucet(run:RunBuild,module:Module,groupId:string,front:Vec3,opening:ReturnType<typeof topOpening>) {
+  const pipe=9,base=18,body=195,radius=Math.min(74,opening.depth*.19);
+  const rear=opening.z+opening.depth, available=module.depth-rear;
+  if(available<base*2+9)reject('Смеситель не помещается между задней кромкой чаши и торцом столешницы.');
+  const mount=rear+Math.min(53,available-base-4);
+  if(mount-2*radius<opening.z+12||mount-2*radius>rear-18)
+    reject('Излив смесителя должен оканчиваться над светом чаши.');
+  const out=2*radius+pipe,inner=2*radius-pipe,center:Vec2=[radius,body];
+  const profile:Segment[]=[
+    line([-base,0],[-base,12]),line([-base,12],[-pipe,19]),line([-pipe,19],[-pipe,body]),
+    {type:'arc',start:[-pipe,body],end:[out,body],center,clockwise:true},
+    line([out,body],[out,body-34]),line([out,body-34],[inner,body-34]),line([inner,body-34],[inner,body]),
+    {type:'arc',start:[inner,body],end:[pipe,body],center,clockwise:false},
+    line([pipe,body],[pipe,19]),line([pipe,19],[base,12]),line([base,12],[base,0]),line([base,0],[-base,0]),
+  ];
+  const yaw=((module.yaw+90)%360) as Plan['yaw'];
+  addSolid(run,{id:key(groupId,'faucet'),name:'Тёмный дугообразный смеситель',groupId,role:'kitchen-faucet',
+    materialId:'component-kitchen-faucet-dark',location:position(front,module.yaw,[opening.x+opening.width/2-pipe,module.height,mount]),
+    yaw,contours:[profile],thickness:2*pipe});
+  run.notes.push('Смеситель показан эскизной дугой по виду. Артикул, монтажное отверстие и подводку сверить перед изготовлением.');
 }
 
 function equipmentFit(module: Module, device: Equipment): EquipmentFit {

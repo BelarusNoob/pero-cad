@@ -250,6 +250,50 @@ function inspectBankPosition(scene, feature) {
   });
 }
 
+function inspectSinkFaucet(scene,feature){
+  const fittings=choose(scene,feature.selector), bowls=choose(scene,feature.bowl);
+  assert.equal(fittings.length,1,feature.label+' · нужен один смеситель');
+  assert.equal(bowls.length,1,feature.label+' · нужна рабочая чаша');
+  const [fitting]=fittings,[bowl]=bowls;
+  assert.ok(fitting.groupId&&fitting.groupId===bowl.groupId,feature.label+' · смеситель привязан к чаше');
+  assert.ok(fitting.geometry?.kind==='extrusion'&&fitting.geometry.contours[0]?.filter(segment=>segment.type==='arc').length>=2,
+    feature.label+' · нужен действительный дугообразный излив');
+  interval(sizeOn(fitting,1),feature.height,feature.label+' · высота');
+  assert.ok(Math.abs(fitting.min[1]-bowl.max[1])<=.15,feature.label+' · основание не на уровне столешницы');
+  for(const axis of [0,2])assert.ok(Math.min(fitting.max[axis],bowl.max[axis])-Math.max(fitting.min[axis],bowl.min[axis])>9,
+    feature.label+' · излив не выходит над чашей');
+  return {part:fitting.id,bowl:bowl.id,height:sizeOn(fitting,1)};
+}
+
+function inspectCornerNiche(scene,feature){
+  const shell=choose(scene,feature.shell),selected=new Set(shell.map(part=>part.moduleId));
+  assert.equal(selected.size,1,feature.label+' · нужна одна отдельная ниша');
+  const niche=span(shell),bank=span(choose(scene,feature.bank)),anchor=span(choose(scene,feature.edgeAnchor));
+  const along=bank.size[0]>=bank.size[2]?0:2,normal=along===0?2:0;
+  const mid=(anchor.min[along]+anchor.max[along])/2;
+  const fromMin=Math.abs(mid-bank.min[along])<Math.abs(mid-bank.max[along]);
+  assert.ok(Math.abs((fromMin?niche.min[along]:niche.max[along])-(fromMin?bank.min[along]:bank.max[along]))<bank.size[along]*.055,
+    feature.label+' · ниша стоит на другом краю');
+  const sides=shell.filter(part=>part.role==='side-l'||part.role==='side-r').sort((a,b)=>a.min[along]-b.min[along]);
+  const top=shell.find(part=>part.role==='top'),base=shell.find(part=>part.role==='bottom'),back=shell.find(part=>part.role==='back');
+  assert.ok(sides.length===2&&top&&base&&back,feature.label+' · нужны обе боковины, верх, опора и задник');
+  const [l,r]=[sides[0].max[along],sides[1].min[along]], y0=base.max[1],y1=top.min[1];
+  interval(r-l,feature.clearWidth,feature.label+' · ширина просвета');
+  interval(y1-y0,feature.clearHeight,feature.label+' · высота просвета');
+  assert.ok(niche.size[normal]-sizeOn(back,normal)>260,feature.label+' · недостаточная глубина');
+  const near=Math.abs(back.min[normal]-niche.min[normal])>Math.abs(niche.max[normal]-back.max[normal])?niche.min[normal]:niche.max[normal];
+  const intersects=(part,axis,min,max)=>Math.min(part.max[axis],max)-Math.max(part.min[axis],min)>.2;
+  assert.ok(!bodies(scene).some(part=>intersects(part,along,l+4,r-4)&&intersects(part,1,y0+4,y1-4)&&
+    intersects(part,normal,near-14,near+14)),feature.label+' · проём перекрыт');
+  const upper=choose(scene,feature.upper).filter(part=>part.min[1]>=top.max[1]-.2&&part.min[1]-top.max[1]<18&&
+    Math.min(r,part.max[along])-Math.max(l,part.min[along])>(r-l)*.84);
+  assert.equal(upper.length,1,feature.label+' · нужен короткий верхний фасад');
+  interval(sizeOn(upper[0],1),feature.upperHeight,feature.label+' · высота верхнего фасада');
+  assert.equal(scene.motions?.filter(motion=>motion.kind==='door'&&motion.tracks.some(track=>
+    track.type==='hinge'&&track.partIds.includes(upper[0].id))).length,1,feature.label+' · верхний фасад должен открываться');
+  return {width:r-l,height:y1-y0,depth:niche.size[normal]-sizeOn(back,normal),upper:upper[0].id};
+}
+
 function inspectSlots(scene, feature) {
   const axis = axes[feature.axis];
   assert.ok(axis !== undefined, feature.label + ' · ось');
@@ -278,6 +322,8 @@ export function verifyReferenceFeatures(scene, features = []) {
     if(feature.type==='seams')return {label:feature.label,checked:inspectSeams(scene,feature)};
     if(feature.type==='frontage')return {label:feature.label,checked:inspectFrontage(scene,feature)};
     if(feature.type==='bank-position')return {label:feature.label,checked:inspectBankPosition(scene,feature)};
+    if(feature.type==='sink-faucet')return {label:feature.label,checked:inspectSinkFaucet(scene,feature)};
+    if(feature.type==='corner-niche')return {label:feature.label,checked:inspectCornerNiche(scene,feature)};
     assert.fail('Unknown reference criterion: '+feature.type);
   });
 }

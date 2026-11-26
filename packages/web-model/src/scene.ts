@@ -6,6 +6,7 @@ import type { FurnitureModule } from '@bazis/domain';
 import { addBarPull, addHangers, addRunnerPair, type Hardware } from './cabinet-hardware.js';
 import { framedPanelBounds, geometryBounds, identity, multiplyRotation, unitQuaternion } from './frames.js';
 import { frontMilling, validateMilling, validatePath } from './milling.js';
+import { insetDoorFit } from './inset-doors.js';
 import { attachMotions, diagnoseMotions } from './motion.js';
 import { validateMeridian } from './turned.js';
 import { roundCabinetCorners } from './front-corners.js';
@@ -84,6 +85,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
   const hardware: Hardware = { groups: [], solids: [] };
   const overhang = m.countertop ? 15 : 0;
   const coversFronts = m.topStyle === 'cover-fronts';
+  const inset = m.doors ? m.insetDoors : undefined;
   const w = m.width,
     d = m.depth - overhang,
     grid = m.shelfGrid,
@@ -111,6 +113,10 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     fail(m.name + ' — задайте сторону петель для каждой дверцы.');
   if (m.doorPullPositions && (!m.frontHandle || m.doorPullPositions.length!==m.doors))
     fail(m.name+' — у каждой дверцы должна быть одна привязка ручки.');
+  if (inset && (m.drawers || m.frontCorners || m.sharedSides?.left || m.sharedSides?.right || coversFronts ||
+      m.countertop || (m.doorAngle??90)>90 || (inset.trim && material(inset.trim.materialId).kind==='edge')))
+    fail(m.name+' — для вкладных створок нужен отдельный прямоугольный проём, угол до 90° и объёмный материал канта.');
+  const doorLeaves = inset && insetDoorFit(m,t,f,inset);
   const mod: FurnitureModule = {
     id: m.id as FurnitureModule['id'],
     name: m.name,
@@ -126,7 +132,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
       materialId: m.backMaterial,
     },
     facade: {
-      mode: m.doors || m.drawers ? 'overlay' : 'none',
+      mode: inset ? 'inset' : m.doors || m.drawers ? 'overlay' : 'none',
       count: m.doors || m.drawers,
       materialId: m.frontMaterial,
     },
@@ -140,7 +146,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
       : role === 'back'
         ? 'xy'
         : 'xz';
-    const shift = (v: Vec3): Vec3 => [v[0], v[1] + m.plinth, v[2] + f];
+    const shift = (v: Vec3): Vec3 => [v[0], v[1] + m.plinth, v[2] + (inset?0:f)];
     const p = box(
       raw.id,
       m.id,
@@ -275,22 +281,30 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
   const doorY = m.drawers ? drawerTop + 2 : m.plinth + 2;
   for (let i = 0; i < m.doors; i++) {
     const span = w / m.doors;
+    const opening = doorLeaves?.[i] ?? {left:i*span+2,right:(i+1)*span-2,bottom:doorY,top:frontTop};
+    const trim = inset?.trim, rim = trim?.width??0;
     const front = add(
       'door-' + i,
       'Фасад ' + (i + 1),
       'front',
       m.frontMaterial,
       'xy',
-      [i * span + 2, doorY, 0],
-      [(i + 1) * span - 2, frontTop, f],
-      [0, 1, 2, 3],
+      [opening.left+rim, opening.bottom+rim, 0],
+      [opening.right-rim, opening.top-rim, f],
+      trim?[]:[0, 1, 2, 3],
     );
-    const assembly = m.frontHandle
+    const assembly = m.frontHandle||trim
       ? { id: front.id + '-assembly', moduleId: m.id, name: front.name }
       : undefined;
     if (assembly) {
       hardware.groups.push(assembly);
       front.groupId = assembly.id;
+    }
+    if (trim && assembly) {
+      const {left,right,bottom,top}=opening, width=right-left, height=top-bottom;
+      const surround=add('door-'+i+'-rim','Кант створки '+(i+1),'front-trim',trim.materialId,'xy',[left,bottom,0],[right,top,f]);
+      surround.contours=[rectangle(width,height),transformPath(rectangle(width-2*rim,height-2*rim),([x,y])=>[x+rim,y+rim])];
+      surround.groupId=assembly.id;
     }
     finishFront(front, assembly,m.doorPullPositions?.[i]);
   }

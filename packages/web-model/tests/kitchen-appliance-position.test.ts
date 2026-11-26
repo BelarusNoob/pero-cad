@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { kitchenApplianceStackPlacements } from '../src/kitchen-appliance-position.js';
+import { kitchenApplianceStackPlacements, placeKitchenCornerNiche } from '../src/kitchen-appliance-position.js';
 import { kitchenRunSchema, type KitchenOverview } from '../src/kitchen-layout.js';
 
 const run=kitchenRunSchema.parse({runId:'tall-bank',modules:[
@@ -32,4 +32,29 @@ it.each([0,1] as const)('считает центры относительно ф
     expect(choice.modules.reduce((sum,module)=>sum+module.width,0)).toBeCloseTo(2420,5);
   }
   expect(run.modules.map(module=>module.id)).toEqual(['coffee','pair','cargo','cabinet']);
+});
+
+it('оставляет видимый просвет и короткое верхнее хранение на самом краю банка с подвижной техникой',()=>{
+  const lower:KitchenOverview['plans'][number]={id:'lower',name:'Низ',kind:'lower',purpose:'Мойка',
+    origin:[620,0,300],yaw:270,length:1900,height:900,depth:620};
+  const upper:KitchenOverview['plans'][number]={id:'upper',name:'Витрины',kind:'upper',purpose:'Остекление',
+    origin:[0,2250,2200],yaw:0,length:2420,height:450,depth:340};
+  const niche=placeKitchenCornerNiche(run,tall,lower,upper,{widthFraction:.19,topBelowGlazing:1.5})!;
+  expect(niche.row.modules[0].width).toBeCloseTo(459.8,5);
+  expect(niche.row.modules[0].zones?.map(zone=>[zone.kind,zone.height])).toEqual([['doors',906],['open',669],['doors',675]]);
+  const next=kitchenApplianceStackPlacements(niche.row,tall,lower,.69,niche.lockedId);
+  expect(next.length).toBeGreaterThan(0);
+  expect(next.every(candidate=>candidate.modules[0].id===niche.lockedId&&candidate.modules[0].width===459.8)).toBe(true);
+});
+
+it('учитывает наблюдаемую нишу когда предварительный состав содержит только приборы и выдвижную колонну',()=>{
+  const onlyHardware={...run,modules:run.modules.filter(module=>module.id!=='cabinet')};
+  const lower:KitchenOverview['plans'][number]={id:'low',name:'Низ',kind:'lower',purpose:'Мойка',
+    origin:[620,0,300],yaw:270,length:1900,height:900,depth:620};
+  const glass:KitchenOverview['plans'][number]={id:'glass',name:'Витрина',kind:'upper',purpose:'Стекло',
+    origin:[0,2250,2200],yaw:0,length:1580,height:450,depth:340};
+  const result=placeKitchenCornerNiche(onlyHardware,{...tall,length:1580},lower,glass,{widthFraction:.19,topBelowGlazing:1.51})!;
+  expect(result.row.modules[0].zones?.some(zone=>zone.kind==='open')).toBe(true);
+  expect(result.row.modules.filter(module=>onlyHardware.modules.some(previous=>previous.id===module.id))).toEqual(onlyHardware.modules);
+  expect(result.row.modules[0].width).toBeGreaterThan(350);
 });

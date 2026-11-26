@@ -356,11 +356,16 @@ export function reconcilePhotoCaseworkLayout(source: FastPerception, brief: stri
   const schedule=specifiedStorageInventory(brief,notes);
   const signedFlaps = schedule.flaps;
   const lowDrawing = evidence.views?.some(view=>view.shells?.some(shell=>shell.topMm<view.heightMm*.65));
-  const lowMoving = layout.blocks.flatMap(block=>block.faces.filter(face=>face.kind==='drawer'||face.kind==='flap')
+  // Only the visible fields inside a low cabinet compete for its signed drawer/tilt mechanisms.
+  // A separate row over a tall wardrobe is reconciled against its own dimensioned top box.
+  const lowMoving = layout.blocks.flatMap(block=>block.faces.filter(face=>(face.kind==='drawer'||face.kind==='flap') &&
+    face.bbox[1]>=block.bbox[3]-(block.bbox[3]-block.bbox[1])*.48));
+  const otherMoving = layout.blocks.flatMap(block=>block.faces.filter(face=>(face.kind==='drawer'||face.kind==='flap') && !lowMoving.includes(face))
     .map(face=>({face,block})));
+  const independentUpperRow = otherMoving.every(({face,block})=>face.kind==='flap' && !face.pull &&
+    face.bbox[3]<=block.bbox[1]+(block.bbox[3]-block.bbox[1])*.35 && evidence.views?.some(view=>view.topBox));
   const deferToPhysicalZones = expected!==undefined && signedFlaps!==undefined && signedFlaps>0 && !!lowDrawing &&
-    lowMoving.length===expected+signedFlaps && lowMoving.every(({face,block})=>(face.count??1)===1 && !face.pull?.bbox &&
-      face.bbox[1]>=block.bbox[3]-(block.bbox[3]-block.bbox[1])*.48);
+    independentUpperRow && lowMoving.length===expected+signedFlaps && lowMoving.every(face=>(face.count??1)===1 && !face.pull?.bbox);
   if (expected !== undefined && expectedIsVisible && found !== expected && !deferToPhysicalZones) {
     throw modelError('MODEL_INVALID', `Нужна локальная сверка фасадов. В ТЗ ${expected} выдвижных ящиков, на разметке ${found}. Укажи отдельные видимые ящики, полки и неподвижные детали.`);
   }
