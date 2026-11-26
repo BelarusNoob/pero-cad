@@ -80,11 +80,13 @@ jobs:
             bash scripts/ci/install-registry-tools.sh
           fi
           npm ci --no-audit --no-fund --prefix scripts/acceptance/browser
-          node --test scripts/acceptance/*.test.mjs
+          node --test scripts/acceptance/acceptance.test.mjs scripts/acceptance/fake-provider.test.mjs scripts/acceptance/reference-evidence.test.mjs
           npm exec --prefix scripts/acceptance/browser -- playwright install --with-deps chromium
       - id: load
         name: Load the exact OCI digest for browser acceptance
         run: python scripts/ci/registry.py load "$RUNNER_TEMP/web.oci.tar" pero-cad-web:ci "$GITHUB_SHA"
+      - name: Verify physical reference checks with the shipped native exporter
+        run: docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid -e TSX_DISABLE_CACHE=1 pero-cad-web:ci node --test scripts/acceptance/visible-feature-proof.test.mjs
       - name: Exercise two distinct reference images in the actual browser
         env:
           VERIFIED_WEB_DIGEST: ${{ steps.load.outputs.digest }}
