@@ -21,6 +21,7 @@ const intersection = (a:Box,b:Box) => Math.max(0,Math.min(a[2],b[2])-Math.max(a[
   Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
 
 type FacePoint = [number, number];
+const specifiedFixedFront=/(?:неподвижн|фиксирован|декоративн)\p{L}*\s+(?:накладк|фальшпанел|полос|фасад|панел)|фальш[- ]?панел|\bfixed\s+(?:fascia|panels?|fronts?)/iu;
 
 function planeCoverage(box:Box, quad:readonly FacePoint[]) {
   let polygon = [...quad];
@@ -40,14 +41,43 @@ function planeCoverage(box:Box, quad:readonly FacePoint[]) {
   return Math.abs(area)/(2*boxArea(box));
 }
 
+/** A perspective view also exposes the top and sides of the shell. Confirm their
+ * orientation against the registered front before interpreting a fixed area as fascia. */
+export function frontalProfileFields(block:Block, size:FastImageSize|undefined, authored:string):Block {
+  const detail=block.profiledFront;
+  if(!size || !detail?.facadeQuad || detail.ringEvidence!=='rectified-image' || detail.targetFaces || specifiedFixedFront.test(authored))return block;
+  const family=detail.features.kind==='drawers'?'drawer':'door';
+  const moving=block.faces.filter(f=>f.kind===family || family==='door'&&f.kind==='mirror');
+  if(moving.reduce((n,face)=>n+(face.count??1),0)!==detail.features.count)return block;
+  const quad=detail.facadeQuad.map(([x,y]):FacePoint=>[x*1000/size.width,y*1000/size.height]);
+  if(!moving.every(face=>planeCoverage(face.bbox,quad)>=.45))return block;
+  const faces=block.faces.filter(face=>{
+    if(face.kind!=='fixed'||face.pull||face.surface==='front')return true;
+    const text=face.basis?.trim()??'';
+    const facing=/фальш[- ]?панел|накладк|планк|фронтальн\p{L}*\s+(?:полос|фасад|панел)|глух\p{L}*\s+фасад|front\s+(?:filler|fascia)/iu;
+    if(facing.test(text))return true;
+    const shell=face.surface??(/^(?:(?:лев|прав)\p{L}*\s+)?(?:боковин\p{L}*|боков\p{L}*\s+(?:торец|плоскость|стенк\p{L}*)|side\s+(?:panel|wall|face))/iu.test(text)?'side':
+      /^(?:столешниц\p{L}*|верхн\p{L}*\s+(?:плоскость|крышк\p{L}*)|крышка\s+корпуса|top\s+(?:panel|surface)|countertop)/iu.test(text)?'top':undefined);
+    if(!shell || planeCoverage(face.bbox,quad)>.90)return true;
+    const [l,t,r,b]=face.bbox;
+    const corners:FacePoint[]=[[l,t],[r,t],[r,b],[l,b]];
+    const sides=shell==='top'?[0]:shell==='bottom'?[2]:[1,3];
+    const margin=Math.max(2,.04*Math.min(r-l,b-t));
+    return !sides.some(i=>{
+      const [x,y]=quad[i],[endX,endY]=quad[(i+1)%4], dx=endX-x,dy=endY-y;
+      return corners.some(([u,v])=>dx*(v-y)-dy*(u-x)<-margin*Math.hypot(dx,dy));
+    });
+  });
+  return faces.length===block.faces.length?block:{...block,faces};
+}
+
 /** Reconcile a coarse fixed label only when it occupies a row of independently confirmed moving fronts. */
 export function completesProfiledDrawerRow(block:Block, size:FastImageSize|undefined, authored:string) {
   const detail=block.profiledFront;
   if(!size || detail?.features.kind!=='drawers' || detail.ringEvidence!=='rectified-image' ||
     !detail.facadeQuad || detail.targetFaces || detail.features.count<2)return false;
   const signed=verifiedReferenceCounts(authored).drawers??profiledRunnerCount(authored);
-  if(signed!==detail.features.count ||
-    /(?:неподвижн|фиксирован|декоративн)\p{L}*\s+(?:накладк|фальшпанел|полос|фасад|панел)|фальш[- ]?панел|\bfixed\s+(?:fascia|panels?|fronts?)/iu.test(authored))return false;
+  if(signed!==detail.features.count || specifiedFixedFront.test(authored))return false;
   const moving=block.faces.filter(face=>face.kind==='drawer'), fixed=block.faces.filter(face=>face.kind==='fixed');
   if(!moving.length||!fixed.length||moving.length+fixed.length!==block.faces.length || block.faces.length>detail.features.count ||
     fixed.some(face=>face.finish && moving.some(drawer=>drawer.finish && drawer.finish!==face.finish)))return false;

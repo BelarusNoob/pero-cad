@@ -2,12 +2,15 @@ import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { emptyDimensionSources, prepareCaseworkDimensions } from '../src/dimension-casework.js';
 import { refineFacadeLayout } from '../src/fast-appearance.js';
+import { compileFastCasework } from '../src/fast-casework.js';
 import { fastPerceptionSchema } from '../src/fast-perception.js';
+import { compileScene } from '../src/scene.js';
 
 const imageSize = { width: 620, height: 760 };
 const box = (...points: [number, number, number, number]) => points.map((point, i) =>
   Math.round(1000 * point / (i % 2 ? imageSize.height : imageSize.width))) as typeof points;
-const drawing = (lit = false, staggered = false, upholstery = true, cropped = false) => sharp(Buffer.from('<svg viewBox="0 0 620 760" width="620" height="760">' +
+const drawing = (lit = false, staggered = false, upholstery = true, cropped = false, pocketReturn?: 'lining' | 'different') =>
+  sharp(Buffer.from('<svg viewBox="0 0 620 760" width="620" height="760">' +
   '<path d="M0 0H620V760H0Z" fill="#dfd8ce"/><path d="M0 712H620V760H0Z" fill="#ada397"/>' +
   `<path d="M580 30H620V740H580Z" fill="#292622"/><path d="M${cropped?0:38} 25H399V676H${cropped?0:38}Z" fill="#aaa093"/>` +
   '<path d="M217 25H220V676H217Z" fill="#555045"/><path d="M399 44H533V675H399Z" fill="#825e43"/>' +
@@ -16,6 +19,10 @@ const drawing = (lit = false, staggered = false, upholstery = true, cropped = fa
   (staggered ? '<path d="M416 168h6v29h-6zm39 0h6v29h-6zm39 0h6v29h-6zm-59 85h6v29h-6zm40 0h6v29h-6z" fill="#e6b986"/>' :
     '<path d="M421 171H427V195H421ZM489 171H495V195H489Z" fill="#c4996c"/>') +
   (lit ? '<path d="M399 433H533V453H399Z" fill="#dfad73"/>' : '') +
+  (pocketReturn ? '<defs><linearGradient id="pocket" x2="0" y2="1" gradientUnits="objectBoundingBox">' +
+    '<stop stop-color="#deaf79"/><stop offset="1" stop-color="#79553e"/></linearGradient></defs>' +
+    '<path d="M399 434H533V491H399Z" fill="url(#pocket)"/><path d="M399 491H533V496H399Z" fill="#cd9b6d"/>' +
+    (pocketReturn === 'different' ? '<path d="M399 496H533V580H399Z" fill="#839098"/>' : '') : '') +
   '</svg>')).png().toBuffer();
 
 const labels = (distinctDoor = false) => fastPerceptionSchema.parse({ visualImage: 1,
@@ -126,6 +133,42 @@ describe('Наблюдаемая передняя плоскость шкафа 
     expect(seen.blocks[0].faces.some(face => face.kind === 'fixed')).toBe(false);
     const uncertain = await refineFacadeLayout(original, await drawing(), [], []);
     expect(uncertain.blocks[0].faces.some(face => face.kind === 'fixed')).toBe(true);
+  });
+
+  it('совмещает обе части одной облицовки вокруг подтверждённого кармана и оставляет крючки внутри корпуса', async () => {
+    const original = labels(), [block] = original.blocks;
+    block.faces[2].bbox = box(401, 46, 537, 429);
+    block.faces.splice(3, 2, { kind: 'open', bbox: box(401, 429, 537, 504) },
+      { kind: 'fixed', bbox: box(401, 504, 537, 583), basis: 'Панель под проёмом' },
+      { kind: 'open', bbox: box(401, 569, 549, 625) });
+    original.accessories.push(
+      { id: 'lining', parentId: 'case', kind: 'panel', bbox: box(400, 47, 535, 429), basis: 'Задняя облицовка' },
+      { id: 'light', parentId: 'case', kind: 'light', bbox: box(400, 430, 534, 440) },
+      { id: 'sill', parentId: 'case', kind: 'shelf', bbox: box(400, 490, 534, 499) },
+    );
+    const brief = 'Шкаф с открытой нишей. Открытая часть — шпон дуба. LED 3000 К.';
+    const matching = await drawing(false, false, true, false, 'lining');
+    const result = await refineFacadeLayout(original, matching, [], [], brief);
+    expect(result.blocks[0].photoFrontAspect).toBeDefined();
+    expect(result.blocks[0].pockets).toHaveLength(1);
+    expect(result.blocks[0].faces.map(face => face.kind)).toEqual(['door', 'door', 'open', 'drawer']);
+    result.blocks[0].dimensions = { widthMm: 1830, heightMm: 2400, depthMm: 510 };
+    const { spec } = compileFastCasework({ layout: result, brief });
+    const scene = compileScene(spec);
+    expect(scene.bounds.max[2]).toBe(510);
+    expect(scene.panels.some(part => part.name === 'Настенная панель')).toBe(false);
+    const lining = scene.panels.filter(part => part.name === 'Передняя стенка кармана');
+    expect(lining.length).toBeGreaterThanOrEqual(2);
+    const hooks = scene.solids!.filter(part => part.name.startsWith('Крючок '));
+    expect(hooks).toHaveLength(2);
+    expect(hooks.every(part => part.moduleId === 'case' &&
+      lining.some(panel => Math.abs(part.max[2] - panel.min[2]) < .01))).toBe(true);
+
+    const different = await drawing(false, false, true, false, 'different');
+    for (const [image, request] of [[different, brief], [matching, brief + ' Отдельная панель под карманом.']] as const) {
+      const guarded = await refineFacadeLayout(original, image, [], [], request);
+      expect(guarded.blocks[0].faces.some(face => face.kind === 'fixed' && face.basis === 'Панель под проёмом')).toBe(true);
+    }
   });
 
   it('восстанавливает две физические створки и крепёж, отнесённый моделью к далёкому косяку', async () => {

@@ -37,11 +37,12 @@ import {
   type KitchenFrontRequirement,
 } from './kitchen-front-requirement.js';
 import { compactCompartmentsSchema, moduleFromCompartments } from './kitchen-compartments.js';
+import { selectKitchenPullout, verifyKitchenCargo, wholeKitchenPullout } from './kitchen-cargo.js';
 import { extendObservedIsland, finishKitchenPhotoPlan, fitDrawnIsland, fitFastKitchenPacket, fitObservedLowerFrontage,
   nominalKitchenPull, observedCooktopBay, refineKitchenGlazing, retainObservedCooktop } from './kitchen-fast-assembly.js';
 import { assembleKitchenObservation, completeObservedKitchenPlacement, decodeKitchenObservationLists, kitchenPhotoDetailSchema, kitchenPhotoObservationSchema, kitchenPhotoRepairSchema,
   reconcileDrawnKitchen, reviseKitchenObservation } from './kitchen-photo-observation.js';
-import { measureDrawnLowerFields, type GlassQuad } from './kitchen-glazing-optics.js';
+import { measureDrawnLowerFields, specifiedGlazingFrame, type GlassQuad } from './kitchen-glazing-optics.js';
 import { readRenderedKitchen } from './kitchen-render-frontage.js';
 import { readKitchenPhotoStructure } from './kitchen-photo-structure.js';
 import { verifyMeasuredKitchen, type KitchenPhotoEvidence } from './kitchen-photo-check.js';
@@ -298,7 +299,15 @@ async function readRow(
   }
   const rowSchema = kitchenRunSchema
     .extend({ runId: z.literal(plan.id) })
-    .transform((row) => applyKitchenFrontRequirement(row, plan, inventory.front).run)
+    .transform((source) => {
+      const row = applyKitchenFrontRequirement(source, plan, inventory.front).run;
+      const width = inventory.pulloutWidth;
+      if (width !== undefined && plan.kind === 'tall') {
+        const column = selectKitchenPullout(row.modules.filter(module => Math.abs(module.width - width) < .05));
+        if (column) column.kind = 'pullout';
+      }
+      return row;
+    })
     .superRefine((row, issues) => {
       verifyWidths(row.modules, issues);
       if (inventory.drawers !== undefined && ordinaryDrawers(row) !== inventory.drawers)
@@ -321,8 +330,7 @@ async function readRow(
         inventory.pulloutWidth !== undefined &&
         !row.modules.some(
           (m) =>
-            Math.abs(m.width - inventory.pulloutWidth!) < 0.1 &&
-            (m.zones ?? [m]).some((z) => z.kind === 'pullout'),
+            Math.abs(m.width - inventory.pulloutWidth!) < .05 && wholeKitchenPullout(m),
         )
       )
         issues.addIssue({
@@ -823,7 +831,7 @@ export async function planKitchen(
       let verifiedStack:string|undefined;
       let stackPosition:KitchenStackPosition|undefined;
       const readWidths=(value: ReturnType<typeof assembleKitchenObservation>)=>
-        refineKitchenGlazing(value,targetBytes,signedGlassCount,verifiedPanes,alternateGlazing);
+        refineKitchenGlazing(value,targetBytes,signedGlassCount,verifiedPanes,alternateGlazing,specifiedGlazingFrame(userText,notes).locked);
       let calibrated=compileObservation(observed),packet=calibrated.packet;
       const mutableQuad=(quad:GlassQuad)=>quad.map(point=>[...point]) as [[number,number],[number,number],[number,number],[number,number]];
       const applyDrawnIsland=(value:typeof packet)=>{
@@ -1123,13 +1131,25 @@ export async function planKitchen(
   async function assemble(): Promise<KitchenResult> {
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
+        const glazing=specifiedGlazingFrame(userText,notes);
+        const planned=overview.plans.map(plan=>{
+          const row=rows.get(plan.id)!;
+          if(plan.kind!=='upper'||glazing.width===undefined)return row;
+          const signed={left:glazing.width,right:glazing.width,rail:glazing.width,source:'specified' as const};
+          return {...row,modules:row.modules.map(module=>{
+            const fit=<T extends {front?:string}>(section:T)=>section.front==='glass'?{...section,glazingFrame:signed}:section;
+            return module.zones?{...fit(module),zones:module.zones.map(fit)}:fit(module);
+          })};
+        });
         const result = finishKitchenPhotoPlan(buildKitchenLayout(
           overview,
-          overview.plans.map((p) => rows.get(p.id)!),
+          planned,
           tallFrontStock,
         ),fast?.treatments??[]);
         const scene = compileScene(result.spec);
         verifyTallKitchenFrontStock(result.spec,scene,tallFrontStock);
+        const cargo=requiredPulloutColumnWidth(userText,notes);
+        verifyKitchenCargo(result.spec,scene,cargo,overview.plans.find(plan=>plan.kind==='tall'&&inventory[plan.id]?.pulloutWidth===cargo)?.id);
         ctx.report?.({
           stage: 'validation',
           title: 'Проверил состав и привязки кухни',
@@ -1343,7 +1363,8 @@ export async function planKitchen(
         if(saved.screen)run.screen=structuredClone(saved.screen);
         retainObservedCooktop(run,saved);
       }
-      const optical=await refineKitchenGlazing(revised,fast.targetBytes,signedGlassCount,fast.verifiedPanes,fast.alternateGlazing);
+      const optical=await refineKitchenGlazing(revised,fast.targetBytes,signedGlassCount,fast.verifiedPanes,fast.alternateGlazing,
+        specifiedGlazingFrame(userText,notes).locked);
       const result=fitFastKitchenPacket(optical.packet,userText,notes,fast.stackPosition);
       overview=result.overview;
       rows.clear();

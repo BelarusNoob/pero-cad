@@ -7,6 +7,12 @@ type Raster = { data: Buffer; width: number; height: number };
 type Camera = { project: (point: Vec3) => Vec2 | undefined; frame: Vec2[]; rms: number };
 export type CasterScan = { y: number; left?: number; right?: number };
 export type VisibleCasterView = { camera: Camera; wheels: [CasterScan[], CasterScan[]] };
+type WheelRegion = [number,number,number,number];
+type Visibility = 'clear'|'occluded'|'unknown';
+export type MountedCasterGuide = { front:Vec2[]; visibleSide:'left'|'right'|'neither'|'unknown';
+  supportSurface:'continuous'|'grid'|'unknown';
+  wheels:[{bounds:WheelRegion;rubber:Visibility;attachment:Visibility;floor:Visibility},
+    {bounds:WheelRegion;rubber:Visibility;attachment:Visibility;floor:Visibility}] };
 
 const mid = (values: number[]) => [...values].sort((a,b)=>a-b)[Math.floor(values.length/2)];
 const length = ([x,y]:Vec2) => Math.hypot(x,y);
@@ -131,18 +137,21 @@ function rearCorner(image:Raster,view:Camera,body:Body) {
   return {point,world:[x,top,body.depth] as Vec3};
 }
 
-function observeCasterWheel(image:Raster,camera:Camera,body:Body,side:0|1) {
+function observeCasterWheel(image:Raster,camera:Camera,body:Body,side:0|1,region?:WheelRegion) {
   const target=(x:number)=>side===0?x:body.width-x;
   const middle=camera.project([target(body.width*.105),body.lift*.36,body.lift*.23]);
   const opposite=camera.project([target(body.width*.105),body.lift*.80,body.lift*.23]);
   if(!middle||!opposite)return;
   const r=gap(middle,opposite)*.82;
   if(r<7||r>90)return;
+  const seed:Vec2=region?[(region[0]+region[2])/2,(region[1]+region[3])/2]:middle;
+  if(region&&(gap(seed,middle)>r*2.1 || region[2]-region[0]<r*.75 || region[2]-region[0]>r*3.9 ||
+    region[3]-region[1]<r||region[3]-region[1]>r*3.9))return;
   const hit=(x:number,y:number)=>pixel(image,x,y);
   const options:{center:Vec2;score:number}[]=[];
   const faceWidth=gap(camera.frame[0],camera.frame[1]),faceHeight=gap(camera.frame[0],camera.frame[3]);
-  const span=faceWidth/faceHeight<body.width/body.height*.75?.60:1.25;
-  for(let x=Math.round(middle[0]-span*r);x<=middle[0]+span*r;x+=2)for(let y=Math.round(middle[1]-.63*r);y<=middle[1]+.63*r;y+=2){
+  const span=region ? .60 : faceWidth/faceHeight<body.width/body.height*.75 ? .60 : 1.25;
+  for(let x=Math.round(seed[0]-span*r);x<=seed[0]+span*r;x+=2)for(let y=Math.round(seed[1]-.63*r);y<=seed[1]+.63*r;y+=2){
     if(x-r*3<3||x+r*3>=image.width-3||y-r*2<3||y+r*2>=image.height-3)continue;
     const center=mid([hit(x,y),hit(x-2,y),hit(x+2,y),hit(x,y+2),hit(x,y-2)]);
     if(center>103)continue;
@@ -153,17 +162,20 @@ function observeCasterWheel(image:Raster,camera:Camera,body:Body,side:0|1) {
         return hit(x+u*(d+3),y+v*(d+3))-hit(x+u*(d-2),y+v*(d-2));
       });
       if(surround.filter(value=>value>=20).length<4)continue;
-      const score=mid(surround)/(1+gap([x,y],middle)/r);
+      const score=mid(surround)/(1+gap([x,y],seed)/r);
       options.push({center:[x,y],score});
     }
   }
-  const [cx,cy]=(options.sort((a,b)=>b.score-a.score)[0]?.center??middle).map(Math.round);
+  if(region&&!options.length)return;
+  const [cx,cy]=(options.sort((a,b)=>b.score-a.score)[0]?.center??seed).map(Math.round);
   if(cx-r*2<4||cx+r*2>=image.width-4||cy-r<4||cy+r>=image.height-4)return;
-  const rows=Array.from({length:9},(_,i)=>Math.round(cy+(i-4)*r*.18));
+  const rows=Array.from({length:9},(_,i)=>Math.round(cy+(i-4)*r*.18)).filter(y=>!region||
+    y>=region[1]+.10*(region[3]-region[1])&&y<=region[3]-.16*(region[3]-region[1]));
   function flank(direction:1|-1){
     const candidates=rows.map(y=>{
       const list:{x:number;power:number}[]=[];
       for(let x=Math.round(cx+.40*r*direction);direction*(x-cx)<=r*(span<1?1.70:2.12);x+=direction){
+        if(region&&(x<region[0]-r*.32||x>region[2]+r*.32))continue;
         const dark=mid([x-direction,x-2*direction,x-3*direction].map(u=>hit(u,y)));
         const light=mid([x+direction,x+2*direction,x+3*direction].map(u=>hit(u,y)));
         if(dark>99||light-dark<(dark<38?17:26)||light<34)continue;
@@ -191,6 +203,7 @@ function observeCasterWheel(image:Raster,camera:Camera,body:Body,side:0|1) {
   const left=flank(-1),right=flank(1);
   const visible=rows.flatMap((y,i)=>left[i]===undefined&&right[i]===undefined||left[i]!==undefined&&right[i]!==undefined&&
     (right[i]!-left[i]!<r*.9||right[i]!-left[i]!>r*3.05)?[]:[{y,left:left[i],right:right[i]}]);
+  if(region)return visible;
   const rim=visible.find(row=>row.left!==undefined&&row.right!==undefined);
   if(!rim||rim.y>cy-r*.41)return visible;
   // Use the exposed roof when the source gives two bright outside transitions.
@@ -221,12 +234,16 @@ async function calibratePhotoCasterView(bytes:Buffer,guess:readonly Vec2[],body:
   if(guess.length!==4||body.lift<30||body.lift>130)return;
   const raw=await sharp(bytes,{limitInputPixels:40_000_000}).rotate().greyscale().raw().toBuffer({resolveWithObject:true});
   const image={data:raw.data,width:raw.info.width,height:raw.info.height};
+  return calibrateCasterRaster(image,guess,body);
+}
+
+async function calibrateCasterRaster(image:Raster,guess:readonly Vec2[],body:Body):Promise<{image:Raster;view?:Camera}> {
   const frame=outline(image,guess,body);
-  if(!frame)return;
+  if(!frame)return {image};
   let view=await camera(image,frame,body);
   const corner=view&&rearCorner(image,view,body);
   if(corner)view=await camera(image,frame,body,corner)??view;
-  return {image,frame,view};
+  return {image,view};
 }
 
 export async function readCasterView(bytes:Buffer,guess:readonly Vec2[],body:Body):Promise<VisibleCasterView|undefined> {
@@ -235,4 +252,49 @@ export async function readCasterView(bytes:Buffer,guess:readonly Vec2[],body:Bod
   const {image,view}=calibrated;
   const left=observeCasterWheel(image,view,body,0),right=observeCasterWheel(image,view,body,1);
   return left&&right&&left.length>=4&&right.length>=4?{camera:view,wheels:[left,right]}:undefined;
+}
+
+function frontGuideFromSupportLanes(guide:MountedCasterGuide) {
+  const [a,b,c,d]=guide.front;
+  const [left,right]=guide.wheels.map(({bounds:[l,t,r]})=>[(l+r)/2,t]);
+  const gap=(right[0]-left[0])*.13;
+  const bottom:[Vec2,Vec2]=[[left[0]-gap,left[1]],[right[0]+gap,right[1]]];
+  const lateral=Math.abs(bottom[0][0]-d[0])+Math.abs(bottom[1][0]-c[0]);
+  if(lateral<(c[0]-d[0])*.08||lateral>(c[0]-d[0])*.75)return;
+  // These are coarse seeds for an optical search. Wheel pixels do not enter the PnP.
+  return [
+    [bottom[0][0]+a[0]-d[0],a[1]], [bottom[1][0]+b[0]-c[0],b[1]],
+    bottom[1],bottom[0],
+  ] as Vec2[];
+}
+
+/** A guided view still needs a pixel-backed front, two distinct support lanes and visible placement evidence. */
+export async function readGuidedCasterView(bytes:Buffer,guide:MountedCasterGuide,body:Body):Promise<
+  {view:VisibleCasterView}|{reason:'frame'|'wheels'|'occluded-placement'|'grid-placement'}> {
+  if(guide.supportSurface==='grid'&&guide.wheels.some(wheel=>wheel.attachment!=='clear'))
+    return {reason:'grid-placement'};
+  const calibrated=await calibratePhotoCasterView(bytes,guide.front,body);
+  if(!calibrated)return {reason:'frame'};
+  const {image}=calibrated;
+  if(guide.wheels.some(wheel=>wheel.rubber!=='clear'||wheel.floor!=='clear'&&wheel.attachment!=='clear'))
+    return {reason:'occluded-placement'};
+  function sideAgrees(view:Camera) {
+    if(guide.visibleSide!=='left'&&guide.visibleSide!=='right')return true;
+    const edge=guide.visibleSide==='left'?0:1;
+    const back=view.project([edge===0?0:body.width,body.lift+body.height,body.depth]);
+    return !!back&&(back[0]-view.frame[edge][0])*(edge===0?-1:1)>=2;
+  }
+  const paired=(rows:CasterScan[]|undefined)=>rows?.filter(row=>row.left!==undefined&&row.right!==undefined).length??0;
+  const read=(view:Camera|undefined):VisibleCasterView|undefined=>{
+    if(!view||!sideAgrees(view))return;
+    const left=observeCasterWheel(image,view,body,0,guide.wheels[0].bounds);
+    const right=observeCasterWheel(image,view,body,1,guide.wheels[1].bounds);
+    if(left&&right&&paired(left)>=4&&paired(right)>=4)return {camera:view,wheels:[left,right]};
+  };
+  const observed=read(calibrated.view);
+  if(observed)return {view:observed};
+  const alternate=frontGuideFromSupportLanes(guide);
+  const corrected=alternate&&await calibrateCasterRaster(image,alternate,body);
+  const reread=read(corrected?.view);
+  return reread?{view:reread}:{reason:calibrated.view||corrected?.view?'wheels':'frame'};
 }

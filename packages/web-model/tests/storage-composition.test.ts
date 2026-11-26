@@ -214,6 +214,38 @@ describe('Параметрическая мебель из блоков и от�
     expect(findById(scene, 'open-top-tier-divider/panel').min[1]).toBe(920);
   });
 
+  it('задаёт два наружных стыка независимо от подписанных внутренних перегородок',()=>{
+    const block={id:'base',name:'Низкая секция',width:625,height:810,depth:390,plinth:74,
+      bays:[{id:'levels',name:'Откидные отделения',width:625,zones:[
+        {id:'bottom',name:'Нижнее',height:220,upperDatum:'top',upperFrontSeam:336,front:{kind:'flap',hinge:'bottom'}},
+        {id:'middle',name:'Среднее',height:236,upperDatum:'bottom',upperFrontSeam:480,front:{kind:'flap',hinge:'top'}},
+        {id:'top',name:'Верхнее',height:280,front:{kind:'flap',hinge:'bottom'}},
+      ]}]};
+    const args={name:'Три фасада',finishes:{boardMaterial:board,frontMaterial:exterior},blocks:[block]};
+    const {spec}=buildStorageComposition(args),{scene}=compileWebModel(spec);
+    const fronts=scene.panels.filter(panel=>panel.role==='front').sort((a,b)=>a.min[1]-b.min[1]);
+    expect(fronts.map(panel=>[panel.min[1],panel.max[1],panel.materialId])).toEqual([
+      [76,334,exterior],[338,478,exterior],[482,808,exterior],
+    ]);
+    expect(scene.panels.filter(panel=>panel.role==='partition').map(panel=>[panel.min[1],panel.max[1]])).toEqual([
+      [278,294],[530,546],
+    ]);
+    expect(spec.modules[0]).toMatchObject({width:625,height:810,depth:390,plinth:74});
+    expect(scene.motions?.flatMap(motion=>motion.tracks)).toEqual([
+      expect.objectContaining({type:'hinge',pivot:[2,76,0],angleDegrees:-90}),
+      expect.objectContaining({type:'hinge',pivot:[2,478,0],angleDegrees:90}),
+      expect.objectContaining({type:'hinge',pivot:[2,482,0],angleDegrees:-90}),
+    ]);
+    expect(scene.motionWarnings??[]).toEqual([]);
+
+    const open=structuredClone(args);
+    open.blocks[0].bays[0].zones[1].front={kind:'open',hinge:'bottom'};
+    expect(()=>buildStorageComposition(open)).toThrow(/двух соседних закрытых фасадов/u);
+    const crossed=structuredClone(args);
+    crossed.blocks[0].bays[0].zones[0].upperFrontSeam=500;
+    expect(()=>buildStorageComposition(crossed)).toThrow(/не оставляет места/u);
+  });
+
   it('выдаёт адресную ошибку вместо потери заданных ширин, высот или явного размещения', () => {
     const base = fixture();
     base.blocks[0].bays[0].width++;

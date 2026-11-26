@@ -564,10 +564,14 @@ export async function refineOpenShelfPhoto(image:Buffer,guide:PhotoQuad,grid:Ope
   async function read(projectedEnds:boolean) {
     const first=await measureShelfPlane(image,guide,grid,projectedEnds);
     if(!first)return;
-    // A very oblique guide can describe a visible rear wall. Re-read the
-    // structural rails in the recovered front plane in that case.
+    // The guide only locates the item. Re-register the internal edges in the
+    // photographed frame so a short or leaning guide cannot move a divider.
     const lateralShift=Math.max(...first.quad.map(([x],i)=>Math.abs(x-guide[i][0])));
-    if(lateralShift>=90)return await measureShelfPlane(image,first.quad,grid,projectedEnds)??first;
+    if(first.evidence.measuredSides||lateralShift>=90){
+      const registered=await measureShelfPlane(image,first.quad,grid,projectedEnds);
+      if(registered&&(!first.evidence.measuredSides||registered.evidence.measuredSides)&&
+        registered.evidence.dividerRows>=first.evidence.dividerRows&&registered.evidence.dividers>=first.evidence.dividers)return registered;
+    }
     return first;
   }
   const primary=await read(false);

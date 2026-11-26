@@ -31,7 +31,7 @@ import { verifiedReferenceCounts } from './reference-intent.js';
 import { compileScene } from './scene.js';
 import { verifySharedSides } from './shared-sides.js';
 import { freePanelSchema, material, materialOptions, modelError, webSpecSchema, type Scene, type Vec3, type WebSpec } from './spec.js';
-import { buildStorageComposition, storageCompositionSchema, storageConstructionLimits } from './storage-composition.js';
+import { acceptsSeparateFrontSeam, buildStorageComposition, storageCompositionSchema, storageConstructionLimits } from './storage-composition.js';
 import { storageWidthBudget } from './storage-dimensions.js';
 import { applyStorageEnvelopes } from './storage-envelope.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
@@ -953,6 +953,9 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
     const {groups,separators}=finishing.photo&&!body.view?photographRows(rows,body,finishing):{groups:rows,separators:observedOpenDividers(rows)};
     const levels = [...new Set(column?.shelfLevelsMm ?? [])].filter(Number.isFinite).sort((a, b) => a - b);
     const limits = dividerLevels(groups, body.plinth, tierBottom, levels, thickness,separators);
+    const localSeams=finishing.photo&&column?body.visual.observedClosureSeams?.filter(seam=>
+      close(seam.leftMm,column.leftMm)&&close(seam.rightMm,column.rightMm)&&
+      column.shelves?.some(shelf=>shelf.confirmed&&close(shelf.levelMm,seam.dividerBottomMm))):undefined;
     const zones: Zone[] = [];
     const drawerStack = finishing.photo && !body.view ? photographicDrawerStack(groups, limits, left, right, name, finishing, body, thickness) : undefined;
     if (drawerStack) {
@@ -974,8 +977,11 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
       const measuredRods = (column?.rodLevelsMm ?? []).filter(level => level > lo && level < hi).map(level => ({ y: round(level - lo) }));
       if (front?.kind === 'drawers' && (shelves.length || measuredRods.length))
         fail(name + ' — чертёж показывает полку или штангу в объёме выдвижной коробки.');
+      const matches=i<limits.length-1?localSeams?.filter(seam=>close(seam.dividerBottomMm,hi,.25)):[];
+      const upperFrontSeam=matches?.length===1?matches[0].frontYmm:undefined;
       const zone: Zone = { id: `z${i}`, name: front?.kind === 'drawers' ? 'Выдвижное отделение' : 'Отделение ' + i,
         height: round(h), shelves, ...(measuredRods.length && { rods: measuredRods }), ...(front && { front }), ...(upperDatum && { upperDatum }),
+        ...(upperFrontSeam!==undefined&&{upperFrontSeam}),
         ...(divider&&{upperDivider:divider.kind}),...(openDividers&&{openDividers}) };
       if (front?.kind !== 'drawers'&&!openDividers) cavities.push({ zone, column: `${id}/${bayIndex + 1}`, bottom: lo,
         lo: firstShelf, hi: lastShelf + thickness, thickness, concealed: !!front, fixed: new Set(shelves.filter(level => !column?.shelves ||
@@ -1035,12 +1041,14 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
 type RequiredClosings = { drawers?: number; flaps?: number };
 
 function placeLowLeaves(body: Placed, shell: Shell, leaves: Leaf[], thickness: number, expected: RequiredClosings) {
-  if (!body.view || shell.height >= body.height * .65 || expected.drawers === undefined || expected.flaps === undefined) return leaves;
+  if (!body.view || shell.height >= body.height * .65) return leaves;
   const proved = body.view.columns?.filter(column => column.leftMm >= shell.left - eps &&
     column.rightMm <= shell.left + shell.width + eps);
   const moving = leaves.filter(item => item.face.kind === 'drawer' || item.face.kind === 'flap');
   if (proved?.length !== 1 || !moving.length || leaves.some(item => item.face.kind === 'door' || item.face.kind === 'mirror')) return leaves;
   const column = proved[0];
+  const observed=body.visual.observedClosureSeams?.some(seam=>close(seam.leftMm,column.leftMm)&&close(seam.rightMm,column.rightMm));
+  if(!observed&&(expected.drawers===undefined||expected.flaps===undefined))return leaves;
   const levels = [body.plinth, ...column.shelfLevelsMm.filter(level => level > body.plinth + 2 * thickness + 30 &&
     level < shell.height - 2 * thickness - 30), shell.height].sort((a, b) => a - b);
   const visualBottom = Math.min(...moving.map(leaf => leaf.shape.bottom));
@@ -1061,6 +1069,28 @@ function placeLowLeaves(body: Placed, shell: Shell, leaves: Leaf[], thickness: n
       pull: pull && { left: x(pull.left), right: x(pull.right), bottom: y(pull.bottom), top: y(pull.top) } });
   }
   return own;
+}
+
+function separateFrontSeams(blocks:Block[]) {
+  const active:Zone[]=[];
+  for(const block of blocks)for(const bay of block.bays) {
+    let bottom=block.plinth??0;
+    const projected=bay.zones.map((zone,i)=>{
+      const next=bay.zones[i+1], top=bottom+zone.height, seam=zone.upperFrontSeam;
+      const valid=seam!==undefined&&next&&acceptsSeparateFrontSeam(zone.front)&&acceptsSeparateFrontSeam(next.front)&&
+        !bay.front&&!zone.upperDivider&&seam-bottom>storageConstructionLimits.height+2*gap&&
+        top+next.height-seam>storageConstructionLimits.height+2*gap;
+      bottom=top;
+      return {zone,seam:valid?seam:undefined,top};
+    });
+    const levels=[block.plinth??0,...projected.map(mark=>mark.seam??mark.top)];
+    const fits=levels.every((level,i)=>!i||level-levels[i-1]>storageConstructionLimits.height+2*gap);
+    for(const {zone,seam} of projected){
+      if(seam===undefined||!fits)delete zone.upperFrontSeam;
+      else active.push(zone);
+    }
+  }
+  return active;
 }
 
 function makeBlocks(body: Placed, thickness: number, finishing: Finishing, cavities: Cavity[], expected: RequiredClosings, tierSeams: Map<string, number>) {
@@ -1730,6 +1760,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const groups = bodies.map(body => makeBlocks(body, thickness, finishing, cavities, expected, tierSeams));
   settleTopTier(groups, bodies, inventory, [input.brief, ...clauses].join('\n'), assumptions, tierSeams);
   countClosings(groups, expected, cavities, assumptions, order.pushDrawer && order.pushFlap);
+  const observedSeams=separateFrontSeams(groups.flat());
   if(drawerStock)for(const block of groups.flat()){
     const zones=block.bays.flatMap(bay=>bay.zones).concat(block.topTier??[]);
     for(const section of zones)if(section.front?.kind==='drawers'){
@@ -1784,7 +1815,15 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
     edgeMaterial: finishEdge(board) },
     blocks: groups.flat(), wallPanels: [...wallPanels, ...niche.wallPanels], sharedPlinths, assumptions: [...assumptions] };
   // The fast path has already applied the common stock to each planned facade and certified its local exceptions.
-  const result = buildStorageComposition(applyStorageOrder(params, { ...order, frontMaterial: undefined, pushDrawer: false, pushFlap: false }));
+  const compose=()=>buildStorageComposition(applyStorageOrder(params,{...order,frontMaterial:undefined,pushDrawer:false,pushFlap:false}));
+  let result;
+  try { result=compose(); }
+  catch(error){
+    if(!observedSeams.length||!(error instanceof Error)||!('frontSeamMotionConflict' in error))throw error;
+    for(const zone of observedSeams)delete zone.upperFrontSeam;
+    unresolved.push('Для наружного стыка по фото нужна сверка открывания. В эскизе сохранена граница по чертежу.');
+    result=compose();
+  }
   const panels = cutFastWallPanels(result.spec.panels, cuts).flatMap(panel => niche.panelReplacements.get(panel.id) ?? [panel])
     .map(panel=>niche.roundSockets.has(panel.id)?cutRoundNicheSockets(panel,niche.roundSockets.get(panel.id)!):panel);
   let spec = recordStorageHardware({ ...result.spec, panels: [...panels, ...loose],

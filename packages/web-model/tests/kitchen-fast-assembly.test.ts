@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import { extendObservedIsland, kitchenFastAssemblySchema, fitDrawnIsland, fitFastKitchenPacket, fitObservedLowerFrontage,
   retainObservedCooktop } from '../src/kitchen-fast-assembly.js';
+import { verifyKitchenCargo } from '../src/kitchen-cargo.js';
 import { assembleKitchenObservation, completeObservedKitchenPlacement, decodeKitchenObservationLists, kitchenPhotoObservationSchema,
   kitchenPhotoRepairSchema, reconcileDrawnKitchen, reviseKitchenObservation } from '../src/kitchen-photo-observation.js';
 import { planKitchen } from '../src/kitchen-generation.js';
@@ -70,6 +71,53 @@ describe('единая параметрическая схема кухни по
     expect(()=>fitFastKitchenPacket(kitchenFastAssemblySchema.parse(missing),'',notes)).toThrow('один состав');
     const wrong=raw(); wrong.runs[0].modules[1].drawers=3;
     expect(()=>fitFastKitchenPacket(kitchenFastAssemblySchema.parse(wrong),'',notes)).toThrow('выдвижных ящиков — 4');
+  });
+  it('переносит назначение выдвижной колонны в имена реальных деталей и проверяет общую каретку',()=>{
+    const packet=kitchenFastAssemblySchema.parse(raw());
+    const column=packet.runs.find(run=>run.runId==='tall')!.modules[0];
+    column.name='Высокая колонна';
+    const {spec}=fitFastKitchenPacket(packet,'',notes).built;
+    const scene=compileScene(spec);
+    const cargo=scene.panels.filter(part=>part.moduleId==='tall-pull');
+    const front=cargo.find(part=>part.role==='front')!;
+    const trays=cargo.filter(part=>part.role==='shelf');
+    const motion=scene.motions!.find(motion=>motion.tracks.some(track=>track.partIds.includes(front.id)))!;
+    expect(cargo.every(part=>/карго/iu.test(part.name))).toBe(true);
+    expect(trays).toHaveLength(4);
+    expect(motion.kind).toBe('drawer');
+    expect(front.materialId).toBe('front-oak-veneer-19');
+    expect(()=>verifyKitchenCargo(spec,scene,350,'tall')).not.toThrow();
+    const disconnected=structuredClone(scene);
+    const firstTrack=disconnected.motions!.find(item=>item.id===motion.id)!.tracks[0];
+    firstTrack.partIds=firstTrack.partIds.filter(id=>id!==trays[0].id);
+    expect(()=>verifyKitchenCargo(spec,disconnected,350,'tall')).toThrow('общим выдвижением');
+    const narrowed=structuredClone(scene);
+    const right=narrowed.panels.find(part=>part.moduleId==='tall-pull'&&part.role==='side-r')!;
+    right.max[0]-=10;
+    expect(()=>verifyKitchenCargo(spec,narrowed,350,'tall')).toThrow('шириной 350 мм');
+  });
+
+  it('привязывает техническое карго к единственному названному пеналу с совместимым фасадом',()=>{
+    const card:SourceNote[]=[{...notes[0],requirements:['Пенал-карго: ширина 425 мм.']}];
+    const observation=kitchenPhotoObservationSchema.parse({name:'Кухня',rows:[
+      {id:'penals',name:'Ряд пеналов',kind:'tall',modules:[
+        {id:'signed',name:'Пенал-карго',kind:'doors',doors:1,front:'slab'},
+        {id:'plain',name:'Высокая колонна',kind:'doors',doors:2,front:'slab'},
+      ]},
+    ]});
+    const packet=assembleKitchenObservation(observation,'',card);
+    expect(packet.runs[0].modules[0]).toMatchObject({id:'signed',kind:'pullout',width:425});
+    expect(packet.runs[0].modules[1]).toEqual(assembleKitchenObservation(observation,'',[]).runs[0].modules[1]);
+    const {spec}=fitFastKitchenPacket(packet,'',card).built;
+    expect(()=>verifyKitchenCargo(spec,compileScene(spec),425)).not.toThrow();
+    const wrong=structuredClone(observation);
+    wrong.rows[0].modules[0].equipment={kind:'oven'};
+    const forEquipment=assembleKitchenObservation(wrong,'',card).runs[0].modules;
+    expect(forEquipment.filter(module=>module.kind==='pullout')).toEqual([expect.objectContaining({width:425})]);
+    expect(forEquipment.some(module=>module.equipment?.kind==='oven')).toBe(true);
+    const ambiguous=structuredClone(observation);
+    ambiguous.rows[0].modules[1]={id:'second',name:'Второй пенал-карго',kind:'doors',doors:1};
+    expect(()=>assembleKitchenObservation(ambiguous,'',card)).toThrow('однозначно привязать');
   });
   it('не просит модель вычислять миллиметры, суммы и угловой стык по перспективному снимку',()=>{
     const candidate=raw();

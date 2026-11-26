@@ -4,6 +4,7 @@ import { kitchenModuleSchema, kitchenRunHeaderSchema, kitchenRunSchema, buildKit
 import { kitchenPhotoPlacementSchema, placeKitchenPhotoOverview } from './kitchen-placement.js';
 import { applyKitchenFrontRequirement, requiredKitchenFront, signedLowerKitchenEnamel } from './kitchen-front-requirement.js';
 import { signedTallKitchenFrontStock, verifyTallKitchenFrontStock } from './kitchen-tall-front-stock.js';
+import { selectKitchenPullout, verifyKitchenCargo } from './kitchen-cargo.js';
 import { ordinaryDrawers, requiredDrawerCount, requiredPulloutColumnWidth, signedKitchenContents, signedShowcaseLighting } from './kitchen-requirements.js';
 import { installKitchenContents, reserveKitchenWaste } from './kitchen-contents.js';
 import { resolveKitchenCornerMotions } from './kitchen-corner-motions.js';
@@ -15,10 +16,10 @@ import { rebuildBank } from './kitchen-revision-bank.js';
 import type { SourceNote } from './reference-context.js';
 import { compileScene } from './scene.js';
 import { material, modelError, type Vec3, type WebSpec } from './spec.js';
-import { measureGlassMullions, type GlassQuad } from './kitchen-glazing-optics.js';
+import { measureGlassMullionProfile, measureGlassMullions, specifiedGlazingFrame, type GlassFrontEdges, type GlassQuad } from './kitchen-glazing-optics.js';
 
 const moduleFields = { id:true,name:true,kind:true,height:true,doors:true,drawers:true,shelves:true,
-  front:true,glass:true,finishes:true,lightingK:true,equipment:true,handle:true } as const;
+  front:true,glass:true,glazingFrame:true,finishes:true,lightingK:true,equipment:true,handle:true } as const;
 const simpleSection = kitchenModuleSchema.pick(moduleFields).extend({
   equipment: kitchenModuleSchema.shape.equipment.unwrap().pick({kind:true,slideOut:true,width:true,height:true,surround:true,faucet:true}).optional(),
 });
@@ -248,8 +249,26 @@ export function fitObservedLowerFrontage(run:Packet['runs'][number],fields:reado
   return true;
 }
 
+type GlazingFrame=NonNullable<Packet['runs'][number]['modules'][number]['glazingFrame']>;
+const tenth=(mm:number)=>Math.round(mm*10)/10;
+
+function registeredGlazing(edges:GlassFrontEdges,width:number) {
+  const stops=[0,...edges.mullions.map(([left,right])=>(left+right)/2),1].map(fraction=>tenth(width*fraction));
+  const widths=stops.slice(1).map((end,i)=>tenth(end-stops[i]));
+  const frames=widths.map((_,i):GlazingFrame=>{
+    const a=i?edges.mullions[i-1][1]:edges.left,b=i<edges.mullions.length?edges.mullions[i][0]:edges.right;
+    return {source:'photo',...(a!==undefined&&{left:tenth(a*width-stops[i]-2)}),
+      ...(b!==undefined&&{right:tenth(stops[i+1]-2-b*width)})};
+  });
+  if(frames.some(({left,right},i)=>(left!==undefined&&left<4)||(right!==undefined&&right<4)||
+    (left??28)+(right??28)+4>=widths[i]))return;
+  const openings=widths.map((bay,i)=>bay-(frames[i].left??28)-(frames[i].right??28)-4);
+  const total=openings.reduce((sum,value)=>sum+value,0);
+  return {widths,frames,proportions:openings.map(value=>value/total)};
+}
+
 export async function refineKitchenGlazing(packet:Packet, targets:ReadonlyMap<number,Buffer>, signedPanes?:number,
-  provenCounts?:ReadonlyMap<string,number>,alternateQuads?:ReadonlyMap<string,{image:number;quad:GlassQuad}>) {
+  provenCounts?:ReadonlyMap<string,number>,alternateQuads?:ReadonlyMap<string,{image:number;quad:GlassQuad}>,profileLocked=false) {
   const output=structuredClone(packet);
   const measured: Array<{runId:string;proportions:number[]}>= [];
   for(const view of output.glazing??[]){
@@ -260,12 +279,16 @@ export async function refineKitchenGlazing(packet:Packet, targets:ReadonlyMap<nu
       output.glazing?.filter(item=>item.runId===view.runId).length!==1)continue;
     const panes=row.modules.reduce((sum,module)=>sum+(module.doors??1),0);
     const proven=signedPanes??provenCounts?.get(view.runId);
-    let proportions=await measureGlassMullions(image,view.quad,proven??panes,Boolean(provenCounts?.has(view.runId)));
+    const reading=await measureGlassMullionProfile(image,view.quad,proven??panes,Boolean(provenCounts?.has(view.runId)));
+    let proportions=reading?.ratios;
+    let edges=profileLocked||row.modules.some(module=>module.glazingFrame?.source==='specified')?undefined:reading?.edges;
     const alternate=alternateQuads?.get(view.runId);
     if(proven&&alternate?.image===view.image){
-      const other=await measureGlassMullions(image,alternate.quad,proven,true);
-      if(other&&proportions&&other.every((share,i)=>Math.abs(proportions![i]-share)<.036))
-        proportions=other.map((share,i)=>(share+proportions![i])/2);
+      const other=await measureGlassMullionProfile(image,alternate.quad,proven,true);
+      if(other&&proportions&&other.ratios.every((share,i)=>Math.abs(proportions![i]-share)<.036))
+        proportions=other.ratios.map((share,i)=>(share+proportions![i])/2);
+      if(edges&&other?.edges&&other.edges.mullions.some(([l,r],i)=>
+        Math.abs(l-edges!.mullions[i][0])>.017||Math.abs(r-edges!.mullions[i][1])>.017))edges=undefined;
     }
     if(!proportions&&proven===undefined){
       const alternatives: number[][]=[];
@@ -278,25 +301,28 @@ export async function refineKitchenGlazing(packet:Packet, targets:ReadonlyMap<nu
     }
     if(!proportions)continue;
     const width=row.modules.reduce((sum,module)=>sum+module.width,0);
-    // The independent photograph measures the reachable glazing field, which excludes the two exterior rails.
-    const rim=provenCounts?.has(view.runId)&&width/proportions.length>140?30:0;
-    const widths=proportions.map((ratio,i)=>Math.round(((width-2*rim)*ratio+(i===0||i===proportions!.length-1?rim:0))*10)/10);
-    widths[widths.length-1]=Math.round((width-widths.slice(0,-1).reduce((sum,part)=>sum+part,0))*10)/10;
+    const geometry=edges&&registeredGlazing(edges,width);
+    const rim=!geometry&&provenCounts?.has(view.runId)&&width/proportions.length>140?30:0;
+    const widths=geometry?.widths??proportions.map((ratio,i)=>tenth((width-2*rim)*ratio+(i===0||i===proportions!.length-1?rim:0)));
+    widths[widths.length-1]=tenth(width-widths.slice(0,-1).reduce((sum,part)=>sum+part,0));
     if(widths.some(part=>part<100))continue;
+    const baySize=(index:number)=>({width:widths[index],...(geometry&&{glazingFrame:geometry.frames[index]})});
     if(proportions.length!==panes){
       const old=row.modules;
-      row.modules=widths.map((width,index)=>{
+      row.modules=widths.map((_,index)=>{
         const module=old[Math.min(old.length-1,Math.floor(index*old.length/widths.length))];
-        return {...module,id:module.id.slice(0,15)+'-s'+(index+1),doors:1,width};
+        return {...module,id:module.id.slice(0,15)+'-s'+(index+1),doors:1,...baySize(index)};
       });
     }else{
       let i=0;
-      row.modules=row.modules.flatMap(module=>(module.doors??1)===1?[{...module,width:widths[i++]}]:
+      row.modules=row.modules.flatMap(module=>(module.doors??1)===1?[{...module,...baySize(i++)}]:
         Array.from({length:module.doors!},(_,index)=>({...module,id:module.id.slice(0,16)+'-g'+(index+1),
-          name:module.name.slice(0,150)+' · '+(index+1),doors:1,width:widths[i++]})));
+          name:module.name.slice(0,150)+' · '+(index+1),doors:1,...baySize(i++)})));
     }
     if(new Set(row.modules.map(part=>part.id)).size!==row.modules.length)return {packet,measured:[]};
-    measured.push({runId:row.runId,proportions});
+    if(geometry)row.assumptions=[...new Set([...(row.assumptions??[]),
+      'Лицевые ширины профилей витрин рассчитаны по видимым границам стекла. Монтажное сечение уточняется.'])];
+    measured.push({runId:row.runId,proportions:geometry?.proportions??proportions});
   }
   return {packet:output,measured};
 }
@@ -306,6 +332,7 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
   const enamel=signedLowerKitchenEnamel(brief,notes);
   const tallFrontStock=signedTallKitchenFrontStock(brief,notes);
   const lighting=signedShowcaseLighting(brief,notes);
+  const glazingStock=specifiedGlazingFrame(brief,notes);
   const written=[brief,...notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements)].join('\n');
   const contents=signedKitchenContents(brief,notes);
   const exactQuartz=/\bAVANT\s*[-–:]?\s*5800\b/iu.test(written)&&/кварц|quartz|травертин|travertin/iu.test(written)?
@@ -334,8 +361,13 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
       for(const zone of module.zones??[])if(!zone.finishes?.boardMaterial||zone.finishes.boardMaterial==='board-light-laminate-18')
         zone.finishes={...zone.finishes,boardMaterial:egger};
     }
-    if(plan.kind==='upper'&&lighting!==undefined)for(const module of parsed.modules)
-      for(const section of module.zones??[module])if(section.front==='glass')section.lightingK=lighting;
+    if(plan.kind==='upper')for(const module of parsed.modules)
+      for(const section of module.zones??[module])if(section.front==='glass'){
+        if(lighting!==undefined)section.lightingK=lighting;
+        const width=glazingStock.width;
+        if(width!==undefined)section.glazingFrame={left:width,right:width,rail:width,source:'specified'};
+        else if(glazingStock.locked&&section.glazingFrame?.source==='photo')delete section.glazingFrame;
+      }
     const fitted=applyKitchenFrontRequirement(parsed,plan,front);
     if(fitted.assumption)fitted.run.assumptions=[...new Set([...(fitted.run.assumptions??[]),fitted.assumption])];
     if(plan.kind==='lower'&&enamel){
@@ -349,6 +381,12 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
     }
     return fitted.run;
   });
+  const cargo=requiredPulloutColumnWidth(brief,notes);
+  const tallRows=rows.filter(row=>packet.layout.plans.some(plan=>plan.id===row.runId&&plan.kind==='tall'));
+  const column=cargo===undefined?undefined:selectKitchenPullout(tallRows.flatMap(row=>row.modules.filter(module=>Math.abs(module.width-cargo)<.05)));
+  if(cargo!==undefined&&!column)invalid('В ряду пеналов не удалось однозначно привязать высокую выдвижную колонну шириной '+cargo+' мм.');
+  if(column)column.kind='pullout';
+  const cargoRun=tallRows.find(row=>column&&row.modules.includes(column))?.runId;
   const lowerIds=new Set(packet.layout.plans.filter(plan=>plan.kind==='lower').map(plan=>plan.id));
   const waste=reserveKitchenWaste(rows,lowerIds,contents.bins);
   const span=(row:KitchenRun)=>row.modules.reduce((sum,module)=>sum+module.width,0);
@@ -372,11 +410,20 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
     if(niche&&upper&&Math.abs(span(niche.row)-span(rows[index]))>.051){
       const crown=rows.find(row=>row.runId===upper.id)!;
       const adjusted=span(niche.row),before=span(crown);
-      const widths=crown.modules.map(module=>Math.round((module.width-30*(crown.modules[0]===module||crown.modules.at(-1)===module?1:0))*
-        (adjusted-60)/(before-60)*10)/10);
-      widths[0]+=30;widths[widths.length-1]+=30;
+      const registered=crown.modules.every(module=>module.glazingFrame?.source==='photo');
+      const rim=registered?0:30, scale=(adjusted-2*rim)/(before-2*rim);
+      const widths=crown.modules.map(module=>tenth((module.width-rim*(crown.modules[0]===module||crown.modules.at(-1)===module?1:0))*scale));
+      widths[0]+=rim;widths[widths.length-1]+=rim;
       widths[widths.length-1]=Math.round((widths[widths.length-1]+adjusted-widths.reduce((sum,width)=>sum+width,0))*10)/10;
-      crown.modules=crown.modules.map((module,i)=>({...module,width:widths[i]}));
+      crown.modules=crown.modules.map((module,i)=>{
+        const frame=module.glazingFrame;
+        if(registered&&frame){
+          const factor=widths[i]/module.width;
+          if(frame.left!==undefined)frame.left=tenth((frame.left+2)*factor-2);
+          if(frame.right!==undefined)frame.right=tenth((frame.right+2)*factor-2);
+        }
+        return {...module,width:widths[i]};
+      });
       rows[index]=niche.row;
       overview=resolveOverview();
       tall=overview.plans.find(plan=>plan.id===stackPosition.tallRunId);
@@ -393,10 +440,6 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
   const flat=rows.flatMap(sections), count=requiredDrawerCount(brief,notes);
   if(count!==undefined && rows.reduce((sum,row)=>sum+ordinaryDrawers(row),0)!==count)
     invalid('В технической карточке обычных выдвижных ящиков — '+count+'. Карго, мусорный блок и лоток под технику не входят в это число.');
-  const cargo=requiredPulloutColumnWidth(brief,notes);
-  if(cargo!==undefined && !rows.some(row=>overview.plans.find(plan=>plan.id===row.runId)?.kind==='tall' &&
-    row.modules.some(module=>module.kind==='pullout'&&!module.zones&&!module.equipment&&Math.abs(module.width-cargo)<.05)))
-    invalid('В ряду пеналов нет высокой выдвижной колонны шириной '+cargo+' мм.');
   const signedGlass=/стекл|glaz|glass/iu.test(written)&&/фасад|витрин|front/iu.test(written);
   if(signedGlass&&!flat.some(section=>section.front==='glass'))
     invalid('В составе нет остеклённых створок, указанных в технической карточке.');
@@ -419,6 +462,7 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
     }
     const installed=installKitchenContents(built.spec,contents,waste);
     const corners=resolveKitchenCornerMotions(installed.spec);
+    verifyKitchenCargo(corners.spec,corners.scene,cargo,cargoRun);
     return {layout,scene:corners.scene,built:{spec:corners.spec,text:[built.text,...installed.notes,...corners.notes,
       ...(/\bBLUM\b/iu.test(written)?['Фурнитура BLUM предусмотрена технической карточкой. Серии и артикулы подлежат согласованию.']:[])].join('\n')}};
   };

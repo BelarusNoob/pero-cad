@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { completesProfiledDrawerRow, hasOtherFrontFields, profiledCaseworkTargetQuestion, selectProfiledCaseworkTarget } from '../src/casework-profile-target.js';
+import { completesProfiledDrawerRow, frontalProfileFields, hasOtherFrontFields, profiledCaseworkTargetQuestion, selectProfiledCaseworkTarget } from '../src/casework-profile-target.js';
 import type { FastPerception } from '../src/fast-perception.js';
 
 type Block = FastPerception['blocks'][number];
@@ -7,6 +7,22 @@ const brief='Сделай подвесную тумбу с фрезерован�
 const cabinet=(id:string,left:number,drawers=2):Block=>({id,name:'Тумба',kind:'cabinet',bbox:[left,200,left+310,400],
   faces:[{kind:'drawer',bbox:[left+8,220,left+302,395],count:drawers,repeat:'x'}]});
 const layout=(blocks:Block[]):FastPerception=>({blocks,visualImage:2,sources:[{image:1,role:'specification'},{image:2,role:'appearance'}],accessories:[]});
+
+it('distinguishes the top and side of an oblique cabinet from fixed panels on its registered front',()=>{
+  const block:Block={id:'cab',kind:'cabinet',bbox:[75,140,890,650],faces:[
+    {kind:'drawer',count:2,repeat:'x',bbox:[185,280,720,510]},
+    {kind:'fixed',basis:'Левый боковой торец корпуса',bbox:[76,267,163,615]},
+    {kind:'fixed',surface:'top',bbox:[525,145,842,274]},
+    {kind:'fixed',basis:'Неподвижная фронтальная панель',bbox:[633,264,738,448]},
+  ],profiledFront:{image:1,regions:[[100,200,830,640]],ringEvidence:'rectified-image',
+    facadeQuad:[[140,280],[760,190],[760,495],[140,590]],features:{kind:'drawers',count:2,arrangement:'x',
+      relief:{rings:2,style:'stepped',corners:'square'},basis:'Два обработанных фасада измерены на одной плоскости.'}}};
+  const size={width:1000,height:1000};
+  expect(frontalProfileFields(block,size,'').faces).toEqual([block.faces[0],block.faces[3]]);
+  expect(frontalProfileFields(block,size,'Отдельная неподвижная накладка у корпуса.')).toBe(block);
+  const ambiguous:Block={...block,faces:[block.faces[0],{kind:'fixed',surface:'side',bbox:[230,335,360,415]}]};
+  expect(frontalProfileFields(ambiguous,size,'')).toBe(ambiguous);
+});
 
 it('выбирает подходящий корпус по фасадам, комплектам и монтажу, сохраняя исходные номера и владельцев',()=>{
   const target={...cabinet('target',450),dimensions:{sourceImage:2,widthMm:930},mounting:{support:'wall' as const,floorElevationMm:780}};

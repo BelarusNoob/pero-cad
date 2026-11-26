@@ -141,13 +141,16 @@ export function ordinaryDrawers(run: Pick<KitchenRun, 'modules'>): number {
   return total;
 }
 
-const column = '(?:(?:высок[а-я]*\\s+)?выдвижн[а-я]*(?:\\s+высок[а-я]*)?\\s+колонн[а-я]*)';
-const width = new RegExp(`(?:ширин[а-я]*\\s+${column}|${column}\\s+ширин[а-я]*)\\s*[:=—–-]?\\s*([0-9]{1,5}(?:[.,][0-9]+)?)\\s*мм${end}`, 'gu');
+const column = '(?:(?:высок[а-я]*\\s+)?(?:выдвижн|выкатн)[а-я]*(?:\\s+высок[а-я]*)?\\s+(?:колонн|пенал)[а-я]*|(?:колонн|пенал)[а-я]*[\\s‑-]+карго|высок[а-я]*\\s+карго)';
+const width = new RegExp(`${start}(?:ширин[а-я]*\\s+${column}|${column}(?:\\s*[:—–-]\\s*|\\s+)ширин[а-я]*)\\s*[:=—–-]?\\s*([0-9]{1,5}(?:[.,][0-9]+)?)\\s*мм${end}`, 'gu');
 const nominal = new RegExp(`${start}${column}\\s*[:=—–-]?\\s*([0-9]{1,5}(?:[.,][0-9]+)?)\\s*мм${end}(?=\\s*(?:[;,.]|$))`, 'gu');
 
 export function requiredPulloutColumnWidth(userText: string, notes: readonly MeasurementNote[]): number | undefined {
-  const written = sources(userText, notes).flatMap(text => [width,nominal].flatMap(pattern =>
-    Array.from(normalized(text).matchAll(pattern), match => Number(match[1].replace(',', '.')))));
+  const written = sources(userText, notes).flatMap(text => clauses(text).flatMap(line =>
+    [width,nominal].flatMap(pattern => Array.from(line.matchAll(pattern)).flatMap(match => {
+      const before=line.slice(0,match.index).trimEnd().split(',').at(-1)??'';
+      return /(?:^|\s)(?:без|вместо|исключить|убрать|не\s+добавлять)\s*$/u.test(before)?[]:[Number(match[1].replace(',', '.'))];
+    }))));
   const measured = notes.flatMap(note => (note.measured ?? []).flatMap(({ label, mm }) => {
     const value = normalized(label);
     return isSpecificationText(note, label) && /ширин/u.test(value) && !/высот|глубин|толщин|длин/u.test(value) &&

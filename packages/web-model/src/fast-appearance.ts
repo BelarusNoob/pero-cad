@@ -16,6 +16,7 @@ import { refinePhotographicHookRows, refinePhotographicShortHookRows } from './f
 import { preservePhotoFaceFinishes, refineNicheLining } from './fast-appearance-materials.js';
 import { recoverMeasuredWallParts } from './fast-measured-wall.js';
 import { registerSeatedCabinet } from './photo-seated-cabinet.js';
+import { readPhotoClosureSeam } from './fast-appearance-closure-seams.js';
 
 type Box=[number,number,number,number];
 type Block=FastPerception['blocks'][number];
@@ -262,8 +263,10 @@ export function refineConstructionPulls(layout:FastPerception,image:Buffer):Prom
   return refineConstructionDetails(layout,image,{pulls:true});
 }
 
-function alignLowCompartments(block:Block,view:DimensionedView,p:Pixels,bounds:Box) {
+function alignLowCompartments(block:Block,view:DimensionedView,p:Pixels,bounds:Box,photograph:boolean) {
   if(!view.plinthMm || !view.columns.length)return;
+  const closureSeams:NonNullable<Block['observedClosureSeams']>=[];
+  if(photograph)delete block.observedClosureSeams;
   const sx=span(bounds,0)/view.widthMm,sy=span(bounds,1)/view.heightMm;
   for(const col of view.columns) {
     if(col.topMm>view.heightMm*.8) continue;
@@ -283,15 +286,38 @@ function alignLowCompartments(block:Block,view:DimensionedView,p:Pixels,bounds:B
     const levels=distinct([col.topMm,...splits.map(s=>s.toMm),view.plinthMm]);
     const xlo=Math.min(...movable.map(f=>f.bbox[0])),xhi=Math.max(...movable.map(f=>f.bbox[2]));
     const ordered=[...movable].sort((a,b)=>a.bbox[1]-b.bbox[1]);
+    const projected=bounds[3];
+    const imageY=(mm:number)=>projected-mm*sy;
+    let rows:Box[]|undefined;
+    if(photograph&&ordered.every(face=>!face.surface||face.surface==='front')){
+      if(ordered.length===levels.length-1&&ordered.every(face=>(face.count??1)===1))
+        rows=ordered.map(face=>coordinates(face.bbox,p,true));
+      else if(ordered.length===1&&ordered[0].repeat==='y'&&ordered[0].count===levels.length-1){
+        const [l,t,r,b]=coordinates(ordered[0].bbox,p,true);
+        const guides=[t,...levels.slice(1,-1).map(imageY),b];
+        if(guides.every((y,i)=>!i||y-guides[i-1]>18))rows=guides.slice(1).map((y,i)=>[l,guides[i],r,y]);
+      }
+    }
+    if(rows){
+      for(let i=1;i<levels.length-1;i++){
+        const shelf=splits.find(s=>s.toMm===levels[i]);
+        if(!shelf)continue;
+        const observed=readPhotoClosureSeam(p,{left,right,expected:imageY(shelf.toMm),upper:rows[i-1],lower:rows[i]});
+        if(observed===undefined)continue;
+        const frontYmm=Math.round((bounds[3]-observed)*10/sy)/10;
+        if(frontYmm>view.plinthMm+10&&frontYmm<col.topMm-10&&Math.abs(frontYmm-shelf.levelMm)>1)
+          closureSeams.push({leftMm:col.leftMm,rightMm:col.rightMm,dividerBottomMm:shelf.levelMm,frontYmm});
+      }
+    }
     block.faces=block.faces.filter(f=>!movable.includes(f));
     for(let i=1;i<levels.length;i++){
       const source=ordered[Math.min(i-1,ordered.length-1)];
-      // The visible seam identifies which signed horizontal panel separates these exterior faces.
-      // Use its actual millimetres instead of measuring the rendered perspective in millimetres.
+      // Seat the compartment bounds at the signed drawing. The independently visible joint stays separate.
       const y1=Math.round((bounds[3]-levels[i-1]*sy)*1000/p.height),y2=Math.round((bounds[3]-levels[i]*sy)*1000/p.height);
       block.faces.push({...source,count:1,repeat:undefined,bbox:[xlo,y1,xhi,y2]});
     }
   }
+  if(photograph&&closureSeams.length)block.observedClosureSeams=closureSeams;
 }
 
 function surfaceSignature(p:Pixels, b:Box):number[] {
@@ -502,7 +528,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
       if (!block.photoFrontAspect) photographicClosureBottom(block, p, bounds);
     }
     if(view)alignMeasuredFaceWidths(block,view,p,bounds);
-    if(view)alignLowCompartments(block,view,p,bounds);
+    if(view)alignLowCompartments(block,view,p,bounds,photograph);
     if (photograph) refinePhotoDrawerGaps(block, p, brief, notes);
     const wall=layout.accessories.find(a=>a.parentId===block.id && a.kind==='slats');
     if(wall && view?.shells.length){
@@ -536,8 +562,11 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   }
   matchMirrorFinish(layout,p,notes);
   if (photograph && !views.length) refineUnderSeatDrawerDatums(layout, p, brief, notes);
-  if (photograph && refineOrphanPhotoPockets(layout, p, !views.length, brief, notes) && !views.length)
-    registerSeatedCabinet(layout,p,(...args)=>strongest(p,...args),(...args)=>seam(p,...args),brief,notes);
+  if (photograph) {
+    const pockets = refineOrphanPhotoPockets(layout, p, !views.length, brief, notes);
+    if (!views.length && (pockets.joinedSill || pockets.verified.size && !layout.blocks[0]?.photoFrontAspect))
+      registerSeatedCabinet(layout,p,(...args)=>strongest(p,...args),(...args)=>seam(p,...args),brief,notes,pockets.verified);
+  }
   if(photograph)refinePhotographicShortHookRows(layout,p,{brief,notes});
   if (!views.length) refinePhotographicHookRows(layout, p, {brief,notes});
   if (photograph && !views.length) refinePhotographicMounting(layout, source, p);

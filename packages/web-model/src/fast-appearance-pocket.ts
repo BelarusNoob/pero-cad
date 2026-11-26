@@ -271,6 +271,7 @@ const sameOpening = (a: Box, b: Box) => overlap(a, b) > Math.min(area(a), area(b
 export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, join = true, brief = '', notes: readonly SourceNote[] = []) {
   const signed = [brief, ...notes.filter(note => note.role === 'specification' && (!note.needsOriginal || note.transcribed)).flatMap(note => note.requirements)];
   const signedLight = photoCaseworkHardware(signed).lightKelvin !== undefined;
+  const verified = new Set<string>();
   let joinedSill=false;
   const reserved = new Set([...layout.blocks.flatMap(block => (block.pockets ?? []).map(pocket => pocket.id)),
     ...layout.blocks.map(block => block.id), ...layout.accessories.flatMap(part => part.pocketId ? [part.id, part.pocketId] : [part.id])]);
@@ -344,8 +345,9 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
       block.pockets = [...(block.pockets ?? []).filter(pocket => pocket.id !== id),
         { ...existing,id, shape: 'inset', evidence: 'visual', opening,
           basis: 'На исходном виде различимы верхняя граница освещённого проёма и отдельный нижний откос.' }];
+      verified.add(id);
     }
     removeShelfDuplicates(layout, block, image, signed);
   }
-  return joinedSill;
+  return { verified, joinedSill };
 }

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { kitchenFastAssemblySchema, nominalKitchenPull } from './kitchen-fast-assembly.js';
 import { kitchenModuleSchema, kitchenRunDefaults } from './kitchen-layout.js';
 import { requiredKitchenFront } from './kitchen-front-requirement.js';
+import { selectKitchenPullout } from './kitchen-cargo.js';
 import { requiredDrawerCount, requiredPulloutColumnWidth, soleDrawerRow } from './kitchen-requirements.js';
 import type { SourceNote } from './reference-context.js';
 import { modelError } from './spec.js';
@@ -552,6 +553,9 @@ export function assembleKitchenObservation(source:Observation,brief:string,notes
   }
   const observation=resolveSignedDrawers(flattened,brief,notes);
   const lock=requiredPulloutColumnWidth(brief,notes), frame=requiredKitchenFront(brief,notes);
+  const locateColumn=()=>lock===undefined?undefined:selectKitchenPullout(observation.rows.filter(row=>row.kind==='tall').flatMap(row=>row.modules));
+  const observedColumn=locateColumn();
+  if(observedColumn)observedColumn.kind='pullout';
   const lowerColumnWritten=/нижн\p{L}*[^.;\n]{0,34}(?:карго|выдвижн\p{L}*\s+колонн)|(?:карго|колонн\p{L}*)[^.;\n]{0,32}нижн/iu.test(facts);
   if(lock!==undefined&&!lowerColumnWritten)for(const row of observation.rows){
     if(row.kind!=='lower'&&row.kind!=='island')continue;
@@ -566,12 +570,12 @@ export function assembleKitchenObservation(source:Observation,brief:string,notes
   const lightingK=light?Number(light[1]):undefined;
   const signedGraphite=/стекл\p{L}*\s+(?:цвета\s+)?(?:«|")?графит/iu.test(facts);
   const stagedNotes=signedArrangement(observation,facts,lock);
+  const column=locateColumn();
+  if(lock!==undefined&&!column)fail('Не удалось однозначно привязать выдвижную колонну из технической карточки к пеналу.');
   const overlays=!!frame&&/накладн\p{L}*\s+ручк/iu.test(facts);
   const placed=new Map<string,{length:number;height:number}>();
   const ids=new Set(observation.rows.map(row=>row.id));
   if(ids.size!==observation.rows.length)fail('Каждый физический ряд должен быть указан один раз.');
-  if(lock!==undefined && !observation.rows.some(row=>row.kind==='tall'&&row.modules.some(module=>module.kind==='pullout'&&!module.zones&&!module.equipment)))
-    fail('Не удалось привязать выдвижную колонну из технической карточки к одному ряду пеналов.');
   const single=(kind:Observation['rows'][number]['kind'])=>{
     const rows=observation.rows.filter(row=>row.kind===kind);
     return rows.length===1?rows[0]:undefined;
@@ -592,8 +596,8 @@ export function assembleKitchenObservation(source:Observation,brief:string,notes
     const support=row.placement?.type==='above'?row.placement.aboveRun:undefined;
     const compactLight=row.kind==='upper'&&observation.rows.find(base=>base.id===support)?.kind==='tall';
     const height=row.kind==='tall'&&hasCrown?2250:compactLight?450:base.height;
-    const width=row.modules.map(module=>row.kind==='tall'&&module.kind==='pullout'&&lock?lock:widthOf(module));
-    const options=row.modules.map((module,index)=>({module,index})).filter(({module})=>!(row.kind==='tall'&&module.kind==='pullout'&&lock));
+    const width=row.modules.map(module=>module===column?lock!:widthOf(module));
+    const options=row.modules.map((module,index)=>({module,index})).filter(({module})=>module!==column);
     if(options.length>1&&options.every(({module})=>module.relativeWidth!==undefined)){
       const sizes=divide(options.reduce((sum,{index})=>sum+width[index],0),
         options.map(({module})=>module.relativeWidth!),options.map(({module})=>module.equipment?450:240));

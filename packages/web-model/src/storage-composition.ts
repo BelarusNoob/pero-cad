@@ -71,6 +71,7 @@ const zone = z.object({
   id, name: caption,
   height: mm.describe('Высота зоны до указанной размерной плоскости верхней перегородки, мм.'),
   upperDatum: z.enum(['center','top','bottom']).optional().describe('Для внутренней горизонтальной перегородки: верхняя/нижняя поверхность или ось, до которой подписана высота зоны. По умолчанию center.'),
+  upperFrontSeam: mm.optional().describe('Отдельно подтверждённая высота оси наружного зазора до следующего фасада, от низа корпуса, мм. Не меняет высоту зоны или внутреннюю перегородку.'),
   upperDivider: z.enum(['shoe-shelf','open-shelf']).optional().describe('Верхняя перегородка служит полкой между двумя открытыми ячейками.'),
   openDividers:z.array(mm).min(1).max(storageConstructionLimits.extraPanels).optional()
     .describe('Координаты осей стоек в открытом ярусе, мм от левой границы внешнего отсека.'),
@@ -602,7 +603,11 @@ function hasLeaves(front: Front | undefined) {
   return !!front && front.kind !== 'open' && front.kind !== 'drawers';
 }
 
-function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof finishes>): Module {
+export function acceptsSeparateFrontSeam(front:Pick<Front,'kind'|'fixedHeights'>|undefined) {
+  return !!front&&front.kind!=='open'&&front.kind!=='drawers'&&!front.fixedHeights;
+}
+
+function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defaults?: z.infer<typeof finishes>): Module {
   const { id, name, height, width, depth, plinth, bays, topTier } = input;
   unique(bays, name);
   for (const bay of bays) {
@@ -636,6 +641,7 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
     ...((input.flushFacades || input.drawerFrontFit) && { frontDatum: 0 }) };
   const topStart = height - (topTier?.height ?? 0), half = thickness / 2;
   const frontHeight = topTier?.frontHeight;
+  if(topTier?.upperFrontSeam!==undefined)fail(name,'над антресолью нет следующего фасада для отдельного стыка.');
   // The partition remains at topStart. The visible seam is positioned between the two facade gaps.
   const frontSeam = frontHeight === undefined ? topStart : height - frontHeight - 2 * FACE_GAP;
   if (frontHeight !== undefined && (!hasLeaves(topTier?.front) || frontSeam <= plinth + 2 * FACE_GAP + EPS))
@@ -654,7 +660,7 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
     if (Math.abs(b.zones.reduce((sum, section) => sum + section.height, 0) - (topStart - plinth)) > EPS)
       fail(b.name, 'высоты зон не совпадают с высотой блока за вычетом цоколя и антресоли.');
     const start = left + (i === 0 ? leftWall : half), end = right - (i === bays.length - 1 ? rightWall : half);
-    let bottom = plinth, insideBottom=plinth+thickness;
+    let bottom = plinth, insideBottom=plinth+thickness, facadeBottom=plinth;
     const covered=b.front && b.front.kind!=='open' ? b.front : undefined;
     const insideMotions: NonNullable<WebSpec['motions']> = [];
     for (const [j, section] of b.zones.entries()) {
@@ -672,8 +678,17 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
       const adjoining = frontHeight !== undefined && !internal && !covered && hasLeaves(section.front);
       if (frontHeight !== undefined && !internal && !covered && !adjoining && frontSeam < topStart - EPS)
         fail(section.name, 'верхний фасад перекрывает открытый проём или выдвижную секцию.');
+      if(section.upperFrontSeam!==undefined&&(!internal||covered||section.upperDivider||
+        !acceptsSeparateFrontSeam(section.front)||!acceptsSeparateFrontSeam(b.zones[j+1].front)))
+        fail(section.name,'отдельный наружный стык требует двух соседних закрытых фасадов.');
+      const facadeTop=section.upperFrontSeam??(adjoining?frontSeam:top);
+      const movedSeam=section.upperFrontSeam!==undefined||b.zones[j-1]?.upperFrontSeam!==undefined;
+      if(movedSeam && (facadeTop-facadeBottom<=2*FACE_GAP+storageConstructionLimits.height ||
+        facadeTop>topStart+EPS&&!adjoining || facadeBottom<plinth-EPS))
+        fail(section.name,'наружный стык не оставляет места для соседних фасадов и технологических зазоров.');
       composeZone(parts,nestedCabinet,groupId,partId,covered && !nested ? {...section,front:undefined} : section,
-        bounds,inside,adjoining ? { ...bounds, top: frontSeam } : bounds);
+        bounds,inside,{...bounds,bottom:facadeBottom,top:facadeTop});
+      if(movedSeam)for(const motion of parts.motions.slice(beforeMotion))seamMotions.add(motion.id);
       if (nested) insideMotions.push(...parts.motions.slice(beforeMotion));
       if (section.upperDivider) panel(parts,input,groupId,{
         id:key(partId,section.upperDivider),name:section.upperDivider==='shoe-shelf'?'Обувная полка':'Полка между открытыми ячейками',
@@ -684,6 +699,7 @@ function composeBlock(parts: Parts, input: Block, defaults?: z.infer<typeof fini
         [start, dividerY, frontSpace], [end - start, thickness, clearDepth], 1);
       insideBottom=dividerY+thickness;
       bottom = top;
+      facadeBottom=facadeTop;
     }
     if (covered) {
       if (covered.kind==='drawers') fail(b.name,'общий выдвижной фасад задаётся вместе с коробкой соответствующей зоны.');
@@ -822,7 +838,8 @@ export function buildStorageComposition(args: unknown): { spec: WebSpec; text: s
     if (onFloor) nextX = Math.max(nextX ?? x + bounds.max[0], x + bounds.max[0]);
     return { ...block, x };
   });
-  const modules = placed.map(block => composeBlock(parts, block, input.finishes));
+  const seamMotions=new Set<string>();
+  const modules = placed.map(block => composeBlock(parts, block, seamMotions, input.finishes));
   for (const wall of input.wallPanels ?? []) composeWallPanel(parts, wall);
   const sharedRuns = input.sharedPlinths?.map(run => ({ id: run.id, name: run.name, kind: 'plinth', moduleIds: run.blockIds }));
   const moduleById = new Map(modules.map(module => [module.id, module]));
@@ -861,7 +878,12 @@ export function buildStorageComposition(args: unknown): { spec: WebSpec; text: s
   if(parts.panels.length>storageConstructionLimits.extraPanels)fail(input.name,
     'детализированных панелей больше допустимых '+storageConstructionLimits.extraPanels+'. Разделите конструкцию на отдельные модели.');
   const spec = webSpecSchema.parse({ version: 1, name: input.name, modules, ...objects, sharedRuns, assumptions });
-  compileScene(spec);
+  const scene=compileScene(spec);
+  if(seamMotions.size) {
+    const moved=new Set(scene.motions?.filter(motion=>seamMotions.has(motion.id)).flatMap(motion=>motion.tracks.flatMap(track=>track.partIds)));
+    const clash=scene.motionWarnings?.find(warning=>seamMotions.has(warning.motionId)||moved.has(warning.againstId));
+    if(clash)throw Object.assign(modelError('MODEL_INVALID',clash.message+' Уточните положение наружного стыка.'),{frontSeamMotionConflict:true});
+  }
   const summary = input.blocks.map(({ name, width, height, depth }) => name + ' — ' + [width, height, depth].join(' × ') + ' мм.');
   return { spec, text: [input.name, ...summary, ...assumptions].join('\n\n') };
 }

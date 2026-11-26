@@ -72,7 +72,11 @@ describe('Явная ширина выдвижной колонны', () => {
     expect(requiredPulloutColumnWidth('', [{ ...note, role: 'layout' }])).toBeUndefined();
     expect(requiredPulloutColumnWidth('Выдвижная колонна высотой 2200 мм', [])).toBeUndefined();
     expect(requiredPulloutColumnWidth('',[card(['Наполнение: выдвижная высокая колонна 350 мм; подъёмный фасад.'])])).toBe(350);
+    expect(requiredPulloutColumnWidth('',[card(['Пенал-карго: ширина 425 мм.'])])).toBe(425);
+    expect(requiredPulloutColumnWidth('',[card(['Высокое карго — 365 мм.'])])).toBe(365);
     expect(requiredPulloutColumnWidth('Выдвижная колонна 225 мм от стены.',[])).toBeUndefined();
+    expect(requiredPulloutColumnWidth('Без выдвижного пенала 425 мм.',[])).toBeUndefined();
+    expect(requiredPulloutColumnWidth('Карго в нижнем ряду шириной 150 мм.',[])).toBeUndefined();
   });
 });
 

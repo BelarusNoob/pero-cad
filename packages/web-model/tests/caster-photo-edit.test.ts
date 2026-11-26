@@ -28,7 +28,7 @@ const input=():WebTurnInput=>{
     {image:2,role:'appearance'}],blocks:[{id:'cabinet',kind:'cabinet',bbox:[100,100,910,900],faces:[{kind:'drawer',bbox:[100,100,910,900],count:3,repeat:'y'}]}],accessories:[]}}};
 };
 
-afterEach(()=>{vi.clearAllMocks();vi.unstubAllGlobals();});
+afterEach(()=>{vi.clearAllMocks();vi.unstubAllGlobals();vi.unstubAllEnvs();});
 
 it('локально заменяет комплект опор, сохраняет корпус, кинематику и порядок исходников',async()=>{
   const request=input();
@@ -126,4 +126,41 @@ it('проверяет все четыре крупные фотографии, 
   run.mockImplementation(async bytes=>({profile:{...profile,diameterMm:bytes.toString()==='macro-4'?69:53},views:1}));
   const conflict=await designWebFurniture(request);
   expect(conflict).toMatchObject({kind:'clarify',text:expect.stringContaining('разные конструкции роликов')});
+});
+
+it('проверяет один новый установочный вид после сохранённого макро и запрашивает именно недостающую привязку',async()=>{
+  const first=input();
+  const profile={diameterMm:53,axleSpanMm:45,treadWidthMm:32,trailMm:14,plateWidthMm:38,hoodOuterRadiusMm:31,
+    coverInsetMm:3.4,cap:{radiusMm:22,projectionMm:1.6}};
+  vi.mocked(readCasterCloseup).mockResolvedValue({profile,views:2});
+  const saved=await designWebFurniture(first);
+  expect(saved.kind).toBe('propose');
+  if(saved.kind!=='propose')return;
+  vi.mocked(readCasterCloseup).mockClear();
+  const next=await sharp({create:{width:640,height:420,channels:3,background:'#bbb'}}).jpeg().toBuffer();
+  const newImage={mimeType:'image/jpeg' as const,source:'current' as const,data:next.toString('base64')};
+  const reply='Вот ещё один ракурс тумбы. Уточни положение роликов по всем фото. Корпус сохрани.';
+  const provider=vi.fn(async(_url:unknown,options:RequestInit)=>{
+    const call=JSON.parse(String(options.body));
+    expect(call.messages[0].content).toContain('furniture_locate_mounted_casters');
+    expect(call.messages[1].content.filter((part:{type:string})=>part.type==='image_url')).toHaveLength(1);
+    return Response.json({model:'glm-5.3-flash',choices:[{finish_reason:'stop',message:{role:'assistant',
+      content:JSON.stringify({kind:'unresolved',reason:'casters-cropped'})}}]});
+  });
+  vi.stubEnv('OPENCODE_GO_API_KEY','offline-fixture');
+  vi.stubGlobal('fetch',provider);
+  const revision=compileScene(saved.spec);
+  const request={...first,text:reply,current:saved.spec,previousScene:revision,caseworkSource:saved.caseworkSource,
+    images:[...first.images.map(image=>({...image,source:'project' as const})),newImage]};
+  const result=await designWebFurniture(request);
+  expect(result).toMatchObject({kind:'clarify',execution:'fast-casework',text:expect.stringContaining('обе передние опоры')});
+  expect(result.text).toContain('стык с дном');
+  expect(result).not.toHaveProperty('spec');
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(readCasterCloseup).not.toHaveBeenCalled();
+  const duplicate=await designWebFurniture({...request,
+    images:[{...newImage,source:'project'},...request.images.slice(1)]});
+  expect(duplicate).toMatchObject({kind:'clarify',execution:'local-parameters'});
+  expect(provider).toHaveBeenCalledTimes(1);
+  expect(compileScene(saved.spec)).toEqual(revision);
 });

@@ -29,12 +29,14 @@ const finish = z.object({ body: label.optional(), front: label.optional(), visib
 const inventory = z.object({ shelves: quantity.optional(), rods: quantity.optional(), drawers: quantity.optional(),
   flaps: quantity.optional(), hooks: quantity.optional() }).strict();
 const sourceSchema = z.object({ image: imageNumber, role: z.enum(['drawing', 'appearance', 'specification', 'detail']) }).strict();
+const observedSurface = z.enum(['front','side','top','bottom']);
 
 function visibleShapes(bbox: typeof fastBoxSchema) {
   const evidence = constructionWire(bbox);
   const pull = evidence.pull;
   const face = z.object({ kind: z.enum(['door', 'mirror', 'drawer', 'flap', 'fixed', 'open']), bbox,
-    count: quantity.positive().optional(), repeat: z.enum(['x', 'y']).optional(), pull: pull.optional(), basis: label.optional() }).strict();
+    count: quantity.positive().optional(), repeat: z.enum(['x', 'y']).optional(), surface:observedSurface.optional(),
+    pull: pull.optional(), basis: label.optional() }).strict();
   const block = z.object({ id, name: label.optional(), kind: z.enum(['cabinet', 'composition']), bbox, faces: z.array(face),
     frontCorners: frontCornerEvidence.optional(), mounting: evidence.mounting.optional(), pockets: z.array(evidence.pocket).optional() }).strict();
   const accessory = z.object({ id, parentId: id, kind: z.enum(['panel', 'slats', 'mirror', 'shelf', 'hooks', 'light', 'seat']),
@@ -99,6 +101,8 @@ export const fastPerceptionSchema = normalized.extend({
       casterPlacement:z.object({sideInsetMm:mm,frontAxleMm:offset,diameterMm:mm,faceBottomPx:z.tuple([z.tuple([z.number(),z.number()]),z.tuple([z.number(),z.number()])]),
         wheels:z.array(z.object({cx:z.number(),cy:z.number(),rx:z.number().positive(),ry:z.number().positive()}).strict()).length(2) }).strict().optional() }).strict().optional(),
     observedClosureBottom: z.number().int().min(0).max(1000).optional(),
+    observedClosureSeams:z.array(z.object({leftMm:z.number().finite().nonnegative(),rightMm:mm,
+      dividerBottomMm:mm,frontYmm:mm}).strict().refine(seam=>seam.rightMm>seam.leftMm)).max(120).optional(),
     photoFrontAspect: z.number().min(.15).max(10).optional(),
     drawerPhotoDatums: z.object({ widthPx: z.number().positive(), aboveBottomPx: z.array(z.number().positive()).min(2).max(12),
       elevation: z.object({ topPx: z.number().nonnegative().max(40_000), bottomPx: z.number().nonnegative().max(40_000),
@@ -177,7 +181,8 @@ const appearanceGuide = [
 ].join('\n');
 const appearanceJson = [
   'Верни один JSON, без текста и Markdown. Объект: {visualImage, blocks, accessories?}.',
-  'block: {id, kind:cabinet|composition, bbox, faces, name?}. face: {kind:door|mirror|drawer|flap|fixed|open, bbox, count?, repeat:x|y?, pull?,basis?}.',
+  'block: {id, kind:cabinet|composition, bbox, faces, name?}. face: {kind:door|mirror|drawer|flap|fixed|open, bbox, count?, repeat:x|y?, surface:front|side|top|bottom?, pull?,basis?}.',
+  'Размечай лицевые поля в плоскости фасадов. Различай неподвижную фронтальную накладку и боковину или крышку, видимую в перспективе. Если описываешь такую грань корпуса, укажи её ориентацию в surface.',
   'Глухой фасад означает непрозрачное полотно. Для самостоятельной створки с ручкой и собственными швами используй door. fixed ставь для неподвижной облицовки или фальшпанели. Швы и полосы декора сами по себе не означают выдвижение. Учитывай отдельные верхние и нижние створки и сохраняй открытые полки.',
   'Круглый встроенный светильник на задней плоскости — отдельный light{fixture:"round-flush",projection:"flush",bbox} на каждый центр. Не своди круги в одну ленту или крючки. Однотонная планка-ручка может иметь sameFinish:true. Одной тёмной линии недостаточно для назначения выборки.',
   'pull: {kind:edge|bar|knob|push|recessed, bbox?, form?, milling?, openEdge?, evidence?, basis?, quote?}. accessory: {id, parentId, kind:panel|slats|mirror|shelf|hooks|light|seat, bbox, count?, pocketId?, projection?, depthQuote?}.',
@@ -312,7 +317,7 @@ function sanitizeConstruction(raw: unknown, imageSizes: readonly FastImageSize[]
   const forbidden=(row:Record<string,unknown>|undefined,keys:readonly string[])=>!!row&&keys.some(key=>Object.hasOwn(row,key));
   if(forbidden(answer,['confirmedCounts'])||answer.blocks.some(item=>{
     const block=record(item);
-    return forbidden(block,['profiledFront','drawerBank','observedClosureBottom'])||forbidden(record(block?.mounting),['floorBand'])||
+    return forbidden(block,['profiledFront','drawerBank','observedClosureBottom','observedClosureSeams'])||forbidden(record(block?.mounting),['floorBand'])||
       forbidden(record(block?.frontCorners),['photoProfile'])||Array.isArray(block?.faces)&&block.faces.some(face=>forbidden(record(face),['proposal','openingCell']));
   })||Array.isArray(answer.accessories)&&answer.accessories.some(item=>forbidden(record(item),['slatWidthMm','slatPitchMm','slatMinimumCount'])))
     throw Error('Наблюдение содержит внутренние управляющие поля');
@@ -357,7 +362,9 @@ function sanitizeConstruction(raw: unknown, imageSizes: readonly FastImageSize[]
       }) : undefined, faces: Array.isArray(block.faces) ? block.faces.map(field => {
         const face = record(field);
         const stamped=record(face?.pull);
+        const surface=observedSurface.safeParse(face?.surface);
         return face ? { ...pick(face,['kind','bbox','count','repeat','basis',...(!appearanceOnly?['finish']:[])]), bbox:bbox(face.bbox),
+          ...(surface.success&&{surface:surface.data}),
           basis:caption(face.basis),count:ordinal(face.count),repeat:face.repeat==='horizontal'?'x':face.repeat==='vertical'?'y':face.repeat,
           pull: observation(evidence.pull, stamped&&{...stamped,bbox:bbox(stamped.bbox)}) } : field;
       }) : block.faces };

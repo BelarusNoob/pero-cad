@@ -15,6 +15,7 @@ const intersection = (a: Box, b: Box) => Math.max(0, Math.min(a[2], b[2]) - Math
 const envelope = (all: Box[]): Box => [Math.min(...all.map(b => b[0])), Math.min(...all.map(b => b[1])),
   Math.max(...all.map(b => b[2])), Math.max(...all.map(b => b[3]))];
 const anchoredPanel = /крюч|open|открыт|задн\p{L}*\s+панел|облицов/iu;
+const separateFront = /фальшпанел|(?:отдельн|закрыт|глух)\p{L}*\s+(?:фасад|створк|панел)|(?:closed|separate) (?:front|filler|door|panel)/iu;
 
 function panelEdge(image: Pixels, contrast: Contrast, axis: 0 | 1, low: number, high: number, cross: [number, number],
   own: number, interior: -1 | 1) {
@@ -140,9 +141,30 @@ function continuousLining(image: Pixels, joint: number, left: number, right: num
   return valid >= 8 && matching / valid >= .67;
 }
 
+function looksLikeSameLining(image: Pixels, a: Box, b: Box) {
+  const left = Math.max(a[0], b[0]), right = Math.min(a[2], b[2]);
+  const tint = (box: Box, x: number) => {
+    let r = 0, g = 0, b = 0;
+    for (let y = Math.ceil(box[1] + span(box, 1) * .22); y < box[3] - span(box, 1) * .22; y += 2) {
+      const offset = (y * image.width + x) * 3;
+      r += image.data[offset];
+      g += image.data[offset + 1];
+      b += image.data[offset + 2];
+    }
+    const total = Math.max(1, r + g + b);
+    return [(r - b) / total, (g - b) / total];
+  };
+  if (right - left < 36) return false;
+  const samples = Array.from({ length: 17 }, (_, i) => Math.round(left + (right - left) * (.14 + .72 * i / 16)));
+  return samples.filter(x => {
+    const [ar, ag] = tint(a, x), [br, bg] = tint(b, x);
+    return Math.min(ar, br) > .025 && Math.hypot(ar - br, ag - bg) < .075;
+  }).length >= 11;
+}
+
 /** Register the tall closures and the bench on their visible front plane, keeping the recessed lining distinct. */
 export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
-  measure: Boundary, contrast: Contrast, brief = '', notes: readonly SourceNote[] = []): void {
+  measure: Boundary, contrast: Contrast, brief = '', notes: readonly SourceNote[] = [], opticalPockets?: ReadonlySet<string>): void {
   if (layout.blocks.length !== 1) return;
   const [block] = layout.blocks;
   if (block.dimensions?.plinthMm !== undefined || block.dimensions?.yaw || block.shelfGrid || block.drawerBank) return;
@@ -238,6 +260,19 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const drawer = block.faces.filter(face => face.kind === 'drawer' && intersection(face.bbox, seat.bbox) >= span(seat.bbox, 0) * .7)
     .sort((m, n) => Math.abs(relative(m.bbox, true)[1] - seatBottom) - Math.abs(relative(n.bbox, true)[1] - seatBottom))[0];
   const hosts = block.faces.filter(face => !doors.includes(face) && !lanes.includes(face) && face !== drawer);
+  const frontsSpecified = [brief, ...notes.filter(note => note.role === 'specification' && note.transcribed && !note.needsOriginal)
+    .flatMap(note => note.requirements)].some(text => separateFront.test(text));
+  const supportsHooks = (box: Box) => hookParts.some(item => intersection(box, item.bbox) >= span(item.bbox, 0) * .78 &&
+    item.bbox[1] >= box[1] && item.bbox[3] <= box[3]);
+  const observedBacks = own.filter(item => item.kind === 'panel' && !item.widthMm && !item.heightMm && !item.depthMm &&
+    !item.thicknessMm && !item.projection && !separateFront.test(item.basis ?? '') && supportsHooks(item.bbox));
+  const aligned = (a: Box, b: Box) => intersection(a, b) >= .82 * Math.max(span(a, 0), span(b, 0));
+  const returns = !frontsSpecified && observedBacks.length === 1 ? (block.pockets ?? []).filter(pocket =>
+    opticalPockets?.has(pocket.id) && aligned(pocket.opening, observedBacks[0].bbox)) : [];
+  const [returnOpening] = returns.map(pocket => relative(pocket.opening, true));
+  const backAboveOpening = returnOpening && relative(observedBacks[0].bbox, true);
+  const returnTolerance = Math.min(26, Math.max(8, h * .026));
+
   // A trim or rear panel may have been boxed as a façade. Keep other explicitly observed closures.
   if (hosts.some(face => {
     const box = relative(face.bbox, true);
@@ -265,7 +300,14 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
       return intersection(lamp, box) >= span(lamp, 0) * .73 && lamp[1] >= box[1] - h * .025 && lamp[3] < seatTop - h * .04 &&
         measure(1, lamp[1] - h * .016, lamp[3] + h * .025, ...benchSample, 21, lamp[1]) !== undefined;
     });
-    return !back && !occupied && !(box[1] >= seatBottom && box[3] >= bottom - h * .02);
+    // Between a measured illuminated sill and the fabric, use the continuous backing
+    // only when this strip spans the same lane and its finish matches the supported wood above.
+    const liningReturn = returns.length === 1 && backAboveOpening && !face.pull && (face.count ?? 1) === 1 &&
+      !face.openingCell && !separateFront.test(face.basis ?? '') && aligned(box, returnOpening) &&
+      Math.abs(backAboveOpening[3] - returnOpening[1]) <= returnTolerance &&
+      Math.abs(box[1] - returnOpening[3]) <= returnTolerance && Math.abs(box[3] - seatTop) <= returnTolerance &&
+      seatTop - returnOpening[3] >= 2 * returnTolerance && looksLikeSameLining(size, backAboveOpening, box);
+    return !back && !occupied && !liningReturn && !(box[1] >= seatBottom && box[3] >= bottom - h * .02);
   })) return;
 
   const bay: Face = { ...lanes[0], bbox: relative([c, top, d, seatBottom], false), count: 1, repeat: undefined, openingCell: undefined };

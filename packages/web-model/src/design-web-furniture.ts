@@ -32,10 +32,10 @@ import { builtCaseworkMessage } from './casework-chat.js';
 import { decorativeFacadeRequested } from './casework-front-relief.js';
 import { readCaseworkMountDatum } from './casework-mount-datum.js';
 import { readProfiledFrontDetails } from './casework-profile-perception.js';
-import { completesProfiledDrawerRow, hasOtherFrontFields, profiledCaseworkTargetQuestion, selectProfiledCaseworkTarget } from './casework-profile-target.js';
+import { completesProfiledDrawerRow, frontalProfileFields, hasOtherFrontFields, profiledCaseworkTargetQuestion, selectProfiledCaseworkTarget } from './casework-profile-target.js';
 import { squareProfiledReturns } from './casework-corner-crease.js';
 import { localizedConstructionDetails } from './construction-photos.js';
-import { addObservedUnits, restorePhotographicUnits } from './casework-appearance-units.js';
+import { addObservedUnits, restorePhotographicUnits, reviewPhotographicUnitOwnership } from './casework-appearance-units.js';
 import { readObliqueDrawerBank, selectsLowerDrawerBank, shouldReadDrawerBank } from './casework-drawer-bank.js';
 import { calibrateCabinetPhoto } from './photo-cabinet-frame.js';
 import { requestedProductDimensions } from './reference-measurements.js';
@@ -256,8 +256,10 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
   if (referencesFitInline(input, active)) {
     try {
       let layout = await send(directed, opts);
+      let ownershipReviewed=false;
       if(opts.knownUnitCount&&layout.blocks.length!==opts.knownUnitCount){
-        const fixed=restorePhotographicUnits(layout,[...sources.views].sort((a,b)=>a.bounds.left-b.bounds.left).map(view=>view.widthMm));
+        const units=[...sources.views].sort((a,b)=>a.bounds.left-b.bounds.left);
+        const fixed=restorePhotographicUnits(layout,units.map(view=>view.widthMm));
         if(fixed)layout=fixed;
         else if(layout.blocks.length<opts.knownUnitCount){
           const seen=layout.blocks.map(({id,bbox})=>({id,bbox}));
@@ -268,9 +270,14 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
           const joined=addObservedUnits(layout,supplement,opts.knownUnitCount);
           if(!joined)throw modelError('MODEL_INVALID','Не удалось отделить недостающий корпус от уже прочитанного. Покажите оба корпуса с промежутком между ними.');
           layout=joined;
-        }else throw modelError('MODEL_INVALID','Число визуальных блоков расходится с размерными видами. Укажите границы отдельных корпусов на общем виде.');
+        }else{
+          const inspected=await reviewPhotographicUnitOwnership(input,layout,units,ctx);
+          if('question' in inspected)throw Object.assign(modelError('MODEL_INVALID',inspected.question),{unitOwnershipQuestion:true});
+          layout=inspected.layout;
+          ownershipReviewed=true;
+        }
       }
-      const correctAppearance: PerceivedPacket['correctAppearance'] = opts.responseFormat === 'json'
+      const correctAppearance: PerceivedPacket['correctAppearance'] = opts.responseFormat === 'json' && !ownershipReviewed
         ? (problem, previous) => rereadAppearance(input, sources, ctx, local, previous, problem) : undefined;
       return { layout, notes: local, correctAppearance };
     }
@@ -576,7 +583,7 @@ async function designProfiledCasework(input: WebTurnInput, brief: string, source
   const observation = await readProfiledFrontDetails({ ...input, text: brief }, layout, evidence.sizes, evidence.notes, ctx);
   if (!observation.details) return {kind:'clarify',text:observation.question ?? 'Уточните расположение рельефа на фасаде.'};
   const { features } = observation.details, [block] = layout.blocks;
-  const constructionKey = checkpointKey('profiled_casework_construction', overviewKey, observation.details, 'profiled-source-ownership-v6');
+  const constructionKey = checkpointKey('profiled_casework_construction', overviewKey, observation.details, 'profiled-source-ownership-v7');
   let shape = readTurnCheckpoint(constructionKey, fastPerceptionSchema);
   if (!shape) {
     shape = structuredClone(layout);
@@ -597,7 +604,8 @@ async function designProfiledCasework(input: WebTurnInput, brief: string, source
     const family=features.kind==='drawers'?'drawer':'door';
     const verified=[brief,...evidence.notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal)
       .flatMap(note=>note.requirements)].join('\n');
-    const mixed=hasOtherFrontFields(block,family)&&!completesProfiledDrawerRow(shape.blocks[0],evidence.sizes[sourceImage],verified);
+    shape.blocks[0]=frontalProfileFields(shape.blocks[0],evidence.sizes[sourceImage],verified);
+    const mixed=hasOtherFrontFields(shape.blocks[0],family)&&!completesProfiledDrawerRow(shape.blocks[0],evidence.sizes[sourceImage],verified);
     if(!mixed)
       shape.blocks[0].faces = [{kind:family,count:features.count,repeat:features.arrangement,bbox:block.bbox}];
     const [left,top,right,bottom]=block.bbox, gapX=(right-left)*.12,gapY=(bottom-top)*.12;
@@ -793,6 +801,7 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     packet = await perceivePacket({ ...input, text: brief }, sources, ctx, !casework.test(literal) && !sources.views.length, drawingFacades);
   } catch (error) {
     if (error instanceof UnsupportedCaseworkError) return measured?planWebTurn(requested):estimateDimensions(input,brief,sources,ctx,false);
+    if(error instanceof Error&&'unitOwnershipQuestion' in error)return {kind:'clarify',execution:'fast-casework',text:error.message};
     throw error;
   }
   if (packet.layout.blocks.some(block => specialty(block.name ?? ''))&&!supportedCabinetDetails(literal)) return planWebTurn(requested);

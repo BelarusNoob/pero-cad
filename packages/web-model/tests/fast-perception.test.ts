@@ -144,4 +144,12 @@ describe('единая быстрая разметка для детермини
     expect(call).toHaveBeenCalledTimes(1);
     expect(() => readFastPerception(input, { role: 'assistant', content: '```json\n{}\n```' }, 'json')).toThrow(/полную проверяемую/u);
   });
+
+  it('не принимает оптические отметки наружных стыков от провайдера',()=>{
+    const raw={...annotation,blocks:[{...annotation.blocks[0],observedClosureSeams:[
+      {leftMm:16,rightMm:664,dividerBottomMm:430,frontYmm:470},
+    ]}]};
+    expect(fastPerceptionSchema.safeParse(raw).success).toBe(true);
+    expect(()=>readFastPerception(input,jsonMessage(raw),'json',imageSizes)).toThrow(/проверяемую/u);
+  });
 });

@@ -7,6 +7,7 @@ import { multiplyRotation } from './frames.js';
 import { coordinate, size, title } from './geometry-schema.js';
 import { compileScene } from './scene.js';
 import { tallFrontStockNote, type KitchenTallFrontStock } from './kitchen-tall-front-stock.js';
+import { kitchenCargoTitle, wholeKitchenPullout } from './kitchen-cargo.js';
 import { material, materialOptions, modelError, moduleSchema, webSpecSchema, type Frame, type FreePanel, type Material, type Module, type Scene, type Segment, type Vec2, type Vec3, type WebSpec } from './spec.js';
 
 const shortId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$/);
@@ -61,6 +62,10 @@ const equipment = z.object({
   cutout: cutout.optional(), slideOut: z.boolean().optional(), surround: z.boolean().optional(),
   faucet:z.literal('arched-dark').optional(),
 }).strict();
+const glazingFrame = z.object({
+  left: size.min(4).optional(), right: size.min(4).optional(), rail: size.min(4).optional(),
+  source: z.enum(['photo', 'specified']),
+}).strict();
 const hardware = z.object({
   name: title, sku: z.string().trim().min(1).max(120).optional(), quantity: z.number().int().positive().max(500),
   group: z.enum(['hardware', 'fastener']).default('hardware'),
@@ -72,6 +77,7 @@ const sectionSchema = z.object({
   shelves: z.number().int().min(0).max(20).optional(),
   front: z.enum(['slab', 'frame', 'glass', 'lift']).optional(),
   glass: z.enum(['graphite', 'clear']).optional(),
+  glazingFrame: glazingFrame.optional(),
   finishes: finishes.optional(), drawerBox,
   handle, hanging: moduleSchema.shape.hanging,
   equipment: equipment.optional(), hardware: z.array(hardware).max(12).optional(),
@@ -203,7 +209,9 @@ function glazedDoors(run: RunBuild, module: Module, section: Section, front: Vec
   const { id, width, height, plinth, yaw } = module;
   const span = width / doorCount;
   const faceHeight = height - plinth - 4;
-  const rail = Math.min(28, (span - 4) / 4, faceHeight / 4);
+  const defaultRail = Math.min(28, (span - 4) / 4, faceHeight / 4);
+  const leftStile = section.glazingFrame?.left ?? defaultRail, rightStile = section.glazingFrame?.right ?? defaultRail;
+  const rail = section.glazingFrame?.rail ?? defaultRail;
   const glassMaterial = section.glass === 'clear' ? 'front-glass-clear-6' : 'front-glass-graphite-6';
   const glassThickness = material(glassMaterial).thickness;
   for (let i = 0; i < doorCount; i++) {
@@ -211,11 +219,13 @@ function glazedDoors(run: RunBuild, module: Module, section: Section, front: Vec
     const label = name(module.name, `Витрина ${i + 1}`);
     run.groups.push({ id: groupId, moduleId: id, name: label });
     const left = i * span + 2, bottom = plinth + 2, leaf = span - 4;
+    const clearWidth = leaf - leftStile - rightStile;
+    if (clearWidth <= 0 || faceHeight <= 2 * rail) reject(`${section.name} — стекло не помещается между профилями рамки.`);
     const box = [
-      { suffix: 'left', x: 0, y: 0, w: rail, h: faceHeight },
-      { suffix: 'right', x: leaf - rail, y: 0, w: rail, h: faceHeight },
-      { suffix: 'bottom', x: rail, y: 0, w: leaf - 2 * rail, h: rail },
-      { suffix: 'top', x: rail, y: faceHeight - rail, w: leaf - 2 * rail, h: rail },
+      { suffix: 'left', x: 0, y: 0, w: leftStile, h: faceHeight },
+      { suffix: 'right', x: leaf - rightStile, y: 0, w: rightStile, h: faceHeight },
+      { suffix: 'bottom', x: leftStile, y: 0, w: clearWidth, h: rail },
+      { suffix: 'top', x: leftStile, y: faceHeight - rail, w: clearWidth, h: rail },
     ];
     const parts = box.map(({ suffix, x, y, w, h }) => addSolid(run, {
       id: key(groupId, suffix), name: name(label, 'Алюминиевый профиль'), groupId, yaw,
@@ -224,8 +234,8 @@ function glazedDoors(run: RunBuild, module: Module, section: Section, front: Vec
     }));
     parts.push(addFlat(run, {
       id: key(groupId, 'pane'), name: name(label, material(glassMaterial).name), groupId, yaw,
-      materialId: glassMaterial, width: leaf - 2 * rail, height: faceHeight - 2 * rail, thickness: glassThickness,
-      role: 'front', origin: position(front, yaw, [left + rail, bottom + rail, (glassFrameDepth - glassThickness) / 2]),
+      materialId: glassMaterial, width: clearWidth, height: faceHeight - 2 * rail, thickness: glassThickness,
+      role: 'front', origin: position(front, yaw, [left + leftStile, bottom + rail, (glassFrameDepth - glassThickness) / 2]),
     }));
     const leftHand = i % 2 === 0;
     run.motions.push({ id: groupId, label, kind: 'door', base: 0, tracks: [{ type: 'hinge', partIds: parts,
@@ -649,6 +659,10 @@ function resolveSections(m: SourceModule, moduleIndex: number, placement: StackP
     if (!glazed.length) conflict('glass', facades);
     for (const { section } of glazed) section.glass ??= m.glass;
   }
+  if (m.glazingFrame) {
+    if (!glazed.length) conflict('glazingFrame', facades);
+    for (const { section } of glazed) section.glazingFrame ??= m.glazingFrame;
+  }
   if (m.handle) {
     const targets = facades.filter(z => z.section.front !== 'glass');
     if (!targets.length) conflict('handle', facades);
@@ -765,7 +779,8 @@ function buildBase(plan: Plan, run: KitchenRun, overview: KitchenOverview, tallF
       const sectionHeight = section.height ?? height;
       const sectionDepth = section.depth ?? depth;
       const sectionId = m.zones ? key(plan.id, m.id, section.id) : key(plan.id, m.id);
-      const built = buildSection(result, section, {
+      const cargo = plan.kind === 'tall' && wholeKitchenPullout(m);
+      const built = buildSection(result, cargo ? { ...section, name: kitchenCargoTitle(section.name) } : section, {
         id: sectionId, front: position(plan.origin, plan.yaw, [along, y, 0]), yaw: plan.yaw,
         width: m.width, height: sectionHeight, depth: sectionDepth, plinth: i === 0 ? plinth : 0,
         finishes: { ...finish, ...m.finishes }, worktop: top, tallFrontStock,

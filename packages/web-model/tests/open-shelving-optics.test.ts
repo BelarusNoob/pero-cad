@@ -152,4 +152,18 @@ describe('open shelving from photographed structural edges', () => {
       expect(Math.abs(center-(319-106)/796)).toBeLessThan(.008);
     }
   });
+
+  it('measures the same uprights when the initial guide is shorter and skewed',async()=>{
+    const source=await bookSpinesNextToUpright();
+    const approximate=readShelfRows({content:JSON.stringify({rows:
+      [{cells:4,lower:240},{cells:4,lower:470},{cells:1,lower:740},{cells:1,lower:1000}]})})!;
+    const shifted=normalizedShelfQuad([[118,91],[887,99],[887,748],[120,746]],rasterSize,'pixels')!;
+    const results=await Promise.all([front,shifted].map(guide=>refineOpenShelfPhoto(source,guide,approximate)));
+    for(const result of results){
+      expect(result?.evidence).toMatchObject({measuredSides:true,dividerRows:2,dividers:6});
+      const {grid}=result!;
+      const centers=grid.rows[0].dividers.map(center=>grid.sideFraction+center*(1-2*grid.sideFraction));
+      for(const [index,x] of [319,507,693].entries())expect(Math.abs(centers[index]-(x-106)/796)).toBeLessThan(.008);
+    }
+  });
 });
