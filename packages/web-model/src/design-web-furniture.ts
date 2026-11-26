@@ -308,7 +308,7 @@ async function recognizeDimensions(input:WebTurnInput,sources:FastSources,ctx:St
 async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources: FastSources, layout: FastPerception, ctx: StepContext,
   observation?: Extract<PhotoDimensionPerception, { kind: 'cabinet' }>, wording?: string, publishMeasured=false):Promise<WebTurnResult> {
   const proof = input.images.length ? await readDrawingFacadeEvidence(input, sources, brief) : undefined;
-  const verify = (shape: FastPerception): { draft: DimensionReviewDraft; built:ReturnType<typeof buildReviewedCasework>; message?:string } | { problem: string } => {
+  const verify = (shape: FastPerception): { draft: DimensionReviewDraft; built:ReturnType<typeof buildReviewedCasework>; message?:string; confirmLayout:boolean } | { problem: string } => {
     try {
       const corrected = proof ? reconcileDrawingFacades(shape, proof, brief) : shape;
       const observed = input.images.length ? reconcilePhotoCaseworkLayout(
@@ -317,9 +317,14 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
       const built = buildReviewedCasework(draft);
       if (proof) verifyDrawingFacades(compileScene(built.spec), proof, brief);
       const notes=underSeatDrawerAssumptions(observed);
+      const unmarked=observation&&!proof?observed.blocks.flatMap(b=>b.faces.filter(f=>f.kind!=='open'&&(f.count??1)>1&&!f.repeat)):[];
       if(observation){
         const contents=builtCaseworkMessage(built.spec,false);
         if(contents)notes.unshift(contents);
+        if(unmarked.length){
+          const groups=unmarked.map(f=>f.count+' шт.').join(', ');
+          notes.push('В эскизе фасады расположены рядом ('+groups+'). Направление швов по фото остаётся приблизительным, его можно уточнить.');
+        }
         const b=observed.blocks[0], features=b?.faces.flatMap(f=>f.pull?.kind==='recessed'&&f.pull.milling==='edge-open'?[f]:[])??[];
         if(features.length)notes.push('Захваты предусмотрены выборкой материала у кромок.');
         const shaped=built.spec.modules.find(m=>m.frontCorners);
@@ -343,7 +348,7 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
         notes.push(...caseworkObservationNotes(observed,observation).filter(note=>
           !(offeredRadius && note===bodyReturnUnknownNote) && !(mounting && /тип опоры|уточните монтаж/iu.test(note))));
       }
-      return { draft,built,message:notes.length ? [...new Set(notes),wording??'Подходят ли конструкция и размеры для построения?'].join('\n') : wording };
+      return { draft,built,confirmLayout:unmarked.length>0,message:notes.length ? [...new Set(notes),wording??'Подходят ли конструкция и размеры для построения?'].join('\n') : wording };
     } catch (error) {
       if (isProviderError(error) && error.code !== 'MODEL_INVALID') throw error;
       return { problem: error instanceof Error ? error.message : 'Габариты и наполнение корпуса несовместимы.' };
@@ -351,7 +356,7 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
   };
   const deliver=(found:Extract<ReturnType<typeof verify>,{draft:DimensionReviewDraft}>):WebTurnResult=>{
     const provisionalDrawer = found.draft.snapshot.kind==='casework' && underSeatDrawerAssumptions(found.draft.snapshot.layout).length>0;
-    if(publishMeasured && !provisionalDrawer && found.draft.groups.filter(g=>g.id!=='scale-reference').every(g=>g.dimensions.every(d=>d.source==='user'||d.source==='measured')))
+    if(publishMeasured && !found.confirmLayout && !provisionalDrawer && found.draft.groups.filter(g=>g.id!=='scale-reference').every(g=>g.dimensions.every(d=>d.source==='user'||d.source==='measured')))
       return {kind:'propose',execution:'fast-casework',caseworkSource:reviewedCaseworkInput(found.draft),spec:found.built.spec,
         text:builtCaseworkMessage(found.built.spec)};
     return dimensionQuestion(found.draft,found.message,!input.images.length);

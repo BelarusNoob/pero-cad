@@ -47,6 +47,18 @@ beforeEach(() => {
 });
 
 describe('Рабочий вход конструктора', () => {
+  it('оставляет неподтверждённое направление группы в карточке даже при известных наружных размерах',async()=>{
+    const [photo]=await images();
+    collect.mockResolvedValue({notes:[],views:[],hints:[],roles:['appearance'],sizes:[{width:120,height:120}]});
+    call.mockResolvedValue(validated({kind:'cabinet',subject:'Шкаф',sources:[{image:1,role:'appearance'}],
+      overview:{image:1,quad:[[10,10],[110,10],[110,110],[10,110]],framing:'full',pose:'front'},
+      cabinet:{faces:[{kind:'door',count:2,bbox:[10,10,110,110]}]}}));
+    const proposal=await designWebFurniture(turn('Собери шкаф по фото. Габариты изделия 600 × 600 × 400 мм.',[{...photo,name:'Общий вид.png'}]));
+    expect(proposal.kind).toBe('clarify');
+    if(proposal.kind!=='clarify')throw Error(proposal.text);
+    expect(proposal.text).toContain('Направление швов');
+    expect(proposal.dimensionReview?.snapshot.kind).toBe('casework');
+  });
   it('решает полное текстовое задание, а затем физически меняет исходный модуль локально', async () => {
     const first = await designWebFurniture(turn('Спроектируй шкаф 600 × 720 × 400 мм. Одна полка и две распашные двери.'));
     if (first.kind !== 'propose') throw Error(first.text);

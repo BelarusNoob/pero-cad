@@ -167,24 +167,120 @@ export function normalizePhotoOpenings(block:Block,p:TopologyRaster) {
   markAdjacentOpenCells(block.faces,p);
 }
 
-function verticalDividers(p:TopologyRaster, box:Box, y:number) {
-  const scores:{x:number;strength:number}[]=[];
-  for(let x=Math.max(4,Math.round(box[0]+w(box)*.17));x<=Math.min(p.width-5,box[2]-w(box)*.17);x++){
-    const supports=[ [box[1]+h(box)*.045,y-h(box)*.045], [y+h(box)*.07,Math.min(box[3],y+h(box)*.38)] ];
-    const regions=supports.map(([from,to])=>{
-      let selected=0,n=0,sum=0;
-      for(let at=Math.max(0,Math.round(from));at<=Math.min(p.height-1,to);at+=3){
-        const a=(light(p,x-3,at)+light(p,x-2,at))/2,b=(light(p,x+2,at)+light(p,x+3,at))/2;
-        const v=Math.max(Math.abs(a-b),(Math.min(a,b)-light(p,x,at))*1.3);
-        sum+=Math.min(80,v);n++;if(v>=18)selected++;
-      }
-      return n&&selected/n>=.69?sum/n:0;
-    });
-    if(Math.min(...regions)>19)scores.push({x,strength:Math.min(...regions)});
+const orderedFaces=(a:Face,b:Face)=>a.bbox[1]-b.bbox[1]||a.bbox[0]-b.bbox[0]||a.bbox[3]-b.bbox[3]||a.bbox[2]-b.bbox[2]||a.kind.localeCompare(b.kind);
+
+function facadeSlotAxis(brief:string) {
+  const clauses=brief.split(/[.;!?\n]/u).filter(part=>/двер|створк|фасад|drawer|door/iu.test(part));
+  const y=clauses.some(part=>/(?:одн\p{L}*\s+над\s+друг\p{L}*|вертикальн\p{L}*\s+ряд|в\s+одн\p{L}*\s+колонн\p{L}*)/iu.test(part));
+  const x=clauses.some(part=>/(?:бок\s+о\s+бок|в\s+одн\p{L}*\s+горизонтальн\p{L}*\s+ряд|\bside\s+by\s+side\b)/iu.test(part));
+  return x!==y?(x?'x':'y'):undefined;
+}
+
+function facadeCuts(face:Face,p:TopologyRaster,requiredAxis?:'x'|'y'): Box[] | undefined {
+  const count=face.count??1;
+  if(count<2||count>24)return;
+  const region=px(face.bbox,p);
+  const stops=([0,1] as const).map(axis=>openingDividers(p,region,axis,count).map(mark=>Math.round(mark.at*1000/(axis===0?p.width:p.height))));
+  const [vertical,horizontal]=stops, complete=stops.map(axis=>axis.length===count-1);
+  let xs:number[]=[],ys:number[]=[];
+  const only=requiredAxis??face.repeat;
+  if(!requiredAxis&&vertical.length>0&&horizontal.length>0&&(vertical.length+1)*(horizontal.length+1)===count){xs=vertical;ys=horizontal;}
+  else if(complete[0]&&requiredAxis!=='y'&&(!complete[1]||only==='x'))xs=vertical;
+  else if(complete[1]&&requiredAxis!=='x'&&(!complete[0]||only==='y'))ys=horizontal;
+  else return;
+  const [l,t,r,b]=face.bbox, x=[l,...xs,r], y=[t,...ys,b];
+  const boxes:Box[]=y.slice(1).flatMap((bottom,j)=>x.slice(1).map((right,i):Box=>[x[i],y[j],right,bottom]));
+  if(boxes.some(candidate=>w(candidate)<=1||h(candidate)<=1))return;
+  return boxes;
+}
+
+const overlapArea=(a:Box,b:Box)=>overlapX(a,b)*Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
+const coverage=(a:Box,b:Box)=>overlapArea(a,b)/Math.max(area(a),area(b));
+
+function localizedPulls(group:Face,boxes:Box[]) {
+  const pull=group.pull;
+  if(!pull)return boxes.map(()=>undefined);
+  if(!pull.bbox)return pull.evidence==='brief'?undefined:boxes.map(()=>undefined);
+  const source=pull.bbox;
+  const candidates=boxes.map((box,i)=>{
+    const clipped:Box=[Math.max(box[0],source[0]),Math.max(box[1],source[1]),Math.min(box[2],source[2]),Math.min(box[3],source[3])];
+    return {clipped,i,ratio:w(clipped)>0&&h(clipped)>0?area(clipped)/area(source):0};
+  });
+  const whole=candidates.find(candidate=>candidate.ratio>=.80);
+  if(whole)return boxes.map((_,i)=>i===whole.i?{...pull,bbox:whole.clipped}:undefined);
+  if(pull.evidence==='brief')return;
+  // A shared outline can be passed to the optical milling check as a hint. It is not evidence of two actual pulls.
+  if(pull.kind==='recessed'&&pull.milling!=='face-groove'&&candidates.filter(c=>c.ratio>=.17).length===2)
+    return candidates.map(c=>c.ratio>=.17?{...pull,bbox:c.clipped,milling:'uncertain' as const,openEdge:undefined}:undefined);
+  return boxes.map(()=>undefined);
+}
+
+function alignFacadeSeams(faces:Face[],p:TopologyRaster,axis?:'x'|'y') {
+  const single=faces.filter(face=>face.kind!=='open'&&(face.count??1)===1).sort(orderedFaces);
+  const updates=new Map<Face,Map<number,number[]>>();
+  const propose=(face:Face,edge:number,value:number)=>{
+    const edges=updates.get(face)??new Map<number,number[]>();
+    const positions=edges.get(edge)??[];
+    positions.push(value);edges.set(edge,positions);updates.set(face,edges);
+  };
+  for(const [i,first] of single.entries())for(const second of single.slice(i+1)){
+    if(first.kind!==second.kind)continue;
+    for(const selected of [0,1] as const){
+      if(axis&&(first.kind==='door'||first.kind==='mirror')&&(selected===0?'x':'y')!==axis)continue;
+      const frame=union([first.bbox,second.bbox]);
+      if(!describesOpenRun(frame,first.bbox,selected)||!describesOpenRun(frame,second.bbox,selected))continue;
+      const [a,b]=[first,second].sort((left,right)=>left.bbox[selected]-right.bbox[selected]);
+      const nearby=Math.max(4,Math.min(spanAlong(a.bbox,selected),spanAlong(b.bbox,selected))*.13);
+      if(Math.abs(b.bbox[selected]-a.bbox[selected+2])>nearby)continue;
+      const mid=(a.bbox[selected+2]+b.bbox[selected])/2, size=selected===0?p.width:p.height;
+      const optical=openingDividers(p,px(frame,p),selected,2).map(mark=>Math.round(mark.at*1000/size)).filter(v=>Math.abs(v-mid)<=nearby);
+      if(optical.length!==1)continue;
+      propose(a,selected+2,optical[0]);propose(b,selected,optical[0]);
+    }
   }
-  const accepted:typeof scores=[];
-  for(const mark of scores.sort((a,b)=>b.strength-a.strength))if(accepted.every(other=>Math.abs(mark.x-other.x)>Math.max(9,w(box)*.028)))accepted.push(mark);
-  return accepted.sort((a,b)=>a.x-b.x);
+  for(const [face,edges] of updates){
+    const bbox=[...face.bbox] as Box;
+    for(const [edge,positions] of edges)if(Math.max(...positions)-Math.min(...positions)<=2)
+      bbox[edge]=Math.round(positions.reduce((a,b)=>a+b,0)/positions.length);
+    const pull=face.pull?.evidence==='brief'?face.pull.bbox:undefined;
+    if(w(bbox)>1&&h(bbox)>1&&(!pull||pull.every((n,i)=>i<2?n>=bbox[i]-2:n<=bbox[i]+2)))face.bbox=bbox;
+  }
+}
+
+/** Use the same independent leaves for role and handle checks irrespective of the model's grouping. */
+export function normalizePhotoFacadeLeaves(block:Block,p:TopologyRaster,brief:string) {
+  const original=[...block.faces].sort(orderedFaces), absorbed=new Set<Face>(), slots:Face[]=[];
+  const axis=facadeSlotAxis(brief);
+  for(const group of original.filter(f=>f.kind!=='open'&&(f.count??1)>1).sort((a,b)=>area(b.bbox)-area(a.bbox)||(b.count??1)-(a.count??1)||orderedFaces(a,b))){
+    if(absorbed.has(group))continue;
+    const nested=slots.filter(leaf=>leaf.kind===group.kind&&overlapArea(leaf.bbox,group.bbox)>=area(leaf.bbox)*.87);
+    if(nested.length>1&&group.pull?.evidence!=='brief'&&nested.reduce((n,leaf)=>n+overlapArea(leaf.bbox,group.bbox),0)>=area(group.bbox)*.92){
+      const found=localizedPulls(group,nested.map(f=>f.bbox));
+      nested.forEach((leaf,i)=>{leaf.pull??=found?.[i];});
+      absorbed.add(group);
+      continue;
+    }
+    const boxes=facadeCuts(group,p,group.kind==='door'||group.kind==='mirror'?axis:undefined);
+    if(!boxes)continue;
+    const pulls=localizedPulls(group,boxes);
+    if(!pulls)continue;
+    const children=original.filter(candidate=>!absorbed.has(candidate)&&candidate!==group&&candidate.kind===group.kind&&(candidate.count??1)===1);
+    const matches=boxes.map(bbox=>children.filter(candidate=>coverage(candidate.bbox,bbox)>=.73));
+    if(matches.some(similar=>similar.filter(candidate=>candidate.pull?.evidence==='brief').length>1))continue;
+    for(const [i,bbox] of boxes.entries()){
+      const similar=matches[i];
+      const signed=similar.filter(candidate=>candidate.pull?.evidence==='brief');
+      const existing=signed.length===1?signed[0]:similar.sort((a,b)=>coverage(b.bbox,bbox)-coverage(a.bbox,bbox)||orderedFaces(a,b))[0];
+      if(existing)for(const item of similar)absorbed.add(item);
+      slots.push({...group,...existing,bbox,count:undefined,repeat:undefined,finish:existing?.finish??group.finish,pull:existing?.pull??pulls[i]});
+    }
+    absorbed.add(group);
+    // A second envelope for the very same group is not another closing.
+    for(const envelope of original)if(envelope.kind===group.kind&&coverage(envelope.bbox,group.bbox)>=.94&&
+      envelope.pull?.evidence!=='brief')absorbed.add(envelope);
+  }
+  block.faces=[...original.filter(face=>!absorbed.has(face)),...slots].sort(orderedFaces);
+  alignFacadeSeams(block.faces,p,axis);
 }
 
 function sideReveal(p:TopologyRaster, box:Box, x0:number) {
@@ -219,20 +315,6 @@ function completeUpperRow(block:Block,p:TopologyRaster) {
     .sort((a,b)=>b.strength-a.strength)[0];
   if(!seed||seed.strength<28)return;
   const y=Math.round(seed.y*1000/p.height), near=(value:number)=>Math.abs(value-y)<height*1000/p.height*.041;
-  for(const face of [...block.faces]){
-    if(face.kind!=='door'||(face.count??1)<4)continue;
-    const box=px(face.bbox,p);
-    if(box[1]>seed.y-height*.10||box[3]<seed.y+height*.25||
-      !horizontalSeams(p,box,seed.y-height*.010,seed.y+height*.010).some(mark=>mark.strength>26))continue;
-    const dividers=verticalDividers(p,box,seed.y);
-    if(dividers.length===0||(dividers.length+1)*2!==face.count)continue;
-    const x=[face.bbox[0],...dividers.map(mark=>Math.round(mark.x*1000/p.width)),face.bbox[2]];
-    const doors=x.slice(1).flatMap((right,i):Face[]=>[
-      {kind:'door',bbox:[x[i],face.bbox[1],right,y],finish:face.finish,basis:'Отдельный верхний фасад по пересечению вертикального и горизонтального шва.'},
-      {kind:'door',bbox:[x[i],y,right,face.bbox[3]],finish:face.finish,basis:'Длинный нижний фасад по продолжению вертикального шва.'},
-    ]);
-    block.faces=block.faces.flatMap(other=>other===face?doors:[other]);
-  }
   const matched=block.faces.filter(face=>face.kind==='door'&&(face.count??1)===1&&face.bbox[3]-y>h(block.bbox)*.42&&
     (near(face.bbox[1])||Math.abs(face.bbox[1]-block.bbox[1])<h(block.bbox)*.065)&&
     horizontalSeams(p,px(face.bbox,p),seed.y-height*.008,seed.y+height*.008).some(mark=>mark.strength>26));
@@ -245,16 +327,12 @@ function completeUpperRow(block:Block,p:TopologyRaster) {
     if(!covered)block.faces.push({kind:'door',bbox:[left,near(top)?block.bbox[1]:top,right,y],finish:face.finish,
       basis:'Отдельная верхняя створка по сплошному горизонтальному шву.'});
   }
-  if(seed.face.kind==='open' && near(seed.face.bbox[3]) && matched.every(face=>overlapX(face.bbox,seed.face.bbox)<w(seed.face.bbox)*.12)){
-    seed.face.kind='door'; seed.face.finish=finish ?? seed.face.finish;
-    seed.face.bbox=[seed.face.bbox[0],seed.face.bbox[1],seed.face.bbox[2],y];
-    seed.face.basis='Верхняя створка в одном ряду с соседними фасадами; виден нижний шов и закрытая лицевая поверхность.';
-  }
   for(const row of top){
-    if(row.face.kind!=='fixed'||!near(row.face.bbox[3])||!matched.every(face=>overlapX(face.bbox,row.face.bbox)<w(row.face.bbox)*.12)||
+    if(row.face.kind!=='fixed'&&row.face.kind!=='open'||!near(row.face.bbox[3])||!matched.every(face=>overlapX(face.bbox,row.face.bbox)<w(row.face.bbox)*.12)||
       /(?:неподвиж|намертво|без\s+открыван)/iu.test(row.face.basis??'')||!clearUpperLeaf(p,row.box))continue;
-    row.face.kind='door';row.face.finish??=finish;
-    row.face.bbox[3]=y;
+    const openLabel=row.face.kind==='open';
+    row.face.kind='door';row.face.finish=openLabel?(finish??row.face.finish):(row.face.finish??finish);
+    row.face.bbox=[row.face.bbox[0],row.face.bbox[1],row.face.bbox[2],y];
     row.face.basis='Отдельный верхний фасад по замкнутому периметру и общей отметке створок.';
   }
   for(const {face:n} of niche){
@@ -458,6 +536,38 @@ export function fitFixedBand(faces:Face[],p:TopologyRaster): boolean {
   return true;
 }
 
+function fitDecorativePanels(faces:Face[],p:TopologyRaster): Face[] | undefined {
+  const frame=union(faces.map(item=>item.bbox));
+  const marks=openingDividers(p,px(frame,p),1,faces.length);
+  if(marks.length>=faces.length&&marks.length<10&&faces.every(item=>overlapX(frame,item.bbox)>.87*w(frame))){
+    const boundaries=[frame[1],...marks.map(mark=>Math.round(mark.at*1000/p.height)),frame[3]];
+    const intervals=boundaries.slice(1).map((end,i)=>end-boundaries[i]);
+    if(Math.max(...intervals)>0&&Math.min(...intervals)>=Math.max(...intervals)*.56){
+      const observed=boundaries.slice(1).map((bottom,i):Face=>{
+        const bbox:Box=[frame[0],boundaries[i],frame[2],bottom];
+        const prior=[...faces].sort((a,b)=>overlapArea(b.bbox,bbox)-overlapArea(a.bbox,bbox)||orderedFaces(a,b))[0];
+        return {...prior,bbox};
+      });
+      if(fitFixedBand(observed,p))return observed;
+    }
+  }
+  return fitFixedBand(faces,p)?faces:undefined;
+}
+
+function fitObservedFixedBands(block:Block,p:TopologyRaster,brief:string) {
+  if(/(?:глух|неподвиж)\p{L}*\s+(?:панел|фасад)\p{L}*[^.!?]{0,55}\d\s*(?:мм|см|mm|cm)/iu.test(brief))return;
+  const bands:Face[][]=[];
+  for(const face of block.faces.filter(item=>item.kind==='fixed'&&(item.count??1)===1).sort(orderedFaces)){
+    const stock=bands.find(band=>{
+      const before=band.at(-1)!.bbox, after=face.bbox, scale=Math.min(w(before),w(after));
+      return Math.abs(before[0]-after[0])<=scale*.12&&Math.abs(before[2]-after[2])<=scale*.12&&
+        Math.abs(after[1]-before[3])<=Math.min(h(before),h(after))*.24;
+    });
+    if(stock)stock.push(face);else bands.push([face]);
+  }
+  for(const band of bands)fitFixedBand(band,p);
+}
+
 /** Read one intermediate deck in a lower open bay, leaving the shell bottom as the second horizontal support. */
 export function fitShoeBay(layout:FastPerception, block:Block, fixed:Face[],p:TopologyRaster): Accessory | undefined {
   if(!fixed.length)return;
@@ -504,14 +614,16 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
   const oldHookMarkers=layout.accessories.filter(item=>item.kind==='hooks').length;
   let fixedDrawerBand=false;
   for(const block of layout.blocks){
+    normalizePhotoFacadeLeaves(block,p,brief);
     normalizePhotoOpenings(block,p);
     const expectedDoors=required.doors;
-    if(!/не\s+(?:делай|ставь|добавляй)\s+(?:верхн\p{L}*\s+)?(?:двер|створк|антресол)|без\s+верхн\p{L}*\s+(?:двер|створк|антресол)|верхн\p{L}*[^.!?]{0,20}глух\p{L}*\s+панел/iu.test(brief)){
+    if(!/не\s+(?:делай|ставь|добавляй)\s+(?:верхн\p{L}*\s+)?(?:двер|створк|антресол)|без\s+верхн\p{L}*\s+(?:двер|створк|антресол)|верхн\p{L}*[^.!?]{0,20}глух\p{L}*\s+панел|верхн\p{L}*[^.!?]{0,18}открыт\p{L}*\s+(?:секци|ниш|полк)/iu.test(brief)){
       const original=expectedDoors===undefined?undefined:structuredClone(block.faces);
       completeUpperRow(block,p);
       const doors=block.faces.reduce((n,f)=>n+(['door','mirror'].includes(f.kind)?f.count??1:0),0);
       if(original&&doors!==expectedDoors)block.faces=original;
     }
+    fitObservedFixedBands(block,p,brief);
     photographDoorProfiles(block,p,brief);
     const drawers=block.faces.filter(face=>face.kind==='drawer');
     const bands=drawers.flatMap(face=>{
@@ -529,12 +641,13 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
     const visibleMovement=drawers.some(f=>f.pull?.evidence==='brief'||f.pull?.form==='projecting'&&!!f.pull.bbox||
       (f.pull?.milling==='edge-open'&&f.pull.basis!==drawerTopSketchNote&&f.pull.evidence==='visual'&&!!f.pull.bbox)||
       /вид(?:н|ен)\p{L}*\s+(?:коробк|направляющ)|выдвинут\p{L}*\s+ящик/iu.test(f.basis??''));
-    if(bank&&bands.length>1&&bands.length===drawers.reduce((n,f)=>n+(f.count??1),0)&&!signed&&(documented||shelf)&&!movingDrawers&&!visibleMovement&&
+    const qualifies=bank&&bands.length>1&&bands.length===drawers.reduce((n,f)=>n+(f.count??1),0)&&!signed&&(documented||shelf)&&!movingDrawers&&!visibleMovement&&
       block.faces.some(face=>face.kind==='open'&&face.bbox[3]<=bank[1]+12&&Math.abs(face.bbox[3]-bank[1])<30&&overlapX(face.bbox,bank)>w(bank)*.7)&&
-      block.faces.some(face=>face.kind==='open'&&face.bbox[1]>=bank[3]-12&&overlapX(face.bbox,bank)>w(bank)*.7)&&
-      fitFixedBand(bands,p)){
+      block.faces.some(face=>face.kind==='open'&&face.bbox[1]>=bank[3]-12&&overlapX(face.bbox,bank)>w(bank)*.7);
+    const recovered=qualifies?fitDecorativePanels(bands,p):undefined;
+    if(recovered){
       block.faces=block.faces.filter(face=>!drawers.includes(face));
-      block.faces.push(...bands.map(face=>({...face,kind:'fixed' as const,pull:undefined,basis:documented?
+      block.faces.push(...recovered.map(face=>({...face,kind:'fixed' as const,pull:undefined,basis:documented?
         'Отделочные полосы между нишей и обувной секцией по фото и карточке.' : provisionalFixedBandBasis})));
       fixedDrawerBand=true;
     }

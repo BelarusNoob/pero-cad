@@ -260,8 +260,9 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
   };
   const boxAt = (value: unknown, image: number, space: z.infer<typeof coordinates>) => {
     const corners = list(value);
-    if (corners.length !== 4) return;
-    const lo = pointAt(corners.slice(0, 2), image, space), hi = pointAt(corners.slice(2), image, space);
+    if (corners.length !== 4 && corners.length !== 2) return;
+    const [start,end]=corners.length===4?[corners.slice(0,2),corners.slice(2)]:corners;
+    const lo = pointAt(start, image, space), hi = pointAt(end, image, space);
     return lo && hi ? accepted(box, [...lo, ...hi]) : undefined;
   };
   const lineAt = (item: Record<string, unknown>, image: number, space: z.infer<typeof coordinates>) => {
@@ -410,12 +411,12 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
   }
   if (knownType === 'cabinet') {
     if (!overview) return pending('cabinet', 'overview');
-    const body = record(wire.cabinet), rawFaces = list(body.faces);
-    const faces = rawFaces.flatMap(value => {
-      const item = record(value), control = record(item.pull), image = overview.image;
+    const body = record(wire.cabinet), rawFaces = list(body.faces).map(record)
+      .filter(item=>(item.kind!==undefined||item.bbox!==undefined)&&numberValue(item.count)!==0);
+    const faces = rawFaces.flatMap(item => {
+      const control = record(item.pull), image = overview.image;
       const count = numberValue(item.count);
       const repeat = accepted(cabinetFace.shape.repeat, item.repeat === 'horizontal' ? 'x' : item.repeat === 'vertical' ? 'y' : item.repeat);
-      if (count && count > 1 && !repeat && item.kind !== 'open') return [];
       const face = accepted(cabinetFace, { kind: item.kind, bbox: boxAt(item.bbox, image, spaceOf(item)), count, repeat,
         finish: accepted(short, item.finish), basis:accepted(short, item.basis), pull: accepted(pull, { kind: control.kind, bbox: boxAt(control.bbox, image, spaceOf(item)),
           form: accepted(pull.shape.form, control.form), milling: accepted(pull.shape.milling, control.milling),

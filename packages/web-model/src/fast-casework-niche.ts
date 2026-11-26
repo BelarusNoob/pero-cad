@@ -48,8 +48,32 @@ function hookAtNicheEdge(shape: Shape, { observed, inside, body }: PhotoNiche) {
     sight >= width(shape) * .18 && support >= width(shape) * .35 && rise >= height(shape) * .65;
 }
 
+/** A thin full-width marker at an existing opening boundary denotes the cap or base. */
+function marksOpeningBoundary(addon: Accessory, shape: Shape, { observed, inside, body }: PhotoNiche,
+  panelThickness: number, requested: boolean) {
+  if (requested || addon.use === 'shoe' || addon.pocketId || addon.projection === 'projecting' || addon.projection === 'inset' ||
+      [addon.widthMm, addon.heightMm, addon.depthMm, addon.thicknessMm].some(mm=>mm!==undefined))
+    return false;
+  const overlap = (box: Shape) => Math.min(shape.right, box.right) - Math.max(shape.left, box.left);
+  if (height(shape) > panelThickness * 3 || overlap(observed) < width(observed) * .86 || overlap(inside) < width(inside) * .86)
+    return false;
+  const [ , top, , bottom] = body.visual.bbox;
+  const tolerance = Math.min(14, body.height / (bottom - top) * 4);
+  const distance = (datum: number) => Math.max(0, shape.bottom - datum, datum - shape.top);
+  return (['top','bottom'] as const).some(edge=>distance(observed[edge])<=tolerance &&
+    distance(inside[edge])<=panelThickness+tolerance);
+}
+
 const asksPocket = (brief: string) => /карман|ниш/iu.test(brief) &&
   /двойн\p{L}*\s+стенк|(?:карман|ниш)\p{L}*[^.!?\n]{0,56}(?:в\s+толщ\p{L}*|внутри\s+стенк)|(?:передн|задн)\p{L}*\s+(?:стенк|плоскост)\p{L}*[^.!?\n]{0,65}(?:карман|ниш)\p{L}*/iu.test(brief);
+
+function repeatsNicheOutline(bounds: Shape, { observed, body }: PhotoNiche) {
+  const [left, top, right, bottom] = body.visual.bbox;
+  const x = Math.min(width(observed) * .03, 4 * body.width / (right - left));
+  const y = Math.min(height(observed) * .03, 4 * body.height / (bottom - top));
+  return Math.abs(observed.left - bounds.left) <= x && Math.abs(observed.right - bounds.right) <= x &&
+    Math.abs(observed.bottom - bounds.bottom) <= y && Math.abs(observed.top - bounds.top) <= y;
+}
 
 function observedPocket(niche: PhotoNiche, selected: Accessory[], brief: string, needVisibleSill = false): { pocket: Pocket; exactSill: boolean } | undefined {
   // Old observations called a flush reveal a shelf. Reuse the actual two visible edges when the brief specifies a pocket.
@@ -89,6 +113,7 @@ function seatFootprint(addon: Accessory, niche: PhotoNiche, hasPocket: boolean) 
 
 export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[], options: {
   veneer?: string; wallMaterial?:string; board: string; back: string; metal: string; lightKelvin?: number; assumptions: Set<string>; brief?: string;
+  writtenShelfRequirements?: readonly string[];
 }) {
   const wallPanels: Wall[] = [], solids: NonNullable<WebSpec['solids']> = [];
   const panelReplacements = new Map<string, FreePanel[]>();
@@ -99,8 +124,11 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
   const bindings = new Map<PhotoNiche, Accessory[]>();
   const pocketPlans = new Map<PhotoNiche, Pocket[]>();
   const brief = options.brief ?? '';
+  const requestedShelf=[brief,...options.writtenShelfRequirements??[]].some(text=>
+    /отдельн\p{L}*\s+полк\p{L}*|полк\p{L}*\s+(?:(?:в|внутри)\s+)?(?:открыт\p{L}*\s+)?ниш\p{L}*|внутри\s+ниш\p{L}*[^.!?;\n]{0,35}полк\p{L}*/iu.test(text));
   const instructions = readConstructionInstructions(brief).pocket;
-  const pocketScope = asksPocket(brief) || layout.blocks.some(block => block.pockets?.some(pocket => pocket.shape === 'inset'));
+  const requestedPocket = asksPocket(brief) || instructions !== undefined;
+  const pocketScope = requestedPocket || layout.blocks.some(block => block.pockets?.some(pocket => pocket.shape === 'inset'));
   const required = pocketScope && (requestsDistinctPocketOpenings(brief) || instructions?.setbackMm !== undefined ||
     Object.values(authoredPocketBounds(brief)).some(value => value !== undefined));
   for (const block of layout.blocks) for (const pocket of block.pockets ?? []) {
@@ -118,7 +146,15 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
       options.assumptions.add(unconfirmedPocket);
       continue;
     }
-    const target = candidates[0], plans = pocketPlans.get(target) ?? [];
+    const target = candidates[0];
+    // A second reading of the full open compartment gives no separate front plane or aperture.
+    if (!required && !requestedPocket && pocket.evidence !== 'brief' &&
+        repeatsNicheOutline(shapeOnOwner(pocket.opening, target.body), target) &&
+        (!pocket.wallFront || repeatsNicheOutline(shapeOnOwner(pocket.wallFront, target.body), target))) {
+      options.assumptions.add(unconfirmedPocket);
+      continue;
+    }
+    const plans = pocketPlans.get(target) ?? [];
     pocketPlans.set(target, [...plans, pocket]);
   }
   const readings = new Map([...pocketPlans].map(([niche, candidates]) =>
@@ -164,6 +200,7 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
     const useDefaultLight = options.lightKelvin !== undefined && !lightObserved && niches.length === 1;
     if (!selected.length && !options.veneer && !useDefaultLight && !readingsForNiche.length) continue;
     const wallMaterial = options.wallMaterial ?? options.veneer ?? options.board;
+    const shelfMaterial = options.veneer ?? options.board;
     const t = material(wallMaterial).thickness;
     const rearFace = round(body.depth - material(options.back).thickness - t);
     const seats = new Map(selected.filter(item=>item.kind==='seat').flatMap(item=>{
@@ -288,16 +325,21 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
           width: round(span), hookWidth: round(hw), height: round(h), projection: round(projection), materialId: options.metal,
           ...(addon.count > 1 && { spacing: (round(span) - round(hw)) / (addon.count - 1) }) });
       } else if (addon.kind === 'shelf') {
+        const shelfStock = material(shelfMaterial);
+        if (marksOpeningBoundary(addon, shape, niche, shelfStock.thickness, requestedShelf)) {
+          consumed.set(addon.id, body.id);
+          continue;
+        }
         if (seatConflict && support===wall) throw modelError('MODEL_INVALID','Ниша — отдельная полка пересекает сиденье. Уточните положение полки.');
         const available = support === rear ? rearFace - wallZ - t : clearDepth;
         const depth = Math.min(addon.depthMm ?? Math.max(35, available * .48), available);
         if (openings.length && addon.depthMm !== undefined && addon.depthMm > available + .05)
           throw modelError('MODEL_INVALID', 'Ниша — заданная полка выступает из своего отсека. Уточните её глубину.');
-        const thick = addon.thicknessMm ?? t;
+        const thick = addon.thicknessMm ?? shelfStock.thickness;
         if (thick > height(inside) - 5) continue;
         (support.shelves ??= []).push({ id: addon.id, name: 'Полка открытой ниши', x: round(l - inside.left),
           y: round(clamp(y, inside.bottom, inside.top - thick) - inside.bottom), width: round(w), depth: round(depth),
-          thickness: thick, materialId: wallMaterial });
+          thickness: thick, materialId: shelfMaterial });
         if (addon.depthMm === undefined) options.assumptions.add('Глубина полки открытой ниши принята по доступному проёму и требует сверки.');
       } else if (addon.kind === 'light') {
         const kelvin = options.lightKelvin ?? 3000;

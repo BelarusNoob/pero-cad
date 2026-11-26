@@ -1,18 +1,24 @@
 import type { FastPerception } from './fast-perception.js';
 import type { SourceNote } from './reference-context.js';
 import { storageOrder } from './storage-order.js';
-import { materialOptions } from './spec.js';
+import { materialOptions, type Material } from './spec.js';
+import { declaredCatalogStock, descriptiveSheetPreview, printedSheetStock } from './fast-stock.js';
 
 type Raster = { data: Buffer; width: number; height: number };
 type Face = FastPerception['blocks'][number]['faces'][number];
+const woodSignal = /древесн\p{L}*\s+(?:декор|рисунок|текстур|фактур)|(?:рисунок|текстур\p{L}*|фактур\p{L}*|волокн\p{L}*)\s+дерев\p{L}*|под\s+(?:дерев\p{L}*|дуб\p{L}*)|шпон|\b(?:wood[- ]grain|wood[- ]effect|wood[- ]decor|veneer)\b/iu;
+const woodTexture = /(?:oak|ash|walnut|wood|veneer|timber|grain)/iu;
+const median = (samples: number[]) => samples.sort((a, b) => a - b)[Math.floor(samples.length / 2)];
 
-function panelSample(pixels: Raster, bbox: Face['bbox']) {
+function panelSample(pixels: Raster, bbox: Face['bbox'], region?: readonly [number, number]) {
   const { data, width, height } = pixels;
+  if ((bbox[2] - bbox[0]) * width < 24_000 || (bbox[3] - bbox[1]) * height < 19_000) return;
   const lightness = (i: number) => .2126 * data[i] + .7152 * data[i + 1] + .0722 * data[i + 2];
-  const chroma: number[] = [], relief: number[] = [];
+  const chroma: number[] = [], relief: number[] = [], alongX: number[] = [], alongY: number[] = [];
   let warm = 0, stable = 0;
+  const [from, to] = region ?? [.18, .796];
   for (let row = 0; row < 17; row++) for (let column = 0; column < 23; column++) {
-    const x = Math.round((bbox[0] + (bbox[2] - bbox[0]) * (.18 + column * .028)) * width / 1000);
+    const x = Math.round((bbox[0] + (bbox[2] - bbox[0]) * (from + (to - from) * column / 22)) * width / 1000);
     const y = Math.round((bbox[1] + (bbox[3] - bbox[1]) * (.15 + row * .031)) * height / 1000);
     if (x < 3 || y < 3 || x + 3 >= width || y + 3 >= height) continue;
     const i = 3 * (y * width + x), luma = lightness(i);
@@ -25,12 +31,89 @@ function panelSample(pixels: Raster, bbox: Face['bbox']) {
     if (texture <= 7) stable++;
     chroma.push((r - b) / luma);
     relief.push(texture);
+    alongX.push(horizontal);
+    alongY.push(vertical);
   }
   if (chroma.length < 250) return;
-  chroma.sort((a, b) => a - b);
-  relief.sort((a, b) => a - b);
   return { warm: warm / chroma.length, stable: stable / chroma.length,
-    chroma: chroma[Math.floor(chroma.length / 2)], texture: relief[Math.floor(relief.length / 2)] };
+    chroma: median(chroma), texture: median(relief), x: median(alongX), y: median(alongY) };
+}
+
+function declaredFinishPair(brief: string, notes: readonly SourceNote[]) {
+  if (/(?:фасад(?:ы|ов)?|створк\p{L}*)\s+[^.;\n]{0,32}(?:только|исключительно)\s+(?:из\s+)?(?:МДФ|ЛДСП|ХДФ)|(?:фасад(?:ы|ов)?|створк\p{L}*)[^.;\n]{0,40}без\s+(?:древесн|деревян|шпон)/iu.test(brief)) return;
+  const order = storageOrder(brief, notes.filter(note=>note.transcribed && !note.needsOriginal)), materials = materialOptions();
+  const smooth = materials.find(item => item.id === order.frontMaterial);
+  const textured = materials.filter(item => order.facadeAlternatives?.includes(item.id) &&
+    (woodSignal.test(item.name) || item.texture && woodTexture.test(item.texture.image)));
+  if (!smooth || smooth.texture || woodSignal.test(smooth.name) || textured.length !== 1) return;
+  return { smooth, wood: textured[0], carcass: order.boardMaterial };
+}
+
+function finishByDescription(value: string) {
+  return declaredCatalogStock(value, ['front', 'board']) ?? printedSheetStock(value, ['front', 'board']) ??
+    descriptiveSheetPreview(value, ['front', 'board']);
+}
+
+function describedWood(text: string) {
+  return woodSignal.test(text) && !/(?<!\p{L})(?:без|не|возможно|похоже|вероятно|предположительно)(?!\p{L})/iu.test(text);
+}
+
+type Sample = NonNullable<ReturnType<typeof panelSample>>;
+function showsGrain(pixels: Raster, face: Face, sample: Sample, smooth: number, stock: Material) {
+  if (sample.texture < Math.max(5.5, smooth + 2.3, smooth * 1.55)) return false;
+  // Color is a veto for an incompatible stain, not proof of grain. Compare local
+  // contrast in several subregions so a lit seam or a single dark edge cannot pass.
+  const red = Number.parseInt(stock.color.slice(1, 3), 16), blue = Number.parseInt(stock.color.slice(5, 7), 16);
+  if (red - blue >= 10 && (sample.warm < .73 || sample.chroma < .04 || sample.chroma > .58)) return false;
+  const regions = [[.12,.33],[.39,.60],[.65,.86]] as const;
+  const along = regions.map(region => {
+    const patch=panelSample(pixels,face.bbox,region);
+    if (!patch || patch.texture < smooth + 1.65) return;
+    if (patch.y >= Math.max(patch.x*1.23, patch.x+1.1)) return 'x';
+    if (patch.x >= Math.max(patch.y*1.23, patch.y+1.1)) return 'y';
+  });
+  return along.filter(axis=>axis==='x').length>=2 || along.filter(axis=>axis==='y').length>=2;
+}
+
+function visiblyConsistentGrain(pixels: Raster, face: Face, sample: Sample, smooth: number, stock: Material) {
+  if (!showsGrain(pixels, face, sample, smooth, stock)) return false;
+  if (!face.count || face.count === 1) return true;
+  if (!face.repeat || face.count > 10) return false;
+  const axis = face.repeat === 'x' ? 0 : 1;
+  const count = face.count, start = face.bbox[axis], span = face.bbox[axis + 2] - start;
+  return Array.from({ length: count }, (_, index) => {
+    const bbox = [...face.bbox] as Face['bbox'];
+    bbox[axis] = start + span * index / count;
+    bbox[axis + 2] = start + span * (index + 1) / count;
+    const measured = panelSample(pixels, bbox);
+    return measured && showsGrain(pixels, { ...face, bbox }, measured, smooth, stock);
+  }).every(Boolean);
+}
+
+/** Resolve only an already declared wood finish. Keep its evidence through facade reclassification and splitting. */
+export function preservePhotoFaceFinishes(layout: FastPerception, pixels: Raster, brief: string, notes: readonly SourceNote[]) {
+  const pair=declaredFinishPair(brief,notes);
+  if(!pair)return;
+  for(const block of layout.blocks){
+    const faces=block.faces.filter(face=>face.kind!=='open'&&face.kind!=='mirror');
+    for(const face of faces){
+      const basis=face.basis??'';
+      if(face.finish || !basis)continue;
+      const stock=finishByDescription(basis);
+      if(stock===pair.wood.id||stock===pair.smooth.id)face.finish=stock;
+      else if(!stock&&describedWood(basis))face.finish=pair.wood.id;
+    }
+    const sampled=faces.flatMap(face=>{
+      const sample=panelSample(pixels,face.bbox);
+      return sample?[{face,sample}]:[];
+    });
+    const matte=sampled.filter(({face,sample})=>sample.stable>=.73&&sample.texture<=5 &&
+      (!face.finish||face.finish===pair.smooth.id||finishByDescription(face.finish)===pair.smooth.id));
+    if(!matte.length)continue;
+    const baseline=median(matte.map(({sample})=>sample.texture));
+    for(const {face,sample} of sampled)
+      if(!face.finish&&visiblyConsistentGrain(pixels,face,sample,baseline,pair.wood))face.finish=pair.wood.id;
+  }
 }
 
 function hasSpecifiedLining(brief: string, notes: readonly SourceNote[]) {
@@ -42,10 +125,8 @@ function hasSpecifiedLining(brief: string, notes: readonly SourceNote[]) {
 export function refineNicheLining(layout: FastPerception, pixels: Raster, brief: string, notes: readonly SourceNote[]) {
   if (layout.finishes?.wall || layout.blocks.length !== 1 || hasSpecifiedLining(brief, notes) ||
       layout.accessories.some(accessory => accessory.kind === 'panel' || accessory.kind === 'slats')) return;
-  const order = storageOrder(brief, notes);
-  if (order.boardMaterial !== 'board-wood-light-preview-16') return;
-  const smoothStock = materialOptions().find(item => item.id === order.frontMaterial);
-  if (!smoothStock || smoothStock.texture || (!smoothStock.product && !smoothStock.appearanceEstimate)) return;
+  const pair=declaredFinishPair(brief,notes);
+  if(!pair || pair.carcass!=='board-wood-light-preview-16' || (!pair.smooth.product && !pair.smooth.appearanceEstimate))return;
   const block = layout.blocks[0], [left, top, right, bottom] = block.bbox;
   const span = (face: Face, axis: 0 | 1) => face.bbox[axis + 2] - face.bbox[axis];
   const [bay, alternate] = block.faces.filter(face => face.kind === 'open' && span(face, 1) >= .28 * (bottom - top) &&
@@ -53,7 +134,8 @@ export function refineNicheLining(layout: FastPerception, pixels: Raster, brief:
   if (!bay || alternate) return;
   const observed = panelSample(pixels, bay.bbox);
   if (!observed || observed.warm < .82 || observed.stable < .71 || observed.chroma < .05 || observed.chroma > .215) return;
-  const comparison = block.faces.filter(face => face.kind !== 'open' && /древесн|светл\p{L}*\s+дерев|wood/iu.test(face.finish ?? ''))
+  const comparison = block.faces.filter(face => face.kind !== 'open' && (face.finish===pair.wood.id ||
+    face.finish&&finishByDescription(face.finish)===pair.wood.id))
     .some(face => {
       const sample = panelSample(pixels, face.bbox);
       return sample && sample.chroma >= observed.chroma + .047 && sample.texture >= observed.texture + 1.3;

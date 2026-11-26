@@ -2,6 +2,7 @@ import { rotateY, yawMatrix } from '@bazis/geometry';
 import { describe, expect, it } from 'vitest';
 import { inLoop, sample } from '../src/contours.js';
 import { compileFastCasework } from '../src/fast-casework.js';
+import { furnishPhotoNiches, type PhotoNiche } from '../src/fast-casework-niche.js';
 import { resolvePhotoMount } from '../src/fast-casework-niche-mount.js';
 import { fitPocketAboveSeat } from '../src/fast-casework-niche-opening.js';
 import { buildPocketLining } from '../src/fast-casework-niche-pocket.js';
@@ -9,6 +10,34 @@ import type { FastPerception } from '../src/fast-perception.js';
 import { compileWebModel } from '../src/index.js';
 import type { Vec3 } from '../src/spec.js';
 import { child, exportB3dForTest, hasB3dExporter } from './b3d-test-helper.js';
+
+function ordinaryNiche(opening: [number, number, number, number], brief = '', duplicateFront = false) {
+  const parentId = 'cabinet', face: [number, number, number, number] = [220,220,480,700];
+  const layout: FastPerception = { visualImage:1, sources:[{image:1,role:'appearance'}], blocks:[{
+    id:parentId,name:'Шкаф',kind:'cabinet',bbox:[100,100,500,900],faces:[{kind:'open',bbox:face}],
+    pockets:[{id:'opening',shape:'inset',opening,back:[230,233,470,686],
+      ...(duplicateFront && {wallFront:face})}],
+  }], accessories:[
+    {id:'upper-light',parentId,kind:'light',fixture:'round-flush',bbox:[350,360,368,378]},
+    {id:'lower-light',parentId,kind:'light',fixture:'round-flush',bbox:[350,430,368,448]},
+  ] };
+  const niche: PhotoNiche = {id:'cabinet-niche',moduleId:parentId,clearFront:0,
+    body:{id:parentId,x:0,y:0,z:0,yaw:0,width:800,height:1600,depth:520,visual:layout.blocks[0]},
+    observed:{left:240,right:760,bottom:400,top:1360},inside:{left:256,right:744,bottom:376,top:1344}};
+  return furnishPhotoNiches(layout,[niche],{board:'board-oak',back:'back-hdf',metal:'metal-zinc',
+    wallMaterial:'board-beige-matte-preview-16',assumptions:new Set(),brief});
+}
+
+it('сохраняет единую стенку ниши при повторе и небольшом расхождении её видимых границ', () => {
+  for (const result of [ordinaryNiche([220,220,480,700]), ordinaryNiche([219,222,481,698],'',true)]) {
+    expect(result.sections).toHaveLength(0);
+    expect(result.wallPanels.map(panel=>panel.name)).toEqual(['Отделка открытой ниши']);
+    expect(result.roundSockets.get('cabinet-niche')).toHaveLength(2);
+    expect(result.solids.filter(part=>part.role==='light-cover')).toHaveLength(2);
+  }
+  expect(ordinaryNiche([244,288,448,580]).sections).toHaveLength(1);
+  expect(ordinaryNiche([220,220,480,700],'Карман в двойной стенке.').sections).toHaveLength(1);
+});
 
 const brief = 'Подвесной шкаф, без ножек и цоколя. Низ шкафа 130 мм от пола. Корпус ЛДСП. Открытая часть — шпон дуба. Карман в двойной стенке. Выдвижные ящики: 1 шт — BOYARD СТАРТ. LED 3000 К.';
 function fixture(width: number, height: number, depth: number, yaw: 0|90|180|270, recess: number, seatDepth: number): FastPerception {

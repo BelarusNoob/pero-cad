@@ -12,7 +12,7 @@ import type { SourceNote } from './reference-context.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 import { refineSlatAppearance } from './fast-appearance-slats.js';
 import { refinePhotographicHookRows, refinePhotographicShortHookRows } from './fast-appearance-hooks.js';
-import { refineNicheLining } from './fast-appearance-materials.js';
+import { preservePhotoFaceFinishes, refineNicheLining } from './fast-appearance-materials.js';
 
 type Box=[number,number,number,number];
 type Block=FastPerception['blocks'][number];
@@ -409,6 +409,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   const p:Pixels={data:raster.data,width:raster.info.width,height:raster.info.height};
   const observedShelf=shelfSize(notes);
   const photograph=layout.sources.some(source=>source.image===layout.visualImage&&source.role==='appearance');
+  if(photograph)preservePhotoFaceFinishes(layout,p,brief,notes);
   if(photograph && !views.length) completePhotographicCasework(layout,p,brief,notes);
   groupByDrawing(layout,views);
   const ordered=[...layout.blocks].sort((a,b)=>a.bbox[0]-b.bbox[0]);
@@ -492,6 +493,9 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   if(photograph)refinePhotographicShortHookRows(layout,p,{brief,notes});
   if (!views.length) refinePhotographicHookRows(layout, p, {brief,notes});
   if (photograph && !views.length) refinePhotographicMounting(layout, source, p);
-  if (photograph) refineNicheLining(layout, p, brief, notes);
+  if (photograph) {
+    preservePhotoFaceFinishes(layout,p,brief,notes);
+    refineNicheLining(layout,p,brief,notes);
+  }
   return refineSlatAppearance(photograph ? applyRasterCornerProfiles(layout,p) : layout,p,views,notes);
 }

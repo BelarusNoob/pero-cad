@@ -31,14 +31,15 @@ const base: FastPerception = {
   accessories:[{ id:'niche-light', parentId:'case', kind:'light', bbox:[650,388,725,485] }],
 };
 
-function surfaceImage(woodInNiche = false) {
+function surfaceImage(woodInNiche = false, bandsHaveGrain = true, joints = false) {
   const width = 750, height = 1000, channels = 3;
   const data = Buffer.alloc(width * height * channels);
   for (let y=0; y<height; y++) for (let x=0; x<width; x++) {
     const at = 3 * (y * width + x), right = x / width > .473 && x / width < .89;
     const inNiche = right && y>=280 && y<650;
-    const wood = right && y>=650 && y<845 || inNiche && woodInNiche;
-    const color = wood ? [199,172,142] : inNiche ? [157,143,130] : [204,193,179];
+    const wood = right && y>=650 && y<845 && bandsHaveGrain || inNiche && woodInNiche;
+    const seam = joints && right && [650,715,780,845].some(joint=>Math.abs(y-joint)<=1);
+    const color = seam ? [58,45,30] : wood ? [199,172,142] : inNiche ? [157,143,130] : [204,193,179];
     const variation = wood ? Math.sin(y * .79 + x * .014) * 16 + Math.cos(x * 1.7 - y * .3) * 7 : (y % 100) * .04;
     for (const [channel, intensity] of color.entries()) data[at + channel] = intensity + variation;
   }
@@ -99,5 +100,64 @@ describe('раздельные фактуры по технической кар
     expect((await refineFacadeLayout(base,await surfaceImage(true),[],[card],brief)).finishes?.wall).toBeUndefined();
     expect(material('board-oak')).toMatchObject({thickness:16});
     expect(material('board-oak').product).toBeUndefined();
+  });
+
+  it('переносит доказательство древесной фактуры из подписанной полосы при смене роли и разделении',async()=>{
+    const mixed=structuredClone(base), block=mixed.blocks[0];
+    block.faces=block.faces.filter(face=>face.kind!=='fixed');
+    block.faces.push({kind:'drawer',bbox:[473,650,890,845],repeat:'y',count:3,basis:'Три одинаковые панели с древесным декором'});
+    const sources=[{...card,requirements:[...card.requirements,'Внутреннее наполнение: открытая ниша и обувная полка']}];
+    const refined=await refineFacadeLayout(mixed,await surfaceImage(false,false,true),[],sources,brief);
+    const boards=refined.blocks[0].faces.filter(face=>face.kind==='fixed');
+    expect(boards).toHaveLength(3);
+    expect(boards.every(face=>face.finish===carcassStock&&face.basis!=='Три одинаковые панели с древесным декором')).toBe(true);
+    expect(mixed.blocks[0].faces.some(face=>face.kind==='drawer'&&face.finish===undefined)).toBe(true);
+  });
+
+  it('при пустых finish и basis использует пиксели и две реально объявленные отделки',async()=>{
+    const unspecified=structuredClone(base);
+    for(const face of unspecified.blocks[0].faces){delete face.finish;delete face.basis;}
+    const reference=await surfaceImage();
+    const {blocks,finishes}=await refineFacadeLayout(unspecified,reference,[],[card],brief);
+    expect(blocks[0].faces.filter(face=>face.finish===carcassStock).map(face=>face.kind)).toEqual(['fixed','fixed','fixed']);
+    expect(finishes?.wall).toBe(nicheStock);
+    const plain=await refineFacadeLayout(unspecified,await surfaceImage(false,false,true),[],[card],brief);
+    expect(plain.blocks[0].faces.every(face=>!face.finish)).toBe(true);
+    const withoutAlternate={...card,requirements:['Корпус: ЛДСП с древесным декором','Фасад: МДФ Eterno Symphony ETW01']};
+    const single=await refineFacadeLayout(unspecified,reference,[],[withoutAlternate],brief);
+    expect(single.blocks[0].faces.every(face=>!face.finish)).toBe(true);
+    expect(single.finishes?.wall).toBeUndefined();
+    const explicitlyUniform=await refineFacadeLayout(unspecified,reference,[],[card],brief+' Все фасады только из МДФ ETW01.');
+    expect(explicitlyUniform.blocks[0].faces.every(face=>!face.finish)).toBe(true);
+  });
+
+  it('сохраняет объявленную пару отделок без привязки к одному производителю',()=>{
+    const makeCard=(row:string)=>({...card,requirements:['Корпус: ЛДСП с древесным декором',row]});
+    expect(storageOrder(brief,[makeCard('Фасад: МДФ бежевый матовый, ЛДСП светлое дерево')])).toMatchObject({
+      frontMaterial:'front-beige-matte-preview-18',facadeAlternatives:[carcassStock],
+    });
+    expect(storageOrder(brief,[makeCard('Фасад: МДФ Eterno Symphony ETW01, ЛДСП EGGER H3157 ST12 Дуб Виченца')])).toMatchObject({
+      frontMaterial:faceStock,facadeAlternatives:['board-egger-h3157-st12-16'],
+    });
+  });
+
+  it('сопоставляет отметки верхней и нижней плоскостей с корпусом, оставляет самостоятельную полку древесной',()=>{
+    const layout=structuredClone(base);
+    layout.finishes={wall:nicheStock};
+    layout.accessories.push(
+      {id:'upper-cap',parentId:'case',kind:'shelf',bbox:[473,283,890,296]},
+      {id:'lower-cap',parentId:'case',kind:'shelf',bbox:[473,639,890,650],projection:'flush'},
+      {id:'actual-shelf',parentId:'case',kind:'shelf',bbox:[473,460,890,470],depthMm:170},
+    );
+    const {spec}=compileFastCasework({layout,brief,notes:[card],views:[]});
+    const scene=compileScene(spec);
+    const shelf=scene.panels.filter(panel=>panel.role==='shelf');
+    expect(shelf).toHaveLength(1);
+    expect(shelf[0]).toMatchObject({id:expect.stringContaining('actual-shelf'),materialId:carcassStock});
+    expect(shelf[0].max[1]-shelf[0].min[1]).toBeCloseTo(16,5);
+    expect(shelf[0].max[2]-shelf[0].min[2]).toBeCloseTo(170,5);
+    const lining=scene.panels.find(panel=>panel.materialId===nicheStock)!;
+    expect(lining.name).toContain('ниши');
+    expect(shelf[0].max[2]).toBeCloseTo(lining.min[2],5);
   });
 });

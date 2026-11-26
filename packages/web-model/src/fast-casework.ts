@@ -1558,6 +1558,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const niche = furnishPhotoNiches(accessoryLayout, niches, { veneer: photoStock.veneeredOpen ? veneer : undefined, board,
     wallMaterial,
     back: order.backMaterial ?? 'back-hdf', metal: photoStock.veneeredOpen ? 'metal-bronze-satin' : metal, lightKelvin: photoHardware.lightKelvin, assumptions,
+    writtenShelfRequirements: notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal).flatMap(note=>note.requirements),
     brief: [input.brief,input.requestText].filter(Boolean).join('\n') });
   if (photoHardware.lightKelvin !== undefined && !niche.lights) unresolved.push('Монтажное место подсветки по исходному виду не определено.');
   const rest = accessoryLayout.accessories.flatMap(item => {

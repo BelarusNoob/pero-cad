@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { completePhotographicCasework, normalizePhotoOpenings, photographDoorProfiles, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
+import { completePhotographicCasework, normalizePhotoFacadeLeaves, normalizePhotoOpenings, photographDoorProfiles, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
 import { drawerTopSketchNote } from '../src/construction-evidence.js';
 import { caseworkObservationNotes } from '../src/dimension-casework.js';
 import { asCaseworkPhotoObservation, readPhotoDimensions } from '../src/photo-dimension-perception.js';
@@ -47,10 +47,97 @@ it('восстанавливает отдельную сетку створок,
   expect(notes.join(' ')).toContain('приняты для эскиза как неподвижные панели');
 });
 
+it('даёт пять тех же створок при индивидуальной разметке, двух рядах, двух колоннах и заголовке с детьми',()=>{
+  const one=fixture();
+  const individuals:FastPerception['blocks'][number]['faces']=[
+    {kind:'door',bbox:box(40,40,128,185)},{kind:'door',bbox:box(128,40,218,185)},
+    {kind:'door',bbox:box(40,185,128,750)},{kind:'door',bbox:box(128,185,218,750)},
+  ];
+  const horizontal:typeof individuals=[{kind:'door',bbox:box(40,40,218,185),count:2,repeat:'x'},
+    {kind:'door',bbox:box(40,185,218,750),count:2,repeat:'x'}];
+  const vertical:typeof individuals=[{kind:'door',bbox:box(40,40,128,750),count:2,repeat:'y'},
+    {kind:'door',bbox:box(128,40,218,750),count:2,repeat:'y'}];
+  const grid=one.layout.blocks[0].faces[0];
+  const variants=[individuals,horizontal,vertical,[grid], [{...grid,repeat:undefined}], [grid,...horizontal,...individuals]];
+  const observed=variants.flatMap(group=>[group,[...group].reverse()].map(faces=>{
+    const layout=structuredClone(one.layout), block=layout.blocks[0];
+    block.faces=[...structuredClone(faces),...block.faces.slice(1)];
+    completePhotographicCasework(layout,one.p,'Шкаф по исходному виду.',[]);
+    const leaves=block.faces.filter(f=>f.kind==='door').sort((a,b)=>a.bbox[1]-b.bbox[1]||a.bbox[0]-b.bbox[0]);
+    expect(leaves.every(f=>f.count===undefined&&!f.pull)).toBe(true);
+    expect(leaves).toHaveLength(5);
+    return leaves.map(f=>f.bbox);
+  }));
+  for(const candidate of observed){
+    const byRowAndColumn=(a:TopologyBox,b:TopologyBox)=>Number(a[1]>=350)-Number(b[1]>=350)||a[0]-b[0];
+    const order=[...candidate].sort(byRowAndColumn);
+    const expected=[...observed[0]].sort(byRowAndColumn);
+    order.forEach((bounds,i)=>bounds.forEach((pos,j)=>expect(Math.abs(pos-expected[i][j])).toBeLessThan(8)));
+  }
+});
+
+it('локализует один наблюдаемый захват без тиражирования и сохраняет явно заданную общую операцию',()=>{
+  const {layout,p}=fixture(), block=layout.blocks[0];
+  const group:FastPerception['blocks'][number]['faces'][number]={kind:'door',bbox:box(40,185,218,750),count:2,repeat:'x',
+    pull:{kind:'bar',form:'projecting',bbox:box(108,400,120,650)}};
+  block.faces=[structuredClone(group)];
+  normalizePhotoFacadeLeaves(block,p,'');
+  expect(block.faces).toHaveLength(2);
+  expect(block.faces.map(f=>f.pull?.bbox)).toEqual([box(108,400,120,650),undefined]);
+  const unrelated=structuredClone(group);
+  unrelated.pull={kind:'bar',form:'projecting'};block.faces=[unrelated];
+  normalizePhotoFacadeLeaves(block,p,'');
+  expect(block.faces.every(f=>f.pull===undefined)).toBe(true);
+
+  const written={...group,repeat:'y' as const,pull:{kind:'recessed' as const,milling:'edge-open' as const,evidence:'brief' as const}};
+  block.faces=[structuredClone(written)];
+  normalizePhotoFacadeLeaves(block,p,'Две дверцы одна над другой. Захваты фрезерованные.');
+  expect(block.faces).toEqual([written]);
+});
+
+it('проверяет рамку каждой верхней створки независимо от наиболее сильного нижнего шва',()=>{
+  const {layout,p}=fixture(), block=layout.blocks[0];
+  const upper=box(218,40,360,185);
+  block.faces.push({kind:'open',bbox:upper,basis:'верхняя ниша по первой разметке'});
+  for(let y=43;y<185;y++)for(let x=218;x<360;x++){
+    if(y<46||x<221||x>=357){const pos=(y*width+x)*3;p.data.fill(75,pos,pos+3);}
+  }
+  const explicit=structuredClone(layout);
+  completePhotographicCasework(layout,p,'Шкаф по фото.',[]);
+  expect(block.faces.filter(f=>f.kind==='door')).toHaveLength(5);
+  expect(block.faces.some(f=>f.kind==='door'&&f.bbox[0]===upper[0])).toBe(true);
+  completePhotographicCasework(explicit,p,'Верхняя открытая ниша справа.',[]);
+  expect(explicit.blocks[0].faces.find(f=>f.basis==='верхняя ниша по первой разметке')).toMatchObject({kind:'open',bbox:upper});
+});
+
+it('сводит сгруппированные и отдельные неподвижные полосы к одним видимым горизонтальным границам',()=>{
+  const seed=fixture(), capture=(grouped:boolean)=>{
+    const layout=structuredClone(seed.layout), [block]=layout.blocks;
+    block.faces.splice(2,1,...(grouped?[{kind:'fixed' as const,bbox:box(218,540,360,657),count:3,repeat:'y' as const}]:[
+      {kind:'fixed' as const,bbox:box(218,542,360,574)},
+      {kind:'fixed' as const,bbox:box(219,574,359,614)},
+      {kind:'fixed' as const,bbox:box(218,614,360,659)},
+    ]));
+    completePhotographicCasework(layout,seed.p,'Шкаф по фото.',[]);
+    return block.faces.filter(f=>f.kind==='fixed').sort((a,b)=>a.bbox[1]-b.bbox[1]).map(f=>[f.bbox[1],f.bbox[3]]);
+  };
+  const asGroup=capture(true), asParts=capture(false);
+  expect(asGroup).toHaveLength(3);
+  expect(asParts).toEqual(asGroup);
+});
+
+it('считает каждую видимую декоративную панель, если разметка объединила соседние полосы',()=>{
+  const {layout,p}=fixture(), block=layout.blocks[0];
+  block.faces.splice(2,1,{kind:'drawer',bbox:box(218,540,360,596)}, {kind:'drawer',bbox:box(218,596,360,657)});
+  completePhotographicCasework(layout,p,'Шкаф по фото.',[]);
+  expect(block.faces.filter(f=>f.kind==='fixed')).toHaveLength(3);
+  expect(block.faces.some(f=>f.kind==='drawer')).toBe(false);
+});
+
 it('сохраняет настоящие ящики, когда механизм подписан пользователем',()=>{
   const {layout,p}=fixture();
   completePhotographicCasework(layout,p,'Шкаф с 3 выдвижными ящиками.',[]);
-  expect(layout.blocks[0].faces.find(face=>face.kind==='drawer')?.count).toBe(3);
+  expect(layout.blocks[0].faces.filter(face=>face.kind==='drawer').reduce((n,face)=>n+(face.count??1),0)).toBe(3);
   expect(layout.blocks[0].faces.some(face=>face.kind==='fixed')).toBe(false);
   expect(layout.confirmedCounts?.drawers).toBeUndefined();
 });
@@ -60,7 +147,7 @@ it.each(['Справа под нишей указаны направляющие
   const {layout,p}=fixture();
   completePhotographicCasework(layout,p,'Шкаф по фото.',[{image:2,role:'specification',transcribed:true,subject:'Карточка',
     requirements:['Внутреннее наполнение: открытая ниша и обувная полка.'],layout:[instruction],measured:[],uncertainty:[]}]);
-  expect(layout.blocks[0].faces.find(face=>face.kind==='drawer')?.count).toBe(3);
+  expect(layout.blocks[0].faces.filter(face=>face.kind==='drawer').reduce((n,face)=>n+(face.count??1),0)).toBe(3);
   expect(layout.confirmedCounts?.drawers).toBeUndefined();
 });
 
@@ -196,4 +283,23 @@ it('сохраняет геометрию разметки без оптичес
   normalizePhotoOpenings(found.blocks[0],p);
   expect(found.blocks[0].faces).toHaveLength(2);
   expect(found.blocks[0].faces.every(f=>f.openingCell)).toBe(true);
+});
+
+it('сохраняет групповой фасад без оси и принимает две угловые точки в ответе модели',()=>{
+  const {p}=fixture(), sizes=[{width,height}];
+  const response={kind:'cabinet',subject:'Шкаф',sources:[{image:1,role:'appearance'}],
+    overview:{image:1,quad:[[40,40],[360,40],[360,750],[40,750]],framing:'full',pose:'front'},
+    cabinet:{faces:[{kind:'door',count:4,bbox:[[40,40],[218,750]]},
+      {count:3,finish:'древесный декор'}, {kind:'drawer',count:0,bbox:[235,546,352,593]}]}};
+  const parsed=readPhotoDimensions({role:'assistant',content:JSON.stringify(response)},sizes,'json');
+  expect(parsed.kind).toBe('cabinet');
+  if(parsed.kind!=='cabinet')throw Error('Expected preserved facade group');
+  expect(parsed.cabinet?.faces).toMatchObject([{kind:'door',count:4,bbox:[40,40,218,750]}]);
+  expect(parsed.cabinet?.faces[0].repeat).toBeUndefined();
+  const found=asCaseworkPhotoObservation(parsed,sizes)!;
+  const ambiguous=structuredClone(found.blocks[0]);
+  normalizePhotoFacadeLeaves(ambiguous,{...p,data:Buffer.alloc(p.data.length,140)},'');
+  expect(ambiguous.faces).toEqual(found.blocks[0].faces);
+  normalizePhotoFacadeLeaves(found.blocks[0],p,'');
+  expect(found.blocks[0].faces).toHaveLength(4);
 });

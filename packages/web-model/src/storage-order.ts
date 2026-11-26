@@ -13,6 +13,17 @@ const normalize = (s:string) => s.normalize('NFKC').toLowerCase().replaceAll('ё
 const decor = /(?<![a-zа-я\d])([uwhf]\d{3,5})\s+(st\s*\d{1,3})(?![a-zа-я\d])/giu;
 const codes = (s:string) => [...normalize(s).matchAll(decor)].map(m => m[1] + m[2].replace(/\s/g,''));
 
+function printedMaterial(description: string, kinds: readonly string[], descriptive = false) {
+  const catalogue = declaredCatalogStock(description, kinds);
+  if(catalogue)return catalogue;
+  const sku=codes(description);
+  if(sku.length===1){
+    const matches=materialOptions().filter(item=>kinds.includes(item.kind)&&codes(item.name).includes(sku[0]));
+    if(matches.length===1)return matches[0].id;
+  }
+  return printedSheetStock(description,kinds) ?? (descriptive&&!sku.length?descriptiveSheetPreview(description,kinds):undefined);
+}
+
 export function storageOrder(brief: string, notes: readonly SourceNote[]): StorageOrder {
   const cards = notes.filter(note=>note.role==='specification');
   const evidence = [brief, ...(cards.length===1 ? [...cards[0].requirements,...cards[0].layout] : [])];
@@ -28,23 +39,15 @@ export function storageOrder(brief: string, notes: readonly SourceNote[]): Stora
     const role = /корпус/iu.test(row[1]) ? 'boardMaterial' : /фасад/iu.test(row[1]) ? 'frontMaterial' : 'backMaterial';
     if (!/(?:ЛДСП|МДФ|ХДФ|MDF|HDF|EGGER)/iu.test(row[2])) continue;
     const kinds = role === 'boardMaterial' ? ['board'] : role === 'backMaterial' ? ['back'] : ['front','board'];
-    const official = declaredCatalogStock(row[2], kinds);
-    if (official) {
-      printed[role].add(official);
-      if (role === 'frontMaterial') {
-        const alternatives = declaredAlternatives.get(official) ?? new Set<string>();
-        for (const clause of sheetMaterialClauses(row[2])) {
-          const material = declaredCatalogStock(clause, kinds) ?? printedSheetStock(clause, kinds) ?? descriptiveSheetPreview(clause, kinds);
-          if (material && material !== official) alternatives.add(material);
-        }
-        if (alternatives.size) declaredAlternatives.set(official, alternatives);
-      }
-      continue;
+    const clauses = sheetMaterialClauses(row[2]);
+    const choices = role==='frontMaterial'&&clauses.length>1 ? clauses.map(clause=>printedMaterial(clause,kinds,true)) : [];
+    const separateChoices = choices.length>1&&choices.every((choice):choice is string=>!!choice) ? choices : [];
+    const id = separateChoices[0] ?? printedMaterial(row[2], kinds, role==='boardMaterial');
+    if (id && role==='frontMaterial') {
+      const alternatives = declaredAlternatives.get(id) ?? new Set<string>();
+      for (const choice of choices) if(choice&&choice!==id)alternatives.add(choice);
+      if (alternatives.size) declaredAlternatives.set(id, alternatives);
     }
-    const sku = codes(row[2]);
-    const identified = sku.length === 1 ? materialOptions().filter(item=>kinds.includes(item.kind) && codes(item.name).includes(sku[0])) : [];
-    const id = identified.length === 1 ? identified[0].id : printedSheetStock(row[2],kinds) ??
-      (role === 'boardMaterial' && !sku.length ? descriptiveSheetPreview(row[2], kinds) : undefined);
     printed[role].add(id ?? 'unknown');
   }
   const brands=new Set<string>();
