@@ -104,7 +104,8 @@ function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTarge
     if(change[phase==='before'?'from':'to']!=='fixed')continue;
     const found=scene.panels.filter(p=>p.moduleId===body.id && p.role==='fixed-fascia' && selected.has(p.id) &&
       localView(body,frame,p).z<=(body.frontClearance??0)+1 && boxes(change).some(b=>covers(b,localView(body,frame,p).box,5)));
-    if(found.length!==change.count)fail('Не удалось привязать к выбранному отсеку все глухие панели.');
+    const expected=(phase==='before'?change.beforeCount:change.afterCount)??change.count;
+    if(found.length!==expected)fail('Не удалось привязать к выбранному отсеку все глухие панели.');
   }
   if(phase==='after')for(const shoe of targets.shoe){
     if(!scene.panels.some(p=>p.moduleId===body.id && p.role==='shelf' && selected.has(p.id) && /обув/iu.test(p.name) &&
@@ -288,6 +289,10 @@ export function summarizeCaseworkEdit(before:Scene,after:Scene,targets:CaseworkE
     }
     const match=(c:string)=>readCaseworkTopologyFeedback(c).fronts.find(f=>f.from===(front.requestedFrom??front.from)&&f.to===front.to);
     if(front.reviewedFixedBank){
+      if(front.beforeCount!==undefined&&front.afterCount!==undefined&&front.beforeCount!==front.afterCount){
+        add(c=>!!match(c),'В выбранном отсеке теперь '+quantity(front.afterCount,'глухая панель','глухие панели','глухих панелей')+'.');
+        continue;
+      }
       const stockChanged=after.panels.some(part=>part.role==='fixed-fascia'&&
         before.panels.some(old=>old.id===part.id&&old.materialId!==part.materialId));
       const boundsChanged=front.reviewedFixedBank!=='finish';

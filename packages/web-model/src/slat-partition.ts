@@ -23,6 +23,28 @@ const diffuser = 'component-light-diffuser';
 const toneColors = { light: '#aa896c', medium: '#79604b', dark: '#513b2c', unknown: '#765a45' } as const;
 const root = 'slat-partition', timber = 'slat-partition-wood', hardware = 'slat-partition-mounts', light = 'slat-partition-light';
 
+function specifiedRails(text:string) {
+  const words:Record<string,number>={одна:1,две:2,два:2,три:3,четыре:4,пять:5,шесть:6,семь:7,восемь:8,девять:9,десять:10};
+  const number='(\\d{1,2}|'+Object.keys(words).join('|')+')';
+  const pattern=new RegExp('(?<![\\p{L}\\d])'+number+'\\s+(?:(?:прям|гладк|деревянн)\\p{L}*\\s+)?ре(?:ек|йки)(?!\\p{L})','gu');
+  const values=new Set([...normalize(text).matchAll(pattern)].map(match=>words[match[1]]??Number(match[1])));
+  return values.size===1?[...values][0]:undefined;
+}
+
+export function partitionLayoutIssue(perception:PartitionPerception,options:PartitionOptions) {
+  const pattern=perception.partition.pixelPattern, bands=perception.partition.bands;
+  const signed=specifiedRails(options.brief)??specifiedRails(options.notes.filter(note=>note.role==='specification'&&
+    note.transcribed&&!note.needsOriginal).flatMap(note=>note.requirements).join('\n'));
+  const rails=bands.filter(band=>band.kind==='slat').length;
+  if(pattern?.widthEvidence==='fragment')
+    return 'На крупном плане различимо реек — '+pattern.visibleSlats+
+      ', колонок вставок — '+pattern.visibleBeadColumns+'. Полный порядок по ширине пока не подтверждён. Покажите оба края перегородки или перечислите детали слева направо.';
+  if(!pattern&&perception.detail?.framing==='side-cropped'&&perception.overview.framing!=='full')
+    return 'На крупном плане видна только часть ряда. Покажите оба края перегородки или перечислите детали слева направо.';
+  if(signed!==undefined&&signed!==rails)
+    return 'В задании указано реек — '+signed+', в видимом ряду — '+rails+'. Уточните, какой состав принять.';
+}
+
 function partName(text: string): ProfileId | undefined {
   const words = normalize(text);
   if (/шаг|межосев/u.test(words) && /ре(?:ек|йк)/u.test(words)) return 'slatPitch';
@@ -286,6 +308,8 @@ function lightSlots(levels: readonly number[], count: number) {
 
 export function compileSlatPartition(raw: PhotoDimensionPerception, groups: readonly DimensionGroup[], options: PartitionOptions) {
   if (raw.kind !== 'partition') throw modelError('MODEL_INVALID', 'Для построения перегородки нужна её визуальная разметка.');
+  const issue=partitionLayoutIssue(raw,options);
+  if(issue)throw modelError('MODEL_INVALID',issue);
   const { bands, mounting, finish } = raw.partition;
   const size = confirmationValues(groups, bands), { width, height, depth } = size;
   const axis = observedAxis(raw, size), measured = axis?.fit(width, size.slatPitch);
@@ -351,8 +375,9 @@ export function compileSlatPartition(raw: PhotoDimensionPerception, groups: read
       'Для эскиза принята отделка натуральным шпоном. Основа уточняется.'),
     ...(hasBeads ? ['Для вставок предусмотрены точёные деревянные заготовки. Порода по подбору.'] : []),
     ...(/тонировк/iu.test(signedFinish) ? ['Тон подобран по изображению образца.'] : []),
-    ...(pixelPattern?.clippedWidth ? ['На крупном плане различимо реек ' + pixelPattern.visibleSlats +
-      ', колонок вставок ' + pixelPattern.visibleBeadColumns + '. Край кадра обрезан. Принята видимая последовательность.'] : []),
+    ...(pixelPattern?.widthEvidence==='overview'?['Порядок реек и вставок по крупному плану сверён с полной шириной на общем виде.']:
+      pixelPattern?.clippedWidth?['На крупном плане различимо реек '+pixelPattern.visibleSlats+
+        ', колонок вставок '+pixelPattern.visibleBeadColumns+'. Принята видимая последовательность.']:[]),
     ...(pixelPattern && !pixelPattern.completeHeight ? ['Оба конца шаровых колонок не видны. Число вставок по высоте принято предварительно.'] : []),
     ...(axis ? [matched ? 'Положения реек и вставок перенесены с видимых осей при сохранении подтверждённых размеров.' :
       'Межосевые положения отличаются от фото при сохранении заданной ширины, шага и сечения деталей.'] : []),

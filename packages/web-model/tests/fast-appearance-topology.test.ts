@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { completePhotographicCasework, fitConnectedFixedBank, fitFixedBand, normalizePhotoFacadeLeaves, normalizePhotoOpenings,
+import { completePhotographicCasework, fitConnectedFixedBank, fitFixedBand, normalizePhotoFacadeLeaves, normalizePhotoOpenings, registerRequestedFixedBank,
   photographDoorProfiles, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
 import { drawerTopSketchNote } from '../src/construction-evidence.js';
 import { caseworkObservationNotes, textCaseworkLayout } from '../src/dimension-casework.js';
@@ -328,6 +328,27 @@ it('считает каждую видимую декоративную пане
   completePhotographicCasework(layout,p,'Шкаф по фото.',[]);
   expect(block.faces.filter(f=>f.kind==='fixed')).toHaveLength(3);
   expect(block.faces.some(f=>f.kind==='drawer')).toBe(false);
+});
+
+it('относит число к перечисленному ряду, если область первой подписи охватывает только один фасад',()=>{
+  const {layout,p}=fixture(), block=layout.blocks[0];
+  block.faces.splice(2,1,{kind:'drawer',count:3,repeat:'y',bbox:box(218,537,360,578)},
+    {kind:'drawer',bbox:box(218,579,360,617)}, {kind:'drawer',bbox:box(218,618,360,658)});
+  completePhotographicCasework(layout,p,'Открытая ниша и обувная полка.',[fillCard]);
+  const panels=block.faces.filter(face=>face.kind==='fixed');
+  expect(panels).toHaveLength(3);
+  expect(panels.every(face=>(face.count??1)===1)).toBe(true);
+  expect(panels.map(face=>Math.round(face.bbox[1]*height/1000))).toEqual([540,579,618]);
+});
+
+it('не сокращает отделочные панели при дополнительных настоящих швах в самом пролёте',()=>{
+  const {layout,p}=fixture(), block=layout.blocks[0];
+  const faces=[537,554,567,579,618].map((top,i,values):typeof block.faces[number]=>({
+    kind:'fixed',bbox:box(218,top,360,values[i+1]??657),
+  }));
+  block.faces.splice(2,1,...faces);
+  for(const mark of [554,567])for(let y=mark-1;y<=mark+1;y++)p.data.fill(39,(y*width+218)*3,(y*width+360)*3);
+  expect(registerRequestedFixedBank(block,faces,3,p)).toBeUndefined();
 });
 
 it('дочитывает укороченный разметкой ряд между двумя отсеками только при видимых швах и самостоятельной полке',()=>{

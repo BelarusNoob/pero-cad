@@ -638,6 +638,19 @@ export function fitFixedBand(faces:Face[],p:TopologyRaster, registrationPx=0): b
     if(!best||score>best.score)best={y,score};
   }
   if(!best)return false;
+  // A narrow shadow gap can produce two equally strong gradients. Its centre
+  // is the joint between the panels, irrespective of which gradient came first.
+  const y=best.y, centreLines=openingDividers(p,[bounds[0],y[0],bounds[2],y.at(-1)!],1,n);
+  if(centreLines.length===n-1){
+    for(const [i,joint] of centreLines.entries()){
+      const reach=Math.max(3,Math.min(8,(y[i+2]-y[i])*.075));
+      if(Math.abs(y[i+1]-joint.at)>reach)continue;
+      const local=marks.filter(mark=>Math.abs(mark.y-joint.at)<=reach);
+      const peak=Math.max(0,...local.map(mark=>mark.strength));
+      if(local.some(mark=>mark.y<joint.at&&mark.strength>=peak*.85) &&
+        local.some(mark=>mark.y>joint.at&&mark.strength>=peak*.85))y[i+1]=joint.at;
+    }
+  }
   ordered.forEach((f,i)=>{f.bbox=[f.bbox[0],Math.round(best!.y[i]*1000/p.height),f.bbox[2],Math.round(best!.y[i+1]*1000/p.height)];});
   return true;
 }
@@ -696,6 +709,67 @@ function openingsAroundBank(block:Block,faces:Face[]) {
   const above=open.filter(face=>Math.abs(face.bbox[3]-band[1])<=allowed&&face.bbox[1]<band[1]-typicalHeight*.55);
   const below=open.filter(face=>Math.abs(face.bbox[1]-band[3])<=allowed&&face.bbox[3]>band[3]+typicalHeight*.55);
   if(above.length===1&&below.length===1)return {above:above[0],below:below[0]};
+}
+
+/** Test the observed outside edges and every interior joint; a dark lip at the
+ * end of a bank is not enough to imply another full panel. */
+function measuredClosedRun(faces:Face[], quantity:number, p:TopologyRaster) {
+  const frame=union(faces.map(face=>face.bbox)), raw=px(frame,p);
+  if(quantity<2||h(raw)/quantity<9)return;
+  const line=(i:number)=>Math.round(frame[1]+h(frame)*i/quantity);
+  const candidate=Array.from({length:quantity},(_,i):Face=>{
+    const bbox:Box=[frame[0],line(i),frame[2],line(i+1)];
+    const prior=[...faces].sort((a,b)=>overlapArea(b.bbox,bbox)-overlapArea(a.bbox,bbox))[0];
+    return {...prior,bbox,count:undefined,repeat:undefined};
+  });
+  if(!fitFixedBand(candidate,p,Math.max(3,h(raw)*.22)))return;
+  const measured=candidate.map(face=>px(face.bbox,p));
+  const edges=[measured[0][1],...measured.map(box=>box[3])], interval=(edges.at(-1)!-edges[0])/quantity;
+  if(edges.at(-1)!-edges[0]<h(raw)*.68)return;
+  // Each physical groove has two contrast edges. Count its sustained centre once.
+  const joints=openingDividers(p,[raw[0],edges[0],raw[2],edges.at(-1)!],1,quantity);
+  if(joints.length!==quantity-1 || joints.some((joint,i)=>Math.abs(joint.at-edges[i+1])>Math.max(3,interval*.18)))return;
+  joints.forEach(({at},i)=>{
+    const y=Math.round(at*1000/p.height);
+    candidate[i].bbox[3]=y;
+    candidate[i+1].bbox[1]=y;
+  });
+  return candidate;
+}
+
+/** Vision may give the count of a complete row on its first individually marked member. */
+function reconcileEnumeratedFronts(block:Block,p:TopologyRaster,signedDrawers:number|undefined) {
+  for(const kind of ['drawer','fixed'] as const){
+    const individual=new Map<Face,Face>();
+    for(const face of block.faces.filter(f=>f.kind===kind&&f.repeat!=='x')){
+      const leaf={...face,count:undefined,repeat:undefined};
+      individual.set(leaf,face);
+    }
+    for(const {original} of panelBanks([...individual.keys()])){
+      const faces=original.map(leaf=>individual.get(leaf)!),n=faces.length;
+      if(n<2 || !faces.some(face=>face.count===n) ||
+        !faces.every(face=>(face.count??1)===1||face.count===n))continue;
+      const heights=faces.map(face=>h(face.bbox));
+      if(Math.min(...heights)<Math.max(...heights)*.62)continue;
+      const all=block.faces.filter(face=>face.kind===kind).reduce((sum,face)=>sum+(face.count??1),0);
+      if(kind==='drawer'&&signedDrawers===all)continue;
+      const measured=measuredClosedRun(faces,n,p);
+      if(!measured||faces.some((face,i)=>overlapArea(face.bbox,measured[i].bbox)<area(face.bbox)*.35))continue;
+      // Preserve an actual smaller stacked run inside any one marked region.
+      if(faces.some(face=>(face.count??1)>1&&measuredClosedRun([face],n,p)))continue;
+      faces.forEach((face,i)=>{face.bbox=measured[i].bbox;delete face.count;delete face.repeat;});
+    }
+  }
+}
+
+/** A scoped change in panel count requires a unique bank and a full set of physical edges. */
+export function registerRequestedFixedBank(block:Block,faces:Face[],requestedCount:number,p:TopologyRaster) {
+  const found=panelBanks(faces.filter(face=>face.kind==='fixed')).flatMap(({original,leaves})=>{
+    if(leaves.length===requestedCount || original.some(hasVisibleDrawerMotion) || !openingsAroundBank(block,leaves))return [];
+    const registered=measuredClosedRun(leaves,requestedCount,p);
+    return registered?[{before:original,after:registered.map((face):Face=>({...face,kind:'fixed',pull:undefined}))}]:[];
+  });
+  return found.length===1?found[0]:undefined;
 }
 
 export function hasUniqueFixedBank(block: Block, fixed: Face[], quantity: number) {
@@ -932,6 +1006,7 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
     discardDisplacedProjectingPulls(block.faces);
     photographDoorProfiles(block,p,brief);
     const signed=required.drawers??schedule.drawers??layout.confirmedCounts?.drawers;
+    reconcileEnumeratedFronts(block,p,signed);
     if(documented && !signed)registerOverlappingBank(block,p);
     const shoeMarker=(opening:Box)=>!shoeForbidden&&layout.accessories.some(item=>item.parentId===block.id&&item.kind==='shelf'&&item.use==='shoe'&&
       center(item.bbox)[1]>=opening[1]&&center(item.bbox)[1]<=opening[3]&&sameLane(item.bbox,opening));

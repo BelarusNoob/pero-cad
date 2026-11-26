@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { emptyDimensionSources, prepareCaseworkDimensions } from '../src/dimension-casework.js';
 import { refineFacadeLayout } from '../src/fast-appearance.js';
 import { compileFastCasework } from '../src/fast-casework.js';
+import { reconcilePhotoCaseworkLayout, underSeatDrawerAssumptions } from '../src/fast-casework-observation.js';
 import { fastPerceptionSchema } from '../src/fast-perception.js';
 import { compileScene } from '../src/scene.js';
 
@@ -189,5 +190,35 @@ describe('Наблюдаемая передняя плоскость шкафа 
     expect(rows.every(item => item.bbox[2] < box(0, 0, 535, 0)[2])).toBe(true);
     const unavailable = await refineFacadeLayout(original, await drawing(), [], []);
     expect(unavailable.accessories.filter(item => item.kind === 'hooks')).toEqual(original.accessories.filter(item => item.kind === 'hooks'));
+  });
+
+  it('восстанавливает заказанный ящик при общей разметке облицовки, подушки и нижнего корпуса',async()=>{
+    const source=labels(), body=source.blocks[0];
+    body.faces=[...body.faces.slice(0,2),{kind:'open',bbox:box(401,44,536,465)},
+      {kind:'fixed',bbox:box(400,465,549,673),basis:'Деревянный нижний блок с сиденьем'}];
+    const brief='Открытая часть — шпон дуба. Выдвижные ящики — 1 шт, BOYARD СТАРТ.';
+    const original=await drawing();
+    const refined=await refineFacadeLayout(source,original,[],[],brief);
+    expect(refined.blocks[0].photoFrontAspect).toBeDefined();
+    const planned=reconcilePhotoCaseworkLayout(refined,brief);
+    expect(underSeatDrawerAssumptions(planned)).toHaveLength(1);
+    planned.blocks[0].dimensions={widthMm:1830,heightMm:2400,depthMm:510};
+    const scene=compileScene(compileFastCasework({layout:planned,brief}).spec);
+    const motions=scene.motions?.filter(item=>item.kind==='drawer');
+    expect(motions).toHaveLength(1);
+    expect(motions?.[0].tracks[0]).toMatchObject({type:'slide'});
+    expect(motions?.[0].tracks.flatMap(track=>track.partIds)).toHaveLength(6);
+    expect(scene.panels.filter(panel=>panel.role==='drawer-front')).toHaveLength(1);
+    expect(scene.motionWarnings??[]).toEqual([]);
+    for(const [image,text] of [[original,brief+' Под сиденьем неподвижная панель.'],
+      [await drawing(false,false,false),brief]] as const){
+      const unresolved=await refineFacadeLayout(source,image,[],[],text);
+      expect(()=>reconcilePhotoCaseworkLayout(unresolved,text)).toThrow(/на разметке 0/u);
+    }
+    const occupied=structuredClone(source);
+    occupied.blocks[0].faces.push({kind:'flap',bbox:box(402,620,473,675)});
+    const kept=await refineFacadeLayout(occupied,original,[],[],brief);
+    expect(kept.blocks[0].faces.some(face=>face.kind==='flap')).toBe(true);
+    expect(()=>reconcilePhotoCaseworkLayout(kept,brief)).toThrow(/на разметке 0/u);
   });
 });

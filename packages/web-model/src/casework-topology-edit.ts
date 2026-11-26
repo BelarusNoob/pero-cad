@@ -2,7 +2,7 @@ import type { CaseworkFeatureAddress, CaseworkTopologyFeedback } from './casewor
 import { discardDisplacedProjectingPulls, observesPullOnFace } from './casework-pull-localization.js';
 import { isDeepStrictEqual } from 'node:util';
 import { fitConnectedFixedBank, fitFixedBand, fitScopedShoeBay, hasUniqueFixedBank, locateRoundFixture, photographDoorProfiles, readFixedDoorPair,
-  type FixedDoorPair, type TopologyBox, type TopologyRaster } from './fast-appearance-topology.js';
+  registerRequestedFixedBank, type FixedDoorPair, type TopologyBox, type TopologyRaster } from './fast-appearance-topology.js';
 import { preservePhotoFaceFinishes } from './fast-appearance-materials.js';
 import type { FastPerception } from './fast-perception.js';
 import type { SourceNote } from './reference-context.js';
@@ -16,7 +16,7 @@ type FrontChange = CaseworkTopologyFeedback['fronts'][number];
 export type CaseworkEditTargets = {
   fronts: {from:FrontChange['from'];to:FrontChange['to'];boxes:Box[];afterBoxes:Box[];count:number;
     position?: FrontChange['position']; replaceOverhang?: true; requestedFrom?: FrontChange['from']; withHandles?: true;
-    reviewedFixedBank?: 'bounds'|'finish'|'both'}[];
+    reviewedFixedBank?: 'bounds'|'finish'|'both'; beforeCount?:number; afterCount?:number}[];
   fixtures: {oldIds:string[];newIds:string[];boxes:Box[];count:number}[];
   pulls: Box[];
   shoe: {id:string;bbox:Box}[];
@@ -174,6 +174,20 @@ export function applyScopedCaseworkTopology(base:FastPerception, demand:Casework
     const previous=matchingFronts(block,change.from,change);
     const oldPanel=!previous.length?existingUpperPanel(block,change):undefined;
     const slots=frontArea(previous,change)??oldPanel;
+    if(!slots&&change.to==='fixed'&&change.count&&raster&&(!previous.length||change.from==='fixed')){
+      const measured=registerRequestedFixedBank(block,matchingFronts(block,'fixed',change),change.count,raster);
+      if(measured){
+        const previousBank=new Set(measured.before);
+        const first=block.faces.find(face=>previousBank.has(face));
+        const replacement=measured.after.map(face=>({...face,basis:requestedRoleBasis}));
+        block.faces=block.faces.flatMap(face=>face===first?replacement:previousBank.has(face)?[]:[face]);
+        recordFrontCounts(change);
+        targets.fronts.push({from:'fixed',to:'fixed',boxes:measured.before.map(face=>face.bbox),
+          afterBoxes:replacement.map(face=>face.bbox),count:count(replacement),beforeCount:count(measured.before),
+          afterCount:count(replacement),requestedFrom:change.from,reviewedFixedBank:'bounds'});
+        continue;
+      }
+    }
     const approved=block.faces.filter(f=>f.kind===change.to&&f.basis===requestedRoleBasis&&atPosition(f.bbox,block.bbox,change.position));
     if(approved.length&&count(approved)===(change.count??1)&&(!slots || change.position.y==='top'&&
       Math.min(...slots.map(f=>f.bbox[1]))>Math.min(...approved.map(f=>f.bbox[1]))+(block.bbox[3]-block.bbox[1])*.12)||

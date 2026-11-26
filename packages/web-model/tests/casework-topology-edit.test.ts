@@ -2,6 +2,7 @@ import sharp from 'sharp';
 import { expect, it } from 'vitest';
 import { readCaseworkTopologyFeedback } from '../src/casework-feedback.js';
 import { editCaseworkConstruction } from '../src/casework-construction-edit.js';
+import { mergeCaseworkEdit, summarizeCaseworkEdit } from '../src/casework-edit-scope.js';
 import { webSpecSchema } from '../src/spec.js';
 import { applyScopedCaseworkTopology } from '../src/casework-topology-edit.js';
 import { reconcilePhotoCaseworkLayout } from '../src/fast-casework-observation.js';
@@ -101,6 +102,42 @@ it('правит сохранённые проёмы по исходному р�
   const newDeck=initial.accessories.filter(part=>part.use==='shoe');
   expect(newDeck).toHaveLength(1);
   expect(Math.abs((newDeck[0].bbox[1]+newDeck[0].bbox[3])/2-882)).toBeLessThan(6);
+});
+
+it('заменяет пять сохранённых полос тремя измеренными в том же отсеке и проверяет оба числа по деталям',()=>{
+  const old=source(),[body]=old.blocks;
+  for(const part of old.accessories)if(part.kind==='hooks')part.count=1;
+  const approx=[620,651,673,716,757,805];
+  body.faces.splice(4,2,...approx.slice(0,-1).map((top,i)=>({kind:'fixed' as const,finish:'board-wood-light-preview-16',
+    bbox:[570,top,930,approx[i+1]] as typeof body.bbox})));
+  const request='Три ящика, которые ты сделал, не соответствуют референсу — это глухие панели.';
+  const demand=readCaseworkTopologyFeedback(request), data=Buffer.alloc(3_000_000,171);
+  const raster:TopologyRaster={width:1000,height:1000,data};
+  const unmeasured=applyScopedCaseworkTopology(old,demand,false,request,raster);
+  expect(unmeasured).toHaveProperty('unresolved');
+  for(let y=620;y<805;y++)data.fill(130,(y*1000+571)*3,(y*1000+929)*3);
+  for(const y of [620,680,743,805])data.fill(43,(y*1000+571)*3,(y*1000+929)*3);
+  const planned=applyScopedCaseworkTopology(old,demand,false,request,raster);
+  if(!('layout' in planned))throw Error(planned.unresolved);
+  expect(planned.targets.fronts).toEqual([expect.objectContaining({from:'fixed',to:'fixed',beforeCount:5,afterCount:3})]);
+  expect(planned.layout.blocks[0].faces.filter(part=>part.kind==='fixed')).toHaveLength(3);
+  expect(old.blocks[0].faces.filter(part=>part.kind==='fixed')).toHaveLength(5);
+  const brief='Шкаф 1000 × 2100 × 490 мм.';
+  const beforeSpec=compileFastCasework({layout:old,brief}).spec;
+  const candidateSpec=compileFastCasework({layout:planned.layout,brief}).spec;
+  const args={beforeSpec,candidateSpec,beforeLayout:old,afterLayout:planned.layout,targets:planned.targets};
+  const before=compileScene(beforeSpec),merged=mergeCaseworkEdit(args),after=compileScene(merged);
+  expect(after.panels.filter(part=>part.role==='fixed-fascia'&&part.min[2]===0)).toHaveLength(3);
+  expect(after.panels.filter(part=>part.role==='front')).toEqual(before.panels.filter(part=>part.role==='front'));
+  expect(after.motions).toEqual(before.motions);
+  expect(after.bounds).toEqual(before.bounds);
+  expect(summarizeCaseworkEdit(before,after,planned.targets,request)).toContain('В выбранном отсеке теперь 3 глухие панели.');
+  for(const phase of ['beforeCount','afterCount'] as const){
+    const invalid=structuredClone(planned.targets);invalid.fronts[0][phase]=1;
+    expect(()=>mergeCaseworkEdit({...args,targets:invalid})).toThrow(/все глухие панели/u);
+  }
+  const again=applyScopedCaseworkTopology(planned.layout,demand,false,request,raster);
+  expect('targets' in again&&again.targets.fronts).toEqual([]);
 });
 
 it('просит разрешение только на найденную пару и продолжает составную правку по обычному «Да»', async()=>{

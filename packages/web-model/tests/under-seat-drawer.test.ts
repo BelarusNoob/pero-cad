@@ -72,6 +72,21 @@ it('оставляет настоящий ящик и отклоняет нео�
   expect(() => reconcilePhotoCaseworkLayout(ambiguous, brief)).toThrow(/на разметке 0/u);
 });
 
+it('запрашивает выбор между двумя отдельными подходящими отделениями с сиденьем', () => {
+  const flat=illustration();
+  const base=flat.blocks[0], parts=flat.accessories;
+  const segment=(offset:number,box:typeof base.bbox):typeof base.bbox=>[
+    Math.round(box[0]*.47+offset),box[1],Math.round(box[2]*.47+offset),box[3]];
+  flat.blocks=[0,1].map(index=>{
+    const offset=index*510;
+    return {...structuredClone(base),id:'bench-'+index,bbox:segment(offset,base.bbox),
+      faces:base.faces.map(face=>({...face,bbox:segment(offset,face.bbox)}))};
+  });
+  flat.accessories=flat.blocks.flatMap((block,index)=>parts.map(part=>({...part,id:part.id+'-'+index,
+    parentId:block.id,bbox:segment(index*510,part.bbox)})));
+  expect(()=>reconcilePhotoCaseworkLayout(flat,brief)).toThrow(/на разметке 0/u);
+});
+
 it('различает наружный ящик, внутренний ящик и явно указанный другой модуль', () => {
   const layout = illustration();
   const note: SourceNote = { image: 2, role: 'specification', subject: 'Комплектация', requirements: ['Ящик за дверью, внутри шкафа.'],
@@ -120,7 +135,7 @@ it('сохраняет заданную полку и приоритет раз�
   expect(() => reconcilePhotoCaseworkLayout(layout, brief)).toThrow(/на разметке 0/u);
 });
 
-it('измеряет низ подушки и фасада отдельно при широких ошибочных полях фото', async () => {
+it.each(['open','fixed'] as const)('измеряет низ подушки и фасада отдельно при широких ошибочных полях фото: %s', async kind => {
   const width = 600, height = 550, rgb = Buffer.alloc(width * height * 3, 206);
   const x = (n: number) => Math.round(n * 1000 / width), y = (n: number) => Math.round(n * 1000 / height);
   const box = (left: number, top: number, right: number, bottom: number): [number, number, number, number] =>
@@ -138,7 +153,8 @@ it('измеряет низ подушки и фасада отдельно пр
   const layout = illustration(), body = layout.blocks[0];
   body.bbox = box(50, 49, 545, 500);
   body.faces = [{ kind: 'door', bbox: box(50, 49, 360, 483), count: 2, repeat: 'x' },
-    { kind: 'open', bbox: box(360, 49, 545, 500) }];
+    { kind: 'open', bbox: box(360, 49, 545, kind==='open'?500:392) }];
+  if(kind==='fixed')body.faces.push({kind,bbox:box(360,411,545,483)});
   layout.accessories = [{ kind: 'seat', id: 'pad', parentId: body.id, bbox: box(360, 383, 545, 492) }];
   const refined = await refineFacadeLayout(layout, image, [], [], brief);
   expect(Math.abs(refined.accessories[0].bbox[3] * height / 1000 - 411)).toBeLessThan(3);

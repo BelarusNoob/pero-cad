@@ -2,6 +2,7 @@ import type { FastPerception } from './fast-perception.js';
 import { hasSpecifiedHookCount, refinePhotographicHookRows } from './fast-appearance-hooks.js';
 import type { SourceNote } from './reference-context.js';
 import { photographicSeatEdges } from './photo-raster-edges.js';
+import { statesStationarySeatBase, supportsUnderSeatDrawer } from './fast-casework-observation.js';
 
 type Block = FastPerception['blocks'][number];
 type Face = Block['faces'][number];
@@ -229,8 +230,9 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const drawer = block.faces.filter(face => face.kind === 'drawer' && intersection(face.bbox, seat.bbox) >= span(seat.bbox, 0) * .7)
     .sort((m, n) => Math.abs(relative(m.bbox, true)[1] - seatBottom) - Math.abs(relative(n.bbox, true)[1] - seatBottom))[0];
   const hosts = block.faces.filter(face => !doors.includes(face) && !lanes.includes(face) && face !== drawer);
-  const frontsSpecified = [brief, ...notes.filter(note => note.role === 'specification' && note.transcribed && !note.needsOriginal)
-    .flatMap(note => note.requirements)].some(text => separateFront.test(text));
+  const authored = [brief, ...notes.filter(note => note.role === 'specification' && note.transcribed && !note.needsOriginal)
+    .flatMap(note => note.requirements)];
+  const frontsSpecified = authored.some(text => separateFront.test(text)), signedSeatBase = statesStationarySeatBase(authored);
   const supportsHooks = (box: Box) => hookParts.some(item => intersection(box, item.bbox) >= span(item.bbox, 0) * .78 &&
     item.bbox[1] >= box[1] && item.bbox[3] <= box[3]);
   const observedBacks = own.filter(item => item.kind === 'panel' && !item.widthMm && !item.heightMm && !item.depthMm &&
@@ -241,6 +243,10 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const [returnOpening] = returns.map(pocket => relative(pocket.opening, true));
   const backAboveOpening = returnOpening && relative(observedBacks[0].bbox, true);
   const returnTolerance = Math.min(26, Math.max(8, h * .026));
+  const needsDrawer=supportsUnderSeatDrawer(layout,block,seat,brief,notes);
+  const fullBench:Box=[c,seatTop,d,bottom];
+  const checkFloor=!block.mounting?.floorElevationMm&&['plinth','unknown','floor',undefined].includes(block.mounting?.support);
+  const floor=checkFloor?measure(1,bottom+h*.02,bottom+h*.063,...benchSample,14):undefined;
 
   // A trim or rear panel may have been boxed as a façade. Keep other explicitly observed closures.
   if (hosts.some(face => {
@@ -276,7 +282,27 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
       Math.abs(backAboveOpening[3] - returnOpening[1]) <= returnTolerance &&
       Math.abs(box[1] - returnOpening[3]) <= returnTolerance && Math.abs(box[3] - seatTop) <= returnTolerance &&
       seatTop - returnOpening[3] >= 2 * returnTolerance && looksLikeSameLining(size, backAboveOpening, box);
-    return !back && !occupied && !liningReturn && !(box[1] >= seatBottom && box[3] >= bottom - h * .02);
+    // A projected rectangle can enclose the entire bench, including the wood
+    // above the cushion. Confirm both fabric edges and the common wood before
+    // using that lower field as the only available place for a specified drawer.
+    const separateLowerField=block.faces.some(other=>{
+      if(other===face||other===drawer)return false;
+      const bounds=relative(other.bbox,true);
+      return bounds[1]>=seatBottom-returnTolerance&&bounds[3]>seatBottom+returnTolerance&&
+        intersection(bounds,fullBench)>(d-c)*.21;
+    });
+    const encompassesBench=needsDrawer&&sofa&&!face.pull&&(face.count??1)===1&&!face.openingCell&&
+      !separateLowerField&&!separateFront.test(face.basis??'')&&aligned(box,fullBench)&&box[1]<seatTop-returnTolerance&&
+      box[3]>=bottom-returnTolerance&&lanes.some(lane=>{
+        const open=relative(lane.bbox,true);
+        return aligned(box,open)&&Math.abs(open[3]-box[1])<=returnTolerance;
+      })&&lanes.some(lane=>aligned(face.bbox,lane.bbox)&&supportsHooks(lane.bbox)&&
+        looksLikeSameLining(size,relative(lane.bbox,true),[box[0],box[1],box[2],seatTop]));
+    const belowCushion=!signedSeatBase&&aligned(box,fullBench)&&box[1]>=seatBottom&&box[3]>=bottom-h*.02;
+    const floorAlias=floor!==undefined&&block.mounting?.evidence!=='brief'&&!frontsSpecified&&!face.pull&&
+      (face.count??1)===1&&span(box,1)<=h*.07&&intersection(box,[frontL,bottom,frontR,floor])>(frontR-frontL)*.84&&
+      box[1]>=bottom-h*.035&&box[3]>=bottom-h*.008&&box[3]<=floor+h*.018;
+    return !back && !occupied && !liningReturn && !encompassesBench && !belowCushion && !floorAlias;
   })) return;
 
   const bay: Face = { ...lanes[0], bbox: relative([c, top, d, seatBottom], false), count: 1, repeat: undefined, openingCell: undefined };
@@ -291,12 +317,27 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
       const group: Accessory = { ...hookParts[0], count, pocketId: undefined,
         bbox: relative([lining[0] + 5, lo, lining[1] - 5, hi], false) };
       const separate = layout.accessories.filter(item => !hookParts.includes(item));
-      const sample: FastPerception = { ...layout, blocks: [{ ...block, faces: openings }], accessories: [...separate, group] };
       const markerHalfHeight = Math.min(...hookParts.map(item => span(relative(item.bbox, true), 1))) * .29;
-      refinePhotographicHookRows(sample, size, { brief, notes, twoSidedOnly: true, markerHalfHeight });
-      const recovered = sample.accessories.filter(item => !separate.includes(item));
-      verified = recovered.length >= 2 && recovered.every(item => item !== group);
-      if (verified) layout.accessories = sample.accessories;
+      const measure = (half: number) => {
+        const sample: FastPerception = { ...layout, blocks: [{ ...block, faces: openings }], accessories: [...separate, group] };
+        refinePhotographicHookRows(sample, size, { brief, notes, twoSidedOnly: true, markerHalfHeight: half });
+        const rows = sample.accessories.filter(item => !separate.includes(item));
+        return rows.length>=2&&rows.every(item=>item!==group)?rows:undefined;
+      };
+      let recovered=measure(markerHalfHeight);
+      if(!recovered&&hookParts.length===2&&markerHalfHeight>=11){
+        // A broad labeled row can include a long shadow. Require the same
+        // two-sided fitting centers at two smaller scan heights.
+        const narrow=measure(markerHalfHeight*.75), shorter=measure(markerHalfHeight*.55);
+        const ordered=[...hookParts].sort((a,b)=>a.bbox[1]-b.bbox[1]);
+        if(narrow?.length===2&&shorter?.length===2&&narrow.every((row,i)=>{
+          const other=shorter[i];
+          return row.count===ordered[i].count&&other.count===row.count&&[0,1].every(axis=>
+            Math.abs((row.bbox[axis]+row.bbox[axis+2]-other.bbox[axis]-other.bbox[axis+2])/2)<=8);
+        }))recovered=narrow;
+      }
+      verified = !!recovered;
+      if (recovered) layout.accessories = [...separate, ...recovered];
     }
     if (!verified && !inLane.length) return;
   }
@@ -326,8 +367,7 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   };
   own.forEach(rebase);
 
-  if (!block.mounting?.floorElevationMm && ['plinth', 'unknown', 'floor', undefined].includes(block.mounting?.support)) {
-    const floor = measure(1, bottom + h * .02, bottom + h * .063, ...benchSample, 14);
+  if (checkFloor) {
     const band = floor === undefined ? undefined : relative([frontL, bottom, frontR, floor], false);
     if (band || block.mounting) block.mounting = { support: 'unknown', evidence: 'visual',
       ...(band && { floorBand: band }), basis: band ? 'На исходном фото видна нижняя полоса под фасадами. Скрытая опора по фото не установлена.' :

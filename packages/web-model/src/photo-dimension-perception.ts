@@ -54,7 +54,7 @@ const pixelPattern = z.object({ image: imageNumber, visibleSlats: z.number().int
   beadPeriodPx: z.number().positive().optional(), beadDiameterPx: z.number().positive(),
   slatWidthPx: z.number().positive().optional(),
   bandCentresPx: z.array(z.number().finite()).min(3).max(100).optional(),
-  completeHeight: z.boolean(), clippedWidth: z.boolean() }).strict();
+  completeHeight: z.boolean(), clippedWidth: z.boolean(),widthEvidence:z.enum(['overview','fragment']).optional() }).strict();
 const partition = z.object({ image: imageNumber, mounting: z.enum(['floor-ceiling', 'free-standing', 'unknown']),
   bands: z.array(verticalBand).min(1).max(100), samples: z.array(partSample).optional(),
   finish: z.object({ wood: z.enum(['veneer', 'solid-wood', 'laminate', 'unknown']), tone: z.enum(['light', 'medium', 'dark', 'unknown']),

@@ -9,6 +9,7 @@ import { verifiedReferenceCounts } from './reference-intent.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 import { discardDisplacedProjectingPulls, observesPullOnFace } from './casework-pull-localization.js';
 import { excludesObservedSeat, ownsSeatBelowOpening } from './photo-casework-accessories.js';
+import { statesStationarySeatBase } from './fast-casework-observation.js';
 
 type Cabinet = Extract<PhotoDimensionPerception, { kind: 'cabinet' }>;
 type Body = NonNullable<Cabinet['cabinet']>;
@@ -250,7 +251,7 @@ function mergeVisibleDrawers(primary: Cabinet, stored: Body, measured: Body, exp
   const seats = stored.accessories?.filter(part => part.kind === 'seat') ?? [];
   const signed = [brief, ...notes.filter(note => note.role === 'specification' && (!note.needsOriginal || note.transcribed))
     .flatMap(note => note.requirements)];
-  const stationary = signed.some(text => /(?:глух\p{L}*|неподвижн\p{L}*|фиксированн\p{L}*|\bfixed\b)[^.!?\n]{0,55}(?:под\s+сидень|под\s+подушк|under.+seat)|(?:под\s+(?:сидень|подушк)|under.+seat)[^.!?\n]{0,55}(?:глух|неподвижн|фиксированн|\bfixed\b)/iu.test(text));
+  const stationary = statesStationarySeatBase(signed);
   const areas = measured.faces.flatMap(face => {
     const box = face.bbox, faceArea = area(box);
     if (face.kind !== 'drawer' || width(box) < 8 || height(box) < 6 || overlap(box, body) < faceArea * .85) return [];
@@ -259,7 +260,7 @@ function mergeVisibleDrawers(primary: Cabinet, stored: Body, measured: Body, exp
       return box[3] > bottom && box[1] >= top - 12 && Math.min(r, box[2]) - Math.max(l, box[0]) >= .62 * Math.min(width(box), r - l) &&
         overlap(box, seat.bbox) <= width(seat.bbox) * height(seat.bbox) * .30;
     });
-    if (expected === 1 && seats.length && !adjacent.length) return [];
+    if (expected === 1 && seats.length && !adjacent.length || stationary && adjacent.length) return [];
     const blockers = closed.filter(other => overlap(box, other.bbox) > Math.min(faceArea, area(other.bbox)) * .10);
     // A second view can find the drawer seam in a panel initially labelled
     // stationary. Replace that one duplicate face only in the same confirmed bay.

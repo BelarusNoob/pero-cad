@@ -6,7 +6,8 @@ import { builtCaseworkMessage } from './casework-chat.js';
 import { buildReviewedComponent } from './dimension-existing.js';
 import { buildReviewedGeneral, reviseGeneralDimensionReview } from './dimension-general.js';
 import { buildDimensionRecipe, recipePhotoDimensions } from './dimension-recipe.js';
-import { compileSlatPartition, proposeSlatPartitionDimensions, reviewSlatPartitionAxis } from './slat-partition.js';
+import { compileSlatPartition, partitionLayoutIssue, proposeSlatPartitionDimensions, reviewSlatPartitionAxis } from './slat-partition.js';
+import { refinePartitionPhotoEvidence } from './photo-partition-evidence.js';
 import { ENGINEERING_SKILL_VERSION } from './furniture-engineering.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { createStepContext, furnitureTool, readStep } from './model-steps.js';
@@ -26,10 +27,14 @@ import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 const question='Подходят ли эти размеры для построения?';
 export function dimensionQuestion(draft:DimensionReviewDraft, message=question, local=false):WebTurnResult {
   const snapshot=draft.snapshot;
-  if(snapshot.kind==='partition'){
+  if(snapshot.kind==='partition'&&snapshot.perception.kind==='partition'){
     draft={...draft,groups:structuredClone(draft.groups)};
-    const alignment=reviewSlatPartitionAxis(snapshot.perception,draft.groups);
-    if(alignment)message=alignment+'\n'+message;
+    const issue=partitionLayoutIssue(snapshot.perception,snapshot);
+    if(issue)message=issue;
+    else {
+      const alignment=reviewSlatPartitionAxis(snapshot.perception,draft.groups);
+      if(alignment)message=alignment+'\n'+message;
+    }
   }
   const proposed = { ...draft, snapshot:{...draft.snapshot,engineeringSkillVersion:ENGINEERING_SKILL_VERSION} };
   return {kind:'clarify',text:message,dimensionReview:proposed,execution:local?'local-parameters':'fast-casework'};
@@ -181,7 +186,10 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
     groups.push(...draft.groups.filter(g=>g.id!=='product'&&g.id!=='scale-reference'));
     next={groups,snapshot:{...s,perception,imageSizes:sources.sizes,brief}};
   }else if(s.kind==='partition' && s.perception.kind==='partition' && perception.kind==='partition'){
-    const combined={...s.perception,anchors:perception.anchors,productEdges:perception.productEdges};
+    const corrected=perception.partition.pixelPattern?.widthEvidence==='overview'&&
+      (!s.perception.partition.pixelPattern||s.perception.partition.pixelPattern.widthEvidence==='fragment');
+    const combined={...(corrected?perception:s.perception),anchors:perception.anchors,productEdges:perception.productEdges,
+      ...(corrected&&{partition:{...s.perception.partition,bands:perception.partition.bands,pixelPattern:perception.partition.pixelPattern}})};
     const groups=proposeSlatPartitionDimensions(combined,{brief,notes:s.notes,imageSizes:sources.sizes});
     next={groups,snapshot:{...s,perception:combined,imageSizes:sources.sizes,brief}};
   }else return;
@@ -202,7 +210,8 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
 }
 
 export async function answerDimensionReview(input:WebTurnInput,readPhoto?:ReadPhotoScale):Promise<WebTurnResult> {
-  const command=input.dimensionReview, draft=command?.draft;
+  const command=input.dimensionReview;
+  let draft=command?.draft;
   if(!draft || !command || command.action==='prepare')throw Error('Для ответа на карточку необходим сохранённый вариант размеров.');
   if(command.action==='decline')return dimensionQuestion(draft,'Какие размеры вы хотите изменить?',true);
   if(command.action==='revise'){
@@ -227,6 +236,22 @@ export async function answerDimensionReview(input:WebTurnInput,readPhoto?:ReadPh
     if(changed&&!input.images.some(im=>im.source!=='project'))return changedProposal(draft,changed);
     if(!input.text.trim()&&!input.images.length)return dimensionQuestion(draft,'Напишите, какой размер изменить.',true);
     return interpretFeedback(input,draft);
+  }
+  if(draft.snapshot.kind==='partition'&&draft.snapshot.perception.kind==='partition'&&!draft.snapshot.perception.partition.pixelPattern&&
+     input.images.length===draft.snapshot.imageSizes.length&&input.images.some(image=>image.source==='project')){
+    const old=draft.snapshot, prior=draft.snapshot.perception, scanned=await refinePartitionPhotoEvidence(input,prior);
+    if(scanned.partition.pixelPattern){
+      const snapshot={...old,perception:scanned};
+      const members=(value:typeof scanned)=>value.partition.bands.map(band=>[band.kind,band.beadCount]);
+      if(JSON.stringify(members(scanned))!==JSON.stringify(members(prior))){
+        const estimated=proposeSlatPartitionDimensions(scanned,snapshot);
+        const signed=draft.groups.flatMap(group=>group.dimensions)
+          .filter(row=>(row.source==='user'||row.source==='measured')&&estimated.some(g=>g.dimensions.some(d=>d.id===row.id)));
+        const groups=applyDimensionCorrections(estimated,signed);
+        return dimensionQuestion({groups,snapshot},'Состав ряда уточнён по исходным фотографиям. Проверьте размеры реек и вставок.',true);
+      }
+      draft={...draft,snapshot};
+    }
   }
   const problem=designProblem(draft);
   if(problem)return dimensionQuestion(draft,problem,true);

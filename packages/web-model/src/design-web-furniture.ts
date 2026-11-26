@@ -6,6 +6,7 @@ import { reconcileInteriorBoards } from './interior-observations.js';
 import { designNamedOpenShelf, needsOpenShelfReading, readOpenShelfStructure } from './open-shelving-vision.js';
 import { flatCabinetElevation } from './flat-cabinet-elevation.js';
 import { repairAppearanceOnOriginal } from './fast-appearance-repair.js';
+import { applyPhotoAccessoryMembershipReview, photoAccessoryMembership } from './casework-accessory-membership.js';
 import { applyFastCabinetEdit } from './fast-cabinet-edit.js';
 import { applyCurrentEdit } from './current-edit.js';
 import { editPhotoCasters } from './caster-photo-edit.js';
@@ -51,7 +52,7 @@ import { reviewExistingComponent, isExistingComponentDimensionRequest } from './
 import { prepareGeneralDimensionReview } from './dimension-general.js';
 import { prepareDimensionRecipe } from './dimension-recipe.js';
 import { asCaseworkPhotoObservation, perceivePhotoDimensions, type PhotoDimensionPerception } from './photo-dimension-perception.js';
-import { proposeSlatPartitionDimensions, compileSlatPartition } from './slat-partition.js';
+import { proposeSlatPartitionDimensions, compileSlatPartition, partitionLayoutIssue } from './slat-partition.js';
 
 const casework = /(?<![\p{L}\p{N}])(?:шкаф|тумб|комод|прихож|гардероб|стеллаж|пенал|casework|cabinet|wardrobe|sideboard|bookcase)\p{L}*/iu;
 const furnitureRecipe = /(?<![\p{L}\p{N}])(?:стол|столик|консол|table|console)\p{L}*/iu;
@@ -214,6 +215,26 @@ async function rereadAppearance(input: WebTurnInput, sources: FastSources, ctx: 
   return repairAppearanceOnOriginal(input, sources.sizes[previous.visualImage - 1], ctx, notes, previous, problem);
 }
 
+async function reviewAccessoryPlacement(input: WebTurnInput, brief: string, sources: FastSources,
+  source: FastPerception, ctx: StepContext, alreadyReviewed=false) {
+  const { layout, candidates } = photoAccessoryMembership(source, brief, sources.notes);
+  if (!candidates.length || alreadyReviewed || !input.images[source.visualImage - 1] ||
+      input.modelId && input.modelId !== DEFAULT_WEB_MODEL) return { layout, reviewed: false };
+  try {
+    ctx.report?.({ stage: 'review', title: 'Проверяю опору отдельных деталей по исходному виду' });
+    const checked = await rereadAppearance(input, sources, ctx, sources.notes, source,
+      'Уточни только перечисленные детали: ' + candidates.map(item => item.id).join(', ') + '. '+
+      'Сверь их границы и физическую опору по исходному кадру. Деталь внутри ниши привяжи к видимому проёму и действительному владельцу. '+
+      'Собственные крышка, стенка, цоколь, тень, стена комнаты и предметы на мебели не являются отдельными деталями. '+
+      'Сохрани все остальные наблюдения. Уточнённые видимые детали верни по их прежним id с partial:true. '+
+      'У детали без подтверждённой опоры сохрани границы и скажи об этом в basis. Задание: ' + brief);
+    return { layout: applyPhotoAccessoryMembershipReview(source, checked, candidates, brief, sources.notes), reviewed: true };
+  } catch (error) {
+    if (!isProviderInputLimit(error) && (!isProviderError(error) || error.code !== 'MODEL_INVALID')) throw error;
+    return { layout, reviewed: true };
+  }
+}
+
 async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: StepContext, neutral: boolean,
   drawingFacades?: DrawingFacadeEvidence, profiledSources?: RoleDeclaration[]): Promise<PerceivedPacket> {
   const local = localDrawingNotes(sources);
@@ -361,6 +382,8 @@ async function recognizeDimensions(input:WebTurnInput,sources:FastSources,ctx:St
 async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources: FastSources, layout: FastPerception, ctx: StepContext,
   observation?: Extract<PhotoDimensionPerception, { kind: 'cabinet' }>, wording?: string, publishMeasured=false):Promise<WebTurnResult> {
   const proof = input.images.length ? await readDrawingFacadeEvidence(input, sources, brief) : undefined;
+  const membership = await reviewAccessoryPlacement(input, brief, sources, layout, ctx, observation?.visualRecheckUsed);
+  layout = membership.layout;
   const verify = (shape: FastPerception): { draft: DimensionReviewDraft; built:ReturnType<typeof buildReviewedCasework>; message?:string; confirmLayout:boolean } | { problem: string } => {
     try {
       const corrected = proof ? reconcileDrawingFacades(shape, proof, brief) : shape;
@@ -423,7 +446,7 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
   const original = input.images[layout.visualImage - 1];
   // A close-up of a pull cannot settle a row of cells. At most one targeted
   // pass on the full elevation is needed after the local assembly check.
-  if (original && (!observation?.visualRecheckUsed || ambiguousFacadeLayout(problem)) &&
+  if (original && !membership.reviewed && (!observation?.visualRecheckUsed || ambiguousFacadeLayout(problem)) &&
       (!input.modelId || input.modelId === DEFAULT_WEB_MODEL) && correctableAppearance(problem)) {
     input.onActivity?.({ stage: 'review', title: 'Сверяю комплектование эскиза с исходным видом' });
     try {
@@ -474,7 +497,7 @@ async function estimateDimensions(input:WebTurnInput, brief:string, sources:Fast
   const options={brief,notes:evidence.notes,imageSizes:evidence.sizes};
   if(observation.kind==='partition' && !input.current){
     const groups=proposeSlatPartitionDimensions(observation,options);
-    if(!explicit && groups.every(g=>g.dimensions.every(d=>d.source==='measured'||d.source==='user'))){
+    if(!explicit && !partitionLayoutIssue(observation,options) && groups.every(g=>g.dimensions.every(d=>d.source==='measured'||d.source==='user'))){
       const result=compileSlatPartition(observation,groups,options);
       return {kind:'propose',execution:'fast-casework',...result};
     }
@@ -822,9 +845,11 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     if (drawingFacades) result.checks.push(verifyDrawingFacades(compileScene(result.spec), drawingFacades, brief));
     return {...result,caseworkSource};
   };
-  const layout = await refine(packet.layout);
-  if(!allBlocksDimensioned(layout,brief,sources))
-    return estimateDimensions(input,brief,{...sources,notes:packet.notes},ctx,false,layout);
+  const shaped = await refine(packet.layout);
+  if(!allBlocksDimensioned(shaped,brief,sources))
+    return estimateDimensions(input,brief,{...sources,notes:packet.notes},ctx,false,shaped);
+  const membership=await reviewAccessoryPlacement(input,brief,{...sources,notes:packet.notes},shaped,ctx);
+  const layout=membership.layout;
   let result;
   try {
     result = compile(layout);
@@ -833,7 +858,7 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     input.onActivity?.({ stage: 'validation', title: 'Проверяю недостающие размеры и комплектацию', detail: error.message.slice(0, 240) });
     if (!sources.views.length && /укажите наружные ширину и высоту/u.test(error.message))
       return estimateDimensions(input,brief,{...sources,notes:packet.notes},ctx,false,layout);
-    if (!packet.correctAppearance || !correctableAppearance(error.message)) throw error;
+    if (membership.reviewed || !packet.correctAppearance || !correctableAppearance(error.message)) throw error;
     input.onActivity?.({ stage: 'review', title: 'Уточняю обнаруженное расхождение по исходному виду' });
     result = compile(await refine(await packet.correctAppearance(error.message, layout)));
   }

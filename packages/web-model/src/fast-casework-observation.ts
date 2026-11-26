@@ -1,5 +1,6 @@
 import { photoCaseworkHardware } from './fast-casework-hardware.js';
 import { explicitEnvelope } from './dimensions.js';
+import { photoAccessoryMembership } from './casework-accessory-membership.js';
 import { readUnderSeatBoundaries } from './fast-appearance-seat-drawer.js';
 import type { FastCaseworkView } from './fast-casework.js';
 import type { FastPerception } from './fast-perception.js';
@@ -21,75 +22,16 @@ type Accessory = FastPerception['accessories'][number];
 type DrawerSite = { block: Block; seat: Accessory; opening: Face; bbox: Face['bbox']; empty?: Face; placeholder?: Face };
 type CaseworkEvidence = { views?: readonly FastCaseworkView[]; requestText?: string };
 
-const separateTopRequirements = [
-  /(?:столешниц|козыр[её]к)\p{L}*/iu,
-  /(?:отдельн|настенн|навесн|подвесн)\p{L}*\s+полк\p{L}*/iu,
-  /полк\p{L}*[^.!?;]{0,28}\s+над\s+(?:тумб|комод|шкаф|корпус)\p{L}*|над\s+(?:тумб|комод|шкаф|корпус)\p{L}*[^.!?;]{0,25}\s+полк\p{L}*/iu,
-  /(?:крышк|верхн\p{L}*\s+панел)\p{L}*[^.!?;]{0,25}\s+(?:со?\s+)?(?:свес|вылет|выступ)\p{L}*/iu,
-  /полк\p{L}*\s*[:—–-]?\s*\d+(?:[.,]\d+)?\s*[×xх]\s*\d/iu,
-  /(?:остав|сохран|замен|перемест|увелич|укорот|перекрас)\p{L}*[^.!?;]{0,24}\s+полк\p{L}*/iu,
-];
-
-function separateTopSpecified(brief: string, notes: readonly SourceNote[]) {
-  const written = notes.filter(note => (note.role === 'specification' && (!note.needsOriginal || note.transcribed)) ||
-    (note.role === 'detail' && note.transcribed && !note.needsOriginal)).flatMap(note => [...note.requirements, ...note.layout]);
-  return [brief, ...written].flatMap(line => line.split(/[;\n!?]|\.(?!\d)|,\s*(?:а|но|зато)\s+|,\s*(?=крышк)/iu)).some(line => {
-    if (/(?:без\s+|не\s+(?:добавля|устанавлива|нуж|надо)\p{L}*[^;.!?]{0,140}\s+)(?:(?:отдельн|настенн|навесн|подвесн)\p{L}*\s+)?(?:полк|столешниц|козырьк|свес)\p{L}*/iu.test(line)) return false;
-    return separateTopRequirements.some(requirement => requirement.test(line));
-  });
-}
-
-function isCabinetTopBand(item: Accessory, block: Block) {
-  if (item.kind !== 'shelf' || item.parentId !== block.id || item.pocketId || item.depthQuote ||
-      item.widthMm !== undefined || item.heightMm !== undefined || item.depthMm !== undefined || item.thicknessMm !== undefined) return false;
-  const [left, top, right] = block.bbox;
-  const [a, b, c, d] = item.bbox;
-  const width = span(block.bbox, 0), height = span(block.bbox, 1), band = span(item.bbox, 1);
-  if (band > .085 * height || Math.abs(top - b) > .032 * height || overlap(item.bbox, block.bbox, 1) < .62 * band ||
-      Math.abs(left - a) > .025 * width || Math.abs(right - c) > .025 * width || overlap(item.bbox, block.bbox, 0) < .95 * Math.max(width, c - a)) return false;
-  // A continuous run of closed fronts makes this an enclosure's top edge, rather than an isolated wall shelf.
-  const widths = block.faces.filter(face => face.kind !== 'open' && face.bbox[1] <= top + height * .18 && face.bbox[3] > d)
-    .map(face => [Math.max(left, face.bbox[0]), Math.min(right, face.bbox[2])]).sort((p, q) => p[0] - q[0]);
-  let covered = 0, end = left;
-  for (const [from, to] of widths) {
-    covered += Math.max(0, to - Math.max(from, end));
-    end = Math.max(end, to);
-  }
-  return covered >= width * .72;
-}
-
-function removeRepeatedCabinetTop(layout: FastPerception, brief: string, notes: readonly SourceNote[]) {
-  if (separateTopSpecified(brief, notes)) return;
-  const parents = new Set(layout.accessories.map(item => item.parentId));
-  const duplicated = new Set<string>();
-  for (const block of layout.blocks) {
-    const matches = layout.accessories.filter(item => !parents.has(item.id) && isCabinetTopBand(item, block));
-    if (matches.length === 1) duplicated.add(matches[0].id);
-  }
-  if (duplicated.size) layout.accessories = layout.accessories.filter(item => !duplicated.has(item.id));
-}
-
-function removeFloorBandAlias(layout:FastPerception,brief:string,notes:readonly SourceNote[]){
-  const written=[brief,...notes.filter(note=>note.role==='specification'&&(!note.needsOriginal||note.transcribed))
-    .flatMap(note=>note.requirements)];
-  if(written.some(text=>/отдельн\p{L}*\s+(?:нижн\p{L}*\s+)?панел\p{L}*\s+(?:под|у\s+пола)/iu.test(text)))return;
-  const parents=new Set(layout.accessories.map(item=>item.parentId));
-  layout.accessories=layout.accessories.filter(item=>{
-    if(item.kind!=='panel'||parents.has(item.id)||item.pocketId||item.depthMm!==undefined||
-      item.widthMm!==undefined||item.thicknessMm!==undefined||item.depthQuote||item.projection)return true;
-    const block=layout.blocks.find(body=>body.id===item.parentId);
-    const band=block?.mounting?.floorBand??block?.mounting?.gap;
-    if(!block||!band||block.mounting?.support!=='unknown')return true;
-    const panel=item.bbox, height=span(block.bbox,1);
-    return !(overlap(panel,block.bbox,0)>=span(block.bbox,0)*.9&&span(panel,1)<=height*.085&&
-      overlap(panel,band,1)>=.65*span(panel,1)&&panel[1]>=block.bbox[3]-height*.014);
-  });
-}
-
 const innerDrawer = /внутренн\p{L}*\s+(?:выдвижн\p{L}*\s+)?ящик|ящик\p{L}*\s+за\s+двер|(?:внутри|за\s+двер\p{L}*)[^.!?;\n]{0,35}ящик|internal\s+drawer|drawer\s+behind\s+(?:a\s+)?door/iu;
 const assignedDrawer = /(?:в|для)\s+(?:друг\p{L}*|соседн\p{L}*|отдельн\p{L}*|верхн\p{L}*)\s+(?:секци|отсек|корпус|модул|блок|колонн|шкаф|пенал|тумб)\p{L}*|(?:в|для)\s+(?:модул|корпус|секци|отсек|блок)\p{L}*\s*(?:№|#|\d)|(?:верх|боков)\p{L}*\s+(?:выдвижн\p{L}*\s+)?ящик|ящик\p{L}*[^.!?;\n]{0,22}\s+под\s+(?:столешниц|полк|мойк)\p{L}*/iu;
 
-function drawerHasOtherAssignment(lines: readonly string[], site: DrawerSite, blocks: readonly Block[]) {
+export function statesStationarySeatBase(lines: readonly string[]) {
+  return lines.flatMap(text=>text.split(/[.;!?\n]/u)).some(text=>
+    !/(?:без|убер\p{L}*|сним\p{L}*|удал\p{L}*|не\s+(?:нуж\p{L}*|дела\p{L}*|оставля\p{L}*))\s+(?:глух|неподвижн|фиксированн)\p{L}*/iu.test(text)&&
+    /(?:глух\p{L}*|неподвижн\p{L}*|фиксированн\p{L}*|\bfixed\b)[^.!?\n]{0,55}(?:под\s+сидень|под\s+подушк|under.+seat)|(?:под\s+(?:сидень|подушк)|under.+seat)[^.!?\n]{0,55}(?:глух|неподвижн|фиксированн|\bfixed\b)/iu.test(text));
+}
+
+function drawerHasOtherAssignment(lines: readonly string[], site: Pick<DrawerSite,'bbox'|'block'>, blocks: readonly Block[]) {
   const left = Math.min(...blocks.map(block => block.bbox[0])), right = Math.max(...blocks.map(block => block.bbox[2]));
   const position = ((site.bbox[0] + site.bbox[2]) / 2 - left) / (right - left);
   const matchesAssignment = (line: string) => {
@@ -218,6 +160,12 @@ function signedDrawers(brief: string, notes: readonly SourceNote[], confirmed?: 
   return { literal, hardware, ordered, visible: !literal.some(clause => innerDrawer.test(clause)) };
 }
 
+export function supportsUnderSeatDrawer(layout:FastPerception,block:Block,seat:Accessory,brief:string,notes:readonly SourceNote[]) {
+  const {ordered,visible,literal}=signedDrawers(brief,notes,layout.confirmedCounts?.drawers);
+  return visible&&ordered.length===1&&ordered[0]===1&&!statesStationarySeatBase(literal)&&
+    !drawerHasOtherAssignment(literal,{block,bbox:seat.bbox},layout.blocks);
+}
+
 export function refineUnderSeatDrawerDatums(layout: FastPerception, image: Parameters<typeof readUnderSeatBoundaries>[0],
   brief: string, notes: readonly SourceNote[]) {
   for(const block of layout.blocks)clarifyExposedLining(block,layout.accessories);
@@ -233,13 +181,28 @@ export function refineUnderSeatDrawerDatums(layout: FastPerception, image: Param
     const seats = layout.accessories.filter(part => part.kind === 'seat' && part.parentId === block.id);
     if (seats.length !== 1) continue;
     const [seat] = seats, opening = underSeatOpening(block, seat);
-    if (!opening || drawerHasOtherAssignment(literal, { block, seat, opening, bbox: opening.bbox }, layout.blocks)) continue;
+    if (!opening || drawerHasOtherAssignment(literal, { block, bbox: opening.bbox }, layout.blocks)) continue;
     const sides = nearbySides(block, opening).map(face => face.bbox);
     const found = readUnderSeatBoundaries(image, block.bbox, seat.bbox, sides, block.observedClosureBottom);
     if (!found) continue;
     if (found.seatBottom !== undefined && found.seatBottom > seat.bbox[1] && found.seatBottom < found.facadeBottom) {
       seat.bbox[3] = found.seatBottom;
       if (opening.bbox[3] < found.seatBottom) opening.bbox[3] = found.seatBottom;
+      if (ordered[0] === 1 && observed.every(face=>aliases.includes(face)) && !statesStationarySeatBase(literal)) {
+        const lower: Face['bbox'] = [opening.bbox[0], found.seatBottom, opening.bbox[2], found.facadeBottom];
+        const slack = Math.max(6, span(seat.bbox, 1)*.28);
+        const known = block.faces.filter(face=>face!==opening&&sameSeatLane(face.bbox,lower)&&
+          overlap(face.bbox,lower,1)>span(lower,1)*.14);
+        const [panel] = known;
+        // Optics identifies one uninterrupted lower field. Keep it available
+        // for the signed drawer and let the normal layout pass check clearance.
+        if (known.length===1&&panel.kind==='fixed'&&!panel.pull&&!panel.openingCell&&(panel.count??1)===1&&
+          !/полк|двер|зеркал|соседн|shelf|door|mirror/iu.test([panel.finish,panel.basis].join(' '))&&
+          Math.abs(panel.bbox[1]-lower[1])<=slack&&Math.abs(panel.bbox[3]-lower[3])<=slack) {
+          panel.kind='open';
+          panel.bbox=lower;
+        }
+      }
     }
     if (block.observedClosureBottom === undefined && found.facadeBottom > seat.bbox[3]) block.observedClosureBottom = found.facadeBottom;
   }
@@ -336,8 +299,7 @@ export function reconcilePhotoCaseworkLayout(source: FastPerception, brief: stri
   const layout = structuredClone(source);
   reconcileNamedMirrorFacades(layout,brief,notes);
   if(evidence.views?.length)registerPushCompartments(layout,evidence.views,brief,notes);
-  removeRepeatedCabinetTop(layout, brief, notes);
-  removeFloorBandAlias(layout,brief,notes);
+  layout.accessories = photoAccessoryMembership(layout, brief, notes).layout.accessories;
   const { literal, hardware, ordered, visible: expectedIsVisible } = signedDrawers(brief, notes, layout.confirmedCounts?.drawers);
   if (ordered.length > 1) throw modelError('MODEL_INVALID', 'Количество выдвижных ящиков и комплектов направляющих в задании различается.');
   const [expected] = ordered;
@@ -375,7 +337,8 @@ export function reconcilePhotoCaseworkLayout(source: FastPerception, brief: stri
     for (const block of layout.blocks) block.faces = block.faces.filter(face => !duplicates.has(face));
     found -= duplicates.size;
   }
-  if (expected !== undefined && (expected === found || expected - found === 1) && expectedIsVisible && !authoritativeDrawing) {
+  if (expected !== undefined && (expected === found || expected - found === 1) && expectedIsVisible &&
+      !authoritativeDrawing && !statesStationarySeatBase(literal)) {
     const envelope = layout.blocks.length === 1 ? { ...explicitEnvelope(brief), ...explicitEnvelope(evidence.requestText ?? '') } : {};
     const order = storageOrder(brief, notes), catalog = materialOptions();
     const t = (primary: string | undefined, guess: string | undefined, fallback: number) =>

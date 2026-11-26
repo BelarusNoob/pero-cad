@@ -12,7 +12,8 @@ import { cropPhotoScale } from '../src/photo-dimension-crop.js';
 import type { WebTurnInput } from '../src/planner.js';
 import type { SourceNote } from '../src/reference-context.js';
 import { compileScene } from '../src/scene.js';
-import { compileSlatPartition, proposeSlatPartitionDimensions } from '../src/slat-partition.js';
+import { compileSlatPartition, partitionLayoutIssue, proposeSlatPartitionDimensions } from '../src/slat-partition.js';
+import { answerDimensionReview } from '../src/dimension-review.js';
 import { modelError } from '../src/spec.js';
 
 const sizes = [{ width: 1000, height: 1200 }, { width: 500, height: 1100 }, { width: 400, height: 220 }];
@@ -44,16 +45,17 @@ function confirmed(): DimensionGroup[] {
 const card = (requirements: string[]): SourceNote => ({ image: 3, role: 'specification', subject: 'Карточка',
   requirements, layout: [], measured: [], uncertainty: [], transcribed: true });
 
-async function repeatedCloseup(withRails = true) {
-  const planks = withRails ? Array.from({ length: 9 }, (_, i) =>
+async function repeatedCloseup(withRails = true,withBeads=true,count=9) {
+  const width=count*50+30;
+  const planks = withRails ? Array.from({ length: count }, (_, i) =>
     `<rect x="${22 + i * 50}" y="22" width="16" height="778" fill="#765848"/>`).join('') : '';
-  const disks = [55, 205, 355].flatMap(x => Array.from({ length: 24 }, (_, i) => {
+  const disks = (withBeads?[55,205,355]:[]).flatMap(x => Array.from({ length: 24 }, (_, i) => {
     const lamp = i === 4 || i === 14;
     if (!lamp && !withRails) return '';
     return `<circle cx="${x}" cy="${42 + i * 32}" r="11.5" fill="${lamp ? '#fff5d1' : '#594233'}"/>`;
   })).join('');
-  return sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="480" height="820">` +
-    `<rect width="480" height="820" fill="#221812"/>${planks}${disks}</svg>`)).png().toBuffer();
+  return sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="820">` +
+    `<rect width="${width}" height="820" fill="#221812"/>${planks}${disks}</svg>`)).png().toBuffer();
 }
 
 function repeatedHint(pitch: number, count: number, crop = square(0, 0, 480, 820)) {
@@ -376,6 +378,50 @@ describe('Фото и ориентиры согласования размеро
     expect(flat.partition.pixelPattern).toBeUndefined();
     expect(flat.partition.bands.map(item => [item.kind, item.beadCount])).toEqual(
       repeatedHint(38, 13).partition.bands.map(item => [item.kind, item.beadCount]));
+  });
+
+  it('восстанавливает крупный план по роли исходника и сверяет полный ряд после смены названия',async()=>{
+    const close=await repeatedCloseup();
+    const overview=(detail:Buffer)=>sharp({create:{width:620,height:980,channels:3,background:'#b4a794'}})
+      .composite([{input:detail,left:64,top:45}]).png().toBuffer();
+    const input=photoInput();
+    input.images[1].data=close.toString('base64');
+    input.images[0].data=(await overview(close)).toString('base64');
+    const draft=repeatedHint(64,20);
+    draft.overview={image:1,pose:'front',framing:'full',quad:square(64,45,480,820)};
+    delete draft.detail;
+    draft.partition.bands.push({kind:'slat'},{kind:'slat'},{kind:'slat'},{kind:'slat'});
+    const names=['Деревянный экран у входа','Декоративная секция с точёным заполнением'];
+    const scanned=await Promise.all(names.map(subject=>refinePartitionPhotoEvidence(input,{...draft,subject})));
+    expect(scanned[0].partition.pixelPattern).toMatchObject({image:2,visibleSlats:9,visibleBeadColumns:3,
+      widthEvidence:'overview'});
+    expect(scanned[1].partition.bands).toEqual(scanned[0].partition.bands);
+    expect(partitionLayoutIssue(scanned[0],{brief:'Установить пять прямых реек.',notes:[]})).toMatch(/указано реек — 5/iu);
+
+    const approved=confirmed();
+    const stale=await answerDimensionReview({...input,text:'Подтверждаю размеры.',
+      images:input.images.map(image=>({...image,source:'project'})),
+      dimensionReview:{action:'confirm',draft:{groups:approved,snapshot:{kind:'partition',perception:draft,brief:'',
+        notes:[],imageSizes:sizes}}}});
+    expect(stale).toMatchObject({kind:'clarify',execution:'local-parameters',dimensionReview:{
+      snapshot:{perception:{partition:{pixelPattern:{visibleSlats:9,widthEvidence:'overview'}}}},
+    }});
+    if(stale.kind==='clarify'&&stale.dimensionReview){
+      expect(fields(stale.dimensionReview.groups).get('width')?.valueMm).toBe(400);
+      expect(fields(stale.dimensionReview.groups).get('slatPitch')?.valueMm).toBe(80);
+    }
+
+    input.images[0].data=(await overview(await repeatedCloseup(true,false))).toString('base64');
+    const different=await refinePartitionPhotoEvidence(input,draft);
+    expect(different.partition.pixelPattern?.widthEvidence).toBe('fragment');
+    expect(different.partition.bands.filter(band=>band.kind==='slat')).toHaveLength(9);
+    const groups=proposeSlatPartitionDimensions(different,solveOptions());
+    expect(()=>compileSlatPartition(different,groups,{brief:'',notes:[]})).toThrow(/полный порядок/iu);
+
+    input.images[0].data=(await overview(await repeatedCloseup(true,true,10))).toString('base64');
+    const wider=await refinePartitionPhotoEvidence(input,{...draft,
+      overview:{...draft.overview,quad:square(64,45,530,820)}});
+    expect(wider.partition.pixelPattern?.widthEvidence).toBe('fragment');
   });
 });
 

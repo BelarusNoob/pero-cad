@@ -1,5 +1,6 @@
 import { profiledRunnerCount } from './casework-profile-construction.js';
 import { readCaseworkMountDatum } from './casework-mount-datum.js';
+import { describedCaseworkSurface } from './casework-photo-surfaces.js';
 import { readConstructionInstructions } from './construction-evidence.js';
 import { explicitEnvelope } from './dimensions.js';
 import type { FastImageSize, FastPerception } from './fast-perception.js';
@@ -53,11 +54,9 @@ export function frontalProfileFields(block:Block, size:FastImageSize|undefined, 
   if(!moving.every(face=>planeCoverage(face.bbox,quad)>=.45))return block;
   const faces=block.faces.filter(face=>{
     if(face.kind!=='fixed'||face.pull||face.surface==='front')return true;
-    const text=face.basis?.trim()??'';
-    const facing=/фальш[- ]?панел|накладк|планк|фронтальн\p{L}*\s+(?:полос|фасад|панел)|глух\p{L}*\s+фасад|front\s+(?:filler|fascia)/iu;
-    if(facing.test(text))return true;
-    const shell=face.surface??(/^(?:(?:лев|прав)\p{L}*\s+)?(?:боковин\p{L}*|боков\p{L}*\s+(?:торец|плоскость|стенк\p{L}*)|side\s+(?:panel|wall|face))/iu.test(text)?'side':
-      /^(?:столешниц\p{L}*|верхн\p{L}*\s+(?:плоскость|крышк\p{L}*)|крышка\s+корпуса|top\s+(?:panel|surface)|countertop)/iu.test(text)?'top':undefined);
+    const described=describedCaseworkSurface(face.basis??'');
+    if(described==='front')return true;
+    const shell=face.surface??described;
     if(!shell || planeCoverage(face.bbox,quad)>.90)return true;
     const [l,t,r,b]=face.bbox;
     const corners:FacePoint[]=[[l,t],[r,t],[r,b],[l,b]];

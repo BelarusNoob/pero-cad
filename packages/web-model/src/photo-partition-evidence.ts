@@ -70,7 +70,7 @@ const grey = (image: Raster, x: number, y: number) => {
   return image.data[at] * .299 + image.data[at + 1] * .587 + image.data[at + 2] * .114;
 };
 
-function repeatedRailEdges(image: Raster, points: LuminousPoint[], beadCentres: { x: number }[]) {
+function verticalEdges(image:Raster) {
   const gradient = new Float64Array(image.width), coherence = new Float64Array(image.width);
   const stride = Math.max(4, Math.round(image.height / 120));
   for (let x = 3; x + 3 < image.width; x++) {
@@ -81,10 +81,15 @@ function repeatedRailEdges(image: Raster, points: LuminousPoint[], beadCentres: 
     gradient[x] = contrast;
     coherence[x] = samples.filter(value => Math.sign(contrast) * value > 5).length / samples.length;
   }
+  return {gradient,coherence};
+}
+
+function repeatedRailEdges(image: Raster, points: LuminousPoint[], beadCentres: { x: number }[], direction?:-1|1) {
+  const {gradient,coherence}=verticalEdges(image);
   let best: { edges: number[]; pitch: number; score: number; sign: number; contrast: number } | undefined;
-  const smallest = Math.max(12, Math.ceil(image.width * .035), Math.floor(mid(points.map(point => point.width)) * .75));
+  const smallest = Math.max(12, Math.ceil(image.width * .035), points.length?Math.floor(mid(points.map(point => point.width)) * .75):0);
   for (let pitch = smallest; pitch <= Math.floor(image.width / 4); pitch++) {
-    for (let phase = 0; phase < pitch; phase++) for (const sign of [-1, 1]) {
+    for (let phase = 0; phase < pitch; phase++) for (const sign of direction?[direction]:[-1, 1]) {
       const links: { x: number; contrast: number; error: number }[] = [];
       let visible = 0;
       for (let predicted = phase; predicted < image.width - 7; predicted += pitch) {
@@ -181,7 +186,7 @@ function railSpan(image: Raster, rails: NonNullable<ReturnType<typeof repeatedRa
   return { ...selected, complete: selected.top > margin && selected.bottom < image.height - margin - 1 };
 }
 
-function beadRhythm(image: Raster, centers: { x: number; span: number }[]) {
+function beadRhythm(image: Raster, centers: { x: number; span: number }[],minimum=.48) {
   const expected = mid(centers.map(item => item.span));
   const first = Math.round(image.height * .06), last = Math.round(image.height * .94);
   const arrays = centers.map(({ x, span }) => {
@@ -196,6 +201,7 @@ function beadRhythm(image: Raster, centers: { x: number; span: number }[]) {
       return Math.max(-45, Math.min(45, value - local / (2 * radius + 1)));
     });
   });
+  if(minimum<.48&&arrays.some(signal=>Math.sqrt(signal.slice(first,last).reduce((sum,value)=>sum+value**2,0)/(last-first))<3))return;
   let best: { period: number; score: number; min: number } | undefined;
   for (let period = Math.max(10, Math.ceil(expected * .83)); period <= expected * 1.42; period++) {
     const support = arrays.map(signal => {
@@ -206,7 +212,7 @@ function beadRhythm(image: Raster, centers: { x: number; span: number }[]) {
     const score = mid(support);
     if (!best || score > best.score) best = { period, score, min: Math.min(...support) };
   }
-  return best && best.score >= .48 && best.min >= .32 ? best.period : undefined;
+  return best && best.score >= minimum && best.min >= .32 ? best.period : undefined;
 }
 
 function lampPeriod(points: LuminousPoint[], seed: number) {
@@ -229,7 +235,7 @@ function visibleBeads(points: LuminousPoint[], period: number, span: { top: numb
 }
 
 async function correctedBands(input: Buffer, view: PhotoView, bands: Band[]):
-  Promise<{ bands: Band[]; pattern?: PartitionPixelPattern } | undefined> {
+  Promise<{ bands: Band[]; pattern?: PartitionPixelPattern; opticalPositions?:number[] } | undefined> {
   if (view.pose !== 'front' || view.framing === 'bottom-obscured') return;
   const beadColumns = bands.filter(band => band.kind === 'beads');
   if (beadColumns.length < 2 || beadColumns.some(band => (band.lightLevels?.length ?? 0) > 12)) return;
@@ -239,8 +245,8 @@ async function correctedBands(input: Buffer, view: PhotoView, bands: Band[]):
   const padX = Math.ceil((Math.max(...x) - Math.min(...x)) * .026);
   const padY = Math.ceil((Math.max(...y) - Math.min(...y)) * .026);
   // The annotation points to an observed region. Allow small pixel errors before deciding whether its ends are visible.
-  const left = Math.max(0, Math.min(...x) - padX), right = Math.min(original.width, Math.max(...x) + padX);
-  const top = Math.max(0, Math.min(...y) - padY), bottom = Math.min(original.height, Math.max(...y) + padY);
+  const left = Math.max(0, Math.floor(Math.min(...x)) - padX), right = Math.min(original.width, Math.ceil(Math.max(...x)) + padX);
+  const top = Math.max(0, Math.floor(Math.min(...y)) - padY), bottom = Math.min(original.height, Math.ceil(Math.max(...y)) + padY);
   if (right - left < 100 || bottom - top < 200) return;
   const { data, info } = await sharp(oriented).extract({ left, top, width: right - left, height: bottom - top })
     .resize({ width: 760, height: 1800, fit: 'inside', withoutEnlargement: true }).removeAlpha().toColourspace('srgb')
@@ -282,28 +288,130 @@ async function correctedBands(input: Buffer, view: PhotoView, bands: Band[]):
       completeHeight: vertical.complete, clippedWidth,
       ...(section && { bandCentresPx: ordered.map(item => item.x * widthScale) }),
       ...(section?.width !== undefined && {slatWidthPx: section.width * widthScale}) };
-    return { bands: ordered.map(item => item.band), pattern };
+    return { bands: ordered.map(item => item.band), pattern,opticalPositions:ordered.map(item=>item.x*widthScale) };
   }
   let index = 0;
   return { bands: residue.map(band => band.kind === 'beads' ? supported[index++] : band) };
 }
 
-export async function refinePartitionPhotoEvidence(input: Pick<WebTurnInput, 'images'>, perception: PartitionPerception) {
+type MeasuredBands=NonNullable<Awaited<ReturnType<typeof correctedBands>>>;
+
+/** Match the period to the whole cabinet region. Darkness past a cropped detail is never continued as new wood. */
+async function matchesOverview(input:Buffer,view:PhotoView,detail:MeasuredBands) {
+  const pattern=detail.pattern, marks=detail.opticalPositions;
+  if(!pattern||!marks||view.image===pattern.image||view.framing==='side-cropped'||view.framing==='partial')return false;
+  const raw=await sharp(input,{limitInputPixels:40_000_000}).rotate().removeAlpha().toColourspace('srgb').raw()
+    .toBuffer({resolveWithObject:true});
+  const full:Raster={data:raw.data,width:raw.info.width,height:raw.info.height};
+  const [tl,tr,br,bl]=view.quad, left=(tl[0]+bl[0])/2,right=(tr[0]+br[0])/2;
+  const top=(tl[1]+tr[1])/2,bottom=(bl[1]+br[1])/2, expectedWidth=right-left;
+  const pad=Math.max(5,expectedWidth*.085);
+  const outside=Math.max(pad+5,expectedWidth*.22);
+  const l=Math.max(0,Math.floor(left-outside)),r=Math.min(full.width,Math.ceil(right+outside));
+  const t=Math.max(0,Math.round(top+(bottom-top)*.16)), b=Math.min(full.height,Math.round(top+(bottom-top)*.72));
+  if(r-l<65||b-t<95)return false;
+  const crop=(start:number,end:number):Raster=>{
+    const width=end-start,data=Buffer.alloc((b-t)*width*3);
+    for(let y=t;y<b;y++)full.data.copy(data,(y-t)*width*3,(y*full.width+start)*3,(y*full.width+end)*3);
+    return {data,width,height:b-t};
+  };
+  const wide=crop(l,r), {gradient,coherence}=verticalEdges(wide);
+  const boundary=(expected:number)=>{
+    const options:number[]=[];
+    for(let x=Math.max(3,Math.ceil(expected-pad));x<=Math.min(wide.width-4,Math.floor(expected+pad));x++)
+      if(Math.abs(gradient[x])>=19&&coherence[x]>=.70)options.push(x);
+    return options.sort((a,b)=>Math.abs(gradient[b])-Math.abs(gradient[a]))[0];
+  };
+  const a=boundary(left-l),z=boundary(right-l);
+  if(a===undefined||z===undefined||z-a<expectedWidth*.79||z-a>expectedWidth*1.23)return false;
+  const face=crop(l+a,l+z+1);
+  const runs=([-1,1] as const).flatMap(sign=>{
+    const run=repeatedRailEdges(face,[],[],sign);
+    return run?[run]:[];
+  });
+  const slats=marks.filter((_,index)=>detail.bands[index]?.kind==='slat');
+  const beadMarks=marks.filter((_,index)=>detail.bands[index]?.kind==='beads');
+  return runs.some(rails=>{
+    if(rails.edges.length!==pattern.visibleSlats||
+      Math.max(rails.edges[0],face.width-1-rails.edges.at(-1)!)>rails.pitch*1.25||
+      runs.some(other=>other.edges.length>rails.edges.length&&Math.abs(other.pitch-rails.pitch)<rails.pitch*.18))return false;
+    if(l+a<5||full.width-(l+z)<6)return false;
+    // Refuse a proposed outer line when the rail rhythm visibly continues outside it.
+    const outsideLattice=[[a+rails.edges[0]-rails.pitch,a,-1],[a+rails.edges.at(-1)!+rails.pitch,z,1]];
+    if(outsideLattice.some(([predicted,border,direction])=>{
+      if((predicted-border)*direction<3)return false;
+      const radius=Math.max(2,Math.round(rails.pitch*.10));
+      const separate=Math.max(5,rails.pitch*.19);
+      for(let x=Math.max(3,Math.round(predicted)-radius);x<=Math.min(wide.width-4,Math.round(predicted)+radius);x++){
+        const power=rails.sign*gradient[x];
+        if((x-border)*direction>=separate&&coherence[x]>=.75&&power>=rails.contrast*.64&&power<=rails.contrast*1.43)return true;
+      }
+      return false;
+    }))return false;
+    const ratio=(rails.edges.at(-1)!-rails.edges[0])/(slats.at(-1)!-slats[0]);
+    const mapped=(px:number)=>rails.edges[0]+(px-slats[0])*ratio;
+    if(!(ratio>0)||slats.some((mark,i)=>Math.abs(mapped(mark)-rails.edges[i])>rails.pitch*.18))return false;
+    const span=pattern.beadDiameterPx*ratio*1.24;
+    const evidence=beadMarks.flatMap(px=>{
+      const expected=mapped(px),possible=[0,-.25,.25,-.34,.34].flatMap(shift=>{
+        const x=expected+shift*rails.pitch,side=Math.round(span*.09)*2;
+        if(x<Math.max(4,side)||x>=face.width-side-1||rails.edges.some(edge=>Math.abs(edge-x)<rails.pitch*.14))return [];
+        const period=beadRhythm(face,[{x,span}],.38);
+        return period===undefined?[]:[period];
+      });
+      return possible.length?[possible[0]]:[];
+    });
+    const centre=mid(evidence);
+    const agreeing=evidence.filter(period=>Math.abs(period-centre)<=Math.max(2,centre*.11)).length;
+    return agreeing>=Math.max(1,Math.ceil(beadMarks.length/2));
+  });
+}
+
+async function inferDetail(input:Buffer,image:number):Promise<PhotoView|undefined> {
+  const metadata=await sharp(input,{limitInputPixels:40_000_000}).metadata();
+  const {width,height}=metadata.autoOrient??metadata;
+  if(!width||!height)return;
+  // The full file is a search window, not an assertion that any side is visible.
+  return {image,pose:'front',framing:'partial',quad:[[0,0],[width-1,0],[width-1,height-1],[0,height-1]]};
+}
+
+export async function refinePartitionPhotoEvidence(input: Pick<WebTurnInput, 'images'>, perception: PartitionPerception):Promise<PartitionPerception> {
   const { detail, sources, partition } = perception;
   const sourceFiles = sources.filter(item => item.role === 'specification').map(item => input.images[item.image - 1]);
-  const photo = detail && input.images[detail.image - 1];
-  const [readings, geometry] = await Promise.all([
+  const readDetail=async()=>{
+    const optical=async(view:PhotoView)=>{
+      const image=input.images[view.image-1];
+      return image?.data?await correctedBands(Buffer.from(image.data,'base64'),view,partition.bands).catch(()=>undefined):undefined;
+    };
+    const known=detail&&await optical(detail);
+    if(known?.pattern)return {view:detail,geometry:known,hypothesis:false};
+    for(const source of sources.filter(item=>item.role==='detail')){
+      const original=input.images[source.image-1];
+      if(!original?.data)continue;
+      const view=await inferDetail(Buffer.from(original.data,'base64'),source.image).catch(()=>undefined);
+      if(!view)continue;
+      const geometry=await optical(view);
+      if(geometry?.pattern)return {view,geometry,hypothesis:true};
+    }
+    return {view:detail,geometry:known,hypothesis:false};
+  };
+  const [readings, measured] = await Promise.all([
     Promise.all(sourceFiles.map(file => file && readPhotoLedKelvin(Buffer.from(file.data, 'base64')))),
-    detail && photo && correctedBands(Buffer.from(photo.data, 'base64'), detail, partition.bands).catch(() => undefined),
+    readDetail(),
   ]);
   const values = readings.filter(value => value !== undefined), kelvin = values[0];
   const confirmed = kelvin !== undefined && values.every(value => value === kelvin);
   const update = (lines: string[] | undefined) => confirmed ? lines?.map(line =>
     line.replace(/(led\s*)(\d{4})(\s*[кk])(?!\p{L})/giu, (_, prefix: string, _digits: string, suffix: string) => prefix + kelvin + suffix)) : lines;
-  const pattern = geometry?.pattern;
-  const refinedDetail = detail && pattern ? { ...detail, framing: !pattern.completeHeight ? 'partial' as const :
-    pattern.clippedWidth ? 'side-cropped' as const : detail.framing } : detail;
+  const {view,geometry,hypothesis}=measured, pattern=geometry?.pattern;
+  const overview=input.images[perception.overview.image-1];
+  if(pattern&&(pattern.clippedWidth||hypothesis)){
+    const same=overview?.data&&geometry&&await matchesOverview(Buffer.from(overview.data,'base64'),perception.overview,geometry).catch(()=>false);
+    pattern.widthEvidence=same?'overview':'fragment';
+  }
+  const refinedDetail = view && pattern ? { ...view, framing: !pattern.completeHeight ? 'partial' as const :
+    pattern.clippedWidth ? 'side-cropped' as const : view.framing } : detail;
   return { ...perception, detail: refinedDetail, observations: update(perception.observations),
-    partition: { ...partition, bands: geometry?.bands ?? partition.bands, pixelPattern: pattern,
+    partition: { ...partition, bands: geometry?.bands ?? partition.bands, pixelPattern: pattern??partition.pixelPattern,
     cardLines: update(partition.cardLines), ...(confirmed && { ledKelvin: kelvin, ledKelvinEvidence: 'local-ocr' as const }) } };
 }
