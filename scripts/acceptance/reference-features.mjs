@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { measureSceneMullions } from './kitchen-glazing-datum.mjs';
 
 const axisForPlane = { yz: 0, xz: 1, xy: 2 };
 const axes = { x: 0, y: 1, z: 2 };
@@ -151,8 +152,16 @@ function inspectProtrusion(scene, feature) {
 }
 
 function inspectSeams(scene, feature) {
-  const parts=choose(scene,feature.selector), hull=span(parts);
+  const parts=choose(scene,feature.selector);
   assert.equal(parts.length,feature.fractions.length+1,feature.label+' · число физических полей');
+  if (feature.sourceDatum) {
+    assert.equal(feature.axis, 'horizontal', feature.label+' · ось исходного вида');
+    const measured = measureSceneMullions(scene, parts, feature);
+    for (const [index, mark] of measured.marks.entries())
+      assert.ok(mark.error <= feature.tolerance, feature.label+' · шов '+(index+1)+' = '+mark.observed);
+    return measured;
+  }
+  const hull=span(parts);
   const axis=feature.axis==='horizontal'?(hull.size[0]>=hull.size[2]?0:2):axes[feature.axis];
   assert.ok(axis!==undefined&&hull.size[axis]>0,feature.label+' · плоскость стекла');
   const ordered=[...parts].sort((a,b)=>a.min[axis]-b.min[axis]);

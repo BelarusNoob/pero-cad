@@ -151,6 +151,84 @@ class ReferenceReleaseGateTests(unittest.TestCase):
         with self.assertRaisesRegex(ReleaseError, "configured build time"):
             verify_reference_suite(summary, manifest, geometry)
 
+    def test_checks_each_signed_visible_region_instead_of_trusting_the_summary(self):
+        summary, old_manifest, geometry = corpus()
+        current = json.loads(old_manifest)
+        fixture = current["cases"][2]
+        first, second = [item["sha256"] for item in fixture["files"]]
+        declared = [
+            {"id": "outline", "sourceSha256": first, "required": True, "measurement": "projection"},
+            {"id": "joint", "sourceSha256": second, "required": True, "measurement": "horizontal-line"},
+            {"id": "occluded-top", "sourceSha256": second, "required": False, "measurement": "projection"},
+        ]
+        fixture["visibleProofRegions"] = declared
+        manifest = json.dumps(current).encode()
+        digest = hashlib.sha256(manifest).hexdigest()
+        geometry["manifestSha256"] = summary["references"]["manifestSha256"] = digest
+        visible = geometry["results"][2]["captures"][0]["visible"]
+        visible.update(kind="multi-region", sourceHashes=[first, second], silhouetteIoU=.98, boundaryFraction=.009,
+                       regions=[
+                           {**declared[0], "pass": True, "silhouetteIoU": .98, "boundaryFraction": .007,
+                            "heldOut": [{"boundaryFraction": .004}], "axes": [{"boundaryFraction": .008}]},
+                           {**declared[1], "pass": True, "boundaryFraction": .009,
+                            "samples": [{"boundaryFraction": .003}, {"boundaryFraction": .009}]},
+                           {**declared[2], "pass": False, "silhouetteIoU": .90, "boundaryFraction": .03},
+                       ])
+        verify_reference_suite(summary, manifest, geometry)
+        mutations = [
+            lambda proof: proof["regions"].pop(1),
+            lambda proof: proof["regions"][1].update(required=False),
+            lambda proof: proof["regions"][1].update(measurement="projection"),
+            lambda proof: proof["regions"][1].update(sourceSha256=first),
+            lambda proof: proof["regions"][1]["samples"][0].update(boundaryFraction=.02),
+            lambda proof: proof["regions"][0]["axes"][0].update(boundaryFraction=.02),
+            lambda proof: proof["regions"][0].update(silhouetteIoU=.94),
+            lambda proof: proof.update(silhouetteIoU=.99),
+            lambda proof: proof["sourceHashes"].reverse(),
+        ]
+        for mutation in mutations:
+            changed = deepcopy(geometry)
+            mutation(changed["results"][2]["captures"][0]["visible"])
+            with self.assertRaisesRegex(ReleaseError, "visible-feature audit"):
+                verify_reference_suite(summary, manifest, changed)
+
+    def test_binds_the_engineering_and_glb_mullion_checks_to_one_signed_camera(self):
+        summary, base, geometry = corpus()
+        current = json.loads(base)
+        fixture, record = current["cases"][2], summary["references"]["cases"][2]
+        physical = geometry["results"][2]["captures"][0]
+        first, second = [item["sha256"] for item in fixture["files"]]
+        datum = {"version": 1, "sourceSha256": first, "frontQuad": [[0, 0], [200, 0], [200, 100], [0, 100]],
+                 "legacyQuad": [[0, 0], [200, 0], [200, 100], [0, 100]], "markersPx": [[60, 51], [140, 54]]}
+        fingerprint = hashlib.sha256(json.dumps(list(datum.values()), separators=(",", ":")).encode()).hexdigest()
+        fixture["expected"]["features"] = [{"type": "seams", "label": "Glass joints", "sourceDatum": datum,
+                                             "datumSha256": fingerprint, "fractions": [.3, .7], "tolerance": .02}]
+        fixture["visibleProofRegions"] = [
+            {"id": "glass", "sourceSha256": first, "required": True, "measurement": "projection"},
+            {"id": "low", "sourceSha256": second, "required": True, "measurement": "projection"},
+        ]
+        measurement = {"pass": True, "method": "registered-mullions", "sourceSha256": first, "datumSha256": fingerprint,
+                       "tolerance": .02, "marks": [
+                           {"referencePx": [60, 51], "imagePx": [60.2, 51], "expected": .3, "observed": .301, "legacyDirect": .24},
+                           {"referencePx": [140, 54], "imagePx": [139.8, 54], "expected": .7, "observed": .699, "legacyDirect": .68},
+                       ]}
+        physical["measured"]["checks"].append({"label": "Glass joints", "checked": deepcopy(measurement)})
+        record["measured"] = deepcopy(physical["measured"])
+        shape = {"pass": True, "silhouetteIoU": .98, "boundaryFraction": .006, "heldOut": [{"boundaryFraction": .004}], "axes": []}
+        visible = physical["visible"]
+        visible.update(kind="multi-region", sourceHashes=[first, second], silhouetteIoU=.98, boundaryFraction=.006,
+                       regions=[{**fixture["visibleProofRegions"][0], **shape, "mullions": measurement},
+                                {**fixture["visibleProofRegions"][1], **shape}])
+        manifest = json.dumps(current).encode()
+        summary["references"]["manifestSha256"] = geometry["manifestSha256"] = hashlib.sha256(manifest).hexdigest()
+        verify_reference_suite(summary, manifest, geometry)
+        for change in [lambda proof: proof.update(method="legacy-direct"), lambda proof: proof.update(datumSha256=sha(444)),
+                       lambda proof: proof.update(sourceSha256=second), lambda proof: proof["marks"][0].update(observed=.31)]:
+            altered = deepcopy(geometry)
+            change(altered["results"][2]["captures"][0]["visible"]["regions"][0]["mullions"])
+            with self.assertRaisesRegex(ReleaseError, "optical mullion datums"):
+                verify_reference_suite(summary, manifest, altered)
+
     def test_rejects_unverified_scope_and_edit_that_call_the_model(self):
         summary, manifest, geometry = corpus()
         geometry["results"][1]["captures"][1]["scope"]["added"] = 0

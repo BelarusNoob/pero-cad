@@ -4,6 +4,7 @@ import { basename, join } from 'node:path';
 import gltfValidator from 'gltf-validator';
 import { hashBytes, inspectB3d, inspectGlb } from '../artifacts.mjs';
 import { verifyReferenceEvidence, verifyScopedEdit } from '../reference-evidence.mjs';
+import { visibleFeatureFixtureSchema, verifyVisibleRegionDeclaration } from '../visible-feature-fixture.mjs';
 import { createProject, download, get, verifyRender, waitForTurn, waitRevision } from './driver.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r,ms));
@@ -29,9 +30,16 @@ export async function readReferenceSuite(root) {
       assert.equal(basename(c[key]),c[key]);
       if(key==='visibleProof'||c[key+'Sha256']!==undefined){
         assert.match(c[key+'Sha256'],/^[0-9a-f]{64}$/u);
-        assert.equal(hashBytes(await readFile(join(root,c[key]))),c[key+'Sha256'],'Independent calibration bytes changed.');
+        const bytes=await readFile(join(root,c[key]));
+        assert.equal(hashBytes(bytes),c[key+'Sha256'],'Independent calibration bytes changed.');
+        if(key==='visibleProof') {
+          const fixture=visibleFeatureFixtureSchema.parse(JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/u,'')));
+          verifyVisibleRegionDeclaration(fixture,c.visibleProofRegions,c.files.map(file=>file.sha256),c.expected.features);
+        }
       }
     }
+    const registeredGlass = c.expected.features?.some(feature=>feature.type==='seams'&&feature.sourceDatum);
+    assert.ok(c.visibleProof || c.visibleProofRegions===undefined && !registeredGlass,'The signed regions need a visible proof file.');
   }
   return manifest;
 }

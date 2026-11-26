@@ -9,6 +9,7 @@ import { verifyB3dParts } from '../../packages/web-model/src/verify-b3d.ts';
 import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.ts';
 import { verifyReferenceEvidence, verifyScopedEdit } from './reference-evidence.mjs';
 import { verifyVisibleFeatureProof } from './visible-feature-proof.mjs';
+import { verifyVisibleRegionDeclaration } from './visible-feature-fixture.mjs';
 import { verifyOpenShelfFace } from './verify-open-shelf-face.mjs';
 import { verifyCabinetStereo } from './verify-cabinet-stereo.mjs';
 import { verifyElevationFinish } from './verify-elevation-finish.mjs';
@@ -111,6 +112,9 @@ async function inspectCapture(output, key, turn, errors) {
 
 async function inspectCase(fixture, run, sources, output) {
   const errors = [], captures = [];
+  if (!fixture.visibleProof && (fixture.visibleProofRegions !== undefined ||
+      fixture.expected.features?.some(feature => feature.type === 'seams' && feature.sourceDatum)))
+    errors.push({ label: 'independent visible features', message: 'A declared optical proof file is missing.' });
   await check(errors, 'browser evidence', () => verifyBrowserRecord(fixture, run));
   const sourcesByHash = new Map();
   for (const file of [...fixture.files,...(fixture.refinements??[]).flatMap(step=>step.files)]) {
@@ -173,9 +177,11 @@ async function inspectCase(fixture, run, sources, output) {
       });
       if (fixture.visibleProof) capture.visible = await check(errors, 'independent visible features', async () => {
         const independent = readJson(await signedFile(sources, fixture.visibleProof, fixture.visibleProofSha256));
+        verifyVisibleRegionDeclaration(independent, fixture.visibleProofRegions, fixture.files.map(file => file.sha256), fixture.expected.features);
         const source = sourcesByHash.get(independent.sourceSha256);
         assert(source, 'The independent geometry does not refer to an original attachment.');
-        return { ...await verifyVisibleFeatureProof({ scene, glb, native, source, fixture: independent, accepted: accepted ?? fixture.signedDimensions }),
+        return { ...await verifyVisibleFeatureProof({ scene, glb, native, source, sources: sourcesByHash, fixture: independent,
+          accepted: accepted ?? fixture.signedDimensions }),
           fixtureSha256: fixture.visibleProofSha256 };
       });
       if (fixture.shelfProof) capture.shelf = await check(errors,'independent shelf faces',async()=>{
@@ -193,7 +199,10 @@ async function inspectCase(fixture, run, sources, output) {
       });
       for (const [label, proof] of [['projection', capture.photo], ['visible features', capture.visible],
         ['open shelf faces',capture.shelf],['multi-view geometry',capture.stereo]]) {
-        if (proof?.pass === false) errors.push({ label, message: 'The captured geometry differs from the frozen observation.' });
+        if (proof?.pass !== false) continue;
+        if (proof.kind === 'multi-region') errors.push(...proof.regions.filter(region => region.required && !region.pass)
+          .map(region => ({ label: 'visible region ' + region.id, message: region.reason ?? 'The exported contour differs from the signed region.' })));
+        else errors.push({ label, message: 'The captured geometry differs from the frozen observation.' });
       }
       prior = scene;
     } else if (editTurns.has(turn)) {

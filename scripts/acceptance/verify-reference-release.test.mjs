@@ -6,7 +6,9 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import sharp from 'sharp';
 import { register } from 'tsx/esm/api';
+import { describeVisibleRegions } from './visible-feature-fixture.mjs';
 
 register();
 const { verifyReferenceRelease } = await import('./verify-reference-release.mjs');
@@ -26,7 +28,8 @@ test('binds both published formats and the approved card to the first model and 
     try {
       await mkdir(sources); await mkdir(output);
       const key = 'cabinet', revision = number => join(output, key, 'revision-' + number);
-      const buffers = [Buffer.from('frozen construction source'), Buffer.from('frozen finish source')];
+      const buffers = await Promise.all(['#ffffff', '#ccbb99'].map(background =>
+        sharp({ create: { width: 800, height: 600, channels: 3, background } }).png().toBuffer()));
       const files = buffers.map((bytes, i) => ({ name: `Вид ${i}.png`, path: `source-${i}.png`, sha256: sha(bytes) }));
       await Promise.all(files.map((file, i) => writeFile(join(sources, file.path), buffers[i])));
       const attachments = files.map(({ name, sha256 }, i) => ({ id: identity(10 + i), name, sha256 }));
@@ -72,6 +75,36 @@ test('binds both published formats and the approved card to the first model and 
       const proof = await verifyReferenceRelease(sources, output, browser);
       assert.equal(proof.pass, true, JSON.stringify(proof.errors.concat(proof.results.flatMap(row => row.errors))));
       assert.deepEqual(proof.results[0].captures[1].scope, { altered: 1, preserved: base.capture.parts - 1 });
+
+      const optical = structuredClone(JSON.parse(fixtures));
+      const mask = [[[100, 100], [700, 100], [700, 500], [100, 500]]];
+      const joint = [[100, 150], [700, 150], [700, 500], [100, 500]];
+      async function releaseWithRegions(second = mask[0]) {
+        const independent = { kind: 'multi-region', version: 1, sourceSha256: files[0].sha256,
+          scope: 'Two certified front planes', regions: files.map(({ sha256 }, i) => ({
+            id: 'visible-' + i, scope: 'Region ' + i, sourceSha256: sha256, required: true, measurement: 'projection',
+            frame: { kind: 'fixed', camera: [[1, 0, 0, 100], [0, -1, 0, 500], [0, 0, 0, 1]] },
+            projection: { imageSize: { width: 800, height: 600 }, fitLongSide: 400, checkLongSide: 800,
+              fitLandmarkIds: ['outside-frame'], heldOut: [{ id: 'seam', imagePx: [100, 300] }],
+              contours: i === 0 ? mask : [second] },
+          })) };
+        const doc = JSON.stringify(independent), visibleProof = 'multi.json';
+        optical.cases[0] = { ...optical.cases[0], visibleProof, visibleProofSha256: sha(doc),
+          visibleProofRegions: describeVisibleRegions(independent) };
+        await writeFile(join(sources, visibleProof), doc);
+        const frozen = JSON.stringify(optical);
+        await writeFile(join(sources, 'manifest.json'), frozen);
+        const checked = structuredClone(browser);
+        checked.references.manifestSha256 = sha(frozen);
+        return verifyReferenceRelease(sources, output, checked);
+      }
+      const bothPlanes = await releaseWithRegions();
+      assert.equal(bothPlanes.pass, true, JSON.stringify(bothPlanes.results[0].errors));
+      assert.deepEqual(bothPlanes.results[0].captures[0].visible.sourceHashes, files.map(file => file.sha256));
+      const wrongPlane = await releaseWithRegions(joint);
+      assert.equal(wrongPlane.pass, false);
+      assert(wrongPlane.results[0].errors.some(error => error.label === 'visible region visible-1'));
+      await writeFile(join(sources, 'manifest.json'), fixtures);
 
       await writeFile(join(revision(2), 'preview.glb'), base.glb);
       const swapped = await verifyReferenceRelease(sources, output, browser);

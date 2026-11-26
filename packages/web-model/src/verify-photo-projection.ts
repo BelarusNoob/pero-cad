@@ -16,7 +16,11 @@ export type FrozenPhotoReference = {
   fitLandmarkIds: string[];
   contours: Vec2[][];
   ignored?: Vec2[][];
+  /** Keep the complete boundary for distance matching while evaluating only points outside occlusion. */
+  matchEdgesAcrossMask?: boolean;
   exteriorOnly?: boolean;
+  /** The observable contours of selected parts, excluding holes inside individual face panels. */
+  partExteriorsOnly?: boolean;
   /** Independent foreground pixels used when the contour comes from a high-confidence image segmentation. */
   evaluationMask?: { width: number; height: number; pixels: Uint8Array };
   heldOut: { id: string; imagePx: Vec2; partRole?: string; edge?: 'crease' }[];
@@ -176,6 +180,7 @@ export function verifyPhotoProjection(glb: Buffer, reference: FrozenPhotoReferen
       !Number.isSafeInteger(width) || !Number.isSafeInteger(height) || Math.min(width, height) < 32 ||
       reference.checkLongSide < 256 || reference.checkLongSide > 2048 ||
       reference.fitLongSide === reference.checkLongSide || !reference.contours.length ||
+      (reference.partExteriorsOnly && !reference.partIds?.length) ||
       !reference.heldOut.length || reference.heldOut.some(point => reference.fitLandmarkIds.includes(point.id)))
     throw Error('Проверка изображения требует исходные байты и отдельные контрольные точки и разрешение.');
 
@@ -197,6 +202,7 @@ export function verifyPhotoProjection(glb: Buffer, reference: FrozenPhotoReferen
   const roles = featureRoles.size || creaseRoles.size ?
     new Map([...scene?.panels ?? [], ...scene?.solids ?? []].map(part => [part.id, part.role])) : undefined;
   const features = new Map([...featureRoles].map(role => [role, new Uint8Array(width * height)]));
+  const partExteriors = reference.partExteriorsOnly ? new Map<string, Uint8Array>() : undefined;
   const strokes = reference.drawingStrokes?.map(stroke => ({ stroke, spans: [] as Vec2[] })) ?? [];
   for (const { partId, triangle } of readGlbTriangles(glb, scene)) {
     if (requested && (!partId || !requested.has(partId))) continue;
@@ -212,9 +218,18 @@ export function verifyPhotoProjection(glb: Buffer, reference: FrozenPhotoReferen
     const loop = outline.map(scaled);
     const ys = loop.map(point => point[1]);
     const top = Math.max(0, Math.floor(Math.min(...ys))), bottom = Math.min(height, Math.ceil(Math.max(...ys)));
-    maskLoops(width, height, [loop], actual, top, bottom);
+    let target: Uint8Array = actual;
+    if (partExteriors && partId) {
+      target = partExteriors.get(partId) ?? new Uint8Array(actual.length);
+      partExteriors.set(partId, target);
+    }
+    maskLoops(width, height, [loop], target, top, bottom);
     const feature = role ? features.get(role) : undefined;
     if (feature) maskLoops(width, height, [loop], feature, top, bottom);
+  }
+  for (const part of partExteriors?.values() ?? []) {
+    fillInterior(part, width, height);
+    for (let i = 0; i < part.length; i++) actual[i] |= part[i];
   }
   if (reference.exteriorOnly) fillInterior(actual, width, height);
   let intersection = 0, union = 0;
@@ -223,12 +238,15 @@ export function verifyPhotoProjection(glb: Buffer, reference: FrozenPhotoReferen
     if (actual[i] || expected[i]) union++;
   }
   const silhouetteIoU = union ? intersection / union : 0;
-  const sourceEdge = boundary(expected, ignored, width, height), generatedEdge = boundary(actual, ignored, width, height);
+  const edgeMask = reference.matchEdgesAcrossMask ? new Uint8Array(ignored.length) : ignored;
+  const fullSourceEdge = boundary(expected, edgeMask, width, height), fullGeneratedEdge = boundary(actual, edgeMask, width, height);
+  const sourceEdge = fullSourceEdge.filter(point => !ignored[point]);
+  const generatedEdge = fullGeneratedEdge.filter(point => !ignored[point]);
   const points = reference.contours.flat();
   const side = (axis: number) => Math.max(...points.map(point => point[axis])) - Math.min(...points.map(point => point[axis]));
   const extent = Math.min(side(0), side(1)) * scale;
   if (extent < 100 || !sourceEdge.length) throw Error('Контур имеет недостаточное разрешение для допуска 1%.');
-  const toGenerated = distances(generatedEdge, width, height), toSource = distances(sourceEdge, width, height);
+  const toGenerated = distances(fullGeneratedEdge, width, height), toSource = distances(fullSourceEdge, width, height);
   let peak = { square: 0, i: sourceEdge[0], direction: 'source-to-mesh' as 'source-to-mesh' | 'mesh-to-source' };
   for (const i of sourceEdge) if (toGenerated[i] > peak.square)
     peak = { square: toGenerated[i], i, direction: 'source-to-mesh' };
@@ -236,7 +254,7 @@ export function verifyPhotoProjection(glb: Buffer, reference: FrozenPhotoReferen
     peak = { square: toSource[i], i, direction: 'mesh-to-source' };
   const boundaryFraction = Math.sqrt(peak.square) / extent;
   const featureDistance = new Map([...features].map(([role, mask]) => {
-    const edges = boundary(mask, ignored, width, height);
+    const edges = boundary(mask, edgeMask, width, height);
     return [role, edges.length ? distances(edges, width, height) : undefined] as const;
   }));
   const heldOut = reference.heldOut.map(point => {

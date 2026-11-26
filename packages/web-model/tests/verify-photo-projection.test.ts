@@ -71,6 +71,41 @@ describe('Проверка изображения с зафиксированн�
     }
   });
 
+  it('не превращает пересечение ребра с маской в длинный пропущенный участок', () => {
+    const source = Buffer.from('Видимая часть внешней плоскости');
+    const reference: FrozenPhotoReference = {
+      imageSha256: createHash('sha256').update(source).digest('hex'), imageSize: { width: 800, height: 600 },
+      fitLongSide: 480, checkLongSide: 800, camera: [[1, 0, 0, 100], [0, -1, 0, 500], [0, 0, 0, 1]],
+      fitLandmarkIds: ['datum'], contours: [[[100, 100], [700, 100], [700, 500], [100, 500]]],
+      ignored: [[[600, 200], [701, 200], [701, 320], [600, 320]]],
+      heldOut: [{ id: 'visible-right-edge', imagePx: [700, 380] }],
+    };
+    const measured = (width: number, matchEdgesAcrossMask?: boolean) =>
+      verifyPhotoProjection(makeGlb(compileScene(boxSpec(width))), { ...reference, matchEdgesAcrossMask }, source);
+    expect(measured(602).pass).toBe(false);
+    expect(measured(602, true)).toMatchObject({ pass: true, boundaryFraction: .005 });
+    expect(measured(612, true).pass).toBe(false);
+  });
+
+  it('отделяет наблюдаемые края отдельных полотен от отверстий в них', () => {
+    const source = Buffer.from('Два фасада, на исходнике видны только контуры');
+    const panel = (id: string, x: number) => ({ id, name: id, plane: 'xy' as const, x, y: 0, z: 0,
+      uSize: 240, vSize: 400, thickness: 20, materialId: 'board-oak',
+      holes: [{ face: 'min' as const, center: [120, 200], depth: 20, diameter: 5 }] });
+    const spec = webSpecSchema.parse({ version: 1, name: 'Два фасада', modules: [], panels: [panel('a', 0), panel('b', 246)] });
+    const scene = compileScene(spec), glb = makeGlb(scene);
+    const region = (x: number): Vec2[] => [[100 + x, 100], [340 + x, 100], [340 + x, 500], [100 + x, 500]];
+    const reference: FrozenPhotoReference = {
+      imageSha256: createHash('sha256').update(source).digest('hex'), imageSize: { width: 800, height: 600 },
+      fitLongSide: 480, checkLongSide: 800, camera: [[1, 0, 0, 100], [0, -1, 0, 500], [0, 0, 0, 1]],
+      fitLandmarkIds: ['datum'], contours: [region(0), region(246)], partIds: scene.panels.map(part => part.id),
+      heldOut: [{ id: 'left-of-seam', imagePx: [339, 380] }, { id: 'right-of-seam', imagePx: [346, 380] }],
+    };
+    expect(verifyPhotoProjection(glb, reference, source).pass).toBe(false);
+    expect(verifyPhotoProjection(glb, { ...reference, partExteriorsOnly: true }, source))
+      .toMatchObject({ pass: true, silhouetteIoU: 1, boundaryFraction: 0 });
+  });
+
   it('считывает видимый перегиб реальных плоскостей и исключает перекрытое ребро', () => {
     const camera: CameraMatrix = [[1, 0, .2, 100], [0, -1, .1, 500], [0, 0, .0005, 1]];
     const cap = { id: 'cap', name: 'Крышка', plane: 'xz', x: 0, y: 380, z: 0,

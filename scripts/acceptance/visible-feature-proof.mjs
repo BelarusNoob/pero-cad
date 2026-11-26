@@ -9,6 +9,7 @@ import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.ts';
 import { appearanceLimits, verifyPhotoProjection } from '../../packages/web-model/src/verify-photo-projection.ts';
 import { readAcceptedDimensions, readVisibleFeatureFixture, visibleFeatureFixtureSchema } from './visible-feature-fixture.mjs';
 import { firstSurface, verifyRearGrips } from './visible-grip-proof.mjs';
+import { verifyRegionSources, verifyVisibleRegions } from './verify-visible-regions.mjs';
 
 export { readVisibleFeatureFixture, visibleFeatureFixtureSchema };
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -158,14 +159,17 @@ function roundedCabinet(scene, glb, native, source, fixture, measures) {
 }
 
 /** Check the final downloaded bytes against versioned independent observations. Network access is unnecessary. */
-export async function verifyVisibleFeatureProof({ scene, glb, native, source, fixture: candidate, accepted }) {
+export async function verifyVisibleFeatureProof({ scene, glb, native, source, sources, fixture: candidate, accepted }) {
   const fixture = visibleFeatureFixtureSchema.parse(candidate);
-  const sourceSha256 = sha(source);
+  source ??= sources?.get(fixture.sourceSha256);
+  const sourceSha256 = Buffer.isBuffer(source) && sha(source);
   if (sourceSha256 !== fixture.sourceSha256) throw Error('Байты эталонного изображения отличаются от зафиксированного источника.');
+  if (fixture.kind === 'multi-region') await verifyRegionSources(fixture, sources);
   verifyB3dParts(native, scene);
   verifyGlbParts(glb, scene);
   let proof;
-  if (fixture.kind === 'projection') proof = verifyPhotoProjection(glb, { ...fixture.projection, imageSha256: sourceSha256 }, source, scene);
+  if (fixture.kind === 'multi-region') proof = verifyVisibleRegions({ scene, glb, sources, fixture });
+  else if (fixture.kind === 'projection') proof = verifyPhotoProjection(glb, { ...fixture.projection, imageSha256: sourceSha256 }, source, scene);
   else if (fixture.kind === 'partition') proof = visiblePartition(scene, glb, fixture);
   else if (fixture.kind === 'seated-cabinet') proof = visibleSeat(scene, glb, source, fixture);
   else proof = roundedCabinet(scene, glb, native, source, fixture, accepted);

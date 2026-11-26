@@ -383,6 +383,86 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
     def photo_ok(photo):
         return photo.get("pass") is True and fraction(photo.get("silhouetteIoU"), .95, 1) and fraction(photo.get("boundaryFraction"), 0, .01)
 
+    def regions_ok(visible, declared, hashes):
+        regions = visible.get("regions")
+        fields = ("id", "sourceSha256", "required", "measurement")
+        if not (visible.get("kind") == "multi-region" and isinstance(declared, list) and isinstance(regions, list) and
+                len(declared) == len(regions) >= 2 and all(isinstance(region, dict) for region in [*declared, *regions]) and
+                all(set(stamp) == set(fields) and isinstance(stamp["id"], str) and stamp["id"] and
+                    hex_hash(stamp["sourceSha256"]) and stamp["sourceSha256"] in hashes and type(stamp["required"]) is bool and
+                    stamp["measurement"] in ("projection", "horizontal-line") for stamp in declared) and
+                len({stamp["id"] for stamp in declared}) == len(declared)):
+            return False
+        if ([{field: region.get(field) for field in fields} for region in regions] != declared or
+                any(type(region.get("required")) is not bool for region in regions) or
+                visible.get("sourceHashes") != list(dict.fromkeys(stamp["sourceSha256"] for stamp in declared))):
+            return False
+        required = [region for region in regions if region["required"]]
+        projected = [region for region in required if region["measurement"] == "projection"]
+        if not projected:
+            return False
+        for region in required:
+            if region.get("pass") is not True or not fraction(region.get("boundaryFraction"), 0, .01):
+                return False
+            points = region.get("heldOut") if region["measurement"] == "projection" else region.get("samples")
+            if not (isinstance(points, list) and len(points) >= (1 if region["measurement"] == "projection" else 2) and
+                    all(isinstance(point, dict) and fraction(point.get("boundaryFraction"), 0, .01) for point in points)):
+                return False
+            if region["measurement"] == "projection":
+                axes = region.get("axes")
+                if not (photo_ok(region) and isinstance(axes, list) and all(isinstance(mark, dict) and
+                        fraction(mark.get("boundaryFraction"), 0, .01) for mark in axes)):
+                    return False
+        return (photo_ok(visible) and visible["silhouetteIoU"] == min(region["silhouetteIoU"] for region in projected)
+                and visible["boundaryFraction"] == max(region["boundaryFraction"] for region in required))
+
+    def mullions_ok(case, physical, hashes):
+        def points_ok(points, count):
+            return isinstance(points, list) and len(points) == count and all(
+                isinstance(point, list) and len(point) == 2 and all(fraction(value, 0, 40000) for value in point)
+                for point in points)
+
+        features = [feature for feature in (case.get("expected") or {}).get("features", [])
+                    if feature.get("type") == "seams" and "sourceDatum" in feature]
+        visible = physical.get("visible") or {}
+        calibrated = [region for region in visible.get("regions", []) if "mullions" in region]
+        if len(calibrated) != len(features):
+            return False
+        for feature, region in zip(features, calibrated):
+            datum, digest, tolerance = feature.get("sourceDatum"), feature.get("datumSha256"), feature.get("tolerance")
+            fractions = feature.get("fractions")
+            fields = ("version", "sourceSha256", "frontQuad", "legacyQuad", "markersPx")
+            if not (isinstance(datum, dict) and set(datum) == set(fields) and type(datum["version"]) is int and
+                    datum["version"] == 1 and datum["sourceSha256"] in hashes and datum["sourceSha256"] == region.get("sourceSha256") and
+                    points_ok(datum["frontQuad"], 4) and points_ok(datum["legacyQuad"], 4) and points_ok(datum["markersPx"], 2) and
+                    isinstance(fractions, list) and len(fractions) == 2 and all(fraction(value, 0, 1) for value in fractions) and
+                    region.get("required") is True and region.get("measurement") == "projection" and
+                    hex_hash(digest) and fraction(tolerance, 1e-9, .02) and
+                    hashlib.sha256(json.dumps([datum[field] for field in fields], separators=(",", ":")).encode()).hexdigest() == digest):
+                return False
+            matching = [item.get("checked") for item in (physical.get("measured") or {}).get("checks", [])
+                        if item.get("label") == feature.get("label")]
+            if len(matching) != 1:
+                return False
+            values = []
+            for proof in (matching[0], region.get("mullions")):
+                if not (isinstance(proof, dict) and proof.get("pass") is True and proof.get("method") == "registered-mullions" and
+                        proof.get("sourceSha256") == datum["sourceSha256"] and proof.get("datumSha256") == digest and
+                        proof.get("tolerance") == tolerance and isinstance(proof.get("marks"), list) and len(proof["marks"]) == 2):
+                    return False
+                measured = []
+                for point, expected, mark in zip(datum["markersPx"], fractions, proof["marks"], strict=True):
+                    if not (isinstance(mark, dict) and mark.get("referencePx") == point and mark.get("expected") == expected and
+                            points_ok([mark.get("imagePx")], 1) and mark["imagePx"][1] == point[1] and
+                            fraction(mark.get("observed"), max(0, expected - tolerance), min(1, expected + tolerance)) and
+                            fraction(mark.get("legacyDirect"), 0, 1)):
+                        return False
+                    measured.append(mark["observed"])
+                values.append(measured)
+            if any(abs(scene - mesh) > .0001 for scene, mesh in zip(*values, strict=True)):
+                return False
+        return True
+
     check(manifest.get("version") == 1 and isinstance(expected, list) and len(expected) >= 13 and
           all(isinstance(c, dict) and isinstance(c.get("key"), str) and isinstance(c.get("files"), list) for c in expected) and
           len({c["key"] for c in expected}) == len(expected), "Invalid configured furniture corpus.")
@@ -494,11 +574,16 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
                       and [(line.get("axis"), line.get("cross")) for line in lines] == expected_lines
                       and all(line.get("pass") is True and fraction(line.get("boundaryFraction"), 0, .01) for line in lines),
                       f"Visible material bands do not match the source drawing for {key}.")
+        declared_regions = "visibleProofRegions" in case
+        check(not declared_regions or case.get("visibleProof"), f"Missing signed visible regions for {key}.")
         if case.get("visibleProof"):
             visible = physical.get("visible") or {}
             kind = visible.get("kind")
-            measures = (fraction(visible.get("maxHorizontal"), 0, .01) and fraction(visible.get("maxVertical"), 0, .01)
-                        if kind == "partition" else photo_ok(visible))
+            if kind == "multi-region" or declared_regions:
+                measures = regions_ok(visible, case.get("visibleProofRegions"), hashes)
+            else:
+                measures = (fraction(visible.get("maxHorizontal"), 0, .01) and fraction(visible.get("maxVertical"), 0, .01)
+                            if kind == "partition" else photo_ok(visible))
             if kind == "rounded-drawers":
                 measures = measures and (visible.get("grip") or {}).get("pass") is True
             if kind == "seated-cabinet":
@@ -507,6 +592,7 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
                   hex_hash(case.get("visibleProofSha256")) and visible.get("fixtureSha256") == case["visibleProofSha256"] and
                   visible.get("b3dSha256") == physical.get("b3dSha256") and visible.get("glbSha256") == physical.get("glbSha256"),
                   f"The independent visible-feature audit failed for {key}.")
+        check(mullions_ok(case, physical, hashes), f"The engineering and optical mullion datums differ for {key}.")
         artifacts = run.get("artifacts") or {}
         if case.get("nativeMaterials"):
             package = physical.get("materialPackage") or {}
