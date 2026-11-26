@@ -38,6 +38,16 @@ function blockModel() {
 }
 
 describe('точечная правка сохранённой мебели',()=>{
+  it('обрабатывает «измени только цвет всех фасадов ящиков» локально и сохраняет прочие детали',async()=>{
+    const fetch=blockModel(), current=cabinet(), before=snapshot(current);
+    const result=await send(current,before,'Измени только цвет всех фасадов ящиков на #e5d8c6.');
+    const after=snapshot(built(result)), ids=new Set(faces(before).map(part=>part.id));
+    expect(result).toMatchObject({execution:'local-parameters',preservedEnvelope:true});
+    expect(fetch).not.toHaveBeenCalled();
+    expect(after.panels.filter(part=>!ids.has(part.id))).toEqual(before.panels.filter(part=>!ids.has(part.id)));
+    expect(after.solids).toEqual(before.solids);
+    expect(faces(after).every(part=>after.materials.find(stock=>stock.id===part.materialId)?.color==='#e5d8c6')).toBe(true);
+  });
   it('собирает глубину с фасадом, затем меняет только цвет ручек, сохраняя присадку, высоту и архив',async()=>{
     const fetch=blockModel(), first=cabinet(), initial=snapshot(first), immutable=structuredClone(initial);
     const deep=await send(first,initial,'Сделай тумбу глубиной 400 мм');

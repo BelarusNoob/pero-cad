@@ -1,4 +1,5 @@
 import type { KitchenOverview } from './kitchen-layout.js';
+import { kitchenTallFrontInventory, matchesTallKitchenFrontStock, type KitchenTallFrontStock } from './kitchen-tall-front-stock.js';
 import type { RenderedKitchenField } from './kitchen-render-frontage.js';
 import type { Scene, ScenePanel, WebSpec } from './spec.js';
 
@@ -10,6 +11,7 @@ export type KitchenPhotoEvidence = {
   island: {runId:string;lengthInCooktops:number;cooktopFraction:number;screen?:boolean};
   stackRun: string;
   stackFromCorner?:number;
+  tallFrontStock?:KitchenTallFrontStock;
 };
 
 const bounds=(parts:readonly Pick<ScenePanel,'min'|'max'>[],axis:number)=>
@@ -18,11 +20,14 @@ const centre=(part:Pick<ScenePanel,'min'|'max'>,axis:number)=>(part.min[axis]+pa
 
 /** Close a complete photographic comparison with actual part and fixture geometry. */
 export function verifyMeasuredKitchen(scene:Scene,spec:WebSpec,overview:KitchenOverview,
-  evidence:Pick<KitchenPhotoEvidence,'lower'|'glazing'|'island'|'stackRun'|'stackFromCorner'>) {
+  evidence:Pick<KitchenPhotoEvidence,'lower'|'glazing'|'island'|'stackRun'|'stackFromCorner'|'tallFrontStock'>) {
   const plan=(id:string)=>overview.plans.find(row=>row.id===id);
   const low=plan(evidence.lower.runId),glass=plan(evidence.glazing.runId),island=plan(evidence.island.runId),tall=plan(evidence.stackRun);
   if(!low||!glass||!island||!tall||overview.plans.length!==4||low.kind!=='lower'||glass.kind!=='upper'||
     island.kind!=='island'||tall.kind!=='tall'||(low.yaw-tall.yaw)%180===0||(low.yaw-island.yaw)%180!==0)return;
+  const highFronts=evidence.tallFrontStock?kitchenTallFrontInventory(spec,scene):[];
+  if(evidence.tallFrontStock&&(!highFronts.length||
+    highFronts.some(front=>!matchesTallKitchenFrontStock(front,evidence.tallFrontStock!))))return;
   const indexes=new Map(spec.modules.map(module=>[module.id,module.kitchenRow?.id]));
   const row=(id:string)=>scene.panels.filter(part=>indexes.get(part.moduleId)===id);
   const bodies=(id:string)=>scene.solids?.filter(part=>indexes.get(part.moduleId)===id)??[];
@@ -103,5 +108,6 @@ export function verifyMeasuredKitchen(scene:Scene,spec:WebSpec,overview:KitchenO
     return reverse?1-actual:actual;
   });
   if(evidence.stackFromCorner!==undefined&&stackFractions.some(fraction=>Math.abs(fraction-evidence.stackFromCorner!)>.028))return;
-  return {fronts:count,panes:glazed.length,islandLength:Math.round(length),applianceGap:Math.round(gap),stackFractions};
+  return {fronts:count,panes:glazed.length,islandLength:Math.round(length),applianceGap:Math.round(gap),stackFractions,
+    ...(highFronts.length ? {veneeredFronts:highFronts.length} : {})};
 }

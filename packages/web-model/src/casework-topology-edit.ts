@@ -1,7 +1,8 @@
 import type { CaseworkFeatureAddress, CaseworkTopologyFeedback } from './casework-feedback.js';
 import { discardDisplacedProjectingPulls, observesPullOnFace } from './casework-pull-localization.js';
 import { isDeepStrictEqual } from 'node:util';
-import { fitFixedBand, fitScopedShoeBay, locateRoundFixture, photographDoorProfiles, type TopologyBox, type TopologyRaster } from './fast-appearance-topology.js';
+import { fitFixedBand, fitScopedShoeBay, hasUniqueFixedBank, locateRoundFixture, photographDoorProfiles, readFixedDoorPair,
+  type FixedDoorPair, type TopologyBox, type TopologyRaster } from './fast-appearance-topology.js';
 import type { FastPerception } from './fast-perception.js';
 import type { WebSpec } from './spec.js';
 
@@ -12,7 +13,7 @@ type Box = TopologyBox;
 type FrontChange = CaseworkTopologyFeedback['fronts'][number];
 export type CaseworkEditTargets = {
   fronts: {from:FrontChange['from'];to:FrontChange['to'];boxes:Box[];afterBoxes:Box[];count:number;
-    position?: FrontChange['position']; replaceOverhang?: true}[];
+    position?: FrontChange['position']; replaceOverhang?: true; requestedFrom?: FrontChange['from']; withHandles?: true}[];
   fixtures: {oldIds:string[];newIds:string[];boxes:Box[];count:number}[];
   pulls: Box[];
   shoe: {id:string;bbox:Box}[];
@@ -49,18 +50,32 @@ function frontArea(slots:Face[], change:FrontChange) {
 /** A completed change can already be present in a previous raster-derived layout. */
 function alreadyHasFronts(block:Block,change:FrontChange,previous:Face[]) {
   const matching=matchingFronts(block,change.to,change);
-  if(!matching.length||count(matching)!==(change.count??1))return false;
+  if(!matching.length)return false;
   if(change.to==='fixed'){
     if(previous.length)return false;
+    if(count(matching)!==(change.count??1))return !!change.count&&hasUniqueFixedBank(block,matching,change.count);
     const ordered=[...matching].sort((a,b)=>a.bbox[1]-b.bbox[1]);
     return ordered.slice(1).every((face,i)=>{
       const [l,t,r]=face.bbox,other=ordered[i].bbox, edge=Math.min(r,other[2])-Math.max(l,other[0]);
       return Math.abs(t-other[3])<=Math.max(6,(block.bbox[3]-block.bbox[1])*.018)&&edge>=.78*Math.max(r-l,other[2]-other[0]);
     });
   }
+  if(count(matching)!==(change.count??1))return false;
   if(change.from!=='open'||change.to!=='door'||change.position.y!=='top')return !previous.length&&matching.every(face=>face.basis===requestedRoleBasis);
   return previous.every(open=>matching.some(door=>open.bbox[1]>=door.bbox[3]-6&&
     Math.min(open.bbox[2],door.bbox[2])-Math.max(open.bbox[0],door.bbox[0])>=.77*(open.bbox[2]-open.bbox[0])));
+}
+
+function existingUpperPanel(block:Block,change:FrontChange) {
+  if(!change.replaceOverhang||change.from!=='open'||change.to!=='door'||change.position.y!=='top'||!change.position.x)return;
+  const candidates=matchingFronts(block,'fixed',change).filter(face=>{
+    const [,top,right,bottom]=face.bbox, height=bottom-top;
+    if (height>(block.bbox[3]-block.bbox[1])*.43) return false;
+    const next=block.faces.filter(other=>other.kind==='open'&&Math.abs(other.bbox[1]-bottom)<=Math.max(10,height*.12)&&
+      Math.min(right,other.bbox[2])-Math.max(face.bbox[0],other.bbox[0])>(right-face.bbox[0])*.76);
+    return next.length===1;
+  });
+  if(candidates.length===1&&(change.count===undefined||change.count===1))return candidates;
 }
 
 function withinAddress(box:Box, frame:Box, {position}:CaseworkFeatureAddress) {
@@ -131,20 +146,37 @@ function observedShoe(layout:FastPerception, block:Block, observation:FastPercep
 }
 
 export function applyScopedCaseworkTopology(base:FastPerception, demand:CaseworkTopologyFeedback, pulls:boolean, brief:string,
-  raster?:TopologyRaster, observation?:FastPerception): {layout:FastPerception;targets:CaseworkEditTargets}|{unresolved:string;addressed?:true} {
+  raster?:TopologyRaster, observation?:FastPerception, approvedPair?:FixedDoorPair):
+  {layout:FastPerception;targets:CaseworkEditTargets;confirmDoorPair?:FixedDoorPair}|{unresolved:string;addressed?:true} {
   const layout=structuredClone(base), [block]=layout.blocks;
   const targets:CaseworkEditTargets={fronts:[],fixtures:[],pulls:[],shoe:[]};
   const current=observation?.blocks[0];
   const allowedCounts=new Set<keyof NonNullable<FastPerception['confirmedCounts']>>();
+  const recordFrontCounts=(change:FrontChange)=>{
+    for(const value of [change.from,change.to]){
+      if(value==='drawer')allowedCounts.add('drawers');
+      if(value==='door')allowedCounts.add('doors');
+      if(value==='flap')allowedCounts.add('flaps');
+    }
+  };
   const pullAddress=pulls?demand.pullAddress:undefined;
   const chosen=pullAddress&&exactPullTargets(block,pullAddress);
   if(pullAddress&&!chosen)return {addressed:true,unresolved:'Выберите точную створку или ящик в редакторе. Сохранённая разметка не отделяет этот захват однозначно.'};
+  const lacksDoorLeaves=!block.faces.some(face=>face.kind==='door'||face.kind==='mirror');
+  const confirmDoorPair=pulls&&!pullAddress&&raster&&lacksDoorLeaves&&!demand.fronts.some(change=>change.from==='fixed'&&change.to==='door') ?
+    readFixedDoorPair(block,raster,brief):undefined;
+  const doorPair=approvedPair??confirmDoorPair;
   for(const change of demand.fronts){
-    const previous=matchingFronts(block,change.from,change),slots=frontArea(previous,change);
+    const previous=matchingFronts(block,change.from,change);
+    const oldPanel=!previous.length?existingUpperPanel(block,change):undefined;
+    const slots=frontArea(previous,change)??oldPanel;
     const approved=block.faces.filter(f=>f.kind===change.to&&f.basis===requestedRoleBasis&&atPosition(f.bbox,block.bbox,change.position));
     if(approved.length&&count(approved)===(change.count??1)&&(!slots || change.position.y==='top'&&
-      Math.min(...slots.map(f=>f.bbox[1]))>Math.min(...approved.map(f=>f.bbox[1]))+(block.bbox[3]-block.bbox[1])*.12))continue;
-    if(alreadyHasFronts(block,change,previous))continue;
+      Math.min(...slots.map(f=>f.bbox[1]))>Math.min(...approved.map(f=>f.bbox[1]))+(block.bbox[3]-block.bbox[1])*.12)||
+      alreadyHasFronts(block,change,previous)){
+      recordFrontCounts(change);
+      continue;
+    }
     if(!slots){
       return {unresolved:'Не удалось однозначно привязать замену фасадов к существующему отсеку.'};
     }
@@ -156,19 +188,32 @@ export function applyScopedCaseworkTopology(base:FastPerception, demand:Casework
       if(change.to==='door') face.finish=counterpart?.finish??block.faces.find(item=>item.kind==='door'&&item!==face&&item.finish)?.finish??face.finish;
     }
     if(raster&&change.to==='fixed')fitFixedBand(slots,raster);
-    for(const value of [change.from,change.to]){
-      if(value==='drawer')allowedCounts.add('drawers');
-      if(value==='door')allowedCounts.add('doors');
-      if(value==='flap')allowedCounts.add('flaps');
-    }
-    targets.fronts.push({from:change.from,to:change.to,boxes,afterBoxes:slots.map(f=>f.bbox),count:count(slots),
+    recordFrontCounts(change);
+    targets.fronts.push({from:oldPanel?'fixed':change.from,to:change.to,boxes,afterBoxes:slots.map(f=>f.bbox),count:count(slots),
+      ...(oldPanel&&{requestedFrom:change.from}),
       ...((change.position.x||change.position.y)&&{position:change.position}),...(change.replaceOverhang&&{replaceOverhang:true})});
+  }
+  if(doorPair){
+    const matched=doorPair.map(({bbox})=>block.faces.filter(face=>face.kind==='fixed'&&(face.count??1)===1&&same(face.bbox,bbox)));
+    if(matched.some(group=>group.length!==1)||matched[0][0]===matched[1][0])
+      return {addressed:true,unresolved:'Сохранённые полотна больше не совпадают с подтверждённой парой. Уточните две детали с ручками.'};
+    matched.forEach(([face],index)=>{
+      face.kind='door';face.basis=requestedRoleBasis;
+      face.pull={kind:'bar',form:'projecting',sameFinish:true,bbox:doorPair[index].pull,evidence:'visual',
+        basis:'Отдельный накладной профиль с видимой гранью и тенью у общего стыка.'};
+    });
+    const boxes=doorPair.map(item=>item.bbox);
+    targets.fronts.push({from:'fixed',to:'door',boxes,afterBoxes:boxes,count:2,withHandles:true});
+    allowedCounts.add('doors');
   }
   for(const change of demand.fixtures){
     const replaced=layout.accessories.filter(a=>a.parentId===block.id&&a.kind===change.from&&atPosition(a.bbox,block.bbox,change.position));
     if(!replaced.length){
       const approved=layout.accessories.filter(a=>a.parentId===block.id&&a.kind==='light'&&a.fixture==='round-flush'&&atPosition(a.bbox,block.bbox,change.position));
-      if(approved.length&&(change.count===undefined||approved.length===change.count))continue;
+      if(approved.length&&(change.count===undefined||approved.length===change.count)){
+        allowedCounts.add('hooks');
+        continue;
+      }
     }
     if(!replaced.length||change.count!==undefined&&count(replaced)!==change.count||replaced.some(part=>(part.count??1)!==1))
       return {unresolved:'Для встроенных светильников нужны отдельные места в существующей нише. Не удалось сопоставить все прежние крепления.'};
@@ -251,5 +296,5 @@ export function applyScopedCaseworkTopology(base:FastPerception, demand:Casework
     for(const kind of allowedCounts)confirmed[kind]=counts[kind];
     layout.confirmedCounts=confirmed;
   }
-  return {layout,targets};
+  return {layout,targets,...(!approvedPair&&confirmDoorPair&&{confirmDoorPair})};
 }

@@ -1,18 +1,19 @@
-import { checkpointKey, kitchenRevisionEvidence, needsCaseworkSource, requestedKitchenEvidenceRevision,
+import { approvesCaseworkDoorPair, checkpointKey, kitchenRevisionEvidence, needsCaseworkSource, requestedKitchenEvidenceRevision,
   webSpecSchema, withProviderReceipts, withTurnCheckpoints } from '@bazis/web-model';
 import type {ArtifactReview, WebTurnResult, WebStage} from '@bazis/web-model';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { ActivityFeed } from './activity.js';
+import { verifyReleaseOriginal } from './release-original-proof.js';
 import type { WebStore } from './storage.js';
 import { LEGACY_GLM_MODEL } from './types.js';
-import type { Estimate, Job, Outcome, WebActivity, WebRuntime, WebSpec } from './types.js';
+import type { Estimate, Job, Outcome, ReviewAttachment, WebActivity, WebRuntime, WebSpec } from './types.js';
 
 const SAFE_ERROR_CODES = new Set([
   'NEEDS_CONFIGURATION', 'PROVIDER_AUTH', 'PROVIDER_RATE_LIMIT', 'PROVIDER_UNAVAILABLE',
   'PROVIDER_TIMEOUT', 'PROVIDER_ERROR', 'PROVIDER_OUTPUT_LIMIT', 'PROVIDER_CONTEXT_LIMIT', 'MODEL_INVALID', 'MODEL_UNAVAILABLE', 'MATERIAL_INVALID',
-  'PROVIDER_MODEL_MISMATCH', 'RECEIPT_UNAVAILABLE',
+  'PROVIDER_MODEL_MISMATCH', 'RECEIPT_UNAVAILABLE', 'RELEASE_VERIFICATION_FAILED',
 ]);
 
 function safeError(error: unknown, fallback: string): string {
@@ -54,6 +55,8 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       return { status: 'failed', error: 'Обработка несколько раз прервалась. Повторите запрос.' };
     }
     const request = job.request;
+    const releaseVerification = request.kind==='chat' ? request.releaseVerification : undefined;
+    let releaseImages: readonly ReviewAttachment[] = [];
     let spec: WebSpec;
     let text: string;
     let savedEstimate: Estimate | undefined;
@@ -94,16 +97,26 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       } else {
         const decision = request.dimensionReview;
         if (decision?.action === 'decline') return { status: 'clarify', text: 'Напишите поправку к размерам или приложите новый эскиз.', execution: 'local-parameters' };
-        const review = await store.dimensionReviewContext(job);
-        const construction = !decision && needsCaseworkSource(request.text) ? await store.currentCaseworkSource(job) : undefined;
-        const [images, history, base, checkpoints] = await Promise.all([
-          imageDirectory ? store.images(job, imageDirectory, review, construction) : [],
+        const [review, history, base, storedCheckpoints] = await Promise.all([
+          store.dimensionReviewContext(job),
           store.history(job),
           store.currentRevision(job),
           store.checkpoints(job),
         ]);
+        const checkpointPrefix = releaseVerification===undefined ? undefined :
+          `release-original:${request.retryGeneration}:${releaseVerification}:`;
+        const checkpoints = checkpointPrefix === undefined ? storedCheckpoints : {
+          values: new Map([...storedCheckpoints.values].flatMap(([key,value])=>key.startsWith(checkpointPrefix) ?
+            [[key.slice(checkpointPrefix.length),value] as const] : [])),
+          save: (key:string,value:unknown)=>storedCheckpoints.save(checkpointPrefix+key,value),
+        };
+        const sessionId = checkpointPrefix === undefined ? job.project_id : `${job.id}-${request.retryGeneration}`;
         const current = base?.spec ?? null;
         const pending = !decision && base ? await store.pendingEdit(job, base.id) : undefined;
+        const continuation=pending?.caseworkDoorPair&&approvesCaseworkDoorPair(request.text);
+        const construction=!decision&&(needsCaseworkSource(request.text)||continuation)?await store.currentCaseworkSource(job):undefined;
+        const images=imageDirectory?await store.images(job,imageDirectory,review,construction):[];
+        if (releaseVerification!==undefined) releaseImages=images;
         const requestedRevision = decision ? undefined : requestedKitchenEvidenceRevision(request.text, history);
         const reference = requestedRevision === undefined ? null : await store.publishedReference(job, requestedRevision);
         if (requestedRevision !== undefined && !reference) {
@@ -126,7 +139,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
             if (receipt.status === 'completed' && receipt.stage) completed.add(receipt.stage);
             return store.writeProviderReceipt(job, receipt);
           }, () => runtime.plan({
-            text: textForPlanner, current, images, history, sessionId: job.project_id,
+            text: textForPlanner, current, images, history, sessionId,
             previousScene: base?.scene, pendingEdit: pending,
             ...(construction && {caseworkSource:construction.input}),
             modelId: request.modelId ?? LEGACY_GLM_MODEL.id,
@@ -147,7 +160,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
             request.modelId, textForPlanner, decision, images.map(image => image.contentHash));
           const prepared = checkpoints.values.get(planKey) as (Extract<WebTurnResult,{kind:'propose'}> & {review?:ArtifactReview}) | undefined;
           let plan: WebTurnResult;
-          const resuming = job.attempts > 1 || !!request.retryGeneration;
+          const resuming = job.attempts > 1 || (releaseVerification===undefined && !!request.retryGeneration);
           if (resuming && prepared?.kind === 'propose' && webSpecSchema.safeParse(prepared.spec).success) {
             emit({stage:'validation', title:'Восстановил проверенную конструкцию, продолжаю сборку'});
             plan = prepared;
@@ -164,6 +177,9 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
             }
           }
           execution = decision && !providerCalled ? 'local-parameters' : plan.execution;
+          if (releaseVerification!==undefined && plan.kind!=='propose')
+            return failure(undefined, 'Редакция не сохранена. Для независимой проверки нужна собранная модель.',
+              'RELEASE_VERIFICATION_FAILED');
           if (plan.kind === 'clarify') return { status: 'clarify', text: plan.text, execution,
             pendingEdit:plan.pendingEdit, pendingEditBase:plan.pendingEdit ? base?.id : undefined,
             dimensionPrompt:plan.dimensionPrompt,
@@ -189,7 +205,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
                 [source.layout.visualImage,...(source.views??[]).flatMap(view=>view.image?[view.image]:[])]) : undefined;
               return withTurnCheckpoints(checkpoints,()=>withProviderReceipts(receipt=>store.writeProviderReceipt(job,receipt),()=>
                 inspect({text:review?.brief??textForPlanner,current:null,history,images,
-                  modelId:request.modelId,sessionId:job.project_id,onActivity:emit},{...initial,spec},product.scene,product.glb,{
+                  modelId:request.modelId,sessionId,onActivity:emit},{...initial,spec},product.scene,product.glb,{
                   approved:decision?.action==='confirm'||wasRepaired,alreadyReviewed:completed.has('review'),sourcePixels,
                 })));
             };
@@ -225,7 +241,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         completed.add('review');
       }
       completed.add('compile');
-      await checkpointVerified?.();
+      if (releaseVerification===undefined) await checkpointVerified?.();
       emit({
         stage: 'compile', title: 'Детали и 3D-модель готовы', updateKey: 'worker-compile',
         detail: `Количество деталей — ${compiled.estimate.partCount}`,
@@ -233,16 +249,31 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
     } catch (error) {
       return failure(error, 'Не удалось собрать 3D из сохранённой конструкции.', 'COMPILE_FAILED');
     }
+    let b3d:Buffer;
     try {
       emit({ stage: 'export', title: 'Собираю нативный файл БАЗИСа' });
-      const b3d = await runtime.exportB3d(compiled.scene);
+      b3d = await runtime.exportB3d(compiled.scene);
       emit({ stage: 'export', title: 'Файл БАЗИСа прочитан и проверен' });
-      return { status: 'ready', text, execution, caseworkSource, dimensionParentId, artifactReview,
-        artifact: { spec, ...compiled, estimate: savedEstimate ?? compiled.estimate, b3d } };
     } catch {
       console.error('Сбой экспорта B3D:', job.id);
       return failure(undefined, 'Не удалось собрать файл БАЗИСа для этой редакции.', 'EXPORT_FAILED');
     }
+    if (request.kind==='chat' && releaseVerification!==undefined) {
+      completed.add('export');
+      emit({stage:'review',title:'Проверяю готовую редакцию по исходному заданию'});
+      try {
+        if (!await store.hasReleaseGlmReceipt(job)) return failure(undefined,
+          'Редакция не сохранена. Для этой попытки нет подтверждённой обработки исходного задания моделью GLM.',
+          'RELEASE_VERIFICATION_FAILED');
+        await verifyReleaseOriginal({...job,request},releaseVerification,{...compiled,b3d},releaseImages);
+      } catch (error) {
+        return failure(error,'Редакция не сохранена. Не удалось выполнить независимую проверку.',
+          'RELEASE_VERIFICATION_FAILED');
+      }
+      emit({stage:'review',title:'Исходное задание и готовая редакция сверены'});
+    }
+    return { status: 'ready', text, execution, caseworkSource, dimensionParentId, artifactReview,
+      artifact: { spec, ...compiled, estimate: savedEstimate ?? compiled.estimate, b3d } };
   }
 
   async function drain() {

@@ -1,9 +1,31 @@
 import type { KitchenOverview } from './kitchen-layout.js';
 import { signedShowcaseLighting } from './kitchen-requirements.js';
+import { matchesTallKitchenFrontStock, type kitchenTallFrontInventory, type KitchenTallFrontStock } from './kitchen-tall-front-stock.js';
 import type { SourceNote } from './reference-context.js';
 import type { Scene, WebSpec } from './spec.js';
 
 type Check = {runId:string;scope:'row'|'placement';instruction:string};
+
+export function isConfirmedTallStockReminder(check:Check, fronts:ReturnType<typeof kitchenTallFrontInventory>,
+  expected?:KitchenTallFrontStock) {
+  if (check.scope !== 'row' || !expected) return false;
+  const text = check.instruction.normalize('NFKC').toLowerCase().replaceAll('ё','е');
+  const substitution = /(?:перевести|заменить)[^.;]*?\s+на\s+([^.;]+)/u.exec(text);
+  if (!substitution && /перевести|заменить/u.test(text)) return false;
+  const requestedStock = substitution?.[1] ?? text;
+  if (!/фасад|створк|двер/u.test(text) || !/пенал|высок\p{L}*\s+шкаф/u.test(text) ||
+      !/двух?сторонн|с\s+(?:обеих|двух)\s+сторон/u.test(requestedStock) ||
+      !/шпон/u.test(requestedStock) || !/дуб/u.test(requestedStock) ||
+      /лдсп|фанер|экошпон|односторонн/u.test(requestedStock) ||
+      !/сохран|остав|перевести|заменить|вернуть|использовать/u.test(text)) return false;
+  if (/[;!?]|ширин|высот|глубин|толщин|числ|количеств|ритм|шов|зазор|располож|положени|смещ|перенос|разворот|сдвин|угол|ни[шщ]|техник|ручк|петел|проем|стекл|добав|убра|вырез|друг\p{L}*\s+(?:цвет|пород)|темнее|светлее|тониров|по\s+ral|артикул/u.test(text))
+    return false;
+  // Refuse a compound instruction or a different target stock.
+  if (/\s(?:а\s+также|затем|и\s+(?:проверь|исправ|измен|перекрас|усиль|ослаб|выравн))\p{L}*/u.test(text) ||
+      /\bfront-(?!oak-pale-19\b|oak-veneer-19\b|oak-veneered-mdf-19-sketch\b)[a-z\d-]+\b/u.test(text)) return false;
+  const row = fronts.filter(front=>front.rowId===check.runId);
+  return row.length > 0 && row.every(front=>matchesTallKitchenFrontStock(front,expected));
+}
 
 /** A reminder to retain confirmed stock only counts as a problem when the manufactured parts disagree. */
 export function isConfirmedShowcaseReminder(check:Check,overview:KitchenOverview,spec:WebSpec,scene:Scene,

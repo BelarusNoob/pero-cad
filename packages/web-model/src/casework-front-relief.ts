@@ -29,13 +29,18 @@ export const profiledFrontPartsSchema = frontObservation.partial();
 export type ProfiledFront = z.infer<typeof profiledFrontSchema>;
 const point = z.tuple([z.number(), z.number()]);
 export const facadeQuadSchema = z.tuple([point, point, point, point]);
+const sourceCoordinate = z.number().int().min(0).max(1000);
+const sourceFaceBox = z.tuple([sourceCoordinate, sourceCoordinate, sourceCoordinate, sourceCoordinate])
+  .refine(([left,top,right,bottom])=>left<right&&top<bottom);
 export const locatedProfiledFrontSchema = z.object({
   image: z.number().int().positive(),
   regions: z.array(z.tuple([z.number().int(), z.number().int(), z.number().int(), z.number().int()])).min(1).max(3),
   features: profiledFrontSchema,
   facadeQuad: facadeQuadSchema.optional(),
+  targetFaces: z.array(sourceFaceBox).min(1).max(12).optional(),
   ringEvidence: z.enum(['visual-reading', 'rectified-image', 'brief']).optional(),
 }).strict();
+export type LocatedProfiledFront = z.infer<typeof locatedProfiledFrontSchema>;
 
 export const decorativeFacadeRequested = (text: string) => text.split(/[.;!?\n]/u).some(line =>
   /фрез[еи]р|резн\p{L}*\s+(?:фасад|фронт)|\b(?:milled|routed|carved)\s+(?:front|facade)/iu.test(line) &&

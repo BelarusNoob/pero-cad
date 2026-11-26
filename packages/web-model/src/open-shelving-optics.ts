@@ -79,8 +79,8 @@ async function photographedLines(photo:Raster) {
   return lines;
 }
 
-function fittedFamilies(lines:readonly Line[]): Family[] {
-  const strong=[...lines].filter(line=>span(line)>=.42).sort((a,b)=>span(b)-span(a));
+function fittedFamilies(lines:readonly Line[],minimumSpan=.42): Family[] {
+  const strong=[...lines].filter(line=>span(line)>=minimumSpan).sort((a,b)=>span(b)-span(a));
   const unique: Line[]=[];
   for(const line of strong){
     if(!unique.some(other=>Math.abs(other.at-line.at)<.012 && Math.abs(other.slope-line.slope)<.019))unique.push(line);
@@ -184,6 +184,9 @@ function bestEdge(edges:readonly Edge[],lo:number,hi:number,polarity?:number) {
     .sort((a,b)=>b.confidence-a.confidence)[0];
 }
 
+type Rails=NonNullable<ReturnType<typeof locatedRails>>;
+const atAlong=(line:Pick<Line,'at'|'slope'>,along:number)=>line.at+(along-.5)*line.slope;
+
 function locatedRails(photo:Raster,horizontal:Family,rows:number) {
   const sample=sampler(photo);
   const edges=edgeScan(sample,1,-.205,1.245,[.075,.925],horizontal,.003,.44);
@@ -210,13 +213,24 @@ function locatedRails(photo:Raster,horizontal:Family,rows:number) {
   return {inner,topInside:topInside.at,topOutside:topOutside.at,bottomInside:bottomInside.at,bottomOutside:bottomOutside.at,score};
 }
 
+function railEnds(rowEdges:readonly Line[],horizontal:Family,left:boolean,marks:readonly number[]) {
+  return marks.flatMap(y=>{
+    const members=rowEdges.filter(line=>Math.abs(line.at-y)<.013&&
+      Math.abs(line.slope-projectiveSlope(horizontal,line.at))<.017&&span(line)>.47);
+    return members.flatMap(line=>{
+      const u=left?line.low:line.high;
+      return [{y:atAlong(line,u),u}];
+    });
+  });
+}
+
 function sideLine(
   lines:readonly Line[], rowEdges:readonly Line[], horizontal:Family, side:'left'|'right', marks:readonly number[],
+  projectedEnds:boolean,
 ) {
   const left=side==='left';
-  // An actual front side terminates all structural rows. A rear edge or a
-  // neighbouring piece can match the guide, but cannot bound those rows.
-  const ends=marks.flatMap(y=>{
+  // A real front side bounds the panel ends at their own image coordinates.
+  const ends=projectedEnds?railEnds(rowEdges,horizontal,left,marks):marks.flatMap(y=>{
     const members=rowEdges.filter(line=>Math.abs(line.at-y)<.013&&
       Math.abs(line.slope-projectiveSlope(horizontal,line.at))<.017&&span(line)>.47);
     return members.length?[{y,u:Math[left?'min':'max'](...members.map(line=>left?line.low:line.high))}]:[];
@@ -230,6 +244,58 @@ function sideLine(
       const error=median(errors);
       return {line,score:error+Math.max(0,centre-.081)*2-.008*Math.min(span(line),1)};
     }).sort((a,b)=>a.score-b.score)[0]?.line;
+}
+
+function projectiveSides(photo:Raster,lines:[Line[],Line[]],horizontal:Family,rails:Rails,marks:readonly number[]) {
+  const verticals=lines[0].filter(line=>{
+    const v=(line.low+line.high)/2, x=atAlong(line,v);
+    return line.at>.20&&line.at<.93 &&
+      v>atAlong({at:rails.topInside,slope:projectiveSlope(horizontal,rails.topInside)},x)+.025 &&
+      v<atAlong({at:rails.bottomInside,slope:projectiveSlope(horizontal,rails.bottomInside)},x)-.025;
+  });
+  const families=fittedFamilies(verticals,.17);
+  const sample=sampler(photo);
+  const top=lineAt(horizontal,rails.topOutside), bottom=lineAt(horizontal,rails.bottomOutside);
+  function candidates(vertical:Family,left:boolean) {
+    const ends=railEnds(lines[1],horizontal,left,marks);
+    if(ends.length<2)return [];
+    const sign=left?1:-1, near=left?0:1;
+    const rims=[];
+    for(let i=-100;i<=100;i++){
+      const at=near+i*.002, slope=projectiveSlope(vertical,at);
+      const side=lineAt(vertical,at),low=intersection(side,top)[1],high=intersection(side,bottom)[1];
+      if(!(high-low>.42&&low<.35&&high>.57))continue;
+      const offsets=ends.map(pin=>sign*(pin.u-atAlong({at,slope},pin.y)));
+      const central=median(offsets);
+      if(central<-.018||central>.115)continue;
+      const fit=median(offsets.map(d=>d<-.016?2*(-d-.016):Math.abs(d-.024)));
+      if(fit>.075)continue;
+      const strength=[0,0], struck=[0,0], sections=[[0,0],[0,0]];
+      for(let j=0;j<54;j++){
+        const y=low+(high-low)*(.08+.84*(j+.5)/54),x=atAlong({at,slope},y);
+        const a=sample(x-.0028,y),b=sample(x+.0028,y);
+        if(a===undefined||b===undefined||Math.abs(b-a)<3)continue;
+        const polarity=b>a?1:0;
+        strength[polarity]+=Math.min(28,Math.abs(b-a));
+        struck[polarity]++;
+        sections[j<27?0:1][polarity]++;
+      }
+      const index=strength[0]>strength[1]?0:1;
+      if(struck[index]<25||sections.some(count=>count[index]<9))continue;
+      const visible=strength[index]*struck[index]/(54*54);
+      const score=visible-60*fit-80*Math.max(0,central-.062);
+      rims.push({line:{at,slope,low,high},score,fit,visible});
+    }
+    return rims.filter(rim=>rim.visible>2.4).sort((a,b)=>b.score-a.score).slice(0,5);
+  }
+  const choices=families.slice(0,5).flatMap(vertical=>{
+    const left=candidates(vertical,true),right=candidates(vertical,false);
+    return left.flatMap(a=>right.flatMap(b=>{
+      if(b.line.at-a.line.at<.60)return [];
+      return [{left:a.line,right:b.line,score:a.score+b.score}];
+    }));
+  });
+  return choices.sort((a,b)=>b.score-a.score)[0];
 }
 
 function floorAtSide(photo:Raster,horizontal:Family,rails:NonNullable<ReturnType<typeof locatedRails>>,side:Line,sign:1|-1) {
@@ -261,20 +327,23 @@ function refineSideLine(photo:Raster,side:Line,top:number,bottom:number):Line {
   return best?.line??side;
 }
 
-async function photographedFrame(image:Buffer,guide:PhotoQuad,rows:number) {
+async function photographedFrame(image:Buffer,guide:PhotoQuad,rows:number,projectedEnds:boolean) {
   const photo=await samplePhoto(image,guide), lines=await photographedLines(photo);
   const frames=fittedFamilies(lines[1]).flatMap(horizontal=>{
     const rails=locatedRails(photo,horizontal,rows);
     if(!rails)return [];
     const marks=[rails.topInside,...rails.inner.flatMap(band=>[band.low,band.high]),rails.bottomInside];
-    const left=sideLine(lines[0],lines[1],horizontal,'left',marks), right=sideLine(lines[0],lines[1],horizontal,'right',marks);
-    return left&&right&&right.at-left.at>=.6?[{horizontal,rails,left,right}]:[];
+    const projective=projectedEnds&&projectiveSides(photo,lines,horizontal,rails,marks);
+    if(projective)return [{horizontal,rails,left:projective.left,right:projective.right,projective:true}];
+    const left=sideLine(lines[0],lines[1],horizontal,'left',marks,projectedEnds),
+      right=sideLine(lines[0],lines[1],horizontal,'right',marks,projectedEnds);
+    return left&&right&&right.at-left.at>=.6?[{horizontal,rails,left,right,projective:false}]:[];
   }).sort((a,b)=>b.rails.score-a.rails.score);
   const best=frames[0];
   if(!best)return;
   const {horizontal,rails,left:foundLeft,right:foundRight}=best;
-  const left=refineSideLine(photo,foundLeft,rails.topOutside,rails.bottomOutside),
-    right=refineSideLine(photo,foundRight,rails.topOutside,rails.bottomOutside);
+  const left=best.projective?foundLeft:refineSideLine(photo,foundLeft,rails.topOutside,rails.bottomOutside),
+    right=best.projective?foundRight:refineSideLine(photo,foundRight,rails.topOutside,rails.bottomOutside);
   const project=sourceProjection(photo.quad);
   const x=(line:Line)=>({at:line.at-.5*line.slope,slope:line.slope});
   const l=floorAtSide(photo,horizontal,rails,left,1), r=floorAtSide(photo,horizontal,rails,right,-1);
@@ -422,8 +491,8 @@ function supportedDividers(grid:OpenShelving, candidates:readonly Strip[][], sid
   return selections;
 }
 
-async function measureShelfPlane(image:Buffer,guide:PhotoQuad,grid:OpenShelving) {
-  const frame=await photographedFrame(image,guide,grid.rows.length);
+async function measureShelfPlane(image:Buffer,guide:PhotoQuad,grid:OpenShelving,projectedEnds:boolean) {
+  const frame=await photographedFrame(image,guide,grid.rows.length,projectedEnds);
   if(!frame)return;
   const {photo,quad,rails}=frame, toImage=sourceProjection(photo.quad), toPlane=rectifyPhotoQuad(quad);
   if(!toPlane)return;
@@ -461,16 +530,27 @@ async function measureShelfPlane(image:Buffer,guide:PhotoQuad,grid:OpenShelving)
     })),
   });
   if(!updated.success)return;
-  return {grid:updated.data,quad:quad.map(([x,y]):Point=>[x/photo.width*1000,y/photo.height*1000]) as PhotoQuad};
+  return {grid:updated.data,quad:quad.map(([x,y]):Point=>[x/photo.width*1000,y/photo.height*1000]) as PhotoQuad,
+    evidence:{measuredSides,dividerRows:selections.filter(value=>value?.length).length,dividers:dividers.length}};
 }
 
 /** Verify structural leading edges inside the located front plane before replacing the corresponding visual estimates. */
 export async function refineOpenShelfPhoto(image:Buffer,guide:PhotoQuad,grid:OpenShelving) {
-  const first=await measureShelfPlane(image,guide,grid);
-  if(!first)return;
-  // A very oblique guide may start on the rear edge of a side wall. Once
-  // the front is isolated, measure its rails again inside that one plane.
-  const lateralShift=Math.max(...first.quad.map(([x],i)=>Math.abs(x-guide[i][0])));
-  if(lateralShift>=90)return await measureShelfPlane(image,first.quad,grid)??first;
-  return first;
+  async function read(projectedEnds:boolean) {
+    const first=await measureShelfPlane(image,guide,grid,projectedEnds);
+    if(!first)return;
+    // A very oblique guide can describe a visible rear wall. Re-read the
+    // structural rails in the recovered front plane in that case.
+    const lateralShift=Math.max(...first.quad.map(([x],i)=>Math.abs(x-guide[i][0])));
+    if(lateralShift>=90)return await measureShelfPlane(image,first.quad,grid,projectedEnds)??first;
+    return first;
+  }
+  const primary=await read(false);
+  const expectedRows=grid.rows.filter(row=>row.dividers.length).length;
+  if(primary?.evidence.measuredSides&&primary.evidence.dividerRows>=expectedRows)return primary;
+  const alternative=await read(true);
+  if(!primary)return alternative;
+  if(alternative?.evidence.measuredSides&&(
+    !primary.evidence.measuredSides || alternative.evidence.dividerRows>primary.evidence.dividerRows))return alternative;
+  return primary;
 }

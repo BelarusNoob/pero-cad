@@ -16,6 +16,21 @@ const pluralProducts = /(?<!\p{L})(?:два|две|оба|обе|все|неск
 const sideReply = /^\s*(?:(?:возьми|выбери|нужен|нужна)\s+)?((?:лев|прав)(?:ый|ая|ое|ую|ого|ой)|слева|справа)(?:\s+(?:издели|корпус|тумб|консол|шкаф|пенал|комод)\p{L}*)?[.!\s]*$/iu;
 const horizontalCentre = (box:Box) => (box[0]+box[2])/2;
 
+const boxArea = ([left,top,right,bottom]:Box) => (right-left)*(bottom-top);
+const intersection = (a:Box,b:Box) => Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[0])) *
+  Math.max(0,Math.min(a[3],b[3])-Math.max(a[1],b[1]));
+
+/** A close-up of matching fronts cannot remove a separate door, fixed panel or opening. */
+export function hasOtherFrontFields(block:Block, family:'door'|'drawer') {
+  const moving=block.faces.filter(face=>face.kind===family);
+  return block.faces.some(face=>{
+    if(face.kind===family)return false;
+    if(face.kind!=='fixed')return true;
+    const area=boxArea(face.bbox);
+    return moving.length>0 && area>boxArea(block.bbox)*.08 && moving.every(other=>intersection(face.bbox,other.bbox)<area*.2);
+  });
+}
+
 function observedFacades(block:Block) {
   return block.faces.filter(face=>{
     if(face.kind!=='door'&&face.kind!=='drawer')return false;

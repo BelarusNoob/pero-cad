@@ -240,7 +240,9 @@ export async function exerciseReference(page,config,fixture,entry,{existing}={})
     for(const [i,image] of original.images.entries())assert.equal(hashBytes(await(await get(page,config.base,image.url)).body()),fixture.files[i].sha256);
   }
   let result=await turn(page,config,id,existing?{button:'Повторить отправку',retry:existing.turnId}:{text:fixture.prompt,files:f},entry,fixture.files);
-  const corrections=[...(fixture.corrections??[])], clarified=[...(fixture.replies??[])], refinements=fixture.refinements??[];
+  if(existing&&!result.rev)throw Error('The approved original did not publish a revision. '+(result.reply?.text??''));
+  const corrections=existing?[]:[...(fixture.corrections??[])], clarified=existing?[]:[...(fixture.replies??[])],
+    refinements=existing?[]:(fixture.refinements??[]);
   let nextRefinement=0, priorToRefinement;
   let first;const history=[];
   while(entry.turns.length<=3){

@@ -4,7 +4,8 @@ import { explicitEnvelope, type Envelope } from './dimensions.js';
 import { reconcileInteriorBoards, repeatedOpeningAxis, requestsSharedInterior } from './interior-observations.js';
 import { declaredCatalogStock, descriptiveSheetPreview, photoMaterialSchedule, printedSheetStock } from './fast-stock.js';
 import { verifyCaseworkConstruction } from './casework-construction-check.js';
-import { buildProfiledCabinet, profiledRunnerCount, scheduledWallHangers } from './casework-profile-construction.js';
+import { buildProfiledCabinet, profiledDrawerStock, profiledRunnerCount, scheduledWallHangers } from './casework-profile-construction.js';
+import { applyCaseworkFacadeProfile } from './casework-profile-overlay.js';
 import { photographedCornerBands } from './fast-appearance-corners.js';
 import { locateRearGripRows } from './drawer-photo-datums.js';
 import { authoredFacadeFinishes } from './fast-appearance-materials.js';
@@ -1453,7 +1454,7 @@ export function compileFastCasework(input: CaseworkInput): CaseworkResult {
   return solveCasework(input);
 }
 
-function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, number>): CaseworkResult {
+function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, number>, overlayProfile=false): CaseworkResult {
   const notes = input.notes ?? [], assumptions = new Set<string>();
   const annotation = fastPerceptionSchema.parse(input.layout);
   const photo = annotation.sources.some(source => source.image === annotation.visualImage && source.role === 'appearance');
@@ -1590,6 +1591,11 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
         placement:owner.placement,measured:owner.measured})));
       scene = compileScene(spec);
     }
+    if(overlayProfile){
+      const [body]=bodies,[owner]=targets,details=body.visual.profiledFront!;
+      ({spec,scene}=applyCaseworkFacadeProfile({spec,scene,body,ownerIds:owner.blockIds,bodyBox:body.visual.bbox,
+        details,authored:printed.join('\n'),wall:body.mounting?.support==='wall',assumptions}));
+    }
     const stock: FastStockProof = { front: order.frontMaterial, board: order.boardMaterial, back: order.backMaterial,
       exterior: verifiedExterior, exteriorUnspecified: exteriorMaterial !== undefined && exteriorMaterial !== board && !verifiedExterior,
       specialFronts: new Map(spec.panels.filter(part => (part.role === 'front' || part.role === 'drawer-front') &&
@@ -1671,7 +1677,7 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
         reports.push(target.name + ' — глубина корпуса ' + round(target.depth) + ' мм. Полная глубина с фурнитурой ' + round(actual[2]) + ' мм.');
       }
     }
-    if (padding.size) return solveCasework(input, padding);
+    if (padding.size) return solveCasework(input, padding, overlayProfile);
     reports.push(...verifyCaseworkConstruction(layout,input.brief,spec,scene,bodies[0]?.mounting?.support==='wall'));
     return { spec, text: [text, ...reports].join('\n'), checks, unresolved };
   }
@@ -1687,13 +1693,16 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
     }]});
     return finalize(envelope,compileScene(envelope),body.name,[{...body,blockIds:[body.id]}]);
   }
-  if (profile) {
+  if (profile && !overlayProfile) {
     const [body] = bodies;
+    const moving=profile.kind==='drawers'?'drawer':'door';
+    const heterogeneous=layout.accessories.length||body.legs||body.plinth||body.visual.pockets?.length||
+      body.visual.faces.some(face=>face.kind!==moving)||body.visual.profiledFront?.targetFaces&&
+      sum(body.visual.faces.filter(face=>face.kind===moving).map(face=>face.count??1))!==profile.count;
+    if(heterogeneous)return solveCasework(input,allowances,true);
     const specified = profile.kind === 'drawers' ? absolute.drawers ?? inventory.drawers ?? profiledRunnerCount(printed.join('\n')) : absolute.doors;
     if (specified !== undefined && specified !== profile.count)
       fail(body.name + ' — число движущихся фасадов по ТЗ и снимку различается.');
-    if (layout.accessories.length || body.legs || body.plinth || layout.blocks[0].pockets?.length)
-      fail(body.name + ' — для рельефа на неоднородном корпусе необходимо разделить связанные фасадные поля.');
     const corner=body.visual.frontCorners;
     const returns=corner?.kind==='front-to-side' ? fittedReturn(body,{width:body.width},
       {kind:profile.kind==='drawers'?'drawers':'doors',materialId:front},corner,assumptions,layout.visualImage,front) : undefined;
@@ -1701,7 +1710,8 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
       body.mounting?.support === 'wall', inventory.shelves ?? 0, assumptions, returns);
     return finalize(spec, compileScene(spec), [...assumptions].join('\n'), [{ ...body, blockIds: [body.id] }]);
   }
-  const standard = !order.brand && !order.pushDrawer && !order.pushFlap && !photoHardware.drawers && !photoHardware.hinges && !photoHardware.push ?
+  const drawerStock=overlayProfile?profiledDrawerStock(printed.join('\n')):undefined;
+  const standard = !drawerStock && !order.brand && !order.pushDrawer && !order.pushFlap && !photoHardware.drawers && !photoHardware.hinges && !photoHardware.push ?
     standardCasework(layout, bodies, board, front, exteriorMaterial, expected, name, assumptions, order.backMaterial) : undefined;
   if (standard) {
     return finalize(standard.spec, compileScene(standard.spec), standard.text, [{ ...bodies[0], blockIds: [bodies[0].id] }]);
@@ -1720,6 +1730,13 @@ function solveCasework(input: CaseworkInput, allowances?: ReadonlyMap<string, nu
   const groups = bodies.map(body => makeBlocks(body, thickness, finishing, cavities, expected, tierSeams));
   settleTopTier(groups, bodies, inventory, [input.brief, ...clauses].join('\n'), assumptions, tierSeams);
   countClosings(groups, expected, cavities, assumptions, order.pushDrawer && order.pushFlap);
+  if(drawerStock)for(const block of groups.flat()){
+    const zones=block.bays.flatMap(bay=>bay.zones).concat(block.topTier??[]);
+    for(const section of zones)if(section.front?.kind==='drawers'){
+      section.front.boxMaterialId??=drawerStock;
+      section.front.bottomMaterialId??=drawerStock;
+    }
+  }
   const structuralShelves=groups.flat().flatMap(block=>block.bays.flatMap(bay=>bay.zones))
     .filter(section=>section.upperDivider).length;
   completeFittings(cavities,{...expected,shelves:expected.shelves===undefined?undefined:Math.max(0,expected.shelves-structuralShelves)},assumptions);

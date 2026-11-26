@@ -174,7 +174,7 @@ const appearanceGuide = [
 const appearanceJson = [
   'Верни один JSON, без текста и Markdown. Объект: {visualImage, blocks, accessories?}.',
   'block: {id, kind:cabinet|composition, bbox, faces, name?}. face: {kind:door|mirror|drawer|flap|fixed|open, bbox, count?, repeat:x|y?, pull?,basis?}.',
-  'fixed — неподвижное фронтальное поле: швы или полосы декора сами по себе не означают выдвижение. Учитывай отдельно каждую верхнюю створку и нижнюю створку по действительным швам. Повторяющиеся лицевые поля не закрывают открытую полку или обувницу.',
+  'Глухой фасад означает непрозрачное полотно. Для самостоятельной створки с ручкой и собственными швами используй door. fixed ставь для неподвижной облицовки или фальшпанели. Швы и полосы декора сами по себе не означают выдвижение. Учитывай отдельные верхние и нижние створки и сохраняй открытые полки.',
   'Круглый встроенный светильник на задней плоскости — отдельный light{fixture:"round-flush",projection:"flush",bbox} на каждый центр. Не своди круги в одну ленту или крючки. Однотонная планка-ручка может иметь sameFinish:true. Одной тёмной линии недостаточно для назначения выборки.',
   'pull: {kind:edge|bar|knob|push|recessed, bbox?, form?, milling?, openEdge?, evidence?, basis?, quote?}. accessory: {id, parentId, kind:panel|slats|mirror|shelf|hooks|light|seat, bbox, count?, pocketId?, projection?, depthQuote?}.',
   'block supports optional frontCorners:{round:true,kind,sides?,radiusMm?,evidence?,quote?}, mounting:{support,gap?,floorElevationMm?,evidence?,quote?}, pockets:[{id,opening,wallFront?,back?,shape,setbackMm?,evidence?,quote?}].',

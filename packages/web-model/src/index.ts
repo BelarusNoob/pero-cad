@@ -4,7 +4,7 @@ export { generalReviewIsLocal } from './dimension-general.js';
 export { needsDimensionReviewImages, readDimensionCorrections } from './dimension-review-edits.js';
 export { designWebFurniture } from './design-web-furniture.js';
 export { reviewedCaseworkInput } from './dimension-casework.js';
-export { needsCaseworkSource, requestsCaseworkConstruction } from './casework-construction-edit.js';
+export { approvesCaseworkDoorPair, needsCaseworkSource, requestsCaseworkConstruction } from './casework-construction-edit.js';
 export type { CaseworkInput } from './fast-casework.js';
 export { normalizePhotoReviewGroups, normalizeStoredPhotoReview } from './photo-review-calibration.js';
 export { revisionReferenceImages, isRetryText, isPureEstimateApproval } from './reference-context.js';

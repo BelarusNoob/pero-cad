@@ -17,7 +17,7 @@ export function applySurfaceColor(input:WebTurnInput):WebTurnResult|undefined{
   if(!input.current||input.dimensionReview||input.referenceSpec||input.images.some(i=>i.source==='current')||editRequests(input.text).length!==1)return;
   const text=input.text.toLowerCase().replaceAll('ё','е').trim().replace(/[.!]+$/u,'')
     .replace(/[,;]\s*(?:(?:полки|корпус|фасады|остальн\p{L}*|проч\p{L}*|детали)(?:\s+и\s+(?:полки|корпус|фасады|детали))?)\s+(?:оставь|сохрани)\s+(?:прежн|как\s+есть|без\s+изменени)\p{L}*$/u,'');
-  const match=/^(?:перекрась|покрась|измени\s+цвет|поменяй\s+цвет|сделай)\s+(?:цвет\s+)?(?:только\s+)?(.+?)\s+(?:в\s+(?:цвет\s+)?|на\s+)(#[a-f0-9]{6}|[а-я]+)$/u.exec(text);
+  const match=/^(?:перекрась|покрась|(?:измени|поменяй)\s+(?:только\s+)?цвет|сделай)\s+(?:цвет\s+)?(?:только\s+)?(.+?)\s+(?:в\s+(?:цвет\s+)?|на\s+)(#[a-f0-9]{6}|[а-я]+)$/u.exec(text);
   if(!match)return;
   const scope=match[1], color=colors[match[2]]??(/^#[0-9a-f]{6}$/u.test(match[2])?match[2]:undefined);
   if(!color)return;
@@ -45,5 +45,6 @@ export function applySurfaceColor(input:WebTurnInput):WebTurnResult|undefined{
       throw modelError('MODEL_INVALID','Изменилась геометрия при замене цвета.');
     if(targetIds.has(prior.id)&&after.materials.find(m=>m.id===actual.materialId)?.color.toLowerCase()!==color)throw modelError('MODEL_INVALID','Отделка не применилась к выбранной детали.');
   }
-  return {kind:'propose',spec:updated.spec,execution:'local-parameters',text:formatEditReport([{number:1,details:found.label+' — цвет '+color+'.'}])};
+  return {kind:'propose',spec:updated.spec,execution:'local-parameters',preservedEnvelope:true,
+    ...(input.caseworkSource&&{caseworkSource:input.caseworkSource}),text:formatEditReport([{number:1,details:found.label+' — цвет '+color+'.'}])};
 }

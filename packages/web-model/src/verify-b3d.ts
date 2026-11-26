@@ -215,6 +215,11 @@ function checkMaterial(id: string, native: NativePart, expected: Material | unde
       nativeValue(native.node, 'Mat') !== (expected.baseMaterialId ? expected.name + ' [' + expected.id + ']' : expected.name) ||
       expected.product && props.get('PERO_MATERIAL_ARTICLE') !== expected.product.article)
     partError(id, 'изменился материал.');
+  const layers = expected?.panelLayers;
+  if (layers && (props.get('PERO_MATERIAL_PANEL_CORE') !== layers.core ||
+      props.get('PERO_MATERIAL_FRONT_FACE') !== layers.front ||
+      props.get('PERO_MATERIAL_BACK_FACE') !== layers.back))
+    partError(id, 'изменились основа или облицовка панели.');
 }
 
 /** Compare the delivered native objects, cuts and poses with their engineering definitions. */

@@ -6,6 +6,7 @@ import { line, rectangle, roundedRect, transformPath } from './contours.js';
 import { multiplyRotation } from './frames.js';
 import { coordinate, size, title } from './geometry-schema.js';
 import { compileScene } from './scene.js';
+import { tallFrontStockNote, type KitchenTallFrontStock } from './kitchen-tall-front-stock.js';
 import { material, materialOptions, modelError, moduleSchema, webSpecSchema, type Frame, type FreePanel, type Material, type Module, type Scene, type Segment, type Vec2, type Vec3, type WebSpec } from './spec.js';
 
 const shortId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,19}$/);
@@ -516,6 +517,7 @@ function addLighting(run: RunBuild, module: Module, kelvin: number, origin: Vec3
 type SectionPlacement = {
   id: string; front: Vec3; yaw: Plan['yaw']; width: number; depth: number; height: number; plinth: number;
   finishes: NonNullable<KitchenOverview['finishes']>; worktop: Worktop | null;
+  tallFrontStock?: KitchenTallFrontStock;
 };
 
 function buildSection(run: RunBuild, section: Section, p: SectionPlacement) {
@@ -556,7 +558,8 @@ function buildSection(run: RunBuild, section: Section, p: SectionPlacement) {
   const frontInset = Math.min(42, (width / spans - 4) / 6, (height - plinth - topThickness) / (Math.max(drawers, 1) * 6));
   const defaultShelves = !device && (section.kind === 'doors' || section.kind === 'open') ? 1 : 0;
   const module = moduleSchema.parse({
-    ...finish, id, name: section.name, ...point(front, yaw, [0, 0, offset]), yaw,
+    ...finish, ...(!glazed && p.tallFrontStock && {frontMaterial:p.tallFrontStock}),
+    id, name: section.name, ...point(front, yaw, [0, 0, offset]), yaw,
     width, depth: depth - offset, height, plinth, doors: glazed ? 0 : doorCount, drawers,
     shelves: isPullout || (device && !openingDevice) ? 0 : section.shelves ?? defaultShelves,
     back: section.kind !== 'sink' && section.kind !== 'appliance',
@@ -730,7 +733,7 @@ function resolveSections(m: SourceModule, moduleIndex: number, placement: StackP
   return zones.map(zone => zone.section);
 }
 
-function buildBase(plan: Plan, run: KitchenRun, overview: KitchenOverview) {
+function buildBase(plan: Plan, run: KitchenRun, overview: KitchenOverview, tallFrontStock?: KitchenTallFrontStock) {
   const result = collect();
   unique(run.modules, (m) => m.id, 'идентификатор модуля');
   const standard = kitchenRunDefaults[plan.kind];
@@ -765,7 +768,7 @@ function buildBase(plan: Plan, run: KitchenRun, overview: KitchenOverview) {
       const built = buildSection(result, section, {
         id: sectionId, front: position(plan.origin, plan.yaw, [along, y, 0]), yaw: plan.yaw,
         width: m.width, height: sectionHeight, depth: sectionDepth, plinth: i === 0 ? plinth : 0,
-        finishes: { ...finish, ...m.finishes }, worktop: top,
+        finishes: { ...finish, ...m.finishes }, worktop: top, tallFrontStock,
       });
       if (top) worktopIds.push(built);
       maxDepth = Math.max(maxDepth, sectionDepth);
@@ -831,7 +834,7 @@ function extendTop(plan: Plan, row: ReturnType<typeof buildBase>, scene: Scene) 
     [end, piece.max[1] - plan.origin[1], depth + extraDepth], plan.yaw, plan.origin), name: piece.name });
 }
 
-function prepareRow(overview: KitchenOverview, source: unknown) {
+function prepareRow(overview: KitchenOverview, source: unknown, tallFrontStock?: KitchenTallFrontStock) {
   const parsed = kitchenRunSchema.safeParse(source);
   if (!parsed.success) {
     const rawId = source && typeof source === 'object' && 'runId' in source && typeof source.runId === 'string' ? source.runId : undefined;
@@ -841,7 +844,7 @@ function prepareRow(overview: KitchenOverview, source: unknown) {
   const plan = overview.plans.find((p) => p.id === run.runId);
   if (!plan) reject(`Ряд «${run.runId}» отсутствует в плане.`, run.runId);
   try {
-    const row = buildBase(plan, run, overview);
+    const row = buildBase(plan, run, overview, plan.kind === 'tall' ? tallFrontStock : undefined);
     const base = compileScene(specOf(plan.name, row.result));
     extendTop(plan, row, base);
     if (row.result.objectEdits.length) compileScene(specOf(plan.name, row.result));
@@ -877,10 +880,11 @@ function packNotes(notes: string[]) {
     : result;
 }
 
-export function buildKitchenLayout(overviewSource: unknown, runSources: readonly unknown[]): { spec: WebSpec; text: string } {
+export function buildKitchenLayout(overviewSource: unknown, runSources: readonly unknown[],
+  tallFrontStock?: KitchenTallFrontStock): { spec: WebSpec; text: string } {
   const overview = kitchenOverviewSchema.parse(overviewSource);
   unique(overview.plans, (p) => p.id, 'идентификатор ряда');
-  const rows = runSources.map((run) => prepareRow(overview, run));
+  const rows = runSources.map((run) => prepareRow(overview, run, tallFrontStock));
   const rowById = new Map(rows.map((r) => [r.plan.id, r]));
   if (rowById.size !== rows.length) reject('Состав одного ряда передан повторно.');
   const build = collect(), occupied: Envelope[] = [];
@@ -905,7 +909,7 @@ export function buildKitchenLayout(overviewSource: unknown, runSources: readonly
     build.notes.push(...result.notes);
     summary.push(`- ${plan.name} — ${row.length} × ${row.maxHeight} × ${row.maxDepth} мм, модулей ${row.run.modules.length}.`);
   }
-  const notes = [...new Set([...overview.assumptions, ...build.notes])];
+  const notes = [...new Set([...overview.assumptions, ...build.notes, ...(tallFrontStock ? [tallFrontStockNote] : [])])];
   const spec = specOf(overview.name, build, packNotes(notes));
   compileScene(spec);
   const text = [overview.name, summary.join('\n'), ...(notes.length ? [`### Допущения и уточнения\n\n${notes.map(n => `- ${n}`).join('\n')}`] : [])].join('\n\n');

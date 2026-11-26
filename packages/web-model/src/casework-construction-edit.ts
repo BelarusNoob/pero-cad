@@ -5,7 +5,7 @@ import { applyScopedCaseworkTopology, type CaseworkEditTargets } from './casewor
 import { mergeCaseworkEdit, summarizeCaseworkEdit } from './casework-edit-scope.js';
 import { CaseworkRevisionConflict, caseworkParameterExtent, mergeCaseworkParameterRevision, summarizeCaseworkParameters,
   type ParameterRevisionScope } from './casework-parameter-revision.js';
-import { caseworkTopologyRaster, type TopologyRaster } from './fast-appearance-topology.js';
+import { caseworkTopologyRaster, type FixedDoorPair, type TopologyRaster } from './fast-appearance-topology.js';
 import { refineCaseworkCornerProfile } from './fast-appearance-corners.js';
 import { explicitEnvelope } from './dimensions.js';
 import { isProviderError } from './model-limit.js';
@@ -78,6 +78,10 @@ function singleOuterEdit(text: string) {
 
 export function needsCaseworkSource(text: string) {
   return requestsCasterPhotoEdit(text) || requestsCaseworkConstruction(text) || !!singleOuterEdit(text);
+}
+
+export function approvesCaseworkDoorPair(text: string) {
+  return /^(?:да(?:\s*,?\s+(?:сделай(?:те)?|согласен|согласна|подтверждаю))?|подтверждаю(?:\s+изменени[ея])?|соглас(?:ен|на))[.!]*$/iu.test(text.trim());
 }
 
 function numericFeature(text: string) {
@@ -265,6 +269,12 @@ export async function editCaseworkConstruction(
   input: WebTurnInput,
   read: () => Promise<FastPerception | undefined>,
 ): Promise<WebTurnResult | undefined> {
+  const pending=input.pendingEdit;
+  const approval=pending?.caseworkDoorPair&&approvesCaseworkDoorPair(input.text)&&!input.images.some(image=>image.source==='current')?
+    pending:undefined;
+  if(pending?.caseworkDoorPair&&/^(?:нет|не\s+надо|отмена)[.!]*$/iu.test(input.text.trim()))
+    return {kind:'answer',execution:'local-parameters',text:'Текущая редакция сохранена.'};
+  if(approval)input={...input,text:approval.request};
   const base = input.caseworkSource;
   if (!input.current || !base || base.layout.blocks.length !== 1) return;
   const sizeOnly = singleOuterEdit(input.text);
@@ -391,13 +401,14 @@ export async function editCaseworkConstruction(
   let layout = savedLayout,
     observed = false;
   let targets:CaseworkEditTargets | undefined;
+  let confirmDoorPair:FixedDoorPair|undefined;
   if(scoped){
     let raster:TopologyRaster|undefined;
     if(!newImages&&original?.data){
       try{raster=await caseworkTopologyRaster(Buffer.from(original.data,'base64'));}catch{/* Use a scoped visual read if the saved view is unavailable. */}
     }
-    let stage=applyScopedCaseworkTopology(layout,topology,what.pulls,input.text,raster);
-    if(('unresolved' in stage||newImages)&&!('unresolved' in stage&&stage.addressed)&&input.images.length){
+    let stage=applyScopedCaseworkTopology(layout,topology,what.pulls,input.text,raster,undefined,approval?.caseworkDoorPair);
+    if(!approval&&('unresolved' in stage||newImages)&&!('unresolved' in stage&&stage.addressed)&&input.images.length){
       const readout=await read();
       const evidence=readout&&alignScopedObservation(layout,readout,!newImages);
       if(evidence){stage=applyScopedCaseworkTopology(layout,topology,what.pulls,input.text,raster,evidence);observed=true;}
@@ -405,7 +416,7 @@ export async function editCaseworkConstruction(
     if('unresolved' in stage)return {kind:'clarify',execution:observed?'fast-casework':'local-parameters',text:stage.unresolved};
     if(Object.values(stage.targets).every(list=>list.length===0))return {kind:'answer',execution:'local-parameters',
       text:'Перечисленные изменения уже отражены в текущей редакции.'};
-    layout=stage.layout;targets=stage.targets;
+    layout=stage.layout;targets=stage.targets;confirmDoorPair=stage.confirmDoorPair;
   }else if (examine) {
     let observation: FastPerception | undefined;
     try {
@@ -612,6 +623,18 @@ export async function editCaseworkConstruction(
         ? 'При сравнении с исходным видом не удалось уверенно выделить другую конструкцию. Обозначьте участок, который нужно изменить.'
         : 'Проверил текущую редакцию. Запрошенная операция уже отражена в геометрии.',
     };
+  if(confirmDoorPair&&targets){
+    const upper=targets.fronts.find(change=>change.to==='door'&&change.position?.y==='top');
+    const side=upper?.position?.x==='right'?' справа':upper?.position?.x==='left'?' слева':'';
+    const frame=base.layout.blocks[0].bbox, middle=(confirmDoorPair[0].bbox[0]+confirmDoorPair[1].bbox[2])/2;
+    const fraction=(middle-frame[0])/(frame[2]-frame[0]);
+    const location=fraction<.41?' слева':fraction>.59?' справа':'';
+    const changes=[upper&&'В верхнем отсеке'+side+' появится дверца.',
+      targets.shoe.length>0&&'Совмещу обувную полку с видимой кромкой.',
+      targets.fixtures.length>0&&'Заменю указанные крепления врезными светильниками.'].filter(Boolean);
+    return {kind:'clarify',execution:'local-parameters',pendingEdit:{request:input.text,missing:[],caseworkDoorPair:confirmDoorPair},
+      text:['Два высоких полотна'+location+' сейчас закреплены. Сделать из них две распашные дверцы и поставить парные ручки по фото?',...changes].join(' ')};
+  }
   const text=targets?summarizeCaseworkEdit(before,after,targets,input.text):
     summarizeCaseworkParameters(before,after,outer,actual,parameterScope!,input.text);
   if(!text)return {kind:'clarify',execution:'local-parameters',

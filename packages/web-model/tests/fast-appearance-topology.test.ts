@@ -1,7 +1,9 @@
 import { expect, it } from 'vitest';
 import { completePhotographicCasework, fitFixedBand, normalizePhotoFacadeLeaves, normalizePhotoOpenings, photographDoorProfiles, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
 import { drawerTopSketchNote } from '../src/construction-evidence.js';
-import { caseworkObservationNotes } from '../src/dimension-casework.js';
+import { caseworkObservationNotes, textCaseworkLayout } from '../src/dimension-casework.js';
+import { compileFastCasework } from '../src/fast-casework.js';
+import { compileScene } from '../src/scene.js';
 import { asCaseworkPhotoObservation, readPhotoDimensions } from '../src/photo-dimension-perception.js';
 import type { FastPerception } from '../src/fast-perception.js';
 import type { SourceNote } from '../src/reference-context.js';
@@ -34,6 +36,81 @@ function fixture() {
   ]}],accessories:[{id:'deck',parentId:'shell',kind:'shelf',use:'shoe',bbox:box(218,690,360,695)}]};
   return {layout,p:{data,width,height}};
 }
+
+function opaqueFields(pulls:'none'|'left'|'pair', joint=true) {
+  const {layout,p}=fixture(), [block]=layout.blocks;
+  block.faces.splice(0,1,
+    {kind:'fixed',bbox:box(40,40,126,750),basis:'Левый глухой фасад.'},
+    {kind:'fixed',bbox:box(130,40,218,750),basis:'Правый непрозрачный фасад.'},
+    {kind:'fixed',bbox:box(218,40,360,185),basis:'Глухой фасад над нишей.'});
+  const paint=(l:number,t:number,r:number,b:number,value:number)=>{
+    for(let y=t;y<b;y++)p.data.fill(value,(y*width+l)*3,(y*width+r)*3);
+  };
+  paint(217,42,221,185,47);paint(357,42,360,185,47);paint(218,40,360,46,47);
+  if(!joint)paint(126,188,131,710,177);
+  if(pulls!=='none'){
+    paint(120,422,123,741,113);paint(123,422,126,741,236);
+  }
+  if(pulls==='pair'){
+    paint(130,422,133,741,234);paint(133,422,136,741,112);
+  }
+  return {layout,p};
+}
+
+it('восстанавливает движение непрозрачных полотен по двум ручкам и независимому непрерывному стыку',()=>{
+  const {layout,p}=opaqueFields('pair'),[block]=layout.blocks;
+  const card={...fillCard,requirements:[...fillCard.requirements,'Глухие верхние фасады.']};
+  completePhotographicCasework(layout,p,'Шкаф с глухими фасадами по исходному виду.',[card]);
+  const doors=block.faces.filter(f=>f.kind==='door');
+  expect(doors).toHaveLength(5);
+  expect(doors.filter(f=>f.pull?.sameFinish&&f.pull.bbox)).toHaveLength(2);
+  expect(block.faces.filter(f=>f.kind==='fixed')).toHaveLength(3);
+  expect(layout.accessories.filter(part=>part.kind==='shelf'&&part.use==='shoe')).toHaveLength(1);
+  expect(block.faces.some(f=>f.kind==='drawer')).toBe(false);
+});
+
+it('сохраняет высокий декоративный экран, следы без стыка и статичную соседнюю панель за одиночной ручкой',()=>{
+  const blank=opaqueFields('none');
+  completePhotographicCasework(blank.layout,blank.p,'Экран закрывает полость.',[]);
+  expect(blank.layout.blocks[0].faces.some(f=>f.kind==='door')).toBe(false);
+  const noJoint=opaqueFields('pair',false);
+  completePhotographicCasework(noJoint.layout,noJoint.p,'Передняя облицовка по фото.',[]);
+  expect(noJoint.layout.blocks[0].faces.some(f=>f.kind==='door')).toBe(false);
+  const single=opaqueFields('left');
+  const left=single.layout.blocks[0].faces[0], right=single.layout.blocks[0].faces[1];
+  left.kind='door';
+  completePhotographicCasework(single.layout,single.p,'Шкаф по фото.',[]);
+  expect(right.kind).toBe('fixed');
+  expect(right.pull).toBeUndefined();
+});
+
+it('уважает явно заданную неподвижную отделку и подписанное число створок',()=>{
+  const immobile=opaqueFields('pair');
+  completePhotographicCasework(immobile.layout,immobile.p,'Слева неподвижные декоративные панели. Дверей не нужно.',[]);
+  expect(immobile.layout.blocks[0].faces.some(f=>f.kind==='door')).toBe(false);
+  const upper=opaqueFields('pair');
+  upper.layout.blocks[0].faces[2].basis='Верхняя неподвижная фальшпанель над нишей.';
+  completePhotographicCasework(upper.layout,upper.p,'Шкаф по фото.',[]);
+  expect(upper.layout.blocks[0].faces.filter(f=>f.kind==='door')).toHaveLength(4);
+  expect(upper.layout.blocks[0].faces.some(f=>f.kind==='fixed'&&f.basis?.includes('фальшпанель над нишей'))).toBe(true);
+  const signed=opaqueFields('pair');
+  completePhotographicCasework(signed.layout,signed.p,'Шкаф. Ровно две глухие распашные створки.',[]);
+  expect(signed.layout.blocks[0].faces.filter(f=>f.kind==='door')).toHaveLength(2);
+  const closed=opaqueFields('pair');closed.layout.confirmedCounts={doors:0};
+  completePhotographicCasework(closed.layout,closed.p,'Шкаф по фото.',[]);
+  expect(closed.layout.blocks[0].faces.some(f=>f.kind==='door')).toBe(false);
+});
+
+it('сохраняет число непрозрачных распашных створок в текстовом запросе',()=>{
+  const brief='Шкаф 1100 × 2200 × 520 мм. Три глухие распашные створки. Одна полка.';
+  const layout=textCaseworkLayout(brief)!;
+  expect(layout.blocks[0].faces).toEqual([expect.objectContaining({kind:'door',count:3})]);
+  const scene=compileScene(compileFastCasework({layout,brief}).spec);
+  expect(scene.motions?.filter(motion=>motion.kind==='door')).toHaveLength(3);
+  const withoutDoors='Шкаф без дверей 1100 × 2200 × 520 мм.';
+  const open=compileScene(compileFastCasework({layout:textCaseworkLayout(withoutDoors)!,brief:withoutDoors}).spec);
+  expect(open.motions?.filter(motion=>motion.kind==='door')??[]).toHaveLength(0);
+});
 
 it('восстанавливает отдельную сетку створок, неподвижные полосы и одну полку из сжатой разметки',()=>{
   const {layout,p}=fixture();
@@ -188,7 +265,7 @@ it('оставляет глухой верх без продолженного �
     {raster:noTopSeam,text:'Повтори конструкцию по фото.',notes:[]},
     {raster:p,text:'Верхний ярус — неподвижные декоративные накладки.',notes:[]},
     {raster:p,text:'Верхняя линия имитирует горизонтальный шов на цельных фасадах.',notes:[]},
-    {raster:p,text:'Собери шкаф по приложенному виду.',notes:[{...fillCard,requirements:['Глухие верхние панели.']}]},
+    {raster:p,text:'Собери шкаф по приложенному виду.',notes:[{...fillCard,requirements:['Неподвижные глухие верхние панели.']}]},
   ];
   for(const {raster,text,notes} of controls){
     const result=structuredClone(layout);

@@ -18,7 +18,7 @@ const handleMaterials = { brass: 'metal-brass', steel: 'metal-stainless', black:
 const lengthMm = (value: RegExpExecArray | null) => value ? Number(value[1].replace(',', '.')) *
   (value[2] === 'см' ? 10 : value[2] === 'м' ? 1000 : 1) : undefined;
 
-function barPostPlacement(name: string, handle: NonNullable<Module['frontHandle']>, signed: number | undefined,
+export function barPostPlacement(name: string, handle: NonNullable<Module['frontHandle']>, signed: number | undefined,
   relief: NonNullable<Module['frontMilling']>, width: number, heights: number[], thickness: number) {
   const faces = heights.map(height => {
     const contour = [rectangle(width, height)], milling = millingOnFront(relief, width, height, thickness, name);
@@ -51,6 +51,40 @@ export function profiledRunnerCount(text: string): number | undefined {
   return numbers.size === 1 ? [...numbers][0] : undefined;
 }
 
+export function profiledDrawerStock(authored:string) {
+  return boardBox.test(authored)?'board-plain-white-15':undefined;
+}
+
+export function profiledHandleCenters(authored: string) {
+  return lengthMm(/(?:межосев(?:ое|ым)\s+(?:расстояни\p{L}*\s+)?|между\s+центрами\s+ручк\p{L}*\s*|межцентровое\s+(?:расстояни\p{L}*\s+)?)[=:—–-]?\s*(\d+(?:[.,]\d+)?)\s*(мм|см|м)(?!\p{L})/iu.exec(authored));
+}
+
+export function expectedProfiledHandle(profile: ProfiledFront, authored: string) {
+  return noPull.test(authored) ? undefined : profile.pull;
+}
+
+export function profiledHandle(profile: ProfiledFront, width: number, height: number, authored: string, assumptions: Set<string>): Module['frontHandle'] {
+  const observed = expectedProfiledHandle(profile,authored);
+  if (!observed) return;
+  const signedLength = lengthMm(/(?:длина\s+руч(?:к\p{L}*|ек)|руч(?:к\p{L}*|ек)\s+длин(?:ой|ою))\s*[:=—–-]?\s*(\d+(?:[.,]\d+)?)\s*(мм|см|м)(?!\p{L})/iu.exec(authored));
+  const knob = observed.kind === 'knob';
+  const side = observed.orientation === 'vertical' ? height : width;
+  const capacity = knob && observed.section === 'round' ? Math.min(width, height) : side;
+  const length = signedLength ?? Math.min(capacity - 14, knob ? 64 : Infinity, Math.round(side * observed.lengthRatio));
+  if (length < 12 || length > capacity - 12)
+    throw modelError('MODEL_INVALID', 'Указанная ручка не помещается на отдельном фасаде. Уточните длину ручки.');
+  const barDiameter = Math.min(13, Math.max(7, Math.round(Math.min(width, height) * .05)));
+  const knobWidth = observed.section === 'round' ? length : Math.min(length, Math.max(14, length * .65));
+  if (knob && knobWidth > 100) throw modelError('MODEL_INVALID', 'Поперечник кнопки выходит за диапазон параметрической ручки.');
+  const headDepth = knob ? Math.max(6, Math.min(14, length * .38)) : barDiameter;
+  assumptions.add('Отделка ручек выбрана по референсу. Сечение, вылет и присадка требуют сверки по каталогу.');
+  if (signedLength === undefined) assumptions.add('Длина ручки принята ' + length + ' мм по доле фасада, видимой на снимке.');
+  return { ...(knob && { kind: 'knob' as const }), length, centers: knob ? 0 : length * .76,
+    projection: knob ? headDepth + 12 : Math.max(16, barDiameter + 8), barDiameter: knob ? knobWidth : barDiameter,
+    section: observed.section, barDepth: headDepth, postDiameter: knob ? Math.max(6, Math.min(13, knobWidth * .4)) : Math.min(8, barDiameter),
+    screwDiameter: 4.5, orientation: observed.orientation, materialId: handleMaterials[observed.finish], xRatio: .5, yRatio: .5 };
+}
+
 export function buildProfiledCabinet(body: Placement, profile: ProfiledFront, stock: { board: string; front: string; back?: string },
   authored: string, isWall: boolean, shelves: number, assumptions: Set<string>, frontCorners?: Module['frontCorners']): WebSpec {
   const horizontal = profile.arrangement === 'x', drawers = profile.kind === 'drawers' ? profile.count : 0;
@@ -71,43 +105,22 @@ export function buildProfiledCabinet(body: Placement, profile: ProfiledFront, st
   if (material(stock.front).kind !== 'front' || Math.min(frontWidth, frontHeight) < 60)
     throw modelError('MODEL_INVALID', 'Не хватает места под наблюдаемый рельеф. Уточните материал или габарит фасадного поля.');
   const frontMilling = facadeMilling(profile.relief, frontWidth, frontHeight, thickness);
-  const readLength = /(?:длина\s+ручк\p{L}*|ручк\p{L}*\s+длин(?:ой|ою))\s*[:=—–-]?\s*(\d+(?:[.,]\d+)?)\s*(мм|см|м)(?!\p{L})/iu.exec(authored);
-  const signedLength = lengthMm(readLength);
-  const observedPull = noPull.test(authored) ? undefined : profile.pull;
-  let frontHandle: Module['frontHandle'];
-  if (observedPull) {
-    const knob = observedPull.kind === 'knob';
-    const side = observedPull.orientation === 'vertical' ? frontHeight : frontWidth;
-    const capacity = knob && observedPull.section === 'round' ? Math.min(frontWidth, frontHeight) : side;
-    const length = signedLength ?? Math.min(capacity - 14, knob ? 64 : Infinity, Math.round(side * observedPull.lengthRatio));
-    if (length < 12 || length > capacity - 12)
-      throw modelError('MODEL_INVALID', 'Указанная ручка не помещается на отдельном фасаде. Уточните длину ручки.');
-    const barDiameter = Math.min(13, Math.max(7, Math.round(Math.min(frontWidth, frontHeight) * .05)));
-    const knobWidth = observedPull.section === 'round' ? length : Math.min(length, Math.max(14, length * .65));
-    if (knob && knobWidth > 100) throw modelError('MODEL_INVALID', 'Поперечник кнопки выходит за диапазон параметрической ручки.');
-    const headDepth = knob ? Math.max(6, Math.min(14, length * .38)) : barDiameter;
-    frontHandle = { ...(knob && { kind: 'knob' as const }), length, centers: knob ? 0 : length * .76,
-      projection: knob ? headDepth + 12 : Math.max(16, barDiameter + 8), barDiameter: knob ? knobWidth : barDiameter,
-      section: observedPull.section, barDepth: headDepth, postDiameter: knob ? Math.max(6, Math.min(13, knobWidth * .4)) : Math.min(8, barDiameter),
-      screwDiameter: 4.5, orientation: observedPull.orientation, materialId: handleMaterials[observedPull.finish], xRatio: .5, yRatio: .5 };
-    if (opening && !knob) {
-      const centers = lengthMm(/(?:межосев(?:ое|ым)\s+(?:расстояни\p{L}*\s+)?|между\s+центрами\s+ручк\p{L}*\s*|межцентровое\s+(?:расстояни\p{L}*\s+)?)[=:—–-]?\s*(\d+(?:[.,]\d+)?)\s*(мм|см|м)(?!\p{L})/iu.exec(authored));
-      const heights = drawers > 1 && !horizontal ? [frontHeight, frontHeight + boardThickness] : [frontHeight];
-      const placed = barPostPlacement(body.name, frontHandle, centers, frontMilling, frontWidth, heights, thickness);
-      if (placed === undefined)
-        throw modelError('MODEL_INVALID', body.name + ' — крепление ручки пересекает пояс фрезеровки. Уточните межосевое расстояние или расположение ручки.');
-      if (centers === undefined && placed !== frontHandle.centers)
-        assumptions.add('Межосевое расстояние ручек ' + placed + ' мм выбрано с учётом фрезерованных поясов.');
-      frontHandle.centers = placed;
-    }
-    assumptions.add('Отделка ручек выбрана по референсу. Сечение, вылет и присадка требуют сверки по каталогу.');
-    if (signedLength === undefined) assumptions.add('Длина ручки принята ' + length + ' мм по доле фасада, видимой на снимке.');
+  const frontHandle = profiledHandle(profile, frontWidth, frontHeight, authored, assumptions);
+  if (frontHandle && opening && frontHandle.kind !== 'knob') {
+    const centers = profiledHandleCenters(authored);
+    const heights = drawers > 1 && !horizontal ? [frontHeight, frontHeight + boardThickness] : [frontHeight];
+    const placed = barPostPlacement(body.name, frontHandle, centers, frontMilling, frontWidth, heights, thickness);
+    if (placed === undefined)
+      throw modelError('MODEL_INVALID', body.name + ' — крепление ручки пересекает пояс фрезеровки. Уточните межосевое расстояние или расположение ручки.');
+    if (centers === undefined && placed !== frontHandle.centers)
+      assumptions.add('Межосевое расстояние ручек ' + placed + ' мм выбрано с учётом фрезерованных поясов.');
+    frontHandle.centers = placed;
   }
   // A technical schedule can explicitly supply wall hangers even when the photograph hides them.
   const cam = isWall && scheduledWallHangers(authored);
   const blum = drawers > 0 && runnerBrand.test(authored);
   const nominalLength = Math.floor((body.depth - thickness - material(stock.back ?? 'back-hdf').thickness - 17) / 50) * 50;
-  const boxMaterial = boardBox.test(authored) ? 'board-plain-white-15' : undefined;
+  const boxMaterial = profiledDrawerStock(authored);
   const runner = blum && nominalLength >= 180 ? { family: 'generic', brand: 'BLUM', nominalLength } as const : undefined;
   assumptions.add('Количество и расположение замкнутых поясов определены по виду фасада. Глубина и сечение фрезеровки приняты для эскиза.');
   if (cam) assumptions.add('Навесы CAMAR указаны в ТЗ. В эскизе показана компоновка типовых навесов; серию и присадку согласуют отдельно.');

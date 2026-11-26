@@ -999,6 +999,11 @@ fn material_params(identity: (&str, &str), material: &Material, extra: &[(&str, 
         values.push(("PERO_MATERIAL_BASE_ID", base));
         values.push(("PERO_MATERIAL_BASE_NAME", &material.name));
     }
+    if let Some(layers) = &material.panel_layers {
+        values.push(("PERO_MATERIAL_PANEL_CORE", &layers.core));
+        values.push(("PERO_MATERIAL_FRONT_FACE", &layers.front));
+        values.push(("PERO_MATERIAL_BACK_FACE", &layers.back));
+    }
     let rotation = material
         .texture
         .as_ref()

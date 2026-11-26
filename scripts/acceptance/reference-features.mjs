@@ -311,6 +311,39 @@ function inspectIslandScreen(scene,feature){
   return {part:screen.id,width:sizes[1],height,thickness:sizes[0],worktop:top.id};
 }
 
+function inspectTallFrontStock(scene, feature) {
+  const crown = choose(scene, feature.glazing);
+  assert.ok(crown.length, feature.label + ' · ряд остекления не найден');
+  const normal = [0,2].find(axis=>crown.every(part=>sizeOn(part,axis)<30));
+  assert.ok(normal!==undefined, feature.label + ' · плоскость остекления не определена');
+  const along = normal===0 ? 2 : 0;
+  const glass = span(crown);
+  const plane = (glass.min[normal]+glass.max[normal])/2;
+  const paneIds = new Set(crown.map(part=>part.id));
+  const opaque = choose(scene, {roles:['front','drawer-front','fixed-fascia']}).filter(part=>
+    !paneIds.has(part.id) && sizeOn(part,normal)<60 && part.max[1]<glass.min[1]+1 &&
+    Math.min(part.max[along],glass.max[along])-Math.max(part.min[along],glass.min[along])>.5 &&
+    Math.abs((part.min[normal]+part.max[normal])/2-plane)<=feature.maxOffsetMm);
+  assert.ok(opaque.length>=feature.minFields, feature.label + ' · слишком мало физических полей под остеклением');
+  const intervals = opaque.map(part=>[Math.max(part.min[along],glass.min[along]),Math.min(part.max[along],glass.max[along])])
+    .sort((left,right)=>left[0]-right[0]);
+  let covered = 0, right = glass.min[along];
+  for (const [start,end] of intervals) {
+    covered += Math.max(0,end-Math.max(start,right));
+    right = Math.max(right,end);
+  }
+  assert.ok(covered/sizeOn(glass,along)>=feature.minWidthFraction, feature.label + ' · охват ряда под остеклением');
+  const materials = new Map(scene.materials.map(item=>[item.id,item]));
+  return opaque.map(part=>{
+    const finish = materials.get(part.materialId), base = materials.get(finish?.baseMaterialId)??finish;
+    assert.equal(base?.kind,'front',feature.label+' · плитная основа '+part.name);
+    assert.deepEqual(base.panelLayers,feature.layers,feature.label+' · основа и обе поверхности '+part.name);
+    assert.ok(finish.texture?.image,feature.label+' · шпон отсутствует в фактической отделке '+part.name);
+    interval(sizeOn(part,normal),feature.thickness,feature.label+' · толщина '+part.name);
+    return {part:part.id,stock:base.id,thickness:sizeOn(part,normal),layers:base.panelLayers};
+  });
+}
+
 function inspectSlots(scene, feature) {
   const axis = axes[feature.axis];
   assert.ok(axis !== undefined, feature.label + ' · ось');
@@ -342,6 +375,7 @@ export function verifyReferenceFeatures(scene, features = []) {
     if(feature.type==='sink-faucet')return {label:feature.label,checked:inspectSinkFaucet(scene,feature)};
     if(feature.type==='corner-niche')return {label:feature.label,checked:inspectCornerNiche(scene,feature)};
     if(feature.type==='island-screen')return {label:feature.label,checked:inspectIslandScreen(scene,feature)};
+    if(feature.type==='tall-front-stock')return {label:feature.label,checked:inspectTallFrontStock(scene,feature)};
     assert.fail('Unknown reference criterion: '+feature.type);
   });
 }

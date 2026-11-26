@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import pg from 'pg';
 import sharp from 'sharp';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { digest, WebStore } from '../../apps/api/src/web/storage.js';
 import { LEGACY_GLM_MODEL, type Job, type ReviewAttachment, type Upload, type WebModelChoice } from '../../apps/api/src/web/types.js';
@@ -80,6 +80,48 @@ describe.skipIf(!connectionString)('PostgreSQL: повторное чтение 
     expect(active?.id).toBe(emitted.id);
     return active!;
   }
+
+  it('во время выпуска разрешает владельцу один согласованный повтор исходного сообщения',async()=>{
+    const project=await store.createProject(owner,'Проверка исходного сообщения');
+    const failed=await turn(project,initial,sourcePictures);
+    await store.finish(failed,{status:'failed',error:'Первоначальная попытка прервалась.'});
+    const file=join(folder!,randomUUID()+'.json'), image='ghcr.io/example/web@sha256:'+digest('tested image');
+    const {rows:[stored]}=await pool.query('SELECT request_hash FROM web_turns WHERE id=$1',[failed.id]);
+    const permit={version:1,image,projectId:project,turnId:failed.id,generation:0,ownerSha256:digest(owner),
+      requestHash:stored.request_hash,sourceHashes:sourcePictures.map(p=>p.hash),expected:{rules:[{label:'Физическая панель'}]},
+      expiresAt:new Date(Date.now()+15*60_000).toISOString()};
+    vi.stubEnv('PERO_CAD_RELEASE_RETRY_FILE',file);
+    vi.stubEnv('PERO_CAD_RELEASE_IMAGE',image);
+    await pool.query('UPDATE web_release_gate SET paused=true');
+    const denied={statusCode:503};
+    try{
+      await expect(store.retry(owner,project,failed.id,0)).rejects.toMatchObject(denied);
+      for(const other of [{...permit,expiresAt:new Date(0).toISOString()},{...permit,image:image+'x'},
+          {...permit,sourceHashes:[...permit.sourceHashes].reverse()},{...permit,requestHash:digest('other content')}]){
+        await writeFile(file,JSON.stringify(other));
+        await expect(store.retry(owner,project,failed.id,0)).rejects.toMatchObject(denied);
+      }
+      await writeFile(file,JSON.stringify(permit));
+      await expect(store.retry('employee:other',project,failed.id,0)).rejects.toMatchObject(denied);
+      await expect(store.retry(owner,project,randomUUID(),0)).rejects.toMatchObject(denied);
+      await expect(store.enqueue(owner,project,randomUUID(),{kind:'chat',text:'Ещё один запрос'},[])).rejects.toMatchObject(denied);
+      const attempts=await Promise.all([store.retry(owner,project,failed.id,0),store.retry(owner,project,failed.id,0)]);
+      expect(attempts.map(item=>item.id)).toEqual([failed.id,failed.id]);
+      const work=await store.claim();
+      expect(work?.id).toBe(failed.id);
+      await store.finish(work!,{status:'failed',error:'Новая попытка завершилась.'});
+      await expect(store.retry(owner,project,failed.id,1)).rejects.toMatchObject(denied);
+      const {rows:[result]}=await pool.query('SELECT request_hash,request FROM web_turns WHERE id=$1',[failed.id]);
+      expect(result.request_hash).toBe(permit.requestHash);
+      expect(result.request.retryGeneration).toBe(1);
+      expect(result.request.text).toBe(initial);
+      expect(result.request.releaseVerification).toBe(digest(JSON.stringify(permit)));
+    }finally{
+      await pool.query('UPDATE web_release_gate SET paused=false');
+      await unlink(file).catch(()=>{});
+      vi.unstubAllEnvs();
+    }
+  });
 
   async function seed(projectId:string) {
     const active=await turn(projectId,initial,sourcePictures);

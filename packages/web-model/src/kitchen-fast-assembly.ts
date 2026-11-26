@@ -3,6 +3,7 @@ import { rotateY, yawMatrix } from '@bazis/geometry';
 import { kitchenModuleSchema, kitchenRunHeaderSchema, kitchenRunSchema, buildKitchenLayout, type KitchenRun } from './kitchen-layout.js';
 import { kitchenPhotoPlacementSchema, placeKitchenPhotoOverview } from './kitchen-placement.js';
 import { applyKitchenFrontRequirement, requiredKitchenFront, signedLowerKitchenEnamel } from './kitchen-front-requirement.js';
+import { signedTallKitchenFrontStock, verifyTallKitchenFrontStock } from './kitchen-tall-front-stock.js';
 import { ordinaryDrawers, requiredDrawerCount, requiredPulloutColumnWidth, signedKitchenContents, signedShowcaseLighting } from './kitchen-requirements.js';
 import { installKitchenContents, reserveKitchenWaste } from './kitchen-contents.js';
 import { resolveKitchenCornerMotions } from './kitchen-corner-motions.js';
@@ -303,6 +304,7 @@ export async function refineKitchenGlazing(packet:Packet, targets:ReadonlyMap<nu
 export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNote[],stackPosition?:KitchenStackPosition) {
   const front=requiredKitchenFront(brief,notes);
   const enamel=signedLowerKitchenEnamel(brief,notes);
+  const tallFrontStock=signedTallKitchenFrontStock(brief,notes);
   const lighting=signedShowcaseLighting(brief,notes);
   const written=[brief,...notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements)].join('\n');
   const contents=signedKitchenContents(brief,notes);
@@ -404,7 +406,7 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
     invalid('Кофемашина по технической карточке должна стоять на выдвижной секции.');
   const signedLift=/подъ[её]мн\p{L}*\s+фасад/iu.test(written);
   const assemble=(layout:KitchenRun[])=>{
-    let built=finishKitchenPhotoPlan(buildKitchenLayout(overview,layout),treatments);
+    let built=finishKitchenPhotoPlan(buildKitchenLayout(overview,layout,tallFrontStock),treatments);
     if(signedCoffee&&signedLift){
       const scene=compileScene(built.spec);
       const coffee=new Set(scene.solids?.filter(part=>part.role==='appliance-envelope'&&/кофемашин|coffee/iu.test(part.name))
@@ -434,6 +436,7 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
   }
   if(!checked)return invalid('В наблюдаемой позиции приборов не удалось сохранить свободные ходы примыкающих фасадов и выдвижных секций. '+(obstacle??''));
   const {built,scene:finished,layout}=checked,motions=finished.motions??[];
+  verifyTallKitchenFrontStock(built.spec,finished,tallFrontStock);
   const slides=motions.filter(motion=>motion.kind==='drawer')
     .flatMap(motion=>motion.tracks.filter(track=>track.type==='slide'&&Math.hypot(...track.offset)>0));
   const sliding=new Set(slides.flatMap(track=>track.partIds));

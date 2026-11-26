@@ -253,6 +253,19 @@ class WatchTests(unittest.TestCase):
         self.watcher().run()
         self.assertIn(("accept", "b", "public"), self.runtime.events)
 
+    def test_staging_the_next_corpus_does_not_redeploy_a_rejected_candidate(self):
+        self.watcher().run()
+        self.registry.data=release("b")
+        self.runtime.fail_qa=True
+        with self.assertRaises(ReleaseError):
+            self.watcher().run()
+        directory=self.root / "state/reference-suite"
+        directory.mkdir()
+        (directory / "manifest.json").write_text('{"version":1,"cases":["new-original"]}')
+        self.runtime.events.clear()
+        self.watcher().run()
+        self.assertEqual(self.runtime.events,[])
+
     def test_first_failure_stops_only_the_candidate(self):
         self.runtime.fail_qa = True
         with self.assertRaises(ReleaseError):

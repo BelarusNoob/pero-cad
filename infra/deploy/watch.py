@@ -601,6 +601,8 @@ class Runtime:
         result = self.pg("SET lock_timeout='12s'; UPDATE web_release_gate "
                          f"SET paused={word} WHERE singleton=true RETURNING paused;\n")
         check(result == ("t" if paused else "f"), "Apply migration 008 and initialize the singleton release gate.")
+        if not paused:
+            (self.root / "verification/owner-retry.json").unlink(missing_ok=True)
 
     def active_turns(self):
         rows = self.pg(ACTIVE + "\n")
@@ -769,7 +771,7 @@ class Watcher:
         if same and not credentials_changed and not corpus_changed and not full and not force_retry:
             return "The stable release is already accepted."
         failed = self.state.get("failed", {})
-        if not force_retry and failed.get("manifestDigest") == candidate["manifestDigest"] and failed.get("fingerprint") == config and failed.get("referenceManifestSha256") == corpus:
+        if not force_retry and failed.get("manifestDigest") == candidate["manifestDigest"] and failed.get("fingerprint") == config:
             return "The candidate was rejected. Use --force-retry after resolving the cause."
         if accepted and self.runtime.active_turns():
             return DEFERRED

@@ -272,7 +272,11 @@ export function summarizeCaseworkEdit(before:Scene,after:Scene,targets:CaseworkE
     open:['открытый отсек','открытых отсека','открытых отсеков']} as const;
   const previous={fixed:'глухих панелей',door:'распашных дверец',flap:'откидных фасадов',drawer:'выдвижных ящиков',open:'открытых отсеков'};
   for(const front of targets.fronts){
-    const match=(c:string)=>readCaseworkTopologyFeedback(c).fronts.find(f=>f.from===front.from&&f.to===front.to);
+    if(front.withHandles){
+      add(c=>readCaseworkFeedback(c).mentionsHandles,'У двух высоких полотен сделано распашное открывание и установлены парные ручки в тон фасадов.');
+      continue;
+    }
+    const match=(c:string)=>readCaseworkTopologyFeedback(c).fronts.find(f=>f.from===(front.requestedFrom??front.from)&&f.to===front.to);
     const position=clauses.map(match).find(Boolean)?.position;
     const where=[position?.y==='top'?'Сверху':position?.y==='bottom'?'Снизу':'',position?.x==='left'?'слева':position?.x==='right'?'справа':''].filter(Boolean).join(' ');
     const [one,few,many]=nouns[front.to], label=quantity(front.count,one,few,many);

@@ -1,4 +1,5 @@
 import { requestedCabinetEdit } from './cabinet-edit.js';
+import type { FixedDoorPair } from './fast-appearance-topology.js';
 import { applySurfaceColor } from './surface-color-edit.js';
 import { editExisting, handleAxisRequest, type EditObjectsPatch } from './edit-plan.js';
 import { editActionText, editRequests, formatEditReport } from './edit-request.js';
@@ -9,7 +10,7 @@ import { modelError, type Module, type Scene, type WebSpec } from './spec.js';
 
 type Field = 'depth' | 'handleLength';
 type Need = { requestNumber: number; field: Field };
-export type PendingEdit = { request: string; missing: Need[]; values?: (Need & { valueMm: number })[] };
+export type PendingEdit = { request: string; missing: Need[]; values?: (Need & { valueMm: number })[]; caseworkDoorPair?: FixedDoorPair };
 type Item = { number: number } & ({ kind:'depth'; valueMm?:number } |
   { kind:'handles'; color?:string; lengthMm?:number; missingLength?:true; section?:'round'|'rectangular' });
 type Part = Scene['panels'][number] | NonNullable<Scene['solids']>[number];

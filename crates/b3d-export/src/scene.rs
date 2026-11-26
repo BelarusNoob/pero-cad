@@ -79,10 +79,20 @@ pub struct Material {
     pub appearance_estimate: Option<bool>,
     #[serde(rename = "thicknessEstimate")]
     pub thickness_estimate: Option<bool>,
+    #[serde(rename = "panelLayers")]
+    pub panel_layers: Option<MaterialPanelLayers>,
     #[serde(rename = "roughness")]
     pub _roughness: Option<f64>,
     pub product: Option<MaterialProduct>,
     pub texture: Option<MaterialTexture>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct MaterialPanelLayers {
+    pub core: String,
+    pub front: String,
+    pub back: String,
 }
 
 #[derive(Debug, Deserialize)]

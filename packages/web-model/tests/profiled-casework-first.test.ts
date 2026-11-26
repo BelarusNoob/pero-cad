@@ -103,7 +103,8 @@ describe('первый ход для прямоугольного корпуса
         typeof m.content==='string'?[]:m.content).filter((p:{type:string})=>p.type==='image_url').length});
       const observation=detail?{status:'read',features:JSON.stringify(profile)}:{visualImage:1,blocks:[{id:'shell',kind:'cabinet',name:'Консоль',
         bbox:[50,50,420,220],dimensions:{floorElevationMm:1122},faces:[{kind:'drawer',count:2,repeat:'x',bbox:[55,60,416,213]}]}],
-        accessories:[{id:'ceiling-lamp',parentId:'shell',kind:'light',bbox:[152,0,188,23]}]};
+        accessories:[{id:'ceiling-lamp',parentId:'shell',kind:'light',bbox:[152,0,188,23]},
+          {id:'separate-furniture',parentId:'shell',kind:'seat',bbox:[22,219,390,279]}]};
       return new Response(JSON.stringify({model:'glm-5.3-flash',choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(observation)}}]}),
         {headers:{'content-type':'application/json'}});
     }));
@@ -150,6 +151,41 @@ describe('первый ход для прямоугольного корпуса
     expect(scene.panels.filter(p=>p.role==='drawer-front').map(p=>p.milling?.length)).toEqual([2,2,2]);
     expect(new Set(scene.panels.filter(p=>p.role==='drawer-front').map(p=>p.min[1])).size).toBe(3);
     expect(scene.solids?.filter(p=>p.role==='handle')??[]).toHaveLength(0);
+  });
+
+  it('сразу собирает подписанную консоль с фрезерованным рядом и отдельной освещённой нишей',async()=>{
+    const text='Сделай подвесную консоль с фрезерованными фасадами. Материалы на втором скриншоте. '+
+      'Размеры корпуса 1100×520×430 мм, низ на высоте 800 мм. Справа открытая ниша с подсветкой 3000 K.';
+    collect.mockResolvedValue({roles:[undefined,'specification'],sizes:[{width:480,height:290},{width:480,height:290}],views:[],hints:[],
+      notes:[{image:2,role:'specification',subject:'Карточка',transcribed:true,requirements:card,layout:[],measured:[],uncertainty:[]}]});
+    const calls=vi.fn(async(_url:unknown,init:RequestInit)=>{
+      const request=JSON.parse(String(init.body)),detail=request.messages[0].content.includes('furniture_read_profiled_fronts');
+      const value=detail?{status:'read',features:{...profile,arrangement:'y',relief:{...profile.relief,rings:2}}}:
+        {visualImage:1,blocks:[{id:'console',kind:'cabinet',name:'Консоль',bbox:[40,38,440,250],faces:[
+          {kind:'drawer',count:2,repeat:'y',bbox:[40,38,258,250]},
+          {kind:'open',bbox:[258,38,440,250]},
+        ]}],accessories:[{id:'strip',parentId:'console',kind:'light',projection:'flush',bbox:[275,55,421,63]}]};
+      return Response.json({model:'glm-5.3-flash',choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(value)}}]});
+    });
+    vi.stubEnv('OPENCODE_GO_API_KEY','offline-fixture');
+    vi.stubGlobal('fetch',calls);
+    try{
+      const {designWebFurniture}=await import('../src/design-web-furniture.js');
+      const result=await designWebFurniture(await input(text));
+      expect(result.kind,result.text).toBe('propose');
+      if(result.kind!=='propose')return;
+      expect(result.text).toMatch(/1\s?100 × 520 × 430 мм/u);
+      expect(result.text.length).toBeLessThan(380);
+      expect(calls).toHaveBeenCalledTimes(2);
+      const scene=compileScene(result.spec);
+      expect(scene.panels.filter(panel=>panel.role==='drawer-front').map(panel=>panel.milling?.length)).toEqual([2,2]);
+      expect(scene.solids?.find(part=>part.role==='lighting')).toBeDefined();
+      expect(scene.solids?.filter(part=>part.name.startsWith('Направляющие BLUM'))).toHaveLength(12);
+      const drawerParts=new Set(scene.motions?.flatMap(motion=>motion.kind==='drawer'?motion.tracks.flatMap(track=>track.partIds):[]));
+      expect(scene.panels.filter(part=>drawerParts.has(part.id)&&part.role==='loose').map(part=>part.materialId))
+        .toEqual(Array(10).fill('board-plain-white-15'));
+      expect(result.spec.modules[0]).toMatchObject({width:1100,height:520,depth:430,y:800,hanging:{family:'camar'}});
+    }finally{vi.unstubAllGlobals();vi.unstubAllEnvs();}
   });
 
   it('предлагает недостающую ширину по почти фронтальной пропорции и сохраняет выбранные признаки',()=>{

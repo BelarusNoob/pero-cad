@@ -20,11 +20,13 @@ services:
       - ./secrets/go.env
     environment:
       PERO_CAD_RELEASE_IMAGE: ${CAD_WEB_IMAGE}
+      PERO_CAD_RELEASE_RETRY_FILE: /run/pero-verification/owner-retry.json
     ports:
       - "10.203.0.115:8787:8787"
       - "127.0.0.1:8787:8787"
     volumes:
       - ./textures:/catalog/textures:ro
+      - ./verification:/run/pero-verification:ro
     depends_on:
       postgres:
         condition: service_healthy

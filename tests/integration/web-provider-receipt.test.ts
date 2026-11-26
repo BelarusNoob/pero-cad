@@ -341,4 +341,33 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
     ] });
     expect(response.body).not.toContain(sensitive);
   });
+
+  it('принимает для повтора только квитанцию GLM с проверенной операцией после начала текущей генерации', async () => {
+    const store=new WebStore(pool);
+    const projectId=await store.createProject('employee:receipt-owner','Квитанция повторного построения');
+    const createdAt=new Date(), leaseUntil=new Date(createdAt.valueOf()+60_000);
+    const request={kind:'chat' as const,text:'Сверьте исходный эскиз.',retryGeneration:4,releaseVerification:'e'.repeat(64)};
+    const job:Job={id:randomUUID(),project_id:projectId,lease_token:randomUUID(),lease_until:leaseUntil,created_at:createdAt,
+      attempts:1,request};
+    await pool.query(`INSERT INTO web_turns (id,project_id,request_key,request_hash,request,status,lease_token,lease_until)
+      VALUES ($1,$2,$3,$4,$5,'running',$6,$7)`,[job.id,projectId,randomUUID(),digest(job.request.text),
+      {...job.request,retryStartedAt:createdAt.toISOString()},job.lease_token,leaseUntil]);
+    async function record(startedAt:Date, providerId:'opencode-go'|'opencode', modelId:string,
+      validation:'response-completed'|'command-validated', operation?:string) {
+      const call={id:randomUUID(),providerId,modelId,stage:'reference' as const,startedAt:startedAt.toISOString()};
+      await store.writeProviderReceipt(job,{...call,status:'running'});
+      await store.writeProviderReceipt(job,{...call,status:'completed',validation,operation,finishedAt:new Date().toISOString()});
+    }
+    await record(new Date(createdAt.valueOf()-1000),'opencode-go','glm-5.3-flash','command-validated','furniture_perceive_casework');
+    await record(createdAt,'opencode','glm-5.3-flash','command-validated','furniture_perceive_casework');
+    await record(createdAt,'opencode-go','another-model','command-validated','furniture_perceive_casework');
+    await record(createdAt,'opencode-go','glm-5.3-flash','response-completed');
+    await record(createdAt,'opencode-go','glm-5.3-flash','command-validated');
+    expect(await store.hasReleaseGlmReceipt(job)).toBe(false);
+    await record(createdAt,'opencode-go','glm-5.3-flash','command-validated','furniture_perceive_casework');
+    expect(await store.hasReleaseGlmReceipt(job)).toBe(true);
+    expect(await store.hasReleaseGlmReceipt({...job,lease_token:randomUUID()})).toBe(false);
+    expect(await store.hasReleaseGlmReceipt({...job,request:{...request,retryGeneration:3}})).toBe(false);
+    expect(await store.hasReleaseGlmReceipt({...job,request:{...request,releaseVerification:'f'.repeat(64)}})).toBe(false);
+  });
 });

@@ -69,6 +69,10 @@ export function verifyGlbParts(bytes: Buffer, scene: Scene, { legacyMaterialName
       const base = expectedStock.baseMaterialId ? stock.get(expectedStock.baseMaterialId) : undefined;
       const tinted = base && base.color.toLowerCase() !== expectedStock.color.toLowerCase();
       const pbr = encoded.pbrMetallicRoughness;
+      const layers=expectedStock.panelLayers;
+      if (layers && (!(['core','front','back'] as const).every(key=>encoded.extras?.panelLayers?.[key]===layers[key]) ||
+          expectedStock.texture && pbr?.baseColorTexture === undefined))
+        badGlb('Изменилась основа или облицовка материала «' + expectedStock.id + '».');
       if (!pbr?.baseColorTexture || tinted) {
         const color = expectedStock.color;
         if ([1, 3, 5].some((at, i) => Math.abs((pbr?.baseColorFactor?.[i] ?? Infinity) -

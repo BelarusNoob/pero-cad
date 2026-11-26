@@ -13,6 +13,7 @@ import { material } from './spec.js';
 import { storageOrder } from './storage-order.js';
 import type { SourceNote } from './reference-context.js';
 import { approximateDimension } from './dimension-certainty.js';
+import { verifiedReferenceCounts } from './reference-intent.js';
 
 const axes = ['width','height','depth'] as const;
 const titles = { width:'Ширина',height:'Высота',depth:'Глубина' };
@@ -58,7 +59,7 @@ export function textCaseworkLayout(brief:string):FastPerception|undefined {
     const m=new RegExp('(\\d+|'+Object.keys(counts).join('|')+')\\s+(?:(?:внутренн|распашн|выдвижн)\\p{L}*\\s+)?(?:'+item+')','iu').exec(brief);
     return m?counts[m[1].toLowerCase()]??Number(m[1]):undefined;
   };
-  const drawers=count('ящик|ящич'), doors=count('двер|створк|створок'), shelves=count('полк|полок');
+  const drawers=count('ящик|ящич'), doors=verifiedReferenceCounts(brief).doors??count('двер|створк|створок'), shelves=count('полк|полок');
   const open=/стеллаж|открыт\p{L}*\s+(?:шкаф|полк)|без\s+(?:двер|фасад)/iu.test(brief);
   const faces:FastPerception['blocks'][number]['faces']=drawers&&doors?[
     {kind:'drawer',count:drawers,repeat:'y',bbox:[0,0,1000,350]},

@@ -390,6 +390,7 @@ export type Material = {
   product?: { manufacturer: string; decor: string; article: string; collection?: string; source?: string };
   appearanceEstimate?: boolean;
   thicknessEstimate?: boolean;
+  panelLayers?: { core: string; front: string; back: string };
   /** Preview PBR parameter, not a measured gloss coefficient. */
   roughness?: number;
   /** A per-object finish keeps the procurement identity of the source material. */
@@ -480,6 +481,10 @@ const materials: Material[] = [
     color: '#e5ded3', thickness: 18, unit: 'м²' },
   { id: 'front-oak-veneer-19', name: 'МДФ 19 мм, двусторонний натуральный дубовый шпон', kind: 'front',
     color: '#c5a083', thickness: 19, unit: 'м²' },
+  { id: 'front-oak-veneered-mdf-19-sketch', name: 'МДФ, двусторонний натуральный шпон дуба · 19 мм эскизно', kind: 'front',
+    color: '#d7c3ad', thickness: 19, unit: 'м²', texture: {image:'pale-oak-grain', scaleMm:600},
+    panelLayers: {core:'mdf', front:'natural-oak-veneer', back:'natural-oak-veneer'},
+    appearanceEstimate: true, thicknessEstimate: true },
   { id: 'front-glass-graphite-6', name: 'Стекло графитовое 6 мм', kind: 'front',
     color: '#545b62', thickness: 6, unit: 'м²' },
   { id: 'front-glass-clear-6', name: 'Стекло прозрачное 6 мм', kind: 'front',

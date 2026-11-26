@@ -75,6 +75,9 @@ fn identified_material_keeps_the_native_catalog_label_and_provenance() {
     });
     scene["materials"][0]["appearanceEstimate"] = json!(true);
     scene["materials"][0]["thicknessEstimate"] = json!(false);
+    scene["materials"][0]["panelLayers"] = json!({
+        "core": "mdf", "front": "natural-oak-veneer", "back": "natural-oak-veneer"
+    });
     scene["materials"][0]["roughness"] = json!(0.87);
     let file = export(&scene.to_string());
     let objects = objects(&file);
@@ -92,6 +95,9 @@ fn identified_material_keeps_the_native_catalog_label_and_provenance() {
     assert_eq!(get("PERO_MATERIAL_DECOR"), Some("Бежевый"));
     assert_eq!(get("PERO_MATERIAL_APPEARANCE_ESTIMATED"), Some("true"));
     assert_eq!(get("PERO_MATERIAL_THICKNESS_ESTIMATED"), Some("false"));
+    assert_eq!(get("PERO_MATERIAL_PANEL_CORE"), Some("mdf"));
+    assert_eq!(get("PERO_MATERIAL_FRONT_FACE"), Some("natural-oak-veneer"));
+    assert_eq!(get("PERO_MATERIAL_BACK_FACE"), Some("natural-oak-veneer"));
 }
 
 #[test]

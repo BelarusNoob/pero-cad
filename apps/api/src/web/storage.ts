@@ -11,6 +11,7 @@ import { LEGACY_GLM_MODEL, WebError } from './types.js';
 import type { DimensionReview, DimensionReviewCommand, DimensionReviewContext, DimensionReviewState, Estimate, History, Job, Outcome,
   PublicDimensionGroup, ReferenceMode, ReviewAttachment, Scene, StoredCaseworkSource, Upload, WebModelSelection, WebSpec, WorkRequest } from './types.js';
 import { deriveViewerPreview } from './viewer-preview.js';
+import { permitsReleaseRetry } from './release-retry.js';
 import type { DimensionPrompt, TurnFailure } from './types.js';
 import type { WebTurnInput } from '@bazis/web-model';
 
@@ -584,7 +585,7 @@ export class WebStore {
 
   async retry(ownerKey: string, projectId: string, turnId: string, generation: number) {
     return this.transaction(async (client) => {
-      await this.checkReleaseGate(client, ownerKey);
+      const verification=await this.checkReleaseGate(client, ownerKey, {projectId,turnId,generation});
       await this.ownedProject(client, ownerKey, projectId, true);
       const target = await client.query<TurnRow & { kind: WorkRequest['kind']; retry_generation: number; dimension_review: DimensionReviewCommand | null; position: string }>(
         `SELECT t.id,t.status,t.request_hash,r.id AS revision_id,t.request->>'kind' AS kind,
@@ -622,10 +623,11 @@ export class WebStore {
 
       await client.query(
         `UPDATE web_turns SET status='queued', attempts=0, reply_text=NULL, error=NULL, completed_at=NULL,
-                request=(request - 'execution' - 'failure') || jsonb_build_object('retryStartedAt',clock_timestamp(),
+                request=(request - 'execution' - 'failure' - 'releaseVerification') || jsonb_build_object('retryStartedAt',clock_timestamp(),
                   'retryGeneration',$2::integer,'firstOutcome',coalesce(request->>'firstOutcome','failed'))
+                  || CASE WHEN $3::text IS NULL THEN '{}'::jsonb ELSE jsonb_build_object('releaseVerification',$3::text) END
          WHERE id=$1`,
-        [turnId, generation + 1],
+        [turnId, generation + 1, verification??null],
       );
       await client.query('UPDATE web_projects SET updated_at=clock_timestamp() WHERE id=$1', [projectId]);
       return turnResult({ ...row, status: 'queued' });
@@ -735,6 +737,23 @@ export class WebStore {
         receipt.operation ?? null, receipt.durationMs ?? null, receipt.usage?.promptTokens ?? null,
         receipt.usage?.completionTokens ?? null, receipt.usage?.reasoningTokens ?? null, receipt.usage?.cachedTokens ?? null]);
     if (result.rowCount !== 1) throw new Error('The turn no longer owns the provider receipt.');
+  }
+
+  async hasReleaseGlmReceipt(job: Job): Promise<boolean> {
+    const request = job.request;
+    if (request.kind!=='chat'||typeof request.releaseVerification!=='string'||
+        !Number.isSafeInteger(request.retryGeneration)) return false;
+    const [provider, model] = LEGACY_GLM_MODEL.id.split('/');
+    const result = await this.pool.query<{verified:boolean}>(`SELECT EXISTS (
+      SELECT 1 FROM web_turns t JOIN web_model_receipts c ON c.turn_id=t.id
+      WHERE t.id=$1 AND t.project_id=$2 AND t.lease_token=$3 AND t.status='running'
+        AND t.lease_until>clock_timestamp() AND t.request->>'releaseVerification'=$4
+        AND t.request->>'retryGeneration'=$5::text AND c.provider_id=$6 AND c.model_id=$7
+        AND c.status='completed' AND c.validation='command-validated' AND c.operation IS NOT NULL
+        AND c.started_at >= (t.request->>'retryStartedAt')::timestamptz
+      ) AS verified`,
+    [job.id,job.project_id,job.lease_token,request.releaseVerification,String(request.retryGeneration),provider,model]);
+    return result.rows[0]?.verified===true;
   }
 
   async providerReceipt(owner: string, projectId: string, turnId: string) {
@@ -1137,12 +1156,16 @@ export class WebStore {
     return result.rows[0];
   }
 
-  private async checkReleaseGate(client: PoolClient, ownerKey: string) {
+  private async checkReleaseGate(client: PoolClient, ownerKey: string, original?: {projectId:string;turnId:string;generation:number}) {
     const { rows } = await client.query<{ paused: boolean }>(
       'SELECT paused FROM web_release_gate WHERE singleton FOR SHARE',
     );
-    if (!rows[0] || (rows[0].paused && ownerKey !== 'employee:acceptance'))
-      throw new WebError(503, 'Сайт обновляется. Повторите запрос через минуту.');
+    if (rows[0] && (!rows[0].paused || ownerKey === 'employee:acceptance')) return;
+    if (rows[0]?.paused && original) {
+      const verification=await permitsReleaseRetry(client,ownerKey,original);
+      if(verification)return verification;
+    }
+    throw new WebError(503, 'Сайт обновляется. Повторите запрос через минуту.');
   }
 
   private async insertTurn(client: PoolClient, projectId: string, key: string, hash: string, request: WorkRequest, uploads: Upload[]) {

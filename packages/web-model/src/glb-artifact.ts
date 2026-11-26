@@ -8,7 +8,8 @@ type Wire = {
   asset: { version: string }; scene?: number; scenes: { nodes: number[] }[]; buffers: { byteLength: number }[];
   nodes: { mesh?: number; children?: number[]; extras?: { partId?: string; materialId?: string };
     translation?: Vec3; rotation?: [number, number, number, number]; scale?: Vec3; matrix?: number[] }[];
-  meshes: { primitives: GlbPrimitive[] }[]; materials: { name?: string; extras?: { materialId?: string; edgeBand?: boolean };
+  meshes: { primitives: GlbPrimitive[] }[]; materials: { name?: string; extras?: { materialId?: string; edgeBand?: boolean;
+    panelLayers?: {core:string;front:string;back:string} };
     pbrMetallicRoughness?: { baseColorFactor?: number[]; baseColorTexture?: { index: number }; roughnessFactor?: number } }[];
   accessors: Accessor[]; bufferViews: BufferView[];
 };

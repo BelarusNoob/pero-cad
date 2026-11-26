@@ -1,3 +1,4 @@
+import sharp from 'sharp';
 import { expect, it } from 'vitest';
 import { readCaseworkTopologyFeedback } from '../src/casework-feedback.js';
 import { editCaseworkConstruction } from '../src/casework-construction-edit.js';
@@ -6,6 +7,8 @@ import { applyScopedCaseworkTopology } from '../src/casework-topology-edit.js';
 import { reconcilePhotoCaseworkLayout } from '../src/fast-casework-observation.js';
 import { asCaseworkPhotoObservation, readPhotoDimensions } from '../src/photo-dimension-perception.js';
 import { completePhotographicCasework, type TopologyRaster } from '../src/fast-appearance-topology.js';
+import { compileFastCasework } from '../src/fast-casework.js';
+import { compileScene } from '../src/scene.js';
 import type { FastPerception } from '../src/fast-perception.js';
 
 const feedback = 'Планки-ручки и обувную полку исправь по фото. Два выдвижных ящика, которые ты сделал — это неподвижные панели. ' +
@@ -98,6 +101,46 @@ it('правит сохранённые проёмы по исходному р�
   const newDeck=initial.accessories.filter(part=>part.use==='shoe');
   expect(newDeck).toHaveLength(1);
   expect(Math.abs((newDeck[0].bbox[1]+newDeck[0].bbox[3])/2-882)).toBeLessThan(6);
+});
+
+it('просит разрешение только на найденную пару и продолжает составную правку по обычному «Да»', async()=>{
+  const layout=source(),[block]=layout.blocks;
+  for(const face of block.faces)if(face.kind==='door'||face.kind==='drawer')face.kind='fixed';
+  block.faces[2].kind='fixed';
+  const modelText='Шкаф 1000 × 2100 × 490 мм.';
+  for(const item of layout.accessories.filter(a=>a.kind==='hooks')){item.kind='light';item.fixture='round-flush';item.projection='flush';}
+  layout.accessories=layout.accessories.filter(item=>item.id!=='old-wide-light');
+  layout.accessories.find(item=>item.id==='shoe-old')!.use='shoe';
+  const raster:TopologyRaster={width:1000,height:1000,data:Buffer.alloc(3_000_000,171)};
+  const paint=(left:number,top:number,right:number,bottom:number,color:number)=>{
+    for(let y=top;y<bottom;y++)raster.data.fill(color,(y*raster.width+left)*3,(y*raster.width+right)*3);
+  };
+  paint(309,35,312,970,73);
+  paint(301,645,306,968,212);paint(306,645,309,968,92);
+  paint(312,645,317,968,212);paint(317,645,321,968,92);
+  const view=(await sharp(raster.data,{raw:{width:1000,height:1000,channels:3}}).png().toBuffer()).toString('base64');
+  const caseworkSource={layout,brief:modelText,requestText:modelText};
+  const current=compileFastCasework(caseworkSource).spec, previousScene=compileScene(current);
+  const input={current,previousScene,caseworkSource,images:[{mimeType:'image/png' as const,name:'вид.png',data:view,source:'project' as const}],history:[]};
+  const privateRead=async()=>{throw Error('Согласованию закрытий не нужен запрос к модели.');};
+  const proposed=await editCaseworkConstruction({...input,text:feedback},privateRead);
+  expect(proposed).toMatchObject({kind:'clarify',text:expect.stringContaining('две распашные дверцы'),pendingEdit:{request:feedback}});
+  if(proposed?.kind!=='clarify'||!proposed.pendingEdit)throw Error('Ожидалось адресное согласование.');
+  expect(block.faces.every(face=>face.kind==='fixed'||face.kind==='open')).toBe(true);
+  expect(previousScene.motions??[]).toHaveLength(0);
+  const revised=await editCaseworkConstruction({...input,text:'Да.',pendingEdit:proposed.pendingEdit},privateRead);
+  if(revised?.kind!=='propose')throw Error(revised?.text??'Потеряно продолжение.');
+  const result=compileScene(revised.spec);
+  expect(result.motions?.filter(m=>m.kind==='door')).toHaveLength(3);
+  expect(result.solids?.filter(p=>p.role==='handle')).toHaveLength(2);
+  const low=previousScene.panels.filter(p=>p.role==='fixed-fascia'&&p.id.includes('fixed-band')&&p.max[1]<950);
+  expect(low).toHaveLength(2);
+  expect(low.map(p=>result.panels.find(q=>q.id===p.id))).toEqual(low);
+  const cancelled=await editCaseworkConstruction({...input,text:'Нет.',pendingEdit:proposed.pendingEdit},privateRead);
+  expect(cancelled).toMatchObject({kind:'answer',text:'Текущая редакция сохранена.'});
+  const protectedLayout=structuredClone(layout);protectedLayout.blocks[0].faces[0].basis='Явно неподвижная панель.';
+  const avoid=applyScopedCaseworkTopology(protectedLayout,readCaseworkTopologyFeedback(feedback),true,feedback,raster);
+  expect('confirmDoorPair' in avoid).toBe(false);
 });
 
 it('выделяет самостоятельную операцию, которую нельзя пропустить в составной поправке',()=>{

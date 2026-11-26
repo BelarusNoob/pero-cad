@@ -46,7 +46,8 @@ import { readRenderedKitchen } from './kitchen-render-frontage.js';
 import { readKitchenPhotoStructure } from './kitchen-photo-structure.js';
 import { verifyMeasuredKitchen, type KitchenPhotoEvidence } from './kitchen-photo-check.js';
 import type { KitchenStackPosition } from './kitchen-appliance-position.js';
-import { isConfirmedShowcaseReminder } from './kitchen-review-facts.js';
+import { isConfirmedShowcaseReminder, isConfirmedTallStockReminder } from './kitchen-review-facts.js';
+import { kitchenTallFrontInventory, signedTallKitchenFrontStock, verifyTallKitchenFrontStock } from './kitchen-tall-front-stock.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import {
   requiredDrawerCount,
@@ -1050,6 +1051,7 @@ export async function planKitchen(
                 matteEnamel:signedLowerKitchenEnamel(userText,notes)},
               glazing:measured[0],island:{runId:island.id,...drawn.island,screen:!!measuredTarget?.islandScreen},stackRun:verifiedStack,
               stackFromCorner:stackPosition?.fromCornerFraction,
+              tallFrontStock:signedTallKitchenFrontStock(userText,notes),
             }:undefined;
           const measuredComparison=kitchenPhotoEvidence&&verifyMeasuredKitchen(compileScene(fitted.built.spec),
             fitted.built.spec,fitted.overview,kitchenPhotoEvidence);
@@ -1073,6 +1075,7 @@ export async function planKitchen(
   ].filter(Boolean).join('\n')};
   let overview = fast?.overview ?? await overviewFn();
   const matchedFront = requiredKitchenFront(userText,notes);
+  const tallFrontStock = signedTallKitchenFrontStock(userText,notes);
   let inventory: Record<string,RowInventory> = fast ? Object.fromEntries(fast.rows.map(row=>[row.runId,{
     drawers: ordinaryDrawers(row), front: matchedFront,
     ...(row.modules.some(module=>module.front==='glass'||module.zones?.some(section=>section.front==='glass'))&&{glass:'present' as const}),
@@ -1123,11 +1126,14 @@ export async function planKitchen(
         const result = finishKitchenPhotoPlan(buildKitchenLayout(
           overview,
           overview.plans.map((p) => rows.get(p.id)!),
+          tallFrontStock,
         ),fast?.treatments??[]);
+        const scene = compileScene(result.spec);
+        verifyTallKitchenFrontStock(result.spec,scene,tallFrontStock);
         ctx.report?.({
           stage: 'validation',
           title: 'Проверил состав и привязки кухни',
-          detail: geometryObservation(compileScene(result.spec)),
+          detail: geometryObservation(scene),
         });
         return result;
       } catch (error) {
@@ -1201,9 +1207,10 @@ export async function planKitchen(
   let built = fast?.built ?? await assemble();
   if(fast)ctx.report?.({stage:'validation',title:'Проверил состав и привязки кухни',detail:geometryObservation(compileScene(built.spec))});
   if(fast?.measuredComparison&&fast.kitchenPhotoEvidence){
-    const {fronts,panes,islandLength,applianceGap}=fast.measuredComparison;
+    const {fronts,panes,islandLength,applianceGap,veneeredFronts}=fast.measuredComparison;
     ctx.report?.({stage:'review',title:'Сверил фактические детали кухни с измерениями по двум видам',
-      detail:`Нижние фасады ${fronts}, стеклянные секции ${panes}, остров ≈${islandLength} мм, промежуток приборов ${applianceGap} мм.`});
+      detail:`Нижние фасады ${fronts}, стеклянные секции ${panes}, остров ≈${islandLength} мм, промежуток приборов ${applianceGap} мм.`+
+        (veneeredFronts ? ` Полотна пеналов из МДФ с двусторонним шпоном дуба — ${veneeredFronts}.` : '')});
     return {kind:'propose',...built,kitchenPhotoEvidence:fast.kitchenPhotoEvidence};
   }
   const targets = appearanceTargets(input, notes);
@@ -1217,6 +1224,7 @@ export async function planKitchen(
   const singleReviewSchema = singleComparedView.extend({ checks: reviewSchema.shape.checks });
   for (let pass = 0; pass < 2; pass++) {
     const scene = compileScene(built.spec);
+    const tallFronts = kitchenTallFrontInventory(built.spec,scene);
     const raster = 'data:image/png;base64,' + (await makeReviewImage(scene,undefined,{
       views:kitchenReviewViews(overview),translucent:true,
     })).toString('base64');
@@ -1225,6 +1233,7 @@ export async function planKitchen(
       rows: overview.plans.map(plan => ({ plan, cabinets: rows.get(plan.id)?.modules.map(({ id, name, kind, width, height, depth, front, finishes }) =>
         ({ id, name, kind, width, height, depth, front, finishes })) })),
       materials: scene.materials.map(({ id, name, color, texture }) => ({ id, name, color, texture })),
+      tallFronts,
       lights:scene.solids?.filter(part=>part.role==='lighting').map(({name,moduleId,min,max})=>({name,moduleId,min,max})),
       fittings:scene.solids?.filter(part=>part.role==='island-screen').map(({name,moduleId,min,max})=>({name,moduleId,min,max})),
     });
@@ -1237,6 +1246,8 @@ export async function planKitchen(
         'Поставь unreadable только если сравнение действительно невозможно. ' +
         'Проверь видимые ряды, остров, проёмы, ритм фасадов, отделку и детали. Не меняй подтверждённые размеры ради перспективы. ' +
         'Образец отделки проверяй по цвету и материалу, крупный план — по показанному участку. ' +
+        'В tallFronts приведены реальные глухие полотна пеналов и панели вокруг техники. Сверь основу и обе поверхности по layers. ' +
+        'Похожая фактура в черновой проекции не определяет основу панели. Отдельное расхождение цвета указывай только для согласованного оттенка. ' +
         'Стекло и профиль, подписанные в ТЗ, сохраняют тип. Тёплый оттенок подсвеченного графитового стекла на фото не доказывает замену на бронзу. ' +
         'Если для витрин подписан LED, проверь наличие и температуру по фактическим рассеивателям; общий свет черновой проекции может отличаться. ' +
         'Не оценивай освещение, фон, скрытое оснащение и интерьер. Список checks содержит только видимые исправимые расхождения. ' +
@@ -1277,6 +1288,10 @@ export async function planKitchen(
     });
     const checks = [...new Map(verdicts.flatMap(verdict => verdict.checks)
       .map(check => [JSON.stringify(check), check])).values()].filter(check=>{
+        if(isConfirmedTallStockReminder(check,tallFronts,tallFrontStock)){
+          ctx.report?.({stage:'review',title:'Сверил МДФ и натуральный дубовый шпон с обеих сторон по фасадам пеналов'});
+          return false;
+        }
         if(!isConfirmedShowcaseReminder(check,overview,built.spec,scene,userText,notes))return true;
         ctx.report?.({stage:'review',title:'Сверил подписанные стекло, алюминиевую раму и подсветку по деталям модели'});
         return false;

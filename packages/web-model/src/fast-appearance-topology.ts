@@ -1,7 +1,9 @@
 import sharp from 'sharp';
+import { readCaseworkTopologyFeedback } from './casework-feedback.js';
 import { discardDisplacedProjectingPulls } from './casework-pull-localization.js';
 import { drawerTopSketchNote, readConstructionInstructions } from './construction-evidence.js';
 import { hasSpecifiedHookCount } from './fast-appearance-hooks.js';
+import { pairedDoorProjection } from './fast-door-pair-witness.js';
 import type { FastPerception } from './fast-perception.js';
 import type { SourceNote } from './reference-context.js';
 import { verifiedReferenceCounts } from './reference-intent.js';
@@ -342,6 +344,67 @@ function clearUpperLeaf(p:TopologyRaster, box:Box, hasClosedFace:boolean) {
   return upperRoof(p,box)&&sideReveals(p,box,box[0],tolerance).length>0&&sideReveals(p,box,box[2],tolerance).length>0;
 }
 
+function stationaryClosure(text: string) {
+  const fixed = /неподвижн\p{L}*|стационарн\p{L}*|намертво|фальш[- ]?панел\p{L}*|без\s+открыван\p{L}*|не\s+(?:(?:будет|должн\p{L}*)\s+)?открыва\p{L}*|\bfixed\s+(?:panel|screen)\b/iu;
+  const fixture = /фиксированн\p{L}*\s+(?:(?:верхн|декоративн|нижн)\p{L}*\s+){0,2}(?:панел|планк|экран|наклад|полотн)|(?:панел|наклад|экран|полотн)\p{L}*\s+(?:зафиксирован|закрепл[её]н)/iu;
+  return (fixed.test(text)||fixture.test(text)) &&
+    !/(?:не|вместо|убери)\s+(?:неподвижн|стационарн|фальш[- ]?панел)/iu.test(text);
+}
+
+function authoredStationaryFace(face: Face, block: Block, declarations: readonly string[]) {
+  if (stationaryClosure(face.basis ?? '')) return true;
+  const [x] = center(face.bbox), [left,top,right,bottom] = block.bbox;
+  return declarations.some(line => {
+    const leftSide = /(?:слева|лев\p{L}*\s+(?:фасад|полотн|панел|секци|отсек))/iu.test(line);
+    const rightSide = /(?:справа|прав\p{L}*\s+(?:фасад|полотн|панел|секци|отсек))/iu.test(line);
+    if (leftSide !== rightSide && (leftSide ? x > (left+right)/2 : x < (left+right)/2)) return false;
+    if (/верхн|вверху|сверху|антресол/iu.test(line)) return face.bbox[1] < top + h(block.bbox)*.16;
+    if (/нижн|внизу|снизу|обувниц/iu.test(line)) return face.bbox[1] > bottom - h(block.bbox)*.38;
+    return true;
+  });
+}
+
+/** Opacity is a finish. Opposite projecting grips and a persistent joint are evidence for separate closures. */
+function observedOperablePairs(block: Block, p: TopologyRaster, authored: string) {
+  const declarations = authored.split(/[.;!?\n]/u).filter(line=>{
+    if(/\b(?:no|without)\s+(?:operable\s+)?doors\b|(?:^|[,—]\s*)без\s+(?:распашн\p{L}*\s+)?(?:двер|створ)|(?:двер|створ)\p{L}*\s+не\s+нужн/iu.test(line.trim()))
+      return true;
+    if(!/(?:панел|фасад|полотн|наклад|экран|фальш|\bpanel\b|\bscreen\b)/iu.test(line)||!stationaryClosure(line))return false;
+    return !readCaseworkTopologyFeedback(line).fronts.some(change=>change.from==='drawer'&&change.to==='fixed');
+  });
+  const eligible = block.faces.filter(face=>['fixed','door'].includes(face.kind) && (face.count??1)===1 &&
+    h(face.bbox)>h(block.bbox)*.39 && !authoredStationaryFace(face,block,declarations)).sort((a,b)=>a.bbox[0]-b.bbox[0]);
+  const proven: {faces:[Face, Face]; pulls:[Box, Box]}[] = [];
+  for (const [index, left] of eligible.entries()) for (const right of eligible.slice(index+1)) {
+    if (left.kind==='door' && right.kind==='door' || left.bbox[0]>=right.bbox[0]) continue;
+    const observed=pairedDoorProjection(left.bbox,right.bbox,p);
+    if (observed?.joint) proven.push({faces:[left,right],pulls:observed.pulls});
+  }
+  return proven.filter(pair=>pair.faces.every(face=>proven.filter(candidate=>candidate.faces.includes(face)).length===1));
+}
+
+export type FixedDoorPair = [{bbox:Box;pull:Box},{bbox:Box;pull:Box}];
+/** An old published fixed face requires explicit approval even when the source photo still resolves its pull. */
+export function readFixedDoorPair(block: Block, p: TopologyRaster, authored: string): FixedDoorPair | undefined {
+  const pairs=observedOperablePairs(block,p,authored).filter(pair=>pair.faces.every(face=>face.kind==='fixed'));
+  if(pairs.length!==1)return;
+  const {faces,pulls}=pairs[0];
+  return [{bbox:faces[0].bbox,pull:pulls[0]},{bbox:faces[1].bbox,pull:pulls[1]}];
+}
+
+function restoreOperableLeaves(layout: FastPerception, p: TopologyRaster, authored: string, expectedDoors?: number) {
+  if (!layout.sources.some(source=>source.image===layout.visualImage && source.role==='appearance')) return;
+  const count = layout.blocks.flatMap(block=>block.faces).reduce((n,f)=>n+(['door','mirror'].includes(f.kind)?(f.count??1):0),0);
+  if (expectedDoors !== undefined && count >= expectedDoors) return;
+  const faces=layout.blocks.flatMap(block=>observedOperablePairs(block,p,authored)
+    .flatMap(pair=>pair.faces.filter(face=>face.kind==='fixed')));
+  if (expectedDoors !== undefined && count+faces.length > expectedDoors) return;
+  for (const face of faces) {
+    face.kind='door';
+    face.basis='Отдельное полотно с собственным накладным захватом по видимому стыку. Петли приняты для эскиза.';
+  }
+}
+
 /** The edges of an upper slot continue the same bay boundaries as its measured lower leaf. */
 function upperSlotFits(p:TopologyRaster, body:Box, upper:Box, lower:Box) {
   if(!upperRoof(p,upper))return false;
@@ -356,7 +419,7 @@ function upperSlotFits(p:TopologyRaster, body:Box, upper:Box, lower:Box) {
 export function specifiedUpperTreatment(text:string) {
   return text.split(/[.!?;\n]/u).some(line=>{
     const upper=/верхн|вверху|сверху|антресол/iu.test(line);
-    const closedTrim=/(?:неподвижн|глух|фиксированн)\p{L}*(?:\s+(?:верхн|декоративн)\p{L}*){0,2}\s+(?:панел|планк|наклад)|(?:панел|планк|наклад)\p{L}*\s+(?:неподвижн|не\s+открыва)|фальш[- ]?панел/iu.test(line);
+    const closedTrim=/(?:панел|планк|наклад|фальш|экран)/iu.test(line)&&stationaryClosure(line);
     const milledSeam=/(?:имитаци|имитир|фрезерован)\p{L}*\s+(?:горизонтальн\p{L}*\s+)?(?:шов|шв|стык)|(?:шов|стык)\s+(?:это\s+|выполн\p{L}*\s+)?(?:паз|фрезеровк)/iu.test(line);
     const continuous=/(?:сплошн|цельн)\p{L}*\s+(?:фасад|двер|створк)\p{L}*[^,]{0,28}(?:во\s+всю|в\s+полн\p{L}*)\s+высот/iu.test(line);
     return continuous||upper&&(closedTrim||milledSeam)||
@@ -384,7 +447,7 @@ function completeUpperRow(block:Block,p:TopologyRaster) {
   for(const row of top) {
     const upper=row.face;
     if(near(upper.bbox[3]) || upper.kind==='open' || Math.abs(row.box[3]-seed.y)>height*.14 ||
-        /неподвиж|намертво|без\s+открыван/iu.test(upper.basis??'')) continue;
+        stationaryClosure(upper.basis??'')) continue;
     const owners=matched.filter(lower=>overlapX(lower.bbox,upper.bbox)>.85*Math.max(w(lower.bbox),w(upper.bbox)));
     if(owners.length!==1) continue;
     const corrected:Box=[upper.bbox[0],upper.bbox[1],upper.bbox[2],y];
@@ -404,7 +467,7 @@ function completeUpperRow(block:Block,p:TopologyRaster) {
   for(const row of top.sort((a,b)=>w(a.box)-w(b.box))){
     const face=row.face;
     if(face.kind!=='fixed'&&face.kind!=='open'||!near(face.bbox[3])||
-      /(?:неподвиж|намертво|без\s+открыван)/iu.test(face.basis??''))continue;
+      stationaryClosure(face.basis??''))continue;
     const columns=matched.filter(lower=>overlapX(lower.bbox,face.bbox)>=Math.min(w(lower.bbox),w(face.bbox))*.55);
     if(columns.length){
       if(face.kind!=='fixed')continue;
@@ -465,74 +528,13 @@ export function photographDoorProfiles(block:Block,p:TopologyRaster,brief:string
   const doors=block.faces.filter(f=>f.kind==='door'&&(f.count??1)===1).sort((a,b)=>a.bbox[0]-b.bbox[0]);
   const boxes:Box[]=[];
   for(const left of doors) for(const right of doors){
-    if(left.bbox[0]>=right.bbox[0]||selected&&!selected.has(left)&&!selected.has(right))continue;
-    const a=px(left.bbox,p),b=px(right.bbox,p),wide=Math.min(w(a),w(b));
-    const top=Math.max(a[1],b[1]),bottom=Math.min(a[3],b[3]),span=bottom-top;
-    if(wide<40||span<Math.max(130,wide*2.1)||Math.abs(a[2]-b[0])>wide*.065||Math.abs(a[3]-b[3])>span*.045 ||
+    if(left.bbox[0]>=right.bbox[0]||selected&&!selected.has(left)&&!selected.has(right)||
       hasKnownDoorPull(left)||hasKnownDoorPull(right))continue;
-    const guess=Math.round((a[2]+b[0])/2), search=Math.max(3,Math.round(wide*.035));
-    const registration=Math.max(search+3,Math.round(wide*.058));
-    const strip=(x:number,y:number)=>light(p,x,y)-(light(p,x-search-8,y)+light(p,x+search+8,y))/2;
-    const refRows=Array.from({length:12},(_,j)=>Math.round(top+span*(.20+j*.013)));
-    let seam=guess,low=Infinity;
-    for(let x=guess-registration;x<=guess+registration;x++){
-      if(x-search-14<0||x+search+14>=p.width)continue;
-      const mean=refRows.reduce((n,y)=>n+light(p,x,y),0)/refRows.length;
-      if(mean<low){low=mean;seam=x;}
-    }
-    if(!Number.isFinite(low))continue;
-    const reach=Math.max(6,Math.min(18,Math.round(wide*.085)));
-    if(seam-reach-10<0||seam+reach+10>=p.width)continue;
-    const sides=[Array.from({length:reach-1},(_,j)=>seam-2-j),Array.from({length:reach-1},(_,j)=>seam+2+j)];
-    const baselines=sides.map(xs=>xs.map(x=>refRows.reduce((n,y)=>n+strip(x,y),0)/refRows.length));
-    const step=Math.max(2,Math.floor(span/112));
-    const rows:{y:number;both:boolean;ends:number[]}[]=[];
-    for(let y=Math.ceil(top+span*.32);y<=bottom-Math.max(3,span*.015);y+=step){
-      const marks=sides.map((xs,k)=>{
-        const edge=xs.map((x,j)=>({x,strength:Math.abs(strip(x,y)-baselines[k][j])}));
-        const peak=Math.max(...edge.map(mark=>mark.strength));
-        return edge.filter(mark=>mark.strength>=Math.max(18,peak*.53));
-      });
-      rows.push({y,both:marks.every(group=>group.length>0),ends:marks.map((group,k)=>group.length?(k?Math.max(...group.map(v=>v.x)):Math.min(...group.map(v=>v.x))):seam)});
-    }
-    const smooth=rows.map((row,j)=>rows.slice(Math.max(0,j-2),j+3).filter(r=>r.both).length>=3?row:undefined);
-    let start=-1;
-    for(let j=smooth.length-1;j>=0;j--){
-      if(!smooth[j])continue;
-      if(start<0&&bottom-rows[j].y>span*.075)break;
-      if(start>=0&&rows[start].y-rows[j].y>span*.045)break;
-      start=j;
-    }
-    if(start<0||bottom-rows[start].y<span*.23||bottom-rows[start].y>span*.67)continue;
-    const run=rows.slice(start).filter(row=>row.both);
-    const raised = [-1,1].map(sign=>{
-      const xs=Array.from({length:reach},(_,i)=>seam+sign*(i+1));
-      const backdrop=(y:number)=>Array.from({length:6},(_,i)=>light(p,seam+sign*(reach+5+i),y)).reduce((a,b)=>a+b,0)/6;
-      const before=xs.map(x=>refRows.reduce((n,y)=>n+light(p,x,y)-backdrop(y),0)/refRows.length);
-      return run.filter(({y})=>{
-        const base=backdrop(y), tones=xs.map((x,i)=>({x,tone:light(p,x,y)-base,change:light(p,x,y)-base-before[i]}));
-        return tones.some(face=>face.tone>=10&&face.change>=10&&tones.some(shadow=>
-          shadow.tone<=-9&&shadow.change<=-10&&Math.abs(face.x-shadow.x)<=Math.max(4,reach*.8)));
-      }).length;
-    });
-    if(run.length<8||raised.some(value=>value<run.length*.57))continue;
-    const extent=(k:number)=>run.map(row=>row.ends[k]).sort((x,y)=>x-y)[Math.floor(run.length/2)];
-    const contrast=(x:number,y:number)=>(light(p,x+1,y)+light(p,x+2,y)-light(p,x-1,y)-light(p,x-2,y))/2;
-    const profileWidths=sides.map((xs,k)=>{
-      const candidates=xs.filter(x=>Math.abs(x-seam)>=3).map(x=>{
-        const reference=refRows.reduce((n,y)=>n+contrast(x,y),0)/refRows.length;
-        const deltas=run.map(row=>Math.abs(contrast(x,row.y)-reference)).sort((a,b)=>a-b);
-        return {x,clarity:deltas[Math.floor(deltas.length/2)]};
-      }).sort((a,b)=>b.clarity-a.clarity);
-      const outer=candidates.find(edge=>edge.clarity>=14);
-      return outer?Math.abs(outer.x-seam):Math.abs(extent(k)-seam);
-    });
-    const profileWidth=Math.max(3,Math.round((profileWidths[0]+profileWidths[1])/2));
-    const topY=rows[start].y;
-    for(const [face,[x0,x1]] of [[left,[a[2]-profileWidth,a[2]]],[right,[b[0],b[0]+profileWidth]]] as const){
+    const measured=pairedDoorProjection(left.bbox,right.bbox,p);
+    if(!measured)continue;
+    for(const [index,face] of [left,right].entries()){
       if(selected&&!selected.has(face))continue;
-      const bbox=normalized([x0,topY,x1,bottom-2],p);
-      face.pull={kind:'bar',form:'projecting',sameFinish:true,bbox,evidence:'visual',
+      face.pull={kind:'bar',form:'projecting',sameFinish:true,bbox:measured.pulls[index],evidence:'visual',
         basis:'Две узкие планки в тон у общего шва. Сечение и вылет приняты для эскиза.'};
       boxes.push(face.bbox);
     }
@@ -694,6 +696,10 @@ function openingsAroundBank(block:Block,faces:Face[]) {
   const above=open.filter(face=>Math.abs(face.bbox[3]-band[1])<=allowed&&face.bbox[1]<band[1]-typicalHeight*.55);
   const below=open.filter(face=>Math.abs(face.bbox[1]-band[3])<=allowed&&face.bbox[3]>band[3]+typicalHeight*.55);
   if(above.length===1&&below.length===1)return {above:above[0],below:below[0]};
+}
+
+export function hasUniqueFixedBank(block: Block, fixed: Face[], quantity: number) {
+  return panelBanks(fixed).filter(bank=>bank.leaves.length===quantity&&openingsAroundBank(block,bank.leaves)).length===1;
 }
 
 function hasVisibleDrawerMotion(face:Face) {
@@ -862,8 +868,9 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
   const oldHookMarkers=layout.accessories.filter(item=>item.kind==='hooks').length;
   const preserveUpper=specifiedUpperTreatment(brief+'\n'+written);
   let fixedDrawerBand=false;
+  for(const block of layout.blocks)normalizePhotoFacadeLeaves(block,p,brief,expectedDoors);
+  restoreOperableLeaves(layout,p,brief+'\n'+written,expectedDoors);
   for(const block of layout.blocks){
-    normalizePhotoFacadeLeaves(block,p,brief,expectedDoors);
     normalizePhotoOpenings(block,p);
     if(!preserveUpper){
       const original=expectedDoors===undefined?undefined:structuredClone(block.faces);

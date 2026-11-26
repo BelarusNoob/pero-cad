@@ -34,6 +34,29 @@ function photo(boards: boolean, rightCellEmpty = false, omitLowerUpright = false
   return sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="980" height="880">'+marks.join('')+'</svg>')).png().toBuffer();
 }
 
+function obliquePhoto() {
+  const map=(x:number,y:number):[number,number]=>{
+    const divisor=1+x*.39+y*.07;
+    return [(155+820*x+30*y)/divisor,(65+150*x+780*y)/divisor];
+  };
+  const rectangle=(left:number,top:number,right:number,bottom:number,tone:string)=>
+    '<polygon points="'+[map(left,top),map(right,top),map(right,bottom),map(left,bottom)].join(' ')+'" fill="'+tone+'"/>';
+  const board='#afa189';
+  const parts=['<rect width="980" height="880" fill="#c4bfad"/>',
+    rectangle(-.12,0,0,1,'#7c7569'),rectangle(0,0,1,1,'#4a4742'),
+    rectangle(0,0,1,.058,board),rectangle(0,.466,1,.536,board),rectangle(0,.941,1,1,board),
+    rectangle(0,0,.033,1,board),rectangle(.967,0,1,1,board)];
+  for(const [top,bottom] of [[.058,.466],[.536,.941]])for(const x of [.22,.41,.60,.79])
+    parts.push(rectangle(x-.006,top,x+.006,bottom,board));
+  for(let index=0;index<9;index++){
+    const x=663+index*14;
+    parts.push('<path d="M '+x+' 632 l 122 200" stroke="#f0eaea" stroke-width="6"/>');
+  }
+  const guide=[map(-.04,0),map(1,0),map(1,.995).map((value,axis)=>value+(axis?45:33)),map(-.04,1)];
+  return {guide:normalizedShelfQuad(guide,rasterSize,'pixels')!,
+    raster:sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="980" height="880">'+parts.join('')+'</svg>')).png().toBuffer()};
+}
+
 describe('open shelving from photographed structural edges', () => {
   it('uses natural pixel coordinates, normalized coordinates and equivalent named points', () => {
     expect(normalizedShelfQuad(corners.map(([x,y])=>({x,y})),rasterSize,'native')).toEqual(front);
@@ -83,5 +106,18 @@ describe('open shelving from photographed structural edges', () => {
     ]};
     const extracted=await refineOpenShelfPhoto(await photo(true,true),front,estimate);
     expect(extracted?.grid.rows.map(row=>row.dividers.length+1)).toEqual([3,3,1]);
+  });
+
+  it('registers the same upright edges across adjacent rows when the guide includes a rear wall',async()=>{
+    const {raster,guide}=obliquePhoto();
+    const estimate={...draft,sideFraction:.066,verticalFraction:.027,endFraction:.031,shelfFraction:.030,baseFraction:0,
+      rows:[{bottom:.6,dividers:[.2,.4,.6,.8]},{bottom:1,dividers:[.2,.4,.6,.8]}]};
+    const observed=await refineOpenShelfPhoto(await raster,guide,estimate);
+    expect(observed?.evidence).toMatchObject({measuredSides:true,dividerRows:2,dividers:8});
+    expect(observed?.grid.rows.map(row=>row.dividers.length+1)).toEqual([5,5]);
+    expect(observed?.grid.sideFraction).toBeCloseTo(.033,2);
+    expect(Math.abs(observed!.grid.shelfFraction-.070)).toBeLessThan(.01);
+    expect(observed?.grid.verticalFraction).toBeCloseTo(.012,2);
+    expect(observed?.grid.rows[0].bottom).toBeCloseTo(.500,2);
   });
 });

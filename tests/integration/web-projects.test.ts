@@ -257,6 +257,47 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
     }finally{controlledPlan=undefined;}
   });
 
+  it('возвращает разметку и фото текущей редакции для обычного подтверждения отложенной правки полотен',async()=>{
+    const cookie=sessionCookie((await send('POST','/api/web/session',undefined,{token:aliceInvite})).headers['set-cookie']);
+    const created=await send('POST','/api/web/projects',cookie,{name:'Проверка согласования полотен'});
+    expect(created.statusCode).toBe(201);
+    const {id}=created.json().project;
+    const outline:NonNullable<WebTurnInput['caseworkSource']>={brief:'Два закреплённых полотна',layout:{visualImage:1,
+      sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{id:'cabinet',kind:'cabinet',bbox:[0,0,1000,1000],
+        faces:[{kind:'fixed',bbox:[0,0,500,1000]},{kind:'fixed',bbox:[500,0,1000,1000]}]}]}};
+    const request='Исправь ручки по фото.';
+    const pending:NonNullable<WebTurnInput['pendingEdit']>={request,missing:[],caseworkDoorPair:[
+      {bbox:[0,0,500,1000],pull:[480,430,495,960]},{bbox:[500,0,1000,1000],pull:[505,430,520,960]},
+    ]};
+    let resumed=false;
+    controlledPlan=async input=>{
+      if(!input.current)return {kind:'propose',spec:original,caseworkSource:outline,text:'Сохранена исходная разметка.'};
+      if(input.text===request)return {kind:'clarify',execution:'local-parameters',pendingEdit:pending,text:'Сделать полотна дверцами?'};
+      expect(input.text).toBe('Да.');
+      expect(input.pendingEdit).toEqual(pending);
+      expect(input.caseworkSource).toEqual(outline);
+      expect(input.images).toHaveLength(1);
+      expect(input.images[0]).toMatchObject({name:'pair.png',source:'project',data:image});
+      resumed=true;
+      return {kind:'propose',execution:'local-parameters',text:'Согласованная правка применена.',spec:{...original,name:'После подтверждения'}};
+    };
+    try{
+      const form=new FormData();form.append('text','Сохранить исходник');
+      form.append('images',new Blob([Buffer.from(image,'base64')],{type:'image/png'}),'pair.png');
+      const upload=new Request('http://localhost',{method:'POST',body:form});
+      expect((await send('POST',url(id)+'/messages',cookie,Buffer.from(await upload.arrayBuffer()),
+        {'idempotency-key':randomUUID(),'content-type':upload.headers.get('content-type')!})).statusCode).toBe(202);
+      const first=await waitProject(cookie,id,'ready');
+      expect((await send('POST',url(id)+'/messages',cookie,{text:request},{'idempotency-key':randomUUID()})).statusCode).toBe(202);
+      expect((await waitProject(cookie,id,'clarify')).revisions.map((r:{id:string})=>r.id)).toEqual([first.revisions[0].id]);
+      expect((await send('POST',url(id)+'/messages',cookie,{text:'Да.'},{'idempotency-key':randomUUID()})).statusCode).toBe(202);
+      const edited=await waitProject(cookie,id,'ready');
+      expect(resumed).toBe(true);
+      expect(edited.revisions).toHaveLength(2);
+      expect(edited.revisions[1].id).toBe(first.revisions[0].id);
+    }finally{controlledPlan=undefined;}
+  });
+
   it('ограничивает доступ, дедуплицирует изменения и сохраняет предыдущий B3D при сбое', async () => {
     const priorCalls=plannerCalls;
     expect((await send('GET', '/api/web/projects')).statusCode).toBe(401);

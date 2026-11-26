@@ -683,6 +683,7 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
         return {
           name: m.name,
           extras: { materialId: m.id, ...(m.product ? { product: m.product } : {}),
+            ...(m.panelLayers ? { panelLayers: m.panelLayers } : {}),
             ...(m.appearanceEstimate ? { appearanceEstimate: true } : {}), ...(m.thicknessEstimate ? { thicknessEstimate: true } : {}) },
           ...(opacity < 1 ? { alphaMode: 'BLEND' } : {}),
           ...(baseId === 'component-light-diffuser' ? { emissiveFactor: [0.9, 0.56, 0.24] } : {}),

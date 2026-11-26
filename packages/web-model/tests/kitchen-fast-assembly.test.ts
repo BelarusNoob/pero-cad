@@ -10,7 +10,9 @@ import { compileScene } from '../src/scene.js';
 import { estimateScene } from '../src/estimate.js';
 import { makeGlb } from '../src/glb.js';
 import { reviewBuiltArtifact } from '../src/review-built-artifact.js';
-import { isConfirmedShowcaseReminder } from '../src/kitchen-review-facts.js';
+import { isConfirmedShowcaseReminder, isConfirmedTallStockReminder } from '../src/kitchen-review-facts.js';
+import { kitchenTallFrontInventory, signedTallKitchenFrontStock, verifyTallKitchenFrontStock } from '../src/kitchen-tall-front-stock.js';
+import { verifyGlbParts } from '../src/verify-glb.js';
 import type { SourceNote } from '../src/reference-context.js';
 
 const notes:SourceNote[]=[{image:3,role:'specification',subject:'Кухня',layout:[],measured:[],uncertainty:[],
@@ -297,6 +299,50 @@ describe('единая параметрическая схема кухни по
     const wrong=structuredClone(scene);
     wrong.solids!.find(part=>part.role==='lighting')!.name='Рассеиватель LED 4500 K';
     expect(isConfirmedShowcaseReminder(check,overview,built.spec,wrong,'',source)).toBe(false);
+  });
+  it('строит глухие полотна из подписанного МДФ с натуральным шпоном на обеих сторонах',()=>{
+    const card:SourceNote={...notes[0],transcribed:true,requirements:[
+      ...notes[0].requirements,'Корпус','МАТЕРИАЛ ВНУТРЕННИЙ — ЛДСП Egger','Глухие фасады пеналов',
+      'МАТЕРИАЛ НАРУЖНЫЙ — Двусторонний шпон натурального дуба, цвет на выбор',
+      'МАТЕРИАЛ ВНУТРЕННИЙ — МДФ','Верхние фасады пеналов','Стекло графит в алюминиевой раме',
+      'Рамочные фасады нижнего яруса','МАТЕРИАЛ ВНУТРЕННИЙ — МДФ',
+    ]};
+    const signed=signedTallKitchenFrontStock('',[card]);
+    expect(signed).toBe('front-oak-veneered-mdf-19-sketch');
+    expect(signedTallKitchenFrontStock('',[{...card,transcribed:undefined}])).toBeUndefined();
+    expect(signedTallKitchenFrontStock('',[{...card,requirements:card.requirements.filter(
+      (_,i)=>i!==card.requirements.length-5)}])).toBeUndefined();
+    expect(signedTallKitchenFrontStock('Дверцы высоких шкафов из МДФ, натуральный дубовый шпон с обеих сторон.',[])).toBe(signed);
+    const packet=kitchenFastAssemblySchema.parse(raw());
+    const tall=packet.runs.find(row=>row.runId==='tall')!;
+    tall.finishes={frontMaterial:'front-oak-pale-19'};
+    tall.modules[1].finishes={frontMaterial:'front-oak-pale-19'};
+    tall.modules[1].zones![0].finishes={frontMaterial:'front-oak-pale-19'};
+    tall.modules[1].zones![1].equipment!.surround=true;
+    const {built}=fitFastKitchenPacket(packet,'',[card]);
+    const scene=compileScene(built.spec);
+    const fronts=kitchenTallFrontInventory(built.spec,scene);
+    expect(fronts.some(front=>front.role==='fixed-fascia')).toBe(true);
+    expect(fronts.some(front=>/кофемашин/u.test(front.name))).toBe(true);
+    expect(fronts.length).toBeGreaterThan(5);
+    expect(fronts.every(front=>front.stockId===signed && front.thicknessMm===19 && front.shadeEstimated)).toBe(true);
+    expect(scene.panels.filter(part=>part.materialId==='front-glass-graphite-6')).toHaveLength(3);
+    expect(scene.panels.filter(part=>part.role==='drawer-front').every(part=>part.materialId==='front-enamel-ivory')).toBe(true);
+    expect(scene.materials.find(stock=>stock.id===signed)).toMatchObject({
+      thicknessEstimate:true,panelLayers:{core:'mdf',front:'natural-oak-veneer',back:'natural-oak-veneer'},
+    });
+    verifyGlbParts(makeGlb(scene),scene);
+    const review={runId:'tall',scope:'row' as const,
+      instruction:'Глухие фасады пеналов перевести с эскизной светлой ЛДСП на двусторонний шпон светлого дуба (front-oak-pale-19) по карточке материалов, как на целевом виде №2.'};
+    expect(isConfirmedTallStockReminder(review,fronts,signed)).toBe(true);
+    expect(isConfirmedTallStockReminder({...review,instruction:review.instruction+' Сдвинь приборы влево.'},fronts,signed)).toBe(false);
+    expect(isConfirmedTallStockReminder({...review,
+      instruction:'Глухие фасады пеналов перевести с двустороннего шпона дуба на светлую ЛДСП.'},fronts,signed)).toBe(false);
+    expect(isConfirmedTallStockReminder({...review,scope:'placement'},fronts,signed)).toBe(false);
+    const part=scene.panels.find(panel=>panel.id===fronts[0].partId)!;
+    part.materialId='front-oak-pale-19';
+    expect(isConfirmedTallStockReminder(review,kitchenTallFrontInventory(built.spec,scene),signed)).toBe(false);
+    expect(()=>verifyTallKitchenFrontStock(built.spec,scene,signed)).toThrow(/основа из МДФ/u);
   });
   it('после двух неконвергентных чтений просит уточнение вместо старого многоэтапного построения',async()=>{
     const selected=[];
