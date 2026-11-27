@@ -20,7 +20,7 @@ const sameAppearance = new RegExp(`(?:как\\s+на|точно\\s+по|(?:по�
 const targetDesignation = new RegExp(`целев\\p{L}*\\s+${visualSource}|(?:внешн\\p{L}*\\s+вид|отделк\\p{L}*|цвет\\s+фасад\\p{L}*)[^.?!;\\n]{0,45}\\s+(?:по|с|как\\s+на)\\s+(?:этому\\s+)?${visualSource}`, 'iu');
 
 const referenced = new RegExp(visualSource, 'iu');
-const parts = /ручк|рукоят|фасад|створк|полк|ящик|кромк|светильн|подсвет|петл|контур|торец|боковин|креплен|присадк|скруглен|радиус|карман|ниш|крюч|фрезер|выемк|подоконн|материал|отделк|текстур|цвет|габарит|ширин|высот|глубин/iu;
+const parts = /ручк|рукоят|фасад|створк|полк|ящик|кромк|светильн|подсвет|петл|контур|торец|боковин|креплен|присадк|скруглен|радиус|карман|ниш|крюч|фрезер|выемк|подоконн|материал|отделк|текстур|цвет|столешниц|габарит|длин|ширин|высот|глубин/iu;
 
 /** A request to repair the entire visible object, or a complaint that a product in the assembly is missing. */
 export function requestsReferenceRepair(text: string): boolean {
@@ -33,7 +33,7 @@ export function requestsReferenceRepair(text: string): boolean {
   if (!referenced.test(clean)) return false;
   return clauses.some(clause => {
     if (parts.test(clause) || !referenced.test(clause)) return false;
-    return /исправ|сверь|сопостав|передел|пересобер|приведи|подгони|не\s+похож|сделай\p{L}*\s+как\s+на/u.test(clause) &&
+    return /исправ|отредактир|сверь|сопостав|передел|пересобер|приведи|подгони|не\s+похож|сделай\p{L}*\s+как\s+на/u.test(clause) &&
       !/(?:^|\s)не\s+(?:исправ|сверя|передел|меня|пересоб)/u.test(clause);
   }) && !clauses.some(clause => parts.test(clause) && /(?:поменя|измен|сделай|исправ|убери|добав|замени|оставь|сохрани)\p{L}*/u.test(clause));
 }

@@ -61,7 +61,7 @@ import { asCaseworkPhotoObservation, perceivePhotoDimensions, type PhotoDimensio
 import { compactPhotoCaseworkBrief } from './photo-casework-prompt.js';
 import { proposeSlatPartitionDimensions, compileSlatPartition, partitionLayoutIssue } from './slat-partition.js';
 import { requestsReferenceRepair } from './appearance-review.js';
-import { buildCompoundPhoto, compoundDimensions, mentionsCompoundDesk, prepareCompoundDraft, requestedCompoundSubset } from './compound-design.js';
+import { buildCompoundPhoto, checkCompoundPhotoDraft, compoundDimensions, mentionsCompoundDesk, prepareCompoundDraft, requestedCompoundSubset } from './compound-design.js';
 import { calibrateCompoundPhoto, type CompoundPhotoDiagnostic } from './compound-photo-optics.js';
 import { legacyCompoundCandidate, remapCompoundPhotoImages, type CompoundPhotoPerception } from './compound-photo-perception.js';
 
@@ -436,12 +436,11 @@ async function designCompound(input: WebTurnInput, brief: string, evidence: Fast
   const draft = prepareCompoundDraft(calibration, brief, evidence.sizes, input.images);
   if (!draft) return { kind: 'clarify', execution: 'fast-casework', text: 'Какой из видимых узлов нужно построить? Назовите его или отметьте на снимке.' };
   input.onActivity?.({ stage: 'validation', title: 'Проверяю размеры, стыки и ход подвижных деталей' });
+  await checkCompoundPhotoDraft(draft, Buffer.from(input.images[calibration.evidence.image - 1].data, 'base64'));
   if (repair) {
     const built = buildCompoundPhoto(draft, input.previousScene ?? (input.current ? compileScene(input.current) : undefined));
     return { ...built, execution: 'fast-casework' };
   }
-  // Validate the complete assembly before asking the employee to accept estimates.
-  buildCompoundPhoto(draft);
   const names = draft.snapshot.kind === 'compound' ? draft.snapshot.plan.input.nodes.map(node => node.name) : [];
   return dimensionQuestion(draft, names.length && names.length <= 8
     ? 'На фото распознаны ' + names.join(', ') + '. Подходят ли размеры для построения?' : undefined);

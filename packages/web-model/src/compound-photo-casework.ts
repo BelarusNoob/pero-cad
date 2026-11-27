@@ -1,7 +1,7 @@
 import type { CompoundAssemblyInput } from './compound-geometry.js';
 import { compoundCameraMatrix, compoundEdgeAxis, onCompoundPlane, type CompoundAxis, type CompoundCamera } from './compound-photo-camera.js';
 import { fitCabinetPhotoBox } from './compound-photo-box.js';
-import { compoundAnchorAxis, type CompoundPhotoAnchor, type CompoundPhotoNode, type CompoundPhotoPoint } from './compound-photo-perception.js';
+import { compoundAnchorAxis, type CompoundPhotoAnchor, type CompoundPhotoNode, type CompoundPhotoPlane, type CompoundPhotoPoint } from './compound-photo-perception.js';
 import type { Vec3 } from './spec.js';
 
 type AssemblyCasework = Extract<CompoundAssemblyInput['nodes'][number], { kind: 'casework' }>;
@@ -96,6 +96,38 @@ export function photoCaseworkGround(camera: CompoundCamera, node: CompoundPhotoN
   return left && right ? midpoint(left[1], right[1]) : undefined;
 }
 
+function photoCaseworkDepth(camera: CompoundCamera, side: CompoundPhotoPlane | undefined, top: CompoundPhotoPlane | undefined,
+  front: CompoundPhotoPlane, dimensions: { axis: 0 | 2; normal: 0 | 2; datum: number; elevation: number; height: number }) {
+  const { axis, normal, datum, elevation, height } = dimensions;
+  const distance = (a: CompoundPhotoPoint, b: CompoundPhotoPoint) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+  const length = distance(front.quad[2], front.quad[3]);
+  const estimate = (plane: CompoundPhotoPlane, near: 0 | 1 | 3, far: 1 | 2 | 3,
+    joint: 0 | 1 | 2 | 3, y: number) => {
+    if (plane.hidden?.includes(near) || plane.hidden?.includes(far) || front.hidden?.includes(joint)) return;
+    const a = plane.quad[near], b = plane.quad[far], ruler = compoundEdgeAxis(camera, [a, b], true);
+    if (distance(a, front.quad[joint]) > Math.max(5, length * .075) || ruler.axis !== normal || Math.abs(ruler.score) < .965) return;
+    const from = onCompoundPlane(camera, a, 1, y), to = onCompoundPlane(camera, b, 1, y);
+    if (!from || !to) return;
+    const along = Math.abs(to[axis] - from[axis]), across = to[normal] - from[normal], depth = to[normal] - datum;
+    if (Math.abs(across) < 35 || Math.abs(depth) < 35 || along > Math.max(15, Math.abs(across) * .26) ||
+        Math.sign(depth) !== Math.sign(across) || Math.abs(from[normal] - datum) > Math.max(22, Math.abs(across) * .22)) return;
+    return depth;
+  };
+  if (side) {
+    const bottom = estimate(side, 3, 2, side.face === 'right' ? 2 : 3, elevation);
+    const upper = estimate(side, 0, 1, side.face === 'right' ? 1 : 0, elevation + height);
+    if (bottom !== undefined) return bottom;
+    if (upper !== undefined) return upper;
+  }
+  if (!top) return;
+  const left = estimate(top, 0, 3, 0, elevation + height), right = estimate(top, 1, 2, 1, elevation + height);
+  if (left !== undefined && right !== undefined) {
+    if (Math.sign(left) !== Math.sign(right) || Math.abs(left - right) > Math.max(30, Math.min(Math.abs(left), Math.abs(right)) * .27)) return;
+    return midpoint(left, right);
+  }
+  return left ?? right;
+}
+
 export function lowerPhotoCasework(node: CompoundPhotoNode, camera: CompoundCamera, anchors: AnchoredPhotoEdge[], floorY: number,
   grounded: boolean, assumptions: string[]): AssemblyCasework | undefined {
   const front = node.planes.find(plane => plane.face === 'front');
@@ -121,9 +153,7 @@ export function lowerPhotoCasework(node: CompoundPhotoNode, camera: CompoundCame
   let width = metric(signed('width') ?? Math.abs(to[axis] - from[axis]));
   let height = metric(signed('height') ?? (topY - elevation));
   if (!(width >= 100 && width <= 12000 && height >= 100 && height <= 12000)) return;
-  const fromSide = side?.quad.slice(2).map(p => onCompoundPlane(camera, p, 1, elevation)).flatMap(point => point ? [point[normal] - datum] : []) ?? [];
-  const fromTop = top?.quad.slice(2).map(p => onCompoundPlane(camera, p, 1, elevation + height)).flatMap(point => point ? [point[normal] - datum] : []) ?? [];
-  const depthEdge = [...fromSide, ...fromTop].sort((a, b) => Math.abs(b) - Math.abs(a))[0];
+  const depthEdge = photoCaseworkDepth(camera, side, top, front, { axis, normal, datum, elevation, height });
   if (depthEdge === undefined || Math.abs(depthEdge) < 35) return;
   let depth = metric(signed('depth') ?? Math.abs(depthEdge));
   if (!(depth >= 60 && depth <= 12000)) return;

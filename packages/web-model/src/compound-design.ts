@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { compileCompoundAssembly, compoundAssemblySchema, verifyCompoundAssemblyGeometry, type CompoundAssembly } from './compound-geometry.js';
 import { compoundAnchorAxis } from './compound-photo-perception.js';
+import { checkCompoundPhotoEnvelope } from './compound-photo-envelope.js';
 import type { calibrateCompoundPhoto } from './compound-photo-optics.js';
 import type { DimensionGroup, DimensionReviewDraft, DimensionValue } from './dimension-review-types.js';
 import { outline, segmentLength } from './contours.js';
@@ -16,6 +17,7 @@ type Node = CompoundAssembly['nodes'][number];
 export type CompoundPhotoPlan = Omit<Calibrated, 'input'> & {
   input: CompoundAssembly;
   sourceHash: string;
+  scope?: 'casework' | 'desk';
   dimensionChanges?: string[];
 };
 
@@ -47,7 +49,7 @@ function inScope(plan: CompoundPhotoPlan, text: string): CompoundPhotoPlan | und
     return ids.has(relation.firstId) && ids.has(relation.secondId);
   });
   const anchor = plan.input.anchor && ids.has(plan.input.anchor.nodeId) ? plan.input.anchor : undefined;
-  return { ...plan, input: { ...plan.input, name: nodes.length === 1 ? nodes[0].name : plan.input.name, nodes, relations, anchor },
+  return { ...plan, scope: selected, input: { ...plan.input, name: nodes.length === 1 ? nodes[0].name : plan.input.name, nodes, relations, anchor },
     evidence: { ...plan.evidence, regions: plan.evidence.regions.filter(region => ids.has(region.nodeId)) } };
 }
 
@@ -175,6 +177,12 @@ export function confirmedCompoundPlan(draft: DimensionReviewDraft): CompoundPhot
 
 function partName(node: Node, measuredLength?: number) {
   return node.name + (measuredLength === undefined ? '' : ' · ' + round(measuredLength) + ' мм');
+}
+
+export async function checkCompoundPhotoDraft(draft: DimensionReviewDraft, source: Buffer) {
+  const plan = confirmedCompoundPlan(draft);
+  const built = compileCompoundAssembly(plan.input);
+  await checkCompoundPhotoEnvelope(plan, built.scene, built.glb, source);
 }
 
 export function buildCompoundPhoto(draft: DimensionReviewDraft, previous?: Scene): WebTurnResult {
