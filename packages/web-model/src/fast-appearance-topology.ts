@@ -569,6 +569,66 @@ function hasKnownDoorPull(face: Face) {
   return pull?.evidence==='brief'||pull?.kind==='recessed'&& (pull.milling==='face-groove'||pull.milling==='edge-open');
 }
 
+const tonalProfile = (bbox:Box):NonNullable<Face['pull']> => ({kind:'bar',form:'projecting',sameFinish:true,bbox,evidence:'visual',
+  basis:'Две узкие планки в тон у общего шва. Сечение и вылет приняты для эскиза.'});
+
+function continuousDoorField(p:TopologyRaster,box:Box,cut:number) {
+  const view=px(box,p),probe=Math.round(cut*p.height/1000),band=Math.max(4,Math.ceil(h(view)*.021));
+  if(probe-band-4<view[1]||probe+band+4>=view[3]||horizontalSeams(p,view,probe-band,probe+band).length)return false;
+  // The field agrees on both sides of the alleged boundary, clear of the stile and the pull.
+  const stable=[.22,.32,.42,.52,.62,.72,.78].filter(fraction=>{
+    const x=Math.round(view[0]+w(view)*fraction);
+    const color=(side:number,channel:number)=>[band,band+2,band+4].reduce((sum,dy)=>
+      sum+p.data[((probe+side*dy)*p.width+x)*3+channel],0)/3;
+    return [0,1,2].every(channel=>Math.abs(color(1,channel)-color(-1,channel))<=12);
+  });
+  return stable.length>=6;
+}
+
+/** A pull can start halfway down a continuous leaf. Its top is only an edge near the shared stile. */
+export function readContinuousDoorPair(block:Block,p:TopologyRaster,authored:string) {
+  if(facadeSlotAxis(authored)==='y'||excludesTonalDoorProfiles(authored))return;
+  const eligible=block.faces.filter(face=>face.kind==='door'&&!hasKnownDoorPull(face)&&!stationaryClosure(face.basis??'')&&
+    (!face.pull||face.pull.sameFinish||face.pull.kind==='push'||face.pull.kind==='recessed'&&face.pull.milling==='uncertain'));
+  const unrelated=(bbox:Box,owners:readonly Face[])=>block.faces.some(face=>!owners.includes(face)&&
+    overlapX(face.bbox,bbox)>.22*w(bbox) &&
+    Math.min(face.bbox[3],bbox[3])-Math.max(face.bbox[1],bbox[1])>.04*h(bbox));
+  const doors=eligible.filter(face=>(face.count??1)===1);
+  const leaves:{before:Face[];bbox:Box;cut?:number}[]=[];
+  for(const upper of doors)for(const lower of doors){
+    if(upper.bbox[1]>=lower.bbox[1]||upper.bbox[3]>=lower.bbox[3])continue;
+    const bbox=union([upper.bbox,lower.bbox]);
+    const width=Math.min(w(upper.bbox),w(lower.bbox)),height=h(bbox);
+    const gap=lower.bbox[1]-upper.bbox[3];
+    if(Math.abs(gap)>height*.027 || Math.abs(upper.bbox[0]-lower.bbox[0])>width*.055 ||
+      Math.abs(upper.bbox[2]-lower.bbox[2])>width*.055 ||
+      h(upper.bbox)<height*.22||h(lower.bbox)<height*.22 ||
+      upper.finish&&lower.finish&&upper.finish!==lower.finish)continue;
+    const before=[upper,lower];
+    if(unrelated(bbox,before))continue;
+    const cut=(upper.bbox[3]+lower.bbox[1])/2;
+    if(continuousDoorField(p,bbox,cut))leaves.push({before,bbox,cut});
+  }
+  for(const face of eligible.filter(face=>face.count===2&&face.repeat==='y')){
+    const {bbox}=face,view=px(bbox,p),margin=Math.max(6,h(view)*.065);
+    if(unrelated(bbox,[face])||horizontalSeams(p,view,view[1]+margin,view[3]-margin).length)continue;
+    leaves.push({before:[face],bbox});
+  }
+  const pairs=leaves.flatMap(left=>leaves.flatMap(right=>{
+    const span=Math.min(h(left.bbox),h(right.bbox));
+    if(left.bbox[0]>=right.bbox[0] || left.cut!==undefined&&right.cut!==undefined&&Math.abs(left.cut-right.cut)>.03*span ||
+      Math.abs(left.bbox[1]-right.bbox[1])>.027*span)return [];
+    const witness=pairedDoorProjection(left.bbox,right.bbox,p);
+    if(!witness?.joint || [left,right].some((leaf,i)=>leaf.cut===undefined?
+      !continuousDoorField(p,leaf.bbox,witness.pulls[i][1]):Math.abs(leaf.cut-witness.pulls[i][1])>.038*h(leaf.bbox)))return [];
+    return [{before:[...left.before,...right.before],after:[left,right].map((leaf,i):Face=>({
+      ...leaf.before[0],bbox:leaf.bbox,count:undefined,repeat:undefined,finish:leaf.before[0].finish??leaf.before[1]?.finish,
+      pull:tonalProfile(witness.pulls[i]),basis:'Цельная створка: вертикальный стык и накладной профиль различимы, поле непрерывно над и под ручкой.'
+    }))}];
+  }));
+  return pairs.length===1?pairs[0]:undefined;
+}
+
 /** A raised tone-on-tone profile needs a separate bright surface and its shadow on each leaf. */
 export function photographDoorProfiles(block:Block,p:TopologyRaster,brief:string,selected?:ReadonlySet<Face>): Box[] {
   if(excludesTonalDoorProfiles(brief))return [];
@@ -581,8 +641,7 @@ export function photographDoorProfiles(block:Block,p:TopologyRaster,brief:string
     if(!measured)continue;
     for(const [index,face] of [left,right].entries()){
       if(selected&&!selected.has(face))continue;
-      face.pull={kind:'bar',form:'projecting',sameFinish:true,bbox:measured.pulls[index],evidence:'visual',
-        basis:'Две узкие планки в тон у общего шва. Сечение и вылет приняты для эскиза.'};
+      face.pull=tonalProfile(measured.pulls[index]);
       boxes.push(face.bbox);
     }
   }
@@ -1221,6 +1280,15 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
   let fixedDrawerBand=false;
   for(const block of layout.blocks)normalizePhotoFacadeLeaves(block,p,brief,expectedDoors);
   restoreOperableLeaves(layout,p,brief+'\n'+written,expectedDoors);
+  if(layout.sources.some(source=>source.image===layout.visualImage&&source.role==='appearance')){
+    const doors=layout.blocks.flatMap(block=>block.faces).filter(face=>face.kind==='door'||face.kind==='mirror')
+      .reduce((n,face)=>n+(face.count??1),0);
+    const joins=layout.blocks.map(block=>({block,pair:readContinuousDoorPair(block,p,fill)}))
+      .filter(entry=>entry.pair!==undefined);
+    if(expectedDoors===undefined||doors-2*joins.length===expectedDoors){
+      for(const {block,pair} of joins)if(pair)block.faces=block.faces.filter(face=>!pair.before.includes(face)).concat(pair.after).sort(orderedFaces);
+    }
+  }
   for(const block of layout.blocks){
     normalizePhotoOpenings(block,p);
     recoverAccessoryOpenings(layout,block,p,!shoeForbidden&&!severalShoeShelves);

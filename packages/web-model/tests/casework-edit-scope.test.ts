@@ -39,4 +39,30 @@ describe('isolated casework corrections',()=>{
     expect(summarizeCaseworkEdit(before,after,targets,'Сверху справа вместо открытого отсека поставь дверцу.')).toMatch(/^Выполнено 1 изменение\.\n1\./u);
     expect(original.panels).toHaveLength(3);
   });
+
+  it('объединяет четыре полотна, сохраняя внутреннюю перегородку, и запрашивает подтверждение для обработанного полотна',()=>{
+    const leaf=(lane:number,tier:number,height:number)=>{
+      const id=`leaf-${lane}-${tier}`,x=2+500*lane,y=2+1000*tier;
+      const panel={...face,id:id+'-face',holes:[],groupId:id,x,y,uSize:496,vSize:height};
+      const motion={...hinge,id,tracks:[{...hinge.tracks[0],pivot:[x,y,0],partIds:[panel.id+'/panel']}]};
+      return {panel,motion,group:{id,name:id,moduleId:'hall'}};
+    };
+    const archived=[leaf(0,0,996),leaf(0,1,996),leaf(1,0,996),leaf(1,1,996)];
+    const joined=[leaf(0,0,1996),leaf(1,0,1996)];
+    const partition={...original.panels[1],id:'partition',role:'partition',y:1000,z:16};
+    const spec=(leaves:typeof archived,interior:boolean)=>webSpecSchema.parse({...original,objectEdits:[],
+      panels:[...leaves.map(leaf=>leaf.panel),...(interior?[partition]:[])],
+      motions:leaves.map(leaf=>leaf.motion),groups:[groups[1],...leaves.map(leaf=>leaf.group)]});
+    const beforeSpec=spec(archived,true),candidateSpec=spec(joined,false);
+    const targets:CaseworkEditTargets={...blank,fronts:[{from:'door',to:'door',continuousPair:true,withHandles:true,count:2,
+      beforeCount:4,afterCount:2,boxes:[[0,0,500,500],[0,500,500,1000],[500,0,1000,500],[500,500,1000,1000]],
+      afterBoxes:[[0,0,500,1000],[500,0,1000,1000]]}]};
+    const input={beforeSpec,candidateSpec,beforeLayout:layout,afterLayout:layout,targets};
+    const after=mergeCaseworkEdit(input);
+    expect(after.motions).toHaveLength(2);
+    expect(after.panels.find(panel=>panel.id===partition.id)).toEqual(beforeSpec.panels.find(panel=>panel.id===partition.id));
+    const userStock=structuredClone(beforeSpec);
+    userStock.panels[1].holes=[{face:'min',diameter:3,depth:6,center:[65,70]}];
+    expect(()=>mergeCaseworkEdit({...input,beforeSpec:userStock})).toThrow('отдельная обработка');
+  });
 });

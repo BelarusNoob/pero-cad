@@ -70,14 +70,15 @@ function oneLeafInPair() {
 it('проверяет смежные кромки при общем упоминании двух способов открывания и сохраняет явно назначенное нажатие', async()=>{
   const raw=observation(false),[left,right]=raw.blocks[0].faces;
   left.pull={kind:'recessed',milling:'uncertain',form:'recess'};
-  right.pull={kind:'push'};
+  right.pull={kind:'push',evidence:'brief'};
   const image=await photograph('continuous');
   const brief='Ручки фрезерованные и без них, от нажатия.';
   const checked=await refineFacadeLayout(raw,image,[],[],brief);
   expect(checked.blocks[0].faces.map(f=>f.pull?.openEdge)).toEqual(['right','left']);
-  right.pull.evidence='brief';
   const signed=await refineFacadeLayout(raw,image,[],[],'Правая створка открывается от нажатия. Левая с фрезеровкой.');
   expect(signed.blocks[0].faces[1].pull?.kind).toBe('push');
+  const unproven=await refineFacadeLayout(raw,await photograph('seam'),[],[],brief);
+  expect(unproven.blocks[0].faces.every(face=>face.pull?.milling!=='edge-open')).toBe(true);
 });
 
 const directBrief = 'У дверей фрезерованные захваты.';

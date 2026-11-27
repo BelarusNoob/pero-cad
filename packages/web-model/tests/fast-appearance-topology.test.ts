@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import sharp from 'sharp';
 import { completePhotographicCasework, fitConnectedFixedBank, fitFixedBand, normalizePhotoFacadeLeaves, normalizePhotoOpenings, registerGroupedFrontBand, registerRequestedFixedBank,
-  photographDoorProfiles, refineDoorAboveOpening, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
+  photographDoorProfiles, readContinuousDoorPair, refineDoorAboveOpening, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
 import { refineFacadeLayout } from '../src/fast-appearance.js';
 import { drawerTopSketchNote } from '../src/construction-evidence.js';
 import { caseworkObservationNotes, textCaseworkLayout } from '../src/dimension-casework.js';
@@ -59,6 +59,58 @@ function opaqueFields(pulls:'none'|'left'|'pair', joint=true) {
   }
   return {layout,p};
 }
+
+function splitDoorFields(pulls:'none'|'left'|'pair'='pair', join=true) {
+  const {layout,p}=opaqueFields(pulls,join),[block]=layout.blocks;
+  block.faces.splice(0,3,...([
+    [40,40,126,185],[130,40,218,185],[218,40,360,185],
+    [40,185,126,419],[42,423,126,750],[130,185,218,422],[130,425,218,750]
+  ] as const).map(([l,t,r,b]):FastPerception['blocks'][number]['faces'][number]=>({kind:'door',bbox:box(l,t,r,b)})));
+  block.faces[6].pull={kind:'recessed',milling:'uncertain',sameFinish:true,bbox:box(130,425,134,747)};
+  return {layout,p,block};
+}
+
+it('соединяет разделённые отметкой ручки полотна по парному профилю и непрерывным полям',()=>{
+  const {layout,block,p}=splitDoorFields();
+  const top=block.faces.slice(0,3);
+  block.faces.reverse();
+  const pair=readContinuousDoorPair(block,p,'Шкаф по фото.');
+  expect(pair?.before).toHaveLength(4);
+  expect(pair?.after.map(face=>face.bbox)).toEqual([box(40,185,126,750),box(130,185,218,750)]);
+  expect(pair?.after.every(face=>face.pull?.kind==='bar'&&face.pull.form==='projecting'&&face.pull.sameFinish)).toBe(true);
+  completePhotographicCasework(layout,p,'Шкаф по фото.',[fillCard]);
+  expect(block.faces.filter(face=>face.kind==='door')).toHaveLength(5);
+  expect(block.faces.filter(face=>face.kind==='door'&&face.pull?.kind==='bar')).toHaveLength(2);
+  expect(top.every(face=>block.faces.includes(face))).toBe(true);
+});
+
+it('та же оптика разрешает сведённые в две вертикальные группы непрерывные полотна',()=>{
+  const {layout,block,p}=splitDoorFields();
+  block.faces.splice(3,4,
+    {kind:'door',bbox:box(40,185,126,750),count:2,repeat:'y'},
+    {kind:'door',bbox:box(130,185,218,750),count:2,repeat:'y'});
+  expect(readContinuousDoorPair(block,p,'Шкаф по фото.')?.after).toHaveLength(2);
+  completePhotographicCasework(layout,p,'Шкаф по фото.',[fillCard]);
+  expect(block.faces.filter(face=>face.kind==='door'&&face.pull?.kind==='bar')).toHaveLength(2);
+  expect(block.faces.filter(face=>face.kind==='door')).toHaveLength(5);
+});
+
+it('сохраняет реальные горизонтальные кромки, одиночную ручку и подписанную раскладку створок',()=>{
+  const separated=splitDoorFields();
+  for(let y=420;y<=423;y++)separated.p.data.fill(49,(y*width+46)*3,(y*width+210)*3);
+  expect(readContinuousDoorPair(separated.block,separated.p,'Шкаф по фото.')).toBeUndefined();
+  const single=splitDoorFields('left');
+  expect(readContinuousDoorPair(single.block,single.p,'Шкаф по фото.')).toBeUndefined();
+  const noJoint=splitDoorFields('pair',false);
+  expect(readContinuousDoorPair(noJoint.block,noJoint.p,'Шкаф по фото.')).toBeUndefined();
+  const specified=splitDoorFields();
+  expect(readContinuousDoorPair(specified.block,specified.p,'В каждой колонне створки одна над другой.')).toBeUndefined();
+  completePhotographicCasework(specified.layout,specified.p,'Ровно семь распашных дверей.',[fillCard]);
+  expect(specified.block.faces.filter(face=>face.kind==='door')).toHaveLength(7);
+  const machined=splitDoorFields();
+  Object.assign(machined.block.faces[6].pull!,{milling:'face-groove',evidence:'brief'});
+  expect(readContinuousDoorPair(machined.block,machined.p,'Шкаф по фото.')).toBeUndefined();
+});
 
 it('восстанавливает движение непрозрачных полотен по двум ручкам и независимому непрерывному стыку',()=>{
   const {layout,p}=opaqueFields('pair'),[block]=layout.blocks;

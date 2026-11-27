@@ -1,11 +1,12 @@
-import type { CaseworkFeatureAddress, CaseworkTopologyFeedback } from './casework-feedback.js';
+import { readCaseworkFeedback, type CaseworkFeatureAddress, type CaseworkTopologyFeedback } from './casework-feedback.js';
 import { discardDisplacedProjectingPulls, observesPullOnFace } from './casework-pull-localization.js';
 import { isDeepStrictEqual } from 'node:util';
-import { fitConnectedFixedBank, fitFixedBand, fitScopedShoeBay, hasUniqueFixedBank, locateRoundFixture, photographDoorProfiles, readFixedDoorPair,
+import { fitConnectedFixedBank, fitFixedBand, fitScopedShoeBay, hasUniqueFixedBank, locateRoundFixture, photographDoorProfiles, readContinuousDoorPair, readFixedDoorPair,
   registerGroupedFrontBand, registerRequestedFixedBank, type FixedDoorPair, type TopologyBox, type TopologyRaster } from './fast-appearance-topology.js';
 import { preservePhotoFaceFinishes } from './fast-appearance-materials.js';
 import type { FastPerception } from './fast-perception.js';
 import type { SourceNote } from './reference-context.js';
+import { verifiedReferenceCounts } from './reference-intent.js';
 import type { WebSpec } from './spec.js';
 
 type Block = FastPerception['blocks'][number];
@@ -17,7 +18,7 @@ type SourceEvidence = {brief:string;notes:readonly SourceNote[]};
 export type CaseworkEditTargets = {
   fronts: {from:FrontChange['from'];to:FrontChange['to'];boxes:Box[];afterBoxes:Box[];count:number;
     position?: FrontChange['position']; replaceOverhang?: true; requestedFrom?: FrontChange['from']; withHandles?: true;
-    reviewedFixedBank?: 'bounds'|'finish'|'both'; beforeCount?:number; afterCount?:number}[];
+    continuousPair?: true; reviewedFixedBank?: 'bounds'|'finish'|'both'; beforeCount?:number; afterCount?:number}[];
   fixtures: {oldIds:string[];newIds:string[];boxes:Box[];count:number}[];
   pulls: Box[];
   shoe: {id:string;bbox:Box}[];
@@ -30,6 +31,21 @@ const overlap = (a:Box,b:Box) => Math.max(0,Math.min(a[2],b[2])-Math.max(a[0],b[
 const union = (boxes:Box[]):Box => [Math.min(...boxes.map(b=>b[0])),Math.min(...boxes.map(b=>b[1])),Math.max(...boxes.map(b=>b[2])),Math.max(...boxes.map(b=>b[3]))];
 const same = isDeepStrictEqual;
 const requestedRoleBasis = 'Тип детали указан в поправке пользователя.';
+
+function restoreSavedDoorPair(block:Block,p:TopologyRaster,layout:FastPerception,brief:string,evidence:SourceEvidence) {
+  if(!layout.sources.some(source=>source.image===layout.visualImage&&source.role==='appearance'))return;
+  const referencesPulls=brief.split(/[.;!?\n]+/u).some(part=>readCaseworkFeedback(part).mentionsHandles&&
+    /референс|фото|снимк|изображен|образец|reference|photo/iu.test(part));
+  if(!referencesPulls)return;
+  const written=evidence.notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal)
+    .flatMap(note=>[...note.requirements,...note.layout]).join('\n');
+  const sourceText=evidence.brief+'\n'+written+'\n'+brief;
+  const pair=readContinuousDoorPair(block,p,sourceText);
+  const signed=verifiedReferenceCounts(brief).doors??layout.confirmedCounts?.doors??verifiedReferenceCounts(sourceText).doors;
+  const current=count(layout.blocks.flatMap(item=>item.faces).filter(face=>face.kind==='door'||face.kind==='mirror'));
+  if(pair&&pair.before.every(face=>(face.count??1)===1)&&
+    (signed===undefined||current-pair.before.length+pair.after.length===signed))return pair;
+}
 
 export function atCaseworkPosition(box:Box, frame:Box, position:FrontChange['position']) {
   const middle=(box[0]+box[2])/2, x=(middle-frame[0])/(frame[2]-frame[0]), height=frame[3]-frame[1];
@@ -312,6 +328,15 @@ export function applyScopedCaseworkTopology(base:FastPerception, demand:Casework
     allowedCounts.add('hooks');
   }
   if(pulls){
+    const continued=!pullAddress&&raster&&sourceEvidence&&restoreSavedDoorPair(block,raster,layout,brief,sourceEvidence);
+    if(continued&&!targets.fronts.some(edit=>edit.afterBoxes.some(box=>continued.before.some(face=>
+      overlap(box,face.bbox)>.5*area(face.bbox))))){
+      block.faces=block.faces.filter(face=>!continued.before.includes(face)).concat(continued.after);
+      targets.fronts.push({from:'door',to:'door',boxes:continued.before.map(face=>face.bbox),
+        afterBoxes:continued.after.map(face=>face.bbox),count:continued.after.length,beforeCount:continued.before.length,
+        afterCount:continued.after.length,withHandles:true,continuousPair:true});
+      allowedCounts.add('doors');
+    }
     if(chosen&&[...chosen].some(face=>face.kind!==(pullAddress?.face??'door')))
       return {addressed:true,unresolved:'Выбранный фасад в том же запросе меняет назначение. Уточните, на какой детали нужен захват.'};
     const known=new Map(block.faces.map(f=>[f.bbox,f.pull]));

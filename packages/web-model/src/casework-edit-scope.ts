@@ -38,7 +38,8 @@ function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTarge
   const panels=new Map(scene.panels.map(p=>[p.id,p]));
   const boxes=(f:CaseworkEditTargets['fronts'][number])=>phase==='before'?f.boxes:f.afterBoxes;
   const changingGeometry=targets.fronts.filter(edit=>edit.reviewedFixedBank!=='finish');
-  const zones=changingGeometry.flatMap(boxes);
+  const zones=changingGeometry.filter(edit=>!edit.continuousPair).flatMap(boxes);
+  const continuous=new Map<CaseworkEditTargets['fronts'][number],ScenePanel[]>();
   const closureEdges:Box[]=[], slidingFronts:Box[]=[];
   for(const motion of scene.motions??[]){
     const ids=motion.tracks.flatMap(track=>track.partIds);
@@ -46,9 +47,11 @@ function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTarge
     if(!front||front.moduleId!==body.id)continue;
     const box=localView(body,frame,front).box;
     const kind=motion.kind==='drawer'?'drawer':motion.tracks.some(t=>t.type==='hinge'&&Math.abs(t.axis[1])<.1)?'flap':'door';
-    if(targets.fronts.some(f=>f[phase==='before'?'from':'to']===kind&&boxes(f).some(b=>covers(b,box,3)))){
+    const change=targets.fronts.find(f=>f[phase==='before'?'from':'to']===kind&&boxes(f).some(b=>covers(b,box,3)));
+    if(change){
       wholeMotions.add(motion.id);
-      closureEdges.push(box);
+      if(change.continuousPair)continuous.set(change,[...continuous.get(change)??[],front]);
+      else closureEdges.push(box);
       if(kind==='drawer'&&motion.tracks.some(track=>track.type==='slide'&&track.partIds.includes(front.id)&&Math.hypot(...track.offset)>.05))
         slidingFronts.push(box);
       for(const id of ids)selected.add(id);
@@ -104,6 +107,11 @@ function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTarge
   }
   for(const change of targets.fronts){
     const kind=change[phase==='before'?'from':'to'], signedCount=phase==='before'?change.beforeCount:change.afterCount;
+    if(change.continuousPair){
+      const found=continuous.get(change)??[];
+      if(found.length!==signedCount||boxes(change).some(box=>found.filter(part=>covers(box,localView(body,frame,part).box,3)).length!==1))
+        fail('Не удалось однозначно связать цельные створки с полотнами сохранённого корпуса.');
+    }
     if(kind==='drawer'&&signedCount!==undefined&&slidingFronts.filter(part=>boxes(change).some(b=>covers(b,part,3))).length!==signedCount)
       fail('Не удалось привязать к выбранному отсеку все настоящие выдвижные ящики.');
     if(kind!=='fixed')continue;
@@ -116,7 +124,7 @@ function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTarge
     if(!scene.panels.some(p=>p.moduleId===body.id && p.role==='shelf' && selected.has(p.id) && /обув/iu.test(p.name) &&
       covers(shoe.bbox,localView(body,frame,p).box,5)))fail('В открытой обувной секции отсутствует промежуточная полка.');
   }
-  return {selected, wholeMotions, pullMotions, pullFaces};
+  return {selected, wholeMotions, pullMotions, pullFaces, continuous};
 }
 
 function replaceSelected<T extends {id:string}>(old:T[],next:T[],remove:Set<string>,add:Set<string>,suffix:string):T[]{
@@ -177,6 +185,15 @@ export function mergeCaseworkEdit({beforeSpec,candidateSpec,beforeLayout,afterLa
   const newBody=candidateSpec.modules.find(m=>m.id===body?.id), newBlock=afterLayout.blocks.find(b=>b.id===block.id);
   if(!body||!newBody||!newBlock)return fail('Не удалось связать выбранный отсек с исходным корпусом.');
   const old=selectScope(scene,body,block.bbox,targets,'before'), next=selectScope(proposed,newBody,newBlock.bbox,targets,'after');
+  for(const leaves of old.continuous.values()){
+    const ids=new Set(leaves.flatMap(leaf=>[leaf.id,leaf.groupId]));
+    if(leaves.some(leaf=>{
+      const panel=beforeSpec.panels.find(p=>p.id===rawId(leaf.id));
+      return !panel||panel.outline!=='rectangle'||panel.contours||panel.rotation||leaf.holes.length||leaf.milling?.length||leaf.bend;
+    })||
+      beforeSpec.objectEdits?.some(edit=>ids.has(edit.target.id)))
+      return fail('На выбранных полотнах есть отдельная обработка или правки. Подтвердите, какие из них перенести на цельные дверцы.');
+  }
   const merged=structuredClone(beforeSpec), candidate=structuredClone(candidateSpec);
   const selectedMotions=new Set([...old.wholeMotions,...old.pullMotions]);
   const newMotions=new Set([...next.wholeMotions,...next.pullMotions]);
@@ -244,7 +261,7 @@ export function mergeCaseworkEdit({beforeSpec,candidateSpec,beforeLayout,afterLa
   const notes=merged.assumptions.filter(note=>(milledPulls||!/^Фрезерованные захваты/iu.test(note))&&
     (drawers||!/^Направляющие /iu.test(note)));
   const hardwareNotes=candidate.assumptions.filter(n=>targets.fixtures.length&&/^Круглые светильники /u.test(n) ||
-    targets.pulls.length&&/профиль.{0,28}(?:ручк|хват)|(?:ручк|хват).{0,20}профил/iu.test(n));
+    (targets.pulls.length||targets.fronts.some(front=>front.withHandles))&&/профиль.{0,28}(?:ручк|хват)|(?:ручк|хват).{0,20}профил/iu.test(n));
   merged.assumptions=[...new Set([...hardwareNotes,...notes])].slice(0,20);
   return merged;
 }
@@ -338,6 +355,10 @@ export function summarizeCaseworkEdit(before:Scene,after:Scene,targets:CaseworkE
     open:['открытый отсек','открытых отсека','открытых отсеков']} as const;
   const previous={fixed:'глухих панелей',door:'распашных дверец',flap:'откидных фасадов',drawer:'выдвижных ящиков',open:'открытых отсеков'};
   for(const front of targets.fronts){
+    if(front.continuousPair){
+      add(c=>readCaseworkFeedback(c).mentionsHandles,'Собраны две цельные створки с парными вертикальными ручками в тон фасада.');
+      continue;
+    }
     if(front.withHandles){
       add(c=>readCaseworkFeedback(c).mentionsHandles,'У двух высоких полотен сделано распашное открывание и установлены парные ручки в тон фасадов.');
       continue;

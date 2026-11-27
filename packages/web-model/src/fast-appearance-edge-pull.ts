@@ -341,12 +341,14 @@ export function refinePairedEdgePulls(block: Block, p: Pixels, brief = ''): Set<
   const handled = new Set<Face>();
   const required = requestsPhotographicDoorMilling(brief);
   const pushSides = documentedDoorPushSides(brief);
+  const mixedPush=required&&brief.split(/[.;!?\n]/u).some(clause=>/фрезер|\bmilled\b/iu.test(clause)&&
+    /нажати|push[- ]?to[- ]?open|tip[- ]?on/iu.test(clause)&&/(?:или|либо|и\s+без\s+них|часть)/iu.test(clause));
   const probe = (left: ObservedFace, right: ObservedFace) => {
     const faces = [...new Set([left.face, right.face])];
     const sides = [{ leaf:left, edge:'right' },{ leaf:right, edge:'left' }] as const;
     const grips = faces.flatMap(face => face.pull ? [face.pull] : []);
     const protectedByBrief = sides.some(({leaf,edge}) => pushSides.has(edge === 'right' ? 'left' : 'right') ||
-      leaf.face.pull?.evidence === 'brief' && !compatible(leaf.face, edge));
+      leaf.face.pull?.evidence === 'brief' && !compatible(leaf.face, edge) && !(mixedPush&&leaf.face.pull.kind==='push'));
     if (protectedByBrief) {
       for (const face of faces) handled.add(face);
       return;
@@ -379,8 +381,9 @@ export function refinePairedEdgePulls(block: Block, p: Pixels, brief = ''): Set<
       const perLeaf:Box=i===0?[left.box[2]-partWidth,observed.box[1],left.box[2],observed.box[3]]:
         [right.box[0],observed.box[1],right.box[0]+partWidth,observed.box[3]];
       const bbox=perLeaf.map((value,axis)=>Math.round(value*1000/(axis%2?p.height:p.width))) as Box;
-      const authored = face.pull?.evidence === 'brief' ? face.pull : undefined;
-      const openEdge = authored?.openEdge ?? (required && faces.length === 2 ? (i===0?'right':'left') : 'free');
+      const authored = face.pull?.evidence === 'brief' && face.pull.kind!=='push' ? face.pull : undefined;
+      const openEdge = authored?.openEdge && authored.openEdge!=='free' ? authored.openEdge :
+        required && faces.length === 2 ? (i===0?'right':'left') : 'free';
       face.pull = { ...authored, kind:'recessed', bbox, milling:'edge-open', openEdge, form:'recess',
         ...(!authored && {basis:'Эскиз: связанное расширение канала по обе стороны стыка видно на фото. Сечение выборки требует подтверждения.'}) };
       handled.add(face);

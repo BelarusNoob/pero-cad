@@ -129,6 +129,17 @@ it('сохраняет повторно измеренный проём и ег�
   expect(retained.accessories.filter(part=>['light','rim-hint'].includes(part.id)).every(part=>part.pocketId===retained.blocks[0].pockets![0].id)).toBe(true);
   expect(candidate.blocks[0].pockets![0].id).toBe('revised-pocket');
 
+  const combined=structuredClone(candidate);
+  const otherRegion={id:'open-seat-field',shape:'inset' as const,opening:normalized([308,500,447,535])};
+  combined.blocks[0].pockets!.push(otherRegion);
+  const fromSeveral=await refineConstructionDetails(combined,image,{preservePocket:prior,preservePocketIdentity:true});
+  expect(fromSeveral.blocks[0].pockets![0]).toMatchObject({id:prior.blocks[0].pockets![0].id,
+    opening:prior.blocks[0].pockets![0].opening,verifiedOpening:true});
+  expect(fromSeveral.blocks[0].pockets![1]).toEqual(otherRegion);
+  const ambiguous=structuredClone(candidate);
+  ambiguous.blocks[0].pockets!.push({...ambiguous.blocks[0].pockets![0],id:'unresolved-same-position'});
+  expect(await refineConstructionDetails(ambiguous,image,{preservePocket:prior,preservePocketIdentity:true})).toEqual(ambiguous);
+
   const obscured = await refineConstructionDetails(candidate, await photograph('obscured'), { preservePocket: prior });
   expect(obscured).toEqual(candidate);
   const other = structuredClone(candidate);

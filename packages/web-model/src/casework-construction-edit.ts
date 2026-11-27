@@ -15,7 +15,8 @@ import { requestedProductDimensions } from './reference-measurements.js';
 import { asksForInformation } from './reference-context.js';
 import { compileFastCasework, nominalDepth, type CaseworkInput } from './fast-casework.js';
 import { authoredPocketBounds, requestsDistinctPocketOpenings } from './fast-casework-niche-opening.js';
-import { refineConstructionDetails } from './fast-appearance.js';
+import { refineConstructionDetails, refineFacadeLayout } from './fast-appearance.js';
+import { recoverMissingSeatedEdit } from './photo-casework-accessories.js';
 import { hasSpecifiedHookCount } from './fast-appearance-hooks.js';
 import type { SourceNote } from './reference-context.js';
 import type { FastPerception } from './fast-perception.js';
@@ -260,7 +261,8 @@ function verifyMotionDelta(before:Scene, after:Scene, targets:CaseworkEditTarget
   const final = (scene:Scene, role:'drawer'|'door') => scene.motions?.filter(m=>m.kind===role).length??0;
   const membership = (kind:string, role:'drawer'|'door') => +((role==='door'&&(kind==='door'||kind==='flap'))||kind===role);
   for(const role of ['drawer','door'] as const){
-    const change=targets.fronts.reduce((n,item)=>n+item.count*(membership(item.to,role)-membership(item.from,role)),0);
+    const change=targets.fronts.reduce((n,item)=>n+(item.afterCount??item.count)*membership(item.to,role)-
+      (item.beforeCount??item.count)*membership(item.from,role),0);
     if(final(after,role)!==final(before,role)+change)throw modelError('MODEL_INVALID','Допустимое изменение количества подвижных фасадов не совпало с собранной редакцией.');
   }
   if(targets.fixtures.length){
@@ -439,6 +441,7 @@ export async function editCaseworkConstruction(
     return;
   let layout = savedLayout,
     observed = false;
+  let restoredSeatBay: { photographedWidth:number; hooks:number } | undefined;
   let targets:CaseworkEditTargets | undefined;
   let confirmDoorPair:FixedDoorPair|undefined;
   if(scoped){
@@ -490,7 +493,25 @@ export async function editCaseworkConstruction(
     }
     if (observation?.blocks.length === 1) {
       const samePhoto=!newImages&&original?.source==='project'&&observation.visualImage===layout.visualImage;
-      layout = projectDetails(layout, observation, what, base.brief + '\n' + input.text, base.notes ?? [], keepLights, samePhoto);
+      const brief=base.brief+'\n'+input.text;
+      layout = projectDetails(layout, observation, what, brief, base.notes ?? [], keepLights, samePhoto);
+      if(samePhoto&&original.data&&literal.pocket&&keepHooks&&keepLights&&/сидень/iu.test(input.text)&&!savedBlock.faces.some(face=>face.kind==='open')&&
+        !base.layout.accessories.some(part=>['seat','light','hooks'].includes(part.kind))&&
+        !(before.solids??[]).some(part=>part.role==='seat'||part.role==='lighting'||/крючок|\bhook\b/iu.test(part.name))){
+        const pixels=Buffer.from(original.data,'base64'), recovered=await recoverMissingSeatedEdit(layout,pixels,brief);
+        if(recovered){
+          const checked=await refineFacadeLayout(recovered,pixels,[],base.notes??[],brief), registered=checked.blocks[0];
+          const opening=registered.pockets?.find(candidate=>candidate.verifiedOpening);
+          const fixtures=checked.accessories.filter(part=>part.parentId===registered.id&&['seat','light','hooks'].includes(part.kind));
+          const count=fixtures.filter(part=>part.kind==='hooks').reduce((sum,part)=>sum+(part.count??0),0);
+          if(opening&&registered.photoFrontAspect&&count>0){
+            recovered.blocks[0].pockets=[opening];
+            recovered.accessories=[...layout.accessories.filter(part=>!['seat','light','hooks'].includes(part.kind)),...fixtures];
+            restoredSeatBay={photographedWidth:Math.round(outer[1]*registered.photoFrontAspect),hooks:count};
+            layout=recovered;
+          }
+        }
+      }
       observed = true;
     } else if (full)
       return {
@@ -508,8 +529,8 @@ export async function editCaseworkConstruction(
       edited.frontCorners = {...edited.frontCorners,radiusMm:existingCorners.radiusMm};
   }
   if (!what.mounting) edited.mounting = saved.mounting;
-  else if (keepHooks && !newMountDatum && edited.mounting?.support === 'wall' && savedBlock.mounting &&
-      base.layout.accessories.some(item => item.kind === 'hooks')) {
+  else if (!newMountDatum && edited.mounting?.support === 'wall' && savedBlock.mounting &&
+      (restoredSeatBay || keepHooks && base.layout.accessories.some(item => item.kind === 'hooks'))) {
     // Keep the previous elevation datum while changing the mounting method.
     const { gap, floorBand, floorElevationMm } = savedBlock.mounting;
     Object.assign(edited.mounting, { gap, floorBand, floorElevationMm });
@@ -598,7 +619,9 @@ export async function editCaseworkConstruction(
   let source: CaseworkInput = { ...base, brief, requestText, layout };
   input.onActivity?.({ stage: 'validation', title: 'Проверяю сечения, открывание и габариты редакции' });
   const addressConflict=(error:unknown): WebTurnResult|undefined=>{
-    if(!scoped||!topology.pullAddress&&!topology.shoeAddress||!isProviderError(error)||error.code!=='MODEL_INVALID')return;
+    if(!scoped||!isProviderError(error)||error.code!=='MODEL_INVALID')return;
+    if(targets?.fronts.some(front=>front.continuousPair))return {kind:'clarify',execution:'local-parameters',text:error.message};
+    if(!topology.pullAddress&&!topology.shoeAddress)return;
     const detail=topology.pullAddress?'створку или ящик':'полку или открытый отсек';
     return {kind:'clarify',execution:'local-parameters',text:error.message+' Выберите нужную деталь в редакторе — '+detail+'.'};
   };
@@ -609,7 +632,7 @@ export async function editCaseworkConstruction(
   try {
     result = compileFastCasework(source,fitSeat);
     if (literal.pocket && !result.spec.panels.some(part => part.name === 'Передняя стенка кармана'))
-      throw modelError('MODEL_INVALID', 'Ниша — не удалось совместить заданный карман с открытым отсеком.');
+      throw modelError('MODEL_INVALID', 'Для кармана не подтверждены границы опорного отсека. Приложите крупный план проёма с верхним и нижним откосами.');
   } catch (error) {
     if(isSeatClearanceConflict(error))return explainSeatConflict(error);
     const clarification=addressConflict(error);
@@ -671,7 +694,7 @@ export async function editCaseworkConstruction(
       throw error;
     }
   }
-  const hookChange=keepHooks&&(holdHookPositions||!newMountDatum&&!Object.keys(changed).length) ?
+  const hookChange=keepHooks&&!restoredSeatBay&&(holdHookPositions||!newMountDatum&&!Object.keys(changed).length) ?
     checkHookPlane(before,after,savedBlock.id) : undefined;
   if(hookChange?.kind==='uncertain'||hookChange?.kind==='depth'&&(!what.pocket||!!input.dimensionReview))
     return {kind:'clarify',execution:observed?'fast-casework':'local-parameters',
@@ -681,7 +704,7 @@ export async function editCaseworkConstruction(
       text:'Для новой облицовки потребуется перенос креплений крючков. Текущая редакция сохранена.'};
   const lights=(scene:Scene)=>(scene.solids??[]).filter(part=>part.role==='lighting').map(({id,materialId,name})=>({id,materialId,name}))
     .sort((a,b)=>a.id.localeCompare(b.id));
-  if(keepLights&&!samePublishedShape(lights(before),lights(after)))
+  if(keepLights&&!restoredSeatBay&&!samePublishedShape(lights(before),lights(after)))
     return {kind:'clarify',execution:observed?'fast-casework':'local-parameters',
       text:'Для этой правки не подтвердилось сохранение существующих светильников. Укажите, какой светильник должен остаться в кармане.'};
   if(feedback.direction && existingCorners && what.corners){
@@ -729,13 +752,37 @@ export async function editCaseworkConstruction(
     summarizeCaseworkParameters(before,after,outer,actual,parameterScope!,input.text);
   if(!text)return {kind:'clarify',execution:'local-parameters',
     text:'В сохранённой сборке не удалось подтвердить запрошенное изменение. Уточните деталь или размер.'};
+  const restored = restoredSeatBay && [
+    'Восстановил сиденье, встроенную подсветку и крючки по исходному фото.',
+    restoredSeatBay.photographedWidth && Math.abs(actual[0]-restoredSeatBay.photographedWidth)>actual[0]*.01 &&
+      `Сохранил согласованную ширину ${roundMm(actual[0])} мм. По фото при заданной высоте она оценивается примерно в ${restoredSeatBay.photographedWidth} мм.`,
+  ].filter(Boolean).join('\n');
+  if(restoredSeatBay&&(!after.solids?.some(part=>part.role==='seat')||lights(after).length!==1||
+    after.solids.filter(part=>/крючок|\bhook\b/iu.test(part.name)).length!==restoredSeatBay.hooks))
+    return {kind:'clarify',execution:'fast-casework',text:'На правой секции не удалось подтвердить единое крепление крючков и подсветки. Покажите опорную стенку ниши крупнее.'};
+  const receipts:string[]=[];
+  if(savedModule&&targets?.fronts.some(front=>front.continuousPair)){
+    const depthAxis=turned?0:2;
+    const depth=roundMm(actual[depthAxis]), prior=roundMm(outer[depthAxis]);
+    const authoredDepth=!nominalDepth(base.brief)?requestedProductDimensions(base.brief,input.current.name).envelope.depth??
+      explicitEnvelope(base.brief).depth:undefined;
+    if(depth!==prior&&authoredDepth!==undefined&&Math.abs(depth-authoredDepth)>.05)
+      return {kind:'clarify',execution:'local-parameters',
+        text:`С накладными ручками по фото общая глубина получится ${depth} мм. Вы задали ${authoredDepth} мм. Какую глубину готового шкафа согласовать?`};
+    if(depth!==prior)receipts.push(`С ручками общая глубина — ${depth} мм.`);
+    const outstanding={...topology,
+      fronts:topology.fronts.filter(request=>!targets!.fronts.some(edit=>(edit.requestedFrom??edit.from)===request.from&&edit.to===request.to)),
+      fixtures:targets.fixtures.length?[]:topology.fixtures,shoe:topology.shoe&&!targets.shoe.length};
+    const matched=describeExistingCasework(after,savedModule,savedBlock.bbox,outstanding,false,input.text);
+    if(!matched.countConflict&&matched.rows.length)receipts.push(matched.rows.join(' '));
+  }
   const proposal: Extract<WebTurnResult,{kind:'propose'}> = {
     kind: 'propose',
     execution: observed ? 'fast-casework' : 'local-parameters',
     caseworkSource: source,
     preservedEnvelope: sameSize(outer, actual),
     spec: result.spec,
-    text,
+    text: [text,...receipts,...(restored?[restored]:[])].join('\n'),
   };
   if(hookChange?.kind==='depth') return askHookPlane(before,after,savedBlock.id,input.text,hookChange,proposal);
   return proposal;

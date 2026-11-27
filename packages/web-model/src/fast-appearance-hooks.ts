@@ -107,7 +107,8 @@ export function refinePhotographicHookRows(layout: FastPerception, image: Pixels
   const normalized = (box: Box) => box.map((point, i) => clamp(Math.round(point * 1000 / scale[i]), 0, 1000)) as Box;
   const split = new Map<Accessory, Accessory[]>(), aliases = new Map<Accessory, number>();
   for (const addon of original) {
-    const count = addon.count ?? 0;
+    const unmarked = context.inferUnmarkedRows && visualCount && addon.count === undefined;
+    const count = addon.count ?? (unmarked ? 20 : 0);
     if (addon.kind !== 'hooks' || count < 4 || count > 20 || parents.has(addon.id)) continue;
     const box = pixels(addon.bbox), [l, t, r, b] = box, w = xspan(box), h = yspan(box);
     if (w < 45 || h < 44 || w * h > 180_000) continue;
@@ -130,12 +131,19 @@ export function refinePhotographicHookRows(layout: FastPerception, image: Pixels
     const strict = candidates(true);
     const locate = (marks: Mark[], extend: number) => {
       const peaks = distinctMarks(marks.filter(mark => mark.x >= l - extend && mark.x <= r + extend), side, half, count + 2);
-      const alternatives=context.twoSidedOnly?(mayMissEnd?[count+1,count]:[count,count-1,count-2]):[count,count-1,count+1];
+      const alternatives=unmarked?Array.from({length:count-3},(_,i)=>4+i):
+        context.twoSidedOnly?(mayMissEnd?[count+1,count]:[count,count-1,count-2]):[count,count-1,count+1];
+      const possible:Mark[][][]=[];
       for (const n of visualCount ? alternatives.filter(value=>value>=4) : [count]) {
         if (peaks.length < n || peaks[n] && peaks[n - 1].score < peaks[n].score * 1.22) continue;
         const rows = rowsOfMarks(peaks.slice(0, n), half * 1.25);
+        if(unmarked){
+          if(staggeredRows(rows))possible.push(rows);
+          continue;
+        }
         if (rows.length >= 2 && rows.every(row => row.length >= 2) && (n === count || staggeredRows(rows))) return rows;
       }
+      if(possible.length===1)return possible[0];
     };
     const proven = locate(strict, xpad);
     const rows = proven ?? (!context.twoSidedOnly ? locate(candidates(false), xpad) : undefined);
@@ -163,7 +171,7 @@ export function refinePhotographicHookRows(layout: FastPerception, image: Pixels
   layout.accessories = original.flatMap(addon => split.get(addon) ?? (aliases.get(addon) === 1 ? [] : [addon]));
 }
 
-type HookCountContext = { brief?: string; notes?: readonly SourceNote[]; twoSidedOnly?: boolean; markerHalfHeight?: number };
+type HookCountContext = { brief?: string; notes?: readonly SourceNote[]; twoSidedOnly?: boolean; markerHalfHeight?: number; inferUnmarkedRows?: boolean };
 const countWord = '(?:\\d{1,3}|од(?:ин|на|ну|ного)|дв[ае]|три|четыре|пять|шесть|семь|восемь|девять|десять)';
 const hookName = 'крюч(?:ок|к\\p{L}*)';
 const numberedHooks = new RegExp(`(?<![\\p{L}\\d])(?:${countWord}\\s+(?:шт\\.?\\s+)?(?:металлическ\\p{L}*\\s+)?${hookName}|` +
