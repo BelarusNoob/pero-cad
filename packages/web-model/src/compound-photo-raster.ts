@@ -871,10 +871,20 @@ function registerDrawerSeams(raster: Raster, node: CompoundPhotoPerception['asse
 }
 
 function registerBearingStrip(raster: Raster, observation: CompoundPhotoPerception) {
-  for (const join of observation.assembly.relations) {
-    if (join.kind !== 'contact' || (join.axis ?? 'y') !== 'y') continue;
-    const lower = observation.assembly.nodes.find(node => node.id === join.lowerId && node.kind === 'casework');
-    const upper = observation.assembly.nodes.find(node => node.id === join.upperId && node.kind === 'worktop');
+  const { nodes, relations } = observation.assembly;
+  const grounded = new Set(relations.flatMap(relation => relation.kind === 'ground' ? [relation.nodeId] : []));
+  const mounts = relations.filter((relation): relation is Extract<CompoundPhotoRelation, { kind: 'contact' }> =>
+    relation.kind === 'contact' && (relation.axis ?? 'y') === 'y');
+  const cases = nodes.filter(node => node.kind === 'casework');
+  const candidates = nodes.filter(node => node.kind === 'worktop').flatMap(upper => {
+    const anchored = mounts.some(link => link.upperId === upper.id && nodes.some(support =>
+      support.kind === 'support' && support.id === link.lowerId && grounded.has(support.id)));
+    return cases.flatMap(lower => {
+      const known = mounts.find(link => link.upperId === upper.id && link.lowerId === lower.id);
+      return known || anchored && grounded.has(lower.id) ? [{ lower, upper, known }] : [];
+    });
+  });
+  for (const { lower, upper, known } of candidates) {
     const casework = lower?.planes.find(plane => plane.face === 'front'), worktop = upper?.planes.find(plane => plane.face === 'front');
     if (!casework || !worktop) continue;
     const left = Math.round(Math.min(casework.quad[0][0], casework.quad[3][0]));
@@ -888,7 +898,16 @@ function registerBearingStrip(raster: Raster, observation: CompoundPhotoPercepti
       if (nearBand(x) < 105) { darkRun += 2; continue; }
       if (darkRun >= run * .28 && [x + 2, x + 5, x + 8].every(q => nearBand(q) >= 165)) {
         const right = x - 1;
-        join.visibleBearing = [[left, at(left)], [right, at(right)]];
+        const visibleBearing: [Point, Point] = [[left, at(left)], [right, at(right)]];
+        if (known) known.visibleBearing = visibleBearing;
+        else {
+          const center = (left + right) / 2, bottom = slopeAt(casework.quad[0], casework.quad[1], center);
+          const height = bottom - at(center);
+          const continuous = height >= 6 && height < run * .7 && [0.3, 0.55, 0.8].every(fraction =>
+            (lumaAt(raster, center * raster.scale[0], (at(center) + fraction * height) * raster.scale[1]) ?? 255) < 116);
+          if (continuous) relations.push({ kind: 'contact', lowerId: lower.id, upperId: upper.id, axis: 'y',
+            point: [center, at(center)], visibleBearing });
+        }
         break;
       }
       darkRun = 0;
@@ -1164,7 +1183,7 @@ export async function registerCompoundPhoto(observation: CompoundPhotoPerception
   await groundSupportSilhouette(result, raster);
   measureApronJunctions(raster, result);
   registerDiagonalBraces(raster, result);
-  markCoveredCabinetCorners(result);
   registerBearingStrip(raster, result);
+  markCoveredCabinetCorners(result);
   return result;
 }

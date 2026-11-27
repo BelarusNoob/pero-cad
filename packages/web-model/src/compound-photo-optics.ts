@@ -621,12 +621,11 @@ function lowerApronBraces(nodes: CompoundPhotoNode[], located: Map<string, Locat
       const direction = Math.sign(span);
       const endPlane = (direction > 0 ? support.bounds.max : support.bounds.min)[along];
       const rootGap = (from[along] - endPlane) * direction;
-      if (rootGap > 0 && rootGap <= Math.abs(span) * .16) {
-        // The visible stripe starts after its joint. Extend the same measured
-        // direction to the already located support instead of bending it.
+      if (Math.abs(rootGap) <= Math.abs(span) * .16 && direction !== 0) {
+        // Fit the same measured stripe to its support when the seam hides or overlaps the raw endpoint.
         const rise = to[1] - from[1];
         const cap = width / 2 * Math.abs(rise) / Math.hypot(span, rise);
-        const root = endPlane + direction * cap;
+        const root = endPlane + direction * (cap + .05);
         const rootHeight = from[1] + rise * (root - from[along]) / span;
         if (rootHeight > support.bounds.min[1] && rootHeight < support.bounds.max[1]) {
           from[along] = root;
@@ -919,7 +918,36 @@ function calibrationFrom(observation: CompoundPhotoPerception, options: Compound
   return { input, evidence };
 }
 
-export async function calibrateCompoundPhoto(observation: CompoundPhotoPerception, options: CompoundCalibrationOptions): Promise<CompoundPhotoCalibration | undefined> {
+function mergeIntegralCaseworkCovers(source: CompoundPhotoPerception, brief: string): CompoundPhotoPerception {
+  const { nodes, relations } = source.assembly;
+  const authored = new Set([...literalCompoundPanelDimensions(source, brief), ...literalCompoundDeskDimensions(source, brief),
+    ...compoundPhotoAnchors(source.assembly).filter(anchor => nodes.some(node => node.id === anchor.nodeId && signedCompoundPhotoAnchor(anchor, node, brief)))
+  ].map(value => value.nodeId));
+  const caps = nodes.flatMap(cap => {
+    if (cap.kind !== 'worktop' || authored.has(cap.id)) return [];
+    const links = relations.filter(link => link.kind === 'ground' ? link.nodeId === cap.id : link.lowerId === cap.id || link.upperId === cap.id);
+    const link = links[0];
+    if (links.length !== 1 || link.kind !== 'contact' || link.upperId !== cap.id || link.axis && link.axis !== 'y') return [];
+    const body = nodes.find(node => node.id === link.lowerId && node.kind === 'casework');
+    const rim = byFace(cap, 'front'), face = body && byFace(body, 'front');
+    if (!body || !rim || !face) return [];
+    const distance = (a: Point, b: Point) => Math.hypot(a[0] - b[0], a[1] - b[1]);
+    const width = distance(face.quad[0], face.quad[1]);
+    const limits = [rim.quad[3], rim.quad[2]].map((point, index) => distance(point, face.quad[index]));
+    return width >= 100 && Math.max(...limits) <= width * .065 ? [{ cap, body }] : [];
+  });
+  if (!caps.length) return source;
+  const folded = new Set(caps.map(({ cap }) => cap.id));
+  return { ...source, assembly: { ...source.assembly,
+    nodes: nodes.filter(node => !folded.has(node.id)).map(node => {
+      const top = caps.find(item => item.body.id === node.id)?.cap.planes.find(plane => plane.face === 'top');
+      return top && !byFace(node, 'top') ? { ...node, planes: [...node.planes, top] } : node;
+    }), relations: relations.filter(relation => relation.kind === 'ground' ? !folded.has(relation.nodeId) :
+      !folded.has(relation.lowerId) && !folded.has(relation.upperId)) } };
+}
+
+export async function calibrateCompoundPhoto(source: CompoundPhotoPerception, options: CompoundCalibrationOptions): Promise<CompoundPhotoCalibration | undefined> {
+  const observation = mergeIntegralCaseworkCovers(source, options.brief);
   const image = options.images[observation.assembly.image - 1], size = options.imageSizes[observation.assembly.image - 1];
   if (!image || !size) return;
   const bytes = Buffer.from(image.data, 'base64');
