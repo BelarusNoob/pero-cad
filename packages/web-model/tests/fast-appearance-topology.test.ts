@@ -404,6 +404,54 @@ it('дочитывает укороченный разметкой ряд меж
     expect(candidate.blocks[0].faces.find(face=>face.kind==='drawer')?.bbox).toEqual(short);
 });
 
+function missingLowerShoeBay() {
+  const {layout,p}=fixture(), [block]=layout.blocks;
+  const ends=[540,579,618,652];
+  block.faces.splice(2,2,...ends.slice(1).map((end,i):typeof block.faces[number]=>({kind:'drawer',bbox:box(218,ends[i],360,end),
+    finish:'board-wood-light-preview-16'})));
+  layout.accessories.push({id:'second-deck-mark',kind:'shelf',use:'shoe',parentId:block.id,bbox:box(218,716,361,720)});
+  return {layout,p,block};
+}
+
+it('восстанавливает пропущенный нижний пролёт с одной полкой в стойках и точным корпусом',()=>{
+  const {layout,p,block}=missingLowerShoeBay();
+  const brief='Шкаф размером 1120 × 2390 × 520 мм по общему виду.';
+  completePhotographicCasework(layout,p,brief,[fillCard]);
+  const lower=block.faces.filter(face=>face.kind==='open'&&face.openingCell).sort((a,b)=>a.bbox[1]-b.bbox[1]);
+  expect(lower).toHaveLength(2);
+  expect(block.faces.filter(face=>face.kind==='fixed')).toHaveLength(3);
+  expect(Math.abs(lower[0].bbox[3]*p.height/1000-704)).toBeLessThan(3);
+  expect(lower[1].bbox[1]).toBe(lower[0].bbox[3]);
+  expect(layout.accessories.filter(part=>part.use==='shoe')).toHaveLength(1);
+  const scene=compileScene(compileFastCasework({layout,brief,notes:[fillCard]}).spec);
+  expect(scene.bounds.max[0]-scene.bounds.min[0]).toBeCloseTo(1120,1);
+  const deck=scene.panels.filter(part=>part.name.includes('Обувная полка'));
+  expect(deck).toHaveLength(1);
+  expect(deck[0].max[0]).toBeLessThan(scene.bounds.max[0]);
+  expect(scene.panels.some(part=>part.name==='Настенная полка')).toBe(false);
+  expect(scene.motions?.filter(motion=>motion.kind==='drawer')??[]).toHaveLength(0);
+});
+
+it('оставляет подписанные ящики и восстанавливает полку только в свободной нижней зоне',()=>{
+  const {layout,p,block}=missingLowerShoeBay();
+  completePhotographicCasework(layout,p,'Шкаф с 3 выдвижными ящиками.',[fillCard]);
+  expect(block.faces.filter(face=>face.kind==='drawer')).toHaveLength(3);
+  expect(block.faces.filter(face=>face.kind==='open'&&face.openingCell)).toHaveLength(2);
+  expect(layout.accessories.filter(part=>part.use==='shoe')).toHaveLength(1);
+});
+
+it.each(['паз','занято','проектная полка','два настила'] as const)('не додумывает отсутствующую обувную секцию при признаке %s',kind=>{
+  const {layout,p,block}=missingLowerShoeBay();
+  let brief='Шкаф по общему виду.';
+  if(kind==='паз')for(let y=700;y<710;y++)p.data.fill(y>=702&&y<707?42:96,(y*width+218)*3,(y*width+360)*3);
+  if(kind==='занято')block.faces.push({kind:'door',bbox:box(218,657,360,750),pull:{kind:'bar',evidence:'brief'}});
+  if(kind==='проектная полка')Object.assign(layout.accessories[1],{depthMm:180,projection:'projecting'});
+  if(kind==='два настила')brief+=' Внизу две обувные полки.';
+  completePhotographicCasework(layout,p,brief,[fillCard]);
+  expect(block.faces.filter(face=>face.kind==='open'&&face.openingCell)).toHaveLength(0);
+  expect(layout.accessories.filter(part=>part.use==='shoe')).toHaveLength(2);
+});
+
 it.each([[3,[540,579,618,657]],[4,[540,568,598,628,657]]] as const)
 ('измеряет %d неподвижные полосы, если последнюю ошибочно включили в соседний проём', (expected, edges) => {
   const {layout,p}=fixture(), [block]=layout.blocks;

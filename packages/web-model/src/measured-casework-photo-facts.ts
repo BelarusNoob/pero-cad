@@ -9,7 +9,7 @@ import { printedEnvelopes, type FastSources } from './fast-sources.js';
 import { fastPerceptionSchema, type FastPerception, type FastPerceptionSource } from './fast-perception.js';
 import { engineeringInstructions } from './furniture-engineering.js';
 import { registerMeasuredCaseworkUnits } from './measured-casework-registration.js';
-import { addMeasuredSlotGuide, measuredSlotObservationRequest, supportsMeasuredAccessory as ownsPart } from './measured-slot-observation.js';
+import { addMeasuredSlotGuide, measuredSlotObservationRequest, supportsMeasuredAccessory as ownsPart, type MeasuredSlotDispute } from './measured-slot-observation.js';
 import type { ModelCall, ProviderMessage } from './go.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { isProviderError } from './model-limit.js';
@@ -378,6 +378,54 @@ function pullLocation(pixels: PhotoRaster, bbox: Box, pull: PullFact) {
 }
 
 const sameHandle = (a: Box, b: Box) => overlap(a, b) >= Math.min(width(a) * height(a), width(b) * height(b)) * .72;
+const encloses = (a: Box,b:Box) => b[0]>=a[0]&&b[1]>=a[1]&&b[2]<=a[2]&&b[3]<=a[3];
+type Grid = NonNullable<ReturnType<typeof unitGrid>>;
+
+/** Look for the shared vertical seam away from the possible hardware, on both leaves' common run. */
+export function commonPullSeam(pixels:PhotoRaster,a:Box,b:Box,hint:Box) {
+  const left=a[0]<b[0]?a:b,right=left===a?b:a;
+  const expected=mid(left[2],right[0]),top=Math.max(a[1],b[1]),bottom=Math.min(a[3],b[3]);
+  if(Math.abs(left[2]-right[0])>.1 || bottom-top<Math.min(height(a),height(b))*.65 ||
+     hint[1]<top-2 || hint[3]>bottom+2 || Math.abs(mid(hint[0],hint[2])-expected)>Math.min(width(a),width(b))*.27)return;
+  const space=[[top+4,hint[1]-5],[hint[3]+5,bottom-4]].sort((x,y)=>(y[1]-y[0])-(x[1]-x[0]));
+  const [lo,hi]=space[0],range=Math.min(9,Math.max(3,width(left)*.04));
+  if(hi-lo<32)return;
+  const lines=[[lo,mid(lo,hi)-2],[mid(lo,hi)+2,hi]].map(([from,to])=>
+    findLine(pixels,0,expected-range,expected+range,from,to,expected,8));
+  if(lines[0]!==undefined&&lines[1]!==undefined&&Math.abs(lines[0]-lines[1])<=2)return mid(lines[0],lines[1]);
+}
+
+export function visiblePull(pixels:PhotoRaster,face:Box,pull:PullFact,seam?:number) {
+  const withinSide=(b:Box)=>seam===undefined || (mid(face[0],face[2])<seam ? b[2]<=seam-1 : b[0]>=seam+1);
+  if(pull.kind==='knob' || height(pull.bbox)<width(pull.bbox)*2.5){
+    const b=pull.bbox;
+    if(!withinSide(b)||!encloses(face,b)||Math.min(width(b),height(b))<3 ||
+      !encloses([3,3,pixels.width-4,pixels.height-4],b))return;
+    const mean=(x:number,y:number)=>{
+      const index=(Math.round(y)*pixels.width+Math.round(x))*3;
+      return (pixels.data[index]+pixels.data[index+1]+pixels.data[index+2])/3;
+    };
+    // A compact grip must have a closed mark, with support on every side.
+    const x=mid(b[0],b[2]),y=mid(b[1],b[3]),sizes=[-.16,0,.16];
+    const center=sizes.reduce((sum,k)=>sum+mean(x+k*width(b),y+k*height(b)),0)/sizes.length;
+    const nearby=[[b[0]-3,y],[b[2]+3,y],[x,b[1]-3],[x,b[3]+3]].map(([a,c])=>mean(a,c)-center);
+    if(nearby.every(d=>d>17)||nearby.every(d=>d< -17))return b;
+    return;
+  }
+  const measured=refitPull(pixels,face.map(Math.round) as Box,pull.bbox);
+  if(!measured || !encloses(face,measured) && overlap(face,measured)<width(measured)*height(measured)*.9 ||
+    Math.abs(measured[1]-pull.bbox[1])>Math.max(8,height(measured)*.24) ||
+    Math.abs(measured[3]-pull.bbox[3])>Math.max(8,height(measured)*.24))return;
+  if(!withinSide(measured))return;
+  if(!sameHandle(pull.bbox,measured)){
+    const center=mid(pull.bbox[0],pull.bbox[2]);
+    if(seam===undefined || center<face[0] || center>face[2] || (center-seam)*(mid(face[0],face[2])-seam)<=0 ||
+      Math.abs(center-mid(measured[0],measured[2]))>Math.min(20,width(face)*.14))return;
+    return measured;
+  }
+  const original=pullLocation(pixels,face,pull);
+  return original&&overlap(face,original)>=width(original)*height(original)*.72?original:measured;
+}
 
 function materializeFacts(plan: MeasuredCaseworkPhotoPlan, facts: Facts, pixels: PhotoRaster, reject?: typeof observationFault) {
   const normalize = (b: Box): Box => b.map((value, i) => Math.round(value * 1000 / (i % 2 ? pixels.height : pixels.width))) as Box;
@@ -428,6 +476,8 @@ export async function materializeMeasuredCaseworkPhoto(plan: MeasuredCaseworkPho
 const partialUnit = unitFact.extend({ frame: box.optional(), roles: z.array(roles).max(24) });
 const slotAddress = z.object({ unit: unitKey, slot: slotKey }).strict();
 const inventoryFamily = z.enum(['mirror', 'closed-low']);
+const pullIssue = pullFact.extend({ unit: unitKey, allowed: z.array(slotKey).min(1).max(3),
+  nearby: z.array(slotKey).min(1).max(3).optional() }).strict();
 const pendingTarget = z.discriminatedUnion('type', [
   z.object({ type: z.literal('unit'), unit: unitKey }).strict(),
   z.object({ type: z.literal('inventory'), family: inventoryFamily, slots: z.array(slotAddress).min(1).max(96) }).strict(),
@@ -435,6 +485,7 @@ const pendingTarget = z.discriminatedUnion('type', [
   z.object({ type: z.literal('frame'), unit: unitKey }).strict(),
   z.object({ type: z.literal('slot'), unit: unitKey, slot: slotKey }).strict(),
   z.object({ type: z.literal('pull'), unit: unitKey, slot: slotKey, style: pullFact.shape.kind }).strict(),
+  z.object({ type: z.literal('pulls'), issues: z.array(pullIssue).min(1).max(24) }).strict(),
   z.object({ type: z.literal('accessory'), unit: unitKey, part: z.number().int().min(1).max(12),
     style: accessoryKind, issue: z.enum(['owner', 'bounds']), bbox: box.optional() }).strict(),
 ]);
@@ -443,9 +494,17 @@ const partialCheckpoint = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/u), 
   facts: partialFacts, target: pendingTarget, attempted: z.boolean() }).strict();
 const disputedReading = z.object({ state: z.literal('unverified-facades'), hash: partialCheckpoint.shape.hash, image: partialCheckpoint.shape.image,
   issue: z.enum(['unit-coverage','slot-coverage','mirror-inventory','closure-inventory','registration']), reading: factsSchema }).strict();
+const pullBinding = z.object({unit:unitKey,from:slotKey,to:slotKey,hint:box,bbox:box,
+  proof:z.enum(['endpoints-and-leaf','closed-outline-and-leaf'])}).strict();
+const resolvedPulls = z.object({hash:partialCheckpoint.shape.hash,image:partialCheckpoint.shape.image,reading:factsSchema,
+  wireIssue:z.object({kind:z.enum(['invalid-field','unmatched-source']),path:z.string().regex(/^pulls\.\d+\.(?:bbox|slot)$/u)}).optional(),
+  bindings:z.array(pullBinding).min(1).max(96)}).strict();
 type PartialReading = z.infer<typeof partialCheckpoint>;
 type PartialFacts = z.infer<typeof partialFacts>;
 type PendingTarget = z.infer<typeof pendingTarget>;
+type PullIssue = z.infer<typeof pullIssue>;
+type PullBinding=z.infer<typeof pullBinding>;
+type RetainedReading = PartialReading | { resolved: NonNullable<ReturnType<typeof materializeFacts>>; reading: Facts; bindings: PullBinding[] };
 const incompletePacket = factsSchema.extend({ units: z.array(unitFact.extend({ unit: z.unknown(), frame: z.unknown(),
   roles: z.array(z.unknown()).max(32) })).min(1).max(4), accessories: z.array(z.unknown()).max(12).default([]) });
 const incompleteRole = z.union([roles.extend({ kind: z.unknown() }).transform(row => row.slots),
@@ -536,7 +595,60 @@ function retainSlotRoles(groups: unknown[], expected: Unit, plan: MeasuredCasewo
   return { kept, missing: missing[0]?.id };
 }
 
-function retainPartial(raw: unknown, plan: MeasuredCaseworkPhotoPlan, pixels: PhotoRaster, hash: string): PartialReading | undefined {
+/** Only move a disputed item when independently detected endpoints give it one unclaimed physical owner. */
+function retainUnitPulls(pixels:PhotoRaster,plan:MeasuredCaseworkPhotoPlan,grid:Grid,unit:string,
+  assignments:ReadonlyMap<string,Role>,raw:PullFact[],forced:ReadonlySet<string>) {
+  if(raw.some((read,i)=>!movingFront(assignments.get(read.slot)) || raw.slice(0,i).some(other=>sameHandle(read.bbox,other.bbox))))return;
+  const kept:PullFact[]=[], legacy:PendingTarget[]=[], ambiguous:{issue:PullIssue; choices:PullFact[]}[]=[];
+  for(const pull of raw){
+    const face=grid.slotBoxes.get(pull.slot)!;
+    if(!inPhoto(plan,pull.bbox)){
+      legacy.push({type:'pull',unit,slot:pull.slot,style:pull.kind});continue;
+    }
+    if(!encloses(grid.frame.map((n,i)=>i<2?Math.floor(n):Math.ceil(n)) as Box,pull.bbox))return;
+    const repeated=raw.filter(other=>other.slot===pull.slot).length>1;
+    const location=!repeated&&!forced.has(unit+'/'+pull.slot)&&pullLocation(pixels,face,pull);
+    if(location){
+      if(kept.some(previous=>sameHandle(previous.bbox,location)))return;
+      kept.push(pull);continue;
+    }
+    const neighbors=[...grid.slotBoxes].flatMap(([slot,bbox])=>{
+      if(slot===pull.slot||!movingFront(assignments.get(slot)))return [];
+      const seam=commonPullSeam(pixels,face,bbox,pull.bbox);
+      return seam===undefined?[]:[{slot,bbox,seam}];
+    });
+    if(!neighbors.length&&!forced.has(unit+'/'+pull.slot)&&raw.length===1){
+      if([...grid.slotBoxes].some(([slot,bbox])=>slot!==pull.slot&&ownsPart(bbox,pull.bbox)))return;
+      legacy.push({type:'pull',unit,slot:pull.slot,style:pull.kind});continue;
+    }
+    const own={slot:pull.slot,bbox:face,seam:neighbors.length===1?neighbors[0].seam:undefined};
+    const nearby=[own,...neighbors];
+    const eligible=nearby.filter(({bbox})=>overlap(bbox,pull.bbox)>=width(pull.bbox)*height(pull.bbox)*.18);
+    if(!eligible.length||eligible.length>3 || width(pull.bbox)>Math.max(...eligible.map(x=>width(x.bbox)))*.26 ||
+      kept.some(other=>sameHandle(other.bbox,pull.bbox)))return;
+    const choices=eligible.flatMap(({slot,bbox,seam})=>{
+      const measured=visiblePull(pixels,bbox,pull,seam);
+      return measured?[{...pull,slot,bbox:measured}]:[];
+    });
+    ambiguous.push({issue:{...pull,unit,allowed:eligible.map(({slot})=>slot),nearby:nearby.map(({slot})=>slot)},choices});
+  }
+  const issues:PullIssue[]=[],bindings:PullBinding[]=[];
+  for(const {issue,choices} of ambiguous){
+    const [choice]=choices;
+    if(choices.length===1&&!kept.some(other=>other.slot===choice.slot||sameHandle(other.bbox,choice.bbox)) &&
+      !ambiguous.some(other=>other.issue!==issue&&other.choices.some(candidate=>candidate.slot===choice.slot||sameHandle(candidate.bbox,choice.bbox)))){
+      kept.push(choice);
+      bindings.push({unit,from:issue.slot,to:choice.slot,hint:issue.bbox,bbox:choice.bbox,
+        proof:choice.kind==='knob'||height(choice.bbox)<width(choice.bbox)*2.5?'closed-outline-and-leaf':'endpoints-and-leaf'});
+    }else issues.push(issue);
+  }
+  const questions=issues.map(issue=>({...issue,allowed:issue.allowed.filter(slot=>!kept.some(other=>other.slot===slot))}));
+  if(questions.some(issue=>!issue.allowed.length))return;
+  return {kept,legacy,issues:questions,bindings};
+}
+
+function retainPartial(raw: unknown, plan: MeasuredCaseworkPhotoPlan, pixels: PhotoRaster, hash: string,
+  forcedPulls:ReadonlySet<string>=new Set()): RetainedReading | undefined {
   const packet = incompletePacket.safeParse(raw);
   if (!packet.success || packet.data.units.length > plan.units.length || packet.data.units.length < plan.units.length - 1) return;
   const lookup = new Map(plan.units.map(unit => [unit.id, unit]));
@@ -549,7 +661,8 @@ function retainPartial(raw: unknown, plan: MeasuredCaseworkPhotoPlan, pixels: Ph
     targets.push({ type: 'unit', unit: absent.id });
   }
   const partial: PartialFacts = { units: [], accessories: [] };
-  const grids = new Map<string, NonNullable<ReturnType<typeof unitGrid>>>();
+  const grids = new Map<string, Grid>();
+  const issues:PullIssue[]=[],bindings:PullBinding[]=[];
   for (const row of packet.data.units) {
     const known = typeof row.unit === 'string' && lookup.get(row.unit);
     const owner = known || absent;
@@ -569,22 +682,11 @@ function retainPartial(raw: unknown, plan: MeasuredCaseworkPhotoPlan, pixels: Ph
         width(grid.frame) * height(grid.frame), width(other.frame) * height(other.frame)))) return;
       grids.set(unit, grid);
     }
-    const owned: Box[] = [], pulls: PullFact[] = [], slots = new Set<string>();
-    const assignments = new Map(retained.kept.map(group => [group.slots[0], group.kind]));
-    for (const pull of row.pulls) {
-      if (!grid || slots.has(pull.slot) || !movingFront(assignments.get(pull.slot))) return;
-      slots.add(pull.slot);
-      const location = inPhoto(plan, pull.bbox) && pullLocation(pixels, grid.slotBoxes.get(pull.slot)!, pull);
-      if (!location) {
-        if (inPhoto(plan, pull.bbox) && [...grid.slotBoxes].some(([id, face]) => id !== pull.slot && ownsPart(face, pull.bbox))) return;
-        targets.push({ type: 'pull', unit, slot: pull.slot, style: pull.kind });
-      } else {
-        if (owned.some(previous => sameHandle(previous, location))) return;
-        owned.push(location);
-        pulls.push(pull);
-      }
-    }
-    partial.units.push({ unit, frame, roles: retained.kept, pulls });
+    const usable=grid&&row.pulls.length?retainUnitPulls(pixels,plan,grid,unit,
+      new Map(retained.kept.map(group=>[group.slots[0],group.kind])),row.pulls,forcedPulls):undefined;
+    if(row.pulls.length&&!usable)return;
+    if(usable){issues.push(...usable.issues);targets.push(...usable.legacy);bindings.push(...usable.bindings);}
+    partial.units.push({ unit, frame, roles: retained.kept, pulls:usable?.kept??[] });
   }
   for (const [i, rawPart] of packet.data.accessories.entries()) {
     const reading = incompleteAccessory.safeParse(rawPart);
@@ -602,6 +704,15 @@ function retainPartial(raw: unknown, plan: MeasuredCaseworkPhotoPlan, pixels: Ph
     else if (frame && (!owners || !owners.length)) targets.push({ type: 'accessory', unit: unit as string, part: i + 1, style: kind, issue: 'bounds' });
     else return;
     partial.accessories.push(null);
+  }
+  const wallMirrors=plan.schedule.wallMirrors;
+  if((issues.length||bindings.length)&&wallMirrors!==undefined&&partial.accessories.filter(part=>part?.kind==='mirror').length!==wallMirrors)return;
+  if(issues.length)targets.push({type:'pulls',issues});
+  if(!targets.length&&bindings.length){
+    const parsed=factsSchema.safeParse(partial);
+    const linked=parsed.success&&linkFacts(parsed.data,plan);
+    const resolved=linked&&materializeFacts(plan,linked,pixels);
+    if(resolved&&linked)return {resolved,reading:linked,bindings};
   }
   if (!targets.length) {
     const disputed = disputedInventory(partial, plan);
@@ -623,6 +734,7 @@ function retainPartial(raw: unknown, plan: MeasuredCaseworkPhotoPlan, pixels: Ph
 }
 
 const repairImage = z.number().int().positive();
+const numberedPull = pullFact.extend({ unit: unitKey, item:z.number().int().min(1).max(24) }).strict();
 const repairReplies = z.discriminatedUnion('type', [
   unitFact.extend({ type: z.literal('unit'), image: repairImage, accessories: z.array(accessoryFact).max(12) }).strict(),
   z.object({ type: z.literal('inventory'), family: inventoryFamily, image: repairImage, matches: z.array(slotAddress).max(96) }).strict(),
@@ -630,11 +742,54 @@ const repairReplies = z.discriminatedUnion('type', [
   z.object({ type: z.literal('frame'), image: repairImage, unit: unitKey, frame: box }).strict(),
   z.object({ type: z.literal('slot'), image: repairImage, unit: unitKey, slot: slotKey, kind: role }).strict(),
   z.object({ type: z.literal('pull'), image: repairImage, unit: unitKey, pull: pullFact }).strict(),
+  z.object({ type: z.literal('pulls'), image: repairImage, pulls:z.array(numberedPull).min(1).max(24) }).strict(),
   z.object({ type: z.literal('accessory'), image: repairImage, unit: unitKey, part: z.number().int().min(1).max(12),
     kind: accessoryKind, bbox: box }).strict(),
 ]);
 
-function mergeRepair(partial: PartialReading, message: ProviderMessage, plan: MeasuredCaseworkPhotoPlan, reject?: typeof observationFault) {
+function pullReviewRegions(partial:PartialReading,plan:MeasuredCaseworkPhotoPlan,pixels:PhotoRaster){
+  if(partial.target.type!=='pulls')return;
+  const groups=new Map<string,{grid:Grid; crop:Box; fields:{item:number; issue:PullIssue; window:Box}[]}>();
+  for(const [i,issue] of partial.target.issues.entries()){
+    const unit=plan.units.find(row=>row.id===issue.unit), frame=partial.facts.units.find(row=>row.unit===issue.unit)?.frame;
+    const previous=groups.get(issue.unit), grid=previous?.grid??(unit&&frame&&unitGrid(pixels,frame,unit));
+    const leaf=grid?.slotBoxes.get(issue.slot);
+    if(!grid||!leaf||[...issue.allowed,...(issue.nearby??[])].some(slot=>!grid.slotBoxes.has(slot))||!inPhoto(plan,issue.bbox))return;
+    const [l,t,r,b]=issue.bbox,px=Math.max(8,Math.min(28,Math.ceil(width(leaf)*.16))),py=Math.max(12,Math.min(56,Math.ceil(height(leaf)*.17)));
+    const window:Box=[Math.max(Math.floor(grid.frame[0]),l-px),Math.max(Math.floor(grid.frame[1]),t-py),
+      Math.min(Math.ceil(grid.frame[2]),r+px),Math.min(Math.ceil(grid.frame[3]),b+py)];
+    if(!encloses(window,issue.bbox))return;
+    const fields=[...(previous?.fields??[]),{item:i+1,issue,window}];
+    const crop:Box=previous?[Math.min(previous.crop[0],window[0]),Math.min(previous.crop[1],window[1]),
+      Math.max(previous.crop[2],window[2]),Math.max(previous.crop[3],window[3])]:window;
+    groups.set(issue.unit,{grid,crop,fields});
+  }
+  return groups;
+}
+
+export type PendingMeasuredPulls = {image:number;pixelSize:MeasuredCaseworkPhotoPlan['size'];items:{
+  item:number;unit:string;declaredSlot:string;faceIndex:number;hint:Box;kind:PullFact['kind'];sameFinish?:boolean;
+  nearby:{slot:string;faceIndex:number;bbox:Box}[];choices:{slot:string;faceIndex:number;bbox:Box}[];
+}[]};
+
+function pendingPullReview(partial:PartialReading,plan:MeasuredCaseworkPhotoPlan,pixels:PhotoRaster){
+  const regions=pullReviewRegions(partial,plan,pixels);
+  if(!regions || partial.target.type!=='pulls')return;
+  const packet=factsSchema.safeParse(partial.facts), facts=packet.success&&linkFacts(packet.data,plan);
+  const base=facts&&materializeFacts(plan,facts,pixels);
+  if(!base||!facts)return;
+  const items=partial.target.issues.map((issue,i)=>{
+    const slots=facts.units.find(unit=>unit.unit===issue.unit)!.roles.flatMap(group=>group.slots);
+    const registered=regions.get(issue.unit)!.grid.slotBoxes;
+    return {item:i+1,unit:issue.unit,declaredSlot:issue.slot,faceIndex:slots.indexOf(issue.slot),hint:issue.bbox,
+      kind:issue.kind,sameFinish:issue.sameFinish,nearby:(issue.nearby??issue.allowed).map(slot=>
+        ({slot,faceIndex:slots.indexOf(slot),bbox:registered.get(slot)!})),choices:[]};
+  });
+  const pendingPulls:PendingMeasuredPulls={image:plan.photo,pixelSize:plan.size,items};
+  return {...base,pendingPulls};
+}
+
+function mergeRepair(partial: PartialReading, message: ProviderMessage, plan: MeasuredCaseworkPhotoPlan, pixels:PhotoRaster, reject?: typeof observationFault) {
   const repair = repairReplies.parse(parseProviderJson(message.content)), { target } = partial;
   if (repair.image !== partial.image || repair.type !== target.type) return;
   const next = structuredClone(partial.facts);
@@ -642,6 +797,27 @@ function mergeRepair(partial: PartialReading, message: ProviderMessage, plan: Me
     const validated = factsSchema.safeParse(next);
     if (validated.success) return linkFacts(validated.data, plan, reject);
   };
+  if(target.type==='pulls'&&repair.type==='pulls'){
+    const regions=pullReviewRegions(partial,plan,pixels);
+    if(!regions||repair.pulls.length!==target.issues.length||new Set(repair.pulls.map(pull=>pull.item)).size!==repair.pulls.length)return;
+    for(const {item,unit,slot,kind,bbox,sameFinish} of repair.pulls){
+      const region=regions.get(unit), issue=target.issues[item-1];
+      const face=region?.grid.slotBoxes.get(slot);
+      if(!region||!face||issue?.unit!==unit||!issue.allowed.includes(slot)||!encloses([0,0,width(region.crop),height(region.crop)],bbox))return;
+      const origin=region.crop.slice(0,2), box=bbox.map((px,i)=>px+origin[i%2]) as Box;
+      const field=region.fields.find(field=>field.item===item)!;
+      if(!encloses(field.window,box))return;
+      const owner=next.units.find(row=>row.unit===unit)!;
+      if(owner.pulls.some(pull=>pull.slot===slot||sameHandle(box,pull.bbox)))return;
+      const declared=region.grid.slotBoxes.get(issue.slot)!;
+      const seam=slot===issue.slot?undefined:commonPullSeam(pixels,declared,face,issue.bbox);
+      if(slot!==issue.slot&&seam===undefined)return;
+      const seen=visiblePull(pixels,face,{slot,kind,bbox:box,sameFinish},seam);
+      if(!seen||!encloses(field.window,seen)||owner.pulls.some(pull=>sameHandle(pull.bbox,seen)))return;
+      owner.pulls.push({slot,kind,bbox:seen,sameFinish});
+    }
+    return complete();
+  }
   if (target.type === 'inventory' && repair.type === 'inventory') {
     if (repair.family !== target.family) return;
     const key = (address: z.infer<typeof slotAddress>) => address.unit + '/' + address.slot;
@@ -687,9 +863,39 @@ const repairFields = { unit: 'type,image,unit,frame,roles:[{slots,kind}],pulls:[
   inventory: 'type,image,family,matches:[{unit,slot}]', source: 'type,image,unit', frame: 'type,image,unit,frame', slot: 'type,image,unit,slot,kind',
   pull: 'type,image,unit,pull:{slot,kind,bbox,sameFinish?}', accessory: 'type,image,unit,part,kind,bbox' };
 
-function measuredRepairRequest(input: WebTurnInput, plan: MeasuredCaseworkPhotoPlan, partial: PartialReading, pixels: PhotoRaster,
-  context: Pick<StepContext, 'session' | 'deadline'>): ModelCall {
+async function measuredRepairRequest(input: WebTurnInput, plan: MeasuredCaseworkPhotoPlan, partial: PartialReading, pixels: PhotoRaster,
+  context: Pick<StepContext, 'session' | 'deadline'>): Promise<ModelCall|undefined> {
   const { target } = partial;
+  const validate=(reply:ProviderMessage)=>{
+    const result=mergeRepair(partial,reply,plan,pixels,observationFault);
+    return !!result&&!!materializeFacts(plan,result,pixels,observationFault);
+  };
+  if(target.type==='pulls'){
+    const regions=pullReviewRegions(partial,plan,pixels);
+    if(!regions)return;
+    const parts:({type:'text';text:string}|ReturnType<typeof imageContent>)[]=[{type:'text',text:JSON.stringify({image:plan.photo,target:{type:target.type}})}];
+    const crops:WebTurnInput['images']=[];
+    for(const [unit,{grid,crop,fields}] of regions){
+      const local=(b:Box)=>b.map((n,i)=>n-crop[i%2]);
+      const allowed=new Set(fields.flatMap(({issue})=>issue.allowed));
+      const descriptor={unit,origin:crop.slice(0,2),width:width(crop),height:height(crop),slots:[...allowed].map(slot=>
+        ({slot,bbox:local(grid.slotBoxes.get(slot)!)})),items:fields.map(({item,issue,window})=>
+        ({item,previousSlot:issue.slot,allowed:issue.allowed,hint:local(issue.bbox),window:local(window)}))};
+      const bytes=await sharp(pixels.data,{raw:{width:pixels.width,height:pixels.height,channels:3}})
+        .extract({left:crop[0],top:crop[1],width:width(crop),height:height(crop)}).png().toBuffer();
+      const image={mimeType:'image/png' as const,data:bytes.toString('base64'),byteLength:bytes.length};
+      crops.push(image);parts.push({type:'text',text:JSON.stringify(descriptor)},imageContent(image));
+    }
+    if(!referencesFitInline({images:crops},crops.map((_,i)=>i+1)))return;
+    return {...context,retryConnection:false,tools:[],jsonObject:true,visualRead:'measured',outputValidator:{operation:repairOperation,validate},
+      messages:[{role:'system',content:
+        'Сверь только оспариваемые ручки на приложенных фрагментах одного исходного фото. У каждого фрагмента свой unit и локальные пиксели. '+
+        'Сопоставь обе видимые оконечности и поверхность крепления. Тонкий непрерывный шов не ручка. Соседняя ручка — отдельный предмет. '+
+        'Для каждого item найди физическую ручку внутри его window и один slot из allowed. bbox укажи в пикселях этого фрагмента без origin. '+
+        'Один JSON {type:"pulls",image,pulls:[{item,unit,slot,kind:"bar"|"edge"|"knob",bbox:[x1,y1,x2,y2],sameFinish?}]}. '+
+        'Сохрани исходный номер image. Если ручек меньше, перекрытие скрывает их крепление или соответствие неоднозначно, верни {}.'},
+      {role:'user',content:parts}]};
+  }
   const unit = 'unit' in target ? plan.units.find(unit => unit.id === target.unit) : undefined;
   const frame = partial.facts.units.find(row => row.unit === unit?.id)?.frame;
   const slots = target.type === 'unit' ? unit!.slots : 'slot' in target ? unit!.slots.filter(slot => slot.id === target.slot) : [];
@@ -699,10 +905,7 @@ function measuredRepairRequest(input: WebTurnInput, plan: MeasuredCaseworkPhotoP
     return target.slots.filter(slot => slot.unit === item.id).map(address => ({ ...address, bbox: grid?.slotBoxes.get(address.slot) }));
   }) : undefined;
   return { session: context.session, deadline: context.deadline, retryConnection: false, tools: [], jsonObject: true,
-    outputValidator: { operation: repairOperation, validate: reply => {
-      const result = mergeRepair(partial, reply, plan, observationFault);
-      return !!result && !!materializeFacts(plan, result, pixels, observationFault);
-    } },
+    outputValidator: { operation: repairOperation, validate },
     messages: [{ role: 'system', content:
       'Перепроверь только указанную запись по исходным пикселям этого снимка. Остальные корпуса, роли и детали подтверждены. ' +
       'Не перечисляй их. Не подменяй исходник, номер, владельца, ID или подписанные размеры. ' +
@@ -720,7 +923,8 @@ function measuredRepairRequest(input: WebTurnInput, plan: MeasuredCaseworkPhotoP
   };
 }
 
-export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: FastSources, ctx: StepContext) {
+export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: FastSources, ctx: StepContext):
+  Promise<(NonNullable<ReturnType<typeof materializeFacts>>&{pendingPulls?:PendingMeasuredPulls})|undefined> {
   const plan = planMeasuredCaseworkPhoto(input, sources);
   if (!plan) return;
   const source = Buffer.from(input.images[plan.photo - 1].data, 'base64'), pixels = await readRaster(plan, source);
@@ -730,11 +934,35 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
   const hash = sourceHashes[plan.photo - 1];
   const key = checkpointKey(operation, 'partial-v1', ctx.session, input.modelId, input.text, plan, sourceHashes);
   const disputedKey = checkpointKey(operation, 'disputed-v1', ctx.session, input.modelId, input.text, plan, sourceHashes);
+  const resolvedKey=checkpointKey(operation,'reconciled-pulls-v1',ctx.session,input.modelId,input.text,plan,sourceHashes);
+  const savedPulls=readTurnCheckpoint(resolvedKey,resolvedPulls);
+  if(savedPulls?.hash===hash&&savedPulls.image===plan.photo){
+    const linked=linkFacts(savedPulls.reading,plan),restored=linked&&materializeFacts(plan,linked,pixels);
+    if(restored)return restored;
+  }
   let partial = readTurnCheckpoint(key, partialCheckpoint);
+  let verified:ReturnType<typeof materializeFacts>;
+  let recoveredPulls:z.infer<typeof resolvedPulls>|undefined;
+  const retain=(message:ProviderMessage|undefined,issue?:MeasuredSlotDispute)=>{
+    if(!message)return;
+    let raw:unknown;
+    try{raw=parseProviderJson(message.content);}catch{return;}
+    const addresses=plan.units.flatMap(unit=>unit.slots.map(slot=>unit.id+'/'+slot.id));
+    const forced=new Set(issue?.problems.flatMap(problem=>problem.field==='pulls'&&problem.address&&addresses[problem.address-1]?
+      [addresses[problem.address-1]]:[])??[]);
+    const kept=retainPartial(raw,plan,pixels,hash,forced);
+    if(kept&&'resolved' in kept){
+      if(!issue){verified=kept.resolved;recoveredPulls={hash,image:plan.photo,reading:kept.reading,bindings:kept.bindings};}
+      return kept;
+    }
+    partial=kept;
+    return kept;
+  };
   if (partial) {
     const { target } = partial;
     const validTarget = target.type === 'inventory' ? target.slots.every(address =>
-      plan.units.some(unit => unit.id === address.unit && unit.slots.some(slot => slot.id === address.slot))) : plan.units.some(unit => unit.id === target.unit);
+      plan.units.some(unit => unit.id === address.unit && unit.slots.some(slot => slot.id === address.slot))) :
+      target.type==='pulls' ? !!pullReviewRegions(partial,plan,pixels) : plan.units.some(unit => unit.id === target.unit);
     if (partial.hash !== hash || partial.image !== plan.photo || !validTarget) partial = undefined;
   }
   const canFallBack = (error: unknown) => isProviderError(error) &&
@@ -746,33 +974,35 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
       const linked = linkFacts(structuredClone(saved.reading), plan);
       const recovered = linked && materializeFacts(plan, linked, pixels);
       if (recovered) return recovered;
-      partial = retainPartial(saved.reading, plan, pixels, hash);
+      const retained=retainPartial(saved.reading,plan,pixels,hash);
+      if(retained&&'resolved' in retained)return retained.resolved;
+      partial=retained;
       if (partial) await saveTurnCheckpoint(key, partial);
     }
   }
   if (!partial) {
     ctx.report?.({ stage: 'reference', title: 'Сопоставляю фасады на фото с отсеками чертежа' });
-    let verified: ReturnType<typeof materializeFacts>;
     let disputed: z.infer<typeof disputedReading> | undefined;
-    const retain = (message: ProviderMessage) => {
-      let raw: unknown;
-      try { raw = parseProviderJson(message.content); } catch { return; }
-      const retained = retainPartial(raw, plan, pixels, hash);
-      partial = retained;
-      if (!retained) disputed = readDisputedFaces(raw, plan, hash);
+    const retainCanonical=(message:ProviderMessage|undefined,issue?:MeasuredSlotDispute)=>{
+      if(issue?.problems.some(problem=>problem.field==='pulls')&&issue.problems.some(problem=>problem.field!=='pulls'))return;
+      const retained=retain(message,issue);
+      if(message&&!issue&&!retained&&!verified){
+        try{disputed=readDisputedFaces(parseProviderJson(message.content),plan,hash);}catch {/* invalid JSON is not a checkpoint */}
+      }
       return retained;
     };
     const validateCanonical = (message: ProviderMessage) => {
       let complete: ReturnType<typeof linkedFacts>;
       try { complete = linkedFacts(message, plan, observationFault); }
-      catch (error) { retain(message); throw error; }
+      catch (error) { retainCanonical(message);if(verified)return true;throw error; }
       if (complete === 'unresolved') return true;
       let registrationError: unknown;
       try { verified = complete && materializeFacts(plan, complete, pixels, observationFault); }
       catch (error) { if (!isProviderError(error)) throw error; registrationError = error; }
       if (verified) return true;
-      const retained = retain(message);
-      const target = retained?.target;
+      const retained = retainCanonical(message);
+      if(verified)return true;
+      const target = retained&&'target' in retained?retained.target:undefined;
       if (target?.type === 'accessory') {
         if (target.issue === 'owner') observationFault('unmatched-source', `accessories.${target.part - 1}.unit`);
         observationFault('invalid-field', `accessories.${target.part - 1}.bbox`);
@@ -790,29 +1020,50 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
     const registration = grids && [...grids].map(([unit, grid]) => ({
       unit, frame: grid.frame, slots: [...grid.slotBoxes].map(([id, bbox]) => ({ id, bbox })),
     }));
-    const scoped = registration && measuredSlotObservationRequest(input, plan, registration, ctx, validateCanonical);
+    const scoped = registration && measuredSlotObservationRequest(input, plan, registration, ctx, validateCanonical, (message,issue)=>{
+      const retained=retainCanonical(message,issue);
+      if(!message||!retained||!('resolved' in retained))return;
+      // The decoder has built the already typed canonical document. Retain its non-pull fields verbatim.
+      const canonical=parseProviderJson(message.content) as Facts;
+      const reading={...canonical,units:canonical.units.map(unit=>({...unit,
+        pulls:retained.reading.units.find(row=>row.unit===unit.unit)!.pulls}))};
+      recoveredPulls={hash,image:plan.photo,reading:factsSchema.parse(reading),bindings:retained.bindings,
+        wireIssue:{kind:issue.rejectionKind,path:issue.schemaPath}};
+      return {role:'assistant',content:JSON.stringify(reading)};
+    });
     const request = scoped && registration ? await addMeasuredSlotGuide(input, plan, registration, scoped.request) :
       measuredCaseworkPhotoRequest(input, plan, ctx);
     if (!scoped) request.outputValidator!.validate = validateCanonical;
     try {
       const reply = await ctx.call(request, 'reference', 'split');
-      if (verified) return verified;
-      const canonical = scoped ? scoped.decode(reply) : reply;
-      if (!canonical) return;
-      const facts = linkedFacts(canonical, plan);
-      if (facts && facts !== 'unresolved' && !partial) return materializeFacts(plan, facts, pixels);
-      if (!partial) retain(canonical);
+      if(!verified){
+        const canonical = scoped ? scoped.decode(reply) : reply;
+        if (!canonical) return;
+        const facts = linkedFacts(canonical, plan);
+        if (facts && facts !== 'unresolved' && !partial) return materializeFacts(plan, facts, pixels);
+        if (!partial) retainCanonical(canonical);
+      }
     } catch (error) {
       if (!canFallBack(error)) throw error;
+      // The registered decoder must actually accept the normalized command before it can yield a model.
+      verified=undefined;
       if (!partial && disputed && isProviderError(error) && error.code === 'MODEL_INVALID') await saveTurnCheckpoint(disputedKey, disputed);
+    }
+    if(verified){
+      if(recoveredPulls){
+        await saveTurnCheckpoint(resolvedKey,recoveredPulls);
+        ctx.report?.({stage:'validation',title:'Проверил принадлежность ручек по исходным пикселям'});
+      }
+      return verified;
     }
     if (!partial) return;
     await saveTurnCheckpoint(key, partial);
   }
-  const correction = measuredRepairRequest(input, plan, partial, pixels, ctx);
+  const correction = await measuredRepairRequest(input, plan, partial, pixels, ctx);
+  if(!correction)return pendingPullReview(partial,plan,pixels);
   const restored = observationCheckpoint(correction, 'reference', input.modelId)?.restore();
   if (!restored) {
-    if (partial.attempted || ctx.deadline <= Date.now()) return;
+    if (partial.attempted || ctx.deadline <= Date.now()) return pendingPullReview(partial,plan,pixels);
     // Mark the one allowed repair before sending it. A finished repair also has its
     // own validated checkpoint. A transport interruption must not spend it twice.
     await saveTurnCheckpoint(key, { ...partial, attempted: true });
@@ -820,9 +1071,10 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
   }
   try {
     const reply = restored ?? await ctx.call(correction, 'reference', 'split');
-    const repaired = mergeRepair(partial, reply, plan);
+    const repaired = mergeRepair(partial, reply, plan,pixels);
     if (repaired) return materializeFacts(plan, repaired, pixels);
   } catch (error) {
     if (!canFallBack(error)) throw error;
   }
+  return pendingPullReview(partial,plan,pixels);
 }

@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
-import { generalReviewIsLocal, isPureEstimateApproval, isRetryText, localRevisionEdit, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
+import { generalReviewIsLocal, isPureEstimateApproval, isRetryText, localRevisionEdit, measuredHandleDraft, measuredHandleReply, measuredHandleSide, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
   readDimensionCorrections, requestsCaseworkConstruction, reviewedCaseworkInput, revisionReferenceImages } from '@bazis/web-model';
 import type { DimensionGroup, DimensionReviewDraft, ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
@@ -417,15 +417,18 @@ export class WebStore {
   }
 
   private async activeDimensionReview(client: PoolClient, projectId: string) {
-    const result = await client.query<Pick<DimensionReviewRow, 'id' | 'version' | 'state'> & StoredReviewGroups & { has_images: boolean; draft_kind: string }>(
+    const result = await client.query<Pick<DimensionReviewRow, 'id' | 'version' | 'state'> & StoredReviewGroups & {
+      has_images: boolean; draft_kind: string; handle_draft: DimensionReviewDraft | null;
+    }>(
       `SELECT d.id,d.version,d.state,d.draft->'groups' AS groups,${reviewCalibration} AS calibration,
-              d.draft->'snapshot'->>'kind' AS draft_kind,cardinality(d.source_attachment_ids)>0 AS has_images
+              d.draft->'snapshot'->>'kind' AS draft_kind,cardinality(d.source_attachment_ids)>0 AS has_images,
+              CASE WHEN (d.draft->'snapshot') ? 'measuredHandle' THEN d.draft END AS handle_draft
        FROM web_dimension_reviews d WHERE d.project_id=$1 AND d.state IN ('pending','declined')`, [projectId],
     );
     const review = result.rows[0];
     if (!review) return;
-    const { id, version, state, has_images, draft_kind } = review;
-    return { id, version, state, has_images, draft_kind, groups: readReviewGroups(review) };
+    const { id, version, state, has_images, draft_kind, handle_draft } = review;
+    return { id, version, state, has_images, draft_kind, handle_draft, groups: readReviewGroups(review) };
   }
 
   private async legacyDimensionReview(client: PoolClient, projectId: string): Promise<{ turnId: string; sourceIds: string[]; brief: string } | undefined> {
@@ -465,10 +468,19 @@ export class WebStore {
     return { turnId: row.id, sourceIds: row.source_ids, brief: (row.instructions ?? []).filter(Boolean).join('\n') };
   }
 
-  private async bindDimensionReview(client: PoolClient, projectId: string, raw: Extract<WorkRequest, { kind: 'chat' }>, hasUploads: boolean) {
-    const { localDimensionReview: _local, localEdit: _edit, ...request } = raw;
+  private async bindDimensionReview(client: PoolClient, projectId: string, raw: Extract<WorkRequest, { kind: 'chat' }>, hasUploads: boolean): Promise<{
+    request: Extract<WorkRequest, { kind: 'chat' }>; inheritedImages: boolean; confirmedDraft?: DimensionReviewDraft;
+  }> {
+    const { localDimensionReview: _local, localMeasuredHandleImage: _handleImage, localEdit: _edit, ...request } = raw;
     const active = await this.activeDimensionReview(client, projectId);
     let command = request.dimensionReview;
+    const approvesHandle = /^\s*(?:да|построй(?:те)?|собери(?:те)?)[.!?]*\s*$/iu.test(request.text);
+    if (!command && !active && !hasUploads && (measuredHandleSide(request.text) || approvesHandle)) {
+      const already = await client.query(`SELECT 1 FROM web_dimension_reviews d
+        WHERE d.project_id=$1 AND d.state='confirmed' AND (d.draft->'snapshot'->'measuredHandle') ? 'resolution'
+          AND d.decision_turn_id=(SELECT id FROM web_turns WHERE project_id=$1 ORDER BY position DESC LIMIT 1)`, [projectId]);
+      if (already.rowCount) throw new WebError(409, 'Ответ о ручке уже принят. Откройте результат этого сообщения.');
+    }
     if (!command && active) command = { action: 'revise', id: active.id, version: active.version };
     if (!command) return { request, inheritedImages: false };
     if (command.action === 'prepare') {
@@ -481,6 +493,19 @@ export class WebStore {
       const owned = await client.query('SELECT 1 FROM web_dimension_reviews WHERE project_id=$1 AND id=$2 LIMIT 1', [projectId, command.id]);
       if (!owned.rowCount) throw new WebError(404, 'Предложение размеров не найдено.');
       throw new WebError(409, 'Предложение размеров уже изменилось. Обновите проект.');
+    }
+    if (measuredHandleDraft(active.handle_draft)) {
+      const draft = active.handle_draft, saved = draft.snapshot.measuredHandle;
+      if (hasUploads && request.referenceMode === 'text-only')
+        throw new WebError(422, 'Для сверки крупного плана укажите режим «С референсами».');
+      const chosen = !hasUploads && command.action !== 'decline' ? measuredHandleReply(draft, request.text) : undefined;
+      const approvedCloseup = saved.resolution?.method === 'closeup' && !hasUploads && command.action !== 'decline' &&
+        (approvesHandle || command.action === 'confirm' && !request.text.trim());
+      if (chosen || approvedCloseup) return { request: { ...request, dimensionReview: { ...command, action: 'confirm' } },
+        inheritedImages: false, confirmedDraft: chosen };
+      return { request: { ...request, text: command.action === 'decline' && !request.text.trim() ? 'Нет.' : request.text,
+        dimensionReview: { ...command, action: 'revise' }, localDimensionReview: true, ...(hasUploads && { localMeasuredHandleImage: true }) },
+        inheritedImages: hasUploads && active.has_images };
     }
     if (command.action === 'decline' && active.state === 'declined') throw new WebError(409, 'Уточнение размеров уже запрошено.');
     const construction=active.draft_kind==='casework'&&requestsCaseworkConstruction(request.text);
@@ -511,6 +536,7 @@ export class WebStore {
   ) {
     const attempt = (selection?: WebModelSelection) => this.transaction(async (client) => {
       let request = original;
+      let confirmedDraft: DimensionReviewDraft | undefined;
       await this.checkReleaseGate(client, ownerKey);
       await this.ownedProject(client, ownerKey, projectId, true);
       const existing = await client.query<TurnRow & { model_id: string | null }>(
@@ -536,6 +562,7 @@ export class WebStore {
       if (request.kind === 'chat') {
         const bound = await this.bindDimensionReview(client, projectId, request, uploads.length > 0);
         request = bound.request;
+        confirmedDraft = bound.confirmedDraft;
         const action = request.dimensionReview?.action;
         if (!action && !uploads.length) {
           const localEdit = await this.classifyLocalEdit(client, projectId, request.text);
@@ -577,8 +604,9 @@ export class WebStore {
       const turn = await this.insertTurn(client, projectId, key, requestHash(identity, uploads), request, uploads);
       const decision = request.kind === 'chat' ? request.dimensionReview : undefined;
       if (decision?.action === 'confirm' || decision?.action === 'decline') {
-        await client.query(`UPDATE web_dimension_reviews SET state=$4,decision_turn_id=$5 WHERE project_id=$1 AND id=$2 AND version=$3`,
-          [projectId, decision.id, decision.version, decision.action === 'confirm' ? 'confirmed' : 'declined', turn.id]);
+        await client.query(`UPDATE web_dimension_reviews SET state=$4,decision_turn_id=$5,draft=COALESCE($6::jsonb,draft)
+          WHERE project_id=$1 AND id=$2 AND version=$3`,
+          [projectId, decision.id, decision.version, decision.action === 'confirm' ? 'confirmed' : 'declined', turn.id, confirmedDraft ?? null]);
         if (decision.action === 'decline') {
           await client.query(`UPDATE web_turns SET status='clarify',reply_text=$2,completed_at=clock_timestamp(),
               request=request || '{"execution":"local-parameters"}'::jsonb WHERE id=$1`,

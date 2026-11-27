@@ -32,9 +32,24 @@ type Context = { brief: string; notes: SourceNote[]; imageSizes: {width:number;h
 export type DimensionBinding =
   | { row: string; kind: 'block'; id: string; axis: 'widthMm' | 'heightMm' | 'depthMm' | 'plinthMm' }
   | { row: string; kind: 'accessory'; id: string; axis: 'widthMm' | 'heightMm' | 'depthMm' | 'thicknessMm' | 'slatWidthMm' | 'slatPitchMm' };
+type PixelBox = [number, number, number, number];
+export type MeasuredHandleSide = 'left' | 'right';
+export interface MeasuredHandleReview {
+  image: number;
+  pixelSize: { width: number; height: number };
+  unit: string;
+  location?: string;
+  kind: 'bar' | 'edge' | 'knob';
+  sameFinish?: boolean;
+  hint: PixelBox;
+  leaves: { side: MeasuredHandleSide; faceIndex: number; bbox: PixelBox }[];
+  choices: { side: MeasuredHandleSide; faceIndex: number; bbox: PixelBox }[];
+  resolution?: { method: 'reply' | 'closeup'; side: MeasuredHandleSide; image: number };
+}
 export type DimensionReviewSnapshot = Context & (
   | { kind:'partition'; perception:PhotoDimensionPerception }
   | { kind:'casework'; layout:FastPerception; views:DimensionedView[]; bindings:DimensionBinding[]; depthDatum?:'closed-panels';
+      closurePlacement?:'measured-slots'; requestText?:string; measuredHandle?:MeasuredHandleReview;
       perception?:Extract<PhotoDimensionPerception,{kind:'cabinet'}> }
   | { kind:'component'; spec:WebSpec; bindings:{row:string;partId:string;axis:'uSize'|'vSize'|'thickness'}[] }
   | { kind:'recipe'; recipe:ReviewRecipeSnapshot; perception?:PhotoDimensionPerception }

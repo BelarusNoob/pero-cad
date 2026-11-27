@@ -4,13 +4,15 @@ import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { changeWebMaterial, compileWebModel, materialOptions, reviewBuiltArtifact, webSpecSchema, type CaseworkInput, type DimensionReviewDraft,
+import { changeWebMaterial, compileWebModel, designWebFurniture, materialOptions, reviewBuiltArtifact, webSpecSchema, type CaseworkInput, type DimensionReviewDraft,
   type WebTurnInput, type WebTurnResult } from '@bazis/web-model';
 import { buildApp } from '../../apps/api/src/app.js';
 import { digest, WebStore } from '../../apps/api/src/web/storage.js';
 import { LEGACY_GLM_MODEL } from '../../apps/api/src/web/types.js';
 import { beginProviderReceipt } from '../../packages/web-model/src/provider-receipt.js';
 import { answerDimensionReview } from '../../packages/web-model/src/dimension-review.js';
+import { prepareMeasuredHandleReview } from '../../packages/web-model/src/measured-handle-review.js';
+import { handleReferencePng, measuredHandleFixture } from '../../packages/web-model/tests/measured-handle-fixture.js';
 
 const connectionString = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN7kAAAAASUVORK5CYII=', 'base64');
@@ -106,6 +108,18 @@ describe.skipIf(!connectionString)('подтверждение версиони�
   const proposal = (project: { messages: { id: string; dimensionReview?: unknown }[] }, id: string) =>
     project.messages.find(message => message.id === id + '-reply')?.dimensionReview as
       { id: string; version: number; state: string; groups: DimensionReviewDraft['groups'] };
+
+  function measuredHandleSetup(withChoices: boolean) {
+    const { input, sources, pending } = measuredHandleFixture(withChoices);
+    pending.image = input.layout.visualImage = 1;
+    input.layout.sources = [{ image: 1, role: 'appearance' }];
+    sources.roles = ['appearance'];
+    sources.sizes.length = 1;
+    const saved = prepareMeasuredHandleReview(input, sources, pending)!;
+    planner.mockImplementation(async params => params.dimensionReview ? designWebFurniture(params) :
+      { kind: 'clarify', text: 'Уточните ручку у стыка.', dimensionReview: saved });
+    return saved;
+  }
 
   it('сохраняет версии, поправки, новые изображения и решение одного владельца без преждевременного B3D', async () => {
     let release!: () => void;
@@ -748,4 +762,66 @@ describe.skipIf(!connectionString)('подтверждение версиони�
       models.mockImplementation(implementation);
     }
   });
+  it('атомарно принимает ровно один точный ответ о ручке в той же версии после повторного открытия проекта', async () => {
+    const saved = measuredHandleSetup(true);
+    const project = await create(), unrelated = await create();
+    const origin = (await upload(project, { text: 'Два шкафа по чертежу и фото.' }, 'source.png')).json().turn.id;
+    const first = proposal(await wait(project, origin, 'clarify'), origin);
+    expect(first).toMatchObject({ version: 1, state: 'pending', groups: saved.groups });
+    const foreign = await send(unrelated, { text: 'На левой створке.', ...address(first.id, 1, 'revise') });
+    expect(foreign.statusCode).toBe(404);
+    const stale = await send(project, { text: 'На левой створке.', ...address(first.id, 2, 'revise') });
+    expect(stale.statusCode).toBe(409);
+    const build = exports.mock.calls.length, provider = models.mock.calls.length;
+    for (const response of [{ text: 'Да' }, { text: 'Нет.' }, { text: 'На обеих.' }, { text: '', ...address(first.id, 1, 'confirm') }]) {
+      const followup = await send(project, response);
+      expect(followup.statusCode).toBe(202);
+      const state = await wait(project, followup.json().turn.id, 'clarify');
+      expect(proposal(state, origin)).toMatchObject({ version: 1, state: 'pending' });
+      expect(state.revisions).toHaveLength(0);
+    }
+    expect(exports.mock.calls.length).toBe(build);
+    const keys = [randomUUID(), randomUUID()], payload = { text: 'На правой створке.' };
+    const [a, b] = await Promise.all(keys.map(key => send(project, payload, key)));
+    expect([a.statusCode, b.statusCode].sort()).toEqual([202, 409]);
+    const decision = (a.statusCode === 202 ? a : b).json().turn.id;
+    const finished = await wait(project, decision, 'ready');
+    expect(finished.revisions).toHaveLength(1);
+    expect(proposal(finished, origin)).toMatchObject({ version: 1, state: 'confirmed' });
+    expect((await send(project, payload)).statusCode).toBe(409);
+    const replay = await send(project, payload, keys[a.statusCode === 202 ? 0 : 1]);
+    expect(replay.statusCode).toBe(200);
+    expect(replay.json().turn.id).toBe(decision);
+    expect(models.mock.calls.length).toBe(provider);
+    expect(exports.mock.calls.length).toBe(build+1);
+    const state = await pool.query(`SELECT d.source_attachment_ids AS ids,d.draft,s.request FROM web_dimension_reviews d
+      JOIN web_turns s ON s.id=d.decision_turn_id WHERE d.project_id=$1`, [project]);
+    expect(state.rows).toHaveLength(1);
+    expect(state.rows[0]).toMatchObject({ ids: [expect.any(String)], draft: { snapshot: { closurePlacement: 'measured-slots',
+      measuredHandle: { resolution: { method: 'reply', side: 'right', image: 1 } } } }, request: { text: payload.text,
+      dimensionReview: { action: 'confirm', id: first.id, version: 1 } } });
+  });
+
+  it('сохраняет исходный снимок и связывает проверенный крупный план с новой версией того же вопроса', async () => {
+    measuredHandleSetup(false);
+    const [original, revealed] = await Promise.all([handleReferencePng('none', 27), handleReferencePng('left', 27)]);
+    const detail = await sharp(revealed).extract({ left: 110, top: 120, width: 410, height: 470 }).resize({ width: 650 }).png().toBuffer();
+    const project = await create(), initial = await upload(project, { text: 'Два шкафа по чертежу и фото.' }, 'reference.png', original);
+    const origin = initial.json().turn.id, first = proposal(await wait(project, origin, 'clarify'), origin);
+    const followup = await upload(project, { text: 'Крупный план ручки.' }, 'closeup.png', detail);
+    expect(followup.statusCode).toBe(202);
+    const closeup = followup.json().turn.id, checked = await wait(project, closeup, 'clarify');
+    const reviewed = proposal(checked, closeup);
+    expect(reviewed, checked.messages.find((row: { id: string }) => row.id === closeup + '-reply')?.text)
+      .toMatchObject({ id: first.id, version: 2, state: 'pending', groups: first.groups });
+    expect(checked.revisions).toHaveLength(0);
+    const confirm = await send(project, { text: 'Да.' });
+    expect(confirm.statusCode).toBe(202);
+    const result = await wait(project, confirm.json().turn.id, 'ready');
+    expect(result.revisions).toHaveLength(1);
+    expect(inspect.mock.lastCall?.[4]?.sourcePixels?.get(1)).toEqual(original);
+    expect(inspect.mock.lastCall?.[4]?.sourcePixels?.get(2)).toEqual(detail);
+    expect(inspect.mock.lastCall?.[1].caseworkSource?.closurePlacement).toBe('measured-slots');
+  });
+
 });

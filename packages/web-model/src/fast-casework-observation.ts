@@ -240,7 +240,7 @@ function groupFingerPullDoors(block: FastPerception['blocks'][number]) {
 }
 
 /** Resolve independent observations about the same visible component before dimension confirmation. */
-export function reconcileNamedMirrorFacades(layout:FastPerception,brief:string,notes:readonly SourceNote[]){
+export function reconcileNamedMirrorFacades(layout:FastPerception,brief:string,notes:readonly SourceNote[], preserveUnlocatedPulls=false){
   const trusted=notes.filter(note=>note.role!=='specification'||note.transcribed&&!note.needsOriginal);
   const schedule=specifiedStorageInventory(brief,trusted);
   if(schedule.mirrors===undefined)return;
@@ -250,7 +250,7 @@ export function reconcileNamedMirrorFacades(layout:FastPerception,brief:string,n
     !/(?:не|без|над|под|рядом\s+с)\s+зеркал|(?:возможно|похож)[^.!?]{0,25}зеркал/iu.test(face.basis??''));
   if(already+selected.reduce((n,face)=>n+(face.count??1),0)!==schedule.mirrors)return;
   for(const face of selected)face.kind='mirror';
-  if(storageOrder(brief,trusted).edgeMirrorPull)for(const face of faces.filter(item=>item.kind==='mirror'))
+  if(storageOrder(brief,trusted).edgeMirrorPull)for(const face of faces.filter(item=>item.kind==='mirror'&&(!preserveUnlocatedPulls||item.pull?.bbox)))
     face.pull={kind:'edge',form:'projecting',evidence:'brief',...(face.pull?.bbox&&{bbox:face.pull.bbox})};
 }
 
@@ -294,10 +294,10 @@ function registerPushCompartments(layout: FastPerception, views: readonly FastCa
 }
 
 export function reconcilePhotoCaseworkLayout(source: FastPerception, brief: string, notes: readonly SourceNote[] = [],
-  evidence: CaseworkEvidence = {}): FastPerception {
+  evidence: CaseworkEvidence = {}, preserveUnlocatedPulls=false): FastPerception {
   if (!source.sources.some(image => image.image === source.visualImage && image.role === 'appearance')) return source;
   const layout = structuredClone(source);
-  reconcileNamedMirrorFacades(layout,brief,notes);
+  reconcileNamedMirrorFacades(layout,brief,notes,preserveUnlocatedPulls);
   if(evidence.views?.length)registerPushCompartments(layout,evidence.views,brief,notes);
   layout.accessories = photoAccessoryMembership(layout, brief, notes).layout.accessories;
   const { literal, hardware, ordered, visible: expectedIsVisible } = signedDrawers(brief, notes, layout.confirmedCounts?.drawers);

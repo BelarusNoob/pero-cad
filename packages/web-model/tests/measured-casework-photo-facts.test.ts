@@ -34,12 +34,13 @@ const reply = (value: unknown) => ({ role: 'assistant' as const, content: JSON.s
 const box = (x: number, y: number, w: number, h: number, fill: string) =>
   `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}"/>`;
 
-function picture(joint: boolean, handle = false) {
+function picture(joint: boolean, handle = false, pairedHandle = false) {
   const parts = [box(0, 0, 760, 520, '#e4ddd3'), box(76, 125, 186, 300, '#977751'),
     box(76, 395, 186, 30, '#564332'), box(380, 65, 246, 360, '#ae8559'),
     box(380, 395, 246, 30, '#58483b'), box(380, 122, 246, 2, '#2f2116')];
   if (joint) parts.push(box(380, 124, 123, 271, '#807d73'), box(502, 65, 2, 330, '#4c351f'));
   if (handle) parts.push(box(496, 275, 4, 108, '#3b3029'));
+  if (pairedHandle) parts.push(box(509, 275, 4, 108, '#3b3029'));
   return sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="760" height="520">${parts.join('')}</svg>`)).jpeg().toBuffer();
 }
 
@@ -352,6 +353,77 @@ function storedRead(request: WebTurnInput, key: string, map: Map<string, unknown
   return withTurnCheckpoints({ values: map, save }, () => withProviderReceipts(async call => { receipts.set(call.id, call); }, () =>
     readMeasuredCaseworkPhoto(request, makeSources(), createStepContext(request.modelId, key, Infinity))));
 }
+
+it.each(['single','swapped','duplicate-address','crop','fixed-crop','unresolved','known-neighbor','duplicate-body','other-unit'] as const)(
+  'разбирает только спорные ручки в зарегистрированных створках (%s)',async mode=>{
+    registration.available=true;
+    vi.stubEnv('OPENCODE_GO_API_KEY','offline-measured-pulls');
+    vi.stubEnv('OPENCODE_GO_REASONING_EFFORT','max');
+    vi.stubEnv('PERO_CAD_VISION_POLICY',mode==='fixed-crop'?'fixed':'adaptive');
+    const photograph=await picture(true,true,true), req=input();
+    req.images[1].data=photograph.toString('base64');
+    const exact=[{slot:'c1m',kind:'bar',bbox:[495,275,501,383]},{slot:'c2m',kind:'bar',bbox:[508,275,514,383]}];
+    const first={roles:['mirror','door','door','door','door'],pulls:exact.map((p,i)=>({...p,slot:i?1:3})),
+      accessories:[{unit:2,kind:'hooks',bbox:[91,219,134,242]}]};
+    const pending=mode==='unresolved'||mode==='known-neighbor';
+    const repair=mode==='crop'||mode==='fixed-crop'||pending;
+    if(repair)(mode==='known-neighbor'?first.pulls.slice(0,1):first.pulls).forEach(p=>{p.bbox=[p.bbox[0],318,p.bbox[2],339];});
+    if(mode==='known-neighbor')first.pulls[1].slot=3;
+    if(mode==='single')first.pulls.pop();
+    if(mode==='duplicate-address')first.pulls[0].slot=1;
+    if(mode==='duplicate-body')first.pulls[1].bbox=first.pulls[0].bbox;
+    if(mode==='other-unit')first.pulls[0].bbox=[90,275,96,383];
+    const operations:string[]=[];
+    const send=vi.fn(async(_url:unknown,init:RequestInit)=>{
+      const body=JSON.parse(String(init.body)), data=body.messages[1].content;
+      const metadata=JSON.parse(data[0].text);
+      expect(body.reasoning_effort).toBe(mode==='fixed-crop'?'max':'low');
+      if(!metadata.target){operations.push('registered');return transport(first);}
+      operations.push('crop');
+      expect(metadata).toEqual({image:2,target:{type:'pulls'}});
+      expect(data).toHaveLength(3);
+      const region=JSON.parse(data[1].text);
+      expect(region.items.map((p:{item:number})=>p.item)).toEqual(mode==='known-neighbor'?[1]:[1,2]);
+      if(mode==='known-neighbor')expect(region.items[0].allowed).toEqual(['c1m']);
+      const crop=Buffer.from(data[2].image_url.url.split(',')[1],'base64');
+      const fromOriginal=await sharp(photograph).rotate().extract({left:region.origin[0],top:region.origin[1],
+        width:region.width,height:region.height}).removeAlpha().toColourspace('srgb').raw().toBuffer();
+      expect(await sharp(crop).raw().toBuffer()).toEqual(fromOriginal);
+      return transport(pending?{type:'pulls',image:2,pulls:[]}:{type:'pulls',image:2,
+        pulls:region.items.map(({item,hint}:{item:number;hint:number[]})=>{
+          const grip=exact[hint[0]+region.origin[0]<503?0:1];
+          return {...grip,item,unit:region.unit,bbox:grip.bbox.map((v,i)=>v-region.origin[i%2])};
+        })});
+    });
+    vi.stubGlobal('fetch',send);
+    const store=new Map<string,unknown>(), receipts=new Map<string,ProviderCallReceipt>();
+    const result=await storedRead(req,context.session,store,receipts);
+    const renders=mode!=='duplicate-body'&&mode!=='other-unit';
+    expect(operations).toEqual(repair?['registered','crop']:['registered']);
+    const recovered=mode==='single'||mode==='swapped'||mode==='duplicate-address';
+    expect([...receipts.values()][0]).toMatchObject(recovered?
+      {status:'completed',operation:'furniture_read_registered_facade_slots',validation:'command-validated'}:
+      {status:'failed',attemptedOperation:'furniture_read_registered_facade_slots'});
+    if(recovered)expect([...store.values()]).toContainEqual(expect.objectContaining({hash:sourceDigest(photograph),
+      wireIssue:{kind:expect.any(String),path:expect.stringMatching(/^pulls\./u)},
+      bindings:expect.arrayContaining([expect.objectContaining({from:mode==='single'?'c2m':'c1m',to:mode==='single'?'c1m':'c2m',
+        proof:'endpoints-and-leaf'})])}));
+    if(!renders){expect(result).toBeUndefined();return;}
+    expect(result?.layout.accessories).toMatchObject([{parentId:'u2',kind:'hooks'}]);
+    const actual=result?.layout.blocks.find(b=>b.id==='u1')?.faces.filter(face=>face.pull);
+    if(pending){
+      expect(actual?.map(face=>face.kind)).toEqual(mode==='known-neighbor'?['door']:[]);
+      expect(result?.pendingPulls?.items).toHaveLength(mode==='known-neighbor'?1:2);
+      expect(result?.pendingPulls?.items.every(item=>item.choices.length===0&&item.faceIndex>=0)).toBe(true);
+      if(mode==='known-neighbor')expect(result?.pendingPulls?.items[0].nearby.map(leaf=>leaf.slot).sort()).toEqual(['c1m','c2m']);
+    }else{
+      expect(result?.pendingPulls).toBeUndefined();
+      expect(actual?.map(face=>face.kind)).toEqual(mode==='single'?['mirror']:['mirror','door']);
+      if(mode!=='single')expect(actual?.[0].pull!.bbox![2]).toBeLessThan(actual![1].pull!.bbox![0]);
+    }
+    expect(await storedRead(req,context.session,new Map(store),new Map())).toEqual(result);
+    expect(send).toHaveBeenCalledTimes(operations.length);
+  });
 
 it.each(['unit', 'inventory'] as const)('сохраняет прочитанные корпуса и сверяет только пропуск или свойство фасадов (%s)', async type => {
   const first = facts(), sourceUnit = first.units[1];

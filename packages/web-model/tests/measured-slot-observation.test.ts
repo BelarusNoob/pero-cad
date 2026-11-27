@@ -1,11 +1,12 @@
 import { Ajv } from 'ajv';
 import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
-import type { ModelCall, ProviderMessage } from '../src/go.js';
+import { callModel, type ModelCall, type ProviderMessage } from '../src/go.js';
 import type { MeasuredCaseworkPhotoPlan } from '../src/measured-casework-photo-facts.js';
 import { addMeasuredSlotGuide, measuredSlotObservationRequest, measuredSlotObservationResponseFormat,
-  type MeasuredSlotRegistration } from '../src/measured-slot-observation.js';
+  type MeasuredSlotDispute, type MeasuredSlotRegistration } from '../src/measured-slot-observation.js';
 import type { WebTurnInput } from '../src/planner.js';
+import { withProviderReceipts, type ProviderCallReceipt } from '../src/provider-receipt.js';
 
 const size = { width: 850, height: 520 };
 const context = { session: 'registered-slots-unit', deadline: Infinity };
@@ -16,6 +17,7 @@ const input: WebTurnInput = { text: 'Собери корпуса по черте
 ] };
 const reply = (value: unknown): ProviderMessage => ({ role: 'assistant', content: JSON.stringify(value) });
 const json = (message: ProviderMessage) => JSON.parse(message.content!);
+const reviewDispute = () => vi.fn<(message: ProviderMessage | undefined, issue: MeasuredSlotDispute) => void>();
 
 function fixture(): { plan: MeasuredCaseworkPhotoPlan; registration: MeasuredSlotRegistration } {
   const view = (widthMm: number): MeasuredCaseworkPhotoPlan['units'][number]['view'] => ({ image: 1, widthMm, heightMm: 2000,
@@ -298,19 +300,124 @@ describe('Чтение отделки в зарегистрированных ф
 
   it('передаёт все наблюдения для исправления одного неверного адреса и удерживает отказ', () => {
     const { plan, registration } = fixture();
-    const verify = vi.fn((_canonical: ProviderMessage) => true);
-    const selection = measuredSlotObservationRequest(input, plan, registration, context, verify)!;
+    const verify = vi.fn(() => true), dispute = reviewDispute();
+    const selection = measuredSlotObservationRequest(input, plan, registration, context, verify, dispute)!;
     const base = reading(), shelf = { unit: 2, kind: 'shelf', bbox: [610,275,747,292] };
     const seen = reply({ ...base, accessories: [...base.accessories, shelf] });
     expect(() => selection.request.outputValidator?.validate(seen)).toThrow(expect.objectContaining({
       code: 'MODEL_INVALID', observationIssue: 'unmatched-source', observationField: 'accessories.2.unit',
     }));
-    expect(verify).toHaveBeenCalledOnce();
-    expect(json(verify.mock.calls[0][0])).toMatchObject({ units: [
+    expect(verify).not.toHaveBeenCalled();
+    expect(dispute).toHaveBeenCalledOnce();
+    const [retained, issue] = dispute.mock.calls[0];
+    expect(issue).toEqual({ rejectionKind: 'unmatched-source', schemaPath: 'accessories.2.unit', problems: [
+      { field: 'accessories', index: 2, reason: 'wrong-owner', address: 2, kind: 'shelf', bbox: shelf.bbox },
+    ] });
+    expect(json(retained!)).toMatchObject({ units: [
       { unit: 'u1', roles: [{ kind: 'door' }, { kind: 'push-closure', slots: ['c2l1','c3l1','c3l2'] }] },
       { unit: 'u2', roles: [{ kind: 'mirror', slots: ['c1m','c2m'] }] },
     ], accessories: [{ unit: 'u1', kind: 'mirror' }, { unit: 'u1', kind: 'hooks' }, { ...shelf, unit: 'u2' }] });
     expect(selection.decode(seen)).toBeUndefined();
+  });
+
+  it('передаёт исходный bbox второй ручки и обе группы ролей в отдельный обработчик спора', () => {
+    const { plan, registration } = fixture(), verify = vi.fn(() => true), dispute = reviewDispute();
+    const selection = measuredSlotObservationRequest(input, plan, registration, context, verify, dispute)!;
+    const base = reading(), bbox = [72.3,272.6,84.8,345.2], first = [146.2,269.8,149.1,344.7];
+    const message = reply({ ...base, pulls: [{ ...base.pulls[0], bbox: first }, { slot: 6, kind: 'bar', bbox }] });
+    expect(() => selection.request.outputValidator?.validate(message)).toThrow(expect.objectContaining({
+      code: 'MODEL_INVALID', observationIssue: 'unmatched-source', observationField: 'pulls.1.bbox',
+    }));
+    expect(verify).not.toHaveBeenCalled();
+    expect(dispute).toHaveBeenCalledOnce();
+    expect(dispute.mock.calls[0][1]).toMatchObject({ problems: [{ field: 'pulls', index: 1, address: 6, kind: 'bar', bbox, reason: 'off-slot' }] });
+    expect(json(dispute.mock.calls[0][0]!)).toMatchObject({ units: [{ roles: [{ kind: 'door' }, { kind: 'push-closure' }] },
+      { roles: [{ kind: 'mirror', slots: ['c1m','c2m'] }], pulls: [{ slot: 'c1m', bbox: first }, { slot: 'c2m', bbox }] }],
+    accessories: base.accessories.map(part => ({ ...part, unit: 'u1' })) });
+    expect(selection.decode(message)).toBeUndefined();
+    expect(dispute).toHaveBeenCalledOnce();
+  });
+
+  it.each(['verified','other-facts','drop-pull','review-failed'] as const)('повторно валидирует только полную привязку ручек (%s)',mode=>{
+    const {plan,registration}=fixture(), base=reading();
+    const original=reply({...base,pulls:[...base.pulls,{slot:6,kind:'bar',bbox:[72,272,85,345]}]});
+    const validate=vi.fn(()=>mode!=='review-failed');
+    const selection=measuredSlotObservationRequest(input,plan,registration,context,validate,retained=>{
+      const canonical=json(retained!);
+      canonical.units[1].pulls[1].bbox=[184,272,191,345];
+      if(mode==='other-facts')canonical.accessories[0].unit='u2';
+      if(mode==='drop-pull')canonical.units[1].pulls.pop();
+      return reply(canonical);
+    })!;
+    if(mode==='verified')expect(selection.request.outputValidator!.validate(original)).toBe(true);
+    else expect(()=>selection.request.outputValidator!.validate(original)).toThrow(expect.objectContaining({
+      code:'MODEL_INVALID',observationIssue:'unmatched-source',observationField:'pulls.1.bbox',
+    }));
+    expect(validate).toHaveBeenCalledTimes(mode==='verified'||mode==='review-failed'?1:0);
+    expect(selection.decode(original)).toBeUndefined();
+  });
+
+  it.each([
+    { slot: 5, kind: 'knob', bbox: [185,303,193,314], reason: 'duplicate-address', canonicalSlot: 'c1m' },
+    { slot: 6, kind: 'bar', bbox: [146,270,149,345], reason: 'competing-box', canonicalSlot: 'c2m' },
+  ])('сохраняет обе заявки на ручку при конкурирующем наблюдении', ({ slot, kind, bbox, reason, canonicalSlot }) => {
+    const { plan, registration } = fixture(), verify = vi.fn(() => true), dispute = reviewDispute();
+    const selection = measuredSlotObservationRequest(input, plan, registration, context, verify, dispute)!;
+    const base = reading(), message = reply({ ...base, pulls: [...base.pulls, { slot, kind, bbox }] });
+    expect(() => selection.request.outputValidator?.validate(message)).toThrow(expect.objectContaining({
+      code: 'MODEL_INVALID', observationIssue: 'invalid-field', observationField: 'pulls.1.slot',
+    }));
+    expect(dispute.mock.calls[0][1]).toMatchObject({ problems: [{ field: 'pulls', index: 1, address: slot, kind, bbox, reason }] });
+    expect(json(dispute.mock.calls[0][0]!).units[1].pulls).toEqual([
+      { ...base.pulls[0], slot: 'c1m' }, { slot: canonicalSlot, kind, bbox },
+    ]);
+    expect(verify).not.toHaveBeenCalled();
+    expect(selection.decode(message)).toBeUndefined();
+  });
+
+  it.each([undefined, 0, 8, 90000])('для непривязываемого индекса %s оставляет только ограниченную диагностику', slot => {
+    const { plan, registration } = fixture(), verify = vi.fn(() => true), dispute = reviewDispute();
+    const selection = measuredSlotObservationRequest(input, plan, registration, context, verify, dispute)!;
+    const base = reading(), bbox = [146,270,149,345];
+    const message = reply({ ...base, pulls: [{ slot, kind: 'edge', bbox }] });
+    expect(() => selection.request.outputValidator?.validate(message)).toThrow(expect.objectContaining({
+      code: 'MODEL_INVALID', observationIssue: 'unmatched-source', observationField: 'pulls.0.slot',
+    }));
+    expect(dispute).toHaveBeenCalledExactlyOnceWith(undefined, { rejectionKind: 'unmatched-source', schemaPath: 'pulls.0.slot',
+      problems: [{ field: 'pulls', index: 0, ...(slot === 8 && { address: slot }), bbox, kind: 'edge',
+        reason: slot === undefined ? 'missing-address' : 'unknown-address' }] });
+    expect(verify).not.toHaveBeenCalled();
+    expect(selection.decode(message)).toBeUndefined();
+  });
+
+  it('отличает подтверждённую квитанцию от спорной на штатном транспорте', async () => {
+    const { plan, registration } = fixture(), verify = vi.fn(() => true), dispute = reviewDispute();
+    const selection = measuredSlotObservationRequest(input, plan, registration, context, verify, dispute)!;
+    const base = reading(), ledgers = new Map<string, ProviderCallReceipt>();
+    const candidate = { ...base, pulls: [...base.pulls, { slot: 6, kind: 'bar', bbox: [71,275,83,351] }] };
+    const mocked = vi.fn().mockResolvedValueOnce(Response.json({ model: 'glm-5.3-flash', choices: [{
+      finish_reason: 'stop', message: reply(base),
+    }] })).mockResolvedValueOnce(Response.json({ model: 'glm-5.3-flash', choices: [{
+      finish_reason: 'stop', message: reply(candidate),
+    }] }));
+    vi.stubEnv('OPENCODE_GO_API_KEY', 'offline-spatial-receipt');
+    vi.stubGlobal('fetch', mocked);
+    try {
+      const invoke = () => withProviderReceipts(async item => { ledgers.set(item.id, item); },
+        () => callModel({ ...selection.request, stage: 'reference' }));
+      await expect(invoke()).resolves.toMatchObject({ role: 'assistant' });
+      await expect(invoke()).rejects.toMatchObject({ code: 'MODEL_INVALID', observationField: 'pulls.1.bbox' });
+      const [accepted, rejected] = [...ledgers.values()];
+      expect(accepted).toMatchObject({ status: 'completed', validation: 'command-validated', operation: 'furniture_read_registered_facade_slots' });
+      expect(rejected).toMatchObject({ status: 'failed', attemptedOperation: 'furniture_read_registered_facade_slots',
+        errorCode: 'MODEL_INVALID', rejectionKind: 'unmatched-source', schemaPath: 'pulls.1.bbox' });
+      expect(rejected).not.toHaveProperty('operation');
+      expect(verify).toHaveBeenCalledOnce();
+      expect(dispute).toHaveBeenCalledOnce();
+      expect(mocked).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.unstubAllEnvs(); vi.unstubAllGlobals();
+    }
   });
 
   it('проверяет принадлежность ручки по физическому шву до и после округления', () => {

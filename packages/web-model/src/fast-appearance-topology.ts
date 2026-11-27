@@ -1068,6 +1068,48 @@ function fitShoeBay(layout:FastPerception, block:Block, fixed:Face[],p:TopologyR
   return placeShoeShelf(layout,block,open,band,lane,y,old,true);
 }
 
+function showsShelfLip(p:TopologyRaster, opening:Box, at:number) {
+  const reach=Math.max(8,Math.min(14,Math.round(h(opening)*.07)));
+  if(at-reach<=opening[1]||at+reach>=opening[3])return false;
+  let visible=0;
+  for(let i=0;i<24;i++){
+    const x=Math.round(opening[0]+w(opening)*(.16+.68*i/23));
+    const lip=Math.max(light(p,x,at-2),light(p,x,at),light(p,x,at+2));
+    const recess=Math.max(light(p,x,at-reach),light(p,x,at+reach));
+    if(lip-recess>=22)visible++;
+  }
+  return visible>=18;
+}
+
+/** When a lower opening was omitted, its closed bank, cabinet base and visible deck can locate it. */
+function recoverUnmarkedShoeBay(layout:FastPerception,block:Block,p:TopologyRaster) {
+  if(block.mounting?.support==='wall'||block.mounting?.support==='legs')return;
+  const candidates=panelBanks(block.faces.filter(face=>face.kind==='drawer'||face.kind==='fixed')).flatMap(({leaves})=>{
+    const band=union(leaves.map(face=>face.bbox));
+    if(lowerOpenCells(block,band).length)return [];
+    const lane:Box=[Math.max(band[0],block.bbox[0]),band[3],Math.min(band[2],block.bbox[2]),block.bbox[3]];
+    const opening=px(lane,p);
+    if(w(opening)<35||h(opening)<42||block.faces.some(face=>overlapArea(face.bbox,lane)>w(lane)*3))return [];
+    const open:Face={kind:'open',bbox:lane};
+    if(openingsAroundBank({...block,faces:[...block.faces,open]},leaves)?.below!==open)return [];
+    const marks=layout.accessories.filter(item=>item.parentId===block.id&&item.kind==='shelf'&&sameLane(item.bbox,lane)&&
+      center(item.bbox)[1]>lane[1]&&center(item.bbox)[1]<lane[3]);
+    if(!marks.some(item=>item.use==='shoe')||marks.some(item=>item.widthMm||item.depthMm||item.thicknessMm||
+      item.depthQuote||item.pocketId||item.projection==='projecting'))return [];
+    const lip=readShoeShelfLip(p,opening);
+    if(lip===undefined||!showsShelfLip(p,opening,lip))return [];
+    const y=Math.round(lip*1000/p.height);
+    if(!marks.some(item=>item.use==='shoe'&&Math.abs(center(item.bbox)[1]-y)<=h(lane)*.28))return [];
+    const tolerance=Math.max(4,Math.min(h(opening)*.10,h(px(band,p))*.20));
+    if(![opening[1],opening[3]].every(edge=>horizontalSeams(p,opening,edge-tolerance,edge+tolerance).length))return [];
+    return [{open,band,lane,y,marks}];
+  });
+  if(candidates.length!==1)return;
+  const [{open,band,lane,y,marks}]=candidates;
+  block.faces.push(open);
+  placeShoeShelf(layout,block,[open],band,lane,y,marks,true);
+}
+
 export function completePhotographicCasework(layout:FastPerception,p:TopologyRaster,brief:string,notes:readonly SourceNote[]) {
   const required=verifiedReferenceCounts(brief), schedule=specifiedStorageInventory(brief,notes);
   const cards=notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal);
@@ -1105,6 +1147,7 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
     photographDoorProfiles(block,p,brief);
     const signed=required.drawers??schedule.drawers??layout.confirmedCounts?.drawers;
     reconcileEnumeratedFronts(block,p,signed);
+    if(!shoeForbidden&&!severalShoeShelves)recoverUnmarkedShoeBay(layout,block,p);
     if(documented && !signed)registerOverlappingBank(block,p);
     const shoeMarker=(opening:Box)=>!shoeForbidden&&layout.accessories.some(item=>item.parentId===block.id&&item.kind==='shelf'&&item.use==='shoe'&&
       center(item.bbox)[1]>=opening[1]&&center(item.bbox)[1]<=opening[3]&&sameLane(item.bbox,opening));

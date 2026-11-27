@@ -1504,7 +1504,7 @@ export type CaseworkInput = {
   layout: FastPerception; views?: readonly FastCaseworkView[]; brief: string; requestText?: string; notes?: readonly SourceNote[]; name?: string;
 };
 type CaseworkResult = { spec: WebSpec; text: string; checks: FastCaseworkCheck[]; unresolved: string[] };
-type CaseworkCheckOptions = { verifySeatClearance?: boolean };
+type CaseworkCheckOptions = { verifySeatClearance?: boolean; measuredHandlePreflight?: true };
 
 export function compileFastCasework(input: CaseworkInput, options?: CaseworkCheckOptions): CaseworkResult {
   return solveCasework(input, options);
@@ -1516,7 +1516,8 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
   const photo = annotation.sources.some(source => source.image === annotation.visualImage && source.role === 'appearance');
   if (photo && !input.views?.length) for (const block of annotation.blocks) resolvePhotographicVerticalRows(block);
   if (photo) for (const block of annotation.blocks) discardDisplacedProjectingPulls(block.faces);
-  const layout = reconcilePhotoCaseworkLayout(annotation, input.brief, notes, input);
+  const measuredHandlePreflight = input.closurePlacement==='measured-slots' && options.measuredHandlePreflight===true;
+  const layout = reconcilePhotoCaseworkLayout(annotation, input.brief, notes, input, measuredHandlePreflight);
   layout.accessories = reconcileInteriorBoards(layout,input.brief);
   for(const note of underSeatDrawerAssumptions(layout))assumptions.add(note);
   // A named wall element on the technical sheet must survive a visual annotation that omitted it.
@@ -1850,7 +1851,8 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
     edgeMaterial: finishEdge(board) },
     blocks: groups.flat(), wallPanels: [...wallPanels, ...niche.wallPanels], sharedPlinths, assumptions: [...assumptions] };
   // The fast path has already applied the common stock to each planned facade and certified its local exceptions.
-  const compose=()=>buildStorageComposition(applyStorageOrder(params,{...order,frontMaterial:undefined,pushDrawer:false,pushFlap:false}));
+  const compose=()=>buildStorageComposition(applyStorageOrder(params,{...order,frontMaterial:undefined,pushDrawer:false,pushFlap:false,
+    edgeMirrorPull:order.edgeMirrorPull && !measuredHandlePreflight}));
   let result;
   try { result=compose(); }
   catch(error){

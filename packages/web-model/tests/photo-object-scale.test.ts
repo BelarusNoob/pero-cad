@@ -51,6 +51,35 @@ describe('estimates grounded in a user-sized reference',()=>{
     expect(explicitEnvelope('Ваза на тумбе — 30 см в высоту и 15 в ширину.')).toEqual({});
     expect(namedReferenceDimensions('Чайник на тумбе 30 см в высоту.','Ваза')).toEqual({});
   });
+
+  it.each(['described','quad-only','coplanar','flat','other-plane','oblique','contradiction','internal','occluded','tilted'] as const)(
+    'measures named overall dimensions from real pixels when the model describes the endpoints (%s)', async mode => {
+      const size = sizes[0], rgb = Buffer.alloc(size.width * size.height * 3, 65);
+      if (mode !== 'flat') for (let y = 120; y <= 200; y++) for (let x = 110; x <= 170; x++) {
+        rgb.set([192,175,158], 3 * (y * size.width + x));
+      }
+      const bytes = await sharp(rgb, {raw:{...size,channels:3}}).png().toBuffer();
+      const input = { text: 'Чемодан на тумбе — 32 см в высоту и 24 в ширину, это ориентир.',
+        current: null, history: [], images:[{mimeType:'image/png' as const,data:bytes.toString('base64')}] };
+      const prior = { ...cabinet, anchors: [], overview: { ...cabinet.overview, pose: mode === 'oblique' ? 'oblique' as const : 'front' as const } };
+      const anchor = { image:1, label:'чемодан на тумбе', quad:mode === 'tilted' ? [[110,120],[170,155],[170,200],[110,165]] : quad(110,120,60,80), relation:'on-product',
+        plane:mode === 'other-plane' ? 'different' : mode === 'coplanar' ? 'coplanar' : 'parallel-offset', basis:'Предмет виден на верхней панели.',
+        ...(mode === 'occluded' && {fullyVisible:false}) };
+      const measures = [{axis:'height',valueMm:320,from:'верхняя грань',to:'основание',quote:'32 см в высоту'},
+        {axis:'width',valueMm:240,from:'левая грань',to:'правая грань',quote:'24 в ширину'}];
+      const anchors = mode === 'quad-only' ? [anchor] : measures.map(span => ({ ...anchor, span: { ...span, source:'user',
+        projection:'front-parallel', ...(mode === 'contradiction' && {valueMm:120}), ...(mode === 'internal' && {axis:'length'}) } }));
+      const call = vi.fn().mockResolvedValue({role:'assistant',content:JSON.stringify({anchors})});
+      const read = await readPhotoScaleReference(input, prior, size, {session:'physical-outline',deadline:Infinity,call});
+      expect(call).toHaveBeenCalledOnce();
+      if (!['described','quad-only','coplanar'].includes(mode)) { expect(read).toEqual([]); return; }
+      expect(read.map(row => [row.span?.axis,row.span?.valueMm]).sort()).toEqual([['height',320],['width',240]]);
+      expect(new Set(read.map(row => row.id)).size).toBe(2);
+      for (const row of read) {
+        const i = row.span!.axis === 'height' ? 1 : 0;
+        expect(Math.abs(row.span!.to[i] - row.span!.from[i])).toBeCloseTo(i ? 80 : 60, 0);
+      }
+    });
   it('uses dimensions actually stated for the pictured object and the visible front aspect ratio',()=>{
     const groups=solve(cabinet,'Ваза на комоде — 32 см в высоту и 15 в ширину, это ориентир масштаба.');
     expect(field(groups,'anchor-vase-height')).toMatchObject({valueMm:320,source:'user'});

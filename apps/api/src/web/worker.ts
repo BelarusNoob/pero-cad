@@ -220,7 +220,9 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           const approvedDraft = inspect && decision?.action==='confirm' && review?.sourceIds.length &&
             review.draft?.snapshot.kind==='casework' ? review.draft : undefined;
           const source = approvedDraft ? reviewedCaseworkInput(approvedDraft) : builtPlan.caseworkSource;
-          const selected = source ? [source.layout.visualImage,...(source.views??[]).flatMap(view=>view.image?[view.image]:[])] : [];
+          const handleEvidence = approvedDraft?.snapshot.kind === 'casework' ? approvedDraft.snapshot.measuredHandle?.resolution : undefined;
+          const selected = source ? [source.layout.visualImage,...(source.views??[]).flatMap(view=>view.image?[view.image]:[]),
+            ...(handleEvidence?.method === 'closeup' ? [handleEvidence.image] : [])] : [];
           let approvedPixels: ReadonlyMap<number,Buffer> | undefined;
           let reviewBinding: string | undefined;
           if (approvedDraft && review) {
@@ -343,7 +345,8 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       }, 35_000).unref();
       let imageDirectory: string | undefined;
       try {
-        if (job.request.kind === 'chat' && job.request.referenceMode !== 'text-only' && !job.request.localDimensionReview &&
+        if (job.request.kind === 'chat' && job.request.referenceMode !== 'text-only' &&
+            (!job.request.localDimensionReview || job.request.localMeasuredHandleImage) &&
             job.request.dimensionReview?.action !== 'confirm' && (!job.request.localEdit || job.request.releaseVerification))
           imageDirectory = await mkdtemp(join(tmpdir(), 'pero-cad-references-'));
         const result = await processJob(job, emit, imageDirectory);

@@ -140,6 +140,40 @@ function expandReferenceSpans(values: readonly unknown[]) {
   });
 }
 
+type OutlineAxis = 'width' | 'height';
+type OutlineRequest = { axes: OutlineAxis[]; quote?: string };
+
+function describedExtent(row: Record<string, unknown>, text: string): OutlineRequest | undefined {
+  if (typeof row.label !== 'string' || !mentionsPhotoReference(text, row.label) || !Array.isArray(row.quad) ||
+    row.occluded === true || row.fullyVisible === false || row.framing === 'partial' || row.framing === 'clipped' ||
+    row.plane !== 'parallel-offset' && row.plane !== 'coplanar' || row.relation !== 'on-product' && row.relation !== 'adjacent') return;
+  const named = namedReferenceDimensions(text, row.label);
+  const axes = planarAxes.filter(axis => named[axis] !== undefined);
+  if (!axes.length) return;
+  if (row.span === undefined) return { axes };
+  if (!row.span || typeof row.span !== 'object') return;
+  const value = row.span as Record<string, unknown>, axis = value.axis;
+  const mm = typeof value.valueMm === 'number' ? value.valueMm :
+    typeof value.valueMm === 'string' && /^\d+(?:[.,]\d+)?$/u.test(value.valueMm.trim()) ? Number(value.valueMm.replace(',','.')) : undefined;
+  const description = (endpoint: unknown) => endpoint === undefined || typeof endpoint === 'string' && /\p{L}/u.test(endpoint);
+  if ((axis !== 'height' && axis !== 'width') || !named[axis] || value.projection !== 'front-parallel' || value.source !== 'user' ||
+    !description(value.from) || !description(value.to) ||
+    value.valueMm !== undefined && (mm === undefined || !Number.isFinite(mm) || Math.abs(mm - named[axis]!) > .1)) return;
+  const quote = typeof value.quote === 'string' ? value.quote : undefined;
+  // The second named dimension can inherit its unit from the first in the same user clause.
+  // Keep that parsed value; attach a short quote only if it proves the value on its own.
+  return { axes: [axis], quote: quote && quotedLengthMm(text, quote, named[axis]!) ? quote : undefined };
+}
+
+function fullExtentSeed(anchor: PhotoScaleAnchor, axis: OutlineAxis, valueMm: number, quote?: string): PhotoScaleAnchor {
+  const coord = axis === 'height' ? 1 : 0, points = anchor.quad!;
+  const along = points.map(point => point[coord]), across = points.map(point => point[1-coord]);
+  const centre = (Math.min(...across) + Math.max(...across)) / 2;
+  const point = (position: number): [number, number] => coord ? [centre, position] : [position, centre];
+  return { ...anchor, id: anchor.id + '-' + axis, span: { axis, source: 'user', valueMm, quote, projection: 'front-parallel',
+    from: point(Math.min(...along)), to: point(Math.max(...along)) } };
+}
+
 /** The product geometry is already registered. Observe only the new reference on that same photo. */
 export async function readPhotoScaleReference(input: WebTurnInput, prior: CabinetPhoto, size: FastImageSize, ctx: StepContext) {
   const original = input.images[0];
@@ -151,8 +185,28 @@ export async function readPhotoScaleReference(input: WebTurnInput, prior: Cabine
     const value: unknown = parseProviderJson(message.content);
     if (!value || typeof value !== 'object' || !('anchors' in value) || !Array.isArray(value.anchors))
       throw Error('Expected observed reference anchors.');
-    return readPhotoDimensions({ role: 'assistant', content: JSON.stringify({ kind: 'other', subject: prior.subject,
-      sources: prior.sources, anchors: expandReferenceSpans(value.anchors) }) }, [canvas], 'json').anchors ?? [];
+    const requests = new Map<string, OutlineRequest>();
+    const inputs = expandReferenceSpans(value.anchors).map((row, index) => {
+      const extent = describedExtent(row, input.text);
+      if (!extent) return row;
+      const id = 'extent-seed-' + (index + 1);
+      requests.set(id, extent);
+      return { ...row, id, span: undefined };
+    });
+    const anchors = readPhotoDimensions({ role: 'assistant', content: JSON.stringify({ kind: 'other', subject: prior.subject,
+      sources: prior.sources, anchors: inputs }) }, [canvas], 'json').anchors ?? [];
+    const seeds = anchors.flatMap(anchor => {
+      const extent = requests.get(anchor.id);
+      if (!extent || !anchor.label || !anchor.quad || prior.overview.pose !== 'front') return [];
+      const [a,b,c,d] = anchor.quad, xs = anchor.quad.map(point => point[0]), ys = anchor.quad.map(point => point[1]);
+      const w = Math.max(...xs) - Math.min(...xs), h = Math.max(...ys) - Math.min(...ys);
+      // A tilted local frame needs measured endpoints; its axis-aligned silhouette encloses a different segment.
+      if (Math.max(Math.abs(a[0]-d[0]),Math.abs(b[0]-c[0])) > w*.12 ||
+        Math.max(Math.abs(a[1]-b[1]),Math.abs(d[1]-c[1])) > h*.12) return [];
+      const dims = namedReferenceDimensions(input.text, anchor.label);
+      return extent.axes.flatMap(axis => dims[axis] ? [fullExtentSeed(anchor, axis, dims[axis]!, extent.quote)] : []);
+    });
+    return { numeric: anchors.filter(anchor => !requests.has(anchor.id)), seeds };
   };
   ctx.report?.({ stage: 'reference', title: 'Уточняю указанный ориентир масштаба на фото' });
   let answer: ProviderMessage;
@@ -162,7 +216,7 @@ export async function readPhotoScaleReference(input: WebTurnInput, prior: Cabine
       messages: [{ role: 'system', content: 'Найди только предмет, названный как ориентир масштаба. Геометрия изделия уже известна. ' +
         'Верни один JSON {anchors:[{label,image,quad,plane,relation,basis,span}]}. Назови ориентир словами заказчика. image=1; quad — четыре угла целого предмета в пикселях фото. ' +
         'plane: coplanar|parallel-offset|different|unknown; relation: on-product|adjacent|unrelated. ' +
-        'span:{axis,from,to,projection,source,valueMm,quote}, axis: width|height|length|diameter|depth|thickness, ' +
+        'span:{axis,from:[x,y],to:[x,y],projection,source,valueMm,quote}; from и to — численные точки в пикселях. axis: width|height|length|diameter|depth|thickness, ' +
         'projection: front-parallel|foreshortened|uncertain. Размер в мм укажи только если он дан, с source="user" и буквальной цитатой. ' +
         'Для остальных размеров дай лишь видимые концы отрезка. Если предмет или концы неразличимы, верни {"anchors":[]}.' },
         { role: 'user', content: [{ type: 'text', text: input.text + '\nФото: ' + canvas.width + ' × ' + canvas.height +
@@ -174,7 +228,8 @@ export async function readPhotoScaleReference(input: WebTurnInput, prior: Cabine
     if (isProviderError(error) && ['MODEL_INVALID', 'PROVIDER_CONTEXT_LIMIT', 'PROVIDER_OUTPUT_LIMIT', 'PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE'].includes(error.code)) return [];
     throw error;
   }
-  const read = parse(answer).filter(anchor => {
+  const packet = parse(answer);
+  const read = packet.numeric.filter(anchor => {
     if (!crop || !anchor.span || (anchor.span.axis !== 'height' && anchor.span.axis !== 'width')) return true;
     const axis = anchor.span.axis === 'height' ? 1 : 0, limit = axis ? canvas.height : canvas.width;
     return [anchor.span.from, anchor.span.to].every(point => point[axis] > 3 && point[axis] < limit - 3);
@@ -185,5 +240,17 @@ export async function readPhotoScaleReference(input: WebTurnInput, prior: Cabine
     const named = span.axis === 'width' || span.axis === 'height' || span.axis === 'depth' ? dimensions[span.axis] : undefined;
     return named !== undefined || !!span.valueMm && span.source === 'user' && quotedLengthMm(input.text, span.quote, span.valueMm);
   });
-  return crop ? registerCropReference(input, prior, size, crop, known[0], read) : read;
+  const register = (anchors: PhotoScaleAnchor[]) => crop ? registerCropReference(input, prior, size, crop, known[0], anchors) : Promise.resolve(anchors);
+  const result = await register(read);
+  if (!packet.seeds.length) return result;
+  // Bounding corners and endpoint descriptions are only segmentation hints.
+  // A requested physical size may use them after two source masks independently locate the same extent.
+  const seeds = await register(packet.seeds);
+  const measured = await refineNamedPhotoSpans(input, { ...prior, anchors: seeds }, [size], { includeCoplanar: true });
+  for (const [i, anchor] of (measured.anchors ?? []).entries()) {
+    if (anchor === seeds[i] || !anchor.span || !verifiedReferenceAxes(anchor, input.text, prior).includes(anchor.span.axis) ||
+      result.some(existing => existing.span?.axis === anchor.span!.axis && samePhotoReference(existing, anchor))) continue;
+    result.push(anchor);
+  }
+  return result;
 }

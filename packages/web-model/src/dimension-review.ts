@@ -26,6 +26,8 @@ import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 import { readPhotoScaleReference, requestedPhotoReference, usedRequestedPhotoScale } from './photo-reference-scale-review.js';
 import { refineCaseworkCornerProfile } from './fast-appearance-corners.js';
 import { bodyReturnUnknownNote, resolveObservedBodyCorners } from './construction-evidence.js';
+import { measuredHandleDraft, measuredHandleQuestion } from './measured-handle-review.js';
+import { useMeasuredHandleCloseup } from './measured-handle-closeup.js';
 
 const question='Подходят ли эти размеры для построения?';
 export function dimensionQuestion(draft:DimensionReviewDraft, message=question, local=false):WebTurnResult {
@@ -165,7 +167,10 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
   const knownReference=!!perception?.anchors?.some(mentioned);
   const keptSize=draft.groups.find(group=>group.id==='product')?.dimensions;
   const fixedProduct=keptSize?.length&&keptSize.every(row=>row.source==='user'||row.source==='measured');
-  const unresolved='Масштаб по указанному ориентиру пока не подтверждён. Укажите его видимые концы на фото или замер изделия.';
+  const previousSize = ['width','height','depth'].map(id => keptSize?.find(row => row.id === id)?.valueMm);
+  const unchangedEstimate = previousSize.every(value => value !== undefined) ?
+    ' Подтверждение применит прежние '+previousSize.join(' × ')+' мм.' : '';
+  const unresolved='Масштаб по указанному ориентиру пока не подтверждён. Укажите его видимые концы на фото или замер изделия.'+unchangedEstimate;
   const prepare=(observed:PhotoDimensionPerception):DimensionReviewDraft|undefined=>{
     let next:DimensionReviewDraft;
     if(s.kind==='casework'&&observed.kind==='cabinet')next=prepareCaseworkDimensions(caseworkLayout??s.layout,brief,sources,observed);
@@ -272,6 +277,27 @@ export async function answerDimensionReview(input:WebTurnInput,readPhoto?:ReadPh
   const command=input.dimensionReview;
   let draft=command?.draft;
   if(!draft || !command || command.action==='prepare')throw Error('Для ответа на карточку необходим сохранённый вариант размеров.');
+  if (measuredHandleDraft(draft)) {
+    const review = draft.snapshot.measuredHandle;
+    if (command.action === 'confirm' && review.resolution) {
+      const built = buildReviewedCasework(draft);
+      const side = review.resolution.side === 'left' ? 'левой' : 'правой';
+      return { kind: 'propose', execution: 'local-parameters', spec: built.spec, text: `Собрал изделие по чертежу. Ручка у стыка${review.location ? ' ' + review.location : ''} закреплена на ${side} створке.` };
+    }
+    const localAnswer = (text: string): WebTurnResult => ({ kind: 'answer', execution: 'local-parameters', text });
+    if (!review.resolution && command.action === 'revise' && input.images.some(image => image.source !== 'project')) {
+      const checked = await useMeasuredHandleCloseup(input, draft).catch(() => ({ status: 'unlinked' as const }));
+      if (checked.status === 'registered' && measuredHandleDraft(checked.draft))
+        return dimensionQuestion(checked.draft, measuredHandleQuestion(checked.draft.snapshot.measuredHandle), true);
+      if (checked.status === 'changed-source') return localAnswer('Не удалось сверить исходные вложения этой карточки. Подтверждённая конструкция сохранена.');
+      if (checked.status === 'multiple') return localAnswer('Приложите один кадр стыка с этой ручкой, чтобы сопоставить его с общим видом.');
+      if (checked.status === 'unclear') return localAnswer('Новый кадр совпал с участком на общем фото. Точка крепления ручки остаётся скрыта. Покажите крепление сбоку, слегка приоткрыв створку.');
+      return localAnswer('Новый кадр не удалось совместить с общим видом. Нужен промежуточный ракурс с обеими створками и ближайшим поперечным швом.');
+    }
+    if (command.action === 'decline' || /^\s*(?:нет|отмена|не строить)[.!?]*\s*$/iu.test(input.text))
+      return localAnswer('Оставил конструкцию в черновике. Вы сможете вернуться к вопросу о ручке в этом проекте.');
+    return localAnswer(measuredHandleQuestion(review));
+  }
   if(command.action==='decline')return dimensionQuestion(draft,'Какие размеры вы хотите изменить?',true);
   if(command.action==='revise'){
     if(draft.snapshot.kind==='general'){

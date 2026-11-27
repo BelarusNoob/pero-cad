@@ -35,6 +35,7 @@ import { readCaseworkMountDatum } from './casework-mount-datum.js';
 import { readProfiledFrontDetails } from './casework-profile-perception.js';
 import { readMeasuredProfiledCasework } from './casework-profile-measured.js';
 import { readMeasuredCaseworkPhoto } from './measured-casework-photo-facts.js';
+import { measuredHandleQuestion, prepareMeasuredHandleReview } from './measured-handle-review.js';
 import { observeMeasuredPartition } from './measured-partition-observation.js';
 import { completesProfiledDrawerRow, frontalProfileFields, hasOtherFrontFields, profiledCaseworkTargetQuestion, selectProfiledCaseworkTarget } from './casework-profile-target.js';
 import { squareProfiledReturns } from './casework-corner-crease.js';
@@ -747,7 +748,7 @@ async function changeConstruction(input:WebTurnInput){
 
 async function reviseDraftConstruction(input:WebTurnInput,draft:DimensionReviewDraft):Promise<WebTurnResult|undefined>{
   const s=draft.snapshot;
-  if(s.kind!=='casework'||!requestsCaseworkConstruction(input.text))return;
+  if(s.kind!=='casework'||s.measuredHandle||!requestsCaseworkConstruction(input.text))return;
   const source=reviewedCaseworkInput(draft);
   const result=await changeConstruction({...input,current:compileFastCasework(source).spec,caseworkSource:source});
   if(!result)return;
@@ -861,19 +862,21 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
   }
   if (specialty(literal)&&!supportedCabinetDetails(literal)) return planWebTurn(requested);
   const drawingFacades = casework.test(literal) ? await readDrawingFacadeEvidence(input, sources, brief) : undefined;
-  const refine = async (observation: FastPerception, notes: SourceNote[], photoViews = sources.views) => {
+  const refine = async (observation: FastPerception, notes: SourceNote[], photoViews = sources.views, preserveUnlocatedPulls=false) => {
     const perception = drawingFacades ? reconcileDrawingFacades(observation, drawingFacades, brief) : observation;
     const original = input.images[perception.visualImage - 1];
     if (!original) throw modelError('MODEL_INVALID', 'Не удалось привязать фасадную разметку к исходному изображению.');
     input.onActivity?.({ stage: 'validation', title: 'Сверяю грани шкафа с исходным видом и подписями' });
     const explicit = structuredClone(perception);
-    reconcileNamedMirrorFacades(explicit,brief,notes);
+    reconcileNamedMirrorFacades(explicit,brief,notes,preserveUnlocatedPulls);
     return authoritativeLayout(await refineFacadeLayout(explicit, Buffer.from(original.data, 'base64'), photoViews, notes,brief), sources);
   };
+  const sourceFor = (layout: FastPerception, notes: SourceNote[], views = sources.views, closurePlacement?: 'measured-slots') => ({
+    layout:applyConstructionInstructions(layout,brief,{checkPhotographedDoorPulls:true}), views, brief, requestText:input.text, notes,
+    ...(closurePlacement && {closurePlacement}), ...(explicitEnvelope(input.text).depth!==undefined && {depthDatum:'closed-panels' as const}),
+  });
   const compile = (layout: FastPerception, notes: SourceNote[], views = sources.views, closurePlacement?: 'measured-slots') => {
-    const caseworkSource={ layout:applyConstructionInstructions(layout,brief,{checkPhotographedDoorPulls:true}),
-      views, brief, requestText:input.text, notes, ...(closurePlacement && {closurePlacement}),
-      ...(explicitEnvelope(input.text).depth!==undefined && {depthDatum:'closed-panels' as const}) };
+    const caseworkSource = sourceFor(layout, notes, views, closurePlacement);
     const result = compileFastCasework(caseworkSource);
     if (drawingFacades) result.checks.push(verifyDrawingFacades(compileScene(result.spec), drawingFacades, brief));
     return {...result,caseworkSource};
@@ -895,13 +898,19 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
   if (focused) {
     const notes = localDrawingNotes(sources);
     try {
-      const shaped = await refine(focused.layout, notes, focused.views);
+      const shaped = await refine(focused.layout, notes, focused.views, !!focused.pendingPulls);
       const { layout, candidates } = photoAccessoryMembership(shaped, brief, notes);
-      if (!candidates.length && allBlocksDimensioned(layout, brief, sources))
-        return finish(compile(layout, notes, focused.views, 'measured-slots'));
+      if (!candidates.length && allBlocksDimensioned(layout, brief, sources)) {
+        if (!focused.pendingPulls) return finish(compile(layout, notes, focused.views, 'measured-slots'));
+        const draft = prepareMeasuredHandleReview(sourceFor(layout, notes, focused.views, 'measured-slots'), sources, focused.pendingPulls);
+        if (draft?.snapshot.kind === 'casework' && draft.snapshot.measuredHandle)
+          return dimensionQuestion(draft, measuredHandleQuestion(draft.snapshot.measuredHandle));
+      }
     } catch (error) {
       if (!(isProviderError(error) && error.code === 'MODEL_INVALID') && !cadSchemaDiagnostic(error)) throw error;
     }
+    if (focused.pendingPulls)
+      return { kind: 'clarify', execution: 'fast-casework', text: 'Пришлите крупный план стыка, на котором видны обе кромки створок и места крепления ручек.' };
   }
   let packet;
   try {

@@ -12,8 +12,8 @@ type Interval = { low: number; high: number; cross: number };
 
 /** A box interpreted by vision can cover just the body of a prop. A stated overall
  * dimension may use its full silhouette. A marked interval or an internal feature may not. */
-function wholeObjectAxis(anchor: PhotoScaleAnchor, brief: string) {
-  if (!anchor.label || !anchor.quad || anchor.plane === 'coplanar' ||
+function wholeObjectAxis(anchor: PhotoScaleAnchor, brief: string, includeCoplanar: boolean) {
+  if (!anchor.label || !anchor.quad || !includeCoplanar && anchor.plane === 'coplanar' ||
       (anchor.relation !== 'on-product' && anchor.relation !== 'adjacent')) return;
   const stated=namedReferenceDimensions(brief,anchor.label);
   const axisName=anchor.span?.axis ?? (stated.height ? 'height' : 'width');
@@ -104,11 +104,12 @@ async function measuredSpan(bytes:Buffer, size:FastImageSize, anchor:PhotoScaleA
   }finally{ image.delete(); }
 }
 
-export async function refineNamedPhotoSpans(input:WebTurnInput, observation:PhotoDimensionPerception, sizes:readonly FastImageSize[]) {
+export async function refineNamedPhotoSpans(input:WebTurnInput, observation:PhotoDimensionPerception, sizes:readonly FastImageSize[],
+  { includeCoplanar = false } = {}) {
   if(!observation.anchors?.length) return observation;
   const anchors:PhotoScaleAnchor[]=[];
   for(const anchor of observation.anchors){
-    const measurement=wholeObjectAxis(anchor,input.text);
+    const measurement=wholeObjectAxis(anchor,input.text,includeCoplanar);
     const source=observation.sources.find(item=>item.image===anchor.image), image=input.images[anchor.image-1], size=sizes[anchor.image-1];
     const frontal=[observation.overview, observation.detail].some(view=>view?.image===anchor.image && view.pose==='front');
     if(!measurement || !image || !size || (!anchor.span && !frontal) ||

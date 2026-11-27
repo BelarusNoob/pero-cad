@@ -60,7 +60,8 @@ export type WorkRequest =
   | { kind: 'chat'; text: string; modelId?: string; modelName?: string; referenceMode?: ReferenceMode; retryGeneration?: number; execution?: WebTurnExecution;
       localEdit?: 'exact' | 'candidate';
       releaseVerification?: string;
-      dimensionReview?: DimensionReviewCommand; dimensionReviewRecovery?: { sourceIds: string[]; brief: string }; localDimensionReview?: true }
+      dimensionReview?: DimensionReviewCommand; dimensionReviewRecovery?: { sourceIds: string[]; brief: string }; localDimensionReview?: true;
+      localMeasuredHandleImage?: true }
   | { kind: 'rebuild'; text: string; baseRevisionId: string }
   | { kind: 'material'; text: string; baseRevisionId: string; fromId: string; toId: string };
 

@@ -1,4 +1,5 @@
 import sharp from 'sharp';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
 import { zodToJsonSchema } from 'zod-to-json-schema';
 import { declaredSchemaPath } from './cad-schema-diagnostic.js';
@@ -21,7 +22,7 @@ type Unit = { id: string; index: number; frame: Box; slots: Slot[] };
 
 const operation = 'furniture_read_registered_facade_slots';
 const decimal = z.union([z.number(), z.string().trim().regex(/^\d+(?:\.\d+)?$/u).transform(Number)]);
-const address = decimal.pipe(z.number().int().positive().max(96));
+const address = decimal.pipe(z.number().int().safe()).nullish().transform(value => value ?? undefined);
 const coordinate = decimal.pipe(z.number().finite().min(0).max(40000));
 const point = z.tuple([coordinate, coordinate]);
 const pixelBox = z.union([z.tuple([coordinate, coordinate, coordinate, coordinate]),
@@ -43,6 +44,12 @@ const readingSchema = z.object({ roles: z.unknown().refine(value => Array.isArra
   accessories: z.array(accessory).max(12).default([]) }).strict();
 const unresolvedSchema = z.object({ status: z.literal('unresolved') }).strict();
 const exactRegistrations = new WeakMap<ModelCall, string>();
+
+type SpatialReason = 'missing-address' | 'unknown-address' | 'outside-photo' | 'collapsed-box' | 'off-slot' |
+  'duplicate-address' | 'competing-box' | 'unsupported-accessory' | 'wrong-owner' | 'facade-alias';
+type SpatialProblem = { field: 'pulls' | 'accessories'; index: number; reason: SpatialReason;
+  kind: z.infer<typeof pullKind> | z.infer<typeof accessoryKind>; address?: number; bbox: Box };
+export type MeasuredSlotDispute = { rejectionKind: 'invalid-field' | 'unmatched-source'; schemaPath: string; problems: readonly SpatialProblem[] };
 
 /** Prefer one positional wire shape. The local decoder also supports explicit address formats. */
 export function measuredSlotObservationResponseFormat(slotCount: number, unitCount: number, size: ImageSize) {
@@ -94,7 +101,7 @@ function orderedRegistration(plan: MeasuredCaseworkPhotoPlan, registration: Meas
   let index = 1;
   for (const blueprint of plan.units) {
     const registered = byId.get(blueprint.id);
-    if (!registered || !inImage(registered.frame) || units.some(unit => overlap(unit.frame, registered.frame) > 0) ||
+    if (!registered || blueprint.slots.length > 24 || !inImage(registered.frame) || units.some(unit => overlap(unit.frame, registered.frame) > 0) ||
         registered.slots.length !== blueprint.slots.length) return;
     const registeredSlots = new Map(registered.slots.map(slot => [slot.id, slot]));
     if (registeredSlots.size !== registered.slots.length || new Set(blueprint.slots.map(slot => slot.id)).size !== blueprint.slots.length) return;
@@ -174,11 +181,20 @@ function orderedRoles(value: unknown, count: number): Role[] {
   return Array.from({ length: count }, (_, i) => assignments.get(i + 1)!);
 }
 
-function roundedObservationBox(size: MeasuredCaseworkPhotoPlan['size'], box: Box, path: string): Box {
-  if (!contains([0, 0, size.width, size.height], box)) fault('invalid-field', path);
-  const rounded = box.map(Math.round) as Box;
-  if (rounded[2] <= rounded[0] || rounded[3] <= rounded[1]) fault('invalid-field', path);
-  return rounded;
+function observationBox(size: ImageSize, bbox: Box) {
+  const rounded = bbox.map(Math.round) as Box;
+  const collapses = rounded[2] <= rounded[0] || rounded[3] <= rounded[1];
+  return { rounded, collapses, outside: !contains([0, 0, size.width, size.height], bbox) };
+}
+
+function spatialDispute(problems: SpatialProblem[]): MeasuredSlotDispute {
+  const { field, index, reason } = problems[0];
+  const unknown = reason === 'missing-address' || reason === 'unknown-address';
+  const unsupported = reason === 'unsupported-accessory' || reason === 'wrong-owner';
+  const rejectionKind = unknown || unsupported || reason === 'off-slot' ? 'unmatched-source' : 'invalid-field';
+  const namedAddress = unknown || unsupported || field === 'pulls' && (reason === 'duplicate-address' || reason === 'competing-box');
+  const property = namedAddress ? (field === 'pulls' ? 'slot' : 'unit') : 'bbox';
+  return { rejectionKind, schemaPath: `${field}.${index}.${property}`, problems };
 }
 
 function canonicalObservation(plan: MeasuredCaseworkPhotoPlan, units: Unit[], message: ProviderMessage) {
@@ -194,7 +210,7 @@ function canonicalObservation(plan: MeasuredCaseworkPhotoPlan, units: Unit[], me
       fault(describeObservationRejection(error).rejectionKind, declaredSchemaPath(error, schema));
     }
   })();
-  if ('status' in packet) return { unresolved: true as const, reply: { role: 'assistant' as const, content: JSON.stringify(packet) } };
+  if ('status' in packet) return { state: 'unresolved' as const, reply: { role: 'assistant' as const, content: JSON.stringify(packet) } };
   const addresses = units.flatMap(unit => unit.slots.map(slot => ({ unit, slot })));
   const roles = orderedRoles(packet.roles, addresses.length).map((kind, i): CanonicalRole => {
     const { position } = addresses[i].slot;
@@ -205,46 +221,73 @@ function canonicalObservation(plan: MeasuredCaseworkPhotoPlan, units: Unit[], me
     if ((kind === 'flap' || kind === 'drawer') && (position !== 'low' || plan.push)) fault('invalid-field', `roles.${i}`);
     return kind;
   });
-  const pulls = new Map<number, ReturnType<typeof pull.parse>>();
+  const problems: SpatialProblem[] = [];
+  let complete = true;
+  const report = (field: SpatialProblem['field'], index: number, kind: SpatialProblem['kind'], bbox: Box,
+    address: number | undefined, reason: SpatialReason) => {
+    problems.push({ field, index, kind, bbox, reason, ...(address !== undefined && address >= 1 && address <= 96 && { address }) });
+  };
+  const pulls: { unit: Unit; index: number; slot: string; bbox: Box; original: Box; kind: z.infer<typeof pullKind>; sameFinish?: boolean }[] = [];
   for (const [i, item] of packet.pulls.entries()) {
-    const found = addresses[item.slot - 1];
-    if (!found) fault('unmatched-source', `pulls.${i}.slot`);
-    const bbox = roundedObservationBox(plan.size, item.bbox, `pulls.${i}.bbox`);
-    if (pulls.has(item.slot) || [...pulls.values()].some(other => duplicate(other.bbox, bbox))) fault('invalid-field', `pulls.${i}.slot`);
+    const found = addresses[(item.slot ?? 0) - 1];
+    const { rounded, collapses, outside } = observationBox(plan.size, item.bbox);
+    if (!found || collapses) {
+      complete = false;
+      const reason = !found ? (item.slot === undefined ? 'missing-address' : 'unknown-address') : 'collapsed-box';
+      report('pulls', i, item.kind, item.bbox, item.slot, reason);
+      continue;
+    }
     // A handle can reach across a seam. Its majority footprint must belong to its addressed leaf.
-    if (![item.bbox, bbox].every(observed => contains(coveringPixels(found.unit.frame), observed) && majorityInside(found.slot.bbox, observed)))
-      fault('unmatched-source', `pulls.${i}.bbox`);
-    pulls.set(item.slot, { ...item, bbox });
+    const attached = [item.bbox, rounded].every(observed =>
+      contains(coveringPixels(found.unit.frame), observed) && majorityInside(found.slot.bbox, observed));
+    let reason: SpatialReason | undefined;
+    if (outside) reason = 'outside-photo';
+    else if (pulls.some(other => other.index === found.slot.index)) reason = 'duplicate-address';
+    else if (pulls.some(other => duplicate(other.bbox, rounded))) reason = 'competing-box';
+    else if (!attached) reason = 'off-slot';
+    if (reason) report('pulls', i, item.kind, item.bbox, item.slot, reason);
+    pulls.push({ ...item, slot: found.slot.id, unit: found.unit, index: found.slot.index, bbox: rounded, original: item.bbox });
   }
   const accessories: (Omit<ReturnType<typeof accessory.parse>, 'unit'> & { unit: string })[] = [];
-  let unmatchedAccessory: number | undefined;
   for (const [i, item] of packet.accessories.entries()) {
-    const bbox = roundedObservationBox(plan.size, item.bbox, `accessories.${i}.bbox`);
-    const declared = units[item.unit - 1], owner = accessoryOwner(units, item.bbox, bbox);
-    if (!declared || !owner) fault('unmatched-source', `accessories.${i}.unit`);
-    // Keep the reported address available to the existing one-step repair so it
-    // can retain all other measured roles. Only the uniquely supported owner can pass.
-    if (declared !== owner) unmatchedAccessory ??= i;
-    if (accessories.some(other => other.kind === item.kind && duplicate(other.bbox, bbox)))
-      fault('invalid-field', `accessories.${i}.bbox`);
-    if (item.kind === 'mirror' && owner.slots.some(slot => roles[slot.index - 1] === 'mirror' && duplicate(bbox, slot.bbox)))
-      fault('invalid-field', `accessories.${i}.bbox`);
-    accessories.push({ ...item, unit: declared.id, bbox });
+    const declared = units[(item.unit ?? 0) - 1];
+    const { rounded, collapses, outside } = observationBox(plan.size, item.bbox);
+    if (!declared || collapses) {
+      complete = false;
+      const reason = !declared ? (item.unit === undefined ? 'missing-address' : 'unknown-address') : 'collapsed-box';
+      report('accessories', i, item.kind, item.bbox, item.unit, reason);
+      continue;
+    }
+    const owner = accessoryOwner(units, item.bbox, rounded);
+    const duplicateBox = accessories.some(other => other.kind === item.kind && duplicate(other.bbox, rounded));
+    const alias = item.kind === 'mirror' && owner?.slots.some(slot => roles[slot.index - 1] === 'mirror' && duplicate(rounded, slot.bbox));
+    let reason: SpatialReason | undefined;
+    if (outside) reason = 'outside-photo';
+    else if (!owner) reason = 'unsupported-accessory';
+    else if (declared !== owner) reason = 'wrong-owner';
+    else if (duplicateBox) reason = 'competing-box';
+    else if (alias) reason = 'facade-alias';
+    if (reason) report('accessories', i, item.kind, item.bbox, item.unit, reason);
+    accessories.push({ ...item, unit: declared.id, bbox: rounded });
   }
+  if (!complete || units.some(unit => pulls.filter(item => item.unit === unit).length > 24))
+    return { state: 'disputed' as const, issue: spatialDispute(problems), reply: undefined };
+  const disputed = problems.length > 0;
   const canonical = { units: units.map(unit => {
     const groups = new Map<CanonicalRole, string[]>();
-    const ownedPulls = unit.slots.flatMap(slot => {
+    for (const slot of unit.slots) {
       const kind = roles[slot.index - 1];
       const group = groups.get(kind) ?? [];
       group.push(slot.id);
       groups.set(kind, group);
-      const item = pulls.get(slot.index);
-      return item ? [{ ...item, slot: slot.id }] : [];
-    });
+    }
+    const ownedPulls = pulls.filter(item => item.unit === unit).sort((a, b) => a.index - b.index)
+      .map(({ unit: _unit, index: _index, original, ...item }) => ({ ...item, bbox: disputed ? original : item.bbox }));
     return { unit: unit.id, frame: unit.frame, roles: [...groups].map(([kind, slots]) => ({ slots, kind })), pulls: ownedPulls };
-  }), accessories };
-  return { unresolved: false as const, unmatchedAccessory, wallMirrors: accessories.filter(part => part.kind === 'mirror').length,
-    reply: { role: 'assistant' as const, content: JSON.stringify(canonical) } };
+  }), accessories: disputed ? accessories.map((item, i) => ({ ...item, bbox: packet.accessories[i].bbox })) : accessories };
+  const reply: ProviderMessage = { role: 'assistant', content: JSON.stringify(canonical) };
+  if (disputed) return { state: 'disputed' as const, issue: spatialDispute(problems), reply };
+  return { state: 'checked' as const, wallMirrors: accessories.filter(part => part.kind === 'mirror').length, reply };
 }
 
 function slotDescriptor(plan: MeasuredCaseworkPhotoPlan, units: Unit[]) {
@@ -255,9 +298,18 @@ function slotDescriptor(plan: MeasuredCaseworkPhotoPlan, units: Unit[]) {
     frame: coveringPixels(unit.frame), slots: unit.slots.map(slot => [slot.index, slot.position, ...slot.bbox]) })) };
 }
 
+function partsOutsidePulls(message:ProviderMessage) {
+  if(message.role!=='assistant'||message.tool_calls?.length)return;
+  const value=parseProviderJson(message.content);
+  if(!record(value)||!Array.isArray(value.units)||!Array.isArray(value.accessories)||
+    !value.units.every(row=>record(row)&&Array.isArray(row.pulls)))return;
+  return {...value,accessories:value.accessories,units:value.units.map(({pulls,...unit})=>({...unit,pullCount:pulls.length}))};
+}
+
 /** Read roles and separate photographed hardware only after the frame and slot coordinates are registered. */
 export function measuredSlotObservationRequest(input: WebTurnInput, plan: MeasuredCaseworkPhotoPlan, registration: MeasuredSlotRegistration,
-  context: Pick<StepContext, 'session' | 'deadline'>, validateCanonical: (reply: ProviderMessage) => boolean) {
+  context: Pick<StepContext, 'session' | 'deadline'>, validateCanonical: (reply: ProviderMessage) => boolean,
+  onDisputedCanonical?: (reply: ProviderMessage | undefined, issue: MeasuredSlotDispute) => ProviderMessage|void) {
   const photo = input.images[plan.photo - 1];
   const units = orderedRegistration(plan, registration);
   if (!photo || !units || !referencesFitInline(input, [plan.photo])) return;
@@ -279,10 +331,21 @@ export function measuredSlotObservationRequest(input: WebTurnInput, plan: Measur
     ] }],
     outputValidator: { operation, validate: message => {
       const checked = canonicalObservation(plan, units, message);
-      if (checked.unresolved) return false;
-      const validated = validateCanonical(checked.reply);
-      if (checked.unmatchedAccessory !== undefined) fault('unmatched-source', `accessories.${checked.unmatchedAccessory}.unit`);
-      if (!validated) return false;
+      if (checked.state === 'unresolved') return false;
+      if (checked.state === 'disputed') {
+        try {
+          const normalized=onDisputedCanonical?.(checked.reply,checked.issue);
+          if(normalized&&checked.reply&&checked.issue.problems.every(problem=>problem.field==='pulls'&&
+            (problem.reason==='off-slot'||problem.reason==='duplicate-address'))){
+            const untouched=partsOutsidePulls(checked.reply);
+            if(untouched&&isDeepStrictEqual(untouched,partsOutsidePulls(normalized))&&
+              (wallMirrors===undefined||untouched.accessories.filter(part=>record(part)&&part.kind==='mirror').length===wallMirrors)&&
+              validateCanonical(normalized))return true;
+          }
+        }catch {/* Keep the original field diagnostic when the whole normalized command cannot be verified. */}
+        fault(checked.issue.rejectionKind, checked.issue.schemaPath);
+      }
+      if (!validateCanonical(checked.reply)) return false;
       if (wallMirrors !== undefined && checked.wallMirrors !== wallMirrors) fault('count-mismatch', 'accessories');
       return true;
     } } };
@@ -290,7 +353,7 @@ export function measuredSlotObservationRequest(input: WebTurnInput, plan: Measur
   return { request, decode: (message: ProviderMessage) => {
     try {
       const checked = canonicalObservation(plan, units, message);
-      if (checked.unresolved || checked.unmatchedAccessory === undefined) return checked.reply;
+      if (checked.state !== 'disputed') return checked.reply;
     }
     catch { return undefined; }
   } };
