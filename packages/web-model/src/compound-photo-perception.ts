@@ -356,9 +356,13 @@ export function normalizeCompoundPhotoAssembly(raw: unknown, space: unknown, siz
     : existing.kind === 'contact' && relation.lowerId === existing.lowerId && relation.upperId === existing.upperId &&
       (relation.axis ?? 'y') === (existing.axis ?? 'y')));
   for (const node of assembly.nodes) {
-    if (node.kind === 'panel' && /подстольн|царг|экран|apron|modesty/iu.test(node.name) && node.planes.some(plane => plane.face === 'front') &&
-      assembly.relations.some(link => link.kind === 'contact' && link.lowerId === node.id &&
-        assembly.nodes.some(host => host.id === link.upperId && host.kind === 'worktop'))) node.kind = 'screen';
+    if (node.kind !== 'panel' || !node.planes.some(plane => plane.face === 'front') || node.planes.some(plane => plane.face === 'top')) continue;
+    const joints = assembly.relations.filter(link => link.kind === 'contact' && (link.lowerId === node.id || link.upperId === node.id));
+    const underWorktop = joints.some(link => link.kind === 'contact' && link.lowerId === node.id && (link.axis ?? 'y') === 'y' &&
+      assembly.nodes.some(host => host.id === link.upperId && host.kind === 'worktop'));
+    const sideJoints = joints.some(link => link.kind === 'contact' && (link.axis === 'x' || link.axis === 'z') &&
+      assembly.nodes.some(host => (host.id === link.lowerId || host.id === link.upperId) && (host.kind === 'support' || host.kind === 'casework')));
+    if (underWorktop && (sideJoints || /подстольн|царг|экран|модест|apron|modesty/iu.test(node.name))) node.kind = 'screen';
   }
   const hasVisibleEdge = (anchor: CompoundPhotoAnchor) => {
     const owner = assembly.nodes.find(node => node.id === anchor.nodeId);

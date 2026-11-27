@@ -1115,7 +1115,11 @@ function registerBearingStrip(raster: Raster, observation: CompoundPhotoPercepti
           const height = bottom - at(center);
           const continuous = height >= 6 && height < run * .7 && [0.3, 0.55, 0.8].every(fraction =>
             (lumaAt(raster, center * raster.scale[0], (at(center) + fraction * height) * raster.scale[1]) ?? 255) < 116);
-          if (continuous) relations.push({ kind: 'contact', lowerId: lower.id, upperId: upper.id, axis: 'y',
+          const joinsThroughRail = nodes.some(rail => rail.kind === 'screen' &&
+            mounts.some(link => link.lowerId === rail.id && link.upperId === upper.id) &&
+            relations.some(link => link.kind === 'contact' && link.axis !== undefined && link.axis !== 'y' &&
+              (link.lowerId === rail.id && link.upperId === lower.id || link.lowerId === lower.id && link.upperId === rail.id)));
+          if (continuous || joinsThroughRail) relations.push({ kind: 'contact', lowerId: lower.id, upperId: upper.id, axis: 'y',
             point: [center, at(center)], visibleBearing });
         }
         break;
