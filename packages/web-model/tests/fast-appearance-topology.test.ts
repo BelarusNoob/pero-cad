@@ -591,6 +591,73 @@ function paintLightRings(p:TopologyRaster){
   }
 }
 
+function openingsOnlyInHints(jitter=0){
+  const {layout,p}=fixture(), [block]=layout.blocks;
+  const closed=block.faces.filter(face=>face.kind!=='open');
+  block.faces=[...closed,{kind:'door',bbox:box(218,40,360,185)}];
+  block.pockets=[
+    {id:'lit-field',shape:'uncertain',opening:box(218+jitter,185+jitter,362+jitter,540-jitter)},
+    {id:'lower-field',shape:'uncertain',opening:box(218-jitter,658+jitter,362+jitter,753-jitter)},
+  ];
+  Object.assign(layout.accessories[0],{pocketId:'lower-field',bbox:box(218+jitter,700-jitter,362+jitter,709-jitter)});
+  layout.accessories.push(...[310,383].map((y,i):FastPerception['accessories'][number]=>({id:'ring-'+i,parentId:block.id,
+    kind:'light',fixture:'round-flush',pocketId:'lit-field',bbox:box(315+jitter,y-12+jitter,339+jitter,y+12+jitter)})));
+  paintLightRings(p);
+  return {layout,block,p};
+}
+
+it.each([-3,0,3])('возвращает два пропущенных пролёта между фасадами по отдельным светильникам и полке, разметка %s px',jitter=>{
+  const {layout,p,block}=openingsOnlyInHints(jitter), brief='Полные габариты изделия 1120 × 2390 × 520 мм.';
+  completePhotographicCasework(layout,p,brief,[fillCard]);
+  expect(block.faces.filter(face=>face.kind==='open')).toHaveLength(3);
+  expect(block.faces.filter(face=>face.kind==='fixed')).toHaveLength(3);
+  const scene=compileScene(compileFastCasework({layout,brief,notes:[fillCard]}).spec);
+  const shelf=scene.panels.find(part=>part.name.includes('Обувная полка'))!;
+  const right=scene.panels.find(part=>part.role==='side-r')!;
+  const left=scene.panels.filter(part=>part.role==='partition'&&part.plane==='yz'&&part.max[0]<right.min[0]).at(-1)!;
+  expect(scene.bounds.max[0]-scene.bounds.min[0]).toBeCloseTo(1120,1);
+  expect(shelf.min[0]).toBeCloseTo(left.max[0],2);
+  expect(shelf.max[0]).toBeCloseTo(right.min[0],2);
+  expect(shelf.max[2]-shelf.min[2]).toBeGreaterThan(450);
+  expect(scene.panels.some(part=>part.id==='deck/panel')).toBe(false);
+  expect(scene.solids?.filter(part=>part.role==='lighting')).toHaveLength(2);
+  expect(scene.solids?.filter(part=>part.role==='light-cover')).toHaveLength(2);
+});
+
+it.each(['closed','recess','projecting','unlit'] as const)('не выбирает несовместимого владельца отсека (%s)',kind=>{
+  const {layout,block,p}=openingsOnlyInHints(), [upper,lower]=block.pockets!;
+  const declared={kind:'door' as const,bbox:[...upper.opening] as TopologyBox,pull:{kind:'bar' as const,form:'projecting' as const,evidence:'brief' as const}};
+  if(kind==='closed')block.faces.push(declared);
+  if(kind==='recess')Object.assign(upper,{shape:'inset',evidence:'brief',wallLayers:2,setbackMm:95});
+  if(kind==='projecting')Object.assign(layout.accessories[0],{projection:'projecting',widthMm:550,depthMm:190});
+  if(kind==='unlit')for(let y=235;y<480;y++)p.data.fill(113,(y*width+236)*3,(y*width+347)*3);
+  completePhotographicCasework(layout,p,'Шкаф по исходному виду.',[fillCard]);
+  if(kind==='projecting'){
+    expect(layout.accessories[0]).toMatchObject({projection:'projecting',widthMm:550,depthMm:190});
+    expect(block.faces.some(face=>face.kind==='open'&&face.bbox[1]>=lower.opening[1]-4)).toBe(false);
+  }else{
+    expect(block.faces.some(face=>face.kind==='open'&&face.bbox[1]<upper.opening[3])).toBe(false);
+    if(kind==='closed')expect(block.faces).toContainEqual(declared);
+    if(kind==='recess')expect(upper).toMatchObject({shape:'inset',wallLayers:2,setbackMm:95});
+  }
+});
+
+it('сохраняет размеры отдельной выступающей полки справа от шкафа',()=>{
+  const {layout,block,p}=openingsOnlyInHints();
+  const shelf={id:'separate-deck',parentId:block.id,kind:'shelf' as const,projection:'projecting' as const,
+    widthMm:191,depthMm:143,thicknessMm:18,bbox:box(365,641,420,650)};
+  layout.accessories.push(shelf);
+  const brief='Полные габариты шкафа 1120 × 2390 × 520 мм. Справа от корпуса отдельная настенная полка.';
+  completePhotographicCasework(layout,p,brief,[fillCard]);
+  expect(layout.accessories).toContainEqual(shelf);
+  const scene=compileScene(compileFastCasework({layout,brief,notes:[fillCard]}).spec);
+  const external=scene.panels.find(part=>part.id==='separate-deck/panel')!;
+  expect(external.min[0]).toBeGreaterThan(1120);
+  expect(external.max[0]-external.min[0]).toBeCloseTo(191,2);
+  expect(external.max[2]-external.min[2]).toBeCloseTo(143,2);
+  expect(scene.panels.filter(part=>part.name==='Обувная полка')).toHaveLength(1);
+});
+
 it('восстанавливает отдельные световые кольца без меток модели и сохраняет запрет подсветки',()=>{
   const {layout,p}=fixture();
   paintLightRings(p);

@@ -1127,6 +1127,44 @@ function showsShelfLip(p:TopologyRaster, opening:Box, at:number) {
   return visible>=18;
 }
 
+/** A light or intermediate deck can prove a host opening that was listed only as a recess hint. */
+function recoverAccessoryOpenings(layout:FastPerception,block:Block,p:TopologyRaster,allowShoe:boolean) {
+  const accessories=layout.accessories.filter(item=>item.parentId===block.id);
+  for(const pocket of block.pockets??[]){
+    if(pocket.shape!=='uncertain'||pocket.evidence==='brief'||pocket.wallFront||pocket.setbackMm!==undefined)continue;
+    const rough=pocket.opening, mid=center(rough)[1], limit=Math.max(4,Math.min(h(rough)*.24,w(rough)*.18));
+    const nearby=block.faces.filter(face=>face.kind!=='open'&&sameLane(face.bbox,rough));
+    const above=nearby.filter(face=>face.bbox[3]<mid).sort((a,b)=>b.bbox[3]-a.bbox[3])[0];
+    const below=nearby.filter(face=>face.bbox[1]>mid).sort((a,b)=>a.bbox[1]-b.bbox[1])[0];
+    if(!above&&!below)continue;
+    const top=above?.bbox[3]??block.bbox[1], bottom=below?.bbox[1]??block.bbox[3];
+    if(Math.abs(top-rough[1])>limit||Math.abs(bottom-rough[3])>limit)continue;
+    // The hint identifies the gap. Its sides come from the registered corpus and adjacent fronts.
+    const spans=[block.bbox,...[above,below].flatMap(face=>face?[face.bbox]:[])];
+    const lane:Box=[Math.max(...spans.map(box=>box[0])),top,Math.min(...spans.map(box=>box[2])),bottom];
+    const sideAllowance=Math.max(4,w(lane)*.12);
+    if(Math.max(Math.abs(lane[0]-rough[0]),Math.abs(lane[2]-rough[2]))>sideAllowance)continue;
+    const opening=px(lane,p);
+    if(w(opening)<35||h(opening)<42||block.faces.some(face=>overlapArea(face.bbox,lane)>w(lane)*3))continue;
+    const owned=accessories.filter(item=>(!item.pocketId||item.pocketId===pocket.id)&&
+      overlapArea(item.bbox,lane)>=area(item.bbox)*.80);
+    const lit=owned.some(item=>{
+      if(item.kind!=='light'||item.fixture!=='round-flush')return false;
+      const ring=locateRoundFixture(item.bbox,p);
+      return !!ring&&overlapArea(ring,lane)>=area(ring)*.90;
+    });
+    const shelf=allowShoe&&owned.find(item=>item.kind==='shelf'&&item.use==='shoe'&&sameLane(item.bbox,lane)&&
+      item.projection!=='projecting'&&!item.widthMm&&!item.depthMm&&!item.thicknessMm&&!item.depthQuote);
+    const lip=shelf&&readShoeShelfLip(p,opening);
+    const fitted=shelf&&typeof lip==='number'&&showsShelfLip(p,opening,lip)&&
+      Math.abs(center(shelf.bbox)[1]*p.height/1000-lip)<=h(opening)*.23;
+    if(!lit&&!fitted)continue;
+    const tolerance=Math.max(4,Math.min(h(opening)*.11,w(opening)*.09));
+    if(![opening[1],opening[3]].every(edge=>horizontalSeams(p,opening,edge-tolerance,edge+tolerance).length))continue;
+    block.faces.push({kind:'open',bbox:lane});
+  }
+}
+
 /** When a lower opening was omitted, its closed bank, cabinet base and visible deck can locate it. */
 function recoverUnmarkedShoeBay(layout:FastPerception,block:Block,p:TopologyRaster) {
   if(block.mounting?.support==='wall'||block.mounting?.support==='legs')return;
@@ -1185,6 +1223,7 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
   restoreOperableLeaves(layout,p,brief+'\n'+written,expectedDoors);
   for(const block of layout.blocks){
     normalizePhotoOpenings(block,p);
+    recoverAccessoryOpenings(layout,block,p,!shoeForbidden&&!severalShoeShelves);
     if(!preserveUpper){
       const original=expectedDoors===undefined?undefined:structuredClone(block.faces);
       completeUpperRow(block,p);
