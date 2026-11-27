@@ -7,6 +7,7 @@ import { readDrawingFacadeEvidence, verifyDrawingFacades } from './fast-drawing-
 import { compileScene } from './scene.js';
 import { editExisting } from './edit-plan.js';
 import { material, materialOptions, webSpecSchema } from './spec.js';
+import { parseProviderJson } from './provider-json.js';
 import { imageContent } from './reference-context.js';
 import { requestsSharedInterior } from './interior-observations.js';
 import { readFlatElevationTrim } from './flat-elevation-trim.js';
@@ -53,7 +54,10 @@ export async function flatCabinetElevation(input:WebTurnInput,sources:FastSource
   const shapes=proof.leaves.map(b=>feature(pixels.data,pixels.info.width,pixels.info.height,b));
   if(shapes.some(s=>!s))return;
   const schemaCall='furniture_read_facade_elevation';
-  const decode=(str?:string|null)=>{try{const a=JSON.parse(str?.trim().replace(/^\x60\x60\x60(?:json)?\s*/iu,'').replace(/\s*\x60\x60\x60$/u,'')??'');return {leaves:Number(a.leaves),handles:Number(a.handles)};}catch{return;}};
+  const decode=(str?:string|null)=>{try{
+    const a=parseProviderJson(str);
+    if(a&&typeof a==='object'&&'leaves' in a&&'handles' in a)return {leaves:Number(a.leaves),handles:Number(a.handles)};
+  }catch{return;}};
   const valid=(s?:string|null)=>{const v=decode(s);return !!v&&Number.isSafeInteger(v.leaves)&&v.leaves>0&&Number.isSafeInteger(v.handles)&&v.handles>=0;};
   const answer=await ctx.call({session:ctx.session,deadline:ctx.deadline,tools:[],jsonObject:true,
     outputValidator:{operation:schemaCall,validate:m=>valid(m.content)},messages:[

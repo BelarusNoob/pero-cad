@@ -9,6 +9,7 @@ import { isProviderError } from './model-limit.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import type { WebTurnInput } from './planner.js';
 import { rememberReceiptValidator } from './provider-receipt.js';
+import { parseProviderJson } from './provider-json.js';
 import { imageContent } from './reference-context.js';
 import { modelError } from './spec.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
@@ -22,8 +23,8 @@ type Source = FastPerception['sources'][number];
 export function compactDrawingSources(input: WebTurnInput, sources: FastSources, proof: DrawingFacadeEvidence): Source[] | undefined {
   if (input.modelId && input.modelId !== DEFAULT_WEB_MODEL) return;
   const views = sources.views;
-  if (views.length > 1 || views.some(view => view.image !== proof.image || view.columns.length > 1 || view.topBox ||
-    view.shells.length > 1 || view.columns.some(column => column.rodLevelsMm?.length))) return;
+  if (views.length > 1 || views.some(view => view.image !== proof.image || (view.columns?.length ?? 0) > 1 || view.topBox ||
+    (view.shells?.length ?? 0) > 1 || view.columns?.some(column => column.rodLevelsMm?.length))) return;
 
   const readings = sources.notes.filter(note => note.transcribed && !note.needsOriginal);
   const cards = readings.filter(note => note.role === 'specification');
@@ -57,7 +58,7 @@ export async function perceiveDrawingCasework(input: WebTurnInput, sources: Fast
   const mismatch = () => modelError('MODEL_INVALID', 'Не удалось подтвердить число распашных створок на фасадном чертеже №' + proof.image + '.');
   const parse = (reply: ProviderMessage, tool: boolean) => {
     try {
-      return tool ? readStep(reply, operation, verdict) : verdict.parse(JSON.parse(reply.content ?? ''));
+      return tool ? readStep(reply, operation, verdict) : verdict.parse(parseProviderJson(reply.content));
     } catch { throw mismatch(); }
   };
   const size = sources.sizes[proof.image - 1];
@@ -65,7 +66,7 @@ export async function perceiveDrawingCasework(input: WebTurnInput, sources: Fast
     'Смотри на вертикальные швы между полотнами. Наружную раму, обводку и тень не считай. ';
   const observed = { role: 'user', content: [{ type: 'text', text: 'Исходный чертёж №' + proof.image +
     ', холст ' + size.width + ' × ' + size.height + ' пикселей.' }, imageContent(input.images[proof.image - 1])] };
-  const request: ModelCall = { session: ctx.session, deadline: ctx.deadline, retryConnection: false,
+  const request: ModelCall = { session: ctx.session, deadline: ctx.deadline, retryConnection: false, jsonObject: true,
     tools: [], outputValidator: { operation, validate: reply => agrees(parse(reply, false)) },
     messages: [{ role: 'system', content: observation + 'Ответь одним JSON-объектом с единственным ключом "doors" (целое число).' }, observed] };
   ctx.report?.({ stage: 'reference', title: 'Сверяю число распашных створок на фасадном чертеже' });

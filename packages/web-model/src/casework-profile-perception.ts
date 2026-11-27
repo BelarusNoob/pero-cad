@@ -82,7 +82,7 @@ function provenQuad(points:ProfileDetail['facadeQuad'], block:Box, {width,height
   return normalized;
 }
 
-function signedRings(brief:string):number|undefined {
+export function signedRings(brief:string):number|undefined {
   const words:Record<string,number>={один:1,два:2,три:3,четыре:4,пять:5,шесть:6,семь:7,восемь:8};
   const found=new Set([...brief.matchAll(/(?<![\p{L}\d])([1-8]|один|два|три|четыре|пять|шесть|семь|восемь)\s+(?:(?:замкнут|фрезерован|вложенн)\p{L}*\s+){0,3}пояс\p{L}*/giu)].map(match=>words[match[1].toLowerCase()]??Number(match[1])));
   return found.size===1?[...found][0]:undefined;

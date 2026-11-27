@@ -435,6 +435,23 @@ class BrowserSummaryTests(unittest.TestCase):
                 case["tokenUsage"] = totals(1)
         return report
 
+    def recovered_report(self, mode="public"):
+        report = self.report(mode, schema=2)
+        case = report["cases"][-1]
+        phase = case["create"]
+        completed = phase["providerCalls"][0]
+        completed.update(id="retry", startedAt="2026-11-27T01:14:14.948Z", finishedAt="2026-11-27T01:14:18.175Z",
+                         durationMs=3224, usage=dict(promptTokens=751, completionTokens=379, reasoningTokens=325, cachedTokens=0))
+        phase["providerCalls"].insert(0, dict(id="initial", providerId=completed["providerId"], modelId=completed["modelId"],
+                                            stage="reference", status="failed", errorCode="MODEL_INVALID", durationMs=3056,
+                                            startedAt="2026-11-27T01:14:11.886Z", finishedAt="2026-11-27T01:14:14.944Z",
+                                            usage=dict(promptTokens=454, completionTokens=321, reasoningTokens=225, cachedTokens=0)))
+        phase["elapsedToB3dMs"] = 8577
+        phase["tokenUsage"] = dict(calls=2, callsWithUsage=2, promptTokens=1205, completionTokens=700, reasoningTokens=550, cachedTokens=0)
+        case["tokenUsage"] = dict(phase["tokenUsage"])
+        report["tokenUsage"] = {key: sum(c["tokenUsage"][key] for c in report["cases"]) for key in phase["tokenUsage"]}
+        return report
+
     def test_expected_glm_cases_pass_full_and_mini(self):
         for mode in ("public", "mini"):
             verify_acceptance(self.report(mode), release("a"), mode)
@@ -464,6 +481,51 @@ class BrowserSummaryTests(unittest.TestCase):
             report["cases"][0]["create"]["providerCalls"][0][key] = bad
             with self.assertRaisesRegex(ReleaseError, "provider duration or tokens"):
                 verify_acceptance(report, release("a"), "mini")
+
+    def test_fast_create_accepts_one_accounted_invalid_reference_attempt_before_a_valid_result(self):
+        for mode in ("public", "mini"):
+            with self.subTest(mode=mode):
+                verify_acceptance(self.recovered_report(mode), release("a"), mode)
+
+    def test_fast_create_rejects_ineligible_recovery_and_third_calls(self):
+        for key, value in (("errorCode", "PROVIDER_AUTH"), ("errorCode", "PROVIDER_RATE_LIMIT"),
+                           ("errorCode", "PROVIDER_TIMEOUT"), ("errorCode", "PROVIDER_ERROR"),
+                           ("stage", "planning"), ("operation", "plan_furniture"), ("status", "completed"),
+                           ("validation", "response-completed"), ("modelId", "other"), ("providerId", "opencode")):
+            with self.subTest(key=key, value=value):
+                report = self.recovered_report()
+                report["cases"][-1]["create"]["providerCalls"][0][key] = value
+                with self.assertRaisesRegex(ReleaseError, "MODEL_INVALID reference attempt|exact OpenCode Go"):
+                    verify_acceptance(report, release("a"), "public")
+        for pattern in ("extra", "reversed", "two-validated"):
+            report = self.recovered_report()
+            calls = report["cases"][-1]["create"]["providerCalls"]
+            if pattern == "extra":
+                calls.insert(0, dict(calls[0]))
+            elif pattern == "reversed":
+                calls.reverse()
+            else:
+                calls[0] = dict(calls[1])
+            with self.assertRaisesRegex(ReleaseError, "final validated furniture perception|MODEL_INVALID reference attempt"):
+                verify_acceptance(report, release("a"), "public")
+
+    def test_fast_create_recovery_preserves_accounting_and_the_combined_provider_time(self):
+        for key, value, message in (("usage", None, "duration or tokens"), ("usage", {"promptTokens": 454}, "duration or tokens"),
+                                    ("durationMs", None, "duration or tokens"), ("id", "retry", "recovery sequence"),
+                                    ("startedAt", "", "recovery sequence"), ("finishedAt", "2026-11-27T01:14:15Z", "recovery sequence")):
+            with self.subTest(key=key, value=value):
+                report = self.recovered_report("mini")
+                report["cases"][0]["create"]["providerCalls"][0][key] = value
+                with self.assertRaisesRegex(ReleaseError, message):
+                    verify_acceptance(report, release("a"), "mini")
+        report = self.recovered_report("mini")
+        report["cases"][0]["create"]["elapsedToB3dMs"] = 5000
+        with self.assertRaisesRegex(ReleaseError, "timed published B3D download"):
+            verify_acceptance(report, release("a"), "mini")
+        report = self.recovered_report("mini")
+        report["cases"][0]["create"]["tokenUsage"]["completionTokens"] = 379
+        with self.assertRaisesRegex(ReleaseError, "token totals differ"):
+            verify_acceptance(report, release("a"), "mini")
 
     def test_fast_edit_requires_zero_calls_and_an_explicit_local_method(self):
         report = self.report(schema=2)

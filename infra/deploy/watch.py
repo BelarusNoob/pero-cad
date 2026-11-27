@@ -256,9 +256,19 @@ def verify_acceptance(summary, release, mode):
           and (mode == "mini" or leaves[0] != leaves[1]), "Browser QA did not verify the required source images.")
 
     fields = ("promptTokens", "completionTokens", "reasoningTokens", "cachedTokens")
+    perception = "furniture_perceive_casework"
 
     def count(value):
         return type(value) is int and 0 <= value <= 2**53 - 1
+
+    def timestamp(value):
+        if isinstance(value, str):
+            try:
+                parsed = datetime.fromisoformat(value)
+                if parsed.utcoffset() is not None:
+                    return parsed
+            except ValueError:
+                pass
 
     def usage_totals(calls):
         per_call = [call.get("usage") if isinstance(call.get("usage"), dict) else {} for call in calls]
@@ -298,16 +308,27 @@ def verify_acceptance(summary, release, mode):
                 check(not calls and phase.get("execution") == "local-parameters",
                       "Browser QA edit is missing a verified local parameter change with zero model calls.")
             else:
-                check(len(calls) == 1 and calls[0].get("stage") == "reference"
-                      and calls[0].get("status") == "completed" and calls[0].get("validation") == "command-validated"
-                      and calls[0].get("operation") == "furniture_perceive_casework",
-                      "Browser QA create did not prove one validated furniture perception call.")
-                one = calls[0]
-                use = one.get("usage")
-                check(count(one.get("durationMs")) and isinstance(use, dict)
-                      and all(count(use.get(field)) and use[field] > 0 for field in fields[:2])
-                      and all(key in fields and count(value) for key, value in use.items()),
-                      "Browser QA create is missing measured provider duration or tokens.")
+                check(1 <= len(calls) <= 2 and calls[-1].get("stage") == "reference"
+                      and calls[-1].get("status") == "completed" and calls[-1].get("validation") == "command-validated"
+                      and calls[-1].get("operation") == perception and calls[-1].get("errorCode") is None,
+                      "Browser QA create did not prove one final validated furniture perception call.")
+                if len(calls) == 2:
+                    failed, completed = calls
+                    check(failed.get("status") == "failed" and failed.get("stage") == "reference"
+                          and failed.get("errorCode") == "MODEL_INVALID" and failed.get("validation") is None
+                          and failed.get("operation") in (None, perception),
+                          "Browser QA create permits only one preceding MODEL_INVALID reference attempt.")
+                    timeline = [timestamp(call.get(field)) for call in calls for field in ("startedAt", "finishedAt")]
+                    ids = [call.get("id") for call in calls]
+                    check(all(isinstance(id_, str) and id_ for id_ in ids) and ids[0] != ids[1]
+                          and all(timeline) and timeline == sorted(timeline), "Invalid provider recovery sequence.")
+                for call in calls:
+                    use = call.get("usage")
+                    check(count(call.get("durationMs")) and isinstance(use, dict)
+                          and count(use.get("promptTokens")) and use["promptTokens"] > 0
+                          and count(use.get("completionTokens")) and (call["status"] == "failed" or use["completionTokens"] > 0)
+                          and all(key in fields and count(value) for key, value in use.items()),
+                          "Browser QA create is missing measured provider duration or tokens for an attempt.")
             revision, artifacts = phase.get("revision"), phase.get("artifacts")
             check(isinstance(revision, dict) and revision.get("number") == number
                   and isinstance(revision.get("id"), str) and revision["id"],
@@ -320,7 +341,7 @@ def verify_acceptance(summary, release, mode):
             if schema == 2:
                 check_totals(phase.get("tokenUsage"), calls, f"Browser QA {name} token totals differ from its receipts.")
                 elapsed, published, inspected = phase.get("elapsedToB3dMs"), phase.get("downloadableB3d"), artifacts.get("b3d")
-                check(count(elapsed) and elapsed > 0 and (not calls or elapsed >= calls[0]["durationMs"])
+                check(count(elapsed) and elapsed > 0 and elapsed >= sum(call["durationMs"] for call in calls)
                       and isinstance(published, dict) and isinstance(inspected, dict)
                       and count(published.get("bytes")) and published["bytes"] > 12 and published["bytes"] == inspected.get("bytes")
                       and isinstance(published.get("sha256"), str) and re.fullmatch(r"[a-f0-9]{64}", published["sha256"])

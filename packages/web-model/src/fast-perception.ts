@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import sharp from 'sharp';
 import type { ModelCall, ProviderMessage } from './go.js';
+import { parseProviderJson } from './provider-json.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import type { WebTurnInput } from './planner.js';
 import { imageContent } from './reference-context.js';
@@ -414,8 +415,7 @@ export function readFastPerception(input: Pick<WebTurnInput, 'images'> & Partial
   const assigned = assignedSources(input, options);
   try {
     const schema = imageSizes ? fastPixelAnnotationSchema : normalizedWire;
-    const fenced = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/iu.exec(message.content ?? '');
-    const raw = responseFormat === 'tool' ? readStep(message, toolName, z.record(z.unknown())) : JSON.parse(fenced?.[1] ?? message.content ?? '');
+    const raw = responseFormat === 'tool' ? readStep(message, toolName, z.record(z.unknown())) : parseProviderJson(message.content);
     const prepared = sanitizeConstruction(raw, imageSizes, assigned ? undefined : options.sourceRoles, assigned);
     const parse = <T extends z.ZodTypeAny>(expected: T): z.infer<T> => expected.parse(prepared);
     const answer = assigned ? schema.parse({ ...parse(fastAppearanceSchema), sources: assigned }) : options.allowUnsupported

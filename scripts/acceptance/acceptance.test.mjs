@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { countFixtureDoors, decodePng, designPrompt, sketchName, wardrobeReferences, wardrobeSketch } from './fixtures.mjs';
 import { inspectB3d, inspectGlb, verifyScene } from './artifacts.mjs';
-import { acceptanceModel, aggregateProviderUsage, releaseProbeHeaders, verifyReceipt } from './browser/driver.mjs';
+import { acceptanceModel, aggregateProviderUsage, collectAcceptanceCases, releaseProbeHeaders, verifyReceipt } from './browser/driver.mjs';
 
 test('the input sketches differ in the leaf count and carry no textual answer', () => {
   const a = wardrobeSketch(2), b = wardrobeSketch(3);
@@ -124,6 +124,90 @@ test('fast creation requires a single named validated perception for the exact s
     assert.throws(() => verifyReceipt({ ...receipt, calls: [invalid] }, 'turn', model, 'create'));
   }
   assert.throws(() => verifyReceipt({ ...receipt, calls: [call, call] }, 'turn', model, 'create'), /exactly one/u);
+});
+
+const recoveryModel = { id: 'opencode-go/glm-5.3-flash', provider: 'opencode-go' };
+
+function recoveredReceipt() {
+  const model = { providerId: recoveryModel.provider, modelId: 'glm-5.3-flash', stage: 'reference' };
+  return { turnId: 'turn', status: 'ready', calls: [
+    { ...model, id: 'initial', status: 'failed', errorCode: 'MODEL_INVALID', durationMs: 3056,
+      startedAt: '2026-11-27T01:14:11.886Z', finishedAt: '2026-11-27T01:14:14.944Z',
+      usage: { promptTokens: 454, completionTokens: 321, reasoningTokens: 225, cachedTokens: 0 }, memory: 'discarded' },
+    { ...model, id: 'retry', status: 'completed', validation: 'command-validated', operation: 'furniture_perceive_casework', durationMs: 3224,
+      startedAt: '2026-11-27T01:14:14.948Z', finishedAt: '2026-11-27T01:14:18.175Z',
+      usage: { promptTokens: 751, completionTokens: 379, reasoningTokens: 325, cachedTokens: 0 } },
+  ] };
+}
+
+test('fast creation preserves the accounting of one failed reference attempt and its validated recovery', () => {
+  const receipt = recoveredReceipt();
+  const paths = verifyReceipt(receipt, 'turn', recoveryModel, 'create');
+  assert.equal(paths.length, 2);
+  assert.equal(paths[0].errorCode, 'MODEL_INVALID');
+  assert.deepEqual(paths.map(call => call.durationMs), [3056, 3224]);
+  assert.deepEqual(paths.map(call => call.usage), receipt.calls.map(call => call.usage));
+  assert.doesNotMatch(JSON.stringify(paths), /memory|discarded/u);
+  assert.deepEqual(aggregateProviderUsage(paths),
+    { calls: 2, callsWithUsage: 2, promptTokens: 1205, completionTokens: 700, reasoningTokens: 550, cachedTokens: 0 });
+});
+
+test('fast recovery rejects other failures, extra attempts, bad timing and missing accounting', () => {
+  const receipt = recoveredReceipt(), [failed, completed] = receipt.calls;
+  const verify = calls => verifyReceipt({ ...receipt, calls }, 'turn', recoveryModel, 'create');
+  for (const errorCode of ['PROVIDER_AUTH', 'PROVIDER_RATE_LIMIT', 'PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE', 'PROVIDER_OUTPUT_LIMIT']) {
+    assert.throws(() => verify([{ ...failed, errorCode }, completed]), /preceding MODEL_INVALID/u);
+  }
+  for (const item of [{ ...failed, stage: 'planning' }, { ...failed, stage: 'detail' }, { ...failed, status: 'running' },
+    { ...failed, validation: 'response-completed' }, { ...failed, operation: 'plan_furniture' }, { ...completed, validation: 'response-completed' }]) {
+    assert.throws(() => verify([item, completed]), /preceding MODEL_INVALID/u);
+  }
+  for (const item of [{ ...failed, providerId: 'opencode' }, { ...failed, modelId: 'other' }])
+    assert.throws(() => verify([item, completed]), /different model/u);
+  for (const calls of [[failed, failed, completed], [completed, failed], [failed], [completed, completed],
+    [failed, { ...completed, errorCode: 'PROVIDER_AUTH' }]]) {
+    assert.throws(() => verify(calls), /exactly one final validated/u);
+  }
+  assert.throws(() => verify([{ ...failed, id: completed.id }, completed]), /recovery sequence/u);
+  assert.throws(() => verify([{ ...failed, finishedAt: completed.finishedAt }, completed]), /recovery sequence/u);
+  assert.throws(() => verify([{ ...failed, startedAt: completed.finishedAt }, completed]), /Invalid provider timing/u);
+  for (const item of [{ ...failed, usage: undefined }, { ...failed, usage: { promptTokens: 454 } },
+    { ...failed, usage: { ...failed.usage, reasoningTokens: -1 } }]) {
+    assert.throws(() => verify([item, completed]), /token counts/u);
+  }
+  assert.throws(() => verify([{ ...failed, durationMs: undefined }, completed]), /provider duration/u);
+});
+
+test('a failed synthetic cabinet leaves the run red after recording the other fixture and all original cases', async () => {
+  const report = { cases: [] }, writes = [], ran = [];
+  const config = { mode: 'public', record: async () => { writes.push(structuredClone(report)); } };
+  const originalCases = Array.from({ length: 13 }, (_, i) => 'reference-' + (i + 1));
+  await assert.rejects(() => collectAcceptanceCases(config, report, recoveryModel, async entry => {
+    ran.push(entry.key);
+    entry.create = { providerCalls: verifyReceipt(recoveredReceipt(), 'turn', recoveryModel, 'create') };
+    if (entry.expectedLeaves === 2) throw new Error('Wrong cabinet dimensions for dummy-secret.\ninternal locator details');
+    entry.edit = { providerCalls: [] };
+  }, async () => {
+    assert.deepEqual(writes.at(-1).cases.map(entry => entry.status), ['failed', 'passed']);
+    report.references = { cases: [] };
+    for (const key of originalCases) {
+      ran.push(key);
+      report.references.cases.push({ key, status: 'passed' });
+    }
+    await config.record();
+  }, ['dummy-secret']), /synthetic cabinet cases failed/u);
+  assert.deepEqual(ran, ['case-01', 'case-02', ...originalCases]);
+  assert.equal(writes.at(-1).references.cases.length, 13);
+  assert.equal(report.cases[0].failure, 'Wrong cabinet dimensions for [redacted].');
+  assert.equal(report.cases[0].tokenUsage.completionTokens, 700);
+  assert.equal(report.tokenUsage.promptTokens, 2410);
+});
+
+test('passing synthetic cabinets still fail the run if original reference verification fails', async () => {
+  const report = { cases: [] };
+  await assert.rejects(() => collectAcceptanceCases({ mode: 'public', record: async () => {} }, report, recoveryModel,
+    async () => {}, async () => { throw Error('An original reference has incorrect geometry.'); }), /incorrect geometry/u);
+  assert.ok(report.cases.every(entry => entry.status === 'passed'));
 });
 
 test('local edit requires an empty invocation ledger and the exact local execution marker', () => {

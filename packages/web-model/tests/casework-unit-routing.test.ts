@@ -2,6 +2,7 @@ import sharp from 'sharp';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { FastSources } from '../src/fast-sources.js';
 import { compileScene } from '../src/scene.js';
+import { designWebFurniture } from '../src/design-web-furniture.js';
 
 const collect=vi.hoisted(()=>vi.fn());
 vi.mock('../src/fast-sources.js',async original=>({
@@ -30,6 +31,10 @@ it.each(['вложенная секция','однозначный контур'
   vi.stubGlobal('fetch',vi.fn(async(_url:unknown,init:RequestInit)=>{
     const request=JSON.parse(String(init.body)),ownership=request.messages[0].content.includes('furniture_reconcile_casework_units');
     ops.push(ownership?'ownership':'layout');
+    if (!ownership) {
+      const facts = JSON.parse(request.messages[1].content[0].text);
+      expect(facts.readDrawing.unitsLeftToRight).toEqual([{ widthMm: 700, heightMm: 1100 }, { widthMm: 900, heightMm: 1100 }]);
+    }
     const flush={...nested,bbox:[45,632,350,920],faces:[{kind:'drawer',bbox:[45,632,350,920]}]};
     const blocks=mode==='вложенная секция'?[left,nested,right]:mode==='однозначный контур'?[left,flush,right]:
       [{...left,faces:[...left.faces,...nested.faces]},right];
@@ -38,7 +43,6 @@ it.each(['вложенная секция','однозначный контур'
     return Response.json({model:'glm-5.3-flash',choices:[{finish_reason:'stop',
       message:{role:'assistant',content:JSON.stringify(response)}}]});
   }));
-  const {designWebFurniture}=await import('../src/design-web-furniture.js');
   const image=await sharp({create:{width:1000,height:1000,channels:3,background:'#ddd'}}).png().toBuffer();
   const images=[1,2,3].map(index=>({name:'источник-'+index+'.png',mimeType:'image/png' as const,
     source:'current' as const,sourceImageNumber:index,data:image.toString('base64')}));
@@ -66,7 +70,6 @@ it('возвращает обычное уточнение о самостоят
     return Response.json({model:'glm-5.3-flash',choices:[{finish_reason:'stop',message:{role:'assistant',content:JSON.stringify(result)}}]});
   });
   vi.stubGlobal('fetch',request);
-  const {designWebFurniture}=await import('../src/design-web-furniture.js');
   const image=await sharp({create:{width:1000,height:1000,channels:3,background:'#ddd'}}).png().toBuffer();
   const images=[1,2,3].map(index=>({name:'лист-'+index+'.png',mimeType:'image/png' as const,
     source:'current' as const,sourceImageNumber:index,data:image.toString('base64')}));

@@ -154,8 +154,10 @@ export async function readGoStream(
       d?.reasoning_content ||
       d?.reasoning ||
       d?.tool_calls?.some((part) => part.id || part.function?.name || part.function?.arguments)
-    )
+    ) {
       onProgress?.();
+      progress?.received();
+    }
     if (d?.reasoning_content || d?.reasoning) progress?.thinking();
     if (typeof d?.content === 'string') append(content, d.content);
     for (const part of d?.tool_calls ?? []) {

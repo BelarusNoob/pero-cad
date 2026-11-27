@@ -237,6 +237,7 @@ async function selectModel(page, model) {
 }
 
 const tokenFields = ['promptTokens', 'completionTokens', 'reasoningTokens', 'cachedTokens'];
+const caseworkPerception = 'furniture_perceive_casework';
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const safeUsage = value => Object.fromEntries(tokenFields.filter(field => count(value?.[field])).map(field => [field, value[field]]));
 const safeCalls = calls => (Array.isArray(calls) ? calls : []).map(({ id, stage, providerId, modelId, status, validation, startedAt, finishedAt, errorCode, operation, durationMs, usage }) => {
@@ -271,17 +272,30 @@ export function verifyReceipt(receipt, turnId, model, phase = 'legacy') {
     'The provider receipt identifies a different model.');
   const fast = phase === 'create';
   const validated = receipt.calls.filter(call => call.status === 'completed' && call.validation === 'command-validated' &&
-    (fast ? call.stage === 'reference' && call.operation === 'furniture_perceive_casework' : call.stage === 'planning'));
+    (fast ? call.stage === 'reference' && call.operation === caseworkPerception && call.errorCode == null : call.stage === 'planning'));
+  let timed = validated;
   if (fast) {
-    assert.equal(receipt.calls.length, 1, 'Fast construction requires exactly one model call.');
-    assert.equal(validated.length, 1, 'No validated furniture perception was recorded.');
-    const [actual] = validated;
-    assert.ok(count(actual.durationMs), 'No measured provider duration.');
-    if (model.provider === 'opencode-go')
-      assert.ok(count(actual.usage?.promptTokens) && count(actual.usage?.completionTokens) && actual.usage.promptTokens > 0 && actual.usage.completionTokens > 0,
-        'OpenCode Go did not report input and output token counts.');
+    assert.ok(receipt.calls.length <= 2 && validated.length === 1 && receipt.calls.at(-1) === validated[0],
+      'Fast construction requires exactly one final validated furniture perception.');
+    timed = receipt.calls;
+    if (timed.length === 2) {
+      const [failed, completed] = timed;
+      assert.ok(failed.status === 'failed' && failed.stage === 'reference' && failed.errorCode === 'MODEL_INVALID' &&
+        failed.validation == null && (failed.operation == null || failed.operation === caseworkPerception),
+        'Fast construction permits only one preceding MODEL_INVALID reference attempt.');
+      assert.ok(typeof failed.id === 'string' && failed.id && typeof completed.id === 'string' && completed.id && failed.id !== completed.id &&
+        Date.parse(failed.finishedAt) <= Date.parse(completed.startedAt), 'Invalid provider recovery sequence.');
+    }
+    for (const call of timed) {
+      assert.ok(count(call.durationMs), 'No measured provider duration.');
+      if (model.provider === 'opencode-go')
+        assert.ok(count(call.usage?.promptTokens) && call.usage.promptTokens > 0 && count(call.usage?.completionTokens) &&
+          (call.status === 'failed' || call.usage.completionTokens > 0) &&
+          tokenFields.every(field => !(field in call.usage) || count(call.usage[field])),
+        'OpenCode Go did not report valid input and output token counts for each attempt.');
+    }
   } else assert.ok(validated.length > 0, 'No planning call completed with a validated CAD command.');
-  for (const call of validated) assert.ok(Number.isFinite(Date.parse(call.startedAt)) &&
+  for (const call of timed) assert.ok(Number.isFinite(Date.parse(call.startedAt)) &&
     Date.parse(call.finishedAt) >= Date.parse(call.startedAt), 'Invalid provider timing.');
   return safeCalls(receipt.calls);
 }
@@ -412,6 +426,8 @@ async function submit(page, config, projectId, model, text, files, progress, pha
     assert.ok(idPattern.test(responseMessage?.revisionId) && responseMessage.revisionId === project.activeRevisionId,
       'The accepted turn is missing its own published revision.');
     verifyReceipt(receipt, turnId, model, phase);
+    assert.ok(progress.elapsedToB3dMs >= progress.providerCalls.reduce((ms, call) => ms + call.durationMs, 0),
+      'The timed B3D download does not include all provider attempts.');
     if (phase === 'create') {
       assert.ok(activity.activityEvents > 0 && activity.stages.includes('reference'), 'No live reference activity was received.');
       assert.ok(await inProgress, 'No live activity panel appeared in the browser.');
@@ -585,7 +601,6 @@ async function exerciseCase(page, config, entry, model, directory) {
   const after = await captureRevision(page, config, updated, { width: 800, shelves: 2, doors: entry.expectedLeaves }, directory, 'changed');
   update.artifacts = after.data;
   assert.equal(after.data.b3d.sha256, update.downloadableB3d.sha256, 'The edited UI download changed after publication.');
-  entry.tokenUsage = aggregateProviderUsage([...original.providerCalls, ...update.providerCalls]);
   assert.deepEqual(after.data.materials, before.data.materials, 'The edit changed the cabinet materials.');
   const nextMaterials = new Map(after.scene.panels.map(panel => [panel.id, panel.materialId]));
   assert.ok(before.scene.panels.every(panel => nextMaterials.get(panel.id) === panel.materialId),
@@ -617,15 +632,37 @@ export function acceptanceModel(mode, catalogue) {
   return model;
 }
 
-async function runCase(page, config, report, model, leaves) {
-  const key = 'case-' + String(report.cases.length + 1).padStart(2, '0');
-  const referenceCount = config.referenceCount ?? (config.mode === 'ci' && leaves === 3 ? 20 : 3);
-  const entry = { key, expectedLeaves: leaves, referenceCount, modelId: model.id, editRequested: true, status: 'running' };
-  report.cases.push(entry);
-  await exerciseCase(page, config, entry, model, join(config.output, key));
-  entry.status = 'passed';
+const recordedCalls = entry => [...(entry.create?.providerCalls ?? []), ...(entry.edit?.providerCalls ?? [])];
+
+function caseFailure(error, confidential) {
+  const first = (error instanceof Error ? error.message : 'Acceptance case failed.').split(/\r?\n/u, 1)[0];
+  return confidential.filter(Boolean).reduce((message, value) => message.replaceAll(value, '[redacted]'), first)
+    .replace(/(?:authorization|cookie|token|invite|x-pero-release-probe)\s*[:=]\s*[^,\s;]+/giu, '[redacted]').slice(0, 350);
+}
+
+export async function collectAcceptanceCases(config, report, model, exercise, collectReferences, confidential = []) {
+  const fixtures = config.mode === 'mini' ? [config.miniLeaves] : [2, 3];
+  for (const leaves of fixtures) {
+    const key = 'case-' + String(report.cases.length + 1).padStart(2, '0');
+    const referenceCount = config.referenceCount ?? (config.mode === 'ci' && leaves === 3 ? 20 : 3);
+    const entry = { key, expectedLeaves: leaves, referenceCount, modelId: model.id, editRequested: true, status: 'running' };
+    report.cases.push(entry);
+    await config.record();
+    try {
+      await exercise(entry);
+      entry.status = 'passed';
+      console.log(key + ' passed (' + model.id + ').');
+    } catch (error) {
+      entry.status = 'failed';
+      entry.failure = caseFailure(error, confidential);
+    }
+    if (entry.create?.providerCalls || entry.edit?.providerCalls) entry.tokenUsage = aggregateProviderUsage(recordedCalls(entry));
+    await config.record();
+  }
+  report.tokenUsage = aggregateProviderUsage(report.cases.flatMap(recordedCalls));
   await config.record();
-  console.log(key + ' passed (' + model.id + ').');
+  await collectReferences?.();
+  assert.ok(report.cases.every(entry => entry.status === 'passed'), 'One or more synthetic cabinet cases failed.');
 }
 
 export async function runBrowserAcceptance(config, invite, report) {
@@ -644,10 +681,8 @@ export async function runBrowserAcceptance(config, invite, report) {
       await login(page, config.base, invite, report.login);
       const catalogue = await (await get(page, config.base, '/api/web/models')).json();
       const chosen = acceptanceModel(config.mode, catalogue);
-      const fixtures = config.mode === 'mini' ? [config.miniLeaves] : [2, 3];
-      for (const leaves of fixtures) await runCase(page, config, report, chosen, leaves);
-      report.tokenUsage = aggregateProviderUsage(report.cases.flatMap(item => [...item.create.providerCalls, ...item.edit.providerCalls]));
-      if(config.referenceDir){
+      const confidential = [invite, config.probe];
+      const references = config.referenceDir ? async () => {
         const {readReferenceSuite,exerciseReference}=await import('./reference-suite.mjs');
         const suite=await readReferenceSuite(config.referenceDir);
         report.references={manifestSha256:hashBytes(await readFile(join(config.referenceDir,'manifest.json'))),cases:[]};
@@ -655,7 +690,7 @@ export async function runBrowserAcceptance(config, invite, report) {
           const entry={key:fixture.key,status:'running',sourceHashes:fixture.files.map(f=>f.sha256),turns:[]};
           report.references.cases.push(entry);await config.record();
           try{await exerciseReference(page,{...config,root:config.referenceDir},fixture,entry);}
-          catch(error){entry.status='failed';entry.failure=String(error.message).slice(0,350);await config.record();}
+          catch(error){entry.status='failed';entry.failure=caseFailure(error,confidential);await config.record();}
         }
         const completed=report.references.cases.filter(c=>c.status==='passed');
         const times=completed.map(c=>c.activeMs).sort((a,b)=>a-b);
@@ -669,7 +704,9 @@ export async function runBrowserAcceptance(config, invite, report) {
         await config.record();
         assert.equal(completed.length,suite.cases.length,'One or more original reference cases failed.');
         assert.ok(quantile(.5)<=60000 && quantile(.95)<=120000,'Reference suite exceeded its active-time budget.');
-      }
+      } : undefined;
+      await collectAcceptanceCases(config, report, chosen,
+        entry => exerciseCase(page, config, entry, chosen, join(config.output, entry.key)), references, confidential);
       assert.equal(pageErrors, 0, 'A browser page error interrupted the acceptance run.');
       report.pageErrors = pageErrors;
     } finally {

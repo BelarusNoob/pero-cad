@@ -5,6 +5,7 @@ type Rect = [number,number,number,number];
 type Image = { pixels:Buffer; width:number; height:number };
 const median=(values:number[])=>values.sort((a,b)=>a-b)[Math.floor(values.length/2)];
 type Point=[number,number];
+type RepeatedFront=Pick<ProfiledFront,'count'|'arrangement'>;
 
 /** Register the top and underside of a frontal row before counting its nested edges. */
 export async function registerReliefPlane(original:Buffer, pixels:readonly Point[], source:{width:number;height:number}):Promise<Point[]|undefined> {
@@ -66,15 +67,17 @@ function bands(image:Image,cell:Rect,axis:0|1,low:number,high:number,crossLow:nu
   return accepted.sort((a,b)=>a.offset-b.offset);
 }
 
-/** Confirm coherent horizontal marks on opposite sides of every equivalent rectangular leaf. */
-export async function measuredReliefRings(rectified:Buffer, profile:ProfiledFront):Promise<number|undefined> {
-  if(profile.count<2||profile.count>6)return;
+async function reliefImage(rectified:Buffer):Promise<Image> {
   const {data,info}=await sharp(rectified,{limitInputPixels:4_000_000}).resize({width:900,height:900,fit:'inside'}).greyscale()
     .raw().toBuffer({resolveWithObject:true});
-  const image={pixels:data,width:info.width,height:info.height};
+  return {pixels:data,width:info.width,height:info.height};
+}
+
+function readReliefLanes(image:Image,profile:RepeatedFront) {
+  if(profile.count<2||profile.count>6)return;
   const horizontal=profile.arrangement==='x', size=horizontal?image.width:image.height;
   const length=size/profile.count;
-  const found:number[]=[];
+  const found:{rings:number;inset:number;pitch:number}[]=[];
   for(let i=0;i<profile.count;i++){
     const from=Math.round(i*length),to=Math.round((i+1)*length);
     const cell:Rect=horizontal?[from,0,to,image.height]:[0,from,image.width,to];
@@ -89,7 +92,63 @@ export async function measuredReliefRings(rectified:Buffer, profile:ProfiledFron
     if(Math.max(...centers)-Math.min(...centers)>h*.09||bottoms.at(-1)!.offset-tops.at(-1)!.offset<h*.10)return;
     const sides=[bands(image,cell,0,.033,.32,.28,.73),bands(image,cell,0,.68,.967,.28,.73)];
     if(sides.every(side=>side.length<Math.max(2,count-1)))return;
-    found.push(count);
+    const shorter=Math.min(w,h);
+    const inset=(tops[0].offset+h-bottoms[0].offset)/(2*shorter);
+    const pitch=(tops.at(-1)!.offset-tops[0].offset+bottoms[0].offset-bottoms.at(-1)!.offset)/(2*(count-1)*shorter);
+    found.push({rings:count,inset,pitch});
   }
-  return found.every(count=>count===found[0])?found[0]:undefined;
+  return found.every(row=>row.rings===found[0].rings)?found:undefined;
+}
+
+/** Confirm coherent horizontal marks on opposite sides of every equivalent rectangular leaf. */
+export async function measuredReliefRings(rectified:Buffer, profile:ProfiledFront):Promise<number|undefined> {
+  if(profile.count<2||profile.count>6)return;
+  return readReliefLanes(await reliefImage(rectified),profile)?.[0].rings;
+}
+
+function independentSeams(image:Image,profile:RepeatedFront) {
+  const axis=profile.arrangement==='x'?0:1;
+  const span=axis===0?image.width:image.height, cross=axis===0?image.height:image.width;
+  const leaf=span/profile.count, radius=Math.max(3,Math.min(9,Math.round(leaf*.018)));
+  const pixels=(at:number,y:number)=>axis===0?image.pixels[y*image.width+at]:image.pixels[at*image.width+y];
+  // A decorative vertical belt also makes a narrow dark line. It must not
+  // count as a joint unless the line reaches the two margins of the face.
+  const sectors=[[.025,.125],[.36,.64],[.875,.975]];
+  const seams:number[]=[];
+  for(let i=1;i<profile.count;i++){
+    const target=leaf*i, search=leaf*.19;
+    let top:{position:number;score:number}|undefined;
+    for(let at=Math.round(target-search);at<=target+search;at++)for(const skew of [-.045,-.0225,0,.0225,.045]){
+      const contrasts:number[]=[];
+      for(const [lo,hi] of sectors){
+        const values=Array.from({length:15},(_,sample)=>{
+          const fraction=lo+(hi-lo)*(sample+.5)/15;
+          const x=Math.round(at+(fraction-.5)*cross*skew),y=Math.round(fraction*(cross-1));
+          const middle=pixels(x,y),left=pixels(x-radius,y),right=pixels(x+radius,y);
+          return Math.min(left,right)-middle;
+        });
+        if(values.filter(value=>value>=5).length<9)break;
+        contrasts.push(median(values));
+      }
+      if(contrasts.length!==sectors.length)continue;
+      const score=median(contrasts)/(1+Math.abs(at-target)/leaf);
+      if(!top||score>top.score)top={position:at/span,score};
+    }
+    if(!top)return;
+    seams.push(top.position);
+  }
+  return seams;
+}
+
+/** Both the join between leaves and the nested contours must be independently visible. */
+export async function measuredRepeatedRelief(rectified:Buffer,profile:RepeatedFront) {
+  if(profile.count<2||profile.count>6)return;
+  const image=await reliefImage(rectified), lanes=readReliefLanes(image,profile);
+  if(!lanes)return;
+  const seams=independentSeams(image,profile);
+  if(!seams)return;
+  const insets=lanes.map(lane=>lane.inset), pitches=lanes.map(lane=>lane.pitch);
+  const agree=(values:number[])=>Math.max(...values)-Math.min(...values)<=.038&&values.every(value=>value>.035&&value<.32);
+  return {rings:lanes[0].rings,seams,...(agree(insets)&&{insetRatio:median(insets)}),
+    ...(agree(pitches)&&{stepRatio:median(pitches)})};
 }

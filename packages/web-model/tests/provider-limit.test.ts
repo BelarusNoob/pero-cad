@@ -3,6 +3,8 @@ import { callModel, type ModelCall } from '../src/go.js';
 import { fastPerceptionCall } from '../src/fast-perception.js';
 import { isProviderOutputLimit } from '../src/model-limit.js';
 import { photoDimensionRequest } from '../src/photo-dimension-perception.js';
+import { readGoStream } from '../src/provider-stream.js';
+import { PublicModelProgress } from '../src/public-progress.js';
 
 const chosenTool = 'furniture_edit_objects';
 const otherTool = 'furniture_clarify';
@@ -24,6 +26,24 @@ afterEach(() => {
 });
 
 describe('Лимит вывода провайдера', () => {
+  it('обновляет временный индикатор только на новых фрагментах длинного потока',async()=>{
+    let now=0;
+    const clock=vi.spyOn(Date,'now').mockImplementation(()=>now);
+    try {
+      const report=vi.fn();
+      const progress=new PublicModelProgress({stage:'detail',key:'call-1',report},new Set());
+      const elapsed=[0,8000,16000,18000,33000];
+      const packets=elapsed.map((_,i)=>({choices:[i===elapsed.length-1?
+        {delta:{content:'готово'},finish_reason:'stop'}:{delta:{reasoning_content:secret}}]}));
+      const body=new Response(packets.map(chunk=>'data: '+JSON.stringify(chunk)+'\n\n').join('')+'data: [DONE]\n\n').body!;
+      const result=await readGoStream(body,progress,{},()=>{now=elapsed.shift()!;});
+      const activity=report.mock.calls.map(([item])=>item);
+      expect(activity.filter(item=>item.updateKey==='call-1-stream').map(item=>item.detail)).toEqual([
+        'Поток активен, прошло 16 с.','Поток активен, прошло 33 с.']);
+      expect(result.content).toBe('готово');
+      expect(JSON.stringify([activity,result])).not.toContain(secret);
+    } finally { clock.mockRestore(); }
+  });
   it('возвращает безопасные счётчики для JSON-ответа с length', async () => {
     vi.stubEnv('OPENCODE_GO_API_KEY', 'test');
     const fetcher = vi.fn(async () => Response.json({

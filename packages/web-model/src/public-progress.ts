@@ -106,10 +106,20 @@ export class PublicModelProgress {
   private announced = new Set<string>();
   private note = '';
   private lastNoteAt = 0;
+  private readonly startedAt = Date.now();
+  private lastSignalAt = this.startedAt;
   constructor(
     private readonly live: LiveModelCall,
     private readonly allowed: ReadonlySet<string>,
   ) {}
+  /** Only a new data-bearing provider event can renew this live indicator. */
+  received() {
+    const now = Date.now();
+    if (now - this.lastSignalAt < 15_000) return;
+    this.lastSignalAt = now;
+    this.live.report({stage:this.live.stage, title:'Получаю ответ модели',
+      detail:'Поток активен, прошло '+Math.floor((now-this.startedAt)/1000)+' с.', updateKey:this.live.key+'-stream'});
+  }
   thinking() {
     if (this.signalled) return;
     this.signalled = true;

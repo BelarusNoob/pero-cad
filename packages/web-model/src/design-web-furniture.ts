@@ -33,6 +33,7 @@ import { builtCaseworkMessage } from './casework-chat.js';
 import { decorativeFacadeRequested } from './casework-front-relief.js';
 import { readCaseworkMountDatum } from './casework-mount-datum.js';
 import { readProfiledFrontDetails } from './casework-profile-perception.js';
+import { readMeasuredProfiledCasework } from './casework-profile-measured.js';
 import { completesProfiledDrawerRow, frontalProfileFields, hasOtherFrontFields, profiledCaseworkTargetQuestion, selectProfiledCaseworkTarget } from './casework-profile-target.js';
 import { squareProfiledReturns } from './casework-corner-crease.js';
 import { localizedConstructionDetails } from './construction-photos.js';
@@ -119,7 +120,7 @@ function locallyReadPacket(sources: FastSources, input: WebTurnInput): RoleDecla
   if (roles.some(source => source.role === undefined) || !roles.some(source => source.role === 'appearance') ||
       !roles.some(source => source.role === 'drawing') || !roles.some(source => source.role === 'specification')) return;
   const ready = roles.every(({ image, role }) => {
-    if (role === 'drawing') return sources.views.some(view => view.image === image && view.widthMm > 0 && view.heightMm > 0 && view.columns.length);
+    if (role === 'drawing') return sources.views.some(view => view.image === image && view.widthMm > 0 && view.heightMm > 0 && view.columns?.length);
     if (role !== 'specification') return true;
     const card = sources.notes.find(note => note.image === image && note.transcribed && !note.needsOriginal);
     if (!card) return false;
@@ -257,12 +258,14 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
       ...(schedule.hooks?['ряд крючков (hooks)']:[]),...(schedule.wallMirrors?['отдельное настенное зеркало (mirror)']:[])];
     if (locallyKnown) {
       const fraction = (value: number) => Math.round(value * 1000) / 1000;
-      opts.measuredAppearance = { units: [...sources.views].sort((a,b)=>a.bounds.left-b.bounds.left).map(view => ({
-        widthMm: view.widthMm, heightMm: view.heightMm,
-        ...(view.profile.steps.length > 1 && { outlineSteps: view.profile.steps.map(({ from, to, height }) =>
-          [fraction(from), fraction(to), fraction(height)] as const) }),
-        ...(view.topBox && { upperTierRatio: fraction(view.topBox.heightMm / view.heightMm) }),
-      })), quantities: { drawers: schedule.drawers, flaps: schedule.flaps, mirrorDoors: schedule.mirrors,
+      opts.measuredAppearance = { units: [...sources.views].sort((a,b)=>a.bounds.left-b.bounds.left).map(view => {
+        const steps = view.profile?.steps ?? [];
+        const tier = view.topBox?.heightMm;
+        return { widthMm: view.widthMm, heightMm: view.heightMm,
+          ...(steps.length > 1 && { outlineSteps: steps.map(({ from, to, height }) => [fraction(from), fraction(to), fraction(height)] as const) }),
+          ...(tier !== undefined && tier > 0 && tier < view.heightMm && { upperTierRatio: fraction(tier / view.heightMm) }),
+        };
+      }), quantities: { drawers: schedule.drawers, flaps: schedule.flaps, mirrorDoors: schedule.mirrors,
         wallMirrors: schedule.wallMirrors, hooks: schedule.hooks }, visibleAccessories };
     }
     if(opts.knownUnitCount>1){
@@ -606,6 +609,9 @@ async function designProfiledCasework(input: WebTurnInput, brief: string, source
     input.images.map(image=>[image.contentHash ?? createHash('sha256').update(image.data).digest('hex'), image.sourceImageNumber]),
     sources.sizes, notesText(sources.notes));
   let layout = readTurnCheckpoint(overviewKey, fastPerceptionSchema), evidence = sources;
+  const measured = !reviewing && !missing.length ? await readMeasuredProfiledCasework({ ...input, text:brief }, sources, ctx,
+    {roles:known,prior:layout,authored}) : undefined;
+  if(measured)layout=measured.layout;
   if (!layout) {
     try {
       const packet = await perceivePacket({ ...input, text: brief }, sources, ctx, true, undefined, known);
@@ -622,7 +628,8 @@ async function designProfiledCasework(input: WebTurnInput, brief: string, source
     layout=selected;
     await saveTurnCheckpoint(overviewKey, layout);
   }
-  const observation = await readProfiledFrontDetails({ ...input, text: brief }, layout, evidence.sizes, evidence.notes, ctx);
+  const observation:Awaited<ReturnType<typeof readProfiledFrontDetails>> = measured ??
+    await readProfiledFrontDetails({ ...input, text: brief }, layout, evidence.sizes, evidence.notes, ctx);
   if (!observation.details) return {kind:'clarify',text:observation.question ?? 'Уточните расположение рельефа на фасаде.'};
   const { features } = observation.details, [block] = layout.blocks;
   const constructionKey = checkpointKey('profiled_casework_construction', overviewKey, observation.details, 'profiled-source-ownership-v8');

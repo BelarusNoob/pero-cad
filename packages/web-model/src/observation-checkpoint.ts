@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { ModelCall, ProviderMessage } from './go.js';
+import { parseProviderJson } from './provider-json.js';
 import { commandMatchesReceiptSchema } from './provider-receipt.js';
 import { checkpointKey, hasTurnCheckpoints, readTurnCheckpoint, saveTurnCheckpoint } from './validated-step-cache.js';
 
@@ -39,7 +40,7 @@ export function observationCheckpoint(request: ModelCall, stage: string, modelId
       const content = request.outputValidator ? answer.content : answer.tool_calls?.[0]?.function.arguments;
       if (!content) return;
       let value: unknown;
-      try { value = JSON.parse(content); } catch { return; }
+      try { value = request.outputValidator ? parseProviderJson(content) : JSON.parse(content); } catch { return; }
       if (observation.safeParse(value).success) await saveTurnCheckpoint(key, value);
     },
   };
