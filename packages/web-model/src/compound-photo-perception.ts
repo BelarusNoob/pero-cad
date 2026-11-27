@@ -132,30 +132,34 @@ function inputQuad(value: unknown, face: unknown) {
   return (Array.isArray(value) ? value : keys.map(key => row[key])).map(inputPoint);
 }
 
-function inputAnchor(value: unknown) {
+function inputAnchor(value: unknown, resolveNode: (value: unknown) => string | undefined) {
   const row = object(value);
-  return accepted(anchor, { nodeId: row.nodeId, face: inputFace(row.face), edge: number(row.edge),
+  return accepted(anchor, { nodeId: resolveNode(row.nodeId), face: inputFace(row.face), edge: number(row.edge),
     lengthMm: number(row.lengthMm ?? row.mm ?? row.valueMm), quote: row.quote });
 }
 
-function facadeIdentifiers(fields: Record<string, unknown>[]) {
+function photoIdentifiers(fields: Record<string, unknown>[], prefix: string) {
   const literal = (value: unknown) => typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
   const labels = fields.map(field => literal(field.id));
   const reserved = new Set(labels.filter(label => key.safeParse(label).success));
   const used = new Set<string>();
-  const aliases = new Map<string, string>();
+  const aliases = new Map<string, string[]>();
   const ids = labels.map((label, index) => {
     let id = label;
     if (!reserved.has(id) || used.has(id)) {
-      const generated = `facade-${index + 1}`;
+      const generated = `${prefix}-${index + 1}`;
       id = generated;
       for (let attempt = 2; reserved.has(id) || used.has(id); attempt++) id = `${generated}-${attempt}`;
     }
     used.add(id);
-    if (label && labels.indexOf(label) === labels.lastIndexOf(label)) aliases.set(label, id);
+    if (label) aliases.set(label, [...(aliases.get(label) ?? []), id]);
     return id;
   });
-  return { ids, resolve: (value: unknown) => aliases.get(literal(value)) };
+  const candidates = (value: unknown) => aliases.get(literal(value)) ?? [];
+  return { ids, candidates, resolve: (value: unknown) => {
+    const matches = candidates(value);
+    return matches.length === 1 ? matches[0] : undefined;
+  } };
 }
 
 function shelfOwningFacade(fields: { id: string; kind: string; quad: unknown }[], endpoints: CompoundPhotoPoint[]) {
@@ -171,15 +175,16 @@ function shelfOwningFacade(fields: { id: string; kind: string; quad: unknown }[]
 
 function compoundPhotoWire(raw: unknown) {
   const root = object(raw);
-  const nodes = list(root.nodes).map(item => {
-    const row = object(item), name = label(row.kind);
+  const rows = list(root.nodes).map(object), nodeIds = photoIdentifiers(rows, 'component');
+  const nodes = rows.map((row, nodeIndex) => {
+    const name = label(row.kind);
     const planes = inputList(row.planes, value => {
       const raw = object(value), face = inputFace(raw.face);
       return accepted(plane, { face, quad: inputQuad(raw.quad, face), hidden: inputList(raw.hidden, item => accepted(edgeIndex, number(item))) });
     });
     const body = object(row.profile), pipe = object(row.cylinder);
     const fields = list(row.facades ?? row.faces).map(object);
-    const identifiers = facadeIdentifiers(fields);
+    const identifiers = photoIdentifiers(fields, 'facade');
     const facades = fields.map((field, index) => {
       const pull = object(field.pull);
       const name = label(field.kind), kind = name === 'drawers' ? 'drawer' : name === 'doors' ? 'door' : name === 'niche' ? 'open' : name;
@@ -187,7 +192,7 @@ function compoundPhotoWire(raw: unknown) {
         finish: field.finish == null ? undefined : inputFinish(field.finish),
         pull: accepted(facade.shape.pull, { kind: label(pull.kind), edge: list(pull.edge).map(inputPoint) }) };
     });
-    return { id: row.id, name: row.name, kind: nodeKinds[name] ?? name, finish: inputFinish(row.finish), planes,
+    return { id: nodeIds.ids[nodeIndex], name: row.name, kind: nodeKinds[name] ?? name, finish: inputFinish(row.finish), planes,
       profile: accepted(profile, { face: inputFace(body.face), polygon: list(body.polygon).map(inputPoint),
         cutouts: inputList(body.cutouts, value => accepted(polygon, list(value).map(inputPoint))),
         thicknessEdge: accepted(segment, list(body.thicknessEdge).map(inputPoint)) }),
@@ -208,15 +213,44 @@ function compoundPhotoWire(raw: unknown) {
         return accepted(shelf, { faceId, edge });
       }) };
   });
-  const relations = inputList(root.relations, value => {
+  function linkedNodes(value: unknown, at: CompoundPhotoPoint | undefined, datum: 'top' | 'bottom' | 'contact') {
+    const ids = nodeIds.candidates(value);
+    if (ids.length <= 1) return ids;
+    const matching = nodes.filter(node => ids.includes(node.id));
+    if (!at) return matching.every(node => node.kind === 'support') ? ids : [];
+    const distances = matching.flatMap(node => {
+      const profile = node.profile?.polygon ?? [], corners = node.planes.flatMap(plane => plane.quad);
+      const landmarks = node.cylinder && datum !== 'contact' ? [node.cylinder[datum]] : [...profile, ...corners];
+      if (!landmarks.length) return [];
+      const distance = Math.min(...landmarks.map(([x,y]) => Math.hypot(at[0] - x, at[1] - y)));
+      return [{ id: node.id, distance }];
+    }).sort((a,b) => a.distance - b.distance);
+    return distances.length && (distances.length === 1 || distances[1].distance > distances[0].distance * 1.3)
+      ? [distances[0].id] : [];
+  }
+  const relations = list(root.relations).flatMap(value => {
     const item = object(value), kind = label(item.kind);
-    if (kind === 'ground') return accepted(relation, { kind, nodeId: item.nodeId,
-      points: accepted(z.array(point).min(1).max(4), list(item.points).map(inputPoint)) });
-    return accepted(relation, { kind, lowerId: item.lowerId, upperId: item.upperId,
-      axis: accepted(z.enum(['x', 'y', 'z']), label(item.axis)), point: accepted(point, inputPoint(item.point)),
-      visibleBearing: accepted(segment, list(item.visibleBearing).map(inputPoint)) });
+    if (kind === 'ground') {
+      const points = accepted(z.array(point).min(1).max(4), list(item.points).map(inputPoint));
+      if (points && nodeIds.candidates(item.nodeId).length > 1) {
+        const byNode = new Map<string, CompoundPhotoPoint[]>();
+        for (const mark of points) for (const id of linkedNodes(item.nodeId, mark, 'bottom'))
+          byNode.set(id, [...(byNode.get(id) ?? []), mark]);
+        return [...byNode].map(([nodeId, points]) => accepted(relation, { kind, nodeId, points })).filter(item => item !== undefined);
+      }
+      const ids = linkedNodes(item.nodeId, points?.[0], 'bottom');
+      return inputList(ids, nodeId => accepted(relation, { kind, nodeId, points }));
+    }
+    const witness = accepted(point, inputPoint(item.point));
+    const lower = linkedNodes(item.lowerId, witness, 'top'), upper = linkedNodes(item.upperId, witness, 'contact');
+    if (lower.length > 1 && upper.length > 1) return [];
+    const axis = accepted(z.enum(['x', 'y', 'z']), label(item.axis));
+    const visibleBearing = accepted(segment, list(item.visibleBearing).map(inputPoint));
+    return lower.flatMap(lowerId => upper.filter(upperId => upperId !== lowerId).map(upperId =>
+      accepted(relation, { kind, lowerId, upperId, axis, point: witness, visibleBearing }))).filter(item => item !== undefined);
   });
-  return { image: number(root.image), nodes, relations, anchor: inputAnchor(root.anchor), anchors: inputList(root.anchors, inputAnchor) };
+  const ruler = (value: unknown) => inputAnchor(value, nodeIds.resolve);
+  return { image: number(root.image), nodes, relations, anchor: ruler(root.anchor), anchors: inputList(root.anchors, ruler) };
 }
 
 function nodePoints(node: CompoundPhotoNode) {
@@ -326,12 +360,14 @@ export function normalizeCompoundPhotoAssembly(raw: unknown, space: unknown, siz
       assembly.relations.some(link => link.kind === 'contact' && link.lowerId === node.id &&
         assembly.nodes.some(host => host.id === link.upperId && host.kind === 'worktop'))) node.kind = 'screen';
   }
-  for (const anchor of compoundPhotoAnchors(assembly)) {
+  const hasVisibleEdge = (anchor: CompoundPhotoAnchor) => {
     const owner = assembly.nodes.find(node => node.id === anchor.nodeId);
     const plane = owner?.planes.find(plane => plane.face === anchor.face);
-    if (!plane || plane.hidden?.includes(anchor.edge) || plane.hidden?.includes((anchor.edge + 1) % 4 as typeof anchor.edge))
-      throw new CompoundPhotoInputError('assembly.anchor.edge');
-  }
+    return !!plane && !plane.hidden?.includes(anchor.edge) && !plane.hidden?.includes((anchor.edge + 1) % 4 as typeof anchor.edge);
+  };
+  // A hidden or missing edge is unusable as a ruler. Keep the recognition and bind written sizes to the remaining visible edges.
+  if (assembly.anchor && !hasVisibleEdge(assembly.anchor)) assembly.anchor = undefined;
+  assembly.anchors = assembly.anchors?.filter(hasVisibleEdge);
   return assembly;
 }
 

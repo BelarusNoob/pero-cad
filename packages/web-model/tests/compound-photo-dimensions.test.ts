@@ -36,6 +36,29 @@ function observe(nodes: CompoundPhotoNode[], relations: CompoundPhotoPerception[
 }
 
 describe('signed dimensions in compound photo references', () => {
+  it('keeps the two supports when their IDs are repeated and the proposed scale edge is hidden', () => {
+    const top = worktop('Столешница сверху');
+    const a = support('Опора', 120, -80), b = support('Опора', 1260, -450);
+    top.planes[0].hidden = [0];
+    const brief = 'Столешница 1400 × 620 × 20 мм.';
+    const raw = { image:1,nodes:[top,a,b],relations:[
+      {kind:'ground',nodeId:a.id,points:[a.cylinder!.bottom,b.cylinder!.bottom]},
+      {kind:'contact',lowerId:a.id,upperId:top.id},
+    ],anchor:{nodeId:top.id,face:'top',edge:0,lengthMm:1400,quote:brief} };
+    const assembly = normalizeCompoundPhotoAssembly(raw,'pixels',[{width:1280,height:788}]);
+    const [owner, left, right] = assembly.nodes;
+    expect(new Set(assembly.nodes.map(node => node.id)).size).toBe(3);
+    expect(assembly.anchor).toBeUndefined();
+    expect(assembly.relations).toEqual(expect.arrayContaining([
+      {kind:'ground',nodeId:left.id,points:[a.cylinder!.bottom]},
+      {kind:'ground',nodeId:right.id,points:[b.cylinder!.bottom]},
+      {kind:'contact',lowerId:left.id,upperId:owner.id,axis:'y'},
+      {kind:'contact',lowerId:right.id,upperId:owner.id,axis:'y'},
+    ]));
+    expect(literalCompoundPanelDimensions({kind:'compound',subject:'Стол',sources:[{image:1,role:'appearance'}],assembly},brief))
+      .toContainEqual({nodeId:owner.id,axis:'length',valueMm:1400,quote:brief.slice(0,-1)});
+  });
+
   it('keeps facade geometry and shelf ownership when the provider emits malformed or duplicate IDs', () => {
     const field = (left: number, right: number) => [[left,200],[right,200],[right,460],[left,460]];
     const cabinet = { id: 'cabinet', name: 'Корпус', kind: 'casework', finish: 'board',
