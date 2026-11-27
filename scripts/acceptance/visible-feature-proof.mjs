@@ -114,7 +114,10 @@ function roundedCabinet(scene, glb, native, source, fixture, measures) {
   if (right <= left) throw Error('Левая и правая оптические границы переставлены.');
   const span = right - left, scale = span / width;
   const camera = [[scale, 0, 0, left - scale * x], [0, -scale, 0, bottom + scale * y], [0, 0, 0, 1]];
-  const photo = verifyPhotoProjection(glb, { ...fixture.projection, imageSha256: fixture.sourceSha256, camera }, source, scene);
+  // The reference ends at the mask above the visible body. Keep those points as distance anchors
+  // without scoring the crop boundary as if it were a measured edge of the top panel.
+  const photo = verifyPhotoProjection(glb, { ...fixture.projection, imageSha256: fixture.sourceSha256, camera,
+    ...(fixture.projection.ignored?.length && { matchEdgesAcrossMask: 'observed-transitions' }) }, source, scene);
   const { bounds, meshes } = partsInGlb(glb, undefined, { meshes: true });
   const full = [...meshes.values()].flat();
   const corners = (scene.solids ?? []).filter(part => part.role === 'front-corner' && part.geometry.kind === 'extrusion')

@@ -16,8 +16,8 @@ export type FrozenPhotoReference = {
   fitLandmarkIds: string[];
   contours: Vec2[][];
   ignored?: Vec2[][];
-  /** Keep the complete boundary for distance matching while evaluating only points outside occlusion. */
-  matchEdgesAcrossMask?: boolean;
+  /** Keep full geometry for distance matching. Observed transitions also exclude sample edges defined by unknown pixels. */
+  matchEdgesAcrossMask?: boolean | 'observed-transitions';
   exteriorOnly?: boolean;
   /** The observable contours of selected parts, excluding holes inside individual face panels. */
   partExteriorsOnly?: boolean;
@@ -239,8 +239,9 @@ export function verifyPhotoProjection(glb: Buffer, reference: FrozenPhotoReferen
   const silhouetteIoU = union ? intersection / union : 0;
   const edgeMask = reference.matchEdgesAcrossMask ? new Uint8Array(ignored.length) : ignored;
   const fullSourceEdge = boundary(expected, edgeMask, width, height), fullGeneratedEdge = boundary(actual, edgeMask, width, height);
-  const sourceEdge = fullSourceEdge.filter(point => !ignored[point]);
-  const generatedEdge = fullGeneratedEdge.filter(point => !ignored[point]);
+  const observed = reference.matchEdgesAcrossMask === 'observed-transitions';
+  const sourceEdge = observed ? boundary(expected, ignored, width, height) : fullSourceEdge.filter(point => !ignored[point]);
+  const generatedEdge = observed ? boundary(actual, ignored, width, height) : fullGeneratedEdge.filter(point => !ignored[point]);
   const points = reference.contours.flat();
   const side = (axis: number) => Math.max(...points.map(point => point[axis])) - Math.min(...points.map(point => point[axis]));
   const extent = Math.min(side(0), side(1)) * scale;

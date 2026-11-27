@@ -91,6 +91,38 @@ describe('Проверка изображения с зафиксированн�
     expect(measured(612, true).pass).toBe(false);
   });
 
+  it('сопоставляет границу на срезе с обоих направлений, сохраняя видимые ошибки выше 1%', () => {
+    const source = Buffer.from('Верх закрыт предметами. Верхняя линия контура ограничивает наблюдаемую область.');
+    const reference: FrozenPhotoReference = {
+      imageSha256: createHash('sha256').update(source).digest('hex'), imageSize: { width: 800, height: 600 },
+      fitLongSide: 500, checkLongSide: 800, camera: [[1, 0, 0, 100], [0, -1, 0, 500], [0, 0, 0, 1]],
+      fitLandmarkIds: ['datum'], contours: [[[100, 120], [700, 120], [700, 500], [100, 500]]],
+      ignored: [[[0, 0], [800, 0], [800, 120], [0, 120]]], heldOut: [{ id: 'left', imagePx: [100, 250] }],
+    };
+    const model = (height: number) => makeGlb(compileScene({ ...boxSpec(), modules: [{ ...boxSpec().modules[0], height }] }));
+    const observed = { ...reference, matchEdgesAcrossMask: 'observed-transitions' as const };
+    expect(verifyPhotoProjection(model(378), reference, source).boundaryFraction).toBeGreaterThan(.5);
+    const justVisible = verifyPhotoProjection(model(378), observed, source);
+    expect(justVisible.pass).toBe(true);
+    expect(justVisible.boundaryFraction).toBeCloseTo(2 / 380, 5);
+    const hidden = verifyPhotoProjection(model(390), observed, source);
+    expect(hidden).toMatchObject({ pass: true, silhouetteIoU: 1, boundaryFraction: 0 });
+    expect(verifyPhotoProjection(model(390), { ...reference, matchEdgesAcrossMask: true }, source).pass).toBe(false);
+    const short = verifyPhotoProjection(model(370), observed, source);
+    expect(short.silhouetteIoU).toBeGreaterThan(.95);
+    expect(short.boundaryFraction).toBeGreaterThan(.01);
+    expect(short.pass).toBe(false);
+
+    const panel = (id: string, y: number, vSize: number) => ({ id, name: id, plane: 'xy',
+      x: 0, y, z: 0, uSize: 600, vSize, thickness: 16, materialId: 'board-white' });
+    const slit = compileScene(webSpecSchema.parse({ version: 1, name: 'Разрыв корпуса',
+      panels: [panel('lower', 0, 185), panel('upper', 195, 195)] }));
+    const discontinuous = verifyPhotoProjection(makeGlb(slit), observed, source);
+    expect(discontinuous.silhouetteIoU).toBeGreaterThan(.95);
+    expect(discontinuous.boundaryFraction).toBeGreaterThan(.01);
+    expect(discontinuous.pass).toBe(false);
+  });
+
   it('отделяет наблюдаемые края отдельных полотен от отверстий в них', () => {
     const source = Buffer.from('Два фасада, на исходнике видны только контуры');
     const panel = (id: string, x: number) => ({ id, name: id, plane: 'xy' as const, x, y: 0, z: 0,
