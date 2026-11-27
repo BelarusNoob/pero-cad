@@ -34,7 +34,7 @@ function photo(boards: boolean, rightCellEmpty = false, omitLowerUpright = false
   return sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="980" height="880">'+marks.join('')+'</svg>')).png().toBuffer();
 }
 
-function obliquePhoto(uprights: readonly number[][] = [[.22,.41,.60,.79],[.22,.41,.60,.79]]) {
+function obliquePhoto(uprights: readonly number[][] = [[.22,.41,.60,.79],[.22,.41,.60,.79]], floating: readonly number[][] = [[],[]]) {
   const map=(x:number,y:number):[number,number]=>{
     const divisor=1+x*.39+y*.07;
     return [(155+820*x+30*y)/divisor,(65+150*x+780*y)/divisor];
@@ -46,8 +46,10 @@ function obliquePhoto(uprights: readonly number[][] = [[.22,.41,.60,.79],[.22,.4
     rectangle(-.12,0,0,1,'#7c7569'),rectangle(0,0,1,1,'#4a4742'),
     rectangle(0,0,1,.058,board),rectangle(0,.466,1,.536,board),rectangle(0,.941,1,1,board),
     rectangle(0,0,.033,1,board),rectangle(.967,0,1,1,board)];
-  for(const [row,[top,bottom]] of [[.058,.466],[.536,.941]].entries())for(const x of uprights[row])
-    parts.push(rectangle(x-.006,top,x+.006,bottom,board));
+  for(const [row,[top,bottom]] of [[.058,.466],[.536,.941]].entries()){
+    for(const x of uprights[row])parts.push(rectangle(x-.006,top,x+.006,bottom,board));
+    for(const x of floating[row])parts.push(rectangle(x-.006,top,x+.006,bottom-.098,board));
+  }
   for(let index=0;index<9;index++){
     const x=663+index*14;
     parts.push('<path d="M '+x+' 632 l 122 200" stroke="#f0eaea" stroke-width="6"/>');
@@ -76,9 +78,9 @@ function bookSpinesNextToUpright() {
   return sharp(Buffer.from(svg)).png().toBuffer();
 }
 
-async function designShelf(raster:Buffer,quad:typeof front,cells:number[],detail:unknown={}) {
+async function designShelf(raster:Buffer,quad:typeof front,cells:number[],detail:unknown={},requirements='') {
   const calls:string[]=[];
-  const result=await designNamedOpenShelf({text:'Собери открытый стеллаж по фотографии. Размеры 1150 × 900 × 330 мм.',
+  const result=await designNamedOpenShelf({text:'Собери открытый стеллаж по фотографии. Размеры 1150 × 900 × 330 мм. '+requirements,
     current:null,history:[],images:[{mimeType:'image/png',data:raster.toString('base64')}]},
     {views:[],roles:['appearance'],sizes:[rasterSize],notes:[],hints:[]},
     {session:'offline-shelving',deadline:Infinity,call:async request=>{
@@ -227,6 +229,37 @@ describe('open shelving from photographed structural edges', () => {
     expect(parts.filter(panel=>panel.role==='partition')).toHaveLength(0);
     expect(parts.filter(panel=>panel.role==='shelf')).toHaveLength(1);
   });
+
+  it('recovers an undercount from fully joined strips without moving staggered uprights',async()=>{
+    const actual=[[.154,.389,.573,.838],[.201,.414,.659,.83]];
+    const {guide,raster}=obliquePhoto(actual);
+    const {result,calls}=await designShelf(await raster,guide,[4,4]);
+    expect(calls).toEqual(['furniture_locate_shelving']);
+    const grid=result.spec.modules[0].shelfGrid!;
+    expect(grid.rows.map(row=>row.dividers.length+1)).toEqual([5,5]);
+    for(const [i,row] of grid.rows.entries())for(const [j,divider] of row.dividers.entries()){
+      const centre=grid.sideFraction+divider*(1-2*grid.sideFraction);
+      expect(Math.abs(centre-actual[i][j])).toBeLessThan(.009);
+    }
+  });
+
+  it('uses the detailed route when a partial strip cannot be confirmed in the adjacent row',async()=>{
+    const {guide,raster}=obliquePhoto([[.154,.389,.573,.838],[.201,.414,.659]], [[],[.838]]);
+    const detail={tone:'light-wood',back:'panel',rows:[{cells:5,lower:500,widths:[.154,.235,.184,.265,.162]},
+      {cells:4,lower:1000,widths:[.201,.213,.245,.341]}]};
+    const {result,calls}=await designShelf(await raster,guide,[4,4],detail);
+    expect(calls).toEqual(['furniture_locate_shelving','furniture_read_open_shelves']);
+    expect(result.spec.modules[0].shelfGrid!.rows.map(row=>row.dividers.length+1)).toEqual([5,4]);
+  });
+
+  it.each(['Два ряда по четыре открытые ячейки.', 'Крайнюю правую стойку не устанавливай.'])(
+    'preserves an explicitly requested topology in the detailed route (%s)',async requirements=>{
+    const {guide,raster}=obliquePhoto();
+    const detail={tone:'light-wood',back:'panel',rows:[{cells:4,lower:500,widths:[1,1,1,2]},{cells:4,lower:1000,widths:[1,1,1,2]}]};
+    const {result,calls}=await designShelf(await raster,guide,[4,4],detail,requirements);
+    expect(calls).toEqual(['furniture_locate_shelving','furniture_read_open_shelves']);
+    expect(result.spec.modules[0].shelfGrid!.rows.map(row=>row.dividers)).toEqual([[.2,.4,.6],[.2,.4,.6]]);
+    });
 
   it('retains the detail read when a row, an upright or the front frame has no optical proof',async()=>{
     const detail={tone:'light-wood',back:'panel',rows:[{cells:3,lower:260},{cells:3,lower:565},{cells:1,lower:1000}]};

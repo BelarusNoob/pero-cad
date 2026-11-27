@@ -169,6 +169,20 @@ function railSection(image: Raster, rails: NonNullable<ReturnType<typeof repeate
     width: typical !== undefined && agreeing.length >= Math.max(3, Math.ceil(widths.length * .66)) ? mid(agreeing) : undefined };
 }
 
+function railFinishColor(image:Raster,centres:readonly number[],width:number|undefined,top:number,bottom:number){
+  if(!width||width<6)return;
+  const swatches=centres.filter(x=>x>=width*.25&&x<image.width-width*.25).map(x=>[0,1,2].map(channel=>{
+    const values=[.2,.35,.5,.65,.8].flatMap(h=>[-.18,.18].map(offset=>{
+      const row=Math.round(top+h*(bottom-top)),column=Math.round(x+offset*width);
+      return image.data[(row*image.width+column)*3+channel];
+    }));return mid(values);
+  }));
+  if(swatches.length<3)return;
+  const color=[0,1,2].map(channel=>mid(swatches.map(rgb=>rgb[channel])));
+  if(swatches.filter(rgb=>rgb.every((v,i)=>Math.abs(v-color[i])<=22)).length<Math.ceil(swatches.length*.75))return;
+  return '#'+color.map(v=>Math.round(v).toString(16).padStart(2,'0')).join('');
+}
+
 function railSpan(image: Raster, rails: NonNullable<ReturnType<typeof repeatedRailEdges>>) {
   const curve = Array.from({ length: image.height }, (_, y) => mid(rails.edges.map(x =>
     rails.sign * (grey(image, x + 3, y) - grey(image, x - 3, y)))));
@@ -235,7 +249,7 @@ function visibleBeads(points: LuminousPoint[], period: number, span: { top: numb
 }
 
 async function correctedBands(input: Buffer, view: PhotoView, bands?: Band[]):
-  Promise<{ bands: Band[]; pattern?: PartitionPixelPattern; opticalPositions?:number[] } | undefined> {
+  Promise<{ bands: Band[]; pattern?: PartitionPixelPattern; opticalPositions?:number[]; woodColor?:string } | undefined> {
   if (view.pose !== 'front' || view.framing === 'bottom-obscured') return;
   const beadColumns = bands?.filter(band => band.kind === 'beads') ?? [];
   if (bands && (beadColumns.length < 2 || beadColumns.some(band => (band.lightLevels?.length ?? 0) > 12))) return;
@@ -288,7 +302,8 @@ async function correctedBands(input: Buffer, view: PhotoView, bands?: Band[]):
       completeHeight: vertical.complete, clippedWidth,
       ...(section && { bandCentresPx: ordered.map(item => item.x * widthScale) }),
       ...(section?.width !== undefined && {slatWidthPx: section.width * widthScale}) };
-    return { bands: ordered.map(item => item.band), pattern,opticalPositions:ordered.map(item=>item.x*widthScale) };
+    return { bands: ordered.map(item => item.band), pattern,opticalPositions:ordered.map(item=>item.x*widthScale),
+      woodColor:section&&railFinishColor(image,section.centers,section.width,vertical.top,vertical.bottom) };
   }
   let index = 0;
   return { bands: residue.map(band => band.kind === 'beads' ? supported[index++] : band) };
@@ -380,11 +395,12 @@ export async function measurePartitionDetail(input:Buffer,image:number) {
   const view=await inferDetail(input,image);
   if(!view)return;
   const measured=await correctedBands(input,view);
-  if(!measured?.pattern?.completeHeight || !measured.bands.length || measured.opticalPositions?.length!==measured.bands.length ||
+  if(!measured?.pattern?.completeHeight || !measured.pattern.slatWidthPx || !measured.pattern.bandCentresPx ||
+    !measured.bands.length || measured.opticalPositions?.length!==measured.bands.length ||
     measured.pattern.visibleBeads.some(count=>count<2))return;
   const pattern=measured.pattern;
   return {view:{...view,framing:pattern.clippedWidth?'side-cropped' as const:'partial' as const},
-    bands:measured.bands,pattern,opticalPositions:measured.opticalPositions};
+    bands:measured.bands,pattern,opticalPositions:measured.opticalPositions,woodColor:measured.woodColor};
 }
 
 export async function refinePartitionPhotoEvidence(input: Pick<WebTurnInput, 'images'>, perception: PartitionPerception,

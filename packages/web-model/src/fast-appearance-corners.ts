@@ -1,6 +1,8 @@
 import sharp from 'sharp';
 import type { FastPerception } from './fast-perception.js';
 import { drawerSideTermination, measureDrawerPhotoDatums } from './drawer-photo-datums.js';
+import { refinePhotoDrawerGaps } from './fast-appearance-drawer.js';
+import type { SourceNote } from './reference-context.js';
 
 type Block = FastPerception['blocks'][number];
 type Box = Block['bbox'];
@@ -128,12 +130,33 @@ export function applyRasterCornerProfiles(layout: FastPerception, pixels: Raster
   return blocks.some((block, i) => block !== layout.blocks[i]) ? { ...layout, blocks } : layout;
 }
 
+async function cornerRaster(image: Buffer): Promise<Raster> {
+  const result = await sharp(image, { limitInputPixels: 40_000_000 }).rotate().resize({ width: 1500, height: 1300,
+    fit: 'inside', withoutEnlargement: true }).removeAlpha().toColourspace('srgb').raw().toBuffer({ resolveWithObject: true });
+  return { data: result.data, width: result.info.width, height: result.info.height };
+}
+
 /** Read a saved drawer bank's fixed sides from its original view without changing any other feature. */
 export async function refineCaseworkCornerProfile(layout: FastPerception, image: Buffer): Promise<FastPerception> {
   if (!hasAppearance(layout) || !layout.blocks.some(block => block.frontCorners?.kind === 'front-to-side')) return layout;
-  const result = await sharp(image, { limitInputPixels: 40_000_000 }).rotate().resize({ width: 1500, height: 1300,
-    fit: 'inside', withoutEnlargement: true }).removeAlpha().toColourspace('srgb').raw().toBuffer({ resolveWithObject: true });
-  return applyRasterCornerProfiles(layout, { data: result.data, width: result.info.width, height: result.info.height });
+  return applyRasterCornerProfiles(layout, await cornerRaster(image));
+}
+
+/** Only a complete photographed drawer bank can settle an otherwise redundant close-up. */
+export async function verifyPhotographedDrawerBank(layout: FastPerception, image: Buffer, brief: string, notes: readonly SourceNote[]) {
+  const [block] = layout.blocks;
+  if (layout.blocks.length !== 1 || block.frontCorners?.kind !== 'front-to-side' || block.frontCorners?.sides?.length === 1 ||
+      block.faces.length < 2 || block.faces.some(face => face.kind !== 'drawer' || (face.count ?? 1) !== 1)) return;
+  if (block.faces.some(({ pull }) => pull && (pull.evidence === 'brief' || pull.kind !== 'recessed' ||
+      pull.form === 'projecting' || pull.form === 'seam' || pull.milling === 'face-groove' || pull.openEdge && pull.openEdge !== 'top'))) return;
+  const raster = await cornerRaster(image);
+  const [registered] = applyRasterCornerProfiles(layout, raster).blocks;
+  if (!registered.frontCorners?.photoProfile || !registered.drawerPhotoDatums?.elevation ||
+      registered.drawerPhotoDatums.aboveBottomPx.length !== block.faces.length) return;
+  const checked: Block = { ...registered, faces: registered.faces.map(face => ({ ...face, pull: undefined })) };
+  refinePhotoDrawerGaps(checked, raster, brief, notes);
+  if (checked.faces.some(({ pull }) => pull?.kind !== 'recessed' || pull.milling !== 'edge-open' || pull.openEdge !== 'top' || !pull.bbox)) return;
+  return checked;
 }
 
 export function photographedCornerBands(block: Block, widthMm: number, image: number) {

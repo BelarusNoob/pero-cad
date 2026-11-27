@@ -23,6 +23,9 @@ import { choosePhotoConstruction } from './photo-construction-choice.js';
 import { refineNamedPhotoSpans } from './photo-anchor-outline.js';
 import type { PhotoDimensionPerception, PhotoScaleAnchor } from './photo-dimension-perception.js';
 import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
+import { readPhotoScaleReference } from './photo-reference-scale-review.js';
+import { refineCaseworkCornerProfile } from './fast-appearance-corners.js';
+import { bodyReturnUnknownNote, resolveObservedBodyCorners } from './construction-evidence.js';
 
 const question='Подходят ли эти размеры для построения?';
 export function dimensionQuestion(draft:DimensionReviewDraft, message=question, local=false):WebTurnResult {
@@ -141,6 +144,11 @@ function anchorName(anchor:PhotoScaleAnchor) {
   return anchor.label || (anchor.kind==='door'?'дверь':anchor.kind==='panel'?'панель':undefined);
 }
 
+function updatedPhotoAnchors(prior:readonly PhotoScaleAnchor[]|undefined,updated:readonly PhotoScaleAnchor[]) {
+  const retained=prior?.filter(old=>!updated.some(item=>item.id===old.id&&item.image===old.image))??[];
+  return [...updated,...retained];
+}
+
 /** A new measurement of a pictured object changes the scale, not the dimensions of the cabinet itself. */
 async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraft,readPhoto?:ReadPhotoScale) {
   const s=draft.snapshot;
@@ -158,24 +166,53 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
   };
   const brief=s.brief+'\n'+input.text;
   let fresh=false, perception=s.perception;
+  let caseworkLayout=s.kind==='casework'?s.layout:undefined;
   const views=s.kind==='casework'?s.views.flatMap(view=>'image' in view && typeof view.image==='number'?[{...view,image:view.image}]:[]):[];
   let sources:FastSources={views,notes:s.notes,sizes:s.imageSizes,hints:[],roles:[]};
   if(!perception?.anchors?.some(mentioned)||input.images.some(image=>image.source!=='project')){
     if(!scaleRequest||!readPhoto||!input.images.length)return;
-    const result=await readPhoto({...input,text:brief});
-    if(!result.observation.overview)return dimensionQuestion(draft,'На этом виде не удалось связать указанный отрезок с границами изделия. Можно отметить его концы на фото или указать размер самого изделия.');
-    const prior=s.perception, reread=result.observation;
-    const samePhotos=input.images.every(image=>image.source==='project') && s.imageSizes.length===result.sources.sizes.length &&
-      s.imageSizes.every((size,i)=>size.width===result.sources.sizes[i].width&&size.height===result.sources.sizes[i].height);
-    // A new scale reference in the same exposure changes the conversion to mm.
-    // Keep the product outline, faces and measured edges from the preceding turn.
-    if(scaleRequest && samePhotos && prior?.overview?.framing==='full' &&
-       prior.kind===reread.kind && prior.overview.image===reread.overview?.image && reread.anchors?.some(mentioned)) {
-      const updated=reread.anchors;
-      const retained=prior.anchors?.filter(old=>!updated.some(item=>item.id===old.id&&item.image===old.image))??[];
-      perception={...prior,scaleUnresolved:reread.scaleUnresolved,anchors:[...updated,...retained]};
-    } else perception=reread;
-    sources={...sources,sizes:result.sources.sizes};
+    const prior=s.perception, block=caseworkLayout?.blocks[0];
+    const sameAttachments=input.images.every(image=>image.source==='project');
+    const registered=prior?.kind==='cabinet'&&prior.overview.framing==='full'&&prior.overview.image===1&&
+      sameAttachments&&input.images.length===1&&s.imageSizes.length===1&&caseworkLayout?.blocks.length===1&&
+      block?.frontCorners?.photoProfile?.image===1&&!!block.drawerPhotoDatums?.elevation;
+    if(registered&&/\d/u.test(input.text)&&referencesFitInline(input,[1])){
+      const ctx=createStepContext(input.modelId,input.sessionId??randomUUID(),Infinity,input.onActivity);
+      const found=await readPhotoScaleReference(input,prior,s.imageSizes[0],ctx);
+      if(!found.some(mentioned))return dimensionQuestion(draft,'На этом снимке не удалось уверенно выделить указанный ориентир. Можно отметить его концы на фото или выбрать другой видимый отрезок.');
+      perception=await refineNamedPhotoSpans(input,{...prior,scaleUnresolved:undefined,
+        anchors:updatedPhotoAnchors(prior.anchors,found)},sources.sizes);
+    }else{
+      const result=await readPhoto({...input,text:brief});
+      if(!result.observation.overview)return dimensionQuestion(draft,'На этом виде не удалось связать указанный отрезок с границами изделия. Можно отметить его концы на фото или указать размер самого изделия.');
+      const reread=result.observation;
+      const samePhotos=sameAttachments&&s.imageSizes.length===result.sources.sizes.length&&
+        s.imageSizes.every((size,i)=>size.width===result.sources.sizes[i].width&&size.height===result.sources.sizes[i].height);
+      if(samePhotos&&prior?.overview?.framing==='full'&&prior.kind===reread.kind&&prior.overview.image===reread.overview?.image&&
+         reread.anchors?.some(mentioned)){
+        // Keep the existing geometry. A legacy card can recover an omitted body return only on the same registered bank.
+        const anchors=updatedPhotoAnchors(prior.anchors,reread.anchors);
+        perception={...prior,scaleUnresolved:reread.scaleUnresolved,anchors};
+        if(prior.kind==='cabinet'&&prior.cabinet&&reread.kind==='cabinet'&&prior.overview.pose==='front'&&
+            caseworkLayout?.blocks.length===1&&block&&!block.frontCorners&&reread.cabinet?.frontCorners?.kind==='front-to-side'&&
+            reread.cabinet.frontCorners.sides?.length!==1){
+          const {corners}=resolveObservedBodyCorners(prior,brief,s.notes,reread.cabinet.frontCorners);
+          const source=input.images[prior.overview.image-1];
+          if(source&&corners?.kind==='front-to-side'){
+            const visible:NonNullable<typeof prior.cabinet.frontCorners>={round:true,kind:'front-to-side',sides:['left','right']};
+            const recovered=await refineCaseworkCornerProfile({...caseworkLayout,blocks:[{...block,frontCorners:visible}]},
+              Buffer.from(source.data,'base64')).catch(()=>undefined);
+            const restored=recovered?.blocks[0];
+            if(restored?.frontCorners?.photoProfile&&restored.drawerPhotoDatums?.elevation){
+              caseworkLayout=recovered;
+              perception={...prior,scaleUnresolved:reread.scaleUnresolved,anchors,
+                cabinet:{...prior.cabinet,frontCorners:visible},constructionUncertainty:prior.constructionUncertainty?.filter(note=>note!==bodyReturnUnknownNote)};
+            }
+          }
+        }
+      }else perception=reread;
+      sources={...sources,sizes:result.sources.sizes};
+    }
     fresh=true;
   }
   if(!perception?.anchors?.some(mentioned) && !(fresh && perception?.anchors?.some(a=>a.span)))return dimensionQuestion(draft,
@@ -183,7 +220,7 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
   if(!fresh && input.images.length===sources.sizes.length)
     perception=await refineNamedPhotoSpans(input,perception,sources.sizes);
   let next:DimensionReviewDraft;
-  if(s.kind==='casework'&&perception.kind==='cabinet')next=prepareCaseworkDimensions(s.layout,brief,sources,perception);
+  if(s.kind==='casework'&&perception.kind==='cabinet')next=prepareCaseworkDimensions(caseworkLayout??s.layout,brief,sources,perception);
   else if(s.kind==='recipe'&&s.recipe.form!=='existing'){
     const groups=recipePhotoDimensions(s.recipe,brief,sources,perception);
     groups.push(...draft.groups.filter(g=>g.id!=='product'&&g.id!=='scale-reference'));

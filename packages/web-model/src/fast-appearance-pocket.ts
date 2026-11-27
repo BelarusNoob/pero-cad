@@ -343,7 +343,7 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
         });
       }
       block.pockets = [...(block.pockets ?? []).filter(pocket => pocket.id !== id),
-        { ...existing,id, shape: 'inset', evidence: 'visual', opening,
+        { ...existing,id, shape: 'inset', evidence: 'visual', opening, verifiedOpening: true,
           basis: 'На исходном виде различимы верхняя граница освещённого проёма и отдельный нижний откос.' }];
       verified.add(id);
     }

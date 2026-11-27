@@ -17,6 +17,7 @@ vi.mock('../src/planner.js', () => ({ planWebTurn: legacy }));
 import { designWebFurniture } from '../src/design-web-furniture.js';
 import { userBrief } from '../src/reference-context.js';
 import { compileScene } from '../src/scene.js';
+import * as facadeRefinement from '../src/fast-appearance.js';
 
 const view = { image: 1, widthMm: 640, heightMm: 780, depthMm: 380,
   bounds: { left: 10, top: 10, right: 110, bottom: 110 }, imageSize: { width: 120, height: 120 }, mmPerPixel: 6.4,
@@ -58,6 +59,25 @@ describe('Рабочий вход конструктора', () => {
     if(proposal.kind!=='clarify')throw Error(proposal.text);
     expect(proposal.text).toContain('Направление швов');
     expect(proposal.dimensionReview?.snapshot.kind).toBe('casework');
+  });
+  it('останавливает недопустимый контур из локальной разметки с понятным уточнением вместо сообщения схемы', async () => {
+    const [photo] = await images();
+    collect.mockResolvedValue({ notes: [], views: [], hints: [], roles: ['appearance'], sizes: [{ width: 120, height: 120 }] });
+    call.mockResolvedValue(validated({ kind: 'cabinet', subject: 'Шкаф', sources: [{ image: 1, role: 'appearance' }],
+      overview: { image: 1, quad: [[10, 10], [110, 10], [110, 110], [10, 110]], framing: 'full', pose: 'front' },
+      cabinet: { faces: [{ kind: 'door', bbox: [10, 10, 110, 110] }] } }));
+    const refinement = vi.spyOn(facadeRefinement, 'refineFacadeLayout').mockImplementationOnce(async raw => {
+      const broken = structuredClone(raw);
+      broken.blocks[0].bbox[2] = 1051;
+      return broken;
+    });
+    try {
+      const result = await designWebFurniture(turn('Собери шкаф по фото. Высота 600 мм, остальное оцени.', [{ ...photo, name: 'Общий вид.png' }]));
+      expect(result).toEqual({ kind: 'clarify', text:
+        'Не удалось согласовать наружные границы корпуса. Уточните его габариты или отметьте границы на общем виде.' });
+      expect(refinement).toHaveBeenCalledTimes(1);
+      expect(call).toHaveBeenCalledTimes(1);
+    } finally { refinement.mockRestore(); }
   });
   it('решает полное текстовое задание, а затем физически меняет исходный модуль локально', async () => {
     const first = await designWebFurniture(turn('Спроектируй шкаф 600 × 720 × 400 мм. Одна полка и две распашные двери.'));

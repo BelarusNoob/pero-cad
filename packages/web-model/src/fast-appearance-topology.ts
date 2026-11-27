@@ -745,6 +745,44 @@ function measuredClosedRun(faces:Face[], quantity:number, p:TopologyRaster) {
   return candidate;
 }
 
+type BankOpenings = NonNullable<ReturnType<typeof openingsAroundBank>>;
+
+/** A truncated bank can end on an interior seam. Extend only over the first
+ * open cell, with a complete run of visible joints and a separate shelf below. */
+function readExtendedBank(block:Block, leaves:Face[], sides:BankOpenings, p:TopologyRaster, requestedCount?:number) {
+  if(requestedCount!==undefined&&requestedCount<=leaves.length)return;
+  const band=union(leaves.map(face=>face.bbox)), cells=lowerOpenCells(block,band);
+  if(cells.length<1||cells.length>2||cells[0]!==sides.below)return;
+  const lower=union(cells.map(face=>face.bbox)), raw=px(band,p), opening=px(lower,p), first=px(sides.below.bbox,p);
+  const step=h(raw)/leaves.length;
+  const maximum=Math.min(raw[3]+step*1.23,first[3]-Math.max(10,step*.22),opening[3]-Math.max(35,w(raw)*.38));
+  const matches:Face[][]=[];
+  for(const end of horizontalSeams(p,raw,raw[3]+Math.max(4,step*.15),maximum)){
+    const bbox=normalized([raw[0],raw[3],raw[2],end.y],p);
+    if(block.faces.some(face=>face.kind!=='open'&&overlapArea(face.bbox,bbox)>w(bbox)*3))continue;
+    if(readShoeShelfLip(p,[opening[0],end.y,opening[2],opening[3]])===undefined)continue;
+    const region:Box=[raw[0],raw[1],raw[2],end.y];
+    const joints=openingDividers(p,region,1,Math.max(2,Math.round(h(region)/step)));
+    const n=joints.length+1;
+    if(n<=leaves.length||n>10||requestedCount!==undefined&&n!==requestedCount)continue;
+    const probe=leaves.map((face,i):Face=>i===leaves.length-1?
+      {...face,bbox:[face.bbox[0],face.bbox[1],face.bbox[2],bbox[3]]}:face);
+    const measured=measuredClosedRun(probe,n,p);
+    if(!measured||Math.abs(measured.at(-1)!.bbox[3]-bbox[3])*p.height/1000>Math.max(3,step*.13))continue;
+    const top=measured[0].bbox[1], bottom=measured.at(-1)!.bbox[3];
+    if((bottom-band[3])*p.height/1000<Math.max(4,step*.15)||top<=sides.above.bbox[1]+2||
+      bottom>=sides.below.bbox[3]-8)continue;
+    if(!matches.some(prior=>prior.length===n&&prior.every((face,i)=>Math.abs(face.bbox[3]-measured[i].bbox[3])<=3)))
+      matches.push(measured);
+  }
+  return matches.length===1?matches[0]:undefined;
+}
+
+function alignBankOpenings(sides:BankOpenings, faces:Face[]) {
+  sides.above.bbox=[sides.above.bbox[0],sides.above.bbox[1],sides.above.bbox[2],faces[0].bbox[1]];
+  sides.below.bbox=[sides.below.bbox[0],faces.at(-1)!.bbox[3],sides.below.bbox[2],sides.below.bbox[3]];
+}
+
 /** Vision may give the count of a complete row on its first individually marked member. */
 function reconcileEnumeratedFronts(block:Block,p:TopologyRaster,signedDrawers:number|undefined) {
   for(const kind of ['drawer','fixed'] as const){
@@ -771,11 +809,15 @@ function reconcileEnumeratedFronts(block:Block,p:TopologyRaster,signedDrawers:nu
 }
 
 /** A scoped change in panel count requires a unique bank and a full set of physical edges. */
-export function registerRequestedFixedBank(block:Block,faces:Face[],requestedCount:number,p:TopologyRaster) {
+export function registerRequestedFixedBank(block:Block,faces:Face[],requestedCount:number,p:TopologyRaster,brief='') {
+  if(fixedBandSize.test(brief))return;
   const found=panelBanks(faces.filter(face=>face.kind==='fixed')).flatMap(({original,leaves})=>{
-    if(leaves.length===requestedCount || original.some(hasVisibleDrawerMotion) || !openingsAroundBank(block,leaves))return [];
-    const registered=measuredClosedRun(leaves,requestedCount,p);
-    return registered?[{before:original,after:registered.map((face):Face=>({...face,kind:'fixed',pull:undefined}))}]:[];
+    const sides=openingsAroundBank(block,leaves);
+    if(leaves.length===requestedCount || original.some(hasVisibleDrawerMotion) || !sides)return [];
+    const inFrame=measuredClosedRun(leaves,requestedCount,p);
+    const registered=inFrame??readExtendedBank(block,leaves,sides,p,requestedCount);
+    return registered?[{before:original,after:registered.map((face):Face=>({...face,kind:'fixed',pull:undefined})),
+      openings:inFrame?undefined:sides}]:[];
   });
   return found.length===1?found[0]:undefined;
 }
@@ -880,6 +922,7 @@ function registerOverlappingBank(block:Block,p:TopologyRaster) {
 }
 
 const fixedBandSize=/(?:глух|неподвиж)\p{L}*\s+(?:панел|фасад|полос)\p{L}*[^.!?;\n]{0,55}\d\s*(?:мм|см|mm|cm)/iu;
+const signedFixedCount=/(?<![\p{L}\d])(?:\d+|од(?:на|ин|ну)|дв[ае]|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+(?:глух|неподвиж|фиксирован)\p{L}*\s+(?:панел|фасад|полос)|(?:глух|неподвиж|фиксирован)\p{L}*\s+(?:панел|фасад|полос)\p{L}*\s*[:=—–]\s*\d+/iu;
 
 function fitObservedFixedBands(block:Block,p:TopologyRaster,brief:string) {
   if(fixedBandSize.test(brief))return;
@@ -947,13 +990,19 @@ export function fitConnectedFixedBank(block:Block,faces:Face[],p:TopologyRaster,
 export function refineShoeBandBoundaries(layout:FastPerception,p:TopologyRaster,brief:string) {
   if(fixedBandSize.test(brief))return;
   for(const block of layout.blocks)for(const {original,leaves} of panelBanks(block.faces.filter(face=>face.kind==='fixed'))){
-    if(original.length!==leaves.length||leaves.length<2)continue;
+    if(original.length!==leaves.length||leaves.length<2||original.some(hasVisibleDrawerMotion))continue;
     const band=union(original.map(face=>face.bbox)), open=lowerOpenCells(block,band);
     if(!open.length)continue;
     const lower=union(open.map(face=>face.bbox));
-    if(layout.accessories.some(part=>part.parentId===block.id&&part.kind==='shelf'&&part.use==='shoe'&&
-      sameLane(part.bbox,lower)&&center(part.bbox)[1]>band[3]&&center(part.bbox)[1]<lower[3]))
-      fitConnectedFixedBank(block,original,p);
+    if(!layout.accessories.some(part=>part.parentId===block.id&&part.kind==='shelf'&&part.use==='shoe'&&
+      sameLane(part.bbox,lower)&&center(part.bbox)[1]>band[3]&&center(part.bbox)[1]<lower[3]))continue;
+    const sides=openingsAroundBank(block,leaves);
+    const expanded=sides&&!signedFixedCount.test(brief)?readExtendedBank(block,leaves,sides,p):undefined;
+    if(expanded&&sides){
+      alignBankOpenings(sides,expanded);
+      const first=block.faces.find(face=>original.includes(face));
+      block.faces=block.faces.flatMap(face=>face===first?expanded:original.includes(face)?[]:[face]);
+    }else fitConnectedFixedBank(block,original,p);
   }
 }
 
@@ -1027,6 +1076,7 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
   const movingDrawers=[brief,...cards.flatMap(note=>[...note.requirements,...note.layout])].flatMap(line=>line.split(/[;.!?\n]+/u))
     .some(line=>/ящик|направляющ|\b(?:drawer|runner)\b/iu.test(line)&&!/без\s+(?:ящик|направляющ)|не\s+(?:нужн|установ|став|дела)\p{L}*\s+(?:ящик|направляющ)/iu.test(line));
   const fill=written+'\n'+brief;
+  const fixedSizeSpecified=fixedBandSize.test(fill), fixedCountSpecified=signedFixedCount.test(fill);
   const shoeForbidden=/(?:без|не\s+(?:став|добав|дела|нуж)\p{L}*)\s+(?:обувн\p{L}*\s+полк|полк\p{L}*\s+для\s+обув)|\b(?:no|without)\s+(?:a\s+)?shoe\s+shelf\b/iu.test(brief);
   const severalShoeShelves=/(?<![\p{L}\d])(?:[2-9]\d*|1\d+|две|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+(?:обувн\p{L}*\s+пол(?:к|ок)|пол(?:ок|к\p{L}*)\s+для\s+обув)/iu.test(fill);
   const documented=!shoeForbidden&&[brief,...cards.map(card=>card.requirements.join('\n'))].some(text=>
@@ -1062,7 +1112,12 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
       if(!original.some(face=>face.kind==='drawer')||original.some(hasVisibleDrawerMotion))continue;
       const sides=openingsAroundBank(block,leaves);
       if(!sides||!documented&&!shoeMarker(sides.below.bbox))continue;
-      const measured=fitDecorativePanels(structuredClone(leaves),p,block.bbox);
+      let measured:Face[]|undefined;
+      if(!fixedSizeSpecified){
+        const candidate=structuredClone(leaves);
+        if(!fixedCountSpecified)measured=readExtendedBank(block,leaves,sides,p)??fitDecorativePanels(candidate,p,block.bbox);
+        else if(fitFixedBand(candidate,p))measured=candidate;
+      }
       const fitted=measured&&measured[0].bbox[1]>sides.above.bbox[1]+2&&measured.at(-1)!.bbox[3]<sides.below.bbox[3]-2?measured:undefined;
       // Motion is a design assumption when the specification describes the open bays and the view shows connected bands.
       // Refining every seam is an optional geometric improvement, independent of that decision.

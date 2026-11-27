@@ -1,0 +1,262 @@
+import sharp from 'sharp';
+import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
+import { designWebFurniture } from '../src/design-web-furniture.js';
+import { refineFacadeLayout } from '../src/fast-appearance.js';
+import { compileFastCasework } from '../src/fast-casework.js';
+import type { FastSources } from '../src/fast-sources.js';
+import {
+  materializeMeasuredCaseworkPhoto, measuredCaseworkPhotoRequest, planMeasuredCaseworkPhoto,
+} from '../src/measured-casework-photo-facts.js';
+import type { WebTurnInput } from '../src/planner.js';
+import { withProviderReceipts, type ProviderCallReceipt } from '../src/provider-receipt.js';
+import { compileScene } from '../src/scene.js';
+
+const collect = vi.hoisted(() => vi.fn());
+vi.mock('../src/fast-sources.js', async original => ({
+  ...await original<typeof import('../src/fast-sources.js')>(), collectFastSources: collect,
+}));
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+
+const size = { width: 760, height: 520 };
+const context = { session: 'measured-appearance-test', deadline: Infinity };
+const reply = (value: unknown) => ({ role: 'assistant' as const, content: JSON.stringify(value) });
+const box = (x: number, y: number, w: number, h: number, fill: string) =>
+  `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}"/>`;
+
+function picture(joint: boolean, handle = false) {
+  const parts = [box(0, 0, 760, 520, '#e4ddd3'), box(76, 125, 186, 300, '#977751'),
+    box(76, 395, 186, 30, '#564332'), box(380, 65, 246, 360, '#ae8559'),
+    box(380, 395, 246, 30, '#58483b'), box(380, 122, 246, 2, '#2f2116')];
+  if (joint) parts.push(box(380, 124, 123, 271, '#807d73'), box(502, 65, 2, 330, '#4c351f'));
+  if (handle) parts.push(box(496, 275, 4, 108, '#3b3029'));
+  return sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="760" height="520">${parts.join('')}</svg>`)).jpeg().toBuffer();
+}
+
+function makeSources(): FastSources {
+  const drawing = (widthMm: number, heightMm: number, left: number, columns: number, tier?: number): FastSources['views'][number] => ({
+    image: 1, widthMm, heightMm, depthMm: 420, plinthMm: 100, bounds: { left, right: left + widthMm / 4,
+      top: 100, bottom: 100 + heightMm / 4 }, imageSize: size, mmPerPixel: 4, measurements: [], unresolved: [],
+    profile: { steps: [{ from: 0, to: 1, height: 1 }] },
+    shells: [{ leftMm: 0, rightMm: widthMm, widthMm, topMm: heightMm }],
+    columns: Array.from({ length: columns }, (_, i) => {
+      const leftMm = i * widthMm / columns + (i === 0 ? 16 : 8);
+      const rightMm = (i + 1) * widthMm / columns - (i === columns - 1 ? 16 : 8);
+      return { leftMm, rightMm, topMm: heightMm, bottomMm: 100, clearWidthMm: rightMm - leftMm, clearWidthSource: 'label',
+        shelfLevelsMm: [], shelves: [] };
+    }),
+    ...(tier && { topBox: { heightMm: tier, bottomMm: heightMm - tier } }),
+  });
+  return { notes: [{ image: 3, role: 'specification', subject: 'Материалы и конструкция', transcribed: true,
+    requirements: ['Корпус: ЛДСП Белый 16 мм.', 'Фасад: ЛДСП Белый 16 мм.', 'Внутреннее наполнение: 2 внутренние полки.',
+      '1 зеркальная дверь.'], layout: [], measured: [], uncertainty: [] }],
+    roles: ['layout', 'appearance', 'specification'], sizes: [size, size, size], hints: [],
+    views: [drawing(820, 1200, 25, 2, 200), drawing(620, 1000, 410, 1)] };
+}
+
+let source: Buffer;
+let concealedJoint: Buffer;
+beforeAll(async () => { [source, concealedJoint] = await Promise.all([picture(true), picture(false)]); });
+const input = (): WebTurnInput => ({ text: 'Повтори два корпуса с чертежа по визуализации и карточке.',
+  images: ['Чертёж', 'Визуализация', 'Техкарта'].map(name => ({ name, data: source.toString('base64'), mimeType: 'image/jpeg' })), current: null, history: [] });
+
+const facts = () => ({ units: [
+  { unit: 'u1', frame: [['380.1', 65], [626, 425]], basis: { support: 'plinth' },
+    roles: [{ slots: ['c1m'], kind: 'mirror' }, ['c2m', 'door'], [['c1u', 'c2u'], 'door']],
+    pulls: [{ slot: 'c1m', kind: 'edge', bbox: [485, 275, 490, 382], sameFinish: false }] },
+  { unit: 'u2', frame: [76, 125, 262, 425], roles: [{ slots: ['c1m'], kind: 'door' }] },
+] });
+
+function steppedCase(reverse: boolean, level = false, drawersOnly = false) {
+  const src = makeSources(), imageSize = { width: 900, height: 540 };
+  src.sizes = [imageSize, imageSize, imageSize];
+  const board = src.views[0];
+  const byPosition = reverse ? [{ width: 450, top: 700, divisions: [430] }, { width: 330, top: level ? 700 : 400, divisions: [] }] :
+    [{ width: 330, top: level ? 700 : 400, divisions: [] }, { width: 450, top: 700, divisions: [430] }];
+  const rows = [{ width: 420, top: 1200, divisions: [] }, ...byPosition];
+  let x = 0;
+  board.widthMm = 1200;
+  board.topBox = undefined;
+  board.shells = rows.map(row => ({ leftMm: x, rightMm: x += row.width, widthMm: row.width, topMm: row.top }));
+  board.columns = board.shells.map((part, i) => ({ leftMm: part.leftMm + 16, rightMm: part.rightMm - 16, clearWidthMm: part.widthMm - 32,
+    bottomMm: 100, topMm: part.topMm, clearWidthSource: 'label', shelves: rows[i].divisions.map(toMm => ({ toMm, levelMm: toMm - 16, confirmed: true })),
+    shelfLevelsMm: rows[i].divisions.map(level => level - 16) }));
+  src.notes[0].requirements.push(drawersOnly ? '3 выдвижных ящика. 0 откидных секций.' : '1 выдвижной ящик и 2 откидные секции.',
+    'Фурнитура: BLUM. Открывание нажатием у ящиков и откидных секций.');
+  const pictureParts = [box(0, 0, 900, 540, '#e4ddd3'), box(570, 130, 186, 300, '#8c8982'), box(570, 400, 186, 30, '#564332')];
+  for (const [i, part] of board.shells.entries()) {
+    const left = 60 + part.leftMm * .3, width = part.widthMm * .3, top = 430 - part.topMm * .3;
+    pictureParts.push(box(left, top, width, 430 - top, i % 2 ? '#977751' : '#ae8559'), box(left, 400, width, 30, '#564332'));
+    for (const seam of rows[i].divisions) pictureParts.push(box(left, 430 - seam * .3, width, 2, '#33271a'));
+  }
+  const benchSlot = reverse ? 'c3l1' : 'c2l1', stackSlots = reverse ? ['c2l1', 'c2l2'] : ['c3l1', 'c3l2'];
+  const reading = { units: [{ unit: 'u1', frame: [60, 70, 420, 430], roles: [{ slots: ['c1m'], kind: 'door' },
+    { slots: [benchSlot], kind: 'drawer' }, { slots: stackSlots, kind: 'drawer' }] },
+  { unit: 'u2', frame: [570, 130, 756, 430], roles: [{ slots: ['c1m'], kind: 'mirror' }] }] };
+  return { src, reading, photo: sharp(Buffer.from(`<svg xmlns="http://www.w3.org/2000/svg" width="900" height="540">${pictureParts.join('')}</svg>`))
+    .jpeg().toBuffer() };
+}
+
+describe('Привязка измеренной сетки к фотографии корпусов', () => {
+  it('сохраняет подписанные оси при обратной расстановке, разворачивает группу створок и сохраняет владельца ручки', async () => {
+    const request = input();
+    const plan = planMeasuredCaseworkPhoto(request, makeSources())!;
+    expect(plan?.units.map(unit => unit.slots.length)).toEqual([4, 1]);
+    const call = measuredCaseworkPhotoRequest(request, plan, context);
+    const parts = call.messages[1].content;
+    if (!Array.isArray(parts) || parts[0].type !== 'text') throw Error('Expected original photo message');
+    expect(parts.filter(part => part.type === 'image_url')).toHaveLength(1);
+    expect(JSON.parse(parts[0].text)).toMatchObject({ image: 2, units: [{ id: 'u1', W: 820, H: 1200 }, { id: 'u2', W: 620, H: 1000 }] });
+    expect(call.outputValidator?.validate(reply(facts()))).toBe(true);
+    const observed = await materializeMeasuredCaseworkPhoto(plan, reply(facts()), source);
+    expect(observed?.views.map(view => view.widthMm)).toEqual([620, 820]);
+    expect(observed?.layout.blocks).toMatchObject([{ id: 'u2', dimensions: { widthMm: 620, heightMm: 1000, depthMm: 420 } },
+      { id: 'u1', dimensions: { widthMm: 820, heightMm: 1200, depthMm: 420, plinthMm: 100, topTierMm: 200 },
+        faces: [{ kind: 'mirror', pull: { kind: 'edge' } }, { kind: 'door' }, { kind: 'door' }, { kind: 'door' }] }]);
+    expect(observed?.layout.blocks.flatMap(unit => unit.faces.filter(face => face.pull))).toHaveLength(1);
+    expect(observed?.layout.blocks[1].faces[0].pull?.sameFinish).toBeUndefined();
+    expect(observed?.layout.blocks[1].faces[0].bbox[1]).toBeLessThan(245);
+  });
+
+  it('оставляет обычное распознавание при неподтверждённом шве, конфликте ролей или попытке внести другой размер', async () => {
+    const request = input(), plan = planMeasuredCaseworkPhoto(request, makeSources())!;
+    const call = measuredCaseworkPhotoRequest(request, plan, context);
+    expect(await materializeMeasuredCaseworkPhoto(plan, reply(facts()), concealedJoint)).toBeUndefined();
+    const wrongRole = facts();
+    wrongRole.units[0].roles[0] = { slots: ['c1m'], kind: 'door' };
+    expect(call.outputValidator?.validate(reply(wrongRole))).toBe(false);
+    const dimensions = facts();
+    Object.assign(dimensions.units[0], { dimensions: { widthMm: 510 } });
+    expect(() => call.outputValidator?.validate(reply(dimensions))).toThrow();
+    const duplicate = facts();
+    duplicate.units[0].roles.push(['c1m', 'door']);
+    expect(call.outputValidator?.validate(reply(duplicate))).toBe(false);
+    const unresolved = reply({ status: 'unresolved' });
+    expect(call.outputValidator?.validate(unresolved)).toBe(true);
+    expect(call.outputValidator?.validate({ role: 'assistant', content: '```json\n' + JSON.stringify(facts()) + '\n```' })).toBe(true);
+    expect(() => call.outputValidator?.validate({ role: 'assistant', content: '{}\n' + JSON.stringify(facts()) })).toThrow();
+    expect(await materializeMeasuredCaseworkPhoto(plan, unresolved, source)).toBeUndefined();
+  });
+
+  it('ограничивает сокращённое чтение полностью заданными отдельными корпусами на одном листе', () => {
+    const request = input();
+    const partial = makeSources();
+    partial.views[0].depthMm = undefined;
+    expect(planMeasuredCaseworkPhoto(request, partial)).toBeUndefined();
+    const missing = makeSources();
+    missing.notes[0].needsOriginal = true;
+    expect(planMeasuredCaseworkPhoto(request, missing)).toBeUndefined();
+    const conflicting = makeSources();
+    conflicting.notes[0].requirements.push('Левый блок — 850 × 1200 × 420 мм.');
+    expect(planMeasuredCaseworkPhoto(request, conflicting)).toBeUndefined();
+    expect(planMeasuredCaseworkPhoto({ ...request, text: request.text + ' Сделай скрытую подсветку.' }, makeSources())).toBeUndefined();
+    expect(planMeasuredCaseworkPhoto({ ...request, modelId: 'opencode/free' }, makeSources())).toBeUndefined();
+    expect(planMeasuredCaseworkPhoto({ ...request, dimensionReview: { action: 'prepare' } }, makeSources())).toBeUndefined();
+  });
+
+  it.each([false, true])('назначает подписанные механизмы разным измеренным пролётам при перестановке (%s)', async reverse => {
+    const { src, reading, photo } = steppedCase(reverse);
+    const plan = planMeasuredCaseworkPhoto(input(), src)!;
+    expect(plan.schedule).toMatchObject({ drawers: 1, flaps: 2 });
+    const observed = await materializeMeasuredCaseworkPhoto(plan, reply(reading), await photo);
+    const closures = observed?.layout.blocks[0].faces.filter(face => face.kind === 'drawer' || face.kind === 'flap');
+    expect(closures?.map(face => face.kind)).toEqual(['drawer', 'flap', 'flap']);
+    const [drawer, flap] = closures!;
+    expect(reverse ? drawer.bbox[0] > flap.bbox[0] : drawer.bbox[0] < flap.bbox[0]).toBe(true);
+  });
+
+  it('сохраняет настоящие ящики и оставляет неоднозначное распределение прежней ветке', async () => {
+    const explicit = steppedCase(false, false, true);
+    const plan = planMeasuredCaseworkPhoto(input(), explicit.src)!;
+    expect(plan.schedule).toMatchObject({ drawers: 3, flaps: 0 });
+    const observed = await materializeMeasuredCaseworkPhoto(plan, reply(explicit.reading), await explicit.photo);
+    expect(observed?.layout.blocks[0].faces.filter(face => face.kind === 'drawer')).toHaveLength(3);
+    const ambiguous = steppedCase(false, true);
+    const uncertain = planMeasuredCaseworkPhoto(input(), ambiguous.src)!;
+    expect(measuredCaseworkPhotoRequest(input(), uncertain, context).outputValidator?.validate(reply(ambiguous.reading))).toBe(false);
+    const addressed = { ...input(), text: 'Два корпуса. Выдвижной ящик в правой секции.' };
+    expect(planMeasuredCaseworkPhoto(addressed, steppedCase(false).src)).toBeUndefined();
+  });
+
+  it('при сборке оставляет два настоящих ящика вместе и отдельной откидную секцию', async () => {
+    const { src, reading, photo } = steppedCase(false);
+    const requirements = src.notes[0].requirements;
+    requirements[requirements.length - 2] = '2 выдвижных ящика и 1 откидная секция.';
+    reading.units[0].roles[1].kind = 'flap';
+    const request = input(), bytes = await photo;
+    const plan = planMeasuredCaseworkPhoto(request, src)!;
+    const observed = await materializeMeasuredCaseworkPhoto(plan, reply(reading), bytes);
+    expect(observed).toBeDefined();
+    const layout = await refineFacadeLayout(observed!.layout, bytes, observed!.views, src.notes, request.text);
+    const { spec } = compileFastCasework({ layout, views: observed!.views, notes: src.notes, brief: request.text, closurePlacement: 'measured-slots' });
+    const scene = compileScene(spec);
+    const motions = scene.motions ?? [];
+    const flap = motions.find(motion => motion.tracks.some(track => track.type === 'hinge' && Math.abs(track.axis[1]) < .001));
+    const drawers = motions.filter(motion => motion.kind === 'drawer');
+    const fronts = (motion: NonNullable<typeof flap>) => scene.panels.filter(panel => panel.role === 'front' &&
+      motion.tracks.some(track => track.partIds.includes(panel.id)));
+    expect(drawers).toHaveLength(2);
+    expect(flap && fronts(flap)[0]?.max[0]).toBeLessThan(Math.min(...drawers.flatMap(motion => fronts(motion).map(panel => panel.min[0]))));
+  });
+
+  it('восстанавливает оптически видимую ручку у пограничного шва только на её собственной створке', async () => {
+    const request = input(), plan = planMeasuredCaseworkPhoto(request, makeSources())!;
+    const reading = facts();
+    reading.units[0].pulls![0].bbox = [496, 275, 507, 382];
+    const observed = await materializeMeasuredCaseworkPhoto(plan, reply(reading), await picture(true, true));
+    const leaf = observed?.layout.blocks[1].faces.find(face => face.kind === 'mirror');
+    expect(leaf?.pull?.bbox).toBeDefined();
+    expect(leaf!.pull!.bbox![2]).toBeLessThanOrEqual(leaf!.bbox[2]);
+    expect(await materializeMeasuredCaseworkPhoto(plan, reply(reading), source)).toBeUndefined();
+  });
+});
+
+it.each(['measured', 'occluded'] as const)('публикует через обычный вход после проверки сетки (%s)', async mode => {
+  const request = input(), local = makeSources();
+  request.text = 'Собери два шкафа с чертежа как на общем виде. Материалы на второй картинке.';
+  const photo = mode === 'measured' ? source : concealedJoint;
+  request.images = [photo, source, source].map((bytes, index) => ({ mimeType: 'image/jpeg', source: 'current',
+    data: bytes.toString('base64'), name: 'Источник ' + (index + 1) }));
+  local.roles = ['appearance', 'specification', 'layout'];
+  local.views = local.views.map((view, i) => {
+    const shift = mode === 'occluded' ? (i ? -385 : 385) : 0;
+    return { ...view, image: 3, bounds: { ...view.bounds, left: view.bounds.left + shift, right: view.bounds.right + shift } };
+  });
+  if (mode === 'occluded') local.views.reverse();
+  local.notes = local.notes.map(note => ({ ...note, image: 2 }));
+  collect.mockResolvedValue(local);
+  vi.stubEnv('OPENCODE_GO_API_KEY', 'offline-fixture');
+  vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', 'max');
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (_url: unknown, init: RequestInit) => {
+    const request = JSON.parse(String(init.body));
+    expect(request.reasoning_effort).toBe('max');
+    const prompt = JSON.parse(request.messages[1].content[0].text);
+    const compact = Array.isArray(prompt.units);
+    requests.push(compact ? 'compact' : 'ordinary');
+    if (compact) expect(prompt.image).toBe(1);
+    const reading = facts();
+    if (mode === 'occluded') for (const unit of reading.units) unit.unit = unit.unit === 'u1' ? 'u2' : 'u1';
+    const answer = compact ? reading : { visualImage: 1, blocks: [
+      { id: 'measured-r', kind: 'cabinet', bbox: [380, 65, 626, 425], faces: [
+        { kind: 'mirror', bbox: [380, 124, 503, 395], pull: { kind: 'edge', bbox: [485, 275, 490, 382] } },
+        { kind: 'door', bbox: [503, 124, 626, 395] }, { kind: 'door', bbox: [380, 65, 626, 124], count: 2, repeat: 'x' },
+      ] },
+      { id: 'measured-l', kind: 'cabinet', bbox: [76, 125, 262, 425], faces: [{ kind: 'door', bbox: [76, 125, 262, 395] }] },
+    ], accessories: [] };
+    return Response.json({ model: 'glm-5.3-flash', choices: [{ finish_reason: 'stop', message: reply(answer) }] });
+  }));
+  const receipts = new Map<string, ProviderCallReceipt>();
+  const built = await withProviderReceipts(async receipt => { receipts.set(receipt.id, receipt); }, () => designWebFurniture(request));
+  expect(requests).toEqual(mode === 'measured' ? ['compact'] : ['compact', 'ordinary']);
+  expect([...receipts.values()].map(receipt => [receipt.status, receipt.operation])).toEqual(mode === 'measured' ?
+    [['completed', 'furniture_confirm_measured_facades']] :
+    [['completed', 'furniture_confirm_measured_facades'], ['completed', 'furniture_perceive_casework']]);
+  expect(built.kind, built.text).toBe('propose');
+  if (built.kind !== 'propose') return;
+  expect(built.caseworkSource?.layout.visualImage).toBe(1);
+  expect(built.caseworkSource?.layout.blocks.map(block => block.dimensions)).toMatchObject([
+    { widthMm: 620, heightMm: 1000, sourceImage: 3 }, { widthMm: 820, heightMm: 1200, sourceImage: 3 },
+  ]);
+  if (mode === 'measured') expect(built.caseworkSource?.views.map(view => view.widthMm)).toEqual([620, 820]);
+  expect(local.views.map(view => view.widthMm)).toEqual(mode === 'measured' ? [820, 620] : [620, 820]);
+});

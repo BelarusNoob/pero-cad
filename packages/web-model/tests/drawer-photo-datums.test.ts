@@ -1,10 +1,13 @@
+import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { emptyDimensionSources, prepareCaseworkDimensions } from '../src/dimension-casework.js';
 import { locateRearGripRows, measureDrawerPhotoDatums } from '../src/drawer-photo-datums.js';
-import { applyRasterCornerProfiles } from '../src/fast-appearance-corners.js';
+import { applyRasterCornerProfiles, verifyPhotographedDrawerBank } from '../src/fast-appearance-corners.js';
 import { compileFastCasework } from '../src/fast-casework.js';
 import { fastPerceptionSchema, type FastPerception } from '../src/fast-perception.js';
+import { asCaseworkPhotoObservation, perceivePhotoDimensions, readPhotoDimensions } from '../src/photo-dimension-perception.js';
 import type { PhotoDimensionPerception } from '../src/photo-dimension-perception.js';
+import { readPhotoScaleReference } from '../src/photo-reference-scale-review.js';
 import { compileScene } from '../src/scene.js';
 
 function image(lines: readonly number[]) {
@@ -16,7 +19,89 @@ function image(lines: readonly number[]) {
   return { width, height, data };
 }
 
+function rawDrawerBank(corners: unknown, mounting: unknown = { support: 'floor' }) {
+  return { kind: 'cabinet', subject: 'Комод', sources: [{ image: 1, role: 'appearance' }],
+    overview: { image: 1, pose: 'front', framing: 'full', quad: [[91,57],[412,57],[412,455],[91,455]] },
+    cabinet: { frontCorners: corners, mounting, faces: [76,154,254,351].map((top,index,edges)=>({
+      kind: 'drawer', bbox: [112,top,391,(edges[index+1]??455)-2],
+    })) } };
+}
+
+const photographSize={width:500,height:540};
+const cameraAnswer=(value:unknown)=>({role:'assistant',content:JSON.stringify(value)});
+const rounded=(sides:unknown='both',evidence:unknown='Лицо неподвижной обвязки плавно переходит в боковины.')=>
+  ({round:true,kind:'front-to-side',sides,evidence});
+
+async function roundedBankImage(framed:boolean) {
+  const raster=image([76,154,254,351]);
+  if(framed)for(let y=57;y<456;y++)for(const x of [112,113,390,391])
+    raster.data.set([42,31,21],3*(y*raster.width+x));
+  return sharp(raster.data,{raw:{width:raster.width,height:raster.height,channels:3}}).png().toBuffer();
+}
+
 describe('Передние межфасадные проёмы по исходному фото', () => {
+  it('сохраняет подтверждаемый поворот при скалярном обозначении сторон и свободном описании',()=>{
+    const read=(corners:unknown)=>{
+      const photo=readPhotoDimensions(cameraAnswer(rawDrawerBank(corners)),[photographSize],'json');
+      if(photo.kind!=='cabinet')throw Error('Нужен исходный банк ящиков.');
+      return photo.cabinet?.frontCorners;
+    };
+    expect(read(rounded())).toMatchObject({kind:'front-to-side',sides:['left','right'],
+      basis:'Лицо неподвижной обвязки плавно переходит в боковины.'});
+    expect(read(rounded()).evidence).toBeUndefined();
+    expect(read(rounded('right','visual'))).toMatchObject({sides:['right'],evidence:'visual'});
+    expect(read(rounded('right','visual')).basis).toBeUndefined();
+    expect(read(rounded(['not a side','left'])).sides).toEqual(['left']);
+  });
+
+  it('подтверждает все захваты и две неподвижные границы исходными пикселями перед пропуском дочитывания',async()=>{
+    const photo=readPhotoDimensions(cameraAnswer(rawDrawerBank(rounded())),[photographSize],'json');
+    const layout=asCaseworkPhotoObservation(photo,[photographSize])!;
+    const covered=await roundedBankImage(true);
+    const actual=await verifyPhotographedDrawerBank(layout,covered,'',[]);
+    expect(actual?.drawerPhotoDatums?.aboveBottomPx).toHaveLength(4);
+    expect(actual?.frontCorners?.photoProfile?.columns).toHaveLength(4);
+    expect(actual?.faces.every(face=>face.pull?.milling==='edge-open'&&face.pull.openEdge==='top')).toBe(true);
+    const flat=await roundedBankImage(false);
+    expect(await verifyPhotographedDrawerBank(layout,flat,'',[])).toBeUndefined();
+    expect(await verifyPhotographedDrawerBank(layout,covered,'Ящики открываются от нажатия.',[])).toBeUndefined();
+  });
+
+  it('сужает чтение до нового ориентира и игнорирует предложенные изменения корпуса',async()=>{
+    const p=readPhotoDimensions(cameraAnswer(rawDrawerBank(rounded())),[photographSize],'json');
+    if(p.kind!=='cabinet')throw Error('Нужна сохранённая разметка.');
+    const raster=await roundedBankImage(true);
+    const input={text:'Кувшин на комоде — 26 см в высоту, это ориентир масштаба.',current:null,history:[],
+      images:[{source:'project' as const,name:'drawer.png',mimeType:'image/png',data:raster.toString('base64')}]};
+    const item={kind:'other',image:1,label:'Кувшин',plane:'parallel-offset',relation:'on-product',
+      basis:'Кувшин в верхней области с опорой на крышку.',quad:[[134,12],[171,12],[171,56],[134,56]],
+      span:{axis:'height',from:[150,12],to:[150,56],valueMm:260,source:'user',quote:'26 см в высоту',projection:'front-parallel'}};
+    const operations:string[]=[];
+    const proposed=cameraAnswer({anchors:[item,{...item,label:'Комод',relation:'unrelated'}],cabinet:{faces:[{kind:'door'}]}});
+    const result=await readPhotoScaleReference(input,p,photographSize,{session:'reference',deadline:Infinity,call:async request=>{
+      operations.push(request.outputValidator!.operation);
+      expect(request.outputValidator!.validate(proposed)).toBe(true);
+      return proposed;
+    }});
+    expect(operations).toEqual(['furniture_locate_photo_scale_reference']);
+    expect(result.map(anchor=>[anchor.label,anchor.span?.valueMm])).toEqual([['Кувшин',260]]);
+    expect(p.cabinet?.faces.map(face=>face.kind)).toEqual(['drawer','drawer','drawer','drawer']);
+  });
+
+  it('сохраняет дочитывание, когда кроме линии захватов не подтверждена опора',async()=>{
+    const raster=await roundedBankImage(true);
+    const input={text:'Комод по фотографии.',current:null,history:[],images:[{mimeType:'image/png',data:raster.toString('base64')}]};
+    const first=rawDrawerBank(rounded(),{support:'unknown'}), operations:string[]=[];
+    await perceivePhotoDimensions(input,{session:'mount',deadline:Infinity,call:async request=>{
+      const operation=request.forceTool??request.outputValidator!.operation;
+      operations.push(operation);
+      if(operations.length===1)return cameraAnswer(first);
+      return {role:'assistant',tool_calls:[{id:'mount',type:'function',function:{name:operation,
+        arguments:JSON.stringify({cabinet:{mounting:{support:'floor'}}})}}]};
+    }},{imageSizes:[photographSize],constructionDetails:[]});
+    expect(operations).toEqual(['furniture_perceive_photo_dimensions','furniture_perceive_photo_dimensions']);
+  });
+
   it('находит все совместимые тёмные горизонтали, отклоняет лишнюю или недостающую', () => {
     const frame = [88, 53, 415, 452] as const, limbs = [91, 112, 390, 411] as const;
     const read = (lines: number[]) => measureDrawerPhotoDatums(image(lines), [...frame], [...limbs], 4);

@@ -13,6 +13,7 @@ import { cropPhotoScale } from '../src/photo-dimension-crop.js';
 import type { WebTurnInput } from '../src/planner.js';
 import type { SourceNote } from '../src/reference-context.js';
 import { compileScene } from '../src/scene.js';
+import { fastPerceptionSchema } from '../src/fast-perception.js';
 import { compileSlatPartition, partitionLayoutIssue, proposeSlatPartitionDimensions } from '../src/slat-partition.js';
 import { answerDimensionReview } from '../src/dimension-review.js';
 import { modelError } from '../src/spec.js';
@@ -46,9 +47,10 @@ function confirmed(): DimensionGroup[] {
 const card = (requirements: string[]): SourceNote => ({ image: 3, role: 'specification', subject: 'Карточка',
   requirements, layout: [], measured: [], uncertainty: [], transcribed: true });
 
-async function repeatedCloseup(withRails = true,withBeads=true,count=9) {
+async function repeatedCloseup(withRails = true,withBeads=true,count=9,profiled=false) {
   const width=count*50+30;
-  const planks = withRails ? Array.from({ length: count }, (_, i) =>
+  const planks = withRails ? Array.from({ length: count }, (_, i) => profiled?
+    `<rect x="${15+i*50}" y="22" width="29" height="778" fill="#554438"/><rect x="${27+i*50}" y="22" width="3" height="778" fill="#18120b"/><rect x="${30+i*50}" y="22" width="14" height="778" fill="#b59473"/>`:
     `<rect x="${22 + i * 50}" y="22" width="16" height="778" fill="#765848"/>`).join('') : '';
   const disks = (withBeads?[55,205,355]:[]).flatMap(x => Array.from({ length: 24 }, (_, i) => {
     const lamp = i === 4 || i === 14;
@@ -71,16 +73,17 @@ function repeatedHint(pitch: number, count: number, crop = square(0, 0, 480, 820
 
 describe('Фото и ориентиры согласования размеров', () => {
   it('регистрирует полный повтор на пикселях до разметки, а блики и рейки без рельефа оставляет общему чтению',async()=>{
-    const [detail,highlights,plain]=await Promise.all([repeatedCloseup(true,true,10),repeatedCloseup(false),repeatedCloseup(true,false)]);
+    const [detail,highlights,plain]=await Promise.all([repeatedCloseup(true,true,10,true),repeatedCloseup(false),repeatedCloseup(true,false)]);
     const measured=await measurePartitionDetail(detail,4);
     expect(measured?.pattern).toMatchObject({image:4,visibleSlats:10,visibleBeadColumns:3,visibleBeads:[24,24,24]});
+    expect(measured?.woodColor).toBe('#b59473');
     expect(await measurePartitionDetail(highlights,4)).toBeUndefined();
     expect(await measurePartitionDetail(plain,4)).toBeUndefined();
   });
 
   it('доверяет измеренному орнаменту только с подтверждением общего вида и сохраняет любой названный ориентир для независимого чтения',async()=>{
     const overview=await sharp({create:{width:760,height:940,channels:3,background:'#d0c9bd'}}).png().toBuffer();
-    const close=await repeatedCloseup(), note=card(['Реечная перегородка в комнате','Корпус: шпон.']);
+    const close=await repeatedCloseup(true,true,9,true), note=card(['Реечная перегородка в комнате','Корпус: шпон.']);
     const input=photoInput('Перегородка по фото и техкарте.');
     input.images=[overview,close,overview].map((bytes,i)=>({name:'Фото '+(i+1),source:'current',mimeType:'image/png',data:bytes.toString('base64')}));
     const src={notes:[note],roles:['appearance','detail','specification'] as (SourceNote['role']|undefined)[],views:[],
@@ -100,11 +103,20 @@ describe('Фото и ориентиры согласования размеро
     const match={status:'match',overview:{image:1,quad:square(40,35,270,760),framing:'bottom-obscured',pose:'front'},
       mounting:'floor-ceiling',tone:'dark',wood:'Тёмный шпон с тонировкой под образец',color:'по образцу',scale:'unresolved',
       sources:[{image:2,role:'detail-closeup'},{image:3,role:'spec-card'}]};
-    const matched=await observeMeasuredPartition(input,src,{...ctx,call:async request=>{
+    const identified={...ctx,call:vi.fn<StepContext['call']>(async request=>{
       const message={role:'assistant' as const,content:JSON.stringify(match)};expect(request.outputValidator?.validate(message)).toBe(true);return message;
-    }});
-    expect(matched).toMatchObject({kind:'partition',sceneScaleReviewed:true,scaleUnresolved:true,partition:{
-      finish:{tone:'dark',description:match.wood},pixelPattern:{visibleSlats:9,visibleBeadColumns:3,widthEvidence:'fragment'}}});
+    })};
+    expect(await observeMeasuredPartition(input,src,identified)).toBeUndefined(); // The unrelated overview has no matching pattern.
+    expect(JSON.stringify(identified.call.mock.calls[0][0].messages).match(/"type":"image_url"/g)).toHaveLength(1);
+    const fourth={...input,images:[...input.images,input.images[0]]};
+    const multi={...ctx,call:vi.fn<StepContext['call']>(async request=>{
+      const message={role:'assistant' as const,content:JSON.stringify({...match,sources:[...match.sources,{image:4,role:'appearance'}]})};
+      expect(request.outputValidator?.validate(message)).toBe(true);return message;
+    })};
+    const partial=await observeMeasuredPartition(fourth,{...src,roles:[...src.roles,'appearance'],sizes:[...src.sizes,src.sizes[0]]},multi);
+    expect(partial).toMatchObject({kind:'partition',sceneScaleReviewed:true,scaleUnresolved:true,partition:{
+      finish:{tone:'dark',description:match.wood,color:'#b59473'},pixelPattern:{visibleSlats:9,visibleBeadColumns:3,widthEvidence:'fragment'}}});
+    expect(JSON.stringify(multi.call.mock.calls[0][0].messages).match(/"type":"image_url"/g)).toHaveLength(4);
   });
 
   it('повтор общими словами использует осмотр общего вида, а новый ориентир или новый кадр требует распознавания',async()=>{
@@ -297,6 +309,32 @@ describe('Фото и ориентиры согласования размеро
       cabinet: { faces: [{ kind: 'door' as const, bbox: [100, 120, 400, 720] as [number, number, number, number], count: 2,
         repeat: 'x' as const }] } };
     expect(asCaseworkPhotoObservation(p, sizes)?.blocks[0]).toMatchObject({ bbox: [100, 100, 400, 600], faces: [{ count: 2, repeat: 'x' }] });
+  });
+
+  it('переносит длинные пояснения целиком без потери видимых деталей, отделки и числовых сведений', () => {
+    const detail = 'Верхняя граница видна на общем плане и при отдельном увеличении снимка. ' +
+      'Слева поверхность частично перекрыта соседним предметом, виден только узкий зазор. ' +
+      'За полосой может быть открытый отсек или панель, глубина по фото не читается.';
+    const finish = 'Поверхность матовая. ' + 'Фактура различима в боковом свете. '.repeat(4) + 'На карточке указан EGGER U702 ST9.';
+    expect(detail.length).toBeGreaterThan(160);
+    expect(finish.length).toBeGreaterThan(160);
+    const raw = { kind: 'cabinet', subject: 'Шкаф с открытой секцией: ' + detail.slice(0, 195), sources: roles,
+      overview: { image: 1, quad: square(100, 100, 630, 960), framing: 'full', pose: 'front' },
+      productEdges: [{ image: 1, axis: 'height', from: [100, 100], to: [100, 1060], projection: 'front-parallel',
+        valueMm: 2350, quote: 'Высота 2350 мм' }],
+      cabinet: { faces: [{ kind: 'door', bbox: [100, 100, 500, 1060], count: 2, repeat: 'x', basis: detail, finish },
+        { kind: 'open', bbox: [500, 100, 730, 850] }],
+      accessories: [{ kind: 'seat', id: 'saddle-01', bbox: [510, 850, 715, 905], depthMm: 382.5,
+        depthQuote: 'Глубина сиденья 382,5 мм', basis: detail, finish }] } };
+    const perception = readPhotoDimensions({ role: 'assistant', content: JSON.stringify(raw) }, sizes, 'json');
+    expect(perception).toMatchObject({ sources: roles, productEdges: raw.productEdges });
+    const layout = fastPerceptionSchema.parse(asCaseworkPhotoObservation(perception, sizes, 'Глубина сиденья 382,5 мм.'));
+    expect(layout.sources).toEqual(roles);
+    expect(layout.blocks[0]).toMatchObject({ name: 'Шкаф с открытой секцией', faces: [
+      { kind: 'door', bbox: [100, 83, 500, 884], count: 2, repeat: 'x', basis: detail, finish }, { kind: 'open' },
+    ] });
+    expect(layout.accessories).toMatchObject([{ id: 'saddle-01', parentId: 'photo-cabinet', kind: 'seat', bbox: [510, 708, 715, 755],
+      depthMm: 382.5, depthQuote: 'Глубина сиденья 382,5 мм', basis: detail, finish }]);
   });
 
   it('сохраняет корпус, ниши, фрезерованные захваты и реальные привязки без масштаба', async () => {

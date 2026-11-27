@@ -113,7 +113,10 @@ export function refinePhotographicHookRows(layout: FastPerception, image: Pixels
     if (w < 45 || h < 44 || w * h > 180_000) continue;
     const side = clamp(Math.floor(w / 32), 4, 10), half = clamp(Math.round(context.markerHalfHeight ?? h * .071), 6, 20);
     const support = hookSupport(layout, addon), domain = support && pixels(support);
-    const xpad = Math.round(w * (domain ? .18 : .08)), ypad = half + (domain ? Math.max(4, Math.round(h * .07)) : 0);
+    // Two annotated pairs can miss an end fitting. Search up to its contrast window on the same panel.
+    const mayMissEnd = !!domain && context.twoSidedOnly && count === 4;
+    const xpad = Math.round(w * (domain ? .18 : .08)) + (mayMissEnd ? side * 2 : 0);
+    const ypad = half + (domain ? Math.max(4, Math.round(h * .07)) : 0);
     const bounds: Box = [Math.max(side + 2, l - xpad, domain?.[0] ?? 0), Math.max(half, t - ypad, domain?.[1] ?? 0),
       Math.min(image.width - side - 3, r + xpad, domain?.[2] ?? image.width),
       Math.min(image.height - half - 1, b + ypad, domain?.[3] ?? image.height)];
@@ -126,7 +129,7 @@ export function refinePhotographicHookRows(layout: FastPerception, image: Pixels
     const strict = candidates(true);
     const locate = (marks: Mark[], extend: number) => {
       const peaks = distinctMarks(marks.filter(mark => mark.x >= l - extend && mark.x <= r + extend), side, half, count + 2);
-      const alternatives=context.twoSidedOnly?[count,count-1,count-2]:[count,count-1,count+1];
+      const alternatives=context.twoSidedOnly?(mayMissEnd?[count+1,count]:[count,count-1,count-2]):[count,count-1,count+1];
       for (const n of visualCount ? alternatives.filter(value=>value>=4) : [count]) {
         if (peaks.length < n || peaks[n] && peaks[n - 1].score < peaks[n].score * 1.22) continue;
         const rows = rowsOfMarks(peaks.slice(0, n), half * 1.25);
@@ -263,7 +266,8 @@ function confirmStaggeredRows(layout:FastPerception,image:Pixels,context:HookCou
     refinePhotographicHookRows(sample,image,{...context,twoSidedOnly:true});
     const observed=sample.accessories.filter(item=>!names.has(item.id)).sort((a,b)=>a.bbox[1]-b.bbox[1]);
     const measured=observed.reduce((sum,item)=>sum+(item.count??0),0);
-    if(observed.length!==2||measured>=expected||measured<expected-2||
+    const missingOne = observed.length === 2 && measured === expected + 1 && observed.every((row,i) => row.count! >= rows[i].count!);
+    if(observed.length!==2||measured===expected||measured>expected&&!missingOne||measured<expected-2||
       observed.some((row,i)=>shared(row.bbox,rows[i].bbox)<area(row.bbox)*.48)) continue;
     for(const [i,row] of rows.entries())Object.assign(row,{bbox:observed[i].bbox,count:observed[i].count});
   }

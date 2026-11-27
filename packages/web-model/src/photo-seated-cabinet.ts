@@ -355,6 +355,17 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
       Math.abs(backAboveOpening[3] - returnOpening[1]) <= returnTolerance &&
       Math.abs(box[1] - returnOpening[3]) <= returnTolerance && Math.abs(box[3] - seatTop) <= returnTolerance &&
       seatTop - returnOpening[3] >= 2 * returnTolerance && looksLikeSameLining(size, backAboveOpening, box);
+    const openingBelow = !frontsSpecified && !face.pull && (face.count ?? 1) === 1 && !face.openingCell &&
+      !separateFront.test(face.basis ?? '') && block.pockets?.some(pocket => {
+        if (!opticalPockets?.has(pocket.id)) return false;
+        const opening = relative(pocket.opening, true);
+        return aligned(box, opening) && Math.abs(box[3] - opening[1]) <= returnTolerance;
+      });
+    const continuousAbove = openingBelow && lanes.some(lane => {
+      const open = relative(lane.bbox, true);
+      return aligned(open, box) && Math.abs(open[3] - box[1]) <= returnTolerance && supportsHooks(lane.bbox) &&
+        passesLiningJoint(size, open, box);
+    });
     // A projected rectangle can enclose the entire bench, including the wood
     // above the cushion. Confirm both fabric edges and the common wood before
     // using that lower field as the only available place for a specified drawer.
@@ -375,7 +386,7 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
     const floorAlias=floor!==undefined&&block.mounting?.evidence!=='brief'&&!frontsSpecified&&!face.pull&&
       (face.count??1)===1&&span(box,1)<=h*.07&&intersection(box,[frontL,bottom,frontR,floor])>(frontR-frontL)*.84&&
       box[1]>=bottom-h*.035&&box[3]>=bottom-h*.008&&box[3]<=floor+h*.018;
-    return !back && !occupied && !liningReturn && !encompassesBench && !belowCushion && !floorAlias;
+    return !back && !occupied && !liningReturn && !continuousAbove && !encompassesBench && !belowCushion && !floorAlias;
   })) return;
 
   const openings = !splitLining && lanes.filter(face => face.openingCell).length > 1 ? lanes : [bay];

@@ -123,6 +123,26 @@ it('перепроверяет две соседние размеченные с
   expect(realSixth.accessories.map(item=>item.count)).toEqual([3,3]);
 });
 
+it('восстанавливает один крайний крючок по двум смещённым рядам в пределах общей подложки', () => {
+  const setup = () => {
+    const layout = observedHooks(2);
+    layout.blocks[0].faces = [{ kind: 'open', bbox: box(39, 42, 186, 219) }, { kind: 'door', bbox: box(186, 42, 225, 219) }];
+    layout.accessories[0].bbox = box(45, 59, 125, 84);
+    layout.accessories.push({ id: 'low', kind: 'hooks', parentId: 'frame', bbox: box(72, 152, 155, 176), count: 2 });
+    return layout;
+  };
+  const visible = setup();
+  refinePhotographicShortHookRows(visible, picture(marks));
+  expect(visible.accessories.map(item => [item.id, item.count])).toEqual([['hooks', 3], ['low', 2]]);
+  expect(visible.accessories[0].bbox[2]).toBeGreaterThan(box(0, 0, 175, 0)[2]);
+  const authored = setup();
+  refinePhotographicShortHookRows(authored, picture(marks), { brief: 'Всего 4 крючка.' });
+  expect(authored.accessories).toEqual(setup().accessories);
+  const otherDoor = setup();
+  refinePhotographicShortHookRows(otherDoor, picture([...marks.filter(([x]) => x !== 178), [193, 68]]));
+  expect(otherDoor.accessories.map(item => item.count)).toEqual([2, 2]);
+});
+
 function nestedFrame() {
   const layout = observedHooks(5);
   layout.blocks[0].faces = [{ kind: 'open', bbox: box(39, 42, 188, 219) },

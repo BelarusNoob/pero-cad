@@ -404,6 +404,44 @@ it('дочитывает укороченный разметкой ряд меж
     expect(candidate.blocks[0].faces.find(face=>face.kind==='drawer')?.bbox).toEqual(short);
 });
 
+it.each([[3,[540,579,618,657]],[4,[540,568,598,628,657]]] as const)
+('измеряет %d неподвижные полосы, если последнюю ошибочно включили в соседний проём', (expected, edges) => {
+  const {layout,p}=fixture(), [block]=layout.blocks;
+  const end=edges.at(-2)!;
+  block.faces.splice(2,1,...edges.slice(0,-2).map((top,i)=>({kind:'drawer' as const,
+    bbox:box(218,top,360,edges[i+1]),finish:'board-wood-light-preview-16'})));
+  block.faces.at(-1)!.bbox=box(218,end,360,750);
+  for(let y=540;y<657;y++)p.data.fill(edges.some(mark=>Math.abs(y-mark)<=1)?45:193,(y*width+218)*3,(y*width+360)*3);
+  const absentShelf={...p,data:Buffer.from(p.data)};
+  for(let y=680;y<730;y++)absentShelf.data.fill(100,(y*width+218)*3,(y*width+360)*3);
+  const scopedSource=structuredClone(layout), stationary=structuredClone(layout), signed=structuredClone(layout);
+  completePhotographicCasework(layout,p,'Шкаф по фото.',[fillCard]);
+  const panels=block.faces.filter(face=>face.kind==='fixed');
+  expect(panels).toHaveLength(expected);
+  expect(panels.every(face=>face.finish==='board-wood-light-preview-16')).toBe(true);
+  for(const [i,y] of edges.slice(1).entries())expect(Math.abs(panels[i].bbox[3]*height/1000-y)).toBeLessThan(4);
+  expect(layout.accessories.filter(part=>part.use==='shoe')).toHaveLength(1);
+
+  const legacy=scopedSource.blocks[0];
+  const old=legacy.faces.filter(face=>face.kind==='drawer');
+  for(const part of old)part.kind='fixed';
+  expect(registerRequestedFixedBank(legacy,old,expected,absentShelf)).toBeUndefined();
+  expect(registerRequestedFixedBank(legacy,old,expected,p,'Глухие панели высотой 83 мм.')).toBeUndefined();
+  const occupied=structuredClone(legacy);
+  occupied.faces.push({kind:'door',bbox:box(218,end+4,360,end+20),pull:{kind:'bar',evidence:'brief'}});
+  expect(registerRequestedFixedBank(occupied,occupied.faces.filter(face=>face.kind==='fixed'),expected,p)).toBeUndefined();
+  const measured=registerRequestedFixedBank(legacy,old,expected,p);
+  expect(measured).toMatchObject({before:old,after:expect.arrayContaining([expect.objectContaining({kind:'fixed'})]),
+    openings:{below:legacy.faces.at(-1)}});
+  expect(measured?.after).toHaveLength(expected);
+  expect(legacy.faces.at(-1)?.bbox[1]).toBe(box(0,end,0,0)[1]);
+
+  completePhotographicCasework(stationary,p,'Оставь '+(expected-1)+' неподвижные панели.',[fillCard]);
+  expect(stationary.blocks[0].faces.filter(face=>face.kind==='fixed')).toHaveLength(expected-1);
+  completePhotographicCasework(signed,p,'Ровно '+(expected-1)+' выдвижных ящика с направляющими.',[fillCard]);
+  expect(signed.blocks[0].faces.filter(face=>face.kind==='drawer')).toHaveLength(expected-1);
+});
+
 it('дочитывает границы уже неподвижных полос в неполной визуальной разметке',()=>{
   const {layout,p}=fixture(), [body]=layout.blocks;
   const bounds=[540,553,566,580], fixed=bounds.slice(1).map((end,index):typeof body.faces[number]=>

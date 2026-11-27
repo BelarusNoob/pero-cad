@@ -18,6 +18,10 @@ import { parseProviderJson } from './provider-json.js';
 type Face = FastPerception['blocks'][number]['faces'][number];
 const units=z.number().min(1).max(40).int();
 const coord=z.number().min(0).max(1000);
+const shelfItem=String.raw`(?:яч[её](?:ек|йк\p{L}*)|секци\p{L}*|секций|отделени\p{L}*|стой(?:к\p{L}*|ек)|перегород(?:к\p{L}*|ок)|разделител\p{L}*|пол(?:ок|к\p{L}*)|(?:cells?|cubbies|bays?|dividers?|shelves|uprights?))(?!\p{L})`;
+const shelfQuantity=String.raw`(?:\d+|од(?:ин|на|ну|но)|дв[ае]|три|четыре|пять|шесть|семь|восемь|девять|десять|one|two|three|four|five|six|seven|eight|nine|ten)`;
+const shelfExclusion=String.raw`(?:без|исключи\p{L}*|убер\p{L}*|убрат\p{L}*|удал\p{L}*|не\s+(?:добав\p{L}*|став\p{L}*|устанавл\p{L}*)|without|omit|remove)`;
+const authoredTopology=new RegExp(String.raw`(?<!\p{L})(?:${shelfQuantity}\s+(?:[\p{L}-]+\s+){0,2}${shelfItem}|${shelfItem}\s*(?:[:=–—]|по\s+)\s*${shelfQuantity}|${shelfExclusion}\s+(?:[\p{L}-]+\s+){0,3}${shelfItem}|${shelfItem}\s+${shelfExclusion}(?!\p{L}))`,'iu');
 const tone=z.enum(['dark','light-wood','natural-wood','white','other']);
 const compactSchema=z.object({cells:z.array(units).min(2).max(40),tone});
 const detailSchema=z.object({
@@ -105,13 +109,15 @@ export async function readOpenShelfStructure(input:WebTurnInput,layout:FastPerce
   const normalized=frontQuad&&size?normalizedShelfQuad(frontQuad,size,'pixels'):undefined;
   const original=normalized&&Buffer.from(image.data,'base64');
   const crop=normalized&&original&&await rectifyMeasuredFace(original,normalized).catch(()=>undefined);
+  const authored=authoredTopology.test(input.text);
   const system='Рассмотри конструкцию открытого стеллажа на общем изображении и фрагменте. Сверху вниз считай только настоящие горизонтальные полки. '+
     'В каждом ярусе считай все физические открытые ячейки между стойками, включая пустые и заполненные вещами. Корешки книг, коробки и предметы внутри — содержимое ячеек. '+
     'Высоту и ширину сравнивай в плоскости передних торцов с поправкой на перспективу. Верни один короткий JSON. '+
     'rows — сверху вниз, для каждого {cells: число ячеек, lower: отметка середины нижней полки в тысячных чистой высоты сверху (у последнего ряда 1000), widths?: относительные ширины ячеек, только при явно неравных ширинах}. '+
     'thickness: {side,top,shelf,divider,plinth} — видимые толщина внешней боковины и вертикальной стойки в тысячных ширины, '+
     'толщина верха, внутренней полки и высота цоколя в тысячных высоты. При отсутствии цоколя 0. Только если у цоколя видна ступенька в глубину, укажи plinthSetback в тысячных глубины. '+
-    'back=panel, если за содержимым видна сплошная задняя поверхность изделия; open только если сквозь открытые ячейки действительно просматривается комната; иначе unknown. tone: dark|light-wood|natural-wood|white|other.';
+    'back=panel, если за содержимым видна сплошная задняя поверхность изделия; open только если сквозь открытые ячейки действительно просматривается комната; иначе unknown. tone: dark|light-wood|natural-wood|white|other.'+
+    (authored?' Сохрани заданные числа и явно исключённые стойки в схеме rows. Используй фото для остальных пропорций.':'');
   ctx.report?.({stage:'detail',title:'Различаю полки и вертикальные стойки открытых ячеек'});
   const messages=[{role:'system',content:system},{role:'user',content:[{type:'text',text:input.text}, imageContent(image),
       ...(crop?[{type:'text',text:'Увеличенная лицевая область из того же кадра.'},{type:'image_url',image_url:{url:'data:image/png;base64,'+crop.toString('base64')}}]:[])]}],
@@ -121,7 +127,7 @@ export async function readOpenShelfStructure(input:WebTurnInput,layout:FastPerce
   let answer:ProviderMessage;
   try{answer=await request(false);}catch(e){if(!isProviderError(e)||e.code!=='MODEL_INVALID')throw e;answer=await request(true);}
   const estimated=readShelfRows(answer); if(!estimated)throw Error('Не удалось установить расположение полок.');
-  const measured=normalized&&original&&await refineOpenShelfPhoto(original,normalized,estimated).catch(()=>undefined);
+  const measured=!authored&&normalized&&original?await refineOpenShelfPhoto(original,normalized,estimated).catch(()=>undefined):undefined;
   const shelfGrid=measured?.grid??estimated;
   if(!shelfGrid.back && observedBacking && observedBacking!=='through'){
     shelfGrid.back=true;
@@ -172,6 +178,7 @@ export async function designNamedOpenShelf(input:WebTurnInput,sources:FastSource
   };
   ctx.report?.({stage:'reference',title:'Определяю лицевую плоскость стеллажа и тип его секций'});
   const locate=(repair:boolean)=>ctx.call({session:ctx.session,deadline:ctx.deadline,tools:[],jsonObject:true,
+    ...(repair&&{visualRead:'review' as const}),
     messages:[{role:'system',content:'Верни один JSON о заказанном изделии. kind="open" для открытого стеллажа, "mixed" при дверцах или ящиках, "other" для другого изделия. '+
       'quad — четыре пары [x,y] передних углов корпуса, от верхнего левого по часовой стрелке. Включи цоколь до пола. coordinateSpace="pixels". '+
       'Для полного вида добавь cells: число открытых ячеек в каждом ряду сверху вниз. Ряд без стойки даёт 1. Считай пустые ячейки и ячейки с вещами. '+
@@ -205,17 +212,20 @@ export async function designNamedOpenShelf(input:WebTurnInput,sources:FastSource
     return {kind:'propose',execution:'fast-casework',spec:built.spec,caseworkSource,
       text:'Стеллаж '+[width,height,depth].join(' × ')+' мм. Ячеек в рядах сверху вниз — '+counts.join(', ')+'.'};
   };
-  if(overview.rows){
+  const documented=sources.notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal)
+    .flatMap(note=>[...note.requirements,...note.layout].filter(line=>authoredTopology.test(line)));
+  const detailInput=documented.length?{...input,text:[input.text,...documented].join('\n')}:input;
+  if(overview.rows&&!authoredTopology.test(detailInput.text)){
     const {cells,tone}=overview.rows;
     // These evenly indexed placeholders encode only the requested count. The measured mode never uses their coordinates.
     const hint:OpenShelving={rows:cells.map((count,row)=>({bottom:(row+1)/cells.length,
       dividers:Array.from({length:count-1},(_,i)=>(i+1)/count)})),sideFraction:0,endFraction:0,verticalFraction:0,
       shelfFraction:0,baseFraction:0,tone,back:overview.backing!=='through',backObserved:overview.backing!=='unclear'};
-    const measured=await refineOpenShelfPhoto(Buffer.from(pic.data,'base64'),q,hint,{requireComplete:true}).catch(()=>undefined);
+    const measured=await refineOpenShelfPhoto(Buffer.from(pic.data,'base64'),q,hint,{requireComplete:true,recoverDividerCounts:true}).catch(()=>undefined);
     if(measured){
       try{return build(layoutWithShelfGrid(initial,measured.grid,boundsOfQuad(measured.quad)));}
       catch(error){if(!(error instanceof z.ZodError)&&!(isProviderError(error)&&error.code==='MODEL_INVALID'))throw error;}
     }
   }
-  return build(await readOpenShelfStructure(input,initial,ctx,q.map(([x,y])=>[x*size.width/1000,y*size.height/1000]),size,overview.backing));
+  return build(await readOpenShelfStructure(detailInput,initial,ctx,q.map(([x,y])=>[x*size.width/1000,y*size.height/1000]),size,overview.backing));
 }

@@ -159,6 +159,28 @@ describe('Наблюдаемая передняя плоскость шкафа 
     expect(uncertain.blocks[0].faces.some(face => face.kind === 'fixed')).toBe(true);
   });
 
+  it('отделяет фасад от непрерывной облицовки между крючками и подтверждённым освещённым проёмом', async () => {
+    const input = labels(), [block] = input.blocks;
+    block.faces.splice(2, 3,
+      { kind: 'open', bbox: box(401, 44, 537, 315) },
+      { kind: 'fixed', bbox: box(401, 315, 537, 425) },
+      { kind: 'open', bbox: box(401, 425, 537, 619) });
+    block.pockets = [{ id: 'inset', shape: 'uncertain', opening: box(401, 432, 537, 497) }];
+    input.accessories.push({ id: 'light', parentId: block.id, pocketId: 'inset', kind: 'light', bbox: box(401, 431, 534, 442) },
+      { id: 'sill', parentId: block.id, pocketId: 'inset', kind: 'shelf', projection: 'flush', bbox: box(401, 490, 534, 499) });
+    const brief = 'Шкаф с сиденьем, высота 2400 мм. LED 3000 К.';
+    const matched = await refineFacadeLayout(input, await drawing(false, false, true, false, 'lining'), [], [], brief);
+    expect(matched.blocks[0].pockets).toEqual([expect.objectContaining({ verifiedOpening: true })]);
+    expect(matched.blocks[0].photoFrontAspect).toBeDefined();
+    expect(matched.blocks[0].faces.map(face => face.kind)).toEqual(['door', 'door', 'open', 'drawer']);
+
+    const separate = await refineFacadeLayout(input, await drawing(false, false, true, false, 'lining', true), [], [], brief);
+    expect(separate.blocks[0].faces.some(face => face.kind === 'fixed')).toBe(true);
+    const authored = await refineFacadeLayout(input, await drawing(false, false, true, false, 'lining'), [], [],
+      brief + ' Отдельная глухая панель над карманом.');
+    expect(authored.blocks[0].faces.some(face => face.kind === 'fixed')).toBe(true);
+  });
+
   it('совмещает обе части одной облицовки вокруг подтверждённого кармана и оставляет крючки внутри корпуса', async () => {
     const original = labels(), [block] = original.blocks;
     block.faces[2].bbox = box(401, 46, 537, 429);

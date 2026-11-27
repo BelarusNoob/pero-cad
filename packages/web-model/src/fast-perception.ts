@@ -18,6 +18,7 @@ const mm = z.number().positive().max(40_000);
 const offset = z.number().min(-40_000).max(40_000);
 const quantity = z.number().int().nonnegative();
 const label = z.string().trim().min(1).max(160);
+export const caseworkObservationText = z.string().trim().min(1).max(240);
 const id = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u);
 const boxSchema = (maximum: number) => z.array(z.number().int().min(0).max(maximum)).length(4)
   .refine((bbox): bbox is [number, number, number, number] => bbox.length === 4 && bbox[0] < bbox[2] && bbox[1] < bbox[3],
@@ -112,13 +113,17 @@ export const fastPerceptionSchema = normalized.extend({
         .strict().refine(e => e.topPx < e.bottomPx && e.bottomPx < e.imageHeightPx).optional(),
     }).strict().optional(),
     mounting: normalized.shape.blocks.element.shape.mounting.unwrap().extend({ floorBand: fastBoxSchema.optional() }).optional(),
+    pockets: z.array(constructionWire(fastBoxSchema).pocket.extend({ verifiedOpening: z.literal(true).optional() })).optional(),
     frontCorners: frontCornerEvidence.extend({ photoProfile: photoCornerProfile.optional(), separateStock: z.literal(true).optional() }).optional(),
     faces: z.array(normalized.shape.blocks.element.shape.faces.element.extend({
+      basis: caseworkObservationText.optional(), finish: caseworkObservationText.optional(),
       openingCell: z.literal(true).optional(),
       proposal: z.object({ kind: z.literal('under-seat'), seatId: id }).strict().optional(),
     })),
   })).min(1),
-  accessories: z.array(normalized.shape.accessories.removeDefault().element.extend({ slatWidthMm: mm.optional(), slatPitchMm: mm.optional(),
+  accessories: z.array(normalized.shape.accessories.removeDefault().element.extend({
+    basis: caseworkObservationText.optional(), finish: caseworkObservationText.optional(),
+    slatWidthMm: mm.optional(), slatPitchMm: mm.optional(),
     slatMinimumCount:z.number().int().positive().optional() })).default([]),
 }).superRefine(checkAnnotation);
 export const fastPixelAnnotationSchema = annotationSchema(boxSchema(1_000_000)).superRefine(checkAnnotation);

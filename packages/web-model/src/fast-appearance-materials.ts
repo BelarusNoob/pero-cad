@@ -175,8 +175,7 @@ function hasSpecifiedLining(brief: string, notes: readonly SourceNote[]) {
 
 /** Select a visual lining only when the captured bay is visibly smoother and less saturated than its identified wood. */
 export function refineNicheLining(layout: FastPerception, pixels: Raster, brief: string, notes: readonly SourceNote[]) {
-  if (layout.finishes?.wall || layout.blocks.length !== 1 || hasSpecifiedLining(brief, notes) ||
-      layout.accessories.some(accessory => accessory.kind === 'panel' || accessory.kind === 'slats')) return;
+  if (layout.finishes?.wall || layout.blocks.length !== 1 || hasSpecifiedLining(brief, notes)) return;
   const pair=declaredFinishPair(brief,notes);
   if(!pair || pair.carcass!=='board-wood-light-preview-16' || (!pair.smooth.product && !pair.smooth.appearanceEstimate))return;
   const block = layout.blocks[0], [left, top, right, bottom] = block.bbox;
@@ -184,6 +183,12 @@ export function refineNicheLining(layout: FastPerception, pixels: Raster, brief:
   const [bay, alternate] = block.faces.filter(face => face.kind === 'open' && span(face, 1) >= .28 * (bottom - top) &&
     span(face, 0) >= .15 * (right - left));
   if (!bay || alternate) return;
+  // A vertical panel can carry its own finish. A thin deck annotation at the
+  // bottom of the same opening does not describe its backing.
+  const [x0,y0,x1,y1]=bay.bbox;
+  if(layout.accessories.some(part=>part.parentId===block.id&&(part.kind==='panel'||part.kind==='slats')&&
+    Math.max(0,Math.min(y1,part.bbox[3])-Math.max(y0,part.bbox[1]))>=span(bay,1)*.27&&
+    Math.min(x1,part.bbox[2])-Math.max(x0,part.bbox[0])>=span(bay,0)*.42))return;
   const observed = panelSample(pixels, bay.bbox);
   if (!observed || observed.warm < .82 || observed.stable < .71 || observed.chroma < .05 || observed.chroma > .215) return;
   const comparison = block.faces.filter(face => face.kind !== 'open' && (face.finish===pair.wood.id ||

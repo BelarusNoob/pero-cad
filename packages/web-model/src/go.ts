@@ -57,13 +57,25 @@ export interface ModelCall {
   retryConnection?: boolean;
   /** Explicit override for a recovery attempt after a provider limit. */
   recovery?: { reasoningEffort: 'high' | 'low' };
+  /** Distinguishes an initial observation with independent CAD evidence from a targeted re-read. */
+  visualRead?: 'measured' | 'review';
   live?: LiveModelCall;
 }
-export function goReasoningEffort(): ReasoningEffort {
-  const value = process.env.OPENCODE_GO_REASONING_EFFORT?.trim();
-  if (!value || value === 'max') return 'max';
-  if (value === 'high' || value === 'low') return value;
-  throw modelError('NEEDS_CONFIGURATION', 'Допустимый уровень рассуждения GLM: max, high или low.');
+const measuredVisualOperations=new Set([
+  'furniture_confirm_measured_facades','furniture_identify_partition_detail','furniture_locate_shelving',
+  'furniture_read_profile_visual_facts','furniture_observe_measured_kitchen','furniture_read_facade_elevation',
+]);
+
+export function goReasoningEffort(request?:Pick<ModelCall,'stage'|'visualRead'|'outputValidator'|'forceTool'>): ReasoningEffort {
+  const level=process.env.OPENCODE_GO_REASONING_EFFORT?.trim()||'max';
+  if(level!=='max'&&level!=='high'&&level!=='low')throw modelError('NEEDS_CONFIGURATION','Выберите уровень рассуждения GLM из max, high и low.');
+  const policy=process.env.PERO_CAD_VISION_POLICY?.trim()||'fixed';
+  if(policy==='fixed')return level;
+  if(policy!=='adaptive')throw modelError('NEEDS_CONFIGURATION','Выберите режим распознавания fixed или adaptive.');
+  const operation=request?.outputValidator?.operation??request?.forceTool;
+  const visual=request?.stage==='reference'||request?.stage==='detail';
+  const measured=request?.visualRead==='measured'||(operation!==undefined&&measuredVisualOperations.has(operation));
+  return visual&&request?.visualRead!=='review'&&measured?'low':level;
 }
 function apiKey() {
   if (process.env.OPENCODE_GO_API_KEY?.trim()) return process.env.OPENCODE_GO_API_KEY.trim();
@@ -168,13 +180,14 @@ export async function callModel(input: ModelCall): Promise<ProviderMessage> {
   return id === DEFAULT_WEB_MODEL ? callGo(call, names, receive, progress) : callFreeModel(call, id, progress, receive);
 }
 async function callGo(
-  { messages, tools, session, deadline, recovery, forceTool, stage, jsonObject }: ModelCall,
+  request: ModelCall,
   allowedTools: string[],
   receive: ReceiveProviderMessage,
   progress?: PublicModelProgress,
 ): Promise<ProviderMessage> {
+  const { messages, tools, session, deadline, recovery, forceTool, stage, jsonObject }=request;
   const key = apiKey();
-  const effort = recovery?.reasoningEffort ?? goReasoningEffort();
+  const effort = recovery?.reasoningEffort ?? goReasoningEffort(request);
   const capacity = goModelLimits();
   const watch = createInferenceWatchdog(deadline);
   let outputTokens = capacity.output;

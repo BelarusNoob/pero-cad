@@ -106,6 +106,16 @@ describe('раздельные фактуры по технической кар
     expect(material('board-oak').product).toBeUndefined();
   });
 
+  it('различает торец горизонтальной детали и отдельно размеченный задник ниши', async () => {
+    const image=await surfaceImage(), marked=structuredClone(base);
+    marked.accessories.push({id:'deck-edge',kind:'panel',parentId:'case',bbox:[473,642,890,650],
+      basis:'Торец дна ниши с древесным рисунком.'});
+    expect((await refineFacadeLayout(marked,image,[],[card],brief)).finishes?.wall).toBe(nicheStock);
+    marked.accessories[1].bbox=[473,295,890,650];
+    marked.accessories[1].basis='Самостоятельная вертикальная декоративная облицовка.';
+    expect((await refineFacadeLayout(marked,image,[],[card],brief)).finishes?.wall).toBeUndefined();
+  });
+
   it('переносит доказательство древесной фактуры из подписанной полосы при смене роли и разделении',async()=>{
     const mixed=structuredClone(base), block=mixed.blocks[0];
     block.faces=block.faces.filter(face=>face.kind!=='fixed');

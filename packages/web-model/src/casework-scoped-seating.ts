@@ -100,6 +100,16 @@ type Landmark={panel:ScenePanel;box:Box};
 
 function finishedDonor(part:Landmark, old:Landmark[], removed:ReadonlySet<string>, isFront:boolean) {
   const {box,panel}=part;
+  // Extending the bank can add a leaf beyond every former face. Its finish
+  // and seating still come from the selected bank, including after a split.
+  if(isFront&&panel.role==='fixed-fascia'){
+    const lane=old.filter(other=>removed.has(other.panel.id)&&other.panel.role==='fixed-fascia'&&
+      overlap(box,other.box,0)>=.75*Math.min(span(box,0),span(other.box,0))&&
+      proximity(box,other.box,1)<=.9*Math.max(span(box,1),span(other.box,1)));
+    const distanceY=(other:Landmark)=>Math.abs((box.min[1]+box.max[1])-(other.box.min[1]+other.box.max[1]));
+    if(lane.length)return lane.sort((a,b)=>overlap(box,b.box,1)-overlap(box,a.box,1)||
+      distanceY(a)-distanceY(b))[0];
+  }
   const score=(other:Landmark)=>{
     const o=other.box;
     if(isFront){

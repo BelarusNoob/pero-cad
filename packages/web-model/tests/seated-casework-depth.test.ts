@@ -30,6 +30,20 @@ it('предлагает глубину по месту для сиденья и
   expect(seatedCaseworkDepth(legible,legible.blocks[0],brief,[])).toBeUndefined();
 });
 
+it('учитывает оптически проверенный проём с подсветкой без выдуманной задней плоскости или полки', () => {
+  const photographed = structuredClone(layout);
+  const block = photographed.blocks[0], pocket = block.pockets![0];
+  delete pocket.back;
+  photographed.accessories.push({ id: 'strip', parentId: block.id, pocketId: pocket.id, kind: 'light', bbox: [591, 601, 906, 606] });
+  expect(seatedCaseworkDepth(photographed, block, brief, [])).toBeUndefined();
+  pocket.verifiedOpening = true;
+  const estimate = depth(prepareCaseworkDimensions(photographed, brief, sources, observation));
+  expect(estimate).toMatchObject({ source: 'assumed', basis: expect.stringContaining('полезной глубине сиденья') });
+  expect(estimate.valueMm).toBeGreaterThanOrEqual(480);
+  expect(depth(prepareCaseworkDimensions(photographed, brief + ' Глубина шкафа 455 мм.', sources, observation)))
+    .toMatchObject({ source: 'user', valueMm: 455 });
+});
+
 it('сохраняет указанную и ранее подтверждённую глубину при одинаковой конструкции сиденья',()=>{
   const exact=prepareCaseworkDimensions(layout,brief+' Глубина шкафа 400 мм.',sources,observation);
   expect(depth(exact)).toMatchObject({source:'user',valueMm:400});

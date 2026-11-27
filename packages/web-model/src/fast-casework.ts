@@ -1499,6 +1499,7 @@ function orientPulledDoors(spec: WebSpec, scene: Scene) {
 
 export type CaseworkInput = {
   depthDatum?: 'closed-panels';
+  closurePlacement?: 'measured-slots';
   casterRevision?: {moduleId:string;height:number;measured:MeasuredCasterFit};
   layout: FastPerception; views?: readonly FastCaseworkView[]; brief: string; requestText?: string; notes?: readonly SourceNote[]; name?: string;
 };
@@ -1788,7 +1789,7 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
     shelves:layout.accessories.filter(a=>a.kind==='shelf'),structuralShelves:new Set<string>() };
   const groups = bodies.map(body => makeBlocks(body, thickness, finishing, cavities, expected, tierSeams));
   settleTopTier(groups, bodies, inventory, [input.brief, ...clauses].join('\n'), assumptions, tierSeams);
-  countClosings(groups, expected, cavities, assumptions, order.pushDrawer && order.pushFlap);
+  if (input.closurePlacement !== 'measured-slots') countClosings(groups, expected, cavities, assumptions, order.pushDrawer && order.pushFlap);
   const observedSeams=separateFrontSeams(groups.flat());
   if(drawerStock)for(const block of groups.flat()){
     const zones=block.bays.flatMap(bay=>bay.zones).concat(block.topTier??[]);

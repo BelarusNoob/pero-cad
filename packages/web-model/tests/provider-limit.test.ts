@@ -234,6 +234,30 @@ it('просит у Go нативный JSON-объект только для о
   expect(captured[1].response_format).toBeUndefined();
 });
 
+it('применяет явно включённый adaptive к первичному чтению измеренных признаков и сохраняет max для уточнения и проектирования', async()=>{
+  vi.stubEnv('OPENCODE_GO_API_KEY','test');
+  vi.stubEnv('OPENCODE_GO_REASONING_EFFORT','max');
+  vi.stubEnv('PERO_CAD_VISION_POLICY','adaptive');
+  const bodies:Record<string,unknown>[]=[];
+  vi.stubGlobal('fetch',async(_url:string,init:RequestInit)=>{
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json({choices:[{message:{role:'assistant',content:'{"visible":true}'},finish_reason:'stop'}]});
+  });
+  const json=(operation:string,overrides:Partial<ModelCall>={})=>callModel(request({tools:[],stage:'reference',jsonObject:true,
+    outputValidator:{operation,validate:message=>JSON.parse(message.content??'null')?.visible===true},...overrides}));
+  await json('furniture_confirm_measured_facades');
+  await json('furniture_confirm_measured_facades',{stage:'review'});
+  await json('furniture_locate_shelving',{visualRead:'review'});
+  await json('furniture_perceive_photo_dimensions',{visualRead:'measured'});
+  await json('furniture_perceive_photo_dimensions');
+  await json('furniture_transcribe_card');
+  await json('furniture_confirm_measured_facades',{stage:'planning'});
+  vi.stubEnv('PERO_CAD_VISION_POLICY','fixed');
+  await json('furniture_confirm_measured_facades');
+  expect(bodies.map(b=>b.reasoning_effort)).toEqual(['low','max','max','low','max','max','max','max']);
+  expect(bodies.every(b=>b.max_tokens===goOutputLimit && b.model==='glm-5.3-flash')).toBe(true);
+});
+
 it('различает native MessageOutputLengthError и 429, даёт явный вариант low той же модели', async () => {
   const origin = 'http://127.0.0.1:35163';
   const native = 'limit-fixture-free';

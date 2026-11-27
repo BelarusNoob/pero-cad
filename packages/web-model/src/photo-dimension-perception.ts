@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { fastPerceptionImageSizes, type FastImageSize, type FastPerception, type FastPerceptionOcr } from './fast-perception.js';
+import { caseworkObservationText, fastPerceptionImageSizes, type FastImageSize, type FastPerception, type FastPerceptionOcr } from './fast-perception.js';
 import type { ModelCall, ProviderMessage } from './go.js';
 import { compactPhotoCaseworkGuide, type PhotoCaseworkBrief } from './photo-casework-prompt.js';
 import { isProviderError } from './model-limit.js';
@@ -22,6 +22,7 @@ import { constructionDetailContent, constructionPhotoDetails, localizedConstruct
 import { applyConstructionReview, planConstructionReview, retainObservedConstruction } from './construction-review.js';
 import { proposePhotoEnvelope } from './photo-dimension-scale.js';
 import { referencesFitInline } from './reference-budget.js';
+import { verifyPhotographedDrawerBank } from './fast-appearance-corners.js';
 
 const imageNumber = z.number().int().positive();
 const px = z.number().int().nonnegative();
@@ -67,9 +68,10 @@ const evidence = constructionWire(box);
 const pull = evidence.pull;
 const cabinetFace = z.object({ kind: z.enum(['door', 'mirror', 'drawer', 'flap', 'fixed', 'open']),
   bbox: box, count: z.number().int().min(1).max(60).optional(), repeat: z.enum(['x', 'y']).optional(),
-  pull: pull.optional(), finish: short.optional(), basis:short.optional() }).strict();
+  pull: pull.optional(), finish: caseworkObservationText.optional(), basis: caseworkObservationText.optional() }).strict();
 const cabinetAccessory = z.object({ id, kind: z.enum(['panel', 'slats', 'mirror', 'shelf', 'hooks', 'light', 'seat']),
-  bbox: box, count: z.number().int().min(1).max(100).optional(), finish: short.optional(), depthMm: mm.optional(), ...evidence.accessory }).strict();
+  bbox: box, count: z.number().int().min(1).max(100).optional(), depthMm: mm.optional(), ...evidence.accessory,
+  finish: caseworkObservationText.optional(), basis: caseworkObservationText.optional() }).strict();
 const cabinet = z.object({ faces: z.array(cabinetFace).min(1).max(120), accessories: z.array(cabinetAccessory).max(120).optional(),
   frontCorners: frontCornerEvidence.optional(), mounting: evidence.mounting.optional(), pockets: z.array(evidence.pocket).optional() }).strict();
 const recognizedKind = z.enum(['cabinet', 'partition']);
@@ -471,7 +473,8 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
       const count = numberValue(item.count);
       const repeat = accepted(cabinetFace.shape.repeat, item.repeat === 'horizontal' ? 'x' : item.repeat === 'vertical' ? 'y' : item.repeat);
       const face = accepted(cabinetFace, { kind: item.kind, bbox: boxAt(item.bbox, image, spaceOf(item), true), count, repeat,
-        finish: accepted(short, item.finish), basis:accepted(short, item.basis), pull: accepted(pull, { kind: control.kind, bbox: boxAt(control.bbox, image, spaceOf(item)),
+        finish: accepted(caseworkObservationText, item.finish), basis: accepted(caseworkObservationText, item.basis),
+        pull: accepted(pull, { kind: control.kind, bbox: boxAt(control.bbox, image, spaceOf(item)),
           form: accepted(pull.shape.form, control.form), milling: accepted(pull.shape.milling, control.milling),
           openEdge: accepted(pull.shape.openEdge, control.openEdge), evidence: accepted(pull.shape.evidence, control.evidence),
           throughNotch: accepted(pull.shape.throughNotch,control.throughNotch),
@@ -484,19 +487,29 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
     const accessories = list(body.accessories).flatMap(value => {
       const item = record(value);
       const accessory = accepted(cabinetAccessory, { id: item.id, kind: item.kind, bbox: boxAt(item.bbox, overview.image, spaceOf(item)),
-        count: accepted(cabinetAccessory.shape.count, numberValue(item.count)), finish: accepted(short, item.finish),
+        count: accepted(cabinetAccessory.shape.count, numberValue(item.count)), finish: accepted(caseworkObservationText, item.finish),
         pocketId: accepted(id, item.pocketId), projection: projectedPlacement(item.projection),
         fixture: accepted(cabinetAccessory.shape.fixture, item.fixture), lightPattern: accepted(cabinetAccessory.shape.lightPattern, item.lightPattern),
-        use: accepted(cabinetAccessory.shape.use, item.use), basis:accepted(short,item.basis),
+        use: accepted(cabinetAccessory.shape.use, item.use), basis: accepted(caseworkObservationText, item.basis),
         depthMm: accepted(mm, numberValue(item.depthMm)), depthQuote: accepted(cabinetAccessory.shape.depthQuote, item.depthQuote) });
       if (!accessory || accessoryIds.has(accessory.id)) return [];
       accessoryIds.add(accessory.id);
       return [accessory];
     });
     const rawCorners = record(body.frontCorners), rawMounting = record(body.mounting);
-    const frontCorners = accepted(frontCornerEvidence, { round: rawCorners.round ?? true, kind: rawCorners.kind, sides: rawCorners.sides,
-      radiusMm: accepted(mm, numberValue(rawCorners.radiusMm)), evidence: accepted(frontCornerEvidence.shape.evidence, rawCorners.evidence),
-      quote: accepted(frontCornerEvidence.shape.quote, rawCorners.quote), basis: accepted(frontCornerEvidence.shape.basis, rawCorners.basis) });
+    const sideNames = (Array.isArray(rawCorners.sides) ? rawCorners.sides : [rawCorners.sides]).flatMap(value => {
+      if (typeof value !== 'string') return [];
+      const side = value.trim().toLowerCase();
+      if (/^(?:both(?: sides)?|left\s*(?:,|and|\+)\s*right|right\s*(?:,|and|\+)\s*left|обе|обе стороны|с обеих сторон)$/iu.test(side))
+        return ['left', 'right'] as const;
+      return side === 'left' || side === 'right' ? [side] : [];
+    });
+    const sides = accepted(frontCornerEvidence.shape.sides, [...new Set(sideNames)]);
+    const cornerEvidence = accepted(frontCornerEvidence.shape.evidence, rawCorners.evidence);
+    const frontCorners = accepted(frontCornerEvidence, { round: rawCorners.round ?? true, kind: rawCorners.kind, sides,
+      radiusMm: accepted(mm, numberValue(rawCorners.radiusMm)), evidence: cornerEvidence,
+      quote: accepted(frontCornerEvidence.shape.quote, rawCorners.quote), basis: accepted(frontCornerEvidence.shape.basis, rawCorners.basis) ??
+        (cornerEvidence ? undefined : accepted(frontCornerEvidence.shape.basis, rawCorners.evidence)) });
     const observedSupport=[rawMounting.basis,rawMounting.evidence].filter(value=>typeof value==='string').join(' ');
     const namedRollers=rawMounting.support==='legs'&&/кол[её]с|ролик|\bcast[eo]r|\bwheel/iu.test(observedSupport)&&
       !/не\s+(?:видн|различ)|без\s+кол|возможн|похож/iu.test(observedSupport);
@@ -573,7 +586,7 @@ export function photoDimensionRequest(input: WebTurnInput, context: Pick<StepCon
     validatedReview(value, imageSizes, options.reviewBase, options.reviewAnchors) : validatedPhoto(value, imageSizes)));
   const focus = !options.reviewBase && !options.scaleCloseup && selectsLowerDrawerBank(input.text) &&
     'Заказчик выбрал предмет внизу ближе к наблюдателю. Сравни все видимые экземпляры на общем фото, затем проверь нижний передний. Контур корпуса, его фасады и опоры должны относиться к одному и тому же экземпляру.';
-  return { ...context, retryConnection: false,
+  return { ...context, retryConnection: false, ...(compact && {visualRead:'measured' as const}),
     tools: format === 'tool' ? [tool] : [],
     ...(format === 'tool' ? { forceTool: operation } : { jsonObject:true, outputValidator: { operation,
       validate: (message: ProviderMessage) => Boolean(readPhotoDimensions(message, imageSizes, 'json', options.reviewBase, options.reviewAnchors)) } }),
@@ -653,7 +666,24 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
   const needsScale = missingScale(result);
   const constructionPlan = (observation: PhotoDimensionPerception) => options.reviewConstruction !== false
     ? planConstructionReview(observation, input.text, imageSizes, options.constructionNotes) : undefined;
-  const plan = !needsScale&&shouldReadDrawerBank(result,input.text)?undefined:constructionPlan(result);
+  let plan = !needsScale&&shouldReadDrawerBank(result,input.text)?undefined:constructionPlan(result);
+  if (!needsScale && result.kind === 'cabinet' && result.cabinet && result.overview.pose === 'front' && result.overview.framing === 'full' &&
+      plan?.features.every(feature => feature === 'pulls' || feature === 'returns')) {
+    const { image } = result.overview, source = input.images[image - 1], size = imageSizes[image - 1];
+    const layout = asCaseworkPhotoObservation(result, imageSizes, input.text, options.constructionNotes);
+    const verified = layout && source && size && await verifyPhotographedDrawerBank(layout, Buffer.from(source.data, 'base64'),
+      input.text, options.constructionNotes ?? []).catch(() => undefined);
+    if (verified) {
+      const faces = result.cabinet.faces.map((face, index) => {
+        const pull = verified.faces[index].pull!;
+        const bbox = pull.bbox?.map((value, axis) => Math.round(value * (axis % 2 ? size.height : size.width) / 1000)) as typeof face.bbox | undefined;
+        if (bbox) bbox[1] = face.bbox[1];
+        return { ...face, pull: { ...pull, bbox } };
+      });
+      result = { ...result, cabinet: { ...result.cabinet, faces } };
+      plan = constructionPlan(result);
+    }
+  }
   let reviewed = false;
   if (plan && result.kind === 'cabinet' && !retried) {
     const deadline = Math.min(ctx.deadline, startedAt + 100_000);
@@ -734,16 +764,19 @@ export function asCaseworkPhotoObservation(perception: PhotoDimensionPerception,
   const x = quad.map(point => point[0]), y = quad.map(point => point[1]);
   const id = 'photo-cabinet';
   const cabinet = perception.cabinet;
+  const subject = perception.subject.trim();
+  const caption = subject.length <= 140 ? subject : subject.split(/[:\n]/u, 1)[0].trim();
+  const name = caption.length <= 140 ? caption || undefined : undefined;
   const layout = applyConstructionInstructions({ visualImage: image, sources: perception.sources.map(item => ({ ...item, role: item.role === 'other' ? 'detail' : item.role })),
     accessories: (perception.cabinet?.accessories ?? []).filter(item => item.id !== id).map(item => ({ ...item, parentId: id,
-      bbox: normalize(item.bbox), finish: item.finish?.slice(0, 160) })),
-    blocks: [{ id, name: perception.subject.slice(0, 140), kind: 'cabinet',
+      bbox: normalize(item.bbox) })),
+    blocks: [{ id, name, kind: 'cabinet',
       bbox: normalize([Math.min(...x), Math.min(...y), Math.max(...x), Math.max(...y)]),
       frontCorners: cabinet?.frontCorners,
       mounting: cabinet?.mounting && { ...cabinet.mounting, gap: cabinet.mounting.gap && normalize(cabinet.mounting.gap) },
       pockets: cabinet?.pockets?.map(item => ({ ...item, opening: normalize(item.opening), wallFront: item.wallFront && normalize(item.wallFront),
         back: item.back && normalize(item.back) })),
-      faces: (perception.cabinet?.faces ?? []).map(item => ({ ...item, bbox: normalize(item.bbox), finish: item.finish?.slice(0, 160),
+      faces: (perception.cabinet?.faces ?? []).map(item => ({ ...item, bbox: normalize(item.bbox),
         pull: item.pull && { ...item.pull, bbox: item.pull.bbox && normalize(item.pull.bbox) } })) }],
   }, brief, { strictProjection: true });
   return applyObservedBodyCorners(applyObservedDrawerSketch(layout, perception, brief, notes), perception, brief, notes);

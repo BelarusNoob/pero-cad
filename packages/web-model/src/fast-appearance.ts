@@ -166,7 +166,7 @@ function shelfSize(notes:readonly SourceNote[]) {
       .map(m=>m.slice(1,4).map(v=>Number(v.replace(',','.'))))));
   return sizes.length && sizes.every(a=>a.every((v,i)=>v===sizes[0][i])) ? sizes[0] : undefined;
 }
-function refitPull(p:Pixels,face:Box,hint:Box,openAtEdge=false):Box|undefined {
+export function refitPull(p:Pixels,face:Box,hint:Box,openAtEdge=false):Box|undefined {
   if(span(hint,1)<span(hint,0)*2.5 || span(face,1)<45)return;
   const cx=(hint[0]+hint[2])/2,cy=(hint[1]+hint[3])/2,h=span(face,1);
   const lo=Math.max(face[1]+2,hint[1]-h*.22),hi=Math.min(face[3]-2,hint[3]+h*.28);

@@ -201,11 +201,17 @@ export function applyScopedCaseworkTopology(base:FastPerception, demand:Casework
     const oldPanel=!previous.length?existingUpperPanel(block,change):undefined;
     const slots=frontArea(previous,change)??oldPanel;
     if(!slots&&change.to==='fixed'&&change.count&&raster&&(!previous.length||change.from==='fixed')){
-      const measured=registerRequestedFixedBank(block,matchingFronts(block,'fixed',change),change.count,raster);
+      const signed=[sourceEvidence?.brief,...(sourceEvidence?.notes??[]).filter(note=>note.role==='specification'&&
+        note.transcribed&&!note.needsOriginal).flatMap(note=>note.requirements),brief].join('\n');
+      const measured=registerRequestedFixedBank(block,matchingFronts(block,'fixed',change),change.count,raster,signed);
       if(measured){
         const previousBank=new Set(measured.before);
         const first=block.faces.find(face=>previousBank.has(face));
         const replacement=measured.after.map(face=>({...face,basis:requestedRoleBasis}));
+        if(measured.openings){
+          measured.openings.above.bbox[3]=replacement[0].bbox[1];
+          measured.openings.below.bbox[1]=replacement.at(-1)!.bbox[3];
+        }
         block.faces=block.faces.flatMap(face=>face===first?replacement:previousBank.has(face)?[]:[face]);
         recordFrontCounts(change);
         targets.fronts.push({from:'fixed',to:'fixed',boxes:measured.before.map(face=>face.bbox),

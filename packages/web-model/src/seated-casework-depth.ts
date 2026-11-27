@@ -44,7 +44,7 @@ export function seatedCaseworkRequirement(layout:FastPerception,block:Block,brie
   const observed=block.pockets?.filter(part=>part.shape==='inset'&&sharesLane(seat.bbox,part.opening)&&centreY(part.opening)<centreY(seat.bbox)&&
     (part.wallFront||part.back||part.evidence==='brief'||
       parts.some(item=>item.kind==='light'&&item.pocketId===part.id)&&
-      parts.some(item=>item.kind==='shelf'&&item.pocketId===part.id&&item.projection==='flush')))??[];
+      (part.verifiedOpening||parts.some(item=>item.kind==='shelf'&&item.pocketId===part.id&&item.projection==='flush'))))??[];
   if(observed.length!==1&&!pocket)return;
 
   // Published bench depths are 340 mm for IKEA TJUSIG (50152703) and 380 mm for MUSKAN (50345957).

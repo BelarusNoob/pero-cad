@@ -34,6 +34,7 @@ import { decorativeFacadeRequested } from './casework-front-relief.js';
 import { readCaseworkMountDatum } from './casework-mount-datum.js';
 import { readProfiledFrontDetails } from './casework-profile-perception.js';
 import { readMeasuredProfiledCasework } from './casework-profile-measured.js';
+import { readMeasuredCaseworkPhoto } from './measured-casework-photo-facts.js';
 import { observeMeasuredPartition } from './measured-partition-observation.js';
 import { completesProfiledDrawerRow, frontalProfileFields, hasOtherFrontFields, profiledCaseworkTargetQuestion, selectProfiledCaseworkTarget } from './casework-profile-target.js';
 import { squareProfiledReturns } from './casework-corner-crease.js';
@@ -44,6 +45,7 @@ import { calibrateCabinetPhoto } from './photo-cabinet-frame.js';
 import { requestedProductDimensions } from './reference-measurements.js';
 import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
 import { modelError, webSpecSchema } from './spec.js';
+import { cadSchemaDiagnostic } from './cad-schema-diagnostic.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 import { storageOrder } from './storage-order.js';
 import { requestsDimensionEstimate, completeOuterSize, allBlocksDimensioned, isSlatPartition, prepareCaseworkDimensions, buildReviewedCasework, reviewedCaseworkInput, caseworkObservationNotes, textCaseworkLayout, emptyDimensionSources } from './dimension-casework.js';
@@ -458,8 +460,12 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
       }
       return { draft,built,confirmLayout:unmarked.length>0,message:notes.length ? [...new Set(notes),wording??'Подходят ли конструкция и размеры для построения?'].join('\n') : wording };
     } catch (error) {
-      if (isProviderError(error) && error.code !== 'MODEL_INVALID') throw error;
-      return { problem: error instanceof Error ? error.message : 'Габариты и наполнение корпуса несовместимы.' };
+      if (isProviderError(error)) {
+        if (error.code !== 'MODEL_INVALID') throw error;
+        return { problem: error.message };
+      }
+      const diagnostic = cadSchemaDiagnostic(error, fastPerceptionSchema);
+      return { problem: diagnostic?.text ?? 'Не удалось согласовать габариты и наполнение корпуса. Уточните наружные размеры и положение отделений.' };
     }
   };
   const deliver=(found:Extract<ReturnType<typeof verify>,{draft:DimensionReviewDraft}>):WebTurnResult=>{
@@ -485,7 +491,9 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
       if ('draft' in second) return deliver(second);
       problem = second.problem;
     } catch (error) {
-      if (!isProviderError(error) || error.code !== 'MODEL_INVALID') throw error;
+      const diagnostic = cadSchemaDiagnostic(error, fastPerceptionSchema);
+      if (diagnostic) problem = diagnostic.text ?? problem;
+      else if (!isProviderError(error) || error.code !== 'MODEL_INVALID') throw error;
     }
   }
   const missing=/В ТЗ (\d+) выдвижных ящиков, на разметке (\d+)\./u.exec(problem);
@@ -852,40 +860,65 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
   }
   if (specialty(literal)&&!supportedCabinetDetails(literal)) return planWebTurn(requested);
   const drawingFacades = casework.test(literal) ? await readDrawingFacadeEvidence(input, sources, brief) : undefined;
+  const refine = async (observation: FastPerception, notes: SourceNote[], photoViews = sources.views) => {
+    const perception = drawingFacades ? reconcileDrawingFacades(observation, drawingFacades, brief) : observation;
+    const original = input.images[perception.visualImage - 1];
+    if (!original) throw modelError('MODEL_INVALID', 'Не удалось привязать фасадную разметку к исходному изображению.');
+    input.onActivity?.({ stage: 'validation', title: 'Сверяю грани шкафа с исходным видом и подписями' });
+    const explicit = structuredClone(perception);
+    reconcileNamedMirrorFacades(explicit,brief,notes);
+    return authoritativeLayout(await refineFacadeLayout(explicit, Buffer.from(original.data, 'base64'), photoViews, notes,brief), sources);
+  };
+  const compile = (layout: FastPerception, notes: SourceNote[], views = sources.views, closurePlacement?: 'measured-slots') => {
+    const caseworkSource={ layout:applyConstructionInstructions(layout,brief,{checkPhotographedDoorPulls:true}),
+      views, brief, requestText:input.text, notes, ...(closurePlacement && {closurePlacement}),
+      ...(explicitEnvelope(input.text).depth!==undefined && {depthDatum:'closed-panels' as const}) };
+    const result = compileFastCasework(caseworkSource);
+    if (drawingFacades) result.checks.push(verifyDrawingFacades(compileScene(result.spec), drawingFacades, brief));
+    return {...result,caseworkSource};
+  };
+  const finish = (result: ReturnType<typeof compile>): WebTurnResult => {
+    const allUnitsMeasured = result.caseworkSource.layout.blocks.length > 1 && result.caseworkSource.layout.blocks.length === sources.views.length &&
+      sources.views.every(view => view.depthMm !== undefined);
+    const dimensions = allUnitsMeasured ? 'Размеры отдельных изделий по чертежу — ' + sources.views.map(view =>
+      [view.widthMm, view.heightMm, view.depthMm].join(' × ') + ' мм').join(' и ') + '.' : undefined;
+    return { kind: 'propose', execution: 'fast-casework', spec: result.spec, caseworkSource:result.caseworkSource, text: [dimensions,
+      builtCaseworkMessage(result.spec, !allUnitsMeasured),
+      ...(drawingFacades ? ['Распашных створок на чертеже №' + drawingFacades.image + ' и в модели — ' + drawingFacades.leaves.length + '.'] : []),
+      ...(result.checks.length ? ['Проверено размеров и количеств — '+result.checks.length+'.'] : []),
+      ...result.unresolved,
+    ].filter(Boolean).join('\n') };
+  };
+  const turn = { ...input, text: brief };
+  const focused = !drawingFacades && casework.test(literal) ? await readMeasuredCaseworkPhoto(turn, sources, ctx) : undefined;
+  if (focused) {
+    const notes = localDrawingNotes(sources);
+    try {
+      const shaped = await refine(focused.layout, notes, focused.views);
+      const { layout, candidates } = photoAccessoryMembership(shaped, brief, notes);
+      if (!candidates.length && allBlocksDimensioned(layout, brief, sources))
+        return finish(compile(layout, notes, focused.views, 'measured-slots'));
+    } catch (error) {
+      if (!(isProviderError(error) && error.code === 'MODEL_INVALID') && !cadSchemaDiagnostic(error)) throw error;
+    }
+  }
   let packet;
   try {
-    packet = await perceivePacket({ ...input, text: brief }, sources, ctx, !casework.test(literal) && !sources.views.length, drawingFacades);
+    packet = await perceivePacket(turn, sources, ctx, !casework.test(literal) && !sources.views.length, drawingFacades);
   } catch (error) {
     if (error instanceof UnsupportedCaseworkError) return measured?planWebTurn(requested):estimateDimensions(input,brief,sources,ctx,false);
     if(error instanceof Error&&'unitOwnershipQuestion' in error)return {kind:'clarify',execution:'fast-casework',text:error.message};
     throw error;
   }
   if (packet.layout.blocks.some(block => specialty(block.name ?? ''))&&!supportedCabinetDetails(literal)) return planWebTurn(requested);
-  const refine = async (observation: FastPerception) => {
-    const perception = drawingFacades ? reconcileDrawingFacades(observation, drawingFacades, brief) : observation;
-    const original = input.images[perception.visualImage - 1];
-    if (!original) throw modelError('MODEL_INVALID', 'Не удалось привязать фасадную разметку к исходному изображению.');
-    input.onActivity?.({ stage: 'validation', title: 'Сверяю грани шкафа с исходным видом и подписями' });
-    const explicit = structuredClone(perception);
-    reconcileNamedMirrorFacades(explicit,brief,packet.notes);
-    return authoritativeLayout(await refineFacadeLayout(explicit, Buffer.from(original.data, 'base64'), sources.views, packet.notes,brief), sources);
-  };
-  const compile = (layout: FastPerception) => {
-    const caseworkSource={ layout:applyConstructionInstructions(layout,brief,{checkPhotographedDoorPulls:true}),
-      views:sources.views, brief, requestText:input.text, notes:packet.notes,
-      ...(explicitEnvelope(input.text).depth!==undefined && {depthDatum:'closed-panels' as const}) };
-    const result = compileFastCasework(caseworkSource);
-    if (drawingFacades) result.checks.push(verifyDrawingFacades(compileScene(result.spec), drawingFacades, brief));
-    return {...result,caseworkSource};
-  };
-  const shaped = await refine(packet.layout);
+  const shaped = await refine(packet.layout, packet.notes);
   if(!allBlocksDimensioned(shaped,brief,sources))
     return estimateDimensions(input,brief,{...sources,notes:packet.notes},ctx,false,shaped);
   const membership=await reviewAccessoryPlacement(input,brief,{...sources,notes:packet.notes},shaped,ctx);
   const layout=membership.layout;
   let result;
   try {
-    result = compile(layout);
+    result = compile(layout, packet.notes);
   } catch (error) {
     if (!isProviderError(error) || error.code !== 'MODEL_INVALID') throw error;
     input.onActivity?.({ stage: 'validation', title: 'Проверяю недостающие размеры и комплектацию', detail: error.message.slice(0, 240) });
@@ -894,7 +927,7 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     try {
       if (membership.reviewed || !packet.correctAppearance || !correctableAppearance(error.message)) throw error;
       input.onActivity?.({ stage: 'review', title: 'Уточняю обнаруженное расхождение по исходному виду' });
-      result = compile(await refine(await packet.correctAppearance(error.message, layout)));
+      result = compile(await refine(await packet.correctAppearance(error.message, layout), packet.notes), packet.notes);
     } catch (failure) {
       const text = unresolvedFacadeRow(failure) ?? (isProviderError(failure) && failure.code==='MODEL_INVALID' &&
         'observationIssue' in failure ? unresolvedFacadeRow(error) : undefined);
@@ -902,14 +935,5 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
       throw failure;
     }
   }
-  const allUnitsMeasured = layout.blocks.length > 1 && layout.blocks.length === sources.views.length &&
-    sources.views.every(view => view.depthMm !== undefined);
-  const dimensions = allUnitsMeasured ? 'Размеры отдельных изделий по чертежу — ' + sources.views.map(view =>
-    [view.widthMm, view.heightMm, view.depthMm].join(' × ') + ' мм').join(' и ') + '.' : undefined;
-  return { kind: 'propose', execution: 'fast-casework', spec: result.spec, caseworkSource:result.caseworkSource, text: [dimensions,
-    builtCaseworkMessage(result.spec, !allUnitsMeasured),
-    ...(drawingFacades ? ['Распашных створок на чертеже №' + drawingFacades.image + ' и в модели — ' + drawingFacades.leaves.length + '.'] : []),
-    ...(result.checks.length ? ['Проверено размеров и количеств — '+result.checks.length+'.'] : []),
-    ...result.unresolved,
-  ].filter(Boolean).join('\n') };
+  return finish(result);
 }

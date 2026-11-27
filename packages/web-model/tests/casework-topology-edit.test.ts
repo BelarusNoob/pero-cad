@@ -140,6 +140,36 @@ it('заменяет пять сохранённых полос тремя из�
   expect('targets' in again&&again.targets.fronts).toEqual([]);
 });
 
+it('сохраняет отделку собственного ряда, когда добавленная полоса не перекрывает прежние панели по высоте',()=>{
+  const old=source(), [body]=old.blocks;
+  for(const part of old.accessories)if(part.kind==='hooks')part.count=1;
+  const wood='board-wood-light-preview-16';
+  body.faces.splice(4,2,{kind:'fixed',bbox:[570,620,930,682],finish:wood},
+    {kind:'fixed',bbox:[570,682,930,744],finish:wood});
+  body.faces[6].bbox[1]=744;
+  body.faces[6].bbox[3]=880;
+  body.faces[7].bbox[1]=880;
+  old.accessories.find(part=>part.id==='shoe-old')!.bbox=[570,877,930,883];
+  const request='Три ящика, которые ты сделал — это глухие панели.';
+  const data=Buffer.alloc(3_000_000,171), raster={width:1000,height:1000,data};
+  for(let y=620;y<806;y++)data.fill(193,(y*1000+570)*3,(y*1000+930)*3);
+  for(const mark of [620,682,744])for(let y=mark-1;y<=mark+1;y++)data.fill(43,(y*1000+570)*3,(y*1000+930)*3);
+  for(let y=806;y<970;y++)data.fill(Math.abs(y-880)<3?224:105,(y*1000+570)*3,(y*1000+930)*3);
+  const plan=applyScopedCaseworkTopology(old,readCaseworkTopologyFeedback(request),false,request,raster);
+  if(!('layout' in plan))throw Error(plan.unresolved);
+  expect(plan.targets.fronts).toEqual([expect.objectContaining({beforeCount:2,afterCount:3})]);
+  const brief='Шкаф 1000 × 2100 × 490 мм.';
+  const beforeSpec=compileFastCasework({layout:old,brief}).spec, candidateSpec=compileFastCasework({layout:plan.layout,brief}).spec;
+  const before=compileScene(beforeSpec), after=compileScene(mergeCaseworkEdit({beforeSpec,candidateSpec,beforeScene:before,
+    beforeLayout:old,afterLayout:plan.layout,targets:plan.targets}));
+  const panels=after.panels.filter(part=>part.role==='fixed-fascia'&&part.min[2]===0);
+  expect(panels).toHaveLength(3);
+  expect(panels.map(part=>after.materials.find(stock=>stock.id===part.materialId)?.baseMaterialId??part.materialId)).toEqual([wood,wood,wood]);
+  expect(after.panels.filter(part=>part.role==='front'||part.role==='shelf')).toEqual(before.panels.filter(part=>part.role==='front'||part.role==='shelf'));
+  expect(after.motions).toEqual(before.motions);
+  expect(after.bounds).toEqual(before.bounds);
+});
+
 it('заменяет три действующих ящика по швам во всём отсеке, когда старая рамка отмечала только одну полосу',()=>{
   const built=source(),brief='Шкаф 1000 × 2100 × 490 мм.';
   for(const part of built.accessories)if(part.kind==='hooks')part.count=1;
