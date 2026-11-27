@@ -466,6 +466,8 @@ def reference_inventory(manifest_bytes, previous):
                   "sourceHashes": [f["sha256"] for f in step["files"]]} for step in case.get("refinements", [])]
         inventory[case["key"]] = {"promptSha256": hashlib.sha256(prompt.encode()).hexdigest(), "sourceHashes": sources,
                                   "refinements": steps}
+        if case.get("compoundProof"):
+            inventory[case["key"]]["compoundProofSha256"] = case.get("compoundProofSha256")
     for key, earlier in previous.items():
         current = inventory.get(key)
         check(current and current["promptSha256"] == earlier["promptSha256"],
@@ -476,6 +478,9 @@ def reference_inventory(manifest_bytes, previous):
               f"An earlier original attachment is missing or reordered for {key}.")
         old_steps = earlier.get("refinements") or []
         check(current["refinements"][:len(old_steps)] == old_steps, f"An earlier component request or reference is missing for {key}.")
+        if earlier.get("compoundProofSha256"):
+            check(current.get("compoundProofSha256") == earlier["compoundProofSha256"],
+                  f"The frozen compound checks are missing or changed for {key}.")
     return inventory
 
 
@@ -610,6 +615,12 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
               all(isinstance(a, dict) and identifier(a.get("id")) and a.get("sha256") == f["sha256"] and a.get("name") == f["name"]
                   for a, f in zip(attachments, files)) and len({a["id"] for a in attachments}) == len(attachments),
               f"The original ordered attachments lack owner-project verification for {key}.")
+        if case.get("sourceTextSha256"):
+            text_sha = case["sourceTextSha256"]
+            check(hex_hash(text_sha) and text_sha == hashlib.sha256(case["prompt"].strip().replace("\r\n", "\n").encode()).hexdigest()
+                  and turns[0].get("sourceTextSha256") == text_sha, f"The exact employee message was not submitted for {key}.")
+        if case.get("projectName"):
+            check(run.get("projectName") == case["projectName"], f"The named employee retest is missing for {key}.")
         source_ids = [a["id"] for a in attachments]
         turn_ids = [turn.get("turnId") for turn in turns]
         check(all(identifier(value) for value in turn_ids) and len(set(turn_ids)) == len(turn_ids) and
@@ -738,6 +749,15 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
                   and len(views) >= 2 and len(set(v.get("sourceSha256") for v in views)) == len(views)
                   and all(v.get("pass") is True and v.get("sourceSha256") in hashes and photo_ok(v.get("contour") or {}) for v in views),
                   f"The physical assembly does not match all registered source views for {key}.")
+        if case.get("compoundProof"):
+            proof = physical.get("compound") or {}
+            regions = proof.get("regions")
+            check(proof.get("pass") is True and (proof.get("physical") or {}).get("pass") is True and
+                  hex_hash(case.get("compoundProofSha256")) and proof.get("fixtureSha256") == case["compoundProofSha256"] and
+                  isinstance(regions, list) and all(isinstance(region, dict) and region.get("sourceSha256") in hashes and
+                  photo_ok(region) and isinstance(region.get("heldOut"), list) and region["heldOut"] and
+                  all(isinstance(mark, dict) and fraction(mark.get("boundaryFraction"), 0, .01) for mark in region["heldOut"])
+                  for region in regions), f"The exported compound assembly does not match the frozen references for {key}.")
         b3d, glb = artifacts.get("b3d") or {}, artifacts.get("glb") or {}
         check(physical and build.get("status") == "ready" and build.get("sha256") == b3d.get("sha256") and
               glb.get("sha256") == physical.get("glbSha256") and type(glb.get("standardErrors")) is int and glb["standardErrors"] == 0 and

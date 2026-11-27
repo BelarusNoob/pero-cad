@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
+import { buildCompoundPhoto } from './compound-design.js';
 import { applyDimensionCorrections, needsDimensionReviewImages, readDimensionCorrections, type DimensionChange } from './dimension-review-edits.js';
 import { buildReviewedCasework, prepareCaseworkDimensions } from './dimension-casework.js';
 import { pocketDepthEstimatePrefix } from './fast-casework-niche-opening.js';
@@ -349,6 +350,7 @@ export async function answerDimensionReview(input:WebTurnInput,readPhoto?:ReadPh
   input.onActivity?.({stage:'validation',title:'Проверяю согласованные размеры и собираю детали'});
   try{
     const s=draft.snapshot;
+    if(s.kind==='compound')return buildCompoundPhoto(draft);
     const built=s.kind==='general'?buildReviewedGeneral(draft):s.kind==='partition'?compileSlatPartition(s.perception,draft.groups,{brief:s.brief,notes:s.notes}):
       s.kind==='component'?buildReviewedComponent(draft):s.kind==='recipe'?buildDimensionRecipe(draft):buildReviewedCasework(draft);
     const assumptions=draft.groups.flatMap(group=>group.dimensions.filter(r=>r.source==='estimated'||r.source==='assumed')

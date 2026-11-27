@@ -11,11 +11,32 @@ import type { Scene } from './spec.js';
 
 type Proposal = Extract<WebTurnResult, { kind: 'propose' }>;
 type Detail = { image: number; bytes: Buffer };
+export type AppearanceComparison = { kind: 'matched' } | { kind: 'different'; observation: string };
 type Options = { detail?: Detail; validate?: (proposal: Proposal) => Proposal; existing?: 'whole-product' | 'verify-only';
-  publishedGlb?: Buffer; targetImages?: number[]; observations?: string };
+  publishedGlb?: Buffer; targetImages?: number[]; observations?: string;
+  onComparison?: (result: AppearanceComparison) => void };
 const visualSource = '(?:фото(?:графи\\p{L}*)?|сним(?:ок|к\\p{L}*)|изображени\\p{L}*|картинк\\p{L}*|рендер\\p{L}*|визуализаци\\p{L}*|референс\\p{L}*)';
 const sameAppearance = new RegExp(`(?:как\\s+на|точно\\s+по|(?:повтори|воссоздай|исправь|сделай)\\p{L}*[^.?!;\\n]{0,55}\\s+по)\\s+(?:(?:этом|этому|этой|данн\\p{L}*|нов\\p{L}*|свеж\\p{L}*|приложенн\\p{L}*|целев\\p{L}*|\\d+[-–]?(?:м|му|ом))\\s+){0,2}${visualSource}`, 'iu');
 const targetDesignation = new RegExp(`целев\\p{L}*\\s+${visualSource}|(?:внешн\\p{L}*\\s+вид|отделк\\p{L}*|цвет\\s+фасад\\p{L}*)[^.?!;\\n]{0,45}\\s+(?:по|с|как\\s+на)\\s+(?:этому\\s+)?${visualSource}`, 'iu');
+
+const referenced = new RegExp(visualSource, 'iu');
+const parts = /ручк|рукоят|фасад|створк|полк|ящик|кромк|светильн|подсвет|петл|контур|торец|боковин|креплен|присадк|скруглен|радиус|карман|ниш|крюч|фрезер|выемк|подоконн|материал|отделк|текстур|цвет|габарит|ширин|высот|глубин/iu;
+
+/** A request to repair the entire visible object, or a complaint that a product in the assembly is missing. */
+export function requestsReferenceRepair(text: string): boolean {
+  const clean = text.toLocaleLowerCase('ru').replaceAll('ё', 'е');
+  if (/(?<!\p{L})(?:только|исключительно|кроме|за исключением)(?!\p{L})/u.test(clean)) return false;
+  if (/(?:сделай|создай|спроектируй|построй)\p{L}*\s+(?:совершенно\s+)?(?:нов\p{L}+|друг\p{L}+)\s/u.test(clean)) return false;
+  const clauses = clean.split(/[.?!\n]+/u);
+  const missingProduct = /(?:^|[^\p{L}])(?:стол(?:а|ешниц\p{L}*)?|опор\p{L}*|тумб\p{L}*|шкаф\p{L}*|корпус\p{L}*|секци\p{L}*)\s+(?:в\s+(?:текущ\p{L}*\s+)?модели\s+)?(?:вообще\s+|совсем\s+)?(?:нет|отсутств\p{L}*)/u;
+  if (clauses.some(clause => missingProduct.test(clause) && (referenced.test(clean) || /в\s+модели/u.test(clause)))) return true;
+  if (!referenced.test(clean)) return false;
+  return clauses.some(clause => {
+    if (parts.test(clause) || !referenced.test(clause)) return false;
+    return /исправ|сверь|сопостав|передел|пересобер|приведи|подгони|не\s+похож|сделай\p{L}*\s+как\s+на/u.test(clause) &&
+      !/(?:^|\s)не\s+(?:исправ|сверя|передел|меня|пересоб)/u.test(clause);
+  }) && !clauses.some(clause => parts.test(clause) && /(?:поменя|измен|сделай|исправ|убери|добав|замени|оставь|сохрани)\p{L}*/u.test(clause));
+}
 
 /** Drawings establish dimensions. A target must carry a specified appearance in this turn. */
 export function appearanceTargets(input: Pick<WebTurnInput, 'text' | 'images'>, notes: readonly SourceNote[]): number[] {
@@ -28,7 +49,7 @@ export function appearanceTargets(input: Pick<WebTurnInput, 'text' | 'images'>, 
   const declared = [...new Set(notes.filter(note => note.role === 'appearance' || note.role === 'mixed').map(note => note.image))]
     .sort((a, b) => a - b);
   if (declared.length) return declared;
-  if (!sameAppearance.test(text) && !targetDesignation.test(text)) return [];
+  if (!sameAppearance.test(text) && !targetDesignation.test(text) && !requestsReferenceRepair(text)) return [];
   if (/(?:черно-бел\p{L}*|размерн\p{L}*)\s+чертеж\p{L}*/iu.test(text) && !targetDesignation.test(text)) return [];
   const drawing = /черт[её]ж|(?:размерн|монтажн)\p{L}*\s+(?:схем|план)|\b(?:schematic|drawing)\b/iu;
   const technical = new Set(notes.filter(note => note.role === 'specification' ||
@@ -44,6 +65,7 @@ export class AppearanceReviewError extends Error {
 /** Existing work is reviewed as a whole only when the current turn authorizes it. */
 export function requestsWholeAppearance(input: Pick<WebTurnInput,'current'|'text'|'images'>):boolean {
   if (!input.current || !appearanceTargets(input,[]).length) return false;
+  if (requestsReferenceRepair(input.text)) return true;
   const text=input.text.toLocaleLowerCase('ru').replaceAll('ё','е');
   if (/(?<!\p{L})(?:только|исключительно|кроме|за исключением)(?!\p{L})/u.test(text)) return false;
   if (/(?:всю|весь|все|полностью|целиком)\s+(?:(?:текущ\p{L}*|существующ\p{L}*|наш\p{L}*)\s+)?(?:модел|издели|шкаф|проект|кухн|внешн)[\p{L}]*/u.test(text))
@@ -176,13 +198,16 @@ export async function verifyAndCorrectAppearance(
       requireCompared(ids, views);
       return views;
     });
+    const differences = groups.flat().flatMap(view => view.differences);
     const issues = groups.flat().flatMap(({ image, differences }) =>
       differences.map(issue => 'Изображение №' + image + ' · ' + issue.observation + ' · Правка — ' + issue.correction));
     if (!issues.length) {
+      options.onComparison?.({ kind: 'matched' });
       ctx.report?.({ stage: 'review', title: 'Целевые изображения сверены с итоговой моделью' });
       return result;
     }
     if (options.existing==='verify-only') {
+      options.onComparison?.({ kind: 'different', observation: differences[0].observation });
       ctx.report?.({stage:'review',title:'Сверка выявила различия с контрольным видом'});
       return result;
     }

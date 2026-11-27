@@ -29,7 +29,7 @@ export type FrozenPhotoReference = {
 };
 export const appearanceLimits = { silhouetteIoU: .95, boundaryFraction: .01 } as const;
 
-function solve(rows: number[][], values: number[]) {
+export function solveProjectionLeastSquares(rows: number[][], values: number[]) {
   const n = rows[0].length;
   const system = Array.from({ length: n }, (_, i) => [
     ...Array.from({ length: n }, (_, j) => rows.reduce((sum, row) => sum + row[i] * row[j], 0)),
@@ -72,7 +72,7 @@ export function fitPhotoCamera(points: readonly CalibrationLandmark[], imageSize
       [0, 0, 0, 0, ...position, 1, ...position.map(value => -v * value)]);
     values.push(u, v);
   }
-  const coefficients = solve(rows, values);
+  const coefficients = solveProjectionLeastSquares(rows, values);
   if (!coefficients?.every(Number.isFinite)) return;
   const matrix = [coefficients.slice(0, 4), coefficients.slice(4, 8), [...coefficients.slice(8), 1]]
     .map((row, i): Row => {

@@ -7,6 +7,8 @@ export { localRevisionEdit, planLocalRevisionEdit } from './local-revision-edit.
 export { reviewedCaseworkInput } from './dimension-casework.js';
 export { measuredHandleDraft, measuredHandleReply, measuredHandleSide } from './measured-handle-review.js';
 export { approvesCaseworkDoorPair, needsCaseworkSource, requestsCaseworkConstruction } from './casework-construction-edit.js';
+export { requestsReferenceRepair } from './appearance-review.js';
+export { verifyCompoundFiles, type CompoundPhotoPlan } from './compound-design.js';
 export type { CaseworkInput } from './fast-casework.js';
 export { normalizePhotoReviewGroups, normalizeStoredPhotoReview } from './photo-review-calibration.js';
 export { revisionReferenceImages, isRetryText, isPureEstimateApproval } from './reference-context.js';

@@ -1,5 +1,5 @@
 import { approvesCaseworkDoorPair, cadSchemaDiagnostic, checkpointKey, kitchenRevisionEvidence, needsCaseworkSource, planLocalRevisionEdit, requestedKitchenEvidenceRevision,
-  reviewedCaseworkInput, webSpecSchema, withProviderReceipts, withTurnCheckpoints } from '@bazis/web-model';
+  requestsReferenceRepair, reviewedCaseworkInput, verifyCompoundFiles, webSpecSchema, withProviderReceipts, withTurnCheckpoints } from '@bazis/web-model';
 import type {ArtifactReview, ProviderCallReceipt, WebTurnInput, WebTurnResult, WebStage} from '@bazis/web-model';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -71,6 +71,8 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
     let savedEstimate: Estimate | undefined;
     let execution: Extract<Outcome, { status: 'ready' }>['execution'];
     let caseworkSource: Extract<Outcome, { status: 'ready' }>['caseworkSource'];
+    let compoundSource: Extract<Outcome, { status: 'ready' }>['compoundSource'];
+    let compoundPixels: Buffer | undefined;
     let dimensionParentId: string | undefined;
     let reviewArtifact: ((product:Awaited<ReturnType<WebRuntime['compile']>>, wasRepaired:boolean) =>
       Promise<Awaited<ReturnType<NonNullable<WebRuntime['reviewArtifact']>>>>) | undefined;
@@ -125,8 +127,11 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         const current = base?.spec ?? null;
         const pending = !decision && base ? await store.pendingEdit(job, base.id) : undefined;
         const continuation=pending?.caseworkDoorPair&&approvesCaseworkDoorPair(request.text);
-        const construction=!decision&&(localEdit||needsCaseworkSource(request.text)||continuation)?await store.currentCaseworkSource(job):undefined;
-        const images=imageDirectory?await store.images(job,imageDirectory,review,construction):[];
+        const comparesReference = !decision && !!base && request.referenceMode !== 'text-only' && requestsReferenceRepair(request.text);
+        const construction=!decision&&(localEdit||needsCaseworkSource(request.text)||continuation||comparesReference)?await store.currentCaseworkSource(job):undefined;
+        const original = comparesReference && !construction?.sourceIds.length ? await store.currentReferenceSource(job) : undefined;
+        const savedSource = construction?.sourceIds.length ? construction : original;
+        const images=imageDirectory?await store.images(job,imageDirectory,review,savedSource):[];
         if (releaseVerification!==undefined) releaseImages=images;
         const requestedRevision = decision ? undefined : requestedKitchenEvidenceRevision(request.text, history);
         const reference = requestedRevision === undefined ? null : await store.publishedReference(job, requestedRevision);
@@ -153,6 +158,8 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
             const input: WebTurnInput = {
               text: textForPlanner, current, images, history, sessionId,
               previousScene: base?.scene, pendingEdit: pending,
+              ...(comparesReference && savedSource && {revisionSources:true}),
+              ...(original?.compound && {revisionCompound:original.compound.plan}),
               ...(construction && {caseworkSource:construction.input}),
               modelId: request.modelId ?? LEGACY_GLM_MODEL.id,
               ...(decision && { dimensionReview: { action: decision.action, draft: review?.draft } }),
@@ -216,6 +223,25 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           spec = plan.spec;
           text = plan.text;
           const builtPlan=plan;
+          if (builtPlan.compoundPlan) {
+            const plan = builtPlan.compoundPlan;
+            const submitted = comparesReference && images.some(image => image.source === 'current')
+              ? images.filter(image => image.source === 'current') : images;
+            const sourceIds = decision?.action === 'confirm' ? review?.sourceIds : submitted.map(image => image.attachmentId);
+            const number = plan.evidence.image;
+            if (!sourceIds?.[number - 1] || new Set(sourceIds).size !== sourceIds.length) throw referenceIntegrityError();
+            if (decision?.action === 'confirm') {
+              const saved = review?.draft?.sourceHashes?.[number - 1];
+              if (saved !== plan.sourceHash) throw referenceIntegrityError();
+              compoundPixels = (await store.confirmedPixels(job, sourceIds, [number])).get(number);
+            } else {
+              const image = submitted[number - 1];
+              if (image?.contentHash !== plan.sourceHash) throw referenceIntegrityError();
+              compoundPixels = Buffer.from(image.data, 'base64');
+            }
+            if (!compoundPixels) throw referenceIntegrityError();
+            compoundSource = { plan, sourceIds };
+          }
           const inspect=runtime.reviewArtifact;
           const approvedDraft = inspect && decision?.action==='confirm' && review?.sourceIds.length &&
             review.draft?.snapshot.kind==='casework' ? review.draft : undefined;
@@ -242,9 +268,9 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
             if (prepared?.reviewBinding !== reviewBinding) artifactReview=undefined;
           }
           checkpointVerified=()=>checkpoints.save(planKey,{kind:'propose',spec,text,execution:builtPlan.execution,
-            caseworkSource:builtPlan.caseworkSource,kitchenPhotoEvidence:builtPlan.kitchenPhotoEvidence,
+            caseworkSource:builtPlan.caseworkSource,compoundPlan:builtPlan.compoundPlan,kitchenPhotoEvidence:builtPlan.kitchenPhotoEvidence,
             preservedEnvelope:builtPlan.preservedEnvelope,review:artifactReview,reviewBinding});
-          if (inspect && !artifactReview && (!base || approvedDraft) && (images.length || review?.sourceIds.length)) {
+          if (inspect && !builtPlan.compoundPlan && !artifactReview && (!base || approvedDraft) && (images.length || review?.sourceIds.length)) {
             reviewArtifact=async (product,wasRepaired)=>{
               const sourcePixels=approvedPixels??(!images.length && source && review ?
                 await store.confirmedPixels(job,review.sourceIds,selected) : undefined);
@@ -303,6 +329,16 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       console.error('Сбой экспорта B3D:', job.id);
       return failure(undefined, 'Не удалось собрать файл БАЗИСа для этой редакции.', 'EXPORT_FAILED');
     }
+    if (compoundSource && compoundPixels) {
+      completed.add('export');
+      emit({ stage:'review', title:'Сверяю узлы, опоры и размеры в готовых B3D и GLB' });
+      try {
+        artifactReview = verifyCompoundFiles(compoundSource.plan, { ...compiled, b3d }, compoundPixels);
+        completed.add('review');
+      } catch (error) {
+        return failure(error, 'В готовой выгрузке не удалось подтвердить все узлы составного изделия.', 'MODEL_INVALID');
+      }
+    }
     if (request.kind==='chat' && releaseVerification!==undefined) {
       completed.add('export');
       emit({stage:'review',title:'Проверяю готовую редакцию по исходному заданию'});
@@ -317,7 +353,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       }
       emit({stage:'review',title:'Исходное задание и готовая редакция сверены'});
     }
-    return { status: 'ready', text, execution, caseworkSource, dimensionParentId, artifactReview,
+    return { status: 'ready', text, execution, caseworkSource, compoundSource, dimensionParentId, artifactReview,
       artifact: { spec, ...compiled, estimate: savedEstimate ?? compiled.estimate, b3d } };
   }
 

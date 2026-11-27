@@ -12,7 +12,8 @@ import type { WebTurnInput } from './planner.js';
 import { imageContent, type SourceNote } from './reference-context.js';
 import { selectsLowerDrawerBank, shouldReadDrawerBank } from './casework-drawer-bank.js';
 import { modelError } from './spec.js';
-import { rememberReceiptValidator } from './provider-receipt.js';
+import { markObservationRejection, rememberReceiptValidator } from './provider-receipt.js';
+import { parseProviderJson } from './provider-json.js';
 import { explicitEnvelope } from './dimensions.js';
 import { mentionsPhotoReference, quotedLengthMm, requestsReferenceScale, withoutReferenceMeasurements } from './reference-measurements.js';
 import { cropPhotoScale, type ScaleCrop } from './photo-dimension-crop.js';
@@ -25,6 +26,8 @@ import { proposePhotoEnvelope } from './photo-dimension-scale.js';
 import { observedRepeat } from './fast-casework-repeat.js';
 import { referencesFitInline } from './reference-budget.js';
 import { verifyPhotographedDrawerBank } from './fast-appearance-corners.js';
+import { CompoundPhotoInputError, compoundPhotoAssemblySchema, compoundPhotoGuide, legacyCompoundCandidate, likelyCompoundRequest,
+  normalizeCompoundPhotoAssembly } from './compound-photo-perception.js';
 
 const imageNumber = z.number().int().positive();
 const px = z.number().int().nonnegative();
@@ -84,6 +87,7 @@ const common = { subject: short, sources: z.array(source).min(1), overview: view
 export const photoDimensionSchema = z.discriminatedUnion('kind', [
   z.object({ ...common, kind: z.literal('partition'), overview: view, partition }).strict(),
   z.object({ ...common, kind: z.literal('cabinet'), overview: view, cabinet: cabinet.optional() }).strict(),
+  z.object({ ...common, kind: z.literal('compound'), assembly: compoundPhotoAssemblySchema }).strict(),
   z.object({ ...common, kind: z.literal('other'), recognizedKind: recognizedKind.optional(),
     unresolved: z.enum(['overview', 'layout']).optional() }).strict(),
 ]);
@@ -101,6 +105,7 @@ export type PhotoDimensionOptions = { ocr?: readonly FastPerceptionOcr[]; imageS
   constructionDetails?: readonly ConstructionPhotoDetail[]; purpose?: 'dimensions' | 'construction'; reviewConstruction?: boolean;
   constructionNotes?: readonly SourceNote[];
   caseworkBrief?: PhotoCaseworkBrief;
+  compound?: 'auto' | 'likely' | 'required' | 'none';
   reviewBase?: CabinetPerception; reviewAnchors?: boolean };
 
 const operation = 'furniture_perceive_photo_dimensions';
@@ -110,6 +115,8 @@ const wireSchema = z.object({ ...common, kind: z.enum(['cabinet', 'partition', '
   coordinateSpace: coordinates.optional(), cabinet: cabinet.optional(), partition: partition.omit({ pixelPattern: true, ledKelvinEvidence: true }).optional(),
 }).omit({ scaleUnresolved: true, sceneScaleReviewed: true, visualRecheckUsed: true, constructionUncertainty: true }).strict();
 const instrument = furnitureTool(operation, 'Распознать изделие, видимую компоновку и ориентиры на фотографиях.', wireSchema);
+const compoundInstrument = furnitureTool(operation, 'Распознать мебель, взаимное расположение компонентов и отдельные масштабные рёбра.',
+  wireSchema.extend({ kind: z.enum(['cabinet', 'partition', 'compound', 'other']), assembly: compoundPhotoAssemblySchema.optional() }));
 const constructionInstrument = furnitureTool(operation, 'Распознать видимое устройство мебели и связь её поверхностей.',
   wireSchema.pick({ kind: true, subject: true, sources: true, overview: true, cabinet: true, coordinateSpace: true }));
 const recheckInstrument = furnitureTool(operation, 'Проверить спорные признаки в выбранных участках исходного снимка.',
@@ -328,6 +335,14 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
     const former = roles.get(image);
     if (former && former !== role) conflictingRoles.add(image);
     roles.set(image, former && former !== role ? 'other' : role);
+  }
+  if (wire.kind === 'compound') {
+    const assembly = normalizeCompoundPhotoAssembly(wire.assembly, wire.coordinateSpace, sizes);
+    if (['detail', 'drawing', 'specification'].includes(roles.get(assembly.image) ?? '') || conflictingRoles.has(assembly.image))
+      throw new CompoundPhotoInputError('assembly.image');
+    roles.set(assembly.image, 'appearance');
+    return { kind: 'compound', subject: accepted(short, wire.subject), assembly,
+      sources: sizes.map((_, i) => ({ image: i + 1, role: roles.get(i + 1) ?? 'other' })) };
   }
   let matchedFrames = false;
   if(!overview&&Array.isArray(wire.overview)){
@@ -557,13 +572,21 @@ function validatedReview(raw: unknown, sizes: readonly FastImageSize[], base: Ca
 export function readPhotoDimensions(message: ProviderMessage, sizes: readonly FastImageSize[], format: 'json' | 'tool' = 'tool',
   reviewBase?: CabinetPerception, reviewAnchors = false) {
   try {
-    const wrapped = /^\s*```(?:json)?\s*([\s\S]*?)\s*```\s*$/iu.exec(message.content ?? '');
-    const raw: unknown = format === 'json' ? JSON.parse(wrapped?.[1] ?? message.content ?? '') : readStep(message, operation, z.record(z.unknown()));
+    const plain = format === 'json' || !message.tool_calls?.length && !!message.content?.trim();
+    const raw = plain ? parseProviderJson(message.content) : readStep(message, operation, z.record(z.unknown()));
     return reviewBase ? validatedReview(raw, sizes, reviewBase, reviewAnchors) : validatedPhoto(raw, sizes);
   } catch (error) {
     const invalid = modelError('MODEL_INVALID', 'Не удалось прочитать структурированное наблюдение по фотографии.');
-    throw Object.assign(invalid, { invalidFields: error instanceof z.ZodError ? error.issues.map(issue => issue.path.join('.')) : [] });
+    const fields = error instanceof z.ZodError ? error.issues.map(issue => issue.path.join('.')) : error instanceof CompoundPhotoInputError ? [error.field] : [];
+    const schemaPath = fields[0] && (fields[0].startsWith('assembly.') || error instanceof CompoundPhotoInputError ? fields[0] : undefined);
+    throw Object.assign(markObservationRejection(invalid, { rejectionKind: error instanceof SyntaxError ? 'invalid-json' : fields.length ? 'invalid-field' :
+      'invalid-observation', schemaPath }, operation), { invalidFields: fields });
   }
+}
+
+function compactCompoundRead(input: WebTurnInput, options: PhotoDimensionOptions) {
+  return options.purpose === 'dimensions' && options.compound !== 'none' && !options.reviewBase && !options.scaleCloseup &&
+    (options.compound === 'likely' || options.compound === 'required' || !options.caseworkBrief && likelyCompoundRequest(input.text));
 }
 
 export function photoDimensionRequest(input: WebTurnInput, context: Pick<StepContext, 'session' | 'deadline'>,
@@ -572,11 +595,13 @@ export function photoDimensionRequest(input: WebTurnInput, context: Pick<StepCon
   if (!input.images.length || imageSizes.length !== input.images.length || imageSizes.some(({ width, height }) =>
     !Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0))
     throw modelError('MODEL_INVALID', 'Для разбора масштаба нужны исходные фотографии и размеры их пиксельных холстов.');
-  const format = options.responseFormat ?? 'json';
-  const compact = format==='json' && options.purpose==='dimensions' && !options.reviewBase && !options.scaleCloseup && !options.engineeringPrompt
+  const focusedCompound = compactCompoundRead(input, options);
+  const format = focusedCompound ? 'json' : options.responseFormat ?? 'json';
+  const compact = format==='json' && options.purpose==='dimensions' && options.compound !== 'required' && !options.reviewBase && !options.scaleCloseup && !options.engineeringPrompt
     ? options.caseworkBrief : undefined;
+  const compound = options.compound !== 'none' && options.purpose === 'dimensions' && !compact && !options.reviewBase && !options.scaleCloseup;
   const ocr = new Map(options.ocr?.map(item => [item.image, item.text.trim()]));
-  const summary = JSON.stringify({ request: input.text, ...(compact&&{caseworkBrief:compact}), sources: input.images.map((image, index) => ({
+  const summary = JSON.stringify({ request: input.text, ...(compact&&!focusedCompound&&{caseworkBrief:compact}), sources: input.images.map((image, index) => ({
     image: index + 1, original: image.sourceImageNumber, name: image.name, pixels: imageSizes[index],
     ...(ocr.get(index + 1) && { ocr: ocr.get(index + 1) }),
   })) });
@@ -584,26 +609,31 @@ export function photoDimensionRequest(input: WebTurnInput, context: Pick<StepCon
   const output = format === 'json' ? options.reviewBase ? 'Один JSON: {cabinet:{только_перепроверенные_поля}}.' : construction ? constructionJson : jsonGuide :
     'Верни только единственный вызов ' + operation + '.';
   const tool = { ...(options.reviewBase ? options.reviewAnchors ? combinedRecheckInstrument : recheckInstrument :
-    options.scaleCloseup ? scaleInstrument : construction ? constructionInstrument : instrument) };
+    options.scaleCloseup ? scaleInstrument : construction ? constructionInstrument : compound ? compoundInstrument : instrument) };
   if (format === 'tool') rememberReceiptValidator(tool, value => Boolean(options.reviewBase ?
     validatedReview(value, imageSizes, options.reviewBase, options.reviewAnchors) : validatedPhoto(value, imageSizes)));
   const focus = !options.reviewBase && !options.scaleCloseup && selectsLowerDrawerBank(input.text) &&
     'Заказчик выбрал предмет внизу ближе к наблюдателю. Сравни все видимые экземпляры на общем фото, затем проверь нижний передний. Контур корпуса, его фасады и опоры должны относиться к одному и тому же экземпляру.';
-  return { ...context, retryConnection: false, ...(compact && {visualRead:'measured' as const}),
+  const compactCompoundOutput = [compoundPhotoGuide, options.compound === 'required'
+    ? 'Разбери полную композицию по этому формату. Если основные детали неразличимы, верни {kind:"other",subject}.'
+    : 'Для одного отдельного корпуса верни {kind:"cabinet",subject,coordinateSpace:"normalized-1000",overview:{image,quad,framing,pose},cabinet:{faces:[{kind,bbox}]}}. Для прочих видов верни {kind:"other",subject}.'].join('\n');
+  return { ...context, retryConnection: false, ...(compact && !focusedCompound && {visualRead:'measured' as const}),
     tools: format === 'tool' ? [tool] : [],
     ...(format === 'tool' ? { forceTool: operation } : { jsonObject:true, outputValidator: { operation,
       validate: (message: ProviderMessage) => Boolean(readPhotoDimensions(message, imageSizes, 'json', options.reviewBase, options.reviewAnchors)) } }),
-    messages: [{ role: 'system', content: (compact ? [compactPhotoCaseworkGuide, focus] : [options.engineeringPrompt, options.reviewBase
+    messages: [{ role: 'system', content: focusedCompound ? compactCompoundOutput : (compact ? [compactPhotoCaseworkGuide, focus] : [options.engineeringPrompt, options.reviewBase
       ? 'Перепроверь только запрошенные признаки в увеличенных фрагментах. Уточнённую конструкцию верни в cabinet.' +
         (options.reviewAnchors ? ' Отдельно верни anchors для масштаба. Для каждой меры укажи номер и координаты оригинала, связь с изделием и буквальный источник размера или явно типовой размер.' : '') +
         ' Сервер сохраняет исходный контур. Не повторяй предыдущую разметку. Все выходные координаты в пикселях оригинала, включая ориентир.'
       : options.scaleCloseup ? closeupGuide : construction ? constructionGuide : guide,
       focus, !construction && requestsScaleInPhoto(input.text) && namedScaleGuide,
       !options.scaleCloseup && !options.reviewBase && constructionVisionGuide,
-      !options.scaleCloseup && !options.reviewBase && cabinetObservationFields, output]).filter(Boolean).join('\n') },
+      !options.scaleCloseup && !options.reviewBase && cabinetObservationFields, output,
+      compound && compoundPhotoGuide, compound && options.compound === 'required' &&
+      'Перечитай общий вид композиции. Ранее часть предметов потерялась. Нужны все самостоятельные элементы и связь между ними в assembly.']).filter(Boolean).join('\n') },
       { role: 'user', content: [{ type: 'text', text: summary }, ...input.images.flatMap((image, index) =>
         [{ type: 'text', text: 'Изображение №' + (index + 1) }, imageContent(image)]),
-        ...constructionDetailContent(options.constructionDetails ?? [], input.images.map((_, i) => i + 1))] }],
+        ...constructionDetailContent(focusedCompound ? [] : options.constructionDetails ?? [], input.images.map((_, i) => i + 1))] }],
   };
 }
 
@@ -626,24 +656,29 @@ function optionalObservationFailure(error: unknown) {
 export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepContext, options: PhotoDimensionOptions = {}) {
   const startedAt = Date.now();
   const imageSizes = options.imageSizes ?? await fastPerceptionImageSizes(input);
-  const responseFormat = options.responseFormat ?? (options.purpose === 'construction' ? 'tool' : 'json');
+  const focusedCompound = compactCompoundRead(input, options);
+  const responseFormat = focusedCompound ? 'json' : options.responseFormat ?? (options.purpose === 'construction' ? 'tool' : 'json');
   const scaleRequested = options.purpose !== 'construction' && requestsScaleInPhoto(input.text);
   // Establish the measurement canvas before introducing local detail views.
   const largeOverview=options.purpose==='dimensions'&&imageSizes.some(size=>Math.max(size.width,size.height)>2400);
   const target = !options.scaleCloseup && !scaleRequested && largeOverview && imageSizes.length===1 && selectsLowerDrawerBank(input.text) ? imageSizes[0] : undefined;
-  const details = options.constructionDetails ?? (target ? await localizedConstructionDetails(input,imageSizes,[{image:1,
+  const details = focusedCompound ? [] : options.constructionDetails ?? (target ? await localizedConstructionDetails(input,imageSizes,[{image:1,
     boundsPx:[0,Math.floor(target.height*.42),target.width,target.height]}]) :
     options.scaleCloseup || scaleRequested || largeOverview ? [] : await constructionPhotoDetails(input, imageSizes));
   const read = async (format: 'json' | 'tool', focus?: string, crop?: ScaleCrop,
-    review?: { focal: ConstructionPhotoDetail[]; base: CabinetPerception; anchors: boolean; deadline: number }) => {
+    review?: { focal: ConstructionPhotoDetail[]; base: CabinetPerception; anchors: boolean; deadline: number },
+    compound = options.compound) => {
     const dimensions = crop ? [crop.size] : imageSizes;
-    const request = photoDimensionRequest(crop ? { ...input, images: [crop.image] } : input,
+    const stepInput = crop ? { ...input, images: [crop.image] } : input;
+    const stepOptions = { ...options, compound, ...(crop && { ocr: [], scaleCloseup: true }), ...(review && { purpose: 'construction' as const }),
+      imageSizes: dimensions, responseFormat: format, constructionDetails: crop ? [] : review?.focal ?? details,
+      reviewBase: review?.base, reviewAnchors: review?.anchors };
+    const request = photoDimensionRequest(stepInput,
       { session: ctx.session, deadline: review?.deadline ?? ctx.deadline },
-      { ...options, ...(crop && { ocr: [], scaleCloseup: true }), ...(review && { purpose: 'construction' }),
-        imageSizes: dimensions, responseFormat: format, constructionDetails: crop ? [] : review?.focal ?? details,
-        reviewBase: review?.base, reviewAnchors: review?.anchors });
+      stepOptions);
     if (focus) request.messages.push({ role: 'user', content: focus });
-    const observed = readPhotoDimensions(await ctx.call(request, 'reference', 'split'), dimensions, format, review?.base, review?.anchors);
+    const observed = readPhotoDimensions(await ctx.call(request, 'reference', 'split'), dimensions,
+      compactCompoundRead(stepInput, stepOptions) ? 'json' : format, review?.base, review?.anchors);
     return crop ? { ...observed, anchors: observed.anchors?.map(item => crop.restore(item)), productEdges: undefined } : observed;
   };
   const mayRetry = () => responseFormat === 'json' && options.retryInvalid !== false && ctx.deadline - Date.now() >= 8000;
@@ -663,8 +698,19 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
   } catch (error) {
     if (!mayRetry() || !formatInvalid(error)) throw error;
     retried = true;
-    result = await read('tool', retryInstruction + scaleRepair);
+    result = focusedCompound ? await read('json', 'Исправь формат. Нужен компактный JSON из инструкции и только различимые части общего вида.') :
+      await read('tool', retryInstruction + scaleRepair);
   }
+  if (result.kind === 'compound') return result;
+  if (options.purpose === 'dimensions' && options.compound !== 'none' && !options.caseworkBrief && !retried &&
+      ctx.deadline - Date.now() >= 8000 && (options.compound === 'required' ||
+      legacyCompoundCandidate([input.text, result.subject, ...(result.observations ?? [])].join('\n')))) {
+    result = await read(responseFormat, undefined, undefined, undefined, 'required');
+    if (result.kind === 'compound') return result;
+    throw modelError('MODEL_INVALID', 'Не удалось разделить мебель на отдельные видимые предметы и соединения.');
+  }
+  if (options.compound === 'required')
+    throw modelError('MODEL_INVALID', 'Нужен общий вид со всеми частями мебели и видимыми концами заданного размера.');
   result = await recoverCabinetAccessories(result, input.images, imageSizes, input.text);
   const missingShape = result.kind === 'other' ? result.unresolved : undefined;
   const needsScale = missingScale(result);

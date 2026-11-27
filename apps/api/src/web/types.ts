@@ -1,4 +1,4 @@
-import type { CaseworkInput, DimensionGroup, DimensionReviewDraft, DimensionValue, WebTurnExecution } from '@bazis/web-model';
+import type { CaseworkInput, CompoundPhotoPlan, DimensionGroup, DimensionReviewDraft, DimensionValue, WebTurnExecution } from '@bazis/web-model';
 
 type Model = typeof import('@bazis/web-model');
 type Compile = Model['compileWebModel'];
@@ -86,10 +86,12 @@ export interface Artifact {
 }
 
 export type StoredCaseworkSource = { input: CaseworkInput; sourceIds: string[] };
+export type StoredCompoundSource = { plan: CompoundPhotoPlan; sourceIds: string[] };
 
 export type Outcome =
   | { status: 'ready'; text: string; artifact?: Artifact; execution?: WebTurnExecution;
-      caseworkSource?: StoredCaseworkSource; dimensionParentId?: string; artifactReview?: import('@bazis/web-model').ArtifactReview }
+      caseworkSource?: StoredCaseworkSource; compoundSource?: StoredCompoundSource; dimensionParentId?: string;
+      artifactReview?: import('@bazis/web-model').ArtifactReview }
   | { status: 'clarify'; text: string; execution?: WebTurnExecution; dimensionPrompt?: DimensionPrompt;
       pendingEdit?: import('@bazis/web-model').WebTurnInput['pendingEdit']; pendingEditBase?: string;
       dimensionReview?: { draft: DimensionReviewDraft; sourceIds: string[]; brief: string } }

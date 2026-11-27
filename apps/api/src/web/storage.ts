@@ -4,12 +4,12 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { generalReviewIsLocal, isPureEstimateApproval, isRetryText, localRevisionEdit, measuredHandleDraft, measuredHandleReply, measuredHandleSide, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
-  readDimensionCorrections, requestsCaseworkConstruction, reviewedCaseworkInput, revisionReferenceImages } from '@bazis/web-model';
+  readDimensionCorrections, requestsCaseworkConstruction, requestsReferenceRepair, reviewedCaseworkInput, revisionReferenceImages } from '@bazis/web-model';
 import type { DimensionGroup, DimensionReviewDraft, ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
 import type { DimensionReview, DimensionReviewCommand, DimensionReviewContext, DimensionReviewState, Estimate, History, Job, Outcome,
-  PublicDimensionGroup, ReferenceMode, ReviewAttachment, Scene, StoredCaseworkSource, Upload, WebModelSelection, WebSpec, WorkLane, WorkRequest } from './types.js';
+  PublicDimensionGroup, ReferenceMode, ReviewAttachment, Scene, StoredCaseworkSource, StoredCompoundSource, Upload, WebModelSelection, WebSpec, WorkLane, WorkRequest } from './types.js';
 import { deriveViewerPreview } from './viewer-preview.js';
 import { permitsReleaseRetry } from './release-retry.js';
 import type { DimensionPrompt, TurnFailure } from './types.js';
@@ -517,6 +517,7 @@ export class WebStore {
   }
 
   private async classifyLocalEdit(client: PoolClient, projectId: string, text: string) {
+    if (requestsReferenceRepair(text)) return;
     const { rows: [saved] } = await client.query<{ spec: WebSpec; pending: WebTurnInput['pendingEdit']; casework: boolean | null }>(
       `SELECT r.spec,
         CASE WHEN previous.status='clarify' AND previous.request->>'pendingEditBase'=r.id::text THEN previous.request->'pendingEdit' END AS pending,
@@ -964,6 +965,24 @@ export class WebStore {
     if(row?.draft)return {input:reviewedCaseworkInput(normalizeStoredPhotoReview(row.draft)),sourceIds:row.source_ids??[],revisionId:row.id};
   }
 
+  async currentReferenceSource(job: Job): Promise<{ sourceIds: string[]; compound?: StoredCompoundSource } | undefined> {
+    const result = await this.pool.query<{ compound: StoredCompoundSource | null; source_ids: string[] | null }>(
+      `SELECT built.request->'compoundSource' AS compound,
+        coalesce(d.source_attachment_ids,
+          (SELECT array_agg(a.id ORDER BY a.position) FROM web_attachments a WHERE a.turn_id=built.id)) AS source_ids
+       FROM web_turns active
+       JOIN LATERAL (SELECT id,turn_id FROM web_revisions WHERE project_id=active.project_id AND created_at<=active.created_at
+         ORDER BY number DESC LIMIT 1) r ON true
+       JOIN web_turns built ON built.project_id=active.project_id AND built.id=r.turn_id
+       LEFT JOIN web_revision_dimension_reviews p ON p.project_id=active.project_id AND p.id=r.id
+       LEFT JOIN web_dimension_reviews d ON d.project_id=p.project_id AND d.id=p.review_id AND d.version=p.review_version
+       WHERE active.project_id=$1 AND active.id=$2 AND active.lease_token=$3 AND active.status='running' AND active.lease_until>clock_timestamp()`,
+      [job.project_id,job.id,job.lease_token]);
+    const saved = result.rows[0];
+    if (saved?.compound?.sourceIds.length) return { sourceIds: saved.compound.sourceIds, compound: saved.compound };
+    if (saved?.source_ids?.length) return { sourceIds: saved.source_ids };
+  }
+
   async publishedReference(job: Job, number: number) {
     const result = await this.pool.query<{ spec: WebSpec; scene: Scene; number: number; created_at: Date }>(
       `SELECT r.spec,r.scene,r.number,r.created_at FROM web_revisions r
@@ -1035,7 +1054,7 @@ export class WebStore {
       sourceImageNumber: row.image_number, attachmentId: row.id, data: row.id, byteLength: row.byte_length }));
   }
 
-  async images(job: Job, directory: string, review?: DimensionReviewContext, construction?:StoredCaseworkSource): Promise<ReviewAttachment[]> {
+  async images(job: Job, directory: string, review?: DimensionReviewContext, construction?:{ sourceIds: string[] }): Promise<ReviewAttachment[]> {
     const action = job.request.kind === 'chat' ? job.request.dimensionReview?.action : undefined;
     if (action === 'confirm' || action === 'decline') return [];
     if (review || construction) {
@@ -1209,7 +1228,7 @@ export class WebStore {
           job.request.kind === 'chat' && result.status !== 'failed' ? turnExecution(result.execution) ?? null : null,
           JSON.stringify(result.status === 'failed' ? {failure: result.failure} : result.status === 'clarify'
             ? {pendingEdit: result.pendingEdit, pendingEditBase: result.pendingEditBase, dimensionPrompt: result.dimensionPrompt}
-            : result.artifact ? {caseworkSource:result.caseworkSource,artifactReview:result.artifactReview} : {}),
+            : result.artifact ? {caseworkSource:result.caseworkSource,compoundSource:result.compoundSource,artifactReview:result.artifactReview} : {}),
           result.status==='ready'?(result.artifact?'built':'answered'):result.status],
       );
       await client.query('UPDATE web_projects SET updated_at=clock_timestamp() WHERE id=$1', [job.project_id]);

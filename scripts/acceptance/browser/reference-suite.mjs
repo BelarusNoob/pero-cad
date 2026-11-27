@@ -3,6 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import gltfValidator from 'gltf-validator';
 import { hashBytes, inspectB3d, inspectGlb } from '../artifacts.mjs';
+import { measureCompound, parseCompoundFixture } from '../compound-fixture.mjs';
 import { verifyReferenceEvidence, verifyScopedEdit } from '../reference-evidence.mjs';
 import { visibleFeatureFixtureSchema, verifyVisibleRegionDeclaration } from '../visible-feature-fixture.mjs';
 import { createProject, download, get, safeCalls, waitForTurn, waitForViewerModel, waitRevision } from './driver.mjs';
@@ -11,6 +12,7 @@ import { checkBuildTime, localEditLimitMs, measureBuildTime, measureTurnTime, pr
 const sleep = ms => new Promise(r => setTimeout(r,ms));
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const tab = (page,name) => page.getByRole('tab',{name,exact:true}).click();
+const sourceTextHash = text => hashBytes(Buffer.from(text.trim().replace(/\r\n/gu,'\n')));
 
 export async function readReferenceSuite(root) {
   const manifest=JSON.parse(await readFile(join(root,'manifest.json'),'utf8'));
@@ -19,6 +21,8 @@ export async function readReferenceSuite(root) {
   for(const c of manifest.cases){
     assert.match(c.key,/^[A-Za-z0-9_-]+$/);
     assert.ok(c.prompt && c.expected?.rules?.length);
+    if(c.projectName!==undefined)assert.ok(typeof c.projectName==='string' && c.projectName.length>0 && c.projectName===c.projectName.trim());
+    if(c.sourceTextSha256!==undefined)assert.equal(c.sourceTextSha256,sourceTextHash(c.prompt),'The original message text changed.');
     const extra=c.refinements??[];
     assert.ok(Array.isArray(extra)&&extra.length<=2&&extra.every(step=>step.text&&Array.isArray(step.files)&&step.allowed?.length),
       'A follow-up reference needs an ordinary request, source files and a scoped change.');
@@ -26,16 +30,18 @@ export async function readReferenceSuite(root) {
       assert.equal(basename(f.path),f.path); assert.match(f.sha256,/^[0-9a-f]{64}$/);
       assert.equal(hashBytes(await readFile(join(root,f.path))),f.sha256,'Reference bytes changed.');
     }
-    for(const key of ['frozenProjection','visibleProof','shelfProof','stereoProof','legacyProjection']){
+    for(const key of ['frozenProjection','visibleProof','shelfProof','stereoProof','legacyProjection','compoundProof']){
       if(!c[key])continue;
       assert.equal(basename(c[key]),c[key]);
-      if(key==='visibleProof'||c[key+'Sha256']!==undefined){
+      if(key==='visibleProof'||key==='compoundProof'||c[key+'Sha256']!==undefined){
         assert.match(c[key+'Sha256'],/^[0-9a-f]{64}$/u);
         const bytes=await readFile(join(root,c[key]));
         assert.equal(hashBytes(bytes),c[key+'Sha256'],'Independent calibration bytes changed.');
         if(key==='visibleProof') {
           const fixture=visibleFeatureFixtureSchema.parse(JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/u,'')));
           verifyVisibleRegionDeclaration(fixture,c.visibleProofRegions,c.files.map(file=>file.sha256),c.expected.features);
+        } else if(key==='compoundProof') {
+          parseCompoundFixture(bytes,c.files.map(file=>file.sha256));
         }
       }
     }
@@ -104,6 +110,7 @@ async function turn(page,config,id,action,entry,expected) {
   assert.ok(user,'The accepted action has no user message.');
   if(action.text!==undefined)assert.equal(user.text.replace(/\r\n/gu,'\n'),action.text.trim().replace(/\r\n/gu,'\n'),
     'The stored source text differs from the submitted message.');
+  if(turnId===entry.sourceTurnId)metric.sourceTextSha256=sourceTextHash(user.text);
   if(turnId!==entry.sourceTurnId&&!action.additional?.files.length)assert.deepEqual(user.images,[],'A follow-up unexpectedly replaced the attachments.');
   Object.assign(metric,{status:live.status,stages:live.stages,reply:reply?.text,error:project.error});
   if(reply?.dimensionReview?.state==='pending'){
@@ -241,8 +248,10 @@ export async function inspectDrawersInViewer(page,scene,revision) {
 export async function exerciseReference(page,config,fixture,entry,{existing}={}) {
   const dir=join(config.output,fixture.key);
   await mkdir(dir,{recursive:true});entry.turns??=[];delete entry.sourceHashes;
+  const compound=fixture.compoundProof && parseCompoundFixture(await readFile(join(config.root,fixture.compoundProof)),
+    fixture.files.map(file=>file.sha256));
   const f=await Promise.all(fixture.files.map(async a=>({name:a.name,mimeType:a.type,buffer:await readFile(join(config.root,a.path))})));
-  const id=existing?.projectId??await createProject(page,config.base,entry,config.record);
+  const id=existing?.projectId??await createProject(page,config.base,entry,config.record,fixture.projectName);
   entry.projectId=id;const path='/api/web/projects/'+id;
   if(existing){
     await page.goto(new URL('?project='+id,config.base).href,{waitUntil:'domcontentloaded'});
@@ -279,7 +288,16 @@ export async function exerciseReference(page,config,fixture,entry,{existing}={})
         first=undefined;
         continue;
       }
-      try {entry.measured=verifyReferenceEvidence(first.scene,fixture.expected);break;}
+      try {
+        if(compound){
+          const measurements=measureCompound(first.scene,compound);
+          const closest=measurements.toSorted((a,b)=>a.issues.length-b.issues.length)[0];
+          result.metric.compoundStructure=closest;
+          assert.ok(closest.pass,'Compound construction differs at '+closest.issues.map(issue=>issue.id).join(', '));
+        }
+        entry.measured=verifyReferenceEvidence(first.scene,fixture.expected);
+        break;
+      }
       catch(error){
         if(!corrections.length||entry.turns.length>=3)throw error;
         entry.turns.at(-1).mismatch=error.message;

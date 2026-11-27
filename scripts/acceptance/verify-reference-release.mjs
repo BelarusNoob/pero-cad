@@ -7,6 +7,8 @@ import { unzipSync } from 'fflate';
 import { verifyPhotoProjection } from '../../packages/web-model/src/verify-photo-projection.ts';
 import { verifyB3dParts } from '../../packages/web-model/src/verify-b3d.ts';
 import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.ts';
+import { parseCompoundFixture } from './compound-fixture.mjs';
+import { verifyCompoundReference } from './verify-compound-reference.mjs';
 import { verifyReferenceEvidence, verifyScopedEdit } from './reference-evidence.mjs';
 import { verifyVisibleFeatureProof } from './visible-feature-proof.mjs';
 import { verifyVisibleRegionDeclaration } from './visible-feature-fixture.mjs';
@@ -40,10 +42,16 @@ async function signedFile(sources, name, digest) {
 function verifyBrowserRecord(fixture, run) {
   assert.equal(run?.status, 'passed', 'No passing browser record for this case.');
   assert.match(run.projectId ?? '', uuid);
+  if(fixture.projectName!==undefined)assert.equal(run.projectName,fixture.projectName,'The browser project name differs from the fixture.');
   const turns = run.turns, count = run.requestsToVerified;
   assert(Number.isSafeInteger(count) && count >= 1 && count <= 3 && Array.isArray(turns) &&
     turns.length === count + (fixture.edits?.length ?? 0), 'Missing or extra user turns.');
   assert.equal(run.sourceTurnId, turns[0].turnId, 'The originals are not attached to the first turn.');
+  if(fixture.sourceTextSha256!==undefined) {
+    assert.equal(fixture.sourceTextSha256,sha(Buffer.from(fixture.prompt.trim().replace(/\r\n/gu,'\n'))),'The original message text changed.');
+    assert.equal(turns[0].action,'message','The exact message must be submitted through the ordinary chat.');
+    assert.equal(turns[0].sourceTextSha256,fixture.sourceTextSha256,'The browser did not store the signed original text.');
+  }
   assert.deepEqual(run.sourceHashes, fixture.files.map(file => file.sha256), 'The case claims a different ordered source set.');
   assert.deepEqual(run.sourceAttachments?.map(({ name, sha256 }) => ({ name, sha256 })),
     fixture.files.map(({ name, sha256 }) => ({ name, sha256 })), 'No owner-project readback of the source attachments.');
@@ -123,6 +131,7 @@ async function inspectCase(fixture, run, sources, output) {
   }
   const turns = Array.isArray(run?.turns) ? run.turns : [], count = run?.requestsToVerified;
   const base = Number.isInteger(count) && count >= 1 && count <= turns.length ? turns[count - 1] : undefined;
+  const compoundTurn = fixture.compoundProof && (base ?? turns.findLast(turn => turn.revisionId));
   const editTurns = new Map(base ? turns.slice(count).map((turn, index) => [turn, fixture.edits?.[index]]) : []);
   const records = new Set(), numbers = new Set();
   let prior, previousCapture;
@@ -148,6 +157,20 @@ async function inspectCase(fixture, run, sources, output) {
       assert.deepEqual(turn.preservedRevisions, captures.map(({ revisionId, number, b3dSha256, glbSha256, sceneSha256 }) =>
         ({ revisionId, number, b3dSha256, glbSha256, sceneSha256 })), 'The archived bytes were not checked after a revision.');
     });
+    if (turn === compoundTurn) {
+      capture.compound = await check(errors, 'independent compound construction', async () => {
+        const bytes = await signedFile(sources, fixture.compoundProof, fixture.compoundProofSha256);
+        const independent = parseCompoundFixture(bytes, [...sourcesByHash.keys()]);
+        return { ...await verifyCompoundReference({ scene, glb, native, sources: sourcesByHash, fixture: independent }),
+          fixtureSha256: fixture.compoundProofSha256 };
+      });
+      if (capture.compound?.pass === false) {
+        for (const issue of capture.compound.physical.issues)
+          errors.push({ label: 'compound component ' + issue.id, message: issue.reason });
+        for (const region of capture.compound.regions.filter(item => !item.pass))
+          errors.push({ label: 'compound region ' + region.id, message: 'The exported contour differs from the signed region.' });
+      }
+    }
     if (turn === base) {
       capture.measured = await check(errors, 'independent physical requirements', () => verifyReferenceEvidence(scene, fixture.expected));
       if (fixture.nativeMaterials) capture.materialPackage = await check(errors,'native material package',async()=>{

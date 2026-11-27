@@ -5,11 +5,12 @@ const normalize = (text:string) => text.normalize('NFKC').toLowerCase().replaceA
 const numbers = /(?<![\p{L}\d])(-?\d+(?:[.,]\d+)?)\s*(мм|см|mm|cm|м(?!\p{L}))?(?![\p{L}\d])/giu;
 const roleWords = {
   width:/шир(?:ин|е|ок)/u, height:/выс(?:от|отн|ок)|выше|ниже/u, depth:/глуб(?:ин|же)|вылет/u,
-  thickness:/толщ|толст|тоньше/u, pitch:/шаг|межосев/u,
+  thickness:/толщ|толст|тоньше/u, pitch:/шаг|межосев/u, length:/(?<!\p{L})длинн?(?:а|у|ы|е|ой|нее)(?!\p{L})/u,
 } as const;
 const partWords = {
   door:/двер|полотн|проем/u, slat:/рейк|реек|рееч/u, insert:/встав|рельеф|бусин|шарик/u, light:/подсвет|профил[ья]\s+(?:свет|led)|лента|светов/u,
-  frame:/обвязк|перемыч|рамк/u, shelf:/полк|полок/u, cabinet:/корпус|шкаф|издели|перегородк|панел/u,
+  frame:/обвязк|перемыч|рамк/u, shelf:/полк|полок/u, cabinet:/корпус|шкаф|издели|перегородк|панел|тумб/u,
+  worktop:/столешниц/u, support:/опор|ножк/u,
 } as const;
 const dimensionTypes = (s:string) => Object.entries(roleWords).filter(([,pattern])=>pattern.test(s)).map(([name])=>name);
 const componentTypes = (s:string) => Object.entries(partWords).filter(([,pattern])=>pattern.test(s)).map(([name])=>name);

@@ -60,6 +60,10 @@ import { prepareDimensionRecipe } from './dimension-recipe.js';
 import { asCaseworkPhotoObservation, perceivePhotoDimensions, type PhotoDimensionPerception } from './photo-dimension-perception.js';
 import { compactPhotoCaseworkBrief } from './photo-casework-prompt.js';
 import { proposeSlatPartitionDimensions, compileSlatPartition, partitionLayoutIssue } from './slat-partition.js';
+import { requestsReferenceRepair } from './appearance-review.js';
+import { buildCompoundPhoto, compoundDimensions, mentionsCompoundDesk, prepareCompoundDraft, requestedCompoundSubset } from './compound-design.js';
+import { calibrateCompoundPhoto, type CompoundPhotoDiagnostic } from './compound-photo-optics.js';
+import { legacyCompoundCandidate, remapCompoundPhotoImages, type CompoundPhotoPerception } from './compound-photo-perception.js';
 
 const casework = /(?<![\p{L}\p{N}])(?:шкаф|тумб|комод|прихож|гардероб|стеллаж|пенал|casework|cabinet|wardrobe|sideboard|bookcase)\p{L}*/iu;
 const furnitureRecipe = /(?<![\p{L}\p{N}])(?:стол|столик|консол|table|console)\p{L}*/iu;
@@ -362,15 +366,16 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
   return { layout: { ...result, visualImage: image, sources: roles, blocks }, notes };
 }
 
-async function recognizeDimensions(input:WebTurnInput,sources:FastSources,ctx:StepContext,purpose:'dimensions'|'construction'='dimensions',reviewConstruction=true) {
+async function recognizeDimensions(input:WebTurnInput,sources:FastSources,ctx:StepContext,purpose:'dimensions'|'construction'='dimensions',
+  reviewConstruction=true, compound?:'required'|'none') {
   if(purpose==='dimensions'){
     const partition=await observeMeasuredPartition(input,sources,ctx);
     if(partition)return {observation:partition,sources};
   }
   const positions=allPositions(input);
-  const caseworkBrief=purpose==='dimensions'?await compactPhotoCaseworkBrief(input,sources):undefined;
+  const caseworkBrief=purpose==='dimensions' && compound!=='required' ? await compactPhotoCaseworkBrief(input,sources):undefined;
   const options = { ocr:sources.hints,responseFormat:(purpose==='construction'?'tool':!input.modelId||input.modelId===DEFAULT_WEB_MODEL?'json':'tool') as 'json'|'tool',
-    purpose,constructionNotes:sources.notes,reviewConstruction,caseworkBrief,...(purpose==='construction'&&{retryInvalid:false,scaleCloseup:false}) };
+    purpose,constructionNotes:sources.notes,reviewConstruction,caseworkBrief,compound,...(purpose==='construction'&&{retryInvalid:false,scaleCloseup:false}) };
   const read=(request:WebTurnInput,sizes:FastSources['sizes'])=>perceivePhotoDimensions(request,ctx,{...options,imageSizes:sizes});
   if(referencesFitInline(input,positions)){
     try{return {observation:await read(input,sources.sizes),sources};}catch(e){if(!isProviderInputLimit(e))throw e;}
@@ -398,7 +403,8 @@ async function recognizeDimensions(input:WebTurnInput,sources:FastSources,ctx:St
   if(!compact)throw modelError('MODEL_INVALID','Не удалось подготовить общий вид для оценки размеров.');
   const result=await perceivePhotoDimensions(compact.input,ctx,{...options,ocr:[],imageSizes:compact.imageSizes});
   const index=(n:number)=>selected[n-1], sourcesByImage=new Map(result.sources.map(s=>[index(s.image),s.role]));
-  const observation:PhotoDimensionPerception={...result,sources:notes.map(note=>({image:note.image,role:sourcesByImage.get(note.image)??visualRole(note.role)??'other'})),
+  const remapped=result.kind==='compound'?remapCompoundPhotoImages(result,index):result;
+  const observation:PhotoDimensionPerception={...remapped,sources:notes.map(note=>({image:note.image,role:sourcesByImage.get(note.image)??visualRole(note.role)??'other'})),
     anchors:result.anchors?.map(anchor=>({...anchor,image:index(anchor.image)}))};
   if(observation.overview)observation.overview.image=index(observation.overview.image);
   if(observation.detail)observation.detail.image=index(observation.detail.image);
@@ -410,6 +416,35 @@ async function recognizeDimensions(input:WebTurnInput,sources:FastSources,ctx:St
   }
   const sizes=[...sources.sizes];selected.forEach((n,i)=>{sizes[n-1]=compact.imageSizes[i];});
   return {observation,sources:{...sources,notes,sizes}};
+}
+
+async function designCompound(input: WebTurnInput, brief: string, evidence: FastSources, observation: CompoundPhotoPerception,
+  repair = false): Promise<WebTurnResult> {
+  input.onActivity?.({ stage: 'reference', title: 'Рассчитываю размеры и положение узлов по исходному фото' });
+  const diagnostics: CompoundPhotoDiagnostic[] = [];
+  const calibration = await calibrateCompoundPhoto(observation, { brief, images: input.images, imageSizes: evidence.sizes,
+    scope: requestedCompoundSubset(brief), onDiagnostic: issue => diagnostics.push(issue) });
+  if (!calibration) {
+    const issue = diagnostics.find(item => item.stage === 'placement') ?? diagnostics[0];
+    const unresolved = observation.assembly.nodes.filter(node => issue?.nodeIds?.includes(node.id)).map(node => node.name);
+    const text = issue?.stage === 'placement' && unresolved.length
+      ? 'Нужно уточнить, как установлен узел «' + unresolved[0] + '». В каком месте он соединяется с остальной мебелью?'
+      : issue?.stage === 'ground' ? 'Уточните опору изделия. Какие ножки или корпуса стоят на одном уровне пола?'
+        : 'Какому ребру на фото соответствует заданный размер? Назовите деталь и сторону или отметьте концы ребра.';
+    return { kind: 'clarify', execution: 'fast-casework', text };
+  }
+  const draft = prepareCompoundDraft(calibration, brief, evidence.sizes, input.images);
+  if (!draft) return { kind: 'clarify', execution: 'fast-casework', text: 'Какой из видимых узлов нужно построить? Назовите его или отметьте на снимке.' };
+  input.onActivity?.({ stage: 'validation', title: 'Проверяю размеры, стыки и ход подвижных деталей' });
+  if (repair) {
+    const built = buildCompoundPhoto(draft, input.previousScene ?? (input.current ? compileScene(input.current) : undefined));
+    return { ...built, execution: 'fast-casework' };
+  }
+  // Validate the complete assembly before asking the employee to accept estimates.
+  buildCompoundPhoto(draft);
+  const names = draft.snapshot.kind === 'compound' ? draft.snapshot.plan.input.nodes.map(node => node.name) : [];
+  return dimensionQuestion(draft, names.length && names.length <= 8
+    ? 'На фото распознаны ' + names.join(', ') + '. Подходят ли размеры для построения?' : undefined);
 }
 
 async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources: FastSources, layout: FastPerception, ctx: StepContext,
@@ -527,9 +562,11 @@ async function estimateDimensions(input:WebTurnInput, brief:string, sources:Fast
     }
     return {kind:'clarify',text:'Какое изделие или деталь вы хотите оценить? Можно указать название или приложить общий вид.'};
   }
-  const analysis=await recognizeDimensions({...input,text:brief},sources,ctx);
+  const analysis=await recognizeDimensions({...input,text:brief},sources,ctx,'dimensions',true,
+    mentionsCompoundDesk(brief) && !requestedCompoundSubset(brief) && !describesKitchen(brief) ? 'required' : undefined);
   const evidence=analysis.sources;
   let observation=analysis.observation;
+  if (observation.kind === 'compound') return designCompound(input, brief, evidence, observation);
   const bodyOnly=requestsCabinetBodyOnly(brief);
   if(bodyOnly&&observation.kind==='cabinet'&&observation.cabinet)
     observation={...observation,subject:cabinetBodyLabel(observation.subject),cabinet:{...observation.cabinet,mounting:undefined}};
@@ -778,6 +815,31 @@ async function reviseDraftConstruction(input:WebTurnInput,draft:DimensionReviewD
   return dimensionQuestion(updated,result.text+'\nПодходят ли конструкция и размеры для построения?',result.execution==='local-parameters');
 }
 
+async function repairReferenceAssembly(input: WebTurnInput): Promise<WebTurnResult | undefined> {
+  if (!input.current || !requestsReferenceRepair(input.text) || asksForInformation(input.text)) return;
+  const brief = input.caseworkSource?.brief ?? userBrief(input);
+  const target = [input.current.name, brief, input.text].join('\n');
+  const saved = input.revisionCompound;
+  if ((!saved && !(mentionsCompoundDesk(target) || legacyCompoundCandidate(target))) || describesKitchen(target)) return;
+  if (!input.images.length) return { kind: 'clarify', text:
+    'Прикрепите общий вид изделия, чтобы сверить отсутствующий узел и его положение.' };
+  const priorImage = saved ? input.images[saved.evidence.image - 1] : undefined;
+  if (saved && priorImage?.contentHash === saved.sourceHash &&
+      input.images.every(image => image.source === 'project') && !/\d+(?:[.,]\d+)?\s*(?:мм|см|mm|cm)/iu.test(input.text)) {
+    return buildCompoundPhoto({
+      groups: compoundDimensions(saved),
+      snapshot: { kind: 'compound', plan: saved, brief, notes: [], imageSizes: [] },
+    }, input.previousScene ?? compileScene(input.current));
+  }
+  const sources = await collectFastSources(input);
+  const ctx = createStepContext(input.modelId, input.sessionId ?? randomUUID(), Infinity, input.onActivity);
+  const description = [brief, 'Замечание к текущей редакции. ' + input.text].join('\n');
+  const found = await recognizeDimensions({ ...input, text: description }, sources, ctx, 'dimensions', false, 'required');
+  if (found.observation.kind !== 'compound') return { kind: 'clarify', text:
+    'На этом кадре не удалось разделить нужные узлы. Покажите общий вид, где видны их границы и место соединения.' };
+  return designCompound(input, description, found.sources, found.observation, true);
+}
+
 /** Public web entry point. Dimension approval resumes from the server's frozen observation. */
 export async function designWebFurniture(requested: WebTurnInput): Promise<WebTurnResult> {
   if(requested.dimensionReview && requested.dimensionReview.action!=='prepare'){
@@ -802,6 +864,13 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
       id:'round-cabinet',template:'round-drawer-430',name:'Круглая тумба PERO',configuration:/открыт|выдвинут/iu.test(input.text)?'open':'closed',
     }]});
     return {kind:'propose',spec,execution:'local-parameters',text:'Круглая тумба Ø430 × 440 мм собрана по библиотечному рецепту. Гнутый фасад и стальной лоток открываются одним ящиком.'};
+  }
+  if (input.current && requestsReferenceRepair(input.text) && !asksForInformation(input.text)) {
+    const images = input.images.some(image => image.source === 'current') ? input.images.filter(image => image.source === 'current') : input.images;
+    const edit = { ...input, images };
+    const repair = await repairReferenceAssembly(edit);
+    if (repair) return repair;
+    return planWebTurn(edit);
   }
   const scopedEdit=applyCurrentEdit(input);
   if(scopedEdit)return scopedEdit;
@@ -865,7 +934,8 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     (sources.roles.includes('appearance') || /фото|референс|визуализаци|рендер/iu.test(brief)&&!/черт[её]ж|размерн\p{L}*\s+(?:вид|эскиз)/iu.test(brief))&&
     !sources.roles.includes('layout')&&!sources.views.length&&
     (!specialty(literal)||supportedCabinetDetails(brief));
-  if(reviewing || isSlatPartition(literal,sources.notes) ||
+  const compoundPhoto = input.images.length && !sources.views.length && !sources.roles.includes('layout') && mentionsCompoundDesk(brief);
+  if(reviewing || isSlatPartition(literal,sources.notes) || compoundPhoto ||
     measured && pureCabinetPhoto ||
     (!measured && (!input.images.length || !sources.views.length && !sources.roles.includes('layout')))){
     return estimateDimensions(input,brief,sources,ctx,reviewing);

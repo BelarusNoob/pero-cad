@@ -5,6 +5,7 @@ import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
 import type { SourceNote } from './reference-context.js';
 import type { Vec3, WebSpec } from './spec.js';
 import type { ReviewRecipeSnapshot } from './dimension-recipe.js';
+import type { CompoundPhotoPlan } from './compound-design.js';
 
 export type DimensionSource = 'measured' | 'estimated' | 'assumed' | 'user';
 
@@ -53,6 +54,7 @@ export type DimensionReviewSnapshot = Context & (
       closurePlacement?:'measured-slots'; requestText?:string; measuredHandle?:MeasuredHandleReview;
       perception?:Extract<PhotoDimensionPerception,{kind:'cabinet'}> }
   | { kind:'component'; spec:WebSpec; bindings:{row:string;partId:string;axis:'uSize'|'vSize'|'thickness'}[] }
+  | { kind:'compound'; plan:CompoundPhotoPlan }
   | { kind:'recipe'; recipe:ReviewRecipeSnapshot; perception?:PhotoDimensionPerception }
   | { kind:'general'; spec:WebSpec; extents:Vec3; perception?:PhotoDimensionPerception }
 );

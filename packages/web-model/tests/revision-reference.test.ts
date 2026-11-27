@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { requestsReferenceRepair } from '../src/appearance-review.js';
 import { generalEditRequest } from '../src/edit-plan.js';
 import type { WebTurnInput } from '../src/planner.js';
 import { revisionReferenceImages, resolveRetry } from '../src/reference-context.js';
@@ -49,6 +50,15 @@ describe('Привязка фото к ходу в редакции', () => {
   const original = [png('чертёж.png', 'original', 3, 1), png('матовая эмаль.png', 'original', 3, 2)];
   const edit = [png('общий вид.png', 'edit', 0, 1), png('крупный угол.png', 'edit', 0, 2)];
   const history = [user('Спроектируй шкаф.'), assistant('Готово.')];
+
+  it('различает потерянный предмет, общую сверку, точечную правку и новое изделие', () => {
+    expect(requestsReferenceRepair('Тумба не похожа на референс. Стола в модели вообще нет.')).toBe(true);
+    expect(requestsReferenceRepair('Стола в модели нет.')).toBe(true);
+    expect(requestsReferenceRepair('Исправь в соответствии с референсом.')).toBe(true);
+    expect(requestsReferenceRepair('Скругление не похоже на референс.')).toBe(false);
+    expect(requestsReferenceRepair('Сверь с референсом, подоконник оставь отдельным.')).toBe(false);
+    expect(requestsReferenceRepair('Сделай новую кухню по референсу.')).toBe(false);
+  });
 
   it('выбирает текущий пакет в исходном порядке и убирает повтор записи одной позиции', () => {
     const duplicate = { ...edit[0], name: 'копия.png', sourceImageNumber: 3 };

@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from 'node:util';
 import type { ActivityReporter } from './activity.js';
 import type { KitchenRevisionEvidence } from './kitchen-revision-evidence.js';
 import { referenceObservation, geometryObservation } from './activity.js';
-import { AppearanceReviewError, appearanceTargets, requestsWholeAppearance, verifyAndCorrectAppearance } from './appearance-review.js';
+import { AppearanceReviewError, appearanceTargets, requestsReferenceRepair, requestsWholeAppearance, verifyAndCorrectAppearance, type AppearanceComparison } from './appearance-review.js';
 import {
   catalogQuerySchema,
   describeEdits,
@@ -81,6 +81,9 @@ export interface WebTurnInput {
   pendingEdit?: import('./current-edit.js').PendingEdit;
   /** Verified construction input for the specific current revision, loaded only for structural edits. */
   caseworkSource?: import('./fast-casework.js').CaseworkInput;
+  /** Original source batch of the revision under comparison. */
+  revisionSources?: boolean;
+  revisionCompound?: import('./compound-design.js').CompoundPhotoPlan;
   dimensionReview?: import('./dimension-review-types.js').DimensionReviewCommand;
   text: string;
   images: Array<{
@@ -110,6 +113,7 @@ export type WebTurnResult = (
       pendingEdit?: import('./current-edit.js').PendingEdit;
       dimensionPrompt?: { missing: ('width'|'height'|'depth'|'elevation'|'handleLength')[]; canEstimate: boolean } }
   | { kind: 'propose'; text: string; spec: WebSpec; caseworkSource?: import('./fast-casework.js').CaseworkInput; preservedEnvelope?:boolean;
+      compoundPlan?: import('./compound-design.js').CompoundPhotoPlan;
       kitchenPhotoEvidence?:import('./kitchen-photo-check.js').KitchenPhotoEvidence }
 ) & { execution?: WebTurnExecution };
 const keyId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
@@ -610,13 +614,18 @@ function validateVisualCorrection(input: WebTurnInput, result: Extract<WebTurnRe
 }
 
 async function verifyUnchangedAppearance(
-  spec: WebSpec, verify: (proposal: Extract<WebTurnResult, { kind: 'propose' }>) => Promise<WebTurnResult>,
+  spec: WebSpec, verify: (proposal: Extract<WebTurnResult, { kind: 'propose' }>, report: (comparison: AppearanceComparison) => void) => Promise<WebTurnResult>,
 ): Promise<WebTurnResult> {
   const base = withoutUnconfirmedFittingFlags(spec);
-  const checked = await verify({ kind: 'propose', spec: base, text: 'Проверен внешний вид текущей модели.' });
-  return checked.kind === 'propose' && isDeepStrictEqual(checked.spec, base)
-    ? { kind: 'answer', text: 'Внешний вид текущей модели соответствует целевому изображению.' }
-    : checked;
+  const comparisons: AppearanceComparison[] = [];
+  const checked = await verify({ kind: 'propose', spec: base, text: 'Проверен внешний вид текущей модели.' },
+    value => comparisons.push(value));
+  if (checked.kind !== 'propose' || !isDeepStrictEqual(checked.spec, base)) return checked;
+  const comparison = comparisons.at(-1);
+  if (comparison?.kind === 'matched') return { kind: 'answer', text: 'Видимые детали текущей модели совпадают с референсом.' };
+  if (comparison?.kind === 'different') return { kind: 'clarify', text:
+    'На референсе найдено расхождение. ' + comparison.observation + ' Какую из деталей исправить?' };
+  return { kind: 'clarify', text: 'Для сверки выберите исходное фото текущего изделия.' };
 }
 
 function requestsStorageComposition(text: string, design: ReferenceIntent | undefined, notes: readonly SourceNote[]) {
@@ -675,9 +684,10 @@ export async function planWebTurn(requested: WebTurnInput): Promise<WebTurnResul
 async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, pendingEdit?: string): Promise<WebTurnResult> {
   const resolved=resolveRetry(restoreKitchenEstimateRequest(requested));
   const resuming=resolved!==requested || requested.resume === true;
-  const replacement=resolved.current && !asksForInformation(resolved.text) && !generalEditRequest(resolved.text,resolved.current);
+  const replacement=resolved.current && !asksForInformation(resolved.text) && !requestsReferenceRepair(resolved.text) &&
+    !generalEditRequest(resolved.text,resolved.current);
   const input: WebTurnInput=continuingObjectEdit ? requested : resolved.current
-    ? {...resolved,current:replacement?null:resolved.current,images:revisionReferenceImages(requested)}
+    ? {...resolved,current:replacement?null:resolved.current,images:resolved.revisionSources?resolved.images:revisionReferenceImages(requested)}
     : resolved;
   const confirmedCounts = verifiedReferenceCounts(input.text);
   const deadline = Number.POSITIVE_INFINITY;
@@ -731,10 +741,11 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
         sourcesRead = true;
       }
       if (!appearanceTargets(input, notes).length) return result;
-      const verify = (proposal: Extract<WebTurnResult, { kind: 'propose' }>) =>
+      const verify = (proposal: Extract<WebTurnResult, { kind: 'propose' }>, onComparison?: (comparison: AppearanceComparison) => void) =>
         verifyAndCorrectAppearance(input, notes, ctx, proposal, {
           existing: requestsWholeAppearance(input) ? 'whole-product' : 'verify-only',
           validate: next => validateVisualCorrection(input, next),
+          onComparison,
         });
       return result.kind === 'propose' ? verify(result) : verifyUnchangedAppearance(original, verify);
     };
@@ -1098,7 +1109,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
     if (input.images.length > 1) await sourceNotes();
     return appearanceTargets(input, notes).length > 0;
   }
-  async function checked(result: WebTurnResult): Promise<WebTurnResult> {
+  async function checked(result: WebTurnResult, onComparison?: (comparison: AppearanceComparison) => void): Promise<WebTurnResult> {
     if (result.kind !== 'propose') return result;
     const supplied = result.spec;
     const normalized = withoutUnconfirmedFittingFlags(supplied);
@@ -1120,6 +1131,7 @@ async function planTurn(requested: WebTurnInput, continuingObjectEdit: boolean, 
     if (scoped || continuingObjectEdit) return result; // Local CAD edits are validated against their explicit transaction.
     if (await hasTargetAppearance()) {
       return verifyAndCorrectAppearance(input, notes, ctx, result, {
+        onComparison,
         ...(wholeAppearance && {existing:'whole-product' as const}),
         ...(detailImage ? { detail: { image: design?.detailRegions?.[0]?.image ?? 1, bytes: detailImage } } : {}),
         validate: proposal => {

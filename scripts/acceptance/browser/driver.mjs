@@ -154,8 +154,7 @@ export async function login(page, base, invite, diagnostics = {}) {
 
 const projectOpenError = code => Object.assign(new Error(`Browser project creation failed [${code}].`), { code });
 
-export async function createProject(page, base, entry, record) {
-  const name = 'Проверка эскиза · ' + randomUUID().slice(0, 8);
+export async function createProject(page, base, entry, record, name = 'Проверка эскиза · ' + randomUUID().slice(0, 8)) {
   const open = entry.projectOpen = { phase: 'dialog' };
   const dialog = page.getByRole('dialog', { name: 'Новый проект', exact: true });
   const elapsed = since => Math.round(performance.now() - since);
@@ -183,6 +182,7 @@ export async function createProject(page, base, entry, record) {
 
     const acknowledged = performance.now();
     entry.projectId = project.id;
+    entry.projectName = project.name;
     const sameProject = url => url.origin === base.origin && url.searchParams.get('project') === project.id;
     const chat = page.getByRole('complementary', { name: 'Переписка', exact: true });
     const heading = chat.getByRole('heading', { name, exact: true });

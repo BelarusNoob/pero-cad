@@ -12,6 +12,7 @@ import { describeVisibleRegions } from './visible-feature-fixture.mjs';
 
 register();
 const { verifyReferenceRelease } = await import('./verify-reference-release.mjs');
+const { verifyCompoundReference } = await import('./verify-compound-reference.mjs');
 const { b3dExport } = await import('../../apps/api/src/web/export.ts');
 const { makeGlb } = await import('../../packages/web-model/src/glb.ts');
 const { compileScene } = await import('../../packages/web-model/src/scene.ts');
@@ -75,6 +76,65 @@ test('binds both published formats and the approved card to the first model and 
       const proof = await verifyReferenceRelease(sources, output, browser);
       assert.equal(proof.pass, true, JSON.stringify(proof.errors.concat(proof.results.flatMap(row => row.errors))));
       assert.deepEqual(proof.results[0].captures[1].scope, { altered: 1, preserved: base.capture.parts - 1 });
+
+      const compoundProof = 'compound.json', prompt = 'Построй изделие по фотографии.';
+      const compound = JSON.stringify({ version: 1,
+        assemblies: [{ id: 'body', count: [1, 20], select: { center: [null, [20, 380], null] },
+          size: [[599, 601], [399, 401], [299, 301]] }],
+        views: [{ sourceSha256: files[0].sha256, imageSize: { width: 800, height: 600 },
+          camera: [[1, 0, 0, 100], [0, -1, 0, 500], [0, 0, 0, 1]], fitLongSide: 400, checkLongSide: 800,
+          fitLandmarkIds: ['frame'], regions: [{ id: 'body-profile', assemblies: ['body'],
+            contours: [[[100, 100], [700, 100], [700, 500], [100, 500]]],
+            heldOut: [{ id: 'side-edge', imagePx: [100, 300] }] }] }],
+      });
+      const named = JSON.parse(fixtures);
+      Object.assign(named.cases[0], {
+        compoundProof, compoundProofSha256: sha(compound), projectName: 'Именованная проверка',
+        prompt, sourceTextSha256: sha(prompt),
+      });
+      const namedFixtures = JSON.stringify(named), namedBrowser = structuredClone(browser);
+      namedBrowser.references.manifestSha256 = sha(namedFixtures);
+      const namedRecord = namedBrowser.references.cases[0];
+      namedRecord.projectName = named.cases[0].projectName;
+      namedRecord.turns[0].sourceTextSha256 = sha(prompt);
+      await writeFile(join(sources, compoundProof), compound);
+      await writeFile(join(sources, 'manifest.json'), namedFixtures);
+      const compoundResult = await verifyReferenceRelease(sources, output, namedBrowser);
+      assert.equal(compoundResult.pass, true, JSON.stringify(compoundResult.results[0].errors));
+      const measured = compoundResult.results[0].captures[0].compound;
+      const bottomId = scene.panels.find(panel => panel.role === 'bottom').id;
+      const topId = scene.panels.find(panel => panel.role === 'top').id;
+      assert.equal(measured.regions[0].silhouetteIoU, 1);
+      for (const id of [bottomId, topId]) {
+        assert(!measured.physical.assemblies[0].partIds.includes(id));
+        assert(measured.regions[0].partIds.includes(id));
+      }
+
+      const extended = structuredClone(scene);
+      extended.panels.find(panel => panel.id === bottomId).max[0] = 700;
+      extended.bounds.max[0] = 700;
+      const projected = { scene: extended, native: await b3dExport(executable)(extended), glb: makeGlb(extended),
+        sources: new Map([[files[0].sha256, buffers[0]]]), fixture: JSON.parse(compound) };
+      const stray = await verifyCompoundReference(projected);
+      assert.equal(stray.physical.pass, true);
+      assert.equal(stray.pass, false);
+      assert(stray.regions[0].partIds.includes(bottomId));
+      assert(stray.regions[0].boundaryFraction > .01);
+
+      projected.fixture.assemblies.push({ id: 'projecting-shelf', count: [1, 1],
+        select: { center: [null, [0, 12], null] } });
+      const separate = await verifyCompoundReference(projected);
+      assert.equal(separate.pass, true);
+      assert(!separate.regions[0].partIds.includes(bottomId));
+
+      namedRecord.turns[0].sourceTextSha256 = sha('Другая реплика');
+      assert.equal((await verifyReferenceRelease(sources, output, namedBrowser)).pass, false);
+      namedRecord.turns[0].sourceTextSha256 = sha(prompt);
+      namedRecord.projectName += ' черновик';
+      assert.equal((await verifyReferenceRelease(sources, output, namedBrowser)).pass, false);
+      namedRecord.projectName = named.cases[0].projectName;
+      await writeFile(join(sources, compoundProof), compound + '\n');
+      assert.equal((await verifyReferenceRelease(sources, output, namedBrowser)).pass, false);
 
       const optical = structuredClone(JSON.parse(fixtures));
       const mask = [[[100, 100], [700, 100], [700, 500], [100, 500]]];
