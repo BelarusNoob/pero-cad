@@ -742,7 +742,8 @@ async function changeConstruction(input:WebTurnInput){
     const sizes=await fastPerceptionImageSizes(input);
     const source=input.caseworkSource!;
     const sources={...emptyDimensionSources(),sizes,notes:[...(source.notes??[])]};
-    const ctx=createStepContext(input.modelId,input.sessionId??randomUUID(),Date.now()+90_000,input.onActivity);
+    const deadline=(input.modelId??DEFAULT_WEB_MODEL)===DEFAULT_WEB_MODEL?Infinity:Date.now()+90_000;
+    const ctx=createStepContext(input.modelId,input.sessionId??randomUUID(),deadline,input.onActivity);
     const text='Сверь конструкцию с исходными фотографиями. Наружные габариты уже приняты. Исследуй монтаж, участки контакта, края, профиль и плоскости глубины в запрошенных местах.\n'+
       'Текущая мебель: '+input.current!.name+'. Изменение: '+input.text;
     const named=readConstructionInstructions(input.text);

@@ -9,7 +9,7 @@ import { compileScene } from '../src/scene.js';
 import { modelError } from '../src/spec.js';
 import type { FastPerception } from '../src/fast-perception.js';
 import { fastPerceptionSchema, readFastPerception } from '../src/fast-perception.js';
-import type { StepContext } from '../src/model-steps.js';
+import { createStepContext, type StepContext } from '../src/model-steps.js';
 import { asCaseworkPhotoObservation, perceivePhotoDimensions, photoDimensionRequest, readPhotoDimensions } from '../src/photo-dimension-perception.js';
 import type { WebTurnInput } from '../src/planner.js';
 
@@ -334,7 +334,7 @@ it.each([true, false])('оставляет один повтор для конс
   const tool = inspection.tools[0] as { function: { parameters: { properties: Record<string, unknown> } } };
   expect(Object.keys(tool.function.parameters.properties)).toEqual(stated ? ['cabinet'] : ['cabinet', 'anchors']);
   expect(JSON.stringify(inspection.messages)).toContain('Изображение №1');
-  expect(inspection.deadline - Date.now()).toBeGreaterThan(90_000);
+  expect(inspection.deadline).toBe(Infinity);
   expect(result.scaleUnresolved).toBeUndefined();
   expect(result).toMatchObject({ overview: scaleOverview, visualRecheckUsed: true, cabinet: { mounting: { support: 'floor' },
     frontCorners: { kind: 'front-to-side' } } });
@@ -377,7 +377,7 @@ it('сохраняет раздельные фасады без overview тол�
   expect(read({ ...raw, cabinet: { faces: [scaleFaces[0], scaleFaces[0]] } })).toMatchObject({ kind: 'other', unresolved: 'overview' });
 });
 
-it('оставляет проверенную первую форму, если дополнительный осмотр уже не помещается в общее окно', async () => {
+it.each(['caller', 'free'] as const)('сохраняет первую форму, если для дополнительного осмотра истекло окно %s', async mode => {
   vi.useFakeTimers({ toFake: ['Date'] });
   const began = Date.now();
   try {
@@ -386,14 +386,96 @@ it('оставляет проверенную первую форму, если 
       vi.setSystemTime(began + 100_001);
       return { role: 'assistant', content: JSON.stringify({ kind: 'cabinet', subject: 'Комод', overview: scaleOverview, cabinet: ambiguousCabinet }) };
     });
-    const result = await perceivePhotoDimensions(original('Опиши тумбу.', image.toString('base64')),
-      { session: 'qa', deadline: Infinity, call }, { imageSizes: sizes });
+    const deadline = mode === 'caller' ? began + 100_000 : Infinity;
+    const input = { ...original('Опиши тумбу.', image.toString('base64')),
+      modelId: mode === 'free' ? 'opencode/mock-vision' : undefined };
+    const result = await perceivePhotoDimensions(input, { session: 'qa', deadline, call }, { imageSizes: sizes });
     expect(call).toHaveBeenCalledTimes(1);
-    expect(call.mock.calls[0][0].deadline).toBe(Infinity);
+    expect(call.mock.calls[0][0].deadline).toBe(deadline);
     expect(result.visualRecheckUsed).toBeUndefined();
     expect(result.constructionUncertainty?.length).toBeGreaterThan(1);
     expect(result).toMatchObject({ kind: 'cabinet', overview: scaleOverview, cabinet: { faces: scaleFaces, mounting: { support: 'unknown' } } });
   } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['resolved', 'deadline', 'already-known'] as const)('читает активный Go max после длинного обзора: %s', async mode => {
+  const image = await sharp({ create: { width: 400, height: 500, channels: 3, background: '#b19e83' } }).png().toBuffer();
+  vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+  vi.stubEnv('OPENCODE_GO_API_KEY', 'test');
+  try {
+    type Stream = { signal: AbortSignal; send: (choice: object) => void; close: () => void };
+    const waiting = [0, 1].map(() => {
+      let started!: (stream: Stream) => void;
+      const ready = new Promise<Stream>(resolve => { started = resolve; });
+      return { ready, started };
+    });
+    const encoder = new TextEncoder();
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const { signal } = init;
+      const arrival = waiting[fetchMock.mock.calls.length - 1];
+      if (!signal || !arrival) throw Error('Неожиданный запрос распознавания');
+      const body = new ReadableStream<Uint8Array>({ start(controller) {
+        const abort = () => controller.error(signal.reason);
+        signal.addEventListener('abort', abort, { once: true });
+        arrival.started({ signal, send(choice) { controller.enqueue(encoder.encode('data: ' + JSON.stringify({ choices: [choice] }) + '\n\n')); },
+          close() { signal.removeEventListener('abort', abort); controller.close(); } });
+      } });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+    const began = Date.now(), deadline = mode === 'deadline' ? began + 520_000 : Infinity;
+    const ctx = createStepContext(undefined, 'photo-review-deadlines', deadline);
+    const result = perceivePhotoDimensions(original('Распознай тумбу на фотографии.', image.toString('base64')), ctx, { imageSizes: sizes });
+    const finished = result.then(() => undefined);
+    const active = async (stream: Stream, chunks: number) => {
+      for (let i = 0; i < chunks; i++) {
+        await vi.advanceTimersByTimeAsync(120_000);
+        expect(stream.signal.aborted).toBe(false);
+        stream.send({ delta: { reasoning_content: 'active' } });
+        await vi.advanceTimersByTimeAsync(0);
+      }
+    };
+    const first = await Promise.race([waiting[0].ready, finished]);
+    expect(first).toBeDefined();
+    await active(first!, 3);
+    first!.send({ delta: { content: JSON.stringify({ kind: 'cabinet', subject: 'Тумба', overview: scaleOverview,
+      cabinet: mode === 'already-known' ? resolvedCabinet : ambiguousCabinet }) }, finish_reason: 'stop' });
+    first!.close();
+    const second = await Promise.race([waiting[1].ready, finished]);
+    if (mode === 'already-known') {
+      expect(second).toBeUndefined();
+    } else {
+      expect(second).toBeDefined();
+      if (mode === 'deadline') {
+        await active(second!, 1);
+        await vi.advanceTimersByTimeAsync(39_999);
+        expect(second!.signal.aborted).toBe(false);
+        await vi.advanceTimersByTimeAsync(1);
+        expect(second!.signal.aborted).toBe(true);
+      } else {
+        await active(second!, 3);
+        second!.send({ delta: { tool_calls: answer({ cabinet: resolvedCabinet }).tool_calls }, finish_reason: 'tool_calls' });
+        second!.close();
+      }
+    }
+    const observed = await result;
+    expect(fetchMock).toHaveBeenCalledTimes(mode === 'already-known' ? 1 : 2);
+    expect(fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init.body)).reasoning_effort)).toEqual(
+      mode === 'already-known' ? ['max'] : ['max', 'max']);
+    expect(observed.visualRecheckUsed).toBe(mode === 'already-known' ? undefined : true);
+    if (mode === 'deadline') {
+      expect(Date.now()).toBe(deadline);
+      expect(observed).toMatchObject({ kind: 'cabinet', overview: scaleOverview, cabinet: { faces: scaleFaces, mounting: { support: 'unknown' } } });
+      expect(observed.constructionUncertainty?.length).toBeGreaterThan(1);
+    } else {
+      expect(observed).toMatchObject({ kind: 'cabinet', overview: scaleOverview, cabinet: resolvedCabinet });
+      expect(observed.constructionUncertainty).toBeUndefined();
+    }
+  } finally {
+    vi.unstubAllGlobals();
+    vi.unstubAllEnvs();
     vi.useRealTimers();
   }
 });

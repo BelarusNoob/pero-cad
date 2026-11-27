@@ -1,7 +1,10 @@
 import sharp from 'sharp';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { compileFastCasework, type CaseworkInput } from '../src/fast-casework.js';
 import type { FastSources } from '../src/fast-sources.js';
 import type { ModelCall, ProviderMessage } from '../src/go.js';
+import { createInferenceWatchdog } from '../src/inference-watchdog.js';
+import { DEFAULT_WEB_MODEL } from '../src/model-catalog.js';
 import type { WebTurnInput } from '../src/planner.js';
 import type { SourceNote } from '../src/reference-context.js';
 import { modelError, webSpecSchema } from '../src/spec.js';
@@ -93,6 +96,55 @@ describe('Рабочий вход конструктора', () => {
     expect(first.spec.modules[0].width).toBe(600);
     expect(call).not.toHaveBeenCalled();
     expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it.each(['default', 'selected', 'free'] as const)('сохраняет нужное чтение конструкции для выбранного режима %s', async mode => {
+    const [photo] = await images();
+    const source: CaseworkInput = { brief: 'Комод. Габариты изделия 700 × 890 × 450 мм.',
+      layout: { visualImage: 1, sources: [{ image: 1, role: 'appearance' }], accessories: [], blocks: [
+        { id: 'body', kind: 'cabinet', bbox: [100, 100, 900, 900], faces: [
+          { kind: 'drawer', count: 2, repeat: 'y', bbox: [125, 125, 875, 875], pull: { kind: 'edge' } },
+        ] },
+      ] } };
+    const current = compileFastCasework(source).spec;
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+    try {
+      call.mockImplementation(async request => {
+        expect(request.forceTool).toBe('furniture_perceive_photo_dimensions');
+        expect(request.deadline).toBe(mode === 'free' ? Date.now() + 90_000 : Infinity);
+        const watch = createInferenceWatchdog(request.deadline);
+        try {
+          for (let i = 0; i < 3; i++) {
+            vi.advanceTimersByTime(120_000);
+            if (watch.signal.aborted) throw modelError('PROVIDER_TIMEOUT', 'Истекло время ожидания данных.');
+            watch.touch();
+          }
+          return { role: 'assistant', tool_calls: [{ id: 'photo', type: 'function', function: {
+            name: request.forceTool!, arguments: JSON.stringify({ kind: 'cabinet', subject: 'Комод',
+              overview: { image: 1, framing: 'full', pose: 'front', quad: [[12, 12], [108, 12], [108, 108], [12, 108]] },
+              cabinet: { mounting: { support: 'floor' }, faces: [{ kind: 'drawer', count: 2, repeat: 'y', bbox: [15, 15, 105, 105],
+                pull: { kind: 'recessed', form: 'recess', milling: 'edge-open', openEdge: 'top', bbox: [22, 15, 98, 21] } }] } }),
+          } }] };
+        } finally {
+          watch.close();
+        }
+      });
+      const result = designWebFurniture({ ...turn('Сделай ручки как на новом фото.', [{ ...photo, source: 'current' }]), current,
+        caseworkSource: source, modelId: mode === 'free' ? 'opencode/mock-vision' : mode === 'selected' ? DEFAULT_WEB_MODEL : undefined });
+      if (mode === 'free') await expect(result).rejects.toMatchObject({ code: 'PROVIDER_TIMEOUT' });
+      else {
+        const revised = await result;
+        if (revised.kind !== 'propose') throw Error(revised.text);
+        expect(revised.execution).toBe('fast-casework');
+        const fronts = compileScene(revised.spec).panels.filter(panel => panel.role === 'drawer-front');
+        expect(fronts).toHaveLength(2);
+        for (const panel of fronts) expect(panel.milling).toContainEqual(expect.objectContaining({ boundary: 'edge-open' }));
+      }
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(legacy).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('передаёт Go только нужный целевой вид при полной локальной проверке пакета', async () => {

@@ -3,6 +3,7 @@ import { caseworkObservationText, fastPerceptionImageSizes, type FastImageSize, 
 import type { ModelCall, ProviderMessage } from './go.js';
 import { compactPhotoCaseworkGuide, type PhotoCaseworkBrief } from './photo-casework-prompt.js';
 import { isProviderError } from './model-limit.js';
+import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import { refinePartitionPhotoEvidence } from './photo-partition-evidence.js';
 import { recoverCabinetAccessories } from './photo-casework-accessories.js';
@@ -688,7 +689,8 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
   }
   let reviewed = false;
   if (plan && result.kind === 'cabinet' && !retried) {
-    const deadline = Math.min(ctx.deadline, startedAt + 100_000);
+    const deadline = (input.modelId ?? DEFAULT_WEB_MODEL) === DEFAULT_WEB_MODEL
+      ? ctx.deadline : Math.min(ctx.deadline, startedAt + 100_000);
     const base = result;
     if (deadline - Date.now() >= 8000) {
       const located = needsScale ? base.anchors?.find(item => item.label && mentionsPhotoReference(input.text, item.label)) : undefined;
