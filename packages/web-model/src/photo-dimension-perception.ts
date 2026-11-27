@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { caseworkObservationText, fastPerceptionImageSizes, type FastImageSize, type FastPerception, type FastPerceptionOcr } from './fast-perception.js';
 import type { ModelCall, ProviderMessage } from './go.js';
-import { compactPhotoCaseworkGuide, type PhotoCaseworkBrief } from './photo-casework-prompt.js';
+import { cabinetObservationFields, compactPhotoCaseworkGuide, type PhotoCaseworkBrief } from './photo-casework-prompt.js';
 import { isProviderError } from './model-limit.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
@@ -599,7 +599,8 @@ export function photoDimensionRequest(input: WebTurnInput, context: Pick<StepCon
         ' Сервер сохраняет исходный контур. Не повторяй предыдущую разметку. Все выходные координаты в пикселях оригинала, включая ориентир.'
       : options.scaleCloseup ? closeupGuide : construction ? constructionGuide : guide,
       focus, !construction && requestsScaleInPhoto(input.text) && namedScaleGuide,
-      !options.scaleCloseup && !options.reviewBase && constructionVisionGuide, output]).filter(Boolean).join('\n') },
+      !options.scaleCloseup && !options.reviewBase && constructionVisionGuide,
+      !options.scaleCloseup && !options.reviewBase && cabinetObservationFields, output]).filter(Boolean).join('\n') },
       { role: 'user', content: [{ type: 'text', text: summary }, ...input.images.flatMap((image, index) =>
         [{ type: 'text', text: 'Изображение №' + (index + 1) }, imageContent(image)]),
         ...constructionDetailContent(options.constructionDetails ?? [], input.images.map((_, i) => i + 1))] }],

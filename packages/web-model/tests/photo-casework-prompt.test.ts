@@ -48,6 +48,12 @@ describe('Первичное распознавание корпусного и�
     const guide = compact.messages[0].content;
     expect(typeof guide).toBe('string');
     expect(guide!.length).toBeLessThan(full.messages[0].content!.length * .6);
+    for (const instructions of [guide, full.messages[0].content]) {
+      expect(instructions).toContain('из subject или observations в разметку');
+      expect(instructions).toContain('открытый отсек как kind=open');
+      expect(instructions).toContain('в cabinet.accessories с их bbox');
+      expect(instructions).toContain('прямой адресной подписи');
+    }
     for (const field of ['edge-open', 'front-to-side', 'round-flush', 'lightPattern=ring', 'pockets:', 'hooks', 'casters?', 'throughNotch?'])
       expect(guide).toContain(field);
     expect(guide).not.toContain('kind=partition');
