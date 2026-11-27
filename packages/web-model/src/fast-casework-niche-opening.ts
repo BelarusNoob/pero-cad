@@ -20,10 +20,12 @@ const namedFloor = new RegExp(String.raw`${bottom}\s+от\s+пола\s*[:=—–
 const fromSeat = new RegExp(String.raw`${bottom}\s*(?:[:=—–]\s*)?${length}\s+над\s+(?:верхом\s+)?сидень\p{L}*`, 'iu');
 const openingHeight = new RegExp(String.raw`(?:чистая\s+)?высот\p{L}*\s+(?:про[её]ма\s+(?:карман|ниш)\p{L}*|(?:карман|ниш)\p{L}*)\s*[:=—–]?\s*${length}`, 'iu');
 const openingWidth = new RegExp(String.raw`(?:чистая\s+)?ширин\p{L}*\s+(?:про[её]ма\s+(?:карман|ниш)\p{L}*|(?:карман|ниш)\p{L}*)\s*[:=—–]?\s*${length}`, 'iu');
+const pocketSetback = new RegExp(String.raw`(?<!\p{L})(?:глубин[аыу]\s+карман\p{L}*|отступ\s+задн\p{L}*\s+стенк\p{L}*\s+(?:карман\p{L}*|ниши))\s*[:=—–]?\s*${length}`, 'iu');
 export const requestsDistinctPocketOpenings = (brief: string) =>
   /(?<![\p{L}\d])(?:[2-9]|[1-9]\d+|дв(?:а|е|ух)|тр(?:и|[её]х)|четыр\p{L}*|нескольк\p{L}*|разн\p{L}*|отдельны[ех]|кажд\p{L}*)\s+(?:(?:отдельн|встроенн|врезанн|соседн|светов)\p{L}*\s+){0,2}(?:про[её]м|карман|ниш|отверсти)\p{L}*/iu.test(brief);
 export const unconfirmedPocket = 'Границы кармана по снимку не подтверждены. Открытая секция показана со сплошной задней стенкой.';
 export const partlyConfirmedPocket = 'На фото часть границ совпадает. В эскизе сохранены проёмы, для которых удалось определить отдельные границы.';
+export const pocketDepthEstimatePrefix = 'Эскизная глубина кармана ';
 
 function sameObservedOpening(a: Bounds, b: Bounds) {
   const [aw, ah, bw, bh] = [a[2] - a[0], a[3] - a[1], b[2] - b[0], b[3] - b[1]];
@@ -65,7 +67,7 @@ function snapObservedPocket(bounds: NicheBox, cover: NicheBox, unitX: number, un
 }
 
 export function authoredPocketBounds(brief: string) {
-  const matches = [...brief.split(/[;\n?!]|\.(?!\d)/u)].reverse().filter(clause=>!/[≈~]|примерн|ориентировочн|около/u.test(clause.toLowerCase()));
+  const matches = exactPocketClauses(brief);
   const read = (pattern: RegExp) => {
     for (const clause of matches) {
       const m = pattern.exec(clause);
@@ -75,6 +77,19 @@ export function authoredPocketBounds(brief: string) {
   const aboveSeat = read(fromSeat);
   const aboveFloor = read(namedFloor) ?? read(fromFloor);
   return { aboveSeat, aboveFloor, height: read(openingHeight), width: read(openingWidth) };
+}
+
+function exactPocketClauses(brief:string) {
+  return brief.split(/[;\n?!]|\.(?!\d)/u).reverse().filter(clause=>!/[≈~]|примерн|ориентировочн|около/iu.test(clause));
+}
+
+/** A written setback applies to an already identified opening. It does not create a second wall. */
+export function authoredPocketSetback(brief:string) {
+  for(const clause of exactPocketClauses(brief)){
+    if(/(?:^|\s)не\s+(?:делать|ставить|задавать|устанавливать|нужен)(?!\p{L})/iu.test(clause))continue;
+    const value=pocketSetback.exec(clause);
+    if(value)return Number(value[1].replace(',','.'))*(value[2].toLowerCase()==='см'?10:value[2].toLowerCase()==='м'?1000:1);
+  }
 }
 
 export function fitPocketAboveSeat(input: { id: string; bounds: NicheBox; cover: NicheBox; seats: OpeningSeat[]; markers: OpeningMarker[];

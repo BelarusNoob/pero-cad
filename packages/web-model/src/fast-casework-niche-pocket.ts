@@ -73,6 +73,16 @@ function internalTo(a: NicheBox, b: NicheBox) {
   return a.left - b.left > EPS && b.right - a.right > EPS && a.bottom - b.bottom > EPS && b.top - a.top > EPS;
 }
 
+export function requestedPocketFrontConstruction(brief: string) {
+  let choice: 'single' | 'assembled' | undefined;
+  for (const clause of brief.split(/[;.!?\n]+/u)) {
+    if (!/облицовк|передн\p{L}*\s+(?:стенк|панел|слой)/iu.test(clause)) continue;
+    if (/(?:не\s+цельн|из\s+(?:отдельн\p{L}*|нескольких|двух|тр[её]х|четыр[её]х)\s+(?:детал|панел|лист|заготов)|сборн\p{L}*)/iu.test(clause)) choice = 'assembled';
+    else if (/(?:цельн\p{L}*|из\s+одн(?:ого|ой)\s+(?:лист|плит|заготов))/iu.test(clause)) choice = 'single';
+  }
+  return choice;
+}
+
 export function pocketOpeningProblem(cover: NicheBox, openings: readonly NicheOpening[], thickness: number) {
   if (!openings.length || openings.some(({ bounds }, index) =>
     !Object.values(bounds).every(Number.isFinite) || bounds.left < cover.left - EPS || bounds.right > cover.right + EPS ||
@@ -93,6 +103,7 @@ export function pocketOpeningProblem(cover: NicheBox, openings: readonly NicheOp
 export function buildPocketLining(input: {
   id: string; groupId: string; owner: NichePlacement; cover: NicheBox; openings: NicheOpening[];
   frontFace: number; rearFace: number; materialId: string; thickness: number;
+  construction?: ReturnType<typeof requestedPocketFrontConstruction>;
 }) {
   const { id, groupId, owner, cover, frontFace, rearFace, thickness, materialId, openings } = input;
   const wallEnd = frontFace + thickness, air = rearFace - wallEnd;
@@ -108,16 +119,20 @@ export function buildPocketLining(input: {
       plane: 'xy', x, y, z, uSize: width(bounds), vSize: height(bounds), thickness,
       ...(owner.yaw && { rotation: [0, Math.sin(yaw), 0, Math.cos(yaw)] }), ...(contours && { contours, outline: 'custom' }) }));
   }
-  // Use a single cut plate with holes when it stays connected. Edge openings may split the plate into real bands.
+  // When the user has left fabrication open, avoid routing a slender web from one large plate.
   const distinct = openings.every(({ bounds }, i) => openings.slice(0, i).every(({ bounds: prior }) =>
     bounds.right + EPS < prior.left || prior.right + EPS < bounds.left || bounds.bottom - EPS > prior.top || prior.bottom - EPS > bounds.top));
-  if (distinct && openings.every(opening => internalTo(opening.bounds, cover))) {
+  const solidWeb = (a: NicheBox) => Math.min(a.left - cover.left, cover.right - a.right, a.bottom - cover.bottom, cover.top - a.top) >= thickness - EPS;
+  if (input.construction !== 'assembled' && distinct && openings.every(({ bounds }) => internalTo(bounds, cover) &&
+      (input.construction === 'single' || solidWeb(bounds)))) {
     const contours = [rectangle(width(cover), height(cover)), ...openings.map(({ bounds }) => {
       const u = bounds.left - cover.left, v = bounds.bottom - cover.bottom;
       return rectangle(width(bounds), height(bounds)).reverse().map(({ start, end }) => line([u + end[0], v + end[1]], [u + start[0], v + start[1]]));
     })];
     skin(id, cover, contours);
   } else {
+    if (input.construction === 'single') throw modelError('MODEL_INVALID',
+      'При заданных границах проёма облицовка разделяется на несколько деталей. Уточните её перемычки для цельной панели.');
     for (const [i, piece] of coverPieces(cover, openings).entries()) skin(i === 0 ? id : nichePartId(id, `front-${i + 1}`), piece);
   }
   if (!panels.length) throw modelError('MODEL_INVALID', 'Проём кармана занял всю переднюю стенку. Уточните границы облицовки.');

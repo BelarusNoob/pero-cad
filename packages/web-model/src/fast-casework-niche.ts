@@ -3,8 +3,10 @@ import { readConstructionInstructions } from './construction-evidence.js';
 import { roundedRect } from './contours.js';
 import type { FastPerception } from './fast-perception.js';
 import { mountRoundNicheLight, type RoundNicheSocket } from './fast-casework-niche-light.js';
-import { authoredPocketBounds, consolidatePocketObservations, requestsDistinctPocketOpenings, solvePocketOpenings, unconfirmedPocket } from './fast-casework-niche-opening.js';
-import { buildPocketLining, nichePartId, nichePosition, overlapOf, pocketFrontPlane, type NicheBox, type PocketSectionProof } from './fast-casework-niche-pocket.js';
+import { authoredPocketBounds, authoredPocketSetback, consolidatePocketObservations, pocketDepthEstimatePrefix, requestsDistinctPocketOpenings,
+  solvePocketOpenings, unconfirmedPocket } from './fast-casework-niche-opening.js';
+import { buildPocketLining, nichePartId, nichePosition, overlapOf, pocketFrontPlane, requestedPocketFrontConstruction,
+  type NicheBox, type PocketSectionProof } from './fast-casework-niche-pocket.js';
 import { seatClearanceConflict, seatFrontAllowance } from './seated-casework-depth.js';
 import { freeSolidSchema, material, materialOptions, modelError, type FreePanel, type Vec3, type WebSpec } from './spec.js';
 import type { storageCompositionSchema } from './storage-composition.js';
@@ -135,9 +137,10 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
   const requestedShelf=[brief,...options.writtenShelfRequirements??[]].some(text=>
     /отдельн\p{L}*\s+полк\p{L}*|полк\p{L}*\s+(?:(?:в|внутри)\s+)?(?:открыт\p{L}*\s+)?ниш\p{L}*|внутри\s+ниш\p{L}*[^.!?;\n]{0,35}полк\p{L}*/iu.test(text));
   const instructions = readConstructionInstructions(brief).pocket;
+  const writtenSetback=authoredPocketSetback([...(options.writtenShelfRequirements??[]),brief].join('\n'))??instructions?.setbackMm;
   const requestedPocket = asksPocket(brief) || instructions !== undefined;
   const pocketScope = requestedPocket || layout.blocks.some(block => block.pockets?.some(pocket => pocket.shape === 'inset'));
-  const required = pocketScope && (requestsDistinctPocketOpenings(brief) || instructions?.setbackMm !== undefined ||
+  const required = pocketScope && (requestsDistinctPocketOpenings(brief) || writtenSetback !== undefined ||
     Object.values(authoredPocketBounds(brief)).some(value => value !== undefined));
   for (const block of layout.blocks) for (const pocket of block.pockets ?? []) {
     if (pocket.shape !== 'inset') continue;
@@ -235,7 +238,7 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
       if (inferred) resolution = solve([{ pocket:inferred.pocket, aliases:[inferred.pocket.id] }]);
     }
     const fixedSeat = Math.max(0,...selected.flatMap(item => item.kind === 'seat' && item.depthMm !== undefined ? [item.depthMm] : []));
-    const setback = exact[0] ?? (scoped && resolution.openings.length === 1 ? instructions?.setbackMm : undefined);
+    const setback = exact[0] ?? (scoped && resolution.openings.length === 1 ? writtenSetback : undefined);
     const requiredSeats=selected.filter(item=>seats.has(item.id)).flatMap(seat=>{
       const minimum=options.minimumSeatDepth?.get(seat.id);
       return minimum===undefined?[]:[{minimum,frontSpace:seat.depthMm===undefined?seatFrontAllowance:0}];
@@ -265,11 +268,13 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
     let rear: Wall | undefined;
     let section: PocketSectionProof | undefined;
     if (openings.length) {
+      if(setback===undefined&&seats.size)options.assumptions.add(pocketDepthEstimatePrefix+round(rearFace-wallZ)+
+        ' мм между передней и задней плоскостями. Размер рассчитан по глубине корпуса с учётом места для сиденья.');
       rear = { ...wall, id: nichePartId(niche.id, 'rear'), name: 'Задняя стенка кармана', ...pose(body, [inside.left, inside.bottom, rearFace]) };
       wallPanels.push(rear);
       groupOwners.set(nichePartId(rear.id,'panel-assembly'), niche.moduleId);
       const lining=buildPocketLining({ id: niche.id, groupId, owner: body, cover: inside, openings,
-        frontFace:wallZ, rearFace, materialId:wallMaterial, thickness:t });
+        frontFace:wallZ, rearFace, materialId:wallMaterial, thickness:t, construction:requestedPocketFrontConstruction(brief) });
       panelReplacements.set(niche.id, lining);
       const fronts=lining.filter(part=>part.name==='Передняя стенка кармана');
       const sills=openings.flatMap(({id,bounds})=>{

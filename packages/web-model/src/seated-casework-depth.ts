@@ -1,5 +1,6 @@
 import { readConstructionInstructions } from './construction-evidence.js';
 import { photoCaseworkHardware } from './fast-casework-hardware.js';
+import { authoredPocketSetback } from './fast-casework-niche-opening.js';
 import { pocketFrontPlane } from './fast-casework-niche-pocket.js';
 import type { FastPerception } from './fast-perception.js';
 import type { SourceNote } from './reference-context.js';
@@ -51,7 +52,8 @@ export function seatedCaseworkRequirement(layout:FastPerception,block:Block,brie
   const writtenSeat=pocket?.seatDepthMm??statedLengths(written,
     /глубин\p{L}*\s+сидень\p{L}*\s*[:=—–-]?\s*(\d+(?:[,.]\d+)?)\s*(мм|см|mm|cm)(?!\p{L})/giu)??seat.depthMm;
   return {seatId:seat.id, useful:writtenSeat??defaultClearSeat, writtenSeat, written, cards,
-    setback:pocket?.setbackMm??observed.find(part=>part.evidence==='brief')?.setbackMm};
+    setback:pocket?.setbackMm??(observed.length===1?authoredPocketSetback(written):undefined)??
+      observed.find(part=>part.evidence==='brief')?.setbackMm};
 }
 
 export function seatedCaseworkDepth(layout:FastPerception,block:Block,brief:string,notes:readonly SourceNote[]) {

@@ -1,5 +1,6 @@
 import type { FastPerception } from './fast-perception.js';
 import { photoCaseworkHardware } from './fast-casework-hardware.js';
+import { requestsDistinctPocketOpenings } from './fast-casework-niche-opening.js';
 import type { SourceNote } from './reference-context.js';
 
 type Block = FastPerception['blocks'][number];
@@ -123,12 +124,25 @@ function separateShelfEdge(image: Pixels, columns: number[], from: number, to: n
   return false;
 }
 
+const hasIndependentDimensions = (part:Accessory) => part.widthMm!==undefined||part.heightMm!==undefined||part.depthMm!==undefined||
+  part.thicknessMm!==undefined||!!part.depthQuote||!!part.use;
+
+function shelfDescribesSill(shelf:Accessory, opening:Box, sill:number, image:Pixels) {
+  const box=pixels(shelf.bbox,image), span=width(opening), h=box[3]-box[1];
+  const tolerance=Math.max(4,Math.min(14,span*.08,h*.75));
+  if(h>span*.16||overlapX(opening,box)<.75*Math.max(span,width(box))||
+    Math.max(box[1]-sill,sill-box[3],0)>tolerance||Math.max(opening[0]-box[0],box[2]-opening[2])>span*.10)return false;
+  // A distinct front toe can extend below a tight annotation of the upper edge.
+  return !separateShelfEdge(image,sampleColumns(Math.max(opening[0],box[0]),Math.min(opening[2],box[2])),
+    Math.min(box[1],sill-h),Math.max(box[3],sill+Math.max(12,Math.ceil(h*1.6))),sill);
+}
+
 /** A second annotation on a measured return is removable only when there is no separate visible edge or specified stock. */
 function removeShelfDuplicates(layout: FastPerception, block: Block, image: Pixels, signed: readonly string[]) {
   if (hasIndependentShelfOrder(signed)) return;
   const parents = new Set(layout.accessories.map(part => part.parentId));
   const shelves = layout.accessories.filter(part => part.kind === 'shelf' && part.parentId === block.id && !parents.has(part.id) &&
-    part.projection !== 'inset' && part.projection !== 'flush' && part.depthMm === undefined && !part.depthQuote && part.thicknessMm === undefined);
+    part.projection !== 'inset' && part.projection !== 'flush' && !hasIndependentDimensions(part));
   if (!shelves.length) return;
   const removable = new Set<string>();
   const openings = (block.pockets ?? []).filter(pocket => pocket.shape === 'inset');
@@ -145,12 +159,7 @@ function removeShelfDuplicates(layout: FastPerception, block: Block, image: Pixe
     const [sill] = verified;
     for (const shelf of shelves) {
       if (shelf.pocketId && shelf.pocketId !== opening.id && openings.some(other => other.id === shelf.pocketId)) continue;
-      const box = pixels(shelf.bbox, image), h = box[3] - box[1];
-      const tolerance = Math.max(4, Math.min(14, span * .08, h * .75));
-      if (h > span * .16 || overlapX([left, top, right, bottom], box) < .75 * Math.max(span, width(box)) ||
-        Math.max(box[1] - sill, sill - box[3], 0) > tolerance ||
-        Math.max(left - box[0], box[2] - right) > span * .10) continue;
-      if (!separateShelfEdge(image, columns, box[1], box[3], sill)) removable.add(shelf.id);
+      if (shelfDescribesSill(shelf,[left,top,right,bottom],sill,image)) removable.add(shelf.id);
     }
   }
   if (removable.size) layout.accessories = layout.accessories.filter(part => !removable.has(part.id));
@@ -203,7 +212,7 @@ function openLanes(block: Block, anchors: Accessory[], obstacles: Box[], join: b
 }
 
 function observePocket(block: Block, shelf: Accessory | undefined, light: Accessory | undefined, parts: Accessory[],
-  image: Pixels, join: boolean, possibleMarks: readonly SillMark[] = []): Reading | undefined {
+  image: Pixels, join: boolean, possibleMarks: readonly SillMark[] = [], independentSeatedRead = false): Reading | undefined {
   const anchors = [shelf, light].filter((part): part is Accessory => part !== undefined);
   if (anchors.length === 2 && !sharesLane(anchors[0].bbox, anchors[1].bbox)) return;
   const obstacles = [...block.faces.filter(face => face.kind !== 'open').map(face => face.bbox), ...parts.filter(isSeparateShelf).map(part => part.bbox)];
@@ -222,7 +231,8 @@ function observePocket(block: Block, shelf: Accessory | undefined, light: Access
       part.bbox[1] > lane.bbox[1] && part.bbox[1] <= lane.bbox[3]+seatTolerance).sort((a, b) => a.bbox[1] - b.bbox[1]);
     const knownWall = parts.some(part => part.kind === 'panel' && sharesLane(part.bbox, lane.bbox) && overlap(part.bbox, lane.bbox) > area(lane.bbox) * .18) ||
       block.pockets?.some(pocket => sharesLane(pocket.opening, lane.bbox) && overlap(pocket.opening, lane.bbox) > 0);
-    if (seats.length > 1 || !light && !knownWall || !seats.length && (!ledge || !lamp || ledge[1] <= lamp[3] + span * .08 && !knownLink)) continue;
+    if (independentSeatedRead ? seats.length!==1 : seats.length > 1 || !light && !knownWall ||
+      !seats.length && (!ledge || !lamp || ledge[1] <= lamp[3] + span * .08 && !knownLink)) continue;
     if (!shelf && light && !knownWall && parts.some(part => isSeparateShelf(part) &&
       sharesLane(part.bbox, light.bbox) && Math.min(part.bbox[3], light.bbox[3]) - Math.max(part.bbox[1], light.bbox[1]) >= -12)) continue;
     const end = Math.min(bay[3] - 4, seats.length ? pixels(seats[0].bbox, image)[1] - Math.max(6, span * .055) : bay[3]);
@@ -268,6 +278,58 @@ function observePocket(block: Block, shelf: Accessory | undefined, light: Access
 }
 
 const sameOpening = (a: Box, b: Box) => overlap(a, b) > Math.min(area(a), area(b)) * .35;
+
+function findSeatedPocketBeforeBinding(parts:Accessory[], all:readonly Accessory[], block:Block, image:Pixels, join:boolean, signed:readonly string[]) {
+  const seats=parts.filter(part=>part.kind==='seat'), [seat]=seats;
+  if(!block.photoFrontAspect||seats.length!==1||signed.some(requestsDistinctPocketOpenings)||signed.some(text=>
+    /(?:без|не\s+добавля\p{L}*|убер\p{L}*)\s+(?:лишн\p{L}*\s+)?(?:подсветк|светильник)|\bno\s+lights?\b/iu.test(text)))return;
+  const parents=new Set(all.map(part=>part.parentId));
+  // Read the source first. Treat a projected shelf as provisional only if it has no stated sizes or dependants.
+  const provisional=hasIndependentShelfOrder(signed)?[]:parts.filter(part=>part.kind==='shelf'&&part.projection==='projecting'&&
+    (part.count??1)===1&&!hasIndependentDimensions(part)&&!parents.has(part.id)&&sharesLane(seat.bbox,part.bbox)&&
+    (!part.pocketId||block.pockets?.some(pocket=>pocket.id===part.pocketId&&pocket.shape==='uncertain'&&pocket.evidence!=='brief')));
+  const read=observePocket(block,undefined,undefined,parts.filter(part=>!provisional.includes(part)),image,join,[],true);
+  if(!read)return;
+  const box=pixels(read.opening,image), sill=box[3];
+  const aliases=provisional.filter(part=>!part.pocketId||block.pockets?.some(pocket=>pocket.id===part.pocketId&&
+    pocket.evidence!=='brief'&&sameOpening(pocket.opening,read.opening))).filter(part=>shelfDescribesSill(part,box,sill,image));
+  if(provisional.some(part=>blocksOpening(read.opening,part.bbox)&&!aliases.includes(part)))return;
+  const linear=parts.filter(part=>part.kind==='light'&&part.fixture!=='round-flush'&&part.projection!=='projecting'&&
+    sharesLane(read.opening,part.bbox));
+  const lamps=linear.filter(part=>{
+    const centre=(part.bbox[1]+part.bbox[3])/2;
+    return centre>=read.lane.bbox[1]&&centre<seat.bbox[1];
+  });
+  if(lamps.some(part=>hasIndependentDimensions(part)||parents.has(part.id)||block.pockets?.some(pocket=>
+    pocket.id===part.pocketId&&(pocket.evidence==='brief'||!sameOpening(pocket.opening,read.opening)))))return;
+  if(new Set([...aliases,...lamps].flatMap(part=>part.pocketId?[part.pocketId]:[])).size>1)return;
+  const namedLowerLight=signed.some(text=>text.split(/[;.!?\n]/u).some(line=>/подсвет|светильник|\bled\b/iu.test(line)&&
+    /под\s+(?:шкаф|корпус|сидень|тумб)|(?:по\s+)?низ\p{L}*\s+(?:шкаф|корпус|тумб)|в\s+цокол/iu.test(line)));
+  const namedSeveralLights=signed.some(text=>/(?<![\p{L}\d])(?:[2-9]|[1-9]\d{1,2}|дв[ае]|три|четыре|пять|нескольк\p{L}*)\s+(?:\p{L}+\s+)?(?:светильник|источник\p{L}*\s+свет|(?:led[- ]?)?лент)\p{L}*/iu.test(text));
+  const header=box[1], tolerance=Math.max(8,Math.min(22,width(box)*.12));
+  const lampDistance=(part:Accessory)=>{
+    const b=pixels(part.bbox,image);
+    return Math.max(b[1]-header,header-b[3],0);
+  };
+  if(lamps.length>1){
+    if(namedSeveralLights||lamps.some(part=>{
+      const b=pixels(part.bbox,image),columns=sampleColumns(b[0],b[2]);
+      return overlapX(b,box)<width(box)*.68||b[3]<header-tolerance||b[1]>sill+tolerance||
+        lines(image,columns,b[1]-4,b[3]+4,'header').some(y=>Math.abs(y-header)>8);
+    }))return;
+    lamps.sort((a,b)=>lampDistance(a)-lampDistance(b)||a.id.localeCompare(b.id));
+  }
+  const floor=block.mounting?.floorBand;
+  const glare=namedLowerLight||namedSeveralLights||!floor?[]:linear.filter(part=>{
+    const centre=(part.bbox[1]+part.bbox[3])/2;
+    if(centre<=block.bbox[3]||centre>=floor[3]||part.pocketId||hasIndependentDimensions(part)||parents.has(part.id))return false;
+    const [l,from,r,to]=pixels(part.bbox,image), lower=pixels(block.bbox,image)[3], columns=sampleColumns(l,r);
+    // A mounted strip can still illuminate the floor. A narrow emitting edge close to the cabinet keeps it independent.
+    const reach=Math.max(4,Math.min(10,Math.round((to-from)*.22)));
+    return !lines(image,columns,Math.max(from,lower-reach),Math.min(to,lower+reach),'sill').length;
+  });
+  return {read,light:lamps[0],aliases,duplicates:[...lamps.slice(1),...glare]};
+}
 
 function mergeBoundaryMarks(candidates: Candidate[], image: Pixels, parts: readonly Accessory[], signed: readonly string[]) {
   if (candidates.length < 2 || hasIndependentShelfOrder(signed))
@@ -374,13 +436,28 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
       return found?[{shelf:alias,light,...found,read,priority:1}]:matched;
     });
     const apertures = mergeBoundaryMarks(pairs, image, layout.accessories, signed);
-    for (const aperture of apertures) {
-      const { candidate: pair, marks } = aperture;
+    const resolved=apertures.filter(aperture=>{
+      const { candidate: pair, marks }=aperture;
+      return !apertures.some(other=>other!==aperture&&other.candidate.priority>=pair.priority&&
+        (other.candidate.light===pair.light||other.candidate.id&&other.candidate.id===pair.id||
+          sameOpening(other.candidate.read.opening,pair.read.opening)||
+          marks.some(mark=>mark.shelf&&other.marks.some(alternative=>alternative.shelf===mark.shelf))));
+    });
+    if(!resolved.length&&(signedLight||lights.length)){
+      const observed=findSeatedPocketBeforeBinding(parts,layout.accessories,block,image,join,signed);
+      if(observed&&(observed.light||signedLight&&!parts.some(part=>part.kind==='light'&&part.fixture==='round-flush'&&
+        overlap(part.bbox,observed.read.opening)>.70*area(part.bbox)))){
+        const {read,light,aliases,duplicates}=observed, found=binding(read,light,aliases[0]);
+        if(found){
+          const candidate={read,light,...found,priority:0};
+          const marks=aliases.map(shelf=>({...candidate,shelf,read:{...read,ledge:'sill' as const}}));
+          resolved.push({candidate,marks,canMerge:false});
+          if(duplicates.length)layout.accessories=layout.accessories.filter(part=>!duplicates.includes(part));
+        }
+      }
+    }
+    for (const {candidate:pair,marks} of resolved) {
       const { light, existing, read: { opening, lane } } = pair;
-      if (apertures.some(other => other !== aperture && other.candidate.priority >= pair.priority &&
-        (other.candidate.light === light || other.candidate.id && other.candidate.id === pair.id ||
-          sameOpening(other.candidate.read.opening, opening) ||
-          marks.some(mark => mark.shelf && other.marks.some(alternative => alternative.shelf === mark.shelf))))) continue;
       const id = pair.id ?? nextId('pocket-', light?.id ?? block.id);
       const [left, top, right, bottom] = opening, stripe = Math.max(2, Math.round(3000 / image.height));
       const lightBox: Box = [left, top, right, top + stripe];

@@ -160,6 +160,23 @@ describe('Подвесной корпус с карманом в двойной 
     expect(panels.every(part=>part.role!=='shelf')).toBe(true);
   });
 
+  it('задаёт конструкцию облицовки по ширине перемычки и сохраняет заказанный цельный лист', () => {
+    const base = { id:'lining',groupId:'inside',owner:{x:0,y:0,z:0,yaw:0 as const},
+      cover:{left:4,right:504,bottom:40,top:740},frontFace:230,rearFace:310,thickness:19,materialId:'front-oak-veneer-19',
+      openings:[{id:'pocket',bounds:{left:8,right:460,bottom:320,top:460}}] };
+    const build = (input: Parameters<typeof buildPocketLining>[0]) => buildPocketLining(input).filter(p=>p.name==='Передняя стенка кармана');
+    const pieces = build(base);
+    expect(pieces.map(part=>[part.x,part.y,part.uSize,part.vSize])).toEqual([
+      [4,40,500,280],[4,320,4,140],[460,320,44,140],[4,460,500,280],
+    ]);
+    const [namedSheet] = build({...base,construction:'single'});
+    expect(namedSheet.contours?.map(loop=>loop.length)).toEqual([4,4]);
+    const strong = {...base,openings:[{id:'pocket',bounds:{left:40,right:460,bottom:320,top:460}}]};
+    expect(build(strong)).toHaveLength(1);
+    expect(build(strong)[0].contours?.map(loop=>loop.length)).toEqual([4,4]);
+    expect(build({...strong,construction:'assembled'})).toHaveLength(4);
+  });
+
   it('оценивает только видимый просвет и оставляет обычный напольный корпус без изменения позы', () => {
     const layout=fixture(1540,2280,490,0,72,225);
     const body=layout.blocks[0];

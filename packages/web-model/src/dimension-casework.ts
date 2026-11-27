@@ -2,6 +2,7 @@ import { explicitEnvelope, resolveCaseworkDepthDatum, statedCaseworkDepthDatum, 
 import { applyObservedBodyCorners, applyObservedDrawerSketch, bodyReturnSketchNote, bodyReturnUnknownNote, drawerTopSketchNote } from './construction-evidence.js';
 import type { DimensionBinding, DimensionGroup, DimensionReviewDraft, DimensionValue } from './dimension-review-types.js';
 import { compileFastCasework, type CaseworkInput } from './fast-casework.js';
+import { pocketDepthEstimatePrefix } from './fast-casework-niche-opening.js';
 import type { FastSources } from './fast-sources.js';
 import { printedEnvelopes } from './fast-sources.js';
 import type { FastPerception } from './fast-perception.js';
@@ -255,9 +256,12 @@ export function reviewedCaseworkInput(draft:DimensionReviewDraft):CaseworkInput 
     ...(s.closurePlacement&&{closurePlacement:s.closurePlacement})};
 }
 
-export function caseworkObservationNotes(layout: FastPerception, observation?: PhotoDimensionPerception) {
+export function caseworkObservationNotes(layout: FastPerception, observation?: PhotoDimensionPerception, assumptions: readonly string[] = []) {
   const faces=layout.blocks.flatMap(block=>block.faces);
-  const notes=(observation?.constructionUncertainty??[]).filter(note=>note!==drawerTopSketchNote||faces.some(face=>face.kind==='drawer'&&face.pull?.basis===drawerTopSketchNote));
+  const proposedPocketDepth=assumptions.some(note=>note.startsWith(pocketDepthEstimatePrefix));
+  const notes=(observation?.constructionUncertainty??[]).filter(note=>
+    (note!==drawerTopSketchNote||faces.some(face=>face.kind==='drawer'&&face.pull?.basis===drawerTopSketchNote))&&
+    !(proposedPocketDepth&&note.startsWith('Задняя плоскость кармана')));
   if(faces.some(face=>face.kind==='fixed'&&face.basis===provisionalFixedBandBasis))
     notes.push('Полосы между открытыми отделениями приняты для эскиза как неподвижные панели. Если полосы должны открываться, укажите механизм.');
   return [...new Set(notes)];
@@ -269,7 +273,8 @@ export function buildReviewedCasework(draft:DimensionReviewDraft) {
   const input=reviewedCaseworkInput(draft);
   const result=compileFastCasework(input,{verifySeatClearance:true});
   const bodySketch=input.layout.blocks.some(block=>block.frontCorners?.basis===bodyReturnSketchNote);
-  const unresolved=draft.snapshot.kind==='casework'?caseworkObservationNotes(input.layout,draft.snapshot.perception).filter(note=>!bodySketch||note!==bodyReturnUnknownNote):[];
+  const unresolved=draft.snapshot.kind==='casework'?
+    caseworkObservationNotes(input.layout,draft.snapshot.perception,result.spec.assumptions).filter(note=>!bodySketch||note!==bodyReturnUnknownNote):[];
   const observedSketch=input.layout.blocks.some(block=>block.faces.some(face=>face.pull?.basis===drawerTopSketchNote));
   const added=[...(observedSketch?[drawerTopSketchNote]:[]),...(bodySketch?[bodyReturnSketchNote]:[])].filter(note=>!unresolved?.includes(note));
   if(!unresolved?.length&&!added.length)return {spec:result.spec,text:result.text};

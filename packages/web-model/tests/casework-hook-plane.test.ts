@@ -1,8 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { editCaseworkConstruction } from '../src/casework-construction-edit.js';
-import { checkHookPlane } from '../src/casework-hook-plane.js';
+import { checkHookPlane, hookPoseConstraint } from '../src/casework-hook-plane.js';
 import { compileFastCasework } from '../src/fast-casework.js';
 import type { FastPerception } from '../src/fast-perception.js';
+import type { ScenePanel } from '../src/spec.js';
 import { localRevisionEdit, planLocalRevisionEdit } from '../src/local-revision-edit.js';
 import { compileScene } from '../src/scene.js';
 
@@ -79,4 +80,66 @@ it('отклоняет перенос по X/Y, другой тип крючка
   const explicit=await editCaseworkConstruction({...input,text:input.text+' Крючки не двигать.'},read);
   expect(explicit).toMatchObject({kind:'answer',text:expect.stringContaining('Текущая редакция сохранена')});
   expect(explicit).not.toHaveProperty('pendingEdit');
+});
+
+function apertureCabinet(narrow: boolean) {
+  const { bodyId, before, input } = cabinet();
+  const layout = structuredClone(input.caseworkSource.layout);
+  // The hole is below both the group and the full installed footprint of every retained hook.
+  layout.blocks[0].pockets = [{ id: 'aperture', shape: 'inset', evidence: 'brief',
+    opening: [narrow ? 600 : 630, 518, 862, 662], setbackMm: 84 }];
+  const read = vi.fn().mockResolvedValue(layout);
+  return { bodyId, before, input, read };
+}
+
+it.each([false, true])('ведёт существующие крючки за прежней облицовкой с замкнутым проёмом (сборная: %s)', async narrow => {
+  const { bodyId, before, input, read } = apertureCabinet(narrow);
+  const result = await editCaseworkConstruction(input, read);
+  if (result?.kind !== 'propose') throw Error(result?.text);
+  expect(result.text).toMatch(/3 шт\..*84 мм к фасадам/u);
+  const after = compileScene(result.spec);
+  const lining = after.panels.filter(part => part.name==='Передняя стенка кармана');
+  expect(lining).toHaveLength(narrow ? 4 : 1);
+  expect(checkHookPlane(before, after, bodyId)).toEqual({kind:'depth', count:3, deltaZ:-84, direction:'к фасадам', continuedLining:true});
+  const actualHooks = (scene: typeof before) => scene.solids!.filter(part => /^Крючок/u.test(part.name));
+  expect(actualHooks(after).map(part => [part.id, part.groupId, part.min.slice(0,2), part.max.slice(0,2), part.geometry, part.materialId]))
+    .toEqual(actualHooks(before).map(part => [part.id, part.groupId, part.min.slice(0,2), part.max.slice(0,2), part.geometry, part.materialId]));
+  expect(after.bounds).toEqual(before.bounds);
+  const renamed = (scene: typeof before) => ({ ...scene, panels: scene.panels.map(part =>
+    part.role==='fixed-fascia' ? { ...part, id:'renamed-'+part.id, groupId:undefined } : part) });
+  expect(checkHookPlane(renamed(before), renamed(after), bodyId)).toMatchObject({continuedLining:true});
+
+  const repeat = await editCaseworkConstruction({ ...input, current:result.spec, previousScene:after, caseworkSource:result.caseworkSource,
+    images:[] }, read);
+  expect(repeat).toMatchObject({kind:'answer', text:expect.stringContaining('уже отражена')});
+  expect(read).toHaveBeenCalledOnce();
+});
+
+it('не переносит крепления через другое место установки или прорезанный материал', async () => {
+  const { bodyId, before, input, read } = apertureCabinet(false);
+  const result = await editCaseworkConstruction(input, read);
+  if (result?.kind !== 'propose') throw Error(result?.text);
+  const after = compileScene(result.spec);
+  const panel = after.panels.find(part => part.name==='Передняя стенка кармана')!;
+  const lining: ScenePanel = { ...structuredClone(panel), id:'independent-pier', contours:undefined,
+    min:[...panel.min], max:[...panel.max] };
+  lining.min[2]-=25; lining.max[2]-=25;
+  const competition = { ...after, panels:[...after.panels, lining] };
+  expect(checkHookPlane(before, competition, bodyId)).toEqual({kind:'depth',count:3,deltaZ:-84,direction:'к фасадам'});
+  const hidden = { ...after, solids:after.solids!.map(part => before.solids!.find(old=>old.id===part.id && /^Крючок/u.test(old.name)) ?? part) };
+  expect(checkHookPlane(before, hidden, bodyId)).toEqual({kind:'uncertain'});
+  const removed = { ...before, panels:before.panels.filter(part => part.name!=='Отделка открытой ниши') };
+  expect(checkHookPlane(before, removed, bodyId)).toEqual({kind:'uncertain'});
+  const hole = panel.contours![1];
+  hole.forEach(edge => { if (edge.type==='line') for (const point of [edge.start,edge.end]) point[1]+=740; });
+  expect(checkHookPlane(before, after, bodyId)).toEqual({kind:'uncertain'});
+
+  const hold = 'Сохрани мировые координаты крючков.';
+  expect(hookPoseConstraint(hold)).toBe('depth');
+  const requested = await editCaseworkConstruction({ ...input, text:input.text+' '+hold }, read);
+  expect(requested).toMatchObject({kind:'answer',text:expect.stringContaining('Текущая редакция сохранена')});
+  expect(requested).not.toHaveProperty('pendingEdit');
+  const front = 'Не двигай крючки по X и Y.';
+  expect(hookPoseConstraint(front)).toBe('front-plane');
+  expect(await editCaseworkConstruction({ ...input, text:input.text+' '+front }, read)).toMatchObject({kind:'propose'});
 });

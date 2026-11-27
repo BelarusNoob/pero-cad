@@ -13,7 +13,7 @@ import { editPhotoCasters } from './caster-photo-edit.js';
 import { editCaseworkConstruction, requestsCaseworkConstruction } from './casework-construction-edit.js';
 import { applyConstructionInstructions, bodyReturnSketchNote, bodyReturnUnknownNote, drawerTopSketchNote, readConstructionInstructions } from './construction-evidence.js';
 import { photoMountingQuestion } from './fast-appearance-mount.js';
-import { partlyConfirmedPocket, unconfirmedPocket } from './fast-casework-niche-opening.js';
+import { partlyConfirmedPocket, pocketDepthEstimatePrefix, unconfirmedPocket } from './fast-casework-niche-opening.js';
 import { compileFastCasework, reconcilePhotoCaseworkLayout } from './fast-casework.js';
 import { isMeasuredBoardConflict } from './fast-casework-verify.js';
 import { reconcileNamedMirrorFacades, underSeatDrawerAssumptions } from './fast-casework-observation.js';
@@ -449,7 +449,9 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
           notes.push('Эскизный радиус перехода от фасада к боковине — '+sizes+'.');
         }
         if(!bodyOnly&&b?.mounting?.support==='wall')notes.push('Корпус подвесной. Крепление к стене требует данных об основании.');
-        if(built.spec.panels.some(panel=>panel.name==='Задняя стенка кармана'))notes.push('В облицовке предусмотрен карман с углублённой задней стенкой.');
+        const pocketDepth=built.spec.assumptions.filter(note=>note.startsWith(pocketDepthEstimatePrefix));
+        if(pocketDepth.length)notes.push(...pocketDepth);
+        else if(built.spec.panels.some(panel=>panel.name==='Задняя стенка кармана'))notes.push('В облицовке предусмотрен карман с углублённой задней стенкой.');
         notes.push(...built.spec.assumptions.filter(note=>note===unconfirmedPocket||note===partlyConfirmedPocket));
         const offeredDrawer = observed.blocks.some(block=>block.faces.some(face=>face.pull?.basis===drawerTopSketchNote));
         const offeredRadius = built.spec.assumptions.includes(bodyReturnSketchNote);
@@ -458,7 +460,7 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
         if(offeredDrawer)notes.push(drawerTopSketchNote);
         if(offeredRadius)notes.push(bodyReturnSketchNote);
         if(mounting)notes.push(mounting);
-        notes.push(...caseworkObservationNotes(observed,observation).filter(note=>
+        notes.push(...caseworkObservationNotes(observed,observation,built.spec.assumptions).filter(note=>
           !(offeredRadius && note===bodyReturnUnknownNote) && !((bodyOnly || mounting) && /тип опоры|уточните монтаж/iu.test(note))));
       }
       return { draft,built,confirmLayout:unmarked.length>0,message:notes.length ? [...new Set(notes),wording??'Подходят ли конструкция и размеры для построения?'].join('\n') : wording };

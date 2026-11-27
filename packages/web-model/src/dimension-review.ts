@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { createHash, randomUUID } from 'node:crypto';
 import { applyDimensionCorrections, needsDimensionReviewImages, readDimensionCorrections, type DimensionChange } from './dimension-review-edits.js';
 import { buildReviewedCasework, prepareCaseworkDimensions } from './dimension-casework.js';
+import { pocketDepthEstimatePrefix } from './fast-casework-niche-opening.js';
 import { builtCaseworkMessage } from './casework-chat.js';
 import { buildReviewedComponent } from './dimension-existing.js';
 import { buildReviewedGeneral, reviseGeneralDimensionReview } from './dimension-general.js';
@@ -59,8 +60,9 @@ function changedProposal(draft:DimensionReviewDraft, changes:DimensionChange[],m
     const updated={...draft,groups:applyDimensionCorrections(draft.groups,changes)};
     const problem=designProblem(updated);
     if(problem)return dimensionQuestion(draft,problem,local);
-    if(updated.snapshot.kind==='casework')buildReviewedCasework(updated);
-    return dimensionQuestion(updated,message??'Обновил размеры. Подходит ли этот вариант?',local);
+    const built=updated.snapshot.kind==='casework'?buildReviewedCasework(updated):undefined;
+    const estimates=built?.spec.assumptions.filter(note=>note.startsWith(pocketDepthEstimatePrefix))??[];
+    return dimensionQuestion(updated,[...estimates,message??'Обновил размеры. Подходит ли этот вариант?'].join('\n'),local);
   }catch(error){
     return dimensionQuestion(draft,error instanceof Error?error.message:'Уточните изменяемый размер.',local);
   }

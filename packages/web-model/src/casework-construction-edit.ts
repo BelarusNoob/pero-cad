@@ -1,5 +1,5 @@
 import { applyConstructionInstructions, readConstructionInstructions } from './construction-evidence.js';
-import { answerHookPlane, askHookPlane, checkHookPlane } from './casework-hook-plane.js';
+import { answerHookPlane, askHookPlane, checkHookPlane, hookPlaneReport, hookPoseConstraint, liningAtMount } from './casework-hook-plane.js';
 import { readCaseworkMountDatum } from './casework-mount-datum.js';
 import { requestsCasterPhotoEdit } from './caster-photo-edit.js';
 import { readCaseworkFeedback, readCaseworkTopologyFeedback } from './casework-feedback.js';
@@ -238,6 +238,41 @@ function projectDetails(
   return output;
 }
 
+/** Finish an explicitly illuminated pocket using the existing light attached to the former lining. */
+function carryPocketLight(layout: FastPerception, previous: Scene, bodyId: string, request: string) {
+  if (!/(?:освещ[её]нн|подсвеченн)\p{L}*\s+(?:ниш|карман)|(?:подсветк|светильник|\bled\b)\p{L}*\s+(?:в|внутри)\s+(?:углубл\p{L}*\s+)?(?:ниш|карман)/iu.test(request)) return;
+  const block = layout.blocks.find(item => item.id === bodyId);
+  const pockets = block?.pockets?.filter(pocket => pocket.shape==='inset');
+  const installed = (previous.solids??[]).filter(solid => solid.moduleId===bodyId && solid.role==='lighting');
+  if (pockets?.length!==1 || installed.length!==1) return;
+  const [pocket] = pockets, [light] = installed;
+  if (!pocket.verifiedOpening&&!(pocket.back&&pocket.wallFront) || light.max[0]-light.min[0] < 4*(light.max[1]-light.min[1]) || !liningAtMount(previous,light)) return;
+  const marker = layout.accessories.find(part=>part.kind==='light'&&part.parentId===bodyId&&part.id+'/solid'===light.id);
+  if (!marker || marker.pocketId || marker.fixture==='round-flush') return;
+  const [l,t,r,b] = pocket.opening, [x,y,right,bottom] = marker.bbox;
+  const centre = (y+bottom)/2, height=b-t;
+  if (Math.min(r,right)-Math.max(l,x) >= .75*(right-x) && centre>=t-.25*height && centre<=b+.45*height)
+    marker.pocketId=pocket.id;
+}
+
+async function recoverUncutPocketHeight(layout: FastPerception, source: CaseworkInput, image: Buffer) {
+  const [draft] = layout.blocks;
+  const openings = draft.pockets?.filter(pocket=>pocket.shape==='inset');
+  if (openings?.length!==1 || openings[0].verifiedOpening || source.views?.length || source.layout.visualImage!==layout.visualImage) return;
+  const [opening] = openings;
+  const [l,oldTop,r,oldBottom] = opening.opening;
+  const local = await refineFacadeLayout(source.layout,image,[],source.notes??[],source.brief);
+  const [registered] = local.blocks.filter(block=>block.id===draft.id);
+  const measured = registered?.pockets?.filter(pocket=>pocket.verifiedOpening &&
+    overlap(pocket.opening,opening.opening)>=.65*(r-l)*(oldBottom-oldTop));
+  if (measured?.length!==1) return;
+  // This optical reading measures horizontal boundaries across a lane.
+  // The scoped view still owns its side reveals and the saved cabinet owns the scale.
+  const [,t,,b] = measured[0].opening;
+  opening.opening=[l,t,r,b];
+  opening.verifiedOpening=true;
+}
+
 const extents = (scene: Scene) => scene.bounds.max.map((n, i) => n - scene.bounds.min[i]) as Vec3;
 const mechanisms = (scene: Scene) =>
   scene.motions
@@ -363,8 +398,10 @@ export async function editCaseworkConstruction(
   const preserveClause = new RegExp('(?:^|[\\s,])' + preserve + '(?!\\p{L})', 'iu');
   const keepLights = !scoped && clauses.flatMap(clause=>clause.split(/,\s*(?=(?:добав|помен|замен|перенес|убер|сним))|\s+и\s+(?=(?:добав|помен|замен|перенес|убер|сним))/iu))
     .some(clause => preserveClause.test(clause) && /подсветк|светильник|\bled\b/iu.test(clause));
-  const holdHookPositions=hookClauses.some(clause=>/не\s+(?:двиг|перенос|перемещ|сдвиг)\p{L}*/iu.test(clause));
-  const keepHooks = !scoped && !sizeOnly && (holdHookPositions || hookClauses.length > 0 && hookClauses.every(clause => preserveClause.test(clause)) ||
+  const hookPose=hookClauses.map(hookPoseConstraint);
+  const holdHookPositions=hookPose.includes('depth');
+  const keepHooks = !scoped && !sizeOnly && (holdHookPositions || hookClauses.length > 0 &&
+    hookClauses.every((clause,i) => preserveClause.test(clause) || hookPose[i]) ||
     !what.hooks && (what.pocket || what.mounting));
   if (keepHooks) what.hooks = false;
   // An explicit fabrication instruction can be applied to frozen evidence.
@@ -420,8 +457,12 @@ export async function editCaseworkConstruction(
     );
   if(scoped&&topology.pullAddress&&(literal.pulls.length||functionalGrip||removePulls))return {kind:'clarify',execution:'local-parameters',
     text:'Выберите нужную ручку или фасад в редакторе, чтобы применить заданный профиль только к этой детали.'};
+  const sameBuiltOpening = !newImages && !what.hooks && literal.pocket && !measuredOpening &&
+    !/перенес|перемест|сдвин|передвин|ещ[её]\s+на/iu.test(input.text) &&
+    base.brief.trimEnd().endsWith('\n'+input.text.trim()) && savedBlock.pockets?.length===1 &&
+    savedBlock.pockets[0].verifiedOpening && pocketOpening(before,savedBlock.id) && frozen && samePublishedShape(before,frozen.scene);
   const examine =
-    !scoped && !parameter && !locallyCovered &&
+    !scoped && !parameter && !locallyCovered && !sameBuiltOpening &&
     input.images.length > 0 &&
     (compare ||
       full ||
@@ -572,6 +613,9 @@ export async function editCaseworkConstruction(
       brief: base.brief + '\n' + input.text,
       notes: base.notes,
     });
+  if (preservePocket && literal.pocket && original?.source==='project' && original.data && !pocketOpening(before,savedBlock.id))
+    await recoverUncutPocketHeight(layout,base,Buffer.from(original.data,'base64'));
+  if(literal.pocket && keepLights && !newImages)carryPocketLight(layout,before,savedBlock.id,input.text);
   if (parameter) {
     const target=layout.blocks[0];
     if (parameter.kind === 'radius' && target.frontCorners)
@@ -663,6 +707,7 @@ export async function editCaseworkConstruction(
     fixed.blocks[0].faces=currentBlock.faces;
     fixed.blocks[0].frontCorners=currentBlock.frontCorners;
     fixed.blocks[0].mounting=currentBlock.mounting;
+    if(keepLights)carryPocketLight(fixed,before,savedBlock.id,input.text);
     source={...source,layout:fixed};
     try{result=compileFastCasework(source,fitSeat);}
     catch(error){if(isSeatClearanceConflict(error))return explainSeatConflict(error);throw error;}
@@ -694,7 +739,7 @@ export async function editCaseworkConstruction(
       throw error;
     }
   }
-  const hookChange=keepHooks&&!restoredSeatBay&&(holdHookPositions||!newMountDatum&&!Object.keys(changed).length) ?
+  const hookChange=keepHooks&&!restoredSeatBay&&(hookPose.some(Boolean)||!newMountDatum&&!Object.keys(changed).length) ?
     checkHookPlane(before,after,savedBlock.id) : undefined;
   if(hookChange?.kind==='uncertain'||hookChange?.kind==='depth'&&(!what.pocket||!!input.dimensionReview))
     return {kind:'clarify',execution:observed?'fast-casework':'local-parameters',
@@ -761,6 +806,14 @@ export async function editCaseworkConstruction(
     after.solids.filter(part=>/крючок|\bhook\b/iu.test(part.name)).length!==restoredSeatBay.hooks))
     return {kind:'clarify',execution:'fast-casework',text:'На правой секции не удалось подтвердить единое крепление крючков и подсветки. Покажите опорную стенку ниши крупнее.'};
   const receipts:string[]=[];
+  if(keepLights&&literal.pocket&&!pocketOpening(before,savedBlock.id)){
+    const header=after.panels.find(part=>part.moduleId===savedBlock.id&&part.name==='Верхний откос кармана');
+    const old=(before.solids??[]).find(part=>part.moduleId===savedBlock.id&&part.role==='lighting');
+    const fitted=old&&(after.solids??[]).find(part=>part.id===old.id);
+    if(header&&fitted&&Math.abs(fitted.max[1]-header.min[1])<.01&&old&&Math.abs(fitted.max[1]-old.max[1])>.01&&
+      [0,2].every(axis=>fitted.min[axis]>=header.min[axis]-.01&&fitted.max[axis]<=header.max[axis]+.01))
+      receipts.push('Сохранённый светильник установлен под верхним откосом кармана.');
+  }
   if(savedModule&&targets?.fronts.some(front=>front.continuousPair)){
     const depthAxis=turned?0:2;
     const depth=roundMm(actual[depthAxis]), prior=roundMm(outer[depthAxis]);
@@ -784,6 +837,10 @@ export async function editCaseworkConstruction(
     spec: result.spec,
     text: [text,...receipts,...(restored?[restored]:[])].join('\n'),
   };
-  if(hookChange?.kind==='depth') return askHookPlane(before,after,savedBlock.id,input.text,hookChange,proposal);
+  if(hookChange?.kind==='depth') {
+    if(literal.pocket&&hookChange.continuedLining)
+      return {...proposal,text:proposal.text+'\n'+hookPlaneReport(hookChange)};
+    return askHookPlane(before,after,savedBlock.id,input.text,hookChange,proposal);
+  }
   return proposal;
 }

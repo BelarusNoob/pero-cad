@@ -240,6 +240,59 @@ it('отличает метку внутри освещённого карман
   }
 });
 
+function seatedWithMisplacedMarks(offset=0,repeat=false){
+  const layout=observation(),[block]=layout.blocks,[shelf,light]=layout.accessories;
+  block.photoFrontAspect=.72;
+  block.mounting={support:'unknown',floorBand:normalized([42,590,448,620])};
+  Object.assign(shelf,{projection:'projecting',pocketId:undefined,bbox:normalized([308+offset,419+offset,447,427+offset])});
+  Object.assign(light,{pocketId:undefined,bbox:normalized([310+offset,425+offset,447,449+offset])});
+  layout.accessories.push({kind:'light',id:'floor-glow',parentId:block.id,bbox:normalized([326,585,433,609])});
+  if(repeat)layout.accessories.push({kind:'light',id:'near-header-reading',parentId:block.id,bbox:normalized([309,346+offset,447,374+offset])});
+  return layout;
+}
+
+it.each([[-3,false],[0,false],[3,true]] as const)('измеряет проём до привязки смещённых отметок на %s px, повтор света %s',async(offset,repeat)=>{
+  const input=seatedWithMisplacedMarks(offset,repeat),brief='Габариты корпуса 1170 × 1860 × 560 мм. LED 3000 К.';
+  const result=await refineFacadeLayout(input,await photograph('rim'),[],[],brief);
+  const [pocket]=result.blocks[0].pockets??[];
+  expect(pocket).toMatchObject({shape:'inset',verifiedOpening:true});
+  expect(Math.abs(pocket.opening[1]*height/1000-350)).toBeLessThan(3);
+  expect(Math.abs(pocket.opening[3]*height/1000-424)).toBeLessThan(3);
+  const lights=result.accessories.filter(part=>part.kind==='light');
+  expect(lights).toHaveLength(1);
+  expect(lights[0]).toMatchObject({id:repeat?'near-header-reading':'light',pocketId:pocket.id});
+  const built=compileFastCasework({layout:result,brief}),scene=compileScene(built.spec);
+  const near=scene.panels.find(p=>p.name==='Передняя стенка кармана')!,far=scene.panels.find(p=>p.name==='Задняя стенка кармана')!;
+  const depth=Math.round((far.min[2]-near.min[2])*1000)/1000;
+  expect(built.spec.assumptions.some(note=>note.startsWith('Эскизная глубина кармана '+depth+' мм'))).toBe(true);
+  expect(scene.panels.filter(part=>part.role==='shelf')).toHaveLength(0);
+  expect(scene.solids.filter(part=>part.role==='lighting')).toHaveLength(1);
+});
+
+it('сохраняет отдельный торец выступа, пользовательские размеры и назначенную подсветку внизу',async()=>{
+  const brief='Габариты корпуса 1170 × 1860 × 560 мм. LED 3000 К.';
+  const rim=await photograph('rim'), toe=await photograph('shelf-toe');
+  const signed=seatedWithMisplacedMarks(), actual=seatedWithMisplacedMarks();
+  signed.accessories[0].depthMm=132;
+  for(const [input,image,text] of [[actual,toe,brief],[signed,rim,brief],
+    [actual,rim,brief+' Нужна отдельная выступающая полка.']] as const){
+    const refined=await refineFacadeLayout(input,image,[],[],text);
+    expect(refined.accessories.find(part=>part.id==='rim-hint')).toMatchObject({projection:'projecting',bbox:input.accessories[0].bbox});
+  }
+  const lower=await refineFacadeLayout(actual,rim,[],[],brief+' Под шкафом нужна отдельная подсветка.');
+  expect(lower.blocks[0].pockets?.some(part=>part.verifiedOpening)).toBe(true);
+  expect(lower.accessories.find(part=>part.id==='floor-glow')).toEqual(actual.accessories.find(part=>part.id==='floor-glow'));
+});
+
+it('применяет подписанный отступ к единственному измеренному карману вместо эскизного расчёта',async()=>{
+  const brief='Габариты корпуса 1170 × 1860 × 560 мм. LED 3000 К. Отступ задней стенки ниши 90 мм.';
+  const layout=await refineFacadeLayout(seatedWithMisplacedMarks(),await photograph('rim'),[],[],brief);
+  const built=compileFastCasework({layout,brief}),scene=compileScene(built.spec);
+  const near=scene.panels.find(p=>p.name==='Передняя стенка кармана')!,far=scene.panels.find(p=>p.name==='Задняя стенка кармана')!;
+  expect(far.min[2]-near.min[2]).toBeCloseTo(90,2);
+  expect(built.spec.assumptions.some(note=>note.startsWith('Эскизная глубина кармана '))).toBe(false);
+});
+
 it.each(['light-only', 'obscured'] as const)('оставляет размеры проёма неизвестными без протяжённого нижнего откоса: %s', async kind => {
   const result = await refineFacadeLayout(observation(), await photograph(kind), [], []);
   expect(result.blocks[0].pockets).toBeUndefined();
