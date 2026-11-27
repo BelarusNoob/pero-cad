@@ -4,7 +4,7 @@ import { requestsCasterPhotoEdit } from './caster-photo-edit.js';
 import { readCaseworkFeedback, readCaseworkTopologyFeedback } from './casework-feedback.js';
 import { applyScopedCaseworkTopology, type CaseworkEditTargets } from './casework-topology-edit.js';
 import { describeExistingCasework, mergeCaseworkEdit, summarizeCaseworkEdit } from './casework-edit-scope.js';
-import { CaseworkRevisionConflict, caseworkParameterExtent, mergeCaseworkParameterRevision, summarizeCaseworkParameters,
+import { CaseworkRevisionConflict, caseworkParameterExtent, mergeCaseworkParameterRevision, pocketOpening, summarizeCaseworkParameters,
   type ParameterRevisionScope } from './casework-parameter-revision.js';
 import { caseworkTopologyRaster, type FixedDoorPair, type TopologyRaster } from './fast-appearance-topology.js';
 import { refineCaseworkCornerProfile } from './fast-appearance-corners.js';
@@ -533,6 +533,7 @@ export async function editCaseworkConstruction(
       hooks: observed && what.hooks,
       preservePocket,
       preservePocketIdentity:true,
+      preserveBuiltPocket: !!(preservePocket && frozen && pocketOpening(before, savedBlock.id) && samePublishedShape(frozen.scene, before)),
       brief: base.brief + '\n' + input.text,
       notes: base.notes,
     });

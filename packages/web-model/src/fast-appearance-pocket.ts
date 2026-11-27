@@ -369,29 +369,35 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
 
 /** Carry the same measured illuminated opening through a construction-only edit. */
 export function preservePhotographicPocketOpening(layout: FastPerception, prior: FastPerception, image: Pixels,
-  brief?: string, notes?: readonly SourceNote[], preserveIdentity=false) {
+  brief?: string, notes?: readonly SourceNote[], preserveIdentity=false, preserveBuilt=false) {
   if (layout.visualImage !== prior.visualImage || !prior.blocks.some(block => block.pockets?.length)) return;
   const checked = structuredClone(prior);
   const { verified } = refineOrphanPhotoPockets(checked, image, true, brief, notes);
   for (const block of layout.blocks) {
     if (block.pockets?.length !== 1) continue;
     const [candidate] = block.pockets;
-    const original = checked.blocks.find(item => item.id === block.id);
-    const matched = original?.pockets?.filter(item => verified.has(item.id) && sharesLane(item.opening, candidate.opening) &&
+    const saved = prior.blocks.find(item => item.id === block.id)?.pockets;
+    const built = preserveBuilt && saved?.length === 1 ? saved[0] : undefined;
+    const samePlane = (a: Box | undefined, b: Box | undefined) => a && b && a.every((value, i) => value === b[i]);
+    // An authored aperture already cut on these two planes keeps its compiled datum on a reread of the same view.
+    const reuseBuilt = built?.shape === 'inset' && built.evidence === 'brief' && built.wallLayers === candidate.wallLayers &&
+      built.setbackMm === candidate.setbackMm && samePlane(built.wallFront, candidate.wallFront) && samePlane(built.back, candidate.back);
+    const original = (reuseBuilt ? prior : checked).blocks.find(item => item.id === block.id);
+    const matched = original?.pockets?.filter(item => (reuseBuilt || verified.has(item.id)) && sharesLane(item.opening, candidate.opening) &&
       overlap(item.opening, candidate.opening) >= Math.min(area(item.opening), area(candidate.opening)) * .65);
     if (candidate.shape !== 'inset' || matched?.length !== 1) continue;
     const [measured] = matched;
-    const strip = checked.accessories.find(item => item.parentId === block.id && item.kind === 'light' &&
+    const strip = (reuseBuilt ? prior : checked).accessories.find(item => item.parentId === block.id && item.kind === 'light' &&
       item.fixture !== 'round-flush' && item.pocketId === measured.id);
     const same = strip && layout.accessories.find(item => item.id === strip.id && item.parentId === block.id &&
       item.kind === 'light' && item.fixture !== 'round-flush');
-    if (!strip || !same) continue;
-    candidate.opening = measured.opening;
+    if (!reuseBuilt && !same) continue;
+    candidate.opening = [...measured.opening];
     if(preserveIdentity&&candidate.id!==measured.id&&!layout.blocks.some(owner=>owner.pockets?.some(pocket=>pocket!==candidate&&pocket.id===measured.id))){
       const alias=candidate.id;
       candidate.id=measured.id;
       for(const part of layout.accessories)if(part.pocketId===alias)part.pocketId=measured.id;
     }
-    Object.assign(same, { bbox: strip.bbox, pocketId: candidate.id });
+    if (strip && same) Object.assign(same, { bbox: strip.bbox, pocketId: candidate.id });
   }
 }

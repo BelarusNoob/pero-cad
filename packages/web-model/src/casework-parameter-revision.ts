@@ -189,7 +189,7 @@ function pocketDepth(scene:Scene,bodyId:string){
   const offsets=skins.map(p=>Math.abs((p.min[axis]+p.max[axis]-rear[0].min[axis]-rear[0].max[axis])/2));
   if(offsets.every(mm=>approximate(mm,offsets[0])))return rounded(offsets[0]);
 }
-function pocketOpening(scene:Scene,bodyId:string):OpeningSize|undefined {
+export function pocketOpening(scene:Scene,bodyId:string):OpeningSize|undefined {
   const panels=scene.panels.filter(panel=>panel.moduleId===bodyId);
   const headers=panels.filter(panel=>panel.name==='Верхний откос кармана');
   const sills=panels.filter(panel=>panel.name==='Нижний откос кармана');

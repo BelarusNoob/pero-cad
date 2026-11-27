@@ -1,5 +1,6 @@
 import sharp from 'sharp';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { editCaseworkConstruction } from '../src/casework-construction-edit.js';
 import { refineConstructionDetails, refineFacadeLayout } from '../src/fast-appearance.js';
 import { refineOrphanPhotoPockets } from '../src/fast-appearance-pocket.js';
 import { compileFastCasework } from '../src/fast-casework.js';
@@ -89,6 +90,42 @@ it('сохраняет повторно измеренный проём и ег�
   const other = structuredClone(candidate);
   other.blocks[0].pockets![0].opening = normalized([308, 145, 447, 219]);
   expect(await refineConstructionDetails(other, image, { preservePocket: prior })).toEqual(other);
+});
+
+it.each([true, false])('сохраняет вырезанный проём при повторном чтении и применяет новую высоту, подсветка %s', async lit => {
+  const image = await photograph('rim');
+  const layout = await refineFacadeLayout(observation(), image, [], []);
+  const [pocket] = layout.blocks[0].pockets!;
+  Object.assign(pocket, { wallLayers: 2, evidence: 'brief', wallFront: normalized([308, 330, 333, 412]),
+    back: normalized([333, 353, 445, 416]) });
+  if (!lit) layout.accessories = layout.accessories.filter(part => part.kind !== 'light');
+  const caseworkSource = { layout, brief: 'Шкаф с углублённой нишей в двойной стенке.' + (lit ? ' LED 3000 К.' : ''),
+    requestText: 'Габариты изделия 1200 × 2000 × 540 мм.' };
+  const { spec: current } = compileFastCasework(caseworkSource), previousScene = compileScene(current);
+  expect(previousScene.solids.some(part => part.role === 'lighting')).toBe(lit);
+  const measuredHeight = (scene: typeof previousScene) => scene.panels.find(p => p.name === 'Верхний откос кармана')!.min[1] -
+    scene.panels.find(p => p.name === 'Нижний откос кармана')!.max[1];
+  expect(measuredHeight(previousScene)).not.toBeCloseTo(205, 2);
+
+  const observed = structuredClone(layout), [rough] = observed.blocks[0].pockets!;
+  rough.id = 'reread';
+  rough.opening[1] = normalized([0, 332, 0, 0])[1];
+  for (const part of observed.accessories) if (part.pocketId === pocket.id) part.pocketId = rough.id;
+  const read = vi.fn().mockResolvedValue(observed);
+  const input = { current, previousScene, caseworkSource, history: [],
+    images: [{ source: 'project' as const, mimeType: 'image/png', data: image.toString('base64') }] };
+  const text = 'Исправь углублённую нишу в двойной стенке по исходному фото. Сделай дно и заднюю стенку, убери выступающую полку.';
+  for (let repeat = 0; repeat < 2; repeat++) {
+    const result = await editCaseworkConstruction({ ...input, text }, read);
+    expect(result).toMatchObject({ kind: 'answer', text: expect.stringContaining('уже отражена') });
+  }
+  expect(read).toHaveBeenCalledTimes(2);
+
+  const revised = await editCaseworkConstruction({ ...input, images: [], text: 'Высота проёма кармана 205 мм.' }, read);
+  if (revised?.kind !== 'propose') throw Error(revised?.text);
+  expect(measuredHeight(compileScene(revised.spec))).toBeCloseTo(205, 2);
+  expect(compileScene(current)).toEqual(previousScene);
+  expect(read).toHaveBeenCalledTimes(2);
 });
 
 it('привязывает грубую метку к откосу в измеренном отсеке, сохраняя видимую или заданную отдельную полку',async()=>{

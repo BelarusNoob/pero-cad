@@ -220,7 +220,8 @@ export function refitPull(p:Pixels,face:Box,hint:Box,openAtEdge=false):Box|undef
 
 /** Refine photographed details from one raster of the original view. */
 export async function refineConstructionDetails(layout:FastPerception,image:Buffer,
-  options:{pulls?:boolean;hooks?:boolean;preservePocket?:FastPerception;preservePocketIdentity?:boolean;brief?:string;notes?:readonly SourceNote[]}):Promise<FastPerception>{
+  options:{pulls?:boolean;hooks?:boolean;preservePocket?:FastPerception;preservePocketIdentity?:boolean;preserveBuiltPocket?:boolean;
+    brief?:string;notes?:readonly SourceNote[]}):Promise<FastPerception>{
   const hasPulls=options.pulls&&(requestsPhotographicDoorMilling(options.brief??'')||
     layout.blocks.some(b=>b.faces.some(f=>f.pull?.kind==='recessed')));
   const hasHooks=options.hooks&&layout.accessories.some(a=>a.kind==='hooks'&&(a.count===2||a.count===3));
@@ -240,7 +241,8 @@ export async function refineConstructionDetails(layout:FastPerception,image:Buff
     }
   }
   if(hasHooks&&photograph)refinePhotographicShortHookRows(output,pixels,options);
-  if(photograph&&options.preservePocket)preservePhotographicPocketOpening(output,options.preservePocket,pixels,options.brief,options.notes,options.preservePocketIdentity);
+  if(photograph&&options.preservePocket)preservePhotographicPocketOpening(output,options.preservePocket,pixels,options.brief,options.notes,
+    options.preservePocketIdentity,options.preserveBuiltPocket);
   return output;
 }
 
