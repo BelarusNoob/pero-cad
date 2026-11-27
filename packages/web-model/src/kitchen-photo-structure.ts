@@ -187,7 +187,9 @@ function darkStack(raster:Raster,quad:GlassQuad) {
     if(h0<h1*.77&&gap<=rise*.38&&h1>=rise*.47){
       const u=((left+right)/2-tl[0])/span;
       const g=(bl[1]-tl[1])/(br[1]-tr[1])-1;
-      if(Math.abs(g)<=.42)verified.push({upper:'compact-device' as const,fraction:u/(1+g*(1-u))});
+      const crownBottom=bl[1]+u*(br[1]-bl[1]), crownTop=tl[1]+u*(tr[1]-tl[1]);
+      if(Math.abs(g)<=.42&&crownBottom>crownTop)verified.push({upper:'compact-device' as const,fraction:u/(1+g*(1-u)),
+        bottomBelowGlazing:(bottom.last-crownBottom)/(crownBottom-crownTop)});
     }
   }
   if(verified.length===1)return verified[0];

@@ -151,7 +151,7 @@ export async function verifyAndCorrectAppearance(
         { type: 'text', text: 'Фактические контрольные виды текущей CAD-модели. Изометрия сверху, фронтальный вид снизу.' },
         { type: 'image_url', image_url: { url: raster } },
       ];
-      const reply = await ctx.call({ session: ctx.session, deadline: ctx.deadline, tools: [tool], recovery:{reasoningEffort:'low'},
+      const reply = await ctx.call({ session: ctx.session, deadline: ctx.deadline, tools: [tool],
         forceTool: tool.function.name, messages: [
           { role: 'system', content: (single
             ? 'Сравни один приложенный целевой вид с последним контрольным кадром CAD. Приложенный фрагмент, если есть, показывает часть того же исходника. Верни один результат с comparison и differences. '

@@ -55,7 +55,7 @@ export async function flatCabinetElevation(input:WebTurnInput,sources:FastSource
   const schemaCall='furniture_read_facade_elevation';
   const decode=(str?:string|null)=>{try{const a=JSON.parse(str?.trim().replace(/^\x60\x60\x60(?:json)?\s*/iu,'').replace(/\s*\x60\x60\x60$/u,'')??'');return {leaves:Number(a.leaves),handles:Number(a.handles)};}catch{return;}};
   const valid=(s?:string|null)=>{const v=decode(s);return !!v&&Number.isSafeInteger(v.leaves)&&v.leaves>0&&Number.isSafeInteger(v.handles)&&v.handles>=0;};
-  const answer=await ctx.call({session:ctx.session,deadline:ctx.deadline,tools:[],jsonObject:true,recovery:{reasoningEffort:'low'},
+  const answer=await ctx.call({session:ctx.session,deadline:ctx.deadline,tools:[],jsonObject:true,
     outputValidator:{operation:schemaCall,validate:m=>valid(m.content)},messages:[
       {role:'system',content:'Осмотри лицевой эскиз мебели. Сосчитай независимые распашные полотна и видимые тёмные ручки. Верни только объект {"leaves":целое число,"handles":целое число}.'},
       {role:'user',content:[{type:'text',text:brief},imageContent(pic)]}

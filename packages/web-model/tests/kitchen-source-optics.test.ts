@@ -52,6 +52,7 @@ it('калибрует витрину в обоих единицах и отде
     const observed=await readKitchenPhotoStructure(raster,hints);
     expect(observed?.panes).toBe(3);
     expect(observed?.stack?.upper).toBe('compact-device');
+    expect(observed?.stack?.bottomBelowGlazing).toBeCloseTo(2.08,1);
   }
   expect(await readKitchenPhotoStructure(await image(...dimensions,rect(0,0,800,560,'#d4c6b8')),q)).toBeUndefined();
 });

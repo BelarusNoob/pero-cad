@@ -1,7 +1,6 @@
 import { z } from 'zod';
 import { fastPerceptionImageSizes, type FastImageSize, type FastPerception, type FastPerceptionOcr } from './fast-perception.js';
 import type { ModelCall, ProviderMessage } from './go.js';
-import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { isProviderError } from './model-limit.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import { refinePartitionPhotoEvidence } from './photo-partition-evidence.js';
@@ -569,7 +568,6 @@ export function photoDimensionRequest(input: WebTurnInput, context: Pick<StepCon
   if (format === 'tool') rememberReceiptValidator(tool, value => Boolean(options.reviewBase ?
     validatedReview(value, imageSizes, options.reviewBase, options.reviewAnchors) : validatedPhoto(value, imageSizes)));
   return { ...context, retryConnection: false,
-    ...((input.modelId === undefined || input.modelId === DEFAULT_WEB_MODEL) && { recovery: { reasoningEffort: 'low' as const } }),
     tools: format === 'tool' ? [tool] : [],
     ...(format === 'tool' ? { forceTool: operation } : { jsonObject:true, outputValidator: { operation,
       validate: (message: ProviderMessage) => Boolean(readPhotoDimensions(message, imageSizes, 'json', options.reviewBase, options.reviewAnchors)) } }),

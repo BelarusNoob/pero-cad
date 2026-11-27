@@ -31,14 +31,14 @@ const union = (boxes:Box[]):Box => [Math.min(...boxes.map(b=>b[0])),Math.min(...
 const same = isDeepStrictEqual;
 const requestedRoleBasis = 'Тип детали указан в поправке пользователя.';
 
-function atPosition(box:Box, frame:Box, position:FrontChange['position']) {
+export function atCaseworkPosition(box:Box, frame:Box, position:FrontChange['position']) {
   const middle=(box[0]+box[2])/2, x=(middle-frame[0])/(frame[2]-frame[0]), height=frame[3]-frame[1];
   return !(position.x==='right'&&x<.52||position.x==='left'&&x>.48||
     position.y==='top'&&(box[1]-frame[1])>height*.21||position.y==='bottom'&&(frame[3]-box[3])>height*.32);
 }
 
 function matchingFronts(block:Block,kind:FrontChange['from'],change:FrontChange) {
-  const slots=block.faces.filter(f=>f.kind===kind&&atPosition(f.bbox,block.bbox,change.position));
+  const slots=block.faces.filter(f=>f.kind===kind&&atCaseworkPosition(f.bbox,block.bbox,change.position));
   if(!slots.length||change.position.y!=='top')return slots;
   const edge=Math.min(...slots.map(f=>f.bbox[1])), span=block.bbox[3]-block.bbox[1];
   return slots.filter(f=>Math.abs(f.bbox[1]-edge)<=span*.06);
@@ -214,7 +214,7 @@ export function applyScopedCaseworkTopology(base:FastPerception, demand:Casework
         continue;
       }
     }
-    const approved=block.faces.filter(f=>f.kind===change.to&&f.basis===requestedRoleBasis&&atPosition(f.bbox,block.bbox,change.position));
+    const approved=block.faces.filter(f=>f.kind===change.to&&f.basis===requestedRoleBasis&&atCaseworkPosition(f.bbox,block.bbox,change.position));
     if(approved.length&&count(approved)===(change.count??1)&&(!slots || change.position.y==='top'&&
       Math.min(...slots.map(f=>f.bbox[1]))>Math.min(...approved.map(f=>f.bbox[1]))+(block.bbox[3]-block.bbox[1])*.12)||
       alreadyHasFronts(block,change,previous)){
@@ -277,9 +277,9 @@ export function applyScopedCaseworkTopology(base:FastPerception, demand:Casework
     allowedCounts.add('doors');
   }
   for(const change of demand.fixtures){
-    const replaced=layout.accessories.filter(a=>a.parentId===block.id&&a.kind===change.from&&atPosition(a.bbox,block.bbox,change.position));
+    const replaced=layout.accessories.filter(a=>a.parentId===block.id&&a.kind===change.from&&atCaseworkPosition(a.bbox,block.bbox,change.position));
     if(!replaced.length){
-      const approved=layout.accessories.filter(a=>a.parentId===block.id&&a.kind==='light'&&a.fixture==='round-flush'&&atPosition(a.bbox,block.bbox,change.position));
+      const approved=layout.accessories.filter(a=>a.parentId===block.id&&a.kind==='light'&&a.fixture==='round-flush'&&atCaseworkPosition(a.bbox,block.bbox,change.position));
       if(approved.length&&(change.count===undefined||approved.length===change.count)){
         allowedCounts.add('hooks');
         continue;

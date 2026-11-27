@@ -126,6 +126,16 @@ export function signedKitchenContents(brief:string,notes:readonly RequirementNot
   };
 }
 
+/** Shelves specified for an opaque lower bay have to survive reservation of a different mechanism. */
+export function hasSpecifiedLowerShelves(brief:string,notes:readonly RequirementNote[]) {
+  return sources(brief,notes).flatMap(clauses).some(line=>{
+    if(!/(?<!\p{L})(?:полк\p{L}*|полок|shel(?:f|ves))(?!\p{L})/u.test(line))return false;
+    const placement=scope(line);
+    return placement.includes('lower')||!placement.some(value=>value==='upper'||value==='island')&&
+      !/(?:полк\p{L}*\s+(?:для|под)\s+(?:кофемашин|микроволн)|(?:полк\p{L}*|полок)\s+(?:в|для)\s+витрин)/u.test(line);
+  });
+}
+
 export function ordinaryDrawers(run: Pick<KitchenRun, 'modules'>): number {
   let total = 0;
   for (const module of run.modules) {
@@ -142,19 +152,26 @@ export function ordinaryDrawers(run: Pick<KitchenRun, 'modules'>): number {
 }
 
 const column = '(?:(?:высок[а-я]*\\s+)?(?:выдвижн|выкатн)[а-я]*(?:\\s+высок[а-я]*)?\\s+(?:колонн|пенал)[а-я]*|(?:колонн|пенал)[а-я]*[\\s‑-]+карго|высок[а-я]*\\s+карго)';
-const width = new RegExp(`${start}(?:ширин[а-я]*\\s+${column}|${column}(?:\\s*[:—–-]\\s*|\\s+)ширин[а-я]*)\\s*[:=—–-]?\\s*([0-9]{1,5}(?:[.,][0-9]+)?)\\s*мм${end}`, 'gu');
-const nominal = new RegExp(`${start}${column}\\s*[:=—–-]?\\s*([0-9]{1,5}(?:[.,][0-9]+)?)\\s*мм${end}(?=\\s*(?:[;,.]|$))`, 'gu');
+const physicalLength = `([0-9]{1,5}(?:[.,][0-9]+)?)\\s*(мм|см|м|mm|cm|m)${end}`;
+const width = new RegExp(`${start}(?:ширин[а-я]*\\s+${column}|${column}(?:\\s*[:—–-]\\s*|\\s+)ширин[а-я]*)\\s*[:=—–-]?\\s*${physicalLength}`, 'gu');
+const nominal = new RegExp(`${start}${column}\\s*[:=—–-]?\\s*${physicalLength}(?=\\s*(?:[;,.]|$))`, 'gu');
 
-export function requiredPulloutColumnWidth(userText: string, notes: readonly MeasurementNote[]): number | undefined {
+export function specifiedPulloutColumnWidths(userText:string,notes:readonly MeasurementNote[]):number[] {
   const written = sources(userText, notes).flatMap(text => clauses(text).flatMap(line =>
     [width,nominal].flatMap(pattern => Array.from(line.matchAll(pattern)).flatMap(match => {
       const before=line.slice(0,match.index).trimEnd().split(',').at(-1)??'';
-      return /(?:^|\s)(?:без|вместо|исключить|убрать|не\s+добавлять)\s*$/u.test(before)?[]:[Number(match[1].replace(',', '.'))];
+      const factor=/^[сc]/u.test(match[2])?10:match[2].length===1?1000:1;
+      return /(?:^|\s)(?:без|вместо|исключить|убрать|не\s+добавлять)\s*$/u.test(before)?[]:
+        [Math.round(Number(match[1].replace(',', '.'))*factor*1000)/1000];
     }))));
   const measured = notes.flatMap(note => (note.measured ?? []).flatMap(({ label, mm }) => {
     const value = normalized(label);
     return isSpecificationText(note, label) && /ширин/u.test(value) && !/высот|глубин|толщин|длин/u.test(value) &&
       new RegExp(column, 'u').test(value) ? [mm] : [];
   }));
-  return single([...written, ...measured].filter(value => Number.isFinite(value) && value > 0));
+  return [...new Set([...written,...measured].filter(value=>Number.isFinite(value)&&value>0))];
+}
+
+export function requiredPulloutColumnWidth(userText: string, notes: readonly MeasurementNote[]): number | undefined {
+  return single(specifiedPulloutColumnWidths(userText,notes));
 }

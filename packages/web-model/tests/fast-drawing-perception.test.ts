@@ -38,6 +38,7 @@ describe('Короткая сверка фасадного чертежа', () =
         url: 'data:image/png;base64,' + input.images[1].data,
       } }]);
       expect(wire.content[0].text).toContain('чертёж №2, холст 640 × 720');
+      expect(JSON.stringify(request.messages)).not.toMatch(/readDrawing|writtenRequirements/u);
       expect(request.tools).toEqual([]);
       return answer('{"doors":3}');
     });

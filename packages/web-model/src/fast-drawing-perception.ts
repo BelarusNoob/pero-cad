@@ -65,7 +65,7 @@ export async function perceiveDrawingCasework(input: WebTurnInput, sources: Fast
     'Смотри на вертикальные швы между полотнами. Наружную раму, обводку и тень не считай. ';
   const observed = { role: 'user', content: [{ type: 'text', text: 'Исходный чертёж №' + proof.image +
     ', холст ' + size.width + ' × ' + size.height + ' пикселей.' }, imageContent(input.images[proof.image - 1])] };
-  const request: ModelCall = { session: ctx.session, deadline: ctx.deadline, retryConnection: false, recovery: { reasoningEffort: 'low' },
+  const request: ModelCall = { session: ctx.session, deadline: ctx.deadline, retryConnection: false,
     tools: [], outputValidator: { operation, validate: reply => agrees(parse(reply, false)) },
     messages: [{ role: 'system', content: observation + 'Ответь одним JSON-объектом с единственным ключом "doors" (целое число).' }, observed] };
   ctx.report?.({ stage: 'reference', title: 'Сверяю число распашных створок на фасадном чертеже' });

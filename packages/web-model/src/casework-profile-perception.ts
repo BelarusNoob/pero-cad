@@ -129,7 +129,7 @@ export async function readProfiledFrontDetails(input: WebTurnInput, layout: Fast
   const read = async (previous?:PartialDetail, fixFormat=false) => {
   const decode=(response:ProviderMessage)=>parseDetail(go ? response.content : readStep(response,operation,z.record(z.unknown())),previous,requiresPull);
   const response = await ctx.call({ session: ctx.session, deadline: ctx.deadline, tools: go?[]:[tool], retryConnection: false,
-    ...(go ? { recovery: { reasoningEffort: 'low' as const }, jsonObject:true,
+    ...(go ? { jsonObject:true,
       outputValidator:{operation,validate:(message:ProviderMessage)=>Boolean(decode(message))} } : {forceTool:operation}),
     messages: [{ role: 'system', content: [
       'Сверь только одно изделие на чистом общем виде и его крупных фрагментах. Не копируй признаки стены, пола и соседних предметов.',

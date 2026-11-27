@@ -1,10 +1,11 @@
 import { rotateY, yawMatrix } from '@bazis/geometry';
-import type { KitchenOverview, KitchenRun } from './kitchen-layout.js';
+import { kitchenRunDefaults, type KitchenOverview, type KitchenRun } from './kitchen-layout.js';
+import { material } from './spec.js';
 
 type BankPlan=KitchenOverview['plans'][number];
 type Cabinet=KitchenRun['modules'][number];
 export type KitchenNichePosition={widthFraction:number;topBelowGlazing:number};
-export type KitchenStackPosition={tallRunId:string;lowerRunId:string;fromCornerFraction:number;niche?:KitchenNichePosition};
+export type KitchenStackPosition={tallRunId:string;lowerRunId:string;fromCornerFraction:number;niche?:KitchenNichePosition;bottomBelowGlazing?:number};
 const mm=(n:number)=>Math.round(n*10)/10;
 const length=(cabinets:readonly Cabinet[])=>cabinets.reduce((sum,cabinet)=>sum+cabinet.width,0);
 const sections=(cabinet:Cabinet)=>cabinet.zones??[cabinet];
@@ -103,6 +104,42 @@ function cornerAccessPenalty(cabinets:readonly Cabinet[],nearStart:boolean,cutof
     start+=cabinet.width;
   }
   return blocked*1600;
+}
+
+/** Move the actual pair inside an estimated column above a verified closed lower field. */
+export function fitKitchenStackElevation(row:KitchenRun,tall:BankPlan,upper:BankPlan,bottomBelowGlazing:number|undefined) {
+  if(bottomBelowGlazing===undefined||!tall.height||!upper.height||bottomBelowGlazing<1||bottomBelowGlazing>4.5)return row;
+  const plain=(zone:NonNullable<Cabinet['zones']>[number])=>zone.kind==='doors'&&zone.front!=='glass'&&zone.front!=='lift'&&
+    !zone.equipment&&!zone.drawers&&!zone.drawerBox&&!zone.hardware?.length&&!zone.hanging;
+  const matches=row.modules.filter(cabinet=>cabinet.zones?.some(zone=>zone.equipment?.kind==='oven')&&
+    cabinet.zones.some(zone=>zone.equipment?.kind==='compact-device'||zone.equipment?.kind==='microwave'));
+  if(matches.length!==1)return row;
+  const [host]=matches,zones=host.zones!;
+  const oven=zones.findIndex(zone=>zone.equipment?.kind==='oven'),low=zones[oven],high=zones[oven+1];
+  if(oven!==0||!high||high.equipment?.kind!=='compact-device'&&high.equipment?.kind!=='microwave'||zones.slice(2).some(zone=>!plain(zone)))return row;
+  const height=host.height??tall.height;
+  const board=low.finishes?.boardMaterial??host.finishes?.boardMaterial??row.finishes?.boardMaterial??'board-light-laminate-18';
+  const stock=material(board).thickness, plinth=row.plinth??kitchenRunDefaults.tall.plinth;
+  const lower=mm(tall.height-bottomBelowGlazing*upper.height-stock);
+  const above=mm(height-lower-low.height-high.height+plinth);
+  const far=zones.slice(2),under=far.find(zone=>/(?:ниша|отсек)\p{L}*(?:\s*\/\s*отсек)?\s+под\s+техник/iu.test(zone.name));
+  const retained=far.filter(zone=>zone!==under);
+  const MIN_FIELD=140;
+  if(lower<plinth+MIN_FIELD||above<Math.max(1,retained.length)*MIN_FIELD||zones.length>=8)return row;
+  const used=new Set(zones.map(zone=>zone.id));
+  const newId=(base:string)=>{let id=base;for(let n=2;used.has(id);n++)id=base+'-'+n;return id;};
+  const lowerDoor=under?{...under,height:lower}:{id:newId('case-below'),name:'Глухое поле под приборами',
+    height:lower,kind:'doors' as const,doors:1,front:'slab' as const};
+  const aboveDoors=retained.length?retained.map(zone=>({...zone,height:mm(MIN_FIELD+(above-retained.length*MIN_FIELD)*zone.height/lengthOfZones(retained))})):
+    [{id:newId('case-above'),name:'Глухое поле над приборами',height:above,kind:'doors' as const,doors:1,front:'slab' as const}];
+  const next=[lowerDoor,{...low,height:low.height-plinth},high,...aboveDoors];
+  if(next[1].height<100||next.length>8)return row;
+  next[next.length-1].height=mm(next[next.length-1].height+height-lengthOfZones(next));
+  return {...row,modules:row.modules.map(cabinet=>cabinet===host?{...host,zones:next}:cabinet)};
+}
+
+function lengthOfZones(zones:readonly {height:number}[]) {
+  return zones.reduce((sum,zone)=>sum+zone.height,0);
 }
 
 /** Locate a physically identified pair without resizing its own cabinet or the other signed mechanisms. */

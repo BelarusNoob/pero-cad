@@ -54,6 +54,7 @@ import {
   requiredDrawerCount,
   ordinaryDrawers,
   requiredPulloutColumnWidth,
+  specifiedPulloutColumnWidths,
 } from './kitchen-requirements.js';
 
 type Overview = z.infer<typeof kitchenOverviewSchema>;
@@ -172,7 +173,6 @@ async function ask<T extends z.ZodTypeAny>(
             catch(error){validationError=error;throw error;}
           }}}:{tools:[fn],forceTool:name}),
           messages:responseMessages,
-          ...(options.compactFacts && { recovery: { reasoningEffort: 'low' as const } }),
         },
         options.stage ?? 'planning',
         options.splitOnLimit ? 'split' : 'retry',
@@ -701,6 +701,9 @@ export async function planKitchen(
   }
   if (!compactSources && !referencesFitInline(input, sourceImageIndices(input, notes, keepOverviewImage)))
     await compactReferences();
+  const columnWidths=specifiedPulloutColumnWidths(userText,notes);
+  if(columnWidths.length>1)return {kind:'clarify',text:'Для выдвижной колонны указаны разные ширины '+
+    columnWidths.map(value=>value+' мм').join(' и ')+'. Уточните размер или укажите, к каким колоннам относятся значения.'};
   let brief = describe();
   const overviewSystem =
     roleInstruction +
@@ -763,7 +766,7 @@ export async function planKitchen(
   const targetIds=explicitlyTargetedImages(input.text,input.images.length);
   const signedGlassCount=Number(/(?<!\d)(\d+)\s+(?:отдельн\p{L}*\s+)?(?:стеклянн|остекл[её]нн)\p{L}*\s+(?:створк|дверц|фасад)\p{L}*/iu.exec(
     userText+'\n'+notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements).join('\n'))?.[1])||undefined;
-  const multipleOvens=/(?<![\p{L}\p{N}])(?:две|два|2|двух)\s+(?:обычн\p{L}*\s+)?духов|втор\p{L}*\s+духов/iu.test(
+  const extraStackAppliances=/(?<![\p{L}\p{N}])(?:(?:две|два|2|двух)\s+(?:обычн\p{L}*\s+)?|втор\p{L}*\s+)(?:духов|микроволн|свч|компактн\p{L}*\s+прибор)|(?:три|3)\s+встроенн\p{L}*\s+прибор|подогревател\p{L}*\s+посуд/iu.test(
     userText+'\n'+notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements).join('\n'));
   const maskedDishwasher=!/посудомоечн\p{L}*|dishwasher/iu.test(userText+'\n'+notes
     .filter(note=>note.role==='specification').flatMap(note=>note.requirements).join('\n'));
@@ -876,12 +879,13 @@ export async function planKitchen(
           if(proof.stack&&glass.placement.type==='above'){
             const fixed=completeObservedKitchenPlacement(observed,{stack:{
               runId:glass.placement.aboveRun,image:view.image,upper:proof.stack.upper,
-            }},targetIds,!multipleOvens);
+            }},targetIds,!extraStackAppliances);
             try{
               const next=compileObservation(fixed);
               fitFastKitchenPacket(next.packet,userText,notes);
               if(drawn?.corner&&next.lowerId)stackPosition={tallRunId:glass.placement.aboveRun,lowerRunId:next.lowerId,
                 fromCornerFraction:drawn.corner==='left'?proof.stack.fraction:1-proof.stack.fraction,
+                bottomBelowGlazing:proof.stack.bottomBelowGlazing,
                 ...(proof.niche?.side===drawn.corner&&{niche:{widthFraction:proof.niche.widthFraction,topBelowGlazing:proof.niche.topBelowGlazing}})};
               observed=fixed;calibrated=next;value=next.packet;verifiedStack=glass.placement.aboveRun;
             }catch(error){
@@ -893,6 +897,7 @@ export async function planKitchen(
         return value;
       };
       packet=await proveTarget(packet);
+      if(drawn?.island?.completeTop)applyDrawnIsland(packet);
       if(calibrated.fields)
         ctx.report?.({stage:'validation',title:'Считал реальные швы нижних фасадов',detail:'По исходному виду №'+alternate[0]+'.'});
       let optical=await readWidths(packet);

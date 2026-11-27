@@ -190,6 +190,54 @@ describe('Фото и ориентиры согласования размеро
     expect(map([196, 414])?.[1]).toBeCloseTo(1, 6);
   });
 
+  it.each(['different', 'coplanar', 'parallel-offset'] as const)('не переносит масштаб соседнего предмета на скрытый низ (%s)', plane => {
+    const p = observed();
+    p.overview.pose = 'front';
+    p.productEdges = [{ image: 1, axis: 'height', from: [432, 60], to: [432, 1040], projection: 'front-parallel' }];
+    const unknown = fields(proposeSlatPartitionDimensions(p, solveOptions()));
+    p.anchors = [{ id: 'adjacent-ruler', label: 'Дверь', kind: 'door', plane, image: 1, relation: 'adjacent',
+      basis: 'Видимый проём на соседней стене.', quad: square(65, 154, 130, 760),
+      size: { source: 'typical', widthMm: 800 },
+      span: { from: [65, 520], to: [195, 520], axis: 'width', projection: 'front-parallel', source: 'typical', valueMm: 800 } }];
+    const after = fields(proposeSlatPartitionDimensions(p, solveOptions()));
+    expect(after.get('height')).toEqual(unknown.get('height'));
+    expect(after.get('height')?.scale).toBeUndefined();
+    expect(after.get('anchorDoorWidth')?.basis).toContain('Масштаб на плоскости перегородки не подтверждён.');
+  });
+
+  it('использует произвольный измеренный отрезок, если он явно привязан к самой плоскости', () => {
+    const p = observed();
+    p.overview = { image: 1, pose: 'front', framing: 'full', quad: square(420, 60, 300, 1000) };
+    delete p.detail;
+    p.anchors = [{ id: 'registration-tape', label: 'Контрольная лента', kind: 'other', image: 1, plane: 'unknown', relation: 'on-product',
+      basis: 'Видимая вертикальная лента.', span: { from: [480, 120], to: [480, 320], axis: 'length',
+        valueMm: 1000, quote: 'Длина контрольной ленты 1000 мм', source: 'user', projection: 'front-parallel' } }];
+    const brief = 'Контрольная лента лежит в плоскости перегородки. Длина контрольной ленты 1000 мм.';
+    const values = fields(proposeSlatPartitionDimensions(p, solveOptions(brief)));
+    expect(values.get('height')).toMatchObject({ valueMm: 5000, source: 'estimated', scale: { anchorId: 'anchor-registration-tape-length' } });
+    expect(values.get('width')).toMatchObject({ valueMm: 1500, source: 'estimated' });
+    const different = fields(proposeSlatPartitionDimensions(p, solveOptions(brief.replace('лежит', 'не лежит'))));
+    expect(different.get('height')).toMatchObject({ source: 'assumed' });
+  });
+
+  it('оценивает высокую перегородку по подписанной рейке и сохраняет явно заданный общий размер', () => {
+    const p = observed();
+    p.partition.pixelPattern = { image: 2, visibleSlats: 3, visibleBeadColumns: 2, visibleBeads: [18, 18],
+      heightPx: 1000, pitchPx: 52, slatWidthPx: 15, beadDiameterPx: 24, completeHeight: true, clippedWidth: false,
+      bandCentresPx: [30, 66, 118, 154, 182] };
+    const technical = [card(['Ширина рейки 75 мм.'])];
+    const estimated = fields(proposeSlatPartitionDimensions(p, solveOptions('', technical)));
+    expect(estimated.get('height')).toMatchObject({ valueMm: 5000, source: 'estimated', scale: { anchorId: 'slatWidth', factor: 5000 / 75 } });
+    expect(estimated.get('slatWidth')).toMatchObject({ valueMm: 75, source: 'measured' });
+    const exact = fields(proposeSlatPartitionDimensions(p, solveOptions('Высота перегородки 5200 мм.', technical)));
+    expect(exact.get('height')).toMatchObject({ valueMm: 5200, source: 'user' });
+    p.partition.pixelPattern.completeHeight = false;
+    p.detail = { ...p.detail!, framing: 'side-cropped' };
+    const fragment = fields(proposeSlatPartitionDimensions(p, solveOptions('', technical)));
+    expect(fragment.get('height')).toMatchObject({ source: 'assumed' });
+    expect(fragment.get('height')?.scale).toBeUndefined();
+  });
+
   it('передаёт наблюдение шкафа с гранями в рабочем кадре', () => {
     const p = { kind: 'cabinet' as const, subject: 'Шкаф', sources: [...roles],
       overview: { image: 1, quad: square(100, 120, 300, 600), framing: 'full' as const, pose: 'front' as const },

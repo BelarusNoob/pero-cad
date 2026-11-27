@@ -267,13 +267,13 @@ function alignFacadeSeams(faces:Face[],p:TopologyRaster,axis?:'x'|'y') {
   }
 }
 
-/** Use the same independent leaves for role and handle checks irrespective of the model's grouping. */
-export function normalizePhotoFacadeLeaves(block:Block,p:TopologyRaster,brief:string,signedCount=verifiedReferenceCounts(brief).doors) {
-  const original=[...block.faces].sort(orderedFaces), absorbed=new Set<Face>(), slots:Face[]=[];
-  const axis=facadeSlotAxis(brief);
+function discardPartialDoorViews(block:Block,p:TopologyRaster,signedCount?:number) {
+  const original=block.faces, absorbed=new Set<Face>();
+  const total=original.reduce((sum,face)=>sum+(['door','mirror'].includes(face.kind)?face.count??1:0),0);
   // A detail crop may label the same tall leaf again from its handle to its bottom.
   // Keep an actual shorter door if a horizontal joint exists at its distinct end.
   for (const fragment of original.filter(f=>['door','mirror'].includes(f.kind) && (f.count??1)===1 && f.pull?.evidence!=='brief')) {
+    if(signedCount!==undefined&&total-absorbed.size<=signedCount)break;
     const parents=original.filter(full=>full!==fragment && full.kind===fragment.kind && (full.count??1)===1 &&
       h(fragment.bbox)<h(full.bbox)*.85 && overlapX(fragment.bbox,full.bbox)>=.91*Math.max(w(full.bbox),w(fragment.bbox)) &&
       overlapArea(fragment.bbox,full.bbox)>=.95*area(fragment.bbox));
@@ -286,6 +286,14 @@ export function normalizePhotoFacadeLeaves(block:Block,p:TopologyRaster,brief:st
     if(!parent.pull && fragment.pull?.bbox)parent.pull=fragment.pull;
     absorbed.add(fragment);
   }
+  if(absorbed.size)block.faces=original.filter(face=>!absorbed.has(face));
+}
+
+/** Use the same independent leaves for role and handle checks irrespective of the model's grouping. */
+export function normalizePhotoFacadeLeaves(block:Block,p:TopologyRaster,brief:string,signedCount=verifiedReferenceCounts(brief).doors) {
+  discardPartialDoorViews(block,p,signedCount);
+  const original=[...block.faces].sort(orderedFaces), absorbed=new Set<Face>(), slots:Face[]=[];
+  const axis=facadeSlotAxis(brief);
   for(const group of original.filter(f=>f.kind!=='open'&&(f.count??1)>1).sort((a,b)=>area(b.bbox)-area(a.bbox)||(b.count??1)-(a.count??1)||orderedFaces(a,b))){
     if(absorbed.has(group))continue;
     const nested=slots.filter(leaf=>leaf.kind===group.kind&&overlapArea(leaf.bbox,group.bbox)>=area(leaf.bbox)*.87);
@@ -1109,6 +1117,8 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
       }
     }
   }
+  // Registering the openings can reveal the complete leaves behind detail crops.
+  for(const block of layout.blocks)discardPartialDoorViews(block,p,expectedDoors);
   const remainingHooks=layout.accessories.filter(item=>item.kind==='hooks');
   if(fixedDrawerBand)layout.confirmedCounts={...layout.confirmedCounts,drawers:layout.blocks.flatMap(block=>block.faces)
     .reduce((n,face)=>n+(face.kind==='drawer'?face.count??1:0),0)};

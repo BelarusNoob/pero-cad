@@ -247,19 +247,33 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
     const roles = compactDrawingSources(input, sources, drawingFacades);
     if (roles) return { layout: await perceiveDrawingCasework(input, sources, drawingFacades, roles, ctx), notes: local };
   }
-  const opts = { ...providerOptions(input, sources, drawingFacades ? undefined : profiledSources ?? locallyReadPacket(sources, input)), allowUnsupported: neutral };
-  if(opts.purpose==='appearance-only'&&opts.knownUnitCount&&opts.knownUnitCount>1){
-    const picture=opts.knownSources!.find(source=>source.role==='appearance')?.image, size=picture&&sources.sizes[picture-1];
+  const locallyKnown = !drawingFacades && !profiledSources ? locallyReadPacket(sources, input) : undefined;
+  const opts = { ...providerOptions(input, sources, drawingFacades ? undefined : profiledSources ?? locallyKnown), allowUnsupported: neutral };
+  if(opts.purpose==='appearance-only'&&opts.knownUnitCount){
     const written=local.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal).flatMap(note=>note.requirements).join('\n');
     const schedule=specifiedStorageInventory(input.text,local);
-    opts.visibleRequirements=[...(/реечн\p{L}*\s+(?:стенов\p{L}*\s+)?панел/iu.test(written)?['реечная панель (slats)']:[]),
+    const visibleAccessories=[...(/реечн\p{L}*\s+(?:стенов\p{L}*\s+)?панел/iu.test(written)?['реечная панель (slats)']:[]),
       ...(/настенн\p{L}*\s+полк|реечная\s+панель\s+и\s+полка/iu.test(written)?['настенная полка (shelf)']:[]),
       ...(schedule.hooks?['ряд крючков (hooks)']:[]),...(schedule.wallMirrors?['отдельное настенное зеркало (mirror)']:[])];
-    if(picture&&size&&opts.visibleRequirements.length){
-      const count=Math.min(3,opts.knownUnitCount);
-      opts.constructionDetails=await localizedConstructionDetails(input,sources.sizes,Array.from({length:count},(_,i)=>({image:picture,boundsPx:[
-        Math.max(0,Math.floor(size.width*(i-.17)/count)),0,Math.min(size.width,Math.ceil(size.width*(i+1.17)/count)),size.height,
-      ]})));
+    if (locallyKnown) {
+      const fraction = (value: number) => Math.round(value * 1000) / 1000;
+      opts.measuredAppearance = { units: [...sources.views].sort((a,b)=>a.bounds.left-b.bounds.left).map(view => ({
+        widthMm: view.widthMm, heightMm: view.heightMm,
+        ...(view.profile.steps.length > 1 && { outlineSteps: view.profile.steps.map(({ from, to, height }) =>
+          [fraction(from), fraction(to), fraction(height)] as const) }),
+        ...(view.topBox && { upperTierRatio: fraction(view.topBox.heightMm / view.heightMm) }),
+      })), quantities: { drawers: schedule.drawers, flaps: schedule.flaps, mirrorDoors: schedule.mirrors,
+        wallMirrors: schedule.wallMirrors, hooks: schedule.hooks }, visibleAccessories };
+    }
+    if(opts.knownUnitCount>1){
+      opts.visibleRequirements=visibleAccessories;
+      const picture=opts.knownSources!.find(source=>source.role==='appearance')?.image, size=picture&&sources.sizes[picture-1];
+      if(picture&&size&&visibleAccessories.length){
+        const count=Math.min(3,opts.knownUnitCount);
+        opts.constructionDetails=await localizedConstructionDetails(input,sources.sizes,Array.from({length:count},(_,i)=>({image:picture,boundsPx:[
+          Math.max(0,Math.floor(size.width*(i-.17)/count)),0,Math.min(size.width,Math.ceil(size.width*(i+1.17)/count)),size.height,
+        ]})));
+      }
     }
   }
   const directed = drawingFacades ? { ...input, text: input.text + drawingFacadeInstructions(drawingFacades) } : input;
@@ -611,7 +625,7 @@ async function designProfiledCasework(input: WebTurnInput, brief: string, source
   const observation = await readProfiledFrontDetails({ ...input, text: brief }, layout, evidence.sizes, evidence.notes, ctx);
   if (!observation.details) return {kind:'clarify',text:observation.question ?? 'Уточните расположение рельефа на фасаде.'};
   const { features } = observation.details, [block] = layout.blocks;
-  const constructionKey = checkpointKey('profiled_casework_construction', overviewKey, observation.details, 'profiled-source-ownership-v7');
+  const constructionKey = checkpointKey('profiled_casework_construction', overviewKey, observation.details, 'profiled-source-ownership-v8');
   let shape = readTurnCheckpoint(constructionKey, fastPerceptionSchema);
   if (!shape) {
     shape = structuredClone(layout);

@@ -5,6 +5,7 @@ import { readConstructionInstructions } from './construction-evidence.js';
 import { explicitEnvelope } from './dimensions.js';
 import type { FastImageSize, FastPerception } from './fast-perception.js';
 import { verifiedReferenceCounts } from './reference-intent.js';
+import { rectifyPhotoQuad } from './photo-dimension-scale.js';
 
 type Block = FastPerception['blocks'][number];
 type Box = Block['bbox'];
@@ -46,13 +47,34 @@ function planeCoverage(box:Box, quad:readonly FacePoint[]) {
  * orientation against the registered front before interpreting a fixed area as fascia. */
 export function frontalProfileFields(block:Block, size:FastImageSize|undefined, authored:string):Block {
   const detail=block.profiledFront;
-  if(!size || !detail?.facadeQuad || detail.ringEvidence!=='rectified-image' || detail.targetFaces || specifiedFixedFront.test(authored))return block;
+  if(!size || !detail?.facadeQuad || detail.ringEvidence!=='rectified-image' || detail.targetFaces)return block;
   const family=detail.features.kind==='drawers'?'drawer':'door';
   const moving=block.faces.filter(f=>f.kind===family || family==='door'&&f.kind==='mirror');
-  if(moving.reduce((n,face)=>n+(face.count??1),0)!==detail.features.count)return block;
   const quad=detail.facadeQuad.map(([x,y]):FacePoint=>[x*1000/size.width,y*1000/size.height]);
   if(!moving.every(face=>planeCoverage(face.bbox,quad)>=.45))return block;
-  const faces=block.faces.filter(face=>{
+  const count=detail.features.count;
+  const stated=verifiedReferenceCounts(authored);
+  const required=family==='drawer'?(stated.drawers??profiledRunnerCount(authored)):stated.doors;
+  if(required!==undefined&&required!==count)return block;
+  let fields=block.faces;
+  if(moving.reduce((n,face)=>n+(face.count??1),0)!==count) {
+    if(moving.length!==count || count<2 || !moving.every(face=>(face.count??1)===1||face.count===count))return block;
+    const project=rectifyPhotoQuad(detail.facadeQuad);
+    const axis=detail.features.arrangement==='x'?0:1, cells=new Set<number>();
+    for(const face of moving){
+      // The machining and grips independently locate the members. When the
+      // count is also specified, distinct front regions can locate handleless leaves.
+      const marker=face.pull?.bbox??(required===count?face.bbox:undefined);
+      if(!marker||!project||moving.some(other=>other!==face&&intersection(face.bbox,other.bbox)>.23*Math.min(boxArea(face.bbox),boxArea(other.bbox))))return block;
+      const point=project([(marker[0]+marker[2])*size.width/2000,(marker[1]+marker[3])*size.height/2000]);
+      if(!point||point.some(v=>v<0||v>=1))return block;
+      cells.add(Math.floor(point[axis]*count));
+    }
+    if(cells.size!==count)return block;
+    fields=block.faces.map(face=>moving.includes(face)&&(face.count??1)>1?{...face,count:undefined,repeat:undefined}:face);
+  }
+  if(specifiedFixedFront.test(authored))return fields===block.faces?block:{...block,faces:fields};
+  const faces=fields.filter(face=>{
     if(face.kind!=='fixed'||face.pull||face.surface==='front')return true;
     const described=describedCaseworkSurface(face.basis??'');
     if(described==='front')return true;
@@ -67,7 +89,7 @@ export function frontalProfileFields(block:Block, size:FastImageSize|undefined, 
       return corners.some(([u,v])=>dx*(v-y)-dy*(u-x)<-margin*Math.hypot(dx,dy));
     });
   });
-  return faces.length===block.faces.length?block:{...block,faces};
+  return faces.length===block.faces.length&&fields===block.faces?block:{...block,faces};
 }
 
 /** Reconcile a coarse fixed label only when it occupies a row of independently confirmed moving fronts. */

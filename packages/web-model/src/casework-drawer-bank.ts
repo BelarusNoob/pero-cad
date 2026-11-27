@@ -165,7 +165,7 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
     let response:Parameters<typeof readStep>[0]|undefined;
     try{
       response=await ctx.call({session:ctx.session,deadline:Math.min(ctx.deadline,Date.now()+65_000),tools:go?[]:[tool],retryConnection:false,
-      ...(go?{jsonObject:true,recovery:{reasoningEffort:'low' as const},outputValidator:{operation,validate:message=>validPlane(convert(message),search,size,minHeight)}}:{forceTool:operation}),
+      ...(go?{jsonObject:true,outputValidator:{operation,validate:message=>validPlane(convert(message),search,size,minHeight)}}:{forceTool:operation}),
       messages:[{role:'system',content:[
         lower?'Заказчик явно выбрал ближний предмет внизу. Сначала найди его на широком фрагменте. Предварительная рамка может охватывать ДРУГОЙ экземпляр. Сравни предметы и привяжи все координаты и опоры только к выбранному нижнему переднему предмету.':
           'Смотри на выбранный пользователем один предмет. Ящики соседнего или верхнего выставочного образца не входят в него.',

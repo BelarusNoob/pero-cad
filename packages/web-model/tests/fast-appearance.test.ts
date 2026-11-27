@@ -37,6 +37,72 @@ it('сохраняет исходную разметку, если покрыт�
   }
 });
 
+const reflectiveDoorImage = { width: 580, height: 360 };
+const standingMirror = [20, 72, 100, 245] as const;
+const tallLeaves = [129, 235, 341, 447].map(left => [left, 34, left + 102, 330] as const);
+const forLayout = (box: readonly number[]) => box.map((value, i) => Math.round(value * 1000 /
+  (i % 2 ? reflectiveDoorImage.height : reflectiveDoorImage.width))) as [number, number, number, number];
+
+function reflectiveLayout(): FastPerception {
+  return { visualImage: 1, sources: [{ image: 1, role: 'appearance' }], blocks: [
+    { id: 'panel', kind: 'composition', name: 'Отдельная панель', bbox: forLayout([8, 45, 116, 293]),
+      faces: [{ kind: 'open', bbox: forLayout([8, 45, 116, 293]) }] },
+    { id: 'closet', kind: 'cabinet', name: 'Шкаф прихожей', bbox: forLayout([129, 34, 549, 330]),
+      faces: tallLeaves.map(bbox => ({ kind: 'door', surface: 'front', bbox: forLayout(bbox) })) },
+  ], accessories: [{ id: 'witness', parentId: 'panel', kind: 'mirror', bbox: forLayout(standingMirror) }] };
+}
+
+async function reflections(shiftLast = 0) {
+  const { width, height } = reflectiveDoorImage, data = Buffer.alloc(width * height * 3, 152);
+  function fill([left, top, right, bottom]: readonly number[], mode: 'mirror' | 'reference' | 'paint' | 'wood', shift = 0) {
+    for (let y = top; y < bottom; y++) for (let x = left; x < right; x++) {
+      const reference = mode === 'reference';
+      const start = reference ? 209 : 228 + shift, end = start + (reference ? 9 : 13);
+      const base = Math.round((reference ? 136 : 110) + (y - top) * .23);
+      const sky = mode === 'mirror' && y < top + 39 ? 28 : 0;
+      const strip = mode !== 'wood' && y >= start && y < end;
+      const lightness = mode === 'wood' ? 164 : base + sky + (strip ? 15 : y >= end ? -13 : 0);
+      const colors = mode === 'wood' ? [195, 164, 127] : strip ? [lightness + 4, lightness, lightness - 10] :
+        [lightness + 9, lightness, lightness - 15];
+      data.set(colors, (y * width + x) * 3);
+    }
+  }
+  fill(standingMirror, 'reference');
+  fill(tallLeaves[0], 'mirror');
+  fill(tallLeaves[1], 'paint');
+  fill(tallLeaves[2], 'wood');
+  fill(tallLeaves[3], 'mirror', shiftLast);
+  return sharp(data, { raw: { width, height, channels: 3 } }).jpeg({ quality: 90 }).toBuffer();
+}
+
+it('находит разнесённые зеркальные двери по общему отражению и сохраняет похожую по цвету матовую створку', async () => {
+  const layout = reflectiveLayout();
+  const result = await refineFacadeLayout(layout, await reflections(), [], [note]);
+  expect(result.blocks[1].faces.map(face => face.kind)).toEqual(['mirror', 'door', 'door', 'mirror']);
+  expect(result.accessories.filter(item => item.kind === 'mirror')).toHaveLength(1);
+  expect(layout.blocks[1].faces.every(face => face.kind === 'door')).toBe(true);
+});
+
+it('не использует одну окраску, несовпадающие отражения или неподтверждённое количество', async () => {
+  const image = await reflections();
+  const noWitness = reflectiveLayout(); noWitness.accessories = [];
+  const repeatedDoor = reflectiveLayout(); repeatedDoor.accessories[0].bbox = forLayout(tallLeaves[0]);
+  const anotherView = reflectiveLayout(); anotherView.sources[0].role = 'drawing';
+  const separate = reflectiveLayout();
+  const one = { ...note, requirements: ['Одна зеркальная дверь'] };
+  const cases = ['без отдельного зеркала', 'самоповтор фасада', 'чертёж', 'разные отражения', 'подписан только один',
+    'непрочитанная карточка', 'задано непрозрачное покрытие'];
+  for (const [i, checked] of (await Promise.all([
+    refineFacadeLayout(noWitness, image, [], [note]),
+    refineFacadeLayout(repeatedDoor, image, [], [note]),
+    refineFacadeLayout(anotherView, image, [], [note]),
+    refineFacadeLayout(separate, await reflections(32), [], [note]),
+    refineFacadeLayout(separate, image, [], [one]),
+    refineFacadeLayout(separate, image, [], [{ ...note, transcribed: false }]),
+    refineFacadeLayout(separate, image, [], [note], 'Все дверцы: МДФ 18 мм, матовая эмаль.'),
+  ])).entries()) expect(checked.blocks[1].faces.every(face => face.kind === 'door'), cases[i]).toBe(true);
+});
+
 it('отличает рамку одной повторяющейся створки от рамки всей группы по швам и размерному виду', async () => {
   const raster = await fronts(['#ae914d', '#749fba', '#af914d', '#749fbb']);
   const view: DimensionedView = {

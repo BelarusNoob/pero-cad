@@ -6,7 +6,6 @@ import { applyDimensionCorrections, readDimensionCorrections } from './dimension
 import { explicitEnvelope, type Envelope } from './dimensions.js';
 import type { DimensionGroup, DimensionReviewDraft, DimensionValue } from './dimension-review-types.js';
 import type { FastSources } from './fast-sources.js';
-import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { createStepContext, furnitureTool, readStep } from './model-steps.js';
 import type { WebTurnInput } from './planner.js';
 import { describesKitchen, imageContent, notesText, userBrief } from './reference-context.js';
@@ -147,7 +146,6 @@ export async function prepareDimensionRecipe(input: WebTurnInput, sources: FastS
     ctx.report?.({ stage: 'reference', title: 'Определяю конструкцию изделия для согласования размеров' });
     const text = 'Задание: ' + brief + '\nПредмет: ' + subject + '\n' + notesText(sources.notes);
     const response = await ctx.call({ session, deadline: ctx.deadline, tools: [tool], forceTool: tool.function.name, retryConnection: false,
-      ...((!input.modelId || input.modelId === DEFAULT_WEB_MODEL) && { recovery: { reasoningEffort: 'low' as const } }),
       messages: [{ role: 'system', content: 'Распознай только простой стол с одной прямоугольной или овальной столешницей и четырьмя прямыми одинаковыми ножками, либо консоль с подлинным корпусом и видимыми створками или ящиками. ' +
         'Для консоли на ножках укажи отдельно высоту короба. Сложный поворотный, раскладной, криволинейный корпус или иной тип основы обозначь unsupported. ' +
         'Сохрани видимые движения и отделку и используй только существующие ID материалов. frontAspect — отношение ширины к высоте на полном фронтальном виде, при ином ракурсе его пропусти. ' +

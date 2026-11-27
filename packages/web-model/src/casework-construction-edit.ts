@@ -2,7 +2,7 @@ import { applyConstructionInstructions, readConstructionInstructions } from './c
 import { requestsCasterPhotoEdit } from './caster-photo-edit.js';
 import { readCaseworkFeedback, readCaseworkTopologyFeedback } from './casework-feedback.js';
 import { applyScopedCaseworkTopology, type CaseworkEditTargets } from './casework-topology-edit.js';
-import { mergeCaseworkEdit, summarizeCaseworkEdit } from './casework-edit-scope.js';
+import { describeExistingCasework, mergeCaseworkEdit, summarizeCaseworkEdit } from './casework-edit-scope.js';
 import { CaseworkRevisionConflict, caseworkParameterExtent, mergeCaseworkParameterRevision, summarizeCaseworkParameters,
   type ParameterRevisionScope } from './casework-parameter-revision.js';
 import { caseworkTopologyRaster, type FixedDoorPair, type TopologyRaster } from './fast-appearance-topology.js';
@@ -420,14 +420,31 @@ export async function editCaseworkConstruction(
     }
     const sourceEvidence={brief:base.brief,notes:base.notes??[]};
     let stage=applyScopedCaseworkTopology(layout,topology,what.pulls,input.text,raster,undefined,approval?.caseworkDoorPair,sourceEvidence);
-    if(!approval&&('unresolved' in stage||newImages)&&!('unresolved' in stage&&stage.addressed)&&input.images.length){
-      const readout=await read();
+    const alreadyApplied=!newImages && base.brief.trimEnd().endsWith('\n'+input.text.trim());
+    const disputed=!alreadyApplied && compare && /не\s+(?:соответств|совпада|похож)|расходится|отлича|неверн|перепут/iu.test(input.text);
+    const noTargets=(targets:CaseworkEditTargets)=>Object.values(targets).every(list=>list.length===0);
+    const revisit=disputed && 'targets' in stage && noTargets(stage.targets);
+    if(!approval&&('unresolved' in stage||newImages||revisit)&&!('unresolved' in stage&&stage.addressed)&&input.images.length){
+      const readout=await read().catch(error=>{
+        if(revisit && isProviderError(error) && ['MODEL_INVALID','PROVIDER_TIMEOUT','PROVIDER_INTERRUPTED'].includes(error.code))return undefined;
+        throw error;
+      });
       const evidence=readout&&alignScopedObservation(layout,readout,!newImages);
       if(evidence){stage=applyScopedCaseworkTopology(layout,topology,what.pulls,input.text,raster,evidence,undefined,sourceEvidence);observed=true;}
     }
     if('unresolved' in stage)return {kind:'clarify',execution:observed?'fast-casework':'local-parameters',text:stage.unresolved};
-    if(Object.values(stage.targets).every(list=>list.length===0))return {kind:'answer',execution:'local-parameters',
-      text:'Перечисленные изменения уже отражены в текущей редакции.'};
+    if(noTargets(stage.targets)){
+      const body=input.current.modules.find(module=>module.id===savedBlock.id);
+      const {rows,countConflict}=body?describeExistingCasework(before,body,savedBlock.bbox,topology,what.pulls&&feedback.mentionsHandles,input.text):{rows:[],countConflict:true};
+      // A later object edit can remove parts that the saved visual layout still lists.
+      // Let the object editor work against the actual revision in that case.
+      if(countConflict)return;
+      const followup=disputed||!rows.length;
+      return {kind:followup?'clarify':'answer',execution:observed?'fast-casework':'local-parameters',text:[
+        ...(rows.length?['В текущей 3D-модели',...rows.map(row=>'• '+row)]:[]),
+        ...(followup?['Какую форму, отметку или положение детали нужно исправить?']:[]),
+      ].join('\n')};
+    }
     layout=stage.layout;targets=stage.targets;confirmDoorPair=stage.confirmDoorPair;
   }else if (examine) {
     let observation: FastPerception | undefined;

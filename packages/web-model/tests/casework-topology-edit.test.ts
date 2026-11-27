@@ -254,6 +254,32 @@ it('передаёт полную смешанную правку общему �
   expect(current).toEqual(before);
 });
 
+it('сообщает фактическое исполнение из сохранённой модели и один раз сверяет прямо оспоренный результат',async()=>{
+  const layout=source();
+  layout.accessories=layout.accessories.filter(a=>a.id!=='old-wide-light');
+  for(const part of layout.accessories.filter(a=>a.kind==='hooks')){
+    part.kind='light';part.fixture='round-flush';part.projection='flush';
+  }
+  const text='Два крючка на самом деле встроенные светильники.';
+  const caseworkSource={layout,brief:'Шкаф с нишей и двумя светильниками.'};
+  const current=compileFastCasework(caseworkSource).spec,previousScene=compileScene(current);
+  const base={text,caseworkSource,current,previousScene,history:[],images:[]};
+  let reads=0;
+  const read=async()=>{reads++;return layout;};
+  const existing=await editCaseworkConstruction(base,read);
+  expect(existing).toMatchObject({kind:'answer',text:expect.stringContaining('Светильники с накладкой — 2.')});
+  expect(reads).toBe(0);
+  const data=(await sharp({create:{width:90,height:130,channels:3,background:'#bbbbbb'}}).png().toBuffer()).toString('base64');
+  const dispute=await editCaseworkConstruction({...base,text:text+' Светильники не соответствуют референсу.',
+    images:[{mimeType:'image/png',source:'project',name:'ниша.png',data}]},read);
+  expect(reads).toBe(1);
+  expect(dispute).toMatchObject({kind:'clarify',text:expect.stringContaining('Светильники с накладкой — 2.')});
+  const removed=structuredClone(previousScene), cover=removed.solids?.find(part=>part.role==='light-cover');
+  expect(cover).toBeDefined();
+  removed.solids=removed.solids?.filter(part=>part.id!==cover?.id);
+  expect(await editCaseworkConstruction({...base,previousScene:removed},read)).toBeUndefined();
+});
+
 it('уточняет адрес неполной команды, не превращая всю нишу в дверное отделение',()=>{
   const old=source();
   const vague=readCaseworkTopologyFeedback('Справа должно быть закрытое отделение с дверцей.');

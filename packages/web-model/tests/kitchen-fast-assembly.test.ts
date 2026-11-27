@@ -95,6 +95,33 @@ describe('единая параметрическая схема кухни по
     expect(scene.solids?.filter(part=>part.role==='waste-bin')).toHaveLength(2);
   });
 
+  it('использует эскизное место за дверцей, сохраняя размер и отделку фасада, соседнюю полку, столешницу и приборы',()=>{
+    const packet=kitchenFastAssemblySchema.parse(raw());
+    packet.runs[0].modules.push({id:'bank',name:'Шкаф с двумя дверцами',kind:'open',width:410,zones:[
+      {id:'base',name:'Цельный нижний фасад',kind:'doors',height:535,doors:1,shelves:4,front:'frame'},
+      {id:'over',name:'Ячейка с полкой',kind:'doors',height:365,doors:1,shelves:1,front:'frame'},
+    ]});
+    const current=compileScene(fitFastKitchenPacket(packet,'',notes).built.spec);
+    const brief='Выдвижной блок с двумя мусорными вёдрами.';
+    const placed=compileScene(fitFastKitchenPacket(packet,brief,notes).built.spec);
+    const protectedPanels=(scene:typeof placed)=>scene.panels.filter(part=>part.role==='countertop'||part.moduleId==='low-bank-over'||
+      part.moduleId==='low-bank-base'&&part.role==='front').map(({id,min,max,materialId})=>({id,min,max,materialId}));
+    expect(protectedPanels(placed)).toEqual(protectedPanels(current));
+    expect(placed.solids?.filter(part=>part.role==='appliance-envelope')).toEqual(current.solids?.filter(part=>part.role==='appliance-envelope'));
+    const bins=placed.solids?.filter(part=>part.role==='waste-bin')??[];
+    const carrier=placed.motions?.find(motion=>motion.id==='low-bank-base-carriage');
+    expect(bins).toHaveLength(2);
+    expect(bins.every(bin=>carrier?.tracks[0].partIds.includes(bin.id))).toBe(true);
+    expect(()=>fitFastKitchenPacket(packet,brief+' Сохрани обе существующие полки нижнего яруса.',notes)).toThrow('свободный нижний отсек');
+  });
+
+  it('при конфликте двух подписанных ширин называет оба размера до вызова модели',async()=>{
+    const result=await planKitchen({text:'У пенала-карго ширина 42,5 см.',current:null,images:[],history:[]},notes,
+      {session:'signed-width',deadline:Infinity,call:async()=>{throw Error('Дополнительный запрос не нужен.');}});
+    expect(result.kind).toBe('clarify');
+    expect(result.text).toContain('425 мм и 350 мм');
+  });
+
   it('строит ряд под окном, остекление, технику и отдельные плиты из одного проверяемого ответа',()=>{
     const result=fitFastKitchenPacket(kitchenFastAssemblySchema.parse(raw()),'Собери кухню.',notes);
     expect(result.overview.plans.map(plan=>plan.length)).toEqual([1800,1950,1950,1200]);
@@ -302,6 +329,41 @@ describe('единая параметрическая схема кухни по
     expect(result.rows[0]).toMatchObject({name:'Ряд под окном',placement:{type:'wall',wall:'left'},modules:source.rows[0].modules});
     expect(result.rows[2].placement).toEqual({type:'island',parallelTo:'lower'});
     expect(reconcileDrawnKitchen(source,proof,'Установи две мойки.',notes,4)).toEqual(source);
+  });
+  it('восстанавливает пропущенный нижний ряд только по видимому стыку, чаше и согласованным ящикам',()=>{
+    const source=kitchenPhotoObservationSchema.parse({name:'Независимые ряды кухни',rows:[
+      {id:'upper-bank',name:'Ряд пеналов',kind:'tall',placement:{type:'wall',wall:'front'},modules:[{id:'closed',name:'Пенал',kind:'doors'}]},
+      {id:'workisle',name:'Остров',kind:'island',placement:{type:'island',parallelTo:'upper-bank'},modules:[{id:'hob',name:'Варочная',kind:'open'}]},
+    ]});
+    const proof={corner:'right' as const,sink:{centreFraction:.63},island:{completeTop:true},fields:[
+      {type:'door' as const,relativeWidth:209},{type:'drawer-stack' as const,relativeWidth:273,drawers:2},
+      {type:'drawer-stack' as const,relativeWidth:281,drawers:3},{type:'door' as const,relativeWidth:237},
+    ]};
+    const card=[{...notes[0],requirements:['Наполнение нижнего яруса: 5 выдвижных ящиков.']}];
+    const lower=reconcileDrawnKitchen(source,proof,'',card,2).rows.find(row=>row.kind==='lower');
+    expect(lower).toMatchObject({placement:{type:'wall',wall:'left'},modules:[{equipment:{kind:'sink',faucet:'arched-dark'}}]});
+    expect(reconcileDrawnKitchen(source,{...proof,sink:undefined},'',card,2)).toEqual(source);
+    expect(reconcileDrawnKitchen(source,proof,'',notes,2)).toEqual(source);
+  });
+
+  it('отделяет неподтверждённый третий прибор от проверенной пары в том же пенале',()=>{
+    const source=kitchenPhotoObservationSchema.parse({name:'Пеналы кухни',rows:[{id:'tall',name:'Пеналы',kind:'tall',modules:[
+      {id:'stack',name:'Техника и хранение',kind:'open',zones:[
+        {id:'mw',name:'Микроволновая печь',kind:'appliance',equipment:{kind:'microwave'}},
+        {id:'oven',name:'Духовой шкаф',kind:'appliance',equipment:{kind:'oven'}},
+        {id:'estimate',name:'Отсек под техникой',kind:'appliance',equipment:{kind:'compact-device'}},
+        {id:'pantry',name:'Отдельная полка сверху',kind:'doors',shelves:1},
+      ]},
+    ]}]});
+    const proof={stack:{runId:'tall',image:1,upper:'microwave' as const}};
+    const arranged=completeObservedKitchenPlacement(source,proof,[1],true);
+    const zones=arranged.rows[0].modules[0].zones!;
+    expect(zones.filter(zone=>zone.equipment).map(zone=>zone.id)).toEqual(['oven','mw']);
+    expect(zones.find(zone=>zone.id==='estimate')).toMatchObject({kind:'doors',doors:1,front:'slab'});
+    expect(zones.find(zone=>zone.id==='pantry')).toEqual(source.rows[0].modules[0].zones!.at(-1));
+    expect(completeObservedKitchenPlacement(source,proof,[1],false)).toEqual(source);
+    source.rows[0].modules[0].zones![2].equipment!.exposed=true;
+    expect(completeObservedKitchenPlacement(source,proof,[1],true)).toEqual(source);
   });
   it('выносит эскизное карго из перекрытого угла и опирается на самостоятельное чтение чаши',()=>{
     const source=kitchenPhotoObservationSchema.parse({name:'Пеналы у окна',rows:[

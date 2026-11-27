@@ -13,7 +13,8 @@ import type { SourceNote } from './reference-context.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 import { refineSlatAppearance } from './fast-appearance-slats.js';
 import { refinePhotographicHookRows, refinePhotographicShortHookRows } from './fast-appearance-hooks.js';
-import { preservePhotoFaceFinishes, refineNicheLining } from './fast-appearance-materials.js';
+import { authoredFacadeFinishes, preservePhotoFaceFinishes, refineNicheLining } from './fast-appearance-materials.js';
+import { recoverReflectedMirrorDoors } from './fast-appearance-mirrors.js';
 import { recoverMeasuredWallParts } from './fast-measured-wall.js';
 import { registerSeatedCabinet } from './photo-seated-cabinet.js';
 import { dimensionedPhotoClosureSeams } from './fast-appearance-closure-seams.js';
@@ -291,18 +292,28 @@ function surfaceSignature(p:Pixels, b:Box):number[] {
   }
   return values;
 }
-function matchMirrorFinish(layout:FastPerception,p:Pixels,notes:readonly SourceNote[]) {
-  const required=specifiedStorageInventory('',notes).mirrors;
+function matchMirrorFinish(layout:FastPerception,source:FastPerception,p:Pixels,notes:readonly SourceNote[],brief:string,photograph:boolean) {
+  const required=specifiedStorageInventory(brief,notes).mirrors;
   if(required===undefined)return;
   const known=layout.blocks.flatMap(b=>b.faces).filter(f=>f.kind==='mirror').reduce((sum,f)=>sum+(f.count??1),0);
-  if(known<=0 || known>=required)return;
+  if(known>=required)return;
+  const authored=authoredFacadeFinishes(layout,brief,notes);
+  if(!known){
+    const documents=notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal);
+    const signed=specifiedStorageInventory(brief,documents).mirrors;
+    const opaque=[brief,...documents.flatMap(note=>[...note.requirements,...note.layout])].flatMap(text=>text.split(/[;.!?\n]/u)).some(text=>
+      /(?<!\p{L})(?:все|кажд\p{L}*)\s+(?:двер|створк|фасад)\p{L}*[^;.!?\n]{0,70}(?:эмал|крашен|шпон|лдсп|мдф|деревян|wood|enamel)/iu.test(text)&&
+      !/кроме|исключени|без\s+(?:покрыти|шпон|эмал)|основ[аыеу]|подложк|зеркал|либо|вариант/iu.test(text));
+    if(photograph&&signed===required&&!opaque)recoverReflectedMirrorDoors(layout,source,p,required,authored);
+    return;
+  }
   const dist=(a:number[],b:number[])=>a.reduce((s,v,i)=>s+Math.abs(v-b[i]),0)/a.length;
   const candidates:{face:Block['faces'][number];score:number}[]=[];
   for(const block of layout.blocks){
     const mirrors=block.faces.filter(f=>f.kind==='mirror').map(f=>coordinates(f.bbox,p,true));
     if(!mirrors.length)continue;
     // Compare only physically neighbouring doors in the same band. Light wood in a different product is not a mirror.
-    for(const face of block.faces.filter(f=>f.kind==='door')){
+    for(const face of block.faces.filter(f=>f.kind==='door'&&(!authored.has(f)||authored.get(f)==='front-mirror-silver-4'))){
       const bounds=coordinates(face.bbox,p,true), sig=surfaceSignature(p,bounds);
       const similar=mirrors.filter(m=>Math.abs(m[1]-bounds[1])<span(bounds,1)*.09 && Math.abs(m[3]-bounds[3])<span(bounds,1)*.09);
       if(!similar.length)continue;
@@ -522,7 +533,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
     layout.accessories.push({id,parentId:wall.id,kind:'shelf',bbox:coordinates([x,y-Math.max(2,thick),x+w,y],p,false),
       depthMm:observedShelf[1],thicknessMm:observedShelf[2]});
   }
-  matchMirrorFinish(layout,p,notes);
+  matchMirrorFinish(layout,source,p,notes,brief,photograph);
   if (photograph && !views.length) refineUnderSeatDrawerDatums(layout, p, brief, notes);
   if (photograph) {
     const pockets = refineOrphanPhotoPockets(layout, p, !views.length, brief, notes);

@@ -53,6 +53,7 @@ export interface ModelCall {
   jsonObject?: boolean;
   /** A caller that can retry with a smaller representation handles this disconnect itself. */
   retryConnection?: boolean;
+  /** Explicit override for a recovery attempt after a provider limit. */
   recovery?: { reasoningEffort: 'high' | 'low' };
   live?: LiveModelCall;
 }

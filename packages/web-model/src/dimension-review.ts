@@ -106,7 +106,7 @@ async function interpretFeedback(input:WebTurnInput,draft:DimensionReviewDraft) 
   const go=!input.modelId||input.modelId===DEFAULT_WEB_MODEL;
   const decode=(message:ProviderMessage)=>go?feedbackSchema.parse(JSON.parse(message.content??'')):readStep(message,operation,feedbackSchema);
   const ask=(evidence:unknown[])=>ctx.call({session:ctx.session,deadline:ctx.deadline,tools:go?[]:[feedbackTool],
-    ...(go?{recovery:{reasoningEffort:'low' as const},outputValidator:{operation,validate:(m:ProviderMessage)=>Boolean(decode(m))}}:{forceTool:operation}),
+    ...(go?{outputValidator:{operation,validate:(m:ProviderMessage)=>Boolean(decode(m))}}:{forceTool:operation}),
     messages:[{role:'system',content:prompt},{role:'user',content:[context,...evidence]}]},'reference','split');
   let response:ProviderMessage|undefined;
   if(referencesFitInline({images:photos},photos.map((_,i)=>i+1))) {
@@ -206,6 +206,7 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
   }
   const applied=groups.flatMap(g=>g.dimensions).some(v=>v.scale?.anchorId.startsWith('anchor'));
   return dimensionQuestion({...next,groups},applied?'Пересчитал габариты по указанному ориентиру. Подходят ли эти размеры?':
+    next.snapshot.kind==='partition'?'Общий масштаб с предметами в кадре не подтверждён. Проверьте предложенные габариты или укажите измеренный отрезок в плоскости перегородки.':
     'Размер ориентира учтён. В карточке указаны исходные размеры и основания для остальных оценок.',!fresh);
 }
 

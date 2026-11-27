@@ -1,6 +1,8 @@
 import { expect, it } from 'vitest';
+import sharp from 'sharp';
 import { completePhotographicCasework, fitConnectedFixedBank, fitFixedBand, normalizePhotoFacadeLeaves, normalizePhotoOpenings, registerGroupedFrontBand, registerRequestedFixedBank,
   photographDoorProfiles, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
+import { refineFacadeLayout } from '../src/fast-appearance.js';
 import { drawerTopSketchNote } from '../src/construction-evidence.js';
 import { caseworkObservationNotes, textCaseworkLayout } from '../src/dimension-casework.js';
 import { compileFastCasework } from '../src/fast-casework.js';
@@ -298,12 +300,28 @@ it('отличает повторное наблюдение нижней час
   const original=block.faces.find(face=>face.bbox[0]===box(40,40,128,750)[0])!;
   const fragment={...original,bbox:box(40,360,128,750)};
   block.faces.push(fragment);
-  const split=structuredClone(block), actualJoin={...p,data:Buffer.from(p.data)};
+  const split=structuredClone(block), signed=structuredClone(block), actualJoin={...p,data:Buffer.from(p.data)};
   for(let y=358;y<=362;y++) actualJoin.data.fill(34,(y*width+40)*3,(y*width+128)*3);
   normalizePhotoFacadeLeaves(block,p,'');
   expect(block.faces).not.toContain(fragment);
   normalizePhotoFacadeLeaves(split,actualJoin,'');
   expect(split.faces.some(face=>face.bbox[1]===fragment.bbox[1])).toBe(true);
+  normalizePhotoFacadeLeaves(signed,p,'',signed.faces.filter(f=>f.kind==='door').length);
+  expect(signed.faces.some(face=>face.bbox[1]===fragment.bbox[1])).toBe(true);
+});
+
+it('пересчитывает перекрывающиеся наблюдения створок после совмещения с границей ниши',async()=>{
+  const {layout,p}=fixture(), [block]=layout.blocks;
+  block.faces.splice(0,1,
+    {kind:'door',bbox:box(40,40,128,396),count:2,repeat:'y'},
+    {kind:'door',bbox:box(40,185,218,750),count:2,repeat:'y'});
+  const image=await sharp(p.data,{raw:{width,height,channels:3}}).png().toBuffer();
+  const result=await refineFacadeLayout(layout,image,[],[], 'Повтори шкаф по фотографии.');
+  const doors=result.blocks[0].faces.filter(f=>f.kind==='door'&&f.bbox[2]<=box(40,40,218,750)[2]+4);
+  expect(doors).toHaveLength(4);
+  const near=(value:number,y:number)=>Math.abs(value*height/1000-y)<6;
+  expect(doors.filter(f=>near(f.bbox[1],40)&&near(f.bbox[3],185))).toHaveLength(2);
+  expect(doors.filter(f=>near(f.bbox[1],185)&&near(f.bbox[3],750))).toHaveLength(2);
 });
 
 it('сводит сгруппированные и отдельные неподвижные полосы к одним видимым горизонтальным границам',()=>{

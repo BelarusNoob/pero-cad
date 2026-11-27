@@ -135,7 +135,7 @@ async function locate(input:WebTurnInput,photos:Prepared[],body:Target,ctx:StepC
     ]},
   ];
   const response=await ctx.call({session:ctx.session,deadline:ctx.deadline,retryConnection:false,messages,
-    tools:go?[]:[batch?batchTool:tool],...(go ? {jsonObject:true,recovery:{reasoningEffort:'low' as const},
+    tools:go?[]:[batch?batchTool:tool],...(go ? {jsonObject:true,
       outputValidator:{operation,validate:(message:ProviderMessage)=>decodeViews(message,go,ids).size>0}} : {forceTool:operation}),
   },'detail','split');
   return decodeViews(response,go,ids);

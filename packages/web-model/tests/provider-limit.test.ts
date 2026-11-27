@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { callModel, type ModelCall } from '../src/go.js';
+import { fastPerceptionCall } from '../src/fast-perception.js';
 import { isProviderOutputLimit } from '../src/model-limit.js';
+import { photoDimensionRequest } from '../src/photo-dimension-perception.js';
 
 const chosenTool = 'furniture_edit_objects';
 const otherTool = 'furniture_clarify';
@@ -176,6 +178,26 @@ it('оставляет max по умолчанию и отправляет то�
   await expect(callModel(request({ forceTool: 'external_tool' }))).rejects.toMatchObject({ code: 'MODEL_INVALID' });
   expect(mock).toHaveBeenCalledTimes(2);
 });
+
+it.each([[undefined, 'max'], ['high', 'high'], ['low', 'low']] as const)(
+  'первичное распознавание отправляет настроенное усилие Go %s → %s', async (configured, expected) => {
+    vi.stubEnv('OPENCODE_GO_API_KEY', 'test');
+    vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', configured);
+    const fetcher = vi.fn(async (_url: string, _options: RequestInit) => new Response(null, { status: 401 }));
+    vi.stubGlobal('fetch', fetcher);
+    const turn = { text: 'Сделай шкаф по фото.', history: [], current: null,
+      images: [{ name: 'Вид', mimeType: 'image/jpeg' as const, data: 'dGVzdA==' }] };
+    const context = { session: 'primary-vision', deadline: Date.now() + 2000 };
+    const camera = { imageSizes: [{ width: 600, height: 800 }] };
+    const recognition = fastPerceptionCall(turn, context, { ...camera, responseFormat: 'json' });
+    const scale = photoDimensionRequest(turn, context, camera);
+    for (const step of [recognition, scale]) await expect(callModel(step)).rejects.toMatchObject({ code: 'PROVIDER_AUTH' });
+    expect(fetcher).toHaveBeenCalledTimes(2);
+    for (const [, options] of fetcher.mock.calls) expect(JSON.parse(String(options.body))).toMatchObject({
+      model: 'glm-5.3-flash', reasoning_effort: expected, response_format: { type: 'json_object' }, tools: [],
+    });
+  },
+);
 
 it('просит у Go нативный JSON-объект только для объявленного объектного ответа', async () => {
   vi.stubEnv('OPENCODE_GO_API_KEY','test');

@@ -1,5 +1,6 @@
 import type { FastPerception } from './fast-perception.js';
 import { hasSpecifiedHookCount, refinePhotographicHookRows } from './fast-appearance-hooks.js';
+import { refineOrphanPhotoPockets } from './fast-appearance-pocket.js';
 import type { SourceNote } from './reference-context.js';
 import { photographicSeatEdges } from './photo-raster-edges.js';
 import { statesStationarySeatBase, supportsUnderSeatDrawer } from './fast-casework-observation.js';
@@ -132,6 +133,72 @@ function looksLikeSameLining(image: Pixels, a: Box, b: Box) {
   }).length >= 11;
 }
 
+function passesLiningJoint(image: Pixels, top: Box, bottom: Box) {
+  const joint=Math.round((top[3]+bottom[1])/2), left=Math.max(top[0],bottom[0]), right=Math.min(top[2],bottom[2]);
+  if(!continuousLining(image,joint,left,right))return false;
+  const exposure=(x:number,start:number)=>{
+    let luma=0;
+    for(let y=start;y<start+6;y++){
+      const offset=(y*image.width+x)*3;
+      luma+=.26*image.data[offset]+.58*image.data[offset+1]+.16*image.data[offset+2];
+    }
+    return luma/6;
+  };
+  const votes=Array.from({length:19},(_,i)=>Math.round(left+(right-left)*(.15+.70*i/18))).filter(x=>{
+    const a=exposure(x,joint-11),b=exposure(x,joint+6);
+    return Math.abs(a-b)<=12 + Math.min(a,b)*.08;
+  });
+  // A narrow seam may divide two pieces of the same lining. A sustained
+  // brightness step is evidence of a different surface or a cast shadow.
+  return votes.length>=14;
+}
+
+function seatedBackingHooks(layout:FastPerception,block:Block) {
+  const panels=new Map(layout.accessories.filter(item=>item.kind==='panel'&&item.parentId===block.id&&
+    (item.projection===undefined||item.projection==='flush')&&!separateFront.test(item.basis??'')&&
+    [item.widthMm,item.heightMm,item.depthMm,item.thicknessMm].every(mm=>mm===undefined)&&
+    intersection(item.bbox,block.bbox)>=span(item.bbox,0)*.90&&item.bbox[1]>=block.bbox[1]&&item.bbox[3]<=block.bbox[3])
+    .map(item=>[item.id,item]));
+  return layout.accessories.filter(item=>{
+    if(item.kind!=='hooks')return false;
+    if(item.parentId===block.id)return true;
+    const panel=panels.get(item.parentId);
+    return panel && intersection(item.bbox,panel.bbox)>=span(item.bbox,0)*.85&&
+      item.bbox[1]>=panel.bbox[1]&&item.bbox[3]<=panel.bbox[3];
+  });
+}
+
+function readHookLiningRun({layout,block,hosts,lanes,bay,usesHooks,relative,image,brief,notes}: {
+  layout:FastPerception;block:Block;hosts:Face[];lanes:Face[];bay:Face;usesHooks:(bounds:Box)=>boolean;
+  relative:(bbox:Box,toPixels:boolean)=>Box;image:Pixels;brief:string;notes:readonly SourceNote[];
+}) {
+  const spanX=span(bay.bbox,0), sameLane=(box:Box)=>intersection(box,bay.bbox)>=.82*Math.max(span(box,0),spanX);
+  const ordered=[...lanes].sort((a,b)=>a.bbox[1]-b.bbox[1]), [opening]=ordered;
+  const tolerance=Math.max(6,Math.min(16,span(block.bbox,1)*.015));
+  const fields=hosts.filter(face=>face.kind==='fixed'&&!face.pull&&!face.openingCell&&(face.count??1)===1&&
+    !separateFront.test(face.basis??'')&&sameLane(face.bbox)&&span(face.bbox,1)>=tolerance*3&&
+    face.bbox[3]<=opening.bbox[1]+tolerance).sort((a,b)=>a.bbox[1]-b.bbox[1]);
+  if(fields.length<2||!fields.some(face=>usesHooks(face.bbox))||!lanes.every(face=>sameLane(face.bbox)))return;
+  if(Math.abs(fields[0].bbox[1]-bay.bbox[1])>Math.max(tolerance*3,span(bay.bbox,1)*.05))return;
+  if(Math.abs(fields.at(-1)!.bbox[3]-opening.bbox[1])>tolerance||fields.slice(1).some((face,i)=>{
+    const previous=fields[i];
+    return Math.abs(previous.bbox[3]-face.bbox[1])>tolerance||!passesLiningJoint(image,relative(previous.bbox,true),relative(face.bbox,true));
+  }))return;
+
+  // The model may have annotated the lit recess as its own open cell. Probe
+  // the complete lane and merge only joints which coincide with its reveal.
+  const probe=structuredClone({...layout,blocks:[{...block,faces:block.faces.flatMap(face=>
+    face===opening?[bay]:fields.includes(face)||lanes.includes(face)?[]:[face])}]});
+  const {verified}=refineOrphanPhotoPockets(probe,image,true,brief,notes);
+  const aperture=probe.blocks[0].pockets?.filter(item=>verified.has(item.id)&&
+    Math.abs(item.opening[1]-fields.at(-1)!.bbox[3])<=tolerance);
+  if(aperture?.length!==1)return;
+  const edges=[aperture[0].opening[1],aperture[0].opening[3]];
+  if(ordered.slice(1).some((face,i)=>Math.abs(ordered[i].bbox[3]-face.bbox[1])>tolerance||
+    edges.every(edge=>Math.abs(edge-face.bbox[1])>tolerance)))return;
+  return new Set(fields);
+}
+
 /** Register the tall closures and the bench on their visible front plane, keeping the recessed lining distinct. */
 export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   measure: Boundary, contrast: Contrast, brief = '', notes: readonly SourceNote[] = [], opticalPockets?: ReadonlySet<string>): void {
@@ -152,12 +219,12 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const seatHintHeight = span(seatHint, 1);
   if (seatHint[1] < raw[1] + h * .67 || span(seatHint, 0) < w * .19 || seatHintHeight > h * .20) return;
   // Visible fittings on the recessed lining distinguish this arrangement from independently divided open boxes.
-  const hookParts = own.filter(item => item.kind === 'hooks');
+  const hookParts = seatedBackingHooks(layout,block);
   const inLane = hookParts.filter(item => item.bbox[3] < seat.bbox[1] && intersection(item.bbox, seat.bbox) >= span(item.bbox, 0) * .73);
   const liningPanel = own.some(item => item.kind === 'panel' && /крюч|hooks?/iu.test(item.basis ?? '') &&
     intersection(item.bbox, seat.bbox) >= span(seat.bbox, 0) * .8);
-  const canReadHooks = hookParts.length > 0 && !hasSpecifiedHookCount(brief, notes) &&
-    hookParts.every(item => !layout.accessories.some(child => child.parentId === item.id));
+  const canVerifyHooks=hookParts.length>0&&hookParts.every(item=>!layout.accessories.some(child=>child.parentId===item.id));
+  const canReadHooks=canVerifyHooks&&!hasSpecifiedHookCount(brief,notes);
   if (!inLane.length && (!liningPanel || !canReadHooks)) return;
   const right = seatHint[0] + seatHint[2] > closed[0] + closed[2];
   const near = seatHint[right ? 0 : 2], far = seatHint[right ? 2 : 0], outer = closed[right ? 0 : 2];
@@ -233,8 +300,9 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const authored = [brief, ...notes.filter(note => note.role === 'specification' && note.transcribed && !note.needsOriginal)
     .flatMap(note => note.requirements)];
   const frontsSpecified = authored.some(text => separateFront.test(text)), signedSeatBase = statesStationarySeatBase(authored);
-  const supportsHooks = (box: Box) => hookParts.some(item => intersection(box, item.bbox) >= span(item.bbox, 0) * .78 &&
-    item.bbox[1] >= box[1] && item.bbox[3] <= box[3]);
+  const hookOnBacking=(box:Box,item:Accessory)=>intersection(box,item.bbox)>=span(item.bbox,0)*.78&&
+    item.bbox[1]>=box[1]&&item.bbox[3]<=box[3];
+  const supportsHooks=(box:Box)=>hookParts.some(item=>hookOnBacking(box,item));
   const observedBacks = own.filter(item => item.kind === 'panel' && !item.widthMm && !item.heightMm && !item.depthMm &&
     !item.thicknessMm && !item.projection && !separateFront.test(item.basis ?? '') && supportsHooks(item.bbox));
   const aligned = (a: Box, b: Box) => intersection(a, b) >= .82 * Math.max(span(a, 0), span(b, 0));
@@ -247,9 +315,13 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const fullBench:Box=[c,seatTop,d,bottom];
   const checkFloor=!block.mounting?.floorElevationMm&&['plinth','unknown','floor',undefined].includes(block.mounting?.support);
   const floor=checkFloor?measure(1,bottom+h*.02,bottom+h*.063,...benchSample,14):undefined;
+  const bay: Face = { ...lanes[0], bbox: relative([c, top, d, seatBottom], false), count: 1, repeat: undefined, openingCell: undefined };
+  const splitLining=!frontsSpecified&&canVerifyHooks ? readHookLiningRun({layout,block,hosts,lanes,bay,usesHooks:supportsHooks,
+    relative,image:size,brief,notes}) : undefined;
 
   // A trim or rear panel may have been boxed as a façade. Keep other explicitly observed closures.
   if (hosts.some(face => {
+    if(splitLining?.has(face))return false;
     const box = relative(face.bbox, true);
     if (face.kind === 'drawer') return box[3] < seatTop - h * .025 || intersection(box, [c, top, d, bottom]) < span(box, 0) * .70;
     if (face.kind !== 'fixed') return true;
@@ -305,19 +377,19 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
     return !back && !occupied && !liningReturn && !encompassesBench && !belowCushion && !floorAlias;
   })) return;
 
-  const bay: Face = { ...lanes[0], bbox: relative([c, top, d, seatBottom], false), count: 1, repeat: undefined, openingCell: undefined };
-  const openings = lanes.filter(face => face.openingCell).length > 1 ? lanes : [bay];
-  if (canReadHooks && (!inLane.length || inLane.length === hookParts.length && hookParts.length > 1)) {
-    const count = hookParts.reduce((sum, item) => sum + (item.count ?? 0), 0);
-    const box = envelope(hookParts.map(part => relative(part.bbox, true)));
+  const openings = !splitLining && lanes.filter(face => face.openingCell).length > 1 ? lanes : [bay];
+  if (splitLining || canReadHooks && (!inLane.length || inLane.length === hookParts.length && hookParts.length > 1)) {
+    const rows=splitLining ? hookParts.filter(item=>[...splitLining].some(face=>hookOnBacking(face.bbox,item))) : hookParts;
+    const count = rows.reduce((sum, item) => sum + (item.count ?? 0), 0);
+    const box = envelope(rows.map(part => relative(part.bbox, true)));
     const lo = Math.max(upper - h * .045, box[1] - h * .018);
     const hi = Math.min(lower, box[3] + h * (inLane.length ? .028 : .145));
     let verified = false;
     if (count >= 4 && hi - lo >= 50) {
-      const group: Accessory = { ...hookParts[0], count, pocketId: undefined,
+      const group: Accessory = { ...rows[0], parentId:block.id,count, pocketId: undefined,
         bbox: relative([lining[0] + 5, lo, lining[1] - 5, hi], false) };
-      const separate = layout.accessories.filter(item => !hookParts.includes(item));
-      const markerHalfHeight = Math.min(...hookParts.map(item => span(relative(item.bbox, true), 1))) * .29;
+      const separate = layout.accessories.filter(item => !rows.includes(item));
+      const markerHalfHeight = Math.min(...rows.map(item => span(relative(item.bbox, true), 1))) * .29;
       const measure = (half: number) => {
         const sample: FastPerception = { ...layout, blocks: [{ ...block, faces: openings }], accessories: [...separate, group] };
         refinePhotographicHookRows(sample, size, { brief, notes, twoSidedOnly: true, markerHalfHeight: half });
@@ -325,11 +397,11 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
         return rows.length>=2&&rows.every(item=>item!==group)?rows:undefined;
       };
       let recovered=measure(markerHalfHeight);
-      if(!recovered&&hookParts.length===2&&markerHalfHeight>=11){
+      if(!recovered&&rows.length===2&&markerHalfHeight>=11){
         // A broad labeled row can include a long shadow. Require the same
         // two-sided fitting centers at two smaller scan heights.
         const narrow=measure(markerHalfHeight*.75), shorter=measure(markerHalfHeight*.55);
-        const ordered=[...hookParts].sort((a,b)=>a.bbox[1]-b.bbox[1]);
+        const ordered=[...rows].sort((a,b)=>a.bbox[1]-b.bbox[1]);
         if(narrow?.length===2&&shorter?.length===2&&narrow.every((row,i)=>{
           const other=shorter[i];
           return row.count===ordered[i].count&&other.count===row.count&&[0,1].every(axis=>
@@ -339,7 +411,7 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
       verified = !!recovered;
       if (recovered) layout.accessories = [...separate, ...recovered];
     }
-    if (!verified && !inLane.length) return;
+    if (!verified && (splitLining || !inLane.length)) return;
   }
   if (pair.length === 1) {
     if (count > 1) pair[0].repeat = 'x';

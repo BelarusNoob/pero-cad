@@ -2,8 +2,9 @@ import type { DimensionGroup, DimensionValue } from './dimension-review-types.js
 import { frontalPhotoSize, proposePhotoEnvelope, rectifyPhotoQuad, type PhotoDimensionSolveOptions } from './photo-dimension-scale.js';
 import { anchoredLightPositions } from './slat-light-positions.js';
 import { fitPartitionPhotoAxis } from './slat-photo-layout.js';
-import type { PartitionPerception, PhotoDimensionPerception } from './photo-dimension-perception.js';
+import type { PartitionPerception, PhotoDimensionPerception, PhotoScaleAnchor, PhotoView } from './photo-dimension-perception.js';
 import type { SourceNote } from './reference-context.js';
+import { mentionsPhotoReference } from './reference-measurements.js';
 import { compileScene } from './scene.js';
 import { modelError, webSpecSchema, type WebSpec } from './spec.js';
 
@@ -69,6 +70,15 @@ function agreed(values: readonly number[]) {
     ? values[0] : undefined;
 }
 
+function completePatternPlane(perception: PartitionPerception) {
+  const pixels = perception.partition.pixelPattern;
+  if (!pixels?.completeHeight || pixels.widthEvidence === 'fragment') return;
+  const view = [perception.overview, perception.detail].find(item => item?.image === pixels.image);
+  if (!view || !frontalPhotoSize(view) || view.framing !== 'full' &&
+      !(view.framing === 'side-cropped' && pixels.widthEvidence === 'overview')) return;
+  return pixels;
+}
+
 function photoMeasurements(perception: PartitionPerception, envelope: { width: DimensionValue; height: DimensionValue }, id: ProfileId) {
   const channels = [perception.overview, perception.detail].filter(view => view !== undefined);
   return (perception.partition.samples ?? []).filter(sample => sample.kind === id).flatMap(sample => {
@@ -85,22 +95,46 @@ function photoMeasurements(perception: PartitionPerception, envelope: { width: D
       if (!a || !b || a.some(component => component < -.03 || component > 1.03) || b.some(component => component < -.03 || component > 1.03)) return [];
       return [{ image: sample.image, size: (b[0] - a[0]) * envelope.width.valueMm, couple: envelope.width }];
     }
-    if (view.framing !== 'side-cropped') return [];
-    return [{ image: sample.image, size: (sample.to[0] - sample.from[0]) / projected.height * envelope.height.valueMm, couple: envelope.height }];
+    const frame = view.framing === 'side-cropped' && completePatternPlane(perception);
+    return frame && frame.image === view.image ? [{ image: sample.image, size: horizontal / frame.heightPx * envelope.height.valueMm,
+      couple: envelope.height }] : [];
   });
 }
 
-function profileDimension(id: ProfileId, perception: PartitionPerception, options: PhotoDimensionSolveOptions,
-  envelope: { width: DimensionValue; height: DimensionValue }, standard: number): DimensionValue {
+function signedProfileDimension(id: ProfileId, options: PhotoDimensionSolveOptions): DimensionValue | undefined {
   const requested = agreed(partFacts(options.brief).filter(item => item.id === id).map(item => item.value));
   if (requested) return { id, label: labels[id], valueMm: requested, source: 'user', basis: 'Размер явно указан в запросе.' };
-  const facts = options.notes.filter(note => note.transcribed && ['specification', 'layout', 'mixed'].includes(note.role));
+  const facts = options.notes.filter(note => note.transcribed && !note.needsOriginal && ['specification', 'layout', 'mixed'].includes(note.role));
   const pasted = partFacts(facts.flatMap(note => note.requirements).join('\n'));
   const signed = agreed([...pasted.filter(item => item.id === id).map(item => item.value), ...facts.flatMap(note =>
     note.measured.filter(item => partName(item.label) === id).map(item => item.mm))]);
   if (signed) return { id, label: labels[id], valueMm: signed, source: 'measured', basis: 'Буквальный размер в приложенной спецификации или чертеже.' };
-  const pixels = perception.partition.pixelPattern;
-  const dots = !pixels?.completeHeight ? undefined : id === 'slatWidth' ? pixels.slatWidthPx :
+}
+
+function heightFromProfilePlane(perception: PartitionPerception, options: PhotoDimensionSolveOptions): (DimensionValue & { id: 'height' }) | undefined {
+  const pixels = completePatternPlane(perception);
+  if (!pixels) return;
+  const estimates = (['slatWidth', 'slatPitch'] as const).flatMap(id => {
+    const reference = signedProfileDimension(id, options);
+    const span = id === 'slatWidth' ? pixels.slatWidthPx : pixels.pitchPx;
+    if (!reference || !span) return [];
+    const valueMm = reference.valueMm * pixels.heightPx / span;
+    return Number.isFinite(valueMm) && valueMm > 0 && valueMm <= 12_000 ? [{ reference, valueMm }] : [];
+  });
+  const proposal = estimates[0];
+  if (!proposal || estimates.some(item => !near(item.valueMm, proposal.valueMm, proposal.valueMm * .12))) return;
+  const valueMm = nominal(proposal.valueMm);
+  return { id: 'height', label: 'Высота', valueMm, source: 'estimated',
+    basis: 'По двум видимым концам реек на фото №' + pixels.image + ' и подписанному размеру «' + proposal.reference.label + '».',
+    scale: { anchorId: proposal.reference.id, factor: valueMm / proposal.reference.valueMm } };
+}
+
+function profileDimension(id: ProfileId, perception: PartitionPerception, options: PhotoDimensionSolveOptions,
+  envelope: { width: DimensionValue; height: DimensionValue }, standard: number): DimensionValue {
+  const signed = signedProfileDimension(id, options);
+  if (signed) return signed;
+  const pixels = completePatternPlane(perception);
+  const dots = !pixels ? undefined : id === 'slatWidth' ? pixels.slatWidthPx :
     id === 'slatPitch' ? pixels.pitchPx : pixels.beadDiameterPx;
   if (pixels && dots !== undefined) {
     const valueMm = nominal(dots * envelope.height.valueMm / pixels.heightPx);
@@ -122,28 +156,64 @@ const needsInserts = (bands: readonly Band[]) => bands.some(band => band.kind ==
 const spanWidth = (band: Band, datum: { slatWidth: number; insertWidth: number; ledWidth: number }) =>
   band.kind === 'slat' ? datum.slatWidth : band.kind === 'led' ? datum.ledWidth : datum.insertWidth;
 
-function usablePartitionScale(perception:PartitionPerception):PartitionPerception {
+function inPartitionPlane(anchor: PhotoScaleAnchor, views: readonly PhotoView[], written: readonly string[]) {
+  const name = anchor.label;
+  const view = views.find(item => item.image === anchor.image);
+  if (!name || !view || anchor.plane === 'different' || anchor.plane === 'parallel-offset' || anchor.relation === 'unrelated') return false;
+  if (!written.some(line => mentionsPhotoReference(line, name) &&
+      !/(?<!\p{L})(?:не|нет|возможно|предположительно)(?!\p{L})/iu.test(line) &&
+      /в\s+(?:(?:той\s+же|одной|общей|лицевой)\s+)?плоскости\s+(?:(?:самой|корпуса|фасада|лицевой\s+стороны)\s+)?перегородк/iu.test(line))) return false;
+  const points = anchor.span ? [anchor.span.from, anchor.span.to] : anchor.quad;
+  const map = rectifyPhotoQuad(view.quad);
+  return !!points?.every(point => map?.(point)?.every(axis => axis >= -.25 && axis <= 1.25));
+}
+
+function usablePartitionScale(perception: PartitionPerception, options: PhotoDimensionSolveOptions): PartitionPerception {
   const hidden=/нижн\p{L}*\s+(?:часть|край)|(?<!\p{L})низ(?!\p{L})|конец\s+отрезка|bottom\s+(?:edge|end)/iu;
   const occlusion=/скрыт|перекрыт|не\s+вид|за\s+(?:диван|кресл|мебел)|occlud|hidden|behind\s+(?:a\s+)?sofa/iu;
-  let bottom=false;
-  const anchors=perception.anchors?.flatMap(anchor=>{
+  const obscured = (text: string) => hidden.test(text) && occlusion.test(text);
+  const bottom = perception.overview.framing === 'bottom-obscured' || perception.anchors?.some(anchor =>
+    anchor.image === perception.overview.image && anchor.relation === 'on-product' && anchor.span?.axis === 'height' &&
+    obscured([anchor.span.basis, anchor.basis].join(' ')));
+  const overview: PhotoView = bottom ? { ...perception.overview, framing: 'bottom-obscured', pose: 'uncertain' } : perception.overview;
+  const pattern = completePatternPlane(perception);
+  const detail = perception.detail?.framing === 'side-cropped' && !pattern ? { ...perception.detail, pose: 'uncertain' as const } : perception.detail;
+  const views = [overview, ...(detail ? [detail] : [])];
+  const written = [options.brief, ...options.notes.filter(note => note.transcribed && !note.needsOriginal &&
+    ['specification', 'layout', 'mixed'].includes(note.role)).flatMap(note => note.requirements)]
+    .flatMap(text => text.split(/[;.!?\n]+/u));
+  const anchors=perception.anchors?.flatMap<PhotoScaleAnchor>(anchor=>{
     const description=[anchor.span?.basis,anchor.basis].join(' ');
-    const obscured=anchor.span?.axis==='height'&&hidden.test(description)&&occlusion.test(description);
-    if(obscured&&anchor.relation==='on-product')bottom=true;
     // A guessed dimension of this very partition supplies no independent ruler.
     // A named fitting, a signed dimension or a printed measurement can still be one.
     if(anchor.relation==='on-product'&&anchor.span?.source==='typical'&&
        (anchor.kind==='panel'||/панел|перегородк|partition|screen/iu.test(anchor.label??'')))return [];
-    if(!obscured||!anchor.span)return [anchor];
-    return [{...anchor,plane:'unknown' as const,span:{...anchor.span,projection:'uncertain' as const}}];
+    if (!obscured(description) && inPartitionPlane(anchor, views, written)) return [{ ...anchor, plane: 'coplanar' as const }];
+    // Retain the observed item and its independent size for the card. An external
+    // object does not calibrate the plane merely because its projection is parallel.
+    return [{ ...anchor, plane: 'unknown' as const, relation: 'unrelated' as const }];
   });
-  return {...perception,anchors,overview:bottom?{...perception.overview,framing:'bottom-obscured'}:perception.overview};
+  const productEdges = perception.productEdges?.filter(edge => {
+    const view = views.find(item => item.image === edge.image);
+    return view?.framing === 'full' || view?.framing === 'bottom-obscured' && edge.axis === 'width' ||
+      view?.framing === 'side-cropped' && edge.axis === 'height' && pattern?.image === view.image;
+  });
+  return { ...perception, anchors, overview, detail, productEdges };
 }
 
 export function proposeSlatPartitionDimensions(perception: PartitionPerception, options: PhotoDimensionSolveOptions): DimensionGroup[] {
-  const groups = proposePhotoEnvelope(usablePartitionScale(perception), options);
+  const heightEstimate = heightFromProfilePlane(perception, options);
+  const trusted = { ...options, notes: options.notes.filter(note => !note.needsOriginal) };
+  const groups = proposePhotoEnvelope(usablePartitionScale(perception, trusted), trusted, heightEstimate ? [heightEstimate] : []);
   const overall = groups[0].dimensions;
   const width = overall.find(item => item.id === 'width')!, height = overall.find(item => item.id === 'height')!;
+  if (height.source === 'assumed' && !height.scale) height.basis =
+    'Абсолютный масштаб перегородки по снимкам не подтверждён. Высота предложена для эскиза и требует согласования.';
+  const used = new Set(overall.map(row => row.scale?.anchorId));
+  for (const reference of groups.find(group => group.id === 'scale-reference')?.dimensions ?? []) {
+    if (!used.has(reference.id) && !reference.basis.includes('Перенос её масштаба'))
+      reference.basis = (reference.basis + ' Масштаб на плоскости перегородки не подтверждён.').slice(0, 300);
+  }
   const depth = overall.find(item => item.id === 'depth')!, bands = perception.partition.bands;
   const regular = width.valueMm / bands.length;
   const slatWidth = profileDimension('slatWidth', perception, options, { width, height }, regular * .58);
@@ -211,7 +281,7 @@ export function reviewSlatPartitionAxis(perception: PhotoDimensionPerception, gr
   // Once both ends of the rails are visible in the close-up, keep the X
   // scale tied to that same view's height. A guessed width in another view
   // would stretch the already verified rhythm of the front plane.
-  const measuredAspectWidth=pattern.completeHeight&&marks.length===bands.length?
+  const measuredAspectWidth=completePatternPlane(perception)&&marks.length===bands.length?
     nominal(endStock+(marks.at(-1)!-marks[0])*size.height/pattern.heightPx):undefined;
   const closestWidth = Math.ceil(axis.minWidthMm / 5) * 5;
   const shownPitch = (size: number) => Math.round(axis.pitchAtWidth(size) * 10) / 10;

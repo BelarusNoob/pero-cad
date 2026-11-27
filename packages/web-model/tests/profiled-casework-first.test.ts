@@ -99,6 +99,7 @@ describe('первый ход для прямоугольного корпуса
     vi.stubGlobal('fetch',vi.fn(async(_url:unknown, request:RequestInit)=>{
       const call=JSON.parse(String(request.body));
       const detail=call.messages[0].content.includes('furniture_read_profiled_fronts');
+      if (!detail) expect(JSON.parse(call.messages[1].content[0].text)).not.toHaveProperty('readDrawing');
       wire.push({detail,json:call.response_format?.type,images:call.messages.flatMap((m:{content:string|{type:string}[]})=>
         typeof m.content==='string'?[]:m.content).filter((p:{type:string})=>p.type==='image_url').length});
       const observation=detail?{status:'read',features:JSON.stringify(profile)}:{visualImage:1,blocks:[{id:'shell',kind:'cabinet',name:'Консоль',

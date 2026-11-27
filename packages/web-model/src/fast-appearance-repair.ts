@@ -118,7 +118,7 @@ export async function repairAppearanceOnOriginal(input: Pick<WebTurnInput, 'imag
     accessories: previous.accessories.map(({ id, parentId, kind, bbox, count }) => ({ id, parentId, kind, bbox, count })),
   };
   const reply = await ctx.call({ session: ctx.session, deadline: ctx.deadline, retryConnection: false,
-    recovery: { reasoningEffort: 'low' }, tools: [], jsonObject:true, outputValidator: { operation: 'furniture_perceive_casework',
+    tools: [], jsonObject:true, outputValidator: { operation: 'furniture_perceive_casework',
       validate: message => { readRepair(message, previous); return true; } },
     messages: [{ role: 'system', content: guide }, { role: 'user', content: [
       { type: 'text', text: 'Приложенный кадр №1 — исходное изображение №' + source + '.\nЗамечание проверки: ' + problem +

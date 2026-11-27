@@ -184,7 +184,7 @@ describe('Ввод и источники мебельного проекта', (
       text:'Кухня. 1 это рендер. 2 — целевой вид. 3 фото — известные характеристики.'});
     const {ctx,call}=context(request=>{
       expect(request.forceTool).toBe('furniture_transcribe_card');
-      expect(request.recovery?.reasoningEffort).toBe('low');
+      expect(request.recovery).toBeUndefined();
       return {role:'assistant',tool_calls:[{id:'card',type:'function',function:{name:'furniture_transcribe_card',
         arguments:JSON.stringify({lines:['Рамочные фасады нижнего яруса.','4 выдвижных ящика.']})}}]};
     });

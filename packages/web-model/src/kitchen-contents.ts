@@ -9,10 +9,13 @@ type Contents = ReturnType<typeof signedKitchenContents>;
 type Bounds = Pick<ScenePanel,'min'|'max'>;
 type Slide = Extract<Motion['tracks'][number],{type:'slide'}>;
 const reject=(message:string):never=>{throw modelError('MODEL_INVALID',message);};
+const rejectWaste=(message:string):never=>{throw Object.assign(modelError('MODEL_INVALID',message),{kitchenConstraint:'waste-clearance'});};
 const wasteName=/мусор|вед[её]р|waste|trash/iu;
+const shelfName=/(?<!\p{L})(?:полк\p{L}*|полок|shel(?:f|ves))(?!\p{L})/iu;
 type WastePlan=Pick<KitchenOverview['plans'][number],'id'|'depth'|'height'>;
 type Cabinet=KitchenRun['modules'][number];
 type Section=Cabinet|NonNullable<Cabinet['zones']>[number];
+type WasteOptions={estimatedInterior?:boolean;preserveShelves?:boolean};
 
 function wasteClearance(width:number,depth:number,rise:number,count:number) {
   const available=(Math.max(width,depth)-18)/count;
@@ -21,9 +24,9 @@ function wasteClearance(width:number,depth:number,rise:number,count:number) {
   return radius>=48&&height>=105?{radius,height,available}:undefined;
 }
 
-/** Keep an exact facade field when fitting a specified waste pull-out behind it. */
-export function reserveKitchenWaste(rows:KitchenRun[],lowerPlans:readonly WastePlan[],count:number|undefined,allowEstimatedSplit=false) {
-  if(!count)return;
+/** Try the feasible lower cabinet fields in order, preserving their exterior front lines. */
+export function* kitchenWastePlacements(rows:KitchenRun[],lowerPlans:readonly WastePlan[],count:number|undefined,options:WasteOptions) {
+  if(!count){yield {rows,wasteId:undefined};return;}
   const lower=rows.flatMap(row=>{
     const plan=lowerPlans.find(value=>value.id===row.runId);
     return plan?[{row,plan}]:[];
@@ -33,9 +36,10 @@ export function reserveKitchenWaste(rows:KitchenRun[],lowerPlans:readonly WasteP
       .some(section=>section.kind==='sink')?[Math.abs(i-index)]:[]),row.modules.length);
     return (cabinet.zones??[cabinet]).map((section,zone)=>({row,plan,cabinet,section,zone,index,sinkDistance}));
   }));
-  const usable=(section:Section)=>!section.equipment&&!section.drawers&&!section.drawerBox&&
-    (section.kind==='doors'&&!section.shelves||section.kind==='pullout'&&section.shelves!==0)&&section.front!=='lift'&&section.front!=='glass';
-  const fits=({row,plan,cabinet,section,zone}:typeof sites[number],width=cabinet.width)=>{
+  const usable=(section:Section)=>!section.equipment&&!section.drawers&&!section.drawerBox&&!section.hanging&&
+    !section.hardware?.length&&(section.kind==='doors'&&(!section.shelves||options.estimatedInterior&&!options.preserveShelves&&!shelfName.test(section.name))||
+    section.kind==='pullout'&&section.shelves!==0)&&section.front!=='lift'&&section.front!=='glass';
+  const measure=({row,plan,cabinet,section,zone}:typeof sites[number],width:number,trays:number)=>{
     const finish={...row.finishes,...cabinet.finishes,...section.finishes};
     const t=material(finish.boardMaterial??'board-light-laminate-18').thickness;
     const front=material(finish.frontMaterial??'front-enamel-ivory').thickness;
@@ -44,41 +48,58 @@ export function reserveKitchenWaste(rows:KitchenRun[],lowerPlans:readonly WasteP
     const worktop=(!cabinet.zones||zone===cabinet.zones.length-1)&&row.worktop!==null;
     const top=worktop?(row.worktop?.thickness??material(row.worktop?.materialId??finish.topMaterial??'worktop-quartz-light-20').thickness):0;
     const height=section.height??cabinet.height??plan.height??900, plinth=zone?0:(row.plinth??100);
-    const trays=section.shelves??1, step=(height-plinth-top-2*t)/trays;
+    const step=(height-plinth-top-2*t)/trays;
     const rise=trays>1?step-t:height-top-plinth-3*t-8;
-    return wasteClearance(width-2*(t+12),depth-(worktop?15:0)-front-back-20,rise,count);
+    return [width-2*(t+12),depth-(worktop?15:0)-front-back-20,rise] as const;
   };
   const rank=({section}:typeof sites[number])=>wasteName.test(section.name)?section.kind==='pullout'?0:1:section.kind==='doors'?2:3;
-  const eligible=sites.filter(site=>usable(site.section)&&(site.section.doors??1)===1&&fits(site));
-  eligible.sort((a,b)=>rank(a)-rank(b)||a.sinkDistance-b.sinkDistance||b.cabinet.width-a.cabinet.width);
-  const selected=eligible[0];
-  let candidate=selected?.section;
-  let cabinetId=selected?.cabinet.id, runId=selected?.row.runId;
-  const zoneId=selected?.cabinet.zones?candidate?.id:undefined;
-  if(!candidate&&allowEstimatedSplit){
-    // A grouped estimate of two adjacent plain leaves has no confirmed inner
-    // construction. Keep both visible fields and put the mechanism behind one.
-    const grouped=sites.filter(site=>site.cabinet===site.section&&site.section.kind==='doors'&&usable(site.section)&&
-      (site.section.doors??1)===2&&site.section.shelves===undefined&&!site.section.hardware?.length&&!site.section.hanging&&
-      fits(site,site.cabinet.width/2)).sort((a,b)=>rank(a)-rank(b)||a.sinkDistance-b.sinkDistance)[0];
-    if(grouped){
-      const {row,cabinet,index}=grouped,width=Math.round(cabinet.width*5)/10;
+  const candidates=sites.filter(site=>usable(site.section)).flatMap(site=>{
+    const {section,cabinet}=site;
+    const leaves=section.kind==='pullout'?1:section.doors??(cabinet.width>=700?2:1);
+    if(leaves>1&&(!options.estimatedInterior||section!==cabinet||site.row.modules.length>=24))return [];
+    const trays=section.kind==='pullout'?section.shelves??1:1;
+    const width=Math.round(cabinet.width/leaves*10)/10;
+    return [{site,leaves,trays,width,clear:measure(site,width,trays)}];
+  }).sort((a,b)=>Number(a.leaves>1)-Number(b.leaves>1)||rank(a.site)-rank(b.site)||
+    Number(Boolean(a.site.section.kind==='doors'&&a.site.section.shelves))-Number(Boolean(b.site.section.kind==='doors'&&b.site.section.shelves))||
+    a.site.sinkDistance-b.site.sinkDistance||b.width-a.width);
+  const eligible=candidates.filter(({clear:[width,depth,rise]})=>wasteClearance(width,depth,rise,count));
+  if(!eligible.length){
+    const size=candidates[0]?.clear.map(value=>Math.max(0,Math.round(value*10)/10));
+    return rejectWaste('Для выдвижного блока с вёдрами нужен свободный нижний отсек за отдельным фасадом.'+
+      (size?` В рассматриваемом проёме ${size.join(' × ')} мм (ширина × глубина × высота). Для ${count} ёмкостей нужны просветы от ${18+110*count} и 132 мм в плане и от 129 мм по высоте.`:''));
+  }
+  for(const {site,leaves,trays,width} of eligible){
+    const copy=structuredClone(rows);
+    const row=copy.find(item=>item.runId===site.row.runId)!;
+    const cabinet=row.modules[site.index],candidate=cabinet.zones?.[site.zone]??cabinet;
+    const zoneId=cabinet.zones?candidate.id:undefined;
+    let cabinetId=cabinet.id;
+    if(leaves>1){
+      // A grouped opaque frontage uses equal leaves already. Reserve one field
+      // inside the same span and keep the other visible leaves intact.
       const ids=new Set(row.modules.map(module=>module.id));
       let id=cabinet.id.slice(0,14)+'-bins';
       for(let n=2;ids.has(id);n++)id=cabinet.id.slice(0,12)+'-bins-'+n;
       const carrier:Cabinet={...cabinet,id,width,doors:1};
-      row.modules.splice(index,1,carrier,{...cabinet,width:cabinet.width-width,doors:1});
-      candidate=carrier;cabinetId=carrier.id;runId=row.runId;
+      cabinet.width=Math.round((cabinet.width-width)*10)/10;
+      cabinet.doors=leaves-1;
+      row.modules.splice(site.index,0,carrier);
+      cabinetId=id;
     }
+    const carrier=leaves>1?row.modules[site.index]:candidate;
+    if(carrier.kind==='doors'&&carrier.shelves)row.assumptions=[...new Set([...(row.assumptions??[]),
+      'В закрытом нижнем отсеке эскизное полочное наполнение заменено на выдвижной носитель для вёдер по ТЗ.'])];
+    for(const option of eligible)if(option.site!==site&&option.site.section.kind==='pullout'&&wasteName.test(option.site.section.name)){
+      const otherRow=copy.find(item=>item.runId===option.site.row.runId)!;
+      const otherCabinet=otherRow.modules.find(item=>item.id===option.site.cabinet.id)!;
+      const other=otherCabinet.zones?.[option.site.zone]??otherCabinet;
+      other.kind='doors';other.name='Шкаф нижнего ряда';
+    }
+    carrier.kind='pullout';carrier.name='Выдвижной блок с мусорными вёдрами';
+    carrier.shelves=trays;carrier.doors=1;
+    yield {rows:copy,wasteId:kitchenSectionId(row.runId,cabinetId,zoneId)};
   }
-  if(!candidate||!cabinetId||!runId)throw Object.assign(modelError('MODEL_INVALID',
-    'Для выдвижного блока с вёдрами нужен свободный нижний отсек за отдельным фасадом.'),{ kitchenConstraint:'waste-clearance' });
-  for(const {section} of eligible.slice(1))if(section.kind==='pullout'&&wasteName.test(section.name)){
-    section.kind='doors';section.name='Шкаф нижнего ряда';
-  }
-  candidate.kind='pullout';candidate.name='Выдвижной блок с мусорными вёдрами';
-  candidate.shelves??=1;candidate.doors=1;
-  return kitchenSectionId(runId,cabinetId,zoneId);
 }
 
 function innerBox(parts:ScenePanel[],axis:0|2) {
@@ -123,7 +144,7 @@ function binsInside(panel:ScenePanel,ceiling:number,groupId:string,count:number)
   const width=panel.max[0]-panel.min[0],depth=panel.max[2]-panel.min[2];
   const along=width>depth?0:2;
   const result=wasteClearance(width,depth,ceiling-panel.max[1],count);
-  if(!result)return reject('Выдвижная полка по глубине или высоте не вмещает указанное количество вёдер.');
+  if(!result)return rejectWaste('Выдвижная полка по глубине или высоте не вмещает указанное количество вёдер.');
   const {radius,height,available}=result;
   const bottom=radius*.81;
   const profile:Vec2[]=[[0,0],[bottom,0],[radius,height],[radius-3,height],[bottom-3,4],[0,4]];
@@ -188,10 +209,10 @@ export function installKitchenContents(source:WebSpec,contents:Contents,wasteId?
       const part=panels.get(id);return part?.role==='shelf'?[part]:[];
     }).sort((a,b)=>a.min[1]-b.min[1]);
     const cabinet=trays?.length&&spec.modules.find(module=>module.id===trays[0].moduleId);
-    if(!track||!trays?.length||!cabinet)return reject('Для мусорных вёдер не найден движущийся носитель нижнего блока.');
+    if(!track||!trays?.length||!cabinet)return rejectWaste('Для мусорных вёдер не найден движущийся носитель нижнего блока.');
     const [ceiling,tray]=trays.map((panel,i)=>[trays[i+1]?.min[1]??cabinet.y+cabinet.height-(cabinet.worktopThickness??0),panel] as const)
       .find(([top,panel])=>wasteClearance(panel.max[0]-panel.min[0],panel.max[2]-panel.min[2],top-panel.max[1],contents.bins!))??[];
-    if(ceiling===undefined||!tray?.groupId)return reject('Выдвижные полки по глубине или высоте не вмещают указанное количество вёдер.');
+    if(ceiling===undefined||!tray?.groupId)return rejectWaste('Выдвижные полки по глубине или высоте не вмещают указанное количество вёдер.');
     const bins=binsInside(tray,ceiling,tray.groupId,contents.bins);
     track.partIds.push(...bins.map(part=>part.id+'/solid'));additions.push(...bins);
   }

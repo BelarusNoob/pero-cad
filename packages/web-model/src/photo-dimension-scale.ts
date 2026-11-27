@@ -318,7 +318,8 @@ function observedScales(perception:PhotoDimensionPerception,options:PhotoDimensi
   return candidates.sort((a,b)=>b.priority-a.priority);
 }
 
-export function proposePhotoEnvelope(perception: PhotoDimensionPerception, options: PhotoDimensionSolveOptions): DimensionGroup[] {
+export function proposePhotoEnvelope(perception: PhotoDimensionPerception, options: PhotoDimensionSolveOptions,
+  projected: readonly (DimensionValue & { id: Axis })[] = []): DimensionGroup[] {
   const proposed = new Map<Axis, DimensionValue>(), anchors = new Map<string, DimensionValue>();
   // A provider may put the user's *overall product height* in anchors. Identify
   // that attribution by both its original words and a full-length product edge.
@@ -365,6 +366,7 @@ export function proposePhotoEnvelope(perception: PhotoDimensionPerception, optio
       basis:edge.axisInferred?'Число из сообщения отнесено к оси «'+labels[edge.axis]+'». Проверьте эту привязку.':
         'Размер изделия указан в сообщении — «'+edge.quote+'».'});
   }
+  for (const estimate of projected) if (!proposed.has(estimate.id)) proposed.set(estimate.id, estimate);
   const views = [perception.overview, perception.detail].flatMap(view => view && options.imageSizes[view.image - 1] ? [view] : []);
   const front=frontalProportion(views,proposed.get('height'));
   // A crop provides a lower bound. Give an independent view of the entire

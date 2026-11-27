@@ -24,6 +24,23 @@ it('distinguishes the top and side of an oblique cabinet from fixed panels on it
   expect(frontalProfileFields(ambiguous,size,'')).toBe(ambiguous);
 });
 
+it('counts individually located fronts once when a member carries the total for the registered row',()=>{
+  const block:Block={id:'bank',kind:'cabinet',bbox:[100,130,900,800],faces:[
+    {kind:'drawer',surface:'front',count:3,repeat:'y',bbox:[102,252,367,799]},
+    {kind:'drawer',surface:'front',bbox:[368,252,625,799]},
+    {kind:'drawer',surface:'front',bbox:[626,252,898,799]},
+    {kind:'fixed',surface:'top',bbox:[100,131,900,253]},
+  ],profiledFront:{image:1,regions:[[100,130,900,800]],ringEvidence:'rectified-image',
+    facadeQuad:[[100,250],[900,250],[900,800],[100,800]],features:{kind:'drawers',count:3,arrangement:'x',
+      relief:{rings:2,style:'stepped',corners:'square'},basis:'Полный фронтальный ряд выпрямлен по его четырём углам.'}}};
+  const size={width:1000,height:1000};
+  const individual=frontalProfileFields(block,size,'Направляющие BLUM 3 комплекта.');
+  expect(individual.faces.map(face=>[face.kind,face.count??1])).toEqual([['drawer',1],['drawer',1],['drawer',1]]);
+  expect(frontalProfileFields(block,size,'Направляющие BLUM 5 комплектов.')).toBe(block);
+  const ambiguous={...block,faces:[block.faces[0],block.faces[0],block.faces[2],block.faces[3]]};
+  expect(frontalProfileFields(ambiguous,size,'Направляющие BLUM 3 комплекта.')).toBe(ambiguous);
+});
+
 it('выбирает подходящий корпус по фасадам, комплектам и монтажу, сохраняя исходные номера и владельцев',()=>{
   const target={...cabinet('target',450),dimensions:{sourceImage:2,widthMm:930},mounting:{support:'wall' as const,floorElevationMm:780}};
   const floor={...cabinet('floor',100,3),mounting:{support:'floor' as const}};

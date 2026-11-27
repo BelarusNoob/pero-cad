@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
-import type { CaseworkEditScopeInput, CaseworkEditTargets } from './casework-topology-edit.js';
-import { readCaseworkFeedback, readCaseworkTopologyFeedback } from './casework-feedback.js';
+import { atCaseworkPosition, type CaseworkEditScopeInput, type CaseworkEditTargets } from './casework-topology-edit.js';
+import { readCaseworkFeedback, readCaseworkTopologyFeedback, type CaseworkTopologyFeedback } from './casework-feedback.js';
 import { formatEditReport } from './edit-request.js';
 import { samePublishedShape } from './edit-scope.js';
 import { seatScopedCasework } from './casework-scoped-seating.js';
@@ -255,14 +255,64 @@ function quantity(n:number,one:string,few:string,many:string){
   return n+' '+(form==='one'?one:form==='few'?few:many);
 }
 
+function editReportRows(request:string){
+  const clauses=request.split(/[;!?\n]+|\.(?!\d)/u).map(s=>s.trim()).filter(Boolean);
+  const messages=new Map<number,Set<string>>();
+  const add=(find:(clause:string)=>boolean,message:string)=>{
+    const index=clauses.findIndex(find),slot=index<0?clauses.length+messages.size:index;
+    const group=messages.get(slot)??new Set<string>();
+    group.add(message);messages.set(slot,group);
+  };
+  const lines=()=>[...messages].sort(([a],[b])=>a-b).map(([,parts])=>[...parts].join(' '));
+  return {clauses,add,lines};
+}
+
+/** Describe the published parts when an edit makes no geometric change. The saved annotations can belong to an older revision. */
+export function describeExistingCasework(scene:Scene, body:Module, frame:Box, feedback:CaseworkTopologyFeedback, wantsPulls:boolean, request:string) {
+  const panels=scene.panels.filter(part=>part.moduleId===body.id);
+  const solids=(scene.solids??[]).filter(part=>part.moduleId===body.id);
+  const motions=new Map((scene.motions??[]).flatMap(motion=>{
+    const kind=motion.kind==='drawer'?'drawer':motion.tracks.some(t=>t.type==='hinge'&&Math.abs(t.axis[1])<.1)?'flap':'door';
+    return motion.tracks.flatMap(track=>track.partIds.map(id=>[id,kind] as const));
+  }));
+  const {add,lines}=editReportRows(request);
+  let countConflict=false;
+  const inArea=(part:Part,position:CaseworkTopologyFeedback['fronts'][number]['position'])=>atCaseworkPosition(localView(body,frame,part).box,frame,position);
+  for(const change of feedback.fronts){
+    const region=[change.position.y==='top'?'сверху':change.position.y==='bottom'?'снизу':'',
+      change.position.x==='right'?'справа':change.position.x==='left'?'слева':''].filter(Boolean).join(' ');
+    const place=region?' '+region:'';
+    if(change.to==='open')continue;
+    const faces=panels.filter(part=>inArea(part,change.position)&&(change.to==='fixed'?
+      part.role==='fixed-fascia'&&localView(body,frame,part).z<=(body.frontClearance??0)+4:
+      (part.role==='front'||part.role==='drawer-front')&&motions.get(part.id)===change.to));
+    const names={door:'Распашные дверцы',drawer:'Выдвижные ящики',flap:'Откидные фасады',fixed:'Глухие фасадные панели'};
+    add(clause=>readCaseworkTopologyFeedback(clause).fronts.some(f=>f.from===change.from&&f.to===change.to&&isDeepStrictEqual(f.position,change.position)),
+      names[change.to]+place+' — '+faces.length+'.');
+    if(change.count!==undefined && faces.length<change.count)countConflict=true;
+  }
+  if(wantsPulls){
+    const position=feedback.pullAddress?.position??{};
+    const handles=[...solids,...panels].filter(p=>p.role==='handle'&&inArea(p,position));
+    const milled=panels.filter(p=>p.milling?.some(op=>op.id==='finger-pull')&&inArea(p,position));
+    add(clause=>readCaseworkFeedback(clause).mentionsHandles,'Накладные ручки — '+handles.length+', фасады с фрезерованным захватом — '+milled.length+'.');
+  }
+  if(feedback.shoe){
+    const shelves=panels.filter(p=>p.role==='shelf'&&/обув|shoe/iu.test(p.name)&&inArea(p,feedback.shoeAddress?.position??{}));
+    add(clause=>/обув|shoe/iu.test(clause),'Обувные полки — '+shelves.length+(shelves.length===1?', верх полки на высоте '+Math.round(shelves[0].max[1])+' мм.':'.'));
+  }
+  for(const change of feedback.fixtures){
+    const covers=solids.filter(part=>part.role==='light-cover'&&inArea(part,change.position));
+    add(clause=>readCaseworkTopologyFeedback(clause).fixtures.some(f=>isDeepStrictEqual(f.position,change.position)),
+      'Светильники с накладкой — '+covers.length+'.');
+    if(change.count!==undefined && covers.length<change.count)countConflict=true;
+  }
+  return {rows:lines(),countConflict};
+}
+
 /** Keep the employee's grouping, with receipts only for actual, materialized changes. */
 export function summarizeCaseworkEdit(before:Scene,after:Scene,targets:CaseworkEditTargets,request:string){
-  const clauses=request.split(/[;!?\n]+|\.(?!\d)/u).map(s=>s.trim()).filter(Boolean);
-  const messages=new Map<number,string[]>();
-  const add=(find:(clause:string)=>boolean,message:string)=>{
-    const index=clauses.findIndex(find), slot=index<0?clauses.length+messages.size:index;
-    messages.set(slot,[...(messages.get(slot)??[]),message]);
-  };
+  const {clauses,add,lines}=editReportRows(request);
   if(targets.pulls.length){
     const oldHandles=before.solids?.filter(s=>s.role==='handle')??[];
     const nextHandles=after.solids?.filter(s=>s.role==='handle')??[];
@@ -318,5 +368,5 @@ export function summarizeCaseworkEdit(before:Scene,after:Scene,targets:CaseworkE
     add(c=>readCaseworkTopologyFeedback(c).fixtures.length>0,'Вместо крючков — '+quantity(count,'врезной светильник','врезных светильника','врезных светильников')+
       (count===1?' под плоской прозрачной накладкой.':' под плоскими прозрачными накладками.'));
   }
-  return formatEditReport([...messages].sort(([a],[b])=>a-b).map(([,parts],i)=>({number:i+1,details:parts.join(' ')})));
+  return formatEditReport(lines().map((details,i)=>({number:i+1,details})));
 }

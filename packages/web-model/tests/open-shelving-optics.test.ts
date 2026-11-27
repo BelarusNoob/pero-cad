@@ -34,7 +34,7 @@ function photo(boards: boolean, rightCellEmpty = false, omitLowerUpright = false
   return sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="980" height="880">'+marks.join('')+'</svg>')).png().toBuffer();
 }
 
-function obliquePhoto() {
+function obliquePhoto(uprights: readonly number[][] = [[.22,.41,.60,.79],[.22,.41,.60,.79]]) {
   const map=(x:number,y:number):[number,number]=>{
     const divisor=1+x*.39+y*.07;
     return [(155+820*x+30*y)/divisor,(65+150*x+780*y)/divisor];
@@ -46,7 +46,7 @@ function obliquePhoto() {
     rectangle(-.12,0,0,1,'#7c7569'),rectangle(0,0,1,1,'#4a4742'),
     rectangle(0,0,1,.058,board),rectangle(0,.466,1,.536,board),rectangle(0,.941,1,1,board),
     rectangle(0,0,.033,1,board),rectangle(.967,0,1,1,board)];
-  for(const [top,bottom] of [[.058,.466],[.536,.941]])for(const x of [.22,.41,.60,.79])
+  for(const [row,[top,bottom]] of [[.058,.466],[.536,.941]].entries())for(const x of uprights[row])
     parts.push(rectangle(x-.006,top,x+.006,bottom,board));
   for(let index=0;index<9;index++){
     const x=663+index*14;
@@ -138,6 +138,20 @@ describe('open shelving from photographed structural edges', () => {
     expect(Math.abs(observed!.grid.shelfFraction-.070)).toBeLessThan(.01);
     expect(observed?.grid.verticalFraction).toBeCloseTo(.012,2);
     expect(observed?.grid.rows[0].bottom).toBeCloseTo(.500,2);
+  });
+
+  it.each([false,true])('registers independently unequal bays without imposing a uniform spacing (%s)',async(staggered)=>{
+    const actual=[[.154,.389,.573,.838],staggered?[.201,.414,.659,.83]:[.154,.389,.573,.838]];
+    const {raster,guide}=obliquePhoto(actual);
+    const estimate={...draft,sideFraction:.03,verticalFraction:.012,endFraction:.058,shelfFraction:.07,baseFraction:0,
+      rows:[{bottom:.51,dividers:[.2,.4,.6,.8]},{bottom:1,dividers:[.2,.4,.6,.8]}]};
+    const found=await refineOpenShelfPhoto(await raster,guide,estimate);
+    expect(found?.evidence).toMatchObject({measuredSides:true,dividerRows:2,dividers:8});
+    const grid=found!.grid;
+    for(const [r,row] of grid.rows.entries())for(const [i,divider] of row.dividers.entries()){
+      const center=grid.sideFraction+divider*(1-2*grid.sideFraction);
+      expect(Math.abs(center-actual[r][i])).toBeLessThan(.009);
+    }
   });
 
   it('uses the joins at the leading shelves to recover an upright partly hidden by aligned book spines',async()=>{

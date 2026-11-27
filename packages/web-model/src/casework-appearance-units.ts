@@ -210,7 +210,7 @@ export async function reviewPhotographicUnitOwnership(input:Pick<WebTurnInput,'i
     try{
       ctx.report?.({stage:'detail',title:'Сверяю границы отдельных корпусов на общем виде'});
       const reply=await ctx.call({session:ctx.session,deadline:ctx.deadline,retryConnection:false,tools:[],
-        jsonObject:true,recovery:{reasoningEffort:'low'},outputValidator:{operation,validate:message=>!!readOwnership(message)},
+        jsonObject:true,outputValidator:{operation,validate:message=>!!readOwnership(message)},
         messages:[{role:'system',content:[
           'Операция '+operation+'. На одном чертеже подписаны независимые корпуса слева направо. На общем виде больше распознанных блоков.',
           'Оцени только принадлежность уже размеченных блоков. Вложенная секция должна быть частью непрерывного собственного корпуса. Проверь видимый край её соединения с этой оболочкой. Отдельное изделие, даже стоящее в нише другого, не становится секцией.',

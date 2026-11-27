@@ -4,6 +4,7 @@ import { kitchenModuleSchema, kitchenRunDefaults } from './kitchen-layout.js';
 import { requiredKitchenFront } from './kitchen-front-requirement.js';
 import { selectKitchenPullout } from './kitchen-cargo.js';
 import { requiredDrawerCount, requiredPulloutColumnWidth, soleDrawerRow } from './kitchen-requirements.js';
+import type { RenderedKitchenField } from './kitchen-render-frontage.js';
 import type { SourceNote } from './reference-context.js';
 import { modelError } from './spec.js';
 
@@ -66,7 +67,8 @@ const mm=(value:number)=>Math.round(value*10)/10;
 const namedHighColumn=(value:string)=>/карго|выдвижн\p{L}*\s+(?:высок\p{L}*\s+)?колонн|(?:tall\s+)?pull.?out\s+column/iu.test(value);
 
 /** A complete ruled auxiliary view can disambiguate an island from a duplicate hypothesis. */
-export function reconcileDrawnKitchen(source:Observation,proof:{corner?:'left'|'right';island?:{completeTop:boolean};sink?:{centreFraction:number}},
+export function reconcileDrawnKitchen(source:Observation,proof:{corner?:'left'|'right';island?:{completeTop:boolean};sink?:{centreFraction:number};
+  fields?:readonly RenderedKitchenField[]},
   brief:string,notes:readonly SourceNote[],image:number) {
   let result=structuredClone(source);
   const written=[brief,...notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements)].join('\n');
@@ -74,6 +76,21 @@ export function reconcileDrawnKitchen(source:Observation,proof:{corner?:'left'|'
   const sink=(module:Module)=>module.kind==='sink'||module.equipment?.kind==='sink';
   let lower=result.rows.filter(row=>row.kind==='lower');
   const tall=result.rows.filter(row=>row.kind==='tall');
+  const drawerCount=requiredDrawerCount(brief,notes);
+  const lowerDrawers=proof.fields?.reduce((sum,field)=>sum+(field.type==='drawer-stack'?(field.drawers??0):0),0);
+  if(!lower.length&&tall.length===1&&tall[0].placement?.type==='wall'&&proof.corner&&proof.sink&&drawerCount&&drawerCount===lowerDrawers&&
+    soleDrawerRow(brief,notes)==='lower'&&proof.fields?.some(field=>field.type==='door')&&
+    !secondSink.test(written)&&!/без\s+мойк|мойк\p{L}*\s+не\s+нужн/iu.test(written)){
+    let id='observed-lower-row';
+    for(let n=2;result.rows.some(row=>row.id===id);n++)id='observed-lower-'+n;
+    const wall=tall[0].placement.wall;
+    const side=proof.corner==='left'?0:1;
+    const position=({back:['left','right'],front:['right','left'],left:['front','back'],right:['back','front']} as const)[wall][side];
+    const missing:Observation['rows'][number]={id,name:'Нижний ряд по видимым фасадам',kind:'lower',placement:{type:'wall',wall:position},
+      modules:[{id:'observed-sink',name:'Мойка по вспомогательному виду',kind:'sink',equipment:{kind:'sink'},front:'frame'}]};
+    result.rows.push(missing);
+    lower=[missing];
+  }
   if(proof.corner&&proof.island?.completeTop&&!secondSink.test(written)&&lower.length===2){
     const duplicates=lower.filter(row=>row.modules.length===1&&!row.modules[0].zones&&sink(row.modules[0]));
     const complete=lower.filter(row=>row.modules.length>=2&&row.modules.some(sink));
@@ -149,16 +166,22 @@ export function completeObservedKitchenPlacement(observation:Observation,details
     const cabinets=row?.modules.flatMap(module=>(module.zones??[module]).map(zone=>({module,zone})))??[];
     const ovens=cabinets.filter(({zone})=>zone.equipment?.kind==='oven');
     const compacts=cabinets.filter(({zone})=>zone.equipment?.kind==='microwave'||zone.equipment?.kind==='compact-device');
-    if(verifiedPair&&ovens.length>1&&compacts.length===1&&
+    if(verifiedPair&&ovens.length>=1&&compacts.length>=1&&ovens.length+compacts.length>2&&
       [...ovens,...compacts].every(item=>item.module===ovens[0].module)&&ovens[0].module.zones){
       const zones=ovens[0].module.zones;
       const lower=ovens.find(item=>/нижн/iu.test(item.zone.name))??ovens.find(item=>!/верхн/iu.test(item.zone.name))??ovens[0];
-      const upper=compacts[0].zone;
-      for(const {zone} of ovens.filter(item=>item!==lower)){
-        delete zone.equipment;zone.kind='doors';zone.name='Глухое хранение';zone.doors=1;zone.front='slab';
+      const placeholder=(name:string)=>/ниша\s*\/\s*отсек|(?:отсек|ниша)\p{L}*\s+(?:под|над)\s+техник|storage|хранен/iu.test(name);
+      const ranked=[...compacts].sort((a,b)=>Number(placeholder(a.zone.name))-Number(placeholder(b.zone.name))||
+        Number(Boolean(b.zone.equipment?.exposed))-Number(Boolean(a.zone.equipment?.exposed)));
+      const [upper]=ranked;
+      const extras=[...ovens.filter(item=>item!==lower),...ranked.slice(1)];
+      if(extras.some(item=>item.zone.equipment?.exposed))return result;
+      for(const {zone} of extras){
+        delete zone.equipment;zone.kind='doors';zone.name=placeholder(zone.name)?zone.name:'Глухое хранение';
+        zone.doors=1;zone.front='slab';
       }
-      zones.splice(zones.indexOf(upper),1);
-      zones.splice(zones.indexOf(lower.zone)+1,0,upper);
+      zones.splice(zones.indexOf(upper.zone),1);
+      zones.splice(zones.indexOf(lower.zone)+1,0,upper.zone);
     }else if(ovens.length===2&&compacts.length===0&&ovens[0].module===ovens[1].module){
       const lower=ovens.find(item=>/нижн/iu.test(item.zone.name))??ovens[0];
       const upper=ovens.find(item=>item!==lower)!;
@@ -428,7 +451,8 @@ function signedArrangement(observation:Observation,facts:string,pulloutWidth:num
     const host=compiled.find(item=>item===coffee[0]||item.zones?.includes(coffee[0]));
     if(host&&(!host.zones||host.zones.length<8)){
       if(!host.zones){
-        host.zones=[{id:'coffee',name:host.name,kind:'appliance',equipment:host.equipment,relativeHeight:450}];
+        host.zones=[{id:'coffee-support',name:'Глухое отделение под кофемашиной',kind:'doors',front:'slab',doors:1,relativeHeight:650},
+          {id:'coffee',name:host.name,kind:'appliance',equipment:host.equipment,relativeHeight:450}];
         delete host.equipment;
         host.kind='open';
       }

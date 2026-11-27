@@ -162,9 +162,9 @@ function reversedEdges(peaks:readonly Edge[], min:number,max:number, polarity=1)
   return result;
 }
 
-function strongestDisjoint(strips:readonly Strip[],width:number) {
+function strongestDisjoint(strips:readonly Strip[],width:number,score=(strip:Strip)=>strip.confidence) {
   const winners:Strip[]=[];
-  for(const strip of [...strips].sort((a,b)=>b.confidence-a.confidence)){
+  for(const strip of [...strips].sort((a,b)=>score(b)-score(a))){
     if(!winners.some(prev=>Math.abs(middle(strip)-middle(prev))<width||strip.high>prev.low&&prev.high>strip.low))winners.push(strip);
   }
   return winners.sort((a,b)=>a.low-b.low);
@@ -250,7 +250,7 @@ function sideLine(
 function projectiveSides(photo:Raster,lines:[Line[],Line[]],horizontal:Family,rails:Rails,marks:readonly number[]) {
   const verticals=lines[0].filter(line=>{
     const v=(line.low+line.high)/2, x=atAlong(line,v);
-    return line.at>.20&&line.at<.93 &&
+    return line.at>.09&&line.at<.93 &&
       v>atAlong({at:rails.topInside,slope:projectiveSlope(horizontal,rails.topInside)},x)+.025 &&
       v<atAlong({at:rails.bottomInside,slope:projectiveSlope(horizontal,rails.bottomInside)},x)-.025;
   });
@@ -296,7 +296,39 @@ function projectiveSides(photo:Raster,lines:[Line[],Line[]],horizontal:Family,ra
       return [{left:a.line,right:b.line,score:a.score+b.score}];
     }));
   });
-  return choices.sort((a,b)=>b.score-a.score)[0];
+  const observed=choices.sort((a,b)=>b.score-a.score)[0];
+  if(observed)return observed;
+  // The brighter inner edge of a side can outrank its outside corner, while
+  // two dark faces meeting at the other side provide little tonal contrast.
+  // Use the common direction of visible uprights and require both real edges
+  // of each side before accepting those corners as the front-plane datum.
+  for(const vertical of families.slice(0,5)){
+    const sideRims=([0,1] as const).map(near=>{
+      const sign=near===0?-1:1;
+      const rise=intersection(lineAt(vertical,near),bottom)[1]-intersection(lineAt(vertical,near),top)[1];
+      const start=intersection(lineAt(vertical,near),top)[1];
+      if(rise<.55)return;
+      const signal=edgeScan(sample,0,near-.145,near+.145,[start+rise*.14,start+rise*.78],vertical,.0027,.39);
+      const inside=signal.filter(edge=>edge.polarity===sign&&edge.confidence>=9&&Math.abs(edge.at-near)<.11);
+      const external=signal.flatMap(edge=>{
+        const internal=inside.filter(candidate=>{
+          const thickness=sign*(edge.at-candidate.at);
+          return thickness>=.011&&thickness<=.107;
+        }).sort((a,b)=>b.confidence-a.confidence)[0];
+        if(!internal||edge.confidence<4)return [];
+        const slope=projectiveSlope(vertical,edge.at);
+        const hough=lines[0].filter(line=>Math.abs(line.slope-slope)<.02&&Math.abs(line.at-edge.at)<.009&&span(line)>.26)
+          .sort((a,b)=>span(b)-span(a))[0];
+        return hough||edge.confidence>=8?[{edge,score:edge.confidence+internal.confidence*.4+(hough?Math.min(span(hough),.7)*10:0)}]:[];
+      }).sort((a,b)=>b.score-a.score)[0];
+      if(!external)return;
+      const at=external.edge.at, slope=projectiveSlope(vertical,at);
+      const bound=lineAt(vertical,at);
+      return {at,slope,low:intersection(bound,top)[1],high:intersection(bound,bottom)[1]};
+    });
+    const [left,right]=sideRims;
+    if(left&&right&&right.at-left.at>.68)return {left,right,score:rails.score};
+  }
 }
 
 function floorAtSide(photo:Raster,horizontal:Family,rails:NonNullable<ReturnType<typeof locatedRails>>,side:Line,sign:1|-1) {
@@ -457,10 +489,9 @@ function supportedDividers(grid:OpenShelving, candidates:readonly Strip[][], sid
     Math.min(a.high,b.high)-Math.max(a.low,b.low)>.001;
   for(const [i,row] of grid.rows.entries()){
     if(!row.dividers.length)continue;
-    const regular=row.dividers.map((_,n)=>left+span*(n+1)/(row.dividers.length+1));
     const fromModel=match(candidates[i],row.dividers.map(x=>left+x*span),span*.047);
-    const fromEdges=match(candidates[i],regular,span*.03);
-    selections[i]=fromModel??(fromEdges?.every(strip=>strip.confidence>=7)?fromEdges:undefined);
+    const fronts=strongestDisjoint(candidates[i].filter(strip=>strip.confidence>=12&&(strip.joint??0)>=7),.018,frontScore);
+    selections[i]=fronts.length===row.dividers.length?fronts:fromModel;
   }
   for(let i=0;i<grid.rows.length-1;i++){
     const one=grid.rows[i].dividers.length, two=grid.rows[i+1].dividers.length;
@@ -475,41 +506,36 @@ function supportedDividers(grid:OpenShelving, candidates:readonly Strip[][], sid
         return {low:center-width/2,high:center+width/2,joint:Math.min(a.joint??0,b.joint??0),confidence:Math.min(a.confidence,b.confidence)+
           (width>=.01&&width<=.022?4:0)};
       }));
-    const keepOriginals=(strips:readonly Strip[])=>[i,i+1].some(row=>grid.rows[row].dividers.length>strips.length&&
-      grid.rows[row].dividers.some(original=>candidates[row].some(strip=>{
-        const at=middle(strip),width=strip.high-strip.low;
-        return strip.confidence>=16&&width>=.007&&
-          Math.abs(at-left-span*original)<.021&&strips.every(selected=>Math.abs(middle(selected)-at)>.031);
-      })));
+    const contradicts=(strips:readonly Strip[])=>[i,i+1].some(row=>(selections[row]??[]).some(strip=>
+      strip.confidence>=6.6&&(strip.joint??0)>=7&&strips.every(selected=>Math.abs(middle(selected)-middle(strip))>.031)));
+    const observedStock=paired.filter(strip=>(strip.joint??0)>=6).map(strip=>strip.high-strip.low);
+    const minimumStock=observedStock.length?Math.max(.006,median(observedStock)*.58):.008;
+    const physical=(strip:Strip)=> (strip.joint??0)>=6||strip.high-strip.low>=minimumStock;
+    const twinRims=paired.filter(strip=>strip.confidence>=6.6&&physical(strip));
+    const joined=strongestDisjoint(twinRims,.020,frontScore);
+    // Where reflection hides a leading face in one row, require the two rims
+    // at that same position in the other row. No nominal bay spacing is used.
+    const aligned=[i,i+1].flatMap(reference=>candidates[reference].filter(strip=>
+      strip.confidence>=((strip.joint??0)>=6?7:12)&&physical(strip)&&strip.high-strip.low<.027&&
+      (candidates[reference===i?i+1:i].some(other=>sameStripe(other,strip))||hasDividingRims(reference===i?i+1:i,strip))));
+    const additional=strongestDisjoint(aligned,.020,frontScore).filter(strip=>
+      joined.every(other=>Math.abs(middle(strip)-middle(other))>.020)).sort((a,b)=>frontScore(b)-frontScore(a));
     for(const count of [...new Set([one,two])].sort((a,b)=>b-a)){
-      const lattice=Array.from({length:count},(_,n)=>left+span*(n+1)/(count+1));
-      const shared=match(paired,lattice,span*.038,23);
-      if(shared&&shared.every(strip=>strip.confidence>=6.6)&&!keepOriginals(shared)){
-        const registered=shared.map(strip=>{
-          const center=middle(strip), alternatives=paired.filter(other=>Math.abs(middle(other)-center)<.0085&&
-            other.confidence>=strip.confidence*.81);
-          const distinct=new Map(alternatives.map(other=>[Math.round(middle(other)*1000),other]));
-          const shift=median([...distinct.values()].map(middle))-center;
-          return {...strip,low:strip.low+shift,high:strip.high+shift};
-        });
-        selections[i]=registered;
-        selections[i+1]=registered;
-        break;
-      }
-      const radius=span*.031;
-      if(lattice.filter(x=>paired.some(strip=>Math.abs(middle(strip)-x)<radius)).length<Math.ceil(count/3))continue;
-      // Reflections can hide different rims in different rows. Require a clear
-      // face in one row and a corresponding physical stripe or two rims in the other.
-      const known=[i,i+1].flatMap(reference=>candidates[reference].flatMap(strip=>{
-        if(strip.confidence<7||!lattice.some(x=>Math.abs(middle(strip)-x)<radius))return [];
-        const other=reference===i?i+1:i;
-        const corroborated=candidates[other].some(second=>sameStripe(second,strip));
-        return corroborated||hasDividingRims(other,strip)?[strip]:[];
-      }));
-      const common=match(known,lattice,radius,28);
-      if(!common||keepOriginals(common))continue;
-      selections[i]=common;
-      selections[i+1]=common;
+      const missing=count-joined.length;
+      const confirmed=missing>0&&joined.length>=Math.ceil(count/3)&&additional.length>=missing&&
+        (additional.length===missing||frontScore(additional[missing-1])>=1.2*frontScore(additional[missing]));
+      const shared=missing===0?joined:confirmed?[...joined,...additional.slice(0,missing)].sort((a,b)=>a.low-b.low):undefined;
+      if(!shared||contradicts(shared))continue;
+      const registered=shared.map(strip=>{
+        const center=middle(strip), alternatives=twinRims.filter(other=>Math.abs(middle(other)-center)<.0085&&
+          other.confidence>=strip.confidence*.81);
+        if(!alternatives.length)return strip;
+        const distinct=new Map(alternatives.map(other=>[Math.round(middle(other)*1000),other]));
+        const shift=median([...distinct.values()].map(middle))-center;
+        return {...strip,low:strip.low+shift,high:strip.high+shift};
+      });
+      selections[i]=registered;
+      selections[i+1]=registered;
       break;
     }
   }
@@ -556,7 +582,8 @@ async function measureShelfPlane(image:Buffer,guide:PhotoQuad,grid:OpenShelving,
   });
   if(!updated.success)return;
   return {grid:updated.data,quad:quad.map(([x,y]):Point=>[x/photo.width*1000,y/photo.height*1000]) as PhotoQuad,
-    evidence:{measuredSides,dividerRows:selections.filter(value=>value?.length).length,dividers:dividers.length}};
+    evidence:{measuredSides,dividerRows:selections.filter(value=>value?.length).length,dividers:dividers.length,
+      supportedJoints:dividers.filter(strip=>(strip.joint??0)>=6).length}};
 }
 
 /** Verify structural leading edges inside the located front plane before replacing the corresponding visual estimates. */
@@ -566,11 +593,12 @@ export async function refineOpenShelfPhoto(image:Buffer,guide:PhotoQuad,grid:Ope
     if(!first)return;
     // The guide only locates the item. Re-register the internal edges in the
     // photographed frame so a short or leaning guide cannot move a divider.
-    const lateralShift=Math.max(...first.quad.map(([x],i)=>Math.abs(x-guide[i][0])));
-    if(first.evidence.measuredSides||lateralShift>=90){
+    const cornerShift=Math.max(...first.quad.flatMap(([x,y],i)=>[Math.abs(x-guide[i][0]),Math.abs(y-guide[i][1])]));
+    if(first.evidence.measuredSides||cornerShift>=90){
       const registered=await measureShelfPlane(image,first.quad,grid,projectedEnds);
       if(registered&&(!first.evidence.measuredSides||registered.evidence.measuredSides)&&
-        registered.evidence.dividerRows>=first.evidence.dividerRows&&registered.evidence.dividers>=first.evidence.dividers)return registered;
+        registered.evidence.dividerRows>=first.evidence.dividerRows&&registered.evidence.dividers>=first.evidence.dividers&&
+        registered.evidence.supportedJoints>=first.evidence.supportedJoints)return registered;
     }
     return first;
   }

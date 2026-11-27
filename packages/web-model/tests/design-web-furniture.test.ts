@@ -79,10 +79,14 @@ describe('Рабочий вход конструктора', () => {
     const attached = await images();
     call.mockImplementation(async request => {
       expect(request.tools).toEqual([]);
-      expect(request.recovery?.reasoningEffort).toBe('low');
+      expect(request.recovery).toBeUndefined();
       expect(request.outputValidator?.operation).toBe('furniture_perceive_casework');
       expect(request.forceTool).toBeUndefined();
       expect(payloads(request).filter(part => part.type === 'image_url')).toHaveLength(1);
+      const envelope = JSON.parse(payloads(request)[0].text!);
+      expect(envelope.readDrawing).toEqual({ unitsLeftToRight: [{ widthMm: 640, heightMm: 780 }] });
+      expect(envelope.writtenRequirements).toEqual({ quantities: {}, visibleAccessories: [] });
+      expect(payloads(request)[0].text).not.toMatch(/EGGER|полк/u);
       const mapped = validated(example);
       expect(request.outputValidator?.validate(mapped)).toBe(true);
       return mapped;
@@ -95,6 +99,40 @@ describe('Рабочий вход конструктора', () => {
     expect(first.text).toMatch(/Проверено размеров и количеств/u);
     expect(call).toHaveBeenCalledTimes(1);
     expect(legacy).not.toHaveBeenCalled();
+  });
+
+  it('использует буквальные наружные количества и размерный профиль без назначения деталей корпусу', async () => {
+    const right = { ...view, widthMm: 620, bounds: { ...view.bounds, left: 130, right: 230 },
+      topBox: { heightMm: 180, bottomMm: 600 }, profile: { aspect: .8, steps: [{ from: 0, to: .65, height: 1 }, { from: .65, to: 1, height: .42 }] } };
+    const measured = { ...proof, views: [right, view], notes: [{ ...card, requirements: [...card.requirements,
+      'Две зеркальные двери. Один выдвижной ящик. Две откидные секции. Настенное зеркало. Вешалка на 5 крючков.'] }] };
+    collect.mockResolvedValue(measured);
+    call.mockImplementation(async request => {
+      const envelope = JSON.parse(payloads(request)[0].text!);
+      expect(envelope).toMatchObject({ independentFurnitureUnits: 2, readDrawing: { unitsLeftToRight: [
+        { widthMm: 640, heightMm: 780 }, { widthMm: 620, heightMm: 780, outlineSteps: [[0, .65, 1], [.65, 1, .42]], upperTierRatio: .231 },
+      ] }, writtenRequirements: { quantities: { mirrorDoors: 2, drawers: 1, flaps: 2, hooks: 5 } } });
+      expect(envelope.writtenRequirements.quantities).not.toHaveProperty('shelves');
+      expect(envelope.writtenRequirements).not.toHaveProperty('parentId');
+      expect((request.messages[0] as { content: string }).content).toContain('При расхождении верни видимое количество');
+      throw modelError('PROVIDER_AUTH', 'Остановка перед сборкой фикстуры');
+    });
+    await expect(designWebFurniture(turn('Собери шкаф по чертежу и фото.', await images()))).rejects.toMatchObject({ code: 'PROVIDER_AUTH' });
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('оставляет полный разбор при недочитанной карточке', async () => {
+    collect.mockResolvedValue({ ...proof, notes: [{ ...card, needsOriginal: true }] });
+    call.mockImplementation(async request => {
+      const envelope = JSON.parse(payloads(request)[0].text!);
+      expect(envelope).toHaveProperty('request');
+      expect(envelope).not.toHaveProperty('readDrawing');
+      expect(envelope).not.toHaveProperty('writtenRequirements');
+      expect(payloads(request).filter(part => part.type === 'image_url')).toHaveLength(3);
+      return validated({ ...example, sources: normalizedRoles });
+    });
+    await expect(designWebFurniture(turn('Собери шкаф по чертежу и фото.', await images()))).resolves.toMatchObject({ kind: 'propose' });
+    expect(call).toHaveBeenCalledTimes(1);
   });
 
   it('даёт одну адресную попытку исправить разметку JSON, сохраняя исходный запрос при повторе', async () => {
@@ -205,6 +243,7 @@ describe('Рабочий вход конструктора', () => {
       expect(request.modelId).toBe('opencode/mock-vision');
       expect(request.forceTool).toBe('furniture_perceive_casework');
       expect(payloads(request).filter(part => part.type === 'image_url')).toHaveLength(3);
+      expect(payloads(request)[0].text).not.toMatch(/readDrawing|writtenRequirements/u);
       return { role: 'assistant', tool_calls: [{ id: 'free-call', type: 'function', function: {
         name: 'furniture_perceive_casework', arguments: JSON.stringify({ ...example, sources: normalizedRoles }),
       } }] };

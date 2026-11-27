@@ -5,10 +5,10 @@ import { kitchenPhotoPlacementSchema, placeKitchenPhotoOverview } from './kitche
 import { applyKitchenFrontRequirement, requiredKitchenFront, signedLowerKitchenEnamel } from './kitchen-front-requirement.js';
 import { signedTallKitchenFrontStock, verifyTallKitchenFrontStock } from './kitchen-tall-front-stock.js';
 import { selectKitchenPullout, verifyKitchenCargo } from './kitchen-cargo.js';
-import { ordinaryDrawers, requiredDrawerCount, requiredPulloutColumnWidth, signedKitchenContents, signedShowcaseLighting } from './kitchen-requirements.js';
-import { installKitchenContents, reserveKitchenWaste } from './kitchen-contents.js';
+import { hasSpecifiedLowerShelves, ordinaryDrawers, requiredDrawerCount, requiredPulloutColumnWidth, signedKitchenContents, signedShowcaseLighting } from './kitchen-requirements.js';
+import { installKitchenContents, kitchenWastePlacements } from './kitchen-contents.js';
 import { resolveKitchenCornerMotions } from './kitchen-corner-motions.js';
-import { kitchenApplianceStackPlacements, placeKitchenCornerNiche, type KitchenStackPosition } from './kitchen-appliance-position.js';
+import { fitKitchenStackElevation, kitchenApplianceStackPlacements, placeKitchenCornerNiche, type KitchenStackPosition } from './kitchen-appliance-position.js';
 import { installKitchenIslandScreen } from './kitchen-island-screen.js';
 import { setKitchenIslandFace } from './kitchen-revision-fronts.js';
 import { kitchenSillChangeSchema, reviseKitchenSill } from './kitchen-revision-sill.js';
@@ -388,7 +388,7 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
   if(column)column.kind='pullout';
   const cargoRun=tallRows.find(row=>column&&row.modules.includes(column))?.runId;
   const lowerPlans=packet.layout.plans.filter(plan=>plan.kind==='lower');
-  const waste=reserveKitchenWaste(rows,lowerPlans,contents.bins,packet.layout.room?.estimated===true);
+  const wasteOptions={estimatedInterior:packet.layout.room?.estimated===true,preserveShelves:hasSpecifiedLowerShelves(brief,notes)};
   const span=(row:KitchenRun)=>row.modules.reduce((sum,module)=>sum+module.width,0);
   const resolveOverview=()=>{
     const byRun=new Map(rows.map(row=>[row.runId,row]));
@@ -404,6 +404,15 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
     const index=rows.findIndex(row=>row.runId===stackPosition.tallRunId);
     const upper=overview.plans.find(plan=>plan.kind==='upper'&&packet.layout.plans.some(source=>source.id===plan.id&&
       source.placement.type==='above'&&source.placement.aboveRun===stackPosition.tallRunId));
+    const signedApplianceHeight=/(?:духов|компактн|микроволн|свч)[^.\n;]{0,48}(?:от\s+пола|отметк|на\s+высоте|высотой)\p{L}*[^.\n;]{0,16}\d|(?:отметк|высот)\p{L}*\s+(?:монтажа\s+)?(?:духов|микроволн|свч)\p{L}*[^.\n;]{0,24}\d/iu.test(written) ||
+      notes.some(note=>note.role==='specification'&&note.measured.some(item=>/духов|микроволн|свч|компактн/iu.test(item.label)));
+    if(tall&&upper&&index>=0&&packet.layout.room?.estimated&&!signedApplianceHeight){
+      const corrected=fitKitchenStackElevation(rows[index],tall,upper,stackPosition.bottomBelowGlazing);
+      if(corrected!==rows[index]){
+        rows[index]=corrected;
+        overview.assumptions.push('Отметка пары приборов оценена по видимому низу духовки относительно верхней витрины. Монтажный размер уточняется.');
+      }
+    }
     const niche=stackPosition.niche&&tall&&lower&&upper&&index>=0&&
       placeKitchenCornerNiche(rows[index],tall,lower,upper,stackPosition.niche);
     if(stackPosition.niche&&!niche)invalid('У края пеналов не удалось сохранить свободную нишу под коротким верхним фасадом.');
@@ -448,7 +457,7 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
     !flat.some(section=>section.equipment?.kind==='coffee-machine'&&section.equipment.slideOut))
     invalid('Кофемашина по технической карточке должна стоять на выдвижной секции.');
   const signedLift=/подъ[её]мн\p{L}*\s+фасад/iu.test(written);
-  const assemble=(layout:KitchenRun[])=>{
+  const assemble=(layout:KitchenRun[],waste?:string)=>{
     let built=finishKitchenPhotoPlan(buildKitchenLayout(overview,layout,tallFrontStock),treatments);
     if(signedCoffee&&signedLift){
       const scene=compileScene(built.spec);
@@ -469,16 +478,31 @@ export function fitFastKitchenPacket(packet:Packet, brief:string, notes:SourceNo
   let checked:ReturnType<typeof assemble>|undefined;
   let obstacle:string|undefined;
   for(const candidate of candidates){
-    try{
-      const result=assemble(candidate);
-      if(!stackPosition||!result.scene.motionWarnings?.length){checked=result;break;}
-      obstacle??=result.scene.motionWarnings[0].message;
-    }catch(error){
-      if(!stackPosition||!(error instanceof Error)||!('code' in error)||error.code!=='MODEL_INVALID')throw error;
-      obstacle??=error.message;
+    for(const {rows:fitted,wasteId} of kitchenWastePlacements(candidate,lowerPlans,contents.bins,wasteOptions)){
+      try{
+        const result=assemble(fitted,wasteId);
+        const warnings=result.scene.motionWarnings??[];
+        if(wasteId&&warnings.length){
+          const ids=new Set(result.scene.solids?.filter(part=>part.role==='waste-bin').map(part=>part.id));
+          const motion=result.scene.motions?.find(move=>move.tracks.some(track=>track.partIds.some(id=>ids.has(id))));
+          const blocked=warnings.find(item=>item.motionId===motion?.id);
+          if(blocked){obstacle??=blocked.message;continue;}
+        }
+        if(!stackPosition||!warnings.length)checked=result;
+        else obstacle??=warnings[0].message;
+        break;
+      }catch(error){
+        if(!(error instanceof Error)||!('code' in error)||error.code!=='MODEL_INVALID')throw error;
+        obstacle??=error.message;
+        if(wasteId&&'kitchenConstraint' in error&&error.kitchenConstraint==='waste-clearance')continue;
+        if(!stackPosition)throw error;
+        break;
+      }
     }
+    if(checked)break;
   }
-  if(!checked)return invalid('В наблюдаемой позиции приборов не удалось сохранить свободные ходы примыкающих фасадов и выдвижных секций. '+(obstacle??''));
+  if(!checked)return invalid((stackPosition?'В наблюдаемой позиции приборов не удалось сохранить свободные ходы примыкающих фасадов и выдвижных секций. ':
+    'В проверенных нижних отсеках не удалось освободить ход выдвижного блока с вёдрами. ')+(obstacle??''));
   const {built,scene:finished,layout}=checked,motions=finished.motions??[];
   verifyTallKitchenFrontStock(built.spec,finished,tallFrontStock);
   const slides=motions.filter(motion=>motion.kind==='drawer')

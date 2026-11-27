@@ -10,7 +10,7 @@ import { compileScene } from '../src/scene.js';
 const imageSize = { width: 620, height: 760 };
 const box = (...points: [number, number, number, number]) => points.map((point, i) =>
   Math.round(1000 * point / (i % 2 ? imageSize.height : imageSize.width))) as typeof points;
-const drawing = (lit = false, staggered = false, upholstery = true, cropped = false, pocketReturn?: 'lining' | 'different') =>
+const drawing = (lit = false, staggered = false, upholstery = true, cropped = false, pocketReturn?: 'lining' | 'different', separateFacing = false) =>
   sharp(Buffer.from('<svg viewBox="0 0 620 760" width="620" height="760">' +
   '<path d="M0 0H620V760H0Z" fill="#dfd8ce"/><path d="M0 712H620V760H0Z" fill="#ada397"/>' +
   `<path d="M580 30H620V740H580Z" fill="#292622"/><path d="M${cropped?0:38} 25H399V676H${cropped?0:38}Z" fill="#aaa093"/>` +
@@ -24,6 +24,7 @@ const drawing = (lit = false, staggered = false, upholstery = true, cropped = fa
     '<stop stop-color="#deaf79"/><stop offset="1" stop-color="#79553e"/></linearGradient></defs>' +
     '<path d="M399 434H533V491H399Z" fill="url(#pocket)"/><path d="M399 491H533V496H399Z" fill="#cd9b6d"/>' +
     (pocketReturn === 'different' ? '<path d="M399 496H533V580H399Z" fill="#839098"/>' : '') : '') +
+  (separateFacing ? '<path d="M399 315H533V431H399Z" fill="#3d2e27"/>' : '') +
   '</svg>')).png().toBuffer();
 
 const labels = (distinctDoor = false) => fastPerceptionSchema.parse({ visualImage: 1,
@@ -169,6 +170,56 @@ describe('Наблюдаемая передняя плоскость шкафа 
     for (const [image, request] of [[different, brief], [matching, brief + ' Отдельная панель под карманом.']] as const) {
       const guarded = await refineFacadeLayout(original, image, [], [], request);
       expect(guarded.blocks[0].faces.some(face => face.kind === 'fixed' && face.basis === 'Панель под проёмом')).toBe(true);
+    }
+  });
+
+  it('привязывает оба ряда к одной облицовке, когда её участки ошибочно записаны отдельными фасадами',async()=>{
+    const input=labels(),[body]=input.blocks;
+    body.faces.splice(2,3,
+      {kind:'open',bbox:box(401,490,537,619),openingCell:true},
+      {kind:'fixed',bbox:box(401,315,537,432)},
+      {kind:'open',bbox:box(401,432,537,490),openingCell:true},
+      {kind:'fixed',bbox:box(401,46,537,315)});
+    body.dimensions={widthMm:1830,heightMm:2400,depthMm:510};
+    const upper=input.accessories.find(item=>item.kind==='hooks')!;
+    Object.assign(upper,{id:'a19',count:3,parentId:'p06',bbox:box(418,169,494,198)});
+    input.accessories.unshift({id:'a02',kind:'hooks',parentId:'p06',count:2,bbox:box(437,252,483,282)});
+    input.accessories.push({id:'p06',kind:'panel',parentId:body.id,bbox:box(403,47,535,431)},
+      {id:'l18',kind:'light',parentId:body.id,bbox:box(401,430,534,440)},
+      {id:'s21',kind:'shelf',parentId:body.id,bbox:box(401,490,534,499)});
+    const before=structuredClone(input);
+    const brief='Шкаф 1830 × 2400 × 510 мм. Открытая часть — шпон дуба. Ящики — 1 шт BOYARD СТАРТ. LED 3000 К. Крючков 5 шт.';
+    const photo=await drawing(false,true,true,false,'lining');
+    const layout=await refineFacadeLayout(input,photo,[],[],brief);
+    expect(input).toEqual(before);
+    expect(layout.blocks[0].dimensions).toEqual(body.dimensions);
+    expect(layout.blocks[0].faces.map(face=>face.kind)).toEqual(['door','door','open','drawer']);
+    const rows=layout.accessories.filter(item=>item.kind==='hooks').sort((a,b)=>a.bbox[1]-b.bbox[1]);
+    expect(rows.map(row=>[row.count,row.parentId])).toEqual([[3,body.id],[2,body.id]]);
+    const spec=compileFastCasework({layout,brief}).spec, scene=compileScene(spec);
+    expect(scene.bounds.max.map((maximum,i)=>maximum-scene.bounds.min[i])).toEqual([1830,2400,510]);
+    expect(scene.motions?.map(motion=>motion.kind).sort()).toEqual(['door','door','drawer']);
+    const hooks=scene.solids!.filter(part=>part.name.startsWith('Крючок '));
+    const cover=scene.panels.filter(part=>part.name==='Передняя стенка кармана');
+    expect(hooks).toHaveLength(5);
+    expect(hooks.every(hook=>cover.some(panel=>hook.moduleId===body.id&&Math.abs(hook.max[2]-panel.min[2])<.01&&
+      hook.min[0]>=panel.min[0]&&hook.max[0]<=panel.max[0]&&hook.min[1]>=panel.min[1]&&hook.max[1]<=panel.max[1]))).toBe(true);
+    expect(scene.panels.some(part=>part.name==='Планка вешалки'||part.name==='Настенная панель')).toBe(false);
+
+    const obscured=await drawing(false,false,true,false,'lining');
+    const split=await drawing(false,true,true,false,'lining',true);
+    const separate=structuredClone(input);
+    const wall={id:'p07',kind:'panel' as const,parentId:body.id,bbox:box(566,91,610,312)};
+    const external={id:'a22',kind:'hooks' as const,parentId:wall.id,bbox:box(572,136,601,157),count:1};
+    separate.accessories.push(wall,external);
+    const withWall=await refineFacadeLayout(separate,photo,[],[],brief.replace('Крючков 5 шт.',''));
+    expect(withWall.blocks[0].photoFrontAspect).toBeDefined();
+    expect(withWall.accessories.find(part=>part.id===external.id)).toEqual(external);
+    expect(withWall.accessories.find(part=>part.id===wall.id)).toEqual(wall);
+    for(const [view,request] of [[obscured,brief],[split,brief],[photo,brief+' Отдельная глухая панель над карманом.']] as const){
+      const preserved=await refineFacadeLayout(input,view,[],[],request);
+      expect(preserved.blocks[0].faces.filter(face=>face.kind==='fixed')).toHaveLength(2);
+      expect(preserved.accessories.filter(part=>part.kind==='hooks')).toEqual(input.accessories.filter(part=>part.kind==='hooks'));
     }
   });
 

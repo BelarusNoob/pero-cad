@@ -113,7 +113,7 @@ export async function readOpenShelfStructure(input:WebTurnInput,layout:FastPerce
   ctx.report?.({stage:'detail',title:'Различаю полки и вертикальные стойки открытых ячеек'});
   const messages=[{role:'system',content:system},{role:'user',content:[{type:'text',text:input.text}, imageContent(image),
       ...(crop?[{type:'text',text:'Увеличенная лицевая область из того же кадра.'},{type:'image_url',image_url:{url:'data:image/png;base64,'+crop.toString('base64')}}]:[])]}],
-    request=(retry:boolean)=>ctx.call({session:ctx.session,deadline:ctx.deadline,tools:[],jsonObject:true,recovery:{reasoningEffort:'low'},
+    request=(retry:boolean)=>ctx.call({session:ctx.session,deadline:ctx.deadline,tools:[],jsonObject:true,
       messages:retry?[...messages,{role:'user',content:'Уточни только количество настоящих ячеек и высоту каждого ряда сверху вниз: {"rows":[{"cells":ЧИСЛО,"lower":ОТМЕТКА}]} . Отметки увеличиваются до 1000; последний ряд заканчивается на 1000. Остальные сведения можешь пропустить.'}]:messages,
       outputValidator:{operation:'furniture_read_open_shelves',validate:m=>!!readShelfRows(m)}},'detail','split');
   let answer:ProviderMessage;
@@ -164,7 +164,7 @@ export async function designNamedOpenShelf(input:WebTurnInput,sources:FastSource
     }catch{return;}
   };
   ctx.report?.({stage:'reference',title:'Определяю лицевую плоскость стеллажа и тип его секций'});
-  const locate=(repair:boolean)=>ctx.call({session:ctx.session,deadline:ctx.deadline,tools:[],jsonObject:true,recovery:{reasoningEffort:'low'},
+  const locate=(repair:boolean)=>ctx.call({session:ctx.session,deadline:ctx.deadline,tools:[],jsonObject:true,
     messages:[{role:'system',content:'Найди именно заказанное изделие. Верни единственный компактный JSON с четырьмя корневыми полями kind, quad, coordinateSpace, back. kind="open" для открытого стеллажа, "mixed" если есть реальные дверцы/выдвижные ящики, "other" для другого изделия. Книги и коробки в ячейках являются содержимым. quad — четыре пары [x,y] передних углов корпуса, сверху слева по часовой стрелке. Включи ноги или цоколь до пола, исключи крышку в глубину и задние углы. Укажи coordinateSpace="pixels" для исходной сетки. back="through" только если сквозь заднюю сторону явно видны элементы комнаты, "panel" при видимой задней стенке, иначе "unclear".'+
       (repair?' Сверь только четыре передних угла. Для kind="open" quad обязателен в корне.':'')},
       {role:'user',content:[{type:'text',text:input.text+'\nИсходная сетка фото: '+size.width+' × '+size.height+' пикселей.'},imageContent(pic)]}],

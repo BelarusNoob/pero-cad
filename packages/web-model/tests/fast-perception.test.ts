@@ -40,7 +40,8 @@ describe('единая быстрая разметка для детермини
     expect(call).toHaveBeenCalledTimes(1);
     const [request, stage, recovery] = call.mock.calls[0] as unknown as [ModelCall, string, string];
     expect(request).toMatchObject({ session, deadline, forceTool: 'furniture_perceive_casework',
-      recovery: { reasoningEffort: 'low' }, retryConnection: false });
+      retryConnection: false });
+    expect(request.recovery).toBeUndefined();
     expect(request.tools).toHaveLength(1);
     expect(stage).toBe('reference');
     expect(recovery).toBe('split');
@@ -107,6 +108,21 @@ describe('единая быстрая разметка для детермини
       return 'data:' + image.mimeType + ';base64,' + image.data;
     }));
     expect(JSON.stringify(request.messages)).not.toMatch(/internal-card-values|Полное JSON-описание|"\$schema"/u);
+  });
+
+  it.each(['tool', 'missing-unit'] as const)('не переносит факты всей группы на другой контракт чтения (%s)', branch => {
+    const knownSources = [
+      { image: 1, role: 'drawing' }, { image: 2, role: 'appearance' }, { image: 3, role: 'specification' },
+    ] as const;
+    const request = fastPerceptionCall(input, { session: 'measured-review', deadline: Infinity }, {
+      purpose: 'appearance-only', knownSources, imageSizes, requestFormat: 'json',
+      responseFormat: branch === 'tool' ? 'tool' : 'json', knownUnitCount: branch === 'missing-unit' ? 1 : 2,
+      measuredAppearance: { units: [{ widthMm: 640, heightMm: 780 }, { widthMm: 720, heightMm: 920 }],
+        quantities: { mirrorDoors: 2 }, visibleAccessories: [] },
+    });
+    expect(JSON.parse(userParts(request)[0].text!)).not.toHaveProperty('readDrawing');
+    expect((request.messages[0] as { content: string }).content).not.toContain('writtenRequirements');
+    expect(userParts(request).filter(part => part.type === 'image_url')).toHaveLength(1);
   });
 
   it('сокращённый режим проверяет внешний холст, ожидаемые блоки и полноту подтверждённых источников', () => {

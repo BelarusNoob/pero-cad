@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { kitchenApplianceStackPlacements, placeKitchenCornerNiche } from '../src/kitchen-appliance-position.js';
+import { fitKitchenStackElevation, kitchenApplianceStackPlacements, placeKitchenCornerNiche } from '../src/kitchen-appliance-position.js';
 import { kitchenRunSchema, type KitchenOverview } from '../src/kitchen-layout.js';
 
 const run=kitchenRunSchema.parse({runId:'tall-bank',modules:[
@@ -70,4 +70,21 @@ it('сохраняет ширины заданной техники и карг�
   const result=candidates.find(row=>row.modules.map(m=>m.id).join(',')==='niche,coffee,pair,cargo');
   expect(result?.modules.map(m=>m.width)).toEqual([460,980,640,370]);
   expect(result?.modules[2].zones).toEqual(full.modules[2].zones);
+});
+
+it('восстанавливает эскизную высоту пары по общему верхнему датуму и сохраняет остальные корпуса',()=>{
+  const candidate=structuredClone(run), cabinet=candidate.modules[1];
+  cabinet.zones!.push({id:'below',name:'Отсек под техникой',kind:'doors',height:1040,doors:1});
+  const glaze:KitchenOverview['plans'][number]={id:'display',name:'Витрина',kind:'upper',purpose:'Верхняя витрина',
+    origin:[0,2250,2200],yaw:0,height:460,depth:340};
+  const registered=fitKitchenStackElevation(candidate,tall,glaze,2.7);
+  const shapes=registered.modules[1].zones!;
+  expect(shapes.map(zone=>zone.id)).toEqual(['below','oven','compact','case-above']);
+  expect(shapes.map(zone=>zone.height)).toEqual([990,580,530,150]);
+  expect(shapes[1].equipment).toEqual(cabinet.zones![0].equipment);
+  expect(shapes.reduce((height,zone)=>height+zone.height,0)).toBe(2250);
+  expect(registered.modules.filter(module=>module.id!=='pair')).toEqual(candidate.modules.filter(module=>module.id!=='pair'));
+  expect(fitKitchenStackElevation(candidate,tall,glaze,.8)).toBe(candidate);
+  cabinet.zones![2].equipment={kind:'coffee-machine',slideOut:true};
+  expect(fitKitchenStackElevation(candidate,tall,glaze,2.7)).toBe(candidate);
 });
