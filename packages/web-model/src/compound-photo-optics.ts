@@ -13,7 +13,7 @@ import { compoundAnchorAxis, compoundPhotoAnchors, compoundPlaneEdge, literalCas
 import { registerCompoundPhoto } from './compound-photo-raster.js';
 import { placeCompoundPhotoGroups } from './compound-photo-group-placement.js';
 import type { CompoundPhotoCalibration } from './compound-photo-evidence.js';
-import { readVisibleMetalEnd, refineWrittenWoodPanel, type WrittenPhotoDatums } from './compound-photo-datums.js';
+import { readVisibleMetalEnd, readWoodenReturnFront, refineWrittenWoodPanel, type WrittenPhotoDatums } from './compound-photo-datums.js';
 import { fitLevelVanishing } from './compound-photo-vanishing.js';
 import { explicitEnvelope } from './dimensions.js';
 import { referenceMeasurementClauses } from './reference-measurements.js';
@@ -733,10 +733,15 @@ async function authoredReturnDesk(observation: CompoundPhotoPerception, options:
   const base=nodes.find(node=>node.kind==='support'&&groundsOf(relations).some(ground=>ground.nodeId===node.id)&&
     contacts.some(link=>link.lowerId===node.id&&link.upperId===cabinet.id));
   const legs=nodes.filter(node=>node.kind==='support'&&node.profile&&contacts.some(link=>link.lowerId===node.id&&link.upperId===desk.id));
-  const rail=nodes.find(node=>node.kind==='support'&&!node.profile&&!node.cylinder&&node.id!==base?.id&&
-    contacts.some(link=>link.lowerId===node.id&&link.upperId===desk.id));
-  if (tops.length!==1 || !base || !rail || !legs.length || legs.length>2 || nodes.length!==5+legs.length) return;
-  const lid=tops[0], visible=await readVisibleMetalEnd(bytes,size,desk).catch(()=>undefined);
+  if (tops.length!==1 || !base || !legs.length || legs.length>2) return;
+  const lid=tops[0];
+  const linked=(source:string,target:string)=>contacts.some(link=>
+    link.lowerId===source&&link.upperId===target || link.lowerId===target&&link.upperId===source);
+  const plain=nodes.filter(node=>node.kind==='support'&&!node.profile&&!node.cylinder&&node.id!==base.id&&linked(node.id,desk.id));
+  const terminals=plain.filter(node=>linked(node.id,lid.id));
+  const rails=plain.filter(node=>!linked(node.id,lid.id));
+  if (terminals.length>1||rails.length!==1||nodes.length!==5+legs.length+terminals.length) return;
+  const rail=rails[0], terminal=terminals[0], visible=await readVisibleMetalEnd(bytes,size,desk).catch(()=>undefined);
   if (!visible?.topQuad) return;
   const observedDesk: CompoundPhotoNode = {...desk,planes:[{face:'top',quad:visible.topQuad}]};
   const cameraRead = {...observation,assembly:{...observation.assembly,nodes:nodes.map(node=>node.id===desk.id?observedDesk:node)}};
@@ -777,34 +782,54 @@ async function authoredReturnDesk(observation: CompoundPhotoPerception, options:
   const caseX = metric(left?max[0]-cabDepth:min[0]);
   const frontX = -photoDot(camera.axes[0],camera.origin)<=caseX+cabDepth/2;
   const baseRim = (face:typeof fronts) => middle([Math.abs(face.quad[3][1]-face.quad[0][1]),Math.abs(face.quad[2][1]-face.quad[1][1])]);
-  const baseHeight = Math.min(73,Math.max(25,Math.round(cabHeight*baseRim(footFace)/(baseRim(fronts)+baseRim(footFace))/5)*5));
-  const coverThickness=6, caseHeight=cabHeight-baseHeight-coverThickness;
-  const nativeCase = lowerRectifiedPhotoCasework(cabinet,{x:metric(frontX?caseX:caseX+cabDepth),y:baseHeight,
-    z:metric(frontX?caseZ+cabWidth:caseZ),width:cabWidth,height:caseHeight,depth:cabDepth,yaw:frontX?90:270},frontX);
+  const footHeight = (field: typeof fronts) => Math.min(73,Math.max(25,Math.round(cabHeight*baseRim(footFace)/(baseRim(field)+baseRim(footFace))/5)*5));
+  const coverThickness=6;
+  const buildCase=(node:CompoundPhotoNode,baseHeight:number)=>lowerRectifiedPhotoCasework(node,{x:metric(frontX?caseX:caseX+cabDepth),y:baseHeight,
+    z:metric(frontX?caseZ+cabWidth:caseZ),width:cabWidth,height:cabHeight-baseHeight-coverThickness,depth:cabDepth,yaw:frontX?90:270},frontX);
+  let caseSource=cabinet, baseHeight=footHeight(fronts), nativeCase=buildCase(caseSource,baseHeight);
+  if (!nativeCase) {
+    const observed=await readWoodenReturnFront(bytes,size,cabinet).catch(()=>undefined);
+    const front=observed&&byFace(observed,'front');
+    if (observed&&front) {
+      caseSource=observed;
+      baseHeight=footHeight(front);
+      nativeCase=buildCase(caseSource,baseHeight);
+    }
+  }
   if(!nativeCase)return;
   const cap: BuildNode = {id:lid.id,name:lid.name,kind:'panel',...nodeAppearance(lid),panel:{x:caseX,y:cabHeight-coverThickness,z:caseZ,
     plane:'xz',uSize:cabDepth,vSize:cabWidth,thickness:coverThickness,role:'countertop',materialId:'front-glass-graphite-6'}};
   const baseParts: BuildNode[] = ['','-other'].map((suffix,i)=>({id:base.id+suffix,name:base.name,kind:'solid',...nodeAppearance(base),solid:{
     x:metric(caseX+stock*.32),y:0,z:metric(i?caseZ+cabWidth-stock*1.45:caseZ+stock*.45),materialId:'metal-aluminum-graphite',role:'support',
     geometry:{kind:'extrusion',height:stock,contours:[rectangle(cabDepth-stock*.64,baseHeight)]}}}));
-  const railStart=metric(left?frameX+stock:caseX+cabDepth-stock*.6);
-  const railStop=metric(left?caseX+stock*.6:frameX);
   const railZ=metric(Math.max(Math.max(min[2],caseZ)+2,Math.min((min[2]+max[2])/2,Math.min(max[2],caseZ+cabWidth)-stock-2)));
+  const terminalFace=terminal&&byFace(terminal,'front');
+  if (terminal && !terminalFace) return;
+  const tipSpan = terminalFace ? Math.max(20,Math.min(stock*2.2,Math.round(length*
+    Math.abs(terminalFace.quad[1][0]-terminalFace.quad[0][0])/Math.abs(edge[1][0]-edge[0][0])/5)*5)) : 0;
+  const tipX = metric(left?caseX+stock*.16:caseX+cabDepth-stock*.16-tipSpan);
+  const railStart=metric(left?frameX+stock:terminal?tipX+tipSpan:caseX+cabDepth-stock*.6);
+  const railStop=metric(left?terminal?tipX:caseX+stock*.6:frameX);
   if(railStop<=railStart||yTop<=cabHeight||railZ+stock>=max[2])return;
   const beam:BuildNode = {id:rail.id,name:rail.name,kind:'solid',...nodeAppearance(rail),solid:{x:railStart,y:cabHeight,z:railZ,
     materialId:'metal-aluminum-graphite',role:'support',geometry:{kind:'extrusion',height:stock,contours:[rectangle(railStop-railStart,yTop-cabHeight)]}}};
+  const endPiece:BuildNode|undefined = terminal ? {id:terminal.id,name:terminal.name,kind:'solid',...nodeAppearance(terminal),solid:{x:tipX,
+    y:cabHeight,z:railZ,materialId:'metal-aluminum-graphite',role:'support',
+    geometry:{kind:'extrusion',height:stock,contours:[rectangle(tipSpan,yTop-cabHeight)]}}} : undefined;
   const attach=(lowerId:string,upperId:string)=>({kind:'contact' as const,lowerId,upperId,axis:'y' as const});
-  const graph=[{kind:'ground' as const,nodeId:sill.id},...baseParts.map(part=>({kind:'ground' as const,nodeId:part.id})),
-    ...baseParts.map(part=>attach(part.id,nativeCase.id)),attach(nativeCase.id,cap.id),attach(cap.id,beam.id),attach(beam.id,desk.id),
+  const graph:NonNullable<CompoundAssemblyInput['relations']>=[{kind:'ground' as const,nodeId:sill.id},...baseParts.map(part=>({kind:'ground' as const,nodeId:part.id})),
+    ...baseParts.map(part=>attach(part.id,nativeCase.id)),attach(nativeCase.id,cap.id),attach(cap.id,endPiece?.id??beam.id),attach(beam.id,desk.id),
     ...posts.flatMap(post=>[attach(sill.id,post.id),attach(post.id,head.id)]),attach(head.id,desk.id)];
+  if (endPiece) graph.push(attach(endPiece.id,desk.id),{kind:'contact',axis:'x',
+    lowerId:left?beam.id:endPiece.id,upperId:left?endPiece.id:beam.id});
   const sourceDatum = middle([signed.from[2],signed.to[2]]), segmentIndex = Math.abs(sourceDatum-min[2]) < Math.abs(sourceDatum-max[2]) ? 0 : 2;
   const assumptions = ['Вертикальные отметки стола и тумбы заданы заказчиком. Сечение рамки, опоры тумбы и сопряжение рейки оценены по исходному виду.'];
-  const input: CompoundAssemblyInput={name:observation.subject.slice(0,140),nodes:[slab.native,sill,...posts,head,beam,nativeCase,cap,...baseParts],relations:graph,
+  const input: CompoundAssemblyInput={name:observation.subject.slice(0,140),nodes:[slab.native,sill,...posts,head,beam,...(endPiece?[endPiece]:[]),nativeCase,cap,...baseParts],relations:graph,
     anchor:{nodeId:desk.id,segmentIndex,lengthMm:length},assumptions};
-  const sourceOwners = [observedDesk,member,rail,cabinet,lid,base];
+  const sourceOwners = [observedDesk,member,rail,caseSource,lid,base,...(terminal?[terminal]:[])];
   const regions = sourceOwners.map(node=>({ nodeId:node.id,kind:node.kind,
     loops:node.planes.filter(plane=>!plane.hidden?.length).map(plane=>[...plane.quad]),facadeKinds:node.facades?.map(facade=>facade.kind),
-    groundPoints:groundsOf(relations).find(ground=>ground.nodeId===node.id)?.points }));
+    groundPoints:node.id===terminal?.id?undefined:groundsOf(relations).find(ground=>ground.nodeId===node.id)?.points }));
   const from=edge[0],to=edge[1];
   const panelDimensions: CompoundPanelDimension[] = desktops.flatMap(item=>item.axis==='height'?[]:[{...item,axis:item.axis}]);
   const evidence={image,imageSize:size,camera:compoundCameraMatrix(shiftCompoundCamera(camera,floorY)),regions,anchor:{...primary,from,to},

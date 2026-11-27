@@ -29,6 +29,108 @@ function corner(points: Point[]) {
   return { x, left: best.left, right: best.right };
 }
 
+function median(values: number[]) {
+  return [...values].sort((a,b)=>a-b)[Math.floor(values.length/2)];
+}
+
+function robustStroke(points: Point[]) {
+  let inliers=points;
+  for (let pass=0;pass<3;pass++) {
+    if (inliers.length<12) return;
+    const line=fit(inliers), tolerance=Math.max(2,median(inliers.map(([x,y])=>Math.abs(y-line.at(x))))*3);
+    inliers=inliers.filter(([x,y])=>Math.abs(y-line.at(x))<=tolerance);
+  }
+  if (inliers.length < points.length*.68) return;
+  return fit(inliers);
+}
+
+/** Read a flat drawer bank between two louvered fields when the supplied front and its fields disagree. */
+export async function readWoodenReturnFront(bytes: Buffer, size: FastImageSize, node: CompoundPhotoNode) {
+  const face=node.planes.find(plane=>plane.face==='front'), fields=node.facades??[];
+  const drawers=fields.filter(field=>field.kind==='drawer'), doors=fields.filter(field=>field.kind==='door');
+  if(!face||node.finish.kind!=='wood'||drawers.length<2||doors.length!==2||fields.length!==drawers.length+doors.length) return;
+  const {data,info}=await sharp(bytes,{limitInputPixels:40_000_000}).rotate().resize({width:1280,height:1280,fit:'inside',withoutEnlargement:true})
+    .flatten({background:'white'}).toColourspace('srgb').removeAlpha().raw().toBuffer({resolveWithObject:true});
+  const scale:Point=[info.width/size.width,info.height/size.height];
+  const native=([x,y]:Point):Point=>[x/scale[0],y/scale[1]];
+  const inset=(x:number,y:number)=>(Math.round(y)*info.width+Math.round(x))*3;
+  const wood=(x:number,y:number)=>{
+    const at=inset(x,y);
+    return data[at]>=44&&data[at]-data[at+2]>=13&&data[at]-data[at+1]>=5;
+  };
+  const luma=(x:number,y:number)=>{
+    const at=inset(x,y);
+    return (data[at]+2*data[at+1]+data[at+2])/4;
+  };
+  const left=(face.quad[0][0]+face.quad[3][0])/2*scale[0], right=(face.quad[1][0]+face.quad[2][0])/2*scale[0];
+  const span=right-left;
+  if(span<info.width*.27)return;
+  const low=Math.max(8,Math.round(Math.min(...face.quad.map(p=>p[1]*scale[1]))-span*.26));
+  const high=Math.min(info.height-9,Math.round(Math.max(...face.quad.map(p=>p[1]*scale[1]))+span*.21));
+  const top:Point[]=[],bottom:Point[]=[];
+  for(let x=Math.ceil(left+span*.027);x<right-span*.026;x+=2){
+    const known=[];
+    for(let y=low;y<=high;y++) if(wood(x,y))known.push(y);
+    const first=known[0], last=known.at(-1);
+    if(first===undefined||last===undefined||last-first<span*.20||known.length < (last-first)*.43)continue;
+    bottom.push([x,last]);
+    if(x>=left+span*.32)top.push([x,first]);
+  }
+  if(top.length<span*.21||bottom.length<span*.32) return;
+  const roof=robustStroke(top), base=robustStroke(bottom);
+  if(!roof||!base || base.at(left)-roof.at(left)<span*.20 || base.at(right)-roof.at(right)<span*.22) return;
+  const thickness=(x:number)=>base.at(x)-roof.at(x);
+  const colorFraction=(x:number)=>{
+    const a=Math.ceil(roof.at(x)+thickness(x)*.19),b=Math.floor(base.at(x)-thickness(x)*.09);
+    let matches=0;
+    for(let y=a;y<=b;y++)if(wood(x,y))matches++;
+    return matches/(b-a+1);
+  };
+  const slots:number[][]=[];
+  let active:number[]=[];
+  for(let x=Math.ceil(left+span*.10);x<right-span*.09;x++){
+    if(colorFraction(x)>=.90) active.push(x);
+    else if(active.length){slots.push(active);active=[];}
+  }
+  if(active.length)slots.push(active);
+  const deskDrawerX=median(drawers.flatMap(field=>field.quad.map(p=>p[0]*scale[0])));
+  const slot=slots.filter(run=>run.length>=span*.24&&run.length<=span*.67&&
+      run[0]>left+span*.11&&run.at(-1)!<right-span*.105)
+    .sort((a,b)=>Math.abs(median(a)-deskDrawerX)-Math.abs(median(b)-deskDrawerX))[0];
+  if(!slot)return;
+  const [drawerLeft,drawerRight]=[slot[0]-.5,slot.at(-1)!+.5];
+  const opaqueSides=[[left,drawerLeft],[drawerRight,right]];
+  if(opaqueSides.some(([a,b])=>median(Array.from({length:13},(_,i)=>colorFraction(Math.round(a+(b-a)*(.24+i*.48/12)))))>.84))return;
+  const lines:{level:number;score:number}[]=[];
+  for(let y=28;y<=337;y++){
+    const level=y/385;
+    const strength=Array.from({length:31},(_,i)=>{
+      const x=drawerLeft+(drawerRight-drawerLeft)*(.08+i*.83/30), v=roof.at(x)+thickness(x)*level;
+      return (luma(x,v-4)+luma(x,v+4))/2-Math.min(luma(x,v-1),luma(x,v),luma(x,v+1));
+    });
+    const coverage=strength.filter(value=>value>=4.5).length/strength.length, score=median(strength);
+    if (coverage>=.66 && score>=6)lines.push({level,score:score*coverage});
+  }
+  const dividers:number[]=[];
+  for(const line of lines.sort((a,b)=>b.score-a.score)) {
+    if(dividers.every(level=>Math.abs(level-line.level)>.52/drawers.length))dividers.push(line.level);
+    if(dividers.length===drawers.length-1)break;
+  }
+  if(dividers.length!==drawers.length-1)return;
+  const levels=[0,...dividers.sort((a,b)=>a-b),1];
+  const polygon=(x0:number,x1:number,t0:number,t1:number)=>{
+    const at=(x:number,t:number)=>native([x,roof.at(x)+thickness(x)*t]);
+    return [at(x0,t0),at(x1,t0),at(x1,t1),at(x0,t1)] as [Point,Point,Point,Point];
+  };
+  const order=(field:typeof fields[number],axis:0|1)=>median(field.quad.map(p=>p[axis]));
+  const orderedDoors=[...doors].sort((a,b)=>order(a,0)-order(b,0)),orderedDrawers=[...drawers].sort((a,b)=>order(a,1)-order(b,1));
+  return {...node,planes:node.planes.map(plane=>plane===face?{...plane,quad:polygon(left,right,0,1)}:plane),facades:[
+    {...orderedDoors[0],quad:polygon(left,drawerLeft,0,1)},
+    ...orderedDrawers.map((field,i)=>({...field,quad:polygon(drawerLeft,drawerRight,levels[i],levels[i+1])})),
+    {...orderedDoors[1],quad:polygon(drawerRight,right,0,1)},
+  ]};
+}
+
 function readWoodRim(raster: View, node: CompoundPhotoNode) {
   const plane = node.planes.find(plane => plane.face === 'top');
   if (!plane) return;
@@ -221,7 +323,8 @@ export async function readVisibleMetalEnd(bytes: Buffer, size: FastImageSize, sl
   const y0=Math.max(4,Math.round(topMin-plate*.26)), y1=Math.min(height-3,Math.round(b+stock*1.8));
   const runs: Point[][]=[];
   let run:Point[]=[];
-  for(let x=Math.max(3,Math.floor(min-plate*.12));x<=Math.min(width-4,Math.ceil(max+plate*.07));x+=2){
+  const scanLeft=Math.max(3,Math.floor(min-plate*.12)), scanRight=Math.min(width-4,Math.ceil(max+plate*.43));
+  for(let x=scanLeft;x<=scanRight;x+=2){
     let y=y0;
     while(y<y1&&!(at(x,y)<164&&at(x,y+1)<164))y++;
     if(y>=y1)continue;
@@ -231,7 +334,7 @@ export async function readVisibleMetalEnd(bytes: Buffer, size: FastImageSize, sl
   }
   runs.push(run);
   const roof=runs.sort((p,q)=>q.length-p.length)[0];
-  if(roof.length<plate*.38)return result;
+  if(roof.length<plate*.38 || roof[0][0]<=scanLeft+1 || roof.at(-1)![0]>=scanRight-2)return result;
   const roofCorner=corner(roof);
   if(!roofCorner)return result;
   const rim:Point[]=[];
