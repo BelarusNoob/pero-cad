@@ -5,13 +5,21 @@ import { commandMatchesReceiptSchema } from './provider-receipt.js';
 import { checkpointKey, hasTurnCheckpoints, readTurnCheckpoint, saveTurnCheckpoint } from './validated-step-cache.js';
 
 const observation = z.record(z.unknown());
+const requestBindings = new WeakMap<ModelCall, string>();
+
+/** Some compact observations use trusted inputs that do not travel in the provider request. */
+export function bindObservationCheckpoint(request: ModelCall, sourceIdentity: string) {
+  requestBindings.set(request, sourceIdentity);
+}
 
 /** Only the validated domain object survives a process restart. Transport and model reasoning stay ephemeral. */
 export function observationCheckpoint(request: ModelCall, stage: string, modelId?: string) {
   const operation = request.outputValidator?.operation ?? request.forceTool;
   if (!hasTurnCheckpoints() || !operation || (stage !== 'reference' && stage !== 'detail')) return;
   const tool = request.tools.find(item => (item as {function?: {name?: string}})?.function?.name === operation);
-  const key = checkpointKey(operation, stage, modelId, request.messages, request.tools, !!request.outputValidator);
+  const binding = requestBindings.get(request);
+  const key = checkpointKey(operation, stage, modelId, request.messages, request.tools, !!request.outputValidator,
+    ...(binding !== undefined ? [binding] : []));
 
   function message(value: unknown): ProviderMessage {
     const encoded = JSON.stringify(value);

@@ -7,6 +7,7 @@ import { addMeasuredSlotGuide, measuredSlotObservationRequest, measuredSlotObser
   type MeasuredSlotDispute, type MeasuredSlotRegistration } from '../src/measured-slot-observation.js';
 import type { WebTurnInput } from '../src/planner.js';
 import { withProviderReceipts, type ProviderCallReceipt } from '../src/provider-receipt.js';
+import { readMeasuredShelfSpecification } from '../src/measured-shelf-specification.js';
 
 const size = { width: 850, height: 520 };
 const context = { session: 'registered-slots-unit', deadline: Infinity };
@@ -70,8 +71,12 @@ describe('Чтение отделки в зарегистрированных ф
     expect(attached).toEqual({ type: 'image_url', image_url: { url: 'data:image/jpeg;base64,' + original } });
     expect(JSON.parse(description.text)).toEqual({ image: 2, pixels: size, signed: { mirrorDoors: 2, wallMirrors: 1, closedLow: 3 }, units: [
       { unit: 1, frame: [450,80,720,430], slots: [[1,'main',450,80,565,416], [2,'low',565,330,628,416],
-        [3,'low',628,357,720,416], [4,'low',628,305,720,357]] },
-      { unit: 2, frame: [60,100,240,430], slots: [[5,'main',60,100,150,416], [6,'main',150,100,240,416]] },
+        [3,'low',628,357,720,416], [4,'low',628,305,720,357]], builtHorizontals: [
+        {kind:'roof',spanMm:[0,1400],levelMm:2000}, {kind:'base',spanMm:[0,1400],levelMm:80,edgePx:[450,416,720]},
+      ] },
+      { unit: 2, frame: [60,100,240,430], slots: [[5,'main',60,100,150,416], [6,'main',150,100,240,416]], builtHorizontals: [
+        {kind:'roof',spanMm:[0,1000],levelMm:2000,edgePx:[60,100,240]}, {kind:'base',spanMm:[0,1000],levelMm:80,edgePx:[60,416,240]},
+      ] },
     ] });
     const raw = reply(reading());
     expect(request.outputValidator?.validate(raw)).toBe(true);
@@ -83,6 +88,75 @@ describe('Чтение отделки в зарегистрированных ф
       { unit: 'u2', frame: [60,100,240,430], roles: [{ slots: ['c1m','c2m'], kind: 'mirror' }],
         pulls: [{ slot: 'c1m', kind: 'edge', bbox: [146,270,149,345], sameFinish: true }] },
     ], accessories: [{ unit: 'u1', kind: 'mirror', bbox: [584,127,655,254] }, { unit: 'u1', kind: 'hooks', bbox: [575,270,650,284] }] });
+  });
+
+  it('добавляет данные подписанной полки и зарегистрированных горизонталей без изменения ответа модели', () => {
+    const { plan, registration } = fixture();
+    const left = plan.units[0].view, right = plan.units[1].view;
+    plan.separateShelves = { count:2, sizesMm:[[680,240,22]] };
+    left.shells = [{leftMm:0,rightMm:560,widthMm:560,topMm:2000},{leftMm:560,rightMm:840,widthMm:280,topMm:540},
+      {leftMm:840,rightMm:1400,widthMm:560,topMm:710}];
+    left.columns = [{leftMm:840,rightMm:1400,clearWidthMm:560,clearWidthSource:'label',topMm:710,bottomMm:80,
+      shelfLevelsMm:[398,504],shelves:[{levelMm:398,toMm:420,confirmed:true},{levelMm:504,toMm:526,confirmed:false}]}];
+    right.topBox = {bottomMm:1600,heightMm:400};
+    const plain = fixture(), original = measuredSlotObservationRequest(input, plain.plan, plain.registration, context, () => true)!;
+    const selection = measuredSlotObservationRequest(input, plan, registration, context, () => true)!;
+    const [data] = pictureParts(selection.request);
+    const payload = JSON.parse(data.text!);
+    expect(payload.signed.separateShelves).toEqual({count:2,sizesMm:[[680,240,22]]});
+    expect(payload.units[0].builtHorizontals).toEqual([
+      {kind:'roof',spanMm:[0,560],levelMm:2000,edgePx:[450,80,565]},
+      {kind:'deck',spanMm:[840,1400],levelMm:710,edgePx:[628,305,720]},
+      {kind:'deck',spanMm:[560,840],levelMm:540,edgePx:[565,330,628]},
+      {kind:'inside-shelf',spanMm:[840,1400],levelMm:420,edgePx:[628,357,720]},
+      {kind:'base',spanMm:[0,1400],levelMm:80,edgePx:[450,416,720]},
+    ]);
+    expect(payload.units[1].builtHorizontals).toContainEqual({kind:'tier-floor',spanMm:[0,1000],levelMm:1600});
+    expect(selection.request.responseFormat).toEqual(original.request.responseFormat);
+    expect(selection.decode(reply(reading()))).toEqual(original.decode(reply(reading())));
+    expect(selection.request.messages[0].content).toMatch(/собственной толщиной.*примыканием к опоре/u);
+  });
+
+  it('сохраняет только числа в бесспорно подписанном объёме отдельных полок', () => {
+    expect(readMeasuredShelfSpecification(['11 внутренних полок и одна полка в коробе. Реечная панель и полка 1050 × 250 × 30 мм.']))
+      .toEqual({sizesMm:[[1050,250,30]]});
+    expect(readMeasuredShelfSpecification(['Полка настенная: 64,5 x 27 x 2,2 см, количество 2 шт.']))
+      .toEqual({sizesMm:[[645,270,22]],count:2});
+    expect(readMeasuredShelfSpecification(['На стене две полки. Внутри отсека 5 полок.'])).toEqual({count:2});
+    expect(readMeasuredShelfSpecification(['Одна отдельная полка 600 × 240 × 22 мм слева.', 'Одна настенная полка 600 × 240 × 22 мм справа.']))
+      .toEqual({sizesMm:[[600,240,22]]});
+    expect(readMeasuredShelfSpecification(['2–3 настенные полки. Ориентировочно 4 отдельные полки.'])).toBeUndefined();
+    expect(readMeasuredShelfSpecification(['Отдельная полка. Без навесных полок. 7 полок. Одна отдельная полка внутри отсека. Настенная полка 600 × 200 × 16 мм не нужна.'])).toBeUndefined();
+    expect(readMeasuredShelfSpecification(['Две настенные полки.', 'Три навесные полки.'])).toBeUndefined();
+    expect(readMeasuredShelfSpecification(['Добавь ещё одну настенную полку 600 × 240 × 22 мм.']))
+      .toEqual({sizesMm:[[600,240,22]]});
+    expect(readMeasuredShelfSpecification(['Всего 0 настенных полок.'])).toEqual({count:0});
+  });
+
+  it('нормализует одно и то же наблюдение полки по данным до округления и оставляет порядок и отдельные доски', () => {
+    const {plan,registration}=fixture();
+    const review=reviewDispute();
+    const reader=measuredSlotObservationRequest(input,plan,registration,context,()=>true,review)!;
+    const baseline=reading(), upper={unit:1,kind:'shelf',bbox:[490,270,690,282]}, lower={unit:1,kind:'shelf',bbox:[490,298,690,310]};
+    const sameUpper={unit:'1',kind:'shelf',bbox:[['490.0',270],[690,282]]};
+    const data={...baseline,accessories:[baseline.accessories[0],upper,baseline.accessories[1],lower]};
+    const repeated=reply({...data,accessories:[baseline.accessories[0],sameUpper,baseline.accessories[1],lower,
+      ...Array.from({length:12},()=>upper)]});
+    expect(reader.request.outputValidator!.validate(repeated)).toBe(true);
+    expect(reader.decode(repeated)).toEqual(reader.decode(reply(data)));
+    const reordered=reader.decode(reply({...data,accessories:[baseline.accessories[0],lower,upper,baseline.accessories[1],sameUpper]}))!;
+    expect(json(reordered).accessories.filter((part:{kind:string})=>part.kind==='shelf')).toEqual([
+      {unit:'u1',kind:'shelf',bbox:lower.bbox}, {unit:'u1',kind:'shelf',bbox:upper.bbox},
+    ]);
+    expect(review).not.toHaveBeenCalled();
+
+    const shifted={...upper,bbox:[490.1,270,690,282]};
+    const contested=reply({...baseline,accessories:[...baseline.accessories,upper,sameUpper,shifted]});
+    expect(()=>reader.request.outputValidator!.validate(contested)).toThrow();
+    expect(review.mock.lastCall?.[1]).toMatchObject({schemaPath:'accessories.4.bbox',
+      problems:[{field:'accessories',index:4,reason:'competing-box',bbox:shifted.bbox}]});
+    const retained=review.mock.lastCall?.[0];
+    expect(retained && json(retained).accessories.at(-1).bbox).toEqual(shifted.bbox);
   });
 
   it('даёт полному наблюдению с неверным числом зеркальных створок дойти до содержательной проверки', () => {
@@ -211,7 +285,7 @@ describe('Чтение отделки в зарегистрированных ф
     ['pulls.1.slot', (seen: ReturnType<typeof reading>) => { seen.pulls.push({ ...seen.pulls[0] }); }],
     ['accessories.0.unit', (seen: ReturnType<typeof reading>) => { seen.accessories[0].unit = 3; }],
     ['accessories.0.unit', (seen: ReturnType<typeof reading>) => { seen.accessories[0].bbox = [385,127,655,254]; }],
-    ['accessories.2.bbox', (seen: ReturnType<typeof reading>) => { seen.accessories.push({ ...seen.accessories[0] }); }],
+    ['accessories.2.bbox', (seen: ReturnType<typeof reading>) => { seen.accessories.push({ ...seen.accessories[0], bbox:[585,127,655,254] }); }],
   ] as const)('отклоняет неверный адрес или поле %s до вызова проверки', (path, damage) => {
     const { plan, registration } = fixture(), validate = vi.fn(() => true);
     const selection = measuredSlotObservationRequest(input, plan, registration, context, validate)!;

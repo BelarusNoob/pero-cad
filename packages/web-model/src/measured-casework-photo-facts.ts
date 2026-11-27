@@ -14,7 +14,7 @@ import type { ModelCall, ProviderMessage } from './go.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { isProviderError } from './model-limit.js';
 import type { StepContext } from './model-steps.js';
-import { observationCheckpoint } from './observation-checkpoint.js';
+import { bindObservationCheckpoint, observationCheckpoint } from './observation-checkpoint.js';
 import { photoSeam, type PhotoRaster } from './photo-raster-edges.js';
 import type { WebTurnInput } from './planner.js';
 import { parseProviderJson } from './provider-json.js';
@@ -25,6 +25,7 @@ import { modelError } from './spec.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 import { storageOrder } from './storage-order.js';
 import { checkpointKey, readTurnCheckpoint, saveTurnCheckpoint } from './validated-step-cache.js';
+import { readMeasuredShelfSpecification } from './measured-shelf-specification.js';
 
 type Box = [number, number, number, number];
 type Drawing = FastSources['views'][number];
@@ -142,7 +143,10 @@ export function planMeasuredCaseworkPhoto(input: WebTurnInput, sources: FastSour
   if (!size?.width || !size.height) return;
   const locatedMechanism = written.split(/[.;!?\n]/u).some(line => /ящик|откидн|\b(?:drawer|flap)/iu.test(line) &&
     /(?:прав|лев|нижн|верхн|центральн)\p{L}*\s+(?:секци|отсек|блок|ярус|корпус|фасад)|под\s+сидень|обувниц|\b(?:left|right|upper|lower)\s+(?:bay|section|unit)/iu.test(line));
-  if (!locatedMechanism) return { photo, size, roles, units, schedule, push: order.pushDrawer && order.pushFlap };
+  if (!locatedMechanism) {
+    const separateShelves = readMeasuredShelfSpecification([input.text, ...card.requirements]);
+    return { photo, size, roles, units, schedule, push: order.pushDrawer && order.pushFlap, ...(separateShelves && { separateShelves }) };
+  }
 }
 export type MeasuredCaseworkPhotoPlan = NonNullable<ReturnType<typeof planMeasuredCaseworkPhoto>>;
 
@@ -932,15 +936,20 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
   // Bind even a restored checkpoint to the exact attachment bytes and signed slots.
   const sourceHashes = input.images.map(image => createHash('sha256').update(image.data, 'base64').digest('hex'));
   const hash = sourceHashes[plan.photo - 1];
-  const key = checkpointKey(operation, 'partial-v1', ctx.session, input.modelId, input.text, plan, sourceHashes);
-  const disputedKey = checkpointKey(operation, 'disputed-v1', ctx.session, input.modelId, input.text, plan, sourceHashes);
-  const resolvedKey=checkpointKey(operation,'reconciled-pulls-v1',ctx.session,input.modelId,input.text,plan,sourceHashes);
-  const savedPulls=readTurnCheckpoint(resolvedKey,resolvedPulls);
+  const { separateShelves: _newAppendix, ...legacyPlan } = plan;
+  const sourceIdentity = checkpointKey(operation, 'registered-context-v2', input.modelId, input.text, plan, sourceHashes);
+  const boundKey = (kind: string) => checkpointKey(operation, kind, ctx.session, sourceIdentity);
+  const legacyKey = (kind: string) => checkpointKey(operation, kind, ctx.session, input.modelId, input.text, legacyPlan, sourceHashes);
+  const key = boundKey('partial-v1'), disputedKey = boundKey('disputed-v1'), resolvedKey = boundKey('reconciled-pulls-v1');
+  const savedPulls = readTurnCheckpoint(resolvedKey, resolvedPulls) ?? readTurnCheckpoint(legacyKey('reconciled-pulls-v1'), resolvedPulls);
   if(savedPulls?.hash===hash&&savedPulls.image===plan.photo){
     const linked=linkFacts(savedPulls.reading,plan),restored=linked&&materializeFacts(plan,linked,pixels);
     if(restored)return restored;
   }
   let partial = readTurnCheckpoint(key, partialCheckpoint);
+  // The legacy repair can be restored only if its exact, all-source-bound partial is present.
+  const legacyPartial = partial ? undefined : readTurnCheckpoint(legacyKey('partial-v1'), partialCheckpoint);
+  partial ??= legacyPartial;
   let verified:ReturnType<typeof materializeFacts>;
   let recoveredPulls:z.infer<typeof resolvedPulls>|undefined;
   const retain=(message:ProviderMessage|undefined,issue?:MeasuredSlotDispute)=>{
@@ -968,7 +977,7 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
   const canFallBack = (error: unknown) => isProviderError(error) &&
     ['MODEL_INVALID', 'PROVIDER_OUTPUT_LIMIT', 'PROVIDER_CONTEXT_LIMIT'].includes(error.code);
   if (!partial) {
-    const saved = readTurnCheckpoint(disputedKey, disputedReading);
+    const saved = readTurnCheckpoint(disputedKey, disputedReading) ?? readTurnCheckpoint(legacyKey('disputed-v1'), disputedReading);
     if (saved?.hash === hash && saved.image === plan.photo) {
       // A retry may run a corrected interpreter. Apply today's complete semantic and pixel checks again.
       const linked = linkFacts(structuredClone(saved.reading), plan);
@@ -1034,6 +1043,7 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
     const request = scoped && registration ? await addMeasuredSlotGuide(input, plan, registration, scoped.request) :
       measuredCaseworkPhotoRequest(input, plan, ctx);
     if (!scoped) request.outputValidator!.validate = validateCanonical;
+    bindObservationCheckpoint(request, sourceIdentity);
     try {
       const reply = await ctx.call(request, 'reference', 'split');
       if(!verified){
@@ -1061,7 +1071,9 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
   }
   const correction = await measuredRepairRequest(input, plan, partial, pixels, ctx);
   if(!correction)return pendingPullReview(partial,plan,pixels);
-  const restored = observationCheckpoint(correction, 'reference', input.modelId)?.restore();
+  const oldRepair = partial === legacyPartial ? observationCheckpoint(correction, 'reference', input.modelId)?.restore() : undefined;
+  bindObservationCheckpoint(correction, sourceIdentity);
+  const restored = observationCheckpoint(correction, 'reference', input.modelId)?.restore() ?? oldRepair;
   if (!restored) {
     if (partial.attempted || ctx.deadline <= Date.now()) return pendingPullReview(partial,plan,pixels);
     // Mark the one allowed repair before sending it. A finished repair also has its

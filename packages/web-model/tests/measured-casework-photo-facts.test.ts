@@ -12,7 +12,7 @@ import { createStepContext } from '../src/model-steps.js';
 import type { WebTurnInput } from '../src/planner.js';
 import { withProviderReceipts, type ProviderCallReceipt } from '../src/provider-receipt.js';
 import { compileScene } from '../src/scene.js';
-import { withTurnCheckpoints } from '../src/validated-step-cache.js';
+import { checkpointKey, withTurnCheckpoints } from '../src/validated-step-cache.js';
 
 const collect = vi.hoisted(() => vi.fn());
 // Exercise the independent fallback when edges cannot locate the whole arrangement.
@@ -301,6 +301,89 @@ it.each(['measured', 'occluded', 'partial'] as const)('публикует чер
 });
 
 const sourceDigest = (value: Buffer) => createHash('sha256').update(value).digest('hex');
+
+it('восстанавливает прежнюю привязанную разметку только для того же заказа и тех же байтов', async () => {
+  const request = input(), sources = makeSources();
+  sources.notes[0].requirements.push('Настенная полка 680 × 240 × 22 мм.');
+  const plan = planMeasuredCaseworkPhoto(request, sources)!;
+  expect(plan.separateShelves).toEqual({sizesMm:[[680,240,22]]});
+  const { separateShelves: _, ...oldPlan } = plan;
+  const hashes = request.images.map(image => sourceDigest(Buffer.from(image.data, 'base64')));
+  const key = checkpointKey('furniture_confirm_measured_facades', 'reconciled-pulls-v1', context.session, request.modelId,
+    request.text, oldPlan, hashes);
+  const old = { hash:hashes[1], image:2, reading:facts(), bindings:[{unit:'u1',from:'c1m',to:'c1m',
+    hint:[485,275,490,382],bbox:[485,275,490,382],proof:'endpoints-and-leaf'}] };
+  const checks = { values:new Map([[key, old]]), save:async()=>{} };
+  const call = vi.fn(async () => reply({status:'unresolved'}));
+  const read = (next:WebTurnInput) => withTurnCheckpoints(checks, () => readMeasuredCaseworkPhoto(next,sources,{...context,call}));
+  const expected = await materializeMeasuredCaseworkPhoto(plan,reply(facts()),source);
+  expect(await read(request)).toEqual(expected);
+  expect(expected?.layout.blocks).toHaveLength(2);
+  expect(call).not.toHaveBeenCalled();
+  expect(await read({...request,text:request.text+' Дополнение к заданию.'})).toBeUndefined();
+  const edited = structuredClone(request);
+  edited.images[2].data = Buffer.from('other signed technical card').toString('base64');
+  expect(await read(edited)).toBeUndefined();
+  expect(call).toHaveBeenCalledTimes(2);
+});
+
+it('не восстанавливает новую компактную разметку после изменения полки, вложения или текста', async () => {
+  registration.available = true;
+  const request = input(), sources = makeSources();
+  sources.notes[0].requirements.push('Настенная полка 680 × 240 × 22 мм.');
+  vi.stubEnv('OPENCODE_GO_API_KEY', 'offline-source-context');
+  const cached = new Map<string, unknown>();
+  const transport = vi.fn(async () => Response.json({ model:'glm-5.3-flash', choices:[{ finish_reason:'stop',
+    message:reply({roles:['mirror','door','door','door','door'],pulls:[],accessories:[]}) }] }));
+  vi.stubGlobal('fetch', transport);
+  const read = (next:WebTurnInput, plan:FastSources, session = context.session) => withProviderReceipts(async()=>{}, () =>
+    withTurnCheckpoints({values:cached,save:async(key,value)=>{cached.set(key,value);}},
+      () => readMeasuredCaseworkPhoto(next,plan,createStepContext(next.modelId,session,Infinity))));
+  const first = await read(request,sources);
+  expect(first?.layout.blocks).toHaveLength(2);
+  expect(await read(request,sources,'resumed-registered-observation')).toEqual(first);
+  expect(transport).toHaveBeenCalledTimes(1);
+
+  const changedShelf = structuredClone(sources);
+  changedShelf.notes[0].requirements.splice(-1, 1, 'Настенная полка 870 × 250 × 30 мм.');
+  expect(await read(request,changedShelf)).toEqual(first);
+  expect(transport).toHaveBeenCalledTimes(2);
+  const changedSource = structuredClone(request);
+  changedSource.images[0].data = Buffer.from('different drawing with the same registered layout').toString('base64');
+  expect(await read(changedSource,sources)).toEqual(first);
+  expect(transport).toHaveBeenCalledTimes(3);
+  expect(await read({...request,text:request.text+' Новое задание.'},sources)).toEqual(first);
+  expect(transport).toHaveBeenCalledTimes(4);
+});
+
+it('один compact ответ с повтором аксессуара сохраняет две отдельные полки', async () => {
+  registration.available = true;
+  const request=input(), sources=makeSources();
+  sources.notes[0].requirements.push('Две настенные полки 660 × 240 × 22 мм.');
+  vi.stubEnv('OPENCODE_GO_API_KEY','offline-duplicate-accessory-response');
+  const upper={unit:1,kind:'shelf',bbox:[390,201,611,212]}, lower={unit:1,kind:'shelf',bbox:[390,254,611,266]};
+  const runs=[[upper,lower],[upper,lower,{...upper}],[lower,{...lower},upper]];
+  const transport=vi.fn(async () => {
+    const accessories=runs[transport.mock.calls.length-1];
+    if(!accessories)throw Error('No extra observation is needed');
+    return Response.json({model:'glm-5.3-flash',choices:[{finish_reason:'stop',message:reply({
+      roles:['mirror','door','door','door','door'],pulls:[],accessories,
+    })}]});
+  });
+  vi.stubGlobal('fetch',transport);
+  const positions=[];
+  for(let i=0;i<runs.length;i++){
+    const receipts=new Map<string,ProviderCallReceipt>();
+    const observed=await withProviderReceipts(async value=>{receipts.set(value.id,value);},()=>
+      readMeasuredCaseworkPhoto(request,sources,createStepContext(request.modelId,`accessory-duplicates-${i}`,Infinity)));
+    expect([...receipts.values()]).toMatchObject([{operation:'furniture_read_registered_facade_slots',status:'completed'}]);
+    expect(transport).toHaveBeenCalledTimes(i+1);
+    expect(observed?.layout.accessories).toHaveLength(2);
+    positions.push(observed?.layout.accessories.map(part=>part.bbox).sort((a,b)=>a[1]-b[1]));
+  }
+  expect(positions.every(value=>JSON.stringify(value)===JSON.stringify(positions[0]))).toBe(true);
+});
+
 it('передаёт зрению только роли уже найденных зон и строит через обычный вход', async () => {
   registration.available = true;
   const request = input();

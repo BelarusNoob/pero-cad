@@ -34,6 +34,16 @@ const pullKind = z.enum(['bar', 'edge', 'knob']);
 const accessoryKind = z.enum(['slats', 'shelf', 'mirror', 'hooks']);
 const pull = z.object({ slot: address, kind: pullKind, bbox: pixelBox, sameFinish: z.boolean().nullish().transform(value => value ?? undefined) }).strict();
 const accessory = z.object({ unit: address, kind: accessoryKind, bbox: pixelBox }).strict();
+const accessoryObservations = z.array(accessory).transform(rows => {
+  const seen = new Set<string>();
+  return rows.flatMap((item, index) => {
+    if (item.unit === undefined) return [{ item, index }];
+    const key = JSON.stringify([item.unit, item.kind, ...item.bbox]);
+    if (seen.has(key)) return [];
+    seen.add(key);
+    return [{ item, index }];
+  });
+}).refine(rows => rows.length <= 12).default([]);
 const indexText = /^[1-9][0-9]*$/u;
 const namedRole = z.union([z.object({ kind: role }).strict().transform(value => value.kind),
   z.object({ role }).strict().transform(value => value.role)]);
@@ -41,7 +51,7 @@ const explicitRole = z.union([role, namedRole]);
 const indexedRole = z.object({ slot: z.union([z.number(), z.string()]), kind: role }).strict();
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value);
 const readingSchema = z.object({ roles: z.unknown().refine(value => Array.isArray(value) || record(value)), pulls: z.array(pull).max(96).default([]),
-  accessories: z.array(accessory).max(12).default([]) }).strict();
+  accessories: accessoryObservations }).strict();
 const unresolvedSchema = z.object({ status: z.literal('unresolved') }).strict();
 const exactRegistrations = new WeakMap<ModelCall, string>();
 
@@ -248,14 +258,14 @@ function canonicalObservation(plan: MeasuredCaseworkPhotoPlan, units: Unit[], me
     if (reason) report('pulls', i, item.kind, item.bbox, item.slot, reason);
     pulls.push({ ...item, slot: found.slot.id, unit: found.unit, index: found.slot.index, bbox: rounded, original: item.bbox });
   }
-  const accessories: (Omit<ReturnType<typeof accessory.parse>, 'unit'> & { unit: string })[] = [];
-  for (const [i, item] of packet.accessories.entries()) {
+  const accessories: (Omit<ReturnType<typeof accessory.parse>, 'unit'> & { unit: string; original: Box })[] = [];
+  for (const { item, index } of packet.accessories) {
     const declared = units[(item.unit ?? 0) - 1];
     const { rounded, collapses, outside } = observationBox(plan.size, item.bbox);
     if (!declared || collapses) {
       complete = false;
       const reason = !declared ? (item.unit === undefined ? 'missing-address' : 'unknown-address') : 'collapsed-box';
-      report('accessories', i, item.kind, item.bbox, item.unit, reason);
+      report('accessories', index, item.kind, item.bbox, item.unit, reason);
       continue;
     }
     const owner = accessoryOwner(units, item.bbox, rounded);
@@ -267,8 +277,8 @@ function canonicalObservation(plan: MeasuredCaseworkPhotoPlan, units: Unit[], me
     else if (declared !== owner) reason = 'wrong-owner';
     else if (duplicateBox) reason = 'competing-box';
     else if (alias) reason = 'facade-alias';
-    if (reason) report('accessories', i, item.kind, item.bbox, item.unit, reason);
-    accessories.push({ ...item, unit: declared.id, bbox: rounded });
+    if (reason) report('accessories', index, item.kind, item.bbox, item.unit, reason);
+    accessories.push({ ...item, unit: declared.id, bbox: rounded, original: item.bbox });
   }
   if (!complete || units.some(unit => pulls.filter(item => item.unit === unit).length > 24))
     return { state: 'disputed' as const, issue: spatialDispute(problems), reply: undefined };
@@ -284,18 +294,67 @@ function canonicalObservation(plan: MeasuredCaseworkPhotoPlan, units: Unit[], me
     const ownedPulls = pulls.filter(item => item.unit === unit).sort((a, b) => a.index - b.index)
       .map(({ unit: _unit, index: _index, original, ...item }) => ({ ...item, bbox: disputed ? original : item.bbox }));
     return { unit: unit.id, frame: unit.frame, roles: [...groups].map(([kind, slots]) => ({ slots, kind })), pulls: ownedPulls };
-  }), accessories: disputed ? accessories.map((item, i) => ({ ...item, bbox: packet.accessories[i].bbox })) : accessories };
+  }), accessories: accessories.map(({ original, ...item }) => ({ ...item, bbox: disputed ? original : item.bbox })) };
   const reply: ProviderMessage = { role: 'assistant', content: JSON.stringify(canonical) };
   if (disputed) return { state: 'disputed' as const, issue: spatialDispute(problems), reply };
   return { state: 'checked' as const, wallMirrors: accessories.filter(part => part.kind === 'mirror').length, reply };
 }
 
+type MeasuredUnit = MeasuredCaseworkPhotoPlan['units'][number];
+type Surface = { kind: 'roof' | 'deck' | 'tier-floor' | 'base' | 'inside-shelf'; spanMm: [number, number]; levelMm: number;
+  edgePx?: [number, number, number] };
+
+/** Project an edge only when the corresponding drawing interval is fully covered by registered slot boundaries. */
+function slotEdge(blueprint: MeasuredUnit, unit: Unit, [left, right]: Surface['spanMm'], level: number): Surface['edgePx'] {
+  const registered = new Map(unit.slots.map(slot => [slot.id, slot.bbox]));
+  const pieces = blueprint.slots.flatMap(({ id, rect: [l, b, r, t] }) => {
+    const box = registered.get(id);
+    const cutL = Math.max(left, l), cutR = Math.min(right, r);
+    if (!box || cutR <= cutL || (Math.abs(level - b) > .1 && Math.abs(level - t) > .1)) return [];
+    const x = (mm: number) => box[0] + (box[2] - box[0]) * (mm - l) / (r - l);
+    return [{ l: cutL, r: cutR, pxL: x(cutL), pxR: x(cutR), y: Math.abs(level - t) <= .1 ? box[1] : box[3] }];
+  }).sort((a, b) => a.l - b.l || a.r - b.r);
+  const first = pieces[0];
+  if (!first || first.l > left + .1) return;
+  let through = first.r, last = first;
+  for (const piece of pieces.slice(1)) {
+    if (piece.l > through + .1 || Math.abs(piece.y - first.y) > 1) return;
+    if (piece.r > through) { through = piece.r; last = piece; }
+  }
+  if (through >= right - .1) return [Math.round(first.pxL), Math.round(first.y), Math.round(last.pxR)];
+}
+
+function builtHorizontals(blueprint: MeasuredUnit, unit: Unit): Surface[] {
+  const { view } = blueprint, surfaces = new Map<string, Surface>();
+  const add = (kind: Surface['kind'], left: number, right: number, level: number, requiresRegistration = false) => {
+    if (![left, right, level].every(Number.isFinite) || right <= left || left < 0 || right > view.widthMm + .1 ||
+        level < 0 || level > view.heightMm + .1) return;
+    const spanMm: Surface['spanMm'] = [left, right], edgePx = slotEdge(blueprint, unit, spanMm, level);
+    if (requiresRegistration && !edgePx) return;
+    const datum = { kind, spanMm, levelMm: level, ...(edgePx && { edgePx }) };
+    surfaces.set(JSON.stringify(datum), datum);
+  };
+  for (const shell of view.shells ?? []) {
+    add(shell.topMm < view.heightMm - .1 ? 'deck' : 'roof', shell.leftMm, shell.rightMm, shell.topMm);
+    if (view.topBox && Math.abs(shell.topMm - view.heightMm) <= .1)
+      add('tier-floor', shell.leftMm, shell.rightMm, view.topBox.bottomMm);
+  }
+  add('base', 0, view.widthMm, view.plinthMm ?? 0);
+  for (const column of view.columns ?? []) for (const shelf of column.shelves) {
+    if (shelf.confirmed) add('inside-shelf', column.leftMm, column.rightMm, shelf.toMm, true);
+  }
+  return [...surfaces.values()].sort((a, b) => b.levelMm - a.levelMm || a.spanMm[0] - b.spanMm[0] || a.kind.localeCompare(b.kind));
+}
+
 function slotDescriptor(plan: MeasuredCaseworkPhotoPlan, units: Unit[]) {
   const { mirrors, wallMirrors, drawers, flaps } = plan.schedule;
-  const signed = { mirrorDoors: mirrors, wallMirrors,
+  const signed = { mirrorDoors: mirrors, wallMirrors, ...(plan.separateShelves && { separateShelves: plan.separateShelves }),
     ...(plan.push && drawers !== undefined && flaps !== undefined ? { closedLow: drawers + flaps } : { drawers, flaps }) };
-  return { image: plan.photo, pixels: plan.size, signed, units: units.map(unit => ({ unit: unit.index,
-    frame: coveringPixels(unit.frame), slots: unit.slots.map(slot => [slot.index, slot.position, ...slot.bbox]) })) };
+  return { image: plan.photo, pixels: plan.size, signed, units: units.map((unit, i) => {
+    const horizontals = builtHorizontals(plan.units[i], unit);
+    return { unit: unit.index, frame: coveringPixels(unit.frame), slots: unit.slots.map(slot => [slot.index, slot.position, ...slot.bbox]),
+      ...(horizontals.length && { builtHorizontals: horizontals }) };
+  }) };
 }
 
 function partsOutsidePulls(message:ProviderMessage) {
@@ -322,6 +381,9 @@ export function measuredSlotObservationRequest(input: WebTurnInput, plan: Measur
       'В нижней зоне low укажи drawer или flap только если их механизм виден.',
     'signed.mirrorDoors — число зеркальных створок, у которых зеркало занимает поверхность внутри рамки фасада. signed.wallMirrors — отдельные зеркала на стене, например над нижними фасадами, только в accessories. Крючки одного ряда — одна группа.',
     'В pulls указывай только существующие видимые ручки {slot,kind:bar|edge|knob,bbox,sameFinish?}. В accessories указывай только отдельные видимые детали {unit,kind:slats|shelf|mirror|hooks,bbox}. slot и unit — номера из таблицы.',
+    'builtHorizontals — уже учтённые детали корпуса: крышка roof, настил низкой секции deck, пол антресоли tier-floor, основание base и внутренняя полка inside-shelf. spanMm — диапазон от левого края корпуса, levelMm — высота от пола в мм. edgePx — [x1,y,x2] на исходном фото по измеренной привязке.',
+    'shelf в accessories — самостоятельная полка с передним торцом, собственной толщиной и примыканием к опоре. Кромка корпуса относится к builtHorizontals. Полоса, которая остаётся внутри плоскости зеркала и продолжается вместе с его отражением, относится к зеркалу.',
+    ...(plan.separateShelves ? ['В signed.separateShelves указаны размеры полок sizesMm [ширина,глубина,толщина] в мм и подписанное количество count, если известно. Сопоставь с фото. Дополнительную полку отмечай, когда видны её собственный торец и место опоры.'] : []),
     'Сверь наблюдения с signed. При расхождении сохрани видимые роли. Если нужный признак скрыт и определить роль по фото невозможно, верни {"status":"unresolved"}.',
   ].join('\n');
   const request: ModelCall = { ...context, retryConnection: false, tools: [], jsonObject: true, visualRead: 'measured',
