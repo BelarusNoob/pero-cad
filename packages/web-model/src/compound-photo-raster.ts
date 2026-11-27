@@ -1,5 +1,6 @@
 import sharp from 'sharp';
-import { compoundPhotoQuad, type CompoundPhotoPerception, type CompoundPhotoPoint } from './compound-photo-perception.js';
+import { compoundPhotoQuad, type CompoundPhotoBrace, type CompoundPhotoNode, type CompoundPhotoPerception,
+  type CompoundPhotoPlane, type CompoundPhotoPoint, type CompoundPhotoRelation } from './compound-photo-perception.js';
 import { openCv } from './facade-line-plane.js';
 import type { FastImageSize } from './fast-perception.js';
 
@@ -303,13 +304,14 @@ function repairRegisteredScreen(observation: CompoundPhotoPerception, original: 
   for (const node of nodes.filter(node => node.kind === 'screen')) {
     const front = node.planes.find(plane => plane.face === 'front');
     const old = original.assembly.nodes.find(value => value.id === node.id)?.planes.find(plane => plane.face === 'front');
-    const join = relations.find(relation => relation.kind === 'contact' && relation.lowerId === node.id);
-    if (!front || !old || join?.kind !== 'contact') continue;
+    if (!front || !old) continue;
+    const join = screenTopJoin(node, front, observation, raster);
+    if (!join) continue;
     const top = nodes.find(value => value.id === join.upperId && value.kind === 'worktop')?.planes.find(plane => plane.face === 'top');
     if (!top) continue;
     const [a,b,c,d] = front.quad;
     const x1 = Math.max(Math.min(old.quad[0][0], old.quad[3][0]), Math.min(a[0], d[0]));
-    const x2 = (b[0] + c[0]) / 2;
+    let x2 = (b[0] + c[0]) / 2;
     const at = (x: number) => slopeAt(top.quad[0], top.quad[1], x) + 1;
     if (x2 - x1 < 35 || at(x1) >= d[1] - 6 || at(x2) >= c[1] - 6) continue;
     const f = (x: number, y: number) => lumaAt(raster, x * raster.scale[0], y * raster.scale[1]) ?? 0;
@@ -326,9 +328,50 @@ function repairRegisteredScreen(observation: CompoundPhotoPerception, original: 
     const bottom = landmarks.length >= 23 ? fitStroke(landmarks) : undefined;
     const silhouette = bottom && bottom.error / landmarks.length < 10 && Math.abs(bottom.slope) < .48;
     if (!silhouette && Math.abs(a[1] - at(a[0])) + Math.abs(b[1] - at(b[0])) < Math.max(d[1] - a[1], c[1] - b[1]) * .28) continue;
+    if (silhouette) {
+      const limit = Math.min(Math.max(top.quad[0][0], top.quad[1][0]), x2 + (x2 - x1) * .34);
+      let last = x2;
+      for (let x = x2 + 2; x <= limit && x - last < 12; x += 2) {
+        const y = bottom.at(x);
+        const edge = [-4, -2, 0, 2, 4].some(offset => f(x, y + offset - 4) <= 88 &&
+          f(x, y + offset + 3) >= 135 && f(x, y + offset + 7) >= 142);
+        if (edge) last = x;
+      }
+      if (last - x2 >= 12) x2 = last;
+    }
     front.quad = [[x1, at(x1)], [x2, at(x2)], [x2, silhouette ? bottom!.at(x2) : c[1]], [x1, silhouette ? bottom!.at(x1) : d[1]]];
     if (join.point) join.point = [join.point[0], at(join.point[0])];
   }
+}
+
+function screenTopJoin(node: CompoundPhotoNode, front: CompoundPhotoPlane, observation: CompoundPhotoPerception, raster: Raster) {
+  const { nodes, relations } = observation.assembly;
+  const worktops = nodes.filter(value => value.kind === 'worktop');
+  const existing = relations.find(relation => relation.kind === 'contact' && relation.lowerId === node.id &&
+    worktops.some(top => top.id === relation.upperId));
+  if (existing?.kind === 'contact') return existing;
+  const neighbors = relations.flatMap(relation => relation.kind !== 'contact' ? [] : relation.lowerId === node.id ? [relation.upperId] :
+    relation.upperId === node.id ? [relation.lowerId] : []);
+  const connected = worktops.filter(top => relations.some(relation => relation.kind === 'contact' && relation.upperId === top.id &&
+    neighbors.includes(relation.lowerId)));
+  if (connected.length !== 1) return;
+  const top = connected[0].planes.find(plane => plane.face === 'top');
+  const [a,b,c,d] = front.quad;
+  if (!top || b[0] - a[0] < 45 || Math.abs(top.quad[0][0] - top.quad[1][0]) < 45) return;
+  const luma = (x: number, y: number) => lumaAt(raster, x * raster.scale[0], y * raster.scale[1]) ?? NaN;
+  const matching = Array.from({ length: 15 }, (_, index) => a[0] + (b[0] - a[0]) * (.18 + .044 * index)).filter(x => {
+    const upper = slopeAt(a,b,x), lower = slopeAt(d,c,x), rim = slopeAt(top.quad[0],top.quad[1],x);
+    const height = lower - upper;
+    if (height < 26 || Math.abs(rim - upper) > Math.max(18, height * .33)) return false;
+    const attached = luma(x,rim + 10), field = luma(x,Math.max(upper,rim) + Math.min(27,height * .22));
+    return Math.abs(attached - field) < 24 && Math.abs(attached - luma(x,lower + 13)) > 30;
+  });
+  if (matching.length < 8) return;
+  const x = median(matching);
+  const join: Extract<CompoundPhotoRelation, { kind: 'contact' }> = { kind: 'contact', lowerId: node.id,
+    upperId: connected[0].id, axis: 'y', point: [x,slopeAt(top.quad[0],top.quad[1],x)] };
+  relations.push(join);
+  return join;
 }
 
 async function groundSupportSilhouette(observation: CompoundPhotoPerception, raster: Raster) {
@@ -347,7 +390,11 @@ async function groundSupportSilhouette(observation: CompoundPhotoPerception, ras
     const edge = (x: number) => x < Math.min(q[0][0], q[1][0]) ? slopeAt(q[3], q[0], x) : slopeAt(q[0], q[1], x);
     const rim = nodes.find(value => value.id === join.upperId)?.planes.find(p => p.face === 'front');
     const rimPx = rim ? Math.min(4, Math.abs(rim.quad[1][1] - rim.quad[2][1]) * raster.scale[1]) : 1;
-    const feet = ground.points!.map(asRaster), footX = feet.map(p => p[0]), footY = feet.map(p => p[1]);
+    const marked = ground.points!.map(asRaster);
+    const areaHeight = Math.max(...marked.map(p => p[1])) - edge(median(marked.map(p => p[0])));
+    const feet = marked.filter((point,i) => !marked.slice(0,i).some(previous =>
+      Math.hypot(point[0]-previous[0],point[1]-previous[1]) < Math.max(8,areaHeight*.055)));
+    const footX = feet.map(p => p[0]), footY = feet.map(p => p[1]);
     const floor = Math.max(...footY), height = floor - edge(median(footX));
     const xSeparated = Math.max(...footX) - Math.min(...footX) >= height * .18 && Math.max(...footY) - Math.min(...footY) <= height * .11;
     const reach = Math.min(Math.max(24, height * .41), raster.width * .11);
@@ -404,8 +451,9 @@ async function groundSupportSilhouette(observation: CompoundPhotoPerception, ras
     const near = (foot: Point, p: Point) => {
       const dx = Math.abs(p[0] - foot[0]), dy = Math.abs(p[1] - foot[1]);
       if (xSeparated) return dx < height * .16 && dy < height * .28;
-      return dx < height * .36 && dy < Math.max(16, height * .079) || dx < height * .115 && dy < height * .265;
+      return dx < height * .36 && dy < Math.max(16, height * .079) || dx < height * .19 && dy < height * .295;
     };
+    const minimumMarks = Math.min(feet.length, Math.max(2, feet.length - 1));
     let chosen: Point[] | undefined, area = 0;
     try {
       cv.findContours(source, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
@@ -417,7 +465,7 @@ async function groundSupportSilhouette(observation: CompoundPhotoPerception, ras
           for (let j = 0; j < simple.data32S.length; j += 2) points.push([simple.data32S[j] + left, simple.data32S[j + 1] + y0]);
           const areaPx = Math.abs(turnShape(points)) / 2;
           if (points.length < 6 || points.length > 48 || area <= areaPx && areaPx < height * 3) continue;
-          if (points.some(p => p[0] === right || p[0] === left) || feet.some(foot => !points.some(p => near(foot, p)))) continue;
+          if (points.some(p => p[0] === right || p[0] === left) || feet.filter(foot => points.some(p => near(foot, p))).length < minimumMarks) continue;
           if (areaPx > area) { chosen = points; area = areaPx; }
         } finally { contour.delete(); }
       }
@@ -434,7 +482,16 @@ async function groundSupportSilhouette(observation: CompoundPhotoPerception, ras
       const winner = candidates.sort((a, b) => score(a) - score(b))[0];
       if (winner) traced.push(winner);
     }
-    if (traced.length !== feet.length) continue;
+    if (traced.length < minimumMarks) continue;
+    if (traced.length === 1 && feet.length === 1 && marked.length > 1) {
+      const duplicate = traced[0], contour = chosen;
+      const otherToe = contour.filter((point,i) => {
+        const before = contour[(i+contour.length-1)%contour.length], after=contour[(i+1)%contour.length];
+        return Math.abs(point[0]-duplicate[0]) >= height*.19 && point[1] >= edge(point[0])+height*.57 &&
+          point[1] >= before[1]-2 && point[1] >= after[1]-2 && (lumaAt(raster,point[0],point[1]+4) ?? 0) >= backdrop-58;
+      }).sort((a,b)=>b[1]-a[1])[0];
+      if (otherToe) traced.push(otherToe);
+    }
     profile.polygon = chosen.map(native);
     ground.points = traced.map(native);
     const cap = chosen.filter(p => Math.abs(p[1] - edge(p[0])) < 8);
@@ -444,6 +501,79 @@ async function groundSupportSilhouette(observation: CompoundPhotoPerception, ras
     const mount = x === undefined ? cap[0] : [...cap].sort((a, b) => Math.abs(a[0] - x) - Math.abs(b[0] - x))[0];
     if (mount) join.point = native(mount);
   }
+}
+
+function farFrontBase(raster: Raster, near: Point, hint: Point, height: number, sign: number): Point | undefined {
+  const span = (near[0] - hint[0]) * sign;
+  if (span < 120 || height < 75) return;
+  const luma = (x: number, y: number) => lumaAt(raster, x, y) ?? NaN;
+  const groundContrast = (x: number, y: number) => (luma(x,y+4) + luma(x,y+8) - luma(x,y-3) - luma(x,y-7)) / 2;
+  const initialSlope = (near[1] - hint[1]) / (near[0] - hint[0]);
+  let best: { at: (x: number) => number; polarity: number; score: number } | undefined;
+  for (let i = -27; i <= 27; i++) for (const shift of [-3, 0, 3]) {
+    const slope = initialSlope + i * .004;
+    const at = (x: number) => near[1] + shift + slope * (x - near[0]);
+    const samples = Array.from({ length: 23 }, (_, j) => near[0] - sign * span * (.08 + j * .037)).map(x => groundContrast(x, at(x)));
+    const level = median(samples), polarity = Math.sign(level);
+    const coverage = samples.filter(sample => sample * polarity >= 9).length / samples.length;
+    if (coverage < .65 || Math.abs(level) < 12) continue;
+    const score = Math.abs(level) * coverage - Math.abs(i) * .08;
+    if (!best || score > best.score) best = { at, polarity, score };
+  }
+  if (!best) return;
+  const { at, polarity } = best;
+  let edge: { point: Point; score: number } | undefined;
+  for (let x = Math.max(7, Math.round(hint[0] - span * .49)); x <= Math.min(raster.width - 8, hint[0] + span * .49); x++) {
+    const y = at(x), run = (near[0] - x) * sign;
+    const vertical = Array.from({ length: 13 }, (_, i) => y - height * (.025 + i * .022)).map(level =>
+      polarity * (luma(x - sign * 4, level) - luma(x + sign * 4, level)));
+    const strength = median(vertical);
+    if (strength < 35 || vertical.filter(value => value >= 25).length < 9) continue;
+    // Both edges must bound the same visible piece of stock. Ignore an isolated vertical edge behind it.
+    const bottom = Array.from({ length: 12 }, (_, i) => x + sign * run * (.035 + .075 * i)).map(u => polarity * groundContrast(u, at(u)));
+    if (bottom.filter(value => value >= 8).length < 8 || bottom.slice(0, 3).every(value => value < 10)) continue;
+    const score = Math.min(180, strength) + median(bottom) * .4 - Math.abs(x - hint[0]) * .09;
+    if (!edge || score > edge.score) edge = { point: [x, y], score };
+  }
+  return edge?.point;
+}
+
+function registerOpenBayBoundary(raster: Raster, fields: NonNullable<CompoundPhotoNode['facades']>, frame: CompoundPhotoPlane['quad'],
+  sign: number) {
+  const near = sign > 0 ? 1 : 0;
+  const [frontTop, frontBottom] = near ? [1,2] : [0,3];
+  const [farTop, farBottom] = near ? [0,3] : [1,2];
+  const ordered = [...fields].sort((a,b) => sign * (median(a.quad.map(point => point[0])) - median(b.quad.map(point => point[0]))));
+  const [opaque, opening, ...neighbors] = ordered;
+  if (opaque?.kind !== 'fixed' || opening?.kind !== 'open' || !neighbors.length || neighbors.some(field => field.kind !== 'drawer')) return;
+  const width = sign * (frame[frontBottom][0] - frame[farBottom][0]);
+  const hint = (opening.quad[farTop][0] + opening.quad[farBottom][0]) / 2;
+  const outer = (frame[farTop][0] + frame[farBottom][0]) / 2;
+  const inner = (opening.quad[frontTop][0] + opening.quad[frontBottom][0]) / 2;
+  const [y0,y1] = [opening.quad[farTop][1], opening.quad[farBottom][1]];
+  if (width < 140 || y1 - y0 < 35) return;
+  const luma = (x: number, y: number) => lumaAt(raster,x * raster.scale[0],y * raster.scale[1]) ?? NaN;
+  const rows = Array.from({length: 25}, (_,i) => y0 + (y1-y0) * (.18 + i * .024));
+  let edge: { x: number; score: number } | undefined;
+  for (let x=Math.round(hint-width*.24); x<=hint+width*.24; x++) {
+    if ((x-outer)*sign < width*.14 || (inner-x)*sign < width*.12) continue;
+    const contrasts = rows.map(y => (luma(x-sign*5,y)+luma(x-sign*3,y)-luma(x+sign*3,y)-luma(x+sign*5,y))/2);
+    const strength = median(contrasts);
+    if (strength < 8 || contrasts.filter(value=>value >= 6).length < rows.length*.75) continue;
+    const score = strength - Math.abs(x-hint)/width*8;
+    if (!edge || score > edge.score) edge = {x,score};
+  }
+  if (!edge) return;
+  const x = edge.x, topY = slopeAt(frame[0],frame[1],x), bottomY = slopeAt(frame[3],frame[2],x);
+  const closed: typeof frame = near ? [frame[0],[x,topY],[x,bottomY],frame[3]] : [[x,topY],frame[1],frame[2],[x,bottomY]];
+  const aperture = [...opening.quad] as typeof frame;
+  aperture[farTop] = [x,aperture[farTop][1]];
+  aperture[farBottom] = [x,aperture[farBottom][1]];
+  if (!compoundPhotoQuad(closed) || !compoundPhotoQuad(aperture)) return;
+  opaque.quad = closed;
+  opaque.kind = 'door';
+  opaque.inferredDoor = true;
+  opening.quad = aperture;
 }
 
 function readCaseworkSide(raster: Raster, node: CompoundPhotoPerception['assembly']['nodes'][number], flank: 'left' | 'right') {
@@ -462,20 +592,32 @@ function readCaseworkSide(raster: Raster, node: CompoundPhotoPerception['assembl
   });
   if (!knownSide && !margin || width < 130) return;
   const edgeXs = margin?.quad.map(p => p[0] * raster.scale[0]) ?? [];
-  const outside = knownSide ? (knownSide.quad[1][0] + knownSide.quad[2][0]) * raster.scale[0] / 2 : right ? Math.max(...edgeXs) : Math.min(...edgeXs);
+  const exteriorHint = knownSide ? (knownSide.quad[1][0] + knownSide.quad[2][0]) * raster.scale[0] / 2 : right ? Math.max(...edgeXs) : Math.min(...edgeXs);
   const sideHint = knownSide ? (knownSide.quad[0][0] + knownSide.quad[3][0]) * raster.scale[0] / 2 : right ? Math.min(...edgeXs) : Math.max(...edgeXs);
-  const thinHint = Math.abs(outside - sideHint) < width * .065;
-  const marginInner = thinHint ? outside - sign * width * .194 : sideHint;
-  const search = width * (thinHint ? .168 : .114);
   const height = Math.max(br[1] - tr[1], bl[1] - tl[1]);
   const yTop = right ? tr[1] : tl[1], yBottom = right ? br[1] : bl[1];
   const luma = (x: number, y: number) => lumaAt(raster, x, y) ?? 0;
+  const rows = Array.from({ length: 24 }, (_, i) => yTop + (yBottom - yTop) * (.24 + i * .50 / 23));
+  const stockExit = (x: number) => {
+    const shifts = rows.map(y => luma(x + sign*4,y) - luma(x-sign*4,y));
+    const typical = median(shifts), polarity = Math.sign(typical);
+    return shifts.filter(value=>value*polarity>=32).length >=rows.length*.82 ? Math.abs(typical) : 0;
+  };
+  let outside=exteriorHint, misplaced=false;
+  if (knownSide && stockExit(exteriorHint)<38) {
+    const candidates = Array.from({length:Math.round(width*.23)},(_,i)=>Math.round(exteriorHint-width*.115+i))
+      .filter(x=>x>=6&&x<raster.width-6).map(x=>({x,quality:stockExit(x)})).sort((a,b)=>b.quality-a.quality);
+    const ext=candidates[0];
+    if (ext && ext.quality>=54 && Math.abs(ext.x-exteriorHint)>width*.031) { outside=ext.x; misplaced=true; }
+  }
+  const thinHint = (outside - sideHint)*sign < width * .065;
+  const marginInner = thinHint ? outside - sign * width * .194 : sideHint;
+  const search = width * (thinHint ? .168 : .114);
   const projected = (x: number, y: number) => (luma(x + sign * 4, y) + luma(x + sign * 2, y)) / 2;
   const diff = (x: number, y: number) => projected(x, y) - (luma(x - sign * 2, y) + luma(x - sign * 1, y)) / 2;
-  const rows = Array.from({ length: 24 }, (_, i) => yTop + (yBottom - yTop) * (.24 + i * .50 / 23));
   let seamX: number | undefined, seamStrength = 7;
   for (let x = Math.round(marginInner - search); x <= marginInner + search; x++) {
-    if ((outside - x) * sign < width * .055 || (outside - x) * sign > width * .36) continue;
+    if ((outside - x) * sign < width * .055 || (outside - x) * sign > width * (knownSide ? .49 : .36)) continue;
     const changes = rows.map(y => diff(x, y)), typical = median(changes), polarity = Math.sign(typical);
     if (changes.filter(change => change * polarity >= 5).length < rows.length * .84) continue;
     const strength = Math.abs(typical) / (1 + Math.abs(x - marginInner) / width);
@@ -488,7 +630,7 @@ function readCaseworkSide(raster: Raster, node: CompoundPhotoPerception['assembl
   const continuous = (test: (y: number) => boolean) => {
     const runs: number[][] = [];
     let current: number[] = [];
-    for (let y = Math.max(2, Math.round(yTop - height * .26)); y <= Math.min(raster.height - 3, yBottom + height * .2); y++) {
+    for (let y = Math.max(2, Math.round(yTop - height * .26)); y <= Math.min(raster.height - 3, yBottom + (misplaced ? Math.max(height*.2,width*.26) : height*.2)); y++) {
       if (!test(y)) continue;
       if (current.length && y - current.at(-1)! > 9) { runs.push(current); current = []; }
       current.push(y);
@@ -548,6 +690,10 @@ function readCaseworkSide(raster: Raster, node: CompoundPhotoPerception['assembl
     }
     if (best) otherBase = native([best.x + sign * .5, best.y + .25]);
   }
+  if (!baseObserved) {
+    const registered = farFrontBase(raster, asRaster(nearBottom), asRaster(otherBase), height, sign);
+    if (registered) otherBase = native(registered);
+  }
   const occluded = Math.abs(otherTop[0] - otherBase[0]) * raster.scale[0] > height * .08;
   const usableTop: Point = occluded ? [otherBase[0], otherTop[1]] : otherTop;
   const newFront: typeof front.quad = right ? [usableTop, nearTop, nearBottom, otherBase] : [nearTop, usableTop, otherBase, nearBottom];
@@ -569,12 +715,13 @@ function readCaseworkSide(raster: Raster, node: CompoundPhotoPerception['assembl
   const frontWidth = Math.max(newFront[1][0], newFront[2][0]) - Math.min(newFront[0][0], newFront[3][0]);
   const frontHeight = Math.max(newFront[2][1] - newFront[1][1], newFront[3][1] - newFront[0][1]);
   if (node.facades.some(field => field.kind === 'drawer') && node.facades.some(field => field.kind === 'open') && !node.facades.some(field => field.kind === 'door')) {
+    registerOpenBayBoundary(raster, node.facades, newFront, sign);
     const opaque = node.facades.filter(field => {
       const width = Math.abs(field.quad[1][0] - field.quad[0][0]), height = Math.max(field.quad[2][1] - field.quad[1][1], field.quad[3][1] - field.quad[0][1]);
       return field.kind === 'fixed' && width >= frontWidth * .19 && height >= frontHeight * .65;
     });
-    if (opaque.length === 1) { opaque[0].kind = 'door'; opaque[0].inferredDoor = true; }
-    if (!opaque.length && thinHint) {
+    if (opaque.length === 1 && !node.facades.some(field => field.kind === 'door')) { opaque[0].kind = 'door'; opaque[0].inferredDoor = true; }
+    if (!opaque.length && thinHint && !node.facades.some(field => field.kind === 'door')) {
       const scene = [...node.facades].sort((a, b) => a.quad[0][0] - b.quad[0][0]);
       const nearby = right ? scene[0] : scene.at(-1)!;
       const start = right ? newFront[0] : newFront[1], base = right ? newFront[3] : newFront[2];
@@ -618,6 +765,7 @@ function readOpenShelfEdges(raster: Raster, node: CompoundPhotoPerception['assem
   const luma = (x: number, y: number) => lumaAt(raster, x * raster.scale[0], y * raster.scale[1]);
   for (const field of node.facades?.filter(field => field.kind === 'open') ?? []) {
     if (!node.shelves.some(shelf => shelf.faceId === field.id)) continue;
+    let aperture = field.quad;
     const lines: { left: Point; right: Point; score: number; level: number; sign: number }[] = [];
     const examine = (left: Point, right: Point, level: number) => {
       const rows = Array.from({ length: 19 }, (_, j) => blend(left, right, .22 + j * .04)).flatMap(([x, y]) => {
@@ -630,7 +778,7 @@ function readOpenShelfEdges(raster: Raster, node: CompoundPhotoPerception['assem
     };
     const scan = (adjust?: (left: Point, right: Point, level: number) => number[]) => {
       for (let i = 12; i <= 84; i++) {
-        const t = i / 100, left = blend(field.quad[0], field.quad[3], t), right = blend(field.quad[1], field.quad[2], t);
+        const t = i / 100, left = blend(aperture[0], aperture[3], t), right = blend(aperture[1], aperture[2], t);
         for (const y of adjust ? adjust(left, right, t) : [left[1]]) examine([left[0], y], right, t);
       }
     };
@@ -648,11 +796,24 @@ function readOpenShelfEdges(raster: Raster, node: CompoundPhotoPerception['assem
     let shelves = paired();
     const cabinet = node.planes.find(plane => plane.face === 'front');
     if (!shelves.length && cabinet) {
-      const [,, br, bl] = cabinet.quad;
+      const [tl, tr, br, bl] = cabinet.quad;
+      const left = median([field.quad[0][0], field.quad[3][0]]), right = median([field.quad[1][0], field.quad[2][0]]);
+      const divided = node.facades?.some(other => {
+        if (other.id === field.id) return false;
+        const xs = other.quad.map(point => point[0]);
+        return Math.min(right, Math.max(...xs)) - Math.max(left, Math.min(...xs)) > (right - left) * .5;
+      });
+      if (!divided && right - left > 35 && tr[0] - tl[0] > 70 && br[0] - bl[0] > 70) {
+        // A solitary open bay spans the cabinet height. The visible shelf can be mistaken for the top of the bay.
+        aperture = [[left, slopeAt(tl, tr, left)], [right, slopeAt(tl, tr, right)],
+          [right, slopeAt(bl, br, right)], [left, slopeAt(bl, br, left)]];
+        scan();
+        shelves = paired();
+      }
       if (br[0] - bl[0] >= 100) {
         const slope = (br[1] - bl[1]) / (br[0] - bl[0]);
-        scan((a, b, level) => {
-          const escape = Math.abs(field.quad[3][1] - field.quad[0][1]) * .18;
+        if (!shelves.length) scan((a, b, level) => {
+          const escape = Math.abs(aperture[3][1] - aperture[0][1]) * .18;
           return [.12,.23,.34,.45,.56,.67,.78,.89,1].map(step => b[1] - (b[0] - a[0]) * slope * (step + level * .15))
             .filter(y => Math.abs(y - a[1]) <= escape);
         });
@@ -756,6 +917,198 @@ function markCoveredCabinetCorners(observation: CompoundPhotoPerception) {
   }
 }
 
+function measureApronJunctions(raster: Raster, observation: CompoundPhotoPerception) {
+  const { nodes, relations } = observation.assembly;
+  const links = relations.filter(link => link.kind === 'contact');
+  for (const screen of nodes.filter(node => node.kind === 'screen')) {
+    const face = screen.planes.find(plane => plane.face === 'front');
+    const top = links.find(link => link.lowerId === screen.id &&
+      nodes.some(node => node.id === link.upperId && node.kind === 'worktop'));
+    if (!face || !top) continue;
+    const neighbors = nodes.filter(node => node.kind === 'support' && node.profile &&
+      links.some(link => link.lowerId === node.id && link.upperId === top.upperId));
+    const [upperLeft, upperRight, lowerRight, lowerLeft] = face.quad;
+    const width = Math.abs(lowerRight[0] - lowerLeft[0]);
+    if (width < 100) continue;
+    const bottomY = (x: number) => slopeAt(lowerLeft, lowerRight, x);
+    const topY = (x: number) => slopeAt(upperLeft, upperRight, x);
+    for (const end of [{ lower: 3, upper: 0, direction: -1 }, { lower: 2, upper: 1, direction: 1 }] as const) {
+      const edge = face.quad[end.lower][0];
+      const candidates = neighbors.flatMap(node => node.profile!.polygon.map(point => ({ point, supportId: node.id }))).filter(({point:[x, y]}) => {
+        const change = (x - edge) * end.direction;
+        return change >= -3 && change <= width * .10 && Math.abs(bottomY(x) - y) <= 7;
+      }).sort((a, b) => Math.abs(a.point[0] - edge) - Math.abs(b.point[0] - edge));
+      const candidate = candidates.find(({point:[x]}) => {
+        const inside = Math.abs(x - edge) < 6 ? x - end.direction * 12 : edge;
+        const contrasts = Array.from({ length: 7 }, (_, i) => {
+          const sample = inside + (x - inside) * (i + 1) / 8;
+          const y = bottomY(sample);
+          const above = lumaAt(raster, sample * raster.scale[0], (y - 4) * raster.scale[1]) ?? NaN;
+          const below = lumaAt(raster, sample * raster.scale[0], (y + 4) * raster.scale[1]) ?? NaN;
+          return below - above;
+        });
+        return contrasts.filter(value => value >= 28).length >= 5;
+      });
+      if (candidate) {
+        const x = candidate.point[0];
+        face.quad[end.upper] = [x, topY(x)];
+        face.quad[end.lower] = [x, bottomY(x)];
+        screen.apronJunctions ??= [];
+        screen.apronJunctions.push({ supportId:candidate.supportId, side:end.direction < 0 ? 'left' : 'right',
+          point:face.quad[end.lower] });
+      }
+    }
+  }
+}
+
+type Stripe = { point: Point; width: number; side: -1 | 1; strength: number };
+type StripeColumn = { x: number; marks: Stripe[] };
+
+/** A raised narrow member has a dark relief edge and a bright edge of its own against the same surface. */
+function stripeColumn(raster: Raster, x: number, from: number, to: number, faceHeight: number): Stripe[] {
+  const offset = Math.max(5, Math.min(10, Math.round(faceHeight * .09)));
+  const reach = Math.max(2, Math.min(7, Math.round(faceHeight * .072)));
+  const data = new Map<number, number>();
+  const read = (y: number) => {
+    if (!data.has(y)) data.set(y, lumaAt(raster, x, y) ?? NaN);
+    return data.get(y)!;
+  };
+  const marks: Stripe[] = [];
+  for (let y = Math.ceil(from); y <= Math.floor(to); y++) {
+    const core = read(y);
+    if (core > Math.min(read(y - 1), read(y + 1)) + 1) continue;
+    for (const side of [-1, 1] as const) {
+      const candidates = Array.from({ length: reach }, (_, i) => y + side * (i + 1));
+      const crest = candidates.reduce((best, sample) => read(sample) > read(best) ? sample : best);
+      const before = median([0, 1, 2].map(i => read(y - side * (offset + i))));
+      const after = median([0, 1, 2].map(i => read(crest + side * (offset + i))));
+      const surface = (before + after) / 2, shadow = surface - core, highlight = read(crest) - surface;
+      if (Math.abs(before - after) > Math.max(11, surface * .26) || shadow < Math.max(7, surface * .17) ||
+        highlight < Math.max(13, surface * .27) || shadow + highlight < 27 || !Number.isFinite(surface)) continue;
+      let head = y, tail = crest;
+      for (let i = 0; i < reach && read(head - side) < surface - 3.5; i++) head -= side;
+      for (let i = 0; i < reach && read(tail + side) > surface + 7; i++) tail += side;
+      const width = Math.abs(tail - head) + .65;
+      if (width >= 1.65 && width <= Math.max(4.75, faceHeight * .14))
+        marks.push({ point: [x, (head + tail) / 2], width, side, strength: Math.min(38, shadow) + Math.min(55, highlight) });
+    }
+  }
+  const distinct: Stripe[] = [];
+  for (const mark of marks.sort((a, b) => b.strength - a.strength)) {
+    if (distinct.every(other => Math.abs(other.point[1] - mark.point[1]) > 1.7)) distinct.push(mark);
+    if (distinct.length >= 5) break;
+  }
+  return distinct;
+}
+
+function followDiagonal(raster: Raster, columns: StripeColumn[], settings: {
+  start: number; end: number; direction: -1 | 1; underside: [Point, Point]; height: number; step: number;
+  shape: Point[];
+}) {
+  const { start, end, direction, underside, height, step, shape } = settings;
+  const extent = Math.abs(end - start), at = (x: number) => (x - start) * direction;
+  const undersideSlope = (underside[1][1] - underside[0][1]) / (underside[1][0] - underside[0][0]);
+  const undersideY = (x: number) => slopeAt(...underside, x);
+  const limit = Math.max(12, extent * .105);
+  const ordered = direction === 1 ? columns : [...columns].reverse();
+  let best: { marks: Stripe[]; side: Stripe['side']; score: number } | undefined;
+  for (const [index, column] of ordered.entries()) {
+    if (at(column.x) > extent * .34) break;
+    for (const next of ordered.slice(index + 1)) {
+      const dx = next.x - column.x;
+      if (Math.abs(dx) < extent * .21) continue;
+      for (const a of column.marks) for (const b of next.marks) {
+        if (a.side !== b.side) continue;
+        const slope = (b.point[1] - a.point[1]) / dx;
+        if (Math.abs(slope) > 1.25 || (slope - undersideSlope) * direction >= -Math.max(.048, height / extent * .19)) continue;
+        const lineY = (x: number) => a.point[1] + slope * (x - a.point[0]);
+        const seat = start + (undersideY(start) - lineY(start)) / (slope - undersideSlope);
+        if (at(seat) < extent * .28 || at(seat) > extent * 1.03 || !shape.some(point =>
+          Math.abs(point[0] - start) <= limit && Math.abs(point[1] - lineY(point[0])) <= height * .49)) continue;
+        const track = ordered.flatMap(column => {
+          if (at(column.x) > at(seat) + step) return [];
+          const mark = column.marks.find(mark => mark.side === a.side && Math.abs(mark.point[1] - lineY(column.x)) <= 1.85);
+          return mark ? [mark] : [];
+        });
+        if (track.length < 9) continue;
+        const covered = at(track.at(-1)!.point[0]) - at(track[0].point[0]);
+        if (at(track[0].point[0]) > limit || covered < extent * .30 || at(seat) - at(track.at(-1)!.point[0]) > extent * .23 ||
+          track.length < .76 * (covered / step + 1) || track.slice(1).some((mark, i) => at(mark.point[0]) - at(track[i].point[0]) > step * 3.25)) continue;
+        const score = track.length * median(track.map(mark => mark.strength));
+        if (!best || score > best.score) best = { marks: track, side: a.side, score };
+      }
+    }
+  }
+  if (!best) return;
+  const line = fitStroke(best.marks.map(mark => mark.point)), width = median(best.marks.map(mark => mark.width));
+  if (line.error / best.marks.length > 2.25 || median(best.marks.map(mark => Math.abs(mark.width - width))) > 1.65) return;
+  const topX = start + (undersideY(start) - line.at(start)) / (line.slope - undersideSlope);
+  if (at(topX) < extent * .28 || at(topX) > extent * 1.03) return;
+  let startX = best.marks[0].point[0];
+  for (let x = Math.round(startX); at(x) >= -limit; x -= direction) {
+    const [first, second, third] = [0, 1, 2].map(step => {
+      const column = x + direction * step, y = line.at(column);
+      return stripeColumn(raster, column, y - 1.8, y + 1.8, height).some(mark => mark.side === best!.side && Math.abs(mark.point[1] - y) <= 2.1);
+    });
+    if (first && (second || third)) startX = x;
+    if (Math.abs(x - startX) > 5) break;
+  }
+  const from: Point = [startX, line.at(startX)];
+  const to: Point = [topX, undersideY(topX)];
+  // Anchor the visible stripe to the actual support at that level, not to the nearest cabinet or a background seam.
+  const intersects = shape.flatMap((a, i) => {
+    const b = shape[(i + 1) % shape.length], y = from[1];
+    return (a[1] < y) !== (b[1] < y) ? [a[0] + (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1])] : [];
+  });
+  if (!intersects.length || Math.min(...intersects.map(x => Math.abs(x - startX))) > Math.max(8, extent * .053)) return;
+  return { points: [from, to] as [Point, Point], width: width / Math.hypot(1, line.slope) };
+}
+
+function registerDiagonalBraces(raster: Raster, observation: CompoundPhotoPerception) {
+  const { nodes, relations } = observation.assembly;
+  const toRaster = ([x, y]: Point): Point => [x * raster.scale[0], y * raster.scale[1]];
+  const toNative = ([x, y]: Point): Point => [x / raster.scale[0], y / raster.scale[1]];
+  const links = relations.filter(link => link.kind === 'contact').filter(link => (link.axis ?? 'y') === 'y');
+  for (const screen of nodes.filter(node => node.kind === 'screen')) {
+    delete screen.braces;
+    const front = screen.planes.find(plane => plane.face === 'front');
+    const link = links.find(link => link.lowerId === screen.id && nodes.some(node => node.kind === 'worktop' && node.id === link.upperId));
+    if (!front || !link) continue;
+    const worktop = nodes.find(node => node.id === link.upperId)!;
+    const rim = worktop.planes.find(plane => plane.face === 'front');
+    const [a, b, c, d] = front.quad.map(toRaster);
+    const underside = rim ? [toRaster(rim.quad[3]), toRaster(rim.quad[2])] as [Point, Point] : [a, b] as [Point, Point];
+    const left = Math.max(a[0], d[0]), right = Math.min(b[0], c[0]), extent = right - left;
+    const midpoint = (left + right) / 2, height = slopeAt(d, c, midpoint) - slopeAt(a, b, midpoint);
+    if (extent < 100 || height < 20 || Math.abs(underside[1][0] - underside[0][0]) < 25) continue;
+    const step = Math.max(3, Math.round(extent / 58));
+    const columns: StripeColumn[] = [];
+    for (let x = Math.ceil(left + step); x <= right - step; x += step) {
+      const pad = Math.max(5, height * .063);
+      columns.push({ x, marks: stripeColumn(raster, x, slopeAt(a, b, x) + pad, slopeAt(d, c, x) - pad, height) });
+    }
+    const braces: CompoundPhotoBrace[] = [];
+    const supports = nodes.filter(node => node.kind === 'support' && node.profile &&
+      links.some(link => link.lowerId === node.id && link.upperId === worktop.id));
+    for (const support of supports) {
+      const shape = support.profile!.polygon.map(toRaster);
+      const refs = shape.filter(([x,y]) => y >= slopeAt(a,b,x) - 15 && y <= slopeAt(d,c,x) + 15);
+      if (!refs.length) continue;
+      const base = median(refs.map(point => point[0])), direction = base <= midpoint ? 1 : -1;
+      const start = direction === 1 ? left : right, end = direction === 1 ? right : left;
+      if (Math.abs(base - start) > extent * .22) continue;
+      const proposal = followDiagonal(raster, columns, { start, end, direction, underside, height, step, shape });
+      if (!proposal) continue;
+      const [from, to] = proposal.points.map(toNative);
+      const axis = interval(...proposal.points).across;
+      const widthPx = proposal.width * Math.hypot(axis[0] / raster.scale[0], axis[1] / raster.scale[1]);
+      braces.push({ source: 'raster', supportId: support.id, worktopId: worktop.id, endpoints: [from, to], widthPx });
+      if (braces.length >= 4) break;
+    }
+    if (braces.length) screen.braces = braces;
+  }
+}
+
 export async function registerCompoundPhoto(observation: CompoundPhotoPerception, bytes: Buffer, native: FastImageSize) {
   const frame = await sharp(bytes, { limitInputPixels: 40_000_000 }).rotate()
     .resize({ width: 1280, height: 1280, fit: 'inside', withoutEnlargement: true })
@@ -786,13 +1139,12 @@ export async function registerCompoundPhoto(observation: CompoundPhotoPerception
         const edge = plane.face === 'front' ? [top.quad[0], top.quad[1]] : plane.face === 'left' ? [top.quad[0], top.quad[3]] : [top.quad[1], top.quad[2]];
         return edge.every((corner, i) => Math.hypot(corner[0] - plane.quad[i][0], corner[1] - plane.quad[i][1]) <= span * .018);
       });
-      if (!node.planes.some(plane => plane.face === 'front')) {
-        const rim = visibleWorktopRim(raster, top.quad);
-        if (rim) {
-          top.quad[0] = rim[0];
-          top.quad[1] = rim[1];
-          node.planes.push({ face: 'front', quad: rim });
-        }
+      const rim = visibleWorktopRim(raster, top.quad);
+      if (rim && compoundPhotoQuad([rim[0], rim[1], top.quad[2], top.quad[3]])) {
+        top.quad[0] = rim[0];
+        top.quad[1] = rim[1];
+        node.planes = node.planes.filter(plane => plane.face !== 'front');
+        node.planes.push({ face: 'front', quad: rim });
       }
     }
     if (node.profile) node.profile.polygon = alignPolygon(raster, node.profile.polygon, false);
@@ -810,6 +1162,8 @@ export async function registerCompoundPhoto(observation: CompoundPhotoPerception
   }
   repairRegisteredScreen(result, observation, raster);
   await groundSupportSilhouette(result, raster);
+  measureApronJunctions(raster, result);
+  registerDiagonalBraces(raster, result);
   markCoveredCabinetCorners(result);
   registerBearingStrip(raster, result);
   return result;

@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { appearanceTargets, verifyAndCorrectAppearance } from './appearance-review.js';
 import { createStepContext } from './model-steps.js';
 import type { DimensionReviewDraft } from './dimension-review-types.js';
@@ -9,6 +10,8 @@ import { explicitEnvelope } from './dimensions.js';
 import { verifyMeasuredKitchen } from './kitchen-photo-check.js';
 import { verifyGlbParts } from './verify-glb.js';
 import { expectedProfiledHandle } from './casework-profile-construction.js';
+import { compileFastCasework } from './fast-casework.js';
+import { compileScene } from './scene.js';
 
 type Proposal=Extract<WebTurnResult,{kind:'propose'}>;
 export type ArtifactReview = {method:'drawing'|'pixel-projection'|'visual-comparison'|'engineering-observations';
@@ -75,35 +78,51 @@ export async function reviewBuiltArtifact(input:WebTurnInput, proposal:Proposal,
     return {proposal,review:{method:'engineering-observations',features:proof.fronts+proof.panes+5+(proof.veneeredFronts??0)}};
   }
   const source=proposal.caseworkSource;
+  const draft = options.approvedDraft, snapshot = draft?.snapshot;
+  if (source && draft && snapshot?.kind === 'casework') {
+    const dimensions = draft.groups.find(group => group.id === 'product')?.dimensions ?? [];
+    const axes = ['width', 'height', 'depth'] as const;
+    const hasBindings = snapshot.bindings.length > 0 || axes.every(axis => dimensions.some(row => row.id === axis));
+    let matches: boolean;
+    if (hasBindings) {
+      const approvedScene = compileScene(compileFastCasework(source).spec);
+      matches = isDeepStrictEqual(approvedScene.panels, scene.panels) &&
+        isDeepStrictEqual(approvedScene.solids ?? [], scene.solids ?? []) &&
+        isDeepStrictEqual(approvedScene.motions ?? [], scene.motions ?? []);
+    } else {
+      // Older cards could store only the signed axes and the visible extent without per-part bindings.
+      matches = dimensions.every(row => {
+        const axis = axes.findIndex(candidate => candidate === row.id);
+        if (axis < 0) return true;
+        const actual = scene.bounds.max[axis] - scene.bounds.min[axis];
+        return row.scale?.optical?.scope === 'visible-width' ? actual >= row.valueMm - .1 : Math.abs(actual - row.valueMm) <= .1;
+      });
+    }
+    if (!matches)
+      throw modelError('MODEL_INVALID', 'Габариты или состав деталей в сборке отличаются от согласованной карточки.');
+  }
   const features=compareConstructionFeatures(proposal,scene);
   if(features&&source?.layout.blocks[0]?.profiledFront)verifyGlbParts(glb,scene);
-  const selected=new Set([...(source?.views??[]).map(v=>v.image),source?.layout.visualImage].filter((n):n is number=>!!n));
-  const original=new Map(options.sourcePixels);
-  for(const number of selected)if(!original.has(number)&&input.images[number-1])original.set(number,Buffer.from(input.images[number-1].data,'base64'));
-  const checked=await verifyArtifactReference({spec:proposal.spec,caseworkSource:source,scene,glb,images:original,
-    approvedDraft:options.approved?options.approvedDraft:undefined});
-  const visible=checked.kind==='compared' && checked.method==='visible-front-frame';
-  if(checked.kind==='compared' && checked.pass) return {proposal,review:{method:'pixel-projection',image:checked.image,features,
-    silhouetteIoU:checked.silhouetteIoU,boundaryFraction:checked.boundaryFraction,...(visible&&{scope:'visible-outline'})}};
-  // Dimensioned elevations may describe multiple, physically independent blocks. Their drawing checks run on the built scene.
-  const notes=source?.notes??[];
-  const targets=source?source.layout.sources.filter(s=>s.role==='appearance').map(s=>s.image):appearanceTargets(input,notes);
-  const calibrated=checked.kind==='compared';
-  if(!calibrated && features) return {proposal,review:{method:'engineering-observations',features,image:source?.layout.visualImage}};
-  const precision=visible?1000:10;
-  const percent=(value:number)=>Math.round(100*precision*value)/precision;
-  const mismatch=calibrated?(visible?'Контур видимой части на изображении №':'Внешний контур на изображении №')+checked.image+' расходится с построенным. Перекрытие '+
-    percent(checked.silhouetteIoU)+'%, отклонение границы '+percent(checked.boundaryFraction)+'%.':'';
-  if (!calibrated && options.alreadyReviewed) return {proposal,review:{method:'visual-comparison'}};
-  if (options.approved || !targets.length || source?.views?.length && !calibrated) {
-    if(calibrated)throw modelError('MODEL_INVALID',mismatch+(visible?' Уточните габариты видимой части или приложите полный фронтальный вид.':''));
-    return {proposal,review:{method:source?.views?.length?'drawing':'engineering-observations'}};
+  if (source?.views?.length) {
+    const originals = new Map(options.sourcePixels);
+    for (const { image } of source.views) {
+      if (image && !originals.has(image) && input.images[image - 1])
+        originals.set(image, Buffer.from(input.images[image - 1].data, 'base64'));
+    }
+    const checked = await verifyArtifactReference({ spec:proposal.spec,caseworkSource:source,scene,glb,images:originals,drawingsOnly:true });
+    if (checked.kind === 'compared' && checked.drawingStrokes?.some(stroke => !stroke.insideInk))
+      throw modelError('MODEL_INVALID', 'На размерном чертеже и в готовой модели расходится положение одной из измеренных деталей.');
+    return { proposal, review:{ method:'drawing', features, ...(checked.kind === 'compared' && { image:checked.image }) } };
   }
+  if (source || options.approved) return {proposal,review:{method:'engineering-observations',features,image:source?.layout.visualImage}};
+  if (options.alreadyReviewed) return {proposal,review:{method:'visual-comparison'}};
+  const targets=appearanceTargets(input,[]);
+  if (!targets.length) return {proposal,review:{method:'engineering-observations'}};
   const ctx=createStepContext(input.modelId,input.sessionId!,Infinity,input.onActivity);
   const locked=explicitEnvelope(input.text);
-  const repaired=await verifyAndCorrectAppearance(input,notes,ctx,proposal,{
+  const repaired=await verifyAndCorrectAppearance(input,[],ctx,proposal,{
     targetImages:targets,publishedGlb:glb,
-    observations:mismatch || 'Сопоставь только видимые мебельные детали. Фон и предметы на мебели принадлежат интерьеру. Геометрические величины из задания определяют масштаб.',
+    observations:'Сопоставь детали мебели, их назначение, размеры, взаимное положение и стыки. Для перекрытых деталей сравни только наблюдаемые признаки.',
     validate:next=>{
       for(const mod of proposal.spec.modules) {
         const actual=next.spec.modules.find(m=>m.id===mod.id);
@@ -113,6 +132,5 @@ export async function reviewBuiltArtifact(input:WebTurnInput, proposal:Proposal,
       return next;
     },
   });
-  if(calibrated && repaired.spec===proposal.spec)throw modelError('MODEL_INVALID',mismatch);
   return {proposal:repaired,review:{method:'visual-comparison'}};
 }

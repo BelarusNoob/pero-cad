@@ -228,7 +228,7 @@ describe('Проверка изображения с зафиксированн�
     expect(await check(spec,unconfirmed)).toMatchObject({kind:'insufficient-evidence'});
     const review=await reviewBuiltArtifact({text:brief,current:null,history:[],images:[]},{kind:'propose',spec,text:'Шкаф',caseworkSource:source},
       scene,makeGlb(scene),{approved:true,alreadyReviewed:false,sourcePixels:images,approvedDraft:approved});
-    expect(review.review).toMatchObject({method:'pixel-projection',scope:'visible-outline',image:1});
+    expect(review.review).toMatchObject({method:'engineering-observations',image:1});
   });
 
   it('проверяет два размерных вида по отдельным деталям и оставляет открытой неоднозначную привязку', async () => {

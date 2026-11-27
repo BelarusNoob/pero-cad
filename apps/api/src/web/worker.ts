@@ -1,4 +1,4 @@
-import { approvesCaseworkDoorPair, cadSchemaDiagnostic, checkCompoundPhotoEnvelope, checkpointKey, kitchenRevisionEvidence, needsCaseworkSource, planLocalRevisionEdit, requestedKitchenEvidenceRevision,
+import { approvesCaseworkDoorPair, cadSchemaDiagnostic, checkpointKey, kitchenRevisionEvidence, needsCaseworkSource, planLocalRevisionEdit, requestedKitchenEvidenceRevision,
   requestsReferenceRepair, reviewedCaseworkInput, verifyCompoundFiles, webSpecSchema, withProviderReceipts, withTurnCheckpoints } from '@bazis/web-model';
 import type {ArtifactReview, ProviderCallReceipt, WebTurnInput, WebTurnResult, WebStage} from '@bazis/web-model';
 import { createHash } from 'node:crypto';
@@ -333,7 +333,6 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       completed.add('export');
       emit({ stage:'review', title:'Сверяю узлы, опоры и размеры в готовых B3D и GLB' });
       try {
-        await checkCompoundPhotoEnvelope(compoundSource.plan, compiled.scene, compiled.glb, compoundPixels);
         artifactReview = verifyCompoundFiles(compoundSource.plan, { ...compiled, b3d }, compoundPixels);
         completed.add('review');
       } catch (error) {

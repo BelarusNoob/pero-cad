@@ -10,6 +10,7 @@ import { appearanceLimits, verifyPhotoProjection } from '../../packages/web-mode
 import { readAcceptedDimensions, readVisibleFeatureFixture, visibleFeatureFixtureSchema } from './visible-feature-fixture.mjs';
 import { firstSurface, verifyRearGrips } from './visible-grip-proof.mjs';
 import { verifyRegionSources, verifyVisibleRegions } from './verify-visible-regions.mjs';
+import { localProjectionChecks } from './reference-projection.mjs';
 
 export { readVisibleFeatureFixture, visibleFeatureFixtureSchema };
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
@@ -73,7 +74,7 @@ function visiblePartition(scene, glb, fixture) {
 
 function visibleSeat(scene, glb, source, fixture) {
   const ids = partsOf(scene).filter(part => fixture.frontRoles.includes(part.role)).map(part => part.id);
-  if (!ids.length) return { pass: false, reason: 'Нет деталей на измеренной передней плоскости.' };
+  if (!ids.length) return { pass: false, construction: { pass: false }, reason: 'Нет деталей на измеренной передней плоскости.' };
   const foreground = verifyPhotoProjection(glb, { ...fixture.projection, imageSha256: fixture.sourceSha256, partIds: ids }, source, scene);
   const parts = partsOf(scene), hooks = parts.filter(part => part.role === 'hardware' && /крючок|hook/iu.test(part.name));
   const anchors = fixture.surfaceMarks.map(mark => ({ mark, ids: parts.filter(part => mark.name ? mark.name === part.name : mark.roles.includes(part.role)).map(part => part.id) }));
@@ -104,7 +105,9 @@ function visibleSeat(scene, glb, source, fixture) {
   const independent = motions.every(motion => motion.pass) && motions.length === ids.length &&
     new Set(motions.flatMap(motion => motion.moved.map(part => part.id))).size === ids.length &&
     Object.entries(fixture.motions).every(([kind, count]) => motions.filter(motion => motion.kind === kind).length === count);
-  return { pass: foreground.pass && matched && within([...visible, ...hookPoints]) && independent, foreground, visible, hookPoints, motions,
+  const controls = localProjectionChecks(foreground);
+  const construction = { ...controls, pass: controls.pass && matched && within([...visible, ...hookPoints]) && independent };
+  return { pass: foreground.pass && construction.pass, construction, foreground, visible, hookPoints, motions,
     silhouetteIoU: foreground.silhouetteIoU, boundaryFraction: foreground.boundaryFraction, maxHookFraction: largest(hookPoints) };
 }
 
@@ -155,9 +158,11 @@ function roundedCabinet(scene, glb, native, source, fixture, measures) {
   const acceptedSize = [width, height, depth], actualSize = scene.bounds.max.map((value, i) => value - scene.bounds.min[i]);
   const validSize = actualSize.every((value, i) => Math.abs(value - acceptedSize[i]) <= .1);
   const grip = verifyRearGrips({ scene, native, meshes, drawerCount: fixture.drawerGapBandsPx.length });
-  const pass = photo.pass && validSize && corners.length === 2 && probes.length === 10 && probes.every(probe => probe.pass) &&
+  const local = validSize && corners.length === 2 && probes.length === 10 && probes.every(probe => probe.pass) &&
     fronts.length === fixture.drawerGapBandsPx.length && gaps.every(gap => gap.openingMm >= 20.96) && within([...bands, ...gaps]) && grip.pass;
-  return { pass, photo, silhouetteIoU: photo.silhouetteIoU, boundaryFraction: photo.boundaryFraction,
+  const controls = localProjectionChecks(photo);
+  const construction = { ...controls, pass: local && controls.pass };
+  return { pass: photo.pass && local, construction, photo, silhouetteIoU: photo.silhouetteIoU, boundaryFraction: photo.boundaryFraction,
     acceptedSize, actualSize, bands, gaps, probes, grip, scaleReference: fixture.scaleReference && { ...fixture.scaleReference, effectiveMmPerPx: 1 / scale } };
 }
 
@@ -177,7 +182,8 @@ export async function verifyVisibleFeatureProof({ scene, glb, native, source, so
   else if (fixture.kind === 'seated-cabinet') proof = visibleSeat(scene, glb, source, fixture);
   else proof = roundedCabinet(scene, glb, native, source, fixture, accepted);
   return { kind: fixture.kind, scope: fixture.scope, limits: appearanceLimits,
-    sourceSha256, b3dSha256: sha(native), glbSha256: sha(glb), ...proof };
+    sourceSha256, b3dSha256: sha(native), glbSha256: sha(glb), ...proof,
+    construction: proof.construction ?? (fixture.kind === 'projection' ? localProjectionChecks(proof) : { pass: proof.pass }) };
 }
 
 const readJson = async path => JSON.parse((await readFile(path, 'utf8')).replace(/^\uFEFF/u, ''));

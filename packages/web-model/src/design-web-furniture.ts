@@ -61,7 +61,8 @@ import { asCaseworkPhotoObservation, perceivePhotoDimensions, type PhotoDimensio
 import { compactPhotoCaseworkBrief } from './photo-casework-prompt.js';
 import { proposeSlatPartitionDimensions, compileSlatPartition, partitionLayoutIssue } from './slat-partition.js';
 import { requestsReferenceRepair } from './appearance-review.js';
-import { buildCompoundPhoto, checkCompoundPhotoDraft, compoundDimensions, mentionsCompoundDesk, prepareCompoundDraft, requestedCompoundSubset } from './compound-design.js';
+import { buildCompoundPhoto, compoundDimensions, mentionsCompoundDesk, prepareCompoundDraft,
+  requestedCompoundSubset, requestsCompoundPhotoLayout } from './compound-design.js';
 import { calibrateCompoundPhoto, type CompoundPhotoDiagnostic } from './compound-photo-optics.js';
 import { legacyCompoundCandidate, remapCompoundPhotoImages, type CompoundPhotoPerception } from './compound-photo-perception.js';
 
@@ -436,11 +437,11 @@ async function designCompound(input: WebTurnInput, brief: string, evidence: Fast
   const draft = prepareCompoundDraft(calibration, brief, evidence.sizes, input.images);
   if (!draft) return { kind: 'clarify', execution: 'fast-casework', text: 'Какой из видимых узлов нужно построить? Назовите его или отметьте на снимке.' };
   input.onActivity?.({ stage: 'validation', title: 'Проверяю размеры, стыки и ход подвижных деталей' });
-  await checkCompoundPhotoDraft(draft, Buffer.from(input.images[calibration.evidence.image - 1].data, 'base64'));
-  if (repair) {
-    const built = buildCompoundPhoto(draft, input.previousScene ?? (input.current ? compileScene(input.current) : undefined));
-    return { ...built, execution: 'fast-casework' };
-  }
+  const previous = repair ? input.previousScene ?? (input.current ? compileScene(input.current) : undefined) : undefined;
+  const built = buildCompoundPhoto(draft, previous);
+  if (repair) return { ...built, execution: 'fast-casework' };
+  if (!input.dimensionReview && draft.groups.every(group => group.dimensions.every(row => row.source === 'user' || row.source === 'measured')))
+    return { ...built, execution:'fast-casework', text:built.text.replace('Собрал по согласованным размерам.', 'Собрал по заданным размерам.') };
   const names = draft.snapshot.kind === 'compound' ? draft.snapshot.plan.input.nodes.map(node => node.name) : [];
   return dimensionQuestion(draft, names.length && names.length <= 8
     ? 'На фото распознаны ' + names.join(', ') + '. Подходят ли размеры для построения?' : undefined);
@@ -562,7 +563,7 @@ async function estimateDimensions(input:WebTurnInput, brief:string, sources:Fast
     return {kind:'clarify',text:'Какое изделие или деталь вы хотите оценить? Можно указать название или приложить общий вид.'};
   }
   const analysis=await recognizeDimensions({...input,text:brief},sources,ctx,'dimensions',true,
-    mentionsCompoundDesk(brief) && !requestedCompoundSubset(brief) && !describesKitchen(brief) ? 'required' : undefined);
+    requestsCompoundPhotoLayout(brief) && !requestedCompoundSubset(brief) && !describesKitchen(brief) ? 'required' : undefined);
   const evidence=analysis.sources;
   let observation=analysis.observation;
   if (observation.kind === 'compound') return designCompound(input, brief, evidence, observation);
@@ -906,7 +907,9 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
   input.onActivity?.({ stage: 'reference', title: 'Читаю размеры и комплектование из исходных файлов' });
   const sources = input.images.length?await collectFastSources(input):emptyDimensionSources();
   const ctx = createStepContext(input.modelId, input.sessionId ?? randomUUID(), Infinity, input.onActivity);
-  if(!reviewing){
+  const compoundRequested = input.images.length > 0 && !input.current && !sources.views.length &&
+    !describesKitchen(brief) && requestsCompoundPhotoLayout(brief);
+  if(!reviewing && !compoundRequested){
     const elevation=await flatCabinetElevation(input,sources,ctx);
     if(elevation)return elevation;
     const shelving=await designNamedOpenShelf(input,sources,ctx);
@@ -923,6 +926,7 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
       ...(lines.some(s=>/\[(?:\.{3}|неразборчиво)\]/iu.test(s))&&{needsOriginal:true})});
     sources.hints.push({image:i+1,text:requirements.join('\n')});
   }
+  if (compoundRequested) return estimateDimensions(input, brief, sources, ctx, reviewing);
   const literal = [brief, ...sources.notes.flatMap(note => [note.subject, ...note.requirements]), ...input.images.map(image => image.name ?? '')].join('\n');
   if(!input.current && input.images.length && !describesKitchen(literal) && (casework.test(literal) || furnitureRecipe.test(literal)) &&
     decorativeFacadeRequested([brief,...sources.notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal)
@@ -933,8 +937,7 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     (sources.roles.includes('appearance') || /фото|референс|визуализаци|рендер/iu.test(brief)&&!/черт[её]ж|размерн\p{L}*\s+(?:вид|эскиз)/iu.test(brief))&&
     !sources.roles.includes('layout')&&!sources.views.length&&
     (!specialty(literal)||supportedCabinetDetails(brief));
-  const compoundPhoto = input.images.length && !sources.views.length && !sources.roles.includes('layout') && mentionsCompoundDesk(brief);
-  if(reviewing || isSlatPartition(literal,sources.notes) || compoundPhoto ||
+  if(reviewing || isSlatPartition(literal,sources.notes) ||
     measured && pureCabinetPhoto ||
     (!measured && (!input.images.length || !sources.views.length && !sources.roles.includes('layout')))){
     return estimateDimensions(input,brief,sources,ctx,reviewing);

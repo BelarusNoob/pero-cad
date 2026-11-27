@@ -26,6 +26,7 @@ import { proposePhotoEnvelope } from './photo-dimension-scale.js';
 import { observedRepeat } from './fast-casework-repeat.js';
 import { referencesFitInline } from './reference-budget.js';
 import { verifyPhotographedDrawerBank } from './fast-appearance-corners.js';
+import { observationCheckpoint } from './observation-checkpoint.js';
 import { CompoundPhotoInputError, compoundPhotoAssemblySchema, compoundPhotoGuide, legacyCompoundCandidate, likelyCompoundRequest,
   normalizeCompoundPhotoAssembly } from './compound-photo-perception.js';
 
@@ -665,7 +666,7 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
   const details = focusedCompound ? [] : options.constructionDetails ?? (target ? await localizedConstructionDetails(input,imageSizes,[{image:1,
     boundsPx:[0,Math.floor(target.height*.42),target.width,target.height]}]) :
     options.scaleCloseup || scaleRequested || largeOverview ? [] : await constructionPhotoDetails(input, imageSizes));
-  const read = async (format: 'json' | 'tool', focus?: string, crop?: ScaleCrop,
+  const requestFor = (format: 'json' | 'tool', focus?: string, crop?: ScaleCrop,
     review?: { focal: ConstructionPhotoDetail[]; base: CabinetPerception; anchors: boolean; deadline: number },
     compound = options.compound) => {
     const dimensions = crop ? [crop.size] : imageSizes;
@@ -677,8 +678,14 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
       { session: ctx.session, deadline: review?.deadline ?? ctx.deadline },
       stepOptions);
     if (focus) request.messages.push({ role: 'user', content: focus });
+    return { request, dimensions, wireFormat: compactCompoundRead(stepInput, stepOptions) ? 'json' as const : format };
+  };
+  const read = async (format: 'json' | 'tool', focus?: string, crop?: ScaleCrop,
+    review?: { focal: ConstructionPhotoDetail[]; base: CabinetPerception; anchors: boolean; deadline: number },
+    compound = options.compound) => {
+    const { request, dimensions, wireFormat } = requestFor(format, focus, crop, review, compound);
     const observed = readPhotoDimensions(await ctx.call(request, 'reference', 'split'), dimensions,
-      compactCompoundRead(stepInput, stepOptions) ? 'json' : format, review?.base, review?.anchors);
+      wireFormat, review?.base, review?.anchors);
     return crop ? { ...observed, anchors: observed.anchors?.map(item => crop.restore(item)), productEdges: undefined } : observed;
   };
   const mayRetry = () => responseFormat === 'json' && options.retryInvalid !== false && ctx.deadline - Date.now() >= 8000;
@@ -686,6 +693,9 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
   const retryInstruction = 'Повтори только чтение видимой геометрии. Укажи тип изделия, номер общего кадра и его наблюдаемые границы, ' +
     'для прямоугольного фронтального вида можно дать overview.bbox [лево, верх, право, низ] целиком в пикселях оригинала. ' +
     'Для шкафов — отдельные поля дверец, ящиков и ниш, для реечной перегородки — видимую последовательность. Масштаб может оставаться неизвестным.';
+  const compoundFormatRepair = 'Исправь формат. Нужен компактный JSON из инструкции и только различимые части общего вида.';
+  const reviewedCompound = focusedCompound && observationCheckpoint(requestFor('json', compoundFormatRepair).request,
+    'reference', input.modelId)?.restore();
   const hasScale = (result: PhotoDimensionPerception) => hasNamedScale(input.text, result, options.ocr) ||
     usedNamedReference(result, input.text, imageSizes, options.constructionNotes ?? []);
   const missingScale = (result: PhotoDimensionPerception) => scaleRequested && !hasProductSize(input.text, result) && !hasScale(result);
@@ -694,11 +704,11 @@ export async function perceivePhotoDimensions(input: WebTurnInput, ctx: StepCont
   let retried = false;
   ctx.report?.({ stage: 'reference', title: 'Распознаю изделие и ориентиры на фотографиях' });
   try {
-    result = await read(responseFormat);
+    result = await read(responseFormat, reviewedCompound ? compoundFormatRepair : undefined);
   } catch (error) {
     if (!mayRetry() || !formatInvalid(error)) throw error;
     retried = true;
-    result = focusedCompound ? await read('json', 'Исправь формат. Нужен компактный JSON из инструкции и только различимые части общего вида.') :
+    result = focusedCompound ? await read('json', compoundFormatRepair) :
       await read('tool', retryInstruction + scaleRepair);
   }
   if (result.kind === 'compound') return result;

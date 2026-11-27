@@ -468,6 +468,8 @@ def reference_inventory(manifest_bytes, previous):
                                   "refinements": steps}
         if case.get("compoundProof"):
             inventory[case["key"]]["compoundProofSha256"] = case.get("compoundProofSha256")
+        if case.get("compoundConstruction"):
+            inventory[case["key"]]["compoundConstruction"] = case["compoundConstruction"]
     for key, earlier in previous.items():
         current = inventory.get(key)
         check(current and current["promptSha256"] == earlier["promptSha256"],
@@ -481,6 +483,9 @@ def reference_inventory(manifest_bytes, previous):
         if earlier.get("compoundProofSha256"):
             check(current.get("compoundProofSha256") == earlier["compoundProofSha256"],
                   f"The frozen compound checks are missing or changed for {key}.")
+        if earlier.get("compoundConstruction"):
+            check(current.get("compoundConstruction") == earlier["compoundConstruction"],
+                  f"The signed component checks are missing or changed for {key}.")
     return inventory
 
 
@@ -491,6 +496,7 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
     expected = manifest.get("cases") or []
     completed = geometry.get("results") or []
     timed = summary.get("schema") == ACCEPTANCE_SCHEMA
+    construction_mode = geometry.get("schema") == 2 and geometry.get("policy") == "construction"
 
     def hex_hash(value):
         return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
@@ -503,6 +509,10 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
 
     def photo_ok(photo):
         return photo.get("pass") is True and fraction(photo.get("silhouetteIoU"), .95, 1) and fraction(photo.get("boundaryFraction"), 0, .01)
+
+    def construction_ok(proof):
+        local = proof.get("construction")
+        return proof.get("pass") is True and isinstance(local, dict) and local.get("pass") is True
 
     def regions_ok(visible, declared, hashes):
         regions = visible.get("regions")
@@ -519,6 +529,8 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
                 visible.get("sourceHashes") != list(dict.fromkeys(stamp["sourceSha256"] for stamp in declared))):
             return False
         required = [region for region in regions if region["required"]]
+        if construction_mode:
+            return construction_ok(visible) and all(construction_ok(region) for region in required)
         projected = [region for region in required if region["measurement"] == "projection"]
         if not projected:
             return False
@@ -693,7 +705,8 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
                   changed.get("scope") and proof.get("scope") == changed["scope"], f"Missing scoped component edit in {key}.")
         if case.get("frozenProjection"):
             projected = physical.get("photo") or {}
-            check(photo_ok(projected) and projected.get("sourceSha256") in hashes and hex_hash(case.get("frozenProjectionSha256")) and
+            measured = construction_ok(projected) if construction_mode else photo_ok(projected)
+            check(measured and projected.get("sourceSha256") in hashes and hex_hash(case.get("frozenProjectionSha256")) and
                   projected.get("fixtureSha256") == case["frozenProjectionSha256"],
                   f"Source projection differs for {key}.")
             if case.get("finishScan"):
@@ -713,6 +726,8 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
             kind = visible.get("kind")
             if kind == "multi-region" or declared_regions:
                 measures = regions_ok(visible, case.get("visibleProofRegions"), hashes)
+            elif construction_mode:
+                measures = construction_ok(visible)
             else:
                 measures = (fraction(visible.get("maxHorizontal"), 0, .01) and fraction(visible.get("maxVertical"), 0, .01)
                             if kind == "partition" else photo_ok(visible))
@@ -747,17 +762,21 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
                   and hex_hash(case.get("stereoProofSha256")) and stereo.get("fixtureSha256") == case["stereoProofSha256"]
                   and stereo.get("nativeSha256") == physical.get("b3dSha256") and stereo.get("glbSha256") == physical.get("glbSha256")
                   and len(views) >= 2 and len(set(v.get("sourceSha256") for v in views)) == len(views)
-                  and all(v.get("pass") is True and v.get("sourceSha256") in hashes and photo_ok(v.get("contour") or {}) for v in views),
+                  and all(v.get("pass") is True and v.get("sourceSha256") in hashes and
+                          (construction_ok(v) if construction_mode else photo_ok(v.get("contour") or {})) for v in views),
                   f"The physical assembly does not match all registered source views for {key}.")
         if case.get("compoundProof"):
             proof = physical.get("compound") or {}
-            regions = proof.get("regions")
-            check(proof.get("pass") is True and (proof.get("physical") or {}).get("pass") is True and
-                  hex_hash(case.get("compoundProofSha256")) and proof.get("fixtureSha256") == case["compoundProofSha256"] and
-                  isinstance(regions, list) and all(isinstance(region, dict) and region.get("sourceSha256") in hashes and
-                  photo_ok(region) and isinstance(region.get("heldOut"), list) and region["heldOut"] and
-                  all(isinstance(mark, dict) and fraction(mark.get("boundaryFraction"), 0, .01) for mark in region["heldOut"])
-                  for region in regions), f"The exported compound assembly does not match the frozen references for {key}.")
+            check(construction_mode and proof.get("policy") == "construction" and proof.get("pass") is True and
+                  (proof.get("physical") or {}).get("pass") is True and hex_hash(case.get("compoundProofSha256")) and
+                  proof.get("fixtureSha256") == case["compoundProofSha256"], f"The exported compound assembly does not match the frozen references for {key}.")
+            if case.get("compoundConstruction"):
+                expected_checks = [{"id": item["id"], "type": item["type"], "pass": True}
+                                   for item in case["compoundConstruction"]]
+                measured_checks = proof.get("constructionChecks")
+                check(isinstance(measured_checks, list) and all(isinstance(item, dict) for item in measured_checks) and
+                      [{field: item.get(field) for field in ("id", "type", "pass")} for item in measured_checks] == expected_checks,
+                      f"The native assembly lacks the signed component checks for {key}.")
         b3d, glb = artifacts.get("b3d") or {}, artifacts.get("glb") or {}
         check(physical and build.get("status") == "ready" and build.get("sha256") == b3d.get("sha256") and
               glb.get("sha256") == physical.get("glbSha256") and type(glb.get("standardErrors")) is int and glb["standardErrors"] == 0 and

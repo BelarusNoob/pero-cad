@@ -171,6 +171,18 @@ class ReferenceReleaseGateTests(unittest.TestCase):
     def test_complete_thirteen_case_corpus_with_exact_edits_and_approved_card(self):
         verify_reference_suite(*corpus())
 
+    def test_construction_scope_uses_local_geometry_when_the_photo_outline_is_occluded(self):
+        summary, manifest, geometry = corpus()
+        geometry.update(schema=2, policy="construction")
+        photo = geometry["results"][0]["captures"][0]["photo"]
+        visible = geometry["results"][2]["captures"][0]["visible"]
+        photo.update(silhouetteIoU=.45, boundaryFraction=.08, construction={"pass": True})
+        visible.update(maxHorizontal=.22, maxVertical=.34, construction={"pass": True})
+        verify_reference_suite(summary, manifest, geometry)
+        visible["construction"]["pass"] = False
+        with self.assertRaises(ReleaseError):
+            verify_reference_suite(summary, manifest, geometry)
+
     def test_release_accepts_missing_and_historical_studio_metadata(self):
         summary, manifest, geometry = corpus()
         drawers = summary["references"]["cases"][3]

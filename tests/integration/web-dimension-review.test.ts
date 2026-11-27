@@ -653,8 +653,7 @@ describe.skipIf(!connectionString)('подтверждение версиони�
       if (failsBeforeExport) {
         expect(result.revisions).toHaveLength(0);
         expect(await receipt()).not.toHaveProperty('artifactReview');
-        if (mode === 'mismatch') expect(result.error).toMatch(/Внешний контур на изображении №2 расходится/u);
-        if (mode === 'visible-mismatch') expect(result.error).toMatch(/Контур видимой части на изображении №2 расходится/u);
+        if (!isIntegrityError) expect(result.error).toMatch(/Габариты или состав деталей в сборке отличаются от согласованной карточки/u);
         if (isIntegrityError) expect(inspect.mock.calls.filter(([input]) => input.sessionId === project)).toHaveLength(0);
       }
       if (legacy) {
@@ -684,9 +683,7 @@ describe.skipIf(!connectionString)('подтверждение версиони�
       }
       if (!failsBeforeExport && mode!=='legacy-changed') {
         const details = await receipt();
-        if (mode === 'insufficient') expect(details.artifactReview).toEqual({ method: 'engineering-observations' });
-        else expect(details.artifactReview).toMatchObject({ method: 'pixel-projection', image: 2,
-          silhouetteIoU: expect.any(Number), boundaryFraction: expect.any(Number), ...(cropped && { scope: 'visible-outline' }) });
+        expect(details.artifactReview).toMatchObject({ method: 'engineering-observations', image: 2 });
         expect(result.revisions[0].dimensionProvenance.sourceAttachmentIds).toEqual(ids);
         expect(JSON.stringify(result)).not.toMatch(/sourceHashes|фото проверено|исходное фото сверено/iu);
       }

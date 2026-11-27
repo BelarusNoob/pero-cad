@@ -80,6 +80,30 @@ export function parseCompoundFixture(bytes, sourceHashes) {
   return fixture;
 }
 
+const constructionSchema = z.array(z.discriminatedUnion('type', [
+  z.object({ id: name, type: z.literal('bearing-contact'), from: name, to: name,
+    axis: z.enum(['x', 'y', 'z']).optional(), intermediate: z.boolean().optional() }).strict(),
+  z.object({ id: name, type: z.literal('support-section'), assembly: name,
+    fractions: z.array(number.gt(0).lt(1)).min(1), bands: positiveCount, minGapMm: number.positive() }).strict(),
+  z.object({ id: name, type: z.literal('diagonal-brace'), from: name, to: z.array(name).min(1),
+    spanMm: interval, minimumRiseMm: number.positive(), maximumSectionMm: number.positive(),
+    jointToleranceMm: number.positive() }).strict(),
+])).min(1);
+
+export function parseCompoundConstruction(input, fixture) {
+  if (input === undefined) return [];
+  const criteria = constructionSchema.parse(input);
+  const assemblies = new Set(fixture.assemblies.map(member => member.id));
+  assert.ok(unique(criteria.map(check => check.id)), 'Compound construction checks need distinct identities.');
+  for (const check of criteria) {
+    const groups = check.type === 'support-section' ? [check.assembly] :
+      [check.from, ...(Array.isArray(check.to) ? check.to : [check.to])];
+    assert.ok(unique(groups) && groups.every(id => assemblies.has(id)),
+      'A compound construction check refers to an unknown assembly.');
+  }
+  return criteria;
+}
+
 // A scene can choose its horizontal origin and orientation. Register its
 // complete inventory with one proper yaw and one translation, keeping scale.
 const yaws = [

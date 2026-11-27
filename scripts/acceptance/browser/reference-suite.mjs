@@ -3,7 +3,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import gltfValidator from 'gltf-validator';
 import { hashBytes, inspectB3d, inspectGlb } from '../artifacts.mjs';
-import { measureCompound, parseCompoundFixture } from '../compound-fixture.mjs';
+import { measureCompound, parseCompoundConstruction, parseCompoundFixture } from '../compound-fixture.mjs';
 import { verifyReferenceEvidence, verifyScopedEdit } from '../reference-evidence.mjs';
 import { visibleFeatureFixtureSchema, verifyVisibleRegionDeclaration } from '../visible-feature-fixture.mjs';
 import { createProject, download, get, safeCalls, waitForTurn, waitForViewerModel, waitRevision } from './driver.mjs';
@@ -30,6 +30,7 @@ export async function readReferenceSuite(root) {
       assert.equal(basename(f.path),f.path); assert.match(f.sha256,/^[0-9a-f]{64}$/);
       assert.equal(hashBytes(await readFile(join(root,f.path))),f.sha256,'Reference bytes changed.');
     }
+    assert.ok(c.compoundConstruction===undefined || c.compoundProof,'A construction check needs signed compound assemblies.');
     for(const key of ['frozenProjection','visibleProof','shelfProof','stereoProof','legacyProjection','compoundProof']){
       if(!c[key])continue;
       assert.equal(basename(c[key]),c[key]);
@@ -41,7 +42,8 @@ export async function readReferenceSuite(root) {
           const fixture=visibleFeatureFixtureSchema.parse(JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/u,'')));
           verifyVisibleRegionDeclaration(fixture,c.visibleProofRegions,c.files.map(file=>file.sha256),c.expected.features);
         } else if(key==='compoundProof') {
-          parseCompoundFixture(bytes,c.files.map(file=>file.sha256));
+          const compound=parseCompoundFixture(bytes,c.files.map(file=>file.sha256));
+          parseCompoundConstruction(c.compoundConstruction,compound);
         }
       }
     }

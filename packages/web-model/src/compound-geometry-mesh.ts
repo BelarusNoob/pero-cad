@@ -49,8 +49,8 @@ function surfaceMeshes(scene: Scene, glb: Buffer) {
 
 const area2 = ([ax, ay]: Vec2, [bx, by]: Vec2, [cx, cy]: Vec2) => (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
 
-function planeFaces(node: NodeGeometry, axis: number, datum: number): ContactFace[] {
-  return node.parts.flatMap(part => {
+function planeFaces(parts: readonly PartMesh[], axis: number, datum: number): ContactFace[] {
+  return parts.flatMap(part => {
     if (datum < part.min[axis] - tolerance || datum > part.max[axis] + tolerance) return [];
     return part.triangles.flatMap(points => {
       if (!points.every(point => Math.abs(point[axis] - datum) <= tolerance)) return [];
@@ -84,6 +84,32 @@ function sharedArea(first: ContactFace['triangle'], second: ContactFace['triangl
   return polygonArea(polygon);
 }
 
+function surfaceContact(first: PartMesh[], second: PartMesh[], axis: number, from: number, to: number) {
+  const partIds = new Set<string>();
+  let areaMm2 = 0;
+  const lowerFaces = planeFaces(first, axis, from), upperFaces = planeFaces(second, axis, to);
+  for (const a of lowerFaces) for (const b of upperFaces) {
+    const area = sharedArea(a.triangle, b.triangle);
+    if (area <= 1e-8) continue;
+    areaMm2 += area;
+    partIds.add(a.partId);
+    partIds.add(b.partId);
+  }
+  return { areaMm2, partIds: [...partIds] };
+}
+
+/** Read physical bearing areas from the downloadable closed mesh for independently selected parts. */
+export function readCompoundContactSurfaces(scene: Scene, glb: Buffer) {
+  const meshes = surfaceMeshes(scene, glb);
+  return (firstId: string, secondId: string, axis: number, direction: number) => {
+    const first = meshes.get(firstId), second = meshes.get(secondId);
+    if (!first || !second || first === second) return 0;
+    const from = first[direction > 0 ? 'max' : 'min'][axis], to = second[direction > 0 ? 'min' : 'max'][axis];
+    if (Math.abs(from - to) > tolerance) return 0;
+    return surfaceContact([first], [second], axis, from, to).areaMm2;
+  };
+}
+
 function compareRelation(relation: Relation, nodes: ReadonlyMap<string, NodeGeometry>): RelationProof {
   if (relation.kind === 'clearance') {
     const first = nodes.get(relation.firstId)!.summary.bounds, second = nodes.get(relation.secondId)!.summary.bounds;
@@ -96,7 +122,7 @@ function compareRelation(relation: Relation, nodes: ReadonlyMap<string, NodeGeom
   if (relation.kind === 'ground') {
     const placed = nodes.get(relation.nodeId)!;
     const gapMm = placed.summary.bounds.min[1] - relation.y;
-    const faces = planeFaces(placed, 1, relation.y);
+    const faces = planeFaces(placed.parts, 1, relation.y);
     const section = new kernel.CrossSection(faces.map(({ triangle }) => area2(...triangle) < 0 ? [...triangle].reverse() : triangle), 'Positive');
     const patches = section.decompose();
     try {
@@ -115,19 +141,10 @@ function compareRelation(relation: Relation, nodes: ReadonlyMap<string, NodeGeom
   const gapMm = upper.summary.bounds.min[axis] - datum;
   if (Math.abs(gapMm) > tolerance)
     fail(`Грани узлов «${relation.lowerId}» и «${relation.upperId}» расходятся по оси ${relation.axis.toUpperCase()}.`);
-  const lowerFaces = planeFaces(lower, axis, datum), upperFaces = planeFaces(upper, axis, upper.summary.bounds.min[axis]);
-  const partIds = new Set<string>();
-  let areaMm2 = 0;
-  for (const first of lowerFaces) for (const second of upperFaces) {
-    const area = sharedArea(first.triangle, second.triangle);
-    if (area <= 1e-8) continue;
-    areaMm2 += area;
-    partIds.add(first.partId);
-    partIds.add(second.partId);
-  }
+  const { areaMm2, partIds } = surfaceContact(lower.parts, upper.parts, axis, datum, upper.summary.bounds.min[axis]);
   if (areaMm2 < relation.minAreaMm2)
     fail(`Узлы «${relation.lowerId}» и «${relation.upperId}» не соприкасаются на общей опорной поверхности.`);
-  return { ...relation, gapMm, areaMm2, partIds: [...partIds] };
+  return { ...relation, gapMm, areaMm2, partIds };
 }
 
 function intersects(a: Bounds, b: Bounds) {

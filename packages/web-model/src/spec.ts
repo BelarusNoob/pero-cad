@@ -88,6 +88,7 @@ export const moduleSchema = z
     frontClearance: z.number().finite().min(0).max(150).optional(),
     sharedSides: z.object({left:z.boolean().optional(),right:z.boolean().optional()}).strict().optional()
       .describe('На указанной стороне корпус примыкает к боковине соседнего корпуса и использует её как опору.'),
+    sharedTop: z.literal(true).optional().describe('Верх корпуса закрывает отдельная общая крышка. Боковины доходят до её нижней пласти.'),
     frontCorners: z.object({ radiusMm: size.min(.01).max(3000), sides: z.array(z.enum(['left', 'right'])).min(1).max(2).optional(),
       sideRadiiMm: z.object({ left: size.min(.01).max(3000).optional(), right: size.min(.01).max(3000).optional() }).strict().optional(),
       sideWidthsMm: z.object({ left: size.optional(), right: size.optional() }).strict().optional()
@@ -512,6 +513,9 @@ const materials: Material[] = [
     color: '#ddd0be', thickness: 20, unit: 'м²', texture: { image: 'light-travertine-grain', scaleMm: 1200, rotationDeg: 0 } },
   { id: 'worktop-quartz-light', name: 'Кварцевый агломерат светлый, по толщине детали', kind: 'board',
     color: '#ddd1bf', thickness: 20, unit: 'м²' },
+  { id: 'worktop-wood-finish-sketch', name: 'Столешница, тёмная древесная отделка по толщине детали', kind: 'component',
+    color: '#4a3d31', thickness: 0, unit: 'м²', roughness: .79, texture: { image: 'oak-veneer', scaleMm: 390 },
+    appearanceEstimate: true, thicknessEstimate: true },
   { id: 'board-enamel-ivory', name: 'МДФ 18 мм, тёплая белая эмаль', kind: 'board',
     color: '#dfd5c9', thickness: 18, unit: 'м²' },
   { id: 'board-enamel-white', name: 'МДФ 18 мм, белая эмаль', kind: 'board',

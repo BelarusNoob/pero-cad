@@ -84,6 +84,5 @@ export function verifyCompoundAssemblyGeometry(input: unknown, scene: Scene, glb
 export function compileCompoundAssembly(input: unknown) {
   const assembly = validateAssembly(input);
   const spec = lower(assembly), scene = compileScene(spec);
-  const glb = makeGlb(scene);
-  return { spec, scene, glb, ...readCompoundGeometry(assembly, scene, glb) };
+  return { spec, scene, ...readCompoundGeometry(assembly, scene, makeGlb(scene)) };
 }

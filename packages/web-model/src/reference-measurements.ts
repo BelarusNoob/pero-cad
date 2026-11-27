@@ -1,33 +1,89 @@
 import type { Envelope } from './dimensions.js';
 
 const normalize = (text: string) => text.normalize('NFKC').toLowerCase().replaceAll('ё', 'е');
-const number = String.raw`(?<![\p{L}\d])(\d+(?:[.,]\d+)?)`;
-const unit = String.raw`\s*(мм|см|mm|cm|м(?!\p{L}))?(?![\p{L}\d])`;
-const axisWord = String.raw`(высот[ауыоеий]*|ширин[ауыоеий]*|глубин[ауыоеий]*)`;
-const axisOf = (word: string): keyof Envelope => word.startsWith('выс') ? 'height' : word.startsWith('шир') ? 'width' : 'depth';
-const unitFactor = (value: string) => /^(см|cm)$/u.test(value) ? 10 : value === 'м' ? 1000 : 1;
+const magnitude = String.raw`\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?`;
+const unitsWord = String.raw`(?:мм|см|mm|cm|м|m)(?!\p{L})`;
+const number = String.raw`(?<![\p{L}\d])(` + magnitude + ')';
+const unit = String.raw`\s*(` + unitsWord + String.raw`)?(?![\p{L}\d])`;
+const axisTerms = String.raw`высот[ауыоеий]*|ширин[ауыоеий]*|глубин[ауыоеий]*|длинн?[ауыоеий]*|толщин[ауыоеий]*|width|height|depth|length|thickness`;
+const instrumentalTerms = 'высотой|шириной|глубиной|длиной|толщиной';
+const axisWord = `(${axisTerms})`, instrumentalAxis = `(${instrumentalTerms})`;
+export type ReferenceDimensionAxis = keyof Envelope | 'length' | 'thickness';
+const axisOf = (word: string): ReferenceDimensionAxis => /^(выс|height)/u.test(word) ? 'height' : /^(шир|width)/u.test(word) ? 'width' :
+  /^(длин|length)/u.test(word) ? 'length' : /^(толщ|thickness)/u.test(word) ? 'thickness' : 'depth';
+const unitFactor = (value: string) => /^(см|cm)$/u.test(value) ? 10 : /^(м|m)$/u.test(value) ? 1000 : 1;
+const numeric = (value: string) => Number(value.replace(/[ \u00a0]/gu, '').replace(',', '.'));
 
 /** Read dimensions within one noun's clause. “30 см в высоту и 15 в ширину” shares the unit. */
-function readAxes(clause: string): Envelope {
-  const spans: { start: number; end: number; axis: keyof Envelope; value: number; unit?: string }[] = [];
-  for (const match of clause.matchAll(new RegExp(number + unit + String.raw`\s+(?:в|по)\s+` + axisWord, 'gu'))) {
-    spans.push({ start: match.index, end: match.index + match[0].length, axis: axisOf(match[3]), value: Number(match[1].replace(',', '.')), unit: match[2] });
+export function literalReferenceAxes(text: string): Partial<Record<ReferenceDimensionAxis, number>> {
+  const clause = normalize(text);
+  const spans: { start: number; end: number; axis: ReferenceDimensionAxis; value: number; unit?: string }[] = [];
+  for (const match of clause.matchAll(new RegExp(number + unit + String.raw`\s+(?:(?:в|по)\s+` + axisWord + '|' + instrumentalAxis + String.raw`)(?!\p{L})`, 'gu'))) {
+    spans.push({ start: match.index, end: match.index + match[0].length, axis: axisOf(match[3] ?? match[4]), value: numeric(match[1]), unit: match[2] });
   }
   for (const match of clause.matchAll(new RegExp(String.raw`(?<!\p{L})` + axisWord +
     String.raw`(?:\s+[\p{L}-]+){0,3}?\s*(?:[=:–—-]\s*)?` + number + unit, 'gu'))) {
     const end = match.index + match[0].length;
     if (axisOf(match[1]) === 'height' && /(?<!\p{L})на\s*$/u.test(clause.slice(0, match.index))) continue;
     if (spans.some(span => match.index < span.end && span.start < end)) continue;
-    spans.push({ start: match.index, end, axis: axisOf(match[1]), value: Number(match[2].replace(',', '.')), unit: match[3] });
+    spans.push({ start: match.index, end, axis: axisOf(match[1]), value: numeric(match[2]), unit: match[3] });
   }
   const units = new Set(spans.flatMap(span => span.unit ? [unitFactor(span.unit)] : []));
   const shared = units.size === 1 ? [...units][0] : 1;
-  const dimensions: Envelope = {};
+  const dimensions: Partial<Record<ReferenceDimensionAxis, number>> = {};
   for (const span of spans) {
     const mm = span.value * (span.unit ? unitFactor(span.unit) : shared);
     if (mm > 0 && mm <= 12000) dimensions[span.axis] = mm;
   }
   return dimensions;
+}
+
+function readAxes(clause: string): Envelope {
+  const {width, height, depth} = literalReferenceAxes(clause);
+  return { ...(width !== undefined && {width}), ...(height !== undefined && {height}), ...(depth !== undefined && {depth}) };
+}
+
+export type PanelReferenceAxis = 'length' | 'depth' | 'thickness';
+
+/** Read a plate's ordered measurements. A written axis order overrides the length-depth-thickness convention. */
+export function literalPanelDimensions(text: string): Partial<Record<PanelReferenceAxis, number>> {
+  const clause = normalize(text);
+  if (/(?:^|\s)(?:не|от|до|около|примерно|приблизительно|ориентировочно|порядка|предположительно)\s+\d|[≈~]\s*\d|\d\s*[-–…]\s*\d|\b(?:about|approx\.?|approximately)\s+\d/iu.test(clause)) return {};
+  const named = literalReferenceAxes(clause);
+  const across = named.depth ?? (named.length !== undefined ? named.width : undefined);
+  const dims: Partial<Record<PanelReferenceAxis, number>> = {
+    ...(named.length !== undefined || named.width !== undefined ? { length: named.length ?? named.width } : {}),
+    ...(across !== undefined && { depth: across }),
+    ...(named.thickness !== undefined && { thickness: named.thickness }),
+  };
+  const designation = String.raw`(?:длинн?[ауыоеий]*|ширин[ауыоеий]*|глубин[ауыоеий]*|толщин[ауыоеий]*|высот[ауыоеий]*|length|width|depth|thickness|height|[дшгтвlwdth])`;
+  const token = `(${magnitude})\\s*(${unitsWord})?`, titled = `(${designation})\\s*[:=]?\\s*${token}`;
+  const pattern = (term: string) => new RegExp(`(?<![\\p{L}\\d])${term}\\s*[xх×]\\s*${term}(?:\\s*[xх×]\\s*${term})?(?![\\p{L}\\d]|\\s*[xх×])`, 'gu');
+  const inline = [...clause.matchAll(pattern(titled))], sequence = [...clause.matchAll(pattern(token))];
+  if (inline.length > 1 || !inline.length && sequence.length !== 1) return dims;
+  const match = inline[0] ?? sequence[0];
+  const values = (inline.length ? [match[2], match[5], match[8]] : [match[1], match[3], match[5]]).filter(Boolean);
+  const units = inline.length ? [match[3], match[6], match[9]] : [match[2], match[4], match[6]];
+  const sharedUnits = new Set(units.slice(0, values.length).filter(Boolean).map(unitFactor));
+  const shared = sharedUnits.size === 1 ? [...sharedUnits][0] : 1;
+  if (!values.length || sharedUnits.size > 1 && units.slice(0, values.length).some(value => !value)) return dims;
+  const orderPattern = `${designation}\\s*[xх×]\\s*${designation}${values.length === 3 ? `\\s*[xх×]\\s*${designation}` : ''}`;
+  const before = clause.slice(0, match.index), after = clause.slice(match.index + match[0].length);
+  const plainOrder = new RegExp(`(?<!\\p{L})(${orderPattern})\\s*[):=—-]*\\s*$`, 'u').exec(before)?.[1] ??
+    new RegExp(`^\\s*[(\\[]\\s*(${orderPattern})\\s*[)\\]]`, 'u').exec(after)?.[1];
+  const words = inline.length ? [match[1], match[4], match[7]].filter(Boolean) : plainOrder?.split(/\s*[xх×]\s*/u);
+  const directLength = words?.some(word => /^(?:д|l|длин\p{L}*|length)$/u.test(word));
+  const order: PanelReferenceAxis[] = words?.map(word => {
+    if (/^(?:г|d|глубин\p{L}*|depth)$/u.test(word)) return 'depth';
+    if (/^(?:т|в|t|h|толщин\p{L}*|высот\p{L}*|thickness|height)$/u.test(word)) return 'thickness';
+    return /^(?:ш|w|ширин\p{L}*|width)$/u.test(word) && directLength ? 'depth' : 'length';
+  }) ?? ['length', 'depth', 'thickness'].slice(0, values.length) as PanelReferenceAxis[];
+  if (order.length !== values.length || new Set(order).size !== order.length) return dims;
+  for (const [i, key] of order.entries()) {
+    const mm = numeric(values[i]) * (units[i] ? unitFactor(units[i]) : shared);
+    if (mm > 0 && mm <= 12000 && (key !== 'thickness' || mm <= 150)) dims[key] ??= mm;
+  }
+  return dims;
 }
 
 export function mentionsPhotoReference(fragment: string, name: string) {
@@ -42,9 +98,13 @@ export function mentionsPhotoReference(fragment: string, name: string) {
   });
 }
 
-function clauses(text: string) {
-  return normalize(text).split(/[\n;!?]|\.(?!\d)|,(?!\d)|\s+(?:а|но)\s+|\s+и\s+(?!(?:высот|ширин|глубин|около|примерно|\d))(?=\p{L}+\s+[^.!?\n,]*?\d)/u);
+export function referenceMeasurementClauses(text: string) {
+  const continuation = `\\s*(?:и\\s+)?(?:${magnitude}\\s*(?:${unitsWord})?\\s+(?:(?:в|по)\\s+(?:${axisTerms})|${instrumentalTerms})` +
+    `|(?:${axisTerms})\\s*[-–—:=]?\\s*\\d)`;
+  return text.split(new RegExp(String.raw`[\n;!?]|\.(?!\d)|,(?!\d)(?!` + continuation + String.raw`)|\s+(?:а|но)\s+|\s+и\s+(?!(?:высот|ширин|глубин|длин|толщин|около|примерно|\d))(?=\p{L}+\s+[^.!?\n,]*?\d)`, 'iu'));
 }
+
+const clauses = (text: string) => referenceMeasurementClauses(normalize(text));
 
 function describes(clause: string, label: string) {
   const head = clause.replace(/(?:фото|кадр[ае]?|сним(?:ок|ке)|изображени[иея])\s*№?\s*\d+/gu,'').split(/\d/u, 1)[0];

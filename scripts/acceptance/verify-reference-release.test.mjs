@@ -22,6 +22,41 @@ const executable = process.env.BAZIS_B3D_EXPORTER ?? fileURLToPath(new URL(
 const sha = bytes => createHash('sha256').update(bytes).digest('hex');
 const identity = index => '00000000-0000-4000-8000-' + index.toString(16).padStart(12, '0');
 
+test('an exported diagonal brace needs a narrow rising profile and connected ends',
+  { skip: !process.env.BAZIS_B3D_EXPORTER && !existsSync(executable) }, async () => {
+    const profile = [[0, 0], [0, 16], [330, 280], [330, 258]];
+    const shape = profile.map((start, i) => ({ type: 'line', start, end: profile[(i + 1) % profile.length] }));
+    const panel = (id, plane, uSize, vSize, thickness, x, y) =>
+      ({ id, name: id, plane, uSize, vSize, thickness, x, y, z: 0, materialId: 'board-oak' });
+    const frame = [
+      panel('upright', 'yz', 320, 300, 16, 0, 0),
+      panel('apron', 'xy', 220, 100, 18, 16, 220),
+      panel('top', 'xz', 600, 300, 18, 0, 320),
+    ];
+    const brace = panel('brace', 'xy', 330, 280, 12, 16, 40);
+    const fixture = { version: 1, assemblies: [
+      { id: 'support', count: [1, 1], select: { size: [[15, 17], [319, 321], [299, 301]] }, min: [[0, .1], null, null] },
+      { id: 'apron', count: [1, 1], select: { size: [[219, 221], [99, 101], [17, 19]] } },
+      { id: 'top', count: [1, 1], select: { size: [[599, 601], [17, 19], [299, 301]] } },
+    ] };
+    const compoundConstruction = [
+      { id: 'apron-joint', type: 'bearing-contact', from: 'support', to: 'apron', axis: 'x' },
+      { id: 'brace-profile', type: 'diagonal-brace', from: 'support', to: ['top', 'apron'],
+        spanMm: [300, 360], minimumRiseMm: 100, maximumSectionMm: 35, jointToleranceMm: 26 },
+    ];
+    async function verify(piece) {
+      const scene = compileScene(webSpecSchema.parse({ version: 1, name: 'Пример соединения', panels: [...frame, piece] }));
+      return verifyCompoundReference({ scene, fixture, compoundConstruction, sources: new Map(),
+        native: await b3dExport(executable)(scene), glb: makeGlb(scene) });
+    }
+    const diagonal = await verify({ ...brace, outline: 'custom', contours: [shape] });
+    assert.equal(diagonal.pass, true, JSON.stringify(diagonal.constructionChecks));
+    const blank = await verify(brace);
+    assert.equal(blank.physical.pass, true);
+    assert.equal(blank.pass, false);
+    assert.equal(blank.constructionChecks.find(check => check.id === 'brace-profile').pass, false);
+  });
+
 test('binds both published formats and the approved card to the first model and a local edit',
   { skip: !process.env.BAZIS_B3D_EXPORTER && !existsSync(executable) }, async () => {
     const work = resolve(await mkdtemp(join(tmpdir(), 'pero-release-audit-')));
@@ -104,28 +139,38 @@ test('binds both published formats and the approved card to the first model and 
       const measured = compoundResult.results[0].captures[0].compound;
       const bottomId = scene.panels.find(panel => panel.role === 'bottom').id;
       const topId = scene.panels.find(panel => panel.role === 'top').id;
-      assert.equal(measured.regions[0].silhouetteIoU, 1);
-      for (const id of [bottomId, topId]) {
-        assert(!measured.physical.assemblies[0].partIds.includes(id));
-        assert(measured.regions[0].partIds.includes(id));
-      }
+      assert.equal(compoundResult.schema, 2);
+      assert.equal(measured.policy, 'construction');
+      assert.equal(measured.outlines, undefined);
+      for (const id of [bottomId, topId]) assert(!measured.physical.assemblies[0].partIds.includes(id));
 
       const extended = structuredClone(scene);
       extended.panels.find(panel => panel.id === bottomId).max[0] = 700;
       extended.bounds.max[0] = 700;
       const projected = { scene: extended, native: await b3dExport(executable)(extended), glb: makeGlb(extended),
-        sources: new Map([[files[0].sha256, buffers[0]]]), fixture: JSON.parse(compound) };
+        sources: new Map([[files[0].sha256, buffers[0]]]), fixture: JSON.parse(compound), outlineDiagnostics: true };
       const stray = await verifyCompoundReference(projected);
       assert.equal(stray.physical.pass, true);
-      assert.equal(stray.pass, false);
-      assert(stray.regions[0].partIds.includes(bottomId));
-      assert(stray.regions[0].boundaryFraction > .01);
+      assert.equal(stray.pass, true);
+      assert.equal(stray.outlines.diagnosticOnly, true);
+      assert(stray.outlines.regions[0].partIds.includes(bottomId));
+      assert(stray.outlines.regions[0].partIds.includes(topId));
+      assert(stray.outlines.regions[0].boundaryFraction > .01);
 
       projected.fixture.assemblies.push({ id: 'projecting-shelf', count: [1, 1],
         select: { center: [null, [0, 12], null] } });
       const separate = await verifyCompoundReference(projected);
       assert.equal(separate.pass, true);
-      assert(!separate.regions[0].partIds.includes(bottomId));
+      assert.equal(separate.outlines.regions[0].pass, true);
+      assert(!separate.outlines.regions[0].partIds.includes(bottomId));
+
+      projected.compoundConstruction = [{ id: 'bottom-bearing', type: 'bearing-contact', from: 'projecting-shelf', to: 'body' }];
+      const unsupported = await verifyCompoundReference(projected);
+      assert.equal(unsupported.pass, false);
+      assert.equal(unsupported.outlines.regions[0].pass, true);
+      assert.deepEqual(unsupported.constructionChecks, [
+        { id: 'bottom-bearing', type: 'bearing-contact', pass: false, linked: [] },
+      ]);
 
       namedRecord.turns[0].sourceTextSha256 = sha('Другая реплика');
       assert.equal((await verifyReferenceRelease(sources, output, namedBrowser)).pass, false);
@@ -139,13 +184,13 @@ test('binds both published formats and the approved card to the first model and 
       const optical = structuredClone(JSON.parse(fixtures));
       const mask = [[[100, 100], [700, 100], [700, 500], [100, 500]]];
       const joint = [[100, 150], [700, 150], [700, 500], [100, 500]];
-      async function releaseWithRegions(second = mask[0]) {
+      async function releaseWithRegions(second = mask[0], localMark = [100, 300]) {
         const independent = { kind: 'multi-region', version: 1, sourceSha256: files[0].sha256,
           scope: 'Two certified front planes', regions: files.map(({ sha256 }, i) => ({
             id: 'visible-' + i, scope: 'Region ' + i, sourceSha256: sha256, required: true, measurement: 'projection',
             frame: { kind: 'fixed', camera: [[1, 0, 0, 100], [0, -1, 0, 500], [0, 0, 0, 1]] },
             projection: { imageSize: { width: 800, height: 600 }, fitLongSide: 400, checkLongSide: 800,
-              fitLandmarkIds: ['outside-frame'], heldOut: [{ id: 'seam', imagePx: [100, 300] }],
+              fitLandmarkIds: ['outside-frame'], heldOut: [{ id: 'seam', imagePx: i === 0 ? [100, 300] : localMark, partRole: 'back' }],
               contours: i === 0 ? mask : [second] },
           })) };
         const doc = JSON.stringify(independent), visibleProof = 'multi.json';
@@ -162,8 +207,11 @@ test('binds both published formats and the approved card to the first model and 
       assert.equal(bothPlanes.pass, true, JSON.stringify(bothPlanes.results[0].errors));
       assert.deepEqual(bothPlanes.results[0].captures[0].visible.sourceHashes, files.map(file => file.sha256));
       const wrongPlane = await releaseWithRegions(joint);
-      assert.equal(wrongPlane.pass, false);
-      assert(wrongPlane.results[0].errors.some(error => error.label === 'visible region visible-1'));
+      assert.equal(wrongPlane.pass, true);
+      assert.equal(wrongPlane.results[0].captures[0].visible.passWithOutline, false);
+      const wrongSeam = await releaseWithRegions(mask[0], [140, 300]);
+      assert.equal(wrongSeam.pass, false);
+      assert(wrongSeam.results[0].errors.some(error => error.label === 'visible region visible-1'));
       await writeFile(join(sources, 'manifest.json'), fixtures);
 
       await writeFile(join(revision(2), 'preview.glb'), base.glb);

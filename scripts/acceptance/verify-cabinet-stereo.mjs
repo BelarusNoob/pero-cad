@@ -234,14 +234,16 @@ export function verifyCabinetStereoBody({scene,glb,native,fixture:proposal,sourc
   verifyGlbParts(glb,scene);
   const parts=cabinetBodyMeshes(scene,glb,fixture);
   const views=fixture.views.map(view=>{
-    if(!parts.bodyIds.length)return {id:view.id,sourceSha256:view.source.sha256,pass:false};
+    if(!parts.bodyIds.length)return {id:view.id,sourceSha256:view.source.sha256,pass:false,construction:{pass:false}};
     const contour=verifyPhotoProjection(glb,{...view.projection,imageSha256:view.source.sha256,
       exteriorOnly:true,partIds:parts.bodyIds},sources.get(view.id),scene);
     const face=visibleFacade(view,parts);
-    return {id:view.id,sourceSha256:view.source.sha256,calibrationRmsPx:view.calibration.rmsPx,contour,face,
-      pass:contour.pass&&face?.pass!==false};
+    const construction={pass:face?.pass!==false};
+    return {id:view.id,sourceSha256:view.source.sha256,calibrationRmsPx:view.calibration.rmsPx,contour,face,construction,
+      pass:contour.pass&&construction.pass};
   });
   return {kind:fixture.kind,nativeSha256:sha(native),glbSha256:sha(glb),limits:appearanceLimits,report:parts.report,views,
+    construction:{pass:parts.report.physical&&views.every(view=>view.construction.pass)},
     pass:parts.report.physical&&views.every(view=>view.pass)};
 }
 
@@ -269,11 +271,13 @@ export async function verifyCabinetStereo({scene,glb,native,fixture:proposal,sou
       partIds:parts.bodyIds},original,scene);
     const face=visibleFacade(view,parts);
     const casterScans=view.casterScans&&verifyCasterScanlines(glb,scene,view.projection,view.casterScans,appearanceLimits.boundaryFraction);
+    const construction={pass:face?.pass!==false&&casterScans?.pass!==false};
     return {id:view.id,sourceSha256:view.source.sha256,calibrationRmsPx:view.calibration.rmsPx,contour,shell,face,casterScans,
-      silhouetteUnobservable:view.silhouetteUnobservable,pass:contour.pass&&shell.pass&&face?.pass!==false&&casterScans?.pass!==false};
+      silhouetteUnobservable:view.silhouetteUnobservable,construction,pass:contour.pass&&shell.pass&&construction.pass};
   });
   const {report}=parts;
   return {kind:fixture.kind,nativeSha256:sha(native),glbSha256:sha(glb),limits:appearanceLimits,report,views,oldProjection,
+    construction:{pass:report.physical&&views.every(view=>view.construction.pass)},
     pass:report.physical&&views.every(view=>view.pass)};
 }
 

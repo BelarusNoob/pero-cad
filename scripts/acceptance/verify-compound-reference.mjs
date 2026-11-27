@@ -4,15 +4,17 @@ import { readFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
+import { readCompoundContactSurfaces } from '../../packages/web-model/src/compound-geometry-mesh.ts';
+import { readGlbTriangles } from '../../packages/web-model/src/glb-artifact.ts';
 import { verifyB3dParts } from '../../packages/web-model/src/verify-b3d.ts';
 import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.ts';
 import { appearanceLimits, verifyPhotoProjection } from '../../packages/web-model/src/verify-photo-projection.ts';
-import { cameraInScene, measureCompound, parseCompoundFixture } from './compound-fixture.mjs';
+import { cameraInScene, measureCompound, parseCompoundConstruction, parseCompoundFixture } from './compound-fixture.mjs';
 import { verifyReferenceEvidence } from './reference-evidence.mjs';
 
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 
-function visibleAssemblyParts(scene, assemblyIds, alignment) {
+function assemblyPartIds(scene, assemblyIds, alignment) {
   const selected = new Set();
   const assignedElsewhere = new Set();
   for (const assembly of alignment.assemblies) {
@@ -33,7 +35,7 @@ function visibleAssemblyParts(scene, assemblyIds, alignment) {
 
 function measureRegion(scene, glb, source, view, region, alignment) {
   const { id, assemblies, ...labels } = region;
-  const partIds = assemblies && visibleAssemblyParts(scene, assemblies, alignment);
+  const partIds = assemblies && assemblyPartIds(scene, assemblies, alignment);
   const { regions, ...registration } = view;
   const result = verifyPhotoProjection(glb, {
     ...registration, ...labels, imageSha256: view.sourceSha256, camera: cameraInScene(alignment, view.camera),
@@ -50,7 +52,112 @@ function measureRegion(scene, glb, source, view, region, alignment) {
       heldOut.every(point => point.boundaryFraction <= appearanceLimits.boundaryFraction) };
 }
 
-export async function verifyCompoundReference({ scene, glb, native, sources, fixture }) {
+function orientedBounds(part, { yaw }) {
+  return {
+    id: part.id,
+    min: yaw.map(([axis, sign]) => sign * (sign > 0 ? part.min[axis] : part.max[axis])),
+    max: yaw.map(([axis, sign]) => sign * (sign > 0 ? part.max[axis] : part.min[axis])),
+  };
+}
+
+function bearingContact(scene, alignment, check, contactSurface) {
+  const from = new Set(assemblyPartIds(scene, [check.from], alignment));
+  const to = new Set(assemblyPartIds(scene, [check.to], alignment));
+  const parts = [...scene.panels, ...scene.solids ?? []].map(part => orientedBounds(part, alignment));
+  const lower = parts.filter(part => from.has(part.id));
+  const upper = parts.filter(part => to.has(part.id));
+  const axis = 'xyz'.indexOf(check.axis ?? 'y');
+  const crossAxes = [0, 1, 2].filter(i => i !== axis);
+  const [sourceAxis, sign] = alignment.yaw[axis];
+  function touches(a, b) {
+    return a.id !== b.id && Math.abs(b.min[axis] - a.max[axis]) <= .5 &&
+      crossAxes.every(i => Math.min(a.max[i], b.max[i]) - Math.max(a.min[i], b.min[i]) > .5) &&
+      contactSurface(a.id, b.id, sourceAxis, sign) >= .25;
+  }
+  const linked = [];
+  for (const a of lower) for (const b of upper) {
+    if (check.intermediate) {
+      for (const part of parts) {
+        if (!from.has(part.id) && !to.has(part.id) && touches(a, part) && touches(part, b))
+          linked.push([a.id, part.id, b.id]);
+      }
+    } else if (touches(a, b)) linked.push([a.id, b.id]);
+  }
+  return { pass: linked.length > 0, linked };
+}
+
+function sectionPoints(triangle, axis, position) {
+  return triangle.flatMap((a, i) => {
+    const b = triangle[(i + 1) % 3];
+    if ((a[axis] > position) === (b[axis] > position)) return [];
+    const fraction = (position - a[axis]) / (b[axis] - a[axis]);
+    return [a.map((value, j) => value + (b[j] - value) * fraction)];
+  });
+}
+
+function supportSection(scene, glb, alignment, check) {
+  const ids = new Set(assemblyPartIds(scene, [check.assembly], alignment));
+  const parts = [...scene.panels, ...scene.solids ?? []].filter(part => ids.has(part.id));
+  const bottom = Math.min(...parts.map(part => part.min[1])), top = Math.max(...parts.map(part => part.max[1]));
+  const crossAxis = alignment.yaw[2];
+  const triangles = [...readGlbTriangles(glb, scene, undefined, ids)].map(({ triangle }) => triangle);
+  const samples = check.fractions.map(fraction => {
+    const y = bottom + fraction * (top - bottom);
+    const intervals = [];
+    for (const triangle of triangles) {
+      const intersections = sectionPoints(triangle, 1, y).map(point => crossAxis[1] * point[crossAxis[0]]);
+      if (intersections.length === 2) intervals.push(intersections.sort((a, b) => a - b));
+    }
+    const bands = [];
+    for (const [start, end] of intervals.sort((a, b) => a[0] - b[0])) {
+      const previous = bands.at(-1);
+      if (previous && start <= previous[1] + .25) previous[1] = Math.max(previous[1], end);
+      else bands.push([start, end]);
+    }
+    const gaps = bands.slice(1).map(([start], i) => start - bands[i][1]);
+    return { fraction, y, bands, gaps,
+      pass: bands.length === check.bands && bands.every(([a, b]) => b - a > .25) && gaps.every(gap => gap >= check.minGapMm) };
+  });
+  return { pass: samples.every(sample => sample.pass), samples };
+}
+
+function diagonalBrace(scene, glb, alignment, check) {
+  const members = keys => new Set(alignment.assemblies.filter(member => keys.includes(member.id)).flatMap(member => member.partIds));
+  const from = members([check.from]), to = members(check.to);
+  const inventory = [...scene.panels, ...scene.solids ?? []].map(part => orientedBounds(part, alignment));
+  const bounds = inventory.filter(part => from.has(part.id) || to.has(part.id));
+  const candidates = inventory.filter(({ id, min, max }) => !from.has(id) && !to.has(id) &&
+    max[0] - min[0] >= check.spanMm[0] && max[0] - min[0] <= check.spanMm[1] &&
+    max[1] - min[1] >= check.minimumRiseMm);
+  const meshes = new Map(candidates.map(part => [part.id, []]));
+  for (const { partId, triangle } of readGlbTriangles(glb, scene, undefined, new Set(meshes.keys())))
+    meshes.get(partId).push(triangle.map(point => alignment.yaw.map(([axis, sign]) => sign * point[axis])));
+  const span = (vertices, axis) => [Math.min(...vertices.map(point => point[axis])),
+    Math.max(...vertices.map(point => point[axis]))];
+  const mid = ([min, max]) => (min + max) / 2;
+  const touch = (ids, point) => bounds.filter(part => ids.has(part.id) &&
+    point.every((value, i) => value >= part.min[i] - check.jointToleranceMm && value <= part.max[i] + check.jointToleranceMm));
+  const braces = [];
+  for (const { id, min, max } of candidates) {
+    const triangles = meshes.get(id), length = max[0] - min[0];
+    const samples = [.02, .25, .5, .75, .98].map(fraction => {
+      const x = min[0] + fraction * length;
+      const points = triangles.flatMap(triangle => sectionPoints(triangle, 0, x));
+      const vertical = span(points, 1), depth = span(points, 2);
+      return { x, y: mid(vertical), z: mid(depth),
+        pass: points.length > 0 && vertical[1] - vertical[0] <= check.maximumSectionMm && depth[1] - depth[0] <= check.maximumSectionMm };
+    });
+    if (!samples.every((sample, i) => sample.pass && (!i || sample.y > samples[i - 1].y))) continue;
+    const first = samples[0], last = samples.at(-1);
+    if (last.y - first.y < check.minimumRiseMm) continue;
+    const low = touch(from, [min[0], first.y, first.z]), high = touch(to, [max[0], last.y, last.z]);
+    if (low.length && high.length) braces.push({ id, length, rise: last.y - first.y, from: low.map(part => part.id),
+      to: high.map(part => part.id), samples });
+  }
+  return { pass: braces.length > 0, braces };
+}
+
+export async function verifyCompoundReference({ scene, glb, native, sources, fixture, compoundConstruction, outlineDiagnostics = false }) {
   verifyB3dParts(native, scene);
   verifyGlbParts(glb, scene);
   for (const view of fixture.views ?? []) {
@@ -60,27 +167,39 @@ export async function verifyCompoundReference({ scene, glb, native, sources, fix
     assert.deepEqual({ width, height }, view.imageSize, 'The compound labels use a different raster.');
     assert.ok((orientation ?? 1) === 1, 'The compound labels use the original pixel orientation.');
   }
-  const candidates = measureCompound(scene, fixture);
-  const physical = candidates.filter(candidate => candidate.pass);
-  const closest = candidates.toSorted((a, b) => a.issues.length - b.issues.length)[0];
-  if (!physical.length) return { pass: false, physical: closest, regions: [] };
-
-  let best;
-  for (const candidate of physical) {
-    const regions = (fixture.views ?? []).flatMap(view => view.regions.map(region =>
-      measureRegion(scene, glb, sources.get(view.sourceSha256), view, region, candidate)));
-    const pass = regions.every(region => region.pass);
-    const outcome = { pass, physical: candidate, regions };
-    if (pass) return outcome;
-    if (!best || regions.filter(region => region.pass).length > best.regions.filter(region => region.pass).length)
-      best = outcome;
+  const criteria = parseCompoundConstruction(compoundConstruction, fixture);
+  const contactSurface = criteria.some(check => check.type === 'bearing-contact') ? readCompoundContactSurfaces(scene, glb) : undefined;
+  const candidates = measureCompound(scene, fixture).map(physical => {
+    const constructionChecks = physical.pass ? criteria.map(check => {
+      const measured = check.type === 'bearing-contact' ? bearingContact(scene, physical, check, contactSurface)
+        : check.type === 'support-section' ? supportSection(scene, glb, physical, check)
+          : diagonalBrace(scene, glb, physical, check);
+      return { id: check.id, type: check.type, ...measured };
+    }) : [];
+    return { policy: 'construction', pass: physical.pass && constructionChecks.every(check => check.pass), physical, constructionChecks };
+  });
+  const result = candidates.find(candidate => candidate.pass) ?? candidates.toSorted((a, b) =>
+    a.physical.issues.length - b.physical.issues.length ||
+      a.constructionChecks.filter(check => !check.pass).length - b.constructionChecks.filter(check => !check.pass).length)[0];
+  const { physical } = result;
+  if (outlineDiagnostics && physical.pass && fixture.views?.length) {
+    const regions = fixture.views.flatMap(view => view.regions.map(region => {
+      try {
+        return measureRegion(scene, glb, sources.get(view.sourceSha256), view, region, physical);
+      } catch (error) {
+        return { id: region.id, sourceSha256: view.sourceSha256, pass: false,
+          reason: error instanceof Error ? error.message : String(error) };
+      }
+    }));
+    result.outlines = { diagnosticOnly: true, regions };
   }
-  return best;
+  return result;
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
-  const [directory, key, revision] = process.argv.slice(2);
-  if (!directory || !key || !revision) throw Error('Usage: node --import tsx scripts/acceptance/verify-compound-reference.mjs <fixturesDir> <case> <revisionDir>');
+  const [directory, key, revision, flag] = process.argv.slice(2);
+  if (!directory || !key || !revision || flag !== undefined && flag !== '--outlines')
+    throw Error('Usage: node --import tsx scripts/acceptance/verify-compound-reference.mjs <fixturesDir> <case> <revisionDir> [--outlines]');
   const readJson = bytes => JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/u, ''));
   const manifest = readJson(await readFile(join(directory, 'manifest.json')));
   const entry = manifest.cases.find(item => item.key === key);
@@ -98,7 +217,8 @@ if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.m
   ]);
   const sources = new Map(files);
   const fixture = parseCompoundFixture(proof, [...sources.keys()]);
-  const result = await verifyCompoundReference({ scene, glb, native, sources, fixture });
+  const result = await verifyCompoundReference({ scene, glb, native, sources, fixture, compoundConstruction: entry.compoundConstruction,
+    outlineDiagnostics: flag === '--outlines' });
   if (result.pass) result.requirements = verifyReferenceEvidence(scene, entry.expected);
   console.log(JSON.stringify({ ...result, revision, glbSha256: hash(glb), b3dSha256: hash(native) }, null, 2));
   if (!result.pass) process.exitCode = 1;

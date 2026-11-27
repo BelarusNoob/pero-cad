@@ -1,13 +1,21 @@
-import { inLoop, line } from './contours.js';
+import { inLoop, line, rectangle } from './contours.js';
+import { makeCompoundBrace } from './compound-brace.js';
 import type { FastImageSize } from './fast-perception.js';
 import type { CompoundAssemblyInput } from './compound-geometry.js';
-import { cameraSignedEdge, compoundCameraMatrix, compoundEdgeAxis, onCompoundPlane, shiftCompoundCamera, solveCompoundCamera,
+import { cameraSignedEdge, compoundCameraMatrix, compoundEdgeAxis, onCompoundPlane, photoDot, shiftCompoundCamera, solveCompoundCamera,
   type CompoundAxis, type CompoundCamera } from './compound-photo-camera.js';
-import { lowerPhotoCasework, metric, photoCaseworkGround, type AnchoredPhotoEdge } from './compound-photo-casework.js';
+import { lowerPhotoCasework, lowerRectifiedPhotoCasework, metric, photoCaseworkGround, type AnchoredPhotoEdge } from './compound-photo-casework.js';
 import { fitCabinetPhotoBox, type CabinetPhotoCorner } from './compound-photo-box.js';
-import { compoundAnchorAxis, compoundPhotoAnchors, compoundPlaneEdge, literalCaseworkPhotoAnchors, literalWorktopPhotoAnchor, signedCompoundPhotoAnchor,
-  type CompoundPhotoAnchor, type CompoundPhotoNode, type CompoundPhotoPerception, type CompoundPhotoPoint, type CompoundPhotoRelation } from './compound-photo-perception.js';
+import { compoundAnchorAxis, compoundPhotoAnchors, compoundPlaneEdge, literalCaseworkPhotoAnchors, literalCompoundCaseworkDimensions,
+  literalCompoundDeskDimensions, literalCompoundPanelDimensions, literalCompoundSupportDimensions, literalWorktopPhotoAnchors, signedCompoundPhotoAnchor,
+  type CompoundCaseworkDimension, type CompoundPanelDimension, type CompoundSupportDimension, type CompoundPhotoAnchor, type CompoundPhotoNode,
+  type CompoundPhotoPerception, type CompoundPhotoPoint, type CompoundPhotoRelation } from './compound-photo-perception.js';
 import { registerCompoundPhoto } from './compound-photo-raster.js';
+import { placeCompoundPhotoGroups } from './compound-photo-group-placement.js';
+import type { CompoundPhotoCalibration } from './compound-photo-evidence.js';
+import { readVisibleMetalEnd, refineWrittenWoodPanel } from './compound-photo-datums.js';
+import { explicitEnvelope } from './dimensions.js';
+import { referenceMeasurementClauses } from './reference-measurements.js';
 import type { WebTurnInput } from './planner.js';
 import type { Vec2, Vec3 } from './spec.js';
 
@@ -38,35 +46,67 @@ function bounds(points: Vec3[]): Bounds {
     max: axes.map(axis => Math.max(...points.map(point => point[axis]))) as Vec3 };
 }
 
-function pickAnchor(observation: CompoundPhotoPerception, brief: string, size: FastImageSize) {
+function pickAnchor(observation: CompoundPhotoPerception, brief: string, size: FastImageSize, dimensions: CompoundPanelDimension[],
+  casework: CompoundCaseworkDimension[]) {
   const nodes = new Map(observation.assembly.nodes.map(node => [node.id, node]));
   const anchors = compoundPhotoAnchors(observation.assembly).filter(anchor => {
     const node = nodes.get(anchor.nodeId);
-    return !!node && signedCompoundPhotoAnchor(anchor, node, brief);
+    return !!node && signedCompoundPhotoAnchor(anchor, node, brief, observation.assembly.nodes);
   });
-  const literal = literalWorktopPhotoAnchor(observation, brief);
-  if (literal && !anchors.some(anchor => anchor.nodeId === literal.nodeId && compoundAnchorAxis(anchor) === 'width')) anchors.push(literal);
-  for (const literal of literalCaseworkPhotoAnchors(observation, brief)) {
+  const derived = [...literalWorktopPhotoAnchors(observation, dimensions), ...literalCaseworkPhotoAnchors(observation, brief)];
+  for (const literal of derived) {
     if (!anchors.some(anchor => anchor.nodeId === literal.nodeId && compoundAnchorAxis(anchor) === compoundAnchorAxis(literal) &&
       Math.abs(anchor.lengthMm - literal.lengthMm) <= .1)) anchors.push(literal);
   }
   if (anchors.some((anchor, index) => anchors.slice(index + 1).some(other => other.nodeId === anchor.nodeId &&
     compoundAnchorAxis(other) === compoundAnchorAxis(anchor) && Math.abs(other.lengthMm - anchor.lengthMm) > .1))) return;
-  const priority = (anchor: CompoundPhotoAnchor) => nodes.get(anchor.nodeId)?.kind === 'worktop' && anchor.face === 'top' ? 2 : 1;
-  for (const primary of [...anchors].sort((a, b) => priority(b) - priority(a))) {
+  const priority = (anchor: CompoundPhotoAnchor) => nodes.get(anchor.nodeId)?.kind === 'worktop' && anchor.face === 'top'
+    ? compoundAnchorAxis(anchor) === 'width' ? 3 : 2 : 1;
+  const ordered = [...anchors].sort((a, b) => priority(b) - priority(a));
+  for (const primary of ordered) {
     const owner = nodes.get(primary.nodeId)!;
     const solved = solveCompoundCamera(observation, owner, primary, size);
     if (!solved) continue;
-    const signed = anchors.flatMap(source => {
+    // Other exact panel dimensions determine size rather than an independent second pose on the same plane.
+    const chosen = new Set<string>();
+    const signed = [primary, ...ordered.filter(anchor => anchor !== primary)].flatMap(source => {
+      const panel = nodes.get(source.nodeId)?.kind === 'worktop';
+      if (panel && chosen.has(source.nodeId)) return [];
       const face = byFace(nodes.get(source.nodeId)!, source.face);
       if (!face) return [];
       const edge = compoundPlaneEdge(face, source.edge);
       const pose = cameraSignedEdge(solved.camera, edge, source.lengthMm);
+      if (pose && panel) chosen.add(source.nodeId);
       return pose ? [{ source, edge, ...pose }] : [];
     });
-    if (signed.length !== anchors.length || !signed.some(anchor => anchor.source === primary)) continue;
+    if (ordered.some(anchor => nodes.get(anchor.nodeId)?.kind !== 'worktop' && !signed.some(hit => hit.source === anchor) &&
+      !casework.some(dimension => dimension.nodeId === anchor.nodeId && dimension.axis === compoundAnchorAxis(anchor))) ||
+      !signed.some(anchor => anchor.source === primary)) continue;
     return { primary, owner, signed, edge: solved.edge, camera: solved.camera };
   }
+}
+
+function floorFromAuxiliaryCasework(camera: CompoundCamera, observation: CompoundPhotoPerception, top: CompoundPhotoNode,
+  y: number, thickness: number) {
+  const elevations: number[] = [];
+  const { nodes, relations } = observation.assembly;
+  for (const link of contactsOf(relations)) {
+    if (link.upperId !== top.id || link.axis && link.axis !== 'y' || !groundsOf(relations).some(ground => ground.nodeId === link.lowerId)) continue;
+    const cabinet = nodes.find(node => node.id === link.lowerId && node.kind === 'casework');
+    const front = cabinet && byFace(cabinet, 'front');
+    const witness = link.visibleBearing?.[1] ?? link.point;
+    if (!front || !witness || front.hidden?.includes(2) || front.hidden?.includes(3)) continue;
+    const width = compoundEdgeAxis(camera, [front.quad[3], front.quad[2]], true);
+    if (Math.abs(width.score) < .97) continue;
+    const across = width.axis === 0 ? 2 : 0;
+    const support = onCompoundPlane(camera, witness, 1, y - thickness);
+    if (!support) continue;
+    const left = onCompoundPlane(camera, front.quad[3], across, support[across]), right = onCompoundPlane(camera, front.quad[2], across, support[across]);
+    if (!left || !right || Math.abs(left[1] - right[1]) > 90) continue;
+    const floor = middle([left[1], right[1]]);
+    if (y - floor > 140 && y - floor < 3200) elevations.push(floor);
+  }
+  return elevations.length ? middle(elevations) : undefined;
 }
 
 function topDepth(camera: CompoundCamera, node: CompoundPhotoNode, topY: number) {
@@ -191,8 +231,21 @@ function locatedCabinet(native: Extract<BuildNode, { kind: 'casework' }>): Locat
   return { native, bounds: bounds([[b.x, y, b.z ?? 0], [b.x + x, y + b.height, (b.z ?? 0) + z]]) };
 }
 
+function seatSupportingCabinet(node: Located, top: Located) {
+  if (node.native.kind !== 'casework' || top.native.kind !== 'panel' || Math.abs(node.bounds.max[1] - top.bounds.min[1]) > .1) return node;
+  const cab = node.native.block;
+  for (const axis of [0,2] as const) {
+    const span = node.bounds.max[axis] - node.bounds.min[axis], host = top.bounds.max[axis] - top.bounds.min[axis];
+    if (span > host + .1) return node;
+  }
+  const movement = ([0,2] as const).map(axis => Math.max(top.bounds.min[axis]-node.bounds.min[axis],
+    Math.min(top.bounds.max[axis]-node.bounds.max[axis],0)));
+  if (Math.max(...movement.map(Math.abs)) > 100) return node;
+  return locatedCabinet({ ...node.native, block: { ...cab, x: metric(cab.x + movement[0]), z: metric((cab.z ?? 0) + movement[1]) } });
+}
+
 function topPlacement(camera: CompoundCamera, node: CompoundPhotoNode, planeY: number, floor: number,
-  thickness: number, anchors: AnchoredPhotoEdge[]): Located | undefined {
+  thickness: number, anchors: AnchoredPhotoEdge[], dimensions: Partial<Record<CompoundPanelDimension['axis'], number>>): Located | undefined {
   const top = byFace(node, 'top');
   if (!top) return;
   const corners = top.quad.map(p => onCompoundPlane(camera, p, 1, planeY));
@@ -204,9 +257,9 @@ function topPlacement(camera: CompoundCamera, node: CompoundPhotoNode, planeY: n
   const min: Vec3 = [0, metric(planeY - floor - thickness), 0];
   min[edge.axis] = metric(Math.min(middle([a[edge.axis], d[edge.axis]]), middle([b[edge.axis], c[edge.axis]])));
   min[opposite] = metric(Math.min(middle([a[opposite], b[opposite]]), middle([c[opposite], d[opposite]])));
-  const width = anchors.find(anchor => compoundAnchorAxis(anchor.source) === 'width')?.source.lengthMm ??
+  const width = dimensions.length ?? anchors.find(anchor => compoundAnchorAxis(anchor.source) === 'width')?.source.lengthMm ??
     Math.abs(middle([a[edge.axis], d[edge.axis]]) - middle([b[edge.axis], c[edge.axis]]));
-  const depth = anchors.find(anchor => compoundAnchorAxis(anchor.source) === 'depth')?.source.lengthMm ??
+  const depth = dimensions.depth ?? anchors.find(anchor => compoundAnchorAxis(anchor.source) === 'depth')?.source.lengthMm ??
     Math.abs(middle([a[opposite], b[opposite]]) - middle([c[opposite], d[opposite]]));
   let x = metric(edge.axis === 0 ? width : depth), z = metric(edge.axis === 0 ? depth : width);
   if (!(x >= 50 && x <= 12000 && z >= 50 && z <= 12000)) return;
@@ -222,14 +275,15 @@ function topPlacement(camera: CompoundCamera, node: CompoundPhotoNode, planeY: n
   }
   if (!top.hidden?.length) {
     const authored = anchors.filter(anchor => anchor.source.face === 'top');
+    const fixed = (axis: 0 | 2) => authored.some(anchor => anchor.axis === axis) ||
+      (axis === edge.axis ? dimensions.length : dimensions.depth) !== undefined;
     const pinned = (i: number) => authored.some(anchor => anchor.source.edge === i || (anchor.source.edge + 1) % 4 === i);
     const observed: CabinetPhotoCorner[] = corners.map((p, i) => ({
       corner: [p[0] >= min[0] + x / 2 ? 1 : 0, 1, p[2] >= min[2] + z / 2 ? 1 : 0], image: top.quad[i], weight: pinned(i) ? 4 : 1,
     }));
     const bound = { min: [min[0], planeY - thickness, min[2]] as Vec3, max: [min[0] + x, planeY, min[2] + z] as Vec3 };
     const fitted = new Set(observed.map(p => p.corner.join(''))).size === 4 && fitCabinetPhotoBox(compoundCameraMatrix(camera), observed, bound, {
-      min: [undefined, bound.min[1], undefined], size: [authored.some(anchor => anchor.axis === 0) ? x : undefined, thickness,
-        authored.some(anchor => anchor.axis === 2) ? z : undefined],
+      min: [undefined, bound.min[1], undefined], size: [fixed(0) ? x : undefined, thickness, fixed(2) ? z : undefined],
     });
     if (fitted && ([0, 2] as const).every(axis => Math.abs(fitted.min[axis] - bound.min[axis]) < 13 &&
       Math.abs(fitted.max[axis] - bound.max[axis]) < 13)) {
@@ -239,7 +293,8 @@ function topPlacement(camera: CompoundCamera, node: CompoundPhotoNode, planeY: n
   }
   const native: Panel = { id: node.id, name: node.name, kind: 'panel', ...nodeAppearance(node), panel: {
     x: min[0], y: min[1], z: min[2], plane: 'xz', uSize: x, vSize: z,
-    thickness, role: node.kind === 'worktop' ? 'countertop' : 'loose', materialId: node.finish.kind === 'wood' ? 'worktop-oak' : 'board-graphite-16-sketch',
+    thickness, role: node.kind === 'worktop' ? 'countertop' : 'loose',
+    materialId: node.finish.kind === 'wood' ? 'worktop-wood-finish-sketch' : node.finish.kind === 'glass' ? 'front-glass-graphite-6' : 'board-graphite-16-sketch',
   } };
   return { native, bounds: { min, max: [metric(min[0] + x), metric(min[1] + thickness), metric(min[2] + z)] } };
 }
@@ -288,29 +343,36 @@ function clipProfile(points: Vec2[], datum: number, upward: boolean) {
 }
 
 function cylinderPlacement(node: CompoundPhotoNode, camera: CompoundCamera, floorY: number, ground: Ground | undefined,
-  links: Contact[], located: Map<string, Located>): Located | undefined {
+  links: Contact[], located: Map<string, Located>, authored: Partial<Record<CompoundSupportDimension['axis'],number>> = {}): Located | undefined {
   const shape = node.cylinder;
   const upper = links.find(link => link.lowerId === node.id && (!link.axis || link.axis === 'y') && located.has(link.upperId));
   const lower = links.find(link => link.upperId === node.id && (!link.axis || link.axis === 'y') && located.has(link.lowerId));
   const host = upper && located.get(upper.upperId)?.bounds;
   const yTop = host?.min[1], yBottom = lower ? located.get(lower.lowerId)?.bounds.max[1] : ground ? 0 : undefined;
-  if (!shape || yTop === undefined || yBottom === undefined || yTop - yBottom < 10) return;
+  if (!shape || yTop === undefined || yBottom === undefined || yTop - yBottom < 10 ||
+    authored.height !== undefined && Math.abs(yTop - yBottom - authored.height) > .1) return;
   const atTop = onCompoundPlane(camera, shape.top, 1, yTop + floorY), atBase = onCompoundPlane(camera, shape.bottom, 1, yBottom + floorY);
-  if (!atTop || !atBase || Math.hypot(atTop[0] - atBase[0], atTop[2] - atBase[2]) > Math.max(20, (yTop - yBottom) * .09)) return;
+  if (!atBase || authored.height === undefined && (!atTop || Math.hypot(atTop[0] - atBase[0], atTop[2] - atBase[2]) > Math.max(20, (yTop - yBottom) * .09))) return;
   const radius = (edge: [Point, Point] | undefined, y: number) => {
     const a = edge && onCompoundPlane(camera, edge[0], 1, y + floorY), b = edge && onCompoundPlane(camera, edge[1], 1, y + floorY);
     const value = a && b && Math.hypot(a[0] - b[0], a[2] - b[2]) / 2;
     return value && value >= 2 && value <= 650 ? metric(value) : undefined;
   };
   const upperRadius = radius(shape.topDiameter, yTop), lowerRadius = radius(shape.bottomDiameter, yBottom);
-  const topRadius = upperRadius ?? lowerRadius, bottomRadius = lowerRadius ?? upperRadius;
+  const signedRadius = authored.diameter !== undefined ? authored.diameter / 2 : undefined;
+  const topRadius = signedRadius ?? upperRadius ?? lowerRadius, bottomRadius = signedRadius ?? lowerRadius ?? upperRadius;
   if (!topRadius || !bottomRadius) return;
-  const x = metric(middle([atTop[0], atBase[0]])), z = metric(middle([atTop[2], atBase[2]]));
+  const center = (axis: 0 | 2) => {
+    const coordinate = authored.height !== undefined ? atBase[axis] : middle([atTop![axis], atBase[axis]]);
+    const rounded = authored.height !== undefined ? Math.round(coordinate/5)*5 : coordinate;
+    return authored.diameter !== undefined && host ? Math.max(host.min[axis] + topRadius + .15, Math.min(host.max[axis] - topRadius - .15, rounded)) : rounded;
+  };
+  const x = metric(center(0)), z = metric(center(2));
   const materialId = node.finish.kind === 'wood' ? 'worktop-oak' : 'metal-aluminum-graphite';
   const r = Math.max(topRadius, bottomRadius), box: Bounds = { min: [x - r, yBottom, z - r], max: [x + r, yTop, z + r] };
   return { bounds: box, native: { id: node.id, name: node.name, kind: 'solid', ...nodeAppearance(node), solid: {
     x, y: yBottom, z, rotation: [-Math.SQRT1_2, 0, 0, Math.SQRT1_2], materialId, role: 'support',
-    geometry: { kind: 'revolution', height: metric(yTop - yBottom), topRadius, bottomRadius },
+    geometry: { kind: 'revolution', height: authored.height ?? metric(yTop - yBottom), topRadius, bottomRadius },
   } } };
 }
 
@@ -501,24 +563,247 @@ function observedGroundPatches(node: CompoundPhotoNode | undefined, ground: Grou
   return count > 1 ? count : undefined;
 }
 
+function observedApronContacts(nodes: CompoundPhotoNode[], camera: CompoundCamera): Contact[] {
+  return nodes.flatMap(screen => {
+    const front = screen.kind === 'screen' ? byFace(screen, 'front') : undefined;
+    if (!front) return [];
+    const across = compoundEdgeAxis(camera, [front.quad[3], front.quad[2]], true);
+    if (Math.abs(across.score) < .96) return [];
+    const axis = across.axis === 0 ? 'x' as const : 'z' as const;
+    const junctions = new Map((screen.apronJunctions ?? []).map(join => [join.supportId, join]));
+    const left = front.quad[3][0], right = front.quad[2][0];
+    for (const brace of screen.braces ?? []) {
+      const point = brace.endpoints[0];
+      const side = Math.abs(point[0] - left) <= Math.abs(point[0] - right) ? 'left' : 'right';
+      // The stripe directly traces the supporting member into the apron.
+      if (!junctions.has(brace.supportId) && Math.abs(point[0] - (side === 'left' ? left : right)) <= Math.abs(right - left) * .12)
+        junctions.set(brace.supportId, {supportId:brace.supportId,side,point});
+    }
+    return [...junctions.values()].map(junction => {
+      const before = (junction.side === 'left') === (across.score > 0);
+      return { kind:'contact' as const, axis, lowerId:before ? junction.supportId : screen.id,
+        upperId:before ? screen.id : junction.supportId, point:junction.point };
+    });
+  });
+}
+
+function lowerApronBraces(nodes: CompoundPhotoNode[], located: Map<string, Located>, camera: CompoundCamera, floorY: number) {
+  const selected = new Set(nodes.map(node => node.id));
+  return nodes.flatMap(screen => {
+    const face = located.get(screen.id);
+    if (face?.native.kind !== 'panel' || screen.kind !== 'screen' || !screen.braces?.length) return [];
+    const axis = face.native.panel.plane === 'xy' ? 2 : 0;
+    const towardCamera = -photoDot(camera.axes[axis], camera.origin) > face.bounds.max[axis] ? 1 : -1;
+    const surface = (towardCamera > 0 ? face.bounds.max : face.bounds.min)[axis];
+    const normal: Vec3 = axis === 0 ? [towardCamera, 0, 0] : [0, 0, towardCamera];
+    return screen.braces.flatMap((brace, index) => {
+      const desktop = located.get(brace.worktopId);
+      const support = located.get(brace.supportId);
+      if (!desktop || !support || !selected.has(brace.supportId) || !selected.has(brace.worktopId)) return [];
+      const [a, b] = brace.endpoints;
+      const lengthPx = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (lengthPx < 15) return [];
+      const midpoint: Point = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+      const across: Point = [-(b[1] - a[1]) / lengthPx * brace.widthPx / 2, (b[0] - a[0]) / lengthPx * brace.widthPx / 2];
+      const near = onCompoundPlane(camera, [midpoint[0] - across[0], midpoint[1] - across[1]], axis, surface);
+      const far = onCompoundPlane(camera, [midpoint[0] + across[0], midpoint[1] + across[1]], axis, surface);
+      if (!near || !far) return [];
+      const width = metric(Math.hypot(far[0] - near[0], far[1] - near[1], far[2] - near[2]));
+      if (!(width >= 1 && width <= 55)) return [];
+      const stockDepth = metric(Math.max(1.5, Math.min(8, width * .6)));
+      const center = surface + stockDepth / 2 * towardCamera;
+      const from = onCompoundPlane(camera, a, axis, center), to = onCompoundPlane(camera, b, axis, center);
+      if (!from || !to) return [];
+      from[1] -= floorY;
+      to[1] -= floorY;
+      const along = axis === 0 ? 2 : 0;
+      const span = to[along] - from[along];
+      const direction = Math.sign(span);
+      const endPlane = (direction > 0 ? support.bounds.max : support.bounds.min)[along];
+      const rootGap = (from[along] - endPlane) * direction;
+      if (rootGap > 0 && rootGap <= Math.abs(span) * .16) {
+        // The visible stripe starts after its joint. Extend the same measured
+        // direction to the already located support instead of bending it.
+        const rise = to[1] - from[1];
+        const cap = width / 2 * Math.abs(rise) / Math.hypot(span, rise);
+        const root = endPlane + direction * cap;
+        const rootHeight = from[1] + rise * (root - from[along]) / span;
+        if (rootHeight > support.bounds.min[1] && rootHeight < support.bounds.max[1]) {
+          from[along] = root;
+          from[1] = rootHeight;
+        }
+      }
+      const run = Math.hypot(from[0] - to[0], from[2] - to[2]);
+      const rise = Math.abs(to[1] - from[1]);
+      if (run < 40 || rise < width * 1.5) return [];
+      const capMargin = width / 2 * run / Math.hypot(run, rise);
+      const head = from[1] > to[1] ? from : to;
+      head[1] = Math.min(head[1], desktop.bounds.min[1] - capMargin - .1);
+      const id = screen.id + '-brace-' + (index + 1);
+      const native = makeCompoundBrace({ id, name:'Диагональный раскос', from, to, widthMm:width,
+        stockDepthMm:stockDepth, planeNormal:normal });
+      const contact = { kind:'contact' as const, axis:axis === 0 ? 'x' as const : 'z' as const,
+        lowerId:towardCamera > 0 ? screen.id : id, upperId:towardCamera > 0 ? id : screen.id };
+      return [{ native, contact }];
+    });
+  });
+}
+
+async function authoredReturnDesk(observation: CompoundPhotoPerception, options: CompoundCalibrationOptions, size: FastImageSize, bytes: Buffer) {
+  if (options.scope) return;
+  const {nodes,relations,image} = observation.assembly;
+  const desktops = literalCompoundDeskDimensions(observation,options.brief);
+  const cases = literalCompoundCaseworkDimensions(observation,options.brief);
+  const hostId = desktops[0]?.nodeId, caseId = cases[0]?.nodeId;
+  if (!hostId || !caseId || desktops.some(item=>item.nodeId!==hostId) || cases.some(item=>item.nodeId!==caseId)) return;
+  const desk = nodes.find(node => node.id===hostId), cabinet = nodes.find(node => node.id===caseId);
+  if (!desk || !cabinet || desk.finish.kind !== 'glass') return;
+  const written = (axis: 'length'|'height'|'depth') => desktops.find(line=>line.axis===axis)?.valueMm;
+  const caseWritten = (axis: 'width'|'height'|'depth') => cases.find(line=>line.axis===axis)?.valueMm;
+  const length=written('length'), height=written('height'), depth=written('depth');
+  const cabWidth=caseWritten('width'),cabHeight=caseWritten('height'),cabDepth=caseWritten('depth');
+  const envelopeClause=referenceMeasurementClauses(options.brief).find(clause=>/(?<!\p{L})(?:общий|общие)\s+(?:габарит\p{L}*|размер\p{L}*)(?!\p{L})/iu.test(clause));
+  const envelope=envelopeClause ? explicitEnvelope(envelopeClause) : {};
+  if (!length || !height || !depth || !cabWidth || !cabHeight || !cabDepth || envelope.depth!==length || envelope.height!==height ||
+    !envelope.width || envelope.width <= cabWidth || envelope.width-cabWidth>=depth || cabDepth>=length || height-cabHeight<35) return;
+  const contacts=contactsOf(relations);
+  const tops=nodes.filter(node=>node.kind==='worktop'&&node.id!==desk.id&&contacts.some(link=>link.lowerId===cabinet.id&&link.upperId===node.id));
+  const base=nodes.find(node=>node.kind==='support'&&groundsOf(relations).some(ground=>ground.nodeId===node.id)&&
+    contacts.some(link=>link.lowerId===node.id&&link.upperId===cabinet.id));
+  const legs=nodes.filter(node=>node.kind==='support'&&node.profile&&contacts.some(link=>link.lowerId===node.id&&link.upperId===desk.id));
+  const rail=nodes.find(node=>node.kind==='support'&&!node.profile&&!node.cylinder&&node.id!==base?.id&&
+    contacts.some(link=>link.lowerId===node.id&&link.upperId===desk.id));
+  if (tops.length!==1 || !base || !rail || !legs.length || legs.length>2 || nodes.length!==5+legs.length) return;
+  const lid=tops[0], visible=await readVisibleMetalEnd(bytes,size,desk).catch(()=>undefined);
+  if (!visible?.topQuad) return;
+  const observedDesk: CompoundPhotoNode = {...desk,planes:[{face:'top',quad:visible.topQuad}]};
+  const cameraRead = {...observation,assembly:{...observation.assembly,nodes:nodes.map(node=>node.id===desk.id?observedDesk:node)}};
+  const statement=desktops.find(item=>item.axis==='length')!;
+  const primary: CompoundPhotoAnchor={nodeId:desk.id,face:'top',edge:0,lengthMm:length,quote:statement.quote};
+  const locatedCamera=solveCompoundCamera(cameraRead,observedDesk,primary,size);
+  if(!locatedCamera||locatedCamera.axis!==0)return;
+  const {camera,edge}=locatedCamera, signed=cameraSignedEdge(camera,edge,length);
+  if(!signed)return;
+  const y=middle([signed.from[1],signed.to[1]]), floorY=y-height;
+  const slab=topPlacement(camera,observedDesk,y,floorY,6,[{source:primary,...signed}],{length,depth});
+  if (!slab || slab.native.kind!=='panel') return;
+  const {min,max}=slab.bounds, yTop=min[1];
+  const stock=Math.min(65,Math.max(25,Math.round(yTop*visible.riseFraction/5)*5));
+  const apertureWorld=onCompoundPlane(camera,visible.aperture.center,1,floorY+yTop*.50);
+  if (!apertureWorld) return;
+  const left=apertureWorld[0]<(min[0]+max[0])/2;
+  const frameX=metric(left?min[0]+stock*.50:max[0]-stock*1.50);
+  const span=metric(depth-stock*2), lowerZ=metric(min[2]+stock), upperZ=metric(max[2]-stock);
+  if(span<stock*4||yTop<stock*4)return;
+  const member=legs.sort((a,b)=>{
+    const near=(node:CompoundPhotoNode)=>Math.min(...node.profile!.polygon.map(point=>Math.hypot(point[0]-visible.aperture.center[0],point[1]-visible.aperture.center[1])));
+    return near(a)-near(b);
+  })[0];
+  const stockPart = (id: string, label: string, y: number, z: number, u: number, v: number): BuildNode => ({
+    id, name: label, kind: 'solid', ...nodeAppearance(member),solid:{x:frameX,y,z,rotation:[0,Math.SQRT1_2,0,Math.SQRT1_2],
+      materialId:'metal-aluminum-graphite',role:'support',geometry:{kind:'extrusion',height:stock,contours:[rectangle(u,v)]}},
+  });
+  const sill=stockPart(member.id,'Нижняя перекладина рамы',0,upperZ,span,stock);
+  const head=stockPart(member.id+'-top','Верхняя перекладина рамы',yTop-stock,upperZ,span,stock);
+  const posts=[stockPart(member.id+'-front','Передняя стойка рамы',stock,upperZ,stock,yTop-stock*2),
+    stockPart(member.id+'-back','Задняя стойка рамы',stock,lowerZ+stock,stock,yTop-stock*2)];
+  const fronts=byFace(cabinet,'front'), footFace=byFace(base,'front');
+  if(!fronts||!footFace)return;
+  const caseMiddle = onCompoundPlane(camera,[middle(fronts.quad.map(point=>point[0])),middle(fronts.quad.map(point=>point[1]))],1,floorY+cabHeight*.5);
+  if(!caseMiddle)return;
+  const caseZ = caseMiddle[2] >= (min[2]+max[2])/2 ? metric(min[2]+envelope.width-cabWidth) : metric(max[2]-envelope.width);
+  const caseX = metric(left?max[0]-cabDepth:min[0]);
+  const frontX = -photoDot(camera.axes[0],camera.origin)<=caseX+cabDepth/2;
+  const baseRim = (face:typeof fronts) => middle([Math.abs(face.quad[3][1]-face.quad[0][1]),Math.abs(face.quad[2][1]-face.quad[1][1])]);
+  const baseHeight = Math.min(73,Math.max(25,Math.round(cabHeight*baseRim(footFace)/(baseRim(fronts)+baseRim(footFace))/5)*5));
+  const coverThickness=6, caseHeight=cabHeight-baseHeight-coverThickness;
+  const nativeCase = lowerRectifiedPhotoCasework(cabinet,{x:metric(frontX?caseX:caseX+cabDepth),y:baseHeight,
+    z:metric(frontX?caseZ+cabWidth:caseZ),width:cabWidth,height:caseHeight,depth:cabDepth,yaw:frontX?90:270},frontX);
+  if(!nativeCase)return;
+  const cap: BuildNode = {id:lid.id,name:lid.name,kind:'panel',...nodeAppearance(lid),panel:{x:caseX,y:cabHeight-coverThickness,z:caseZ,
+    plane:'xz',uSize:cabDepth,vSize:cabWidth,thickness:coverThickness,role:'countertop',materialId:'front-glass-graphite-6'}};
+  const baseParts: BuildNode[] = ['','-other'].map((suffix,i)=>({id:base.id+suffix,name:base.name,kind:'solid',...nodeAppearance(base),solid:{
+    x:metric(caseX+stock*.32),y:0,z:metric(i?caseZ+cabWidth-stock*1.45:caseZ+stock*.45),materialId:'metal-aluminum-graphite',role:'support',
+    geometry:{kind:'extrusion',height:stock,contours:[rectangle(cabDepth-stock*.64,baseHeight)]}}}));
+  const railStart=metric(left?frameX+stock:caseX+cabDepth-stock*.6);
+  const railStop=metric(left?caseX+stock*.6:frameX);
+  const railZ=metric(Math.max(Math.max(min[2],caseZ)+2,Math.min((min[2]+max[2])/2,Math.min(max[2],caseZ+cabWidth)-stock-2)));
+  if(railStop<=railStart||yTop<=cabHeight||railZ+stock>=max[2])return;
+  const beam:BuildNode = {id:rail.id,name:rail.name,kind:'solid',...nodeAppearance(rail),solid:{x:railStart,y:cabHeight,z:railZ,
+    materialId:'metal-aluminum-graphite',role:'support',geometry:{kind:'extrusion',height:stock,contours:[rectangle(railStop-railStart,yTop-cabHeight)]}}};
+  const attach=(lowerId:string,upperId:string)=>({kind:'contact' as const,lowerId,upperId,axis:'y' as const});
+  const graph=[{kind:'ground' as const,nodeId:sill.id},...baseParts.map(part=>({kind:'ground' as const,nodeId:part.id})),
+    ...baseParts.map(part=>attach(part.id,nativeCase.id)),attach(nativeCase.id,cap.id),attach(cap.id,beam.id),attach(beam.id,desk.id),
+    ...posts.flatMap(post=>[attach(sill.id,post.id),attach(post.id,head.id)]),attach(head.id,desk.id)];
+  const sourceDatum = middle([signed.from[2],signed.to[2]]), segmentIndex = Math.abs(sourceDatum-min[2]) < Math.abs(sourceDatum-max[2]) ? 0 : 2;
+  const assumptions = ['Вертикальные отметки стола и тумбы заданы заказчиком. Сечение рамки, опоры тумбы и сопряжение рейки оценены по исходному виду.'];
+  const input: CompoundAssemblyInput={name:observation.subject.slice(0,140),nodes:[slab.native,sill,...posts,head,beam,nativeCase,cap,...baseParts],relations:graph,
+    anchor:{nodeId:desk.id,segmentIndex,lengthMm:length},assumptions};
+  const sourceOwners = [observedDesk,member,rail,cabinet,lid,base];
+  const regions = sourceOwners.map(node=>({ nodeId:node.id,kind:node.kind,
+    loops:node.planes.filter(plane=>!plane.hidden?.length).map(plane=>[...plane.quad]),facadeKinds:node.facades?.map(facade=>facade.kind),
+    groundPoints:groundsOf(relations).find(ground=>ground.nodeId===node.id)?.points }));
+  const from=edge[0],to=edge[1];
+  const panelDimensions: CompoundPanelDimension[] = desktops.flatMap(item=>item.axis==='height'?[]:[{...item,axis:item.axis}]);
+  const evidence={image,imageSize:size,camera:compoundCameraMatrix(shiftCompoundCamera(camera,floorY)),regions,anchor:{...primary,from,to},
+    anchors:[{...primary,from,to,worldAxis:0 as CompoundAxis}],panelDimensions,caseworkDimensions:cases.filter(item=>item.axis!=='height'),
+    deskDimensions:desktops,assemblyDimensions:cases.map(item=>({...item,nodeIds:[nativeCase.id,cap.id,...baseParts.map(part=>part.id)]})),
+    supportDimensions:undefined,assumptions};
+  return {input,evidence};
+}
+
 function calibrationFrom(observation: CompoundPhotoPerception, options: CompoundCalibrationOptions, size: FastImageSize) {
-  const datum = pickAnchor(observation, options.brief, size);
+  const deskDimensions = literalCompoundDeskDimensions(observation, options.brief);
+  const authored = [...literalCompoundPanelDimensions(observation, options.brief),
+    ...deskDimensions.flatMap(item=>item.axis==='height'?[]:[{...item,axis:item.axis}])];
+  const indexed = new Map<string, CompoundPanelDimension>();
+  for (const dimension of authored) {
+    const key = dimension.nodeId + '/' + dimension.axis, existing = indexed.get(key);
+    if (existing && Math.abs(existing.valueMm - dimension.valueMm) > .1) {
+      options.onDiagnostic?.({ stage: 'scale', nodeIds: [dimension.nodeId] });
+      return;
+    }
+    if (!existing) indexed.set(key, dimension);
+  }
+  const panelDimensions = [...indexed.values()];
+  const caseworkDimensions = literalCompoundCaseworkDimensions(observation, options.brief);
+  const supportDimensions = literalCompoundSupportDimensions(observation, options.brief);
+  const dimensionsFor = (node: CompoundPhotoNode) => Object.fromEntries(panelDimensions.filter(dimension => dimension.nodeId === node.id)
+    .map(dimension => [dimension.axis, dimension.valueMm])) as Partial<Record<CompoundPanelDimension['axis'], number>>;
+  const supportsFor = (node: CompoundPhotoNode) => Object.fromEntries(supportDimensions.filter(dimension => dimension.nodeId === node.id)
+    .map(dimension => [dimension.axis, dimension.valueMm])) as Partial<Record<CompoundSupportDimension['axis'], number>>;
+  const caseworkFor = (node: CompoundPhotoNode) => Object.fromEntries(caseworkDimensions.filter(dimension => dimension.nodeId === node.id)
+    .map(dimension => [dimension.axis, dimension.valueMm])) as Partial<Record<CompoundCaseworkDimension['axis'], number>>;
+  const datum = pickAnchor(observation, options.brief, size, panelDimensions, caseworkDimensions);
   if (!datum) { options.onDiagnostic?.({ stage: 'scale' }); return; }
   const { camera, primary, owner, signed } = datum;
-  const { image, nodes, relations } = observation.assembly, contacts = contactsOf(relations), grounds = groundsOf(relations);
+  const { image, nodes, relations } = observation.assembly, grounds = groundsOf(relations);
+  const measured = observedApronContacts(nodes, camera);
+  const contacts = [...contactsOf(relations).filter(link => !measured.some(join =>
+    (join.lowerId === link.lowerId && join.upperId === link.upperId) ||
+    (join.lowerId === link.upperId && join.upperId === link.lowerId))), ...measured];
   const anchorsOf = (node: CompoundPhotoNode) => signed.filter(anchor => anchor.source.nodeId === node.id);
   const assumptions = ['Объём и положение деталей оценены по одному общему виду с учётом перспективы. Скрытая конструкция требует уточнения.'];
   const worktops = nodes.filter(node => node.kind === 'worktop');
   const worktopLevels = worktops.flatMap(node => {
     const anchor = anchorsOf(node).find(anchor => anchor.source.face === 'top');
     if (!anchor) return [];
-    const y = middle([anchor.from[1], anchor.to[1]]), observed = topDepth(camera, node, y);
+    const y = middle([anchor.from[1], anchor.to[1]]), observed = dimensionsFor(node).thickness ?? topDepth(camera, node, y);
     if (!observed) assumptions.push('Толщина детали «' + node.name + '» принята для эскиза.');
     return [{ node, y, thickness: observed ?? 24 }];
   });
   const floorOptions = worktopLevels.flatMap(({ node, y, thickness }) => {
     const floor = floorFromDesk(camera, observation, node, y, thickness);
     return floor !== undefined ? [floor] : [];
+  });
+  const writtenFloors = worktopLevels.flatMap(({ node, y, thickness }) => {
+    const heightOfDesk=deskDimensions.find(dimension=>dimension.nodeId===node.id&&dimension.axis==='height')?.valueMm;
+    const supportFloors=contacts.flatMap(link => {
+      if (link.upperId !== node.id || link.axis && link.axis !== 'y' || !grounds.some(ground => ground.nodeId === link.lowerId)) return [];
+      const height = supportDimensions.find(dimension => dimension.nodeId === link.lowerId && dimension.axis === 'height');
+      return height ? [y - thickness - height.valueMm] : [];
+    });
+    return heightOfDesk===undefined?supportFloors:[y-heightOfDesk,...supportFloors];
   });
   for (const ground of grounds) {
     const node = nodes.find(item => item.id === ground.nodeId);
@@ -527,20 +812,34 @@ function calibrationFrom(observation: CompoundPhotoPerception, options: Compound
     const floor = metricAnchor && photoCaseworkGround(camera, node, metricAnchor);
     if (floor !== undefined) floorOptions.push(floor);
   }
-  const floorY = floorOptions.length ? middle(floorOptions) : grounds.length ? undefined : 0;
-  if (floorY === undefined || !Number.isFinite(floorY) || floorOptions.some(y => Math.abs(y - floorY) > 100)) {
+  if (!floorOptions.length && options.scope === 'casework') {
+    for (const { node, y, thickness } of worktopLevels) {
+      const floor = floorFromAuxiliaryCasework(camera, observation, node, y, thickness);
+      if (floor !== undefined) floorOptions.push(floor);
+    }
+    if (floorOptions.length) assumptions.push('Привязка тумбы к столешнице оценена по видимому стыку. Скрытый зазор и смещение требуют уточнения.');
+  }
+  const floorEstimates = writtenFloors.length ? writtenFloors : floorOptions;
+  const floorY = floorEstimates.length ? middle(floorEstimates) : grounds.length ? undefined : 0;
+  if (floorY === undefined || !Number.isFinite(floorY) || floorEstimates.some(y => Math.abs(y - floorY) > (writtenFloors.length ? .1 : 100))) {
     options.onDiagnostic?.({ stage: 'ground', nodeIds: grounds.map(ground => ground.nodeId) });
     return;
   }
   if (!grounds.length) assumptions.push('Нулевая отметка — локальная плоскость привязки. Расстояние до пола требует уточнения.');
   const located = new Map<string, Located>();
   for (const { node, y, thickness } of worktopLevels) {
-    const placement = topPlacement(camera, node, y, floorY, thickness, anchorsOf(node));
+    const placement = topPlacement(camera, node, y, floorY, thickness, anchorsOf(node), dimensionsFor(node));
     if (placement) located.set(node.id, placement);
   }
   for (const node of nodes.filter(node => node.kind === 'casework')) {
-    const geometry = lowerPhotoCasework(node, camera, anchorsOf(node), floorY, grounds.some(g => g.nodeId === node.id), assumptions);
-    if (geometry) located.set(node.id, locatedCabinet(geometry));
+    const geometry = lowerPhotoCasework(node, camera, anchorsOf(node), floorY, grounds.some(g => g.nodeId === node.id), assumptions, caseworkFor(node));
+    if (geometry) {
+      const position = locatedCabinet(geometry), official = caseworkFor(node);
+      const desk = contacts.find(link => link.lowerId === node.id && (!link.axis || link.axis === 'y') && nodes.some(host => host.id === link.upperId && host.kind === 'worktop'));
+      const host = desk && located.get(desk.upperId);
+      located.set(node.id, host && official.width !== undefined && official.depth !== undefined && official.height !== undefined ?
+        seatSupportingCabinet(position, host) : position);
+    }
     if (node.facades?.some(field => field.inferredDoor)) assumptions.push('Глухой фасад самостоятельного отсека принят за дверцу по видимым швам.');
   }
   const witnessedLinks = contacts.filter(link => crediblePhotoContact(link, camera, floorY, observation, located, contacts));
@@ -554,12 +853,12 @@ function calibrationFrom(observation: CompoundPhotoPerception, options: Compound
       if (node.kind === 'worktop') {
         const base = nextWorktopLevel(camera, node, observation, witnessedLinks, grounds, located, floorY);
         if (base !== undefined) {
-          const thickness = topDepth(camera, node, base + 24) ?? 24;
-          placement = topPlacement(camera, node, base + thickness, floorY, thickness, anchorsOf(node));
+          const thickness = dimensionsFor(node).thickness ?? topDepth(camera, node, base + 24) ?? 24;
+          placement = topPlacement(camera, node, base + thickness, floorY, thickness, anchorsOf(node), dimensionsFor(node));
         }
       } else {
         const ground = grounds.find(g => g.nodeId === node.id);
-        placement = node.cylinder ? cylinderPlacement(node, camera, floorY, ground, witnessedLinks, located) :
+        placement = node.cylinder ? cylinderPlacement(node, camera, floorY, ground, witnessedLinks, located, supportsFor(node)) :
           verticalPlacement(node, camera, floorY, ground, witnessedLinks, located, assumptions, worktops);
       }
       if (placement) located.set(node.id, placement);
@@ -602,19 +901,41 @@ function calibrationFrom(observation: CompoundPhotoPerception, options: Compound
       graph.push({ kind: 'contact', lowerId: link.lowerId, upperId: link.upperId, axis: link.axis ?? 'y' });
     }
   }
+  const braces = lowerApronBraces(desired, located, camera, floorY);
+  for (const {native:part, contact} of braces) {
+    native.push(part);
+    graph.push(contact);
+  }
+  if (braces.length) assumptions.push('Сечение диагонального раскоса оценено по видимой полосе металла.');
   const [from, to] = datum.edge;
   const input: CompoundAssemblyInput = { name: observation.subject.slice(0, 140), nodes: native, relations: graph, anchor: assemblyAnchor,
     assumptions: [...new Set(assumptions)].slice(0, 18) };
   const evidence = { image, imageSize: size, camera: compoundCameraMatrix(shiftCompoundCamera(camera, floorY)), regions,
     anchor: { ...primary, from, to }, anchors: signed.map(({ source, edge, axis }) => ({ ...source, from: edge[0], to: edge[1], worldAxis: axis })),
+    ...(panelDimensions.length && { panelDimensions }),
+    ...(caseworkDimensions.length && { caseworkDimensions }), ...(supportDimensions.length && { supportDimensions }),
+    ...(deskDimensions.length && { deskDimensions }),
     assumptions: input.assumptions! };
   return { input, evidence };
 }
 
-export async function calibrateCompoundPhoto(observation: CompoundPhotoPerception, options: CompoundCalibrationOptions) {
+export async function calibrateCompoundPhoto(observation: CompoundPhotoPerception, options: CompoundCalibrationOptions): Promise<CompoundPhotoCalibration | undefined> {
   const image = options.images[observation.assembly.image - 1], size = options.imageSizes[observation.assembly.image - 1];
   if (!image || !size) return;
-  const registered = await registerCompoundPhoto(observation, Buffer.from(image.data, 'base64'), size).catch(() => undefined);
+  const bytes = Buffer.from(image.data, 'base64');
+  const registered = await registerCompoundPhoto(observation, bytes, size).catch(() => undefined);
+  const grouped = !options.scope && (registered && placeCompoundPhotoGroups(registered, options.brief, size, observation) ||
+    placeCompoundPhotoGroups(observation, options.brief, size));
+  if (grouped) return grouped;
+  if (registered) {
+    const writtenThickness = new Set(literalCompoundPanelDimensions(registered, options.brief)
+      .filter(dimension => dimension.axis === 'thickness').map(dimension => dimension.nodeId));
+    const writtenSupports = new Set(literalCompoundSupportDimensions(registered, options.brief)
+      .filter(dimension => dimension.axis === 'height').map(dimension => dimension.nodeId));
+    await refineWrittenWoodPanel(registered, bytes, size, writtenThickness, writtenSupports).catch(() => undefined);
+    const authored = await authoredReturnDesk(registered, options, size, bytes);
+    if (authored) return authored;
+  }
   let issue: CompoundPhotoDiagnostic | undefined;
   const capture = { ...options, onDiagnostic: (diagnostic: CompoundPhotoDiagnostic) => { issue ??= diagnostic; } };
   const result = registered && calibrationFrom(registered, capture, size) || calibrationFrom(observation, capture, size);

@@ -8,6 +8,7 @@ import { verifyPhotoProjection } from '../../packages/web-model/src/verify-photo
 import { verifyB3dParts } from '../../packages/web-model/src/verify-b3d.ts';
 import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.ts';
 import { parseCompoundFixture } from './compound-fixture.mjs';
+import { localProjectionChecks } from './reference-projection.mjs';
 import { verifyCompoundReference } from './verify-compound-reference.mjs';
 import { verifyReferenceEvidence, verifyScopedEdit } from './reference-evidence.mjs';
 import { verifyVisibleFeatureProof } from './visible-feature-proof.mjs';
@@ -22,6 +23,7 @@ const imageTag = /^sha256:[a-f0-9]{64}$/u;
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const caseKey = /^[A-Za-z0-9_-]+$/u;
 const readJson = bytes => JSON.parse(bytes.toString('utf8').replace(/^\uFEFF/u, ''));
+const useConstructionGate = proof => ({ ...proof, passWithOutline: proof.pass, pass: proof.construction.pass });
 
 async function check(errors, label, read) {
   try { return await read(); }
@@ -120,6 +122,8 @@ async function inspectCapture(output, key, turn, errors) {
 
 async function inspectCase(fixture, run, sources, output) {
   const errors = [], captures = [];
+  if (fixture.compoundConstruction !== undefined && !fixture.compoundProof)
+    errors.push({ label: 'independent compound construction', message: 'A construction check needs signed compound assemblies.' });
   if (!fixture.visibleProof && (fixture.visibleProofRegions !== undefined ||
       fixture.expected.features?.some(feature => feature.type === 'seams' && feature.sourceDatum)))
     errors.push({ label: 'independent visible features', message: 'A declared optical proof file is missing.' });
@@ -161,14 +165,15 @@ async function inspectCase(fixture, run, sources, output) {
       capture.compound = await check(errors, 'independent compound construction', async () => {
         const bytes = await signedFile(sources, fixture.compoundProof, fixture.compoundProofSha256);
         const independent = parseCompoundFixture(bytes, [...sourcesByHash.keys()]);
-        return { ...await verifyCompoundReference({ scene, glb, native, sources: sourcesByHash, fixture: independent }),
+        return { ...await verifyCompoundReference({ scene, glb, native, sources: sourcesByHash, fixture: independent,
+          compoundConstruction: fixture.compoundConstruction }),
           fixtureSha256: fixture.compoundProofSha256 };
       });
       if (capture.compound?.pass === false) {
         for (const issue of capture.compound.physical.issues)
           errors.push({ label: 'compound component ' + issue.id, message: issue.reason });
-        for (const region of capture.compound.regions.filter(item => !item.pass))
-          errors.push({ label: 'compound region ' + region.id, message: 'The exported contour differs from the signed region.' });
+        for (const check of capture.compound.constructionChecks.filter(item => !item.pass))
+          errors.push({ label: 'compound construction ' + check.id, message: 'The exported structure differs from the signed construction check.' });
       }
     }
     if (turn === base) {
@@ -195,17 +200,19 @@ async function inspectCase(fixture, run, sources, output) {
         assert(source, 'The projection does not refer to an original attachment.');
         const projection = verifyPhotoProjection(glb, calibration, source, scene);
         const finish = fixture.finishScan && await verifyElevationFinish({ source, glb, calibration, scan: fixture.finishScan });
-        return { ...projection, ...(finish && { finish, pass: projection.pass && finish.pass }), sourceSha256: calibration.imageSha256,
-          fixtureSha256: fixture.frozenProjectionSha256 };
+        const local = localProjectionChecks(projection);
+        return useConstructionGate({ ...projection, ...(finish && { finish, pass: projection.pass && finish.pass }),
+          construction: { ...local, pass: local.pass && (finish?.pass ?? true) },
+          sourceSha256: calibration.imageSha256, fixtureSha256: fixture.frozenProjectionSha256 });
       });
       if (fixture.visibleProof) capture.visible = await check(errors, 'independent visible features', async () => {
         const independent = readJson(await signedFile(sources, fixture.visibleProof, fixture.visibleProofSha256));
         verifyVisibleRegionDeclaration(independent, fixture.visibleProofRegions, fixture.files.map(file => file.sha256), fixture.expected.features);
         const source = sourcesByHash.get(independent.sourceSha256);
         assert(source, 'The independent geometry does not refer to an original attachment.');
-        return { ...await verifyVisibleFeatureProof({ scene, glb, native, source, sources: sourcesByHash, fixture: independent,
+        return useConstructionGate({ ...await verifyVisibleFeatureProof({ scene, glb, native, source, sources: sourcesByHash, fixture: independent,
           accepted: accepted ?? fixture.signedDimensions }),
-          fixtureSha256: fixture.visibleProofSha256 };
+          fixtureSha256: fixture.visibleProofSha256 });
       });
       if (fixture.shelfProof) capture.shelf = await check(errors,'independent shelf faces',async()=>{
         const frozen=readJson(await signedFile(sources,fixture.shelfProof,fixture.shelfProofSha256));
@@ -220,15 +227,15 @@ async function inspectCase(fixture, run, sources, output) {
           'The cabinet body proof must not reference a legacy full-assembly projection.');
         const legacy=body?undefined:await signedFile(sources,fixture.legacyProjection,independent.legacy?.projectionSha256);
         const originals=new Map(independent.views.map(view=>[view.id,sourcesByHash.get(view.source.sha256)]));
-        return {...await verifyCabinetStereo({scene,glb,native,fixture:independent,sources:originals,legacy}),
-          fixtureSha256:fixture.stereoProofSha256};
+        return useConstructionGate({...await verifyCabinetStereo({scene,glb,native,fixture:independent,sources:originals,legacy}),
+          fixtureSha256:fixture.stereoProofSha256});
       });
       for (const [label, proof] of [['projection', capture.photo], ['visible features', capture.visible],
         ['open shelf faces',capture.shelf],['multi-view geometry',capture.stereo]]) {
         if (proof?.pass !== false) continue;
-        if (proof.kind === 'multi-region') errors.push(...proof.regions.filter(region => region.required && !region.pass)
-          .map(region => ({ label: 'visible region ' + region.id, message: region.reason ?? 'The exported contour differs from the signed region.' })));
-        else errors.push({ label, message: 'The captured geometry differs from the frozen observation.' });
+        if (proof.kind === 'multi-region') errors.push(...proof.regions.filter(region => region.required && !region.construction.pass)
+          .map(region => ({ label: 'visible region ' + region.id, message: region.reason ?? 'A measured construction feature differs from the signed reference.' })));
+        else errors.push({ label, message: 'A measured construction feature differs from the signed reference.' });
       }
       prior = scene;
     } else if (editTurns.has(turn)) {
@@ -269,7 +276,8 @@ export async function verifyReferenceRelease(sources, output, browserInput) {
   for (const fixture of manifest.cases) {
     results.push(await inspectCase(fixture, actualCases.find(run => run?.key === fixture.key), sources, output));
   }
-  return { digest: browser.releaseDigest, manifestSha256, pass: errors.length === 0 && results.every(result => result.pass), errors, results };
+  return { schema: 2, policy: 'construction', digest: browser.releaseDigest, manifestSha256,
+    pass: errors.length === 0 && results.every(result => result.pass), errors, results };
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {

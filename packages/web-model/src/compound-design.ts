@@ -2,8 +2,7 @@ import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { compileCompoundAssembly, compoundAssemblySchema, verifyCompoundAssemblyGeometry, type CompoundAssembly } from './compound-geometry.js';
 import { compoundAnchorAxis } from './compound-photo-perception.js';
-import { checkCompoundPhotoEnvelope } from './compound-photo-envelope.js';
-import type { calibrateCompoundPhoto } from './compound-photo-optics.js';
+import type { CompoundPhotoCalibration } from './compound-photo-evidence.js';
 import type { DimensionGroup, DimensionReviewDraft, DimensionValue } from './dimension-review-types.js';
 import { outline, segmentLength } from './contours.js';
 import { glbParts, readGlbArtifact } from './glb-artifact.js';
@@ -12,12 +11,11 @@ import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { modelError, type Scene, type Vec2, type Vec3 } from './spec.js';
 import type { CameraMatrix } from './verify-photo-projection.js';
 
-type Calibrated = NonNullable<Awaited<ReturnType<typeof calibrateCompoundPhoto>>>;
+type Calibrated = CompoundPhotoCalibration;
 type Node = CompoundAssembly['nodes'][number];
 export type CompoundPhotoPlan = Omit<Calibrated, 'input'> & {
   input: CompoundAssembly;
   sourceHash: string;
-  scope?: 'casework' | 'desk';
   dimensionChanges?: string[];
 };
 
@@ -29,6 +27,13 @@ const requestedDesk = /(?<!\p{L})(?:только|лишь|исключитель
 export function mentionsCompoundDesk(text: string) {
   return desk.test(text) && cabinet.test(text) &&
     /под\s+столешниц|стол\p{L}*\s+(?:с|со|и)\s+|столешниц\p{L}*[^\n.!?]{0,45}\s+над\s+|\b(?:desk|table)\s+(?:with|and)\b|(?:ножк|стоеч|стал\p{L}*\s+опор|металлическ\p{L}*\s+опор)\p{L}*[^.!?\n]{0,70}\d|размер\p{L}*\s+стола\s+\d/iu.test(text);
+}
+
+export function requestsCompoundPhotoLayout(text: string) {
+  if (mentionsCompoundDesk(text)) return true;
+  return /(?:комплект|ансамбл|композици)\p{L}*/iu.test(text) &&
+    /верхн\p{L}*\s+(?:блок|модул|куб|ряд|шкаф|секци)\p{L}*/iu.test(text) &&
+    /нижн\p{L}*\s+(?:блок|модул|ряд|тумб|секци|корпус)\p{L}*/iu.test(text);
 }
 
 export function requestedCompoundSubset(text: string) {
@@ -49,7 +54,7 @@ function inScope(plan: CompoundPhotoPlan, text: string): CompoundPhotoPlan | und
     return ids.has(relation.firstId) && ids.has(relation.secondId);
   });
   const anchor = plan.input.anchor && ids.has(plan.input.anchor.nodeId) ? plan.input.anchor : undefined;
-  return { ...plan, scope: selected, input: { ...plan.input, name: nodes.length === 1 ? nodes[0].name : plan.input.name, nodes, relations, anchor },
+  return { ...plan, input: { ...plan.input, name: nodes.length === 1 ? nodes[0].name : plan.input.name, nodes, relations, anchor },
     evidence: { ...plan.evidence, regions: plan.evidence.regions.filter(region => ids.has(region.nodeId)) } };
 }
 
@@ -58,26 +63,55 @@ const labels: Record<Axis, string> = { length: 'Длина', width: 'Ширин�
 const rowId = (node: Node, axis: Axis) => node.id + '-' + axis;
 const round = (value: number) => Math.round(value * 10) / 10;
 
-function runsAlongU(node: Extract<Node, { kind: 'panel' }>, anchor?: CompoundAssembly['anchor']) {
+function panelAnchorAxis(plan: CompoundPhotoPlan, node: Node): 'length' | 'depth' | undefined {
+  if (plan.input.anchor?.nodeId !== node.id) return;
+  return plan.evidence.anchor?.nodeId === node.id && compoundAnchorAxis(plan.evidence.anchor) === 'depth' ? 'depth' : 'length';
+}
+
+function runsAlongU(plan: CompoundPhotoPlan, node: Extract<Node, { kind: 'panel' }>) {
+  const anchor = plan.input.anchor;
   if (anchor?.nodeId !== node.id) return node.panel.uSize >= node.panel.vSize;
   const edge = outline({ ...node.panel, id: node.id, name: node.name })[0][anchor.segmentIndex];
-  return edge && edge.type !== 'circle' && Math.abs(edge.end[0] - edge.start[0]) >= Math.abs(edge.end[1] - edge.start[1]);
+  if (!edge || edge.type === 'circle') return node.panel.uSize >= node.panel.vSize;
+  const edgeAlongU = Math.abs(edge.end[0] - edge.start[0]) >= Math.abs(edge.end[1] - edge.start[1]);
+  return panelAnchorAxis(plan, node) === 'depth' ? !edgeAlongU : edgeAlongU;
+}
+
+function photoPanelDimensions(plan: CompoundPhotoPlan, node: Extract<Node, { kind: 'panel' }>) {
+  const p = node.panel;
+  const alongU = runsAlongU(plan, node);
+  const anchored = panelAnchorAxis(plan, node);
+  return {
+    length: anchored === 'length' ? plan.input.anchor!.lengthMm : alongU ? p.uSize : p.vSize,
+    depth: anchored === 'depth' ? plan.input.anchor!.lengthMm : alongU ? p.vSize : p.uSize,
+    thickness: p.thickness,
+  };
+}
+
+function verifyStatedPanels(plan: CompoundPhotoPlan) {
+  for (const value of plan.evidence.panelDimensions ?? []) {
+    const node = plan.input.nodes.find(node => node.id === value.nodeId);
+    if (node?.kind !== 'panel' || plan.dimensionChanges?.includes(rowId(node, value.axis))) continue;
+    const actual = photoPanelDimensions(plan, node)[value.axis];
+    if (Math.abs(actual - value.valueMm) > .1)
+      throw modelError('MODEL_INVALID', 'Заданный размер детали «' + node.name + '» отличается от рассчитанной геометрии.');
+  }
 }
 
 export function compoundDimensions(plan: CompoundPhotoPlan): DimensionGroup[] {
   const { input, evidence } = plan;
-  const measured = input.anchor;
   return input.nodes.flatMap(node => {
-    const alongU = node.kind === 'panel' && runsAlongU(node, measured);
+    const anchorAxis = node.kind === 'panel' ? panelAnchorAxis(plan, node) : undefined;
+    const panel = node.kind === 'panel' && node.panel.role === 'countertop' ? photoPanelDimensions(plan, node) : undefined;
     const entries: [Axis, number][] = node.kind === 'casework'
       ? [['width', node.block.width], ['height', node.block.height], ['depth', node.block.depth]]
-      : node.kind === 'panel' && node.panel.role === 'countertop'
-        ? [['length', measured?.nodeId === node.id ? measured.lengthMm : alongU ? node.panel.uSize : node.panel.vSize],
-          ['depth', alongU ? node.panel.vSize : node.panel.uSize], ['thickness', node.panel.thickness]]
-        : [];
+      : panel ? [['length', panel.length], ['depth', panel.depth], ['thickness', panel.thickness]] : [];
     if (!entries.length) return [];
     const rows = entries.map(([axis, mm]): DimensionValue => {
-      const stated = axis === 'length' && measured?.nodeId === node.id || evidence.anchors.some(anchor =>
+      const stated = anchorAxis === axis ||
+        evidence.panelDimensions?.some(value => value.nodeId === node.id && value.axis === axis && Math.abs(value.valueMm - mm) <= .1) ||
+        evidence.caseworkDimensions?.some(value => value.nodeId === node.id && value.axis === axis && Math.abs(value.valueMm - mm) <= .1) ||
+        evidence.anchors.some(anchor =>
         anchor.nodeId === node.id && compoundAnchorAxis(anchor) === axis && Math.abs(anchor.lengthMm - mm) < .05);
       return { id: rowId(node, axis), label: labels[axis], valueMm: stated ? mm : round(mm),
         source: stated ? 'user' : axis === 'thickness' ? 'assumed' : 'estimated',
@@ -161,28 +195,25 @@ export function confirmedCompoundPlan(draft: DimensionReviewDraft): CompoundPhot
     if (node.kind === 'panel' && node.panel.role === 'countertop') {
       const p = node.panel;
       const anchor = plan.input.anchor?.nodeId === node.id ? plan.input.anchor : undefined;
-      const alongU = runsAlongU(node, anchor);
+      const alongU = runsAlongU(plan, node);
+      const anchorAxis = panelAnchorAxis(plan, node);
       const priorLength = alongU ? p.uSize : p.vSize, priorDepth = alongU ? p.vSize : p.uSize;
-      const length = pick(node, 'length', anchor?.lengthMm ?? priorLength);
-      const editedLength = anchor ? priorLength * length / anchor.lengthMm : length;
-      const depth = pick(node, 'depth', priorDepth);
-      resizePhotoPanel(node, alongU ? editedLength : depth, alongU ? depth : editedLength);
+      const length = pick(node, 'length', anchorAxis === 'length' ? anchor!.lengthMm : priorLength);
+      const depth = pick(node, 'depth', anchorAxis === 'depth' ? anchor!.lengthMm : priorDepth);
+      const editedLength = anchorAxis === 'length' ? priorLength * length / anchor!.lengthMm : length;
+      const editedDepth = anchorAxis === 'depth' ? priorDepth * depth / anchor!.lengthMm : depth;
+      resizePhotoPanel(node, alongU ? editedLength : editedDepth, alongU ? editedDepth : editedLength);
       p.thickness = pick(node, 'thickness', p.thickness);
-      if (anchor) anchor.lengthMm = length;
+      if (anchor) anchor.lengthMm = anchorAxis === 'depth' ? depth : length;
     }
   }
   if (adjustments.size) plan.dimensionChanges = [...adjustments];
+  verifyStatedPanels(plan);
   return plan;
 }
 
 function partName(node: Node, measuredLength?: number) {
   return node.name + (measuredLength === undefined ? '' : ' · ' + round(measuredLength) + ' мм');
-}
-
-export async function checkCompoundPhotoDraft(draft: DimensionReviewDraft, source: Buffer) {
-  const plan = confirmedCompoundPlan(draft);
-  const built = compileCompoundAssembly(plan.input);
-  await checkCompoundPhotoEnvelope(plan, built.scene, built.glb, source);
 }
 
 export function buildCompoundPhoto(draft: DimensionReviewDraft, previous?: Scene): WebTurnResult {
@@ -224,11 +255,59 @@ function project(camera: CameraMatrix, point: Vec3): Vec2 | undefined {
 
 const distance = (a: Vec2, b: Vec2) => Math.hypot(a[0] - b[0], a[1] - b[1]);
 
+function verifyWrittenGeometry(plan: CompoundPhotoPlan, scene: Scene, proof: ReturnType<typeof verifyCompoundAssemblyGeometry>) {
+  const { caseworkDimensions = [], assemblyDimensions = [], supportDimensions = [], deskDimensions = [], writtenGroups = [] } = plan.evidence;
+  const nodes = new Map(plan.input.nodes.map(node => [node.id, node]));
+  const validate = (label: string, axis: string, actual: number, expected: number) => {
+    if (!Number.isFinite(actual) || Math.abs(actual - expected) > .10001)
+      throw modelError('MODEL_INVALID', 'В готовой модели отличается заданный размер «' + label + ' · ' + axis + '».');
+  };
+  const bounds = (ids: string[]) => ids.flatMap(id => proof.nodes[id]?.bounds ? [proof.nodes[id].bounds] : []);
+  const span = (ids: string[], axis: number) => {
+    const parts = bounds(ids);
+    return Math.max(...parts.map(part => part.max[axis])) - Math.min(...parts.map(part => part.min[axis]));
+  };
+  for (const value of [...caseworkDimensions.map(value => ({ ...value, nodeIds: [value.nodeId] })), ...assemblyDimensions]) {
+    const node = nodes.get(value.nodeId);
+    if (node?.kind !== 'casework' || plan.dimensionChanges?.includes(rowId(node, value.axis))) continue;
+    const turned = (node.block.yaw ?? 0) % 180 !== 0;
+    const axis = value.axis === 'height' ? 1 : value.axis === 'width' ? turned ? 2 : 0 : turned ? 0 : 2;
+    validate(node.name, labels[value.axis], span(value.nodeIds, axis), value.valueMm);
+  }
+  for (const value of supportDimensions) {
+    const node = nodes.get(value.nodeId);
+    if (!node) continue;
+    for (const axis of value.axis === 'height' ? [1] : [0,2])
+      validate(node.name, value.axis === 'height' ? 'Высота' : 'Диаметр', span([node.id], axis), value.valueMm);
+  }
+  for (const value of deskDimensions.filter(value => value.axis === 'height')) {
+    const node = nodes.get(value.nodeId);
+    if (node) validate(node.name, 'Высота стола', proof.nodes[node.id].bounds.max[1], value.valueMm);
+  }
+  for (const row of writtenGroups.filter(group => group.kind === 'row')) {
+    const ids = [...row.nodeIds, ...row.spanNodeId ? [row.spanNodeId] : []];
+    for (const [axis, label, mm] of [[0, 'Ширина', row.widthMm], [1, 'Высота', row.heightMm], [2, 'Глубина с фасадами', row.closedDepthMm]] as const) {
+      if (mm !== undefined) validate(row.label, label, span(ids, axis), mm);
+    }
+    if (row.bodyDepthMm !== undefined) {
+      const carcass = scene.panels.filter(part => row.nodeIds.includes(part.moduleId) &&
+        ['side-l', 'side-r', 'bottom', 'back', 'top'].includes(part.role ?? ''));
+      for (const nodeId of row.nodeIds) {
+        const panels = carcass.filter(part => part.moduleId === nodeId);
+        const actual = Math.max(...panels.map(part => part.max[2])) - Math.min(...panels.map(part => part.min[2]));
+        validate(row.label, 'Глубина корпуса', actual, row.bodyDepthMm);
+      }
+    }
+  }
+}
+
 /** Read the files written by the ordinary exporter before publishing a compound result. */
 export function verifyCompoundFiles(plan: CompoundPhotoPlan, files: CompoundArtifacts, source: Buffer) {
   const hash = createHash('sha256').update(source).digest('hex');
   if (hash !== plan.sourceHash) throw modelError('MODEL_INVALID', 'Исходное фото составного изделия изменилось.');
+  verifyStatedPanels(plan);
   const proof = verifyCompoundAssemblyGeometry(plan.input, files.scene, files.glb);
+  verifyWrittenGeometry(plan, files.scene, proof);
   const glbIds = new Set([...glbParts(readGlbArtifact(files.glb))].map(part => part.id));
   const native = readNativeArtifact(files.b3d);
   const motions = new Map((files.scene.motions ?? []).map(motion => [motion.id, motion.kind]));
@@ -252,7 +331,8 @@ export function verifyCompoundFiles(plan: CompoundPhotoPlan, files: CompoundArti
     const contour = nativeContour(actual.node, 'Contour');
     if (!expected || !contour.some(segment => segment.type === expected.type && Math.abs(segmentLength(segment) - proof.anchor!.lengthMm) <= .1))
       throw modelError('MODEL_INVALID', 'Фактическая длина ребра в B3D отличается от размера заказчика.');
-    if (!plan.dimensionChanges?.some(id => id === rowId(panel, 'length')) && plan.evidence.anchor?.nodeId === panel.id) {
+    const signedAxis = panelAnchorAxis(plan, panel) ?? 'length';
+    if (!plan.dimensionChanges?.some(id => id === rowId(panel, signedAxis)) && plan.evidence.anchor?.nodeId === panel.id) {
       const { from, to } = plan.evidence.anchor;
       const a = project(plan.evidence.camera, proof.anchor.start), b = project(plan.evidence.camera, proof.anchor.end);
       const limit = Math.max(2, distance(from, to) * .01);

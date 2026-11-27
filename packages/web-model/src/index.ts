@@ -9,7 +9,6 @@ export { measuredHandleDraft, measuredHandleReply, measuredHandleSide } from './
 export { approvesCaseworkDoorPair, needsCaseworkSource, requestsCaseworkConstruction } from './casework-construction-edit.js';
 export { requestsReferenceRepair } from './appearance-review.js';
 export { verifyCompoundFiles, type CompoundPhotoPlan } from './compound-design.js';
-export { checkCompoundPhotoEnvelope } from './compound-photo-envelope.js';
 export type { CaseworkInput } from './fast-casework.js';
 export { normalizePhotoReviewGroups, normalizeStoredPhotoReview } from './photo-review-calibration.js';
 export { revisionReferenceImages, isRetryText, isPureEstimateApproval } from './reference-context.js';

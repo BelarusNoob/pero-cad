@@ -5,6 +5,7 @@ import { readGlbTriangles } from '../../packages/web-model/src/glb-artifact.ts';
 import { appearanceLimits, verifyPhotoProjection } from '../../packages/web-model/src/verify-photo-projection.ts';
 import { kitchenGlassHost, measureRegisteredMullions, rectifyPlanePoint, sourceHomography } from './kitchen-glazing-datum.mjs';
 import { describeVisibleRegions } from './visible-feature-fixture.mjs';
+import { localProjectionChecks } from './reference-projection.mjs';
 
 const axes = [0, 1, 2];
 const sides = ['side-l', 'side-r'];
@@ -198,7 +199,8 @@ function observedLine(scene, glb, region) {
       boundaryFraction: Math.abs(actualYPx - region.levelYPx) / region.verticalExtentPx };
   });
   const boundaryFraction = Math.max(...samples.map(sample => sample.boundaryFraction));
-  return { pass: boundaryFraction <= appearanceLimits.boundaryFraction, boundaryFraction, samples,
+  const pass = boundaryFraction <= appearanceLimits.boundaryFraction;
+  return { pass, construction: { pass }, boundaryFraction, samples,
     verticalExtentPx: region.verticalExtentPx, datumPartIds };
 }
 
@@ -262,9 +264,14 @@ function observedProjection(scene, glb, region, source) {
     ? slicedMeshes(glb, scene, camera, partIds) : undefined;
   const axes = measureAxes(scene, region, slice);
   const mullions = region.calibratedMullions && exportedMullions(region.calibratedMullions, slice);
-  const pass = measured.pass && axes.every(mark => mark.boundaryFraction <= appearanceLimits.boundaryFraction) &&
-    (mullions?.pass ?? true);
-  return { ...measured, pass, axes, partIds, datumPartIds, ...(wholeSurface && { wholeSurface }), ...(mullions && { mullions }) };
+  const controls = localProjectionChecks(measured);
+  // Only the footprint of the two selected mirror panels is a local component check.
+  const mirrors = region.frame.kind === 'casework-parcel' && region.frame.parts === 'mirrors';
+  const positions = axes.every(mark => mark.boundaryFraction <= appearanceLimits.boundaryFraction) && (mullions?.pass ?? true);
+  const construction = { ...controls, pass: controls.pass && positions && (!mirrors || measured.pass),
+    ...(mirrors && { panelFootprint: measured.pass }) };
+  return { ...measured, pass: measured.pass && positions, construction, axes, partIds, datumPartIds,
+    ...(wholeSurface && { wholeSurface }), ...(mullions && { mullions }) };
 }
 
 export function verifyVisibleRegions({ scene, glb, sources, fixture }) {
@@ -278,12 +285,12 @@ export function verifyVisibleRegions({ scene, glb, sources, fixture }) {
       return { ...identity, ...proof };
     } catch (error) {
       const reason = (error instanceof Error ? error.message : String(error)).split(/\r?\n/u, 1)[0];
-      return { ...identity, pass: false, reason };
+      return { ...identity, pass: false, construction: { pass: false }, reason };
     }
   });
   const required = regions.filter(region => region.required);
   const projected = required.filter(region => region.measurement === 'projection');
-  return { pass: required.every(region => region.pass), regions,
+  return { pass: required.every(region => region.pass), construction: { pass: required.every(region => region.construction.pass) }, regions,
     sourceHashes: [...new Set(stamps.map(region => region.sourceSha256))],
     silhouetteIoU: projected.length ? Math.min(...projected.map(region => region.silhouetteIoU ?? 0)) : null,
     boundaryFraction: Math.max(...required.map(region => region.boundaryFraction ?? 1)) };

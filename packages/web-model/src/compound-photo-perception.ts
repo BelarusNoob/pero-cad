@@ -2,7 +2,8 @@ import { z } from 'zod';
 import { explicitEnvelope } from './dimensions.js';
 import type { FastImageSize } from './fast-perception.js';
 import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
-import { namedReferenceDimensions, quotedLengthMm } from './reference-measurements.js';
+import { literalPanelDimensions, literalReferenceAxes, namedReferenceDimensions, quotedLengthMm, referenceMeasurementClauses,
+  type PanelReferenceAxis } from './reference-measurements.js';
 
 const key = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u);
 const caption = z.string().trim().min(1).max(140);
@@ -27,9 +28,13 @@ const facade = z.object({ id: key, kind: z.enum(['door', 'drawer', 'fixed', 'ope
   finish: finish.optional(), pull: z.object({ kind: z.enum(['bar', 'edge', 'recessed']), edge: segment }).strict().optional(),
   inferredDoor: z.literal(true).optional() }).strict();
 const shelf = z.object({ faceId: key, edge: segment }).strict();
+const photoBrace = z.object({ source: z.literal('raster'), supportId: key, worktopId: key,
+  endpoints: segment, widthPx: px.positive() }).strict();
+const apronJunction = z.object({ supportId: key, side: z.enum(['left', 'right']), point }).strict();
 const node = z.object({ id: key, name: caption, kind: z.enum(['worktop', 'screen', 'support', 'panel', 'casework']),
   planes: z.array(plane).max(4).default([]), profile: profile.optional(), cylinder: cylinder.optional(), regions: z.array(region).max(12).optional(),
-  finish, facades: z.array(facade).max(48).optional(), shelves: z.array(shelf).max(24).optional() }).strict();
+  finish, facades: z.array(facade).max(48).optional(), shelves: z.array(shelf).max(24).optional(),
+  braces: z.array(photoBrace).max(4).optional(), apronJunctions: z.array(apronJunction).max(2).optional() }).strict();
 const relation = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('contact'), lowerId: key, upperId: key, axis: z.enum(['x', 'y', 'z']).optional(), point: point.optional(),
     visibleBearing: segment.optional() }).strict(),
@@ -44,6 +49,11 @@ export type CompoundPhotoPerception = Extract<PhotoDimensionPerception, { kind: 
 export type CompoundPhotoNode = z.infer<typeof node>;
 export type CompoundPhotoPlane = z.infer<typeof plane>;
 export type CompoundPhotoAnchor = z.infer<typeof anchor>;
+export type CompoundPhotoBrace = z.infer<typeof photoBrace>;
+export type CompoundPanelDimension = { nodeId: string; axis: PanelReferenceAxis; valueMm: number; quote: string };
+export type CompoundCaseworkDimension = { nodeId: string; axis: 'width' | 'height' | 'depth'; valueMm: number; quote: string };
+export type CompoundSupportDimension = { nodeId: string; axis: 'height' | 'diameter'; valueMm: number; quote: string };
+export type CompoundDeskDimension = { nodeId: string; axis: 'length' | 'height' | 'depth'; valueMm: number; quote: string };
 export type CompoundPhotoPoint = z.infer<typeof point>;
 export type CompoundPhotoRelation = z.infer<typeof relation>;
 
@@ -128,6 +138,37 @@ function inputAnchor(value: unknown) {
     lengthMm: number(row.lengthMm ?? row.mm ?? row.valueMm), quote: row.quote });
 }
 
+function facadeIdentifiers(fields: Record<string, unknown>[]) {
+  const literal = (value: unknown) => typeof value === 'string' || typeof value === 'number' ? String(value).trim() : '';
+  const labels = fields.map(field => literal(field.id));
+  const reserved = new Set(labels.filter(label => key.safeParse(label).success));
+  const used = new Set<string>();
+  const aliases = new Map<string, string>();
+  const ids = labels.map((label, index) => {
+    let id = label;
+    if (!reserved.has(id) || used.has(id)) {
+      const generated = `facade-${index + 1}`;
+      id = generated;
+      for (let attempt = 2; reserved.has(id) || used.has(id); attempt++) id = `${generated}-${attempt}`;
+    }
+    used.add(id);
+    if (label && labels.indexOf(label) === labels.lastIndexOf(label)) aliases.set(label, id);
+    return id;
+  });
+  return { ids, resolve: (value: unknown) => aliases.get(literal(value)) };
+}
+
+function shelfOwningFacade(fields: { id: string; kind: string; quad: unknown }[], endpoints: CompoundPhotoPoint[]) {
+  const candidates = fields.filter(field => {
+    const corners = field.kind === 'open' && accepted(quad, field.quad);
+    return corners && endpoints.every(endpoint => {
+      const turns = corners.map((corner, index) => bend(corner, corners[(index + 1) % 4], endpoint));
+      return turns.every(turn => turn >= 0) || turns.every(turn => turn <= 0);
+    });
+  });
+  return candidates.length === 1 ? candidates[0].id : undefined;
+}
+
 function compoundPhotoWire(raw: unknown) {
   const root = object(raw);
   const nodes = list(root.nodes).map(item => {
@@ -137,10 +178,12 @@ function compoundPhotoWire(raw: unknown) {
       return accepted(plane, { face, quad: inputQuad(raw.quad, face), hidden: inputList(raw.hidden, item => accepted(edgeIndex, number(item))) });
     });
     const body = object(row.profile), pipe = object(row.cylinder);
-    const facades = list(row.facades ?? row.faces).map(value => {
-      const field = object(value), pull = object(field.pull);
+    const fields = list(row.facades ?? row.faces).map(object);
+    const identifiers = facadeIdentifiers(fields);
+    const facades = fields.map((field, index) => {
+      const pull = object(field.pull);
       const name = label(field.kind), kind = name === 'drawers' ? 'drawer' : name === 'doors' ? 'door' : name === 'niche' ? 'open' : name;
-      return { id: field.id, kind, quad: inputQuad(field.quad, 'front'),
+      return { id: identifiers.ids[index], kind, quad: inputQuad(field.quad, 'front'),
         finish: field.finish == null ? undefined : inputFinish(field.finish),
         pull: accepted(facade.shape.pull, { kind: label(pull.kind), edge: list(pull.edge).map(inputPoint) }) };
     });
@@ -158,7 +201,11 @@ function compoundPhotoWire(raw: unknown) {
       facades: facades.length ? facades : undefined,
       shelves: inputList(row.shelves, value => {
         const item = object(value);
-        return accepted(shelf, { faceId: item.faceId, edge: list(item.edge).map(inputPoint) });
+        const edge = accepted(segment, list(item.edge).map(inputPoint));
+        if (!edge) return;
+        const declared = identifiers.resolve(item.faceId);
+        const faceId = facades.some(field => field.id === declared && field.kind === 'open') ? declared : shelfOwningFacade(facades, edge);
+        return accepted(shelf, { faceId, edge });
       }) };
   });
   const relations = inputList(root.relations, value => {
@@ -197,7 +244,9 @@ export function normalizeCompoundPhotoAssembly(raw: unknown, space: unknown, siz
     // A processor can report the declared grid and still return native pixels. Switch the whole view together.
     const all = (maxX: number, maxY: number) => points.every(([x, y]) => x <= maxX && y <= maxY);
     const fractional = points.some(([x, y]) => x > 0 && x < 1 || y > 0 && y < 1) && all(1, 1);
-    const divisor = fractional ? 1 : (grid === 'normalized-1000' || !grid && !all(size.width, size.height)) && all(1000, 1000) ? 1000 : undefined;
+    const compact = !grid && Math.max(size.width, size.height) >= 1400 && points.some(([x,y]) => Math.max(x,y) >= 650);
+    const divisor = fractional || grid === 'normalized-1' && all(1, 1) ? 1 :
+      (grid === 'normalized-1000' || !grid && (!all(size.width, size.height) || compact)) && all(1000, 1000) ? 1000 : undefined;
     if (!divisor && !all(size.width, size.height)) throw new CompoundPhotoInputError('coordinateSpace');
     grids.set(number, divisor);
   }
@@ -314,67 +363,171 @@ function matchesNodeName(owner: CompoundPhotoNode, text: string) {
   }) || owner.kind === 'worktop' && worktopNoun.test(text);
 }
 
+function dimensionOwner(nodes: readonly CompoundPhotoNode[], clause: string) {
+  const noun = (value: string) => value.normalize('NFKC').toLowerCase().split(/\s+(?:на|под|перед|над|рядом с|возле|с|со|with|under|next to)\s+/u, 1)[0];
+  const prefix = noun(clause.split(/\d/u, 1)[0]);
+  const options = nodes.filter(node => (node.kind === 'worktop' || node.kind === 'casework') && matchesNodeName(node, prefix));
+  if (options.length === 1) return options[0];
+  if (!options.length) return;
+  const roots = (value: string) => (value.match(/\p{L}{3,}/gu) ?? []).map(word => word.replace(
+    /(?:ого|его|ому|ему|ыми|ими|ами|ями|ый|ий|ая|яя|ое|ее|ую|юю|ые|ие|ых|их|ой|ей|ом|ем|а|я|ы|и|у|ю|е|ь)$/u, ''));
+  const words = new Set(roots(prefix));
+  const labels = options.map(node => ({ node, label: new Set(roots(noun(node.name))) }));
+  const scores = labels.map(candidate => ({ ...candidate, score: [...candidate.label].filter(word => word.length >= 3 && words.has(word) &&
+    labels.every(other => other === candidate || !other.label.has(word))).length })).sort((a, b) => b.score - a.score);
+  return scores[0].score > scores[1].score ? scores[0].node : undefined;
+}
+
+function visiblyLongWorktop(owner: CompoundPhotoNode) {
+  const top = owner.planes.find(plane => plane.face === 'top');
+  if (!top) return false;
+  const lengths = ([0, 1, 2, 3] as const).map(i => {
+    const [a, b] = compoundPlaneEdge(top, i);
+    return Math.hypot(a[0] - b[0], a[1] - b[1]);
+  });
+  return Math.min(lengths[0], lengths[2]) > Math.max(lengths[1], lengths[3]) * 1.35;
+}
+
+function unqualifiedWorktopLength(owner: CompoundPhotoNode, nodes: readonly CompoundPhotoNode[], quote: string) {
+  if (nodes.filter(node => node.kind === 'worktop').length !== 1 || !visiblyLongWorktop(owner)) return;
+  const statement = /(?<!\p{L})(?:размер\s+(?:\p{L}+\s+){0,3}столешниц\p{L}*|(?:tabletop|worktop|desktop)\s+size|size\s+of\s+(?:the\s+)?(?:tabletop|worktop|desktop))\s*[-–—:=]?\s*(\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?)\s*(мм|см|мм|mm|cm|м|m)(?![\p{L}\d]|\s*[xх×]|\s*[-–…]\s*\d)/iu;
+  const found = statement.exec(quote);
+  if (!found) return;
+  const [quoted, raw, unit] = found;
+  const factor = /^(?:cm|см)$/iu.test(unit) ? 10 : /^(?:m|м)$/iu.test(unit) ? 1000 : 1;
+  const valueMm = Number(raw.replace(/[ \u00a0]/gu, '').replace(',', '.')) * factor;
+  return valueMm > 0 && valueMm <= 12000 ? { quoted, valueMm } : undefined;
+}
+
 /** Require the literal dimension to apply to the declared direction and the observed owner. */
-export function signedCompoundPhotoAnchor(anchor: CompoundPhotoAnchor, owner: CompoundPhotoNode, brief: string) {
+export function signedCompoundPhotoAnchor(anchor: CompoundPhotoAnchor, owner: CompoundPhotoNode, brief: string,
+  nodes: readonly CompoundPhotoNode[] = [owner]) {
   const text = anchor.quote.normalize('NFKC').toLowerCase();
-  if (!matchesNodeName(owner, text)) return false;
+  if (dimensionOwner(nodes, anchor.quote)?.id !== owner.id) return false;
   const axis = compoundAnchorAxis(anchor);
+  if (owner.kind === 'worktop') {
+    if (axis === 'height') return false;
+    const panel = literalPanelDimensions(anchor.quote);
+    const expected = axis === 'width' ? panel.length ?? unqualifiedWorktopLength(owner, nodes, anchor.quote)?.valueMm : panel.depth;
+    return expected !== undefined && brief.includes(anchor.quote) && Math.abs(expected - anchor.lengthMm) < .1;
+  }
   const literal = namedReferenceDimensions(anchor.quote, owner.name)[axis] ?? explicitEnvelope(anchor.quote)[axis];
   if (literal !== undefined) return brief.includes(anchor.quote) && Math.abs(literal - anchor.lengthMm) < .1;
   if (!quotedLengthMm(brief, anchor.quote, anchor.lengthMm)) return false;
   if (height.test(text)) return axis === 'height';
   if (depth.test(text)) return axis === 'depth';
   if (width.test(text)) return axis === 'width';
-  return length.test(text) && axis !== 'height' && (owner.kind !== 'worktop' || axis === 'width');
+  return length.test(text) && axis !== 'height';
 }
 
 /** Recover signed cabinet dimensions only when the clause identifies exactly one observed owner. */
 export function literalCaseworkPhotoAnchors(observation: CompoundPhotoPerception, brief: string) {
   const result: CompoundPhotoAnchor[] = [];
-  const cabinets = observation.assembly.nodes.filter(node => node.kind === 'casework');
-  for (const clause of brief.split(/[\n;!?]|\.(?!\d)/u).map(clause => clause.trim())) {
-    if (!clause || clause.length > 140) continue;
-    const candidates = cabinets.filter(owner => matchesNodeName(owner, clause.normalize('NFKC').toLowerCase()));
-    if (candidates.length !== 1) continue;
-    const owner = candidates[0], dimensions = { ...explicitEnvelope(clause), ...namedReferenceDimensions(clause, owner.name) };
+  for (const { nodeId, axis, valueMm, quote } of literalCompoundCaseworkDimensions(observation, brief)) {
+    const owner = observation.assembly.nodes.find(node => node.id === nodeId)!;
     const front = owner.planes.find(plane => plane.face === 'front');
     const depthPlane = owner.planes.find(plane => plane.face === 'right' || plane.face === 'left') ?? owner.planes.find(plane => plane.face === 'top');
-    for (const axis of ['width', 'height', 'depth'] as const) {
-      const lengthMm = dimensions[axis], face = axis === 'depth' ? depthPlane : front;
-      if (!lengthMm || !face) continue;
-      const visible = ([0,1,2,3] as const).flatMap(edge => {
-        const anchor: CompoundPhotoAnchor = { nodeId: owner.id, face: face.face, edge, lengthMm, quote: clause };
-        if (compoundAnchorAxis(anchor) !== axis || face.hidden?.includes(edge) || face.hidden?.includes((edge + 1) % 4 as typeof edge)) return [];
-        const [a, b] = compoundPlaneEdge(face, edge);
-        return [{ anchor, length: Math.hypot(a[0] - b[0], a[1] - b[1]) }];
-      }).sort((a, b) => b.length - a.length);
-      if (visible[0]) result.push(visible[0].anchor);
-    }
+    const face = axis === 'depth' ? depthPlane : front;
+    if (!face) continue;
+    const visible = ([0,1,2,3] as const).flatMap(edge => {
+      const anchor: CompoundPhotoAnchor = { nodeId: owner.id, face: face.face, edge, lengthMm: valueMm, quote };
+      if (compoundAnchorAxis(anchor) !== axis || face.hidden?.includes(edge) || face.hidden?.includes((edge + 1) % 4 as typeof edge)) return [];
+      const [a, b] = compoundPlaneEdge(face, edge);
+      return [{ anchor, length: Math.hypot(a[0] - b[0], a[1] - b[1]) }];
+    }).sort((a, b) => b.length - a.length);
+    if (visible[0]) result.push(visible[0].anchor);
   }
   return result;
 }
 
-/** A unique visible worktop can recover a missing binding from an unambiguous literal length. */
-export function literalWorktopPhotoAnchor(observation: CompoundPhotoPerception, brief: string): CompoundPhotoAnchor | undefined {
-  const worktops = observation.assembly.nodes.filter(node => node.kind === 'worktop');
-  if (worktops.length !== 1) return;
-  const owner = worktops[0], top = owner.planes.find(plane => plane.face === 'top');
-  if (!top) return;
-  const match = /(?<!\p{L})(?:(?:длин\p{L}*\s+(?:\p{L}+\s+){0,3}столешниц\p{L}*)|(?:(?:tabletop|worktop|desktop)\s+length)|(?:length\s+of\s+(?:the\s+)?(?:tabletop|worktop|desktop)))(?:\s*[-–—:=]?\s*)(\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?)\s*(мм|mm|см|cm|м|m)(?!\p{L})/iu;
-  const measures = [...brief.matchAll(new RegExp(match.source, 'giu'))];
-  if (measures.length !== 1) return;
-  const [quote, number, unit] = measures[0];
-  const factor = /^(?:mm|мм)$/iu.test(unit) ? 1 : /^(?:cm|см)$/iu.test(unit) ? 10 : 1000;
-  const lengthMm = Number(number.replace(/[ \u00a0]/gu, '').replace(',', '.')) * factor;
-  const edgeLength = (i: 0 | 1 | 2 | 3) => {
-    const [a, b] = compoundPlaneEdge(top, i);
-    return Math.hypot(a[0] - b[0], a[1] - b[1]);
-  };
-  if (lengthMm <= 0 || lengthMm > 12000 || Math.max(edgeLength(0), edgeLength(2)) < Math.max(edgeLength(1), edgeLength(3))) return;
-  const visible = ([0, 2] as const).filter(edge => !top.hidden?.includes(edge) && !top.hidden?.includes((edge + 1) as 1 | 3));
-  const edge = visible.sort((a, b) => edgeLength(b) - edgeLength(a))[0];
-  if (edge === undefined) return;
-  return { nodeId: owner.id, face: 'top', edge, lengthMm, quote };
+export function literalCompoundCaseworkDimensions(observation: CompoundPhotoPerception, brief: string): CompoundCaseworkDimension[] {
+  const nodes = observation.assembly.nodes.filter(node => node.kind === 'casework');
+  return referenceMeasurementClauses(brief).flatMap(clause => {
+    const quote = clause.trim(), owner = dimensionOwner(nodes, quote);
+    if (!owner || quote.length > 140) return [];
+    const dimensions = { ...explicitEnvelope(quote), ...namedReferenceDimensions(quote, owner.name) };
+    return (['width','height','depth'] as const).flatMap(axis => dimensions[axis] === undefined ? [] :
+      [{ nodeId: owner.id, axis, valueMm: dimensions[axis]!, quote }]);
+  });
+}
+
+export function literalCompoundSupportDimensions(observation: CompoundPhotoPerception, brief: string): CompoundSupportDimension[] {
+  const { nodes } = observation.assembly;
+  const legs = nodes.filter(node => node.kind === 'support' && node.cylinder);
+  if (!legs.length) return [];
+  return brief.split(/[\n;!?]|\.(?!\d)/u).flatMap(statement => {
+    const quote = statement.trim();
+    if (quote.length > 140 || /примерно|около|ориентировочно|приблизительно|от\s+\d|\d\s*[-–…]\s*\d/iu.test(quote)) return [];
+    const prefix = quote.split(/\d/u,1)[0];
+    if (!/(?<!\p{L})(?:опор\p{L}*|ножк\p{L}*|legs?|supports?)(?!\p{L})/iu.test(prefix)) return [];
+    const plurality = /(?<!\p{L})(?:опоры|ножки|legs|supports)(?!\p{L})/iu.test(prefix);
+    const metal = /стальн|металлическ|\bsteel\b|\bmetal\b/iu.test(prefix);
+    const eligible = legs.filter(node => !metal || node.finish.kind === 'metal');
+    const named = eligible.filter(node => matchesNodeName(node, prefix.toLowerCase()));
+    const owners = plurality ? eligible : named.length === 1 ? named : eligible.length === 1 ? eligible : [];
+    const height = literalReferenceAxes(quote).height;
+    const diameter = /(?:диаметр(?:ом|а)?|diameter|[ø⌀ф])\s*[:=–—-]?\s*(\d+(?:[.,]\d+)?)\s*(мм|см|mm|cm|м|m)?(?![\p{L}\d])/iu.exec(quote);
+    const factor = /^(?:см|cm)$/iu.test(diameter?.[2] ?? '') ? 10 : /^(?:м|m)$/iu.test(diameter?.[2] ?? '') ? 1000 : 1;
+    const across = diameter ? Number(diameter[1].replace(',','.')) * factor : undefined;
+    return owners.flatMap(node => [
+      ...(height !== undefined ? [{ nodeId: node.id, axis: 'height' as const, valueMm: height, quote }] : []),
+      ...(across !== undefined && across >= 4 && across <= 1300 ? [{ nodeId: node.id, axis: 'diameter' as const, valueMm: across, quote }] : []),
+    ]);
+  });
+}
+
+export function literalCompoundPanelDimensions(observation: CompoundPhotoPerception, brief: string): CompoundPanelDimension[] {
+  const { nodes } = observation.assembly;
+  return referenceMeasurementClauses(brief).flatMap(clause => {
+    const quote = clause.trim(), owner = dimensionOwner(nodes, quote);
+    if (owner?.kind !== 'worktop' || !owner.planes.some(plane => plane.face === 'top') || quote.length > 140 || wholeDeskStatement(quote)) return [];
+    const dimensions = literalPanelDimensions(quote);
+    const unqualified = unqualifiedWorktopLength(owner, nodes, quote);
+    return (['length', 'depth', 'thickness'] as const).flatMap(axis => {
+      const valueMm = dimensions[axis] ?? (axis === 'length' ? unqualified?.valueMm : undefined);
+      return valueMm !== undefined && (axis !== 'thickness' || valueMm <= 150) ? [{ nodeId: owner.id, axis, valueMm, quote }] : [];
+    });
+  });
+}
+
+const deskNoun = /(?<!\p{L})(?:стол(?:а|е|у|ом|ы)?|desk|table)(?!\p{L})/iu;
+
+function wholeDeskStatement(text: string) {
+  const before = text.split(/\d/u,1)[0];
+  return deskNoun.test(before) && !worktopNoun.test(before) && !/приблизительно|примерно|ориентировочно|около/iu.test(before);
+}
+
+export function literalCompoundDeskDimensions(observation: CompoundPhotoPerception, brief: string): CompoundDeskDimension[] {
+  const worktops = observation.assembly.nodes.filter(node => node.kind === 'worktop' &&
+    !/крышк|столешниц[^.!]*?(?:тумб|комод|шкаф)|cabinet cover|credenza top/iu.test(node.name));
+  return referenceMeasurementClauses(brief).flatMap(clause => {
+    const quote = clause.trim();
+    if (quote.length > 140 || !wholeDeskStatement(quote)) return [];
+    const owner = dimensionOwner(worktops,quote) ?? (worktops.length === 1 ? worktops[0] : undefined);
+    if (!owner) return [];
+    const sizes = { ...explicitEnvelope('Размеры ' + quote), ...namedReferenceDimensions(quote,owner.name) };
+    return (['length','height','depth'] as const).flatMap(axis => {
+      const valueMm = sizes[axis === 'length' ? 'width' : axis];
+      return valueMm === undefined ? [] : [{nodeId:owner.id,axis,valueMm,quote}];
+    });
+  });
+}
+
+/** Use the most legible visible edge of each declared panel axis. Thickness stays a construction datum. */
+export function literalWorktopPhotoAnchors(observation: CompoundPhotoPerception, dimensions: readonly CompoundPanelDimension[]): CompoundPhotoAnchor[] {
+  return dimensions.flatMap(({ nodeId, axis, valueMm, quote }) => {
+    if (axis === 'thickness') return [];
+    const top = observation.assembly.nodes.find(node => node.id === nodeId)?.planes.find(plane => plane.face === 'top');
+    if (!top) return [];
+    const indices = axis === 'length' ? [0, 2] as const : [1, 3] as const;
+    const edgeLength = (i: 0 | 1 | 2 | 3) => {
+      const [a,b] = compoundPlaneEdge(top, i);
+      return Math.hypot(a[0] - b[0], a[1] - b[1]);
+    };
+    const edge = indices.filter(i => !top.hidden?.includes(i) && !top.hidden?.includes((i + 1) % 4 as typeof i))
+      .sort((a,b) => edgeLength(b) - edgeLength(a))[0];
+    return edge === undefined ? [] : [{ nodeId, face: 'top', edge, lengthMm: valueMm, quote }];
+  });
 }
 
 export function remapCompoundPhotoImages(observation: CompoundPhotoPerception, index: (image: number) => number): CompoundPhotoPerception {
@@ -399,5 +552,6 @@ export function legacyCompoundCandidate(text: string) {
 }
 
 export function likelyCompoundRequest(text: string) {
-  return legacyCompoundCandidate(text) || length.test(text) && worktopNoun.test(text) && /\d\s*(?:мм|см|mm|cm|м|m)(?!\p{L})/iu.test(text);
+  return legacyCompoundCandidate(text) || worktopNoun.test(text) && (length.test(text) || /\bsize\b|размер\p{L}*|\d\s*[×хx]\s*\d/iu.test(text)) &&
+    /\d\s*(?:мм|см|mm|cm|м|m)(?!\p{L})/iu.test(text);
 }

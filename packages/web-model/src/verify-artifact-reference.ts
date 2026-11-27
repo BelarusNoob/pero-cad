@@ -23,6 +23,7 @@ export type ArtifactReferenceInput = {
   images: Images;
   approvedDraft?: DimensionReviewDraft;
   reference?: { image: number; observation: FrozenPhotoReference };
+  drawingsOnly?: boolean;
 };
 
 const fitSide = 384, checkSide = 768;
@@ -281,12 +282,14 @@ export async function verifyArtifactReference(input: ArtifactReferenceInput) {
             ({ image, blockId, pass, silhouetteIoU, boundaryFraction })) }) };
       }
     }
-    const photo = await frontPhotoReference(spec, caseworkSource, images);
-    if (photo) return { kind: 'compared' as const, method: 'front-silhouette' as const, image: photo.image,
-      ...verifyPhotoProjection(glb, photo.observation, photo.bytes, scene) };
-    const visible=approvedDraft&&await approvedVisibleFront(spec,scene,caseworkSource,images,approvedDraft);
-    if(visible)return {kind:'compared' as const,method:'visible-front-frame' as const,image:visible.image,
-      ...verifyPhotoProjection(glb,visible.observation,visible.bytes,scene)};
+    if (!input.drawingsOnly) {
+      const photo = await frontPhotoReference(spec, caseworkSource, images);
+      if (photo) return { kind: 'compared' as const, method: 'front-silhouette' as const, image: photo.image,
+        ...verifyPhotoProjection(glb, photo.observation, photo.bytes, scene) };
+      const visible=approvedDraft&&await approvedVisibleFront(spec,scene,caseworkSource,images,approvedDraft);
+      if(visible)return {kind:'compared' as const,method:'visible-front-frame' as const,image:visible.image,
+        ...verifyPhotoProjection(glb,visible.observation,visible.bytes,scene)};
+    }
   }
   return { kind: 'insufficient-evidence' as const, review: 'furniture_compare_geometry' as const };
 }

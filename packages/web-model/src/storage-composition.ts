@@ -94,9 +94,11 @@ const bay = z.object({
 const block = z.object({
   ...placement, width: mm.min(100), height: mm.min(100), depth: mm.min(60),
   plinth: z.number().finite().min(0).max(300).default(0).describe('Высота цоколя входит в общую высоту блока.'),
-  back: z.boolean().default(true), finishes: finishes.optional(), sharedSides: moduleSchema.shape.sharedSides,
+  back: z.boolean().default(true), finishes: finishes.optional(), sharedSides: moduleSchema.shape.sharedSides, sharedTop: moduleSchema.shape.sharedTop,
   frontCorners: moduleSchema.shape.frontCorners,
   flushFacades: z.boolean().optional().describe('Привязка наружных поверхностей фасадов к общей лицевой плоскости блока при разной толщине створок.'),
+  frontSetback: z.number().finite().min(0).max(150).optional()
+    .describe('Расстояние от лицевой плоскости закрытых фасадов до переднего края корпуса, включая монтажный зазор.'),
   drawerFrontFit: z.literal('inset').optional().describe('Вкладные фасады единственного банка ящиков. Передние торцы деталей корпуса остаются видимыми.'),
   bays: z.array(bay).min(1).max(storageConstructionLimits.extraPanels+1),
   topTier: topTierZone.optional().describe('Общая антресоль на всю ширину. Её наружная высота считается от нижней поверхности пола антресоли до верха корпуса и входит в block.height.'),
@@ -636,11 +638,15 @@ function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defau
   const edge = finish.edgeMaterial ?? 'edge-oak', backMaterial = finish.backMaterial ?? 'back-hdf';
   const thickness = stock(material), innerBack = depth - (input.back ? stock(backMaterial) : 0);
   const leftWall=input.sharedSides?.left ? 0 : thickness, rightWall=input.sharedSides?.right ? 0 : thickness;
+  const ownTop = input.sharedTop ? 0 : thickness;
   const faces = [...bays.flatMap(b => [b.front,...b.zones.map(zone=>zone.front)]),topTier?.front]
     .filter((face): face is Front => !!face && face.kind!=='open');
   if(input.drawerFrontFit && (topTier || bays.length!==1 || bays[0].zones.length!==1 || faces.length!==1 ||
       faces[0].kind!=='drawers' || input.frontCorners)) fail(name,'вкладные фасады требуют одного прямоугольного проёма без верхней секции.');
-  const frontSpace = Math.max(0, ...faces.map(front => leafLayers(front, frontMaterial).reduce((n, layer) => n + layer.depth, 0)));
+  const leafDepth = Math.max(0, ...faces.map(front => leafLayers(front, frontMaterial).reduce((n, layer) => n + layer.depth, 0)));
+  if (input.frontSetback !== undefined && (!input.flushFacades || input.drawerFrontFit || input.frontCorners || input.frontSetback + EPS < leafDepth))
+    fail(name, 'привяжите фасады к общей плоскости и учтите толщину створок в отступе корпуса.');
+  const frontSpace = input.frontSetback ?? leafDepth;
   const cabinet = { frame: input, material, edge, frontMaterial, backMaterial, thickness, innerBack, frontSpace,
     ...((input.flushFacades || input.drawerFrontFit) && { frontDatum: 0 }) };
   const topStart = height - (topTier?.height ?? 0), half = thickness / 2;
@@ -650,7 +656,7 @@ function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defau
   const frontSeam = frontHeight === undefined ? topStart : height - frontHeight - 2 * FACE_GAP;
   if (frontHeight !== undefined && (!hasLeaves(topTier?.front) || frontSeam <= plinth + 2 * FACE_GAP + EPS))
     fail(name, 'высота верхней створки требует фасада антресоли и свободного места для нижних фасадов.');
-  if (topStart - plinth < 2 * thickness + 20 || innerBack - frontSpace < 35)
+  if (topStart - plinth < thickness + ownTop + 20 || innerBack - frontSpace < 35)
     fail(name, 'внутренние размеры блока недостаточны после установки фасадов и перегородок.');
   const groupId = key(id, 'inside');
   parts.groups.push({ id: groupId, name: (name + ' · Отделения').slice(0, 140), moduleId: id });
@@ -674,7 +680,7 @@ function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defau
           b.zones[j+1].front?.kind && b.zones[j+1].front?.kind!=='open'))
         fail(section.name,'полка должна разделять две открытые ячейки.');
       const dividerY=top-(section.upperDatum==='top' ? thickness : section.upperDatum==='bottom' ? 0 : half);
-      const inside = {left:start,right:end,bottom:insideBottom,top:internal ? dividerY : top-(topTier ? 0 : thickness)};
+      const inside = {left:start,right:end,bottom:insideBottom,top:internal ? dividerY : top-(topTier ? 0 : ownTop)};
       const nested=!!covered && section.front?.kind==='drawers';
       const beforeMotion=parts.motions.length;
       const nestedCabinet=nested ? {...cabinet,frontDatum:undefined,frontSpace:frontSpace+stock(section.front?.materialId ?? frontMaterial)+3} : cabinet;
@@ -717,7 +723,7 @@ function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defau
     if (i < bays.length - 1)
       addPartition(key(id, 'bay-divider', b.id), b.name + ' · Вертикальная перегородка',
         [right - half, plinth + thickness, frontSpace],
-        [thickness, topStart - (topTier ? 0 : thickness) - plinth - thickness, clearDepth], 0);
+        [thickness, topStart - (topTier ? 0 : ownTop) - plinth - thickness, clearDepth], 0);
     left = right;
   }
   if (topTier) {
@@ -725,11 +731,11 @@ function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defau
       [leftWall, topStart, frontSpace], [width - leftWall - rightWall, thickness, clearDepth], 1);
     composeZone(parts, cabinet, groupId, key(id, 'top-tier', topTier.id), topTier,
       { left: 0, right: width, bottom: topStart, top: height },
-      { left: leftWall, right: width - rightWall, bottom: topStart + thickness, top: height - thickness },
+      { left: leftWall, right: width - rightWall, bottom: topStart + thickness, top: height - ownTop },
       { left: 0, right: width, bottom: frontSeam, top: height });
   }
   return moduleSchema.parse({ id, name, x: input.x, y: input.y, z: input.z, yaw: input.yaw,
-    width, height, depth, plinth, back: input.back, sharedSides:input.sharedSides, frontCorners: input.frontCorners,
+    width, height, depth, plinth, back: input.back, sharedSides:input.sharedSides, sharedTop: input.sharedTop, frontCorners: input.frontCorners,
     boardMaterial: material, backMaterial, edgeMaterial: edge, frontClearance: input.drawerFrontFit ? 0 : frontSpace });
 }
 function rowPositions(span: number, width: number, count: number, spacing?: number) {
@@ -860,7 +866,7 @@ export function buildStorageComposition(args: unknown): { spec: WebSpec; text: s
     const module = modules[i], finish = { ...input.finishes, ...block.finishes };
     if (finish.exteriorMaterial) {
       for (const side of ['side-l', 'side-r', 'top']) {
-        if (side==='side-l' && block.sharedSides?.left || side==='side-r' && block.sharedSides?.right) continue;
+        if (side==='side-l' && block.sharedSides?.left || side==='side-r' && block.sharedSides?.right || side==='top' && block.sharedTop) continue;
         switchMaterial(module.id + '/' + side, finish.exteriorMaterial, module);
       }
     }

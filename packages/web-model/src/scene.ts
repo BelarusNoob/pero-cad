@@ -94,9 +94,10 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
   const f = m.doors || m.drawers ? thickness(m.frontMaterial) : m.frontClearance ?? 0,
     top = m.countertop ? m.worktopThickness ?? thickness(m.topMaterial) : 0;
   const leftWall=m.sharedSides?.left ? 0 : t, rightWall=m.sharedSides?.right ? 0 : t;
+  const ownTop = m.sharedTop ? 0 : t;
   const cheeks = m.drawers || m.doors ? parametricCornerOpening(m, t) : undefined;
   const h = m.height - m.plinth - top,
-    insideH = h - 2 * t,
+    insideH = h - t - ownTop,
     carcassD = d - f - b;
   if (
     material(m.boardMaterial).kind !== 'board' ||
@@ -107,6 +108,8 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     fail(m.name + ' — проверьте назначение материалов.');
   if (insideH < 20 || carcassD < 30 || w <= leftWall + rightWall + 25)
     fail(m.name + ' — недостаточные внутренние размеры.');
+  if (m.sharedTop && (m.countertop || m.topStyle || grid || m.frontCorners || inset))
+    fail(m.name + ' — у отдельной общей крышки должен быть согласован стык с корпусом и фасадами.');
   const parallel = m.drawerLayout === 'side-by-side' && m.drawers > 1;
   if (parallel && m.partitions !== m.drawers - 1)
     fail(m.name + ' — ряду ящиков нужна отдельная секция для каждого ящика.');
@@ -141,7 +144,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
   };
   const mayBand = (id: string) => m.edgeBanding ?? !id.includes('-enamel-');
   const basic = buildCabinet(mod, ctx).panels.filter(raw =>
-    !(raw.id === m.id + '/side-l' && !leftWall || raw.id === m.id + '/side-r' && !rightWall)).map((raw) => {
+    !(raw.id === m.id + '/side-l' && !leftWall || raw.id === m.id + '/side-r' && !rightWall || raw.id === m.id + '/top' && m.sharedTop)).map((raw) => {
     const role = raw.id.substring(m.id.length + 1);
     const plane: Plane = role.startsWith('side')
       ? 'yz'
@@ -272,11 +275,11 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
       m.boardMaterial,
       'yz',
       [x, dividerStart, f],
-      [x + t, topY - t, d - b],
+      [x + t, topY - ownTop, d - b],
       [0],
     );
   }
-  const shelfSpace = topY - t - shelfStart;
+  const shelfSpace = topY - ownTop - shelfStart;
   const opening = (shelfSpace - m.shelves * t) / (m.shelves + 1);
   if (m.shelves && opening < 12)
     fail(m.name + ' — полки не помещаются по высоте.');
