@@ -946,12 +946,33 @@ function mergeIntegralCaseworkCovers(source: CompoundPhotoPerception, brief: str
       !folded.has(relation.lowerId) && !folded.has(relation.upperId)) } };
 }
 
+function ignoreHiddenSupportProfiles(source: CompoundPhotoPerception, brief: string): CompoundPhotoPerception {
+  const { nodes, relations } = source.assembly;
+  const grounds = new Set(groundsOf(relations).map(ground => ground.nodeId));
+  const authored = new Set(literalCompoundSupportDimensions(source, brief).map(dimension => dimension.nodeId));
+  const contacts = contactsOf(relations);
+  const covered = new Set(nodes.flatMap(node => {
+    if (node.kind !== 'support' || grounds.has(node.id) || authored.has(node.id) || !node.profile || node.cylinder) return [];
+    const link = contacts.find(link => link.lowerId === node.id && (link.axis ?? 'y') === 'y');
+    const host = link && nodes.find(other => other.id === link.upperId && other.kind === 'worktop' &&
+      (other.finish.kind === 'wood' || other.finish.kind === 'board' || other.finish.kind === 'paint'));
+    const plane = host && byFace(host, 'top');
+    if (!host || !plane || plane.hidden?.length || !contacts.some(link => link.upperId === host.id && grounds.has(link.lowerId))) return [];
+    // The opaque plate covers this entire purported visible profile. It supplies no independent support geometry.
+    return node.profile.polygon.every(point => inLoop(point, plane.quad)) ? [node.id] : [];
+  }));
+  if (!covered.size) return source;
+  return { ...source, assembly: { ...source.assembly, nodes: nodes.filter(node => !covered.has(node.id)),
+    relations: relations.filter(relation => relation.kind === 'ground' || !covered.has(relation.lowerId) && !covered.has(relation.upperId)) } };
+}
+
 export async function calibrateCompoundPhoto(source: CompoundPhotoPerception, options: CompoundCalibrationOptions): Promise<CompoundPhotoCalibration | undefined> {
   const observation = mergeIntegralCaseworkCovers(source, options.brief);
   const image = options.images[observation.assembly.image - 1], size = options.imageSizes[observation.assembly.image - 1];
   if (!image || !size) return;
   const bytes = Buffer.from(image.data, 'base64');
-  const registered = await registerCompoundPhoto(observation, bytes, size).catch(() => undefined);
+  const read = await registerCompoundPhoto(observation, bytes, size).catch(() => undefined);
+  const registered = read && ignoreHiddenSupportProfiles(read, options.brief);
   const grouped = !options.scope && (registered && placeCompoundPhotoGroups(registered, options.brief, size, observation) ||
     placeCompoundPhotoGroups(observation, options.brief, size));
   if (grouped) return grouped;

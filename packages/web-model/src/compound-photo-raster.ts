@@ -196,7 +196,7 @@ function worktopFromSilhouette(raster: Raster, native: Point[]) {
   return quad.map(([x, y]): Point => [x / raster.scale[0], y / raster.scale[1]]);
 }
 
-function visibleWorktopRim(raster: Raster, quad: Point[]) {
+function visibleWorktopRim(raster: Raster, quad: Point[], radius = 5) {
   const project = ([x, y]: Point): Point => [x * raster.scale[0], y * raster.scale[1]];
   const native = ([x, y]: Point): Point => [x / raster.scale[0], y / raster.scale[1]];
   const [a, b] = quad.slice(0, 2).map(project);
@@ -207,7 +207,8 @@ function visibleWorktopRim(raster: Raster, quad: Point[]) {
       const x = Math.round(tip[0] + (mate[0] - tip[0]) * t);
       const y = Math.round(slopeAt(a, b, x));
       const sample = (at: number) => lumaAt(raster, x, at) ?? 0;
-      const lower = Array.from({ length: 11 }, (_, i) => y - 4 + i).find(row => sample(row + 1) - sample(row - 1) > 75);
+      const lower = Array.from({ length: radius * 2 + 1 }, (_, i) => y - radius + 1 + i)
+        .filter(row => sample(row + 1) - sample(row - 1) > 75).sort((a, b) => Math.abs(a-y) - Math.abs(b-y))[0];
       if (!lower) continue;
       const limits = Array.from({ length: 5 }, (_, i) => lower - 5 + i).map(row => ({ row, diff: sample(row - 1) - sample(row + 1) }));
       const upper = limits.sort((a, b) => b.diff - a.diff)[0];
@@ -806,7 +807,7 @@ function readCaseworkSide(raster: Raster, node: CompoundPhotoPerception['assembl
   };
   let outside=compressed?traced!.x:exteriorHint, misplaced=compressed;
   if (!compressed && knownSide && stockExit(exteriorHint)<38) {
-    const candidates = Array.from({length:Math.round(width*.23)},(_,i)=>Math.round(exteriorHint-width*.115+i))
+    const candidates = Array.from({length:Math.round(width*.56)},(_,i)=>Math.round(exteriorHint-width*.28+i))
       .filter(x=>x>=6&&x<raster.width-6).map(x=>({x,quality:stockExit(x)})).sort((a,b)=>b.quality-a.quality);
     const ext=candidates[0];
     if (ext && ext.quality>=54 && Math.abs(ext.x-exteriorHint)>width*.031) { outside=ext.x; misplaced=true; }
@@ -1372,12 +1373,27 @@ export async function registerCompoundPhoto(observation: CompoundPhotoPerception
         const edge = plane.face === 'front' ? [top.quad[0], top.quad[1]] : plane.face === 'left' ? [top.quad[0], top.quad[3]] : [top.quad[1], top.quad[2]];
         return edge.every((corner, i) => Math.hypot(corner[0] - plane.quad[i][0], corner[1] - plane.quad[i][1]) <= span * .018);
       });
-      const rim = visibleWorktopRim(raster, top.quad);
+      let rim = visibleWorktopRim(raster, top.quad);
+      if (!rim) {
+        const tips = registerWorktopTips(raster, top.quad.map(([x,y]): Point => [x * raster.scale[0], y * raster.scale[1]]));
+        const measured = tips.map(([x,y]): Point => [x / raster.scale[0], y / raster.scale[1]]) as typeof top.quad;
+        if (compoundPhotoQuad(measured)) {
+          rim = visibleWorktopRim(raster, measured, 12);
+          if (rim) top.quad = measured;
+        }
+      }
       if (rim && compoundPhotoQuad([rim[0], rim[1], top.quad[2], top.quad[3]])) {
         top.quad[0] = rim[0];
         top.quad[1] = rim[1];
         node.planes = node.planes.filter(plane => plane.face !== 'front');
         node.planes.push({ face: 'front', quad: rim });
+      } else {
+        node.planes = node.planes.filter(plane => {
+          if (plane.face === 'top') return true;
+          const [a, b, c, d] = plane.quad;
+          const first = Math.hypot(a[0]-d[0],a[1]-d[1]), second = Math.hypot(b[0]-c[0],b[1]-c[1]);
+          return Math.max(first,second) < Math.max(8,Math.min(first,second)*2.5);
+        });
       }
     }
     if (node.profile) node.profile.polygon = alignPolygon(raster, node.profile.polygon, false);
