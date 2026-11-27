@@ -147,6 +147,15 @@ export function mergeCaseworkParameterRevision(input: {
   keepEditBindings(saved,baseline,reference);
   spec.modules=transferRows(spec.modules,base.modules,candidate.modules,'корпус');
   spec.panels=transferRows(spec.panels,base.panels,candidate.panels,'панель');
+  if(scope.pocket){
+    const previous=byId(base.panels), next=byId(candidate.panels);
+    for(const panel of spec.panels){
+      const original=previous.get(panel.id), changed=next.get(panel.id);
+      // A generated backing label follows its new function. Custom labels stay with their parts.
+      if(original?.name==='Отделка открытой ниши'&&panel.name===original.name&&changed?.name==='Передняя стенка кармана')
+        panel.name=changed.name;
+    }
+  }
   if(spec.solids||base.solids||candidate.solids)spec.solids=transferRows(spec.solids??[],base.solids??[],candidate.solids??[],'деталь');
   if(spec.groups||base.groups||candidate.groups)spec.groups=transferRows(spec.groups??[],base.groups??[],candidate.groups??[],'сборка');
   if(spec.motions||base.motions||candidate.motions)spec.motions=transferRows(spec.motions??[],base.motions??[],candidate.motions??[],'движение');

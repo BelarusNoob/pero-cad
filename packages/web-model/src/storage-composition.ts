@@ -110,6 +110,7 @@ const hookRow = z.object({
   width: mm.optional().describe('Ширина занятой области вдоль панели. Если отсутствует, до правой кромки.'),
   hookWidth: mm.max(160).default(20), height: mm.max(160).default(50), projection: mm.max(160).default(38),
   spacing: mm.optional(), materialId: id.default('metal-stainless'), sku: hardwareArticle,
+  centres: z.array(offset).min(2).max(40).optional().describe('Измеренные центры от левой границы ряда вдоль панели.'),
   mountRail: z.object({ height: mm.max(180), thickness: mm.max(60), materialId: id }).strict().optional(),
 }).strict();
 const wallShelf = z.object({
@@ -779,8 +780,8 @@ function composeWallPanel(parts: Parts, input: WallPanel) {
     if (row.x + span > width + EPS || span < row.hookWidth - EPS ||
         row.y + Math.max(row.height, rail?.height ?? 0) > height + EPS)
       fail(name, 'ряд крючков выходит за заданную область панели.');
-    let starts = rowPositions(span, row.hookWidth, row.count, row.spacing)?.map(x => x + row.x);
-    if (slats && !rail && row.spacing === undefined) {
+    let starts = row.centres ? row.centres.map(x=>row.x+x-row.hookWidth/2) : rowPositions(span, row.hookWidth, row.count, row.spacing)?.map(x => x + row.x);
+    if (slats && !rail && row.spacing === undefined && !row.centres) {
       const centres = slatStarts.map(x => x + slats.width / 2)
         .filter(x => x - row.hookWidth / 2 >= row.x - EPS && x + row.hookWidth / 2 <= row.x + span + EPS);
       if (centres.length >= row.count) starts = Array.from({ length: row.count }, (_, i) => {
@@ -788,7 +789,8 @@ function composeWallPanel(parts: Parts, input: WallPanel) {
         return centres[n] - row.hookWidth / 2;
       });
     }
-    if (!starts || starts.some((x, i) => i > 0 && x < starts![i - 1] + row.hookWidth - EPS) ||
+    if (!starts || starts.length!==row.count || starts.some((x, i) => x<row.x-EPS||x+row.hookWidth>row.x+span+EPS||
+        i > 0 && x < starts![i - 1] + row.hookWidth - EPS) ||
         (slats && !rail && starts.some(x => !slatStarts.some(slat => {
           const centre = x + row.hookWidth / 2;
           return centre >= slat - EPS && centre <= slat + slats.width + EPS;

@@ -20,7 +20,6 @@ const envelope = (all: Box[]): Box => [Math.min(...all.map(b => b[0])), Math.min
 const anchoredPanel = /крюч|open|открыт|задн\p{L}*\s+панел|облицов/iu;
 const separateFront = /фальшпанел|(?:отдельн|закрыт|глух)\p{L}*\s+(?:фасад|створк|панел)|(?:closed|separate) (?:front|filler|door|panel)/iu;
 const mountedBoard = /монтажн\p{L}*\s+(?:доск|планк)|(?:отдельн|накладн)\p{L}*\s+(?:доск|планк|вешалк)|(?:mounting|separate) (?:board|rail)/iu;
-const roundLightSpecified = /(?:кругл|точечн|потолочн)\p{L}*\s+(?:встроенн\p{L}*\s+)?(?:светильник|ламп)\p{L}*|\b(?:downlight|spotlight)s?\b/iu;
 
 /** Locate a dark joint, or its outward edge when registering an exterior datum. */
 export function measuredDoorJoint(image:Pixels,hint:number,top:number,bottom:number,edge:'centre'|'left'|'right'='centre') {
@@ -516,7 +515,7 @@ function registerSeatedFrame(layout: FastPerception, size: Pixels, measure: Boun
   })) return;
 
   const openings = !splitLining && !recoveredSupport && lanes.filter(face => face.openingCell).length > 1 ? lanes : [bay];
-  if (recoveredSupport || splitLining || canReadHooks && (!inLane.length || inLane.length === hookParts.length && hookParts.length > 1)) {
+  if (recoveredSupport || splitLining || canReadHooks && (!inLane.length || inLane.length === hookParts.length && repeatedRows)) {
     const rows=recoveredSupport?.hooks??(splitLining ? hookParts.filter(item=>[...splitLining].some(face=>hookOnBacking(face.bbox,item))) : hookParts);
     const count = rows.reduce((sum, item) => sum + (item.count ?? 0), 0);
     const box = envelope(rows.map(part => relative(part.bbox, true)));
@@ -593,31 +592,6 @@ function registerSeatedFrame(layout: FastPerception, size: Pixels, measure: Boun
     }
   };
   own.forEach(rebase);
-
-  // The registered front reaches the top of the doors. The recessed vertical
-  // backing can begin lower, below an exposed ceiling plane in the same image.
-  const specifiedRound = authored.flatMap(text => text.split(/[.!?;\n]/u)).some(line =>
-    roundLightSpecified.test(line) && !/\bno\b|без\s+|не\s+(?:нуж|став|добав|предусматр)/iu.test(line));
-  const roofLights = specifiedRound ? [] : own.flatMap(item => {
-    if (item.kind !== 'light' || item.fixture !== 'round-flush' || item.pocketId || item.widthMm || item.heightMm || item.depthMm) return [];
-    const box = relative(item.bbox, true), y = (box[1] + box[3]) / 2;
-    if (y < top - h * .02 || y > top + h * .10 || intersection(box, [c, top, d, bottom]) < span(box, 0) * .78) return [];
-    const wall = lanes.map(face => relative(face.bbox, true)).filter(open => intersection(open,box) >= span(box,0)*.75);
-    const ceiling = /потол|\bceiling\b/iu.test(item.basis ?? '');
-    return ceiling || wall.length && wall.every(open => y < open[1] - 2) ? [{ item, box, y }] : [];
-  });
-  if (roofLights.length) {
-    const [left, right] = safeSpan(lining[0], lining[1]), middle = (left + right) / 2;
-    const wallTop = measure(1, top + Math.max(5,h*.01), top + h*.105, left, right, 22);
-    if (wallTop !== undefined && [[left,middle],[middle,right]].every(([a,b]) => {
-      const edge = contrast(1,wallTop,a,b);
-      return edge.coverage >= .68 && edge.strength >= 18;
-    })) {
-      const unrelated = new Set(roofLights.filter(({ box, y }) => y < wallTop - Math.max(2,span(box,1)*.22) &&
-        box[3] < wallTop + span(box,1)*.28).map(({ item }) => item));
-      if (unrelated.size) layout.accessories = layout.accessories.filter(item => !unrelated.has(item));
-    }
-  }
 
   if (checkFloor) {
     const band = floor === undefined ? undefined : relative([frontL, bottom, frontR, floor], false);

@@ -7,6 +7,7 @@ import { completePhotographicCasework, refineDoorAboveOpening, refineShoeBandBou
 import { refineUnderSeatDrawerDatums } from './fast-casework-observation.js';
 import { resolvePhotographicVerticalRows } from './fast-casework-repeat.js';
 import { refinePhotoDrawerGaps } from './fast-appearance-drawer.js';
+import { refinePhotoLightOwnership } from './fast-appearance-lighting.js';
 import { preservePhotographicPocketOpening, refineOrphanPhotoPockets } from './fast-appearance-pocket.js';
 import type { DimensionedView } from './fast-drawing.js';
 import type { SourceNote } from './reference-context.js';
@@ -221,11 +222,11 @@ export function refitPull(p:Pixels,face:Box,hint:Box,openAtEdge=false):Box|undef
 /** Refine photographed details from one raster of the original view. */
 export async function refineConstructionDetails(layout:FastPerception,image:Buffer,
   options:{pulls?:boolean;hooks?:boolean;preservePocket?:FastPerception;preservePocketIdentity?:boolean;preserveBuiltPocket?:boolean;
-    brief?:string;notes?:readonly SourceNote[]}):Promise<FastPerception>{
+    lighting?:boolean;brief?:string;notes?:readonly SourceNote[]}):Promise<FastPerception>{
   const hasPulls=options.pulls&&(requestsPhotographicDoorMilling(options.brief??'')||
     layout.blocks.some(b=>b.faces.some(f=>f.pull?.kind==='recessed')));
   const hasHooks=options.hooks&&layout.accessories.some(a=>a.kind==='hooks'&&(a.count===2||a.count===3));
-  if(!image.length||!hasPulls&&!hasHooks&&!options.preservePocket)return layout;
+  if(!image.length||!hasPulls&&!hasHooks&&!options.preservePocket&&!options.lighting)return layout;
   const raster=await sharp(image,{limitInputPixels:40_000_000}).rotate().resize({width:1500,height:1300,fit:'inside',withoutEnlargement:true})
     .removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true}).catch(()=>undefined);
   if(!raster)return layout;
@@ -243,6 +244,7 @@ export async function refineConstructionDetails(layout:FastPerception,image:Buff
   if(hasHooks&&photograph)refinePhotographicShortHookRows(output,pixels,options);
   if(photograph&&options.preservePocket)preservePhotographicPocketOpening(output,options.preservePocket,pixels,options.brief,options.notes,
     options.preservePocketIdentity,options.preserveBuiltPocket);
+  if(photograph&&options.lighting)refinePhotoLightOwnership(output,pixels,options.brief,options.notes);
   return output;
 }
 
@@ -547,7 +549,9 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
     refineUnderSeatDrawerDatums(layout, p, brief, notes);
   }
   if (photograph) {
+    refinePhotoLightOwnership(layout,p,brief,notes);
     const pockets = refineOrphanPhotoPockets(layout, p, !views.length, brief, notes);
+    if(pockets.verified.size)refinePhotoLightOwnership(layout,p,brief,notes);
     if (!views.length && (pockets.joinedSill || pockets.verified.size && !layout.blocks[0]?.photoFrontAspect))
       registerSeatedCabinet(layout,p,(...args)=>strongest(p,...args),(...args)=>seam(p,...args),brief,notes,pockets.verified);
   }

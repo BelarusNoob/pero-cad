@@ -1,4 +1,5 @@
 import { applyConstructionInstructions, readConstructionInstructions } from './construction-evidence.js';
+import { answerHookPlane, askHookPlane, checkHookPlane } from './casework-hook-plane.js';
 import { readCaseworkMountDatum } from './casework-mount-datum.js';
 import { requestsCasterPhotoEdit } from './caster-photo-edit.js';
 import { readCaseworkFeedback, readCaseworkTopologyFeedback } from './casework-feedback.js';
@@ -142,11 +143,15 @@ function projectDetails(
   what: EditScope,
   brief: string,
   notes: readonly SourceNote[],
+  preserveLights: boolean,
+  samePhoto: boolean,
 ) {
   const output = structuredClone(base),
     target = output.blocks[0],
     newBlock = observation.blocks[0];
   const transform = (b: Box) => mapBox(b, newBlock.bbox, target.bbox);
+  // Both readings of the same attachment already share its pixel datum.
+  const placeDetail = (bbox:Box):Box => samePhoto ? [...bbox] : transform(bbox);
   if (what.pulls) {
     const faces = newBlock.faces.map((f) => ({
       ...f,
@@ -178,14 +183,14 @@ function projectDetails(
   if (what.pocket && newBlock.pockets?.length)
     target.pockets = newBlock.pockets.map((p) => ({
       ...p,
-      opening: transform(p.opening),
-      wallFront: p.wallFront && transform(p.wallFront),
-      back: p.back && transform(p.back),
+      opening: placeDetail(p.opening),
+      wallFront: p.wallFront && placeDetail(p.wallFront),
+      back: p.back && placeDetail(p.back),
     }));
   if (what.pocket || what.hooks) {
     const observed = observation.accessories
       .filter((a) => a.parentId === newBlock.id)
-      .map((a) => ({ ...a, bbox: transform(a.bbox) }));
+      .map((a) => ({ ...a, bbox: placeDetail(a.bbox) }));
     // Preserve accessory identities and their agreed stock. Only fill in the
     // newly observed depth relationships on the parts of the pocket.
     for (const a of output.accessories.filter((a) => a.parentId === target.id)) {
@@ -205,6 +210,7 @@ function projectDetails(
         same.bbox[3] - same.bbox[1] <= (a.bbox[3] - a.bbox[1]) * 2.5 &&
         !hasSpecifiedHookCount(brief, notes)
       ) {
+        if(a.count!==same.count)delete a.hookCenters;
         a.count = same.count;
       }
       if (same.depthMm !== undefined) {
@@ -213,7 +219,7 @@ function projectDetails(
       }
     }
     for (const a of observed.filter(
-      (a) => what.hooks && a.kind === 'hooks' || what.pocket && (a.kind === 'seat' || a.kind === 'light'),
+      (a) => what.hooks && a.kind === 'hooks' || what.pocket && (a.kind === 'seat' || a.kind === 'light' && !preserveLights),
     )) {
       if (
         output.accessories.some(
@@ -283,6 +289,8 @@ export async function editCaseworkConstruction(
   input: WebTurnInput,
   read: () => Promise<FastPerception | undefined>,
 ): Promise<WebTurnResult | undefined> {
+  const hookAnswer=answerHookPlane(input);
+  if(hookAnswer)return hookAnswer;
   const pending=input.pendingEdit;
   const approval=pending?.caseworkDoorPair&&approvesCaseworkDoorPair(input.text)&&!input.images.some(image=>image.source==='current')?
     pending:undefined;
@@ -348,9 +356,13 @@ export async function editCaseworkConstruction(
     };
   const full = !sizeOnly && !Object.values(what).some(Boolean);
   if (full) what = { pulls: true, mounting: true, corners: true, pocket: true, hooks: true };
-  const hookClauses = input.text.split(/[.!?;\n]+/u).filter(clause => /крюч|\bhooks?\b/iu.test(clause));
+  const clauses = input.text.split(/[.!?;\n]+/u);
+  const hookClauses = clauses.filter(clause => /крюч|\bhooks?\b/iu.test(clause));
   const preserveClause = new RegExp('(?:^|[\\s,])' + preserve + '(?!\\p{L})', 'iu');
-  const keepHooks = !scoped && !sizeOnly && (hookClauses.length > 0 && hookClauses.every(clause => preserveClause.test(clause)) ||
+  const keepLights = !scoped && clauses.flatMap(clause=>clause.split(/,\s*(?=(?:добав|помен|замен|перенес|убер|сним))|\s+и\s+(?=(?:добав|помен|замен|перенес|убер|сним))/iu))
+    .some(clause => preserveClause.test(clause) && /подсветк|светильник|\bled\b/iu.test(clause));
+  const holdHookPositions=hookClauses.some(clause=>/не\s+(?:двиг|перенос|перемещ|сдвиг)\p{L}*/iu.test(clause));
+  const keepHooks = !scoped && !sizeOnly && (holdHookPositions || hookClauses.length > 0 && hookClauses.every(clause => preserveClause.test(clause)) ||
     !what.hooks && (what.pocket || what.mounting));
   if (keepHooks) what.hooks = false;
   // An explicit fabrication instruction can be applied to frozen evidence.
@@ -477,7 +489,8 @@ export async function editCaseworkConstruction(
         throw error;
     }
     if (observation?.blocks.length === 1) {
-      layout = projectDetails(layout, observation, what, base.brief + '\n' + input.text, base.notes ?? []);
+      const samePhoto=!newImages&&original?.source==='project'&&observation.visualImage===layout.visualImage;
+      layout = projectDetails(layout, observation, what, base.brief + '\n' + input.text, base.notes ?? [], keepLights, samePhoto);
       observed = true;
     } else if (full)
       return {
@@ -531,6 +544,7 @@ export async function editCaseworkConstruction(
     layout = await refineConstructionDetails(layout, Buffer.from(original.data, 'base64'), {
       pulls: what.pulls,
       hooks: observed && what.hooks,
+      lighting: what.pocket,
       preservePocket,
       preservePocketIdentity:true,
       preserveBuiltPocket: !!(preservePocket && frozen && pocketOpening(before, savedBlock.id) && samePublishedShape(frozen.scene, before)),
@@ -657,16 +671,19 @@ export async function editCaseworkConstruction(
       throw error;
     }
   }
-  if (keepHooks && !newMountDatum && !Object.keys(changed).length) {
-    const hardware = (scene: Scene) => (scene.solids ?? []).filter(part => part.role === 'hardware' && /крючок|\bhook\b/iu.test(part.name));
-    const originalHooks = hardware(before), revisedHooks = new Map(hardware(after).map(part => [part.id, part]));
-    if (originalHooks.length !== revisedHooks.size || originalHooks.some(part => {
-      const revised = revisedHooks.get(part.id);
-      return !revised || ![part.min, part.max].every((point, edge) =>
-        point.every((coordinate, axis) => Math.abs(coordinate - [revised.min, revised.max][edge][axis]) <= .001));
-    })) return { kind:'clarify', execution:observed?'fast-casework':'local-parameters',
-      text:'Новая опора меняет положение крючков. Уточните монтажную плоскость, чтобы сохранить их крепления.' };
-  }
+  const hookChange=keepHooks&&(holdHookPositions||!newMountDatum&&!Object.keys(changed).length) ?
+    checkHookPlane(before,after,savedBlock.id) : undefined;
+  if(hookChange?.kind==='uncertain'||hookChange?.kind==='depth'&&(!what.pocket||!!input.dimensionReview))
+    return {kind:'clarify',execution:observed?'fast-casework':'local-parameters',
+      text:'Изменение затрагивает сохранённые крепления крючков. Уточните, на какой детали они должны остаться.'};
+  if(hookChange?.kind==='depth'&&holdHookPositions)
+    return {kind:'answer',execution:observed?'fast-casework':'local-parameters',
+      text:'Для новой облицовки потребуется перенос креплений крючков. Текущая редакция сохранена.'};
+  const lights=(scene:Scene)=>(scene.solids??[]).filter(part=>part.role==='lighting').map(({id,materialId,name})=>({id,materialId,name}))
+    .sort((a,b)=>a.id.localeCompare(b.id));
+  if(keepLights&&!samePublishedShape(lights(before),lights(after)))
+    return {kind:'clarify',execution:observed?'fast-casework':'local-parameters',
+      text:'Для этой правки не подтвердилось сохранение существующих светильников. Укажите, какой светильник должен остаться в кармане.'};
   if(feedback.direction && existingCorners && what.corners){
     const next=result.spec.modules.find(module=>module.frontCorners)?.frontCorners;
     const sign=feedback.direction==='larger'?1:-1;
@@ -712,7 +729,7 @@ export async function editCaseworkConstruction(
     summarizeCaseworkParameters(before,after,outer,actual,parameterScope!,input.text);
   if(!text)return {kind:'clarify',execution:'local-parameters',
     text:'В сохранённой сборке не удалось подтвердить запрошенное изменение. Уточните деталь или размер.'};
-  return {
+  const proposal: Extract<WebTurnResult,{kind:'propose'}> = {
     kind: 'propose',
     execution: observed ? 'fast-casework' : 'local-parameters',
     caseworkSource: source,
@@ -720,4 +737,6 @@ export async function editCaseworkConstruction(
     spec: result.spec,
     text,
   };
+  if(hookChange?.kind==='depth') return askHookPlane(before,after,savedBlock.id,input.text,hookChange,proposal);
+  return proposal;
 }

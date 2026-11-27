@@ -11,7 +11,8 @@ import { modelError, type Module, type Scene, type WebSpec } from './spec.js';
 
 type Field = 'depth' | 'handleLength';
 type Need = { requestNumber: number; field: Field };
-export type PendingEdit = { request: string; missing: Need[]; values?: (Need & { valueMm: number })[]; caseworkDoorPair?: FixedDoorPair };
+export type PendingEdit = { request: string; missing: Need[]; values?: (Need & { valueMm: number })[]; caseworkDoorPair?: FixedDoorPair;
+  caseworkHookPlane?: import('./casework-hook-plane.js').PendingHookPlane };
 type Item = { number: number } & ({ kind:'depth'; valueMm?:number } |
   { kind:'handles'; color?:string; lengthMm?:number; missingLength?:true; section?:'round'|'rectangular' });
 type Part = Scene['panels'][number] | NonNullable<Scene['solids']>[number];

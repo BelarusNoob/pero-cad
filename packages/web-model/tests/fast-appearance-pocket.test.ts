@@ -136,6 +136,15 @@ it('сохраняет повторно измеренный проём и ег�
   expect(await refineConstructionDetails(other, image, { preservePocket: prior })).toEqual(other);
 });
 
+it('не принимает блик на измеренной линейной подсветке за отдельный круглый светильник',async()=>{
+  const source=await photograph('rim'), layout=await refineFacadeLayout(observation(),source,[],[]);
+  layout.accessories.push({id:'glare',parentId:'hall',kind:'light',fixture:'round-flush',bbox:normalized([359,344,376,357])});
+  const revised=await refineConstructionDetails(layout,source,{lighting:true});
+  expect(revised.accessories.filter(part=>part.kind==='light').map(part=>part.id)).toEqual(['light']);
+  const signed=await refineConstructionDetails(layout,source,{lighting:true,brief:'Предусмотреть светильники круглой формы.'});
+  expect(signed.accessories.some(part=>part.id==='glare')).toBe(true);
+});
+
 it.each([true, false])('сохраняет вырезанный проём при повторном чтении и применяет новую высоту, подсветка %s', async lit => {
   const image = await photograph('rim');
   const layout = await refineFacadeLayout(observation(), image, [], []);
@@ -152,6 +161,7 @@ it.each([true, false])('сохраняет вырезанный проём пр�
   expect(measuredHeight(previousScene)).not.toBeCloseTo(205, 2);
 
   const observed = structuredClone(layout), [rough] = observed.blocks[0].pockets!;
+  observed.blocks[0].bbox[1]=normalized([0,101,0,0])[1];
   rough.id = 'reread';
   rough.opening[1] = normalized([0, 332, 0, 0])[1];
   for (const part of observed.accessories) if (part.pocketId === pocket.id) part.pocketId = rough.id;

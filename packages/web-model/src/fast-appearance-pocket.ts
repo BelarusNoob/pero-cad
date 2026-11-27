@@ -316,7 +316,7 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
   for (const block of layout.blocks) {
     const parts = layout.accessories.filter(part => part.parentId === block.id);
     const shelves = parts.filter(part => part.kind === 'shelf' && !isSeparateShelf(part));
-    const lights = parts.filter(part => part.kind === 'light' && part.projection !== 'projecting');
+    const lights = parts.filter(part => part.kind === 'light' && part.fixture !== 'round-flush' && part.projection !== 'projecting');
     const lightOptions = lights.length ? lights : signedLight && !parts.some(part => part.kind === 'light') ? [undefined] : [];
     const marks=join&&lights.length?possibleSillMarks(block,signed):[];
     const observe=(shelf:Accessory|undefined,light:Accessory|undefined,observedParts=parts)=>
@@ -437,6 +437,7 @@ export function preservePhotographicPocketOpening(layout: FastPerception, prior:
       item.kind === 'light' && item.fixture !== 'round-flush');
     if (!reuseBuilt && !same) continue;
     candidate.opening = [...measured.opening];
+    if(verified.has(measured.id)||measured.verifiedOpening)candidate.verifiedOpening=true;
     if(preserveIdentity&&candidate.id!==measured.id&&!layout.blocks.some(owner=>owner.pockets?.some(pocket=>pocket!==candidate&&pocket.id===measured.id))){
       const alias=candidate.id;
       candidate.id=measured.id;

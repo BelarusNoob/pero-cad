@@ -362,9 +362,11 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
           throw modelError('MODEL_INVALID', 'Ряд крючков не помещается на сплошной опоре ниши. Уточните положение крючков.');
         const hw = clamp(span / (addon.count * 2.4), 6, 20);
         const mounted=board?.wall??support, origin=board?.shape??inside;
+        const visual = body.visual.bbox;
+        const centres = addon.hookCenters?.map(x => round((x - visual[0]) * body.width / (visual[2] - visual[0]) - left));
         (mounted.hookRows ??= []).push({ count: addon.count, x: round(left - origin.left), y: round(bottom - origin.bottom),
           width: round(span), hookWidth: round(hw), height: round(h), projection: round(projection), materialId: options.metal,
-          ...(addon.count > 1 && { spacing: (round(span) - round(hw)) / (addon.count - 1) }) });
+          ...(centres ? { centres } : addon.count > 1 ? { spacing: (round(span) - round(hw)) / (addon.count - 1) } : {}) });
       } else if (addon.kind === 'shelf') {
         const shelfStock = material(shelfMaterial);
         if (marksOpeningBoundary(addon, shape, niche, shelfStock.thickness, requestedShelf)) {

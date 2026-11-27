@@ -1,7 +1,7 @@
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { emptyDimensionSources, prepareCaseworkDimensions } from '../src/dimension-casework.js';
-import { refineFacadeLayout } from '../src/fast-appearance.js';
+import { refineConstructionDetails, refineFacadeLayout } from '../src/fast-appearance.js';
 import { compileFastCasework } from '../src/fast-casework.js';
 import { reconcilePhotoCaseworkLayout, underSeatDrawerAssumptions } from '../src/fast-casework-observation.js';
 import { fastPerceptionSchema } from '../src/fast-perception.js';
@@ -108,6 +108,12 @@ describe('Наблюдаемая передняя плоскость шкафа 
     expect(scene.solids!.filter(part => part.role === 'lighting').map(part => part.id).sort()).toEqual(['back-spot/solid', 'strip/solid']);
     expect(scene.solids!.filter(part => part.role === 'light-cover')).toHaveLength(1);
     expect(scene.solids!.filter(part => part.name.startsWith('Крючок '))).toHaveLength(2);
+
+    const reread=structuredClone(registered);
+    reread.accessories.push({...input.accessories.find(item=>item.id==='upper-spot')!,
+      bbox:box(458,27,480,47),basis:'Светлая линза у верхней грани шкафа',pocketId:'opening'});
+    const applied=await refineConstructionDetails(reread,photo,{lighting:true,brief});
+    expect(applied.accessories).toEqual(registered.accessories);
 
     const specified = await refineFacadeLayout(input, photo, [], [], brief + ' Нужен круглый встроенный светильник в потолке ниши.');
     expect(specified.accessories.some(item => item.id === 'upper-spot')).toBe(true);

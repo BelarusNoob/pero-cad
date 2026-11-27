@@ -117,8 +117,9 @@ export function refinePhotographicHookRows(layout: FastPerception, image: Pixels
     const mayMissEnd = !!domain && context.twoSidedOnly && count === 4;
     const xpad = Math.round(w * (domain ? .18 : .08)) + (mayMissEnd ? side * 2 : 0);
     const ypad = half + (domain ? Math.max(4, Math.round(h * .07)) : 0);
-    const bounds: Box = [Math.max(side + 2, l - xpad, domain?.[0] ?? 0), Math.max(half, t - ypad, domain?.[1] ?? 0),
-      Math.min(image.width - side - 3, r + xpad, domain?.[2] ?? image.width),
+    // Both contrast samples must remain on the same supporting panel.
+    const bounds: Box = [Math.max(l-xpad,(domain?.[0]??0)+side+2), Math.max(half, t - ypad, domain?.[1] ?? 0),
+      Math.min(image.width - side - 3, r + xpad, (domain?.[2]??image.width)-side-2),
       Math.min(image.height - half - 1, b + ypad, domain?.[3] ?? image.height)];
     if (xspan(bounds) < 30 || yspan(bounds) < half * 2) continue;
     const siblings = original.filter(other => other !== addon && other.kind === 'hooks' && other.parentId === addon.parentId);
@@ -155,7 +156,8 @@ export function refinePhotographicHookRows(layout: FastPerception, image: Pixels
       const box: Box = [Math.max(domain?.[0] ?? 0, Math.min(...row.map(hook => hook.x)) - side),
         Math.max(domain?.[1] ?? 0, centerY - half), Math.min(domain?.[2] ?? image.width, Math.max(...row.map(hook => hook.x)) + side),
         Math.min(domain?.[3] ?? image.height, centerY + half * 1.35)];
-      return { ...addon, id, count: row.length, bbox: normalized(box) };
+      const columns=row.map(hook=>clamp(Math.round(hook.x*1000/image.width),0,1000)).sort((a,b)=>a-b);
+      return { ...addon, id, count: row.length, bbox: normalized(box), hookCenters: columns };
     }));
   }
   layout.accessories = original.flatMap(addon => split.get(addon) ?? (aliases.get(addon) === 1 ? [] : [addon]));
@@ -255,7 +257,7 @@ function confirmStaggeredRows(layout:FastPerception,image:Pixels,context:HookCou
   const parents=[...new Set(layout.accessories.filter(item=>item.kind==='hooks').map(item=>item.parentId))];
   for(const parent of parents){
     const rows=layout.accessories.filter(item=>item.parentId===parent&&item.kind==='hooks').sort((a,b)=>a.bbox[1]-b.bbox[1]);
-    if(rows.length!==2||rows.some(row=>(row.count??0)<2||layout.accessories.some(item=>item.parentId===row.id)))continue;
+    if(rows.length!==2||rows.some(row=>(row.count??0)<2||row.hookCenters||layout.accessories.some(item=>item.parentId===row.id)))continue;
     const [upper,lower]=rows, support=hookSupport(layout,upper);
     const expected=upper.count!+lower.count!;
     if(!support||support!==hookSupport(layout,lower)||upper.bbox[3]>=lower.bbox[1]||
@@ -269,7 +271,7 @@ function confirmStaggeredRows(layout:FastPerception,image:Pixels,context:HookCou
     const missingOne = observed.length === 2 && measured === expected + 1 && observed.every((row,i) => row.count! >= rows[i].count!);
     if(observed.length!==2||measured===expected||measured>expected&&!missingOne||measured<expected-2||
       observed.some((row,i)=>shared(row.bbox,rows[i].bbox)<area(row.bbox)*.48)) continue;
-    for(const [i,row] of rows.entries())Object.assign(row,{bbox:observed[i].bbox,count:observed[i].count});
+    for(const [i,row] of rows.entries())Object.assign(row,{bbox:observed[i].bbox,count:observed[i].count,hookCenters:observed[i].hookCenters});
   }
 }
 
@@ -278,7 +280,7 @@ export function refinePhotographicShortHookRows(layout: FastPerception, image: P
   if (hasSpecifiedHookCount(context.brief, context.notes)) return;
   const scale = [image.width, image.height, image.width, image.height];
   layout.accessories = layout.accessories.map(addon => {
-    if (addon.kind !== 'hooks' || (addon.count !== 2 && addon.count !== 3) || layout.accessories.some(part => part.parentId === addon.id)) return addon;
+    if (addon.kind !== 'hooks' || addon.hookCenters || (addon.count !== 2 && addon.count !== 3) || layout.accessories.some(part => part.parentId === addon.id)) return addon;
     const box = addon.bbox.map((coordinate, axis) => Math.round(coordinate * scale[axis] / 1000)) as Box;
     const parts = shortAttachments(image, box);
     if (!parts || parts.length === addon.count || !reliablySeparated(parts, box) ||
@@ -286,7 +288,8 @@ export function refinePhotographicShortHookRows(layout: FastPerception, image: P
     const [first] = parts, last = parts.at(-1)!;
     const extent = [first.box[0] - 3, Math.min(...parts.map(part => part.box[1])) - 2,
       last.box[2] + 3, Math.max(...parts.map(part => part.box[3])) + 2];
-    return { ...addon, count: parts.length, bbox: extent.map((value, axis) => clamp(Math.round(value * 1000 / scale[axis]), 0, 1000)) as Box };
+    return { ...addon, count: parts.length, hookCenters:parts.map(part=>Math.round(part.x*1000/image.width)),
+      bbox: extent.map((value, axis) => clamp(Math.round(value * 1000 / scale[axis]), 0, 1000)) as Box };
   });
   confirmStaggeredRows(layout,image,context);
 }

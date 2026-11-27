@@ -63,6 +63,21 @@ function fixture(width: number, height: number, depth: number, yaw: 0|90|180|270
   };
 }
 
+it('переносит измеренные центры крючков на монтажную плоскость с неравным шагом',()=>{
+  const layout=fixture(1540,2280,490,0,72,235), body=layout.blocks[0], positions=[690,765,892];
+  const row:FastPerception['accessories'][number]={id:'mounted-hooks',parentId:body.id,kind:'hooks',count:positions.length,
+    bbox:[668,247,920,278],hookCenters:positions};
+  layout.accessories.push(row);
+  const {scene}=compileWebModel(compileFastCasework({layout,brief}).spec);
+  const hooks=scene.solids!.filter(part=>part.name.startsWith('Крючок ')).sort((a,b)=>a.min[0]-b.min[0]);
+  expect(hooks).toHaveLength(positions.length);
+  for(const [i,part] of hooks.entries()){
+    expect((part.min[0]+part.max[0])/2).toBeCloseTo((positions[i]-body.bbox[0])*1540/(body.bbox[2]-body.bbox[0]),2);
+  }
+  row.hookCenters=[row.bbox[0],...positions.slice(1)];
+  expect(()=>compileFastCasework({layout,brief})).toThrow(/крючки не помещаются/u);
+});
+
 function relative(part: { min: Vec3; max: Vec3 }, yaw: 0|90|180|270, elevation: number) {
   const inverse = (360-yaw) % 360 as 0|90|180|270;
   const points = [part.min,part.max].map(([x,y,z])=>rotateY([x,y-elevation,z], yawMatrix(inverse)));

@@ -124,8 +124,11 @@ export const fastPerceptionSchema = normalized.extend({
   })).min(1),
   accessories: z.array(normalized.shape.accessories.removeDefault().element.extend({
     basis: caseworkObservationText.optional(), finish: caseworkObservationText.optional(),
+    hookCenters: z.array(z.number().int().min(0).max(1000)).min(2).max(20).optional(),
     slatWidthMm: mm.optional(), slatPitchMm: mm.optional(),
-    slatMinimumCount:z.number().int().positive().optional() })).default([]),
+    slatMinimumCount:z.number().int().positive().optional() }).refine(part=>!part.hookCenters||part.kind==='hooks'&&
+      part.hookCenters.length===part.count&&part.hookCenters.every((x,i,columns)=>x>=part.bbox[0]&&x<=part.bbox[2]&&(!i||x>columns[i-1])),
+    {path:['hookCenters'],message:'Центры креплений должны входить в измеренный ряд.'})).default([]),
 }).superRefine(checkAnnotation);
 export const fastPixelAnnotationSchema = annotationSchema(boxSchema(1_000_000)).superRefine(checkAnnotation);
 const unsupported = z.object({ unsupported: z.enum(['kitchen', 'curved', 'other']) }).strict();
