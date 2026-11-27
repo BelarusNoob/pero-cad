@@ -1,4 +1,4 @@
-import { approvesCaseworkDoorPair, checkpointKey, kitchenRevisionEvidence, needsCaseworkSource, requestedKitchenEvidenceRevision,
+import { approvesCaseworkDoorPair, cadSchemaDiagnostic, checkpointKey, kitchenRevisionEvidence, needsCaseworkSource, requestedKitchenEvidenceRevision,
   webSpecSchema, withProviderReceipts, withTurnCheckpoints } from '@bazis/web-model';
 import type {ArtifactReview, WebTurnResult, WebStage} from '@bazis/web-model';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -42,13 +42,16 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
     const failure = (error: unknown, fallback: string, defaultCode: string): Outcome => {
       const cause = error instanceof Error && 'code' in error ? String(error.code) : defaultCode;
       const code = SAFE_ERROR_CODES.has(cause) ? cause : defaultCode;
-      const evidence=error as {cadOperation?:string;observationIssue?:string;observationField?:string}|null|undefined;
-      return {status: 'failed', error: safeError(error, fallback), failure: {
+      const schema = cadSchemaDiagnostic(error);
+      const evidence = schema ? undefined : error as {cadOperation?:string;observationIssue?:string;observationField?:string}|null|undefined;
+      const issue = schema?.issue ?? evidence?.observationIssue;
+      const field = schema?.field ?? evidence?.observationField;
+      return {status: 'failed', error: schema ? schema.text ?? fallback : safeError(error, fallback), failure: {
         code, stage, retryable: !['PROVIDER_AUTH','PROVIDER_RATE_LIMIT','NEEDS_CONFIGURATION'].includes(code),
         completedStages: [...completed],
         ...(evidence?.cadOperation && /^[a-z][a-z0-9_]{0,63}$/u.test(evidence.cadOperation) && {operation:evidence.cadOperation}),
-        ...(evidence?.observationIssue && /^[a-z-]{1,32}$/u.test(evidence.observationIssue) && {issue:evidence.observationIssue}),
-        ...(evidence?.observationField && /^[a-zA-Z0-9_.]{1,150}$/u.test(evidence.observationField) && {field:evidence.observationField}),
+        ...(issue && /^[a-z-]{1,32}$/u.test(issue) && {issue}),
+        ...(field && /^[a-zA-Z0-9_.]{1,150}$/u.test(field) && {field}),
       }};
     };
     if (job.attempts > 3) {

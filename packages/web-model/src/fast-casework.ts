@@ -279,6 +279,14 @@ function asShape(box: Box, body: Placed): Shape {
     bottom: (origin[3] - box[3]) * sy, top: (origin[3] - box[1]) * sy };
 }
 
+function repeatsKnownPlinth(face: Face, body: Placed, stock: number) {
+  if (face.kind !== 'fixed' || face.surface && face.surface !== 'front') return false;
+  const box = asShape(face.bbox, body);
+  const tolerance = Math.min(stock, body.plinth * .2);
+  return Math.abs(box.bottom) <= tolerance && box.top <= body.plinth + tolerance &&
+    overlap(box.left, box.right, 0, body.width) >= (box.right - box.left) * .9;
+}
+
 type OpeningAxis = 'x'|'y';
 const interval=(shape:Shape,axis:OpeningAxis)=>axis==='x'?[shape.left,shape.right]:[shape.bottom,shape.top];
 function distinctOpeningAnnotations(faces:Face[],name:string) {
@@ -644,7 +652,16 @@ function frontFor(row: Leaf[], w: number, h: number, label: string, finishing: F
     if(ordered.length===1)return {kind:'fixed',materialId,edgeMaterialId};
     const low=first.shape.bottom, high=ordered.at(-1)!.shape.top;
     const marks=[0,...ordered.slice(1).map(({shape},i)=>round(h*(middle(ordered[i].shape.top,shape.bottom)-low)/(high-low))),h];
-    return {kind:'fixed',count:ordered.length,materialId,edgeMaterialId,fixedHeights:marks.slice(1).map((value,i)=>round(value-marks[i]))};
+    const fixedHeights=marks.slice(1).map((value,i)=>round(value-marks[i]));
+    const alongside=ordered.slice(1).some(({shape},i)=>{
+      const earlier=ordered[i].shape;
+      return overlap(earlier.bottom,earlier.top,shape.bottom,shape.top)>.6*Math.min(earlier.top-earlier.bottom,shape.top-shape.bottom);
+    });
+    if(alongside||fixedHeights.some(height=>!Number.isFinite(height)||height<=0)){
+      const question=label+' — уточните, какие глухие панели расположены рядом в отдельных полях и какие идут одна над другой.';
+      throw Object.assign(modelError('MODEL_INVALID',question),{facadeRowQuestion:question});
+    }
+    return {kind:'fixed',count:ordered.length,materialId,edgeMaterialId,fixedHeights};
   }
   let leaf = row[0];
   if(finishing.photo&&row.length>1&&(leaf.face.kind==='door'||leaf.face.kind==='mirror')&&
@@ -729,7 +746,7 @@ function observedOpenDividers(rows:Leaf[][]):Map<number,OpenDivider>{
 }
 
 function dividerLevels(rows: Leaf[][], bottom: number, top: number, shelves: readonly number[], thickness: number,
-  separators:Map<number,OpenDivider>) {
+  separators:Map<number,OpenDivider>, name: string, bay: number) {
   const result = [bottom];
   for (let i = 1; i < rows.length; i++) {
     const previous = rows[i - 1], next = rows[i];
@@ -741,8 +758,12 @@ function dividerLevels(rows: Leaf[][], bottom: number, top: number, shelves: rea
     const y=divider?.level??(exact?drawn:round(seam));
     if(divider||separators.has(i-1)){
       if(y-result.at(-1)!<eps||top-y<eps)fail('Открытые ячейки пересекаются по высоте. Уточните уровни полок.');
-    }else if (y - result.at(-1)! < 2 * thickness + 24 || top - y < 2 * thickness + 24)
-      fail('Распознанный горизонтальный ряд не помещается в отделение.');
+    }else if (y - result.at(-1)! < 2 * thickness + 24 || top - y < 2 * thickness + 24) {
+      const label = `${name}, вертикальный отсек ${bay}`;
+      throw Object.assign(modelError('MODEL_INVALID', label + ' — распознанный горизонтальный ряд не помещается в отделение.'), {
+        facadeRowQuestion: label + ' — уточните, где проходит стык соседних фасадов, или приложите фронтальный вид отсека.',
+      });
+    }
     result.push(y);
   }
   return [...result, top];
@@ -902,10 +923,12 @@ function fittedReturn(body:Placed, shell:Pick<Shell,'width'|'sharedSides'>, fron
   } else if (bands && sides.some(side => frame[side] + gap > bands[side] + gap * 2)) {
     assumptions.add('Для заданного радиуса R' + radiusMm + ' мм ширина неподвижных щёк увеличена за счёт проёма ящиков.');
   }
-  const cheekMaterialId = bands ? front.materialId ?? defaultFront : undefined;
+  const separateStock = observed.separateStock;
+  const cheekMaterialId = separateStock ? undefined : front.materialId ?? defaultFront;
   if (cheekMaterialId) assumptions.add('Щёки облицованы в отделке фасадов по всей дуге и прямой боковине. Для эскиза принят припуск облицовки 0,8 мм.');
   const sideWidthsMm = bands ? Object.fromEntries(sides.map(side => [side, frame[side]])) : undefined;
-  return { radiusMm, sides, ...(asymmetric && { sideRadiiMm }), ...(sideWidthsMm && { sideWidthsMm }), ...(cheekMaterialId && { cheekMaterialId }) };
+  return { radiusMm, sides, ...(asymmetric && { sideRadiiMm }), ...(sideWidthsMm && { sideWidthsMm }),
+    ...(separateStock && { separateStock }), ...(cheekMaterialId && { cheekMaterialId }) };
 }
 
 function makeShell(body: Placed, shell: Shell, index: number, many: boolean, leaves: Leaf[], thickness: number,
@@ -953,7 +976,7 @@ function makeShell(body: Placed, shell: Shell, index: number, many: boolean, lea
     const rows=rowsOf(local);
     const {groups,separators}=finishing.photo&&!body.view?photographRows(rows,body,finishing):{groups:rows,separators:observedOpenDividers(rows)};
     const levels = [...new Set(column?.shelfLevelsMm ?? [])].filter(Number.isFinite).sort((a, b) => a - b);
-    const limits = dividerLevels(groups, body.plinth, tierBottom, levels, thickness,separators);
+    const limits = dividerLevels(groups, body.plinth, tierBottom, levels, thickness, separators, name, bayIndex + 1);
     const localSeams=finishing.photo&&column?body.visual.observedClosureSeams?.filter(seam=>
       close(seam.leftMm,column.leftMm)&&close(seam.rightMm,column.rightMm)&&
       column.shelves?.some(shelf=>shelf.confirmed&&close(shelf.levelMm,seam.dividerBottomMm))):undefined;
@@ -1599,6 +1622,10 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
   const numeric = layout.blocks.length === 1 ? dimensionsDeclared(requestedRecess.envelopeText, latestRecess?.envelopeText) : {};
   const bodies = placement(layout, input.views ?? [], input.brief, notes, assumptions, numeric, input.requestText, input.depthDatum==='closed-panels');
   for (const body of bodies) {
+    if (body.signedPlinth) {
+      // The signed case already generates this strip. Its visual trace cannot create another bay.
+      body.visual = { ...body.visual, faces: body.visual.faces.filter(face => !repeatsKnownPlinth(face, body, thickness)) };
+    }
     const allowance = allowances?.get(body.id);
     if (allowance !== undefined) {
       body.depth = round(body.depth - allowance);

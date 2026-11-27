@@ -153,6 +153,53 @@ describe('Рабочий вход конструктора', () => {
     expect(legacy).not.toHaveBeenCalled();
   });
 
+  it('строит с первого чтения, когда неподвижная полоса повторяет цоколь с чертежа', async () => {
+    const measured = { ...view, plinthMm: 100, columns: [{ ...view.columns[0], bottomMm: 100 }] };
+    collect.mockResolvedValue({ ...proof, views: [measured] });
+    const block = { ...example.blocks[0], faces: [
+      { kind: 'door', bbox: [10, 10, 110, 97], count: 2, repeat: 'x' },
+      { kind: 'fixed', bbox: [10, 100, 110, 110], basis: { support: 'plinth' } },
+    ] };
+    call.mockResolvedValue(validated({ ...example, blocks: [block] }));
+    const result = await designWebFurniture(turn('Собери шкаф по чертежу и фото. Две распашные двери.', await images()));
+    if (result.kind !== 'propose') throw Error(result.text);
+    const scene = compileScene(result.spec);
+    expect(scene.panels.filter(part => part.role === 'plinth').map(part => [part.min[1], part.max[1]])).toEqual([[0, 100]]);
+    expect(scene.panels.filter(part => part.role === 'fixed-fascia')).toHaveLength(0);
+    expect(scene.motions?.filter(motion => motion.kind === 'door')).toHaveLength(2);
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([0, 100])('сохраняет отдельную нижнюю панель и цоколь по чертежу высотой %s мм', async plinth => {
+    const measured = { ...view, ...(plinth && { plinthMm: plinth }), columns: [{ ...view.columns[0], bottomMm: plinth }] };
+    collect.mockResolvedValue({ ...proof, views: [measured] });
+    const block = { ...example.blocks[0], mounting: { support: 'plinth', evidence: 'visual', basis: 'Видна полоса под фасадом.' },
+      faces: [{ kind: 'door', bbox: [10, 10, 110, 76] },
+        { kind: 'fixed', bbox: [10, 76, 110, plinth ? 97 : 110], basis: { support: 'plinth' } }] };
+    call.mockResolvedValue(validated({ ...example, blocks: [block] }));
+    const result = await designWebFurniture(turn('Собери шкаф по чертежу и фото.', await images()));
+    if (result.kind !== 'propose') throw Error(result.text);
+    const scene = compileScene(result.spec);
+    expect(scene.panels.filter(part => part.role === 'fixed-fascia')).toHaveLength(1);
+    expect(scene.panels.filter(part => part.role === 'plinth')).toHaveLength(plinth ? 1 : 0);
+    expect(call).toHaveBeenCalledTimes(1);
+  });
+
+  it('называет спорный отсек после одной неудачной адресной проверки фасадов', async () => {
+    const name = 'Высокий шкаф';
+    call.mockResolvedValueOnce(validated({ ...example, blocks: [{ ...example.blocks[0], name, faces: [
+      { kind: 'fixed', bbox: [10, 10, 110, 14] },
+      { kind: 'door', bbox: [10, 14, 110, 110] },
+    ] }] })).mockImplementationOnce(async input => {
+      expect(payloads(input)[0].text).toContain(name + ', вертикальный отсек 1');
+      return validated({ visualImage: 1, coordinates: 'normalized-1000', partial: true, blocks: [], accessories: [] });
+    });
+    const result = await designWebFurniture(turn('Собери шкаф по чертежу и фото.', await images()));
+    expect(result).toMatchObject({ kind: 'clarify', execution: 'fast-casework',
+      text: expect.stringContaining(name + ', вертикальный отсек 1 — уточните, где проходит стык') });
+    expect(call).toHaveBeenCalledTimes(2);
+  });
+
   it('отправляет явно выбранной free-модели реальный контракт инструмента со всеми кадрами', async () => {
     call.mockImplementation(async request => {
       expect(request.modelId).toBe('opencode/mock-vision');

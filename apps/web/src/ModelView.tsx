@@ -151,7 +151,8 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
       <span className="sr-only" role="status" aria-live="polite">Открыто {openCount} из {motions.length}</span></>}
     </div>
     <div className="viewport">
-      <div className="viewport-host" ref={cameraHost} aria-label="Интерактивная 3D-модель" data-model-phase={viewer.phase} data-rendered-parts={viewer.parts} />
+      <div className="viewport-host" ref={cameraHost} aria-label="Интерактивная 3D-модель" data-model-phase={viewer.phase}
+        data-model-revision={revision.id} data-rendered-parts={viewer.parts} />
       <canvas className="dimension-canvas" ref={dimensionsOverlay} aria-hidden="true" />
       {(viewer.phase === 'preview' || viewer.phase === 'loading') && <div className="viewport-load" role="status"><LoaderCircle size={14} className="spin" />Загружаем полную 3D-модель…</div>}
       {viewer.phase === 'limited' && <div className="viewport-load"><span role="status"><TriangleAlert size={14} />Упрощённая модель</span>

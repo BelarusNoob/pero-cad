@@ -8,8 +8,12 @@ import { modelError } from './spec.js';
 import { constructionVisionGuide } from './construction-evidence.js';
 
 const coordinates = 'normalized-1000';
+const repairBlock = fastAppearanceSchema.shape.blocks.element;
+const repairFace = repairBlock.shape.faces.element;
 const repairSchema = fastAppearanceSchema.extend({ visualImage: z.literal(1), coordinates: z.literal(coordinates),
-  partial:z.literal(true).optional(), blocks:z.array(fastAppearanceSchema.shape.blocks.element) });
+  partial:z.literal(true).optional(), blocks:z.array(repairBlock.extend({
+    faces:z.array(repairFace.extend({ basis:repairFace.shape.basis.catch(undefined) })),
+  })) });
 type Accessory = FastPerception['accessories'][number];
 type Face = FastPerception['blocks'][number]['faces'][number];
 
@@ -85,8 +89,12 @@ function readRepair(message: ProviderMessage, previous: FastPerception) {
     accessories.push(...correctedParts.values());
     // Technical data remains attached to its original source and ID. This parse checks every normalized box.
     return fastPerceptionSchema.parse({ ...previous, blocks, accessories });
-  } catch {
-    throw modelError('MODEL_INVALID', 'Уточнённая разметка не прошла проверку координат или подтверждённых деталей.');
+  } catch (error) {
+    const field = error instanceof z.ZodError ? error.issues[0]?.path.join('.') : undefined;
+    throw Object.assign(modelError('MODEL_INVALID', 'Уточнённая разметка не прошла проверку координат или подтверждённых деталей.'), {
+      observationIssue: error instanceof SyntaxError ? 'invalid-json' : field ? 'invalid-field' : 'unmatched-source',
+      ...(field && { observationField: field }),
+    });
   }
 }
 

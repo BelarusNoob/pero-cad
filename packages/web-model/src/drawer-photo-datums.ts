@@ -21,7 +21,7 @@ function plan(p: Pixels, center: number, left: number, right: number) {
   };
 }
 
-function sideTermination(p: Pixels, x: number, center: number, margin: number, inward: 1 | -1, down: 1 | -1) {
+export function drawerSideTermination(p: Pixels, x: number, center: number, margin: number, inward: 1 | -1, down: 1 | -1) {
   if (x < 4 || x > p.width - 5) return;
   // Measure against the actual side line. A side patch farther inside the
   // cabinet can meet the rear edge of the top several pixels earlier.
@@ -51,8 +51,8 @@ function sideTermination(p: Pixels, x: number, center: number, margin: number, i
 function drawerElevation(p: Pixels, frame: Box, columns: Box, ground: number): DrawerElevation | undefined {
   const height = ground - frame[1], margin = Math.max(8, Math.min(33, height * .095));
   const at = (center: number, search: number, down: 1 | -1) => [
-    sideTermination(p, columns[0], center, search, 1, down),
-    sideTermination(p, columns[3], center, search, -1, down),
+    drawerSideTermination(p, columns[0], center, search, 1, down),
+    drawerSideTermination(p, columns[3], center, search, -1, down),
   ] as const;
   const [upperLeft, upperRight] = at(frame[1], margin, 1);
   const [lowerLeft, lowerRight] = at(ground, Math.max(5, Math.min(10, height * .026)), -1);

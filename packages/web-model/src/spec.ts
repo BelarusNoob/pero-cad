@@ -92,6 +92,7 @@ export const moduleSchema = z
       sideRadiiMm: z.object({ left: size.min(.01).max(3000).optional(), right: size.min(.01).max(3000).optional() }).strict().optional(),
       sideWidthsMm: z.object({ left: size.optional(), right: size.optional() }).strict().optional()
         .describe('Минимальная ширина неподвижной щеки по видимому стыку, отдельно от радиуса её поворота.'),
+      separateStock: z.literal(true).optional().describe('Переход составлен из явно заданных отдельных фасадной и боковой деталей.'),
       cheekMaterialId: id.optional() }).strict().optional()
       .describe('Радиус перехода неподвижного переднего обрамления к наружным боковинам в плоскости XZ.'),
     hingeSides: z.array(z.enum(['left', 'right'])).max(12).optional(),

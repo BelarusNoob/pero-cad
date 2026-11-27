@@ -29,6 +29,8 @@ it('различает пользовательскую выборку, откр
   expect(readConstructionInstructions('На дверях фрезерованные ручки в виде лицевого паза, не доходящего до кромки. Скругли только углы фасада.')).toMatchObject({
     pulls: [{ target: 'doors', milling: 'face-groove' }], frontCorners: { kind: 'face-only' },
   });
+  expect(readConstructionInstructions('Фасадная и торцевая дуги отдельными деталями, радиус 33 мм.').frontCorners)
+    .toEqual({ kind: 'front-to-side', radiusMm: 33, separateStock: true });
 });
 
 function layout(): FastPerception {
@@ -506,8 +508,9 @@ it('применяет видимый поворот к неподвижной �
   const built = buildReviewedCasework(draft);
   const scene = compileScene(built.spec);
   const fixed = scene.solids?.filter(part => part.role === 'front-corner') ?? [];
-  expect(fixed.filter(part => part.id.endsWith('/round-left'))).toHaveLength(2);
-  expect(fixed.filter(part => part.id.endsWith('/round-right'))).toHaveLength(2);
+  expect(fixed.filter(part => part.id.endsWith('/round-cheek/round-left'))).toHaveLength(1);
+  expect(fixed.filter(part => part.id.endsWith('/round-cheek/round-right'))).toHaveLength(1);
+  expect(fixed).toHaveLength(2);
   expect(fixed.every(part => part.geometry.kind === 'extrusion' && part.geometry.contours.flat().some(segment => segment.type === 'arc'))).toBe(true);
   const moving = scene.motions?.filter(motion => motion.kind === 'drawer') ?? [];
   expect(moving).toHaveLength(2);
@@ -530,6 +533,21 @@ it('не принимает обычную обвязку или радиус н
   signed.notes.push({ image: 2, role: 'specification', transcribed: true, subject: 'Чертёж', requirements: ['Стык с боковиной корпуса под 90°'],
     measured: [], layout: [], appearance: [], uncertainty: [] });
   expect(asCaseworkPhotoObservation(framedDrawerPhoto([positive]), sizes, '', signed.notes)?.blocks[0].frontCorners?.kind).toBe('face-only');
+});
+
+it('предлагает верхний захват пропущенному ящику только при подтверждённых проёмах и совместимом механизме', () => {
+  const pull = { kind: 'recessed', form: 'recess', milling: 'uncertain' };
+  const photo = drawerPhoto([pull, undefined]);
+  const source = asCaseworkPhotoObservation(photo, sizes)!;
+  const block = source.blocks[0];
+  expect(block.faces.map(face => face.pull?.milling)).toEqual(['uncertain', undefined]);
+  block.frontCorners = { round: true, kind: 'front-to-side', photoProfile: { image: 1, widthPx: 400, columns: [40, 58, 343, 360] } };
+  block.drawerPhotoDatums = { widthPx: 320, aboveBottomPx: [403, 219], elevation: { topPx: 30, bottomPx: 465, imageHeightPx: 500 } };
+  expect(applyObservedDrawerSketch(source, photo).blocks[0].faces.map(face => face.pull?.basis)).toEqual([drawerTopSketchNote, drawerTopSketchNote]);
+  expect(applyObservedDrawerSketch(source, photo, 'Ящики открывать нажатием.')).toBe(source);
+  expect(applyObservedDrawerSketch(source, drawerPhoto([pull, { kind: 'push' }]))).toBe(source);
+  delete block.drawerPhotoDatums.elevation;
+  expect(applyObservedDrawerSketch(source, photo)).toBe(source);
 });
 it('привязывает повторно прочитанную ручку к высоте её створки, даже если рядом есть вложенный верхний фасад',()=>{
   const sizes=[{width:1200,height:1600}];

@@ -91,6 +91,23 @@ describe('Уточнение разметки исходного холста', 
     expect(result.blocks[1].faces[0]).toMatchObject({kind:'door',count:4});
   });
 
+  it('сохраняет привязанное лицевое поле при объекте в необязательном пояснении', async () => {
+    const data = reply();
+    const block = data.blocks[0];
+    const faces = [...block.faces, { kind: 'fixed', bbox: [536, 899, 949, 932], basis: { support: 'plinth' } }];
+    const result = await repairAppearanceOnOriginal(await originals(), { width: 1280, height: 720 }, {
+      session: 'ref', deadline: Infinity,
+      call: async request => {
+        const answer = response({ ...data, partial: true, blocks: [{ ...block, faces }], accessories: [] });
+        expect(request.outputValidator?.validate(answer)).toBe(true);
+        return answer;
+      },
+    }, [], previous, 'Уточни лицевые поля правого корпуса.');
+    expect(result.blocks[1].faces[1]).toMatchObject({ kind: 'fixed', bbox: [536, 899, 949, 932] });
+    expect(result.blocks[1].mounting).toBeUndefined();
+    expect(result.accessories).toEqual(previous.accessories);
+  });
+
   it('при уточнении нижнего ряда одного блока сохраняет его верхние двери, ручку и габарит',async()=>{
     const base=structuredClone(previous);
     const block=base.blocks[1];

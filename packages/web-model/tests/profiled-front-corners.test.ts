@@ -122,6 +122,25 @@ it('переносит односторонний радиус и раздель
   expect(scene.motions!.every(motion => motion.tracks[0].type === 'slide' && motion.tracks[0].offset[0]<0)).toBe(true);
 });
 
+it('экспортирует две физически раздельные дуги, когда раздельные детали заданы явно', () => {
+  const separate: Module['frontCorners'] = { radiusMm: 33, sides: ['right'], separateStock: true };
+  const spec = buildProfiledCabinet(placement(), { ...relief, arrangement: 'y' }, stock, '', false, 0, new Set(), separate);
+  const { scene, native, independent } = physical(spec);
+  const corners = scene.solids!.filter(part => part.role === 'front-corner');
+  expect(corners.map(part => part.id)).toEqual([body.id + '/side-r/round-right', body.id + '/corner-stile-right/round-right']);
+  const [side, front] = corners;
+  expect(side.min[2]).toBeCloseTo(front.max[2]);
+  for (const corner of corners) {
+    expect(independent.some(triangle => triangle.partId === corner.id)).toBe(true);
+    if (native) {
+      const radii = nativeContour(native.get(corner.id)!.node, 'Contour').map(mm).filter(Boolean);
+      expect(radii).toHaveLength(1);
+      expect(radii[0]).toBeCloseTo(33, 6);
+    }
+  }
+  expect(scene.motions?.filter(motion => motion.kind === 'drawer')).toHaveLength(2);
+});
+
 it('строит отдельно наблюдавшуюся ширину правой щеки и явно заданный радиус по обычному входу', () => {
   const brief = 'Подвесная тумба 1140 × 294 × 350 мм. Низ на высоте 740 мм от пола. Радиус правого перехода 65 мм.';
   const { spec } = compileFastCasework({ brief, notes:[], layout:{ visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[],

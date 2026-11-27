@@ -210,6 +210,11 @@ function correctableAppearance(message: string) {
     ambiguousFacadeLayout(message) || /видимый фасад не сопоставлен|настенная полка выходит|зеркало выходит за границу опорной панели|ряд крючков выходит за заданную область/iu.test(message);
 }
 
+function unresolvedFacadeRow(error: unknown) {
+  if (isProviderError(error) && error.code === 'MODEL_INVALID' && 'facadeRowQuestion' in error &&
+      typeof error.facadeRowQuestion === 'string') return error.facadeRowQuestion;
+}
+
 async function rereadAppearance(input: WebTurnInput, sources: FastSources, ctx: StepContext, notes: SourceNote[],
   previous: FastPerception, problem: string) {
   return repairAppearanceOnOriginal(input, sources.sizes[previous.visualImage - 1], ctx, notes, previous, problem);
@@ -858,9 +863,16 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     input.onActivity?.({ stage: 'validation', title: 'Проверяю недостающие размеры и комплектацию', detail: error.message.slice(0, 240) });
     if (!sources.views.length && /укажите наружные ширину и высоту/u.test(error.message))
       return estimateDimensions(input,brief,{...sources,notes:packet.notes},ctx,false,layout);
-    if (membership.reviewed || !packet.correctAppearance || !correctableAppearance(error.message)) throw error;
-    input.onActivity?.({ stage: 'review', title: 'Уточняю обнаруженное расхождение по исходному виду' });
-    result = compile(await refine(await packet.correctAppearance(error.message, layout)));
+    try {
+      if (membership.reviewed || !packet.correctAppearance || !correctableAppearance(error.message)) throw error;
+      input.onActivity?.({ stage: 'review', title: 'Уточняю обнаруженное расхождение по исходному виду' });
+      result = compile(await refine(await packet.correctAppearance(error.message, layout)));
+    } catch (failure) {
+      const text = unresolvedFacadeRow(failure) ?? (isProviderError(failure) && failure.code==='MODEL_INVALID' &&
+        'observationIssue' in failure ? unresolvedFacadeRow(error) : undefined);
+      if (text) return { kind: 'clarify', execution: 'fast-casework', text };
+      throw failure;
+    }
   }
   const allUnitsMeasured = layout.blocks.length > 1 && layout.blocks.length === sources.views.length &&
     sources.views.every(view => view.depthMm !== undefined);

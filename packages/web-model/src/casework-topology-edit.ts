@@ -2,7 +2,7 @@ import type { CaseworkFeatureAddress, CaseworkTopologyFeedback } from './casewor
 import { discardDisplacedProjectingPulls, observesPullOnFace } from './casework-pull-localization.js';
 import { isDeepStrictEqual } from 'node:util';
 import { fitConnectedFixedBank, fitFixedBand, fitScopedShoeBay, hasUniqueFixedBank, locateRoundFixture, photographDoorProfiles, readFixedDoorPair,
-  registerRequestedFixedBank, type FixedDoorPair, type TopologyBox, type TopologyRaster } from './fast-appearance-topology.js';
+  registerGroupedFrontBand, registerRequestedFixedBank, type FixedDoorPair, type TopologyBox, type TopologyRaster } from './fast-appearance-topology.js';
 import { preservePhotoFaceFinishes } from './fast-appearance-materials.js';
 import type { FastPerception } from './fast-perception.js';
 import type { SourceNote } from './reference-context.js';
@@ -13,6 +13,7 @@ type Face = Block['faces'][number];
 type Addon = FastPerception['accessories'][number];
 type Box = TopologyBox;
 type FrontChange = CaseworkTopologyFeedback['fronts'][number];
+type SourceEvidence = {brief:string;notes:readonly SourceNote[]};
 export type CaseworkEditTargets = {
   fronts: {from:FrontChange['from'];to:FrontChange['to'];boxes:Box[];afterBoxes:Box[];count:number;
     position?: FrontChange['position']; replaceOverhang?: true; requestedFrom?: FrontChange['from']; withHandles?: true;
@@ -148,9 +149,34 @@ function observedShoe(layout:FastPerception, block:Block, observation:FastPercep
   return {id,bbox:box};
 }
 
+function replaceGroupedDrawers(layout:FastPerception,block:Block,group:Face,expected:number,raster:TopologyRaster,
+  brief:string,evidence:SourceEvidence):CaseworkEditTargets['fronts'][number]|undefined {
+  const registered=registerGroupedFrontBand(block,group,raster);
+  if(!registered||registered.after.length!==expected)return;
+  const {above,below,after}=registered;
+  const [left,top,right,bottom]=group.bbox;
+  // The saved observation may only mark the first face. The old physical bank
+  // can occupy the space between both saved openings.
+  const oldBand:Box=[left,Math.min(top,above.bbox[3]),right,Math.max(bottom,below.bbox[1])];
+  above.bbox[3]=after[0].bbox[1];
+  below.bbox[1]=after.at(-1)!.bbox[3];
+  for(const face of after){face.basis=requestedRoleBasis;delete face.finish;}
+  block.faces=block.faces.flatMap(face=>face===group?after:[face]);
+
+  const finishProbe=structuredClone(layout);
+  preservePhotoFaceFinishes(finishProbe,raster,evidence.brief+'\n'+brief,evidence.notes);
+  const finishes=after.map(face=>finishProbe.blocks[0].faces[block.faces.indexOf(face)].finish).filter(stock=>stock!==undefined);
+  // A contiguous bank has one stock. Require independent support on multiple
+  // leaves before assigning the same finish to a less legible surface.
+  const finish=finishes.length>=Math.max(2,expected-1)&&finishes.every(stock=>stock===finishes[0])?finishes[0]:undefined;
+  for(const face of after)face.finish=finish??group.finish;
+  return {from:'drawer',to:'fixed',boxes:[oldBand],afterBoxes:after.map(face=>face.bbox),count:expected,
+    beforeCount:expected,afterCount:expected,reviewedFixedBank:finish?'both':'bounds'};
+}
+
 export function applyScopedCaseworkTopology(base:FastPerception, demand:CaseworkTopologyFeedback, pulls:boolean, brief:string,
   raster?:TopologyRaster, observation?:FastPerception, approvedPair?:FixedDoorPair,
-  sourceEvidence?:{brief:string;notes:readonly SourceNote[]}):
+  sourceEvidence?:SourceEvidence):
   {layout:FastPerception;targets:CaseworkEditTargets;confirmDoorPair?:FixedDoorPair}|{unresolved:string;addressed?:true} {
   const layout=structuredClone(base), [block]=layout.blocks;
   const targets:CaseworkEditTargets={fronts:[],fixtures:[],pulls:[],shoe:[]};
@@ -215,6 +241,14 @@ export function applyScopedCaseworkTopology(base:FastPerception, demand:Casework
     }
     if(!slots){
       return {unresolved:'Не удалось однозначно привязать замену фасадов к существующему отсеку.'};
+    }
+    if(change.from==='drawer'&&change.to==='fixed'&&slots.some(face=>(face.count??1)>1&&face.repeat!=='y')){
+      const measured=slots.length===1&&change.count===(slots[0].count??1)&&raster&&sourceEvidence&&
+        replaceGroupedDrawers(layout,block,slots[0],change.count,raster,brief,sourceEvidence);
+      if(!measured)return {addressed:true,unresolved:'На исходном виде не удалось разделить глухие панели. Уточните, идут ли они одна над другой или рядом, или приложите крупный план отсека.'};
+      recordFrontCounts(change);
+      targets.fronts.push({...measured,position:change.position});
+      continue;
     }
     const boxes=slots.map(face=>[...face.bbox] as Box);
     for(const face of slots){

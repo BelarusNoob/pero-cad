@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { completePhotographicCasework, fitConnectedFixedBank, fitFixedBand, normalizePhotoFacadeLeaves, normalizePhotoOpenings, registerRequestedFixedBank,
+import { completePhotographicCasework, fitConnectedFixedBank, fitFixedBand, normalizePhotoFacadeLeaves, normalizePhotoOpenings, registerGroupedFrontBand, registerRequestedFixedBank,
   photographDoorProfiles, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
 import { drawerTopSketchNote } from '../src/construction-evidence.js';
 import { caseworkObservationNotes, textCaseworkLayout } from '../src/dimension-casework.js';
@@ -349,6 +349,16 @@ it('не сокращает отделочные панели при допол�
   block.faces.splice(2,1,...faces);
   for(const mark of [554,567])for(let y=mark-1;y<=mark+1;y++)p.data.fill(39,(y*width+218)*3,(y*width+360)*3);
   expect(registerRequestedFixedBank(block,faces,3,p)).toBeUndefined();
+});
+
+it('находит все поля между открытыми отсеками, когда число дано только на узкой части первого фасада',()=>{
+  const {layout,p}=fixture(), block=layout.blocks[0];
+  const group=block.faces[2];
+  group.bbox=box(218,541,360,578);
+  delete group.repeat;
+  expect(registerGroupedFrontBand(block,group,p)?.after.map(face=>Math.round(face.bbox[1]*height/1000))).toEqual([540,579,618]);
+  group.pull={kind:'bar',form:'projecting',evidence:'brief',basis:'У каждого задана отдельная накладная ручка.'};
+  expect(registerGroupedFrontBand(block,group,p)).toBeUndefined();
 });
 
 it('дочитывает укороченный разметкой ряд между двумя отсеками только при видимых швах и самостоятельной полке',()=>{

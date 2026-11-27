@@ -140,6 +140,61 @@ it('заменяет пять сохранённых полос тремя из�
   expect('targets' in again&&again.targets.fronts).toEqual([]);
 });
 
+it('заменяет три действующих ящика по швам во всём отсеке, когда старая рамка отмечала только одну полосу',()=>{
+  const built=source(),brief='Шкаф 1000 × 2100 × 490 мм.';
+  for(const part of built.accessories)if(part.kind==='hooks')part.count=1;
+  const faces=built.blocks[0].faces;
+  faces.splice(4,2,{kind:'drawer',count:3,repeat:'y',bbox:[570,675,930,821]});
+  faces[3].bbox[3]=675;faces[5].bbox[1]=821;faces[5].bbox[3]=880;faces[6].bbox[1]=880;
+  built.accessories.find(p=>p.id==='niche-floor')!.bbox=[570,673,930,677];
+  built.accessories.find(p=>p.id==='shoe-old')!.bbox=[570,879,930,881];
+  const beforeSpec=compileFastCasework({layout:built,brief}).spec,before=compileScene(beforeSpec);
+  const saved=structuredClone(built),group=saved.blocks[0].faces[4];
+  group.bbox=[570,676,930,723];delete group.repeat;
+  const snapshot=structuredClone(saved);
+  const request='Три ящика, которые ты сделал, не соответствуют референсу — это глухие панели.';
+  const demand=readCaseworkTopologyFeedback(request),width=440,height=800,data=Buffer.alloc(width*height*3,214);
+  const raster:TopologyRaster={width,height,data};
+  expect(applyScopedCaseworkTopology(built,demand,false,request)).toHaveProperty('layout');
+  const plan=()=>applyScopedCaseworkTopology(saved,demand,false,request,raster,undefined,undefined,{brief,notes:[]});
+  expect(plan()).toMatchObject({addressed:true,unresolved:expect.stringContaining('одна над другой или рядом')});
+  for(let y=185;y<776;y++){
+    const joint=[540,579,618].some(mark=>Math.abs(y-mark)<=1);
+    const color=y<540?113:y<657?joint?45:193:Math.abs(y-704)<3?214:y<704?102:91;
+    data.fill(color,(y*width+251)*3,(y*width+409)*3);
+  }
+  expect(applyScopedCaseworkTopology(saved,demand,false,request)).toHaveProperty('unresolved');
+  const implicit=readCaseworkTopologyFeedback('Ящики, которые ты сделал, не соответствуют референсу — это глухие панели.');
+  expect(applyScopedCaseworkTopology(saved,implicit,false,request,raster,undefined,undefined,{brief,notes:[]})).toHaveProperty('unresolved');
+  const planned=plan();
+  if(!('layout' in planned))throw Error(planned.unresolved);
+  expect(saved).toEqual(snapshot);
+  expect(planned.targets.fronts).toEqual([expect.objectContaining({from:'drawer',to:'fixed',beforeCount:3,afterCount:3,boxes:[[570,675,930,821]]})]);
+  expect(planned.layout.blocks[0].faces.filter(f=>f.kind==='fixed').map(f=>f.bbox[1])).toEqual([675,724,773]);
+  const candidateSpec=compileFastCasework({layout:planned.layout,brief}).spec;
+  const args={beforeSpec,candidateSpec,beforeScene:before,beforeLayout:saved,afterLayout:planned.layout,targets:planned.targets};
+  const after=compileScene(mergeCaseworkEdit(args)),oldDrawers=before.motions!.filter(m=>m.kind==='drawer');
+  expect(oldDrawers).toHaveLength(3);
+  const boxParts=new Set(oldDrawers.flatMap(m=>m.tracks.flatMap(t=>t.partIds)));
+  expect(boxParts.size).toBe(18);
+  expect(after.panels.some(p=>boxParts.has(p.id))).toBe(false);
+  expect(after.panels.filter(p=>p.role==='fixed-fascia'&&p.min[2]===0)).toHaveLength(3);
+  expect(after.motions).toEqual(before.motions!.filter(m=>m.kind!=='drawer'));
+  expect(after.bounds).toEqual(before.bounds);
+  expect(summarizeCaseworkEdit(before,after,planned.targets,request)).toContain('Вместо выдвижных ящиков — 3 глухие панели.');
+  const wrongCount=structuredClone(planned.targets);wrongCount.fronts[0].beforeCount=2;
+  expect(()=>mergeCaseworkEdit({...args,targets:wrongCount})).toThrow(/все настоящие выдвижные ящики/u);
+  const repeat=applyScopedCaseworkTopology(planned.layout,demand,false,request,raster,undefined,undefined,{brief,notes:[]});
+  expect('targets' in repeat&&repeat.targets.fronts).toEqual([]);
+});
+
+it('просит уточнить раздельные поля для глухих панелей, стоящих рядом в одном отсеке',()=>{
+  const layout=source(),brief='Шкаф 1000 × 2100 × 490 мм.';
+  layout.blocks[0].faces.splice(4,2,{kind:'fixed',count:3,repeat:'x',bbox:[570,620,930,805]});
+  expect(()=>compileFastCasework({layout,brief})).toThrow(expect.objectContaining({code:'MODEL_INVALID',
+    facadeRowQuestion:expect.stringContaining('в отдельных полях')}));
+});
+
 it('просит разрешение только на найденную пару и продолжает составную правку по обычному «Да»', async()=>{
   const layout=source(),[block]=layout.blocks;
   for(const face of block.faces)if(face.kind==='door'||face.kind==='drawer')face.kind='fixed';

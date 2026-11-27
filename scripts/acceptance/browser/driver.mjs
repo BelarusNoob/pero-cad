@@ -459,19 +459,64 @@ async function captureRevision(page, config, revision, expected, directory, name
   return { native, scene, data };
 }
 
-export async function waitForViewerModel(page, scene) {
-  const parts = scene.panels.length + (scene.solids?.length ?? 0);
-  assert.ok(parts > 0, 'The 3D model has no parts.');
-  const canvas = page.locator(`.viewport-host[data-model-phase="ready"][data-rendered-parts="${parts}"] canvas`).first();
-  await canvas.waitFor({ state: 'visible', timeout: 60_000 });
+export async function waitForViewerModel(page, scene, revision) {
+  const ids = [...scene.panels, ...(scene.solids ?? [])].map(part => part.id);
+  const expected = new Set(ids);
+  assert.ok(expected.size > 0 && expected.size === ids.length, 'The 3D scene needs unique physical part IDs.');
+  const host = page.locator('.viewport-host');
+  const ready = host.and(page.locator('[data-model-phase="ready"]'));
+  const canvas = ready.locator('canvas').first();
+  const retry = page.getByRole('button', { name: 'Повторить загрузку', exact: true });
+  const failed = page.getByRole('heading', { name: /^(?:3D-модель не загрузилась|3D недоступно в браузере)$/u });
+  const settled = canvas.or(retry).or(failed).first();
+  const stillLoading = host.and(page.locator('[data-model-phase="loading"], [data-model-phase="preview"]'));
+  const loadError = async () => {
+    const observed = await page.evaluate(() => {
+      const viewport = document.querySelector('.viewport-host');
+      return viewport ? `${viewport.dataset.modelPhase}/${viewport.dataset.renderedParts}` : 'no viewport';
+    });
+    return Error(`The full 3D model did not load (expected ready/${expected.size}, observed ${observed}).`);
+  };
+  try {
+    await settled.waitFor({ state: 'visible', timeout: 25_000 });
+  } catch (error) {
+    if (error.name !== 'TimeoutError') throw error;
+    if (await stillLoading.isVisible()) {
+      // A working preview can be displayed while a large GLB is downloading.
+      await settled.waitFor({ state: 'visible', timeout: 35_000 }).catch(async failure => {
+        throw failure.name === 'TimeoutError' ? await loadError() : failure;
+      });
+    }
+  }
+  if (!await canvas.isVisible()) {
+    if (revision) await waitRevision(page, revision);
+    if (await retry.isVisible()) await retry.click();
+    else if (revision) {
+      // Remount the viewer of the already accepted revision. No turn can be sent here.
+      await tab(page, 'В Базис');
+      await tab(page, '3D');
+    }
+    try {
+      await canvas.waitFor({ state: 'visible', timeout: 30_000 });
+    } catch (error) {
+      if (error.name !== 'TimeoutError') throw error;
+      throw await loadError();
+    }
+  }
+  const installed = await ready.getAttribute('data-rendered-parts');
+  assert.equal(installed, String(expected.size), `The viewport did not install every physical part (${installed}/${expected.size}).`);
+  if (revision) assert.equal(await ready.getAttribute('data-model-revision'), revision.id, 'The viewport does not show the accepted revision.');
   return canvas;
 }
 
 export async function verifyViewer(page, base, revision, scene) {
   const url = safePath(base, revision.glb.url);
-  const [asset] = await Promise.all([responseFor(page, base, url.pathname, 'GET'), tab(page, '3D')]);
-  assert.ok(asset.ok(), 'The browser did not load the published GLB.');
-  const canvas = await waitForViewerModel(page, scene);
+  const downloaded = page.waitForResponse(response => {
+    const address = new URL(response.url());
+    return response.ok() && response.request().method() === 'GET' &&
+      address.origin === base.origin && address.pathname === url.pathname;
+  }, { timeout: 60_000 });
+  const [, canvas] = await Promise.all([downloaded, tab(page, '3D').then(() => waitForViewerModel(page, scene, revision))]);
   await page.getByRole('button', { name: 'Спереди', exact: true }).click();
   const box = await canvas.boundingBox();
   assert.ok(box, 'The 3D canvas has no visible bounds.');

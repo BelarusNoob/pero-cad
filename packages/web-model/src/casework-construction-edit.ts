@@ -85,8 +85,14 @@ export function approvesCaseworkDoorPair(text: string) {
   return /^(?:да(?:\s*,?\s+(?:сделай(?:те)?|согласен|согласна|подтверждаю))?|подтверждаю(?:\s+изменени[ея])?|соглас(?:ен|на))[.!]*$/iu.test(text.trim());
 }
 
+const remainingParts = '(?:остальное|прочее|(?:остальные|прочие)\\s+(?:размеры|детали|материалы)(?:\\s*(?:,|\\s+и)\\s+(?:размеры|детали|материалы))*)';
+const preserve = '(?:сохрани(?:те)?|оставь(?:те)?|не\\s+меняй(?:те)?|без\\s+изменений)';
+const preservationSuffix = new RegExp('(?:[,.;\\n]\\s*|\\s+и\\s+)(?:а\\s+)?(?:' + remainingParts + '\\s+' + preserve +
+  '|' + preserve + '\\s+' + remainingParts + ')(?:\\s+(?:как\\s+есть|без\\s+изменений))?[.!]?$', 'u');
+
 function numericFeature(text: string) {
-  const normalized = text.toLowerCase().replaceAll('ё', 'е').trim();
+  const original = text.toLowerCase().replaceAll('ё', 'е').trim();
+  const normalized = original.replace(preservationSuffix, '').trim();
   const radiusNotation=/^(?:(?:установи|задай|сделай|поставь)(?:те)?\s+)?(?:радиус\s+)?[rр]\s*(\d+(?:[.,]\d+)?)\s*(мм|mm)?[.!]?$/iu.exec(normalized);
   if(radiusNotation){
     const mm=Number(radiusNotation[1].replace(',','.'));
@@ -99,7 +105,8 @@ function numericFeature(text: string) {
   if (!match) return;
   const mm = Number(match[2].replace(',', '.')) * (match[3] === 'см' ? 10 : match[3] === 'м' ? 1000 : 1);
   if (!Number.isFinite(mm) || mm <= 0 || mm > 12000) return;
-  return { kind: match[1].startsWith('радиус') ? 'radius' : /просвет|отметк/u.test(match[1]) ? 'gap' : 'pocket', mm };
+  const kind = match[1].startsWith('радиус') ? 'radius' : /просвет|отметк/u.test(match[1]) ? 'gap' : 'pocket';
+  if (kind === 'radius' || normalized === original) return { kind, mm };
 }
 
 function mapBox(b: Box, from: Box, to: Box): Box {
@@ -282,6 +289,9 @@ export async function editCaseworkConstruction(
   if (!sizeOnly && !requestsCaseworkConstruction(input.text)) return;
   const topology=readCaseworkTopologyFeedback(input.text);
   const scoped=!!(topology.fronts.length||topology.fixtures.length||topology.shoe);
+  // Keep an independent move in the general editor when the radius solver cannot apply both operations.
+  const move = /(?:[,.;\n]\s*|\s+и\s+)(?=(?:(?:а|и|затем|также)\s+)*(?:перемест|передвин|перенес|сдвин|подним|опуст)\p{L}*(?!\p{L}))/iu.exec(input.text);
+  if (!scoped && move && numericFeature(input.text.slice(0, move.index))?.kind === 'radius') return;
   // The general object editor can address drilling, finishes, and selected
   // shelves in the same transaction. Pass the full request and saved model.
   if(scoped && (topology.unhandled?.length || topology.shoeAddress&&!topology.shoe))return;

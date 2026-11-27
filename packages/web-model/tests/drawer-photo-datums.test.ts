@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { emptyDimensionSources, prepareCaseworkDimensions } from '../src/dimension-casework.js';
 import { locateRearGripRows, measureDrawerPhotoDatums } from '../src/drawer-photo-datums.js';
+import { applyRasterCornerProfiles } from '../src/fast-appearance-corners.js';
 import { compileFastCasework } from '../src/fast-casework.js';
 import { fastPerceptionSchema, type FastPerception } from '../src/fast-perception.js';
 import type { PhotoDimensionPerception } from '../src/photo-dimension-perception.js';
@@ -35,6 +36,34 @@ describe('Передние межфасадные проёмы по исходн
       expect(measure(covered)?.aboveBottomPx).toHaveLength(4);
       expect(measure(covered)?.elevation).toBeUndefined();
     }
+  });
+
+  it('регистрирует корпус за пределами узкого поиска по коробке и игнорирует границу фона', () => {
+    const raster = image([76, 154, 254, 351]);
+    for (let y = 0; y < raster.height; y++) {
+      for (let x = 440; x < raster.width; x++) raster.data.set([247, 232, 215], 3 * (y * raster.width + x));
+      if (y < 57 || y > 455) continue;
+      for (const x of [112, 113, 390, 391]) raster.data.set([46, 32, 22], 3 * (y * raster.width + x));
+    }
+    const layout = fastPerceptionSchema.parse({ visualImage: 1, sources: [{ image: 1, role: 'appearance' }], blocks: [{
+      id: 'cabinet', kind: 'cabinet', bbox: [180, 99, 880, 844],
+      faces: [{ kind: 'drawer', count: 4, bbox: [226, 136, 786, 844] }],
+      frontCorners: { round: true, kind: 'front-to-side' },
+    }], accessories: [] });
+    const checked = applyRasterCornerProfiles(layout, raster).blocks[0];
+    expect(checked.frontCorners?.photoProfile?.columns).toHaveLength(4);
+    for (const [index, x] of [91, 113, 391, 412].entries())
+      expect(Math.abs(checked.frontCorners!.photoProfile!.columns[index] - x)).toBeLessThanOrEqual(1);
+    expect(checked.drawerPhotoDatums?.elevation).toEqual({ topPx: 57, bottomPx: 455, imageHeightPx: 540 });
+    expect(checked.drawerPhotoDatums?.aboveBottomPx).toHaveLength(4);
+    for (const [index, y] of [76, 154, 254, 351].entries())
+      expect(Math.abs(checked.drawerPhotoDatums!.aboveBottomPx[index] - (455 - y))).toBeLessThanOrEqual(1);
+    expect(layout.blocks[0].frontCorners?.photoProfile).toBeUndefined();
+
+    // A vertical edge that continues well above the top has no reliable product termination.
+    for (let y = 0; y < 57; y++) for (let x = 400; x < 412; x++)
+      raster.data.set([119, 84, 60], 3 * (y * raster.width + x));
+    expect(applyRasterCornerProfiles(layout, raster).blocks[0].frontCorners?.photoProfile).toBeUndefined();
   });
 
   it('считает оба габарита по измеренному фасаду и не меняет заданные размеры или глубину', () => {

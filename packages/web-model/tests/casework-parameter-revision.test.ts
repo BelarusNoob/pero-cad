@@ -23,7 +23,7 @@ it('переносит только новый радиус и сохраняе�
   saved.panels.push(custom());
   saved.objectEdits=[{action:'setAppearance',target:{kind:'part',id:'operator-part/panel'},color:'#557788'}];
   const before=compileScene(saved), snapshot=structuredClone(saved);
-  const result=await editCaseworkConstruction({text:'Измени радиус перехода до 30 мм.',current:saved,caseworkSource:source,
+  const result=await editCaseworkConstruction({text:'Измени радиус перехода до 30 мм, остальные размеры и детали сохрани.',current:saved,caseworkSource:source,
     images:[],history:[]},read);
   if(result?.kind!=='propose')throw Error(result?.text);
   const after=compileScene(result.spec);
@@ -33,6 +33,15 @@ it('переносит только новый радиус и сохраняе�
   expect(result.spec.objectEdits).toEqual(snapshot.objectEdits);
   expect(result.text).toBe('Радиус перехода корпуса 30 мм.');
   expect(saved).toEqual(snapshot);
+  expect(read).not.toHaveBeenCalled();
+});
+
+it('передаёт общий запрос с переносом полки целиком при заданном радиусе', async () => {
+  const source=dresser(), saved=compileFastCasework(source).spec, read=vi.fn(), before=structuredClone(saved);
+  const result=await editCaseworkConstruction({text:'Измени радиус перехода до 30 мм и перемести полку вверх на 20 мм.',
+    current:saved,caseworkSource:source,images:[],history:[]},read);
+  expect(result).toBeUndefined();
+  expect(saved).toEqual(before);
   expect(read).not.toHaveBeenCalled();
 });
 

@@ -1,11 +1,12 @@
 import sharp from 'sharp';
 import type { FastPerception } from './fast-perception.js';
-import { measureDrawerPhotoDatums } from './drawer-photo-datums.js';
+import { drawerSideTermination, measureDrawerPhotoDatums } from './drawer-photo-datums.js';
 
 type Block = FastPerception['blocks'][number];
 type Box = Block['bbox'];
 type Profile = NonNullable<NonNullable<Block['frontCorners']>['photoProfile']>;
 type Raster = { data: Buffer; width: number; height: number };
+type RegisteredProfile = { profile: Profile; drawerPhotoDatums?: Block['drawerPhotoDatums'] };
 
 const width = (box: Box) => box[2] - box[0];
 const height = (box: Box) => box[3] - box[1];
@@ -17,7 +18,8 @@ function light(pixels: Raster, x: number, y: number) {
   return (pixels.data[i] + pixels.data[i + 1] + pixels.data[i + 2]) / 3;
 }
 
-function verticalBoundary(pixels: Raster, rows: number[][], window: [number, number], kind: 'outline' | 'joint', expected?: number) {
+function verticalBoundary(pixels: Raster, rows: number[][], window: [number, number], kind: 'outline' | 'joint', expected?: number,
+  verify?: (x: number) => boolean) {
   const candidates: { x: number; score: number }[] = [];
   for (let x = Math.max(3, Math.ceil(window[0])); x <= Math.min(pixels.width - 4, Math.floor(window[1])); x++) {
     const byQuarter = rows.map(region => region.reduce((total, y) => {
@@ -31,7 +33,7 @@ function verticalBoundary(pixels: Raster, rows: number[][], window: [number, num
     }, 0) / region.length);
     const score = byQuarter.reduce((a, b) => a + b, 0) / byQuarter.length;
     const minimum = kind === 'outline' ? 9 : 6;
-    if (score < minimum || byQuarter.filter(n => n >= minimum * .65).length < 3) continue;
+    if (score < minimum || byQuarter.filter(n => n >= minimum * .65).length < 3 || verify && !verify(x)) continue;
     candidates.push({ x, score: score / (1 + (expected === undefined ? 0 : Math.abs(x - expected) * .018)) });
   }
   const [best, ...rest] = candidates.sort((a, b) => b.score - a.score);
@@ -52,10 +54,12 @@ function verticalBoundary(pixels: Raster, rows: number[][], window: [number, num
   return best.x;
 }
 
-function visibleCornerProfile(block: Block, pixels: Raster, image: number): Profile | undefined {
+function visibleCornerProfile(block: Block, pixels: Raster, image: number): RegisteredProfile | undefined {
   const drawers = block.faces.filter(face => face.kind === 'drawer');
-  if (drawers.length !== block.faces.length || !drawers.length || drawers.reduce((n, face) => n + (face.count ?? 1), 0) < 2 ||
-      drawers.some(face => (face.count ?? 1) > 1 && face.repeat !== 'y')) return;
+  const count = drawers.reduce((n, face) => n + (face.count ?? 1), 0);
+  if (drawers.length !== block.faces.length || count < 2 ||
+      drawers.some(face => (face.count ?? 1) > 1 && face.repeat === 'x')) return;
+  const incompleteRepeat = drawers.some(face => (face.count ?? 1) > 1 && !face.repeat);
   const bounds = toPixels(block.bbox, pixels);
   const wide = width(bounds), high = height(bounds);
   if (wide < 90 || high < 75) return;
@@ -71,22 +75,41 @@ function visibleCornerProfile(block: Block, pixels: Raster, image: number): Prof
       leaves.some(leaf => y >= leaf[1] + height(leaf) * .10 && y <= leaf[3] - height(leaf) * .10)));
   if (rows.some(quarter => quarter.length < 5)) return;
 
-  const pad = Math.max(5, Math.round(wide * .064));
-  const outerLeft = verticalBoundary(pixels, rows, [bounds[0] - pad, bounds[0] + pad], 'outline', bounds[0]);
-  const outerRight = verticalBoundary(pixels, rows, [bounds[2] - pad, bounds[2] + pad], 'outline', bounds[2]);
-  if (outerLeft === undefined || outerRight === undefined || outerRight - outerLeft < wide * .8) return;
-  const outside = outerRight - outerLeft, insetMin = Math.max(5, outside * .023), insetMax = outside * .23;
-  const inner = (side: 'left' | 'right', hint: number) => {
-    const from = side === 'left' ? outerLeft + insetMin : outerRight - insetMax;
-    const to = side === 'left' ? outerLeft + insetMax : outerRight - insetMin;
-    const trustHint = hint >= from && hint <= to;
-    const near = Math.max(7, outside * .045);
-    const window: [number, number] = trustHint ? [Math.max(from, hint - near), Math.min(to, hint + near)] : [from, to];
-    return verticalBoundary(pixels, rows, window, 'joint', trustHint ? hint : undefined);
+  const register = (extended: boolean): RegisteredProfile | undefined => {
+    const pad = Math.max(5, Math.round(wide * (extended ? .14 : .064)));
+    const terminators = (inward: 1 | -1) => extended ? (x: number) => {
+      const margin = Math.max(7, Math.min(30, high * .09));
+      return drawerSideTermination(pixels, x, bounds[1], margin, inward, 1) !== undefined &&
+        drawerSideTermination(pixels, x, bounds[3], margin, inward, -1) !== undefined;
+    } : undefined;
+    const hintAllowance = extended ? pad : 0;
+    const outerLeft = verticalBoundary(pixels, rows, [bounds[0] - pad, Math.min(bounds[0] + pad, leftHint + hintAllowance - 4)],
+      'outline', bounds[0], terminators(1));
+    const outerRight = verticalBoundary(pixels, rows, [Math.max(bounds[2] - pad, rightHint - hintAllowance + 4), bounds[2] + pad],
+      'outline', bounds[2], terminators(-1));
+    if (outerLeft === undefined || outerRight === undefined || outerRight - outerLeft < wide * (extended ? .7 : .8)) return;
+    const outside = outerRight - outerLeft, insetMin = Math.max(5, outside * .023), insetMax = outside * .23;
+    const inner = (side: 'left' | 'right', hint: number) => {
+      const from = side === 'left' ? outerLeft + insetMin : outerRight - insetMax;
+      const to = side === 'left' ? outerLeft + insetMax : outerRight - insetMin;
+      const trustHint = hint >= from && hint <= to;
+      const near = Math.max(7, outside * (extended ? .092 : .045));
+      const window: [number, number] = trustHint ? [Math.max(from, hint - near), Math.min(to, hint + near)] : [from, to];
+      return verticalBoundary(pixels, rows, window, 'joint', trustHint ? hint : undefined);
+    };
+    const innerLeft = inner('left', leftHint), innerRight = inner('right', rightHint);
+    if (innerLeft === undefined || innerRight === undefined || innerRight - innerLeft < outside * .54) return;
+    const columns: Box = [outerLeft, innerLeft, innerRight, outerRight];
+    const drawerPhotoDatums = measureDrawerPhotoDatums(pixels, bounds, columns, count);
+    return { profile: { image, widthPx: pixels.width, columns }, drawerPhotoDatums };
   };
-  const innerLeft = inner('left', leftHint), innerRight = inner('right', rightHint);
-  if (innerLeft === undefined || innerRight === undefined || innerRight - innerLeft < outside * .54) return;
-  return { image, widthPx: pixels.width, columns: [outerLeft, innerLeft, innerRight, outerRight] };
+  const initial = register(false);
+  if (initial?.drawerPhotoDatums?.elevation) return initial;
+  // A loose region may include adjoining furniture, or only hint at the repeat
+  // axis. In either case accept the wider search only when both vertical edges
+  // end at the same verified elevation and the full stack of gaps is visible.
+  const extended = register(true);
+  return extended?.drawerPhotoDatums?.elevation ? extended : incompleteRepeat ? undefined : initial;
 }
 
 function hasAppearance(layout: FastPerception) {
@@ -97,10 +120,9 @@ export function applyRasterCornerProfiles(layout: FastPerception, pixels: Raster
   if (!hasAppearance(layout)) return layout;
   const blocks = layout.blocks.map(block => {
     if (block.frontCorners?.kind !== 'front-to-side') return block;
-    const profile = visibleCornerProfile(block, pixels, layout.visualImage);
-    if (!profile) return block;
-    const count = block.faces.reduce((total, face) => total + (face.count ?? 1), 0);
-    const drawerPhotoDatums = measureDrawerPhotoDatums(pixels, toPixels(block.bbox, pixels), profile.columns, count);
+    const corner = visibleCornerProfile(block, pixels, layout.visualImage);
+    if (!corner || block.drawerPhotoDatums?.elevation && !corner.drawerPhotoDatums?.elevation) return block;
+    const { profile, drawerPhotoDatums } = corner;
     return { ...block, drawerPhotoDatums, frontCorners: { ...block.frontCorners, photoProfile: profile } };
   });
   return blocks.some((block, i) => block !== layout.blocks[i]) ? { ...layout, blocks } : layout;

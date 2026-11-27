@@ -5,7 +5,9 @@ import { setTimeout as pause } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { z } from 'zod';
 import { changeWebMaterial, compileWebModel, demoWebSpec, designWebFurniture, materialOptions } from '@bazis/web-model';
+import { storageCompositionSchema } from '../../packages/web-model/src/storage-composition.js';
 import { buildApp } from '../../apps/api/src/app.js';
 import { digest, WebStore } from '../../apps/api/src/web/storage.js';
 import type { Job } from '../../apps/api/src/web/types.js';
@@ -37,6 +39,7 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
   let rejectedStatus: number | undefined;
   let gate: Promise<void> | undefined;
   let planningError: unknown;
+  const injectedPlanningErrors = new Map<string, Error>();
 
   beforeAll(async () => {
     admin = new pg.Pool({ connectionString });
@@ -151,6 +154,8 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
     }, pool, web: { demoEnabled: false, demoRecipeVersion: 1, staticRoot: 'apps/web/dist', secureCookies: false, invites,
       runtime: {
         plan: async (input) => {
+          const injected = injectedPlanningErrors.get(input.text);
+          if (injected) throw injected;
           try { return await designWebFurniture(input); }
           catch (error) { planningError = error; throw error; }
         },
@@ -369,5 +374,71 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
     expect(await store.hasReleaseGlmReceipt({...job,lease_token:randomUUID()})).toBe(false);
     expect(await store.hasReleaseGlmReceipt({...job,request:{...request,retryGeneration:3}})).toBe(false);
     expect(await store.hasReleaseGlmReceipt({...job,request:{...request,releaseVerification:'f'.repeat(64)}})).toBe(false);
+  });
+
+  it('сохраняет категорию и известное CAD-поле ошибки схемы без сообщения, значений и трассировки', async () => {
+    const secret = 'CAD-PRIVATE-TEST-VALUE';
+    const privatePath = 'C:\\private\\fixture\\casework.ts';
+    const options = { errorMap: () => ({ message: secret + ' ' + privatePath }) };
+    const cad = { name: 'Корпус', blocks: [{ id: 'cabinet', name: 'Корпус', width: 600, height: 240, depth: 350,
+      bays: Array.from({ length: 3 }, (_, bay) => ({ id: `b${bay + 1}`, name: 'Отсек', width: 200,
+        zones: Array.from({ length: 3 }, (_, zone) => ({ id: `z${zone + 1}`, name: 'Ярус', height: 80 })) })) }] };
+    const bay = cad.blocks[0].bays[2];
+    const invalidRow = storageCompositionSchema.safeParse({ ...cad, blocks: [{ ...cad.blocks[0],
+      bays: [...cad.blocks[0].bays.slice(0, 2), { ...bay,
+        zones: [...bay.zones.slice(0, 2), { ...bay.zones[2], front: { kind: 'fixed', fixedHeights: [80, 0] } }],
+      }],
+    }] }, options);
+    const invalidWidth = storageCompositionSchema.safeParse({ ...cad, blocks: [{ ...cad.blocks[0], width: 73 }] }, options);
+    const dynamicKey = 'PRIVATE-CAD-TEST-KEY';
+    const unknownField = z.object({ blocks: z.array(z.record(z.number())) })
+      .safeParse({ blocks: [{ [dynamicKey]: secret }] }, options);
+    if (invalidRow.success || invalidWidth.success || unknownField.success) throw Error('Invalid fixture passed.');
+    expect(invalidRow.error.issues[0]).toMatchObject({ code: 'too_small', path: ['blocks', 0, 'bays', 2, 'zones', 2, 'front', 'fixedHeights', 1] });
+    expect(invalidRow.error.message).toContain(secret);
+
+    const login = await app.inject({ method: 'POST', url: '/api/web/session', payload: { token: 'owner-fixture' } });
+    const cookie = String(login.headers['set-cookie']).split(';')[0];
+    const opened = await app.inject({ method: 'POST', url: '/api/web/projects', headers: { cookie }, payload: { name: 'Проверка диагностики CAD' } });
+    const project = '/api/web/projects/' + opened.json().project.id;
+    const fallback = 'Построение остановилось при разборе задания. Исходные данные сохранены.';
+    const before = prompts;
+    for (const example of [
+      { name: 'Фасадный ряд', error: invalidRow.error, issue: 'schema-too-small', field: 'blocks.0.bays.2.zones.2.front.fixedHeights.1',
+        message: 'Не удалось согласовать высоты фасадного ряда. Проверьте высоту отсека и отметки стыков фасадов.' },
+      { name: 'Размерная цепочка', error: invalidWidth.error, issue: 'schema-too-small', field: 'blocks.0.width',
+        message: 'Не удалось согласовать размерную цепочку. Проверьте габариты корпуса и размеры его секций.' },
+      { name: 'Неизвестный ключ', error: unknownField.error, issue: 'schema-invalid-type', message: fallback },
+      { name: 'Неизвестный сбой', error: new Error(secret + ' ' + privatePath), message: fallback },
+    ]) {
+      const text = 'Проверьте проект. ' + example.name;
+      injectedPlanningErrors.set(text, example.error);
+      try {
+        const submitted = await app.inject({ method: 'POST', url: project + '/messages',
+          headers: { cookie, 'idempotency-key': randomUUID() }, payload: { text, modelId } });
+        expect(submitted.statusCode).toBe(202);
+        const turnId = submitted.json().turn.id;
+        const persisted = await vi.waitFor(async () => {
+          const { rows: [row] } = await pool.query('SELECT status, request, error, reply_text FROM web_turns WHERE id=$1', [turnId]);
+          expect(row?.status).toBe('failed');
+          return row;
+        }, { timeout: 5000, interval: 25 });
+        expect(persisted.error).toBe(example.message);
+        expect(persisted.reply_text).toBeNull();
+        expect(persisted.request.failure).toEqual({ code: 'PLANNING_FAILED', stage: 'planning', retryable: true, completedStages: ['context'],
+          ...(example.issue && { issue: example.issue }), ...(example.field && { field: example.field }) });
+        const response = await app.inject({ method: 'GET', url: project, headers: { cookie } });
+        expect(response.statusCode).toBe(200);
+        expect(response.json().project.error).toBe(example.message);
+        expect(response.json().project.revisions).toEqual([]);
+        for (const evidence of [secret, dynamicKey, privatePath].map(value => JSON.stringify(value).slice(1, -1))) {
+          expect(JSON.stringify(persisted)).not.toContain(evidence);
+          expect(response.body).not.toContain(evidence);
+        }
+      } finally {
+        injectedPlanningErrors.delete(text);
+      }
+    }
+    expect(prompts).toBe(before);
   });
 });

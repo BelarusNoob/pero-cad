@@ -131,6 +131,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let model: T.Object3D | undefined;
   const outlines = new Map<T.BufferGeometry, T.EdgesGeometry>();
   let nextOutline = 0;
+  let installedParts = 0;
   let cssWidth = 1;
   let cssHeight = 1;
   let projectedWidth = 1;
@@ -330,7 +331,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       if (!node) return;
       nextRecords.push({ id: node.userData.partId, mesh, anchor: node, original: mesh.material });
     });
-    if (!nextRecords.length || new Set(nextRecords.map(part => part.id)).size !== parts.size) {
+    const nextParts = new Set(nextRecords.map(part => part.id));
+    if (!nextRecords.length || nextParts.size !== parts.size) {
       disposeScene(next, sharedMaterials);
       return false;
     }
@@ -343,6 +345,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     root.add(next);
     model = root;
     records = nextRecords;
+    installedParts = nextParts.size;
     nextOutline = 0;
     outlines.clear();
     recordIds = new Map(records.map(record => [record.mesh, record.id]));
@@ -397,7 +400,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const id = touched && recordIds.get(touched.object);
     onSelect(id ? { id, point: [event.clientX - rect.left, event.clientY - rect.top], touch: event.pointerType === 'touch' } : undefined);
   };
-  const report = (phase: ViewerPhase) => onState({ phase, parts: model ? parts.size : 0 });
+  const report = (phase: ViewerPhase) => onState({ phase, parts: installedParts });
   const contextLost = (event: Event) => { event.preventDefault(); abort.abort(); report('unavailable'); };
   function loadFullModel() {
     if (!url || loadingFullModel || abort.signal.aborted) return;

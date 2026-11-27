@@ -39,7 +39,7 @@ function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTarge
   const boxes=(f:CaseworkEditTargets['fronts'][number])=>phase==='before'?f.boxes:f.afterBoxes;
   const changingGeometry=targets.fronts.filter(edit=>edit.reviewedFixedBank!=='finish');
   const zones=changingGeometry.flatMap(boxes);
-  const closureEdges:Box[]=[];
+  const closureEdges:Box[]=[], slidingFronts:Box[]=[];
   for(const motion of scene.motions??[]){
     const ids=motion.tracks.flatMap(track=>track.partIds);
     const front=ids.map(id=>panels.get(id)).find(p=>p && (p.role==='front'||p.role==='drawer-front'));
@@ -49,6 +49,8 @@ function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTarge
     if(targets.fronts.some(f=>f[phase==='before'?'from':'to']===kind&&boxes(f).some(b=>covers(b,box,3)))){
       wholeMotions.add(motion.id);
       closureEdges.push(box);
+      if(kind==='drawer'&&motion.tracks.some(track=>track.type==='slide'&&track.partIds.includes(front.id)&&Math.hypot(...track.offset)>.05))
+        slidingFronts.push(box);
       for(const id of ids)selected.add(id);
       continue;
     }
@@ -101,10 +103,13 @@ function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTarge
     }
   }
   for(const change of targets.fronts){
-    if(change[phase==='before'?'from':'to']!=='fixed')continue;
+    const kind=change[phase==='before'?'from':'to'], signedCount=phase==='before'?change.beforeCount:change.afterCount;
+    if(kind==='drawer'&&signedCount!==undefined&&slidingFronts.filter(part=>boxes(change).some(b=>covers(b,part,3))).length!==signedCount)
+      fail('Не удалось привязать к выбранному отсеку все настоящие выдвижные ящики.');
+    if(kind!=='fixed')continue;
     const found=scene.panels.filter(p=>p.moduleId===body.id && p.role==='fixed-fascia' && selected.has(p.id) &&
       localView(body,frame,p).z<=(body.frontClearance??0)+1 && boxes(change).some(b=>covers(b,localView(body,frame,p).box,5)));
-    const expected=(phase==='before'?change.beforeCount:change.afterCount)??change.count;
+    const expected=signedCount??change.count;
     if(found.length!==expected)fail('Не удалось привязать к выбранному отсеку все глухие панели.');
   }
   if(phase==='after')for(const shoe of targets.shoe){
@@ -288,7 +293,7 @@ export function summarizeCaseworkEdit(before:Scene,after:Scene,targets:CaseworkE
       continue;
     }
     const match=(c:string)=>readCaseworkTopologyFeedback(c).fronts.find(f=>f.from===(front.requestedFrom??front.from)&&f.to===front.to);
-    if(front.reviewedFixedBank){
+    if(front.from==='fixed'&&front.reviewedFixedBank){
       if(front.beforeCount!==undefined&&front.afterCount!==undefined&&front.beforeCount!==front.afterCount){
         add(c=>!!match(c),'В выбранном отсеке теперь '+quantity(front.afterCount,'глухая панель','глухие панели','глухих панелей')+'.');
         continue;

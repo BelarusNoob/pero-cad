@@ -40,7 +40,7 @@ export function constructionWire<B extends z.ZodTypeAny>(box: B) {
 
 export type ConstructionInstructions = {
   pulls: { target: 'doors' | 'drawers' | 'faces'; milling: z.infer<typeof pullMilling>; openEdge?: z.infer<typeof pullEdge> }[];
-  frontCorners?: { kind: 'front-to-side' | 'face-only'; radiusMm?: number; sides?: ('left' | 'right')[] };
+  frontCorners?: { kind: 'front-to-side' | 'face-only'; radiusMm?: number; sides?: ('left' | 'right')[]; separateStock?: true };
   mounting?: { support: 'wall' | 'floor' | 'plinth' | 'legs'; casters?: true; floorElevationMm?: number };
   pocket?: { shape: 'inset'; wallLayers?: 2; forbidProjectingShelf?: true; seatWithinOpening?: true; seatProjection?: 'flush' | 'inset';
     setbackMm?: number; seatDepthMm?: number };
@@ -81,12 +81,15 @@ export function readConstructionInstructions(text: string): ConstructionInstruct
         milling: face ? 'face-groove' : edge || openEdge ? 'edge-open' : 'uncertain',
         ...(!face && openEdge && { openEdge }) });
     }
-    if (/радиусн|скругл|округл|curved/u.test(scope) && !/не\s+(?:скругл|радиус)/u.test(scope)) {
+    if (/радиус|скругл|округл|\b(?:arcs?|curved|radius)\b|дуг[аи]/u.test(scope) && !/не\s+(?:скругл|радиус)/u.test(scope)) {
       const continuity = /(?:от|между)\s+фасад\p{L}*[^.!?]{0,40}(?:до|к|и)\s+бок|(?:фасад|передн\p{L}*)[^.!?]{0,35}переход\p{L}*[^.!?]{0,24}бок|front[- ]to[- ]side/u.test(scope);
       const onlyFace = /угл\p{L}*\s+фасад|угл\p{L}*\s+двер|только\s+фасад/u.test(scope);
-      if (continuity || onlyFace) {
+      const separate = !onlyFace && /фасад|\bfront\b/u.test(scope) && /боковин|торцев|\bside\b/u.test(scope) &&
+        /(?<!не\s)(?:раздельн|отдельн)\p{L}*\s+(?:детал|элемент)|\bseparate\s+(?:parts|pieces)\b/u.test(scope);
+      if (continuity || onlyFace || separate) {
         const radiusMm = dimension(scope, '(?:радиус(?:ом)?|(?<!\\p{L})r)(?!\\p{L})');
-        outcome.frontCorners = { kind: continuity ? 'front-to-side' : 'face-only', ...(radiusMm && { radiusMm }),
+        outcome.frontCorners = { kind: continuity || separate ? 'front-to-side' : 'face-only', ...(radiusMm && { radiusMm }),
+          ...(separate && { separateStock: true }),
           ...(/обо(?:их|им)|двух\s+передн/u.test(scope) && { sides: ['left', 'right'] }) };
       }
     }
@@ -145,7 +148,7 @@ type Accessory = FastPerception['accessories'][number];
 type Box = Block['bbox'];
 type Pull = NonNullable<Face['pull']>;
 type CabinetPhoto = Extract<PhotoDimensionPerception, { kind: 'cabinet' }>;
-type BodyCorners = z.infer<typeof frontCornerEvidence>;
+type BodyCorners = z.infer<typeof frontCornerEvidence> & { separateStock?: true };
 const overlapsX = (left: Box, right: Box) => Math.max(0, Math.min(left[2], right[2]) - Math.max(left[0], right[0]));
 const centerY = (box: Box) => (box[1] + box[3]) / 2;
 const ownsWidth = (left: Box, right: Box) => overlapsX(left, right) >= .65 * Math.min(left[2] - left[0], right[2] - right[0]);
@@ -274,8 +277,13 @@ function recessedDrawerCandidate(face: Face) {
 
 /** A consistent bank with visible recesses gets a provisional grip when the section cannot be read. */
 export function sketchObservedDrawerTopEdges<F extends Face>(faces: F[], brief: string, notes: readonly SourceNote[] = []) {
+  return drawerTopSketch(faces, brief, notes, false);
+}
+
+function drawerTopSketch<F extends Face>(faces: F[], brief: string, notes: readonly SourceNote[], observedGaps: boolean) {
   const drawers = faces.filter(face => face.kind === 'drawer');
-  if (!repeatedDrawerRow(drawers) || !drawers.every(recessedDrawerCandidate) || contradictsTopGrip(brief, notes)) return faces;
+  if (!repeatedDrawerRow(drawers, observedGaps) || contradictsTopGrip(brief, notes) ||
+    !drawers.every(face => (observedGaps && !face.pull) || recessedDrawerCandidate(face))) return faces;
   if (!drawers.some(face => face.pull?.milling !== 'edge-open')) return faces;
   return faces.map(face => {
     if (face.kind !== 'drawer' || face.pull?.milling === 'edge-open') return face;
@@ -299,8 +307,13 @@ export function applyObservedDrawerSketch(layout: FastPerception, photo: Cabinet
       !layout.sources.some(source => source.image === layout.visualImage && source.role === 'appearance')) return layout;
   const [block] = layout.blocks;
   const count = (faces: readonly Face[]) => faces.reduce((sum, face) => sum + (face.kind === 'drawer' ? face.count ?? 1 : 0), 0);
-  if (count(block.faces) !== count(photo.cabinet.faces) || photo.cabinet.faces.some(face => face.kind === 'drawer' && !recessedDrawerCandidate(face))) return layout;
-  const faces = sketchObservedDrawerTopEdges(block.faces, brief, notes);
+  const observed = photo.cabinet.faces.filter(face => face.kind === 'drawer');
+  const countDrawers = count(observed);
+  if (count(block.faces) !== countDrawers) return layout;
+  const verifiedGaps = block.frontCorners?.photoProfile?.image === layout.visualImage &&
+    !!block.drawerPhotoDatums?.elevation && block.drawerPhotoDatums.aboveBottomPx.length === countDrawers && observed.some(recessedDrawerCandidate);
+  if (!observed.every(face => (verifiedGaps && !face.pull) || recessedDrawerCandidate(face))) return layout;
+  const faces = drawerTopSketch(block.faces, brief, notes, verifiedGaps);
   return faces === block.faces ? layout : { ...layout, blocks: [{ ...block, faces }] };
 }
 

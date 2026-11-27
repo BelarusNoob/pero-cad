@@ -224,7 +224,9 @@ export function roundCabinetCorners(panels: ScenePanel[], solids: Solid[], modul
       throw modelError('MODEL_INVALID', m.name + ' — радиус выходит из доступной площади отдельного корпуса.');
     const trim = panels.filter(panel => panel.moduleId === m.id).map(panel => ({ panel, ...localPanel(panel, m) }));
     const fullReturn = Boolean(m.drawers || m.doors);
-    const cheekMaterial = m.frontCorners?.cheekMaterialId ?? (fullReturn ? m.boardMaterial : undefined);
+    const attachedFront = trim.find(({ panel }) => panel.role === 'drawer-front' || panel.role === 'front');
+    const cheekMaterial = m.frontCorners?.separateStock ? undefined : m.frontCorners?.cheekMaterialId ??
+      (fullReturn ? m.boardMaterial : attachedFront?.panel.materialId ?? m.boardMaterial);
     if (cheekMaterial) {
       clad.set(m.id, cladCabinet(m, trim, sides, radii, cheekMaterial, solids, fullReturn));
       continue;

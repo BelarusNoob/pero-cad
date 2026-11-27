@@ -192,9 +192,9 @@ async function preserveHistory(page,config,result,history) {
   history.push(result);
 }
 
-export async function inspectDrawersInViewer(page,scene) {
+export async function inspectDrawersInViewer(page,scene,revision) {
   await tab(page,'3D');
-  const canvas=await waitForViewerModel(page,scene);
+  const canvas=await waitForViewerModel(page,scene,revision);
   // Exercise the camera gesture before changing to the measured front view.
   const box=await canvas.boundingBox();
   assert.ok(box,'The 3D canvas has no visible bounds.');
@@ -304,10 +304,10 @@ export async function exerciseReference(page,config,fixture,entry,{existing}={})
     'Verified B3D took '+entry.activeMs+' ms; the expected budget is below '+fixture.maxBuildMs+' ms.');
   if(fixture.visionRequired!==false) assert.ok(entry.turns.flatMap(t=>t.calls).some(c=>c.model==='glm-5.3-flash'&&c.status==='completed'&&c.operation),'Missing a validated live GLM observation.');
   if(fixture.openDrawers) {
-    entry.individuallyOpened=await inspectDrawersInViewer(page,first.scene);
+    entry.individuallyOpened=await inspectDrawersInViewer(page,first.scene,result.rev);
   }else{
     await tab(page,'3D');
-    await waitForViewerModel(page,first.scene);
+    await waitForViewerModel(page,first.scene,result.rev);
     const front=page.getByRole('button',{name:'Спереди',exact:true});
     await front.click();
     await front.and(page.locator('[aria-pressed="true"]')).waitFor({state:'visible'});

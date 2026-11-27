@@ -144,9 +144,9 @@ const drawers = { kind: 'drawers', count: 4, drawerHeights: [290, 230, 210, 150]
   drawerFrame: { left: 88, right: 88, top: 22, bottom: 0 },
   pull: { kind: 'recessed', openEdge: 'top', length: 560, width: 16, projection: 8 } };
 
-it.each([0, 90] as const)('сохраняет единую истинную дугу корпуса R72 без перекрытия деталей при повороте %s°', yaw => {
+it.each([0, 90] as const)('сохраняет общую поверхность R72 для раздельных деталей без перекрытия при повороте %s°', yaw => {
   const { spec } = buildStorageComposition({ name: 'Комод', blocks: [{ id: 'case', name: 'Корпус', ...nominal, yaw,
-    frontCorners: { radiusMm: 72 }, finishes: { frontMaterial: 'front-oak-veneer-19' },
+    frontCorners: { radiusMm: 72, separateStock: true }, finishes: { frontMaterial: 'front-oak-veneer-19' },
     bays: [{ id: 'b', name: 'Ящики', width: nominal.width, zones: [{ id: 'bank', name: 'Зона', height: nominal.height, front: drawers }] }] }] });
   const { scene, glb } = compileWebModel(spec);
   const all = [...scene.panels, ...(scene.solids ?? [])];

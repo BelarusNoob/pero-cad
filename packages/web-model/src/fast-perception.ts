@@ -110,7 +110,7 @@ export const fastPerceptionSchema = normalized.extend({
         .strict().refine(e => e.topPx < e.bottomPx && e.bottomPx < e.imageHeightPx).optional(),
     }).strict().optional(),
     mounting: normalized.shape.blocks.element.shape.mounting.unwrap().extend({ floorBand: fastBoxSchema.optional() }).optional(),
-    frontCorners: frontCornerEvidence.extend({ photoProfile: photoCornerProfile.optional() }).optional(),
+    frontCorners: frontCornerEvidence.extend({ photoProfile: photoCornerProfile.optional(), separateStock: z.literal(true).optional() }).optional(),
     faces: z.array(normalized.shape.blocks.element.shape.faces.element.extend({
       openingCell: z.literal(true).optional(),
       proposal: z.object({ kind: z.literal('under-seat'), seatId: id }).strict().optional(),
@@ -318,7 +318,7 @@ function sanitizeConstruction(raw: unknown, imageSizes: readonly FastImageSize[]
   if(forbidden(answer,['confirmedCounts'])||answer.blocks.some(item=>{
     const block=record(item);
     return forbidden(block,['profiledFront','drawerBank','observedClosureBottom','observedClosureSeams'])||forbidden(record(block?.mounting),['floorBand'])||
-      forbidden(record(block?.frontCorners),['photoProfile'])||Array.isArray(block?.faces)&&block.faces.some(face=>forbidden(record(face),['proposal','openingCell']));
+      forbidden(record(block?.frontCorners),['photoProfile','separateStock'])||Array.isArray(block?.faces)&&block.faces.some(face=>forbidden(record(face),['proposal','openingCell']));
   })||Array.isArray(answer.accessories)&&answer.accessories.some(item=>forbidden(record(item),['slatWidthMm','slatPitchMm','slatMinimumCount'])))
     throw Error('Наблюдение содержит внутренние управляющие поля');
   const appearanceOnly=!!assigned;

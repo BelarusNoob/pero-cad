@@ -772,6 +772,39 @@ export function registerRequestedFixedBank(block:Block,faces:Face[],requestedCou
   return found.length===1?found[0]:undefined;
 }
 
+/** A count sometimes labels the first visible cell instead of the whole bank.
+ * The two independently visible open bays and the intermediate joints define its extent. */
+export function registerGroupedFrontBand(block:Block,group:Face,p:TopologyRaster) {
+  const n=group.count??1;
+  if(n<2 || !['drawer','fixed'].includes(group.kind) || hasVisibleDrawerMotion(group))return;
+  const box=group.bbox, tolerance=Math.max(4,h(block.bbox)*.045);
+  const open=block.faces.filter(face=>face.kind==='open'&&sameLane(face.bbox,box));
+  const tops=open.filter(face=>face.bbox[1]<box[1]-tolerance&&Math.abs(face.bbox[3]-box[1])<=tolerance);
+  const bottom=open.filter(face=>face.bbox[1]>box[1]+h(box)*.44).sort((a,b)=>a.bbox[1]-b.bbox[1])[0];
+  if(tops.length!==1||!bottom)return;
+  const above=tops[0], frame:Box=[box[0],above.bbox[3],box[2],bottom.bbox[1]];
+  if(h(frame)<h(box)*.60 || h(frame)>h(box)*(n+1) || h(frame)>w(frame)*1.5 ||
+      block.faces.some(face=>face!==group&&face!==above&&face!==bottom&&face.kind!=='open'&&
+        sameLane(face.bbox,frame)&&overlapArea(face.bbox,frame)>area(frame)*.08))return;
+  const datum=px(frame,p);
+  if(openingDividers(p,datum,0,n).length===n-1)return;
+  const registered=measuredClosedRun([{...group,bbox:frame}],n,p);
+  if(!registered)return;
+  const end=registered.at(-1)!.bbox[3];
+  if(end>box[3]+Math.max(4,h(box)*.18)){
+    const continuation=open.filter(face=>face.bbox[1]>=bottom.bbox[1]).sort((a,b)=>a.bbox[1]-b.bbox[1]);
+    let last=bottom.bbox;
+    for(const face of continuation.slice(1)){
+      if(Math.abs(face.bbox[1]-last[3])>Math.max(4,Math.min(h(last),h(face.bbox))*.24))break;
+      last=face.bbox;
+    }
+    // A partial count cannot swallow the next open bay. Its separate deck must remain visible.
+    if(readShoeShelfLip(p,px([frame[0],end,frame[2],last[3]],p))===undefined)return;
+  }
+  const after=registered.map((face):Face=>({...face,kind:'fixed',pull:undefined}));
+  return {above,below:bottom,before:[group],after};
+}
+
 export function hasUniqueFixedBank(block: Block, fixed: Face[], quantity: number) {
   return panelBanks(fixed).filter(bank=>bank.leaves.length===quantity&&openingsAroundBank(block,bank.leaves)).length===1;
 }
@@ -804,7 +837,14 @@ function readShoeShelfLip(p:TopologyRaster, box:Box) {
 function registerOverlappingBank(block:Block,p:TopologyRaster) {
   for(const group of block.faces){
     const count=group.count??1;
-    if(group.kind!=='drawer'||count<2||count>10||group.repeat==='x'||hasVisibleDrawerMotion(group))continue;
+    if(group.kind!=='drawer'||count<2||count>10||hasVisibleDrawerMotion(group))continue;
+    const bracket=registerGroupedFrontBand(block,group,p);
+    if(bracket){
+      group.bbox=union(bracket.after.map(face=>face.bbox));group.repeat='y';
+      bracket.above.bbox[3]=group.bbox[1];bracket.below.bbox[1]=group.bbox[3];
+      continue;
+    }
+    if(group.repeat==='x')continue;
     const lane=block.faces.filter(f=>f.kind==='open'&&sameLane(f.bbox,group.bbox));
     const band=group.bbox,tolerance=Math.max(4,h(block.bbox)*.04);
     const above=lane.filter(f=>Math.abs(f.bbox[3]-band[1])<tolerance && f.bbox[1]<band[1]-tolerance);
