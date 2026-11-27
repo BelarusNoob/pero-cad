@@ -32,7 +32,8 @@ function observed():FastPerception {
     ]},{id:'case-b',kind:'cabinet',bbox:normalized([485,42,708,482]),faces:[{kind:'door',bbox:normalized([485,42,708,482])}]}]};
 }
 
-async function raster(withSlats:boolean,withPlate=true,slatEnds:[number,number]=[383,333],separate=false) {
+async function raster(withSlats:boolean,withPlate=true,slatEnds:[number,number]=[383,333],separate=false,
+  mirrorBand?: 'reflection' | 'shelf') {
   const rgb=Buffer.alloc(w*h*3,228);
   const paint=(box:Box,color:(x:number,y:number)=>number)=>{
     for(let y=box[1];y<box[3];y++)for(let x=box[0];x<box[2];x++){
@@ -44,7 +45,10 @@ async function raster(withSlats:boolean,withPlate=true,slatEnds:[number,number]=
   paint([126,42,243,slatEnds[0]],vertical); paint([243,42,342,slatEnds[1]],vertical);
   if(separate)paint([365,42,458,456],vertical);
   paint([131,82,337,90],()=>218);
-  if(withPlate)paint([243,123,318,285],(_,y)=>202-Math.round((y-123)*.10));
+  const reflection = (x:number) => Math.round(207 - (x-243)*.35);
+  if(withPlate)paint([243,123,318,285],(x,y)=>mirrorBand ? reflection(x) : 202-Math.round((y-123)*.10));
+  if(mirrorBand==='reflection') paint([243,275,318,285],x=>reflection(x)+7);
+  if(mirrorBand==='shelf') paint([243,275,318,289],()=>194);
   paint([146,190,224,202],()=>62);
   for(const center of [152,173,194,215])paint([center-2,185,center+2,199],()=>54);
   return sharp(rgb,{raw:{width:w,height:h,channels:3}}).png().toBuffer();
@@ -87,6 +91,26 @@ function markedWall(box:Box=[126,42,342,456]) {
     {id:'existing-shelf',parentId:'case-a',kind:'shelf',bbox:normalized([131,82,337,90]),widthMm:760,depthMm:220,thicknessMm:31});
   return design;
 }
+
+it.each(['reflection','shelf','specified-shelf','projecting','uncertain-card'] as const)(
+  'подтверждает размеры выбранной полки и различает отражение и отдельную полку у того же края (%s)', async mode => {
+    const initial=markedWall([126,42,342,383]);
+    const upper=initial.accessories.find(part=>part.id==='existing-shelf')!;
+    delete upper.widthMm;
+    delete upper.thicknessMm;
+    delete upper.depthMm;
+    initial.accessories.push({ id: 'lower-shelf-reading', kind: 'shelf', parentId: 'case-a',
+      bbox: normalized([241,275,320,288]), ...(mode==='projecting' && {projection:'projecting' as const}) });
+    const picture=await raster(true,true,[383,333],false,mode==='shelf'?'shelf':'reflection');
+    const declared=mode==='specified-shelf'?'Две отдельные настенные полки. Нижняя полка под зеркалом.':'';
+    const result=await refineFacadeLayout(initial,picture,views,mode==='uncertain-card'?notes.map(note=>({...note,needsOriginal:true})):notes,declared);
+    const shelves=result.accessories.filter(part=>part.kind==='shelf');
+    expect(shelves.map(part=>part.id)).toEqual(mode==='reflection'?['existing-shelf']:['existing-shelf','lower-shelf-reading']);
+    expect(shelves[0].widthMm).toBe(mode==='uncertain-card'?undefined:760);
+    if(mode!=='uncertain-card') expect(shelves[0]).toMatchObject({depthMm:220,thicknessMm:31});
+    expect(result.accessories.find(part=>part.id==='existing-mirror')?.parentId).toBe('long-mark');
+    expect(initial.accessories.filter(part=>part.kind==='shelf')).toHaveLength(2);
+  });
 
 it('перерегистрирует завышенную отметку реек по двум видимым окончаниям и подписанным верхам тумб', async()=>{
   const initial=markedWall();

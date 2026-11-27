@@ -30,6 +30,74 @@ function normalized(box: Box, raster: Pixels): Box {
   return box.map((value, axis) => Math.max(0, Math.min(1000, Math.round(value * 1000 / (axis % 2 ? raster.height : raster.width))))) as Box;
 }
 
+function shelfEdges(box: Box, thickness: number, seam: Seam) {
+  const inset = Math.max(3, width(box) * .09), radius = Math.max(3, thickness * .52);
+  const edge = (y: number) => seam(1, y - radius, y + radius, box[0] + inset, box[2] - inset, 16, y);
+  const top = edge(box[1]), bottom = edge(box[3]);
+  return top !== undefined && bottom !== undefined && bottom - top >= Math.max(2, thickness * .48) && bottom - top <= thickness * 1.8;
+}
+
+function mirrorEdgeAlias(shelf: Box, mirror: Box, raster: Pixels, seam: Seam) {
+  const h = height(shelf), w = width(shelf);
+  if (h < 4 || w < 24 || height(mirror) < h * 4 || span(shelf, mirror) < Math.max(w, width(mirror)) * .86 ||
+      mirror[3] < shelf[1] - h * .3 || mirror[3] > shelf[3] + h * .4) return false;
+  const inset = Math.max(4, w * .09), from = Math.ceil(Math.max(shelf[0], mirror[0]) + inset),
+    to = Math.floor(Math.min(shelf[2], mirror[2]) - inset);
+  const edge = seam(1, shelf[1] + h * .58, shelf[3] + h * .35, from, to, 18, shelf[3]);
+  if (edge === undefined || to - from < 16) return false;
+  const outside = Math.round(Math.max(shelf[3] + 2, edge + h * .38));
+  if (outside >= raster.height) return false;
+  const referenceY = Math.round(shelf[1] - h), rows = [...new Set([.17, .34, .5].map(fraction => Math.round(shelf[1] + h * fraction)))];
+  if (referenceY <= mirror[1] || rows.at(-1)! >= edge || rows.length < 2) return false;
+  // The edges of the reflective surface continue into the alleged shelf, at the same two lateral positions.
+  const sideRadius = Math.min(9, Math.max(3, w * .065));
+  if ([mirror[0], mirror[2]].some(x => {
+    const side = seam(0, x - sideRadius, x + sideRadius, referenceY - h * .8, shelf[1] - 2, 12, x);
+    return side === undefined || seam(0, side - 2, side + 2, shelf[1], edge - 1, 12, side) === undefined;
+  })) return false;
+  const step = Math.max(1, Math.floor((to - from) / 70)), offsets = Array.from({ length: Math.floor((to - from) / step) }, (_, i) => from + i * step);
+  const profile = (y: number) => offsets.map(x => luma(raster, x, y));
+  const mean = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length;
+  const variation = (values: number[]) => mean(values.slice(4).map((value, i) => Math.abs(value - values[i])));
+  const prior = profile(referenceY), level = mean(prior), centered = prior.map(value => value - level);
+  const energy = mean(centered.map(value => value ** 2)), backingTexture = variation(profile(outside));
+  if (energy < 16 || backingTexture < Math.max(12, 3 * variation(prior))) return false;
+  // A stripe reflected in glass keeps the lateral profile of the same surface. A separate painted or wood edge breaks it.
+  return rows.every(y => {
+    const current = profile(y), currentLevel = mean(current), strip = current.map(value => value - currentLevel);
+    const residual = mean(strip.map((value, i) => Math.abs(value - centered[i])));
+    return Math.abs(currentLevel - level) <= 22 && residual <= Math.max(3.5, Math.sqrt(energy) * .47) &&
+      variation(current) < backingTexture * .4;
+  });
+}
+
+/** Bind one documented shelf to its photographed board. Remove only a proven reflection alias on the same backing. */
+export function reconcileMeasuredWallShelves(layout: FastPerception, wall: Accessory, view: DimensionedView, frame: Box, raster: Pixels,
+  signed: readonly number[], written: string, seam: Seam) {
+  const shelves = layout.accessories.filter(part => part.kind === 'shelf' && part.parentId === wall.id);
+  if (shelves.length < 2) return;
+  const [widthMm, depthMm, thicknessMm] = signed;
+  const expected = widthMm * width(frame) / view.widthMm, thickness = thicknessMm * height(frame) / view.heightMm;
+  const matching = shelves.filter(part => {
+    const box = pixels(part.bbox, raster);
+    return Math.abs(width(box) - expected) <= expected * .13 && shelfEdges(box, thickness, seam);
+  });
+  if (matching.length !== 1) return;
+  const [shelf] = matching;
+  Object.assign(shelf, { widthMm, depthMm, thicknessMm });
+  const multiple = /(?<![\p{L}\d])(?:[2-9]|[1-9]\d+|дв[ае]|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+(?:(?:настенн|навесн|наружн|отдельн)\p{L}*\s+){0,2}пол(?:ок|к\p{L}*)(?!\p{L})/iu;
+  const underMirror = /(?:полк\p{L}*[^.!?;\n]{0,32}\s+под\s+зеркал|под\s+зеркал\p{L}*[^.!?;\n]{0,24}\s+полк)/iu;
+  if (multiple.test(written) || underMirror.test(written)) return;
+  const mirrors = layout.accessories.filter(part => part.kind === 'mirror' && part.parentId === wall.id).map(part => pixels(part.bbox, raster));
+  if (!mirrors.length) return;
+  const removable = shelves.filter(part => part !== shelf && (part.count ?? 1) === 1 && part.projection !== 'projecting' &&
+    part.projection !== 'inset' && part.widthMm === undefined && part.heightMm === undefined && part.depthMm === undefined &&
+    part.thicknessMm === undefined && !part.pocketId && !part.depthQuote && !part.use &&
+    !layout.accessories.some(other => other.parentId === part.id) &&
+    mirrors.filter(mirror => mirrorEdgeAlias(pixels(part.bbox, raster), mirror, raster, seam)).length === 1);
+  if (removable.length) layout.accessories = layout.accessories.filter(part => !removable.includes(part));
+}
+
 function measuredOpenRuns(view: DimensionedView, frame: Box): WallSite[] {
   const scale = view.widthMm / width(frame), vertical = view.heightMm / height(frame);
   if (!(scale > 0 && vertical > 0 && Math.abs(Math.log(scale / vertical)) < .20)) return [];

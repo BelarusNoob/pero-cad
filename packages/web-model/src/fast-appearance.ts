@@ -16,7 +16,7 @@ import { refineSlatAppearance } from './fast-appearance-slats.js';
 import { refinePhotographicHookRows, refinePhotographicShortHookRows } from './fast-appearance-hooks.js';
 import { authoredFacadeFinishes, preservePhotoFaceFinishes, refineNicheLining } from './fast-appearance-materials.js';
 import { recoverReflectedMirrorDoors } from './fast-appearance-mirrors.js';
-import { recoverMeasuredWallParts } from './fast-measured-wall.js';
+import { reconcileMeasuredWallShelves, recoverMeasuredWallParts } from './fast-measured-wall.js';
 import { registerSeatedCabinet } from './photo-seated-cabinet.js';
 import { dimensionedPhotoClosureSeams } from './fast-appearance-closure-seams.js';
 import { photoSeam as seam } from './photo-raster-edges.js';
@@ -161,10 +161,10 @@ function mountWallAccessories(layout: FastPerception, block: Block, view: Dimens
   }
 }
 
-function shelfSize(notes:readonly SourceNote[]) {
-  const sizes=notes.filter(n=>n.role==='specification').flatMap(n=>n.requirements.flatMap(text=>
+function shelfSize(notes:readonly SourceNote[], brief='') {
+  const sizes=[brief,...notes.filter(n=>n.role==='specification').flatMap(n=>n.requirements)].flatMap(text=>
     [...text.matchAll(/полк\p{L}*[^.\d]{0,30}(\d+(?:[.,]\d+)?)\s*[×xх]\s*(\d+(?:[.,]\d+)?)\s*[×хx]\s*(\d+(?:[.,]\d+)?)\s*мм/giu)]
-      .map(m=>m.slice(1,4).map(v=>Number(v.replace(',','.'))))));
+      .map(m=>m.slice(1,4).map(v=>Number(v.replace(',','.')))));
   return sizes.length && sizes.every(a=>a.every((v,i)=>v===sizes[0][i])) ? sizes[0] : undefined;
 }
 export function refitPull(p:Pixels,face:Box,hint:Box,openAtEdge=false):Box|undefined {
@@ -440,6 +440,8 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
     width:1500,height:1300,fit:'inside',withoutEnlargement:true}).removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true});
   const p:Pixels={data:raster.data,width:raster.info.width,height:raster.info.height};
   const observedShelf=shelfSize(notes);
+  const knownCards=notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal);
+  const signedShelf=views.length?shelfSize(knownCards,brief):undefined;
   const photograph=layout.sources.some(source=>source.image===layout.visualImage&&source.role==='appearance');
   if (photograph && !views.length) for (const block of layout.blocks) resolvePhotographicVerticalRows(block);
   if(photograph)preservePhotoFaceFinishes(layout,p,brief,notes);
@@ -526,7 +528,11 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
         }
       }
     }
-    if(view && wall)mountWallAccessories(layout,block,view,p,bounds,observedShelf);
+    if(view && wall){
+      mountWallAccessories(layout,block,view,p,bounds,observedShelf);
+      if(photograph && signedShelf) reconcileMeasuredWallShelves(layout,wall,view,bounds,p,signedShelf,
+        [brief,...knownCards.flatMap(card=>[...card.requirements,...card.layout])].join('\n'),(...args)=>strongest(p,...args));
+    }
     if(!wall || !observedShelf || layout.accessories.some(a=>a.kind==='shelf' && (a.parentId===block.id || a.parentId===wall.id)))continue;
     const physicalWidth=view?.widthMm??block.dimensions?.widthMm;
     if(!physicalWidth || !blockHeight)continue;
