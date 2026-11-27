@@ -415,7 +415,7 @@ async function groundSupportSilhouette(observation: CompoundPhotoPerception, ras
   const asRaster = ([x, y]: Point): Point => [x * raster.scale[0], y * raster.scale[1]];
   const native = ([x, y]: Point): Point => [x / raster.scale[0], y / raster.scale[1]];
   for (const ground of relations) {
-    if (ground.kind !== 'ground' || (ground.points?.length ?? 0) < 2) continue;
+    if (ground.kind !== 'ground' || !ground.points?.length) continue;
     const node = nodes.find(node => node.id === ground.nodeId), profile = node?.profile;
     const join = relations.find(relation => relation.kind === 'contact' && relation.lowerId === ground.nodeId &&
       nodes.some(node => node.id === relation.upperId && node.kind === 'worktop'));
@@ -440,7 +440,7 @@ async function groundSupportSilhouette(observation: CompoundPhotoPerception, ras
     const footX = feet.map(p => p[0]), footY = feet.map(p => p[1]);
     const floor = Math.max(...footY), height = floor - edge(median(footX));
     const xSeparated = Math.max(...footX) - Math.min(...footX) >= height * .18 && Math.max(...footY) - Math.min(...footY) <= height * .11;
-    const reach = Math.min(Math.max(24, height * .41), raster.width * .11);
+    const reach = Math.min(Math.max(24, height * (feet.length === 1 ? .52 : .41)), raster.width * (feet.length === 1 ? .14 : .11));
     const left = Math.max(0, Math.floor(Math.min(...footX) - reach));
     const right = Math.min(raster.width - 1, Math.ceil(Math.max(...footX) + Math.min(reach, height * .145)));
     const y0 = Math.max(0, Math.floor(Math.min(edge(left), edge(right)) - 6)), y1 = Math.min(raster.height - 1, Math.ceil(floor + 12));
@@ -527,7 +527,7 @@ async function groundSupportSilhouette(observation: CompoundPhotoPerception, ras
       if (winner) traced.push(winner);
     }
     if (traced.length < minimumMarks) continue;
-    if (traced.length === 1 && (feet.length === 1 || displaced) && marked.length > 1) {
+    if (traced.length === 1 && (feet.length === 1 || displaced)) {
       const duplicate = traced[0], contour = chosen;
       const otherToe = contour.filter((point,i) => {
         const before = contour[(i+contour.length-1)%contour.length], after=contour[(i+1)%contour.length];
