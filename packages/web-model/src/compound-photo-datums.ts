@@ -6,6 +6,8 @@ type Point = CompoundPhotoPoint;
 type View = { data: Buffer; width: number; height: number; scale: Point };
 type Stroke = { at: (x: number) => number; slope: number; error: number };
 
+export type WrittenPhotoDatums = { rims: ReadonlySet<string>; uprightSupports: ReadonlySet<string> };
+
 function fit(points: Point[]): Stroke {
   const mx = points.reduce((sum,p) => sum+p[0],0) / points.length;
   const my = points.reduce((sum,p) => sum+p[1],0) / points.length;
@@ -71,9 +73,26 @@ function readWoodRim(raster: View, node: CompoundPhotoNode) {
   return { top: q.map(native) as typeof q, front: strip.map(native) as typeof strip };
 }
 
-/** Register the exposed light-wood panel in a studio image. The lower wood edge supplies a second rim line. */
+function uprightShaft(luma: (x: number,y: number) => number, center: number, base: number, span: number, height: number) {
+  const left=Math.round(center-span*1.2), right=Math.round(center+span*1.2);
+  const profile: Point[]=[];
+  for(let i=0;i<27;i++) {
+    const y=Math.round(base-height*(.16+i*.51/26));
+    const outside=[luma(left-5,y),luma(left-2,y),luma(right+2,y),luma(right+5,y)].sort((a,b)=>a-b);
+    if(outside[1]<237 || outside[3]-outside[0]>12)continue;
+    const stock=Array.from({length:right-left+1},(_,i)=>left+i).filter(x=>luma(x,y)<outside[1]-7);
+    if(stock.length<span*.53 || stock.at(-1)!-stock[0]>span*1.85)continue;
+    const x=(stock[0]+stock.at(-1)!)/2;
+    if(Math.abs(x-center)<span*.33)profile.push([y,x]);
+  }
+  if(profile.length<18 || profile[0][0]-profile.at(-1)![0]<height*.32)return false;
+  const line=fit(profile);
+  return Math.abs(line.slope)<.012 && line.error/profile.length<Math.max(1,span*.038)**2;
+}
+
+/** Register a light-wood rim and any visible straight shafts of the authored supports. */
 export async function refineWrittenWoodPanel(observation: CompoundPhotoPerception, bytes: Buffer, size: FastImageSize,
-  authored: ReadonlySet<string>, authoredSupports: ReadonlySet<string> = new Set()) {
+  authored: ReadonlySet<string>, authoredSupports: ReadonlySet<string> = new Set()): Promise<WrittenPhotoDatums | undefined> {
   const candidates = observation.assembly.nodes.filter(node => node.kind === 'worktop' && node.finish.kind === 'wood' && authored.has(node.id) &&
     node.planes.some(plane => plane.face === 'top'));
   const legs = observation.assembly.nodes.filter(node => node.kind === 'support' && node.cylinder && authoredSupports.has(node.id));
@@ -81,10 +100,12 @@ export async function refineWrittenWoodPanel(observation: CompoundPhotoPerceptio
   const {data,info} = await sharp(bytes,{limitInputPixels:40_000_000}).rotate().resize({width:1280,height:1280,fit:'inside',withoutEnlargement:true})
     .flatten({background:'white'}).toColourspace('srgb').removeAlpha().raw().toBuffer({resolveWithObject:true});
   const raster: View = {data,width:info.width,height:info.height,scale:[info.width/size.width,info.height/size.height]};
+  const rims=new Set<string>(), uprightSupports=new Set<string>();
   for (const node of candidates) {
     const read = readWoodRim(raster,node);
     if (!read) continue;
     node.planes = [{ face:'top',quad:read.top },{ face:'front',quad:read.front }];
+    rims.add(node.id);
   }
   for (const leg of legs) {
     const shape = leg.cylinder!, width = shape.bottomDiameter ?? shape.topDiameter;
@@ -119,7 +140,13 @@ export async function refineWrittenWoodPanel(observation: CompoundPhotoPerceptio
     const ground = (end.y - Math.max(1.5,span*.067))/raster.scale[1], center = controls.sort((a,b)=>a.center-b.center)[Math.floor(controls.length/2)].center;
     shape.bottom = [center/raster.scale[0],ground];
     shape.bottomDiameter = [[(center-end.width/2)/raster.scale[0],ground],[(center+end.width/2)/raster.scale[0],ground]];
+    if (uprightShaft(luma,center,end.y,span,height)) {
+      uprightSupports.add(leg.id);
+      const witness=observation.assembly.relations.find(link=>link.kind==='ground'&&link.nodeId===leg.id);
+      if(witness?.kind==='ground') witness.points=[shape.bottom];
+    }
   }
+  return {rims,uprightSupports};
 }
 
 export type VisibleMetalEnd = { aperture: { center: Point; width: number; height: number }; stockFraction: number; riseFraction: number;
