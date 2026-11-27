@@ -503,7 +503,7 @@ def production_fingerprints(now):
         check(isinstance(pins, list) and 1 <= len(pins) <= 3 and
               all(isinstance(pin, str) and RETENTION_FINGERPRINT.fullmatch(pin) for pin in pins) and
               len(set(pins)) == len(pins), "Invalid production retention fingerprints")
-        return set(pins), modified + PRODUCTION_RETENTION_MAX_AGE
+        return tuple(pins), modified + PRODUCTION_RETENTION_MAX_AGE
     except (OSError, HTTPException, TypeError, ValueError):
         return None
 
@@ -561,8 +561,14 @@ def plan_retention(snapshot, stable_digest, now, release_reader, accepted):
     return expired, referenced
 
 
-def cleanup(apply, expected_revision=None):
+def cleanup(apply, expected_revision=None, *, accepted_revision=None):
     require_trusted_ref()
+    if accepted_revision is not None:
+        if not REVISION.fullmatch(accepted_revision):
+            print("Production acceptance notification has no valid full revision. Retention skipped all deletions.")
+            return None
+        check(expected_revision is None, "Expected revision and production acceptance revision cannot both be supplied")
+        expected_revision = accepted_revision
     if expected_revision is not None:
         check(REVISION.fullmatch(expected_revision), "Invalid release revision for retention")
     stable = resolve(RELEASE, "stable", optional=True)
@@ -582,6 +588,9 @@ def cleanup(apply, expected_revision=None):
         print("Production acceptance window is unavailable or stale. Retention skipped all deletions.")
         return None
     fingerprints, valid_until = window
+    if accepted_revision is not None and retention_fingerprint(stable) != fingerprints[0]:
+        print("The stable release is not the current CT acceptance. Retention skipped all deletions.")
+        return None
     snapshot = {package: versions(package) for package in (RELEASE, WEB, OPENCODE)}
     accepted = {row[1] for row in snapshot[RELEASE] if retention_fingerprint(row[1]) in fingerprints}
     if len(accepted) != len(fingerprints):
@@ -689,7 +698,9 @@ def main():
     push.add_argument("--opencode-inputs", required=True)
     prune = sub.add_parser("cleanup")
     prune.add_argument("--apply", action="store_true")
-    prune.add_argument("--expected-revision")
+    revisions = prune.add_mutually_exclusive_group()
+    revisions.add_argument("--expected-revision")
+    revisions.add_argument("--accepted-revision")
     args = parser.parse_args()
     if args.action == "load":
         load_image(args.archive, args.docker_tag, args.revision, args.opencode_inputs)
@@ -700,8 +711,8 @@ def main():
     elif args.action == "publish":
         publish(args)
     else:
-        stable = cleanup(args.apply, args.expected_revision)
-        if stable is not None or not args.apply and args.expected_revision is None:
+        stable = cleanup(args.apply, args.expected_revision, accepted_revision=args.accepted_revision)
+        if stable is not None or not args.apply and args.expected_revision is None and args.accepted_revision is None:
             cleanup_build_cache(args.apply, stable)
 
 

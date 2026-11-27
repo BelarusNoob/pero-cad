@@ -224,6 +224,30 @@ class RetentionTest(unittest.TestCase):
             window.assert_called_once()
             github.assert_called_once_with(path)
 
+    def test_production_notification_requires_the_current_stable_acceptance(self):
+        stable_pin = registry.retention_fingerprint(digest(4))
+        previous_pin = registry.retention_fingerprint(digest(3))
+        for label, reported, pins, should_read_window, should_audit in (
+            ("current", revision(4), (stable_pin, previous_pin), True, True),
+            ("old acceptance first", revision(4), (previous_pin, stable_pin), True, False),
+            ("stale revision", revision(3), (stable_pin, previous_pin), False, False),
+            ("absent revision", "", (), False, False),
+            ("malformed revision", revision(4) + "\n", (), False, False),
+        ):
+            with self.subTest(label=label), patch.object(registry, "require_trusted_ref"), \
+                 patch.object(registry, "resolve", return_value=digest(4)), \
+                 patch.object(registry, "read_release", return_value=self.payload(digest(4))), \
+                 patch.object(registry, "production_fingerprints", return_value=(pins, self.now)) as window, \
+                 patch.object(registry, "versions", side_effect=self.inventory().__getitem__), \
+                 patch.object(registry, "plan_retention", return_value=(
+                     {RELEASE: [], WEB: [], OPENCODE: []}, {WEB: set(), OPENCODE: set()},
+                 )) as audit, patch.object(registry, "github") as github, \
+                 patch.object(registry, "annotate_summary"), patch("builtins.print"):
+                self.assertEqual(registry.cleanup(True, accepted_revision=reported), digest(4) if should_audit else None)
+                self.assertEqual(window.call_count, int(should_read_window))
+                self.assertEqual(audit.call_count, int(should_audit))
+                github.assert_not_called()
+
 
 class ProductionPointerTest(unittest.TestCase):
     def setUp(self):
@@ -259,7 +283,7 @@ class ProductionPointerTest(unittest.TestCase):
 
     def test_reads_one_credential_free_window_with_bounded_lifetime(self):
         value = {"version": 1, "fingerprints": self.pins}
-        self.assertEqual(self.read(value, self.now), (set(self.pins), self.now + timedelta(minutes=15)))
+        self.assertEqual(self.read(value, self.now), (tuple(self.pins), self.now + timedelta(minutes=15)))
 
     def test_missing_expired_or_untrustworthy_windows_fail_closed(self):
         value = {"version": 1, "fingerprints": self.pins}

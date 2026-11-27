@@ -20,7 +20,19 @@ The OpenCode image is keyed by a hash of its Dockerfile, pinned base image, igno
 - The payload includes `schemaVersion: 1`, `revision`, `platform: "linux/amd64"`, `web`, `opencode` and `opencodeInputs`. The two image references include their package names and full `@sha256:…` digests. `opencodeInputs` is a SHA-256 hash.
 - The publisher verifies that both digest references are readable before moving the pointer. The previous stable artifact receives a `promoted-<revision>` archive tag so that staging artifacts from interrupted runs do not count toward the retained release history.
 
-Retention runs after a successful main release workflow and weekly. Automatic cleanup after a release requires the completed revision's immutable manifest to match the live `stable` digest. The same concurrency group serializes cleanup with publishing, and the audit checks the current pointer and the package version IDs before deletion.
+Retention runs after a successful main release workflow, after a production acceptance notification, and weekly. Automatic cleanup after a release requires the completed revision's immutable manifest to match the live `stable` digest. The same concurrency group serializes cleanup with publishing, and the audit checks the current pointer and the package version IDs before deletion.
+
+After successful public acceptance on CT, a release operator can notify the private repository from a workstation with `Contents: write`. Use the complete revision from the accepted CT report and the workstation token in `GH_TOKEN`.
+
+```powershell
+$revision = '<full revision from the accepted CT report>'
+$body = @{ event_type = 'cad-production-accepted'; client_payload = @{ revision = $revision } } | ConvertTo-Json -Compress
+Invoke-RestMethod -Method Post -Uri 'https://api.github.com/repos/BelarusNoob/pero-cad/dispatches' `
+  -Headers @{ Authorization = "Bearer $env:GH_TOKEN"; Accept = 'application/vnd.github+json' } `
+  -ContentType 'application/json' -Body $body
+```
+
+The existing workflow runs on `main` as the default branch. It applies retention only if the revision matches `stable` and the first fingerprint in the fresh CT snapshot. Malformed or stale notifications skip deletion. The request sends the revision alone and the production server keeps read-only registry access. Weekly retention also runs independently.
 
 The audit keeps the in-flight `stable` release and the three most recent distinct releases accepted by the production watcher, plus all images they reference and versions with manual hold tags. Superseded promotions outside that set and their exclusive images are eligible for cleanup. Unpromoted candidates and their dependencies have a seven-day grace period. The audit also keeps the active BuildKit cache and gives untagged cache revisions seven days.
 
