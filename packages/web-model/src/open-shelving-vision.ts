@@ -67,8 +67,9 @@ export function needsOpenShelfReading(layout:FastPerception) {
     block.faces.some(f=>(f.count??1)>1) && !layout.accessories.some(a=>['seat','slats','hooks','mirror','light'].includes(a.kind));
 }
 
-/** Optical coordinates refer to the uploaded frame, including its actual pixel dimensions. */
-export function normalizedShelfQuad(value:unknown,size:{width:number;height:number},space?:unknown):PhotoQuad|undefined {
+type ImageSize = {width:number;height:number};
+
+function shelfPoints(value:unknown,size:ImageSize,space?:unknown):PhotoQuad|undefined {
   const point=z.tuple([z.number().finite().nonnegative(),z.number().finite().nonnegative()]);
   const unpacked=unwrap(value);
   const object=unpacked&&typeof unpacked==='object'&&!Array.isArray(unpacked)?unpacked as Record<string,unknown>:undefined;
@@ -80,27 +81,86 @@ export function normalizedShelfQuad(value:unknown,size:{width:number;height:numb
   const pixels=space==='pixels'||space==='native'||space==='px'||
     (space!=='normalized'&&quad.data.some(p=>p.some(n=>n>1000)));
   const normalized=quad.data.map(([x,y]):[number,number]=>pixels?[1000*x/size.width,1000*y/size.height]:[x,y]) as PhotoQuad;
+  if(normalized.every(p=>p.every(n=>n<=1000)))return normalized;
+}
+
+function orderedShelfQuad(normalized:PhotoQuad):PhotoQuad|undefined {
   const [a,b,c,d]=normalized;
-  if(normalized.some(p=>p.some(n=>n>1000))||!isPhotoQuad(normalized)||
-    b[0]<=a[0]||c[0]<=d[0]||d[1]<=a[1]||c[1]<=b[1]||
+  if(!isPhotoQuad(normalized)||b[0]<=a[0]||c[0]<=d[0]||d[1]<=a[1]||c[1]<=b[1]||
     (b[0]+c[0]-a[0]-d[0])*.5<90||(c[1]+d[1]-a[1]-b[1])*.5<65)return;
   return normalized;
+}
+
+/** Optical coordinates refer to the uploaded frame, including its actual pixel dimensions. */
+export function normalizedShelfQuad(value:unknown,size:ImageSize,space?:unknown):PhotoQuad|undefined {
+  const points=shelfPoints(value,size,space);
+  return points&&orderedShelfQuad(points);
 }
 
 type RecordValue = Record<string,unknown>;
 const objectRecord = (value:unknown):RecordValue|undefined =>
   value&&typeof value==='object'&&!Array.isArray(value)?value as RecordValue:undefined;
 
-export function locateShelfFront(raw:RecordValue,size:{width:number;height:number}) {
-  const enclosing=[raw,...['front','frontFace','front_face','body','carcass','unit','overview','frame','product']
+function shelfFrameRecords(raw:RecordValue) {
+  return [raw,...['front','frontFace','front_face','body','carcass','unit','overview','frame','product']
     .flatMap(field=>{const child=objectRecord(raw[field]);return child?[child]:[];})];
-  for(const section of enclosing){
+}
+
+export function locateShelfFront(raw:RecordValue,size:ImageSize) {
+  for(const section of shelfFrameRecords(raw)){
     const space=section.coordinateSpace??section.units??raw.coordinateSpace??raw.units;
     for(const candidate of [section.frontQuad,section.front_quad,section.quad]){
       const normalized=normalizedShelfQuad(candidate,size,space);
       if(normalized)return normalized;
     }
   }
+}
+
+const rectangle=z.tuple([z.number(),z.number(),z.number(),z.number()]);
+const explicitSpace=(space:unknown)=>typeof space==='string'&&['pixels','native','px','normalized'].includes(space);
+
+/** Partial observations locate the item only. A repaired frame must pass the complete optical check before it can drive CAD. */
+export function recoverShelfFront(raw:RecordValue,size:ImageSize,image:number) {
+  if((raw.kind??raw.type)!=='open')return;
+  const frames=shelfFrameRecords(raw);
+  if(frames.some(section=>section.kind==='mixed'||section.clipped===true||section.cropped===true||
+    [section.framing,section.status].some(value=>typeof value==='string'&&/crop|partial|obscur|unclear|unknown|unresolved/iu.test(value))||
+    [section.image,section.visualImage].some(source=>source!==undefined&&source!==image)))return;
+  const found:{quad:PhotoQuad;kind:'corners'|'box'}[]=[];
+  for(const section of frames){
+    const space=section.coordinateSpace??section.units??raw.coordinateSpace??raw.units;
+    if(space!==undefined&&!explicitSpace(space))return;
+    for(const rawCorners of [section.frontQuad,section.front_quad,section.quad]){
+      const value=unwrap(rawCorners);
+      // Named corner claims carry their own orientation. Do not silently reorder them.
+      if(objectRecord(value))return;
+      if(!Array.isArray(value))continue;
+      if(value.some(point=>{const record=objectRecord(point);return record&&['corner','label','name','position'].some(key=>key in record);}))return;
+      const points=shelfPoints(value,size,space);
+      if(!points||(!explicitSpace(space)&&!value.flatMap(p=>Array.isArray(p)?p:[]).some(n=>typeof n==='number'&&n>1000)))continue;
+      const [a,b,c,d]=[...points].sort((a,b)=>a[1]-b[1]);
+      if(c[1]-b[1]<.30*(d[1]-a[1]))return;
+      const [tl,tr]=a[0]<=b[0]?[a,b]:[b,a], [bl,br]=c[0]<=d[0]?[c,d]:[d,c];
+      const quad=orderedShelfQuad([tl,tr,br,bl]);
+      if(!quad)return;
+      found.push({quad,kind:'corners'});
+    }
+    for(const rawBox of [section.bbox,section.bounds,section.frontQuad,section.front_quad,section.quad]){
+      const value=unwrap(rawBox), labelled=objectRecord(value);
+      const parsed=rectangle.safeParse(labelled?[labelled.left,labelled.top,labelled.right,labelled.bottom]:value);
+      if(!parsed.success||!explicitSpace(space)&&!parsed.data.some(n=>n>1000))continue;
+      const [l,t,r,b]=parsed.data;
+      const quad=normalizedShelfQuad([[l,t],[r,t],[r,b],[l,b]],size,space);
+      if(!quad)return;
+      found.push({quad,kind:'box'});
+    }
+  }
+  const winner=found.find(candidate=>candidate.kind==='corners')??found[0];
+  if(!winner||winner.quad.some(point=>point.some(value=>value<5||value>995)))return;
+  const envelope=boundsOfQuad(winner.quad);
+  if(found.some(other=>boundsOfQuad(other.quad).some((v,i)=>Math.abs(v-envelope[i])>1)||
+    other.kind==='corners'&&other.quad.some((point,i)=>point.some((v,axis)=>Math.abs(v-winner.quad[i][axis])>1))))return;
+  return winner.quad;
 }
 
 export async function readOpenShelfStructure(input:WebTurnInput,layout:FastPerception,ctx:StepContext,
@@ -163,6 +223,10 @@ export async function designNamedOpenShelf(input:WebTurnInput,sources:FastSource
   const candidates=input.images.map((_,i)=>i).filter(i=>sources.roles[i]!=='specification'&&sources.roles[i]!=='detail');
   if(candidates.length!==1)return;
   const i=candidates[0],pic=input.images[i],size=sources.sizes[i];
+  const documented=sources.notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal)
+    .flatMap(note=>[...note.requirements,...note.layout].filter(line=>authoredTopology.test(line)));
+  const detailInput=documented.length?{...input,text:[input.text,...documented].join('\n')}:input;
+  const canMeasure=!authoredTopology.test(detailInput.text);
   const readOverview=(m:ProviderMessage)=>{
     try {
       const raw=objectRecord(unwrap(parseProviderJson(m.content)));
@@ -173,7 +237,8 @@ export async function designNamedOpenShelf(input:WebTurnInput,sources:FastSource
       const back=raw.back??objectRecord(raw.body)?.back??objectRecord(raw.unit)?.backPanel;
       const backing:'panel'|'through'|'unclear'=back==='panel'||back==='through'?back:'unclear';
       const rows=compactSchema.safeParse(raw);
-      return {kind,quad,backing,rows:rows.success?rows.data:undefined};
+      const partial=kind==='open'&&!quad&&canMeasure&&rows.success ? recoverShelfFront(raw,size,i+1) : undefined;
+      return {kind,quad:quad??partial,partial:!!partial,backing,rows:rows.success?rows.data:undefined};
     }catch{return;}
   };
   ctx.report?.({stage:'reference',title:'Определяю лицевую плоскость стеллажа и тип его секций'});
@@ -190,21 +255,6 @@ export async function designNamedOpenShelf(input:WebTurnInput,sources:FastSource
       const observed=readOverview(m);
       return !!observed&&(observed.kind!=='open'||!!observed.quad);
     }}},'reference','split');
-  let msg:ProviderMessage;
-  try{msg=await locate(false);}catch(error){
-    if(!isProviderError(error)||error.code!=='MODEL_INVALID')throw error;
-    try{msg=await locate(true);}catch(retry){
-      if(!isProviderError(retry)||retry.code!=='MODEL_INVALID')throw retry;
-      return;
-    }
-  }
-  const overview=readOverview(msg);
-  if(overview?.kind!=='open'||!overview.quad)return;
-  const q=overview.quad;
-  const bbox=boundsOfQuad(q);
-  const initial:FastPerception={visualImage:i+1,sources:input.images.map((_,k)=>({image:k+1,role:k===i?'appearance':'specification'})),
-    blocks:[{id:'shelving',kind:'cabinet',name:'Стеллаж',bbox,dimensions:{widthMm:width,heightMm:height,depthMm:depth},faces:[{kind:'open',bbox}]}],
-    accessories:[]};
   const build=(layout:FastPerception):WebTurnResult=>{
     const caseworkSource={layout,brief:input.text,requestText:input.text,notes:sources.notes,views:sources.views,depthDatum:'closed-panels' as const};
     const built=compileFastCasework(caseworkSource);
@@ -212,20 +262,31 @@ export async function designNamedOpenShelf(input:WebTurnInput,sources:FastSource
     return {kind:'propose',execution:'fast-casework',spec:built.spec,caseworkSource,
       text:'Стеллаж '+[width,height,depth].join(' × ')+' мм. Ячеек в рядах сверху вниз — '+counts.join(', ')+'.'};
   };
-  const documented=sources.notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal)
-    .flatMap(note=>[...note.requirements,...note.layout].filter(line=>authoredTopology.test(line)));
-  const detailInput=documented.length?{...input,text:[input.text,...documented].join('\n')}:input;
-  if(overview.rows&&!authoredTopology.test(detailInput.text)){
-    const {cells,tone}=overview.rows;
-    // These evenly indexed placeholders encode only the requested count. The measured mode never uses their coordinates.
-    const hint:OpenShelving={rows:cells.map((count,row)=>({bottom:(row+1)/cells.length,
-      dividers:Array.from({length:count-1},(_,i)=>(i+1)/count)})),sideFraction:0,endFraction:0,verticalFraction:0,
-      shelfFraction:0,baseFraction:0,tone,back:overview.backing!=='through',backObserved:overview.backing!=='unclear'};
-    const measured=await refineOpenShelfPhoto(Buffer.from(pic.data,'base64'),q,hint,{requireComplete:true,recoverDividerCounts:true}).catch(()=>undefined);
-    if(measured){
-      try{return build(layoutWithShelfGrid(initial,measured.grid,boundsOfQuad(measured.quad)));}
-      catch(error){if(!(error instanceof z.ZodError)&&!(isProviderError(error)&&error.code==='MODEL_INVALID'))throw error;}
+  for(const repair of [false,true]){
+    let msg:ProviderMessage;
+    try{msg=await locate(repair);}catch(error){
+      if(!isProviderError(error)||error.code!=='MODEL_INVALID')throw error;
+      continue;
     }
+    const overview=readOverview(msg);
+    if(overview?.kind!=='open'||!overview.quad)return;
+    const q=overview.quad, bbox=boundsOfQuad(q);
+    const initial:FastPerception={visualImage:i+1,sources:input.images.map((_,k)=>({image:k+1,role:k===i?'appearance':'specification'})),
+      blocks:[{id:'shelving',kind:'cabinet',name:'Стеллаж',bbox,dimensions:{widthMm:width,heightMm:height,depthMm:depth},faces:[{kind:'open',bbox}]}],
+      accessories:[]};
+    if(overview.rows&&canMeasure){
+      const {cells,tone}=overview.rows;
+      // These evenly indexed placeholders encode only the requested count. The measured mode never uses their coordinates.
+      const hint:OpenShelving={rows:cells.map((count,row)=>({bottom:(row+1)/cells.length,
+        dividers:Array.from({length:count-1},(_,i)=>(i+1)/count)})),sideFraction:0,endFraction:0,verticalFraction:0,
+        shelfFraction:0,baseFraction:0,tone,back:overview.backing!=='through',backObserved:overview.backing!=='unclear'};
+      const measured=await refineOpenShelfPhoto(Buffer.from(pic.data,'base64'),q,hint,{requireComplete:true,recoverDividerCounts:true}).catch(()=>undefined);
+      if(measured){
+        try{return build(layoutWithShelfGrid(initial,measured.grid,boundsOfQuad(measured.quad)));}
+        catch(error){if(!(error instanceof z.ZodError)&&!(isProviderError(error)&&error.code==='MODEL_INVALID'))throw error;}
+      }
+    }
+    if(overview.partial)continue;
+    return build(await readOpenShelfStructure(detailInput,initial,ctx,q.map(([x,y])=>[x*size.width/1000,y*size.height/1000]),size,overview.backing));
   }
-  return build(await readOpenShelfStructure(detailInput,initial,ctx,q.map(([x,y])=>[x*size.width/1000,y*size.height/1000]),size,overview.backing));
 }

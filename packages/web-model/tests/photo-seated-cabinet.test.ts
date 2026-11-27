@@ -5,6 +5,7 @@ import { refineFacadeLayout } from '../src/fast-appearance.js';
 import { compileFastCasework } from '../src/fast-casework.js';
 import { reconcilePhotoCaseworkLayout, underSeatDrawerAssumptions } from '../src/fast-casework-observation.js';
 import { fastPerceptionSchema } from '../src/fast-perception.js';
+import { measuredDoorJoint } from '../src/photo-seated-cabinet.js';
 import { compileScene } from '../src/scene.js';
 
 const imageSize = { width: 620, height: 760 };
@@ -57,6 +58,37 @@ describe('Наблюдаемая передняя плоскость шкафа 
     expect(proposed!.valueMm).toBeGreaterThan(1830);
     const authored = prepareCaseworkDimensions(layout, 'Размер 1760 × 2400 × 520 мм.', sources);
     expect(authored.groups[0].dimensions.find(row => row.id === 'width')).toMatchObject({ valueMm: 1760, source: 'user' });
+  });
+
+  it('сохраняет общий шов и границы двух створок после независимого измерения тёмной полосы',async()=>{
+    const registered=await refineFacadeLayout(labels(),await drawing(),[],[]);
+    const [body]=registered.blocks, [left,right]=body.faces.filter(face=>face.kind==='door');
+    expect(body.photoFrontAspect).toBeDefined();
+    expect(left.bbox[2]).toBe(right.bbox[0]);
+    expect(Math.abs(left.bbox[2]*imageSize.width/1000-218.5)).toBeLessThan(.4);
+    for(const leaf of [left,right])expect([leaf.bbox[1],leaf.bbox[3]]).toEqual([body.bbox[1],body.bbox[3]]);
+  });
+
+  it('уточняет наружный край только при совпадении трёх полос и видимой смене поверхности',()=>{
+    const width=80,height=150;
+    const raster=(kind:'joint'|'shadow'|'solid'|'sloped')=>{
+      const data=Buffer.alloc(width*height*3);
+      for(let y=0;y<height;y++){
+        const edge=kind==='sloped'?(y<55?34:y<96?37:40):37;
+        for(let x=0;x<width;x++){
+          const shade=kind!=='solid'&&x===edge?72:kind==='shadow'||x>=edge?148:213;
+          const offset=(y*width+x)*3;
+          data.fill(shade,offset,offset+3);
+        }
+      }
+      return {data,width,height};
+    };
+    const halfDepth=36.5+(213-(148+72)/2)/(213-72);
+    expect(measuredDoorJoint(raster('joint'),35,12,137,'left')).toBeCloseTo(halfDepth,4);
+    expect(measuredDoorJoint(raster('joint'),38,12,137,'left')).toBeCloseTo(halfDepth,4);
+    expect(measuredDoorJoint(raster('shadow'),35,12,137)).toBeCloseTo(37.5,4);
+    for(const kind of ['shadow','solid','sloped'] as const)
+      expect(measuredDoorJoint(raster(kind),35,12,137,'left'),kind).toBe(35);
   });
 
   it('отделяет потолочную отметку от измеренной спинки, сохраняя её круглый светильник, ленту и крючки', async () => {

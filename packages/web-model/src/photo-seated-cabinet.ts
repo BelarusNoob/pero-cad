@@ -22,6 +22,52 @@ const separateFront = /фальшпанел|(?:отдельн|закрыт|гл�
 const mountedBoard = /монтажн\p{L}*\s+(?:доск|планк)|(?:отдельн|накладн)\p{L}*\s+(?:доск|планк|вешалк)|(?:mounting|separate) (?:board|rail)/iu;
 const roundLightSpecified = /(?:кругл|точечн|потолочн)\p{L}*\s+(?:встроенн\p{L}*\s+)?(?:светильник|ламп)\p{L}*|\b(?:downlight|spotlight)s?\b/iu;
 
+/** Locate a dark joint, or its outward edge when registering an exterior datum. */
+export function measuredDoorJoint(image:Pixels,hint:number,top:number,bottom:number,edge:'centre'|'left'|'right'='centre') {
+  const center=Math.round(hint), radius=5;
+  if(center<radius||center+radius>=image.width||top<0||bottom>=image.height||bottom-top<45)return hint;
+  const first=center-radius, band=(bottom-top)/3;
+  const votes:Array<number|undefined>=[];
+  let polarity=0;
+  for(let part=0;part<3;part++){
+    const from=Math.ceil(top+part*band), to=Math.floor(top+(part+1)*band), stride=Math.max(1,Math.floor((to-from)/48));
+    const profile=Array.from({length:2*radius+1},(_,x)=>{
+      const light:number[]=[];
+      for(let y=from;y<=to;y+=stride){
+        const at=(y*image.width+first+x)*3;
+        light.push(.26*image.data[at]+.58*image.data[at+1]+.16*image.data[at+2]);
+      }
+      return light.sort((a,b)=>a-b)[Math.floor(light.length/2)];
+    });
+    const leftSurface=(profile[0]+profile[1])/2,rightSurface=(profile.at(-1)!+profile.at(-2)!)/2;
+    const change=rightSurface-leftSurface;
+    if(edge!=='centre'){
+      // A narrow shadow on the same facing does not establish an exterior edge.
+      if(Math.abs(change)<20||polarity&&polarity!==Math.sign(change))return hint;
+      polarity=Math.sign(change);
+    }
+    const surrounding=Math.min(leftSurface,rightSurface);
+    const differences=profile.map(value=>surrounding-value), peak=Math.max(...differences);
+    const gap=differences.flatMap((depth,x)=>depth>=Math.max(13,peak*.25)?[{x,depth}]:[]);
+    const left=gap[0]?.x,right=gap.at(-1)?.x;
+    if(peak<20||left===undefined||right===undefined||left<=1||right>=2*radius-1||gap.length>4||right-left!==gap.length-1){
+      votes.push(undefined);continue;
+    }
+    if(edge==='centre'){
+      votes.push(first+.5+gap.reduce((sum,{x,depth})=>sum+x*depth,0)/gap.reduce((sum,{depth})=>sum+depth,0));
+    }else{
+      const half=peak/2, core=gap.filter(({depth})=>depth>=half);
+      const pivot=edge==='left'?core[0]:core.at(-1)!;
+      const outside=edge==='left'?pivot.x-1:pivot.x+1;
+      const fraction=(half-differences[outside])/(pivot.depth-differences[outside]);
+      votes.push(first+outside+.5+(edge==='left'?fraction:-fraction));
+    }
+  }
+  const proven=votes.filter((vote):vote is number=>vote!==undefined);
+  return proven.length===votes.length&&Math.max(...proven)-Math.min(...proven)<=.9 ?
+    proven.reduce((sum,value)=>sum+value,0)/proven.length : hint;
+}
+
 function panelEdge(image: Pixels, contrast: Contrast, axis: 0 | 1, low: number, high: number, cross: [number, number],
   own: number, interior: -1 | 1) {
   const limits = [image.width, image.height];
@@ -308,9 +354,10 @@ function registerSeatedFrame(layout: FastPerception, size: Pixels, measure: Boun
   const atImageEdge = right ? outer<=5 : outer>=size.width-5;
   // The annotated flank may be clipped to the canvas even when the actual
   // painted front begins further in. Locate where its top actually terminates.
-  const side = atImageEdge && jamb!==undefined ?
+  const sideHint = atImageEdge && jamb!==undefined ?
     doorSideInFrame(size,outer,right?1:-1,closed,[upper,lower],w,h,measure,contrast) :
     at(0, outer, Math.max(10, w * .04), upper, lower, 16);
+  const side=sideHint===undefined?undefined:measuredDoorJoint(size,sideHint,upper,lower,right?'left':'right');
   if (jamb === undefined || side === undefined || Math.abs(jamb - side) < w * .44) return;
   const innerBench = Math.min(jamb, far), outerBench = Math.max(jamb, far);
   const measureSeat = (hint:Box) => photographicSeatEdges(size,hint,innerBench + (outerBench - innerBench) * .16,
@@ -345,7 +392,7 @@ function registerSeatedFrame(layout: FastPerception, size: Pixels, measure: Boun
     Array.from({ length: count - 1 }, (_, index) => a + (index + 1) * step);
   const seams = seamHints.map(hint => at(0, hint, step * .25, upper, lower, 10));
   if (seams.some(seam => seam === undefined)) return;
-  const faceLimits = [a, ...seams.filter(seam => seam !== undefined), b];
+  const faceLimits = [a, ...seams.filter((seam):seam is number=>seam!==undefined).map(seam=>measuredDoorJoint(size,seam,upper,lower)), b];
   if (faceLimits.some((x, i) => i > 0 && x - faceLimits[i - 1] < step * .45)) return;
   if (pair.length > 1 && pair.some((face, i) => {
     const mark = relative(face.bbox, true);

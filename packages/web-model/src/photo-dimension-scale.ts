@@ -1,4 +1,4 @@
-import type { DimensionGroup, DimensionValue } from './dimension-review-types.js';
+import { visiblePhotoWidthBasis, type DimensionGroup, type DimensionValue } from './dimension-review-types.js';
 import { explicitEnvelope, type Envelope } from './dimensions.js';
 import { approximateDimension } from './dimension-certainty.js';
 import { mentionsPhotoReference, namedReferenceDimensions, quotedLengthMm, requestedProductDimensions, withoutReferenceMeasurements } from './reference-measurements.js';
@@ -202,9 +202,8 @@ function useFrontProportion(proposed:Map<Axis,DimensionValue>,front:ReturnType<t
     if(!ref||!['user','measured'].includes(ref.source)||previous&&['user','measured'].includes(previous.source))return;
     const mm=Math.ceil(ref.valueMm*front.ratio/5)*5;
     if(valid(mm)&&(!previous||previous.valueMm<mm-5))proposed.set('width',{id:'width',label:labels.width,valueMm:mm,source:'estimated',
-      basis:'По высоте '+ref.valueMm+' мм и видимому участку фасада на фото №'+front.image+
-        '. Боковой край обрезан. Для эскиза предложена ширина показанной части, за границей кадра изделие может продолжаться.',
-      scale:{anchorId:ref.id,factor:mm/ref.valueMm}});
+      basis:visiblePhotoWidthBasis(ref.valueMm,front.image),
+      scale:{anchorId:ref.id,factor:mm/ref.valueMm,optical:{scope:'visible-width',sourceImage:front.image}}});
     return;
   }
   for(const axis of ['width','height'] as const){

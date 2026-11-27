@@ -1,9 +1,13 @@
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
+import { reviewedCaseworkInput } from '../src/dimension-casework.js';
+import { applyDimensionCorrections } from '../src/dimension-review-edits.js';
+import { visiblePhotoWidthBasis, type DimensionReviewDraft } from '../src/dimension-review-types.js';
 import { readGlbTriangles } from '../src/glb-artifact.js';
 import { makeGlb } from '../src/glb.js';
 import { photoCreaselines } from '../src/photo-creaselines.js';
+import { reviewBuiltArtifact } from '../src/review-built-artifact.js';
 import { compileScene } from '../src/scene.js';
 import { webSpecSchema, type Vec2, type Vec3 } from '../src/spec.js';
 import { verifyArtifactReference } from '../src/verify-artifact-reference.js';
@@ -138,6 +142,61 @@ describe('Проверка изображения с зафиксированн�
     expect(await verifyArtifactReference({ ...input, scene: wrong, glb: makeGlb(wrong) })).toMatchObject({ kind: 'compared', pass: false });
     expect(await verifyArtifactReference({ ...input, caseworkSource: { ...caseworkSource, brief: 'Сделай по фото' } }))
       .toEqual({ kind: 'insufficient-evidence', review: 'furniture_compare_geometry' });
+  });
+
+  it.each(['left','right','full'] as const)('сверяет видимый корпус только по высоте из задания (%s)', async framing => {
+    const canvasWidth=640, canvasHeight=720, bodyWidth=410, bodyHeight=550, top=80, bottom=top+bodyHeight;
+    const left=framing==='left'?0:framing==='right'?canvasWidth-bodyWidth:70, right=left+bodyWidth;
+    const patch=(x:number,y:number,w:number,h:number,fill:string)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${fill}"/>`;
+    const picture=Buffer.from(`<svg width="${canvasWidth}" height="${canvasHeight}">${patch(0,0,canvasWidth,canvasHeight,'#ddd4c8')}`+
+      patch(left,top,bodyWidth,bodyHeight,'#95734e')+patch(left+120,top,2,bodyHeight,'#372d24')+patch(left+258,top,2,bodyHeight,'#372d24')+
+      patch(left,254,bodyWidth,2,'#372d24')+patch(left,474,bodyWidth,2,'#372d24')+'</svg>');
+    const bytes=await sharp(picture).png().toBuffer(), brief='Высота шкафа 550 мм, остальные размеры оцени по фото.';
+    const shape=(w:number,h=bodyHeight) => webSpecSchema.parse({version:1,name:'Корпус',modules:[{id:'body',name:'Шкаф',width:w,height:h,depth:300,doors:1}],panels:[]});
+    const bbox=[left*1000/canvasWidth,top*1000/canvasHeight,right*1000/canvasWidth,bottom*1000/canvasHeight]
+      .map(Math.round) as [number,number,number,number];
+    const approved:DimensionReviewDraft={groups:[{id:'product',label:'Шкаф',dimensions:[
+      {id:'height',label:'Высота',valueMm:bodyHeight,source:'user',basis:'По заданию'},
+      {id:'width',label:'Ширина',valueMm:bodyWidth,source:'estimated',basis:'Оценка фасада',scale:{anchorId:'height',factor:bodyWidth/bodyHeight,
+        ...(framing!=='full'&&{optical:{scope:'visible-width',sourceImage:1}})}},
+    ]}],snapshot:{kind:'casework',brief,views:[],notes:[],bindings:[],imageSizes:[{width:canvasWidth,height:canvasHeight}],
+      layout:{visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{id:'body',kind:'cabinet',bbox,faces:[{kind:'door',bbox}]}]},
+      perception:{kind:'cabinet',subject:'Шкаф',sources:[{image:1,role:'appearance'}],
+        overview:{image:1,pose:'front',framing:framing==='full'?'full':'side-cropped',quad:[[left,top],[right,top],[right,bottom],[left,bottom]]}}}};
+    const source=reviewedCaseworkInput(approved), images=new Map([[1,bytes]]);
+    const check=async (spec:WebSpec,card=approved)=>{
+      const scene=compileScene(spec);
+      return verifyArtifactReference({spec,scene,glb:makeGlb(scene),caseworkSource:source,images,approvedDraft:card});
+    };
+    const spec=shape(bodyWidth), scene=compileScene(spec);
+    expect(await check(spec)).toMatchObject({kind:'compared',method:'visible-front-frame',pass:true});
+    expect(await check(shape(bodyWidth-32))).toMatchObject({kind:'compared',pass:false});
+    expect(await check(shape(bodyWidth+32))).toMatchObject({kind:'compared',pass:framing==='right'});
+    expect(await check(shape(bodyWidth,bodyHeight+36))).toMatchObject({kind:'compared',pass:false});
+    if(framing==='left'){
+      const legacy=structuredClone(approved), row=legacy.groups[0].dimensions[1];
+      delete row.scale!.optical;
+      expect(await check(spec,legacy)).toMatchObject({kind:'insufficient-evidence'});
+      row.basis=visiblePhotoWidthBasis(bodyHeight,1);
+      expect(await check(spec,legacy)).toMatchObject({kind:'compared',pass:true});
+      row.valueMm+=30;
+      expect(await check(spec,legacy)).toMatchObject({kind:'insufficient-evidence'});
+      const otherImage=structuredClone(approved);
+      otherImage.groups[0].dimensions[1].scale!.optical!.sourceImage=2;
+      expect(await check(spec,otherImage)).toMatchObject({kind:'insufficient-evidence'});
+      const rescaled=applyDimensionCorrections(approved.groups,[{id:'height',valueMm:660,source:'user',basis:'Поправка'}]);
+      expect(await check(shape(492,660),{...approved,groups:rescaled})).toMatchObject({kind:'compared',pass:true});
+      const signedWidth=applyDimensionCorrections(approved.groups,[{id:'width',valueMm:500,source:'user',basis:'Полный размер'}]);
+      expect(await check(shape(500),{...approved,groups:signedWidth})).toMatchObject({kind:'insufficient-evidence'});
+    }
+    const unconfirmed=structuredClone(approved);
+    delete unconfirmed.groups[0].dimensions[1].scale;
+    if(framing!=='full')expect(await check(spec,unconfirmed)).toMatchObject({kind:'insufficient-evidence'});
+    unconfirmed.groups[0].dimensions[0].source='assumed';
+    expect(await check(spec,unconfirmed)).toMatchObject({kind:'insufficient-evidence'});
+    const review=await reviewBuiltArtifact({text:brief,current:null,history:[],images:[]},{kind:'propose',spec,text:'Шкаф',caseworkSource:source},
+      scene,makeGlb(scene),{approved:true,alreadyReviewed:false,sourcePixels:images,approvedDraft:approved});
+    expect(review.review).toMatchObject({method:'pixel-projection',scope:'visible-outline',image:1});
   });
 
   it('проверяет два размерных вида по отдельным деталям и оставляет открытой неоднозначную привязку', async () => {

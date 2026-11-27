@@ -1,5 +1,5 @@
 import sharp from 'sharp';
-import type { PhotoDimensionPerception, PhotoQuad } from './photo-dimension-perception.js';
+import type { PhotoDimensionPerception, PhotoQuad, PhotoView } from './photo-dimension-perception.js';
 
 type Box=[number,number,number,number];
 type Axis=0|1;
@@ -20,7 +20,7 @@ function reader(p:Raster,axis:Axis){
 
 /** A cabinet perimeter crosses the face and terminates joints running towards it.
  * This rejects a neighbouring floor seam and a groove continuing across the candidate. */
-function perimeter(p:Raster,frame:Box,side:number,separateJoints=false):number|undefined{
+function perimeter(p:Raster,frame:Box,side:number,separateJoints=false,interiorJoints=false):number|undefined{
   const axis=axisOf(side), cross:Axis=axis===0?1:0, direction=side<2?1:-1;
   const dimension=axis===0?p.width:p.height, across=cross===0?p.width:p.height;
   const at=frame[side], length=span(frame,axis), coverage=span(frame,cross), light=reader(p,axis);
@@ -53,12 +53,16 @@ function perimeter(p:Raster,frame:Box,side:number,separateJoints=false):number|u
     // When checking an inconsistent quadrilateral, require joints to end
     // close to the candidate rim. Distant inside samples would also match a
     // moulding immediately beyond the real side. The roof can have a thin rim.
-    const offsets=separateJoints?(axis===0?[2,4,7]:[4,8,12]):[1,1.5,2,2.5].map(f=>Math.round(near*f));
+    const offsets=separateJoints?(axis===0?(interiorJoints?[2,3,5]:[2,4,7]):[4,8,12]):[1,1.5,2,2.5].map(f=>Math.round(near*f));
     if(offsets.some(d=>pos-direction*d<1||pos-direction*d>=dimension||pos+direction*d<1||pos+direction*d>=dimension))return false;
     const beyond=separateJoints?[9,14,20].filter(d=>pos-direction*d>=1&&pos-direction*d<dimension):[];
     if(separateJoints&&beyond.length<2)return false;
+    // Endcaps on an adjacent wall moulding can look like two perpendicular joints.
+    // A verified outline must be supported by seams inside the photographed furniture.
+    const jointStart=interiorJoints?Math.max(start,frame[cross]+coverage*.085):start;
+    const jointEnd=interiorJoints?Math.min(end,frame[cross+2]-coverage*.085):end;
     let first:number|undefined;
-    for(let col=Math.ceil(start);col<=end;col+=Math.max(1,Math.floor(coverage/360))){
+    for(let col=Math.ceil(jointStart);col<=jointEnd;col+=Math.max(1,Math.floor(coverage/360))){
       const interior=middle(offsets.map(d=>edge(pos+direction*d,col)));
       if(interior<12)continue;
       const outside=middle(offsets.map(d=>edge(pos-direction*d,col)));
@@ -80,14 +84,14 @@ function perimeter(p:Raster,frame:Box,side:number,separateJoints=false):number|u
   return (direction>0?Math.min:Math.max)(...neighbors.map(v=>v.at));
 }
 
-function confirmedFrontalFrame(p:Raster,frame:Box,sideCropped:boolean,floor:boolean) {
+function confirmedFrontalFrame(p:Raster,frame:Box,sideCropped:boolean,floor:boolean,verifyOutline=false) {
   if(!floor||width(frame)<90||height(frame)<140)return;
   const leftClipped=sideCropped&&frame[0]<4,rightClipped=sideCropped&&frame[2]>p.width-4;
   if(leftClipped&&rightClipped)return;
   const bounds:Box=[...frame];
   for(const side of [0,1,2,3]){
     if(side===0&&leftClipped||side===2&&rightClipped)continue;
-    const observed=perimeter(p,frame,side,true);
+    const observed=perimeter(p,frame,side,true,verifyOutline);
     if(observed===undefined)return;
     bounds[side]=observed;
   }
@@ -163,6 +167,54 @@ function quadBox(quad:PhotoQuad):Box {
   return [Math.min(...x),Math.min(...y),Math.max(...x),Math.max(...y)];
 }
 
+const readFrameRaster = (bytes:Buffer,longSide=1200) => sharp(bytes,{limitInputPixels:40_000_000}).rotate()
+  .resize({width:longSide,height:longSide,fit:'inside',withoutEnlargement:true})
+  .flatten({background:'white'}).removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true});
+
+async function visibleFrameAtScale(bytes:Buffer, hint:Box, size:{width:number;height:number}, sideCropped:boolean, longSide:number) {
+  const image=await readFrameRaster(bytes,longSide), p={data:image.data,width:image.info.width,height:image.info.height};
+  const scale:Point=[p.width/size.width,p.height/size.height];
+  const frame=hint.map((n,i)=>n*scale[axisOf(i)]) as Box;
+  const measured=confirmedFrontalFrame(p,frame,sideCropped,true,true);
+  if(!measured)return;
+  let clipped:'left'|'right'|undefined;
+  const bounds=measured.bounds;
+  if(measured.cropped){
+    const side=frame[0]<4?0:frame[2]>p.width-4?2:undefined;
+    if(side===undefined)return;
+    // Annotation at the image margin is only a hint. The roof, base and
+    // surface must also actually continue out of the captured window.
+    const probe:Box=[...bounds];
+    const inset=Math.min(12,Math.max(5,width(bounds)*.037));
+    probe[side]=side===0?inset:p.width-1-inset;
+    if(cropBoundary(p,probe,side)===undefined)return;
+    clipped=side===0?'left':'right';
+    bounds[side]=side===0?0:p.width;
+  }
+  return {bounds:bounds.map((n,i)=>Math.round(n/scale[axisOf(i)])) as Box,clipped};
+}
+
+/** Use the overview to locate the furniture. All returned physical edges are reread from its pixels. */
+export async function readVisibleCabinetFrame(bytes:Buffer, view:PhotoView) {
+  if(view.pose!=='front'||view.framing!=='full'&&view.framing!=='side-cropped')return;
+  const {quad}=view, hint=quadBox(quad), metadata=await sharp(bytes,{limitInputPixels:40_000_000}).metadata();
+  if(!metadata.width||!metadata.height||(metadata.orientation??1)!==1||hint[0]<0||hint[1]<0||hint[2]>metadata.width||hint[3]>metadata.height||
+    width(hint)<100||height(hint)<140||
+    Math.max(Math.abs(quad[0][1]-quad[1][1]),Math.abs(quad[3][1]-quad[2][1]))>width(hint)*.14||
+    Math.abs(quad[0][0]-quad[3][0])>height(hint)*.04||Math.abs(quad[1][0]-quad[2][0])>height(hint)*.04)return;
+  const imageSize={width:metadata.width,height:metadata.height};
+  const longest=Math.min(1200,Math.max(imageSize.width,imageSize.height));
+  const scales=[longest,Math.round(longest*.88),Math.round(longest*.76)];
+  const [main,...controls]=await Promise.all(scales.map(longSide=>
+    visibleFrameAtScale(bytes,hint,imageSize,view.framing==='side-cropped',longSide)));
+  if(!main)return;
+  // A shadow or a narrow rim can alias into a competing edge at a single raster scale.
+  // Only use a perimeter that is stable across independent samplings of the source.
+  const tolerance=Math.max(2,Math.min(width(main.bounds),height(main.bounds))*.006);
+  if(!controls.some(frame=>frame?.clipped===main.clipped&&frame?.bounds.every((value,i)=>Math.abs(value-main.bounds[i])<=tolerance)))return;
+  return {imageSize,...main};
+}
+
 /** Correct a near-frontal, signed-height photograph in its own pixel frame.
  * A side at the image margin remains cropped. Hidden cabinet width is never extrapolated here. */
 export async function calibrateCabinetPhoto(observation:PhotoDimensionPerception,bytes:Buffer,size:{width:number;height:number},allowFloor=true){
@@ -172,8 +224,7 @@ export async function calibrateCabinetPhoto(observation:PhotoDimensionPerception
   if(view.framing==='partial'||transverseSkew>width(original)*.14||
     Math.abs(quad[0][0]-quad[3][0])>height(original)*.04||Math.abs(quad[1][0]-quad[2][0])>height(original)*.04)return observation;
   const disagreeingCorners=transverseSkew>width(original)*.045;
-  const image=await sharp(bytes,{limitInputPixels:40_000_000}).rotate().resize({width:1200,height:1200,fit:'inside',withoutEnlargement:true})
-    .flatten({background:'white'}).removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true});
+  const image=await readFrameRaster(bytes);
   const p={data:image.data,width:image.info.width,height:image.info.height};
   const scale:Point=[p.width/size.width,p.height/size.height];
   const frame=original.map((v,i)=>v*scale[axisOf(i)]) as Box;

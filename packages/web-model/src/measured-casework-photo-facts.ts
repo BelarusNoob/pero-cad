@@ -378,23 +378,25 @@ function pullLocation(pixels: PhotoRaster, bbox: Box, pull: PullFact) {
 const ownsPart = (frame: Box, part: Box) => overlap(frame, part) >= width(part) * height(part) * .79;
 const sameHandle = (a: Box, b: Box) => overlap(a, b) >= Math.min(width(a) * height(a), width(b) * height(b)) * .72;
 
-function materializeFacts(plan: MeasuredCaseworkPhotoPlan, facts: Facts, pixels: PhotoRaster) {
+function materializeFacts(plan: MeasuredCaseworkPhotoPlan, facts: Facts, pixels: PhotoRaster, reject?: typeof observationFault) {
   const normalize = (b: Box): Box => b.map((value, i) => Math.round(value * 1000 / (i % 2 ? pixels.height : pixels.width))) as Box;
   const blocks: FastPerception['blocks'] = [];
-  for (const fact of facts.units) {
+  for (const [index, fact] of facts.units.entries()) {
+    const path = 'units.' + index;
     const unit = plan.units.find(item => item.id === fact.unit)!;
     const { view } = unit, grid = unitGrid(pixels, fact.frame, unit);
-    if (!grid) return;
+    if (!grid) return reject?.('unmatched-source', path + '.frame');
     const faces: Face[] = [];
     const ownedPulls: Box[] = [];
     for (const group of fact.roles) for (const slot of group.slots) {
-      if (group.kind === 'push-closure') return;
+      if (group.kind === 'push-closure') return reject?.('invalid-field', path + '.roles');
       const bbox = grid.slotBoxes.get(slot)!;
       const pull = fact.pulls.find(item => item.slot === slot);
       const measured = pull && pullLocation(pixels, bbox, pull);
-      if (pull && !measured) return;
+      if (pull && !measured) return reject?.('unmatched-source', path + '.pulls.' + fact.pulls.indexOf(pull) + '.bbox');
       if (measured) {
-        if (ownedPulls.some(other => sameHandle(other, measured))) return;
+        if (ownedPulls.some(other => sameHandle(other, measured)))
+          return reject?.('invalid-field', path + '.pulls.' + fact.pulls.indexOf(pull!) + '.bbox');
         ownedPulls.push(measured);
       }
       faces.push({ kind: group.kind, surface: 'front', bbox: normalize(bbox), basis: group.basis,
@@ -408,9 +410,11 @@ function materializeFacts(plan: MeasuredCaseworkPhotoPlan, facts: Facts, pixels:
   blocks.sort((a, b) => a.bbox[0] - b.bbox[0]);
   const accessories = facts.accessories.map((item, index) => ({ id: 'part-' + (index + 1), parentId: item.unit, kind: item.kind,
     bbox: normalize(item.bbox), basis: item.basis }));
-  if (accessories.some(part => !ownsPart(blocks.find(block => block.id === part.parentId)!.bbox, part.bbox))) return;
+  const detached = accessories.findIndex(part => !ownsPart(blocks.find(block => block.id === part.parentId)!.bbox, part.bbox));
+  if (detached >= 0) return reject?.('unmatched-source', 'accessories.' + detached + '.unit');
   const parsed = fastPerceptionSchema.safeParse({ visualImage: plan.photo, sources: plan.roles, blocks, accessories });
   if (parsed.success) return { layout: parsed.data, views: blocks.map(block => plan.units.find(unit => unit.id === block.id)!.view) };
+  return reject?.('invalid-observation', 'units');
 }
 
 export async function materializeMeasuredCaseworkPhoto(plan: MeasuredCaseworkPhotoPlan, reply: ProviderMessage, source: Buffer) {
@@ -421,7 +425,11 @@ export async function materializeMeasuredCaseworkPhoto(plan: MeasuredCaseworkPho
 }
 
 const partialUnit = unitFact.extend({ frame: box.optional(), roles: z.array(roles).max(24) });
+const slotAddress = z.object({ unit: unitKey, slot: slotKey }).strict();
+const inventoryFamily = z.enum(['mirror', 'closed-low']);
 const pendingTarget = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('unit'), unit: unitKey }).strict(),
+  z.object({ type: z.literal('inventory'), family: inventoryFamily, slots: z.array(slotAddress).min(1).max(96) }).strict(),
   z.object({ type: z.literal('source'), unit: unitKey }).strict(),
   z.object({ type: z.literal('frame'), unit: unitKey }).strict(),
   z.object({ type: z.literal('slot'), unit: unitKey, slot: slotKey }).strict(),
@@ -440,6 +448,42 @@ const incompletePacket = factsSchema.extend({ units: z.array(unitFact.extend({ u
 const incompleteRole = z.union([roles.extend({ kind: z.unknown() }).transform(row => row.slots),
   z.tuple([z.union([slotKey, roles.shape.slots]), z.unknown()]).transform(([slots]) => Array.isArray(slots) ? slots : [slots])]);
 const incompleteAccessory = accessoryFact.extend({ unit: z.unknown(), bbox: z.unknown() });
+
+/** Re-read a visible surface only when the signed inventory already resolves its construction. */
+function disputedInventory(facts: PartialFacts, plan: MeasuredCaseworkPhotoPlan): Extract<PendingTarget, { type: 'inventory' }> | undefined {
+  const faces = facts.units.flatMap(unit => unit.roles.flatMap(group => group.slots.map(slot => ({ unit: unit.unit, slot, kind: group.kind }))));
+  const { mirrors } = plan.schedule, observed = faces.filter(face => face.kind === 'mirror').length;
+  let slots: z.infer<typeof slotAddress>[], family: z.infer<typeof inventoryFamily>;
+  if (mirrors !== undefined && mirrors !== observed) {
+    slots = faces.filter(face => face.kind === 'door' || face.kind === 'mirror').map(({ unit, slot }) => ({ unit, slot }));
+    // A finish correction cannot settle a separate mechanism dispute.
+    if (!slots.length || mirrors > slots.length || signedRoleConflict(facts, { ...plan, schedule: { ...plan.schedule, mirrors: observed } })) return;
+    family = 'mirror';
+  } else {
+    if (!signedRoleConflict(structuredClone(facts), plan) || !plan.push) return;
+    const { drawers, flaps } = plan.schedule;
+    slots = plan.units.flatMap(unit => unit.slots.filter(slot => slot.position === 'low').map(slot => ({ unit: unit.id, slot: slot.id })));
+    if (!slots.length || drawers === undefined || flaps === undefined || drawers + flaps !== slots.length) return;
+    const trial = structuredClone(facts);
+    for (const address of slots) {
+      const unit = trial.units.find(row => row.unit === address.unit);
+      const group = unit?.roles.find(row => row.slots.includes(address.slot));
+      // Retained groups have one address each. Preserve open niches, mirrored panels and observed physical handles.
+      if (!group || group.slots.length !== 1 || group.kind === 'open' || group.kind === 'mirror' ||
+        unit!.pulls.some(pull => pull.slot === address.slot)) return;
+      group.kind = 'push-closure';
+    }
+    // This solves the covered mechanisms from independently measured runs. Equal or mixed runs remain unresolved.
+    if (signedRoleConflict(trial, plan)) return;
+    family = 'closed-low';
+  }
+  for (const unit of facts.units) {
+    const disputed = new Set(slots.filter(address => address.unit === unit.unit).map(address => address.slot));
+    for (const group of unit.roles) group.slots = group.slots.filter(slot => !disputed.has(slot));
+    unit.roles = unit.roles.filter(group => group.slots.length);
+  }
+  return { type: 'inventory', family, slots };
+}
 
 function retainSlotRoles(groups: unknown[], expected: Unit, plan: MeasuredCaseworkPhotoPlan) {
   const assignments = new Map<string, Role>(), disputed = new Set<string>();
@@ -469,12 +513,16 @@ function retainSlotRoles(groups: unknown[], expected: Unit, plan: MeasuredCasewo
 
 function retainPartial(raw: unknown, plan: MeasuredCaseworkPhotoPlan, pixels: PhotoRaster, hash: string): PartialReading | undefined {
   const packet = incompletePacket.safeParse(raw);
-  if (!packet.success || packet.data.units.length !== plan.units.length) return;
+  if (!packet.success || packet.data.units.length > plan.units.length || packet.data.units.length < plan.units.length - 1) return;
   const lookup = new Map(plan.units.map(unit => [unit.id, unit]));
   const identified = packet.data.units.flatMap(row => typeof row.unit === 'string' && lookup.has(row.unit) ? [row.unit] : []);
   if (identified.length < plan.units.length - 1 || new Set(identified).size !== identified.length) return;
   const absent = plan.units.find(unit => !identified.includes(unit.id));
   const targets: PendingTarget[] = [];
+  if (packet.data.units.length < plan.units.length) {
+    if (!absent || identified.length !== packet.data.units.length) return;
+    targets.push({ type: 'unit', unit: absent.id });
+  }
   const partial: PartialFacts = { units: [], accessories: [] };
   const grids = new Map<string, NonNullable<ReturnType<typeof unitGrid>>>();
   for (const row of packet.data.units) {
@@ -530,6 +578,10 @@ function retainPartial(raw: unknown, plan: MeasuredCaseworkPhotoPlan, pixels: Ph
     else return;
     partial.accessories.push(null);
   }
+  if (!targets.length) {
+    const disputed = disputedInventory(partial, plan);
+    if (disputed) targets.push(disputed);
+  }
   if (targets.length !== 1) return;
   const [target] = targets;
   // A single missing role must have a completion compatible with the signed counts.
@@ -539,13 +591,16 @@ function retainPartial(raw: unknown, plan: MeasuredCaseworkPhotoPlan, pixels: Ph
     if (target.type === 'slot' && kind) copy.units.find(item => item.unit === target.unit)!.roles.push({ slots: [target.slot], kind });
     return !signedRoleConflict(copy, plan);
   };
-  if (target.type === 'slot' ? !role.options.some(kind => kind !== 'push-closure' && counts(kind)) : !counts()) return;
+  if (target.type !== 'inventory' && target.type !== 'unit' &&
+    (target.type === 'slot' ? !role.options.some(kind => kind !== 'push-closure' && counts(kind)) : !counts())) return;
   const validated = partialCheckpoint.safeParse({ image: plan.photo, hash, facts: partial, target, attempted: false });
   if (validated.success) return validated.data;
 }
 
 const repairImage = z.number().int().positive();
 const repairReplies = z.discriminatedUnion('type', [
+  unitFact.extend({ type: z.literal('unit'), image: repairImage, accessories: z.array(accessoryFact).max(12) }).strict(),
+  z.object({ type: z.literal('inventory'), family: inventoryFamily, image: repairImage, matches: z.array(slotAddress).max(96) }).strict(),
   z.object({ type: z.literal('source'), image: repairImage, unit: unitKey }).strict(),
   z.object({ type: z.literal('frame'), image: repairImage, unit: unitKey, frame: box }).strict(),
   z.object({ type: z.literal('slot'), image: repairImage, unit: unitKey, slot: slotKey, kind: role }).strict(),
@@ -556,8 +611,35 @@ const repairReplies = z.discriminatedUnion('type', [
 
 function mergeRepair(partial: PartialReading, message: ProviderMessage, plan: MeasuredCaseworkPhotoPlan, reject?: typeof observationFault) {
   const repair = repairReplies.parse(parseProviderJson(message.content)), { target } = partial;
-  if (repair.image !== partial.image || repair.unit !== target.unit || repair.type !== target.type) return;
-  const next = structuredClone(partial.facts), owner = next.units.find(unit => unit.unit === target.unit);
+  if (repair.image !== partial.image || repair.type !== target.type) return;
+  const next = structuredClone(partial.facts);
+  const complete = () => {
+    const validated = factsSchema.safeParse(next);
+    if (validated.success) return linkFacts(validated.data, plan, reject);
+  };
+  if (target.type === 'inventory' && repair.type === 'inventory') {
+    if (repair.family !== target.family) return;
+    const key = (address: z.infer<typeof slotAddress>) => address.unit + '/' + address.slot;
+    const allowed = new Set(target.slots.map(key)), matched = new Set(repair.matches.map(key));
+    const mirrors = repair.family === 'mirror';
+    if (matched.size !== repair.matches.length || matched.size !== (mirrors ? plan.schedule.mirrors : target.slots.length) ||
+      repair.matches.some(item => !allowed.has(key(item)))) return;
+    for (const address of target.slots) {
+      const owner = next.units.find(unit => unit.unit === address.unit);
+      if (!owner) return;
+      const kind = mirrors ? (matched.has(key(address)) ? 'mirror' : 'door') : 'push-closure';
+      owner.roles.push({ slots: [address.slot], kind });
+    }
+    return complete();
+  }
+  if (!('unit' in repair) || !('unit' in target) || repair.unit !== target.unit) return;
+  if (repair.type === 'unit') {
+    if (next.units.some(unit => unit.unit === repair.unit) || repair.accessories.some(part => part.unit !== repair.unit)) return;
+    next.units.push({ unit: repair.unit, frame: repair.frame, roles: repair.roles, pulls: repair.pulls });
+    next.accessories.push(...repair.accessories);
+    return complete();
+  }
+  const owner = next.units.find(unit => unit.unit === target.unit);
   if (!owner) return;
   if (repair.type === 'frame') owner.frame = repair.frame;
   if (repair.type === 'slot' && target.type === 'slot') {
@@ -572,32 +654,43 @@ function mergeRepair(partial: PartialReading, message: ProviderMessage, plan: Me
     if (repair.part !== target.part || repair.kind !== target.style || target.bbox && target.bbox.some((v, i) => v !== repair.bbox[i])) return;
     next.accessories[repair.part - 1] = { unit: repair.unit, kind: repair.kind, bbox: repair.bbox };
   }
-  const completed = factsSchema.safeParse(next);
-  if (completed.success) return linkFacts(completed.data, plan, reject);
+  return complete();
 }
 
 const repairOperation = 'furniture_repair_measured_facade_fact';
-const repairFields = { source: 'type,image,unit', frame: 'type,image,unit,frame', slot: 'type,image,unit,slot,kind',
+const repairFields = { unit: 'type,image,unit,frame,roles:[{slots,kind}],pulls:[{slot,kind,bbox}],accessories:[{unit,kind,bbox}]',
+  inventory: 'type,image,family,matches:[{unit,slot}]', source: 'type,image,unit', frame: 'type,image,unit,frame', slot: 'type,image,unit,slot,kind',
   pull: 'type,image,unit,pull:{slot,kind,bbox,sameFinish?}', accessory: 'type,image,unit,part,kind,bbox' };
 
 function measuredRepairRequest(input: WebTurnInput, plan: MeasuredCaseworkPhotoPlan, partial: PartialReading, pixels: PhotoRaster,
   context: Pick<StepContext, 'session' | 'deadline'>): ModelCall {
-  const { target } = partial, unit = plan.units.find(unit => unit.id === target.unit)!;
-  const frame = partial.facts.units.find(row => row.unit === unit.id)?.frame;
-  const slots = 'slot' in target ? unit.slots.filter(slot => slot.id === target.slot) : [];
+  const { target } = partial;
+  const unit = 'unit' in target ? plan.units.find(unit => unit.id === target.unit) : undefined;
+  const frame = partial.facts.units.find(row => row.unit === unit?.id)?.frame;
+  const slots = target.type === 'unit' ? unit!.slots : 'slot' in target ? unit!.slots.filter(slot => slot.id === target.slot) : [];
+  const fields = target.type === 'inventory' ? plan.units.flatMap(item => {
+    const stored = partial.facts.units.find(row => row.unit === item.id);
+    const grid = stored?.frame && unitGrid(pixels, stored.frame, item);
+    return target.slots.filter(slot => slot.unit === item.id).map(address => ({ ...address, bbox: grid?.slotBoxes.get(address.slot) }));
+  }) : undefined;
   return { session: context.session, deadline: context.deadline, retryConnection: false, tools: [], jsonObject: true,
     outputValidator: { operation: repairOperation, validate: reply => {
       const result = mergeRepair(partial, reply, plan, observationFault);
-      return !!result && !!materializeFacts(plan, result, pixels);
+      return !!result && !!materializeFacts(plan, result, pixels, observationFault);
     } },
     messages: [{ role: 'system', content:
       'Перепроверь только указанную запись по исходным пикселям этого снимка. Остальные корпуса, роли и детали подтверждены. ' +
       'Не перечисляй их. Не подменяй исходник, номер, владельца, ID или подписанные размеры. ' +
       'Верни один объект с полями ' + repairFields[target.type] + '. type должен совпасть с заданием. ' +
-      'kind фасада: door, mirror, open, fixed, drawer, flap или push-closure. Если запись по фото неразличима, верни {}.' },
+      'kind фасада: door, mirror, open, fixed, drawer, flap или push-closure. ' +
+      (target.type === 'inventory' && target.family === 'mirror' ? 'Укажи в matches те створки из fields, на которых видишь зеркальное отражение. ' : '') +
+      (target.type === 'inventory' && target.family === 'closed-low' ? 'Укажи в matches только области из fields, где по видимым кромкам и плоскости есть отдельный закрытый фасад. ' +
+        'Пропускай открытые проёмы, сплошную облицовку и скрытые области. Скрытую фурнитуру определит код по чертежу и ведомости. ' : '') +
+      'Если запись по фото неразличима, верни {}.' },
     { role: 'user', content: [{ type: 'text', text: JSON.stringify({ image: plan.photo, pixels: plan.size, target,
-      frame, slots: slots.map(slot => [slot.id, ...slot.rect]), W: unit.view.widthMm, H: unit.view.heightMm,
-      ...(target.type === 'frame' || target.type === 'source' ? { outline: unit.view.shells.map(s => [s.leftMm, s.rightMm, s.topMm]) } : {}) }) },
+      frame, ...(fields ? { fields, schedule: plan.schedule } : { slots: slots.map(slot => [slot.id, ...slot.rect]), W: unit?.view.widthMm, H: unit?.view.heightMm }),
+      ...(target.type === 'unit' && { alreadyLocated: partial.facts.units.map(row => ({ unit: row.unit, frame: row.frame })) }),
+      ...(unit && (target.type === 'frame' || target.type === 'source' || target.type === 'unit') ? { outline: unit.view.shells.map(s => [s.leftMm, s.rightMm, s.topMm]) } : {}) }) },
     imageContent(input.images[plan.photo - 1])] }],
   };
 }
@@ -612,7 +705,12 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
   const hash = sourceHashes[plan.photo - 1];
   const key = checkpointKey(operation, 'partial-v1', ctx.session, input.modelId, input.text, plan, sourceHashes);
   let partial = readTurnCheckpoint(key, partialCheckpoint);
-  if (partial && (partial.hash !== hash || partial.image !== plan.photo || !plan.units.some(unit => unit.id === partial?.target.unit))) partial = undefined;
+  if (partial) {
+    const { target } = partial;
+    const validTarget = target.type === 'inventory' ? target.slots.every(address =>
+      plan.units.some(unit => unit.id === address.unit && unit.slots.some(slot => slot.id === address.slot))) : plan.units.some(unit => unit.id === target.unit);
+    if (partial.hash !== hash || partial.image !== plan.photo || !validTarget) partial = undefined;
+  }
   const canFallBack = (error: unknown) => isProviderError(error) &&
     ['MODEL_INVALID', 'PROVIDER_OUTPUT_LIMIT', 'PROVIDER_CONTEXT_LIMIT'].includes(error.code);
   if (!partial) {
@@ -631,7 +729,9 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
       try { complete = linkedFacts(message, plan, observationFault); }
       catch (error) { retain(message); throw error; }
       if (complete === 'unresolved') return true;
-      verified = complete && materializeFacts(plan, complete, pixels);
+      let registrationError: unknown;
+      try { verified = complete && materializeFacts(plan, complete, pixels, observationFault); }
+      catch (error) { if (!isProviderError(error)) throw error; registrationError = error; }
       if (verified) return true;
       const retained = retain(message);
       const target = retained?.target;
@@ -644,7 +744,9 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
         const index = complete.units[unit]?.pulls.findIndex(pull => pull.slot === target.slot);
         if (index !== undefined && index >= 0) observationFault('invalid-field', `units.${unit}.pulls.${index}.bbox`);
       }
-      return !!complete && !retained;
+      // Valid JSON alone is insufficient for a receipt claiming a measured facade.
+      if (registrationError) throw registrationError;
+      return false;
     };
     try {
       const reply = await ctx.call(request, 'reference', 'split');

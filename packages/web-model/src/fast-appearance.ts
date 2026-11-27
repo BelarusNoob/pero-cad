@@ -220,7 +220,7 @@ export function refitPull(p:Pixels,face:Box,hint:Box,openAtEdge=false):Box|undef
 
 /** Refine photographed details from one raster of the original view. */
 export async function refineConstructionDetails(layout:FastPerception,image:Buffer,
-  options:{pulls?:boolean;hooks?:boolean;preservePocket?:FastPerception;brief?:string;notes?:readonly SourceNote[]}):Promise<FastPerception>{
+  options:{pulls?:boolean;hooks?:boolean;preservePocket?:FastPerception;preservePocketIdentity?:boolean;brief?:string;notes?:readonly SourceNote[]}):Promise<FastPerception>{
   const hasPulls=options.pulls&&(requestsPhotographicDoorMilling(options.brief??'')||
     layout.blocks.some(b=>b.faces.some(f=>f.pull?.kind==='recessed')));
   const hasHooks=options.hooks&&layout.accessories.some(a=>a.kind==='hooks'&&(a.count===2||a.count===3));
@@ -240,7 +240,7 @@ export async function refineConstructionDetails(layout:FastPerception,image:Buff
     }
   }
   if(hasHooks&&photograph)refinePhotographicShortHookRows(output,pixels,options);
-  if(photograph&&options.preservePocket)preservePhotographicPocketOpening(output,options.preservePocket,pixels,options.brief,options.notes);
+  if(photograph&&options.preservePocket)preservePhotographicPocketOpening(output,options.preservePocket,pixels,options.brief,options.notes,options.preservePocketIdentity);
   return output;
 }
 
@@ -469,7 +469,10 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
     const extra:Block['faces']=[];
     for(const face of block.faces) {
       if(face.kind==='open')continue;
-      let measured=snap(p,coordinates(face.bbox,p,true),.025);
+      const registered=photograph&&!view&&!tier&&block.photoFrontAspect&&face.kind==='door'&&
+        face.bbox[1]===block.bbox[1]&&face.bbox[3]===block.bbox[3];
+      let measured=coordinates(face.bbox,p,true);
+      if(!registered)measured=snap(p,measured,.025);
       if(tier && blockHeight && span(measured,1)>span(bounds,1)*.60 && Math.abs(measured[1]-bounds[1])<span(bounds,1)*.06 &&
           (face.kind==='door'||face.kind==='mirror')){
         const proposed=span(bounds,1)*tier/blockHeight;
@@ -488,7 +491,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
           measured=[measured[0],y,measured[2],measured[3]];
         }
       }
-      face.bbox=coordinates(measured,p,false);
+      if(!registered)face.bbox=coordinates(measured,p,false);
       if(!paired?.has(face)&&face.pull?.bbox&&!face.pull.sameFinish){const better=refitPull(p,measured,coordinates(face.pull.bbox,p,true),face.pull.milling==='edge-open');if(better)face.pull.bbox=coordinates(better,p,false);}
     }
     block.faces.push(...extra);

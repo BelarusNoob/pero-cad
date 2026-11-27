@@ -88,11 +88,18 @@ describe('estimates grounded in a user-sized reference',()=>{
   it('proposes at least the visible span of a side-cropped front and retains a signed full width when supplied',()=>{
     const observation={...cabinet,subject:'Шкаф',anchors:[],overview:{image:1,quad:quad(0,35,300,620),pose:'front',framing:'side-cropped'}} satisfies PhotoDimensionPerception;
     const clipped=solve(observation,'Высота шкафа 2400 мм, остальное оцени по виду.');
-    expect(field(clipped,'width')).toMatchObject({valueMm:1165,source:'estimated',scale:{anchorId:'height'}});
+    expect(field(clipped,'width')).toMatchObject({valueMm:1165,source:'estimated',
+      scale:{anchorId:'height',optical:{scope:'visible-width',sourceImage:1}}});
     expect(field(clipped,'width')?.basis).toMatch(/видимому участку|показанной части/u);
     expect(field(clipped,'depth')).toMatchObject({valueMm:550,source:'assumed'});
+    const rescaled=applyDimensionCorrections(clipped,[{id:'height',valueMm:2500,source:'user',basis:'Новый размер'}]);
+    expect(field(rescaled,'width')).toMatchObject({valueMm:1213.5,scale:{optical:{scope:'visible-width',sourceImage:1}},
+      basis:expect.stringMatching(/2500 мм.*по.*части/u)});
+    const stated=applyDimensionCorrections(rescaled,[{id:'width',valueMm:1900,source:'user',basis:'Полная ширина'}]);
+    expect(field(stated,'width')).not.toHaveProperty('scale');
     const measured=solve(observation,'Высота шкафа 2400 мм. Ширина шкафа 1900 мм.');
     expect(field(measured,'width')).toMatchObject({valueMm:1900,source:'user'});
+    expect(field(measured,'width')).not.toHaveProperty('scale');
     const oblique=solve({...observation,overview:{...observation.overview,pose:'oblique'}},'Высота шкафа 2400 мм.');
     expect(field(oblique,'width')?.source).toBe('assumed');
   });
@@ -341,6 +348,27 @@ describe('estimates grounded in a user-sized reference',()=>{
     const estimate=await answerDimensionReview({...request,dimensionReview:{action:'revise',draft:measured}},read);
     expect(estimate.kind==='clarify'&&field(estimate.dimensionReview!.groups,'width')).toMatchObject({source:'estimated',valueMm:225});
     expect(read).not.toHaveBeenCalled();
+  });
+  it.each([false,true])('keeps each independently localized axis from a grouped reference reply (%s)',async horizontalFirst=>{
+    const prior={...cabinet,anchors:[]};
+    const text='Ваза на комоде — 32 см в высоту и 15 в ширину, это ориентир масштаба.';
+    const input={text,current:null,history:[],images:[{mimeType:'image/png' as const,data:'original-from-storage'}]};
+    const scope={projection:'front-parallel',source:'user'};
+    const a={...scope,axis:'height',from:[140,120],to:[140,200],valueMm:320,quote:'32 см в высоту'};
+    const b={...scope,axis:'width',from:[110,160],to:[170,160],valueMm:150,quote:'15 в ширину'};
+    const invalid={...scope,axis:'depth',from:[700,120],to:[850,120],valueMm:700,quote:'700 мм'};
+    const raw={...cabinet.anchors![0],span:[...(horizontalFirst?[b,a]:[a,b]),invalid,null]};
+    const call=vi.fn().mockResolvedValue({role:'assistant',content:JSON.stringify({anchors:[raw]})});
+    const anchors=await readPhotoScaleReference(input,prior,sizes[0],{session:'multi-axis',deadline:Infinity,call});
+    expect(call).toHaveBeenCalledOnce();
+    expect(anchors.map(item=>item.span?.axis).sort()).toEqual(['height','width']);
+    const photo={...prior,anchors}, groups=solve(photo,text);
+    expect(usedRequestedPhotoScale(groups,photo,text)).toBe(true);
+    expect(field(groups,'height')?.valueMm).toBe(1400);
+    expect(field(groups,'width')?.valueMm).toBe(1200);
+
+    const malformed=vi.fn().mockResolvedValue({role:'assistant',content:JSON.stringify({anchors:[{...raw,span:[null,invalid]}]})});
+    expect(await readPhotoScaleReference(input,prior,sizes[0],{session:'invalid-axes',deadline:Infinity,call:malformed})).toEqual([]);
   });
   it('reads the original photo once when a new physical reference was not previously marked',async()=>{
     const sources={...emptyDimensionSources(),sizes};

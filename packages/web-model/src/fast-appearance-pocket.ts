@@ -369,7 +369,7 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
 
 /** Carry the same measured illuminated opening through a construction-only edit. */
 export function preservePhotographicPocketOpening(layout: FastPerception, prior: FastPerception, image: Pixels,
-  brief?: string, notes?: readonly SourceNote[]) {
+  brief?: string, notes?: readonly SourceNote[], preserveIdentity=false) {
   if (layout.visualImage !== prior.visualImage || !prior.blocks.some(block => block.pockets?.length)) return;
   const checked = structuredClone(prior);
   const { verified } = refineOrphanPhotoPockets(checked, image, true, brief, notes);
@@ -387,6 +387,11 @@ export function preservePhotographicPocketOpening(layout: FastPerception, prior:
       item.kind === 'light' && item.fixture !== 'round-flush');
     if (!strip || !same) continue;
     candidate.opening = measured.opening;
+    if(preserveIdentity&&candidate.id!==measured.id&&!layout.blocks.some(owner=>owner.pockets?.some(pocket=>pocket!==candidate&&pocket.id===measured.id))){
+      const alias=candidate.id;
+      candidate.id=measured.id;
+      for(const part of layout.accessories)if(part.pocketId===alias)part.pocketId=measured.id;
+    }
     Object.assign(same, { bbox: strip.bbox, pocketId: candidate.id });
   }
 }

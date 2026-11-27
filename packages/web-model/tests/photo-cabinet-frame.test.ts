@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { expect, it } from 'vitest';
-import { calibrateCabinetPhoto } from '../src/photo-cabinet-frame.js';
+import { calibrateCabinetPhoto, readVisibleCabinetFrame } from '../src/photo-cabinet-frame.js';
 import type { PhotoDimensionPerception } from '../src/photo-dimension-perception.js';
 import { proposePhotoEnvelope } from '../src/photo-dimension-scale.js';
 
@@ -137,4 +137,23 @@ it('оставляет неоднозначную рамку при одиноч
   expect(await calibrateCabinetPhoto(input,await contourPicture(329,1),size)).toEqual(input);
   expect(await calibrateCabinetPhoto(input,await contourPicture(329,2,true),size)).toEqual(input);
   expect(await calibrateCabinetPhoto(input,await contourPicture(329),size,false)).toEqual(input);
+});
+
+it.each([1,1.5])('читает видимый край из исходных пикселей при разном разрешении (%s)', async zoom=>{
+  const right=329, input=mistakenCorner(right), original=await contourPicture(right);
+  const resized=await sharp(original).resize(size.width*zoom,size.height*zoom).png().toBuffer();
+  const view={...input.overview,quad:input.overview.quad.map(([x,y])=>[x*zoom,y*zoom]) as typeof input.overview.quad};
+  const evidence=await readVisibleCabinetFrame(resized,view);
+  expect(evidence).toMatchObject({clipped:'left',imageSize:{width:size.width*zoom,height:size.height*zoom}});
+  expect(evidence?.bounds[0]).toBe(0);
+  expect(Math.abs(evidence!.bounds[2]/zoom-right)).toBeLessThan(6);
+  expect(await readVisibleCabinetFrame(resized,{...view,pose:'oblique'})).toBeUndefined();
+  expect(await readVisibleCabinetFrame(resized,{...view,framing:'full'})).toBeUndefined();
+});
+
+it('отличает обрезанную мебель от пустого поля, перспективы и одиночного стыка',async()=>{
+  const input=mistakenCorner(329);
+  expect(await readVisibleCabinetFrame(await picture(true,18),input.overview)).toBeUndefined();
+  expect(await readVisibleCabinetFrame(await contourPicture(329,2,true),input.overview)).toBeUndefined();
+  expect(await readVisibleCabinetFrame(await contourPicture(329,1),input.overview)).toBeUndefined();
 });

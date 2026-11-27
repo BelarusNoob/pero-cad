@@ -2,13 +2,15 @@ import { randomUUID } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
+import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { changeWebMaterial, compileWebModel, materialOptions, webSpecSchema, type CaseworkInput, type DimensionReviewDraft,
+import { changeWebMaterial, compileWebModel, materialOptions, reviewBuiltArtifact, webSpecSchema, type CaseworkInput, type DimensionReviewDraft,
   type WebTurnInput, type WebTurnResult } from '@bazis/web-model';
 import { buildApp } from '../../apps/api/src/app.js';
 import { digest, WebStore } from '../../apps/api/src/web/storage.js';
 import { LEGACY_GLM_MODEL } from '../../apps/api/src/web/types.js';
 import { beginProviderReceipt } from '../../packages/web-model/src/provider-receipt.js';
+import { answerDimensionReview } from '../../packages/web-model/src/dimension-review.js';
 
 const connectionString = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN7kAAAAASUVORK5CYII=', 'base64');
@@ -29,6 +31,7 @@ describe.skipIf(!connectionString)('подтверждение версиони�
   let owner: string, other: string;
   const exports = vi.fn<(scene: ReturnType<typeof compileWebModel>['scene']) => Promise<Buffer>>(async () => Buffer.from('BZ85dimension-review-fixture'));
   const planner = vi.fn<(input: WebTurnInput) => Promise<WebTurnResult>>();
+  const inspect = vi.fn<typeof reviewBuiltArtifact>(async (_input, proposal) => ({ proposal, review: { method: 'engineering-observations' } }));
   const models = vi.fn(async () => ({ defaultId: LEGACY_GLM_MODEL.id, models: [{
     ...LEGACY_GLM_MODEL, provider: 'opencode-go', free: false, vision: true, available: true,
   }] }));
@@ -49,7 +52,7 @@ describe.skipIf(!connectionString)('подтверждение версиони�
       pool,
       web: { demoEnabled: false, demoRecipeVersion: 1, staticRoot: 'apps/web/dist', secureCookies: false,
         invites: new Map([['employee:dimension-reviewer', digest('dimension-owner')], ['employee:dimension-foreign', digest('dimension-foreign')]]),
-        runtime: { plan: planner, compile: spec => compileWebModel(spec), demo: () => fixtureSpec(600),
+        runtime: { plan: planner, reviewArtifact: inspect, compile: spec => compileWebModel(spec), demo: () => fixtureSpec(600),
           listModels: models, materials: materialOptions, changeMaterial: changeWebMaterial, exportB3d: exports } },
     });
     await app.ready();
@@ -83,14 +86,14 @@ describe.skipIf(!connectionString)('подтверждение версиони�
   const address = (id: string, version: number, action: 'confirm' | 'decline' | 'revise' | 'prepare') => ({
     reviewId: id, reviewVersion: version, reviewAction: action,
   });
-  function upload(project: string, fields: Record<string, string | number>, name: string) {
+  function upload(project: string, fields: Record<string, string | number>, name: string, bytes = png, cookie = owner) {
     const boundary = 'fixture-' + randomUUID();
     const controls = Object.entries(fields).map(([key, value]) =>
       `--${boundary}\r\nContent-Disposition: form-data; name="${key}"\r\n\r\n${value}\r\n`).join('');
     const header = `--${boundary}\r\nContent-Disposition: form-data; name="images"; filename="${name}"\r\nContent-Type: image/png\r\n\r\n`;
-    return app.inject({ method: 'POST', url: `${base}/${project}/messages`, headers: { cookie: owner, 'idempotency-key': randomUUID(),
+    return app.inject({ method: 'POST', url: `${base}/${project}/messages`, headers: { cookie, 'idempotency-key': randomUUID(),
       'content-type': 'multipart/form-data; boundary=' + boundary },
-    payload: Buffer.concat([Buffer.from(controls + header), png, Buffer.from(`\r\n--${boundary}--\r\n`)]) });
+    payload: Buffer.concat([Buffer.from(controls + header), bytes, Buffer.from(`\r\n--${boundary}--\r\n`)]) });
   }
   async function wait(project: string, turnId: string, status: string) {
     await vi.waitFor(async () => {
@@ -539,6 +542,155 @@ describe.skipIf(!connectionString)('подтверждение версиони�
       input.sessionId === project);
     expect(confirms).toHaveLength(1);
     expect(confirms.every(input => input.images.length === 0)).toBe(true);
+  });
+
+  it.each(['measurable', 'legacy-retry', 'legacy-changed', 'mismatch', 'insufficient', 'visible-crop', 'visible-mismatch',
+    'changed-bytes', 'wrong-order', 'forged-hash', 'foreign-source'] as const)
+  ('проверяет при подтверждении исходники выбранной версии и сохраняет достоверный результат (%s)', async mode => {
+    const cropped = mode === 'visible-crop' || mode === 'visible-mismatch';
+    const estimated = cropped || mode === 'insufficient';
+    const body = cropped ? '<rect y="40" width="600" height="720" fill="#95734e"/>' +
+      '<path d="M185 40v720 M400 40v720 M0 270h600 M0 520h600" stroke="#372d24" stroke-width="2"/>' :
+      '<rect x="100" y="40" width="600" height="720" fill="#644c40"/>';
+    const photo = await sharp(Buffer.from('<svg width="800" height="800"><rect width="800" height="800" fill="white"/>' +
+      body + '</svg>')).png().toBuffer();
+    const brief = estimated ? 'Высота шкафа 720 мм, ширину оцени по исходному фото.' : 'Шкаф размером 600 × 720 × 400 мм.';
+    const bbox: [number,number,number,number] = cropped ? [0, 50, 750, 950] : [125, 50, 875, 950];
+    const card = (visualImage: number): DimensionReviewDraft => ({
+      sourceHashes: ['PRIVATE_UNTRUSTED_PLANNER_VALUE'],
+      groups: [{ id: 'product', label: 'Шкаф', dimensions: [
+        { id: 'width', label: 'Ширина', valueMm: 600, source: estimated ? 'estimated' : 'user',
+          basis: cropped ? 'Ширина видимой части фасада' : 'По заданию',
+          ...(cropped && { scale: { anchorId: 'height', factor: 600 / 720,
+            optical: { scope: 'visible-width', sourceImage: visualImage } } }) },
+        { id: 'height', label: 'Высота', valueMm: 720, source: 'user', basis: 'По заданию' },
+        { id: 'depth', label: 'Глубина', valueMm: 400, source: 'user', basis: 'По заданию' },
+      ] }],
+      snapshot: { kind: 'casework', brief, notes: [], views: [], imageSizes: visualImage === 2 ? [{ width: 1, height: 1 }, { width: 800, height: 800 }] : [{ width: 1, height: 1 }],
+        layout: { visualImage, sources: visualImage === 2 ? [{ image: 1, role: 'detail' }, { image: 2, role: 'appearance' }] : [{ image: 1, role: 'appearance' }],
+          accessories: [], blocks: [{ id: 'cabinet', name: 'Шкаф', kind: 'cabinet', bbox,
+            faces: [{ kind: 'door', count: 2, repeat: 'x', bbox }] }] },
+        ...(cropped && { perception: { kind: 'cabinet', subject: 'Шкаф', sources: [{ image: visualImage, role: 'appearance' }],
+          overview: { image: visualImage, pose: 'front', framing: 'side-cropped', quad: [[0,40],[600,40],[600,760],[0,760]] } } }),
+        bindings: [{ row: 'width', kind: 'block', id: 'cabinet', axis: 'widthMm' }, { row: 'height', kind: 'block', id: 'cabinet', axis: 'heightMm' },
+          { row: 'depth', kind: 'block', id: 'cabinet', axis: 'depthMm' }] },
+    });
+    planner.mockImplementation(async input => {
+      if (input.text === 'Контрольная архивная основа.') return { kind: 'propose', spec: fixtureSpec(500), text: 'Собрал исходную редакцию.' };
+      if (input.dimensionReview?.action === 'confirm') {
+        const actual = await answerDimensionReview(input);
+        if ((mode === 'mismatch' || mode === 'visible-mismatch') && actual.kind === 'propose')
+          return { ...actual, spec: fixtureSpec(645) };
+        return actual;
+      }
+      const revised = input.dimensionReview?.action === 'revise';
+      return { kind: 'clarify', text: 'Проверьте размеры.', dimensionReview: card(revised && input.images.length === 2 ? 2 : 1) };
+    });
+    const oldInspector = inspect.getMockImplementation()!, oldExporter = exports.getMockImplementation()!;
+    inspect.mockClear().mockImplementation(reviewBuiltArtifact);
+    const network = vi.fn(() => { throw new Error('Confirmed verification must stay offline.'); });
+    vi.stubGlobal('fetch', network);
+    try {
+      const project = await create();
+      let oldRevision: string | undefined;
+      const legacy = mode === 'legacy-retry' || mode === 'legacy-changed';
+      if (legacy) {
+        const archived = await send(project, { text: 'Контрольная архивная основа.' });
+        oldRevision = (await wait(project, archived.json().turn.id, 'ready')).revisions[0].id;
+      }
+      const prelude = await upload(project, { text: 'Предложи размеры по исходнику.' }, 'reference-card.png');
+      expect(prelude.statusCode).toBe(202);
+      const oldTurn: string = prelude.json().turn.id;
+      const offered = proposal(await wait(project, oldTurn, 'clarify'), oldTurn);
+      const second = await upload(project, { ...address(offered.id, 1, 'revise'), text: 'Возьми этот общий вид.' }, 'target-silhouette.png', photo);
+      expect(second.statusCode).toBe(202);
+      const newTurn: string = second.json().turn.id;
+      const revised = await wait(project, newTurn, 'clarify'), approved = proposal(revised, newTurn);
+      expect(approved).toMatchObject({ id: offered.id, version: 2 });
+      const ids = [oldTurn,newTurn].map(turn => revised.messages.find((message: {id:string})=>message.id===turn).images[0].id as string);
+      const binding = (await pool.query(`SELECT source_attachment_ids, draft->'sourceHashes' AS hashes
+        FROM web_dimension_reviews WHERE project_id=$1 AND id=$2 AND version=2`, [project, approved.id])).rows[0];
+      expect(binding).toEqual({ source_attachment_ids: ids, hashes: [digest(png),digest(photo)] });
+      expect(JSON.stringify(revised)).not.toMatch(/sourceHashes|PRIVATE_UNTRUSTED_PLANNER_VALUE|visible-width/u);
+      if (legacy) await pool.query("UPDATE web_dimension_reviews SET draft=draft-'sourceHashes' WHERE project_id=$1 AND id=$2 AND version=2",
+        [project, approved.id]);
+      if (mode === 'changed-bytes') await pool.query('UPDATE web_attachments SET bytes=$2 WHERE id=$1', [ids[1], png]);
+      if (mode === 'wrong-order') await pool.query('UPDATE web_dimension_reviews SET source_attachment_ids=$3 WHERE project_id=$1 AND id=$2 AND version=2',
+        [project, approved.id, [...ids].reverse()]);
+      if (mode === 'forged-hash') await pool.query("UPDATE web_dimension_reviews SET draft=jsonb_set(draft,'{sourceHashes,1}',to_jsonb($3::text)) WHERE project_id=$1 AND id=$2 AND version=2",
+        [project, approved.id, 'f'.repeat(64)]);
+      if (mode === 'foreign-source') {
+        const foreign = await create(other);
+        expect((await send(foreign, address(approved.id, 2, 'confirm'), randomUUID(), other)).statusCode).toBe(404);
+        const foreignPhoto = await upload(foreign, { text: 'Другой проект.' }, 'other-owner.png', photo, other);
+        expect(foreignPhoto.statusCode).toBe(202);
+        const { id: forbidden } = (await pool.query('SELECT id FROM web_attachments WHERE turn_id=$1', [foreignPhoto.json().turn.id])).rows[0];
+        await pool.query('UPDATE web_dimension_reviews SET source_attachment_ids=$3 WHERE project_id=$1 AND id=$2 AND version=2',
+          [project, approved.id, [ids[0], forbidden]]);
+      }
+      if (legacy) exports.mockRejectedValueOnce(new Error('Exporter interrupted after reference comparison.'));
+      const ready = await send(project, address(approved.id, 2, 'confirm'));
+      expect(ready.statusCode).toBe(202);
+      const confirmId: string = ready.json().turn.id;
+      const receipt = async () => (await app.inject({ method: 'GET', url: `${base}/${project}/turns/${confirmId}/receipt`, headers: { cookie: owner } })).json();
+      const isIntegrityError = ['changed-bytes', 'wrong-order', 'forged-hash', 'foreign-source'].includes(mode);
+      const failsBeforeExport = isIntegrityError || mode === 'mismatch' || mode === 'visible-mismatch';
+      let result = await wait(project, confirmId, failsBeforeExport || legacy ? 'failed' : 'ready');
+      if (failsBeforeExport) {
+        expect(result.revisions).toHaveLength(0);
+        expect(await receipt()).not.toHaveProperty('artifactReview');
+        if (mode === 'mismatch') expect(result.error).toMatch(/Внешний контур на изображении №2 расходится/u);
+        if (mode === 'visible-mismatch') expect(result.error).toMatch(/Контур видимой части на изображении №2 расходится/u);
+        if (isIntegrityError) expect(inspect.mock.calls.filter(([input]) => input.sessionId === project)).toHaveLength(0);
+      }
+      if (legacy) {
+        expect(result.revisions.map((revision: { id: string }) => revision.id)).toEqual([oldRevision]);
+        if (mode === 'legacy-retry') {
+          // Simulate a prepared plan saved before confirmation bound its review to the originals.
+          await pool.query(`UPDATE web_turn_checkpoints SET steps=(SELECT jsonb_object_agg(key,
+            (value-'reviewBinding') || jsonb_build_object('review',jsonb_build_object('method','engineering-observations')))
+            FROM jsonb_each(steps)) WHERE id=$1`, [confirmId]);
+        } else {
+          const recoded = await sharp(photo).png({ compressionLevel: 0 }).toBuffer();
+          expect(digest(recoded)).not.toBe(digest(photo));
+          await pool.query('UPDATE web_attachments SET bytes=$2 WHERE id=$1', [ids[1], recoded]);
+        }
+        const repeat = await app.inject({ method: 'POST', url: `${base}/${project}/turns/${confirmId}/retry`,headers: { cookie: owner }, payload: { generation: 0 } });
+        expect(repeat.statusCode).toBe(202);
+        result = await wait(project, confirmId, mode === 'legacy-retry' ? 'ready' : 'failed');
+        if (mode === 'legacy-retry') {
+          expect(result.revisions).toHaveLength(2);
+          expect(result.revisions[1].id).toBe(oldRevision);
+        } else {
+          expect(result.revisions.map((revision: { id:string }) => revision.id)).toEqual([oldRevision]);
+          expect(result.error).toMatch(/Исходники сохранённого предложения изменились/u);
+          expect(await receipt()).not.toHaveProperty('artifactReview');
+        }
+        expect(planner.mock.calls.filter(([input])=>input.sessionId===project&&input.dimensionReview?.action==='confirm')).toHaveLength(1);
+      }
+      if (!failsBeforeExport && mode!=='legacy-changed') {
+        const details = await receipt();
+        if (mode === 'insufficient') expect(details.artifactReview).toEqual({ method: 'engineering-observations' });
+        else expect(details.artifactReview).toMatchObject({ method: 'pixel-projection', image: 2,
+          silhouetteIoU: expect.any(Number), boundaryFraction: expect.any(Number), ...(cropped && { scope: 'visible-outline' }) });
+        expect(result.revisions[0].dimensionProvenance.sourceAttachmentIds).toEqual(ids);
+        expect(JSON.stringify(result)).not.toMatch(/sourceHashes|фото проверено|исходное фото сверено/iu);
+      }
+      const inspected = inspect.mock.calls.filter(([input])=>input.sessionId===project);
+      expect(inspected).toHaveLength(isIntegrityError ? 0 : mode==='legacy-retry' ? 2 : 1);
+      for (const [input, plan, , , settings] of inspected) {
+        expect(input.images).toHaveLength(0);
+        expect(plan.caseworkSource?.layout.visualImage).toBe(2);
+        expect(settings.sourcePixels).toEqual(new Map([[2,photo]]));
+        expect(settings.approved).toBe(true);
+        if (cropped) expect(settings.approvedDraft?.snapshot).toMatchObject({ perception: { overview: { image: 2, framing: 'side-cropped' } } });
+      }
+      expect(network).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+      inspect.mockImplementation(oldInspector);
+      exports.mockImplementation(oldExporter);
+    }
   });
 
   it('выполняет числовую поправку без каталога, а текст и новые фото проходят обычную проверку модели', async () => {

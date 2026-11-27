@@ -78,6 +78,12 @@ it('сохраняет повторно измеренный проём и ег�
   expect(current.accessories.find(item => item.id === 'light')).toMatchObject({ pocketId: 'revised-pocket',
     bbox: prior.accessories.find(item => item.id === 'light')!.bbox });
 
+  candidate.accessories.find(item=>item.id==='rim-hint')!.pocketId='revised-pocket';
+  const retained=await refineConstructionDetails(candidate,image,{preservePocket:prior,preservePocketIdentity:true});
+  expect(retained.blocks[0].pockets![0].id).toBe(prior.blocks[0].pockets![0].id);
+  expect(retained.accessories.filter(part=>['light','rim-hint'].includes(part.id)).every(part=>part.pocketId===retained.blocks[0].pockets![0].id)).toBe(true);
+  expect(candidate.blocks[0].pockets![0].id).toBe('revised-pocket');
+
   const obscured = await refineConstructionDetails(candidate, await photograph('obscured'), { preservePocket: prior });
   expect(obscured).toEqual(candidate);
   const other = structuredClone(candidate);

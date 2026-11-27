@@ -1,4 +1,4 @@
-import type { DimensionGroup, DimensionValue } from './dimension-review-types.js';
+import { visiblePhotoWidthBasis, type DimensionGroup, type DimensionValue } from './dimension-review-types.js';
 import { namedReferenceDimensions, requestsReferenceScale } from './reference-measurements.js';
 
 const normalize = (text:string) => text.normalize('NFKC').toLowerCase().replaceAll('ё','е');
@@ -99,7 +99,9 @@ export function applyDimensionCorrections(groups:DimensionGroup[], changes:Dimen
       const base=rows.get(row.scale.anchorId)!;
       const mm=Math.round(base.valueMm*row.scale.factor*10)/10;
       if(!Number.isFinite(mm)||mm<=0||mm>12000)throw Error('Проверьте размер ориентира и зависимые размеры.');
-      row.valueMm=mm;row.source='estimated';row.basis='По пропорции к «'+base.label+'» ('+base.valueMm+' мм).';
+      row.valueMm=mm;row.source='estimated';
+      row.basis=row.scale.optical?.scope==='visible-width'?visiblePhotoWidthBasis(base.valueMm,row.scale.optical.sourceImage):
+        'По пропорции к «'+base.label+'» ('+base.valueMm+' мм).';
       dirty.add(row.id);changed=true;
     }
     if(!changed)break;

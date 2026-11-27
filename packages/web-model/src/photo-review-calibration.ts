@@ -16,7 +16,7 @@ function bounds(anchor:PhotoScaleAnchor){
   return [Math.min(...xs),Math.min(...ys),Math.max(...xs),Math.max(...ys)] as const;
 }
 
-function sameReference(a:PhotoScaleAnchor,b:PhotoScaleAnchor){
+export function samePhotoReference(a:PhotoScaleAnchor,b:PhotoScaleAnchor){
   if(a.id===b.id)return true;
   if(a.image!==b.image||!a.label||!b.label||identity(a.label)!==identity(b.label))return false;
   const x=bounds(a),y=bounds(b);
@@ -45,9 +45,9 @@ function additionalReferenceDimensions(rows:DimensionValue[],anchors:PhotoScaleA
     const name=anchor.label.split(/\s+[—–-]\s*(?:ширин|высот|диаметр|длин|глубин|толщин)/iu)[0];
     const stated=namedReferenceDimensions(brief,name);
     if(!Object.keys(stated).length)continue;
-    const equivalents=anchors.filter(other=>sameReference(anchor,other));
+    const equivalents=anchors.filter(other=>samePhotoReference(anchor,other));
     // Do not assign a dimension of an unnamed member of a group of identical props.
-    if(anchors.some(other=>other.label && identity(other.label)===identity(name) && !sameReference(anchor,other)))continue;
+    if(anchors.some(other=>other.label && identity(other.label)===identity(name) && !samePhotoReference(anchor,other)))continue;
     for(const axis of axes){
       const valueMm=stated[axis];
       if(valueMm===undefined || equivalents.some(other=>other.span?.axis===axis ||
@@ -93,7 +93,7 @@ export function normalizePhotoReviewGroups(groups:DimensionGroup[],observation:P
       aliases.set(row.id,axis);
       continue;
     }
-    const prior=kept.find(k=>k.axis===axis&&k.row.valueMm===row.valueMm&&k.row.source===row.source&&sameReference(k.anchor,anchor));
+    const prior=kept.find(k=>k.axis===axis&&k.row.valueMm===row.valueMm&&k.row.source===row.source&&samePhotoReference(k.anchor,anchor));
     if(prior){aliases.set(row.id,prior.row.id);continue;}
     kept.push({row,axis,anchor});
   }

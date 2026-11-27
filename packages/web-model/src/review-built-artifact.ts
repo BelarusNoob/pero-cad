@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { appearanceTargets, verifyAndCorrectAppearance } from './appearance-review.js';
 import { createStepContext } from './model-steps.js';
+import type { DimensionReviewDraft } from './dimension-review-types.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { type Scene, modelError } from './spec.js';
 import { verifyArtifactReference } from './verify-artifact-reference.js';
@@ -11,7 +12,7 @@ import { expectedProfiledHandle } from './casework-profile-construction.js';
 
 type Proposal=Extract<WebTurnResult,{kind:'propose'}>;
 export type ArtifactReview = {method:'drawing'|'pixel-projection'|'visual-comparison'|'engineering-observations';
-  image?:number; silhouetteIoU?:number; boundaryFraction?:number; features?:number};
+  image?:number; silhouetteIoU?:number; boundaryFraction?:number; features?:number; scope?:'visible-outline'};
 
 function compareConstructionFeatures(proposal:Proposal, scene:Scene): number {
   const source=proposal.caseworkSource;
@@ -61,7 +62,7 @@ function compareConstructionFeatures(proposal:Proposal, scene:Scene): number {
   return 0;
 }
 export async function reviewBuiltArtifact(input:WebTurnInput, proposal:Proposal, scene:Scene, glb:Buffer,
-  options:{approved:boolean;alreadyReviewed:boolean;sourcePixels?:ReadonlyMap<number,Buffer>}):Promise<{proposal:Proposal;review:ArtifactReview}> {
+  options:{approved:boolean;alreadyReviewed:boolean;sourcePixels?:ReadonlyMap<number,Buffer>;approvedDraft?:DimensionReviewDraft}):Promise<{proposal:Proposal;review:ArtifactReview}> {
   const kitchen=proposal.kitchenPhotoEvidence;
   if(kitchen){
     const sourceMatches=kitchen.images.length>=2&&kitchen.images.every(({image,sha256})=>{
@@ -79,19 +80,23 @@ export async function reviewBuiltArtifact(input:WebTurnInput, proposal:Proposal,
   const selected=new Set([...(source?.views??[]).map(v=>v.image),source?.layout.visualImage].filter((n):n is number=>!!n));
   const original=new Map(options.sourcePixels);
   for(const number of selected)if(!original.has(number)&&input.images[number-1])original.set(number,Buffer.from(input.images[number-1].data,'base64'));
-  const checked=await verifyArtifactReference({spec:proposal.spec,caseworkSource:source,scene,glb,images:original});
+  const checked=await verifyArtifactReference({spec:proposal.spec,caseworkSource:source,scene,glb,images:original,
+    approvedDraft:options.approved?options.approvedDraft:undefined});
+  const visible=checked.kind==='compared' && checked.method==='visible-front-frame';
   if(checked.kind==='compared' && checked.pass) return {proposal,review:{method:'pixel-projection',image:checked.image,features,
-    silhouetteIoU:checked.silhouetteIoU,boundaryFraction:checked.boundaryFraction}};
+    silhouetteIoU:checked.silhouetteIoU,boundaryFraction:checked.boundaryFraction,...(visible&&{scope:'visible-outline'})}};
   // Dimensioned elevations may describe multiple, physically independent blocks. Their drawing checks run on the built scene.
   const notes=source?.notes??[];
   const targets=source?source.layout.sources.filter(s=>s.role==='appearance').map(s=>s.image):appearanceTargets(input,notes);
   const calibrated=checked.kind==='compared';
   if(!calibrated && features) return {proposal,review:{method:'engineering-observations',features,image:source?.layout.visualImage}};
-  const mismatch=calibrated?'Внешний контур на изображении №'+checked.image+' расходится с построенным. Перекрытие '+
-    Math.round(1000*checked.silhouetteIoU)/10+'%, отклонение границы '+Math.round(1000*checked.boundaryFraction)/10+'%.':'';
+  const precision=visible?1000:10;
+  const percent=(value:number)=>Math.round(100*precision*value)/precision;
+  const mismatch=calibrated?(visible?'Контур видимой части на изображении №':'Внешний контур на изображении №')+checked.image+' расходится с построенным. Перекрытие '+
+    percent(checked.silhouetteIoU)+'%, отклонение границы '+percent(checked.boundaryFraction)+'%.':'';
   if (!calibrated && options.alreadyReviewed) return {proposal,review:{method:'visual-comparison'}};
   if (options.approved || !targets.length || source?.views?.length && !calibrated) {
-    if(calibrated)throw modelError('MODEL_INVALID',mismatch);
+    if(calibrated)throw modelError('MODEL_INVALID',mismatch+(visible?' Уточните габариты видимой части или приложите полный фронтальный вид.':''));
     return {proposal,review:{method:source?.views?.length?'drawing':'engineering-observations'}};
   }
   const ctx=createStepContext(input.modelId,input.sessionId!,Infinity,input.onActivity);

@@ -14,7 +14,12 @@ export interface DimensionValue {
   source: DimensionSource;
   basis: string;
   /** Stored on the server so replacing an anchor recalculates its dependent dimensions. */
-  scale?: { anchorId: string; factor: number };
+  scale?: { anchorId: string; factor: number; optical?: { scope: 'visible-width'; sourceImage: number } };
+}
+
+export function visiblePhotoWidthBasis(heightMm: number, sourceImage: number) {
+  return `По высоте ${heightMm} мм и видимому участку фасада на фото №${sourceImage}. ` +
+    'Боковой край обрезан. Для эскиза предложена ширина показанной части, за границей кадра изделие может продолжаться.';
 }
 
 export interface DimensionGroup {
@@ -38,6 +43,8 @@ export type DimensionReviewSnapshot = Context & (
 export interface DimensionReviewDraft {
   groups: DimensionGroup[];
   snapshot: DimensionReviewSnapshot;
+  /** Original attachment digests in the order of the saved source IDs. Older proposals have IDs only. */
+  sourceHashes?: string[];
 }
 export interface DimensionReviewCommand {
   action: 'prepare' | 'confirm' | 'decline' | 'revise';

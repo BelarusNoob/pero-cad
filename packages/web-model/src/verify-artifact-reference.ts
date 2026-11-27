@@ -1,9 +1,12 @@
 import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { explicitEnvelope } from './dimensions.js';
+import { visiblePhotoWidthBasis, type DimensionReviewDraft, type DimensionValue } from './dimension-review-types.js';
 import type { DrawingProfile } from './drawing-detail.js';
 import { readVerticalStroke, type DrawingStroke } from './drawing-ink.js';
 import type { CaseworkInput } from './fast-casework.js';
+import { readVisibleCabinetFrame } from './photo-cabinet-frame.js';
+import { requestedProductDimensions } from './reference-measurements.js';
 import type { Scene, Vec2, WebSpec } from './spec.js';
 import { verifyPhotoProjection, type FrozenPhotoReference } from './verify-photo-projection.js';
 
@@ -18,6 +21,7 @@ export type ArtifactReferenceInput = {
   glb: Buffer;
   caseworkSource?: Source;
   images: Images;
+  approvedDraft?: DimensionReviewDraft;
   reference?: { image: number; observation: FrozenPhotoReference };
 };
 
@@ -200,9 +204,64 @@ async function frontPhotoReference(spec: WebSpec, source: Source, images: Images
   return { image, observation, bytes };
 }
 
+const visibleShellRoles = new Set(['side-l','side-r','top','bottom','back','plinth','front','drawer-front','fixed-fascia']);
+const visibleCheckSide = 1024;
+
+function acceptedVisibleWidth(width: DimensionValue | undefined, height: DimensionValue, image: number) {
+  const scale = width?.scale;
+  if (width?.source !== 'estimated' || scale?.anchorId !== height.id || !(scale.factor > 0 && Number.isFinite(scale.factor)) ||
+      !Number.isFinite(width.valueMm) ||
+      Math.abs(width.valueMm - height.valueMm * scale.factor) > .051) return false;
+  if (scale.optical) return scale.optical.scope === 'visible-width' && scale.optical.sourceImage === image;
+  // Legacy cards only had the public basis and numeric dependency. Both must refer to this view.
+  return width.basis === visiblePhotoWidthBasis(height.valueMm, image);
+}
+
+async function approvedVisibleFront(spec: WebSpec, scene: Scene, source: Source, images: Images, draft: DimensionReviewDraft) {
+  const { snapshot } = draft, layout = source.layout, image = layout.visualImage;
+  if (snapshot.kind !== 'casework' || snapshot.perception?.overview.image !== image || layout.blocks.length !== 1 ||
+      spec.modules.length !== 1 || !layout.sources.some(item => item.image === image && item.role === 'appearance')) return;
+  const [block] = layout.blocks, [shell] = spec.modules, picture = snapshot.perception;
+  if (block.kind !== 'cabinet' || block.id !== shell.id || shell.hanging || block.mounting?.support === 'wall' ||
+      block.mounting?.support === 'legs' || layout.accessories.some(part => part.kind === 'seat')) return;
+  const literal = explicitEnvelope(source.brief), named = requestedProductDimensions(source.brief, picture.subject).envelope;
+  const size = draft.groups.find(group => group.id === 'product')?.dimensions;
+  const height = size?.find(row => row.id === 'height'), width = size?.find(row => row.id === 'width');
+  if (literal.width !== undefined || named.width !== undefined || width?.source === 'user' || width?.source === 'measured' ||
+      height?.source !== 'user' || !(height.valueMm > 0 && Number.isFinite(height.valueMm))) return;
+  const view = picture.overview;
+  // A cut edge is a positional datum only when the user accepted building the portion shown by this photo.
+  const isCropped = view.framing === 'side-cropped';
+  if (isCropped && !acceptedVisibleWidth(width, height, image)) return;
+  if (!(isCropped && width?.scale?.optical) && height.valueMm !== (named.height ?? literal.height)) return;
+  const bytes = images.get(image), datum = groupDatum(spec, source);
+  if (!bytes || !datum) return;
+  const optical = await readVisibleCabinetFrame(bytes, view);
+  if (!optical) return;
+  const { imageSize, bounds: [l, t, r, b], clipped } = optical;
+  const savedSize = snapshot.imageSizes[image - 1];
+  if (savedSize?.width !== imageSize.width || savedSize.height !== imageSize.height ||
+      Math.min(r - l, b - t) * visibleCheckSide / Math.max(imageSize.width,imageSize.height) < 100) return;
+  const partIds = scene.panels.filter(part => part.moduleId === shell.id && visibleShellRoles.has(part.role)).map(part => part.id);
+  if (!partIds.length) return;
+  // The literal height is the only physical scale. Use an isotropic camera;
+  // using the candidate width here would conceal exactly the error we check.
+  const k = (b - t) / height.valueMm;
+  const camera: FrozenPhotoReference['camera'] = [[k,0,0,l-k*datum.x],[0,-k,0,b+k*datum.y],[0,0,0,1]];
+  const margin = Math.max(2, Math.max(imageSize.width, imageSize.height) * .0025);
+  const ignored = clipped === 'left' ? [loop([0, 0, margin, imageSize.height])] : clipped === 'right' ?
+    [loop([imageSize.width - margin, 0, imageSize.width, imageSize.height])] : undefined;
+  const heldOut: FrozenPhotoReference['heldOut'] = clipped === 'right' ?
+    [{ id: 'roof-right-of-datum', imagePx: [l + (r-l) * .74, t] }, { id: 'base-right-of-datum', imagePx: [l + (r-l) * .74, b] }] :
+    [.25, .50, .75].map((band, i) => ({ id: 'visible-right-' + i, imagePx: [r, t + band * (b-t)] }));
+  const observation: FrozenPhotoReference = { imageSha256: sha(bytes), imageSize, camera, fitLongSide: 1200, checkLongSide: visibleCheckSide,
+    fitLandmarkIds: ['signed-height', 'left-registration'], contours: [loop([l,t,r,b])], ignored, heldOut, partIds, exteriorOnly: true };
+  return { image, observation, bytes };
+}
+
 /** Ordinary projects can use independently measured drawings or a clear frontal silhouette. */
 export async function verifyArtifactReference(input: ArtifactReferenceInput) {
-  const { spec, scene, glb, caseworkSource, images, reference } = input;
+  const { spec, scene, glb, caseworkSource, images, reference, approvedDraft } = input;
   if (reference) {
     const bytes = images.get(reference.image);
     if (!bytes) throw Error('Для независимой проверки отсутствует исходное изображение.');
@@ -225,6 +284,9 @@ export async function verifyArtifactReference(input: ArtifactReferenceInput) {
     const photo = await frontPhotoReference(spec, caseworkSource, images);
     if (photo) return { kind: 'compared' as const, method: 'front-silhouette' as const, image: photo.image,
       ...verifyPhotoProjection(glb, photo.observation, photo.bytes, scene) };
+    const visible=approvedDraft&&await approvedVisibleFront(spec,scene,caseworkSource,images,approvedDraft);
+    if(visible)return {kind:'compared' as const,method:'visible-front-frame' as const,image:visible.image,
+      ...verifyPhotoProjection(glb,visible.observation,visible.bytes,scene)};
   }
   return { kind: 'insufficient-evidence' as const, review: 'furniture_compare_geometry' as const };
 }

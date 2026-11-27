@@ -7,6 +7,7 @@ import type { Scene, ScenePanel, Vec3, WebSpec } from './spec.js';
 type Part = Scene['panels'][number] | NonNullable<Scene['solids']>[number];
 type Row = { id:string; name?:string; label?:string };
 type Feature = 'pulls'|'mounting'|'corners'|'pocket'|'hooks';
+type OpeningSize = { width?:number; height?:number; aboveFloor?:number; aboveSeat?:number };
 export type ParameterRevisionScope = Record<Feature,boolean> & {
   bodyId:string;
   dimensions:Partial<Record<'width'|'height'|'depth',number>>;
@@ -14,6 +15,7 @@ export type ParameterRevisionScope = Record<Feature,boolean> & {
   radiusMm?:number;
   gapMm?:number;
   setbackMm?:number;
+  opening?:OpeningSize;
 };
 
 export class CaseworkRevisionConflict extends Error {}
@@ -187,6 +189,17 @@ function pocketDepth(scene:Scene,bodyId:string){
   const offsets=skins.map(p=>Math.abs((p.min[axis]+p.max[axis]-rear[0].min[axis]-rear[0].max[axis])/2));
   if(offsets.every(mm=>approximate(mm,offsets[0])))return rounded(offsets[0]);
 }
+function pocketOpening(scene:Scene,bodyId:string):OpeningSize|undefined {
+  const panels=scene.panels.filter(panel=>panel.moduleId===bodyId);
+  const headers=panels.filter(panel=>panel.name==='Верхний откос кармана');
+  const sills=panels.filter(panel=>panel.name==='Нижний откос кармана');
+  const rear=panels.filter(panel=>panel.name==='Задняя стенка кармана');
+  if(headers.length!==1||sills.length!==1||rear.length!==1||headers[0].min[1]<=sills[0].max[1])return;
+  const [header]=headers,[sill]=sills,axis=rear[0].plane==='xy'?0:2;
+  const seats=(scene.solids??[]).filter(part=>part.moduleId===bodyId&&part.role==='seat');
+  return {width:rounded(header.max[axis]-header.min[axis]),height:rounded(header.min[1]-sill.max[1]),aboveFloor:rounded(sill.max[1]),
+    ...(seats.length===1&&{aboveSeat:rounded(sill.max[1]-seats[0].max[1])})};
+}
 function cutRadii(scene:Scene,bodyId:string) {
   return [...new Set((scene.solids??[]).filter(part=>part.moduleId===bodyId&&part.role==='front-corner'&&part.geometry.kind==='extrusion')
     .flatMap(part=>part.geometry.kind==='extrusion'?part.geometry.contours.flatMap(loop=>loop.flatMap(segment=>
@@ -209,6 +222,12 @@ function verifyParameters(before:Scene,after:Scene,baseline:Scene,reference:Scen
     conflict('Сохранённая отметка корпуса препятствует установке просвета '+scope.gapMm+' мм.');
   if(scope.setbackMm!==undefined&&(pocketDepth(after,id)===undefined||!approximate(pocketDepth(after,id)!,scope.setbackMm)))
     conflict('На сохранённой облицовке не подтверждается отступ глубины '+scope.setbackMm+' мм.');
+  if(scope.opening){
+    const built=pocketOpening(after,id);
+    if(!built||(Object.keys(scope.opening) as (keyof OpeningSize)[]).some(axis=>scope.opening?.[axis]!==undefined&&
+      (built[axis]===undefined||!approximate(built[axis]!,scope.opening[axis]!))))
+      conflict('На сохранённой облицовке не подтвердились заданные размеры или отметка проёма кармана.');
+  }
   if(scope.pulls){
     const previous=new Map(fingerPulls(baseline,id)),next=new Map(fingerPulls(reference,id)),actual=new Map(fingerPulls(after,id));
     for(const faceId of new Set([...previous.keys(),...next.keys()])){
@@ -256,6 +275,18 @@ export function summarizeCaseworkParameters(before:Scene,after:Scene,oldExtent:V
     const old=pocketDepth(before,id),next=pocketDepth(after,id);
     if(old!==next&&next!==undefined)say(/ниш|карман|откос/iu,'Встроенный карман с задней стенкой. Отступ '+next+' мм.');
     else if(old!==undefined&&next===undefined)say(/ниш|карман|откос/iu,'Изменена конструкция ниши.');
+    const previous=pocketOpening(before,id),built=pocketOpening(after,id);
+    if(previous&&built){
+      const changedWidth=previous.width!==built.width,changedHeight=previous.height!==built.height;
+      if(changedWidth&&changedHeight)say(/про[её]м|карман|ниш/iu,'Проём кармана '+built.width+' × '+built.height+' мм.');
+      else if(changedWidth)say(/ширин|про[её]м|карман/iu,'Ширина проёма кармана '+built.width+' мм.');
+      else if(changedHeight)say(/высот|про[её]м|карман/iu,'Высота проёма кармана '+built.height+' мм.');
+    }
+    if(previous&&built&&previous.aboveFloor!==built.aboveFloor&&
+      (scope.opening?.aboveFloor!==undefined||scope.opening?.aboveSeat!==undefined||previous.height===built.height)){
+      const seat=scope.opening?.aboveSeat!==undefined&&built.aboveSeat!==undefined;
+      say(/откос|карман|ниш/iu,'Нижний откос кармана на высоте '+(seat?built.aboveSeat:built.aboveFloor)+' мм '+(seat?'над сиденьем.':'от пола.'));
+    }
   }
   if(scope.mounting){
     const beforeLegs=(before.solids??[]).filter(p=>p.moduleId===id&&p.role==='leg');

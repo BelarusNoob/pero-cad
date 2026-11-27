@@ -324,6 +324,10 @@ export async function editCaseworkConstruction(
     }
   }
   const parameter = numericFeature(input.text);
+  const opening = authoredPocketBounds(input.text);
+  const measuredOpening=Object.values(opening).some(value=>value!==undefined);
+  if(measuredOpening&&base.layout.blocks[0].pockets?.filter(pocket=>pocket.shape==='inset').length!==1)
+    return {kind:'clarify',execution:'local-parameters',text:'Укажите, к какому проёму кармана относится этот размер.'};
   if (parameter) {
     const b = base.layout.blocks[0];
     if (
@@ -417,7 +421,7 @@ export async function editCaseworkConstruction(
     !removePulls &&
     !literal.pulls.length &&
     !literal.mounting &&
-    !literal.pocket &&
+    !literal.pocket && !measuredOpening &&
     !literal.frontCorners
   )
     return;
@@ -522,12 +526,13 @@ export async function editCaseworkConstruction(
   }
   const preservePocket = what.pocket && !newImages && !requestsDistinctPocketOpenings(input.text) &&
     !/перенес|перемест|передвин|сдвин/iu.test(input.text) &&
-    Object.values(authoredPocketBounds(input.text)).every(value => value === undefined) ? base.layout : undefined;
+    !measuredOpening ? base.layout : undefined;
   if (!scoped && original?.source === 'project' && original.data && (what.pulls || what.hooks || what.pocket))
     layout = await refineConstructionDetails(layout, Buffer.from(original.data, 'base64'), {
       pulls: what.pulls,
       hooks: observed && what.hooks,
       preservePocket,
+      preservePocketIdentity:true,
       brief: base.brief + '\n' + input.text,
       notes: base.notes,
     });
@@ -640,7 +645,8 @@ export async function editCaseworkConstruction(
     parameterScope={...what,bodyId:savedBlock.id,dimensions:changed,bodyDimensions,
       radiusMm:parameter?.kind==='radius'?parameter.mm:requestedRadius,
       gapMm:parameter?.kind==='gap'?parameter.mm:literal.mounting?.support==='wall'?literal.mounting.floorElevationMm:undefined,
-      setbackMm:parameter?.kind==='pocket'?parameter.mm:literal.pocket?.setbackMm};
+      setbackMm:parameter?.kind==='pocket'?parameter.mm:literal.pocket?.setbackMm,
+      ...(measuredOpening&&{opening})};
     try{
       const merged=mergeCaseworkParameterRevision({saved:input.current,base:frozen!.spec,baseline:frozen!.scene,
         candidate:result.spec,before,scope:parameterScope});
@@ -685,7 +691,7 @@ export async function editCaseworkConstruction(
     return {
       kind: 'answer',
       execution: observed ? 'fast-casework' : 'local-parameters',
-      text: full
+      text: full&&!literal.pocket&&!literal.mounting&&!literal.pulls.length&&!literal.frontCorners
         ? 'При сравнении с исходным видом не удалось уверенно выделить другую конструкцию. Обозначьте участок, который нужно изменить.'
         : 'Проверил текущую редакцию. Запрошенная операция уже отражена в геометрии.',
     };

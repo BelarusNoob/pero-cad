@@ -274,7 +274,10 @@ it.each(['measured', 'occluded', 'partial'] as const)('публикует чер
   expect([...receipts.values()].map(receipt => [receipt.status, receipt.operation])).toEqual(mode === 'measured' ?
     [['completed', 'furniture_confirm_measured_facades']] :
     mode === 'partial' ? [['failed', undefined], ['completed', 'furniture_repair_measured_facade_fact']] :
-      [['completed', 'furniture_confirm_measured_facades'], ['completed', 'furniture_perceive_casework']]);
+      [['failed', undefined], ['completed', 'furniture_perceive_casework']]);
+  if (mode === 'occluded') expect([...receipts.values()][0]).toMatchObject({
+    errorCode: 'MODEL_INVALID', rejectionKind: 'unmatched-source', schemaPath: 'units.0.frame',
+  });
   if (mode === 'partial') expect([...receipts.values()][0]).toMatchObject({
     errorCode: 'MODEL_INVALID', rejectionKind: 'count-mismatch', schemaPath: 'units.0.roles',
   });
@@ -310,6 +313,69 @@ function storedRead(request: WebTurnInput, key: string, map: Map<string, unknown
   return withTurnCheckpoints({ values: map, save }, () => withProviderReceipts(async call => { receipts.set(call.id, call); }, () =>
     readMeasuredCaseworkPhoto(request, makeSources(), createStepContext(request.modelId, key, Infinity))));
 }
+
+it.each(['unit', 'inventory'] as const)('сохраняет прочитанные корпуса и сверяет только пропуск или свойство фасадов (%s)', async type => {
+  const first = facts(), sourceUnit = first.units[1];
+  const matches = [{ unit: 'u1', slot: 'c1m' }];
+  if (type === 'unit') first.units.pop();
+  else first.units[0].roles[0] = { slots: ['c1m'], kind: 'door' };
+  const repair = type === 'unit' ? { ...sourceUnit, type, image: 2, accessories: [] } : { type, image: 2, family: 'mirror', matches };
+  const calls = replayRejection(first, repair), receipts = new Map<string, ProviderCallReceipt>(), saved = new Map<string, unknown>();
+  const req = input(), observed = await storedRead(req, context.session, saved, receipts);
+  expect(calls).toHaveLength(2);
+  expect(calls[1].target).toMatchObject(type === 'unit' ? { type, unit: 'u2' } : { type, family: 'mirror', slots: expect.arrayContaining(matches) });
+  expect([...receipts.values()]).toMatchObject([{ status: 'failed', rejectionKind: 'count-mismatch', schemaPath: 'units' },
+    { status: 'completed', operation: 'furniture_repair_measured_facade_fact' }]);
+  const original = await materializeMeasuredCaseworkPhoto(planMeasuredCaseworkPhoto(req, makeSources())!, reply(facts()), source);
+  expect(observed).toEqual(original);
+  expect(await storedRead(req, context.session, new Map(saved), new Map())).toEqual(original);
+  expect(calls).toHaveLength(2);
+});
+
+it.each(['foreign-slot', 'duplicate', 'wrong-count', 'wrong-image', 'extra-unit'] as const)(
+  'отклоняет неподтверждённое исправление ведомости (%s)', async defect => {
+    const first = facts();
+    first.units[0].roles[0] = { slots: ['c1m'], kind: 'door' };
+    const valid = { unit: 'u1', slot: 'c1m' };
+    const repair = { type: 'inventory', image: defect === 'wrong-image' ? 1 : 2, family: 'mirror',
+      matches: defect === 'foreign-slot' ? [{ unit: 'u2', slot: 'c2u' }] : defect === 'duplicate' ? [valid, valid] :
+        defect === 'wrong-count' ? [] : [valid], ...(defect === 'extra-unit' && { units: facts().units }) };
+    const calls = replayRejection(first, repair), receipts = new Map<string, ProviderCallReceipt>();
+    expect(await storedRead(input(), context.session, new Map(), receipts)).toBeUndefined();
+    expect(calls).toHaveLength(2);
+    expect([...receipts.values()].every(call => call.status === 'failed')).toBe(true);
+  });
+
+it.each(['claimed-accessory', 'wrong-unit', 'overlap'] as const)('не заменяет подтверждённый корпус при дочитывании отсутствующего (%s)', async mode => {
+  const first = facts(), absent = first.units.pop()!;
+  const repair = { ...absent, type: 'unit', image: 2, unit: mode === 'wrong-unit' ? 'u1' : 'u2',
+    frame: mode === 'overlap' ? [380, 65, 566, 365] : absent.frame,
+    accessories: mode === 'claimed-accessory' ? [{ unit: 'u1', kind: 'shelf', bbox: [431, 100, 450, 109] }] : [] };
+  const calls = replayRejection(first, repair), receipts = new Map<string, ProviderCallReceipt>();
+  expect(await storedRead(input(), context.session, new Map(), receipts)).toBeUndefined();
+  expect(calls).toHaveLength(2);
+  expect([...receipts.values()].every(call => call.status === 'failed')).toBe(true);
+});
+
+it.each(['all-closed', 'one-open', 'same-height', 'already-open'] as const)(
+  'уточняет видимые замкнутые фасады только при однозначной механике измеренных пролётов (%s)', async mode => {
+    const { src, photo, reading } = steppedCase(false, mode === 'same-height');
+    const req = input(), bytes = await photo;
+    req.images[1].data = bytes.toString('base64');
+    const plan = planMeasuredCaseworkPhoto(req, src)!;
+    const baseline = await materializeMeasuredCaseworkPhoto(plan, reply(reading), bytes);
+    reading.units[0].roles[1].kind = mode === 'already-open' ? 'open' : 'fixed';
+    const entries = ['c2l1', 'c3l1', 'c3l2'].map(slot => ({ unit: 'u1', slot }));
+    const fix = { type: 'inventory', family: 'closed-low', image: 2, matches: mode === 'one-open' ? entries.slice(1) : entries };
+    const calls = replayRejection(reading, fix);
+    const result = await readMeasuredCaseworkPhoto(req, src, createStepContext(req.modelId, context.session, Infinity));
+    if (mode === 'all-closed') {
+      expect(result).toBeDefined();
+      expect(result).toEqual(baseline);
+    } else expect(result).toBeUndefined();
+    expect(calls).toHaveLength(mode === 'same-height' || mode === 'already-open' ? 1 : 2);
+    if (calls.length === 2) expect(calls[1].target).toEqual({ type: 'inventory', family: 'closed-low', slots: entries });
+  });
 
 it.each([
   ['role', 'invalid-field', undefined],
@@ -397,7 +463,11 @@ it.each([
       first.units[0].roles[1] = ['c82m', 'door'];
       first.units[0].roles[2] = [['c89u', 'c99u'], 'door'];
       break;
-    case 'wrong-signed-count': first.units[0].roles[0] = { slots: ['c1m'], kind: 'door' }; break;
+    case 'wrong-signed-count':
+      first.units[0].pulls = [];
+      first.units[0].roles = [{ slots: ['c1m', 'c2m', 'c1u', 'c2u'], kind: 'fixed' }];
+      first.units[1].roles = [{ slots: ['c1m'], kind: 'fixed' }];
+      break;
     case 'unknown-handle-slot': first.units[0].pulls![0].slot = 'c85m'; break;
     case 'invalid-accessory-owner': first.accessories = [{ unit: 'u9', kind: 'hooks', bbox: [310, 440, 331, 470] }]; break;
   }

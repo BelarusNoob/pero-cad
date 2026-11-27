@@ -1,9 +1,11 @@
 import { createHash } from 'node:crypto';
+import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { extendObservedIsland, kitchenFastAssemblySchema, fitDrawnIsland, fitFastKitchenPacket, fitObservedLowerFrontage,
   retainObservedCooktop } from '../src/kitchen-fast-assembly.js';
 import { verifyKitchenCargo } from '../src/kitchen-cargo.js';
-import { withVerifiedKitchenCardHeading } from '../src/kitchen-card-heading.js';
+import { verifiedClippedCardMargin, withVerifiedKitchenCardHeading } from '../src/kitchen-card-heading.js';
+import type { OcrWord } from '../src/local-ocr.js';
 import { assembleKitchenObservation, completeObservedKitchenPlacement, decodeKitchenObservationLists, kitchenPhotoObservationSchema,
   kitchenPhotoRepairSchema, measuredKitchenFactsSchema, measuredKitchenObservation, measuredKitchenRequirementsCovered, reconcileDrawnKitchen, reviseKitchenObservation,
   type MeasuredKitchenAnchors } from '../src/kitchen-photo-observation.js';
@@ -80,6 +82,35 @@ describe('единая параметрическая схема кухни по
     const size={...price,requirements:[...price.requirements,'Глубина столешницы [...] мм и стоимость [...] ₽.']};
     expect(withVerifiedKitchenCardHeading(size,lines)).toBe(size);
     expect(card.needsOriginal).toBe(true);
+  });
+
+  it('отделяет обрезанный цветной край от подтверждённого заголовка и первой строки',async()=>{
+    const heading='Материалы и исполнение', crop='[...] (обрезанный элемент над заголовком)';
+    const original:SourceNote={...notes[0],subject:crop,transcribed:true,needsOriginal:true,
+      requirements:[crop,heading,'Корпус','ЛДСП Egger','Колонна карго шириной 425 мм.']};
+    const word=(text:string,line:string,top:number,height:number):OcrWord=>({text,line,left:10,top,width:50,height,rotation:0,confidence:90});
+    const words=[word('И','0',0,3),word(heading,'1',20,8),word('Корпус','2',45,11)];
+    const lines=words.map(item=>item.text);
+    const make=(otherInk=false,offset=0)=>{
+      const width=260,height=120,data=Buffer.alloc(width*height*3,255);
+      const paint=(x0:number,y0:number,x1:number,y1:number,pixel:readonly number[])=>{
+        for(let y=y0;y<y1;y++)for(let x=x0;x<x1;x++)data.set(pixel,3*(y*width+x));
+      };
+      paint(15,offset,80,offset+4,[58,151,193]);
+      if(otherInk)paint(134,8,142,14,[32,32,32]);
+      return sharp(data,{raw:{width,height,channels:3}}).png().toBuffer();
+    };
+    const clipped=await verifiedClippedCardMargin(await make(),words);
+    expect(clipped).toBe(true);
+    expect(withVerifiedKitchenCardHeading(original,lines)).toBe(original);
+    expect(withVerifiedKitchenCardHeading(original,lines,clipped)).toMatchObject({subject:heading,requirements:original.requirements.slice(1)});
+    expect(withVerifiedKitchenCardHeading(original,lines,clipped).needsOriginal).toBeUndefined();
+    expect(await verifiedClippedCardMargin(await make(true),words)).toBe(false);
+    expect(await verifiedClippedCardMargin(await make(),[word('16','value',8,5),...words])).toBe(false);
+    expect(await verifiedClippedCardMargin(await make(false,2),words)).toBe(false);
+    const incomplete={...original,requirements:[...original.requirements,'Глубина острова [...] мм.']};
+    expect(withVerifiedKitchenCardHeading(incomplete,lines,clipped)).toBe(incomplete);
+    expect(withVerifiedKitchenCardHeading(original,[heading,'Столешница'],clipped)).toBe(original);
   });
 
   it('передаёт компактные наружные поля в тот же конструктор и фиксирует подписанную ширину карго',()=>{

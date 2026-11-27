@@ -1,9 +1,9 @@
 import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { compileScene } from '../src/scene.js';
-import { webSpecSchema } from '../src/spec.js';
+import { modelError, webSpecSchema } from '../src/spec.js';
 import { refineOpenShelfPhoto } from '../src/open-shelving-optics.js';
-import { designNamedOpenShelf, locateShelfFront, normalizedShelfQuad, readShelfRows } from '../src/open-shelving-vision.js';
+import { designNamedOpenShelf, locateShelfFront, normalizedShelfQuad, readShelfRows, recoverShelfFront } from '../src/open-shelving-vision.js';
 
 const rasterSize = { width: 980, height: 880 };
 const corners = [[106, 82], [902, 82], [902, 808], [106, 808]];
@@ -14,12 +14,12 @@ const draft = readShelfRows({content: JSON.stringify({
   rows: observed.map((cells,i)=>({ cells, lower: [240,560,1000][i] })),
 })})!;
 
-function photo(boards: boolean, rightCellEmpty = false, omitLowerUpright = false) {
+function photo(boards: boolean, rightCellEmpty = false, omitLowerUpright = false, variation?:'closed'|'step'|'empty') {
   const stroke = (x:number,y:number,w:number,h:number,c='#ba9774') => '<rect x="'+x+'" y="'+y+'" width="'+w+'" height="'+h+'" fill="'+c+'"/>';
   const marks:string[] = [stroke(0,0,980,880,'#512e24'),stroke(106,82,796,726,'#474647')];
   if(boards) {
     const cards=['#e6cfe2','#577b84','#424541','#785938'];
-    for (const [a,y] of [133,316].entries()) for (let i=0;i<36;i++) {
+    if(variation!=='empty')for (const [a,y] of [133,316].entries()) for (let i=0;i<36;i++) {
       const x=133+i*20;
       if(rightCellEmpty && a===1 && x>644)continue;
       marks.push(stroke(x,y+(i*37)%39,9+i%7,74-(i*37)%39,cards[(i+2*a)%cards.length]));
@@ -31,6 +31,8 @@ function photo(boards: boolean, rightCellEmpty = false, omitLowerUpright = false
       marks.push(stroke(x,top,13,bottom-top));
     }
   }
+  if(variation==='closed')marks.push(stroke(124,101,760,139,'#ba9774'));
+  if(variation==='step')marks.push(stroke(106,82,148,153,'#512e24'));
   return sharp(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="980" height="880">'+marks.join('')+'</svg>')).png().toBuffer();
 }
 
@@ -97,6 +99,24 @@ async function designShelf(raster:Buffer,quad:typeof front,cells:number[],detail
   return {result,calls};
 }
 
+async function replayFrames(raster:Buffer,answers:unknown[],requirements='') {
+  const attempts:{operation:string;review:boolean;accepted:boolean}[]=[];
+  const result=await designNamedOpenShelf({text:'Собери открытый стеллаж. Размеры 1150 × 900 × 330 мм. '+requirements,
+    current:null,history:[],images:[{mimeType:'image/png',data:raster.toString('base64')}]},
+    {views:[],roles:['appearance'],sizes:[rasterSize],notes:[],hints:[]},
+    {session:'offline-partial-frames',deadline:Infinity,call:async request=>{
+      const validator=request.outputValidator!;
+      const answer={role:'assistant' as const,content:JSON.stringify(answers[attempts.length]??{})};
+      const accepted=validator.validate(answer);
+      attempts.push({operation:validator.operation,review:request.visualRead==='review',accepted});
+      if(!accepted)throw modelError('MODEL_INVALID','Некорректная рамка');
+      return answer;
+    }});
+  return {result,attempts};
+}
+
+const shelfAnnotation={kind:'open',coordinateSpace:'pixels',tone:'light-wood',back:'panel',cells:[3,3,1]};
+
 describe('open shelving from photographed structural edges', () => {
   it('uses natural pixel coordinates, normalized coordinates and equivalent named points', () => {
     expect(normalizedShelfQuad(corners.map(([x,y])=>({x,y})),rasterSize,'native')).toEqual(front);
@@ -107,6 +127,72 @@ describe('open shelving from photographed structural edges', () => {
     expect(normalizedShelfQuad([[101,90],[1400,100],[1450,1480],[100,1500]],{width:1800,height:1920})).toBeDefined();
     expect(normalizedShelfQuad([corners[0],corners[2],corners[1],corners[3]],rasterSize,'px')).toBeUndefined();
     expect(normalizedShelfQuad(corners,{width:800,height:800},'px')).toBeUndefined();
+  });
+
+  it('admits a unique full frame and preserves conflicting labels, cropped images, and other sources', () => {
+    const namedWrong={topLeft:corners[2],topRight:corners[1],bottomRight:corners[0],bottomLeft:corners[3]};
+    const wrongOrder=[corners[2],corners[1],corners[3],corners[0]], bbox=[106,82,902,808];
+    expect(recoverShelfFront({...shelfAnnotation,front:{bbox}},rasterSize,1)).toEqual(front);
+    expect(recoverShelfFront({...shelfAnnotation,quad:wrongOrder},rasterSize,1)).toEqual(front);
+    expect(recoverShelfFront({...shelfAnnotation,quad:bbox},rasterSize,1)).toEqual(front);
+    for(const partial of [
+      {bbox,coordinateSpace:undefined}, {bbox,coordinateSpace:'millimetres'}, {bbox,framing:'partially-obscured'},
+      {bbox,framing:'full',status:'unresolved'},{bbox,image:2}, {bbox,kind:'mixed'},
+      {bbox,frame:{bbox:[89,130,788,740]}}, {bbox,quad:namedWrong}, {quad:[[490,62],[182,440],[799,440],[490,801]]},
+      {quad:wrongOrder.map(([x,y],i)=>({x,y,label:i?'other':'topLeft'}))},
+      {bbox:[0,0,rasterSize.width,rasterSize.height]},
+    ])expect(recoverShelfFront({...shelfAnnotation,...partial},rasterSize,1),JSON.stringify(partial)).toBeUndefined();
+  });
+
+  it('publishes a partial frame only after measuring all physical openings, including differing counts', async () => {
+    const raster=await photo(true,true,true,'empty'), partial={...shelfAnnotation,cells:[3,2,1],body:{bbox:[106,82,902,808]}};
+    const {attempts,result}=await replayFrames(raster,[partial]);
+    expect(attempts).toEqual([{operation:'furniture_locate_shelving',review:false,accepted:true}]);
+    expect(result?.kind).toBe('propose');
+    if(result?.kind!=='propose')throw Error(result?.text??'No complete optical result');
+    const grid=result.spec.modules[0].shelfGrid!;
+    expect(grid.rows.map(row=>row.dividers.length+1)).toEqual([3,2,1]);
+    const scene=compileScene(result.spec);
+    expect(scene.panels.filter(panel=>panel.role==='partition')).toHaveLength(3);
+    expect(scene.panels.filter(panel=>panel.role==='shelf')).toHaveLength(2);
+    expect(grid.rows[0].bottom).not.toBeCloseTo(1/3,2);
+  });
+
+  it('does not count a shorter supported row as complete when the observed cell count still needs an edge', async () => {
+    const {attempts,result}=await replayFrames(await photo(true,true,true),[
+      {...shelfAnnotation,cells:[3,2,1],bbox:[106,82,902,808]},{kind:'other'},
+    ]);
+    expect(result).toBeUndefined();
+    expect(attempts.map(a=>a.review)).toEqual([false,true]);
+  });
+
+  it('restores the perspective from uniquely unordered points and checks the entire structure before review', async () => {
+    const {raster,guide}=obliquePhoto(), image=await raster;
+    const full={...shelfAnnotation,coordinateSpace:'normalized',quad:guide,cells:[5,5]};
+    const partial={...full,quad:[guide[2],guide[0],guide[3],guide[1]]};
+    const compared=await replayFrames(image,[full]);
+    const repaired=await replayFrames(image,[partial]);
+    expect(repaired.attempts).toEqual([{operation:'furniture_locate_shelving',review:false,accepted:true}]);
+    expect(repaired.result?.kind).toBe('propose');
+    expect(repaired.result).toEqual(compared.result);
+  });
+
+  it('reserves a single reviewed frame for complete canvas, wrong region, irregular frame and physically closed bays', async () => {
+    const working=await photo(true,true);
+    const cases=[{picture:working,frame:[12,12,968,868]}, {picture:working,frame:[60,301,426,756]},
+      {picture:await photo(true,true,false,'step'),frame:[106,82,902,808]},
+      {picture:await photo(true,true,false,'closed'),frame:[106,82,902,808]}];
+    for(const {picture,frame} of cases){
+      const result=await replayFrames(picture,[{...shelfAnnotation,bbox:frame},{kind:'other'}]);
+      expect(result.result,frame.join(',')).toBeUndefined();
+      expect(result.attempts.map(a=>[a.operation,a.review])).toEqual([['furniture_locate_shelving',false],['furniture_locate_shelving',true]]);
+    }
+    const labelled=await replayFrames(working,[{...shelfAnnotation,kind:'mixed',bbox:[106,82,902,808]}]);
+    expect(labelled.result).toBeUndefined();
+    expect(labelled.attempts).toHaveLength(1);
+    const authored=await replayFrames(working,[{...shelfAnnotation,bbox:[106,82,902,808]},{kind:'other'}], 'Два ряда по четыре ячейки.');
+    expect(authored.result).toBeUndefined();
+    expect(authored.attempts.map(a=>a.accepted)).toEqual([false,true]);
   });
 
   it('keeps fractional thicknesses when the interpreted row positions use thousandths', () => {

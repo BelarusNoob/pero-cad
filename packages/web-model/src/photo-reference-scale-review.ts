@@ -8,6 +8,7 @@ import { readPhotoDimensions, type PhotoDimensionPerception, type PhotoScaleAnch
 import { refineNamedPhotoSpans } from './photo-anchor-outline.js';
 import type { WebTurnInput } from './planner.js';
 import { parseProviderJson } from './provider-json.js';
+import { samePhotoReference } from './photo-review-calibration.js';
 import { imageContent } from './reference-context.js';
 import { mentionsPhotoReference, namedReferenceDimensions, quotedLengthMm, requestsReferenceScale } from './reference-measurements.js';
 
@@ -57,11 +58,24 @@ function verifiedReferenceAxes(anchor: PhotoScaleAnchor, text: string, photo: Ph
 
 /** A named measurement must feed a product dimension through the actual solved dependency chain. */
 export function usedRequestedPhotoScale(groups: readonly DimensionGroup[], photo: PhotoDimensionPerception, text: string) {
-  const referenceIds = new Set((photo.anchors ?? []).filter(anchor => requestedPhotoReference(anchor, text)).flatMap(anchor =>
-    verifiedReferenceAxes(anchor, text, photo).map(axis => anchor.kind === 'door' && (axis === 'width' || axis === 'height')
-      ? axis === 'height' ? 'anchorDoorHeight' : 'anchorDoorWidth' : `anchor-${anchor.id}-${axis}`)));
+  const requested = (photo.anchors ?? []).filter(anchor => requestedPhotoReference(anchor, text));
+  const measurements = new Map<string, number[]>();
+  for (const anchor of requested) {
+    const named = namedReferenceDimensions(text, namedPhotoReference(anchor)!);
+    const aliases = requested.filter(alias => alias.image === anchor.image && alias.relation !== 'unrelated' && samePhotoReference(anchor, alias));
+    for (const axis of verifiedReferenceAxes(anchor, text, photo)) {
+      const signed = axis === 'width' || axis === 'height' || axis === 'depth' ? named[axis] : undefined;
+      const value = signed ?? (anchor.span?.axis === axis ? anchor.span.valueMm : undefined);
+      if (value === undefined) continue;
+      for (const alias of aliases) {
+        const id = alias.kind === 'door' && (axis === 'width' || axis === 'height') ?
+          axis === 'height' ? 'anchorDoorHeight' : 'anchorDoorWidth' : `anchor-${alias.id}-${axis}`;
+        measurements.set(id, [...(measurements.get(id) ?? []), value]);
+      }
+    }
+  }
   const references = new Set(groups.filter(group => group.id === 'scale-reference').flatMap(group => group.dimensions)
-    .filter(row => referenceIds.has(row.id)).map(row => row.id));
+    .filter(row => measurements.get(row.id)?.some(value => Math.abs(row.valueMm - value) <= .1)).map(row => row.id));
   const all = new Map(groups.flatMap(group => group.dimensions.map(row => [row.id, row] as const)));
   return groups.find(group => group.id === 'product')?.dimensions.some(product => {
     const visited = new Set<string>();
@@ -116,6 +130,16 @@ async function registerCropReference(input: WebTurnInput, prior: CabinetPhoto, s
   return sameReference(sentVerified.length ? sentVerified : nativeVerified);
 }
 
+function expandReferenceSpans(values: readonly unknown[]) {
+  return values.flatMap(value => {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return [];
+    const anchor = value as Record<string, unknown>;
+    const spans = Array.isArray(anchor.span) ? anchor.span :
+      anchor.span === undefined && Array.isArray(anchor.spans) ? anchor.spans : undefined;
+    return spans ? spans.flatMap(span => span && typeof span === 'object' && !Array.isArray(span) ? [{ ...anchor, span }] : []) : [anchor];
+  });
+}
+
 /** The product geometry is already registered. Observe only the new reference on that same photo. */
 export async function readPhotoScaleReference(input: WebTurnInput, prior: CabinetPhoto, size: FastImageSize, ctx: StepContext) {
   const original = input.images[0];
@@ -128,7 +152,7 @@ export async function readPhotoScaleReference(input: WebTurnInput, prior: Cabine
     if (!value || typeof value !== 'object' || !('anchors' in value) || !Array.isArray(value.anchors))
       throw Error('Expected observed reference anchors.');
     return readPhotoDimensions({ role: 'assistant', content: JSON.stringify({ kind: 'other', subject: prior.subject,
-      sources: prior.sources, anchors: value.anchors }) }, [canvas], 'json').anchors ?? [];
+      sources: prior.sources, anchors: expandReferenceSpans(value.anchors) }) }, [canvas], 'json').anchors ?? [];
   };
   ctx.report?.({ stage: 'reference', title: 'Уточняю указанный ориентир масштаба на фото' });
   let answer: ProviderMessage;

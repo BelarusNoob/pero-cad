@@ -1,6 +1,7 @@
 import { approvesCaseworkDoorPair, cadSchemaDiagnostic, checkpointKey, kitchenRevisionEvidence, needsCaseworkSource, planLocalRevisionEdit, requestedKitchenEvidenceRevision,
-  webSpecSchema, withProviderReceipts, withTurnCheckpoints } from '@bazis/web-model';
+  reviewedCaseworkInput, webSpecSchema, withProviderReceipts, withTurnCheckpoints } from '@bazis/web-model';
 import type {ArtifactReview, ProviderCallReceipt, WebTurnInput, WebTurnResult, WebStage} from '@bazis/web-model';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -26,6 +27,11 @@ function safeError(error: unknown, fallback: string): string {
     return error.message;
   }
   return fallback;
+}
+
+function referenceIntegrityError() {
+  return Object.assign(new Error('Исходники сохранённого предложения изменились. Подготовьте новую карточку по проверенным изображениям.'),
+    { code:'MODEL_INVALID' });
 }
 
 export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: ActivityFeed) {
@@ -166,7 +172,8 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           }));
           const planKey = checkpointKey('verified-construction-v2', process.env.PERO_CAD_RELEASE_IMAGE, base?.id,
             request.modelId, textForPlanner, decision, images.map(image => image.contentHash));
-          const prepared = checkpoints.values.get(planKey) as (Extract<WebTurnResult,{kind:'propose'}> & {review?:ArtifactReview}) | undefined;
+          const prepared = checkpoints.values.get(planKey) as
+            (Extract<WebTurnResult,{kind:'propose'}> & {review?:ArtifactReview; reviewBinding?:string}) | undefined;
           let plan: WebTurnResult | undefined;
           const resuming = job.attempts > 1 || (releaseVerification===undefined && !!request.retryGeneration);
           if (resuming && prepared?.kind === 'propose' && webSpecSchema.safeParse(prepared.spec).success) {
@@ -192,12 +199,16 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           if (releaseVerification!==undefined && plan.kind!=='propose')
             return failure(undefined, 'Редакция не сохранена. Для независимой проверки нужна собранная модель.',
               'RELEASE_VERIFICATION_FAILED');
-          if (plan.kind === 'clarify') return { status: 'clarify', text: plan.text, execution,
-            pendingEdit:plan.pendingEdit, pendingEditBase:plan.pendingEdit ? base?.id : undefined,
-            dimensionPrompt:plan.dimensionPrompt,
-            ...(plan.dimensionReview && { dimensionReview: { draft: plan.dimensionReview, brief: review?.brief ?? textForPlanner,
-              sourceIds: images.length ? images.map(image => image.attachmentId) : review?.sourceIds ?? [] } }),
-          };
+          if (plan.kind === 'clarify') {
+            const sourceIds = images.length ? images.map(image => image.attachmentId) : review?.sourceIds ?? [];
+            const hashes = images.length ? images.map(image => image.contentHash) : review?.draft?.sourceHashes;
+            return { status: 'clarify', text: plan.text, execution,
+              pendingEdit:plan.pendingEdit, pendingEditBase:plan.pendingEdit ? base?.id : undefined,
+              dimensionPrompt:plan.dimensionPrompt,
+              ...(plan.dimensionReview && { dimensionReview: { draft: { ...plan.dimensionReview,
+                sourceHashes: hashes?.length === sourceIds.length ? hashes : undefined }, brief: review?.brief ?? textForPlanner, sourceIds } }),
+            };
+          }
           if (decision && decision.action !== 'confirm') return { status: 'clarify', execution,
             text: plan.kind === 'answer' ? plan.text : 'Подтвердите согласованную версию размеров перед сборкой изделия.' };
           if (plan.kind === 'answer') return { status: 'ready', text: plan.text, execution };
@@ -205,20 +216,40 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           spec = plan.spec;
           text = plan.text;
           const builtPlan=plan;
+          const inspect=runtime.reviewArtifact;
+          const approvedDraft = inspect && decision?.action==='confirm' && review?.sourceIds.length &&
+            review.draft?.snapshot.kind==='casework' ? review.draft : undefined;
+          const source = approvedDraft ? reviewedCaseworkInput(approvedDraft) : builtPlan.caseworkSource;
+          const selected = source ? [source.layout.visualImage,...(source.views??[]).flatMap(view=>view.image?[view.image]:[])] : [];
+          let approvedPixels: ReadonlyMap<number,Buffer> | undefined;
+          let reviewBinding: string | undefined;
+          if (approvedDraft && review) {
+            const { sourceIds } = review, expected = approvedDraft.sourceHashes;
+            if (new Set(sourceIds).size !== sourceIds.length || expected !== undefined &&
+                (!Array.isArray(expected) || expected.length !== sourceIds.length ||
+                  expected.some(hash=>typeof hash!=='string'||!(/^[0-9a-f]{64}$/u.test(hash)))))
+              throw referenceIntegrityError();
+            approvedPixels = await store.confirmedPixels(job, sourceIds, selected);
+            const actual = [...approvedPixels].sort(([a],[b])=>a-b).map(([number,bytes])=>{
+              const hash=createHash('sha256').update(bytes).digest('hex');
+              if (expected && expected[number-1]!==hash) throw referenceIntegrityError();
+              return [number,hash] as const;
+            });
+            reviewBinding = checkpointKey('approved-casework-reference-v1',decision,sourceIds,actual);
+            if (prepared?.reviewBinding!==undefined && prepared.reviewBinding!==reviewBinding) throw referenceIntegrityError();
+            if (prepared?.reviewBinding !== reviewBinding) artifactReview=undefined;
+          }
           checkpointVerified=()=>checkpoints.save(planKey,{kind:'propose',spec,text,execution:builtPlan.execution,
             caseworkSource:builtPlan.caseworkSource,kitchenPhotoEvidence:builtPlan.kitchenPhotoEvidence,
-            preservedEnvelope:builtPlan.preservedEnvelope,review:artifactReview});
-          const inspect=runtime.reviewArtifact;
-          if (inspect && !artifactReview && !base && (images.length || review?.sourceIds.length)) {
-            const initial=plan;
+            preservedEnvelope:builtPlan.preservedEnvelope,review:artifactReview,reviewBinding});
+          if (inspect && !artifactReview && (!base || approvedDraft) && (images.length || review?.sourceIds.length)) {
             reviewArtifact=async (product,wasRepaired)=>{
-              const source=initial.caseworkSource;
-              const sourcePixels=!images.length && source && review ? await store.confirmedPixels(job,review.sourceIds,
-                [source.layout.visualImage,...(source.views??[]).flatMap(view=>view.image?[view.image]:[])]) : undefined;
+              const sourcePixels=approvedPixels??(!images.length && source && review ?
+                await store.confirmedPixels(job,review.sourceIds,selected) : undefined);
               return withTurnCheckpoints(checkpoints,()=>withProviderReceipts(recordReceipt,()=>
                 inspect({text:review?.brief??textForPlanner,current:null,history,images,
-                  modelId:request.modelId,sessionId,onActivity:emit},{...initial,spec},product.scene,product.glb,{
-                  approved:decision?.action==='confirm'||wasRepaired,alreadyReviewed:completed.has('review'),sourcePixels,
+                  modelId:request.modelId,sessionId,onActivity:emit},{...builtPlan,spec,caseworkSource:source},product.scene,product.glb,{
+                  approved:decision?.action==='confirm'||wasRepaired,alreadyReviewed:completed.has('review'),sourcePixels,approvedDraft,
                 })));
             };
           }

@@ -590,10 +590,12 @@ async function measureShelfPlane(image:Buffer,guide:PhotoQuad,grid:OpenShelving,
   const front=quad.map(([x,y]):Point=>[x/photo.width*1000,y/photo.height*1000]) as PhotoQuad;
   const fullFront=measuredOnly&&measuredSides&&front.every(point=>point.every(value=>value>=5&&value<=995))&&
     !unclaimedRails(sample,side,[top,floor],bands);
-  const supported=(hint:OpenShelving,chosen:ReturnType<typeof select>)=>fullFront&&hint.rows.every((row,i)=>
-    (!row.dividers.length||chosen[i]?.every(strip=>strip.paired||strip.confidence>=8&&(strip.joint??0)>=6))&&
-    !scans[i].some(strip=>strip.confidence>=12&&(strip.joint??0)>=7&&
-      (chosen[i]??[]).every(selected=>Math.abs(middle(strip)-middle(selected))>.024)&&hasFoot(i,strip)));
+  const supported=(hint:OpenShelving,chosen:ReturnType<typeof select>)=>fullFront&&hint.rows.every((row,i)=>{
+    const selected=chosen[i]??[];
+    return selected.length>=row.dividers.length&&selected.every(strip=>strip.paired||strip.confidence>=8&&(strip.joint??0)>=6)&&
+      !scans[i].some(strip=>strip.confidence>=12&&(strip.joint??0)>=7&&
+        selected.every(item=>Math.abs(middle(strip)-middle(item))>.024)&&hasFoot(i,strip));
+  });
   let complete=supported(grid,selections), recoveredCounts=false;
   if(!complete&&fullFront&&options.recoverDividerCounts){
     // A candidate count comes from full strips that meet both shelves in that row.
