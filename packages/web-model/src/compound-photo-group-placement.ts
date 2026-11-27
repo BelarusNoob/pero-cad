@@ -2,6 +2,7 @@ import type { CompoundAssemblyInput } from './compound-geometry.js';
 import { readCompoundGroupDimensions, type CompoundWrittenGroup } from './compound-group-dimensions.js';
 import type { CompoundCamera } from './compound-photo-camera.js';
 import type { CompoundPhotoCalibration, CompoundPhotoEvidence } from './compound-photo-evidence.js';
+import { readCompoundGroupPixels } from './compound-photo-group-raster.js';
 import { lowerPhotoCasework, metric } from './compound-photo-casework.js';
 import { compoundPlaneEdge, type CompoundCaseworkDimension, type CompoundPhotoAnchor,
   type CompoundPhotoNode, type CompoundPhotoPerception, type CompoundPhotoRelation } from './compound-photo-perception.js';
@@ -174,13 +175,14 @@ function unitLayout(group: Units, members: CompoundPhotoNode[], links: Contact[]
     centers.set(node.id, [average(corners.map(point => point[0])) * width, -average(corners.map(point => point[1])) * height]);
   }
   const dimensions = links.map(link => {
-    const a = centers.get(link.lowerId)!, b = centers.get(link.upperId)!, vertical = !link.axis || link.axis === 'y';
-    const direction = vertical ? 1 : Math.sign(b[0] - a[0]);
-    const separation = vertical ? b[1] - a[1] : Math.abs(b[0] - a[0]);
-    const pitch = vertical ? height : width;
-    const cross = Math.abs(b[vertical ? 0 : 1] - a[vertical ? 0 : 1]);
-    if (!direction || separation < pitch * .4 || separation > pitch * 1.75 || cross > (vertical ? width : height) * .48) return;
+    const a = centers.get(link.lowerId)!, b = centers.get(link.upperId)!;
+    const dx = (b[0] - a[0]) / width, dy = (b[1] - a[1]) / height;
+    const side = Math.abs(dx) >= .4 && Math.abs(dx) <= 1.75 && Math.abs(dy) <= .48;
+    const above = Math.abs(dy) >= .4 && Math.abs(dy) <= 1.75 && Math.abs(dx) <= .48;
+    if (side === above) return;
+    const vertical = above, direction = Math.sign(vertical ? dy : dx);
     const delta: Vec2 = vertical ? [0, height] : [width * direction, 0];
+    if (vertical) delta[1] *= direction;
     const contact: Relation = { kind: 'contact', axis: vertical ? 'y' : 'x', lowerId: direction > 0 ? link.lowerId : link.upperId,
       upperId: direction > 0 ? link.upperId : link.lowerId };
     return { ...link, delta, contact };
@@ -283,7 +285,7 @@ export function placeCompoundPhotoGroups(observation: CompoundPhotoPerception, b
     const gap = metric(photoGap * Math.sqrt(layout.yScale * seated.yScale));
     const base = metric(seated.height + gap);
     const nearest = members.find(node => layout.relative.get(node.id)![1] === 0)!;
-    if (seated.top && gap >= .2) graph.push({ kind: 'clearance', firstId: seated.top.id, secondId: nearest.id, axis: 'y', minMm: gap });
+    if (gap >= .2) graph.push({ kind: 'clearance', firstId: seated.top?.id ?? seated.sections[0].id, secondId: nearest.id, axis: 'y', minMm: gap });
     for (const node of members) {
       const [x, y] = layout.relative.get(node.id)!;
       const size = { width: group.widthMm, height: group.heightMm, depth: group.depthMm };
@@ -328,4 +330,13 @@ export function placeCompoundPhotoGroups(observation: CompoundPhotoPerception, b
   return { input: { name: observation.subject.slice(0, 140), nodes, relations: graph, assumptions,
     ...(seated.top && { anchor: { nodeId: seated.top.id, segmentIndex: 0, lengthMm: width } }) },
   evidence: { image: observation.assembly.image, imageSize, camera, regions, anchor, anchors, writtenGroups: groups, assumptions, caseworkDimensions } };
+}
+
+export async function placeCompoundPhotoGroupsFromPixels(observation: CompoundPhotoPerception, brief: string,
+  imageSize: CompoundPhotoEvidence['imageSize'], bytes: Buffer, original?: CompoundPhotoPerception) {
+  const groups = readCompoundGroupDimensions(observation, brief);
+  if (!groups.some(group => group.kind === 'row') || !groups.some(group => group.kind === 'per-unit')) return;
+  const measured = await readCompoundGroupPixels(observation, groups, bytes, imageSize);
+  const prior = original && original !== observation ? await readCompoundGroupPixels(original, groups, bytes, imageSize) : undefined;
+  return placeCompoundPhotoGroups(measured, brief, imageSize, prior) ?? (prior && placeCompoundPhotoGroups(prior, brief, imageSize));
 }

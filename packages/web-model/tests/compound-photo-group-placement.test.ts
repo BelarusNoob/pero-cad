@@ -1,7 +1,10 @@
+import sharp from 'sharp';
 import { describe, expect, it } from 'vitest';
 import { compileCompoundAssembly } from '../src/compound-geometry.js';
-import { placeCompoundPhotoGroups } from '../src/compound-photo-group-placement.js';
+import { readCompoundGroupDimensions } from '../src/compound-group-dimensions.js';
+import { placeCompoundPhotoGroups, placeCompoundPhotoGroupsFromPixels } from '../src/compound-photo-group-placement.js';
 import type { CompoundPhotoNode, CompoundPhotoPerception, CompoundPhotoRelation } from '../src/compound-photo-perception.js';
+import { readCompoundGroupPixels } from '../src/compound-photo-group-raster.js';
 import { glbParts, readGlbArtifact, readGlbTriangles } from '../src/glb-artifact.js';
 import { makeGlb } from '../src/glb.js';
 import { verifyB3dParts } from '../src/verify-b3d.js';
@@ -102,5 +105,44 @@ describe('assigned dimensions across disconnected photographed casework groups',
     const source = observation();
     source.assembly.nodes.push({ id: 'extra', kind: 'support', name: 'Дополнительная опора', planes: [], finish: { kind: 'metal' } });
     expect(placeCompoundPhotoGroups(source, brief, dimensions)).toBeUndefined();
+  });
+
+  it('uses physical case tops and source seams for a capture with a mislabeled stack and merged apertures', async () => {
+    const source = observation(), { assembly } = source;
+    assembly.nodes = assembly.nodes.filter(node => node.id !== 'cover');
+    assembly.relations = assembly.relations.filter(relation => relation.kind !== 'contact' || relation.upperId !== 'cover');
+    assembly.relations[0] = contact('unit-low', 'unit-top-a', 'z');
+    const low = assembly.nodes.find(node => node.id === 'unit-low')!, cabinet = assembly.nodes.find(node => node.id === 'floor-right')!;
+    low.facades = [open(quad(72, 230, 154, 272), 'open-before'), open(quad(72, 272, 154, 316), 'open-after')];
+    low.shelves = [{ faceId: 'open-after', edge: [[72, 272], [154, 272]] }];
+    cabinet.facades = [open(quad(249, 542, 606, 584, 16), 'combined'), ...cabinet.facades!.filter(face => face.kind === 'drawer')];
+
+    const raster = Buffer.alloc(dimensions.width * dimensions.height, 255);
+    const paint = (left: number, top: number, right: number, bottom: number, shade: number) => {
+      for (let y = top; y < bottom; y++) raster.fill(shade, y * dimensions.width + left, y * dimensions.width + right);
+    };
+    paint(64, 225, 162, 323, 70);
+    paint(240, 535, 615, 690, 240);
+    paint(248, 543, 607, 609, 181);
+    paint(421, 548, 430, 594, 248);
+    const bytes = await sharp(raster, { raw: { ...dimensions, channels: 1 } }).png().toBuffer();
+    const placed = await placeCompoundPhotoGroupsFromPixels(source, brief, dimensions, bytes);
+    expect(placed).toBeDefined();
+    const { scene, nodes, relations } = compileCompoundAssembly(placed!.input);
+    expect(scene.panels.map(part => part.id)).toEqual(expect.arrayContaining(['floor-left/top', 'floor-right/top']));
+    expect(placed?.input.nodes.find(node => node.id === 'floor-right')).toMatchObject({ block: { bays: [
+      { zones: [{ front: { kind: 'drawers' } }, { front: { kind: 'open' } }] },
+      { zones: [{ front: { kind: 'drawers' } }, { front: { kind: 'open' } }] },
+    ] } });
+    expect(placed?.input.nodes.find(node => node.id === 'unit-low')).toMatchObject({ block: { bays: [
+      { zones: [{ front: { kind: 'open' }, shelves: [] }] },
+    ] } });
+    expect(relations.find(relation => relation.kind === 'contact' && relation.lowerId === 'unit-low')).toMatchObject({ axis: 'y', gapMm: 0 });
+    expect(nodes['floor-left'].bounds.max[1]).toBeCloseTo(425, 3);
+
+    paint(72, 272, 154, 282, 174);
+    const withShelf = await sharp(raster, { raw: { ...dimensions, channels: 1 } }).png().toBuffer();
+    const visible = await readCompoundGroupPixels(source, readCompoundGroupDimensions(source, brief), withShelf, dimensions);
+    expect(visible.assembly.nodes.find(node => node.id === 'unit-low')?.facades).toHaveLength(2);
   });
 });

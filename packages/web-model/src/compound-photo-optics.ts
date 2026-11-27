@@ -11,7 +11,7 @@ import { compoundAnchorAxis, compoundPhotoAnchors, compoundPlaneEdge, literalCas
   type CompoundCaseworkDimension, type CompoundPanelDimension, type CompoundSupportDimension, type CompoundPhotoAnchor, type CompoundPhotoNode,
   type CompoundPhotoPerception, type CompoundPhotoPoint, type CompoundPhotoRelation } from './compound-photo-perception.js';
 import { registerCompoundPhoto } from './compound-photo-raster.js';
-import { placeCompoundPhotoGroups } from './compound-photo-group-placement.js';
+import { placeCompoundPhotoGroups, placeCompoundPhotoGroupsFromPixels } from './compound-photo-group-placement.js';
 import type { CompoundPhotoCalibration } from './compound-photo-evidence.js';
 import { readVisibleMetalEnd, readWoodenReturnFront, refineWrittenWoodPanel, type WrittenPhotoDatums } from './compound-photo-datums.js';
 import { fitLevelVanishing } from './compound-photo-vanishing.js';
@@ -1069,8 +1069,8 @@ export async function calibrateCompoundPhoto(source: CompoundPhotoPerception, op
   const bytes = Buffer.from(image.data, 'base64');
   const read = await registerCompoundPhoto(observation, bytes, size).catch(() => undefined);
   const registered = read && ignoreHiddenSupportProfiles(read, options.brief);
-  const grouped = !options.scope && (registered && placeCompoundPhotoGroups(registered, options.brief, size, observation) ||
-    placeCompoundPhotoGroups(observation, options.brief, size));
+  const grouped = !options.scope && (await placeCompoundPhotoGroupsFromPixels(registered ?? observation, options.brief, size, bytes,
+    registered ? observation : undefined).catch(() => undefined) ?? placeCompoundPhotoGroups(observation, options.brief, size));
   if (grouped) return grouped;
   let datums:WrittenPhotoDatums|undefined;
   if (registered) {
