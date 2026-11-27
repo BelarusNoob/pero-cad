@@ -8,6 +8,8 @@ import { refitPull } from './fast-appearance.js';
 import { printedEnvelopes, type FastSources } from './fast-sources.js';
 import { fastPerceptionSchema, type FastPerception, type FastPerceptionSource } from './fast-perception.js';
 import { engineeringInstructions } from './furniture-engineering.js';
+import { registerMeasuredCaseworkUnits } from './measured-casework-registration.js';
+import { addMeasuredSlotGuide, measuredSlotObservationRequest, supportsMeasuredAccessory as ownsPart } from './measured-slot-observation.js';
 import type { ModelCall, ProviderMessage } from './go.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { isProviderError } from './model-limit.js';
@@ -375,7 +377,6 @@ function pullLocation(pixels: PhotoRaster, bbox: Box, pull: PullFact) {
   if (measured && overlap(bbox, measured) >= width(measured) * height(measured) * .82) return measured;
 }
 
-const ownsPart = (frame: Box, part: Box) => overlap(frame, part) >= width(part) * height(part) * .79;
 const sameHandle = (a: Box, b: Box) => overlap(a, b) >= Math.min(width(a) * height(a), width(b) * height(b)) * .72;
 
 function materializeFacts(plan: MeasuredCaseworkPhotoPlan, facts: Facts, pixels: PhotoRaster, reject?: typeof observationFault) {
@@ -440,6 +441,8 @@ const pendingTarget = z.discriminatedUnion('type', [
 const partialFacts = z.object({ units: z.array(partialUnit).min(1).max(4), accessories: z.array(accessoryFact.nullable()).max(12) }).strict();
 const partialCheckpoint = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/u), image: z.number().int().positive(),
   facts: partialFacts, target: pendingTarget, attempted: z.boolean() }).strict();
+const disputedReading = z.object({ state: z.literal('unverified-facades'), hash: partialCheckpoint.shape.hash, image: partialCheckpoint.shape.image,
+  issue: z.enum(['unit-coverage','slot-coverage','mirror-inventory','closure-inventory','registration']), reading: factsSchema }).strict();
 type PartialReading = z.infer<typeof partialCheckpoint>;
 type PartialFacts = z.infer<typeof partialFacts>;
 type PendingTarget = z.infer<typeof pendingTarget>;
@@ -448,6 +451,28 @@ const incompletePacket = factsSchema.extend({ units: z.array(unitFact.extend({ u
 const incompleteRole = z.union([roles.extend({ kind: z.unknown() }).transform(row => row.slots),
   z.tuple([z.union([slotKey, roles.shape.slots]), z.unknown()]).transform(([slots]) => Array.isArray(slots) ? slots : [slots])]);
 const incompleteAccessory = accessoryFact.extend({ unit: z.unknown(), bbox: z.unknown() });
+
+/** Preserve measured fields separately from accepted observations; discard all model-authored prose. */
+function readDisputedFaces(raw: unknown, plan: MeasuredCaseworkPhotoPlan, hash: string): z.infer<typeof disputedReading> | undefined {
+  const parsed = factsSchema.safeParse(raw);
+  if (!parsed.success) return;
+  const reading: Facts = { units: parsed.data.units.map(({ unit, frame, roles, pulls }) =>
+    ({ unit, frame, roles: roles.map(({ slots, kind }) => ({ slots, kind })), pulls })),
+    accessories: parsed.data.accessories.map(({ unit, kind, bbox }) => ({ unit, kind, bbox })) };
+  const owners = new Set(reading.units.map(unit => unit.unit));
+  const count = (kind: Role) => reading.units.flatMap(unit => unit.roles).filter(group => group.kind === kind)
+    .reduce((total, group) => total + group.slots.length, 0);
+  let issue: z.infer<typeof disputedReading>['issue'] = 'registration';
+  if (owners.size !== reading.units.length || owners.size !== plan.units.length || plan.units.some(unit => !owners.has(unit.id))) issue = 'unit-coverage';
+  else if (reading.units.some(row => {
+    const declared = row.roles.flatMap(group => group.slots), unique = new Set(declared);
+    const slots = plan.units.find(unit => unit.id === row.unit)!.slots;
+    return declared.length !== unique.size || unique.size !== slots.length || slots.some(slot => !unique.has(slot.id));
+  })) issue = 'slot-coverage';
+  else if (plan.schedule.mirrors !== undefined && plan.schedule.mirrors !== count('mirror')) issue = 'mirror-inventory';
+  else if (signedRoleConflict(structuredClone(reading), plan)) issue = 'closure-inventory';
+  return { state: 'unverified-facades', image: plan.photo, hash, issue, reading };
+}
 
 /** Re-read a visible surface only when the signed inventory already resolves its construction. */
 function disputedInventory(facts: PartialFacts, plan: MeasuredCaseworkPhotoPlan): Extract<PendingTarget, { type: 'inventory' }> | undefined {
@@ -704,6 +729,7 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
   const sourceHashes = input.images.map(image => createHash('sha256').update(image.data, 'base64').digest('hex'));
   const hash = sourceHashes[plan.photo - 1];
   const key = checkpointKey(operation, 'partial-v1', ctx.session, input.modelId, input.text, plan, sourceHashes);
+  const disputedKey = checkpointKey(operation, 'disputed-v1', ctx.session, input.modelId, input.text, plan, sourceHashes);
   let partial = readTurnCheckpoint(key, partialCheckpoint);
   if (partial) {
     const { target } = partial;
@@ -714,17 +740,29 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
   const canFallBack = (error: unknown) => isProviderError(error) &&
     ['MODEL_INVALID', 'PROVIDER_OUTPUT_LIMIT', 'PROVIDER_CONTEXT_LIMIT'].includes(error.code);
   if (!partial) {
+    const saved = readTurnCheckpoint(disputedKey, disputedReading);
+    if (saved?.hash === hash && saved.image === plan.photo) {
+      // A retry may run a corrected interpreter. Apply today's complete semantic and pixel checks again.
+      const linked = linkFacts(structuredClone(saved.reading), plan);
+      const recovered = linked && materializeFacts(plan, linked, pixels);
+      if (recovered) return recovered;
+      partial = retainPartial(saved.reading, plan, pixels, hash);
+      if (partial) await saveTurnCheckpoint(key, partial);
+    }
+  }
+  if (!partial) {
     ctx.report?.({ stage: 'reference', title: 'Сопоставляю фасады на фото с отсеками чертежа' });
-    const request = measuredCaseworkPhotoRequest(input, plan, ctx);
     let verified: ReturnType<typeof materializeFacts>;
+    let disputed: z.infer<typeof disputedReading> | undefined;
     const retain = (message: ProviderMessage) => {
       let raw: unknown;
       try { raw = parseProviderJson(message.content); } catch { return; }
       const retained = retainPartial(raw, plan, pixels, hash);
       partial = retained;
+      if (!retained) disputed = readDisputedFaces(raw, plan, hash);
       return retained;
     };
-    request.outputValidator!.validate = message => {
+    const validateCanonical = (message: ProviderMessage) => {
       let complete: ReturnType<typeof linkedFacts>;
       try { complete = linkedFacts(message, plan, observationFault); }
       catch (error) { retain(message); throw error; }
@@ -748,14 +786,25 @@ export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: Fa
       if (registrationError) throw registrationError;
       return false;
     };
+    const grids = await registerMeasuredCaseworkUnits(pixels, plan.units, unitGrid);
+    const registration = grids && [...grids].map(([unit, grid]) => ({
+      unit, frame: grid.frame, slots: [...grid.slotBoxes].map(([id, bbox]) => ({ id, bbox })),
+    }));
+    const scoped = registration && measuredSlotObservationRequest(input, plan, registration, ctx, validateCanonical);
+    const request = scoped && registration ? await addMeasuredSlotGuide(input, plan, registration, scoped.request) :
+      measuredCaseworkPhotoRequest(input, plan, ctx);
+    if (!scoped) request.outputValidator!.validate = validateCanonical;
     try {
       const reply = await ctx.call(request, 'reference', 'split');
       if (verified) return verified;
-      const facts = linkedFacts(reply, plan);
+      const canonical = scoped ? scoped.decode(reply) : reply;
+      if (!canonical) return;
+      const facts = linkedFacts(canonical, plan);
       if (facts && facts !== 'unresolved' && !partial) return materializeFacts(plan, facts, pixels);
-      if (!partial) retain(reply);
+      if (!partial) retain(canonical);
     } catch (error) {
       if (!canFallBack(error)) throw error;
+      if (!partial && disputed && isProviderError(error) && error.code === 'MODEL_INVALID') await saveTurnCheckpoint(disputedKey, disputed);
     }
     if (!partial) return;
     await saveTurnCheckpoint(key, partial);

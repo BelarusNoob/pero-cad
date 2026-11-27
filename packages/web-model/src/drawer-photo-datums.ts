@@ -83,9 +83,13 @@ export function measureDrawerPhotoDatums(p: Pixels, frame: Box, columns: Box, co
     if (score > groundScore) { bottom = y; groundScore = score; }
   }
   if (bottom === undefined) return;
+  const elevation = drawerElevation(p, frame, columns, bottom);
+  const caseTop = elevation?.topPx ?? frame[1], datum = elevation?.bottomPx ?? bottom;
+  const caseHeight = datum - caseTop;
   const candidates: { y: number; score: number }[] = [];
-  const top = Math.max(11, Math.ceil(frame[1] + Math.max(6, height * .018)));
-  for (let y = top; y < bottom - Math.max(8, height * .045); y++) {
+  // The approximate box can start on the first finger pull. Both independently measured side ends locate the actual top.
+  const top = Math.max(11, Math.ceil(caseTop + Math.max(6, caseHeight * .018)));
+  for (let y = top; y < datum - Math.max(8, caseHeight * .045); y++) {
     const tone = plan(p, y, left, right), valley: number[] = [];
     for (let x = 0; x < 43; x++) {
       const above = tone(-9, -5, x), below = tone(6, 10, x), measured = Math.min(above, below) - tone(-1, 1, x);
@@ -95,13 +99,11 @@ export function measureDrawerPhotoDatums(p: Pixels, frame: Box, columns: Box, co
   }
   const peaks: typeof candidates = [];
   for (const candidate of candidates.sort((a, b) => b.score - a.score)) {
-    if (peaks.every(other => Math.abs(candidate.y - other.y) >= Math.max(8, height * .038))) peaks.push(candidate);
+    if (peaks.every(other => Math.abs(candidate.y - other.y) >= Math.max(8, caseHeight * .038))) peaks.push(candidate);
   }
   if (peaks.length !== count) return;
   const seams = peaks.sort((a, b) => a.y - b.y);
-  if (seams[0].y - frame[1] > height * .22 || seams.at(-1)!.y - seams[0].y < height * .45) return;
-  const elevation = drawerElevation(p, frame, columns, bottom);
-  const datum = elevation?.bottomPx ?? bottom;
+  if (seams[0].y - caseTop > caseHeight * .22 || seams.at(-1)!.y - seams[0].y < caseHeight * .45) return;
   return { widthPx, aboveBottomPx: seams.map(mark => datum - mark.y), ...(elevation && { elevation }) };
 }
 

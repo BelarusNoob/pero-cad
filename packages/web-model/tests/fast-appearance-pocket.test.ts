@@ -148,6 +148,33 @@ it('привязывает грубую метку к откосу в измер
   }
 });
 
+it('отличает метку внутри освещённого кармана от самостоятельной выступающей полки',async()=>{
+  const input=observation(), [block]=input.blocks, [marker]=input.accessories;
+  block.photoFrontAspect=.72;
+  block.pockets=[{id:'lit-bay',shape:'inset',evidence:'visual',opening:normalized([308,342,447,404])}];
+  Object.assign(marker,{projection:'projecting',bbox:normalized([308,377,447,389])});
+  const raw=async(kind:'rim'|'joint')=>({data:await sharp(await photograph(kind)).raw().toBuffer(),width,height});
+  const image=await raw('rim'), brief='Шкаф с открытым отсеком. Подсветка LED 3000 К.';
+  const measured=structuredClone(input);
+  const proof=refineOrphanPhotoPockets(measured,image,true,brief);
+  expect([...proof.verified]).toEqual(['lit-bay']);
+  expect(measured.blocks[0].pockets).toHaveLength(1);
+  const [opening]=measured.blocks[0].pockets!;
+  expect(Math.abs(opening.opening[1]*height/1000-350)).toBeLessThan(3);
+  expect(Math.abs(opening.opening[3]*height/1000-424)).toBeLessThan(3);
+  expect(measured.accessories.find(part=>part.id===marker.id)).toMatchObject({projection:'flush',pocketId:'lit-bay'});
+
+  const explicit=structuredClone(input);explicit.accessories[0].depthMm=88;
+  const separate=structuredClone(input);delete separate.accessories[0].pocketId;
+  const atSill=structuredClone(input);atSill.accessories[0].bbox=normalized([308,414,447,425]);
+  for(const [original,picture,text] of [[input,await raw('joint'),brief],
+    [input,image,brief+' Нужна отдельная выступающая полка.'],[explicit,image,brief],[separate,image,brief],[atSill,image,brief]] as const){
+    const preserved=structuredClone(original);
+    refineOrphanPhotoPockets(preserved,picture,true,text);
+    expect(preserved.accessories.find(part=>part.id===marker.id)).toEqual(original.accessories[0]);
+  }
+});
+
 it.each(['light-only', 'obscured'] as const)('оставляет размеры проёма неизвестными без протяжённого нижнего откоса: %s', async kind => {
   const result = await refineFacadeLayout(observation(), await photograph(kind), [], []);
   expect(result.blocks[0].pockets).toBeUndefined();

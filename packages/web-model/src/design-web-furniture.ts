@@ -538,7 +538,8 @@ async function estimateDimensions(input:WebTurnInput, brief:string, sources:Fast
       const result=compileSlatPartition(observation,groups,options);
       return {kind:'propose',execution:'fast-casework',...result};
     }
-    return dimensionQuestion({groups,snapshot:{kind:'partition',perception:observation,...options}});
+    const sourceHashes=input.images.map(image=>image.contentHash??createHash('sha256').update(image.data,'base64').digest('hex'));
+    return dimensionQuestion({groups,sourceHashes,snapshot:{kind:'partition',perception:observation,...options}});
   }
   let layout=existingLayout, caseworkEvidence=evidence;
   const namedCabinet=casework.test(brief)&&!furnitureRecipe.test(brief);

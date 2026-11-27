@@ -79,6 +79,17 @@ function completePatternPlane(perception: PartitionPerception) {
   return pixels;
 }
 
+/** An inspected room object on another plane cannot calibrate a registered partition. */
+export function partitionScaleWasUnresolved(perception: PartitionPerception, options: PartitionOptions, groups: readonly DimensionGroup[]) {
+  if (perception.sceneScaleReviewed && perception.scaleUnresolved) return true;
+  if (!completePatternPlane(perception) || partitionLayoutIssue(perception,options)) return false;
+  const height=groups.find(group=>group.id==='product')?.dimensions.find(row=>row.id==='height');
+  if (height?.source!=='assumed' || height.scale || groups.some(group=>group.id==='scale-reference' && group.dimensions.length)) return false;
+  const room=perception.anchors?.filter(anchor=>anchor.image===perception.overview.image && anchor.relation==='adjacent')??[];
+  return room.length>0 && room.every(anchor=>(anchor.quad || anchor.span) &&
+    (anchor.plane==='different' || anchor.plane==='parallel-offset'));
+}
+
 function photoMeasurements(perception: PartitionPerception, envelope: { width: DimensionValue; height: DimensionValue }, id: ProfileId) {
   const channels = [perception.overview, perception.detail].filter(view => view !== undefined);
   return (perception.partition.samples ?? []).filter(sample => sample.kind === id).flatMap(sample => {

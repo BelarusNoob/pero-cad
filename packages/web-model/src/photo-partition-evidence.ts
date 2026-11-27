@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { recognizeWords } from './local-ocr.js';
-import type { PartitionPerception, PartitionPixelPattern, PhotoView } from './photo-dimension-perception.js';
+import type { PartitionPerception, PartitionPixelPattern, PhotoQuad, PhotoView } from './photo-dimension-perception.js';
 import type { WebTurnInput } from './planner.js';
 
 type Raster = { data: Buffer; width: number; height: number };
@@ -311,10 +311,10 @@ async function correctedBands(input: Buffer, view: PhotoView, bands?: Band[]):
 
 type MeasuredBands=NonNullable<Awaited<ReturnType<typeof correctedBands>>>;
 
-/** Match the period to the whole cabinet region. Darkness past a cropped detail is never continued as new wood. */
-async function matchesOverview(input:Buffer,view:PhotoView,detail:MeasuredBands) {
+/** Confirm the whole row in the overview, using the measured detail as an independent pattern. */
+async function registerOverview(input:Buffer,view:PhotoView,detail:MeasuredBands,recoverBounds:boolean) {
   const pattern=detail.pattern, marks=detail.opticalPositions;
-  if(!pattern||!marks||view.image===pattern.image||view.framing==='side-cropped'||view.framing==='partial')return false;
+  if(!pattern||!marks||view.image===pattern.image||view.framing==='side-cropped'||view.framing==='partial')return;
   const raw=await sharp(input,{limitInputPixels:40_000_000}).rotate().removeAlpha().toColourspace('srgb').raw()
     .toBuffer({resolveWithObject:true});
   const full:Raster={data:raw.data,width:raw.info.width,height:raw.info.height};
@@ -324,62 +324,95 @@ async function matchesOverview(input:Buffer,view:PhotoView,detail:MeasuredBands)
   const outside=Math.max(pad+5,expectedWidth*.22);
   const l=Math.max(0,Math.floor(left-outside)),r=Math.min(full.width,Math.ceil(right+outside));
   const t=Math.max(0,Math.round(top+(bottom-top)*.16)), b=Math.min(full.height,Math.round(top+(bottom-top)*.72));
-  if(r-l<65||b-t<95)return false;
+  if(r-l<65||b-t<95)return;
   const crop=(start:number,end:number):Raster=>{
     const width=end-start,data=Buffer.alloc((b-t)*width*3);
     for(let y=t;y<b;y++)full.data.copy(data,(y-t)*width*3,(y*full.width+start)*3,(y*full.width+end)*3);
     return {data,width,height:b-t};
   };
   const wide=crop(l,r), {gradient,coherence}=verticalEdges(wide);
-  const boundary=(expected:number)=>{
+  const candidates=(expected:number,radius:number)=>{
     const options:number[]=[];
-    for(let x=Math.max(3,Math.ceil(expected-pad));x<=Math.min(wide.width-4,Math.floor(expected+pad));x++)
+    for(let x=Math.max(3,Math.ceil(expected-radius));x<=Math.min(wide.width-4,Math.floor(expected+radius));x++)
       if(Math.abs(gradient[x])>=19&&coherence[x]>=.70)options.push(x);
-    return options.sort((a,b)=>Math.abs(gradient[b])-Math.abs(gradient[a]))[0];
+    return options.sort((a,b)=>Math.abs(gradient[b])-Math.abs(gradient[a]));
   };
-  const a=boundary(left-l),z=boundary(right-l);
-  if(a===undefined||z===undefined||z-a<expectedWidth*.79||z-a>expectedWidth*1.23)return false;
-  const face=crop(l+a,l+z+1);
-  const runs=([-1,1] as const).flatMap(sign=>{
-    const run=repeatedRailEdges(face,[],[],sign);
-    return run?[run]:[];
-  });
+  // A repaired edge must recur with the same contrast in independent strips of the original view.
+  const steady=(x:number,offsets:readonly number[]=[3])=>{
+    const furthest=offsets.at(-1)!;
+    if(l+x-furthest<0 || l+x+furthest>=full.width)return false;
+    return [0,1,2].every(band=>{
+      const support:number[]=[];
+      for(let y=Math.ceil(wide.height*(.14+band*.24));y<wide.height*(.34+band*.24);y+=Math.max(1,Math.round(wide.height/160)))
+        support.push(mid(offsets.map(distance=>Math.sign(gradient[x])*(grey(full,l+x+distance,t+y)-grey(full,l+x-distance,t+y)))));
+      return mid(support)>=19 && support.filter(value=>value>8).length>=support.length*.72;
+    });
+  };
   const slats=marks.filter((_,index)=>detail.bands[index]?.kind==='slat');
   const beadMarks=marks.filter((_,index)=>detail.bands[index]?.kind==='beads');
-  return runs.some(rails=>{
-    if(rails.edges.length!==pattern.visibleSlats||
-      Math.max(rails.edges[0],face.width-1-rails.edges.at(-1)!)>rails.pitch*1.25||
-      runs.some(other=>other.edges.length>rails.edges.length&&Math.abs(other.pitch-rails.pitch)<rails.pitch*.18))return false;
-    if(l+a<5||full.width-(l+z)<6)return false;
-    // Refuse a proposed outer line when the rail rhythm visibly continues outside it.
-    const outsideLattice=[[a+rails.edges[0]-rails.pitch,a,-1],[a+rails.edges.at(-1)!+rails.pitch,z,1]];
-    if(outsideLattice.some(([predicted,border,direction])=>{
-      if((predicted-border)*direction<3)return false;
-      const radius=Math.max(2,Math.round(rails.pitch*.10));
-      const separate=Math.max(5,rails.pitch*.19);
-      for(let x=Math.max(3,Math.round(predicted)-radius);x<=Math.min(wide.width-4,Math.round(predicted)+radius);x++){
-        const power=rails.sign*gradient[x];
-        if((x-border)*direction>=separate&&coherence[x]>=.75&&power>=rails.contrast*.64&&power<=rails.contrast*1.43)return true;
-      }
-      return false;
-    }))return false;
-    const ratio=(rails.edges.at(-1)!-rails.edges[0])/(slats.at(-1)!-slats[0]);
-    const mapped=(px:number)=>rails.edges[0]+(px-slats[0])*ratio;
-    if(!(ratio>0)||slats.some((mark,i)=>Math.abs(mapped(mark)-rails.edges[i])>rails.pitch*.18))return false;
-    const span=pattern.beadDiameterPx*ratio*1.24;
-    const evidence=beadMarks.flatMap(px=>{
-      const expected=mapped(px),possible=[0,-.25,.25,-.34,.34].flatMap(shift=>{
-        const x=expected+shift*rails.pitch,side=Math.round(span*.09)*2;
-        if(x<Math.max(4,side)||x>=face.width-side-1||rails.edges.some(edge=>Math.abs(edge-x)<rails.pitch*.14))return [];
-        const period=beadRhythm(face,[{x,span}],.38);
-        return period===undefined?[]:[period];
-      });
-      return possible.length?[possible[0]]:[];
+  const matches=(a:number|undefined,z:number|undefined,repairing=false)=>{
+    if(a===undefined||z===undefined||z-a<expectedWidth*.79||z-a>expectedWidth*1.23||l+a<5||full.width-(l+z)<6)return false;
+    const face=crop(l+a,l+z+1);
+    const runs=([-1,1] as const).flatMap(sign=>{
+      const run=repeatedRailEdges(face,[],[],sign);
+      return run?[run]:[];
     });
-    const centre=mid(evidence);
-    const agreeing=evidence.filter(period=>Math.abs(period-centre)<=Math.max(2,centre*.11)).length;
-    return agreeing>=Math.max(1,Math.ceil(beadMarks.length/2));
-  });
+    return runs.some(rails=>{
+      if(rails.edges.length!==pattern.visibleSlats||
+        Math.max(rails.edges[0],face.width-1-rails.edges.at(-1)!)>rails.pitch*1.25||
+        runs.some(other=>other.edges.length>rails.edges.length&&Math.abs(other.pitch-rails.pitch)<rails.pitch*.18))return false;
+      // A thin highlight on the next rail shares the rhythm but does not separate the row from its surroundings.
+      if(repairing){
+        const context=[.3,.44,.58,.72,.86].map(fraction=>Math.max(4,Math.round(rails.pitch*fraction)));
+        if(!steady(a,context)||!steady(z,context))return false;
+      }
+      // Refuse a proposed outer line when the rail rhythm visibly continues outside it.
+      const outsideLattice=[[a+rails.edges[0]-rails.pitch,a,-1],[a+rails.edges.at(-1)!+rails.pitch,z,1]];
+      if(outsideLattice.some(([predicted,border,direction])=>{
+        if((predicted-border)*direction<3)return false;
+        const radius=Math.max(2,Math.round(rails.pitch*.10));
+        const separate=Math.max(5,rails.pitch*.19);
+        for(let x=Math.max(3,Math.round(predicted)-radius);x<=Math.min(wide.width-4,Math.round(predicted)+radius);x++){
+          const power=rails.sign*gradient[x];
+          if((x-border)*direction>=separate&&coherence[x]>=.75&&power>=rails.contrast*.64&&power<=rails.contrast*1.43)return true;
+        }
+        return false;
+      }))return false;
+      const ratio=(rails.edges.at(-1)!-rails.edges[0])/(slats.at(-1)!-slats[0]);
+      const mapped=(px:number)=>rails.edges[0]+(px-slats[0])*ratio;
+      if(!(ratio>0)||slats.some((mark,i)=>Math.abs(mapped(mark)-rails.edges[i])>rails.pitch*.18))return false;
+      const span=pattern.beadDiameterPx*ratio*1.24;
+      const evidence=beadMarks.flatMap(px=>{
+        const expected=mapped(px),possible=[0,-.25,.25,-.34,.34].flatMap(shift=>{
+          const x=expected+shift*rails.pitch,side=Math.round(span*.09)*2;
+          if(x<Math.max(4,side)||x>=face.width-side-1||rails.edges.some(edge=>Math.abs(edge-x)<rails.pitch*.14))return [];
+          const period=beadRhythm(face,[{x,span}],.38);
+          return period===undefined?[]:[period];
+        });
+        return possible.length?[possible[0]]:[];
+      });
+      const centre=mid(evidence);
+      const agreeing=evidence.filter(period=>Math.abs(period-centre)<=Math.max(2,centre*.11)).length;
+      return agreeing>=Math.max(1,Math.ceil(beadMarks.length/2));
+    });
+  };
+  if(matches(candidates(left-l,pad)[0],candidates(right-l,pad)[0]))return view;
+  if(!recoverBounds)return;
+  const edges=(expected:number)=>{
+    const peaks:number[]=[];
+    for(const x of candidates(expected,Math.max(pad+3,expectedWidth*.18))){
+      if(peaks.some(peak=>Math.abs(peak-x)<7) || !steady(x))continue;
+      peaks.push(x);if(peaks.length===3)break;
+    }
+    return peaks;
+  };
+  const rightEdges=edges(right-l);
+  const pairs=edges(left-l).flatMap(a=>rightEdges.filter(z=>gradient[a]*gradient[z]<0&&matches(a,z,true)).map(z=>({a,z})));
+  if(pairs.length!==1)return;
+  const [{a,z}]=pairs;
+  const quad=view.quad.map(([x,y],i)=>[x+(i===0||i===3?l+a-left:l+z-right),y]) as PhotoQuad;
+  if(quad.some(([x])=>x<0||x>=full.width))return;
+  return {...view,quad};
 }
 
 async function inferDetail(input:Buffer,image:number):Promise<PhotoView|undefined> {
@@ -435,13 +468,14 @@ export async function refinePartitionPhotoEvidence(input: Pick<WebTurnInput, 'im
     line.replace(/(led\s*)(\d{4})(\s*[кk])(?!\p{L})/giu, (_, prefix: string, _digits: string, suffix: string) => prefix + kelvin + suffix)) : lines;
   const {view,geometry,hypothesis}=measured, pattern=geometry?.pattern;
   const overview=input.images[perception.overview.image-1];
+  let registered:PhotoView|undefined;
   if(pattern&&(pattern.clippedWidth||hypothesis)){
-    const same=overview?.data&&geometry&&await matchesOverview(Buffer.from(overview.data,'base64'),perception.overview,geometry).catch(()=>false);
-    pattern.widthEvidence=same?'overview':'fragment';
+    if(overview?.data&&geometry)registered=await registerOverview(Buffer.from(overview.data,'base64'),perception.overview,geometry,!!measuredDetail).catch(()=>undefined);
+    pattern.widthEvidence=registered?'overview':'fragment';
   }
   const refinedDetail = view && pattern ? { ...view, framing: !pattern.completeHeight ? 'partial' as const :
     pattern.clippedWidth ? 'side-cropped' as const : view.framing } : detail;
-  return { ...perception, detail: refinedDetail, observations: update(perception.observations),
+  return { ...perception, overview:registered??perception.overview, detail: refinedDetail, observations: update(perception.observations),
     partition: { ...partition, bands: geometry?.bands ?? partition.bands, pixelPattern: pattern??partition.pixelPattern,
     cardLines: update(partition.cardLines), ...(confirmed && { ledKelvin: kelvin, ledKelvinEvidence: 'local-ocr' as const }) } };
 }

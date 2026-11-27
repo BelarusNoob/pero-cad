@@ -15,10 +15,18 @@ import { compileScene } from '../src/scene.js';
 import { withTurnCheckpoints } from '../src/validated-step-cache.js';
 
 const collect = vi.hoisted(() => vi.fn());
+// Exercise the independent fallback when edges cannot locate the whole arrangement.
+// The registered normal-entry scenario below uses the real detector on the same synthetic photograph.
+const registration = vi.hoisted(() => ({ available: false }));
+vi.mock('../src/measured-casework-registration.js', async original => {
+  const real = await original<typeof import('../src/measured-casework-registration.js')>();
+  return { ...real, registerMeasuredCaseworkUnits: (...args: Parameters<typeof real.registerMeasuredCaseworkUnits>) =>
+    registration.available ? real.registerMeasuredCaseworkUnits(...args) : Promise.resolve(undefined) };
+});
 vi.mock('../src/fast-sources.js', async original => ({
   ...await original<typeof import('../src/fast-sources.js')>(), collectFastSources: collect,
 }));
-afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
+afterEach(() => { registration.available = false; vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 const size = { width: 760, height: 520 };
 const context = { session: 'measured-appearance-test', deadline: Infinity };
@@ -292,6 +300,37 @@ it.each(['measured', 'occluded', 'partial'] as const)('публикует чер
 });
 
 const sourceDigest = (value: Buffer) => createHash('sha256').update(value).digest('hex');
+it('передаёт зрению только роли уже найденных зон и строит через обычный вход', async () => {
+  registration.available = true;
+  const request = input();
+  request.text = 'Собери два шкафа с чертежа как на общем виде. Материалы на третьей картинке.';
+  collect.mockResolvedValue(makeSources());
+  vi.stubEnv('OPENCODE_GO_API_KEY', 'offline-registered-geometry');
+  vi.stubEnv('PERO_CAD_VISION_POLICY', 'adaptive');
+  const calls: ProviderCallReceipt[] = [], transport = vi.fn(async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    const parts = body.messages.find((m: { role: string }) => m.role === 'user').content;
+    const descriptor = JSON.parse(parts[0].text);
+    expect(body.reasoning_effort).toBe('low');
+    expect(descriptor.image).toBe(2);
+    expect(descriptor.signed.mirrorDoors).toBe(1);
+    expect(descriptor.units.map((unit: { slots: unknown[][] }) => unit.slots.map(slot => slot[0]))).toEqual([[1, 2, 3, 4], [5]]);
+    const images = parts.filter((part: { type: string }) => part.type === 'image_url');
+    expect(images).toHaveLength(2);
+    expect(sourceDigest(Buffer.from(images[0].image_url.url.split(',')[1], 'base64'))).toBe(sourceDigest(source));
+    return Response.json({ model: 'glm-5.3-flash', choices: [{ finish_reason: 'stop', message: reply({
+      roles: ['mirror', 'door', 'door', 'door', 'door'], pulls: [{ slot: 1, kind: 'edge', bbox: [485, 275, 490, 382] }], accessories: [],
+    }) }] });
+  });
+  vi.stubGlobal('fetch', transport);
+  const built = await withProviderReceipts(async receipt => { calls.push(receipt); }, () => designWebFurniture(request));
+  expect(built.kind, built.text).toBe('propose');
+  expect(transport).toHaveBeenCalledTimes(1);
+  expect(calls.filter(call => call.status === 'completed')).toMatchObject([{ operation: 'furniture_read_registered_facade_slots' }]);
+  if (built.kind === 'propose') expect(built.caseworkSource?.layout.blocks.flatMap(block => block.faces)
+    .filter(face => face.kind === 'mirror')).toHaveLength(1);
+});
+
 const transport = (value: unknown) => Response.json({ model: 'glm-5.3-flash', choices: [{ finish_reason: 'stop',
   message: { ...reply(value), reasoning_content: 'PRIVATE_REJECTED_REASONING' } }] });
 
@@ -474,7 +513,7 @@ it.each([
   const calls = replayRejection(first, {}), steps = new Map<string, unknown>(), receipts = new Map<string, ProviderCallReceipt>();
   expect(await storedRead(input(), context.session, steps, receipts)).toBeUndefined();
   expect(calls).toHaveLength(1);
-  expect(steps.size).toBe(0);
+  expect([...steps.values()]).toMatchObject([{ state: 'unverified-facades', image: 2, hash: sourceDigest(source) }]);
   expect([...receipts.values()]).toMatchObject([{ status: 'failed', errorCode: 'MODEL_INVALID', rejectionKind, schemaPath,
     attemptedOperation: 'furniture_confirm_measured_facades' }]);
   expect([...receipts.values()][0]).not.toHaveProperty('operation');
@@ -522,10 +561,31 @@ it.each(['two-targets', 'unverified-geometry', 'wrong-source', 'extra-edit', 'ba
   expect([...receipts.values()].every(receipt => receipt.status === 'failed' && !receipt.operation)).toBe(true);
   if (mode === 'two-targets' || mode === 'unverified-geometry') {
     expect(calls).toHaveLength(1);
-    expect(checkpoints.size).toBe(0);
+    expect([...checkpoints.values()]).toMatchObject([{ state: 'unverified-facades' }]);
   } else {
     expect(calls).toHaveLength(2);
     expect(await storedRead(req, context.session, new Map(checkpoints), receipts)).toBeUndefined();
     expect(calls).toHaveLength(2);
   }
+});
+
+it('сохраняет ограниченные измерения при расхождении, не перенося пояснения модели, и перепроверяет их по пикселям', async () => {
+  const request = input(), bad = facts();
+  bad.units[0].unit = 'u2';
+  Object.assign(bad.units[1], { basis: 'PRIVATE_MODEL_NOTE' });
+  const steps = new Map<string, unknown>(), receipts = new Map<string, ProviderCallReceipt>();
+  replayRejection(bad, {});
+  expect(await storedRead(request, context.session, steps, receipts)).toBeUndefined();
+  const [key, item] = [...steps][0] as [string, { state: string; issue: string; reading: { units: unknown[] }; hash: string }];
+  expect(item).toMatchObject({ state: 'unverified-facades', issue: 'unit-coverage', hash: sourceDigest(source) });
+  expect(JSON.stringify(item)).not.toMatch(/PRIVATE_|basis|reasoning/u);
+  // Retries must not turn a merely stored measurement into a confirmed cabinet.
+  const calls = replayRejection(bad, {});
+  expect(await storedRead(request, context.session, new Map(steps), new Map())).toBeUndefined();
+  expect(calls).toHaveLength(1);
+  // An older interpreter can have refused fields the current semantic + raster checks actually support.
+  steps.set(key, { ...item, reading: facts() });
+  const trusted = await storedRead(request, context.session, steps, new Map());
+  expect(trusted).toBeDefined();
+  expect(calls).toHaveLength(1);
 });

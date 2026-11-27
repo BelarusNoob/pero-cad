@@ -1,12 +1,12 @@
 import { z } from 'zod';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { applyDimensionCorrections, needsDimensionReviewImages, readDimensionCorrections, type DimensionChange } from './dimension-review-edits.js';
 import { buildReviewedCasework, prepareCaseworkDimensions } from './dimension-casework.js';
 import { builtCaseworkMessage } from './casework-chat.js';
 import { buildReviewedComponent } from './dimension-existing.js';
 import { buildReviewedGeneral, reviseGeneralDimensionReview } from './dimension-general.js';
 import { buildDimensionRecipe, recipePhotoDimensions } from './dimension-recipe.js';
-import { compileSlatPartition, partitionLayoutIssue, proposeSlatPartitionDimensions, reviewSlatPartitionAxis } from './slat-partition.js';
+import { compileSlatPartition, partitionLayoutIssue, partitionScaleWasUnresolved, proposeSlatPartitionDimensions, reviewSlatPartitionAxis } from './slat-partition.js';
 import { refinePartitionPhotoEvidence } from './photo-partition-evidence.js';
 import { ENGINEERING_SKILL_VERSION } from './furniture-engineering.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
@@ -151,8 +151,10 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
   if((s.kind!=='casework'&&s.kind!=='recipe'&&s.kind!=='partition')||!s.imageSizes.length||!input.text.trim())return;
   if(s.kind==='recipe'&&s.recipe.form==='existing')return;
   const scaleRequest=requestsReferenceScale(input.text);
-  if(scaleRequest&&s.perception?.sceneScaleReviewed&&s.perception.scaleUnresolved&&input.images.every(im=>im.source==='project')&&
-    asksForAnyScaleReference(input.text))return dimensionQuestion(draft,
+  const sameAttachments=input.images.every(image=>image.source==='project');
+  if(scaleRequest&&sameAttachments&&asksForAnyScaleReference(input.text) && (s.kind==='partition'
+    ? s.perception.kind==='partition' && samePartitionSources(draft,input.images) && partitionScaleWasUnresolved(s.perception,s,draft.groups)
+    : s.perception?.sceneScaleReviewed && s.perception.scaleUnresolved))return dimensionQuestion(draft,
       'На общем виде и крупном плане нет подтверждённой общей меры. Предлагаю размеры из карточки. Можно построить по ним или указать длину видимого отрезка.',true);
   const mentioned=(anchor:PhotoScaleAnchor)=>requestedPhotoReference(anchor,input.text);
   const brief=s.brief+'\n'+input.text;
@@ -160,7 +162,6 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
   let caseworkLayout=s.kind==='casework'?s.layout:undefined;
   const views=s.kind==='casework'?s.views.flatMap(view=>'image' in view && typeof view.image==='number'?[{...view,image:view.image}]:[]):[];
   let sources:FastSources={views,notes:s.notes,sizes:s.imageSizes,hints:[],roles:[]};
-  const sameAttachments=input.images.every(image=>image.source==='project');
   const knownReference=!!perception?.anchors?.some(mentioned);
   const keptSize=draft.groups.find(group=>group.id==='product')?.dimensions;
   const fixedProduct=keptSize?.length&&keptSize.every(row=>row.source==='user'||row.source==='measured');
@@ -250,6 +251,12 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
       (error instanceof Error?error.message:'Проверьте габарит изделия и размер ориентира.'),...(fresh?{}:{execution:'local-parameters' as const})};}
   }
   return dimensionQuestion(next,'Пересчитал габариты по указанному ориентиру. Подходят ли эти размеры?',!fresh);
+}
+
+function samePartitionSources(draft:DimensionReviewDraft,images:WebTurnInput['images']) {
+  const hashes=draft.sourceHashes;
+  return hashes?.length===draft.snapshot.imageSizes.length && hashes.length===images.length &&
+    hashes.every((hash,i)=>hash===(images[i].contentHash??createHash('sha256').update(images[i].data,'base64').digest('hex')));
 }
 
 /** Only reuse a scene-wide scale review for an unspecific repeat. A named object or any new figure requires its own lookup. */

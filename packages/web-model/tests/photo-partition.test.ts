@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import type { DimensionGroup } from '../src/dimension-review-types.js';
 import type { StepContext } from '../src/model-steps.js';
@@ -120,10 +121,11 @@ describe('Фото и ориентиры согласования размеро
   });
 
   it('повтор общими словами использует осмотр общего вида, а новый ориентир или новый кадр требует распознавания',async()=>{
-    const input=photoInput();input.images=input.images.map(image=>({...image,source:'project'}));
+    const input=photoInput();input.images=input.images.map((image,i)=>({...image,source:'project',data:Buffer.from('Фото '+i).toString('base64')}));
     const perception={...observed(),scaleUnresolved:true as const,sceneScaleReviewed:true as const};
     const draft={groups:proposeSlatPartitionDimensions(perception,solveOptions()),snapshot:{kind:'partition' as const,
-      brief:'Перегородка',perception,imageSizes:sizes,notes:[]}};
+      brief:'Перегородка',perception,imageSizes:sizes,notes:[]},
+      sourceHashes:input.images.map(image=>createHash('sha256').update(image.data,'base64').digest('hex'))};
     const correction={action:'revise' as const,draft};
     const read=vi.fn(async()=>{throw Error('Новый ориентир требует отдельного чтения');});
     const generic='У меня нет размеров, поэтому оцени габариты исходя из размерности остальных элементов в кадре.';
@@ -133,6 +135,40 @@ describe('Фото и ориентиры согласования размеро
     for(const text of ['Ориентируйся на чайник в кадре.','Оцени по остальным объектам на фото, особенно по молотку.'])
       await expect(answerDimensionReview({...input,text,dimensionReview:correction},read)).rejects.toThrow('Новый ориентир');
     await expect(answerDimensionReview({...input,text:generic,images:input.images.map(im=>({...im,source:'current'})),dimensionReview:correction},read)).rejects.toThrow('Новый ориентир');
+  });
+
+  it('использует отрицательную проверку масштаба из широкой разметки только на привязанных исходниках',async()=>{
+    const input=photoInput();
+    input.images=input.images.map((image,i)=>({...image,source:'project',data:Buffer.from('Источник '+i).toString('base64')}));
+    const perception=observed();
+    perception.anchors=[{...perception.anchors![0], kind:'sofa', label:'Диван', size:undefined, relation:'adjacent'}];
+    perception.partition.pixelPattern={image:2,pitchPx:70,heightPx:1039,beadPeriodPx:38,beadDiameterPx:42,
+      visibleSlats:3,visibleBeadColumns:2,visibleBeads:[18,18],completeHeight:true,clippedWidth:false,widthEvidence:'overview'};
+    const sourceHashes=input.images.map(image=>createHash('sha256').update(image.data,'base64').digest('hex'));
+    const draft={groups:proposeSlatPartitionDimensions(perception,solveOptions()),snapshot:{kind:'partition' as const,
+      brief:'Декоративная перегородка из реек.',perception,imageSizes:sizes,notes:[]},sourceHashes};
+    const dimensionReview={action:'revise' as const,draft};
+    const read=vi.fn(async()=>{throw Error('Требуются новые наблюдения');});
+    const generic='У меня нет размеров, поэтому оцени габариты исходя из размерности остальных элементов в кадре.';
+    const result=await answerDimensionReview({...input,text:generic,dimensionReview},read);
+    expect(result).toMatchObject({kind:'clarify',execution:'local-parameters',dimensionReview:{groups:draft.groups,sourceHashes}});
+    expect(read).not.toHaveBeenCalled();
+
+    const dimensions=await answerDimensionReview({...input,text:'Высота перегородки 2800 мм.',dimensionReview},read);
+    expect(dimensions).toMatchObject({kind:'clarify',execution:'local-parameters'});
+    if(dimensions.kind!=='clarify'||!dimensions.dimensionReview)throw Error(dimensions.text);
+    expect(fields(dimensions.dimensionReview.groups).get('height')).toMatchObject({source:'user',valueMm:2800});
+    expect(read).not.toHaveBeenCalled();
+
+    for(const text of ['Оцени по стеклянному октаэдру.', 'Оцени по размеру предметов в кадре — они в плоскости перегородки.',
+      'Оцени по октаэдру. Расстояние между его отметками 80 мм.'])
+      await expect(answerDimensionReview({...input,text,dimensionReview},read)).rejects.toThrow('Требуются новые наблюдения');
+    await expect(answerDimensionReview({...input,text:generic,images:[input.images[1],input.images[0],input.images[2]],dimensionReview},read))
+      .rejects.toThrow('Требуются новые наблюдения');
+
+    const unresolved=structuredClone(draft);
+    unresolved.snapshot.perception.anchors![0].plane='unknown';
+    await expect(answerDimensionReview({...input,text:generic,dimensionReview:{action:'revise',draft:unresolved}},read)).rejects.toThrow('Требуются новые наблюдения');
   });
   it('подаёт все три оригинала и OCR одним коротким запросом с верифицируемой операцией', () => {
     const request = photoDimensionRequest(photoInput(), { session: 'private', deadline: Infinity },
@@ -561,6 +597,38 @@ describe('Фото и ориентиры согласования размеро
     const wider=await refinePartitionPhotoEvidence(input,{...draft,
       overview:{...draft.overview,quad:square(64,45,530,820)}});
     expect(wider.partition.pixelPattern?.widthEvidence).toBe('fragment');
+  });
+
+  it('уточняет заниженную боковую границу из полного рисунка и отвергает чужой, обрезанный или продолжающийся ряд',async()=>{
+    const close=await repeatedCloseup(true,true,9,true);
+    const measured=await measurePartitionDetail(close,2);
+    if(!measured)throw Error('Крупный план не измерен');
+    const frame=async(panel:Buffer,skew=0)=>{
+      const appearance=skew?await sharp(panel).affine([[1,0],[skew,1]],{background:'#221812'}).png().toBuffer():panel;
+      return sharp({create:{width:700,height:1000,channels:3,background:'#b4a794'}})
+        .composite([{input:appearance,left:64,top:45}]).png().toBuffer();
+    };
+    const input=photoInput(), p=repeatedHint(64,20);
+    input.images[1].data=close.toString('base64');
+    for(const skew of [0,.075]){
+      input.images[0].data=(await frame(close,skew)).toString('base64');
+      const dy=Math.round(skew*480), overview={image:1,pose:skew?'oblique' as const:'front' as const,
+        framing:'bottom-obscured' as const,quad:[[64,45],[473,45+dy],[473,865+dy],[64,865]] as PhotoQuad};
+      const resolved=await refinePartitionPhotoEvidence(input,{...p,overview},structuredClone(measured));
+      expect(resolved.partition.pixelPattern,'skew '+skew).toMatchObject({widthEvidence:'overview',visibleSlats:9});
+      const [[left],[right]]=resolved.overview.quad;
+      expect(left).toBeCloseTo(64,-1);expect(right).toBeCloseTo(544,-1);
+      expect(resolved.overview.quad.map(point=>point[1])).toEqual(overview.quad.map(point=>point[1]));
+    }
+    const cropped=await sharp(close).extract({left:0,top:0,width:410,height:820}).png().toBuffer();
+    for(const [kind,panel] of [['cropped',cropped],['different',await repeatedCloseup(true,false,9,true)],
+      ['continues',await repeatedCloseup(true,true,10,true)]] as const){
+      input.images[0].data=(await frame(panel)).toString('base64');
+      const overview={image:1,pose:'front' as const,framing:'bottom-obscured' as const,quad:square(64,45,409,820)};
+      const unresolved=await refinePartitionPhotoEvidence(input,{...p,overview},structuredClone(measured));
+      expect(unresolved.partition.pixelPattern?.widthEvidence,kind+': '+JSON.stringify(unresolved.overview.quad)).toBe('fragment');
+      expect(unresolved.overview).toEqual(overview);
+    }
   });
 });
 

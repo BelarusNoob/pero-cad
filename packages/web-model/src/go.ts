@@ -50,6 +50,8 @@ export interface ModelCall {
   forceTool?: string;
   /** Validate a plain assistant JSON result as an identified operation before writing its receipt. */
   outputValidator?: { operation: string; validate: (message: ProviderMessage) => boolean };
+  /** Optional provider-side structure for a locally validated JSON observation. Geometric validation still runs on every answer. */
+  responseFormat?: { type: 'json_schema'; json_schema: { name: string; strict: true; schema: Record<string, unknown> } };
   /** Validate a forced tool using the same normalized domain schema consumed by the CAD step. */
   validateToolResult?: (message:ProviderMessage)=>boolean;
   jsonObject?: boolean;
@@ -179,6 +181,18 @@ export async function callModel(input: ModelCall): Promise<ProviderMessage> {
   };
   return id === DEFAULT_WEB_MODEL ? callGo(call, names, receive, progress) : callFreeModel(call, id, progress, receive);
 }
+function explicitlyUnsupportedFormat(rejection: unknown): boolean {
+  if (!rejection || typeof rejection !== 'object' && typeof rejection !== 'string') return false;
+  const record: Record<string, unknown> = typeof rejection === 'string' ? { message: rejection } : rejection as Record<string, unknown>;
+  const details = record.error && typeof record.error === 'object' ? record.error as Record<string, unknown> : record;
+  const message = typeof details.message === 'string' ? details.message : '';
+  const format = typeof details.param === 'string' && /^(?:response_format|json_schema)(?:\.|\[|$)/u.test(details.param) ||
+    /\b(?:response_format|json_schema|json schema)\b/iu.test(message);
+  const code = typeof details.code === 'string' ? details.code.toLowerCase() : '';
+  return format && (['unsupported_parameter','unsupported_value','unsupported_response_format','unknown_parameter'].includes(code) ||
+    /not supported|unsupported|does not support|unrecognized (?:field|parameter)|unknown (?:field|parameter)|not permitted|not allowed/iu.test(message));
+}
+
 async function callGo(
   request: ModelCall,
   allowedTools: string[],
@@ -191,6 +205,7 @@ async function callGo(
   const capacity = goModelLimits();
   const watch = createInferenceWatchdog(deadline);
   let outputTokens = capacity.output;
+  let replyFormat = jsonObject && !tools.length ? request.responseFormat ?? { type: 'json_object' as const } : undefined;
   let attempt: ProviderReceiptAttempt | undefined;
   let usage: ProviderUsage | undefined;
   const saveUsage = (next: ProviderUsage) => { usage = { ...usage, ...next }; };
@@ -213,7 +228,7 @@ async function callGo(
     for (;;) {
       const body = JSON.stringify({
         model: modelId, reasoning_effort: effort, max_tokens: outputTokens, messages, tools,
-        ...(jsonObject && !tools.length && {response_format:{type:'json_object'}}),
+        ...(replyFormat && { response_format: replyFormat }),
         tool_choice: forceTool ? { type: 'function', function: { name: forceTool } } : 'auto', stream: true,
         stream_options: { include_usage: true },
       });
@@ -267,6 +282,11 @@ async function callGo(
               continue;
             }
             throw reachedLimit;
+          }
+          if (replyFormat?.type === 'json_schema' && [400,422].includes(res.status) && explicitlyUnsupportedFormat(rejection)) {
+            await takeAttempt()?.fail(modelError('PROVIDER_ERROR', 'OpenCode Go отклонил выбранный формат структурированного ответа.'));
+            replyFormat = { type: 'json_object' };
+            continue;
           }
         }
         throw modelError('PROVIDER_ERROR', 'OpenCode Go вернул HTTP ' + res.status + '.');

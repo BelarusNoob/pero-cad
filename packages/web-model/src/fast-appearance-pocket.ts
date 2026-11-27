@@ -313,22 +313,30 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
         return found?[{ shelf,light,...found,read,priority:Number(read.locallyBound)*2+Number(!!shelf?.pocketId&&!!light?.pocketId) }]:[];
       });
       if(matched.length||!signedLight||!light)return matched;
-      const unsignedInset=block.photoFrontAspect!==undefined&&!hasIndependentShelfOrder(signed) ? parts.filter(shelf=>
-        shelf.kind==='shelf'&&shelf.projection==='inset'&&shelf.depthMm===undefined&&shelf.thicknessMm===undefined&&!shelf.depthQuote&&
-        !shelf.use&&sharesLane(shelf.bbox,light.bbox)&&!layout.accessories.some(part=>part.parentId===shelf.id)) : [];
-      const markers=[...candidates,...unsignedInset];
+      const unsignedMarks=block.photoFrontAspect!==undefined&&!hasIndependentShelfOrder(signed) ? parts.filter(shelf=>{
+        if(shelf.kind!=='shelf'||shelf.depthMm!==undefined||shelf.thicknessMm!==undefined||shelf.depthQuote||shelf.use||
+          !sharesLane(shelf.bbox,light.bbox)||layout.accessories.some(part=>part.parentId===shelf.id))return false;
+        return shelf.projection==='inset'||shelf.projection==='projecting'&&block.pockets?.some(pocket=>
+          pocket.id===shelf.pocketId&&!pocket.verifiedOpening&&remappable(pocket,block)&&overlap(pocket.opening,shelf.bbox)>0);
+      }) : [];
+      const markers=[...candidates,...unsignedMarks];
       if (!markers.length||markers.some(shelf=>shelf.pocketId&&light.pocketId&&shelf.pocketId!==light.pocketId))return matched;
-      const read=observe(undefined,light,parts.filter(part=>!unsignedInset.includes(part)));
+      const read=observe(undefined,light,parts.filter(part=>!unsignedMarks.includes(part)));
       if(!read?.locallyBound)return matched;
       const blocking=markers.filter(shelf=>blocksOpening(read.opening,shelf.bbox));
       let alias:Accessory|undefined;
       if(blocking.length){
-        const [marker]=blocking, [left, ,right,sill]=pixels(read.opening,image), box=pixels(marker.bbox,image);
+        const [marker]=blocking, [left, top,right,sill]=pixels(read.opening,image), box=pixels(marker.bbox,image);
         // A marker can land in the lit surface instead of on its lower edge.
         // Keep a signed or independently visible shelf as a physical obstacle.
         if(blocking.length!==1||block.photoFrontAspect===undefined||hasIndependentShelfOrder(signed)||marker.thicknessMm!==undefined||
           marker.depthQuote||marker.use||layout.accessories.some(part=>part.parentId===marker.id)||
           overlapX(box,[left,0,right,0])<width(box)*.82||separateShelfEdge(image,sampleColumns(left,right),box[1],box[3],sill))return matched;
+        if(marker.projection==='projecting'){
+          // A real shelf can share the height of an aperture boundary. Reclassify only a mark inside the continuous lit area.
+          if(box[1]<=top+8||box[3]>=sill-8)return matched;
+          read.ledge=box[1]+box[3]<top+sill?'header':'sill';
+        }
         alias=marker;
       }
       const found=binding(read,light,alias);

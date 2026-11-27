@@ -258,6 +258,30 @@ it('применяет явно включённый adaptive к первичн�
   expect(bodies.every(b=>b.max_tokens===goOutputLimit && b.model==='glm-5.3-flash')).toBe(true);
 });
 
+it.each(['supported','unsupported','unrelated','quota','bad-observation'] as const)(
+  'проверяет структурированный ответ и переключает формат лишь при явном отказе провайдера от схемы (%s)', async mode => {
+    vi.stubEnv('OPENCODE_GO_API_KEY', 'test');
+    const formats: unknown[] = [];
+    const schema: NonNullable<ModelCall['responseFormat']> = { type: 'json_schema', json_schema: { name: 'observed_count', strict: true,
+      schema: { type: 'object', properties: { count: { type: 'integer' } }, required: ['count'], additionalProperties: false } } };
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      const packet = JSON.parse(String(init.body));
+      formats.push(packet.response_format);
+      expect(packet.max_tokens).toBe(goOutputLimit);
+      if (mode === 'unsupported' && formats.length === 1) return Response.json({ error: {
+        param: 'response_format', code: 'unsupported_parameter', message: 'json_schema not supported' } }, { status: 400 });
+      if (mode === 'quota') return Response.json({ error: { code: 'insufficient_quota' } }, {status: 400});
+      if (mode === 'unrelated') return Response.json({ error: { message: 'Unsupported image format' } }, {status: 422});
+      return Response.json({ choices: [{ finish_reason: 'stop', message: { role: 'assistant', content: mode === 'bad-observation' ? '{"count":3}' : '{"count":2}' } }] });
+    });
+    const invocation = callModel(request({ tools: [], stage: 'reference', jsonObject: true, responseFormat: schema,
+      outputValidator: { operation: 'furniture_observe_count', validate: message => JSON.parse(message.content!)?.count === 2 } }));
+    if (mode === 'supported' || mode === 'unsupported') expect((await invocation).content).toBe('{"count":2}');
+    else await expect(invocation).rejects.toMatchObject({ code: mode === 'quota' ? 'PROVIDER_RATE_LIMIT' :
+      mode === 'bad-observation' ? 'MODEL_INVALID' : 'PROVIDER_ERROR' });
+    expect(formats).toEqual(mode === 'unsupported' ? [schema, { type: 'json_object' }] : [schema]);
+  });
+
 it('различает native MessageOutputLengthError и 429, даёт явный вариант low той же модели', async () => {
   const origin = 'http://127.0.0.1:35163';
   const native = 'limit-fixture-free';

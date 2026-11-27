@@ -110,6 +110,15 @@ describe('Передние межфасадные проёмы по исходн
     expect(read([76, 154, 212, 254, 351])).toBeUndefined();
   });
 
+  it('находит верхний захват по концам обеих боковин, когда рамка распознавания начинается на самом захвате', () => {
+    const columns: [number, number, number, number] = [91, 112, 390, 411];
+    const aligned = measureDrawerPhotoDatums(image([76, 154, 254, 351]), [88, 53, 415, 452], columns, 4);
+    const clipped = measureDrawerPhotoDatums(image([76, 154, 254, 351]), [88, 76, 415, 452], columns, 4);
+    expect(aligned?.elevation?.topPx).toBe(57);
+    expect(clipped).toEqual(aligned);
+    expect(measureDrawerPhotoDatums(image([154, 254, 351]), [88, 76, 415, 452], columns, 4)).toBeUndefined();
+  });
+
   it('проверяет, где обе наружные грани заканчиваются, и пропускает закрытый контур', () => {
     const raster = image([76, 154, 254, 351]);
     const measure = (view: typeof raster) => measureDrawerPhotoDatums(view, [88, 53, 415, 452], [91, 112, 390, 411], 4);
