@@ -43,6 +43,7 @@ afterEach(() => {
 
 it('requests the whole model allowance, then exactly the available context with the same input', async () => {
   vi.stubEnv('OPENCODE_GO_API_KEY', 'test');
+  vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', 'low');
   const sent: Record<string, unknown>[] = [];
   const { context, output } = goModelLimits();
   vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
@@ -53,6 +54,7 @@ it('requests the whole model allowance, then exactly the available context with 
     tool_calls: [{ function: { name } }],
   });
   expect(sent.map((x) => x.max_tokens)).toEqual([output, 52_311]);
+  expect(sent[0].reasoning_effort).toBe('max');
   expect(sent[1]).toEqual({ ...sent[0], max_tokens: 52_311 });
 });
 
@@ -87,9 +89,11 @@ it('uses a newly advertised Go maximum on the inference request itself', async (
 it('keeps reading an active reasoning stream past the old whole-project timer', async () => {
   vi.useFakeTimers();
   vi.stubEnv('OPENCODE_GO_API_KEY', 'test');
+  vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', 'low');
   let upstream!: ReadableStreamDefaultController<Uint8Array>;
   let signal!: AbortSignal;
   vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    expect(JSON.parse(String(init.body)).reasoning_effort).toBe('max');
     signal = init.signal!;
     return new Response(
       new ReadableStream<Uint8Array>({

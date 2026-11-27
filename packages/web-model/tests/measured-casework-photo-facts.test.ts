@@ -312,7 +312,7 @@ it('передаёт зрению только роли уже найденны�
     const body = JSON.parse(String(init.body));
     const parts = body.messages.find((m: { role: string }) => m.role === 'user').content;
     const descriptor = JSON.parse(parts[0].text);
-    expect(body.reasoning_effort).toBe('low');
+    expect(body.reasoning_effort).toBe('max');
     expect(descriptor.image).toBe(2);
     expect(descriptor.signed.mirrorDoors).toBe(1);
     expect(descriptor.units.map((unit: { slots: unknown[][] }) => unit.slots.map(slot => slot[0]))).toEqual([[1, 2, 3, 4], [5]]);
@@ -377,7 +377,7 @@ it.each(['single','swapped','duplicate-address','crop','fixed-crop','unresolved'
     const send=vi.fn(async(_url:unknown,init:RequestInit)=>{
       const body=JSON.parse(String(init.body)), data=body.messages[1].content;
       const metadata=JSON.parse(data[0].text);
-      expect(body.reasoning_effort).toBe(mode==='fixed-crop'?'max':'low');
+      expect(body.reasoning_effort).toBe('max');
       if(!metadata.target){operations.push('registered');return transport(first);}
       operations.push('crop');
       expect(metadata).toEqual({image:2,target:{type:'pulls'}});

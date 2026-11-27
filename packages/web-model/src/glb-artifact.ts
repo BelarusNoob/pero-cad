@@ -120,10 +120,12 @@ function partMotion(scene: Scene, fractions: ReadonlyMap<string, number>) {
 }
 
 /** Reads actual meshes in millimetres, with the same open/closed datum as the viewer. */
-export function* readGlbTriangles(bytes: Buffer, scene?: Scene, fractions: ReadonlyMap<string, number> = new Map()) {
+export function* readGlbTriangles(bytes: Buffer, scene?: Scene, fractions: ReadonlyMap<string, number> = new Map(), partIds?: ReadonlySet<string>) {
   const asset = readGlbArtifact(bytes);
   const motion = scene && partMotion(scene, fractions);
-  for (const part of glbParts(asset))
+  for (const part of glbParts(asset)) {
+    if (partIds && (!part.id || !partIds.has(part.id))) continue;
     for (const triangle of glbTriangles(asset, part, part.id ? motion?.get(part.id) : undefined))
       yield { partId: part.id, triangle };
+  }
 }

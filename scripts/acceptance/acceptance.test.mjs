@@ -3,6 +3,8 @@ import { test } from 'node:test';
 import { countFixtureDoors, decodePng, designPrompt, sketchName, wardrobeReferences, wardrobeSketch } from './fixtures.mjs';
 import { inspectB3d, inspectGlb, verifyScene } from './artifacts.mjs';
 import { acceptanceModel, aggregateProviderUsage, collectAcceptanceCases, releaseProbeHeaders, safeReceiptDiagnostics, verifyReceipt } from './browser/driver.mjs';
+import { buildTimePercentiles, checkBuildTime, checkSuiteTime, measureBuildTime, measureTurnTime,
+  provenMaxObservation } from './browser/timing.mjs';
 
 test('the input sketches differ in the leaf count and carry no textual answer', () => {
   const a = wardrobeSketch(2), b = wardrobeSketch(3);
@@ -264,4 +266,46 @@ test('live uses the exact default Go model and isolated CI uses only its determi
   }
   assert.equal(acceptanceModel('ci', catalogue), fake);
   assert.throws(() => acceptanceModel('ci', { ...catalogue, models: [go] }), /unavailable/u);
+});
+
+const epoch = Date.parse('2026-11-27T00:00:00.000Z');
+const time = offset => new Date(epoch + offset).toISOString();
+const maxAttempt = (id, start, end, extra = {}) => ({ id, providerId: 'opencode-go', model: 'glm-5.3-flash',
+  reasoningEffort: 'max', startedAt: time(start - 5), finishedAt: time(end), durationMs: end - start,
+  status: 'completed', validation: 'command-validated', operation: 'furniture_perceive_photo_dimensions', ...extra });
+
+test('long validated max rounds pass the application budget and display the original latency', () => {
+  const first = maxAttempt('initial', -10_000, 91_000, { status: 'failed', errorCode: 'MODEL_INVALID', operation: undefined });
+  const second = maxAttempt('retry', 70_000, 151_000);
+  const timing = measureTurnTime(160_000, time(0), [second, first]);
+  assert.deepEqual(timing, { startedAt: time(0), wallMs: 160_000, glmWaitMs: 151_000, applicationMs: 9_000 });
+  assert.ok(provenMaxObservation(second));
+  assert.ok(!provenMaxObservation(first));
+  const aggregate = measureBuildTime([{ timing }, { timing: measureTurnTime(2_000, time(167_000), []) }]);
+  assert.deepEqual(aggregate, { wallMs: 169_000, activeMs: 162_000, glmWaitMs: 151_000, applicationMs: 11_000 });
+  assert.doesNotThrow(() => checkBuildTime(aggregate, 25_000));
+  const stats = buildTimePercentiles([aggregate]);
+  assert.equal(stats.wall.p95Ms, 169_000);
+  assert.equal(stats.active.p95Ms, 162_000);
+  assert.equal(stats.glmWait.p95Ms, 151_000);
+  assert.equal(stats.application.p95Ms, 11_000);
+  assert.doesNotThrow(() => checkSuiteTime(stats));
+});
+
+test('missing or false max receipts cannot waive time spent by the application', () => {
+  const long = maxAttempt('actual', 10, 151_010);
+  for (const patch of [{ reasoningEffort: undefined }, { reasoningEffort: 'low' }, { providerId: 'opencode' }]) {
+    assert.throws(() => measureTurnTime(160_000, time(0), [{ ...long, ...patch }]), /effective max/u);
+  }
+  for (const patch of [{ finishedAt: undefined }, { durationMs: 170_000 }, { startedAt: '2026-02-30T00:00:00.000Z' }]) {
+    assert.throws(() => measureTurnTime(160_000, time(0), [{ ...long, ...patch }]), /transport timing/u);
+  }
+  assert.throws(() => measureTurnTime(160_000, time(0), [long, long]), /repeated/u);
+  assert.throws(() => measureTurnTime(160_000, time(0), [{ ...long, status: 'failed', errorCode: 'PROVIDER_RATE_LIMIT' }]), /fatal/u);
+  assert.throws(() => measureTurnTime(160_000, time(0), undefined), /ledger/u);
+  const fake = measureTurnTime(160_000, time(0), [{ ...long, providerId: 'opencode' }], { real: false });
+  assert.equal(fake.glmWaitMs, 0);
+  const app = measureBuildTime([{ timing: measureTurnTime(160_000, time(0), [maxAttempt('short', 800, 10_800)]) }]);
+  assert.throws(() => checkBuildTime(app, 120_000), /Application took 150000/u);
+  assert.throws(() => checkSuiteTime(buildTimePercentiles([app])), /application-time/u);
 });

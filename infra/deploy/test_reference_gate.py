@@ -2,6 +2,7 @@ import hashlib
 import json
 import unittest
 from copy import deepcopy
+from datetime import datetime, timedelta, timezone
 
 from watch import ReleaseError, reference_inventory, verify_reference_suite
 
@@ -82,7 +83,74 @@ def corpus():
     }
 
 
+def timestamp(offset_ms):
+    epoch = datetime(2026, 11, 27, tzinfo=timezone.utc)
+    return (epoch + timedelta(milliseconds=offset_ms)).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+
+
+def current_corpus(waiting=155_000, application=5_000):
+    summary, manifest, geometry = corpus()
+    summary["schema"] = 3
+    for index, case in enumerate(summary["references"]["cases"]):
+        start = index * 400_000
+        first, *next_turns = case["turns"]
+        first["ms"] = waiting + application
+        first["calls"][0].update(id=identity(1000 + index), reasoningEffort="max", validation="command-validated",
+                                 startedAt=timestamp(start + 800), finishedAt=timestamp(start + 1000 + waiting), durationMs=waiting)
+        first["timing"] = {"startedAt": timestamp(start), "wallMs": first["ms"], "glmWaitMs": waiting, "applicationMs": application}
+        elapsed = start + first["ms"]
+        for turn in next_turns:
+            elapsed += 900
+            turn["timing"] = {"startedAt": timestamp(elapsed), "wallMs": turn["ms"], "glmWaitMs": 0, "applicationMs": turn["ms"]}
+            elapsed += turn["ms"]
+        case.update(wallMs=first["ms"] + 1400, activeMs=first["ms"] + 500, glmWaitMs=waiting,
+                    applicationMs=application + 500)
+    stats = {field: {"medianMs": value, "p95Ms": value} for field, value in (
+        ("wall", waiting + application + 1400), ("active", waiting + application + 500),
+        ("glmWait", waiting), ("application", application + 500),
+    )}
+    summary["references"]["outcomes"] = {**stats["active"], "timing": {**stats, "targets": {"medianMs": 60_000, "p95Ms": 120_000}}}
+    return summary, manifest, geometry
+
+
 class ReferenceReleaseGateTests(unittest.TestCase):
+    def test_long_max_is_accepted_after_full_independent_geometry_readback(self):
+        summary, manifest, geometry = current_corpus()
+        verify_reference_suite(summary, manifest, geometry)
+        self.assertGreater(summary["references"]["outcomes"]["p95Ms"], 120_000)
+        with self.assertRaisesRegex(ReleaseError, "configured build time"):
+            verify_reference_suite(*current_corpus(waiting=155_000, application=130_000))
+
+    def test_provider_wait_is_the_union_of_timed_attempts(self):
+        summary, manifest, geometry = current_corpus()
+        first = summary["references"]["cases"][0]["turns"][0]
+        complete = first["calls"][0]
+        failed = {**complete, "id": identity(999), "status": "failed", "validation": None, "errorCode": "MODEL_INVALID",
+                  "finishedAt": timestamp(101_000), "durationMs": 100_000}
+        complete.update(startedAt=timestamp(85_950), durationMs=70_000)
+        first["calls"].insert(0, failed)
+        verify_reference_suite(summary, manifest, geometry)
+        first["timing"].update(glmWaitMs=first["ms"], applicationMs=0)
+        with self.assertRaisesRegex(ReleaseError, "provider interval union"):
+            verify_reference_suite(summary, manifest, geometry)
+
+    def test_new_report_rejects_missing_or_low_ledger_and_slow_local_revision(self):
+        summary, manifest, geometry = current_corpus()
+        first = summary["references"]["cases"][0]["turns"][0]
+        first["calls"][0]["reasoningEffort"] = "low"
+        with self.assertRaisesRegex(ReleaseError, "effective max"):
+            verify_reference_suite(summary, manifest, geometry)
+        first["calls"] = []
+        first["timing"].update(glmWaitMs=0, applicationMs=first["ms"])
+        with self.assertRaisesRegex(ReleaseError, "No real vision observation"):
+            verify_reference_suite(summary, manifest, geometry)
+        summary, manifest, geometry = current_corpus()
+        edit = summary["references"]["cases"][1]["turns"][2]
+        edit["ms"] = 5001
+        edit["timing"].update(wallMs=5001, applicationMs=5001)
+        with self.assertRaisesRegex(ReleaseError, "Slow local edit"):
+            verify_reference_suite(summary, manifest, geometry)
+
     def test_past_requests_and_original_attachment_order_survive_corpus_updates(self):
         _, original, _ = corpus()
         previous = reference_inventory(original, {})

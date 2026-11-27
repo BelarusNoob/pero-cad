@@ -204,8 +204,7 @@ export function verifyPhotoProjection(glb: Buffer, reference: FrozenPhotoReferen
   const features = new Map([...featureRoles].map(role => [role, new Uint8Array(width * height)]));
   const partExteriors = reference.partExteriorsOnly ? new Map<string, Uint8Array>() : undefined;
   const strokes = reference.drawingStrokes?.map(stroke => ({ stroke, spans: [] as Vec2[] })) ?? [];
-  for (const { partId, triangle } of readGlbTriangles(glb, scene)) {
-    if (requested && (!partId || !requested.has(partId))) continue;
+  for (const { partId, triangle } of readGlbTriangles(glb, scene, undefined, requested)) {
     const role = partId ? roles?.get(partId) : undefined;
     creases?.add(triangle, role);
     const points = triangle.map(point => project(reference.camera, point));

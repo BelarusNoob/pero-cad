@@ -23,7 +23,7 @@ import {
 } from './model-limit.js';
 import type { WebStage } from './activity.js';
 import { beginProviderReceipt, commandMatchesReceiptSchema, describeObservationRejection, markObservationRejection,
-  readProviderUsage, receiptOperation, type ProviderReceiptAttempt, type ProviderUsage, type ReasoningEffort,
+  readProviderUsage, receiptOperation, type ProviderReceiptAttempt, type ProviderUsage,
   type ReceiptValidation } from './provider-receipt.js';
 
 export type ProviderMessage = {
@@ -57,27 +57,11 @@ export interface ModelCall {
   jsonObject?: boolean;
   /** A caller that can retry with a smaller representation handles this disconnect itself. */
   retryConnection?: boolean;
-  /** Explicit override for a recovery attempt after a provider limit. */
+  /** Optional variant for the native OpenCode route. Direct Go always uses max. */
   recovery?: { reasoningEffort: 'high' | 'low' };
-  /** Distinguishes an initial observation with independent CAD evidence from a targeted re-read. */
+  /** Observation stage metadata for measured evidence and targeted re-reads. */
   visualRead?: 'measured' | 'review';
   live?: LiveModelCall;
-}
-const measuredVisualOperations=new Set([
-  'furniture_confirm_measured_facades','furniture_identify_partition_detail','furniture_locate_shelving',
-  'furniture_read_profile_visual_facts','furniture_observe_measured_kitchen','furniture_read_facade_elevation',
-]);
-
-export function goReasoningEffort(request?:Pick<ModelCall,'stage'|'visualRead'|'outputValidator'|'forceTool'>): ReasoningEffort {
-  const level=process.env.OPENCODE_GO_REASONING_EFFORT?.trim()||'max';
-  if(level!=='max'&&level!=='high'&&level!=='low')throw modelError('NEEDS_CONFIGURATION','Выберите уровень рассуждения GLM из max, high и low.');
-  const policy=process.env.PERO_CAD_VISION_POLICY?.trim()||'fixed';
-  if(policy==='fixed')return level;
-  if(policy!=='adaptive')throw modelError('NEEDS_CONFIGURATION','Выберите режим распознавания fixed или adaptive.');
-  const operation=request?.outputValidator?.operation??request?.forceTool;
-  const visual=request?.stage==='reference'||request?.stage==='detail';
-  const measured=request?.visualRead==='measured'||(operation!==undefined&&measuredVisualOperations.has(operation));
-  return visual&&request?.visualRead!=='review'&&measured?'low':level;
 }
 function apiKey() {
   if (process.env.OPENCODE_GO_API_KEY?.trim()) return process.env.OPENCODE_GO_API_KEY.trim();
@@ -105,7 +89,7 @@ export async function callModel(input: ModelCall): Promise<ProviderMessage> {
   if (input.validateToolResult && !input.forceTool)
     throw modelError('MODEL_INVALID','Для проверки ответа инструмента требуется его однозначное назначение.');
   if (
-    input.recovery &&
+    id !== DEFAULT_WEB_MODEL && input.recovery &&
     input.recovery.reasoningEffort !== 'high' &&
     input.recovery.reasoningEffort !== 'low'
   )
@@ -199,9 +183,9 @@ async function callGo(
   receive: ReceiveProviderMessage,
   progress?: PublicModelProgress,
 ): Promise<ProviderMessage> {
-  const { messages, tools, session, deadline, recovery, forceTool, stage, jsonObject }=request;
+  const { messages, tools, session, deadline, forceTool, stage, jsonObject }=request;
   const key = apiKey();
-  const effort = recovery?.reasoningEffort ?? goReasoningEffort(request);
+  const effort = 'max';
   const capacity = goModelLimits();
   const watch = createInferenceWatchdog(deadline);
   let outputTokens = capacity.output;
@@ -248,6 +232,8 @@ async function callGo(
         body,
       });
       if (!res.ok) {
+        const readRejection = [400, 413, 422].includes(res.status);
+        if (!readRejection) attempt?.transportEnded();
         if ([401, 403].includes(res.status))
           throw modelError(
             'PROVIDER_AUTH',
@@ -259,8 +245,8 @@ async function callGo(
           throw modelError('PROVIDER_TIMEOUT', 'Время ответа OpenCode Go истекло.');
         if (res.status === 502 || res.status === 503)
           throw modelError('PROVIDER_UNAVAILABLE', 'OpenCode Go временно недоступен.');
-        if ([400, 413, 422].includes(res.status)) {
-          const rejection = await readProviderRejection(res);
+        if (readRejection) {
+          const rejection = await readProviderRejection(res, attempt?.transportEnded);
           const error = rejection && typeof rejection === 'object' && 'error' in rejection ? rejection.error : undefined;
           if (hasRateLimitCode(error) || hasRateLimitCode(rejection))
             throw modelError('PROVIDER_RATE_LIMIT', 'Достигнут лимит OpenCode Go.');
@@ -298,14 +284,16 @@ async function callGo(
       };
       if (res.headers.get('content-type')?.toLowerCase().includes('text/event-stream')) {
         if (!res.body) throw modelError('PROVIDER_ERROR', 'OpenCode Go вернул пустой поток.');
-        return await accept(await readGoStream(res.body, progress, limit, watch.touch, checkModel, saveUsage));
+        return await accept(await readGoStream(res.body, progress, limit, watch.touch, checkModel, saveUsage, attempt?.transportEnded));
       }
+      const json = await res.text();
+      attempt?.transportEnded();
       const payload: {
         model?: unknown;
         error?: unknown;
         choices?: { message?: ProviderMessage; finish_reason?: string }[];
         usage?: unknown;
-      } = await res.json();
+      } = JSON.parse(json);
       usage = readProviderUsage(payload?.usage);
       if (hasRateLimitCode(payload?.error))
         throw modelError('PROVIDER_RATE_LIMIT', 'Достигнут лимит OpenCode Go.');
@@ -318,6 +306,7 @@ async function callGo(
       return await accept(choice.message);
     }
   } catch (error) {
+    attempt?.transportEnded();
     const failure = error instanceof Error && 'code' in error && error.code === 'RECEIPT_UNAVAILABLE' ? error
       : watch.signal.aborted ? modelError('PROVIDER_TIMEOUT', 'Истекло время ожидания данных от OpenCode Go.')
       : isProviderError(error) ? error

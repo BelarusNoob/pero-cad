@@ -356,7 +356,8 @@ it('показывает исчерпанную квоту провайдера 
 
 it('повторяет только соответствующий этап при двух независимых length и сохраняет выбранную модель', async () => {
   vi.stubEnv('OPENCODE_GO_API_KEY', 'test');
-  vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', undefined);
+  vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', 'low');
+  vi.stubEnv('PERO_CAD_VISION_POLICY', 'adaptive');
   const requests: Wire[] = [];
   vi.stubGlobal('fetch', async (_url: unknown, opts: RequestInit) => {
     const p: Wire = JSON.parse(String(opts.body));

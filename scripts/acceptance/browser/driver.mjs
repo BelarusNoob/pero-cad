@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { chromium } from 'playwright';
 import { designPrompt, editPrompt, wardrobeReferences } from '../fixtures.mjs';
 import { hashBytes, inspectB3d, inspectGlb, verifyScene } from '../artifacts.mjs';
+import { acceptanceSchema, buildTimePercentiles, checkSuiteTime, localEditLimitMs, measureTurnTime } from './timing.mjs';
 
 const visible = locator => locator.waitFor({ state: 'visible' });
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -251,7 +252,7 @@ export function safeReceiptDiagnostics({ providerId, status, errorCode, reasonin
   return { ...effort, attemptedOperation, rejectionKind, ...(path && { schemaPath }) };
 }
 
-const safeCalls = calls => (Array.isArray(calls) ? calls : []).map(call => {
+export const safeCalls = calls => (Array.isArray(calls) ? calls : []).map(call => {
   const { id, stage, providerId, modelId, status, validation, startedAt, finishedAt, errorCode, operation, durationMs, usage } = call;
   const tokens = safeUsage(usage);
   return { id, stage, providerId, modelId, status, validation, startedAt, finishedAt, errorCode,
@@ -391,7 +392,7 @@ async function submit(page, config, projectId, model, text, files, progress, pha
       await dialog.setFiles(files);
     }
     await page.getByRole('textbox', { name: 'Сообщение' }).fill(text);
-    const started = performance.now();
+    const startedAt = new Date().toISOString(), started = performance.now();
     const [response] = await Promise.all([responseFor(page, config.base, path, 'POST'),
       page.getByRole('button', { name: 'Отправить сообщение', exact: true }).click()]);
     assert.ok(response.ok(), 'The browser send returned HTTP ' + response.status() + '.');
@@ -420,6 +421,7 @@ async function submit(page, config, projectId, model, text, files, progress, pha
     progress.providerCalls = safeCalls(receipt.calls);
     progress.tokenUsage = aggregateProviderUsage(progress.providerCalls);
     if (phase === 'edit' && receipt.execution === 'local-parameters') progress.execution = receipt.execution;
+    progress.wallMs = progress.elapsedToB3dMs ?? Math.round(performance.now() - started);
     assert.equal(activity.status, 'ready', 'The model did not publish a revision. ' +
       String(project.error ?? project.clarifications?.[0] ?? activity.status).slice(0, 280));
     assert.ok(progress.downloadableB3d, 'The accepted turn never published a downloadable B3D.');
@@ -438,8 +440,9 @@ async function submit(page, config, projectId, model, text, files, progress, pha
     assert.ok(idPattern.test(responseMessage?.revisionId) && responseMessage.revisionId === project.activeRevisionId,
       'The accepted turn is missing its own published revision.');
     verifyReceipt(receipt, turnId, model, phase);
-    assert.ok(progress.elapsedToB3dMs >= progress.providerCalls.reduce((ms, call) => ms + call.durationMs, 0),
-      'The timed B3D download does not include all provider attempts.');
+    progress.timing = measureTurnTime(progress.wallMs, startedAt, progress.providerCalls, { real: config.mode !== 'ci' });
+    if (phase === 'edit') assert.ok(progress.wallMs > 0 && progress.wallMs <= localEditLimitMs,
+      `Local parameter edit took ${progress.wallMs} ms.`);
     if (phase === 'create') {
       assert.ok(activity.activityEvents > 0 && activity.stages.includes('reference'), 'No live reference activity was received.');
       assert.ok(await inProgress, 'No live activity panel appeared in the browser.');
@@ -678,7 +681,7 @@ export async function collectAcceptanceCases(config, report, model, exercise, co
 }
 
 export async function runBrowserAcceptance(config, invite, report) {
-  report.schema = 2;
+  report.schema = acceptanceSchema;
   const browser = await chromium.launch({ headless: true, executablePath: config.chrome || undefined,
     args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'] });
   try {
@@ -705,8 +708,7 @@ export async function runBrowserAcceptance(config, invite, report) {
           catch(error){entry.status='failed';entry.failure=caseFailure(error,confidential);await config.record();}
         }
         const completed=report.references.cases.filter(c=>c.status==='passed');
-        const times=completed.map(c=>c.activeMs).sort((a,b)=>a-b);
-        const quantile=q=>times[Math.ceil(q*times.length)-1];
+        const timing=buildTimePercentiles(completed);
         const firstTurns=report.references.cases.map(c=>c.turns[0]);
         report.references.outcomes={
           total:suite.cases.length,verified:completed.length,firstRevision:completed.filter(c=>c.requestsToVerified===1).length,
@@ -715,11 +717,11 @@ export async function runBrowserAcceptance(config, invite, report) {
           noRevisionSeen:report.references.cases.filter(c=>!c.turns.some(t=>t.revisionId)).length,
           clarifications:report.references.cases.filter(c=>c.turns.some(t=>t.status==='clarify')).length,
           errors:report.references.cases.filter(c=>c.status!=='passed').length,
-          medianMs:quantile(.5),p95Ms:quantile(.95),
+          ...timing.active,timing,
         };
         await config.record();
         assert.equal(completed.length,suite.cases.length,'One or more original reference cases failed.');
-        assert.ok(quantile(.5)<=60000 && quantile(.95)<=120000,'Reference suite exceeded its active-time budget.');
+        checkSuiteTime(timing);
       } : undefined;
       await collectAcceptanceCases(config, report, chosen,
         entry => exerciseCase(page, config, entry, chosen, join(config.output, entry.key)), references, confidential);

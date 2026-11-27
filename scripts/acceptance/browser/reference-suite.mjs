@@ -5,7 +5,8 @@ import gltfValidator from 'gltf-validator';
 import { hashBytes, inspectB3d, inspectGlb } from '../artifacts.mjs';
 import { verifyReferenceEvidence, verifyScopedEdit } from '../reference-evidence.mjs';
 import { visibleFeatureFixtureSchema, verifyVisibleRegionDeclaration } from '../visible-feature-fixture.mjs';
-import { createProject, download, get, safeReceiptDiagnostics, waitForTurn, waitForViewerModel, waitRevision } from './driver.mjs';
+import { createProject, download, get, safeCalls, waitForTurn, waitForViewerModel, waitRevision } from './driver.mjs';
+import { checkBuildTime, localEditLimitMs, measureBuildTime, measureTurnTime, provenMaxObservation } from './timing.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r,ms));
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
@@ -78,7 +79,7 @@ async function turn(page,config,id,action,entry,expected) {
   if(action.text) await page.getByRole('textbox',{name:/^(?:Сообщение|Напишите поправку)$/u}).fill(action.text);
   const requestMatches=request=>request.method()==='POST'&&new URL(request.url()).origin===config.base.origin&&
     new URL(request.url()).pathname===endpoint;
-  const start=performance.now();
+  const startedAt=new Date().toISOString(), start=performance.now();
   let response,turnId,metric,live,postRequests=0;
   const submitted=request=>{if(requestMatches(request))postRequests++;};
   page.on('request',submitted);
@@ -104,12 +105,7 @@ async function turn(page,config,id,action,entry,expected) {
   if(action.text!==undefined)assert.equal(user.text.replace(/\r\n/gu,'\n'),action.text.trim().replace(/\r\n/gu,'\n'),
     'The stored source text differs from the submitted message.');
   if(turnId!==entry.sourceTurnId&&!action.additional?.files.length)assert.deepEqual(user.images,[],'A follow-up unexpectedly replaced the attachments.');
-  const receipt=await(await get(page,config.base,path+'/turns/'+turnId+'/receipt')).json();
-  const callStart=action.retry?Date.parse(response.headers().date??'')-1000:0;
-  const calls=receipt.calls.filter(c=>!callStart||Date.parse(c.startedAt)>=callStart);
-  Object.assign(metric,{status:live.status,stages:live.stages,calls:calls.map(c=>({providerId:c.providerId,model:c.modelId,
-    status:c.status,stage:c.stage,operation:c.operation,validation:c.validation,errorCode:c.errorCode,durationMs:c.durationMs,usage:c.usage,
-    ...safeReceiptDiagnostics(c)})),reply:reply?.text,error:project.error});
+  Object.assign(metric,{status:live.status,stages:live.stages,reply:reply?.text,error:project.error});
   if(reply?.dimensionReview?.state==='pending'){
     const {id,version,groups}=reply.dimensionReview;
     metric.pendingCard={id,version,groupsSha256:hashBytes(Buffer.from(JSON.stringify(groups)))};
@@ -123,6 +119,15 @@ async function turn(page,config,id,action,entry,expected) {
     native=await(await get(page,config.base,rev.bazis.url)).body();
     Object.assign(metric,{revisionId:rev.id,number:rev.number,sha256:hashBytes(native),bytes:native.length,ms:Math.round(performance.now()-start)});
   }else metric.ms=Math.round(performance.now()-start);
+  const receipt=await(await get(page,config.base,path+'/turns/'+turnId+'/receipt')).json();
+  assert.equal(receipt.turnId,turnId,'The provider ledger belongs to a different turn.');
+  assert.ok(Array.isArray(receipt.calls),'No provider invocation ledger was returned.');
+  const callStart=Date.parse(startedAt);
+  const calls=receipt.calls.filter(call=>!action.retry||!Number.isFinite(Date.parse(call.startedAt))||Date.parse(call.startedAt)>=callStart-1);
+  metric.calls=safeCalls(calls).map(({modelId,...call})=>({...call,model:modelId}));
+  if(receipt.execution)metric.execution=receipt.execution;
+  if(receipt.execution==='local-parameters'||action.confirmation)assert.deepEqual(metric.calls,[],'A local turn called the model.');
+  metric.timing=measureTurnTime(metric.ms,startedAt,metric.calls,{real:config.mode!=='ci'});
   metric.sourceAttachments=await verifiedSources(page,config,project,path,entry.sourceTurnId,expected,entry.sourceAttachments);
   entry.sourceAttachments??=metric.sourceAttachments;
   entry.sourceHashes=entry.sourceAttachments.map(item=>item.sha256);
@@ -291,7 +296,7 @@ export async function exerciseReference(page,config,fixture,entry,{existing}={})
   assert.ok(first&&entry.measured,'No verified first model.');
   assert.equal(nextRefinement,refinements.length,'Missing supplemental reference turn.');
   entry.requestsToVerified=entry.turns.length;
-  entry.activeMs=entry.turns.reduce((s,m)=>s+m.ms,0);entry.artifacts=first.parsed;
+  Object.assign(entry,measureBuildTime(entry.turns));entry.artifacts=first.parsed;
   if(fixture.nativeMaterials){
     const url=result.rev.bazis.packageUrl;
     projectAsset(config,url,path+'/revisions/'+result.rev.id+'/bazis-package');
@@ -301,9 +306,8 @@ export async function exerciseReference(page,config,fixture,entry,{existing}={})
     await writeFile(join(dir,'revision-'+result.rev.number,'materials.zip'),pkg);
     entry.materialPackage={revisionId:result.rev.id,bytes:pkg.length,sha256:hashBytes(pkg)};
   }
-  if(fixture.maxBuildMs)assert.ok(entry.activeMs<fixture.maxBuildMs,
-    'Verified B3D took '+entry.activeMs+' ms; the expected budget is below '+fixture.maxBuildMs+' ms.');
-  if(fixture.visionRequired!==false) assert.ok(entry.turns.flatMap(t=>t.calls).some(c=>c.model==='glm-5.3-flash'&&c.status==='completed'&&c.operation),'Missing a validated live GLM observation.');
+  checkBuildTime(entry,fixture.maxBuildMs);
+  if(fixture.visionRequired!==false) assert.ok(entry.turns.flatMap(t=>t.calls).some(provenMaxObservation),'Missing a validated live max GLM observation.');
   if(fixture.openDrawers) {
     entry.individuallyOpened=await inspectDrawersInViewer(page,first.scene,result.rev);
   }else{
@@ -322,7 +326,8 @@ export async function exerciseReference(page,config,fixture,entry,{existing}={})
     const metric=entry.turns.at(-1);
     metric.edit=verifyReferenceEvidence(file.scene,edit.expected);
     metric.scope=verifyScopedEdit(prior,file.scene,edit.allowed);
-    if(edit.local){assert.equal(metric.calls.length,0,'Numeric or unambiguous material edit called a model.');assert.ok(metric.ms<=5000,'Local edit took '+metric.ms+' ms.');}
+    if(edit.local){assert.equal(metric.calls.length,0,'Numeric or unambiguous material edit called a model.');
+      assert.ok(metric.ms>0&&metric.ms<=localEditLimitMs,'Local edit took '+metric.ms+' ms.');}
     if(edit.replyItems)assert.ok((metric.reply??'').trim().split(/\n+/u).length<=edit.replyItems+1,'The edit reply contains unrelated paragraphs.');
     prior=file.scene;
   }

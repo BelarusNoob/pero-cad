@@ -165,7 +165,7 @@ describe('Лимит вывода провайдера', () => {
   });
 });
 
-it('оставляет max по умолчанию и отправляет только явно выбранный recovery и singleton', async () => {
+it('сохраняет max при обычном и принудительном вызове инструмента после ограничения', async () => {
   vi.stubEnv('OPENCODE_GO_API_KEY', 'test');
   vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', undefined);
   const bodies: {
@@ -188,7 +188,7 @@ it('оставляет max по умолчанию и отправляет то�
   await callModel(request());
   await callModel(request({ forceTool: chosenTool, recovery: { reasoningEffort: 'low' } }));
   expect(bodies.map(({ model, reasoning_effort }) => [model, reasoning_effort])).toEqual([
-    ['glm-5.3-flash', 'max'], ['glm-5.3-flash', 'low'],
+    ['glm-5.3-flash', 'max'], ['glm-5.3-flash', 'max'],
   ]);
   expect(bodies.map(({ max_tokens }) => max_tokens)).toEqual([goOutputLimit, goOutputLimit]);
   expect(bodies[0].tools.map((entry) => entry.function.name)).toEqual([chosenTool, otherTool]);
@@ -199,8 +199,8 @@ it('оставляет max по умолчанию и отправляет то�
   expect(mock).toHaveBeenCalledTimes(2);
 });
 
-it.each([[undefined, 'max'], ['high', 'high'], ['low', 'low']] as const)(
-  'первичное распознавание отправляет настроенное усилие Go %s → %s', async (configured, expected) => {
+it.each([undefined, 'high', 'low', 'obsolete'])(
+  'первичное распознавание отправляет max с прежним параметром Go %s', async configured => {
     vi.stubEnv('OPENCODE_GO_API_KEY', 'test');
     vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', configured);
     const fetcher = vi.fn(async (_url: string, _options: RequestInit) => new Response(null, { status: 401 }));
@@ -214,7 +214,7 @@ it.each([[undefined, 'max'], ['high', 'high'], ['low', 'low']] as const)(
     for (const step of [recognition, scale]) await expect(callModel(step)).rejects.toMatchObject({ code: 'PROVIDER_AUTH' });
     expect(fetcher).toHaveBeenCalledTimes(2);
     for (const [, options] of fetcher.mock.calls) expect(JSON.parse(String(options.body))).toMatchObject({
-      model: 'glm-5.3-flash', reasoning_effort: expected, response_format: { type: 'json_object' }, tools: [],
+      model: 'glm-5.3-flash', reasoning_effort: 'max', response_format: { type: 'json_object' }, tools: [],
     });
   },
 );
@@ -234,9 +234,9 @@ it('просит у Go нативный JSON-объект только для о
   expect(captured[1].response_format).toBeUndefined();
 });
 
-it('применяет явно включённый adaptive к первичному чтению измеренных признаков и сохраняет max для уточнения и проектирования', async()=>{
+it('отправляет max на этапах измерений, уточнения и повторного чтения со старой политикой', async()=>{
   vi.stubEnv('OPENCODE_GO_API_KEY','test');
-  vi.stubEnv('OPENCODE_GO_REASONING_EFFORT','max');
+  vi.stubEnv('OPENCODE_GO_REASONING_EFFORT','low');
   vi.stubEnv('PERO_CAD_VISION_POLICY','adaptive');
   const bodies:Record<string,unknown>[]=[];
   vi.stubGlobal('fetch',async(_url:string,init:RequestInit)=>{
@@ -249,25 +249,30 @@ it('применяет явно включённый adaptive к первичн�
   await json('furniture_confirm_measured_facades',{stage:'review'});
   await json('furniture_locate_shelving',{visualRead:'review'});
   await json('furniture_perceive_photo_dimensions',{visualRead:'measured'});
+  await json('furniture_repair_measured_facade_fact',{visualRead:'measured',recovery:{reasoningEffort:'high'}});
   await json('furniture_perceive_photo_dimensions');
   await json('furniture_transcribe_card');
   await json('furniture_confirm_measured_facades',{stage:'planning'});
   vi.stubEnv('PERO_CAD_VISION_POLICY','fixed');
   await json('furniture_confirm_measured_facades');
-  expect(bodies.map(b=>b.reasoning_effort)).toEqual(['low','max','max','low','max','max','max','max']);
+  vi.stubEnv('PERO_CAD_VISION_POLICY','obsolete');
+  await json('furniture_confirm_measured_facades');
+  expect(bodies).toHaveLength(10);
+  expect(bodies.map(b=>b.reasoning_effort)).toEqual(Array(10).fill('max'));
   expect(bodies.every(b=>b.max_tokens===goOutputLimit && b.model==='glm-5.3-flash')).toBe(true);
 });
 
 it.each(['supported','unsupported','unrelated','quota','bad-observation'] as const)(
   'проверяет структурированный ответ и переключает формат лишь при явном отказе провайдера от схемы (%s)', async mode => {
     vi.stubEnv('OPENCODE_GO_API_KEY', 'test');
+    vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', 'high');
     const formats: unknown[] = [];
     const schema: NonNullable<ModelCall['responseFormat']> = { type: 'json_schema', json_schema: { name: 'observed_count', strict: true,
       schema: { type: 'object', properties: { count: { type: 'integer' } }, required: ['count'], additionalProperties: false } } };
     vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
       const packet = JSON.parse(String(init.body));
       formats.push(packet.response_format);
-      expect(packet.max_tokens).toBe(goOutputLimit);
+      expect(packet).toMatchObject({ max_tokens: goOutputLimit, reasoning_effort: 'max' });
       if (mode === 'unsupported' && formats.length === 1) return Response.json({ error: {
         param: 'response_format', code: 'unsupported_parameter', message: 'json_schema not supported' } }, { status: 400 });
       if (mode === 'quota') return Response.json({ error: { code: 'insufficient_quota' } }, {status: 400});

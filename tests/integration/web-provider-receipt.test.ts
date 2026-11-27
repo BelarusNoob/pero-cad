@@ -41,7 +41,7 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
   let rejectedStatus: number | undefined;
   let gate: Promise<void> | undefined;
   let planningError: unknown;
-  let goFixture: { rejected: string; requests: { effort: unknown; format: unknown; tool: unknown }[] } | undefined;
+  let goFixture: { rejected: string; finish?: 'length'; requests: { effort: unknown; format: unknown; tool: unknown }[] } | undefined;
   const injectedPlanningErrors = new Map<string, Error>();
 
   beforeAll(async () => {
@@ -145,6 +145,7 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
     vi.stubEnv('PERO_OPENCODE_PROTOCOL', undefined);
     vi.stubEnv('OPENCODE_GO_API_KEY', 'offline-fixture');
     vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', 'high');
+    vi.stubEnv('PERO_CAD_VISION_POLICY', 'adaptive');
     vi.stubGlobal('fetch', (input: string | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === 'https://opencode.ai/inference/v1/models' || url === 'https://opencode.ai/inference/go/v1/models')
@@ -156,7 +157,7 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
         if (!first && goFixture.requests.length !== 2) throw new Error('Unexpected extra Go request.');
         const message = first ? { content: goFixture.rejected } : { tool_calls: [{ id: 'recovery', type: 'function',
           function: { name: 'furniture_perceive_casework', arguments: '{"doors":3}' } }] };
-        return Promise.resolve(Response.json({ model: 'glm-5.3-flash', choices: [{ finish_reason: first ? 'stop' : 'tool_calls',
+        return Promise.resolve(Response.json({ model: 'glm-5.3-flash', choices: [{ finish_reason: first ? goFixture.finish ?? 'stop' : 'tool_calls',
           message: { role: 'assistant', ...message, reasoning_content: sensitive } }],
           usage: { prompt_tokens: first ? 451 : 652, completion_tokens: first ? 35 : 49 } }));
       }
@@ -370,8 +371,9 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
   it.each([
     { label: 'ошибка числа', rejected: '{"doors":2}', rejectionKind: 'count-mismatch', schemaPath: 'doors' },
     { label: 'битый JSON', rejected: '{"doors":' + sensitive, rejectionKind: 'invalid-json', schemaPath: undefined },
-  ])('сохраняет диагностику после восстановленного хода Go ($label)', async ({ rejected, rejectionKind, schemaPath }) => {
-    const fixture = { rejected, requests: [] };
+    { label: 'обрыв по длине', rejected: '{"doors":' + sensitive, finish: 'length' as const, rejectionKind: undefined, schemaPath: undefined },
+  ])('сохраняет max и диагностику после восстановленного хода Go ($label)', async ({ rejected, finish, rejectionKind, schemaPath }) => {
+    const fixture = { rejected, finish, requests: [] };
     goFixture = fixture;
     try {
       const login = await app.inject({ method: 'POST', url: '/api/web/session', payload: { token: 'owner-fixture' } });
@@ -398,11 +400,12 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
         return response;
       }, { timeout: 8000, interval: 25 });
       const operation = 'furniture_perceive_casework';
+      const errorCode = finish === 'length' ? 'PROVIDER_OUTPUT_LIMIT' : 'MODEL_INVALID';
       expect(response.json()).toMatchObject({ turnId, status: 'ready', calls: [
-        { status: 'failed', errorCode: 'MODEL_INVALID', stage: 'reference', attemptedOperation: operation, rejectionKind,
-          reasoningEffort: 'high', startedAt: expect.any(String), finishedAt: expect.any(String), durationMs: expect.any(Number),
+        { status: 'failed', errorCode, stage: 'reference', ...(rejectionKind && { attemptedOperation: operation, rejectionKind }),
+          reasoningEffort: 'max', startedAt: expect.any(String), finishedAt: expect.any(String), durationMs: expect.any(Number),
           usage: { promptTokens: 451, completionTokens: 35 } },
-        { status: 'completed', validation: 'command-validated', stage: 'reference', operation, reasoningEffort: 'high',
+        { status: 'completed', validation: 'command-validated', stage: 'reference', operation, reasoningEffort: 'max',
           startedAt: expect.any(String), finishedAt: expect.any(String), durationMs: expect.any(Number),
           usage: { promptTokens: 652, completionTokens: 49 } },
       ] });
@@ -413,16 +416,16 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
       expect(response.body).not.toContain(sensitive);
       const stored = await pool.query('SELECT * FROM web_model_receipts WHERE turn_id=$1 ORDER BY started_at,id', [turnId]);
       expect(stored.rows).toMatchObject([
-        { id: failed.id, reasoning_effort: 'high', attempted_operation: operation, rejection_kind: rejectionKind, schema_path: schemaPath ?? null },
-        { id: accepted.id, reasoning_effort: 'high', operation, attempted_operation: null, rejection_kind: null, schema_path: null },
+        { id: failed.id, reasoning_effort: 'max', attempted_operation: rejectionKind ? operation : null, rejection_kind: rejectionKind ?? null, schema_path: schemaPath ?? null },
+        { id: accepted.id, reasoning_effort: 'max', operation, attempted_operation: null, rejection_kind: null, schema_path: null },
       ]);
       const revision = await pool.query('SELECT spec FROM web_revisions WHERE turn_id=$1', [turnId]);
       expect(revision.rows).toHaveLength(1);
       expect(revision.rows[0].spec.modules[0]).toMatchObject({ doors: 3 });
       expect((await submit()).json().turn.id).toBe(turnId);
       expect((await get()).json().calls).toEqual(response.json().calls);
-      expect(fixture.requests).toEqual([{ effort: 'high', format: 'json_object', tool: 'auto' },
-        { effort: 'high', format: undefined, tool: { type: 'function', function: { name: operation } } }]);
+      expect(fixture.requests).toEqual([{ effort: 'max', format: 'json_object', tool: 'auto' },
+        { effort: 'max', format: undefined, tool: { type: 'function', function: { name: operation } } }]);
     } finally { goFixture = undefined; }
   });
 

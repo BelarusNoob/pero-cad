@@ -409,7 +409,7 @@ class BrowserSummaryTests(unittest.TestCase):
                     "artifacts": {"dimensions": [width, 720, 400], "leaves": leaves, "shelves": shelves},
                     "providerCalls": [{"providerId": "opencode-go", "modelId": "glm-5.3-flash", "stage": "planning",
                                        "status": "completed", "validation": "command-validated"}]}
-            if schema == 2:
+            if schema >= 2:
                 proof.update(elapsedToB3dMs=4800 if number == 1 else 350, tokenUsage=totals(2 - number),
                              downloadableB3d={"bytes": 2500, "sha256": f"{number:064x}"})
                 proof["artifacts"]["b3d"] = dict(proof["downloadableB3d"])
@@ -418,6 +418,15 @@ class BrowserSummaryTests(unittest.TestCase):
                                                      usage=dict(usage))
                 else:
                     proof.update(providerCalls=[], execution="local-parameters")
+            if schema == 3:
+                proof["wallMs"] = proof["elapsedToB3dMs"]
+                start = "2026-11-27T00:00:00.000Z" if number == 1 else "2026-11-27T00:01:00.000Z"
+                waiting = 3500 if number == 1 else 0
+                proof["timing"] = {"startedAt": start, "wallMs": proof["wallMs"], "glmWaitMs": waiting,
+                                   "applicationMs": proof["wallMs"] - waiting}
+                if number == 1:
+                    proof["providerCalls"][0].update(id="actual", reasoningEffort="max", startedAt="2026-11-27T00:00:00.099Z",
+                                                     finishedAt="2026-11-27T00:00:03.600Z")
             return proof
 
         report = {
@@ -429,11 +438,39 @@ class BrowserSummaryTests(unittest.TestCase):
                 for count in ((2,) if mode == "mini" else (2, 3))
             ],
         }
-        if schema == 2:
+        if schema >= 2:
             report["tokenUsage"] = totals(len(report["cases"]))
             for case in report["cases"]:
                 case["tokenUsage"] = totals(1)
         return report
+
+    def test_current_release_requires_schema_three_and_proven_max_receipts(self):
+        old = self.report("mini", schema=2)
+        verify_acceptance(old, release("a"), "mini")
+        with self.assertRaisesRegex(ReleaseError, "schema 3"):
+            verify_acceptance(old, release("a"), "mini", require_current=True)
+        for effort in (None, "low", "high"):
+            with self.subTest(effort=effort):
+                summary = self.report("mini", schema=3)
+                summary["cases"][0]["create"]["providerCalls"][0]["reasoningEffort"] = effort
+                with self.assertRaisesRegex(ReleaseError, "effective max"):
+                    verify_acceptance(summary, release("a"), "mini", require_current=True)
+        summary = self.report("mini", schema=3)
+        summary["cases"][0]["create"]["providerCalls"] = []
+        with self.assertRaisesRegex(ReleaseError, "final validated"):
+            verify_acceptance(summary, release("a"), "mini", require_current=True)
+
+    def test_slow_max_synthetic_download_still_passes_and_local_edit_stays_under_five_seconds(self):
+        summary = self.report("mini", schema=3)
+        create, edit = (summary["cases"][0][phase] for phase in ("create", "edit"))
+        create.update(elapsedToB3dMs=160_000, wallMs=160_000)
+        create["timing"].update(wallMs=160_000, glmWaitMs=155_000, applicationMs=5000)
+        create["providerCalls"][0].update(finishedAt="2026-11-27T00:02:35.100Z", durationMs=155_000)
+        verify_acceptance(summary, release("a"), "mini", require_current=True)
+        edit.update(elapsedToB3dMs=5001, wallMs=5001)
+        edit["timing"].update(wallMs=5001, applicationMs=5001)
+        with self.assertRaisesRegex(ReleaseError, "exceeded five"):
+            verify_acceptance(summary, release("a"), "mini", require_current=True)
 
     def recovered_report(self, mode="public"):
         report = self.report(mode, schema=2)

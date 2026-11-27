@@ -30,6 +30,10 @@ RELEASE_TYPE = "application/vnd.pero.cad.release.v1+json"
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 REVISION = re.compile(r"[0-9a-f]{40}\Z")
 CONTAINER_ID = re.compile(r"[0-9a-f]{12,64}\Z")
+ACCEPTANCE_SCHEMA = 3
+REFERENCE_TIME_TARGETS = {"medianMs": 60_000, "p95Ms": 120_000}
+LOCAL_EDIT_LIMIT_MS = 5_000
+FATAL_PROVIDER_ERRORS = {"PROVIDER_AUTH", "PROVIDER_RATE_LIMIT", "PROVIDER_MODEL_MISMATCH", "RECEIPT_UNAVAILABLE"}
 PAYLOAD_KEYS = {"schemaVersion", "revision", "platform", "web", "opencode", "opencodeInputs"}
 ACTIVE_TURNS = "FROM web_turns WHERE status IN ('queued', 'running')"
 ACTIVE = f"SELECT count(*) {ACTIVE_TURNS};"
@@ -241,11 +245,88 @@ def fingerprint(root, sidecar_inputs):
     return hmac.new(key, json.dumps(values, sort_keys=True).encode(), hashlib.sha256).hexdigest()
 
 
-def verify_acceptance(summary, release, mode):
+def timing_count(value):
+    return type(value) is int and 0 <= value <= 2**53 - 1
+
+
+def utc_milliseconds(value):
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}Z", value, flags=re.ASCII):
+        try:
+            elapsed = datetime.fromisoformat(value) - datetime(1970, 1, 1, tzinfo=timezone.utc)
+            return (elapsed.days * 86_400 + elapsed.seconds) * 1000 + elapsed.microseconds // 1000
+        except ValueError:
+            pass
+
+
+def live_max_call(call):
+    return (isinstance(call, dict) and call.get("providerId") == "opencode-go" and
+            call.get("modelId", call.get("model")) == "glm-5.3-flash" and call.get("reasoningEffort") == "max")
+
+
+def proven_max_observation(call):
+    return (live_max_call(call) and call.get("status") == "completed" and call.get("validation") == "command-validated" and
+            call.get("errorCode") is None and isinstance(call.get("operation"), str) and
+            re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{0,63}", call["operation"]) is not None)
+
+
+def verify_turn_timing(timing, wall_ms, calls, scope):
+    start = utc_milliseconds(timing.get("startedAt")) if isinstance(timing, dict) else None
+    check(start is not None and timing_count(wall_ms) and isinstance(calls, list), f"Missing turn timing or provider ledger for {scope}.")
+    end = start + wall_ms
+    spans, seen = [], set()
+    for call in calls:
+        check(live_max_call(call), f"Every live GLM attempt must report effective max reasoning for {scope}.")
+        identifier, status, error = call.get("id"), call.get("status"), call.get("errorCode")
+        check(isinstance(identifier, str) and identifier and identifier not in seen, f"Missing or repeated provider identity for {scope}.")
+        seen.add(identifier)
+        check((status == "completed" and error is None) or
+              (status == "failed" and isinstance(error, str) and error and error not in FATAL_PROVIDER_ERRORS),
+              f"Unfinished or fatal provider attempt for {scope}.")
+        registered, finished = (utc_milliseconds(call.get(key)) for key in ("startedAt", "finishedAt"))
+        duration = call.get("durationMs")
+        check(registered is not None and finished is not None and registered <= finished and timing_count(duration) and
+              duration <= finished - registered + 1, f"Missing or inconsistent provider transport timing for {scope}.")
+        left, right = max(start, finished - duration), min(end, finished)
+        if right > left:
+            spans.append((left, right))
+    last, waiting = start, 0
+    for left, right in sorted(spans):
+        waiting += max(0, right - max(left, last))
+        last = max(last, right)
+    checked = {"startedAt": timing["startedAt"], "wallMs": wall_ms,
+               "glmWaitMs": waiting, "applicationMs": wall_ms - waiting}
+    check(timing == checked and all(timing_count(timing[key]) for key in ("wallMs", "glmWaitMs", "applicationMs")),
+          f"Browser timing does not match the provider interval union for {scope}.")
+
+
+def verified_build_timings(turns, scope):
+    timings = [turn["timing"] for turn in turns]
+    starts = [utc_milliseconds(timing["startedAt"]) for timing in timings]
+    wall = starts[-1] - starts[0] + timings[-1]["wallMs"]
+    active = sum(timing["wallMs"] for timing in timings)
+    waiting = sum(timing["glmWaitMs"] for timing in timings)
+    check(wall >= 0 and active > 0 and wall + 1 >= active and all(
+        before + timing["wallMs"] <= after + 1
+        for before, after, timing in zip(starts, starts[1:], timings)
+    ), f"The construction timing windows overlap for {scope}.")
+    return {"wallMs": wall, "activeMs": active, "glmWaitMs": waiting, "applicationMs": active - waiting}
+
+
+def build_time_percentiles(timings):
+    def summarize(key):
+        values = sorted(timing[key] for timing in timings)
+        return {"medianMs": values[(len(values) - 1) // 2], "p95Ms": values[(95 * len(values) + 99) // 100 - 1]}
+
+    return {"wall": summarize("wallMs"), "active": summarize("activeMs"),
+            "glmWait": summarize("glmWaitMs"), "application": summarize("applicationMs"), "targets": REFERENCE_TIME_TARGETS}
+
+
+def verify_acceptance(summary, release, mode, *, require_current=False):
     check(isinstance(summary, dict), "Invalid browser QA summary.")
     cases = summary.get("cases")
     schema = summary.get("schema")
-    check(type(schema) is int and schema in (1, 2) and summary.get("origin") == "https://cad.peromebel.by"
+    check(not require_current or schema == ACCEPTANCE_SCHEMA, "The candidate must provide schema 3 max-GLM timing evidence.")
+    check(type(schema) is int and schema in (1, 2, ACCEPTANCE_SCHEMA) and summary.get("origin") == "https://cad.peromebel.by"
           and summary.get("status") == "passed" and summary.get("mode") == mode
           and summary.get("releaseDigest") == release["web"].split("@", 1)[1] and isinstance(cases, list)
           and all(isinstance(case, dict) for case in cases),
@@ -338,25 +419,30 @@ def verify_acceptance(summary, release, mode):
                   and isinstance(dimensions[0], (int, float)) and abs(dimensions[0] - width) <= 0.101
                   and artifacts.get("leaves") == leaf_count and artifacts.get("shelves") == shelves,
                   f"Browser QA {name} did not verify the requested width, leaves and shelves.")
-            if schema == 2:
+            if schema >= 2:
                 check_totals(phase.get("tokenUsage"), calls, f"Browser QA {name} token totals differ from its receipts.")
                 elapsed, published, inspected = phase.get("elapsedToB3dMs"), phase.get("downloadableB3d"), artifacts.get("b3d")
-                check(count(elapsed) and elapsed > 0 and elapsed >= sum(call["durationMs"] for call in calls)
+                check(count(elapsed) and elapsed > 0 and (schema >= ACCEPTANCE_SCHEMA or elapsed >= sum(call["durationMs"] for call in calls))
                       and isinstance(published, dict) and isinstance(inspected, dict)
                       and count(published.get("bytes")) and published["bytes"] > 12 and published["bytes"] == inspected.get("bytes")
                       and isinstance(published.get("sha256"), str) and re.fullmatch(r"[a-f0-9]{64}", published["sha256"])
                       and published["sha256"] == inspected.get("sha256"),
                       f"Browser QA {name} is missing the timed published B3D download.")
+                if schema == ACCEPTANCE_SCHEMA:
+                    check(phase.get("wallMs") == elapsed, f"Browser QA {name} wall time differs from the B3D download.")
+                    verify_turn_timing(phase.get("timing"), elapsed, calls, f"browser QA {name}")
+                    if name == "edit":
+                        check(elapsed <= LOCAL_EDIT_LIMIT_MS, "Browser QA local edit exceeded five seconds.")
                 b3d_digests.append(published["sha256"])
                 case_calls.extend(calls)
             revision_ids.append(revision["id"])
         check(revision_ids[0] != revision_ids[1] and case.get("firstRevisionPreserved") is True,
               "Browser QA did not preserve the original cabinet revision.")
-        if schema == 2:
+        if schema >= 2:
             check(b3d_digests[0] != b3d_digests[1], "Browser QA edit published the unchanged B3D.")
             check_totals(case.get("tokenUsage"), case_calls, "Browser QA cabinet token totals differ from its receipts.")
             all_calls.extend(case_calls)
-    if schema == 2:
+    if schema >= 2:
         check_totals(summary.get("tokenUsage"), all_calls, "Browser QA token totals differ from the accepted cases.")
 
 
@@ -391,6 +477,7 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
     actual = ref.get("cases") or []
     expected = manifest.get("cases") or []
     completed = geometry.get("results") or []
+    timed = summary.get("schema") == ACCEPTANCE_SCHEMA
 
     def hex_hash(value):
         return isinstance(value, str) and re.fullmatch(r"[a-f0-9]{64}", value) is not None
@@ -497,6 +584,7 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
           [g.get("key") for g in completed] == [c["key"] for c in expected],
           "Independent CAD verification is missing for this release.")
     times = []
+    measured_timings = []
     project_ids = set()
     for run, case, inspected in zip(actual, expected, completed):
         key, turns, count = case["key"], run.get("turns"), run.get("requestsToVerified")
@@ -524,6 +612,10 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
             check(type(turn.get("submissions")) is int and turn["submissions"] == 1 and turn.get("sourceAttachments") == attachments and
                   isinstance(turn.get("calls"), list) and type(turn.get("ms")) is int and turn["ms"] >= 0,
                   f"Missing per-turn source or timing evidence for {key}.")
+            if timed:
+                verify_turn_timing(turn.get("timing"), turn["ms"], turn["calls"], f"{key} turn {index + 1}")
+                if turn.get("execution") == "local-parameters" or turn.get("button") == "Да, построить":
+                    check(not turn["calls"], f"A local turn called the model for {key}.")
             if "refinement" in turn:
                 addition = turn["refinement"]
                 k = len(amended)
@@ -645,8 +737,8 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
               (physical.get("measured") or {}).get("checks") and physical["measured"] == run.get("measured"),
               f"No verified GLB/B3D and dimensions for {key}.")
         if case.get("visionRequired", True):
-            check(any(isinstance(call, dict) and call.get("providerId") == "opencode-go" and call.get("model") == "glm-5.3-flash"
-                      and call.get("status") == "completed" and call.get("operation")
+            check(any((proven_max_observation(call) if timed else isinstance(call, dict) and call.get("providerId") == "opencode-go"
+                      and call.get("model") == "glm-5.3-flash" and call.get("status") == "completed" and call.get("operation"))
                       for turn in turns[:count] for call in turn.get("calls", [])), f"No real vision observation for {key}.")
         previous_hash = build["sha256"]
         for edit, turn in zip(case.get("edits", []), turns[count:]):
@@ -659,7 +751,7 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
                   f"A scoped edit was not independently verified for {key}.")
             previous_hash = turn["sha256"]
             if edit.get("local"):
-                check(turn.get("calls") == [] and 0 < turn.get("ms", 0) <= 5000, f"Slow local edit for {key}.")
+                check(turn.get("calls") == [] and 0 < turn.get("ms", 0) <= LOCAL_EDIT_LIMIT_MS, f"Slow local edit for {key}.")
         if case.get("openDrawers"):
             opened = run.get("individuallyOpened")
             check(isinstance(opened, list) and len(opened) == 2 and
@@ -667,12 +759,25 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
                   f"The individual drawer controls failed for {key}.")
         active = sum(t["ms"] for t in turns[:count])
         check(active == run.get("activeMs") and active > 0, f"Missing active-time measurements for {key}.")
+        application = active
+        if timed:
+            timing = verified_build_timings(turns[:count], key)
+            check(all(timing_count(run.get(field)) and run[field] == value for field, value in timing.items()),
+                  f"The construction timing summary does not match the verified turns for {key}.")
+            measured_timings.append(timing)
+            application = timing["applicationMs"]
         case_limit = case.get("maxBuildMs")
         if case_limit is not None:
-            check(type(case_limit) is int and active < case_limit, f"The configured build time was exceeded for {key}.")
-        times.append(active)
+            check(type(case_limit) is int and application < case_limit, f"The configured build time was exceeded for {key}.")
+        times.append(application)
+    if timed:
+        timing = build_time_percentiles(measured_timings)
+        outcomes = ref.get("outcomes") or {}
+        check(outcomes.get("timing") == timing and all(outcomes.get(key) == value for key, value in timing["active"].items()),
+              "The reported browser percentiles differ from the verified construction timings.")
     times.sort()
-    check(times[(len(times)-1)//2] <= 60000 and times[(95*len(times)+99)//100-1] <= 120000,
+    check(times[(len(times)-1)//2] <= REFERENCE_TIME_TARGETS["medianMs"] and
+          times[(95*len(times)+99)//100-1] <= REFERENCE_TIME_TARGETS["p95Ms"],
           "The reference furniture corpus exceeded its median or 95th percentile.")
 
 
@@ -800,7 +905,7 @@ class Runtime:
         self.execute(["bash", str(script), str(self.root), release["web"], mode, str(output)],
                      "Browser release acceptance", timeout=None)
         summary = json.loads((output / "acceptance.json").read_text())
-        verify_acceptance(summary, release, mode)
+        verify_acceptance(summary, release, mode, require_current=True)
         verify_reference_suite(summary, manifest_bytes, json.loads((output / "geometry.json").read_text()))
         atomic_json(inventory_file, inventory)
 

@@ -68,19 +68,63 @@ describe('Квитанция фактического запроса модел�
     expect(JSON.stringify(receipts)).not.toContain('private-provider-tool');
   });
 
-  it('фиксирует фактическое переопределение effort вместо значения сервера', async () => {
+  it('фиксирует отправленный max со старым effort и старым вариантом восстановления', async () => {
     const call = { ...request(), recovery: { reasoningEffort: 'low' as const } };
     vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', 'high');
     const fetch = vi.fn(async (_url: string, init: RequestInit) => {
-      expect(JSON.parse(String(init.body)).reasoning_effort).toBe('low');
+      expect(JSON.parse(String(init.body)).reasoning_effort).toBe('max');
       return sse([command('{"width":680}'), { choices: [{ finish_reason: 'tool_calls' }] }]);
     });
     vi.stubGlobal('fetch', fetch);
     const { receipts, result } = trace(() => callModel(call));
     await result;
     expect(fetch).toHaveBeenCalledTimes(1);
-    expect(receipts.map(receipt => receipt.reasoningEffort)).toEqual(['low', 'low']);
+    expect(receipts.map(receipt => receipt.reasoningEffort)).toEqual(['max', 'max']);
   });
+
+  it.each([['json',true],['json',false],['sse',true],['sse',false]] as const)(
+    'останавливает интервал транспорта до проверки результата (%s, %s)',async(format,valid)=>{
+      let elapsed=0;
+      const epoch=Date.parse('2026-11-27T12:00:00Z');
+      const wall=vi.spyOn(Date,'now').mockImplementation(()=>epoch+elapsed);
+      const monotonic=vi.spyOn(performance,'now').mockImplementation(()=>elapsed);
+      try {
+        const receipts:ProviderCallReceipt[]=[];
+        const base=request();
+        const outputValidator={operation:'furniture_measure_test',validate:()=>{
+          expect(receipts.map(row=>row.status)).toEqual(['running']);
+          elapsed+=6_700;
+          return valid;
+        }};
+        vi.stubGlobal('fetch',async()=>{
+          elapsed+=80;
+          const choice=format==='sse'?{delta:{content:'{"width":680}'},finish_reason:'stop'}:
+            {message:{role:'assistant',content:'{"width":680}'},finish_reason:'stop'};
+          const data=JSON.stringify({model:'glm-5.3-flash',choices:[choice]});
+          let written=false;
+          const body=new ReadableStream<Uint8Array>({
+            pull(controller){
+              if(written)return;
+              written=true;elapsed+=135;
+              controller.enqueue(new TextEncoder().encode(format==='sse'?`data: ${data}\n\ndata: [DONE]\n\n`:data));
+              if(format==='json')controller.close();
+            },
+            cancel(){elapsed+=1_900;},
+          });
+          return new Response(body,{headers:{'content-type':format==='sse'?'text/event-stream':'application/json'}});
+        });
+        const work=withProviderReceipts(async receipt=>{
+          receipts.push(receipt);
+          elapsed+=receipt.status==='running'?400:3_000;
+        },()=>callModel({...base,tools:[],forceTool:undefined,jsonObject:true,outputValidator}));
+        if(valid)await expect(work).resolves.toMatchObject({content:'{"width":680}'});
+        else await expect(work).rejects.toMatchObject({code:'MODEL_INVALID'});
+        expect(receipts.map(row=>row.status)).toEqual(['running',valid?'completed':'failed']);
+        expect(receipts[1]).toMatchObject({startedAt:new Date(epoch).toISOString(),finishedAt:new Date(epoch+615).toISOString(),
+          durationMs:215,reasoningEffort:'max'});
+        expect(elapsed).toBe(10_315+(format==='sse'?1_900:0));
+      } finally { monotonic.mockRestore();wall.mockRestore(); }
+    });
 
   it('пишет валидированную операцию reference только после семантического разбора plain JSON', async () => {
     const base = request();

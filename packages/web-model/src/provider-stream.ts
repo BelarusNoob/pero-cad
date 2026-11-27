@@ -13,6 +13,7 @@ import { publicNotePrefixChars, type PublicModelProgress } from './public-progre
 export async function* eventData(
   body: ReadableStream<Uint8Array>,
   maxEventChars = 4_000_000,
+  transportEnded?: () => void,
 ): AsyncGenerator<string> {
   const reader = body.getReader(),
     decoder = new TextDecoder();
@@ -40,6 +41,7 @@ export async function* eventData(
     while (!eof) {
       const next = await reader.read();
       eof = !!next.done;
+      if (eof) transportEnded?.();
       buffer += decoder.decode(next.value, { stream: !eof });
       let start = 0;
       for (let i = scanned; i < buffer.length; i++) {
@@ -60,6 +62,7 @@ export async function* eventData(
     const last = line('');
     if (last !== undefined) yield last;
   } finally {
+    transportEnded?.();
     if (!eof) await reader.cancel().catch(() => {});
     reader.releaseLock();
   }
@@ -94,6 +97,7 @@ export async function readGoStream(
   onProgress?: () => void,
   checkModel?: (model: unknown) => void,
   onUsage?: (usage: ProviderUsage) => void,
+  transportEnded?: () => void,
 ): Promise<ProviderMessage> {
   const calls = new Map<number, { id: string; name: string; args: string[]; notePrefix: string }>();
   const content: string[] = [];
@@ -119,7 +123,7 @@ export async function readGoStream(
       throw modelError('PROVIDER_ERROR', 'Ответ модели слишком велик для передачи.');
     chunks.push(value);
   }
-  for await (const data of eventData(body, MAX_GO_RESPONSE_CHARS)) {
+  for await (const data of eventData(body, MAX_GO_RESPONSE_CHARS, transportEnded)) {
     if (data.trim() === '[DONE]') {
       done = true;
       break;

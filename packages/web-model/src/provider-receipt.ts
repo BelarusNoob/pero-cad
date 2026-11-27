@@ -112,6 +112,8 @@ export function commandMatchesReceiptSchema(tool: unknown, args: string): boolea
 }
 
 export type ProviderReceiptAttempt = {
+  /** Freeze transport timing before local validation and the final receipt write. */
+  transportEnded(): void;
   complete(validation: ReceiptValidation, details?: { operation?: string; usage?: ProviderUsage }): Promise<void>;
   fail(error: unknown, usage?: ProviderUsage): Promise<void>;
 };
@@ -139,14 +141,21 @@ export async function beginProviderReceipt(providerId: ProviderId, modelId: stri
   }
   await write(receipt);
   const requestStarted = performance.now();
-  function finish(values?: ProviderUsage) {
+  let interval: Pick<ProviderCallReceipt, 'finishedAt' | 'durationMs'> | undefined;
+  function transportEnded() {
+    if (interval) return;
     const durationMs = counter(Math.round(performance.now() - requestStarted));
+    interval = { finishedAt: new Date(Math.max(start, Date.now())).toISOString(),
+      ...(durationMs !== undefined && { durationMs }) };
+  }
+  function finish(values?: ProviderUsage) {
+    transportEnded();
     const usage = values && numericUsage({ promptTokens: values.promptTokens, completionTokens: values.completionTokens,
       reasoningTokens: values.reasoningTokens, cachedTokens: values.cachedTokens });
-    return { finishedAt: new Date(Math.max(start, Date.now())).toISOString(),
-      ...(durationMs !== undefined && { durationMs }), ...(usage && { usage }) };
+    return { ...interval, ...(usage && { usage }) };
   }
   return {
+    transportEnded,
     complete: (validation, details) => write({ ...receipt, ...finish(details?.usage), status: 'completed', validation,
       ...(validation === 'command-validated' && receiptOperation(details?.operation) && { operation: details.operation }) }),
     fail: (error, usage) => {

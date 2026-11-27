@@ -71,8 +71,9 @@ export function providerRequestTooLarge(status: unknown, payload: unknown): bool
   return false;
 }
 
-export async function readProviderRejection(response: Response): Promise<unknown> {
+export async function readProviderRejection(response: Response, transportEnded?: () => void): Promise<unknown> {
   const body = await response.text().catch(() => '');
+  transportEnded?.();
   try {
     return JSON.parse(body);
   } catch {

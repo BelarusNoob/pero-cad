@@ -192,7 +192,10 @@ async function inspectCase(fixture, run, sources, output) {
       });
       if(fixture.stereoProof) capture.stereo=await check(errors,'independent multi-view geometry',async()=>{
         const independent=readJson(await signedFile(sources,fixture.stereoProof,fixture.stereoProofSha256));
-        const legacy=await signedFile(sources,fixture.legacyProjection,independent.legacy.projectionSha256);
+        const body=independent.kind==='two-view-cabinet-body';
+        if(body)assert(fixture.legacyProjection===undefined&&fixture.legacyProjectionSha256===undefined,
+          'The cabinet body proof must not reference a legacy full-assembly projection.');
+        const legacy=body?undefined:await signedFile(sources,fixture.legacyProjection,independent.legacy?.projectionSha256);
         const originals=new Map(independent.views.map(view=>[view.id,sourcesByHash.get(view.source.sha256)]));
         return {...await verifyCabinetStereo({scene,glb,native,fixture:independent,sources:originals,legacy}),
           fixtureSha256:fixture.stereoProofSha256};
