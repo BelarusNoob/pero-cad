@@ -168,3 +168,37 @@ export async function refineFrontalDrawerSeams(rectified:Buffer, rows:NonNullabl
   return {...rows,topRatio:lo/height,bottomRatio:hi/height,bottomConfirmed:true,
     seams:landmarks.slice(1,-1).map(f=> (f-lo)/length),notchDepth:rows.notchDepth*bank*height/length};
 }
+
+/** A lower strip is part of the shell only when the last drawer joint is followed by one thin board edge. */
+export async function readBottomCarcaseRim(bytes:Buffer, plane: readonly (readonly [number,number])[], seam:number,
+  hint:readonly [number,number,number,number], pixelsPerMm:number) {
+  const {data,info}=await sharp(bytes,{limitInputPixels:40_000_000}).rotate().greyscale().raw().toBuffer({resolveWithObject:true});
+  const margin=Math.max(3,pixelsPerMm*7);
+  if(Math.abs(seam-hint[1])>margin||pixelsPerMm<.18)return;
+  const left=Math.max(hint[0],plane[3][0]), right=Math.min(hint[2],plane[2][0]);
+  if(right-left<45)return;
+  const earliest=Math.ceil(seam+Math.max(3,pixelsPerMm*7));
+  const latest=Math.min(info.height-11,Math.floor(seam+pixelsPerMm*37),Math.ceil(hint[3]+margin));
+  const average=(x:number,y:number)=> (data[y*info.width+x-1]+data[y*info.width+x]+data[y*info.width+x+1])/3;
+  const edges=Array.from({length:21},(_,i)=>Math.round(left+(right-left)*(.13+.71*i/20))).flatMap(x=>{
+    if(x<2||x>=info.width-2)return [];
+    const joint=Math.round(seam);
+    const stock=median([2,4,6].map(offset=>average(x,joint+offset)));
+    let edge: { y:number; contrast:number } | undefined;
+    for(let y=earliest;y<=latest;y++){
+      const inside=(average(x,y-2)+average(x,y-3))/2;
+      const contrast=inside-(average(x,y+2)+average(x,y+3))/2;
+      if(Math.abs(contrast)<25||Math.abs(inside-stock)>Math.max(23,Math.abs(contrast)*.20))continue;
+      const contrastContinues=[5,8,10].every(offset=>(inside-average(x,y+offset))*Math.sign(contrast)>=Math.abs(contrast)*.45);
+      if(contrastContinues&&(!edge||Math.abs(contrast)>Math.abs(edge.contrast)))edge={y,contrast};
+    }
+    return edge?[edge]:[];
+  });
+  if(edges.length<16)return;
+  const polarity=Math.sign(median(edges.map(edge=>edge.contrast)));
+  const consistent=edges.filter(edge=>Math.sign(edge.contrast)===polarity).map(edge=>edge.y);
+  if(consistent.length<16)return;
+  const at=median([...consistent]), spread=Math.max(2,pixelsPerMm*7);
+  if(consistent.filter(y=>Math.abs(y-at)<=spread).length<16||at-seam<pixelsPerMm*8||at-seam>pixelsPerMm*32)return;
+  return { outerEdgePx:at,visibleRimMm:(at-seam)/pixelsPerMm };
+}

@@ -314,10 +314,13 @@ export function verifyReceipt(receipt, turnId, model, phase = 'legacy') {
 }
 
 export async function waitForTurn(page, apiProject, turnId, idleMs) {
-  return page.evaluate(({ apiProject, turnId, idleMs, stages }) => new Promise((resolve, reject) => {
-    const stream = new EventSource(apiProject + '/turns/' + turnId + '/activity');
+  // The Go watchdog sees transport data that may not enter the coalesced public stream for up to 15 seconds.
+  const goIdleMs = 300_000, recoveryMs = idleMs >= goIdleMs ? Math.max(0, goIdleMs + 25_000 - idleMs) : 0;
+  return page.evaluate(({ apiProject, turnId, idleMs, recoveryMs, stages }) => new Promise((resolve, reject) => {
+    const apiTurn = apiProject + '/turns/' + turnId;
+    const stream = new EventSource(apiTurn + '/activity');
     let lastSequence = -1, activityEvents = 0, done = false, retries = 0;
-    let timeout, check, settled = false, reading = false;
+    let timeout, check, idleProbe, settled = false, reading = false;
     const observedStages = new Set();
     const controller = new AbortController();
     const start = performance.now();
@@ -328,14 +331,49 @@ export async function waitForTurn(page, apiProject, turnId, idleMs) {
       clearInterval(check);
       stream.close();
       controller.abort();
+      idleProbe?.abort();
       if (failure) reject(new Error(failure));
       else resolve({ status: outcome, activityEvents, stages: [...observedStages], streamedCompletion: done,
         reconnects: retries, elapsedMs: Math.round(performance.now() - start) });
     };
+    const inactive = () => finish(null, 'No new turn activity was received within the configured idle period.');
     const arm = () => {
       clearTimeout(timeout);
-      timeout = setTimeout(() => finish(null, 'No new turn activity was received within the configured idle period.'), idleMs);
+      idleProbe?.abort();
+      const expires = performance.now() + idleMs + recoveryMs;
+      timeout = setTimeout(() => void onIdle(expires), idleMs);
     };
+    async function onIdle(expires) {
+      const remaining = expires - performance.now();
+      if (!recoveryMs || !activityEvents || remaining <= 0) return inactive();
+      const probe = idleProbe = new AbortController();
+      timeout = setTimeout(inactive, Math.min(remaining, 5_000));
+      try {
+        const response = await fetch(apiTurn + '/receipt', {
+          credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: probe.signal,
+        });
+        if (probe.signal.aborted) return;
+        if (response.status === 401 || response.status === 403) return finish(null, 'The browser session expired.');
+        if (!response.ok) return inactive();
+        const receipt = await response.json();
+        if (probe.signal.aborted) return;
+        if (receipt.turnId !== turnId) return inactive();
+        if (['ready', 'clarify', 'failed'].includes(receipt.status)) return void snapshot();
+        const call = Array.isArray(receipt.calls) ? receipt.calls.at(-1) : undefined;
+        const sinceTimeout = Date.now() - Date.parse(call?.finishedAt ?? '');
+        const timedOut = call?.status === 'failed' && call.errorCode === 'PROVIDER_TIMEOUT' && sinceTimeout >= -2_000 && sinceTimeout <= 25_000;
+        if (receipt.status !== 'running' || call?.providerId !== 'opencode-go' || call.modelId !== 'glm-5.3-flash' ||
+            call.reasoningEffort !== 'max' || !(call.status === 'running' || timedOut)) return inactive();
+        // A running receipt may be stale. Give the worker one fixed interval to publish recovery or a result.
+        // Only a new activity snapshot re-arms the original idle timer.
+        clearTimeout(timeout);
+        timeout = setTimeout(inactive, Math.max(0, expires - performance.now()));
+      } catch {
+        if (!probe.signal.aborted) inactive();
+      } finally {
+        if (idleProbe === probe) idleProbe = undefined;
+      }
+    }
     async function snapshot() {
       if (settled || reading) return;
       reading = true;
@@ -373,7 +411,7 @@ export async function waitForTurn(page, apiProject, turnId, idleMs) {
     });
     stream.addEventListener('error', () => { retries++; void snapshot(); });
     void snapshot();
-  }), { apiProject, turnId, idleMs, stages });
+  }), { apiProject, turnId, idleMs, recoveryMs, stages });
 }
 
 async function submit(page, config, projectId, model, text, files, progress, phase) {

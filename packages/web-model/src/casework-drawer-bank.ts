@@ -6,7 +6,7 @@ import { requestedDrawerFrontFit } from './casework-front-fit.js';
 import { requestsCabinetBodyOnly } from './casework-mount-datum.js';
 import { describedCaseworkSurface } from './casework-photo-surfaces.js';
 import { readPhotoCasterPlacement } from './casework-caster-optics.js';
-import { locateDrawerNotchPlanes, observeDrawerNotchRows, refineFrontalDrawerSeams } from './casework-drawer-bank-optics.js';
+import { locateDrawerNotchPlanes, observeDrawerNotchRows, refineFrontalDrawerSeams, readBottomCarcaseRim } from './casework-drawer-bank-optics.js';
 import { constructionDetailContent, localizedConstructionDetails } from './construction-photos.js';
 import { readConstructionInstructions } from './construction-evidence.js';
 import { explicitEnvelope } from './dimensions.js';
@@ -59,7 +59,7 @@ export function shouldReadDrawerBank(result:PhotoDimensionPerception,brief=''):b
   if(total<3||total>12)return false;
   const literal=readConstructionInstructions(brief);
   if(literal.frontCorners?.kind==='front-to-side')return false;
-  if(requestsCabinetBodyOnly(brief))return completeDrawerElevation(faces,brief);
+  if(requestsCabinetBodyOnly(brief))return !!drawerElevation(faces,brief);
   const castors=literal.mounting?.casters===true||result.cabinet.mounting?.casters===true;
   if(drawers.length!==faces.length){
     const y=result.overview.quad.map(point=>point[1]), lower=Math.min(...y)+.68*(Math.max(...y)-Math.min(...y));
@@ -75,20 +75,25 @@ export function shouldReadDrawerBank(result:PhotoDimensionPerception,brief=''):b
 }
 
 type DrawerField = {kind:string;bbox:Box;basis?:string;pull?:unknown};
-function completeDrawerElevation(faces: readonly DrawerField[],brief:string) {
+function drawerElevation(faces: readonly DrawerField[],brief:string): { bottomRim?: Box } | undefined {
   const moving=faces.filter(face=>face.kind==='drawer');
-  if(!moving.length)return false;
+  if(!moving.length)return;
   const [l,t,r,b]=bounds(moving.map(face=>face.bbox));
-  const authoredFascia=/(?:глух\p{L}*\s+(?:фасад|панел)|фальш[- ]?панел|декоративн\p{L}*\s+(?:наклад|полос)|фиксированн\p{L}*\s+полос)/iu;
-  return faces.every(face=>{
-    if(face.kind==='drawer')return true;
-    if(face.kind!=='fixed'||face.pull||authoredFascia.test(brief)||authoredFascia.test(face.basis??''))return false;
+  const authoredFascia=/(?:глух\p{L}*\s+(?:фасад|панел)|фальш[- ]?панел|декоративн\p{L}*\s+(?:наклад|полос)|(?:фиксированн|неподвижн|отдельн)\p{L}*\s+(?:(?:верхн|нижн|боков)\p{L}*\s+)?(?:наклад|полос|планк|фасад|панел)|цокол)/iu;
+  const baseEdge=/(?:кромк|торц|гран)\p{L}*\s+(?:днищ|дна)|нижн\p{L}*\s+(?:кромк|торц|гран|планк|плит|перемычк|обвязк)\p{L}*\s+(?:закрыт\p{L}*\s+)?(?:корпус|каркас)\p{L}*/iu;
+  let bottomRim: Box | undefined;
+  for(const face of faces){
+    if(face.kind==='drawer')continue;
+    if(face.kind!=='fixed'||face.pull||authoredFascia.test(brief)||authoredFascia.test(face.basis??''))return;
     const basis=face.basis??'', textTop=describedCaseworkSurface(basis)==='top'||
       /(?:кромк|торц|гран)\p{L}*\s+(?:верхн\p{L}*\s+)?(?:крышк|плит)\p{L}*/iu.test(basis);
     const [x,y,u,v]=face.bbox;
-    return textTop&&v-y<=(b-t)*.065&&v<=t+(b-t)*.012&&t-y<=(b-t)*.09&&
-      Math.min(u,r)-Math.max(x,l)>=(r-l)*.72;
-  });
+    if(Math.min(u,r)-Math.max(x,l)<(r-l)*.72)return;
+    if(textTop&&v-y<=(b-t)*.065&&v<=t+(b-t)*.012&&t-y<=(b-t)*.09)continue;
+    if(bottomRim||!baseEdge.test(basis)||v-y>(b-t)*.085||Math.abs(y-b)>(b-t)*.018||v-b>(b-t)*.10)return;
+    bottomRim=face.bbox;
+  }
+  return {bottomRim};
 }
 
 function decode(raw:unknown,bodyOnly=false):Reading {
@@ -151,7 +156,8 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
   const [body]=layout.blocks, image=layout.visualImage, target=input.images[image-1], size=sizes[image-1];
   if(layout.blocks.length!==1||!target||!size)return;
   const bodyOnly=requestsCabinetBodyOnly(input.text);
-  if(bodyOnly&&!completeDrawerElevation(body.faces,input.text))return;
+  const elevation=bodyOnly?drawerElevation(body.faces,input.text):undefined;
+  if(bodyOnly&&!elevation)return;
   const [l,t,r,b]=body.bbox,w=r-l,h=b-t;
   const pixel=(box:Box):Box=>box.map((v,i)=>Math.min(i%2?size.height:size.width,Math.max(0,Math.round(v*(i%2?size.height:size.width)/1000)))) as Box;
   const front=body.faces.length?bounds(body.faces.map(face=>face.bbox)):body.bbox;
@@ -173,7 +179,13 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
     if(bodyOnly||recessed>=2&&(body.mounting?.casters||readConstructionInstructions(input.text).mounting?.casters===true))
       return rowsInFrontalCase(bytes,pixel(body.bbox),size,known.width/known.height,writtenCount);
   };
-  if(!checked&&!lower)local=await examineFrontal();
+  if((!checked||elevation?.bottomRim)&&!lower)local=await examineFrontal();
+  if(elevation?.bottomRim){
+    if(!local||known.height===undefined)return;
+    const [,top]=local.plane[0], [,bottom]=local.plane[3];
+    const span=(bottom-top)*(local.rows.bottomRatio-local.rows.topRatio);
+    if(!await readBottomCarcaseRim(bytes,local.plane,local.end,pixel(elevation.bottomRim),span/known.height))return;
+  }
   if(!checked&&!local){
     const crops=await localizedConstructionDetails(input,sizes,regions.map(boundsPx=>({image,boundsPx})));
     if(!crops.length)return;

@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { readObliqueDrawerBank, shouldReadDrawerBank } from '../src/casework-drawer-bank.js';
+import { readBottomCarcaseRim } from '../src/casework-drawer-bank-optics.js';
 import { cabinetBodyLabel, namedCaseworkBottomDatums, readCaseworkMountDatum, requestsCabinetBodyOnly } from '../src/casework-mount-datum.js';
 import { planConstructionReview } from '../src/construction-review.js';
 import { explicitEnvelope } from '../src/dimensions.js';
@@ -81,6 +82,43 @@ describe('Видимые ящики отдельного корпуса', () => 
     expect(shouldReadDrawerBank(first,brief+' Добавь глухую фасадную панель сверху.')).toBe(false);
     first.cabinet!.faces[0].bbox=[160,110,690,180];
     expect(shouldReadDrawerBank(first,brief)).toBe(false);
+  });
+
+  it('отличает кандидат торца днища от отдельно заданной планки или несмежного элемента', () => {
+    const first=observed(), rim=first.cabinet!.faces[0];
+    Object.assign(rim,{basis:'Нижняя планка каркаса под выдвижным фасадом.',bbox:[160,832,690,872]});
+    expect(shouldReadDrawerBank(first,brief)).toBe(true);
+    expect(shouldReadDrawerBank(first,brief+' Нужна отдельная нижняя планка.')).toBe(false);
+    rim.bbox=[160,851,690,880];
+    expect(shouldReadDrawerBank(first,brief)).toBe(false);
+    rim.bbox=[160,832,690,905];
+    expect(shouldReadDrawerBank(first,brief)).toBe(false);
+  });
+
+  it('подтверждает торец по устойчивому выходу на фон и отвергает шов посреди широкой нижней полосы', async () => {
+    const source=(terminal:number, falseSeam=false)=>{
+      const texture=Buffer.alloc(320*260,55);
+      for(let y=44;y<terminal;y++)texture.fill(falseSeam&&y>=183&&y<=187?79:209,y*320+48,y*320+273);
+      return sharp(texture,{raw:{width:320,height:260,channels:1}}).png().toBuffer();
+    };
+    const plane: [number,number][]=[[60,45],[260,45],[260,218],[60,218]], hint=[48,168,272,219] as const;
+    const real=await readBottomCarcaseRim(await source(186),plane,168,hint,1);
+    expect(real?.visibleRimMm).toBeGreaterThanOrEqual(16);
+    expect(real?.visibleRimMm).toBeLessThan(21);
+    expect(await readBottomCarcaseRim(await source(230,true),plane,168,hint,1)).toBeUndefined();
+    expect(await readBottomCarcaseRim(await source(186),plane,145,hint,1)).toBeUndefined();
+  });
+
+  it('не удаляет нижнюю деталь по одному текстовому описанию и не просит модель угадывать её при пустых пикселях', async () => {
+    const photo=await sharp({create:{...size,channels:3,background:'#ddd'}}).png().toBuffer();
+    const shape=layout();
+    Object.assign(shape.blocks[0].faces[0],{basis:'Торец днища.',bbox:[160,832,690,872]});
+    const read=vi.fn<StepContext['call']>();
+    const result=await readObliqueDrawerBank({text:brief,current:null,history:[],images:[{mimeType:'image/png',data:photo.toString('base64')}]},
+      shape,[size],{session:'no-optical-proof',deadline:Infinity,call:read});
+    expect(result).toBeUndefined();
+    expect(read).not.toHaveBeenCalled();
+    expect(shape.blocks[0].faces[0]).toMatchObject({kind:'fixed',basis:'Торец днища.'});
   });
 
   it('при смешанном фасаде продолжает проверять детали с доступной оптикой без заявки на монтаж', () => {

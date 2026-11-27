@@ -1,10 +1,99 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { countFixtureDoors, decodePng, designPrompt, sketchName, wardrobeReferences, wardrobeSketch } from './fixtures.mjs';
 import { inspectB3d, inspectGlb, verifyScene } from './artifacts.mjs';
-import { acceptanceModel, aggregateProviderUsage, collectAcceptanceCases, releaseProbeHeaders, safeReceiptDiagnostics, verifyReceipt } from './browser/driver.mjs';
+import { acceptanceModel, aggregateProviderUsage, collectAcceptanceCases, releaseProbeHeaders, safeReceiptDiagnostics, verifyReceipt, waitForTurn } from './browser/driver.mjs';
 import { buildTimePercentiles, checkBuildTime, checkSuiteTime, measureBuildTime, measureTurnTime,
   provenMaxObservation } from './browser/timing.mjs';
+
+const idleMessage = 'No new turn activity was received within the configured idle period.';
+const goMax = { providerId: 'opencode-go', modelId: 'glm-5.3-flash', reasoningEffort: 'max' };
+
+function quietTurn(t, readReceipt, idleMs = 300_000) {
+  const started = Date.parse('2026-11-27T11:44:58.130Z'), turnId = 'active-turn', path = '/api/web/projects/one';
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: started });
+  let status = 'pending', closed = false, receiptReads = 0;
+  const listeners = new Map();
+  const eventSource = { addEventListener: (type, listener) => listeners.set(type, listener), close: () => { closed = true; } };
+  const response = data => ({ status: 200, ok: true, json: async () => data });
+  const page = { evaluate: (callback, args) => runInNewContext(`(${callback})(args)`, {
+    args, Date, setTimeout, clearTimeout, setInterval, clearInterval, performance: { now: () => Date.now() - started }, AbortController,
+    EventSource: class { constructor(address) { assert.equal(address, path + '/turns/' + turnId + '/activity'); return eventSource; } },
+    fetch: async (address, options) => {
+      if (address === path) return response({ project: { status, messages: [{ id: turnId, role: 'user' }] } });
+      assert.equal(address, path + '/turns/' + turnId + '/receipt');
+      receiptReads++;
+      return response(await readReceipt({ turnId, signal: options.signal }));
+    },
+  }) };
+  const outcome = waitForTurn(page, path, turnId, idleMs).catch(error => ({ error: error.message }));
+  const event = (type, data) => listeners.get(type)?.({ data: JSON.stringify({ turnId, ...data }) });
+  const activity = sequence => event('activity', { sequence, steps: [{ stage: 'review' }] });
+  const advance = async duration => { t.mock.timers.tick(duration); await new Promise(setImmediate); };
+  return { outcome, advance, activity, event, get closed() { return closed; }, get receiptReads() { return receiptReads; },
+    complete: final => { status = final; event('done'); } };
+}
+
+for (const state of ['running', 'just-timed-out']) {
+  test(`lets a max stream publish its timeout recovery and keeps the real terminal status (${state})`, async t => {
+    const browser = quietTurn(t, ({ turnId }) => ({ turnId, status: 'running', calls: [{ ...goMax,
+      ...(state === 'running' ? { status: 'running' } : { status: 'failed', errorCode: 'PROVIDER_TIMEOUT',
+        finishedAt: '2026-11-27T11:49:58.837Z' }),
+    }] }));
+    browser.activity(29);
+    await browser.advance(300_000);
+    assert.equal(browser.receiptReads, 1);
+    assert.equal(browser.closed, false);
+    await browser.advance(711);
+    browser.activity(31);
+    await browser.advance(60_000);
+    assert.equal(browser.closed, false);
+    browser.complete('error');
+    const finished = await browser.outcome;
+    assert.equal(finished.status, 'error');
+    assert.equal(finished.activityEvents, 2);
+    assert.equal(browser.receiptReads, 1);
+  });
+}
+
+test('stale running receipts and repeated SSE snapshots cannot keep an abandoned turn alive', async t => {
+  const browser = quietTurn(t, ({ turnId }) => ({ turnId, status: 'running', calls: [{ ...goMax, status: 'running' }] }));
+  browser.activity(29);
+  await browser.advance(300_000);
+  browser.activity(29);
+  browser.event('error');
+  await browser.advance(24_999);
+  assert.equal(browser.closed, false);
+  await browser.advance(1);
+  assert.deepEqual(await browser.outcome, { error: idleMessage });
+  assert.equal(browser.receiptReads, 1);
+});
+
+test('a parked turn or an intentionally shorter idle setting gets no recovery window', async t => {
+  const browser = quietTurn(t, ({ turnId }) => ({ turnId, status: 'queued', calls: [{ ...goMax, status: 'running' }] }));
+  browser.activity(29);
+  await browser.advance(300_000);
+  assert.deepEqual(await browser.outcome, { error: idleMessage });
+  assert.equal(browser.receiptReads, 1);
+  t.mock.timers.reset();
+  const short = quietTurn(t, () => { throw Error('No probe for a short timer.'); }, 60_000);
+  short.activity(29);
+  await short.advance(60_000);
+  assert.deepEqual(await short.outcome, { error: idleMessage });
+  assert.equal(short.receiptReads, 0);
+});
+
+test('a blocked receipt cannot defer the inactivity failure', async t => {
+  const browser = quietTurn(t, ({ signal }) => new Promise((_, reject) =>
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true })));
+  browser.activity(29);
+  await browser.advance(300_000);
+  assert.equal(browser.closed, false);
+  await browser.advance(5_000);
+  assert.deepEqual(await browser.outcome, { error: idleMessage });
+  assert.equal(browser.receiptReads, 1);
+});
 
 test('the input sketches differ in the leaf count and carry no textual answer', () => {
   const a = wardrobeSketch(2), b = wardrobeSketch(3);
