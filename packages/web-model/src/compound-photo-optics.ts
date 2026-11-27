@@ -958,8 +958,15 @@ function ignoreHiddenSupportProfiles(source: CompoundPhotoPerception, brief: str
       (other.finish.kind === 'wood' || other.finish.kind === 'board' || other.finish.kind === 'paint'));
     const plane = host && byFace(host, 'top');
     if (!host || !plane || plane.hidden?.length || !contacts.some(link => link.upperId === host.id && grounds.has(link.lowerId))) return [];
-    // The opaque plate covers this entire purported visible profile. It supplies no independent support geometry.
-    return node.profile.polygon.every(point => inLoop(point, plane.quad)) ? [node.id] : [];
+    // The opaque plate covers this purported profile. A re-read with a witnessed brace can also identify the same member twice.
+    const hidden = node.profile.polygon.every(point => inLoop(point, plane.quad));
+    const tracedBrace = /подкос|раскос|brace|strut/iu.test(node.name) && nodes.some(screen =>
+      screen.braces?.some(brace => brace.worktopId === host.id && grounds.has(brace.supportId))) &&
+      node.profile.polygon.every(([x,y]) => {
+        const [a,b] = plane.quad;
+        return x >= Math.min(a[0],b[0]) && x <= Math.max(a[0],b[0]) && y < a[1] + (b[1]-a[1]) * (x-a[0]) / (b[0]-a[0]);
+      });
+    return hidden || tracedBrace ? [node.id] : [];
   }));
   if (!covered.size) return source;
   return { ...source, assembly: { ...source.assembly, nodes: nodes.filter(node => !covered.has(node.id)),

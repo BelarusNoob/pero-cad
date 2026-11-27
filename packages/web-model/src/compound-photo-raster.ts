@@ -429,7 +429,8 @@ async function groundSupportSilhouette(observation: CompoundPhotoPerception, ras
     let marked = ground.points!.map(asRaster);
     const lowest = marked.reduce((a,b)=>a[1]>b[1]?a:b);
     const verified = readSupportFoot(raster, lowest, lowest[1] - edge(lowest[0]), Math.abs(q[0][0]-q[1][0]));
-    if (verified && verified[1] - lowest[1] > 14) {
+    const displaced = verified && verified[1] - lowest[1] > 14;
+    if (displaced) {
       const dx = verified[0] - lowest[0], dy = verified[1] - lowest[1];
       marked = marked.map(([x,y]): Point => [x + dx, y + dy]);
     }
@@ -495,7 +496,8 @@ async function groundSupportSilhouette(observation: CompoundPhotoPerception, ras
       if (xSeparated) return dx < height * .16 && dy < height * .28;
       return dx < height * .36 && dy < Math.max(16, height * .079) || dx < height * .19 && dy < height * .295;
     };
-    const minimumMarks = Math.min(feet.length, Math.max(2, feet.length - 1));
+    const distinctMarks = Math.min(feet.length, Math.max(2, feet.length - 1));
+    const minimumMarks = displaced ? 1 : distinctMarks;
     let chosen: Point[] | undefined, area = 0;
     try {
       cv.findContours(source, contours, hierarchy, cv.RETR_EXTERNAL, cv.CHAIN_APPROX_SIMPLE);
@@ -525,7 +527,7 @@ async function groundSupportSilhouette(observation: CompoundPhotoPerception, ras
       if (winner) traced.push(winner);
     }
     if (traced.length < minimumMarks) continue;
-    if (traced.length === 1 && feet.length === 1 && marked.length > 1) {
+    if (traced.length === 1 && (feet.length === 1 || displaced) && marked.length > 1) {
       const duplicate = traced[0], contour = chosen;
       const otherToe = contour.filter((point,i) => {
         const before = contour[(i+contour.length-1)%contour.length], after=contour[(i+1)%contour.length];
@@ -534,6 +536,7 @@ async function groundSupportSilhouette(observation: CompoundPhotoPerception, ras
       }).sort((a,b)=>b[1]-a[1])[0];
       if (otherToe) traced.push(otherToe);
     }
+    if (traced.length < distinctMarks) continue;
     profile.polygon = chosen.map(native);
     ground.points = traced.map(native);
     const cap = chosen.filter(p => Math.abs(p[1] - edge(p[0])) < 8);
@@ -588,7 +591,7 @@ function observeContinuousStockFlank(raster: Raster, exterior: number, top: numb
   const luma = (x: number, y: number) => lumaAt(raster, x, y) ?? NaN;
   const search = Math.min(raster.width * .091, width * .125);
   const y0 = Math.max(7, Math.round(top - width * .14));
-  const y1 = Math.min(raster.height - 8, Math.round(bottom + width * .49));
+  const y1 = Math.min(raster.height - 8, Math.round(bottom + width * .62));
   const minimum = Math.max(50, width * .175, (bottom - top) * 1.24);
   let best: ContinuousFlank | undefined;
   for (let x = Math.max(8, Math.round(exterior - search)); x <= Math.min(raster.width - 9, exterior + search); x++) {
