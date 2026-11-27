@@ -7,6 +7,7 @@ import { verifyCaseworkConstruction } from './casework-construction-check.js';
 import { buildProfiledCabinet, profiledDrawerStock, profiledRunnerCount, scheduledWallHangers } from './casework-profile-construction.js';
 import { applyCaseworkFacadeProfile } from './casework-profile-overlay.js';
 import { photographedCornerBands } from './fast-appearance-corners.js';
+import { visibleSlatMountAssumption } from './fast-appearance-slats.js';
 import { locateRearGripRows } from './drawer-photo-datums.js';
 import { authoredFacadeFinishes } from './fast-appearance-materials.js';
 import { specifiedUpperTreatment } from './fast-appearance-topology.js';
@@ -1325,6 +1326,7 @@ function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, 
     const body = bodyFor(accessory), visual = asShape(accessory.bbox, body);
     const { shape: observed, steps } = accessory.kind === 'slats' && accessory.widthMm === undefined && accessory.heightMm === undefined ?
       slatFootprint(body, visual) : { shape: visual };
+    if(steps&&accessory.basis===visibleSlatMountAssumption)assumptions.add(visibleSlatMountAssumption);
     const shape = { ...observed, right: accessory.widthMm === undefined ? observed.right : observed.left + accessory.widthMm,
       top: accessory.heightMm === undefined ? observed.top : observed.bottom + accessory.heightMm };
     const thickness = accessory.thicknessMm ?? material(materialId).thickness;

@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { expect, it } from 'vitest';
 import { refineFacadeLayout } from '../src/fast-appearance.js';
+import { visibleSlatMountAssumption } from '../src/fast-appearance-slats.js';
 import type { DimensionedView, DrawingShell } from '../src/fast-drawing.js';
 import type { FastPerception } from '../src/fast-perception.js';
 import type { SourceNote } from '../src/reference-context.js';
@@ -31,7 +32,7 @@ function observed():FastPerception {
     ]},{id:'case-b',kind:'cabinet',bbox:normalized([485,42,708,482]),faces:[{kind:'door',bbox:normalized([485,42,708,482])}]}]};
 }
 
-async function raster(withSlats:boolean,withPlate=true) {
+async function raster(withSlats:boolean,withPlate=true,slatEnds:[number,number]=[383,333],separate=false) {
   const rgb=Buffer.alloc(w*h*3,228);
   const paint=(box:Box,color:(x:number,y:number)=>number)=>{
     for(let y=box[1];y<box[3];y++)for(let x=box[0];x<box[2];x++){
@@ -40,7 +41,8 @@ async function raster(withSlats:boolean,withPlate=true) {
   };
   paint([42,42,342,482],()=>169); paint([485,42,708,482],()=>168);
   const vertical=(x:number)=>withSlats?(x-126)%9<4?102:182:149;
-  paint([126,42,243,383],vertical); paint([243,42,342,333],vertical);
+  paint([126,42,243,slatEnds[0]],vertical); paint([243,42,342,slatEnds[1]],vertical);
+  if(separate)paint([365,42,458,456],vertical);
   paint([131,82,337,90],()=>218);
   if(withPlate)paint([243,123,318,285],(_,y)=>202-Math.round((y-123)*.10));
   paint([146,190,224,202],()=>62);
@@ -75,4 +77,42 @@ it('требует видимой периодики и связи проёмо�
 it('сохраняет видимую стенку и крепление, оставляя ненаблюдаемое зеркало для сверки', async()=>{
   const result=await refineFacadeLayout(observed(),await raster(true,false),views,notes);
   expect(result.accessories.map(part=>part.kind).sort()).toEqual(['hooks','shelf','slats']);
+});
+
+function markedWall(box:Box=[126,42,342,456]) {
+  const design=observed();
+  design.accessories.push({id:'long-mark',parentId:'case-a',kind:'slats',bbox:normalized(box)},
+    {id:'existing-mirror',parentId:'case-a',kind:'mirror',bbox:normalized([243,123,318,285])},
+    {id:'existing-hooks',parentId:'case-a',kind:'hooks',count:4,bbox:normalized([146,185,224,202])},
+    {id:'existing-shelf',parentId:'case-a',kind:'shelf',bbox:normalized([131,82,337,90]),widthMm:760,depthMm:220,thicknessMm:31});
+  return design;
+}
+
+it('перерегистрирует завышенную отметку реек по двум видимым окончаниям и подписанным верхам тумб', async()=>{
+  const initial=markedWall();
+  const picture=await raster(true,true,[372,319]);
+  const result=await refineFacadeLayout(initial,picture,views,notes);
+  const control=await refineFacadeLayout(markedWall([126,42,342,372]),picture,views,notes);
+  const wall=result.accessories.find(part=>part.id==='long-mark')!;
+  expect(wall.basis).toBe(visibleSlatMountAssumption);
+  expect(photoBox(wall.bbox)[3]).toBe(383);
+  expect(wall.bbox).toEqual(control.accessories.find(part=>part.id==='long-mark')!.bbox);
+  expect(initial.accessories[0].bbox).toEqual(normalized([126,42,342,456]));
+  expect(result.accessories.find(part=>part.id==='existing-shelf')).toMatchObject({widthMm:760,depthMm:220,thicknessMm:31});
+});
+
+it.each(['continuous','open','open-cell','separate','written','height'] as const)
+('сохраняет видимое продолжение или подписанный габарит %s',async kind=>{
+  const initial=kind==='separate'?markedWall([365,42,458,456]):markedWall();
+  if(kind==='height')initial.accessories[0].heightMm=1450;
+  if(kind==='open')initial.blocks[0].faces[1].kind='open';
+  if(kind==='open-cell')initial.blocks[0].faces.push({kind:'open',bbox:normalized([139,410,169,444])});
+  const result=await refineFacadeLayout(initial,await raster(true,true,kind==='continuous'?[456,456]:[372,319],kind==='separate'),views,notes,
+    kind==='written'?'Реечная панель продолжается до пола за тумбами.':'');
+  const wall=result.accessories.find(part=>part.id==='long-mark')!;
+  expect(wall.bbox[3]).toBe(initial.accessories[0].bbox[3]);
+  expect(wall.basis).toBeUndefined();
+  if(kind==='open'||kind==='open-cell')expect(result.blocks[0].faces.some(face=>face.kind==='open')).toBe(true);
+  if(kind==='height')expect(wall.heightMm).toBe(1450);
+  expect(result.accessories.find(part=>part.id==='existing-shelf')).toMatchObject({widthMm:760,depthMm:220,thicknessMm:31});
 });

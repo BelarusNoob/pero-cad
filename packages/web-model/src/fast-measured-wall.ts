@@ -1,4 +1,4 @@
-import { measureSlatAppearance } from './fast-appearance-slats.js';
+import { measureSlatAppearance, visibleSlatBoundary, visibleSlatMountAssumption } from './fast-appearance-slats.js';
 import type { DimensionedView, DrawingShell } from './fast-drawing.js';
 import type { FastPerception } from './fast-perception.js';
 import type { SourceNote } from './reference-context.js';
@@ -9,6 +9,8 @@ type Pixels = { data: Buffer; width: number; height: number };
 type Block = FastPerception['blocks'][number];
 type Accessory = FastPerception['accessories'][number];
 type View = DimensionedView & { image?: number };
+type ShellEdge = { left: number; right: number; roof: number };
+type WallSite = { base: Box; open: Box; scale: number; perspective: number; shells: ShellEdge[] };
 type Seam = (axis: 0 | 1, lo: number, hi: number, from: number, to: number, min: number, expected?: number) => number | undefined;
 
 const width = (box: Box) => box[2] - box[0];
@@ -28,7 +30,7 @@ function normalized(box: Box, raster: Pixels): Box {
   return box.map((value, axis) => Math.max(0, Math.min(1000, Math.round(value * 1000 / (axis % 2 ? raster.height : raster.width))))) as Box;
 }
 
-function measuredOpenRuns(view: DimensionedView, frame: Box) {
+function measuredOpenRuns(view: DimensionedView, frame: Box): WallSite[] {
   const scale = view.widthMm / width(frame), vertical = view.heightMm / height(frame);
   if (!(scale > 0 && vertical > 0 && Math.abs(Math.log(scale / vertical)) < .20)) return [];
   const sx = (value: number) => Math.round(frame[0] + value / scale);
@@ -47,7 +49,9 @@ function measuredOpenRuns(view: DimensionedView, frame: Box) {
     const left = sx(run[0].leftMm), right = sx(run.at(-1)!.rightMm), top = frame[1];
     const base: Box = [left, top, right, sy(Math.min(...run.map(shell=>shell.topMm)))];
     const open: Box = [left, top, right, sy(Math.max(...run.map(shell=>shell.topMm)))];
-    return {base,open,scale};
+    const shells=run.map(shell=>({left:sx(shell.leftMm),right:sx(shell.rightMm),roof:sy(shell.topMm)}));
+    const perspective=Math.max(4,Math.min(height(frame)*.10,(view.depthMm??0)/vertical*.45));
+    return {base,open,scale,perspective,shells};
   });
 }
 
@@ -155,6 +159,38 @@ function findExistingWall(layout: FastPerception, owner: Block, open: Box, raste
     span(pixels(part.bbox,raster),open)>.80*width(open));
 }
 
+function extendsBehindLowModules(part:Accessory,site:WallSite,raster:Pixels,written:readonly string[]) {
+  const box=pixels(part.bbox,raster);
+  if(part.widthMm!==undefined||part.heightMm!==undefined||part.projection==='projecting'||box[3]<=site.base[3]||
+      span(box,site.open)<Math.max(width(box),width(site.open))*.86||
+      Math.abs(box[0]-site.open[0])>width(site.open)*.09||Math.abs(box[2]-site.open[2])>width(site.open)*.09)return false;
+  return !written.some(clause=>/(?:реечн\p{L}*\s+панел|рейк|ламел|slats)[^.!?;\n]{0,80}(?:до\s+(?:самого\s+)?пола|от\s+пола|за\s+(?:закрыт\p{L}*\s+)?(?:фасад|тумб|корпус))/iu.test(clause));
+}
+
+function registerSlatsAboveClosures(part:Accessory,owner:Block,site:WallSite,raster:Pixels,pitch:number) {
+  const box=pixels(part.bbox,raster), edges: { roof: number; visible: number }[]=[];
+  const faces=owner.faces.map(face=>({kind:face.kind,box:pixels(face.bbox,raster)}));
+  for(const {left,right,roof} of site.shells){
+    const lane:Box=[left,roof,right,box[3]];
+    const inset=pitch*.5, interior:Box=[left+inset,roof+inset,right-inset,box[3]];
+    if(faces.some(face=>face.kind==='open'&&overlaps(face.box,interior)>0)||
+      !faces.some(face=>face.kind!=='open'&&span(face.box,lane)>width(lane)*.68&&face.box[3]>roof&&
+        Math.abs(face.box[1]-roof)<=site.perspective))return;
+    const visible=visibleSlatBoundary(raster,[Math.max(left,box[0]),Math.min(right,box[2])],
+      [roof-site.perspective,roof+site.perspective],pitch,'above');
+    if(visible===undefined)return;
+    edges.push({roof,visible});
+  }
+  if(edges.some((edge,i)=>edges.slice(0,i).some(other=>Math.abs(edge.roof-other.roof)>pitch&&
+      (edge.roof-other.roof)*(edge.visible-other.visible)<=0)))return;
+  const top=visibleSlatBoundary(raster,[box[0],box[2]],
+    [box[1]-site.perspective*.7,box[1]+site.perspective*.7],pitch,'below');
+  const bottom=Math.max(...edges.map(edge=>edge.visible));
+  if(top===undefined||top>=Math.min(...edges.map(edge=>edge.visible))||bottom>=box[3])return;
+  part.bbox=normalized([box[0],top,box[2],bottom],raster);
+  part.basis=visibleSlatMountAssumption;
+}
+
 /** Recover only scheduled parts that have one measured supporting bay and positive photographic evidence. */
 export function recoverMeasuredWallParts(layout: FastPerception, views: readonly View[], raster: Pixels,
   notes: readonly SourceNote[], brief: string, seam: Seam) {
@@ -166,7 +202,7 @@ export function recoverMeasuredWallParts(layout: FastPerception, views: readonly
   const order=specifiedStorageInventory(brief,cards);
   const signedMirror=order.wallMirrors===1 && !layout.accessories.some(item=>item.kind==='mirror');
   const signedHooks=layout.accessories.some(item=>item.kind==='hooks')?undefined:order.hooks;
-  if(layout.accessories.some(item=>item.kind==='slats')&&!signedMirror&&!signedHooks)return;
+  const hasWall=layout.accessories.some(item=>item.kind==='slats');
   const blocks=[...layout.blocks].sort((a,b)=>a.bbox[0]-b.bbox[0]);
   const byDimensions=blocks.map(block=>views.filter(view=>view.widthMm===block.dimensions?.widthMm&&
     view.heightMm===block.dimensions.heightMm));
@@ -176,15 +212,18 @@ export function recoverMeasuredWallParts(layout: FastPerception, views: readonly
   const candidates=blocks.flatMap((block,i)=>measuredOpenRuns(measured[i],pixels(block.bbox,raster)).flatMap(site=>{
     const marked=findExistingWall(layout,block,site.open,raster);
     if(marked.length>1) return [];
+    const adjust=marked[0]&&extendsBehindLowModules(marked[0],site,raster,written);
+    if(hasWall&&!signedMirror&&!signedHooks&&!adjust)return [];
     const known=layout.accessories.filter(item=>item.parentId===block.id||item.parentId===marked[0]?.id);
     const masks=known.filter(item=>['shelf','mirror','hooks'].includes(item.kind)).map(item=>pixels(item.bbox,raster));
     const upper:Box=[site.open[0],site.open[1],site.open[2],Math.round(site.open[1]+height(site.open)*.34)];
     const reading=measureSlatAppearance(raster,site.open,masks,site.scale)??measureSlatAppearance(raster,upper,masks,site.scale);
     if (!reading) return [];
-    return [{...site,block,existing:marked[0],reading}];
+    return [{site,block,existing:marked[0],reading,adjust}];
   }));
   if(candidates.length!==1)return;
-  const {block,base,open,existing,reading}=candidates[0];
+  const {block,site,existing,reading,adjust}=candidates[0], {base,open}=site;
+  if(existing&&adjust)registerSlatsAboveClosures(existing,block,site,raster,reading.pitchPx);
   const ids=new Set([...layout.blocks,...layout.accessories].map(item=>item.id));
   function add(kind:Accessory['kind'], parentId:string, box:Box, extra:Partial<Accessory>={}) {
     const stem='measured-wall-'+kind;

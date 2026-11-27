@@ -18,6 +18,7 @@ type Chroma = [number, number];
 type FinishEvidence = { bodyCards: Set<number>; declared: boolean; material?: string };
 
 const round = (value: number) => Math.round(value * 10) / 10;
+export const visibleSlatMountAssumption = 'Длина реек принята по видимой облицовке и верхам закрытых тумб на чертеже. Продолжение за фасадами не задано.';
 const slatLabel = /(?:\bslats?\b|реечн\p{L}*\s+панел\p{L}*|(?<!\p{L})(?:реек|рейк\p{L}*|ламел\p{L}*))/iu;
 const shelfLabel = /(?<!\p{L})пол(?:к\p{L}*|ок)(?!\p{L})/iu;
 const wallShelfLabel = /(?:настенн|навесн)\p{L}*\s+пол(?:к\p{L}*|ок)(?!\p{L})/iu;
@@ -251,6 +252,30 @@ export function measureSlatAppearance(raster: Raster, area: Box, occluders: Box[
   if (width < 1.5 || pitch - width < 1.5) return;
   return { slatPitchMm: round(pitch * mmPerPixel), slatWidthMm: round(width * mmPerPixel),
     pitchPx: pitch, widthPx: width, bands: folded.length, minimumCount:Math.max(...folded.map(strip=>strip.cycles)) };
+}
+
+/** Locate a sustained transition of the already measured rib pattern within one visible span. */
+export function visibleSlatBoundary(raster: Raster, x: Span, search: Span, pitch: number, slats: 'above' | 'below') {
+  const width=x[1]-x[0], left=Math.ceil(x[0]+width*.10), right=Math.floor(x[1]-width*.10);
+  const length=Math.max(6,Math.ceil(pitch*1.25));
+  if(left<0||right>raster.width||right-left<pitch*7||!(pitch>=4)||raster.data.length!==raster.width*raster.height*3)return;
+  const first=Math.max(1,Math.ceil(search[0])-length), last=Math.min(raster.height-2,Math.floor(search[1])+length);
+  const presence = Array.from({length:Math.max(0,last-first+1)},(_,i)=>{
+    const y=first+i, profile=stripProfile(raster,left,right,y,1);
+    if(percentile(profile,.9)-percentile(profile,.1)<16)return false;
+    const lag=Math.round(pitch), confidence=Math.max(...[lag-1,lag,lag+1].map(step=>correlation(profile,step)));
+    return confidence>=.60&&!!foldedFace({x:left,y,profile,pitch,correlation:confidence},pitch);
+  });
+  const boundaries:number[]=[];
+  for(let i=length;i+length<=presence.length;i++){
+    const y=first+i;
+    if(y<search[0]||y>search[1])continue;
+    if(presence[i-1]===presence[i])continue;
+    const before=presence.slice(i-length,i).filter(Boolean).length, after=presence.slice(i,i+length).filter(Boolean).length;
+    const [seen,blank]=slats==='above'?[before,after]:[after,before];
+    if(seen>=length*.80&&blank<=length*.15)boundaries.push(y);
+  }
+  return boundaries.length===1?boundaries[0]:undefined;
 }
 
 function stockChroma(id: string | undefined) {
