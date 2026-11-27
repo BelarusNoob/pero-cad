@@ -9,6 +9,7 @@ import { buildProfiledCabinet, profiledDrawerStock, profiledRunnerCount, schedul
 import { applyCaseworkFacadeProfile } from './casework-profile-overlay.js';
 import { photographedCornerBands } from './fast-appearance-corners.js';
 import { visibleSlatMountAssumption } from './fast-appearance-slats.js';
+import { documentsIndependentShelves } from './fast-measured-wall.js';
 import { locateRearGripRows } from './drawer-photo-datums.js';
 import { authoredFacadeFinishes } from './fast-appearance-materials.js';
 import { specifiedUpperTreatment } from './fast-appearance-topology.js';
@@ -26,7 +27,7 @@ import { verifyPocketSections } from './fast-casework-niche-pocket.js';
 import { reconcilePhotoCaseworkLayout, underSeatDrawerAssumptions } from './fast-casework-observation.js';
 import { resolvePhotographicVerticalRows } from './fast-casework-repeat.js';
 import { fastPerceptionSchema, type FastPerception } from './fast-perception.js';
-import { caseworkEnvelopeOutlier, closedCaseworkBounds, verifyCompiledFastCasework, type CheckGroup, type FastCaseworkCheck, type FastStockProof,
+import { caseworkEnvelopeOutlier, closedCaseworkBounds, measuredBoardConflict, verifyCompiledFastCasework, type CheckGroup, type FastCaseworkCheck, type FastStockProof,
   type WallShelfCheck } from './fast-casework-verify.js';
 import { cutFastWallPanels, type WallStep } from './fast-casework-wall.js';
 import type { SourceNote } from './reference-context.js';
@@ -34,8 +35,9 @@ import { verifiedReferenceCounts } from './reference-intent.js';
 import { compileScene } from './scene.js';
 import { verifySharedSides } from './shared-sides.js';
 import { freePanelSchema, material, materialOptions, modelError, webSpecSchema, type Scene, type Vec3, type WebSpec } from './spec.js';
-import { acceptsSeparateFrontSeam, buildStorageComposition, storageCompositionSchema, storageConstructionLimits } from './storage-composition.js';
+import { acceptsSeparateFrontSeam, buildStorageComposition, storageCompositionSchema, storageConstructionLimits, storageWallShelfId } from './storage-composition.js';
 import { storageWidthBudget } from './storage-dimensions.js';
+import { readMeasuredShelfSpecification } from './measured-shelf-specification.js';
 import { applyStorageEnvelopes } from './storage-envelope.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 import { applyStorageOrder, recordStorageHardware, storageOrder } from './storage-order.js';
@@ -1393,12 +1395,49 @@ function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, 
       a.wall.width * a.wall.height - b.wall.width * b.wall.height)[0];
   }
   const shelves = layout.accessories.filter(item => item.kind === 'shelf');
-  const signed = shelves.length === 1 ? signedWallShelf(brief, notes) : undefined;
-  let shelfCheck: WallShelfCheck | undefined;
+  const verifiedCards=notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal);
+  const shelfRequirements=[brief,...verifiedCards.flatMap(note=>[...note.requirements,...note.layout])];
+  const documentation=readMeasuredShelfSpecification(shelfRequirements);
+  if(documentation?.count!==undefined&&documentation.count!==shelves.length)
+    throw measuredBoardConflict('В задании указано отдельных настенных полок — '+documentation.count+
+      '. Удалось привязать к сборке '+shelves.length+'. Уточните расположение полок на общем виде.');
+  const authorizedExtras=documentsIndependentShelves(shelfRequirements.join('\n'));
+  const legacyShelf=shelves.length===1?signedWallShelf(brief,notes):undefined;
+  const documentedSizes=documentation?.sizesMm?.map(([width,depth,thickness])=>({width,depth,thickness}))??(legacyShelf?[legacyShelf]:[]);
+  const signedByPart=new Map<string,(typeof documentedSizes)[number]>();
+  if(shelves.length===1&&documentedSizes.length===1)signedByPart.set(shelves[0].id,documentedSizes[0]);
+  const pendingSizes=signedByPart.size?[]:documentedSizes.filter(size=>{
+    const {width,depth,thickness}=size;
+    const measured=shelves.filter(part=>part.widthMm===width&&part.depthMm===depth&&part.thicknessMm===thickness);
+    for(const part of measured)signedByPart.set(part.id,size);
+    return !measured.length;
+  });
+  while(pendingSizes.length){
+    const available=shelves.filter(part=>!signedByPart.has(part.id));
+    const options = pendingSizes.map(size=>available.filter(part=>{
+      const body=bodyFor(part);
+      if(!body.view||(part.widthMm!==undefined&&part.widthMm!==size.width)||(part.depthMm!==undefined&&part.depthMm!==size.depth)||
+        (part.thicknessMm!==undefined&&part.thicknessMm!==size.thickness))return false;
+      const span=asShape(part.bbox,body);
+      return close(span.right-span.left,size.width,size.width*.13);
+    }));
+    const unique=options.findIndex(parts=>parts.length===1&&options.filter(other=>other.length===1&&other[0]===parts[0]).length===1);
+    if(unique<0){
+      const {width,depth,thickness}=pendingSizes[0];
+      throw measuredBoardConflict('Настенная полка '+[width,depth,thickness].join(' × ')+
+        ' мм указана в задании. Уточните её положение и опору на общем виде.');
+    }
+    signedByPart.set(options[unique][0].id,pendingSizes[unique]);
+    pendingSizes.splice(unique,1);
+  }
+  const shelfChecks: WallShelfCheck[]=[];
   const rows = layout.accessories.filter(item => item.kind === 'hooks');
   for (const addon of layout.accessories) {
     if (addon.kind === 'panel' || addon.kind === 'slats') continue;
     const body = bodyFor(addon), shape = asShape(addon.bbox, body);
+    const signed = signedByPart.get(addon.id);
+    if(addon.kind==='shelf'&&addon.shelfEvidence==='uncertain'&&!signed&&!authorizedExtras)
+      throw measuredBoardConflict(body.name+' — кроме полки по заданию видна ещё одна горизонтальная линия. Покажите её торец и просвет или подтвердите отдельную полку.');
     const w = signed && addon.kind === 'shelf' ? signed.width : addon.widthMm ?? round(shape.right - shape.left);
     const h = addon.heightMm ?? round(shape.top - shape.bottom);
     const finish = /^(?:полк|вешалк|настенное зеркало)/iu.test(addon.finish ?? '') && !/egger|шпон|мдф|лдсп|акрил/iu.test(addon.finish ?? '')
@@ -1423,9 +1462,8 @@ function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, 
     }
     if (addon.kind === 'shelf') {
       const depth = signed?.depth ?? addon.depthMm ?? 220;
-      if (shelves.length === 1 && (signed || addon.widthMm || addon.depthMm || addon.thicknessMm))
-        shelfCheck = { yaw: body.yaw, width: signed?.width ?? addon.widthMm, depth: signed?.depth ?? addon.depthMm,
-          thickness: signed?.thickness ?? addon.thicknessMm };
+      shelfChecks.push({partId:(mount?storageWallShelfId(mount.wall.id,addon.id):addon.id)+'/panel',ownerId:body.id,
+        yaw:body.yaw,width:signed?.width??addon.widthMm,depth:signed?.depth??addon.depthMm,thickness:signed?.thickness??addon.thicknessMm});
       if (!signed && addon.depthMm === undefined) assumptions.add('Глубина настенной полки без подписанного размера принята для эскиза.');
       if (mount) (mount.wall.shelves ??= []).push({ id: addon.id, name: 'Настенная полка', x, y, width: w, depth, thickness: t, materialId: mat });
       else {
@@ -1452,7 +1490,7 @@ function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, 
   }
   const mounts = [...new Set(walls.values())];
   for (const mount of mounts) countPart(mount.body.id, mount.wall.id + '-panel-assembly', mount.separate);
-  return { wallPanels: mounts.map(entry => entry.wall), loose, shelfCheck,
+  return { wallPanels: mounts.map(entry => entry.wall), loose, shelfChecks,
     cuts: mounts.flatMap(({ wall, steps, body }) => steps ? [{ id: wall.id, steps, yaw: body.yaw, y: body.y }] : []), attached, separate };
 }
 
@@ -1656,7 +1694,7 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
   }
   const name = (input.name ?? (bodies.length === 1 ? bodies[0].name : 'Мебельная композиция')).slice(0, 140);
   const unresolved = [...new Set(bodies.flatMap(body => (body.view?.unresolved ?? []).map(issue => body.name + ' — ' + issue)))];
-  function finalize(spec: WebSpec, scene: Scene, text: string, targets: CheckGroup[], shelfCheck?: WallShelfCheck,
+  function finalize(spec: WebSpec, scene: Scene, text: string, targets: CheckGroup[], shelfChecks?: readonly WallShelfCheck[],
     attachments?: ReadonlyMap<string, string[]>, separate?: ReadonlySet<string>): CaseworkResult {
     const casterMeasurements=targets.length===1&&targets[0].blockIds.length===1 ?
       requestedCasterFit(input.requestText??'')??requestedCasterFit(input.brief) : undefined;
@@ -1686,7 +1724,7 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
     };
     const closedScene=spec.motions?.some(motion=>motion.base!==0) ?
       compileScene({...spec,motions:spec.motions.map(motion=>({...motion,base:0}))}) : scene;
-    const checks = verifyCompiledFastCasework(closedScene, spec, targets, expected, shelfCheck, stock);
+    const checks = verifyCompiledFastCasework(closedScene, spec, targets, expected, shelfChecks, stock);
     const padding = new Map<string, number>(), reports: string[] = [];
     const oneProduct = bodies.length === 1;
     const wholeScene = oneProduct && !separate?.size;
@@ -1875,7 +1913,7 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
     }
     return [{ ...item, parentId: niche.consumed.get(item.parentId) ?? item.parentId }];
   });
-  const { wallPanels, loose, shelfCheck, cuts, attached, separate } = makeWallParts({ ...layout, accessories: rest }, bodies, front, metal, expected.hooks, input.brief, notes, assumptions);
+  const { wallPanels, loose, shelfChecks, cuts, attached, separate } = makeWallParts({ ...layout, accessories: rest }, bodies, front, metal, expected.hooks, input.brief, notes, assumptions);
   const sharedPlinths = groups.flatMap((blocks, index) => {
     const first = blocks[0];
     if (blocks.length < 2 || !first.plinth || first.yaw !== 0 || blocks.some((b, i) => !close(b.depth, first.depth) ||
@@ -1941,5 +1979,5 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
     if(!top || !close(top.max[1],elevation,.1)) fail('Высота опорной плоскости сиденья расходится с размерным чертежом.');
   }
   verifyPocketSections(established,niche.sections);
-  return finalize(spec, established, result.text, bodies.map((body, i) => ({ ...body, blockIds: groups[i].map(b => b.id) })), shelfCheck, attached, separate);
+  return finalize(spec, established, result.text, bodies.map((body, i) => ({ ...body, blockIds: groups[i].map(b => b.id) })), shelfChecks, attached, separate);
 }

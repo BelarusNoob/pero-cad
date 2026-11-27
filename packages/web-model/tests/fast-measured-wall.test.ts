@@ -33,7 +33,7 @@ function observed():FastPerception {
 }
 
 async function raster(withSlats:boolean,withPlate=true,slatEnds:[number,number]=[383,333],separate=false,
-  mirrorBand?: 'reflection' | 'shelf', roof?:'connected'|'separate-shelf'|'overhang') {
+  mirrorBand?: 'reflection' | 'shelf', roof?:'connected'|'dark-connected'|'separate-shelf'|'overhang') {
   const rgb=Buffer.alloc(w*h*3,228);
   const paint=(box:Box,color:(x:number,y:number)=>number)=>{
     for(let y=box[1];y<box[3];y++)for(let x=box[0];x<box[2];x++){
@@ -55,9 +55,10 @@ async function raster(withSlats:boolean,withPlate=true,slatEnds:[number,number]=
     paint([230,309,243,368],()=>128);
     paint([243,309,342,336],vertical);
     paint([243,336,342,482],()=>190);
+    if(roof==='dark-connected')paint([230,293,236,371],()=>222);
     const leaves=roof==='overhang'?[235,351]:[243,342];
     const bottom=roof==='separate-shelf'?327:336;
-    paint([leaves[0],315,leaves[1],bottom],()=>202);
+    paint([leaves[0],315,leaves[1],bottom],()=>roof==='dark-connected'?104:202);
     paint([leaves[0],bottom-3,leaves[1],bottom],()=>89);
     if(roof==='separate-shelf')paint([243,336,342,339],()=>88);
   }
@@ -109,6 +110,13 @@ it.each([-5,-2,-1,0,1,2,5])('узнаёт одну и ту же подписан
   const matched=await refineFacadeLayout(initial,await raster(true,true,[383,333],false,undefined,'connected'),views,notes);
   expect(matched.accessories.some(part=>part.id==='roof-reading')).toBe(false);
   expect(matched.accessories.filter(part=>part.kind==='shelf').map(part=>part.id)).toEqual(['existing-shelf']);
+});
+
+it('связывает тёмную крышку и светлый фасад по своим кромкам рядом с более тёмным швом другого корпуса',async()=>{
+  const initial=markedWall([126,42,342,383]);
+  initial.accessories.push({id:'dark-top-callout',parentId:'long-mark',kind:'shelf',bbox:normalized([241,316,343,336])});
+  const result=await refineFacadeLayout(initial,await raster(true,true,[383,333],false,undefined,'dark-connected'),views,notes);
+  expect(result.accessories.filter(part=>part.kind==='shelf').map(part=>part.id)).toEqual(['existing-shelf']);
 });
 
 it.each(['separate-shelf','overhang','signed','different-owner'] as const)('сохраняет отдельную доску или заданный вынос (%s)',async kind=>{

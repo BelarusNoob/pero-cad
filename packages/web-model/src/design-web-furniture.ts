@@ -15,6 +15,7 @@ import { applyConstructionInstructions, bodyReturnSketchNote, bodyReturnUnknownN
 import { photoMountingQuestion } from './fast-appearance-mount.js';
 import { partlyConfirmedPocket, unconfirmedPocket } from './fast-casework-niche-opening.js';
 import { compileFastCasework, reconcilePhotoCaseworkLayout } from './fast-casework.js';
+import { isMeasuredBoardConflict } from './fast-casework-verify.js';
 import { reconcileNamedMirrorFacades, underSeatDrawerAssumptions } from './fast-casework-observation.js';
 import { drawingFacadeInstructions, readDrawingFacadeEvidence, reconcileDrawingFacades, verifyDrawingFacades,
   type DrawingFacadeEvidence } from './fast-drawing-facades.js';
@@ -915,6 +916,7 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
           return dimensionQuestion(draft, measuredHandleQuestion(draft.snapshot.measuredHandle));
       }
     } catch (error) {
+      if (isMeasuredBoardConflict(error)) return { kind: 'clarify', execution: 'fast-casework', text: error.message };
       if (!(isProviderError(error) && error.code === 'MODEL_INVALID') && !cadSchemaDiagnostic(error)) throw error;
     }
     if (focused.pendingPulls)
@@ -938,6 +940,7 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
   try {
     result = compile(layout, packet.notes);
   } catch (error) {
+    if (isMeasuredBoardConflict(error)) return { kind: 'clarify', execution: 'fast-casework', text: error.message };
     if (!isProviderError(error) || error.code !== 'MODEL_INVALID') throw error;
     input.onActivity?.({ stage: 'validation', title: 'Проверяю недостающие размеры и комплектацию', detail: error.message.slice(0, 240) });
     if (!sources.views.length && /укажите наружные ширину и высоту/u.test(error.message))
@@ -947,6 +950,7 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
       input.onActivity?.({ stage: 'review', title: 'Уточняю обнаруженное расхождение по исходному виду' });
       result = compile(await refine(await packet.correctAppearance(error.message, layout), packet.notes), packet.notes);
     } catch (failure) {
+      if (isMeasuredBoardConflict(failure)) return { kind: 'clarify', execution: 'fast-casework', text: failure.message };
       const text = unresolvedFacadeRow(failure) ?? (isProviderError(failure) && failure.code==='MODEL_INVALID' &&
         'observationIssue' in failure ? unresolvedFacadeRow(error) : undefined);
       if (text) return { kind: 'clarify', execution: 'fast-casework', text };

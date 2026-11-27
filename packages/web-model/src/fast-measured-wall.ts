@@ -1,6 +1,7 @@
 import { measureSlatAppearance, visibleSlatBoundary, visibleSlatMountAssumption } from './fast-appearance-slats.js';
 import type { DimensionedView, DrawingShell } from './fast-drawing.js';
 import type { FastPerception } from './fast-perception.js';
+import { readMeasuredShelfSpecification } from './measured-shelf-specification.js';
 import type { SourceNote } from './reference-context.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 
@@ -34,7 +35,45 @@ function shelfEdges(box: Box, thickness: number, seam: Seam) {
   const inset = Math.max(3, width(box) * .09), radius = Math.max(3, thickness * .52);
   const edge = (y: number) => seam(1, y - radius, y + radius, box[0] + inset, box[2] - inset, 16, y);
   const top = edge(box[1]), bottom = edge(box[3]);
-  return top !== undefined && bottom !== undefined && bottom - top >= Math.max(2, thickness * .48) && bottom - top <= thickness * 1.8;
+  return top !== undefined && bottom !== undefined && bottom - top >= Math.max(2, thickness * .48) && bottom - top <= thickness * 1.8 ?
+    {top,bottom}:undefined;
+}
+
+function hasIndependentShelfEdges(box:Box,raster:Pixels,seam:Seam) {
+  const h=height(box), w=width(box);
+  if(h<4||w<28||h>w*.24)return false;
+  const edges=shelfEdges(box,h,seam);
+  if(!edges||edges.bottom-edges.top<5)return false;
+  const sideRadius=Math.max(3,Math.min(8,w*.06));
+  const ends=[box[0],box[2]].every(x=>{
+    const side=seam(0,x-sideRadius,x+sideRadius,edges.top+1,edges.bottom-1,14,x);
+    return side!==undefined&&seam(0,side-1,side+1,edges.top-h,edges.top-3,12,side)===undefined&&
+      seam(0,side-1,side+1,edges.bottom+3,edges.bottom+h,12,side)===undefined;
+  });
+  if(ends)return true;
+  // At the edge of a cabinet one end may coincide with an upright. The same backing on both sides still proves a gap.
+  if(edges.top<=6||edges.bottom+5>=raster.height)return false;
+  const left=Math.ceil(box[0]+w*.12),right=Math.floor(box[2]-w*.12);
+  const profile=(y:number)=>Array.from({length:right-left},(_,i)=>luma(raster,left+i,y));
+  const average=(xs:number[])=>xs.reduce((a,b)=>a+b,0)/xs.length;
+  const texture=(xs:number[])=>average(xs.slice(4).map((x,i)=>Math.abs(x-xs[i])));
+  const backing=profile(edges.top-5), board=profile(Math.round((edges.top+edges.bottom)/2));
+  const contrast=texture(backing);
+  if(contrast<12||texture(board)>contrast*.53)return false;
+  const residual=(xs:number[])=>{
+    const difference=xs.map((x,i)=>x-backing[i]), mean=average(difference);
+    return average(difference.map(x=>Math.abs(x-mean)));
+  };
+  const unchanged=(y:number)=>residual(profile(y))<=Math.max(5,contrast*.32);
+  return residual(board)>contrast*.42&&unchanged(edges.top-4)&&[3,4,5].every(i=>unchanged(edges.bottom+i));
+}
+
+export function documentsIndependentShelves(written:string) {
+  const documented=readMeasuredShelfSpecification([written]);
+  if((documented?.count??0)>1||(documented?.sizesMm?.length??0)>1)return true;
+  const separate = /(?:полк\p{L}*[^.!?;\n]{0,32}\s+под\s+зеркал|под\s+зеркал\p{L}*[^.!?;\n]{0,24}\s+полк)|(?:дополнительн\p{L}*|ещ[её]\s+одн\p{L}*|втор\p{L}*|треть\p{L}*|отдельн\p{L}*)\s+(?:\p{L}+\s+){0,2}полк/iu;
+  return written.split(/[.;!?\n]/u).some(clause=>separate.test(clause)&&
+    !/не\s+(?:добавл|добавь|нуж|предусмотр|устанавлива)|без\s+(?:дополн|отдельн)/iu.test(clause));
 }
 
 function mirrorEdgeAlias(shelf: Box, mirror: Box, raster: Pixels, seam: Seam) {
@@ -43,32 +82,37 @@ function mirrorEdgeAlias(shelf: Box, mirror: Box, raster: Pixels, seam: Seam) {
       mirror[3] < shelf[1] - h * .3 || mirror[3] > shelf[3] + h * .4) return false;
   const inset = Math.max(4, w * .09), from = Math.ceil(Math.max(shelf[0], mirror[0]) + inset),
     to = Math.floor(Math.min(shelf[2], mirror[2]) - inset);
-  const edge = seam(1, shelf[1] + h * .58, shelf[3] + h * .35, from, to, 18, shelf[3]);
-  if (edge === undefined || to - from < 16) return false;
-  const outside = Math.round(Math.max(shelf[3] + 2, edge + h * .38));
-  if (outside >= raster.height) return false;
-  const referenceY = Math.round(shelf[1] - h), rows = [...new Set([.17, .34, .5].map(fraction => Math.round(shelf[1] + h * fraction)))];
-  if (referenceY <= mirror[1] || rows.at(-1)! >= edge || rows.length < 2) return false;
-  // The edges of the reflective surface continue into the alleged shelf, at the same two lateral positions.
-  const sideRadius = Math.min(9, Math.max(3, w * .065));
-  if ([mirror[0], mirror[2]].some(x => {
-    const side = seam(0, x - sideRadius, x + sideRadius, referenceY - h * .8, shelf[1] - 2, 12, x);
-    return side === undefined || seam(0, side - 2, side + 2, shelf[1], edge - 1, 12, side) === undefined;
-  })) return false;
+  const outside = Math.round(Math.max(shelf[3],mirror[3])+h*.6), referenceY=Math.round(shelf[1]-h);
+  if(outside>=raster.height||referenceY<=mirror[1]||to-from<16)return false;
   const step = Math.max(1, Math.floor((to - from) / 70)), offsets = Array.from({ length: Math.floor((to - from) / step) }, (_, i) => from + i * step);
   const profile = (y: number) => offsets.map(x => luma(raster, x, y));
   const mean = (values: number[]) => values.reduce((a, b) => a + b, 0) / values.length;
   const variation = (values: number[]) => mean(values.slice(4).map((value, i) => Math.abs(value - values[i])));
   const prior = profile(referenceY), level = mean(prior), centered = prior.map(value => value - level);
-  const energy = mean(centered.map(value => value ** 2)), backingTexture = variation(profile(outside));
-  if (energy < 16 || backingTexture < Math.max(12, 3 * variation(prior))) return false;
+  const energy = mean(centered.map(value => value ** 2)), backingTexture = variation(profile(outside)), glassTexture=variation(prior);
+  if (energy < 16 || backingTexture < Math.max(12, 3 * glassTexture)) return false;
+  // Locate the bottom of the smooth mirror where the visible backing returns. The candidate box may extend below it.
+  const threshold=Math.max(10,glassTexture*3,backingTexture*.48);
+  let edge:number|undefined;
+  for(let y=Math.ceil(Math.max(referenceY+3,mirror[3]-h));y<=Math.min(outside-2,mirror[3]+h);y++){
+    if([y,y+1,y+2].every(row=>variation(profile(row))>=threshold)){edge=y;break;}
+  }
+  if(edge===undefined||seam(1,edge-3,edge+3,from,to,18,edge)===undefined)return false;
+  const first=shelf[1], last=Math.min(shelf[3],edge-2), contained=last-first;
+  if(contained<Math.max(3,h*.33))return false;
+  const rows=[...new Set([.17,.46,.74].map(fraction=>Math.round(first+contained*fraction)))];
+  const sideRadius = Math.min(9, Math.max(3, w * .065));
+  if ([mirror[0], mirror[2]].some(x => {
+    const side = seam(0, x - sideRadius, x + sideRadius, referenceY - h * .8, first - 2, 12, x);
+    return side === undefined || seam(0, side - 2, side + 2, first, last, 12, side) === undefined;
+  })) return false;
   // A stripe reflected in glass keeps the lateral profile of the same surface. A separate painted or wood edge breaks it.
-  return rows.every(y => {
+  return rows.filter(y => {
     const current = profile(y), currentLevel = mean(current), strip = current.map(value => value - currentLevel);
     const residual = mean(strip.map((value, i) => Math.abs(value - centered[i])));
     return Math.abs(currentLevel - level) <= 22 && residual <= Math.max(3.5, Math.sqrt(energy) * .47) &&
       variation(current) < backingTexture * .4;
-  });
+  }).length>=Math.max(2,Math.ceil(rows.length*.66));
 }
 
 /** Bind one documented shelf to its photographed board. Remove only a proven reflection alias on the same backing. */
@@ -78,61 +122,68 @@ export function reconcileMeasuredWallShelves(layout: FastPerception, wall: Acces
   if (shelves.length < 2) return;
   const [widthMm, depthMm, thicknessMm] = signed;
   const expected = widthMm * width(frame) / view.widthMm, thickness = thicknessMm * height(frame) / view.heightMm;
-  const matching = shelves.filter(part => {
-    const box = pixels(part.bbox, raster);
-    return Math.abs(width(box) - expected) <= expected * .13 && shelfEdges(box, thickness, seam);
-  });
-  if (matching.length !== 1) return;
-  const [shelf] = matching;
-  Object.assign(shelf, { widthMm, depthMm, thicknessMm });
-  const multiple = /(?<![\p{L}\d])(?:[2-9]|[1-9]\d+|дв[ае]|три|четыре|пять|шесть|семь|восемь|девять|десять)\s+(?:(?:настенн|навесн|наружн|отдельн)\p{L}*\s+){0,2}пол(?:ок|к\p{L}*)(?!\p{L})/iu;
-  const underMirror = /(?:полк\p{L}*[^.!?;\n]{0,32}\s+под\s+зеркал|под\s+зеркал\p{L}*[^.!?;\n]{0,24}\s+полк)/iu;
-  if (multiple.test(written) || underMirror.test(written)) return;
+  const matchingSpan = shelves.filter(part => Math.abs(width(pixels(part.bbox,raster))-expected)<=expected*.13);
+  const matchingEdges = matchingSpan.filter(part=>shelfEdges(pixels(part.bbox,raster),thickness,seam));
+  const shelf = matchingEdges.length===1?matchingEdges[0]:matchingSpan.length===1?matchingSpan[0]:undefined;
+  if (shelf && (shelf.widthMm===undefined||shelf.widthMm===widthMm)&&(shelf.depthMm===undefined||shelf.depthMm===depthMm)&&
+      (shelf.thicknessMm===undefined||shelf.thicknessMm===thicknessMm))Object.assign(shelf,{widthMm,depthMm,thicknessMm});
+  if (documentsIndependentShelves(written)) return;
   const mirrors = layout.accessories.filter(part => part.kind === 'mirror' && part.parentId === wall.id).map(part => pixels(part.bbox, raster));
-  if (!mirrors.length) return;
-  const removable = shelves.filter(part => part !== shelf && (part.count ?? 1) === 1 && part.projection !== 'projecting' &&
+  const removable = shelf ? shelves.filter(part => part !== shelf && part.shelfEvidence!=='independent' && (part.count ?? 1) === 1 && part.projection !== 'projecting' &&
     part.projection !== 'inset' && part.widthMm === undefined && part.heightMm === undefined && part.depthMm === undefined &&
     part.thicknessMm === undefined && !part.pocketId && !part.depthQuote && !part.use &&
     !layout.accessories.some(other => other.parentId === part.id) &&
-    mirrors.filter(mirror => mirrorEdgeAlias(pixels(part.bbox, raster), mirror, raster, seam)).length === 1);
+    mirrors.filter(mirror => mirrorEdgeAlias(pixels(part.bbox, raster), mirror, raster, seam)).length === 1):[];
   if (removable.length) layout.accessories = layout.accessories.filter(part => !removable.includes(part));
+  for(const candidate of shelves){
+    if(candidate===shelf||removable.includes(candidate)||candidate.shelfEvidence==='independent')continue;
+    candidate.shelfEvidence=hasIndependentShelfEdges(pixels(candidate.bbox,raster),raster,seam)?'independent':'uncertain';
+  }
 }
 
 const externalBoard = /(?:свес|вынос|вылет|выступ)\p{L}*|(?:отдельн|на\s+кронштейн)\p{L}*[^.!?;]{0,22}(?:полк|крышк|столешниц|настил)/iu;
 const boardWords = /полк|полок|крышк|столешниц|козыр|настил|верхн\p{L}*\s+панел/iu;
 
-function photoShowsRoof(box: Box, lane: { left: number; right: number; roof: number }, raster: Pixels, seam: Seam) {
+function photographedRoofRelation(box: Box, lane: { left: number; right: number; roof: number }, raster: Pixels, seam: Seam) {
   const {left,right,roof}=lane, span=right-left, hintHeight=height(box);
   const sideTolerance=Math.max(6,Math.min(14,span*.062));
   const hintTolerance=sideTolerance+3;
   if(span<36 || hintHeight<4 || hintHeight>span*.22 || Math.abs(box[0]-left)>hintTolerance || Math.abs(box[2]-right)>hintTolerance ||
-      Math.abs(box[3]-roof)>Math.max(8,hintHeight*.63))return false;
+      Math.abs(box[3]-roof)>Math.max(8,hintHeight*.63))return;
   const from=Math.ceil(left+span*.12),to=Math.floor(right-span*.12);
-  const first=Math.ceil(box[1]-9), last=Math.floor(Math.min(box[1]+6,roof-4));
+  const first=Math.ceil(box[1]-9), last=Math.floor(Math.min(Math.max(box[1]+6,box[3]-hintHeight*.35),roof-4));
   // The first transition starts the top. Its shadow below can be darker than the actual upper edge.
   const top=Array.from({length:Math.max(0,last-first+1)},(_,i)=>first+i).find(y=>seam(1,y,y,from,to,15)!==undefined);
-  if(top===undefined)return false;
+  if(top===undefined)return;
   const lip=seam(1,Math.max(top+5,box[3]-Math.max(9,hintHeight*.82)),Math.min(roof+7,box[3]+6),from,to,19,box[3]);
-  if(lip===undefined||lip-top>Math.min(span*.24,hintHeight*1.45)+3||lip+22>=raster.height)return false;
-  // The two lateral edges of the cap and the front continue along the same physical uprights.
+  if(lip===undefined||lip-top>Math.min(span*.24,hintHeight*1.45)+3||lip+22>=raster.height)return;
+  // Register the two uprights from the front. A darker edge from a neighbouring cabinet may cross this band.
   if([left,right].some(x=>{
-    const cap=seam(0,x-sideTolerance,x+sideTolerance,top+2,lip-1,12,x);
     const front=seam(0,x-sideTolerance,x+sideTolerance,lip+6,lip+22,12,x);
-    return cap===undefined||front===undefined||Math.abs(cap-front)>Math.max(3,span*.018);
-  }))return false;
-  if(top<5)return false;
+    if(front===undefined)return true;
+    const junction=Math.max(3,span*.018);
+    const cap=seam(0,front-junction,front+junction,top+2,lip-1,12,front);
+    if(cap===undefined)return true;
+    const competing=seam(0,x-sideTolerance,x+sideTolerance,top+2,lip-1,12,x);
+    if(competing===undefined||Math.abs(competing-front)<=junction)return false;
+    // Preserve a separate end visible only on the board. A line continuing outside the board is background.
+    return seam(0,competing-1,competing+1,top-13,top-4,12,competing)===undefined&&
+      seam(0,competing-1,competing+1,lip+6,lip+22,12,competing)===undefined;
+  }))return;
+  if(top<5)return;
   const columns=Array.from({length:17},(_,i)=>Math.round(from+(to-from)*i/16));
   const resembles=(a:number,b:number)=>columns.filter(x=>[0,1,2].every(axis=>
     Math.abs(raster.data[(a*raster.width+x)*3+axis]-raster.data[(b*raster.width+x)*3+axis])<=24)).length>=13;
   const lid=top+Math.min(4,Math.floor((lip-top)/2));
-  if(!resembles(lid,lip+8)||!resembles(lid,lip+12))return false;
-  // A separate suspended shelf can share the side edges. Its gap exposes the same background as above its top.
+  // Light and stock can differ between a horizontal cap and its vertical front.
+  // The supporting wall reappears under a suspended shelf, between two distinct boards.
   let background=0;
-  for(let y=lid+1;y<lip+8;y++){
+  const front=Math.max(lip+8,Math.min(lip+16,Math.round(roof)+6));
+  for(let y=lid+1;y<front;y++){
     background=!resembles(lid,y)&&resembles(top-4,y)?background+1:0;
-    if(background>=3)return false;
+    if(background>=3)return 'separate';
   }
-  return true;
+  return 'integral';
 }
 
 /** A thin observation of an existing measured top belongs to its shell rather than creating a second board. */
@@ -163,7 +214,12 @@ export function reconcileMeasuredRoofBoards(layout:FastPerception,block:Block,vi
       (part.count??1)!==1||part.widthMm!==undefined||part.heightMm!==undefined||part.depthMm!==undefined||part.thicknessMm!==undefined||
       part.use||part.depthQuote||part.pocketId||part.projection==='projecting'||part.projection==='inset'||externalBoard.test(part.basis??''))return true;
     const box=pixels(part.bbox,raster);
-    if(lanes.filter(lane=>photoShowsRoof(box,lane,raster,seam)).length!==1)return true;
+    const relations=lanes.map(lane=>photographedRoofRelation(box,lane,raster,seam)).filter(Boolean);
+    if(relations.length!==1)return true;
+    if(relations[0]==='separate'){
+      if(part.kind==='shelf')part.shelfEvidence='independent';
+      return true;
+    }
     occlusions.push({parentId:part.parentId,bbox:part.bbox});
     return false;
   });

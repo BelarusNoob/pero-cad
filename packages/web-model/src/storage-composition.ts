@@ -174,6 +174,9 @@ function key(...parts: string[]) {
   const text = parts.join('-');
   return text.length <= 64 ? text : text.slice(0, 44) + '-' + createHash('sha256').update(JSON.stringify(parts)).digest('hex').slice(0, 19);
 }
+export function storageWallShelfId(wallId:string,shelfId:string) {
+  return key(wallId,'wall-shelf',shelfId);
+}
 function unique(items: readonly { id: string; name: string }[], parent: string) {
   const seen = new Set<string>();
   for (const item of items) {
@@ -770,7 +773,7 @@ function composeWallPanel(parts: Parts, input: WallPanel) {
     if (shelf.x + shelf.width > width + EPS || shelf.y + thickness > height + EPS)
       fail(shelf.name, 'настенная полка выходит за ширину или высоту опорной панели.');
     panel(parts, input, groupId, {
-      id: key(id, 'wall-shelf', shelf.id), name: shelf.name, materialId: shelf.materialId,
+      id: storageWallShelfId(id,shelf.id), name: shelf.name, materialId: shelf.materialId,
       normal: 1, role: 'shelf', edge: shelf.edgeMaterial,
       from: [shelf.x, shelf.y, mountZ - shelf.depth], size: [shelf.width, thickness, shelf.depth],
     });

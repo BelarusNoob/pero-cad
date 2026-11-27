@@ -19,7 +19,13 @@ export type CheckGroup = {
   signedSectionEnvelope?: boolean;
   signedBodyEnvelope?: boolean;
 };
-export type WallShelfCheck = { yaw: CheckGroup['yaw']; width?: number; depth?: number; thickness?: number };
+export type WallShelfCheck = { partId: string; ownerId: string; yaw: CheckGroup['yaw']; width?: number; depth?: number; thickness?: number };
+export function measuredBoardConflict(text:string) {
+  return Object.assign(modelError('MODEL_INVALID',text),{measuredBoardConflict:true as const});
+}
+export function isMeasuredBoardConflict(error:unknown):error is Error & {measuredBoardConflict:true} {
+  return error instanceof Error&&'measuredBoardConflict' in error&&error.measuredBoardConflict===true;
+}
 export type FastStockProof = {
   front?: string;
   board?: string;
@@ -182,7 +188,27 @@ function verifyStock(scene: Scene, spec: WebSpec, proof: FastStockProof) {
   return [...accepted.values()];
 }
 
-export function verifyCompiledFastCasework(scene: Scene, spec: WebSpec, groups: CheckGroup[], expected: Partial<Counts>, wallShelf?: WallShelfCheck,
+function rectangularSheet(panel:ScenePanel) {
+  if(panel.plane!=='xz'||panel.bend||panel.milling?.length)return false;
+  if(!panel.contours?.length)return true;
+  const [ring]=panel.contours;
+  if(panel.contours.length!==1||ring.length!==4||ring.some(edge=>edge.type!=='line'))return false;
+  const corners=ring.flatMap(edge=>edge.type==='line'?[edge.start,edge.end]:[]);
+  const u=corners.map(point=>point[0]),v=corners.map(point=>point[1]);
+  return near(Math.max(...u)-Math.min(...u),panel.max[0]-panel.min[0])&&
+    near(Math.max(...v)-Math.min(...v),panel.max[2]-panel.min[2])&&
+    ring.every(edge=>edge.type==='line'&&(near(edge.start[0],edge.end[0])||near(edge.start[1],edge.end[1])));
+}
+
+/** Two broad plates with overlapping horizontal footprints cannot occupy the same thickness interval. */
+function repeatedBoardVolume(a:ScenePanel,b:ScenePanel) {
+  const shared=(axis:0|1|2)=>Math.min(a.max[axis],b.max[axis])-Math.max(a.min[axis],b.min[axis]);
+  if(shared(1)<=tolerance||shared(0)<=tolerance||shared(2)<=tolerance)return false;
+  const area=(p:ScenePanel)=>(p.max[0]-p.min[0])*(p.max[2]-p.min[2]);
+  return shared(0)*shared(2)>=Math.min(area(a),area(b))*.72;
+}
+
+export function verifyCompiledFastCasework(scene: Scene, spec: WebSpec, groups: CheckGroup[], expected: Partial<Counts>, wallShelves: readonly WallShelfCheck[] = [],
   stock?: FastStockProof) {
   const checks: FastCaseworkCheck[] = [];
   function check(scope: string, label: string, expected: number, actual: number | undefined, unit: FastCaseworkCheck['unit'], source: FastCaseworkCheck['source']) {
@@ -205,12 +231,23 @@ export function verifyCompiledFastCasework(scene: Scene, spec: WebSpec, groups: 
     if (group.signedPlinth) add('Высота цоколя', group.plinth, extents(parts.filter(p => p.part.role === 'plinth'), 1), group.view?.plinthMm ? 'drawing' : 'size');
     viewChecks(group, parts, add);
   }
-  if (wallShelf) {
-    const panel = scene.panels.find(part => part.role === 'shelf' && part.name === 'Настенная полка');
+  const byId = new Map(scene.panels.map(part=>[part.id,part]));
+  for (const wallShelf of wallShelves) {
+    const panel = byId.get(wallShelf.partId);
+    if(panel?.role!=='shelf')throw modelError('MODEL_INVALID','Не найдена физическая панель согласованной настенной полки.');
+    const owner=groups.find(group=>group.id===wallShelf.ownerId);
+    if(owner?.view&&rectangularSheet(panel)){
+      const members=new Set(owner.blockIds);
+      const related=new Set(wallShelves.filter(shelf=>shelf.ownerId===owner.id).map(shelf=>shelf.partId));
+      const surface=scene.panels.find(other=>other!==panel&&(members.has(other.moduleId)||related.has(other.id))&&
+        rectangularSheet(other)&&repeatedBoardVolume(panel,other));
+      if(surface)throw measuredBoardConflict(owner.name+' — настенная полка пересекает существующую доску «'+surface.name+
+        '». Уточните, отдельная ли это полка и на какой отметке находится её нижняя грань.');
+    }
     const rotated = wallShelf.yaw % 180 !== 0;
     for (const [label, required, axis] of [['Ширина', wallShelf.width, rotated ? 2 : 0],
       ['Глубина', wallShelf.depth, rotated ? 0 : 2], ['Толщина', wallShelf.thickness, 1]] as const) {
-      if (required !== undefined) check('Настенная полка', label, required, panel && panel.max[axis] - panel.min[axis], 'mm', 'specification');
+      if (required !== undefined) check(panel.name, label, required, panel.max[axis] - panel.min[axis], 'mm', 'specification');
     }
   }
   const found = inventory(scene, spec);

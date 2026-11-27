@@ -744,3 +744,27 @@ it('сохраняет ограниченные измерения при рас
   expect(trusted).toBeDefined();
   expect(calls).toHaveLength(1);
 });
+
+it('на обычном входе спрашивает именно о неподтверждённой подписанной полке без широкого повторного осмотра', async () => {
+  registration.available = true;
+  const request = input(), sources = makeSources();
+  request.text = 'Собери два шкафа с чертежа как на общем виде. Материалы на третьей картинке.';
+  sources.notes[0].requirements.push('Самостоятельная полка 680 × 240 × 22 мм.');
+  expect(planMeasuredCaseworkPhoto(request, sources)?.separateShelves).toEqual({ sizesMm: [[680, 240, 22]] });
+  collect.mockResolvedValue(sources);
+  vi.stubEnv('OPENCODE_GO_API_KEY', 'offline-measured-shelf-conflict');
+  const receipts: ProviderCallReceipt[] = [];
+  const exchange = vi.fn(async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    const descriptor = JSON.parse(body.messages.find((message: { role: string }) => message.role === 'user').content[0].text);
+    expect(descriptor.signed?.separateShelves).toEqual({ sizesMm: [[680, 240, 22]] });
+    return Response.json({ model: 'glm-5.3-flash', choices: [{ finish_reason: 'stop', message: reply({
+      roles: ['mirror', 'door', 'door', 'door', 'door'], pulls: [{ slot: 1, kind: 'edge', bbox: [485, 275, 490, 382] }], accessories: [],
+    }) }] });
+  });
+  vi.stubGlobal('fetch', exchange);
+  const answer = await withProviderReceipts(async receipt => { receipts.push(receipt); }, () => designWebFurniture(request));
+  expect(answer).toMatchObject({ kind: 'clarify', execution: 'fast-casework', text: expect.stringMatching(/полка 680 × 240 × 22 мм/u) });
+  expect(exchange).toHaveBeenCalledTimes(1);
+  expect(receipts.filter(call => call.status === 'completed')).toMatchObject([{ operation: 'furniture_read_registered_facade_slots' }]);
+});

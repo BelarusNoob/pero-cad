@@ -38,11 +38,12 @@ it.each(['left-width','right-width','right-height'] as const)('называет 
   const input=measuredSectionEnvelope();
   const parentId=variant==='left-width'?'left':'right';
   const bbox:FastPerception['accessories'][number]['bbox']=variant==='left-width'?[305,400,358,413]:
-    variant==='right-width'?[852,400,911,413]:[650,188,790,214];
-  input.layout.accessories.push({id:'projecting-board',kind:'shelf',parentId,bbox,
-    ...(variant==='right-height'?{thicknessMm:32}:{widthMm:130})});
+    variant==='right-width'?[852,400,911,413]:[650,150,790,410];
+  input.layout.accessories.push({id:'projecting-board',kind:variant==='right-height'?'panel':'shelf',parentId,bbox,
+    ...(variant!=='right-height'&&{widthMm:130})});
   const label=variant==='right-height'?'полная высота':'полная ширина';
-  expect(()=>compileFastCasework(input)).toThrow(new RegExp((parentId==='left'?'Левая':'Правая')+' секция.*'+label+'.*Настенная полка','u'));
+  const board=variant==='right-height'?'панель':'полка';
+  expect(()=>compileFastCasework(input)).toThrow(new RegExp((parentId==='left'?'Левая':'Правая')+' секция.*'+label+'.*Настенная '+board,'u'));
 });
 
 it('не подменяет подписанную ширину корпуса явным свесом и не включает независимую полку во второй блок',()=>{
@@ -64,6 +65,48 @@ it('не переносит неподтверждённую подпись ко
   const unsupported:SourceNote={image:1,role:'specification',subject:'Карточка',requirements:['Левый корпус — 600 × 900 × 400 мм.'],
     layout:[],uncertainty:[],measured:[]};
   expect(()=>compileFastCasework({...input,notes:[unsupported]})).toThrow(/Левая секция — полная ширина.*600 мм.*640 мм/u);
+});
+
+function boardOverMeasuredBench(bottom: number) {
+  const input=measuredSectionEnvelope();
+  const bench=input.layout.blocks[0];
+  bench.kind='composition';bench.bbox=[50,50,350,950];
+  bench.faces=[{kind:'door',bbox:[50,50,170,950]}, {kind:'drawer',bbox:[170,600,350,950]}];
+  input.views[0].shells=[{leftMm:0,rightMm:240,widthMm:240,topMm:900},{leftMm:240,rightMm:600,widthMm:360,topMm:350}];
+  input.layout.accessories=[{id:'added-board',kind:'shelf',parentId:'left',bbox:[177,bottom-20,341,bottom],
+    projection:'projecting',widthMm:328,depthMm:220,thicknessMm:16}];
+  return input;
+}
+
+it('проверяет объём существующей крышки внутри подписанного габарита до выпуска',()=>{
+  expect(()=>compileFastCasework(boardOverMeasuredBench(604))).toThrow(/полка пересекает.*верх.*нижняя грань/iu);
+  const built=compileWebModel(compileFastCasework(boardOverMeasuredBench(600)).spec).scene;
+  const cap=built.panels.find(part=>part.role==='top'&&part.max[1]===350), separate=built.panels.find(part=>part.id==='added-board/panel');
+  expect(cap).toBeDefined();expect(separate?.min[1]).toBe(cap?.max[1]);
+  expect(separate?.max[1]).toBe(366);
+});
+
+it('привязывает подписанные габариты настенной полки к её физической детали при второй отдельной полке',()=>{
+  const input=measuredSectionEnvelope();
+  input.layout.accessories=[{id:'specified-board',kind:'shelf',parentId:'left',bbox:[125,302,275,318]},
+    {id:'other-board',kind:'shelf',parentId:'left',bbox:[150,460,250,478],widthMm:200,depthMm:135,thicknessMm:19}];
+  const notes:SourceNote[]=[{image:2,role:'specification',subject:'Техническая карточка',transcribed:true,layout:[],uncertainty:[],measured:[],
+    requirements:['Настенная полка 300 × 180 × 24 мм.']}];
+  const built=compileFastCasework({...input,notes}),scene=compileWebModel(built.spec).scene;
+  const size=(id:string)=>{const p=scene.panels.find(part=>part.id===id+'/panel')!;return p.max.map((value,axis)=>value-p.min[axis]);};
+  expect(size('specified-board')).toEqual([300,24,180]);
+  expect(size('other-board')).toEqual([200,19,135]);
+  expect(built.checks.filter(check=>check.scope==='Настенная полка').map(check=>check.actual)).toEqual([300,180,24,200,135,19]);
+  const altered=structuredClone(scene);
+  altered.panels.find(part=>part.id==='specified-board/panel')!.max[2]-=5;
+  expect(()=>verifyCompiledFastCasework(altered,built.spec,[],{},[{partId:'specified-board/panel',ownerId:'left',yaw:0,depth:180}]))
+    .toThrow(/Настенная полка.*Глубина.*180 мм.*175/iu);
+  input.layout.accessories[1].shelfEvidence='uncertain';
+  expect(()=>compileFastCasework({...input,notes})).toThrow(/ещё одна горизонтальная линия.*торец/u);
+  expect(compileFastCasework({...input,notes,brief:input.brief+' Добавь ещё одну настенную полку.'}).spec).toEqual(built.spec);
+  const both=structuredClone(notes);
+  both[0].requirements.unshift('Дополнительная настенная полка 200 × 135 × 19 мм.');
+  expect(compileFastCasework({...input,notes:both}).spec).toEqual(built.spec);
 });
 
 it('проверяет сохранённые фото-ручки до сборки и не растягивает нижний захват на верхнюю дверцу',()=>{

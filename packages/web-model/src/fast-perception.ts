@@ -126,6 +126,7 @@ export const fastPerceptionSchema = normalized.extend({
     basis: caseworkObservationText.optional(), finish: caseworkObservationText.optional(),
     hookCenters: z.array(z.number().int().min(0).max(1000)).min(2).max(20).optional(),
     slatWidthMm: mm.optional(), slatPitchMm: mm.optional(),
+    shelfEvidence: z.enum(['independent','uncertain']).optional(),
     slatMinimumCount:z.number().int().positive().optional() }).refine(part=>!part.hookCenters||part.kind==='hooks'&&
       part.hookCenters.length===part.count&&part.hookCenters.every((x,i,columns)=>x>=part.bbox[0]&&x<=part.bbox[2]&&(!i||x>columns[i-1])),
     {path:['hookCenters'],message:'Центры креплений должны входить в измеренный ряд.'})).default([]),
