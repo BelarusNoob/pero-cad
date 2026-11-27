@@ -3,8 +3,10 @@ import { describe, expect, it } from 'vitest';
 import { extendObservedIsland, kitchenFastAssemblySchema, fitDrawnIsland, fitFastKitchenPacket, fitObservedLowerFrontage,
   retainObservedCooktop } from '../src/kitchen-fast-assembly.js';
 import { verifyKitchenCargo } from '../src/kitchen-cargo.js';
+import { withVerifiedKitchenCardHeading } from '../src/kitchen-card-heading.js';
 import { assembleKitchenObservation, completeObservedKitchenPlacement, decodeKitchenObservationLists, kitchenPhotoObservationSchema,
-  kitchenPhotoRepairSchema, reconcileDrawnKitchen, reviseKitchenObservation } from '../src/kitchen-photo-observation.js';
+  kitchenPhotoRepairSchema, measuredKitchenFactsSchema, measuredKitchenObservation, measuredKitchenRequirementsCovered, reconcileDrawnKitchen, reviseKitchenObservation,
+  type MeasuredKitchenAnchors } from '../src/kitchen-photo-observation.js';
 import { planKitchen } from '../src/kitchen-generation.js';
 import type { ModelCall } from '../src/go.js';
 import { compileScene } from '../src/scene.js';
@@ -56,6 +58,71 @@ function raw(){
 }
 
 describe('единая параметрическая схема кухни по назначенным видам',()=>{
+  const anchors:MeasuredKitchenAnchors={corner:'right',target:3,glazing:[[111,100],[740,154],[748,257],[119,219]],
+    panes:4,upper:'microwave',islandMeasured:true};
+
+  it('подтверждает нечитабельный заголовок карты по OCR и сохраняет неопределённость в строках комплектации',()=>{
+    const card:SourceNote={...notes[0],subject:'[...]',needsOriginal:true,transcribed:true,
+      requirements:['[...]','Нижний ярус: 4 выдвижных ящика.','Колонна карго шириной 425 мм.']};
+    const lines=['И','МАТЕРИАЛЫ И ИСПОЛНЕНИЕ','Нижний ярус'];
+    const complete=withVerifiedKitchenCardHeading(card,lines);
+    expect(complete.needsOriginal).toBeUndefined();
+    expect(complete.requirements).toEqual(['МАТЕРИАЛЫ И ИСПОЛНЕНИЕ',...card.requirements.slice(1)]);
+    const partial={...card,requirements:['[...]','ЛДСП [...] мм.',card.requirements[1]]};
+    expect(withVerifiedKitchenCardHeading(partial,lines)).toBe(partial);
+    expect(withVerifiedKitchenCardHeading(card,['Высота корпуса 720 мм','МАТЕРИАЛЫ И ИСПОЛНЕНИЕ'])).toBe(card);
+    expect(withVerifiedKitchenCardHeading(card,['МАТЕРИАЛЫ И ИСПОЛНЕНИЕ','720 × 530 × 400 мм','Нижний ярус'])).toBe(card);
+    const price={...card,requirements:[...card.requirements,'Столешница с переходом на подоконник — [...] ₽']};
+    const recovered=withVerifiedKitchenCardHeading(price,lines);
+    expect(recovered.needsOriginal).toBeUndefined();
+    expect(recovered.uncertainty).toEqual(['Сумма из технической карточки не прочитана.']);
+    expect(recovered.requirements.at(-1)).toBe(price.requirements.at(-1));
+    const size={...price,requirements:[...price.requirements,'Глубина столешницы [...] мм и стоимость [...] ₽.']};
+    expect(withVerifiedKitchenCardHeading(size,lines)).toBe(size);
+    expect(card.needsOriginal).toBe(true);
+  });
+
+  it('передаёт компактные наружные поля в тот же конструктор и фиксирует подписанную ширину карго',()=>{
+    const fact=measuredKitchenFactsSchema.parse({status:'seen',tall:[{doors:2},'stack','narrow',{doors:1}],island:'closed'});
+    const card:SourceNote[]=[{...notes[0],requirements:['Высокая выдвижная колонна шириной 42,5 см.']}];
+    const observed=measuredKitchenObservation(fact,anchors,'',card)!;
+    expect(observed.rows.map(row=>row.kind)).toEqual(['lower','tall','upper','island']);
+    expect(observed.rows[0].placement).toEqual({type:'wall',wall:'right'});
+    expect(observed.rows[1].modules.map(part=>part.kind)).toEqual(['doors','appliance','pullout','doors']);
+    expect(observed.rows[2].modules).toHaveLength(4);
+    expect(observed.rows[3].outer).toBe('back');
+    const {spec}=fitFastKitchenPacket(assembleKitchenObservation(observed,'',card),'',card).built;
+    const scene=compileScene(spec);
+    expect(()=>verifyKitchenCargo(spec,scene,425)).not.toThrow();
+    expect(scene.solids?.filter(part=>part.id.endsWith('-device-box/solid'))).toHaveLength(2);
+  });
+
+  it('сохраняет отсутствие острова и передаёт неподтверждённую или иную схему обычному чтению',()=>{
+    const fact={status:'seen' as const,tall:[{doors:1},'stack' as const],island:'absent' as const};
+    const source=measuredKitchenObservation(fact,{...anchors,islandMeasured:false},'',[])!;
+    const {spec}=fitFastKitchenPacket(assembleKitchenObservation(source,'',[]),'',[]).built;
+    expect(spec.modules.some(module=>module.kitchenRow?.kind==='island')).toBe(false);
+    expect(measuredKitchenObservation(fact,anchors,'',[])).toBeUndefined();
+    expect(measuredKitchenObservation({status:'other'},anchors,'',notes)).toBeUndefined();
+    expect(measuredKitchenObservation({...fact,island:'closed',tall:['stack','stack']},anchors,'',notes)).toBeUndefined();
+    expect(measuredKitchenObservation({...fact,island:'closed',tall:['narrow','stack','narrow']},anchors,'',notes)).toBeUndefined();
+    const doors=measuredKitchenObservation({...fact,island:{doors:3}},anchors,'',[])!.rows.at(-1)!;
+    expect(doors.outer).toBeUndefined();
+    expect(doors.modules[0].doors).toBe(3);
+    expect(measuredKitchenRequirementsCovered('В пенал встроить холодильник.',[])).toBe(false);
+    expect(measuredKitchenRequirementsCovered('Вторую мойку поставь на остров.',[])).toBe(false);
+    expect(measuredKitchenRequirementsCovered('Сделай кухню без мойки.',[])).toBe(false);
+    expect(measuredKitchenRequirementsCovered('Фасад без холодильника.',notes)).toBe(true);
+    expect(measuredKitchenRequirementsCovered('Собери по карточке.',[{...notes[0],requirements:['Отсек под ПММ.']}])).toBe(false);
+
+    const fridge=kitchenPhotoObservationSchema.parse({name:'Кухня без острова',rows:[
+      {id:'front',name:'Стеновой ряд',kind:'tall',placement:{type:'wall',wall:'back'},modules:[
+        {id:'cold',name:'Холодильник',kind:'appliance',equipment:{kind:'refrigerator',exposed:true}}]},
+    ]});
+    const normal=compileScene(fitFastKitchenPacket(assembleKitchenObservation(fridge,'Холодильник по фото.',[]),'Холодильник по фото.',[]).built.spec);
+    expect(normal.solids?.some(part=>part.role==='appliance-envelope'&&/холодильник/iu.test(part.name))).toBe(true);
+  });
+
   it('проверяет реальные световые размеры контейнеров и сохраняет полки и ширину соседнего хранения',()=>{
     const packet=kitchenFastAssemblySchema.parse(raw());
     const low=packet.runs.find(row=>row.runId==='low')!;

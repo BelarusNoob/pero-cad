@@ -59,6 +59,28 @@ describe('Наблюдаемая передняя плоскость шкафа 
     expect(authored.groups[0].dimensions.find(row => row.id === 'width')).toMatchObject({ valueMm: 1760, source: 'user' });
   });
 
+  it('отделяет потолочную отметку от измеренной спинки, сохраняя её круглый светильник, ленту и крючки', async () => {
+    const input = labels();
+    input.accessories.push({ id: 'upper-spot', kind: 'light', fixture: 'round-flush', parentId: 'case',
+      bbox: box(458, 27, 480, 41), basis: 'Светильник в потолке' },
+    { id: 'back-spot', kind: 'light', fixture: 'round-flush', parentId: 'case',
+      bbox: box(458, 115, 480, 137), basis: 'Круглая линза на вертикальной облицовке' },
+    { id: 'strip', kind: 'light', parentId: 'case', bbox: box(400, 433, 533, 444) });
+    const photo = await drawing(true);
+    const brief = 'Шкаф 1830 × 2400 × 510 мм. LED 3000 К.';
+    const registered = await refineFacadeLayout(input, photo, [], [], brief);
+    expect(registered.blocks[0].photoFrontAspect).toBeDefined();
+    expect(registered.accessories.filter(item => item.kind === 'light').map(item => item.id)).toEqual(['back-spot', 'strip']);
+    expect(registered.accessories.filter(item => item.kind === 'hooks').map(item => item.count)).toEqual([2]);
+    const scene = compileScene(compileFastCasework({ layout: registered, brief }).spec);
+    expect(scene.solids!.filter(part => part.role === 'lighting').map(part => part.id).sort()).toEqual(['back-spot/solid', 'strip/solid']);
+    expect(scene.solids!.filter(part => part.role === 'light-cover')).toHaveLength(1);
+    expect(scene.solids!.filter(part => part.name.startsWith('Крючок '))).toHaveLength(2);
+
+    const specified = await refineFacadeLayout(input, photo, [], [], brief + ' Нужен круглый встроенный светильник в потолке ниши.');
+    expect(specified.accessories.some(item => item.id === 'upper-spot')).toBe(true);
+  });
+
   it('сохраняет действительно распознанную самостоятельную створку и точный видимый цоколь', async () => {
     const original = await drawing();
     const separate = await refineFacadeLayout(labels(true), original, [], []);

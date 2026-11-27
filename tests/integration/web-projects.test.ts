@@ -8,7 +8,8 @@ import { unzipSync } from 'fflate';
 import pg from 'pg';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { changeWebMaterial, compileWebModel, designWebFurniture, materialOptions, PREVIEW_VERSION, revisionReferenceImages, webSpecSchema, type WebTurnInput, type WebTurnResult } from '@bazis/web-model';
+import { changeWebMaterial, compileWebModel, designWebFurniture, materialOptions, PREVIEW_VERSION, revisionReferenceImages, webSpecSchema,
+  type DimensionReviewDraft, type WebTurnInput, type WebTurnResult } from '@bazis/web-model';
 import { buildApp } from '../../apps/api/src/app.js';
 import { ActivityFeed, type ActivitySnapshot } from '../../apps/api/src/web/activity.js';
 import { archivedPreviewTextures } from '../../apps/api/src/web/bazis-package.js';
@@ -42,6 +43,13 @@ const original = webSpecSchema.parse({
   version: 1, name: 'Контрольный шкаф',
   modules: [{ id: 'cabinet', name: 'Шкаф', width: 600, height: 720, depth: 400, shelves: 1 }],
 });
+const consoleSpec=webSpecSchema.parse({version:1,name:'Подвесная консоль',modules:[{
+  id:'console',name:'Тумба',y:800,width:1100,height:240,depth:350,drawers:2,drawerLayout:'side-by-side',partitions:1,
+  topStyle:'cover-fronts',back:true,hanging:{family:'camar'},
+  drawerBox:{materialId:'board-plain-white-15',bottomMaterialId:'board-plain-white-15',runner:{family:'blum-movento',nominalLength:300,article:'760H3000S'}},
+  frontHandle:{length:188,centers:160,projection:24,barDiameter:10,postDiameter:8,section:'rectangular',materialId:'metal-brass'},
+  frontMilling:{count:3,inset:27,spacing:26,cornerRadius:0,face:'min',profile:[[-4,0],[0,3],[4,0]]},
+}]});
 
 function deferred<T>() {
   let resolve!: (result: T) => void;
@@ -159,7 +167,7 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
     admin = new pg.Pool({ connectionString });
     await admin.query(`CREATE SCHEMA "${schema}"`);
     pool = new pg.Pool({ connectionString, options: `-c search_path=${schema},pg_catalog` });
-    for (const name of ['004_web_projects.sql', '005_shared_web_demo.sql', '006_web_viewer_cache.sql', '007_web_model_receipts.sql', '008_web_release_gate.sql', '009_web_receipt_telemetry.sql', '010_web_dimension_reviews.sql', '011_web_turn_checkpoints.sql']) {
+    for (const name of ['004_web_projects.sql', '005_shared_web_demo.sql', '006_web_viewer_cache.sql', '007_web_model_receipts.sql', '008_web_release_gate.sql', '009_web_receipt_telemetry.sql', '010_web_dimension_reviews.sql', '011_web_turn_checkpoints.sql', '012_web_receipt_diagnostics.sql']) {
       await pool.query(await readFile(new URL(`../../packages/storage/migrations/${name}`, import.meta.url), 'utf8'));
     }
     await start();
@@ -201,13 +209,7 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
     const cookie=sessionCookie((await send('POST','/api/web/session',undefined,{token:aliceInvite})).headers['set-cookie']);
     const created=await send('POST','/api/web/projects',cookie,{name:'Служебная консоль'});
     const {id}=created.json().project;
-    const spec=webSpecSchema.parse({version:1,name:'Подвесная консоль',modules:[{
-      id:'console',name:'Тумба',y:800,width:1100,height:240,depth:350,drawers:2,drawerLayout:'side-by-side',partitions:1,
-      topStyle:'cover-fronts',back:true,hanging:{family:'camar'},
-      drawerBox:{materialId:'board-plain-white-15',bottomMaterialId:'board-plain-white-15',runner:{family:'blum-movento',nominalLength:300,article:'760H3000S'}},
-      frontHandle:{length:188,centers:160,projection:24,barDiameter:10,postDiameter:8,section:'rectangular',materialId:'metal-brass'},
-      frontMilling:{count:3,inset:27,spacing:26,cornerRadius:0,face:'min',profile:[[-4,0],[0,3],[4,0]]},
-    }]});
+    const spec=consoleSpec;
     const seen: WebTurnInput[]=[];
     controlledPlan=async input=>{
       seen.push(input);
@@ -238,7 +240,7 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
         const receipt=await send('GET',url(id)+'/turns/'+turnId+'/receipt',cookie);
         expect(receipt.json()).toMatchObject({status:'ready',execution:'local-parameters',calls:[]});
       }
-      expect(seen[2].previousScene).toEqual(deep.revisions[0].scene);
+      expect(seen.map(input=>input.text)).toEqual(['Собери служебную тумбу.']);
       expect((await send('GET',old.bazis.url,cookie)).rawPayload.equals(b3d)).toBe(true);
 
       const {result:already}=await message('Поменяй цвет ручек на чёрный','answered');
@@ -615,6 +617,123 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       expect(await pending(first)).toBe(false);
     } finally { finish.forEach(gate => gate.resolve()); controlledPlan = undefined; }
   });
+
+  it('публикует точные правки и материал при двух заблокированных планах, сохраняя порядок и границы очередей', async()=>{
+    const owner=sessionCookie((await send('POST','/api/web/session',undefined,{token:aliceInvite})).headers['set-cookie']);
+    const make=async(name:string)=>(await send('POST','/api/web/projects',owner,{name})).json().project.id as string;
+    const message=(project:string,text:string,key=randomUUID())=>send('POST',url(project)+'/messages',owner,{text},{'idempotency-key':key});
+    const [cabinet,first,second,ambiguous,fallback,approval]=await Promise.all(['Сохранённая консоль','Первый фон','Второй фон','Требуется чтение','Нужен другой способ','Согласование']
+      .map(make));
+    const spec=consoleSpec;
+    const starts=[deferred<void>(),deferred<void>()], gates=[deferred<void>(),deferred<void>()];
+    const remote='Сделай тумбу глубже по фото и полностью замени устройство ящиков';
+    const unsupported='Сделай высоту корпуса 100 мм и добавь 35 полок';
+    const forwarded: string[]=[];
+    const top=compileWebModel(spec).scene.panels.find(part=>part.role==='top')!;
+    const row=top.id+':uSize';
+    const draft:DimensionReviewDraft={groups:[{id:top.id,label:top.name,dimensions:[{id:row,label:'Ширина',valueMm:top.max[0]-top.min[0],
+      source:'measured',basis:'Размер сохранённой детали.'}]}],snapshot:{kind:'component',spec,bindings:[{row,partId:top.id,axis:'uSize'}],
+      brief:'Согласовать исходный размер',notes:[],imageSizes:[]}};
+    const initialModels=catalogModels;
+    controlledPlan=async input=>{
+      if(input.text==='Сохранить исходную консоль')return {kind:'propose',text:'Готово.',spec};
+      if(input.text==='Предложи условия сборки')return {kind:'clarify',text:'Согласуйте размер.',dimensionReview:draft};
+      if(input.dimensionReview?.action==='confirm')return designWebFurniture(input);
+      if(input.text==='Длительная модель 1'||input.text==='Длительная модель 2'){
+        const index=input.text.endsWith('1')?0:1;
+        starts[index].resolve();
+        await gates[index].promise;
+        return {kind:'propose',text:'Готово.',spec};
+      }
+      forwarded.push(input.text);
+      return {kind:'clarify',text:'Уточните способ размещения.'};
+    };
+    const network=vi.spyOn(globalThis,'fetch').mockRejectedValue(new Error('Локальный тест без внешних запросов'));
+    const deferrals=vi.spyOn(WebStore.prototype,'deferLocalEdit');
+    try{
+      for(const target of [cabinet,ambiguous,fallback]){
+        expect((await message(target,'Сохранить исходную консоль')).statusCode).toBe(202);
+        await waitProject(owner,target,'ready');
+      }
+      expect((await message(approval,'Предложи условия сборки')).statusCode).toBe(202);
+      const review=(await waitProject(owner,approval,'clarify')).messages.at(-1).dimensionReview;
+      const initial=await waitProject(owner,cabinet,'ready'), archive=initial.revisions[0];
+      const oldBytes=(await send('GET',archive.bazis.url,owner)).rawPayload;
+      await Promise.all([message(first,'Длительная модель 1'),message(second,'Длительная модель 2')]);
+      await Promise.all(starts.map(barrier=>barrier.promise));
+
+      const needsModel=await send('POST',url(ambiguous)+'/messages',owner,{text:remote,localEdit:'exact'},
+        {'idempotency-key':randomUUID()});
+      expect(needsModel.statusCode).toBe(202);
+      const needsFallback=await message(fallback,unsupported);
+      expect(needsFallback.statusCode).toBe(202);
+      await vi.waitFor(async()=>{
+        expect(deferrals).toHaveBeenCalledTimes(1);
+        const {rows: waiting}=await pool.query<{id:string; status:string; attempts:number; local:string|null}>(
+          `SELECT id,status,attempts,request->>'localEdit' AS local FROM web_turns WHERE id=ANY($1::uuid[])`,
+          [[needsModel.json().turn.id,needsFallback.json().turn.id]]);
+        expect(waiting).toHaveLength(2);
+        expect(waiting.every(row=>row.status==='queued'&&row.attempts===0&&row.local===null)).toBe(true);
+      });
+      expect((await message(ambiguous,'Сделай тумбу глубиной 420 мм')).statusCode).toBe(409);
+      expect(forwarded).toEqual([]);
+
+      catalogModels=[];
+      const depthText='Сделай тумбу глубиной 400 мм', key=randomUUID(), started=performance.now();
+      const [edit,replay]=await Promise.all([message(cabinet,depthText,key),message(cabinet,depthText,key)]);
+      expect([200,202]).toContain(replay.statusCode);
+      expect(edit.json().turn.id).toBe(replay.json().turn.id);
+      const changed=await waitProject(owner,cabinet,'ready');
+      const native=await send('GET',changed.revisions[0].bazis.url,owner);
+      expect(native.statusCode).toBe(200);
+      expect(performance.now()-started).toBeLessThan(5000);
+      expect(native.rawPayload.subarray(0,4).toString()).toBe('BZ85');
+      expect(native.rawPayload).not.toEqual(oldBytes);
+      expect(changed.revisions).toHaveLength(2);
+      expect(changed.revisions[0].scene.bounds.max[2]).toBeCloseTo(402.5);
+      expect((await send('GET',archive.bazis.url,owner)).rawPayload).toEqual(oldBytes);
+      expect((await send('GET',url(cabinet)+'/turns/'+edit.json().turn.id+'/receipt',owner)).json()).toMatchObject({status:'ready',execution:'local-parameters',calls:[]});
+      const color=await message(cabinet,'Поменяй цвет ручек на чёрный');
+      expect(color.statusCode).toBe(202);
+      const black=await waitProject(owner,cabinet,'ready');
+      expect(black.revisions).toHaveLength(3);
+      expect(black.revisions[0].scene.motions).toEqual(changed.revisions[0].scene.motions);
+      expect((await send('GET',url(cabinet)+'/turns/'+color.json().turn.id+'/receipt',owner)).json()).toMatchObject({status:'ready',execution:'local-parameters',calls:[]});
+      const fromId=black.revisions[0].scene.panels.find((panel:{role:string})=>panel.role==='side-l').materialId;
+      const toId=fromId==='board-oak'?'board-white':'board-oak';
+      const material=await send('POST',url(cabinet)+'/materials',owner,{baseRevisionId:black.revisions[0].id,fromId,toId},
+        {'idempotency-key':randomUUID()});
+      expect(material.statusCode).toBe(202);
+      const finished=await waitProject(owner,cabinet,'ready');
+      expect(finished.revisions).toHaveLength(4);
+      expect(finished.revisions[0].scene.panels.some((panel:{materialId:string})=>panel.materialId===toId)).toBe(true);
+      expect((await send('GET',url(cabinet)+'/turns/'+material.json().turn.id+'/receipt',owner)).json()).toMatchObject({status:'ready',calls:[]});
+      const confirm=await send('POST',url(approval)+'/messages',owner,{reviewAction:'confirm',reviewId:review.id,reviewVersion:review.version},
+        {'idempotency-key':randomUUID()});
+      expect(confirm.statusCode).toBe(202);
+      expect((await waitProject(owner,approval,'ready')).revisions).toHaveLength(1);
+      expect((await send('GET',url(approval)+'/turns/'+confirm.json().turn.id+'/receipt',owner)).json()).toMatchObject({status:'ready',execution:'local-parameters',calls:[]});
+      expect(forwarded).toEqual([]);
+      for(const background of [first,second])expect((await send('GET',url(background),owner)).json().project.pending).toBe(true);
+      expect(network).not.toHaveBeenCalled();
+
+      gates[0].resolve();
+      await waitProject(owner,ambiguous,'clarify');
+      await waitProject(owner,fallback,'clarify');
+      expect(forwarded).toEqual([remote,unsupported]);
+      const {rows: [resumed]}=await pool.query('SELECT status,attempts FROM web_turns WHERE id=$1',[needsFallback.json().turn.id]);
+      expect(resumed).toMatchObject({status:'clarify',attempts:1});
+      expect((await send('GET',url(second),owner)).json().project.pending).toBe(true);
+      gates[1].resolve();
+      await Promise.all([waitProject(owner,first,'ready'),waitProject(owner,second,'ready')]);
+    } finally {
+      gates.forEach(gate=>gate.resolve());
+      catalogModels=initialModels;
+      deferrals.mockRestore();
+      network.mockRestore();
+      controlledPlan=undefined;
+    }
+  }, 12_000);
 
   it('передаёт явно указанную опубликованную опору из того же проекта и сохраняет историю', async () => {
     const owner = alice ?? sessionCookie((await send('POST', '/api/web/session', undefined, { token: aliceInvite })).headers['set-cookie']);
@@ -1145,10 +1264,12 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
   });
 
   it('закрывает активный SSE при остановке сервера до завершения рабочего задания', async () => {
+    const entered = deferred<void>();
     const releasePlan = deferred<void>();
     let peer: Awaited<ReturnType<typeof openActivity>> | undefined;
     let closing: Promise<unknown> | undefined;
     controlledPlan = async () => {
+      entered.resolve();
       await releasePlan.promise;
       return { kind: 'answer', text: 'Ответ сохранён.' };
     };
@@ -1158,6 +1279,7 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
         'idempotency-key': randomUUID(),
       });
       const turnId = request.json().turn.id;
+      await entered.promise;
       peer = await openActivity(`${eventOrigin}${url(project.id)}/turns/${turnId}/activity`, alice);
       activityFrame(await peer.read());
       closing = app.close();

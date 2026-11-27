@@ -10,6 +10,8 @@ import { applyConstructionInstructions, constructionVisionGuide, constructionWir
 import { constructionDetailContent, constructionPhotoDetails, type ConstructionPhotoDetail } from './construction-photos.js';
 import { facadeQuadSchema, locatedProfiledFrontSchema } from './casework-front-relief.js';
 import { markObservedTonalProfiles } from './casework-pull-localization.js';
+import { declaredSchemaPath } from './cad-schema-diagnostic.js';
+import { describeObservationRejection, markObservationRejection } from './provider-receipt.js';
 
 const imageNumber = z.number().int().positive();
 const mm = z.number().positive().max(40_000);
@@ -413,8 +415,8 @@ function sanitizeConstruction(raw: unknown, imageSizes: readonly FastImageSize[]
 export function readFastPerception(input: Pick<WebTurnInput, 'images'> & Partial<Pick<WebTurnInput, 'text'>>, message: ProviderMessage, responseFormat: 'tool' | 'json' = 'tool',
   imageSizes?: readonly FastImageSize[], options: FastPerceptionOptions = {}): FastPerception {
   const assigned = assignedSources(input, options);
+  const schema = imageSizes ? fastPixelAnnotationSchema : normalizedWire;
   try {
-    const schema = imageSizes ? fastPixelAnnotationSchema : normalizedWire;
     const raw = responseFormat === 'tool' ? readStep(message, toolName, z.record(z.unknown())) : parseProviderJson(message.content);
     const prepared = sanitizeConstruction(raw, imageSizes, assigned ? undefined : options.sourceRoles, assigned);
     const parse = <T extends z.ZodTypeAny>(expected: T): z.infer<T> => expected.parse(prepared);
@@ -422,22 +424,23 @@ export function readFastPerception(input: Pick<WebTurnInput, 'images'> & Partial
       ? parse(imageSizes ? pixelProbe : normalizedProbe) : parse(schema);
     if ('unsupported' in answer) throw new UnsupportedCaseworkError(answer.unsupported);
     if (assigned && (!imageSizes || !assigned.some(source => source.image === answer.visualImage && source.role === 'appearance')))
-      throw new Error('Нет целевого визуального холста');
+      throw markObservationRejection(new Error('Нет целевого визуального холста'), { rejectionKind: 'unmatched-source', schemaPath: 'visualImage' });
     if (assigned && options.knownUnitCount !== undefined && answer.blocks.length !== options.knownUnitCount&&!options.acceptIncompleteUnits)
-      throw new Error('Не совпадает подтверждённое число самостоятельных блоков');
+      throw markObservationRejection(new Error('Не совпадает подтверждённое число самостоятельных блоков'), { rejectionKind: 'count-mismatch', schemaPath: 'blocks' });
     if (answer.sources.length !== input.images.length || answer.sources.some(({ image }) => image > input.images.length))
-      throw new Error('Получены результаты не для всех приложений');
+      throw markObservationRejection(new Error('Получены результаты не для всех приложений'), { rejectionKind: 'unmatched-source', schemaPath: 'sources' });
     const normalized = imageSizes ? normalizePixels(answer, imageSizes[answer.visualImage - 1]) : answer;
     if(normalized.sources.some(source=>source.image===normalized.visualImage&&source.role==='appearance'))
       for(const block of normalized.blocks)markObservedTonalProfiles(block.faces);
     return applyConstructionInstructions(normalized, input.text ?? '', { strictProjection: options.strictProjection });
   } catch (error) {
     if (error instanceof UnsupportedCaseworkError) throw error;
-    const field=error instanceof z.ZodError?error.issues[0]?.path.filter(value=>typeof value==='number'||/^[A-Za-z_][A-Za-z0-9_]{0,39}$/u.test(String(value))).slice(0,8).join('.'):undefined;
-    throw Object.assign(modelError('MODEL_INVALID', 'Модель не вернула полную проверяемую разметку исходных изображений.'),{
-      observationIssue:error instanceof SyntaxError?'invalid-json':field?'invalid-field':'unmatched-source',
-      ...(field && {observationField:field}),
-    });
+    const rejection = describeObservationRejection(error);
+    const schemaPath = rejection.schemaPath ?? declaredSchemaPath(error, schema, ...(assigned ? [fastAppearanceSchema] : []));
+    const sourceMismatch = schemaPath && error instanceof z.ZodError && error.issues.some(issue => issue.code === 'custom' &&
+      issue.path.join('.') === schemaPath && (schemaPath === 'visualImage' || schemaPath.endsWith('.sourceImage')));
+    throw markObservationRejection(modelError('MODEL_INVALID', 'Модель не вернула полную проверяемую разметку исходных изображений.'),
+      { rejectionKind: sourceMismatch ? 'unmatched-source' : rejection.rejectionKind, schemaPath });
   }
 }
 

@@ -56,8 +56,9 @@ function equipmentMentions(text: string, kind: EquipmentKind) {
   });
 }
 
-function mentionedEquipment(text: string) {
-  return equipmentKinds.filter(kind => equipmentMentions(text, kind).some(m => !m.neighboring && !m.excluded));
+export function mentionedKitchenEquipment(text: string) {
+  const normalized = naturalText(text);
+  return equipmentKinds.filter(kind => equipmentMentions(normalized, kind).some(m => !m.neighboring && !m.excluded));
 }
 
 function slotSources(slot: KitchenSlot, brief: string) {
@@ -82,7 +83,7 @@ function knownEquipmentDimensions(sources: string[], kind: EquipmentKind): Dimen
   }
   for (const part of sources) {
     const heading = namedDevice.exec(part);
-    if (!heading || mentionedEquipment(part).length !== 1) continue;
+    if (!heading || mentionedKitchenEquipment(part).length !== 1) continue;
     const body = part.slice(heading[0].length).split(words('вырез\\p{L}*|ниш\\p{L}*|шкаф\\p{L}*|корпус\\p{L}*|cut[ -]?out|cabinet'))[0];
     for (const key of dimensionNames) {
       const field = new RegExp(`${words(dimensionWords[key]).source}\\s*(?:[:=–—-]\\s*)?(\\d+(?:[.,]\\d+)?)\\s*(мм|mm|см|cm)(?!\\p{L})`, 'gu');
@@ -141,12 +142,12 @@ export function resolveKitchenSlot(slot: KitchenSlot, plan: KitchenSlotPlan, sou
   if (form === 'detailed') return;
   const { sources, local } = slotSources(slot, sourceBrief);
   const localText = [naturalText(base.name), naturalText(purpose), ...local].join('\n');
-  const mentioned = mentionedEquipment(localText);
+  const mentioned = mentionedKitchenEquipment(localText);
   const declared = base.equipment?.kind ?? (slotKind === 'sink' ? 'sink' : undefined);
   if (mentioned.length > 1 || (declared && mentioned.length && declared !== mentioned[0])) return;
   const equipmentKind = declared ?? mentioned[0];
   const headedSources = equipmentKind ? sources.filter(part => deviceHeading(equipmentKind).test(part) &&
-    mentionedEquipment(part).every(kind => kind === equipmentKind)) : [];
+    mentionedKitchenEquipment(part).every(kind => kind === equipmentKind)) : [];
   const text = [localText, ...headedSources].join('\n');
   if (equipmentKind && equipmentMentions(text, equipmentKind).some(m => !m.neighboring && m.excluded)) return;
   const totalHeight = base.height ?? plan.height ?? kitchenRunDefaults[plan.kind].height;

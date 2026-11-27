@@ -1,6 +1,6 @@
-import { approvesCaseworkDoorPair, cadSchemaDiagnostic, checkpointKey, kitchenRevisionEvidence, needsCaseworkSource, requestedKitchenEvidenceRevision,
+import { approvesCaseworkDoorPair, cadSchemaDiagnostic, checkpointKey, kitchenRevisionEvidence, needsCaseworkSource, planLocalRevisionEdit, requestedKitchenEvidenceRevision,
   webSpecSchema, withProviderReceipts, withTurnCheckpoints } from '@bazis/web-model';
-import type {ArtifactReview, WebTurnResult, WebStage} from '@bazis/web-model';
+import type {ArtifactReview, ProviderCallReceipt, WebTurnInput, WebTurnResult, WebStage} from '@bazis/web-model';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,7 +8,7 @@ import type { ActivityFeed } from './activity.js';
 import { verifyReleaseOriginal } from './release-original-proof.js';
 import type { WebStore } from './storage.js';
 import { LEGACY_GLM_MODEL } from './types.js';
-import type { Estimate, Job, Outcome, ReviewAttachment, WebActivity, WebRuntime, WebSpec } from './types.js';
+import type { Estimate, Job, Outcome, ReviewAttachment, WebActivity, WebRuntime, WebSpec, WorkLane } from './types.js';
 
 const SAFE_ERROR_CODES = new Set([
   'NEEDS_CONFIGURATION', 'PROVIDER_AUTH', 'PROVIDER_RATE_LIMIT', 'PROVIDER_UNAVAILABLE',
@@ -29,10 +29,10 @@ function safeError(error: unknown, fallback: string): string {
 }
 
 export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: ActivityFeed) {
-  const running = new Set<Promise<void>>();
+  const running = { model: new Set<Promise<void>>(), local: new Set<Promise<void>>() };
   let timer: NodeJS.Timeout | undefined;
 
-  async function processJob(job: Job, notify: (item: WebActivity) => void, imageDirectory?: string): Promise<Outcome> {
+  async function processJob(job: Job, notify: (item: WebActivity) => void, imageDirectory?: string): Promise<Outcome | 'defer'> {
     let stage: WebStage = 'context';
     const completed = new Set<WebStage>();
     const emit = (item: WebActivity) => {
@@ -99,6 +99,8 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         text = 'Заменил материал и пересчитал расход.';
       } else {
         const decision = request.dimensionReview;
+        const localEdit = releaseVerification === undefined && request.localEdit;
+        const localReview = decision?.action === 'confirm' || decision?.action === 'revise' && request.localDimensionReview;
         if (decision?.action === 'decline') return { status: 'clarify', text: 'Напишите поправку к размерам или приложите новый эскиз.', execution: 'local-parameters' };
         const [review, history, base, storedCheckpoints] = await Promise.all([
           store.dimensionReviewContext(job),
@@ -117,7 +119,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         const current = base?.spec ?? null;
         const pending = !decision && base ? await store.pendingEdit(job, base.id) : undefined;
         const continuation=pending?.caseworkDoorPair&&approvesCaseworkDoorPair(request.text);
-        const construction=!decision&&(needsCaseworkSource(request.text)||continuation)?await store.currentCaseworkSource(job):undefined;
+        const construction=!decision&&(localEdit||needsCaseworkSource(request.text)||continuation)?await store.currentCaseworkSource(job):undefined;
         const images=imageDirectory?await store.images(job,imageDirectory,review,construction):[];
         if (releaseVerification!==undefined) releaseImages=images;
         const requestedRevision = decision ? undefined : requestedKitchenEvidenceRevision(request.text, history);
@@ -132,37 +134,40 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         });
         try {
           completed.add('context');
-          emit({ stage: 'planning', title: 'Передаю задачу планировщику' });
+          emit({ stage: 'planning', title: localEdit || localReview ? 'Проверяю параметры сохранённой конструкции' : 'Передаю задачу планировщику' });
           const textForPlanner = decision?.action === 'prepare' ? review!.brief : request.text;
           let providerCalled = false;
-          const invoke = (resume: boolean) => withTurnCheckpoints(checkpoints, () => withProviderReceipts(receipt => {
-            if (decision?.action === 'confirm' || decision?.action === 'revise' && request.localDimensionReview)
-              throw new Error('Этот ход выполняется по сохранённой версии размеров.');
+          const recordReceipt = (receipt: ProviderCallReceipt) => {
+            if (localEdit || localReview) throw new Error('Этот ход выполняется по сохранённой конструкции.');
             providerCalled = true;
             if (receipt.status === 'completed' && receipt.stage) completed.add(receipt.stage);
             return store.writeProviderReceipt(job, receipt);
-          }, () => runtime.plan({
-            text: textForPlanner, current, images, history, sessionId,
-            previousScene: base?.scene, pendingEdit: pending,
-            ...(construction && {caseworkSource:construction.input}),
-            modelId: request.modelId ?? LEGACY_GLM_MODEL.id,
-            ...(decision && { dimensionReview: { action: decision.action, draft: review?.draft } }),
-            ...(resume && { resume: true }),
-            ...(reference && {
-              referenceSpec: reference.spec,
-              referenceEvidence: kitchenRevisionEvidence(reference.spec, reference.scene, {
-                number: reference.number, publishedAt: reference.created_at.toISOString(),
+          };
+          const invoke = (resume: boolean) => withTurnCheckpoints(checkpoints, () => withProviderReceipts(recordReceipt, () => {
+            const input: WebTurnInput = {
+              text: textForPlanner, current, images, history, sessionId,
+              previousScene: base?.scene, pendingEdit: pending,
+              ...(construction && {caseworkSource:construction.input}),
+              modelId: request.modelId ?? LEGACY_GLM_MODEL.id,
+              ...(decision && { dimensionReview: { action: decision.action, draft: review?.draft } }),
+              ...(resume && { resume: true }),
+              ...(reference && {
+                referenceSpec: reference.spec,
+                referenceEvidence: kitchenRevisionEvidence(reference.spec, reference.scene, {
+                  number: reference.number, publishedAt: reference.created_at.toISOString(),
+                }),
               }),
-            }),
-            onActivity: (item) => emit({
-              ...item,
-              updateKey: item.updateKey ? `model-${item.updateKey}` : undefined,
-            }),
-          })));
+              onActivity: (item) => emit({
+                ...item,
+                updateKey: item.updateKey ? `model-${item.updateKey}` : undefined,
+              }),
+            };
+            return localEdit ? planLocalRevisionEdit(input) : runtime.plan(input);
+          }));
           const planKey = checkpointKey('verified-construction-v2', process.env.PERO_CAD_RELEASE_IMAGE, base?.id,
             request.modelId, textForPlanner, decision, images.map(image => image.contentHash));
           const prepared = checkpoints.values.get(planKey) as (Extract<WebTurnResult,{kind:'propose'}> & {review?:ArtifactReview}) | undefined;
-          let plan: WebTurnResult;
+          let plan: WebTurnResult | undefined;
           const resuming = job.attempts > 1 || (releaseVerification===undefined && !!request.retryGeneration);
           if (resuming && prepared?.kind === 'propose' && webSpecSchema.safeParse(prepared.spec).success) {
             emit({stage:'validation', title:'Восстановил проверенную конструкцию, продолжаю сборку'});
@@ -179,7 +184,11 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
               plan = await invoke(true);
             }
           }
-          execution = decision && !providerCalled ? 'local-parameters' : plan.execution;
+          if (!plan) {
+            if (localEdit === 'candidate') return 'defer';
+            return {status:'clarify',execution:'local-parameters',text:'Уточните деталь и её параметр в текущей редакции.'};
+          }
+          execution = localEdit || decision && !providerCalled ? 'local-parameters' : plan.execution;
           if (releaseVerification!==undefined && plan.kind!=='propose')
             return failure(undefined, 'Редакция не сохранена. Для независимой проверки нужна собранная модель.',
               'RELEASE_VERIFICATION_FAILED');
@@ -206,7 +215,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
               const source=initial.caseworkSource;
               const sourcePixels=!images.length && source && review ? await store.confirmedPixels(job,review.sourceIds,
                 [source.layout.visualImage,...(source.views??[]).flatMap(view=>view.image?[view.image]:[])]) : undefined;
-              return withTurnCheckpoints(checkpoints,()=>withProviderReceipts(receipt=>store.writeProviderReceipt(job,receipt),()=>
+              return withTurnCheckpoints(checkpoints,()=>withProviderReceipts(recordReceipt,()=>
                 inspect({text:review?.brief??textForPlanner,current:null,history,images,
                   modelId:request.modelId,sessionId,onActivity:emit},{...initial,spec},product.scene,product.glb,{
                   approved:decision?.action==='confirm'||wasRepaired,alreadyReviewed:completed.has('review'),sourcePixels,
@@ -279,9 +288,9 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       artifact: { spec, ...compiled, estimate: savedEstimate ?? compiled.estimate, b3d } };
   }
 
-  async function drain() {
+  async function drain(lane: WorkLane) {
     while (timer) {
-      const job = await store.claim();
+      const job = await store.claim(lane);
       if (!job) return;
       activity.claim(job);
       const emit = (item: WebActivity) => activity.publish(job, item);
@@ -304,9 +313,13 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       let imageDirectory: string | undefined;
       try {
         if (job.request.kind === 'chat' && job.request.referenceMode !== 'text-only' && !job.request.localDimensionReview &&
-            job.request.dimensionReview?.action !== 'confirm')
+            job.request.dimensionReview?.action !== 'confirm' && (!job.request.localEdit || job.request.releaseVerification))
           imageDirectory = await mkdtemp(join(tmpdir(), 'pero-cad-references-'));
         const result = await processJob(job, emit, imageDirectory);
+        if (result === 'defer') {
+          if (await store.deferLocalEdit(job)) wake();
+          continue;
+        }
         emit({
           stage: 'save',
           title: result.status === 'ready' && result.artifact ? 'Сохраняю редакцию' : 'Сохраняю результат',
@@ -324,11 +337,14 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
 
   function wake() {
     if (!timer) return;
-    for (let lane = running.size; lane < 2; lane++) {
-      const work = drain()
-        .catch(() => console.error('Сайт: обработка очереди прервана, задача будет доступна по истечении аренды.'))
-        .finally(() => running.delete(work));
-      running.add(work);
+    for (const [lane, capacity] of [['model', 2], ['local', 1]] as const) {
+      const active = running[lane];
+      while (active.size < capacity) {
+        const work = drain(lane)
+          .catch(() => console.error('Сайт: обработка очереди прервана, задача будет доступна по истечении аренды.'))
+          .finally(() => active.delete(work));
+        active.add(work);
+      }
     }
   }
 
@@ -341,7 +357,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
     async stop() {
       clearInterval(timer);
       timer = undefined;
-      await Promise.all(running);
+      await Promise.all([...running.model, ...running.local]);
     },
   };
 }

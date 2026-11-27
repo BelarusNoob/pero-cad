@@ -6,6 +6,7 @@ import pg from 'pg';
 import sharp from 'sharp';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
+import { compileWebModel, webSpecSchema } from '@bazis/web-model';
 import { digest, WebStore } from '../../apps/api/src/web/storage.js';
 import { LEGACY_GLM_MODEL, type Job, type ReviewAttachment, type Upload, type WebModelChoice } from '../../apps/api/src/web/types.js';
 import { furnitureTool } from '../../packages/web-model/src/model-steps.js';
@@ -46,7 +47,7 @@ describe.skipIf(!connectionString)('PostgreSQL: повторное чтение 
     await admin.query(`CREATE SCHEMA "${schema}"`);
     pool=new pg.Pool({connectionString,options:`-c search_path=${schema},pg_catalog`});
     for(const file of ['004_web_projects.sql','005_shared_web_demo.sql','006_web_viewer_cache.sql','007_web_model_receipts.sql',
-      '008_web_release_gate.sql','009_web_receipt_telemetry.sql','010_web_dimension_reviews.sql','011_web_turn_checkpoints.sql'])
+      '008_web_release_gate.sql','009_web_receipt_telemetry.sql','010_web_dimension_reviews.sql','011_web_turn_checkpoints.sql','012_web_receipt_diagnostics.sql'])
       await pool.query(await readFile(new URL(`../../packages/storage/migrations/${file}`,import.meta.url),'utf8'));
     store=new WebStore(pool);
     folder=await mkdtemp(join(tmpdir(),'pero-checkpoint-fixtures-'));
@@ -80,6 +81,36 @@ describe.skipIf(!connectionString)('PostgreSQL: повторное чтение 
     expect(active?.id).toBe(emitted.id);
     return active!;
   }
+
+  it('разделяет очереди и восстанавливает тот же локальный ход с сохранённым этапом после истечения аренды',async()=>{
+    const edited=await store.createProject(owner,'Локальная редакция');
+    const remote=await store.createProject(owner,'Планировщик');
+    const start=await turn(edited,'Построй корпус');
+    const spec=webSpecSchema.parse({version:1,name:'Контрольный корпус',modules:[{id:'cabinet',name:'Шкаф',width:600,height:720,depth:400,doors:2}]});
+    await store.finish(start,{status:'ready',text:'Собрано.',artifact:{spec,...compileWebModel(spec),b3d:Buffer.from('BZ85-fixture')}});
+    const select=async()=>({id:selectedModel.id,model:selectedModel});
+    const model=await store.enqueue(owner,remote,randomUUID(),{kind:'chat',text:'Сделай крышку по описанию'},[],select);
+    const exact=await store.enqueue(owner,edited,randomUUID(),{kind:'chat',text:'Сделай ширину 700 мм'},[],select);
+    const [localJob,modelJob]=await Promise.all([store.claim('local'),store.claim('model')]);
+    expect(localJob).toMatchObject({id:exact.id,attempts:1,request:{localEdit:'candidate'}});
+    expect(modelJob?.id).toBe(model.id);
+    await (await store.checkpoints(localJob!)).save('accepted-local-plan',{width:700});
+    await pool.query("UPDATE web_turns SET lease_until=clock_timestamp()-interval '1 second' WHERE id=$1",[exact.id]);
+    expect(await store.claim('model')).toBeNull();
+    expect(await store.deferLocalEdit(localJob!)).toBe(false);
+    const restored=await store.claim('local');
+    expect(restored).toMatchObject({id:exact.id,attempts:2});
+    expect(restored!.lease_token).not.toBe(localJob!.lease_token);
+    expect((await store.checkpoints(restored!)).values.get('accepted-local-plan')).toEqual({width:700});
+    expect(await store.finish(localJob!,{status:'ready',text:'Старая попытка.'})).toBe(false);
+    expect(await store.deferLocalEdit(restored!)).toBe(true);
+    expect(await store.claim('local')).toBeNull();
+    const redirected=await store.claim('model');
+    expect(redirected).toMatchObject({id:exact.id,attempts:2});
+    expect(redirected!.request).not.toHaveProperty('localEdit');
+    expect(await store.finish(redirected!,{status:'ready',text:'Завершено.'})).toBe(true);
+    expect(await store.finish(modelJob!,{status:'ready',text:'Завершено.'})).toBe(true);
+  });
 
   it('во время выпуска разрешает владельцу один согласованный повтор исходного сообщения',async()=>{
     const project=await store.createProject(owner,'Проверка исходного сообщения');

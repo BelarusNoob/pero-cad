@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { countFixtureDoors, decodePng, designPrompt, sketchName, wardrobeReferences, wardrobeSketch } from './fixtures.mjs';
 import { inspectB3d, inspectGlb, verifyScene } from './artifacts.mjs';
-import { acceptanceModel, aggregateProviderUsage, collectAcceptanceCases, releaseProbeHeaders, verifyReceipt } from './browser/driver.mjs';
+import { acceptanceModel, aggregateProviderUsage, collectAcceptanceCases, releaseProbeHeaders, safeReceiptDiagnostics, verifyReceipt } from './browser/driver.mjs';
 
 test('the input sketches differ in the leaf count and carry no textual answer', () => {
   const a = wardrobeSketch(2), b = wardrobeSketch(3);
@@ -150,6 +150,22 @@ test('fast creation preserves the accounting of one failed reference attempt and
   assert.doesNotMatch(JSON.stringify(paths), /memory|discarded/u);
   assert.deepEqual(aggregateProviderUsage(paths),
     { calls: 2, callsWithUsage: 2, promptTokens: 1205, completionTokens: 700, reasoningTokens: 550, cachedTokens: 0 });
+});
+
+test('reports optional observation diagnostics without changing the receipt gate', () => {
+  const receipt = recoveredReceipt(), [failed, completed] = receipt.calls;
+  const diagnostics = { reasoningEffort: 'high', attemptedOperation: 'furniture_perceive_casework',
+    rejectionKind: 'count-mismatch', schemaPath: 'doors' };
+  Object.assign(failed, diagnostics);
+  Object.assign(completed, { ...diagnostics, reasoningEffort: 'low' });
+  const [failedOutput, completedOutput] = verifyReceipt(receipt, 'turn', recoveryModel, 'create');
+  assert.deepEqual(safeReceiptDiagnostics(failedOutput), diagnostics);
+  assert.equal(failedOutput.operation, undefined);
+  assert.deepEqual(safeReceiptDiagnostics(completedOutput), { reasoningEffort: 'low' });
+  assert.equal(completedOutput.operation, diagnostics.attemptedOperation);
+  assert.deepEqual(safeReceiptDiagnostics({ ...failed, schemaPath: '/private/debug.txt' }),
+    { reasoningEffort: 'high', attemptedOperation: diagnostics.attemptedOperation, rejectionKind: diagnostics.rejectionKind });
+  assert.deepEqual(safeReceiptDiagnostics({ ...failed, providerId: 'opencode', errorCode: 'PROVIDER_AUTH' }), {});
 });
 
 test('fast recovery rejects other failures, extra attempts, bad timing and missing accounting', () => {

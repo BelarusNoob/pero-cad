@@ -6,6 +6,8 @@ import type { WebTurnInput } from './planner.js';
 import { imageContent, notesText, type SourceNote } from './reference-context.js';
 import { modelError } from './spec.js';
 import { constructionVisionGuide } from './construction-evidence.js';
+import { declaredSchemaPath } from './cad-schema-diagnostic.js';
+import { describeObservationRejection, markObservationRejection } from './provider-receipt.js';
 
 const coordinates = 'normalized-1000';
 const repairBlock = fastAppearanceSchema.shape.blocks.element;
@@ -67,7 +69,7 @@ function readRepair(message: ProviderMessage, previous: FastPerception) {
     const correctedBlocks = new Map(output.blocks.map(block => [block.id, block]));
     if (correctedBlocks.size!==output.blocks.length||output.blocks.some(block=>!previous.blocks.some(old=>old.id===block.id))||
       !output.partial&&previous.blocks.some(block=>!correctedBlocks.has(block.id))||output.partial&&!output.blocks.length&&!output.accessories.length)
-      throw new Error('Нарушена идентификация блоков');
+      throw markObservationRejection(new Error('Нарушена идентификация блоков'), { rejectionKind: 'unmatched-source', schemaPath: 'blocks' });
     const blocks = previous.blocks.map(block => {
       const correction = correctedBlocks.get(block.id);
       if (!correction || !output.partial) return { ...block, ...correction };
@@ -78,11 +80,12 @@ function readRepair(message: ProviderMessage, previous: FastPerception) {
         faces:[...untouched, ...correction.faces] };
     });
     const correctedParts = new Map(output.accessories.map(item => [item.id, item]));
-    if (correctedParts.size !== output.accessories.length) throw new Error('Повтор идентификатора детали');
+    if (correctedParts.size !== output.accessories.length)
+      throw markObservationRejection(new Error('Повтор идентификатора детали'), { rejectionKind: 'unmatched-source', schemaPath: 'accessories' });
     const accessories = previous.accessories.flatMap(item => {
       const corrected = correctedParts.get(item.id);
       if (hasMeasuredDetails(item) && (corrected ? item.kind!==corrected.kind : !output.partial))
-        throw new Error('Утрачена деталь с подтверждёнными параметрами');
+        throw markObservationRejection(new Error('Утрачена деталь с подтверждёнными параметрами'), { rejectionKind: 'unmatched-source', schemaPath: 'accessories' });
       correctedParts.delete(item.id);
       return corrected ? [item.kind === corrected.kind ? { ...item, ...corrected } : corrected] : output.partial?[item]:[];
     });
@@ -90,11 +93,10 @@ function readRepair(message: ProviderMessage, previous: FastPerception) {
     // Technical data remains attached to its original source and ID. This parse checks every normalized box.
     return fastPerceptionSchema.parse({ ...previous, blocks, accessories });
   } catch (error) {
-    const field = error instanceof z.ZodError ? error.issues[0]?.path.join('.') : undefined;
-    throw Object.assign(modelError('MODEL_INVALID', 'Уточнённая разметка не прошла проверку координат или подтверждённых деталей.'), {
-      observationIssue: error instanceof SyntaxError ? 'invalid-json' : field ? 'invalid-field' : 'unmatched-source',
-      ...(field && { observationField: field }),
-    });
+    const rejection = describeObservationRejection(error);
+    const schemaPath = rejection.schemaPath ?? declaredSchemaPath(error, repairSchema, fastPerceptionSchema);
+    throw markObservationRejection(modelError('MODEL_INVALID', 'Уточнённая разметка не прошла проверку координат или подтверждённых деталей.'),
+      { ...rejection, schemaPath });
   }
 }
 

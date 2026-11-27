@@ -17,6 +17,15 @@ function knownPath(schema: z.ZodTypeAny, path: readonly (string | number)[], at 
   return schema instanceof z.ZodTuple && key < schema.items.length && knownPath(schema.items[key], path, at + 1);
 }
 
+function declaredIssue(error: z.ZodError, schemas: readonly z.ZodTypeAny[]) {
+  return error.issues.find(({ path }) => path.length > 0 && path.length <= 16 &&
+    schemas.some(schema => knownPath(schema, path)));
+}
+
+export function declaredSchemaPath(error: unknown, ...schemas: z.ZodTypeAny[]): string | undefined {
+  return error instanceof z.ZodError ? declaredIssue(error, schemas)?.path.join('.') : undefined;
+}
+
 function userMessage(field: string) {
   if (/\.(?:fixedHeights|drawerHeights|frontHeight|upperFrontSeam)(?:\.\d+)?$/u.test(field))
     return 'Не удалось согласовать высоты фасадного ряда. Проверьте высоту отсека и отметки стыков фасадов.';
@@ -27,9 +36,7 @@ function userMessage(field: string) {
 /** Read only categories and statically declared CAD keys. Dynamic keys and error payloads can contain private data. */
 export function cadSchemaDiagnostic(error: unknown): { issue: string; field?: string; text?: string } | undefined {
   if (!(error instanceof z.ZodError)) return;
-  const schemas = [storageCompositionSchema, webSpecSchema];
-  const located = error.issues.find(({ path }) => path.length > 0 && path.length <= 16 &&
-    schemas.some(schema => knownPath(schema, path)));
+  const located = declaredIssue(error, [storageCompositionSchema, webSpecSchema]);
   const code = (located ?? error.issues[0])?.code;
   const issue = typeof code === 'string' && Object.hasOwn(z.ZodIssueCode, code) ? 'schema-' + code.replaceAll('_', '-') : 'schema-invalid';
   const field = located?.path.join('.');

@@ -58,10 +58,13 @@ export type ReviewAttachment = { name: string; mimeType: ImageMime; source: 'cur
 export type WorkRequest =
   | { kind: 'demo'; text: string; spec?: WebSpec }
   | { kind: 'chat'; text: string; modelId?: string; modelName?: string; referenceMode?: ReferenceMode; retryGeneration?: number; execution?: WebTurnExecution;
+      localEdit?: 'exact' | 'candidate';
       releaseVerification?: string;
       dimensionReview?: DimensionReviewCommand; dimensionReviewRecovery?: { sourceIds: string[]; brief: string }; localDimensionReview?: true }
   | { kind: 'rebuild'; text: string; baseRevisionId: string }
   | { kind: 'material'; text: string; baseRevisionId: string; fromId: string; toId: string };
+
+export type WorkLane = 'model' | 'local';
 
 export interface Job {
   id: string;

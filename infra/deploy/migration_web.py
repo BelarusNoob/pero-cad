@@ -28,8 +28,15 @@ DIMENSIONS = (DIMENSION_REVIEWS, DIMENSION_PROVENANCE)
 CHECKPOINTS = 'web_turn_checkpoints'
 OPTIONAL = (RECEIPTS, *DIMENSIONS, CHECKPOINTS)
 RECEIPT_TELEMETRY = ('operation', 'duration_ms', 'prompt_tokens', 'completion_tokens', 'reasoning_tokens', 'cached_tokens')
+RECEIPT_DIAGNOSTICS = ('reasoning_effort', 'attempted_operation', 'rejection_kind', 'schema_path')
 RECEIPT_BEFORE_TELEMETRY = 'pre-009'
 RECEIPT_WITH_TELEMETRY = '009'
+RECEIPT_WITH_DIAGNOSTICS = '012'
+RECEIPT_PROJECTIONS = {
+    RECEIPT_BEFORE_TELEMETRY: (),
+    RECEIPT_WITH_TELEMETRY: RECEIPT_TELEMETRY,
+    RECEIPT_WITH_DIAGNOSTICS: RECEIPT_TELEMETRY + RECEIPT_DIAGNOSTICS,
+}
 MAX_TEXTURE = 8 * 1024 * 1024
 BLOCK = 1024 * 1024
 
@@ -114,42 +121,42 @@ def table_fingerprint(table, payload):
               FROM public.{table} t)"""
 
 
-def receipt_columns_sql():
-    return 'ARRAY[' + ','.join(sql_literal(field) for field in RECEIPT_TELEMETRY) + ']::text[]'
+def receipt_columns_sql(fields):
+    return 'ARRAY[' + ','.join(sql_literal(field) for field in fields) + ']::text[]'
 
 
 def receipt_projection(source):
     send(source, f"""
-SELECT 'PERO_RECEIPT_PROJECTION=' || to_jsonb((CASE count(*)
-  WHEN 0 THEN '{RECEIPT_BEFORE_TELEMETRY}'
-  WHEN {len(RECEIPT_TELEMETRY)} THEN '{RECEIPT_WITH_TELEMETRY}'
-  ELSE 'unsupported' END)::text)::text
-FROM pg_catalog.pg_attribute
-WHERE attrelid=to_regclass('public.{RECEIPTS}') AND attnum>0 AND NOT attisdropped
-  AND attname::text=ANY({receipt_columns_sql()});
+SELECT 'PERO_RECEIPT_COLUMNS=' || to_jsonb(ARRAY(
+  SELECT attname::text FROM pg_catalog.pg_attribute
+  WHERE attrelid=to_regclass('public.{RECEIPTS}') AND attnum>0 AND NOT attisdropped
+    AND attname::text=ANY({receipt_columns_sql(RECEIPT_PROJECTIONS[RECEIPT_WITH_DIAGNOSTICS])})
+))::text;
 """)
-    projection = tagged(source, 'PERO_RECEIPT_PROJECTION')
-    if projection not in (RECEIPT_BEFORE_TELEMETRY, RECEIPT_WITH_TELEMETRY):
-        raise RuntimeError('The receipt table has an incomplete telemetry schema')
-    return projection
+    found = set(tagged(source, 'PERO_RECEIPT_COLUMNS'))
+    for projection, fields in RECEIPT_PROJECTIONS.items():
+        if found == set(fields):
+            return projection
+    raise RuntimeError('The receipt table has an incomplete telemetry schema')
 
 
-def matching_snapshot(destination, actual, expected, projection):
+def matching_snapshot(destination, actual, expected, projection, target_projection):
     expected_receipts = expected['tables'].get(RECEIPTS)
-    if actual == expected:
-        if projection != RECEIPT_BEFORE_TELEMETRY or not expected_receipts['count']:
-            return actual
-        if receipt_projection(destination) == RECEIPT_BEFORE_TELEMETRY:
-            return actual
+    if actual == expected and (projection is None or projection == target_projection or not expected_receipts['count']):
+        return actual
     actual_receipts = actual['tables'].get(RECEIPTS)
-    if (projection == RECEIPT_WITH_TELEMETRY or expected_receipts is None or actual_receipts is None or
+    if (expected_receipts is None or actual_receipts is None or
             actual_receipts['count'] != expected_receipts['count']):
         return None
     projected = {**actual, 'tables': {**actual['tables'], RECEIPTS: expected_receipts}}
     if projected != expected:
         return None
-    fields = ' OR '.join(f't.{field} IS NOT NULL' for field in RECEIPT_TELEMETRY)
-    payload = f"({TABLE_FIELDS[RECEIPTS]}) - {receipt_columns_sql()}"
+    archive_columns = RECEIPT_PROJECTIONS[projection or RECEIPT_BEFORE_TELEMETRY]
+    added = tuple(field for field in RECEIPT_PROJECTIONS[target_projection] if field not in archive_columns)
+    if not added:
+        return None
+    fields = ' OR '.join(f't.{field} IS NOT NULL' for field in added)
+    payload = f"({TABLE_FIELDS[RECEIPTS]}) - {receipt_columns_sql(added)}"
     send(destination, f"""
 SELECT 'PERO_LEGACY_RECEIPTS=' || jsonb_build_object(
  'allTelemetryNull', NOT EXISTS (SELECT 1 FROM public.{RECEIPTS} t WHERE {fields}),
@@ -320,8 +327,8 @@ def load_archive(archive):
     if manifest.get('format') != 1 or set(manifest['files']) != {'data.dump', 'textures.tar'}:
         raise RuntimeError('The archive format is invalid')
     tables = archive_tables(manifest['snapshot']['tables'])
-    if 'receiptProjection' in manifest and (RECEIPTS not in tables or manifest['receiptProjection'] not in
-                                            (RECEIPT_BEFORE_TELEMETRY, RECEIPT_WITH_TELEMETRY)):
+    projection = manifest.get('receiptProjection')
+    if 'receiptProjection' in manifest and (RECEIPTS not in tables or not isinstance(projection, str) or projection not in RECEIPT_PROJECTIONS):
         raise RuntimeError('The archive has an unknown receipt projection')
     artifact = manifest['snapshot'].setdefault('artifact', None)
     if artifact is not None:
@@ -361,12 +368,15 @@ def restore(archive, database):
         if not set(tables).issubset(target_tables):
             raise RuntimeError('The target is missing a migration required by the archive')
         send(destination, 'LOCK TABLE ' + ','.join('public.' + t for t in target_tables) + ' IN EXCLUSIVE MODE;')
+        target_projection = receipt_projection(destination) if RECEIPTS in tables else None
+        if projection and not set(RECEIPT_PROJECTIONS[projection]).issubset(RECEIPT_PROJECTIONS[target_projection]):
+            raise RuntimeError('The target is missing a receipt migration required by the archive')
         send(destination, manifest_query(target_tables, artifact_id))
         before = tagged(destination, 'PERO_MANIFEST')
         for table in set(target_tables) - set(tables):
             if before['tables'].pop(table)['count']:
                 raise RuntimeError('The target contains data outside the archive scope')
-        equivalent = matching_snapshot(destination, before, expected, projection)
+        equivalent = matching_snapshot(destination, before, expected, projection, target_projection)
         if equivalent is not None:
             send(destination, 'COMMIT;')
             return {'database': database, 'result': 'already-equivalent', 'snapshot': equivalent}
@@ -387,7 +397,7 @@ def restore(archive, database):
                 if proc.wait() != 0:
                     raise RuntimeError('The archive decoder failed')
         send(destination, manifest_query(tables, artifact_id))
-        restored = matching_snapshot(destination, tagged(destination, 'PERO_MANIFEST'), expected, projection)
+        restored = matching_snapshot(destination, tagged(destination, 'PERO_MANIFEST'), expected, projection, target_projection)
         if restored is None:
             raise RuntimeError('Restored content differs from the archive')
         send(destination, """DO $sequence$ BEGIN

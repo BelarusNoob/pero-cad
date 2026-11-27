@@ -147,6 +147,9 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
   if((s.kind!=='casework'&&s.kind!=='recipe'&&s.kind!=='partition')||!s.imageSizes.length||!input.text.trim())return;
   if(s.kind==='recipe'&&s.recipe.form==='existing')return;
   const scaleRequest=requestsReferenceScale(input.text);
+  if(scaleRequest&&s.perception?.sceneScaleReviewed&&s.perception.scaleUnresolved&&input.images.every(im=>im.source==='project')&&
+    asksForAnyScaleReference(input.text))return dimensionQuestion(draft,
+      'На общем виде и крупном плане нет подтверждённой общей меры. Предлагаю размеры из карточки. Можно построить по ним или указать длину видимого отрезка.',true);
   const mentioned=(anchor:PhotoScaleAnchor)=>{
     const name=anchorName(anchor);
     const span=anchor.span;
@@ -208,6 +211,15 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
   return dimensionQuestion({...next,groups},applied?'Пересчитал габариты по указанному ориентиру. Подходят ли эти размеры?':
     next.snapshot.kind==='partition'?'Общий масштаб с предметами в кадре не подтверждён. Проверьте предложенные габариты или укажите измеренный отрезок в плоскости перегородки.':
     'Размер ориентира учтён. В карточке указаны исходные размеры и основания для остальных оценок.',!fresh);
+}
+
+/** Only reuse a scene-wide scale review for an unspecific repeat. A named object or any new figure requires its own lookup. */
+function asksForAnyScaleReference(text:string){
+  const phrase=text.toLocaleLowerCase('ru').replaceAll('ё','е').replace(/[,!.?]/gu,' ').replace(/\s+/gu,' ').trim()
+    .replace(/^(?:(?:у меня|у нас) нет (?:точных )?(?:размеров|замеров|габаритов) |(?:точных )?(?:размеров|замеров|габаритов) нет )(?:поэтому )?/u,'')
+    .replace(/^(?:пожалуйста |попробуй |тогда )+/u,'')
+    .replace(/^(?:оцени|определи|прикинь|посчитай)(?:те)? (?:габариты |размеры |масштаб )?/u,'');
+  return /^(?:по |исходя из |ориентируйся на )(?:размер(?:ам|ов|ности) |габарит(?:ам|ов) )?(?:(?:остальн|друг|видим|окружающ|люб)\p{L}* )*(?:предмет(?:ы|ам|ов|у|а)|объект(?:ы|ам|ов|у|а)|элемент(?:ы|ам|ов|у|а))(?: в кадре| на фото| на снимке| на изображении)?$/u.test(phrase);
 }
 
 export async function answerDimensionReview(input:WebTurnInput,readPhoto?:ReadPhotoScale):Promise<WebTurnResult> {

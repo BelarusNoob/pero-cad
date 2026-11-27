@@ -3,13 +3,13 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
-import { generalReviewIsLocal, isPureEstimateApproval, isRetryText, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
+import { generalReviewIsLocal, isPureEstimateApproval, isRetryText, localRevisionEdit, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
   readDimensionCorrections, requestsCaseworkConstruction, reviewedCaseworkInput, revisionReferenceImages } from '@bazis/web-model';
 import type { DimensionGroup, DimensionReviewDraft, ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
 import type { DimensionReview, DimensionReviewCommand, DimensionReviewContext, DimensionReviewState, Estimate, History, Job, Outcome,
-  PublicDimensionGroup, ReferenceMode, ReviewAttachment, Scene, StoredCaseworkSource, Upload, WebModelSelection, WebSpec, WorkRequest } from './types.js';
+  PublicDimensionGroup, ReferenceMode, ReviewAttachment, Scene, StoredCaseworkSource, Upload, WebModelSelection, WebSpec, WorkLane, WorkRequest } from './types.js';
 import { deriveViewerPreview } from './viewer-preview.js';
 import { permitsReleaseRetry } from './release-retry.js';
 import type { DimensionPrompt, TurnFailure } from './types.js';
@@ -86,6 +86,10 @@ type ReceiptRow = {
   validation: ProviderCallReceipt['validation'] | null;
   error_code: string | null;
   operation: string | null;
+  reasoning_effort: ProviderCallReceipt['reasoningEffort'] | null;
+  attempted_operation: string | null;
+  rejection_kind: ProviderCallReceipt['rejectionKind'] | null;
+  schema_path: string | null;
   duration_ms: number | null;
   prompt_tokens: number | null;
   completion_tokens: number | null;
@@ -94,7 +98,8 @@ type ReceiptRow = {
 };
 
 const receiptColumns = 'c.id,c.provider_id,c.model_id,c.stage,c.status,c.started_at,c.finished_at,c.validation,c.error_code,' +
-  'c.operation,c.duration_ms,c.prompt_tokens,c.completion_tokens,c.reasoning_tokens,c.cached_tokens';
+  'c.operation,c.duration_ms,c.prompt_tokens,c.completion_tokens,c.reasoning_tokens,c.cached_tokens,' +
+  'c.reasoning_effort,c.attempted_operation,c.rejection_kind,c.schema_path';
 const reviewCalibration = `CASE WHEN jsonb_typeof(d.draft#>'{snapshot,perception,subject}')='string'
   AND jsonb_typeof(d.draft#>'{snapshot,brief}')='string' THEN jsonb_build_object(
     'subject',d.draft#>>'{snapshot,perception,subject}', 'anchors',d.draft#>'{snapshot,perception,anchors}',
@@ -126,6 +131,9 @@ function receiptDto(row: ReceiptRow): ProviderCallReceipt {
     ...(row.stage && { stage: row.stage }), ...(row.finished_at && { finishedAt: row.finished_at.toISOString() }),
     ...(row.validation && { validation: row.validation }), ...(row.error_code && { errorCode: row.error_code }),
     ...(row.operation && { operation: row.operation }), ...(typeof row.duration_ms === 'number' && { durationMs: row.duration_ms }),
+    ...(row.reasoning_effort && { reasoningEffort: row.reasoning_effort }),
+    ...(row.attempted_operation && { attemptedOperation: row.attempted_operation }),
+    ...(row.rejection_kind && { rejectionKind: row.rejection_kind }), ...(row.schema_path && { schemaPath: row.schema_path }),
     ...(Object.keys(usage).length && { usage }),
   };
 }
@@ -458,7 +466,7 @@ export class WebStore {
   }
 
   private async bindDimensionReview(client: PoolClient, projectId: string, raw: Extract<WorkRequest, { kind: 'chat' }>, hasUploads: boolean) {
-    const { localDimensionReview: _local, ...request } = raw;
+    const { localDimensionReview: _local, localEdit: _edit, ...request } = raw;
     const active = await this.activeDimensionReview(client, projectId);
     let command = request.dimensionReview;
     if (!command && active) command = { action: 'revise', id: active.id, version: active.version };
@@ -481,6 +489,20 @@ export class WebStore {
     const inheritedImages = command.action === 'revise' && active.has_images && !local &&
       (construction || active.draft_kind === 'general' || needsDimensionReviewImages(request.text, active.groups));
     return { request: { ...request, dimensionReview: command, ...(local && { localDimensionReview: true as const }) }, inheritedImages };
+  }
+
+  private async classifyLocalEdit(client: PoolClient, projectId: string, text: string) {
+    const { rows: [saved] } = await client.query<{ spec: WebSpec; pending: WebTurnInput['pendingEdit']; casework: boolean | null }>(
+      `SELECT r.spec,
+        CASE WHEN previous.status='clarify' AND previous.request->>'pendingEditBase'=r.id::text THEN previous.request->'pendingEdit' END AS pending,
+        (built.request ? 'caseworkSource' OR (built.request->'dimensionReview'->>'action'='confirm' AND d.draft#>>'{snapshot,kind}'='casework')) AS casework
+       FROM web_revisions r JOIN web_turns built ON built.id=r.turn_id AND built.project_id=r.project_id
+       LEFT JOIN web_revision_dimension_reviews p ON p.project_id=r.project_id AND p.id=r.id
+       LEFT JOIN web_dimension_reviews d ON d.project_id=p.project_id AND d.id=p.review_id AND d.version=p.review_version
+       LEFT JOIN LATERAL (SELECT status,request FROM web_turns WHERE project_id=r.project_id ORDER BY position DESC LIMIT 1) previous ON true
+       WHERE r.project_id=$1 ORDER BY r.number DESC LIMIT 1`, [projectId],
+    );
+    return saved && localRevisionEdit(text, saved.spec, saved.pending ?? undefined, saved.casework === true);
   }
 
   async enqueue(
@@ -515,7 +537,11 @@ export class WebStore {
         const bound = await this.bindDimensionReview(client, projectId, request, uploads.length > 0);
         request = bound.request;
         const action = request.dimensionReview?.action;
-        if (action !== 'confirm' && action !== 'decline' && !(action === 'revise' && request.localDimensionReview)) {
+        if (!action && !uploads.length) {
+          const localEdit = await this.classifyLocalEdit(client, projectId, request.text);
+          if (localEdit) request = { ...request, localEdit };
+        }
+        if (request.localEdit !== 'exact' && action !== 'confirm' && action !== 'decline' && !(action === 'revise' && request.localDimensionReview)) {
           if (!selection) return NEED_MODEL;
           const selected = selection.model;
           if (selected === undefined) throw new WebError(503, 'Каталог моделей временно недоступен. Повторите отправку.');
@@ -700,12 +726,17 @@ export class WebStore {
     };
   }
 
-  async claim(): Promise<Job | null> {
+  async claim(lane?: WorkLane): Promise<Job | null> {
     const result = await this.pool.query<Job>(
       `WITH claimed AS (UPDATE web_turns t
        SET status='running', attempts=attempts+1, lease_token=$1, lease_until=now()+interval '180 seconds'
        WHERE t.id=(SELECT id FROM web_turns
-                   WHERE status='queued' OR (status='running' AND lease_until<=now())
+                   WHERE (status='queued' OR (status='running' AND lease_until<=now()))
+                     AND ($2::text IS NULL OR ($2='local') = COALESCE((request->>'kind'='material' OR
+                       request->>'kind'='chat' AND NOT(request ? 'releaseVerification') AND (
+                         request->>'localEdit' IN ('exact','candidate') OR request->'dimensionReview'->>'action'='confirm' OR
+                         request->'dimensionReview'->>'action'='revise' AND request->'localDimensionReview'='true'::jsonb
+                       )),false))
                    ORDER BY position LIMIT 1 FOR UPDATE SKIP LOCKED)
        RETURNING t.id,t.project_id,t.request,t.lease_token,t.lease_until,
                  COALESCE((t.request->>'retryStartedAt')::timestamptz,t.created_at) AS created_at,t.attempts
@@ -713,9 +744,18 @@ export class WebStore {
         UPDATE web_model_receipts c SET status='failed',finished_at=GREATEST(clock_timestamp(),c.started_at),error_code='PROVIDER_INTERRUPTED'
         FROM claimed WHERE c.turn_id=claimed.id AND c.status='running'
       ) SELECT * FROM claimed`,
-      [randomUUID()],
+      [randomUUID(), lane ?? null],
     );
     return result.rows[0] ?? null;
+  }
+
+  async deferLocalEdit(job: Job): Promise<boolean> {
+    const result = await this.pool.query(
+      `UPDATE web_turns SET status='queued', lease_token=NULL, lease_until=NULL, request=request - 'localEdit', attempts=attempts-1
+       WHERE id=$1 AND project_id=$2 AND lease_token=$3 AND status='running' AND lease_until>clock_timestamp()
+         AND request->>'localEdit'='candidate'`, [job.id, job.project_id, job.lease_token],
+    );
+    return !!result.rowCount;
   }
 
   async writeProviderReceipt(job: Job, receipt: ProviderCallReceipt): Promise<void> {
@@ -726,16 +766,18 @@ export class WebStore {
     const scope = [job.id, job.project_id, job.lease_token, receipt.id];
     const result = receipt.status === 'running'
       ? await this.pool.query(`${active}
-        INSERT INTO web_model_receipts (id,turn_id,provider_id,model_id,stage,status,started_at)
-        SELECT $4,id,$5,$6,$7,'running',$8 FROM active`,
-      [...scope, receipt.providerId, receipt.modelId, receipt.stage ?? null, receipt.startedAt])
+        INSERT INTO web_model_receipts (id,turn_id,provider_id,model_id,stage,status,started_at,reasoning_effort)
+        SELECT $4,id,$5,$6,$7,'running',$8,$9 FROM active`,
+      [...scope, receipt.providerId, receipt.modelId, receipt.stage ?? null, receipt.startedAt, receipt.reasoningEffort ?? null])
       : await this.pool.query(`${active}
         UPDATE web_model_receipts c SET status=$5,finished_at=$6,validation=$7,error_code=$8,operation=$9,
-          duration_ms=$10,prompt_tokens=$11,completion_tokens=$12,reasoning_tokens=$13,cached_tokens=$14
+          duration_ms=$10,prompt_tokens=$11,completion_tokens=$12,reasoning_tokens=$13,cached_tokens=$14,
+          attempted_operation=$15,rejection_kind=$16,schema_path=$17
         FROM active WHERE c.id=$4 AND c.turn_id=active.id AND c.status='running'`,
       [...scope, receipt.status, receipt.finishedAt, receipt.validation ?? null, receipt.errorCode ?? null,
         receipt.operation ?? null, receipt.durationMs ?? null, receipt.usage?.promptTokens ?? null,
-        receipt.usage?.completionTokens ?? null, receipt.usage?.reasoningTokens ?? null, receipt.usage?.cachedTokens ?? null]);
+        receipt.usage?.completionTokens ?? null, receipt.usage?.reasoningTokens ?? null, receipt.usage?.cachedTokens ?? null,
+        receipt.attemptedOperation ?? null, receipt.rejectionKind ?? null, receipt.schemaPath ?? null]);
     if (result.rowCount !== 1) throw new Error('The turn no longer owns the provider receipt.');
   }
 

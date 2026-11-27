@@ -1,6 +1,6 @@
 import sharp from 'sharp';
 import { expect, it } from 'vitest';
-import { refineFacadeLayout } from '../src/fast-appearance.js';
+import { refineConstructionDetails, refineFacadeLayout } from '../src/fast-appearance.js';
 import { compileFastCasework } from '../src/fast-casework.js';
 import type { FastPerception } from '../src/fast-perception.js';
 import { compileScene } from '../src/scene.js';
@@ -63,6 +63,25 @@ it('находит пропущенную границу небольшого к
   expect(result.blocks[0].faces.find(face => face.kind === 'open')?.bbox).toEqual(source.blocks[0].faces[1].bbox);
   expect(result.accessories.find(part => part.kind === 'seat')?.pocketId).toBe('drawer-seat');
   expect(source.blocks[0].pockets).toBeUndefined();
+});
+
+it('сохраняет повторно измеренный проём и его световую линию при уточнении конструкции того же кармана', async () => {
+  const image = await photograph('rim');
+  const prior = await refineFacadeLayout(observation(), image, [], []);
+  const candidate = structuredClone(prior), [pocket] = candidate.blocks[0].pockets!;
+  pocket.id = 'revised-pocket';
+  pocket.opening[1] = normalized([0, 332, 0, 0])[1];
+  candidate.accessories.find(item => item.id === 'light')!.bbox = normalized([308, 334, 447, 343]);
+  const current = await refineConstructionDetails(candidate, image, { preservePocket: prior });
+  expect(current.blocks[0].pockets![0]).toMatchObject({ id: 'revised-pocket', opening: prior.blocks[0].pockets![0].opening });
+  expect(current.accessories.find(item => item.id === 'light')).toMatchObject({ pocketId: 'revised-pocket',
+    bbox: prior.accessories.find(item => item.id === 'light')!.bbox });
+
+  const obscured = await refineConstructionDetails(candidate, await photograph('obscured'), { preservePocket: prior });
+  expect(obscured).toEqual(candidate);
+  const other = structuredClone(candidate);
+  other.blocks[0].pockets![0].opening = normalized([308, 145, 447, 219]);
+  expect(await refineConstructionDetails(other, image, { preservePocket: prior })).toEqual(other);
 });
 
 it.each(['light-only', 'obscured'] as const)('оставляет размеры проёма неизвестными без протяжённого нижнего откоса: %s', async kind => {

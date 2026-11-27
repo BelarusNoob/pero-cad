@@ -223,18 +223,26 @@ function resizeFreeCabinet(spec: WebSpec, scene: Scene, module: Module, dimensio
 }
 
 /** Apply a fully recognized parameter edit to a compiled cabinet in one local transaction. */
-export function applyFastCabinetEdit(input: WebTurnInput): WebTurnResult | undefined {
-  if (!input.current || input.images.some(image => image.source !== 'project') || input.referenceSpec || input.text.trim().endsWith('?')) return;
-  const prior = webSpecSchema.safeParse(input.current);
+export function readFastCabinetParameters(text: string, stored: WebSpec) {
+  if (text.trim().endsWith('?')) return;
+  const prior = webSpecSchema.safeParse(stored);
   if (!prior.success) return;
   const current = prior.data;
-  const requested = requestedCabinetEdit(input.text, current);
+  const requested = requestedCabinetEdit(text, current);
   const target = current.modules.find(module => module.id === requested.moduleId);
   if (!target || target.kitchenRow || target.sharedSides?.left || target.sharedSides?.right ||
       current.sharedRuns?.some(run => run.moduleIds.includes(target.id))) return;
-  const plan = readParameters(input.text, current, target);
+  const plan = readParameters(text, current, target);
   if (!plan || (!Object.keys(plan.requested).length && plan.shelves.every(rule => rule.kind === 'preserve'))) return;
   if (plan.shelves.filter(rule => rule.kind === 'delta').length > 1) return;
+  return { current, target, plan };
+}
+
+export function applyFastCabinetEdit(input: WebTurnInput): WebTurnResult | undefined {
+  if (!input.current || input.images.some(image => image.source !== 'project') || input.referenceSpec) return;
+  const parameters = readFastCabinetParameters(input.text, input.current);
+  if (!parameters) return;
+  const { current, target, plan } = parameters;
   try {
     const before = input.previousScene??compileScene(current);
     const free = hasSeparateConstruction(current, before, target);

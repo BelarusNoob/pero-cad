@@ -240,10 +240,22 @@ const tokenFields = ['promptTokens', 'completionTokens', 'reasoningTokens', 'cac
 const caseworkPerception = 'furniture_perceive_casework';
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const safeUsage = value => Object.fromEntries(tokenFields.filter(field => count(value?.[field])).map(field => [field, value[field]]));
-const safeCalls = calls => (Array.isArray(calls) ? calls : []).map(({ id, stage, providerId, modelId, status, validation, startedAt, finishedAt, errorCode, operation, durationMs, usage }) => {
+const operationName = /^[A-Za-z][A-Za-z0-9_]{0,63}$/u;
+
+export function safeReceiptDiagnostics({ providerId, status, errorCode, reasoningEffort, attemptedOperation, rejectionKind, schemaPath }) {
+  const effort = providerId === 'opencode-go' && ['max', 'high', 'low'].includes(reasoningEffort) ? { reasoningEffort } : {};
+  if (status !== 'failed' || errorCode !== 'MODEL_INVALID' || typeof attemptedOperation !== 'string' || !operationName.test(attemptedOperation) ||
+      !['invalid-json', 'invalid-field', 'count-mismatch', 'unmatched-source', 'invalid-observation'].includes(rejectionKind)) return effort;
+  const path = typeof schemaPath === 'string' && schemaPath.length <= 150 &&
+    /^[A-Za-z_][A-Za-z0-9_]{0,39}(?:\.(?:[A-Za-z_][A-Za-z0-9_]{0,39}|[0-9]{1,4})){0,15}$/u.test(schemaPath);
+  return { ...effort, attemptedOperation, rejectionKind, ...(path && { schemaPath }) };
+}
+
+const safeCalls = calls => (Array.isArray(calls) ? calls : []).map(call => {
+  const { id, stage, providerId, modelId, status, validation, startedAt, finishedAt, errorCode, operation, durationMs, usage } = call;
   const tokens = safeUsage(usage);
   return { id, stage, providerId, modelId, status, validation, startedAt, finishedAt, errorCode,
-    ...(typeof operation === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(operation) && { operation }),
+    ...(typeof operation === 'string' && operationName.test(operation) && { operation }), ...safeReceiptDiagnostics(call),
     ...(count(durationMs) && { durationMs }), ...(Object.keys(tokens).length && { usage: tokens }) };
 });
 

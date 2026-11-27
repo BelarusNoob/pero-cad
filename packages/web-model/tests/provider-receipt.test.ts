@@ -10,6 +10,7 @@ const sensitive = 'PRIVATE-AUDIT-FIXTURE-DO-NOT-STORE';
 
 function request(): ModelCall {
   vi.stubEnv('OPENCODE_GO_API_KEY', 'fixture-' + sensitive);
+  vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', undefined);
   return {
     session: 'project-fixture', deadline: Date.now() + 4000, stage: 'planning',
     forceTool: 'furniture_apply', tools: [tool], messages: [{ role: 'user', content: sensitive }],
@@ -40,7 +41,7 @@ describe('Квитанция фактического запроса модел�
   it('пишет идентичность валидной команды и числовую usage из последнего события потока', async () => {
     const call = request();
     const fetch = vi.fn(async (_url: string, init: RequestInit) => {
-      expect(JSON.parse(String(init.body))).toMatchObject({ stream: true, stream_options: { include_usage: true } });
+      expect(JSON.parse(String(init.body))).toMatchObject({ reasoning_effort: 'max', stream: true, stream_options: { include_usage: true } });
       return sse([
         { model: 'glm-5.3-flash', choices: [{ index: 0, delta: { reasoning_content: sensitive } }] },
         command('{"width":680}'), { choices: [{ index: 0, finish_reason: 'tool_calls' }] },
@@ -56,7 +57,7 @@ describe('Квитанция фактического запроса модел�
     expect(receipts).toHaveLength(2);
     const [start, finish] = receipts;
     expect(start).toEqual({ id: expect.any(String), providerId: 'opencode-go', modelId: 'glm-5.3-flash',
-      stage: 'planning', status: 'running', startedAt: expect.any(String) });
+      stage: 'planning', status: 'running', startedAt: expect.any(String), reasoningEffort: 'max' });
     expect(finish).toEqual({ ...start, status: 'completed', finishedAt: expect.any(String), validation: 'command-validated',
       operation: 'furniture_apply', durationMs: expect.any(Number),
       usage: { promptTokens: 4852, completionTokens: 938, reasoningTokens: 223, cachedTokens: 0 },
@@ -65,6 +66,20 @@ describe('Квитанция фактического запроса модел�
     expect(Date.parse(finish.finishedAt!)).toBeGreaterThanOrEqual(Date.parse(start.startedAt));
     expect(JSON.stringify(receipts)).not.toContain(sensitive);
     expect(JSON.stringify(receipts)).not.toContain('private-provider-tool');
+  });
+
+  it('фиксирует фактическое переопределение effort вместо значения сервера', async () => {
+    const call = { ...request(), recovery: { reasoningEffort: 'low' as const } };
+    vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', 'high');
+    const fetch = vi.fn(async (_url: string, init: RequestInit) => {
+      expect(JSON.parse(String(init.body)).reasoning_effort).toBe('low');
+      return sse([command('{"width":680}'), { choices: [{ finish_reason: 'tool_calls' }] }]);
+    });
+    vi.stubGlobal('fetch', fetch);
+    const { receipts, result } = trace(() => callModel(call));
+    await result;
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(receipts.map(receipt => receipt.reasoningEffort)).toEqual(['low', 'low']);
   });
 
   it('пишет валидированную операцию reference только после семантического разбора plain JSON', async () => {
@@ -88,9 +103,50 @@ describe('Квитанция фактического запроса модел�
     vi.stubGlobal('fetch', async () => plain({ ...modelJson, sources: [{ image: 2, role: 'appearance' }], visualImage: 2 }));
     const invalid = trace(() => callModel(call));
     await expect(invalid.result).rejects.toMatchObject({ code: 'MODEL_INVALID' });
-    expect(invalid.receipts.at(-1)).toMatchObject({ status: 'failed', errorCode: 'MODEL_INVALID', usage: { promptTokens: 100, completionTokens: 25 } });
+    expect(invalid.receipts.at(-1)).toMatchObject({ status: 'failed', errorCode: 'MODEL_INVALID',
+      attemptedOperation: 'furniture_perceive_casework', rejectionKind: 'unmatched-source', schemaPath: 'sources',
+      usage: { promptTokens: 100, completionTokens: 25 } });
     expect(invalid.receipts.at(-1)).not.toHaveProperty('operation');
     expect(invalid.receipts.at(-1)).not.toHaveProperty('validation');
+
+    vi.stubGlobal('fetch', async () => plain({ ...modelJson, blocks: [{ ...modelJson.blocks[0], bbox: [1000, sensitive, 1200, 650] }] }));
+    const badField = trace(() => callModel(call));
+    await expect(badField.result).rejects.toMatchObject({ code: 'MODEL_INVALID' });
+    expect(badField.receipts.at(-1)).toMatchObject({ rejectionKind: 'invalid-field', schemaPath: 'blocks.0.bbox.1' });
+    expect(JSON.stringify(badField.receipts)).not.toContain(sensitive);
+  });
+
+  it('записывает назначенную операцию, не названия или поля из неподтверждённого ответа', async () => {
+    const call = { ...request(), stage: 'reference' as const, validateToolResult: () => true };
+    vi.stubGlobal('fetch', async () => sse([command('{"width":680}', 'privateToolKey'), { choices: [{ finish_reason: 'tool_calls' }] }]));
+    const wrongTool = trace(() => callModel(call));
+    await expect(wrongTool.result).rejects.toMatchObject({ code: 'MODEL_INVALID' });
+    expect(wrongTool.receipts.at(-1)).toMatchObject({ attemptedOperation: 'furniture_apply', rejectionKind: 'invalid-observation' });
+    expect(wrongTool.receipts.at(-1)).not.toHaveProperty('operation');
+    expect(JSON.stringify(wrongTool.receipts)).not.toContain('privateToolKey');
+
+    vi.stubGlobal('fetch', async () => sse([command('{"width":680}'), { choices: [{ finish_reason: 'tool_calls' }] }]));
+    const unverified = trace(() => callModel({ ...call, validateToolResult: () => {
+      throw Object.assign(new Error(sensitive), { observationField: 'looksLikePrivateAttribute', observationIssue: 'invalid-json' });
+    } }));
+    await expect(unverified.result).rejects.toMatchObject({ code: 'MODEL_INVALID' });
+    expect(unverified.receipts.at(-1)).toMatchObject({ attemptedOperation: 'furniture_apply', rejectionKind: 'invalid-observation' });
+    expect(unverified.receipts.at(-1)).not.toHaveProperty('schemaPath');
+    expect(JSON.stringify(unverified.receipts)).not.toContain(sensitive);
+  });
+
+  it('различает битый JSON и общее отклонение валидатором с булевым результатом', async () => {
+    const operation = 'furniture_read_facade_elevation';
+    const call = { ...request(), forceTool: undefined, tools: [], jsonObject: true, stage: 'reference' as const,
+      outputValidator: { operation, validate: () => false } };
+    for (const [content, rejectionKind] of [[sensitive, 'invalid-json'], ['{}', 'invalid-observation']]) {
+      vi.stubGlobal('fetch', async () => sse([{ choices: [{ delta: { content }, finish_reason: 'stop' }] }]));
+      const rejected = trace(() => callModel(call));
+      await expect(rejected.result).rejects.toMatchObject({ code: 'MODEL_INVALID' });
+      expect(rejected.receipts.at(-1)).toMatchObject({ attemptedOperation: operation, rejectionKind });
+      expect(rejected.receipts.at(-1)).not.toHaveProperty('schemaPath');
+      expect(JSON.stringify(rejected.receipts)).not.toContain(sensitive);
+    }
   });
 
   it('фиксирует фактическое usage после finish_reason length без признака принятой команды', async () => {

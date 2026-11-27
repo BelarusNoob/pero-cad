@@ -351,3 +351,27 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
   }
   return { verified, joinedSill };
 }
+
+/** Carry the same measured illuminated opening through a construction-only edit. */
+export function preservePhotographicPocketOpening(layout: FastPerception, prior: FastPerception, image: Pixels,
+  brief?: string, notes?: readonly SourceNote[]) {
+  if (layout.visualImage !== prior.visualImage || !prior.blocks.some(block => block.pockets?.length)) return;
+  const checked = structuredClone(prior);
+  const { verified } = refineOrphanPhotoPockets(checked, image, true, brief, notes);
+  for (const block of layout.blocks) {
+    if (block.pockets?.length !== 1) continue;
+    const [candidate] = block.pockets;
+    const original = checked.blocks.find(item => item.id === block.id);
+    const matched = original?.pockets?.filter(item => verified.has(item.id) && sharesLane(item.opening, candidate.opening) &&
+      overlap(item.opening, candidate.opening) >= Math.min(area(item.opening), area(candidate.opening)) * .65);
+    if (candidate.shape !== 'inset' || matched?.length !== 1) continue;
+    const [measured] = matched;
+    const strip = checked.accessories.find(item => item.parentId === block.id && item.kind === 'light' &&
+      item.fixture !== 'round-flush' && item.pocketId === measured.id);
+    const same = strip && layout.accessories.find(item => item.id === strip.id && item.parentId === block.id &&
+      item.kind === 'light' && item.fixture !== 'round-flush');
+    if (!strip || !same) continue;
+    candidate.opening = measured.opening;
+    Object.assign(same, { bbox: strip.bbox, pocketId: candidate.id });
+  }
+}

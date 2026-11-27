@@ -12,6 +12,7 @@ import {
   type LiveModelCall,
 } from './public-progress.js';
 import { checkGoFinish, readGoStream } from './provider-stream.js';
+import { parseProviderJson } from './provider-json.js';
 import {
   hasRateLimitCode,
   isProviderError,
@@ -21,8 +22,9 @@ import {
   type OutputLimitContext,
 } from './model-limit.js';
 import type { WebStage } from './activity.js';
-import { beginProviderReceipt, commandMatchesReceiptSchema, readProviderUsage, receiptOperation,
-  type ProviderReceiptAttempt, type ProviderUsage, type ReceiptValidation } from './provider-receipt.js';
+import { beginProviderReceipt, commandMatchesReceiptSchema, describeObservationRejection, markObservationRejection,
+  readProviderUsage, receiptOperation, type ProviderReceiptAttempt, type ProviderUsage, type ReasoningEffort,
+  type ReceiptValidation } from './provider-receipt.js';
 
 export type ProviderMessage = {
   role: 'assistant';
@@ -57,7 +59,7 @@ export interface ModelCall {
   recovery?: { reasoningEffort: 'high' | 'low' };
   live?: LiveModelCall;
 }
-export function goReasoningEffort(): 'max' | 'high' | 'low' {
+export function goReasoningEffort(): ReasoningEffort {
   const value = process.env.OPENCODE_GO_REASONING_EFFORT?.trim();
   if (!value || value === 'max') return 'max';
   if (value === 'high' || value === 'low') return value;
@@ -116,8 +118,10 @@ export async function callModel(input: ModelCall): Promise<ProviderMessage> {
     if (raw.tool_calls != null && (!Array.isArray(raw.tool_calls) || raw.tool_calls.some(c =>
       !c || typeof c.function?.name !== 'string' || typeof c.function.arguments !== 'string')))
       throw modelError('PROVIDER_ERROR', 'Провайдер вернул некорректный формат команды.');
-    if (input.forceTool && (raw.tool_calls?.length !== 1 || raw.tool_calls[0].function.name !== input.forceTool))
-      throw modelError('MODEL_INVALID', 'Модель не вернула единственный вызов выбранного инструмента.');
+    if (input.forceTool && (raw.tool_calls?.length !== 1 || raw.tool_calls[0].function.name !== input.forceTool)) {
+      const error = modelError('MODEL_INVALID', 'Модель не вернула единственный вызов выбранного инструмента.');
+      throw input.validateToolResult ? markObservationRejection(error, { rejectionKind: 'invalid-observation' }, input.forceTool) : error;
+    }
     const content = typeof raw.content === 'string' ? raw.content : null;
     if (!content?.trim() && !raw.tool_calls?.length)
       throw modelError('PROVIDER_ERROR', 'Провайдер вернул пустой ответ.');
@@ -131,12 +135,11 @@ export async function callModel(input: ModelCall): Promise<ProviderMessage> {
     };
     const commands = message.tool_calls ?? [];
     const rejectedObservation=(operation:string,cause?:unknown)=>{
-      const reason=cause && typeof cause==='object' ? cause as {observationIssue?:string;observationField?:string} : undefined;
       const subject=/drawer_bank/u.test(operation)?'границы и ход ящиков':/profiled_front/u.test(operation)?'профиль и расположение фасадов':
         /open_shel|shelving/u.test(operation)?'расположение полок и стоек':/kitchen/u.test(operation)?'расположение кухонных секций':
         /dimension/u.test(operation)?'размеры и ориентир масштаба':'принадлежность или положение деталей';
-      return Object.assign(modelError('MODEL_INVALID','Не удалось подтвердить '+subject+' по приложенным изображениям.'),
-        {cadOperation:operation,observationIssue:reason?.observationIssue??'invalid-fields',observationField:reason?.observationField});
+      return markObservationRejection(modelError('MODEL_INVALID','Не удалось подтвердить '+subject+' по приложенным изображениям.'),
+        describeObservationRejection(cause), operation);
     };
     if(input.validateToolResult && input.forceTool){
       let accepted=false;
@@ -148,7 +151,13 @@ export async function callModel(input: ModelCall): Promise<ProviderMessage> {
       let valid = false;
       try { valid = !commands.length && input.outputValidator.validate(message) === true; }
       catch(cause){throw rejectedObservation(input.outputValidator.operation,cause);}
-      if (!valid) throw rejectedObservation(input.outputValidator.operation);
+      if (!valid) {
+        if (input.jsonObject && !commands.length) {
+          try { parseProviderJson(message.content); }
+          catch (cause) { throw rejectedObservation(input.outputValidator.operation, cause); }
+        }
+        throw rejectedObservation(input.outputValidator.operation);
+      }
       return { message, validation: 'command-validated', operation: input.outputValidator.operation };
     }
     const validated = validate && commands.length > 0 && commands.every(c =>
@@ -197,7 +206,7 @@ async function callGo(
       });
       watch.signal.throwIfAborted();
       usage = undefined;
-      attempt = await beginProviderReceipt('opencode-go', modelId, stage);
+      attempt = await beginProviderReceipt('opencode-go', modelId, stage, effort);
       const res = await fetch('https://opencode.ai/inference/go/openai/v1/chat/completions', {
         method: 'POST',
         redirect: 'error',

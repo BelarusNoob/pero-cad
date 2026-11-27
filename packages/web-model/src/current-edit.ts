@@ -73,6 +73,13 @@ function acceptPending(text:string,pending:PendingEdit) {
   return {request:pending.request,values};
 }
 
+function readCurrentParameters(text:string,continuation?:ReturnType<typeof acceptPending>) {
+  const request=continuation?.request??text, values=continuation?.values??[];
+  if(request.trim().endsWith('?'))return;
+  const requested=editRequests(request).map(item=>readItem(item.number,item.text));
+  if(requested.length&&requested.every(item=>item!==undefined))return {request,values,items:requested};
+}
+
 function samePart(before:Part,after:Part) {
   return same(before,after);
 }
@@ -124,6 +131,16 @@ function verifyEdit(before:Scene,after:Scene,allowed:(a:Part,b:Part)=>boolean,ke
 function targetModule(spec:WebSpec,text:string){
   const addressed=requestedCabinetEdit(text,spec).moduleId;
   return spec.modules.find(item=>item.id===addressed);
+}
+
+function sharedTarget(spec:WebSpec,target:Module) {
+  return target.kitchenRow||spec.sharedRuns?.some(run=>run.moduleIds.includes(target.id));
+}
+
+export function isExactCurrentParameterEdit(text:string,current:WebSpec,pending?:PendingEdit) {
+  const edit=readCurrentParameters(text,pending&&acceptPending(text,pending));
+  const target=edit&&targetModule(current,edit.request);
+  return !!target&&!sharedTarget(current,target);
 }
 
 function applyDepth(spec:WebSpec, before:Scene, target:Module, desired:number) {
@@ -227,11 +244,9 @@ export function applyCurrentEdit(input:WebTurnInput):WebTurnResult|undefined {
   if(centered)return centered;
   if(input.pendingEdit&&!continuation&&/^(?:пункт\s+|глубин[ауеой]*(?!\p{L})|длин[ауеой]*\s+ручек(?!\p{L})|[0-9]+(?:[.,][0-9]+)?\s*(?:мм|см|м)?[.!]*$)/iu.test(input.text.trim()))
     return askForEditDimension(input.pendingEdit);
-  const request=continuation?.request??input.text, values=continuation?.values??[];
-  if(request.trim().endsWith('?'))return;
-  const requested=editRequests(request).map(item=>readItem(item.number,item.text));
-  if(!requested.length||requested.some(item=>!item))return;
-  const items=requested.filter((item):item is Item=>!!item);
+  const parameters=readCurrentParameters(input.text,continuation);
+  if(!parameters)return;
+  const {request,values,items}=parameters;
   const pending:PendingEdit={request,missing:[],...(values.length&&{values})};
   for(const item of items){
     if(item.kind==='depth'){
@@ -245,7 +260,7 @@ export function applyCurrentEdit(input:WebTurnInput):WebTurnResult|undefined {
   if(pending.missing.length)return askForEditDimension(pending);
   const current=input.current, target=targetModule(current,request);
   if(!target)return {kind:'clarify',execution:'local-parameters',text:'Укажите название корпуса, к которому относится правка.'};
-  if(target.kitchenRow||current.sharedRuns?.some(run=>run.moduleIds.includes(target.id)))return;
+  if(sharedTarget(current,target))return;
   const depths=new Set(items.flatMap(item=>item.kind==='depth'?[item.valueMm]:[]));
   const handles=items.filter((item):item is Extract<Item,{kind:'handles'}>=>item.kind==='handles');
   if(depths.size>1||(['color','lengthMm','section'] as const).some(key=>

@@ -8,7 +8,7 @@ type Point = [number, number];
 type Line = { at: number; slope: number; low: number; high: number };
 type Family = { offset: number; taper: number };
 type Edge = { at: number; confidence: number; polarity: number };
-type Strip = { low: number; high: number; confidence: number; joint?: number };
+type Strip = { low: number; high: number; confidence: number; joint?: number; paired?: true };
 type Raster = { width: number; height: number; luma: Float32Array; rgb: Buffer; channels: number; quad: PhotoQuad };
 
 const median = (numbers: readonly number[]) => [...numbers].sort((a,b) => a-b)[Math.floor(numbers.length/2)];
@@ -473,8 +473,25 @@ function alignedDividerRims(sample:ReturnType<typeof sampler>,row:[number,number
   return reversedEdges(scan,.005,.027).some(rim=>Math.abs(middle(rim)-center)<.015&&rim.confidence>=5);
 }
 
+function unclaimedRails(sample:ReturnType<typeof sampler>,side:[number,number],bounds:[number,number],bands:readonly Strip[]) {
+  const [l,r]=side, width=r-l, [top,bottom]=bounds;
+  const lane=(start:number,end:number):[number,number]=>[l+width*start,l+width*end];
+  const stripes=(start:number,end:number)=>reversedEdges(edgeScan(sample,1,top+.022,bottom-.022,lane(start,end),undefined,.003,.62),.006,.086)
+    .filter(strip=>strip.confidence>=11);
+  const right=stripes(.67,.94);
+  // A rear surface or a broad reflection can pair with the nose of an already measured board.
+  return stripes(.06,.33).some(strip=>bands.every(band=>strip.low>band.high+.012||strip.high<band.low-.012)&&
+    right.some(other=>Math.abs(other.low-strip.low)<.009&&Math.abs(other.high-strip.high)<.009));
+}
+
+function reachesLowerRail(sample:ReturnType<typeof sampler>,row:[number,number],strip:Strip) {
+  const [top,bottom]=row, height=bottom-top, x=middle(strip);
+  const peaks=edgeScan(sample,0,x-.025,x+.025,[bottom-height*.16,bottom-height*.054],undefined,.0026,.55);
+  return reversedEdges(peaks,.005,.033).some(other=>other.confidence>=8&&Math.abs(middle(other)-x)<.009);
+}
+
 function supportedDividers(grid:OpenShelving, candidates:readonly Strip[][], side:[number,number],
-  hasDividingRims:(row:number,strip:Strip)=>boolean) {
+  hasDividingRims:(row:number,strip:Strip)=>boolean, measuredOnly:boolean) {
   const selections:(Strip[]|undefined)[]=grid.rows.map(()=>undefined);
   const [left,right]=side, span=right-left;
   function match(strips:readonly Strip[],stops:readonly number[],radius:number,positionWeight=15){
@@ -489,7 +506,7 @@ function supportedDividers(grid:OpenShelving, candidates:readonly Strip[][], sid
     Math.min(a.high,b.high)-Math.max(a.low,b.low)>.001;
   for(const [i,row] of grid.rows.entries()){
     if(!row.dividers.length)continue;
-    const fromModel=match(candidates[i],row.dividers.map(x=>left+x*span),span*.047);
+    const fromModel=measuredOnly?undefined:match(candidates[i],row.dividers.map(x=>left+x*span),span*.047);
     const fronts=strongestDisjoint(candidates[i].filter(strip=>strip.confidence>=12&&(strip.joint??0)>=7),.018,frontScore);
     selections[i]=fronts.length===row.dividers.length?fronts:fromModel;
   }
@@ -529,10 +546,10 @@ function supportedDividers(grid:OpenShelving, candidates:readonly Strip[][], sid
       const registered=shared.map(strip=>{
         const center=middle(strip), alternatives=twinRims.filter(other=>Math.abs(middle(other)-center)<.0085&&
           other.confidence>=strip.confidence*.81);
-        if(!alternatives.length)return strip;
+        if(!alternatives.length)return {...strip,paired:true as const};
         const distinct=new Map(alternatives.map(other=>[Math.round(middle(other)*1000),other]));
         const shift=median([...distinct.values()].map(middle))-center;
-        return {...strip,low:strip.low+shift,high:strip.high+shift};
+        return {...strip,low:strip.low+shift,high:strip.high+shift,paired:true as const};
       });
       selections[i]=registered;
       selections[i+1]=registered;
@@ -542,7 +559,7 @@ function supportedDividers(grid:OpenShelving, candidates:readonly Strip[][], sid
   return selections;
 }
 
-async function measureShelfPlane(image:Buffer,guide:PhotoQuad,grid:OpenShelving,projectedEnds:boolean) {
+async function measureShelfPlane(image:Buffer,guide:PhotoQuad,grid:OpenShelving,projectedEnds:boolean,measuredOnly:boolean) {
   const frame=await photographedFrame(image,guide,grid.rows.length,projectedEnds);
   if(!frame)return;
   const {photo,quad,rails}=frame, toImage=sourceProjection(photo.quad), toPlane=rectifyPhotoQuad(quad);
@@ -563,7 +580,7 @@ async function measureShelfPlane(image:Buffer,guide:PhotoQuad,grid:OpenShelving,
   const sideFraction=measuredSides?(left.at+1-right.at)/2:grid.sideFraction;
   const side:[number,number]=[sideFraction,1-sideFraction];
   const scans=rows.map((row,i)=>dividerStrips(sample,chroma,bands,side,row,i?middle(bands[i-1]):top/2));
-  const selections=supportedDividers(grid,scans,side,(row,strip)=>alignedDividerRims(sample,rows[row],strip));
+  const selections=supportedDividers(grid,scans,side,(row,strip)=>alignedDividerRims(sample,rows[row],strip),measuredOnly);
   const dividers=selections.flatMap(items=>items??[]);
   // A reflection can show only the rim of a divider. Use the best-resolved
   // edges for the common stock thickness, rather than sizing all of it to that rim.
@@ -581,21 +598,31 @@ async function measureShelfPlane(image:Buffer,guide:PhotoQuad,grid:OpenShelving,
     })),
   });
   if(!updated.success)return;
-  return {grid:updated.data,quad:quad.map(([x,y]):Point=>[x/photo.width*1000,y/photo.height*1000]) as PhotoQuad,
+  const front=quad.map(([x,y]):Point=>[x/photo.width*1000,y/photo.height*1000]) as PhotoQuad;
+  const registered=selections.map(items=>items?.every(strip=>strip.paired||strip.confidence>=8&&(strip.joint??0)>=6)??false);
+  const complete=measuredOnly&&measuredSides&&front.every(point=>point.every(value=>value>=5&&value<=995))&&
+    grid.rows.every((row,i)=>(!row.dividers.length||registered[i])&&
+      !scans[i].some(strip=>strip.confidence>=12&&(strip.joint??0)>=7&&
+        (selections[i]??[]).every(selected=>Math.abs(middle(strip)-middle(selected))>.024)&&reachesLowerRail(sample,rows[i],strip)))&&
+    !unclaimedRails(sample,side,[top,floor],bands);
+  return {grid:updated.data,quad:front,
     evidence:{measuredSides,dividerRows:selections.filter(value=>value?.length).length,dividers:dividers.length,
-      supportedJoints:dividers.filter(strip=>(strip.joint??0)>=6).length}};
+      supportedJoints:dividers.filter(strip=>(strip.joint??0)>=6).length,complete}};
 }
 
 /** Verify structural leading edges inside the located front plane before replacing the corresponding visual estimates. */
-export async function refineOpenShelfPhoto(image:Buffer,guide:PhotoQuad,grid:OpenShelving) {
+export async function refineOpenShelfPhoto(image:Buffer,guide:PhotoQuad,grid:OpenShelving,options:{requireComplete?:boolean}={}) {
+  const measuredOnly=options.requireComplete===true;
+  if(measuredOnly&&guide.some(point=>point.some(value=>value<5||value>995)))return;
   async function read(projectedEnds:boolean) {
-    const first=await measureShelfPlane(image,guide,grid,projectedEnds);
+    const first=await measureShelfPlane(image,guide,grid,projectedEnds,measuredOnly);
     if(!first)return;
     // The guide only locates the item. Re-register the internal edges in the
     // photographed frame so a short or leaning guide cannot move a divider.
     const cornerShift=Math.max(...first.quad.flatMap(([x,y],i)=>[Math.abs(x-guide[i][0]),Math.abs(y-guide[i][1])]));
     if(first.evidence.measuredSides||cornerShift>=90){
-      const registered=await measureShelfPlane(image,first.quad,grid,projectedEnds);
+      const registered=await measureShelfPlane(image,first.quad,grid,projectedEnds,measuredOnly);
+      if(measuredOnly&&first.evidence.complete!==registered?.evidence.complete)return registered?.evidence.complete?registered:first;
       if(registered&&(!first.evidence.measuredSides||registered.evidence.measuredSides)&&
         registered.evidence.dividerRows>=first.evidence.dividerRows&&registered.evidence.dividers>=first.evidence.dividers&&
         registered.evidence.supportedJoints>=first.evidence.supportedJoints)return registered;
@@ -603,6 +630,11 @@ export async function refineOpenShelfPhoto(image:Buffer,guide:PhotoQuad,grid:Ope
     return first;
   }
   const primary=await read(false);
+  if(measuredOnly){
+    if(primary?.evidence.complete)return primary;
+    const alternative=await read(true);
+    return alternative?.evidence.complete?alternative:undefined;
+  }
   const expectedRows=grid.rows.filter(row=>row.dividers.length).length;
   if(primary?.evidence.measuredSides&&primary.evidence.dividerRows>=expectedRows)return primary;
   const alternative=await read(true);

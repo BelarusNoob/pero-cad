@@ -3,7 +3,7 @@ import { describe, expect, it } from 'vitest';
 import { compileScene } from '../src/scene.js';
 import { webSpecSchema } from '../src/spec.js';
 import { refineOpenShelfPhoto } from '../src/open-shelving-optics.js';
-import { locateShelfFront, normalizedShelfQuad, readShelfRows } from '../src/open-shelving-vision.js';
+import { designNamedOpenShelf, locateShelfFront, normalizedShelfQuad, readShelfRows } from '../src/open-shelving-vision.js';
 
 const rasterSize = { width: 980, height: 880 };
 const corners = [[106, 82], [902, 82], [902, 808], [106, 808]];
@@ -74,6 +74,25 @@ function bookSpinesNextToUpright() {
     rectangle(124,622,760,17,board),rectangle(124,756,760,52,board));
   const svg='<svg xmlns="http://www.w3.org/2000/svg" width="980" height="880">'+parts.join('')+'</svg>';
   return sharp(Buffer.from(svg)).png().toBuffer();
+}
+
+async function designShelf(raster:Buffer,quad:typeof front,cells:number[],detail:unknown={}) {
+  const calls:string[]=[];
+  const result=await designNamedOpenShelf({text:'Собери открытый стеллаж по фотографии. Размеры 1150 × 900 × 330 мм.',
+    current:null,history:[],images:[{mimeType:'image/png',data:raster.toString('base64')}]},
+    {views:[],roles:['appearance'],sizes:[rasterSize],notes:[],hints:[]},
+    {session:'offline-shelving',deadline:Infinity,call:async request=>{
+      const operation=request.outputValidator!.operation;
+      calls.push(operation);
+      const body=operation==='furniture_locate_shelving'?
+        {kind:'open',quad,coordinateSpace:'normalized',back:'panel',cells,tone:'light-wood'}:detail;
+      const answer={role:'assistant',content:JSON.stringify(body)};
+      expect(request.outputValidator!.validate(answer)).toBe(true);
+      return answer;
+    }});
+  expect(result?.kind).toBe('propose');
+  if(result?.kind!=='propose')throw Error(result?.text??'Shelf proposal expected');
+  return {result,calls};
 }
 
 describe('open shelving from photographed structural edges', () => {
@@ -178,6 +197,48 @@ describe('open shelving from photographed structural edges', () => {
       const {grid}=result!;
       const centers=grid.rows[0].dividers.map(center=>grid.sideFraction+center*(1-2*grid.sideFraction));
       for(const [index,x] of [319,507,693].entries())expect(Math.abs(centers[index]-(x-106)/796)).toBeLessThan(.008);
+    }
+  });
+
+  it('uses one visual read for unequal, staggered physical openings in perspective',async()=>{
+    const observed=[[.154,.389,.573,.838],[.201,.414,.659,.83]];
+    const {guide,raster}=obliquePhoto(observed);
+    const {result,calls}=await designShelf(await raster,guide,[5,5]);
+    expect(calls).toEqual(['furniture_locate_shelving']);
+    const [module]=result.spec.modules;
+    expect([module.width,module.height,module.depth]).toEqual([1150,900,330]);
+    const grid=module.shelfGrid!;
+    for(const [i,row] of grid.rows.entries())for(const [j,divider] of row.dividers.entries()){
+      const center=grid.sideFraction+divider*(1-2*grid.sideFraction);
+      expect(Math.abs(center-observed[i][j])).toBeLessThan(.009);
+    }
+    const scene=compileScene(result.spec);
+    expect(scene.panels.filter(panel=>panel.role==='partition')).toHaveLength(8);
+    const shelf=scene.panels.find(panel=>panel.role==='shelf')!;
+    expect(shelf.min[0]).toBe(scene.panels.find(panel=>panel.role==='side-l')!.max[0]);
+    expect(shelf.max[0]).toBe(scene.panels.find(panel=>panel.role==='side-r')!.min[0]);
+  });
+
+  it('uses one visual read for wide shelves with no internal uprights',async()=>{
+    const {guide,raster}=obliquePhoto([[],[]]);
+    const {result,calls}=await designShelf(await raster,guide,[1,1]);
+    expect(calls).toEqual(['furniture_locate_shelving']);
+    const parts=compileScene(result.spec).panels;
+    expect(parts.filter(panel=>panel.role==='partition')).toHaveLength(0);
+    expect(parts.filter(panel=>panel.role==='shelf')).toHaveLength(1);
+  });
+
+  it('retains the detail read when a row, an upright or the front frame has no optical proof',async()=>{
+    const detail={tone:'light-wood',back:'panel',rows:[{cells:3,lower:260},{cells:3,lower:565},{cells:1,lower:1000}]};
+    const clear=await photo(true,true), cropped=await sharp(clear).extract({left:116,top:0,width:864,height:880})
+      .resize(rasterSize.width,rasterSize.height,{fit:'fill'}).toBuffer();
+    const clipped=normalizedShelfQuad([[0,82],[892,82],[892,808],[0,808]],rasterSize,'pixels')!;
+    const variants=[{image:clear,quad:front,cells:[3,1]}, {image:clear,quad:front,cells:[3,3,2]},
+      {image:await photo(false),quad:front,cells:[3,3,1]},{image:cropped,quad:clipped,cells:[3,3,1]}];
+    for(const [index,{image,quad,cells}] of variants.entries()){
+      const {calls,result}=await designShelf(image,quad,cells,detail);
+      expect(calls,'Unproven shelving candidate '+index).toEqual(['furniture_locate_shelving','furniture_read_open_shelves']);
+      expect(result.spec.modules[0].shelfGrid!.rows.map(row=>row.dividers.length+1)).toEqual([3,3,1]);
     }
   });
 });

@@ -34,6 +34,7 @@ import { decorativeFacadeRequested } from './casework-front-relief.js';
 import { readCaseworkMountDatum } from './casework-mount-datum.js';
 import { readProfiledFrontDetails } from './casework-profile-perception.js';
 import { readMeasuredProfiledCasework } from './casework-profile-measured.js';
+import { observeMeasuredPartition } from './measured-partition-observation.js';
 import { completesProfiledDrawerRow, frontalProfileFields, hasOtherFrontFields, profiledCaseworkTargetQuestion, selectProfiledCaseworkTarget } from './casework-profile-target.js';
 import { squareProfiledReturns } from './casework-corner-crease.js';
 import { localizedConstructionDetails } from './construction-photos.js';
@@ -53,6 +54,7 @@ import { reviewExistingComponent, isExistingComponentDimensionRequest } from './
 import { prepareGeneralDimensionReview } from './dimension-general.js';
 import { prepareDimensionRecipe } from './dimension-recipe.js';
 import { asCaseworkPhotoObservation, perceivePhotoDimensions, type PhotoDimensionPerception } from './photo-dimension-perception.js';
+import { compactPhotoCaseworkBrief } from './photo-casework-prompt.js';
 import { proposeSlatPartitionDimensions, compileSlatPartition, partitionLayoutIssue } from './slat-partition.js';
 
 const casework = /(?<![\p{L}\p{N}])(?:шкаф|тумб|комод|прихож|гардероб|стеллаж|пенал|casework|cabinet|wardrobe|sideboard|bookcase)\p{L}*/iu;
@@ -357,9 +359,14 @@ async function perceivePacket(input: WebTurnInput, sources: FastSources, ctx: St
 }
 
 async function recognizeDimensions(input:WebTurnInput,sources:FastSources,ctx:StepContext,purpose:'dimensions'|'construction'='dimensions',reviewConstruction=true) {
+  if(purpose==='dimensions'){
+    const partition=await observeMeasuredPartition(input,sources,ctx);
+    if(partition)return {observation:partition,sources};
+  }
   const positions=allPositions(input);
+  const caseworkBrief=purpose==='dimensions'?await compactPhotoCaseworkBrief(input,sources):undefined;
   const options = { ocr:sources.hints,responseFormat:(purpose==='construction'?'tool':!input.modelId||input.modelId===DEFAULT_WEB_MODEL?'json':'tool') as 'json'|'tool',
-    purpose,constructionNotes:sources.notes,reviewConstruction,...(purpose==='construction'&&{retryInvalid:false,scaleCloseup:false}) };
+    purpose,constructionNotes:sources.notes,reviewConstruction,caseworkBrief,...(purpose==='construction'&&{retryInvalid:false,scaleCloseup:false}) };
   const read=(request:WebTurnInput,sizes:FastSources['sizes'])=>perceivePhotoDimensions(request,ctx,{...options,imageSizes:sizes});
   if(referencesFitInline(input,positions)){
     try{return {observation:await read(input,sources.sizes),sources};}catch(e){if(!isProviderInputLimit(e))throw e;}

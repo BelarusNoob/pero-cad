@@ -13,14 +13,17 @@ import { compileFastCasework } from './fast-casework.js';
 import type { FastSources } from './fast-sources.js';
 import type { WebTurnResult } from './planner.js';
 import { isProviderError } from './model-limit.js';
+import { parseProviderJson } from './provider-json.js';
 
 type Face = FastPerception['blocks'][number]['faces'][number];
 const units=z.number().min(1).max(40).int();
 const coord=z.number().min(0).max(1000);
+const tone=z.enum(['dark','light-wood','natural-wood','white','other']);
+const compactSchema=z.object({cells:z.array(units).min(2).max(40),tone});
 const detailSchema=z.object({
   rows:z.array(z.object({cells:units, lower:coord, widths:z.array(z.number().positive()).optional()})).min(1).max(40),
   thickness:z.object({side:coord,top:coord,shelf:coord,divider:coord,plinth:coord,plinthSetback:coord}).partial().optional(),
-  back:z.enum(['panel','open','unknown']).catch('unknown'), tone:z.enum(['dark','light-wood','natural-wood','white','other']).catch('other'),
+  back:z.enum(['panel','open','unknown']).catch('unknown'), tone:tone.catch('other'),
 });
 function unwrap(v:unknown):unknown {
   if(Array.isArray(v))return v.map(unwrap);
@@ -31,8 +34,7 @@ function unwrap(v:unknown):unknown {
 }
 export function readShelfRows(answer:ProviderMessage):OpenShelving|undefined {
   try {
-    const content=answer.content?.trim().replace(/^\x60\x60\x60(?:json)?\s*/iu,'').replace(/\s*\x60\x60\x60$/u,'');
-    const raw=unwrap(JSON.parse(content??'')) as Record<string,unknown>;
+    const raw=unwrap(parseProviderJson(answer.content)) as Record<string,unknown>;
     const rows=raw.rows??raw.bands;
     if(!Array.isArray(rows))return;
     const records=rows.map((item:Record<string,unknown>)=>({cells:item.cells??item.count??item.openings??item.compartments,
@@ -125,7 +127,11 @@ export async function readOpenShelfStructure(input:WebTurnInput,layout:FastPerce
     shelfGrid.back=true;
     shelfGrid.backObserved=observedBacking==='panel';
   }
-  const first=layout.blocks[0], bbox=measured?boundsOfQuad(measured.quad):first.bbox;
+  return layoutWithShelfGrid(layout,shelfGrid,measured&&boundsOfQuad(measured.quad));
+}
+
+function layoutWithShelfGrid(layout:FastPerception,shelfGrid:OpenShelving,bbox=layout.blocks[0].bbox):FastPerception {
+  const first=layout.blocks[0];
   const faces:Face[]=[];
   let top=0;
   for(const row of shelfGrid.rows){
@@ -142,7 +148,7 @@ function boundsOfQuad(quad:PhotoQuad):Face['bbox'] {
   return [clamp(Math.min(...xs)),clamp(Math.min(...ys)),clamp(Math.max(...xs)),clamp(Math.max(...ys))];
 }
 
-/** A named shelving unit has a single low-cost overview. The second read examines the shelf edges, not movable contents. */
+/** Read physical row membership on the overview and measure the board positions in the photographed front plane. */
 export async function designNamedOpenShelf(input:WebTurnInput,sources:FastSources,ctx:StepContext):Promise<WebTurnResult|undefined> {
   if(input.current||!input.images.length||sources.views.length||!/стеллаж|bookcase|bookshelf|open\s+shelving/iu.test(input.text)||
     /с\s+(?:двер|ящик|фасад)|с\s+закрыт|застекл|витрин/iu.test(input.text)) return;
@@ -153,19 +159,24 @@ export async function designNamedOpenShelf(input:WebTurnInput,sources:FastSource
   const i=candidates[0],pic=input.images[i],size=sources.sizes[i];
   const readOverview=(m:ProviderMessage)=>{
     try {
-      const raw=objectRecord(unwrap(JSON.parse((m.content??'').trim().replace(/^\x60\x60\x60(?:json)?\s*/iu,'').replace(/\s*\x60\x60\x60$/u,''))));
+      const raw=objectRecord(unwrap(parseProviderJson(m.content)));
       if(!raw)return;
       const kind=raw.kind??raw.type;
       if(kind!=='open'&&kind!=='mixed'&&kind!=='other')return;
       const quad=locateShelfFront(raw,size);
       const back=raw.back??objectRecord(raw.body)?.back??objectRecord(raw.unit)?.backPanel;
       const backing:'panel'|'through'|'unclear'=back==='panel'||back==='through'?back:'unclear';
-      return {kind,quad,backing};
+      const rows=compactSchema.safeParse(raw);
+      return {kind,quad,backing,rows:rows.success?rows.data:undefined};
     }catch{return;}
   };
   ctx.report?.({stage:'reference',title:'Определяю лицевую плоскость стеллажа и тип его секций'});
   const locate=(repair:boolean)=>ctx.call({session:ctx.session,deadline:ctx.deadline,tools:[],jsonObject:true,
-    messages:[{role:'system',content:'Найди именно заказанное изделие. Верни единственный компактный JSON с четырьмя корневыми полями kind, quad, coordinateSpace, back. kind="open" для открытого стеллажа, "mixed" если есть реальные дверцы/выдвижные ящики, "other" для другого изделия. Книги и коробки в ячейках являются содержимым. quad — четыре пары [x,y] передних углов корпуса, сверху слева по часовой стрелке. Включи ноги или цоколь до пола, исключи крышку в глубину и задние углы. Укажи coordinateSpace="pixels" для исходной сетки. back="through" только если сквозь заднюю сторону явно видны элементы комнаты, "panel" при видимой задней стенке, иначе "unclear".'+
+    messages:[{role:'system',content:'Верни один JSON о заказанном изделии. kind="open" для открытого стеллажа, "mixed" при дверцах или ящиках, "other" для другого изделия. '+
+      'quad — четыре пары [x,y] передних углов корпуса, от верхнего левого по часовой стрелке. Включи цоколь до пола. coordinateSpace="pixels". '+
+      'Для полного вида добавь cells: число открытых ячеек в каждом ряду сверху вниз. Ряд без стойки даёт 1. Считай пустые ячейки и ячейки с вещами. '+
+      'Книги и коробки являются содержимым. При обрезанном крае или неразличимом ряде пропусти cells. Доли и толщины не нужны. '+
+      'back="through" только при сквозном обзоре комнаты, "panel" при видимой задней стенке, иначе "unclear". tone: dark|light-wood|natural-wood|white|other.'+
       (repair?' Сверь только четыре передних угла. Для kind="open" quad обязателен в корне.':'')},
       {role:'user',content:[{type:'text',text:input.text+'\nИсходная сетка фото: '+size.width+' × '+size.height+' пикселей.'},imageContent(pic)]}],
     outputValidator:{operation:'furniture_locate_shelving',validate:m=>{
@@ -181,16 +192,30 @@ export async function designNamedOpenShelf(input:WebTurnInput,sources:FastSource
     }
   }
   const overview=readOverview(msg);
-  if(overview?.kind!=='open')return;
+  if(overview?.kind!=='open'||!overview.quad)return;
   const q=overview.quad;
-  const bbox:Face['bbox']=q?boundsOfQuad(q):[0,0,1000,1000];
-  const layout=await readOpenShelfStructure(input,{visualImage:i+1,sources:input.images.map((_,k)=>({image:k+1,role:k===i?'appearance':'specification'})),
+  const bbox=boundsOfQuad(q);
+  const initial:FastPerception={visualImage:i+1,sources:input.images.map((_,k)=>({image:k+1,role:k===i?'appearance':'specification'})),
     blocks:[{id:'shelving',kind:'cabinet',name:'Стеллаж',bbox,dimensions:{widthMm:width,heightMm:height,depthMm:depth},faces:[{kind:'open',bbox}]}],
-    accessories:[]},ctx,q?.map(([x,y])=>[x*size.width/1000,y*size.height/1000]),size,overview.backing);
-  const block=layout.blocks[0], grid=block.shelfGrid!;
-  const caseworkSource={layout,brief:input.text,requestText:input.text,notes:sources.notes,views:sources.views,depthDatum:'closed-panels' as const};
-  const built=compileFastCasework(caseworkSource);
-  const counts=grid.rows.map(r=>r.dividers.length+1);
-  return {kind:'propose',execution:'fast-casework',spec:built.spec,caseworkSource,
-    text:'Стеллаж '+[width,height,depth].join(' × ')+' мм. Ячеек в рядах сверху вниз — '+counts.join(', ')+'.'};
+    accessories:[]};
+  const build=(layout:FastPerception):WebTurnResult=>{
+    const caseworkSource={layout,brief:input.text,requestText:input.text,notes:sources.notes,views:sources.views,depthDatum:'closed-panels' as const};
+    const built=compileFastCasework(caseworkSource);
+    const counts=layout.blocks[0].shelfGrid!.rows.map(r=>r.dividers.length+1);
+    return {kind:'propose',execution:'fast-casework',spec:built.spec,caseworkSource,
+      text:'Стеллаж '+[width,height,depth].join(' × ')+' мм. Ячеек в рядах сверху вниз — '+counts.join(', ')+'.'};
+  };
+  if(overview.rows){
+    const {cells,tone}=overview.rows;
+    // These evenly indexed placeholders encode only the requested count. The measured mode never uses their coordinates.
+    const hint:OpenShelving={rows:cells.map((count,row)=>({bottom:(row+1)/cells.length,
+      dividers:Array.from({length:count-1},(_,i)=>(i+1)/count)})),sideFraction:0,endFraction:0,verticalFraction:0,
+      shelfFraction:0,baseFraction:0,tone,back:overview.backing!=='through',backObserved:overview.backing!=='unclear'};
+    const measured=await refineOpenShelfPhoto(Buffer.from(pic.data,'base64'),q,hint,{requireComplete:true}).catch(()=>undefined);
+    if(measured){
+      try{return build(layoutWithShelfGrid(initial,measured.grid,boundsOfQuad(measured.quad)));}
+      catch(error){if(!(error instanceof z.ZodError)&&!(isProviderError(error)&&error.code==='MODEL_INVALID'))throw error;}
+    }
+  }
+  return build(await readOpenShelfStructure(input,initial,ctx,q.map(([x,y])=>[x*size.width/1000,y*size.height/1000]),size,overview.backing));
 }

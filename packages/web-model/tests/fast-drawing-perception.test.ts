@@ -34,13 +34,21 @@ describe('Короткая сверка фасадного чертежа', () =
     const call = vi.fn(async (request: ModelCall) => {
       expect(request.outputValidator?.operation).toBe('furniture_perceive_casework');
       expect(request.jsonObject).toBe(true);
-      expect(request.outputValidator?.validate(answer('{"doors":2}'))).toBe(false);
+      expect(() => request.outputValidator?.validate(answer('{"doors":2}'))).toThrow(expect.objectContaining({
+        observationIssue: 'count-mismatch', observationField: 'doors',
+      }));
       expect(request.outputValidator?.validate(answer('{"doors":3}'))).toBe(true);
       expect(request.outputValidator?.validate(answer('```json\n{"doors":3}\n```'))).toBe(true);
       for (const invalid of ['Счёт {"doors":3}', '```json\n{"doors":3}', '{"doors":2}\n{"doors":3}',
         '```json\n{"doors":3}\n```\n```json\n{"doors":3}\n```']) {
-        expect(() => request.outputValidator?.validate(answer(invalid))).toThrow(/подтвердить число/u);
+        expect(() => request.outputValidator?.validate(answer(invalid))).toThrow(expect.objectContaining({ observationIssue: 'invalid-json' }));
       }
+      expect(() => request.outputValidator?.validate(answer('{"doors":"private-value"}'))).toThrow(expect.objectContaining({
+        observationIssue: 'invalid-field', observationField: 'doors',
+      }));
+      expect(() => request.outputValidator?.validate(answer('{"doors":3,"privateCustomKey":1}'))).toThrow(expect.objectContaining({
+        observationIssue: 'invalid-observation',
+      }));
       const wire = request.messages[1] as { content: { type: string; text?: string; image_url?: { url: string } }[] };
       expect(wire.content.filter(item => item.image_url)).toEqual([{ type: 'image_url', image_url: {
         url: 'data:image/png;base64,' + input.images[1].data,

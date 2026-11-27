@@ -1,4 +1,5 @@
 import { applyConstructionInstructions, readConstructionInstructions } from './construction-evidence.js';
+import { readCaseworkMountDatum } from './casework-mount-datum.js';
 import { requestsCasterPhotoEdit } from './caster-photo-edit.js';
 import { readCaseworkFeedback, readCaseworkTopologyFeedback } from './casework-feedback.js';
 import { applyScopedCaseworkTopology, type CaseworkEditTargets } from './casework-topology-edit.js';
@@ -12,6 +13,7 @@ import { isProviderError } from './model-limit.js';
 import { requestedProductDimensions } from './reference-measurements.js';
 import { asksForInformation } from './reference-context.js';
 import { compileFastCasework, nominalDepth, type CaseworkInput } from './fast-casework.js';
+import { authoredPocketBounds, requestsDistinctPocketOpenings } from './fast-casework-niche-opening.js';
 import { refineConstructionDetails } from './fast-appearance.js';
 import { hasSpecifiedHookCount } from './fast-appearance-hooks.js';
 import type { SourceNote } from './reference-context.js';
@@ -79,6 +81,10 @@ function singleOuterEdit(text: string) {
 
 export function needsCaseworkSource(text: string) {
   return requestsCasterPhotoEdit(text) || requestsCaseworkConstruction(text) || !!singleOuterEdit(text);
+}
+
+export function isExactCaseworkParameterEdit(text: string) {
+  return !!(singleOuterEdit(text) || numericFeature(text));
 }
 
 export function approvesCaseworkDoorPair(text: string) {
@@ -183,7 +189,7 @@ function projectDetails(
     // Preserve accessory identities and their agreed stock. Only fill in the
     // newly observed depth relationships on the parts of the pocket.
     for (const a of output.accessories.filter((a) => a.parentId === target.id)) {
-      if (!what.pocket && a.kind !== 'hooks') continue;
+      if (a.kind === 'hooks' ? !what.hooks : !what.pocket) continue;
       const same = bestMatch(
         a.bbox,
         observed.filter((item) => item.kind === a.kind),
@@ -207,7 +213,7 @@ function projectDetails(
       }
     }
     for (const a of observed.filter(
-      (a) => a.kind === 'hooks' || (what.pocket && (a.kind === 'seat' || a.kind === 'light')),
+      (a) => what.hooks && a.kind === 'hooks' || what.pocket && (a.kind === 'seat' || a.kind === 'light'),
     )) {
       if (
         output.accessories.some(
@@ -338,10 +344,16 @@ export async function editCaseworkConstruction(
     };
   const full = !sizeOnly && !Object.values(what).some(Boolean);
   if (full) what = { pulls: true, mounting: true, corners: true, pocket: true, hooks: true };
+  const hookClauses = input.text.split(/[.!?;\n]+/u).filter(clause => /крюч|\bhooks?\b/iu.test(clause));
+  const preserveClause = new RegExp('(?:^|[\\s,])' + preserve + '(?!\\p{L})', 'iu');
+  const keepHooks = !scoped && !sizeOnly && (hookClauses.length > 0 && hookClauses.every(clause => preserveClause.test(clause)) ||
+    !what.hooks && (what.pocket || what.mounting));
+  if (keepHooks) what.hooks = false;
   // An explicit fabrication instruction can be applied to frozen evidence.
   // Ask vision once when the request needs the original reference or a new view.
   const compare = /референс|фото|снимк|изображен|по\s+вид|как\s+нарисовано/iu.test(input.text);
   const literal = readConstructionInstructions(input.text);
+  const newMountDatum = parameter?.kind === 'gap' || literal.mounting?.floorElevationMm !== undefined || !!readCaseworkMountDatum(input.text);
   const feedback = readCaseworkFeedback(input.text);
   const original = input.images[base.layout.visualImage-1];
   const newImages = input.images.some(image=>image.source!=='project');
@@ -479,6 +491,12 @@ export async function editCaseworkConstruction(
       edited.frontCorners = {...edited.frontCorners,radiusMm:existingCorners.radiusMm};
   }
   if (!what.mounting) edited.mounting = saved.mounting;
+  else if (keepHooks && !newMountDatum && edited.mounting?.support === 'wall' && savedBlock.mounting &&
+      base.layout.accessories.some(item => item.kind === 'hooks')) {
+    // Keep the previous elevation datum while changing the mounting method.
+    const { gap, floorBand, floorElevationMm } = savedBlock.mounting;
+    Object.assign(edited.mounting, { gap, floorBand, floorElevationMm });
+  }
   if (!what.pocket && !scoped) {
     edited.pockets = saved.pockets;
     layout.accessories = untouched.accessories;
@@ -502,10 +520,14 @@ export async function editCaseworkConstruction(
       if (f.pull && ['edge', 'knob', 'bar'].includes(f.pull.kind)) delete f.pull;
     }
   }
+  const preservePocket = what.pocket && !newImages && !requestsDistinctPocketOpenings(input.text) &&
+    !/перенес|перемест|передвин|сдвин/iu.test(input.text) &&
+    Object.values(authoredPocketBounds(input.text)).every(value => value === undefined) ? base.layout : undefined;
   if (!scoped && original?.source === 'project' && original.data && (what.pulls || what.hooks || what.pocket))
     layout = await refineConstructionDetails(layout, Buffer.from(original.data, 'base64'), {
       pulls: what.pulls,
-      hooks: observed && (what.pocket || what.hooks),
+      hooks: observed && what.hooks,
+      preservePocket,
       brief: base.brief + '\n' + input.text,
       notes: base.notes,
     });
@@ -627,6 +649,16 @@ export async function editCaseworkConstruction(
       if(error instanceof CaseworkRevisionConflict)return {kind:'clarify',execution:'local-parameters',text:error.message};
       throw error;
     }
+  }
+  if (keepHooks && !newMountDatum && !Object.keys(changed).length) {
+    const hardware = (scene: Scene) => (scene.solids ?? []).filter(part => part.role === 'hardware' && /крючок|\bhook\b/iu.test(part.name));
+    const originalHooks = hardware(before), revisedHooks = new Map(hardware(after).map(part => [part.id, part]));
+    if (originalHooks.length !== revisedHooks.size || originalHooks.some(part => {
+      const revised = revisedHooks.get(part.id);
+      return !revised || ![part.min, part.max].every((point, edge) =>
+        point.every((coordinate, axis) => Math.abs(coordinate - [revised.min, revised.max][edge][axis]) <= .001));
+    })) return { kind:'clarify', execution:observed?'fast-casework':'local-parameters',
+      text:'Новая опора меняет положение крючков. Уточните монтажную плоскость, чтобы сохранить их крепления.' };
   }
   if(feedback.direction && existingCorners && what.corners){
     const next=result.spec.modules.find(module=>module.frontCorners)?.frontCorners;

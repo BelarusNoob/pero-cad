@@ -1,10 +1,14 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
+import { ZodError } from 'zod';
 import type { WebStage } from './activity.js';
 import { modelError } from './spec.js';
 
 export type ProviderId = 'opencode-go' | 'opencode';
 export type ReceiptValidation = 'response-completed' | 'command-validated';
+export type ReasoningEffort = 'max' | 'high' | 'low';
+type RejectionKind = 'invalid-json' | 'invalid-field' | 'count-mismatch' | 'unmatched-source' | 'invalid-observation';
+type ObservationRejection = { rejectionKind: RejectionKind; schemaPath?: string };
 export type ProviderUsage = {
   promptTokens?: number;
   completionTokens?: number;
@@ -22,6 +26,10 @@ export type ProviderCallReceipt = {
   validation?: ReceiptValidation;
   errorCode?: string;
   operation?: string;
+  reasoningEffort?: ReasoningEffort;
+  attemptedOperation?: string;
+  rejectionKind?: RejectionKind;
+  schemaPath?: string;
   durationMs?: number;
   usage?: ProviderUsage;
 };
@@ -34,9 +42,26 @@ const approvedErrors = new Set([
 ]);
 const stages = new Set<WebStage>(['queue', 'context', 'reference', 'detail', 'planning', 'validation', 'review', 'compile', 'export', 'save']);
 const validators = new WeakMap<object, (value: unknown) => boolean>();
+const rejections = new WeakMap<Error, ObservationRejection & { attemptedOperation?: string }>();
 
 export function receiptOperation(value: unknown): value is string {
   return typeof value === 'string' && /^[A-Za-z][A-Za-z0-9_]{0,63}$/u.test(value);
+}
+
+/** Attach a diagnostic from a server validator. Any path must be declared by its schema. */
+export function markObservationRejection<T extends Error>(error: T, { rejectionKind, schemaPath }: ObservationRejection,
+  operation?: string): T {
+  const path = schemaPath && schemaPath.length <= 150 &&
+    /^[A-Za-z_][A-Za-z0-9_]{0,39}(?:\.(?:[A-Za-z_][A-Za-z0-9_]{0,39}|[0-9]{1,4})){0,15}$/u.test(schemaPath) ? schemaPath : undefined;
+  const attemptedOperation = receiptOperation(operation) ? operation : undefined;
+  rejections.set(error, { rejectionKind, ...(path && { schemaPath: path }), ...(attemptedOperation && { attemptedOperation }) });
+  return Object.assign(error, { observationIssue: rejectionKind, ...(path && { observationField: path }),
+    ...(attemptedOperation && { cadOperation: attemptedOperation }) });
+}
+
+export function describeObservationRejection(cause: unknown): ObservationRejection {
+  const marked = cause instanceof Error ? rejections.get(cause) : undefined;
+  return marked ?? { rejectionKind: cause instanceof SyntaxError ? 'invalid-json' : cause instanceof ZodError ? 'invalid-field' : 'invalid-observation' };
 }
 
 function counter(value: unknown): number | undefined {
@@ -92,7 +117,8 @@ export type ProviderReceiptAttempt = {
 };
 
 /** Register only at the transport's generation request, after local preparation succeeds. */
-export async function beginProviderReceipt(providerId: ProviderId, modelId: string, stage?: WebStage): Promise<ProviderReceiptAttempt | undefined> {
+export async function beginProviderReceipt(providerId: ProviderId, modelId: string, stage?: WebStage,
+  reasoningEffort?: ReasoningEffort): Promise<ProviderReceiptAttempt | undefined> {
   const localWriter = writers.getStore();
   if (!localWriter) return;
   const writer: ReceiptWriter = localWriter;
@@ -102,6 +128,7 @@ export async function beginProviderReceipt(providerId: ProviderId, modelId: stri
   const receipt: ProviderCallReceipt = {
     id: randomUUID(), providerId, modelId, startedAt: new Date(start).toISOString(), status: 'running',
     ...(stage && stages.has(stage) ? { stage } : {}),
+    ...(providerId === 'opencode-go' && reasoningEffort && { reasoningEffort }),
   };
   async function write(state: ProviderCallReceipt) {
     try {
@@ -125,7 +152,8 @@ export async function beginProviderReceipt(providerId: ProviderId, modelId: stri
     fail: (error, usage) => {
       const asserted = error instanceof Error && 'code' in error ? error.code : undefined;
       const errorCode = typeof asserted === 'string' && approvedErrors.has(asserted) ? asserted : 'PROVIDER_ERROR';
-      return write({ ...receipt, ...finish(usage), status: 'failed', errorCode });
+      const rejected = errorCode === 'MODEL_INVALID' && error instanceof Error ? rejections.get(error) : undefined;
+      return write({ ...receipt, ...finish(usage), status: 'failed', errorCode, ...(rejected?.attemptedOperation && rejected) });
     },
   };
 }

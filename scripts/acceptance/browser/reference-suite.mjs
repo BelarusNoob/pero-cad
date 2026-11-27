@@ -5,7 +5,7 @@ import gltfValidator from 'gltf-validator';
 import { hashBytes, inspectB3d, inspectGlb } from '../artifacts.mjs';
 import { verifyReferenceEvidence, verifyScopedEdit } from '../reference-evidence.mjs';
 import { visibleFeatureFixtureSchema, verifyVisibleRegionDeclaration } from '../visible-feature-fixture.mjs';
-import { createProject, download, get, waitForTurn, waitForViewerModel, waitRevision } from './driver.mjs';
+import { createProject, download, get, safeReceiptDiagnostics, waitForTurn, waitForViewerModel, waitRevision } from './driver.mjs';
 
 const sleep = ms => new Promise(r => setTimeout(r,ms));
 const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
@@ -108,7 +108,8 @@ async function turn(page,config,id,action,entry,expected) {
   const callStart=action.retry?Date.parse(response.headers().date??'')-1000:0;
   const calls=receipt.calls.filter(c=>!callStart||Date.parse(c.startedAt)>=callStart);
   Object.assign(metric,{status:live.status,stages:live.stages,calls:calls.map(c=>({providerId:c.providerId,model:c.modelId,
-    status:c.status,stage:c.stage,operation:c.operation,validation:c.validation,durationMs:c.durationMs,usage:c.usage})),reply:reply?.text,error:project.error});
+    status:c.status,stage:c.stage,operation:c.operation,validation:c.validation,durationMs:c.durationMs,usage:c.usage,
+    ...safeReceiptDiagnostics(c)})),reply:reply?.text,error:project.error});
   if(reply?.dimensionReview?.state==='pending'){
     const {id,version,groups}=reply.dimensionReview;
     metric.pendingCard={id,version,groupsSha256:hashBytes(Buffer.from(JSON.stringify(groups)))};

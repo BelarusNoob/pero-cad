@@ -257,4 +257,40 @@ describe('правки конструктивных особенностей к�
     expect(scene.panels.some(p=>p.name==='Нижний откос кармана')).toBe(true);
     expect(scene.bounds.max[2]-scene.bounds.min[2]).toBeCloseTo(420,2);
   });
+
+  it.each(['', ' Сохрани габариты, крючки и подсветку.'])('сохраняет крепления при изменении кармана и типа опоры%s', async keep => {
+    const source: CaseworkInput = {
+      brief: 'Шкаф с открытой секцией под шпон дуба. LED 3000 К.',
+      requestText: 'Габариты изделия 1200 × 2000 × 540 мм.',
+      layout: { visualImage: 1, sources: [{ image: 1, role: 'appearance' }], blocks: [{
+        id:'hall', name:'Шкаф', kind:'cabinet', bbox:[50,50,950,950],
+        mounting:{support:'unknown',evidence:'visual',floorBand:[50,950,950,991]},
+        faces:[{kind:'door',bbox:[50,50,600,950],count:2,repeat:'x'},{kind:'open',bbox:[600,50,950,780]},
+          {kind:'drawer',bbox:[600,790,950,950],pull:{kind:'push'}}],
+        pockets:[{id:'p',shape:'inset',opening:[625,390,925,530]}],
+      }], accessories:[
+        {id:'lamp',parentId:'hall',kind:'light',bbox:[628,389,925,397],pocketId:'p'},
+        {id:'pad',parentId:'hall',kind:'seat',bbox:[610,730,940,778],projection:'flush'},
+        {id:'row',parentId:'hall',kind:'hooks',count:2,bbox:[685,195,880,224]},
+      ] },
+    };
+    const observed = structuredClone(source.layout);
+    observed.blocks[0].mounting = {support:'wall',gap:[50,950,950,999],evidence:'visual'};
+    observed.blocks[0].pockets![0].opening = [625,375,925,527];
+    const row = observed.accessories.find(item => item.kind === 'hooks')!;
+    Object.assign(row, { count:3, bbox:[668,198,895,228] });
+    const current = compileFastCasework(source).spec, before = compileScene(current);
+    const read = vi.fn().mockResolvedValue(observed);
+    const outcome = await editCaseworkConstruction({caseworkSource:source,current,previousScene:before,history:[],
+      images:[{source:'project',mimeType:'image/png',data:''}],
+      text:'Исправь по фото. Шкаф подвесной, без цоколя. Ниша в двойной стенке. На двух дверцах ручки образованы фрезеровкой у смежных краёв створок. Убери выступающую полку.'+keep},read);
+    if(outcome?.kind!=='propose') throw Error(outcome?.text);
+    const positions = (spec: typeof current) => compileScene(spec).solids?.filter(item => item.name.startsWith('Крючок '))
+      .map(({ id,min,max })=>({ id,min,max }));
+    expect(positions(current)).toHaveLength(2);
+    expect(positions(outcome.spec)).toEqual(positions(current));
+    expect(outcome.caseworkSource?.layout.accessories.find(item => item.id === 'row')).toEqual(source.layout.accessories.at(-1));
+    expect(outcome.caseworkSource?.layout.blocks[0].mounting?.support).toBe('wall');
+    expect(outcome.caseworkSource?.layout.blocks[0].pockets?.[0]).toMatchObject({ shape: 'inset', wallLayers: 2 });
+  });
 });

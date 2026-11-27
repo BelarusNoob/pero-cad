@@ -234,11 +234,11 @@ function visibleBeads(points: LuminousPoint[], period: number, span: { top: numb
   return count >= points.length && count <= 80 ? count : undefined;
 }
 
-async function correctedBands(input: Buffer, view: PhotoView, bands: Band[]):
+async function correctedBands(input: Buffer, view: PhotoView, bands?: Band[]):
   Promise<{ bands: Band[]; pattern?: PartitionPixelPattern; opticalPositions?:number[] } | undefined> {
   if (view.pose !== 'front' || view.framing === 'bottom-obscured') return;
-  const beadColumns = bands.filter(band => band.kind === 'beads');
-  if (beadColumns.length < 2 || beadColumns.some(band => (band.lightLevels?.length ?? 0) > 12)) return;
+  const beadColumns = bands?.filter(band => band.kind === 'beads') ?? [];
+  if (bands && (beadColumns.length < 2 || beadColumns.some(band => (band.lightLevels?.length ?? 0) > 12))) return;
   const raster = sharp(input, { limitInputPixels: 40_000_000 }).rotate().flatten({ background: 'white' });
   const { data: oriented, info: original } = await raster.png().toBuffer({ resolveWithObject: true });
   const x = view.quad.map(point => point[0]), y = view.quad.map(point => point[1]);
@@ -266,9 +266,9 @@ async function correctedBands(input: Buffer, view: PhotoView, bands: Band[]):
   const period = beadRhythm(image, centers);
   const rails = repeatedRailEdges(image, spots, centers);
   const span = rails && railSpan(image, rails);
-  const residue = bands.filter(band => band.kind !== 'led' || !band.lightLevels?.length);
+  const residue = bands?.filter(band => band.kind !== 'led' || !band.lightLevels?.length) ?? [];
   const completePattern = !!(period && rails && span && residue.every(band => band.kind === 'beads' || band.kind === 'slat'));
-  if (!completePattern && lines.length !== beadColumns.length) return;
+  if (!completePattern && (!bands || lines.length !== beadColumns.length)) return;
   const periods = period ? lines.map(items => lampPeriod(items, period)) : [];
   const vertical = span ?? { top: 0, bottom: image.height - 1, complete: false };
   const counts = periods.map((candidate, i) => visibleBeads(lines[i], candidate, vertical));
@@ -375,10 +375,24 @@ async function inferDetail(input:Buffer,image:number):Promise<PhotoView|undefine
   return {image,pose:'front',framing:'partial',quad:[[0,0],[width-1,0],[width-1,height-1],[0,height-1]]};
 }
 
-export async function refinePartitionPhotoEvidence(input: Pick<WebTurnInput, 'images'>, perception: PartitionPerception):Promise<PartitionPerception> {
+/** Read a full-height repeating detail before requesting its visual identification. */
+export async function measurePartitionDetail(input:Buffer,image:number) {
+  const view=await inferDetail(input,image);
+  if(!view)return;
+  const measured=await correctedBands(input,view);
+  if(!measured?.pattern?.completeHeight || !measured.bands.length || measured.opticalPositions?.length!==measured.bands.length ||
+    measured.pattern.visibleBeads.some(count=>count<2))return;
+  const pattern=measured.pattern;
+  return {view:{...view,framing:pattern.clippedWidth?'side-cropped' as const:'partial' as const},
+    bands:measured.bands,pattern,opticalPositions:measured.opticalPositions};
+}
+
+export async function refinePartitionPhotoEvidence(input: Pick<WebTurnInput, 'images'>, perception: PartitionPerception,
+  measuredDetail?:NonNullable<Awaited<ReturnType<typeof measurePartitionDetail>>>):Promise<PartitionPerception> {
   const { detail, sources, partition } = perception;
   const sourceFiles = sources.filter(item => item.role === 'specification').map(item => input.images[item.image - 1]);
   const readDetail=async()=>{
+    if(measuredDetail)return {view:measuredDetail.view,geometry:measuredDetail,hypothesis:true};
     const optical=async(view:PhotoView)=>{
       const image=input.images[view.image-1];
       return image?.data?await correctedBands(Buffer.from(image.data,'base64'),view,partition.bands).catch(()=>undefined):undefined;

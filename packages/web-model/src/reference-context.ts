@@ -319,8 +319,8 @@ function physicalMeasurement(label: string) {
 const roleAliases: Record<SourceNote['role'], readonly string[]> = {
   layout: ['plan', 'floor plan', 'layout plan', 'план', 'схема', 'планировка', 'план расстановки', 'габаритный план', 'размерный план', 'размерный чертеж'],
   appearance: ['design', 'target appearance', 'visual reference', 'целевой вид', 'желаемый вид', 'внешний вид', 'дизайн', 'целевой интерьер'],
-  specification: ['spec', 'spec sheet', 'technical specification', 'technical card', 'спецификация', 'техническое задание', 'техническая карта', 'техкарта', 'тз'],
-  detail: ['part detail', 'detail photo', 'деталь', 'узел'],
+  specification: ['spec', 'spec sheet', 'spec card', 'technical specification', 'technical card', 'спецификация', 'техническое задание', 'техническая карта', 'техкарта', 'тз'],
+  detail: ['part detail', 'detail photo', 'detail closeup', 'detail close up', 'closeup', 'close up', 'деталь', 'узел'],
   mixed: ['combined', 'combined reference', 'совмещенный'],
   other: ['unknown', 'unclear', 'другое', 'неопределенно'],
 };
@@ -331,6 +331,7 @@ function normalizeRole(value: unknown): SourceNote['role'] | undefined {
   return (Object.keys(sourceRoles) as SourceNote['role'][]).find(role =>
     name === role || name === normalizeReference(sourceRoles[role]) || roleAliases[role].includes(name));
 }
+export {normalizeRole as normalizeReferenceRole};
 
 function sourceDeclarations(text: string, imageCount: number) {
   const roles = new Map<number, Set<SourceNote['role']>>();

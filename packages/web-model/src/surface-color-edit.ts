@@ -13,9 +13,9 @@ const selectors=[
   {words:'(?:вертикальн\\p{L}*\\s+)?перегородк\\p{L}*',roles:['partition'],label:'Перегородки'},
 ];
 const colors:Record<string,string>={белый:'#ffffff',черный:'#000000',серый:'#808080',красный:'#ff0000',синий:'#0000ff',зеленый:'#008000'};
-export function applySurfaceColor(input:WebTurnInput):WebTurnResult|undefined{
-  if(!input.current||input.dimensionReview||input.referenceSpec||input.images.some(i=>i.source==='current')||editRequests(input.text).length!==1)return;
-  const text=input.text.toLowerCase().replaceAll('ё','е').trim().replace(/[.!]+$/u,'')
+export function readSurfaceColor(textInput:string){
+  if(editRequests(textInput).length!==1)return;
+  const text=textInput.toLowerCase().replaceAll('ё','е').trim().replace(/[.!]+$/u,'')
     .replace(/[,;]\s*(?:(?:полки|корпус|фасады|остальн\p{L}*|проч\p{L}*|детали)(?:\s+и\s+(?:полки|корпус|фасады|детали))?)\s+(?:оставь|сохрани)\s+(?:прежн|как\s+есть|без\s+изменени)\p{L}*$/u,'');
   const match=/^(?:перекрась|покрась|(?:измени|поменяй)\s+(?:только\s+)?цвет|сделай)\s+(?:цвет\s+)?(?:только\s+)?(.+?)\s+(?:в\s+(?:цвет\s+)?|на\s+)(#[a-f0-9]{6}|[а-я]+)$/u.exec(text);
   if(!match)return;
@@ -24,7 +24,14 @@ export function applySurfaceColor(input:WebTurnInput):WebTurnResult|undefined{
   const name=scope.replace(/^(?:всех?|обеих?|обе|обоих)\s+/u,'');
   const middle=/^средн\p{L}*\s+/u.test(name), base=name.replace(/^средн\p{L}*\s+/u,'');
   const found=selectors.find(s=>new RegExp('^(?:'+s.words+')$','u').test(base));
-  if(!found)return;
+  if(found)return {scope,color,middle,base,found};
+}
+
+export function applySurfaceColor(input:WebTurnInput):WebTurnResult|undefined{
+  if(!input.current||input.dimensionReview||input.referenceSpec||input.images.some(i=>i.source==='current'))return;
+  const request=readSurfaceColor(input.text);
+  if(!request)return;
+  const {scope,color,middle,base,found}=request;
   const spec=input.current,before=input.previousScene??compileScene(spec);
   let selected=before.panels.filter(p=>found.roles.includes(p.role));
   if(middle && selected.length>1){

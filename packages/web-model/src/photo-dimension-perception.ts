@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { fastPerceptionImageSizes, type FastImageSize, type FastPerception, type FastPerceptionOcr } from './fast-perception.js';
 import type { ModelCall, ProviderMessage } from './go.js';
+import { compactPhotoCaseworkGuide, type PhotoCaseworkBrief } from './photo-casework-prompt.js';
 import { isProviderError } from './model-limit.js';
 import { furnitureTool, readStep, type StepContext } from './model-steps.js';
 import { refinePartitionPhotoEvidence } from './photo-partition-evidence.js';
@@ -75,7 +76,7 @@ const recognizedKind = z.enum(['cabinet', 'partition']);
 const coordinates = z.enum(['pixels', 'normalized-1000', 'normalized-1']);
 const common = { subject: short, sources: z.array(source).min(1), overview: view.optional(), detail: view.optional(),
   anchors: z.array(anchor).optional(), productEdges: z.array(productEdge).optional(), observations: z.array(short).optional(),
-  scaleUnresolved: z.literal(true).optional(), visualRecheckUsed: z.literal(true).optional(), constructionUncertainty: z.array(z.string().max(300)).optional() };
+  scaleUnresolved: z.literal(true).optional(), sceneScaleReviewed: z.literal(true).optional(), visualRecheckUsed: z.literal(true).optional(), constructionUncertainty: z.array(z.string().max(300)).optional() };
 export const photoDimensionSchema = z.discriminatedUnion('kind', [
   z.object({ ...common, kind: z.literal('partition'), overview: view, partition }).strict(),
   z.object({ ...common, kind: z.literal('cabinet'), overview: view, cabinet: cabinet.optional() }).strict(),
@@ -95,6 +96,7 @@ export type PhotoDimensionOptions = { ocr?: readonly FastPerceptionOcr[]; imageS
   responseFormat?: 'tool' | 'json'; engineeringPrompt?: string; retryInvalid?: boolean; scaleCloseup?: boolean;
   constructionDetails?: readonly ConstructionPhotoDetail[]; purpose?: 'dimensions' | 'construction'; reviewConstruction?: boolean;
   constructionNotes?: readonly SourceNote[];
+  caseworkBrief?: PhotoCaseworkBrief;
   reviewBase?: CabinetPerception; reviewAnchors?: boolean };
 
 const operation = 'furniture_perceive_photo_dimensions';
@@ -102,7 +104,7 @@ const wireView = view.extend({ quad: quad.optional(), bbox: box.optional() });
 const wireSchema = z.object({ ...common, kind: z.enum(['cabinet', 'partition', 'other']), sources: common.sources.optional(),
   overview: wireView.optional(), detail: wireView.optional(),
   coordinateSpace: coordinates.optional(), cabinet: cabinet.optional(), partition: partition.omit({ pixelPattern: true, ledKelvinEvidence: true }).optional(),
-}).omit({ scaleUnresolved: true, visualRecheckUsed: true, constructionUncertainty: true }).strict();
+}).omit({ scaleUnresolved: true, sceneScaleReviewed: true, visualRecheckUsed: true, constructionUncertainty: true }).strict();
 const instrument = furnitureTool(operation, 'Распознать изделие, видимую компоновку и ориентиры на фотографиях.', wireSchema);
 const constructionInstrument = furnitureTool(operation, 'Распознать видимое устройство мебели и связь её поверхностей.',
   wireSchema.pick({ kind: true, subject: true, sources: true, overview: true, cabinet: true, coordinateSpace: true }));
@@ -555,8 +557,10 @@ export function photoDimensionRequest(input: WebTurnInput, context: Pick<StepCon
     !Number.isSafeInteger(width) || width <= 0 || !Number.isSafeInteger(height) || height <= 0))
     throw modelError('MODEL_INVALID', 'Для разбора масштаба нужны исходные фотографии и размеры их пиксельных холстов.');
   const format = options.responseFormat ?? 'json';
+  const compact = format==='json' && options.purpose==='dimensions' && !options.reviewBase && !options.scaleCloseup && !options.engineeringPrompt
+    ? options.caseworkBrief : undefined;
   const ocr = new Map(options.ocr?.map(item => [item.image, item.text.trim()]));
-  const summary = JSON.stringify({ request: input.text, sources: input.images.map((image, index) => ({
+  const summary = JSON.stringify({ request: input.text, ...(compact&&{caseworkBrief:compact}), sources: input.images.map((image, index) => ({
     image: index + 1, original: image.sourceImageNumber, name: image.name, pixels: imageSizes[index],
     ...(ocr.get(index + 1) && { ocr: ocr.get(index + 1) }),
   })) });
@@ -567,18 +571,19 @@ export function photoDimensionRequest(input: WebTurnInput, context: Pick<StepCon
     options.scaleCloseup ? scaleInstrument : construction ? constructionInstrument : instrument) };
   if (format === 'tool') rememberReceiptValidator(tool, value => Boolean(options.reviewBase ?
     validatedReview(value, imageSizes, options.reviewBase, options.reviewAnchors) : validatedPhoto(value, imageSizes)));
+  const focus = !options.reviewBase && !options.scaleCloseup && selectsLowerDrawerBank(input.text) &&
+    'Заказчик выбрал предмет внизу ближе к наблюдателю. Сравни все видимые экземпляры на общем фото, затем проверь нижний передний. Контур корпуса, его фасады и опоры должны относиться к одному и тому же экземпляру.';
   return { ...context, retryConnection: false,
     tools: format === 'tool' ? [tool] : [],
     ...(format === 'tool' ? { forceTool: operation } : { jsonObject:true, outputValidator: { operation,
       validate: (message: ProviderMessage) => Boolean(readPhotoDimensions(message, imageSizes, 'json', options.reviewBase, options.reviewAnchors)) } }),
-    messages: [{ role: 'system', content: [options.engineeringPrompt, options.reviewBase
+    messages: [{ role: 'system', content: (compact ? [compactPhotoCaseworkGuide, focus] : [options.engineeringPrompt, options.reviewBase
       ? 'Перепроверь только запрошенные признаки в увеличенных фрагментах. Уточнённую конструкцию верни в cabinet.' +
         (options.reviewAnchors ? ' Отдельно верни anchors для масштаба. Для каждой меры укажи номер и координаты оригинала, связь с изделием и буквальный источник размера или явно типовой размер.' : '') +
         ' Сервер сохраняет исходный контур. Не повторяй предыдущую разметку. Все выходные координаты в пикселях оригинала, включая ориентир.'
       : options.scaleCloseup ? closeupGuide : construction ? constructionGuide : guide,
-      !options.reviewBase && !options.scaleCloseup && selectsLowerDrawerBank(input.text) &&
-        'Заказчик выбрал предмет внизу ближе к наблюдателю. Сравни все видимые экземпляры на общем фото, затем проверь нижний передний. Контур корпуса, его фасады и опоры должны относиться к одному и тому же экземпляру.',
-      !construction && requestsScaleInPhoto(input.text) && namedScaleGuide, !options.scaleCloseup && !options.reviewBase && constructionVisionGuide, output].filter(Boolean).join('\n') },
+      focus, !construction && requestsScaleInPhoto(input.text) && namedScaleGuide,
+      !options.scaleCloseup && !options.reviewBase && constructionVisionGuide, output]).filter(Boolean).join('\n') },
       { role: 'user', content: [{ type: 'text', text: summary }, ...input.images.flatMap((image, index) =>
         [{ type: 'text', text: 'Изображение №' + (index + 1) }, imageContent(image)]),
         ...constructionDetailContent(options.constructionDetails ?? [], input.images.map((_, i) => i + 1))] }],

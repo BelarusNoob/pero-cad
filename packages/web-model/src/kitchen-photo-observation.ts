@@ -4,6 +4,7 @@ import { kitchenModuleSchema, kitchenRunDefaults } from './kitchen-layout.js';
 import { requiredKitchenFront } from './kitchen-front-requirement.js';
 import { selectKitchenPullout } from './kitchen-cargo.js';
 import { requiredDrawerCount, requiredPulloutColumnWidth, soleDrawerRow } from './kitchen-requirements.js';
+import { mentionedKitchenEquipment } from './kitchen-slot.js';
 import type { RenderedKitchenField } from './kitchen-render-frontage.js';
 import type { SourceNote } from './reference-context.js';
 import { modelError } from './spec.js';
@@ -59,12 +60,59 @@ const repairRow=observedRow.pick({id:true,modules:true,placement:true,finish:tru
 export const kitchenPhotoRepairSchema=z.object({rows:z.array(repairRow).min(1).max(12)}).strict();
 type Observation=z.infer<typeof kitchenPhotoObservationSchema>;
 type Module=Observation['rows'][number]['modules'][number];
+const compactTallField=z.union([z.literal('stack'),z.literal('narrow'),z.object({doors:short.doors.unwrap()}).strict()]);
+export const measuredKitchenFactsSchema=z.discriminatedUnion('status',[
+  z.object({status:z.literal('seen'),tall:z.array(compactTallField).min(1).max(24),
+    island:z.union([z.literal('absent'),z.literal('closed'),z.object({doors:short.doors.unwrap()}).strict()])}).strict(),
+  z.object({status:z.literal('other')}).strict(),
+]);
+export type MeasuredKitchenFacts=z.infer<typeof measuredKitchenFactsSchema>;
+export type MeasuredKitchenAnchors={corner:'left'|'right';target:number;glazing:NonNullable<Observation['glazing']>[number]['quad'];
+  panes:number;upper:'microwave'|'compact-device';islandMeasured:boolean};
 type PhotoDetail=z.infer<typeof kitchenPhotoDetailSchema>;
 type Repair=z.infer<typeof kitchenPhotoRepairSchema>;
 type ReviewIssue={runId:string;scope:'row'|'placement';instruction:string};
 const fail=(message:string):never=>{throw modelError('MODEL_INVALID',message);};
 const mm=(value:number)=>Math.round(value*10)/10;
 const namedHighColumn=(value:string)=>/карго|выдвижн\p{L}*\s+(?:высок\p{L}*\s+)?колонн|(?:tall\s+)?pull.?out\s+column/iu.test(value);
+const secondSink=/(?<![\p{L}\p{N}])(?:2|две|двух)\s+мой|втор\p{L}*\s+мойк|мойк\p{L}*\s+(?:стоит\s+|будет\s+)?на\s+остров|на\s+остров\p{L}*\s+(?:есть\s+|будет\s+)?мойк/iu;
+const noSink=/без\s+мойк|мойк\p{L}*\s+не\s+нужн/iu;
+
+export function measuredKitchenRequirementsCovered(brief:string,notes:readonly SourceNote[]) {
+  const text=[brief,...notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements)].join('\n');
+  return !secondSink.test(text)&&!noSink.test(text)&&
+    !mentionedKitchenEquipment(text).some(kind=>kind==='refrigerator'||kind==='dishwasher');
+}
+
+/** Translate only visible roles. The ordinary kitchen recipe allocates the signed interior functions. */
+export function measuredKitchenObservation(facts:MeasuredKitchenFacts,anchors:MeasuredKitchenAnchors,
+  brief:string,notes:readonly SourceNote[]):Observation|undefined {
+  if(facts.status!=='seen'||facts.tall.filter(field=>field==='stack').length!==1||
+    (facts.island!=='absent')!==anchors.islandMeasured)return;
+  const cargo=requiredPulloutColumnWidth(brief,notes),narrow=facts.tall.filter(field=>field==='narrow').length;
+  if(cargo!==undefined&&narrow>1)return;
+  const tall:Module[]=facts.tall.map((field,i)=>{
+    const id='field-'+(i+1);
+    if(field==='stack')return {id,name:'Колонна с видимой парой приборов',kind:'appliance',zones:[
+      {id:'oven',name:'Духовой шкаф',kind:'appliance',equipment:{kind:'oven'}},
+      {id:'upper-device',name:'Компактный встроенный прибор',kind:'appliance',equipment:{kind:anchors.upper}},
+    ]};
+    if(field==='narrow'&&cargo!==undefined)return {id,name:'Высокая выдвижная колонна',kind:'pullout'};
+    return {id,name:'Пенал с глухими фасадами',kind:'doors',front:'slab',doors:field==='narrow'?1:field.doors};
+  });
+  const rows:Observation['rows']=[
+    {id:'lower-row',name:'Нижний ряд с мойкой',kind:'lower',placement:{type:'wall',wall:anchors.corner},modules:[
+      {id:'sink',name:'Мойка по принятому виду',kind:'sink',equipment:{kind:'sink'}}]},
+    {id:'tall-row',name:'Ряд пеналов',kind:'tall',placement:{type:'wall',wall:'back'},modules:tall},
+    {id:'glazed-row',name:'Верхние витрины',kind:'upper',placement:{type:'above',aboveRun:'tall-row'},
+      modules:Array.from({length:anchors.panes},(_,i)=>({id:'glass-'+(i+1),name:'Витринная секция',kind:'doors',front:'glass',doors:1}))},
+  ];
+  if(facts.island!=='absent')rows.push({id:'island-row',name:'Остров',kind:'island',placement:{type:'island',parallelTo:'lower-row'},
+    ...(facts.island==='closed'&&{outer:'back' as const}),modules:[{id:'island-body',name:'Корпус острова',kind:'doors',
+      doors:typeof facts.island==='object'?facts.island.doors:1}]});
+  const result=kitchenPhotoObservationSchema.safeParse({name:'Кухня',rows,glazing:[{runId:'glazed-row',image:anchors.target,quad:anchors.glazing}]});
+  return result.success?result.data:undefined;
+}
 
 /** A complete ruled auxiliary view can disambiguate an island from a duplicate hypothesis. */
 export function reconcileDrawnKitchen(source:Observation,proof:{corner?:'left'|'right';island?:{completeTop:boolean};sink?:{centreFraction:number};
@@ -72,7 +120,6 @@ export function reconcileDrawnKitchen(source:Observation,proof:{corner?:'left'|'
   brief:string,notes:readonly SourceNote[],image:number) {
   let result=structuredClone(source);
   const written=[brief,...notes.filter(note=>note.role==='specification').flatMap(note=>note.requirements)].join('\n');
-  const secondSink=/(?<![\p{L}\p{N}])(?:2|две|двух)\s+мой|втор\p{L}*\s+мойк|мойк\p{L}*\s+(?:стоит\s+|будет\s+)?на\s+остров|на\s+остров\p{L}*\s+(?:есть\s+|будет\s+)?мойк/iu;
   const sink=(module:Module)=>module.kind==='sink'||module.equipment?.kind==='sink';
   let lower=result.rows.filter(row=>row.kind==='lower');
   const tall=result.rows.filter(row=>row.kind==='tall');
@@ -80,7 +127,7 @@ export function reconcileDrawnKitchen(source:Observation,proof:{corner?:'left'|'
   const lowerDrawers=proof.fields?.reduce((sum,field)=>sum+(field.type==='drawer-stack'?(field.drawers??0):0),0);
   if(!lower.length&&tall.length===1&&tall[0].placement?.type==='wall'&&proof.corner&&proof.sink&&drawerCount&&drawerCount===lowerDrawers&&
     soleDrawerRow(brief,notes)==='lower'&&proof.fields?.some(field=>field.type==='door')&&
-    !secondSink.test(written)&&!/без\s+мойк|мойк\p{L}*\s+не\s+нужн/iu.test(written)){
+    !secondSink.test(written)&&!noSink.test(written)){
     let id='observed-lower-row';
     for(let n=2;result.rows.some(row=>row.id===id);n++)id='observed-lower-'+n;
     const wall=tall[0].placement.wall;
@@ -112,7 +159,7 @@ export function reconcileDrawnKitchen(source:Observation,proof:{corner?:'left'|'
   if(proof.corner&&lower.length===1&&tall.length===1)
     result=completeObservedKitchenPlacement(result,{corner:{lowerRunId:lower[0].id,tallRunId:tall[0].id,
       lowerSide:proof.corner,image}},[image]);
-  if(proof.sink&&lower.length===1&&!/без\s+мойк|мойк\p{L}*\s+не\s+нужн/iu.test(written)&&
+  if(proof.sink&&lower.length===1&&!noSink.test(written)&&
      !lower[0].modules.some(module=>sink(module)||module.zones?.some(sink))){
     const run=result.rows.find(row=>row.id===lower[0].id)!;
     let id='observed-sink';

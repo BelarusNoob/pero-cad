@@ -4,7 +4,7 @@ import { samePublishedShape as same } from './edit-scope.js';
 import { deriveMotions } from './motion.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { compileScene } from './scene.js';
-import { modelError, type Motion, type Scene, type Vec3 } from './spec.js';
+import { modelError, type Motion, type Scene, type Vec3, type WebSpec } from './spec.js';
 
 type Body=Scene['panels'][number]|NonNullable<Scene['solids']>[number];
 type Slide=Extract<Motion['tracks'][number],{type:'slide'}>;
@@ -37,6 +37,10 @@ function readPose(text:string) {
   const distance=measure?Number(measure[4].replace(',','.'))*(measure[5]==='м'?1000:measure[5]==='см'?10:1):undefined;
   return {base:base as 0|1,owner,round,conflict:base!==identified,distance,
     relative:measure?.[2]==='на',additional:!!(measure?.[1]||measure?.[3])};
+}
+
+export function isStoredDrawerPoseEdit(text:string,current:WebSpec) {
+  return !!current.assemblies?.some(assembly=>assembly.template==='round-drawer-430') && !!readPose(text);
 }
 
 function sameMovedBody(before:Body,after:Body,delta:Vec3) {

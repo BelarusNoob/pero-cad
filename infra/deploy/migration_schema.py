@@ -22,6 +22,7 @@ MIGRATIONS = (
     "009_web_receipt_telemetry.sql",
     "010_web_dimension_reviews.sql",
     "011_web_turn_checkpoints.sql",
+    "012_web_receipt_diagnostics.sql",
 )
 
 

@@ -7,7 +7,8 @@ import {
   type PartitionPerception, type PhotoQuad,
 } from '../src/photo-dimension-perception.js';
 import { proposePhotoEnvelope, rectifyPhotoQuad } from '../src/photo-dimension-scale.js';
-import { refinePartitionPhotoEvidence } from '../src/photo-partition-evidence.js';
+import { measurePartitionDetail, refinePartitionPhotoEvidence } from '../src/photo-partition-evidence.js';
+import { observeMeasuredPartition } from '../src/measured-partition-observation.js';
 import { cropPhotoScale } from '../src/photo-dimension-crop.js';
 import type { WebTurnInput } from '../src/planner.js';
 import type { SourceNote } from '../src/reference-context.js';
@@ -69,6 +70,58 @@ function repeatedHint(pitch: number, count: number, crop = square(0, 0, 480, 820
 }
 
 describe('Фото и ориентиры согласования размеров', () => {
+  it('регистрирует полный повтор на пикселях до разметки, а блики и рейки без рельефа оставляет общему чтению',async()=>{
+    const [detail,highlights,plain]=await Promise.all([repeatedCloseup(true,true,10),repeatedCloseup(false),repeatedCloseup(true,false)]);
+    const measured=await measurePartitionDetail(detail,4);
+    expect(measured?.pattern).toMatchObject({image:4,visibleSlats:10,visibleBeadColumns:3,visibleBeads:[24,24,24]});
+    expect(await measurePartitionDetail(highlights,4)).toBeUndefined();
+    expect(await measurePartitionDetail(plain,4)).toBeUndefined();
+  });
+
+  it('доверяет измеренному орнаменту только с подтверждением общего вида и сохраняет любой названный ориентир для независимого чтения',async()=>{
+    const overview=await sharp({create:{width:760,height:940,channels:3,background:'#d0c9bd'}}).png().toBuffer();
+    const close=await repeatedCloseup(), note=card(['Реечная перегородка в комнате','Корпус: шпон.']);
+    const input=photoInput('Перегородка по фото и техкарте.');
+    input.images=[overview,close,overview].map((bytes,i)=>({name:'Фото '+(i+1),source:'current',mimeType:'image/png',data:bytes.toString('base64')}));
+    const src={notes:[note],roles:['appearance','detail','specification'] as (SourceNote['role']|undefined)[],views:[],
+      sizes:[{width:760,height:940},{width:480,height:820},{width:760,height:940}],hints:[]};
+    const call=vi.fn<StepContext['call']>(async req=>{
+      expect(req.outputValidator?.operation).toBe('furniture_identify_partition_detail');
+      const msg={role:'assistant' as const,content:JSON.stringify({status:'other'})};
+      expect(req.outputValidator?.validate(msg)).toBe(true);return msg;
+    });
+    const ctx={session:'measured-partition',deadline:Infinity,call};
+    expect(await observeMeasuredPartition(input,src,ctx)).toBeUndefined();
+    expect(call).toHaveBeenCalledTimes(1);
+    for(const text of ['Оцени размеры по чайнику на фото.','Высота ботинка 27 см.','По маяку в кадре.'])
+      expect(await observeMeasuredPartition({...input,text},src,ctx)).toBeUndefined();
+    expect(await observeMeasuredPartition(input,{...src,notes:[{...note,needsOriginal:true}]},ctx)).toBeUndefined();
+    expect(call).toHaveBeenCalledTimes(1);
+    const match={status:'match',overview:{image:1,quad:square(40,35,270,760),framing:'bottom-obscured',pose:'front'},
+      mounting:'floor-ceiling',tone:'dark',wood:'Тёмный шпон с тонировкой под образец',color:'по образцу',scale:'unresolved',
+      sources:[{image:2,role:'detail-closeup'},{image:3,role:'spec-card'}]};
+    const matched=await observeMeasuredPartition(input,src,{...ctx,call:async request=>{
+      const message={role:'assistant' as const,content:JSON.stringify(match)};expect(request.outputValidator?.validate(message)).toBe(true);return message;
+    }});
+    expect(matched).toMatchObject({kind:'partition',sceneScaleReviewed:true,scaleUnresolved:true,partition:{
+      finish:{tone:'dark',description:match.wood},pixelPattern:{visibleSlats:9,visibleBeadColumns:3,widthEvidence:'fragment'}}});
+  });
+
+  it('повтор общими словами использует осмотр общего вида, а новый ориентир или новый кадр требует распознавания',async()=>{
+    const input=photoInput();input.images=input.images.map(image=>({...image,source:'project'}));
+    const perception={...observed(),scaleUnresolved:true as const,sceneScaleReviewed:true as const};
+    const draft={groups:proposeSlatPartitionDimensions(perception,solveOptions()),snapshot:{kind:'partition' as const,
+      brief:'Перегородка',perception,imageSizes:sizes,notes:[]}};
+    const correction={action:'revise' as const,draft};
+    const read=vi.fn(async()=>{throw Error('Новый ориентир требует отдельного чтения');});
+    const generic='У меня нет размеров, поэтому оцени габариты исходя из размерности остальных элементов в кадре.';
+    const result=await answerDimensionReview({...input,text:generic,dimensionReview:correction},read);
+    expect(result).toMatchObject({kind:'clarify',execution:'local-parameters',dimensionReview:{groups:draft.groups}});
+    expect(read).not.toHaveBeenCalled();
+    for(const text of ['Ориентируйся на чайник в кадре.','Оцени по остальным объектам на фото, особенно по молотку.'])
+      await expect(answerDimensionReview({...input,text,dimensionReview:correction},read)).rejects.toThrow('Новый ориентир');
+    await expect(answerDimensionReview({...input,text:generic,images:input.images.map(im=>({...im,source:'current'})),dimensionReview:correction},read)).rejects.toThrow('Новый ориентир');
+  });
   it('подаёт все три оригинала и OCR одним коротким запросом с верифицируемой операцией', () => {
     const request = photoDimensionRequest(photoInput(), { session: 'private', deadline: Infinity },
       { imageSizes: sizes, ocr: [{ image: 3, text: 'Светодиод 3500 K' }] });

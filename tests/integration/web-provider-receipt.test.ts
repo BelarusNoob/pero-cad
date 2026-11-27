@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod';
 import { changeWebMaterial, compileWebModel, demoWebSpec, designWebFurniture, materialOptions } from '@bazis/web-model';
 import { storageCompositionSchema } from '../../packages/web-model/src/storage-composition.js';
+import { wardrobeSketch } from '../../scripts/acceptance/fixtures.mjs';
 import { buildApp } from '../../apps/api/src/app.js';
 import { digest, WebStore } from '../../apps/api/src/web/storage.js';
 import type { Job } from '../../apps/api/src/web/types.js';
@@ -17,6 +18,7 @@ const nativeModel = 'receipt-vision-fixture';
 const modelId = 'opencode/' + nativeModel;
 const fastNativeModel = 'receipt-fast-vision-fixture';
 const fastModelId = 'opencode/' + fastNativeModel;
+const goModelId = 'opencode-go/glm-5.3-flash';
 const sensitive = 'PROVIDER-RECEIPT-TEST-CONTENT';
 const nativePassword = 'receipt-loopback-fixture';
 const fixturePng = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAHgAAAB4CAIAAAC2BqGFAAAACXBIWXMAAAPoAAAD6AG1e1JrAAABmElEQVR4nO3UUY0DARTDwHI2i/JZfiXQ316eTiMFgeX49byz5/cQXig/f6Ia0AHdf3obowO6uYaMbg5OOro5jQ7o5hoyujk46ejmNDqgm2vI6ObgpKOb0+iAbq4ho5uDk45uTqMDurmGjG4OTjq6OY0O6OYaMro5OOno5jQ6oJtryOjm4KSjm9PogG6uIaObg5OObk6jA7q5hoxuDk46ujmNDujmGjK6OTjp6OY0OqCba8jo5uCko5vT6IBuriGjm4OTjm5OowO6uYaMbg5OOro5jQ7o5hoyujk46ejmNDqgm2vI6ObgpKOb0+iAbq4ho5uDk45uTqMDurmGjG4OTjq6OY0O6OYaMro5OOno5jQ6oJtryOjm4KSjm9PogG6uIaObg5OObk6jA7q5hoxuDk46ujmNDujmGjK6OTjp6OY0OqCba8jo5uCko5vT6IBuriGjm4OTjm5OowO6uYaMbg5OOro5jQ7o5hoyujk46ejmNDqgm2vI6ObgpKOb0+iAbq4ho5uDk45uTqMDurmGjG4OTjqaM/26D2c6YhKpBcRRAAAAAElFTkSuQmCC', 'base64');
@@ -39,13 +41,14 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
   let rejectedStatus: number | undefined;
   let gate: Promise<void> | undefined;
   let planningError: unknown;
+  let goFixture: { rejected: string; requests: { effort: unknown; format: unknown; tool: unknown }[] } | undefined;
   const injectedPlanningErrors = new Map<string, Error>();
 
   beforeAll(async () => {
     admin = new pg.Pool({ connectionString });
     await admin.query(`CREATE SCHEMA "${schema}"`);
     pool = new pg.Pool({ connectionString, options: `-c search_path=${schema},pg_catalog` });
-    for (const name of ['004_web_projects.sql', '005_shared_web_demo.sql', '006_web_viewer_cache.sql', '007_web_model_receipts.sql', '008_web_release_gate.sql', '009_web_receipt_telemetry.sql', '010_web_dimension_reviews.sql', '011_web_turn_checkpoints.sql'])
+    for (const name of ['004_web_projects.sql', '005_shared_web_demo.sql', '006_web_viewer_cache.sql', '007_web_model_receipts.sql', '008_web_release_gate.sql', '009_web_receipt_telemetry.sql', '010_web_dimension_reviews.sql', '011_web_turn_checkpoints.sql', '012_web_receipt_diagnostics.sql'])
       await pool.query(await readFile(new URL(`../../packages/storage/migrations/${name}`, import.meta.url), 'utf8'));
 
     const sessions = new Map<string, { model: string; admitted: boolean; ready: boolean; rejectedStatus?: number;
@@ -140,10 +143,23 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
     vi.stubEnv('PERO_OPENCODE_URL', origin);
     vi.stubEnv('PERO_OPENCODE_PASSWORD', nativePassword);
     vi.stubEnv('PERO_OPENCODE_PROTOCOL', undefined);
+    vi.stubEnv('OPENCODE_GO_API_KEY', 'offline-fixture');
+    vi.stubEnv('OPENCODE_GO_REASONING_EFFORT', 'high');
     vi.stubGlobal('fetch', (input: string | URL, init?: RequestInit) => {
       const url = String(input);
       if (url === 'https://opencode.ai/inference/v1/models' || url === 'https://opencode.ai/inference/go/v1/models')
         return Promise.resolve(Response.json({ data: [] }));
+      if (url === 'https://opencode.ai/inference/go/openai/v1/chat/completions' && goFixture) {
+        const request = JSON.parse(String(init?.body));
+        goFixture.requests.push({ effort: request.reasoning_effort, format: request.response_format?.type, tool: request.tool_choice });
+        const first = goFixture.requests.length === 1;
+        if (!first && goFixture.requests.length !== 2) throw new Error('Unexpected extra Go request.');
+        const message = first ? { content: goFixture.rejected } : { tool_calls: [{ id: 'recovery', type: 'function',
+          function: { name: 'furniture_perceive_casework', arguments: '{"doors":3}' } }] };
+        return Promise.resolve(Response.json({ model: 'glm-5.3-flash', choices: [{ finish_reason: first ? 'stop' : 'tool_calls',
+          message: { role: 'assistant', ...message, reasoning_content: sensitive } }],
+          usage: { prompt_tokens: first ? 451 : 652, completion_tokens: first ? 35 : 49 } }));
+      }
       if (!url.startsWith(origin + '/')) throw new Error('Unexpected call outside the loopback provider fixture.');
       return localFetch(input, init);
     });
@@ -160,8 +176,10 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
           catch (error) { planningError = error; throw error; }
         },
         compile: (spec) => compileWebModel(spec), materials: materialOptions, changeMaterial: changeWebMaterial, demo: demoWebSpec,
-        listModels: async () => ({ defaultId: modelId, models: [modelId, fastModelId].map(id => ({ id, name: 'Проверочный HTTP', provider: 'opencode',
-          free: true, vision: true, available: true })) }),
+        listModels: async () => ({ defaultId: modelId, models: [
+          ...[modelId, fastModelId].map(id => ({ id, name: 'Проверочный HTTP', provider: 'opencode' as const, free: true, vision: true, available: true })),
+          { id: goModelId, name: 'Проверочный Go', provider: 'opencode-go', free: false, vision: true, available: true },
+        ] }),
         exportB3d: async () => Buffer.from('BZ85local-receipt-fixture'),
       },
     } });
@@ -336,6 +354,8 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
     const finishedAt = new Date(createdAt.valueOf() + metrics.durationMs).toISOString();
     await expect(store.writeProviderReceipt(job, { ...call, ...metrics, status: 'completed', validation: 'response-completed', finishedAt }))
       .rejects.toMatchObject({ code: '23514' });
+    await expect(store.writeProviderReceipt(job, { ...call, status: 'failed', errorCode: 'PROVIDER_AUTH', finishedAt,
+      attemptedOperation: metrics.operation, rejectionKind: 'invalid-observation' })).rejects.toMatchObject({ code: '23514' });
     await store.writeProviderReceipt(job, { ...call, ...metrics, status: 'completed', validation: 'command-validated', finishedAt });
     const login = await app.inject({ method: 'POST', url: '/api/web/session', payload: { token: 'owner-fixture' } });
     const cookie = String(login.headers['set-cookie']).split(';')[0];
@@ -345,6 +365,65 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
       { ...call, ...metrics, status: 'completed', validation: 'command-validated', finishedAt },
     ] });
     expect(response.body).not.toContain(sensitive);
+  });
+
+  it.each([
+    { label: 'ошибка числа', rejected: '{"doors":2}', rejectionKind: 'count-mismatch', schemaPath: 'doors' },
+    { label: 'битый JSON', rejected: '{"doors":' + sensitive, rejectionKind: 'invalid-json', schemaPath: undefined },
+  ])('сохраняет диагностику после восстановленного хода Go ($label)', async ({ rejected, rejectionKind, schemaPath }) => {
+    const fixture = { rejected, requests: [] };
+    goFixture = fixture;
+    try {
+      const login = await app.inject({ method: 'POST', url: '/api/web/session', payload: { token: 'owner-fixture' } });
+      const cookie = String(login.headers['set-cookie']).split(';')[0];
+      const opened = await app.inject({ method: 'POST', url: '/api/web/projects', headers: { cookie }, payload: { name: 'Квитанция по эскизу' } });
+      const project = '/api/web/projects/' + opened.json().project.id;
+      const boundary = 'receipt-compact-' + randomUUID();
+      const payload = Buffer.concat([Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="text"\r\n\r\n` +
+        'Спроектируй один шкаф с распашными створками по фасадному чертежу. Ширина 600, высота 720 и глубина 400 мм.\r\n' +
+        `--${boundary}\r\nContent-Disposition: form-data; name="modelId"\r\n\r\n${goModelId}\r\n` +
+        `--${boundary}\r\nContent-Disposition: form-data; name="images"; filename="facade-sketch.png"\r\nContent-Type: image/png\r\n\r\n`),
+      wardrobeSketch(3), Buffer.from(`\r\n--${boundary}--\r\n`)]);
+      const headers = { cookie, 'idempotency-key': randomUUID(), 'content-type': `multipart/form-data; boundary=${boundary}` };
+      const submit = () => app.inject({ method: 'POST', url: project + '/messages', payload, headers });
+      const submitted = await submit();
+      expect(submitted.statusCode).toBe(202);
+      const turnId = submitted.json().turn.id;
+      const url = `${project}/turns/${turnId}/receipt`;
+      const get = () => app.inject({ method: 'GET', url, headers: { cookie } });
+      const response = await vi.waitFor(async () => {
+        const response = await get();
+        expect(response.statusCode).toBe(200);
+        expect(['ready', 'failed', 'clarify']).toContain(response.json().status);
+        return response;
+      }, { timeout: 8000, interval: 25 });
+      const operation = 'furniture_perceive_casework';
+      expect(response.json()).toMatchObject({ turnId, status: 'ready', calls: [
+        { status: 'failed', errorCode: 'MODEL_INVALID', stage: 'reference', attemptedOperation: operation, rejectionKind,
+          reasoningEffort: 'high', startedAt: expect.any(String), finishedAt: expect.any(String), durationMs: expect.any(Number),
+          usage: { promptTokens: 451, completionTokens: 35 } },
+        { status: 'completed', validation: 'command-validated', stage: 'reference', operation, reasoningEffort: 'high',
+          startedAt: expect.any(String), finishedAt: expect.any(String), durationMs: expect.any(Number),
+          usage: { promptTokens: 652, completionTokens: 49 } },
+      ] });
+      const [failed, accepted] = response.json().calls;
+      expect(failed.schemaPath).toBe(schemaPath);
+      expect(failed).not.toHaveProperty('operation');
+      expect(accepted).not.toHaveProperty('attemptedOperation');
+      expect(response.body).not.toContain(sensitive);
+      const stored = await pool.query('SELECT * FROM web_model_receipts WHERE turn_id=$1 ORDER BY started_at,id', [turnId]);
+      expect(stored.rows).toMatchObject([
+        { id: failed.id, reasoning_effort: 'high', attempted_operation: operation, rejection_kind: rejectionKind, schema_path: schemaPath ?? null },
+        { id: accepted.id, reasoning_effort: 'high', operation, attempted_operation: null, rejection_kind: null, schema_path: null },
+      ]);
+      const revision = await pool.query('SELECT spec FROM web_revisions WHERE turn_id=$1', [turnId]);
+      expect(revision.rows).toHaveLength(1);
+      expect(revision.rows[0].spec.modules[0]).toMatchObject({ doors: 3 });
+      expect((await submit()).json().turn.id).toBe(turnId);
+      expect((await get()).json().calls).toEqual(response.json().calls);
+      expect(fixture.requests).toEqual([{ effort: 'high', format: 'json_object', tool: 'auto' },
+        { effort: 'high', format: undefined, tool: { type: 'function', function: { name: operation } } }]);
+    } finally { goFixture = undefined; }
   });
 
   it('принимает для повтора только квитанцию GLM с проверенной операцией после начала текущей генерации', async () => {

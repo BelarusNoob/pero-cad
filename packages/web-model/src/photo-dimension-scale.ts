@@ -485,7 +485,8 @@ export function proposePhotoEnvelope(perception: PhotoDimensionPerception, optio
       'Полный фронтальный размер не читается. Принято предварительное значение для этого типа изделия.',
   });
   if(perception.scaleUnresolved){
-    const limitation=' У выбранного ориентира не удалось надёжно сопоставить длину и её концы на фото.';
+    const limitation=perception.sceneScaleReviewed?' На общем виде не найден отрезок с подтверждённым размером в плоскости изделия.':
+      ' У выбранного ориентира не удалось надёжно сопоставить длину и её концы на фото.';
     for(const row of proposed.values())if(row.source==='assumed' && row.id!=='depth')row.basis+=limitation;
   }
   if (!anchors.has('anchorDoorHeight')) {
