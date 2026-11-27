@@ -68,6 +68,20 @@ function sameLane(a: Row, b: Row) {
   return Math.abs(a.box[0] - b.box[0]) <= tolerance && Math.abs(a.box[2] - b.box[2]) <= tolerance;
 }
 
+function registeredBankGaps(block: Block, image: Raster, bank: readonly Row[]) {
+  const profile = block.frontCorners?.photoProfile, measured = block.drawerPhotoDatums;
+  if (bank.length !== block.faces.length || measured?.aboveBottomPx.length !== bank.length ||
+      profile?.widthPx !== image.width || measured.elevation?.imageHeightPx !== image.height) return;
+  const bottom = measured.elevation.bottomPx;
+  const [, left, right] = profile.columns;
+  return bank.map(({ box }, i) => {
+    const expected = bottom - measured.aboveBottomPx[i];
+    if (Math.abs(expected - box[1]) > Math.max(12, height(box) * .23)) return;
+    // Match a verified seam to the same drawer and still require its visible shoulder.
+    return readGap(image, [left, box[1], right, box[3]], expected);
+  });
+}
+
 /** Repeated openings support a proposal, while light and shadow alone cannot identify the mechanism. */
 export function refinePhotoDrawerGaps(block: Block, image: Raster, brief: string, notes: readonly SourceNote[]): void {
   if (!block.faces.some(face => face.kind === 'drawer') || contradictsTopGrip(brief, notes)) return;
@@ -83,7 +97,8 @@ export function refinePhotoDrawerGaps(block: Block, image: Raster, brief: string
     if (bank.length < 2 || bank.some(({ face, box }, i) => face.pull || height(box) < 22 ||
       box[0] <= 1 || box[1] <= 1 || box[2] >= image.width - 1 || box[3] >= image.height - 1 ||
       i > 0 && Math.abs(box[1] - bank[i - 1].box[3]) > Math.max(8, height(box) * .12))) continue;
-    const gaps = bank.map(({ box }, i) => readGap(image, box, i === 0 ? box[1] : (box[1] + bank[i - 1].box[3]) / 2));
+    const estimated = bank.map(({ box }, i) => readGap(image, box, i === 0 ? box[1] : (box[1] + bank[i - 1].box[3]) / 2));
+    const gaps = estimated.every(Boolean) ? estimated : registeredBankGaps(block, image, bank) ?? estimated;
     if (gaps.some(gap => gap === undefined)) continue;
     const visible = gaps as Gap[];
     if (Math.max(...visible.map(gap => gap.pixels)) > Math.min(...visible.map(gap => gap.pixels)) * 2.2) continue;

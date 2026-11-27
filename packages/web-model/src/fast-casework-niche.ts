@@ -6,7 +6,7 @@ import { mountRoundNicheLight, type RoundNicheSocket } from './fast-casework-nic
 import { authoredPocketBounds, consolidatePocketObservations, requestsDistinctPocketOpenings, solvePocketOpenings, unconfirmedPocket } from './fast-casework-niche-opening.js';
 import { buildPocketLining, nichePartId, nichePosition, overlapOf, pocketFrontPlane, type NicheBox, type PocketSectionProof } from './fast-casework-niche-pocket.js';
 import { seatClearanceConflict, seatFrontAllowance } from './seated-casework-depth.js';
-import { freeSolidSchema, material, modelError, type FreePanel, type Vec3, type WebSpec } from './spec.js';
+import { freeSolidSchema, material, materialOptions, modelError, type FreePanel, type Vec3, type WebSpec } from './spec.js';
 import type { storageCompositionSchema } from './storage-composition.js';
 
 type Accessory = FastPerception['accessories'][number];
@@ -296,6 +296,26 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
       lights++;
       return true;
     }
+    const separateBoards=new Map<string,{wall:Wall;shape:Shape;thickness:number}>();
+    const hookParents=new Set(selected.filter(item=>item.kind==='hooks').map(item=>item.parentId));
+    for(const part of selected){
+      if(!body.visual.photoFrontAspect||part.kind!=='panel'||!hookParents.has(part.id)||
+        part.projection!=='projecting'&&part.thicknessMm===undefined)continue;
+      const observed=shapeOnOwner(part.bbox,body);
+      const shape={...observed,right:part.widthMm===undefined?observed.right:observed.left+part.widthMm,
+        top:part.heightMm===undefined?observed.top:observed.bottom+part.heightMm};
+      const stock=materialOptions().find(item=>item.id===part.finish&&(item.kind==='board'||item.kind==='front'))??material(wallMaterial);
+      const thickness=part.thicknessMm??stock.thickness;
+      const area=width(shape)*height(shape);
+      if(area<=0||occupied(shape,inside)<area-.05||clearDepth-thickness<8||openings.some(hole=>occupied(hole.bounds,shape)>.1)||
+        [...seats.values()].some(seat=>occupied(seat.bounds,shape)>.1))
+        throw modelError('MODEL_INVALID','Уточните, где крепится отдельная доска с крючками относительно кармана и сиденья.');
+      const board:Wall={id:part.id,name:'Монтажная доска для крючков',yaw:body.yaw,materialId:stock.id,thickness,
+        ...pose(body,[shape.left,shape.bottom,wallZ-thickness]),width:round(width(shape)),height:round(height(shape))};
+      separateBoards.set(part.id,{wall:board,shape,thickness});
+      wallPanels.push(board);
+      groupOwners.set(nichePartId(board.id,'panel-assembly'),niche.moduleId);
+    }
     for (const addon of selected) {
       const pocketId = addon.pocketId && resolution.aliases.get(addon.pocketId);
       const shape = shapeOnOwner(addon.bbox, body);
@@ -328,19 +348,21 @@ export function furnishPhotoNiches(layout: FastPerception, niches: PhotoNiche[],
         continue;
       }
       if (addon.kind === 'hooks' && addon.count) {
-        const boundary = support === rear && pocket ? pocket.bounds : inside;
+        const board=separateBoards.get(addon.parentId);
+        const boundary = board?.shape ?? (support === rear && pocket ? pocket.bounds : inside);
         const span = Math.min(width(shape), width(boundary));
         const h = Math.min(clamp(height(shape), 10, 70), height(boundary));
         const left = clamp(shape.left, boundary.left, boundary.right - span);
         // A nominal hook smaller than the observed box keeps its photographed centre.
         const bottom = clamp(blend(shape.bottom,shape.top)-h/2, boundary.bottom, boundary.top - h);
-        const projection = Math.min(38, support === rear ? rearFace - wallZ - t : clearDepth);
+        const projection = Math.min(38, board ? clearDepth-board.thickness : support === rear ? rearFace - wallZ - t : clearDepth);
         const row = { left, right: left + span, bottom, top: bottom + h };
-        if (occupied(shape, boundary) < width(shape) * height(shape) * .22 || span < addon.count * 8 || h < 10 || projection < 8 ||
-          support === wall && openings.some(({bounds}) => occupied(row, bounds) > .1))
+        if (occupied(shape, boundary) < width(shape) * height(shape) * (board?.shape ? .82 : .22) || span < addon.count * 8 || h < 10 || projection < 8 ||
+          !board && support === wall && openings.some(({bounds}) => occupied(row, bounds) > .1))
           throw modelError('MODEL_INVALID', 'Ряд крючков не помещается на сплошной опоре ниши. Уточните положение крючков.');
         const hw = clamp(span / (addon.count * 2.4), 6, 20);
-        (support.hookRows ??= []).push({ count: addon.count, x: round(left - inside.left), y: round(bottom - inside.bottom),
+        const mounted=board?.wall??support, origin=board?.shape??inside;
+        (mounted.hookRows ??= []).push({ count: addon.count, x: round(left - origin.left), y: round(bottom - origin.bottom),
           width: round(span), hookWidth: round(hw), height: round(h), projection: round(projection), materialId: options.metal,
           ...(addon.count > 1 && { spacing: (round(span) - round(hw)) / (addon.count - 1) }) });
       } else if (addon.kind === 'shelf') {

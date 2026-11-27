@@ -17,13 +17,13 @@ import type { DimensionGroup, DimensionReviewDraft } from './dimension-review-ty
 import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { isProviderError, isProviderInputLimit } from './model-limit.js';
 import { collectFastSources, type FastSources } from './fast-sources.js';
-import { mentionsPhotoReference, namedReferenceDimensions, quotedLengthMm, requestsReferenceScale, withoutReferenceMeasurements } from './reference-measurements.js';
+import { requestsReferenceScale, withoutReferenceMeasurements } from './reference-measurements.js';
 import { explicitEnvelope } from './dimensions.js';
 import { choosePhotoConstruction } from './photo-construction-choice.js';
 import { refineNamedPhotoSpans } from './photo-anchor-outline.js';
 import type { PhotoDimensionPerception, PhotoScaleAnchor } from './photo-dimension-perception.js';
 import { completeSourceNotes, referencesFitInline } from './source-delivery.js';
-import { readPhotoScaleReference } from './photo-reference-scale-review.js';
+import { readPhotoScaleReference, requestedPhotoReference, usedRequestedPhotoScale } from './photo-reference-scale-review.js';
 import { refineCaseworkCornerProfile } from './fast-appearance-corners.js';
 import { bodyReturnUnknownNote, resolveObservedBodyCorners } from './construction-evidence.js';
 
@@ -140,10 +140,6 @@ async function interpretFeedback(input:WebTurnInput,draft:DimensionReviewDraft) 
 
 type ReadPhotoScale = (input:WebTurnInput)=>Promise<{observation:PhotoDimensionPerception;sources:FastSources}>;
 
-function anchorName(anchor:PhotoScaleAnchor) {
-  return anchor.label || (anchor.kind==='door'?'дверь':anchor.kind==='panel'?'панель':undefined);
-}
-
 function updatedPhotoAnchors(prior:readonly PhotoScaleAnchor[]|undefined,updated:readonly PhotoScaleAnchor[]) {
   const retained=prior?.filter(old=>!updated.some(item=>item.id===old.id&&item.image===old.image))??[];
   return [...updated,...retained];
@@ -158,28 +154,58 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
   if(scaleRequest&&s.perception?.sceneScaleReviewed&&s.perception.scaleUnresolved&&input.images.every(im=>im.source==='project')&&
     asksForAnyScaleReference(input.text))return dimensionQuestion(draft,
       'На общем виде и крупном плане нет подтверждённой общей меры. Предлагаю размеры из карточки. Можно построить по ним или указать длину видимого отрезка.',true);
-  const mentioned=(anchor:PhotoScaleAnchor)=>{
-    const name=anchorName(anchor);
-    const span=anchor.span;
-    return name && (Object.keys(namedReferenceDimensions(input.text,name)).length>0 ||
-      scaleRequest && mentionsPhotoReference(input.text,name) && (span?.source==='typical'||span?.valueMm&&quotedLengthMm(input.text,span.quote,span.valueMm)));
-  };
+  const mentioned=(anchor:PhotoScaleAnchor)=>requestedPhotoReference(anchor,input.text);
   const brief=s.brief+'\n'+input.text;
   let fresh=false, perception=s.perception;
   let caseworkLayout=s.kind==='casework'?s.layout:undefined;
   const views=s.kind==='casework'?s.views.flatMap(view=>'image' in view && typeof view.image==='number'?[{...view,image:view.image}]:[]):[];
   let sources:FastSources={views,notes:s.notes,sizes:s.imageSizes,hints:[],roles:[]};
-  if(!perception?.anchors?.some(mentioned)||input.images.some(image=>image.source!=='project')){
-    if(!scaleRequest||!readPhoto||!input.images.length)return;
+  const sameAttachments=input.images.every(image=>image.source==='project');
+  const knownReference=!!perception?.anchors?.some(mentioned);
+  const keptSize=draft.groups.find(group=>group.id==='product')?.dimensions;
+  const fixedProduct=keptSize?.length&&keptSize.every(row=>row.source==='user'||row.source==='measured');
+  const unresolved='Масштаб по указанному ориентиру пока не подтверждён. Укажите его видимые концы на фото или замер изделия.';
+  const prepare=(observed:PhotoDimensionPerception):DimensionReviewDraft|undefined=>{
+    let next:DimensionReviewDraft;
+    if(s.kind==='casework'&&observed.kind==='cabinet')next=prepareCaseworkDimensions(caseworkLayout??s.layout,brief,sources,observed);
+    else if(s.kind==='recipe'&&s.recipe.form!=='existing'){
+      const groups=recipePhotoDimensions(s.recipe,brief,sources,observed);
+      groups.push(...draft.groups.filter(g=>g.id!=='product'&&g.id!=='scale-reference'));
+      next={groups,snapshot:{...s,perception:observed,imageSizes:sources.sizes,brief}};
+    }else if(s.kind==='partition' && s.perception.kind==='partition' && observed.kind==='partition'){
+      const corrected=observed.partition.pixelPattern?.widthEvidence==='overview'&&
+        (!s.perception.partition.pixelPattern||s.perception.partition.pixelPattern.widthEvidence==='fragment');
+      const combined={...(corrected?observed:s.perception),anchors:observed.anchors,productEdges:observed.productEdges,
+        ...(corrected&&{partition:{...s.perception.partition,bands:observed.partition.bands,pixelPattern:observed.partition.pixelPattern}})};
+      const groups=proposeSlatPartitionDimensions(combined,{brief,notes:s.notes,imageSizes:sources.sizes});
+      next={groups,snapshot:{...s,perception:combined,imageSizes:sources.sizes,brief}};
+    }else return;
+    // Keep independently signed dimensions unless another product dimension is stated in this turn.
+    const newSize=explicitEnvelope(withoutReferenceMeasurements(input.text,(observed.anchors??[]).flatMap(a=>a.label?[a.label]:[])));
+    const fixed=draft.groups.filter(group=>group.id!=='scale-reference').flatMap(group=>group.dimensions)
+      .filter(row=>(row.source==='user'||row.source==='measured')&&!Object.hasOwn(newSize,row.id)&&next.groups.some(g=>g.dimensions.some(v=>v.id===row.id)))
+      .map(row=>({id:row.id,valueMm:row.valueMm,source:row.source,basis:row.basis}));
+    return {...next,groups:applyDimensionCorrections(next.groups,fixed)};
+  };
+  let next:DimensionReviewDraft|undefined;
+  if(perception&&knownReference&&sameAttachments){
+    if(input.images.length===sources.sizes.length)perception=await refineNamedPhotoSpans(input,perception,sources.sizes);
+    next=prepare(perception);
+  }
+  let applied=!!(perception&&next&&usedRequestedPhotoScale(next.groups,perception,input.text));
+  if(!applied&&fixedProduct&&(knownReference||scaleRequest)&&sameAttachments)
+    return dimensionQuestion(draft,'Габариты изделия сохранены по заданию.',true);
+  if(!applied){
+    if(!scaleRequest||!readPhoto||!input.images.length)return knownReference||scaleRequest?dimensionQuestion(draft,unresolved,true):undefined;
     const prior=s.perception, block=caseworkLayout?.blocks[0];
-    const sameAttachments=input.images.every(image=>image.source==='project');
     const registered=prior?.kind==='cabinet'&&prior.overview.framing==='full'&&prior.overview.image===1&&
       sameAttachments&&input.images.length===1&&s.imageSizes.length===1&&caseworkLayout?.blocks.length===1&&
-      block?.frontCorners?.photoProfile?.image===1&&!!block.drawerPhotoDatums?.elevation;
+      (block?.frontCorners?.photoProfile?.image===1&&!!block.drawerPhotoDatums?.elevation||
+        !!prior.cabinet?.faces.length&&!prior.constructionUncertainty?.includes(bodyReturnUnknownNote));
     if(registered&&/\d/u.test(input.text)&&referencesFitInline(input,[1])){
       const ctx=createStepContext(input.modelId,input.sessionId??randomUUID(),Infinity,input.onActivity);
       const found=await readPhotoScaleReference(input,prior,s.imageSizes[0],ctx);
-      if(!found.some(mentioned))return dimensionQuestion(draft,'На этом снимке не удалось уверенно выделить указанный ориентир. Можно отметить его концы на фото или выбрать другой видимый отрезок.');
+      if(!found.some(mentioned))return dimensionQuestion(draft,unresolved);
       perception=await refineNamedPhotoSpans(input,{...prior,scaleUnresolved:undefined,
         anchors:updatedPhotoAnchors(prior.anchors,found)},sources.sizes);
     }else{
@@ -214,40 +240,16 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
       sources={...sources,sizes:result.sources.sizes};
     }
     fresh=true;
+    next=prepare(perception);
+    applied=!!(next&&usedRequestedPhotoScale(next.groups,perception,input.text));
   }
-  if(!perception?.anchors?.some(mentioned) && !(fresh && perception?.anchors?.some(a=>a.span)))return dimensionQuestion(draft,
-    'На этом снимке не удалось уверенно выделить указанный ориентир. Можно отметить его концы на фото или выбрать другой видимый отрезок.');
-  if(!fresh && input.images.length===sources.sizes.length)
-    perception=await refineNamedPhotoSpans(input,perception,sources.sizes);
-  let next:DimensionReviewDraft;
-  if(s.kind==='casework'&&perception.kind==='cabinet')next=prepareCaseworkDimensions(caseworkLayout??s.layout,brief,sources,perception);
-  else if(s.kind==='recipe'&&s.recipe.form!=='existing'){
-    const groups=recipePhotoDimensions(s.recipe,brief,sources,perception);
-    groups.push(...draft.groups.filter(g=>g.id!=='product'&&g.id!=='scale-reference'));
-    next={groups,snapshot:{...s,perception,imageSizes:sources.sizes,brief}};
-  }else if(s.kind==='partition' && s.perception.kind==='partition' && perception.kind==='partition'){
-    const corrected=perception.partition.pixelPattern?.widthEvidence==='overview'&&
-      (!s.perception.partition.pixelPattern||s.perception.partition.pixelPattern.widthEvidence==='fragment');
-    const combined={...(corrected?perception:s.perception),anchors:perception.anchors,productEdges:perception.productEdges,
-      ...(corrected&&{partition:{...s.perception.partition,bands:perception.partition.bands,pixelPattern:perception.partition.pixelPattern}})};
-    const groups=proposeSlatPartitionDimensions(combined,{brief,notes:s.notes,imageSizes:sources.sizes});
-    next={groups,snapshot:{...s,perception:combined,imageSizes:sources.sizes,brief}};
-  }else return;
-  // Keep independent corrections the employee has already made on this card.
-  const newSize=explicitEnvelope(withoutReferenceMeasurements(input.text,(perception.anchors??[]).flatMap(a=>a.label?[a.label]:[])));
-  const fixed=draft.groups.filter(group=>group.id!=='scale-reference').flatMap(group=>group.dimensions)
-    .filter(row=>row.source==='user' && !Object.hasOwn(newSize,row.id) && next.groups.some(g=>g.dimensions.some(v=>v.id===row.id)))
-    .map(row=>({id:row.id,valueMm:row.valueMm,source:row.source,basis:row.basis}));
-  const groups=applyDimensionCorrections(next.groups,fixed);
+  if(!applied||!next)return dimensionQuestion(draft,unresolved,!fresh);
   if(next.snapshot.kind==='casework'){
-    try{buildReviewedCasework({...next,groups});}
+    try{buildReviewedCasework(next);}
     catch(error){return {kind:'answer' as const,text:'После пересчёта этого ориентира размеры не складываются. '+
       (error instanceof Error?error.message:'Проверьте габарит изделия и размер ориентира.'),...(fresh?{}:{execution:'local-parameters' as const})};}
   }
-  const applied=groups.flatMap(g=>g.dimensions).some(v=>v.scale?.anchorId.startsWith('anchor'));
-  return dimensionQuestion({...next,groups},applied?'Пересчитал габариты по указанному ориентиру. Подходят ли эти размеры?':
-    next.snapshot.kind==='partition'?'Общий масштаб с предметами в кадре не подтверждён. Проверьте предложенные габариты или укажите измеренный отрезок в плоскости перегородки.':
-    'Размер ориентира учтён. В карточке указаны исходные размеры и основания для остальных оценок.',!fresh);
+  return dimensionQuestion(next,'Пересчитал габариты по указанному ориентиру. Подходят ли эти размеры?',!fresh);
 }
 
 /** Only reuse a scene-wide scale review for an unspecific repeat. A named object or any new figure requires its own lookup. */

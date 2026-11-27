@@ -1,5 +1,16 @@
 import type { FastPerception } from './fast-perception.js';
 
+/** A single field has no repetition axis. Keep a genuinely unrecognized multi-axis group unresolved. */
+export function observedRepeat(value:unknown,count:unknown){
+  if(value==null||value===false)return undefined;
+  if(typeof value!=='string')return value;
+  const word=value.trim().toLowerCase().replace(/[_-]+/gu,' ').replace(/\s+/gu,' ');
+  if(/^(?:x|horizontal(?:ly)?|left to right|по горизонтали|слева направо)$/u.test(word))return 'x';
+  if(/^(?:y|vertical(?:ly)?|top to bottom|по вертикали|сверху вниз)$/u.test(word))return 'y';
+  if(count===1||/^(?:|none|single|unknown|unspecified|нет|одиночный|не указано)$/u.test(word))return undefined;
+  return value;
+}
+
 type Block = FastPerception['blocks'][number];
 type Face = Block['faces'][number];
 type Box = Face['bbox'];

@@ -288,9 +288,9 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
     const lights = parts.filter(part => part.kind === 'light' && part.projection !== 'projecting');
     const lightOptions = lights.length ? lights : signedLight && !parts.some(part => part.kind === 'light') ? [undefined] : [];
     const marks=join&&lights.length?possibleSillMarks(block,signed):[];
-    const observe=(shelf:Accessory|undefined,light:Accessory|undefined)=>
-      observePocket(block,shelf,light,parts,image,join)??(light&&marks.length ?
-        observePocket(block,shelf,light,parts,image,join,marks):undefined);
+    const observe=(shelf:Accessory|undefined,light:Accessory|undefined,observedParts=parts)=>
+      observePocket(block,shelf,light,observedParts,image,join)??(light&&marks.length ?
+        observePocket(block,shelf,light,observedParts,image,join,marks):undefined);
     const binding=(read:Reading,light:Accessory|undefined,shelf:Accessory|undefined)=>{
       const existing=block.pockets?.filter(pocket=>remappable(pocket,block)&&sameOpening(pocket.opening,read.opening))??[];
       const unconfirmed=block.pockets?.filter(pocket=>pocket.shape==='uncertain'&&pocket.evidence!=='brief'&&
@@ -312,12 +312,27 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
         const found=binding(read,light,shelf);
         return found?[{ shelf,light,...found,read,priority:Number(read.locallyBound)*2+Number(!!shelf?.pocketId&&!!light?.pocketId) }]:[];
       });
-      if(matched.length||!signedLight||!light||!candidates.length||
-        candidates.some(shelf=>shelf.pocketId&&light.pocketId&&shelf.pocketId!==light.pocketId))return matched;
-      const read=observe(undefined,light);
-      if(!read?.locallyBound||candidates.some(shelf=>blocksOpening(read.opening,shelf.bbox)))return matched;
-      const found=binding(read,light,undefined);
-      return found?[{shelf:undefined,light,...found,read,priority:1}]:matched;
+      if(matched.length||!signedLight||!light)return matched;
+      const unsignedInset=block.photoFrontAspect!==undefined&&!hasIndependentShelfOrder(signed) ? parts.filter(shelf=>
+        shelf.kind==='shelf'&&shelf.projection==='inset'&&shelf.depthMm===undefined&&shelf.thicknessMm===undefined&&!shelf.depthQuote&&
+        !shelf.use&&sharesLane(shelf.bbox,light.bbox)&&!layout.accessories.some(part=>part.parentId===shelf.id)) : [];
+      const markers=[...candidates,...unsignedInset];
+      if (!markers.length||markers.some(shelf=>shelf.pocketId&&light.pocketId&&shelf.pocketId!==light.pocketId))return matched;
+      const read=observe(undefined,light,parts.filter(part=>!unsignedInset.includes(part)));
+      if(!read?.locallyBound)return matched;
+      const blocking=markers.filter(shelf=>blocksOpening(read.opening,shelf.bbox));
+      let alias:Accessory|undefined;
+      if(blocking.length){
+        const [marker]=blocking, [left, ,right,sill]=pixels(read.opening,image), box=pixels(marker.bbox,image);
+        // A marker can land in the lit surface instead of on its lower edge.
+        // Keep a signed or independently visible shelf as a physical obstacle.
+        if(blocking.length!==1||block.photoFrontAspect===undefined||hasIndependentShelfOrder(signed)||marker.thicknessMm!==undefined||
+          marker.depthQuote||marker.use||layout.accessories.some(part=>part.parentId===marker.id)||
+          overlapX(box,[left,0,right,0])<width(box)*.82||separateShelfEdge(image,sampleColumns(left,right),box[1],box[3],sill))return matched;
+        alias=marker;
+      }
+      const found=binding(read,light,alias);
+      return found?[{shelf:alias,light,...found,read,priority:1}]:matched;
     });
     for (const pair of pairs) {
       const { shelf, light, existing, read: { opening, ledge, lane } } = pair;

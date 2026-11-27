@@ -1,15 +1,18 @@
 import sharp from 'sharp';
+import { createHash } from 'node:crypto';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { designWebFurniture } from '../src/design-web-furniture.js';
 import { refineFacadeLayout } from '../src/fast-appearance.js';
 import { compileFastCasework } from '../src/fast-casework.js';
 import type { FastSources } from '../src/fast-sources.js';
 import {
-  materializeMeasuredCaseworkPhoto, measuredCaseworkPhotoRequest, planMeasuredCaseworkPhoto,
+  materializeMeasuredCaseworkPhoto, measuredCaseworkPhotoRequest, planMeasuredCaseworkPhoto, readMeasuredCaseworkPhoto,
 } from '../src/measured-casework-photo-facts.js';
+import { createStepContext } from '../src/model-steps.js';
 import type { WebTurnInput } from '../src/planner.js';
 import { withProviderReceipts, type ProviderCallReceipt } from '../src/provider-receipt.js';
 import { compileScene } from '../src/scene.js';
+import { withTurnCheckpoints } from '../src/validated-step-cache.js';
 
 const collect = vi.hoisted(() => vi.fn());
 vi.mock('../src/fast-sources.js', async original => ({
@@ -123,13 +126,17 @@ describe('Привязка измеренной сетки к фотографи
     expect(await materializeMeasuredCaseworkPhoto(plan, reply(facts()), concealedJoint)).toBeUndefined();
     const wrongRole = facts();
     wrongRole.units[0].roles[0] = { slots: ['c1m'], kind: 'door' };
-    expect(call.outputValidator?.validate(reply(wrongRole))).toBe(false);
+    expect(() => call.outputValidator?.validate(reply(wrongRole))).toThrow(expect.objectContaining({
+      code: 'MODEL_INVALID', observationIssue: 'count-mismatch', observationField: 'units',
+    }));
     const dimensions = facts();
     Object.assign(dimensions.units[0], { dimensions: { widthMm: 510 } });
     expect(() => call.outputValidator?.validate(reply(dimensions))).toThrow();
     const duplicate = facts();
     duplicate.units[0].roles.push(['c1m', 'door']);
-    expect(call.outputValidator?.validate(reply(duplicate))).toBe(false);
+    expect(() => call.outputValidator?.validate(reply(duplicate))).toThrow(expect.objectContaining({
+      code: 'MODEL_INVALID', observationIssue: 'invalid-field', observationField: 'units.0.roles.3.slots',
+    }));
     const unresolved = reply({ status: 'unresolved' });
     expect(call.outputValidator?.validate(unresolved)).toBe(true);
     expect(call.outputValidator?.validate({ role: 'assistant', content: '```json\n' + JSON.stringify(facts()) + '\n```' })).toBe(true);
@@ -172,7 +179,14 @@ describe('Привязка измеренной сетки к фотографи
     expect(observed?.layout.blocks[0].faces.filter(face => face.kind === 'drawer')).toHaveLength(3);
     const ambiguous = steppedCase(false, true);
     const uncertain = planMeasuredCaseworkPhoto(input(), ambiguous.src)!;
-    expect(measuredCaseworkPhotoRequest(input(), uncertain, context).outputValidator?.validate(reply(ambiguous.reading))).toBe(false);
+    const validate = measuredCaseworkPhotoRequest(input(), uncertain, context).outputValidator!.validate;
+    expect(() => validate(reply(ambiguous.reading))).toThrow(expect.objectContaining({
+      code: 'MODEL_INVALID', observationIssue: 'count-mismatch', observationField: 'units',
+    }));
+    ambiguous.reading.units[0].roles.forEach(group => { if (group.kind === 'drawer') group.kind = 'push-closure'; });
+    expect(() => validate(reply(ambiguous.reading))).toThrow(expect.objectContaining({
+      code: 'MODEL_INVALID', observationIssue: 'invalid-field', observationField: 'units',
+    }));
     const addressed = { ...input(), text: 'Два корпуса. Выдвижной ящик в правой секции.' };
     expect(planMeasuredCaseworkPhoto(addressed, steppedCase(false).src)).toBeUndefined();
   });
@@ -210,10 +224,10 @@ describe('Привязка измеренной сетки к фотографи
   });
 });
 
-it.each(['measured', 'occluded'] as const)('публикует через обычный вход после проверки сетки (%s)', async mode => {
+it.each(['measured', 'occluded', 'partial'] as const)('публикует через обычный вход после проверки сетки (%s)', async mode => {
   const request = input(), local = makeSources();
   request.text = 'Собери два шкафа с чертежа как на общем виде. Материалы на второй картинке.';
-  const photo = mode === 'measured' ? source : concealedJoint;
+  const photo = mode === 'occluded' ? concealedJoint : source;
   request.images = [photo, source, source].map((bytes, index) => ({ mimeType: 'image/jpeg', source: 'current',
     data: bytes.toString('base64'), name: 'Источник ' + (index + 1) }));
   local.roles = ['appearance', 'specification', 'layout'];
@@ -231,10 +245,19 @@ it.each(['measured', 'occluded'] as const)('публикует через обы
     const request = JSON.parse(String(init.body));
     expect(request.reasoning_effort).toBe('max');
     const prompt = JSON.parse(request.messages[1].content[0].text);
+    if (prompt.target) {
+      expect(mode).toBe('partial');
+      expect(prompt.target).toEqual({ type: 'slot', unit: 'u1', slot: 'c2m' });
+      expect(prompt.units).toBeUndefined();
+      requests.push('repair');
+      return Response.json({ model: 'glm-5.3-flash', choices: [{ finish_reason: 'stop',
+        message: reply({ type: 'slot', image: 1, unit: 'u1', slot: 'c2m', kind: 'door' }) }] });
+    }
     const compact = Array.isArray(prompt.units);
     requests.push(compact ? 'compact' : 'ordinary');
     if (compact) expect(prompt.image).toBe(1);
     const reading = facts();
+    if (mode === 'partial') reading.units[0].roles.splice(1, 1);
     if (mode === 'occluded') for (const unit of reading.units) unit.unit = unit.unit === 'u1' ? 'u2' : 'u1';
     const answer = compact ? reading : { visualImage: 1, blocks: [
       { id: 'measured-r', kind: 'cabinet', bbox: [380, 65, 626, 425], faces: [
@@ -247,16 +270,192 @@ it.each(['measured', 'occluded'] as const)('публикует через обы
   }));
   const receipts = new Map<string, ProviderCallReceipt>();
   const built = await withProviderReceipts(async receipt => { receipts.set(receipt.id, receipt); }, () => designWebFurniture(request));
-  expect(requests).toEqual(mode === 'measured' ? ['compact'] : ['compact', 'ordinary']);
+  expect(requests).toEqual(mode === 'measured' ? ['compact'] : ['compact', mode === 'partial' ? 'repair' : 'ordinary']);
   expect([...receipts.values()].map(receipt => [receipt.status, receipt.operation])).toEqual(mode === 'measured' ?
     [['completed', 'furniture_confirm_measured_facades']] :
-    [['completed', 'furniture_confirm_measured_facades'], ['completed', 'furniture_perceive_casework']]);
+    mode === 'partial' ? [['failed', undefined], ['completed', 'furniture_repair_measured_facade_fact']] :
+      [['completed', 'furniture_confirm_measured_facades'], ['completed', 'furniture_perceive_casework']]);
+  if (mode === 'partial') expect([...receipts.values()][0]).toMatchObject({
+    errorCode: 'MODEL_INVALID', rejectionKind: 'count-mismatch', schemaPath: 'units.0.roles',
+  });
   expect(built.kind, built.text).toBe('propose');
   if (built.kind !== 'propose') return;
   expect(built.caseworkSource?.layout.visualImage).toBe(1);
   expect(built.caseworkSource?.layout.blocks.map(block => block.dimensions)).toMatchObject([
     { widthMm: 620, heightMm: 1000, sourceImage: 3 }, { widthMm: 820, heightMm: 1200, sourceImage: 3 },
   ]);
-  if (mode === 'measured') expect(built.caseworkSource?.views.map(view => view.widthMm)).toEqual([620, 820]);
-  expect(local.views.map(view => view.widthMm)).toEqual(mode === 'measured' ? [820, 620] : [620, 820]);
+  if (mode !== 'occluded') expect(built.caseworkSource?.views.map(view => view.widthMm)).toEqual([620, 820]);
+  expect(local.views.map(view => view.widthMm)).toEqual(mode === 'occluded' ? [620, 820] : [820, 620]);
+});
+
+const sourceDigest = (value: Buffer) => createHash('sha256').update(value).digest('hex');
+const transport = (value: unknown) => Response.json({ model: 'glm-5.3-flash', choices: [{ finish_reason: 'stop',
+  message: { ...reply(value), reasoning_content: 'PRIVATE_REJECTED_REASONING' } }] });
+
+function replayRejection(first: unknown, correction: unknown) {
+  vi.stubEnv('OPENCODE_GO_API_KEY', 'offline-partial-fixture');
+  const calls: { target?: unknown; image: number; parts: unknown[] }[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: unknown, req: RequestInit) => {
+    expect(url).toBe('https://opencode.ai/inference/go/openai/v1/chat/completions');
+    const body = JSON.parse(String(req.body)), parts = body.messages[1].content;
+    const { image, target } = JSON.parse(parts[0].text);
+    calls.push({ image, target, parts: parts.filter((item: { type: string }) => item.type === 'image_url') });
+    return transport(target ? correction : first);
+  }));
+  return calls;
+}
+
+function storedRead(request: WebTurnInput, key: string, map: Map<string, unknown>, receipts: Map<string, ProviderCallReceipt>,
+  save = async (id: string, value: unknown) => { map.set(id, structuredClone(value)); }) {
+  return withTurnCheckpoints({ values: map, save }, () => withProviderReceipts(async call => { receipts.set(call.id, call); }, () =>
+    readMeasuredCaseworkPhoto(request, makeSources(), createStepContext(request.modelId, key, Infinity))));
+}
+
+it.each([
+  ['role', 'invalid-field', undefined],
+  ['source', 'unmatched-source', 'units.0.unit'],
+  ['frame', 'invalid-field', 'units.1.frame'],
+  ['owner', 'unmatched-source', 'accessories.0.unit'],
+  ['bounds', 'invalid-field', 'accessories.0.bbox'],
+  ['handle', 'invalid-field', 'units.0.pulls.0.bbox'],
+  ['late-handle', 'invalid-field', 'units.0.pulls.0.bbox'],
+] as const)('сохраняет подтверждённую часть и дочитывает ровно одну запись (%s)', async (defect, rejectionKind, schemaPath) => {
+  const first = { ...facts(), accessories: [{ unit: 'u2', kind: 'hooks', bbox: [91, 219, 134, 242] }] };
+  let patch: unknown;
+  switch (defect) {
+    case 'role':
+      first.units[0].roles[1] = { slots: ['c2m'], kind: 'PRIVATE_UNKNOWN_ROLE' };
+      patch = { type: 'slot', image: 2, unit: 'u1', slot: 'c2m', kind: 'door' };
+      break;
+    case 'source':
+      first.units[0].unit = 'u9';
+      patch = { type: 'source', image: 2, unit: 'u1' };
+      break;
+    case 'frame':
+      first.accessories = [];
+      first.units[1].frame = [76, 125, 900, 425];
+      patch = { type: 'frame', image: 2, unit: 'u2', frame: [76, 125, 262, 425] };
+      break;
+    case 'owner':
+      first.accessories[0].unit = 'u1';
+      patch = { type: 'accessory', image: 2, unit: 'u2', part: 1, kind: 'hooks', bbox: first.accessories[0].bbox };
+      break;
+    case 'bounds':
+      first.accessories[0].bbox[2] = 900;
+      patch = { type: 'accessory', image: 2, unit: 'u2', part: 1, kind: 'hooks', bbox: [91, 219, 134, 242] };
+      break;
+    case 'handle':
+      first.units[0].pulls![0].bbox[2] = 900;
+      patch = { type: 'pull', image: 2, unit: 'u1', pull: facts().units[0].pulls![0] };
+      break;
+    case 'late-handle':
+      first.units[0].pulls![0].bbox = [440, 73, 450, 159];
+      patch = { type: 'pull', image: 2, unit: 'u1', pull: facts().units[0].pulls![0] };
+      break;
+  }
+  Object.assign(first.units[1], { basis: 'PRIVATE_NONSTRUCTURAL_UNIT_NOTE' });
+  const calls = replayRejection(first, patch), checkpoints = new Map<string, unknown>(), receipts = new Map<string, ProviderCallReceipt>();
+  const req = input(), original = await storedRead(req, context.session, checkpoints, receipts);
+  expect(original?.layout.blocks.map(block => [block.id, block.faces.map(face => face.kind).sort()])).toEqual([
+    ['u2', ['door']], ['u1', ['door', 'door', 'door', 'mirror']],
+  ]);
+  expect(original?.layout.blocks[1].faces.find(face => face.kind === 'mirror')?.pull?.kind).toBe('edge');
+  if (defect !== 'frame') expect(original?.layout.accessories).toMatchObject([{ id: 'part-1', parentId: 'u2', kind: 'hooks' }]);
+  expect(calls.map(call => call.target ? 'target' : 'whole')).toEqual(['whole', 'target']);
+  expect(calls[1].parts).toEqual(calls[0].parts);
+  expect([...receipts.values()]).toMatchObject([{ status: 'failed', errorCode: 'MODEL_INVALID', attemptedOperation: 'furniture_confirm_measured_facades', rejectionKind },
+    { status: 'completed', validation: 'command-validated', operation: 'furniture_repair_measured_facade_fact' }]);
+  const refused = [...receipts.values()][0];
+  expect(refused).not.toHaveProperty('operation');
+  expect(refused.schemaPath).toBe(schemaPath);
+  expect([...checkpoints.values()].find(value => !!value && typeof value === 'object' && 'target' in value))
+    .toMatchObject({ hash: sourceDigest(source), image: 2, attempted: true });
+  expect(JSON.stringify([...checkpoints.values()])).not.toMatch(/PRIVATE_/u);
+  expect(JSON.stringify([...receipts.values()])).not.toMatch(/PRIVATE_/u);
+  const persisted = new Map([...checkpoints].map(([key, value]) => [key, structuredClone(value)]));
+  const resumedReceipts = new Map<string, ProviderCallReceipt>();
+  expect(await storedRead(req, context.session, persisted, resumedReceipts)).toEqual(original);
+  expect(resumedReceipts.size).toBe(0);
+  expect(calls).toHaveLength(2);
+});
+
+it.each([
+  ['duplicate-source', 'unmatched-source', 'units.1.unit'],
+  ['frame-with-handle', 'invalid-field', 'units.0.frame'],
+  ['intersecting-frames', 'unmatched-source', 'units.0.frame'],
+  ['unknown-slots', 'unmatched-source', 'units.0.roles.1.slots'],
+  ['wrong-signed-count', 'count-mismatch', 'units'],
+  ['unknown-handle-slot', 'unmatched-source', 'units.0.pulls.0.slot'],
+  ['invalid-accessory-owner', 'unmatched-source', 'accessories.0.unit'],
+] as const)('классифицирует семантический отказ без надёжного частичного чтения (%s)', async (defect, rejectionKind, schemaPath) => {
+  const first = { ...facts(), accessories: [] as { unit: string; kind: string; bbox: number[] }[] };
+  switch (defect) {
+    case 'duplicate-source': first.units[1].unit = 'u1'; break;
+    case 'frame-with-handle': first.units[0].frame = [380, 65, 1400, 425]; break;
+    case 'intersecting-frames': first.units[1].frame = [380, 65, 566, 365]; break;
+    case 'unknown-slots':
+      first.units[0].roles[1] = ['c82m', 'door'];
+      first.units[0].roles[2] = [['c89u', 'c99u'], 'door'];
+      break;
+    case 'wrong-signed-count': first.units[0].roles[0] = { slots: ['c1m'], kind: 'door' }; break;
+    case 'unknown-handle-slot': first.units[0].pulls![0].slot = 'c85m'; break;
+    case 'invalid-accessory-owner': first.accessories = [{ unit: 'u9', kind: 'hooks', bbox: [310, 440, 331, 470] }]; break;
+  }
+  const calls = replayRejection(first, {}), steps = new Map<string, unknown>(), receipts = new Map<string, ProviderCallReceipt>();
+  expect(await storedRead(input(), context.session, steps, receipts)).toBeUndefined();
+  expect(calls).toHaveLength(1);
+  expect(steps.size).toBe(0);
+  expect([...receipts.values()]).toMatchObject([{ status: 'failed', errorCode: 'MODEL_INVALID', rejectionKind, schemaPath,
+    attemptedOperation: 'furniture_confirm_measured_facades' }]);
+  expect([...receipts.values()][0]).not.toHaveProperty('operation');
+  expect(JSON.stringify([...receipts.values()])).not.toMatch(/c82m|c85m|u9|PRIVATE_/u);
+});
+
+it('после записи частичного результата использует только его адресное продолжение и изолирует проект и байты всех источников', async () => {
+  const first = facts(); first.units[0].roles.splice(1, 1);
+  const patch = { type: 'slot', image: 2, unit: 'u1', slot: 'c2m', kind: 'door' };
+  const calls = replayRejection(first, patch), stored = new Map<string, unknown>(), receipts = new Map<string, ProviderCallReceipt>();
+  const request = input();
+  await expect(storedRead(request, 'project-one', stored, receipts, async (key, value) => {
+    if ((value as {attempted?:boolean}).attempted) throw new Error('Worker stopped after saving validated parts.');
+    stored.set(key, structuredClone(value));
+  })).rejects.toThrow(/Worker stopped/u);
+  expect(calls).toHaveLength(1);
+  const journal = new Map([...stored].map(([key, value]) => [key, structuredClone(value)]));
+  expect(await storedRead(request, 'project-one', journal, receipts)).toBeDefined();
+  expect(calls[1].target).toMatchObject({ type: 'slot', unit: 'u1', slot: 'c2m' });
+
+  const other = replayRejection(facts(), patch);
+  expect(await storedRead(request, 'other-project', new Map(stored), new Map())).toBeDefined();
+  const changed = input();
+  changed.images[2] = { ...changed.images[2], contentHash: sourceDigest(source), data: concealedJoint.toString('base64') };
+  expect(await storedRead(changed, 'project-one', new Map(stored), new Map())).toBeDefined();
+  expect(other.map(call => call.target)).toEqual([undefined, undefined]);
+});
+
+it.each(['two-targets', 'unverified-geometry', 'wrong-source', 'extra-edit', 'bad-geometry'] as const)
+('оставляет безопасный обычный путь для непроверяемого остатка (%s)', async mode => {
+  const req = input(), first = { ...facts(), accessories: [{ unit: 'u2', kind: 'hooks', bbox: [91, 219, 134, 242] }] };
+  first.units[0].roles.splice(1, 1);
+  let patch: unknown = { type: 'slot', image: 2, unit: 'u1', slot: 'c2m', kind: 'door' };
+  if (mode === 'two-targets') first.accessories[0].unit = 'u1';
+  if (mode === 'unverified-geometry') req.images[1].data = concealedJoint.toString('base64');
+  if (mode === 'wrong-source') patch = { ...patch as object, image: 1 };
+  if (mode === 'extra-edit') patch = { ...patch as object, units: facts().units };
+  if (mode === 'bad-geometry') {
+    first.units[0].roles = facts().units[0].roles;
+    first.units[0].pulls![0].bbox[2] = 900;
+    patch = { type: 'pull', image: 2, unit: 'u1', pull: { slot: 'c1m', kind: 'edge', bbox: [1, 2, 10, 20] } };
+  }
+  const calls = replayRejection(first, patch), checkpoints = new Map<string, unknown>(), receipts = new Map<string, ProviderCallReceipt>();
+  expect(await storedRead(req, context.session, checkpoints, receipts)).toBeUndefined();
+  expect([...receipts.values()].every(receipt => receipt.status === 'failed' && !receipt.operation)).toBe(true);
+  if (mode === 'two-targets' || mode === 'unverified-geometry') {
+    expect(calls).toHaveLength(1);
+    expect(checkpoints.size).toBe(0);
+  } else {
+    expect(calls).toHaveLength(2);
+    expect(await storedRead(req, context.session, new Map(checkpoints), receipts)).toBeUndefined();
+    expect(calls).toHaveLength(2);
+  }
 });

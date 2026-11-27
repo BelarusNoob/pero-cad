@@ -20,7 +20,7 @@ function reader(p:Raster,axis:Axis){
 
 /** A cabinet perimeter crosses the face and terminates joints running towards it.
  * This rejects a neighbouring floor seam and a groove continuing across the candidate. */
-function perimeter(p:Raster,frame:Box,side:number):number|undefined{
+function perimeter(p:Raster,frame:Box,side:number,separateJoints=false):number|undefined{
   const axis=axisOf(side), cross:Axis=axis===0?1:0, direction=side<2?1:-1;
   const dimension=axis===0?p.width:p.height, across=cross===0?p.width:p.height;
   const at=frame[side], length=span(frame,axis), coverage=span(frame,cross), light=reader(p,axis);
@@ -50,21 +50,49 @@ function perimeter(p:Raster,frame:Box,side:number):number|undefined{
     const edge=(row:number,col:number)=>Math.max(Math.abs(light(row,col-3)-light(row,col+3)),
       .5*(light(row,col-3)+light(row,col+3))-light(row,col));
     const near=Math.max(6,Math.min(20,length*.018));
-    const offsets=[1,1.5,2,2.5].map(f=>Math.round(near*f));
+    // When checking an inconsistent quadrilateral, require joints to end
+    // close to the candidate rim. Distant inside samples would also match a
+    // moulding immediately beyond the real side. The roof can have a thin rim.
+    const offsets=separateJoints?(axis===0?[2,4,7]:[4,8,12]):[1,1.5,2,2.5].map(f=>Math.round(near*f));
     if(offsets.some(d=>pos-direction*d<1||pos-direction*d>=dimension||pos+direction*d<1||pos+direction*d>=dimension))return false;
+    const beyond=separateJoints?[9,14,20].filter(d=>pos-direction*d>=1&&pos-direction*d<dimension):[];
+    if(separateJoints&&beyond.length<2)return false;
+    let first:number|undefined;
     for(let col=Math.ceil(start);col<=end;col+=Math.max(1,Math.floor(coverage/360))){
       const interior=middle(offsets.map(d=>edge(pos+direction*d,col)));
       if(interior<12)continue;
-      const exterior=middle(offsets.map(d=>edge(pos-direction*d,col)));
-      if(interior-exterior>8 && exterior<interior*.58)return true;
+      const outside=middle(offsets.map(d=>edge(pos-direction*d,col)));
+      // A trim can hide the line at the nearest exterior samples. Verify
+      // that it also disappears on the visible surface beyond the trim.
+      const exterior=beyond.length?Math.max(outside,middle(beyond.map(d=>edge(pos-direction*d,col)))):outside;
+      if(interior-exterior<=8||exterior>=interior*.58)continue;
+      if(!separateJoints||first!==undefined&&col-first>=coverage*.14)return true;
+      first??=col;
     }
     return false;
   };
   measurements.sort((a,b)=>b.strength-a.strength||Math.abs(a.at-at)-Math.abs(b.at-at));
   const best=measurements.find(m=>support(m.at));
   if(!best)return;
-  const neighbors=measurements.filter(m=>m.strength>=best.strength*.52&&Math.abs(m.at-best.at)<=Math.max(4,length*.012)&&support(m.at));
+  const rim=Math.max(4,length*.012);
+  if(separateJoints&&measurements.some(m=>m.strength>=best.strength*.78&&Math.abs(m.at-best.at)>rim&&support(m.at)))return;
+  const neighbors=measurements.filter(m=>m.strength>=best.strength*.52&&Math.abs(m.at-best.at)<=rim&&support(m.at));
   return (direction>0?Math.min:Math.max)(...neighbors.map(v=>v.at));
+}
+
+function confirmedFrontalFrame(p:Raster,frame:Box,sideCropped:boolean,floor:boolean) {
+  if(!floor||width(frame)<90||height(frame)<140)return;
+  const leftClipped=sideCropped&&frame[0]<4,rightClipped=sideCropped&&frame[2]>p.width-4;
+  if(leftClipped&&rightClipped)return;
+  const bounds:Box=[...frame];
+  for(const side of [0,1,2,3]){
+    if(side===0&&leftClipped||side===2&&rightClipped)continue;
+    const observed=perimeter(p,frame,side,true);
+    if(observed===undefined)return;
+    bounds[side]=observed;
+  }
+  if(width(bounds)<width(frame)*.8||height(bounds)<height(frame)*.8)return;
+  return {bounds,cropped:sideCropped};
 }
 
 /** Recover only the visible width when both ends of a tall face continue to a cropped flank. */
@@ -138,10 +166,12 @@ function quadBox(quad:PhotoQuad):Box {
 /** Correct a near-frontal, signed-height photograph in its own pixel frame.
  * A side at the image margin remains cropped. Hidden cabinet width is never extrapolated here. */
 export async function calibrateCabinetPhoto(observation:PhotoDimensionPerception,bytes:Buffer,size:{width:number;height:number},allowFloor=true){
-  if(observation.kind!=='cabinet'||!observation.cabinet||observation.overview.pose!=='front')return observation;
+  if(observation.kind!=='cabinet'||!observation.cabinet||observation.cabinet.faces.length<2||observation.overview.pose!=='front')return observation;
   const view=observation.overview,quad=view.quad,original=quadBox(quad);
-  if(view.framing==='partial'||Math.abs(quad[0][1]-quad[1][1])>width(original)*.045||
+  const transverseSkew=Math.max(Math.abs(quad[0][1]-quad[1][1]),Math.abs(quad[3][1]-quad[2][1]));
+  if(view.framing==='partial'||transverseSkew>width(original)*.14||
     Math.abs(quad[0][0]-quad[3][0])>height(original)*.04||Math.abs(quad[1][0]-quad[2][0])>height(original)*.04)return observation;
+  const disagreeingCorners=transverseSkew>width(original)*.045;
   const image=await sharp(bytes,{limitInputPixels:40_000_000}).rotate().resize({width:1200,height:1200,fit:'inside',withoutEnlargement:true})
     .flatten({background:'white'}).removeAlpha().toColourspace('srgb').raw().toBuffer({resolveWithObject:true});
   const p={data:image.data,width:image.info.width,height:image.info.height};
@@ -149,10 +179,11 @@ export async function calibrateCabinetPhoto(observation:PhotoDimensionPerception
   const frame=original.map((v,i)=>v*scale[axisOf(i)]) as Box;
   const support=observation.cabinet.mounting?.support;
   const floor=allowFloor&&(!support||support==='unknown'||support==='floor');
-  const candidate=calibrated(p,frame,observation.cabinet.faces,floor);
+  const candidate=disagreeingCorners ? confirmedFrontalFrame(p,frame,view.framing==='side-cropped',floor) :
+    calibrated(p,frame,observation.cabinet.faces,floor);
   if(!candidate)return observation;
   const measured=candidate.bounds.map((v,i)=>Math.round(v/scale[axisOf(i)])) as Box;
-  if(original.every((n,i)=>Math.abs(n-measured[i])<=1))return observation;
+  if(!disagreeingCorners&&original.every((n,i)=>Math.abs(n-measured[i])<=1))return observation;
   const next=structuredClone(observation);
   if(candidate.cropped&&view.framing==='full')next.overview.framing='side-cropped';
   const boxes=next.cabinet!.faces.map(f=>f.bbox);
@@ -171,8 +202,8 @@ export async function calibrateCabinetPhoto(observation:PhotoDimensionPerception
   }
   for(const [i,pt] of next.overview.quad.entries()){
     const x=i===0||i===3?0:2,y=i<2?1:3;
-    if(measured[x]!==original[x])pt[0]=measured[x];
-    if(measured[y]!==original[y])pt[1]=measured[y];
+    if(disagreeingCorners||measured[x]!==original[x])pt[0]=measured[x];
+    if(disagreeingCorners||measured[y]!==original[y])pt[1]=measured[y];
   }
   for(const edge of next.productEdges??[]){
     if(edge.image!==view.image||edge.projection!=='front-parallel'||edge.axis==='depth')continue;

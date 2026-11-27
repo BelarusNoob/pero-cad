@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { declaredSchemaPath } from './cad-schema-diagnostic.js';
 import { readConstructionInstructions } from './construction-evidence.js';
@@ -11,6 +12,7 @@ import type { ModelCall, ProviderMessage } from './go.js';
 import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { isProviderError } from './model-limit.js';
 import type { StepContext } from './model-steps.js';
+import { observationCheckpoint } from './observation-checkpoint.js';
 import { photoSeam, type PhotoRaster } from './photo-raster-edges.js';
 import type { WebTurnInput } from './planner.js';
 import { parseProviderJson } from './provider-json.js';
@@ -20,6 +22,7 @@ import { imageContent } from './reference-context.js';
 import { modelError } from './spec.js';
 import { specifiedStorageInventory } from './storage-inventory.js';
 import { storageOrder } from './storage-order.js';
+import { checkpointKey, readTurnCheckpoint, saveTurnCheckpoint } from './validated-step-cache.js';
 
 type Box = [number, number, number, number];
 type Drawing = FastSources['views'][number];
@@ -45,15 +48,16 @@ const accessoryKind = z.enum(['slats', 'shelf', 'mirror', 'hooks']);
 const roles = z.object({ slots: z.array(slotKey).min(1).max(24), kind: role, basis }).strict();
 const groupedRole = z.union([roles, z.tuple([z.union([slotKey, roles.shape.slots]), role]).transform(([slots, kind]) =>
   ({ slots: Array.isArray(slots) ? slots : [slots], kind, basis: undefined }))]);
-const replies = z.union([z.object({ status: z.literal('unresolved'), basis }).strict(), z.object({
-  units: z.array(z.object({ unit: unitKey, frame: box, basis,
-    roles: z.array(groupedRole).min(1).max(32),
-    pulls: z.array(z.object({ slot: slotKey, bbox: box, kind: z.enum(['bar', 'edge', 'knob']), sameFinish: z.boolean().optional() })
-      .strict()).max(24).default([]),
-  }).strict()).min(1).max(4),
-  accessories: z.array(z.object({ unit: unitKey, kind: accessoryKind, bbox: box, basis }).strict()).max(12).default([]),
-}).strict()]);
-type Facts = Exclude<z.infer<typeof replies>, { status: 'unresolved' }>;
+const pullFact = z.object({ slot: slotKey, bbox: box, kind: z.enum(['bar', 'edge', 'knob']), sameFinish: z.boolean().optional() }).strict();
+const accessoryFact = z.object({ unit: unitKey, kind: accessoryKind, bbox: box, basis }).strict();
+const unitFact = z.object({ unit: unitKey, frame: box, basis,
+  roles: z.array(groupedRole).min(1).max(32), pulls: z.array(pullFact).max(24).default([]) }).strict();
+const factsSchema = z.object({ units: z.array(unitFact).min(1).max(4), accessories: z.array(accessoryFact).max(12).default([]) }).strict();
+const replies = z.union([z.object({ status: z.literal('unresolved'), basis }).strict(), factsSchema]);
+type Facts = z.infer<typeof factsSchema>;
+type Role = z.infer<typeof role>;
+type RoleOwners = { units: Pick<Facts['units'][number], 'unit' | 'roles' | 'pulls'>[] };
+type PullFact = z.infer<typeof pullFact>;
 const operation = 'furniture_confirm_measured_facades';
 
 function drawingSlots(view: Drawing): Slot[] | undefined {
@@ -210,7 +214,7 @@ function unitGrid(image: PhotoRaster, box: Box, unit: Unit) {
 }
 
 /** A partly specified bank is ambiguous unless the remaining assignments are forced by the signed schedule. */
-function reconcileMeasuredPushRoles(facts: Facts, plan: MeasuredCaseworkPhotoPlan, drawers: number, flaps: number, combined: number) {
+function reconcileMeasuredPushRoles(facts: RoleOwners, plan: MeasuredCaseworkPhotoPlan, drawers: number, flaps: number, combined: number) {
   const wantedDrawers = plan.schedule.drawers, wantedFlaps = plan.schedule.flaps;
   if (!plan.push || wantedDrawers === undefined || wantedFlaps === undefined ||
     drawers + flaps + combined !== wantedDrawers + wantedFlaps) return false;
@@ -254,42 +258,84 @@ function reconcileMeasuredPushRoles(facts: Facts, plan: MeasuredCaseworkPhotoPla
   return true;
 }
 
-function linkedFacts(reply: ProviderMessage, plan: MeasuredCaseworkPhotoPlan): Facts | 'unresolved' | undefined {
+const inPhoto = (plan: MeasuredCaseworkPhotoPlan, b: Box) => b[2] <= plan.size.width && b[3] <= plan.size.height;
+const frameFits = (plan: MeasuredCaseworkPhotoPlan, unit: Unit, frame: Box) => inPhoto(plan, frame) &&
+  Math.abs(Math.log(width(frame) * unit.view.heightMm / (height(frame) * unit.view.widthMm))) <= .24;
+const movingFront = (kind: Role | undefined) => kind === 'door' || kind === 'mirror' || kind === 'drawer' || kind === 'flap';
+
+function signedRoleConflict(value: RoleOwners, plan: MeasuredCaseworkPhotoPlan) {
+  const totals = new Map<Role, number>();
+  for (const unit of value.units) for (const group of unit.roles)
+    totals.set(group.kind, (totals.get(group.kind) ?? 0) + group.slots.length);
+  const { mirrors, drawers, flaps } = plan.schedule, combined = totals.get('push-closure') ?? 0;
+  const drawerCount = totals.get('drawer') ?? 0, flapCount = totals.get('flap') ?? 0;
+  if (mirrors !== undefined && mirrors !== (totals.get('mirror') ?? 0)) return 'count-mismatch' as const;
+  const needsClosingRoles = combined > 0 || drawers !== undefined && drawerCount !== drawers || flaps !== undefined && flapCount !== flaps;
+  if (!needsClosingRoles || reconcileMeasuredPushRoles(value, plan, drawerCount, flapCount, combined)) return;
+  // The amounts can agree while the photographed slots still do not identify their mechanisms.
+  if (combined && (drawers === undefined || flaps === undefined || drawerCount <= drawers && flapCount <= flaps &&
+      drawerCount + flapCount + combined === drawers + flaps)) return 'invalid-field' as const;
+  return 'count-mismatch' as const;
+}
+
+function observationFault(rejectionKind: ReturnType<typeof describeObservationRejection>['rejectionKind'], schemaPath: string): never {
+  throw markObservationRejection(modelError('MODEL_INVALID', 'Не удалось связать видимые фасады с секциями чертежа.'),
+    { rejectionKind, schemaPath });
+}
+
+function linkFacts(value: Facts, plan: MeasuredCaseworkPhotoPlan, reject?: typeof observationFault): Facts | undefined {
+  const unitMap = new Map(plan.units.map(unit => [unit.id, unit]));
+  const used = new Map<string, Box>();
+  // A bad box can cross several valid ones. Report its own boundary before testing relationships.
+  for (const [index, { unit, frame }] of value.units.entries()) {
+    const expected = unitMap.get(unit);
+    if (!expected || used.has(unit)) return reject?.('unmatched-source', `units.${index}.unit`);
+    if (!frameFits(plan, expected, frame)) return reject?.('invalid-field', `units.${index}.frame`);
+    used.set(unit, frame);
+  }
+  for (const [index, { unit, frame, roles, pulls }] of value.units.entries()) {
+    const path = `units.${index}`;
+    const expected = unitMap.get(unit)!;
+    if (value.units.some(other => other.unit !== unit && overlap(frame, other.frame) >= .04 * width(frame) * height(frame)))
+      return reject?.('unmatched-source', `${path}.frame`);
+    const declared = new Map<string, Role>();
+    for (const [group, { slots, kind }] of roles.entries()) for (const id of slots) {
+      const actual = expected.slots.find(slot => slot.id === id);
+      const groupPath = `${path}.roles.${group}`;
+      if (!actual) return reject?.('unmatched-source', `${groupPath}.slots`);
+      if (declared.has(id)) return reject?.('invalid-field', `${groupPath}.slots`);
+      if (kind === 'push-closure' && (!plan.push || actual.position !== 'low')) return reject?.('invalid-field', `${groupPath}.kind`);
+      declared.set(id, kind);
+    }
+    if (declared.size !== expected.slots.length) return reject?.('count-mismatch', `${path}.roles`);
+    for (const [i, pull] of pulls.entries()) {
+      const pullPath = `${path}.pulls.${i}`;
+      if (!inPhoto(plan, pull.bbox)) return reject?.('invalid-field', `${pullPath}.bbox`);
+      if (!overlap(frame, pull.bbox)) return reject?.('unmatched-source', `${pullPath}.bbox`);
+      if (!movingFront(declared.get(pull.slot))) return reject?.('unmatched-source', `${pullPath}.slot`);
+      if (pulls.findIndex(other => other.slot === pull.slot) !== i) return reject?.('invalid-field', `${pullPath}.slot`);
+    }
+  }
+  if (used.size !== plan.units.length) return reject?.('count-mismatch', 'units');
+  const countConflict = signedRoleConflict(value, plan);
+  if (countConflict) return reject?.(countConflict, 'units');
+  for (const [i, { unit, bbox }] of value.accessories.entries()) {
+    const owner = used.get(unit);
+    if (!owner) return reject?.('unmatched-source', `accessories.${i}.unit`);
+    if (!inPhoto(plan, bbox)) return reject?.('invalid-field', `accessories.${i}.bbox`);
+    if (!overlap(owner, bbox)) return reject?.('unmatched-source', `accessories.${i}.unit`);
+  }
+  return value;
+}
+
+function linkedFacts(reply: ProviderMessage, plan: MeasuredCaseworkPhotoPlan, reject?: typeof observationFault): Facts | 'unresolved' | undefined {
   let value;
   try { value = replies.parse(parseProviderJson(reply.content)); }
   catch (error) {
     throw markObservationRejection(modelError('MODEL_INVALID', 'Не удалось связать видимые фасады с секциями чертежа.'),
       { ...describeObservationRejection(error), schemaPath: declaredSchemaPath(error, replies) });
   }
-  if ('status' in value) return 'unresolved';
-  const unitMap = new Map(plan.units.map(unit => [unit.id, unit]));
-  const used = new Set<string>();
-  const totals = new Map<string, number>();
-  const inImage = (b: Box) => b[2] <= plan.size.width && b[3] <= plan.size.height;
-  for (const { unit, frame, roles, pulls } of value.units) {
-    const expected = unitMap.get(unit);
-    if (!expected || used.has(unit) || !inImage(frame) ||
-        Math.abs(Math.log(width(frame) * expected.view.heightMm / (height(frame) * expected.view.widthMm))) > .24) return;
-    if (value.units.some(other => other.unit !== unit && overlap(frame, other.frame) >= .04 * width(frame) * height(frame))) return;
-    used.add(unit);
-    const declared = new Map<string, z.infer<typeof role>>();
-    for (const { slots, kind } of roles) for (const id of slots) {
-      const actual = expected.slots.find(slot => slot.id === id);
-      if (!actual || declared.has(id) || kind === 'push-closure' && (!plan.push || actual.position !== 'low')) return;
-      declared.set(id, kind);
-      totals.set(kind, (totals.get(kind) ?? 0) + 1);
-    }
-    if (declared.size !== expected.slots.length || pulls.some((pull, i) => !inImage(pull.bbox) ||
-      !['door', 'mirror', 'drawer', 'flap'].includes(declared.get(pull.slot) ?? '') || pulls.findIndex(other => other.slot === pull.slot) !== i))
-      return;
-  }
-  const { mirrors, drawers, flaps } = plan.schedule, combined = totals.get('push-closure') ?? 0;
-  const drawerCount = totals.get('drawer') ?? 0, flapCount = totals.get('flap') ?? 0;
-  if (used.size !== plan.units.length || mirrors !== undefined && mirrors !== (totals.get('mirror') ?? 0)) return;
-  const needsClosingRoles = combined > 0 || drawers !== undefined && drawerCount !== drawers || flaps !== undefined && flapCount !== flaps;
-  if (needsClosingRoles && !reconcileMeasuredPushRoles(value, plan, drawerCount, flapCount, combined)) return;
-  if (value.accessories.some(({ unit, bbox }) => !used.has(unit) || !inImage(bbox))) return;
-  return value;
+  return 'status' in value ? 'unresolved' : linkFacts(value, plan, reject);
 }
 
 /** The provider names appearances in fixed slots. It supplies no facade bounds or CAD dimensions. */
@@ -306,20 +352,33 @@ export function measuredCaseworkPhotoRequest(input: WebTurnInput, plan: Measured
     engineeringInstructions('observe'),
   ].join('\n');
   return { ...context, retryConnection: false, tools: [], jsonObject: true,
-    outputValidator: { operation, validate: reply => Boolean(linkedFacts(reply, plan)) },
+    outputValidator: { operation, validate: reply => Boolean(linkedFacts(reply, plan, observationFault)) },
     messages: [{ role: 'system', content: guide }, { role: 'user', content: [{ type: 'text', text: JSON.stringify({
       image: plan.photo, pixels: plan.size, units: summary, schedule: plan.schedule, push: plan.push,
     }) }, imageContent(input.images[plan.photo - 1])] }],
   };
 }
 
-export async function materializeMeasuredCaseworkPhoto(plan: MeasuredCaseworkPhotoPlan, reply: ProviderMessage, source: Buffer) {
-  const facts = linkedFacts(reply, plan);
-  if (!facts || facts === 'unresolved') return;
+async function readRaster(plan: MeasuredCaseworkPhotoPlan, source: Buffer) {
   const raster = await sharp(source, { limitInputPixels: 40_000_000 }).rotate().removeAlpha().toColourspace('srgb').raw()
     .toBuffer({ resolveWithObject: true });
-  const pixels = { data: raster.data, width: raster.info.width, height: raster.info.height };
-  if (pixels.width !== plan.size.width || pixels.height !== plan.size.height) return;
+  if (raster.info.width === plan.size.width && raster.info.height === plan.size.height)
+    return { data: raster.data, width: raster.info.width, height: raster.info.height };
+}
+
+function pullLocation(pixels: PhotoRaster, bbox: Box, pull: PullFact) {
+  const area = width(pull.bbox) * height(pull.bbox), shared = overlap(bbox, pull.bbox);
+  if (shared >= area * .72) return pull.bbox;
+  const center = mid(pull.bbox[0], pull.bbox[2]);
+  if (pull.kind === 'knob' || center <= bbox[0] || center >= bbox[2] || width(pull.bbox) > width(bbox) * .15 || shared < area * .5) return;
+  const measured = refitPull(pixels, bbox.map(Math.round) as Box, pull.bbox);
+  if (measured && overlap(bbox, measured) >= width(measured) * height(measured) * .82) return measured;
+}
+
+const ownsPart = (frame: Box, part: Box) => overlap(frame, part) >= width(part) * height(part) * .79;
+const sameHandle = (a: Box, b: Box) => overlap(a, b) >= Math.min(width(a) * height(a), width(b) * height(b)) * .72;
+
+function materializeFacts(plan: MeasuredCaseworkPhotoPlan, facts: Facts, pixels: PhotoRaster) {
   const normalize = (b: Box): Box => b.map((value, i) => Math.round(value * 1000 / (i % 2 ? pixels.height : pixels.width))) as Box;
   const blocks: FastPerception['blocks'] = [];
   for (const fact of facts.units) {
@@ -332,18 +391,11 @@ export async function materializeMeasuredCaseworkPhoto(plan: MeasuredCaseworkPho
       if (group.kind === 'push-closure') return;
       const bbox = grid.slotBoxes.get(slot)!;
       const pull = fact.pulls.find(item => item.slot === slot);
-      let measured = pull?.bbox;
-      if (pull && measured && overlap(bbox, measured) < width(measured) * height(measured) * .72) {
-        const center = mid(measured[0], measured[2]);
-        if (pull.kind === 'knob' || center <= bbox[0] || center >= bbox[2] || width(measured) > width(bbox) * .15 ||
-          overlap(bbox, measured) < width(measured) * height(measured) * .5) return;
-        measured = refitPull(pixels, bbox.map(Math.round) as Box, measured);
-        if (!measured || overlap(bbox, measured) < width(measured) * height(measured) * .82) return;
-      }
+      const measured = pull && pullLocation(pixels, bbox, pull);
+      if (pull && !measured) return;
       if (measured) {
-        const location = measured, area = width(location) * height(location);
-        if (ownedPulls.some(other => overlap(other, location) >= Math.min(area, width(other) * height(other)) * .72)) return;
-        ownedPulls.push(location);
+        if (ownedPulls.some(other => sameHandle(other, measured))) return;
+        ownedPulls.push(measured);
       }
       faces.push({ kind: group.kind, surface: 'front', bbox: normalize(bbox), basis: group.basis,
         ...(pull && measured && { pull: { kind: pull.kind, bbox: normalize(measured), evidence: 'visual' as const, sameFinish: pull.sameFinish || undefined,
@@ -356,19 +408,270 @@ export async function materializeMeasuredCaseworkPhoto(plan: MeasuredCaseworkPho
   blocks.sort((a, b) => a.bbox[0] - b.bbox[0]);
   const accessories = facts.accessories.map((item, index) => ({ id: 'part-' + (index + 1), parentId: item.unit, kind: item.kind,
     bbox: normalize(item.bbox), basis: item.basis }));
-  if (accessories.some(part => overlap(part.bbox, blocks.find(block => block.id === part.parentId)!.bbox) < width(part.bbox) * height(part.bbox) * .79)) return;
+  if (accessories.some(part => !ownsPart(blocks.find(block => block.id === part.parentId)!.bbox, part.bbox))) return;
   const parsed = fastPerceptionSchema.safeParse({ visualImage: plan.photo, sources: plan.roles, blocks, accessories });
   if (parsed.success) return { layout: parsed.data, views: blocks.map(block => plan.units.find(unit => unit.id === block.id)!.view) };
+}
+
+export async function materializeMeasuredCaseworkPhoto(plan: MeasuredCaseworkPhotoPlan, reply: ProviderMessage, source: Buffer) {
+  const facts = linkedFacts(reply, plan);
+  if (!facts || facts === 'unresolved') return;
+  const pixels = await readRaster(plan, source);
+  if (pixels) return materializeFacts(plan, facts, pixels);
+}
+
+const partialUnit = unitFact.extend({ frame: box.optional(), roles: z.array(roles).max(24) });
+const pendingTarget = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('source'), unit: unitKey }).strict(),
+  z.object({ type: z.literal('frame'), unit: unitKey }).strict(),
+  z.object({ type: z.literal('slot'), unit: unitKey, slot: slotKey }).strict(),
+  z.object({ type: z.literal('pull'), unit: unitKey, slot: slotKey, style: pullFact.shape.kind }).strict(),
+  z.object({ type: z.literal('accessory'), unit: unitKey, part: z.number().int().min(1).max(12),
+    style: accessoryKind, issue: z.enum(['owner', 'bounds']), bbox: box.optional() }).strict(),
+]);
+const partialFacts = z.object({ units: z.array(partialUnit).min(1).max(4), accessories: z.array(accessoryFact.nullable()).max(12) }).strict();
+const partialCheckpoint = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/u), image: z.number().int().positive(),
+  facts: partialFacts, target: pendingTarget, attempted: z.boolean() }).strict();
+type PartialReading = z.infer<typeof partialCheckpoint>;
+type PartialFacts = z.infer<typeof partialFacts>;
+type PendingTarget = z.infer<typeof pendingTarget>;
+const incompletePacket = factsSchema.extend({ units: z.array(unitFact.extend({ unit: z.unknown(), frame: z.unknown(),
+  roles: z.array(z.unknown()).max(32) })).min(1).max(4), accessories: z.array(z.unknown()).max(12).default([]) });
+const incompleteRole = z.union([roles.extend({ kind: z.unknown() }).transform(row => row.slots),
+  z.tuple([z.union([slotKey, roles.shape.slots]), z.unknown()]).transform(([slots]) => Array.isArray(slots) ? slots : [slots])]);
+const incompleteAccessory = accessoryFact.extend({ unit: z.unknown(), bbox: z.unknown() });
+
+function retainSlotRoles(groups: unknown[], expected: Unit, plan: MeasuredCaseworkPhotoPlan) {
+  const assignments = new Map<string, Role>(), disputed = new Set<string>();
+  const slots = new Map(expected.slots.map(slot => [slot.id, slot]));
+  let unknown = 0;
+  for (const row of groups) {
+    const complete = groupedRole.safeParse(row);
+    const fallback = complete.success ? undefined : incompleteRole.safeParse(row);
+    if (!complete.success && (!fallback?.success || fallback.data.length !== 1)) return;
+    const ids = complete.success ? complete.data.slots : fallback!.data!;
+    const kind = complete.success ? complete.data.kind : undefined;
+    for (const id of ids) {
+      const slot = slots.get(id);
+      if (!slot) { unknown++; continue; }
+      if (disputed.has(id)) return;
+      if (assignments.has(id) || !kind || kind === 'push-closure' && (!plan.push || slot.position !== 'low')) {
+        assignments.delete(id);
+        disputed.add(id);
+      } else assignments.set(id, kind);
+    }
+  }
+  const missing = expected.slots.filter(slot => !assignments.has(slot.id));
+  if (missing.length > 1 || unknown > 1 || unknown && (missing.length !== 1 || disputed.size)) return;
+  const kept = [...assignments].map(([id, kind]) => ({ slots: [id], kind }));
+  return { kept, missing: missing[0]?.id };
+}
+
+function retainPartial(raw: unknown, plan: MeasuredCaseworkPhotoPlan, pixels: PhotoRaster, hash: string): PartialReading | undefined {
+  const packet = incompletePacket.safeParse(raw);
+  if (!packet.success || packet.data.units.length !== plan.units.length) return;
+  const lookup = new Map(plan.units.map(unit => [unit.id, unit]));
+  const identified = packet.data.units.flatMap(row => typeof row.unit === 'string' && lookup.has(row.unit) ? [row.unit] : []);
+  if (identified.length < plan.units.length - 1 || new Set(identified).size !== identified.length) return;
+  const absent = plan.units.find(unit => !identified.includes(unit.id));
+  const targets: PendingTarget[] = [];
+  const partial: PartialFacts = { units: [], accessories: [] };
+  const grids = new Map<string, NonNullable<ReturnType<typeof unitGrid>>>();
+  for (const row of packet.data.units) {
+    const known = typeof row.unit === 'string' && lookup.get(row.unit);
+    const owner = known || absent;
+    if (!owner) return;
+    const unit = owner.id;
+    if (!known) targets.push({ type: 'source', unit });
+    const retained = retainSlotRoles(row.roles, owner, plan);
+    if (!retained) return;
+    if (retained.missing) targets.push({ type: 'slot', unit, slot: retained.missing });
+    const parsed = box.safeParse(row.frame);
+    const frame = parsed.success && frameFits(plan, owner, parsed.data) ? parsed.data : undefined;
+    if (!frame) targets.push({ type: 'frame', unit });
+    const grid = frame && unitGrid(pixels, frame, owner);
+    if (frame && !grid || !grid && row.pulls.length) return;
+    if (grid) {
+      if ([...grids.values()].some(other => overlap(grid.frame, other.frame) >= .04 * Math.min(
+        width(grid.frame) * height(grid.frame), width(other.frame) * height(other.frame)))) return;
+      grids.set(unit, grid);
+    }
+    const owned: Box[] = [], pulls: PullFact[] = [], slots = new Set<string>();
+    const assignments = new Map(retained.kept.map(group => [group.slots[0], group.kind]));
+    for (const pull of row.pulls) {
+      if (!grid || slots.has(pull.slot) || !movingFront(assignments.get(pull.slot))) return;
+      slots.add(pull.slot);
+      const location = inPhoto(plan, pull.bbox) && pullLocation(pixels, grid.slotBoxes.get(pull.slot)!, pull);
+      if (!location) {
+        if (inPhoto(plan, pull.bbox) && [...grid.slotBoxes].some(([id, face]) => id !== pull.slot && ownsPart(face, pull.bbox))) return;
+        targets.push({ type: 'pull', unit, slot: pull.slot, style: pull.kind });
+      } else {
+        if (owned.some(previous => sameHandle(previous, location))) return;
+        owned.push(location);
+        pulls.push(pull);
+      }
+    }
+    partial.units.push({ unit, frame, roles: retained.kept, pulls });
+  }
+  for (const [i, rawPart] of packet.data.accessories.entries()) {
+    const reading = incompleteAccessory.safeParse(rawPart);
+    if (!reading.success) return;
+    const { unit, kind, bbox } = reading.data, parsed = box.safeParse(bbox);
+    const bounds = parsed.success && inPhoto(plan, parsed.data) ? parsed.data : undefined;
+    if (typeof unit === 'string' && lookup.has(unit) && !grids.has(unit)) return;
+    const frame = typeof unit === 'string' ? grids.get(unit)?.frame : undefined;
+    if (bounds && typeof unit === 'string' && frame && ownsPart(frame, bounds)) {
+      partial.accessories.push({ unit, kind, bbox: bounds });
+      continue;
+    }
+    const owners = bounds && [...grids].filter(([, grid]) => ownsPart(grid.frame, bounds));
+    if (owners && owners.length === 1) targets.push({ type: 'accessory', unit: owners[0][0], part: i + 1, style: kind, issue: 'owner', bbox: bounds });
+    else if (frame && (!owners || !owners.length)) targets.push({ type: 'accessory', unit: unit as string, part: i + 1, style: kind, issue: 'bounds' });
+    else return;
+    partial.accessories.push(null);
+  }
+  if (targets.length !== 1) return;
+  const [target] = targets;
+  // A single missing role must have a completion compatible with the signed counts.
+  // Test assignability on a copy. Only observed roles become part of the checkpoint.
+  const counts = (kind?: Role) => {
+    const copy = structuredClone(partial);
+    if (target.type === 'slot' && kind) copy.units.find(item => item.unit === target.unit)!.roles.push({ slots: [target.slot], kind });
+    return !signedRoleConflict(copy, plan);
+  };
+  if (target.type === 'slot' ? !role.options.some(kind => kind !== 'push-closure' && counts(kind)) : !counts()) return;
+  const validated = partialCheckpoint.safeParse({ image: plan.photo, hash, facts: partial, target, attempted: false });
+  if (validated.success) return validated.data;
+}
+
+const repairImage = z.number().int().positive();
+const repairReplies = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('source'), image: repairImage, unit: unitKey }).strict(),
+  z.object({ type: z.literal('frame'), image: repairImage, unit: unitKey, frame: box }).strict(),
+  z.object({ type: z.literal('slot'), image: repairImage, unit: unitKey, slot: slotKey, kind: role }).strict(),
+  z.object({ type: z.literal('pull'), image: repairImage, unit: unitKey, pull: pullFact }).strict(),
+  z.object({ type: z.literal('accessory'), image: repairImage, unit: unitKey, part: z.number().int().min(1).max(12),
+    kind: accessoryKind, bbox: box }).strict(),
+]);
+
+function mergeRepair(partial: PartialReading, message: ProviderMessage, plan: MeasuredCaseworkPhotoPlan, reject?: typeof observationFault) {
+  const repair = repairReplies.parse(parseProviderJson(message.content)), { target } = partial;
+  if (repair.image !== partial.image || repair.unit !== target.unit || repair.type !== target.type) return;
+  const next = structuredClone(partial.facts), owner = next.units.find(unit => unit.unit === target.unit);
+  if (!owner) return;
+  if (repair.type === 'frame') owner.frame = repair.frame;
+  if (repair.type === 'slot' && target.type === 'slot') {
+    if (repair.slot !== target.slot) return;
+    owner.roles.push({ slots: [repair.slot], kind: repair.kind });
+  }
+  if (repair.type === 'pull' && target.type === 'pull') {
+    if (repair.pull.slot !== target.slot || repair.pull.kind !== target.style) return;
+    owner.pulls.push(repair.pull);
+  }
+  if (repair.type === 'accessory' && target.type === 'accessory') {
+    if (repair.part !== target.part || repair.kind !== target.style || target.bbox && target.bbox.some((v, i) => v !== repair.bbox[i])) return;
+    next.accessories[repair.part - 1] = { unit: repair.unit, kind: repair.kind, bbox: repair.bbox };
+  }
+  const completed = factsSchema.safeParse(next);
+  if (completed.success) return linkFacts(completed.data, plan, reject);
+}
+
+const repairOperation = 'furniture_repair_measured_facade_fact';
+const repairFields = { source: 'type,image,unit', frame: 'type,image,unit,frame', slot: 'type,image,unit,slot,kind',
+  pull: 'type,image,unit,pull:{slot,kind,bbox,sameFinish?}', accessory: 'type,image,unit,part,kind,bbox' };
+
+function measuredRepairRequest(input: WebTurnInput, plan: MeasuredCaseworkPhotoPlan, partial: PartialReading, pixels: PhotoRaster,
+  context: Pick<StepContext, 'session' | 'deadline'>): ModelCall {
+  const { target } = partial, unit = plan.units.find(unit => unit.id === target.unit)!;
+  const frame = partial.facts.units.find(row => row.unit === unit.id)?.frame;
+  const slots = 'slot' in target ? unit.slots.filter(slot => slot.id === target.slot) : [];
+  return { session: context.session, deadline: context.deadline, retryConnection: false, tools: [], jsonObject: true,
+    outputValidator: { operation: repairOperation, validate: reply => {
+      const result = mergeRepair(partial, reply, plan, observationFault);
+      return !!result && !!materializeFacts(plan, result, pixels);
+    } },
+    messages: [{ role: 'system', content:
+      'Перепроверь только указанную запись по исходным пикселям этого снимка. Остальные корпуса, роли и детали подтверждены. ' +
+      'Не перечисляй их. Не подменяй исходник, номер, владельца, ID или подписанные размеры. ' +
+      'Верни один объект с полями ' + repairFields[target.type] + '. type должен совпасть с заданием. ' +
+      'kind фасада: door, mirror, open, fixed, drawer, flap или push-closure. Если запись по фото неразличима, верни {}.' },
+    { role: 'user', content: [{ type: 'text', text: JSON.stringify({ image: plan.photo, pixels: plan.size, target,
+      frame, slots: slots.map(slot => [slot.id, ...slot.rect]), W: unit.view.widthMm, H: unit.view.heightMm,
+      ...(target.type === 'frame' || target.type === 'source' ? { outline: unit.view.shells.map(s => [s.leftMm, s.rightMm, s.topMm]) } : {}) }) },
+    imageContent(input.images[plan.photo - 1])] }],
+  };
 }
 
 export async function readMeasuredCaseworkPhoto(input: WebTurnInput, sources: FastSources, ctx: StepContext) {
   const plan = planMeasuredCaseworkPhoto(input, sources);
   if (!plan) return;
-  ctx.report?.({ stage: 'reference', title: 'Сопоставляю фасады на фото с отсеками чертежа' });
+  const source = Buffer.from(input.images[plan.photo - 1].data, 'base64'), pixels = await readRaster(plan, source);
+  if (!pixels) return;
+  // Bind even a restored checkpoint to the exact attachment bytes and signed slots.
+  const sourceHashes = input.images.map(image => createHash('sha256').update(image.data, 'base64').digest('hex'));
+  const hash = sourceHashes[plan.photo - 1];
+  const key = checkpointKey(operation, 'partial-v1', ctx.session, input.modelId, input.text, plan, sourceHashes);
+  let partial = readTurnCheckpoint(key, partialCheckpoint);
+  if (partial && (partial.hash !== hash || partial.image !== plan.photo || !plan.units.some(unit => unit.id === partial?.target.unit))) partial = undefined;
+  const canFallBack = (error: unknown) => isProviderError(error) &&
+    ['MODEL_INVALID', 'PROVIDER_OUTPUT_LIMIT', 'PROVIDER_CONTEXT_LIMIT'].includes(error.code);
+  if (!partial) {
+    ctx.report?.({ stage: 'reference', title: 'Сопоставляю фасады на фото с отсеками чертежа' });
+    const request = measuredCaseworkPhotoRequest(input, plan, ctx);
+    let verified: ReturnType<typeof materializeFacts>;
+    const retain = (message: ProviderMessage) => {
+      let raw: unknown;
+      try { raw = parseProviderJson(message.content); } catch { return; }
+      const retained = retainPartial(raw, plan, pixels, hash);
+      partial = retained;
+      return retained;
+    };
+    request.outputValidator!.validate = message => {
+      let complete: ReturnType<typeof linkedFacts>;
+      try { complete = linkedFacts(message, plan, observationFault); }
+      catch (error) { retain(message); throw error; }
+      if (complete === 'unresolved') return true;
+      verified = complete && materializeFacts(plan, complete, pixels);
+      if (verified) return true;
+      const retained = retain(message);
+      const target = retained?.target;
+      if (target?.type === 'accessory') {
+        if (target.issue === 'owner') observationFault('unmatched-source', `accessories.${target.part - 1}.unit`);
+        observationFault('invalid-field', `accessories.${target.part - 1}.bbox`);
+      }
+      if (complete && target?.type === 'pull') {
+        const unit = complete.units.findIndex(item => item.unit === target.unit);
+        const index = complete.units[unit]?.pulls.findIndex(pull => pull.slot === target.slot);
+        if (index !== undefined && index >= 0) observationFault('invalid-field', `units.${unit}.pulls.${index}.bbox`);
+      }
+      return !!complete && !retained;
+    };
+    try {
+      const reply = await ctx.call(request, 'reference', 'split');
+      if (verified) return verified;
+      const facts = linkedFacts(reply, plan);
+      if (facts && facts !== 'unresolved' && !partial) return materializeFacts(plan, facts, pixels);
+      if (!partial) retain(reply);
+    } catch (error) {
+      if (!canFallBack(error)) throw error;
+    }
+    if (!partial) return;
+    await saveTurnCheckpoint(key, partial);
+  }
+  const correction = measuredRepairRequest(input, plan, partial, pixels, ctx);
+  const restored = observationCheckpoint(correction, 'reference', input.modelId)?.restore();
+  if (!restored) {
+    if (partial.attempted || ctx.deadline <= Date.now()) return;
+    // Mark the one allowed repair before sending it. A finished repair also has its
+    // own validated checkpoint. A transport interruption must not spend it twice.
+    await saveTurnCheckpoint(key, { ...partial, attempted: true });
+    ctx.report?.({ stage: 'reference', title: 'Уточняю один участок по исходному снимку' });
+  }
   try {
-    const reply = await ctx.call(measuredCaseworkPhotoRequest(input, plan, ctx), 'reference', 'split');
-    return await materializeMeasuredCaseworkPhoto(plan, reply, Buffer.from(input.images[plan.photo - 1].data, 'base64'));
+    const reply = restored ?? await ctx.call(correction, 'reference', 'split');
+    const repaired = mergeRepair(partial, reply, plan);
+    if (repaired) return materializeFacts(plan, repaired, pixels);
   } catch (error) {
-    if (!isProviderError(error) || !['MODEL_INVALID', 'PROVIDER_OUTPUT_LIMIT', 'PROVIDER_CONTEXT_LIMIT'].includes(error.code)) throw error;
+    if (!canFallBack(error)) throw error;
   }
 }

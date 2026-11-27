@@ -19,6 +19,7 @@ const envelope = (all: Box[]): Box => [Math.min(...all.map(b => b[0])), Math.min
   Math.max(...all.map(b => b[2])), Math.max(...all.map(b => b[3]))];
 const anchoredPanel = /крюч|open|открыт|задн\p{L}*\s+панел|облицов/iu;
 const separateFront = /фальшпанел|(?:отдельн|закрыт|глух)\p{L}*\s+(?:фасад|створк|панел)|(?:closed|separate) (?:front|filler|door|panel)/iu;
+const mountedBoard = /монтажн\p{L}*\s+(?:доск|планк)|(?:отдельн|накладн)\p{L}*\s+(?:доск|планк|вешалк)|(?:mounting|separate) (?:board|rail)/iu;
 const roundLightSpecified = /(?:кругл|точечн|потолочн)\p{L}*\s+(?:встроенн\p{L}*\s+)?(?:светильник|ламп)\p{L}*|\b(?:downlight|spotlight)s?\b/iu;
 
 function panelEdge(image: Pixels, contrast: Contrast, axis: 0 | 1, low: number, high: number, cross: [number, number],
@@ -154,19 +155,81 @@ function passesLiningJoint(image: Pixels, top: Box, bottom: Box) {
   return votes.length>=14;
 }
 
-function seatedBackingHooks(layout:FastPerception,block:Block) {
-  const panels=new Map(layout.accessories.filter(item=>item.kind==='panel'&&item.parentId===block.id&&
-    (item.projection===undefined||item.projection==='flush')&&!separateFront.test(item.basis??'')&&
-    [item.widthMm,item.heightMm,item.depthMm,item.thicknessMm].every(mm=>mm===undefined)&&
-    intersection(item.bbox,block.bbox)>=span(item.bbox,0)*.90&&item.bbox[1]>=block.bbox[1]&&item.bbox[3]<=block.bbox[3])
-    .map(item=>[item.id,item]));
-  return layout.accessories.filter(item=>{
-    if(item.kind!=='hooks')return false;
-    if(item.parentId===block.id)return true;
-    const panel=panels.get(item.parentId);
-    return panel && intersection(item.bbox,panel.bbox)>=span(item.bbox,0)*.85&&
-      item.bbox[1]>=panel.bbox[1]&&item.bbox[3]<=panel.bbox[3];
+const liningAlias = (item: Accessory) => item.kind === 'panel' &&
+  (item.projection === undefined || item.projection === 'flush') && !separateFront.test(item.basis ?? '') && !mountedBoard.test(item.basis ?? '') &&
+  [item.widthMm, item.heightMm, item.depthMm, item.thicknessMm].every(mm => mm === undefined);
+
+/** The photograph may describe a lining as one panel, multiple panels or directly as a cabinet surface. */
+function backingParents(layout: FastPerception, block: Block) {
+  const panels = new Map(layout.accessories.filter(liningAlias).map(item => [item.id, item]));
+  const owns = (panel: Box, fitting: Box) => intersection(fitting, panel) >= span(fitting, 0) * .85 &&
+    fitting[1] >= panel[1] && fitting[3] <= panel[3];
+  const supports = new Map<Accessory, Accessory[]>();
+  for (const fitting of layout.accessories) {
+    if (fitting.kind !== 'hooks') continue;
+    let owner = fitting.parentId, box = fitting.bbox;
+    const chain: Accessory[] = [];
+    while (owner !== block.id) {
+      const panel = panels.get(owner);
+      if (!panel || chain.includes(panel) || !owns(panel.bbox, box) || !owns(block.bbox, panel.bbox)) break;
+      chain.push(panel);
+      owner = panel.parentId;
+      box = panel.bbox;
+    }
+    if (owner === block.id) supports.set(fitting, chain);
+  }
+  return supports;
+}
+
+type RecoveredSupport = { fields: Set<Face>; panels: Set<Accessory>; hooks: Accessory[] };
+
+/** Register an exposed back from the light, visible return, and the wood carrying the fittings. */
+function readUnmarkedBacking({layout,block,bay,hosts,lanes,parents,lining,benchTop,image,relative,brief,notes}: {
+  layout: FastPerception; block: Block; bay: Face; hosts: Face[]; lanes: Face[]; parents: ReadonlyMap<Accessory, Accessory[]>;
+  lining: [number,number]; benchTop: number; image: Pixels; relative: (box:Box,toPixels:boolean)=>Box;
+  brief: string; notes: readonly SourceNote[];
+}): RecoveredSupport | undefined {
+  const whole = relative([lining[0], relative(bay.bbox,true)[1], lining[1], benchTop],false);
+  const wide = (b: Box) => intersection(b,whole) >= span(whole,0)*.84 && intersection(b,whole) >= span(b,0)*.75;
+  const close = Math.max(6,span(block.bbox,1)*.022);
+  const explains = (b: Box) => wide(b) && b[1]>=whole[1]-close && b[3]<=whole[3]+close && span(b,1)>=close*2;
+  const fields = new Set(hosts.filter(face=>face.kind==='fixed'&&!face.pull&&!face.openingCell&&(face.count??1)===1&&
+    !separateFront.test(face.basis??'')&&explains(face.bbox)));
+  const possiblePanels = new Set([...parents.values()].flat().filter(part=>explains(part.bbox)));
+  for (const part of layout.accessories) if (liningAlias(part)&&part.parentId===block.id&&explains(part.bbox))possiblePanels.add(part);
+  if (!fields.size&&!possiblePanels.size) return;
+  const hooks = [...parents].flatMap(([item,chain])=>{
+    const b=item.bbox,center=(b[0]+b[2])/2;
+    return chain.every(panel=>possiblePanels.has(panel))&&center>=whole[0]&&center<=whole[2]&&
+      intersection(b,whole)>=span(b,0)*.76&&b[1]>=whole[1]&&b[3]<whole[3]-close?[item]:[];
   });
+  if (!hooks.length) return;
+  if (lanes.some(face=>face.openingCell||!wide(face.bbox)))return;
+  const trial = structuredClone({...layout,blocks:[{...block,faces:[...block.faces.filter(face=>!fields.has(face)&&!lanes.includes(face)),bay]}]});
+  const {verified}=refineOrphanPhotoPockets(trial,image,true,brief,notes);
+  const openings=trial.blocks[0].pockets?.filter(pocket=>verified.has(pocket.id)&&wide(pocket.opening));
+  if(openings?.length!==1)return;
+  const [hole]=openings;
+  if(hooks.some(item=>item.bbox[3]>hole.opening[1]-close*.5))return;
+  const patches=[...fields,...possiblePanels,...lanes].map(part=>part.bbox)
+    .filter(box=>box[1]<hole.opening[1]-close).sort((a,b)=>a[1]-b[1]);
+  if(!patches.length||patches[0][1]>whole[1]+span(whole,1)*.13)return;
+  let through=patches[0];
+  for(const patch of patches.slice(1)){
+    if(patch[3]<=through[3])continue;
+    if(patch[1]>=hole.opening[1]-close)break;
+    if(patch[1]>through[3]+close)return;
+    if(Math.abs(patch[1]-through[3])<=close){
+      const visible=(b:Box):Box=>[Math.max(b[0],whole[0]),b[1],Math.min(b[2],whole[2]),b[3]];
+      if(!passesLiningJoint(image,relative(visible(through),true),relative(visible(patch),true)))return;
+    }
+    through=patch;
+  }
+  if(through[3]<hole.opening[1]-close)return;
+  // Only aliases whose children have also been assigned to this measured plane may be removed.
+  const assigned=new Set<Accessory>([...hooks,...possiblePanels]);
+  if(layout.accessories.some(part=>!assigned.has(part)&&[...possiblePanels].some(panel=>part.parentId===panel.id)))return;
+  return {fields,panels:possiblePanels,hooks};
 }
 
 function readHookLiningRun({layout,block,hosts,lanes,bay,usesHooks,relative,image,brief,notes}: {
@@ -203,6 +266,12 @@ function readHookLiningRun({layout,block,hosts,lanes,bay,usesHooks,relative,imag
 /** Register the tall closures and the bench on their visible front plane, keeping the recessed lining distinct. */
 export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   measure: Boundary, contrast: Contrast, brief = '', notes: readonly SourceNote[] = [], opticalPockets?: ReadonlySet<string>): void {
+  if (!registerSeatedFrame(layout, size, measure, contrast, brief, notes, opticalPockets, false))
+    registerSeatedFrame(layout, size, measure, contrast, brief, notes, opticalPockets, true);
+}
+
+function registerSeatedFrame(layout: FastPerception, size: Pixels, measure: Boundary, contrast: Contrast, brief: string,
+  notes: readonly SourceNote[], opticalPockets: ReadonlySet<string> | undefined, recoverBacking: boolean) {
   if (layout.blocks.length !== 1) return;
   const [block] = layout.blocks;
   if (block.dimensions?.plinthMm !== undefined || block.dimensions?.yaw || block.shelfGrid || block.drawerBank) return;
@@ -220,7 +289,7 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const seatHintHeight = span(seatHint, 1);
   if (seatHint[1] < raw[1] + h * .67 || span(seatHint, 0) < w * .19 || seatHintHeight > h * .20) return;
   // Visible fittings on the recessed lining distinguish this arrangement from independently divided open boxes.
-  const hookParts = seatedBackingHooks(layout,block);
+  const parents = backingParents(layout,block), hookParts = [...parents.keys()];
   const inLane = hookParts.filter(item => item.bbox[3] < seat.bbox[1] && intersection(item.bbox, seat.bbox) >= span(item.bbox, 0) * .73);
   const liningPanel = own.some(item => item.kind === 'panel' && /крюч|hooks?/iu.test(item.basis ?? '') &&
     intersection(item.bbox, seat.bbox) >= span(seat.bbox, 0) * .8);
@@ -231,7 +300,7 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const near = seatHint[right ? 0 : 2], far = seatHint[right ? 2 : 0], outer = closed[right ? 0 : 2];
   if (Math.abs(near - closed[right ? 2 : 0]) > w * .24 || Math.abs(outer - far) < w * .66) return;
   const lanes = block.faces.filter(face => face.kind === 'open' && intersection(face.bbox, seat.bbox) >= span(seat.bbox, 0) * .65);
-  if (!lanes.length) return;
+  if(!lanes.length&&!recoverBacking)return;
   const upper = raw[1] + h * .17, lower = raw[1] + h * .52;
   const at = (axis: 0 | 1, value: number, margin: number, from: number, to: number, strength: number) =>
     measure(axis, value - margin, value + margin, from, to, strength, value);
@@ -293,7 +362,7 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
 
   const backSide = panelEdge(size, contrast, 0, far - margin, far + margin, [upper, lower], jamb + (facadeSide - jamb) * .43,
     right ? -1 : 1);
-  const lining = backSide !== undefined && Math.abs(backSide - facadeSide) <= (d - c) * .22 &&
+  const lining: [number,number] = backSide !== undefined && Math.abs(backSide - facadeSide) <= (d - c) * .22 &&
     (right ? backSide > c : backSide < d) ? (right ? [c, backSide] : [backSide, d]) : [c, d];
   const drawer = block.faces.filter(face => face.kind === 'drawer' && intersection(face.bbox, seat.bbox) >= span(seat.bbox, 0) * .7)
     .sort((m, n) => Math.abs(relative(m.bbox, true)[1] - seatBottom) - Math.abs(relative(n.bbox, true)[1] - seatBottom))[0];
@@ -301,6 +370,7 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const authored = [brief, ...notes.filter(note => note.role === 'specification' && note.transcribed && !note.needsOriginal)
     .flatMap(note => note.requirements)];
   const frontsSpecified = authored.some(text => separateFront.test(text)), signedSeatBase = statesStationarySeatBase(authored);
+  if(frontsSpecified&&own.some(item=>item.kind==='panel'&&intersection(item.bbox,seat.bbox)>=span(seat.bbox,0)*.68))return;
   const hookOnBacking=(box:Box,item:Accessory)=>intersection(box,item.bbox)>=span(item.bbox,0)*.78&&
     item.bbox[1]>=box[1]&&item.bbox[3]<=box[3];
   const supportsHooks=(box:Box)=>hookParts.some(item=>hookOnBacking(box,item));
@@ -316,13 +386,18 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
   const fullBench:Box=[c,seatTop,d,bottom];
   const checkFloor=!block.mounting?.floorElevationMm&&['plinth','unknown','floor',undefined].includes(block.mounting?.support);
   const floor=checkFloor?measure(1,bottom+h*.02,bottom+h*.063,...benchSample,14):undefined;
-  const bay: Face = { ...lanes[0], bbox: relative([c, top, d, seatBottom], false), count: 1, repeat: undefined, openingCell: undefined };
-  const splitLining=!frontsSpecified&&canVerifyHooks ? readHookLiningRun({layout,block,hosts,lanes,bay,usesHooks:supportsHooks,
+  const bay: Face = { ...lanes[0], kind:'open', bbox: relative([c, top, d, seatBottom], false), count: 1, repeat: undefined, openingCell: undefined };
+  const splitLining=lanes.length&&!frontsSpecified&&canVerifyHooks ? readHookLiningRun({layout,block,hosts,lanes,bay,usesHooks:supportsHooks,
     relative,image:size,brief,notes}) : undefined;
+  const uncoveredHooks=inLane.filter(part=>!lanes.some(lane=>hookOnBacking(lane.bbox,part)));
+  const repeatedRows=hookParts.length>1||hookParts.some(item=>(item.count??0)>=4);
+  const recoveredSupport = recoverBacking && !splitLining && (!lanes.length || repeatedRows&&uncoveredHooks.length) && !frontsSpecified && canVerifyHooks ?
+    readUnmarkedBacking({layout,block,bay,hosts,lanes,parents,lining,benchTop:seatTop,image:size,relative,brief,notes}) : undefined;
+  if(!recoveredSupport&&(!lanes.length||!splitLining&&uncoveredHooks.some(part=>parents.get(part)?.length)))return;
 
   // A trim or rear panel may have been boxed as a façade. Keep other explicitly observed closures.
   if (hosts.some(face => {
-    if(splitLining?.has(face))return false;
+    if(splitLining?.has(face)||recoveredSupport?.fields.has(face))return false;
     const box = relative(face.bbox, true);
     if (face.kind === 'drawer') return box[3] < seatTop - h * .025 || intersection(box, [c, top, d, bottom]) < span(box, 0) * .70;
     if (face.kind !== 'fixed') return true;
@@ -383,15 +458,19 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
       })&&lanes.some(lane=>aligned(face.bbox,lane.bbox)&&supportsHooks(lane.bbox)&&
         looksLikeSameLining(size,relative(lane.bbox,true),[box[0],box[1],box[2],seatTop]));
     const belowCushion=!signedSeatBase&&aligned(box,fullBench)&&box[1]>=seatBottom&&box[3]>=bottom-h*.02;
+    const upholstered:Box=[c,seatTop,d,seatBottom];
+    const duplicatesFabric=!!sofa&&!frontsSpecified&&!face.pull&&!face.openingCell&&(face.count??1)===1&&
+      !separateFront.test(face.basis??'')&&aligned(box,upholstered)&&
+      Math.min(box[3],seatBottom)-Math.max(box[1],seatTop)>=.80*Math.max(span(box,1),seatBottom-seatTop);
     const floorAlias=floor!==undefined&&block.mounting?.evidence!=='brief'&&!frontsSpecified&&!face.pull&&
       (face.count??1)===1&&span(box,1)<=h*.07&&intersection(box,[frontL,bottom,frontR,floor])>(frontR-frontL)*.84&&
       box[1]>=bottom-h*.035&&box[3]>=bottom-h*.008&&box[3]<=floor+h*.018;
-    return !back && !occupied && !liningReturn && !continuousAbove && !encompassesBench && !belowCushion && !floorAlias;
+    return !back && !occupied && !liningReturn && !continuousAbove && !encompassesBench && !belowCushion && !duplicatesFabric && !floorAlias;
   })) return;
 
-  const openings = !splitLining && lanes.filter(face => face.openingCell).length > 1 ? lanes : [bay];
-  if (splitLining || canReadHooks && (!inLane.length || inLane.length === hookParts.length && hookParts.length > 1)) {
-    const rows=splitLining ? hookParts.filter(item=>[...splitLining].some(face=>hookOnBacking(face.bbox,item))) : hookParts;
+  const openings = !splitLining && !recoveredSupport && lanes.filter(face => face.openingCell).length > 1 ? lanes : [bay];
+  if (recoveredSupport || splitLining || canReadHooks && (!inLane.length || inLane.length === hookParts.length && hookParts.length > 1)) {
+    const rows=recoveredSupport?.hooks??(splitLining ? hookParts.filter(item=>[...splitLining].some(face=>hookOnBacking(face.bbox,item))) : hookParts);
     const count = rows.reduce((sum, item) => sum + (item.count ?? 0), 0);
     const box = envelope(rows.map(part => relative(part.bbox, true)));
     const lo = Math.max(upper - h * .045, box[1] - h * .018);
@@ -400,16 +479,17 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
     if (count >= 4 && hi - lo >= 50) {
       const group: Accessory = { ...rows[0], parentId:block.id,count, pocketId: undefined,
         bbox: relative([lining[0] + 5, lo, lining[1] - 5, hi], false) };
-      const separate = layout.accessories.filter(item => !rows.includes(item));
-      const markerHalfHeight = Math.min(...rows.map(item => span(relative(item.bbox, true), 1))) * .29;
-      const measure = (half: number) => {
-        const sample: FastPerception = { ...layout, blocks: [{ ...block, faces: openings }], accessories: [...separate, group] };
+      const separate = layout.accessories.filter(item => !rows.includes(item)&&!recoveredSupport?.panels.has(item));
+      const support:Face={kind:'open',bbox:relative([lining[0],top,lining[1],seatTop],false)};
+      const markerHalfHeight = rows.length===1 ? undefined : Math.min(...rows.map(item => span(relative(item.bbox, true), 1))) * .29;
+      const measure = (half?: number) => {
+        const sample: FastPerception = { ...layout, blocks: [{ ...block, faces: [support] }], accessories: [...separate, group] };
         refinePhotographicHookRows(sample, size, { brief, notes, twoSidedOnly: true, markerHalfHeight: half });
         const rows = sample.accessories.filter(item => !separate.includes(item));
         return rows.length>=2&&rows.every(item=>item!==group)?rows:undefined;
       };
       let recovered=measure(markerHalfHeight);
-      if(!recovered&&rows.length===2&&markerHalfHeight>=11){
+      if(!recovered&&rows.length===2&&markerHalfHeight!==undefined&&markerHalfHeight>=11){
         // A broad labeled row can include a long shadow. Require the same
         // two-sided fitting centers at two smaller scan heights.
         const narrow=measure(markerHalfHeight*.75), shorter=measure(markerHalfHeight*.55);
@@ -420,10 +500,26 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
             Math.abs((row.bbox[axis]+row.bbox[axis+2]-other.bbox[axis]-other.bbox[axis+2])/2)<=8);
         }))recovered=narrow;
       }
+      if(!recovered){
+        // Broad markers can include shadows or several rows. Confirm the same
+        // fittings in two independent windows tied to the measured support.
+        const half=Math.max(8,Math.min(14,(hi-lo)*.055,(lining[1]-lining[0])*.066));
+        const measured=measure(half), narrow=measure(half*.81);
+        if(measured&&narrow&&measured.length===narrow.length&&measured.every((row,i)=>{
+          const other=narrow[i];
+          return row.count===other.count&&([0,1] as const).every(axis=>
+            Math.abs((row.bbox[axis]+row.bbox[axis+2]-other.bbox[axis]-other.bbox[axis+2])/2)<=8);
+        }))recovered=measured;
+      }
       verified = !!recovered;
       if (recovered) layout.accessories = [...separate, ...recovered];
     }
-    if (!verified && (splitLining || !inLane.length)) return;
+    if (!verified && recoveredSupport) {
+      if (canReadHooks || count >= 4) return;
+      const carried=new Set(recoveredSupport.hooks);
+      layout.accessories=layout.accessories.filter(item=>!recoveredSupport.panels.has(item)).map(item=>
+        carried.has(item)?{...item,parentId:block.id,pocketId:undefined}:item);
+    } else if (!verified && (splitLining || !inLane.length)) return;
   }
   if (pair.length === 1) {
     if (count > 1) pair[0].repeat = 'x';
@@ -489,4 +585,5 @@ export function registerSeatedCabinet(layout: FastPerception, size: Pixels,
         intersection(box, [frontL, bottom, frontR, floor]) >= (frontR - frontL) * .77);
     });
   }
+  return true;
 }

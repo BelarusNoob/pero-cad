@@ -251,7 +251,7 @@ describe('Подвесной корпус с карманом в двойной 
 
     const outsideNiche = structuredClone(layout);
     outsideNiche.accessories.at(-1)!.bbox=[250,223,340,271];
-    expect(()=>run(outsideNiche)).toThrow(/Крючки не удалось совместить с опорой/u);
+    expect(()=>run(outsideNiche)).toThrow(/Уточните опору крючков.*облицовке ниши.*отдельной доске.*соседней стене/u);
     const falseBacking = structuredClone(layout);
     falseBacking.accessories.push({id:'detached-error',parentId:body.id,kind:'panel',bbox:[230,226,460,312]});
     expect(()=>run(falseBacking)).toThrow(/выходит за заднюю плоскость корпуса/u);

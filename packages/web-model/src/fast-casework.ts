@@ -1423,7 +1423,7 @@ function makeWallParts(layout: FastPerception, bodies: Placed[], board: string, 
     if (!count) fail('Число крючков не определено по исходному виду или карточке.');
     if (!mount && (walls.has(addon.parentId) || !outsideCabinet(shape, body) ||
       body.visual.kind !== 'composition' && !/настенн\p{L}*\s+вешалк|отдельн\p{L}*\s+вешалк|крючк\p{L}*[^.!?\n]{0,32}на\s+стене\s+(?:слева|справа|рядом)/iu.test(brief)))
-      fail('Крючки не удалось совместить с опорой корпуса или отдельной стеновой вешалкой. Уточните их место на общем виде.');
+      fail('Уточните опору крючков на общем виде. Они крепятся к облицовке ниши, к отдельной доске или к соседней стене?');
     const target = mount?.wall ?? createWall(addon, mat, 'Планка вешалки').wall;
     const hookHeight = round(clamp(h * .8, Math.min(8, h), Math.min(65, h)));
     (target.hookRows ??= []).push({ count, x, y, width: w, height: hookHeight, materialId: metal,

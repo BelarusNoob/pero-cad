@@ -707,8 +707,12 @@ export async function runBrowserAcceptance(config, invite, report) {
         const completed=report.references.cases.filter(c=>c.status==='passed');
         const times=completed.map(c=>c.activeMs).sort((a,b)=>a-b);
         const quantile=q=>times[Math.ceil(q*times.length)-1];
+        const firstTurns=report.references.cases.map(c=>c.turns[0]);
         report.references.outcomes={
           total:suite.cases.length,verified:completed.length,firstRevision:completed.filter(c=>c.requestsToVerified===1).length,
+          publishedOnFirstMessage:firstTurns.filter(t=>t?.status==='ready'&&t.revisionId).length,
+          clarifiedOnFirstMessage:firstTurns.filter(t=>t?.status==='clarify').length,
+          noRevisionSeen:report.references.cases.filter(c=>!c.turns.some(t=>t.revisionId)).length,
           clarifications:report.references.cases.filter(c=>c.turns.some(t=>t.status==='clarify')).length,
           errors:report.references.cases.filter(c=>c.status!=='passed').length,
           medianMs:quantile(.5),p95Ms:quantile(.95),

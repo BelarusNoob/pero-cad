@@ -10,6 +10,7 @@ import type { PhotoDimensionPerception, PhotoQuad, PhotoScaleAnchor } from '../s
 import { proposePhotoEnvelope } from '../src/photo-dimension-scale.js';
 import { namedReferenceDimensions } from '../src/reference-measurements.js';
 import { normalizeStoredPhotoReview } from '../src/photo-review-calibration.js';
+import { readPhotoScaleReference, usedRequestedPhotoScale } from '../src/photo-reference-scale-review.js';
 
 const quad=(x:number,y:number,w:number,h:number):PhotoQuad=>[[x,y],[x+w,y],[x+w,y+h],[x,y+h]];
 const cabinet:Extract<PhotoDimensionPerception,{kind:'cabinet'}>={kind:'cabinet',subject:'Комод',sources:[{image:1,role:'appearance'}],
@@ -243,6 +244,103 @@ describe('estimates grounded in a user-sized reference',()=>{
       images:[],current:null,history:[],dimensionReview:{action:'revise',draft}},read);
     expect(read).not.toHaveBeenCalled();
     expect(review.kind==='clarify'&&field(review.dimensionReview!.groups,'height')).toMatchObject({valueMm:1400,source:'estimated'});
+  });
+  it('accepts a named scale only through the solved product dependency and the measured axis',()=>{
+    const text='Ваза на комоде — 32 см в высоту, это ориентир масштаба.';
+    const usable={...cabinet.anchors![0],span:{axis:'height',from:[140,120],to:[140,200],projection:'front-parallel',
+      source:'user',valueMm:320,quote:'32 см в высоту'}} satisfies PhotoScaleAnchor;
+    const photo={...cabinet,anchors:[usable]}, groups=solve(photo,text);
+    expect(usedRequestedPhotoScale(groups,photo,text)).toBe(true);
+    const unaffiliated={...usable,plane:'unknown',relation:undefined} satisfies PhotoScaleAnchor;
+    const unrelated={...usable,relation:'unrelated'} satisfies PhotoScaleAnchor;
+    const upperHalf={...usable,span:{...usable.span,to:[140,160] as [number,number]}};
+    const nominal={...usable,span:{...usable.span,source:'typical' as const}};
+    const differentAxis={...usable,span:{...usable.span,axis:'width' as const,from:[110,150] as [number,number],to:[170,150] as [number,number],
+      source:'typical' as const,valueMm:220,quote:undefined}};
+    for(const wrong of [unaffiliated,unrelated,upperHalf,nominal,differentAxis,{...usable,label:'Кувшин'}])
+      expect(usedRequestedPhotoScale(groups,{...photo,anchors:[wrong]},text)).toBe(false);
+    const unused=structuredClone(groups);
+    delete field(unused,'height')!.scale;
+    expect(usedRequestedPhotoScale(unused,photo,text)).toBe(false);
+    const staleLink=structuredClone(groups);
+    field(staleLink,'height')!.valueMm+=100;
+    expect(usedRequestedPhotoScale(staleLink,photo,text)).toBe(false);
+  });
+  it('requests one observation when a previously named reference has an unrelated or incomplete placement',async()=>{
+    const sources={...emptyDimensionSources(),sizes};
+    const stale={...cabinet.anchors![0],plane:'unknown',relation:undefined,span:{axis:'width',from:[110,150],to:[140,150],
+      projection:'front-parallel',source:'typical',valueMm:220}} satisfies PhotoScaleAnchor;
+    const original={...cabinet,anchors:[stale]};
+    const draft=prepareCaseworkDimensions(textCaseworkLayout('Комод с ящиком')!,'Комод с ящиком',sources,original);
+    const text='Ваза на комоде — 32 см в высоту, это ориентир масштаба.';
+    const input={text,current:null,history:[],images:[{source:'project' as const,mimeType:'image/png',data:'stored-image'}],
+      dimensionReview:{action:'revise' as const,draft}};
+    const read=vi.fn().mockResolvedValue({sources,observation:cabinet});
+    const revision=await answerDimensionReview(input,read);
+    expect(read).toHaveBeenCalledOnce();
+    expect(revision.kind==='clarify'&&field(revision.dimensionReview!.groups,'width')?.valueMm).toBe(1200);
+    expect(revision.text).toContain('Пересчитал');
+
+    const noEvidence=vi.fn().mockResolvedValue({sources,observation:original});
+    const unresolved=await answerDimensionReview(input,noEvidence);
+    expect(noEvidence).toHaveBeenCalledOnce();
+    expect(unresolved.text).toContain('Масштаб по указанному ориентиру пока не подтверждён');
+    expect(unresolved.kind==='clarify'&&unresolved.dimensionReview?.groups).toEqual(draft.groups);
+  });
+  it.each(['sent','native','unconfirmed-native'] as const)(
+    'registers a crop in the source frame without inheriting a guessed placement (%s)',async mode=>{
+    const [size]=sizes;
+    const rgb=Buffer.alloc(size.width*size.height*3,65);
+    if(mode!=='unconfirmed-native')for(let y=120;y<=200;y++)for(let x=110;x<=170;x++){
+      rgb.set([192,175,158],3*(y*size.width+x));
+    }
+    const image=await sharp(rgb,{raw:{...size,channels:3}}).png().toBuffer();
+    const prior={...cabinet,anchors:[{...cabinet.anchors![0],plane:'unknown' as const,relation:undefined}]};
+    const text='Ваза на комоде — 32 см в высоту, это ориентир масштаба.';
+    const input={text,history:[],current:null,images:[{mimeType:'image/png' as const,data:image.toString('base64')}]};
+    const call=vi.fn(async request=>{
+      const parts=request.messages[1].content;
+      const crop=Buffer.from(parts[1].image_url.url.split(',')[1],'base64');
+      const {width,height}=await sharp(crop).metadata();
+      const bounds=/Данный фрагмент исходного фото: (\[[^\]]+\])/u.exec(parts[0].text)?.[1];
+      expect(bounds).toBeTruthy();
+      const [left,top,right,bottom]=JSON.parse(bounds!);
+      expect(left).toBeGreaterThan(0);expect(right-left).toBeLessThan(size.width);
+      const project=([x,y]:number[])=>mode==='sent'?
+        [Math.round((x-left)*width/(right-left)),Math.round((y-top)*height/(bottom-top))]:[x-left,y-top];
+      return {role:'assistant',content:JSON.stringify({anchors:[{
+        id:'new-vase',label:'Ваза',kind:'other',image:1,plane:'parallel-offset',relation:'on-product',basis:'Опора на столешницу видна в кадре.',
+        quad:quad(110,120,60,80).map(project),span:{axis:'height',from:project([140,120]),to:project([140,200]),
+          projection:'front-parallel',source:'user',valueMm:320,quote:'32 см в высоту'},
+      }]})};
+    });
+    const anchors=await readPhotoScaleReference(input,prior,size,{session:'anchor-crop',deadline:Infinity,call});
+    expect(call).toHaveBeenCalledOnce();
+    if(mode==='unconfirmed-native'){
+      expect(anchors).toEqual([]);
+      return;
+    }
+    expect(anchors).toHaveLength(1);
+    expect(anchors[0]).toMatchObject({id:'vase',image:1,plane:'parallel-offset',relation:'on-product'});
+    const span=anchors[0].span!;
+    expect(Math.abs(span.from[1]-120)).toBeLessThanOrEqual(1);
+    expect(Math.abs(span.to[1]-200)).toBeLessThanOrEqual(1);
+    const measured={...prior,anchors};
+    expect(usedRequestedPhotoScale(solve(measured,text),measured,text)).toBe(true);
+    });
+  it('retains truly small signed furniture and allows a small scale result on a measured reference',async()=>{
+    const sources={...emptyDimensionSources(),sizes},read=vi.fn();
+    const small=prepareCaseworkDimensions(textCaseworkLayout('Комод с ящиком')!,
+      'Поставь комод 320 × 360 × 240 мм.',sources,cabinet);
+    const request={text:'Ваза на комоде — 6 см в высоту, это ориентир масштаба.',current:null,history:[],images:[]};
+    const fixed=await answerDimensionReview({...request,dimensionReview:{action:'revise',draft:small}},read);
+    expect(fixed.kind==='clarify'&&fixed.dimensionReview?.groups[0].dimensions.map(row=>[row.valueMm,row.source]))
+      .toEqual([[320,'user'],[360,'user'],[240,'user']]);
+    expect(fixed.text).toContain('сохранены по заданию');
+    const measured=prepareCaseworkDimensions(textCaseworkLayout('Комод с ящиком')!,'Комод с ящиком',sources,cabinet);
+    const estimate=await answerDimensionReview({...request,dimensionReview:{action:'revise',draft:measured}},read);
+    expect(estimate.kind==='clarify'&&field(estimate.dimensionReview!.groups,'width')).toMatchObject({source:'estimated',valueMm:225});
+    expect(read).not.toHaveBeenCalled();
   });
   it('reads the original photo once when a new physical reference was not previously marked',async()=>{
     const sources={...emptyDimensionSources(),sizes};

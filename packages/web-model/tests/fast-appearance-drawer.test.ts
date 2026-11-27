@@ -2,6 +2,7 @@ import sharp from 'sharp';
 import { expect, it } from 'vitest';
 import { drawerTopSketchNote } from '../src/construction-evidence.js';
 import { refineFacadeLayout } from '../src/fast-appearance.js';
+import { refinePhotoDrawerGaps } from '../src/fast-appearance-drawer.js';
 import { compileFastCasework } from '../src/fast-casework.js';
 import type { FastPerception } from '../src/fast-perception.js';
 import { compileScene } from '../src/scene.js';
@@ -53,6 +54,24 @@ it('согласует верхнюю выборку до построения �
   expect(scene.panels.filter(part => part.role === 'drawer-front').map(part => part.milling?.[0]?.boundary))
     .toEqual(Array(4).fill('edge-open'));
   expect(input.blocks[0].faces.every(face => !face.pull)).toBe(true);
+});
+
+it('повторно читает плечо захвата у зарегистрированного шва, когда исходный край первого фасада смещён',async()=>{
+  for(const kind of ['shadow','thin'] as const){
+    const frame=layout().blocks[0];
+    frame.faces[0].bbox=normalized([104,77,409,132]);
+    const source=await photograph(kind);
+    const image={data:await sharp(source).toColourspace('srgb').raw().toBuffer(),width,height};
+    refinePhotoDrawerGaps(frame,image,brief,[]);
+    expect(frame.faces.every(face=>!face.pull)).toBe(true);
+    frame.frontCorners={round:true,kind:'front-to-side',photoProfile:{image:1,widthPx:width,columns:[77,104,409,435]}};
+    frame.drawerPhotoDatums={widthPx:358,aboveBottomPx:rows.slice(0,-1).map(y=>418-y),
+      elevation:{topPx:51,bottomPx:418,imageHeightPx:height}};
+    refinePhotoDrawerGaps(frame,image,brief+' Ящики открываются нажатием.',[]);
+    expect(frame.faces.every(face=>!face.pull)).toBe(true);
+    refinePhotoDrawerGaps(frame,image,brief,[]);
+    expect(frame.faces.filter(face=>face.pull?.openEdge==='top')).toHaveLength(kind==='shadow'?4:0);
+  }
 });
 
 it.each(['thin', 'single'] as const)('оставляет узкие или неоднородные швы обычными зазорами: %s', async kind => {

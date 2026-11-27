@@ -108,7 +108,7 @@ async function turn(page,config,id,action,entry,expected) {
   const callStart=action.retry?Date.parse(response.headers().date??'')-1000:0;
   const calls=receipt.calls.filter(c=>!callStart||Date.parse(c.startedAt)>=callStart);
   Object.assign(metric,{status:live.status,stages:live.stages,calls:calls.map(c=>({providerId:c.providerId,model:c.modelId,
-    status:c.status,stage:c.stage,operation:c.operation,validation:c.validation,durationMs:c.durationMs,usage:c.usage,
+    status:c.status,stage:c.stage,operation:c.operation,validation:c.validation,errorCode:c.errorCode,durationMs:c.durationMs,usage:c.usage,
     ...safeReceiptDiagnostics(c)})),reply:reply?.text,error:project.error});
   if(reply?.dimensionReview?.state==='pending'){
     const {id,version,groups}=reply.dimensionReview;

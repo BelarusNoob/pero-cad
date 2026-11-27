@@ -550,5 +550,9 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
     preservePhotoFaceFinishes(layout,p,brief,notes);
     refineNicheLining(layout,p,brief,notes);
   }
-  return refineSlatAppearance(photograph ? applyRasterCornerProfiles(layout,p) : layout,p,views,notes);
+  const profiled=photograph?applyRasterCornerProfiles(layout,p):layout;
+  if(photograph)for(const block of profiled.blocks){
+    if(block.drawerPhotoDatums?.elevation)refinePhotoDrawerGaps(block,p,brief,notes);
+  }
+  return refineSlatAppearance(profiled,p,views,notes);
 }

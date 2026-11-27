@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { observedRepeat } from './fast-casework-repeat.js';
 import sharp from 'sharp';
 import type { ModelCall, ProviderMessage } from './go.js';
 import { parseProviderJson } from './provider-json.js';
@@ -390,9 +391,10 @@ function sanitizeConstruction(raw: unknown, imageSizes: readonly FastImageSize[]
         const face = record(field);
         const stamped=record(face?.pull);
         const surface=observedSurface.safeParse(face?.surface);
+        const count=ordinal(face?.count);
         return face ? { ...pick(face,['kind','bbox','count','repeat','basis',...(!appearanceOnly?['finish']:[])]), bbox:bbox(face.bbox),
           ...(surface.success&&{surface:surface.data}),
-          basis:caption(face.basis),count:ordinal(face.count),repeat:face.repeat==='horizontal'?'x':face.repeat==='vertical'?'y':face.repeat,
+          basis:caption(face.basis),count,repeat:observedRepeat(face.repeat,count),
           pull: observation(evidence.pull, stamped&&{...stamped,bbox:bbox(stamped.bbox)}) } : field;
       }) : block.faces };
   });

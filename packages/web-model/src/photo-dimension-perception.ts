@@ -21,6 +21,7 @@ import { applyConstructionInstructions, applyObservedBodyCorners, applyObservedD
 import { constructionDetailContent, constructionPhotoDetails, localizedConstructionDetails, markConstructionReview, type ConstructionPhotoDetail } from './construction-photos.js';
 import { applyConstructionReview, planConstructionReview, retainObservedConstruction } from './construction-review.js';
 import { proposePhotoEnvelope } from './photo-dimension-scale.js';
+import { observedRepeat } from './fast-casework-repeat.js';
 import { referencesFitInline } from './reference-budget.js';
 import { verifyPhotographedDrawerBank } from './fast-appearance-corners.js';
 
@@ -471,7 +472,7 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
     const faces = rawFaces.flatMap(item => {
       const control = record(item.pull), image = overview.image;
       const count = numberValue(item.count);
-      const repeat = accepted(cabinetFace.shape.repeat, item.repeat === 'horizontal' ? 'x' : item.repeat === 'vertical' ? 'y' : item.repeat);
+      const repeat = accepted(cabinetFace.shape.repeat, observedRepeat(item.repeat,numberValue(item.count)));
       const face = accepted(cabinetFace, { kind: item.kind, bbox: boxAt(item.bbox, image, spaceOf(item), true), count, repeat,
         finish: accepted(caseworkObservationText, item.finish), basis: accepted(caseworkObservationText, item.basis),
         pull: accepted(pull, { kind: control.kind, bbox: boxAt(control.bbox, image, spaceOf(item)),
@@ -496,7 +497,8 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
       accessoryIds.add(accessory.id);
       return [accessory];
     });
-    const rawCorners = record(body.frontCorners), rawMounting = record(body.mounting);
+    const cornerList = list(body.frontCorners);
+    const rawCorners = record(cornerList.length === 1 ? cornerList[0] : body.frontCorners), rawMounting = record(body.mounting);
     const sideNames = (Array.isArray(rawCorners.sides) ? rawCorners.sides : [rawCorners.sides]).flatMap(value => {
       if (typeof value !== 'string') return [];
       const side = value.trim().toLowerCase();

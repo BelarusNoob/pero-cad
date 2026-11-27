@@ -8,11 +8,12 @@ export type ScaleCrop = {
   size: FastImageSize;
   sourceImage: number;
   boundsPx: [number, number, number, number];
-  restore(anchor: PhotoScaleAnchor): PhotoScaleAnchor;
+  restore(anchor: PhotoScaleAnchor, canvas?: 'sent' | 'native'): PhotoScaleAnchor;
 };
 
 /** Zoom into a reference already localized by vision and keep its original pixel frame. */
-export async function cropPhotoScale(input: WebTurnInput, anchor: PhotoScaleAnchor, pixels: FastImageSize): Promise<ScaleCrop | undefined> {
+export async function cropPhotoScale(input: WebTurnInput, anchor: PhotoScaleAnchor, pixels: FastImageSize,
+  options: { keepPlacement?: boolean } = {}): Promise<ScaleCrop | undefined> {
   const image = input.images[anchor.image - 1];
   const points = anchor.quad ?? (anchor.span && [anchor.span.from, anchor.span.to]);
   if (!image || !points) return;
@@ -30,13 +31,14 @@ export async function cropPhotoScale(input: WebTurnInput, anchor: PhotoScaleAnch
     const scale = Math.min(4, 1100 / Math.max(width, height));
     const { data, info } = await sharp(original.data).extract({ left, top, width, height })
       .resize(Math.round(width * scale), Math.round(height * scale), { fit: 'fill' }).png().toBuffer({ resolveWithObject: true });
-    const point = ([x, y]: [number, number]): [number, number] =>
-      [left + Math.round(x * width / info.width), top + Math.round(y * height / info.height)];
+    const point = ([x, y]: [number, number], canvas: 'sent' | 'native'): [number, number] => canvas === 'native' ?
+      [left + x, top + y] : [left + Math.round(x * width / info.width), top + Math.round(y * height / info.height)];
     return { image: { mimeType: 'image/png', data: data.toString('base64'), sourceImageNumber: image.sourceImageNumber },
       size: { width: info.width, height: info.height }, sourceImage: anchor.image, boundsPx: [left, top, left + width, top + height],
-      restore: observation => ({ ...observation, image: anchor.image, relation: anchor.relation ?? observation.relation, plane: anchor.plane,
-        quad: observation.quad?.map(point) as PhotoScaleAnchor['quad'],
-        span: observation.span && { ...observation.span, from: point(observation.span.from), to: point(observation.span.to) } }),
+      restore: (observation, canvas = 'sent') => ({ ...observation, image: anchor.image,
+        ...(options.keepPlacement !== false && { relation: anchor.relation ?? observation.relation, plane: anchor.plane }),
+        quad: observation.quad?.map(value => point(value, canvas)) as PhotoScaleAnchor['quad'],
+        span: observation.span && { ...observation.span, from: point(observation.span.from, canvas), to: point(observation.span.to, canvas) } }),
     };
   } catch { return undefined; }
 }

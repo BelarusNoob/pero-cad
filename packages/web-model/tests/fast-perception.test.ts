@@ -30,6 +30,15 @@ type Content = { type: string; text?: string; image_url?: { url: string } }[];
 const userParts = (request: ModelCall) => (request.messages[1] as { content: Content }).content;
 
 describe('единая быстрая разметка для детерминированного CAD', () => {
+  it('принимает пустое направление одиночной детали и сохраняет счёт и ось подлинного ряда',()=>{
+    const one={kind:'fixed',bbox:[110,120,385,850],count:1,repeat:null};
+    const repeated={kind:'door',bbox:[420,110,785,880],count:3,repeat:'по горизонтали'};
+    const data={...annotation,blocks:[{...annotation.blocks[0],faces:[one,repeated]}],accessories:[]};
+    const read=(raw:unknown)=>readFastPerception(input,jsonMessage(raw),'json',imageSizes).blocks[0].faces;
+    expect(read(data)).toMatchObject([{kind:'fixed',count:1,repeat:undefined},{kind:'door',count:3,repeat:'x'}]);
+    const multi={...repeated,repeat:'rectangular grid'};
+    expect(()=>read({...data,blocks:[{...data.blocks[0],faces:[one,multi]}]})).toThrow();
+  });
   it('делает ровно один вызов с оригиналами в их порядке, OCR и быстрым режимом', async () => {
     const call = vi.fn(async () => toolMessage(annotation));
     const session = 'perception', deadline = Date.now() + 100_000;

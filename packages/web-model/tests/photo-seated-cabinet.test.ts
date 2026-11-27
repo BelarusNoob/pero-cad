@@ -267,6 +267,88 @@ describe('Наблюдаемая передняя плоскость шкафа 
     }
   });
 
+  it.each(['фасады', 'панели и вспомогательный проём'] as const)('восстанавливает опору из фото при неполной разметке (%s)', async shape => {
+    const input = labels(), [body] = input.blocks;
+    body.faces = body.faces.filter(face => face.kind === 'door' || face.kind === 'drawer');
+    const bands = [box(400, 44, 538, 315), box(400, 315, 538, 431)];
+    if (shape === 'фасады') body.faces.push(...bands.map(bbox => ({kind:'fixed' as const,bbox})));
+    else {
+      body.faces.push({kind:'open',bbox:box(402,501,536,619)});
+      input.accessories.push({kind:'panel',id:'rough-upper',parentId:body.id,bbox:bands[0]},
+        {kind:'panel',id:'rough-lower',parentId:body.id,bbox:bands[1]});
+    }
+    const attached = shape === 'фасады' ? body.id : 'rough-upper';
+    const upper = input.accessories.find(item => item.kind === 'hooks')!;
+    Object.assign(upper, {id:'first-two',parentId:attached,count:2,bbox:box(412,167,466,198)});
+    input.accessories.push({kind:'hooks',id:'a-third-single',parentId:attached,count:1,bbox:box(485,167,506,207)},
+      {kind:'hooks',id:'second-row',parentId:attached,count:2,bbox:box(432,250,485,283)},
+      {kind:'light',id:'header-light',parentId:body.id,pocketId:'upper-pocket',bbox:box(400,433,534,447)},
+      {kind:'shelf',id:'sill',parentId:body.id,pocketId:'upper-pocket',bbox:box(400,489,534,497)});
+    body.pockets = [{id:'upper-pocket',shape:'uncertain',opening:box(401,432,534,490)},
+      {id:'lower-bay-marker',shape:'uncertain',opening:box(401,497,534,580)}];
+    const brief = 'Шкаф 1830 × 2400 × 510 мм. Открытая часть — шпон дуба. Ящики — 1 шт BOYARD СТАРТ. LED 3000 К.';
+    const original = structuredClone(input);
+    const photo = await drawing(false,true,true,false,'lining');
+    const registered = await refineFacadeLayout(input,photo,[],[],brief);
+    expect(input).toEqual(original);
+    expect(registered.blocks[0].faces.map(face=>face.kind)).toEqual(['door','door','open','drawer']);
+    expect(registered.accessories.filter(part=>part.kind==='hooks').sort((a,b)=>a.bbox[1]-b.bbox[1])
+      .map(part=>[part.count,part.parentId])).toEqual([[3,body.id],[2,body.id]]);
+    expect(registered.accessories.some(part=>part.id.startsWith('rough-'))).toBe(false);
+    const scene=compileScene(compileFastCasework({layout:registered,brief}).spec);
+    const hooks=scene.solids!.filter(part=>part.name.startsWith('Крючок '));
+    const visibleBack=scene.panels.filter(part=>part.name==='Передняя стенка кармана');
+    expect(hooks).toHaveLength(5);
+    expect(hooks.every(hook=>visibleBack.some(panel=>hook.moduleId===body.id&&Math.abs(hook.max[2]-panel.min[2])<.01&&
+      hook.min[0]>=panel.min[0]&&hook.max[0]<=panel.max[0]&&hook.min[1]>=panel.min[1]&&hook.max[1]<=panel.max[1]))).toBe(true);
+
+    const explicit=await refineFacadeLayout(input,photo,[],[],brief+' Здесь отдельная глухая панель.');
+    expect(explicit.blocks[0].photoFrontAspect).toBeUndefined();
+    const interrupted=await refineFacadeLayout(input,await drawing(false,true,true,false,'lining',true),[],[],brief);
+    expect(interrupted.blocks[0].photoFrontAspect).toBeUndefined();
+    const noFittings=await refineFacadeLayout(input,await drawing(false,false,true,false,'lining'),[],[],brief);
+    expect(noFittings.blocks[0].photoFrontAspect).toBeUndefined();
+  });
+
+  it('крепит отдельный ряд к явно заданной доске перед спинкой и защищает проём кармана', async () => {
+    const input=labels(), [block]=input.blocks;
+    block.faces[2].bbox=box(401,46,537,429);
+    block.faces.splice(3,2,{kind:'open',bbox:box(401,429,537,504)},
+      {kind:'fixed',bbox:box(401,504,537,583),basis:'Панель под проёмом'},{kind:'open',bbox:box(401,569,549,625)});
+    input.accessories.push({id:'backing',parentId:block.id,kind:'panel',bbox:box(400,47,535,429),basis:'Задняя облицовка'},
+      {id:'header',parentId:block.id,kind:'light',bbox:box(400,430,534,440)},
+      {id:'sill',parentId:block.id,kind:'shelf',bbox:box(400,490,534,499)});
+    const brief='Шкаф 1830 × 2400 × 510 мм. Открытая часть — шпон дуба. LED 3000 К. Два крючка.';
+    const layout=await refineFacadeLayout(input,await drawing(false,false,true,false,'lining'),[],[],brief);
+    expect(layout.blocks[0].photoFrontAspect).toBeDefined();
+    layout.blocks[0].dimensions={widthMm:1830,heightMm:2400,depthMm:510};
+    const mount={id:'separate-rail',kind:'panel' as const,parentId:block.id,bbox:box(409,151,507,220),
+      thicknessMm:12,projection:'projecting' as const,basis:'Отдельная монтажная доска'};
+    layout.accessories.push(mount);
+    layout.accessories.find(item=>item.id==='hooks')!.parentId=mount.id;
+    const scene=compileScene(compileFastCasework({layout,brief}).spec);
+    const board=scene.panels.find(part=>part.name==='Монтажная доска для крючков')!;
+    const backing=scene.panels.find(part=>part.name==='Передняя стенка кармана'&&part.min[1]<=board.min[1]&&part.max[1]>=board.max[1])!;
+    expect(board.max[2]-board.min[2]).toBe(12);
+    expect(board.max[2]).toBeCloseTo(backing.min[2],3);
+    const hooks=scene.solids!.filter(part=>part.name.startsWith('Крючок '));
+    expect(hooks).toHaveLength(2);
+    expect(hooks.every(part=>part.moduleId===block.id&&Math.abs(part.max[2]-board.min[2])<.01)).toBe(true);
+    mount.bbox=box(409,151,507,470);
+    expect(()=>compileFastCasework({layout,brief})).toThrow('отдельная доска с крючками относительно кармана');
+  });
+
+  it('не превращает повторно размеченную ткань в фасад поверх сиденья',async()=>{
+    const input=labels();
+    const duplicate={kind:'fixed' as const,bbox:box(400,581,550,620),basis:'Полоса перед сиденьем'};
+    input.blocks[0].faces.push(duplicate);
+    const visible=await refineFacadeLayout(input,await drawing(),[],[]);
+    expect(visible.blocks[0].photoFrontAspect).toBeDefined();
+    expect(visible.blocks[0].faces.some(face=>face.basis===duplicate.basis)).toBe(false);
+    const obscure=await refineFacadeLayout(input,await drawing(false,false,false),[],[]);
+    expect(obscure.blocks[0].faces.some(face=>face.basis===duplicate.basis)).toBe(true);
+  });
+
   it('восстанавливает две физические створки и крепёж, отнесённый моделью к далёкому косяку', async () => {
     const original = labels();
     original.blocks[0].faces[0].count = 2;

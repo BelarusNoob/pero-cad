@@ -1,6 +1,7 @@
 import sharp from 'sharp';
 import { expect, it } from 'vitest';
 import { refineConstructionDetails, refineFacadeLayout } from '../src/fast-appearance.js';
+import { refineOrphanPhotoPockets } from '../src/fast-appearance-pocket.js';
 import { compileFastCasework } from '../src/fast-casework.js';
 import type { FastPerception } from '../src/fast-perception.js';
 import { compileScene } from '../src/scene.js';
@@ -82,6 +83,26 @@ it('сохраняет повторно измеренный проём и ег�
   const other = structuredClone(candidate);
   other.blocks[0].pockets![0].opening = normalized([308, 145, 447, 219]);
   expect(await refineConstructionDetails(other, image, { preservePocket: prior })).toEqual(other);
+});
+
+it('привязывает грубую метку к откосу в измеренном отсеке, сохраняя видимую или заданную отдельную полку',async()=>{
+  const input=observation(), [body]=input.blocks, [shelf,light]=input.accessories;
+  body.photoFrontAspect=.72;
+  body.pockets=[{id:'older-pocket',shape:'inset',evidence:'visual',opening:normalized([308,349,447,402])}];
+  Object.assign(shelf,{bbox:normalized([308,377,447,386]),projection:'inset',pocketId:undefined});
+  light.pocketId=undefined;
+  const brief='Шкаф с открытой нишей. LED 3000 К.';
+  const normal=structuredClone(input);
+  const toPixels=async(kind:'rim'|'joint')=>({data:await sharp(await photograph(kind)).raw().toBuffer(),width,height});
+  const read=refineOrphanPhotoPockets(normal,await toPixels('rim'),true,brief);
+  expect([...read.verified]).toEqual(['older-pocket']);
+  expect(Math.abs(normal.blocks[0].pockets![0].opening[3]*height/1000-424)).toBeLessThan(2);
+  expect(normal.accessories.find(part=>part.id===shelf.id)).toMatchObject({projection:'flush',pocketId:'older-pocket'});
+  for(const [frame,description] of [['joint',brief],['rim',brief+' Нужна отдельная полка внутри ниши.']] as const){
+    const preserved=structuredClone(input);
+    refineOrphanPhotoPockets(preserved,await toPixels(frame),true,description);
+    expect(preserved.accessories.find(part=>part.id===shelf.id)).toMatchObject({bbox:shelf.bbox});
+  }
 });
 
 it.each(['light-only', 'obscured'] as const)('оставляет размеры проёма неизвестными без протяжённого нижнего откоса: %s', async kind => {
