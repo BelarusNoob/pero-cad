@@ -84,9 +84,9 @@ describe('Квитанция фактического запроса модел�
 
   it.each([['json',true],['json',false],['sse',true],['sse',false]] as const)(
     'останавливает интервал транспорта до проверки результата (%s, %s)',async(format,valid)=>{
-      let elapsed=0;
+      let elapsed=0, wallDrift=0;
       const epoch=Date.parse('2026-11-27T12:00:00Z');
-      const wall=vi.spyOn(Date,'now').mockImplementation(()=>epoch+elapsed);
+      const wall=vi.spyOn(Date,'now').mockImplementation(()=>epoch+elapsed+wallDrift);
       const monotonic=vi.spyOn(performance,'now').mockImplementation(()=>elapsed);
       try {
         const receipts:ProviderCallReceipt[]=[];
@@ -105,7 +105,7 @@ describe('Квитанция фактического запроса модел�
           const body=new ReadableStream<Uint8Array>({
             pull(controller){
               if(written)return;
-              written=true;elapsed+=135;
+              written=true;elapsed+=135;wallDrift+=format==='json'?4:-4;
               controller.enqueue(new TextEncoder().encode(format==='sse'?`data: ${data}\n\ndata: [DONE]\n\n`:data));
               if(format==='json')controller.close();
             },
@@ -125,6 +125,30 @@ describe('Квитанция фактического запроса модел�
         expect(elapsed).toBe(10_315+(format==='sse'?1_900:0));
       } finally { monotonic.mockRestore();wall.mockRestore(); }
     });
+
+  it.each([-4,4])('сохраняет интервал длинного потока при сдвиге UTC на %s мс', async wallDrift=>{
+    const registered='2026-11-27T08:57:42.219Z', epoch=Date.parse(registered);
+    let elapsed=0, clockOffset=0;
+    const wall=vi.spyOn(Date,'now').mockImplementation(()=>epoch+elapsed+clockOffset);
+    const monotonic=vi.spyOn(performance,'now').mockImplementation(()=>8192.5+elapsed);
+    try {
+      const call={...request(),stage:'reference' as const,deadline:Infinity,tools:[],forceTool:undefined,jsonObject:true,
+        outputValidator:{operation:'furniture_observe_measured_kitchen',validate:()=>{
+          expect(Date.now()-epoch).toBe(123_004+wallDrift);
+          return true;
+        }}};
+      vi.stubGlobal('fetch',async()=>{
+        elapsed=123_004;clockOffset=wallDrift;
+        return sse([{model:'glm-5.3-flash',choices:[{delta:{content:'{}'},finish_reason:'stop'}]},
+          {choices:[],usage:{prompt_tokens:1500,completion_tokens:12_345}}]);
+      });
+      const {receipts,result}=trace(()=>callModel(call));
+      await result;
+      expect(receipts[1]).toMatchObject({status:'completed',operation:'furniture_observe_measured_kitchen',reasoningEffort:'max',
+        startedAt:registered,finishedAt:'2026-11-27T08:59:45.223Z',durationMs:123_004});
+      expect(Date.parse(receipts[1].finishedAt!)-Date.parse(receipts[1].startedAt)).toBe(receipts[1].durationMs);
+    }finally{monotonic.mockRestore();wall.mockRestore();}
+  });
 
   it('пишет валидированную операцию reference только после семантического разбора plain JSON', async () => {
     const base = request();

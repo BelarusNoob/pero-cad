@@ -126,9 +126,10 @@ export async function beginProviderReceipt(providerId: ProviderId, modelId: stri
   const writer: ReceiptWriter = localWriter;
   if (!/^[a-zA-Z0-9][a-zA-Z0-9_.:/-]{0,159}$/u.test(modelId))
     throw modelError('MODEL_UNAVAILABLE', 'Идентификатор модели для проверки вызова недопустим.');
-  const start = Date.now();
+  const registeredAt = Date.now();
+  const registeredTick = performance.now();
   const receipt: ProviderCallReceipt = {
-    id: randomUUID(), providerId, modelId, startedAt: new Date(start).toISOString(), status: 'running',
+    id: randomUUID(), providerId, modelId, startedAt: new Date(registeredAt).toISOString(), status: 'running',
     ...(stage && stages.has(stage) ? { stage } : {}),
     ...(providerId === 'opencode-go' && reasoningEffort && { reasoningEffort }),
   };
@@ -144,8 +145,10 @@ export async function beginProviderReceipt(providerId: ProviderId, modelId: stri
   let interval: Pick<ProviderCallReceipt, 'finishedAt' | 'durationMs'> | undefined;
   function transportEnded() {
     if (interval) return;
-    const durationMs = counter(Math.round(performance.now() - requestStarted));
-    interval = { finishedAt: new Date(Math.max(start, Date.now())).toISOString(),
+    const endTick = performance.now();
+    // Project the end on the original UTC anchor. The duration starts after the running receipt write.
+    const durationMs = counter(Math.round(endTick - requestStarted));
+    interval = { finishedAt: new Date(registeredAt + Math.round(endTick - registeredTick)).toISOString(),
       ...(durationMs !== undefined && { durationMs }) };
   }
   function finish(values?: ProviderUsage) {
