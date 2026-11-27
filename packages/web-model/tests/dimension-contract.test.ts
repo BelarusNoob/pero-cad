@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { explicitEnvelope } from '../src/dimensions.js';
+import { explicitEnvelope, statedCaseworkDepthDatum } from '../src/dimensions.js';
 import { planWebTurn, webSpecSchema } from '../src/index.js';
 
 it('оставляет подписанный размер корпуса с закрытыми фасадами точным и отличает размер фасада',()=>{
@@ -7,6 +7,13 @@ it('оставляет подписанный размер корпуса с з�
     .toEqual({width:425,height:695,depth:520});
   expect(explicitEnvelope('Глубина корпуса с навешенным фасадом 520 мм.')).toEqual({depth:520});
   expect(explicitEnvelope('Фасады корпуса. Размеры фасада 425 × 695 × 16 мм.')).toEqual({});
+});
+
+it('не переносит уточнение другой оси или упоминание ручек на глубину',()=>{
+  expect(statedCaseworkDepthDatum('Шкаф с ручками 800 × 950 × 550 мм.')).toBeUndefined();
+  expect(statedCaseworkDepthDatum('Глубина 550 мм и ширина изделия 800 мм, включая выступающую фурнитуру.')).toBeUndefined();
+  expect(statedCaseworkDepthDatum('Высота шкафа 950 мм. Вылет ручек 22 мм.')).toBeUndefined();
+  expect(statedCaseworkDepthDatum('Глубина корпуса 550 мм. Учитывайте фурнитуру при закупке.')).toBe('closed-panels');
 });
 
 afterEach(() => {

@@ -18,6 +18,7 @@ vi.mock('../src/fast-sources.js', async importOriginal => ({
 }));
 vi.mock('../src/planner.js', () => ({ planWebTurn: legacy }));
 import { designWebFurniture } from '../src/design-web-furniture.js';
+import { reviewedCaseworkInput } from '../src/dimension-casework.js';
 import { userBrief } from '../src/reference-context.js';
 import { compileScene } from '../src/scene.js';
 import * as facadeRefinement from '../src/fast-appearance.js';
@@ -51,6 +52,73 @@ beforeEach(() => {
 });
 
 describe('Рабочий вход конструктора', () => {
+  it.each([
+    ['Габариты изделия 800 × 950 × 550 мм, включая фурнитуру.', 'including-hardware'],
+    ['Ширина шкафа 800 мм. Высота 950 мм. Глубина 55 см по выступающей фурнитуре.', 'including-hardware'],
+    ['Глубина с ручками 550 мм. Высота 950 мм. Ширина 800 мм.', 'including-hardware'],
+    ['Габариты корпуса 800 × 950 × 550 мм, без учёта вылета ручек.', 'closed-panels'],
+    ['Глубина закрытого корпуса 550 мм. Ширина 800 мм. Высота 950 мм.', 'closed-panels'],
+    ['Габариты корпуса 800 × 950 × 550 мм, исключая ручки.', 'closed-panels'],
+  ] as const)('переносит явно указанную глубину из рабочей карточки в физический габарит: %s', async (size, datum) => {
+    const [photo]=await images();
+    collect.mockResolvedValue({notes:[],views:[],hints:[],roles:['appearance'],sizes:[{width:120,height:120}]});
+    call.mockResolvedValue(validated({kind:'cabinet',subject:'Шкаф',sources:[{image:1,role:'appearance'}],
+      overview:{image:1,quad:[[10,10],[110,10],[110,110],[10,110]],framing:'full',pose:'front'},
+      cabinet:{mounting:{support:'floor'},faces:[
+        {kind:'door',bbox:[10,10,60,110],pull:{kind:'bar',form:'projecting',bbox:[52,55,56,91]}},
+        {kind:'door',bbox:[60,10,110,110],pull:{kind:'bar',form:'projecting',bbox:[64,55,68,91]}},
+      ]}}));
+    const brief='Собери шкаф по фото. '+size;
+    const pending=await designWebFurniture({...turn(brief,[photo]),dimensionReview:{action:'prepare'}});
+    if(pending.kind!=='clarify'||!pending.dimensionReview)throw Error(pending.text);
+    const draft=JSON.parse(JSON.stringify(pending.dimensionReview)) as NonNullable<typeof pending.dimensionReview>;
+    expect(draft.snapshot).toMatchObject({kind:'casework',depthDatum:datum});
+    expect(draft.groups[0].dimensions.map(({id,valueMm,source})=>[id,valueMm,source]))
+      .toEqual([['width',800,'user'],['height',950,'user'],['depth',550,'user']]);
+    const confirm=async(saved:typeof draft,depth=550)=>{
+      const result=await designWebFurniture({...turn('Подтверждаю размеры.'),dimensionReview:{action:'confirm',draft:saved}});
+      if(result.kind!=='propose')throw Error(result.text);
+      const scene=compileScene(result.spec), hardware=scene.solids?.filter(part=>part.role==='handle')??[];
+      expect(hardware).toHaveLength(2);
+      const extents=scene.bounds.max.map((value,axis)=>value-scene.bounds.min[axis]);
+      const closed=Math.max(...scene.panels.map(part=>part.max[2]))-Math.min(...scene.panels.map(part=>part.min[2]));
+      expect(extents.slice(0,2)).toEqual([800,950]);
+      expect(closed).toBeCloseTo(result.spec.modules[0].depth);
+      if(datum==='including-hardware'){
+        expect(extents[2]).toBeCloseTo(depth);
+        expect(closed).toBeLessThan(depth);
+      }else{
+        expect(closed).toBeCloseTo(depth);
+        expect(extents[2]).toBeGreaterThan(depth);
+      }
+      return result.spec;
+    };
+    const built=await confirm(draft);
+    const saved=structuredClone(draft);
+    if(saved.snapshot.kind!=='casework')throw Error('Ожидалась карточка корпуса.');
+    saved.snapshot.depthDatum='closed-panels';
+    saved.snapshot.requestText='Габариты изделия 800 × 950 × 550 мм.';
+    expect(reviewedCaseworkInput(saved).depthDatum).toBe(datum);
+    expect(await confirm(saved)).toEqual(built);
+    if(size.includes('исключая ручки')){
+      const direct=compileScene(compileFastCasework({...reviewedCaseworkInput(saved),requestText:brief}).spec);
+      expect(direct.solids?.filter(part=>part.role==='handle')).toHaveLength(2);
+      expect(direct.bounds.max[2]-direct.bounds.min[2]).toBeGreaterThan(550);
+    }
+    if(size.includes('включая фурнитуру')){
+      const revised=await designWebFurniture({...turn('Глубина 560 мм.'),dimensionReview:{action:'revise',draft:saved}});
+      if(revised.kind!=='clarify'||!revised.dimensionReview)throw Error(revised.text);
+      expect(reviewedCaseworkInput(revised.dimensionReview).depthDatum).toBe(datum);
+      await confirm(revised.dimensionReview,560);
+      const tooShallow=structuredClone(draft);
+      tooShallow.groups[0].dimensions.find(row=>row.id==='depth')!.valueMm=66;
+      const conflict=await designWebFurniture({...turn('Подтверждаю.'),dimensionReview:{action:'confirm',draft:tooShallow}});
+      expect(conflict).toMatchObject({kind:'clarify',text:expect.stringMatching(/общую глубину 66 мм.*фурнитура/u)});
+    }
+    expect(call).toHaveBeenCalledTimes(1);
+    expect(legacy).not.toHaveBeenCalled();
+  });
+
   it('оставляет неподтверждённое направление группы в карточке даже при известных наружных размерах',async()=>{
     const [photo]=await images();
     collect.mockResolvedValue({notes:[],views:[],hints:[],roles:['appearance'],sizes:[{width:120,height:120}]});

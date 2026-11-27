@@ -1,6 +1,7 @@
 import { rotateY, transformedAabb, yawMatrix } from '@bazis/geometry';
 import type { z } from 'zod';
-import { explicitEnvelope, type Envelope } from './dimensions.js';
+import { explicitEnvelope, resolveCaseworkDepthDatum, statedCaseworkDepthDatum, withoutDepthFittingExclusions,
+  type CaseworkDepthDatum, type Envelope } from './dimensions.js';
 import { reconcileInteriorBoards, repeatedOpeningAxis, requestsSharedInterior } from './interior-observations.js';
 import { declaredCatalogStock, descriptiveSheetPreview, photoMaterialSchedule, printedSheetStock } from './fast-stock.js';
 import { verifyCaseworkConstruction } from './casework-construction-check.js';
@@ -127,7 +128,7 @@ function recessMeasurements(text: string): { envelopeText: string; sizes: Recess
 }
 
 function prohibitsProtrudingPulls(text: string) {
-  const wording = text.toLowerCase().replaceAll('ё', 'е');
+  const wording = withoutDepthFittingExclusions(text).toLowerCase().replaceAll('ё', 'е');
   if (/не\s+(?:обязательно|нужно)\s+без\s+(?:выступающ\p{L}*\s+)?ручек/u.test(wording)) return false;
   return /(?<!\p{L})(?:без\s+|(?:не\s+(?:добавля\p{L}*|устанавлива\p{L}*|предусматрива\p{L}*|став\p{L}*|дела\p{L}*|нужн\p{L}*|использу\p{L}*)|убер\p{L}*|исключ\p{L}*)\s+)(?:люб\p{L}*\s+)?(?:(?:выступающ\p{L}*|наружн\p{L}*|накладн\p{L}*)\s+)?руч(?:ек|к\p{L}*)(?!\p{L})/u.test(wording);
 }
@@ -148,7 +149,8 @@ function printedDepths(lines: readonly string[]) {
     if (!/блок|издели|композици|шкаф|корпус|стеллаж|пенал|тумб/iu.test(line) || /приблизительно|примерно|ориентировочно/iu.test(line)) return [];
     const size = explicitEnvelope('Габарит: ' + line);
     if (size.width === undefined || size.height === undefined || size.depth === undefined) return [];
-    return [{ ...size, bodyOnly: nominalDepth(line) || /^\s*(?:наружн\p{L}*\s+)?(?:корпус|каркас)(?!\p{L})/iu.test(line) }];
+    const datum = statedCaseworkDepthDatum(line);
+    return [{ ...size, datum, bodyOnly: datum ? datum === 'closed-panels' : nominalDepth(line) || /^\s*(?:наружн\p{L}*\s+)?(?:корпус|каркас)(?!\p{L})/iu.test(line) }];
   });
 }
 
@@ -184,9 +186,11 @@ function matchViews(blocks: VisualBlock[], views: readonly FastCaseworkView[], d
 }
 
 function placement(layout: FastPerception, views: readonly FastCaseworkView[], brief: string, notes: readonly SourceNote[],
-  assumptions: Set<string>, numeric: Envelope, requestText?: string, closedPanelDepth=false): Placed[] {
+  assumptions: Set<string>, numeric: Envelope, requestText?: string, depthDatum?: CaseworkDepthDatum): Placed[] {
   const written = notes.filter(note => note.role === 'specification' && (!note.needsOriginal || note.transcribed)).flatMap(note => note.requirements);
   const depthFacts = printedDepths([requestText ?? brief, ...written]);
+  const scopedDepth = layout.blocks.length === 1 ? resolveCaseworkDepthDatum(brief,requestText,depthDatum==='including-hardware'?depthDatum:undefined) : undefined;
+  const signedDepthFacts = printedDepths(notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal).flatMap(note=>note.requirements));
   const visual = [...layout.blocks].sort((a, b) => a.bbox[0] - b.bbox[0]).map(block => layout.blocks.length !== 1 ? block : ({
     ...block, dimensions: { ...block.dimensions,
       ...(numeric.width !== undefined && { widthMm: numeric.width }), ...(numeric.height !== undefined && { heightMm: numeric.height }),
@@ -232,12 +236,15 @@ function placement(layout: FastPerception, views: readonly FastCaseworkView[], b
       }
     }
     const signedDepth = anchored.has(block.id) || (view?.depthMm ?? d?.depthMm ?? numeric.depth) !== undefined;
-    const relevant = depthFacts.filter(fact => close(row.width, fact.width!) && close(row.height, fact.height!) && close(row.depth, fact.depth!));
-    const protrusionsSpecified = /(?:с\s+уч[её]том|включая|вместе\s+с|глубин\p{L}*[^.!?;\n]{0,38}\sс)\s+(?:вылет\s+)?(?:руч(?:к|ек)|фурнитур)/iu.test(requestText ?? brief);
-    const bodyOnlyDepth = (!!block.profiledFront || closedPanelDepth) && !protrusionsSpecified || nominalDepth(requestText ?? brief) ||
+    const matches = (fact: typeof depthFacts[number]) => close(row.width, fact.width!) && close(row.height, fact.height!) && close(row.depth, fact.depth!);
+    const relevant = depthFacts.filter(matches);
+    const signedDatums = new Set(signedDepthFacts.filter(matches).flatMap(fact=>fact.datum?[fact.datum]:[]));
+    if(!scopedDepth && signedDatums.size>1)fail(row.name+' — уточните, входит ли фурнитура в подписанную глубину '+row.depth+' мм.');
+    const datum = scopedDepth ?? [...signedDatums][0];
+    const legacyBodyDepth = !!block.profiledFront || depthDatum==='closed-panels' || nominalDepth(requestText ?? brief) ||
       (numeric.depth === undefined && relevant.some(fact => fact.bodyOnly));
-    const provedDepth = signedDepth && (numeric.depth !== undefined || relevant.length > 0 || view?.depthMm !== undefined);
-    const totalDepth = !bodyOnlyDepth && (numeric.depth !== undefined || relevant.some(fact => !fact.bodyOnly));
+    const provedDepth = signedDepth && (datum !== undefined || numeric.depth !== undefined || relevant.length > 0 || view?.depthMm !== undefined);
+    const totalDepth = datum!==undefined ? datum==='including-hardware' : !legacyBodyDepth && (numeric.depth !== undefined || relevant.some(fact => !fact.bodyOnly));
     if (!signedDepth)
       assumptions.add(row.name + ' — глубина ' + row.depth + ' мм принята для эскиза.');
     return { ...row, height: legs&&!bodyOnlyHeight ? round(row.height - legs.height) : row.height, visual: block,
@@ -1500,7 +1507,7 @@ function orientPulledDoors(spec: WebSpec, scene: Scene) {
 }
 
 export type CaseworkInput = {
-  depthDatum?: 'closed-panels';
+  depthDatum?: CaseworkDepthDatum;
   closurePlacement?: 'measured-slots';
   casterRevision?: {moduleId:string;height:number;measured:MeasuredCasterFit};
   layout: FastPerception; views?: readonly FastCaseworkView[]; brief: string; requestText?: string; notes?: readonly SourceNote[]; name?: string;
@@ -1624,7 +1631,7 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
     resolveMaterial(perceivedExterior, ['front', 'board'], board, assumptions) : undefined;
   const exteriorMaterial = verifiedExterior ?? (inferredExterior && material(inferredExterior).thickness === thickness ? inferredExterior : undefined);
   const numeric = layout.blocks.length === 1 ? dimensionsDeclared(requestedRecess.envelopeText, latestRecess?.envelopeText) : {};
-  const bodies = placement(layout, input.views ?? [], input.brief, notes, assumptions, numeric, input.requestText, input.depthDatum==='closed-panels');
+  const bodies = placement(layout, input.views ?? [], input.brief, notes, assumptions, numeric, input.requestText, input.depthDatum);
   for (const body of bodies) {
     if (body.signedPlinth) {
       // The signed case already generates this strip. Its visual trace cannot create another bay.
@@ -1633,7 +1640,7 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
     const allowance = allowances?.get(body.id);
     if (allowance !== undefined) {
       body.depth = round(body.depth - allowance);
-      if (body.depth < 60) fail(body.name + ' — фурнитура и корпус не помещаются в заданную общую глубину.');
+      if (body.depth < 60) fail(body.name + ' — в общую глубину ' + body.requestedDepth + ' мм не помещаются корпус и выступающая фурнитура ' + allowance + ' мм.');
     }
   }
   const name = (input.name ?? (bodies.length === 1 ? bodies[0].name : 'Мебельная композиция')).slice(0, 140);

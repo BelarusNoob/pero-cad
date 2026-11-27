@@ -1,4 +1,5 @@
 import type { DimensionedView } from './fast-drawing.js';
+import type { CaseworkDepthDatum } from './dimensions.js';
 import type { FastPerception } from './fast-perception.js';
 import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
 import type { SourceNote } from './reference-context.js';
@@ -48,7 +49,7 @@ export interface MeasuredHandleReview {
 }
 export type DimensionReviewSnapshot = Context & (
   | { kind:'partition'; perception:PhotoDimensionPerception }
-  | { kind:'casework'; layout:FastPerception; views:DimensionedView[]; bindings:DimensionBinding[]; depthDatum?:'closed-panels';
+  | { kind:'casework'; layout:FastPerception; views:DimensionedView[]; bindings:DimensionBinding[]; depthDatum?:CaseworkDepthDatum;
       closurePlacement?:'measured-slots'; requestText?:string; measuredHandle?:MeasuredHandleReview;
       perception?:Extract<PhotoDimensionPerception,{kind:'cabinet'}> }
   | { kind:'component'; spec:WebSpec; bindings:{row:string;partId:string;axis:'uSize'|'vSize'|'thickness'}[] }

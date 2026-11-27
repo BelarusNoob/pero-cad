@@ -173,7 +173,11 @@ async function updatePhotoReference(input:WebTurnInput,draft:DimensionReviewDraf
   const unresolved='Масштаб по указанному ориентиру пока не подтверждён. Укажите его видимые концы на фото или замер изделия.'+unchangedEstimate;
   const prepare=(observed:PhotoDimensionPerception):DimensionReviewDraft|undefined=>{
     let next:DimensionReviewDraft;
-    if(s.kind==='casework'&&observed.kind==='cabinet')next=prepareCaseworkDimensions(caseworkLayout??s.layout,brief,sources,observed);
+    if(s.kind==='casework'&&observed.kind==='cabinet'){
+      next=prepareCaseworkDimensions(caseworkLayout??s.layout,brief,sources,observed);
+      if(next.snapshot.kind==='casework' && next.snapshot.depthDatum===undefined && s.depthDatum!==undefined)
+        next.snapshot.depthDatum=s.depthDatum;
+    }
     else if(s.kind==='recipe'&&s.recipe.form!=='existing'){
       const groups=recipePhotoDimensions(s.recipe,brief,sources,observed);
       groups.push(...draft.groups.filter(g=>g.id!=='product'&&g.id!=='scale-reference'));

@@ -2,6 +2,7 @@ import { namedReferenceDimensions } from './reference-measurements.js';
 
 type Axis = 'width' | 'height' | 'depth';
 export type Envelope = Partial<Record<Axis, number>>;
+export type CaseworkDepthDatum = 'closed-panels' | 'including-hardware';
 const keys: Record<string, Axis> = {
   ш: 'width',
   w: 'width',
@@ -12,6 +13,12 @@ const keys: Record<string, Axis> = {
 };
 const number = '(\\d+(?:[.,]\\d+)?)';
 const closedFronts = String.raw`(?:вместе\s+)?с\s+(?:(?:закрыт|установлен|навешенн)\p{L}*\s+)?(?:фасадом|фасадами)(?!\p{L})|(?:включая|с\s+уч[её]том)\s+фасад\p{L}*`;
+const fittings = String.raw`(?:(?:вылет|выступающ|наружн|накладн|крайн)\p{L}*\s+){0,2}(?:руч(?:ек|к\p{L}*)|фурнитур\p{L}*)(?!\p{L})`;
+const includingFittings = String.raw`(?:включая|вместе\s+с|с\s+уч[её]том|по(?=\s+(?:крайн\p{L}*\s+)?выступающ))\s+${fittings}`;
+const excludingFittings = String.raw`(?:без\s+уч[её]та|не\s+(?:считая|включая)|исключая)\s+${fittings}`;
+const withFittings = String.raw`с\s+${fittings}`;
+const depthQualifier = String.raw`(?:${excludingFittings}|${includingFittings}|${withFittings}|${closedFronts})`;
+const cabinetDepth = /(?<!\p{L})(?:глубин|габарит|размер)\p{L}*\s+(?:(?:самого|закрытого)\s+)?(?:корпуса|каркаса)(?!\p{L})/iu;
 const mm = (raw: string, unit?: string) =>
   Number(raw.replace(',', '.')) *
   (unit === 'см' ? 10 : unit === 'м' ? 1000 : 1);
@@ -66,10 +73,13 @@ export function explicitEnvelope(text: string): Envelope {
     ['высот', 'height'],
     ['глубин', 'depth'],
   ] as const) {
+    const owner = axis === 'depth' ? '(?:(?:самого|закрытого)\\s+)?(?:корпуса|каркаса|изделия|консоли|шкафа|тумбы|комода)' :
+      '(?:корпуса|изделия|консоли|шкафа|тумбы)';
+    const qualifier = axis === 'depth' ? String.raw`(?:(?:\s+|\s*,\s*)\(?\s*${depthQualifier}\s*\)?\s*,?)?` : `(?:\\s+(?:${closedFronts}))?`;
     const re = new RegExp(
       '(?<![\\p{L}])' +
         word +
-        '[ауыеой]*(?:\\s+(?:(?:этого|того|данного|текущего|выбранного)(?:\\s+же)?\\s+)?(?:корпуса|изделия|консоли|шкафа|тумбы))?(?:\\s+(?:'+closedFronts+'))?\\s*(?:=|:|—|до|равна|равной|в)?\\s*' +
+        '[ауыеой]*(?:\\s+(?:(?:этого|того|данного|текущего|выбранного)(?:\\s+же)?\\s+)?'+owner+')?'+qualifier+'\\s*(?:=|:|—|до|равна|равной|в)?\\s*' +
         number +
         '(?:\\s*(мм|см|м)(?![\\p{L}]))?',
       'gu',
@@ -112,4 +122,31 @@ export function explicitEnvelope(text: string): Envelope {
       ([, v]) => Number.isFinite(v) && v > 0 && v <= 12000,
     ),
   );
+}
+
+/** A fitting datum must describe an authored product depth, not another axis or a detail. */
+export function statedCaseworkDepthDatum(text: string): CaseworkDepthDatum | undefined {
+  const clauses = text.normalize('NFKC').split(/[;!?\n]|\.(?!\d)|(?:,\s*|\s+(?:а|и|но)\s+)(?=(?:(?:полная|общая|наружная)\s+)?(?:ширин|высот|глубин|габарит|размер)\p{L}*)/iu);
+  const exclusion = new RegExp(excludingFittings, 'giu'), inclusion = new RegExp(includingFittings, 'iu');
+  const adjacent = new RegExp(String.raw`(?:глубин\p{L}*(?:\s+(?:корпуса|каркаса|шкафа|изделия))?\s+|\d\s*(?:мм|см|м)?\s*[,—:]?\s*)\(?${withFittings}`, 'iu');
+  for (const clause of clauses.reverse()) {
+    if (explicitEnvelope(clause).depth === undefined) continue;
+    const withoutExclusion = clause.replace(exclusion, ' ');
+    const excluded = withoutExclusion !== clause, included = inclusion.test(withoutExclusion) || adjacent.test(withoutExclusion);
+    if (included && excluded) return;
+    if (included) return 'including-hardware';
+    if (excluded || cabinetDepth.test(clause) || new RegExp(closedFronts, 'iu').test(clause)) return 'closed-panels';
+  }
+}
+
+/** Older review snapshots used closed-panels as a default for any explicit numeric depth. */
+export function resolveCaseworkDepthDatum(brief: string, requestText?: string, stored?: CaseworkDepthDatum) {
+  const requested = requestText ? statedCaseworkDepthDatum(requestText) : undefined;
+  return requested ?? (stored === 'including-hardware' ? stored : statedCaseworkDepthDatum(brief) ?? stored);
+}
+
+export function withoutDepthFittingExclusions(text: string) {
+  const exclusions = new RegExp(excludingFittings, 'giu');
+  return text.split(/([;!?\n]|\.(?!\d))/u).map(clause => statedCaseworkDepthDatum(clause) === 'closed-panels'
+    ? clause.replace(exclusions, ' ') : clause).join('');
 }

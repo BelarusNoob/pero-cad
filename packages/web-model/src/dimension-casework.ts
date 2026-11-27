@@ -1,4 +1,4 @@
-import { explicitEnvelope, type Envelope } from './dimensions.js';
+import { explicitEnvelope, resolveCaseworkDepthDatum, statedCaseworkDepthDatum, type Envelope } from './dimensions.js';
 import { applyObservedBodyCorners, applyObservedDrawerSketch, bodyReturnSketchNote, bodyReturnUnknownNote, drawerTopSketchNote } from './construction-evidence.js';
 import type { DimensionBinding, DimensionGroup, DimensionReviewDraft, DimensionValue } from './dimension-review-types.js';
 import { compileFastCasework, type CaseworkInput } from './fast-casework.js';
@@ -140,6 +140,7 @@ export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sou
   // Photo-based product and reference measurements have already been scoped to
   // their respective owners. Re-reading the raw sentence can assign a prop's size to the cabinet.
   const single=layout.blocks.length===1, given=single&&!observation?explicitEnvelope(brief):{};
+  const depthDatum=single?statedCaseworkDepthDatum(brief):undefined;
   const photoGroups=observation&&single?proposePhotoEnvelope(registeredDrawerScale(observation,layout,sources),
     {brief,notes:sources.notes,imageSizes:sources.sizes}):[];
   const knownStock=storageOrder(brief,sources.notes);
@@ -182,6 +183,7 @@ export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sou
       else if(projected&&projected<=12000&&relativeAxis&&factor)row={id,label:titles[axis],valueMm:projected,source:'estimated',
         basis:'Черновая пропорция по почти фронтальной проекции фасадов и указанному габариту. Требуется сверка.',scale:{anchorId:relativeAxis,factor}};
       else row={id,label:titles[axis],valueMm:usual[axis]!,source:'assumed',basis:'Эскизный габарит для изделия «'+group.label+'». Можно заменить замером.'};
+      if(axis==='depth'&&depthDatum&&row.source==='user')row.label=depthDatum==='including-hardware'?'Полная глубина с фурнитурой':'Глубина корпуса';
       group.dimensions.push(row); bindings.push({row:id,kind:'block',id:block.id,axis:field});
     }
     groups.push(group);
@@ -217,7 +219,7 @@ export function prepareCaseworkDimensions(layout:FastPerception,brief:string,sou
     if(group.dimensions.length)groups.push(group);
   }
   groups.push(...photoGroups.filter(g=>g.id!=='product'));
-  return {groups,snapshot:{kind:'casework',layout,bindings,views:sources.views,brief,notes:sources.notes,imageSizes:sources.sizes,
+  return {groups,snapshot:{kind:'casework',layout,bindings,views:sources.views,brief,notes:sources.notes,imageSizes:sources.sizes,...(depthDatum&&{depthDatum}),
     ...(observation&&{perception:observation})}};
 }
 
@@ -244,7 +246,12 @@ export function reviewedCaseworkInput(draft:DimensionReviewDraft):CaseworkInput 
   const product=draft.groups.find(g=>g.id==='product');
   const size=product&&axes.map(axis=>values.get(axis));
   const request=size?.every(mm=>mm!==undefined)?'Габариты изделия '+size.join(' × ')+' мм.':undefined;
-  return {layout,views:s.views,brief:s.brief,requestText:s.requestText??request,notes:s.notes,depthDatum:s.depthDatum,
+  const depthDatum=product?resolveCaseworkDepthDatum(s.brief,s.requestText,s.depthDatum):s.depthDatum;
+  // A caption saved before a numerical correction can still describe the datum and the construction.
+  const earlier=s.requestText&&request ? explicitEnvelope(s.requestText) : undefined;
+  const revised=earlier&&axes.some(axis=>earlier[axis]!==undefined&&earlier[axis]!==values.get(axis));
+  const brief=revised&&s.requestText!==s.brief ? s.brief+'\n'+s.requestText : s.brief;
+  return {layout,views:s.views,brief,requestText:revised?request:s.requestText??request,notes:s.notes,depthDatum,
     ...(s.closurePlacement&&{closurePlacement:s.closurePlacement})};
 }
 

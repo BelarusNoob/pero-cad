@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
-import { explicitEnvelope } from './dimensions.js';
+import { explicitEnvelope, resolveCaseworkDepthDatum } from './dimensions.js';
 import { refineFacadeLayout } from './fast-appearance.js';
 import { reconcileInteriorBoards } from './interior-observations.js';
 import { designNamedOpenShelf, needsOpenShelfReading, readOpenShelfStructure } from './open-shelving-vision.js';
@@ -425,7 +425,7 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
       observed.accessories = reconcileInteriorBoards(observed,brief);
       const draft = prepareCaseworkDimensions(observed, brief, sources, observation);
       if(!input.current && draft.snapshot.kind==='casework' && explicitEnvelope(input.text).depth!==undefined)
-        draft.snapshot.depthDatum='closed-panels';
+        draft.snapshot.depthDatum=resolveCaseworkDepthDatum(brief,input.text,draft.snapshot.depthDatum??'closed-panels');
       const built = buildReviewedCasework(draft);
       if (proof) verifyDrawingFacades(compileScene(built.spec), proof, brief);
       const notes=underSeatDrawerAssumptions(observed);
@@ -880,7 +880,8 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
   };
   const sourceFor = (layout: FastPerception, notes: SourceNote[], views = sources.views, closurePlacement?: 'measured-slots') => ({
     layout:applyConstructionInstructions(layout,brief,{checkPhotographedDoorPulls:true}), views, brief, requestText:input.text, notes,
-    ...(closurePlacement && {closurePlacement}), ...(explicitEnvelope(input.text).depth!==undefined && {depthDatum:'closed-panels' as const}),
+    ...(closurePlacement && {closurePlacement}),
+    depthDatum:resolveCaseworkDepthDatum(brief,input.text,explicitEnvelope(input.text).depth!==undefined?'closed-panels':undefined),
   });
   const compile = (layout: FastPerception, notes: SourceNote[], views = sources.views, closurePlacement?: 'measured-slots') => {
     const caseworkSource = sourceFor(layout, notes, views, closurePlacement);
