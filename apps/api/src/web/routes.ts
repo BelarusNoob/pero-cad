@@ -10,6 +10,7 @@ import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
 import type { WebOptions } from './config.js';
+import { registerReleaseRetentionRoute } from './release-retention.js';
 import { digest, LEGACY_DEMO_OWNER, PUBLIC_DEMO_OWNER, WebStore } from './storage.js';
 import type { Session } from './storage.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
@@ -212,6 +213,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     console.error('Ошибка API сайта:', request.method, request.routeOptions.url);
     return reply.code(500).send({ error: 'Сайт временно не может выполнить запрос.' });
   });
+  registerReleaseRetentionRoute(app);
 
   async function currentSession(request: FastifyRequest): Promise<Session | null> {
     const hash = cookieHash(request);

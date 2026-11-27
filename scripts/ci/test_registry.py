@@ -1,13 +1,15 @@
 import io
 import json
 from datetime import datetime, timedelta, timezone
+from email.message import Message
+from email.utils import format_datetime
 import os
 from pathlib import Path
 import tarfile
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import registry
 from registry import (
@@ -29,6 +31,7 @@ class RetentionTest(unittest.TestCase):
         self.now = datetime(2026, 11, 24, tzinfo=timezone.utc)
         self.old = self.now - timedelta(days=9)
         self.recent = self.now - timedelta(days=1)
+        self.accepted = {digest(2), digest(3)}
 
     def release(self, number, *tags, created=None):
         return number, digest(number), (f"sha-{revision(number)}", *tags), created or self.old
@@ -64,8 +67,8 @@ class RetentionTest(unittest.TestCase):
             ],
         }
 
-    def test_keeps_three_promoted_releases_and_referenced_images(self):
-        plan, referenced = plan_retention(self.inventory(), digest(4), self.now, self.payload)
+    def test_keeps_stable_and_accepted_releases_and_referenced_images(self):
+        plan, referenced = plan_retention(self.inventory(), digest(4), self.now, self.payload, self.accepted)
         self.assertEqual([row[0] for row in plan[RELEASE]], [1, 7])
         self.assertEqual([row[0] for row in plan[WEB]], [101, 107])
         self.assertEqual([row[0] for row in plan[OPENCODE]], [201, 203])
@@ -81,7 +84,7 @@ class RetentionTest(unittest.TestCase):
         ]
         inventory[WEB][0] = self.image(101, f"ci-{revision(1)}-123-1", created=self.recent)
         inventory[OPENCODE][0] = self.image(201, created=self.recent)
-        plan, referenced = plan_retention(inventory, digest(4), self.now, self.payload)
+        plan, referenced = plan_retention(inventory, digest(4), self.now, self.payload, self.accepted)
         self.assertEqual([row[0] for row in plan[RELEASE]], [1, 7])
         self.assertEqual([row[0] for row in plan[WEB]], [101, 107])
         self.assertEqual([row[0] for row in plan[OPENCODE]], [201, 203])
@@ -90,7 +93,7 @@ class RetentionTest(unittest.TestCase):
     def test_manual_rollback_tag_keeps_the_full_promoted_pair(self):
         inventory = self.inventory()
         inventory[RELEASE][0] = self.release(1, f"promoted-{revision(1)}", "hold-rollback")
-        plan, referenced = plan_retention(inventory, digest(4), self.now, self.payload)
+        plan, referenced = plan_retention(inventory, digest(4), self.now, self.payload, self.accepted)
         self.assertNotIn(1, [row[0] for row in plan[RELEASE]])
         self.assertIn(digest(101), referenced[WEB])
         self.assertIn(digest(201), referenced[OPENCODE])
@@ -105,7 +108,7 @@ class RetentionTest(unittest.TestCase):
                 release["opencode"] = f"{REGISTRY}/{OPENCODE}@{digest(201)}"
             return release
 
-        plan, referenced = plan_retention(inventory, digest(4), self.now, candidate_shares_opencode)
+        plan, referenced = plan_retention(inventory, digest(4), self.now, candidate_shares_opencode, self.accepted)
         self.assertIn(1, [row[0] for row in plan[RELEASE]])
         self.assertNotIn(101, [row[0] for row in plan[WEB]])
         self.assertIn(digest(201), referenced[OPENCODE])
@@ -114,16 +117,33 @@ class RetentionTest(unittest.TestCase):
     def test_unknown_stable_or_missing_image_aborts_audit(self):
         inventory = self.inventory()
         with self.assertRaisesRegex(ValueError, "stable release pointer"):
-            plan_retention(inventory, digest(5), self.now, self.payload)
+            plan_retention(inventory, digest(5), self.now, self.payload, self.accepted)
         inventory[OPENCODE] = [row for row in inventory[OPENCODE] if row[0] != 202]
         with self.assertRaisesRegex(ValueError, "missing images"):
-            plan_retention(inventory, digest(4), self.now, self.payload)
+            plan_retention(inventory, digest(4), self.now, self.payload, self.accepted)
 
     def test_archive_marker_must_match_the_immutable_revision(self):
         inventory = self.inventory()
         inventory[RELEASE][0] = self.release(1, f"promoted-{revision(3)}")
         with self.assertRaisesRegex(ValueError, "Archive marker"):
-            plan_retention(inventory, digest(4), self.now, self.payload)
+            plan_retention(inventory, digest(4), self.now, self.payload, self.accepted)
+
+    def test_accepted_old_release_keeps_its_pair_across_two_failed_promotions(self):
+        plan, referenced = plan_retention(self.inventory(), digest(4), self.now, self.payload, {digest(1)})
+        self.assertEqual([row[0] for row in plan[RELEASE]], [2, 3, 7])
+        self.assertEqual([row[0] for row in plan[WEB]], [102, 103, 107])
+        self.assertIn(digest(101), referenced[WEB])
+        self.assertIn(digest(104), referenced[WEB])
+        self.assertEqual(referenced[OPENCODE], {digest(201), digest(202)})
+        self.assertEqual([row[0] for row in plan[OPENCODE]], [203])
+
+    def test_republished_stable_is_protected_even_when_it_was_outside_the_window(self):
+        inventory = self.inventory()
+        inventory[RELEASE][0] = self.release(1, "stable", f"promoted-{revision(1)}")
+        inventory[RELEASE][3] = self.release(4, f"promoted-{revision(4)}")
+        plan, referenced = plan_retention(inventory, digest(1), self.now, self.payload, {digest(2), digest(3), digest(4)})
+        self.assertEqual([row[0] for row in plan[RELEASE]], [7])
+        self.assertIn(digest(101), referenced[WEB])
 
     def test_completed_run_which_is_no_longer_stable_cannot_delete_anything(self):
         with patch.object(registry, "require_trusted_ref"), \
@@ -146,6 +166,8 @@ class RetentionTest(unittest.TestCase):
         }
         with patch.object(registry, "require_trusted_ref"), \
              patch.object(registry, "resolve", side_effect=[digest(4), digest(4), digest(5)]), \
+             patch.object(registry, "production_fingerprints", return_value=({registry.retention_fingerprint(digest(2))},
+                          datetime.now(timezone.utc) + timedelta(minutes=10))), \
              patch.object(registry, "versions", side_effect=inventory.__getitem__), \
              patch.object(registry, "plan_retention", return_value=(
                  {RELEASE: [candidate], WEB: [], OPENCODE: []}, {WEB: set(), OPENCODE: set()},
@@ -155,6 +177,116 @@ class RetentionTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Stable changed before a version deletion"):
                 registry.cleanup(True)
             github.assert_called_once_with(path)
+
+    def test_skips_deletion_for_unavailable_window_without_polling(self):
+        with patch.object(registry, "require_trusted_ref"), patch.object(registry, "resolve", return_value=digest(4)), \
+             patch.object(registry, "production_fingerprints", return_value=None) as window, \
+             patch.object(registry, "versions") as versions, patch.object(registry, "github") as github, \
+             patch("builtins.print"):
+            self.assertIsNone(registry.cleanup(True))
+            window.assert_called_once()
+            versions.assert_not_called()
+            github.assert_not_called()
+
+    def test_unknown_production_pin_prevents_all_deletions(self):
+        pins = {registry.retention_fingerprint(digest(1)), registry.retention_fingerprint(digest(99))}
+        with patch.object(registry, "require_trusted_ref"), patch.object(registry, "resolve", return_value=digest(4)), \
+             patch.object(registry, "production_fingerprints", return_value=(pins, self.now)), \
+             patch.object(registry, "versions", side_effect=self.inventory().__getitem__), \
+             patch.object(registry, "github") as github, patch("builtins.print"):
+            self.assertIsNone(registry.cleanup(True))
+            github.assert_not_called()
+
+    def test_empty_stable_skips_window_read_and_deletion(self):
+        with patch.object(registry, "require_trusted_ref"), patch.object(registry, "resolve", return_value=None), \
+             patch.object(registry, "production_fingerprints") as window, \
+             patch.object(registry, "versions") as versions, patch("builtins.print"):
+            self.assertIsNone(registry.cleanup(True))
+            window.assert_not_called()
+            versions.assert_not_called()
+
+    def test_expiry_during_registry_audit_stops_before_deleting(self):
+        inventory = self.inventory()
+        version, ref, tags, created = inventory[RELEASE][0]
+        path = f"{registry.version_path(RELEASE)}/{version}"
+        metadata = {"id": version, "name": ref, "created_at": created.isoformat(),
+                    "metadata": {"package_type": "container", "container": {"tags": list(tags)}}}
+        inventory[RELEASE][0] = (version, ref, tuple(sorted(tags)), created)
+        pins = {registry.retention_fingerprint(ref) for ref in self.accepted}
+        with patch.object(registry, "require_trusted_ref"), \
+             patch.object(registry, "resolve", side_effect=lambda package, ref, **_: digest(4) if ref == "stable" else ref), \
+             patch.object(registry, "production_fingerprints", return_value=(pins, self.old)) as window, \
+             patch.object(registry, "versions", side_effect=inventory.__getitem__), patch.object(registry, "read_release", side_effect=self.payload), \
+             patch.object(registry, "manifest_bytes", return_value={"mediaType": IMAGE_TYPE, "layers": []}), \
+             patch.object(registry, "github", return_value=json.dumps(metadata)) as github, \
+             patch.object(registry, "annotate_summary"), patch("builtins.print"):
+            self.assertIsNone(registry.cleanup(True))
+            window.assert_called_once()
+            github.assert_called_once_with(path)
+
+
+class ProductionPointerTest(unittest.TestCase):
+    def setUp(self):
+        self.now = datetime(2026, 11, 27, tzinfo=timezone.utc)
+        self.pins = [registry.retention_fingerprint(digest(1)), registry.retention_fingerprint(digest(2))]
+
+    def read(self, value, modified=None, cache="no-store", status=200, content_type="application/json"):
+        response = Mock()
+        response.status = status
+        response.headers = Message()
+        response.headers["Content-Type"] = content_type
+        response.headers["Cache-Control"] = cache
+        if modified is not None:
+            response.headers["Last-Modified"] = format_datetime(modified, usegmt=True)
+        response.read.return_value = value if isinstance(value, bytes) else json.dumps(value).encode()
+        stream = Mock()
+        stream.__enter__ = Mock(return_value=response)
+        stream.__exit__ = Mock(return_value=False)
+        opener = Mock()
+        opener.open.return_value = stream
+        with patch.object(registry, "build_opener", return_value=opener) as make_opener, \
+             patch.dict(os.environ, {"GH_TOKEN": "test-credential"}):
+            found = registry.production_fingerprints(self.now)
+        opener.open.assert_called_once()
+        request, = opener.open.call_args.args
+        self.assertEqual(request.full_url, "https://cad.peromebel.by/api/web/release-retention.json")
+        self.assertEqual(dict(request.header_items()), {"Accept": "application/json", "Cache-control": "no-cache"})
+        self.assertEqual(opener.open.call_args.kwargs, {"timeout": 5})
+        proxy, redirects = make_opener.call_args.args
+        self.assertEqual(proxy.proxies, {})
+        self.assertIsNone(redirects.redirect_request(None, None, 302, "", {}, "https://other.example"))
+        return found
+
+    def test_reads_one_credential_free_window_with_bounded_lifetime(self):
+        value = {"version": 1, "fingerprints": self.pins}
+        self.assertEqual(self.read(value, self.now), (set(self.pins), self.now + timedelta(minutes=15)))
+
+    def test_missing_expired_or_untrustworthy_windows_fail_closed(self):
+        value = {"version": 1, "fingerprints": self.pins}
+        cases = [
+            (value, None, "no-store", 200),
+            (value, self.now - timedelta(minutes=16), "no-store", 200),
+            (value, self.now + timedelta(minutes=2), "no-store", 200),
+            (value, self.now, "max-age=60", 200),
+            (value, self.now, "no-store", 302),
+            ({**value, "fingerprints": []}, self.now, "no-store", 200),
+            ({**value, "fingerprints": self.pins * 2}, self.now, "no-store", 200),
+            ({**value, "fingerprints": self.pins[:1] * 2}, self.now, "no-store", 200),
+            ({**value, "revision": revision(1)}, self.now, "no-store", 200),
+            ({**value, "version": 0}, self.now, "no-store", 200),
+            ({**value, "fingerprints": [digest(1)]}, self.now, "no-store", 200),
+            (b'{"version":1,"version":1}', self.now, "no-store", 200),
+            (b"x" * 385, self.now, "no-store", 200),
+        ]
+        for body, modified, cache, status in cases:
+            with self.subTest(body=body, modified=modified, cache=cache, status=status):
+                self.assertIsNone(self.read(body, modified, cache, status))
+        self.assertIsNone(self.read(value, self.now, content_type="text/html"))
+        opener = Mock()
+        opener.open.side_effect = TimeoutError("fixture connection")
+        with patch.object(registry, "build_opener", return_value=opener):
+            self.assertIsNone(registry.production_fingerprints(self.now))
+        opener.open.assert_called_once()
 
 
 class ArchiveTest(unittest.TestCase):

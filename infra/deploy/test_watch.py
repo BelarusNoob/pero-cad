@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -7,7 +8,7 @@ from unittest.mock import Mock
 
 from watch import (
     DEFERRED, MEDIA, ORIGIN, RELEASE_TYPE, REPOSITORY, PLATFORM, Registry, ReleaseError, Runtime,
-    Watcher, atomic_json, hash_bytes, verify_acceptance,
+    Watcher, atomic_json, fingerprint, hash_bytes, verify_acceptance,
 )
 
 
@@ -178,6 +179,8 @@ class WatchTests(unittest.TestCase):
         self.root = Path(self.folder.name)
         (self.root / "state").mkdir()
         (self.root / "secrets").mkdir()
+        (self.root / "verification").mkdir()
+        self.pins = self.root / "verification/production-release-pins.json"
         for name, value in {"web": "PERO_OPENCODE_URL=http://opencode:4096", "go": "OPENCODE_GO_API_KEY=secret-1",
                             "opencode": "OPENCODE_SERVER_PASSWORD=secret-2"}.items():
             (self.root / "secrets" / (name + ".env")).write_text(value + "\n")
@@ -185,6 +188,56 @@ class WatchTests(unittest.TestCase):
 
     def watcher(self):
         return Watcher(self.root, self.registry, self.runtime)
+
+    def assert_production_window(self, *letters):
+        digests = [release(letter)["manifestDigest"] for letter in letters]
+        self.assertEqual(self.watcher().state["acceptedHistory"], digests)
+        text = self.pins.read_text()
+        self.assertEqual(json.loads(text), {"version": 1, "fingerprints": [
+            hashlib.sha256(("pero-cad/production-retention/v1:" + digest).encode("ascii")).hexdigest()
+            for digest in digests
+        ]})
+        self.assertNotIn("sha256:", text)
+        self.assertNotIn("secret-", text)
+
+    def test_legacy_production_history_bootstraps_only_accepted_and_previous(self):
+        before = {**release("b"), "fingerprint": fingerprint(self.root, release("b")["opencodeInputs"])}
+        atomic_json(self.root / "state/watch.json", {"schema": 1, "accepted": before,
+                    "previous": release("a"), "latest": release("d")})
+        self.registry.data = release("b")
+        self.watcher().run()
+        self.assertEqual(self.runtime.events, [])
+        self.assert_production_window("b", "a")
+
+    def test_retention_snapshot_is_withdrawn_before_pointer_read_and_during_failed_acceptance(self):
+        self.watcher().run()
+        original = self.registry.stable
+        def read_stable(cached):
+            self.assertFalse(self.pins.exists())
+            return original(cached)
+        self.registry.stable = read_stable
+        attempted = self.runtime.accept
+        def accept(*args):
+            self.assertFalse(self.pins.exists())
+            return attempted(*args)
+        self.runtime.accept = accept
+        self.runtime.fail_qa = True
+        for failed in ("b", "c"):
+            self.registry.data = release(failed)
+            with self.assertRaisesRegex(ReleaseError, "Browser check failed"):
+                self.watcher().run()
+            self.assert_production_window("a")
+
+    def test_acceptance_rotates_distinct_releases_and_retries_preserve_the_window(self):
+        for current in ("a", "b", "c", "d"):
+            self.registry.data = release(current)
+            self.watcher().run()
+        self.assert_production_window("d", "c", "b")
+        self.watcher().run(force_retry=True)
+        self.assert_production_window("d", "c", "b")
+        self.registry.data = release("c")
+        self.watcher().run()
+        self.assert_production_window("c", "d", "b")
 
     def test_full_then_mini_and_wait_before_install(self):
         self.watcher().run()

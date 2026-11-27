@@ -35,6 +35,8 @@ REFERENCE_TIME_TARGETS = {"medianMs": 60_000, "p95Ms": 120_000}
 LOCAL_EDIT_LIMIT_MS = 5_000
 FATAL_PROVIDER_ERRORS = {"PROVIDER_AUTH", "PROVIDER_RATE_LIMIT", "PROVIDER_MODEL_MISMATCH", "RECEIPT_UNAVAILABLE"}
 PAYLOAD_KEYS = {"schemaVersion", "revision", "platform", "web", "opencode", "opencodeInputs"}
+RETENTION_FINGERPRINT_DOMAIN = b"pero-cad/production-retention/v1:"
+RETENTION_SNAPSHOT = "production-release-pins.json"
 ACTIVE_TURNS = "FROM web_turns WHERE status IN ('queued', 'running')"
 ACTIVE = f"SELECT count(*) {ACTIVE_TURNS};"
 DEFERRED = "Release deferred until a free admission window is available."
@@ -204,10 +206,21 @@ class Registry:
         return {"manifestDigest": digest, **data}
 
 
-def atomic(path, contents):
+def sync_directory(path):
+    if os.name == "posix":
+        directory = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
+
+def atomic(path, contents, mode=None):
     with NamedTemporaryFile(dir=path.parent, prefix="." + path.name + "-", delete=False) as stream:
         target = Path(stream.name)
         try:
+            if mode is not None:
+                target.chmod(mode)
             stream.write(contents)
             stream.flush()
             os.fsync(stream.fileno())
@@ -216,18 +229,13 @@ def atomic(path, contents):
             raise
     try:
         os.replace(target, path)
-        if os.name == "posix":
-            directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
-            try:
-                os.fsync(directory)
-            finally:
-                os.close(directory)
+        sync_directory(path.parent)
     finally:
         target.unlink(missing_ok=True)
 
 
-def atomic_json(path, value):
-    atomic(path, (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode())
+def atomic_json(path, value, mode=None):
+    atomic(path, (json.dumps(value, indent=2, ensure_ascii=False) + "\n").encode(), mode)
 
 
 def fingerprint(root, sidecar_inputs):
@@ -919,9 +927,31 @@ class Watcher:
         for key in ("accepted", "previous", "latest"):
             if self.state.get(key):
                 record(self.state[key])
+        self.retention_snapshot = root / "verification" / RETENTION_SNAPSHOT
 
     def save(self):
         atomic_json(self.path, self.state)
+
+    def production_history(self):
+        current = [self.state[key]["manifestDigest"] for key in ("accepted", "previous") if self.state.get(key)]
+        history = self.state.get("acceptedHistory")
+        if history is None and "acceptedHistory" not in self.state:
+            history = list(dict.fromkeys(current))
+            self.state["acceptedHistory"] = history
+            self.save()
+        check(isinstance(history, list) and len(history) <= 3 and
+              all(isinstance(digest, str) and DIGEST.fullmatch(digest) for digest in history) and
+              len(set(history)) == len(history) and all(digest in history for digest in current),
+              "Invalid production release history.")
+        return history
+
+    def publish_retention_snapshot(self):
+        history = self.production_history()
+        if not history or not self.state.get("accepted") or not self.retention_snapshot.parent.is_dir():
+            return
+        fingerprints = [hashlib.sha256(RETENTION_FINGERPRINT_DOMAIN + digest.encode("ascii")).hexdigest()
+                        for digest in history]
+        atomic_json(self.retention_snapshot, {"version": 1, "fingerprints": fingerprints}, mode=0o644)
 
     def failed(self, transaction, reason):
         self.state["failed"] = {
@@ -965,6 +995,26 @@ class Watcher:
         self.save()
 
     def run(self, force_retry=False, full=False):
+        # A retention audit that already read this file still protects its stable pointer.
+        # Withdraw the snapshot BEFORE looking at that pointer so a concurrent test of an
+        # older candidate cannot be mistaken for a finalized acceptance window.
+        try:
+            self.retention_snapshot.unlink()
+        except FileNotFoundError:
+            pass
+        else:
+            sync_directory(self.retention_snapshot.parent)
+        self.production_history()
+        try:
+            return self.run_release(force_retry, full)
+        finally:
+            if not self.state.get("transaction"):
+                try:
+                    self.publish_retention_snapshot()
+                except OSError:
+                    print("Production release retention snapshot is unavailable.", flush=True)
+
+    def run_release(self, force_retry=False, full=False):
         if self.state.get("transaction"):
             self.recover()
             return "Recovered the prior release transaction."
@@ -1030,6 +1080,8 @@ class Watcher:
             raise ReleaseError(detail) from None
         if accepted and accepted["manifestDigest"] != candidate["manifestDigest"]:
             self.state["previous"] = accepted
+        digest = candidate["manifestDigest"]
+        self.state["acceptedHistory"] = [digest, *(prior for prior in self.state["acceptedHistory"] if prior != digest)][:3]
         self.state["accepted"] = {**candidate, "fingerprint": config, "referenceManifestSha256": corpus,
                                   "mode": mode, "at": now(), "report": transaction["report"]}
         self.state.pop("failed", None)

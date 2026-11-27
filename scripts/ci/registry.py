@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Verify an OCI build, then publish or retain the three paired CAD releases."""
+"""Verify an OCI build, then publish or retain accepted paired CAD releases."""
 
 import argparse
 from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
 import hashlib
 from http.client import HTTPConnection, HTTPException
 import json
@@ -13,6 +14,7 @@ import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
 from time import sleep
+from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
 OWNER = "BelarusNoob"
@@ -37,6 +39,10 @@ LOCAL_REGISTRY_IMAGE = (
 REVISION = re.compile(r"[0-9a-f]{40}\Z")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}\Z")
 RUN_NUMBER = re.compile(r"[1-9][0-9]*\Z")
+RETENTION_FINGERPRINT = re.compile(r"[0-9a-f]{64}\Z")
+RETENTION_FINGERPRINT_DOMAIN = b"pero-cad/production-retention/v1:"
+PRODUCTION_RETENTION_URL = "https://cad.peromebel.by/api/web/release-retention.json"
+PRODUCTION_RETENTION_MAX_AGE = timedelta(minutes=15)
 STAGED_TAG = re.compile(r"ci-([0-9a-f]{40})-([1-9][0-9]*)-([1-9][0-9]*)\Z")
 OPENCODE_INPUTS_LABEL = "io.pero.cad.opencode-inputs"
 BUILD_INPUTS = (
@@ -462,8 +468,48 @@ def only_managed(tags, package):
     return bool(tags) and all(re.fullmatch(patterns[package], tag) for tag in tags)
 
 
-def plan_retention(snapshot, stable_digest, now, release_reader):
-    """Keep stable, its two predecessors, and recently staged candidates."""
+class NoRetentionRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def retention_fingerprint(digest):
+    return hashlib.sha256(RETENTION_FINGERPRINT_DOMAIN + digest.encode("ascii")).hexdigest()
+
+
+def production_fingerprints(now):
+    """Read one fresh unauthenticated window from the fixed production origin."""
+    def unique_fields(pairs):
+        value = dict(pairs)
+        check(len(value) == len(pairs), "Duplicate production retention fields")
+        return value
+
+    opener = build_opener(ProxyHandler({}), NoRetentionRedirect())
+    request = Request(PRODUCTION_RETENTION_URL, headers={"Accept": "application/json", "Cache-Control": "no-cache"})
+    try:
+        with opener.open(request, timeout=5) as response:
+            check(response.status == 200 and response.headers.get_content_type() == "application/json" and
+                  any(value.strip() == "no-store" for value in response.headers.get("Cache-Control", "").lower().split(",")),
+                  "Unexpected production retention response")
+            modified = parsedate_to_datetime(response.headers["Last-Modified"])
+            check(modified is not None and modified.tzinfo is not None and
+                  -timedelta(seconds=60) <= now - modified <= PRODUCTION_RETENTION_MAX_AGE, "Stale production retention snapshot")
+            data = response.read(385)
+            check(len(data) <= 384, "Oversized production retention snapshot")
+        value = json.loads(data, object_pairs_hook=unique_fields)
+        check(isinstance(value, dict) and set(value) == {"version", "fingerprints"} and
+              type(value["version"]) is int and value["version"] == 1, "Unknown production retention format")
+        pins = value["fingerprints"]
+        check(isinstance(pins, list) and 1 <= len(pins) <= 3 and
+              all(isinstance(pin, str) and RETENTION_FINGERPRINT.fullmatch(pin) for pin in pins) and
+              len(set(pins)) == len(pins), "Invalid production retention fingerprints")
+        return set(pins), modified + PRODUCTION_RETENTION_MAX_AGE
+    except (OSError, HTTPException, TypeError, ValueError):
+        return None
+
+
+def plan_retention(snapshot, stable_digest, now, release_reader, accepted):
+    """Keep the in-flight stable pointer, accepted CT releases and recent staged candidates."""
     cutoff = now - timedelta(days=7)
     release_versions = snapshot[RELEASE]
     stable_rows = [row for row in release_versions if "stable" in row[2]]
@@ -481,13 +527,11 @@ def plan_retention(snapshot, stable_digest, now, release_reader):
         return payload
 
     audit = {row[1]: known_release(row) for row in release_versions if row[2]}
-    history = sorted(
-        (row for row in release_versions if row[1] != stable_digest and
-         any(re.fullmatch(r"promoted-[0-9a-f]{40}", tag) for tag in row[2])),
-        key=lambda row: (row[3], row[0]), reverse=True,
-    )
-    protected = {stable_digest, *(row[1] for row in history[:2])}
-    superseded = {row[1] for row in history[2:]}
+    check(1 <= len(accepted) <= 3 and set(accepted) <= {row[1] for row in release_versions},
+          "Production acceptance window does not match the release inventory")
+    protected = {stable_digest, *accepted}
+    superseded = {row[1] for row in release_versions if row[1] not in protected and
+                  any(re.fullmatch(r"promoted-[0-9a-f]{40}", tag) for tag in row[2])}
     expired = {RELEASE: [], WEB: [], OPENCODE: []}
     referenced = {WEB: set(), OPENCODE: set()}
     superseded_images = {WEB: set(), OPENCODE: set()}
@@ -532,13 +576,24 @@ def cleanup(apply, expected_revision=None):
             return None
         check(resolve(RELEASE, f"sha-{expected_revision}") == stable,
               "Stable does not match the completed run's immutable release")
+    checked_at = datetime.now(timezone.utc)
+    window = production_fingerprints(checked_at)
+    if window is None:
+        print("Production acceptance window is unavailable or stale. Retention skipped all deletions.")
+        return None
+    fingerprints, valid_until = window
     snapshot = {package: versions(package) for package in (RELEASE, WEB, OPENCODE)}
-    plan, referenced = plan_retention(snapshot, stable, datetime.now(timezone.utc), read_release)
+    accepted = {row[1] for row in snapshot[RELEASE] if retention_fingerprint(row[1]) in fingerprints}
+    if len(accepted) != len(fingerprints):
+        print("A production acceptance pin is missing from the active registry. Retention skipped all deletions.")
+        return None
+    plan, referenced = plan_retention(snapshot, stable, checked_at, read_release, accepted)
     for package, digests in referenced.items():
         for digest in sorted(digests):
             check(resolve(package, digest) == digest, f"Unreadable image referenced by a retained release: {package}")
     check(resolve(RELEASE, "stable") == stable, "Stable changed during the retention audit")
-    rows = ["## GHCR release retention", "", f"Stable digest {stable}", "",
+    rows = ["## GHCR release retention", "", f"Stable digest {stable}",
+            f"Production releases pinned: {len(accepted)}", "",
             "| Package | Version | Manifest | Layer bytes |", "| --- | ---: | --- | ---: |"]
     for package, candidates in plan.items():
         for version_id, digest, _, _ in candidates:
@@ -565,6 +620,9 @@ def cleanup(apply, expected_revision=None):
             current = parse_version(json.loads(github(path)))
             check(current == candidate, f"Package version {version_id} changed after the audit")
             check(resolve(RELEASE, "stable") == stable, "Stable changed before a version deletion")
+            if datetime.now(timezone.utc) > valid_until:
+                print("Production acceptance window expired during the audit. Retention skipped the remaining deletions.")
+                return None
             github("--method", "DELETE", path)
             print(f"Deleted {package} {version_id} {digest}", flush=True)
     return stable
@@ -643,7 +701,7 @@ def main():
         publish(args)
     else:
         stable = cleanup(args.apply, args.expected_revision)
-        if stable is not None or args.expected_revision is None:
+        if stable is not None or not args.apply and args.expected_revision is None:
             cleanup_build_cache(args.apply, stable)
 
 

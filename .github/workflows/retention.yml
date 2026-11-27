@@ -27,7 +27,7 @@ defaults:
 
 jobs:
   retain:
-    name: Retain three promoted OCI releases
+    name: Retain accepted production OCI releases
     if: >-
       github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main' &&
       (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' ||
