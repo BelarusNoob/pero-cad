@@ -33,7 +33,7 @@ function observed():FastPerception {
 }
 
 async function raster(withSlats:boolean,withPlate=true,slatEnds:[number,number]=[383,333],separate=false,
-  mirrorBand?: 'reflection' | 'shelf') {
+  mirrorBand?: 'reflection' | 'shelf', roof?:'connected'|'separate-shelf'|'overhang') {
   const rgb=Buffer.alloc(w*h*3,228);
   const paint=(box:Box,color:(x:number,y:number)=>number)=>{
     for(let y=box[1];y<box[3];y++)for(let x=box[0];x<box[2];x++){
@@ -51,6 +51,16 @@ async function raster(withSlats:boolean,withPlate=true,slatEnds:[number,number]=
   if(mirrorBand==='shelf') paint([243,275,318,289],()=>194);
   paint([146,190,224,202],()=>62);
   for(const center of [152,173,194,215])paint([center-2,185,center+2,199],()=>54);
+  if(roof){
+    paint([230,309,243,368],()=>128);
+    paint([243,309,342,336],vertical);
+    paint([243,336,342,482],()=>190);
+    const leaves=roof==='overhang'?[235,351]:[243,342];
+    const bottom=roof==='separate-shelf'?327:336;
+    paint([leaves[0],315,leaves[1],bottom],()=>202);
+    paint([leaves[0],bottom-3,leaves[1],bottom],()=>89);
+    if(roof==='separate-shelf')paint([243,336,342,339],()=>88);
+  }
   return sharp(rgb,{raw:{width:w,height:h,channels:3}}).png().toBuffer();
 }
 
@@ -91,6 +101,25 @@ function markedWall(box:Box=[126,42,342,456]) {
     {id:'existing-shelf',parentId:'case-a',kind:'shelf',bbox:normalized([131,82,337,90]),widthMm:760,depthMm:220,thicknessMm:31});
   return design;
 }
+
+it.each([-5,-2,-1,0,1,2,5])('узнаёт одну и ту же подписанную крышку при смещении разметки на %i пикселей',async shift=>{
+  const initial=markedWall([126,42,342,383]);
+  initial.accessories.push({id:'roof-reading',parentId:shift<0?'case-a':'long-mark',kind:shift%2===0?'panel':'shelf',
+    basis:shift%2===0?'Горизонтальный настил':'Верхняя полоса', bbox:normalized([243+shift,317-shift,342+shift,335-shift])});
+  const matched=await refineFacadeLayout(initial,await raster(true,true,[383,333],false,undefined,'connected'),views,notes);
+  expect(matched.accessories.some(part=>part.id==='roof-reading')).toBe(false);
+  expect(matched.accessories.filter(part=>part.kind==='shelf').map(part=>part.id)).toEqual(['existing-shelf']);
+});
+
+it.each(['separate-shelf','overhang','signed','different-owner'] as const)('сохраняет отдельную доску или заданный вынос (%s)',async kind=>{
+  const initial=markedWall([126,42,342,383]);
+  initial.accessories.push({id:'distinct-board',parentId:kind==='different-owner'?'case-b':'long-mark',kind:'shelf',
+    bbox:normalized(kind==='overhang'?[235,315,351,336]:[243,315,342,kind==='separate-shelf'?330:336])});
+  const photo=await raster(true,true,[383,333],false,undefined,kind==='signed'||kind==='different-owner'?'connected':kind);
+  const brief=kind==='signed'?'Отдельная верхняя полка над тумбой с вылетом 25 мм.':'';
+  const result=await refineFacadeLayout(initial,photo,views,notes,brief);
+  expect(result.accessories.some(part=>part.id==='distinct-board')).toBe(true);
+});
 
 it.each(['reflection','shelf','specified-shelf','projecting','uncertain-card'] as const)(
   'подтверждает размеры выбранной полки и различает отражение и отдельную полку у того же края (%s)', async mode => {

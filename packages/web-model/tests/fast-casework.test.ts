@@ -10,6 +10,62 @@ import { actualInventory } from '../src/storage-inventory.js';
 import { storageOrder } from '../src/storage-order.js';
 
 const source: FastPerception['sources'] = [{ image: 1, role: 'drawing' }];
+
+function measuredSectionEnvelope() {
+  const layout:FastPerception={visualImage:1,sources:source,accessories:[],blocks:[
+    {id:'left',name:'Левая секция',kind:'cabinet',bbox:[50,200,350,900],dimensions:{widthMm:600,heightMm:900,depthMm:400},
+      faces:[{kind:'door',bbox:[50,200,350,900],pull:{kind:'bar',form:'projecting',bbox:[310,440,320,710]}}]},
+    {id:'right',name:'Правая секция',kind:'cabinet',bbox:[600,200,900,900],dimensions:{widthMm:650,heightMm:950,depthMm:430,yaw:90,xMm:1500,yMm:420},
+      faces:[{kind:'door',bbox:[600,200,900,900],pull:{kind:'bar',form:'projecting',bbox:[610,440,620,710]}}]},
+  ]};
+  const views:FastCaseworkView[] = [{image:1,widthMm:600,heightMm:900,depthMm:400,bounds:{left:55,top:30,right:355,bottom:480}},
+    {image:1,widthMm:650,heightMm:950,depthMm:430,bounds:{left:480,top:30,right:805,bottom:505}}];
+  return {layout,views,brief:'Две отдельные секции по размерному чертежу.'};
+}
+
+it('сверяет полный габарит каждой секции в её осях и на отметке установки с закрытыми створками',()=>{
+  const output=compileFastCasework(measuredSectionEnvelope());
+  expect(output.checks.filter(check=>check.label==='Полная ширина').map(check=>check.actual)).toEqual([600,650]);
+  expect(output.checks.filter(check=>check.label==='Полная высота').map(check=>check.actual)).toEqual([900,950]);
+  const {scene}=compileWebModel(output.spec);
+  expect(scene.panels.find(part=>part.moduleId==='right'&&part.role==='top')?.max[1]).toBe(1370);
+  expect(scene.solids?.filter(part=>part.role==='handle')).toHaveLength(2);
+  expect(scene.motions?.filter(motion=>motion.kind==='door')).toHaveLength(2);
+  expect(scene.motions?.every(motion=>motion.base===0)).toBe(true);
+});
+
+it.each(['left-width','right-width','right-height'] as const)('называет принадлежащую секции деталь за подписанным габаритом (%s)',variant=>{
+  const input=measuredSectionEnvelope();
+  const parentId=variant==='left-width'?'left':'right';
+  const bbox:FastPerception['accessories'][number]['bbox']=variant==='left-width'?[305,400,358,413]:
+    variant==='right-width'?[852,400,911,413]:[650,188,790,214];
+  input.layout.accessories.push({id:'projecting-board',kind:'shelf',parentId,bbox,
+    ...(variant==='right-height'?{thicknessMm:32}:{widthMm:130})});
+  const label=variant==='right-height'?'полная высота':'полная ширина';
+  expect(()=>compileFastCasework(input)).toThrow(new RegExp((parentId==='left'?'Левая':'Правая')+' секция.*'+label+'.*Настенная полка','u'));
+});
+
+it('не подменяет подписанную ширину корпуса явным свесом и не включает независимую полку во второй блок',()=>{
+  const input=measuredSectionEnvelope();
+  input.brief='Левый корпус — 600 × 900 × 400 мм. Полка с выступом справа по заданию.';
+  input.layout.accessories.push({id:'documented-overhang',parentId:'left',kind:'shelf',bbox:[305,400,358,413],widthMm:130},
+    {id:'independent-shelf',parentId:'right',kind:'shelf',bbox:[924,400,992,413],widthMm:100});
+  const result=compileFastCasework(input),{scene}=compileWebModel(result.spec);
+  expect(result.spec.modules.find(module=>module.id==='left')?.width).toBe(600);
+  expect(scene.panels.find(part=>part.id==='documented-overhang/panel')?.max[0]).toBe(640);
+  expect(scene.panels.some(part=>part.id==='independent-shelf/panel')).toBe(true);
+  expect(result.checks.filter(check=>check.label==='Полная ширина').map(check=>check.actual)).toEqual([650]);
+  expect(result.text).toMatch(/Левая секция — ширина корпуса 600 мм.*640 мм/u);
+});
+
+it('не переносит неподтверждённую подпись корпуса на проверку полного габарита',()=>{
+  const input=measuredSectionEnvelope();
+  input.layout.accessories.push({id:'wide-board',kind:'shelf',parentId:'left',bbox:[305,400,358,413],widthMm:130});
+  const unsupported:SourceNote={image:1,role:'specification',subject:'Карточка',requirements:['Левый корпус — 600 × 900 × 400 мм.'],
+    layout:[],uncertainty:[],measured:[]};
+  expect(()=>compileFastCasework({...input,notes:[unsupported]})).toThrow(/Левая секция — полная ширина.*600 мм.*640 мм/u);
+});
+
 it('проверяет сохранённые фото-ручки до сборки и не растягивает нижний захват на верхнюю дверцу',()=>{
   const lower:[number,number,number,number]=[475,620,490,940];
   const layout:FastPerception={visualImage:1,sources:[{image:1,role:'appearance'}],accessories:[],blocks:[{

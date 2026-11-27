@@ -16,6 +16,8 @@ export type CheckGroup = {
   signedDepth: boolean; signedPlinth: boolean; blockIds: string[];
   requestedDepth?: number;
   depthIncludesFittings?: boolean;
+  signedSectionEnvelope?: boolean;
+  signedBodyEnvelope?: boolean;
 };
 export type WallShelfCheck = { yaw: CheckGroup['yaw']; width?: number; depth?: number; thickness?: number };
 export type FastStockProof = {
@@ -50,21 +52,32 @@ function extents(parts: { min: Vec3; max: Vec3 }[], axis: 0 | 1 | 2) {
 }
 
 /** Physical bounds, including hardware in its authored closed position and owned accessories. */
+function ownedCaseworkParts(scene: Scene, spec: WebSpec, group: CheckGroup, extras: readonly string[], wholeScene: boolean) {
+  const owned = new Set([...group.blockIds, ...extras]);
+  for (const run of spec.sharedRuns ?? []) {
+    if (run.kind === 'plinth' && run.moduleIds.every(id => owned.has(id))) owned.add(run.id);
+  }
+  return [...scene.panels, ...(scene.solids ?? [])].filter(part => wholeScene||owned.has(part.moduleId)).map(part => local(part, group));
+}
+
 export function closedCaseworkBounds(scene: Scene, spec: WebSpec, group: CheckGroup, extras: readonly string[], wholeScene: boolean): { min: Vec3; max: Vec3 } {
   if (wholeScene) {
     const { min, max } = local(scene.bounds, group);
     return { min, max };
   }
-  const owned = new Set([...group.blockIds, ...extras]);
-  for (const run of spec.sharedRuns ?? []) {
-    if (run.kind === 'plinth' && run.moduleIds.every(id => owned.has(id))) owned.add(run.id);
-  }
-  const parts = [...scene.panels, ...(scene.solids ?? [])].filter(part => owned.has(part.moduleId)).map(part => local(part, group));
+  const parts = ownedCaseworkParts(scene,spec,group,extras,false);
   if (!parts.length) throw modelError('MODEL_INVALID', 'Не найдены детали для проверки замкнутого габарита корпуса.');
   return {
     min: [0, 1, 2].map(i => Math.min(...parts.map(part => part.min[i]))) as Vec3,
     max: [0, 1, 2].map(i => Math.max(...parts.map(part => part.max[i]))) as Vec3,
   };
+}
+
+export function caseworkEnvelopeOutlier(scene:Scene,spec:WebSpec,group:CheckGroup,extras:readonly string[],wholeScene:boolean,
+  axis:0|1|2,low:number,high:number) {
+  const excess = ({min,max}:{min:Vec3;max:Vec3}) => Math.max(low-min[axis],max[axis]-high);
+  const parts=ownedCaseworkParts(scene,spec,group,extras,wholeScene).filter(item=>excess(item)>tolerance);
+  return parts.sort((a,b)=>excess(b)-excess(a))[0]?.part.name;
 }
 
 function readWidths(parts: Datum[], shell: Datum[], left: number, right: number) {

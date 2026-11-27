@@ -98,6 +98,78 @@ export function reconcileMeasuredWallShelves(layout: FastPerception, wall: Acces
   if (removable.length) layout.accessories = layout.accessories.filter(part => !removable.includes(part));
 }
 
+const externalBoard = /(?:свес|вынос|вылет|выступ)\p{L}*|(?:отдельн|на\s+кронштейн)\p{L}*[^.!?;]{0,22}(?:полк|крышк|столешниц|настил)/iu;
+const boardWords = /полк|полок|крышк|столешниц|козыр|настил|верхн\p{L}*\s+панел/iu;
+
+function photoShowsRoof(box: Box, lane: { left: number; right: number; roof: number }, raster: Pixels, seam: Seam) {
+  const {left,right,roof}=lane, span=right-left, hintHeight=height(box);
+  const sideTolerance=Math.max(6,Math.min(14,span*.062));
+  const hintTolerance=sideTolerance+3;
+  if(span<36 || hintHeight<4 || hintHeight>span*.22 || Math.abs(box[0]-left)>hintTolerance || Math.abs(box[2]-right)>hintTolerance ||
+      Math.abs(box[3]-roof)>Math.max(8,hintHeight*.63))return false;
+  const from=Math.ceil(left+span*.12),to=Math.floor(right-span*.12);
+  const first=Math.ceil(box[1]-9), last=Math.floor(Math.min(box[1]+6,roof-4));
+  // The first transition starts the top. Its shadow below can be darker than the actual upper edge.
+  const top=Array.from({length:Math.max(0,last-first+1)},(_,i)=>first+i).find(y=>seam(1,y,y,from,to,15)!==undefined);
+  if(top===undefined)return false;
+  const lip=seam(1,Math.max(top+5,box[3]-Math.max(9,hintHeight*.82)),Math.min(roof+7,box[3]+6),from,to,19,box[3]);
+  if(lip===undefined||lip-top>Math.min(span*.24,hintHeight*1.45)+3||lip+22>=raster.height)return false;
+  // The two lateral edges of the cap and the front continue along the same physical uprights.
+  if([left,right].some(x=>{
+    const cap=seam(0,x-sideTolerance,x+sideTolerance,top+2,lip-1,12,x);
+    const front=seam(0,x-sideTolerance,x+sideTolerance,lip+6,lip+22,12,x);
+    return cap===undefined||front===undefined||Math.abs(cap-front)>Math.max(3,span*.018);
+  }))return false;
+  if(top<5)return false;
+  const columns=Array.from({length:17},(_,i)=>Math.round(from+(to-from)*i/16));
+  const resembles=(a:number,b:number)=>columns.filter(x=>[0,1,2].every(axis=>
+    Math.abs(raster.data[(a*raster.width+x)*3+axis]-raster.data[(b*raster.width+x)*3+axis])<=24)).length>=13;
+  const lid=top+Math.min(4,Math.floor((lip-top)/2));
+  if(!resembles(lid,lip+8)||!resembles(lid,lip+12))return false;
+  // A separate suspended shelf can share the side edges. Its gap exposes the same background as above its top.
+  let background=0;
+  for(let y=lid+1;y<lip+8;y++){
+    background=!resembles(lid,y)&&resembles(top-4,y)?background+1:0;
+    if(background>=3)return false;
+  }
+  return true;
+}
+
+/** A thin observation of an existing measured top belongs to its shell rather than creating a second board. */
+export function reconcileMeasuredRoofBoards(layout:FastPerception,block:Block,view:DimensionedView,frame:Box,raster:Pixels,
+  written:string,seam:Seam):Pick<Accessory,'parentId'|'bbox'>[] {
+  if(!view.shells.length)return [];
+  const namedProjection=written.split(/[.;!?\n]/u).some(clause=>boardWords.test(clause)&&externalBoard.test(clause)&&
+    !/без\s+(?:свеса|выноса|вылета|выступа)|не\s+(?:выступает|добавлять)/iu.test(clause));
+  if(namedProjection)return [];
+  const children=new Set(layout.accessories.map(part=>part.parentId));
+  const backed=new Set(layout.accessories.filter(part=>(part.kind==='slats'||part.kind==='panel')&&part.parentId===block.id&&
+    !externalBoard.test(part.basis??'')).map(part=>part.id));
+  const sx=(mm:number)=>frame[0]+mm*width(frame)/view.widthMm;
+  const sy=(mm:number)=>frame[3]-mm*height(frame)/view.heightMm;
+  const fronts=block.faces.filter(face=>face.kind!=='open'&&face.kind!=='fixed').map(face=>pixels(face.bbox,raster));
+  const lanes=view.shells.flatMap(shell=>{
+    const left=sx(shell.leftMm),right=sx(shell.rightMm),roof=sy(shell.topMm),w=right-left;
+    const facing=fronts.filter(face=>Math.abs(face[1]-roof)<=Math.max(8,height(frame)*.03) && face[3]>=roof+10)
+      .map(face=>[Math.max(left,face[0]),Math.min(right,face[2])]).sort((a,b)=>a[0]-b[0]);
+    let covered=0,end=left;
+    for(const [lo,hi] of facing){covered+=Math.max(0,hi-Math.max(end,lo));end=Math.max(end,hi);}
+    return covered>=w*.82?[{left,right,roof}]:[];
+  });
+  if(!lanes.length)return [];
+  const occlusions:Pick<Accessory,'parentId'|'bbox'>[]=[];
+  layout.accessories=layout.accessories.filter(part=>{
+    if((part.kind!=='shelf'&&part.kind!=='panel')||(part.parentId!==block.id&&!backed.has(part.parentId))||children.has(part.id)||
+      (part.count??1)!==1||part.widthMm!==undefined||part.heightMm!==undefined||part.depthMm!==undefined||part.thicknessMm!==undefined||
+      part.use||part.depthQuote||part.pocketId||part.projection==='projecting'||part.projection==='inset'||externalBoard.test(part.basis??''))return true;
+    const box=pixels(part.bbox,raster);
+    if(lanes.filter(lane=>photoShowsRoof(box,lane,raster,seam)).length!==1)return true;
+    occlusions.push({parentId:part.parentId,bbox:part.bbox});
+    return false;
+  });
+  return occlusions;
+}
+
 function measuredOpenRuns(view: DimensionedView, frame: Box): WallSite[] {
   const scale = view.widthMm / width(frame), vertical = view.heightMm / height(frame);
   if (!(scale > 0 && vertical > 0 && Math.abs(Math.log(scale / vertical)) < .20)) return [];

@@ -294,7 +294,8 @@ function wallSupportsShelf(wall: Accessory, shelf: Accessory) {
     sTop >= top - 12 && sBottom <= bottom + 12;
 }
 
-export function refineSlatAppearance(layout: FastPerception, raster: Raster, views: readonly View[], notes: readonly SourceNote[] = []): FastPerception {
+export function refineSlatAppearance(layout: FastPerception, raster: Raster, views: readonly View[], notes: readonly SourceNote[] = [],
+  roofOcclusions: readonly Pick<Accessory, 'parentId' | 'bbox'>[] = []): FastPerception {
   if (!layout.accessories.some(part => part.kind === 'slats')) return layout;
   const blocks = [...layout.blocks].sort((a, b) => a.bbox[0] - b.bbox[0]);
   const orderedViews = [...views].sort((a, b) => a.bounds.left - b.bounds.left);
@@ -323,7 +324,8 @@ export function refineSlatAppearance(layout: FastPerception, raster: Raster, vie
       (signed.heightMm === undefined || Math.abs(view.heightMm - signed.heightMm) < .2));
     const view = matching.length === 1 ? matching[0] : canPair ? orderedViews[blocks.indexOf(block)] : undefined;
     const obstacles = [...layout.accessories.filter(item => item !== part && ['mirror', 'hooks', 'shelf'].includes(item.kind) &&
-      blockOf(item.parentId) === block), ...block.faces.filter(face => face.kind !== 'open')].map(item => pixels(item.bbox));
+      blockOf(item.parentId) === block), ...roofOcclusions.filter(item=>blockOf(item.parentId)===block),
+      ...block.faces.filter(face => face.kind !== 'open')].map(item => pixels(item.bbox));
     const wall = pixels(part.bbox);
     const finish = part.finish ? undefined : slatFinish.material ?? (wood && bodyColor && frontColor &&
       agreesWithBody(raster, wall, obstacles, wood, frontColor, bodyColor) ? order.boardMaterial : undefined);

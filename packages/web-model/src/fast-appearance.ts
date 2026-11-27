@@ -16,7 +16,7 @@ import { refineSlatAppearance } from './fast-appearance-slats.js';
 import { refinePhotographicHookRows, refinePhotographicShortHookRows } from './fast-appearance-hooks.js';
 import { authoredFacadeFinishes, preservePhotoFaceFinishes, refineNicheLining } from './fast-appearance-materials.js';
 import { recoverReflectedMirrorDoors } from './fast-appearance-mirrors.js';
-import { reconcileMeasuredWallShelves, recoverMeasuredWallParts } from './fast-measured-wall.js';
+import { reconcileMeasuredRoofBoards, reconcileMeasuredWallShelves, recoverMeasuredWallParts } from './fast-measured-wall.js';
 import { registerSeatedCabinet } from './photo-seated-cabinet.js';
 import { dimensionedPhotoClosureSeams } from './fast-appearance-closure-seams.js';
 import { photoSeam as seam } from './photo-raster-edges.js';
@@ -442,6 +442,8 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   const observedShelf=shelfSize(notes);
   const knownCards=notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal);
   const signedShelf=views.length?shelfSize(knownCards,brief):undefined;
+  const authoredBoards=[brief,...knownCards.flatMap(card=>[...card.requirements,...card.layout])].join('\n');
+  const roofOcclusions:Pick<FastPerception['accessories'][number],'parentId'|'bbox'>[]=[];
   const photograph=layout.sources.some(source=>source.image===layout.visualImage&&source.role==='appearance');
   if (photograph && !views.length) for (const block of layout.blocks) resolvePhotographicVerticalRows(block);
   if(photograph)preservePhotoFaceFinishes(layout,p,brief,notes);
@@ -512,6 +514,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
       else delete block.observedClosureSeams;
     }
     if(view)alignLowCompartments(block,view,p,bounds);
+    if(view&&photograph)roofOcclusions.push(...reconcileMeasuredRoofBoards(layout,block,view,bounds,p,authoredBoards,(...args)=>strongest(p,...args)));
     if (photograph) refinePhotoDrawerGaps(block, p, brief, notes);
     const wall=layout.accessories.find(a=>a.parentId===block.id && a.kind==='slats');
     if(wall && view?.shells.length){
@@ -531,7 +534,7 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
     if(view && wall){
       mountWallAccessories(layout,block,view,p,bounds,observedShelf);
       if(photograph && signedShelf) reconcileMeasuredWallShelves(layout,wall,view,bounds,p,signedShelf,
-        [brief,...knownCards.flatMap(card=>[...card.requirements,...card.layout])].join('\n'),(...args)=>strongest(p,...args));
+        authoredBoards,(...args)=>strongest(p,...args));
     }
     if(!wall || !observedShelf || layout.accessories.some(a=>a.kind==='shelf' && (a.parentId===block.id || a.parentId===wall.id)))continue;
     const physicalWidth=view?.widthMm??block.dimensions?.widthMm;
@@ -574,5 +577,5 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
   if(photograph)for(const block of profiled.blocks){
     if(block.drawerPhotoDatums?.elevation)refinePhotoDrawerGaps(block,p,brief,notes);
   }
-  return refineSlatAppearance(profiled,p,views,notes);
+  return refineSlatAppearance(profiled,p,views,notes,roofOcclusions);
 }

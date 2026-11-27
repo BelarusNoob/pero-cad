@@ -26,7 +26,7 @@ import { verifyPocketSections } from './fast-casework-niche-pocket.js';
 import { reconcilePhotoCaseworkLayout, underSeatDrawerAssumptions } from './fast-casework-observation.js';
 import { resolvePhotographicVerticalRows } from './fast-casework-repeat.js';
 import { fastPerceptionSchema, type FastPerception } from './fast-perception.js';
-import { closedCaseworkBounds, verifyCompiledFastCasework, type CheckGroup, type FastCaseworkCheck, type FastStockProof,
+import { caseworkEnvelopeOutlier, closedCaseworkBounds, verifyCompiledFastCasework, type CheckGroup, type FastCaseworkCheck, type FastStockProof,
   type WallShelfCheck } from './fast-casework-verify.js';
 import { cutFastWallPanels, type WallStep } from './fast-casework-wall.js';
 import type { SourceNote } from './reference-context.js';
@@ -73,6 +73,7 @@ type Leaf = { face: Face; shape: Shape; pull?: Shape; openingCell?:true };
 type Placed = { visual: VisualBlock; view?: FastCaseworkView; id: string; name: string; width: number; height: number; depth: number;
   x: number; y: number; z: number; yaw: Yaw; plinth: number; signedDepth: boolean; signedPlinth: boolean;
   requestedDepth?: number; depthIncludesFittings?: boolean; mounting?: ReturnType<typeof resolvePhotoMount>['mounting'];
+  signedSectionEnvelope?: boolean; signedBodyEnvelope?: boolean;
   legs?: ReturnType<typeof resolvePhotoMount>['legs'] };
 
 const gap = 2;
@@ -150,7 +151,12 @@ function printedDepths(lines: readonly string[]) {
     const size = explicitEnvelope('Габарит: ' + line);
     if (size.width === undefined || size.height === undefined || size.depth === undefined) return [];
     const datum = statedCaseworkDepthDatum(line);
-    return [{ ...size, datum, bodyOnly: datum ? datum === 'closed-panels' : nominalDepth(line) || /^\s*(?:наружн\p{L}*\s+)?(?:корпус|каркас)(?!\p{L})/iu.test(line) }];
+    const owner = line.split(/\d/u,1)[0];
+    const bodyOnlyEnvelope = /(?:габарит|размер)\p{L}*\s+(?:(?:самого|закрытого)\s+)?(?:корпуса|каркаса)(?!\p{L})|^\s*(?:(?:лев|прав|средн|наружн|закрыт)\p{L}*\s+){0,2}(?:корпус|каркас)(?!\p{L})/iu.test(owner);
+    const side = /лев\p{L}*\s+(?:корпус|каркас|блок|шкаф|изделие)/iu.test(owner) ? 'left'
+      : /прав\p{L}*\s+(?:корпус|каркас|блок|шкаф|изделие)/iu.test(owner) ? 'right' : undefined;
+    return [{ ...size, datum, side, bodyOnlyEnvelope,
+      bodyOnly: datum ? datum === 'closed-panels' : nominalDepth(line) || /^\s*(?:наружн\p{L}*\s+)?(?:корпус|каркас)(?!\p{L})/iu.test(line) }];
   });
 }
 
@@ -188,9 +194,11 @@ function matchViews(blocks: VisualBlock[], views: readonly FastCaseworkView[], d
 function placement(layout: FastPerception, views: readonly FastCaseworkView[], brief: string, notes: readonly SourceNote[],
   assumptions: Set<string>, numeric: Envelope, requestText?: string, depthDatum?: CaseworkDepthDatum): Placed[] {
   const written = notes.filter(note => note.role === 'specification' && (!note.needsOriginal || note.transcribed)).flatMap(note => note.requirements);
-  const depthFacts = printedDepths([requestText ?? brief, ...written]);
+  const requestedFacts = printedDepths([requestText ?? brief]);
+  const depthFacts = [...requestedFacts,...printedDepths(written)];
   const scopedDepth = layout.blocks.length === 1 ? resolveCaseworkDepthDatum(brief,requestText,depthDatum==='including-hardware'?depthDatum:undefined) : undefined;
   const signedDepthFacts = printedDepths(notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal).flatMap(note=>note.requirements));
+  const signedSectionFacts = [...requestedFacts,...signedDepthFacts];
   const visual = [...layout.blocks].sort((a, b) => a.bbox[0] - b.bbox[0]).map(block => layout.blocks.length !== 1 ? block : ({
     ...block, dimensions: { ...block.dimensions,
       ...(numeric.width !== undefined && { widthMm: numeric.width }), ...(numeric.height !== undefined && { heightMm: numeric.height }),
@@ -238,6 +246,8 @@ function placement(layout: FastPerception, views: readonly FastCaseworkView[], b
     const signedDepth = anchored.has(block.id) || (view?.depthMm ?? d?.depthMm ?? numeric.depth) !== undefined;
     const matches = (fact: typeof depthFacts[number]) => close(row.width, fact.width!) && close(row.height, fact.height!) && close(row.depth, fact.depth!);
     const relevant = depthFacts.filter(matches);
+    const measured = signedSectionFacts.filter(fact=>matches(fact)&&(!fact.side||(fact.side==='left'?index===0:index===visual.length-1)));
+    const signedBodyEnvelope = measured.length>0&&measured.every(fact=>fact.bodyOnlyEnvelope&&fact.datum!=='including-hardware');
     const signedDatums = new Set(signedDepthFacts.filter(matches).flatMap(fact=>fact.datum?[fact.datum]:[]));
     if(!scopedDepth && signedDatums.size>1)fail(row.name+' — уточните, входит ли фурнитура в подписанную глубину '+row.depth+' мм.');
     const datum = scopedDepth ?? [...signedDatums][0];
@@ -251,6 +261,7 @@ function placement(layout: FastPerception, views: readonly FastCaseworkView[], b
       view: legs && view && !bodyOnlyHeight ? viewAboveLegs(view, legs.height) : view,
       x: 0, y: mounting?.elevation ?? (d?.yMm ?? 0) + (legs?.height ?? 0), z: d?.zMm ?? 0, yaw: cabinetYaw(d?.yaw), mounting, legs,
       signedDepth, signedPlinth: (plinthMm ?? view?.plinthMm ?? d?.plinthMm) !== undefined && row.plinth > 0,
+      signedSectionEnvelope: !!view || anchored.has(block.id), signedBodyEnvelope,
       ...(provedDepth && { requestedDepth: row.depth, depthIncludesFittings: totalDepth }) };
   });
   const distance = shapes.length === 2 ? literalSize([brief, ...notes.filter(n => n.role === 'specification').flatMap(n => n.requirements)].join('\n'),
@@ -1673,7 +1684,9 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
       specialModules: new Map(spec.modules.filter(module => !!(module.doors || module.drawers) && specialStocks.has(module.frontMaterial))
         .map(module => [module.id, module.frontMaterial])),
     };
-    const checks = verifyCompiledFastCasework(scene, spec, targets, expected, shelfCheck, stock);
+    const closedScene=spec.motions?.some(motion=>motion.base!==0) ?
+      compileScene({...spec,motions:spec.motions.map(motion=>({...motion,base:0}))}) : scene;
+    const checks = verifyCompiledFastCasework(closedScene, spec, targets, expected, shelfCheck, stock);
     const padding = new Map<string, number>(), reports: string[] = [];
     const oneProduct = bodies.length === 1;
     const wholeScene = oneProduct && !separate?.size;
@@ -1690,14 +1703,14 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
         if (body.mounting.source==='user') checks.push({ scope:target.name,label:'Низ корпуса от пола',expected:body.y,actual:round(low),unit:'mm',source:'size' });
       }
       const extras = attachments?.get(target.id) ?? [];
-      const closed = closedCaseworkBounds(scene, spec, target, extras, wholeScene);
+      const closed = closedCaseworkBounds(closedScene, spec, target, extras, wholeScene);
       const actual = closed.max.map((end, axis) => end - closed.min[axis]);
       const widthScope=/(?<!\p{L})(?:размер|габарит|ширин)\p{L}*\s+(?:(?:самого|закрытого)\s+)?(?:корпуса|каркаса)(?!\p{L})/iu;
       const fullWidthScope=/ширин\p{L}*\s+(?:всего\s+)?издели|(?:общ|полн|наружн)\p{L}*\s+ширин\p{L}*\s+(?:с|вместе)\s+(?:колес|ролик)|включая\s+(?:колес|ролик)/iu;
       const current=input.requestText??'';
       const namedSize=widthScope.test(current)||fullWidthScope.test(current)?current:input.brief;
       const closedCasterWidth=body.legs?.casters&&widthScope.test(namedSize)&&!fullWidthScope.test(namedSize);
-      const panelBounds = profile || closedCasterWidth ? closedCaseworkBounds({ ...scene, solids: [] }, spec, target, [], false) : closed;
+      const panelBounds = profile || closedCasterWidth ? closedCaseworkBounds({ ...closedScene, solids: [] }, spec, target, [], false) : closed;
       if (profile && target.requestedDepth !== undefined && !target.depthIncludesFittings) {
         const panelDepth = round(panelBounds.max[2] - panelBounds.min[2]);
         if (!close(panelDepth, target.requestedDepth, .1)) fail(target.name + ' — глубина панелей с фасадами не совпала с заданием.');
@@ -1726,7 +1739,8 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
           fail(target.name+' — выдвижные фасады и сквозные выемки не совпали с разметкой рядов.');
       }
       const needsOverall = target.requestedDepth !== undefined && target.depthIncludesFittings;
-      const dimensions = oneProduct ? [target.width, target.height + (body.legs?.height ?? 0),
+      const checkWholeSection=oneProduct||target.signedSectionEnvelope&&!target.signedBodyEnvelope;
+      const dimensions = checkWholeSection ? [target.width, target.height + (body.legs?.height ?? 0),
         needsOverall ? target.requestedDepth : undefined] :
         [undefined, undefined, needsOverall ? target.requestedDepth : undefined];
       if (oneProduct && panelBounds.max[2] > target.depth + .1)
@@ -1737,11 +1751,23 @@ function solveCasework(input: CaseworkInput, options:CaseworkCheckOptions = {}, 
         const label = bodyWidth?'Ширина корпуса':['Полная ширина', 'Полная высота', 'Полная глубина'][axis];
         if (!close(size, observed, .1)) {
           if (axis === 2 && !allowances && observed > size) padding.set(target.id, round(observed - size));
-          else fail(target.name + ' — ' + label.toLowerCase() + ' по заданию ' + size + ' мм, в сборке ' + round(observed) + ' мм.');
+          else {
+            const outlier=axis<2&&!bodyWidth?caseworkEnvelopeOutlier(closedScene,spec,target,extras,wholeScene,axis as 0|1,
+              axis===1?-(body.legs?.height??0):0,axis===1?target.height:target.width):undefined;
+            fail(target.name + ' — ' + label.toLowerCase() + ' по заданию ' + size + ' мм, в сборке ' + round(observed) + ' мм.'+
+              (outlier?' За границу выходит «'+outlier+'». Уточните её опору или требуемый вынос.':''));
+          }
         } else checks.push({ scope: target.name, label, expected: size, actual: round(observed), unit: 'mm',
-          source: target.view?.depthMm === size && axis === 2 ? 'drawing' : 'size' });
+          source: [target.view?.widthMm,target.view?.heightMm,target.view?.depthMm][axis] === size ? 'drawing' : 'size' });
         if(bodyWidth&&!close(size,actual[0],.1))reports.push(target.name+' — ширина корпуса '+round(size)+
           ' мм. Полная ширина с повёрнутыми роликами '+round(actual[0])+' мм.');
+      }
+      if(!oneProduct&&target.signedSectionEnvelope&&target.signedBodyEnvelope){
+        if(!close(target.width,actual[0],.1))reports.push(target.name+' — ширина корпуса '+round(target.width)+
+          ' мм. Ширина с выступающими деталями '+round(actual[0])+' мм.');
+        const elevation=target.height+(body.legs?.height??0);
+        if(!close(elevation,actual[1],.1))reports.push(target.name+' — высота корпуса '+round(elevation)+
+          ' мм. Высота с выступающими деталями '+round(actual[1])+' мм.');
       }
       if (target.signedDepth && !close(target.depth, actual[2], .1)) {
         reports.push(target.name + ' — глубина корпуса ' + round(target.depth) + ' мм. Полная глубина с фурнитурой ' + round(actual[2]) + ' мм.');
