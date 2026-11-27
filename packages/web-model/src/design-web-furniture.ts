@@ -31,7 +31,7 @@ import { asksForInformation, describesKitchen, notesText, resolveRetry, userBrie
 import { compileScene } from './scene.js';
 import { builtCaseworkMessage } from './casework-chat.js';
 import { decorativeFacadeRequested } from './casework-front-relief.js';
-import { readCaseworkMountDatum } from './casework-mount-datum.js';
+import { cabinetBodyLabel, readCaseworkMountDatum, requestsCabinetBodyOnly } from './casework-mount-datum.js';
 import { readProfiledFrontDetails } from './casework-profile-perception.js';
 import { readMeasuredProfiledCasework } from './casework-profile-measured.js';
 import { readMeasuredCaseworkPhoto } from './measured-casework-photo-facts.js';
@@ -413,6 +413,7 @@ async function recognizeDimensions(input:WebTurnInput,sources:FastSources,ctx:St
 
 async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources: FastSources, layout: FastPerception, ctx: StepContext,
   observation?: Extract<PhotoDimensionPerception, { kind: 'cabinet' }>, wording?: string, publishMeasured=false):Promise<WebTurnResult> {
+  const bodyOnly=requestsCabinetBodyOnly(brief);
   const proof = input.images.length ? await readDrawingFacadeEvidence(input, sources, brief) : undefined;
   const membership = await reviewAccessoryPlacement(input, brief, sources, layout, ctx, observation?.visualRecheckUsed);
   layout = membership.layout;
@@ -446,18 +447,18 @@ async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources
             corners.radiusMm+' мм';
           notes.push('Эскизный радиус перехода от фасада к боковине — '+sizes+'.');
         }
-        if(b?.mounting?.support==='wall')notes.push('Корпус подвесной. Крепление к стене требует данных об основании.');
+        if(!bodyOnly&&b?.mounting?.support==='wall')notes.push('Корпус подвесной. Крепление к стене требует данных об основании.');
         if(built.spec.panels.some(panel=>panel.name==='Задняя стенка кармана'))notes.push('В облицовке предусмотрен карман с углублённой задней стенкой.');
         notes.push(...built.spec.assumptions.filter(note=>note===unconfirmedPocket||note===partlyConfirmedPocket));
         const offeredDrawer = observed.blocks.some(block=>block.faces.some(face=>face.pull?.basis===drawerTopSketchNote));
         const offeredRadius = built.spec.assumptions.includes(bodyReturnSketchNote);
         const height = draft.groups.find(group=>group.id==='product')?.dimensions.find(row=>row.id==='height')?.valueMm;
-        const mounting = photoMountingQuestion(observed,height);
+        const mounting = bodyOnly?undefined:photoMountingQuestion(observed,height);
         if(offeredDrawer)notes.push(drawerTopSketchNote);
         if(offeredRadius)notes.push(bodyReturnSketchNote);
         if(mounting)notes.push(mounting);
         notes.push(...caseworkObservationNotes(observed,observation).filter(note=>
-          !(offeredRadius && note===bodyReturnUnknownNote) && !(mounting && /тип опоры|уточните монтаж/iu.test(note))));
+          !(offeredRadius && note===bodyReturnUnknownNote) && !((bodyOnly || mounting) && /тип опоры|уточните монтаж/iu.test(note))));
       }
       return { draft,built,confirmLayout:unmarked.length>0,message:notes.length ? [...new Set(notes),wording??'Подходят ли конструкция и размеры для построения?'].join('\n') : wording };
     } catch (error) {
@@ -526,11 +527,14 @@ async function estimateDimensions(input:WebTurnInput, brief:string, sources:Fast
   const analysis=await recognizeDimensions({...input,text:brief},sources,ctx);
   const evidence=analysis.sources;
   let observation=analysis.observation;
+  const bodyOnly=requestsCabinetBodyOnly(brief);
+  if(bodyOnly&&observation.kind==='cabinet'&&observation.cabinet)
+    observation={...observation,subject:cabinetBodyLabel(observation.subject),cabinet:{...observation.cabinet,mounting:undefined}};
   if(!input.current&&!existingLayout&&!evidence.views.length&&observation.kind==='cabinet'&&
       requestedProductDimensions(brief,observation.subject).envelope.height!==undefined){
     const i=observation.overview.image-1, original=input.images[i], size=evidence.sizes[i];
     const support=readConstructionInstructions(brief).mounting?.support;
-    if(original&&size)observation=await calibrateCabinetPhoto(observation,Buffer.from(original.data,'base64'),size,!support||support==='floor');
+    if(original&&size)observation=await calibrateCabinetPhoto(observation,Buffer.from(original.data,'base64'),size,!bodyOnly&&(!support||support==='floor'));
   }
   const options={brief,notes:evidence.notes,imageSizes:evidence.sizes};
   if(observation.kind==='partition' && !input.current){
@@ -562,11 +566,13 @@ async function estimateDimensions(input:WebTurnInput, brief:string, sources:Fast
       if(shouldReadDrawerBank(observation,brief)&&!caseworkEvidence.views.length){
         try {
           const stack=await readObliqueDrawerBank({...input,text:brief},layout,caseworkEvidence.sizes,ctx);
-          if(!stack)return {kind:'clarify',text:'Отметьте лицевую плоскость выбранной тумбы или приложите крупный вид её ящиков и основания.'};
+          if(!stack)return {kind:'clarify',text:bodyOnly?'Отметьте лицевую плоскость выбранного корпуса или приложите крупный вид фасадов и зазоров между ними.':
+            'Отметьте лицевую плоскость выбранной тумбы или приложите крупный вид её ящиков и основания.'};
           layout=stack;
         } catch(error){
           if(!isProviderError(error)||error.code!=='MODEL_INVALID')throw error;
-          return {kind:'clarify',text:'Уточните границы ящиков и опоры выбранной тумбы отдельным крупным видом.'};
+          return {kind:'clarify',text:bodyOnly?'Пришлите крупный вид выбранного ряда, чтобы различить края ящиков и их захваты.':
+            'Уточните границы ящиков и опоры выбранной тумбы отдельным крупным видом.'};
         }
       }
       if(!caseworkEvidence.views.length && needsOpenShelfReading(layout) && observation.overview) {

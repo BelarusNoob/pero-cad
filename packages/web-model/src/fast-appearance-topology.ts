@@ -54,6 +54,45 @@ function horizontalSeams(p:TopologyRaster, box:Box, lo:number, hi:number) {
   return maxima.sort((a,b)=>a.y-b.y);
 }
 
+/** A known upper leaf has its own lower edge where the photograph enters the darker open bay. */
+export function refineDoorAboveOpening(block:Block,p:TopologyRaster,authored:string) {
+  if(block.dimensions?.topTierMm!==undefined || specifiedUpperTreatment(authored) ||
+    /(?:антресол|верхн\p{L}*\s+(?:секци|створк|дверц|фасад))\p{L}*[^.;!?\n]{0,35}\d+(?:[.,]\d+)?\s*(?:мм|см|mm|cm)(?!\p{L})/iu.test(authored))return;
+  const body=px(block.bbox,p),limit=Math.max(4,Math.min(18,h(body)*.018));
+  const median=(values:number[])=>values.sort((a,b)=>a-b)[Math.floor(values.length/2)];
+  for(const door of block.faces.filter(face=>face.kind==='door'&&(face.count??1)===1)){
+    const upper=px(door.bbox,p);
+    if(Math.abs(upper[1]-body[1])>h(body)*.075 || h(upper)<h(body)*.085 || h(upper)>h(body)*.48)continue;
+    const neighbors=block.faces.filter(face=>face.kind==='open'&&(face.count??1)===1).map(face=>({face,box:px(face.bbox,p)}))
+      .filter(({box})=>Math.abs(box[1]-upper[3])<=limit && h(box)>=h(body)*.12 && overlapX(box,upper)>=.85*Math.max(w(box),w(upper)));
+    if(neighbors.length!==1)continue;
+    const [{face,box}]=neighbors, left=Math.max(upper[0],box[0]),right=Math.min(upper[2],box[2]);
+    const start=left+(right-left)*.13, section=(right-left)*.74/3, expected=(upper[3]+box[1])/2;
+    if(section<8)continue;
+    const from=Math.max(7,Math.ceil(expected-limit)),to=Math.min(p.height-8,Math.floor(expected+limit));
+    if(from>=to)continue;
+    const marks=[0,1,2].map(i=>{
+      const columns=Array.from({length:13},(_,j)=>Math.round(start+(i+(j+.5)/13)*section));
+      const profile=Array.from({length:to-from+15},(_,j)=>median(columns.map(x=>light(p,x,from-7+j))));
+      const levels=(at:number, offsets:number[])=>offsets.reduce((sum,d)=>sum+profile[at-from+7+d],0)/offsets.length;
+      const candidates=Array.from({length:to-from+1},(_,j)=>{
+        const y=from+j, before=levels(y,[-6,-5,-4]),after=levels(y,[5,6,7]),step=before-after;
+        const first=levels(y,[0]),second=levels(y,[1]),drop=first-second,half=(before+after)/2;
+        return step>=25&&drop>=15&&drop>=step*.32&&first>=half&&second<=half?
+          {y:y+.5+(first-half)/drop,drop}:undefined;
+      }).flatMap(candidate=>candidate?[candidate]:[]).sort((a,b)=>b.drop-a.drop);
+      const [first]=candidates;
+      return first&&!candidates.slice(1).some(other=>Math.abs(other.y-first.y)>2&&other.drop>=first.drop*.82)?first.y:undefined;
+    });
+    if(marks.some(y=>y===undefined))continue;
+    const levels=marks as number[];
+    if(Math.max(...levels)-Math.min(...levels)>1.25)continue;
+    const edge=Math.round(levels.reduce((sum,y)=>sum+y,0)/levels.length*1000/p.height);
+    door.bbox=[door.bbox[0],door.bbox[1],door.bbox[2],edge];
+    face.bbox=[face.bbox[0],edge,face.bbox[2],face.bbox[3]];
+  }
+}
+
 type OpeningAxis=0|1;
 const spanAlong=(box:Box,axis:OpeningAxis)=>box[axis+2]-box[axis];
 
@@ -622,6 +661,13 @@ function explainsHookCount(hook:Accessory, circles:Box[]) {
     vertical>=Math.max(h(observed),h(marked))*.56;
 }
 
+function sameRoundFootprint(marker:Box,fixture:Box) {
+  const [x,y]=center(marker),[cx,cy]=center(fixture);
+  const vertical=Math.min(marker[3],fixture[3])-Math.max(marker[1],fixture[1]);
+  return Math.abs(x-cx)<=w(fixture)*.24 && Math.abs(y-cy)<=h(fixture)*.24 &&
+    overlapX(marker,fixture)>=.7*Math.max(w(marker),w(fixture)) && vertical>=.7*Math.max(h(marker),h(fixture));
+}
+
 export function fitFixedBand(faces:Face[],p:TopologyRaster, registrationPx=0): boolean {
   if(faces.length<2||faces.length>10||faces.some(f=>(f.count??1)>1))return false;
   const ordered=[...faces].sort((a,b)=>a.bbox[1]-b.bbox[1]);
@@ -1128,6 +1174,9 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
   const authoredHooks=schedule.hooks!==0&&(hasSpecifiedHookCount(brief,notes)||
     hookInstructions.split(/[.;\n!?]/u).some(clause=>/крюч|вешал/iu.test(clause)&&
       !/без|вместо|убр|исключ|не\s+(?:ставь|добавляй|нужн)/iu.test(clause)));
+  const authoredMirrors=(schedule.wallMirrors??0)>0 || (written+'\n'+brief).split(/[.;\n!?]/u).some(clause=>
+    /(?:настенн|кругл|подсвеченн)\p{L}*\s+зеркал|зеркал\p{L}*\s+(?:в\s+ниш|на\s+стен|вместо\s+светильник|с\s+подсветк)/iu.test(clause)&&
+    !/без\s+(?:\p{L}+\s+)?зеркал|не\s+(?:ставь|добавляй|нужн)|убери\s+(?:\p{L}+\s+)?зеркал/iu.test(clause));
   const lightingAllowed=!/без\s+(?:подсветк|светильн)|не\s+(?:делай|ставь|добавляй)\s+(?:подсветк|светильн)/iu.test(brief);
   const oldHookMarkers=layout.accessories.filter(item=>item.kind==='hooks').length;
   const preserveUpper=specifiedUpperTreatment(brief+'\n'+written);
@@ -1199,6 +1248,16 @@ export function completePhotographicCasework(layout:FastPerception,p:TopologyRas
           if(authoredHooks&&layout.accessories.some(item=>overlaps(item)&&item.kind==='hooks'))continue;
           const [known,...copies]=layout.accessories.filter(item=>item.kind==='light'&&item.fixture==='round-flush'&&overlaps(item));
           const ring = locateRoundFixture(bbox,p,'ring');
+          const mirrors=layout.accessories.filter(item=>item.parentId===block.id&&item.kind==='mirror'&&sameRoundFootprint(item.bbox,bbox));
+          if(mirrors.length){
+            // A verified luminous rim and a visual mirror label can describe the same small feature on the same backing.
+            // Preserve a specified mirror, its dependent parts, and ambiguous overlap between different features.
+            if(!ring||!sameRoundFootprint(bbox,ring)||authoredMirrors||mirrors.some(item=>
+              (item.count??1)!==1||item.widthMm!==undefined||item.heightMm!==undefined||item.depthMm!==undefined||
+              item.thicknessMm!==undefined||item.depthQuote||layout.accessories.some(child=>child.parentId===item.id)||
+              rounds.filter(other=>sameRoundFootprint(item.bbox,other)).length!==1))continue;
+            layout.accessories=layout.accessories.filter(item=>!mirrors.includes(item));
+          }
           if(known){
             known.bbox=bbox;known.projection='flush';known.count=1;
             if(ring)known.lightPattern='ring';

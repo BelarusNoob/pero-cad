@@ -3,6 +3,8 @@ import sharp from 'sharp';
 import { z } from 'zod';
 import { facadeQuadSchema } from './casework-front-relief.js';
 import { requestedDrawerFrontFit } from './casework-front-fit.js';
+import { requestsCabinetBodyOnly } from './casework-mount-datum.js';
+import { describedCaseworkSurface } from './casework-photo-surfaces.js';
 import { readPhotoCasterPlacement } from './casework-caster-optics.js';
 import { locateDrawerNotchPlanes, observeDrawerNotchRows, refineFrontalDrawerSeams } from './casework-drawer-bank-optics.js';
 import { constructionDetailContent, localizedConstructionDetails } from './construction-photos.js';
@@ -22,7 +24,7 @@ import { checkpointKey, readTurnCheckpoint, saveTurnCheckpoint } from './validat
 const operation='furniture_read_drawer_bank';
 const grip=z.enum(['top-notch','top-recess','none','unclear']);
 const photoBounds=z.tuple([z.number().nonnegative(),z.number().nonnegative(),z.number().positive(),z.number().positive()]);
-const reading=z.object({
+const readingFields=z.object({
   count:z.number().int().min(3).max(12),
   facadeQuad:facadeQuadSchema,
   seams:z.array(z.number().positive().max(.99)).min(2).max(11),
@@ -36,8 +38,13 @@ const reading=z.object({
   coordinateSpace:z.enum(['source','crop']).optional(),
   frontFit:z.enum(['inset','overlay','unclear']).optional(),
   basis:z.string().trim().min(8).max(240),
-}).strict().refine(value=>value.seams.every((item,i,array)=>item-(array[i-1]??0)>=.035)&&1-value.seams.at(-1)!>=.035);
+}).strict();
+const separatedRows=(value: { seams: number[] })=>
+  value.seams.every((item,i,array)=>item-(array[i-1]??0)>=.035)&&1-value.seams.at(-1)!>=.035;
+const reading=readingFields.refine(separatedRows);
+const bodyReading=readingFields.omit({support:true,supportHeightRatio:true}).refine(separatedRows);
 const tool=furnitureTool(operation,'Сверить однофасадный ряд выдвижных ящиков и отдельные опоры по увеличению исходного снимка.',reading);
+const bodyTool=furnitureTool(operation,'Сверить швы и выемки выдвижных ящиков на лицевой плоскости корпуса.',bodyReading);
 type Reading=z.infer<typeof reading>;
 type Box=FastPerception['blocks'][number]['bbox'];
 
@@ -52,6 +59,7 @@ export function shouldReadDrawerBank(result:PhotoDimensionPerception,brief=''):b
   if(total<3||total>12)return false;
   const literal=readConstructionInstructions(brief);
   if(literal.frontCorners?.kind==='front-to-side')return false;
+  if(requestsCabinetBodyOnly(brief))return completeDrawerElevation(faces,brief);
   const castors=literal.mounting?.casters===true||result.cabinet.mounting?.casters===true;
   if(drawers.length!==faces.length){
     const y=result.overview.quad.map(point=>point[1]), lower=Math.min(...y)+.68*(Math.max(...y)-Math.min(...y));
@@ -66,18 +74,37 @@ export function shouldReadDrawerBank(result:PhotoDimensionPerception,brief=''):b
   return front<outer*.73||drawers.length===1&&(drawers[0].count??1)>2;
 }
 
-function decode(raw:unknown):Reading {
+type DrawerField = {kind:string;bbox:Box;basis?:string;pull?:unknown};
+function completeDrawerElevation(faces: readonly DrawerField[],brief:string) {
+  const moving=faces.filter(face=>face.kind==='drawer');
+  if(!moving.length)return false;
+  const [l,t,r,b]=bounds(moving.map(face=>face.bbox));
+  const authoredFascia=/(?:глух\p{L}*\s+(?:фасад|панел)|фальш[- ]?панел|декоративн\p{L}*\s+(?:наклад|полос)|фиксированн\p{L}*\s+полос)/iu;
+  return faces.every(face=>{
+    if(face.kind==='drawer')return true;
+    if(face.kind!=='fixed'||face.pull||authoredFascia.test(brief)||authoredFascia.test(face.basis??''))return false;
+    const basis=face.basis??'', textTop=describedCaseworkSurface(basis)==='top'||
+      /(?:кромк|торц|гран)\p{L}*\s+(?:верхн\p{L}*\s+)?(?:крышк|плит)\p{L}*/iu.test(basis);
+    const [x,y,u,v]=face.bbox;
+    return textTop&&v-y<=(b-t)*.065&&v<=t+(b-t)*.012&&t-y<=(b-t)*.09&&
+      Math.min(u,r)-Math.max(x,l)>=(r-l)*.72;
+  });
+}
+
+function decode(raw:unknown,bodyOnly=false):Reading {
   const data=typeof raw==='string'?JSON.parse(raw.trim().replace(/^```(?:json)?\s*|\s*```$/giu,'')):raw;
   const body=data&&typeof data==='object'&&!Array.isArray(data)?data as Record<string,unknown>:{};
   const number=(value:unknown)=>typeof value==='string'&&/^\d+(?:[.,]\d+)?$/u.test(value.trim())?Number(value.replace(',','.')):value;
   const seams=Array.isArray(body.seams)?body.seams.map(number):undefined;
-  return reading.parse({ count:number(body.count), facadeQuad:body.facadeQuad, seams:seams&&seams.every(value=>typeof value==='number'&&value>1&&value<100)?
+  const front = { count:number(body.count), facadeQuad:body.facadeQuad, seams:seams&&seams.every(value=>typeof value==='number'&&value>1&&value<100)?
     seams.map(value=>Number(value)/100):seams, grip:body.grip,
     notchWidthRatio:number(body.notchWidthRatio),notchDropRatio:number(body.notchDropRatio),
-    support:typeof body.support==='string'&&/^(?:castors?|wheels?)$/iu.test(body.support)?'casters':body.support,
     cabinetBounds:Array.isArray(body.cabinetBounds)?body.cabinetBounds.map(number):undefined,bodyCorner:body.bodyCorner,
     coordinateSpace:body.coordinateSpace,frontFit:body.frontFit,
-    supportHeightRatio:number(body.supportHeightRatio),basis:typeof body.basis==='string'?body.basis.slice(0,240):body.basis });
+    basis:typeof body.basis==='string'?body.basis.slice(0,240):body.basis };
+  if(bodyOnly)return {...bodyReading.parse(front),support:'unclear'};
+  return reading.parse({...front,support:typeof body.support==='string'&&/^(?:castors?|wheels?)$/iu.test(body.support)?'casters':body.support,
+    supportHeightRatio:number(body.supportHeightRatio)});
 }
 
 const center=(box:Box,dimension:0|1)=>(box[dimension]+box[dimension+2])/2;
@@ -123,6 +150,8 @@ async function rowsInFrontalCase(bytes:Buffer,outer:Box,size:FastImageSize,nomin
 export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerception, sizes:readonly FastImageSize[],ctx:StepContext) {
   const [body]=layout.blocks, image=layout.visualImage, target=input.images[image-1], size=sizes[image-1];
   if(layout.blocks.length!==1||!target||!size)return;
+  const bodyOnly=requestsCabinetBodyOnly(input.text);
+  if(bodyOnly&&!completeDrawerElevation(body.faces,input.text))return;
   const [l,t,r,b]=body.bbox,w=r-l,h=b-t;
   const pixel=(box:Box):Box=>box.map((v,i)=>Math.min(i%2?size.height:size.width,Math.max(0,Math.round(v*(i%2?size.height:size.width)/1000)))) as Box;
   const front=body.faces.length?bounds(body.faces.map(face=>face.bbox)):body.bbox;
@@ -132,15 +161,18 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
   const minHeight=lower?Math.min(h*.45,(search[3]-search[1])*.26):h*.45;
   const regions=lower?[pixel(search)]:[pixel([l-w*.12,t-h*.06,r+w*.08,b+h*.15]),
     ...(front[2]-front[0]<w*.78?[pixel([front[0]-w*.10,t,front[2]+w*.07,b])]:[]),
-    pixel([l-w*.10,b-h*.22,r+w*.08,b+h*.20])];
+    ...(!bodyOnly?[pixel([l-w*.10,b-h*.22,r+w*.08,b+h*.20])]:[])];
   const key=checkpointKey(operation,image,target.contentHash??createHash('sha256').update(target.data).digest('hex'),regions,input.text);
   const bytes=Buffer.from(target.data,'base64'),known=explicitEnvelope(input.text),writtenCount=verifiedReferenceCounts(input.text).drawers;
   let checked=readTurnCheckpoint(key,reading);
   let local:Awaited<ReturnType<typeof rowsInFrontalCase>>;
-  const examineFrontal=()=>known.width&&known.height&&body.faces.filter(face=>face.kind==='drawer'&&face.pull?.kind==='recessed')
-    .reduce((sum,face)=>sum+(face.count??1),0)>=2&&
-    (body.mounting?.casters||readConstructionInstructions(input.text).mounting?.casters===true)?
-    rowsInFrontalCase(bytes,pixel(body.bbox),size,known.width/known.height,writtenCount):undefined;
+  const examineFrontal=()=>{
+    if(!known.width||!known.height)return;
+    const recessed=body.faces.filter(face=>face.kind==='drawer'&&face.pull?.kind==='recessed')
+      .reduce((sum,face)=>sum+(face.count??1),0);
+    if(bodyOnly||recessed>=2&&(body.mounting?.casters||readConstructionInstructions(input.text).mounting?.casters===true))
+      return rowsInFrontalCase(bytes,pixel(body.bbox),size,known.width/known.height,writtenCount);
+  };
   if(!checked&&!lower)local=await examineFrontal();
   if(!checked&&!local){
     const crops=await localizedConstructionDetails(input,sizes,regions.map(boundsPx=>({image,boundsPx})));
@@ -150,7 +182,7 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
       fit:'inside',withoutEnlargement:true}).jpeg({quality:86}).toBuffer();
     const chosen=lower?crops[0]:undefined;
     const convert=(message:Parameters<typeof readStep>[0]):Reading=>{
-      const decoded=decode(go?message.content:readStep(message,operation,z.record(z.unknown())));
+      const decoded=decode(go?message.content:readStep(message,operation,z.record(z.unknown())),bodyOnly);
       if (!chosen || decoded.coordinateSpace!=='crop') return decoded;
       const [x,y,r,b]=chosen.boundsPx, {width,height}=chosen.size;
       const restore=([u,v]:[number,number]):[number,number]=>{
@@ -161,24 +193,28 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
       return {...decoded,coordinateSpace:'source',facadeQuad:facadeQuadSchema.parse(decoded.facadeQuad.map(restore)),
         cabinetBounds:cabinet&&[...restore([cabinet[0],cabinet[1]]),...restore([cabinet[2],cabinet[3]])]};
     };
-    ctx.report?.({stage:'detail',title:'Уточняю реальные швы ящиков, вырезы и опоры'});
+    ctx.report?.({stage:'detail',title:bodyOnly?'Уточняю видимые швы и выемки ящиков':'Уточняю реальные швы ящиков, вырезы и опоры'});
     let response:Parameters<typeof readStep>[0]|undefined;
     try{
-      response=await ctx.call({session:ctx.session,deadline:Math.min(ctx.deadline,Date.now()+65_000),tools:go?[]:[tool],retryConnection:false,
+      response=await ctx.call({session:ctx.session,deadline:Math.min(ctx.deadline,Date.now()+65_000),tools:go?[]:[bodyOnly?bodyTool:tool],retryConnection:false,
       ...(go?{jsonObject:true,outputValidator:{operation,validate:message=>validPlane(convert(message),search,size,minHeight)}}:{forceTool:operation}),
       messages:[{role:'system',content:[
-        lower?'Заказчик явно выбрал ближний предмет внизу. Сначала найди его на широком фрагменте. Предварительная рамка может охватывать ДРУГОЙ экземпляр. Сравни предметы и привяжи все координаты и опоры только к выбранному нижнему переднему предмету.':
+        lower?'Заказчик явно выбрал ближний предмет внизу. Сначала найди его на широком фрагменте. Предварительная рамка может охватывать ДРУГОЙ экземпляр. '+
+          (bodyOnly?'Привяжи все координаты только к выбранному нижнему переднему предмету.':
+          'Сравни предметы и привяжи все координаты и опоры только к выбранному нижнему переднему предмету.'):
           'Смотри на выбранный пользователем один предмет. Ящики соседнего или верхнего выставочного образца не входят в него.',
         'Лицевая плоскость состоит из почти вертикальной узкой стороны, на которой находятся ящики. Гладкая наклонно уходящая боковина не является фасадом.',
         'Определи четыре угла всего фасадного ряда: слева сверху, справа сверху, справа снизу, слева снизу. Порядок сохраняй. Обязательно проверь границы на чистом общем фото и на крупных фрагментах.',
         'Измерь уровни каждого настоящего горизонтального шва ящиков как долю от верха до низа ВСЕХ фасадов на лицевой плоскости. В seams передай строго возрастающие числа 0…1, без границ 0 и 1. Не делай ящики одинаковыми по высоте, если сверху читается короткая группа, а ниже длинная.',
         'Центральная открытая выемка насквозь по верхней кромке даёт grip=top-notch. Глухая выборка сверху даёт top-recess. Не путай их с наружной ручкой или простой тёмной щелью. Если выемки одинаковы, оцени notchWidthRatio от ширины отдельного фасада и notchDropRatio от высоты отдельного фасада.',
-        'Посмотри на основание именно этого предмета. Роликовые опоры — support=casters. Если видно место контакта колеса с той же опорной поверхностью, оцени supportHeightRatio (от просвета к высоте корпуса), иначе пропусти.',
-        'В cabinetBounds=[left,top,right,bottom] отметь наружный корпус с видимой боковиной, без колёс и тени. В bodyCorner оцени только стык внешних плоскостей корпуса (straight, rounded или unclear), а не форму вырезов ящиков.',
+        ...(!bodyOnly?['Посмотри на основание именно этого предмета. Роликовые опоры — support=casters. Если видно место контакта колеса с той же опорной поверхностью, оцени supportHeightRatio (от просвета к высоте корпуса), иначе пропусти.']:[]),
+        bodyOnly?'В cabinetBounds=[left,top,right,bottom] отметь наружный корпус с видимой боковиной. Нижняя граница заканчивается на днище. В bodyCorner оцени только стык внешних плоскостей корпуса (straight, rounded или unclear).':
+          'В cabinetBounds=[left,top,right,bottom] отметь наружный корпус с видимой боковиной, без колёс и тени. В bodyCorner оцени только стык внешних плоскостей корпуса (straight, rounded или unclear), а не форму вырезов ящиков.',
         'Укажи frontFit=inset только если видны передние торцы каркаса с обеих сторон и сверху/снизу вокруг подвижных фасадов. Если фасады на фото перекрывают эти торцы, frontFit=overlay. При неполном обзоре frontFit=unclear.',
         chosen?'Укажи facadeQuad и cabinetBounds в пикселях первого крупного кадра. Верни coordinateSpace="crop"; исходные координаты восстановит сервер.':
           'Укажи facadeQuad и cabinetBounds в исходных пикселях.',
-        'Игнорируй ценники, наклейки, соседние товары. Напиши короткую basis по наблюдаемым признакам и верни один JSON с count, facadeQuad, seams, grip, support и необязательными долями.'
+        'Игнорируй ценники, наклейки, соседние товары. Напиши короткую basis по наблюдаемым признакам и верни один JSON с count, facadeQuad, seams, grip'+
+          (bodyOnly?', frontFit':', support')+' и необязательными долями.'
       ].join('\n')},{role:'user',content:[{type:'text',text:'Задание: '+input.text+'\nИсходное фото №'+image+' '+size.width+'×'+size.height},
         ...(chosen?[{type:'text',text:'Первый кадр — деталь этого же фото '+chosen.size.width+'×'+chosen.size.height+
           ' пикс., зона обследования '+JSON.stringify(chosen.boundsPx)+' исходника. При отсчёте от левого верхнего угла детали координаты начинаются с 0.'},imageContent(chosen.file),
@@ -197,7 +233,7 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
     }
   }
   if(!checked&&!local)local=await examineFrontal();
-  if(local)checked={count:local.rows.count,facadeQuad:local.plane,seams:local.rows.seams,grip:'top-notch',support:'casters',
+  if(local)checked={count:local.rows.count,facadeQuad:local.plane,seams:local.rows.seams,grip:'top-notch',support:bodyOnly?'unclear':'casters',
     basis:'Две кадрировки исходного фронта подтвердили одни и те же отдельные швы и верхние выемки.'};
   if(!checked)return;
   const approx=checked.facadeQuad, spanX=((approx[1][0]-approx[0][0])+(approx[2][0]-approx[3][0]))/2,
@@ -209,7 +245,7 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
     const rectified=await rectifyReferencePlane(bytes,outline);
     return rectified ? observeDrawerNotchRows(rectified,writtenCount) : undefined;
   };
-  const tryNotches=checked.grip==='top-notch'||checked.support==='casters';
+  const tryNotches=checked.grip==='top-notch'||!bodyOnly&&checked.support==='casters';
   const candidates: {side:number;lower:number;upper:number;topShift:number;bottomShift:number}[]=[{side:0,lower:0,upper:0,topShift:0,bottomShift:0},
     ...[0,-.3,.3].map(bottomShift=>({side:.17,lower:.081,upper:0,topShift:0,bottomShift})),
     ...[.34,.54,.72].flatMap(upper=>[0,.15,.31].map(tilt=>({side:.17,lower:.13,upper,topShift:tilt,bottomShift:-tilt/2})))];
@@ -240,7 +276,7 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
   if(tryNotches&&!lower&&(!optical||optical.count<Math.min(earlierCount,checked.count)))await locate();
   const seams=optical?.seams??(checked.seams.length===checked.count-1?checked.seams:undefined);
   if(!seams)return;
-  if(!optical&&body.faces.some(face=>face.kind!=='drawer'))return;
+  if(!optical&&!bodyOnly&&body.faces.some(face=>face.kind!=='drawer'))return;
   if(!optical&&(writtenCount===undefined?Math.abs(earlierCount-checked.count)>1:writtenCount!==checked.count))return;
   if(!optical&&lower&&checked.grip==='top-notch'&&checked.cabinetBounds&&spanX>(checked.cabinetBounds[2]-checked.cabinetBounds[0])*.54)
     return;
@@ -273,7 +309,7 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
   });
   const gripCenters=optical?.centers.flatMap(point=>{const mapped=projectReferencePlane(plane,point);return mapped?[mapped]:[];});
   let casterPlacement:Awaited<ReturnType<typeof readPhotoCasterPlacement>>;
-  if(optical&&checked.support==='casters'&&known.width&&known.height&&known.depth){
+  if(!bodyOnly&&optical&&checked.support==='casters'&&known.width&&known.height&&known.depth){
     const envelope={width:known.width,height:known.height,depth:known.depth};
     // The last front can end above the sill. Undertake a small independent tyre-rim search below it.
     for(const padding of optical.bottomRatio>=.995?[0,.035,.064]:[0]){
@@ -285,7 +321,8 @@ export async function readObliqueDrawerBank(input:WebTurnInput, layout:FastPerce
   block.drawerBank={image,facadeQuad:facadeQuadSchema.parse(plane),regions,seams,...(casterPlacement&&{casterPlacement}),
     ...(frontFit&&{frontFit}),basis:optical?
     'Видимые выемки на одном фасаде локализованы; высоты рядов проверены по их относительным отметкам.':checked.basis};
-  if(checked.support==='casters'||checked.support==='legs'){
+  if(bodyOnly)delete block.mounting;
+  else if(checked.support==='casters'||checked.support==='legs'){
     const height=checked.supportHeightRatio;
     const hasMeasuredGap=height!==undefined&&height<=.18&&knownBottom+Math.round(physicalHeight*height)<=1000;
     block.mounting={support:'legs', evidence:'visual',basis:checked.basis.slice(0,150),...(checked.support==='casters'&&{casters:true}),

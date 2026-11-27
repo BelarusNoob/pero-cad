@@ -10,6 +10,7 @@ import { specifiedStorageInventory } from './storage-inventory.js';
 import { discardDisplacedProjectingPulls, observesPullOnFace } from './casework-pull-localization.js';
 import { excludesObservedSeat, ownsSeatBelowOpening } from './photo-casework-accessories.js';
 import { statesStationarySeatBase } from './fast-casework-observation.js';
+import { requestsCabinetBodyOnly } from './casework-mount-datum.js';
 
 type Cabinet = Extract<PhotoDimensionPerception, { kind: 'cabinet' }>;
 type Body = NonNullable<Cabinet['cabinet']>;
@@ -108,7 +109,7 @@ export function planConstructionReview(observation: PhotoDimensionPerception, br
   if (doubtfulDrawers && !resolveObservedBodyCorners(observation, brief, notes).settled) features.push('returns');
   if (pocketArea && (!certainPocket(cabinet) || unresolvedOwners.length > 0 ||
     relevant.some(item => item.kind === 'seat' && (!item.projection || item.projection === 'uncertain')))) features.push('pocket');
-  if ((drawerRow || pocketArea) && !certainSupport(cabinet)) features.push('mount');
+  if ((drawerRow || pocketArea) && !requestsCabinetBodyOnly(brief) && !certainSupport(cabinet)) features.push('mount');
   if (signedDrawers !== undefined && signedDrawers > countedDrawers) features.push('drawers');
   if (!features.length) return;
   const xs = overview.quad.map(point => point[0]), ys = overview.quad.map(point => point[1]);

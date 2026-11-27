@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import sharp from 'sharp';
 import { completePhotographicCasework, fitConnectedFixedBank, fitFixedBand, normalizePhotoFacadeLeaves, normalizePhotoOpenings, registerGroupedFrontBand, registerRequestedFixedBank,
-  photographDoorProfiles, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
+  photographDoorProfiles, refineDoorAboveOpening, type TopologyBox, type TopologyRaster } from '../src/fast-appearance-topology.js';
 import { refineFacadeLayout } from '../src/fast-appearance.js';
 import { drawerTopSketchNote } from '../src/construction-evidence.js';
 import { caseworkObservationNotes, textCaseworkLayout } from '../src/dimension-casework.js';
@@ -619,6 +619,41 @@ it('убирает агрегированную метку крючков на �
   expect(signed.accessories.filter(part=>part.kind==='hooks').map(part=>part.id)).toEqual(['same-rings','physical-hooks']);
   expect(signed.accessories.filter(part=>part.kind==='light')).toHaveLength(0);
   expect(signed.confirmedCounts?.hooks).toBeUndefined();
+});
+
+it('сводит метку зеркала и подтверждённый ободок одной детали, сохраняя отдельное зеркало и буквальное задание',()=>{
+  const {layout,p}=fixture();
+  const alias={id:'alias',parentId:'shell',kind:'mirror' as const,bbox:box(313,296,341,324),count:1};
+  const separate={id:'separate',parentId:'shell',kind:'mirror' as const,bbox:box(260,310,293,378)};
+  layout.accessories.push(alias,separate);
+  const signed=structuredClone(layout), unlit=structuredClone(layout);
+  completePhotographicCasework(unlit,p,'Шкаф по фото.',[]);
+  expect(unlit.accessories.filter(a=>a.kind==='mirror').map(a=>a.id)).toEqual(['alias','separate']);
+  paintLightRings(p);
+  completePhotographicCasework(layout,p,'Шкаф по фото.',[]);
+  expect(layout.accessories.filter(a=>a.kind==='mirror').map(a=>a.id)).toEqual(['separate']);
+  expect(layout.accessories.filter(a=>a.fixture==='round-flush'&&a.lightPattern==='ring')).toHaveLength(2);
+  completePhotographicCasework(signed,p,'Шкаф. Круглое зеркало в нише.',[]);
+  expect(signed.accessories.filter(a=>a.kind==='mirror').map(a=>a.id)).toEqual(['alias','separate']);
+  const lights=signed.accessories.filter(a=>a.fixture==='round-flush');
+  expect(lights).toHaveLength(1);
+  expect(Math.abs((lights[0].bbox[1]+lights[0].bbox[3])*height/2000-383)).toBeLessThan(1.5);
+});
+
+it.each(['step','thin-line','sloped','authored'] as const)('привязывает нижний торец верхней створки только к согласованной кромке отсека (%s)',mode=>{
+  const {layout,p}=fixture(), b=layout.blocks[0];
+  b.faces=[{kind:'door',bbox:box(240,40,340,211)},{kind:'open',bbox:box(242,213,340,515)}];
+  const original=structuredClone(b.faces);
+  for(let y=193;y<250;y++)for(let x=240;x<341;x++){
+    const edge=mode==='sloped'?214+Math.floor((x-240)/14):216;
+    const tone=mode==='thin-line'?(y===edge?35:172):(y<edge?172:80);
+    const at=(y*width+x)*3;p.data.fill(tone,at,at+3);
+  }
+  refineDoorAboveOpening(b,p,mode==='authored'?'Высота верхней створки 405 мм.':'');
+  if(mode==='step'){
+    expect(b.faces[0].bbox[3]).toBe(box(0,0,1,216)[3]);
+    expect(b.faces[1].bbox[1]).toBe(b.faces[0].bbox[3]);
+  }else expect(b.faces).toEqual(original);
 });
 
 it('предлагает планки только с видимой светлой гранью и тенью, сохраняя точный тип или запрет ручек',()=>{

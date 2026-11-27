@@ -3,7 +3,7 @@ import { estimatePhotoFloorBand, unverifiedPhotoPlinth } from './fast-appearance
 import type { FastCaseworkView } from './fast-casework.js';
 import type { FastPerception } from './fast-perception.js';
 import { modelError, type Scene, type ScenePanel, type WebSpec } from './spec.js';
-import { explicitCasterSupport, readCaseworkMountDatum } from './casework-mount-datum.js';
+import { explicitCasterSupport, namedCaseworkBottomDatums, readCaseworkMountDatum, requestsCabinetBodyOnly } from './casework-mount-datum.js';
 
 type Block = FastPerception['blocks'][number];
 type Support = NonNullable<Block['mounting']>['support'];
@@ -64,11 +64,18 @@ export function resolvePhotoMount(block: Block, heightMm: number, lines: readonl
       line.toLowerCase().includes(name.toLowerCase())));
   const mount = block.mounting;
   const newest = [...quoted].reverse();
-  const datum = readCaseworkMountDatum(quoted.join('\n'));
+  const instructions = quoted.join('\n');
+  const datum = readCaseworkMountDatum(instructions);
   if (datum?.axis === 'hardware')
     throw modelError('MODEL_INVALID', 'Указана высота крепежа. Уточните отметку низа корпуса или расстояние от его низа до оси крепежа.');
   const exact = datum ? datum.heightMm - (datum.axis === 'top' ? heightMm : datum.axis === 'center' ? heightMm / 2 : 0) :
     newest.map(line=>lengthFrom(line,readElevation,readNamedGap,literalElev)).find(mm=>mm!==undefined);
+  if (single && requestsCabinetBodyOnly(instructions)) {
+    const bottoms = namedCaseworkBottomDatums(instructions), elevation = bottoms[0] ?? exact;
+    if (bottoms.length > 1 || elevation !== undefined && !(elevation >= 0 && elevation <= 24000))
+      throw modelError('MODEL_INVALID', 'Укажите одну допустимую отметку низа корпуса от пола.');
+    return { mounting: { elevation: elevation ?? 0, source: elevation === undefined ? 'assumed' : 'user', support: 'unknown' }, suppressPlinth: true };
+  }
   const plinthMm = newest.map(line=>lengthFrom(line,literalPlinth)).find(mm=>mm!==undefined);
   const supportLine = newest.find(line=>authoredSupport(line)!==undefined || noLegs.test(line) || lengthFrom(line,literalPlinth)!==undefined);
   const literalSupport = supportLine && (authoredSupport(supportLine) ?? (lengthFrom(supportLine,literalPlinth)!==undefined?'plinth':undefined));

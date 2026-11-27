@@ -3,7 +3,7 @@ import type { FastPerception } from './fast-perception.js';
 import { refinePairedEdgePulls, requestsPhotographicDoorMilling } from './fast-appearance-edge-pull.js';
 import { refinePhotographicMounting } from './fast-appearance-mount.js';
 import { applyRasterCornerProfiles } from './fast-appearance-corners.js';
-import { completePhotographicCasework, refineShoeBandBoundaries } from './fast-appearance-topology.js';
+import { completePhotographicCasework, refineDoorAboveOpening, refineShoeBandBoundaries } from './fast-appearance-topology.js';
 import { refineUnderSeatDrawerDatums } from './fast-casework-observation.js';
 import { resolvePhotographicVerticalRows } from './fast-casework-repeat.js';
 import { refinePhotoDrawerGaps } from './fast-appearance-drawer.js';
@@ -540,7 +540,12 @@ export async function refineFacadeLayout(source:FastPerception, image:Buffer, vi
       depthMm:observedShelf[1],thicknessMm:observedShelf[2]});
   }
   matchMirrorFinish(layout,source,p,notes,brief,photograph);
-  if (photograph && !views.length) refineUnderSeatDrawerDatums(layout, p, brief, notes);
+  if (photograph && !views.length) {
+    const authored=[brief,...notes.filter(note=>note.role==='specification'&&note.transcribed&&!note.needsOriginal)
+      .flatMap(note=>note.requirements)].join('\n');
+    for(const block of layout.blocks)refineDoorAboveOpening(block,p,authored);
+    refineUnderSeatDrawerDatums(layout, p, brief, notes);
+  }
   if (photograph) {
     const pockets = refineOrphanPhotoPockets(layout, p, !views.length, brief, notes);
     if (!views.length && (pockets.joinedSill || pockets.verified.size && !layout.blocks[0]?.photoFrontAspect))

@@ -16,6 +16,7 @@ function readAxes(clause: string): Envelope {
   for (const match of clause.matchAll(new RegExp(String.raw`(?<!\p{L})` + axisWord +
     String.raw`(?:\s+[\p{L}-]+){0,3}?\s*(?:[=:–—-]\s*)?` + number + unit, 'gu'))) {
     const end = match.index + match[0].length;
+    if (axisOf(match[1]) === 'height' && /(?<!\p{L})на\s*$/u.test(clause.slice(0, match.index))) continue;
     if (spans.some(span => match.index < span.end && span.start < end)) continue;
     spans.push({ start: match.index, end, axis: axisOf(match[1]), value: Number(match[2].replace(',', '.')), unit: match[3] });
   }

@@ -11,6 +11,8 @@ type Lane = { bbox: Box; faces: Face[]; sillMarks: Face[] };
 type SillMark = { face: Face; upper: Face; lower: Face };
 type Reading = { opening: Box; ledge: 'header' | 'sill'; lane: Lane; locallyBound: boolean };
 type Pocket = NonNullable<Block['pockets']>[number];
+type Candidate = { shelf?: Accessory; light?: Accessory; id?: string; existing?: Pocket; read: Reading; priority: number };
+type Aperture = { candidate: Candidate; marks: Candidate[]; canMerge: boolean };
 const width = (box: Box) => box[2] - box[0];
 const overlapX = (a: Box, b: Box) => Math.min(a[2], b[2]) - Math.max(a[0], b[0]);
 const sharesLane = (a: Box, b: Box) => overlapX(a, b) >= .72 * Math.min(width(a), width(b));
@@ -108,9 +110,9 @@ function hasIndependentShelfOrder(signed: readonly string[]) {
   });
 }
 
-function separateShelfEdge(image: Pixels, columns: number[], from: number, to: number, sill: number) {
+function separateShelfEdge(image: Pixels, columns: number[], from: number, to: number, edge: number) {
   for (let y = Math.max(3, from - 3); y <= Math.min(image.height - 4, to + 3); y++) {
-    if (Math.abs(y - sill) <= 8) continue;
+    if (Math.abs(y - edge) <= 8) continue;
     const hits = columns.filter(x => {
       const above = exposure(image, x, y - 2, y - 1), below = exposure(image, x, y + 1, y + 2);
       const at = exposure(image, x, y, y);
@@ -267,6 +269,35 @@ function observePocket(block: Block, shelf: Accessory | undefined, light: Access
 
 const sameOpening = (a: Box, b: Box) => overlap(a, b) > Math.min(area(a), area(b)) * .35;
 
+function mergeBoundaryMarks(candidates: Candidate[], image: Pixels, parts: readonly Accessory[], signed: readonly string[]) {
+  if (candidates.length < 2 || hasIndependentShelfOrder(signed))
+    return candidates.map(candidate => ({ candidate, marks: [candidate], canMerge: false }));
+  const apertures: Aperture[] = [];
+  const sameItems = <T>(a: readonly T[], b: readonly T[]) => a.length === b.length && a.every((item, i) => item === b[i]);
+  for (const candidate of candidates) {
+    const { shelf, light, id, read } = candidate;
+    const [left, top, right, bottom] = pixels(read.opening, image), edge = read.ledge === 'header' ? top : bottom;
+    const mark = shelf && pixels(shelf.bbox, image), span = right - left;
+    // The LED, its upper return and the lower return can describe the very same opening.
+    // Each shelf mark must touch one of its measured edges without a separate edge of its own.
+    const canMerge = !!(light && mark && shelf && read.locallyBound && !isSeparateShelf(shelf) &&
+      shelf.thicknessMm === undefined && !shelf.depthQuote && !shelf.use && !parts.some(part => part.parentId === shelf.id) &&
+      (!shelf.pocketId || shelf.pocketId === id) && mark[3] - mark[1] <= span * .24 &&
+      overlapX(mark, [left, top, right, bottom]) >= .75 * Math.max(width(mark), span) &&
+      Math.max(mark[1] - edge, edge - mark[3], 0) <= Math.min(8, span * .06) &&
+      !separateShelfEdge(image, sampleColumns(left, right), mark[1], mark[3], edge));
+    const same = canMerge && apertures.find(item => item.canMerge && item.candidate.light === light && item.candidate.id === id &&
+      sameItems(item.candidate.read.opening, read.opening) && sameItems(item.candidate.read.lane.faces, read.lane.faces) &&
+      sameItems(item.candidate.read.lane.sillMarks, read.lane.sillMarks));
+    if (!same) apertures.push({ candidate, marks: [candidate], canMerge });
+    else {
+      same.marks.push(candidate);
+      if (candidate.priority > same.candidate.priority) same.candidate = candidate;
+    }
+  }
+  return apertures;
+}
+
 /** Recover a missing aperture from an unambiguous light/reveal pair and two independently visible boundaries. */
 export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, join = true, brief = '', notes: readonly SourceNote[] = []) {
   const signed = [brief, ...notes.filter(note => note.role === 'specification' && (!note.needsOriginal || note.transcribed)).flatMap(note => note.requirements)];
@@ -303,7 +334,7 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
       if(id&&layout.accessories.some(part=>part.pocketId===id&&part.parentId!==block.id))return;
       return {id,existing:existing.find(item=>item.id===id)};
     };
-    const pairs = lightOptions.flatMap(light => {
+    const pairs = lightOptions.flatMap<Candidate>(light => {
       const candidates = shelves.filter(shelf => !light || sharesLane(shelf.bbox, light.bbox));
       const matched=(candidates.length ? candidates : [undefined]).flatMap(shelf => {
         if (shelf?.pocketId && light?.pocketId && shelf.pocketId !== light.pocketId) return [];
@@ -342,18 +373,23 @@ export function refineOrphanPhotoPockets(layout: FastPerception, image: Pixels, 
       const found=binding(read,light,alias);
       return found?[{shelf:alias,light,...found,read,priority:1}]:matched;
     });
-    for (const pair of pairs) {
-      const { shelf, light, existing, read: { opening, ledge, lane } } = pair;
-      if (pairs.some(other => other !== pair && other.priority >= pair.priority &&
-        (shelf && other.shelf === shelf || other.light === light || other.id && other.id === pair.id ||
-          sameOpening(other.read.opening, opening)))) continue;
+    const apertures = mergeBoundaryMarks(pairs, image, layout.accessories, signed);
+    for (const aperture of apertures) {
+      const { candidate: pair, marks } = aperture;
+      const { light, existing, read: { opening, lane } } = pair;
+      if (apertures.some(other => other !== aperture && other.candidate.priority >= pair.priority &&
+        (other.candidate.light === light || other.candidate.id && other.candidate.id === pair.id ||
+          sameOpening(other.candidate.read.opening, opening) ||
+          marks.some(mark => mark.shelf && other.marks.some(alternative => alternative.shelf === mark.shelf))))) continue;
       const id = pair.id ?? nextId('pocket-', light?.id ?? block.id);
       const [left, top, right, bottom] = opening, stripe = Math.max(2, Math.round(3000 / image.height));
       const lightBox: Box = [left, top, right, top + stripe];
       if (light) Object.assign(light, { pocketId: id, bbox: lightBox });
       else layout.accessories.push({ id: nextId('led-', block.id), parentId: block.id, kind: 'light', pocketId: id, bbox: lightBox });
-      if (shelf) Object.assign(shelf, { pocketId: id, projection: 'flush',
-        bbox: ledge === 'header' ? [...lightBox] : [left, bottom - stripe, right, bottom] });
+      for (const { shelf, read: { ledge } } of marks) {
+        if (shelf) Object.assign(shelf, { pocketId: id, projection: 'flush',
+          bbox: ledge === 'header' ? [...lightBox] : [left, bottom - stripe, right, bottom] });
+      }
       if (lane.sillMarks.length) {
         block.faces=block.faces.filter(face=>!lane.sillMarks.includes(face));
         joinedSill=true;

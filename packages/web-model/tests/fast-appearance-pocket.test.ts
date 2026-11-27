@@ -67,6 +67,50 @@ it('находит пропущенную границу небольшого к
   expect(source.blocks[0].pockets).toBeUndefined();
 });
 
+it('объединяет верхнюю и нижнюю метки одного проёма по свету и двум видимым кромкам', async () => {
+  const source = observation(), [body] = source.blocks, [upper, light] = source.accessories;
+  delete upper.projection;
+  body.pockets = [
+    { id: 'main-bay', shape: 'uncertain', opening: normalized([310, 49, 445, 343]) },
+    { id: 'lit-bay', shape: 'uncertain', opening: normalized([310, 355, 445, 422]) },
+    { id: 'below-bay', shape: 'uncertain', opening: normalized([310, 441, 445, 509]) },
+  ];
+  const lower = { ...upper, id: 'lower-mark', bbox: normalized([308, 418, 447, 441]) };
+  source.accessories.push(lower);
+  const photo = await photograph('rim');
+  const result = await refineFacadeLayout(source, photo, [], []);
+  const reversed = await refineFacadeLayout({ ...source, accessories: [...source.accessories].reverse() }, photo, [], []);
+  expect(reversed.blocks[0].pockets).toEqual(result.blocks[0].pockets);
+  const [pocket] = result.blocks[0].pockets!.filter(part => part.verifiedOpening);
+  expect(pocket).toMatchObject({ id: 'lit-bay', shape: 'inset' });
+  const [, top, , bottom] = pocket.opening;
+  expect(Math.abs(top * height / 1000 - 350)).toBeLessThan(3);
+  expect(Math.abs(bottom * height / 1000 - 424)).toBeLessThan(3);
+  expect(result.blocks[0].pockets!.filter(p => p !== pocket)).toEqual([body.pockets[0], body.pockets[2]]);
+  for (const alias of [upper, lower]) expect(result.accessories.find(part => part.id === alias.id)).toMatchObject({
+    projection: 'flush', pocketId: pocket.id,
+  });
+  expect(result.accessories.find(part => part.id === upper.id)?.bbox).toEqual(result.accessories.find(part => part.id === light.id)?.bbox);
+  expect(result.accessories.find(part => part.id === lower.id)?.bbox[3]).toBe(pocket.opening[3]);
+
+  const scene = compileScene(compileFastCasework({ layout: result, brief: 'Габариты корпуса 1110 × 1740 × 470 мм.' }).spec);
+  expect(scene.panels.filter(part => part.name === 'Нижний откос кармана')).toHaveLength(1);
+  expect(scene.panels.filter(part => part.role === 'shelf')).toHaveLength(0);
+  expect(scene.solids.filter(part => part.role === 'lighting')).toHaveLength(1);
+  const facing = scene.panels.find(part => part.name === 'Передняя стенка кармана')!;
+  expect(scene.solids.find(part => part.role === 'seat')!.max[2]).toBeCloseTo(facing.min[2], 3);
+
+  for (const [picture, brief] of [[await photograph('shelf-toe'), ''], [photo, 'Нужна отдельная полка внутри ниши.']] as const) {
+    const independent = await refineFacadeLayout(source, picture, [], [], brief);
+    expect(independent.accessories.find(part => part.id === lower.id)).toEqual(lower);
+  }
+  const separate = structuredClone(source);
+  separate.accessories.find(part => part.id === lower.id)!.depthMm = 160;
+  const measured = await refineFacadeLayout(separate, photo, [], []);
+  expect(measured.accessories.find(part => part.id === lower.id)).toMatchObject({ bbox: lower.bbox, depthMm: 160 });
+  expect(body.pockets.every(part => part.shape === 'uncertain')).toBe(true);
+});
+
 it('сохраняет повторно измеренный проём и его световую линию при уточнении конструкции того же кармана', async () => {
   const image = await photograph('rim');
   const prior = await refineFacadeLayout(observation(), image, [], []);
