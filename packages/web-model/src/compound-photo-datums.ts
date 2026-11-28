@@ -5,6 +5,7 @@ import type { FastImageSize } from './fast-perception.js';
 type Point = CompoundPhotoPoint;
 type View = { data: Buffer; width: number; height: number; scale: Point };
 type Stroke = { at: (x: number) => number; slope: number; error: number };
+type ReturnFoot = { center: Point; riseFraction: number };
 
 export type WrittenPhotoDatums = { rims: ReadonlySet<string>; uprightSupports: ReadonlySet<string> };
 
@@ -124,11 +125,32 @@ export async function readWoodenReturnFront(bytes: Buffer, size: FastImageSize, 
   };
   const order=(field:typeof fields[number],axis:0|1)=>median(field.quad.map(p=>p[axis]));
   const orderedDoors=[...doors].sort((a,b)=>order(a,0)-order(b,0)),orderedDrawers=[...drawers].sort((a,b)=>order(a,1)-order(b,1));
-  return {...node,planes:node.planes.map(plane=>plane===face?{...plane,quad:polygon(left,right,0,1)}:plane),facades:[
+  const feet: ReturnFoot[] = [];
+  let stock: { x: number; start: number; end: number }[] = [];
+  const recordStock = () => {
+    const first = stock[0], last = stock.at(-1);
+    if (first && last && last.x - first.x >= span * .022 && last.x - first.x <= span * .20) {
+      const center = stock[Math.floor(stock.length / 2)];
+      const rise = median(stock.map(point => point.end - point.start));
+      feet.push({ center: native([center.x, center.end]), riseFraction: rise / (thickness(center.x) + rise) });
+    }
+    stock = [];
+  };
+  for (let x = Math.ceil(left); x <= right; x++) {
+    const start = Math.round(base.at(x)) + 3;
+    let end = start;
+    const limit = Math.min(info.height - 8, start + Math.round(thickness(x) * .24));
+    while (end < limit && luma(x, end) < 105 && !wood(x, end)) end++;
+    if (end - start < 7 || end === limit || luma(x, end + 4) < 121) continue;
+    if (stock.length && x - stock.at(-1)!.x > 3) recordStock();
+    stock.push({ x, start, end });
+  }
+  recordStock();
+  return { source: {...node,planes:node.planes.map(plane=>plane===face?{...plane,quad:polygon(left,right,0,1)}:plane),facades:[
     {...orderedDoors[0],quad:polygon(left,drawerLeft,0,1)},
     ...orderedDrawers.map((field,i)=>({...field,quad:polygon(drawerLeft,drawerRight,levels[i],levels[i+1])})),
     {...orderedDoors[1],quad:polygon(drawerRight,right,0,1)},
-  ]};
+  ]}, feet };
 }
 
 function readWoodRim(raster: View, node: CompoundPhotoNode) {
@@ -137,7 +159,7 @@ function readWoodRim(raster: View, node: CompoundPhotoNode) {
   const bounds = plane.quad.map(([x,y]) => [x * raster.scale[0], y * raster.scale[1]]);
   const [left,right,top,bottom] = [Math.min(...bounds.map(p=>p[0])),Math.max(...bounds.map(p=>p[0])),
     Math.min(...bounds.map(p=>p[1])),Math.max(...bounds.map(p=>p[1]))];
-  const width = right - left, guard = width * .055;
+  const width = right - left, guard = width * .105;
   if (width < raster.width * .43) return;
   const roof: Point[] = [], sole: Point[] = [];
   const y0 = Math.max(2,Math.round(top - width * .17)), y1 = Math.min(raster.height - 3, Math.round(bottom + width * .10));
@@ -192,9 +214,179 @@ function uprightShaft(luma: (x: number,y: number) => number, center: number, bas
   return Math.abs(line.slope)<.012 && line.error/profile.length<Math.max(1,span*.038)**2;
 }
 
+type ShaftMark = { center: number; y: number; width: number };
+type ShaftSeed = { node: CompoundPhotoNode; x: number; y: number; span: number; height: number };
+
+function shaftSeed(node: CompoundPhotoNode, scale: Point): ShaftSeed | undefined {
+  const shape = node.cylinder, edge = shape?.bottomDiameter ?? shape?.topDiameter;
+  if (!shape || !edge) return;
+  const [x,y] = shape.bottom.map((value,i)=>value*scale[i]);
+  const span = Math.hypot((edge[0][0]-edge[1][0])*scale[0],(edge[0][1]-edge[1][1])*scale[1]);
+  const height = Math.abs(shape.bottom[1]-shape.top[1])*scale[1];
+  if (span >= 5 && height >= 30) return { node,x,y,span,height };
+}
+
+function soleMarks(luma: (x: number,y: number) => number, left: number, right: number, low: number, high: number, span: number) {
+  const marks: ShaftMark[] = [];
+  for (let y=low; y<=high; y++) {
+    let start: number | undefined;
+    for (let x=left; x<=right; x++) {
+      if (luma(x,y)<137) { start ??= x; continue; }
+      if (start === undefined) continue;
+      const width=x-start;
+      if (width>=span*.40 && width<=span*1.85 && luma(start-3,y)>182 && luma(x+3,y)>182)
+        marks.push({center:(start+x-1)/2,y,width});
+      start = undefined;
+    }
+  }
+  return marks;
+}
+
+function soleFoot(luma: (x: number,y: number) => number, marks: ShaftMark[], end: ShaftMark, span: number) {
+  if (luma(Math.round(end.center),end.y+3)<188) return;
+  const controls=marks.filter(mark=>Math.abs(mark.center-end.center)<=span*.20 &&
+    mark.y<=end.y && end.y-mark.y<=Math.max(5,span*.38));
+  if (new Set(controls.map(mark=>mark.y)).size<3) return;
+  return { ...end, center:median(controls.map(mark=>mark.center)) };
+}
+
+/** Search the end beneath a registered tabletop when a leg hint misses its observed sole. */
+function pairedShaftFeet(raster: View, luma: (x: number,y: number) => number, top: Point[], seeds: ShaftSeed[]) {
+  const [a,b] = seeds;
+  const left=Math.min(...top.map(p=>p[0]))*raster.scale[0], right=Math.max(...top.map(p=>p[0]))*raster.scale[0];
+  const width=right-left, center=(a.x+b.x)/2, onRight=center>(left+right)/2;
+  if (Math.abs(center-(left+right)/2)<width*.22 || Math.abs(a.x-b.x)>width*.25) return;
+  const span=(a.span+b.span)/2, height=(a.height+b.height)/2;
+  const x0=Math.max(1,Math.floor(onRight ? right-width*.34 : left-width*.07));
+  const x1=Math.min(raster.width-2,Math.ceil(onRight ? right+width*.07 : left+width*.34));
+  const below=Math.max(...top.map(p=>p[1]))*raster.scale[1];
+  const y0=Math.max(Math.ceil(below+height*.43),Math.floor(Math.min(a.y,b.y)-height*.45));
+  const y1=Math.min(raster.height-4,Math.ceil(Math.max(a.y,b.y)+height*.40));
+  const marks=soleMarks(luma,x0,x1,y0,y1,span), feet: ShaftMark[]=[];
+  for (const mark of [...marks].reverse()) {
+    if (feet.some(foot=>Math.abs(foot.center-mark.center)<span*1.6)) continue;
+    const foot=soleFoot(luma,marks,mark,span);
+    if (foot && uprightShaft(luma,foot.center,foot.y,span,height)) feet.push(foot);
+    if (feet.length>2) return;
+  }
+  if (feet.length!==2) return;
+  const distance=(seed: ShaftSeed, foot: ShaftMark)=>Math.hypot(seed.x-foot.center,seed.y-foot.y);
+  if (distance(a,feet[1])+distance(b,feet[0])<distance(a,feet[0])+distance(b,feet[1])) feet.reverse();
+  return feet;
+}
+
+type Brightness = (x: number,y: number) => number;
+
+function verticalStockEdge(luma: Brightness, hint: number, radius: number, rows: number[], polarity: 1 | -1, outside: boolean) {
+  let best: { x: number; score: number } | undefined;
+  for(let x=Math.round(hint-radius);x<=hint+radius;x++) {
+    const gradients=rows.flatMap(y=>{
+      const left=median([luma(x-10,y),luma(x-7,y),luma(x-4,y)]);
+      const right=median([luma(x+4,y),luma(x+7,y),luma(x+10,y)]);
+      if (outside ? Math.max(left,right)<248 : Math.max(left,right)>249 || Math.min(left,right)<174) return [];
+      const broad=polarity*(luma(x-13,y)-luma(x+13,y));
+      const local=polarity*(luma(x-2,y)-luma(x+2,y));
+      const contrast=Math.min(polarity*(left-right),broad);
+      return contrast>=8 && local>=5 ? [contrast+Math.min(27,local)] : [];
+    });
+    if (gradients.length<rows.length*.65) continue;
+    const score=median(gradients)*gradients.length;
+    if(!best||score>best.score)best={x,score};
+  }
+  return best?.x;
+}
+
+function paleStockBase(luma: Brightness, left: number, right: number, height: number, expected: (x: number)=>number) {
+  const points: Point[]=[];
+  for(let i=0;i<37;i++) {
+    const x=Math.round(left+(right-left)*(.065+i*.87/36)), nominal=expected(x);
+    for(let y=Math.round(nominal-height*.20);y<=nominal+height*.23;y++) {
+      const clear=[4,7,10,14,19].every(step=>luma(x,y+step)>=247);
+      const stock=[4,7,11,15,19,23].filter(step=>luma(x,y-step)<245).length>=5;
+      if(clear&&stock){points.push([x,y]);break;}
+    }
+  }
+  return points.length>=29 ? robustStroke(points) : undefined;
+}
+
+/** Trace adjoining face and flank from continuous stock, then read the recessed drawer seams on that face. */
+function readPaleSupportingCasework(raster: View, sample: Brightness, node: CompoundPhotoNode, slab: CompoundPhotoNode) {
+  const front=node.planes.find(plane=>plane.face==='front'), lip=slab.planes.find(plane=>plane.face==='front');
+  const flank=node.planes.find(plane=>plane.face==='right'||plane.face==='left');
+  const drawers=[...node.facades??[]].sort((a,b)=>a.quad[0][1]+a.quad[1][1]-b.quad[0][1]-b.quad[1][1]);
+  if(!front||!lip||!flank||drawers.length<2||drawers.length>12||drawers.some(field=>field.kind!=='drawer'))return;
+  const scale=([x,y]:Point):Point=>[x*raster.scale[0],y*raster.scale[1]];
+  const native=([x,y]:Point):Point=>[x/raster.scale[0],y/raster.scale[1]];
+  const luma:Brightness=(x,y)=>sample(Math.round(x),Math.round(y));
+  const interpolate=([a,b]:[Point,Point])=>(x:number)=>a[1]+(x-a[0])*(b[1]-a[1])/(b[0]-a[0]);
+  const [tl,tr,br,bl]=front.quad.map(scale), [,farTop,farBottom,nearBottom]=flank.quad.map(scale);
+  const roof=interpolate([scale(lip.quad[3]),scale(lip.quad[2])]);
+  const sl=(tl[0]+bl[0])/2, sr=(tr[0]+br[0])/2, span=sr-sl, sy=(bl[1]+br[1])/2;
+  const height=sy-roof((sl+sr)/2), flankOnRight=flank.face==='right';
+  const far=(farTop[0]+farBottom[0])/2;
+  if(span<raster.width*.07||height<span*.85||Math.abs(far-(flankOnRight?sr:sl))<span*.36)return;
+  const rows=Array.from({length:31},(_,i)=>Math.round(sy-height*(.73-i*.47/30)));
+  const polarity=flankOnRight?1:-1;
+  const left=verticalStockEdge(luma,sl,span*.14,rows,polarity,flankOnRight);
+  const right=verticalStockEdge(luma,sr,span*.14,rows,polarity,!flankOnRight);
+  const outside=verticalStockEdge(luma,far,span*.11,rows,flankOnRight?-1:1,true);
+  if (left===undefined||right===undefined||outside===undefined||right-left<span*.74||right-left>span*1.24) return;
+  const near=flankOnRight?right:left;
+  if ((outside-near)*(flankOnRight?1:-1)<span*.33) return;
+  const base=paleStockBase(luma,left,right,height,interpolate([bl,br]));
+  const sideBase=paleStockBase(luma,Math.min(near,outside),Math.max(near,outside),height,interpolate([nearBottom,farBottom]));
+  if(!base||!sideBase||Math.abs(base.at(near)-sideBase.at(near))>height*.042)return;
+  const seam=(base.at(near)+sideBase.at(near))/2;
+  const floor=interpolate([[left,flankOnRight?base.at(left):seam],[right,flankOnRight?seam:base.at(right)]]);
+  const xStocks=Array.from({length:29},(_,i)=>left+(right-left)*(.12+i*.76/28));
+  const lines:{fraction:number;score:number}[]=[];
+  for(let i=20;i<361;i++){
+    const fraction=i/380, scores=xStocks.map(x=>{
+      const y=roof(x)+(floor(x)-roof(x))*fraction;
+      const upper=(luma(x,y-6)+luma(x,y-8))/2, lower=(luma(x,y+6)+luma(x,y+8))/2;
+      const trough=Math.min(luma(x,y-1),luma(x,y),luma(x,y+1));
+      return Math.min(upper,lower)-trough;
+    });
+    const confirmed=scores.filter(score=>score>=12).length;
+    if(confirmed>=xStocks.length*.65 && median(scores)>=16)lines.push({fraction,score:median(scores)*confirmed});
+  }
+  let cuts:number[]=[];
+  for(const line of lines.sort((a,b)=>b.score-a.score)){
+    if(cuts.every(cut=>Math.abs(cut-line.fraction)>.52/drawers.length))cuts.push(line.fraction);
+    if(cuts.length===drawers.length-1)break;
+  }
+  if (cuts.length !== drawers.length - 1) {
+    // A recessed pull can mark a seam even when the pale stock hides its ends.
+    const pulls: { start: number; end: number }[] = [];
+    for (let i = 20; i < 361; i++) {
+      const fraction = i / 380;
+      const tones = xStocks.map(x => luma(x, roof(x) + (floor(x) - roof(x)) * fraction));
+      if (tones.slice(6, -6).filter(value => value < 128).length < 7 ||
+          median(tones.slice(0, 5)) < 215 || median(tones.slice(-5)) < 215) continue;
+      const previous = pulls.at(-1);
+      if (previous && fraction - previous.end < .018) previous.end = fraction;
+      else pulls.push({ start: fraction, end: fraction });
+    }
+    const recessed = pulls.filter(pull => pull.end - pull.start >= .010 && pull.end - pull.start <= .065);
+    if (recessed.length !== drawers.length - 1 ||
+        recessed.some((pull, i) => i > 0 && pull.start - recessed[i - 1].end < .52 / drawers.length)) return;
+    cuts = recessed.map(pull => cuts.find(cut => Math.abs(cut - pull.start) < .025) ?? pull.start);
+  }
+  const levels=[0,...cuts.sort((a,b)=>a-b),1];
+  const field=(top:number,bottom:number):[Point,Point,Point,Point]=>{
+    const at=(x:number,fraction:number)=>native([x,roof(x)+(floor(x)-roof(x))*fraction]);
+    return [at(left,top),at(right,top),at(right,bottom),at(left,bottom)];
+  };
+  const frontQuad=field(0,1), faceCorner=flankOnRight?1:0;
+  const flankQuad:[Point,Point,Point,Point]=[frontQuad[faceCorner],native([outside,roof(outside)]),native([outside,sideBase.at(outside)]),frontQuad[3-faceCorner]];
+  if (!compoundPhotoQuad(frontQuad)||!compoundPhotoQuad(flankQuad))return;
+  return { front:{...front,quad:frontQuad,hidden:[0,1] as (0|1)[]}, flank:{...flank,quad:flankQuad,hidden:[0,1] as (0|1)[]},
+    facades:drawers.map((drawer,i)=>({...drawer,quad:field(levels[i],levels[i+1])})) };
+}
+
 /** Register a light-wood rim and any visible straight shafts of the authored supports. */
 export async function refineWrittenWoodPanel(observation: CompoundPhotoPerception, bytes: Buffer, size: FastImageSize,
-  authored: ReadonlySet<string>, authoredSupports: ReadonlySet<string> = new Set()): Promise<WrittenPhotoDatums | undefined> {
+  authored: ReadonlySet<string>, authoredSupports: ReadonlySet<string>, authoredCabinets: ReadonlySet<string>): Promise<WrittenPhotoDatums | undefined> {
   const candidates = observation.assembly.nodes.filter(node => node.kind === 'worktop' && node.finish.kind === 'wood' && authored.has(node.id) &&
     node.planes.some(plane => plane.face === 'top'));
   const legs = observation.assembly.nodes.filter(node => node.kind === 'support' && node.cylinder && authoredSupports.has(node.id));
@@ -209,50 +401,54 @@ export async function refineWrittenWoodPanel(observation: CompoundPhotoPerceptio
     node.planes = [{ face:'top',quad:read.top },{ face:'front',quad:read.front }];
     rims.add(node.id);
   }
-  for (const leg of legs) {
-    const shape = leg.cylinder!, width = shape.bottomDiameter ?? shape.topDiameter;
-    if (!width) continue;
-    const [x,y] = shape.bottom.map((v,i) => v*raster.scale[i]);
-    const span = Math.hypot((width[0][0]-width[1][0])*raster.scale[0],(width[0][1]-width[1][1])*raster.scale[1]);
-    const height = Math.abs(shape.bottom[1]-shape.top[1])*raster.scale[1];
-    if (span < 5 || height < 30) continue;
-    const luma = (x:number,y:number) => {
-      if (x<0 || x>=raster.width || y<0 || y>=raster.height) return 255;
-      const i = (y*raster.width+x)*3;
-      return (raster.data[i]+2*raster.data[i+1]+raster.data[i+2])/4;
-    };
-    const near = Math.max(1,Math.round(x-span*1.8)), far = Math.min(raster.width-2,Math.round(x+span*1.8));
-    const from = Math.round(y-height*.14), to = Math.round(y+height*.16);
-    const marks: { center: number; y: number; width: number }[] = [];
-    for (let row=from; row<=to; row++) {
-      let start: number | undefined;
-      for (let col=near; col<=far; col++) {
-        if (luma(col,row) < 137) { start ??= col; continue; }
-        if (start === undefined) continue;
-        const detected = col-start;
-        if (detected >= span*.40 && detected <= span*1.85 && luma(start-3,row)>182 && luma(col+3,row)>182)
-          marks.push({center:(start+col-1)/2,y:row,width:detected});
-        start = undefined;
-      }
-    }
-    const end = marks.at(-1);
-    if (!end) continue;
-    const controls = marks.filter(mark => Math.abs(mark.center-end.center) <= span*.20 && end.y-mark.y <= Math.max(5,span*.38));
-    if (new Set(controls.map(mark=>mark.y)).size < 3 || luma(Math.round(end.center),end.y+3) < 188) continue;
-    const ground = (end.y - Math.max(1.5,span*.067))/raster.scale[1], center = controls.sort((a,b)=>a.center-b.center)[Math.floor(controls.length/2)].center;
+  const luma = (x:number,y:number) => {
+    if (x<0 || x>=raster.width || y<0 || y>=raster.height) return 255;
+    const i = (y*raster.width+x)*3;
+    return (raster.data[i]+2*raster.data[i+1]+raster.data[i+2])/4;
+  };
+  const seeds=legs.flatMap(leg=>shaftSeed(leg,raster.scale)??[]);
+  const registerFoot=({node,span}:ShaftSeed,{center,y,width}:ShaftMark, upright:boolean)=>{
+    const shape=node.cylinder!, ground=(y-Math.max(1.5,span*.067))/raster.scale[1];
     shape.bottom = [center/raster.scale[0],ground];
-    shape.bottomDiameter = [[(center-end.width/2)/raster.scale[0],ground],[(center+end.width/2)/raster.scale[0],ground]];
-    if (uprightShaft(luma,center,end.y,span,height)) {
-      uprightSupports.add(leg.id);
-      const witness=observation.assembly.relations.find(link=>link.kind==='ground'&&link.nodeId===leg.id);
-      if(witness?.kind==='ground') witness.points=[shape.bottom];
+    shape.bottomDiameter = [[(center-width/2)/raster.scale[0],ground],[(center+width/2)/raster.scale[0],ground]];
+    if (!upright) return;
+    uprightSupports.add(node.id);
+    const witness=observation.assembly.relations.find(link=>link.kind==='ground'&&link.nodeId===node.id);
+    if(witness?.kind==='ground') witness.points=[shape.bottom];
+  };
+  for (const seed of seeds) {
+    const {x,y,span,height}=seed;
+    const marks=soleMarks(luma,Math.max(1,Math.round(x-span*1.8)),Math.min(raster.width-2,Math.round(x+span*1.8)),
+      Math.round(y-height*.14),Math.round(y+height*.16),span);
+    const end=marks.at(-1), foot=end&&soleFoot(luma,marks,end,span);
+    if (foot) registerFoot(seed,foot,uprightShaft(luma,foot.center,foot.y,span,height));
+  }
+  for (const node of candidates.filter(node=>rims.has(node.id))) {
+    const attached=seeds.filter(seed=>observation.assembly.relations.some(link=>link.kind==='contact'&&link.lowerId===seed.node.id&&link.upperId===node.id)&&
+      observation.assembly.relations.some(link=>link.kind==='ground'&&link.nodeId===seed.node.id));
+    if (attached.length!==2) continue;
+    if (attached.some(seed=>!uprightSupports.has(seed.node.id))) {
+      const feet=pairedShaftFeet(raster,luma,node.planes[0].quad,attached);
+      if (feet) for (const [i,seed] of attached.entries()) registerFoot(seed,feet[i],true);
+    }
+    if (attached.some(seed=>!uprightSupports.has(seed.node.id))) continue;
+    for (const cabinet of observation.assembly.nodes.filter(candidate=>candidate.kind==='casework'&&authoredCabinets.has(candidate.id))) {
+      const contact=observation.assembly.relations.find(relation=>relation.kind==='contact'&&relation.lowerId===cabinet.id&&relation.upperId===node.id);
+      const ground=observation.assembly.relations.find(relation=>relation.kind==='ground'&&relation.nodeId===cabinet.id);
+      if(contact?.kind!=='contact'||ground?.kind!=='ground')continue;
+      const measured=readPaleSupportingCasework(raster,luma,cabinet,node);
+      if(!measured)continue;
+      cabinet.planes=[measured.front,measured.flank];
+      cabinet.facades=measured.facades;
+      ground.points=[measured.front.quad[3],measured.front.quad[2],measured.flank.quad[2]];
+      contact.point=measured.flank.quad[0];
     }
   }
   return {rims,uprightSupports};
 }
 
 export type VisibleMetalEnd = { aperture: { center: Point; width: number; height: number }; stockFraction: number; riseFraction: number;
-  topQuad?: [Point, Point, Point, Point] };
+  topQuad?: [Point, Point, Point, Point]; bearingQuad?: [Point, Point, Point, Point] };
 
 /** An open end frame yields a large bright component fully enclosed by its visible metal stock. */
 export async function readVisibleMetalEnd(bytes: Buffer, size: FastImageSize, slab: CompoundPhotoNode): Promise<VisibleMetalEnd | undefined> {
@@ -363,6 +559,25 @@ export async function readVisibleMetalEnd(bytes: Buffer, size: FastImageSize, sl
   }
   if(!candidate)return result;
   const points:[Point,Point,Point,Point]=[[candidate.x,candidate.y-1.1],tip,[roofCorner.x,roofCorner.left.at(roofCorner.x)],roof[0]];
-  if(compoundPhotoQuad(points))result.topQuad=points.map(native) as typeof points;
+  if (!compoundPhotoQuad(points)) return result;
+  result.topQuad = points.map(native) as typeof points;
+  const [joint, far] = points;
+  const bearingLength = far[0] - joint[0];
+  const roofSlope = (far[1] - joint[1]) / bearingLength;
+  const roofAt = (x: number) => joint[1] + roofSlope * (x - joint[0]);
+  const underside: Point[] = [];
+  for (let x = Math.ceil(joint[0] + stock); x <= joint[0] + bearingLength * .56; x += 2) {
+    const start = Math.round(roofAt(x)) + 5;
+    let y = start;
+    while (y < start + stock * 2.2 && at(x, y) < 157) y++;
+    if (y - start >= stock * .42 && y - start <= stock * 2.1 && at(x, y + 4) > 214) underside.push([x, y]);
+  }
+  const edge = robustStroke(underside), left = underside[0]?.[0], right = underside.at(-1)?.[0];
+  if (edge && left !== undefined && right !== undefined && right - left >= bearingLength * .33 &&
+      Math.abs(edge.slope - roofSlope) <= .08 &&
+      underside.slice(1).every(([x], i) => x - underside[i][0] <= stock * .45)) {
+    const bearing: [Point, Point, Point, Point] = [[left, roofAt(left)], [right, roofAt(right)], [right, edge.at(right)], [left, edge.at(left)]];
+    if (compoundPhotoQuad(bearing)) result.bearingQuad = bearing.map(native) as typeof bearing;
+  }
   return result;
 }

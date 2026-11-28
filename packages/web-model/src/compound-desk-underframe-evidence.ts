@@ -2,14 +2,37 @@ import type { DeskUnderframeSource } from './compound-desk-underframe.js';
 import type { CompoundAssemblyInput } from './compound-geometry.js';
 import { compoundEdgeAxis, onCompoundPlane, type CompoundCamera } from './compound-photo-camera.js';
 import type { CompoundPhotoNode, CompoundPhotoPerception, CompoundPhotoPlane, CompoundPhotoPoint, CompoundPhotoRelation } from './compound-photo-perception.js';
+import { distance, inLoop } from './contours.js';
 import type { Vec3 } from './spec.js';
 
 type Bounds = { min: Vec3; max: Vec3 };
 type Location = { native: CompoundAssemblyInput['nodes'][number]; bounds: Bounds };
 type Point = CompoundPhotoPoint;
+type Segment = [Point, Point];
 type Contact = Extract<CompoundPhotoRelation, { kind: 'contact' }>;
 type SourceGroup = { top: CompoundPhotoNode; cabinet: CompoundPhotoNode; rib: CompoundPhotoNode; leg: CompoundPhotoNode;
   ribFace: CompoundPhotoPlane; feet: [Point, Point] };
+type PhotoUnderframeSource = DeskUnderframeSource & { upperSupportSourceId?: string };
+
+const midpoint = ([a, b]: Segment): Point => [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+const edges = (loop: Point[]): Segment[] => loop.map((point, index) => [point, loop[(index + 1) % loop.length]]);
+
+function distanceToEdge([x, y]: Point, [[ax, ay], [bx, by]]: Segment) {
+  const dx = bx - ax, dy = by - ay, squared = dx * dx + dy * dy;
+  const t = squared ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / squared)) : 0;
+  return Math.hypot(x - ax - t * dx, y - ay - t * dy);
+}
+
+function footTip(outline: Point[], mark: Point, height: number, spread: number) {
+  const tips = edges(outline).flatMap((edge, index) => {
+    const [a, b] = edge, width = Math.abs(a[0] - b[0]);
+    if (width < 2 || width > height * .13 || Math.abs(a[1] - b[1]) > width ||
+      edge.some(point => Math.abs(point[0] - mark[0]) >= spread * .21) || distanceToEdge(mark, edge) > height * .025) return [];
+    const preceding = outline[(index + outline.length - 1) % outline.length], following = outline[(index + 2) % outline.length];
+    return preceding[1] < a[1] && following[1] < b[1] ? [midpoint(edge)] : [];
+  });
+  return tips.length === 1 ? tips[0] : undefined;
+}
 
 export function hasWrittenDeskUnderframe(brief: string) {
   const text = brief.normalize('NFKC').toLowerCase().replaceAll('ё', 'е');
@@ -29,9 +52,9 @@ function footCenters(node: CompoundPhotoNode, marks: Point[] | undefined): [Poin
   if (height < 40 || spread < height * .13) return;
   const centers = marks.map(mark => {
     const near = outline.filter(point => Math.abs(point[0] - mark[0]) < spread * .21 && Math.abs(point[1] - mark[1]) <= height * .019);
-    if (near.length < 2) return;
+    if (near.length < 2) return footTip(outline, mark, height, spread);
     const left = Math.min(...near.map(p => p[0])), right = Math.max(...near.map(p => p[0]));
-    if (right - left < 2 || right - left > height * .13) return;
+    if (right - left < 2 || right - left > height * .13) return footTip(outline, mark, height, spread);
     const bottom = Math.max(...near.map(p => p[1]));
     return [(left + right) / 2, bottom] as Point;
   });
@@ -66,26 +89,68 @@ export function needsDeskUnderframeConfirmation(observation: CompoundPhotoPercep
   return !hasWrittenDeskUnderframe(brief) && underframes(observation).length > 0;
 }
 
-function undersideSeats(group: SourceGroup, camera: CompoundCamera, floorY: number, bounds: Bounds): [Vec3, Vec3] | undefined {
-  const outline = group.leg.profile!.polygon;
-  const lip = group.top.planes.find(plane => plane.face === 'front' && !plane.hidden?.some(index => index === 2 || index === 3));
+function visibleUnderside(top: CompoundPhotoNode): Segment | undefined {
+  const face = top.planes.find(plane => plane.face === 'front' && !plane.hidden?.some(index => index === 2 || index === 3));
+  return face && [face.quad[3], face.quad[2]];
+}
+
+/** A separately labelled upper member can describe the same stripe already traced on the photographed underframe. */
+function tracedUpperSupport(group: SourceGroup, observation: CompoundPhotoPerception) {
+  const { top, leg, rib, ribFace } = group;
+  const lip = visibleUnderside(top), outline = leg.profile?.polygon;
+  const stripe = rib.braces?.find(brace => brace.supportId === leg.id && brace.worktopId === top.id);
+  if (!lip || !outline || !stripe) return;
+  const [base, seat] = stripe.endpoints, width = stripe.widthPx, length = distance(base, seat);
+  const joints = observation.assembly.relations;
+  const near = (point: Point, loop: Point[], tolerance: number) =>
+    inLoop(point, loop) || edges(loop).some(edge => distanceToEdge(point, edge) <= tolerance);
+  if (!near(base, outline, width * 2) || !near(base, ribFace.quad, width * 2) || distanceToEdge(seat, lip) > width * 2) return;
+  const candidates = observation.assembly.nodes.flatMap(node => {
+    const profile = node.profile?.polygon;
+    if (node.id === leg.id || node.kind !== 'support' || node.cylinder || !profile || node.profile?.cutouts?.length ||
+        joints.some(link => link.kind === 'ground' && link.nodeId === node.id)) return [];
+    const links = joints.filter((link): link is Contact => link.kind === 'contact' && (link.lowerId === node.id || link.upperId === node.id));
+    if (links.length !== 2) return [];
+    const atTop = links.find(link => link.lowerId === node.id && link.upperId === top.id && (link.axis ?? 'y') === 'y')?.point;
+    const atLeg = links.find(link => link.lowerId === leg.id || link.upperId === leg.id)?.point;
+    if (!atTop || !atLeg || distance(atTop, seat) > width * 2 || distance(atLeg, base) > length * .14 ||
+        distanceToEdge(atTop, lip) > width * 2 || !near(atLeg, outline, width * 2) || !near(atLeg, ribFace.quad, width * 2) ||
+        !near(atTop, profile, width) || !near(atLeg, profile, width)) return [];
+    return [{ id: node.id, seat }];
+  });
+  return candidates.length === 1 ? candidates[0] : undefined;
+}
+
+function undersideSeats(group: SourceGroup, camera: CompoundCamera, floorY: number, bounds: Bounds, tracedSeat?: Point): [Vec3, Vec3] | undefined {
+  const lip = visibleUnderside(group.top);
   if (!lip) return;
-  const [a, b] = [lip.quad[3], lip.quad[2]], dx = b[0] - a[0], dy = b[1] - a[1], span = Math.hypot(dx, dy);
+  const [a, b] = lip, dx = b[0] - a[0], dy = b[1] - a[1], span = distance(a, b);
   if (span < 30) return;
   const beside = ([x, y]: Point) => {
     const fromX = x - a[0], fromY = y - a[1], t = (fromX * dx + fromY * dy) / span ** 2;
     return t > -.03 && t < 1.03 && Math.abs(fromX * dy - fromY * dx) / span <= Math.max(3, span * .008);
   };
-  const observed = outline.flatMap((first, index) => {
-    const second = outline[(index + 1) % outline.length];
+  const atUnderside = (point: Point): Vec3 | undefined => {
+    const at = onCompoundPlane(camera, point, 1, bounds.min[1] + floorY);
+    if (at && ([0, 2] as const).every(axis => at[axis] >= bounds.min[axis] - 12 && at[axis] <= bounds.max[axis] + 12))
+      return [at[0], bounds.min[1], at[2]];
+  };
+  const observed = edges(group.leg.profile!.polygon).flatMap(edge => {
+    const [first, second] = edge;
     const ux = second[0] - first[0], uy = second[1] - first[1], length = Math.hypot(ux, uy);
     if (!beside(first) || !beside(second) || length < 4 || length > span * .11 ||
       Math.abs(dx * ux + dy * uy) < span * length * .88) return [];
-    const at = onCompoundPlane(camera, [(first[0] + second[0]) / 2, (first[1] + second[1]) / 2], 1, bounds.min[1] + floorY);
-    if (!at || ([0, 2] as const).some(axis => at[axis] < bounds.min[axis] - 12 || at[axis] > bounds.max[axis] + 12)) return [];
-    return [[at[0], bounds.min[1], at[2]] as Vec3];
+    const at = atUnderside(midpoint(edge));
+    return at ? [at] : [];
   });
-  if (observed.length !== 2 || Math.hypot(observed[0][0] - observed[1][0], observed[0][2] - observed[1][2]) < 25) return;
+  const separation = (a: Vec3, b: Vec3) => Math.hypot(a[0] - b[0], a[2] - b[2]);
+  if (tracedSeat) {
+    const traced = atUnderside(tracedSeat);
+    if (!traced) return;
+    const other = observed.sort((a, b) => separation(traced, b) - separation(traced, a))[0];
+    return other && separation(traced, other) >= 25 ? [other, traced] : undefined;
+  }
+  if (observed.length !== 2 || separation(observed[0], observed[1]) < 25) return;
   return [observed[0], observed[1]];
 }
 
@@ -124,7 +189,7 @@ function supersededParts(group: SourceGroup, located: ReadonlyMap<string, Locati
 
 /** Bind a photographed lower rib stroke and two floor caps to the user's underframe construction. */
 export function readDeskUnderframeSource(observation: CompoundPhotoPerception, camera: CompoundCamera, floorY: number,
-  located: ReadonlyMap<string, Location>, brief: string, proposeCenter = false): DeskUnderframeSource | undefined {
+  located: ReadonlyMap<string, Location>, brief: string, proposeCenter = false, dimensionedSupports: ReadonlySet<string> = new Set()): PhotoUnderframeSource | undefined {
   const written = hasWrittenDeskUnderframe(brief), candidates = underframes(observation, written);
   if (candidates.length !== 1) return;
   const group = candidates[0];
@@ -151,8 +216,11 @@ export function readDeskUnderframeSource(observation: CompoundPhotoPerception, c
   const floorCenters: [Vec3, Vec3] = [[a[0], 0, a[2]], [b[0], 0, b[2]]];
   if (Math.abs(a[across] - b[across]) < depth * .28 || Math.abs(a[along] - b[along]) > length * .22 ||
     floorCenters.some(foot => foot[across] < topBounds.min[across] - depth * .23 || foot[across] > topBounds.max[across] + depth * .23)) return;
-  const seats = undersideSeats(group, camera, floorY, topBounds);
+  const trace = tracedUpperSupport(group, observation);
+  const upper = trace && !dimensionedSupports.has(trace.id) ? trace : undefined;
+  const tracedSeats = upper && undersideSeats(group, camera, floorY, topBounds, upper.seat);
+  const seats = tracedSeats ?? undersideSeats(group, camera, floorY, topBounds);
   return { worktopId: group.top.id, caseworkId: group.cabinet.id, ribSourceId: group.rib.id, supportSourceId: group.leg.id,
     removeIds: supersededParts(group, located, topBounds, caseBounds), along, topBounds, caseBounds, floorCenters, ribBottomMm,
-    ribSampleSpan: [lo, hi], ...(seats && { upperSeats: seats }) };
+    ribSampleSpan: [lo, hi], ...(seats && { upperSeats: seats }), ...(upper && tracedSeats && { upperSupportSourceId: upper.id }) };
 }
