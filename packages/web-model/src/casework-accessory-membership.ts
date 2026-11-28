@@ -1,3 +1,4 @@
+import { requestsCabinetBodyOnly } from './casework-mount-datum.js';
 import { describedCaseworkSurface } from './casework-photo-surfaces.js';
 import type { FastPerception } from './fast-perception.js';
 import type { SourceNote } from './reference-context.js';
@@ -72,6 +73,7 @@ export function photoAccessoryMembership(layout: FastPerception, brief: string, 
   if (!layout.accessories.length || !layout.sources.some(source => source.image === layout.visualImage && source.role === 'appearance'))
     return { layout, candidates: [] as Accessory[] };
   const clauses = writtenClauses(brief, notes);
+  const bodyOnly = requestsCabinetBodyOnly(brief);
   const blocks = new Map(layout.blocks.map(block => [block.id, block]));
   const parts = new Map(layout.accessories.map(item => [item.id, item]));
   const hosts = new Set(layout.accessories.flatMap(item => {
@@ -100,6 +102,9 @@ export function photoAccessoryMembership(layout: FastPerception, brief: string, 
     if (!hosts.has(item.id) && integralEdge(item, block)) return set('omit');
     if (authorized) return set('keep');
     const box = item.bbox, shell = block.bbox, w = span(shell, 0), h = span(shell, 1);
+    // A detached panel or shelf below the cabinet falls outside a body-only request.
+    if (bodyOnly && block.kind === 'cabinet' && (item.kind === 'panel' || item.kind === 'shelf') &&
+      box[1] > shell[3] && box[0] >= shell[0] && box[2] <= shell[2]) return set('omit');
     const gapX = Math.max(shell[0] - box[2], box[0] - shell[2], 0);
     const gapY = Math.max(shell[1] - box[3], box[1] - shell[3], 0);
     if (gapX > w * .13 || gapY > h * .13 || span(box, 0) > w * 1.72 && span(box, 1) > h * 1.52) return set('omit');

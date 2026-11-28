@@ -68,6 +68,18 @@ describe('Принадлежность деталей к корпусу по и�
     expect(photoAccessoryMembership(cabinet([signed]), brief).layout.accessories).toEqual([signed]);
   });
 
+  it('исключает отдельную деталь под корпусом без заказа на монтаж', () => {
+    const underbody: Part = { id: 'below', parentId: 'body', kind: 'panel', bbox: [245, 886, 725, 930],
+      projection: 'projecting', count: 4 };
+    const body = 'Сделай корпус и ящики тумбы. Низ корпуса на высоте 68 мм.';
+    expect(photoAccessoryMembership(cabinet([underbody]), body).layout.accessories).toEqual([]);
+    expect(photoAccessoryMembership(cabinet([underbody]), brief).layout.accessories).toEqual([underbody]);
+    expect(photoAccessoryMembership(cabinet([underbody]), body + ' Добавь отдельную нижнюю панель под корпусом.')
+      .layout.accessories).toEqual([underbody]);
+    const touching: Part = { ...underbody, bbox: [245, 858, 725, 930] };
+    expect(photoAccessoryMembership(cabinet([touching]), body).layout.accessories).toEqual([touching]);
+  });
+
   it('из уточнения применяет только проверенные детали, сохраняя остальные поля, размеры и отделку', () => {
     const doubtful: Part = { id: 'detail', parentId: 'body', kind: 'panel', bbox: [278, 420, 689, 600],
       basis: 'Панель примыкает к корпусу', finish: 'board-oak' };
