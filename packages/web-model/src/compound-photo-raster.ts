@@ -586,13 +586,14 @@ function farFrontBase(raster: Raster, near: Point, hint: Point, height: number, 
 
 type ContinuousFlank = { x: number; first: number; last: number; quality: number };
 
-/** Track an outside stock edge through the image before trusting a compressed vertical hint. */
-function observeContinuousStockFlank(raster: Raster, exterior: number, top: number, bottom: number, width: number, sign: number) {
+/** Track an outside stock edge through the image before trusting its reported vertical extent. */
+function observeContinuousStockFlank(raster: Raster, exterior: number, top: number, bottom: number, width: number, sign: number,
+  minimumFraction = 1.24) {
   const luma = (x: number, y: number) => lumaAt(raster, x, y) ?? NaN;
   const search = Math.min(raster.width * .091, width * .125);
   const y0 = Math.max(7, Math.round(top - width * .14));
   const y1 = Math.min(raster.height - 8, Math.round(bottom + width * .62));
-  const minimum = Math.max(50, width * .175, (bottom - top) * 1.24);
+  const minimum = Math.max(50, width * .175, (bottom - top) * minimumFraction);
   let best: ContinuousFlank | undefined;
   for (let x = Math.max(8, Math.round(exterior - search)); x <= Math.min(raster.width - 9, exterior + search); x++) {
     const runs: { y: number; inner: number; outer: number; polarity: number }[][] = [];
@@ -795,21 +796,34 @@ function readCaseworkSide(raster: Raster, node: CompoundPhotoPerception['assembl
   const sideHint = knownSide ? (knownSide.quad[0][0] + knownSide.quad[3][0]) * raster.scale[0] / 2 : right ? Math.min(...edgeXs) : Math.max(...edgeXs);
   const guessedHeight = Math.max(br[1] - tr[1], bl[1] - tl[1]);
   const guessedTop = right ? tr[1] : tl[1], guessedBottom = right ? br[1] : bl[1];
-  const traced = knownSide && guessedHeight < width*.54 ? observeContinuousStockFlank(raster,exteriorHint,guessedTop,guessedBottom,width,sign) : undefined;
+  const luma = (x: number, y: number) => lumaAt(raster, x, y) ?? 0;
+  const apparentFlank = (exteriorHint - sideHint) * sign;
+  const lowerRows = [.77, .83, .89, .95].map(fraction => guessedTop + fraction * (guessedBottom - guessedTop));
+  const extendsIntoBackground = knownSide && apparentFlank >= width * .09 && lowerRows.every(y => {
+    const outside = lumaAt(raster, exteriorHint + sign * 8, y);
+    return outside !== undefined && [.24, .60].every(fraction =>
+      Math.abs((lumaAt(raster, exteriorHint - sign * apparentFlank * fraction, y) ?? NaN) - outside) <= 18);
+  });
+  const confirmedTallFlank = knownSide && guessedHeight < width * .54 &&
+    observeContinuousStockFlank(raster, exteriorHint, guessedTop, guessedBottom, width, sign);
+  const traced = confirmedTallFlank || (extendsIntoBackground &&
+    observeContinuousStockFlank(raster, exteriorHint, guessedTop, guessedBottom, width, sign, .44));
   const compressed = !!traced && traced.last-traced.first > Math.max(guessedHeight*1.46,width*.18) &&
     Math.max(Math.abs(traced.first-guessedTop),Math.abs(traced.last-guessedBottom)) > width*.067;
-  const yTop = compressed ? traced!.first : guessedTop;
-  const yBottom = compressed ? traced!.last : guessedBottom;
-  const height = compressed ? yBottom-yTop : guessedHeight;
-  const luma = (x: number, y: number) => lumaAt(raster, x, y) ?? 0;
+  const extended = !!traced && !confirmedTallFlank && extendsIntoBackground && guessedBottom - traced.last > Math.max(width * .09, guessedHeight * .18) &&
+    Math.abs(guessedTop - traced.first) < width * .18 && traced.last - traced.first < guessedHeight * .84;
+  const resized = compressed || extended;
+  const yTop = resized ? traced!.first : guessedTop;
+  const yBottom = resized ? traced!.last : guessedBottom;
+  const height = resized ? yBottom-yTop : guessedHeight;
   const rows = Array.from({ length: 24 }, (_, i) => yTop + (yBottom - yTop) * (.24 + i * .50 / 23));
   const stockExit = (x: number) => {
     const shifts = rows.map(y => luma(x + sign*4,y) - luma(x-sign*4,y));
     const typical = median(shifts), polarity = Math.sign(typical);
     return shifts.filter(value=>value*polarity>=32).length >=rows.length*.82 ? Math.abs(typical) : 0;
   };
-  let outside=compressed?traced!.x:exteriorHint, misplaced=compressed;
-  if (!compressed && knownSide && stockExit(exteriorHint)<38) {
+  let outside=resized?traced!.x:exteriorHint, misplaced=resized;
+  if (!resized && knownSide && stockExit(exteriorHint)<38) {
     const candidates = Array.from({length:Math.round(width*.56)},(_,i)=>Math.round(exteriorHint-width*.28+i))
       .filter(x=>x>=6&&x<raster.width-6).map(x=>({x,quality:stockExit(x)})).sort((a,b)=>b.quality-a.quality);
     const ext=candidates[0];
@@ -847,14 +861,14 @@ function readCaseworkSide(raster: Raster, node: CompoundPhotoPerception['assembl
   const seamRun = continuous(join);
   if (!seamRun) return;
   let edgeX = Math.round(outside), quality = 40;
-  if (!compressed) {
+  if (!resized) {
     for (let x = Math.round(outside - width * .056); x <= outside + width * .056; x++) {
       const delta = median(rows.map(y => Math.abs(luma(x - sign * 3, y) - luma(x + sign * 3, y))));
       if (delta > quality) { edgeX = x; quality = delta; }
     }
   }
   const stock = median(rows.map(y => luma(edgeX - sign * 3, y)));
-  const outer = compressed ? [traced!.first,traced!.last] as [number,number] : continuous(y => Math.abs(luma(edgeX - sign * 3, y) - stock) <= 20 &&
+  const outer = resized ? [traced!.first,traced!.last] as [number,number] : continuous(y => Math.abs(luma(edgeX - sign * 3, y) - stock) <= 20 &&
     Math.abs(luma(edgeX + sign * 5, y) - stock) >= 46);
   if (!outer) return;
   const nearTop = native([seam + sign * .5, seamRun[0] - .5]), nearBottom = native([seam + sign * .5, seamRun[1] + .75]);
@@ -869,7 +883,7 @@ function readCaseworkSide(raster: Raster, node: CompoundPhotoPerception['assembl
     if (evidence > edgeQuality) { outsideStockX = x; edgeQuality = evidence; }
   }
   let baseObserved = false;
-  if (!compressed && edgeQuality > 56) {
+  if (!resized && edgeQuality > 56) {
     const stock = median(baseRows.map(y => luma(outsideStockX + sign * 4, y)));
     const contrasts = Array.from({ length: Math.round(height * .27) }, (_, j) => Math.round(baseY - height * .14 + j)).filter(y =>
       Math.abs(luma(outsideStockX + sign * 4, y) - stock) <= 20 &&
@@ -879,7 +893,7 @@ function readCaseworkSide(raster: Raster, node: CompoundPhotoPerception['assembl
       baseObserved = true;
     }
   }
-  if (!compressed && !baseObserved) {
+  if (!resized && !baseObserved) {
     const top = asRaster(otherTop)[1];
     const from = Math.max(0, Math.round(Math.max(top, seamRun[0] - height * .2) + height * .20));
     const to = Math.min(raster.height - 1, Math.round(seamRun[1] + height * .08));
@@ -898,17 +912,20 @@ function readCaseworkSide(raster: Raster, node: CompoundPhotoPerception['assembl
     if (best) otherBase = native([best.x + sign * .5, best.y + .25]);
   }
   if (!baseObserved) {
-    const registered = farFrontBase(raster, asRaster(nearBottom), asRaster(otherBase), height, sign, compressed);
-    if (compressed && !registered) return;
+    const near = asRaster(nearBottom);
+    const hint = asRaster(otherBase);
+    if (extended) hint[1] -= guessedBottom - near[1];
+    const registered = farFrontBase(raster, near, hint, height, sign, resized);
+    if (resized && !registered) return;
     if (registered) otherBase = native(registered);
   }
-  const occluded = compressed || Math.abs(otherTop[0] - otherBase[0]) * raster.scale[0] > height * .08;
-  const usableTop: Point = compressed ? native(findCoveredFarTop(raster,asRaster(nearTop),asRaster(nearBottom),asRaster(otherBase))) :
+  const occluded = resized || Math.abs(otherTop[0] - otherBase[0]) * raster.scale[0] > height * .08;
+  const usableTop: Point = resized ? native(findCoveredFarTop(raster,asRaster(nearTop),asRaster(nearBottom),asRaster(otherBase))) :
     occluded ? [otherBase[0], otherTop[1]] : otherTop;
   const newFront: typeof front.quad = right ? [usableTop, nearTop, nearBottom, otherBase] : [nearTop, usableTop, otherBase, nearBottom];
   const side: typeof front.quad = [nearTop, farTop, farBottom, nearBottom];
   if (!compoundPhotoQuad(newFront) || !compoundPhotoQuad(side)) return;
-  if (compressed) {
+  if (resized) {
     transferFrontFields(node,front.quad,newFront);
     recoverFrontColumns(raster,node,newFront);
   }
