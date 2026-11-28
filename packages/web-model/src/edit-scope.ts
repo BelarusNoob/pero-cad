@@ -7,6 +7,13 @@ import { modelError, type Scene, type WebSpec } from './spec.js';
 
 type Operation = EditObjectsPatch['operations'][number];
 type Address = Operation['target'];
+export type ScopedEditIntent = {
+  number: number;
+  targets: readonly Address[];
+  actions: readonly Operation['action'][];
+  parameters?: readonly string[];
+};
+type ScopeRequest = EditRequest | ScopedEditIntent;
 type Part = Scene['panels'][number] | NonNullable<Scene['solids']>[number];
 type Members = { parts: Set<string>; groups: Set<string>; modules: Set<string> };
 const sourceFields = { module:'modules', assembly:'assemblies', panel:'panels', solid:'solids', group:'groups' } as const;
@@ -159,22 +166,23 @@ const namedFinishSurfaces: [RegExp,RegExp][] = [
   [/(?:полк|полок)[\p{L}]*/u,/^shelf$/u],
   [/(?:столешниц|подоконник)[\p{L}]*/u,/^(?:countertop|windowsill)$/u],
 ];
-function validateFinish(request:EditRequest, operation:Operation, before:Part[], after:Part[], index:ReturnType<typeof sceneIndex>) {
+function validateFinish(request:ScopeRequest, operation:Operation, before:Part[], after:Part[], index:ReturnType<typeof sceneIndex>) {
   if(!['setParameters','setMaterial','setAppearance'].includes(operation.action))return;
-  const text=editActionText(request.text);
   const source=operation.params.frontMaterial??operation.params.boardMaterial??operation.params.materialId;
-  const material=typeof source==='string'?index.materials.get(source):undefined;
-  const explicit=[...new Set((text.match(/[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+/gu)??[]).filter(id=>index.materials.has(id)))];
-  if(material&&explicit.length===1&&source!==explicit[0])throw error('Материал для пункта '+request.number+' отличается от указанного.');
-  const color=/#([a-f0-9]{6})(?![a-f0-9])/iu.exec(text)?.[0].toLowerCase();
-  if(color&&operation.action!=='setParameters'&&after.some(part=>index.materials.get(part.materialId)?.color.toLowerCase()!==color))
-    throw error('Цвет для пункта '+request.number+' отличается от указанного.');
   if(operation.action==='setMaterial'&&typeof source==='string'&&after.some(part=>
     part.materialId!==source&&index.materials.get(part.materialId)?.baseMaterialId!==source))
     throw error('Материал по пункту '+request.number+' перекрыт другой операцией.');
   if(operation.action==='setAppearance'&&typeof operation.params.color==='string'&&after.some(part=>
     index.materials.get(part.materialId)?.color.toLowerCase()!==String(operation.params.color).toLowerCase()))
     throw error('Цвет по пункту '+request.number+' перекрыт другой операцией.');
+  if (!('text' in request)) return;
+  const text=editActionText(request.text);
+  const material=typeof source==='string'?index.materials.get(source):undefined;
+  const explicit=[...new Set((text.match(/[A-Za-z0-9]+(?:-[A-Za-z0-9]+)+/gu)??[]).filter(id=>index.materials.has(id)))];
+  if(material&&explicit.length===1&&source!==explicit[0])throw error('Материал для пункта '+request.number+' отличается от указанного.');
+  const color=/#([a-f0-9]{6})(?![a-f0-9])/iu.exec(text)?.[0].toLowerCase();
+  if(color&&operation.action!=='setParameters'&&after.some(part=>index.materials.get(part.materialId)?.color.toLowerCase()!==color))
+    throw error('Цвет для пункта '+request.number+' отличается от указанного.');
   if (!request.kinds.includes('material')) return;
   const surface=/(?:перекрась|покрась|материал|цвет|оттенок|декор|текстур[уаы])\s+(?:всех\s+|все\s+|только\s+|у\s+|на\s+){0,3}([^.!?;,]{1,70})/iu.exec(text)?.[1]
     ?.split(/\s+(?:из|на|в|под|как|для|у|над|при|по)\s+/iu)[0]?.toLowerCase();
@@ -192,7 +200,7 @@ function validateFinish(request:EditRequest, operation:Operation, before:Part[],
  * publication and can retry with the unchanged base after a rejected patch.
  */
 export function scopeObjectEdits(input:WebSpec, before:Scene, spec:WebSpec, after:Scene, patch:EditObjectsPatch,
-  requests:readonly EditRequest[]):EditObjectsPatch & { skipped:number } {
+  requests:readonly ScopeRequest[]):EditObjectsPatch & { skipped:number } {
   const original=sceneIndex(before,input), next=sceneIndex(after,spec);
   const altered = {
     parts:changedIds(original.parts,next.parts,(left,right)=>same(left,right)&&
@@ -205,10 +213,10 @@ export function scopeObjectEdits(input:WebSpec, before:Scene, spec:WebSpec, afte
     accumulate(members,next.members(address));
     return members;
   };
-  const selected = new Map(requests.map(item=>[item.number,explicitAddresses(item.text,before,input).map(address=>({
+  const selected = new Map(requests.map(item=>[item.number,('targets' in item?item.targets:explicitAddresses(item.text,before,input)).map(address=>({
     address,members:pair(address),
   }))]));
-  const coverage = new Map<number,{ kinds:Set<EditKind>; ids:Set<string> }>();
+  const coverage = new Map<number,{ kinds:Set<EditKind>; ids:Set<string>; actions:Set<string>; parameters:Set<string> }>();
   const transforms = new Map<number,Set<string>>();
   const effective:Operation[]=[];
   let skipped=0;
@@ -219,7 +227,7 @@ export function scopeObjectEdits(input:WebSpec, before:Scene, spec:WebSpec, afte
     const groups=new Map<number|undefined,Record<string,unknown>>();
     for(const [field,value] of fields){
       const kind=parameterKind(field);
-      const candidates=kind?requests.filter(item=>item.kinds.includes(kind)):[];
+      const candidates=kind?requests.filter(item=>'kinds' in item&&item.kinds.includes(kind)):[];
       const number=candidates.length===1?candidates[0].number:undefined;
       groups.set(number,{...groups.get(number),[field]:value});
     }
@@ -237,8 +245,10 @@ export function scopeObjectEdits(input:WebSpec, before:Scene, spec:WebSpec, afte
     const kinds=effectKinds(now,oldParts,newParts);
     const matching = requests.filter(item=>{
       const addresses=selected.get(item.number)!;
-      return (!item.kinds.length||kinds.some(kind=>item.kinds.includes(kind)))&&
-        (!addresses.length||addresses.some(({address,members:selection})=>address.id===now.target.id||
+      const typed='actions' in item;
+      const inScope=typed?item.actions.includes(operation.action):!item.kinds.length||kinds.some(kind=>item.kinds.includes(kind));
+      return inScope&&
+        (!addresses.length||addresses.some(({address,members:selection})=>(address.id===now.target.id&&(!typed||address.kind===now.target.kind))||
           intersects(selection.parts,members.parts)||intersects(selection.groups,members.groups)));
     });
     const chosen=operation.request===undefined?(matching.length===1?matching[0]:undefined):
@@ -251,13 +261,17 @@ export function scopeObjectEdits(input:WebSpec, before:Scene, spec:WebSpec, afte
       if([...members.parts].some(id=>!allowed.has(id)&&altered.parts.has(id)))
         throw error('Операция для «'+now.target.id+'» охватывает детали вне пункта '+chosen.number+'.');
     }
-    if(moved.includes(now.action)){
+    if('kinds' in chosen&&moved.includes(now.action)){
       const prior=transforms.get(chosen.number)??new Set<string>();
       if(intersects(prior,members.parts))throw error('Преобразования в пункте '+chosen.number+' повторно затрагивают те же детали. Укажите одну общую операцию.');
       for(const id of members.parts)prior.add(id);
       transforms.set(chosen.number,prior);
     }
-    if(now.action==='setParameters'&&chosen.kinds.length){
+    if(now.action==='setParameters'&&'actions' in chosen){
+      const unexpected=Object.keys(now.params).find(key=>!chosen.parameters?.includes(key));
+      if(unexpected)throw error('Параметр «'+unexpected+'» выходит за пределы пункта '+chosen.number+'.');
+    }
+    if(now.action==='setParameters'&&'kinds' in chosen&&chosen.kinds.length){
       const unexpected=Object.keys(fields).find(key=>{
         const kind=parameterKind(key);
         return kind ? !chosen.kinds.includes(kind) : !chosen.kinds.includes('add')&&!chosen.kinds.includes('remove');
@@ -275,7 +289,7 @@ export function scopeObjectEdits(input:WebSpec, before:Scene, spec:WebSpec, afte
     if(sourceChange&&now.target.kind==='module')
       for(const run of [...input.sharedRuns??[],...spec.sharedRuns??[]])
         if(run.moduleIds.includes(now.target.id))accumulate(authorities,pair({kind:'module',id:run.id}));
-    const state = coverage.get(chosen.number) ?? {kinds:new Set(),ids:new Set()};
+    const state = coverage.get(chosen.number) ?? {kinds:new Set(),ids:new Set(),actions:new Set(),parameters:new Set()};
     const physical = sourceChange ? !same(previous,current)||intersects(members.parts,altered.parts) :
       [...members.parts].some(id=>!same(selectedFields(now.action,original.parts.get(id)),selectedFields(now.action,next.parts.get(id))))||
         (now.action==='relocateMount'&&typeof now.params.host==='string'&&altered.parts.has(now.params.host));
@@ -286,9 +300,12 @@ export function scopeObjectEdits(input:WebSpec, before:Scene, spec:WebSpec, afte
     } else skipped++;
     // An explicitly requested parameter already at its target counts as satisfied. It has no report row.
     const coherent = physical||['setParameters','moveTo','align','setMaterial','setAppearance','resizePanel','setEdge',
-      'replaceHoles','replaceMilling','replaceContours'].includes(now.action);
+      'replaceHoles','replaceMilling','replaceContours'].includes(now.action)||
+      'actions' in chosen&&['translate','rotate'].includes(now.action);
     if(coherent){
       for(const kind of kinds)state.kinds.add(kind);
+      state.actions.add(operation.action);
+      if(now.action==='setParameters')for(const field of Object.keys(now.params))state.parameters.add(field);
       for(const {address,members:entry} of addresses)
         if(address.id===now.target.id||intersects(entry.parts,members.parts))state.ids.add(address.id);
     }
@@ -322,9 +339,11 @@ export function scopeObjectEdits(input:WebSpec, before:Scene, spec:WebSpec, afte
     const omitted=selected.get(request.number)?.filter(({address})=>!applied?.ids.has(address.id));
     // A semantic subject such as “move a shelf” is context for the movement.
     // These independently measurable changes must all be represented when actually requested in one item.
-    const primary=request.kinds.filter(kind=>kind==='size'||kind==='material'||kind==='edge'||kind==='corner'||kind==='drill'||kind==='mill');
-    const materialized=applied&&(!request.kinds.length||applied.kinds.size>0)&&
-      (primary.length<2||primary.every(kind=>applied.kinds.has(kind))||!/[;,]|\sи\s/iu.test(request.text));
+    const primary='kinds' in request?request.kinds.filter(kind=>kind==='size'||kind==='material'||kind==='edge'||kind==='corner'||kind==='drill'||kind==='mill'):[];
+    const materialized=applied&&('actions' in request?request.actions.every(action=>applied.actions.has(action))&&
+      (request.parameters??[]).every(field=>applied.parameters.has(field)):
+      (!request.kinds.length||applied.kinds.size>0)&&
+      (primary.length<2||primary.every(kind=>applied.kinds.has(kind))||!/[;,]|\sи\s/iu.test(request.text)));
     if(!materialized||omitted?.length)
       throw error('Пункт '+request.number+' не выполнен'+(omitted?.length?' для '+omitted.map(({address})=>'«'+address.id+'»').join(', '):'')+
         '. Нужна одна полная транзакция по текущей просьбе.');

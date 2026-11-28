@@ -16,6 +16,7 @@ const local = { id: true, name: true, groupId: true } as const;
 const storageBlock = storageCompositionSchema.shape.blocks.element;
 const axis = z.enum(['x', 'y', 'z']);
 const contactArea = z.number().finite().positive().max(144_000_000).default(.05);
+const contactParts = z.array(z.string().regex(/^[A-Za-z0-9_.~:/-]{1,256}$/)).min(1).max(80).optional();
 
 /** Parts are authored in world millimetres with their contour in its own local frame. */
 export const compoundAssemblySchema = z.object({
@@ -28,7 +29,8 @@ export const compoundAssemblySchema = z.object({
     }) }).strict(),
   ])).min(1).max(80),
   relations: z.array(z.discriminatedUnion('kind', [
-    z.object({ kind: z.literal('contact'), lowerId: id, upperId: id, axis: axis.default('y'), minAreaMm2: contactArea }).strict(),
+    z.object({ kind: z.literal('contact'), lowerId: id, upperId: id, axis: axis.default('y'), minAreaMm2: contactArea,
+      lowerPartIds: contactParts, upperPartIds: contactParts }).strict(),
     z.object({ kind: z.literal('ground'), nodeId: id, y: coordinate.default(0), minAreaMm2: contactArea,
       minPatches: z.number().int().min(1).max(24).default(1) }).strict(),
     z.object({ kind: z.literal('clearance'), firstId: id, secondId: id, axis: axis.optional(), minMm: size.default(.2) }).strict(),
@@ -74,6 +76,11 @@ function lower(assembly: CompoundAssembly): WebSpec {
     objectEdits: [...(storage?.objectEdits ?? []), ...appearance],
     assumptions: storage?.assumptions ?? assembly.assumptions,
   });
+}
+
+/** Lower an authoring draft. The caller must verify its final geometry before publishing. */
+export function lowerCompoundAssembly(input: unknown): WebSpec {
+  return lower(validateAssembly(input));
 }
 
 /** Prove authored relationships against the surfaces in an actual serialized viewer artifact. */

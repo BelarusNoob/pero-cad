@@ -91,7 +91,7 @@ export type StoredCompoundSource = { plan: CompoundPhotoPlan; sourceIds: string[
 
 export type Outcome =
   | { status: 'ready'; text: string; artifact?: Artifact; execution?: WebTurnExecution;
-      caseworkSource?: StoredCaseworkSource; compoundSource?: StoredCompoundSource; dimensionParentId?: string;
+      caseworkSource?: StoredCaseworkSource; compoundSource?: StoredCompoundSource; referenceSourceIds?: string[]; dimensionParentId?: string;
       artifactReview?: import('@bazis/web-model').ArtifactReview }
   | { status: 'clarify'; text: string; execution?: WebTurnExecution; dimensionPrompt?: DimensionPrompt;
       clarificationReference?: StoredClarificationReference;

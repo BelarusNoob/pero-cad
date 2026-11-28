@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { clarificationFrameSchema, compoundPhotoScaleQuestion, compoundScaleReading, generalReviewIsLocal, isPureEstimateApproval, isRetryText, localRevisionEdit, measuredHandleDraft, measuredHandleReply, measuredHandleSide, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
-  readDimensionCorrections, requestsCaseworkConstruction, requestsReferenceRepair, reviewedCaseworkInput, revisionReferenceImages } from '@bazis/web-model';
+  readDimensionCorrections, requestsCaseworkConstruction, reviewedCaseworkInput, revisionReferenceImages } from '@bazis/web-model';
 import type { DimensionGroup, DimensionReviewDraft, ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
@@ -526,7 +526,6 @@ export class WebStore {
   }
 
   private async classifyLocalEdit(client: PoolClient, projectId: string, text: string) {
-    if (requestsReferenceRepair(text)) return;
     const { rows: [saved] } = await client.query<{ spec: WebSpec; pending: WebTurnInput['pendingEdit']; casework: boolean | null }>(
       `SELECT r.spec,
         CASE WHEN previous.status='clarify' AND previous.request->>'pendingEditBase'=r.id::text THEN previous.request->'pendingEdit' END AS pending,
@@ -1006,6 +1005,8 @@ export class WebStore {
     const result = await this.pool.query<{ compound: StoredCompoundSource | null; source_ids: string[] | null }>(
       `SELECT built.request->'compoundSource' AS compound,
         coalesce(d.source_attachment_ids,
+          CASE WHEN jsonb_typeof(built.request->'referenceSourceIds')='array' THEN
+            ARRAY(SELECT value::uuid FROM jsonb_array_elements_text(built.request->'referenceSourceIds')) END,
           (SELECT array_agg(a.id ORDER BY a.position) FROM web_attachments a WHERE a.turn_id=built.id)) AS source_ids
        FROM web_turns active
        JOIN LATERAL (SELECT id,turn_id FROM web_revisions WHERE project_id=active.project_id AND created_at<=active.created_at
@@ -1266,7 +1267,8 @@ export class WebStore {
           JSON.stringify(result.status === 'failed' ? {failure: result.failure} : result.status === 'clarify'
             ? {pendingEdit: result.pendingEdit, pendingEditBase: result.pendingEditBase, dimensionPrompt: result.dimensionPrompt,
                 clarificationReference: result.clarificationReference}
-            : result.artifact ? {caseworkSource:result.caseworkSource,compoundSource:result.compoundSource,artifactReview:result.artifactReview} : {}),
+            : result.artifact ? {caseworkSource:result.caseworkSource,compoundSource:result.compoundSource,
+                referenceSourceIds:result.referenceSourceIds,artifactReview:result.artifactReview} : {}),
           result.status==='ready'?(result.artifact?'built':'answered'):result.status],
       );
       await client.query('UPDATE web_projects SET updated_at=clock_timestamp() WHERE id=$1', [job.project_id]);

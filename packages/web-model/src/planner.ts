@@ -79,6 +79,8 @@ import {
 export interface WebTurnInput {
   /** Geometry as published by the compiler that produced the revision being edited. */
   previousScene?: import('./spec.js').Scene;
+  /** Stable identity of the saved revision passed by the project worker. */
+  revisionId?: string;
   pendingEdit?: import('./current-edit.js').PendingEdit;
   /** Verified construction input for the specific current revision, loaded only for structural edits. */
   caseworkSource?: import('./fast-casework.js').CaseworkInput;
@@ -119,7 +121,7 @@ export type WebTurnResult = (
   | { kind: 'propose'; text: string; spec: WebSpec; caseworkSource?: import('./fast-casework.js').CaseworkInput; preservedEnvelope?:boolean;
       compoundPlan?: import('./compound-design.js').CompoundPhotoPlan;
       kitchenPhotoEvidence?:import('./kitchen-photo-check.js').KitchenPhotoEvidence }
-) & { execution?: WebTurnExecution };
+) & { execution?: WebTurnExecution; newProduct?: true };
 const keyId = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/);
 const edits = z
   .object({

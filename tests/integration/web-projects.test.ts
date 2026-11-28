@@ -300,6 +300,42 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
     }finally{controlledPlan=undefined;}
   });
 
+  it('различает исходник редакции и снимок её дефекта при свободной правке, включая следующий ход', async () => {
+    const owner = sessionCookie((await send('POST', '/api/web/session', undefined, { token: aliceInvite })).headers['set-cookie']);
+    const { id } = (await send('POST', '/api/web/projects', owner, { name: 'Исходник редакции' })).json().project;
+    const history: WebTurnInput[] = [];
+    controlledPlan = async input => {
+      history.push(input);
+      return { kind: 'propose', spec: { ...original, name: `Контроль ${history.length}` }, text: 'Готово.' };
+    };
+    async function post(text: string, file?: string) {
+      const headers = { 'idempotency-key': randomUUID() };
+      if (!file) return send('POST', `${url(id)}/messages`, owner, { text }, headers);
+      const form = new FormData();
+      form.set('text', text);
+      form.append('images', new Blob([Buffer.from(image, 'base64')], { type: 'image/png' }), file);
+      const request = new Request('http://localhost', { method: 'POST', body: form });
+      return send('POST', `${url(id)}/messages`, owner, Buffer.from(await request.arrayBuffer()), {
+        ...headers, 'content-type': request.headers.get('content-type')!,
+      });
+    }
+    try {
+      expect((await post('Первый вариант', 'reference.png')).statusCode).toBe(202);
+      const initial = await waitProject(owner, id, 'ready');
+      expect((await post('У опоры на моём скрине пусто снизу и корпус смотрит мимо прохода.', 'defect.png')).statusCode).toBe(202);
+      const updated = await waitProject(owner, id, 'ready');
+      expect(history[1]).toMatchObject({ revisionId: initial.revisions[0].id, revisionSources: true, images: [
+        { name: 'reference.png', source: 'project' }, { name: 'defect.png', source: 'current' },
+      ] });
+      expect((await post('Оставь фасады в прежней отделке, а выступ сделай короче.')).statusCode).toBe(202);
+      await waitProject(owner, id, 'ready');
+      expect(history[2]).toMatchObject({ revisionId: updated.revisions[0].id, revisionSources: true,
+        images: [{ name: 'reference.png', source: 'project' }] });
+    } finally {
+      controlledPlan = undefined;
+    }
+  });
+
   it('ограничивает доступ, дедуплицирует изменения и сохраняет предыдущий B3D при сбое', async () => {
     const priorCalls=plannerCalls;
     expect((await send('GET', '/api/web/projects')).statusCode).toBe(401);

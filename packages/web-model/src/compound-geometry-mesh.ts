@@ -137,11 +137,21 @@ function compareRelation(relation: Relation, nodes: ReadonlyMap<string, NodeGeom
   }
 
   const lower = nodes.get(relation.lowerId)!, upper = nodes.get(relation.upperId)!;
-  const axis = axisIndex[relation.axis], datum = lower.summary.bounds.max[axis];
-  const gapMm = upper.summary.bounds.min[axis] - datum;
+  function witnesses(node: NodeGeometry, ids: string[] | undefined, owner: string) {
+    if (!ids) return node.parts;
+    const selected = node.parts.filter(part => ids.includes(part.id));
+    if (selected.length !== ids.length) fail(`Грань стыка «${owner}» относится к неизвестной детали.`);
+    return selected;
+  }
+  const axis = axisIndex[relation.axis];
+  const lowerParts = witnesses(lower, relation.lowerPartIds, relation.lowerId);
+  const upperParts = witnesses(upper, relation.upperPartIds, relation.upperId);
+  const from = Math.max(...lowerParts.map(part => part.max[axis]));
+  const to = Math.min(...upperParts.map(part => part.min[axis]));
+  const gapMm = to - from;
   if (Math.abs(gapMm) > tolerance)
     fail(`Грани узлов «${relation.lowerId}» и «${relation.upperId}» расходятся по оси ${relation.axis.toUpperCase()}.`);
-  const { areaMm2, partIds } = surfaceContact(lower.parts, upper.parts, axis, datum, upper.summary.bounds.min[axis]);
+  const { areaMm2, partIds } = surfaceContact(lowerParts, upperParts, axis, from, to);
   if (areaMm2 < relation.minAreaMm2)
     fail(`Узлы «${relation.lowerId}» и «${relation.upperId}» не соприкасаются на общей опорной поверхности.`);
   return { ...relation, gapMm, areaMm2, partIds };

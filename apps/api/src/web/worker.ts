@@ -1,5 +1,5 @@
-import { approvesCaseworkDoorPair, cadSchemaDiagnostic, checkpointKey, hasWrittenDeskUnderframe, isPhotoScaleClarification, isPureEstimateApproval, kitchenRevisionEvidence, needsCaseworkSource, planLocalRevisionEdit, requestedKitchenEvidenceRevision,
-  requestsReferenceRepair, reviewedCaseworkInput, verifyCompoundFiles, webSpecSchema, withProviderReceipts, withTurnCheckpoints } from '@bazis/web-model';
+import { cadSchemaDiagnostic, checkpointKey, isPhotoScaleClarification, isPureEstimateApproval, kitchenRevisionEvidence, planLocalRevisionEdit, requestedKitchenEvidenceRevision,
+  reviewedCaseworkInput, verifyCompoundFiles, webSpecSchema, withProviderReceipts, withTurnCheckpoints } from '@bazis/web-model';
 import type {ArtifactReview, ProviderCallReceipt, WebTurnInput, WebTurnResult, WebStage} from '@bazis/web-model';
 import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -72,6 +72,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
     let execution: Extract<Outcome, { status: 'ready' }>['execution'];
     let caseworkSource: Extract<Outcome, { status: 'ready' }>['caseworkSource'];
     let compoundSource: Extract<Outcome, { status: 'ready' }>['compoundSource'];
+    let referenceSourceIds: string[] | undefined;
     let compoundPixels: Buffer | undefined;
     let dimensionParentId: string | undefined;
     let reviewArtifact: ((product:Awaited<ReturnType<WebRuntime['compile']>>, wasRepaired:boolean) =>
@@ -92,12 +93,14 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       if (!source) return { status: 'failed', error: 'Исходная редакция не найдена.' };
       spec = source.spec;
       savedEstimate = source.estimate;
+      referenceSourceIds = (await store.currentReferenceSource(job))?.sourceIds;
       text = 'Артефакты редакции пересобраны.';
     } else {
       emit({ stage: 'context', title: 'Загружаю проект', updateKey: 'worker-context' });
       if (request.kind === 'material') {
         const source = await store.rebuildSource(job.project_id, request.baseRevisionId);
         if (!source) return { status: 'failed', error: 'Исходная редакция не найдена.' };
+        referenceSourceIds = (await store.currentReferenceSource(job))?.sourceIds;
         try {
           emit({ stage: 'validation', title: 'Проверяю замену материала' });
           spec = await runtime.changeMaterial(source.spec, request.fromId, request.toId, source.scene);
@@ -125,14 +128,10 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         };
         const sessionId = checkpointPrefix === undefined ? job.project_id : `${job.id}-${request.retryGeneration}`;
         const current = base?.spec ?? null;
-        const pending = !decision && base ? await store.pendingEdit(job, base.id) : undefined;
-        const continuation=pending?.caseworkDoorPair&&approvesCaseworkDoorPair(request.text);
-        const repairsDeskUnderframe = !decision && !!base && request.referenceMode !== 'text-only' && hasWrittenDeskUnderframe(request.text);
-        const comparesReference = !decision && !!base && request.referenceMode !== 'text-only' &&
-          (repairsDeskUnderframe || requestsReferenceRepair(request.text));
-        const construction=!decision&&(localEdit||needsCaseworkSource(request.text)||continuation||comparesReference)?await store.currentCaseworkSource(job):undefined;
-        const original = comparesReference && (repairsDeskUnderframe || !construction?.sourceIds.length) ? await store.currentReferenceSource(job) : undefined;
-        const savedSource = repairsDeskUnderframe && original ? original : construction?.sourceIds.length ? construction : original;
+        const [pending, construction, original] = !decision && base ? await Promise.all([
+          store.pendingEdit(job, base.id), store.currentCaseworkSource(job), store.currentReferenceSource(job),
+        ]) : [undefined, undefined, undefined];
+        const savedSource = original ?? (construction?.sourceIds.length ? construction : undefined);
         const images=imageDirectory?await store.images(job,imageDirectory,review,savedSource):[];
         const useSavedScale = releaseVerification === undefined && !current && (decision?.action === 'prepare' ||
           !decision && (isPhotoScaleClarification(request.text) || isPureEstimateApproval(request.text)));
@@ -163,8 +162,8 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           const invoke = (resume: boolean) => withTurnCheckpoints(checkpoints, () => withProviderReceipts(recordReceipt, () => {
             const input: WebTurnInput = {
               text: textForPlanner, current, images, history, sessionId,
-              previousScene: base?.scene, pendingEdit: pending, previousCompoundReading,
-              ...(comparesReference && savedSource && {revisionSources:true}),
+              previousScene: base?.scene, revisionId: base?.id, pendingEdit: pending, previousCompoundReading,
+              ...(savedSource && { revisionSources: true }),
               ...(original?.compound && {revisionCompound:original.compound.plan}),
               ...(construction && {caseworkSource:construction.input}),
               modelId: request.modelId ?? LEGACY_GLM_MODEL.id,
@@ -198,6 +197,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
               plan = await invoke(resuming);
             } catch (error) {
               const code = error instanceof Error && 'code' in error ? error.code : undefined;
+              if (base && !decision) throw error;
               if (!(code === 'PROVIDER_INTERRUPTED' || (checkpoints.values.size &&
                 (code === 'PROVIDER_TIMEOUT' || code === 'PROVIDER_UNAVAILABLE')))) throw error;
               emit({stage, title:'Связь прервалась. Продолжаю с последнего проверенного этапа'});
@@ -209,14 +209,16 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
             return {status:'clarify',execution:'local-parameters',text:'Уточните деталь и её параметр в текущей редакции.'};
           }
           execution = localEdit || decision && !providerCalled ? 'local-parameters' : plan.execution;
+          const planImages = plan.newProduct && images.some(image => image.source === 'current')
+            ? images.filter(image => image.source === 'current') : images;
           if (releaseVerification!==undefined && plan.kind!=='propose')
             return failure(undefined, 'Редакция не сохранена. Для независимой проверки нужна собранная модель.',
               'RELEASE_VERIFICATION_FAILED');
           if (plan.kind === 'clarify') {
-            const sourceIds = images.length ? images.map(image => image.attachmentId) : review?.sourceIds ?? [];
-            const hashes = images.length ? images.map(image => image.contentHash) : review?.draft?.sourceHashes;
+            const sourceIds = planImages.length ? planImages.map(image => image.attachmentId) : review?.sourceIds ?? [];
+            const hashes = planImages.length ? planImages.map(image => image.contentHash) : review?.draft?.sourceHashes;
             const reference = plan.clarificationReference;
-            const attachmentId = reference && images[reference.image - 1]?.attachmentId;
+            const attachmentId = reference && planImages[reference.image - 1]?.attachmentId;
             return { status: 'clarify', text: plan.text, execution,
               pendingEdit:plan.pendingEdit, pendingEditBase:plan.pendingEdit ? base?.id : undefined,
               dimensionPrompt:plan.dimensionPrompt,
@@ -233,20 +235,28 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           if (plan.kind !== 'propose') throw new Error('Нет спецификации изделия.');
           spec = plan.spec;
           text = plan.text;
+          referenceSourceIds = decision?.action === 'confirm' ? review?.sourceIds :
+            plan.newProduct ? planImages.map(image => image.attachmentId) :
+              savedSource?.sourceIds ?? planImages.map(image => image.attachmentId);
           const builtPlan=plan;
           if (builtPlan.compoundPlan) {
             const plan = builtPlan.compoundPlan;
-            const submitted = comparesReference && !repairsDeskUnderframe && images.some(image => image.source === 'current')
-              ? images.filter(image => image.source === 'current') : images;
-            const sourceIds = decision?.action === 'confirm' ? review?.sourceIds : submitted.map(image => image.attachmentId);
+            const savedPlan = !builtPlan.newProduct && original?.compound;
+            const keepsOriginal = savedPlan && plan.sourceHash === savedPlan.plan.sourceHash && plan.evidence.image === savedPlan.plan.evidence.image;
+            const sourceIds = decision?.action === 'confirm' ? review?.sourceIds :
+              keepsOriginal ? savedPlan.sourceIds : planImages.map(image => image.attachmentId);
             const number = plan.evidence.image;
             if (!sourceIds?.[number - 1] || new Set(sourceIds).size !== sourceIds.length) throw referenceIntegrityError();
             if (decision?.action === 'confirm') {
               const saved = review?.draft?.sourceHashes?.[number - 1];
               if (saved !== plan.sourceHash) throw referenceIntegrityError();
               compoundPixels = (await store.confirmedPixels(job, sourceIds, [number])).get(number);
+            } else if (keepsOriginal) {
+              const pixels = (await store.confirmedPixels(job, sourceIds, [number])).get(number);
+              if (!pixels || createHash('sha256').update(pixels).digest('hex') !== plan.sourceHash) throw referenceIntegrityError();
+              compoundPixels = pixels;
             } else {
-              const image = submitted[number - 1];
+              const image = planImages[number - 1];
               if (image?.contentHash !== plan.sourceHash) throw referenceIntegrityError();
               compoundPixels = Buffer.from(image.data, 'base64');
             }
@@ -280,20 +290,20 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           }
           checkpointVerified=()=>checkpoints.save(planKey,{kind:'propose',spec,text,execution:builtPlan.execution,
             caseworkSource:builtPlan.caseworkSource,compoundPlan:builtPlan.compoundPlan,kitchenPhotoEvidence:builtPlan.kitchenPhotoEvidence,
-            preservedEnvelope:builtPlan.preservedEnvelope,review:artifactReview,reviewBinding});
-          if (inspect && !builtPlan.compoundPlan && !artifactReview && (!base || approvedDraft) && (images.length || review?.sourceIds.length)) {
+            preservedEnvelope:builtPlan.preservedEnvelope,newProduct:builtPlan.newProduct,review:artifactReview,reviewBinding});
+          if (inspect && !builtPlan.compoundPlan && !artifactReview && (!base || builtPlan.newProduct || approvedDraft) && (planImages.length || review?.sourceIds.length)) {
             reviewArtifact=async (product,wasRepaired)=>{
               const sourcePixels=approvedPixels??(!images.length && source && review ?
                 await store.confirmedPixels(job,review.sourceIds,selected) : undefined);
               return withTurnCheckpoints(checkpoints,()=>withProviderReceipts(recordReceipt,()=>
-                inspect({text:review?.brief??textForPlanner,current:null,history,images,
+                inspect({text:review?.brief??textForPlanner,current:null,history,images:planImages,
                   modelId:request.modelId,sessionId,onActivity:emit},{...builtPlan,spec,caseworkSource:source},product.scene,product.glb,{
                   approved:decision?.action==='confirm'||wasRepaired,alreadyReviewed:completed.has('review'),sourcePixels,approvedDraft,
                 })));
             };
           }
           if(plan.caseworkSource){
-            caseworkSource={input:plan.caseworkSource,sourceIds:images.length?images.map(image=>image.attachmentId):construction?.sourceIds??[]};
+            caseworkSource={input:plan.caseworkSource,sourceIds:planImages.length?planImages.map(image=>image.attachmentId):construction?.sourceIds??[]};
             if(construction&&plan.preservedEnvelope)dimensionParentId=construction.revisionId;
           }
         } catch (error) {
@@ -364,7 +374,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
       }
       emit({stage:'review',title:'Исходное задание и готовая редакция сверены'});
     }
-    return { status: 'ready', text, execution, caseworkSource, compoundSource, dimensionParentId, artifactReview,
+    return { status: 'ready', text, execution, caseworkSource, compoundSource, referenceSourceIds, dimensionParentId, artifactReview,
       artifact: { spec, ...compiled, estimate: savedEstimate ?? compiled.estimate, b3d } };
   }
 

@@ -68,6 +68,7 @@ import { calibrateCompoundPhoto, type CompoundPhotoDiagnostic } from './compound
 import { legacyCompoundCandidate, likelyCompoundRequest, remapCompoundPhotoImages, type CompoundPhotoPerception } from './compound-photo-perception.js';
 import { hasWrittenDeskUnderframe } from './compound-desk-underframe-evidence.js';
 import { repairStoredDeskUnderframe } from './desk-underframe-revision.js';
+import { planSemanticRevision } from './semantic-revision-edit.js';
 
 const casework = /(?<![\p{L}\p{N}])(?:шкаф|тумб|комод|прихож|гардероб|стеллаж|пенал|casework|cabinet|wardrobe|sideboard|bookcase)\p{L}*/iu;
 const furnitureRecipe = /(?<![\p{L}\p{N}])(?:стол|столик|консол|table|console)\p{L}*/iu;
@@ -890,6 +891,16 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     });
   }
   const input = resolveRetry(requested);
+  if (input.current && input.revisionId && !input.dimensionReview) {
+    const decision = await planSemanticRevision(input);
+    if (decision.kind !== 'new-product') return decision;
+    const submitted = input.images.filter(image => image.source === 'current');
+    const built = await designWebFurniture({
+      text: decision.text, current: null, history: [], images: submitted.length ? submitted : input.images,
+      modelId: input.modelId, sessionId: input.sessionId, resume: input.resume, onActivity: input.onActivity,
+    });
+    return { ...built, newProduct: true };
+  }
   if (!input.current && input.previousCompoundReading && input.images.length) return resolveSavedCompoundScale(input, userBrief(input));
   if (input.current && input.revisionCompound && hasWrittenDeskUnderframe(input.text)) {
     const saved = input.revisionCompound;

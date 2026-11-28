@@ -64,9 +64,25 @@ export function verifyDeskUnderframe(scene: Scene, glb: Buffer, proof: DeskUnder
     joint(support, body);
   }
   if (extension) joint(rib, extension, proof.along);
-  joint(extension ?? rib, right, proof.along);
-  joint(right, body);
+  const terminal = extension ?? rib;
   const cabinet = stock.filter(part => part.moduleId === proof.caseworkId);
+  if (proof.ribWallPartIds) {
+    const walls = cabinet.filter(part => proof.ribWallPartIds!.includes(part.id) &&
+      ['side-l', 'side-r', 'back'].includes(part.role ?? ''));
+    require(walls.length === proof.ribWallPartIds.length && walls.length > 0,
+      'В файле отсутствует наружная стенка тумбы для стыка с ребром.');
+    require(!extension || extension.min[1] <= rib.min[1] + tolerance && extension.max[1] >= rib.max[1] - tolerance &&
+      Math.abs(extension.min[side] - rib.min[side]) <= tolerance && Math.abs(extension.max[side] - rib.max[side]) <= tolerance,
+    'Продолжение должно сохранять полную ширину и перекрывать высоту основного ребра.');
+    joint(terminal, body);
+    const seats = walls.map(wall => {
+      const direction = center(wall, proof.along) >= center(terminal, proof.along) ? 1 : -1;
+      return { from: terminal.id, to: wall.id, areaMm2: area(terminal.id, wall.id, proof.along, direction) };
+    }).filter(row => row.areaMm2 > 1);
+    require(seats.length > 0, 'Коробчатое ребро не имеет площадки контакта с наружной стенкой тумбы.');
+    joints.push(...seats);
+  } else joint(terminal, right, proof.along);
+  joint(right, body);
   const contact = cabinet.map(part => ({ part, areaMm2: area(part.id, right.id, 1, 1) })).filter(row => row.areaMm2 > 1);
   require(contact.length > 0, 'Правая опора не опирается на тумбу.');
   joints.push(...contact.map(({ part, areaMm2 }) => ({ from: part.id, to: right.id, areaMm2 })));

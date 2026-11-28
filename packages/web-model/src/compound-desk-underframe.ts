@@ -26,6 +26,8 @@ export type DeskUnderframeProof = {
   caseworkId: string;
   ribId: string;
   ribExtensionId?: string;
+  /** Fixed external shell panels named by an explicit revision of the original rib joint. */
+  ribWallPartIds?: string[];
   lowerIds: [string, string];
   upperIds: [string, string];
   worktopCoreId?: string;
