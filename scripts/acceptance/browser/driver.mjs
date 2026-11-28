@@ -48,9 +48,15 @@ export async function get(page, base, path) {
     response = await page.request.get(url, { maxRedirects: 0, headers });
   } catch (error) {
     if (!(error instanceof Error) || !/certificate has expired|ECONNRESET|socket hang up/iu.test(error.message)) throw error;
-    // Reopen only this read, keeping the usual certificate checks and the exact artifact URL.
-    await delay(250);
-    response = await page.request.get(url, { maxRedirects: 0, headers: { ...headers, Connection: 'close' } });
+    // Reopen the same read with Chromium's authenticated connection and its normal TLS verification.
+    const marker = randomUUID();
+    const observed = page.waitForResponse(reply => reply.url() === url && !reply.request().redirectedFrom() &&
+      reply.request().method() === 'GET' && reply.request().headers()['x-pero-qa-read'] === marker, { timeout: 25_000 });
+    [response] = await Promise.all([observed, page.evaluate(async ({ url, headers }) => {
+      const reply = await fetch(url, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', headers,
+        signal: AbortSignal.timeout(20_000) });
+      await reply.arrayBuffer();
+    }, { url, headers: { ...headers, 'X-Pero-QA-Read': marker } })]);
   }
   assert.ok(response.ok(), 'The API returned HTTP ' + response.status() + '.');
   return response;

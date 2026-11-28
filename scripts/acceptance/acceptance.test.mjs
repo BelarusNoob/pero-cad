@@ -342,24 +342,38 @@ test('the release probe is scoped to the exact production HTTPS origin', () => {
     assert.deepEqual(releaseProbeHeaders(url, 'test'), {});
 });
 
-test('reopens an artifact read once after a transport error without accepting an invalid certificate', async () => {
+test('reopens an artifact read once in Chromium with ordinary TLS and redirect checks', async () => {
   const base = new URL('https://cad.peromebel.by/'), address = base.origin + '/api/web/projects';
-  const response = { ok: () => true, status: () => 200 };
   const attempts = [];
-  const page = { request: { get: async (url, options) => {
-    attempts.push({ url, options });
-    if (attempts.length === 1) throw Error('apiRequestContext.get: certificate has expired');
-    return response;
-  } } };
+  let deliver;
+  const response = { ok: () => true, status: () => 200, url: () => address, request: () => ({
+    redirectedFrom: () => null, method: () => 'GET', headers: () => ({ 'x-pero-qa-read': attempts[1].headers['X-Pero-QA-Read'] }),
+  }) };
+  const page = {
+    request: { get: async (url, options) => {
+      attempts.push({ url, options });
+      throw Error('apiRequestContext.get: certificate has expired');
+    } },
+    waitForResponse: predicate => new Promise(resolve => {
+      deliver = reply => { assert.ok(predicate(reply)); resolve(reply); };
+    }),
+    evaluate: (callback, input) => runInNewContext(`(${callback})(input)`, {
+      input, AbortSignal, fetch: async (url, options) => {
+        attempts.push({ url, headers: options.headers });
+        assert.equal(options.credentials, 'same-origin');
+        assert.equal(options.redirect, 'error');
+        assert.equal(options.cache, 'no-store');
+        deliver(response);
+        return { arrayBuffer: async () => new ArrayBuffer(0) };
+      },
+    }),
+  };
   assert.equal(await get(page, base, '/api/web/projects'), response);
-  assert.deepEqual(attempts, [
-    { url: address, options: { maxRedirects: 0, headers: {} } },
-    { url: address, options: { maxRedirects: 0, headers: { Connection: 'close' } } },
-  ]);
-  let failures = 0;
-  const expired = { request: { get: async () => { failures++; throw Error('certificate has expired'); } } };
-  await assert.rejects(get(expired, base, '/api/web/projects'), /certificate has expired/u);
-  assert.equal(failures, 2);
+  assert.equal(attempts.length, 2);
+  assert.ok(attempts.every(attempt => attempt.url === address));
+  const expired = { ...page, evaluate: async () => { throw Error('Chromium could not verify the certificate.'); } };
+  await assert.rejects(get(expired, base, '/api/web/projects'), /could not verify the certificate/u);
+  assert.equal(attempts.length, 3);
 });
 
 test('live uses the exact default Go model and isolated CI uses only its deterministic model', () => {
