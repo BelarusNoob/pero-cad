@@ -57,6 +57,59 @@ test('an exported diagonal brace needs a narrow rising profile and connected end
     assert.equal(blank.constructionChecks.find(check => check.id === 'brace-profile').pass, false);
   });
 
+test('the exported desk underframe has a central rib and two successive pairs of supports',
+  { skip: !process.env.BAZIS_B3D_EXPORTER && !existsSync(executable) }, async () => {
+    const uprightRotation = [Math.SQRT1_2, 0, 0, Math.SQRT1_2];
+    function stock(id, role, x, y, z, width, height, depth) {
+      const outline = [[0, 0], [width, 0], [width, depth], [0, depth]];
+      return { id, name: id, role, x, y: y + height, z, rotation: uprightRotation, materialId: 'board-oak',
+        geometry: { kind: 'extrusion', height, contours: [outline.map((start, i) =>
+          ({ type: 'line', start, end: outline[(i + 1) % outline.length] }))] } };
+    }
+    const fixture = { version: 1, assemblies: [
+      { id: 'top', count: [1, 1], select: { size: [[1799, 1801], [11, 13], [699, 701]] } },
+      { id: 'rib', count: [1, 1], select: { size: [[1479, 1481], [104, 106], [35, 37]] } },
+    ] };
+    const compoundConstruction = [{
+      id: 'underframe', type: 'desk-underframe', worktop: 'top', rib: 'rib',
+      ribCenterToleranceFraction: .08, minimumContactAreaMm2: 4,
+    }];
+    async function verify({ center = 350, withCore = false, fused = false, missingUpper = false } = {}) {
+      const pads = [-17, 5];
+      const solids = [
+        stock('rib', 'stiffening-rib', 20, 420, center - 18, 1480, 105, 36),
+        ...pads.map((offset, i) => stock('floor-' + i, 'floor-support', 65, 0, center + offset, 42, 420, 12)),
+        ...pads.slice(0, missingUpper ? 1 : 2).map((offset, i) =>
+          stock('upper-' + i, 'upper-support', 65, 525, center + offset, 42, withCore ? 80 : 95, 12)),
+      ];
+      if (withCore) solids.push(stock('core', 'worktop-core', 40, 605, 20, 1700, 15, 660));
+      if (fused) solids.push(stock('bypass', 'support', 160, 0, 110, 42, 620, 12));
+      const scene = compileScene(webSpecSchema.parse({ version: 1, name: 'Пример подстолья', solids,
+        panels: [{ id: 'top', name: 'top', role: 'countertop', plane: 'xz', materialId: 'board-oak',
+          x: 0, y: 620, z: 0, uSize: 1800, vSize: 700, thickness: 12 }] }));
+      return verifyCompoundReference({ scene, fixture, compoundConstruction, sources: new Map(),
+        native: await b3dExport(executable)(scene), glb: makeGlb(scene) });
+    }
+    for (const withCore of [false, true]) {
+      const result = await verify({ withCore });
+      assert.equal(result.pass, true, JSON.stringify(result.constructionChecks));
+      const [proof] = result.constructionChecks;
+      assert(proof.lowerMembers.every(member => member.ribAreaMm2 > 4 && member.ground.areaMm2 > 4));
+      assert(proof.upperMembers.every(member => member.ribAreaMm2 > 4 &&
+        member.above[0].id === (withCore ? 'core/solid' : 'top/panel')));
+    }
+    for (const [options, problem] of [
+      [{ center: 38 }, 'longitudinal-rib-at-mid-depth'],
+      [{ fused: true }, 'ground-or-rib-direct-to-worktop'],
+      [{ missingUpper: true }, 'two-upper-members'],
+    ]) {
+      const result = await verify(options);
+      assert.equal(result.physical.pass, true);
+      assert.equal(result.pass, false);
+      assert(result.constructionChecks[0].problems.includes(problem), JSON.stringify(result.constructionChecks));
+    }
+  });
+
 test('binds both published formats and the approved card to the first model and a local edit',
   { skip: !process.env.BAZIS_B3D_EXPORTER && !existsSync(executable) }, async () => {
     const work = resolve(await mkdtemp(join(tmpdir(), 'pero-release-audit-')));

@@ -1,4 +1,4 @@
-import { approvesCaseworkDoorPair, cadSchemaDiagnostic, checkpointKey, kitchenRevisionEvidence, needsCaseworkSource, planLocalRevisionEdit, requestedKitchenEvidenceRevision,
+import { approvesCaseworkDoorPair, cadSchemaDiagnostic, checkpointKey, hasWrittenDeskUnderframe, kitchenRevisionEvidence, needsCaseworkSource, planLocalRevisionEdit, requestedKitchenEvidenceRevision,
   requestsReferenceRepair, reviewedCaseworkInput, verifyCompoundFiles, webSpecSchema, withProviderReceipts, withTurnCheckpoints } from '@bazis/web-model';
 import type {ArtifactReview, ProviderCallReceipt, WebTurnInput, WebTurnResult, WebStage} from '@bazis/web-model';
 import { createHash } from 'node:crypto';
@@ -127,10 +127,12 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         const current = base?.spec ?? null;
         const pending = !decision && base ? await store.pendingEdit(job, base.id) : undefined;
         const continuation=pending?.caseworkDoorPair&&approvesCaseworkDoorPair(request.text);
-        const comparesReference = !decision && !!base && request.referenceMode !== 'text-only' && requestsReferenceRepair(request.text);
+        const repairsDeskUnderframe = !decision && !!base && request.referenceMode !== 'text-only' && hasWrittenDeskUnderframe(request.text);
+        const comparesReference = !decision && !!base && request.referenceMode !== 'text-only' &&
+          (repairsDeskUnderframe || requestsReferenceRepair(request.text));
         const construction=!decision&&(localEdit||needsCaseworkSource(request.text)||continuation||comparesReference)?await store.currentCaseworkSource(job):undefined;
-        const original = comparesReference && !construction?.sourceIds.length ? await store.currentReferenceSource(job) : undefined;
-        const savedSource = construction?.sourceIds.length ? construction : original;
+        const original = comparesReference && (repairsDeskUnderframe || !construction?.sourceIds.length) ? await store.currentReferenceSource(job) : undefined;
+        const savedSource = repairsDeskUnderframe && original ? original : construction?.sourceIds.length ? construction : original;
         const images=imageDirectory?await store.images(job,imageDirectory,review,savedSource):[];
         if (releaseVerification!==undefined) releaseImages=images;
         const requestedRevision = decision ? undefined : requestedKitchenEvidenceRevision(request.text, history);
@@ -225,7 +227,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           const builtPlan=plan;
           if (builtPlan.compoundPlan) {
             const plan = builtPlan.compoundPlan;
-            const submitted = comparesReference && images.some(image => image.source === 'current')
+            const submitted = comparesReference && !repairsDeskUnderframe && images.some(image => image.source === 'current')
               ? images.filter(image => image.source === 'current') : images;
             const sourceIds = decision?.action === 'confirm' ? review?.sourceIds : submitted.map(image => image.attachmentId);
             const number = plan.evidence.image;

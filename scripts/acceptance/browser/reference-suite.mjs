@@ -292,7 +292,7 @@ export async function exerciseReference(page,config,fixture,entry,{existing}={})
       }
       try {
         if(compound){
-          const measurements=measureCompound(first.scene,compound);
+          const measurements=measureCompound(first.scene,compound,{deferClearances:fixture.compoundConstruction?.some(check=>check.type==='desk-underframe')});
           const closest=measurements.toSorted((a,b)=>a.issues.length-b.issues.length)[0];
           result.metric.compoundStructure=closest;
           assert.ok(closest.pass,'Compound construction differs at '+closest.issues.map(issue=>issue.id).join(', '));

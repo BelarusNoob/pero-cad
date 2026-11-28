@@ -9,6 +9,7 @@ import { glbParts, readGlbArtifact } from './glb-artifact.js';
 import { nativeContour, readNativeArtifact } from './native-artifact.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
 import { modelError, type Scene, type Vec2, type Vec3 } from './spec.js';
+import { verifyDeskUnderframe } from './verify-desk-underframe.js';
 import type { CameraMatrix } from './verify-photo-projection.js';
 
 type Calibrated = CompoundPhotoCalibration;
@@ -307,6 +308,7 @@ export function verifyCompoundFiles(plan: CompoundPhotoPlan, files: CompoundArti
   if (hash !== plan.sourceHash) throw modelError('MODEL_INVALID', 'Исходное фото составного изделия изменилось.');
   verifyStatedPanels(plan);
   const proof = verifyCompoundAssemblyGeometry(plan.input, files.scene, files.glb);
+  const underframe = plan.evidence.underframe && verifyDeskUnderframe(files.scene, files.glb, plan.evidence.underframe);
   verifyWrittenGeometry(plan, files.scene, proof);
   const glbIds = new Set([...glbParts(readGlbArtifact(files.glb))].map(part => part.id));
   const native = readNativeArtifact(files.b3d);
@@ -341,5 +343,6 @@ export function verifyCompoundFiles(plan: CompoundPhotoPlan, files: CompoundArti
         throw modelError('MODEL_INVALID', 'Положение измеренного ребра «' + panel.name + '» расходится с исходным фото.');
     }
   }
-  return { method: 'engineering-observations' as const, image: plan.evidence.image, features: plan.input.nodes.length };
+  return { method: 'engineering-observations' as const, image: plan.evidence.image, features: plan.input.nodes.length,
+    ...(underframe && { underframe }) };
 }

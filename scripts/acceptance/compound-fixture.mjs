@@ -88,6 +88,11 @@ const constructionSchema = z.array(z.discriminatedUnion('type', [
   z.object({ id: name, type: z.literal('diagonal-brace'), from: name, to: z.array(name).min(1),
     spanMm: interval, minimumRiseMm: number.positive(), maximumSectionMm: number.positive(),
     jointToleranceMm: number.positive() }).strict(),
+  z.object({ id: name, type: z.literal('desk-underframe'), worktop: name, rib: name,
+    lower: name.optional(), upper: name.optional(), ribExtension: name.optional(), cabinet: name.optional(),
+    hollowRib: z.boolean().optional(),
+    ribCenterToleranceFraction: number.positive().max(.15),
+    minimumContactAreaMm2: number.positive().default(1) }).strict(),
 ])).min(1);
 
 export function parseCompoundConstruction(input, fixture) {
@@ -96,8 +101,9 @@ export function parseCompoundConstruction(input, fixture) {
   const assemblies = new Set(fixture.assemblies.map(member => member.id));
   assert.ok(unique(criteria.map(check => check.id)), 'Compound construction checks need distinct identities.');
   for (const check of criteria) {
-    const groups = check.type === 'support-section' ? [check.assembly] :
-      [check.from, ...(Array.isArray(check.to) ? check.to : [check.to])];
+    const groups = check.type === 'desk-underframe' ?
+      [check.worktop, check.rib, check.lower, check.upper, check.ribExtension, check.cabinet].filter(id => id !== undefined) :
+      check.type === 'support-section' ? [check.assembly] : [check.from, ...(Array.isArray(check.to) ? check.to : [check.to])];
     assert.ok(unique(groups) && groups.every(id => assemblies.has(id)),
       'A compound construction check refers to an unknown assembly.');
   }
@@ -144,7 +150,7 @@ function alignedParts(inventory, yaw) {
   return { boxes, origin };
 }
 
-function measure(boxes, fixture) {
+function measure(boxes, fixture, checkBox) {
   const groups = new Map();
   const issues = [];
   for (const assembly of fixture.assemblies) {
@@ -171,7 +177,8 @@ function measure(boxes, fixture) {
     if (collisions.length) issues.push({ id: from + ' / ' + to, partIds: collisions, reason: 'Two physically separate components intersect.' });
   }
   for (const { id, box } of fixture.clearances ?? []) {
-    const partIds = occupants(boxes, box);
+    const candidates = occupants(boxes, box);
+    const partIds = checkBox ? checkBox(box, candidates) : candidates;
     if (partIds.length) issues.push({ id, partIds, reason: 'A measured free opening contains stock.' });
   }
   for (const { id, select } of fixture.forbidden ?? []) {
@@ -182,13 +189,23 @@ function measure(boxes, fixture) {
   return { assemblies, relations, issues, pass: issues.length === 0 };
 }
 
-export function measureCompound(scene, fixture) {
+export function measureCompound(scene, fixture, { occupiedBox, deferClearances = false } = {}) {
   const inventory = [...scene.panels, ...scene.solids ?? []];
   assert.ok(inventory.length > 0, 'The scene has no stock to verify.');
   return yaws.map(yaw => {
     const { boxes, origin } = alignedParts(inventory, yaw);
-    return { ...measure(boxes, fixture), yaw, origin };
+    const check = occupiedBox ? (box, ids) => occupiedBox(boxInScene({ yaw, origin }, box), ids) : deferClearances ? () => [] : undefined;
+    return { ...measure(boxes, fixture, check), yaw, origin };
   });
+}
+
+function boxInScene({ yaw, origin }, { min, max }) {
+  const low = [], high = [];
+  for (const [i, [axis, sign]] of yaw.entries()) {
+    low[axis] = sign * ((sign > 0 ? min : max)[i] + origin[i]);
+    high[axis] = sign * ((sign > 0 ? max : min)[i] + origin[i]);
+  }
+  return { min: low, max: high };
 }
 
 export function cameraInScene({ yaw, origin }, camera) {

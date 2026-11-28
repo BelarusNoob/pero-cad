@@ -151,20 +151,50 @@ function intersects(a: Bounds, b: Bounds) {
   return a.min.every((min, i) => Math.min(a.max[i], b.max[i]) - Math.max(min, b.min[i]) > tolerance);
 }
 
+function toManifold(part: PartMesh) {
+  const positions = Float32Array.from(part.triangles.flat(2));
+  const mesh = new kernel.Mesh({ numProp: 3, vertProperties: positions,
+    triVerts: Uint32Array.from({ length: positions.length / 3 }, (_, i) => i) });
+  mesh.merge();
+  const solid = new kernel.Manifold(mesh);
+  if (solid.status() !== 'NoError' || solid.isEmpty()) {
+    solid.delete();
+    fail(`Невозможно проверить замкнутую геометрию детали «${part.id}».`);
+  }
+  return solid;
+}
+
+/** Check a signed free opening against actual solid volume in the viewer artifact. */
+export function readOccupiedCompoundBox(scene: Scene, glb: Buffer) {
+  const meshes = surfaceMeshes(scene, glb);
+  return (bounds: Bounds, ids: string[]) => {
+    const extents = bounds.max.map((value, i) => value - bounds.min[i]) as Vec3;
+    const cube = kernel.Manifold.cube(extents), box = cube.translate(bounds.min);
+    try {
+      return ids.filter(id => {
+        const part = meshes.get(id);
+        if (!part || !intersects(part, bounds)) return false;
+        const stock = toManifold(part);
+        try {
+          const overlap = kernel.Manifold.intersection(stock, box);
+          try {
+            if (overlap.status() !== 'NoError') fail(`Невозможно проверить свободный проём рядом с деталью «${id}».`);
+            return overlap.volume() > tolerance ** 3;
+          } finally { overlap.delete(); }
+        } finally { stock.delete(); }
+      });
+    } finally { box.delete(); cube.delete(); }
+  };
+}
+
 /** Shared boundaries are permitted. Compare the solids when a concave or sloped outline crosses an AABB. */
 function checkClosedIntersections(nodes: NodeGeometry[]) {
   const bodies = new Map<string, Manifold>();
   function meshBody(part: PartMesh) {
     let solid = bodies.get(part.id);
     if (solid) return solid;
-    const positions = Float32Array.from(part.triangles.flat(2));
-    const mesh = new kernel.Mesh({ numProp: 3, vertProperties: positions,
-      triVerts: Uint32Array.from({ length: positions.length / 3 }, (_, i) => i) });
-    mesh.merge();
-    solid = new kernel.Manifold(mesh);
+    solid = toManifold(part);
     bodies.set(part.id, solid);
-    if (solid.status() !== 'NoError' || solid.isEmpty())
-      fail(`Невозможно проверить замкнутую геометрию детали «${part.id}».`);
     return solid;
   }
   try {

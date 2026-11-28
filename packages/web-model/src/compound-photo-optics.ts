@@ -1,5 +1,7 @@
 import { inLoop, line, rectangle } from './contours.js';
 import { makeCompoundBrace } from './compound-brace.js';
+import { buildCompoundDeskUnderframe } from './compound-desk-underframe.js';
+import { hasWrittenDeskUnderframe, needsDeskUnderframeConfirmation, readDeskUnderframeSource } from './compound-desk-underframe-evidence.js';
 import type { FastImageSize } from './fast-perception.js';
 import type { CompoundAssemblyInput } from './compound-geometry.js';
 import { cameraSignedEdge, compoundCameraMatrix, compoundEdgeAxis, onCompoundPlane, photoDot, shiftCompoundCamera, solveCompoundCamera,
@@ -30,7 +32,7 @@ type Point = CompoundPhotoPoint;
 
 export type CompoundCalibrationOptions = { brief: string; images: readonly WebTurnInput['images'][number][]; imageSizes: readonly FastImageSize[];
   scope?: 'casework' | 'desk'; onDiagnostic?: (issue: CompoundPhotoDiagnostic) => void };
-export type CompoundPhotoDiagnostic = { stage: 'scale' | 'ground' | 'placement'; nodeIds?: string[] };
+export type CompoundPhotoDiagnostic = { stage: 'scale' | 'ground' | 'placement' | 'underframe'; nodeIds?: string[] };
 
 const middle = (values: number[]) => {
   const sorted = [...values].sort((a, b) => a - b), i = Math.floor(sorted.length / 2);
@@ -839,7 +841,7 @@ async function authoredReturnDesk(observation: CompoundPhotoPerception, options:
   return {input,evidence};
 }
 
-function calibrationFrom(observation: CompoundPhotoPerception, options: CompoundCalibrationOptions, size: FastImageSize, datums?:WrittenPhotoDatums) {
+function calibrationFrom(observation: CompoundPhotoPerception, options: CompoundCalibrationOptions, size: FastImageSize, datums?:WrittenPhotoDatums): CompoundPhotoCalibration | undefined {
   const deskDimensions = literalCompoundDeskDimensions(observation, options.brief);
   const authored = [...literalCompoundPanelDimensions(observation, options.brief),
     ...deskDimensions.flatMap(item=>item.axis==='height'?[]:[{...item,axis:item.axis}])];
@@ -998,13 +1000,27 @@ function calibrationFrom(observation: CompoundPhotoPerception, options: Compound
   const [from, to] = datum.edge;
   const input: CompoundAssemblyInput = { name: observation.subject.slice(0, 140), nodes: native, relations: graph, anchor: assemblyAnchor,
     assumptions: [...new Set(assumptions)].slice(0, 18) };
-  const evidence = { image, imageSize: size, camera: compoundCameraMatrix(shiftCompoundCamera(camera, floorY)), regions,
+  const proposeUnderframe = !options.scope && needsDeskUnderframeConfirmation(observation, options.brief);
+  const desk = !options.scope && readDeskUnderframeSource(observation, camera, floorY, located, options.brief, proposeUnderframe);
+  if (!desk && (proposeUnderframe || !options.scope && hasWrittenDeskUnderframe(options.brief))) {
+    options.onDiagnostic?.({ stage: 'underframe' });
+    return;
+  }
+  const worldContacts = graph.filter(link => link.kind === 'contact');
+  const rebuilt = desk ? buildCompoundDeskUnderframe(input, { ...desk, removeIds: [...new Set([
+    ...desk.removeIds, ...braces.filter(({ contact }) => contact.lowerId === desk.ribSourceId || contact.upperId === desk.ribSourceId).map(part => part.native.id),
+    ...worldContacts.filter(link => link.axis === 'y' && link.lowerId === desk.caseworkId && worldContacts.some(next =>
+      next.axis === 'y' && next.lowerId === link.upperId && next.upperId === desk.worktopId)).map(link => link.upperId),
+  ])] }) : undefined;
+  if (desk && !rebuilt) { options.onDiagnostic?.({ stage: 'underframe' }); return; }
+  const evidence: CompoundPhotoCalibration['evidence'] = { image, imageSize: size, camera: compoundCameraMatrix(shiftCompoundCamera(camera, floorY)), regions,
     anchor: { ...primary, from, to }, anchors: signed.map(({ source, edge, axis }) => ({ ...source, from: edge[0], to: edge[1], worldAxis: axis })),
     ...(panelDimensions.length && { panelDimensions }),
     ...(caseworkDimensions.length && { caseworkDimensions }), ...(supportDimensions.length && { supportDimensions }),
     ...(deskDimensions.length && { deskDimensions }),
-    assumptions: input.assumptions! };
-  return { input, evidence };
+    ...(rebuilt && { underframe: rebuilt.proof, underframeProposed: proposeUnderframe }),
+    assumptions: rebuilt?.input.assumptions ?? input.assumptions! };
+  return { input: rebuilt?.input ?? input, evidence };
 }
 
 function mergeIntegralCaseworkCovers(source: CompoundPhotoPerception, brief: string): CompoundPhotoPerception {
@@ -1083,8 +1099,11 @@ export async function calibrateCompoundPhoto(source: CompoundPhotoPerception, op
     if (authored) return authored;
   }
   let issue: CompoundPhotoDiagnostic | undefined;
-  const capture = { ...options, onDiagnostic: (diagnostic: CompoundPhotoDiagnostic) => { issue ??= diagnostic; } };
-  const result = registered && calibrationFrom(registered, capture, size, datums) || calibrationFrom(observation, capture, size);
+  const capture = { ...options, onDiagnostic: (diagnostic: CompoundPhotoDiagnostic) => {
+    if (diagnostic.stage === 'underframe' || !issue) issue = diagnostic;
+  } };
+  const primary = registered && calibrationFrom(registered, capture, size, datums);
+  const result = primary ?? (issue?.stage === 'underframe' ? undefined : calibrationFrom(observation, capture, size));
   if (!result && issue) options.onDiagnostic?.(issue);
   return result;
 }

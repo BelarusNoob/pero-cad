@@ -1,4 +1,5 @@
 import type { CompoundAssemblyInput } from './compound-geometry.js';
+import type { DeskUnderframeProof } from './compound-desk-underframe.js';
 import type { CompoundWrittenGroup } from './compound-group-dimensions.js';
 import type { FastImageSize } from './fast-perception.js';
 import type { CompoundCaseworkDimension, CompoundDeskDimension, CompoundPanelDimension, CompoundPhotoAnchor,
@@ -23,6 +24,8 @@ export type CompoundPhotoEvidence = {
   deskDimensions?: CompoundDeskDimension[];
   assemblyDimensions?: (CompoundCaseworkDimension & { nodeIds: string[] })[];
   writtenGroups?: CompoundWrittenGroup[];
+  underframe?: DeskUnderframeProof;
+  underframeProposed?: boolean;
 };
 
 export type CompoundPhotoCalibration = { input: CompoundAssemblyInput; evidence: CompoundPhotoEvidence };

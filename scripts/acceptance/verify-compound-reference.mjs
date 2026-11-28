@@ -4,8 +4,8 @@ import { readFile } from 'node:fs/promises';
 import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import sharp from 'sharp';
-import { readCompoundContactSurfaces } from '../../packages/web-model/src/compound-geometry-mesh.ts';
-import { readGlbTriangles } from '../../packages/web-model/src/glb-artifact.ts';
+import { readCompoundContactSurfaces, readOccupiedCompoundBox } from '../../packages/web-model/src/compound-geometry-mesh.ts';
+import { readGlbArtifact, readGlbTriangles } from '../../packages/web-model/src/glb-artifact.ts';
 import { verifyB3dParts } from '../../packages/web-model/src/verify-b3d.ts';
 import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.ts';
 import { appearanceLimits, verifyPhotoProjection } from '../../packages/web-model/src/verify-photo-projection.ts';
@@ -157,6 +157,159 @@ function diagonalBrace(scene, glb, alignment, check) {
   return { pass: braces.length > 0, braces };
 }
 
+const physicalToleranceMm = .1;
+
+function underframeMeshes(glb, { yaw, origin }) {
+  const meshes = new Map();
+  for (const { partId, triangle } of readGlbTriangles(glb)) {
+    let mesh = meshes.get(partId);
+    if (!mesh) {
+      mesh = { id: partId, min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity], triangles: [] };
+      meshes.set(partId, mesh);
+    }
+    const vertices = triangle.map(point => yaw.map(([axis, sign], i) => sign * point[axis] - origin[i]));
+    mesh.triangles.push(vertices);
+    for (const point of vertices) for (const [axis, coordinate] of point.entries()) {
+      mesh.min[axis] = Math.min(mesh.min[axis], coordinate);
+      mesh.max[axis] = Math.max(mesh.max[axis], coordinate);
+    }
+  }
+  return meshes;
+}
+
+function horizontalFootprint(mesh, y) {
+  const min = [Infinity, Infinity], max = [-Infinity, -Infinity];
+  let areaMm2 = 0;
+  for (const triangle of mesh.triangles) {
+    if (!triangle.every(point => Math.abs(point[1] - y) <= physicalToleranceMm)) continue;
+    const [[ax, , az], [bx, , bz], [cx, , cz]] = triangle;
+    const area = Math.abs((bx - ax) * (cz - az) - (bz - az) * (cx - ax)) / 2;
+    if (area <= 1e-8) continue;
+    areaMm2 += area;
+    for (const [x, , z] of triangle) {
+      min[0] = Math.min(min[0], x); min[1] = Math.min(min[1], z);
+      max[0] = Math.max(max[0], x); max[1] = Math.max(max[1], z);
+    }
+  }
+  return areaMm2 > 0 ? { areaMm2, min, max } : undefined;
+}
+
+function footprintGap(a, b, axis) {
+  return Math.max(a.min[axis] - b.max[axis], b.min[axis] - a.max[axis]);
+}
+
+function entersWorktop(leg, top) {
+  const underside = top.min[1];
+  if (leg.min[1] >= underside || leg.max[1] <= underside + physicalToleranceMm) return false;
+  return leg.triangles.some(triangle => {
+    const section = sectionPoints(triangle, 1, underside);
+    return section.length === 2 && [0, 2].every(axis =>
+      Math.min(Math.max(...section.map(point => point[axis])), top.max[axis]) >
+      Math.max(Math.min(...section.map(point => point[axis])), top.min[axis]) - physicalToleranceMm);
+  });
+}
+
+function deskUnderframe(scene, glb, alignment, check, contactSurface, occupiedBox) {
+  const meshes = underframeMeshes(glb, alignment);
+  const parts = [...scene.panels, ...scene.solids ?? []];
+  const groupIds = id => alignment.assemblies.find(member => member.id === id).partIds;
+  const byRole = role => parts.filter(part => part.role === role).map(part => part.id);
+  const topIds = groupIds(check.worktop), ribIds = groupIds(check.rib);
+  const ribRole = byRole('stiffening-rib');
+  const lower = byRole('floor-support'), upper = byRole('upper-support');
+  const panel = topIds.length === 1 ? meshes.get(topIds[0]) : undefined;
+  const selectedRib = ribIds.filter(id => ribRole.includes(id));
+  const rib = meshes.get(selectedRib.length === 1 ? selectedRib[0] : ribIds.length === 1 ? ribIds[0] : undefined);
+  const area = check.minimumContactAreaMm2;
+  const contact = (a, b) => contactSurface(a, b, 1, 1);
+  const problems = [];
+  if (!panel || !topIds.every(id => byRole('countertop').includes(id))) problems.push('worktop');
+  if (selectedRib.length !== 1 || ribRole.length !== 1) problems.push('distinct-stiffening-rib');
+  if (lower.length !== 2 || check.lower && !lower.every(id => groupIds(check.lower).includes(id)))
+    problems.push('two-lower-members');
+  if (upper.length !== 2 || check.upper && !upper.every(id => groupIds(check.upper).includes(id)))
+    problems.push('two-upper-members');
+  const cores = byRole('worktop-core');
+  const roles = new Map(parts.map(part => [part.id, part.role]));
+  const labels = Map.groupBy(readGlbArtifact(glb).doc.nodes.filter(node => node.mesh !== undefined), node => node.extras?.partId);
+  if ([...topIds, ...selectedRib, ...lower, ...upper, ...cores].some(id =>
+    labels.get(id)?.length !== 1 || labels.get(id)[0].extras?.role !== roles.get(id))) problems.push('artifact-part-roles');
+  if (!panel || !rib) return { pass: false, problems, worktop: panel?.id, rib: rib?.id, lower, upper };
+
+  const midpoint = mesh => (mesh.min[2] + mesh.max[2]) / 2;
+  const depthMm = panel.max[2] - panel.min[2], centerOffsetMm = midpoint(rib) - midpoint(panel);
+  const centerOffsetFraction = Math.abs(centerOffsetMm) / depthMm;
+  const spans = rib.max.map((value, axis) => value - rib.min[axis]);
+  if (!(spans[0] > spans[1] && spans[1] > spans[2] && centerOffsetFraction <= check.ribCenterToleranceFraction))
+    problems.push('longitudinal-rib-at-mid-depth');
+
+  const coreBearings = cores.map(id => ({ id, areaMm2: contact(id, panel.id) }));
+  if (coreBearings.some(item => item.areaMm2 < area)) problems.push('core-to-worktop-bearing');
+  const underTop = [panel, ...coreBearings.filter(item => item.areaMm2 >= area).map(item => meshes.get(item.id))];
+  const lowerMembers = lower.map(id => ({
+    id, ground: horizontalFootprint(meshes.get(id), 0), ribAreaMm2: contact(id, rib.id),
+  }));
+  if (lowerMembers.some(item => !item.ground || item.ground.areaMm2 < area ||
+     Math.abs(meshes.get(item.id).min[1]) > physicalToleranceMm || item.ribAreaMm2 < area))
+    problems.push('ground-to-rib-contacts');
+  const groundPads = lowerMembers.flatMap(item => item.ground ? [item.ground] : []);
+  const twoFeetGapMm = groundPads.length === 2 ? footprintGap(...groundPads, 1) : undefined;
+  if (!(twoFeetGapMm > physicalToleranceMm)) problems.push('separate-floor-pads');
+
+  const upperMembers = upper.map(id => {
+    const mesh = meshes.get(id);
+    return { id, ribAreaMm2: contact(rib.id, id), pad: horizontalFootprint(mesh, mesh.max[1]),
+      above: underTop.map(target => ({ id: target.id, areaMm2: contact(id, target.id) }))
+        .filter(bearing => bearing.areaMm2 >= area) };
+  });
+  if (upperMembers.some(item => item.ribAreaMm2 < area || !item.above.length))
+    problems.push('rib-to-upper-to-worktop-contacts');
+  const upperPads = upperMembers.flatMap(item => item.pad ? [item.pad] : []);
+  if (upperPads.length !== 2 || [0, 1].every(axis => footprintGap(...upperPads, axis) < -physicalToleranceMm))
+    problems.push('separate-upper-pads');
+
+  const bypasses = [];
+  const grounded = [...meshes.values()].filter(mesh => Math.abs(mesh.min[1]) <= physicalToleranceMm);
+  for (const body of [...grounded, rib]) for (const target of underTop) {
+    if (body.id === target.id) continue;
+    const areaMm2 = contact(body.id, target.id);
+    if (areaMm2 > 1e-6 || entersWorktop(body, target)) bypasses.push({ from: body.id, to: target.id, areaMm2 });
+  }
+  if (bypasses.length) problems.push('ground-or-rib-direct-to-worktop');
+
+  const extension = check.ribExtension && groupIds(check.ribExtension).map(id => {
+    const mesh = meshes.get(id);
+    const [axis, sign] = alignment.yaw[0];
+    const areaMm2 = contactSurface(rib.id, id, axis, sign);
+    return { id, centerOffsetMm: midpoint(mesh) - midpoint(panel), areaMm2 };
+  });
+  let right;
+  if (check.cabinet) {
+    const bearing = byRole('right-bearing'), continuation = byRole('stiffening-rib-extension');
+    const [axis, sign] = alignment.yaw[0];
+    const side = (a, b) => contactSurface(a, b, axis, sign);
+    const tail = continuation[0] ?? rib.id;
+    right = { bearing: bearing[0],
+      baseAreaMm2: Math.max(0, ...assemblyPartIds(scene, [check.cabinet], alignment).map(id => contact(id, bearing[0]))),
+      topAreaMm2: Math.max(0, ...underTop.map(target => contact(bearing[0], target.id))),
+      sideAreaMm2: side(tail, bearing[0]),
+      extensionAreaMm2: continuation.length === 1 ? side(rib.id, tail) : undefined };
+    if (bearing.length !== 1 || continuation.length > 1 || [right.baseAreaMm2, right.topAreaMm2, right.sideAreaMm2,
+      right.extensionAreaMm2 ?? area].some(value => value < area)) problems.push('cabinet-to-worktop-bearing');
+  }
+  let hollow;
+  if (check.hollowRib) {
+    const stock = parts.find(part => part.id === rib.id);
+    const inside = { min: stock.min.map((value, axis) => value + (stock.max[axis] - value) * .42),
+      max: stock.min.map((value, axis) => value + (stock.max[axis] - value) * .58) };
+    hollow = stock.geometry?.kind === 'extrusion' && stock.geometry.contours.length === 2 && !occupiedBox(inside, [rib.id]).length;
+    if (!hollow) problems.push('hollow-rib-section');
+  }
+  return { pass: problems.length === 0, problems, worktop: panel.id, rib: rib.id, centerOffsetMm, centerOffsetFraction,
+    lowerMembers, upperMembers, twoFeetGapMm, coreBearings, bypasses, ...(extension && { extension }),
+    ...(right && { right }), ...(hollow !== undefined && { hollow }) };
+}
+
 export async function verifyCompoundReference({ scene, glb, native, sources, fixture, compoundConstruction, outlineDiagnostics = false }) {
   verifyB3dParts(native, scene);
   verifyGlbParts(glb, scene);
@@ -168,12 +321,18 @@ export async function verifyCompoundReference({ scene, glb, native, sources, fix
     assert.ok((orientation ?? 1) === 1, 'The compound labels use the original pixel orientation.');
   }
   const criteria = parseCompoundConstruction(compoundConstruction, fixture);
-  const contactSurface = criteria.some(check => check.type === 'bearing-contact') ? readCompoundContactSurfaces(scene, glb) : undefined;
-  const candidates = measureCompound(scene, fixture).map(physical => {
+  const contactSurface = criteria.some(check => check.type === 'bearing-contact' || check.type === 'desk-underframe')
+    ? readCompoundContactSurfaces(scene, glb) : undefined;
+  const occupiedBox = criteria.some(check => check.type === 'desk-underframe') ? readOccupiedCompoundBox(scene, glb) : undefined;
+  const candidates = measureCompound(scene, fixture, { occupiedBox }).map(physical => {
     const constructionChecks = physical.pass ? criteria.map(check => {
-      const measured = check.type === 'bearing-contact' ? bearingContact(scene, physical, check, contactSurface)
-        : check.type === 'support-section' ? supportSection(scene, glb, physical, check)
-          : diagonalBrace(scene, glb, physical, check);
+      let measured;
+      switch (check.type) {
+        case 'bearing-contact': measured = bearingContact(scene, physical, check, contactSurface); break;
+        case 'support-section': measured = supportSection(scene, glb, physical, check); break;
+        case 'diagonal-brace': measured = diagonalBrace(scene, glb, physical, check); break;
+        case 'desk-underframe': measured = deskUnderframe(scene, glb, physical, check, contactSurface, occupiedBox); break;
+      }
       return { id: check.id, type: check.type, ...measured };
     }) : [];
     return { policy: 'construction', pass: physical.pass && constructionChecks.every(check => check.pass), physical, constructionChecks };

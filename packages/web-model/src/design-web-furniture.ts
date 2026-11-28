@@ -65,6 +65,8 @@ import { buildCompoundPhoto, compoundDimensions, mentionsCompoundDesk, prepareCo
   requestedCompoundSubset, requestsCompoundPhotoLayout } from './compound-design.js';
 import { calibrateCompoundPhoto, type CompoundPhotoDiagnostic } from './compound-photo-optics.js';
 import { legacyCompoundCandidate, likelyCompoundRequest, remapCompoundPhotoImages, type CompoundPhotoPerception } from './compound-photo-perception.js';
+import { hasWrittenDeskUnderframe } from './compound-desk-underframe-evidence.js';
+import { repairStoredDeskUnderframe } from './desk-underframe-revision.js';
 
 const casework = /(?<![\p{L}\p{N}])(?:шкаф|тумб|комод|прихож|гардероб|стеллаж|пенал|casework|cabinet|wardrobe|sideboard|bookcase)\p{L}*/iu;
 const furnitureRecipe = /(?<![\p{L}\p{N}])(?:стол|столик|консол|table|console)\p{L}*/iu;
@@ -428,11 +430,12 @@ async function designCompound(input: WebTurnInput, brief: string, evidence: Fast
   const calibration = await calibrateCompoundPhoto(observation, { brief, images: input.images, imageSizes: evidence.sizes,
     scope: requestedCompoundSubset(brief), onDiagnostic: issue => diagnostics.push(issue) });
   if (!calibration) {
-    const issue = diagnostics.find(item => item.stage === 'placement') ?? diagnostics[0];
+    const issue = diagnostics.find(item => item.stage === 'underframe') ?? diagnostics.find(item => item.stage === 'placement') ?? diagnostics[0];
     const unresolved = observation.assembly.nodes.filter(node => issue?.nodeIds?.includes(node.id)).map(node => node.name);
     const text = issue?.stage === 'placement' && unresolved.length
       ? 'Нужно уточнить, как установлен узел «' + unresolved[0] + '». В каком месте он соединяется с остальной мебелью?'
       : issue?.stage === 'ground' ? 'Уточните опору изделия. Какие ножки или корпуса стоят на одном уровне пола?'
+        : issue?.stage === 'underframe' ? 'Покажите с торца, где нижние ножки соединяются с продольным ребром и где верхние опоры примыкают к столешнице.'
         : 'Какому ребру на фото соответствует заданный размер? Назовите деталь и сторону или отметьте концы ребра.';
     return { kind: 'clarify', execution: 'fast-casework', text };
   }
@@ -442,6 +445,8 @@ async function designCompound(input: WebTurnInput, brief: string, evidence: Fast
   const previous = repair ? input.previousScene ?? (input.current ? compileScene(input.current) : undefined) : undefined;
   const built = buildCompoundPhoto(draft, previous);
   if (repair) return { ...built, execution: 'fast-casework' };
+  if (calibration.evidence.underframeProposed)
+    return dimensionQuestion(draft, 'Предлагаю продольное ребро по середине глубины. Две нижние ножки сходятся на ребре, отдельные верхние опоры примыкают к столешнице. Проверьте схему и оценки перед построением.');
   if (!input.dimensionReview && draft.groups.every(group => group.dimensions.every(row => row.source === 'user' || row.source === 'measured')))
     return { ...built, execution:'fast-casework', text:built.text.replace('Собрал по согласованным размерам.', 'Собрал по заданным размерам.') };
   const names = draft.snapshot.kind === 'compound' ? draft.snapshot.plan.input.nodes.map(node => node.name) : [];
@@ -859,6 +864,18 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     });
   }
   const input = resolveRetry(requested);
+  if (input.current && input.revisionCompound && hasWrittenDeskUnderframe(input.text)) {
+    const saved = input.revisionCompound;
+    const image = input.images.findIndex(item => item.contentHash === saved.sourceHash);
+    if (image < 0) return { kind:'clarify', text:'Для правки подстолья нужен исходный вид, по которому были посчитаны ножки и ребро.' };
+    const repaired = repairStoredDeskUnderframe(saved, image + 1);
+    if (!repaired) return { kind:'clarify', text:'Покажите торцевой вид опоры: нужны две отдельные точки на полу и место, где ножки входят в ребро.' };
+    const draft: DimensionReviewDraft = { groups: compoundDimensions(repaired),
+      snapshot: { kind:'compound', plan:repaired, brief:input.text, notes:[], imageSizes:input.images.map(() => repaired.evidence.imageSize) } };
+    const checked = buildCompoundPhoto(draft, input.previousScene ?? compileScene(input.current));
+    return checked.kind === 'propose' ? { ...checked,
+      text:'Пересобрал подстолье. Ребро проходит по середине глубины. Две нижние ножки опираются в ребро. Отдельные верхние опоры примыкают к столешнице.' } : checked;
+  }
   // A named catalogue assembly already supplies dimensions, mechanisms and manufacturing geometry.
   // A custom dimension or construction request still goes through the normal planner.
   if(!input.current && !input.images.length && /\bround-drawer-430\b/u.test(input.text) && /библиотечн|эталон|по\s+инженерному\s+рецепту/iu.test(input.text) &&
