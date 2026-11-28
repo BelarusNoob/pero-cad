@@ -6,6 +6,7 @@ import { calibrateCompoundPhoto } from '../src/compound-photo-optics.js';
 import { compoundAnchorAxis, literalCaseworkPhotoAnchors, literalCompoundDeskDimensions, literalCompoundPanelDimensions,
   literalCompoundSupportDimensions, normalizeCompoundPhotoAssembly, signedCompoundPhotoAnchor,
   type CompoundPhotoNode, type CompoundPhotoPerception, type CompoundPhotoPlane } from '../src/compound-photo-perception.js';
+import { readPhotoDimensions } from '../src/photo-dimension-perception.js';
 import { literalPanelDimensions, namedReferenceDimensions } from '../src/reference-measurements.js';
 import type { Vec2, Vec3 } from '../src/spec.js';
 
@@ -36,6 +37,30 @@ function observe(nodes: CompoundPhotoNode[], relations: CompoundPhotoPerception[
 }
 
 describe('signed dimensions in compound photo references', () => {
+  it('uses the sole original for a missing or mistaken main frame number and a provisional detail role', () => {
+    const size = { width: 1280, height: 788 };
+    const original = observe([worktop(), support('leg', 120, -80)]);
+    const read = (wire: object, sizes = [size]) => readPhotoDimensions({ role: 'assistant', content: JSON.stringify(wire) }, sizes, 'json');
+    const expected = read(original);
+    for (const image of [undefined, 0, 2]) {
+      const wire = { ...original, assembly: { ...original.assembly, image } };
+      expect(read(wire)).toEqual(expected);
+    }
+    const detail = [{ image: 1, role: 'detail' }];
+    expect(read({ ...original, sources: detail })).toEqual(expected);
+    expect(() => read({ ...original, sources: [{ image: 2, role: 'layout' }] })).toThrow();
+    expect(() => read({ ...original, sources: [{ image: 1, role: 'specification' }] })).toThrow();
+    expect(() => read({ ...original, sources: [...original.sources, ...detail] })).toThrow();
+    expect(() => read({ ...original, sources: detail, detail: { image: 1, bbox: [200, 200, 400, 400] } })).toThrow();
+    const nodes = [{ ...original.assembly.nodes[0], regions: [{ image: 2, polygon: original.assembly.nodes[0].planes[0].quad }] },
+      original.assembly.nodes[1]];
+    expect(() => read({ ...original, assembly: { ...original.assembly, nodes } })).toThrow();
+    expect(() => read({ ...original, sources: detail }, [size, size])).toThrow();
+    expect(() => read({ ...original, assembly: { ...original.assembly, image: 0 } }, [size, size])).toThrow();
+    expect(read({ ...original, assembly: { ...original.assembly, image: 2 }, sources: [{ image: 2, role: 'appearance' }] }, [size, size]))
+      .toMatchObject({ assembly: { image: 2 }, sources: [{ image: 1, role: 'other' }, { image: 2, role: 'appearance' }] });
+  });
+
   it('keeps the two supports when their IDs are repeated and the proposed scale edge is hidden', () => {
     const top = worktop('Столешница сверху');
     const a = support('Опора', 120, -80), b = support('Опора', 1260, -450);

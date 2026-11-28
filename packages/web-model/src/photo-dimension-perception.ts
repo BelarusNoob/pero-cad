@@ -330,8 +330,9 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
   const detail = viewAt(wire.detail);
   const roles = new Map<number, z.infer<typeof source>['role']>();
   const conflictingRoles = new Set<number>();
+  const singleCompound = wire.kind === 'compound' && sizes.length === 1;
   for (const field of list(wire.sources)) {
-    const item = record(field), image = imageOf(item.image);
+    const item = record(field), image = singleCompound ? 1 : imageOf(item.image);
     const role = accepted(source.shape.role, item.role === 'layout' ? 'drawing' : item.role);
     if (!image || !role) continue;
     const former = roles.get(image);
@@ -340,7 +341,9 @@ function normalizedPhoto(raw: unknown, sizes: readonly FastImageSize[]) {
   }
   if (wire.kind === 'compound') {
     const assembly = normalizeCompoundPhotoAssembly(wire.assembly, wire.coordinateSpace, sizes);
-    if (['detail', 'drawing', 'specification'].includes(roles.get(assembly.image) ?? '') || conflictingRoles.has(assembly.image))
+    const role = roles.get(assembly.image);
+    if (role === 'drawing' || role === 'specification' || role === 'detail' && (!singleCompound || wire.detail != null) ||
+        conflictingRoles.has(assembly.image))
       throw new CompoundPhotoInputError('assembly.image');
     roles.set(assembly.image, 'appearance');
     return { kind: 'compound', subject: accepted(short, wire.subject), assembly,

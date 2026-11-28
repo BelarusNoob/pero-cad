@@ -262,7 +262,10 @@ function nodePoints(node: CompoundPhotoNode) {
 
 /** Transform the provider's observation once into the original attachment's pixel frame. */
 export function normalizeCompoundPhotoAssembly(raw: unknown, space: unknown, sizes: readonly FastImageSize[]) {
-  const result = compoundPhotoAssemblySchema.safeParse(compoundPhotoWire(raw));
+  const wire = compoundPhotoWire(raw);
+  // A lone original fixes the main view even if the provider misnumbers it.
+  // Separately numbered regions still have to match an actual attachment.
+  const result = compoundPhotoAssemblySchema.safeParse(sizes.length === 1 ? { ...wire, image: 1 } : wire);
   if (!result.success) throw new CompoundPhotoInputError(['assembly', ...result.error.issues[0].path].join('.'));
   const assembly = result.data;
   const grid = accepted(coordinateSpace, space);
