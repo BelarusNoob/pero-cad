@@ -42,7 +42,16 @@ function safePath(base, value) {
 
 export async function get(page, base, path) {
   const url = safePath(base, path).href;
-  const response = await page.request.get(url, { maxRedirects: 0, headers: releaseProbeHeaders(url, probeByPage.get(page)) });
+  const headers = releaseProbeHeaders(url, probeByPage.get(page));
+  let response;
+  try {
+    response = await page.request.get(url, { maxRedirects: 0, headers });
+  } catch (error) {
+    if (!(error instanceof Error) || !/certificate has expired|ECONNRESET|socket hang up/iu.test(error.message)) throw error;
+    // Reopen only this read, keeping the usual certificate checks and the exact artifact URL.
+    await delay(250);
+    response = await page.request.get(url, { maxRedirects: 0, headers: { ...headers, Connection: 'close' } });
+  }
   assert.ok(response.ok(), 'The API returned HTTP ' + response.status() + '.');
   return response;
 }

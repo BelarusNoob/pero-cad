@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { countFixtureDoors, decodePng, designPrompt, sketchName, wardrobeReferences, wardrobeSketch } from './fixtures.mjs';
 import { inspectB3d, inspectGlb, verifyScene } from './artifacts.mjs';
-import { acceptanceModel, aggregateProviderUsage, collectAcceptanceCases, releaseProbeHeaders, safeReceiptDiagnostics, verifyReceipt, waitForTurn } from './browser/driver.mjs';
+import { acceptanceModel, aggregateProviderUsage, collectAcceptanceCases, get, releaseProbeHeaders, safeReceiptDiagnostics, verifyReceipt, waitForTurn } from './browser/driver.mjs';
 import { buildTimePercentiles, checkBuildTime, checkSuiteTime, measureBuildTime, measureTurnTime,
   provenMaxObservation } from './browser/timing.mjs';
 
@@ -340,6 +340,26 @@ test('the release probe is scoped to the exact production HTTPS origin', () => {
   for (const url of ['http://cad.peromebel.by/', 'https://cad.peromebel.by:444/',
     'https://cad.peromebel.by.external.invalid/', 'https://external.invalid/redirect'])
     assert.deepEqual(releaseProbeHeaders(url, 'test'), {});
+});
+
+test('reopens an artifact read once after a transport error without accepting an invalid certificate', async () => {
+  const base = new URL('https://cad.peromebel.by/'), address = base.origin + '/api/web/projects';
+  const response = { ok: () => true, status: () => 200 };
+  const attempts = [];
+  const page = { request: { get: async (url, options) => {
+    attempts.push({ url, options });
+    if (attempts.length === 1) throw Error('apiRequestContext.get: certificate has expired');
+    return response;
+  } } };
+  assert.equal(await get(page, base, '/api/web/projects'), response);
+  assert.deepEqual(attempts, [
+    { url: address, options: { maxRedirects: 0, headers: {} } },
+    { url: address, options: { maxRedirects: 0, headers: { Connection: 'close' } } },
+  ]);
+  let failures = 0;
+  const expired = { request: { get: async () => { failures++; throw Error('certificate has expired'); } } };
+  await assert.rejects(get(expired, base, '/api/web/projects'), /certificate has expired/u);
+  assert.equal(failures, 2);
 });
 
 test('live uses the exact default Go model and isolated CI uses only its deterministic model', () => {
