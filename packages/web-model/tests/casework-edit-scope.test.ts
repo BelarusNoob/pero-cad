@@ -65,4 +65,21 @@ describe('isolated casework corrections',()=>{
     userStock.panels[1].holes=[{face:'min',diameter:3,depth:6,center:[65,70]}];
     expect(()=>mergeCaseworkEdit({...input,beforeSpec:userStock})).toThrow('отдельная обработка');
   });
+
+  it('связывает обувную полку по её отметке и сохраняет перегородку на границе её отсека',()=>{
+    const horizontal={...original.panels[1],x:510,z:26,uSize:455,vSize:430,thickness:16};
+    const shoe={...horizontal,id:'shoe-board',name:'Обувная полка',y:148};
+    const divider={...horizontal,id:'bank-floor',name:'Межсекционная перегородка',role:'partition' as const,y:398};
+    const other={...horizontal,id:'other-shelf',name:'Соседняя полка',y:292};
+    const beforeSpec=webSpecSchema.parse({...original,panels:[...original.panels,shoe,divider,other]});
+    const candidateSpec=webSpecSchema.parse({...original,panels:[...original.panels,{...shoe,y:170},divider,{...other,y:302}]});
+    const beforeLayout:FastPerception={...layout,accessories:[{id:'shoe-lip',kind:'shelf',use:'shoe',parentId:'hall',bbox:[515,920,960,924]}]};
+    const afterLayout:FastPerception={...layout,accessories:[{...beforeLayout.accessories[0],bbox:[515,909,960,913]}]};
+    const targets:CaseworkEditTargets={...blank,shoe:[{id:'shoe-lip',bbox:[500,800,1000,1000]}]};
+    const next=mergeCaseworkEdit({beforeSpec,candidateSpec,beforeLayout,afterLayout,targets});
+    const before=compileScene(beforeSpec), after=compileScene(next);
+    expect(after.panels.find(panel=>panel.id==='shoe-board/panel')?.min[1]).toBe(170);
+    expect(after.panels.filter(panel=>panel.id!=='shoe-board/panel')).toEqual(before.panels.filter(panel=>panel.id!=='shoe-board/panel'));
+    expect(after.motions).toEqual(before.motions);
+  });
 });

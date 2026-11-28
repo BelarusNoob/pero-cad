@@ -20,6 +20,9 @@ const covers = (box:Box,part:Box,margin=0) => overlap([box[0]-margin,box[1]-marg
 const rawId = (id:string) => id.replace(/\/(?:panel|solid)$/u,'');
 const pullPart = (role?:string) => role==='handle' || role==='handle-post';
 const fail = (reason:string):never => { throw modelError('MODEL_INVALID',reason); };
+const horizontalPanel = (panel:ScenePanel) => panel.max[1]-panel.min[1] <=
+  1.01*(panel.frame?.thickness??Math.min(...panel.max.map((n,i)=>n-panel.min[i])));
+const shoeShelfName = (panel:ScenePanel) => panel.role==='shelf' && /обув|shoe/iu.test(panel.name);
 
 function localView(body:Module, frame:Box, part:Part) {
   const transverse = body.yaw%180===0 ? 0 : 2, along = body.yaw===0||body.yaw===270 ? 1 : -1;
@@ -32,14 +35,42 @@ function localView(body:Module, frame:Box, part:Part) {
     z:Math.min((part.min[depth]-origin[depth])*inward,(part.max[depth]-origin[depth])*inward), depth, inward};
 }
 
+function selectShoeShelf(panels:ScenePanel[],body:Module,frame:Box,target:CaseworkEditTargets['shoe'][number],layout:FastPerception,phase:Phase){
+  const marker=layout.accessories.find(item=>item.id===target.id&&item.parentId===body.id&&item.kind==='shelf');
+  const candidates=panels.flatMap(panel=>{
+    if(panel.moduleId!==body.id || !horizontalPanel(panel) ||
+      !(panel.role==='shelf'||phase==='before'&&panel.role==='partition'))return [];
+    const {box}=localView(body,frame,panel);
+    if(!covers(target.bbox,box,5))return [];
+    if(marker){
+      const delta=Math.abs((box[1]+box[3]-marker.bbox[1]-marker.bbox[3])/2);
+      const tolerance=Math.max(3,1.5*Math.max(box[3]-box[1],marker.bbox[3]-marker.bbox[1]));
+      if(delta>tolerance || !covers([marker.bbox[0],box[1],marker.bbox[2],box[3]],box,5))return [];
+    }
+    return [panel];
+  });
+  const exact=candidates.find(panel=>rawId(panel.id)===target.id);
+  if(exact)return exact;
+  const named=candidates.filter(shoeShelfName);
+  if(named.length===1)return named[0];
+  if(marker && candidates.length===1)return candidates[0];
+  if(named.length>1 || marker && candidates.length>1)
+    fail('Не удалось отделить обувную полку от соседних деталей по сохранённой разметке.');
+}
+
 /** Select physical owners from accepted image coordinates, never from a freshly generated global list of IDs. */
-function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTargets,phase:Phase){
+function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTargets,layout:FastPerception,phase:Phase){
   const selected=new Set<string>(), wholeMotions=new Set<string>(), pullMotions=new Set<string>(), pullFaces=new Set<string>();
   const panels=new Map(scene.panels.map(p=>[p.id,p]));
   const boxes=(f:CaseworkEditTargets['fronts'][number])=>phase==='before'?f.boxes:f.afterBoxes;
   const changingGeometry=targets.fronts.filter(edit=>edit.reviewedFixedBank!=='finish');
   const zones=changingGeometry.filter(edit=>!edit.continuousPair).flatMap(boxes);
   const continuous=new Map<CaseworkEditTargets['fronts'][number],ScenePanel[]>();
+  for(const target of targets.shoe){
+    const shelf=selectShoeShelf(scene.panels,body,frame,target,layout,phase);
+    if(shelf)selected.add(shelf.id);
+    if(phase==='after'&&(!shelf||!shoeShelfName(shelf)))fail('В открытой обувной секции отсутствует промежуточная полка.');
+  }
   const closureEdges:Box[]=[], slidingFronts:Box[]=[];
   for(const motion of scene.motions??[]){
     const ids=motion.tracks.flatMap(track=>track.partIds);
@@ -70,15 +101,12 @@ function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTarge
   for(const panel of scene.panels.filter(p=>p.moduleId===body.id)){
     if(panel.groupId && wholeMotions.has(panel.groupId)){selected.add(panel.id);continue;}
     const {box,z}=localView(body,frame,panel);
-    const horizontal=panel.max[1]-panel.min[1] <= 1.01*(panel.frame?.thickness??Math.min(...panel.max.map((n,i)=>n-panel.min[i])));
     // A full-depth support at the top or bottom of an overlay front can
     // straddle its photograph box. Locate the joint on the built parts.
     const joinsFace=panel.role==='partition'&&[...closureEdges,...zones].some(b=>
       Math.min(b[2],box[2])-Math.max(b[0],box[0])>.85*(box[2]-box[0]) &&
       [b[1],b[3]].some(edge=>edge>=box[1]-2&&edge<=box[3]+2));
-    const shoeShelf=targets.shoe.some(s=>covers(s.bbox,box,5)) &&
-      (panel.role==='shelf'||panel.role==='partition'&&phase==='after');
-    if(horizontal && (joinsFace||shoeShelf)){
+    if(horizontalPanel(panel) && joinsFace){
       selected.add(panel.id);continue;
     }
     if(panel.role!=='fixed-fascia')continue;
@@ -119,10 +147,6 @@ function selectScope(scene:Scene,body:Module,frame:Box,targets:CaseworkEditTarge
       localView(body,frame,p).z<=(body.frontClearance??0)+1 && boxes(change).some(b=>covers(b,localView(body,frame,p).box,5)));
     const expected=signedCount??change.count;
     if(found.length!==expected)fail('Не удалось привязать к выбранному отсеку все глухие панели.');
-  }
-  if(phase==='after')for(const shoe of targets.shoe){
-    if(!scene.panels.some(p=>p.moduleId===body.id && p.role==='shelf' && selected.has(p.id) && /обув/iu.test(p.name) &&
-      covers(shoe.bbox,localView(body,frame,p).box,5)))fail('В открытой обувной секции отсутствует промежуточная полка.');
   }
   return {selected, wholeMotions, pullMotions, pullFaces, continuous};
 }
@@ -184,7 +208,7 @@ export function mergeCaseworkEdit({beforeSpec,candidateSpec,beforeLayout,afterLa
   const block=beforeLayout.blocks[0], body=beforeSpec.modules.find(m=>m.id===block.id);
   const newBody=candidateSpec.modules.find(m=>m.id===body?.id), newBlock=afterLayout.blocks.find(b=>b.id===block.id);
   if(!body||!newBody||!newBlock)return fail('Не удалось связать выбранный отсек с исходным корпусом.');
-  const old=selectScope(scene,body,block.bbox,targets,'before'), next=selectScope(proposed,newBody,newBlock.bbox,targets,'after');
+  const old=selectScope(scene,body,block.bbox,targets,beforeLayout,'before'), next=selectScope(proposed,newBody,newBlock.bbox,targets,afterLayout,'after');
   for(const leaves of old.continuous.values()){
     const ids=new Set(leaves.flatMap(leaf=>[leaf.id,leaf.groupId]));
     if(leaves.some(leaf=>{
