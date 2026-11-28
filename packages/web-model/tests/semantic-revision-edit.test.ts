@@ -1,8 +1,10 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CompoundPhotoPlan } from '../src/compound-design.js';
 import { compileCompoundAssembly, compoundAssemblySchema } from '../src/compound-geometry.js';
 import type { ModelCall, ProviderMessage } from '../src/go.js';
+import { DEFAULT_WEB_MODEL, goModelLimits } from '../src/model-catalog.js';
 import type { WebTurnInput } from '../src/planner.js';
+import { withProviderReceipts, type ProviderCallReceipt } from '../src/provider-receipt.js';
 import { compileScene } from '../src/scene.js';
 import { webSpecSchema } from '../src/spec.js';
 import { withTurnCheckpoints } from '../src/validated-step-cache.js';
@@ -20,13 +22,14 @@ const input = (text: string): WebTurnInput => ({text,current:revision(),images:[
 const part = (id: string) => ({kind:'part',id:id+'/panel'});
 const image = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAusB9Wl2n5sAAAAASUVORK5CYII=';
 
-function decide(decision: unknown) {
-  callModel.mockResolvedValue({role:'assistant',tool_calls:[{id:'revision',type:'function',function:{
-    name:'furniture_plan_revision',arguments:JSON.stringify({decision}),
-  }}]});
+function decide(decision: unknown, format:'json'|'tool' = 'json') {
+  const json = JSON.stringify({decision});
+  callModel.mockResolvedValue(format === 'json' ? {role:'assistant',content:json} :
+    {role:'assistant',tool_calls:[{id:'revision',type:'function',function:{name:'furniture_plan_revision',arguments:json}}]});
 }
 
-beforeEach(() => callModel.mockReset());
+beforeEach(() => { callModel.mockReset(); });
+afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe('Смысловая транзакция правки сохранённой редакции', () => {
   it.each([
@@ -53,10 +56,49 @@ describe('Смысловая транзакция правки сохранён�
     expect(result.text).toContain('2. Белая вставка — цвет #323636.');
     expect(callModel).toHaveBeenCalledTimes(1);
     const sent = callModel.mock.calls[0][0];
-    expect(sent.forceTool).toBe('furniture_plan_revision');
-    expect(sent.tools).toHaveLength(1);
+    expect(sent.forceTool).toBeUndefined();
+    expect(sent.tools).toEqual([]);
+    expect(sent.jsonObject).toBe(true);
+    expect(sent.outputValidator?.operation).toBe('furniture_plan_revision');
     expect(sent.retryConnection).toBe(false);
     expect(JSON.stringify(sent.messages)).toContain(text);
+  });
+
+  it('принимает один JSON из потока прямого GLM и сохраняет квитанцию проверенной команды', async () => {
+    const real = await vi.importActual<typeof import('../src/go.js')>('../src/go.js');
+    callModel.mockImplementation(real.callModel);
+    vi.stubEnv('OPENCODE_GO_API_KEY','semantic-revision-test');
+    const answer = {decision:{kind:'answer',text:'В сохранённой модели три панели.'}};
+    const payloads: unknown[] = [];
+    vi.stubGlobal('fetch',vi.fn(async (_url:unknown,init:RequestInit) => {
+      payloads.push(JSON.parse(String(init.body)));
+      const stream = (delta:object,finish_reason:string|null=null) => 'data: '+JSON.stringify({choices:[{index:0,delta,finish_reason}]})+'\n\n';
+      return new Response(stream({role:'assistant',reasoning_content:'Смотрю состав сцены.'})+
+        stream({content:'{"decision":'})+stream({content:JSON.stringify(answer.decision)+'}'})+stream({},'stop')+'data: [DONE]\n\n',
+      {headers:{'content-type':'text/event-stream'}});
+    }));
+    const receipts:ProviderCallReceipt[] = [];
+    const result = await withProviderReceipts(receipt => { receipts.push(receipt); },() =>
+      planSemanticRevision({...input('Сколько здесь панелей?'),modelId:DEFAULT_WEB_MODEL}));
+    expect(result).toEqual({kind:'answer',text:answer.decision.text});
+    expect(payloads).toEqual([expect.objectContaining({tools:[],tool_choice:'auto',response_format:{type:'json_object'},
+      reasoning_effort:'max',max_tokens:goModelLimits().output,stream:true})]);
+    expect(receipts.filter(receipt => receipt.status === 'completed')).toEqual([expect.objectContaining({
+      validation:'command-validated',operation:'furniture_plan_revision',reasoningEffort:'max',
+    })]);
+  });
+
+  it('оставляет для другой модели единственный структурированный инструмент', async () => {
+    const text = 'Три панели.';
+    decide({kind:'answer',text},'tool');
+    expect(await planSemanticRevision({...input('Сколько здесь панелей?'),modelId:'opencode/deepseek-v4-flash-free'}))
+      .toEqual({kind:'answer',text});
+    expect(callModel).toHaveBeenCalledTimes(1);
+    const sent = callModel.mock.calls[0][0];
+    expect(sent.forceTool).toBe('furniture_plan_revision');
+    expect(sent.tools).toHaveLength(1);
+    expect(sent.jsonObject).toBeUndefined();
+    expect(sent.outputValidator).toBeUndefined();
   });
 
   it('даёт эталону и текущему скриншоту разные подписи, сохраняя вопрос по конкретной грани', async () => {

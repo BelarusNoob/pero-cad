@@ -5,8 +5,11 @@ import { verifyCompoundAssemblyGeometry } from './compound-geometry.js';
 import { applyCompoundRevision, compoundRevisionOperationSchema } from './compound-revision-edit.js';
 import { describeEdits, editExisting, editObjectsSchema, editObjectsToolSchema, geometryTarget } from './edit-plan.js';
 import { scopeObjectEdits } from './edit-scope.js';
+import type { ProviderMessage } from './go.js';
+import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { createStepContext, furnitureTool, readStep } from './model-steps.js';
 import type { WebTurnInput, WebTurnResult } from './planner.js';
+import { parseProviderJson } from './provider-json.js';
 import { compileScene } from './scene.js';
 import { checkRevisionReferenceOrientation, semanticRevisionContent } from './semantic-revision-context.js';
 import { modelError, webSpecSchema, type Scene, type WebSpec } from './spec.js';
@@ -76,7 +79,22 @@ const system = [
   'План patch охватывает все однозначные замечания как одну операцию сохранения. Выбирай самые узкие группы или детали. Существующие элементы, материалы, размеры, обработку, крепления и механизмы распространяй только в пределах прямой просьбы и необходимых связанных узлов. Предыдущие изменения в recordedEdits действуют и могут быть изменены по индексу.',
   'Если без конкретного размера, грани, цели или вида допустимы разные результаты, верни один предметный вопрос clarify. Назови деталь и различие, которое нужно прояснить. Не спрашивай то, что уже можно установить по геометрии, переписке или изображениям. Если нужно объяснить состояние модели или действие уже выполнено, верни answer.',
   'Выбирай new-product только при прямой просьбе пользователя создать целиком другое изделие или начать полное проектирование заново. В quote дословно приведи разрешение из последнего сообщения. Указание исправить, сверить с фото, заменить узел или сделать отдельную деталь заново является правкой текущей редакции. Ни одно решение не публикует геометрию напрямую.',
-  'Верни один краткий структурированный вызов. Итог выполненной правки сформирует CAD по реально изменившимся деталям.',
+  'Итог выполненной правки сформирует CAD по реально изменившимся деталям.',
+].join('\n');
+
+const jsonContract = [
+  'Верни ровно один JSON-объект {"decision":{...}} без пояснений и Markdown. Бери одно значение kind. Имена ключей и строки заключай в двойные кавычки. Знак ? ниже означает необязательное поле и в JSON не пишется.',
+  'Варианты decision: {"kind":"answer","text":"…"}; {"kind":"clarify","missing":"target|dimension|datum|joint|source|conflict","text":"…"}; {"kind":"new-product","quote":"…"}; {"kind":"patch","compoundEdits"?:[],"orientationChecks"?:[],"objectEdits"?:{...}}. В patch нужен хотя бы один непустой раздел. В missing подставь одно значение.',
+  'compoundEdits: до 12 записей {request,operation}. operation для поворота — {action:"rotateCasework",nodeId,angleDegrees}, угол кратен 90° и отличен от нуля, -270..270.',
+  'operation для стыков — {action:"fitMemberToFaces",nodeId,scope?,constraints,replaceContacts?}. scope:"continuousMember" для целого ребра или опоры по их роли, когда допустима пригонка другого звена той же связанной конструкции; "selectedNode" для прямо указанной отдельной детали.',
+  'constraints: 1..6 записей {kind:"contact"|"align",axis:"x"|"y"|"z",side:"min"|"max",targetId,targetSide:"min"|"max"}. В contact также допустимы targetSide:"nearest" и whenMissingFixedWall:"integrateStile" по указанному разрешению. replaceContacts: до 6 записей {nodeId,axis}.',
+  'orientationChecks: до 12 записей {request,nodeId,image,leftToRightBayIds}. image — номер утверждённого исходника в показанном наборе. leftToRightBayIds — от двух разных id секций в порядке слева направо на нём.',
+  'objectEdits: {requests:[{number,targets:[{kind,id}],actions:[...],parameters?}],operations:[{request,action,target:{kind,id},params:{...}}]}. Номера 1..999; до 64 операций. kind адреса — part, group, module, panel, solid или assembly. parameters содержит разрешённые имена полей для setParameters.',
+  'params: setParameters и addSource — поля исходного узла; removeSource — {}. changeFeature — {index,recordedAction,parameters}; removeFeature — {index,recordedAction}.',
+  'params преобразований: translate {delta:[x,y,z]}; moveTo {point:[x,y,z],anchor?}; align {axis,anchor,to:{coordinate}|{target:{kind,id},anchor,offset?}}; rotate {axis:[x,y,z],angleDeg,pivot:[x,y,z]}; relocateMount {host,holeIndices,deltaUV:[u,v],fasteners?}. anchor — min, center или max. host — id панели; fasteners — массив адресов.',
+  'params отделки: setMaterial {materialId}; setAppearance {color?,texture?:{image,rotationDeg?,scaleMm?}}. color — #RRGGBB. setEdge {selector:{kind:"segment",segmentIndex,contourIndex?}|{kind:"side",side:"bottom"|"right"|"top"|"left"},edge:null|{materialId,thickness,width?}}.',
+  'params панели: resizePanel {size:{u?,v?,thickness?},anchor?}; treatCorners {corners,treatment:"round"|"chamfer",size}; corners — массив bottom-left, bottom-right, top-left, top-right. replaceContours {contours}, где каждый контур — массив сегментов.',
+  'Сегмент: {type:"line",start,end}, {type:"arc",start,end,center,clockwise}, либо {type:"circle",center,radius}; точки — [u,v]. addHole {hole}; replaceHoles {holes}; отверстие {center:[u,v],diameter,depth,face:"min"|"max",name?}. addMilling {operation}; replaceMilling {operations}; фрезеровка {id,name,face,path,profile,boundary?}, path — сегменты, profile — точки, boundary — edge-open.',
 ].join('\n');
 
 function clarify(text: string): WebTurnResult {
@@ -91,6 +109,13 @@ function validatePatch(plan: RevisionPatch) {
   const requestNumbers = new Set(requests.map(request => request.number));
   if (requestNumbers.size !== requests.length || operations.some(operation => operation.request === undefined || !requestNumbers.has(operation.request)))
     throw modelError('MODEL_INVALID','В плане правки не удалось связать операции с отдельными замечаниями пользователя.');
+}
+
+function readJsonDecision(message: ProviderMessage) {
+  if (message.tool_calls?.length) throw modelError('MODEL_INVALID','Для решения в JSON не требуются вызовы инструментов.');
+  const result = semanticRevisionDecisionSchema.parse(parseProviderJson(message.content));
+  if (result.decision.kind === 'patch') validatePatch(result.decision);
+  return result;
 }
 
 function invalidModel(error: unknown) {
@@ -252,6 +277,7 @@ export async function planSemanticRevision(input: WebTurnInput): Promise<Semanti
   }
   const restored = saved && !rejected ? saved : undefined;
   const name = revisionTool.function.name;
+  const direct = (input.modelId ?? DEFAULT_WEB_MODEL) === DEFAULT_WEB_MODEL;
   async function decide(prior?:SavedPlan) {
     input.onActivity?.({stage:'planning',title:'Сопоставляю просьбу с деталями сохранённой редакции'});
     const content = await semanticRevisionContent(input,current!,original);
@@ -260,14 +286,16 @@ export async function planSemanticRevision(input: WebTurnInput): Promise<Semanti
       'Данные предыдущей проверки\n' + JSON.stringify({patch:prior.decision,rejection:prior.rejection})});
     let message;
     try {
-      message = await ctx.call({session,deadline:ctx.deadline,retryConnection:false,forceTool:name,tools:[revisionTool],
-        messages:[{role:'system',content:system},{role:'user',content}]},'planning','split');
+      message = await ctx.call({session,deadline:ctx.deadline,retryConnection:false,
+        ...(direct ? {tools:[],jsonObject:true,outputValidator:{operation:name,validate:reply => Boolean(readJsonDecision(reply))}} :
+          {tools:[revisionTool],forceTool:name}),
+        messages:[{role:'system',content:system+'\n'+(direct ? jsonContract : 'Верни один вызов '+name+'.')},{role:'user',content}]},'planning','split');
     } catch (error) {
       if (invalidModel(error)) throw revisionError(input,original,{kind:'plan'},undefined,error);
       throw error;
     }
     try {
-      return readStep(message,name,semanticRevisionDecisionSchema);
+      return direct ? readJsonDecision(message) : readStep(message,name,semanticRevisionDecisionSchema);
     } catch (error) {
       throw revisionError(input,original,{kind:'plan',field:declaredSchemaPath(error,semanticRevisionDecisionSchema)},undefined,error);
     }
