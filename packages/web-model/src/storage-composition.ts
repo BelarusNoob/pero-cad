@@ -126,6 +126,8 @@ const block = z.object({
   frontSetback: z.number().finite().min(0).max(150).optional()
     .describe('Расстояние от лицевой плоскости закрытых фасадов до переднего края корпуса, включая монтажный зазор.'),
   drawerFrontFit: z.literal('inset').optional().describe('Вкладные фасады единственного банка ящиков. Передние торцы деталей корпуса остаются видимыми.'),
+  frontStile: z.object({ bayId: id, side: z.enum(['left', 'right']), width: mm }).strict().optional()
+    .describe('Неподвижная опорная стойка на внешней плоскости одиночной распашной двери. Добавляется только по явно заданному конструктивному стыку со смежной перегородкой.'),
   bays: z.array(bay).min(1).max(storageConstructionLimits.extraPanels+1),
   topTier: topTierZone.optional().describe('Общая антресоль на всю ширину. Её наружная высота считается от нижней поверхности пола антресоли до верха корпуса и входит в block.height.'),
   openNiche: z.object({
@@ -182,6 +184,36 @@ function key(...parts: string[]) {
 }
 export function storageWallShelfId(wallId:string,shelfId:string) {
   return key(wallId,'wall-shelf',shelfId);
+}
+export function storageFrontStileId(blockId: string, bayId: string) {
+  return key(blockId, 'front-stile', bayId) + '/panel';
+}
+
+export function storageFrontStileSeats(blockId: string,
+  input: Pick<Block, 'bays' | 'drawerFrontFit' | 'frontCorners' | 'openNiche' | 'topTier'>) {
+  if (input.drawerFrontFit || input.frontCorners || input.openNiche || input.topTier) return [];
+  let left = 0;
+  return input.bays.flatMap((bay, index) => {
+    const start = left, end = left + bay.width;
+    left = end;
+    const cover = bay.front && bay.front.kind !== 'open' ? bay.front : undefined;
+    const section = bay.zones.length === 1 ? bay.zones[0] : undefined;
+    const front = cover ?? section?.front;
+    const sectionId = cover ? 'cover' : section?.id;
+    if (!sectionId || front?.kind !== 'doors' || (front.count ?? 1) !== 1 ||
+        cover && bay.zones.some(zone => zone.front && zone.front.kind !== 'open')) return [];
+    const doorMotionId = key(key(blockId, 'bay', bay.id, sectionId), 'doors', '1');
+    const common = { bayId: bay.id, start, end, doorMotionId, front };
+    const sides = [
+      { side: 'left' as const, neighbor: input.bays[index - 1], dividerBayId: input.bays[index - 1]?.id },
+      { side: 'right' as const, neighbor: input.bays[index + 1], dividerBayId: bay.id },
+    ];
+    return sides.flatMap(({ side, neighbor, dividerBayId }) => {
+      if (!neighbor || !dividerBayId || neighbor.front && neighbor.front.kind !== 'open' ||
+          neighbor.zones.some(zone => zone.front && zone.front.kind !== 'open')) return [];
+      return [{ ...common, side, dividerPartId: key(blockId, 'bay-divider', dividerBayId) + '/panel' }];
+    });
+  });
 }
 function unique(items: readonly { id: string; name: string }[], parent: string) {
   const seen = new Set<string>();
@@ -687,6 +719,22 @@ function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defau
   parts.groups.push({ id: groupId, name: (name + ' · Отделения').slice(0, 140), moduleId: id });
   const addPartition = (id: string, label: string, from: Vec3, size: Vec3, normal: 0 | 1) =>
     panel(parts, input, groupId, { id, name: label, role: 'partition', materialId: material, edge, from, size, normal });
+  const stile = input.frontStile;
+  if (stile) {
+    const seat = storageFrontStileSeats(id, input).find(seat => seat.bayId === stile.bayId && seat.side === stile.side);
+    if (!seat || seat.end - seat.start - stile.width < 2 * FACE_GAP + storageConstructionLimits.width)
+      fail(name, 'для опорной стойки нужны соседний открытый отсек, общая перегородка и место для одной распашной двери.');
+    const finish = leafLayers(seat.front, frontMaterial)[0];
+    // One plate must reach the divider from the same front datum as the leaf.
+    if (Math.abs(frontSpace - finish.depth) > EPS)
+      fail(name, 'плита опорной стойки должна доходить от наружной плоскости фасада до переднего торца перегородки.');
+    panel(parts, input, groupId, {
+      id: key(id, 'front-stile', stile.bayId), name: 'Неподвижная опорная стойка', role: 'partition',
+      materialId: finish.materialId, edge, normal: 2,
+      from: [stile.side === 'left' ? seat.start : seat.end - stile.width, plinth, 0],
+      size: [stile.width, height - plinth, frontSpace],
+    });
+  }
   const clearDepth = innerBack - frontSpace;
   let left = 0;
   for (const [i, b] of bays.entries()) {
@@ -695,6 +743,9 @@ function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defau
     if (Math.abs(b.zones.reduce((sum, section) => sum + section.height, 0) - (topStart - plinth)) > EPS)
       fail(b.name, 'высоты зон не совпадают с высотой блока за вычетом цоколя и антресоли.');
     const start = left + (i === 0 ? leftWall : half), end = right - (i === bays.length - 1 ? rightWall : half);
+    const narrow = stile?.bayId === b.id ? stile : undefined;
+    const facadeLeft = narrow?.side === 'left' ? left + narrow.width : left;
+    const facadeRight = narrow?.side === 'right' ? right - narrow.width : right;
     let bottom = plinth, insideBottom=plinth+thickness, facadeBottom=plinth;
     const covered=b.front && b.front.kind!=='open' ? b.front : undefined;
     const insideMotions: NonNullable<WebSpec['motions']> = [];
@@ -722,7 +773,7 @@ function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defau
         facadeTop>topStart+EPS&&!adjoining || facadeBottom<plinth-EPS))
         fail(section.name,'наружный стык не оставляет места для соседних фасадов и технологических зазоров.');
       composeZone(parts,nestedCabinet,groupId,partId,covered && !nested ? {...section,front:undefined} : section,
-        bounds,inside,{...bounds,bottom:facadeBottom,top:facadeTop});
+        bounds,inside,{ left:facadeLeft,right:facadeRight,bottom:facadeBottom,top:facadeTop });
       if(movedSeam)for(const motion of parts.motions.slice(beforeMotion))seamMotions.add(motion.id);
       if (nested) insideMotions.push(...parts.motions.slice(beforeMotion));
       if (section.upperDivider) panel(parts,input,groupId,{
@@ -741,7 +792,7 @@ function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defau
       const n=parts.motions.length;
       const bounds={left,right,bottom:plinth,top:topStart};
       composeFacades(parts,cabinet,{id:b.id,name:b.name,height:topStart-plinth,shelves:0,front:covered},
-        key(id,'bay',b.id,'cover'),{...bounds,top:frontSeam},{...bounds,left:start,right:end});
+        key(id,'bay',b.id,'cover'),{...bounds,left:facadeLeft,right:facadeRight,top:frontSeam},{...bounds,left:start,right:end});
       const doorIds=parts.motions.slice(n).map(m=>m.id);
       for (const motion of insideMotions) motion.requiresOpen=doorIds;
     }

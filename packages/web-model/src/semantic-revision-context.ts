@@ -1,10 +1,13 @@
+import { rotateY, yawMatrix } from '@bazis/geometry';
 import sharp from 'sharp';
 import type { CompoundPhotoPlan } from './compound-design.js';
+import { lowerCompoundAssembly } from './compound-geometry.js';
 import type { WebTurnInput } from './planner.js';
 import { referencesFitInline } from './reference-budget.js';
 import { imageContent } from './reference-context.js';
+import { compileScene } from './scene.js';
 import { assemblySchema, finishOptions, freeGroupSchema, freePanelSchema, freeSolidSchema, materialOptions,
-  modelError, moduleSchema, type Frame, type Scene, type WebSpec } from './spec.js';
+  modelError, moduleSchema, type Frame, type Scene, type Vec3, type WebSpec } from './spec.js';
 import { listTextureAssets } from './texture-library.js';
 import { solveProjectionLeastSquares } from './verify-photo-projection.js';
 
@@ -27,17 +30,76 @@ const spatialFrame = (frame: Frame | undefined) => frame && [mm(frame.origin), f
 function projectCompoundFronts(plan: CompoundPhotoPlan, scene: Scene, image: number) {
   const {camera,imageSize} = plan.evidence;
   if (!camera || !imageSize) return;
-  const owners = new Set(plan.input.nodes.filter(node => node.kind === 'casework').map(node => node.id));
+  const blocks = plan.input.nodes.filter(node => node.kind === 'casework');
+  const owners = new Set(blocks.map(node => node.id));
   const fronts = scene.panels.filter(part => owners.has(part.moduleId) &&
     ['front','drawer-front','fixed-fascia'].includes(part.role));
-  const centers = fronts.flatMap(part => {
-    const center = part.min.map((value, axis) => (value + part.max[axis]) / 2);
+  function pixel(center: readonly number[]) {
     const [u,v,w] = camera.map(row => row[3] + center.reduce((sum,value,axis) => sum + value * row[axis],0));
-    return w > 1e-7 && [u,v,w].every(Number.isFinite) ? [[part.id,Math.round(u/w),Math.round(v/w)]] : [];
+    return w > 1e-7 && [u,v,w].every(Number.isFinite) ? [Math.round(u/w),Math.round(v/w)] : undefined;
+  }
+  const centers = fronts.flatMap(part => {
+    const xy = pixel(part.min.map((value, axis) => (value + part.max[axis]) / 2));
+    return xy ? [[part.id,...xy]] : [];
   });
-  const cameraPosition = solveProjectionLeastSquares(camera.map(row => row.slice(0,3)),camera.map(row => -row[3]));
-  return { image, imageSize, ...(cameraPosition?.every(Number.isFinite) && {cameraPosition:mm(cameraPosition)}),
-    centers:boundedRows(centers,5000,value => value) };
+  const calibration = solveProjectionLeastSquares(camera.map(row => row.slice(0,3)),camera.map(row => -row[3]));
+  const cameraPosition = calibration?.every(Number.isFinite) ? calibration : undefined;
+  const layout = blocks.map(node => {
+    const {x = 0,y,z,yaw,bays} = node.block;
+    const rotation = yawMatrix(yaw);
+    const front = rotateY([0,0,-1],rotation);
+    const origin: Vec3 = [x,y,z];
+    let from = 0;
+    const sections = bays.flatMap(bay => {
+      const [u,v,w] = rotateY([from + bay.width / 2,node.block.height / 2,0],rotation);
+      from += bay.width;
+      const xy = pixel([x+u,y+v,z+w]);
+      const kinds = bay.front && bay.front.kind !== 'open' ? [bay.front.kind] :
+        bay.zones.map(zone => zone.front?.kind ?? 'open');
+      return xy ? [{id:bay.id,name:bay.name,kinds,pixel:xy}] : [];
+    }).sort((a,b) => a.pixel[0]-b.pixel[0]);
+    const visibleSide = cameraPosition && front.reduce((sum,value,axis) => sum + value * (cameraPosition[axis]-origin[axis]),0);
+    const observed = plan.evidence.regions.find(region => region.nodeId === node.id)?.facadeKinds;
+    return { id:node.id, frontNormal:front, ...(visibleSide !== undefined && {frontFacingCamera:visibleSide > 0}),
+      sections, ...(observed && {observedFacadeKinds:observed}) };
+  });
+  return { image, imageSize, ...(cameraPosition && {cameraPosition:mm(cameraPosition)}),
+    centers:boundedRows(centers,5000,value => value), layout };
+}
+
+function approvedCompoundImage(input: WebTurnInput, plan: CompoundPhotoPlan) {
+  if (!input.revisionSources) return;
+  const index = input.images.findIndex(image => image.source === 'project' && image.originalReference !== false &&
+    image.contentHash === plan.sourceHash);
+  return index < 0 ? undefined : index + 1;
+}
+
+const observedKind = { doors:'door',drawers:'drawer',mirror:'mirror',flap:'flap',fixed:'fixed',open:'open' } as const;
+
+/** Verify order and facing of the observed sections using the camera calibrated to the approved photo. */
+export function checkRevisionReferenceOrientation(input: WebTurnInput, plan: CompoundPhotoPlan, scene: Scene,
+  nodeId: string, image: number, leftToRightBayIds: readonly string[]) {
+  if (image !== approvedCompoundImage(input,plan) || leftToRightBayIds.length < 2 ||
+      new Set(leftToRightBayIds).size !== leftToRightBayIds.length) return;
+  const projection = projectCompoundFronts(plan,scene,image);
+  const current = projection?.layout.find(block => block.id === nodeId);
+  if (!projection || !current?.frontFacingCamera || !current.observedFacadeKinds?.length) return;
+  const observed = new Set(current.observedFacadeKinds);
+  const ordered = current.sections.filter(section => leftToRightBayIds.includes(section.id));
+  const {width,height} = projection.imageSize;
+  if (ordered.length !== leftToRightBayIds.length || ordered.some(({id,kinds,pixel:[u,v]},index) =>
+    id !== leftToRightBayIds[index] || u < 0 || u >= width || v < 0 || v >= height ||
+    index > 0 && u <= ordered[index - 1].pixel[0] || !kinds.some(kind => observed.has(observedKind[kind])))) return;
+  const evidenceRoles = new Set(['front','drawer-front','fixed-fascia','side-l','side-r','back']);
+  const belongs = (part:Scene['panels'][number]) => part.moduleId === nodeId && evidenceRoles.has(part.role);
+  const template = compileScene(lowerCompoundAssembly(plan.input)).panels.filter(belongs);
+  const actual = new Map(scene.panels.filter(belongs).map(part => [part.id,part]));
+  if (!template.length || template.length !== actual.size || template.some(part => {
+    const built = actual.get(part.id);
+    return !built || built.role !== part.role || part.min.some((value,i) =>
+      Math.abs(value-built.min[i]) > .1 || Math.abs(part.max[i]-built.max[i]) > .1);
+  })) return;
+  return 'Сверил расположение секций по исходному фото. Слева направо — ' + ordered.map(section => section.name).join(', ') + '.';
 }
 
 function compoundIndex(plan: CompoundPhotoPlan, scene: Scene, originalImage: number | undefined) {
@@ -136,14 +198,12 @@ const indexColumns = [
   'materials = [id,имя,тип,толщина,цвет,основной материал,текстура]. textures = [id,имя].',
   'sources.module = [id,ширина,высота,глубина,x,y,z,yaw,полок,створок,ящиков,материал корпуса,материал фасадов,ручка]. sources содержит точные id исходных узлов; part всегда адресуется по индексу готовой геометрии.',
   'recordedEdits = [индекс,действие,адрес,параметры]. omitted означает, что в данном разделе есть дополнительные элементы.',
-  'compound.frontProjection показывает положение камеры исходника в мм и проекции центров текущих фасадов [id,u,v] в пикселях исходника. Эти точки показывают порядок фасадов в кадре и сами по себе не подтверждают их видимость.',
+  'compound.frontProjection показывает положение камеры и проекции фасадов [id,u,v] в пикселях исходника. layout.sections перечисляет текущие отсеки слева направо в этой камере. frontFacingCamera указывает, обращены ли фасады к камере; детали могут быть перекрыты. observedFacadeKinds перечисляет распознанные типы фасадов и проёмов исходника, без гарантии порядка. Сравни расположение с самим фото, прежде чем физически менять ориентацию.',
 ].join('\n');
 
 export async function semanticRevisionContent(input: WebTurnInput, spec: WebSpec, scene: Scene) {
   const history = input.history.slice(-12).map(message => [message.role,message.text.slice(0,1800)]);
-  const sourceHash = input.revisionCompound?.sourceHash;
-  const originalImage = sourceHash && input.revisionSources ? input.images.findIndex(image =>
-    image.source === 'project' && image.contentHash === sourceHash) + 1 : undefined;
+  const originalImage = input.revisionCompound && approvedCompoundImage(input,input.revisionCompound);
   return [
     {type:'text',text:'Последнее сообщение пользователя\n' + input.text},
     {type:'text',text:'История для разрешения ссылок и ответов на уточнения\n' + JSON.stringify(history)},

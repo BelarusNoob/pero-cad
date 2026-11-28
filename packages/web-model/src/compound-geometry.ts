@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { verifyCaseworkStile } from './compound-casework-stile.js';
 import { coordinate, id, size, title } from './geometry-schema.js';
 import { makeGlb } from './glb.js';
 import { compileScene } from './scene.js';
@@ -85,11 +86,18 @@ export function lowerCompoundAssembly(input: unknown): WebSpec {
 
 /** Prove authored relationships against the surfaces in an actual serialized viewer artifact. */
 export function verifyCompoundAssemblyGeometry(input: unknown, scene: Scene, glb = makeGlb(scene)) {
-  return readCompoundGeometry(validateAssembly(input), scene, glb);
+  return verifyGeometry(validateAssembly(input), scene, glb);
+}
+
+function verifyGeometry(assembly: CompoundAssembly, scene: Scene, glb: Buffer) {
+  const result = readCompoundGeometry(assembly, scene, glb);
+  for (const node of assembly.nodes) if (node.kind === 'casework' && node.block.frontStile)
+    verifyCaseworkStile(node, scene, glb);
+  return result;
 }
 
 export function compileCompoundAssembly(input: unknown) {
   const assembly = validateAssembly(input);
   const spec = lower(assembly), scene = compileScene(spec);
-  return { spec, scene, ...readCompoundGeometry(assembly, scene, makeGlb(scene)) };
+  return { spec, scene, ...verifyGeometry(assembly, scene, makeGlb(scene)) };
 }

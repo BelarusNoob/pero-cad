@@ -163,6 +163,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
             const input: WebTurnInput = {
               text: textForPlanner, current, images, history, sessionId,
               previousScene: base?.scene, revisionId: base?.id, pendingEdit: pending, previousCompoundReading,
+              ...(base && !decision && { revisionRetryGeneration: request.retryGeneration ?? 0 }),
               ...(savedSource && { revisionSources: true }),
               ...(original?.compound && {revisionCompound:original.compound.plan}),
               ...(construction && {caseworkSource:construction.input}),

@@ -68,7 +68,7 @@ export function verifyDeskUnderframe(scene: Scene, glb: Buffer, proof: DeskUnder
   const cabinet = stock.filter(part => part.moduleId === proof.caseworkId);
   if (proof.ribWallPartIds) {
     const walls = cabinet.filter(part => proof.ribWallPartIds!.includes(part.id) &&
-      ['side-l', 'side-r', 'back'].includes(part.role ?? ''));
+      ['side-l', 'side-r', 'back', 'partition'].includes(part.role ?? ''));
     require(walls.length === proof.ribWallPartIds.length && walls.length > 0,
       'В файле отсутствует наружная стенка тумбы для стыка с ребром.');
     require(!extension || extension.min[1] <= rib.min[1] + tolerance && extension.max[1] >= rib.max[1] - tolerance &&

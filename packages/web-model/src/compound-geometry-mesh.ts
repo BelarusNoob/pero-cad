@@ -21,6 +21,10 @@ type NodeGeometry = {
 type Relation = CompoundAssembly['relations'][number];
 type ContactFace = { partId: string; triangle: [Vec2, Vec2, Vec2] };
 type RelationProof = Relation & { gapMm: number; areaMm2?: number; partIds?: string[]; patchCount?: number };
+type ContactFailure = { reason: 'gap' } | { reason: 'area'; areaMm2: number };
+export type CompoundContactDiagnostic = {
+  kind: 'contact'; lowerId: string; upperId: string; axis: 'x' | 'y' | 'z'; gapMm: number; minAreaMm2: number;
+} & ContactFailure;
 
 function fail(message: string): never {
   throw modelError('MODEL_INVALID', message);
@@ -149,11 +153,15 @@ function compareRelation(relation: Relation, nodes: ReadonlyMap<string, NodeGeom
   const from = Math.max(...lowerParts.map(part => part.max[axis]));
   const to = Math.min(...upperParts.map(part => part.min[axis]));
   const gapMm = to - from;
+  const diagnostic = { kind: relation.kind, lowerId: relation.lowerId, upperId: relation.upperId,
+    axis: relation.axis, gapMm, minAreaMm2: relation.minAreaMm2 };
+  const contactError = (message: string, result: ContactFailure) =>
+    Object.assign(modelError('MODEL_INVALID', message), { compoundConstraint: { ...diagnostic, ...result } });
   if (Math.abs(gapMm) > tolerance)
-    fail(`Грани узлов «${relation.lowerId}» и «${relation.upperId}» расходятся по оси ${relation.axis.toUpperCase()}.`);
+    throw contactError(`Грани узлов «${relation.lowerId}» и «${relation.upperId}» расходятся по оси ${relation.axis.toUpperCase()}.`, { reason: 'gap' });
   const { areaMm2, partIds } = surfaceContact(lowerParts, upperParts, axis, from, to);
   if (areaMm2 < relation.minAreaMm2)
-    fail(`Узлы «${relation.lowerId}» и «${relation.upperId}» не соприкасаются на общей опорной поверхности.`);
+    throw contactError(`Узлы «${relation.lowerId}» и «${relation.upperId}» не соприкасаются на общей опорной поверхности.`, { reason: 'area', areaMm2 });
   return { ...relation, gapMm, areaMm2, partIds };
 }
 

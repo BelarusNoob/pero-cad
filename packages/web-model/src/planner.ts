@@ -109,6 +109,8 @@ export interface WebTurnInput {
   sessionId?: string;
   /** Reuse previously validated steps when an employee retries this same saved turn. */
   resume?: boolean;
+  /** Increases only when the user explicitly retries a saved revision edit. */
+  revisionRetryGeneration?: number;
   modelId?: string;
   onActivity?: ActivityReporter;
 }

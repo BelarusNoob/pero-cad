@@ -72,6 +72,22 @@ const operations: CompoundRevisionOperation[] = [
   ], replaceContacts: [{ nodeId: 'bearing', axis: 'x' }] },
 ];
 
+function upperBrace(plan: CompoundPhotoPlan) {
+  plan.input = compoundAssemblySchema.parse({ ...plan.input, nodes: [...plan.input.nodes, {
+    id: 'brace', name: 'Upper diagonal brace', kind: 'solid',
+    solid: { x: 400, y: 550, z: -270, rotation: [0, Math.sin(.37), 0, Math.cos(.37)],
+      materialId: 'metal-stainless',
+      geometry: { kind: 'extrusion', height: 12,
+        contours: [[line([0, 0], [18, 0]), line([18, 0], [42, 70]), line([42, 70], [24, 70]), line([24, 70], [0, 0])]],
+      },
+    },
+  }], relations: [...plan.input.relations,
+    { kind: 'contact', lowerId: 'rail', upperId: 'brace', axis: 'y' },
+    { kind: 'contact', lowerId: 'brace', upperId: 'core', axis: 'y' },
+  ] });
+  return plan;
+}
+
 describe('typed compound revision', () => {
   it('turns the cabinet and seats the same hollow profile on actual upper and side faces', () => {
     const plan = fixture(), stock = compileCompoundAssembly(plan.input);
@@ -108,7 +124,10 @@ describe('typed compound revision', () => {
 
   it('rejects a facade as an external wall even when the cabinet envelope is reachable', () => {
     const plan = fixture(), saved = compileCompoundAssembly(plan.input).spec;
-    expect(() => applyCompoundRevision(plan, [operations[1]], saved)).toThrow(/нет наружной стенки/u);
+    expect(() => applyCompoundRevision(plan, [operations[1]], saved)).toThrow(expect.objectContaining({
+      compoundConstraint: expect.objectContaining({ kind: 'fixed-wall', reason: 'missing', nodeId: 'extension',
+        targetId: 'return', movingFacadePartIds: [expect.stringMatching(/drawer.*face\/panel/u)] }),
+    }));
     expect(plan.input.nodes.find(node => node.id === 'return')).toMatchObject({ block: { yaw: 90 } });
   });
 
@@ -119,5 +138,100 @@ describe('typed compound revision', () => {
     core.panel.outline = 'custom';
     core.panel.contours = [rectangle(1760, 560), transformPath(rectangle(720, 70), ([u, v]) => [u + 770, v + 270])];
     expect(() => applyCompoundRevision(plan, operations)).toThrow(/не соприкасаются/u);
+  });
+
+  it('uses the verified continuation for two joints when fitting the main rail would consume the brace', () => {
+    const plan = upperBrace(fixture()), stock = compileCompoundAssembly(plan.input);
+    const roof: CompoundRevisionOperation = { action: 'fitMemberToFaces', nodeId: 'rail', scope: 'continuousMember',
+      constraints: [{ kind: 'contact', axis: 'y', side: 'max', targetId: 'core', targetSide: 'min' }] };
+    const end: CompoundRevisionOperation = { action: 'fitMemberToFaces', nodeId: 'extension', scope: 'continuousMember', constraints: [
+      { kind: 'contact', axis: 'x', side: 'max', targetId: 'return', targetSide: 'nearest' },
+    ], replaceContacts: [{ nodeId: 'bearing', axis: 'x' }] };
+    expect(() => applyCompoundRevision(plan, [operations[0], { ...roof, scope: 'selectedNode' }, end], stock.spec))
+      .toThrow(expect.objectContaining({ compoundConstraint: expect.objectContaining({
+        kind: 'contact', reason: 'gap', lowerId: 'rail', upperId: 'brace', axis: 'y', gapMm: expect.closeTo(-70, 2),
+      }) }));
+    const solved = applyCompoundRevision(plan, [operations[0], roof, end], stock.spec);
+    expect(solved.kind).toBe('propose');
+    if (solved.kind !== 'propose') throw new Error(solved.text);
+    const actual = compileScene(solved.spec);
+    const result = verifyCompoundAssemblyGeometry(solved.compoundPlan!.input, actual);
+    expect(result.nodes.rail.bounds).toEqual(stock.nodes.rail.bounds);
+    expect(result.nodes.brace.bounds).toEqual(stock.nodes.brace.bounds);
+    expect(result.nodes.extension.bounds.min[1]).toBeCloseTo(350);
+    expect(result.nodes.extension.bounds.max[1]).toBeCloseTo(620);
+    expect(result.relations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ lowerId: 'extension', upperId: 'return', upperPartIds: ['return/back'] }),
+      expect.objectContaining({ lowerId: 'extension', upperId: 'core', areaMm2: expect.any(Number) }),
+      expect.objectContaining({ lowerId: 'rail', upperId: 'brace', areaMm2: expect.any(Number) }),
+      expect.objectContaining({ lowerId: 'brace', upperId: 'core', areaMm2: expect.any(Number) }),
+    ]));
+    if (hasB3dExporter) verifyB3dParts(exportB3dBytesForTest(actual), actual);
+  });
+
+  it('reseats a sloped support while keeping its footprint and opposite end seat', () => {
+    const plan = upperBrace(fixture());
+    plan.input = compoundAssemblySchema.parse({ ...plan.input, nodes: [...plan.input.nodes, {
+      kind: 'panel', id: 'datum', name: 'Fixed reference panel', panel: {
+        plane: 'xz', y: 575, z: -120, uSize: 40, vSize: 40, thickness: 8, materialId: 'worktop-oak',
+      },
+    }] });
+    const stock = compileCompoundAssembly(plan.input);
+    const solved = applyCompoundRevision(plan, [{ action: 'fitMemberToFaces', nodeId: 'rail', scope: 'selectedNode',
+      constraints: [{ kind: 'align', axis: 'y', side: 'max', targetId: 'datum', targetSide: 'min' }] }], stock.spec);
+    expect(solved.kind).toBe('propose');
+    if (solved.kind !== 'propose') throw new Error(solved.text);
+    const after = verifyCompoundAssemblyGeometry(solved.compoundPlan!.input, compileScene(solved.spec));
+    expect(after.nodes.brace.bounds.min[1]).toBeCloseTo(575);
+    expect(after.nodes.brace.bounds.max).toEqual(stock.nodes.brace.bounds.max);
+    expect(after.nodes.brace.bounds.min[0]).toBe(stock.nodes.brace.bounds.min[0]);
+    expect(after.nodes.brace.bounds.min[2]).toBe(stock.nodes.brace.bounds.min[2]);
+    expect(after.relations).toEqual(expect.arrayContaining([
+      expect.objectContaining({ lowerId: 'rail', upperId: 'brace', areaMm2: expect.any(Number) }),
+      expect.objectContaining({ lowerId: 'brace', upperId: 'core', areaMm2: expect.any(Number) }),
+    ]));
+  });
+
+  it('leaves multiple proven placements for the same joint to the user', () => {
+    const plan = upperBrace(fixture());
+    plan.input = compoundAssemblySchema.parse({ ...plan.input,
+      nodes: [...plan.input.nodes, profile('other-extension', 100, 530, 100, 20)],
+      relations: [...plan.input.relations, { kind: 'contact', lowerId: 'other-extension', upperId: 'rail', axis: 'x' }],
+    });
+    expect(() => applyCompoundRevision(plan, [{ action: 'fitMemberToFaces', nodeId: 'rail', scope: 'continuousMember',
+      constraints: [{ kind: 'contact', axis: 'y', side: 'max', targetId: 'core', targetSide: 'min' }],
+    }])).toThrow(/несколько допустимых площадок/u);
+  });
+
+  it('integrates an authorized fixed wall at a divider with both moving facades preserved', () => {
+    const plan = upperBrace(fixture());
+    const returned = plan.input.nodes.find(node => node.id === 'return');
+    if (returned?.kind !== 'casework') throw new Error('Missing test cabinet');
+    plan.input = compoundAssemblySchema.parse({ ...plan.input, nodes: plan.input.nodes.map(node => node === returned ? {
+      ...returned, block: { ...returned.block, bays: [
+        { id: 'door', name: 'Door', width: 440, zones: [{ id: 'door', name: 'Door', height: 500, front: { kind: 'doors' } }] },
+        { id: 'open', name: 'Opening', width: 120, zones: [{ id: 'open', name: 'Opening', height: 500 }] },
+        { id: 'bank', name: 'Bank', width: 440, zones: [{ id: 'drawers', name: 'Drawers', height: 500,
+          front: { kind: 'drawers', count: 2, travel: 350 } }] },
+      ] },
+    } : node) });
+    const stock = compileCompoundAssembly(plan.input);
+    const solved = applyCompoundRevision(plan, [{ action: 'fitMemberToFaces', nodeId: 'rail', scope: 'continuousMember',
+      constraints: [
+        { kind: 'contact', axis: 'y', side: 'max', targetId: 'core', targetSide: 'min' },
+        { kind: 'contact', axis: 'x', side: 'max', targetId: 'return', targetSide: 'nearest', whenMissingFixedWall: 'integrateStile' },
+      ] }], stock.spec);
+    expect(solved.kind).toBe('propose');
+    if (solved.kind !== 'propose') throw new Error(solved.text);
+    const afterScene = compileScene(solved.spec);
+    const after = verifyCompoundAssemblyGeometry(solved.compoundPlan!.input, afterScene);
+    const stile = afterScene.panels.find(part => part.moduleId === 'return' && !stock.nodes.return.partIds.includes(part.id));
+    expect(stile?.role).toBe('partition');
+    expect(solved.spec.modules[0]).toMatchObject({ yaw: 90, width: 1000, depth: 430, height: 500 });
+    expect(after.nodes.return.motionIds).toEqual(stock.nodes.return.motionIds);
+    expect(afterScene.motionWarnings).toBeUndefined();
+    expect(after.relations).toContainEqual(expect.objectContaining({ lowerId: 'extension', upperId: 'return',
+      upperPartIds: [stile?.id], areaMm2: expect.any(Number) }));
+    if (hasB3dExporter) verifyB3dParts(exportB3dBytesForTest(afterScene), afterScene);
   });
 });
