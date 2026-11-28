@@ -107,6 +107,7 @@ export type PhotoDimensionOptions = { ocr?: readonly FastPerceptionOcr[]; imageS
   constructionNotes?: readonly SourceNote[];
   caseworkBrief?: PhotoCaseworkBrief;
   compound?: 'auto' | 'likely' | 'required' | 'none';
+  observeCabinetAndRuler?: boolean;
   reviewBase?: CabinetPerception; reviewAnchors?: boolean };
 
 const operation = 'furniture_perceive_photo_dimensions';
@@ -615,7 +616,11 @@ export function photoDimensionRequest(input: WebTurnInput, context: Pick<StepCon
     validatedReview(value, imageSizes, options.reviewBase, options.reviewAnchors) : validatedPhoto(value, imageSizes)));
   const focus = !options.reviewBase && !options.scaleCloseup && selectsLowerDrawerBank(input.text) &&
     'Заказчик выбрал предмет внизу ближе к наблюдателю. Сравни все видимые экземпляры на общем фото, затем проверь нижний передний. Контур корпуса, его фасады и опоры должны относиться к одному и тому же экземпляру.';
-  const compactCompoundOutput = [compoundPhotoGuide, options.compound === 'required'
+  const compactCompoundOutput = [compoundPhotoGuide, options.observeCabinetAndRuler
+    ? 'Распознай корпус и соседнюю столешницу для масштаба: kind="compound". В nodes обязательны casework с фасадами и worktop с четырьмя углами видимой верхней грани. ' +
+      'В anchor привяжи указанный размер к видимому ребру столешницы. В relations покажи пол под корпусом и видимый стык со столешницей. ' +
+      'Ограничение «только тумба» относится к будущему построению. Столешница нужна только для расчёта масштаба в этом ответе. Остальные детали стола читать не нужно.'
+    : options.compound === 'required'
     ? 'Разбери полную композицию по этому формату. Если основные детали неразличимы, верни {kind:"other",subject}.'
     : 'Для одного отдельного корпуса верни {kind:"cabinet",subject,coordinateSpace:"normalized-1000",overview:{image,quad,framing,pose},cabinet:{faces:[{kind,bbox}]}}. Для прочих видов верни {kind:"other",subject}.'].join('\n');
   return { ...context, retryConnection: false, ...(compact && !focusedCompound && {visualRead:'measured' as const}),

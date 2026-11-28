@@ -36,6 +36,16 @@ const request = (text = 'Сделай шкаф по фото. Высота шк�
   ({ text, images: [photo], current: null, history: [] });
 
 describe('Первичное распознавание корпусного изделия по фото', () => {
+  it('запрашивает корпус и отдельный масштабный ориентир в первом чтении', () => {
+    const input = request('Сделай только тумбу с фото. Размер столешницы 1800 мм используй для масштаба. Стол не строить.');
+    const read = photoDimensionRequest(input, context, { ...options, compound: 'required', observeCabinetAndRuler: true });
+    expect(read.jsonObject).toBe(true);
+    expect(read.messages[0].content).toContain('casework с фасадами и worktop');
+    expect(read.messages[0].content).toContain('В anchor привяжи указанный размер');
+    expect(read.messages[0].content).not.toContain('Для одного отдельного корпуса верни');
+    expect(JSON.stringify(read.messages[1].content)).toContain(input.text);
+  });
+
   it('передаёт подписанную высоту, исходное фото и сведения с прочитанной техкарты в коротком запросе', async () => {
     const input = request();
     input.images.push(drawing);

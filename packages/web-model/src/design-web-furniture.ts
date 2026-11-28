@@ -64,7 +64,7 @@ import { requestsReferenceRepair } from './appearance-review.js';
 import { buildCompoundPhoto, compoundDimensions, mentionsCompoundDesk, prepareCompoundDraft,
   requestedCompoundSubset, requestsCompoundPhotoLayout } from './compound-design.js';
 import { calibrateCompoundPhoto, type CompoundPhotoDiagnostic } from './compound-photo-optics.js';
-import { legacyCompoundCandidate, remapCompoundPhotoImages, type CompoundPhotoPerception } from './compound-photo-perception.js';
+import { legacyCompoundCandidate, likelyCompoundRequest, remapCompoundPhotoImages, type CompoundPhotoPerception } from './compound-photo-perception.js';
 
 const casework = /(?<![\p{L}\p{N}])(?:шкаф|тумб|комод|прихож|гардероб|стеллаж|пенал|casework|cabinet|wardrobe|sideboard|bookcase)\p{L}*/iu;
 const furnitureRecipe = /(?<![\p{L}\p{N}])(?:стол|столик|консол|table|console)\p{L}*/iu;
@@ -376,7 +376,9 @@ async function recognizeDimensions(input:WebTurnInput,sources:FastSources,ctx:St
   const positions=allPositions(input);
   const caseworkBrief=purpose==='dimensions' && compound!=='required' ? await compactPhotoCaseworkBrief(input,sources):undefined;
   const options = { ocr:sources.hints,responseFormat:(purpose==='construction'?'tool':!input.modelId||input.modelId===DEFAULT_WEB_MODEL?'json':'tool') as 'json'|'tool',
-    purpose,constructionNotes:sources.notes,reviewConstruction,caseworkBrief,compound,...(purpose==='construction'&&{retryInvalid:false,scaleCloseup:false}) };
+    purpose,constructionNotes:sources.notes,reviewConstruction,caseworkBrief,compound,
+    ...(compound==='required' && requestedCompoundSubset(input.text)==='casework' && { observeCabinetAndRuler:true }),
+    ...(purpose==='construction'&&{retryInvalid:false,scaleCloseup:false}) };
   const read=(request:WebTurnInput,sizes:FastSources['sizes'])=>perceivePhotoDimensions(request,ctx,{...options,imageSizes:sizes});
   if(referencesFitInline(input,positions)){
     try{return {observation:await read(input,sources.sizes),sources};}catch(e){if(!isProviderInputLimit(e))throw e;}
@@ -562,8 +564,10 @@ async function estimateDimensions(input:WebTurnInput, brief:string, sources:Fast
     }
     return {kind:'clarify',text:'Какое изделие или деталь вы хотите оценить? Можно указать название или приложить общий вид.'};
   }
+  const scope = requestedCompoundSubset(brief);
+  const observeCabinetAndRuler = scope === 'casework' && likelyCompoundRequest(brief);
   const analysis=await recognizeDimensions({...input,text:brief},sources,ctx,'dimensions',true,
-    requestsCompoundPhotoLayout(brief) && !requestedCompoundSubset(brief) && !describesKitchen(brief) ? 'required' : undefined);
+    !describesKitchen(brief) && (observeCabinetAndRuler || requestsCompoundPhotoLayout(brief) && !scope) ? 'required' : undefined);
   const evidence=analysis.sources;
   let observation=analysis.observation;
   if (observation.kind === 'compound') return designCompound(input, brief, evidence, observation);
