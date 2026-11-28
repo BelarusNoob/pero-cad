@@ -35,6 +35,7 @@ export {
   webSpecSchema,
 } from './spec.js';
 export type { WebSpec, Scene, ScenePanel } from './spec.js';
+export { photoPreviewView } from './verify-photo-projection.js';
 export { loadPublishedRates } from './estimate.js';
 import { estimateScene, type RateSnapshot } from './estimate.js';
 import { compileScene } from './scene.js';

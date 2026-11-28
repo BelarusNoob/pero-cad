@@ -402,6 +402,7 @@ export type Material = {
   texture?: {image:string;rotationDeg?:number;scaleMm?:number};
 };
 export type Scene = {
+  referenceView?: { direction: Vec3; flipDepth: boolean };
   units: 'mm';
   name: string;
   modules: { id: string; name: string }[];

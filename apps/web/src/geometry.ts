@@ -31,11 +31,19 @@ export function floorY(scene: Scene, bottom: number): number {
   return Number.isFinite(scene.floorY) ? scene.floorY! : Math.min(0, bottom);
 }
 
+export const viewerDepthSign = (scene?: Scene) => scene?.referenceView?.flipDepth === false ? 1 : -1;
+
 export function cameraDirection(scene: Scene, view: View): Vec3 {
-  if (view === 'front') return [0, 0, 1];
+  const depthSign = viewerDepthSign(scene);
+  const front = -depthSign;
+  if (view === 'front') return [0, 0, front];
   if (view === 'left') return [-1, 0, 0];
   if (view === 'side') return [1, 0, 0];
-  if (view === 'top') return [0, 1, .00001];
+  if (view === 'top') return [0, 1, front * .00001];
+  if (scene.referenceView) {
+    const [x,y,z] = scene.referenceView.direction;
+    return [x,y,z * depthSign];
+  }
   const round = scene.panels.find(panel => (panel.bend?.arcDegrees ?? 0) > 180 &&
     scene.solids?.some(solid => solid.moduleId === panel.moduleId && solid.geometry.kind !== 'extrusion'));
   if (round?.bend) {

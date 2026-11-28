@@ -50,6 +50,27 @@ export function solveProjectionLeastSquares(rows: number[][], values: number[]) 
   return system.map(row => row[n]);
 }
 
+/** The camera matrix uses image axes right, down and forward. Its determinant fixes scene chirality. */
+export function photoPreviewView(camera: unknown, bounds: Scene['bounds']) {
+  if (!bounds || !Array.isArray(camera) || camera.length !== 3 ||
+      !camera.every(row => Array.isArray(row) && row.length === 4 && row.every(Number.isFinite))) return;
+  const matrix = camera as CameraMatrix;
+  const rows = matrix.map(row => row.slice(0,3));
+  const norms = rows.map(row => Math.hypot(...row));
+  if (norms.some(norm => !norm)) return;
+  const [[a,b,c],[d,e,f],[g,h,i]] = rows.map((row,index) => row.map(value => value / norms[index]));
+  const determinant = a*(e*i-f*h) - b*(d*i-f*g) + c*(d*h-e*g);
+  if (Math.abs(determinant) < 1e-6) return;
+  const center = bounds.min.map((value,axis) => (value + bounds.max[axis]) / 2);
+  if (matrix[2][3] + center.reduce((sum,value,axis) => sum + value * rows[2][axis],0) <= 1e-7) return;
+  const eye = solveProjectionLeastSquares(rows,matrix.map(row => -row[3]));
+  if (!eye?.every(Number.isFinite)) return;
+  const offset = eye.map((value,axis) => value - center[axis]);
+  const distance = Math.hypot(...offset);
+  if (!Number.isFinite(distance) || distance < 1e-6) return;
+  return { direction: offset.map(value => value / distance) as Vec3, flipDepth: determinant < 0 };
+}
+
 function project(camera: CameraMatrix, point: Vec3): Vec2 | undefined {
   const [x, y, z] = point;
   const [a, b, w] = camera.map(row => row[0] * x + row[1] * y + row[2] * z + row[3]);

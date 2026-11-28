@@ -1,5 +1,5 @@
 import * as T from 'three';
-import { cameraDirection, floorY } from './geometry';
+import { cameraDirection, floorY, viewerDepthSign } from './geometry';
 import { disposeScene, loadLocalGlb } from './three-assets';
 import type { CameraAngle } from './three-assets';
 import type { Scene } from './types';
@@ -224,7 +224,7 @@ export async function renderStudio(url: string, scene: Scene | undefined, angle:
   const asset = await loadLocalGlb(url, signal);
   const world = new T.Scene();
   const frame = new T.Group();
-  frame.scale.z = -1;
+  frame.scale.z = viewerDepthSign(scene);
   frame.add(asset.scene);
   world.add(frame);
   let restoreMaterials: (() => void) | undefined;

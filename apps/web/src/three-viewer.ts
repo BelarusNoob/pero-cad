@@ -2,7 +2,7 @@ import * as T from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { millimetres } from './format';
-import { bounds, cameraDirection, floorY, groupHierarchy, partGroup, sceneParts } from './geometry';
+import { bounds, cameraDirection, floorY, groupHierarchy, partGroup, sceneParts, viewerDepthSign } from './geometry';
 import type { View } from './geometry';
 import { createScenePreview } from './scene-preview';
 import type { Motion, Scene, Vec2, Vec3 } from './types';
@@ -76,7 +76,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     }
   }
   const modelFrame = new T.Group();
-  modelFrame.scale.z = -1;
+  const depthSign = viewerDepthSign(scene);
+  modelFrame.scale.z = depthSign;
   world.add(modelFrame);
 
   const { min, max, size } = bounds(scene);
@@ -84,12 +85,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const motionPlayer = new MotionPlayer(motions, initial.motionTargets);
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const cadBox = new T.Box3(new T.Vector3(...min).multiplyScalar(.001), new T.Vector3(...max).multiplyScalar(.001));
-  const reflect = (value: T.Box3) => new T.Box3(new T.Vector3(value.min.x, value.min.y, -value.max.z),
-    new T.Vector3(value.max.x, value.max.y, -value.min.z));
-  const savedBox = reflect(cadBox);
+  const viewerBox = (value: T.Box3) => depthSign === 1 ? value.clone() :
+    new T.Box3(new T.Vector3(value.min.x, value.min.y, -value.max.z),
+      new T.Vector3(value.max.x, value.max.y, -value.min.z));
+  const savedBox = viewerBox(cadBox);
   let box = savedBox;
   let dimensions = size;
-  const fitBox = reflect(motionPlayer.envelope(cadBox, sourceParts));
+  const fitBox = viewerBox(motionPlayer.envelope(cadBox, sourceParts));
   const floor = floorY(scene, min[1]) * .001;
   fitBox.min.y = Math.min(fitBox.min.y, floor);
   const center = fitBox.getCenter(new T.Vector3());
@@ -216,7 +218,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const axes = [
       { name: 'X', vector: new T.Vector3(1, 0, 0), dark: '#eb9e8d', light: '#923f35' },
       { name: 'Y', vector: new T.Vector3(0, 1, 0), dark: '#95ca9c', light: '#3d7748' },
-      { name: 'Z', vector: new T.Vector3(0, 0, -1), dark: '#91b8df', light: '#385e8e' },
+      { name: 'Z', vector: new T.Vector3(0, 0, depthSign), dark: '#91b8df', light: '#385e8e' },
     ];
     const vectors = axes.map(axis => {
       const [dx, dy] = asPixel(axis.vector.add(center));

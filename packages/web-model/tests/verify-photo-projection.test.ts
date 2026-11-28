@@ -11,7 +11,7 @@ import { reviewBuiltArtifact } from '../src/review-built-artifact.js';
 import { compileScene } from '../src/scene.js';
 import { webSpecSchema, type Vec2, type Vec3 } from '../src/spec.js';
 import { verifyArtifactReference } from '../src/verify-artifact-reference.js';
-import { fitPhotoCamera, verifyPhotoProjection, type CameraMatrix, type FrozenPhotoReference } from '../src/verify-photo-projection.js';
+import { fitPhotoCamera, photoPreviewView, verifyPhotoProjection, type CameraMatrix, type FrozenPhotoReference } from '../src/verify-photo-projection.js';
 
 const boxSpec = (width = 600) => webSpecSchema.parse({ version: 1, name: 'Шкаф',
   modules: [{ id: 'case', name: 'Шкаф', width, height: 400, depth: 300, doors: 1 }], panels: [] });
@@ -22,6 +22,34 @@ function drawing(camera: CameraMatrix, p: Vec3): Vec2 {
 }
 
 describe('Проверка изображения с зафиксированной камерой', () => {
+  it('сохраняет ракурс фото стола и отражает глубину только для камеры с отрицательным определителем', () => {
+    const camera: CameraMatrix = [
+      [1485.9488303416833, 0, 303.3584264790345, 591118.0508913945],
+      [46.548771271178886, -1374.9437302339513, -62.90891718175198, 1644281.4500776087],
+      [.5948114024745778, 0, -.8038652844141398, 2402.918906062579],
+    ];
+    const min: Vec3 = [-.353, 0, -807.414], max: Vec3 = [2087.036, 617.265, 530.462];
+    const preview = photoPreviewView(camera, {min,max});
+    expect(preview?.flipDepth).toBe(false);
+    const direction = preview!.direction;
+    const norm = Math.hypot(...direction);
+    expect(direction[0] / norm).toBeCloseTo(-.595233, 5);
+    expect(direction[1] / norm).toBeCloseTo(.232773, 5);
+    expect(direction[2] / norm).toBeCloseTo(.769099, 5);
+
+    const oppositeParity = camera.map(([x,y,z,t]) => [x,y,-z,t]);
+    const mirrored = photoPreviewView(oppositeParity, {min:[min[0],min[1],-max[2]],max:[max[0],max[1],-min[2]]});
+    expect(mirrored?.flipDepth).toBe(true);
+    const mirroredNorm = Math.hypot(...mirrored!.direction);
+    expect(mirrored!.direction[2] / mirroredNorm).toBeCloseTo(-.769099, 5);
+  });
+
+  it('оставляет стандартный ракурс для ортографической и некорректной матрицы', () => {
+    const {bounds} = compileScene(boxSpec());
+    expect(photoPreviewView([[1,0,0,100],[0,-1,0,500],[0,0,0,1]],bounds)).toBeUndefined();
+    expect(photoPreviewView([[1,0,0,100],[0,-1,0,500],[0,0,NaN,1]],bounds)).toBeUndefined();
+  });
+
   it('восстанавливает перспективу из независимых 3D ориентиров', () => {
     const camera: CameraMatrix = [[.7, .15, .12, 180], [.05, -.6, .18, 500], [0, .00014, .0003, 1]];
     const points = [0, 600].flatMap(x => [0, 400].flatMap(y => [0, 300].map((z): Vec3 => [x, y, z])));

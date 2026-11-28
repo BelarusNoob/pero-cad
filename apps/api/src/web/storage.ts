@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
 import { clarificationFrameSchema, compoundPhotoScaleQuestion, compoundScaleReading, generalReviewIsLocal, isPureEstimateApproval, isRetryText, localRevisionEdit, measuredHandleDraft, measuredHandleReply, measuredHandleSide, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
-  readDimensionCorrections, requestsCaseworkConstruction, reviewedCaseworkInput, revisionReferenceImages } from '@bazis/web-model';
+  photoPreviewView, readDimensionCorrections, requestsCaseworkConstruction, reviewedCaseworkInput, revisionReferenceImages } from '@bazis/web-model';
 import type { DimensionGroup, DimensionReviewDraft, ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
@@ -59,6 +59,7 @@ interface MessageRow extends TurnRow {
 }
 
 interface RevisionRow {
+  camera?: unknown;
   id: string;
   number: number;
   scene: Scene;
@@ -204,6 +205,12 @@ function publicTurnError(error: string | null | undefined): string | undefined {
     ? 'Результат правки не прошёл проверку сборки.' : error;
 }
 
+function revisionPreview(scene: Scene, spec: WebSpec, camera: unknown): Scene {
+  const preview = previewScene(scene,spec);
+  const referenceView = photoPreviewView(camera,preview.bounds);
+  return referenceView ? { ...preview, referenceView } : preview;
+}
+
 export class WebStore {
   private readonly previewFlights = new Map<string, Promise<Buffer>>();
   private previewTail: Promise<unknown> = Promise.resolve();
@@ -330,9 +337,11 @@ export class WebStore {
       );
       const result = await client.query<RevisionRow>(
         `SELECT r.id,r.number,r.spec,r.scene,r.estimate,r.created_at,
+           built.request#>'{compoundSource,plan,evidence,camera}' AS camera,
            CASE WHEN d.id IS NOT NULL THEN jsonb_build_object('id',d.id,'version',d.version,'groups',d.draft->'groups',
              'calibration',${reviewCalibration},'sourceAttachmentIds',d.source_attachment_ids) END AS dimension_provenance
-         FROM web_revisions r LEFT JOIN web_revision_dimension_reviews p ON p.project_id=r.project_id AND p.id=r.id
+         FROM web_revisions r JOIN web_turns built ON built.id=r.turn_id AND built.project_id=r.project_id
+         LEFT JOIN web_revision_dimension_reviews p ON p.project_id=r.project_id AND p.id=r.id
          LEFT JOIN web_dimension_reviews d ON d.project_id=p.project_id AND d.id=p.review_id AND d.version=p.review_version
          WHERE r.project_id=$1 ORDER BY r.number DESC`,
         [projectId],
@@ -381,7 +390,8 @@ export class WebStore {
           id: revision.id, number: revision.number, createdAt: revision.created_at,
           ...(review && { dimensionProvenance: { id: review.id, version: review.version, sourceAttachmentIds: review.sourceAttachmentIds,
             groups: publicDimensions(readReviewGroups(review)) } }),
-          scene: previewScene(revision.scene,revision.spec), estimate: revision.estimate, sceneUrl: `${url}/scene`, estimateUrl: `${url}/estimate`,
+          scene: revisionPreview(revision.scene,revision.spec,revision.camera), estimate: revision.estimate,
+          sceneUrl: `${url}/scene`, estimateUrl: `${url}/estimate`,
           glb: { url: `${url}/glb?v=${PREVIEW_VERSION}` },
           bazis: {
             status: 'ready', url: `${url}/bazis`, fileName: artifactName(row, revision.number, 'bazis'),
@@ -700,20 +710,22 @@ export class WebStore {
   async artifact(ownerKey: string, projectId: string, revisionId: string, kind: ArtifactKind) {
     const [field, contentType] = artifactFields[kind];
     const isViewerAsset = kind === 'glb';
+    const isScene = kind === 'scene';
     const selection = isViewerAsset ? 'CASE WHEN r.preview_version=$4 THEN r.glb ELSE cache.glb END' : `r.${field}`;
     const values = isViewerAsset ? [revisionId, projectId, ownerKey, PREVIEW_VERSION] : [revisionId, projectId, ownerKey];
     const result = await this.pool.query<ProjectRow & {
-      number: number; spec?: WebSpec; content: Buffer | Scene | Estimate | null;
+      number: number; spec?: WebSpec; camera?: unknown; content: Buffer | Scene | Estimate | null;
     }>(
-      `SELECT p.name,r.number,${selection} AS content${kind === 'scene' ? ',r.spec' : ''}
+      `SELECT p.name,r.number,${selection} AS content${isScene ? ",r.spec,built.request#>'{compoundSource,plan,evidence,camera}' AS camera" : ''}
        FROM web_revisions r JOIN web_projects p ON p.id=r.project_id
        ${isViewerAsset ? 'LEFT JOIN web_derived_previews cache ON cache.revision_id=r.id AND cache.version=$4' : ''}
+       ${isScene ? 'JOIN web_turns built ON built.id=r.turn_id AND built.project_id=p.id' : ''}
        WHERE r.id=$1 AND p.id=$2 AND p.owner_key=$3`, values,
     );
     const row = result.rows[0];
     if (!row) throw new WebError(404, 'Редакция не найдена.');
     if (isViewerAsset && !row.content) row.content = await this.viewerPreview(ownerKey, projectId, revisionId);
-    if (kind === 'scene' && row.spec) row.content = previewScene(row.content as Scene, row.spec);
+    if (isScene && row.spec) row.content = revisionPreview(row.content as Scene,row.spec,row.camera);
     return { contentType, data: row.content, name: artifactName(row, row.number, kind), number: row.number };
   }
 

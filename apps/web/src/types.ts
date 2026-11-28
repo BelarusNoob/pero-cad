@@ -64,6 +64,7 @@ export interface Solid extends Part {
 }
 
 export interface Scene {
+  referenceView?: { direction: Vec3; flipDepth: boolean };
   name: string;
   units: 'mm';
   modules: { id: string; name: string }[];
