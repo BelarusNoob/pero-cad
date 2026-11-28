@@ -98,6 +98,7 @@ export interface WebTurnInput {
     byteLength?: number;
     contentHash?: string;
     source?: 'current' | 'project';
+    originalReference?: boolean;
     sourceTurnId?: string; sourceTurnOffset?: number; sourceImageNumber?: number;
   }>;
   history: { role: 'user' | 'assistant'; text: string }[];

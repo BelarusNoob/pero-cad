@@ -128,7 +128,7 @@ function applyPlan(input: WebTurnInput, current: WebSpec, original: Scene, plan:
 function revisionCheckpoint(input: WebTurnInput) {
   if (!input.revisionId || !hasTurnCheckpoints()) return;
   return checkpointKey('semantic-revision-plan-v1',input.revisionId,input.modelId,input.text,input.history,
-    input.revisionSources,input.revisionCompound?.sourceHash,input.images.map(image => [image.name,image.mimeType,image.source,
+    input.revisionSources,input.revisionCompound?.sourceHash,input.images.map(image => [image.name,image.mimeType,image.source,image.originalReference,
       image.contentHash ?? createHash('sha256').update(image.data,'base64').digest('hex')]));
 }
 

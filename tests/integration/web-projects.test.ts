@@ -325,7 +325,8 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
       expect((await post('У опоры на моём скрине пусто снизу и корпус смотрит мимо прохода.', 'defect.png')).statusCode).toBe(202);
       const updated = await waitProject(owner, id, 'ready');
       expect(history[1]).toMatchObject({ revisionId: initial.revisions[0].id, revisionSources: true, images: [
-        { name: 'reference.png', source: 'project' }, { name: 'defect.png', source: 'current' },
+        { name: 'reference.png', source: 'project', originalReference: true },
+        { name: 'defect.png', source: 'current', originalReference: false },
       ] });
       expect((await post('Оставь фасады в прежней отделке, а выступ сделай короче.')).statusCode).toBe(202);
       await waitProject(owner, id, 'ready');
@@ -435,7 +436,7 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
 
     const logs = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      const failed = await send('POST', `${url(id)}/messages`, alice, { text: 'Проверка отката' }, { 'idempotency-key': randomUUID() });
+      const failed = await send('POST', `${url(id)}/messages`, alice, { text: 'Проверка отката', referenceMode: 'text-only' }, { 'idempotency-key': randomUUID() });
       expect(failed.statusCode).toBe(202);
       const afterFailure = await waitProject(alice, id, 'error');
       expect(seenImage).toBeUndefined();

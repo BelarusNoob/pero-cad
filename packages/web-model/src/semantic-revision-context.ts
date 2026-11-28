@@ -119,7 +119,9 @@ const pictureRoles: Record<PictureRole,string> = {
 async function revisionPictures(input: WebTurnInput) {
   const images = await revisionImageBatch(input);
   return input.images.flatMap((original,index) => {
-    const role: PictureRole = original.source === 'project' ? input.revisionSources ? 'original' : 'historical' : 'current';
+    const role: PictureRole = original.source === 'project'
+      ? input.revisionSources && original.originalReference !== false ? 'original' : 'historical'
+      : 'current';
     const label = 'Изображение №' + (index + 1) + (original.name ? ' «' + original.name + '». ' : '. ') + pictureRoles[role];
     return [{type:'text',text:label},imageContent(images[index])];
   });

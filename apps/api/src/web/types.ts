@@ -55,6 +55,7 @@ export type PublicDimensionGroup = Omit<DimensionGroup, 'dimensions'> & { dimens
 export type DimensionReview = { id: string; version: number; state: DimensionReviewState; groups: PublicDimensionGroup[] };
 export type DimensionReviewContext = { draft?: DimensionReviewDraft; sourceIds: string[]; brief: string };
 export type ReviewAttachment = { name: string; mimeType: ImageMime; source: 'current' | 'project'; sourceTurnId: string;
+  originalReference?: boolean;
   sourceTurnOffset?: number; sourceImageNumber: number; attachmentId: string; byteLength: number; data: string; contentHash: string };
 export type WorkRequest =
   | { kind: 'demo'; text: string; spec?: WebSpec }

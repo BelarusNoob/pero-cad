@@ -1092,12 +1092,12 @@ export class WebStore {
       sourceImageNumber: row.image_number, attachmentId: row.id, data: row.id, byteLength: row.byte_length }));
   }
 
-  async images(job: Job, directory: string, review?: DimensionReviewContext, construction?:{ sourceIds: string[] }): Promise<ReviewAttachment[]> {
+  async images(job: Job, directory: string, review?: DimensionReviewContext, savedReference?: { sourceIds: string[] }): Promise<ReviewAttachment[]> {
     const action = job.request.kind === 'chat' ? job.request.dimensionReview?.action : undefined;
     if (action === 'confirm' || action === 'decline') return [];
-    if (review || construction) {
-      const sourceIds=review?.sourceIds??construction!.sourceIds;
-      const consultOriginal = !!construction || action==='revise' && review?.draft &&
+    if (review) {
+      const sourceIds = review.sourceIds;
+      const consultOriginal = action==='revise' && review.draft &&
         (review.draft.snapshot.kind === 'general' || review.draft.snapshot.kind==='casework'&&requestsCaseworkConstruction(job.request.text) ||
           needsDimensionReviewImages(job.request.text,review.draft.groups));
       const { rows } = await this.pool.query<ImageRow>(
@@ -1111,13 +1111,14 @@ export class WebStore {
          ORDER BY array_position($4::uuid[],a.id) NULLS LAST,t.position,a.position`,
         [job.project_id, job.id, job.lease_token, sourceIds, action === 'prepare' || !!consultOriginal],
       );
-      if ((rows.length || action === 'prepare' || construction) && sourceIds.some((source) => !rows.some(row => row.id === source)))
+      if ((rows.length || action === 'prepare') && sourceIds.some((source) => !rows.some(row => row.id === source)))
         throw new Error('Сохранённые исходники согласования недоступны.');
       return this.readImages(job, directory, this.imageCatalogue(rows, job));
     }
     const text = job.request.text;
     const history = isRetryText(text) ? await this.history(job) : [];
     const referenced = [text, ...history.filter(item => item.role === 'user').map(item => item.text)].join('\n');
+    const sourceIds = savedReference?.sourceIds ?? [];
     const scope = [job.project_id, job.id, job.lease_token];
     const { rows } = await this.pool.query<ImageRow>(
       `WITH active AS (
@@ -1142,13 +1143,25 @@ export class WebStore {
         SELECT id FROM recent UNION SELECT id FROM original UNION SELECT id FROM named
       )
       SELECT a.id,a.name,a.mime_type,a.turn_id,recent.turn_offset,a.position+1 AS image_number,active.has_revision,octet_length(a.bytes) AS byte_length
-      FROM candidates c JOIN web_turns t ON t.id=c.id JOIN web_attachments a ON a.turn_id=c.id
-      LEFT JOIN recent ON recent.id=c.id CROSS JOIN active
+      FROM web_turns t JOIN web_attachments a ON a.turn_id=t.id
+      LEFT JOIN recent ON recent.id=t.id CROSS JOIN active
+      WHERE t.project_id=$1 AND t.position<=active.position
+        AND (t.id IN (SELECT id FROM candidates) OR a.id=ANY($5::uuid[]))
       ORDER BY t.position DESC,a.position`,
-      [...scope, referenced],
+      [...scope, referenced, sourceIds],
     );
     const catalogue = this.imageCatalogue(rows, job);
     const addressed = revisionReferenceImages({ text, history, images: catalogue });
+    if (sourceIds.length) {
+      const byId = new Map(catalogue.map(image => [image.attachmentId, image]));
+      const originals = sourceIds.flatMap(id => byId.get(id) ?? []);
+      if (originals.length !== sourceIds.length) throw new Error('Сохранённые исходники редакции недоступны.');
+      const ids = new Set(sourceIds);
+      return this.readImages(job, directory, [
+        ...originals.map(image => ({ ...image, originalReference: true })),
+        ...addressed.filter(image => !ids.has(image.attachmentId)).map(image => ({ ...image, originalReference: false })),
+      ]);
+    }
     // Keep the latest batch available during clarification before the first design exists.
     const selected = addressed.length || rows[0]?.has_revision ? addressed :
       catalogue.filter(image => image.sourceTurnId === catalogue[0]?.sourceTurnId);
