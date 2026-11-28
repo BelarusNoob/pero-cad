@@ -1,4 +1,4 @@
-import { ArrowUp, Bot, CircleAlert, Clock3, Images, LoaderCircle, MessageSquare, Paperclip, RotateCcw, X } from 'lucide-react';
+import { ArrowUp, Bot, CircleAlert, Clock3, Images, LoaderCircle, Maximize2, MessageSquare, Paperclip, RotateCcw, X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, FormEvent } from 'react';
 import { actionKey, errorText } from './api';
@@ -8,7 +8,7 @@ import { ChatModelPicker, useModelSelection } from './ChatModelPicker';
 import { clockTime } from './format';
 import { ProjectHeading } from './ProjectHeading';
 import { WorkActivity } from './WorkActivity';
-import type { ActivityStage, Attachment, ChatSubmission, DimensionReview, FailedTurn, Project, ReviewSubmission, Revision, TurnFailure, UnconfirmedSend } from './types';
+import type { ActivityStage, Attachment, ChatSubmission, ClarificationReference, DimensionReview, FailedTurn, Project, ReviewSubmission, Revision, TurnFailure, UnconfirmedSend } from './types';
 
 const ACCEPTED = ['image/jpeg', 'image/png'];
 const MAX_BYTES = 8 * 1024 * 1024;
@@ -22,6 +22,19 @@ function AttachmentThumb({ file, onOpen }: { file: Attachment; onOpen: (file: At
   return <button className="attachment-thumb" type="button" aria-label={`Открыть ${file.name}`} title={file.name} onClick={() => onOpen(file)}>
     <img src={file.url} alt={file.name} loading="lazy" decoding="async" fetchPriority="low" />
   </button>;
+}
+
+function ClarificationPhoto({ reference, expanded = false }: { reference: ClarificationReference; expanded?: boolean }) {
+  const [left, top, right, bottom] = reference.bounds;
+  const aspectRatio = reference.imageSize.width / reference.imageSize.height;
+  return <span className={`clarification-photo${expanded ? ' clarification-photo-expanded' : ''}`} style={{
+    aspectRatio, width: `min(100%, calc(${expanded ? '73vh' : '12rem'} * ${aspectRatio}))`,
+  }}>
+    <img src={reference.attachment.url} alt={`Исходное фото с отметкой «${reference.label}»`} decoding="async" />
+    <span className="clarification-photo-frame" aria-hidden="true" style={{
+      left: `${left * 100}%`, top: `${top * 100}%`, width: `${(right - left) * 100}%`, height: `${(bottom - top) * 100}%`,
+    }} />
+  </span>;
 }
 
 function LocalThumb({ id, file, disabled, onOpen, remove }: {
@@ -86,7 +99,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
 }) {
   const [value, setValue] = useState('');
   const [files, setFiles] = useState<DraftAttachment[]>([]);
-  const [preview, setPreview] = useState<Attachment>();
+  const [preview, setPreview] = useState<Attachment | ClarificationReference>();
   const [busy, setBusy] = useState(false);
   const [reviewBusy, setReviewBusy] = useState<ReviewSubmission['reviewAction']>();
   const [retrying, setRetrying] = useState<FailedTurn>();
@@ -283,6 +296,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
         const modelName = message.modelName || (message.modelId && (models.catalog.models.find(model => model.id === message.modelId)?.name ?? message.modelId.split('/').at(-1)));
         const review = message.dimensionReview;
         const hasReview = review && reviewAnchors.get(`${review.id}:${review.version}`) === message.id;
+        const reference = assistant ? message.clarificationReference : undefined;
         const canDecide = hasReview && activeReview === review && !readOnly && !archived;
         const canPrepare = recoveryTurnId && message.id === `${recoveryTurnId}-reply` && !readOnly && !archived;
         const needsDimension = message.id === promptMessage?.id && dimensionPrompt;
@@ -293,6 +307,11 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
             {message.createdAt && <time dateTime={message.createdAt}>{clockTime(message.createdAt)}</time>}
           </div>
           {message.text && !needsDimension && <p className="message-text">{message.text}</p>}
+          {reference && <button type="button" className="clarification-photo-button"
+            aria-label={`Увеличить фото с отметкой «${reference.label}»`} onClick={() => setPreview(reference)}>
+            <ClarificationPhoto reference={reference} />
+            <span><Maximize2 size={13} aria-hidden="true" /> Увеличить фото</span>
+          </button>}
           {!!message.images?.length && <div className="message-attachments scrollable" role="group" aria-label="Вложения сообщения" tabIndex={0}>
             {message.images.map(file => <AttachmentThumb key={file.id} file={file} onOpen={setPreview} />)}
           </div>}
@@ -382,6 +401,8 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
       </form>
       {error && <p className="form-error" role="alert">{error}</p>}
     </div>}
-    {preview && <Dialog title={preview.name} onClose={() => setPreview(undefined)} wide><img className="image-preview" src={preview.url} alt={preview.name} /></Dialog>}
+    {preview && <Dialog title={'attachment' in preview ? preview.label : preview.name} onClose={() => setPreview(undefined)} wide>
+      {'attachment' in preview ? <ClarificationPhoto reference={preview} expanded /> : <img className="image-preview" src={preview.url} alt={preview.name} />}
+    </Dialog>}
   </aside>;
 }

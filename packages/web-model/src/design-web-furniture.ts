@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import sharp from 'sharp';
+import { compoundClarificationReference } from './clarification-reference.js';
 import { explicitEnvelope, resolveCaseworkDepthDatum } from './dimensions.js';
 import { refineFacadeLayout } from './fast-appearance.js';
 import { reconcileInteriorBoards } from './interior-observations.js';
@@ -431,9 +432,9 @@ async function designCompound(input: WebTurnInput, brief: string, evidence: Fast
     scope: requestedCompoundSubset(brief), onDiagnostic: issue => diagnostics.push(issue) });
   if (!calibration) {
     const issue = diagnostics.find(item => item.stage === 'underframe') ?? diagnostics.find(item => item.stage === 'placement') ?? diagnostics[0];
-    const unresolved = observation.assembly.nodes.filter(node => issue?.nodeIds?.includes(node.id)).map(node => node.name);
-    const text = issue?.stage === 'placement' && unresolved.length
-      ? 'Нужно уточнить, как установлен узел «' + unresolved[0] + '». В каком месте он соединяется с остальной мебелью?'
+    const target = issue?.stage === 'placement' ? observation.assembly.nodes.find(node => issue.nodeIds?.includes(node.id)) : undefined;
+    const text = target
+      ? 'Нужно уточнить, как установлен узел «' + target.name + '». В каком месте он соединяется с остальной мебелью?'
       : issue?.stage === 'ground' ? 'Уточните опору изделия. Какие ножки или корпуса стоят на одном уровне пола?'
         : issue?.stage === 'underframe' ? 'Покажите с торца, где нижние ножки соединяются с продольным ребром и где верхние опоры примыкают к столешнице.'
         : compoundPhotoScaleQuestion;
@@ -445,7 +446,8 @@ async function designCompound(input: WebTurnInput, brief: string, evidence: Fast
       if (input.previousCompoundReading) return { kind: 'clarify', execution: 'local-parameters', text:
         'Принял уточнение размера. Чтобы связать его с исходным видом, отметьте две точки, между которыми он задан, или приложите вид, где обе точки видны целиком.' };
     }
-    return { kind: 'clarify', execution: 'fast-casework', text };
+    return { kind: 'clarify', execution: 'fast-casework', text,
+      clarificationReference: target ? compoundClarificationReference(observation, target.id, evidence.sizes) : undefined };
   }
   const draft = prepareCompoundDraft(calibration, brief, evidence.sizes, input.images);
   if (!draft) return { kind: 'clarify', execution: 'fast-casework', text: 'Какой из видимых узлов нужно построить? Назовите его или отметьте на снимке.' };

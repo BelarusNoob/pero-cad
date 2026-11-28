@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import type { ActivityReporter } from './activity.js';
+import type { PhotoClarificationReference } from './clarification-reference.js';
 import type { KitchenRevisionEvidence } from './kitchen-revision-evidence.js';
 import { referenceObservation, geometryObservation } from './activity.js';
 import { AppearanceReviewError, appearanceTargets, requestsReferenceRepair, requestsWholeAppearance, verifyAndCorrectAppearance, type AppearanceComparison } from './appearance-review.js';
@@ -113,6 +114,7 @@ export type WebTurnResult = (
   | { kind: 'answer'; text: string }
   | { kind: 'clarify'; text: string; dimensionReview?: import('./dimension-review-types.js').DimensionReviewDraft;
       pendingEdit?: import('./current-edit.js').PendingEdit;
+      clarificationReference?: PhotoClarificationReference;
       dimensionPrompt?: { missing: ('width'|'height'|'depth'|'elevation'|'handleLength')[]; canEstimate: boolean } }
   | { kind: 'propose'; text: string; spec: WebSpec; caseworkSource?: import('./fast-casework.js').CaseworkInput; preservedEnvelope?:boolean;
       compoundPlan?: import('./compound-design.js').CompoundPhotoPlan;

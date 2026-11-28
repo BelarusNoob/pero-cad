@@ -126,6 +126,13 @@ export interface Attachment {
   url: string;
 }
 
+export interface ClarificationReference {
+  attachment: Attachment;
+  label: string;
+  bounds: [left: number, top: number, right: number, bottom: number];
+  imageSize: { width: number; height: number };
+}
+
 export interface ReviewDimension {
   id: string;
   label: string;
@@ -174,6 +181,7 @@ export interface Message {
   failure?: TurnFailure;
   dimensionReview?: DimensionReview;
   dimensionPrompt?: DimensionPrompt;
+  clarificationReference?: ClarificationReference;
 }
 
 export interface ChatSubmission {

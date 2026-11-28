@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
-import { compoundPhotoScaleQuestion, compoundScaleReading, generalReviewIsLocal, isPureEstimateApproval, isRetryText, localRevisionEdit, measuredHandleDraft, measuredHandleReply, measuredHandleSide, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
+import { clarificationFrameSchema, compoundPhotoScaleQuestion, compoundScaleReading, generalReviewIsLocal, isPureEstimateApproval, isRetryText, localRevisionEdit, measuredHandleDraft, measuredHandleReply, measuredHandleSide, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
   readDimensionCorrections, requestsCaseworkConstruction, requestsReferenceRepair, reviewedCaseworkInput, revisionReferenceImages } from '@bazis/web-model';
 import type { DimensionGroup, DimensionReviewDraft, ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
@@ -12,7 +12,7 @@ import type { DimensionReview, DimensionReviewCommand, DimensionReviewContext, D
   PublicDimensionGroup, ReferenceMode, ReviewAttachment, Scene, StoredCaseworkSource, StoredCompoundSource, Upload, WebModelSelection, WebSpec, WorkLane, WorkRequest } from './types.js';
 import { deriveViewerPreview } from './viewer-preview.js';
 import { permitsReleaseRetry } from './release-retry.js';
-import type { DimensionPrompt, TurnFailure } from './types.js';
+import type { DimensionPrompt, StoredClarificationReference, TurnFailure } from './types.js';
 import type { WebTurnInput } from '@bazis/web-model';
 
 const DEMO_KEY = 'initial-demo';
@@ -40,6 +40,7 @@ interface TurnRow {
 interface MessageRow extends TurnRow {
   failure: TurnFailure | null;
   dimension_prompt: DimensionPrompt | null;
+  clarification_reference: StoredClarificationReference | null;
   request_key: string;
   text: string;
   kind: WorkRequest['kind'];
@@ -316,6 +317,7 @@ export class WebStore {
                 t.request->>'kind' AS kind, t.request->>'modelId' AS model_id,
                 t.request->>'modelName' AS model_name, t.request->>'referenceMode' AS reference_mode,
                 t.request->>'execution' AS execution, t.request->'failure' AS failure, t.request->'dimensionPrompt' AS dimension_prompt,
+                t.request->'clarificationReference' AS clarification_reference,
                 r.id AS revision_id,
                 CASE WHEN d.id IS NOT NULL THEN jsonb_build_object('id',d.id,'version',d.version,'state',d.state,
                   'groups',d.draft->'groups','calibration',${reviewCalibration}) END AS dimension_review,
@@ -336,6 +338,7 @@ export class WebStore {
         [projectId],
       );
       const projectUrl = `/api/web/projects/${projectId}`;
+      const attachments = new Map(turns.rows.flatMap(turn => turn.images.map(image => [image.id, image] as const)));
       const messages = turns.rows.flatMap((turn) => {
         if (turn.kind === 'rebuild') return [];
         const context = turn.kind === 'chat' ? { referenceMode: turn.reference_mode ?? 'with-references' } : {};
@@ -356,10 +359,16 @@ export class WebStore {
         };
         if (turn.reply_text === null) return [user];
         const review = turn.dimension_review;
+        const reference = turn.status === 'clarify' ? turn.clarification_reference : null;
+        const photo = reference && attachments.get(reference.attachmentId);
+        const frame = photo && clarificationFrameSchema.safeParse(reference);
         return [user, {
           id: `${turn.id}-reply`, role: 'assistant', text: turn.reply_text,
           createdAt: turn.completed_at, revisionId: turn.revision_id ?? undefined,
           ...(turn.dimension_prompt && {dimensionPrompt: turn.dimension_prompt}),
+          ...(photo && frame && frame.success && { clarificationReference: {
+            ...frame.data, attachment: { ...photo, url: `${projectUrl}/attachments/${photo.id}` },
+          } }),
           ...(review && { dimensionReview: { id: review.id, version: review.version, state: review.state,
             groups: publicDimensions(readReviewGroups(review)) } }),
           ...context, ...model, ...(execution && { execution }),
@@ -1247,7 +1256,7 @@ export class WebStore {
         `UPDATE web_turns SET status=$2,reply_text=$3,error=$4,completed_at=clock_timestamp(),
                               request=((CASE WHEN $5::text IS NULL THEN request - 'execution'
                                            ELSE jsonb_set(request,'{execution}',to_jsonb($5::text)) END)
-                                          - 'failure' - 'pendingEdit' - 'pendingEditBase' - 'dimensionPrompt') || $6::jsonb ||
+                                          - 'failure' - 'pendingEdit' - 'pendingEditBase' - 'dimensionPrompt' - 'clarificationReference') || $6::jsonb ||
                                  CASE WHEN request->>'kind'='chat' AND NOT(request ? 'firstOutcome')
                                    AND coalesce((request->>'retryGeneration')::int,0)=0 THEN
                                    jsonb_build_object('firstOutcome',$7::text) ELSE '{}'::jsonb END,
@@ -1255,7 +1264,8 @@ export class WebStore {
         [job.id, result.status, result.status === 'failed' ? null : result.text, result.status === 'failed' ? result.error : null,
           job.request.kind === 'chat' && result.status !== 'failed' ? turnExecution(result.execution) ?? null : null,
           JSON.stringify(result.status === 'failed' ? {failure: result.failure} : result.status === 'clarify'
-            ? {pendingEdit: result.pendingEdit, pendingEditBase: result.pendingEditBase, dimensionPrompt: result.dimensionPrompt}
+            ? {pendingEdit: result.pendingEdit, pendingEditBase: result.pendingEditBase, dimensionPrompt: result.dimensionPrompt,
+                clarificationReference: result.clarificationReference}
             : result.artifact ? {caseworkSource:result.caseworkSource,compoundSource:result.compoundSource,artifactReview:result.artifactReview} : {}),
           result.status==='ready'?(result.artifact?'built':'answered'):result.status],
       );

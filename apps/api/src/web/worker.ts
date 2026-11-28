@@ -215,9 +215,14 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           if (plan.kind === 'clarify') {
             const sourceIds = images.length ? images.map(image => image.attachmentId) : review?.sourceIds ?? [];
             const hashes = images.length ? images.map(image => image.contentHash) : review?.draft?.sourceHashes;
+            const reference = plan.clarificationReference;
+            const attachmentId = reference && images[reference.image - 1]?.attachmentId;
             return { status: 'clarify', text: plan.text, execution,
               pendingEdit:plan.pendingEdit, pendingEditBase:plan.pendingEdit ? base?.id : undefined,
               dimensionPrompt:plan.dimensionPrompt,
+              clarificationReference: reference && attachmentId ? {
+                attachmentId, label: reference.label, bounds: reference.bounds, imageSize: reference.imageSize,
+              } : undefined,
               ...(plan.dimensionReview && { dimensionReview: { draft: { ...plan.dimensionReview,
                 sourceHashes: hashes?.length === sourceIds.length ? hashes : undefined }, brief: review?.brief ?? textForPlanner, sourceIds } }),
             };

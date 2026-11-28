@@ -1,4 +1,4 @@
-import type { CaseworkInput, CompoundPhotoPlan, DimensionGroup, DimensionReviewDraft, DimensionValue, WebTurnExecution } from '@bazis/web-model';
+import type { CaseworkInput, ClarificationFrame, CompoundPhotoPlan, DimensionGroup, DimensionReviewDraft, DimensionValue, WebTurnExecution } from '@bazis/web-model';
 
 type Model = typeof import('@bazis/web-model');
 type Compile = Model['compileWebModel'];
@@ -18,6 +18,7 @@ export type TurnFailure = { code: string; stage: import('@bazis/web-model').WebS
   operation?:string; issue?:string; field?:string;
   completedStages?: import('@bazis/web-model').WebStage[] };
 export type DimensionPrompt = {missing: ('width' | 'height' | 'depth' | 'elevation' | 'handleLength')[]; canEstimate: boolean};
+export type StoredClarificationReference = ClarificationFrame & { attachmentId: string };
 export type { WebActivity, WebStage as ActivityStage } from '@bazis/web-model';
 export type ReferenceMode = 'text-only' | 'with-references';
 export const LEGACY_GLM_MODEL = { id: 'opencode-go/glm-5.3-flash', name: 'GLM‑5.3‑Flash' } as const;
@@ -93,6 +94,7 @@ export type Outcome =
       caseworkSource?: StoredCaseworkSource; compoundSource?: StoredCompoundSource; dimensionParentId?: string;
       artifactReview?: import('@bazis/web-model').ArtifactReview }
   | { status: 'clarify'; text: string; execution?: WebTurnExecution; dimensionPrompt?: DimensionPrompt;
+      clarificationReference?: StoredClarificationReference;
       pendingEdit?: import('@bazis/web-model').WebTurnInput['pendingEdit']; pendingEditBase?: string;
       dimensionReview?: { draft: DimensionReviewDraft; sourceIds: string[]; brief: string } }
   | { status: 'failed'; error: string; failure?: TurnFailure };
