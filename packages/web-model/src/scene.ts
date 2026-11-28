@@ -93,8 +93,9 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     b = m.back ? thickness(m.backMaterial) : 0;
   const f = m.doors || m.drawers ? thickness(m.frontMaterial) : m.frontClearance ?? 0,
     top = m.countertop ? m.worktopThickness ?? thickness(m.topMaterial) : 0;
-  const leftWall=m.sharedSides?.left ? 0 : t, rightWall=m.sharedSides?.right ? 0 : t;
-  const ownTop = m.sharedTop ? 0 : t;
+  const leftWall = m.sharedSides?.left || m.openCabinetShell?.left ? 0 : t;
+  const rightWall = m.sharedSides?.right || m.openCabinetShell?.right ? 0 : t;
+  const ownTop = m.sharedTop || m.openCabinetShell ? 0 : t;
   const cheeks = m.drawers || m.doors ? parametricCornerOpening(m, t) : undefined;
   const h = m.height - m.plinth - top,
     insideH = h - t - ownTop,
@@ -110,6 +111,8 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
     fail(m.name + ' — недостаточные внутренние размеры.');
   if (m.sharedTop && (m.countertop || m.topStyle || grid || m.frontCorners || inset))
     fail(m.name + ' — у отдельной общей крышки должен быть согласован стык с корпусом и фасадами.');
+  if (m.openCabinetShell && (m.sharedTop || m.sharedSides || m.countertop || m.topStyle || grid || m.frontCorners || inset || m.doors || m.drawers))
+    fail(m.name + ' — для открытого корпуса нужны явно построенные отделения и боковины.');
   const parallel = m.drawerLayout === 'side-by-side' && m.drawers > 1;
   if (parallel && m.partitions !== m.drawers - 1)
     fail(m.name + ' — ряду ящиков нужна отдельная секция для каждого ящика.');
@@ -144,7 +147,7 @@ function rectParts(m: Module): { panels: ScenePanel[] } & Hardware {
   };
   const mayBand = (id: string) => m.edgeBanding ?? !id.includes('-enamel-');
   const basic = buildCabinet(mod, ctx).panels.filter(raw =>
-    !(raw.id === m.id + '/side-l' && !leftWall || raw.id === m.id + '/side-r' && !rightWall || raw.id === m.id + '/top' && m.sharedTop)).map((raw) => {
+    !(raw.id === m.id + '/side-l' && !leftWall || raw.id === m.id + '/side-r' && !rightWall || raw.id === m.id + '/top' && !ownTop)).map((raw) => {
     const role = raw.id.substring(m.id.length + 1);
     const plane: Plane = role.startsWith('side')
       ? 'yz'

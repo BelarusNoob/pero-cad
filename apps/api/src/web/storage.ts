@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Pool, PoolClient } from 'pg';
-import { generalReviewIsLocal, isPureEstimateApproval, isRetryText, localRevisionEdit, measuredHandleDraft, measuredHandleReply, measuredHandleSide, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
+import { compoundPhotoScaleQuestion, compoundScaleReading, generalReviewIsLocal, isPureEstimateApproval, isRetryText, localRevisionEdit, measuredHandleDraft, measuredHandleReply, measuredHandleSide, needsDimensionReviewImages, normalizePhotoReviewGroups, normalizeStoredPhotoReview, previewScene, PREVIEW_VERSION,
   readDimensionCorrections, requestsCaseworkConstruction, requestsReferenceRepair, reviewedCaseworkInput, revisionReferenceImages } from '@bazis/web-model';
 import type { DimensionGroup, DimensionReviewDraft, ProviderCallReceipt, WebTurnExecution } from '@bazis/web-model';
 import type { ActivityTurn } from './activity.js';
@@ -932,6 +932,34 @@ export class WebStore {
         if (result.rowCount !== 1) throw new Error('Ход передан другому обработчику.');
       },
     };
+  }
+
+  async previousCompoundReading(job: Job, images: ReviewAttachment[]): Promise<WebTurnInput['previousCompoundReading']> {
+    if (!images.length || images.some(image => image.source !== 'project')) return;
+    const only = images.length === 1 ? images[0] : undefined;
+    const { rows } = await this.pool.query<{ reading: NonNullable<WebTurnInput['previousCompoundReading']>; priority: number }>(`
+      WITH active AS (
+        SELECT id, project_id, position FROM web_turns
+        WHERE id=$1 AND project_id=$2 AND lease_token=$3 AND status='running' AND lease_until>clock_timestamp()
+        AND NOT EXISTS (SELECT 1 FROM web_attachments WHERE turn_id=$1)
+      ), prior AS (
+        SELECT t.id,t.status,t.reply_text FROM web_turns t JOIN active ON t.project_id=active.project_id AND t.position<active.position
+        ORDER BY t.position DESC LIMIT 1
+      )
+      SELECT reading.value AS reading,0 AS priority
+      FROM prior JOIN web_turn_checkpoints saved ON saved.id=prior.id CROSS JOIN LATERAL jsonb_each(saved.steps) reading
+      WHERE prior.status='clarify' AND reading.value->>'kind'=$4 AND reading.value->'sourceHashes'=$5::jsonb
+      UNION ALL
+      SELECT jsonb_build_object('observation',reading.value) AS reading,1 AS priority
+      FROM active JOIN web_turns source ON source.id=$6 AND source.project_id=active.project_id AND source.position<active.position
+      JOIN web_attachments a ON a.turn_id=source.id AND a.id=$7
+      JOIN web_turn_checkpoints saved ON saved.id=source.id CROSS JOIN LATERAL jsonb_each(saved.steps) reading
+      WHERE source.status='clarify' AND reading.value->>'kind'='compound'
+        AND EXISTS (SELECT 1 FROM prior WHERE status='clarify' AND reply_text=$8)
+        AND NOT EXISTS (SELECT 1 FROM web_attachments other WHERE other.turn_id=source.id AND other.id<>a.id)
+      ORDER BY priority LIMIT 2`, [job.id, job.project_id, job.lease_token, compoundScaleReading,
+      JSON.stringify(images.map(image => image.contentHash)), only?.sourceTurnId ?? null, only?.attachmentId ?? null, compoundPhotoScaleQuestion]);
+    if (rows[0]?.priority === 0 || rows.length === 1) return rows[0]?.reading;
   }
 
   async confirmedPixels(job: Job, sourceIds: string[], numbers: readonly number[]): Promise<Map<number,Buffer>> {

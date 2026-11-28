@@ -7,7 +7,7 @@ import type { StepContext } from '../src/model-steps.js';
 import type { WebTurnInput } from '../src/planner.js';
 import {
   asksForInformation, describesKitchen, explicitlyTargetedImages, explicitSourceRoles, notesText, readSources, resolveRetry,
-  sourceImageContent, sourceImageIndices, restoreKitchenEstimateRequest, isPureEstimateApproval,userBrief, type SourceNote,
+  sourceImageContent, sourceImageIndices, restoreKitchenEstimateRequest, isPhotoScaleClarification, isPureEstimateApproval,userBrief, type SourceNote,
 } from '../src/reference-context.js';
 import { modelError } from '../src/spec.js';
 
@@ -24,6 +24,12 @@ const inputFor = (sessionId: string, input: Partial<WebTurnInput> = {}): WebTurn
   text: brief, current: null, history: [], images: [firstImage, secondImage], sessionId, ...input,
 });
 const user = (text: string) => ({ role: 'user' as const, text });
+
+it('reuses visual facts for a scale clarification without treating a construction change as a measurement', () => {
+  expect(isPhotoScaleClarification('2700мм - это расстояние от нижней точки шкафа до верхней точки шкафа. Оба шкафа одной высоты')).toBe(true);
+  expect(isPhotoScaleClarification('Высота двери на фото — 2 100 мм.')).toBe(true);
+  expect(isPhotoScaleClarification('Высота двери — 2100 мм. Добавь ящик над полкой.')).toBe(false);
+});
 
 it('повторно использует исходное назначение фото после разрешения оценить размеры, сохраняя дальнейшие точные поправки',()=>{
   const original='Построй кухню. Изображение №2 — целевой вид.';

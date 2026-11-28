@@ -1,4 +1,4 @@
-import { approvesCaseworkDoorPair, cadSchemaDiagnostic, checkpointKey, hasWrittenDeskUnderframe, kitchenRevisionEvidence, needsCaseworkSource, planLocalRevisionEdit, requestedKitchenEvidenceRevision,
+import { approvesCaseworkDoorPair, cadSchemaDiagnostic, checkpointKey, hasWrittenDeskUnderframe, isPhotoScaleClarification, isPureEstimateApproval, kitchenRevisionEvidence, needsCaseworkSource, planLocalRevisionEdit, requestedKitchenEvidenceRevision,
   requestsReferenceRepair, reviewedCaseworkInput, verifyCompoundFiles, webSpecSchema, withProviderReceipts, withTurnCheckpoints } from '@bazis/web-model';
 import type {ArtifactReview, ProviderCallReceipt, WebTurnInput, WebTurnResult, WebStage} from '@bazis/web-model';
 import { createHash } from 'node:crypto';
@@ -134,6 +134,9 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         const original = comparesReference && (repairsDeskUnderframe || !construction?.sourceIds.length) ? await store.currentReferenceSource(job) : undefined;
         const savedSource = repairsDeskUnderframe && original ? original : construction?.sourceIds.length ? construction : original;
         const images=imageDirectory?await store.images(job,imageDirectory,review,savedSource):[];
+        const useSavedScale = releaseVerification === undefined && !current && (decision?.action === 'prepare' ||
+          !decision && (isPhotoScaleClarification(request.text) || isPureEstimateApproval(request.text)));
+        const previousCompoundReading = useSavedScale ? await store.previousCompoundReading(job, images) : undefined;
         if (releaseVerification!==undefined) releaseImages=images;
         const requestedRevision = decision ? undefined : requestedKitchenEvidenceRevision(request.text, history);
         const reference = requestedRevision === undefined ? null : await store.publishedReference(job, requestedRevision);
@@ -147,11 +150,12 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         });
         try {
           completed.add('context');
-          emit({ stage: 'planning', title: localEdit || localReview ? 'Проверяю параметры сохранённой конструкции' : 'Передаю задачу планировщику' });
+          emit({ stage: 'planning', title: previousCompoundReading ? 'Использую сохранённую разметку исходного фото' :
+            localEdit || localReview ? 'Проверяю параметры сохранённой конструкции' : 'Передаю задачу планировщику' });
           const textForPlanner = decision?.action === 'prepare' ? review!.brief : request.text;
           let providerCalled = false;
           const recordReceipt = (receipt: ProviderCallReceipt) => {
-            if (localEdit || localReview) throw new Error('Этот ход выполняется по сохранённой конструкции.');
+            if (localEdit || localReview || previousCompoundReading) throw new Error('Этот ход выполняется по сохранённой конструкции.');
             providerCalled = true;
             if (receipt.status === 'completed' && receipt.stage) completed.add(receipt.stage);
             return store.writeProviderReceipt(job, receipt);
@@ -159,7 +163,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           const invoke = (resume: boolean) => withTurnCheckpoints(checkpoints, () => withProviderReceipts(recordReceipt, () => {
             const input: WebTurnInput = {
               text: textForPlanner, current, images, history, sessionId,
-              previousScene: base?.scene, pendingEdit: pending,
+              previousScene: base?.scene, pendingEdit: pending, previousCompoundReading,
               ...(comparesReference && savedSource && {revisionSources:true}),
               ...(original?.compound && {revisionCompound:original.compound.plan}),
               ...(construction && {caseworkSource:construction.input}),

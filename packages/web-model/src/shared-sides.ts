@@ -11,7 +11,7 @@ export function verifySharedSides(modules: readonly Module[]) {
     const x=module.x+direction[0]*offset, z=module.z+direction[2]*offset;
     const opposite=side==='right'?'left':'right';
     const supported=modules.some(peer=>{
-      if (peer.id===module.id || peer.yaw!==module.yaw || peer.sharedSides?.[opposite] || peer.depth+tolerance<module.depth ||
+      if (peer.id===module.id || peer.yaw!==module.yaw || peer.sharedSides?.[opposite] || peer.openCabinetShell?.[opposite] || peer.depth+tolerance<module.depth ||
           peer.y+peer.plinth>module.y+module.plinth+tolerance || peer.y+peer.height+tolerance<module.y+module.height) return false;
       const distance=opposite==='right'?peer.width:0;
       return Math.abs(peer.x+direction[0]*distance-x)<=tolerance && Math.abs(peer.z+direction[2]*distance-z)<=tolerance;

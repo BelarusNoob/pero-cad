@@ -37,6 +37,21 @@ export function isPureEstimateApproval(text:string) {
     .test(text.trim());
 }
 
+export const compoundPhotoScaleQuestion = 'Какому ребру на фото соответствует заданный размер? Назовите деталь и сторону или отметьте концы ребра.';
+export const compoundScaleReading = 'compound-scale-reading';
+
+const scaleNumber = String.raw`\d+(?:[ \u00a0]\d{3})*(?:[.,]\d+)?\s*(?:мм|см|м|mm|cm|m)`;
+const scaleAxis = String.raw`(?:высот|ширин|глубин|длин|толщин|размер|диаметр|height|width|depth|length|thickness|diameter)\p{L}*`;
+const scaleOnly = new RegExp(`^(?:(?:уточняю|ориентир)\\s*[:,-]?\\s*)?(?:${scaleAxis}[^.!?;\\n\\d]{0,96}${scaleNumber}|` +
+  `${scaleNumber}\\s*[-–—:=]?\\s*(?:это\\s+)?(?:${scaleAxis}|расстояни\\p{L}*)[^.!?;\\n\\d]{0,110})\\s*$`, 'iu');
+const equalScale = /^(?:оба|обе|все)\s+[^.!?;\n\d]{1,64}\s+(?:одной|одинаковой|одинакового|одинаковых)\s+(?:высоты|ширины|глубины|длины|толщины|размера|размеров)\s*$/iu;
+
+/** A scale reply changes the measurement, while the saved image still determines the construction. */
+export function isPhotoScaleClarification(text: string) {
+  const clauses = text.normalize('NFKC').split(/[!?;\n]|\.(?!\d)/u).map(clause => clause.trim()).filter(Boolean);
+  return clauses.some(clause => scaleOnly.test(clause)) && clauses.every(clause => scaleOnly.test(clause) || equalScale.test(clause));
+}
+
 export function restoreKitchenEstimateRequest(input:WebTurnInput):WebTurnInput {
   if(input.current||!isPureEstimateApproval(input.text)||input.history.at(-1)?.role!=='assistant'||!input.images.length||
     input.images.some(image=>image.source==='current')||new Set(input.images.map(image=>image.sourceTurnId)).size!==1)return input;

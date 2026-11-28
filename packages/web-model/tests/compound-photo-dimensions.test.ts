@@ -3,7 +3,7 @@ import { compileCompoundAssembly } from '../src/compound-geometry.js';
 import { lowerPhotoCasework } from '../src/compound-photo-casework.js';
 import { compoundCameraMatrix, type CompoundCamera } from '../src/compound-photo-camera.js';
 import { calibrateCompoundPhoto } from '../src/compound-photo-optics.js';
-import { compoundAnchorAxis, literalCaseworkPhotoAnchors, literalCompoundDeskDimensions, literalCompoundPanelDimensions,
+import { compoundAnchorAxis, literalCaseworkPhotoAnchors, literalCompoundCaseworkDimensions, literalCompoundDeskDimensions, literalCompoundPanelDimensions,
   literalCompoundSupportDimensions, normalizeCompoundPhotoAssembly, signedCompoundPhotoAnchor,
   type CompoundPhotoNode, type CompoundPhotoPerception, type CompoundPhotoPlane } from '../src/compound-photo-perception.js';
 import { readPhotoDimensions } from '../src/photo-dimension-perception.js';
@@ -31,6 +31,10 @@ function worktop(id = 'desktop', name = 'Столешница', x = 0): Compound
 function support(id: string, x: number, z: number): CompoundPhotoNode {
   return { id, name: 'Ножка', kind: 'support', finish: { kind: 'metal' }, planes: [],
     cylinder: { top: project([x,680,z]), bottom: project([x,0,z]), topDiameter: [project([x-22,680,z]),project([x+22,680,z])] } };
+}
+function casework(id: string, name: string, x = 0): CompoundPhotoNode {
+  return { id, name, kind: 'casework', finish: { kind: 'board' },
+    planes: [{ face: 'front', quad: quad([[x,2700,0],[x+700,2700,0],[x+700,0,0],[x,0,0]]) }] };
 }
 function observe(nodes: CompoundPhotoNode[], relations: CompoundPhotoPerception['assembly']['relations'] = []): CompoundPhotoPerception {
   return { kind: 'compound', subject: 'Композиция', sources: [{image:1, role:'appearance'}], assembly: {image:1, nodes, relations} };
@@ -145,6 +149,69 @@ describe('signed dimensions in compound photo references', () => {
     const prior = anchors.map(source => ({ source, from:[0,0,-350] as Vec3, to:[0,0,-350] as Vec3, axis:0 as const }));
     const built = lowerPhotoCasework(casework, camera, prior, 0, true, []);
     expect(built?.block).toMatchObject({width:360,height:700,depth:580});
+  });
+
+  it('applies an authored height to both selected cabinet bodies with distinct observed labels', () => {
+    const left = casework('left', 'Корпус с открытой нишей'), right = casework('right', 'Платяной шкаф', 950);
+    const nodes = [left, worktop(), right], capture = observe(nodes);
+    const quote = 'высота шкафов - 2700мм';
+    const brief = 'Создай модель этих двух шкафов, размеры считай относительно других элементов, ' + quote;
+    const rows = literalCompoundCaseworkDimensions(capture, brief);
+    expect(rows).toEqual([left, right].map(({ id }) => ({ nodeId: id, axis: 'height', valueMm: 2700, quote })));
+    const anchors = literalCaseworkPhotoAnchors(capture, brief);
+    expect(anchors.map(anchor => [anchor.nodeId, compoundAnchorAxis(anchor), anchor.lengthMm])).toEqual([
+      ['left', 'height', 2700], ['right', 'height', 2700],
+    ]);
+    for (const owner of [left, right]) {
+      const anchor = { nodeId: owner.id, face: 'front', edge: 3, lengthMm: 2700, quote } as const;
+      expect(signedCompoundPhotoAnchor(anchor, owner, brief, nodes)).toBe(true);
+      expect(signedCompoundPhotoAnchor(anchor, owner, brief + ', глубина 600 мм', nodes)).toBe(true);
+      expect(signedCompoundPhotoAnchor(anchor, owner, brief)).toBe(false);
+      expect(signedCompoundPhotoAnchor({ ...anchor, edge: 0 }, owner, brief, nodes)).toBe(false);
+      expect(signedCompoundPhotoAnchor({ ...anchor, lengthMm: 2800 }, owner, brief, nodes)).toBe(false);
+    }
+  });
+
+  it('recognizes the written bottom-to-top span when the next sentence assigns it to both cabinets', () => {
+    const left = casework('left', 'Прихожая'), right = casework('right', 'Шкаф', 950);
+    const nodes = [left, right], capture = observe(nodes);
+    const quote = '2700мм - это расстояние от нижней точки шкафа до верхней точки шкафа';
+    const brief = quote + '. Оба шкафа одной высоты.';
+    expect(literalCompoundCaseworkDimensions(capture, brief)).toEqual(
+      nodes.map(({ id }) => ({ nodeId: id, axis: 'height', valueMm: 2700, quote })));
+    expect(signedCompoundPhotoAnchor({ nodeId: left.id, face: 'front', edge: 3, lengthMm: 2700, quote }, left, brief, nodes)).toBe(true);
+    expect(literalCompoundCaseworkDimensions(capture, quote)).toEqual([]);
+    expect(literalCompoundCaseworkDimensions(capture, '2700 мм от нижней до верхней точки дверцы. Оба шкафа одной высоты.')).toEqual([]);
+    expect(literalCompoundCaseworkDimensions(capture, 'Оба шкафа от нижней до верхней точки 270 см.'))
+      .toMatchObject(nodes.map(({ id }) => ({ nodeId: id, axis: 'height', valueMm: 2700 })));
+  });
+
+  it('requires an unambiguous shared number and cabinet group, and keeps individually written widths', () => {
+    const left = casework('left', 'Левый шкаф'), right = casework('right', 'Правый шкаф', 950);
+    const capture = observe([left, right]);
+    expect(literalCompoundCaseworkDimensions(capture, 'Высота 2 шкафов — 2,7 м, глубина 60 см. Ширина правого шкафа — 900 мм.'))
+      .toMatchObject([
+        { nodeId: 'left', axis: 'height', valueMm: 2700 },
+        { nodeId: 'right', axis: 'height', valueMm: 2700 },
+        { nodeId: 'right', axis: 'width', valueMm: 900 },
+      ]);
+    for (const quote of [
+      'Высота обоих шкафов примерно 2700 мм',
+      'Примерная высота шкафов 2700 мм',
+      'Высота обоих шкафов 2700–2800 мм',
+      'Высота обоих шкафов 2700 мм и 2800 мм',
+      'Общая высота обоих шкафов 2700 мм',
+      'Высота шкафов справа 2700 мм',
+    ]) {
+      expect(literalCompoundCaseworkDimensions(capture, quote)).toEqual([]);
+      expect(signedCompoundPhotoAnchor({ nodeId: left.id, face: 'front', edge: 3, lengthMm: 2700, quote }, left, quote, [left, right])).toBe(false);
+    }
+    const shared = 'Высота обоих шкафов — 2700 мм';
+    expect(literalCompoundCaseworkDimensions(observe([left, right, casework('third', 'Третий шкаф', 1900)]), shared)).toEqual([]);
+    expect(literalCompoundCaseworkDimensions(observe([right, casework('sideboard', 'Тумба')]), shared)).toEqual([]);
+    expect(literalCompoundCaseworkDimensions(observe([right, worktop()]), shared)).toEqual([]);
+    expect(literalCompoundCaseworkDimensions(capture, 'Высота левого шкафа — 2300 мм'))
+      .toMatchObject([{ nodeId: 'left', axis: 'height', valueMm: 2300 }]);
   });
 
   it('uses the stated panel quantities in the compiled assembly and retains the literal source', async () => {

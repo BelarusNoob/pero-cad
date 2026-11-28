@@ -3,6 +3,7 @@ import { explicitEnvelope } from './dimensions.js';
 import type { FastImageSize } from './fast-perception.js';
 import type { PhotoDimensionPerception } from './photo-dimension-perception.js';
 import { literalPanelDimensions, literalReferenceAxes, namedReferenceDimensions, quotedLengthMm, referenceMeasurementClauses,
+  unambiguousReferenceHeight, unambiguousReferenceLength,
   type PanelReferenceAxis } from './reference-measurements.js';
 
 const key = z.string().regex(/^[a-z][a-z0-9_-]{0,31}$/u);
@@ -406,19 +407,94 @@ function matchesNodeName(owner: CompoundPhotoNode, text: string) {
   }) || owner.kind === 'worktop' && worktopNoun.test(text);
 }
 
+const nodeName = (value: string) => value.normalize('NFKC').toLowerCase().split(/\s+(?:на|под|перед|над|рядом с|возле|с|со|with|under|next to)\s+/u, 1)[0];
+const roots = (value: string) => (value.match(/\p{L}{3,}/gu) ?? []).map(word => word.replace(
+  /(?:ого|его|ому|ему|ыми|ими|ами|ями|ый|ий|ая|яя|ое|ее|ую|юю|ые|ие|ых|их|ой|ей|ом|ем|а|я|ы|и|у|ю|е|ь)$/u, ''));
+
 function dimensionOwner(nodes: readonly CompoundPhotoNode[], clause: string) {
-  const noun = (value: string) => value.normalize('NFKC').toLowerCase().split(/\s+(?:на|под|перед|над|рядом с|возле|с|со|with|under|next to)\s+/u, 1)[0];
-  const prefix = noun(clause.split(/\d/u, 1)[0]);
+  const prefix = nodeName(clause.split(/\d/u, 1)[0]);
   const options = nodes.filter(node => (node.kind === 'worktop' || node.kind === 'casework') && matchesNodeName(node, prefix));
   if (options.length === 1) return options[0];
   if (!options.length) return;
-  const roots = (value: string) => (value.match(/\p{L}{3,}/gu) ?? []).map(word => word.replace(
-    /(?:ого|его|ому|ему|ыми|ими|ами|ями|ый|ий|ая|яя|ое|ее|ую|юю|ые|ие|ых|их|ой|ей|ом|ем|а|я|ы|и|у|ю|е|ь)$/u, ''));
   const words = new Set(roots(prefix));
-  const labels = options.map(node => ({ node, label: new Set(roots(noun(node.name))) }));
+  const labels = options.map(node => ({ node, label: new Set(roots(nodeName(node.name))) }));
   const scores = labels.map(candidate => ({ ...candidate, score: [...candidate.label].filter(word => word.length >= 3 && words.has(word) &&
     labels.every(other => other === candidate || !other.label.has(word))).length })).sort((a, b) => b.score - a.score);
   return scores[0].score > scores[1].score ? scores[0].node : undefined;
+}
+
+const cabinetNoun = String.raw`(?:шкаф(?:а|у|е|ом|ы|ов|ам|ами|ах)?|(?:cabinet|cupboard|wardrobe)s?)`;
+const pluralCabinet = String.raw`(?:шкаф(?:ы|ов|ам|ами|ах)|(?:cabinet|cupboard|wardrobe)s)`;
+const countedCabinets = String.raw`(?:об(?:а|е|оих|оим|оими)|дв(?:а|е|ух|ум|умя)|both|two|[2-9]|1\d|2[0-4])`;
+const allCabinets = String.raw`(?:вс(?:е|ех|ем|еми)|кажд\p{L}*|all|each|every)`;
+const cabinetSelector = `(?:${countedCabinets}|${allCabinets})`;
+const determiner = String.raw`(?:(?:эти(?:х|м|ми)?|the|these)\s+)?`;
+const cabinetQualifier = String.raw`(?:[а-я]+(?:ых|их|ые|ие|ого|его|ый|ий)|upper|lower|left|right|mounted|freestanding)`;
+const qualifier = `(?:${cabinetQualifier}\\s+)?`;
+const cabinetGroup = `${determiner}(?:${cabinetSelector}\\s+(?:of\\s+)?${determiner}${qualifier}${cabinetNoun}|${qualifier}${pluralCabinet})`;
+const groupHeightHeading = new RegExp(String.raw`^(?:(?:полная|наружная|overall|общая|суммарная|combined|total|(?:примерн|приблизительн|ориентировочн|approx)\p{L}*)\s+)?(?:высот\p{L}*|height\s+of)\s+(${cabinetGroup})(?!\p{L})`, 'iu');
+const cabinetGroupHeading = new RegExp(String.raw`^(?:(?:создай(?:те)?|сделай(?:те)?|построй(?:те)?|спроектируй(?:те)?|изготовь(?:те)?|create|build|model)\s+(?:(?:мне|нам|модель|a model of)\s+)*)?(?:(?:у|для|for)\s+)?(${cabinetGroup})(?!\p{L})`, 'iu');
+const cabinetName = new RegExp(String.raw`(?<!\p{L})${cabinetNoun}(?!\p{L})`, 'iu');
+const otherCasework = /(?<!\p{L})(?:тумб\p{L}*|комод\p{L}*|стеллаж\p{L}*|консол\p{L}*|(?:sideboard|credenza|pedestal|dresser|bookcase)s?|shelving)(?!\p{L})/iu;
+const cabinetSelection = new RegExp(String.raw`^${determiner}(${cabinetSelector})\s+(?:of\s+)?${determiner}`, 'iu');
+const cabinetCount = new RegExp(`^${countedCabinets}$`, 'iu');
+const selectedCabinetQualifier = new RegExp(String.raw`^(${cabinetQualifier})\s+${cabinetNoun}(?!\p{L})`, 'iu');
+const sameHeight = /(?<!\p{L})(?:одной\s+высоты|одинаков\p{L}*\s+(?:по\s+)?высот\p{L}*|same\s+height|equal\s+height)(?!\p{L})/iu;
+const combinedHeight = /(?<!\p{L})(?:общ\p{L}*|суммарн\p{L}*|combined|total)\s+(?:высот\p{L}*|height)(?!\p{L})/iu;
+const bareHeight = /^(?:высота|height)\s*(?:[:=–—-]\s*)?\d/iu;
+const cabinetHeightDatumOwner = `(?:\\s+(?:${cabinetNoun}|корпуса|корпусов))?`;
+const cabinetHeightDatums = new RegExp(String.raw`(?<!\p{L})от\s+(?:нижн(?:ей|его)(?:\s+(?:точки|кромки|грани|края))?|низа|основания)${cabinetHeightDatumOwner}\s+до\s+(?:верхн(?:ей|его)\s+(?:точки|кромки|грани|края)|верха)${cabinetHeightDatumOwner}(?!\p{L})(?=\s*(?:$|[-–—:=,.)]|\d))`, 'iu');
+const heightHeadingTail = /^\s*(?:$|[-–—:=,]|\d|(?:равн\p{L}*|составля\p{L}*|is|are)(?!\p{L}))/iu;
+const groupHeadingTail = /^\s*(?:$|[-–—:=,]|\d|по\s|высот|имеют|одной|одинаков|от\s|(?:на|с|со)\s+(?:фото|снимк|изображени)|height|have|share|are)/iu;
+
+type CabinetGroupScope = { selected: boolean; count?: number; qualifier?: string };
+type CaseworkMeasurementClause = { quote: string; scope?: CabinetGroupScope; valueMm?: number };
+
+function cabinetGroupScope(phrase: string): CabinetGroupScope {
+  const selection = cabinetSelection.exec(phrase);
+  const rest = phrase.slice(selection?.[0].length ?? 0).replace(new RegExp(`^${determiner}`, 'iu'), '');
+  const qualifier = selectedCabinetQualifier.exec(rest)?.[1].toLowerCase();
+  const term = selection?.[1];
+  const count = term && cabinetCount.test(term) ? Number(term) || 2 : undefined;
+  return { selected: !!term || !!qualifier, count, qualifier };
+}
+
+function caseworkMeasurementClauses(brief: string): CaseworkMeasurementClause[] {
+  const clauses = referenceMeasurementClauses(brief).map(clause => clause.trim()).filter(Boolean);
+  const headings = clauses.map(quote => {
+    const axis = groupHeightHeading.exec(quote);
+    const heading = axis ?? cabinetGroupHeading.exec(quote);
+    if (!heading) return;
+    const tail = quote.slice(heading[0].length);
+    return { phrase: heading[1], scope: cabinetGroupScope(heading[1]), usable: (axis ? heightHeadingTail : groupHeadingTail).test(tail) };
+  });
+  let selection: CabinetGroupScope | undefined;
+  return clauses.map((quote, i) => {
+    const heading = headings[i], next = headings[i + 1], previous = headings[i - 1];
+    if (heading?.usable && heading.scope.selected) selection = heading.scope;
+    const datums = cabinetHeightDatums.test(quote);
+    const clarification = next?.usable && sameHeight.test(clauses[i + 1]) ? next.scope : undefined;
+    let scope: CabinetGroupScope | undefined;
+    if (heading) scope = heading.scope.selected ? heading.scope : selection ?? heading.scope;
+    else if (datums) scope = clarification ?? (previous?.usable ? previous.scope : undefined);
+    else if (previous?.usable && bareHeight.test(quote)) scope = previous.scope;
+    if (!scope || quote.length > 140 || heading && !heading.usable || combinedHeight.test(quote)) return { quote, scope };
+    const measurement = heading ? quote.replace(heading.phrase, 'шкафов') : quote;
+    const valueMm = datums ? unambiguousReferenceLength(measurement) : unambiguousReferenceHeight(measurement);
+    return { quote, scope, valueMm };
+  });
+}
+
+function caseworkHeightOwners(nodes: readonly CompoundPhotoNode[], scope: CabinetGroupScope) {
+  const qualifier = scope.qualifier && roots(scope.qualifier)[0];
+  const eligible = nodes.filter(node => node.kind === 'casework' && (!qualifier || roots(nodeName(node.name)).includes(qualifier)));
+  const named = eligible.filter(node => cabinetName.test(nodeName(node.name)));
+  if (scope.count === undefined) return named.length >= 2 ? named : [];
+  if (named.length === scope.count) return named;
+  if (named.length > scope.count) return [];
+  // A functional label can omit the furniture noun. The explicit count must exhaust the eligible observed pieces.
+  const candidates = eligible.filter(node => named.includes(node) || !otherCasework.test(nodeName(node.name)));
+  return candidates.length === scope.count ? candidates : [];
 }
 
 function visiblyLongWorktop(owner: CompoundPhotoNode) {
@@ -445,9 +521,21 @@ function unqualifiedWorktopLength(owner: CompoundPhotoNode, nodes: readonly Comp
 /** Require the literal dimension to apply to the declared direction and the observed owner. */
 export function signedCompoundPhotoAnchor(anchor: CompoundPhotoAnchor, owner: CompoundPhotoNode, brief: string,
   nodes: readonly CompoundPhotoNode[] = [owner]) {
-  const text = anchor.quote.normalize('NFKC').toLowerCase();
-  if (dimensionOwner(nodes, anchor.quote)?.id !== owner.id) return false;
   const axis = compoundAnchorAxis(anchor);
+  const claims = caseworkMeasurementClauses(brief).filter(claim => claim.scope && claim.quote.includes(anchor.quote));
+  if (claims.length) {
+    if (axis !== 'height') return false;
+    return claims.some(({ quote, scope, valueMm }) => {
+      if (!scope || valueMm === undefined || Math.abs(valueMm - anchor.lengthMm) >= .1 ||
+        !caseworkHeightOwners(nodes, scope).some(node => node.id === owner.id)) return false;
+      if (quote === anchor.quote) return true;
+      const [excerpt] = caseworkMeasurementClauses(anchor.quote);
+      const excerptMm = excerpt?.scope ? excerpt.valueMm : cabinetHeightDatums.test(anchor.quote)
+        ? unambiguousReferenceLength(anchor.quote) : unambiguousReferenceHeight(anchor.quote);
+      return excerptMm !== undefined && Math.abs(valueMm - excerptMm) < .1;
+    });
+  }
+  if (groupHeightHeading.test(anchor.quote) || cabinetGroupHeading.test(anchor.quote) || dimensionOwner(nodes, anchor.quote)?.id !== owner.id) return false;
   if (owner.kind === 'worktop') {
     if (axis === 'height') return false;
     const panel = literalPanelDimensions(anchor.quote);
@@ -457,13 +545,14 @@ export function signedCompoundPhotoAnchor(anchor: CompoundPhotoAnchor, owner: Co
   const literal = namedReferenceDimensions(anchor.quote, owner.name)[axis] ?? explicitEnvelope(anchor.quote)[axis];
   if (literal !== undefined) return brief.includes(anchor.quote) && Math.abs(literal - anchor.lengthMm) < .1;
   if (!quotedLengthMm(brief, anchor.quote, anchor.lengthMm)) return false;
+  const text = anchor.quote.normalize('NFKC').toLowerCase();
   if (height.test(text)) return axis === 'height';
   if (depth.test(text)) return axis === 'depth';
   if (width.test(text)) return axis === 'width';
   return length.test(text) && axis !== 'height';
 }
 
-/** Recover signed cabinet dimensions only when the clause identifies exactly one observed owner. */
+/** Bind written cabinet dimensions to visible edges of the respective owners. */
 export function literalCaseworkPhotoAnchors(observation: CompoundPhotoPerception, brief: string) {
   const result: CompoundPhotoAnchor[] = [];
   for (const { nodeId, axis, valueMm, quote } of literalCompoundCaseworkDimensions(observation, brief)) {
@@ -485,9 +574,20 @@ export function literalCaseworkPhotoAnchors(observation: CompoundPhotoPerception
 
 export function literalCompoundCaseworkDimensions(observation: CompoundPhotoPerception, brief: string): CompoundCaseworkDimension[] {
   const nodes = observation.assembly.nodes.filter(node => node.kind === 'casework');
-  return referenceMeasurementClauses(brief).flatMap(clause => {
-    const quote = clause.trim(), owner = dimensionOwner(nodes, quote);
-    if (!owner || quote.length > 140) return [];
+  const heights = new Set<string>();
+  return caseworkMeasurementClauses(brief).flatMap(({ quote, scope, valueMm }): CompoundCaseworkDimension[] => {
+    if (quote.length > 140) return [];
+    if (scope) {
+      if (valueMm === undefined) return [];
+      return caseworkHeightOwners(nodes, scope).flatMap(node => {
+        const key = `${node.id}:${valueMm}`;
+        if (heights.has(key)) return [];
+        heights.add(key);
+        return [{ nodeId: node.id, axis: 'height', valueMm, quote }];
+      });
+    }
+    const owner = dimensionOwner(nodes, quote);
+    if (!owner) return [];
     const dimensions = { ...explicitEnvelope(quote), ...namedReferenceDimensions(quote, owner.name) };
     return (['width','height','depth'] as const).flatMap(axis => dimensions[axis] === undefined ? [] :
       [{ nodeId: owner.id, axis, valueMm: dimensions[axis]!, quote }]);

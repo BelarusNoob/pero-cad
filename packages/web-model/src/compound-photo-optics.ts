@@ -14,6 +14,7 @@ import { compoundAnchorAxis, compoundPhotoAnchors, compoundPlaneEdge, literalCas
   type CompoundPhotoPerception, type CompoundPhotoPoint, type CompoundPhotoRelation } from './compound-photo-perception.js';
 import { registerCompoundPhoto } from './compound-photo-raster.js';
 import { placeCompoundPhotoGroups, placeCompoundPhotoGroupsFromPixels } from './compound-photo-group-placement.js';
+import { placeFrontalPhotoCabinets } from './compound-photo-frontal.js';
 import type { CompoundPhotoCalibration } from './compound-photo-evidence.js';
 import { readVisibleMetalEnd, readWoodenReturnFront, refineWrittenWoodPanel, type WrittenPhotoDatums } from './compound-photo-datums.js';
 import { fitLevelVanishing } from './compound-photo-vanishing.js';
@@ -1061,7 +1062,7 @@ function calibrationFrom(observation: CompoundPhotoPerception, options: Compound
 function mergeIntegralCaseworkCovers(source: CompoundPhotoPerception, brief: string): CompoundPhotoPerception {
   const { nodes, relations } = source.assembly;
   const authored = new Set([...literalCompoundPanelDimensions(source, brief), ...literalCompoundDeskDimensions(source, brief),
-    ...compoundPhotoAnchors(source.assembly).filter(anchor => nodes.some(node => node.id === anchor.nodeId && signedCompoundPhotoAnchor(anchor, node, brief)))
+    ...compoundPhotoAnchors(source.assembly).filter(anchor => nodes.some(node => node.id === anchor.nodeId && signedCompoundPhotoAnchor(anchor, node, brief, nodes)))
   ].map(value => value.nodeId));
   const caps = nodes.flatMap(cap => {
     if (cap.kind !== 'worktop' || authored.has(cap.id)) return [];
@@ -1123,6 +1124,8 @@ export async function calibrateCompoundPhoto(source: CompoundPhotoPerception, op
   const grouped = !options.scope && (await placeCompoundPhotoGroupsFromPixels(registered ?? observation, options.brief, size, bytes,
     registered ? observation : undefined).catch(() => undefined) ?? placeCompoundPhotoGroups(observation, options.brief, size));
   if (grouped) return grouped;
+  const frontal = options.scope !== 'desk' && await placeFrontalPhotoCabinets(observation, options.brief, size, bytes, registered);
+  if (frontal) return frontal;
   let datums:WrittenPhotoDatums|undefined;
   if (registered) {
     const writtenThickness = new Set(literalCompoundPanelDimensions(registered, options.brief)

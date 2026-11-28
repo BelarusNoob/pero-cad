@@ -89,6 +89,8 @@ export const moduleSchema = z
     sharedSides: z.object({left:z.boolean().optional(),right:z.boolean().optional()}).strict().optional()
       .describe('На указанной стороне корпус примыкает к боковине соседнего корпуса и использует её как опору.'),
     sharedTop: z.literal(true).optional().describe('Верх корпуса закрывает отдельная общая крышка. Боковины доходят до её нижней пласти.'),
+    openCabinetShell: z.object({ left: z.boolean(), right: z.boolean() }).strict().optional()
+      .describe('У корпуса открытый верх. Указанные боковины состоят из отдельных панелей нижних отсеков.'),
     frontCorners: z.object({ radiusMm: size.min(.01).max(3000), sides: z.array(z.enum(['left', 'right'])).min(1).max(2).optional(),
       sideRadiiMm: z.object({ left: size.min(.01).max(3000).optional(), right: size.min(.01).max(3000).optional() }).strict().optional(),
       sideWidthsMm: z.object({ left: size.optional(), right: size.optional() }).strict().optional()

@@ -28,7 +28,7 @@ import { DEFAULT_WEB_MODEL } from './model-catalog.js';
 import { isProviderError, isProviderInputLimit } from './model-limit.js';
 import { createStepContext, type StepContext } from './model-steps.js';
 import { planWebTurn, type WebTurnInput, type WebTurnResult } from './planner.js';
-import { asksForInformation, describesKitchen, notesText, resolveRetry, userBrief, type SourceNote } from './reference-context.js';
+import { asksForInformation, compoundPhotoScaleQuestion, compoundScaleReading, describesKitchen, notesText, resolveRetry, userBrief, type SourceNote } from './reference-context.js';
 import { compileScene } from './scene.js';
 import { builtCaseworkMessage } from './casework-chat.js';
 import { decorativeFacadeRequested } from './casework-front-relief.js';
@@ -57,7 +57,7 @@ import { answerDimensionReview, dimensionQuestion } from './dimension-review.js'
 import { reviewExistingComponent, isExistingComponentDimensionRequest } from './dimension-existing.js';
 import { prepareGeneralDimensionReview } from './dimension-general.js';
 import { prepareDimensionRecipe } from './dimension-recipe.js';
-import { asCaseworkPhotoObservation, perceivePhotoDimensions, type PhotoDimensionPerception } from './photo-dimension-perception.js';
+import { asCaseworkPhotoObservation, perceivePhotoDimensions, readPhotoDimensions, type PhotoDimensionPerception } from './photo-dimension-perception.js';
 import { compactPhotoCaseworkBrief } from './photo-casework-prompt.js';
 import { proposeSlatPartitionDimensions, compileSlatPartition, partitionLayoutIssue } from './slat-partition.js';
 import { requestsReferenceRepair } from './appearance-review.js';
@@ -436,7 +436,15 @@ async function designCompound(input: WebTurnInput, brief: string, evidence: Fast
       ? 'Нужно уточнить, как установлен узел «' + unresolved[0] + '». В каком месте он соединяется с остальной мебелью?'
       : issue?.stage === 'ground' ? 'Уточните опору изделия. Какие ножки или корпуса стоят на одном уровне пола?'
         : issue?.stage === 'underframe' ? 'Покажите с торца, где нижние ножки соединяются с продольным ребром и где верхние опоры примыкают к столешнице.'
-        : 'Какому ребру на фото соответствует заданный размер? Назовите деталь и сторону или отметьте концы ребра.';
+        : compoundPhotoScaleQuestion;
+    if (text === compoundPhotoScaleQuestion) {
+      const sourceHashes = input.images.map(image => image.contentHash ?? createHash('sha256').update(image.data, 'base64').digest('hex'));
+      await saveTurnCheckpoint(checkpointKey(compoundScaleReading, sourceHashes), {
+        kind: compoundScaleReading, sourceHashes, imageSizes: evidence.sizes, observation: { ...observation, coordinateSpace: 'pixels' },
+      });
+      if (input.previousCompoundReading) return { kind: 'clarify', execution: 'local-parameters', text:
+        'Принял уточнение размера. Чтобы связать его с исходным видом, отметьте две точки, между которыми он задан, или приложите вид, где обе точки видны целиком.' };
+    }
     return { kind: 'clarify', execution: 'fast-casework', text };
   }
   const draft = prepareCompoundDraft(calibration, brief, evidence.sizes, input.images);
@@ -452,6 +460,22 @@ async function designCompound(input: WebTurnInput, brief: string, evidence: Fast
   const names = draft.snapshot.kind === 'compound' ? draft.snapshot.plan.input.nodes.map(node => node.name) : [];
   return dimensionQuestion(draft, names.length && names.length <= 8
     ? 'На фото распознаны ' + names.join(', ') + '. Подходят ли размеры для построения?' : undefined);
+}
+
+async function resolveSavedCompoundScale(input: WebTurnInput, brief: string) {
+  const reading = input.previousCompoundReading!;
+  const sizes = reading.imageSizes ?? await fastPerceptionImageSizes(input);
+  input.onActivity?.({ stage: 'reference', title: 'Применяю уточнённый размер к распознанным деталям' });
+  let observation: PhotoDimensionPerception | undefined;
+  try {
+    observation = readPhotoDimensions({ role: 'assistant', content: JSON.stringify(reading.observation) }, sizes, 'json');
+  } catch (error) {
+    if (!isProviderError(error) || error.code !== 'MODEL_INVALID') throw error;
+  }
+  if (observation?.kind !== 'compound') return { kind: 'clarify' as const, execution: 'local-parameters' as const,
+    text: 'В сохранённой разметке не хватает общего вида. Приложите фото, на котором целиком видны детали, к которым относится размер.' };
+  const result = await designCompound(input, brief, { ...emptyDimensionSources(), sizes }, observation);
+  return { ...result, execution: 'local-parameters' as const };
 }
 
 async function checkedCaseworkReview(input: WebTurnInput, brief: string, sources: FastSources, layout: FastPerception, ctx: StepContext,
@@ -864,6 +888,7 @@ export async function designWebFurniture(requested: WebTurnInput): Promise<WebTu
     });
   }
   const input = resolveRetry(requested);
+  if (!input.current && input.previousCompoundReading && input.images.length) return resolveSavedCompoundScale(input, userBrief(input));
   if (input.current && input.revisionCompound && hasWrittenDeskUnderframe(input.text)) {
     const saved = input.revisionCompound;
     const image = input.images.findIndex(item => item.contentHash === saved.sourceHash);

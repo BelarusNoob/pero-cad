@@ -14,9 +14,7 @@ const axisOf = (word: string): ReferenceDimensionAxis => /^(выс|height)/u.tes
 const unitFactor = (value: string) => /^(см|cm)$/u.test(value) ? 10 : /^(м|m)$/u.test(value) ? 1000 : 1;
 const numeric = (value: string) => Number(value.replace(/[ \u00a0]/gu, '').replace(',', '.'));
 
-/** Read dimensions within one noun's clause. “30 см в высоту и 15 в ширину” shares the unit. */
-export function literalReferenceAxes(text: string): Partial<Record<ReferenceDimensionAxis, number>> {
-  const clause = normalize(text);
+function referenceAxisMeasurements(clause: string) {
   const spans: { start: number; end: number; axis: ReferenceDimensionAxis; value: number; unit?: string }[] = [];
   for (const match of clause.matchAll(new RegExp(number + unit + String.raw`\s+(?:(?:в|по)\s+` + axisWord + '|' + instrumentalAxis + String.raw`)(?!\p{L})`, 'gu'))) {
     spans.push({ start: match.index, end: match.index + match[0].length, axis: axisOf(match[3] ?? match[4]), value: numeric(match[1]), unit: match[2] });
@@ -30,12 +28,41 @@ export function literalReferenceAxes(text: string): Partial<Record<ReferenceDime
   }
   const units = new Set(spans.flatMap(span => span.unit ? [unitFactor(span.unit)] : []));
   const shared = units.size === 1 ? [...units][0] : 1;
+  return spans.map(span => ({...span, mm: span.value * (span.unit ? unitFactor(span.unit) : shared)}));
+}
+
+/** Read dimensions within one noun's clause. “30 см в высоту и 15 в ширину” shares the unit. */
+export function literalReferenceAxes(text: string): Partial<Record<ReferenceDimensionAxis, number>> {
   const dimensions: Partial<Record<ReferenceDimensionAxis, number>> = {};
-  for (const span of spans) {
-    const mm = span.value * (span.unit ? unitFactor(span.unit) : shared);
-    if (mm > 0 && mm <= 12000) dimensions[span.axis] = mm;
+  for (const { axis, mm } of referenceAxisMeasurements(normalize(text))) {
+    if (mm > 0 && mm <= 12000) dimensions[axis] = mm;
   }
   return dimensions;
+}
+
+const uncertainReferenceLength = /(?<!\p{L})(?:не|около|примерн\p{L}*|приблизительн\p{L}*|ориентировочн\p{L}*|порядка|предположительно|разн\p{L}*|или|about|approx\p{L}*|roughly|different|or)(?!\p{L})|(?<!\p{L})(?:от|до|up to|at least)\s+\d|[≈~±<>≤≥]\s*\d|\d\s*[-–…]\s*\d/u;
+
+/** An authored height must be a single positive quantity, with other numbers assigned to their own axes. */
+export function unambiguousReferenceHeight(text: string) {
+  const clause = normalize(text);
+  if (uncertainReferenceLength.test(clause)) return;
+  const measurements = referenceAxisMeasurements(clause);
+  const heights = measurements.filter(span => span.axis === 'height');
+  if (heights.length !== 1 || [...clause.matchAll(/\d/gu)].some(({ index }) =>
+    !measurements.some(span => index >= span.start && index < span.end))) return;
+  const { mm } = heights[0];
+  return mm > 0 && mm <= 12000 ? mm : undefined;
+}
+
+/** Read one authored length when the axis is stated by a description of its endpoints. */
+export function unambiguousReferenceLength(text: string) {
+  const clause = normalize(text);
+  if (uncertainReferenceLength.test(clause)) return;
+  const measures = [...clause.matchAll(new RegExp(number + unit, 'gu'))];
+  if (measures.length !== 1 || /\d/u.test(clause.slice(0, measures[0].index) + clause.slice(measures[0].index + measures[0][0].length))) return;
+  const [,value, units] = measures[0];
+  const mm = numeric(value) * unitFactor(units ?? '');
+  return mm > 0 && mm <= 12000 ? mm : undefined;
 }
 
 function readAxes(clause: string): Envelope {

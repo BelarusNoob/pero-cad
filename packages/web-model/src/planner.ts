@@ -84,6 +84,8 @@ export interface WebTurnInput {
   /** Original source batch of the revision under comparison. */
   revisionSources?: boolean;
   revisionCompound?: import('./compound-design.js').CompoundPhotoPlan;
+  /** Validated visual observation bound by the server to the same original reference batch. */
+  previousCompoundReading?: { observation: unknown; imageSizes?: import('./fast-perception.js').FastImageSize[] };
   dimensionReview?: import('./dimension-review-types.js').DimensionReviewCommand;
   text: string;
   images: Array<{

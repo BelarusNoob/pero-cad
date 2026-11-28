@@ -114,9 +114,12 @@ export function compoundDimensions(plan: CompoundPhotoPlan): DimensionGroup[] {
         evidence.caseworkDimensions?.some(value => value.nodeId === node.id && value.axis === axis && Math.abs(value.valueMm - mm) <= .1) ||
         evidence.anchors.some(anchor =>
         anchor.nodeId === node.id && compoundAnchorAxis(anchor) === axis && Math.abs(anchor.lengthMm - mm) < .05);
+      const hiddenDepth = axis === 'depth' && evidence.estimatedCabinetDepths?.includes(node.id);
       return { id: rowId(node, axis), label: labels[axis], valueMm: stated ? mm : round(mm),
-        source: stated ? 'user' : axis === 'thickness' ? 'assumed' : 'estimated',
+        source: stated ? 'user' : hiddenDepth || axis === 'thickness' ? 'assumed' : 'estimated',
         basis: stated ? 'Размер указан в сообщении и относится к ребру детали.'
+          : hiddenDepth ? 'Глубина принята для эскиза. На фронтальном фото боковины скрыты.'
+          : evidence.frontalCasework ? 'Ширина рассчитана по общей высоте шкафов на фото №' + evidence.image + '.'
           : axis === 'thickness' ? 'Толщина для эскиза по видимой кромке. Точный материал уточняется.'
           : 'По пропорциям узла на фото №' + evidence.image + ' с учётом перспективы.' };
     });
@@ -178,7 +181,8 @@ export function confirmedCompoundPlan(draft: DimensionReviewDraft): CompoundPhot
     if (node.kind === 'casework') {
       const b = node.block;
       const width = pick(node, 'width', b.width), height = pick(node, 'height', b.height);
-      const lateral = width / b.width, vertical = (height - (b.plinth || 0)) / (b.height - (b.plinth || 0));
+      const depth = pick(node, 'depth', b.depth);
+      const lateral = width / b.width, vertical = (height - b.plinth) / (b.height - b.plinth);
       if (lateral !== 1 || vertical !== 1) {
         for (const bay of b.bays) {
           bay.width *= lateral;
@@ -188,8 +192,27 @@ export function confirmedCompoundPlan(draft: DimensionReviewDraft): CompoundPhot
             if (zone.front?.drawerHeights) zone.front.drawerHeights = zone.front.drawerHeights.map(value => value * vertical);
           }
         }
+        const lining = b.openNiche?.lining;
+        if (lining) {
+          lining.x *= lateral;
+          lining.width *= lateral;
+          lining.y = b.plinth + (lining.y - b.plinth) * vertical;
+          lining.height *= vertical;
+          if (lining.slats) {
+            lining.slats.width *= lateral;
+            if (lining.slats.spacing !== undefined) lining.slats.spacing *= lateral;
+          }
+          for (const attachment of [...lining.shelves ?? [], ...lining.mirrors ?? []]) {
+            attachment.x *= lateral;
+            attachment.width *= lateral;
+            attachment.y *= vertical;
+            if ('height' in attachment) attachment.height *= vertical;
+          }
+        }
       }
-      b.depth = pick(node, 'depth', b.depth);
+      if (depth !== b.depth) for (const shelf of b.openNiche?.lining?.shelves ?? [])
+        shelf.depth = Math.min(shelf.depth, Math.max(20, depth - 55));
+      b.depth = depth;
       b.width = width;
       b.height = height;
     }
@@ -206,6 +229,14 @@ export function confirmedCompoundPlan(draft: DimensionReviewDraft): CompoundPhot
       resizePhotoPanel(node, alongU ? editedLength : editedDepth, alongU ? editedDepth : editedLength);
       p.thickness = pick(node, 'thickness', p.thickness);
       if (anchor) anchor.lengthMm = anchorAxis === 'depth' ? depth : length;
+    }
+  }
+  if (plan.evidence.frontalCasework) {
+    const cabinets = new Map(plan.input.nodes.flatMap(node => node.kind === 'casework' ? [[node.id, node.block] as const] : []));
+    for (const relation of plan.input.relations) {
+      if (relation.kind !== 'clearance' || relation.axis !== 'x') continue;
+      const first = cabinets.get(relation.firstId), next = cabinets.get(relation.secondId);
+      if (first && next) next.x = first.x + first.width + relation.minMm;
     }
   }
   if (adjustments.size) plan.dimensionChanges = [...adjustments];

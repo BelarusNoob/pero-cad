@@ -24,6 +24,8 @@ export type CompoundPhotoEvidence = {
   deskDimensions?: CompoundDeskDimension[];
   assemblyDimensions?: (CompoundCaseworkDimension & { nodeIds: string[] })[];
   writtenGroups?: CompoundWrittenGroup[];
+  frontalCasework?: true;
+  estimatedCabinetDepths?: string[];
   underframe?: DeskUnderframeProof;
   underframeProposed?: boolean;
 };

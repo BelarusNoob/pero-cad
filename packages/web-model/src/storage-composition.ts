@@ -91,18 +91,6 @@ const bay = z.object({
   front: front.optional().describe('Общая высокая дверь или пара дверей на весь отсек. Для одной сплошной двери над несколькими внутренними уровнями задай front здесь; у зон пропусти front.'),
   zones: z.array(zone).min(1).max(storageConstructionLimits.extraPanels+1).describe('Зоны снизу вверх. Сумма их высот равна block.height минус цоколь и общая антресоль.'),
 }).strict();
-const block = z.object({
-  ...placement, width: mm.min(100), height: mm.min(100), depth: mm.min(60),
-  plinth: z.number().finite().min(0).max(300).default(0).describe('Высота цоколя входит в общую высоту блока.'),
-  back: z.boolean().default(true), finishes: finishes.optional(), sharedSides: moduleSchema.shape.sharedSides, sharedTop: moduleSchema.shape.sharedTop,
-  frontCorners: moduleSchema.shape.frontCorners,
-  flushFacades: z.boolean().optional().describe('Привязка наружных поверхностей фасадов к общей лицевой плоскости блока при разной толщине створок.'),
-  frontSetback: z.number().finite().min(0).max(150).optional()
-    .describe('Расстояние от лицевой плоскости закрытых фасадов до переднего края корпуса, включая монтажный зазор.'),
-  drawerFrontFit: z.literal('inset').optional().describe('Вкладные фасады единственного банка ящиков. Передние торцы деталей корпуса остаются видимыми.'),
-  bays: z.array(bay).min(1).max(storageConstructionLimits.extraPanels+1),
-  topTier: topTierZone.optional().describe('Общая антресоль на всю ширину. Её наружная высота считается от нижней поверхности пола антресоли до верха корпуса и входит в block.height.'),
-}).strict();
 const slats = z.object({
   count: count(120), width: mm, projection: mm.max(100), materialId: id,
   spacing: mm.optional().describe('Шаг центров; при отсутствии рейки равномерно распределяются по панели.'),
@@ -128,6 +116,22 @@ const wallPanel = z.object({
   thickness: mm.max(150).optional(), backingMaterialId: id.optional(),
   slats: slats.optional(), hookRows: z.array(hookRow).max(8).optional(), shelves: z.array(wallShelf).max(16).optional(),
   mirrors: z.array(wallMirror).optional().describe('Настенные зеркала на лице этой основы. x и y — координаты от нижнего левого угла панели. Каждый элемент отдельная физическая деталь.'),
+}).strict();
+const block = z.object({
+  ...placement, width: mm.min(100), height: mm.min(100), depth: mm.min(60),
+  plinth: z.number().finite().min(0).max(300).default(0).describe('Высота цоколя входит в общую высоту блока.'),
+  back: z.boolean().default(true), finishes: finishes.optional(), sharedSides: moduleSchema.shape.sharedSides, sharedTop: moduleSchema.shape.sharedTop,
+  frontCorners: moduleSchema.shape.frontCorners,
+  flushFacades: z.boolean().optional().describe('Привязка наружных поверхностей фасадов к общей лицевой плоскости блока при разной толщине створок.'),
+  frontSetback: z.number().finite().min(0).max(150).optional()
+    .describe('Расстояние от лицевой плоскости закрытых фасадов до переднего края корпуса, включая монтажный зазор.'),
+  drawerFrontFit: z.literal('inset').optional().describe('Вкладные фасады единственного банка ящиков. Передние торцы деталей корпуса остаются видимыми.'),
+  bays: z.array(bay).min(1).max(storageConstructionLimits.extraPanels+1),
+  topTier: topTierZone.optional().describe('Общая антресоль на всю ширину. Её наружная высота считается от нижней поверхности пола антресоли до верха корпуса и входит в block.height.'),
+  openNiche: z.object({
+    bayIds: z.array(id).min(1).max(24),
+    lining: wallPanel.omit({ yaw: true, z: true }).optional(),
+  }).strict().optional().describe('Открытая сверху ниша над смежными отсеками. Облицовка задана в локальных координатах корпуса и крепится к его задней стенке.'),
 }).strict();
 
 export const storageCompositionSchema = z.object({
@@ -613,6 +617,22 @@ export function acceptsSeparateFrontSeam(front:Pick<Front,'kind'|'fixedHeights'>
   return !!front&&front.kind!=='open'&&front.kind!=='drawers'&&!front.fixedHeights;
 }
 
+function nicheOpening(input: Block) {
+  const opening = input.openNiche;
+  if (!opening) return;
+  const first = input.bays.findIndex(bay => bay.id === opening.bayIds[0]);
+  const last = first + opening.bayIds.length - 1;
+  const members = input.bays.slice(first, last + 1);
+  if (first < 0 || members.length !== opening.bayIds.length || input.topTier || input.sharedTop ||
+      input.sharedSides?.left || input.sharedSides?.right || input.frontCorners || input.drawerFrontFit ||
+      members.some((bay, i) => bay.id !== opening.bayIds[i] || bay.front && bay.front.kind !== 'open' ||
+        bay.zones.at(-1)?.front?.kind !== 'open')) fail(input.name, 'Ниша должна иметь непрерывный ряд смежных открытых отсеков.');
+  const floor = members.map(bay => input.height - bay.zones.at(-1)!.height);
+  const left = input.bays.slice(0, first).reduce((width, bay) => width + bay.width, 0);
+  const right = left + members.reduce((width, bay) => width + bay.width, 0);
+  return { first, last, floor, left, right, lining: opening.lining };
+}
+
 function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defaults?: z.infer<typeof finishes>): Module {
   const { id, name, height, width, depth, plinth, bays, topTier } = input;
   unique(bays, name);
@@ -633,10 +653,15 @@ function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defau
   }
   if (Math.abs(bays.reduce((sum, b) => sum + b.width, 0) - width) > EPS)
     fail(name, 'ширины вертикальных секций должны давать заданную ширину блока.');
+  const opening = nicheOpening(input);
+  const leftOpen = opening?.first === 0, rightOpen = opening?.last === bays.length - 1;
+  const floorAt = (index: number) => opening && opening.floor[index - opening.first];
   const finish = { ...defaults, ...input.finishes };
   const material = finish.boardMaterial ?? 'board-oak', frontMaterial = finish.frontMaterial ?? material;
   const edge = finish.edgeMaterial ?? 'edge-oak', backMaterial = finish.backMaterial ?? 'back-hdf';
   const thickness = stock(material), innerBack = depth - (input.back ? stock(backMaterial) : 0);
+  if (opening && finish.exteriorMaterial && Math.abs(stock(finish.exteriorMaterial) - thickness) > EPS)
+    fail(name, 'отделка открытой ниши должна соответствовать толщине исходной плиты.');
   const leftWall=input.sharedSides?.left ? 0 : thickness, rightWall=input.sharedSides?.right ? 0 : thickness;
   const ownTop = input.sharedTop ? 0 : thickness;
   const faces = [...bays.flatMap(b => [b.front,...b.zones.map(zone=>zone.front)]),topTier?.front]
@@ -720,11 +745,38 @@ function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defau
       const doorIds=parts.motions.slice(n).map(m=>m.id);
       for (const motion of insideMotions) motion.requiresOpen=doorIds;
     }
-    if (i < bays.length - 1)
+    const level = floorAt(i), neighboringLevel = floorAt(i + 1);
+    if (opening && level === undefined) panel(parts, input, groupId, {
+      id: key(id, 'top', b.id), name: b.name + ' · Крышка', role: 'shelf', materialId: finish.exteriorMaterial ?? material, edge,
+      normal: 1, from: [start, height - thickness, frontSpace], size: [end - start, thickness, clearDepth],
+    });
+    const dividerTop = level !== undefined && neighboringLevel !== undefined ? Math.max(level, neighboringLevel) :
+      opening && (level !== undefined || neighboringLevel !== undefined) ? height : topStart - (topTier ? 0 : ownTop);
+    if (i < bays.length - 1 && dividerTop - plinth > thickness + EPS)
       addPartition(key(id, 'bay-divider', b.id), b.name + ' · Вертикальная перегородка',
         [right - half, plinth + thickness, frontSpace],
-        [thickness, topStart - (topTier ? 0 : ownTop) - plinth - thickness, clearDepth], 0);
+        [thickness, dividerTop - plinth - thickness, clearDepth], 0);
     left = right;
+  }
+  if (opening) {
+    const side = (at: number, sideRole: 'side-l' | 'side-r', level: number) => {
+      if (level <= plinth + thickness + EPS) return;
+      panel(parts, input, groupId, { id: key(id, sideRole, 'niche'), name: 'Боковина нижнего корпуса', role: 'side',
+        materialId: finish.exteriorMaterial ?? material, edge, normal: 0, from: [at, plinth + thickness, frontSpace],
+        size: [thickness, level - plinth - thickness, clearDepth] });
+    };
+    if (leftOpen) side(0, 'side-l', opening.floor[0]);
+    if (rightOpen) side(width - thickness, 'side-r', opening.floor.at(-1)!);
+    const lining = opening.lining;
+    if (lining) {
+      const thickness = lining.thickness ?? stock(lining.materialId);
+      const clear = innerBack - frontSpace - thickness - (lining.slats?.projection ?? 0);
+      if (!input.back || lining.x < opening.left - EPS || lining.x + lining.width > opening.right + EPS ||
+        lining.y < plinth - EPS || lining.y + lining.height > height + EPS || clear < 10 ||
+        lining.shelves?.some(shelf => shelf.depth > clear)) fail(lining.name, 'Облицовка и полки должны помещаться в открытой нише.');
+      const [x, y, z] = position(input, [lining.x, lining.y, innerBack - thickness]);
+      composeWallPanel(parts, { ...lining, x, y, z, yaw: input.yaw }, id);
+    }
   }
   if (topTier) {
     addPartition(key(id, 'top-tier-divider'), 'Общая перегородка под антресолью',
@@ -735,7 +787,9 @@ function composeBlock(parts: Parts, input: Block, seamMotions:Set<string>, defau
       { left: 0, right: width, bottom: frontSeam, top: height });
   }
   return moduleSchema.parse({ id, name, x: input.x, y: input.y, z: input.z, yaw: input.yaw,
-    width, height, depth, plinth, back: input.back, sharedSides:input.sharedSides, sharedTop: input.sharedTop, frontCorners: input.frontCorners,
+    width, height, depth, plinth, back: input.back,
+    sharedSides: input.sharedSides, sharedTop: input.sharedTop, frontCorners: input.frontCorners,
+    ...(opening && { openCabinetShell: { left: leftOpen, right: rightOpen } }),
     boardMaterial: material, backMaterial, edgeMaterial: edge, frontClearance: input.drawerFrontFit ? 0 : frontSpace });
 }
 function rowPositions(span: number, width: number, count: number, spacing?: number) {
@@ -747,11 +801,11 @@ function rowPositions(span: number, width: number, count: number, spacing?: numb
 function polygon(vertices: Vec2[]): Segment[] {
   return vertices.map((start, i) => ({ type: 'line' as const, start, end: vertices[(i + 1) % vertices.length] }));
 }
-function composeWallPanel(parts: Parts, input: WallPanel) {
+function composeWallPanel(parts: Parts, input: WallPanel, moduleId?: string) {
   const { id, name, width, height, materialId, backingMaterialId, slats } = input;
   const thickness = input.thickness ?? stock(materialId);
   const groupId = key(id, 'panel-assembly');
-  parts.groups.push({ id: groupId, name });
+  parts.groups.push({ id: groupId, name, ...(moduleId && { moduleId }) });
   panel(parts, input, groupId, { id, name, materialId, normal: 2, role: 'fixed-fascia',
     from: [0, 0, 0], size: [width, height, thickness] });
   if (backingMaterialId) panel(parts, input, groupId, {
@@ -866,7 +920,9 @@ export function buildStorageComposition(args: unknown): { spec: WebSpec; text: s
     const module = modules[i], finish = { ...input.finishes, ...block.finishes };
     if (finish.exteriorMaterial) {
       for (const side of ['side-l', 'side-r', 'top']) {
-        if (side==='side-l' && block.sharedSides?.left || side==='side-r' && block.sharedSides?.right || side==='top' && block.sharedTop) continue;
+        if (side==='side-l' && (module.sharedSides?.left || module.openCabinetShell?.left) ||
+            side==='side-r' && (module.sharedSides?.right || module.openCabinetShell?.right) ||
+            side==='top' && (module.sharedTop || module.openCabinetShell)) continue;
         switchMaterial(module.id + '/' + side, finish.exteriorMaterial, module);
       }
     }
