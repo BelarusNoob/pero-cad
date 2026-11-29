@@ -310,6 +310,9 @@ fn index_materials(materials: &[Material]) -> Result<HashMap<&str, &Material>, S
                 || texture
                     .scale_mm
                     .is_some_and(|scale| !scale.is_finite() || scale <= 0.0)
+                || texture
+                    .scale_mm_y
+                    .is_some_and(|scale| !scale.is_finite() || scale <= 0.0)
             {
                 return Err(format!(
                     "material {:?}: invalid texture metadata",
@@ -1014,6 +1017,11 @@ fn material_params(identity: (&str, &str), material: &Material, extra: &[(&str, 
         .as_ref()
         .and_then(|t| t.scale_mm)
         .map(|v| v.to_string());
+    let scale_y = material
+        .texture
+        .as_ref()
+        .and_then(|t| t.scale_mm_y)
+        .map(|v| v.to_string());
     if let Some(texture) = &material.texture {
         values.push(("PERO_TEXTURE_IMAGE", &texture.image));
         if let Some(value) = &rotation {
@@ -1021,6 +1029,9 @@ fn material_params(identity: (&str, &str), material: &Material, extra: &[(&str, 
         }
         if let Some(value) = &scale {
             values.push(("PERO_TEXTURE_SCALE_MM", value));
+        }
+        if let Some(value) = &scale_y {
+            values.push(("PERO_TEXTURE_SCALE_MM_Y", value));
         }
     }
     user_params(&values)
