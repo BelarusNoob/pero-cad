@@ -1,0 +1,20 @@
+name: Staging CI
+
+on:
+  push:
+    branches:
+      - staging
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pero-cad-staging
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  website:
+    uses: ./.github/workflows/website.yml
