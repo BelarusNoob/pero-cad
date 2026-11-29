@@ -1,0 +1,10 @@
+[Unit]
+Description=Poll the PERO CAD staging release
+
+[Timer]
+Unit=pero-cad-staging-watch.service
+OnBootSec=90s
+OnUnitInactiveSec=120s
+
+[Install]
+WantedBy=timers.target

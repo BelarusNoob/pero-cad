@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+[[ "$(id -u)" == 0 && "$(hostname)" == pero-cad-staging ]] || {
+  echo 'Run inside CT116 as root.' >&2
+  exit 1
+}
+source_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
+root=/opt/pero-cad-staging
+python3 "$source_dir/bootstrap-secrets.py" --staging
+install -d -m 700 "$root/deploy"
+install -d -m 750 -o root -g 1000 "$root/verification"
+for file in watch.py staging_watch.py check-provider.mjs; do
+  install -m 700 "$source_dir/$file" "$root/deploy/$file"
+done
+for file in db.compose.yaml compose.yaml staging.compose.yaml; do
+  install -m 600 "$source_dir/$file" "$root/$file"
+done
+for file in pero-cad-staging-watch.service pero-cad-staging-watch.timer; do
+  install -m 644 "$source_dir/$file" "/etc/systemd/system/$file"
+done
+systemctl daemon-reload

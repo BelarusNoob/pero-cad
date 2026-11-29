@@ -12,6 +12,13 @@ Trusted web builds use the private `pero-cad-buildcache:web` cache. The weekly a
 
 The OpenCode image is keyed by a hash of its Dockerfile, pinned base image, ignore rules, config, npm manifest and lock. The publisher builds and checks it offline when that key has no image yet. Both images carry their source repository and build revision labels.
 
+Staging publishes its browser-tested web digest and OpenCode image after
+both required jobs succeed on a trusted push to `staging`. The manifest uses
+the same schema in `pero-cad-staging-release:staging`, pointing to digests in
+`pero-cad-staging-web` and `pero-cad-staging-opencode`. CT116 reads this
+pointer every two minutes. Production retention continues to audit the three
+production packages. [Staging operations](../../infra/deploy/README.md#стенд-staging).
+
 ## Registry contract
 
 - Pointer `ghcr.io/belarusnoob/pero-cad-release:stable`.

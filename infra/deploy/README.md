@@ -55,3 +55,44 @@ python3 /opt/pero-cad/deploy/authorize-original-retry.py --revision "$revision" 
 После этого владелец входит на обычный сайт и использует кнопку повтора под исходным сообщением. Действие привязано к содержимому сообщения, порядку вложений, владельцу и digest запущенного образа. Проверки исходного изделия выполняются перед сохранением редакции. Открытие приёма задач после проверки выпуска убирает временное разрешение. Успешная редакция сохраняется в БД при откате приложения.
 
 Файл `secrets/web.env` доступен только серверному администратору. Ключ OpenCode подключается только к backend. В приглашении сотрудника нет прав на CT или GitHub. Перед заменой служебных файлов проверьте владельца каталога и сохраните предыдущую конфигурацию.
+
+## Стенд staging
+
+На `pve-nb` контейнер CT116 `pero-cad-staging` использует Ubuntu 24.04,
+2 vCPU, 4 ГиБ RAM, 512 МиБ swap и 32 ГиБ на `local-zfs`. Для Docker включены
+`nesting` и `keyctl`. Адрес `10.203.0.116/24` закреплён на `vmbr1` с
+шлюзом `10.203.0.1` и DNS `1.1.1.1`.
+
+На Proxmox `/etc/pero-network/service-lan.nft` разрешает вход от VPS
+`10.200.200.1` на TCP 8787 и исходящие DNS, HTTP и HTTPS для CT116.
+Скрипт `/usr/local/sbin/pero-service-network` проверяет и применяет правила.
+[Bridge-фильтр](staging-isolation.nft) установлен как
+`/etc/pero-network/cad-staging-isolation.nft` и загружается службой
+`pero-cad-staging-isolation.service` перед стартом CT116 через drop-in
+`pve-container@116.service`. На VPS `wg0` направляет `10.203.0.116/32` в
+существующий пир, а Caddy загружает [отдельный сайт](staging-edge.Caddyfile)
+через `import /etc/caddy/pero-cad-staging/site.caddy`. TLS использует
+A-запись `cad-staging.peromebel.by`.
+
+При установке выполнить в CT116 `bash install-staging.sh` из каталога
+`infra/deploy`. Скрипт создаёт отдельные учётные данные Compose и
+`/opt/pero-cad-staging/secrets/staging-tester.invite`. Ключ Go подключается
+через `secrets/go.env` с правами 0600. При использовании общего ключа
+запросы стенда учитываются в квоте рабочего сайта. Docker должен иметь
+`read:packages` для трёх пакетов `pero-cad-staging-*`.
+
+```sh
+systemctl start pero-cad-staging-watch.service
+systemctl enable --now pero-cad-staging-watch.timer
+python3 /opt/pero-cad-staging/deploy/staging_watch.py --status
+journalctl -u pero-cad-staging-watch.service -n 30
+```
+
+В статусе `running` показывает SHA, digest и идентификаторы двух
+запущенных контейнеров. Сверяйте их до и после браузерного сценария
+`mini` из [руководства приёмки](../../scripts/acceptance/README.md).
+При переключении БД стенда хранится в томе `pero-cad-staging_pgdata`.
+Дамп перед переключением доступен в `state/pre-deploy.dump`. После сбоя
+запуска watcher возвращает последнюю рабочую пару и оставляет дамп для
+восстановления. После устранения причины повторите запуск командой
+`python3 /opt/pero-cad-staging/deploy/staging_watch.py --force-retry`.

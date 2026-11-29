@@ -14,6 +14,7 @@ import subprocess
 import tarfile
 from tempfile import TemporaryDirectory
 from time import sleep
+from typing import NamedTuple
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 
 
@@ -25,6 +26,23 @@ WEB = "pero-cad-web"
 OPENCODE = "pero-cad-opencode"
 RELEASE = "pero-cad-release"
 CACHE = "pero-cad-buildcache"
+
+
+class Channel(NamedTuple):
+    branch: str
+    web: str
+    opencode: str
+    release: str
+    pointer: str
+
+
+CHANNELS = {
+    "production": Channel("main", WEB, OPENCODE, RELEASE, "stable"),
+    "staging": Channel(
+        "staging", "pero-cad-staging-web", "pero-cad-staging-opencode", "pero-cad-staging-release", "staging",
+    ),
+}
+
 PLATFORM = "linux/amd64"
 ARTIFACT_TYPE = "application/vnd.pero.cad.release.v1+json"
 IMAGE_TYPE = "application/vnd.oci.image.manifest.v1+json"
@@ -228,15 +246,16 @@ def remote_image_labels(package, digest, revision=None, inputs=None):
     return image_labels(json.loads(read_blob(package, config, 1_000_000)), revision, inputs)
 
 
-def probe_sidecar(revision):
+def probe_sidecar(revision, channel="production"):
+    package = CHANNELS[channel].opencode
     inputs = sidecar_inputs()
     ref = inputs.replace("sha256:", "input-", 1)
-    existing = resolve(OPENCODE, ref, optional=True)
+    existing = resolve(package, ref, optional=True)
     if existing is None:
         # A prior run may have transferred the archive just before the input tag write failed.
-        existing = resolve(OPENCODE, f"sha-{revision}", optional=True)
+        existing = resolve(package, f"sha-{revision}", optional=True)
     if existing is not None:
-        remote_image_labels(OPENCODE, existing, inputs=inputs)
+        remote_image_labels(package, existing, inputs=inputs)
     output("inputs", inputs)
     output("digest", existing or "")
 
@@ -246,18 +265,20 @@ def github(*args):
                    "-H", "X-GitHub-Api-Version: 2022-11-28", *args)
 
 
-def head():
-    ref = json.loads(github(f"repos/{REPOSITORY}/git/ref/heads/main"))
+def head(channel="production"):
+    branch = CHANNELS[channel].branch
+    ref = json.loads(github(f"repos/{REPOSITORY}/git/ref/heads/{branch}"))
     revision = ref["object"]["sha"]
-    check(REVISION.fullmatch(revision), "GitHub returned an invalid main HEAD")
+    check(REVISION.fullmatch(revision), f"GitHub returned an invalid {branch} HEAD")
     return revision
 
 
-def require_trusted_ref():
+def require_trusted_ref(channel="production"):
+    branch = CHANNELS[channel].branch
     check(os.environ.get("GITHUB_REPOSITORY", "").lower() == REPOSITORY.lower(),
           "Registry writes are restricted to the CAD repository")
-    check(os.environ.get("GITHUB_REF") == "refs/heads/main",
-          "Registry writes are restricted to the main branch")
+    check(os.environ.get("GITHUB_REF") == f"refs/heads/{branch}",
+          f"Registry writes are restricted to the {branch} branch")
 
 
 def manifest_bytes(package, digest):
@@ -286,8 +307,9 @@ def read_blob(package, descriptor, limit):
     return raw
 
 
-def read_release(digest):
-    manifest = manifest_bytes(RELEASE, digest)
+def read_release(digest, channel="production"):
+    target = CHANNELS[channel]
+    manifest = manifest_bytes(target.release, digest)
     check(manifest["mediaType"] == IMAGE_TYPE and manifest.get("artifactType") == ARTIFACT_TYPE,
           "Unknown release manifest format")
     layers = manifest["layers"]
@@ -297,7 +319,7 @@ def read_release(digest):
           "Unexpected release layer type or size")
     check(layer.get("annotations", {}).get("org.opencontainers.image.title") == "release.json",
           "The release layer is not named release.json")
-    data = json.loads(read_blob(RELEASE, layer, 16_384))
+    data = json.loads(read_blob(target.release, layer, 16_384))
     check(isinstance(data, dict) and set(data) == {
         "schemaVersion", "revision", "platform", "web", "opencode", "opencodeInputs",
     }, "Invalid release payload fields")
@@ -306,7 +328,7 @@ def read_release(digest):
     check(isinstance(data["revision"], str) and REVISION.fullmatch(data["revision"]), "Invalid release revision")
     check(isinstance(data["opencodeInputs"], str) and DIGEST.fullmatch(data["opencodeInputs"]),
           "Invalid OpenCode inputs in release")
-    for key, package in (("web", WEB), ("opencode", OPENCODE)):
+    for key, package in (("web", target.web), ("opencode", target.opencode)):
         prefix = f"{REGISTRY}/{package}@"
         ref = data[key]
         check(isinstance(ref, str) and ref.startswith(prefix) and DIGEST.fullmatch(ref.removeprefix(prefix)),
@@ -335,90 +357,94 @@ def upload_image(path, package, tag, digest):
     check(resolve(package, tag) == digest, f"GHCR did not store the verified digest for {package}")
 
 
-def require_release_run(revision):
-    require_trusted_ref()
-    check(os.environ.get("GITHUB_EVENT_NAME") == "push", "Image publication requires a trusted main push")
+def require_release_run(revision, channel="production"):
+    require_trusted_ref(channel)
+    branch = CHANNELS[channel].branch
+    check(os.environ.get("GITHUB_EVENT_NAME") == "push", f"Image publication requires a trusted {branch} push")
     check(REVISION.fullmatch(revision) and revision == os.environ.get("GITHUB_SHA"),
           "Image revision and workflow revision differ")
 
 
-def stage_web(revision, archive, verified_digest):
-    require_release_run(revision)
+def stage_web(revision, archive, verified_digest, channel="production"):
+    require_release_run(revision, channel)
     run, attempt = os.environ["GITHUB_RUN_ID"], os.environ["GITHUB_RUN_ATTEMPT"]
     check(RUN_NUMBER.fullmatch(run) and RUN_NUMBER.fullmatch(attempt), "Invalid workflow run identity")
     digest, _, config = inspect_archive(archive)
     image_labels(config, revision)
     check(digest == verified_digest, "Web archive differs from the image accepted by browser CI")
     tag = f"ci-{revision}-{run}-{attempt}"
-    upload_image(archive, WEB, tag, digest)
+    upload_image(archive, CHANNELS[channel].web, tag, digest)
     output("tag", tag)
 
 
-def verify_staged_web(revision, tag, digest):
+def verify_staged_web(revision, tag, digest, channel="production"):
+    package = CHANNELS[channel].web
     match = STAGED_TAG.fullmatch(tag)
     check(match and match[1] == revision and match[2] == os.environ["GITHUB_RUN_ID"] and
           int(match[3]) <= int(os.environ["GITHUB_RUN_ATTEMPT"]), "Web staging tag does not belong to this workflow run")
     check(DIGEST.fullmatch(digest), "Missing browser-verified web digest")
-    check(resolve(WEB, tag) == digest, "Staged web manifest differs from the image accepted by browser CI")
-    remote_image_labels(WEB, digest, revision=revision)
+    check(resolve(package, tag) == digest, "Staged web manifest differs from the image accepted by browser CI")
+    remote_image_labels(package, digest, revision=revision)
     return digest
 
 
 def publish(args):
-    require_release_run(args.revision)
-    if head() != args.revision:
-        print("main has advanced. No release was promoted.")
+    channel = getattr(args, "channel", "production")
+    target = CHANNELS[channel]
+    require_release_run(args.revision, channel)
+    if head(channel) != args.revision:
+        print(f"{target.branch} has advanced. No release was promoted.")
         return
-    web_digest = verify_staged_web(args.revision, args.web_stage, args.web_digest)
+    web_digest = verify_staged_web(args.revision, args.web_stage, args.web_digest, channel)
     inputs = sidecar_inputs()
     check(inputs == args.opencode_inputs, "OpenCode inputs changed during the workflow")
     if args.opencode_archive is not None:
         opencode_digest, _, config = inspect_archive(args.opencode_archive)
         image_labels(config, args.revision, inputs)
         check(opencode_digest == args.opencode_digest, "OpenCode archive differs from the tested image")
-        upload_image(args.opencode_archive, OPENCODE, f"sha-{args.revision}", opencode_digest)
+        upload_image(args.opencode_archive, target.opencode, f"sha-{args.revision}", opencode_digest)
     else:
         opencode_digest = args.opencode_digest
         check(DIGEST.fullmatch(opencode_digest), "Missing tested OpenCode digest")
-        remote_image_labels(OPENCODE, opencode_digest, inputs=inputs)
-    tag_immutable(OPENCODE, opencode_digest, inputs.replace("sha256:", "input-", 1))
+        remote_image_labels(target.opencode, opencode_digest, inputs=inputs)
+    tag_immutable(target.opencode, opencode_digest, inputs.replace("sha256:", "input-", 1))
     web_tag = f"sha-{args.revision}"
-    tag_immutable(WEB, web_digest, web_tag)
-    check(resolve(WEB, web_tag) == web_digest, "The immutable web tag did not preserve the tested digest")
+    tag_immutable(target.web, web_digest, web_tag)
+    check(resolve(target.web, web_tag) == web_digest, "The immutable web tag did not preserve the tested digest")
 
     data = {
         "schemaVersion": 1, "revision": args.revision, "platform": PLATFORM,
-        "web": registry_ref(WEB, web_digest), "opencode": registry_ref(OPENCODE, opencode_digest),
+        "web": registry_ref(target.web, web_digest), "opencode": registry_ref(target.opencode, opencode_digest),
         "opencodeInputs": inputs,
     }
     tag = f"sha-{args.revision}"
-    digest = resolve(RELEASE, tag, optional=True)
+    digest = resolve(target.release, tag, optional=True)
     if digest is None:
         with TemporaryDirectory(prefix="pero-release-") as directory:
             Path(directory, "release.json").write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
             run_oras(
-                "push", registry_ref(RELEASE, tag), "--artifact-type", ARTIFACT_TYPE,
+                "push", registry_ref(target.release, tag), "--artifact-type", ARTIFACT_TYPE,
                 "--annotation", f"org.opencontainers.image.source={SOURCE}",
                 "--annotation", f"org.opencontainers.image.revision={args.revision}",
                 "release.json:application/json", cwd=directory,
             )
-        digest = resolve(RELEASE, tag)
-    check(read_release(digest) == data, "The immutable release does not match the verified pair")
-    for package, child in ((WEB, web_digest), (OPENCODE, opencode_digest)):
+        digest = resolve(target.release, tag)
+    check(read_release(digest, channel) == data, "The immutable release does not match the verified pair")
+    for package, child in ((target.web, web_digest), (target.opencode, opencode_digest)):
         check(resolve(package, child) == child, f"The release image {package} is not readable")
 
-    previous = resolve(RELEASE, "stable", optional=True)
+    previous = resolve(target.release, target.pointer, optional=True)
     if previous == digest:
-        print(f"The verified release {digest} is already stable.")
+        print(f"The verified release {digest} is already tagged {target.pointer}.")
         return
-    if previous is not None:
+    if previous is not None and channel == "production":
         stable_revision = read_release(previous)["revision"]
-        check(resolve(RELEASE, f"sha-{stable_revision}") == previous, "Current stable lacks its immutable release tag")
+        check(resolve(target.release, f"sha-{stable_revision}") == previous, "Current stable lacks its immutable release tag")
         # This archive marker is added only to an artifact observed behind stable.
         # It distinguishes completed releases from staging artifacts during retention.
-        tag_immutable(RELEASE, previous, f"promoted-{stable_revision}")
-    if head() != args.revision:
-        print("main has advanced. No release was promoted.")
+        tag_immutable(target.release, previous, f"promoted-{stable_revision}")
+    if head(channel) != args.revision:
+        print(f"{target.branch} has advanced. No release was promoted.")
         return
 
     annotate_summary([
@@ -426,9 +452,9 @@ def publish(args):
         "",
         f"- Web {data['web']}",
         f"- OpenCode {data['opencode']}",
-        f"- Release manifest {registry_ref(RELEASE, digest)}",
+        f"- Release manifest {registry_ref(target.release, digest)}",
     ])
-    run_oras("tag", registry_ref(RELEASE, digest), "stable")
+    run_oras("tag", registry_ref(target.release, digest), target.pointer)
 
 
 def version_path(package):
@@ -696,6 +722,8 @@ def main():
     push.add_argument("--opencode-archive")
     push.add_argument("--opencode-digest", required=True)
     push.add_argument("--opencode-inputs", required=True)
+    for command_parser in (probe, stage, push):
+        command_parser.add_argument("--channel", choices=CHANNELS, default="production")
     prune = sub.add_parser("cleanup")
     prune.add_argument("--apply", action="store_true")
     revisions = prune.add_mutually_exclusive_group()
@@ -705,9 +733,9 @@ def main():
     if args.action == "load":
         load_image(args.archive, args.docker_tag, args.revision, args.opencode_inputs)
     elif args.action == "probe-sidecar":
-        probe_sidecar(args.revision)
+        probe_sidecar(args.revision, args.channel)
     elif args.action == "stage-web":
-        stage_web(args.revision, args.archive, args.digest)
+        stage_web(args.revision, args.archive, args.digest, args.channel)
     elif args.action == "publish":
         publish(args)
     else:

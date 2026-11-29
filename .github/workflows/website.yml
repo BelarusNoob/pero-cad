@@ -6,6 +6,9 @@ on:
       stage:
         type: boolean
         default: false
+      channel:
+        type: string
+        default: production
     outputs:
       digest:
         value: ${{ jobs.browser.outputs.digest }}
@@ -17,6 +20,7 @@ defaults:
     shell: bash
 
 env:
+  CHANNEL: ${{ inputs.channel }}
   DOCKER_BUILD_RECORD_UPLOAD: "false"
   DOCKER_BUILD_SUMMARY: "false"
 
@@ -38,7 +42,7 @@ jobs:
           cache: npm
           cache-dependency-path: scripts/acceptance/browser/package-lock.json
       - name: Authenticate to the private BuildKit cache and staging registry
-        if: inputs.stage && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main'
+        if: inputs.stage && inputs.channel == 'production' && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main'
         id: registry
         env:
           GH_TOKEN: ${{ github.token }}
@@ -92,13 +96,25 @@ jobs:
         env:
           VERIFIED_WEB_DIGEST: ${{ steps.load.outputs.digest }}
         run: bash scripts/ci/run-web-acceptance.sh pero-cad-web:ci "$VERIFIED_WEB_DIGEST" "$RUNNER_TEMP/pero-acceptance"
+      - name: Authenticate to the staging packages after browser acceptance
+        if: inputs.stage && inputs.channel == 'staging' && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/staging'
+        id: staging_registry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          config="$RUNNER_TEMP/pero-stage-registry"
+          install -d "$config"
+          printf '%s' "$GH_TOKEN" | docker --config "$config" login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          echo "REGISTRY_AUTH_FILE=$config/config.json" >> "$GITHUB_ENV"
+          bash scripts/ci/install-registry-tools.sh --oras-only
       - name: Stage the verified OCI digest in the private registry
-        if: steps.registry.outcome == 'success'
+        if: steps.registry.outcome == 'success' || steps.staging_registry.outcome == 'success'
         id: stage
         env:
           VERIFIED_WEB_DIGEST: ${{ steps.load.outputs.digest }}
         run: |
-          python -B scripts/ci/registry.py stage-web "$GITHUB_SHA" \
+          python -B scripts/ci/registry.py stage-web "$GITHUB_SHA" --channel "$CHANNEL" \
             --archive "$RUNNER_TEMP/web.oci.tar" --digest "$VERIFIED_WEB_DIGEST"
       - name: Collect bounded browser diagnostics
         if: failure()

@@ -17,4 +17,23 @@ jobs:
     uses: ./.github/workflows/checks.yml
 
   website:
+    if: github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/staging'
+    permissions:
+      contents: read
+      packages: write
     uses: ./.github/workflows/website.yml
+    with:
+      stage: true
+      channel: staging
+
+  publish:
+    if: github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/staging' && needs.checks.result == 'success' && needs.website.result == 'success'
+    needs: [checks, website]
+    permissions:
+      contents: read
+      packages: write
+    uses: ./.github/workflows/publish.yml
+    with:
+      channel: staging
+      web-digest: ${{ needs.website.outputs.digest }}
+      web-stage: ${{ needs.website.outputs.stage }}
