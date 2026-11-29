@@ -155,6 +155,7 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
 
   // Отделка собирается в отдельной задаче: дожидаемся новой редакции и просим
   // приложение перечитать проект, чтобы модель перестроилась на серверных текстурах.
+  // На стенде сборка занимает пару минут, поэтому окно ожидания — десять минут.
   function commitDecor() {
     const baseRevisionId = revision.id;
     closeDecor();
@@ -170,8 +171,8 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
           window.dispatchEvent(new CustomEvent('pero-project-refresh'));
         }
       } catch { /* сбой сети пережидаем следующим тиком */ }
-    }, 2500);
-    window.setTimeout(() => window.clearInterval(timer), 180000);
+    }, 4000);
+    window.setTimeout(() => window.clearInterval(timer), 600000);
   }
 
   useEffect(() => {
