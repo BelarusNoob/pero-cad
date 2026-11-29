@@ -319,10 +319,11 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     part.mesh.visible = options.groups[group.category] && !options.hidden.has(part.id) && !group.hierarchy.some(id => options.hiddenGroups.has(id));
     const selected = options.selected === part.id;
     const wire = options.panelStyle === 'wire';
-    // Предпросмотр декора виден только в обычном режиме закраски: выбор и служебные режимы важнее.
+    // Превью декора главнее подсветки выбора и белого режима: иначе зелёная заливка
+    // выбранной детали прячет текстуру. Каркас остаётся техническим режимом.
     const preview = previews.get(part.id)?.material;
-    part.mesh.material = wire && part.edges ? invisible : selected ? selection :
-      options.panelStyle === 'white' ? white : preview ?? part.original;
+    part.mesh.material = wire && part.edges ? invisible : preview ??
+      (options.panelStyle === 'white' ? white : selected ? selection : part.original);
     if (part.edges) part.edges.material = selected ? selectedEdge : wire ? wireEdge : standardEdge;
   }
 
