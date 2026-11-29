@@ -3,7 +3,7 @@ import { editExisting } from './edit-plan.js';
 import { formatEditReport } from './edit-request.js';
 import { samePublishedShape } from './edit-scope.js';
 import { compileScene } from './scene.js';
-import { modelError, type Scene, type WebSpec } from './spec.js';
+import { modelError, type WebSpec } from './spec.js';
 
 export interface PartDecorRequest {
   partIds: string[];
@@ -14,11 +14,13 @@ export interface PartDecorRequest {
 /**
  * Локальная правка отделки: назначает декор выбранным деталям через setAppearance,
  * сохраняя закупочный материал сметы (baseMaterialId) и геометрию редакции.
+ * Guard сравнивает две свежие компиляции: сохранённая сцена старой ревизии может
+ * не содержать текущих полей (например, motions) и не должна участвовать в сверке.
  */
-export function applyPartDecor(spec: WebSpec, request: PartDecorRequest, previousScene?: Scene):
+export function applyPartDecor(spec: WebSpec, request: PartDecorRequest):
   { kind: 'propose'; spec: WebSpec; execution: 'local-parameters'; preservedEnvelope: true; text: string } {
   if (!spec) throw modelError('MODEL_INVALID', 'Исходная редакция не найдена.');
-  const before = previousScene ?? compileScene(spec);
+  const before = compileScene(spec);
   const partIds = [...new Set(request.partIds)];
   if (!partIds.length) throw modelError('MODEL_INVALID', 'Укажите детали для замены материала.');
   const bodies = new Map([...before.panels, ...before.solids ?? []].map(body => [body.id, body]));

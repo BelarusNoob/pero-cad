@@ -45,8 +45,8 @@ async function main() {
         plan: designWebFurniture, demo: demoWebSpec, listModels: listWebModels, reviewArtifact:reviewBuiltArtifact,
         compile: async (spec, usePublishedRates) => compileWebModel(spec, usePublishedRates ? await loadPublishedRates(env) : undefined),
         changeMaterial: changeWebMaterial,
-        applyPartDecor: (spec, request, scene) => {
-          const outcome = applyPartDecor(spec, request, scene);
+        applyPartDecor: (spec, request) => {
+          const outcome = applyPartDecor(spec, request);
           if (outcome.kind !== 'propose') throw new Error(outcome.text);
           return { spec: outcome.spec, text: outcome.text };
         },

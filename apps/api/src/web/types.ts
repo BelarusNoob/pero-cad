@@ -108,7 +108,7 @@ export interface WebRuntime {
   compile: (spec: WebSpec, usePublishedRates: boolean) => Compiled | Promise<Compiled>;
   demo: Model['demoWebSpec'];
   changeMaterial: Model['changeWebMaterial'];
-  applyPartDecor: (spec: WebSpec, request: { partIds: string[]; decorId: string | null }, scene?: Scene) =>
+  applyPartDecor: (spec: WebSpec, request: { partIds: string[]; decorId: string | null }) =>
     { spec: WebSpec; text: string };
   materials: Model['materialOptions'];
   exportB3d: (scene: Scene) => Promise<Buffer>;
