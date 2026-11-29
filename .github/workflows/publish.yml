@@ -101,7 +101,7 @@ jobs:
         run: |
           python scripts/ci/registry.py load "$RUNNER_TEMP/opencode.oci.tar" pero-cad-opencode:ci "$GITHUB_SHA" --opencode-inputs "$OPENCODE_INPUTS"
           bash scripts/ci/check-opencode.sh pero-cad-opencode:ci
-      - name: Publish immutable objects and advance stable
+      - name: Publish immutable objects and advance the release pointer
         if: steps.metadata.outputs.current == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
