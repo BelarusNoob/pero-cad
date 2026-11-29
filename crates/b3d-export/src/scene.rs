@@ -111,6 +111,7 @@ pub struct MaterialTexture {
     pub image: String,
     pub rotation_deg: Option<f64>,
     pub scale_mm: Option<f64>,
+    pub scale_mm_y: Option<f64>,
 }
 
 #[derive(Debug, Deserialize)]

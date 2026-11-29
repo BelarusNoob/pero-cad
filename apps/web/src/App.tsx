@@ -359,6 +359,22 @@ export function App() {
     };
   }, [active?.id, active?.status, active?.activeTurnId, storeProject, failRead, projectRead]);
 
+  // Локальная правка отделки собирает новую редакцию отдельной задачей; панель
+  // материалов сообщает о готовности, и проект перечитывается без ожидания общего опроса.
+  useEffect(() => {
+    const id = route.project;
+    if (!id) return;
+    const abort = new AbortController();
+    const refresh = () => {
+      api.project(id, abort.signal).then(({ project: found }) => storeProject(found)).catch(() => {});
+    };
+    window.addEventListener('pero-project-refresh', refresh);
+    return () => {
+      abort.abort();
+      window.removeEventListener('pero-project-refresh', refresh);
+    };
+  }, [route.project, storeProject]);
+
   useEffect(() => {
     const id = active?.id;
     if (!id || readOnly) return;

@@ -1,6 +1,6 @@
 import { LoaderCircle, Search, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { actionKey, api } from './api';
+import { actionKey, api, errorText } from './api';
 import type { DecorItem, Part, SceneMaterial } from './types';
 
 const PAGE_LIMIT = 60;
@@ -37,6 +37,7 @@ export function DecorPanel({ part, material, materials, pending, targetDecor, pr
   const [loadingMore, setLoadingMore] = useState(false);
   const [loadError, setLoadError] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState('');
   const fetchId = useRef(0);
 
   // Живой поиск с небольшой задержкой, чтобы не дёргать каталог на каждое нажатие.
@@ -111,6 +112,7 @@ export function DecorPanel({ part, material, materials, pending, targetDecor, pr
   async function submit() {
     if (submitting || pending.size === 0) return;
     setSubmitting(true);
+    setSubmitError('');
     // Одному запросу соответствует один декор: группируем выбранные детали по decorId.
     const groups = new Map<string, string[]>();
     for (const [partId, decor] of pending) {
@@ -123,6 +125,7 @@ export function DecorPanel({ part, material, materials, pending, targetDecor, pr
       onSubmitted();
     } catch (failure) {
       console.error('Не удалось применить декоры фасадов.', failure);
+      setSubmitError(errorText(failure));
     } finally {
       setSubmitting(false);
     }
@@ -178,6 +181,7 @@ export function DecorPanel({ part, material, materials, pending, targetDecor, pr
         <span>Было: {material?.name ?? 'без текстуры'}</span>
         {targetDecor && <span>Стало: {targetDecor.name} <small>{targetDecor.brand} · {targetDecor.code}</small></span>}
       </p>
+      {submitError && <p className="decor-panel-error" role="alert">{submitError}</p>}
       <div className="decor-panel-actions">
         <button className="button small secondary" type="button" disabled={submitting} onClick={onDiscard}>Отменить</button>
         <button className="button small primary" type="button" disabled={submitting || pending.size === 0 || !projectId} onClick={() => { void submit(); }}>

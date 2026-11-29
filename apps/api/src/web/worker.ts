@@ -114,7 +114,7 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
         referenceSourceIds = (await store.currentReferenceSource(job))?.sourceIds;
         try {
           emit({ stage: 'validation', title: 'Проверяю материал выбранных деталей' });
-          const outcome = runtime.applyPartDecor(source.spec, { partIds: request.partIds, decorId: request.decorId }, source.scene);
+          const outcome = runtime.applyPartDecor(source.spec, { partIds: request.partIds, decorId: request.decorId });
           spec = outcome.spec;
           text = outcome.text;
         } catch (error) {
