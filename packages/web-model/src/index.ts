@@ -16,6 +16,11 @@ export { revisionReferenceImages, isRetryText, isPureEstimateApproval } from './
 export { kitchenRevisionEvidence, requestedKitchenEvidenceRevision } from './kitchen-revision-evidence.js';
 export type { KitchenRevisionEvidence } from './kitchen-revision-evidence.js';
 export {listWebModels,DEFAULT_WEB_MODEL} from './model-catalog.js';
+export {
+  createDecorCatalog, decorSlug, decorTextureParams, defaultDecorCatalog,
+  type DecorCatalog, type DecorCategory, type DecorEntry, type DecorImage, type DecorLook,
+  type DecorPage, type DecorPageQuery, type DecorRecord,
+} from './decor-catalog.js';
 export type { WebTurnInput, WebTurnResult, WebTurnExecution } from './planner.js';
 export { compileFastCasework, type FastCaseworkView } from './fast-casework.js';
 export type { FastCaseworkCheck } from './fast-casework-verify.js';

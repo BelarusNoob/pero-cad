@@ -10,6 +10,7 @@ import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
 import type { WebOptions } from './config.js';
+import { registerDecorsRoutes } from './decors-route.js';
 import { registerReleaseRetentionRoute } from './release-retention.js';
 import { digest, LEGACY_DEMO_OWNER, PUBLIC_DEMO_OWNER, WebStore } from './storage.js';
 import type { Session } from './storage.js';
@@ -214,6 +215,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     return reply.code(500).send({ error: 'Сайт временно не может выполнить запрос.' });
   });
   registerReleaseRetentionRoute(app);
+  registerDecorsRoutes(app, { requireSession: async request => (await requireSession(request)) });
 
   async function currentSession(request: FastifyRequest): Promise<Session | null> {
     const hash = cookieHash(request);
