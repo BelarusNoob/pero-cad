@@ -407,6 +407,25 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     return reply.code(turn.status === 'pending' ? 202 : 200).send({ project: await store.project(owner, projectId), turn });
   });
 
+  app.post<{ Params: { id: string } }>('/projects/:id/appearance', { bodyLimit: 4_096 }, async (request, reply) => {
+    const owner = await requireSession(request, true);
+    const projectId = id(request.params.id, 'Проект не найден.');
+    const key = requestKey(request);
+    const body = request.body as { baseRevisionId?: unknown; partIds?: unknown; decorId?: unknown } | undefined;
+    const baseRevisionId = id(stringValue(body?.baseRevisionId, 'редакцию проекта', 36), 'Редакция не найдена.');
+    const rawParts = Array.isArray(body?.partIds) ? body?.partIds : [];
+    const partIds = [...new Set(rawParts.map(part => typeof part === 'string' ? part.trim() : '').filter(Boolean))];
+    if (!partIds.length || partIds.length > 64) throw new WebError(400, 'Укажите детали модели (от одной до шестидесяти четырёх).');
+    for (const part of partIds) id(part, 'Деталь не найдена.');
+    const decorId = body?.decorId === null ? null : stringValue(body?.decorId, 'декор', 64);
+    if (decorId !== null && !/^facade-[a-z0-9-]{1,56}$/.test(decorId)) throw new WebError(400, 'Выберите декор из каталога фасадов.');
+    const turn = await store.enqueue(owner, projectId, key, {
+      kind: 'appearance', text: 'Замените материал выбранных деталей.', baseRevisionId, partIds, decorId,
+    });
+    worker.wake();
+    return reply.code(turn.status === 'pending' ? 202 : 200).send({ project: await store.project(owner, projectId), turn });
+  });
+
   app.get<{ Params: { id: string; attachmentId: string } }>('/projects/:id/attachments/:attachmentId', async (request, reply) => {
     const owner = await requireSession(request);
     const image = await store.attachment(owner, id(request.params.id, 'Проект не найден.'), id(request.params.attachmentId, 'Вложение не найдено.'));

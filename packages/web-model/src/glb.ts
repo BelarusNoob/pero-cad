@@ -289,9 +289,10 @@ function finishImage(material: Material): string | undefined {
   if (['reference-oak', 'front-oak', 'front-oak-veneer-19', 'board-oak', 'worktop-oak', 'tone-oak-smoked'].includes(id))
     return 'oak-veneer';
 }
-function textureProjection(material: Material): [tile: number, rotationDeg: number, travertine: boolean] | undefined {
+function textureProjection(material: Material): [tileU: number, tileV: number, rotationDeg: number, travertine: boolean] | undefined {
   const texture = finishImage(material);
   if (texture) return [material.texture?.scaleMm ?? (texture === 'cast-concrete' ? 220 : 390),
+    material.texture?.scaleMmY ?? material.texture?.scaleMm ?? (texture === 'cast-concrete' ? 220 : 390),
     material.texture?.rotationDeg ?? 0, texture === 'light-travertine-grain'];
 }
 
@@ -326,7 +327,8 @@ function wrappedGrain(part: Solid) {
 function surfaceUvs(
   part: ScenePanel | Solid,
   mesh: MeshData,
-  tile: number,
+  tileU: number,
+  tileV: number,
   rotationDeg: number,
   travertine: boolean,
 ): number[] {
@@ -336,7 +338,7 @@ function surfaceUvs(
     sin = Math.sin(rad);
   // Rotate the grain on the workpiece. Sampling coordinates rotate in the opposite direction.
   const add = (u: number, v: number) =>
-    uvs.push((cos * u + sin * v) / tile, (cos * v - sin * u) / tile);
+    uvs.push((cos * u + sin * v) / tileU, (cos * v - sin * u) / tileV);
   const bend = 'bend' in part ? part.bend : undefined;
   const lathe = 'geometry' in part && part.geometry.kind !== 'extrusion';
   const wrap = 'geometry' in part ? wrappedGrain(part) : undefined;

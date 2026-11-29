@@ -4,8 +4,8 @@
 
 import pg from 'pg';
 import {
-  changeWebMaterial, compileWebModel, demoWebSpec, designWebFurniture, finishOptions, listWebModels, loadPublishedRates,
-  materialOptions, reviewBuiltArtifact,
+  applyPartDecor, changeWebMaterial, compileWebModel, demoWebSpec, designWebFurniture, finishOptions, listWebModels,
+  loadPublishedRates, materialOptions, reviewBuiltArtifact,
 } from '@bazis/web-model';
 import { config, loadEnv, ROOT_DIR } from './config.js';
 import { buildApp } from './app.js';
@@ -45,6 +45,11 @@ async function main() {
         plan: designWebFurniture, demo: demoWebSpec, listModels: listWebModels, reviewArtifact:reviewBuiltArtifact,
         compile: async (spec, usePublishedRates) => compileWebModel(spec, usePublishedRates ? await loadPublishedRates(env) : undefined),
         changeMaterial: changeWebMaterial,
+        applyPartDecor: (spec, request, scene) => {
+          const outcome = applyPartDecor(spec, request, scene);
+          if (outcome.kind !== 'propose') throw new Error(outcome.text);
+          return { spec: outcome.spec, text: outcome.text };
+        },
         materials: () => [...materialOptions(), ...finishOptions()],
         exportB3d: b3dExport(exporter),
       },

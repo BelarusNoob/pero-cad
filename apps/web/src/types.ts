@@ -29,6 +29,27 @@ export interface SceneMaterial {
   kind: MaterialKind;
   unit: 'м²' | 'м' | 'шт';
   stockForm?: 'linear-profile' | 'turned-blank';
+  texture?: { image: string; rotationDeg?: number; scaleMm?: number; scaleMmY?: number };
+}
+
+// Каталог фасадных декоров: элемент выдачи GET /api/web/decors.
+export type DecorCategory = 'wood' | 'plain' | 'stone' | 'concrete_metal' | 'other';
+
+export interface DecorItem {
+  id: string;
+  brand: string;
+  code: string;
+  name: string;
+  category: DecorCategory;
+  light: boolean;
+  thumbUrl: string;
+  textureUrl: string;
+}
+
+export interface DecorPage {
+  brands: string[];
+  total: number;
+  items: DecorItem[];
 }
 
 export interface Frame {

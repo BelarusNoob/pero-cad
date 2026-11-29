@@ -65,7 +65,8 @@ export type WorkRequest =
       dimensionReview?: DimensionReviewCommand; dimensionReviewRecovery?: { sourceIds: string[]; brief: string }; localDimensionReview?: true;
       localMeasuredHandleImage?: true }
   | { kind: 'rebuild'; text: string; baseRevisionId: string }
-  | { kind: 'material'; text: string; baseRevisionId: string; fromId: string; toId: string };
+  | { kind: 'material'; text: string; baseRevisionId: string; fromId: string; toId: string }
+  | { kind: 'appearance'; text: string; baseRevisionId: string; partIds: string[]; decorId: string | null };
 
 export type WorkLane = 'model' | 'local';
 
@@ -107,6 +108,8 @@ export interface WebRuntime {
   compile: (spec: WebSpec, usePublishedRates: boolean) => Compiled | Promise<Compiled>;
   demo: Model['demoWebSpec'];
   changeMaterial: Model['changeWebMaterial'];
+  applyPartDecor: (spec: WebSpec, request: { partIds: string[]; decorId: string | null }, scene?: Scene) =>
+    { spec: WebSpec; text: string };
   materials: Model['materialOptions'];
   exportB3d: (scene: Scene) => Promise<Buffer>;
 }
