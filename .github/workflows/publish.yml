@@ -1,0 +1,129 @@
+name: Publish a verified CAD release
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        required: true
+        type: string
+      web-digest:
+        required: true
+        type: string
+      web-stage:
+        required: true
+        type: string
+
+defaults:
+  run:
+    shell: bash
+
+env:
+  CHANNEL: ${{ inputs.channel }}
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+  DOCKER_BUILD_SUMMARY: "false"
+
+jobs:
+  publish:
+    name: Publish the verified OCI pair
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: ${{ inputs.channel == 'production' && 'pero-cad-ghcr-release' || 'pero-cad-staging-registry' }}
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Check this successful run still targets the current branch head
+        id: metadata
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$CHANNEL" in
+            production) branch=main ;;
+            staging) branch=staging ;;
+            *) exit 1 ;;
+          esac
+          [[ "$GITHUB_REPOSITORY" == BelarusNoob/pero-cad && "$GITHUB_EVENT_NAME" == push &&
+             "$GITHUB_REF" == "refs/heads/$branch" ]] || exit 1
+          current="$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$branch" --jq '.object.sha')"
+          if [[ "$current" != "$GITHUB_SHA" ]]; then
+            echo "$branch has advanced. This run will not publish."
+            echo "current=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          echo "current=true" >> "$GITHUB_OUTPUT"
+          echo "epoch=$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Install OCI publishing tools
+        if: steps.metadata.outputs.current == 'true'
+        run: bash scripts/ci/install-registry-tools.sh --oras
+      - name: Authenticate to GHCR
+        if: steps.metadata.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          umask 077
+          install -d "$RUNNER_TEMP/pero-registry-auth"
+          auth="$RUNNER_TEMP/pero-registry-auth/config.json"
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin --registry-config "$auth"
+          echo "REGISTRY_AUTH_FILE=$auth" >> "$GITHUB_ENV"
+      - name: Match the locked OpenCode inputs to an immutable image
+        if: steps.metadata.outputs.current == 'true'
+        id: sidecar
+        run: python scripts/ci/registry.py probe-sidecar "$GITHUB_SHA" --channel "$CHANNEL"
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        if: steps.metadata.outputs.current == 'true' && steps.sidecar.outputs.digest == ''
+        with:
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - name: Build the OpenCode OCI archive on input changes
+        if: steps.metadata.outputs.current == 'true' && steps.sidecar.outputs.digest == ''
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: infra/Dockerfile.opencode
+          platforms: linux/amd64
+          outputs: type=oci,dest=${{ runner.temp }}/opencode.oci.tar,oci-mediatypes=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
+          build-args: SOURCE_DATE_EPOCH=${{ steps.metadata.outputs.epoch }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/BelarusNoob/pero-cad
+            org.opencontainers.image.revision=${{ github.sha }}
+            io.pero.cad.opencode-inputs=${{ steps.sidecar.outputs.inputs }}
+      - name: Validate the locked OpenCode runtime offline
+        if: steps.metadata.outputs.current == 'true' && steps.sidecar.outputs.digest == ''
+        id: load-sidecar
+        env:
+          OPENCODE_INPUTS: ${{ steps.sidecar.outputs.inputs }}
+        run: |
+          python scripts/ci/registry.py load "$RUNNER_TEMP/opencode.oci.tar" pero-cad-opencode:ci "$GITHUB_SHA" --opencode-inputs "$OPENCODE_INPUTS"
+          bash scripts/ci/check-opencode.sh pero-cad-opencode:ci
+      - name: Publish immutable objects and advance stable
+        if: steps.metadata.outputs.current == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERIFIED_WEB_DIGEST: ${{ inputs.web-digest }}
+          WEB_STAGE_TAG: ${{ inputs.web-stage }}
+          OPENCODE_INPUTS: ${{ steps.sidecar.outputs.inputs }}
+          EXISTING_OPENCODE_DIGEST: ${{ steps.sidecar.outputs.digest }}
+          BUILT_OPENCODE_DIGEST: ${{ steps.load-sidecar.outputs.digest }}
+        run: |
+          args=()
+          if [[ -z "$EXISTING_OPENCODE_DIGEST" ]]; then
+            args+=(--opencode-archive "$RUNNER_TEMP/opencode.oci.tar")
+          fi
+          python scripts/ci/registry.py publish "$GITHUB_SHA" --channel "$CHANNEL" \
+            --web-stage "$WEB_STAGE_TAG" --web-digest "$VERIFIED_WEB_DIGEST" \
+            --opencode-inputs "$OPENCODE_INPUTS" --opencode-digest "${EXISTING_OPENCODE_DIGEST:-$BUILT_OPENCODE_DIGEST}" \
+            "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/pero-publish.log"
+      - name: Keep registry failure diagnostics for one day
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: publish-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pero-publish.log
+          retention-days: 1
+          if-no-files-found: ignore

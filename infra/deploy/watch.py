@@ -85,14 +85,15 @@ def hash_bytes(data):
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def release_data(value):
+def release_data(value, *, staging=False):
     check(isinstance(value, dict) and set(value) == PAYLOAD_KEYS, "Unexpected release fields.")
     check(type(value["schemaVersion"]) is int and value["schemaVersion"] == 1
           and value["platform"] == PLATFORM, "Unsupported release format or platform.")
     check(isinstance(value["revision"], str) and REVISION.fullmatch(value["revision"]), "Invalid source revision.")
+    package = "pero-cad-staging" if staging else "pero-cad"
     for name in ("web", "opencode"):
         ref = value[name]
-        prefix = f"{REGISTRY}/{NAMESPACE}/pero-cad-{name}@"
+        prefix = f"{REGISTRY}/{NAMESPACE}/{package}-{name}@"
         check(isinstance(ref, str) and ref.startswith(prefix) and DIGEST.fullmatch(ref[len(prefix):]),
               f"The {name} reference is outside the release contract.")
     check(isinstance(value["opencodeInputs"], str) and DIGEST.fullmatch(value["opencodeInputs"]),
@@ -100,10 +101,10 @@ def release_data(value):
     return value
 
 
-def record(value):
+def record(value, *, staging=False):
     check(isinstance(value, dict) and isinstance(value.get("manifestDigest"), str)
           and DIGEST.fullmatch(value["manifestDigest"]), "Invalid saved release record.")
-    release_data({name: value.get(name) for name in PAYLOAD_KEYS})
+    release_data({name: value.get(name) for name in PAYLOAD_KEYS}, staging=staging)
     return value
 
 
@@ -128,15 +129,18 @@ def http(url, headers, limit):
 
 
 class Registry:
-    def __init__(self, auth_file, request=http):
+    def __init__(self, auth_file, request=http, *, staging=False):
         self.auth_file = auth_file
+        self.staging = staging
+        self.repository = f"{NAMESPACE}/pero-cad-staging-release" if staging else REPOSITORY
+        self.pointer = "staging" if staging else "stable"
         self.request = request
         self.token = None
 
     def login(self, challenge):
         check(challenge.lower().startswith("bearer "), "Unsupported GHCR challenge.")
         params = dict(re.findall(r'([a-z][a-z_]+)="([^"\r\n]+)"', challenge[7:], re.I))
-        scope = f"repository:{REPOSITORY}:pull"
+        scope = f"repository:{self.repository}:pull"
         check(params.get("realm") == ORIGIN + "/token" and params.get("service") == REGISTRY,
               "The registry offered an unexpected authorization origin.")
         check(params.get("scope", scope) == scope, "The registry offered an unexpected authorization scope.")
@@ -157,7 +161,7 @@ class Registry:
         self.token = token
 
     def fetch(self, path, limit, blob=False):
-        url = ORIGIN + "/v2/" + REPOSITORY + "/" + path
+        url = ORIGIN + "/v2/" + self.repository + "/" + path
         headers = {"Accept": "application/octet-stream" if blob else MEDIA}
         if self.token:
             headers["Authorization"] = "Bearer " + self.token
@@ -181,7 +185,10 @@ class Registry:
         return meta, body
 
     def stable(self, cached=None):
-        headers, raw = self.fetch("manifests/stable", 262_144)
+        return self.at_pointer(cached)
+
+    def at_pointer(self, cached=None):
+        headers, raw = self.fetch(f"manifests/{self.pointer}", 262_144)
         digest = headers.get("docker-content-digest", "")
         check(DIGEST.fullmatch(digest) and hash_bytes(raw) == digest, "GHCR manifest digest does not match its contents.")
         manifest = json.loads(raw)
@@ -197,10 +204,10 @@ class Registry:
               and layer.get("annotations", {}).get("org.opencontainers.image.title") == "release.json",
               "Unexpected OCI release layer.")
         if cached and cached.get("manifestDigest") == digest:
-            return record(cached)
+            return record(cached, staging=self.staging)
         _, raw = self.fetch("blobs/" + layer["digest"], 16_384, blob=True)
         check(len(raw) == layer["size"] and hash_bytes(raw) == layer["digest"], "GHCR release blob failed verification.")
-        data = release_data(json.loads(raw))
+        data = release_data(json.loads(raw), staging=self.staging)
         annotation = manifest.get("annotations", {}).get("org.opencontainers.image.revision")
         check(annotation is None or annotation == data["revision"], "The release revision does not match the manifest.")
         return {"manifestDigest": digest, **data}
@@ -829,15 +836,20 @@ def verify_reference_suite(summary, manifest_bytes, geometry):
 
 
 class Runtime:
-    def __init__(self, root, drain_seconds):
+    def __init__(self, root, drain_seconds, *, staging=False):
         self.root = root
         self.drain_seconds = drain_seconds
+        self.staging = staging
         self.file = root / "state/release.env"
-        self.database = ["docker", "compose", "--project-name", "pero-cad", "-f", "db.compose.yaml"]
+        project = "pero-cad-staging" if staging else "pero-cad"
+        compose = ["docker", "compose", "--project-name", project]
+        self.database = [*compose, "-f", "db.compose.yaml"]
         self.compose = [
-            "docker", "compose", "--project-name", "pero-cad", "--env-file", str(self.file),
+            *compose, "--env-file", str(self.file),
             "-f", "db.compose.yaml", "-f", "compose.yaml",
         ]
+        if staging:
+            self.compose.extend(("-f", "staging.compose.yaml"))
         self.env = os.environ.copy()
         for name in ("CAD_WEB_IMAGE", "CAD_OPENCODE_IMAGE", "COMPOSE_FILE", "COMPOSE_ENV_FILES", "COMPOSE_PROJECT_NAME"):
             self.env.pop(name, None)
@@ -885,7 +897,7 @@ class Runtime:
             sleep(3)
 
     def images(self, release, pull=True):
-        record(release)
+        record(release, staging=self.staging)
         for name in ("web", "opencode"):
             ref = release[name]
             if pull:
@@ -912,15 +924,21 @@ class Runtime:
                      data=check_script.read_text())
 
     def install(self, release):
-        record(release)
+        record(release, staging=self.staging)
         atomic(self.file, f'CAD_WEB_IMAGE={release["web"]}\nCAD_OPENCODE_IMAGE={release["opencode"]}\n'.encode())
         self.execute([*self.compose, "up", "-d", "--wait", "--wait-timeout", "120", "--no-build", "--pull", "never"],
                      "Start and health-check the pinned pair", timeout=180)
+        self.running_pair(release)
+
+    def running_pair(self, release):
+        running = {}
         for name in ("web", "opencode"):
             ids = self.execute([*self.compose, "ps", "-q", name], f"Identify running {name}").splitlines()
             check(len(ids) == 1 and CONTAINER_ID.fullmatch(ids[0]), f"Expected one running {name} container.")
             installed = self.execute(["docker", "inspect", "--format", "{{.Config.Image}}", ids[0]], f"Check running {name}")
             check(installed == release[name], f"The running {name} container has a different image.")
+            running[name] = ids[0]
+        return running
 
     def stop_first_candidate(self, release):
         if not self.file.exists():

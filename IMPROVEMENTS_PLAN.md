@@ -40,3 +40,4 @@
 | № | Ветка | Задача | Статус | Результат |
 |---|---|---|---|---|
 | 1 | feature/1 | Внедрить номерные ветки GitFlow и TDD правила (AGENTS.md, план работ, CI на staging) | готово | AGENTS.md, IMPROVEMENTS_PLAN.md, .github/workflows/staging.yml, README.md; merge в staging №1 |
+| 2 | feature/2 | Развернуть отдельный staging PERO CAD на CT116 | в работе | Ожидает TDD, CI и приёмки на CT116 |

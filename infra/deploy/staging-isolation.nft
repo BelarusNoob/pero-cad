@@ -1,0 +1,15 @@
+destroy table bridge pero_cad_staging
+table bridge pero_cad_staging {
+    chain local_input {
+        type filter hook input priority -200; policy accept;
+        iifname "fwpr116p0" ether type != { ip, arp } counter drop
+        iifname "fwpr116p0" arp saddr ip != { 0.0.0.0, 10.203.0.116 } counter drop
+        iifname "fwpr116p0" ip saddr != 10.203.0.116 counter drop
+        iifname "fwpr116p0" ip daddr 10.203.0.0/24 counter drop
+    }
+    chain peer_forward {
+        type filter hook forward priority -200; policy accept;
+        iifname "fwpr116p0" counter drop
+        oifname "fwpr116p0" counter drop
+    }
+}

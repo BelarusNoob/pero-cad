@@ -1,0 +1,15 @@
+[Unit]
+Description=Apply the checked PERO CAD staging release
+Requires=docker.service
+Wants=network-online.target
+After=docker.service network-online.target
+ConditionPathExists=/opt/pero-cad-staging/compose.yaml
+
+[Service]
+Type=oneshot
+User=root
+WorkingDirectory=/opt/pero-cad-staging
+ExecStart=/usr/bin/python3 /opt/pero-cad-staging/deploy/staging_watch.py
+UMask=0077
+NoNewPrivileges=true
+TimeoutStartSec=25min
