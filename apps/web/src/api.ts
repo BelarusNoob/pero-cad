@@ -1,4 +1,4 @@
-import type { FailedTurn, ModelCatalog, Project, ProjectSummary, ReviewSubmission, Session } from './types';
+import type { DecorPage, FailedTurn, ModelCatalog, Project, ProjectSummary, ReviewSubmission, Session } from './types';
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -57,6 +57,16 @@ export const api = {
     request<{ project: Project }>(`/projects/${encodeURIComponent(id)}/turns/${encodeURIComponent(turnId)}/retry`, json({ generation })),
   changeMaterial: (id: string, baseRevisionId: string, fromId: string, toId: string, key: string) =>
     request<{ project: Project }>(`/projects/${encodeURIComponent(id)}/materials`, json({ baseRevisionId, fromId, toId }, key)),
+  listDecors: (query: { category?: string; brand?: string; q?: string; offset?: number; limit?: number }, signal?: AbortSignal) => {
+    const params = new URLSearchParams();
+    for (const [name, value] of Object.entries(query)) {
+      if (value !== undefined && value !== '') params.set(name, String(value));
+    }
+    const suffix = params.size ? `?${params.toString()}` : '';
+    return request<DecorPage>(`/decors${suffix}`, { signal });
+  },
+  applyAppearance: (id: string, baseRevisionId: string, partIds: string[], decorId: string | null, key: string) =>
+    request<{ project: Project }>(`/projects/${encodeURIComponent(id)}/appearance`, json({ baseRevisionId, partIds, decorId }, key)),
 };
 
 export function errorText(error: unknown): string {

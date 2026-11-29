@@ -4,6 +4,7 @@ export { generalReviewIsLocal } from './dimension-general.js';
 export { needsDimensionReviewImages, readDimensionCorrections } from './dimension-review-edits.js';
 export { designWebFurniture } from './design-web-furniture.js';
 export { localRevisionEdit, planLocalRevisionEdit } from './local-revision-edit.js';
+export { applyPartDecor, type PartDecorRequest } from './part-appearance-edit.js';
 export { reviewedCaseworkInput } from './dimension-casework.js';
 export { measuredHandleDraft, measuredHandleReply, measuredHandleSide } from './measured-handle-review.js';
 export { approvesCaseworkDoorPair, needsCaseworkSource, requestsCaseworkConstruction } from './casework-construction-edit.js';

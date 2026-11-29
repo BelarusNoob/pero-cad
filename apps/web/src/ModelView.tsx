@@ -1,14 +1,15 @@
 import { Box, Check, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, TriangleAlert } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { DecorPanel } from './DecorPanel';
 import { millimetres, count } from './format';
 import { bounds, floorY, groupHierarchy, partGroup, sceneParts, views } from './geometry';
 import type { View } from './geometry';
 import { PartActions } from './PartActions';
 import { sceneMotions } from './motions';
 import { createViewer } from './three-viewer';
-import type { DisplayOptions, PanelStyle, ViewerDimensions, ViewerPick, ViewerState } from './three-viewer';
+import type { DisplayOptions, PanelStyle, ViewerContext, ViewerDimensions, ViewerPick, ViewerState } from './three-viewer';
 import type { CameraAngle } from './three-assets';
-import type { Motion, Revision } from './types';
+import type { DecorItem, Motion, Revision } from './types';
 import { setMechanismOpen, type MotionTargets } from './viewer-motion';
 
 const groupNames = { board: 'Корпус', front: 'Фасады', back: 'Задние стенки', component: 'Комплектующие' };
@@ -37,6 +38,8 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
   const [selected, setSelected] = useState<string>();
   const [hidden, setHidden] = useState(new Set<string>());
   const [menu, setMenu] = useState<Menu>();
+  const [decorTarget, setDecorTarget] = useState<string>();
+  const [pending, setPending] = useState<Map<string, DecorItem>>(() => new Map());
   const [motionTargets, setMotionTargets] = useState<MotionTargets>(() => new Map());
   const [poseDimensions, setPoseDimensions] = useState<ViewerDimensions>();
   const [viewer, setViewer] = useState<ViewerState>({ phase: 'loading', parts: 0 });
@@ -48,6 +51,30 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
   const options: DisplayOptions = { groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets };
   const settings = useRef(options);
   settings.current = options;
+  // Правый клик по модели: при открытой панели декоров просто меняем целевую деталь.
+  const contextPick = useRef<(pick?: ViewerContext) => void>(() => undefined);
+  contextPick.current = pick => {
+    if (!pick) return;
+    if (decorTarget) {
+      setDecorTarget(pick.id);
+      setMenu(undefined);
+      return;
+    }
+    setMenu({ id: pick.id, point: pick.point, touch: false });
+  };
+  // Обычный клик. Пока открыта панель декоров, клик по детали тоже меняет цель:
+  // подсветка выбранной детали скрыла бы предпросмотр текстуры.
+  const selectPick = useRef<(pick?: ViewerPick) => void>(() => undefined);
+  selectPick.current = pick => {
+    if (decorTarget) {
+      if (pick) setDecorTarget(pick.id);
+      return;
+    }
+    setSelected(pick?.id);
+    setMenu(pick);
+  };
+  // Идентификатор проекта берём из адреса страницы: 3D-модель открыта только у активного проекта.
+  const projectId = new URLSearchParams(window.location.search).get('project') ?? '';
   const parts = useMemo(() => scene ? sceneParts(scene) : [], [scene]);
   const motions = useMemo(() => scene ? sceneMotions(scene) : [], [scene]);
   const mechanismByPart = useMemo(() => {
@@ -67,6 +94,10 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
   const allOpen = openCount === motions.length;
   const part = parts.find(item => item.id === selected);
   const mechanism = selected ? mechanismByPart.get(selected) : undefined;
+  // Деталь под контекстным меню: правый клик не выбирает деталь, чтобы подсветка не прятала предпросмотр декора.
+  const menuPart = typeof menu === 'object' ? parts.find(item => item.id === menu.id) : undefined;
+  const menuMechanism = menuPart ? mechanismByPart.get(menuPart.id) : undefined;
+  const decorPart = decorTarget ? parts.find(item => item.id === decorTarget) : undefined;
   const material = scene?.materials.find(item => item.id === part?.materialId);
   const module = scene?.modules.find(item => item.id === part?.moduleId);
   const groupName = scene?.groups?.find(item => item.id === part?.groupId)?.name;
@@ -84,10 +115,8 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
     const overlay = dimensionsOverlay.current;
     if (!host || !overlay || !scene || parts.length === 0 || unavailable) return;
     try {
-      const instance = createViewer(host, overlay, scene, glbUrl, motions, settings.current, pick => {
-        setSelected(pick?.id);
-        setMenu(pick);
-      }, setPoseDimensions, setViewer);
+      const instance = createViewer(host, overlay, scene, glbUrl, motions, settings.current,
+        pick => selectPick.current?.(pick), setPoseDimensions, setViewer, pick => contextPick.current?.(pick));
       controller.current = instance;
       return () => {
         onAngle(revision.id, instance.angle());
@@ -116,6 +145,22 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
     return () => { window.removeEventListener('keydown', close); window.removeEventListener('pointerdown', outside, true); };
   }, [menu]);
 
+  // Закрытие панели декоров: предпросмотр и черновые замены сбрасываются.
+  function closeDecor() {
+    controller.current?.clearPartPreviews();
+    setPending(new Map());
+    setDecorTarget(undefined);
+  }
+
+  useEffect(() => {
+    if (!decorTarget) return;
+    const close = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeDecor();
+    };
+    window.addEventListener('keydown', close);
+    return () => window.removeEventListener('keydown', close);
+  }, [decorTarget]);
+
   function changeView(next: View) {
     setMenu(undefined);
     setView(next);
@@ -126,6 +171,12 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
     setHidden(previous => new Set([...previous, id]));
     setSelected(undefined);
     setMenu(undefined);
+  }
+
+  // Черновая замена декора: перекрашиваем деталь сразу и запоминаем замену до «Готово».
+  function pickDecor(partId: string, item: DecorItem) {
+    setPending(previous => new Map(previous).set(partId, item));
+    controller.current?.setPartPreview(partId, { url: item.textureUrl });
   }
 
   function toggle(motion: Motion) {
@@ -167,8 +218,13 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
           <button type="button" className="viewer-tool" aria-expanded={menu === 'groups'} aria-label="Группы деталей" title="Группы деталей" onClick={() => setMenu(menu === 'groups' ? undefined : 'groups')}><Layers3 size={16} /><ChevronDown className="layers-arrow" size={12} /></button>
         </div>
       </div>
-      {typeof menu === 'object' && part && menu.id === part.id && <PartActions part={part} point={menu.point} touch={menu.touch} motion={mechanism}
-        warning={mechanism && warnings.get(mechanism.id)} open={!!mechanism && isOpen(mechanism)} onHide={() => hidePart(part.id)} onToggle={() => { if (mechanism) toggle(mechanism); }} />}
+      {typeof menu === 'object' && menuPart && <PartActions part={menuPart} point={menu.point} touch={menu.touch} motion={menuMechanism}
+        warning={menuMechanism && warnings.get(menuMechanism.id)} open={!!menuMechanism && isOpen(menuMechanism)} onHide={() => hidePart(menuPart.id)} onToggle={() => { if (menuMechanism) toggle(menuMechanism); }}
+        onMaterial={() => { if (menuPart) { setDecorTarget(menuPart.id); setMenu(undefined); } }} />}
+      {decorPart && <DecorPanel part={decorPart} material={scene?.materials.find(item => item.id === decorPart.materialId)}
+        materials={scene?.materials ?? []} pending={pending} targetDecor={pending.get(decorPart.id)}
+        projectId={projectId} baseRevisionId={revision.id} onPick={item => pickDecor(decorPart.id, item)}
+        onDiscard={closeDecor} onSubmitted={closeDecor} />}
       {activeWarnings.length > 0 && <div className="movement-warnings scrollable" role="status">{activeWarnings.map(motion => <div className="movement-warning" key={motion.id}><TriangleAlert size={15} /><span>{warnings.get(motion.id)}</span></div>)}</div>}
       {typeof menu === 'string' && <div className={`viewer-popover ${menu === 'parts' ? 'part-popover' : ''}`}>
         <h3>{menu === 'groups' ? 'Видимость групп' : 'Детали редакции'}</h3>

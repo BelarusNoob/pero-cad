@@ -39,6 +39,20 @@ export interface ViewerPick {
   touch: boolean;
 }
 
+// Позиция контекстного меню: та же система координат, что у ViewerPick.
+export interface ViewerContext {
+  id: string;
+  point: Vec2;
+}
+
+// Параметры мгновенной подмены текстуры детали до сохранения новой редакции.
+export interface PartPreviewTexture {
+  url: string;
+  repeatX?: number;
+  repeatY?: number;
+  rotationDeg?: number;
+}
+
 export interface ViewerDimensions {
   size: Vec3;
   bottom: number;
@@ -49,7 +63,8 @@ export interface ViewerState { phase: ViewerPhase; parts: number }
 
 export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, scene: Scene, url: string | undefined,
   motions: Motion[], initial: DisplayOptions, onSelect: (pick?: ViewerPick) => void,
-  onDimensions: (dimensions: ViewerDimensions) => void, onState: (state: ViewerState) => void) {
+  onDimensions: (dimensions: ViewerDimensions) => void, onState: (state: ViewerState) => void,
+  onContext?: (pick?: ViewerContext) => void) {
   const renderer = new T.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearColor(0x000000, 0);
@@ -127,6 +142,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, selection, white, invisible]);
   const abort = new AbortController();
   const ray = new T.Raycaster();
+  // Предпросмотр декоров: partId → клон материала с подменённой картой.
+  const previews = new Map<string, { material: T.MeshStandardMaterial; texture: T.Texture }>();
+  const textureLoader = new T.TextureLoader();
+  let previewToken = 0;
   let options = initial;
   let records: PartMesh[] = [];
   let recordIds = new Map<T.Object3D, string>();
@@ -282,7 +301,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     part.mesh.visible = options.groups[group.category] && !options.hidden.has(part.id) && !group.hierarchy.some(id => options.hiddenGroups.has(id));
     const selected = options.selected === part.id;
     const wire = options.panelStyle === 'wire';
-    part.mesh.material = wire && part.edges ? invisible : selected ? selection : options.panelStyle === 'white' ? white : part.original;
+    // Предпросмотр декора виден только в обычном режиме закраски: выбор и служебные режимы важнее.
+    const preview = previews.get(part.id)?.material;
+    part.mesh.material = wire && part.edges ? invisible : selected ? selection :
+      options.panelStyle === 'white' ? white : preview ?? part.original;
     if (part.edges) part.edges.material = selected ? selectedEdge : wire ? wireEdge : standardEdge;
   }
 
@@ -321,6 +343,57 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     box = motionPlayer.atBase ? savedBox : new T.Box3().setFromObject(model, true);
     dimensions = motionPlayer.atBase ? size : box.getSize(new T.Vector3()).multiplyScalar(1000).toArray();
     onDimensions({ size: dimensions, bottom: box.min.y * 1000 });
+  }
+
+  function disposePreview(preview: { material: T.MeshStandardMaterial; texture: T.Texture }) {
+    preview.texture.dispose();
+    preview.material.dispose();
+  }
+
+  // Мгновенная подмена текстуры одной детали. UV в GLB запечены под родной раппорт
+  // материала, поэтому повтор и поворот берем из настроек предпросмотра (обычно 1 и 0) —
+  // точный вид придёт с новой редакцией GLB после сохранения.
+  function setPartPreview(partId: string, texture: PartPreviewTexture) {
+    const targets = records.filter(record => record.id === partId);
+    if (!targets.length) return;
+    const originals = Array.isArray(targets[0].original) ? targets[0].original : [targets[0].original];
+    const base = originals.find((item): item is T.MeshStandardMaterial => (item as T.MeshStandardMaterial).isMeshStandardMaterial === true);
+    if (!base) return;
+    const token = ++previewToken;
+    const material = base.clone();
+    textureLoader.load(texture.url, loaded => {
+      if (abort.signal.aborted || token !== previewToken) {
+        loaded.dispose();
+        material.dispose();
+        return;
+      }
+      loaded.colorSpace = T.SRGBColorSpace;
+      loaded.wrapS = T.RepeatWrapping;
+      loaded.wrapT = T.RepeatWrapping;
+      loaded.center.set(.5, .5);
+      loaded.rotation = (texture.rotationDeg ?? 0) * Math.PI / 180;
+      loaded.repeat.set(texture.repeatX ?? 1, texture.repeatY ?? 1);
+      material.map = loaded;
+      material.needsUpdate = true;
+      const previous = previews.get(partId);
+      if (previous) disposePreview(previous);
+      previews.set(partId, { material, texture: loaded });
+      for (const record of records) if (record.id === partId) applyDisplay(record);
+      render();
+    }, undefined, () => {
+      // Не удалось загрузить картинку декора — предпросмотр просто не применяется.
+      material.dispose();
+    });
+  }
+
+  function clearPartPreviews() {
+    if (!previews.size) return;
+    previewToken++;
+    const touched = new Set(previews.keys());
+    for (const preview of previews.values()) disposePreview(preview);
+    previews.clear();
+    for (const record of records) if (touched.has(record.id)) applyDisplay(record);
+    render();
   }
 
   function install(next: T.Object3D) {
@@ -391,16 +464,27 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (pointer?.id === event.pointerId && Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 8) pointer = undefined;
   };
   const pointerCancel = () => { pointer = undefined; };
-  const pointerUp = (event: PointerEvent) => {
-    if (!pointer || pointer.id !== event.pointerId || Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 8) return;
-    pointer = undefined;
+  // Общий луч для выбора кликом и для контекстного меню; координаты — внутри вьювера.
+  const pickAt = (clientX: number, clientY: number) => {
     const rect = host.getBoundingClientRect();
-    const screen = new T.Vector2((event.clientX - rect.left) / rect.width * 2 - 1,
-      1 - (event.clientY - rect.top) / rect.height * 2);
+    const screen = new T.Vector2((clientX - rect.left) / rect.width * 2 - 1,
+      1 - (clientY - rect.top) / rect.height * 2);
     ray.setFromCamera(screen, camera);
     const touched = ray.intersectObjects(records.filter(record => record.mesh.visible).map(record => record.mesh), false)[0];
     const id = touched && recordIds.get(touched.object);
-    onSelect(id ? { id, point: [event.clientX - rect.left, event.clientY - rect.top], touch: event.pointerType === 'touch' } : undefined);
+    return id ? { id, point: [clientX - rect.left, clientY - rect.top] as Vec2 } : undefined;
+  };
+  const pointerUp = (event: PointerEvent) => {
+    if (!pointer || pointer.id !== event.pointerId || Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 8) return;
+    pointer = undefined;
+    const picked = pickAt(event.clientX, event.clientY);
+    onSelect(picked ? { id: picked.id, point: picked.point, touch: event.pointerType === 'touch' } : undefined);
+  };
+  const contextMenu = (event: MouseEvent) => {
+    event.preventDefault();
+    if (!onContext) return;
+    const picked = pickAt(event.clientX, event.clientY);
+    onContext(picked ? { id: picked.id, point: picked.point } : undefined);
   };
   const report = (phase: ViewerPhase) => onState({ phase, parts: installedParts });
   const contextLost = (event: Event) => { event.preventDefault(); abort.abort(); report('unavailable'); };
@@ -423,6 +507,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   renderer.domElement.addEventListener('pointermove', pointerMove);
   renderer.domElement.addEventListener('pointerup', pointerUp);
   renderer.domElement.addEventListener('pointercancel', pointerCancel);
+  renderer.domElement.addEventListener('contextmenu', contextMenu);
   renderer.domElement.addEventListener('webglcontextlost', contextLost);
   controls.addEventListener('change', render);
   renderer.setAnimationLoop(time => {
@@ -443,6 +528,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     setView,
     setOptions,
     loadFullModel,
+    setPartPreview,
+    clearPartPreviews,
     angle(): CameraAngle {
       return {
         direction: camera.getWorldDirection(new T.Vector3()).negate().toArray(),
@@ -460,6 +547,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       renderer.domElement.removeEventListener('pointermove', pointerMove);
       renderer.domElement.removeEventListener('pointerup', pointerUp);
       renderer.domElement.removeEventListener('pointercancel', pointerCancel);
+      renderer.domElement.removeEventListener('contextmenu', contextMenu);
+      previewToken++;
+      for (const preview of previews.values()) disposePreview(preview);
+      previews.clear();
       for (const record of records) record.mesh.material = record.original;
       disposeScene(world, sharedMaterials);
       for (const material of sharedMaterials) material.dispose();

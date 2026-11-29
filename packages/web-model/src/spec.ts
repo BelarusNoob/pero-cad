@@ -399,7 +399,7 @@ export type Material = {
   roughness?: number;
   /** A per-object finish keeps the procurement identity of the source material. */
   baseMaterialId?: string;
-  texture?: {image:string;rotationDeg?:number;scaleMm?:number};
+  texture?: {image:string;rotationDeg?:number;scaleMm?:number;scaleMmY?:number};
 };
 export type Scene = {
   referenceView?: { direction: Vec3; flipDepth: boolean };

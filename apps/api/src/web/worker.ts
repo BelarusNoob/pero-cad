@@ -108,6 +108,18 @@ export function createWebWorker(store: WebStore, runtime: WebRuntime, activity: 
           return { status: 'failed', error: safeError(error, 'Не удалось применить выбранный материал к этой редакции.') };
         }
         text = 'Заменил материал и пересчитал расход.';
+      } else if (request.kind === 'appearance') {
+        const source = await store.rebuildSource(job.project_id, request.baseRevisionId);
+        if (!source) return { status: 'failed', error: 'Исходная редакция не найдена.' };
+        referenceSourceIds = (await store.currentReferenceSource(job))?.sourceIds;
+        try {
+          emit({ stage: 'validation', title: 'Проверяю материал выбранных деталей' });
+          const outcome = runtime.applyPartDecor(source.spec, { partIds: request.partIds, decorId: request.decorId }, source.scene);
+          spec = outcome.spec;
+          text = outcome.text;
+        } catch (error) {
+          return { status: 'failed', error: safeError(error, 'Не удалось применить выбранный декор к этой редакции.') };
+        }
       } else {
         const decision = request.dimensionReview;
         const localEdit = releaseVerification === undefined && request.localEdit;

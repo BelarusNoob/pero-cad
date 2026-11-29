@@ -13,6 +13,7 @@ export const sceneEditTextureSchema = z.object({
   image: z.string().regex(/^[a-z0-9][a-z0-9-]{0,63}$/),
   rotationDeg: scalar.optional(),
   scaleMm: size.optional(),
+  scaleMmY: size.optional(),
 }).strict();
 
 function edit<A extends string, S extends z.ZodRawShape>(action: A, fields: S) {
