@@ -228,12 +228,9 @@ svg { flex-shrink: 0; }
 .decor-filters { display: flex; gap: 6px; }
 .decor-search { flex: 1 1 auto; min-width: 0; }
 .decor-brand { flex: 0 1 auto; min-width: 0; max-width: 46%; min-height: 36px; padding: 4px 6px; color: var(--text); background: var(--bg); border: 1px solid var(--line); border-radius: 7px; font-size: 11px; }
-.decor-used { display: flex; flex-direction: column; gap: 5px; padding-bottom: 2px; }
-.decor-used h4 { margin: 0; color: var(--muted); font-size: 11px; font-weight: 650; }
 .decor-grid { flex: 1 1 auto; min-height: 0; display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; align-content: start; padding-block-end: 2px; }
-.decor-grid-used { flex: 0 0 auto; max-height: 136px; overflow: auto; scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
 .decor-tile { display: flex; flex-direction: column; gap: 3px; min-width: 0; padding: 5px; background: transparent; border: 1px solid var(--line); border-radius: 8px; text-align: left; }
-.decor-tile:not(.decor-tile-static):hover, .decor-tile:focus-visible { background: var(--hover); }
+.decor-tile:hover, .decor-tile:focus-visible { background: var(--hover); }
 .decor-tile[aria-pressed='true'] { background: var(--accent-surface); border-color: var(--accent); }
 .decor-thumb { display: block; width: 100%; aspect-ratio: 1; overflow: hidden; border-radius: 5px; background: var(--raised); }
 .decor-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }

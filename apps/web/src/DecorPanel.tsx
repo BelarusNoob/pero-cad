@@ -1,5 +1,5 @@
 import { LoaderCircle, Search, X } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { actionKey, api, errorText } from './api';
 import type { DecorItem, Part, SceneMaterial } from './types';
 
@@ -13,11 +13,10 @@ const decorTabs = [
 ] as const;
 type DecorTab = (typeof decorTabs)[number]['id'];
 
-export function DecorPanel({ part, material, materials, pending, targetDecor, projectId, baseRevisionId,
+export function DecorPanel({ part, material, pending, targetDecor, projectId, baseRevisionId,
   onPick, onDiscard, onSubmitted }: {
   part: Part;
   material?: SceneMaterial;
-  materials: SceneMaterial[];
   pending: ReadonlyMap<string, DecorItem>;
   targetDecor?: DecorItem;
   projectId: string;
@@ -94,21 +93,6 @@ export function DecorPanel({ part, material, materials, pending, targetDecor, pr
       });
   }
 
-  // Декоры, уже использованные в редакции: у SceneMaterial.image совпадает с id декора,
-  // превью строится по тому же адресу, что выдаёт каталог.
-  const used = useMemo(() => {
-    const captions = new Map(items.map(item => [item.id, item]));
-    const found: { image: string; item?: DecorItem }[] = [];
-    const seen = new Set<string>();
-    for (const item of materials) {
-      const image = item.texture?.image;
-      if (!image?.startsWith('facade-') || seen.has(image)) continue;
-      seen.add(image);
-      found.push({ image, item: captions.get(image) });
-    }
-    return found;
-  }, [materials, items]);
-
   async function submit() {
     if (submitting || pending.size === 0) return;
     setSubmitting(true);
@@ -151,17 +135,6 @@ export function DecorPanel({ part, material, materials, pending, targetDecor, pr
         {brands.map(name => <option key={name} value={name}>{name}</option>)}
       </select>
     </div>
-    {used.length > 0 && <div className="decor-used">
-      <h4>Уже в этой модели</h4>
-      <div className="decor-grid decor-grid-used">
-        {used.map(entry => <div className="decor-tile decor-tile-static" key={entry.image} title={entry.item?.name ?? entry.image}>
-          <span className="decor-thumb"><img src={entry.item?.thumbUrl ?? `/api/web/decors/${entry.image}/thumb`}
-            alt={entry.item?.name ?? entry.image} loading="lazy" decoding="async" onError={event => { event.currentTarget.hidden = true; }} /></span>
-          <span className="decor-tile-name">{entry.item?.name ?? entry.image.replace(/^facade-/, '')}</span>
-          {entry.item && <span className="decor-tile-meta">{entry.item.brand} · {entry.item.code}</span>}
-        </div>)}
-      </div>
-    </div>}
     <div className="decor-grid scrollable">
       {loading && <div className="decor-state" role="status"><LoaderCircle size={15} className="spin" />Загружаем декоры…</div>}
       {!loading && loadError && <div className="decor-state" role="alert">{loadError}</div>}

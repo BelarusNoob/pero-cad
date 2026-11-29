@@ -48,6 +48,8 @@ export interface ViewerContext {
 // Параметры мгновенной подмены текстуры детали до сохранения новой редакции.
 export interface PartPreviewTexture {
   url: string;
+  /** Миниатюра декора: грузится мгновенно и показывает замену до прихода полной текстуры. */
+  thumbUrl?: string;
   repeatX?: number;
   repeatY?: number;
   rotationDeg?: number;
@@ -143,8 +145,24 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const abort = new AbortController();
   const ray = new T.Raycaster();
   // Предпросмотр декоров: partId → клон материала с подменённой картой.
-  const previews = new Map<string, { material: T.MeshStandardMaterial; texture: T.Texture }>();
+  const previews = new Map<string, { material: T.MeshStandardMaterial; texture: T.Texture; sharedTexture?: boolean }>();
   const textureLoader = new T.TextureLoader();
+  // Кеш загруженных превью-текстур: переключение декоров не должно тянуть сеть повторно.
+  const previewTextures = new Map<string, Promise<T.Texture | undefined>>();
+  const loadPreviewTexture = (url: string): Promise<T.Texture | undefined> => {
+    const cached = previewTextures.get(url);
+    if (cached) return cached;
+    const promise = new Promise<T.Texture | undefined>(resolve => {
+      textureLoader.load(url, loaded => {
+        loaded.colorSpace = T.SRGBColorSpace;
+        loaded.wrapS = T.RepeatWrapping;
+        loaded.wrapT = T.RepeatWrapping;
+        resolve(loaded);
+      }, undefined, () => resolve(undefined));
+    });
+    previewTextures.set(url, promise);
+    return promise;
+  };
   let previewToken = 0;
   let options = initial;
   let records: PartMesh[] = [];
@@ -345,14 +363,16 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     onDimensions({ size: dimensions, bottom: box.min.y * 1000 });
   }
 
-  function disposePreview(preview: { material: T.MeshStandardMaterial; texture: T.Texture }) {
-    preview.texture.dispose();
+  function disposePreview(preview: { material: T.MeshStandardMaterial; texture: T.Texture; sharedTexture?: boolean }) {
+    // Текстуры из кеша живут между переключениями декоров и не освобождаются.
+    if (!preview.sharedTexture) preview.texture.dispose();
     preview.material.dispose();
   }
 
   // Мгновенная подмена текстуры одной детали. UV в GLB запечены под родной раппорт
   // материала, поэтому повтор и поворот берем из настроек предпросмотра (обычно 1 и 0) —
-  // точный вид придёт с новой редакцией GLB после сохранения.
+  // точный вид придёт с новой редакцией GLB после сохранения. Полная текстура декора
+  // может грузиться по сети заметное время, поэтому сначала показываем миниатюру.
   function setPartPreview(partId: string, texture: PartPreviewTexture) {
     const targets = records.filter(record => record.id === partId);
     if (!targets.length) return;
@@ -360,29 +380,28 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const base = originals.find((item): item is T.MeshStandardMaterial => (item as T.MeshStandardMaterial).isMeshStandardMaterial === true);
     if (!base) return;
     const token = ++previewToken;
-    const material = base.clone();
-    textureLoader.load(texture.url, loaded => {
-      if (abort.signal.aborted || token !== previewToken) {
-        loaded.dispose();
-        material.dispose();
-        return;
-      }
-      loaded.colorSpace = T.SRGBColorSpace;
-      loaded.wrapS = T.RepeatWrapping;
-      loaded.wrapT = T.RepeatWrapping;
+    const apply = (loaded: T.Texture, shared: boolean) => {
+      if (abort.signal.aborted || token !== previewToken) return false;
       loaded.center.set(.5, .5);
       loaded.rotation = (texture.rotationDeg ?? 0) * Math.PI / 180;
       loaded.repeat.set(texture.repeatX ?? 1, texture.repeatY ?? 1);
+      const material = base.clone();
       material.map = loaded;
       material.needsUpdate = true;
       const previous = previews.get(partId);
       if (previous) disposePreview(previous);
-      previews.set(partId, { material, texture: loaded });
+      previews.set(partId, { material, texture: loaded, sharedTexture: shared });
       for (const record of records) if (record.id === partId) applyDisplay(record);
       render();
-    }, undefined, () => {
-      // Не удалось загрузить картинку декора — предпросмотр просто не применяется.
-      material.dispose();
+      return true;
+    };
+    if (texture.thumbUrl) {
+      void loadPreviewTexture(texture.thumbUrl).then(loaded => {
+        if (loaded) apply(loaded, true);
+      });
+    }
+    void loadPreviewTexture(texture.url).then(loaded => {
+      if (loaded) apply(loaded, true);
     });
   }
 

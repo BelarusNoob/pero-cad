@@ -155,18 +155,17 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
 
   // Отделка собирается в отдельной задаче: дожидаемся новой редакции и просим
   // приложение перечитать проект, чтобы модель перестроилась на серверных текстурах.
-  // На стенде сборка занимает пару минут, поэтому окно ожидания — десять минут.
+  // Базовый идентификатор известен до отправки, поэтому быстрая сборка не сбивает
+  // детектор; на стенде сборка занимает пару минут — окно ожидания десять минут.
   function commitDecor() {
     const baseRevisionId = revision.id;
     closeDecor();
-    if (!projectId) return;
-    let known: string[] | undefined;
+    if (!projectId || !baseRevisionId) return;
     const timer = window.setInterval(async () => {
       try {
         const { project } = await api.project(projectId);
-        const ids = (project.revisions ?? []).map(item => item.id);
-        if (!known) { known = ids; return; }
-        if (ids.some(value => !known!.includes(value))) {
+        const appeared = (project.revisions ?? []).some(item => item.id !== baseRevisionId);
+        if (appeared) {
           window.clearInterval(timer);
           window.dispatchEvent(new CustomEvent('pero-project-refresh'));
         }
@@ -199,7 +198,7 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
   // Черновая замена декора: перекрашиваем деталь сразу и запоминаем замену до «Готово».
   function pickDecor(partId: string, item: DecorItem) {
     setPending(previous => new Map(previous).set(partId, item));
-    controller.current?.setPartPreview(partId, { url: item.textureUrl });
+    controller.current?.setPartPreview(partId, { url: item.textureUrl, thumbUrl: item.thumbUrl });
   }
 
   function toggle(motion: Motion) {
@@ -245,7 +244,7 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
         warning={menuMechanism && warnings.get(menuMechanism.id)} open={!!menuMechanism && isOpen(menuMechanism)} onHide={() => hidePart(menuPart.id)} onToggle={() => { if (menuMechanism) toggle(menuMechanism); }}
         onMaterial={() => { if (menuPart) { setDecorTarget(menuPart.id); setMenu(undefined); } }} />}
       {decorPart && <DecorPanel part={decorPart} material={scene?.materials.find(item => item.id === decorPart.materialId)}
-        materials={scene?.materials ?? []} pending={pending} targetDecor={pending.get(decorPart.id)}
+        pending={pending} targetDecor={pending.get(decorPart.id)}
         projectId={projectId} baseRevisionId={revision.id} onPick={item => pickDecor(decorPart.id, item)}
         onDiscard={closeDecor} onSubmitted={commitDecor} />}
       {activeWarnings.length > 0 && <div className="movement-warnings scrollable" role="status">{activeWarnings.map(motion => <div className="movement-warning" key={motion.id}><TriangleAlert size={15} /><span>{warnings.get(motion.id)}</span></div>)}</div>}
