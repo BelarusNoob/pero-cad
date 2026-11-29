@@ -416,7 +416,10 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     const rawParts = Array.isArray(body?.partIds) ? body?.partIds : [];
     const partIds = [...new Set(rawParts.map(part => typeof part === 'string' ? part.trim() : '').filter(Boolean))];
     if (!partIds.length || partIds.length > 64) throw new WebError(400, 'Укажите детали модели (от одной до шестидесяти четырёх).');
-    for (const part of partIds) id(part, 'Деталь не найдена.');
+    // Идентификаторы деталей — не UUID, а имена узлов сцены («шкаф/панель»).
+    for (const part of partIds) {
+      if (!/^[A-Za-z0-9_.~:/-]{1,200}$/.test(part)) throw new WebError(400, 'Некорректный идентификатор детали.');
+    }
     const decorId = body?.decorId === null ? null : stringValue(body?.decorId, 'декор', 64);
     if (decorId !== null && !/^facade-[a-z0-9-]{1,56}$/.test(decorId)) throw new WebError(400, 'Выберите декор из каталога фасадов.');
     const turn = await store.enqueue(owner, projectId, key, {
