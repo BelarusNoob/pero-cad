@@ -1,6 +1,7 @@
 import { Box, Check, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, TriangleAlert } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DecorPanel } from './DecorPanel';
+import { api } from './api';
 import { millimetres, count } from './format';
 import { bounds, floorY, groupHierarchy, partGroup, sceneParts, views } from './geometry';
 import type { View } from './geometry';
@@ -152,6 +153,27 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
     setDecorTarget(undefined);
   }
 
+  // Отделка собирается в отдельной задаче: дожидаемся новой редакции и просим
+  // приложение перечитать проект, чтобы модель перестроилась на серверных текстурах.
+  function commitDecor() {
+    const baseRevisionId = revision.id;
+    closeDecor();
+    if (!projectId) return;
+    let known: string[] | undefined;
+    const timer = window.setInterval(async () => {
+      try {
+        const { project } = await api.project(projectId);
+        const ids = (project.revisions ?? []).map(item => item.id);
+        if (!known) { known = ids; return; }
+        if (ids.some(value => !known!.includes(value))) {
+          window.clearInterval(timer);
+          window.dispatchEvent(new CustomEvent('pero-project-refresh'));
+        }
+      } catch { /* сбой сети пережидаем следующим тиком */ }
+    }, 2500);
+    window.setTimeout(() => window.clearInterval(timer), 180000);
+  }
+
   useEffect(() => {
     if (!decorTarget) return;
     const close = (event: KeyboardEvent) => {
@@ -224,7 +246,7 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
       {decorPart && <DecorPanel part={decorPart} material={scene?.materials.find(item => item.id === decorPart.materialId)}
         materials={scene?.materials ?? []} pending={pending} targetDecor={pending.get(decorPart.id)}
         projectId={projectId} baseRevisionId={revision.id} onPick={item => pickDecor(decorPart.id, item)}
-        onDiscard={closeDecor} onSubmitted={closeDecor} />}
+        onDiscard={closeDecor} onSubmitted={commitDecor} />}
       {activeWarnings.length > 0 && <div className="movement-warnings scrollable" role="status">{activeWarnings.map(motion => <div className="movement-warning" key={motion.id}><TriangleAlert size={15} /><span>{warnings.get(motion.id)}</span></div>)}</div>}
       {typeof menu === 'string' && <div className={`viewer-popover ${menu === 'parts' ? 'part-popover' : ''}`}>
         <h3>{menu === 'groups' ? 'Видимость групп' : 'Детали редакции'}</h3>
