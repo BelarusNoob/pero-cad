@@ -31,7 +31,7 @@ async function texture(color: string, format: 'png' | 'jpeg' = 'png', width = 6,
 afterEach(async () => {
   vi.unstubAllEnvs();
   for (const path of cleanupFiles) await rm(path, { force: true });
-  for (const folder of cleanupFolders.reverse()) await rmdir(folder);
+  for (const folder of cleanupFolders.reverse()) await rm(folder, { recursive: true, force: true });
   if (directory) await rmdir(directory);
   cleanupFiles.clear();
   cleanupFolders.length = 0;
@@ -107,5 +107,30 @@ describe('Каталог безопасных текстур', () => {
     await rm(join(directory!, 'Шпон копия.png'));
     expect(getTextureAsset(originalId)).toBeUndefined();
     expect(getTextureAsset(replacement.id)?.bytes).toEqual(after);
+  });
+
+  it('разрешает идентификаторы декоров фасадов из переопределённого каталога', async () => {
+    vi.stubEnv('PERO_TEXTURE_DIR', '');
+    const root = await mkdtemp(join(tmpdir(), 'pero-decor-texture-'));
+    cleanupFolders.push(root);
+    const jpeg = await texture('#796353', 'jpeg');
+    await mkdir(join(root, 'Egger', 'thumbs'), { recursive: true });
+    await writeFile(join(root, 'Egger', 'H1113.jpg'), jpeg);
+    await writeFile(join(root, 'Egger', 'thumbs', 'H1113.jpg'), jpeg);
+    await writeFile(join(root, 'manifest.json'), JSON.stringify({ version: 1, decors: [{
+      brand: 'Egger', code: 'H1113', name: 'Дуб Канзас коричневый', category: 'wood', light: false,
+      textureFile: 'Egger/H1113.jpg', thumbFile: 'Egger/thumbs/H1113.jpg',
+      look: { stepX: 1000, stepY: 582.3, angleDeg: 90, bright: 0, color: '#9E825D', mirror: 0,
+        shininess: 24, transparency: 0, stretch: false, offsetX: 0, offsetY: 0, useColor: false },
+    }] }));
+    vi.stubEnv('PERO_FACADE_DIR', root);
+    const asset = getTextureAsset('facade-egger-h1113');
+    expect(asset?.mimeType).toBe('image/jpeg');
+    expect(asset?.name).toBe('Дуб Канзас коричневый H1113');
+    expect(asset?.bytes).toEqual(jpeg);
+    expect(getTextureAsset('facade-unknown-000')).toBeUndefined();
+    expect(getTextureAsset('facade-')).toBeUndefined();
+    // Декоры не попадают в список текстур планировщика.
+    expect(listTextureAssets().some(({ id }) => id.startsWith('facade-'))).toBe(false);
   });
 });

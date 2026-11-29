@@ -24,3 +24,4 @@ coverage/
 *.secret
 # Закрытые базы материалов и локальные ключи
 *.dat
+scripts/local/

@@ -7,6 +7,7 @@ import {
 import { createRequire } from 'node:module';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { defaultDecorCatalog } from './decor-catalog.js';
 
 export interface TextureAssetInfo {
   id: string;
@@ -165,7 +166,10 @@ export function listTextureAssets(): TextureAssetInfo[] {
 
 export function getTextureAsset(id: string): TextureAsset | undefined {
   const builtin = builtinFiles.find((entry) => entry.id === id);
+  const decor = !builtin && /^facade-[a-z0-9-]{1,56}$/.test(id) ? defaultDecorCatalog().find(id) : undefined;
+  const decorPath = decor ? defaultDecorCatalog().texturePath(decor.id) : undefined;
   const file = builtin ? candidate(builtin.path, builtin.name, 'image/jpeg', builtin.id) :
+    decor && decorPath ? candidate(decorPath, `${decor.name} ${decor.code}`, 'image/jpeg', decor.id) :
     /^texture-[a-f0-9]{40}$/.test(id) ? externalFiles().find(({ info }) => info.id === id) : undefined;
   if (!file) return undefined;
   try {
