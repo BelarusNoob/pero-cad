@@ -196,6 +196,25 @@ describe('Импорт нативного B3D', () => {
     ]);
   });
 
+  it('отказывает на самопересечении контура с ненулевой площадью', () => {
+    const points: Vec2[] = [[0, 0], [100, 80], [0, 50], [80, 0]];
+    const bytes = fixture([panel(42,
+      contour('Contour', ...points.map((point, index) => line(point, points[(index + 1) % points.length]))))]);
+    expect(() => importB3d(bytes, 'Шкаф')).toThrow(/контур.+пересекает сам себя/i);
+  });
+
+  it('отказывает на вырезе, пересекающем внешний контур', () => {
+    const bytes = fixture([panel(42,
+      contour('Contour', ...rectangle(0, 0, 100, 50), ...rectangle(75, 15, 50, 20)))]);
+    expect(() => importB3d(bytes, 'Шкаф')).toThrow(/контуры.+пересекаются/i);
+  });
+
+  it('отказывает на двух пересекающихся вырезах', () => {
+    const bytes = fixture([panel(42,
+      contour('Contour', ...rectangle(0, 0, 100, 50), circle([20, 20], 8), circle([29, 20], 8)))]);
+    expect(() => importB3d(bytes, 'Шкаф')).toThrow(/контуры.+пересекаются/i);
+  });
+
   it('отказывает на незамкнутом контуре, чужой версии, повреждённых данных и неподдерживаемой геометрии', () => {
     expect(() => importB3d(fixture([panel(1, contour('Contour', line([0, 0], [1, 1])))]), 'Панель'))
       .toThrow(/контур.+замкнут/i);

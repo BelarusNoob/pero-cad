@@ -83,7 +83,7 @@ export function importB3d(bytes: Buffer, name: string): Scene {
   const checkedTextures = new Map<string, boolean>();
   let textureBytesRemaining = 16 * 1024 * 1024;
   const panels: ScenePanel[] = [], solids: Solid[] = [], groups: Group[] = [];
-  const budget: GeometryBudget = { segments: 80_000, triangles: 800_000, holeChecks: 2_000_000 };
+  const budget: GeometryBudget = { segments: 80_000, triangles: 800_000, holeChecks: 2_000_000, contourChecks: 4_000_000 };
   const bounds: Scene['bounds'] = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
   function hasTexture(image: string) {
     if (image === 'none') return true;

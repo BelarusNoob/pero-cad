@@ -1,14 +1,14 @@
-import { area, distance, endpoint, inLoop, projectedRange, sample, sweep, transformPath } from './contours.js';
+import { area, distance, endpoint, projectedRange, sweep, transformPath } from './contours.js';
 import { framePoint, framedPanelBounds, geometryBounds } from './frames.js';
 import { badNative, nativeChild, nativeContour, nativeValue, type NativeNode } from './native-artifact.js';
-import { validatePanelHoles } from './scene-edits-panel.js';
+import { validateContourTopology, validatePanelHoles } from './scene-edits-panel.js';
 import type { Edge, Frame, Hole, ScenePanel, Segment, Solid, Vec2, Vec3 } from './spec.js';
 
 const tolerance = 0.001;
 const limitMm = 1_000_000;
 const tau = Math.PI * 2;
 
-export type GeometryBudget = { segments: number; triangles: number; holeChecks: number };
+export type GeometryBudget = { segments: number; triangles: number; holeChecks: number; contourChecks: number };
 type Ring = { segments: Segment[]; sourceIndices: number[] };
 type PanelShape = Pick<ScenePanel, 'plane' | 'contours' | 'edges' | 'holes' | 'min' | 'max' | 'frame' | 'bend'>;
 type SolidShape = Pick<Solid, 'frame' | 'geometry' | 'min' | 'max'>;
@@ -64,7 +64,7 @@ function reversed(segment: Segment): Segment {
 
 // В нативном файле участки могут идти в другом порядке и направлении.
 // Индексы входных участков нужны для сопоставления кромки с контуром.
-function ringsOf(segments: Segment[]): Ring[] {
+function ringsOf(segments: Segment[], budget: GeometryBudget): Ring[] {
   const used = new Set<number>(), rings: Ring[] = [];
   for (const [index, segment] of segments.entries()) {
     if (used.has(index)) continue;
@@ -86,14 +86,15 @@ function ringsOf(segments: Segment[]): Ring[] {
     rings.push(ring);
   }
   rings.sort((a, b) => Math.abs(area(b.segments)) - Math.abs(area(a.segments)));
-  const [outside, ...inside] = rings;
-  if (inside.length) {
-    if (vertexCount(outside.segments, .1) > 25_000)
-      badNative('слишком сложная геометрия B3D для просмотра.');
-    const boundary = sample(outside.segments);
-    if (inside.some(ring => !inLoop(endpoint(ring.segments[0], false), boundary)))
-      badNative('в детали несколько непересекающихся внешних контуров.');
+  const paths = rings.map(ring => ring.segments);
+  const vertices = paths.reduce((total, path) => total + vertexCount(path, .1), 0);
+  if (vertices > 25_000) badNative('слишком сложная геометрия B3D для просмотра.');
+  function charge(count: number) {
+    budget.contourChecks -= count;
+    if (budget.contourChecks < 0) badNative('слишком сложные контуры B3D для проверки.');
   }
+  charge(vertices);
+  validateContourTopology(paths, badNative, charge);
   return rings;
 }
 
@@ -118,7 +119,7 @@ function chargeGeometry(budget: GeometryBudget, expectedTriangles: number) {
 
 function circularHole(cut: NativeNode, thickness: number, offset: Vec2, budget: GeometryBudget): Hole {
   const [circle, ...other] = curveList(cut, 'Trajectory', budget);
-  const [section, ...otherRings] = ringsOf(curveList(cut, 'Contour', budget));
+  const [section, ...otherRings] = ringsOf(curveList(cut, 'Contour', budget), budget);
   const elem = nativeValue(cut, 'Elem') ?? -1, toolThickness = nativeValue(cut, 'Thickness') ?? 0;
   const path = section.segments;
   if (circle.type !== 'circle' || other.length || otherRings.length || path.length !== 4 ||
@@ -212,7 +213,7 @@ function cylindricalPanel(node: NativeNode, frame: Frame, thickness: number, wid
 export function readPanelGeometry(node: NativeNode, world: Frame, budget: GeometryBudget,
   addEdgeMaterial: (edge: NativeNode, thickness: number) => string): PanelShape {
   const thickness = positiveDimension(nativeValue(node, 'Thick'), 'толщина панели');
-  const rings = ringsOf(curveList(node, 'Contour', budget));
+  const rings = ringsOf(curveList(node, 'Contour', budget), budget);
   const outline = rings[0].segments;
   const [u0, u1] = projectedRange(outline, [1, 0]), [v0, v1] = projectedRange(outline, [0, 1]);
   const width = u1 - u0, height = v1 - v0;
@@ -242,7 +243,7 @@ export function readPanelGeometry(node: NativeNode, world: Frame, budget: Geomet
 }
 
 export function readSolidGeometry(node: NativeNode, type: number, frame: Frame, budget: GeometryBudget): SolidShape {
-  const rings = ringsOf(curveList(node, 'Contour', budget));
+  const rings = ringsOf(curveList(node, 'Contour', budget), budget);
   let geometry: Solid['geometry'];
   if (type === 2004) {
     const clips = nativeChild(node, 'ClipPlanes');
