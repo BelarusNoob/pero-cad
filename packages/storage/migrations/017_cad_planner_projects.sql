@@ -15,6 +15,13 @@ ALTER TABLE cad_revisions
         AND jsonb_typeof(planner_snapshot) = 'object')
   );
 
+-- Старый сервер при откате тоже может публиковать только импортированные модели.
+ALTER TABLE cad_reviews
+  ADD COLUMN project_kind text NOT NULL DEFAULT 'import',
+  ADD CONSTRAINT cad_reviews_project_kind_check CHECK (project_kind = 'import'),
+  ADD CONSTRAINT cad_reviews_project_kind_fk
+    FOREIGN KEY (project_id, project_kind) REFERENCES cad_projects(id, kind) ON DELETE CASCADE;
+
 CREATE TABLE cad_planner_requests (
   owner_key text NOT NULL,
   request_key text NOT NULL CHECK (char_length(request_key) BETWEEN 1 AND 128),

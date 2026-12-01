@@ -144,7 +144,8 @@ export class CadReviewStore {
   async publish(owner: string, projectId: string, revisionId: string,
     allowAppearance = false, allowComments = false): Promise<{ review: CadReview; token: string }> {
     return this.transaction(async client => {
-      await this.lockProject(client, owner, projectId);
+      const project = await this.lockProject(client, owner, projectId);
+      if (project.kind !== 'import') throw new WebError(404, 'Проект не найден.');
       const { rows: revisions } = await client.query<{ number: number }>(
         'SELECT number FROM cad_revisions WHERE project_id=$1 AND id=$2', [projectId, revisionId],
       );
@@ -373,10 +374,11 @@ export class CadReviewStore {
   }
 
   private async lockProject(client: PoolClient, owner: string, projectId: string) {
-    const project = await client.query(
-      'SELECT id FROM cad_projects WHERE owner_key=$1 AND id=$2 FOR UPDATE', [owner, projectId],
+    const project = await client.query<{ kind: string }>(
+      'SELECT kind FROM cad_projects WHERE owner_key=$1 AND id=$2 FOR UPDATE', [owner, projectId],
     );
-    if (!project.rowCount) throw new WebError(404, 'Проект не найден.');
+    if (!project.rows[0]) throw new WebError(404, 'Проект не найден.');
+    return project.rows[0];
   }
 
   private async transaction<T>(action: (client: PoolClient) => Promise<T>): Promise<T> {

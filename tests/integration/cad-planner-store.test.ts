@@ -96,6 +96,11 @@ describe.skipIf(!connectionString)('хранилище редакций план
   it('сохраняет независимые 3D-редакции комнаты и возвращает проекты только владельцу', async () => {
     const first = roomInput(3400);
     const firstProject = await planner.create(alice, { ...first, name: 'Кухня' });
+    // Имитация INSERT старой версии API, которая пока не знает о режимах проекта.
+    await expect(pool.query(
+      'INSERT INTO cad_reviews (project_id, revision_id, token_hash) VALUES ($1,$2,$3)',
+      [firstProject.id, firstProject.revision.id, Buffer.alloc(32, 23)],
+    )).rejects.toMatchObject({ code: '23503' });
     expect(firstProject).toMatchObject({
       kind: 'planner', name: 'Кухня', revision: { number: 1, snapshot: first.snapshot },
     });
