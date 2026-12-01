@@ -24,9 +24,10 @@ const panelStyles: { id: PanelStyle; label: string }[] = [
 ];
 type Menu = 'groups' | 'parts' | ViewerPick;
 
-export default function ModelView({ revision, dark, onExport, onAngle, allowLegacyMaterials = true }: {
+export default function ModelView({ revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
+  preloadedGlb?: ArrayBuffer;
 }) {
   const glbUrl = revision.glb?.url;
   const hasScene = Boolean(revision.scene);
@@ -118,7 +119,7 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
     if (!host || !overlay || !scene || parts.length === 0 || unavailable) return;
     try {
       const instance = createViewer(host, overlay, scene, glbUrl, motions, settings.current,
-        pick => selectPick.current?.(pick), setPoseDimensions, setViewer, pick => contextPick.current?.(pick));
+        pick => selectPick.current?.(pick), setPoseDimensions, setViewer, pick => contextPick.current?.(pick), preloadedGlb);
       controller.current = instance;
       return () => {
         onAngle?.(revision.id, instance.angle());
@@ -128,7 +129,7 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
     } catch {
       setViewer({ phase: 'unavailable', parts: 0 });
     }
-  }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle]);
+  }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle, preloadedGlb]);
 
   useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets]);
 

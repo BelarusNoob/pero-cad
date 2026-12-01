@@ -566,3 +566,10 @@ svg { flex-shrink: 0; }
   .cad-header .account-button span { display: none; }
   .cad-header .brand-lockup strong { display: none; }
 }
+
+.cad-share { display: grid; gap: 7px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.cad-share-link { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.cad-share-link input {
+  flex: 1 1 250px; min-width: 0; max-width: 520px; min-height: 39px; border: 1px solid var(--line-strong);
+  border-radius: 8px; background: var(--bg); color: var(--text); padding: 7px 10px;
+}
