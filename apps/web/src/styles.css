@@ -596,3 +596,54 @@ svg { flex-shrink: 0; }
 .review-comment-item:hover { background: var(--hover); }
 .review-comment-text { overflow-wrap: anywhere; white-space: pre-wrap; }
 .review-comment-meta { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
+
+.project-import-entry.with-planner { margin-bottom: 6px; }
+.planner-editor { display: grid; grid-template-columns: minmax(275px, 342px) minmax(0, 1fr); flex: 1; min-height: 0; }
+.planner-fields { padding: 14px; border-right: 1px solid var(--line); background: var(--sidebar); }
+.planner-fields h2 { font-size: 15px; }
+.planner-dimension-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.planner-dimension-fields label { min-width: 0; }
+.planner-messages { display: grid; gap: 5px; padding: 7px 14px; border-bottom: 1px solid var(--line); }
+.planner-messages > p, .planner-interior, .planner-units { font-size: 12px; }
+.planner-conflict { display: grid; gap: 7px; color: var(--warning); font-size: 12px; overflow-wrap: anywhere; }
+.planner-conflict .cad-read-error { padding: 0; }
+.planner-opening-fields {
+  min-width: 0; display: grid; gap: 7px; border: 1px solid var(--line-strong); border-radius: 8px;
+  padding: 9px; margin: 0;
+}
+.planner-opening-fields[data-selected='true'] { border-color: var(--accent-ink); }
+.planner-opening-fields legend { font-size: 13px; font-weight: 650; padding-inline: 5px; }
+.planner-opening-fields > p { font-size: 11px; }
+.planner-opening-fields > button { justify-self: start; }
+.planner-view-toggle [aria-selected='true'] { color: var(--accent-ink); border-color: var(--accent-ink); }
+.planner-view { min-width: 0; }
+.planner-interior { padding: 9px 14px; color: var(--muted); }
+.planner-plan-frame {
+  position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; margin: 12px;
+  background: var(--viewport); border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden;
+  background-image: radial-gradient(var(--viewport-dot) 1px, transparent 1px); background-size: 20px 20px;
+}
+.planner-plan { display: block; flex: 1; width: 100%; min-height: 0; }
+.planner-floor { fill: var(--surface); }
+.planner-wall { fill: var(--quiet); }
+.planner-opening { cursor: pointer; stroke-width: 2; vector-effect: non-scaling-stroke; }
+.planner-opening-door { fill: var(--accent-surface); stroke: var(--accent-ink); }
+.planner-opening-window { fill: var(--raised); stroke: var(--accent-ink); stroke-dasharray: 4 3; }
+.planner-opening[aria-pressed='true'], .planner-opening:focus-visible { stroke: var(--text); }
+.planner-dimension-lines { fill: none; stroke: var(--muted); stroke-width: 1; }
+.planner-dimension-labels, .planner-wall-label { fill: var(--text); }
+.planner-plan-legend { flex: 0 0 auto; display: flex; justify-content: center; gap: 13px; padding: 0 12px 12px; }
+.planner-plan-legend span { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; color: var(--text); }
+.planner-plan-legend i { width: 12px; height: 8px; border: 1px solid var(--accent-ink); border-radius: 2px; background: var(--accent-surface); }
+.planner-plan-legend i.planner-opening-window { border-style: dashed; background: var(--raised); }
+
+@media (max-width: 820px) {
+  .planner-editor { grid-template-columns: minmax(0, 1fr); align-content: start; }
+  .planner-fields { border-right: 0; border-top: 1px solid var(--line); overflow: visible; }
+  .planner-view { grid-row: 1; min-height: 335px; }
+  .planner-plan { height: min(58vw, 410px); min-height: 225px; }
+}
+@media (max-width: 430px) {
+  .mobile-nav:has(.mobile-planner-link) button { gap: 3px; padding-inline: 2px; font-size: 11px; }
+  .mobile-nav:has(.mobile-planner-link) svg { width: 14px; }
+}

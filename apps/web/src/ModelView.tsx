@@ -35,11 +35,12 @@ function reveal(previous: Set<string>, ids: readonly string[]): Set<string> {
 }
 
 export default function ModelView({
-  revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
+  revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment, showOverallDimensions = true,
 }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
   preloadedGlb?: ArrayBuffer;
+  showOverallDimensions?: boolean;
   reviewAppearance?: { textures: ReadonlyMap<string, ReviewSurfaceTexture>; onEdit?: (part: Part) => void };
   reviewComment?: { onCreate?: (part: Part, view: ReviewCamera) => void; active?: { key: string; partId: string; view: ReviewCamera } };
 }) {
@@ -49,6 +50,7 @@ export default function ModelView({
   const scene = useMemo(() => revision.scene, [revision.id, glbUrl, hasScene]);
   const [view, setView] = useState<View | undefined>('iso');
   const [dimensions, setDimensions] = useState(true);
+  const showDimensions = dimensions && showOverallDimensions;
   const [panelStyle, setPanelStyle] = useState<PanelStyle>('color');
   const [groups, setGroups] = useState(shown);
   const [hiddenGroups, setHiddenGroups] = useState(new Set<string>());
@@ -70,7 +72,7 @@ export default function ModelView({
   const reviewTextures = reviewAppearance?.textures;
   const currentReviewTextures = useRef(reviewTextures);
   currentReviewTextures.current = reviewTextures;
-  const options: DisplayOptions = { groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets };
+  const options: DisplayOptions = { groups, hiddenGroups, hidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets };
   const settings = useRef(options);
   settings.current = options;
   // Правый клик по модели: при открытой панели декоров просто меняем целевую деталь.
@@ -174,7 +176,7 @@ export default function ModelView({
     setHiddenGroups(previous => reveal(previous, layer.hierarchy));
   }, [activeComment, classification, viewer]);
 
-  useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets]);
+  useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, hidden, selected, showDimensions, dark, panelStyle, motionTargets]);
 
   useEffect(() => {
     if (!menu) return;
@@ -302,7 +304,7 @@ export default function ModelView({
           <button type="button" className="icon-button reset-view" title="Сбросить вид" aria-label="Сбросить вид" onClick={() => changeView('iso')}><RotateCcw size={15} /></button>
         </div>
         <div className="view-tools">
-          <button type="button" className="viewer-tool" aria-pressed={dimensions} title="Размеры" onClick={() => setDimensions(visible => !visible)}><Ruler size={16} /><span>Размеры</span></button>
+          {showOverallDimensions && <button type="button" className="viewer-tool" aria-pressed={dimensions} title="Размеры" onClick={() => setDimensions(visible => !visible)}><Ruler size={16} /><span>Размеры</span></button>}
           <button type="button" className="viewer-tool" aria-expanded={menu === 'groups'} aria-label="Группы деталей" title="Группы деталей" onClick={() => setMenu(menu === 'groups' ? undefined : 'groups')}><Layers3 size={16} /><ChevronDown className="layers-arrow" size={12} /></button>
         </div>
       </div>
@@ -354,7 +356,7 @@ export default function ModelView({
         <button ref={detailsButton} className="button small details-button" type="button" aria-expanded={menu === 'parts'} onClick={() => setMenu(menu === 'parts' ? undefined : 'parts')}><ListFilter size={15} />{count(parts.length, 'деталь', 'детали', 'деталей')}</button>
         {hidden.size > 0 && <button className="button small text-action" type="button" onClick={() => setHidden(new Set())}>Вернуть скрытые ({hidden.size})</button>}
         {suspension > 1 && <span className="floor-level">Низ от пола {millimetres(suspension)} мм</span>}
-        {size && <div className="model-size" aria-label={`Ширина ${millimetres(size[0])}, высота ${millimetres(size[1])}, глубина ${millimetres(size[2])} миллиметров`}>
+        {showOverallDimensions && size && <div className="model-size" aria-label={`Ширина ${millimetres(size[0])}, высота ${millimetres(size[1])}, глубина ${millimetres(size[2])} миллиметров`}>
           <span><i>Ш</i>{millimetres(size[0])}</span><span><i>В</i>{millimetres(size[1])}</span><span><i>Г</i>{millimetres(size[2])}</span><small>мм</small>
         </div>}
       </div>

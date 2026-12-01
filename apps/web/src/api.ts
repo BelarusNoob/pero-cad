@@ -6,7 +6,7 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await fetch(`/api/web${path}`, { cache: 'no-store', ...init });
   const data = await response.json().catch(() => null);
   if (!response.ok || data === null) {
@@ -15,7 +15,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T;
 }
 
-function json(body: unknown, idempotencyKey?: string): RequestInit {
+export function json(body: unknown, idempotencyKey?: string): RequestInit {
   return {
     method: 'POST',
     headers: {
