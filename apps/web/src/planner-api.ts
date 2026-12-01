@@ -9,7 +9,7 @@ export type PlannerProject = PlannerProjectSummary & { revision: PlannerRevision
 
 const projects = '/cad/planner/projects';
 const projectPath = (id: string) => `${projects}/${encodeURIComponent(id)}`;
-const scenePath = (id: string, revision: string, asset: 'scene' | 'glb') =>
+const revisionPath = (id: string, revision: string, asset: 'scene' | 'glb' | 'b3d') =>
   `${projectPath(id)}/revisions/${encodeURIComponent(revision)}/${asset}`;
 
 export const plannerApi = {
@@ -26,9 +26,12 @@ export const plannerApi = {
     return (await request<{ project: PlannerProject }>(`${projectPath(id)}/revisions`, { ...json(payload, key), signal })).project;
   },
   scene(id: string, revision: string, signal: AbortSignal) {
-    return request<Scene>(scenePath(id, revision, 'scene'), { signal });
+    return request<Scene>(revisionPath(id, revision, 'scene'), { signal });
   },
   glb(id: string, revision: string) {
-    return `/api/web${scenePath(id, revision, 'glb')}`;
+    return `/api/web${revisionPath(id, revision, 'glb')}`;
+  },
+  b3d(id: string, revision: string) {
+    return `/api/web${revisionPath(id, revision, 'b3d')}`;
   },
 };
