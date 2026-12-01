@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
 import { WebError } from './types.js';
+import { isReviewDecorMaterial } from '../../../../packages/web-model/src/review-decor-material.js';
 import type { Scene } from './types.js';
 
 export interface CadReview {
@@ -210,10 +211,9 @@ export class CadReviewStore {
 
   private async requireFurniturePanel(client: PoolClient, projectId: string, revisionId: string, partId: string) {
     const { rows } = await client.query<{
-      panel: boolean; material_kind: string | null; material_unit: string | null; base_material_id: string | null;
+      panel: boolean; material: Scene['materials'][number] | null;
     }>(`
-      SELECT p.panel, m.value->>'kind' AS material_kind, m.value->>'unit' AS material_unit,
-             COALESCE(m.value->>'baseMaterialId', m.value->>'id') AS base_material_id
+      SELECT p.panel, m.value AS material
       FROM cad_revisions r
       CROSS JOIN LATERAL (
         SELECT value, true AS panel FROM jsonb_array_elements(r.scene->'panels')
@@ -224,9 +224,8 @@ export class CadReviewStore {
       WHERE r.project_id=$1 AND r.id=$2 AND p.value->>'id'=$3
     `, [projectId, revisionId, partId]);
     const part = rows[0];
-    if (!part) throw new WebError(404, 'Деталь не найдена в опубликованной редакции.');
-    if (!part.panel || (part.material_kind !== 'board' && part.material_kind !== 'front') ||
-        part.material_unit !== 'м²' || !part.base_material_id || /^front-(?:glass|mirror)-/u.test(part.base_material_id)) {
+    if (!part) throw new WebError(422, 'Деталь не найдена в опубликованной редакции.');
+    if (!part.panel || !isReviewDecorMaterial(part.material)) {
       throw new WebError(422, 'Для этой детали смена декора недоступна.');
     }
   }

@@ -177,7 +177,7 @@ describe.skipIf(!connectionString)('публичное согласование 
     const board = scene.panels.find(part => scene.materials.some(material => material.id === part.materialId && material.kind === 'board'))!;
     const glass = scene.panels.find(part => part.materialId === 'front-glass-clear-6')!;
     const back = scene.panels.find(part => scene.materials.some(material => material.id === part.materialId && material.kind === 'back'))!;
-    await expect(reviews.saveAppearance(token, 'другой-проект', 'facade-a')).rejects.toMatchObject({ statusCode: 404 });
+    await expect(reviews.saveAppearance(token, 'другой-проект', 'facade-a')).rejects.toMatchObject({ statusCode: 422 });
     for (const partId of [glass.id, back.id, scene.solids![0].id]) {
       await expect(reviews.saveAppearance(token, partId, 'facade-a')).rejects.toMatchObject({ statusCode: 422 });
     }

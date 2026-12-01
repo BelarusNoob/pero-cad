@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
+import { defaultDecorCatalog } from '@bazis/web-model';
 import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
@@ -301,12 +302,16 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     app.get<{ Params: { projectId: string } }>('/cad/projects/:projectId/review', async request => ({
       review: await reviews.active(await requireSession(request, true), id(request.params.projectId, 'Проект не найден.')),
     }));
-    app.post<{ Params: { projectId: string }; Body: { revisionId?: unknown } }>(
+    app.post<{ Params: { projectId: string }; Body: { revisionId?: unknown; allowAppearance?: unknown } }>(
       '/cad/projects/:projectId/review', { bodyLimit: 1024 }, async (request, reply) => {
         const owner = await requireSession(request, true);
         const projectId = id(request.params.projectId, 'Проект не найден.');
         const revisionId = id(stringValue(request.body?.revisionId, 'редакцию', 36), 'Редакция не найдена.');
-        return reply.code(201).send(await reviews.publish(owner, projectId, revisionId));
+        const allowAppearance = request.body?.allowAppearance;
+        if (allowAppearance !== undefined && typeof allowAppearance !== 'boolean') {
+          throw new WebError(400, 'Укажите право на смену декора.');
+        }
+        return reply.code(201).send(await reviews.publish(owner, projectId, revisionId, allowAppearance));
       },
     );
     app.delete<{ Params: { projectId: string; reviewId: string } }>(
@@ -321,6 +326,28 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     );
 
     app.get('/cad/review', async (request, reply) => ({ review: await reviews.guest(reviewToken(request, reply)) }));
+    const catalog = defaultDecorCatalog();
+    registerDecorsRoutes(app, {
+      path: '/cad/review/decors', privateAssets: true, catalog,
+      requireSession: async (request, reply) => {
+        const { allowAppearance } = await reviews.guest(reviewToken(request, reply));
+        if (!allowAppearance) throw new WebError(403, 'В этом обзоре смена декора отключена.');
+      },
+    });
+    app.get('/cad/review/appearance', async (request, reply) => reviews.appearance(reviewToken(request, reply)));
+    app.post<{ Body: { partId?: unknown; decorId?: unknown } }>(
+      '/cad/review/appearance', { bodyLimit: 1024 }, async (request, reply) => {
+        const token = reviewToken(request, reply);
+        const partId = stringValue(request.body?.partId, 'деталь', 200);
+        const decorId = request.body?.decorId === null ? null : stringValue(request.body?.decorId, 'декор', 64);
+        const review = await reviews.guest(token);
+        if (!review.allowAppearance) throw new WebError(403, 'В этом обзоре смена декора отключена.');
+        if (decorId !== null && !catalog.find(decorId)) throw new WebError(422, 'Декор не найден.');
+        const appearance = await reviews.saveAppearance(token, partId, decorId);
+        reviewEvents.refresh(review.id);
+        return appearance;
+      },
+    );
     app.get('/cad/review/scene', async (request, reply) => reviews.asset(reviewToken(request, reply), 'scene'));
     app.get('/cad/review/glb', async (request, reply) => {
       const data = await reviews.asset(reviewToken(request, reply), 'glb');
@@ -329,7 +356,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     app.get('/cad/review/events', { exposeHeadRoute: false }, async (request, reply) => {
       const token = reviewToken(request, reply);
       const review = await reviews.guest(token);
-      await reviewEvents.stream(reply, review.id, () => reviews.check(token));
+      await reviewEvents.stream(reply, review.id, () => reviews.appearanceVersion(token));
     });
 
     app.get('/cad/projects', async request => ({

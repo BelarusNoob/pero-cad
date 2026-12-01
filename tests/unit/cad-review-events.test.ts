@@ -5,7 +5,7 @@ import { CadReviewEvents } from '../../apps/api/src/web/cad-review-events.js';
 it('отклоняет новые подключения к обзору после начала остановки', async () => {
   const events = new CadReviewEvents();
   const app = Fastify();
-  app.get('/events', async (_request, reply) => events.stream(reply, 'review', async () => true));
+  app.get('/events', async (_request, reply) => events.stream(reply, 'review', async () => 0));
   const address = await app.listen({ host: '127.0.0.1', port: 0 });
   events.shutdown();
   try {

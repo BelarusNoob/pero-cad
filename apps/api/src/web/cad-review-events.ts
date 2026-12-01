@@ -3,16 +3,16 @@ import { WebError } from './types.js';
 
 const heartbeatMs = 2_000;
 const connectionLimit = 256;
-type Listener = { ready: () => void; close: (revoked?: boolean) => void };
+type Listener = { ready: (version: number) => void; close: (revoked?: boolean) => void };
 type ReviewChannel = {
   listeners: Set<Listener>;
-  authorized: () => Promise<boolean>;
+  authorized: () => Promise<number | null>;
   checking: boolean;
   timer?: NodeJS.Timeout;
 };
 
-function frame(event: 'access' | 'revoked') {
-  return `event: ${event}\ndata: {}\n\n`;
+function frame(event: 'access' | 'revoked', data: { appearanceVersion?: number } = {}) {
+  return `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
 }
 
 export class CadReviewEvents {
@@ -20,7 +20,7 @@ export class CadReviewEvents {
   private connections = 0;
   private stopped = false;
 
-  async stream(reply: FastifyReply, reviewId: string, authorized: () => Promise<boolean>) {
+  async stream(reply: FastifyReply, reviewId: string, authorized: () => Promise<number | null>) {
     if (this.stopped || this.connections >= connectionLimit) {
       throw new WebError(503, 'Подключение к обзору временно недоступно.');
     }
@@ -38,8 +38,8 @@ export class CadReviewEvents {
 
     const channel = this.channels.get(reviewId) ?? this.openChannel(reviewId, authorized);
     const listener: Listener = {
-      ready: () => {
-        if (!response.destroyed && !response.writableNeedDrain) response.write(frame('access'));
+      ready: appearanceVersion => {
+        if (!response.destroyed && !response.writableNeedDrain) response.write(frame('access', { appearanceVersion }));
       },
       close: (revoked = false) => {
         if (!channel.listeners.delete(listener)) return;
@@ -60,7 +60,7 @@ export class CadReviewEvents {
     await this.check(channel);
   }
 
-  private openChannel(id: string, authorized: () => Promise<boolean>) {
+  private openChannel(id: string, authorized: () => Promise<number | null>) {
     const channel: ReviewChannel = { authorized, listeners: new Set(), checking: false };
     channel.timer = setInterval(() => void this.check(channel), heartbeatMs).unref();
     this.channels.set(id, channel);
@@ -71,9 +71,9 @@ export class CadReviewEvents {
     if (!channel.listeners.size || channel.checking) return;
     channel.checking = true;
     try {
-      const active = await channel.authorized();
+      const version = await channel.authorized();
       for (const listener of channel.listeners) {
-        if (active) listener.ready();
+        if (version !== null) listener.ready(version);
         else listener.close(true);
       }
     } catch {
@@ -81,6 +81,11 @@ export class CadReviewEvents {
     } finally {
       channel.checking = false;
     }
+  }
+
+  refresh(reviewId: string) {
+    const channel = this.channels.get(reviewId);
+    if (channel) void this.check(channel);
   }
 
   revoke(reviewId: string) {

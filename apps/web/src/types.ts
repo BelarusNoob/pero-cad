@@ -24,6 +24,7 @@ export interface Motion {
 export interface SceneMaterial {
   id: string;
   baseMaterialId?: string;
+  sourceMaterialId?: string;
   name: string;
   color: string;
   appearanceEstimate?: boolean;

@@ -6,6 +6,7 @@ import { chromium } from 'playwright';
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
   file: { type: 'string' },
+  appearance: { type: 'boolean', default: false },
 } });
 if (!values['base-url'] || !values.file) throw new Error('Укажите --base-url и --file.');
 const target = new URL(values['base-url']);
@@ -29,6 +30,42 @@ let ownerContext;
 let ownerRoute;
 let token;
 
+async function waitForPaint(canvas, baseline) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    if (!baseline.equals(await canvas.screenshot())) return;
+    await new Promise(resolve => setTimeout(resolve, 200));
+  }
+  throw new Error('Вторая вкладка не показала выбранный декор.');
+}
+
+async function verifySharedAppearance(desktopPage, mobilePage) {
+  const panel = desktopPage.getByRole('dialog', { name: 'Декор детали' });
+  const canvas = mobilePage.locator(modelSelector + ' canvas').first();
+  const baseline = await canvas.screenshot();
+  await desktopPage.locator('.details-button').click();
+  await desktopPage.locator('.part-options').getByRole('button', { name: 'Крышка', exact: true }).click();
+  await desktopPage.getByRole('menuitem', { name: 'Материал…', exact: true }).click();
+  await panel.waitFor();
+  const saving = desktopPage.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname === '/api/web/cad/review/appearance');
+  await panel.locator('.decor-tile').first().click();
+  const response = await saving;
+  assert.equal(response.status(), 200);
+  const state = await response.json();
+  assert.equal(state.overrides.length, 1);
+  await waitForPaint(canvas, baseline);
+  await mobilePage.reload();
+  await mobilePage.locator(modelSelector).waitFor({ timeout: 45_000 });
+  await waitForPaint(canvas, baseline);
+
+  const restoring = desktopPage.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname === '/api/web/cad/review/appearance');
+  await panel.getByRole('button', { name: 'Вернуть исходный материал' }).click();
+  const restored = await restoring;
+  assert.equal(restored.status(), 200);
+  assert.equal((await restored.json()).overrides.length, 0);
+}
+
 try {
   ownerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const session = await ownerContext.request.post(base + '/api/web/session', { data: { token: invite }, maxRedirects: 0 });
@@ -43,6 +80,7 @@ try {
   const revision = await owner.locator(modelSelector).getAttribute('data-model-revision');
   assert.match(project ?? '', /^[a-f0-9-]{36}$/u);
   ownerRoute = base + '/api/web/cad/projects/' + project + '/review';
+  if (values.appearance) await owner.getByRole('checkbox', { name: 'Разрешить менять декоры' }).check();
   await owner.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
   const linkField = owner.getByRole('textbox', { name: 'Ссылка на обзор' });
   await linkField.waitFor();
@@ -70,6 +108,7 @@ try {
   }
   assert.equal((await desktop.request.get(base + '/api/web/cad/review/glb')).status(), 404);
 
+  if (values.appearance) await verifySharedAppearance(desktopPage, mobilePage);
   await mobile.setOffline(true);
   await mobilePage.locator(modelSelector).waitFor({ state: 'detached', timeout: 14_000 });
   await mobile.setOffline(false);
@@ -86,7 +125,7 @@ try {
   assert.equal(revokedGlb.status(), 404);
   await mobilePage.reload();
   await mobilePage.getByRole('heading', { name: unavailable }).waitFor();
-  console.log(JSON.stringify({ scenario: 'public-review', base, project, revision, guests: 2, status: 'passed' }));
+  console.log(JSON.stringify({ scenario: 'public-review', base, project, revision, guests: 2, appearance: values.appearance, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
   for (const secret of [invite, token].filter(Boolean)) message = message.replaceAll(secret, '[скрыто]');
