@@ -1,5 +1,6 @@
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
+import type { PlannerBlockInstance } from './planner-layout-types.js';
 
 const length = z.number().finite().min(100).max(100_000);
 export const walls = ['back', 'left', 'right', 'front'] as const;
@@ -23,7 +24,7 @@ const roomShape = z.object({
 }).strict();
 
 export type PlannerRoom = z.infer<typeof roomShape>;
-export type PlannerSnapshot = { schemaVersion: 1; room: PlannerRoom };
+export type PlannerSnapshot = { schemaVersion: 1; room: PlannerRoom; blocks?: PlannerBlockInstance[] };
 type Opening = PlannerRoom['openings'][number];
 
 type Aperture = { start: number; end: number; bottom: number; top: number };

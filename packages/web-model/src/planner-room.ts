@@ -4,6 +4,7 @@ import type { Scene, ScenePanel, Vec3 } from './spec.js';
 
 export { plannerRoomSchema };
 export type { PlannerRoom, PlannerSnapshot } from './planner-room-schema.js';
+export type { PlannerBlockInstance } from './planner-layout-types.js';
 export const roomContextId = 'room-context';
 
 const wallNames: Record<Wall, string> = {
