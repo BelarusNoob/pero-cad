@@ -3,7 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { ApiError, errorText } from './api';
 import { revisionNumber } from './format';
 
-type OwnerReview = { id: string; revisionId: string; number: number; publishedAt: string };
+type OwnerReview = { id: string; revisionId: string; number: number; publishedAt: string; allowAppearance: boolean };
 type OwnerReviewResponse = { review: OwnerReview | null };
 type PublishedReview = { review: OwnerReview; token: string };
 
@@ -34,6 +34,7 @@ export function CadShare({ projectId, revisionId, onExpired }: {
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
+  const [allowAppearance, setAllowAppearance] = useState(false);
   const mutation = useRef<AbortController | null>(null);
   const linkField = useRef<HTMLInputElement>(null);
   const link = issued && issued.reviewId === active?.id ? issued.url : '';
@@ -80,7 +81,7 @@ export function CadShare({ projectId, revisionId, onExpired }: {
       }
 
       const response = await request(endpoint, {
-        method: 'POST', signal: controller.signal, body: JSON.stringify({ revisionId }),
+        method: 'POST', signal: controller.signal, body: JSON.stringify({ revisionId, allowAppearance }),
         headers: { 'Content-Type': 'application/json' },
       });
       const published: PublishedReview = await response.json();
@@ -124,7 +125,12 @@ export function CadShare({ projectId, revisionId, onExpired }: {
           {busy ? <LoaderCircle size={16} className="spin" /> : active ? <Unlink size={16} /> : <Link2 size={16} />}
           {active ? 'Отключить обзор' : 'Опубликовать обзор'}
         </button>
-        {active && <p className="muted">Обзор открыт · Редакция {revisionNumber(active.number)}</p>}
+        {active && <p className="muted">Обзор открыт · Редакция {revisionNumber(active.number)}
+          {active.allowAppearance && ' · Смена декоров разрешена'}</p>}
+        {active === null && <label className="cad-share-option">
+          <input type="checkbox" checked={allowAppearance} disabled={busy}
+            onChange={event => setAllowAppearance(event.target.checked)} />Разрешить менять декоры
+        </label>}
       </>}
     </div>
     {active && (link ? <div className="cad-share-link">
