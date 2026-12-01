@@ -164,6 +164,13 @@ describe.skipIf(!connectionString)('хранилище редакций план
       ...placed, baseRevisionId: arranged.revision.id, requestKey: randomUUID(), snapshot: resized,
     });
     expect(updated.revision.snapshot).toEqual(resized);
+    // Старая версия редактора отправляет только комнату даже для обставленной ревизии.
+    const oldWriter = { ...roomInput(4100), baseRevisionId: updated.revision.id };
+    await expect(planner.revise(alice, project.id, oldWriter)).rejects.toMatchObject({ code: '23514' });
+    const intentional = await planner.revise(alice, project.id, {
+      ...oldWriter, snapshot: { ...oldWriter.snapshot, blocks: [] },
+    });
+    expect(intentional.revision.snapshot.blocks).toEqual([]);
     expect(await planner.revisionSnapshot(alice, project.id, arranged.revision.id)).toEqual(placed.snapshot);
   });
 
