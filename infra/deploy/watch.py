@@ -38,7 +38,16 @@ PAYLOAD_KEYS = {"schemaVersion", "revision", "platform", "web", "opencode", "ope
 RETENTION_FINGERPRINT_DOMAIN = b"pero-cad/production-retention/v1:"
 RETENTION_SNAPSHOT = "production-release-pins.json"
 ACTIVE_TURNS = "FROM web_turns WHERE status IN ('queued', 'running')"
-ACTIVE = f"SELECT count(*) {ACTIVE_TURNS};"
+ACTIVE_IMPORTS = "FROM cad_import_jobs WHERE status IN ('queued', 'running')"
+IMPORT_TABLE_EXISTS = r"""SELECT to_regclass('public.cad_import_jobs') IS NOT NULL AS import_table_exists
+\gset"""
+ACTIVE = rf"""{IMPORT_TABLE_EXISTS}
+\if :import_table_exists
+SELECT (SELECT count(*) {ACTIVE_TURNS}) + (SELECT count(*) {ACTIVE_IMPORTS});
+\else
+SELECT count(*) {ACTIVE_TURNS};
+\endif
+"""
 DEFERRED = "Release deferred until a free admission window is available."
 
 # An enqueue holds FOR SHARE until its turn has been inserted and committed.
@@ -53,9 +62,16 @@ SELECT EXISTS (SELECT 1 FROM locked_gate) AS gate_locked,
        EXISTS (SELECT 1 FROM web_release_gate WHERE singleton) AS gate_present
 \gset
 \if :gate_locked
+{IMPORT_TABLE_EXISTS}
+\if :import_table_exists
+SELECT NOT EXISTS (SELECT 1 {ACTIVE_IMPORTS}) AS imports_idle
+\gset
+\else
+\set imports_idle true
+\endif
 WITH claimed AS (
   UPDATE web_release_gate SET paused=true
-  WHERE singleton AND NOT EXISTS (SELECT 1 {ACTIVE_TURNS})
+  WHERE singleton AND :'imports_idle'::boolean AND NOT EXISTS (SELECT 1 {ACTIVE_TURNS})
   RETURNING singleton
 )
 SELECT CASE WHEN EXISTS (SELECT 1 FROM claimed) THEN 'claimed' ELSE 'busy' END;

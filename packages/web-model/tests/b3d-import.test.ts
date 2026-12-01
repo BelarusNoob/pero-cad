@@ -163,6 +163,13 @@ describe('Импорт нативного B3D', () => {
     for (const [axis, value] of [141, 60, -20].entries()) expect(part.max[axis]).toBeCloseTo(value);
   });
 
+  it('помечает цвет знакомого материала, если в B3D записано только его имя', () => {
+    const bytes = fixture([panel(42, field('Mat', 'BAZIS_AUTO_DRAWER_OAK'))]);
+    expect(importB3d(bytes, 'Шкаф').materials[0]).toMatchObject({
+      kind: 'front', color: '#92704a', appearanceEstimate: true,
+    });
+  });
+
   it('сохраняет цвет материала при недоступной текстуре из исходного файла', () => {
     const user = (name: string, value: string) => node('', field('Name', name), field('Value', value));
     const bytes = fixture([panel(42, field('Mat', 'ЛДСП зелёная'), node('Params', node('User',

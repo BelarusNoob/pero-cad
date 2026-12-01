@@ -102,10 +102,11 @@ export function importB3d(bytes: Buffer, name: string): Scene {
     const kind = fallback === 'edge' ? fallback : known?.kind ?? fallback;
     const properties = nativeProperties(node);
     const nativeColor = properties.get('PERO_MATERIAL_COLOR');
-    const color = nativeColor && /^#[a-f0-9]{6}$/iu.test(nativeColor) ? nativeColor.toLowerCase() : known?.color;
+    const sourceColor = nativeColor && /^#[a-f0-9]{6}$/iu.test(nativeColor) ? nativeColor.toLowerCase() : undefined;
+    const color = sourceColor ?? known?.color;
     const sourceTexture = materialTexture(properties);
     const texture = sourceTexture && hasTexture(sourceTexture.image) ? sourceTexture : undefined;
-    const appearanceEstimate = !color || Boolean(properties.get('PERO_TEXTURE_IMAGE') && !texture);
+    const appearanceEstimate = !sourceColor || Boolean(properties.get('PERO_TEXTURE_IMAGE') && !texture);
     const key = JSON.stringify([name, kind, color, thickness, texture, appearanceEstimate]);
     const cached = materials.get(key);
     if (cached) return cached;
