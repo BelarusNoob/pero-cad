@@ -25,9 +25,10 @@ export interface ReviewMesh {
   textureSpace?: PanelTextureSpace;
 }
 
-export function editableReviewPanels(scene: Scene): ReadonlySet<string> {
+export function editableReviewParts(scene: Scene): ReadonlySet<string> {
   const materials = new Map(scene.materials.map(material => [material.id, material]));
-  return new Set(scene.panels.filter(part => isReviewDecorMaterial(materials.get(part.materialId))).map(part => part.id));
+  const candidates = [...scene.panels, ...(scene.previewParts ?? []).filter(part => part.appearanceEditable)];
+  return new Set(candidates.filter(part => isReviewDecorMaterial(materials.get(part.materialId))).map(part => part.id));
 }
 
 const metres = .001;
@@ -51,6 +52,13 @@ export function panelTextureSpace(panel: Panel, mesh: Mesh): PanelTextureSpace {
   }
   const position = panelFrame.invert().multiply(mesh.matrixWorld);
   return { position, normal: new Matrix3().getNormalMatrix(position), bend };
+}
+
+// Для готовой сетки сохраняем направления локальных осей с их длиной в метрах.
+export function meshTextureSpace(mesh: Mesh): PanelTextureSpace {
+  const scale = new Vector3().setFromMatrixScale(mesh.matrixWorld);
+  const position = new Matrix4().makeScale(scale.x, scale.y, scale.z);
+  return { position, normal: new Matrix3().getNormalMatrix(position), bend: new Vector3() };
 }
 
 const panelTextureUniforms = `

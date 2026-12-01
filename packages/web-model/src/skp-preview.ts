@@ -1,0 +1,289 @@
+import { Matrix4 } from 'three';
+import { z } from 'zod';
+import { accessorLayout, glbParts, glbTriangles, readGlbArtifact } from './glb-artifact.js';
+import type { GlbArtifact, GlbPart } from './glb-artifact.js';
+import { isReviewDecorMaterial } from './review-decor-material.js';
+import { sceneBounds } from './scene-edits.js';
+import type { Scene, Vec3 } from './spec.js';
+
+const maxParts = 3_000;
+// Лимиты автономного конвертера. Сцена содержит группы экземпляров, детали и корневой узел.
+const maxGroups = 6_000;
+const maxNodes = maxGroups + maxParts + 1;
+const maxMaterials = 4_096 + 1; // Исходные материалы и материал SketchUp по умолчанию.
+const maxMaterialVariants = maxMaterials * 2; // Раздельные одно- и двусторонние варианты.
+const maxTriangles = 800_000;
+const toleranceMm = .25;
+const maxSceneBytes = 32 * 1024 * 1024;
+const maxGlbBytes = 96 * 1024 * 1024;
+const worldOrigin = new Matrix4();
+const stableId = z.string().regex(/^[A-Za-z0-9._~:/-]{1,200}$/u);
+const name = z.string().min(1).max(255).refine(value => value.trim() !== '' && !/[\x00-\x1f\x7f]/u.test(value));
+const coordinate = z.number().finite().min(-1_000_000).max(1_000_000);
+const pointMm = z.tuple([coordinate, coordinate, coordinate]);
+const bounds = z.object({ min: pointMm, max: pointMm }).strict().refine(
+  box => box.min.every((minimum, axis) => minimum <= box.max[axis]),
+);
+const identity = z.object({ id: stableId, name }).strict();
+const sceneSchema = z.object({
+  units: z.literal('mm'),
+  name,
+  modules: z.array(identity).min(1).max(maxParts),
+  materials: z.array(identity.extend({
+    kind: z.enum(['board', 'front', 'finish', 'component']),
+    color: z.string().regex(/^#[0-9a-f]{6}$/iu),
+    thickness: z.literal(0),
+    unit: z.enum(['м²', 'шт']),
+  })).min(1).max(maxMaterials),
+  panels: z.tuple([]),
+  groups: z.array(identity.extend({ moduleId: stableId, parentId: stableId.optional() })).max(maxGroups),
+  previewParts: z.array(identity.extend({
+    moduleId: stableId, groupId: stableId.optional(), materialId: stableId,
+    min: pointMm, max: pointMm, role: z.literal('component'), appearanceEditable: z.boolean(),
+  })).min(1).max(maxParts),
+  bounds,
+}).strict();
+
+const index = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
+const positiveInt = index.min(1);
+const float = z.number().finite();
+const vector = z.tuple([float, float, float]);
+const fraction = float.min(0).max(1);
+const textureRef = z.object({ index });
+const node = z.object({
+  mesh: index.optional(), children: z.array(index).max(maxNodes).optional(),
+  extras: z.object({ partId: stableId.optional(), materialId: stableId.optional() }).passthrough().optional(),
+  matrix: z.array(float).length(16).optional(), translation: vector.optional(), scale: vector.optional(),
+  rotation: z.tuple([float, float, float, float]).optional(),
+}).passthrough().refine(value => !value.matrix || (!value.translation && !value.scale && !value.rotation));
+const glbSchema = z.object({
+  asset: z.object({ version: z.literal('2.0') }).passthrough(),
+  scene: z.literal(0).optional(),
+  scenes: z.tuple([z.object({ nodes: z.array(index).min(1).max(maxNodes) }).passthrough()]),
+  buffers: z.tuple([z.object({ byteLength: positiveInt }).strict()]),
+  nodes: z.array(node).min(1).max(maxNodes),
+  meshes: z.array(z.object({
+    primitives: z.array(z.object({
+      mode: z.literal(4).optional(),
+      material: index, indices: index.optional(),
+      attributes: z.object({ POSITION: index, NORMAL: index.optional(), TEXCOORD_0: index.optional() }).strict(),
+    }).passthrough()).min(1),
+  }).passthrough()).min(1).max(maxParts),
+  materials: z.array(z.object({
+    extras: z.object({ materialId: stableId.optional() }).passthrough().optional(),
+    alphaMode: z.enum(['OPAQUE', 'MASK', 'BLEND']).optional(),
+    pbrMetallicRoughness: z.object({
+      baseColorFactor: z.tuple([fraction, fraction, fraction, fraction]).optional(),
+      baseColorTexture: textureRef.optional(), metallicRoughnessTexture: textureRef.optional(),
+    }).passthrough().optional(),
+    normalTexture: textureRef.optional(), occlusionTexture: textureRef.optional(), emissiveTexture: textureRef.optional(),
+  }).passthrough()).min(1).max(maxMaterialVariants),
+  bufferViews: z.array(z.object({
+    buffer: z.literal(0), byteOffset: index.optional(), byteLength: positiveInt, byteStride: index.min(4).max(252).multipleOf(4).optional(),
+  }).passthrough()).min(1),
+  accessors: z.array(z.object({
+    bufferView: index, byteOffset: index.optional(), normalized: z.literal(false).optional(),
+    count: positiveInt.max(maxTriangles * 3),
+    componentType: z.union([z.literal(5121), z.literal(5123), z.literal(5125), z.literal(5126)]),
+    type: z.enum(['SCALAR', 'VEC2', 'VEC3']), min: z.array(float).max(3).optional(), max: z.array(float).max(3).optional(),
+  }).passthrough()).min(1),
+  images: z.array(z.object({ bufferView: index, mimeType: z.enum(['image/png', 'image/jpeg']), name: z.string().optional() }).strict()).optional(),
+  textures: z.array(z.object({ source: index, sampler: index.optional() }).passthrough()).optional(),
+  samplers: z.array(z.object({}).passthrough()).optional(),
+}).passthrough();
+
+type GlbDoc = z.infer<typeof glbSchema>;
+type PreviewScene = z.infer<typeof sceneSchema>;
+type Box = Scene['bounds'];
+const noExtensions = new Set(['extensions', 'extensionsUsed', 'extensionsRequired', 'uri', 'skins', 'skin',
+  'animations', 'sparse', 'targets', 'weights']);
+
+function invalid(reason: string): never {
+  throw new Error('Не удалось проверить 3D-модель SketchUp. ' + reason);
+}
+
+function sameBounds(actual: Box, expected: Box) {
+  return actual.min.every((value, axis) => Number.isFinite(value) && Number.isFinite(actual.max[axis]) &&
+    Math.abs(value - expected.min[axis]) <= toleranceMm &&
+    Math.abs(actual.max[axis] - expected.max[axis]) <= toleranceMm);
+}
+
+function indexedById<T extends { id: string }>(items: readonly T[]) {
+  const index = new Map(items.map(item => [item.id, item]));
+  if (index.size !== items.length) invalid('Повторяются идентификаторы модели.');
+  return index;
+}
+
+function validateScene(scene: PreviewScene) {
+  indexedById([...scene.modules, ...scene.groups, ...scene.previewParts]);
+  const modules = new Set(scene.modules.map(item => item.id));
+  const groups = indexedById(scene.groups);
+  const materials = indexedById(scene.materials);
+  const checked = new Set<string>();
+  for (const group of scene.groups) {
+    if (!modules.has(group.moduleId)) invalid('Группа ссылается на отсутствующее изделие.');
+    const chain = new Set<string>();
+    let parent: typeof group | undefined = group;
+    while (parent && !checked.has(parent.id)) {
+      if (chain.has(parent.id)) invalid('Группы ссылаются друг на друга.');
+      chain.add(parent.id);
+      if (!parent.parentId) break;
+      parent = groups.get(parent.parentId);
+      if (!parent || parent.moduleId !== group.moduleId) invalid('Не найдена родительская группа.');
+    }
+    for (const id of chain) checked.add(id);
+  }
+  for (const part of scene.previewParts) {
+    const material = materials.get(part.materialId);
+    if (!modules.has(part.moduleId) || !material || (part.groupId && groups.get(part.groupId)?.moduleId !== part.moduleId))
+      invalid('У детали отсутствуют изделие, группа или материал.');
+    if (part.min.some((minimum, axis) => minimum > part.max[axis])) invalid('Некорректные габариты детали.');
+    part.appearanceEditable &&= isReviewDecorMaterial(material);
+  }
+  if (!sameBounds(sceneBounds(scene.previewParts), scene.bounds) ||
+      scene.bounds.min.every((minimum, axis) => minimum === scene.bounds.max[axis])) invalid('Некорректные габариты модели.');
+}
+
+function validateGlbResources(doc: GlbDoc, asset: GlbArtifact) {
+  const pending: unknown[] = [asset.doc];
+  while (pending.length) {
+    const next = pending.pop();
+    if (typeof next !== 'object' || next === null) continue;
+    for (const [key, value] of Object.entries(next)) {
+      if (key === 'extras') continue;
+      if (noExtensions.has(key)) invalid('GLB содержит внешний ресурс или неподдерживаемое расширение.');
+      if (value !== null && typeof value === 'object') pending.push(value);
+    }
+  }
+  const binLength = asset.bytes.length - asset.start;
+  const byteLength = doc.buffers[0].byteLength;
+  if (asset.start % 4 || binLength % 4 || binLength - byteLength > 3 ||
+      doc.bufferViews.some(view => (view.byteOffset ?? 0) + view.byteLength > byteLength))
+    invalid('Нарушены границы буферов GLB.');
+
+  for (const image of doc.images ?? []) {
+    const view = doc.bufferViews[image.bufferView];
+    if (!view) invalid('Не найдено изображение в буфере GLB.');
+    const offset = asset.start + (view.byteOffset ?? 0);
+    const signature = image.mimeType === 'image/png'
+      ? asset.bytes.subarray(offset, offset + 8).toString('hex') === '89504e470d0a1a0a'
+      : asset.bytes.subarray(offset, offset + 3).toString('hex') === 'ffd8ff';
+    if (!signature || view.byteLength < 8) invalid('Некорректное изображение в GLB.');
+  }
+  for (const texture of doc.textures ?? []) {
+    if (!doc.images?.[texture.source] || (texture.sampler !== undefined && !doc.samplers?.[texture.sampler]))
+      invalid('Не найден ресурс текстуры GLB.');
+  }
+  for (const material of doc.materials) {
+    const pbr = material.pbrMetallicRoughness;
+    for (const texture of [pbr?.baseColorTexture, pbr?.metallicRoughnessTexture,
+      material.normalTexture, material.occlusionTexture, material.emissiveTexture]) {
+      if (texture && !doc.textures?.[texture.index]) invalid('Не найдена текстура материала GLB.');
+    }
+  }
+}
+
+function validateGlbParts(doc: GlbDoc, asset: GlbArtifact, scene: PreviewScene) {
+  const parts = indexedById(scene.previewParts);
+  const meshCount = doc.nodes.filter(item => item.mesh !== undefined).length;
+  if (meshCount !== parts.size || doc.nodes.some(item => item.mesh === undefined && item.extras?.partId !== undefined))
+    invalid('Количество деталей в GLB расходится с метаданными.');
+
+  let triangles = 0;
+  let floatValues = 0;
+  const attributes = new Map<number, { min: number[]; max: number[] }>();
+  function attribute(index: number, components: 2 | 3, expectedCount?: number) {
+    const { entry, at, stride } = accessorLayout(asset, index, 4 * components);
+    if (entry.type !== 'VEC' + components || entry.componentType !== 5126 || at % 4 || stride % 4 ||
+        (expectedCount !== undefined && entry.count !== expectedCount)) invalid('Некорректные атрибуты сетки.');
+    let range = attributes.get(index);
+    if (!range) {
+      floatValues += entry.count * components;
+      if (floatValues > maxGlbBytes / 4) invalid('Слишком много атрибутов вершин GLB.');
+      const min = Array<number>(components).fill(Infinity);
+      const max = Array<number>(components).fill(-Infinity);
+      for (let vertex = 0; vertex < entry.count; vertex++) for (let axis = 0; axis < components; axis++) {
+        const value = asset.bytes.readFloatLE(at + vertex * stride + axis * 4);
+        if (!Number.isFinite(value)) invalid('Нечисловые атрибуты сетки.');
+        min[axis] = Math.min(min[axis], value);
+        max[axis] = Math.max(max[axis], value);
+      }
+      range = { min, max };
+      attributes.set(index, range);
+    }
+    if (expectedCount === undefined) {
+      const { min, max } = entry;
+      if (min?.length !== 3 || max?.length !== 3 ||
+          range.min.some((value, axis) => value !== Math.fround(min[axis]) || range.max[axis] !== Math.fround(max[axis])))
+        invalid('Габариты буфера вершин GLB расходятся с сеткой.');
+    }
+    return { count: entry.count, range };
+  }
+  function indexCount(index: number) {
+    const entry = doc.accessors[index];
+    const width = entry?.componentType === 5121 ? 1 : entry?.componentType === 5123 ? 2 : entry?.componentType === 5125 ? 4 : 0;
+    if (!width || entry.type !== 'SCALAR') invalid('Некорректный индекс сетки GLB.');
+    const { at, stride } = accessorLayout(asset, index, width);
+    if (at % width || stride !== width) invalid('Некорректное выравнивание индексов GLB.');
+    return entry.count;
+  }
+  function meshes(part: GlbPart): Box {
+    const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
+    const baked = part.world.equals(worldOrigin);
+    for (const primitive of part.primitives as GlbDoc['meshes'][number]['primitives']) {
+      const { POSITION, NORMAL, TEXCOORD_0 } = primitive.attributes;
+      const positions = attribute(POSITION, 3);
+      if (NORMAL !== undefined) attribute(NORMAL, 3, positions.count);
+      if (TEXCOORD_0 !== undefined) attribute(TEXCOORD_0, 2, positions.count);
+      if (!doc.materials[primitive.material]) invalid('Не найден материал сетки GLB.');
+      const count = primitive.indices === undefined ? positions.count : indexCount(primitive.indices);
+      if (count % 3 || (triangles += count / 3) > maxTriangles) invalid('Слишком много треугольников или сетка повреждена.');
+      if (baked && primitive.indices === undefined) {
+        for (let axis = 0; axis < 3; axis++) {
+          min[axis] = Math.min(min[axis], positions.range.min[axis] * 1000);
+          max[axis] = Math.max(max[axis], positions.range.max[axis] * 1000);
+        }
+      } else {
+        for (const triangle of glbTriangles(asset, { ...part, primitives: [primitive] })) {
+          for (const point of triangle) for (let axis = 0; axis < 3; axis++) {
+            min[axis] = Math.min(min[axis], point[axis]);
+            max[axis] = Math.max(max[axis], point[axis]);
+          }
+        }
+      }
+    }
+    return { min, max };
+  }
+  for (const mesh of glbParts(asset)) {
+    const part = mesh.id ? parts.get(mesh.id) : undefined;
+    if (!part) invalid('Узел GLB не связан с деталью.');
+    const primary = doc.materials[mesh.primitives[0].material];
+    const materialId = primary?.extras?.materialId;
+    if ((mesh.materialId && mesh.materialId !== part.materialId) || (materialId && materialId !== part.materialId))
+      invalid('Материал детали GLB расходится с метаданными.');
+    if (!sameBounds(meshes(mesh), part)) invalid('Габариты детали GLB расходятся с метаданными.');
+    if (primary?.alphaMode && primary.alphaMode !== 'OPAQUE') part.appearanceEditable = false;
+    parts.delete(part.id);
+  }
+  if (parts.size) invalid('Часть деталей отсутствует в GLB.');
+}
+
+/** Принимает только сопоставленную сцену и самодостаточный GLB конвертера SKP. */
+export function readSkpPreview(sceneBytes: Buffer, glb: Buffer): Scene {
+  if (sceneBytes.length > maxSceneBytes || glb.length > maxGlbBytes) invalid('Модель превышает допустимый размер.');
+  let data: unknown;
+  let asset: GlbArtifact;
+  try {
+    data = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(sceneBytes));
+    asset = readGlbArtifact(glb);
+  } catch {
+    invalid('Некорректные метаданные или контейнер GLB.');
+  }
+  const scene = sceneSchema.safeParse(data);
+  const wire = glbSchema.safeParse(asset.doc);
+  if (!scene.success || !wire.success) invalid('Некорректные поля метаданных или GLB.');
+  validateScene(scene.data);
+  validateGlbResources(wire.data, asset);
+  validateGlbParts(wire.data, asset, scene.data);
+  return scene.data;
+}

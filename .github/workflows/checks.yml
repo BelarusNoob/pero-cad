@@ -42,7 +42,9 @@ jobs:
           path: |
             ~/.cargo/registry
             crates/b3d-export/target
-          key: cargo-linux-amd64-1.95-${{ hashFiles('crates/b3d-export/Cargo.lock') }}
+            crates/skp-import/target
+            ~/.cargo/git
+          key: cargo-linux-amd64-1.95-${{ hashFiles('crates/b3d-export/Cargo.lock', 'crates/skp-import/Cargo.lock') }}
       - name: Install locked dependencies
         run: |
           npm ci --no-audit --no-fund
@@ -67,6 +69,17 @@ jobs:
           exporter="$GITHUB_WORKSPACE/crates/b3d-export/target/release/pero-b3d-export"
           test -x "$exporter"
           echo "BAZIS_B3D_EXPORTER=$exporter" >> "$GITHUB_ENV"
+      - name: Build and verify Linux SKP converter
+        run: |
+          cargo +1.95 test --locked --release --manifest-path crates/skp-import/Cargo.toml
+          cargo +1.95 build --locked --release --manifest-path crates/skp-import/Cargo.toml
+          skp_fixture="$RUNNER_TEMP/pero-native-skp.skp"
+          curl --fail --location --silent --show-error \
+            https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/2026/box-component-two-instances.skp \
+            --output "$skp_fixture"
+          printf '%s  %s\n' 03fff4b0060246cff633df719b045ac4f77745e374ed38da096f9ddfb461dc6e "$skp_fixture" | sha256sum --check
+          echo "BAZIS_SKP_TEST_FILE=$skp_fixture" >> "$GITHUB_ENV"
+          echo "BAZIS_SKP_IMPORTER=$GITHUB_WORKSPACE/crates/skp-import/target/release/pero-skp-import" >> "$GITHUB_ENV"
       - name: JavaScript tests with real B3D export
         run: npm test
       - name: PostgreSQL integration for web projects and the v6 agent

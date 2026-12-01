@@ -1,7 +1,7 @@
 import { BoxGeometry, Mesh, MeshStandardMaterial, Quaternion, Texture, Vector3 } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { describe, expect, it, vi } from 'vitest';
-import { createReviewMaterials, editableReviewPanels, panelTextureSpace } from '../../apps/web/src/review-materials.js';
+import { createReviewMaterials, editableReviewParts, panelTextureSpace } from '../../apps/web/src/review-materials.js';
 import type { ReviewSurfaceTexture } from '../../apps/web/src/review-materials.js';
 import { isPrimaryGlbPrimitive } from '../../apps/web/src/three-assets.js';
 import type { Scene as WebScene } from '../../apps/web/src/types.js';
@@ -46,7 +46,16 @@ describe('Отделка в общем обзоре', () => {
     const preview: WebScene = { ...scene, materials: [...scene.materials, glass, mirror, nativeGlass, fitting],
       panels: [...scene.panels, ...[glass, mirror, nativeGlass, fitting].map(item => ({ ...front, id: item.id, materialId: item.id }))],
     };
-    expect([...editableReviewPanels(preview)]).toEqual(['front']);
+    const candidate = {
+      id: 'preview-component', moduleId: 'module', name: 'Компонент', materialId: board.id,
+      min: front.min, max: front.max, role: 'component' as const, appearanceEditable: true,
+    };
+    preview.previewParts = [
+      candidate,
+      { ...candidate, id: 'protected-component', appearanceEditable: false },
+      { ...candidate, id: 'glass-component', materialId: glass.id },
+    ];
+    expect([...editableReviewParts(preview)]).toEqual(['front', 'preview-component']);
   });
 
   it('отличает кромку от основной поверхности через ассоциации загрузчика GLB', async () => {

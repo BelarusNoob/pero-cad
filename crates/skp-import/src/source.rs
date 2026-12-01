@@ -1,0 +1,196 @@
+use crate::Result;
+use skpwright::{Container, Diagnostic, LayerFolder, Model, detect_container};
+use std::collections::BTreeSet;
+
+pub const INPUT_LIMIT: usize = 32 * 1024 * 1024;
+const DECODED_LIMIT: usize = 96 * 1024 * 1024;
+const ZIP_ENTRY_LIMIT: usize = 64 * 1024 * 1024;
+
+pub fn decode(bytes: &[u8]) -> Result<Model> {
+    if bytes.len() > INPUT_LIMIT {
+        return Err("Размер исходного файла превышает 32 МиБ.");
+    }
+    let container = detect_container(bytes);
+    match container {
+        Container::Unknown => return Err("Формат файла не распознан как SKP."),
+        Container::Zip => check_zip_budget(bytes)?,
+        Container::Stream => {}
+    }
+    let model = Model::parse(bytes).map_err(|_| "Не удалось прочитать документ SKP.")?;
+    let major = model
+        .version
+        .trim_matches(['{', '}'])
+        .split('.')
+        .next()
+        .and_then(|value| value.parse::<u32>().ok());
+    let supported = match container {
+        Container::Stream => matches!(major, Some(17..=20)),
+        Container::Zip => {
+            matches!(major, Some(21..=27))
+                && matches!(model.revision.map(|value| value.0), Some(17 | 18))
+        }
+        Container::Unknown => false,
+    };
+    if !supported {
+        return Err("Эта версия документа SKP пока не поддерживается.");
+    }
+    if model.diagnostics.iter().any(|entry| {
+        entry.is_desync()
+            || matches!(
+                entry,
+                Diagnostic::HeuristicFraming { .. }
+                    | Diagnostic::HeuristicAnchor { .. }
+                    | Diagnostic::HeuristicLinkage { .. }
+                    | Diagnostic::ContinuousFallback { .. }
+                    | Diagnostic::MaterialLinkFallback { .. }
+                    | Diagnostic::UnresolvedSharedTexture { .. }
+                    | Diagnostic::NewerRevision { .. }
+            )
+    }) {
+        return Err("Структуру или материалы документа SKP не удалось прочитать полностью.");
+    }
+    if model.geometry.len() > 8_192
+        || model.instances.len() > 32_768
+        || model.materials.len() > 4_096
+        || model
+            .geometry
+            .iter()
+            .map(|run| run.mesh.faces.len())
+            .sum::<usize>()
+            > 500_000
+        || model
+            .geometry
+            .iter()
+            .map(|run| run.mesh.vertices.len())
+            .sum::<usize>()
+            > 1_600_000
+    {
+        return Err("В документе SKP слишком много объектов для просмотра.");
+    }
+    Ok(model)
+}
+
+// Проверяем объявленный объём до распаковки. Парсер Skpwright отдельно
+// проверяет сигнатуры, фактическую длину сырья, CRC и корректность записей.
+fn check_zip_budget(bytes: &[u8]) -> Result<()> {
+    let error = "Некорректная структура архива SKP.";
+    let start = bytes
+        .get(..bytes.len().min(512))
+        .unwrap()
+        .windows(4)
+        .position(|signature| signature == b"PK\x03\x04")
+        .ok_or(error)?;
+    let u16_at = |offset| -> Option<usize> {
+        Some(u16::from_le_bytes(bytes.get(offset..offset + 2)?.try_into().ok()?) as usize)
+    };
+    let u32_at = |offset| -> Option<usize> {
+        Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?) as usize)
+    };
+    let lower = bytes.len().saturating_sub(22 + 65_535);
+    let end =
+        (lower..=bytes.len().saturating_sub(22))
+            .rev()
+            .find(|&offset| {
+                bytes.get(offset..offset + 4) == Some(b"PK\x05\x06")
+                    && u16_at(offset + 20).is_some_and(|size| offset + 22 + size == bytes.len())
+                    && u32_at(offset + 12).zip(u32_at(offset + 16)).is_some_and(
+                        |(size, location)| offset.checked_sub(size + location) == Some(start),
+                    )
+            })
+            .ok_or(error)?;
+    let entries = u16_at(end + 10).ok_or(error)?;
+    if entries > 8_192 {
+        return Err("В архиве SKP слишком много записей.");
+    }
+    let mut at = start + u32_at(end + 16).ok_or(error)?;
+    let mut decoded = 0usize;
+    for _ in 0..entries {
+        if bytes.get(at..at + 4) != Some(b"PK\x01\x02") || at + 46 > end {
+            return Err(error);
+        }
+        let size = u32_at(at + 24).ok_or(error)?;
+        decoded = decoded.saturating_add(size);
+        if size > ZIP_ENTRY_LIMIT || decoded > DECODED_LIMIT {
+            return Err("Содержимое SKP после распаковки слишком велико.");
+        }
+        at += 46
+            + u16_at(at + 28).ok_or(error)?
+            + u16_at(at + 30).ok_or(error)?
+            + u16_at(at + 32).ok_or(error)?;
+    }
+    if at != end {
+        return Err(error);
+    }
+    Ok(())
+}
+
+pub struct Visibility {
+    hidden_pids: BTreeSet<u32>,
+    layers: BTreeSet<u16>,
+    hidden_layers: BTreeSet<u16>,
+}
+
+impl Visibility {
+    pub fn from_model(model: &Model) -> Result<Self> {
+        let active = model
+            .selected_scene
+            .and_then(|index| model.scenes.get(index));
+        if active.is_some_and(|page| !page.active_section_planes.is_empty()) {
+            return Err("Сохраните SKP с отключёнными секущими плоскостями.");
+        }
+        let hidden_pids = active
+            .into_iter()
+            .flat_map(|page| page.hidden_entities.iter().copied())
+            .collect();
+        let mut hidden_indices: BTreeSet<_> = active
+            .into_iter()
+            .flat_map(|page| page.hidden_layers.iter().copied())
+            .collect();
+        fn include_folders(
+            folders: &[LayerFolder],
+            parent_hidden: bool,
+            depth: usize,
+            hidden_indices: &mut BTreeSet<usize>,
+        ) -> Result<()> {
+            if depth > 32 {
+                return Err("Слои SKP вложены слишком глубоко.");
+            }
+            for folder in folders {
+                let hidden = parent_hidden || folder.hidden;
+                if hidden {
+                    hidden_indices.extend(folder.layers.iter().copied());
+                }
+                include_folders(&folder.folders, hidden, depth + 1, hidden_indices)?;
+            }
+            Ok(())
+        }
+        include_folders(&model.features.layer_folders, false, 0, &mut hidden_indices)?;
+        let mut layers = BTreeSet::from([0]);
+        let mut hidden_layers = BTreeSet::new();
+        for &(slot, index) in &model.layer_links {
+            let layer = model
+                .layers
+                .get(index)
+                .ok_or("Недопустимая ссылка на слой SKP.")?;
+            layers.insert(slot);
+            if !layer.visible || hidden_indices.contains(&index) {
+                hidden_layers.insert(slot);
+            }
+        }
+        Ok(Self {
+            hidden_pids,
+            layers,
+            hidden_layers,
+        })
+    }
+
+    pub fn visible(&self, hidden: bool, pid: u32, layer: u16) -> Result<bool> {
+        if hidden || self.hidden_pids.contains(&pid) {
+            return Ok(false);
+        }
+        if !self.layers.contains(&layer) {
+            return Err("Недопустимая ссылка на слой объекта SKP.");
+        }
+        Ok(!self.hidden_layers.contains(&layer))
+    }
+}

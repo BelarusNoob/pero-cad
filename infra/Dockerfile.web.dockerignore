@@ -16,6 +16,8 @@
 !crates/b3d-export/src/**
 !crates/b3d-export/fixtures/
 !crates/b3d-export/fixtures/*.json
+!crates/skp-import/
+!crates/skp-import/**
 !scripts/
 !scripts/web-live-check.mjs
 !scripts/acceptance/

@@ -1,0 +1,432 @@
+use crate::Result;
+use glam::{DMat3, DMat4, DVec2, DVec3};
+use skpwright::{Mesh, MeshFace, UvXform};
+use std::{collections::BTreeMap, ops::Range};
+
+const EPS: f64 = 1e-10;
+const MAX_FACE_CORNERS: usize = 8_192;
+pub const TRIANGLE_LIMIT: usize = 800_000;
+
+pub struct FaceMesh {
+    local: Vec<DVec3>,
+    projected: Vec<DVec2>,
+    triangles: Vec<[usize; 3]>,
+    normal: DVec3,
+}
+
+#[derive(Clone, Copy)]
+pub struct Vertex {
+    pub position: [f32; 3],
+    pub normal: [f32; 3],
+    pub uv: [f32; 2],
+}
+
+pub fn instance_matrix(values: &[f64; 13]) -> Result<DMat4> {
+    const INCH: f64 = 0.0254;
+    if values
+        .iter()
+        .any(|value| !value.is_finite() || value.abs() > 1e8)
+    {
+        return Err("Некорректное преобразование экземпляра SKP.");
+    }
+    let m = DMat4::from_cols_array(&[
+        values[0],
+        values[3],
+        values[6],
+        0.,
+        values[1],
+        values[4],
+        values[7],
+        0.,
+        values[2],
+        values[5],
+        values[8],
+        0.,
+        values[9] * INCH,
+        values[10] * INCH,
+        values[11] * INCH,
+        1.,
+    ]);
+    Ok(m)
+}
+
+fn y_up(v: DVec3) -> DVec3 {
+    DVec3::new(v.x, v.z, -v.y)
+}
+
+pub struct PlacementTransform {
+    pub matrix: DMat4,
+    normal: DMat3,
+    mirror: bool,
+}
+
+impl PlacementTransform {
+    pub fn new(matrix: DMat4) -> Result<Self> {
+        let linear = DMat3::from_mat4(matrix);
+        let determinant = linear.determinant();
+        if !matrix.is_finite() || !determinant.is_finite() || determinant.abs() < 1e-12 {
+            return Err("Экземпляр SKP содержит вырожденное преобразование.");
+        }
+        Ok(Self {
+            matrix,
+            normal: linear.inverse().transpose(),
+            mirror: determinant < 0.,
+        })
+    }
+}
+
+fn ring_area(ring: &[DVec2]) -> f64 {
+    (0..ring.len())
+        .map(|i| ring[i].perp_dot(ring[(i + 1) % ring.len()]))
+        .sum::<f64>()
+        / 2.
+}
+
+fn point_inside(point: DVec2, ring: &[DVec2]) -> bool {
+    let mut inside = false;
+    for (i, &a) in ring.iter().enumerate() {
+        let b = ring[(i + 1) % ring.len()];
+        if (a.y > point.y) != (b.y > point.y)
+            && point.x < (b.x - a.x) * (point.y - a.y) / (b.y - a.y) + a.x
+        {
+            inside = !inside;
+        }
+    }
+    inside
+}
+
+#[derive(Clone, Copy)]
+struct Edge2 {
+    a: DVec2,
+    b: DVec2,
+    min: DVec2,
+    max: DVec2,
+    ring: usize,
+    index: usize,
+    length: usize,
+}
+
+fn edges_cross(a: Edge2, b: Edge2) -> bool {
+    let orientation = |a: DVec2, b: DVec2, p: DVec2| (b - a).perp_dot(p - a);
+    let on = |e: Edge2, p: DVec2| {
+        orientation(e.a, e.b, p).abs() <= EPS
+            && p.x >= e.min.x - EPS
+            && p.x <= e.max.x + EPS
+            && p.y >= e.min.y - EPS
+            && p.y <= e.max.y + EPS
+    };
+    if on(a, b.a) || on(a, b.b) || on(b, a.a) || on(b, a.b) {
+        return true;
+    }
+    orientation(a.a, a.b, b.a) * orientation(a.a, a.b, b.b) < 0.
+        && orientation(b.a, b.b, a.a) * orientation(b.a, b.b, a.b) < 0.
+}
+
+fn charge(budget: &mut usize, work: usize) -> Result<()> {
+    *budget = budget
+        .checked_sub(work)
+        .ok_or("Контуры SKP слишком сложны для проверки.")?;
+    Ok(())
+}
+
+fn check_rings(points: &[DVec2], rings: &[Range<usize>], budget: &mut usize) -> Result<()> {
+    let mut edges = Vec::with_capacity(points.len());
+    for (ring, range) in rings.iter().enumerate() {
+        let corners = &points[range.clone()];
+        for (index, &a) in corners.iter().enumerate() {
+            let b = corners[(index + 1) % corners.len()];
+            if a.distance(b) <= EPS {
+                return Err("В грани SKP есть ребро нулевой длины.");
+            }
+            edges.push(Edge2 {
+                a,
+                b,
+                min: a.min(b),
+                max: a.max(b),
+                ring,
+                index,
+                length: corners.len(),
+            });
+        }
+    }
+    edges.sort_by(|a, b| a.min.x.total_cmp(&b.min.x));
+    let mut active = Vec::<Edge2>::new();
+    for edge in edges {
+        charge(budget, 1 + 2 * active.len())?;
+        active.retain(|other| other.max.x + EPS >= edge.min.x);
+        for &other in &active {
+            if other.max.y + EPS < edge.min.y || edge.max.y + EPS < other.min.y {
+                continue;
+            }
+            let adjacent = edge.ring == other.ring
+                && ((edge.index + 1) % edge.length == other.index
+                    || (other.index + 1) % other.length == edge.index);
+            if adjacent {
+                let d = edge.b - edge.a;
+                let e = other.b - other.a;
+                if d.perp_dot(e).abs() <= EPS && d.dot(e) < 0. {
+                    return Err("Контур грани SKP содержит перекрывающиеся рёбра.");
+                }
+            } else if edges_cross(edge, other) {
+                return Err("Контуры грани SKP пересекаются.");
+            }
+        }
+        active.push(edge);
+    }
+    for (index, range) in rings.iter().enumerate().skip(1) {
+        charge(budget, rings[0].len())?;
+        if !point_inside(points[range.start], &points[rings[0].clone()]) {
+            return Err("Вырез грани SKP выходит за внешний контур.");
+        }
+        for (other, candidate) in rings.iter().enumerate().skip(1) {
+            if index != other {
+                charge(budget, candidate.len())?;
+                if point_inside(points[range.start], &points[candidate.clone()]) {
+                    return Err("Вложенные вырезы грани SKP не поддерживаются.");
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+pub fn triangulate(mesh: &Mesh, face: &MeshFace, budget: &mut usize) -> Result<FaceMesh> {
+    let rings = std::iter::once(&face.outer).chain(&face.holes);
+    let corners = rings.clone().map(Vec::len).sum::<usize>();
+    if corners > MAX_FACE_CORNERS || rings.clone().any(|ring| ring.len() < 3) {
+        return Err("Некорректный или слишком длинный контур грани SKP.");
+    }
+    let normal = DVec3::from_array(face.normal)
+        .try_normalize()
+        .filter(|n| n.is_finite())
+        .ok_or("Некорректная нормаль грани SKP.")?;
+    let axis = if normal.z.abs() < 0.9 {
+        DVec3::Z
+    } else {
+        DVec3::Y
+    };
+    let u = axis.cross(normal).normalize();
+    let v = normal.cross(u);
+    let origin = DVec3::from_array(
+        *mesh
+            .vertices
+            .get(face.outer[0] as usize)
+            .ok_or("Некорректный индекс вершины SKP.")?,
+    );
+    let mut local = Vec::with_capacity(corners);
+    let mut projected = Vec::with_capacity(corners);
+    let mut ranges = Vec::with_capacity(face.holes.len() + 1);
+    for ring in rings {
+        let start = local.len();
+        for &index in ring {
+            let point = DVec3::from_array(
+                *mesh
+                    .vertices
+                    .get(index as usize)
+                    .ok_or("Некорректный индекс вершины SKP.")?,
+            );
+            let offset = point - origin;
+            if !point.is_finite()
+                || point.abs().max_element() > 1e6
+                || offset.dot(normal).abs() > 1e-5
+            {
+                return Err("Некорректная или неплоская грань SKP.");
+            }
+            local.push(point);
+            projected.push(DVec2::new(offset.dot(u), offset.dot(v)));
+        }
+        ranges.push(start..local.len());
+    }
+    check_rings(&projected, &ranges, budget)?;
+    let area = ring_area(&projected[ranges[0].clone()]).abs()
+        - ranges
+            .iter()
+            .skip(1)
+            .map(|range| ring_area(&projected[range.clone()]).abs())
+            .sum::<f64>();
+    if area <= 1e-14 {
+        return Err("Грань SKP не имеет площади.");
+    }
+    let holes: Vec<_> = ranges.iter().skip(1).map(|range| range.start).collect();
+    let input: Vec<_> = projected
+        .iter()
+        .flat_map(|point| point.to_array())
+        .collect();
+    let indices =
+        earcutr::earcut(&input, &holes, 2).map_err(|_| "Не удалось построить сетку грани SKP.")?;
+    if indices.is_empty() || indices.len() % 3 != 0 || indices.iter().any(|&i| i >= local.len()) {
+        return Err("Не удалось построить сетку грани SKP.");
+    }
+    let mut triangle_area = 0.;
+    let mut triangles = Vec::with_capacity(indices.len() / 3);
+    for indices in indices.chunks_exact(3) {
+        let [a, b, c] = [indices[0], indices[1], indices[2]];
+        let cross = (projected[b] - projected[a]).perp_dot(projected[c] - projected[a]);
+        if cross.abs() <= 1e-15 {
+            return Err("При разбиении грани SKP получился вырожденный треугольник.");
+        }
+        triangle_area += cross.abs() / 2.;
+        triangles.push(if cross > 0. { [a, b, c] } else { [a, c, b] });
+    }
+    if (triangle_area - area).abs() > area * 1e-7 + 1e-12 {
+        return Err("Сетка не воспроизводит исходный контур грани SKP.");
+    }
+    Ok(FaceMesh {
+        local,
+        projected,
+        triangles,
+        normal,
+    })
+}
+
+impl FaceMesh {
+    pub fn triangle_count(&self) -> usize {
+        self.triangles.len()
+    }
+
+    pub fn append_vertices(
+        &self,
+        out: &mut Vec<Vertex>,
+        placed: &PlacementTransform,
+        back: bool,
+        texture: Option<&UvXform>,
+    ) -> Result<f64> {
+        let normal = (placed.normal * self.normal)
+            .try_normalize()
+            .filter(|n| n.is_finite())
+            .ok_or("Некорректная нормаль экземпляра SKP.")?;
+        let normal = y_up(if back { -normal } else { normal })
+            .as_vec3()
+            .to_array();
+        let point = |index: usize| y_up(placed.matrix.transform_point3(self.local[index]));
+        let uv = |index: usize| {
+            texture.map_or(self.projected[index], |mapping| {
+                DVec2::from_array(mapping.apply(self.local[index].to_array()))
+            })
+        };
+        let mut area = 0.;
+        for &[a, b, c] in &self.triangles {
+            if let Some(mapping) = texture {
+                let center = (self.local[a] + self.local[b] + self.local[c]) / 3.;
+                let mid = DVec2::from_array(mapping.apply(center.to_array()));
+                if !mid.is_finite() || mid.distance((uv(a) + uv(b) + uv(c)) / 3.) > 0.002 {
+                    return Err("Проективная текстура грани SKP пока не поддерживается.");
+                }
+            }
+            let indexes = if placed.mirror ^ back {
+                [a, c, b]
+            } else {
+                [a, b, c]
+            };
+            let [p, q, r] = indexes.map(point);
+            area += (q - p).cross(r - p).length() / 2.;
+            for (p, index) in [p, q, r].into_iter().zip(indexes) {
+                let uv = uv(index);
+                if !p.is_finite()
+                    || p.abs().max_element() > 1_000.
+                    || !uv.is_finite()
+                    || uv.abs().max_element() > 1e6
+                {
+                    return Err("Координаты или текстура SKP выходят за допустимые пределы.");
+                }
+                out.push(Vertex {
+                    position: p.as_vec3().to_array(),
+                    normal,
+                    uv: uv.as_vec2().to_array(),
+                });
+            }
+        }
+        Ok(area)
+    }
+}
+
+pub fn connected_faces(mesh: &Mesh, faces: &[usize]) -> Vec<Vec<usize>> {
+    let mut roots: Vec<_> = (0..faces.len()).collect();
+    let mut edges = BTreeMap::<(u32, u32), usize>::new();
+    fn root(roots: &mut [usize], mut index: usize) -> usize {
+        while roots[index] != index {
+            roots[index] = roots[roots[index]];
+            index = roots[index];
+        }
+        index
+    }
+    for (slot, &face) in faces.iter().enumerate() {
+        let face = &mesh.faces[face];
+        for ring in std::iter::once(&face.outer).chain(&face.holes) {
+            for (i, &a) in ring.iter().enumerate() {
+                let b = ring[(i + 1) % ring.len()];
+                let key = (a.min(b), a.max(b));
+                if let Some(&other) = edges.get(&key) {
+                    let left = root(&mut roots, slot);
+                    let right = root(&mut roots, other);
+                    roots[left.max(right)] = left.min(right);
+                } else {
+                    edges.insert(key, slot);
+                }
+            }
+        }
+    }
+    let mut groups = BTreeMap::<usize, Vec<usize>>::new();
+    for (slot, &face) in faces.iter().enumerate() {
+        groups.entry(root(&mut roots, slot)).or_default().push(face);
+    }
+    groups.into_values().collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cutout(shift: f64) -> (Mesh, MeshFace) {
+        let mesh = Mesh {
+            vertices: vec![
+                [0., 0., 0.],
+                [1., 0., 0.],
+                [1., 1., 0.],
+                [0., 1., 0.],
+                [0.2 + shift, 0.2, 0.],
+                [0.2 + shift, 0.4, 0.],
+                [0.4 + shift, 0.4, 0.],
+                [0.4 + shift, 0.2, 0.],
+            ],
+            ..Default::default()
+        };
+        let face = MeshFace {
+            outer: vec![0, 1, 2, 3],
+            holes: vec![vec![4, 5, 6, 7]],
+            ..Default::default()
+        };
+        (mesh, face)
+    }
+
+    #[test]
+    fn triangulates_a_face_without_filling_the_inner_ring() {
+        let (mesh, face) = cutout(0.);
+        let generated = triangulate(&mesh, &face, &mut 2_000).unwrap();
+        let placement = PlacementTransform::new(DMat4::IDENTITY).unwrap();
+        let mut vertices = Vec::new();
+        let area = generated
+            .append_vertices(&mut vertices, &placement, false, None)
+            .unwrap();
+        assert_eq!(generated.triangle_count(), 8);
+        assert!((area - 0.96).abs() < 1e-12);
+    }
+
+    #[test]
+    fn rejects_a_crossing_hole_and_short_contour_budget() {
+        let (mesh, face) = cutout(0.7);
+        assert!(
+            triangulate(&mesh, &face, &mut 2_000)
+                .err()
+                .unwrap()
+                .contains("пересекаются")
+        );
+        let (mesh, face) = cutout(0.);
+        assert!(
+            triangulate(&mesh, &face, &mut 1)
+                .err()
+                .unwrap()
+                .contains("сложны")
+        );
+    }
+}

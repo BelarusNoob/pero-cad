@@ -1,4 +1,4 @@
-import type { Panel, Scene, Segment, Solid, Vec3 } from './types';
+import type { Panel, PreviewPart, Scene, Segment, Solid, Vec3 } from './types';
 
 export type View = 'iso' | 'front' | 'left' | 'side' | 'top';
 
@@ -10,7 +10,9 @@ export const views: { id: View; label: string }[] = [
   { id: 'top', label: 'Сверху' },
 ];
 
-export const sceneParts = (scene: Scene): (Panel | Solid)[] => [...scene.panels, ...(scene.solids ?? [])];
+type ScenePart = Panel | Solid | PreviewPart;
+
+export const sceneParts = (scene: Scene): ScenePart[] => [...scene.panels, ...(scene.solids ?? []), ...(scene.previewParts ?? [])];
 
 export function bounds(scene: Scene) {
   const min: Vec3 = scene.bounds?.min ?? [Infinity, Infinity, Infinity];
@@ -31,7 +33,10 @@ export function floorY(scene: Scene, bottom: number): number {
   return Number.isFinite(scene.floorY) ? scene.floorY! : Math.min(0, bottom);
 }
 
-export const viewerDepthSign = (scene?: Scene) => scene?.referenceView?.flipDepth === false ? 1 : -1;
+export function viewerDepthSign(scene?: Scene) {
+  if (scene?.referenceView) return scene.referenceView.flipDepth === false ? 1 : -1;
+  return scene?.previewParts?.length && !scene.panels.length && !scene.solids?.length ? 1 : -1;
+}
 
 export function cameraDirection(scene: Scene, view: View): Vec3 {
   const depthSign = viewerDepthSign(scene);
@@ -61,9 +66,9 @@ export function cameraDirection(scene: Scene, view: View): Vec3 {
 export const panelAxes = (plane: Panel['plane']): [number, number, number] =>
   plane === 'xy' ? [0, 1, 2] : plane === 'xz' ? [0, 2, 1] : [1, 2, 0];
 
-export function partGroup(part: Panel | Solid, scene: Scene): 'board' | 'front' | 'back' | 'component' {
+export function partGroup(part: ScenePart, scene: Scene): 'board' | 'front' | 'back' | 'component' {
   const materialKind = scene.materials.find(material => material.id === part.materialId)?.kind;
-  if ('geometry' in part) return 'component';
+  if ('geometry' in part || 'appearanceEditable' in part) return 'component';
   if (materialKind === 'front' || ['facade', 'front', 'door', 'drawer-front'].includes(part.role ?? '')) return 'front';
   if (materialKind === 'back' || part.role === 'back' || part.role === 'back_panel') return 'back';
   return 'board';

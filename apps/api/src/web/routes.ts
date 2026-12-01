@@ -13,7 +13,7 @@ import { buildBazisPackage } from './bazis-package.js';
 import { createCadImportWorker } from './cad-import-worker.js';
 import { CadReviewEvents } from './cad-review-events.js';
 import { CadReviewStore, type CadReviewCommentView } from './cad-review-store.js';
-import { CAD_UPLOAD_LIMIT, CadStore } from './cad-store.js';
+import { CAD_UPLOAD_LIMIT, CadStore, type CadSourceFormat } from './cad-store.js';
 import type { WebOptions } from './config.js';
 import { registerDecorsRoutes } from './decors-route.js';
 import { registerReleaseRetentionRoute } from './release-retention.js';
@@ -165,8 +165,8 @@ function disposition(name: string, number: number) {
 }
 
 async function cadUpload(request: FastifyRequest, append: boolean) {
-  if (!request.isMultipart()) throw new WebError(400, 'Выберите файл B3D.');
-  let file: { source: Buffer; sourceName: string; sourceFormat: 'b3d' } | undefined;
+  if (!request.isMultipart()) throw new WebError(400, 'Выберите файл B3D или SKP.');
+  let file: { source: Buffer; sourceName: string; sourceFormat: CadSourceFormat } | undefined;
   let baseRevisionId: string | undefined;
   for await (const part of request.parts({
     limits: { fileSize: CAD_UPLOAD_LIMIT + 1, parts: 3, files: 1, fields: 1, fieldSize: 128, headerPairs: 30 },
@@ -179,14 +179,18 @@ async function cadUpload(request: FastifyRequest, append: boolean) {
       continue;
     }
     const source = await buffer(part.file);
-    if (part.file.truncated || source.length > CAD_UPLOAD_LIMIT) throw new WebError(413, 'Размер B3D не должен превышать 32 МиБ.');
-    if (part.fieldname !== 'file' || file) throw new WebError(400, 'Выберите один файл B3D.');
+    if (part.file.truncated || source.length > CAD_UPLOAD_LIMIT) throw new WebError(413, 'Размер CAD-файла не должен превышать 32 МиБ.');
+    if (part.fieldname !== 'file' || file) throw new WebError(400, 'Выберите один файл B3D или SKP.');
     const original = part.filename?.split(/[\\/]/u).at(-1)?.replace(/[\u0000-\u001F]/gu, '').trim();
-    if (!original || !/\.b3d$/iu.test(original)) throw new WebError(415, 'Выберите файл с расширением .b3d.');
+    const format = original?.match(/\.(b3d|skp)$/iu)?.[1]?.toLowerCase();
+    if (!original || (format !== 'b3d' && format !== 'skp')) {
+      throw new WebError(415, 'Выберите файл с расширением .b3d или .skp.');
+    }
     if (!source.length) throw new WebError(400, 'В выбранном файле нет данных.');
-    file = { source, sourceName: original.slice(0, -4).slice(0, 156) + '.b3d', sourceFormat: 'b3d' };
+    const stem = original.slice(0, -4).slice(0, 156).replace(/[\uD800-\uDBFF]$/u, '');
+    file = { source, sourceName: stem + '.' + format, sourceFormat: format };
   }
-  if (!file) throw new WebError(400, 'Выберите файл B3D.');
+  if (!file) throw new WebError(400, 'Выберите файл B3D или SKP.');
   return { ...file, baseRevisionId };
 }
 

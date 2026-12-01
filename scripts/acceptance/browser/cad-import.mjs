@@ -29,6 +29,8 @@ const invite = (process.env.PERO_ACCEPTANCE_INVITE_FILE
   : process.env.PERO_ACCEPTANCE_INVITE ?? '').trim();
 assert.ok(invite, 'Укажите приглашение стенда через PERO_ACCEPTANCE_INVITE_FILE или PERO_ACCEPTANCE_INVITE.');
 const bytes = await readFile(file);
+const sourceFormat = /\.skp$/iu.test(file) ? 'skp' : 'b3d';
+const displayFormat = sourceFormat.toUpperCase();
 
 const browser = await chromium.launch({
   headless: true,
@@ -45,7 +47,7 @@ try {
   await page.goto(base);
   await page.getByRole('button', { name: 'Загрузить модель', exact: true }).click();
   await page.getByLabel('Файл B3D').setInputFiles(file);
-  await page.getByRole('button', { name: 'Загрузить B3D', exact: true }).click();
+  await page.getByRole('button', { name: `Загрузить ${displayFormat}`, exact: true }).click();
   const model = page.locator('[data-model-phase="ready"]');
   await model.waitFor({ timeout: 90_000 });
   assert.equal(Number(await model.getAttribute('data-rendered-parts')), partCount, 'Детали в 3D');
@@ -71,12 +73,12 @@ try {
 
   await page.getByRole('button', { name: 'Загрузить редакцию' }).click();
   await page.getByLabel('Файл B3D').setInputFiles({
-    name: 'corrupted-fixture.b3d',
+    name: `corrupted-fixture.${sourceFormat}`,
     mimeType: 'application/octet-stream',
-    buffer: Buffer.from('BZ85\0\0\0\0\0'),
+    buffer: Buffer.from(sourceFormat === 'skp' ? 'invalid SketchUp fixture' : 'BZ85\0\0\0\0\0'),
   });
-  await page.getByRole('button', { name: 'Загрузить B3D', exact: true }).click();
-  await page.getByRole('alert').filter({ hasText: /B3D|BZ85/u }).waitFor({ timeout: 90_000 });
+  await page.getByRole('button', { name: `Загрузить ${displayFormat}`, exact: true }).click();
+  await page.getByRole('alert').filter({ hasText: /B3D|BZ85|SKP|SketchUp/u }).waitFor({ timeout: 90_000 });
   assert.equal(await model.getAttribute('data-model-revision'), revision, 'Последняя удачная редакция после ошибки');
 
   await page.reload();
@@ -86,7 +88,7 @@ try {
   assert.ok(await model.isVisible(), 'Просмотр доступен на мобильном экране');
   assert.deepEqual(errors, [], 'Исключения JavaScript в браузере');
   console.log(JSON.stringify({
-    scenario: 'owner-b3d-import', base, fixture: basename(file), project, revision, partCount, dimensions: actual,
+    scenario: `owner-${sourceFormat}-import`, base, fixture: basename(file), project, revision, partCount, dimensions: actual,
     sourceSha256: createHash('sha256').update(bytes).digest('hex'),
     status: 'passed',
   }));
