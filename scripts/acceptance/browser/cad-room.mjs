@@ -143,6 +143,31 @@ async function runAiResize(page, context, project) {
   return { revision: after.id, inference, beforeMm: 600, afterMm: 800, thicknessMm: 16 };
 }
 
+async function checkWalls(view, wallsShown) {
+  const show = view.getByRole('button', { name: 'Показать стены', exact: true });
+  const hide = view.getByRole('button', { name: 'Скрыть стены', exact: true });
+  const action = wallsShown ? hide : show;
+  const inverse = wallsShown ? show : hide;
+  await action.waitFor();
+  const canvas = view.locator('[data-model-phase="ready"] canvas').first();
+  const original = await canvas.screenshot();
+  await action.click();
+  await inverse.waitFor();
+  let changed = false;
+  for (let attempt = 0; attempt < 20 && !changed; attempt++) {
+    changed = !original.equals(await canvas.screenshot());
+    if (!changed) await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  assert.ok(changed, 'Переключение стен изменяет 3D-вид помещения');
+  await inverse.click();
+  await action.waitFor();
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (original.equals(await canvas.screenshot())) return;
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  assert.fail('После обратного переключения исходный вид помещения не восстановился.');
+}
+
 async function runAiKitchens(page, context, project) {
   const projectPath = '/api/web/cad/planner/projects/' + project.id;
   const forms = [
@@ -203,6 +228,7 @@ async function runAiKitchens(page, context, project) {
     await dialog.waitFor({ state: 'hidden' });
     await page.getByRole('tab', { name: '3D', exact: true }).click();
     await page.locator(`[data-model-phase="ready"][data-model-revision="${after.id}"]`).waitFor({ timeout: 45_000 });
+    if (form.shape === 'corner') await checkWalls(page, false);
     const scene = await (await context.request.get(base + projectPath + '/revisions/' + after.id + '/scene')).json();
     assert.equal(scene.panels.filter(part => part.role === 'countertop').length, form.tops);
     await page.getByRole('tab', { name: '2D', exact: true }).click();
@@ -255,6 +281,7 @@ async function runPlannerReview(page, context, project, revision) {
     await Promise.all([model.waitFor({ timeout: 45_000 }), secondModel.waitFor({ timeout: 45_000 })]);
     assert.equal(await model.getAttribute('data-model-revision'), revision);
     assert.equal(await secondModel.getAttribute('data-model-revision'), revision);
+    await checkWalls(second, false);
     const baseline = await canvas.screenshot();
     await selectPart();
     await guest.getByRole('menuitem', { name: 'Материал…', exact: true }).click();
@@ -327,7 +354,11 @@ try {
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(base);
-  await page.getByRole('button', { name: 'План помещения', exact: true }).click();
+  await page.getByRole('button', { name: 'Загрузить модель', exact: true }).waitFor();
+  await page.getByRole('link', { name: 'Архив проектов', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Создать проект', exact: true }).click();
+  await page.getByRole('button', { name: 'На главную', exact: true }).click();
+  await page.getByRole('button', { name: 'Создать проект', exact: true }).click();
   await page.getByRole('textbox', { name: 'Название помещения' }).fill('Контрольное помещение');
   await page.getByRole('button', { name: 'Создать помещение', exact: true }).click();
   const plan = page.getByLabel('План помещения 2D');
@@ -357,6 +388,7 @@ try {
   await page.getByRole('tab', { name: '3D', exact: true }).click();
   const model = page.locator('[data-model-phase="ready"]');
   await model.waitFor({ timeout: 45_000 });
+  await checkWalls(page, true);
   assert.ok(Number(await model.getAttribute('data-rendered-parts')) > 5);
   const sceneRoute = `/api/web/cad/planner/projects/${project.id}/revisions/${project.revision.id}/scene`;
   const shape = await (await context.request.get(base + sceneRoute)).json();

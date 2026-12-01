@@ -1,4 +1,4 @@
-import type { Panel, PreviewPart, Scene, Segment, Solid, Vec3 } from './types';
+import type { Panel, Part, PreviewPart, Scene, Segment, Solid, Vec3 } from './types';
 
 export type View = 'iso' | 'front' | 'left' | 'side' | 'top';
 
@@ -13,6 +13,13 @@ export const views: { id: View; label: string }[] = [
 type ScenePart = Panel | Solid | PreviewPart;
 
 export const sceneParts = (scene: Scene): ScenePart[] => [...scene.panels, ...(scene.solids ?? []), ...(scene.previewParts ?? [])];
+
+export function displayRoomWalls(parts: readonly Pick<Part, 'id' | 'moduleId' | 'role'>[], hidden: Set<string>, visible?: boolean) {
+  const roomContextId = 'room-context';
+  const wallIds = new Set(parts.filter(part => part.moduleId === roomContextId && part.role === 'room-wall').map(part => part.id));
+  const wallsVisible = !wallIds.size || (visible ?? parts.every(part => part.moduleId === roomContextId));
+  return { wallIds, wallsVisible, displayHidden: wallsVisible ? hidden : new Set([...hidden, ...wallIds]) };
+}
 
 export function bounds(scene: Scene) {
   const min: Vec3 = scene.bounds?.min ?? [Infinity, Infinity, Infinity];

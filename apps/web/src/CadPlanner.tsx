@@ -570,11 +570,11 @@ function PlannerProjectView({ id, dark, onExpired }: { id: string; dark: boolean
   return <PlannerEditor initial={project.data} dark={dark} onExpired={onExpired} />;
 }
 
-export function CadPlanner({ projectId, account, dark, onArchive, onLibrary, onProject, onExpired }: {
+export function CadPlanner({ projectId, account, dark, onHome, onLibrary, onProject, onExpired }: {
   projectId?: string;
   account: ReactNode;
   dark: boolean;
-  onArchive: () => void;
+  onHome: () => void;
   onLibrary: () => void;
   onProject: (id: string) => void;
   onExpired: SessionExpired;
@@ -582,8 +582,8 @@ export function CadPlanner({ projectId, account, dark, onArchive, onLibrary, onP
   return <div className="app-shell cad-shell">
     <header className="cad-header">
       <Brand />
-      <button className="button secondary" type="button" onClick={projectId ? onLibrary : onArchive}>
-        {projectId ? <FolderOpen size={16} /> : <ArrowLeft size={16} />}{projectId ? 'Помещения' : 'К проектам'}
+      <button className="button secondary" type="button" onClick={projectId ? onLibrary : onHome}>
+        {projectId ? <FolderOpen size={16} /> : <ArrowLeft size={16} />}{projectId ? 'Помещения' : 'На главную'}
       </button>
       {account}
     </header>

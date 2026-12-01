@@ -14,6 +14,12 @@ const stages = ['queue', 'context', 'reference', 'detail', 'planning', 'validati
 const production = 'https://cad.peromebel.by';
 const probeByPage = new WeakMap();
 
+export function archiveUrl(base) {
+  const url = new URL('/', base);
+  url.searchParams.set('archive', '1');
+  return url;
+}
+
 export function releaseProbeHeaders(url, probe) {
   return probe && new URL(url).origin === production ? { 'X-Pero-Release-Probe': probe } : {};
 }
@@ -746,7 +752,7 @@ export async function runBrowserAcceptance(config, invite, report) {
       page.on('pageerror', () => pageErrors++);
       await installProbe(context, page, config.base, config.probe);
       report.login = {};
-      await login(page, config.base, invite, report.login);
+      await login(page, archiveUrl(config.base), invite, report.login);
       const catalogue = await (await get(page, config.base, '/api/web/models')).json();
       const chosen = acceptanceModel(config.mode, catalogue);
       const confidential = [invite, config.probe];

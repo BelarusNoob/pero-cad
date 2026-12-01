@@ -513,8 +513,6 @@ svg { flex-shrink: 0; }
   .viewport-help .touch-help { display: inline; }
 }
 
-.project-import-entry { justify-content: flex-start; margin: 0 0 24px; }
-.new-project.with-import { margin-bottom: 6px; }
 .cad-header, .cad-project-heading {
   flex: 0 0 auto; display: flex; align-items: center; gap: 12px;
   padding: 10px 16px; border-bottom: 1px solid var(--line-strong);
@@ -547,11 +545,6 @@ svg { flex-shrink: 0; }
 .cad-revision { border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); padding: 7px; min-height: 39px; font-size: 13px; }
 .cad-project-list { list-style: none; padding: 0; margin: 0; }
 .cad-sign-in-back { margin-top: 12px; }
-
-@media (max-width: 1000px) {
-  .project-import-entry { display: none; }
-  .new-project.with-import { margin-bottom: 24px; }
-}
 
 @media (max-width: 620px) {
   .cad-library { grid-template-columns: minmax(0, 1fr); padding: 14px 10px; }
@@ -597,7 +590,6 @@ svg { flex-shrink: 0; }
 .review-comment-text { overflow-wrap: anywhere; white-space: pre-wrap; }
 .review-comment-meta { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }
 
-.project-import-entry.with-planner { margin-bottom: 6px; }
 .planner-editor { display: grid; grid-template-columns: minmax(275px, 342px) minmax(0, 1fr); flex: 1; min-height: 0; }
 .planner-fields { padding: 14px; border-right: 1px solid var(--line); background: var(--sidebar); }
 .planner-fields h2 { font-size: 15px; }
@@ -642,10 +634,6 @@ svg { flex-shrink: 0; }
   .planner-fields { border-right: 0; border-top: 1px solid var(--line); overflow: visible; }
   .planner-view { grid-row: 1; min-height: 335px; }
   .planner-plan { height: min(58vw, 410px); min-height: 225px; }
-}
-@media (max-width: 430px) {
-  .mobile-nav:has(.mobile-planner-link) button { gap: 3px; padding-inline: 2px; font-size: 11px; }
-  .mobile-nav:has(.mobile-planner-link) svg { width: 14px; }
 }
 
 .dialog.dialog-wide:has(.planner-catalog) { width: min(1050px, calc(100% - 20px)); }
@@ -737,3 +725,30 @@ svg { flex-shrink: 0; }
 .planner-kitchen-diagram .planner-plan-frame { margin: 0; }
 .planner-kitchen-diagram .planner-plan { min-height: 0; }
 .planner-kitchen-diagram .planner-block, .planner-kitchen-diagram .planner-opening { cursor: default; }
+
+.cad-home { flex: 1; background: var(--bg); padding: clamp(24px, 7vw, 106px) 18px 30px; }
+.cad-home-content { width: min(940px, 100%); margin: 0 auto; display: grid; justify-items: start; gap: 16px; }
+.cad-home-content h1 { font-size: clamp(30px, 4vw, 54px); line-height: 1.1; }
+.cad-home-modes { width: 100%; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.cad-home-mode {
+  position: relative; display: grid; align-content: start; justify-items: start; gap: 10px; min-height: 175px;
+  padding: clamp(15px, 3vw, 26px); text-align: left; color: var(--text); background: var(--surface);
+  border: 1px solid var(--line-strong); border-radius: 12px;
+}
+.cad-home-mode:hover, .cad-home-mode:focus-visible { background: var(--raised); border-color: var(--accent-ink); }
+.cad-home-mode-icon {
+  display: grid; place-items: center; width: 43px; height: 43px; border-radius: 8px; color: var(--accent-ink);
+  background: var(--accent-surface);
+}
+.cad-home-mode strong { font-size: clamp(16px, 2.2vw, 22px); line-height: 1.25; }
+.cad-home-mode-detail { max-width: 32ch; color: var(--muted); line-height: 1.45; font-size: 13px; overflow-wrap: anywhere; }
+.cad-home-mode-arrow { position: absolute; top: clamp(20px, 3vw, 29px); right: clamp(18px, 3vw, 27px); color: var(--accent-ink); }
+.archive-brand { justify-content: space-between; }
+.entry-sign-in-target { margin: -9px 0 14px; font-size: 13px; }
+
+@media (max-width: 620px) {
+  .cad-home-modes { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .cad-home-mode { min-height: 140px; gap: 7px; }
+  .cad-home-mode-icon { width: 35px; height: 35px; }
+  .cad-home-mode-icon svg { width: 19px; }
+}
