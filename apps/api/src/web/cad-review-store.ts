@@ -145,19 +145,23 @@ export class CadReviewStore {
     allowAppearance = false, allowComments = false): Promise<{ review: CadReview; token: string }> {
     return this.transaction(async client => {
       const project = await this.lockProject(client, owner, projectId);
-      if (project.kind !== 'import') throw new WebError(404, 'Проект не найден.');
-      const { rows: revisions } = await client.query<{ number: number }>(
-        'SELECT number FROM cad_revisions WHERE project_id=$1 AND id=$2', [projectId, revisionId],
-      );
+      const { rows: revisions } = await client.query<{ number: number }>(`
+        SELECT number FROM cad_revisions
+        WHERE project_id=$1 AND id=$2 AND kind=$3
+          AND (kind='import' OR (
+            jsonb_typeof(planner_snapshot->'blocks')='array'
+            AND planner_snapshot->'blocks' <> '[]'::jsonb
+          ))
+      `, [projectId, revisionId, project.kind]);
       if (!revisions[0]) throw new WebError(404, 'Редакция не найдена.');
 
       const token = randomBytes(32).toString('base64url');
       const { rows } = await client.query<Omit<ReviewRow, 'number'>>(`
-        INSERT INTO cad_reviews (project_id, revision_id, token_hash, allow_appearance, allow_comments)
-        VALUES ($1,$2,$3,$4,$5)
+        INSERT INTO cad_reviews (project_id, revision_id, project_kind, token_hash, allow_appearance, allow_comments)
+        VALUES ($1,$2,$3,$4,$5,$6)
         ON CONFLICT (project_id) WHERE revoked_at IS NULL DO NOTHING
         RETURNING id, revision_id, published_at, allow_appearance, allow_comments
-      `, [projectId, revisionId, digest(token), allowAppearance, allowComments]);
+      `, [projectId, revisionId, project.kind, digest(token), allowAppearance, allowComments]);
       const created = rows[0];
       if (!created) throw new WebError(409, 'Обзор уже опубликован. Сначала отключите действующую ссылку.');
       return { review: reviewView({ ...created, number: revisions[0].number }), token };
@@ -374,7 +378,7 @@ export class CadReviewStore {
   }
 
   private async lockProject(client: PoolClient, owner: string, projectId: string) {
-    const project = await client.query<{ kind: string }>(
+    const project = await client.query<{ kind: 'import' | 'planner' }>(
       'SELECT kind FROM cad_projects WHERE owner_key=$1 AND id=$2 FOR UPDATE', [owner, projectId],
     );
     if (!project.rows[0]) throw new WebError(404, 'Проект не найден.');
