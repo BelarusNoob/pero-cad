@@ -2,6 +2,7 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { makeGlb } from '../../../../packages/web-model/src/glb.js';
 import { buildRoomScene, plannerRoomSchema, type PlannerSnapshot } from '../../../../packages/web-model/src/planner-room.js';
 import type { CadPlannerStore } from './cad-planner-store.js';
+import { registerCadPlannerCatalog } from './cad-planner-catalog.js';
 import { WebError } from './types.js';
 import { id, requestKey, stringValue } from './web-input.js';
 
@@ -23,6 +24,7 @@ export function registerCadPlannerRoutes(
   store: CadPlannerStore,
   requireOwner: (request: FastifyRequest) => Promise<string>,
 ) {
+  registerCadPlannerCatalog(app, requireOwner);
   app.get(path, async request => ({ projects: await store.list(await requireOwner(request)) }));
 
   app.post<{ Body: { name?: unknown; room?: unknown } }>(path, { bodyLimit: 32_768 }, async (request, reply) => {
