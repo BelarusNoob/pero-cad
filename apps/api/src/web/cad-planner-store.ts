@@ -4,6 +4,9 @@ import type { PlannerSnapshot } from '../../../../packages/web-model/src/planner
 import { WebError } from './types.js';
 import type { Scene } from './types.js';
 
+const maxB3dBytes = 32 * 1024 * 1024;
+const b3dSignature = Buffer.from('BZ85');
+
 export interface PlannerSummary {
   id: string;
   kind: 'planner';
@@ -20,6 +23,13 @@ export interface PlannerRevision {
 
 export interface PlannerProject extends PlannerSummary {
   revision: PlannerRevision;
+}
+
+export interface PlannerExportSource {
+  name: string;
+  number: number;
+  scene: Scene;
+  b3d: Buffer | null;
 }
 
 interface PlannerProjection {
@@ -48,6 +58,7 @@ type RevisionData = {
   scene: Scene;
   glb: Buffer;
   planner_snapshot: PlannerSnapshot;
+  planner_b3d: Buffer | null;
 };
 
 function summary(row: SummaryRow): PlannerSummary {
@@ -73,6 +84,39 @@ export class CadPlannerStore {
     const snapshot = await this.revisionData(owner, projectId, revisionId, 'planner_snapshot');
     if (!snapshot) throw new WebError(404, 'Редакция не найдена.');
     return snapshot;
+  }
+
+  async revisionExportSource(owner: string, projectId: string, revisionId: string): Promise<PlannerExportSource> {
+    const { rows } = await this.pool.query<PlannerExportSource>(`
+      SELECT p.name, r.number, r.scene, r.planner_b3d AS b3d FROM cad_revisions r
+      JOIN cad_projects p ON p.id=r.project_id AND p.kind='planner'
+      WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3 AND r.kind='planner'
+    `, [owner, projectId, revisionId]);
+    if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
+    return rows[0];
+  }
+
+  async saveRevisionB3d(owner: string, projectId: string, revisionId: string, b3d: Buffer): Promise<Buffer> {
+    const cached = await this.revisionData(owner, projectId, revisionId, 'planner_b3d');
+    if (cached === undefined) throw new WebError(404, 'Редакция не найдена.');
+    if (cached !== null) return cached;
+    if (b3d.length <= b3dSignature.length || b3d.length > maxB3dBytes ||
+        !b3d.subarray(0, b3dSignature.length).equals(b3dSignature)) {
+      throw new WebError(422, 'Файл B3D не прошёл проверку.');
+    }
+
+    // Успешная выгрузка становится артефактом редакции только один раз.
+    const { rows } = await this.pool.query<{ b3d: Buffer }>(`
+      UPDATE cad_revisions r SET planner_b3d=$4
+      FROM cad_projects p
+      WHERE p.owner_key=$1 AND p.id=$2 AND p.kind='planner' AND r.project_id=p.id
+        AND r.id=$3 AND r.kind='planner' AND r.planner_b3d IS NULL
+      RETURNING r.planner_b3d AS b3d
+    `, [owner, projectId, revisionId, b3d]);
+    if (rows[0]) return rows[0].b3d;
+    const stored = await this.revisionData(owner, projectId, revisionId, 'planner_b3d');
+    if (!stored) throw new WebError(404, 'Редакция не найдена.');
+    return stored;
   }
 
   async create(owner: string, input: PlannerCreateRequest): Promise<PlannerProject> {

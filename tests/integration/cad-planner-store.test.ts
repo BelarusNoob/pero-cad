@@ -174,6 +174,64 @@ describe.skipIf(!connectionString)('хранилище редакций план
     expect(await planner.revisionSnapshot(alice, project.id, arranged.revision.id)).toEqual(placed.snapshot);
   });
 
+  it('возвращает исходную сцену указанной редакции для выгрузки и изолирует её от чужих проектов', async () => {
+    const first = roomInput(3600);
+    const project = await planner.create(alice, { ...first, name: 'Кухня для экспорта' });
+    const baseRevisionId = project.revision.id;
+    const next = roomInput(3700);
+    const updated = await planner.revise(alice, project.id, { ...next, baseRevisionId });
+    expect(await planner.revisionExportSource(alice, project.id, baseRevisionId)).toEqual({
+      name: project.name, number: 1, scene: first.scene, b3d: null,
+    });
+    expect(await planner.revisionExportSource(alice, project.id, updated.revision.id)).toMatchObject({
+      number: 2, scene: next.scene, b3d: null,
+    });
+    await expect(planner.revisionExportSource(bob, project.id, baseRevisionId)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.revisionExportSource(alice, project.id, importedRevision)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.revisionExportSource(alice, importedProject, importedRevision)).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('сохраняет первый B3D при параллельной выгрузке и не изменяет ранее сохранённую сцену', async () => {
+    const first = roomInput(3600);
+    const project = await planner.create(alice, { ...first, name: 'Файл выбранной редакции' });
+    const baseRevisionId = project.revision.id;
+    const newer = await planner.revise(alice, project.id, { ...roomInput(3800), baseRevisionId });
+    const generated = [Buffer.from('BZ85first'), Buffer.from('BZ85second')];
+    const saved = await Promise.all(generated.map(bytes => planner.saveRevisionB3d(alice, project.id, baseRevisionId, bytes)));
+    expect(saved[0]).toEqual(saved[1]);
+    expect(generated).toContainEqual(saved[0]);
+    expect(await planner.saveRevisionB3d(alice, project.id, baseRevisionId, Buffer.from('BZ85third'))).toEqual(saved[0]);
+    expect(await planner.revisionExportSource(alice, project.id, baseRevisionId)).toEqual({
+      name: project.name, number: 1, scene: first.scene, b3d: saved[0],
+    });
+    expect(await planner.revisionAsset(alice, project.id, baseRevisionId, 'glb')).toEqual(first.glb);
+    expect(await planner.revisionSnapshot(alice, project.id, baseRevisionId)).toEqual(first.snapshot);
+    expect(await planner.project(alice, project.id)).toEqual(newer);
+    expect((await planner.revisionExportSource(alice, project.id, newer.revision.id)).b3d).toBeNull();
+  });
+
+  it('не кэширует повреждённый или чужой файл и защищает тип исходной редакции', async () => {
+    const project = await planner.create(alice, { ...roomInput(3650), name: 'Проверка кэша' });
+    const revisionId = project.revision.id;
+    const wrong = [Buffer.from('glTFx'), Buffer.from('BZ85'), Buffer.from([0xc2, 0xda, 0xb8, 0xb5, 1])];
+    for (const bytes of wrong) {
+      await expect(planner.saveRevisionB3d(alice, project.id, revisionId, bytes)).rejects.toMatchObject({ statusCode: 422 });
+    }
+    const oversized = Buffer.alloc(32 * 1024 * 1024 + 1);
+    oversized.write('BZ85');
+    await expect(planner.saveRevisionB3d(alice, project.id, revisionId, oversized)).rejects.toMatchObject({ statusCode: 422 });
+    const valid = Buffer.from('BZ85valid');
+    await expect(planner.saveRevisionB3d(bob, project.id, revisionId, valid)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.saveRevisionB3d(alice, project.id, importedRevision, valid)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.saveRevisionB3d(alice, importedProject, importedRevision, valid)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(pool.query('UPDATE cad_revisions SET planner_b3d=$2 WHERE id=$1', [importedRevision, valid]))
+      .rejects.toMatchObject({ code: '23514' });
+    await expect(pool.query('UPDATE cad_revisions SET planner_b3d=$2 WHERE id=$1', [revisionId, wrong[0]]))
+      .rejects.toMatchObject({ code: '23514' });
+    expect((await planner.revisionExportSource(alice, project.id, revisionId)).b3d).toBeNull();
+    expect(await planner.saveRevisionB3d(alice, project.id, revisionId, valid)).toEqual(valid);
+  });
+
   it('повторяет тот же запрос и защищает редакцию от параллельной перезаписи', async () => {
     const request = { ...roomInput(3800), name: 'Комната' };
     const both = await Promise.all([planner.create(alice, request), planner.create(alice, request)]);
