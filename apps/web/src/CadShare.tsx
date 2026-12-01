@@ -1,0 +1,127 @@
+import { Link2, LoaderCircle, Unlink } from 'lucide-react';
+import { useEffect, useRef, useState } from 'react';
+import { ApiError, errorText } from './api';
+import { revisionNumber } from './format';
+
+type OwnerReview = { id: string; revisionId: string; number: number; publishedAt: string };
+type OwnerReviewResponse = { review: OwnerReview | null };
+type PublishedReview = { review: OwnerReview; token: string };
+
+async function request(path: string, init?: RequestInit) {
+  const response = await fetch(path, { mode: 'same-origin', cache: 'no-store', ...init });
+  if (!response.ok) {
+    const body = await response.json().catch(() => null);
+    throw new ApiError(response.status, typeof body?.error === 'string' ? body.error : 'Сервис временно недоступен.');
+  }
+  return response;
+}
+
+export function CadShare({ projectId, revisionId, onExpired }: {
+  projectId: string;
+  revisionId: string;
+  onExpired: (error: ApiError) => void;
+}) {
+  const endpoint = `/api/web/cad/projects/${encodeURIComponent(projectId)}/review`;
+  const [active, setActive] = useState<OwnerReview | null>();
+  const [issued, setIssued] = useState<{ reviewId: string; url: string }>();
+  const [copyStatus, setCopyStatus] = useState('');
+  const [error, setError] = useState('');
+  const [refresh, setRefresh] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const mutation = useRef<AbortController | null>(null);
+  const linkField = useRef<HTMLInputElement>(null);
+  const link = issued && issued.reviewId === active?.id ? issued.url : '';
+
+  useEffect(() => {
+    const abort = new AbortController();
+    request(endpoint, { signal: abort.signal }).then(response => response.json() as Promise<OwnerReviewResponse>)
+      .then(({ review }) => {
+        if (abort.signal.aborted) return;
+        setActive(review);
+      })
+      .catch(failure => {
+        if (abort.signal.aborted) return;
+        if (failure instanceof ApiError && failure.status === 401) onExpired(failure);
+        else setError(errorText(failure));
+      });
+    return () => abort.abort();
+  }, [endpoint, onExpired, refresh]);
+
+  useEffect(() => () => mutation.current?.abort(), []);
+
+  async function changeReview() {
+    if (mutation.current || active === undefined) return;
+    const controller = new AbortController();
+    mutation.current = controller;
+    setBusy(true);
+    setError('');
+    setCopyStatus('');
+    try {
+      if (active) {
+        try {
+          await request(`${endpoint}/${encodeURIComponent(active.id)}`, { method: 'DELETE', signal: controller.signal });
+        } catch (failure) {
+          if (!(failure instanceof ApiError && failure.status === 404)) throw failure;
+        }
+        if (controller.signal.aborted) return;
+        setActive(null);
+        setIssued(undefined);
+        return;
+      }
+
+      const response = await request(endpoint, {
+        method: 'POST', signal: controller.signal, body: JSON.stringify({ revisionId }),
+        headers: { 'Content-Type': 'application/json' },
+      });
+      const published: PublishedReview = await response.json();
+      if (controller.signal.aborted) return;
+      const address = new URL('/', window.location.origin);
+      address.hash = new URLSearchParams({ review: published.token }).toString();
+      setActive(published.review);
+      setIssued({ reviewId: published.review.id, url: address.href });
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      if (failure instanceof ApiError && failure.status === 401) onExpired(failure);
+      else {
+        setActive(undefined);
+        setError(errorText(failure));
+        setRefresh(value => value + 1);
+      }
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+      mutation.current = null;
+    }
+  }
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(link);
+      setCopyStatus('Ссылка скопирована.');
+    } catch {
+      linkField.current?.focus();
+      linkField.current?.select();
+      setCopyStatus('Скопируйте выделенную ссылку.');
+    }
+  }
+
+  return <section className="cad-share" aria-label="Обзор по ссылке">
+    <div className="cad-actions">
+      {active === undefined && (error ?
+        <button className="button secondary" type="button" onClick={() => { setError(''); setRefresh(value => value + 1); }}>Повторить проверку обзора</button> :
+        <span className="muted" role="status">Проверяем обзор…</span>)}
+      {active !== undefined && <>
+        <button className="button secondary" type="button" disabled={busy} onClick={() => void changeReview()}>
+          {busy ? <LoaderCircle size={16} className="spin" /> : active ? <Unlink size={16} /> : <Link2 size={16} />}
+          {active ? 'Отключить обзор' : 'Опубликовать обзор'}
+        </button>
+        {active && <p className="muted">Обзор открыт · Редакция {revisionNumber(active.number)}</p>}
+      </>}
+    </div>
+    {active && (link ? <div className="cad-share-link">
+      <input ref={linkField} type="url" aria-label="Ссылка на обзор" value={link} readOnly onFocus={event => event.currentTarget.select()} />
+      <button className="button secondary" type="button" disabled={busy} onClick={() => void copy()}>Скопировать ссылку</button>
+    </div> : <p className="muted">Чтобы получить новую ссылку, отключите этот обзор и опубликуйте редакцию снова.</p>)}
+    {copyStatus && <p role="status">{copyStatus}</p>}
+    {error && <p className="form-error" role="alert">{error}</p>}
+  </section>;
+}

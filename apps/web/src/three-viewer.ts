@@ -66,7 +66,7 @@ export interface ViewerState { phase: ViewerPhase; parts: number }
 export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, scene: Scene, url: string | undefined,
   motions: Motion[], initial: DisplayOptions, onSelect: (pick?: ViewerPick) => void,
   onDimensions: (dimensions: ViewerDimensions) => void, onState: (state: ViewerState) => void,
-  onContext?: (pick?: ViewerContext) => void) {
+  onContext?: (pick?: ViewerContext) => void, preloadedGlb?: ArrayBuffer) {
   const renderer = new T.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearColor(0x000000, 0);
@@ -512,7 +512,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (!url || loadingFullModel || abort.signal.aborted) return;
     loadingFullModel = true;
     report(model ? 'preview' : 'loading');
-    void loadLocalGlb(url, abort.signal)
+    void loadLocalGlb(url, abort.signal, preloadedGlb)
       .then(gltf => {
         if (abort.signal.aborted) disposeScene(gltf.scene, sharedMaterials);
         else report(install(gltf.scene) ? 'ready' : model ? 'limited' : 'failed');
