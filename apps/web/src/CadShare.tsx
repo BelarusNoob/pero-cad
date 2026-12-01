@@ -16,6 +16,12 @@ async function request(path: string, init?: RequestInit) {
   return response;
 }
 
+async function readReview(endpoint: string, signal: AbortSignal) {
+  const response = await request(endpoint, { signal });
+  const result: OwnerReviewResponse = await response.json();
+  return result.review;
+}
+
 export function CadShare({ projectId, revisionId, onExpired }: {
   projectId: string;
   revisionId: string;
@@ -24,7 +30,7 @@ export function CadShare({ projectId, revisionId, onExpired }: {
   const endpoint = `/api/web/cad/projects/${encodeURIComponent(projectId)}/review`;
   const [active, setActive] = useState<OwnerReview | null>();
   const [issued, setIssued] = useState<{ reviewId: string; url: string }>();
-  const [copyStatus, setCopyStatus] = useState('');
+  const [actionStatus, setActionStatus] = useState('');
   const [error, setError] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [busy, setBusy] = useState(false);
@@ -34,8 +40,8 @@ export function CadShare({ projectId, revisionId, onExpired }: {
 
   useEffect(() => {
     const abort = new AbortController();
-    request(endpoint, { signal: abort.signal }).then(response => response.json() as Promise<OwnerReviewResponse>)
-      .then(({ review }) => {
+    readReview(endpoint, abort.signal)
+      .then(review => {
         if (abort.signal.aborted) return;
         setActive(review);
       })
@@ -55,7 +61,7 @@ export function CadShare({ projectId, revisionId, onExpired }: {
     mutation.current = controller;
     setBusy(true);
     setError('');
-    setCopyStatus('');
+    setActionStatus('');
     try {
       if (active) {
         try {
@@ -64,8 +70,12 @@ export function CadShare({ projectId, revisionId, onExpired }: {
           if (!(failure instanceof ApiError && failure.status === 404)) throw failure;
         }
         if (controller.signal.aborted) return;
-        setActive(null);
+        setActive(undefined);
         setIssued(undefined);
+        const review = await readReview(endpoint, controller.signal);
+        if (controller.signal.aborted) return;
+        setActive(review);
+        if (review && review.id !== active.id) setActionStatus('Появилась другая публикация. Проверьте её редакцию.');
         return;
       }
 
@@ -96,11 +106,11 @@ export function CadShare({ projectId, revisionId, onExpired }: {
   async function copy() {
     try {
       await navigator.clipboard.writeText(link);
-      setCopyStatus('Ссылка скопирована.');
+      setActionStatus('Ссылка скопирована.');
     } catch {
       linkField.current?.focus();
       linkField.current?.select();
-      setCopyStatus('Скопируйте выделенную ссылку.');
+      setActionStatus('Скопируйте выделенную ссылку.');
     }
   }
 
@@ -121,7 +131,7 @@ export function CadShare({ projectId, revisionId, onExpired }: {
       <input ref={linkField} type="url" aria-label="Ссылка на обзор" value={link} readOnly onFocus={event => event.currentTarget.select()} />
       <button className="button secondary" type="button" disabled={busy} onClick={() => void copy()}>Скопировать ссылку</button>
     </div> : <p className="muted">Чтобы получить новую ссылку, отключите этот обзор и опубликуйте редакцию снова.</p>)}
-    {copyStatus && <p role="status">{copyStatus}</p>}
+    {actionStatus && <p role="status">{actionStatus}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </section>;
 }
