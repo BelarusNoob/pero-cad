@@ -4,8 +4,8 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { millimetres } from './format';
 import { bounds, cameraDirection, floorY, groupHierarchy, partGroup, sceneParts, viewerDepthSign } from './geometry';
 import type { View } from './geometry';
-import { createReviewMaterials, editableReviewPanels } from './review-materials';
-import type { ReviewMesh } from './review-materials';
+import { createReviewMaterials, editableReviewPanels, panelTextureSpace } from './review-materials';
+import type { ReviewMesh, ReviewSurfaceTexture } from './review-materials';
 import { createScenePreview } from './scene-preview';
 import type { Motion, Scene, Vec2, Vec3 } from './types';
 import { MotionPlayer } from './viewer-motion';
@@ -143,7 +143,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, selection, white, invisible]);
   const abort = new AbortController();
   const ray = new T.Raycaster();
-  const reviewMaterials = createReviewMaterials(editableReviewPanels(scene), loadReviewTexture, refreshMaterialDisplay);
+  const editablePanels = editableReviewPanels(scene);
+  const texturePanels = new Map(scene.panels.filter(part => editablePanels.has(part.id)).map(part => [part.id, part]));
+  const reviewMaterials = createReviewMaterials(editablePanels, loadReviewTexture, refreshMaterialDisplay);
   let reviewMode = false;
   // Предпросмотр декоров: partId → клон материала с подменённой картой.
   const previews = new Map<string, { material: T.MeshStandardMaterial; texture: T.Texture; sharedTexture?: boolean }>();
@@ -334,7 +336,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     render();
   }
 
-  function setReviewAppearance(textures?: ReadonlyMap<string, string>) {
+  function setReviewAppearance(textures?: ReadonlyMap<string, ReviewSurfaceTexture>) {
     const changedMode = reviewMode !== (textures !== undefined);
     reviewMode = textures !== undefined;
     reviewMaterials.setTextures(textures);
@@ -432,13 +434,18 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function install(next: T.Object3D, primary?: (mesh: T.Mesh) => boolean) {
     const nextRecords: PartMesh[] = [];
+    next.updateMatrixWorld(true);
     next.traverse(object => {
       if (!(object as T.Mesh).isMesh) return;
       const mesh = object as T.Mesh;
       let node: T.Object3D | null = object;
       while (node && !parts.has(node.userData.partId)) node = node.parent;
       if (!node) return;
-      nextRecords.push({ id: node.userData.partId, mesh, anchor: node, original: mesh.material, primary: primary?.(mesh) ?? true });
+      const id = node.userData.partId as string;
+      const isPrimary = primary?.(mesh) ?? true;
+      const panel = isPrimary ? texturePanels.get(id) : undefined;
+      nextRecords.push({ id, mesh, anchor: node, original: mesh.material, primary: isPrimary,
+        textureSpace: panel && panelTextureSpace(panel, mesh) });
     });
     const nextParts = new Set(nextRecords.map(part => part.id));
     if (!nextRecords.length || nextParts.size !== parts.size) {
