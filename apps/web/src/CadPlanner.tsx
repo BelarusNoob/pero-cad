@@ -1,9 +1,11 @@
-import { ArrowLeft, Box, DoorClosed, FolderOpen, LoaderCircle, SquareDashed, Trash2 } from 'lucide-react';
+import { ArrowLeft, Box, DoorClosed, FolderOpen, Layers3, LoaderCircle, SquareDashed, Trash2 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { actionKey, ApiError, errorText, unconfirmedResponse } from './api';
 import { dateLabel, millimetres, revisionNumber } from './format';
 import { plannerApi } from './planner-api';
+import { PlannerCatalog } from './PlannerCatalog';
+import type { PlannerCatalogChoice } from './PlannerCatalog';
 import type { PlannerProject } from './planner-api';
 import { defaultRoom, dimensionFields, newOpening, offsetOrigins, openingFields, openingLabels, readRoom, toRoomDraft, wallNames } from './planner-room-form';
 import type { OpeningDraft, OpeningKind, RoomDraft, Wall } from './planner-room-form';
@@ -201,6 +203,8 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const [project, setProject] = useState(initial);
   const [draft, setDraft] = useState(() => toRoomDraft(initial.revision.snapshot.room));
   const [view, setView] = useState<View>('plan');
+  const [catalogOpen, setCatalogOpen] = useState(false);
+  const [catalogChoice, setCatalogChoice] = useState<PlannerCatalogChoice>();
   const [selected, setSelected] = useState<string>();
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
@@ -288,6 +292,9 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
           <button className="button secondary" type="button" role="tab" id="planner-tab-model" tabIndex={view === 'model' ? 0 : -1}
             aria-selected={view === 'model'} aria-controls="planner-view" onClick={() => setView('model')}>3D</button>
         </div>
+        <button className="button secondary" type="button" onClick={() => setCatalogOpen(true)}>
+          <Layers3 size={16} />Каталог блоков
+        </button>
         <button className="button primary" type="submit" form="planner-room-fields" disabled={!changed || !parsed.success || mutation.busy || conflict}>
           {mutation.busy && <LoaderCircle size={16} className="spin" />}Сохранить помещение
         </button>
@@ -323,6 +330,8 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
         </>}
       </section>
     </div>
+    {catalogOpen && <PlannerCatalog initial={catalogChoice} dark={dark} onChoice={setCatalogChoice}
+      onClose={() => setCatalogOpen(false)} onExpired={onExpired} />}
   </main>;
 }
 
