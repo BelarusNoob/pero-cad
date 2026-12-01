@@ -1,0 +1,72 @@
+import { Decimal } from 'decimal.js';
+import { z } from 'zod';
+
+const length = z.number().finite().min(100).max(100_000);
+export const walls = ['back', 'left', 'right', 'front'] as const;
+export type Wall = (typeof walls)[number];
+const opening = z.object({
+  id: z.string().trim().min(1).max(128),
+  kind: z.enum(['door', 'window']),
+  wall: z.enum(walls),
+  offsetMm: z.number().finite().min(0).max(100_000),
+  widthMm: z.number().finite().min(1).max(100_000),
+  bottomMm: z.number().finite().min(0).max(100_000),
+  heightMm: z.number().finite().min(1).max(100_000),
+}).strict();
+
+const roomShape = z.object({
+  widthMm: length,
+  depthMm: length,
+  heightMm: length,
+  wallThicknessMm: z.number().finite().min(1).max(1_000),
+  openings: z.array(opening).max(64),
+}).strict();
+
+export type PlannerRoom = z.infer<typeof roomShape>;
+export type PlannerSnapshot = { schemaVersion: 1; room: PlannerRoom };
+type Opening = PlannerRoom['openings'][number];
+
+type Aperture = { start: number; end: number; bottom: number; top: number };
+export const sum = (a: number, b: number) => new Decimal(a).plus(b).toNumber();
+const difference = (a: number, b: number) => new Decimal(a).minus(b).toNumber();
+export const acrossX = (wall: Wall) => wall === 'back' || wall === 'front';
+const wallLength = (room: PlannerRoom, wall: Wall) => acrossX(wall) ? room.widthMm : room.depthMm;
+
+export function aperture(room: PlannerRoom, item: Opening): Aperture {
+  const end = sum(item.offsetMm, item.widthMm);
+  const length = wallLength(room, item.wall);
+  // Отсчёт идёт по периметру: задняя слева, левая спереди, правая сзади, передняя справа.
+  const reversed = item.wall === 'front' || item.wall === 'right';
+  return {
+    start: reversed ? difference(length, end) : item.offsetMm,
+    end: reversed ? difference(length, item.offsetMm) : end,
+    bottom: item.bottomMm, top: sum(item.bottomMm, item.heightMm),
+  };
+}
+
+export const plannerRoomSchema = roomShape.superRefine((room, ctx) => {
+  const ids = new Set<string>();
+  const previous = new Map<Wall, Aperture[]>();
+  room.openings.forEach((item, index) => {
+    function error(field: keyof Opening, message: string) {
+      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['openings', index, field], message });
+    }
+    if (ids.has(item.id)) error('id', 'Проёмы должны иметь разные идентификаторы.');
+    ids.add(item.id);
+    if (sum(item.offsetMm, item.widthMm) > wallLength(room, item.wall))
+      error('widthMm', 'Проём выходит за длину стены.');
+    if (sum(item.bottomMm, item.heightMm) > room.heightMm)
+      error('heightMm', 'Проём выходит за высоту стены.');
+    if (item.kind === 'door' && item.bottomMm !== 0)
+      error('bottomMm', 'Дверной проём должен начинаться от пола.');
+    if (item.kind === 'window' && item.bottomMm <= 0)
+      error('bottomMm', 'Окно должно располагаться выше пола.');
+    const region = aperture(room, item);
+    const neighbours = previous.get(item.wall) ?? [];
+    if (neighbours.some(other => Math.min(region.end, other.end) > Math.max(region.start, other.start) &&
+      Math.min(region.top, other.top) > Math.max(region.bottom, other.bottom)))
+      error('offsetMm', 'Проёмы на этой стене пересекаются.');
+    neighbours.push(region);
+    previous.set(item.wall, neighbours);
+  });
+});
