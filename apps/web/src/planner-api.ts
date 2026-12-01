@@ -1,4 +1,5 @@
 import { json, request } from './api';
+import type { PlannerDimensions } from '../../../packages/web-model/src/planner-catalog-types';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
 import type { PlannerRoom, PlannerSnapshot } from '../../../packages/web-model/src/planner-room-schema';
 import type { Scene } from './types';
@@ -15,6 +16,16 @@ export type PlannerReviewSelection = {
   overrides: { partId: string; decorId: string; decorName?: string; decorCode?: string }[];
 };
 type ReviewAppearanceChange = { baseRevisionId: string; reviewId: string; appearanceVersion: number };
+export type PlannerResizeCandidate = {
+  kind: 'resize';
+  baseRevisionId: string;
+  blockId: string;
+  before: PlannerDimensions;
+  after: PlannerDimensions;
+  blocks: PlannerBlockInstance[];
+};
+type PlannerResizeProposal = PlannerResizeCandidate | { kind: 'clarify'; baseRevisionId: string; message: string };
+type ResizeInstruction = { baseRevisionId: string; blockId: string; instruction: string };
 
 const projects = '/cad/planner/projects';
 const projectPath = (id: string) => `${projects}/${encodeURIComponent(id)}`;
@@ -33,6 +44,10 @@ export const plannerApi = {
   },
   async save(id: string, payload: { baseRevisionId: string; room: PlannerRoom; blocks?: PlannerBlockInstance[] }, key: string, signal: AbortSignal) {
     return (await request<{ project: PlannerProject }>(`${projectPath(id)}/revisions`, { ...json(payload, key), signal })).project;
+  },
+  resizeProposal(id: string, payload: ResizeInstruction, signal: AbortSignal) {
+    return request<{ proposal: PlannerResizeProposal; inference?: { modelId: string; operation: string; durationMs?: number } }>(
+      `${projectPath(id)}/resize-proposal`, { ...json(payload), signal });
   },
   async reviewedRevisions(id: string, signal: AbortSignal) {
     return (await request<{ revisions: PlannerRevisionInfo[] }>(`${projectPath(id)}/reviewed-revisions`, { signal })).revisions;

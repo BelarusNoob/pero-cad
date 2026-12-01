@@ -10,13 +10,14 @@ import { PlannerDownload } from './PlannerDownload';
 import { CadShare } from './CadShare';
 import { Dialog } from './Dialog';
 import { PlannerReviewAppearance } from './PlannerReviewAppearance';
+import { PlannerResizeAssistant, validResizeCandidate } from './PlannerResizeAssistant';
 import { useCommentFocus } from './review-comments';
 import { OwnerReviewComments } from './ReviewComments';
 import { blockFitsRoom, blockTemplate, maxPlannerBlocks, newBlock, readBlockDraft, toBlockDraft } from './planner-blocks';
 import type { BlockDraft } from './planner-blocks';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
 import type { PlannerCatalogChoice } from './PlannerCatalog';
-import type { PlannerProject, PlannerReviewSelection, PlannerRevisionInfo } from './planner-api';
+import type { PlannerProject, PlannerResizeCandidate, PlannerReviewSelection, PlannerRevisionInfo } from './planner-api';
 import { defaultRoom, dimensionFields, newOpening, offsetOrigins, openingFields, openingLabels, readRoom, toRoomDraft, wallNames } from './planner-room-form';
 import type { OpeningDraft, OpeningKind, RoomDraft, Wall } from './planner-room-form';
 import { Brand } from './ProjectList';
@@ -265,6 +266,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const [draft, setDraft] = useState(() => toRoomDraft(initial.revision.snapshot.room));
   const [blockDrafts, setBlockDrafts] = useState(() => (initial.revision.snapshot.blocks ?? []).map(toBlockDraft));
   const [selectedBlock, setSelectedBlock] = useState<string>();
+  const [resizeTarget, setResizeTarget] = useState<{ revisionId: string; blockId: string }>();
   const [view, setView] = useState<View>('plan');
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -288,6 +290,18 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const parsedCurrent = useMemo(() => readRoom(toRoomDraft(project.revision.snapshot.room)), [project.revision]);
   const changed = !parsed.success || !parsedCurrent.success || JSON.stringify(parsed.data) !== JSON.stringify(parsedCurrent.data) ||
     JSON.stringify(blocks) !== JSON.stringify(originalBlocks);
+  const savedChoice = project.revision.snapshot.blocks?.find(block => block.id === selectedBlock);
+  const activeResize = !!resizeTarget && !changed && !conflict && !!savedChoice &&
+    resizeTarget.revisionId === project.revision.id && resizeTarget.blockId === savedChoice.id;
+
+  useEffect(() => {
+    if (resizeTarget && !activeResize) setResizeTarget(undefined);
+  }, [activeResize, resizeTarget]);
+
+  function openResize() {
+    if (!savedChoice || changed || mutation.busy || conflict) return;
+    setResizeTarget({ revisionId: project.revision.id, blockId: savedChoice.id });
+  }
 
   function change(next: RoomDraft) {
     setDraft(next);
@@ -357,6 +371,14 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     if (selected) document.getElementById(`opening-${selected}`)?.scrollIntoView({ block: 'nearest' });
   }, [selected]);
 
+  function acceptPlan(result: PlannerProject) {
+    setProject(result);
+    setAppearanceRevision(undefined);
+    setDraft(toRoomDraft(result.revision.snapshot.room));
+    setBlockDrafts((result.revision.snapshot.blocks ?? []).map(toBlockDraft));
+    setSaved(true);
+  }
+
   async function save(event: FormEvent) {
     event.preventDefault();
     if (conflict || !changed || !parsed.success || !blocksValid) return;
@@ -367,14 +389,25 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
       const payload = { baseRevisionId: project.revision.id, room: parsed.data, blocks: validBlocks };
       const result = await mutation.save(payload, (key, signal) => plannerApi.save(project.id, payload, key, signal));
       if (!result) return;
-      setProject(result);
-      setAppearanceRevision(undefined);
-      setDraft(toRoomDraft(result.revision.snapshot.room));
-      setBlockDrafts((result.revision.snapshot.blocks ?? []).map(toBlockDraft));
-      setSaved(true);
+      acceptPlan(result);
     } catch (failure) {
       if (failure instanceof ApiError && failure.status === 409) setConflict(true);
       else setError(errorText(failure));
+    }
+  }
+
+  async function applyResize(proposal: PlannerResizeCandidate) {
+    if (!activeResize || !savedChoice || mutation.busy) return;
+    if (!validResizeCandidate(proposal, project, savedChoice)) {
+      throw new ApiError(409, 'Предложение устарело.');
+    }
+    const payload = {
+      baseRevisionId: project.revision.id, room: project.revision.snapshot.room, blocks: proposal.blocks,
+    };
+    const result = await mutation.save(payload, (key, signal) => plannerApi.save(project.id, payload, key, signal));
+    if (result) {
+      acceptPlan(result);
+      setResizeTarget(undefined);
     }
   }
 
@@ -476,7 +509,9 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
         {blockDrafts.map((block, index) => <PlannerBlockFields key={block.id} block={block} number={index + 1}
           template={blockTemplate(block, catalogue.data)} error={blockErrors[index]} disabled={mutation.busy}
           selected={selectedBlock === block.id} onSelect={() => markBlock(block.id)}
-          onChange={next => changeBlock(block.id, next)} onRemove={() => changeBlock(block.id)} />)}
+          onChange={next => changeBlock(block.id, next)} onRemove={() => changeBlock(block.id)}
+          onResize={savedChoice?.id === block.id ? openResize : undefined}
+          canResize={!changed && !mutation.busy && !conflict} needsSave={changed} />)}
       </form>
       <section id="planner-view" className="workspace-panel planner-view cad-review-view" role="tabpanel" aria-labelledby={`planner-tab-${view}`}>
         {view === 'plan' ? parsed.success ? <RoomPlan room={parsed.data} selected={selected} onSelect={chooseOpening}
@@ -490,6 +525,11 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     {catalogOpen && <PlannerCatalog templates={catalogue.data} error={catalogue.error} initial={catalogChoice} dark={dark}
       canAdd={!mutation.busy && blockDrafts.length < maxPlannerBlocks} onChoice={setCatalogChoice} onAdd={appendBlock}
       onClose={() => setCatalogOpen(false)} onRetry={() => catalogue.refresh()} onExpired={onExpired} />}
+    {activeResize && savedChoice && <PlannerResizeAssistant project={project} block={savedChoice}
+      label={[`Блок ${blockDrafts.findIndex(block => block.id === savedChoice.id) + 1}`, blockTemplate(savedChoice, catalogue.data)?.name]
+        .filter(Boolean).join(' · ')}
+      applying={mutation.busy} onApply={applyResize} onClose={() => setResizeTarget(undefined)}
+      onStale={() => { setResizeTarget(undefined); setConflict(true); }} onExpired={onExpired} />}
     {historyOpen && <PlannerReviewHistory projectId={project.id} revisions={reviewed.data} error={reviewed.error} dark={dark}
       onRetry={() => reviewed.refresh()} onClose={() => setHistoryOpen(false)} onExpired={onExpired} />}
   </main>;
