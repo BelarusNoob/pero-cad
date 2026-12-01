@@ -1,8 +1,10 @@
-import { describe, expect, it } from 'vitest';
+import { createHash } from 'node:crypto';
+import sharp from 'sharp';
+import { describe, expect, it, vi } from 'vitest';
 import { decorTextureParams, defaultDecorCatalog } from '../src/decor-catalog.js';
 import { makeGlb } from '../src/glb.js';
 import { readNativeArtifact, nativeValue } from '../src/native-artifact.js';
-import { applyPlannerDecor, createPlannerAppearanceRevision } from '../src/planner-appearance.js';
+import { applyPlannerDecor, createPlannerAppearanceRevision, reapplyArchivedPlannerAppearance } from '../src/planner-appearance.js';
 import { plannerFurnitureScene } from '../src/planner-export.js';
 import { buildPlannerScene } from '../src/planner-layout.js';
 import type { PlannerSnapshot } from '../src/planner-room-schema.js';
@@ -45,6 +47,8 @@ function imageBytes(glb: Buffer, name: string) {
   const view = document.bufferViews[image.bufferView], offset = end + 8 + view.byteOffset;
   return glb.subarray(offset, offset + view.byteLength);
 }
+
+const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 describe('Перенос декоров в рабочую редакцию конструктора', () => {
   it('меняет только наружный декор конкретной панели и сохраняет физическую основу', () => {
@@ -114,6 +118,66 @@ describe('Перенос декоров в рабочую редакцию ко�
       expect(() => applyPlannerDecor(scene, choices)).toThrow(expect.objectContaining({ code: 'MODEL_INVALID' }));
     }
     expect(applyPlannerDecor(base, [])).toBe(base);
+  });
+
+  it('восстанавливает точный архивный декор поверх новых габаритов и материала корпуса при смене каталога', async () => {
+    const first = applyPlannerDecor(fixture(), [choice]);
+    const previous = paint(first, target);
+    const archived = { ...first, materials: first.materials.map(item =>
+      item.id === previous.id ? { ...item, roughness: 0.41 } : item) };
+    const png = await sharp({ create: { width: 8, height: 5, channels: 3, background: '#c19072' } }).png().toBuffer();
+    const oak = getTextureAsset('oak-veneer')!;
+    const embedded = new Map([
+      ['oak-veneer', { bytes: oak.bytes, mimeType: oak.mimeType }],
+      [decor, { bytes: png, mimeType: 'image/png' as const }],
+    ]);
+    const archivedGlb = makeGlb(archived, embedded);
+    const currentSnapshot: PlannerSnapshot = { ...snapshot, appearance: [choice], blocks: snapshot.blocks!.map((block, i) =>
+      i === 0 ? { ...block, offsetMm: 150, dimensions: { ...block.dimensions, widthMm: 700 } } :
+        { ...block, offsetMm: 1050 }) };
+    const rebuilt = buildPlannerScene('Кухня после изменения размеров', currentSnapshot);
+    const stock = { ...paint(rebuilt, target), id: 'candidate-stock', sourceMaterialId: 'approved-stock-code' };
+    const candidate: Scene = { ...rebuilt, materials: [...rebuilt.materials, stock],
+      panels: rebuilt.panels.map(item => item.id === target ? { ...item, materialId: stock.id } : item),
+    };
+    const catalogue = defaultDecorCatalog(), find = catalogue.find;
+    const updated = vi.spyOn(catalogue, 'find').mockImplementation(id => {
+      const current = find(id);
+      return id !== decor || !current ? current :
+        { ...current, look: { ...current.look, stepX: 211, stepY: 355, angleDeg: 8, color: '#235682' } };
+    });
+    try {
+      expect(decorTextureParams(catalogue.find(decor)!)).toMatchObject({ scaleMm: 211, color: '#235682' });
+      const restored = reapplyArchivedPlannerAppearance(candidate, archived, [choice], embedded);
+      expect(restored.appearance).toEqual([choice]);
+      const finish = paint(restored.scene, target);
+      expect(finish).toMatchObject({ baseMaterialId: stock.id, sourceMaterialId: stock.sourceMaterialId, thickness: 16,
+        color: previous.color, texture: previous.texture, roughness: 0.41 });
+      expect(panel(restored.scene, target)).toEqual({ ...panel(candidate, target), materialId: finish.id });
+      expect(panel(restored.scene, target).min).not.toEqual(panel(archived, target).min);
+      expect(digest(imageBytes(restored.glb, decor)!)).toBe(digest(imageBytes(archivedGlb, decor)!));
+      expect(imageBytes(restored.glb, decor)).toEqual(png);
+      verifyGlbParts(restored.glb, restored.scene);
+
+      const accepted = createPlannerAppearanceRevision(currentSnapshot, restored.scene,
+        [{ partId: peer, decorId: alternative }], embedded);
+      expect(paint(accepted.scene, target)).toEqual(finish);
+      expect(paint(accepted.scene, peer).texture?.image).toBe(alternative);
+      expect(digest(imageBytes(accepted.glb, decor)!)).toBe(digest(png));
+      verifyGlbParts(accepted.glb, accepted.scene);
+    } finally {
+      updated.mockRestore();
+    }
+  });
+
+  it('удаляет выбор для исчезнувшей детали и отклоняет потерю текстуры у сохранённого декора', () => {
+    const archived = applyPlannerDecor(fixture(), [choice]);
+    const removed = buildPlannerScene('Кухня', { ...snapshot, blocks: [snapshot.blocks![1]] });
+    const result = reapplyArchivedPlannerAppearance(removed, archived, [choice]);
+    expect(result.appearance).toEqual([]);
+    expect(result.scene).toEqual(removed);
+    expect(() => reapplyArchivedPlannerAppearance(fixture(), archived, [choice], new Map()))
+      .toThrow(expect.objectContaining({ code: 'MODEL_INVALID', message: expect.stringMatching(/сохранённ.*текстур/i) }));
   });
 
   it.skipIf(!hasB3dExporter)('сохраняет редактируемую панель БАЗИС 16 мм после переноса декора', () => {
