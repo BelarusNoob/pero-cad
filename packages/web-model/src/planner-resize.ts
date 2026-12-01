@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { callModel } from './go.js';
 import type { ProviderMessage } from './go.js';
+import { inferenceCancelled } from './inference-watchdog.js';
 import { plannerTemplates } from './planner-catalog.js';
 import type { PlannerDimensions } from './planner-catalog-types.js';
 import { buildPlannerScene, plannerBlocksSchema } from './planner-layout.js';
@@ -16,6 +17,7 @@ export type PlannerResizeInput = {
   snapshot: PlannerSnapshot;
   blockId: string;
   instruction: string;
+  signal?: AbortSignal;
 };
 
 export type PlannerResizeAnswer =
@@ -70,7 +72,8 @@ function invalidAnswer() {
 
 export async function proposePlannerResize(input: PlannerResizeInput,
   invoke: typeof callModel = callModel): Promise<PlannerResizeAnswer> {
-  const { snapshot, blockId } = input;
+  const { snapshot, blockId, signal } = input;
+  if (signal?.aborted) throw inferenceCancelled();
   const instruction = typeof input.instruction === 'string' ? input.instruction.trim() : '';
   if (!instruction) throw modelError('MODEL_INVALID', 'Опишите, как изменить размеры выбранного блока.');
   const blocks = snapshot.blocks ?? [];
@@ -87,7 +90,7 @@ export async function proposePlannerResize(input: PlannerResizeInput,
   try {
     response = await invoke({
       session: randomUUID(), deadline: Date.now() + deadlineMs, stage: 'planning',
-      tools: [], jsonObject: true, retryConnection: false,
+      tools: [], jsonObject: true, retryConnection: false, ...(signal && { signal }),
       outputValidator: { operation, validate: message => Boolean(readAnswer(message)) },
       messages: [
         { role: 'system', content: resizeInstructions + '\nРазмеры и ограничения в миллиметрах:\n' + constraints },
@@ -98,6 +101,7 @@ export async function proposePlannerResize(input: PlannerResizeInput,
     if (error instanceof Error && 'code' in error && error.code === 'MODEL_INVALID') throw invalidAnswer();
     throw error;
   }
+  if (signal?.aborted) throw inferenceCancelled();
   const proposed = readAnswer(response);
   if (!proposed) throw invalidAnswer();
   if (proposed.kind === 'clarify') return proposed;

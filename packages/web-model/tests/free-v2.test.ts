@@ -146,6 +146,20 @@ describe('OpenCode native 2.4.1 CAD transport', () => {
     else expect(noteFreeLimit).not.toHaveBeenCalled();
   });
 
+  it('прерывает ожидание ответа по сигналу клиента и фиксирует отмену в receipt', async () => {
+    const { fixture, finish } = native(assistant(), true);
+    const client = new AbortController();
+    const { result, calls } = captured(request({ signal: client.signal }));
+    const outcome = result.catch((error: unknown) => error);
+    await vi.waitFor(() => expect(fixture.routes).toContain('POST ' + wait));
+    client.abort();
+    finish();
+    expect(await outcome).toMatchObject({ code: 'PROVIDER_CANCELLED' });
+    expect(calls.at(-1)).toMatchObject({ status: 'failed', errorCode: 'PROVIDER_CANCELLED' });
+    expect(fixture.routes).not.toContain('GET ' + path + '/message?limit=1&order=desc&type=assistant');
+    expect(fixture.routes.slice(-2)).toEqual(['POST ' + path + '/interrupt', 'DELETE ' + path]);
+  });
+
   it('records a response without command validation when arguments need repair by the planner', async () => {
     native(assistant({ content: [{ type: 'text', text: '{"name":"furniture_apply","arguments":{"width":"bad"}}' }] }));
     const { result, calls } = captured();

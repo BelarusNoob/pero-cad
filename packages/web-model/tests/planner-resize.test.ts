@@ -125,4 +125,66 @@ describe('Изменение размеров одного выбранного 
       vi.unstubAllEnvs();
     }
   });
+
+  it('прерывает ожидающий fetch по сигналу клиента и не начинает повтор', async () => {
+    vi.stubEnv('OPENCODE_GO_API_KEY', 'planner-wire-fixture');
+    let received!: (signal: AbortSignal) => void, finish!: (response: Response) => void;
+    const started = new Promise<AbortSignal>(resolve => { received = resolve; });
+    const fetch = vi.fn((_url: string, init?: RequestInit) => new Promise<Response>((resolve, reject) => {
+      const signal = init?.signal!;
+      finish = resolve;
+      signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      received(signal);
+    }));
+    vi.stubGlobal('fetch', fetch);
+    try {
+      const client = new AbortController();
+      const pending = proposePlannerResize({ ...input, signal: client.signal }).catch((error: unknown) => error);
+      const signal = await started;
+      client.abort();
+      // Завершаем заглушку и на красном тесте, если транспорт не был прерван.
+      if (!signal.aborted)
+        finish(Response.json({ model: 'glm-5.3-flash', choices: [{ finish_reason: 'stop', message: reply(resize(100)) }] }));
+      expect(signal.aborted).toBe(true);
+      expect(await pending).toMatchObject({ code: 'PROVIDER_CANCELLED' });
+      expect(fetch).toHaveBeenCalledOnce();
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('отклоняет уже отменённый запрос до обращения к провайдеру', async () => {
+    const invoke = vi.fn(async (_: ModelCall) => reply(resize(100)));
+    await expect(proposePlannerResize({ ...input, signal: AbortSignal.abort() }, invoke))
+      .rejects.toMatchObject({ code: 'PROVIDER_CANCELLED' });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it('прерывает чтение уже открытого потока OpenCode Go', async () => {
+    vi.stubEnv('OPENCODE_GO_API_KEY', 'planner-wire-fixture');
+    let reading!: (close: () => void) => void;
+    const started = new Promise<() => void>(resolve => { reading = resolve; });
+    vi.stubGlobal('fetch', async (_url: string, init?: RequestInit) => {
+      const signal = init?.signal!;
+      const body = new ReadableStream<Uint8Array>({
+        pull(stream) {
+          signal.addEventListener('abort', () => stream.error(signal.reason), { once: true });
+          reading(() => { if (!signal.aborted) stream.close(); });
+        },
+      }, { highWaterMark: 0 });
+      return new Response(body, { headers: { 'content-type': 'text/event-stream' } });
+    });
+    try {
+      const client = new AbortController();
+      const pending = proposePlannerResize({ ...input, signal: client.signal }).catch((error: unknown) => error);
+      const close = await started;
+      client.abort();
+      close();
+      expect(await pending).toMatchObject({ code: 'PROVIDER_CANCELLED' });
+    } finally {
+      vi.unstubAllGlobals();
+      vi.unstubAllEnvs();
+    }
+  });
 });

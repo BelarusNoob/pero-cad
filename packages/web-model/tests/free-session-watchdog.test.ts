@@ -137,6 +137,22 @@ describe('Сессия модели OpenCode с таймером простоя'
     expect(fixture.routes.slice(-2)).toEqual(['POST ' + session + '/abort', 'DELETE ' + session]);
   });
 
+  it('прерывает активный запрос бесплатной модели по сигналу клиента до конечного срока', async () => {
+    const { fixture } = standin();
+    const client = new AbortController();
+    const result = callFreeModel({ ...request(Date.now() + 1_000), signal: client.signal }, 'opencode/' + model)
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(fixture.routes).toContain('POST ' + session + '/message');
+    client.abort();
+    const immediate = fixture.submitSignal?.aborted;
+    await vi.advanceTimersByTimeAsync(immediate ? 0 : 1_001);
+    const outcome = await result;
+    expect(immediate).toBe(true);
+    expect(outcome).toMatchObject({ code: 'PROVIDER_CANCELLED' });
+    expect(fixture.routes.slice(-2)).toEqual(['POST ' + session + '/abort', 'DELETE ' + session]);
+  });
+
   it('ждёт настоящую последнюю редакцию после краткого отсутствия статуса и сохраняет причину length', async () => {
     const { fixture } = standin();
     fixture.status = undefined;

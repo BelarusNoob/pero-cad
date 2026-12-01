@@ -37,7 +37,7 @@ export type ProviderCallReceipt = {
 type ReceiptWriter = (receipt: ProviderCallReceipt) => Promise<void>;
 const writers = new AsyncLocalStorage<ReceiptWriter>();
 const approvedErrors = new Set([
-  'PROVIDER_AUTH', 'PROVIDER_RATE_LIMIT', 'PROVIDER_TIMEOUT', 'PROVIDER_UNAVAILABLE', 'PROVIDER_ERROR',
+  'PROVIDER_AUTH', 'PROVIDER_RATE_LIMIT', 'PROVIDER_TIMEOUT', 'PROVIDER_CANCELLED', 'PROVIDER_UNAVAILABLE', 'PROVIDER_ERROR',
   'PROVIDER_OUTPUT_LIMIT', 'PROVIDER_CONTEXT_LIMIT', 'PROVIDER_MODEL_MISMATCH', 'MODEL_INVALID', 'MODEL_UNAVAILABLE',
 ]);
 const stages = new Set<WebStage>(['queue', 'context', 'reference', 'detail', 'planning', 'validation', 'review', 'compile', 'export', 'save']);
