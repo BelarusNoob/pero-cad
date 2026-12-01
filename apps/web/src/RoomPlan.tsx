@@ -63,10 +63,10 @@ function wallCoordinate(event: PointerEvent<SVGRectElement>, wall: Wall) {
 export function RoomPlan({ room, selected, onSelect, blocks, selectedBlock, onSelectBlock, onMoveBlock }: {
   room: PlannerRoom;
   selected?: string;
-  onSelect: (id: string) => void;
+  onSelect?: (id: string) => void;
   blocks: readonly VisiblePlannerBlock[];
   selectedBlock?: string;
-  onSelectBlock: (id: string) => void;
+  onSelectBlock?: (id: string) => void;
   onMoveBlock?: (id: string, offsetMm: number) => void;
 }) {
   const drag = useRef<Drag | null>(null);
@@ -88,13 +88,14 @@ export function RoomPlan({ room, selected, onSelect, blocks, selectedBlock, onSe
       {apertures.map(aperture => {
         const { opening } = aperture;
         return <rect key={opening.id} {...rectangle(strips[opening.wall], aperture, thickness)}
-          className={`planner-opening planner-opening-${opening.kind}`} role="button" tabIndex={0}
+          className={`planner-opening planner-opening-${opening.kind}`} role={onSelect ? 'button' : undefined}
+          tabIndex={onSelect ? 0 : undefined}
           aria-label={`${names.get(opening.id)}, стена ${wallNames[opening.wall].toLowerCase()}`}
-          aria-pressed={selected === opening.id}
+          aria-pressed={onSelect ? selected === opening.id : undefined}
           data-planner-opening={opening.kind} data-wall={opening.wall}
-          onClick={() => onSelect(opening.id)}
+          onClick={onSelect && (() => onSelect(opening.id))}
           onKeyDown={event => {
-            if (event.key === 'Enter' || event.key === ' ') {
+            if (onSelect && (event.key === 'Enter' || event.key === ' ')) {
               event.preventDefault();
               onSelect(opening.id);
             }
@@ -116,8 +117,9 @@ export function RoomPlan({ room, selected, onSelect, blocks, selectedBlock, onSe
         }
         return <g key={block.id}>
           <rect x={x} y={y} width={w} height={h} className="planner-block"
-            role="button" tabIndex={0} aria-label={`Блок ${number}, стена ${wallNames[block.wall].toLowerCase()}`}
-            aria-pressed={selectedBlock === block.id} data-planner-block={block.id} data-wall={block.wall}
+            role={onSelectBlock ? 'button' : undefined} tabIndex={onSelectBlock ? 0 : undefined}
+            aria-label={`Блок ${number}, стена ${wallNames[block.wall].toLowerCase()}`}
+            aria-pressed={onSelectBlock ? selectedBlock === block.id : undefined} data-planner-block={block.id} data-wall={block.wall}
             data-elevated={block.elevationMm > 0} data-invalid={invalid}
             onPointerDown={event => {
               if (!onMoveBlock || maxOffset < 0 || event.button !== 0 || !event.isPrimary) return;
@@ -138,9 +140,9 @@ export function RoomPlan({ room, selected, onSelect, blocks, selectedBlock, onSe
               moveWithinWall(offset);
             }}
             onLostPointerCapture={() => { drag.current = null; }}
-            onClick={() => onSelectBlock(block.id)}
+            onClick={onSelectBlock && (() => onSelectBlock(block.id))}
             onKeyDown={event => {
-              if (event.key === 'Enter' || event.key === ' ') {
+              if (onSelectBlock && (event.key === 'Enter' || event.key === ' ')) {
                 event.preventDefault();
                 onSelectBlock(block.id);
               }
