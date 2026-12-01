@@ -3,6 +3,7 @@ import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { CadReviewStore } from '../../apps/api/src/web/cad-review-store.js';
+import type { CadReviewCommentView } from '../../apps/api/src/web/cad-review-store.js';
 import { CadStore } from '../../apps/api/src/web/cad-store.js';
 import { migrate } from '../../packages/storage/src/migrate.js';
 import { makeGlb } from '../../packages/web-model/src/glb.js';
@@ -14,6 +15,7 @@ const migrations = fileURLToPath(new URL('../../packages/storage/migrations/', i
 const alice = 'employee:review-alice';
 const bob = 'employee:review-bob';
 const unavailable = { statusCode: 404, message: 'Ссылка на обзор недоступна.' };
+const view: CadReviewCommentView = { position: [1.2, 1, 2.4], target: [.3, .4, .2], up: [0, 1, 0], zoom: 1.7 };
 
 describe.skipIf(!connectionString)('публичное согласование модели CAD', () => {
   const schema = `cad_review_test_${randomUUID().replaceAll('-', '')}`;
@@ -72,7 +74,8 @@ describe.skipIf(!connectionString)('публичное согласование 
     expect(token).toMatch(/^[a-zA-Z0-9_-]{43}$/u);
     expect(Buffer.from(token, 'base64url')).toHaveLength(32);
     expect(review).toEqual({
-      id: expect.any(String), revisionId: first.revisionId, number: 1, publishedAt: expect.any(String), allowAppearance: false,
+      id: expect.any(String), revisionId: first.revisionId, number: 1, publishedAt: expect.any(String),
+      allowAppearance: false, allowComments: false,
     });
     expect(await reviews.active(alice, first.id)).toEqual(review);
     expect(await reviews.check(token)).toBe(true);
@@ -188,5 +191,80 @@ describe.skipIf(!connectionString)('публичное согласование 
     expect(await reviews.appearanceVersion(token)).toBeNull();
     const current = await reviews.publish(alice, uploaded.id, uploaded.revisionId, true);
     expect(await reviews.appearance(current.token)).toEqual({ version: 0, overrides: [] });
+  });
+
+  it('показывает разрешение на комментарии и по умолчанию блокирует их у гостя', async () => {
+    const uploaded = await importCabinet(alice, 600);
+    const { review, token } = await reviews.publish(alice, uploaded.id, uploaded.revisionId);
+    expect(review.allowComments).toBe(false);
+    expect((await reviews.guest(token)).allowComments).toBe(false);
+    expect(await reviews.watchState(token)).toEqual({ appearanceVersion: 0, commentsVersion: 0 });
+    await expect(reviews.comments(token)).rejects.toMatchObject({ statusCode: 403 });
+    const request = { requestKey: randomUUID(), partId: uploaded.scene.panels[0].id, text: 'Уточните материал.', view };
+    await expect(reviews.addComment(token, request)).rejects.toMatchObject({ statusCode: 403 });
+    expect(await reviews.ownerComments(alice, uploaded.id, uploaded.revisionId)).toEqual([]);
+  });
+
+  it('сохраняет ракурс, название детали и единственный комментарий при одновременном повторе', async () => {
+    const uploaded = await importCabinet(alice, 600);
+    const { review, token } = await reviews.publish(alice, uploaded.id, uploaded.revisionId, false, true);
+    expect(review.allowComments).toBe(true);
+    expect((await reviews.guest(token)).allowComments).toBe(true);
+    expect(await reviews.comments(token)).toEqual({ version: 0, comments: [] });
+    const part = uploaded.scene.panels[0];
+    const request = { requestKey: randomUUID(), partId: part.id, text: 'Вот здесь нужна другая кромка.', view };
+    const [saved, replayed] = await Promise.all([reviews.addComment(token, request), reviews.addComment(token, request)]);
+    expect(saved).toEqual(replayed);
+    expect(saved).toEqual({
+      version: 1, comments: [{ id: expect.any(String), partId: part.id, partName: part.name,
+        text: request.text, view, createdAt: expect.any(String) }],
+    });
+    expect(await reviews.comments(token)).toEqual(saved);
+    expect(await reviews.watchState(token)).toEqual({ appearanceVersion: 0, commentsVersion: 1 });
+    await expect(reviews.addComment(token, { ...request, text: 'Другой текст' })).rejects.toMatchObject({ statusCode: 409 });
+    await expect(reviews.addComment(token, { ...request, view: { ...view, zoom: 1.4 } })).rejects.toMatchObject({ statusCode: 409 });
+    await expect(reviews.addComment(token, { ...request, requestKey: randomUUID(), partId: 'missing-part' }))
+      .rejects.toMatchObject({ statusCode: 422 });
+    expect(await reviews.comments(token)).toEqual(saved);
+  });
+
+  it('показывает владельцу комментарии всех ссылок к редакции и отзывает гостевой доступ', async () => {
+    const uploaded = await importCabinet(alice, 600);
+    const first = await reviews.publish(alice, uploaded.id, uploaded.revisionId, false, true);
+    const panel = uploaded.scene.panels[0], solid = uploaded.scene.solids![0];
+    const request = { requestKey: randomUUID(), partId: panel.id, text: 'Замечание к панели.', view };
+    const before = await reviews.addComment(first.token, request);
+    await reviews.revoke(alice, uploaded.id, first.review.id);
+    expect(await reviews.watchState(first.token)).toBeNull();
+    await expect(reviews.comments(first.token)).rejects.toMatchObject(unavailable);
+    await expect(reviews.addComment(first.token, request)).rejects.toMatchObject(unavailable);
+    const current = await reviews.publish(alice, uploaded.id, uploaded.revisionId, false, true);
+    const after = await reviews.addComment(current.token, { ...request, partId: solid.id, text: 'Замечание к ручке.' });
+    expect(after).toMatchObject({ version: 1, comments: [{ partId: solid.id, partName: solid.name }] });
+    expect(await reviews.ownerComments(alice, uploaded.id, uploaded.revisionId)).toEqual([...before.comments, ...after.comments]);
+    await expect(reviews.ownerComments(bob, uploaded.id, uploaded.revisionId)).rejects.toMatchObject({ statusCode: 404 });
+    const newer = await importCabinet(alice, 800, uploaded);
+    expect(await reviews.ownerComments(alice, newer.id, newer.revisionId)).toEqual([]);
+  });
+
+  it('ограничивает объём истории редакции, сохраняя точный повтор и отзыв ссылки', async () => {
+    const uploaded = await importCabinet(alice, 600);
+    const first = await reviews.publish(alice, uploaded.id, uploaded.revisionId, false, true);
+    const part = uploaded.scene.panels[0];
+    const request = { requestKey: 'initial-note', partId: part.id, text: 'Комментарий к панели.', view };
+    await reviews.addComment(first.token, request);
+    await pool.query(`
+      INSERT INTO cad_review_comments (review_id, part_id, part_name, text, view, request_key)
+      SELECT $1, $2, $3, $4, $5, 'cap-' || n FROM generate_series(1,249) n
+    `, [first.review.id, part.id, part.name, request.text, JSON.stringify(view)]);
+    await pool.query('UPDATE cad_reviews SET comments_version=250 WHERE id=$1', [first.review.id]);
+
+    expect((await reviews.addComment(first.token, request)).version).toBe(250);
+    await expect(reviews.addComment(first.token, { ...request, requestKey: 'next-note' }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    await reviews.revoke(alice, uploaded.id, first.review.id);
+    const next = await reviews.publish(alice, uploaded.id, uploaded.revisionId, false, true);
+    await expect(reviews.addComment(next.token, request)).rejects.toMatchObject({ statusCode: 409 });
+    expect(await reviews.ownerComments(alice, uploaded.id, uploaded.revisionId)).toHaveLength(250);
   });
 });

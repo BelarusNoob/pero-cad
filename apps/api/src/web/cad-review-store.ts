@@ -4,12 +4,15 @@ import { WebError } from './types.js';
 import { isReviewDecorMaterial } from '../../../../packages/web-model/src/review-decor-material.js';
 import type { Scene } from './types.js';
 
+const maxCommentsPerRevision = 250;
+
 export interface CadReview {
   id: string;
   revisionId: string;
   number: number;
   publishedAt: string;
   allowAppearance: boolean;
+  allowComments: boolean;
 }
 
 export interface CadGuestReview extends CadReview {
@@ -26,12 +29,46 @@ export interface CadAppearanceState {
   overrides: CadAppearanceOverride[];
 }
 
+export interface CadReviewCommentView {
+  position: [number, number, number];
+  target: [number, number, number];
+  up: [number, number, number];
+  zoom: number;
+}
+
+export interface CadReviewComment {
+  id: string;
+  partId: string;
+  partName: string;
+  text: string;
+  view: CadReviewCommentView;
+  createdAt: string;
+}
+
+export interface CadReviewCommentRequest {
+  partId: string;
+  text: string;
+  view: CadReviewCommentView;
+  requestKey: string;
+}
+
+export interface CadReviewCommentsState {
+  version: number;
+  comments: CadReviewComment[];
+}
+
+export interface CadReviewWatchState {
+  appearanceVersion: number;
+  commentsVersion: number;
+}
+
 type ReviewRow = {
   id: string;
   revision_id: string;
   number: number;
   published_at: Date;
   allow_appearance: boolean;
+  allow_comments: boolean;
 };
 type EmptyReviewRow = {
   id: null;
@@ -39,13 +76,31 @@ type EmptyReviewRow = {
   number: null;
   published_at: null;
   allow_appearance: null;
+  allow_comments: null;
 };
+
+type ActiveReviewRow = {
+  id: string;
+  project_id: string;
+  revision_id: string;
+  allow_appearance: boolean;
+  allow_comments: boolean;
+};
+
+const commentList = `COALESCE(jsonb_agg(jsonb_build_object(
+  'id', c.id, 'partId', c.part_id, 'partName', c.part_name, 'text', c.text,
+  'view', c.view, 'createdAt', c.created_at
+) ORDER BY c.position), '[]'::jsonb)`;
 
 function reviewView(row: ReviewRow): CadReview {
   return {
     id: row.id, revisionId: row.revision_id, number: row.number,
-    publishedAt: row.published_at.toISOString(), allowAppearance: row.allow_appearance,
+    publishedAt: row.published_at.toISOString(), allowAppearance: row.allow_appearance, allowComments: row.allow_comments,
   };
+}
+
+function formatComments(comments: CadReviewComment[]): CadReviewComment[] {
+  return comments.map(comment => ({ ...comment, createdAt: new Date(comment.createdAt).toISOString() }));
 }
 
 function digest(token: string): Buffer {
@@ -66,12 +121,16 @@ function requireAppearance(allowed: boolean) {
   if (!allowed) throw new WebError(403, 'В этом обзоре смена декора отключена.');
 }
 
+function requireComments(allowed: boolean) {
+  if (!allowed) throw new WebError(403, 'В этом обзоре комментарии отключены.');
+}
+
 export class CadReviewStore {
   constructor(private readonly pool: Pool) {}
 
   async active(owner: string, projectId: string): Promise<CadReview | null> {
     const { rows } = await this.pool.query<ReviewRow | EmptyReviewRow>(`
-      SELECT r.id, r.revision_id, v.number, r.published_at, r.allow_appearance
+      SELECT r.id, r.revision_id, v.number, r.published_at, r.allow_appearance, r.allow_comments
       FROM cad_projects p
       LEFT JOIN cad_reviews r ON r.project_id=p.id AND r.revoked_at IS NULL
       LEFT JOIN cad_revisions v ON v.project_id=r.project_id AND v.id=r.revision_id
@@ -82,7 +141,8 @@ export class CadReviewStore {
     return row.id === null ? null : reviewView(row);
   }
 
-  async publish(owner: string, projectId: string, revisionId: string, allowAppearance = false): Promise<{ review: CadReview; token: string }> {
+  async publish(owner: string, projectId: string, revisionId: string,
+    allowAppearance = false, allowComments = false): Promise<{ review: CadReview; token: string }> {
     return this.transaction(async client => {
       await this.lockProject(client, owner, projectId);
       const { rows: revisions } = await client.query<{ number: number }>(
@@ -92,11 +152,11 @@ export class CadReviewStore {
 
       const token = randomBytes(32).toString('base64url');
       const { rows } = await client.query<Omit<ReviewRow, 'number'>>(`
-        INSERT INTO cad_reviews (project_id, revision_id, token_hash, allow_appearance)
-        VALUES ($1,$2,$3,$4)
+        INSERT INTO cad_reviews (project_id, revision_id, token_hash, allow_appearance, allow_comments)
+        VALUES ($1,$2,$3,$4,$5)
         ON CONFLICT (project_id) WHERE revoked_at IS NULL DO NOTHING
-        RETURNING id, revision_id, published_at, allow_appearance
-      `, [projectId, revisionId, digest(token), allowAppearance]);
+        RETURNING id, revision_id, published_at, allow_appearance, allow_comments
+      `, [projectId, revisionId, digest(token), allowAppearance, allowComments]);
       const created = rows[0];
       if (!created) throw new WebError(409, 'Обзор уже опубликован. Сначала отключите действующую ссылку.');
       return { review: reviewView({ ...created, number: revisions[0].number }), token };
@@ -119,7 +179,7 @@ export class CadReviewStore {
     const hash = lookupHash(token);
     if (!hash) throw unavailable();
     const { rows } = await this.pool.query<ReviewRow & { name: string }>(`
-      SELECT r.id, r.revision_id, v.number, r.published_at, r.allow_appearance, p.name
+      SELECT r.id, r.revision_id, v.number, r.published_at, r.allow_appearance, r.allow_comments, p.name
       FROM cad_reviews r
       JOIN cad_projects p ON p.id=r.project_id
       JOIN cad_revisions v ON v.project_id=r.project_id AND v.id=r.revision_id
@@ -131,16 +191,21 @@ export class CadReviewStore {
   }
 
   async check(token: string): Promise<boolean> {
-    return await this.appearanceVersion(token) !== null;
+    return await this.watchState(token) !== null;
   }
 
   async appearanceVersion(token: string): Promise<number | null> {
+    return (await this.watchState(token))?.appearanceVersion ?? null;
+  }
+
+  async watchState(token: string): Promise<CadReviewWatchState | null> {
     const hash = lookupHash(token);
     if (!hash) return null;
-    const { rows } = await this.pool.query<{ appearance_version: number }>(
-      'SELECT appearance_version FROM cad_reviews WHERE token_hash=$1 AND revoked_at IS NULL', [hash],
-    );
-    return rows[0]?.appearance_version ?? null;
+    const { rows } = await this.pool.query<CadReviewWatchState>(`
+      SELECT appearance_version AS "appearanceVersion", comments_version AS "commentsVersion"
+      FROM cad_reviews WHERE token_hash=$1 AND revoked_at IS NULL
+    `, [hash]);
+    return rows[0] ?? null;
   }
 
   async appearance(token: string): Promise<CadAppearanceState> {
@@ -153,17 +218,13 @@ export class CadReviewStore {
     const hash = lookupHash(token);
     if (!hash) throw unavailable();
     return this.transaction(async client => {
-      // Общая блокировка с отзывом доступа сериализует изменения и присваивает версии по порядку.
-      const { rows } = await client.query<{
-        id: string; project_id: string; revision_id: string; allow_appearance: boolean;
-      }>(`
-        SELECT id, project_id, revision_id, allow_appearance FROM cad_reviews
-        WHERE token_hash=$1 AND revoked_at IS NULL FOR UPDATE
-      `, [hash]);
-      const active = rows[0];
-      if (!active) throw unavailable();
+      const active = await this.lockReview(client, hash);
       requireAppearance(active.allow_appearance);
-      await this.requireFurniturePanel(client, active.project_id, active.revision_id, partId);
+      const part = await this.findPart(client, active.project_id, active.revision_id, partId);
+      if (!part) throw new WebError(422, 'Деталь не найдена в опубликованной редакции.');
+      if (!part.panel || !isReviewDecorMaterial(part.material)) {
+        throw new WebError(422, 'Для этой детали смена декора недоступна.');
+      }
 
       const changed = decorId === null
         ? await client.query('DELETE FROM cad_review_appearance WHERE review_id=$1 AND part_id=$2', [active.id, partId])
@@ -177,6 +238,64 @@ export class CadReviewStore {
       }
       return this.readAppearance(client, hash);
     });
+  }
+
+  async comments(token: string): Promise<CadReviewCommentsState> {
+    const hash = lookupHash(token);
+    if (!hash) throw unavailable();
+    return this.readComments(this.pool, hash);
+  }
+
+  async addComment(token: string, request: CadReviewCommentRequest): Promise<CadReviewCommentsState> {
+    const hash = lookupHash(token);
+    if (!hash) throw unavailable();
+    return this.transaction(async client => {
+      const active = await this.lockReview(client, hash);
+      requireComments(active.allow_comments);
+      const view = JSON.stringify(request.view);
+      const { rows } = await client.query<{ matches: boolean }>(`
+        SELECT (part_id=$3 AND text=$4 AND view=$5::jsonb) AS matches
+        FROM cad_review_comments WHERE review_id=$1 AND request_key=$2
+      `, [active.id, request.requestKey, request.partId, request.text, view]);
+      const prior = rows[0];
+      if (prior) {
+        if (!prior.matches) throw new WebError(409, 'Ключ повтора уже использован для другого комментария.');
+        return this.readComments(client, hash);
+      }
+
+      const total = await client.query<{ count: number }>(`
+        SELECT COALESCE(sum(comments_version), 0)::integer AS count
+        FROM cad_reviews WHERE project_id=$1 AND revision_id=$2
+      `, [active.project_id, active.revision_id]);
+      if (total.rows[0].count >= maxCommentsPerRevision) {
+        throw new WebError(409, 'Достигнут предел ' + maxCommentsPerRevision + ' комментариев к редакции.');
+      }
+
+      const part = await this.findPart(client, active.project_id, active.revision_id, request.partId);
+      if (!part?.name) throw new WebError(422, 'Деталь не найдена в опубликованной редакции.');
+      await client.query(`
+        INSERT INTO cad_review_comments (review_id, part_id, part_name, text, view, request_key)
+        VALUES ($1,$2,$3,$4,$5,$6)
+      `, [active.id, request.partId, part.name, request.text, view, request.requestKey]);
+      await client.query('UPDATE cad_reviews SET comments_version=comments_version+1 WHERE id=$1', [active.id]);
+      return this.readComments(client, hash);
+    });
+  }
+
+  async ownerComments(owner: string, projectId: string, revisionId: string): Promise<CadReviewComment[]> {
+    const { rows } = await this.pool.query<{ comments: CadReviewComment[] }>(`
+      SELECT (
+        SELECT ${commentList}
+        FROM cad_reviews r
+        JOIN cad_review_comments c ON c.review_id=r.id
+        WHERE r.project_id=p.id AND r.revision_id=v.id
+      ) AS comments
+      FROM cad_projects p
+      JOIN cad_revisions v ON v.project_id=p.id AND v.id=$3
+      WHERE p.owner_key=$1 AND p.id=$2
+    `, [owner, projectId, revisionId]);
+    if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
+    return formatComments(rows[0].comments);
   }
 
   async asset(token: string, kind: 'scene' | 'glb'): Promise<Scene | Buffer> {
@@ -209,11 +328,25 @@ export class CadReviewStore {
     return { version: current.version, overrides: current.overrides };
   }
 
-  private async requireFurniturePanel(client: PoolClient, projectId: string, revisionId: string, partId: string) {
+  private async readComments(db: Pick<Pool, 'query'>, hash: Buffer): Promise<CadReviewCommentsState> {
+    const { rows } = await db.query<CadReviewCommentsState & { allow_comments: boolean }>(`
+      SELECT r.allow_comments, r.comments_version AS version,
+             (SELECT ${commentList} FROM cad_review_comments c WHERE c.review_id=r.id) AS comments
+      FROM cad_reviews r WHERE r.token_hash=$1 AND r.revoked_at IS NULL
+    `, [hash]);
+    const current = rows[0];
+    if (!current) throw unavailable();
+    requireComments(current.allow_comments);
+    return { version: current.version, comments: formatComments(current.comments) };
+  }
+
+  private async findPart(client: PoolClient, projectId: string, revisionId: string, partId: string) {
     const { rows } = await client.query<{
-      panel: boolean; material: Scene['materials'][number] | null;
+      name: string | null;
+      panel: boolean;
+      material: Scene['materials'][number] | null;
     }>(`
-      SELECT p.panel, m.value AS material
+      SELECT p.value->>'name' AS name, p.panel, m.value AS material
       FROM cad_revisions r
       CROSS JOIN LATERAL (
         SELECT value, true AS panel FROM jsonb_array_elements(r.scene->'panels')
@@ -223,11 +356,17 @@ export class CadReviewStore {
       LEFT JOIN LATERAL jsonb_array_elements(r.scene->'materials') m ON m.value->>'id'=p.value->>'materialId'
       WHERE r.project_id=$1 AND r.id=$2 AND p.value->>'id'=$3
     `, [projectId, revisionId, partId]);
-    const part = rows[0];
-    if (!part) throw new WebError(422, 'Деталь не найдена в опубликованной редакции.');
-    if (!part.panel || !isReviewDecorMaterial(part.material)) {
-      throw new WebError(422, 'Для этой детали смена декора недоступна.');
-    }
+    return rows[0];
+  }
+
+  private async lockReview(client: PoolClient, hash: Buffer): Promise<ActiveReviewRow> {
+    // Эта же строка блокируется при отзыве ссылки, чтобы завершать гостевые операции по порядку.
+    const { rows } = await client.query<ActiveReviewRow>(`
+      SELECT id, project_id, revision_id, allow_appearance, allow_comments FROM cad_reviews
+      WHERE token_hash=$1 AND revoked_at IS NULL FOR UPDATE
+    `, [hash]);
+    if (!rows[0]) throw unavailable();
+    return rows[0];
   }
 
   private async lockProject(client: PoolClient, owner: string, projectId: string) {

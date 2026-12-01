@@ -3,6 +3,9 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react';
 import { actionKey, ApiError, errorText, unconfirmedResponse } from './api';
 import { CadShare } from './CadShare';
+import type { ReviewComment } from './review-api';
+import { useCommentFocus } from './review-comments';
+import { ReviewCommentsButton, ReviewCommentsPanel } from './ReviewComments';
 import { dateLabel, revisionNumber } from './format';
 import { Brand } from './ProjectList';
 import type { Scene } from './types';
@@ -29,7 +32,7 @@ function projectPath(id: string) {
   return `/projects/${encodeURIComponent(id)}`;
 }
 
-function assetPath(projectId: string, revisionId: string, asset: 'scene' | 'glb' | 'source') {
+function assetPath(projectId: string, revisionId: string, asset: 'scene' | 'glb' | 'source' | 'comments') {
   return `${projectPath(projectId)}/revisions/${encodeURIComponent(revisionId)}/${asset}`;
 }
 
@@ -50,11 +53,13 @@ function useCadRead<T>(
   read: (signal: AbortSignal) => Promise<T>,
   needsPoll: (value: T) => boolean,
   onExpired: SessionExpired,
+  enabled = true,
 ) {
   const [data, setData] = useState<T>();
   const [error, setError] = useState('');
   const [epoch, setEpoch] = useState(0);
   useEffect(() => {
+    if (!enabled) return;
     const abort = new AbortController();
     let timer: number | undefined;
     async function refresh() {
@@ -76,7 +81,7 @@ function useCadRead<T>(
     }
     void refresh();
     return () => { abort.abort(); window.clearTimeout(timer); };
-  }, [read, needsPoll, onExpired, epoch]);
+  }, [read, needsPoll, onExpired, epoch, enabled]);
 
   return {
     data, error,
@@ -196,16 +201,26 @@ function CadRevisionView({ projectId, revision, dark, onExpired }: {
 }) {
   const read = useCallback((signal: AbortSignal) => request<Scene>(assetPath(projectId, revision.id, 'scene'), { signal }), [projectId, revision.id]);
   const model = useCadRead(read, noPoll, onExpired);
+  const [commentsOpen, setCommentsOpen] = useState(false);
+  const commentView = useCommentFocus();
+  const readComments = useCallback(async (signal: AbortSignal) =>
+    (await request<{ comments: ReviewComment[] }>(assetPath(projectId, revision.id, 'comments'), { signal })).comments,
+  [projectId, revision.id]);
+  const comments = useCadRead(readComments, noPoll, onExpired, commentsOpen);
   const loading = <div className="empty-state" role="status"><LoaderCircle size={26} className="spin" />Открываем 3D…</div>;
   if (model.error) return <CadReadError message={model.error} onRetry={() => model.refresh()} />;
   if (!model.data) return loading;
   return <>
+    <ReviewCommentsButton open={commentsOpen} onClick={() => setCommentsOpen(open => !open)} />
     {model.data.materials.some(material => material.appearanceEstimate) &&
       <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
     <Suspense fallback={loading}>
       <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
-        dark={dark} allowLegacyMaterials={false} />
+        dark={dark} allowLegacyMaterials={false} reviewComment={{ active: commentView.active }} />
     </Suspense>
+    {commentsOpen && <ReviewCommentsPanel items={comments.data} error={comments.error}
+      onFocus={comment => { commentView.focus(comment); setCommentsOpen(false); }}
+      onClose={() => setCommentsOpen(false)} onRefresh={() => comments.refresh()} />}
   </>;
 }
 
@@ -251,7 +266,7 @@ function CadWorkspace({ id, revisionId, dark, onRevision, onExpired }: {
     {info.error && <CadReadError message={info.error} onRetry={() => info.refresh()} />}
     {uploadOpen && <CadUpload project={project} onExpired={onExpired} onCancel={() => setUploadOpen(false)} onConflict={() => info.refresh()}
       onQueued={next => { info.refresh(next); setUploadOpen(false); onRevision(); }} />}
-    <section className="workspace-panel" aria-label="Просмотр модели">
+    <section className="workspace-panel cad-review-view" aria-label="Просмотр модели">
       {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired} /> :
         <div className="empty-state"><Box size={31} /><h2>{pending(project) ? 'Подготавливаем модель' : '3D-модель пока недоступна'}</h2></div>}
     </section>

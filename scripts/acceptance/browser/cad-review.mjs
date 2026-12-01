@@ -7,6 +7,7 @@ const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
   file: { type: 'string' },
   appearance: { type: 'boolean', default: false },
+  comments: { type: 'boolean', default: false },
 } });
 if (!values['base-url'] || !values.file) throw new Error('Укажите --base-url и --file.');
 const target = new URL(values['base-url']);
@@ -26,6 +27,7 @@ const browser = await chromium.launch({
 });
 const modelSelector = '[data-model-phase="ready"]';
 const unavailable = 'Ссылка на обзор недоступна';
+const commentText = 'Уточнить исполнение крышки в контрольной модели';
 let ownerContext;
 let ownerRoute;
 let token;
@@ -64,6 +66,25 @@ async function verifySharedAppearance(desktopPage, mobilePage) {
   const restored = await restoring;
   assert.equal(restored.status(), 200);
   assert.equal((await restored.json()).overrides.length, 0);
+  await panel.getByRole('button', { name: 'Закрыть панель' }).click();
+}
+
+async function verifySharedComment(desktopPage, mobilePage) {
+  await desktopPage.getByRole('button', { name: 'Сверху', exact: true }).click();
+  await desktopPage.locator('.details-button').click();
+  await desktopPage.locator('.part-options').getByRole('button', { name: 'Крышка', exact: true }).click();
+  await desktopPage.getByRole('menuitem', { name: 'Комментировать…', exact: true }).click();
+  const panel = desktopPage.getByRole('dialog', { name: 'Комментарии' });
+  await panel.getByRole('textbox', { name: 'Комментарий к детали' }).fill(commentText);
+  await panel.getByRole('button', { name: 'Отправить комментарий' }).click();
+  await mobilePage.getByRole('button', { name: 'Комментарии', exact: true }).click();
+  await mobilePage.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: commentText, exact: true }).click();
+  await mobilePage.locator('.selected-part').getByText('Крышка', { exact: true }).waitFor();
+  await mobilePage.reload();
+  await mobilePage.locator(modelSelector).waitFor();
+  await mobilePage.getByRole('button', { name: 'Комментарии', exact: true }).click();
+  await mobilePage.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: commentText, exact: true }).click();
+  await mobilePage.locator('.selected-part').getByText('Крышка', { exact: true }).waitFor();
 }
 
 try {
@@ -81,6 +102,7 @@ try {
   assert.match(project ?? '', /^[a-f0-9-]{36}$/u);
   ownerRoute = base + '/api/web/cad/projects/' + project + '/review';
   if (values.appearance) await owner.getByRole('checkbox', { name: 'Разрешить менять декоры' }).check();
+  if (values.comments) await owner.getByRole('checkbox', { name: 'Разрешить комментарии' }).check();
   await owner.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
   const linkField = owner.getByRole('textbox', { name: 'Ссылка на обзор' });
   await linkField.waitFor();
@@ -109,6 +131,7 @@ try {
   assert.equal((await desktop.request.get(base + '/api/web/cad/review/glb')).status(), 404);
 
   if (values.appearance) await verifySharedAppearance(desktopPage, mobilePage);
+  if (values.comments) await verifySharedComment(desktopPage, mobilePage);
   await mobile.setOffline(true);
   await mobilePage.locator(modelSelector).waitFor({ state: 'detached', timeout: 14_000 });
   await mobile.setOffline(false);
@@ -125,7 +148,13 @@ try {
   assert.equal(revokedGlb.status(), 404);
   await mobilePage.reload();
   await mobilePage.getByRole('heading', { name: unavailable }).waitFor();
-  console.log(JSON.stringify({ scenario: 'public-review', base, project, revision, guests: 2, appearance: values.appearance, status: 'passed' }));
+  if (values.comments) {
+    await owner.getByRole('button', { name: 'Комментарии', exact: true }).click();
+    await owner.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: commentText, exact: true }).click();
+    await owner.locator('.selected-part').getByText('Крышка', { exact: true }).waitFor();
+  }
+  console.log(JSON.stringify({ scenario: 'public-review', base, project, revision, guests: 2,
+    appearance: values.appearance, comments: values.comments, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
   for (const secret of [invite, token].filter(Boolean)) message = message.replaceAll(secret, '[скрыто]');

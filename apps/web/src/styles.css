@@ -578,3 +578,21 @@ svg { flex-shrink: 0; }
 .cad-share-option input { accent-color: var(--accent); }
 .cad-review-view { position: relative; }
 .review-decor-panel { right: 12px; }
+
+.cad-comment-toolbar { padding-block: 4px; }
+.review-comments-panel { font-size: 13px; overflow: auto; }
+.review-comment-form { padding-bottom: 10px; border-bottom: 1px solid var(--line); gap: 7px; }
+.review-comment-form p { overflow-wrap: anywhere; }
+.review-comment-form textarea {
+  width: 100%; min-height: 65px; max-height: 134px; padding: 8px; border: 1px solid var(--line-strong);
+  border-radius: 7px; background: var(--bg); resize: vertical;
+}
+.review-comment-form .cad-actions { justify-content: flex-end; }
+.review-comments-list { flex: 1 1 auto; min-height: 60px; padding: 0; margin: 0; list-style: none; }
+.review-comment-item {
+  display: grid; width: 100%; gap: 4px; padding: 8px; background: var(--bg); text-align: left;
+  border: 1px solid var(--line); border-radius: 7px; margin-bottom: 5px;
+}
+.review-comment-item:hover { background: var(--hover); }
+.review-comment-text { overflow-wrap: anywhere; white-space: pre-wrap; }
+.review-comment-meta { font-size: 11px; color: var(--muted); overflow-wrap: anywhere; }

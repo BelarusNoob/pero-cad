@@ -283,4 +283,58 @@ describe.skipIf(!database || !hasB3dExporter)('загрузка B3D через A
     expect((await app.inject({ url: guestRoute + '/glb', headers: guest })).rawPayload.equals(glb.rawPayload)).toBe(true);
     expect((await set(partId, null)).json()).toEqual({ version: 2, overrides: [] });
   });
+
+  it('привязывает комментарий гостя к детали и сохраняет его для владельца после отзыва', async () => {
+    const source: Scene = JSON.parse(await readFile(fixtureScene, 'utf8'));
+    const bytes = exportB3dBytesForTest(source);
+    const sent = await app.inject({ url: `${prefix}/imports`, ...upload(bytes, 'comment-import', alice) });
+    expect(sent.statusCode, sent.body).toBe(202);
+    const project = await waitProject(sent.json().project.id);
+    expect(project.status, project.error).toBe('ready');
+    const revisionId = project.revisions[0].id;
+    const ownerRoute = `${prefix}/projects/${project.id}/review`;
+    const ownerComments = `${prefix}/projects/${project.id}/revisions/${revisionId}/comments`;
+    const guestRoute = `${prefix}/review`;
+    const create = (allowComments: boolean) => app.inject({
+      method: 'POST', url: ownerRoute, headers: { cookie: alice }, payload: { revisionId, allowComments },
+    });
+
+    const deniedLink = (await create(false)).json();
+    const denied = { authorization: `Bearer ${deniedLink.token}` };
+    expect((await app.inject({ url: guestRoute, headers: denied })).json().review.allowComments).toBe(false);
+    expect((await app.inject({ url: guestRoute + '/comments', headers: denied })).statusCode).toBe(403);
+    expect((await app.inject({
+      method: 'DELETE', url: ownerRoute + '/' + deniedLink.review.id, headers: { cookie: alice },
+    })).statusCode).toBe(204);
+
+    const publication = await create(true);
+    expect(publication.statusCode, publication.body).toBe(201);
+    const { review, token } = publication.json();
+    expect(review.allowComments).toBe(true);
+    const guest = { authorization: `Bearer ${token}` };
+    const sceneReply = await app.inject({ url: guestRoute + '/scene', headers: guest });
+    const part = (sceneReply.json() as Scene).panels[0];
+    const view = { position: [1, 2, 3], target: [0, 0.3, 0], up: [0, 1, 0], zoom: 1.75 };
+    const initial = { partId: part.id, text: 'Уточнить исполнение этой панели', view };
+    const add = (input: unknown, key = 'control-comment-on-part') => app.inject({
+      method: 'POST', url: guestRoute + '/comments', headers: { ...guest, 'idempotency-key': key }, payload: input,
+    });
+    expect((await add({ ...initial, view: { ...view, zoom: 0 } })).statusCode).toBe(400);
+    expect((await add({ ...initial, partId: 'unknown-panel' })).statusCode).toBe(422);
+    const first = await add(initial);
+    expect(first.statusCode, first.body).toBe(200);
+    const state = first.json();
+    expect(state.version).toBe(1);
+    expect(state.comments).toMatchObject([{ ...initial, partName: part.name }]);
+    expect((await add(initial)).json()).toEqual(state);
+    expect((await add({ ...initial, text: 'Другой текст с тем же ключом' })).statusCode).toBe(409);
+    expect((await app.inject({ url: guestRoute + '/comments', headers: guest })).json()).toEqual(state);
+    expect((await app.inject({ url: ownerComments, headers: { cookie: bob } })).statusCode).toBe(404);
+
+    expect((await app.inject({
+      method: 'DELETE', url: ownerRoute + '/' + review.id, headers: { cookie: alice },
+    })).statusCode).toBe(204);
+    expect((await app.inject({ url: guestRoute + '/comments', headers: guest })).statusCode).toBe(404);
+    expect((await app.inject({ url: ownerComments, headers: { cookie: alice } })).json()).toEqual({ comments: state.comments });
+  });
 });
