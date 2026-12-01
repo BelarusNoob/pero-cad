@@ -573,3 +573,8 @@ svg { flex-shrink: 0; }
   flex: 1 1 250px; min-width: 0; max-width: 520px; min-height: 39px; border: 1px solid var(--line-strong);
   border-radius: 8px; background: var(--bg); color: var(--text); padding: 7px 10px;
 }
+
+.cad-share-option { display: flex; align-items: center; gap: 6px; min-height: 32px; color: var(--muted); }
+.cad-share-option input { accent-color: var(--accent); }
+.cad-review-view { position: relative; }
+.review-decor-panel { right: 12px; }
