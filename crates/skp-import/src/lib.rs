@@ -1,0 +1,465 @@
+mod geometry;
+mod gltf;
+mod material;
+mod source;
+
+use geometry::{
+    PlacementTransform, TRIANGLE_LIMIT, Vertex, connected_faces, instance_matrix, triangulate,
+};
+use glam::DMat4;
+use gltf::{Bounds, Gltf};
+use material::{Paint, protected};
+use serde::Serialize;
+use serde_json::{Value, json};
+use skpwright::{GeometryRun, Instance, Model, PlacedInstance, Side};
+use source::Visibility;
+use std::collections::{BTreeMap, btree_map::Entry};
+
+pub use source::INPUT_LIMIT;
+pub type Result<T> = std::result::Result<T, &'static str>;
+
+const MODULE: &str = "skp-model";
+const PART_LIMIT: usize = 3_000;
+const MAX_PLACEMENTS: usize = 6_000;
+const MAX_DEPTH: usize = 32;
+
+pub struct Converted {
+    pub glb: Vec<u8>,
+    pub scene_json: Vec<u8>,
+}
+
+fn label(text: &str, fallback: &str) -> String {
+    let clean: String = text
+        .chars()
+        .take(180)
+        .map(|symbol| if symbol.is_control() { ' ' } else { symbol })
+        .collect();
+    if clean.trim().is_empty() {
+        fallback.to_owned()
+    } else {
+        clean.trim().to_owned()
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Part {
+    id: String,
+    module_id: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group_id: Option<String>,
+    name: String,
+    material_id: String,
+    min: [f64; 3],
+    max: [f64; 3],
+    role: &'static str,
+    appearance_editable: bool,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Group {
+    id: String,
+    module_id: &'static str,
+    name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent_id: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+struct Placement<'a> {
+    pid: u32,
+    definition: u32,
+    transform: &'a [f64; 13],
+    material: u16,
+    hidden: bool,
+    layer: u16,
+    group: bool,
+}
+
+impl<'a> From<&'a Instance> for Placement<'a> {
+    fn from(entry: &'a Instance) -> Self {
+        Self {
+            pid: entry.pid,
+            definition: entry.defref,
+            transform: &entry.transform,
+            material: entry.material.unwrap_or(0),
+            hidden: entry.hidden.unwrap_or(false),
+            layer: entry.layer.unwrap_or(0),
+            group: entry.is_group.unwrap_or(false),
+        }
+    }
+}
+
+impl<'a> From<&'a PlacedInstance> for Placement<'a> {
+    fn from(entry: &'a PlacedInstance) -> Self {
+        Self {
+            pid: entry.pid,
+            definition: entry.defref,
+            transform: &entry.transform,
+            material: entry.material,
+            hidden: entry.hidden,
+            layer: entry.layer,
+            group: entry.is_group,
+        }
+    }
+}
+
+struct Converter<'a> {
+    model: &'a Model,
+    definitions: BTreeMap<u32, &'a GeometryRun>,
+    definition_names: BTreeMap<u32, &'a str>,
+    instance_names: BTreeMap<u32, &'a str>,
+    visible: Visibility,
+    gltf: Gltf,
+    parts: Vec<Part>,
+    groups: Vec<Group>,
+    paints: BTreeMap<u16, Paint<'a>>,
+    bounds: Bounds,
+    placements: usize,
+    triangles: usize,
+    contour_checks: usize,
+}
+
+fn paint<'a, 'b>(
+    model: &'a Model,
+    paints: &'b mut BTreeMap<u16, Paint<'a>>,
+    slot: u16,
+) -> Result<&'b Paint<'a>> {
+    Ok(match paints.entry(slot) {
+        Entry::Occupied(paint) => paint.into_mut(),
+        Entry::Vacant(entry) => entry.insert(Paint::from_model(model, slot)?),
+    })
+}
+
+fn material_slot(raw: Option<u16>, inherited: u16) -> u16 {
+    raw.filter(|slot| *slot != 0).unwrap_or(inherited)
+}
+
+impl<'a> Converter<'a> {
+    fn new(model: &'a Model) -> Result<Self> {
+        let mut definitions = BTreeMap::new();
+        for run in &model.geometry {
+            if let Some(index) = run.def_index {
+                let index =
+                    u32::try_from(index).map_err(|_| "Некорректный номер определения SKP.")?;
+                if definitions.insert(index, run).is_some() {
+                    return Err("В SKP повторяется определение компонента.");
+                }
+            }
+        }
+        let definition_names = model
+            .definition_links
+            .iter()
+            .map(|&(key, index)| {
+                let definition = model
+                    .definitions
+                    .get(index)
+                    .ok_or("Недопустимая ссылка на определение SKP.")?;
+                Ok((key, definition.name.as_str()))
+            })
+            .collect::<Result<_>>()?;
+        let instance_names = model
+            .instances
+            .iter()
+            .filter(|instance| instance.pid != 0)
+            .filter_map(|instance| instance.name.as_deref().map(|name| (instance.pid, name)))
+            .collect();
+        Ok(Self {
+            model,
+            definitions,
+            definition_names,
+            instance_names,
+            visible: Visibility::from_model(model)?,
+            gltf: Gltf::default(),
+            parts: Vec::new(),
+            groups: Vec::new(),
+            paints: BTreeMap::new(),
+            bounds: Bounds::empty(),
+            placements: 0,
+            triangles: 0,
+            contour_checks: 16_000_000,
+        })
+    }
+
+    fn placed(
+        &mut self,
+        placement: Placement<'a>,
+        parent: DMat4,
+        inherited: u16,
+        parent_id: Option<&str>,
+        stack: &mut Vec<u32>,
+    ) -> Result<Option<usize>> {
+        self.placements += 1;
+        if self.placements > MAX_PLACEMENTS || stack.len() >= MAX_DEPTH {
+            return Err("Слишком много вложенных экземпляров SKP.");
+        }
+        if !self
+            .visible
+            .visible(placement.hidden, placement.pid, placement.layer)?
+        {
+            return Ok(None);
+        }
+        if stack.contains(&placement.definition) {
+            return Err("Вложенные компоненты SKP образуют цикл.");
+        }
+        let run = *self
+            .definitions
+            .get(&placement.definition)
+            .ok_or("В SKP не удалось раскрыть экземпляр компонента.")?;
+        let id = format!("skp-group-{}-{}", self.placements, placement.pid);
+        let fallback = if placement.group {
+            "Группа SketchUp"
+        } else {
+            "Компонент SketchUp"
+        };
+        let name = label(
+            self.instance_names
+                .get(&placement.pid)
+                .copied()
+                .filter(|name| !name.trim().is_empty())
+                .or_else(|| self.definition_names.get(&placement.definition).copied())
+                .unwrap_or(""),
+            fallback,
+        );
+        let transform = PlacementTransform::new(parent * instance_matrix(placement.transform)?)?;
+        let slot = if placement.material == 0 {
+            inherited
+        } else {
+            placement.material
+        };
+        let mut children = self.run_parts(run, &transform, slot, Some(&id), &name)?;
+        stack.push(placement.definition);
+        for child in &run.placed {
+            if let Some(node) =
+                self.placed(child.into(), transform.matrix, slot, Some(&id), stack)?
+            {
+                children.push(node);
+            }
+        }
+        stack.pop();
+        if children.is_empty() {
+            return Ok(None);
+        }
+        self.groups.push(Group {
+            id: id.clone(),
+            module_id: MODULE,
+            name: name.clone(),
+            parent_id: parent_id.map(str::to_owned),
+        });
+        Ok(Some(self.gltf.group(
+            &name,
+            children,
+            json!({ "moduleId": MODULE, "groupId": id }),
+        )))
+    }
+
+    fn run_parts(
+        &mut self,
+        run: &GeometryRun,
+        transform: &PlacementTransform,
+        inherited: u16,
+        group: Option<&str>,
+        name: &str,
+    ) -> Result<Vec<usize>> {
+        if run.active_section.is_some() {
+            return Err("Сохраните SKP с отключёнными секущими плоскостями.");
+        }
+        if !run.images.is_empty() || run.topology.images_placed > 0 {
+            return Err(
+                "Вставленные изображения SKP пока не поддерживаются. Используйте текстуру материала.",
+            );
+        }
+        if run.mesh.faces.len() > TRIANGLE_LIMIT - self.triangles {
+            return Err("Слишком много граней SKP для просмотра.");
+        }
+        let mut visible_faces = Vec::new();
+        for (index, face) in run.mesh.faces.iter().enumerate() {
+            if self.visible.visible(face.hidden, face.pid, face.layer)? {
+                visible_faces.push(index);
+            }
+        }
+        let components = connected_faces(&run.mesh, &visible_faces);
+        if self.parts.len() + components.len() > PART_LIMIT {
+            return Err("В обзоре поддерживается до 3000 деталей SKP.");
+        }
+        let mut nodes = Vec::with_capacity(components.len());
+        for (index, component) in components.iter().enumerate() {
+            let label = if components.len() == 1 {
+                name.to_owned()
+            } else {
+                format!("{name} · деталь {}", index + 1)
+            };
+            nodes.push(self.part(&run.mesh, component, transform, inherited, group, &label)?);
+        }
+        Ok(nodes)
+    }
+
+    fn part(
+        &mut self,
+        mesh: &skpwright::Mesh,
+        faces: &[usize],
+        transform: &PlacementTransform,
+        inherited: u16,
+        group: Option<&str>,
+        name: &str,
+    ) -> Result<usize> {
+        let first = &mesh.faces[faces[0]];
+        let first_slot = material_slot(first.front_material, inherited);
+        let double_sided = paint(self.model, &mut self.paints, first_slot)?
+            .texture
+            .is_none()
+            && faces.iter().all(|&index| {
+                let face = &mesh.faces[index];
+                material_slot(face.front_material, inherited) == first_slot
+                    && material_slot(face.back_material, inherited) == first_slot
+            });
+        // Разные материалы двух сторон остаются отдельными примитивами.
+        // У однородной нетекстурированной поверхности одна сетка на обе стороны.
+        let mut batches = BTreeMap::<(bool, u16), Vec<Vertex>>::new();
+        let mut outside_area = BTreeMap::<u16, f64>::new();
+        for &face in faces {
+            let face = &mesh.faces[face];
+            let shape = triangulate(mesh, face, &mut self.contour_checks)?;
+            let front = material_slot(face.front_material, inherited);
+            let back = material_slot(face.back_material, inherited);
+            let sides = [(false, front), (true, back)];
+            for &(back, slot) in &sides[..if double_sided { 1 } else { 2 }] {
+                self.triangles += shape.triangle_count();
+                if self.triangles > TRIANGLE_LIMIT {
+                    return Err("Готовая модель SKP превышает предел в 800 000 треугольников.");
+                }
+                let paint = paint(self.model, &mut self.paints, slot)?;
+                let uv = paint
+                    .applied_size
+                    .map(|size| {
+                        face.uv_xform(if back { Side::Back } else { Side::Front }, size)
+                            .ok_or("Некорректная проекция текстуры SKP.")
+                    })
+                    .transpose()?;
+                let output = batches.entry((back, slot)).or_default();
+                let area = shape.append_vertices(output, transform, back, uv.as_ref())?;
+                if !back {
+                    *outside_area.entry(slot).or_default() += area;
+                }
+            }
+        }
+        let primary = outside_area
+            .into_iter()
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+            .ok_or("У детали SKP нет видимых граней.")?
+            .0;
+        let vertices = batches
+            .remove(&(false, primary))
+            .ok_or("У детали SKP нет основной поверхности.")?;
+        let primary_paint = self
+            .paints
+            .get(&primary)
+            .ok_or("Не найден основной материал SKP.")?;
+        let (surface, mut bounds) = self
+            .gltf
+            .primitive(&vertices, primary_paint, double_sided)?;
+        let mut primitives = vec![surface];
+        for ((_, slot), vertices) in batches {
+            let paint = &self.paints[&slot];
+            let (primitive, region) = self.gltf.primitive(&vertices, paint, double_sided)?;
+            bounds.include(region);
+            primitives.push(primitive);
+        }
+        let id = format!("skp-part-{}-{}", self.parts.len() + 1, first.pid);
+        let (min, max) = bounds.mm();
+        let name = label(name, "Деталь SketchUp");
+        let editable = primary_paint.editable && !protected(&name);
+        let mut extras =
+            json!({ "partId": id, "moduleId": MODULE, "materialId": primary_paint.id });
+        if let Some(group) = group {
+            extras["groupId"] = json!(group);
+        }
+        let node = self.gltf.part(&name, primitives, extras);
+        self.parts.push(Part {
+            id,
+            module_id: MODULE,
+            group_id: group.map(str::to_owned),
+            name,
+            material_id: primary_paint.id.clone(),
+            min,
+            max,
+            role: "component",
+            appearance_editable: editable,
+        });
+        self.bounds.include(bounds);
+        Ok(node)
+    }
+
+    fn render_root(&mut self, title: &str) -> Result<usize> {
+        let root = self
+            .model
+            .geometry
+            .iter()
+            .find(|run| run.def_index.is_none());
+        let mut children = if let Some(root) = root {
+            self.run_parts(
+                root,
+                &PlacementTransform::new(DMat4::IDENTITY)?,
+                0,
+                None,
+                "Модель SketchUp",
+            )?
+        } else {
+            Vec::new()
+        };
+        let mut ranges: Vec<_> = self
+            .model
+            .geometry
+            .iter()
+            .map(|run| (run.start, run.end))
+            .collect();
+        ranges.sort_unstable();
+        let mut merged = Vec::<(usize, usize)>::new();
+        for (start, end) in ranges {
+            if let Some(last) = merged.last_mut().filter(|last| start <= last.1) {
+                last.1 = last.1.max(end);
+            } else {
+                merged.push((start, end));
+            }
+        }
+        // В Model::instances есть и размещения внутри определений.
+        for instance in &self.model.instances {
+            let range = merged.partition_point(|range| range.0 <= instance.offset);
+            if range > 0 && instance.offset < merged[range - 1].1 {
+                continue;
+            }
+            if let Some(node) =
+                self.placed(instance.into(), DMat4::IDENTITY, 0, None, &mut Vec::new())?
+            {
+                children.push(node);
+            }
+        }
+        if self.parts.is_empty() {
+            return Err("В файле SKP нет видимых трёхмерных деталей.");
+        }
+        Ok(self
+            .gltf
+            .group(title, children, json!({ "moduleId": MODULE })))
+    }
+}
+
+pub fn convert(bytes: &[u8], title: &str) -> Result<Converted> {
+    let model = source::decode(bytes)?;
+    let mut converter = Converter::new(&model)?;
+    let title = label(title, "Модель SketchUp");
+    let root = converter.render_root(&title)?;
+    let material_list: Vec<Value> = converter.paints.values().map(|paint| {
+        let [red, green, blue] = paint.color;
+        json!({ "id": paint.id, "name": paint.name, "kind": if paint.editable { "board" } else { "component" },
+            "color": format!("#{red:02X}{green:02X}{blue:02X}"), "thickness": 0, "unit": if paint.editable { "м²" } else { "шт" } })
+    }).collect();
+    let (min, max) = converter.bounds.mm();
+    let scene = json!({ "units": "mm", "name": title, "modules": [{ "id": MODULE, "name": title }],
+        "materials": material_list, "panels": [], "groups": converter.groups,
+        "previewParts": converter.parts, "bounds": { "min": min, "max": max } });
+    let scene_json =
+        serde_json::to_vec(&scene).map_err(|_| "Не удалось записать метаданные SKP.")?;
+    let glb = converter.gltf.finish(&title, root)?;
+    Ok(Converted { glb, scene_json })
+}
