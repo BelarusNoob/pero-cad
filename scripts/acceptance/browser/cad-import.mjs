@@ -11,10 +11,13 @@ const { values } = parseArgs({ options: {
   parts: { type: 'string' },
   width: { type: 'string' },
   height: { type: 'string' },
+  depth: { type: 'string' },
+  'native-details': { type: 'boolean' },
+  'embedded-png': { type: 'boolean' },
 } });
 const { file } = values;
 const partCount = Number(values.parts);
-const dimensions = [Number(values.width), Number(values.height)];
+const dimensions = [Number(values.width), Number(values.height), ...(values.depth ? [Number(values.depth)] : [])];
 if (!values['base-url'] || !file || !Number.isSafeInteger(partCount) || partCount < 1 ||
     dimensions.some(value => !Number.isFinite(value) || value <= 0))
   throw new Error('Укажите --base-url, --file, --parts, --width и --height.');
@@ -46,6 +49,7 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(base);
   await page.getByRole('button', { name: 'Загрузить модель', exact: true }).click();
+  await page.getByRole('button', { name: 'На главную', exact: true }).waitFor();
   await page.getByLabel('Файл B3D').setInputFiles(file);
   await page.getByRole('button', { name: `Загрузить ${displayFormat}`, exact: true }).click();
   const model = page.locator('[data-model-phase="ready"]');
@@ -62,6 +66,28 @@ try {
   }
   const actual = scene.bounds.max.map((value, i) => value - scene.bounds.min[i]);
   for (const [i, expected] of dimensions.entries()) assert.ok(Math.abs(actual[i] - expected) < .02, 'Размеры по данным модели');
+  if (values['native-details']) {
+    assert.ok(scene.groups.some(group => group.parentId), 'Сохранились вложенные группы');
+    assert.ok(scene.panels.some(panel => panel.bend?.arcDegrees > 0), 'Сохранилась гнутая панель');
+    assert.ok(scene.panels.some(panel => panel.holes?.length), 'Сохранились отверстия');
+  }
+  if (values['embedded-png']) {
+    const glb = await context.request.get(base + `/api/web/cad/projects/${project}/revisions/${revision}/glb`);
+    assert.equal(glb.status(), 200);
+    const bytes = await glb.body();
+    assert.equal(bytes.toString('ascii', 0, 4), 'glTF');
+    const jsonLength = bytes.readUInt32LE(12);
+    const stored = JSON.parse(bytes.toString('utf8', 20, 20 + jsonLength));
+    const png = stored.images?.findIndex(image => image.mimeType === 'image/png' && Number.isInteger(image.bufferView));
+    assert.ok(png >= 0, 'GLB содержит PNG исходной модели');
+    const view = stored.bufferViews[stored.images[png].bufferView];
+    const start = 28 + jsonLength + (view.byteOffset ?? 0);
+    assert.equal(bytes.subarray(start, start + 8).toString('hex'), '89504e470d0a1a0a', 'Сохранены данные PNG');
+    const texture = stored.textures?.findIndex(texture => texture.source === png);
+    assert.ok(texture >= 0, 'PNG используется текстурой модели');
+    assert.ok(stored.materials?.some(material => material.pbrMetallicRoughness?.baseColorTexture?.index === texture),
+      'PNG назначен материалу модели');
+  }
 
   await page.locator('.details-button').click();
   await page.locator('.part-options button').first().click();

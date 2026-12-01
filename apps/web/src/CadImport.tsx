@@ -223,12 +223,12 @@ function CadWorkspace({ id, revisionId, dark, onRevision, onExpired }: {
   </main>;
 }
 
-export function CadImport({ projectId, revisionId, account, dark, onArchive, onModels, onProject, onRevision, onExpired }: {
+export function CadImport({ projectId, revisionId, account, dark, onHome, onModels, onProject, onRevision, onExpired }: {
   projectId?: string;
   revisionId?: string;
   account: ReactNode;
   dark: boolean;
-  onArchive: () => void;
+  onHome: () => void;
   onModels: () => void;
   onProject: (id: string) => void;
   onRevision: (id?: string) => void;
@@ -237,8 +237,8 @@ export function CadImport({ projectId, revisionId, account, dark, onArchive, onM
   return <div className="app-shell cad-shell">
     <header className="cad-header">
       <Brand />
-      <button className="button secondary" type="button" onClick={projectId ? onModels : onArchive}>
-        {projectId ? <FolderOpen size={16} /> : <ArrowLeft size={16} />}{projectId ? 'Загруженные модели' : 'К проектам'}
+      <button className="button secondary" type="button" onClick={projectId ? onModels : onHome}>
+        {projectId ? <FolderOpen size={16} /> : <ArrowLeft size={16} />}{projectId ? 'Загруженные модели' : 'На главную'}
       </button>
       {account}
     </header>

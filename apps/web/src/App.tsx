@@ -676,12 +676,12 @@ export function App() {
   </main>;
 
   if (route.planner && !readOnly) return <CadPlanner projectId={route.planner === 'list' ? undefined : route.planner}
-    account={account} dark={dark} onExpired={failRead} onArchive={goHome}
+    account={account} dark={dark} onExpired={failRead} onHome={goHome}
     onLibrary={() => navigate({ planner: 'list' })} onProject={id => navigate({ planner: id })} />;
 
   if (route.cad && !readOnly) return <CadImport projectId={route.cad === 'list' ? undefined : route.cad}
     revisionId={route.revision} account={account} dark={dark} onExpired={failRead}
-    onArchive={goHome} onModels={() => navigate({ cad: 'list' })}
+    onHome={goHome} onModels={() => navigate({ cad: 'list' })}
     onProject={id => navigate({ cad: id })}
     onRevision={id => { if (id !== route.revision) navigate({ cad: route.cad, revision: id }); }} />;
 
