@@ -24,7 +24,13 @@ const roomShape = z.object({
 }).strict();
 
 export type PlannerRoom = z.infer<typeof roomShape>;
-export type PlannerSnapshot = { schemaVersion: 1; room: PlannerRoom; blocks?: PlannerBlockInstance[] };
+export type PlannerAppearanceChoice = { partId: string; decorId: string };
+export type PlannerSnapshot = {
+  schemaVersion: 1;
+  room: PlannerRoom;
+  blocks?: PlannerBlockInstance[];
+  appearance?: PlannerAppearanceChoice[];
+};
 type Opening = PlannerRoom['openings'][number];
 
 type Aperture = { start: number; end: number; bottom: number; top: number };
