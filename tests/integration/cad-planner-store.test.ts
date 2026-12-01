@@ -260,6 +260,37 @@ describe.skipIf(!connectionString)('хранилище редакций план
       .toEqual([{ project_kind: 'planner' }]);
   });
 
+  it('перечисляет опубликованные редакции без дублей, включая отозванные ссылки', async () => {
+    const first = await planner.create(alice, { ...kitchenInput(3600), name: 'История обзоров' });
+    expect(await planner.reviewedRevisions(alice, first.id)).toEqual([]);
+    await expect(planner.reviewedRevisions(bob, first.id)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.reviewedRevisions(alice, randomUUID())).rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.reviewedRevisions(alice, importedProject)).rejects.toMatchObject({ statusCode: 404 });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { review } = await reviews.publish(alice, first.id, first.revision.id);
+      await reviews.revoke(alice, first.id, review.id);
+    }
+
+    const second = await planner.revise(alice, first.id, { ...kitchenInput(3700), baseRevisionId: first.revision.id });
+    await reviews.publish(alice, second.id, second.revision.id);
+    await planner.revise(alice, second.id, { ...kitchenInput(3800), baseRevisionId: second.revision.id });
+    const revision = ({ id, number, createdAt }: typeof first.revision) => ({ id, number, createdAt });
+    expect(await planner.reviewedRevisions(alice, second.id)).toEqual([revision(second.revision), revision(first.revision)]);
+  });
+
+  it('читает один снимок со сценой и GLB из указанной редакции конструктора', async () => {
+    const { requestKey, ...original } = kitchenInput(3600);
+    const first = await planner.create(alice, { ...original, requestKey, name: 'Сцена и текстуры редакции' });
+    const changed = kitchenInput(4000);
+    const current = await planner.revise(alice, first.id, { ...changed, baseRevisionId: first.revision.id });
+    expect(await planner.revisionProjection(alice, first.id, first.revision.id)).toEqual(original);
+    expect(await planner.revisionProjection(alice, first.id, current.revision.id)).toEqual({
+      snapshot: changed.snapshot, scene: changed.scene, glb: changed.glb,
+    });
+    await expect(planner.revisionProjection(bob, first.id, first.revision.id)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.revisionProjection(alice, first.id, importedRevision)).rejects.toMatchObject({ statusCode: 404 });
+  });
+
   it('переносит подтверждённый декор из отозванной ссылки в новую редакцию только один раз', async () => {
     const input = kitchenInput(3600);
     const project = await planner.create(alice, { ...input, name: 'Декор кухни' });

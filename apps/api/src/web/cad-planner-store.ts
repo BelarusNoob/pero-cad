@@ -22,6 +22,8 @@ export interface PlannerRevision {
   snapshot: PlannerSnapshot;
 }
 
+export type PlannerReviewedRevision = Pick<PlannerRevision, 'id' | 'number' | 'createdAt'>;
+
 export interface PlannerProject extends PlannerSummary {
   revision: PlannerRevision;
 }
@@ -96,10 +98,37 @@ export class CadPlannerStore {
     return this.readProject(this.pool, owner, projectId);
   }
 
+  async reviewedRevisions(owner: string, projectId: string): Promise<PlannerReviewedRevision[]> {
+    const { rows } = await this.pool.query<{ revisions: PlannerReviewedRevision[] }>(`
+      SELECT COALESCE((
+        SELECT jsonb_agg(jsonb_build_object('id', v.id, 'number', v.number, 'createdAt', v.created_at)
+                         ORDER BY v.number DESC)
+        FROM cad_revisions v
+        WHERE v.project_id=p.id AND v.kind='planner' AND EXISTS (
+          SELECT 1 FROM cad_reviews r
+          WHERE r.project_id=v.project_id AND r.revision_id=v.id AND r.project_kind='planner'
+        )
+      ), '[]'::jsonb) AS revisions
+      FROM cad_projects p WHERE p.owner_key=$1 AND p.id=$2 AND p.kind='planner'
+    `, [owner, projectId]);
+    if (!rows[0]) throw new WebError(404, 'Проект не найден.');
+    return rows[0].revisions.map(revision => ({ ...revision, createdAt: new Date(revision.createdAt).toISOString() }));
+  }
+
   async revisionSnapshot(owner: string, projectId: string, revisionId: string): Promise<PlannerSnapshot> {
     const snapshot = await this.revisionData(owner, projectId, revisionId, 'planner_snapshot');
     if (!snapshot) throw new WebError(404, 'Редакция не найдена.');
     return snapshot;
+  }
+
+  async revisionProjection(owner: string, projectId: string, revisionId: string): Promise<PlannerProjection> {
+    const { rows } = await this.pool.query<PlannerProjection>(`
+      SELECT r.planner_snapshot AS snapshot, r.scene, r.glb FROM cad_revisions r
+      JOIN cad_projects p ON p.id=r.project_id AND p.kind='planner'
+      WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3 AND r.kind='planner'
+    `, [owner, projectId, revisionId]);
+    if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
+    return rows[0];
   }
 
   async revisionExportSource(owner: string, projectId: string, revisionId: string): Promise<PlannerExportSource> {
