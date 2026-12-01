@@ -42,6 +42,7 @@ describe.skipIf(!database || !hasB3dExporter)('загрузка B3D через A
   let admin: pg.Pool;
   let pool: pg.Pool;
   let app: FastifyInstance;
+  let httpOrigin: string;
   let alice: string;
   let bob: string;
 
@@ -76,7 +77,7 @@ describe.skipIf(!database || !hasB3dExporter)('загрузка B3D через A
         convertCadImport: createCadImportConverter(),
       },
     });
-    await app.ready();
+    httpOrigin = await app.listen({ host: '127.0.0.1', port: 0 });
     alice = await signIn('test-invite-alice');
     bob = await signIn('test-invite-bob');
   });
@@ -149,5 +150,73 @@ describe.skipIf(!database || !hasB3dExporter)('загрузка B3D через A
     expect(failed.status).toBe('failed');
     expect(failed.error).toMatch(/B3D|BZ85/u);
     expect(failed.revisions.map(({ id }: { id: string }) => id)).toEqual([revision]);
+  });
+
+  it('публикует выбранную 3D-редакцию без входа гостя и отзывает открытый обзор', async () => {
+    const scene: Scene = JSON.parse(await readFile(fixtureScene, 'utf8'));
+    const bytes = exportB3dBytesForTest(scene);
+    const sent = await app.inject({ url: `${prefix}/imports`, ...upload(bytes, 'review-import', alice) });
+    expect(sent.statusCode, sent.body).toBe(202);
+    const project = await waitProject(sent.json().project.id);
+    expect(project.status, project.error).toBe('ready');
+    const revisionId = project.revisions[0].id;
+    const ownerRoute = `${prefix}/projects/${project.id}/review`;
+    const guestRoute = `${prefix}/review`;
+
+    const initial = await app.inject({ url: ownerRoute, headers: { cookie: alice } });
+    expect(initial.statusCode, initial.body).toBe(200);
+    expect(initial.json()).toEqual({ review: null });
+    const foreign = await app.inject({ method: 'POST', url: ownerRoute, headers: { cookie: bob }, payload: { revisionId } });
+    expect(foreign.statusCode).toBe(404);
+
+    const publication = await app.inject({ method: 'POST', url: ownerRoute, headers: { cookie: alice }, payload: { revisionId } });
+    expect(publication.statusCode, publication.body).toBe(201);
+    const { review, token } = publication.json();
+    expect(review.revisionId).toBe(revisionId);
+    expect(token).toMatch(/^[a-zA-Z0-9_-]{43}$/u);
+    const current = await app.inject({ url: ownerRoute, headers: { cookie: alice } });
+    expect(current.json()).toEqual({ review });
+
+    const guest = { authorization: `Bearer ${token}` };
+    const meta = await app.inject({ url: guestRoute, headers: guest });
+    expect(meta.statusCode).toBe(200);
+    expect(meta.json().review).toEqual({ ...review, name: project.name });
+    const unauthenticated = await app.inject({ url: guestRoute + '/glb' });
+    expect(unauthenticated.statusCode).toBe(404);
+    const original = await app.inject({ url: guestRoute + '/source', headers: guest });
+    expect(original.statusCode).toBeGreaterThanOrEqual(400);
+    const glb = await app.inject({ url: guestRoute + '/glb', headers: guest });
+    expect(glb.headers['cache-control']).toContain('no-store');
+    expect(glb.headers['referrer-policy']).toBe('no-referrer');
+    expect(glb.rawPayload.subarray(0, 4).toString()).toBe('glTF');
+
+    const head = await fetch(httpOrigin + guestRoute + '/events', {
+      method: 'HEAD', headers: guest, signal: AbortSignal.timeout(3_000),
+    });
+    expect(head.status).toBeGreaterThanOrEqual(400);
+    const response = await fetch(httpOrigin + guestRoute + '/events', {
+      headers: guest, signal: AbortSignal.timeout(10_000),
+    });
+    expect(response.status).toBe(200);
+    const reader = response.body!.getReader();
+    const decoder = new TextDecoder();
+    let content = '';
+    async function readEvent(name: string) {
+      while (!content.includes(`event: ${name}\n`)) {
+        const chunk = await reader.read();
+        if (chunk.done) throw new Error('Поток закрыт до события ' + name);
+        content += decoder.decode(chunk.value, { stream: true });
+      }
+    }
+    try {
+      await readEvent('access');
+      const revocation = await app.inject({ method: 'DELETE', url: ownerRoute + '/' + review.id, headers: { cookie: alice } });
+      expect(revocation.statusCode).toBe(204);
+      await readEvent('revoked');
+      for (const asset of ['', '/scene', '/glb', '/events'])
+        expect((await app.inject({ url: guestRoute + asset, headers: guest })).statusCode).toBe(404);
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
   });
 });

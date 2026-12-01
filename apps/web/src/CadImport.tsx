@@ -2,6 +2,7 @@ import { ArrowLeft, Box, Download, FileBox, FolderOpen, LoaderCircle, Upload } f
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { actionKey, ApiError, errorText, unconfirmedResponse } from './api';
+import { CadShare } from './CadShare';
 import { dateLabel, revisionNumber } from './format';
 import { Brand } from './ProjectList';
 import type { Scene } from './types';
@@ -244,6 +245,7 @@ function CadWorkspace({ id, revisionId, dark, onRevision, onExpired }: {
           onClick={() => setUploadOpen(true)}><Upload size={16} />Загрузить редакцию</button>}
       </div>
     </div>
+    {revision && <CadShare projectId={id} revisionId={revision.id} onExpired={onExpired} />}
     {pending(project) && <div className="cad-status" role="status"><LoaderCircle size={15} className="spin" />{statusLabels[project.status]}</div>}
     {project.status === 'failed' && <p className="cad-status cad-import-error" role="alert">{project.error || 'Не удалось подготовить 3D-модель.'}</p>}
     {info.error && <CadReadError message={info.error} onRetry={() => info.refresh()} />}

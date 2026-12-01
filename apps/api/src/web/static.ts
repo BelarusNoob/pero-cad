@@ -31,7 +31,10 @@ export function registerWebStatic(app: FastifyInstance, staticRoot: string) {
   }
 
   const config = { webEndpoint: true };
-  app.get('/', { config }, async (_request, reply) => sendFile(reply, join(staticRoot, 'index.html'), 'no-cache'));
+  app.get('/', { config }, async (_request, reply) => {
+    reply.header('Referrer-Policy', 'no-referrer');
+    return sendFile(reply, join(staticRoot, 'index.html'), 'no-cache');
+  });
   app.get('/favicon.svg', { config }, async (_request, reply) => sendFile(reply, join(staticRoot, 'favicon.svg'), 'no-cache'));
   app.get<{ Params: { '*': string } }>('/assets/*', { config }, async (request, reply) => {
     const file = request.params['*'];

@@ -10,6 +10,8 @@ import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
 import { createCadImportWorker } from './cad-import-worker.js';
+import { CadReviewEvents } from './cad-review-events.js';
+import { CadReviewStore } from './cad-review-store.js';
 import { CAD_UPLOAD_LIMIT, CadStore } from './cad-store.js';
 import type { WebOptions } from './config.js';
 import { registerDecorsRoutes } from './decors-route.js';
@@ -187,6 +189,14 @@ async function cadUpload(request: FastifyRequest, append: boolean) {
   return { ...file, baseRevisionId };
 }
 
+function reviewToken(request: FastifyRequest, reply: FastifyReply) {
+  reply.header('Referrer-Policy', 'no-referrer');
+  reply.header('X-Robots-Tag', 'noindex, nofollow');
+  const match = /^Bearer ([A-Za-z0-9_-]{43})$/iu.exec(request.headers.authorization ?? '');
+  if (!match) throw new WebError(404, 'Ссылка на обзор недоступна.');
+  return match[1];
+}
+
 export async function registerWebRoutes(app: FastifyInstance, pool: Pool, options: WebOptions) {
   const store = new WebStore(pool);
   const activity = new ActivityFeed();
@@ -283,6 +293,44 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     const importWorker = createCadImportWorker(cad, options.convertCadImport);
     app.addHook('onReady', async () => { importWorker.start(); });
     app.addHook('onClose', async () => { await importWorker.stop(); });
+
+    const reviews = new CadReviewStore(pool);
+    const reviewEvents = new CadReviewEvents();
+    app.addHook('preClose', async () => { reviewEvents.shutdown(); });
+
+    app.get<{ Params: { projectId: string } }>('/cad/projects/:projectId/review', async request => ({
+      review: await reviews.active(await requireSession(request, true), id(request.params.projectId, 'Проект не найден.')),
+    }));
+    app.post<{ Params: { projectId: string }; Body: { revisionId?: unknown } }>(
+      '/cad/projects/:projectId/review', { bodyLimit: 1024 }, async (request, reply) => {
+        const owner = await requireSession(request, true);
+        const projectId = id(request.params.projectId, 'Проект не найден.');
+        const revisionId = id(stringValue(request.body?.revisionId, 'редакцию', 36), 'Редакция не найдена.');
+        return reply.code(201).send(await reviews.publish(owner, projectId, revisionId));
+      },
+    );
+    app.delete<{ Params: { projectId: string; reviewId: string } }>(
+      '/cad/projects/:projectId/review/:reviewId', async (request, reply) => {
+        const owner = await requireSession(request, true);
+        const projectId = id(request.params.projectId, 'Проект не найден.');
+        const reviewId = id(request.params.reviewId, 'Обзор не найден.');
+        await reviews.revoke(owner, projectId, reviewId);
+        reviewEvents.revoke(reviewId);
+        return reply.code(204).send();
+      },
+    );
+
+    app.get('/cad/review', async (request, reply) => ({ review: await reviews.guest(reviewToken(request, reply)) }));
+    app.get('/cad/review/scene', async (request, reply) => reviews.asset(reviewToken(request, reply), 'scene'));
+    app.get('/cad/review/glb', async (request, reply) => {
+      const data = await reviews.asset(reviewToken(request, reply), 'glb');
+      return reply.type('model/gltf-binary').send(data);
+    });
+    app.get('/cad/review/events', { exposeHeadRoute: false }, async (request, reply) => {
+      const token = reviewToken(request, reply);
+      const review = await reviews.guest(token);
+      await reviewEvents.stream(reply, review.id, () => reviews.check(token));
+    });
 
     app.get('/cad/projects', async request => ({
       projects: await cad.list(await requireSession(request, true)),
