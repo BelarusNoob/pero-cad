@@ -123,6 +123,50 @@ describe.skipIf(!connectionString)('хранилище редакций план
     expect((await pool.query('SELECT id FROM cad_import_jobs WHERE project_id=$1', [firstProject.id])).rows).toEqual([]);
   });
 
+  it('читает снимок указанной базовой редакции и проверяет владельца и проект', async () => {
+    const first = roomInput(3600);
+    const project = await planner.create(alice, { ...first, name: 'Комната с окном' });
+    const baseRevisionId = project.revision.id;
+    const next = roomInput(3700);
+    const edited = await planner.revise(alice, project.id, { ...next, baseRevisionId });
+    const older = await planner.revisionSnapshot(alice, project.id, baseRevisionId);
+    expect(older).toEqual(first.snapshot);
+    expect(older).not.toHaveProperty('blocks');
+    expect(await planner.revisionSnapshot(alice, project.id, edited.revision.id)).toEqual(next.snapshot);
+    await expect(planner.revisionSnapshot(bob, project.id, baseRevisionId)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.revisionSnapshot(alice, project.id, importedRevision)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.revisionSnapshot(alice, importedProject, importedRevision)).rejects.toMatchObject({ statusCode: 404 });
+    const other = await planner.create(alice, { ...roomInput(3800), name: 'Другой проект' });
+    await expect(planner.revisionSnapshot(alice, other.id, baseRevisionId)).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('сохраняет блоки как часть снимка и повторяет сохранение комнаты из прежней версии', async () => {
+    const project = await planner.create(alice, { ...roomInput(3900), name: 'Комната и блок' });
+    const roomOnly = { ...roomInput(3950), baseRevisionId: project.revision.id };
+    const previous = await planner.revise(alice, project.id, roomOnly);
+    const block = {
+      id: 'cabinet-one', templateId: 'base-door' as const, templateVersion: 1,
+      dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 },
+      wall: 'back' as const, offsetMm: 600, elevationMm: 0,
+    };
+    const placed = {
+      ...roomInput(3950), baseRevisionId: previous.revision.id,
+      snapshot: { ...roomOnly.snapshot, blocks: [block] },
+    };
+    const arranged = await planner.revise(alice, project.id, placed);
+    expect(await planner.revisionSnapshot(alice, project.id, previous.revision.id)).toEqual(roomOnly.snapshot);
+    expect(await planner.revisionSnapshot(alice, project.id, arranged.revision.id)).toEqual(placed.snapshot);
+    expect(await planner.revise(alice, project.id, roomOnly)).toEqual(arranged);
+
+    const resized = { ...placed.snapshot, blocks: [{ ...block, dimensions: { ...block.dimensions, widthMm: 800 } }] };
+    await expect(planner.revise(alice, project.id, { ...placed, snapshot: resized })).rejects.toMatchObject({ statusCode: 409 });
+    const updated = await planner.revise(alice, project.id, {
+      ...placed, baseRevisionId: arranged.revision.id, requestKey: randomUUID(), snapshot: resized,
+    });
+    expect(updated.revision.snapshot).toEqual(resized);
+    expect(await planner.revisionSnapshot(alice, project.id, arranged.revision.id)).toEqual(placed.snapshot);
+  });
+
   it('повторяет тот же запрос и защищает редакцию от параллельной перезаписи', async () => {
     const request = { ...roomInput(3800), name: 'Комната' };
     const both = await Promise.all([planner.create(alice, request), planner.create(alice, request)]);
