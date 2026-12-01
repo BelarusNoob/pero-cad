@@ -22,9 +22,11 @@ async function readReview(endpoint: string, signal: AbortSignal) {
   return result.review;
 }
 
-export function CadShare({ projectId, revisionId, onExpired }: {
+export function CadShare({ projectId, revisionId, canPublish = true, onExpired, onPublished }: {
   projectId: string;
   revisionId: string;
+  canPublish?: boolean;
+  onPublished?: () => void;
   onExpired: (error: ApiError) => void;
 }) {
   const endpoint = `/api/web/cad/projects/${encodeURIComponent(projectId)}/review`;
@@ -58,7 +60,7 @@ export function CadShare({ projectId, revisionId, onExpired }: {
   useEffect(() => () => mutation.current?.abort(), []);
 
   async function changeReview() {
-    if (mutation.current || active === undefined) return;
+    if (mutation.current || active === undefined || !active && !canPublish) return;
     const controller = new AbortController();
     mutation.current = controller;
     setBusy(true);
@@ -91,6 +93,7 @@ export function CadShare({ projectId, revisionId, onExpired }: {
       address.hash = new URLSearchParams({ review: published.token }).toString();
       setActive(published.review);
       setIssued({ reviewId: published.review.id, url: address.href });
+      onPublished?.();
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (failure instanceof ApiError && failure.status === 401) onExpired(failure);
@@ -116,12 +119,13 @@ export function CadShare({ projectId, revisionId, onExpired }: {
     }
   }
 
+  if (!canPublish && (active === null || active === undefined && !error)) return null;
   return <section className="cad-share" aria-label="Обзор по ссылке">
     <div className="cad-actions">
       {active === undefined && (error ?
         <button className="button secondary" type="button" onClick={() => { setError(''); setRefresh(value => value + 1); }}>Повторить проверку обзора</button> :
         <span className="muted" role="status">Проверяем обзор…</span>)}
-      {active !== undefined && <>
+      {(active || active === null && canPublish) && <>
         <button className="button secondary" type="button" disabled={busy} onClick={() => void changeReview()}>
           {busy ? <LoaderCircle size={16} className="spin" /> : active ? <Unlink size={16} /> : <Link2 size={16} />}
           {active ? 'Отключить обзор' : 'Опубликовать обзор'}

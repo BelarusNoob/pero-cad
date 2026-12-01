@@ -3,8 +3,10 @@ import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import type { PlannerProjection } from '../../apps/api/src/web/cad-planner-store.js';
 import { CadPlannerStore } from '../../apps/api/src/web/cad-planner-store.js';
+import { CadReviewStore } from '../../apps/api/src/web/cad-review-store.js';
 import { CadStore } from '../../apps/api/src/web/cad-store.js';
 import { migrate } from '../../packages/storage/src/migrate.js';
 import { makeGlb } from '../../packages/web-model/src/glb.js';
@@ -39,12 +41,23 @@ function roomInput(widthMm: number, requestKey = randomUUID()) {
   return { snapshot, scene: projection, glb: makeGlb(projection), requestKey };
 }
 
+function kitchenInput(widthMm: number) {
+  const input = roomInput(widthMm);
+  const snapshot: PlannerSnapshot = { ...input.snapshot, blocks: [{
+    id: 'cabinet', templateId: 'base-door', templateVersion: 1,
+    dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 },
+    wall: 'back', offsetMm: 100, elevationMm: 0,
+  }] };
+  return { ...input, snapshot };
+}
+
 describe.skipIf(!connectionString)('хранилище редакций планировщика', () => {
   const schema = `cad_planner_test_${randomUUID().replaceAll('-', '')}`;
   let admin: pg.Pool;
   let pool: pg.Pool;
   let imports: CadStore;
   let planner: CadPlannerStore;
+  let reviews: CadReviewStore;
   let importedProject: string;
   let importedRevision: string;
 
@@ -70,6 +83,7 @@ describe.skipIf(!connectionString)('хранилище редакций план
     importedRevision = ready.revisions[0].id;
     await migrate(pool, migrations);
     planner = new CadPlannerStore(pool);
+    reviews = new CadReviewStore(pool);
   });
 
   afterAll(async () => {
@@ -230,6 +244,157 @@ describe.skipIf(!connectionString)('хранилище редакций план
       .rejects.toMatchObject({ code: '23514' });
     expect((await planner.revisionExportSource(alice, project.id, revisionId)).b3d).toBeNull();
     expect(await planner.saveRevisionB3d(alice, project.id, revisionId, valid)).toEqual(valid);
+  });
+
+  it('публикует только сохранённую редакцию конструктора с мебелью', async () => {
+    const empty = await planner.create(alice, { ...roomInput(3600), name: 'Пустое помещение' });
+    await expect(reviews.publish(alice, empty.id, empty.revision.id, true, true)).rejects.toMatchObject({ statusCode: 404 });
+    const input = kitchenInput(3600);
+    const furnished = await planner.revise(alice, empty.id, { ...input, baseRevisionId: empty.revision.id });
+    const { review, token } = await reviews.publish(alice, furnished.id, furnished.revision.id, true, true);
+    expect(await reviews.guest(token)).toEqual({ ...review, name: furnished.name });
+    expect(await reviews.asset(token, 'scene')).toEqual(input.scene);
+    expect(await reviews.asset(token, 'glb')).toEqual(input.glb);
+    await expect(reviews.publish(bob, furnished.id, furnished.revision.id, true)).rejects.toMatchObject({ statusCode: 404 });
+    expect((await pool.query('SELECT project_kind FROM cad_reviews WHERE id=$1', [review.id])).rows)
+      .toEqual([{ project_kind: 'planner' }]);
+  });
+
+  it('перечисляет опубликованные редакции без дублей, включая отозванные ссылки', async () => {
+    const first = await planner.create(alice, { ...kitchenInput(3600), name: 'История обзоров' });
+    expect(await planner.reviewedRevisions(alice, first.id)).toEqual([]);
+    await expect(planner.reviewedRevisions(bob, first.id)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.reviewedRevisions(alice, randomUUID())).rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.reviewedRevisions(alice, importedProject)).rejects.toMatchObject({ statusCode: 404 });
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const { review } = await reviews.publish(alice, first.id, first.revision.id);
+      await reviews.revoke(alice, first.id, review.id);
+    }
+
+    const second = await planner.revise(alice, first.id, { ...kitchenInput(3700), baseRevisionId: first.revision.id });
+    await reviews.publish(alice, second.id, second.revision.id);
+    await planner.revise(alice, second.id, { ...kitchenInput(3800), baseRevisionId: second.revision.id });
+    const revision = ({ id, number, createdAt }: typeof first.revision) => ({ id, number, createdAt });
+    expect(await planner.reviewedRevisions(alice, second.id)).toEqual([revision(second.revision), revision(first.revision)]);
+  });
+
+  it('читает один снимок со сценой и GLB из указанной редакции конструктора', async () => {
+    const { requestKey, ...original } = kitchenInput(3600);
+    const first = await planner.create(alice, { ...original, requestKey, name: 'Сцена и текстуры редакции' });
+    const changed = kitchenInput(4000);
+    const current = await planner.revise(alice, first.id, { ...changed, baseRevisionId: first.revision.id });
+    expect(await planner.revisionProjection(alice, first.id, first.revision.id)).toEqual(original);
+    expect(await planner.revisionProjection(alice, first.id, current.revision.id)).toEqual({
+      snapshot: changed.snapshot, scene: changed.scene, glb: changed.glb,
+    });
+    await expect(planner.revisionProjection(bob, first.id, first.revision.id)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.revisionProjection(alice, first.id, importedRevision)).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('переносит подтверждённый декор из отозванной ссылки в новую редакцию только один раз', async () => {
+    const input = kitchenInput(3600);
+    const project = await planner.create(alice, { ...input, name: 'Декор кухни' });
+    const baseRevisionId = project.revision.id;
+    expect(await planner.latestReviewAppearance(alice, project.id, baseRevisionId)).toBeNull();
+    const { review, token } = await reviews.publish(alice, project.id, baseRevisionId, true);
+    const choice = { partId: input.scene.panels[0].id, decorId: 'facade-a' };
+    const state = await reviews.saveAppearance(token, choice.partId, choice.decorId);
+    await reviews.revoke(alice, project.id, review.id);
+    const disabled = await reviews.publish(alice, project.id, baseRevisionId);
+    expect(disabled.review.allowAppearance).toBe(false);
+    expect(await reviews.check(token)).toBe(false);
+    expect(await planner.latestReviewAppearance(alice, project.id, baseRevisionId)).toEqual({
+      reviewId: review.id, revisionId: baseRevisionId, appearanceVersion: state.version, overrides: [choice],
+    });
+    await expect(planner.latestReviewAppearance(bob, project.id, baseRevisionId)).rejects.toMatchObject({ statusCode: 404 });
+
+    const originalB3d = Buffer.from('BZ85before-appearance');
+    await planner.saveRevisionB3d(alice, project.id, baseRevisionId, originalB3d);
+    const newScene = structuredClone(input.scene);
+    newScene.materials[0].color = '#aa99bb';
+    const newGlb = makeGlb(newScene);
+    const projectEdit = vi.fn((source: PlannerProjection, choices: readonly { partId: string; decorId: string }[]) => {
+      expect(source).toEqual({ snapshot: input.snapshot, scene: input.scene, glb: input.glb });
+      expect(choices).toEqual([choice]);
+      return { snapshot: { ...source.snapshot, appearance: [...choices] }, scene: newScene, glb: newGlb };
+    });
+    const request = { baseRevisionId, reviewId: review.id, appearanceVersion: state.version, requestKey: randomUUID() };
+    const revised = await planner.applyReviewAppearance(alice, project.id, request, projectEdit);
+    expect(revised.revision.number).toBe(2);
+    expect(revised.revision.id).not.toBe(baseRevisionId);
+    expect(revised.revision.snapshot).toEqual({ ...input.snapshot, appearance: [choice] });
+    expect(await planner.applyReviewAppearance(alice, project.id, request, projectEdit)).toEqual(revised);
+    expect(projectEdit).toHaveBeenCalledTimes(1);
+    expect(await planner.revisionAsset(alice, project.id, revised.revision.id, 'glb')).toEqual(newGlb);
+    expect(await planner.revisionExportSource(alice, project.id, baseRevisionId)).toEqual({
+      name: project.name, number: 1, scene: input.scene, b3d: originalB3d,
+    });
+    expect(await planner.revisionAsset(alice, project.id, baseRevisionId, 'glb')).toEqual(input.glb);
+    expect(await reviews.asset(disabled.token, 'glb')).toEqual(input.glb);
+    await expect(planner.applyReviewAppearance(alice, project.id, { ...request, requestKey: randomUUID() }, projectEdit))
+      .rejects.toMatchObject({ statusCode: 409 });
+    const oldWriter = { ...input, baseRevisionId: revised.revision.id, requestKey: randomUUID() };
+    await expect(planner.revise(alice, project.id, oldWriter)).rejects.toMatchObject({ code: '23514' });
+    const clear = { ...oldWriter, snapshot: { ...input.snapshot, appearance: [] } };
+    expect((await planner.revise(alice, project.id, clear)).revision.snapshot).toEqual(clear.snapshot);
+  });
+
+  it('отклоняет чужой обзор, пустой декор, отсутствие разрешения и устаревшую версию', async () => {
+    const input = kitchenInput(3600);
+    const project = await planner.create(alice, { ...input, name: 'Проверка переноса' });
+    const baseRevisionId = project.revision.id;
+    const other = await planner.create(alice, { ...kitchenInput(4100), name: 'Другая кухня' });
+    const wrong = await reviews.publish(alice, other.id, other.revision.id, true);
+    const disabled = await reviews.publish(alice, project.id, baseRevisionId);
+    const projectEdit = vi.fn((base: PlannerProjection) => base);
+    const request = { baseRevisionId, reviewId: disabled.review.id, appearanceVersion: 0, requestKey: randomUUID() };
+    await expect(planner.applyReviewAppearance(bob, project.id, request, projectEdit)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.applyReviewAppearance(alice, project.id, { ...request, reviewId: wrong.review.id }, projectEdit))
+      .rejects.toMatchObject({ statusCode: 404 });
+    await expect(planner.applyReviewAppearance(alice, project.id, request, projectEdit)).rejects.toMatchObject({ statusCode: 403 });
+    await reviews.revoke(alice, project.id, disabled.review.id);
+    const enabled = await reviews.publish(alice, project.id, baseRevisionId, true);
+    const pending = { ...request, reviewId: enabled.review.id };
+    await expect(planner.applyReviewAppearance(alice, project.id, pending, projectEdit)).rejects.toMatchObject({ statusCode: 422 });
+    await reviews.saveAppearance(enabled.token, input.scene.panels[0].id, 'facade-b');
+    await expect(planner.applyReviewAppearance(alice, project.id, pending, projectEdit)).rejects.toMatchObject({ statusCode: 409 });
+    expect(projectEdit).not.toHaveBeenCalled();
+    expect(await planner.project(alice, project.id)).toEqual(project);
+  });
+
+  it('после конкурентной записи применяет декор, соответствующий запрошенной версии', async () => {
+    const input = kitchenInput(3600);
+    const project = await planner.create(alice, { ...input, name: 'Параллельное согласование' });
+    const baseRevisionId = project.revision.id;
+    const { review, token } = await reviews.publish(alice, project.id, baseRevisionId, true);
+    const partId = input.scene.panels[0].id;
+    await reviews.saveAppearance(token, partId, 'facade-a');
+    const writer = await pool.connect();
+    try {
+      await writer.query('BEGIN');
+      const { rows } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await writer.query('UPDATE cad_reviews SET appearance_version=2 WHERE id=$1', [review.id]);
+      await writer.query("UPDATE cad_review_appearance SET decor_id='facade-b' WHERE review_id=$1", [review.id]);
+      const edit = vi.fn((base: PlannerProjection) => base);
+      const applying = planner.applyReviewAppearance(alice, project.id, {
+        baseRevisionId, reviewId: review.id, appearanceVersion: 2, requestKey: randomUUID(),
+      }, edit);
+      void applying.catch(() => undefined);
+      await vi.waitFor(async () => {
+        const blocked = await pool.query<{ waiting: boolean }>(`
+          SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid))) AS waiting
+        `, [rows[0].pid]);
+        expect(blocked.rows[0].waiting).toBe(true);
+      }, { timeout: 2_000, interval: 20 });
+      await writer.query('COMMIT');
+      expect((await applying).revision.number).toBe(2);
+      expect(edit).toHaveBeenCalledWith(
+        { snapshot: input.snapshot, scene: input.scene, glb: input.glb }, [{ partId, decorId: 'facade-b' }],
+      );
+    } finally {
+      await writer.query('ROLLBACK').catch(() => undefined);
+      writer.release();
+    }
   });
 
   it('повторяет тот же запрос и защищает редакцию от параллельной перезаписи', async () => {
