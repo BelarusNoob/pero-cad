@@ -8,6 +8,7 @@ import type { View } from './geometry';
 import { PartActions } from './PartActions';
 import { sceneMotions } from './motions';
 import { editableReviewPanels } from './review-materials';
+import type { ReviewSurfaceTexture } from './review-materials';
 import { createViewer } from './three-viewer';
 import type { DisplayOptions, PanelStyle, ViewerContext, ViewerDimensions, ViewerPick, ViewerState } from './three-viewer';
 import type { CameraAngle } from './three-assets';
@@ -29,7 +30,7 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
   preloadedGlb?: ArrayBuffer;
-  reviewAppearance?: { textures: ReadonlyMap<string, string>; onEdit?: (part: Part) => void };
+  reviewAppearance?: { textures: ReadonlyMap<string, ReviewSurfaceTexture>; onEdit?: (part: Part) => void };
 }) {
   const glbUrl = revision.glb?.url;
   const hasScene = Boolean(revision.scene);
