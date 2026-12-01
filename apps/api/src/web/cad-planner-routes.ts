@@ -1,14 +1,16 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { makeGlb } from '../../../../packages/web-model/src/glb.js';
+import { plannerFurnitureScene } from '../../../../packages/web-model/src/planner-export.js';
 import { buildPlannerScene, plannerBlocksSchema } from '../../../../packages/web-model/src/planner-layout.js';
 import { plannerRoomSchema, type PlannerSnapshot } from '../../../../packages/web-model/src/planner-room.js';
 import type { CadPlannerStore } from './cad-planner-store.js';
 import { registerCadPlannerCatalog } from './cad-planner-catalog.js';
-import { WebError } from './types.js';
-import { id, requestKey, stringValue } from './web-input.js';
+import { WebError, type Scene, type WebRuntime } from './types.js';
+import { disposition, id, requestKey, stringValue } from './web-input.js';
 
 const path = '/cad/planner/projects';
 const plannerBodyLimit = 64 * 1024;
+const maxColdExports = 2;
 
 function preparePlannerRevision(name: string, value: unknown, selected: unknown, hadBlocks = false) {
   const parsed = plannerRoomSchema.safeParse(value);
@@ -35,7 +37,9 @@ export function registerCadPlannerRoutes(
   app: FastifyInstance,
   store: CadPlannerStore,
   requireOwner: (request: FastifyRequest) => Promise<string>,
+  exportB3d: WebRuntime['exportB3d'],
 ) {
+  const exportFlights = new Map<string, Promise<Buffer>>();
   registerCadPlannerCatalog(app, requireOwner);
   app.get(path, async request => ({ projects: await store.list(await requireOwner(request)) }));
 
@@ -65,6 +69,41 @@ export function registerCadPlannerRoutes(
         requestKey: key,
       });
       return reply.code(201).send({ project });
+    },
+  );
+
+  app.get<{ Params: { projectId: string; revisionId: string } }>(
+    path + '/:projectId/revisions/:revisionId/b3d', { exposeHeadRoute: false }, async (request, reply) => {
+      const owner = await requireOwner(request);
+      const projectId = id(request.params.projectId, 'Проект не найден.');
+      const revisionId = id(request.params.revisionId, 'Редакция не найдена.');
+      const source = await store.revisionExportSource(owner, projectId, revisionId);
+      let bytes = source.b3d;
+      if (!bytes) {
+        const key = projectId + ':' + revisionId;
+        let flight = exportFlights.get(key);
+        if (!flight) {
+          if (exportFlights.size >= maxColdExports) {
+            throw new WebError(503, 'Сейчас готовятся другие выгрузки. Повторите скачивание через несколько секунд.');
+          }
+          flight = (async () => {
+            const current = await store.revisionExportSource(owner, projectId, revisionId);
+            if (current.b3d) return current.b3d;
+            let furniture: Scene;
+            try {
+              furniture = plannerFurnitureScene(current.scene);
+            } catch (failure) {
+              throw new WebError(409, failure instanceof Error ? failure.message : 'Для выгрузки добавьте мебель.');
+            }
+            return store.saveRevisionB3d(owner, projectId, revisionId, await exportB3d(furniture));
+          })().finally(() => exportFlights.delete(key));
+          exportFlights.set(key, flight);
+        }
+        bytes = await flight;
+      }
+      const title = source.name.replace(/[<>:"/\\|?*\x00-\x1f\p{Surrogate}]/gu, ' ').trim() || 'Мебель';
+      return reply.header('Content-Disposition', disposition(title + '.b3d', source.number))
+        .type('application/octet-stream').send(bytes);
     },
   );
 

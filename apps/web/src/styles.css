@@ -682,3 +682,7 @@ svg { flex-shrink: 0; }
 .planner-block[data-invalid='true'] { stroke: var(--error); }
 .planner-block-number { fill: var(--text); pointer-events: none; }
 .planner-plan-legend i.planner-block-key { background: var(--accent-surface); border-color: var(--accent-ink); }
+
+.planner-download { display: grid; justify-items: start; gap: 3px; }
+.planner-download small { font-size: 10px; white-space: nowrap; }
+.planner-download .form-error { max-width: 250px; margin-top: 0; }

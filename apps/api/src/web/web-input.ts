@@ -22,3 +22,11 @@ export function requestKey(request: FastifyRequest): string {
   }
   return key;
 }
+
+export function disposition(name: string, number: number) {
+  const extension = name.slice(name.lastIndexOf('.') + 1);
+  const ascii = `pero-r${number}.${extension}`;
+  const encoded = encodeURIComponent(name).replace(/['()*]/g, character =>
+    '%' + character.charCodeAt(0).toString(16).toUpperCase());
+  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
+}

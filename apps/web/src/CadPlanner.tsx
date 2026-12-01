@@ -6,6 +6,7 @@ import { dateLabel, millimetres, revisionNumber } from './format';
 import { plannerApi } from './planner-api';
 import { listPlannerTemplates, PlannerCatalog } from './PlannerCatalog';
 import { PlannerBlockFields } from './PlannerBlockFields';
+import { PlannerDownload } from './PlannerDownload';
 import { blockFitsRoom, blockTemplate, maxPlannerBlocks, newBlock, readBlockDraft, toBlockDraft } from './planner-blocks';
 import type { BlockDraft } from './planner-blocks';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
@@ -357,6 +358,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
         <button className="button secondary" type="button" onClick={() => setCatalogOpen(true)}>
           <Layers3 size={16} />Каталог блоков
         </button>
+        <PlannerDownload project={project} dirty={changed} onExpired={onExpired} />
         <button className="button primary" type="submit" form="planner-room-fields" disabled={!changed || !parsed.success || !blocksValid || mutation.busy || conflict}>
           {mutation.busy && <LoaderCircle size={16} className="spin" />}Сохранить помещение
         </button>

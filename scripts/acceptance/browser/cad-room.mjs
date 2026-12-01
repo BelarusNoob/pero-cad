@@ -1,10 +1,12 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 
-const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, catalog: { type: 'boolean', default: false }, layout: { type: 'boolean', default: false } } });
+const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, catalog: { type: 'boolean', default: false }, layout: { type: 'boolean', default: false }, 'export-b3d': { type: 'boolean', default: false }, 'b3d-out': { type: 'string' } } });
 if (!values['base-url']) throw new Error('Укажите --base-url.');
+if ((values['export-b3d'] || values['b3d-out']) && !values.layout) throw new Error('Для проверки B3D используйте --layout.');
 const target = new URL(values['base-url']);
 const local = ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) && target.protocol === 'http:';
 const staging = target.hostname === 'cad-staging.peromebel.by' && target.protocol === 'https:' && !target.port;
@@ -71,7 +73,7 @@ async function runLayout(page, context, project) {
 }
 
 try {
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
   const session = await context.request.post(base + '/api/web/session', { data: { token: invite }, maxRedirects: 0 });
   assert.equal(session.status(), 200, 'Вход сотрудника');
   const page = await context.newPage();
@@ -147,11 +149,25 @@ try {
     await page.getByLabel('Ширина помещения', { exact: true }).fill('3900');
   }
   const checkedRevision = values.layout ? await runLayout(page, context, project) : project.revision.id;
+  let b3dSha256;
+  if (values['export-b3d'] || values['b3d-out']) {
+    const waiting = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Скачать B3D', exact: true }).click();
+    const download = await waiting;
+    assert.ok(/\.b3d$/iu.test(download.suggestedFilename()));
+    const bytes = await readFile(await download.path());
+    assert.equal(bytes.subarray(0, 4).toString('ascii'), 'BZ85');
+    const address = `/api/web/cad/planner/projects/${project.id}/revisions/${checkedRevision}/b3d`;
+    const repeat = await context.request.get(base + address);
+    assert.ok(bytes.equals(await repeat.body()), 'B3D той же редакции побайтно совпадает');
+    b3dSha256 = createHash('sha256').update(bytes).digest('hex');
+    if (values['b3d-out']) await writeFile(values['b3d-out'], bytes, { flag: 'wx' });
+  }
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await plan.isVisible(), 'План доступен на мобильном экране');
   assert.deepEqual(errors, [], 'Исключения JavaScript в браузере');
   console.log(JSON.stringify({ scenario: 'planner-room', base, project: project.id, revision: checkedRevision,
-    dimensions: [3900, 2800, 2600], openings: 2, catalog: values.catalog, layout: values.layout, status: 'passed' }));
+    dimensions: [3900, 2800, 2600], openings: 2, catalog: values.catalog, layout: values.layout, b3dSha256, status: 'passed' }));
 } catch (error) {
   console.error((error instanceof Error ? error.message : String(error)).replaceAll(invite, '[скрыто]'));
   process.exitCode = 1;

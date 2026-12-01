@@ -24,7 +24,7 @@ import type { Session } from './storage.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
 import type { DimensionReviewCommand, ImageMime, ReferenceMode, Upload } from './types.js';
 import { createWebWorker } from './worker.js';
-import { id, requestKey, stringValue } from './web-input.js';
+import { disposition, id, requestKey, stringValue } from './web-input.js';
 
 const SESSION_COOKIE = 'pero_web_session';
 const DEMO_COOKIE = 'pero_web_demo';
@@ -135,14 +135,6 @@ async function chatInput(request: FastifyRequest, staging?: string) {
   const review = dimensionReview({ reviewId: fields.get('reviewId'), reviewVersion: fields.get('reviewVersion'), reviewAction: fields.get('reviewAction') });
   const selection = chatPreferences(fields.get('modelId'), fields.get('referenceMode'));
   return { text: messageText(fields.get('text'), images, review), images, review, ...selection };
-}
-
-function disposition(name: string, number: number) {
-  const extension = name.slice(name.lastIndexOf('.') + 1);
-  const ascii = `pero-r${number}.${extension}`;
-  const encoded = encodeURIComponent(name).replace(/['()*]/g, (character) =>
-    '%' + character.charCodeAt(0).toString(16).toUpperCase());
-  return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
 async function cadUpload(request: FastifyRequest, append: boolean) {
@@ -297,7 +289,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   }
 
   if (options.convertCadImport) {
-    registerCadPlannerRoutes(app, new CadPlannerStore(pool), request => requireSession(request, true));
+    registerCadPlannerRoutes(app, new CadPlannerStore(pool), request => requireSession(request, true), options.runtime.exportB3d);
     const cad = new CadStore(pool);
     const importWorker = createCadImportWorker(cad, options.convertCadImport);
     app.addHook('onReady', async () => { importWorker.start(); });
