@@ -7,9 +7,17 @@ export type PlannerProjectSummary = { id: string; kind: 'planner'; name: string;
 export type PlannerRevision = { id: string; number: number; createdAt: string; snapshot: PlannerSnapshot };
 export type PlannerProject = PlannerProjectSummary & { revision: PlannerRevision };
 
+export type PlannerReviewSelection = {
+  reviewId: string;
+  revisionId: string;
+  appearanceVersion: number;
+  overrides: { partId: string; decorId: string }[];
+};
+type ReviewAppearanceChange = { baseRevisionId: string; reviewId: string; appearanceVersion: number };
+
 const projects = '/cad/planner/projects';
 const projectPath = (id: string) => `${projects}/${encodeURIComponent(id)}`;
-const revisionPath = (id: string, revision: string, asset: 'scene' | 'glb' | 'b3d') =>
+const revisionPath = (id: string, revision: string, asset: 'scene' | 'glb' | 'b3d' | 'review-appearance') =>
   `${projectPath(id)}/revisions/${encodeURIComponent(revision)}/${asset}`;
 
 export const plannerApi = {
@@ -24,6 +32,12 @@ export const plannerApi = {
   },
   async save(id: string, payload: { baseRevisionId: string; room: PlannerRoom; blocks?: PlannerBlockInstance[] }, key: string, signal: AbortSignal) {
     return (await request<{ project: PlannerProject }>(`${projectPath(id)}/revisions`, { ...json(payload, key), signal })).project;
+  },
+  async reviewAppearance(id: string, revision: string, signal: AbortSignal) {
+    return request<{ appearance: PlannerReviewSelection | null }>(revisionPath(id, revision, 'review-appearance'), { signal });
+  },
+  async applyReviewAppearance(id: string, payload: ReviewAppearanceChange, key: string, signal: AbortSignal) {
+    return (await request<{ project: PlannerProject }>(`${projectPath(id)}/review-appearance`, { ...json(payload, key), signal })).project;
   },
   scene(id: string, revision: string, signal: AbortSignal) {
     return request<Scene>(revisionPath(id, revision, 'scene'), { signal });

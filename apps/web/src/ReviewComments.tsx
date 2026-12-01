@@ -1,9 +1,12 @@
 import { LoaderCircle, MessageSquare, RefreshCw, X } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { request } from './api';
 import type { ReactNode } from 'react';
 import { clockTime, dateLabel } from './format';
 import type { ReviewComment } from './review-api';
 import type { ReviewCommentDraft } from './review-comments';
+import { useCadRead } from './use-cad-read';
+import type { SessionExpired } from './use-cad-read';
 
 export function ReviewCommentsButton({ open, onClick }: { open: boolean; onClick: () => void }) {
   return <div className="cad-status cad-comment-toolbar">
@@ -80,4 +83,26 @@ export function ReviewCommentsPanel({ items, error, onFocus, onClose, onRefresh,
       </li>)}
     </ul>}
   </aside>;
+}
+
+const noPoll = () => false;
+
+export function OwnerReviewComments({ projectId, revisionId, onFocus, onExpired }: {
+  projectId: string;
+  revisionId: string;
+  onFocus: (comment: ReviewComment) => void;
+  onExpired: SessionExpired;
+}) {
+  const [open, setOpen] = useState(false);
+  const read = useCallback(async (signal: AbortSignal) => {
+    const path = `/cad/projects/${encodeURIComponent(projectId)}/revisions/${encodeURIComponent(revisionId)}/comments`;
+    return (await request<{ comments: ReviewComment[] }>(path, { signal })).comments;
+  }, [projectId, revisionId]);
+  const comments = useCadRead(read, noPoll, onExpired, open);
+  return <>
+    <ReviewCommentsButton open={open} onClick={() => setOpen(previous => !previous)} />
+    {open && <ReviewCommentsPanel items={comments.data} error={comments.error}
+      onFocus={comment => { onFocus(comment); setOpen(false); }}
+      onClose={() => setOpen(false)} onRefresh={() => comments.refresh()} />}
+  </>;
 }

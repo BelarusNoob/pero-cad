@@ -7,11 +7,15 @@ import { plannerApi } from './planner-api';
 import { listPlannerTemplates, PlannerCatalog } from './PlannerCatalog';
 import { PlannerBlockFields } from './PlannerBlockFields';
 import { PlannerDownload } from './PlannerDownload';
+import { CadShare } from './CadShare';
+import { PlannerReviewAppearance } from './PlannerReviewAppearance';
+import { useCommentFocus } from './review-comments';
+import { OwnerReviewComments } from './ReviewComments';
 import { blockFitsRoom, blockTemplate, maxPlannerBlocks, newBlock, readBlockDraft, toBlockDraft } from './planner-blocks';
 import type { BlockDraft } from './planner-blocks';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
 import type { PlannerCatalogChoice } from './PlannerCatalog';
-import type { PlannerProject } from './planner-api';
+import type { PlannerProject, PlannerReviewSelection } from './planner-api';
 import { defaultRoom, dimensionFields, newOpening, offsetOrigins, openingFields, openingLabels, readRoom, toRoomDraft, wallNames } from './planner-room-form';
 import type { OpeningDraft, OpeningKind, RoomDraft, Wall } from './planner-room-form';
 import { Brand } from './ProjectList';
@@ -170,6 +174,7 @@ function PlannerModel({ project, dark, onExpired }: { project: PlannerProject; d
   const { id, revision } = project;
   const read = useCallback((signal: AbortSignal) => plannerApi.scene(id, revision.id, signal), [id, revision.id]);
   const model = useCadRead(read, noPoll, onExpired);
+  const commentView = useCommentFocus();
   const loading = <div className="empty-state" role="status"><LoaderCircle size={27} className="spin" />Открываем 3D…</div>;
   const { widthMm, depthMm, heightMm } = revision.snapshot.room;
   return <>
@@ -177,10 +182,13 @@ function PlannerModel({ project, dark, onExpired }: { project: PlannerProject; d
       data-room-width={widthMm} data-room-depth={depthMm} data-room-height={heightMm}>
       Внутренние размеры {millimetres(widthMm)} × {millimetres(depthMm)} × {millimetres(heightMm)} мм
     </p>
+    {!!revision.snapshot.blocks?.length && <OwnerReviewComments projectId={id} revisionId={revision.id}
+      onFocus={commentView.focus} onExpired={onExpired} />}
     {model.error ? <PlannerLoadError error={model.error} onRetry={() => model.refresh()} /> :
       model.data ? <Suspense fallback={loading}>
         <ModelView revision={{ id: revision.id, number: revision.number, createdAt: revision.createdAt,
-          scene: model.data, glb: { url: plannerApi.glb(id, revision.id) } }} dark={dark} allowLegacyMaterials={false} showOverallDimensions={false} />
+          scene: model.data, glb: { url: plannerApi.glb(id, revision.id) } }} dark={dark} allowLegacyMaterials={false} showOverallDimensions={false}
+          reviewComment={{ active: commentView.active }} />
       </Suspense> : loading}
   </>;
 }
@@ -219,6 +227,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const [selected, setSelected] = useState<string>();
   const [error, setError] = useState('');
   const [saved, setSaved] = useState(false);
+  const [appearanceRevision, setAppearanceRevision] = useState<number>();
   const [conflict, setConflict] = useState(false);
   const mutation = useSave(onExpired);
   const catalogue = useCadRead(listPlannerTemplates, noPoll, onExpired, catalogOpen || blockDrafts.length > 0);
@@ -311,6 +320,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
       const result = await mutation.save(payload, (key, signal) => plannerApi.save(project.id, payload, key, signal));
       if (!result) return;
       setProject(result);
+      setAppearanceRevision(undefined);
       setDraft(toRoomDraft(result.revision.snapshot.room));
       setBlockDrafts((result.revision.snapshot.blocks ?? []).map(toBlockDraft));
       setSaved(true);
@@ -320,8 +330,22 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     }
   }
 
+  async function applyAppearance(selection: PlannerReviewSelection) {
+    if (mutation.busy || conflict || selection.revisionId !== project.revision.id) return;
+    const payload = {
+      baseRevisionId: project.revision.id, reviewId: selection.reviewId, appearanceVersion: selection.appearanceVersion,
+    };
+    const result = await mutation.save(payload, (key, signal) => plannerApi.applyReviewAppearance(project.id, payload, key, signal));
+    if (!result) return;
+    setProject(result);
+    setSaved(false);
+    setError('');
+    setAppearanceRevision(result.revision.number);
+  }
+
   function resolveConflict(latest: PlannerProject, keepDraft: boolean) {
     setProject(latest);
+    setAppearanceRevision(undefined);
     if (!keepDraft) {
       setDraft(toRoomDraft(latest.revision.snapshot.room));
       setBlockDrafts((latest.revision.snapshot.blocks ?? []).map(toBlockDraft));
@@ -364,8 +388,14 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
         </button>
       </div>
     </div>
-    {(saved || !parsed.success || error || conflict) && <div className="planner-messages">
+    <CadShare projectId={project.id} revisionId={project.revision.id}
+      canPublish={!!project.revision.snapshot.blocks?.length} onExpired={onExpired} />
+    {!!project.revision.snapshot.blocks?.length &&
+      <PlannerReviewAppearance key={project.revision.id} project={project} disabled={mutation.busy || conflict}
+        onApply={applyAppearance} onStaleBase={() => setConflict(true)} onExpired={onExpired} />}
+    {(saved || appearanceRevision !== undefined || !parsed.success || error || conflict) && <div className="planner-messages">
       {saved && <p className="muted" role="status">Помещение сохранено.</p>}
+      {appearanceRevision !== undefined && <p className="muted" role="status">Декоры применены к редакции {revisionNumber(appearanceRevision)}.</p>}
       {(!parsed.success || error) && <p className="form-error" role="alert">{error || fieldsError(parsed)}</p>}
       {conflict && <PlannerConflict projectId={project.id} furniture={blockDrafts.length > 0 || originalBlocks.length > 0}
         onResolve={resolveConflict} onExpired={onExpired} />}
@@ -393,7 +423,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
           selected={selectedBlock === block.id} onSelect={() => markBlock(block.id)}
           onChange={next => changeBlock(block.id, next)} onRemove={() => changeBlock(block.id)} />)}
       </form>
-      <section id="planner-view" className="workspace-panel planner-view" role="tabpanel" aria-labelledby={`planner-tab-${view}`}>
+      <section id="planner-view" className="workspace-panel planner-view cad-review-view" role="tabpanel" aria-labelledby={`planner-tab-${view}`}>
         {view === 'plan' ? parsed.success ? <RoomPlan room={parsed.data} selected={selected} onSelect={chooseOpening}
           blocks={plotted} selectedBlock={selectedBlock} onSelectBlock={chooseBlock} onMoveBlock={mutation.busy ? undefined : moveBlock} /> :
           <div className="empty-state"><p>{fieldsError(parsed)}</p></div> : <>
