@@ -458,4 +458,37 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     });
     expect(publish.statusCode).toBe(404);
   });
+
+  it('показывает семь версионированных блоков и строит превью с заданными размерами', async () => {
+    const route = `${prefix}/planner/catalog`;
+    const headers = { cookie: alice };
+    expect((await app.inject({ url: route })).statusCode).toBe(401);
+    const list = await app.inject({ url: route, headers });
+    expect(list.statusCode, list.body).toBe(200);
+    const items = list.json().templates;
+    expect(items.map((item: { id: string }) => item.id).sort()).toEqual([
+      'appliance-base', 'base-door', 'base-drawers', 'corner-filler', 'sink-base', 'tall-pantry', 'wall-door',
+    ]);
+    expect(items.every((item: { version: number }) => item.version === 1)).toBe(true);
+    const standard = await app.inject({ url: route + '/base-door/1/scene', headers });
+    const resized = await app.inject({ url: route + '/base-door/1/scene?widthMm=800', headers });
+    expect(resized.statusCode, resized.body).toBe(200);
+    const before: Scene = standard.json();
+    const after: Scene = resized.json();
+    expect(after.bounds.max[0] - after.bounds.min[0]).toBe(800);
+    expect(after.bounds.max[1] - after.bounds.min[1]).toBe(900);
+    const beforeSide = before.panels.find(part => part.id.endsWith('/side-l'));
+    const afterSide = after.panels.find(part => part.id.endsWith('/side-l'));
+    expect(beforeSide).toBeDefined();
+    expect(afterSide).toBeDefined();
+    expect(afterSide!.id).toBe(beforeSide!.id);
+    expect(beforeSide!.max[0] - beforeSide!.min[0]).toBe(16);
+    expect(afterSide!.max[0] - afterSide!.min[0]).toBe(16);
+    const model = await app.inject({ url: route + '/base-door/1/glb?widthMm=800', headers });
+    expect(model.headers['content-type']).toContain('model/gltf-binary');
+    expect(model.rawPayload.subarray(0, 4).toString()).toBe('glTF');
+    expect((await app.inject({ url: route + '/base-door/2/scene', headers })).statusCode).toBe(404);
+    expect((await app.inject({ url: route + '/base-door/1/scene?widthMm=20', headers })).statusCode).toBe(422);
+    expect((await app.inject({ url: route + '/base-door/1/scene?widthMm=600.1234', headers })).statusCode).toBe(200);
+  });
 });
