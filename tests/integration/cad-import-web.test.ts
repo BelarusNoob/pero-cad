@@ -5,7 +5,7 @@ import { setTimeout as pause } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { changeWebMaterial, compileWebModel, demoWebSpec, materialOptions } from '@bazis/web-model';
+import { changeWebMaterial, compileWebModel, defaultDecorCatalog, demoWebSpec, decorTextureParams, materialOptions } from '@bazis/web-model';
 import { migrate } from '@bazis/storage';
 import { buildApp } from '../../apps/api/src/app.js';
 import { createCadImportConverter } from '../../apps/api/src/web/cad-import-process.js';
@@ -218,5 +218,69 @@ describe.skipIf(!database || !hasB3dExporter)('загрузка B3D через A
     } finally {
       await reader.cancel().catch(() => undefined);
     }
+  });
+
+  it('сохраняет общий декор выбранной панели только в обзоре с разрешением владельца', async () => {
+    const source: Scene = JSON.parse(await readFile(fixtureScene, 'utf8'));
+    source.materials.push({ id: 'front-glass-proof', name: 'Панель для проверки', kind: 'front', color: '#b3cfa9', thickness: 4, unit: 'м²' });
+    source.panels.find(panel => panel.id === 'back')!.materialId = 'front-glass-proof';
+    const bytes = exportB3dBytesForTest(source);
+    const sent = await app.inject({ url: `${prefix}/imports`, ...upload(bytes, 'appearance-import', alice) });
+    expect(sent.statusCode, sent.body).toBe(202);
+    const project = await waitProject(sent.json().project.id);
+    expect(project.status, project.error).toBe('ready');
+    const revisionId = project.revisions[0].id;
+    const ownerRoute = `${prefix}/projects/${project.id}/review`;
+    const guestRoute = `${prefix}/review`;
+    const create = (allowAppearance: boolean) => app.inject({
+      method: 'POST', url: ownerRoute, headers: { cookie: alice }, payload: { revisionId, allowAppearance },
+    });
+
+    const deniedLink = (await create(false)).json();
+    const deniedGuest = { authorization: `Bearer ${deniedLink.token}` };
+    const disabled = await app.inject({ url: guestRoute, headers: deniedGuest });
+    expect(disabled.json().review.allowAppearance).toBe(false);
+    expect((await app.inject({ url: guestRoute + '/decors', headers: deniedGuest })).statusCode).toBe(403);
+    expect((await app.inject({ url: guestRoute + '/appearance', headers: deniedGuest })).statusCode).toBe(403);
+    expect((await app.inject({
+      method: 'DELETE', url: ownerRoute + '/' + deniedLink.review.id, headers: { cookie: alice },
+    })).statusCode).toBe(204);
+
+    const publication = await create(true);
+    expect(publication.statusCode, publication.body).toBe(201);
+    const { review, token } = publication.json();
+    expect(review.allowAppearance).toBe(true);
+    const guest = { authorization: `Bearer ${token}` };
+    const glb = await app.inject({ url: guestRoute + '/glb', headers: guest });
+    const model = await app.inject({ url: guestRoute + '/scene', headers: guest });
+    const partId = model.json().panels[0].id;
+    const page = await app.inject({ url: guestRoute + '/decors?category=wood&limit=1', headers: guest });
+    expect(page.statusCode).toBe(200);
+    const item = page.json().items[0];
+    const thumb = await app.inject({ url: item.thumbUrl, headers: guest });
+    expect(thumb.headers['content-type']).toContain('image/jpeg');
+    expect(thumb.headers['cache-control']).toContain('no-store');
+    expect((await app.inject({ url: item.textureUrl })).statusCode).toBe(404);
+    const texture = await app.inject({ url: item.textureUrl, headers: guest });
+    const params = decorTextureParams(defaultDecorCatalog().find(item.id)!);
+    expect(texture.headers['x-pero-repeat-x-mm']).toBe(String(params.scaleMm));
+    expect(texture.headers['x-pero-repeat-y-mm']).toBe(String(params.scaleMmY));
+    expect(texture.headers['x-pero-rotation-deg']).toBe(String(params.rotationDeg));
+
+    const set = (id: string, decorId: string | null) => app.inject({
+      method: 'POST', url: guestRoute + '/appearance', headers: guest, payload: { partId: id, decorId },
+    });
+    expect((await set('unknown-part', item.id)).statusCode).toBe(422);
+    const glassPart = (model.json() as Scene).panels.find(entry => entry.name === 'Стенка задняя');
+    expect(glassPart).toBeDefined();
+    expect((await set(glassPart!.id, item.id)).statusCode).toBe(422);
+    expect((await set(partId, 'made-up-decor')).statusCode).toBe(422);
+    const result = await set(partId, item.id);
+    const current = { version: 1, overrides: [{ partId, decorId: item.id }] };
+    expect(result.statusCode, result.body).toBe(200);
+    expect(result.json()).toEqual(current);
+    expect((await app.inject({ url: guestRoute + '/appearance', headers: guest })).json()).toEqual(current);
+    expect((await app.inject({ url: guestRoute + '/glb', headers: guest })).rawPayload.equals(glb.rawPayload)).toBe(true);
+    expect((await set(partId, null)).json()).toEqual({ version: 2, overrides: [] });
   });
 });

@@ -1,34 +1,27 @@
 import { Link2Off, LoaderCircle } from 'lucide-react';
-import { lazy, Suspense, useEffect, useState } from 'react';
-import { ApiError } from './api';
+import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import type { ReactNode } from 'react';
 import { revisionNumber } from './format';
 import { Brand } from './ProjectList';
-import type { Scene } from './types';
+import { readReviewAsset, reviewDenied, reviewPath } from './review-api';
+import { useReviewAppearance } from './review-appearance';
+import { ReviewDecorPanel } from './ReviewDecorPanel';
+import type { Part, Scene } from './types';
 import { loadModelView } from './Workspace';
 
-type ReviewMetadata = { id: string; revisionId: string; number: number; publishedAt: string; name: string };
+type ReviewMetadata = { id: string; revisionId: string; number: number; publishedAt: string; name: string; allowAppearance: boolean };
 type ReviewSnapshot = { review: ReviewMetadata; scene: Scene; glb: ArrayBuffer };
 type ReviewPage =
   | { phase: 'loading' | 'reconnecting' | 'denied' }
-  | { phase: 'ready'; snapshot: ReviewSnapshot };
+  | { phase: 'ready'; snapshot: ReviewSnapshot; appearanceVersion: number };
+type ReviewAccessEvent = { name: 'access'; appearanceVersion: number } | { name: 'revoked' };
 
-const reviewPath = '/api/web/cad/review';
 const ModelView = lazy(loadModelView);
 const heartbeatTimeout = 7000;
 const validToken = /^[A-Za-z0-9_-]{43}$/;
 
-async function readAsset(token: string, asset: '' | '/scene' | '/glb' | '/events', signal: AbortSignal) {
-  const response = await fetch(reviewPath + asset, {
-    signal, credentials: 'omit', mode: 'same-origin', referrerPolicy: 'no-referrer',
-    redirect: 'error', cache: 'no-store',
-    headers: { Authorization: `Bearer ${token}`, ...(asset === '/events' && { Accept: 'text/event-stream' }) },
-  });
-  if (!response.ok) throw new ApiError(response.status, 'Не удалось проверить доступ к обзору.');
-  return response;
-}
-
-async function observeAccess(token: string, signal: AbortSignal, onEvent: (event: 'access' | 'revoked') => void) {
-  const response = await readAsset(token, '/events', signal);
+async function observeAccess(token: string, signal: AbortSignal, onEvent: (event: ReviewAccessEvent) => void) {
+  const response = await readReviewAsset(token, '/events', signal);
   if (!response.body || !response.headers.get('content-type')?.startsWith('text/event-stream')) {
     throw new Error('События доступа недоступны.');
   }
@@ -45,7 +38,11 @@ async function observeAccess(token: string, signal: AbortSignal, onEvent: (event
       if (buffer.length > 16_384) throw new Error('Слишком длинное событие доступа.');
       for (const frame of frames) {
         const name = /^event:[ \t]*(access|revoked)[ \t]*\r?$/m.exec(frame)?.[1];
-        if (name === 'access' || name === 'revoked') onEvent(name);
+        if (name === 'revoked') onEvent({ name });
+        if (name === 'access') {
+          const payload = frame.split('\n').find(line => line.startsWith('data:'))?.slice(5);
+          onEvent({ name, appearanceVersion: readAppearanceVersion(payload) });
+        }
         if (signal.aborted) return;
       }
     }
@@ -54,15 +51,19 @@ async function observeAccess(token: string, signal: AbortSignal, onEvent: (event
   }
 }
 
-function reviewDenied(failure: unknown) {
-  return failure instanceof ApiError && [401, 403, 404, 410].includes(failure.status);
+function readAppearanceVersion(payload: string | undefined) {
+  try {
+    const version: unknown = JSON.parse(payload ?? '{}')?.appearanceVersion;
+    if (typeof version === 'number' && Number.isSafeInteger(version) && version >= 0) return version;
+  } catch { /* Пустое служебное событие поддерживает соединение. */ }
+  return 0;
 }
 
-function useCadReview(token: string): ReviewPage {
+function useCadReview(token: string, accessDenied: boolean): ReviewPage {
   const [page, setPage] = useState<ReviewPage>(() => ({ phase: validToken.test(token) ? 'loading' : 'denied' }));
 
   useEffect(() => {
-    if (!validToken.test(token)) return;
+    if (accessDenied || !validToken.test(token)) return;
     let stopped = false;
     let attempt: AbortController | undefined;
     let retryTimer: number | undefined;
@@ -95,7 +96,7 @@ function useCadReview(token: string): ReviewPage {
       const controller = new AbortController();
       const { signal } = controller;
       attempt = controller;
-      let accessConfirmed = false;
+      let appearanceVersion = -1;
       let snapshot: ReviewSnapshot | undefined;
       const current = () => attempt === controller && !signal.aborted;
       function armHeartbeatTimeout() {
@@ -104,8 +105,8 @@ function useCadReview(token: string): ReviewPage {
         heartbeatTimer = window.setTimeout(() => { if (current()) reconnect(); }, heartbeatTimeout);
       }
       function reveal() {
-        if (!accessConfirmed || !snapshot || !current()) return;
-        setPage({ phase: 'ready', snapshot });
+        if (appearanceVersion < 0 || !snapshot || !current()) return;
+        setPage({ phase: 'ready', snapshot, appearanceVersion });
         snapshot = undefined;
       }
 
@@ -114,15 +115,20 @@ function useCadReview(token: string): ReviewPage {
         await Promise.all([
           observeAccess(token, signal, event => {
             if (!current()) return;
-            if (event === 'revoked') return deny();
-            accessConfirmed = true;
+            if (event.name === 'revoked') return deny();
+            if (event.appearanceVersion > appearanceVersion) {
+              appearanceVersion = event.appearanceVersion;
+              const version = appearanceVersion;
+              setPage(previous => previous.phase === 'ready' && previous.appearanceVersion < version ?
+                { ...previous, appearanceVersion: version } : previous);
+            }
             armHeartbeatTimeout();
             reveal();
           }).then(() => { if (current()) reconnect(); }),
           Promise.all([
-            readAsset(token, '', signal).then(response => response.json() as Promise<{ review: ReviewMetadata }>),
-            readAsset(token, '/scene', signal).then(response => response.json() as Promise<Scene>),
-            readAsset(token, '/glb', signal).then(response => response.arrayBuffer()),
+            readReviewAsset(token, '', signal).then(response => response.json() as Promise<{ review: ReviewMetadata }>),
+            readReviewAsset(token, '/scene', signal).then(response => response.json() as Promise<Scene>),
+            readReviewAsset(token, '/glb', signal).then(response => response.arrayBuffer()),
           ]).then(([{ review }, scene, glb]) => {
             snapshot = { review, scene, glb };
             reveal();
@@ -163,13 +169,15 @@ function useCadReview(token: string): ReviewPage {
       window.removeEventListener('pageshow', restored);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [token]);
+  }, [token, accessDenied]);
 
-  return page;
+  return accessDenied ? { phase: 'denied' } : page;
 }
 
 export function CadReview({ token }: { token: string }) {
-  const page = useCadReview(token);
+  const [accessDenied, setAccessDenied] = useState(false);
+  const denyAccess = useCallback(() => setAccessDenied(true), []);
+  const page = useCadReview(token, accessDenied);
   const dark = document.documentElement.dataset.theme !== 'light';
   const opening = <div className="empty-state" role="status"><LoaderCircle size={25} className="spin" />Открываем 3D…</div>;
 
@@ -183,17 +191,43 @@ export function CadReview({ token }: { token: string }) {
         <div className="cad-project-heading">
           <div><h1>{page.snapshot.review.name}</h1><p className="muted">Редакция {revisionNumber(page.snapshot.review.number)}</p></div>
         </div>
-        <section className="workspace-panel" aria-label="Просмотр модели">
-          {page.snapshot.scene.materials.some(material => material.appearanceEstimate) &&
-            <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
-          <Suspense fallback={opening}>
-            <ModelView key={page.snapshot.review.revisionId} dark={dark} allowLegacyMaterials={false}
-              revision={{ id: page.snapshot.review.revisionId, number: page.snapshot.review.number,
-                scene: page.snapshot.scene, glb: { url: reviewPath + '/glb' } }}
-              preloadedGlb={page.snapshot.glb} />
-          </Suspense>
-        </section>
+        <ReviewViewer token={token} snapshot={page.snapshot} appearanceVersion={page.appearanceVersion}
+          dark={dark} opening={opening} onDenied={denyAccess} />
       </>}
     </main>
   </div>;
+}
+
+function ReviewViewer({ token, snapshot, appearanceVersion, dark, opening, onDenied }: {
+  token: string;
+  snapshot: ReviewSnapshot;
+  appearanceVersion: number;
+  dark: boolean;
+  opening: ReactNode;
+  onDenied: () => void;
+}) {
+  const { review, scene, glb } = snapshot;
+  const [part, setPart] = useState<Part>();
+  const appearance = useReviewAppearance(token, review.allowAppearance, appearanceVersion, onDenied);
+  return <section className="workspace-panel cad-review-view" aria-label="Просмотр модели">
+    {scene.materials.some(material => material.appearanceEstimate) &&
+      <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
+    {appearance.readError && <p className="cad-status" role="status">{appearance.readError}</p>}
+    {appearance.imageError && <div className="cad-status">
+      <p role="status">Не удалось показать часть декоров.</p>
+      <button className="button small secondary" type="button" onClick={appearance.retryImages}>Повторить</button>
+    </div>}
+    <Suspense fallback={opening}>
+      <ModelView key={review.revisionId} dark={dark} allowLegacyMaterials={false}
+        revision={{ id: review.revisionId, number: review.number, scene, glb: { url: reviewPath + '/glb' } }}
+        preloadedGlb={glb}
+        reviewAppearance={review.allowAppearance ? { textures: appearance.textures, onEdit: appearance.ready ? setPart : undefined } : undefined} />
+    </Suspense>
+    {part && <ReviewDecorPanel token={token} part={part} selected={appearance.overrides.get(part.id)}
+      editing={appearance.ready && (!appearance.savingPart || appearance.savingPart === part.id)}
+      applying={appearance.savingPart === part.id} saved={appearance.savedPart === part.id}
+      saveError={appearance.saveError?.partId === part.id ? appearance.saveError.message : undefined}
+      onPick={decorId => void appearance.apply(part.id, decorId)}
+      onClose={() => setPart(undefined)} onDenied={onDenied} />}
+  </section>;
 }

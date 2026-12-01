@@ -399,6 +399,7 @@ export type Material = {
   roughness?: number;
   /** A per-object finish keeps the procurement identity of the source material. */
   baseMaterialId?: string;
+  sourceMaterialId?: string;
   texture?: {image:string;rotationDeg?:number;scaleMm?:number;scaleMmY?:number};
 };
 export type Scene = {

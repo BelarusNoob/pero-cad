@@ -1,11 +1,33 @@
-import { LoadingManager, Texture } from 'three';
+import { LoadingManager, RepeatWrapping, SRGBColorSpace, Texture, TextureLoader } from 'three';
 import type { BufferGeometry, LineSegments, Material, Mesh, Object3D } from 'three';
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
+import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import type { Vec3 } from './types';
 
 export interface CameraAngle {
   direction: Vec3;
   up: Vec3;
+}
+
+export function isPrimaryGlbPrimitive(gltf: GLTF, mesh: Mesh): boolean {
+  // В GLB PERO примитив с индексом 0 содержит основную поверхность детали.
+  // Загрузчик Three.js хранит индекс каждой отдельной сетки в ассоциациях.
+  const reference = gltf.parser.associations.get(mesh);
+  return !!reference && 'primitives' in reference && reference.primitives === 0;
+}
+
+const reviewTextureLoader = new TextureLoader();
+
+export async function loadReviewTexture(url: string): Promise<Texture | undefined> {
+  const address = new URL(url);
+  if (address.protocol !== 'blob:' || address.origin !== window.location.origin) return;
+  const texture = await reviewTextureLoader.loadAsync(address.href);
+  texture.colorSpace = SRGBColorSpace;
+  texture.wrapS = RepeatWrapping;
+  texture.wrapT = RepeatWrapping;
+  texture.flipY = false;
+  texture.needsUpdate = true;
+  return texture;
 }
 
 export async function loadLocalGlb(url: string, signal: AbortSignal, preloaded?: ArrayBuffer) {

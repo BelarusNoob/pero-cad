@@ -42,7 +42,10 @@ describe.skipIf(!connectionString)('публичное согласование 
   async function importCabinet(owner: string, width: number, project?: { id: string; revisionId: string }) {
     const scene = compileScene(webSpecSchema.parse({
       version: 1, name: 'Шкаф',
-      modules: [{ id: 'cabinet', name: 'Шкаф', width, height: 720, depth: 400 }],
+      modules: [{
+        id: 'cabinet', name: 'Шкаф', width, height: 720, depth: 400, doors: 1, frontMaterial: 'front-glass-clear-6',
+        frontHandle: { length: 128, centers: 96, projection: 24, barDiameter: 10, postDiameter: 8 },
+      }],
     }));
     const glb = makeGlb(scene);
     const queued = await cad.queueImport(owner, {
@@ -69,7 +72,7 @@ describe.skipIf(!connectionString)('публичное согласование 
     expect(token).toMatch(/^[a-zA-Z0-9_-]{43}$/u);
     expect(Buffer.from(token, 'base64url')).toHaveLength(32);
     expect(review).toEqual({
-      id: expect.any(String), revisionId: first.revisionId, number: 1, publishedAt: expect.any(String),
+      id: expect.any(String), revisionId: first.revisionId, number: 1, publishedAt: expect.any(String), allowAppearance: false,
     });
     expect(await reviews.active(alice, first.id)).toEqual(review);
     expect(await reviews.check(token)).toBe(true);
@@ -126,5 +129,64 @@ describe.skipIf(!connectionString)('публичное согласование 
       await expect(reviews.asset(token, 'glb')).rejects.toMatchObject(unavailable);
     }
     await expect(reviews.revoke(alice, uploaded.id, randomUUID())).rejects.toMatchObject({ statusCode: 404 });
+  });
+
+  it('показывает разрешение на смену декора и по умолчанию блокирует её', async () => {
+    const uploaded = await importCabinet(alice, 600);
+    const { review, token } = await reviews.publish(alice, uploaded.id, uploaded.revisionId);
+    expect(review.allowAppearance).toBe(false);
+    expect((await reviews.guest(token)).allowAppearance).toBe(false);
+    expect(await reviews.appearanceVersion(token)).toBe(0);
+    await expect(reviews.appearance(token)).rejects.toMatchObject({ statusCode: 403 });
+    await expect(reviews.saveAppearance(token, uploaded.scene.panels[0].id, 'facade-a')).rejects.toMatchObject({ statusCode: 403 });
+    await reviews.revoke(alice, uploaded.id, review.id);
+    expect(await reviews.appearanceVersion(token)).toBeNull();
+    await expect(reviews.appearance(token)).rejects.toMatchObject(unavailable);
+  });
+
+  it('объединяет параллельные назначения и меняет версию только при изменении декора', async () => {
+    const uploaded = await importCabinet(alice, 600);
+    const { review, token } = await reviews.publish(alice, uploaded.id, uploaded.revisionId, true);
+    const [left, right] = uploaded.scene.panels.filter(part => uploaded.scene.materials
+      .some(material => material.id === part.materialId && material.kind === 'board'))
+      .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    const first = { partId: left.id, decorId: 'facade-a' };
+    const second = { partId: right.id, decorId: 'facade-b' };
+    expect(await reviews.active(alice, uploaded.id)).toEqual(review);
+    expect((await reviews.guest(token)).allowAppearance).toBe(true);
+    expect(await reviews.appearance(token)).toEqual({ version: 0, overrides: [] });
+    const saved = await Promise.all([
+      reviews.saveAppearance(token, first.partId, first.decorId),
+      reviews.saveAppearance(token, second.partId, second.decorId),
+    ]);
+    expect(saved.map(value => value.version).sort()).toEqual([1, 2]);
+    expect(await reviews.appearanceVersion(token)).toBe(2);
+    expect(await reviews.appearance(token)).toEqual({ version: 2, overrides: [first, second] });
+    expect(await reviews.saveAppearance(token, second.partId, second.decorId))
+      .toEqual({ version: 2, overrides: [first, second] });
+    expect(await reviews.saveAppearance(token, first.partId, null)).toEqual({ version: 3, overrides: [second] });
+    expect(await reviews.saveAppearance(token, first.partId, null)).toEqual({ version: 3, overrides: [second] });
+    expect(await reviews.asset(token, 'scene')).toEqual(uploaded.scene);
+    expect(await reviews.asset(token, 'glb')).toEqual(uploaded.glb);
+  });
+
+  it('принимает только подходящую панель опубликованной редакции и запрещает правку после отзыва', async () => {
+    const uploaded = await importCabinet(alice, 600);
+    const { review, token } = await reviews.publish(alice, uploaded.id, uploaded.revisionId, true);
+    const { scene } = uploaded;
+    const board = scene.panels.find(part => scene.materials.some(material => material.id === part.materialId && material.kind === 'board'))!;
+    const glass = scene.panels.find(part => part.materialId === 'front-glass-clear-6')!;
+    const back = scene.panels.find(part => scene.materials.some(material => material.id === part.materialId && material.kind === 'back'))!;
+    await expect(reviews.saveAppearance(token, 'другой-проект', 'facade-a')).rejects.toMatchObject({ statusCode: 422 });
+    for (const partId of [glass.id, back.id, scene.solids![0].id]) {
+      await expect(reviews.saveAppearance(token, partId, 'facade-a')).rejects.toMatchObject({ statusCode: 422 });
+    }
+    expect(await reviews.appearanceVersion(token)).toBe(0);
+    await reviews.saveAppearance(token, board.id, 'facade-a');
+    await reviews.revoke(alice, uploaded.id, review.id);
+    await expect(reviews.saveAppearance(token, board.id, null)).rejects.toMatchObject(unavailable);
+    expect(await reviews.appearanceVersion(token)).toBeNull();
+    const current = await reviews.publish(alice, uploaded.id, uploaded.revisionId, true);
+    expect(await reviews.appearance(current.token)).toEqual({ version: 0, overrides: [] });
   });
 });

@@ -4,11 +4,13 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { millimetres } from './format';
 import { bounds, cameraDirection, floorY, groupHierarchy, partGroup, sceneParts, viewerDepthSign } from './geometry';
 import type { View } from './geometry';
+import { createReviewMaterials, editableReviewPanels, panelTextureSpace } from './review-materials';
+import type { ReviewMesh, ReviewSurfaceTexture } from './review-materials';
 import { createScenePreview } from './scene-preview';
 import type { Motion, Scene, Vec2, Vec3 } from './types';
 import { MotionPlayer } from './viewer-motion';
 import type { MotionTargets } from './viewer-motion';
-import { disposeScene, loadLocalGlb } from './three-assets';
+import { disposeScene, isPrimaryGlbPrimitive, loadLocalGlb, loadReviewTexture } from './three-assets';
 import type { CameraAngle } from './three-assets';
 
 type Group = ReturnType<typeof partGroup>;
@@ -25,11 +27,8 @@ export interface DisplayOptions {
   motionTargets: MotionTargets;
 }
 
-interface PartMesh {
-  id: string;
-  mesh: T.Mesh;
+interface PartMesh extends ReviewMesh {
   anchor: T.Object3D;
-  original: T.Material | T.Material[];
   edges?: T.LineSegments;
 }
 
@@ -144,6 +143,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, selection, white, invisible]);
   const abort = new AbortController();
   const ray = new T.Raycaster();
+  const editablePanels = editableReviewPanels(scene);
+  const texturePanels = new Map(scene.panels.filter(part => editablePanels.has(part.id)).map(part => [part.id, part]));
+  const reviewMaterials = createReviewMaterials(editablePanels, loadReviewTexture, refreshMaterialDisplay);
+  let reviewMode = false;
   // Предпросмотр декоров: partId → клон материала с подменённой картой.
   const previews = new Map<string, { material: T.MeshStandardMaterial; texture: T.Texture; sharedTexture?: boolean }>();
   const textureLoader = new T.TextureLoader();
@@ -321,10 +324,23 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const wire = options.panelStyle === 'wire';
     // Превью декора главнее подсветки выбора и белого режима: иначе зелёная заливка
     // выбранной детали прячет текстуру. Каркас остаётся техническим режимом.
-    const preview = previews.get(part.id)?.material;
-    part.mesh.material = wire && part.edges ? invisible : preview ??
-      (options.panelStyle === 'white' ? white : selected ? selection : part.original);
+    const preview = reviewMode ? reviewMaterials.materialFor(part) : previews.get(part.id)?.material;
+    const shaded = options.panelStyle === 'white' ? white : selected && !reviewMode ? selection : part.original;
+    part.mesh.material = wire && part.edges ? invisible : preview ?? shaded;
     if (part.edges) part.edges.material = selected ? selectedEdge : wire ? wireEdge : standardEdge;
+  }
+
+  function refreshMaterialDisplay() {
+    if (abort.signal.aborted) return;
+    for (const part of records) applyDisplay(part);
+    render();
+  }
+
+  function setReviewAppearance(textures?: ReadonlyMap<string, ReviewSurfaceTexture>) {
+    const changedMode = reviewMode !== (textures !== undefined);
+    reviewMode = textures !== undefined;
+    reviewMaterials.setTextures(textures);
+    if (changedMode) refreshMaterialDisplay();
   }
 
   function setOptions(next: DisplayOptions) {
@@ -416,15 +432,20 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     render();
   }
 
-  function install(next: T.Object3D) {
+  function install(next: T.Object3D, primary?: (mesh: T.Mesh) => boolean) {
     const nextRecords: PartMesh[] = [];
+    next.updateMatrixWorld(true);
     next.traverse(object => {
       if (!(object as T.Mesh).isMesh) return;
       const mesh = object as T.Mesh;
       let node: T.Object3D | null = object;
       while (node && !parts.has(node.userData.partId)) node = node.parent;
       if (!node) return;
-      nextRecords.push({ id: node.userData.partId, mesh, anchor: node, original: mesh.material });
+      const id = node.userData.partId as string;
+      const isPrimary = primary?.(mesh) ?? true;
+      const panel = isPrimary ? texturePanels.get(id) : undefined;
+      nextRecords.push({ id, mesh, anchor: node, original: mesh.material, primary: isPrimary,
+        textureSpace: panel && panelTextureSpace(panel, mesh) });
     });
     const nextParts = new Set(nextRecords.map(part => part.id));
     if (!nextRecords.length || nextParts.size !== parts.size) {
@@ -459,6 +480,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     }
     motionPlayer.bind(modelFrame, root, anchors);
     if (motionPlayer.settled && !motionPlayer.atBase) refreshDimensions();
+    reviewMaterials.setParts(records);
     setOptions(options);
     return true;
   }
@@ -515,7 +537,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     void loadLocalGlb(url, abort.signal, preloadedGlb)
       .then(gltf => {
         if (abort.signal.aborted) disposeScene(gltf.scene, sharedMaterials);
-        else report(install(gltf.scene) ? 'ready' : model ? 'limited' : 'failed');
+        else report(install(gltf.scene, mesh => isPrimaryGlbPrimitive(gltf, mesh)) ? 'ready' : model ? 'limited' : 'failed');
       })
       .catch(() => { if (!abort.signal.aborted) report(model ? 'limited' : 'failed'); })
       .finally(() => { loadingFullModel = false; });
@@ -548,6 +570,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     setView,
     setOptions,
     loadFullModel,
+    setReviewAppearance,
     setPartPreview,
     clearPartPreviews,
     angle(): CameraAngle {
@@ -569,6 +592,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       renderer.domElement.removeEventListener('pointercancel', pointerCancel);
       renderer.domElement.removeEventListener('contextmenu', contextMenu);
       previewToken++;
+      reviewMaterials.close();
       for (const preview of previews.values()) disposePreview(preview);
       previews.clear();
       for (const record of records) record.mesh.material = record.original;

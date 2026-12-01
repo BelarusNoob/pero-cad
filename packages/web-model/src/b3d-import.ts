@@ -28,6 +28,10 @@ function label(value: unknown, fallback: string) {
   return (typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/gu, ' ').trim().slice(0, 180) : '') || fallback;
 }
 
+function readMaterialId(value?: string) {
+  return value && /^[A-Z0-9._~:/-]{1,200}$/iu.test(value) ? value : undefined;
+}
+
 function materialTexture(properties: ReadonlyMap<string, string>): Material['texture'] {
   const image = properties.get('PERO_TEXTURE_IMAGE');
   if (!image || !/^[a-z0-9][a-z0-9-]{0,80}$/iu.test(image)) return;
@@ -101,18 +105,20 @@ export function importB3d(bytes: Buffer, name: string): Scene {
     const known = Object.hasOwn(knownMaterials, name) ? knownMaterials[name] : undefined;
     const kind = fallback === 'edge' ? fallback : known?.kind ?? fallback;
     const properties = nativeProperties(node);
+    const sourceMaterialId = readMaterialId(properties.get('PERO_MATERIAL_ID'));
+    const baseMaterialId = readMaterialId(properties.get('PERO_MATERIAL_BASE_ID'));
     const nativeColor = properties.get('PERO_MATERIAL_COLOR');
     const sourceColor = nativeColor && /^#[a-f0-9]{6}$/iu.test(nativeColor) ? nativeColor.toLowerCase() : undefined;
     const color = sourceColor ?? known?.color;
     const sourceTexture = materialTexture(properties);
     const texture = sourceTexture && hasTexture(sourceTexture.image) ? sourceTexture : undefined;
     const appearanceEstimate = !sourceColor || Boolean(properties.get('PERO_TEXTURE_IMAGE') && !texture);
-    const key = JSON.stringify([name, kind, color, thickness, texture, appearanceEstimate]);
+    const key = JSON.stringify([name, kind, color, thickness, texture, appearanceEstimate, sourceMaterialId, baseMaterialId]);
     const cached = materials.get(key);
     if (cached) return cached;
     const material: Material = {
       id: 'b3d-material-' + (materials.size + 1), name, kind, color: color ?? '#b9b6b1', thickness,
-      appearanceEstimate, texture,
+      appearanceEstimate, texture, sourceMaterialId, baseMaterialId,
       unit: kind === 'edge' ? 'м' : kind === 'component' ? 'шт' : 'м²',
     };
     materials.set(key, material);
