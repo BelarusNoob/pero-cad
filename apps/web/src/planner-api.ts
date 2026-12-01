@@ -4,14 +4,15 @@ import type { PlannerRoom, PlannerSnapshot } from '../../../packages/web-model/s
 import type { Scene } from './types';
 
 export type PlannerProjectSummary = { id: string; kind: 'planner'; name: string; updatedAt: string };
-export type PlannerRevision = { id: string; number: number; createdAt: string; snapshot: PlannerSnapshot };
+export type PlannerRevisionInfo = { id: string; number: number; createdAt: string };
+export type PlannerRevision = PlannerRevisionInfo & { snapshot: PlannerSnapshot };
 export type PlannerProject = PlannerProjectSummary & { revision: PlannerRevision };
 
 export type PlannerReviewSelection = {
   reviewId: string;
   revisionId: string;
   appearanceVersion: number;
-  overrides: { partId: string; decorId: string }[];
+  overrides: { partId: string; decorId: string; decorName?: string; decorCode?: string }[];
 };
 type ReviewAppearanceChange = { baseRevisionId: string; reviewId: string; appearanceVersion: number };
 
@@ -32,6 +33,9 @@ export const plannerApi = {
   },
   async save(id: string, payload: { baseRevisionId: string; room: PlannerRoom; blocks?: PlannerBlockInstance[] }, key: string, signal: AbortSignal) {
     return (await request<{ project: PlannerProject }>(`${projectPath(id)}/revisions`, { ...json(payload, key), signal })).project;
+  },
+  async reviewedRevisions(id: string, signal: AbortSignal) {
+    return (await request<{ revisions: PlannerRevisionInfo[] }>(`${projectPath(id)}/reviewed-revisions`, { signal })).revisions;
   },
   async reviewAppearance(id: string, revision: string, signal: AbortSignal) {
     return request<{ appearance: PlannerReviewSelection | null }>(revisionPath(id, revision, 'review-appearance'), { signal });

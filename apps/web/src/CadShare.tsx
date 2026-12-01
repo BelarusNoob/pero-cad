@@ -22,10 +22,11 @@ async function readReview(endpoint: string, signal: AbortSignal) {
   return result.review;
 }
 
-export function CadShare({ projectId, revisionId, canPublish = true, onExpired }: {
+export function CadShare({ projectId, revisionId, canPublish = true, onExpired, onPublished }: {
   projectId: string;
   revisionId: string;
   canPublish?: boolean;
+  onPublished?: () => void;
   onExpired: (error: ApiError) => void;
 }) {
   const endpoint = `/api/web/cad/projects/${encodeURIComponent(projectId)}/review`;
@@ -92,6 +93,7 @@ export function CadShare({ projectId, revisionId, canPublish = true, onExpired }
       address.hash = new URLSearchParams({ review: published.token }).toString();
       setActive(published.review);
       setIssued({ reviewId: published.review.id, url: address.href });
+      onPublished?.();
     } catch (failure) {
       if (controller.signal.aborted) return;
       if (failure instanceof ApiError && failure.status === 401) onExpired(failure);
