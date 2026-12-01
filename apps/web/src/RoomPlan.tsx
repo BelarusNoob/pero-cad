@@ -106,13 +106,21 @@ export function RoomPlan({ room, selected, onSelect, blocks, selectedBlock, onSe
         const { min, max } = plannerBlockPlacement(room, block);
         const x = min[0], y = depth - max[2], w = max[0] - min[0], h = max[2] - min[2];
         if (![x, y, w, h].every(Number.isFinite)) return null;
+        const wallLength = horizontalWall(block.wall) ? width : depth;
+        const maxOffset = wallLength - block.dimensions.widthMm;
+
+        function moveWithinWall(offsetMm: number) {
+          if (!onMoveBlock || maxOffset < 0 || !Number.isFinite(offsetMm)) return;
+          const bounded = Math.min(maxOffset, Math.max(0, offsetMm));
+          if (bounded !== block.offsetMm) onMoveBlock(block.id, bounded);
+        }
         return <g key={block.id}>
           <rect x={x} y={y} width={w} height={h} className="planner-block"
             role="button" tabIndex={0} aria-label={`Блок ${number}, стена ${wallNames[block.wall].toLowerCase()}`}
             aria-pressed={selectedBlock === block.id} data-planner-block={block.id} data-wall={block.wall}
             data-elevated={block.elevationMm > 0} data-invalid={invalid}
             onPointerDown={event => {
-              if (!onMoveBlock || event.button !== 0 || !event.isPrimary) return;
+              if (!onMoveBlock || maxOffset < 0 || event.button !== 0 || !event.isPrimary) return;
               const coordinate = wallCoordinate(event, block.wall);
               if (coordinate === undefined) return;
               drag.current = { id: block.id, pointer: event.pointerId, coordinate, offset: block.offsetMm, moved: false };
@@ -127,7 +135,7 @@ export function RoomPlan({ room, selected, onSelect, blocks, selectedBlock, onSe
               if (!active.moved && Math.abs(delta) < 3) return;
               active.moved = true;
               const offset = Math.abs(delta) < 3 ? active.offset : Math.round((active.offset + delta) / 10) * 10;
-              if (offset !== block.offsetMm) onMoveBlock(block.id, offset);
+              moveWithinWall(offset);
             }}
             onLostPointerCapture={() => { drag.current = null; }}
             onClick={() => onSelectBlock(block.id)}
@@ -142,7 +150,7 @@ export function RoomPlan({ room, selected, onSelect, blocks, selectedBlock, onSe
               event.preventDefault();
               const facing = block.wall === 'front' || block.wall === 'left' ? -1 : 1;
               const distance = event.shiftKey ? 1 : 10;
-              onMoveBlock(block.id, block.offsetMm + facing * distance * (event.key === positive ? 1 : -1));
+              moveWithinWall(block.offsetMm + facing * distance * (event.key === positive ? 1 : -1));
             }}>
             <title>Блок {number} · {millimetres(block.dimensions.widthMm)} × {millimetres(block.dimensions.depthMm)} мм</title>
           </rect>
