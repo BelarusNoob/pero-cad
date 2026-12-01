@@ -381,6 +381,17 @@ export type ScenePanel = {
   groupId?: string;
   frame?: Frame & { width: number; height: number; thickness: number };
 };
+export type PreviewPart = {
+  id: string;
+  moduleId: string;
+  groupId?: string;
+  name: string;
+  materialId: string;
+  min: Vec3;
+  max: Vec3;
+  role: 'component';
+  appearanceEditable: boolean;
+};
 export type Material = {
   id: string;
   name: string;
@@ -412,6 +423,7 @@ export type Scene = {
   bounds: { min: Vec3; max: Vec3 };
   groups?: Group[];
   solids?: Solid[];
+  previewParts?: PreviewPart[];
   motions?: Motion[];
   motionWarnings?: MotionWarning[];
 };
