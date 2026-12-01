@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { decorTextureParams, defaultDecorCatalog } from './decor-catalog.js';
 import { makeGlb } from './glb.js';
@@ -20,18 +21,27 @@ const choicesSchema = z.array(z.object({
 
 type GlbImage = Pick<NonNullable<ReturnType<typeof getTextureAsset>>, 'bytes' | 'mimeType'>;
 
-export function applyPlannerDecor(scene: Scene, choices: readonly PlannerAppearanceChoice[]): Scene {
+function checkedChoices(choices: readonly PlannerAppearanceChoice[]): PlannerAppearanceChoice[] {
   const parsed = choicesSchema.safeParse(choices);
   if (!parsed.success) throw modelError('MODEL_INVALID', 'Проверьте выбранные детали и декоры.');
-  if (!parsed.data.length) return scene;
+  const seen = new Set<string>();
+  for (const { partId } of parsed.data) {
+    if (seen.has(partId)) throw modelError('MODEL_INVALID', 'Для одной детали указан повторный декор.');
+    seen.add(partId);
+  }
+  return parsed.data;
+}
+
+const byPartId = (a: PlannerAppearanceChoice, b: PlannerAppearanceChoice) => a.partId < b.partId ? -1 : a.partId > b.partId ? 1 : 0;
+
+export function applyPlannerDecor(scene: Scene, choices: readonly PlannerAppearanceChoice[]): Scene {
+  const checked = checkedChoices(choices);
+  if (!checked.length) return scene;
 
   const panels = new Map(scene.panels.map(part => [part.id, part]));
   const materials = new Map(scene.materials.map(material => [material.id, material]));
-  const seen = new Set<string>();
   const catalogue = defaultDecorCatalog();
-  const edits: SceneEdit[] = parsed.data.map(({ partId, decorId }) => {
-    if (seen.has(partId)) throw modelError('MODEL_INVALID', 'Для одной детали указан повторный декор.');
-    seen.add(partId);
+  const edits: SceneEdit[] = checked.map(({ partId, decorId }) => {
     const part = panels.get(partId);
     if (!part || part.moduleId === roomContextId || !isReviewDecorMaterial(materials.get(part.materialId)))
       throw modelError('MODEL_INVALID', 'На выбранной детали нельзя изменить декор мебели.');
@@ -56,7 +66,7 @@ export function createPlannerAppearanceRevision(snapshot: PlannerSnapshot, base:
   if (changes.length) {
     const stored = new Map((snapshot.appearance ?? []).map(choice => [choice.partId, choice]));
     for (const choice of changes) stored.set(choice.partId, { ...choice });
-    const appearance = [...stored.values()].sort((a, b) => a.partId < b.partId ? -1 : a.partId > b.partId ? 1 : 0);
+    const appearance = [...stored.values()].sort(byPartId);
     next = { ...snapshot, appearance };
   }
   const images = archivedImages && new Map(archivedImages);
@@ -69,4 +79,47 @@ export function createPlannerAppearanceRevision(snapshot: PlannerSnapshot, base:
     }
   }
   return { snapshot: next, scene, glb: makeGlb(scene, images) };
+}
+
+class PlannerPreviewImages extends Map<string, GlbImage> {
+  override get(id: string) {
+    // В новой геометрии могут появиться штатные материалы, которых ещё не было в архиве.
+    return super.get(id) ?? getTextureAsset(id);
+  }
+}
+
+export function reapplyArchivedPlannerAppearance(candidate: Scene, archived: Scene,
+  choices: readonly PlannerAppearanceChoice[], archivedImages?: ReadonlyMap<string, GlbImage>):
+  { scene: Scene; appearance: PlannerAppearanceChoice[]; glb: Buffer } {
+  const selected = new Map(checkedChoices(choices).map(choice => [choice.partId, choice]));
+  const previousParts = new Map(archived.panels.map(part => [part.id, part]));
+  const previousMaterials = new Map(archived.materials.map(material => [material.id, material]));
+  const materials = new Map(candidate.materials.map(material => [material.id, material]));
+  const appearance: PlannerAppearanceChoice[] = [];
+
+  const panels = candidate.panels.map(part => {
+    const selectedDecor = selected.get(part.id);
+    const stock = materials.get(part.materialId);
+    if (!selectedDecor || part.moduleId === roomContextId || !stock || !isReviewDecorMaterial(stock)) return part;
+    const priorPart = previousParts.get(part.id);
+    const saved = priorPart && previousMaterials.get(priorPart.materialId);
+    if (!saved || priorPart.moduleId === roomContextId || !isReviewDecorMaterial(saved))
+      throw modelError('MODEL_INVALID', 'Не найдена сохранённая отделка детали.');
+    const image = saved.texture?.image;
+    if (image && image !== 'none' && !archivedImages?.has(image))
+      throw modelError('MODEL_INVALID', 'В архиве отсутствуют байты сохранённой текстуры детали.');
+
+    const baseMaterialId = stock.baseMaterialId ?? stock.id;
+    const { color, texture, roughness, appearanceEstimate } = saved;
+    const materialId = saved.baseMaterialId === baseMaterialId && saved.id !== baseMaterialId ? saved.id :
+      'appearance-' + createHash('sha256').update(JSON.stringify([baseMaterialId, color, texture, roughness, appearanceEstimate]))
+        .digest('hex').slice(0, 24);
+    materials.set(materialId, { ...stock, id: materialId, baseMaterialId, color, texture, roughness, appearanceEstimate });
+    appearance.push(selectedDecor);
+    return { ...part, materialId };
+  });
+
+  const scene = appearance.length ? { ...candidate, panels, materials: [...materials.values()] } : candidate;
+  const images = archivedImages ? new PlannerPreviewImages(archivedImages) : undefined;
+  return { scene, appearance: appearance.sort(byPartId), glb: makeGlb(scene, images) };
 }
