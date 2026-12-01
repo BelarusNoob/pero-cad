@@ -110,10 +110,16 @@ function validateContours(panel: ScenePanel, loops: Segment[][]) {
     validatePath(loop, panel.name, true);
     if (Math.abs(area(loop)) < EPS) fail(panel, 'контур не имеет площади.');
   }
+  validateContourTopology(loops, reason => fail(panel, reason));
+}
+
+export function validateContourTopology(loops: Segment[][], reject: (reason: string) => never,
+  charge?: (comparisons: number) => void): void {
   const shapes = loops.map(sample);
   const segments = shapes.flatMap(polygonEdges).sort((a, b) => a.left - b.left);
   let active: typeof segments = [];
   for (const edge of segments) {
+    charge?.(2 * active.length);
     active = active.filter(item => item.right >= edge.left - tolerance);
     for (const other of active) {
       if (other.top < edge.bottom - tolerance || edge.top < other.bottom - tolerance) continue;
@@ -121,9 +127,9 @@ function validateContours(panel: ScenePanel, loops: Segment[][]) {
         const [first, second] = (edge.index + 1) % edge.count === other.index ? [edge, other] : [other, edge];
         const sameLine = Math.abs(cross(first.a, first.b, second.b)) < tolerance;
         const reverses = (first.a[0] - first.b[0]) * (second.b[0] - first.b[0]) + (first.a[1] - first.b[1]) * (second.b[1] - first.b[1]) > 0;
-        if (sameLine && reverses) fail(panel, 'соседние участки контура перекрываются.');
+        if (sameLine && reverses) reject('соседние участки контура перекрываются.');
       } else if (crosses(edge.a, edge.b, other.a, other.b)) {
-        fail(panel, edge.loop === other.loop ? 'контур пересекает сам себя.' : 'контуры пересекаются или соприкасаются.');
+        reject(edge.loop === other.loop ? 'контур пересекает сам себя.' : 'контуры пересекаются или соприкасаются.');
       }
     }
     active.push(edge);
@@ -133,9 +139,14 @@ function validateContours(panel: ScenePanel, loops: Segment[][]) {
   for (let index = 0; index < inside.length; index++) {
     const shape = inside[index];
     const limits = range(loops[index + 1]);
+    charge?.(outside.length);
     if (!inLoop(shape[0], outside) || limits.some(([lo, hi], axis) => lo <= outsideLimits[axis][0] || hi >= outsideLimits[axis][1]))
-      fail(panel, 'вырез должен целиком находиться внутри внешнего контура, с зазором от торца.');
-    if (inside.some(other => other !== shape && inLoop(shape[0], other))) fail(panel, 'вырезы не могут быть вложены друг в друга.');
+      reject('вырез должен целиком находиться внутри внешнего контура, с зазором от торца.');
+    if (inside.some(other => {
+      if (other === shape) return false;
+      charge?.(other.length);
+      return inLoop(shape[0], other);
+    })) reject('вырезы не могут быть вложены друг в друга.');
   }
 }
 
