@@ -9,6 +9,8 @@ import type { Pool } from 'pg';
 import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
+import { createCadImportWorker } from './cad-import-worker.js';
+import { CAD_UPLOAD_LIMIT, CadStore } from './cad-store.js';
 import type { WebOptions } from './config.js';
 import { registerDecorsRoutes } from './decors-route.js';
 import { registerReleaseRetentionRoute } from './release-retention.js';
@@ -159,6 +161,32 @@ function disposition(name: string, number: number) {
   return `attachment; filename="${ascii}"; filename*=UTF-8''${encoded}`;
 }
 
+async function cadUpload(request: FastifyRequest, append: boolean) {
+  if (!request.isMultipart()) throw new WebError(400, 'Выберите файл B3D.');
+  let file: { source: Buffer; sourceName: string; sourceFormat: 'b3d' } | undefined;
+  let baseRevisionId: string | undefined;
+  for await (const part of request.parts({
+    limits: { fileSize: CAD_UPLOAD_LIMIT + 1, parts: 3, files: 1, fields: 1, fieldSize: 128, headerPairs: 30 },
+  })) {
+    if (part.type === 'field') {
+      if (!append || part.fieldname !== 'baseRevisionId' || baseRevisionId !== undefined || part.valueTruncated) {
+        throw new WebError(400, 'Проверьте редакцию проекта.');
+      }
+      baseRevisionId = id(stringValue(part.value, 'редакцию проекта', 36), 'Редакция не найдена.');
+      continue;
+    }
+    const source = await buffer(part.file);
+    if (part.file.truncated || source.length > CAD_UPLOAD_LIMIT) throw new WebError(413, 'Размер B3D не должен превышать 32 МиБ.');
+    if (part.fieldname !== 'file' || file) throw new WebError(400, 'Выберите один файл B3D.');
+    const original = part.filename?.split(/[\\/]/u).at(-1)?.replace(/[\u0000-\u001F]/gu, '').trim();
+    if (!original || !/\.b3d$/iu.test(original)) throw new WebError(415, 'Выберите файл с расширением .b3d.');
+    if (!source.length) throw new WebError(400, 'В выбранном файле нет данных.');
+    file = { source, sourceName: original.slice(0, -4).slice(0, 156) + '.b3d', sourceFormat: 'b3d' };
+  }
+  if (!file) throw new WebError(400, 'Выберите файл B3D.');
+  return { ...file, baseRevisionId };
+}
+
 export async function registerWebRoutes(app: FastifyInstance, pool: Pool, options: WebOptions) {
   const store = new WebStore(pool);
   const activity = new ActivityFeed();
@@ -248,6 +276,53 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     if (replaced) activity.disconnectSession(replaced);
     sessionCookie(reply, SESSION_COOKIE, token, SESSION_SECONDS, options.secureCookies);
     if (cookie(request, DEMO_COOKIE)) sessionCookie(reply, DEMO_COOKIE, '', 0, options.secureCookies);
+  }
+
+  if (options.convertCadImport) {
+    const cad = new CadStore(pool);
+    const importWorker = createCadImportWorker(cad, options.convertCadImport);
+    app.addHook('onReady', async () => { importWorker.start(); });
+    app.addHook('onClose', async () => { await importWorker.stop(); });
+
+    app.get('/cad/projects', async request => ({
+      projects: await cad.list(await requireSession(request, true)),
+    }));
+
+    async function queueCadImport(request: FastifyRequest, reply: FastifyReply, projectId?: string) {
+      const owner = await requireSession(request, true);
+      const key = requestKey(request);
+      const input = await cadUpload(request, projectId !== undefined);
+      const project = await cad.queueImport(owner, { ...input, projectId, requestKey: key });
+      importWorker.wake();
+      return reply.code(202).send({ project });
+    }
+
+    const importLimit = { bodyLimit: CAD_UPLOAD_LIMIT + 32 * 1024 };
+    app.post('/cad/imports', importLimit, async (request, reply) => queueCadImport(request, reply));
+    app.post<{ Params: { projectId: string } }>('/cad/projects/:projectId/imports', importLimit, async (request, reply) =>
+      queueCadImport(request, reply, id(request.params.projectId, 'Проект не найден.')));
+
+    app.get<{ Params: { projectId: string } }>('/cad/projects/:projectId', async request => ({
+      project: await cad.project(
+        await requireSession(request, true), id(request.params.projectId, 'Проект не найден.'),
+      ),
+    }));
+
+    app.get<{ Params: { projectId: string; revisionId: string; asset: string } }>(
+      '/cad/projects/:projectId/revisions/:revisionId/:asset', async (request, reply) => {
+        const owner = await requireSession(request, true);
+        const { projectId, revisionId, asset } = request.params;
+        if (asset !== 'scene' && asset !== 'glb' && asset !== 'source') {
+          throw new WebError(404, 'Файл редакции не найден.');
+        }
+        const { data, sourceName } = await cad.revisionAsset(
+          owner, id(projectId, 'Проект не найден.'), id(revisionId, 'Редакция не найдена.'), asset,
+        );
+        if (asset === 'scene') return reply.send(data);
+        if (asset === 'glb') return reply.type('model/gltf-binary').send(data);
+        return reply.type('application/octet-stream').header('Content-Disposition', disposition(sourceName, 1)).send(data);
+      },
+    );
   }
 
   app.get('/session', async (request) => {

@@ -26,6 +26,7 @@ export interface SceneMaterial {
   baseMaterialId?: string;
   name: string;
   color: string;
+  appearanceEstimate?: boolean;
   kind: MaterialKind;
   unit: 'м²' | 'м' | 'шт';
   stockForm?: 'linear-profile' | 'turned-blank';

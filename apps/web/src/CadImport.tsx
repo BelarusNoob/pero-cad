@@ -1,0 +1,281 @@
+import { ArrowLeft, Box, Download, FileBox, FolderOpen, LoaderCircle, Upload } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import type { FormEvent, ReactNode } from 'react';
+import { actionKey, ApiError, errorText, unconfirmedResponse } from './api';
+import { dateLabel, revisionNumber } from './format';
+import { Brand } from './ProjectList';
+import type { Scene } from './types';
+import { loadModelView } from './Workspace';
+
+type ImportStatus = 'queued' | 'running' | 'ready' | 'failed';
+type CadProjectSummary = { id: string; kind: 'import'; name: string; updatedAt: string; status: ImportStatus };
+type CadRevision = { id: string; number: number; createdAt: string; sourceName: string; sourceFormat: 'b3d' | 'skp' };
+type CadProject = CadProjectSummary & { error: string | null; revisions: CadRevision[] };
+type SessionExpired = (error: ApiError) => void;
+
+const statusLabels: Record<ImportStatus, string> = {
+  queued: 'Ожидает обработки',
+  running: 'Готовим 3D-модель',
+  ready: 'Модель готова',
+  failed: 'Ошибка импорта',
+};
+const pending = ({ status }: CadProjectSummary) => status === 'queued' || status === 'running';
+const hasPending = (projects: CadProjectSummary[]) => projects.some(pending);
+const ModelView = lazy(loadModelView);
+const maxFileSize = 32 * 1024 * 1024;
+
+function projectPath(id: string) {
+  return `/projects/${encodeURIComponent(id)}`;
+}
+
+function assetPath(projectId: string, revisionId: string, asset: 'scene' | 'glb' | 'source') {
+  return `${projectPath(projectId)}/revisions/${encodeURIComponent(revisionId)}/${asset}`;
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const response = await fetch(`/api/web/cad${path}`, { cache: 'no-store', ...init });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || result === null) {
+    throw new ApiError(response.status, typeof result?.error === 'string' ? result.error : 'Сервис временно недоступен.');
+  }
+  return result as T;
+}
+
+async function list(signal: AbortSignal) {
+  return (await request<{ projects: CadProjectSummary[] }>('/projects', { signal })).projects;
+}
+
+function useCadRead<T>(
+  read: (signal: AbortSignal) => Promise<T>,
+  needsPoll: (value: T) => boolean,
+  onExpired: SessionExpired,
+) {
+  const [data, setData] = useState<T>();
+  const [error, setError] = useState('');
+  const [epoch, setEpoch] = useState(0);
+  useEffect(() => {
+    const abort = new AbortController();
+    let timer: number | undefined;
+    async function refresh() {
+      try {
+        const value = await read(abort.signal);
+        if (abort.signal.aborted) return;
+        setData(value);
+        setError('');
+        if (needsPoll(value)) timer = window.setTimeout(refresh, 1250);
+      } catch (failure) {
+        if (abort.signal.aborted) return;
+        if (failure instanceof ApiError && failure.status === 401) {
+          onExpired(failure);
+          return;
+        }
+        setError(errorText(failure));
+        if (unconfirmedResponse(failure)) timer = window.setTimeout(refresh, 3500);
+      }
+    }
+    void refresh();
+    return () => { abort.abort(); window.clearTimeout(timer); };
+  }, [read, needsPoll, onExpired, epoch]);
+
+  return {
+    data, error,
+    refresh(next?: T) {
+      if (next !== undefined) setData(next);
+      setError('');
+      setEpoch(value => value + 1);
+    },
+  };
+}
+
+function CadUpload({ project, onQueued, onExpired, onConflict, onCancel }: {
+  project?: CadProject;
+  onQueued: (project: CadProject) => void;
+  onExpired: SessionExpired;
+  onConflict?: () => void;
+  onCancel?: () => void;
+}) {
+  const [selection, setSelection] = useState<{ file: File; key: string }>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const sending = useRef<AbortController | null>(null);
+  useEffect(() => () => sending.current?.abort(), []);
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    if (!selection || sending.current || (project && pending(project))) return;
+    const controller = new AbortController();
+    sending.current = controller;
+    setBusy(true);
+    setError('');
+    try {
+      const form = new FormData();
+      form.append('file', selection.file);
+      const baseRevisionId = project?.revisions[0]?.id;
+      if (baseRevisionId) form.append('baseRevisionId', baseRevisionId);
+      const path = project ? `${projectPath(project.id)}/imports` : '/imports';
+      const { project: next } = await request<{ project: CadProject }>(path, {
+        method: 'POST', body: form, signal: controller.signal,
+        headers: { 'Idempotency-Key': selection.key },
+      });
+      if (!controller.signal.aborted) onQueued(next);
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      if (failure instanceof ApiError && failure.status === 401) {
+        onExpired(failure);
+        return;
+      }
+      if (!unconfirmedResponse(failure)) setSelection({ file: selection.file, key: actionKey() });
+      if (failure instanceof ApiError && failure.status === 409) onConflict?.();
+      setError(errorText(failure));
+    } finally {
+      if (!controller.signal.aborted) setBusy(false);
+      sending.current = null;
+    }
+  }
+
+  return <form className="stack-form cad-upload" onSubmit={submit}>
+    <label>Файл B3D
+      <input type="file" name="file" accept=".b3d" required disabled={busy || (project && pending(project))}
+        aria-describedby="cad-upload-format" onChange={event => {
+          const file = event.target.files?.[0];
+          const message = file && (!/\.b3d$/i.test(file.name)
+            ? 'Выберите файл с расширением .b3d.'
+            : !file.size ? 'Файл пуст.' : file.size > maxFileSize ? 'Выберите файл размером до 32 МиБ.' : '');
+          setError(message || '');
+          setSelection(file && !message ? { file, key: actionKey() } : undefined);
+        }} />
+    </label>
+    <p id="cad-upload-format" className="cad-upload-format">БАЗИС-Мебельщик 10.6 · до 32 МиБ</p>
+    {error && <p className="form-error" role="alert">{error}</p>}
+    <div className="cad-actions">
+      {onCancel && <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>Отмена</button>}
+      <button className="button primary" type="submit" disabled={!selection || busy || (project && pending(project))}>
+        {busy ? <LoaderCircle size={16} className="spin" /> : <Upload size={16} />}
+        {busy ? 'Загружаем…' : 'Загрузить B3D'}
+      </button>
+    </div>
+  </form>;
+}
+
+function CadReadError({ message, onRetry }: { message: string; onRetry: () => void }) {
+  return <div className="cad-read-error">
+    <p role="alert">{message}</p>
+    <button className="button small secondary" type="button" onClick={onRetry}>Обновить</button>
+  </div>;
+}
+
+function CadProjects({ onProject, onExpired }: { onProject: (id: string) => void; onExpired: SessionExpired }) {
+  const projects = useCadRead(list, hasPending, onExpired);
+  return <main className="cad-library scrollable">
+    <section className="cad-card" aria-labelledby="cad-upload-title">
+      <h1 id="cad-upload-title">Загрузить модель</h1>
+      <CadUpload onQueued={project => onProject(project.id)} onExpired={onExpired} />
+    </section>
+    <section className="cad-card" aria-labelledby="cad-models-title">
+      <h2 id="cad-models-title">Загруженные модели</h2>
+      {!projects.data && !projects.error && <p className="muted" role="status">Загружаем список…</p>}
+      {projects.error && <CadReadError message={projects.error} onRetry={() => projects.refresh()} />}
+      {projects.data?.length === 0 && <p className="muted">Здесь появятся загруженные модели.</p>}
+      {!!projects.data?.length && <ul className="cad-project-list">
+        {projects.data.map(project => <li key={project.id}>
+          <button type="button" className="project-item" onClick={() => onProject(project.id)}>
+            <span className="project-item-icon"><FileBox size={17} /></span>
+            <span className="project-item-content"><strong>{project.name}</strong>
+              <small>{statusLabels[project.status]} · {dateLabel(project.updatedAt)}</small>
+            </span>
+          </button>
+        </li>)}
+      </ul>}
+    </section>
+  </main>;
+}
+
+function CadRevisionView({ projectId, revision, dark, onExpired }: {
+  projectId: string; revision: CadRevision; dark: boolean; onExpired: SessionExpired;
+}) {
+  const read = useCallback((signal: AbortSignal) => request<Scene>(assetPath(projectId, revision.id, 'scene'), { signal }), [projectId, revision.id]);
+  const model = useCadRead(read, noPoll, onExpired);
+  const loading = <div className="empty-state" role="status"><LoaderCircle size={26} className="spin" />Открываем 3D…</div>;
+  if (model.error) return <CadReadError message={model.error} onRetry={() => model.refresh()} />;
+  if (!model.data) return loading;
+  return <>
+    {model.data.materials.some(material => material.appearanceEstimate) &&
+      <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
+    <Suspense fallback={loading}>
+      <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
+        dark={dark} allowLegacyMaterials={false} />
+    </Suspense>
+  </>;
+}
+
+function noPoll() { return false; }
+
+function CadWorkspace({ id, revisionId, dark, onRevision, onExpired }: {
+  id: string; revisionId?: string; dark: boolean;
+  onRevision: (revisionId?: string) => void; onExpired: SessionExpired;
+}) {
+  const read = useCallback(async (signal: AbortSignal) =>
+    (await request<{ project: CadProject }>(projectPath(id), { signal })).project, [id]);
+  const info = useCadRead(read, pending, onExpired);
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const project = info.data;
+  if (!project) return <main className="cad-workspace workspace">
+    {info.error ? <CadReadError message={info.error} onRetry={() => info.refresh()} /> :
+      <div className="empty-state" role="status"><LoaderCircle className="spin" size={27} />Загружаем модель…</div>}
+  </main>;
+  const latest = project.revisions[0];
+  const revision = project.revisions.find(item => item.id === revisionId) ?? latest;
+  return <main className="cad-workspace workspace">
+    <div className="cad-project-heading">
+      <div>
+        <h1>{project.name}</h1>
+        {revision && <p className="muted">{revision.sourceName}</p>}
+      </div>
+      <div className="cad-actions">
+        {revision && <>
+          <select className="cad-revision" aria-label="Редакция" value={revision.id} onChange={event => onRevision(event.target.value === latest?.id ? undefined : event.target.value)}>
+            {project.revisions.map(item => <option key={item.id} value={item.id}>Редакция {revisionNumber(item.number)}</option>)}
+          </select>
+          <a className="button secondary" href={`/api/web/cad${assetPath(id, revision.id, 'source')}`} download={revision.sourceName}>
+            <Download size={16} />Скачать исходник
+          </a>
+        </>}
+        {!uploadOpen && <button className="button secondary" type="button" disabled={pending(project)}
+          onClick={() => setUploadOpen(true)}><Upload size={16} />Загрузить редакцию</button>}
+      </div>
+    </div>
+    {pending(project) && <div className="cad-status" role="status"><LoaderCircle size={15} className="spin" />{statusLabels[project.status]}</div>}
+    {project.status === 'failed' && <p className="cad-status cad-import-error" role="alert">{project.error || 'Не удалось подготовить 3D-модель.'}</p>}
+    {info.error && <CadReadError message={info.error} onRetry={() => info.refresh()} />}
+    {uploadOpen && <CadUpload project={project} onExpired={onExpired} onCancel={() => setUploadOpen(false)} onConflict={() => info.refresh()}
+      onQueued={next => { info.refresh(next); setUploadOpen(false); onRevision(); }} />}
+    <section className="workspace-panel" aria-label="Просмотр модели">
+      {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired} /> :
+        <div className="empty-state"><Box size={31} /><h2>{pending(project) ? 'Подготавливаем модель' : '3D-модель пока недоступна'}</h2></div>}
+    </section>
+  </main>;
+}
+
+export function CadImport({ projectId, revisionId, account, dark, onArchive, onModels, onProject, onRevision, onExpired }: {
+  projectId?: string;
+  revisionId?: string;
+  account: ReactNode;
+  dark: boolean;
+  onArchive: () => void;
+  onModels: () => void;
+  onProject: (id: string) => void;
+  onRevision: (id?: string) => void;
+  onExpired: SessionExpired;
+}) {
+  return <div className="app-shell cad-shell">
+    <header className="cad-header">
+      <Brand />
+      <button className="button secondary" type="button" onClick={projectId ? onModels : onArchive}>
+        {projectId ? <FolderOpen size={16} /> : <ArrowLeft size={16} />}{projectId ? 'Загруженные модели' : 'К проектам'}
+      </button>
+      {account}
+    </header>
+    {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} dark={dark} onRevision={onRevision} onExpired={onExpired} /> :
+      <CadProjects onProject={onProject} onExpired={onExpired} />}
+  </div>;
+}

@@ -12,6 +12,7 @@ import { buildApp } from './app.js';
 import { migrate } from '@bazis/storage';
 import { join } from 'node:path';
 import { webConfig } from './web/config.js';
+import { createCadImportConverter } from './web/cad-import-process.js';
 import { b3dExport } from './web/export.js';
 
 async function main() {
@@ -40,6 +41,7 @@ async function main() {
     cfg, pool, onTurnAccepted: onTurn,
     web: {
       ...site,
+      convertCadImport: createCadImportConverter(),
       demoRecipeVersion: 3, // Версия геометрии и правил расчёта публичного образца.
       runtime: {
         plan: designWebFurniture, demo: demoWebSpec, listModels: listWebModels, reviewArtifact:reviewBuiltArtifact,

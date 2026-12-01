@@ -1,0 +1,237 @@
+import { deflateSync } from 'node:zlib';
+import { describe, expect, it } from 'vitest';
+import { importB3d } from '../src/b3d-import.js';
+import { glbParts, readGlbArtifact } from '../src/glb-artifact.js';
+import { makeGlb } from '../src/glb.js';
+import { readNativeArtifact } from '../src/native-artifact.js';
+import type { Vec2 } from '../src/spec.js';
+
+type Value = boolean | number | string | Buffer;
+type Native = { name: string; value?: Value; children: Native[] };
+const field = (name: string, value: Value): Native => ({ name, value, children: [] });
+const node = (name: string, ...children: Native[]): Native => ({ name, children });
+
+function integer(value: number) {
+  const bytes = Buffer.alloc(4);
+  bytes.writeInt32LE(value);
+  return bytes;
+}
+
+function doubles(values: readonly number[]) {
+  const bytes = Buffer.alloc(values.length * 8);
+  values.forEach((value, i) => bytes.writeDoubleLE(value, i * 8));
+  return bytes;
+}
+
+function section(root: Native): Buffer {
+  const dictionary = new Map<string, number>();
+  const gather = (entry: Native) => {
+    if (!dictionary.has(entry.name)) dictionary.set(entry.name, dictionary.size);
+    entry.children.forEach(gather);
+  };
+  gather(root);
+  const names = [...dictionary.keys()].map(name => Buffer.from(name, 'latin1'));
+  function encode(entry: Native): Buffer {
+    const value = entry.value;
+    let data: Buffer;
+    if (Buffer.isBuffer(value)) {
+      data = Buffer.concat([Buffer.of(7), integer(value.length), value]);
+    } else if (typeof value === 'string') {
+      const bytes = Buffer.from(value, 'utf16le');
+      data = Buffer.concat([Buffer.of(6), integer(bytes.length / 2), bytes]);
+    } else if (typeof value === 'number') {
+      data = Buffer.concat([Buffer.of(5), doubles([value])]);
+    } else {
+      data = Buffer.of(value === undefined ? 0 : value ? 1 : 2);
+    }
+    return Buffer.concat([
+      integer(dictionary.get(entry.name)!), integer(entry.children.length), data,
+      ...entry.children.map(encode),
+    ]);
+  }
+  return Buffer.concat([
+    integer(names.length), ...names.flatMap(name => [integer(name.length), name]), encode(root),
+  ]);
+}
+
+function fixture(objects: Native[], minor = 13): Buffer {
+  return Buffer.concat([
+    Buffer.from([0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0]),
+    section(node('Header', field('Version', 13))),
+    Buffer.from([1, 0, 0, 255, 1]),
+    deflateSync(section(node('Document', field('VersionMajor', 10), field('VersionMinor', minor),
+      node('Model', ...objects)))),
+  ]);
+}
+
+const line = (a: Vec2, b: Vec2) => Buffer.concat([Buffer.of(16), doubles([...a, ...b])]);
+const circle = (center: Vec2, radius: number) => Buffer.concat([Buffer.of(17), doubles([...center, radius])]);
+const arc = (center: Vec2, from: Vec2, to: Vec2) =>
+  Buffer.concat([Buffer.of(18), doubles([...center, ...from, ...to]), Buffer.of(1)]);
+const contour = (name: string, ...segments: Buffer[]) =>
+  field(name, Buffer.concat([integer(segments.length), ...segments]));
+function rectangle(x: number, y: number, width: number, height: number) {
+  const a: Vec2 = [x, y], b: Vec2 = [x + width, y], c: Vec2 = [x + width, y + height], d: Vec2 = [x, y + height];
+  return [line(a, b), line(b, c), line(c, d), line(d, a)];
+}
+
+function panel(id: number | undefined, ...fields: Native[]) {
+  return node('Obj', field('Type', 4002), field('Name', 'Панель'), field('Thick', 16),
+    ...(id === undefined ? [] : [field('ID', id)]),
+    ...(fields.some(item => item.name === 'Contour')
+      ? [] : [contour('Contour', ...rectangle(0, 0, 100, 50))]), ...fields);
+}
+
+function circularCut(center: Vec2, radius: number, low = -0.1, high = 5) {
+  return node('Cut', field('Elem', -1), field('Thickness', 0),
+    contour('Contour', ...rectangle(0, low, radius, high - low)),
+    contour('Trajectory', circle(center, radius)));
+}
+
+describe('Импорт нативного B3D', () => {
+  it('собирает контур по концам, переносит кромку и выборку при смене локального начала', () => {
+    const geometry = panel(44, field('Mat', 'ЛДСП Белая'),
+      node('Trans', field('X', 1), field('Y', 2), field('Z', 3)),
+      contour('Contour', circle([0, 0], 2), line([80, 40], [80, -10]), line([-20, -10], [80, -10]),
+        line([-20, 40], [80, 40]), line([-20, 40], [-20, -10])),
+      node('Butts', node('Butt', field('Elem', 2), field('Mat', 'ПВХ белая'),
+        field('Thick', 1), field('Width', 16))),
+      node('Cuts', circularCut([55, 20], 2, 11, 16.1)));
+    const bytes = fixture([node('Obj', field('Type', 4001), field('ID', 11), field('Name', 'Корпус'),
+      node('Trans', field('X', 500), field('Y', 100), field('Z', -10)),
+      node('Objs', node('Obj', field('Type', 4001), field('ID', 22), field('Name', 'Секция'),
+        node('Trans', field('Y', 5)), node('Objs', geometry))))]);
+    const scene = importB3d(bytes, 'Шкаф');
+    expect(scene).toMatchObject({ name: 'Шкаф', units: 'mm', bounds: { min: [481, 97, -7], max: [581, 147, 9] } });
+    expect(scene.groups).toMatchObject([
+      { id: 'b3d-11', name: 'Корпус' }, { id: 'b3d-22', parentId: 'b3d-11', name: 'Секция' },
+    ]);
+    const [part] = scene.panels;
+    expect(part).toMatchObject({
+      id: 'b3d-44', groupId: 'b3d-22', min: [481, 97, -7], max: [581, 147, 9],
+      frame: { origin: [481, 97, -7], width: 100, height: 50, thickness: 16 },
+      holes: [{ face: 'max', center: [75, 30], depth: 5, diameter: 4 }],
+    });
+    expect(part.contours?.[1]).toEqual([{ type: 'circle', center: [20, 10], radius: 2 }]);
+    const [edge] = part.edges;
+    expect(part.contours?.[edge.contourIndex][edge.segmentIndex]).toEqual({
+      type: 'line', start: [100, 0], end: [0, 0],
+    });
+    expect(scene.materials.map(material => material.name)).toEqual(expect.arrayContaining(['ЛДСП Белая', 'ПВХ белая']));
+    expect([...glbParts(readGlbArtifact(makeGlb(scene)))].map(part => part.id)).toEqual(['b3d-44']);
+    expect(() => readNativeArtifact(bytes)).toThrow(/отсутствует идентификатор/);
+  });
+
+  it('воспроизводит круговой гиб, тело вращения и экструзию по исходным контурам', () => {
+    const bent = node('Obj', field('Type', 4002), field('ID', 61), field('Thick', 4), field('Bent', false),
+      node('Trans', field('Y', 130)),
+      contour('BentContour', arc([0, 0], [100, 0], [0, 100])),
+      contour('Contour', ...rectangle(0, 0, Math.PI * 50, 40)));
+    const turned = node('Obj', field('Type', 2001), field('ID', 62),
+      contour('Trajectory', circle([0, 0], 10)), contour('Contour', ...rectangle(0, 0, 10, 20)));
+    const extruded = node('Obj', field('Type', 2004), field('ID', 63), field('Thickness', 8),
+      node('ClipPlanes'), contour('Contour', circle([5, 6], 10), circle([5, 6], 3)));
+    const scene = importB3d(fixture([bent, turned, extruded]), 'Тумба');
+    expect(scene.panels[0]).toMatchObject({
+      id: 'b3d-61', bend: { center: [0, 0], startDegrees: 0, arcDegrees: 90, outerRadius: 100, thickness: 4 },
+    });
+    expect(scene.panels[0].min[0]).toBeCloseTo(0);
+    expect(scene.panels[0].min[1]).toBe(130);
+    expect(scene.panels[0].max[1]).toBe(170);
+    expect(scene.solids).toMatchObject([
+      { id: 'b3d-62', geometry: { kind: 'turned' }, min: [-10, -10, 0], max: [10, 10, 20] },
+      { id: 'b3d-63', geometry: { kind: 'extrusion', height: 8 }, min: [-5, -4, 0], max: [15, 16, 8] },
+    ]);
+    expect([...glbParts(readGlbArtifact(makeGlb(scene)))].map(part => part.id).sort())
+      .toEqual(['b3d-61', 'b3d-62', 'b3d-63']);
+  });
+
+  it('выдаёт повторяемые разные ID отсутствующим и повторяющимся номерам объектов', () => {
+    const bytes = fixture([panel(60), panel(60), panel(undefined), panel(42)]);
+    const ids = (name: string) => importB3d(bytes, name).panels.map(part => part.id);
+    expect(ids('Один')).toEqual(ids('Другой'));
+    expect(new Set(ids('Один')).size).toBe(4);
+    expect(ids('Один')[3]).toBe('b3d-42');
+  });
+
+  it('учитывает поворот родительской группы в мировых габаритах', () => {
+    const bytes = fixture([node('Obj', field('Type', 4001), field('ID', 11),
+      node('Trans', field('X', 120), field('Ry', Math.SQRT1_2), field('Rw', Math.SQRT1_2)),
+      node('Objs', panel(42, node('Trans', field('X', 20), field('Y', 10), field('Z', 5)))))]);
+    const [part] = importB3d(bytes, 'Шкаф').panels;
+    for (const [axis, value] of [125, 10, -120].entries()) expect(part.min[axis]).toBeCloseTo(value);
+    for (const [axis, value] of [141, 60, -20].entries()) expect(part.max[axis]).toBeCloseTo(value);
+  });
+
+  it('помечает цвет знакомого материала, если в B3D записано только его имя', () => {
+    const bytes = fixture([panel(42, field('Mat', 'BAZIS_AUTO_DRAWER_OAK'))]);
+    expect(importB3d(bytes, 'Шкаф').materials[0]).toMatchObject({
+      kind: 'front', color: '#92704a', appearanceEstimate: true,
+    });
+  });
+
+  it('сохраняет цвет материала при недоступной текстуре из исходного файла', () => {
+    const user = (name: string, value: string) => node('', field('Name', name), field('Value', value));
+    const bytes = fixture([panel(42, field('Mat', 'ЛДСП зелёная'), node('Params', node('User',
+      user('PERO_MATERIAL_COLOR', '#217338'), user('PERO_TEXTURE_IMAGE', 'unknown-source-texture'))))]);
+    const scene = importB3d(bytes, 'Шкаф');
+    expect(scene.materials[0]).toMatchObject({ name: 'ЛДСП зелёная', color: '#217338', appearanceEstimate: true });
+    expect(scene.materials[0].texture).toBeUndefined();
+    expect([...glbParts(readGlbArtifact(makeGlb(scene)))][0].id).toBe('b3d-42');
+  });
+
+  it.each([
+    ['вне заготовки', [-4, 10]],
+    ['на наружном торце', [1, 10]],
+    ['в существующем вырезе', [20, 20]],
+  ] as const)('отказывает на круглой выборке %s', (_place, center) => {
+    const bytes = fixture([panel(42,
+      contour('Contour', ...rectangle(0, 0, 100, 50), circle([20, 20], 5)),
+      node('Cuts', circularCut([...center], 2)))]);
+    expect(() => importB3d(bytes, 'Шкаф')).toThrow(/отверстие.+выходит.+пересекает/i);
+  });
+
+  it('отказывает на пересечении круглых выборок в материале', () => {
+    const bytes = fixture([panel(42, node('Cuts', circularCut([25, 20], 2), circularCut([26, 20], 2)))]);
+    expect(() => importB3d(bytes, 'Шкаф')).toThrow(/отверстия.+пересекаются/i);
+  });
+
+  it('сохраняет две выборки на разных сторонах при положительной толщине перемычки', () => {
+    const bytes = fixture([panel(42, node('Cuts', circularCut([25, 20], 2), circularCut([25, 20], 2, 12, 16.1)))]);
+    expect(importB3d(bytes, 'Шкаф').panels[0].holes).toMatchObject([
+      { face: 'min', depth: 5 }, { face: 'max', depth: 4 },
+    ]);
+  });
+
+  it('отказывает на самопересечении контура с ненулевой площадью', () => {
+    const points: Vec2[] = [[0, 0], [100, 80], [0, 50], [80, 0]];
+    const bytes = fixture([panel(42,
+      contour('Contour', ...points.map((point, index) => line(point, points[(index + 1) % points.length]))))]);
+    expect(() => importB3d(bytes, 'Шкаф')).toThrow(/контур.+пересекает сам себя/i);
+  });
+
+  it('отказывает на вырезе, пересекающем внешний контур', () => {
+    const bytes = fixture([panel(42,
+      contour('Contour', ...rectangle(0, 0, 100, 50), ...rectangle(75, 15, 50, 20)))]);
+    expect(() => importB3d(bytes, 'Шкаф')).toThrow(/контуры.+пересекаются/i);
+  });
+
+  it('отказывает на двух пересекающихся вырезах', () => {
+    const bytes = fixture([panel(42,
+      contour('Contour', ...rectangle(0, 0, 100, 50), circle([20, 20], 8), circle([29, 20], 8)))]);
+    expect(() => importB3d(bytes, 'Шкаф')).toThrow(/контуры.+пересекаются/i);
+  });
+
+  it('отказывает на незамкнутом контуре, чужой версии, повреждённых данных и неподдерживаемой геометрии', () => {
+    expect(() => importB3d(fixture([panel(1, contour('Contour', line([0, 0], [1, 1])))]), 'Панель'))
+      .toThrow(/контур.+замкнут/i);
+    expect(() => importB3d(fixture([panel(1)], 14), 'Панель')).toThrow(/верси/);
+    expect(() => importB3d(fixture([panel(1)]).subarray(0, 100), 'Панель')).toThrow(/B3D/);
+    expect(() => importB3d(fixture([node('Obj', field('Type', 8001))]), 'Панель'))
+      .toThrow(/тип.*8001/i);
+    expect(() => importB3d(fixture([node('Obj', field('Type', 2004), field('Thickness', 2),
+      contour('Contour', ...rectangle(0, 0, 8, 8)), node('ClipPlanes', node('Plane')))]), 'Тело'))
+      .toThrow(/секущ.+плоскост/i);
+    expect(() => importB3d(Buffer.alloc(32 * 1024 * 1024 + 1), 'Модель')).toThrow(/размер/i);
+  });
+});

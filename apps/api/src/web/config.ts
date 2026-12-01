@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import type { CadImportConvert } from './cad-import-process.js';
 import { digest } from './storage.js';
 import type { WebRuntime } from './types.js';
 
@@ -9,6 +10,7 @@ export interface WebOptions {
   publicOrigin?: string;
   secureCookies: boolean;
   staticRoot: string;
+  convertCadImport?: CadImportConvert;
   runtime: WebRuntime;
 }
 

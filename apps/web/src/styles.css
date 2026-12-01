@@ -512,3 +512,57 @@ svg { flex-shrink: 0; }
   .viewport-help svg, .viewport-help span:not(.touch-help) { display: none; }
   .viewport-help .touch-help { display: inline; }
 }
+
+.project-import-entry { justify-content: flex-start; margin: 0 0 24px; }
+.new-project.with-import { margin-bottom: 6px; }
+.cad-header, .cad-project-heading {
+  flex: 0 0 auto; display: flex; align-items: center; gap: 12px;
+  padding: 10px 16px; border-bottom: 1px solid var(--line-strong);
+}
+.cad-header { background: var(--sidebar); }
+.cad-header .header-actions { margin-inline-start: auto; }
+.cad-project-heading { justify-content: space-between; flex-wrap: wrap; }
+.cad-project-heading h1 { font-size: 19px; line-height: 1.24; overflow-wrap: anywhere; }
+.cad-project-heading p { font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+.cad-workspace { flex: 1; overflow: auto; }
+.cad-workspace .workspace-panel { min-height: 325px; }
+.cad-library {
+  flex: 1; display: grid; align-content: start; align-items: start;
+  grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px;
+  width: min(100%, 980px); margin-inline: auto; padding: 26px 18px;
+}
+.cad-card { min-width: 0; padding: 17px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); }
+.cad-card h1, .cad-card h2 { font-size: 17px; line-height: 1.3; margin-bottom: 13px; }
+.cad-card > p { font-size: 13px; }
+.cad-upload { gap: 8px; }
+.cad-workspace .cad-upload {
+  width: min(100%, 420px); padding: 13px 16px; border-bottom: 1px solid var(--line); margin-bottom: 4px;
+}
+.cad-upload input[type='file'] { font-size: 13px; }
+.cad-upload-format, .cad-status, .cad-read-error { font-size: 12px; color: var(--muted); }
+.cad-status, .cad-read-error { display: flex; align-items: center; gap: 8px; padding: 8px 16px; overflow-wrap: anywhere; }
+.cad-card .cad-read-error { padding: 8px 0; }
+.cad-import-error, .cad-read-error { color: var(--error); }
+.cad-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+.cad-revision { border: 1px solid var(--line-strong); border-radius: 8px; background: var(--raised); padding: 7px; min-height: 39px; font-size: 13px; }
+.cad-project-list { list-style: none; padding: 0; margin: 0; }
+.cad-sign-in-back { margin-top: 12px; }
+
+@media (max-width: 1000px) {
+  .project-import-entry { display: none; }
+  .new-project.with-import { margin-bottom: 24px; }
+}
+
+@media (max-width: 620px) {
+  .cad-library { grid-template-columns: minmax(0, 1fr); padding: 14px 10px; }
+  .cad-header, .cad-project-heading { gap: 7px; padding: 8px; }
+  .cad-header .button { padding-inline: 8px; font-size: 11px; }
+  .cad-header .brand-lockup strong { font-size: 15px; }
+  .cad-project-heading h1 { font-size: 17px; }
+  .cad-project-heading .button, .cad-revision { font-size: 11px; min-height: 35px; padding-inline: 8px; }
+}
+
+@media (max-width: 360px) {
+  .cad-header .account-button span { display: none; }
+  .cad-header .brand-lockup strong { display: none; }
+}

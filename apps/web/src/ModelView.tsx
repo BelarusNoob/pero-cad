@@ -24,8 +24,9 @@ const panelStyles: { id: PanelStyle; label: string }[] = [
 ];
 type Menu = 'groups' | 'parts' | ViewerPick;
 
-export default function ModelView({ revision, dark, onExport, onAngle }: {
-  revision: Revision; dark: boolean; onExport: () => void; onAngle: (id: string, angle: CameraAngle) => void;
+export default function ModelView({ revision, dark, onExport, onAngle, allowLegacyMaterials = true }: {
+  revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
+  allowLegacyMaterials?: boolean;
 }) {
   const glbUrl = revision.glb?.url;
   const hasScene = Boolean(revision.scene);
@@ -120,7 +121,7 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
         pick => selectPick.current?.(pick), setPoseDimensions, setViewer, pick => contextPick.current?.(pick));
       controller.current = instance;
       return () => {
-        onAngle(revision.id, instance.angle());
+        onAngle?.(revision.id, instance.angle());
         controller.current = null;
         instance.close();
       };
@@ -212,7 +213,7 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
   if (!scene || !parts.length) return <div className="empty-state"><Box size={32} /><h2>Модель ещё не создана</h2><p>Опишите изделие в переписке, чтобы собрать первую редакцию.</p></div>;
   if (unavailable) return <div className="empty-state"><Box size={29} /><h2>{viewer.phase === 'failed' ? '3D-модель не загрузилась' : '3D недоступно в браузере'}</h2>
     {size && <p>Габариты Ш × В × Г {size.map(millimetres).join(' × ')} мм</p>}
-    {revision.bazis?.status === 'ready' && <button type="button" className="button secondary" onClick={onExport}><Download size={16} /> В Базис</button>}
+    {onExport && revision.bazis?.status === 'ready' && <button type="button" className="button secondary" onClick={onExport}><Download size={16} /> В Базис</button>}
   </div>;
 
   return <div className="model-body">
@@ -245,7 +246,7 @@ export default function ModelView({ revision, dark, onExport, onAngle }: {
       </div>
       {typeof menu === 'object' && menuPart && <PartActions part={menuPart} point={menu.point} touch={menu.touch} motion={menuMechanism}
         warning={menuMechanism && warnings.get(menuMechanism.id)} open={!!menuMechanism && isOpen(menuMechanism)} onHide={() => hidePart(menuPart.id)} onToggle={() => { if (menuMechanism) toggle(menuMechanism); }}
-        onMaterial={() => { if (menuPart) { setDecorTarget(menuPart.id); setMenu(undefined); } }} />}
+        onMaterial={allowLegacyMaterials ? () => { setDecorTarget(menuPart.id); setMenu(undefined); } : undefined} />}
       {decorPart && <DecorPanel part={decorPart} material={scene?.materials.find(item => item.id === decorPart.materialId)}
         pending={pending} targetDecor={pending.get(decorPart.id)}
         projectId={projectId} baseRevisionId={revision.id} onPick={item => pickDecor(decorPart.id, item)}

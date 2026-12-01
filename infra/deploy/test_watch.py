@@ -448,6 +448,10 @@ class RuntimeGateTests(unittest.TestCase):
         offsets = [query.index(fragment) for fragment in order]
         self.assertEqual(offsets, sorted(offsets))
         self.assertIn("status IN ('queued', 'running')", query)
+        self.assertIn("to_regclass('public.cad_import_jobs')", query)
+        self.assertIn("FROM cad_import_jobs WHERE status IN ('queued', 'running')", query)
+        self.assertLess(query.index("FOR UPDATE SKIP LOCKED"), query.index("FROM cad_import_jobs"))
+        self.assertLess(query.index("FROM cad_import_jobs"), query.index("UPDATE web_release_gate SET paused=true"))
 
 
 class BrowserSummaryTests(unittest.TestCase):

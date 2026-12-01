@@ -1,6 +1,6 @@
 import { inflateSync } from 'node:zlib';
 import { Matrix4, Quaternion, Vector3 } from 'three';
-import type { Segment, Vec2 } from './spec.js';
+import type { Frame, Segment, Vec2 } from './spec.js';
 
 type Value = string | number | boolean | Buffer | undefined;
 export type NativeNode = { name: string; value: Value; children: NativeNode[] };
@@ -16,7 +16,7 @@ export function badNative(message: string): never {
 export const nativeChild = (node: NativeNode | undefined, name: string) => node?.children.find(child => child.name === name);
 export const nativeValue = (node: NativeNode | undefined, name: string) => nativeChild(node, name)?.value;
 
-function section(bytes: Buffer, start: number) {
+function section(bytes: Buffer, start: number, budget?: { remaining: number }) {
   let offset = start;
   function take(length: number) {
     if (length < 0 || length > bytes.length - offset) badNative('усечённая запись.');
@@ -26,12 +26,17 @@ function section(bytes: Buffer, start: number) {
   }
   const uint = () => take(4).readUInt32LE();
   const count = uint();
-  if (count === 0 || count * 4 > bytes.length - offset) badNative('недопустимый словарь свойств.');
+  if (count === 0 || count * 4 > bytes.length - offset || (budget && count > 8192))
+    badNative('недопустимый словарь свойств.');
   const names = Array.from({ length: count }, () => take(uint()).toString('latin1'));
   function readNode(depth: number): NativeNode {
     const index = take(4).readInt32LE(), count = uint(), type = take(1)[0];
     if (depth > 128 || index < -1 || index >= names.length || count * 9 > bytes.length - offset)
       badNative('некорректное дерево объектов.');
+    if (budget) {
+      budget.remaining -= 1;
+      if (count > budget.remaining) badNative('в дереве B3D слишком много записей.');
+    }
     let value: Value;
     switch (type) {
       case 0: case 8: break;
@@ -44,43 +49,66 @@ function section(bytes: Buffer, start: number) {
       case 7: value = take(uint()); break;
       default: return badNative('неизвестный тип свойства.');
     }
-    return { name: names[index] ?? '', value, children: Array.from({ length: count }, () => readNode(depth + 1)) };
+    const children: NativeNode[] = [];
+    for (let i = 0; i < count; i++) children.push(readNode(depth + 1));
+    return { name: names[index] ?? '', value, children };
   }
   const root = readNode(0);
   return { root, offset };
 }
 
-export function readNativeArtifact(bytes: Buffer): ReadonlyMap<string, NativePart> {
+export function readNativeModel(bytes: Buffer, maxNodes?: number): NativeNode {
   if (!bytes.subarray(0, prefix.length).equals(prefix)) badNative('неверный заголовок BZ85.');
-  const header = section(bytes, prefix.length);
+  const budget = maxNodes === undefined ? undefined : { remaining: maxNodes };
+  const header = section(bytes, prefix.length, budget);
   if (header.root.name !== 'Header' || nativeValue(header.root, 'Version') !== 13 ||
       !bytes.subarray(header.offset, header.offset + marker.length).equals(marker)) badNative('неверная структура документа.');
-  const uncompressed = inflateSync(bytes.subarray(header.offset + marker.length), { maxOutputLength: limit });
-  const document = section(uncompressed, 0);
+  let uncompressed: Buffer;
+  try {
+    uncompressed = inflateSync(bytes.subarray(header.offset + marker.length), { maxOutputLength: limit });
+  } catch {
+    return badNative('не удалось распаковать документ.');
+  }
+  const document = section(uncompressed, 0, budget);
   if (document.offset !== uncompressed.length || document.root.name !== 'Document' ||
       nativeValue(document.root, 'VersionMajor') !== 10 || nativeValue(document.root, 'VersionMinor') !== 13)
     badNative('неверная версия документа.');
   const model = nativeChild(document.root, 'Model');
   if (!model?.children.length) return badNative('в файле нет модели.');
+  return model;
+}
 
+export function nativeFrame(node: NativeNode): Frame {
+  const trans = nativeChild(node, 'Trans');
+  const xyz = ['X', 'Y', 'Z'].map(key => nativeValue(trans, key) ?? 0);
+  const quat = ['Rx', 'Ry', 'Rz', 'Rw'].map((key, i) => nativeValue(trans, key) ?? Number(i === 3));
+  if (![...xyz, ...quat].every(value => typeof value === 'number' && Number.isFinite(value)))
+    return badNative('некорректное положение детали.');
+  const origin = xyz as Frame['origin'], rotation = quat as Frame['rotation'];
+  if (Math.abs(rotation.reduce((length, value) => length + value * value, 0) - 1) > 1e-6)
+    badNative('некорректный поворот детали.');
+  return { origin, rotation };
+}
+
+export function nativeProperties(node: NativeNode): ReadonlyMap<string, string> {
+  const properties = new Map<string, string>();
+  for (const item of nativeChild(nativeChild(node, 'Params'), 'User')?.children ?? []) {
+    const name = nativeValue(item, 'Name'), value = nativeValue(item, 'Value');
+    if (typeof name !== 'string' || typeof value !== 'string') continue;
+    if (properties.has(name)) badNative('повтор свойства детали.');
+    properties.set(name, value);
+  }
+  return properties;
+}
+
+export function readNativeArtifact(bytes: Buffer): ReadonlyMap<string, NativePart> {
+  const model = readNativeModel(bytes);
   const parts = new Map<string, NativePart>();
   function visit(node: NativeNode, parent: Matrix4) {
-    const trans = nativeChild(node, 'Trans');
-    const xyz = ['X', 'Y', 'Z'].map(key => nativeValue(trans, key) ?? 0);
-    const quat = ['Rx', 'Ry', 'Rz', 'Rw'].map((key, i) => nativeValue(trans, key) ?? Number(i === 3));
-    if (![...xyz, ...quat].every((value): value is number => typeof value === 'number' && Number.isFinite(value)))
-      return badNative('некорректное положение детали.');
-    const position = new Vector3().fromArray(xyz as number[]);
-    const rotation = new Quaternion().fromArray(quat as number[]);
-    if (Math.abs(rotation.lengthSq() - 1) > 1e-6) badNative('некорректный поворот детали.');
+    const frame = nativeFrame(node);
+    const position = new Vector3(...frame.origin), rotation = new Quaternion(...frame.rotation);
     const world = new Matrix4().compose(position, rotation, new Vector3(1, 1, 1)).premultiply(parent);
-    const properties = new Map<string, string>();
-    for (const item of nativeChild(nativeChild(node, 'Params'), 'User')?.children ?? []) {
-      const name = nativeValue(item, 'Name'), value = nativeValue(item, 'Value');
-      if (typeof name !== 'string' || typeof value !== 'string') continue;
-      if (properties.has(name)) badNative('повтор свойства детали.');
-      properties.set(name, value);
-    }
+    const properties = nativeProperties(node);
     const panelId = properties.get('PERO_PANEL_ID'), solidId = properties.get('PERO_SOLID_ID');
     const id = panelId ?? solidId;
     if (id) {
@@ -95,14 +123,16 @@ export function readNativeArtifact(bytes: Buffer): ReadonlyMap<string, NativePar
   return parts;
 }
 
-export function nativeContour(node: NativeNode | undefined, field: string): Segment[] {
+export function nativeContour(node: NativeNode | undefined, field: string, maxSegments = Infinity): Segment[] {
   const value = nativeValue(node, field);
   if (!Buffer.isBuffer(value) || value.length < 4) return badNative('отсутствует ' + field + '.');
   const contour: Buffer = value;
   const count = contour.readUInt32LE();
-  if (!count || count * 25 + 4 > contour.length) return badNative('некорректное число участков ' + field + '.');
+  if (!count || count > maxSegments || count * 25 + 4 > contour.length)
+    return badNative('некорректное число участков ' + field + '.');
   let at = 4;
   function read(index: number) {
+    if (at + index + 8 > contour.length) badNative('усечённый участок ' + field + '.');
     const coordinate = contour.readDoubleLE(at + index);
     if (!Number.isFinite(coordinate)) badNative('некорректная координата контура.');
     return coordinate;
