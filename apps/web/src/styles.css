@@ -686,3 +686,6 @@ svg { flex-shrink: 0; }
 .planner-download { display: grid; justify-items: start; gap: 3px; }
 .planner-download small { font-size: 10px; white-space: nowrap; }
 .planner-download .form-error { max-width: 250px; margin-top: 0; }
+
+.planner-appearance { display: grid; gap: 5px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 12px; }
+.planner-appearance .form-error { margin-top: 0; }

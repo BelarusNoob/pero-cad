@@ -3,9 +3,8 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react';
 import { actionKey, ApiError, errorText, unconfirmedResponse } from './api';
 import { CadShare } from './CadShare';
-import type { ReviewComment } from './review-api';
 import { useCommentFocus } from './review-comments';
-import { ReviewCommentsButton, ReviewCommentsPanel } from './ReviewComments';
+import { OwnerReviewComments } from './ReviewComments';
 import { dateLabel, revisionNumber } from './format';
 import { Brand } from './ProjectList';
 import type { Scene } from './types';
@@ -33,7 +32,7 @@ function projectPath(id: string) {
   return `/projects/${encodeURIComponent(id)}`;
 }
 
-function assetPath(projectId: string, revisionId: string, asset: 'scene' | 'glb' | 'source' | 'comments') {
+function assetPath(projectId: string, revisionId: string, asset: 'scene' | 'glb' | 'source') {
   return `${projectPath(projectId)}/revisions/${encodeURIComponent(revisionId)}/${asset}`;
 }
 
@@ -160,26 +159,18 @@ function CadRevisionView({ projectId, revision, dark, onExpired }: {
 }) {
   const read = useCallback((signal: AbortSignal) => request<Scene>(assetPath(projectId, revision.id, 'scene'), { signal }), [projectId, revision.id]);
   const model = useCadRead(read, noPoll, onExpired);
-  const [commentsOpen, setCommentsOpen] = useState(false);
   const commentView = useCommentFocus();
-  const readComments = useCallback(async (signal: AbortSignal) =>
-    (await request<{ comments: ReviewComment[] }>(assetPath(projectId, revision.id, 'comments'), { signal })).comments,
-  [projectId, revision.id]);
-  const comments = useCadRead(readComments, noPoll, onExpired, commentsOpen);
   const loading = <div className="empty-state" role="status"><LoaderCircle size={26} className="spin" />Открываем 3D…</div>;
   if (model.error) return <CadReadError message={model.error} onRetry={() => model.refresh()} />;
   if (!model.data) return loading;
   return <>
-    <ReviewCommentsButton open={commentsOpen} onClick={() => setCommentsOpen(open => !open)} />
+    <OwnerReviewComments projectId={projectId} revisionId={revision.id} onFocus={commentView.focus} onExpired={onExpired} />
     {model.data.materials.some(material => material.appearanceEstimate) &&
       <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
     <Suspense fallback={loading}>
       <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
         dark={dark} allowLegacyMaterials={false} reviewComment={{ active: commentView.active }} />
     </Suspense>
-    {commentsOpen && <ReviewCommentsPanel items={comments.data} error={comments.error}
-      onFocus={comment => { commentView.focus(comment); setCommentsOpen(false); }}
-      onClose={() => setCommentsOpen(false)} onRefresh={() => comments.refresh()} />}
   </>;
 }
 
