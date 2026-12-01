@@ -7,10 +7,11 @@ import { bounds, floorY, groupHierarchy, partGroup, sceneParts, views } from './
 import type { View } from './geometry';
 import { PartActions } from './PartActions';
 import { sceneMotions } from './motions';
+import { editableReviewPanels } from './review-materials';
 import { createViewer } from './three-viewer';
 import type { DisplayOptions, PanelStyle, ViewerContext, ViewerDimensions, ViewerPick, ViewerState } from './three-viewer';
 import type { CameraAngle } from './three-assets';
-import type { DecorItem, Motion, Revision } from './types';
+import type { DecorItem, Motion, Part, Revision } from './types';
 import { setMechanismOpen, type MotionTargets } from './viewer-motion';
 
 const groupNames = { board: 'Корпус', front: 'Фасады', back: 'Задние стенки', component: 'Комплектующие' };
@@ -24,10 +25,11 @@ const panelStyles: { id: PanelStyle; label: string }[] = [
 ];
 type Menu = 'groups' | 'parts' | ViewerPick;
 
-export default function ModelView({ revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb }: {
+export default function ModelView({ revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
   preloadedGlb?: ArrayBuffer;
+  reviewAppearance?: { textures: ReadonlyMap<string, string>; onEdit?: (part: Part) => void };
 }) {
   const glbUrl = revision.glb?.url;
   const hasScene = Boolean(revision.scene);
@@ -51,6 +53,9 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
   const dimensionsOverlay = useRef<HTMLCanvasElement>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
   const controller = useRef<ReturnType<typeof createViewer> | null>(null);
+  const reviewTextures = reviewAppearance?.textures;
+  const currentReviewTextures = useRef(reviewTextures);
+  currentReviewTextures.current = reviewTextures;
   const options: DisplayOptions = { groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets };
   const settings = useRef(options);
   settings.current = options;
@@ -79,6 +84,7 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
   // Идентификатор проекта берём из адреса страницы: 3D-модель открыта только у активного проекта.
   const projectId = new URLSearchParams(window.location.search).get('project') ?? '';
   const parts = useMemo(() => scene ? sceneParts(scene) : [], [scene]);
+  const editablePanels = useMemo(() => scene ? editableReviewPanels(scene) : new Set<string>(), [scene]);
   const motions = useMemo(() => scene ? sceneMotions(scene) : [], [scene]);
   const mechanismByPart = useMemo(() => {
     const partMap = new Map<string, Motion>();
@@ -99,6 +105,9 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
   const mechanism = selected ? mechanismByPart.get(selected) : undefined;
   // Деталь под контекстным меню: правый клик не выбирает деталь, чтобы подсветка не прятала предпросмотр декора.
   const menuPart = typeof menu === 'object' ? parts.find(item => item.id === menu.id) : undefined;
+  const mayEditMaterial = menuPart && (reviewAppearance
+    ? !!reviewAppearance.onEdit && editablePanels.has(menuPart.id)
+    : allowLegacyMaterials);
   const menuMechanism = menuPart ? mechanismByPart.get(menuPart.id) : undefined;
   const decorPart = decorTarget ? parts.find(item => item.id === decorTarget) : undefined;
   const material = scene?.materials.find(item => item.id === part?.materialId);
@@ -121,6 +130,7 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
       const instance = createViewer(host, overlay, scene, glbUrl, motions, settings.current,
         pick => selectPick.current?.(pick), setPoseDimensions, setViewer, pick => contextPick.current?.(pick), preloadedGlb);
       controller.current = instance;
+      instance.setReviewAppearance(currentReviewTextures.current);
       return () => {
         onAngle?.(revision.id, instance.angle());
         controller.current = null;
@@ -130,6 +140,8 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
       setViewer({ phase: 'unavailable', parts: 0 });
     }
   }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle, preloadedGlb]);
+
+  useEffect(() => { controller.current?.setReviewAppearance(reviewTextures); }, [reviewTextures]);
 
   useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets]);
 
@@ -200,6 +212,16 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
     setMenu(undefined);
   }
 
+  function editMaterial(target: Part) {
+    setMenu(undefined);
+    if (reviewAppearance) {
+      setSelected(target.id);
+      reviewAppearance.onEdit?.(target);
+    } else {
+      setDecorTarget(target.id);
+    }
+  }
+
   // Черновая замена декора: перекрашиваем деталь сразу и запоминаем замену до «Готово».
   function pickDecor(partId: string, item: DecorItem) {
     setPending(previous => new Map(previous).set(partId, item));
@@ -247,8 +269,8 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
       </div>
       {typeof menu === 'object' && menuPart && <PartActions part={menuPart} point={menu.point} touch={menu.touch} motion={menuMechanism}
         warning={menuMechanism && warnings.get(menuMechanism.id)} open={!!menuMechanism && isOpen(menuMechanism)} onHide={() => hidePart(menuPart.id)} onToggle={() => { if (menuMechanism) toggle(menuMechanism); }}
-        onMaterial={allowLegacyMaterials ? () => { setDecorTarget(menuPart.id); setMenu(undefined); } : undefined} />}
-      {decorPart && <DecorPanel part={decorPart} material={scene?.materials.find(item => item.id === decorPart.materialId)}
+        onMaterial={mayEditMaterial ? () => editMaterial(menuPart) : undefined} />}
+      {!reviewAppearance && decorPart && <DecorPanel part={decorPart} material={scene?.materials.find(item => item.id === decorPart.materialId)}
         pending={pending} targetDecor={pending.get(decorPart.id)}
         projectId={projectId} baseRevisionId={revision.id} onPick={item => pickDecor(decorPart.id, item)}
         onDiscard={closeDecor} onSubmitted={commitDecor} />}
