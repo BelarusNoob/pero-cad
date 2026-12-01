@@ -1,4 +1,5 @@
 import { json, request } from './api';
+import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
 import type { PlannerRoom, PlannerSnapshot } from '../../../packages/web-model/src/planner-room-schema';
 import type { Scene } from './types';
 
@@ -21,7 +22,7 @@ export const plannerApi = {
   async create(payload: { name: string; room: PlannerRoom }, key: string, signal: AbortSignal) {
     return (await request<{ project: PlannerProject }>(projects, { ...json(payload, key), signal })).project;
   },
-  async save(id: string, payload: { baseRevisionId: string; room: PlannerRoom }, key: string, signal: AbortSignal) {
+  async save(id: string, payload: { baseRevisionId: string; room: PlannerRoom; blocks?: PlannerBlockInstance[] }, key: string, signal: AbortSignal) {
     return (await request<{ project: PlannerProject }>(`${projectPath(id)}/revisions`, { ...json(payload, key), signal })).project;
   },
   scene(id: string, revision: string, signal: AbortSignal) {

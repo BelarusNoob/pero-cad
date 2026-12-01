@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 
-const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, catalog: { type: 'boolean', default: false } } });
+const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, catalog: { type: 'boolean', default: false }, layout: { type: 'boolean', default: false } } });
 if (!values['base-url']) throw new Error('Укажите --base-url.');
 const target = new URL(values['base-url']);
 const local = ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) && target.protocol === 'http:';
@@ -19,6 +19,56 @@ const browser = await chromium.launch({
   executablePath: process.env.PERO_ACCEPTANCE_CHROME || undefined,
   args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
 });
+
+async function runLayout(page, context, project) {
+  async function add(name, index, wall, offset) {
+    await page.getByRole('button', { name: 'Каталог блоков', exact: true }).click();
+    const catalog = page.getByRole('dialog', { name: 'Каталог блоков' });
+    await catalog.getByRole('button', { name, exact: true }).click();
+    await catalog.getByLabel('Ширина блока', { exact: true }).fill('600');
+    await catalog.getByRole('button', { name: 'Добавить в помещение', exact: true }).click();
+    const block = page.getByRole('group', { name: `Блок ${index}`, exact: true });
+    await block.getByRole('combobox', { name: 'Стена блока' }).selectOption(wall);
+    await block.getByLabel('Отступ блока от угла', { exact: true }).fill(String(offset));
+    return block;
+  }
+
+  async function save(expected) {
+    const waiting = page.waitForResponse(response => response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/revisions'));
+    await page.getByRole('button', { name: 'Сохранить помещение', exact: true }).click();
+    const reply = await waiting;
+    assert.equal(reply.status(), 201, 'Сохранение расстановки');
+    const { project: updated } = await reply.json();
+    assert.equal(updated.revision.snapshot.blocks.length, expected);
+    return updated;
+  }
+
+  const original = await add('Нижний шкаф с дверцами', 1, 'back', 2700);
+  await add('Нижний шкаф с ящиками', 2, 'back', 3300);
+  const straight = await save(2);
+  assert.ok(await page.locator('[data-planner-block]').count() >= 2);
+  await add('Нижний шкаф с дверцами', 3, 'right', 620);
+  await save(3);
+  await original.getByLabel('Ширина блока', { exact: true }).fill('800');
+  await original.getByLabel('Отступ блока от угла', { exact: true }).fill('2500');
+  const resized = await save(3);
+  assert.equal(resized.revision.snapshot.blocks[0].dimensions.widthMm, 800);
+  assert.deepEqual(resized.revision.snapshot.blocks[1], straight.revision.snapshot.blocks[1]);
+  await page.getByRole('tab', { name: '3D', exact: true }).click();
+  const model = page.locator('[data-model-phase="ready"]');
+  await model.waitFor({ timeout: 45_000 });
+  const sceneRoute = `/api/web/cad/planner/projects/${project.id}/revisions/${resized.revision.id}/scene`;
+  const shape = await (await context.request.get(base + sceneRoute)).json();
+  assert.equal(shape.panels.filter(panel => panel.role === 'countertop').length, 2);
+  const side = shape.panels.find(panel => panel.id === resized.revision.snapshot.blocks[0].id + '/side-l');
+  assert.equal(side.max[0] - side.min[0], 16);
+  await page.getByRole('tab', { name: '2D', exact: true }).click();
+  await page.reload();
+  await page.getByRole('group', { name: 'Блок 3', exact: true }).waitFor();
+  assert.equal(await page.getByRole('group', { name: 'Блок 1', exact: true }).getByLabel('Ширина блока').inputValue(), '800');
+  return resized.revision.id;
+}
 
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
@@ -96,11 +146,12 @@ try {
     assert.equal(existing.project.revision.id, project.revision.id, 'Предпросмотр не создаёт редакцию комнаты');
     await page.getByLabel('Ширина помещения', { exact: true }).fill('3900');
   }
+  const checkedRevision = values.layout ? await runLayout(page, context, project) : project.revision.id;
   await page.setViewportSize({ width: 390, height: 844 });
   assert.ok(await plan.isVisible(), 'План доступен на мобильном экране');
   assert.deepEqual(errors, [], 'Исключения JavaScript в браузере');
-  console.log(JSON.stringify({ scenario: 'planner-room', base, project: project.id, revision: project.revision.id,
-    dimensions: [3900, 2800, 2600], openings: 2, catalog: values.catalog, status: 'passed' }));
+  console.log(JSON.stringify({ scenario: 'planner-room', base, project: project.id, revision: checkedRevision,
+    dimensions: [3900, 2800, 2600], openings: 2, catalog: values.catalog, layout: values.layout, status: 'passed' }));
 } catch (error) {
   console.error((error instanceof Error ? error.message : String(error)).replaceAll(invite, '[скрыто]'));
   process.exitCode = 1;

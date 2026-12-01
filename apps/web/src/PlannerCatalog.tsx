@@ -1,8 +1,8 @@
-import { Box, LoaderCircle } from 'lucide-react';
+import { Box, LoaderCircle, Plus } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { request } from './api';
 import { Dialog } from './Dialog';
-import { millimetres } from './format';
+import { blockDimensionFields, blockRange } from './planner-blocks';
 import type { PlannerDimensions, PlannerTemplate } from '../../../packages/web-model/src/planner-catalog-types';
 import type { Scene } from './types';
 import { useCadRead } from './use-cad-read';
@@ -26,18 +26,8 @@ const groups: { id: PlannerTemplate['group']; label: string }[] = [
   { id: 'tall', label: 'Высокие блоки' },
   { id: 'filler', label: 'Доборы' },
 ];
-const fields: { id: keyof PlannerDimensions; label: string }[] = [
-  { id: 'widthMm', label: 'Ширина блока' },
-  { id: 'heightMm', label: 'Высота блока' },
-  { id: 'depthMm', label: 'Глубина блока' },
-];
-
 function draftOf({ widthMm, heightMm, depthMm }: PlannerDimensions): DimensionsDraft {
   return { widthMm: String(widthMm), heightMm: String(heightMm), depthMm: String(depthMm) };
-}
-
-function rangeLabel(min: number, max: number) {
-  return min === max ? `${millimetres(min)} мм` : `${millimetres(min)}–${millimetres(max)} мм`;
 }
 
 function dimensionAllowed(value: string, min: number, max: number) {
@@ -46,7 +36,7 @@ function dimensionAllowed(value: string, min: number, max: number) {
 }
 
 function readChoice(template: PlannerTemplate, draft: DimensionsDraft): PlannerCatalogChoice | undefined {
-  if (fields.some(({ id }) => !dimensionAllowed(draft[id], template.min[id], template.max[id]))) return;
+  if (blockDimensionFields.some(({ id }) => !dimensionAllowed(draft[id], template.min[id], template.max[id]))) return;
   return {
     templateId: template.id, templateVersion: template.version,
     dimensions: { widthMm: Number(draft.widthMm), heightMm: Number(draft.heightMm), depthMm: Number(draft.depthMm) },
@@ -61,7 +51,7 @@ function previewPath(choice: PlannerCatalogChoice, asset: 'scene' | 'glb') {
   return `${cataloguePath}/${encodeURIComponent(templateId)}/${templateVersion}/${asset}?${query}`;
 }
 
-async function listTemplates(signal: AbortSignal) {
+export async function listPlannerTemplates(signal: AbortSignal) {
   return (await request<{ templates: PlannerTemplate[] }>(cataloguePath, { signal })).templates;
 }
 
@@ -89,11 +79,13 @@ function CatalogPreview({ choice, dark, onExpired }: {
   </Suspense>;
 }
 
-function CatalogWorkspace({ templates, initial, dark, onChoice, onExpired }: {
+function CatalogWorkspace({ templates, initial, dark, canAdd, onChoice, onAdd, onExpired }: {
   templates: PlannerTemplate[];
   initial?: PlannerCatalogChoice;
   dark: boolean;
+  canAdd: boolean;
   onChoice: (choice: PlannerCatalogChoice) => void;
+  onAdd: (choice: PlannerCatalogChoice) => void;
   onExpired: SessionExpired;
 }) {
   const starting = templates.find(template => template.id === initial?.templateId && template.version === initial.templateVersion);
@@ -141,7 +133,7 @@ function CatalogWorkspace({ templates, initial, dark, onChoice, onExpired }: {
         <p className="muted">Версия {template.version}</p>
       </div>
       <div className="stack-form planner-catalog-dimensions">
-        {fields.map(({ id, label }) => {
+        {blockDimensionFields.map(({ id, label }) => {
           const key = `${controlId}-${id}`;
           const valid = dimensionAllowed(draft[id], template.min[id], template.max[id]);
           return <div key={id}>
@@ -150,7 +142,7 @@ function CatalogWorkspace({ templates, initial, dark, onChoice, onExpired }: {
               min={template.min[id]} max={template.max[id]} readOnly={template.min[id] === template.max[id]}
               aria-invalid={valid ? undefined : true} aria-describedby={`${key}-limits`}
               onChange={event => setDraft(previous => ({ ...previous, [id]: event.target.value }))} />
-            <p className="muted" id={`${key}-limits`}>{rangeLabel(template.min[id], template.max[id])}</p>
+            <p className="muted" id={`${key}-limits`}>{blockRange(template.min[id], template.max[id])}</p>
           </div>;
         })}
       </div>
@@ -160,22 +152,33 @@ function CatalogWorkspace({ templates, initial, dark, onChoice, onExpired }: {
             <CatalogPreview key={wantedScene} choice={preview} dark={dark} onExpired={onExpired} /> :
             <div className="empty-state" role="status"><LoaderCircle className="spin" size={25} />Обновляем 3D…</div>}
       </div>
+      <div className="planner-catalog-actions">
+        <button className="button primary" type="button" disabled={!choice || !canAdd}
+          onClick={() => { if (choice && canAdd) onAdd(choice); }}>
+          <Plus size={16} />Добавить в помещение
+        </button>
+      </div>
     </section>
   </div>;
 }
 
-export function PlannerCatalog({ initial, dark, onChoice, onClose, onExpired }: {
+export function PlannerCatalog({ templates, error, initial, dark, canAdd, onChoice, onAdd, onClose, onRetry, onExpired }: {
+  templates?: PlannerTemplate[];
+  error: string;
   initial?: PlannerCatalogChoice;
   dark: boolean;
+  canAdd: boolean;
   onChoice: (choice: PlannerCatalogChoice) => void;
+  onAdd: (choice: PlannerCatalogChoice) => void;
   onClose: () => void;
+  onRetry: () => void;
   onExpired: SessionExpired;
 }) {
-  const catalogue = useCadRead(listTemplates, noPoll, onExpired);
   return <Dialog wide title="Каталог блоков" onClose={onClose}>
-    {catalogue.error ? <CatalogError message={catalogue.error} onRetry={() => catalogue.refresh()} /> :
-      !catalogue.data ? <div className="empty-state" role="status"><LoaderCircle size={25} className="spin" />Загружаем каталог…</div> :
-      !catalogue.data.length ? <p className="empty-state">Каталог пока пуст.</p> :
-      <CatalogWorkspace templates={catalogue.data} initial={initial} dark={dark} onChoice={onChoice} onExpired={onExpired} />}
+    {error ? <CatalogError message={error} onRetry={onRetry} /> :
+      !templates ? <div className="empty-state" role="status"><LoaderCircle size={25} className="spin" />Загружаем каталог…</div> :
+      !templates.length ? <p className="empty-state">Каталог пока пуст.</p> :
+      <CatalogWorkspace templates={templates} initial={initial} dark={dark} canAdd={canAdd}
+        onChoice={onChoice} onAdd={onAdd} onExpired={onExpired} />}
   </Dialog>;
 }

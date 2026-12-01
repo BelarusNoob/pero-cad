@@ -491,4 +491,85 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect((await app.inject({ url: route + '/base-door/1/scene?widthMm=20', headers })).statusCode).toBe(422);
     expect((await app.inject({ url: route + '/base-door/1/scene?widthMm=600.1234', headers })).statusCode).toBe(200);
   });
+
+  it('собирает прямой ряд и Г-образную кухню из каталога, защищая проёмы и размеры', async () => {
+    const route = `${prefix}/planner/projects`;
+    const headers = { cookie: alice };
+    const room = { widthMm: 3900, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100,
+      openings: [{ id: 'win', kind: 'window', wall: 'back', offsetMm: 1200, widthMm: 900, bottomMm: 900, heightMm: 1100 }] };
+    const created = await app.inject({
+      method: 'POST', url: route, headers: { ...headers, 'idempotency-key': 'layout-create' },
+      payload: { name: 'Проект кухни', room },
+    });
+    expect(created.statusCode).toBe(201);
+    const project = created.json().project;
+    const address = `${route}/${project.id}`;
+    const lower = { widthMm: 600, heightMm: 900, depthMm: 620 };
+    const first = { id: 'block-a', templateId: 'base-door', templateVersion: 1, dimensions: lower,
+      wall: 'back', offsetMm: 2700, elevationMm: 0 };
+    const second = { ...first, id: 'block-b', templateId: 'base-drawers', offsetMm: 3300 };
+    const perpendicular = { ...first, id: 'block-c', wall: 'right', offsetMm: 620 };
+    function revise(baseRevisionId: string, key: string, blocks?: readonly unknown[], widthMm = room.widthMm) {
+      return app.inject({ method: 'POST', url: address + '/revisions', headers: { ...headers, 'idempotency-key': key },
+        payload: { baseRevisionId, room: { ...room, widthMm }, ...(blocks !== undefined && { blocks }) } });
+    }
+    async function readScene(revision: string): Promise<Scene> {
+      const response = await app.inject({ url: `${address}/revisions/${revision}/scene`, headers });
+      expect(response.statusCode).toBe(200);
+      return response.json();
+    }
+
+    const straight = await revise(project.revision.id, 'layout-direct', [first, second]);
+    expect(straight.statusCode, straight.body).toBe(201);
+    const direct = straight.json().project.revision;
+    expect(direct.snapshot.blocks).toEqual([first, second]);
+    const priorScene = await readScene(direct.id);
+    expect(priorScene.panels.filter(part => part.role === 'countertop')).toHaveLength(1);
+    const prohibited = await revise(direct.id, 'layout-collision', [first, second, { ...perpendicular, offsetMm: 619 }]);
+    expect(prohibited.statusCode).toBe(422);
+    const windowCabinet = { ...first, id: 'upper', templateId: 'wall-door', elevationMm: 1300,
+      offsetMm: 1300, dimensions: { widthMm: 600, heightMm: 720, depthMm: 340 } };
+    expect((await revise(direct.id, 'layout-opening', [first, second, windowCabinet])).statusCode).toBe(422);
+
+    const assembled = await revise(direct.id, 'layout-corner', [first, second, perpendicular]);
+    expect(assembled.statusCode, assembled.body).toBe(201);
+    const corner = assembled.json().project.revision;
+    const cornerScene = await readScene(corner.id);
+    expect(cornerScene.panels.filter(part => part.role === 'countertop')).toHaveLength(2);
+    expect(cornerScene.modules.some(module => module.id === 'room-context')).toBe(true);
+    const resized = { ...first, offsetMm: 2500, dimensions: { ...lower, widthMm: 800 } };
+    const changed = await revise(corner.id, 'layout-resize', [resized, second, perpendicular]);
+    expect(changed.statusCode, changed.body).toBe(201);
+    const revision = changed.json().project.revision;
+    const after = await readScene(revision.id);
+    const neighbor = (scene: Scene) => scene.panels.filter(panel => panel.moduleId === second.id);
+    expect(neighbor(after)).toEqual(neighbor(cornerScene));
+    const side = after.panels.find(panel => panel.id === 'block-a/side-l');
+    expect(side!.max[0] - side!.min[0]).toBe(16);
+    const inherited = await revise(revision.id, 'layout-room-only', undefined, 4100);
+    expect(inherited.statusCode, inherited.body).toBe(201);
+    expect(inherited.json().project.revision.snapshot.blocks).toEqual([resized, second, perpendicular]);
+    const replay = await revise(direct.id, 'layout-corner', [first, second, perpendicular]);
+    expect(replay.statusCode).toBe(201);
+    expect(replay.json().project.revision.id).toBe(inherited.json().project.revision.id);
+  });
+
+  it('принимает пределы числа проёмов и блоков в одном запросе', async () => {
+    const room = {
+      widthMm: 3900, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100,
+      openings: Array.from({ length: 64 }, (_, n) => ({
+        id: 'я'.repeat(120) + n, kind: 'window', wall: 'front', offsetMm: n * 60, widthMm: 50, bottomMm: 900, heightMm: 400,
+      })),
+    };
+    const blocks = Array.from({ length: 80 }, (_, n) => ({
+      id: 'filler-' + n, templateId: 'corner-filler', templateVersion: 1,
+      dimensions: { widthMm: 30, heightMm: 750, depthMm: 18 }, wall: 'back', offsetMm: n * 35, elevationMm: 0,
+    }));
+    const response = await app.inject({
+      method: 'POST', url: prefix + '/planner/projects', headers: { cookie: alice, 'idempotency-key': 'planner-large-input' },
+      payload: { name: 'Проект с длинными именами проёмов', room, blocks },
+    });
+    expect(response.statusCode, response.body).toBe(201);
+    expect(response.json().project.revision.snapshot.blocks).toHaveLength(80);
+  });
 });
