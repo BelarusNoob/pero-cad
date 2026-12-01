@@ -86,7 +86,15 @@ jobs:
           npm ci --no-audit --no-fund --prefix scripts/acceptance/browser
           node --test scripts/acceptance/acceptance.test.mjs scripts/acceptance/fake-provider.test.mjs scripts/acceptance/reference-evidence.test.mjs
           node --test scripts/acceptance/browser/package-preflight.test.mjs
-          npm exec --prefix scripts/acceptance/browser -- playwright install --with-deps chromium
+          for attempt in 1 2 3; do
+            if npm exec --prefix scripts/acceptance/browser -- playwright install --with-deps chromium; then
+              break
+            fi
+            if [[ "$attempt" == 3 ]]; then
+              exit 1
+            fi
+            sleep "$((10 * attempt))"
+          done
       - id: load
         name: Load the exact OCI digest for browser acceptance
         run: python scripts/ci/registry.py load "$RUNNER_TEMP/web.oci.tar" pero-cad-web:ci "$GITHUB_SHA"
