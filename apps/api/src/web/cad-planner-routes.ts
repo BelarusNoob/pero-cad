@@ -1,5 +1,6 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { defaultDecorCatalog } from '../../../../packages/web-model/src/decor-catalog.js';
+import type { callModel } from '../../../../packages/web-model/src/go.js';
 import { makeGlb } from '../../../../packages/web-model/src/glb.js';
 import { createPlannerAppearanceRevision, reapplyArchivedPlannerAppearance } from '../../../../packages/web-model/src/planner-appearance.js';
 import { archivedPreviewTextures } from './bazis-package.js';
@@ -8,6 +9,7 @@ import { buildPlannerScene, plannerBlocksSchema } from '../../../../packages/web
 import { plannerRoomSchema, type PlannerSnapshot } from '../../../../packages/web-model/src/planner-room.js';
 import type { CadPlannerStore, PlannerProjection } from './cad-planner-store.js';
 import { registerCadPlannerCatalog } from './cad-planner-catalog.js';
+import { registerCadPlannerAssistant } from './cad-planner-assistant.js';
 import { WebError, type Scene, type WebRuntime } from './types.js';
 import { disposition, id, requestKey, stringValue } from './web-input.js';
 
@@ -50,9 +52,11 @@ export function registerCadPlannerRoutes(
   store: CadPlannerStore,
   requireOwner: (request: FastifyRequest) => Promise<string>,
   exportB3d: WebRuntime['exportB3d'],
+  callPlannerModel?: typeof callModel,
 ) {
   const exportFlights = new Map<string, Promise<Buffer>>();
   registerCadPlannerCatalog(app, requireOwner);
+  registerCadPlannerAssistant(app, path, store, requireOwner, callPlannerModel);
   app.get(path, async request => ({ projects: await store.list(await requireOwner(request)) }));
 
   app.post<{ Body: { name?: unknown; room?: unknown; blocks?: unknown } }>(path, { bodyLimit: plannerBodyLimit }, async (request, reply) => {

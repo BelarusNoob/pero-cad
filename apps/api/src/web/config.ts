@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import type { callModel } from '../../../../packages/web-model/src/go.js';
 import type { CadImportConvert } from './cad-import-process.js';
 import { digest } from './storage.js';
 import type { WebRuntime } from './types.js';
@@ -11,6 +12,7 @@ export interface WebOptions {
   secureCookies: boolean;
   staticRoot: string;
   convertCadImport?: CadImportConvert;
+  callPlannerModel?: typeof callModel;
   runtime: WebRuntime;
 }
 

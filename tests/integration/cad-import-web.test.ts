@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { changeWebMaterial, compileWebModel, defaultDecorCatalog, demoWebSpec, decorTextureParams, materialOptions } from '@bazis/web-model';
 import { migrate } from '@bazis/storage';
 import { buildApp } from '../../apps/api/src/app.js';
@@ -13,6 +13,7 @@ import { digest } from '../../apps/api/src/web/storage.js';
 import { exportB3dBytesForTest, hasB3dExporter } from '../../packages/web-model/tests/b3d-test-helper.js';
 import type { Scene } from '../../packages/web-model/src/spec.js';
 import { readNativeArtifact } from '../../packages/web-model/src/native-artifact.js';
+import type { callModel } from '../../packages/web-model/src/go.js';
 
 const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const prefix = '/api/web/cad';
@@ -47,6 +48,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
   let alice: string;
   let bob: string;
   let nativeExports = 0;
+  const callPlannerModel = vi.fn<typeof callModel>();
 
   async function signIn(invite: string) {
     const response = await app.inject({ method: 'POST', url: '/api/web/session', payload: { token: invite } });
@@ -81,6 +83,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
           },
         },
         convertCadImport: createCadImportConverter(),
+        callPlannerModel,
       },
     });
     httpOrigin = await app.listen({ host: '127.0.0.1', port: 0 });
@@ -705,5 +708,98 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     const resizedScene: Scene = (await app.inject({ url: `${address}/revisions/${resizedRevision.id}/scene`, headers })).json();
     const resizedFront = resizedScene.panels.find(part => part.id === front.id);
     expect(resizedScene.materials.find(part => part.id === resizedFront?.materialId)?.texture?.image).toBe(decor.id);
+  });
+
+  it('проверяет предложение ИИ для выбранного шкафа и сохраняет его общей командой планировщика', async () => {
+    const route = `${prefix}/planner/projects`;
+    const headers = { cookie: alice };
+    const room = { widthMm: 3900, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100, openings: [] };
+    const block = { id: 'ai-target', templateId: 'base-door', templateVersion: 1,
+      dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 }, wall: 'back', offsetMm: 300, elevationMm: 0 };
+    const neighbor = { ...block, id: 'ai-neighbor', templateId: 'base-drawers', offsetMm: 1150 };
+    const created = await app.inject({
+      method: 'POST', url: route, headers: { ...headers, 'idempotency-key': 'planner-resize-project' },
+      payload: { name: 'Шкаф и соседний блок', room, blocks: [block, neighbor] },
+    });
+    expect(created.statusCode).toBe(201);
+    const { project: { id, revision } } = created.json();
+    const projectPath = `${route}/${id}`;
+    const address = projectPath + '/resize-proposal';
+    const payload = { baseRevisionId: revision.id, blockId: block.id, instruction: 'Сделай его на 20 сантиметров шире' };
+    const request = { method: 'POST' as const, url: address, payload };
+    expect((await app.inject(request)).statusCode).toBe(401);
+    expect((await app.inject({ ...request, headers: { cookie: bob } })).statusCode).toBe(404);
+    expect((await app.inject({ ...request, headers, payload: { ...payload, blockId: 'missing' } })).statusCode).toBe(404);
+    expect((await app.inject({ ...request, headers, payload: { ...payload, baseRevisionId: randomUUID() } })).statusCode).toBe(409);
+    expect(callPlannerModel).not.toHaveBeenCalled();
+
+    callPlannerModel.mockResolvedValueOnce({ role: 'assistant', content: '{"kind":"resize","dimensions":{"widthMm":{"mode":"delta","mm":200}}}' });
+    const result = await app.inject({ ...request, headers });
+    expect(result.statusCode, result.body).toBe(200);
+    const wider = { ...block, dimensions: { ...block.dimensions, widthMm: 800 } };
+    expect(result.json()).toEqual({ proposal: { kind: 'resize', baseRevisionId: revision.id, blockId: block.id,
+      before: block.dimensions, after: wider.dimensions, blocks: [wider, neighbor] } });
+    expect((await app.inject({ url: projectPath, headers })).json().project.revision.id).toBe(revision.id);
+
+    callPlannerModel.mockResolvedValueOnce({ role: 'assistant', content: '{"kind":"resize","dimensions":{"widthMm":{"mode":"set","mm":900}}}' });
+    const collision = await app.inject({ ...request, headers });
+    expect(collision.statusCode).toBe(422);
+    expect(collision.json().error).toMatch(/пересекаются/i);
+
+    const connected = Promise.withResolvers<AbortSignal | undefined>();
+    const disconnected = Promise.withResolvers<void>();
+    const cancelled = Promise.withResolvers<Awaited<ReturnType<typeof callModel>>>();
+    callPlannerModel.mockImplementationOnce(call => {
+      connected.resolve(call.signal);
+      call.signal?.addEventListener('abort', () => {
+        disconnected.resolve();
+        cancelled.reject(Object.assign(new Error('Клиент закрыл соединение.'), { code: 'PROVIDER_CANCELLED' }));
+      }, { once: true });
+      return cancelled.promise;
+    });
+    const customer = new AbortController();
+    const realHttp = fetch(httpOrigin + address, {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json' },
+      body: JSON.stringify(payload), signal: customer.signal,
+    });
+    const aborted = expect(realHttp).rejects.toMatchObject({ name: 'AbortError' });
+    try {
+      expect(await connected.promise).toBeDefined();
+      customer.abort();
+      await aborted;
+      const observed = await Promise.race([disconnected.promise.then(() => true), pause(1_000, false, { ref: false })]);
+      expect(observed).toBe(true);
+    } finally {
+      customer.abort();
+      await aborted;
+      cancelled.resolve({ role: 'assistant', content: '{"kind":"resize","dimensions":{"widthMm":{"mode":"set","mm":800}}}' });
+    }
+
+    const entered = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<Awaited<ReturnType<typeof callModel>>>();
+    callPlannerModel.mockImplementationOnce(() => {
+      entered.resolve();
+      return release.promise;
+    });
+    const pending = app.inject({ ...request, headers });
+    try {
+      await entered.promise;
+      expect((await app.inject({ ...request, headers })).statusCode).toBe(429);
+      const saved = await app.inject({
+        method: 'POST', url: projectPath + '/revisions', headers: { ...headers, 'idempotency-key': 'planner-resize-apply' },
+        payload: { baseRevisionId: revision.id, room, blocks: result.json().proposal.blocks },
+      });
+      expect(saved.statusCode, saved.body).toBe(201);
+      const next = saved.json().project.revision;
+      expect(next.snapshot).toMatchObject({ room, blocks: [wider, neighbor] });
+      const shape: Scene = (await app.inject({ url: `${projectPath}/revisions/${next.id}/scene`, headers })).json();
+      const side = shape.panels.find(part => part.id === block.id + '/side-l')!;
+      expect(side.max[0] - side.min[0]).toBe(16);
+    } finally {
+      release.resolve({ role: 'assistant', content: '{"kind":"resize","dimensions":{"widthMm":{"mode":"set","mm":800}}}' });
+    }
+    expect((await pending).statusCode).toBe(409);
+    expect((await app.inject({ ...request, headers })).statusCode).toBe(409);
+    expect(callPlannerModel).toHaveBeenCalledTimes(4);
   });
 });
