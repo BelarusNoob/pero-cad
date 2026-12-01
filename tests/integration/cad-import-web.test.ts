@@ -37,7 +37,7 @@ function upload(file: Buffer, key: string, cookie: string, revision?: string, fi
   };
 }
 
-describe.skipIf(!database || !hasB3dExporter)('загрузка B3D через API и фоновый конвертер', () => {
+describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CAD через веб-API', () => {
   const schema = 'cad_import_http_' + randomUUID().replaceAll('-', '');
   let admin: pg.Pool;
   let pool: pg.Pool;
@@ -391,5 +391,71 @@ describe.skipIf(!database || !hasB3dExporter)('загрузка B3D через A
     });
     expect(comment.statusCode, comment.body).toBe(200);
     expect(comment.json().comments[0].partId).toBe(meshPart!.id);
+  });
+
+  it('сохраняет размеры помещения, проёмы и неизменяемые редакции с доступом владельца', async () => {
+    const route = `${prefix}/planner/projects`;
+    const room = {
+      widthMm: 3600, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100,
+      openings: [
+        { id: 'door', kind: 'door', wall: 'front', offsetMm: 300, widthMm: 900, bottomMm: 0, heightMm: 2100 },
+        { id: 'window', kind: 'window', wall: 'back', offsetMm: 1200, widthMm: 900, bottomMm: 900, heightMm: 1100 },
+      ],
+    };
+    const creating = {
+      method: 'POST' as const, url: route,
+      headers: { cookie: alice, 'idempotency-key': 'planner-room-first' },
+      payload: { name: 'Контрольное помещение', room },
+    };
+    const result = await app.inject(creating);
+    expect(result.statusCode, result.body).toBe(201);
+    const project = result.json().project;
+    expect(project.kind).toBe('planner');
+    expect(project.revision.snapshot).toEqual({ schemaVersion: 1, room });
+    expect((await app.inject(creating)).json().project.id).toBe(project.id);
+    const address = `${route}/${project.id}`;
+    const oldRevision = project.revision.id;
+    const asset = `${address}/revisions/${oldRevision}`;
+    const ownHeaders = { cookie: alice };
+    expect((await app.inject({ url: address, headers: { cookie: bob } })).statusCode).toBe(404);
+    expect((await app.inject({ url: asset + '/glb', headers: { cookie: bob } })).statusCode).toBe(404);
+    const view = await app.inject({ url: asset + '/scene', headers: ownHeaders });
+    expect(view.statusCode).toBe(200);
+    const scene: Scene = view.json();
+    expect(scene.panels.length).toBeGreaterThan(5);
+    expect(scene.panels.every(panel => panel.moduleId === 'room-context')).toBe(true);
+    function occupies(point: [number, number, number]) {
+      return scene.panels.some(panel =>
+        point.every((coordinate, axis) => coordinate > panel.min[axis] && coordinate < panel.max[axis]));
+    }
+    expect(occupies([2850, 1000, -50])).toBe(false);
+    expect(occupies([1400, 1200, 2850])).toBe(false);
+    expect(occupies([400, 1200, 2850])).toBe(true);
+    const glb = await app.inject({ url: asset + '/glb', headers: ownHeaders });
+    expect(glb.rawPayload.subarray(0, 4).toString()).toBe('glTF');
+
+    const update = (key: string, value: unknown, baseRevisionId = oldRevision) => app.inject({
+      method: 'POST', url: address + '/revisions', headers: { ...ownHeaders, 'idempotency-key': key },
+      payload: { room: value, baseRevisionId },
+    });
+    const overlap = { ...room, openings: [...room.openings, { ...room.openings[0], id: 'overlap', offsetMm: 350 }] };
+    expect((await update('invalid-overlap', overlap)).statusCode).toBe(422);
+    const resized = { ...room, widthMm: 3900 };
+    const changed = await update('resized-room', resized);
+    expect(changed.statusCode, changed.body).toBe(201);
+    const revision = changed.json().project.revision;
+    expect(revision.snapshot.room.widthMm).toBe(3900);
+    expect(revision.id).not.toBe(oldRevision);
+    expect((await update('resized-room', resized)).json().project.revision.id).toBe(revision.id);
+    expect((await update('stale-room', room)).statusCode).toBe(409);
+    expect((await app.inject({ url: asset + '/glb', headers: ownHeaders })).rawPayload.equals(glb.rawPayload)).toBe(true);
+
+    const legacy = await app.inject({ url: prefix + '/projects', headers: ownHeaders });
+    expect(legacy.json().projects.some((item: { id: string }) => item.id === project.id)).toBe(false);
+    const publish = await app.inject({
+      method: 'POST', url: `${prefix}/projects/${project.id}/review`,
+      headers: ownHeaders, payload: { revisionId: revision.id },
+    });
+    expect(publish.statusCode).toBe(404);
   });
 });

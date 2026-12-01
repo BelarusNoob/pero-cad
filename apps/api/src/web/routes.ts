@@ -11,6 +11,8 @@ import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
 import { createCadImportWorker } from './cad-import-worker.js';
+import { registerCadPlannerRoutes } from './cad-planner-routes.js';
+import { CadPlannerStore } from './cad-planner-store.js';
 import { CadReviewEvents } from './cad-review-events.js';
 import { CadReviewStore, type CadReviewCommentView } from './cad-review-store.js';
 import { CAD_UPLOAD_LIMIT, CadStore, type CadSourceFormat } from './cad-store.js';
@@ -22,6 +24,7 @@ import type { Session } from './storage.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
 import type { DimensionReviewCommand, ImageMime, ReferenceMode, Upload } from './types.js';
 import { createWebWorker } from './worker.js';
+import { id, requestKey, stringValue } from './web-input.js';
 
 const SESSION_COOKIE = 'pero_web_session';
 const DEMO_COOKIE = 'pero_web_demo';
@@ -47,28 +50,6 @@ function cookieHash(request: FastifyRequest): string | undefined {
 
 function sessionCookie(reply: FastifyReply, name: string, token: string, maxAge: number, secure: boolean) {
   reply.header('Set-Cookie', `${name}=${token}; Path=/api/web; Max-Age=${maxAge}; HttpOnly; SameSite=Strict${secure ? '; Secure' : ''}`);
-}
-
-function stringValue(value: unknown, field: string, limit: number): string {
-  if (typeof value !== 'string' || value.length > limit || value.includes('\u0000') || !value.trim()) {
-    throw new WebError(400, `Укажите ${field} (до ${limit} символов).`);
-  }
-  return value.trim();
-}
-
-function id(value: string, message: string): string {
-  if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(value)) {
-    throw new WebError(404, message);
-  }
-  return value.toLowerCase();
-}
-
-function requestKey(request: FastifyRequest): string {
-  const key = request.headers['idempotency-key'];
-  if (typeof key !== 'string' || !/^[a-z0-9._:-]{1,128}$/i.test(key)) {
-    throw new WebError(400, 'Для сохранения запроса требуется заголовок Idempotency-Key.');
-  }
-  return key;
 }
 
 function imageType(bytes: Buffer): ImageMime | null {
@@ -316,6 +297,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   }
 
   if (options.convertCadImport) {
+    registerCadPlannerRoutes(app, new CadPlannerStore(pool), request => requireSession(request, true));
     const cad = new CadStore(pool);
     const importWorker = createCadImportWorker(cad, options.convertCadImport);
     app.addHook('onReady', async () => { importWorker.start(); });

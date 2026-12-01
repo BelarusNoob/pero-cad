@@ -1,0 +1,33 @@
+import { json, request } from './api';
+import type { PlannerRoom, PlannerSnapshot } from '../../../packages/web-model/src/planner-room-schema';
+import type { Scene } from './types';
+
+export type PlannerProjectSummary = { id: string; kind: 'planner'; name: string; updatedAt: string };
+export type PlannerRevision = { id: string; number: number; createdAt: string; snapshot: PlannerSnapshot };
+export type PlannerProject = PlannerProjectSummary & { revision: PlannerRevision };
+
+const projects = '/cad/planner/projects';
+const projectPath = (id: string) => `${projects}/${encodeURIComponent(id)}`;
+const scenePath = (id: string, revision: string, asset: 'scene' | 'glb') =>
+  `${projectPath(id)}/revisions/${encodeURIComponent(revision)}/${asset}`;
+
+export const plannerApi = {
+  async list(signal: AbortSignal) {
+    return (await request<{ projects: PlannerProjectSummary[] }>(projects, { signal })).projects;
+  },
+  async project(id: string, signal: AbortSignal) {
+    return (await request<{ project: PlannerProject }>(projectPath(id), { signal })).project;
+  },
+  async create(payload: { name: string; room: PlannerRoom }, key: string, signal: AbortSignal) {
+    return (await request<{ project: PlannerProject }>(projects, { ...json(payload, key), signal })).project;
+  },
+  async save(id: string, payload: { baseRevisionId: string; room: PlannerRoom }, key: string, signal: AbortSignal) {
+    return (await request<{ project: PlannerProject }>(`${projectPath(id)}/revisions`, { ...json(payload, key), signal })).project;
+  },
+  scene(id: string, revision: string, signal: AbortSignal) {
+    return request<Scene>(scenePath(id, revision, 'scene'), { signal });
+  },
+  glb(id: string, revision: string) {
+    return `/api/web${scenePath(id, revision, 'glb')}`;
+  },
+};

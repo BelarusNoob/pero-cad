@@ -1,4 +1,4 @@
-import { Box, Folder, FolderOpen, LoaderCircle, Plus, Search, Upload } from 'lucide-react';
+import { Box, Folder, FolderOpen, LoaderCircle, Plus, Ruler, Search, Upload } from 'lucide-react';
 import { useState } from 'react';
 import type { ReactNode } from 'react';
 import { dateLabel } from './format';
@@ -8,7 +8,7 @@ export function Brand() {
   return <div className="brand-lockup"><span className="brand-icon"><Box size={18} strokeWidth={2} /></span><strong>PERO</strong></div>;
 }
 
-export function ProjectList({ projects, active, loading, accountBusy, demoAvailable, account, onOpen, onCreate, onDemo, onImport }: {
+export function ProjectList({ projects, active, loading, accountBusy, demoAvailable, account, onOpen, onCreate, onDemo, onImport, onPlanner }: {
   projects: ProjectSummary[];
   active?: string;
   loading: boolean;
@@ -19,13 +19,18 @@ export function ProjectList({ projects, active, loading, accountBusy, demoAvaila
   onCreate: () => void;
   onDemo: () => void;
   onImport?: () => void;
+  onPlanner?: () => void;
 }) {
   const [query, setQuery] = useState('');
   const list = projects.filter(project => project.name.toLocaleLowerCase('ru').includes(query.trim().toLocaleLowerCase('ru')));
   return <aside className="sidebar" aria-label="Проекты">
     <div className="sidebar-brand"><Brand /></div>
-    <button className={onImport ? 'button new-project with-import' : 'button new-project'} type="button" disabled={accountBusy} onClick={onCreate}><Plus size={18} />Новый проект</button>
-    {onImport && <button className="button secondary project-import-entry" type="button" disabled={accountBusy} onClick={onImport}><Upload size={17} />Загрузить модель</button>}
+    <button className={onImport || onPlanner ? 'button new-project with-import' : 'button new-project'} type="button" disabled={accountBusy} onClick={onCreate}><Plus size={18} />Новый проект</button>
+    {onImport && <button className={`button secondary project-import-entry${onPlanner ? ' with-planner' : ''}`}
+      type="button" disabled={accountBusy} onClick={onImport}><Upload size={17} />Загрузить модель</button>}
+    {onPlanner && <button className="button secondary project-import-entry" type="button" disabled={accountBusy} onClick={onPlanner}>
+      <Ruler size={17} />План помещения
+    </button>}
     <div className="project-list-heading"><h2>Проекты</h2><span>{projects.length}</span></div>
     {(projects.length > 1 || query) && <label className="search-box"><Search size={16} /><input type="search" aria-label="Поиск по проектам" placeholder="Поиск по проектам" value={query} onChange={event => setQuery(event.target.value)} /></label>}
     <nav className="project-list scrollable" aria-label="Список проектов">
