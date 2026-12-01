@@ -41,7 +41,7 @@ async function main() {
     cfg, pool, onTurnAccepted: onTurn,
     web: {
       ...site,
-      convertCadImport: createCadImportConverter(),
+      convertCadImport: createCadImportConverter(env.BAZIS_SKP_IMPORTER),
       demoRecipeVersion: 3, // Версия геометрии и правил расчёта публичного образца.
       runtime: {
         plan: designWebFurniture, demo: demoWebSpec, listModels: listWebModels, reviewArtifact:reviewBuiltArtifact,

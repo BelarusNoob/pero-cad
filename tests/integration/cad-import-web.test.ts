@@ -17,7 +17,7 @@ const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const prefix = '/api/web/cad';
 const fixtureScene = new URL('../../crates/b3d-export/fixtures/cabinet.json', import.meta.url);
 
-function upload(file: Buffer, key: string, cookie: string, revision?: string) {
+function upload(file: Buffer, key: string, cookie: string, revision?: string, fileName = 'kitchen.b3d') {
   const part = 'pero-import-boundary';
   const base = revision
     ? `--${part}\r\nContent-Disposition: form-data; name="baseRevisionId"\r\n\r\n${revision}\r\n`
@@ -30,7 +30,7 @@ function upload(file: Buffer, key: string, cookie: string, revision?: string) {
       'content-type': `multipart/form-data; boundary=${part}`,
     },
     payload: Buffer.concat([
-      Buffer.from(`${base}--${part}\r\nContent-Disposition: form-data; name="file"; filename="kitchen.b3d"\r\nContent-Type: application/octet-stream\r\n\r\n`),
+      Buffer.from(`${base}--${part}\r\nContent-Disposition: form-data; name="file"; filename="${fileName}"\r\nContent-Type: application/octet-stream\r\n\r\n`),
       file,
       Buffer.from(`\r\n--${part}--\r\n`),
     ]),
@@ -336,5 +336,60 @@ describe.skipIf(!database || !hasB3dExporter)('загрузка B3D через A
     })).statusCode).toBe(204);
     expect((await app.inject({ url: guestRoute + '/comments', headers: guest })).statusCode).toBe(404);
     expect((await app.inject({ url: ownerComments, headers: { cookie: alice } })).json()).toEqual({ comments: state.comments });
+  });
+
+  it('принимает файл SKP и сообщает причину несовместимого или повреждённого файла', async () => {
+    const sent = await app.inject({
+      url: `${prefix}/imports`, ...upload(Buffer.from('invalid SketchUp fixture'), 'broken-skp', alice, undefined, 'broken.SKP'),
+    });
+    expect(sent.statusCode, sent.body).toBe(202);
+    const failed = await waitProject(sent.json().project.id);
+    expect(failed.status).toBe('failed');
+    expect(failed.error).toMatch(/SKP|SketchUp/u);
+    expect(failed.revisions).toEqual([]);
+  });
+
+  it.skipIf(!process.env.BAZIS_SKP_TEST_FILE)('создаёт GLB нативного SKP и предлагает скачать исходник владельцу', async () => {
+    const bytes = await readFile(process.env.BAZIS_SKP_TEST_FILE!);
+    const response = await app.inject({
+      url: `${prefix}/imports`, ...upload(bytes, 'real-skp', alice, undefined, 'native-assembly.skp'),
+    });
+    expect(response.statusCode).toBe(202);
+    const project = await waitProject(response.json().project.id);
+    expect(project.status, project.error).toBe('ready');
+    const [revision] = project.revisions;
+    expect(revision.sourceFormat).toBe('skp');
+    const address = `${prefix}/projects/${project.id}/revisions/${revision.id}`;
+    const model = await app.inject({ url: address + '/scene', headers: { cookie: alice } });
+    expect(model.json().panels).toHaveLength(0);
+    expect(model.json().previewParts.length).toBeGreaterThan(0);
+    const glb = await app.inject({ url: address + '/glb', headers: { cookie: alice } });
+    expect(glb.rawPayload.subarray(0, 4).toString()).toBe('glTF');
+    const download = await app.inject({ url: address + '/source', headers: { cookie: alice } });
+    expect(download.rawPayload.equals(bytes)).toBe(true);
+    expect(download.headers['content-disposition']).toContain('.skp');
+
+    const meshPart = (model.json().previewParts as { id: string; appearanceEditable: boolean }[])
+      .find(part => part.appearanceEditable);
+    expect(meshPart).toBeDefined();
+    const publish = await app.inject({
+      method: 'POST', url: `${prefix}/projects/${project.id}/review`,
+      headers: { cookie: alice }, payload: { revisionId: revision.id, allowAppearance: true, allowComments: true },
+    });
+    expect(publish.statusCode).toBe(201);
+    const viewer = { authorization: `Bearer ${publish.json().token}` };
+    const decor = defaultDecorCatalog().page({ limit: 1 }).items[0];
+    const appearance = await app.inject({
+      method: 'POST', url: `${prefix}/review/appearance`, headers: viewer,
+      payload: { partId: meshPart!.id, decorId: decor.id },
+    });
+    expect(appearance.statusCode, appearance.body).toBe(200);
+    const comment = await app.inject({
+      method: 'POST', url: `${prefix}/review/comments`, headers: { ...viewer, 'idempotency-key': 'native-skp-note' },
+      payload: { partId: meshPart!.id, text: 'Комментарий к компоненту SketchUp',
+        view: { position: [1, 2, 3], target: [0, 0, 0], up: [0, 1, 0], zoom: 1 } },
+    });
+    expect(comment.statusCode, comment.body).toBe(200);
+    expect(comment.json().comments[0].partId).toBe(meshPart!.id);
   });
 });

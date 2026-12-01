@@ -7,6 +7,16 @@ COPY crates/b3d-export/fixtures/*.json ./fixtures/
 COPY crates/b3d-export/LICENSE-DOWEL crates/b3d-export/NOTICE-DOWEL.md ./
 RUN touch src/main.rs && cargo build --release --locked
 
+FROM rust:1.95-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS skp
+WORKDIR /build/skp
+COPY crates/skp-import/ ./
+RUN mkdir -p .cargo /out && \
+    cargo vendor --locked vendor > .cargo/config.toml && \
+    cargo build --release --offline --locked && \
+    tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
+      -cf /out/pero-skp-import-source.tar Cargo.toml Cargo.lock LICENSE NOTICE.md README.md src .cargo/config.toml vendor && \
+    gzip -n /out/pero-skp-import-source.tar
+
 FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS dependencies
 WORKDIR /app
 COPY package.json package-lock.json ./
@@ -44,6 +54,8 @@ COPY --from=sources /source/ ./
 COPY --from=site /app/apps/web/dist/ ./apps/web/dist/
 COPY --from=cad /build/target/release/pero-b3d-export /usr/local/bin/pero-b3d-export
 COPY --from=cad /build/LICENSE-DOWEL /build/NOTICE-DOWEL.md /usr/share/doc/pero-b3d-export/
+COPY --from=skp /build/skp/target/release/pero-skp-import /usr/local/bin/pero-skp-import
+COPY --from=skp /out/pero-skp-import-source.tar.gz /usr/share/doc/pero-skp-import/
 COPY --from=cad /build/fixtures/reference-tumba*.json /app/crates/b3d-export/fixtures/
 COPY scripts/web-live-check.mjs ./scripts/
 COPY scripts/acceptance/ ./scripts/acceptance/

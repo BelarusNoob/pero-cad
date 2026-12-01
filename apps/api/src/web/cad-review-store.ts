@@ -222,7 +222,7 @@ export class CadReviewStore {
       requireAppearance(active.allow_appearance);
       const part = await this.findPart(client, active.project_id, active.revision_id, partId);
       if (!part) throw new WebError(422, 'Деталь не найдена в опубликованной редакции.');
-      if (!part.panel || !isReviewDecorMaterial(part.material)) {
+      if (!part.replaceable || !isReviewDecorMaterial(part.material)) {
         throw new WebError(422, 'Для этой детали смена декора недоступна.');
       }
 
@@ -343,15 +343,18 @@ export class CadReviewStore {
   private async findPart(client: PoolClient, projectId: string, revisionId: string, partId: string) {
     const { rows } = await client.query<{
       name: string | null;
-      panel: boolean;
+      replaceable: boolean;
       material: Scene['materials'][number] | null;
     }>(`
-      SELECT p.value->>'name' AS name, p.panel, m.value AS material
+      SELECT p.value->>'name' AS name, p.replaceable, m.value AS material
       FROM cad_revisions r
       CROSS JOIN LATERAL (
-        SELECT value, true AS panel FROM jsonb_array_elements(r.scene->'panels')
+        SELECT value, true AS replaceable FROM jsonb_array_elements(r.scene->'panels')
         UNION ALL
-        SELECT value, false AS panel FROM jsonb_array_elements(r.scene->'solids')
+        SELECT value, false AS replaceable FROM jsonb_array_elements(r.scene->'solids')
+        UNION ALL
+        SELECT value, value->'appearanceEditable' = 'true'::jsonb AS replaceable
+        FROM jsonb_array_elements(r.scene->'previewParts')
       ) p
       LEFT JOIN LATERAL jsonb_array_elements(r.scene->'materials') m ON m.value->>'id'=p.value->>'materialId'
       WHERE r.project_id=$1 AND r.id=$2 AND p.value->>'id'=$3

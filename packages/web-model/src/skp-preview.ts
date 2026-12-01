@@ -6,7 +6,12 @@ import { isReviewDecorMaterial } from './review-decor-material.js';
 import { sceneBounds } from './scene-edits.js';
 import type { Scene, Vec3 } from './spec.js';
 
-const maxParts = 3000;
+const maxParts = 3_000;
+// Лимиты автономного конвертера. Сцена содержит группы экземпляров, детали и корневой узел.
+const maxGroups = 6_000;
+const maxNodes = maxGroups + maxParts + 1;
+const maxMaterials = 4_096 + 1; // Исходные материалы и материал SketchUp по умолчанию.
+const maxMaterialVariants = maxMaterials * 2; // Раздельные одно- и двусторонние варианты.
 const maxTriangles = 800_000;
 const toleranceMm = .25;
 const maxSceneBytes = 32 * 1024 * 1024;
@@ -29,9 +34,9 @@ const sceneSchema = z.object({
     color: z.string().regex(/^#[0-9a-f]{6}$/iu),
     thickness: z.literal(0),
     unit: z.enum(['м²', 'шт']),
-  })).min(1).max(maxParts),
+  })).min(1).max(maxMaterials),
   panels: z.tuple([]),
-  groups: z.array(identity.extend({ moduleId: stableId, parentId: stableId.optional() })).max(maxParts),
+  groups: z.array(identity.extend({ moduleId: stableId, parentId: stableId.optional() })).max(maxGroups),
   previewParts: z.array(identity.extend({
     moduleId: stableId, groupId: stableId.optional(), materialId: stableId,
     min: pointMm, max: pointMm, role: z.literal('component'), appearanceEditable: z.boolean(),
@@ -46,7 +51,7 @@ const vector = z.tuple([float, float, float]);
 const fraction = float.min(0).max(1);
 const textureRef = z.object({ index });
 const node = z.object({
-  mesh: index.optional(), children: z.array(index).max(2 * maxParts).optional(),
+  mesh: index.optional(), children: z.array(index).max(maxNodes).optional(),
   extras: z.object({ partId: stableId.optional(), materialId: stableId.optional() }).passthrough().optional(),
   matrix: z.array(float).length(16).optional(), translation: vector.optional(), scale: vector.optional(),
   rotation: z.tuple([float, float, float, float]).optional(),
@@ -54,9 +59,9 @@ const node = z.object({
 const glbSchema = z.object({
   asset: z.object({ version: z.literal('2.0') }).passthrough(),
   scene: z.literal(0).optional(),
-  scenes: z.tuple([z.object({ nodes: z.array(index).min(1).max(2 * maxParts) }).passthrough()]),
+  scenes: z.tuple([z.object({ nodes: z.array(index).min(1).max(maxNodes) }).passthrough()]),
   buffers: z.tuple([z.object({ byteLength: positiveInt }).strict()]),
-  nodes: z.array(node).min(1).max(2 * maxParts),
+  nodes: z.array(node).min(1).max(maxNodes),
   meshes: z.array(z.object({
     primitives: z.array(z.object({
       mode: z.literal(4).optional(),
@@ -72,7 +77,7 @@ const glbSchema = z.object({
       baseColorTexture: textureRef.optional(), metallicRoughnessTexture: textureRef.optional(),
     }).passthrough().optional(),
     normalTexture: textureRef.optional(), occlusionTexture: textureRef.optional(), emissiveTexture: textureRef.optional(),
-  }).passthrough()).min(1).max(maxParts),
+  }).passthrough()).min(1).max(maxMaterialVariants),
   bufferViews: z.array(z.object({
     buffer: z.literal(0), byteOffset: index.optional(), byteLength: positiveInt, byteStride: index.min(4).max(252).multipleOf(4).optional(),
   }).passthrough()).min(1),

@@ -77,6 +77,25 @@ function read(model: Fixture) {
 }
 
 describe('проверка представления SketchUp', () => {
+  it('принимает допустимое конвертером число групп, узлов и вариантов материалов', () => {
+    const model = fixture();
+    for (let n = 2; n <= 6_000; n++) {
+      const id = 'skp-group-' + n;
+      model.scene.groups.push({ id, moduleId: 'skp-model', name: id, parentId: undefined });
+      model.doc.scenes[0].nodes.push(model.doc.nodes.length);
+      model.doc.nodes.push({ children: [], extras: { groupId: id } });
+    }
+    const original = model.doc.materials[0];
+    for (let n = 1; n <= 4_096; n++) {
+      const id = 'skp-material-' + n;
+      model.scene.materials.push({ ...model.scene.materials[0], id });
+      model.doc.materials.push({ ...original, extras: { materialId: id } }, { ...original, extras: { materialId: id } });
+    }
+    const scene = read(model);
+    expect(scene.groups).toHaveLength(6_000);
+    expect(scene.materials).toHaveLength(4_097);
+  });
+
   it('принимает плоскую деталь с нормалями, UV, группой и вложенной текстурой', () => {
     const model = fixture();
     const scene = read(model);

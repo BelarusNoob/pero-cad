@@ -8,6 +8,7 @@ const { values } = parseArgs({ options: {
   file: { type: 'string' },
   appearance: { type: 'boolean', default: false },
   comments: { type: 'boolean', default: false },
+  'part-name': { type: 'string', default: 'Крышка' },
 } });
 if (!values['base-url'] || !values.file) throw new Error('Укажите --base-url и --file.');
 const target = new URL(values['base-url']);
@@ -26,8 +27,10 @@ const browser = await chromium.launch({
   args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
 });
 const modelSelector = '[data-model-phase="ready"]';
+const partName = values['part-name'];
+const displayFormat = /\.skp$/iu.test(values.file) ? 'SKP' : 'B3D';
 const unavailable = 'Ссылка на обзор недоступна';
-const commentText = 'Уточнить исполнение крышки в контрольной модели';
+const commentText = 'Уточнить исполнение выбранной детали в контрольной модели';
 let ownerContext;
 let ownerRoute;
 let token;
@@ -45,7 +48,7 @@ async function verifySharedAppearance(desktopPage, mobilePage) {
   const canvas = mobilePage.locator(modelSelector + ' canvas').first();
   const baseline = await canvas.screenshot();
   await desktopPage.locator('.details-button').click();
-  await desktopPage.locator('.part-options').getByRole('button', { name: 'Крышка', exact: true }).click();
+  await desktopPage.locator('.part-options').getByRole('button', { name: partName, exact: true }).first().click();
   await desktopPage.getByRole('menuitem', { name: 'Материал…', exact: true }).click();
   await panel.waitFor();
   const saving = desktopPage.waitForResponse(response => response.request().method() === 'POST' &&
@@ -72,19 +75,19 @@ async function verifySharedAppearance(desktopPage, mobilePage) {
 async function verifySharedComment(desktopPage, mobilePage) {
   await desktopPage.getByRole('button', { name: 'Сверху', exact: true }).click();
   await desktopPage.locator('.details-button').click();
-  await desktopPage.locator('.part-options').getByRole('button', { name: 'Крышка', exact: true }).click();
+  await desktopPage.locator('.part-options').getByRole('button', { name: partName, exact: true }).first().click();
   await desktopPage.getByRole('menuitem', { name: 'Комментировать…', exact: true }).click();
   const panel = desktopPage.getByRole('dialog', { name: 'Комментарии' });
   await panel.getByRole('textbox', { name: 'Комментарий к детали' }).fill(commentText);
   await panel.getByRole('button', { name: 'Отправить комментарий' }).click();
   await mobilePage.getByRole('button', { name: 'Комментарии', exact: true }).click();
   await mobilePage.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: commentText, exact: true }).click();
-  await mobilePage.locator('.selected-part').getByText('Крышка', { exact: true }).waitFor();
+  await mobilePage.locator('.selected-part').getByText(partName, { exact: true }).waitFor();
   await mobilePage.reload();
   await mobilePage.locator(modelSelector).waitFor();
   await mobilePage.getByRole('button', { name: 'Комментарии', exact: true }).click();
   await mobilePage.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: commentText, exact: true }).click();
-  await mobilePage.locator('.selected-part').getByText('Крышка', { exact: true }).waitFor();
+  await mobilePage.locator('.selected-part').getByText(partName, { exact: true }).waitFor();
 }
 
 try {
@@ -95,7 +98,7 @@ try {
   await owner.goto(base);
   await owner.getByRole('button', { name: 'Загрузить модель', exact: true }).click();
   await owner.getByLabel('Файл B3D').setInputFiles(values.file);
-  await owner.getByRole('button', { name: 'Загрузить B3D', exact: true }).click();
+  await owner.getByRole('button', { name: `Загрузить ${displayFormat}`, exact: true }).click();
   await owner.locator(modelSelector).waitFor({ timeout: 90_000 });
   const project = new URL(owner.url()).searchParams.get('cad');
   const revision = await owner.locator(modelSelector).getAttribute('data-model-revision');
@@ -151,7 +154,7 @@ try {
   if (values.comments) {
     await owner.getByRole('button', { name: 'Комментарии', exact: true }).click();
     await owner.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: commentText, exact: true }).click();
-    await owner.locator('.selected-part').getByText('Крышка', { exact: true }).waitFor();
+    await owner.locator('.selected-part').getByText(partName, { exact: true }).waitFor();
   }
   console.log(JSON.stringify({ scenario: 'public-review', base, project, revision, guests: 2,
     appearance: values.appearance, comments: values.comments, status: 'passed' }));
