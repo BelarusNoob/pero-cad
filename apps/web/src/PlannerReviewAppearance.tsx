@@ -36,7 +36,8 @@ export function PlannerReviewAppearance({ project, disabled, onApply, onStaleBas
   const changes = appearance?.overrides.length ?? 0;
   const readScene = useCallback((signal: AbortSignal) => plannerApi.scene(id, revision.id, signal), [id, revision.id]);
   const detail = useCadRead(readScene, noPoll, onExpired, changes > 0);
-  const names = new Map(detail.data && sceneParts(detail.data).map(part => [part.id, part.name]));
+  const parts = new Map(detail.data && sceneParts(detail.data).map(part => [part.id, part]));
+  const numbers = new Map(revision.snapshot.blocks?.map((block, index) => [block.id, index + 1]));
   useEffect(() => () => pending.current?.abort(), []);
 
   function refresh() {
@@ -88,14 +89,19 @@ export function PlannerReviewAppearance({ project, disabled, onApply, onStaleBas
     </div>
     {appearance && changes > 0 && (detail.data && !detail.error ?
       <ul className="planner-review-choices scrollable" aria-label="Декоры по деталям">
-        {appearance.overrides.map(item => <li key={`${item.partId}:${item.decorId}`}>
-          <img src={`/api/web/decors/${encodeURIComponent(item.decorId)}/thumb`} alt="" loading="lazy"
-            onError={event => { event.currentTarget.hidden = true; }} />
-          <span>
-            <strong>{names.get(item.partId) ?? item.partId}</strong>
-            <span className="muted">{[item.decorName, item.decorCode].filter(Boolean).join(' · ') || item.decorId}</span>
-          </span>
-        </li>)}
+        {appearance.overrides.map(item => {
+          const part = parts.get(item.partId);
+          const number = part && numbers.get(part.moduleId);
+          const decor = [item.decorName, item.decorCode].filter(Boolean).join(' · ') || item.decorId;
+          return <li key={`${item.partId}:${item.decorId}`}>
+            <img src={`/api/web/decors/${encodeURIComponent(item.decorId)}/thumb`} alt="" loading="lazy"
+              onError={event => { event.currentTarget.hidden = true; }} />
+            <span>
+              <strong>{part?.name ?? item.partId}</strong>
+              <span className="muted">{number ? `Блок ${number} · ${decor}` : decor}</span>
+            </span>
+          </li>;
+        })}
       </ul> : detail.error ? <p className="form-error" role="alert">{detail.error}</p> :
         <p className="muted" role="status">Загружаем названия деталей…</p>)}
     {selection.error && <p className="form-error" role="alert">{selection.error}</p>}

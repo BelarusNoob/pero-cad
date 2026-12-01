@@ -1,9 +1,12 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { defaultDecorCatalog } from '../../../../packages/web-model/src/decor-catalog.js';
 import { makeGlb } from '../../../../packages/web-model/src/glb.js';
+import { createPlannerAppearanceRevision, reapplyArchivedPlannerAppearance } from '../../../../packages/web-model/src/planner-appearance.js';
+import { archivedPreviewTextures } from './bazis-package.js';
 import { plannerFurnitureScene } from '../../../../packages/web-model/src/planner-export.js';
 import { buildPlannerScene, plannerBlocksSchema } from '../../../../packages/web-model/src/planner-layout.js';
 import { plannerRoomSchema, type PlannerSnapshot } from '../../../../packages/web-model/src/planner-room.js';
-import type { CadPlannerStore } from './cad-planner-store.js';
+import type { CadPlannerStore, PlannerProjection } from './cad-planner-store.js';
 import { registerCadPlannerCatalog } from './cad-planner-catalog.js';
 import { WebError, type Scene, type WebRuntime } from './types.js';
 import { disposition, id, requestKey, stringValue } from './web-input.js';
@@ -12,7 +15,9 @@ const path = '/cad/planner/projects';
 const plannerBodyLimit = 64 * 1024;
 const maxColdExports = 2;
 
-function preparePlannerRevision(name: string, value: unknown, selected: unknown, hadBlocks = false) {
+function preparePlannerRevision(
+  name: string, value: unknown, selected: unknown, base?: PlannerSnapshot, archived?: PlannerProjection,
+): PlannerProjection {
   const parsed = plannerRoomSchema.safeParse(value);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -24,10 +29,17 @@ function preparePlannerRevision(name: string, value: unknown, selected: unknown,
     throw new WebError(422, issue?.code === 'custom' ? issue.message : 'Проверьте параметры и положение блоков.');
   }
   const snapshot: PlannerSnapshot = { schemaVersion: 1, room: parsed.data };
-  if (blocks.data.length || hadBlocks) snapshot.blocks = blocks.data;
+  if (blocks.data.length || base?.blocks !== undefined) snapshot.blocks = blocks.data;
   try {
-    const scene = buildPlannerScene(name, snapshot);
-    return { snapshot, scene, glb: makeGlb(scene) };
+    const baseScene = buildPlannerScene(name, snapshot);
+    if (base?.appearance) snapshot.appearance = [];
+    if (archived?.snapshot.appearance?.length) {
+      const { scene, appearance, glb } = reapplyArchivedPlannerAppearance(
+        baseScene, archived.scene, archived.snapshot.appearance, archivedPreviewTextures(archived.glb),
+      );
+      return { snapshot: { ...snapshot, appearance }, scene, glb };
+    }
+    return { snapshot, scene: baseScene, glb: makeGlb(baseScene) };
   } catch (failure) {
     throw new WebError(422, failure instanceof Error ? failure.message : 'Проверьте размещение мебели.');
   }
@@ -63,10 +75,55 @@ export function registerCadPlannerRoutes(
       const key = requestKey(request);
       const current = await store.project(owner, projectId);
       const base = await store.revisionSnapshot(owner, projectId, baseRevisionId);
+      const archived = base.appearance?.length ? await store.revisionProjection(owner, projectId, baseRevisionId) : undefined;
       const selected = request.body?.blocks === undefined ? base.blocks : request.body.blocks;
       const project = await store.revise(owner, projectId, {
-        baseRevisionId, ...preparePlannerRevision(current.name, request.body?.room, selected, base.blocks !== undefined),
+        baseRevisionId, ...preparePlannerRevision(current.name, request.body?.room, selected, base, archived),
         requestKey: key,
+      });
+      return reply.code(201).send({ project });
+    },
+  );
+
+  app.get<{ Params: { projectId: string } }>(path + '/:projectId/reviewed-revisions', async request => ({
+    revisions: await store.reviewedRevisions(await requireOwner(request), id(request.params.projectId, 'Проект не найден.')),
+  }));
+  app.get<{ Params: { projectId: string; revisionId: string } }>(
+    path + '/:projectId/revisions/:revisionId/review-appearance', async request => {
+      const appearance = await store.latestReviewAppearance(
+        await requireOwner(request),
+        id(request.params.projectId, 'Проект не найден.'),
+        id(request.params.revisionId, 'Редакция не найдена.'),
+      );
+      if (!appearance) return { appearance: null };
+      const catalog = defaultDecorCatalog();
+      const overrides = appearance.overrides.map(choice => {
+        const decor = catalog.find(choice.decorId);
+        return decor ? { ...choice, decorName: decor.name, decorCode: decor.code } : choice;
+      });
+      return { appearance: { ...appearance, overrides } };
+    },
+  );
+
+  app.post<{ Params: { projectId: string }; Body: { reviewId?: unknown; baseRevisionId?: unknown; appearanceVersion?: unknown } }>(
+    path + '/:projectId/review-appearance', { bodyLimit: 1024 }, async (request, reply) => {
+      const owner = await requireOwner(request);
+      const projectId = id(request.params.projectId, 'Проект не найден.');
+      const baseRevisionId = id(stringValue(request.body?.baseRevisionId, 'базовую редакцию', 36), 'Редакция не найдена.');
+      const reviewId = id(stringValue(request.body?.reviewId, 'обзор', 36), 'Обзор не найден.');
+      const appearanceVersion = request.body?.appearanceVersion;
+      if (typeof appearanceVersion !== 'number' || !Number.isInteger(appearanceVersion) ||
+          appearanceVersion < 0 || appearanceVersion > 2_147_483_647) {
+        throw new WebError(400, 'Укажите версию выбора декора.');
+      }
+      const project = await store.applyReviewAppearance(owner, projectId, {
+        baseRevisionId, reviewId, appearanceVersion, requestKey: requestKey(request),
+      }, (base, choices) => {
+        try {
+          return createPlannerAppearanceRevision(base.snapshot, base.scene, choices, archivedPreviewTextures(base.glb));
+        } catch (failure) {
+          throw new WebError(422, failure instanceof Error ? failure.message : 'Не удалось применить декоры обзора.');
+        }
       });
       return reply.code(201).send({ project });
     },

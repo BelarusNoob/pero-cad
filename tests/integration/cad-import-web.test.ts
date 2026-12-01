@@ -619,4 +619,91 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     const draft = empty.json().project;
     expect((await app.inject({ url: `${route}/${draft.id}/revisions/${draft.revision.id}/b3d`, headers })).statusCode).toBe(409);
   });
+
+  it('публикует кухню и переносит согласованный декор в новую редакцию мебели', async () => {
+    const route = `${prefix}/planner/projects`;
+    const headers = { cookie: alice };
+    const room = { widthMm: 3900, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100, openings: [] };
+    const block = { id: 'approval-cabinet', templateId: 'base-door', templateVersion: 1,
+      dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 }, wall: 'back', offsetMm: 3300, elevationMm: 0 };
+    const created = await app.inject({
+      method: 'POST', url: route, headers: { ...headers, 'idempotency-key': 'planner-approval-project' },
+      payload: { name: 'Кухня на согласование', room, blocks: [block] },
+    });
+    expect(created.statusCode).toBe(201);
+    const project = created.json().project;
+    const baseRevisionId = project.revision.id;
+    const address = `${route}/${project.id}`;
+    const priorUrl = `${address}/revisions/${baseRevisionId}`;
+    const share = `${prefix}/projects/${project.id}/review`;
+    const historyUrl = address + '/reviewed-revisions';
+    expect((await app.inject({ url: historyUrl, headers: { cookie: bob } })).statusCode).toBe(404);
+    expect((await app.inject({ url: historyUrl, headers })).json()).toEqual({ revisions: [] });
+    const response = await app.inject({
+      method: 'POST', url: share, headers,
+      payload: { revisionId: baseRevisionId, allowAppearance: true, allowComments: true },
+    });
+    expect(response.statusCode, response.body).toBe(201);
+    const { review, token } = response.json();
+    const guest = { authorization: `Bearer ${token}` };
+    const guestPath = `${prefix}/review`;
+    const original: Scene = (await app.inject({ url: guestPath + '/scene', headers: guest })).json();
+    const front = original.panels.find(part => part.moduleId === block.id &&
+      original.materials.some(material => material.id === part.materialId && material.kind === 'front'))!;
+    expect(front).toBeDefined();
+    const decor = defaultDecorCatalog().page({ limit: 1 }).items[0];
+    const changed = await app.inject({
+      method: 'POST', url: guestPath + '/appearance', headers: guest, payload: { partId: front.id, decorId: decor.id },
+    });
+    expect(changed.statusCode).toBe(200);
+    const version = changed.json().version;
+    expect((await app.inject({ url: priorUrl + '/review-appearance', headers: { cookie: bob } })).statusCode).toBe(404);
+    const choices = await app.inject({ url: priorUrl + '/review-appearance', headers });
+    expect(choices.json()).toEqual({ appearance: { reviewId: review.id, revisionId: baseRevisionId,
+      appearanceVersion: version,
+      overrides: [{ partId: front.id, decorId: decor.id, decorName: decor.name, decorCode: decor.code }] } });
+
+    const transfer = (key: string, appearanceVersion = version) => app.inject({
+      method: 'POST', url: address + '/review-appearance', headers: { ...headers, 'idempotency-key': key },
+      payload: { baseRevisionId, reviewId: review.id, appearanceVersion },
+    });
+    expect((await transfer('stale-decor-transfer', version - 1)).statusCode).toBe(409);
+    const saved = await transfer('real-decor-transfer');
+    expect(saved.statusCode, saved.body).toBe(201);
+    const adopted = saved.json().project.revision;
+    expect(adopted.id).not.toBe(baseRevisionId);
+    expect(adopted.snapshot.appearance).toEqual([{ partId: front.id, decorId: decor.id }]);
+    expect((await transfer('real-decor-transfer')).json().project.revision.id).toBe(adopted.id);
+    expect((await transfer('old-revision-transfer')).statusCode).toBe(409);
+
+    const newerUrl = `${address}/revisions/${adopted.id}`;
+    const edited: Scene = (await app.inject({ url: newerUrl + '/scene', headers })).json();
+    const updated = edited.panels.find(part => part.id === front.id)!;
+    const material = edited.materials.find(entry => entry.id === updated.materialId);
+    expect(material).toMatchObject({ baseMaterialId: front.materialId, texture: { image: decor.id } });
+    expect({ ...updated, materialId: front.materialId }).toEqual(front);
+    expect(edited.panels.filter(part => part.id !== front.id)).toEqual(original.panels.filter(part => part.id !== front.id));
+    expect((await app.inject({ url: guestPath + '/scene', headers: guest })).json()).toEqual(original);
+    const b3d = await app.inject({ url: newerUrl + '/b3d', headers });
+    expect(b3d.statusCode).toBe(200);
+    expect(readNativeArtifact(b3d.rawPayload).get(front.id)?.properties.get('PERO_TEXTURE_IMAGE')).toBe(decor.id);
+
+    expect((await app.inject({ method: 'DELETE', url: share + '/' + review.id, headers })).statusCode).toBe(204);
+    expect((await app.inject({ url: guestPath, headers: guest })).statusCode).toBe(404);
+    expect((await app.inject({ url: priorUrl + '/review-appearance', headers })).json()).toEqual(choices.json());
+    expect((await app.inject({ url: historyUrl, headers })).json()).toEqual({
+      revisions: [{ id: baseRevisionId, number: 1, createdAt: project.revision.createdAt }],
+    });
+    const resized = await app.inject({
+      method: 'POST', url: address + '/revisions', headers: { ...headers, 'idempotency-key': 'adopted-layout-resize' },
+      payload: { baseRevisionId: adopted.id, room,
+        blocks: [{ ...block, offsetMm: 3250, dimensions: { ...block.dimensions, widthMm: 650 } }] },
+    });
+    expect(resized.statusCode, resized.body).toBe(201);
+    const resizedRevision = resized.json().project.revision;
+    expect(resizedRevision.snapshot.appearance).toEqual(adopted.snapshot.appearance);
+    const resizedScene: Scene = (await app.inject({ url: `${address}/revisions/${resizedRevision.id}/scene`, headers })).json();
+    const resizedFront = resizedScene.panels.find(part => part.id === front.id);
+    expect(resizedScene.materials.find(part => part.id === resizedFront?.materialId)?.texture?.image).toBe(decor.id);
+  });
 });

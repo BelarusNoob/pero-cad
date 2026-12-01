@@ -4,9 +4,9 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 
-const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, catalog: { type: 'boolean', default: false }, layout: { type: 'boolean', default: false }, 'export-b3d': { type: 'boolean', default: false }, 'b3d-out': { type: 'string' } } });
+const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, catalog: { type: 'boolean', default: false }, layout: { type: 'boolean', default: false }, 'export-b3d': { type: 'boolean', default: false }, 'b3d-out': { type: 'string' }, 'planner-review': { type: 'boolean', default: false } } });
 if (!values['base-url']) throw new Error('Укажите --base-url.');
-if ((values['export-b3d'] || values['b3d-out']) && !values.layout) throw new Error('Для проверки B3D используйте --layout.');
+if ((values['export-b3d'] || values['b3d-out'] || values['planner-review']) && !values.layout) throw new Error('Для проверки мебели используйте --layout.');
 const target = new URL(values['base-url']);
 const local = ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) && target.protocol === 'http:';
 const staging = target.hostname === 'cad-staging.peromebel.by' && target.protocol === 'https:' && !target.port;
@@ -70,6 +70,110 @@ async function runLayout(page, context, project) {
   await page.getByRole('group', { name: 'Блок 3', exact: true }).waitFor();
   assert.equal(await page.getByRole('group', { name: 'Блок 1', exact: true }).getByLabel('Ширина блока').inputValue(), '800');
   return resized.revision.id;
+}
+
+let reviewSecret;
+
+async function runPlannerReview(page, context, project, revision) {
+  const shapeUrl = `/api/web/cad/planner/projects/${project.id}/revisions/${revision}/scene`;
+  const source = await (await context.request.get(base + shapeUrl)).json();
+  const part = source.panels.find(panel => panel.moduleId !== 'room-context' &&
+    source.materials.some(material => material.id === panel.materialId && material.kind === 'front'));
+  assert.ok(part, 'В кухне есть фасад для согласования');
+  await page.getByRole('checkbox', { name: 'Разрешить менять декоры' }).check();
+  await page.getByRole('checkbox', { name: 'Разрешить комментарии' }).check();
+  await page.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
+  const linkField = page.getByRole('textbox', { name: 'Ссылка на обзор' });
+  await linkField.waitFor();
+  const link = new URL(await linkField.inputValue());
+  assert.equal(link.origin, base);
+  reviewSecret = new URLSearchParams(link.hash.slice(1)).get('review');
+
+  const guestContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const secondContext = await browser.newContext({ viewport: { width: 1200, height: 800 } });
+  const guest = await guestContext.newPage();
+  const second = await secondContext.newPage();
+  const model = guest.locator('[data-model-phase="ready"]');
+  const secondModel = second.locator('[data-model-phase="ready"]');
+  const canvas = secondModel.locator('canvas').first();
+  async function waitForDecor(baseline) {
+    for (let attempt = 0; attempt < 30; attempt++) {
+      if (!baseline.equals(await canvas.screenshot())) return;
+      await new Promise(resolve => setTimeout(resolve, 200));
+    }
+    throw new Error('Вторая сессия не показала выбранный декор кухни.');
+  }
+  async function selectPart() {
+    await guest.locator('.details-button').click();
+    await guest.locator('.part-options').getByRole('button', { name: part.name, exact: true }).first().click();
+  }
+  try {
+    await Promise.all([guest.goto(link.href), second.goto(link.href)]);
+    await Promise.all([model.waitFor({ timeout: 45_000 }), secondModel.waitFor({ timeout: 45_000 })]);
+    assert.equal(await model.getAttribute('data-model-revision'), revision);
+    assert.equal(await secondModel.getAttribute('data-model-revision'), revision);
+    const baseline = await canvas.screenshot();
+    await selectPart();
+    await guest.getByRole('menuitem', { name: 'Материал…', exact: true }).click();
+    const decorPanel = guest.getByRole('dialog', { name: 'Декор детали' });
+    const applied = guest.waitForResponse(response => response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === '/api/web/cad/review/appearance');
+    await decorPanel.locator('.decor-tile').first().click();
+    const appearance = await (await applied).json();
+    assert.equal(appearance.overrides[0].partId, part.id);
+    await waitForDecor(baseline);
+    await decorPanel.getByRole('button', { name: 'Закрыть панель' }).click();
+    await selectPart();
+    await guest.getByRole('menuitem', { name: 'Комментировать…', exact: true }).click();
+    const comments = guest.getByRole('dialog', { name: 'Комментарии' });
+    const comment = 'Выбранный фасад согласован';
+    await comments.getByRole('textbox', { name: 'Комментарий к детали' }).fill(comment);
+    const sent = guest.waitForResponse(response => response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === '/api/web/cad/review/comments');
+    await comments.getByRole('button', { name: 'Отправить комментарий' }).click();
+    assert.equal((await sent).status(), 200);
+    await comments.getByRole('button', { name: comment, exact: true }).waitFor();
+    await second.getByRole('button', { name: 'Комментарии', exact: true }).click();
+    await second.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: comment, exact: true }).click();
+    await second.locator('.selected-part').getByText(part.name, { exact: true }).waitFor();
+
+    await page.getByRole('button', { name: 'Обновить выбор клиента', exact: true }).click();
+    await page.getByRole('list', { name: 'Декоры по деталям' }).getByText(part.name, { exact: true }).waitFor();
+    const approval = page.waitForResponse(response => response.request().method() === 'POST' &&
+      new URL(response.url()).pathname.endsWith('/review-appearance'));
+    await page.getByRole('button', { name: 'Применить декоры обзора', exact: true }).click();
+    const result = await approval;
+    assert.equal(result.status(), 201);
+    const { project: edited } = await result.json();
+    assert.notEqual(edited.revision.id, revision);
+    assert.deepEqual(edited.revision.snapshot.appearance, appearance.overrides);
+    const newScene = await (await context.request.get(base + `/api/web/cad/planner/projects/${project.id}/revisions/${edited.revision.id}/scene`)).json();
+    const updated = newScene.panels.find(panel => panel.id === part.id);
+    assert.equal(newScene.materials.find(material => material.id === updated.materialId).texture.image, appearance.overrides[0].decorId);
+    assert.deepEqual(updated.min, part.min);
+    assert.deepEqual(updated.max, part.max);
+    await guest.reload();
+    await model.waitFor({ timeout: 45_000 });
+    assert.equal(await model.getAttribute('data-model-revision'), revision, 'Обзор остаётся на опубликованной редакции');
+    await page.getByRole('button', { name: 'Отключить обзор', exact: true }).click();
+    await Promise.all([guest, second].map(guestPage =>
+      guestPage.getByRole('heading', { name: 'Ссылка на обзор недоступна' }).waitFor({ timeout: 10_000 })));
+    await page.getByRole('button', { name: 'История обзоров', exact: true }).click();
+    const history = page.getByRole('dialog', { name: 'История обзоров' });
+    await history.getByRole('combobox', { name: 'Редакция обзора' }).selectOption(revision);
+    await history.locator(`[data-model-phase="ready"][data-model-revision="${revision}"]`).waitFor({ timeout: 45_000 });
+    await history.getByRole('button', { name: 'Комментарии', exact: true }).click();
+    await history.getByRole('button', { name: comment, exact: true }).click();
+    await history.locator('.selected-part').getByText(part.name, { exact: true }).waitFor();
+    await history.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    return edited.revision.id;
+  } finally {
+    const ownerRoute = base + '/api/web/cad/projects/' + project.id + '/review';
+    const active = await context.request.get(ownerRoute).catch(() => undefined);
+    const review = active?.ok() ? (await active.json()).review : null;
+    if (review?.id) await context.request.delete(ownerRoute + '/' + review.id).catch(() => undefined);
+    await Promise.all([guestContext.close(), secondContext.close()]);
+  }
 }
 
 try {
@@ -148,7 +252,8 @@ try {
     assert.equal(existing.project.revision.id, project.revision.id, 'Предпросмотр не создаёт редакцию комнаты');
     await page.getByLabel('Ширина помещения', { exact: true }).fill('3900');
   }
-  const checkedRevision = values.layout ? await runLayout(page, context, project) : project.revision.id;
+  let checkedRevision = values.layout ? await runLayout(page, context, project) : project.revision.id;
+  if (values['planner-review']) checkedRevision = await runPlannerReview(page, context, project, checkedRevision);
   let b3dSha256;
   if (values['export-b3d'] || values['b3d-out']) {
     const waiting = page.waitForEvent('download');
@@ -167,9 +272,11 @@ try {
   assert.ok(await plan.isVisible(), 'План доступен на мобильном экране');
   assert.deepEqual(errors, [], 'Исключения JavaScript в браузере');
   console.log(JSON.stringify({ scenario: 'planner-room', base, project: project.id, revision: checkedRevision,
-    dimensions: [3900, 2800, 2600], openings: 2, catalog: values.catalog, layout: values.layout, b3dSha256, status: 'passed' }));
+    dimensions: [3900, 2800, 2600], openings: 2, catalog: values.catalog, layout: values.layout, plannerReview: values['planner-review'], b3dSha256, status: 'passed' }));
 } catch (error) {
-  console.error((error instanceof Error ? error.message : String(error)).replaceAll(invite, '[скрыто]'));
+  let message = error instanceof Error ? error.message : String(error);
+  for (const secret of [invite, reviewSecret].filter(Boolean)) message = message.replaceAll(secret, '[скрыто]');
+  console.error(message);
   process.exitCode = 1;
 } finally {
   await browser.close();
