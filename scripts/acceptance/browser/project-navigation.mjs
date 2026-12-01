@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createProject, login } from './driver.mjs';
+import { archiveUrl, createProject, login } from './driver.mjs';
 
 const door = { authenticated: true, demoAvailable: false, demoSession: false };
 const invite = 'isolated-navigation-test';
@@ -165,7 +165,7 @@ async function confirmedReadOnlyRecovery(browser, base) {
         confirmedNavigations++;
       }
     });
-    await page.goto(base.href);
+    await page.goto(archiveUrl(base).href);
     await chatHeading(page, earlier.name).waitFor({ state: 'visible' });
     const entry={};
     await createProject(page, base, entry, async () => { records.push([entry.projectId, entry.projectOpen.phase]); });
