@@ -289,7 +289,8 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   }
 
   if (options.convertCadImport) {
-    registerCadPlannerRoutes(app, new CadPlannerStore(pool), request => requireSession(request, true), options.runtime.exportB3d);
+    registerCadPlannerRoutes(app, new CadPlannerStore(pool), request => requireSession(request, true),
+      options.runtime.exportB3d, options.callPlannerModel);
     const cad = new CadStore(pool);
     const importWorker = createCadImportWorker(cad, options.convertCadImport);
     app.addHook('onReady', async () => { importWorker.start(); });

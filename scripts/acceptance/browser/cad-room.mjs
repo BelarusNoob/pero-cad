@@ -4,9 +4,21 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 
-const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, catalog: { type: 'boolean', default: false }, layout: { type: 'boolean', default: false }, 'export-b3d': { type: 'boolean', default: false }, 'b3d-out': { type: 'string' }, 'planner-review': { type: 'boolean', default: false } } });
+const { values } = parseArgs({
+  options: {
+    'base-url': { type: 'string' },
+    catalog: { type: 'boolean', default: false },
+    layout: { type: 'boolean', default: false },
+    'export-b3d': { type: 'boolean', default: false },
+    'b3d-out': { type: 'string' },
+    'planner-review': { type: 'boolean', default: false },
+    'ai-resize': { type: 'boolean', default: false },
+  },
+});
 if (!values['base-url']) throw new Error('Укажите --base-url.');
-if ((values['export-b3d'] || values['b3d-out'] || values['planner-review']) && !values.layout) throw new Error('Для проверки мебели используйте --layout.');
+if ((values['export-b3d'] || values['b3d-out'] || values['planner-review'] || values['ai-resize']) && !values.layout) {
+  throw new Error('Для проверки мебели используйте --layout.');
+}
 const target = new URL(values['base-url']);
 const local = ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) && target.protocol === 'http:';
 const staging = target.hostname === 'cad-staging.peromebel.by' && target.protocol === 'https:' && !target.port;
@@ -70,6 +82,63 @@ async function runLayout(page, context, project) {
   await page.getByRole('group', { name: 'Блок 3', exact: true }).waitFor();
   assert.equal(await page.getByRole('group', { name: 'Блок 1', exact: true }).getByLabel('Ширина блока').inputValue(), '800');
   return resized.revision.id;
+}
+
+async function runAiResize(page, context, project) {
+  const projectPath = '/api/web/cad/planner/projects/' + project.id;
+  const form = page.getByRole('group', { name: 'Блок 1', exact: true });
+  const width = form.getByLabel('Ширина блока', { exact: true });
+  const revisionReply = () => page.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname === projectPath + '/revisions');
+  await width.fill('600');
+  const preparing = revisionReply();
+  await page.getByRole('button', { name: 'Сохранить помещение', exact: true }).click();
+  const start = await preparing;
+  assert.equal(start.status(), 201);
+  const { project: { revision: before } } = await start.json();
+  const original = before.snapshot.blocks[0];
+  assert.equal(original.dimensions.widthMm, 600);
+  const room = before.snapshot.room;
+
+  await width.focus();
+  const title = 'Изменить шкаф с ИИ';
+  await form.getByRole('button', { name: title, exact: true }).click();
+  const dialog = page.getByRole('dialog', { name: title });
+  await dialog.getByRole('textbox', { name: 'Команда для ИИ', exact: true }).fill('Сделай выбранный шкаф на 20 сантиметров шире.');
+  const reading = page.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname === projectPath + '/resize-proposal', { timeout: 65_000 });
+  await dialog.getByRole('button', { name: 'Получить предложение', exact: true }).click();
+  const answer = await reading;
+  assert.equal(answer.status(), 200, await answer.text());
+  const { proposal, inference } = await answer.json();
+  assert.equal(inference?.modelId, 'glm-5.3-flash', 'Стенд вызвал живую модель');
+  assert.equal(inference?.operation, 'planner_resize');
+  assert.equal(proposal.baseRevisionId, before.id);
+  assert.equal(proposal.kind, 'resize');
+  assert.equal(proposal.blockId, original.id);
+  assert.deepEqual(proposal.before, original.dimensions);
+  assert.deepEqual(proposal.after, { ...original.dimensions, widthMm: 800 });
+  await dialog.getByRole('list', { name: 'Предлагаемые размеры' }).getByText(/600\s*→\s*800\s*мм/u).waitFor();
+  assert.equal(await width.inputValue(), '600', 'Предложение не меняет размеры до применения');
+  const unchanged = await (await context.request.get(base + projectPath)).json();
+  assert.equal(unchanged.project.revision.id, before.id, 'Предложение не сохраняет редакцию');
+
+  const saving = revisionReply();
+  await dialog.getByRole('button', { name: 'Применить предложение', exact: true }).click();
+  const saved = await saving;
+  assert.equal(saved.status(), 201);
+  const { project: { revision: after } } = await saved.json();
+  assert.deepEqual(after.snapshot.room, room);
+  assert.deepEqual(after.snapshot.blocks, [
+    { ...original, dimensions: { ...original.dimensions, widthMm: 800 } }, ...before.snapshot.blocks.slice(1),
+  ]);
+  const scene = await (await context.request.get(base + projectPath + '/revisions/' + after.id + '/scene')).json();
+  const side = scene.panels.find(part => part.id === original.id + '/side-l');
+  assert.ok(side);
+  assert.equal(side.max[0] - side.min[0], 16, 'Толщина боковины 16 мм после ИИ-правки');
+  await dialog.waitFor({ state: 'hidden' });
+  assert.equal(await width.inputValue(), '800');
+  return { revision: after.id, inference, beforeMm: 600, afterMm: 800, thicknessMm: 16 };
 }
 
 let reviewSecret;
@@ -253,6 +322,8 @@ try {
     await page.getByLabel('Ширина помещения', { exact: true }).fill('3900');
   }
   let checkedRevision = values.layout ? await runLayout(page, context, project) : project.revision.id;
+  const aiResize = values['ai-resize'] ? await runAiResize(page, context, project) : undefined;
+  if (aiResize) checkedRevision = aiResize.revision;
   if (values['planner-review']) checkedRevision = await runPlannerReview(page, context, project, checkedRevision);
   let b3dSha256;
   if (values['export-b3d'] || values['b3d-out']) {
@@ -272,7 +343,8 @@ try {
   assert.ok(await plan.isVisible(), 'План доступен на мобильном экране');
   assert.deepEqual(errors, [], 'Исключения JavaScript в браузере');
   console.log(JSON.stringify({ scenario: 'planner-room', base, project: project.id, revision: checkedRevision,
-    dimensions: [3900, 2800, 2600], openings: 2, catalog: values.catalog, layout: values.layout, plannerReview: values['planner-review'], b3dSha256, status: 'passed' }));
+    dimensions: [3900, 2800, 2600], openings: 2, catalog: values.catalog, layout: values.layout,
+    aiResize, plannerReview: values['planner-review'], b3dSha256, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
   for (const secret of [invite, reviewSecret].filter(Boolean)) message = message.replaceAll(secret, '[скрыто]');

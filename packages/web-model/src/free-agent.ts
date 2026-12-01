@@ -6,7 +6,7 @@ import { beginProviderReceipt, type ProviderReceiptAttempt } from './provider-re
 import type { PublicModelProgress } from './public-progress.js';
 import { eventData } from './provider-stream.js';
 import { isProviderError, isRateLimitStatus, modelOutputLimit, tokenCount } from './model-limit.js';
-import { createInferenceWatchdog } from './inference-watchdog.js';
+import { createInferenceWatchdog, inferenceCancelled } from './inference-watchdog.js';
 import { runFreeV2Session } from './free-v2.js';
 
 const STATUS_POLL_MS = 2_200;
@@ -222,22 +222,28 @@ export async function callFreeModel(
   progress?: PublicModelProgress,
   receive?: ReceiveProviderMessage,
 ): Promise<ProviderMessage> {
-  const watchdog = createInferenceWatchdog(call.deadline);
+  const watchdog = createInferenceWatchdog(call.deadline, call.signal);
   let attempt: ProviderReceiptAttempt | undefined;
   try {
+    watchdog.throwIfCancelled();
     const beforePrompt = async (model: string) => {
+      watchdog.throwIfCancelled();
       attempt = await beginProviderReceipt('opencode', model, call.stage ?? call.live?.stage);
+      watchdog.throwIfCancelled();
     };
     const raw = runtimeProtocol() === 2
       ? await runFreeV2Session(call, modelId, await untilAbort(freeRuntimeModel(modelId), watchdog.signal), progress, watchdog, beforePrompt)
       : await runFreeSession(call, modelId, progress, watchdog, beforePrompt);
+    watchdog.throwIfCancelled();
     const accepted = receive?.(raw, !!attempt);
     const receipt = attempt;
     attempt = undefined;
     await receipt?.complete(accepted?.validation ?? 'response-completed', { operation: accepted?.operation });
+    watchdog.throwIfCancelled();
     return accepted?.message ?? raw;
   } catch (error) {
-    const rejected = error instanceof Error && 'code' in error && error.code === 'RECEIPT_UNAVAILABLE' || isProviderError(error) ? error
+    const rejected = watchdog.abortedByCaller ? inferenceCancelled()
+      : error instanceof Error && 'code' in error && error.code === 'RECEIPT_UNAVAILABLE' || isProviderError(error) ? error
       : watchdog.signal.aborted || Date.now() >= call.deadline
         ? modelError('PROVIDER_TIMEOUT', 'Время ответа бесплатной модели истекло.')
         : failure('');

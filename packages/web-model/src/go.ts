@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { modelError } from './spec.js';
 import { DEFAULT_WEB_MODEL, goModelLimits } from './model-catalog.js';
 import { withEngineeringInstructions } from './furniture-engineering.js';
-import { createInferenceWatchdog } from './inference-watchdog.js';
+import { createInferenceWatchdog, inferenceCancelled } from './inference-watchdog.js';
 import { goContextRejection } from './go-context.js';
 import { callFreeModel } from './free-agent.js';
 import {
@@ -45,6 +45,7 @@ export interface ModelCall {
   tools: unknown[];
   session: string;
   deadline: number;
+  signal?: AbortSignal;
   modelId?: string;
   stage?: WebStage;
   forceTool?: string;
@@ -75,6 +76,7 @@ function apiKey() {
   throw modelError('NEEDS_CONFIGURATION', 'Для проектирования нужен серверный ключ OpenCode Go.');
 }
 export async function callModel(input: ModelCall): Promise<ProviderMessage> {
+  if (input.signal?.aborted) throw inferenceCancelled();
   const id = input.modelId ?? DEFAULT_WEB_MODEL;
   const toolName = (tool: unknown) =>
     (tool as { function?: { name?: string } } | null)?.function?.name;
@@ -187,7 +189,7 @@ async function callGo(
   const key = apiKey();
   const effort = 'max';
   const capacity = goModelLimits();
-  const watch = createInferenceWatchdog(deadline);
+  const watch = createInferenceWatchdog(deadline, request.signal);
   let outputTokens = capacity.output;
   let replyFormat = jsonObject && !tools.length ? request.responseFormat ?? { type: 'json_object' as const } : undefined;
   let attempt: ProviderReceiptAttempt | undefined;
@@ -204,8 +206,10 @@ async function callGo(
     return selected;
   };
   async function accept(raw: ProviderMessage) {
+    watch.throwIfCancelled();
     const result = receive(raw, !!attempt);
     await takeAttempt()?.complete(result.validation, { operation: result.operation, usage });
+    watch.throwIfCancelled();
     return result.message;
   }
   try {
@@ -219,6 +223,7 @@ async function callGo(
       watch.signal.throwIfAborted();
       usage = undefined;
       attempt = await beginProviderReceipt('opencode-go', modelId, stage, effort);
+      watch.throwIfCancelled();
       const res = await fetch('https://opencode.ai/inference/go/openai/v1/chat/completions', {
         method: 'POST',
         redirect: 'error',
@@ -231,6 +236,7 @@ async function callGo(
         signal: watch.signal,
         body,
       });
+      watch.throwIfCancelled();
       if (!res.ok) {
         const readRejection = [400, 413, 422].includes(res.status);
         if (!readRejection) attempt?.transportEnded();
@@ -247,6 +253,7 @@ async function callGo(
           throw modelError('PROVIDER_UNAVAILABLE', 'OpenCode Go временно недоступен.');
         if (readRejection) {
           const rejection = await readProviderRejection(res, attempt?.transportEnded);
+          watch.throwIfCancelled();
           const error = rejection && typeof rejection === 'object' && 'error' in rejection ? rejection.error : undefined;
           if (hasRateLimitCode(error) || hasRateLimitCode(rejection))
             throw modelError('PROVIDER_RATE_LIMIT', 'Достигнут лимит OpenCode Go.');
@@ -307,7 +314,8 @@ async function callGo(
     }
   } catch (error) {
     attempt?.transportEnded();
-    const failure = error instanceof Error && 'code' in error && error.code === 'RECEIPT_UNAVAILABLE' ? error
+    const failure = watch.abortedByCaller ? inferenceCancelled()
+      : error instanceof Error && 'code' in error && error.code === 'RECEIPT_UNAVAILABLE' ? error
       : watch.signal.aborted ? modelError('PROVIDER_TIMEOUT', 'Истекло время ожидания данных от OpenCode Go.')
       : isProviderError(error) ? error
       : error instanceof SyntaxError ? modelError('PROVIDER_ERROR', 'Не удалось прочитать ответ OpenCode Go.')

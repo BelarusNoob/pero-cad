@@ -1,4 +1,4 @@
-import { Trash2 } from 'lucide-react';
+import { Sparkles, Trash2 } from 'lucide-react';
 import { useId } from 'react';
 import { blockDimensionFields, blockRange } from './planner-blocks';
 import type { BlockDraft } from './planner-blocks';
@@ -6,16 +6,19 @@ import type { PlannerTemplate } from '../../../packages/web-model/src/planner-ca
 import { offsetOrigins, wallNames } from './planner-room-form';
 import type { Wall } from './planner-room-form';
 
-export function PlannerBlockFields({ block, template, number, error, selected, disabled, onSelect, onChange, onRemove }: {
+export function PlannerBlockFields({ block, template, number, error, selected, disabled, canResize, needsSave, onSelect, onChange, onRemove, onResize }: {
   block: BlockDraft;
   template?: PlannerTemplate;
   number: number;
   error: string;
   selected: boolean;
   disabled: boolean;
+  canResize: boolean;
+  needsSave: boolean;
   onSelect: () => void;
   onChange: (block: BlockDraft) => void;
   onRemove: () => void;
+  onResize?: () => void;
 }) {
   const fieldId = useId();
   return <fieldset className="planner-opening-fields planner-block-fields" data-selected={selected}
@@ -50,6 +53,13 @@ export function PlannerBlockFields({ block, template, number, error, selected, d
       })}
     </div>
     {error && <p className="form-error" role="alert">{error}</p>}
-    <button className="button small secondary" type="button" onClick={onRemove}><Trash2 size={15} />Удалить блок</button>
+    <div className="cad-actions">
+      <button className="button small secondary" type="button" onClick={onRemove}><Trash2 size={15} />Удалить блок</button>
+      {onResize && <button className="button small secondary" type="button" disabled={!canResize}
+        aria-describedby={needsSave ? fieldId + '-ai-hint' : undefined} onClick={onResize}>
+        <Sparkles size={15} />Изменить шкаф с ИИ
+      </button>}
+    </div>
+    {onResize && needsSave && <p className="muted" id={fieldId + '-ai-hint'}>Сохраните планировку, чтобы запросить предложение.</p>}
   </fieldset>;
 }
