@@ -1,15 +1,27 @@
 import { ApiError } from './api';
+import type { ReviewCamera } from './review-camera';
 import type { ReviewSurfaceTexture } from './review-materials';
 import type { DecorPage } from './types';
 
 export const reviewPath = '/api/web/cad/review';
 export type ReviewDecorImage = 'thumb' | 'texture';
-type ReviewResource = '' | '/scene' | '/glb' | '/events' | '/appearance' | `/decors?${string}` | `/decors/${string}/${ReviewDecorImage}`;
+type ReviewResource = '' | '/scene' | '/glb' | '/events' | '/appearance' | '/comments' | `/decors?${string}` | `/decors/${string}/${ReviewDecorImage}`;
 
 export type ReviewAppearance = { version: number; overrides: { partId: string; decorId: string }[] };
+export type ReviewComment = {
+  id: string;
+  partId: string;
+  partName: string;
+  text: string;
+  view: ReviewCamera;
+  createdAt: string;
+};
+export type ReviewComments = { version: number; comments: ReviewComment[] };
 type DecorChange = { partId: string; decorId: string | null };
+type CommentChange = Pick<ReviewComment, 'partId' | 'text' | 'view'>;
+type ReviewWrite = { body: DecorChange | CommentChange; key?: string };
 
-export async function readReviewAsset(token: string, asset: ReviewResource, signal: AbortSignal, change?: DecorChange) {
+export async function readReviewAsset(token: string, asset: ReviewResource, signal: AbortSignal, change?: ReviewWrite) {
   const response = await fetch(reviewPath + asset, {
     signal, credentials: 'omit', mode: 'same-origin', referrerPolicy: 'no-referrer',
     redirect: 'error', cache: 'no-store',
@@ -17,8 +29,9 @@ export async function readReviewAsset(token: string, asset: ReviewResource, sign
       Authorization: `Bearer ${token}`,
       ...(asset === '/events' && { Accept: 'text/event-stream' }),
       ...(change && { 'Content-Type': 'application/json' }),
+      ...(change?.key && { 'Idempotency-Key': change.key }),
     },
-    ...(change && { method: 'POST', body: JSON.stringify(change) }),
+    ...(change && { method: 'POST', body: JSON.stringify(change.body) }),
   });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
@@ -32,7 +45,12 @@ export function reviewDenied(failure: unknown) {
 }
 
 export async function reviewAppearance(token: string, signal: AbortSignal, change?: DecorChange): Promise<ReviewAppearance> {
-  const response = await readReviewAsset(token, '/appearance', signal, change);
+  const response = await readReviewAsset(token, '/appearance', signal, change && { body: change });
+  return response.json();
+}
+
+export async function reviewComments(token: string, signal: AbortSignal, comment?: CommentChange, key?: string): Promise<ReviewComments> {
+  const response = await readReviewAsset(token, '/comments', signal, comment && { body: comment, key });
   return response.json();
 }
 

@@ -5,16 +5,21 @@ import { revisionNumber } from './format';
 import { Brand } from './ProjectList';
 import { readReviewAsset, reviewDenied, reviewPath } from './review-api';
 import { useReviewAppearance } from './review-appearance';
+import type { ReviewCamera } from './review-camera';
+import { useCommentFocus, useReviewComments } from './review-comments';
+import type { ReviewCommentDraft, SetCommentDraft } from './review-comments';
+import { ReviewCommentForm, ReviewCommentsButton, ReviewCommentsPanel } from './ReviewComments';
 import { ReviewDecorPanel } from './ReviewDecorPanel';
 import type { Part, Scene } from './types';
 import { loadModelView } from './Workspace';
 
-type ReviewMetadata = { id: string; revisionId: string; number: number; publishedAt: string; name: string; allowAppearance: boolean };
+type ReviewMetadata = { id: string; revisionId: string; number: number; publishedAt: string; name: string; allowAppearance: boolean; allowComments: boolean };
 type ReviewSnapshot = { review: ReviewMetadata; scene: Scene; glb: ArrayBuffer };
+type ReviewVersions = { appearanceVersion: number; commentsVersion: number };
 type ReviewPage =
   | { phase: 'loading' | 'reconnecting' | 'denied' }
-  | { phase: 'ready'; snapshot: ReviewSnapshot; appearanceVersion: number };
-type ReviewAccessEvent = { name: 'access'; appearanceVersion: number } | { name: 'revoked' };
+  | { phase: 'ready'; snapshot: ReviewSnapshot; versions: ReviewVersions };
+type ReviewAccessEvent = { name: 'access'; versions: ReviewVersions } | { name: 'revoked' };
 
 const ModelView = lazy(loadModelView);
 const heartbeatTimeout = 7000;
@@ -41,7 +46,7 @@ async function observeAccess(token: string, signal: AbortSignal, onEvent: (event
         if (name === 'revoked') onEvent({ name });
         if (name === 'access') {
           const payload = frame.split('\n').find(line => line.startsWith('data:'))?.slice(5);
-          onEvent({ name, appearanceVersion: readAppearanceVersion(payload) });
+          onEvent({ name, versions: readVersions(payload) });
         }
         if (signal.aborted) return;
       }
@@ -51,12 +56,14 @@ async function observeAccess(token: string, signal: AbortSignal, onEvent: (event
   }
 }
 
-function readAppearanceVersion(payload: string | undefined) {
+function readVersions(payload: string | undefined): ReviewVersions {
+  const valid = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
   try {
-    const version: unknown = JSON.parse(payload ?? '{}')?.appearanceVersion;
-    if (typeof version === 'number' && Number.isSafeInteger(version) && version >= 0) return version;
-  } catch { /* Пустое служебное событие поддерживает соединение. */ }
-  return 0;
+    const versions = JSON.parse(payload ?? '{}') as Partial<ReviewVersions> | null;
+    return { appearanceVersion: valid(versions?.appearanceVersion), commentsVersion: valid(versions?.commentsVersion) };
+  } catch {
+    return { appearanceVersion: 0, commentsVersion: 0 };
+  }
 }
 
 function useCadReview(token: string, accessDenied: boolean): ReviewPage {
@@ -96,7 +103,7 @@ function useCadReview(token: string, accessDenied: boolean): ReviewPage {
       const controller = new AbortController();
       const { signal } = controller;
       attempt = controller;
-      let appearanceVersion = -1;
+      let versions: ReviewVersions | undefined;
       let snapshot: ReviewSnapshot | undefined;
       const current = () => attempt === controller && !signal.aborted;
       function armHeartbeatTimeout() {
@@ -105,8 +112,8 @@ function useCadReview(token: string, accessDenied: boolean): ReviewPage {
         heartbeatTimer = window.setTimeout(() => { if (current()) reconnect(); }, heartbeatTimeout);
       }
       function reveal() {
-        if (appearanceVersion < 0 || !snapshot || !current()) return;
-        setPage({ phase: 'ready', snapshot, appearanceVersion });
+        if (!versions || !snapshot || !current()) return;
+        setPage({ phase: 'ready', snapshot, versions });
         snapshot = undefined;
       }
 
@@ -116,11 +123,12 @@ function useCadReview(token: string, accessDenied: boolean): ReviewPage {
           observeAccess(token, signal, event => {
             if (!current()) return;
             if (event.name === 'revoked') return deny();
-            if (event.appearanceVersion > appearanceVersion) {
-              appearanceVersion = event.appearanceVersion;
-              const version = appearanceVersion;
-              setPage(previous => previous.phase === 'ready' && previous.appearanceVersion < version ?
-                { ...previous, appearanceVersion: version } : previous);
+            const appearanceVersion = Math.max(versions?.appearanceVersion ?? 0, event.versions.appearanceVersion);
+            const commentsVersion = Math.max(versions?.commentsVersion ?? 0, event.versions.commentsVersion);
+            if (!versions || appearanceVersion !== versions.appearanceVersion || commentsVersion !== versions.commentsVersion) {
+              const next = { appearanceVersion, commentsVersion };
+              versions = next;
+              setPage(previous => previous.phase === 'ready' ? { ...previous, versions: next } : previous);
             }
             armHeartbeatTimeout();
             reveal();
@@ -178,6 +186,10 @@ export function CadReview({ token }: { token: string }) {
   const [accessDenied, setAccessDenied] = useState(false);
   const denyAccess = useCallback(() => setAccessDenied(true), []);
   const page = useCadReview(token, accessDenied);
+  const [draft, setDraft] = useState<ReviewCommentDraft>();
+  useEffect(() => {
+    if (page.phase === 'denied') setDraft(undefined);
+  }, [page.phase]);
   const dark = document.documentElement.dataset.theme !== 'light';
   const opening = <div className="empty-state" role="status"><LoaderCircle size={25} className="spin" />Открываем 3D…</div>;
 
@@ -191,25 +203,44 @@ export function CadReview({ token }: { token: string }) {
         <div className="cad-project-heading">
           <div><h1>{page.snapshot.review.name}</h1><p className="muted">Редакция {revisionNumber(page.snapshot.review.number)}</p></div>
         </div>
-        <ReviewViewer token={token} snapshot={page.snapshot} appearanceVersion={page.appearanceVersion}
+        <ReviewViewer token={token} snapshot={page.snapshot} versions={page.versions} draft={draft} setDraft={setDraft}
           dark={dark} opening={opening} onDenied={denyAccess} />
       </>}
     </main>
   </div>;
 }
 
-function ReviewViewer({ token, snapshot, appearanceVersion, dark, opening, onDenied }: {
+function ReviewViewer({ token, snapshot, versions, draft, setDraft, dark, opening, onDenied }: {
   token: string;
   snapshot: ReviewSnapshot;
-  appearanceVersion: number;
+  versions: ReviewVersions;
+  draft?: ReviewCommentDraft;
+  setDraft: SetCommentDraft;
   dark: boolean;
   opening: ReactNode;
   onDenied: () => void;
 }) {
   const { review, scene, glb } = snapshot;
   const [part, setPart] = useState<Part>();
-  const appearance = useReviewAppearance(token, review.allowAppearance, appearanceVersion, onDenied);
+  const [commentsOpen, setCommentsOpen] = useState(!!draft);
+  const appearance = useReviewAppearance(token, review.allowAppearance, versions.appearanceVersion, onDenied);
+  const comments = useReviewComments(token, review.allowComments, versions.commentsVersion, draft, setDraft, onDenied);
+  const commentView = useCommentFocus();
+
+  function openDecor(next: Part) {
+    setCommentsOpen(false);
+    setPart(next);
+  }
+  function createComment(next: Part, view: ReviewCamera) {
+    setPart(undefined);
+    setCommentsOpen(true);
+    comments.start(next, view);
+  }
   return <section className="workspace-panel cad-review-view" aria-label="Просмотр модели">
+    {review.allowComments && <ReviewCommentsButton open={commentsOpen} onClick={() => {
+      setPart(undefined);
+      setCommentsOpen(open => !open);
+    }} />}
     {scene.materials.some(material => material.appearanceEstimate) &&
       <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
     {appearance.readError && <p className="cad-status" role="status">{appearance.readError}</p>}
@@ -221,7 +252,8 @@ function ReviewViewer({ token, snapshot, appearanceVersion, dark, opening, onDen
       <ModelView key={review.revisionId} dark={dark} allowLegacyMaterials={false}
         revision={{ id: review.revisionId, number: review.number, scene, glb: { url: reviewPath + '/glb' } }}
         preloadedGlb={glb}
-        reviewAppearance={review.allowAppearance ? { textures: appearance.textures, onEdit: appearance.ready ? setPart : undefined } : undefined} />
+        reviewAppearance={review.allowAppearance ? { textures: appearance.textures, onEdit: appearance.ready ? openDecor : undefined } : undefined}
+        reviewComment={review.allowComments ? { onCreate: createComment, active: commentView.active } : undefined} />
     </Suspense>
     {part && <ReviewDecorPanel token={token} part={part} selected={appearance.overrides.get(part.id)}
       editing={appearance.ready && (!appearance.savingPart || appearance.savingPart === part.id)}
@@ -229,5 +261,11 @@ function ReviewViewer({ token, snapshot, appearanceVersion, dark, opening, onDen
       saveError={appearance.saveError?.partId === part.id ? appearance.saveError.message : undefined}
       onPick={decorId => void appearance.apply(part.id, decorId)}
       onClose={() => setPart(undefined)} onDenied={onDenied} />}
+    {review.allowComments && commentsOpen && <ReviewCommentsPanel items={comments.comments} error={comments.error}
+      onFocus={comment => { commentView.focus(comment); setCommentsOpen(false); }} onClose={() => setCommentsOpen(false)}>
+      {draft && <ReviewCommentForm draft={draft} submitting={comments.submitting} error={comments.submitError}
+        onText={text => setDraft(previous => previous && !previous.key ? { ...previous, text } : previous)}
+        onCancel={comments.cancel} onSubmit={() => void comments.submit()} />}
+    </ReviewCommentsPanel>}
   </section>;
 }
