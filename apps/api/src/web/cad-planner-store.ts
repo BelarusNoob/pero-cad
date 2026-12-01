@@ -44,6 +44,11 @@ type ProjectRow = SummaryRow & {
   revision_created_at: Date;
   planner_snapshot: PlannerSnapshot;
 };
+type RevisionData = {
+  scene: Scene;
+  glb: Buffer;
+  planner_snapshot: PlannerSnapshot;
+};
 
 function summary(row: SummaryRow): PlannerSummary {
   return { id: row.id, kind: 'planner', name: row.name, updatedAt: row.updated_at.toISOString() };
@@ -62,6 +67,12 @@ export class CadPlannerStore {
 
   async project(owner: string, projectId: string): Promise<PlannerProject> {
     return this.readProject(this.pool, owner, projectId);
+  }
+
+  async revisionSnapshot(owner: string, projectId: string, revisionId: string): Promise<PlannerSnapshot> {
+    const snapshot = await this.revisionData(owner, projectId, revisionId, 'planner_snapshot');
+    if (!snapshot) throw new WebError(404, 'Редакция не найдена.');
+    return snapshot;
   }
 
   async create(owner: string, input: PlannerCreateRequest): Promise<PlannerProject> {
@@ -93,15 +104,19 @@ export class CadPlannerStore {
   }
 
   async revisionAsset(owner: string, projectId: string, revisionId: string, kind: 'scene' | 'glb'): Promise<Scene | Buffer> {
-    const column = kind === 'scene' ? 'r.scene' : kind === 'glb' ? 'r.glb' : null;
-    if (!column) throw new WebError(404, 'Файл редакции не найден.');
-    const { rows } = await this.pool.query<{ data: Scene | Buffer }>(`
-      SELECT ${column} AS data FROM cad_revisions r
+    if (kind !== 'scene' && kind !== 'glb') throw new WebError(404, 'Файл редакции не найден.');
+    const data = await this.revisionData(owner, projectId, revisionId, kind);
+    if (!data) throw new WebError(404, 'Файл редакции не найден.');
+    return data;
+  }
+
+  private async revisionData<K extends keyof RevisionData>(owner: string, projectId: string, revisionId: string, column: K) {
+    const { rows } = await this.pool.query<{ data: RevisionData[K] }>(`
+      SELECT r.${column} AS data FROM cad_revisions r
       JOIN cad_projects p ON p.id=r.project_id AND p.kind='planner'
       WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3 AND r.kind='planner'
     `, [owner, projectId, revisionId]);
-    if (!rows[0]) throw new WebError(404, 'Файл редакции не найден.');
-    return rows[0].data;
+    return rows[0]?.data;
   }
 
   private async readProject(db: Pick<Pool, 'query'>, owner: string, projectId: string): Promise<PlannerProject> {
