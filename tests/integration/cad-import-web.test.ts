@@ -12,6 +12,7 @@ import { createCadImportConverter } from '../../apps/api/src/web/cad-import-proc
 import { digest } from '../../apps/api/src/web/storage.js';
 import { exportB3dBytesForTest, hasB3dExporter } from '../../packages/web-model/tests/b3d-test-helper.js';
 import type { Scene } from '../../packages/web-model/src/spec.js';
+import { readNativeArtifact } from '../../packages/web-model/src/native-artifact.js';
 
 const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const prefix = '/api/web/cad';
@@ -45,6 +46,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
   let httpOrigin: string;
   let alice: string;
   let bob: string;
+  let nativeExports = 0;
 
   async function signIn(invite: string) {
     const response = await app.inject({ method: 'POST', url: '/api/web/session', payload: { token: invite } });
@@ -72,7 +74,11 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
           listModels: async () => ({ defaultId: '', models: [] }),
           applyPartDecor: () => { throw new Error('В задаче импорта декоры не изменяются.'); },
           plan: async () => { throw new Error('В задаче импорта ИИ не используется.'); },
-          exportB3d: async () => { throw new Error('В задаче импорта повторный экспорт не используется.'); },
+          exportB3d: async scene => {
+            nativeExports++;
+            await pause(120);
+            return exportB3dBytesForTest(scene);
+          },
         },
         convertCadImport: createCadImportConverter(),
       },
@@ -571,5 +577,46 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     });
     expect(response.statusCode, response.body).toBe(201);
     expect(response.json().project.revision.snapshot.blocks).toHaveLength(80);
+  });
+
+  it('выдаёт владельцу проверенный B3D мебели выбранной редакции без стен и пола', async () => {
+    const route = `${prefix}/planner/projects`;
+    const headers = { cookie: alice };
+    const room = { widthMm: 3900, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100, openings: [] };
+    const dimensions = { widthMm: 600, heightMm: 900, depthMm: 620 };
+    const standard = { id: 'cabinet-one', templateId: 'base-door', templateVersion: 1, dimensions,
+      wall: 'back', offsetMm: 3300, elevationMm: 0 };
+    const corner = { ...standard, id: 'cabinet-two', wall: 'right', offsetMm: 620 };
+    const created = await app.inject({
+      method: 'POST', url: route, headers: { ...headers, 'idempotency-key': 'native-layout' },
+      payload: { name: 'Кухня для БАЗИС', room, blocks: [standard, corner] },
+    });
+    expect(created.statusCode).toBe(201);
+    const project = created.json().project;
+    const asset = `${route}/${project.id}/revisions/${project.revision.id}`;
+    const denied = await app.inject({ url: asset + '/b3d', headers: { cookie: bob } });
+    expect(denied.statusCode).toBe(404);
+    const before = nativeExports;
+    const [result, concurrent] = await Promise.all([
+      app.inject({ url: asset + '/b3d', headers }), app.inject({ url: asset + '/b3d', headers }),
+    ]);
+    expect(result.statusCode, result.statusCode === 200 ? undefined : result.body).toBe(200);
+    expect(concurrent.rawPayload.equals(result.rawPayload)).toBe(true);
+    expect(nativeExports - before).toBe(1);
+    expect((await app.inject({ method: 'HEAD', url: asset + '/b3d', headers })).statusCode).toBe(404);
+    expect(result.headers['content-disposition']).toContain('.b3d');
+    expect(result.headers['cache-control']).toContain('no-store');
+    const native = readNativeArtifact(result.rawPayload);
+    const source: Scene = (await app.inject({ url: asset + '/scene', headers })).json();
+    const parts = [...source.panels, ...(source.solids ?? [])].filter(part => part.moduleId !== 'room-context');
+    expect([...native.keys()].sort()).toEqual(parts.map(part => part.id).sort());
+    expect(parts.length).toBeGreaterThan(10);
+    expect((await app.inject({ url: asset + '/b3d', headers })).rawPayload.equals(result.rawPayload)).toBe(true);
+    const empty = await app.inject({
+      method: 'POST', url: route, headers: { ...headers, 'idempotency-key': 'native-empty' },
+      payload: { name: 'Пустая комната', room },
+    });
+    const draft = empty.json().project;
+    expect((await app.inject({ url: `${route}/${draft.id}/revisions/${draft.revision.id}/b3d`, headers })).statusCode).toBe(409);
   });
 });
