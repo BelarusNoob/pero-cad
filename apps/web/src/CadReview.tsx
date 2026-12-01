@@ -263,7 +263,7 @@ function ReviewViewer({ token, snapshot, versions, draft, setDraft, dark, openin
       onClose={() => setPart(undefined)} onDenied={onDenied} />}
     {review.allowComments && commentsOpen && <ReviewCommentsPanel items={comments.comments} error={comments.error}
       onFocus={comment => { commentView.focus(comment); setCommentsOpen(false); }} onClose={() => setCommentsOpen(false)}>
-      {draft && <ReviewCommentForm draft={draft} submitting={comments.submitting} error={comments.submitError}
+      {draft && <ReviewCommentForm draft={draft} submitting={comments.submitting} error={comments.submitError} notice={comments.targetNotice}
         onText={text => setDraft(previous => previous && !previous.key ? { ...previous, text } : previous)}
         onCancel={comments.cancel} onSubmit={() => void comments.submit()} />}
     </ReviewCommentsPanel>}
