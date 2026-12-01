@@ -689,3 +689,20 @@ svg { flex-shrink: 0; }
 
 .planner-appearance { display: grid; gap: 5px; padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 12px; }
 .planner-appearance .form-error { margin-top: 0; }
+
+.planner-sharing { display: flex; align-items: flex-start; justify-content: flex-start; flex-wrap: wrap; border-bottom: 1px solid var(--line); }
+.planner-sharing:empty { display: none; }
+.planner-sharing .cad-share { flex: 1 1 530px; border-bottom: 0; }
+.planner-history-button { margin: 8px 16px; }
+.dialog.dialog-wide:has(.planner-history) { width: min(940px, calc(100% - 20px)); }
+.planner-history-picker { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; color: var(--muted); font-size: 13px; }
+.planner-history-view { height: clamp(345px, 60dvh, 590px); }
+.planner-history-view .model-body { padding-inline: 0; }
+.planner-review-choices { display: flex; flex-wrap: wrap; gap: 5px 12px; max-height: 100px; padding: 2px 0; margin: 0; list-style: none; }
+.planner-review-choices li { display: flex; align-items: center; gap: 7px; min-width: 0; overflow-wrap: anywhere; }
+.planner-review-choices img { width: 28px; height: 28px; object-fit: cover; border-radius: 4px; }
+.planner-review-choices li > span { display: grid; gap: 2px; }
+
+@media (max-width: 620px) {
+  .planner-history-view .viewport-toolbar { flex-wrap: wrap; }
+}

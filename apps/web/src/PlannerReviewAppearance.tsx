@@ -2,6 +2,7 @@ import { LoaderCircle, Palette, RefreshCw } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { ApiError, errorText } from './api';
 import { count } from './format';
+import { sceneParts } from './geometry';
 import { plannerApi } from './planner-api';
 import type { PlannerProject, PlannerReviewSelection } from './planner-api';
 import { useCadRead } from './use-cad-read';
@@ -30,6 +31,12 @@ export function PlannerReviewAppearance({ project, disabled, onApply, onStaleBas
     return result;
   }, [id, revision.id]);
   const selection = useCadRead(read, noPoll, onExpired);
+  const appearance = selection.error || refreshing ? undefined : selection.data?.appearance;
+  const loading = refreshing && !selection.error;
+  const changes = appearance?.overrides.length ?? 0;
+  const readScene = useCallback((signal: AbortSignal) => plannerApi.scene(id, revision.id, signal), [id, revision.id]);
+  const detail = useCadRead(readScene, noPoll, onExpired, changes > 0);
+  const names = new Map(detail.data && sceneParts(detail.data).map(part => [part.id, part.name]));
   useEffect(() => () => pending.current?.abort(), []);
 
   function refresh() {
@@ -39,7 +46,7 @@ export function PlannerReviewAppearance({ project, disabled, onApply, onStaleBas
 
   async function apply() {
     const current = selection.data?.appearance;
-    if (pending.current || disabled || refreshing || selection.error || !current?.overrides.length) return;
+    if (pending.current || disabled || refreshing || selection.error || detail.error || !detail.data || !current?.overrides.length) return;
     const controller = new AbortController();
     pending.current = controller;
     setApplying(true);
@@ -64,9 +71,6 @@ export function PlannerReviewAppearance({ project, disabled, onApply, onStaleBas
     }
   }
 
-  const appearance = selection.error || refreshing ? undefined : selection.data?.appearance;
-  const loading = refreshing && !selection.error;
-  const changes = appearance?.overrides.length ?? 0;
   return <section className="planner-appearance" aria-label="Декоры обзора">
     <div className="cad-actions">
       <button className="button small secondary" type="button" disabled={loading || disabled || applying}
@@ -77,11 +81,23 @@ export function PlannerReviewAppearance({ project, disabled, onApply, onStaleBas
         Выбор клиента · версия {appearance.appearanceVersion} · {count(changes, 'деталь', 'детали', 'деталей')}
       </span>}
       {!loading && !selection.error && !changes && <span className="muted">У этой редакции пока нет выбранных декоров.</span>}
-      {!!changes && <button className="button small secondary" type="button" disabled={disabled || applying}
+      {!!changes && <button className="button small secondary" type="button" disabled={disabled || applying || !detail.data || !!detail.error}
         onClick={() => void apply()}>
         {applying ? <LoaderCircle size={15} className="spin" /> : <Palette size={15} />}Применить декоры обзора
       </button>}
     </div>
+    {appearance && changes > 0 && (detail.data && !detail.error ?
+      <ul className="planner-review-choices scrollable" aria-label="Декоры по деталям">
+        {appearance.overrides.map(item => <li key={`${item.partId}:${item.decorId}`}>
+          <img src={`/api/web/decors/${encodeURIComponent(item.decorId)}/thumb`} alt="" loading="lazy"
+            onError={event => { event.currentTarget.hidden = true; }} />
+          <span>
+            <strong>{names.get(item.partId) ?? item.partId}</strong>
+            <span className="muted">{[item.decorName, item.decorCode].filter(Boolean).join(' · ') || item.decorId}</span>
+          </span>
+        </li>)}
+      </ul> : detail.error ? <p className="form-error" role="alert">{detail.error}</p> :
+        <p className="muted" role="status">Загружаем названия деталей…</p>)}
     {selection.error && <p className="form-error" role="alert">{selection.error}</p>}
     {submitError && <p className="form-error" role="alert">{submitError}</p>}
   </section>;
