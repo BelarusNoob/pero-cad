@@ -1,6 +1,7 @@
 import { canonicalHash } from '@bazis/contracts';
 import type { Pool, PoolClient } from 'pg';
 import type { PlannerSnapshot } from '../../../../packages/web-model/src/planner-room.js';
+import type { CadAppearanceOverride } from './cad-review-store.js';
 import { WebError } from './types.js';
 import type { Scene } from './types.js';
 
@@ -32,19 +33,34 @@ export interface PlannerExportSource {
   b3d: Buffer | null;
 }
 
-interface PlannerProjection {
+export interface PlannerProjection {
   snapshot: PlannerSnapshot;
   scene: Scene;
   glb: Buffer;
-  requestKey: string;
 }
 
 export interface PlannerCreateRequest extends PlannerProjection {
   name: string;
+  requestKey: string;
 }
 
 export interface PlannerReviseRequest extends PlannerProjection {
   baseRevisionId: string;
+  requestKey: string;
+}
+
+export interface PlannerReviewAppearance {
+  reviewId: string;
+  revisionId: string;
+  appearanceVersion: number;
+  overrides: CadAppearanceOverride[];
+}
+
+export interface PlannerReviewAppearanceRequest {
+  baseRevisionId: string;
+  reviewId: string;
+  appearanceVersion: number;
+  requestKey: string;
 }
 
 type SummaryRow = { id: string; name: string; updated_at: Date };
@@ -134,15 +150,71 @@ export class CadPlannerStore {
   async revise(owner: string, projectId: string, input: PlannerReviseRequest): Promise<PlannerProject> {
     const identity = { operation: 'revise', projectId, baseRevisionId: input.baseRevisionId, snapshot: input.snapshot };
     return this.write(owner, input.requestKey, identity, async client => {
-      const locked = await client.query(`
-        SELECT id FROM cad_projects WHERE owner_key=$1 AND id=$2 AND kind='planner' FOR UPDATE
-      `, [owner, projectId]);
-      if (!locked.rowCount) throw new WebError(404, 'Проект не найден.');
-      const { revision } = await this.readProject(client, owner, projectId);
-      if (revision.id !== input.baseRevisionId) {
-        throw new WebError(409, 'Редакция проекта изменилась. Откройте актуальную перед сохранением.');
-      }
+      const revision = await this.lockHead(client, owner, projectId, input.baseRevisionId);
       await this.appendRevision(client, projectId, revision.number + 1, input);
+      return projectId;
+    });
+  }
+
+  async latestReviewAppearance(owner: string, projectId: string, revisionId: string): Promise<PlannerReviewAppearance | null> {
+    const { rows } = await this.pool.query<{
+      reviewId: string | null;
+      appearanceVersion: number | null;
+      overrides: CadAppearanceOverride[];
+    }>(`
+      SELECT latest.id AS "reviewId", latest.appearance_version AS "appearanceVersion",
+             COALESCE((
+               SELECT jsonb_agg(jsonb_build_object('partId', a.part_id, 'decorId', a.decor_id)
+                                ORDER BY a.part_id COLLATE "C")
+               FROM cad_review_appearance a WHERE a.review_id=latest.id
+             ), '[]'::jsonb) AS overrides
+      FROM cad_projects p
+      JOIN cad_revisions v ON v.project_id=p.id AND v.id=$3 AND v.kind='planner'
+      LEFT JOIN LATERAL (
+        SELECT r.id, r.appearance_version FROM cad_reviews r
+        WHERE r.project_id=p.id AND r.revision_id=v.id AND r.project_kind='planner' AND r.allow_appearance
+        ORDER BY r.published_at DESC, r.id DESC LIMIT 1
+      ) latest ON true
+      WHERE p.owner_key=$1 AND p.id=$2 AND p.kind='planner'
+    `, [owner, projectId, revisionId]);
+    const selected = rows[0];
+    if (!selected) throw new WebError(404, 'Редакция не найдена.');
+    if (selected.reviewId === null || selected.appearanceVersion === null) return null;
+    return {
+      reviewId: selected.reviewId, revisionId, appearanceVersion: selected.appearanceVersion, overrides: selected.overrides,
+    };
+  }
+
+  async applyReviewAppearance(owner: string, projectId: string, input: PlannerReviewAppearanceRequest,
+    projectEdit: (base: PlannerProjection, changes: readonly CadAppearanceOverride[]) => PlannerProjection): Promise<PlannerProject> {
+    const { baseRevisionId, reviewId, appearanceVersion } = input;
+    const identity = { operation: 'applyReviewAppearance', projectId, baseRevisionId, reviewId, appearanceVersion };
+    return this.write(owner, input.requestKey, identity, async client => {
+      const revision = await this.lockHead(client, owner, projectId, baseRevisionId);
+      // Декор читается отдельным запросом после установки блокировки и сверки его версии.
+      const { rows: reviews } = await client.query<{ allow_appearance: boolean; appearance_version: number }>(`
+        SELECT allow_appearance, appearance_version FROM cad_reviews
+        WHERE project_id=$1 AND revision_id=$2 AND id=$3 AND project_kind='planner'
+        FOR SHARE
+      `, [projectId, baseRevisionId, reviewId]);
+      const review = reviews[0];
+      if (!review) throw new WebError(404, 'Обзор не найден для этой редакции.');
+      if (!review.allow_appearance) throw new WebError(403, 'В этом обзоре смена декора отключена.');
+      if (review.appearance_version !== appearanceVersion) {
+        throw new WebError(409, 'Декор в обзоре изменился. Откройте актуальные варианты.');
+      }
+
+      const { rows: changes } = await client.query<CadAppearanceOverride>(`
+        SELECT part_id AS "partId", decor_id AS "decorId" FROM cad_review_appearance
+        WHERE review_id=$1 ORDER BY part_id COLLATE "C"
+      `, [reviewId]);
+      if (!changes.length) throw new WebError(422, 'В обзоре пока нет замен декора.');
+      const { rows: artifacts } = await client.query<{ scene: Scene; glb: Buffer }>(`
+        SELECT scene, glb FROM cad_revisions WHERE project_id=$1 AND id=$2 AND kind='planner'
+      `, [projectId, baseRevisionId]);
+      if (!artifacts[0]) throw new WebError(404, 'Редакция не найдена.');
+      const next = projectEdit({ ...artifacts[0], snapshot: revision.snapshot }, changes);
+      await this.appendRevision(client, projectId, revision.number + 1, next);
       return projectId;
     });
   }
@@ -182,6 +254,18 @@ export class CadPlannerStore {
         id: row.revision_id, number: row.number, createdAt: row.revision_created_at.toISOString(), snapshot: row.planner_snapshot,
       },
     };
+  }
+
+  private async lockHead(client: PoolClient, owner: string, projectId: string, baseRevisionId: string) {
+    const locked = await client.query(`
+      SELECT id FROM cad_projects WHERE owner_key=$1 AND id=$2 AND kind='planner' FOR UPDATE
+    `, [owner, projectId]);
+    if (!locked.rowCount) throw new WebError(404, 'Проект не найден.');
+    const { revision } = await this.readProject(client, owner, projectId);
+    if (revision.id !== baseRevisionId) {
+      throw new WebError(409, 'Редакция проекта изменилась. Откройте актуальную перед сохранением.');
+    }
+    return revision;
   }
 
   private async appendRevision(client: PoolClient, projectId: string, number: number, input: PlannerProjection) {
