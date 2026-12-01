@@ -4,10 +4,12 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { millimetres } from './format';
 import { bounds, cameraDirection, floorY, groupHierarchy, partGroup, sceneParts, viewerDepthSign } from './geometry';
 import type { View } from './geometry';
+import { effectiveReviewZoom, frameHalfHeight, restoreReviewFraming, reviewCameraFitsModel } from './review-camera';
+import type { ProjectionFrame, ReviewCamera } from './review-camera';
 import { createReviewMaterials, editableReviewPanels, panelTextureSpace } from './review-materials';
 import type { ReviewMesh, ReviewSurfaceTexture } from './review-materials';
 import { createScenePreview } from './scene-preview';
-import type { Motion, Scene, Vec2, Vec3 } from './types';
+import type { Motion, Part, Scene, Vec2, Vec3 } from './types';
 import { MotionPlayer } from './viewer-motion';
 import type { MotionTargets } from './viewer-motion';
 import { disposeScene, isPrimaryGlbPrimitive, loadLocalGlb, loadReviewTexture } from './three-assets';
@@ -111,6 +113,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const floor = floorY(scene, min[1]) * .001;
   fitBox.min.y = Math.min(fitBox.min.y, floor);
   const center = fitBox.getCenter(new T.Vector3());
+  const fitDiagonal = fitBox.getSize(new T.Vector3()).length();
   const diameter = Math.max(...size) * .001;
   const step = diameter > 4 ? .5 : diameter < .4 ? .05 : .1;
   const grid = new T.GridHelper(step * 48, 48);
@@ -176,9 +179,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let installedParts = 0;
   let cssWidth = 1;
   let cssHeight = 1;
-  let projectedWidth = 1;
-  let projectedHeight = 1;
-  let currentView: View = 'iso';
+  let projection: ProjectionFrame = { halfWidth: 1, halfHeight: 1 };
+  let currentView: View | undefined = 'iso';
   let loadingFullModel = false;
   let pointer: { id: number; x: number; y: number } | undefined;
 
@@ -285,7 +287,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function frustum() {
     const aspect = cssWidth / cssHeight;
-    const halfHeight = Math.max(projectedHeight, projectedWidth / aspect) * (aspect < .85 ? 1.36 : 1.29);
+    const halfHeight = frameHalfHeight(projection, aspect);
     camera.left = -halfHeight * aspect;
     camera.right = halfHeight * aspect;
     camera.top = halfHeight;
@@ -299,22 +301,91 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     controls.update();
     controls.enableDamping = true;
     const direction = new T.Vector3(...cameraDirection(scene, view)).normalize();
-    const distance = Math.max(fitBox.getSize(new T.Vector3()).length() * 2, 1);
+    const distance = Math.max(fitDiagonal * 2, 1);
+    camera.up.set(0, 1, 0);
     camera.position.copy(center).addScaledVector(direction, distance);
     camera.zoom = 1;
     camera.far = Math.max(distance * 4, 20);
     controls.target.copy(center);
     controls.update();
     camera.updateMatrixWorld();
-    projectedWidth = 0;
-    projectedHeight = 0;
+    let halfWidth = 0, halfHeight = 0;
     for (const x of [fitBox.min.x, fitBox.max.x]) for (const y of [fitBox.min.y, fitBox.max.y]) for (const z of [fitBox.min.z, fitBox.max.z]) {
       const point = new T.Vector3(x, y, z).applyMatrix4(camera.matrixWorldInverse);
-      projectedWidth = Math.max(projectedWidth, Math.abs(point.x));
-      projectedHeight = Math.max(projectedHeight, Math.abs(point.y));
+      halfWidth = Math.max(halfWidth, Math.abs(point.x));
+      halfHeight = Math.max(halfHeight, Math.abs(point.y));
     }
+    projection = { halfWidth, halfHeight };
     frustum();
     render();
+  }
+
+  function reviewCamera(): ReviewCamera {
+    const view: ReviewCamera = {
+      position: camera.position.toArray(),
+      target: controls.target.toArray(),
+      up: camera.up.toArray(),
+      zoom: effectiveReviewZoom(camera.zoom, projection, reviewProjection, cssWidth / cssHeight),
+    };
+    // Убираем оставшуюся инерцию, сохраняя позу, которая была в момент клика.
+    const rawZoom = camera.zoom;
+    const damping = controls.enableDamping;
+    controls.enableDamping = false;
+    controls.update();
+    camera.position.fromArray(view.position);
+    camera.zoom = rawZoom;
+    camera.updateProjectionMatrix();
+    controls.target.fromArray(view.target);
+    controls.update();
+    controls.enableDamping = damping;
+    return view;
+  }
+
+  function partInReviewView(part: Part, view: ReviewCamera, isoHalfHeight: number, aspect: number) {
+    const halfHeight = isoHalfHeight / view.zoom;
+    const probe = new T.OrthographicCamera(-halfHeight * aspect, halfHeight * aspect, halfHeight, -halfHeight, camera.near, 20);
+    const target = new T.Vector3(...view.target);
+    probe.position.fromArray(view.position);
+    probe.up.fromArray(view.up).normalize();
+    probe.far = Math.max(probe.position.distanceTo(target) * 4, 20);
+    probe.lookAt(target);
+    probe.updateMatrixWorld();
+    probe.updateProjectionMatrix();
+    const volume = new T.Box3();
+    for (const record of records) if (record.id === part.id) volume.expandByObject(record.mesh);
+    const box = volume.isEmpty() ? viewerBox(new T.Box3(new T.Vector3(...part.min).multiplyScalar(.001),
+      new T.Vector3(...part.max).multiplyScalar(.001))) : volume;
+    const frustum = new T.Frustum().setFromProjectionMatrix(probe.projectionMatrix.multiply(probe.matrixWorldInverse));
+    return frustum.intersectsBox(box);
+  }
+
+  function setReviewCamera(view: ReviewCamera, partId: string): 'bookmark' | 'iso' | false {
+    const part = sourceParts.find(item => item.id === partId);
+    if (abort.signal.aborted || !part) return false;
+    const aspect = cssWidth / cssHeight;
+    const isoHalfHeight = frameHalfHeight(reviewProjection, aspect);
+    if (!reviewCameraFitsModel(view, center.toArray(), fitDiagonal, isoHalfHeight) ||
+        !partInReviewView(part, view, isoHalfHeight, aspect)) {
+      setView('iso');
+      return 'iso';
+    }
+    const restored = restoreReviewFraming(view.zoom, reviewProjection, controls.minZoom, controls.maxZoom);
+    // Убираем остаток инерции перед переходом к сохранённому ракурсу.
+    const damping = controls.enableDamping;
+    controls.enableDamping = false;
+    controls.update();
+    currentView = undefined;
+    camera.position.fromArray(view.position);
+    camera.up.fromArray(view.up).normalize();
+    controls.target.fromArray(view.target);
+    camera.zoom = restored.zoom;
+    camera.far = Math.max(camera.position.distanceTo(controls.target) * 4, 20);
+    projection = restored.frame;
+    frustum();
+    controls.update();
+    controls.enableDamping = damping;
+    render();
+    return 'bookmark';
   }
 
   function applyDisplay(part: PartMesh) {
@@ -560,6 +631,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if ((moving || addedOutlines) && !orbiting) render();
   });
   setView('iso');
+  const reviewProjection = projection;
   resize();
   // Draw the saved CAD data before asking the network for the richer mesh and textures.
   try { install(createScenePreview(scene)); } catch { /* The GLB may still load when a preview shape is unavailable. */ }
@@ -571,6 +643,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     setOptions,
     loadFullModel,
     setReviewAppearance,
+    reviewCamera,
+    setReviewCamera,
     setPartPreview,
     clearPartPreviews,
     angle(): CameraAngle {

@@ -7,6 +7,7 @@ import { bounds, floorY, groupHierarchy, partGroup, sceneParts, views } from './
 import type { View } from './geometry';
 import { PartActions } from './PartActions';
 import { sceneMotions } from './motions';
+import type { ReviewCamera } from './review-camera';
 import { editableReviewPanels } from './review-materials';
 import type { ReviewSurfaceTexture } from './review-materials';
 import { createViewer } from './three-viewer';
@@ -26,17 +27,27 @@ const panelStyles: { id: PanelStyle; label: string }[] = [
 ];
 type Menu = 'groups' | 'parts' | ViewerPick;
 
-export default function ModelView({ revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance }: {
+function reveal(previous: Set<string>, ids: readonly string[]): Set<string> {
+  if (!ids.some(id => previous.has(id))) return previous;
+  const visible = new Set(previous);
+  for (const id of ids) visible.delete(id);
+  return visible;
+}
+
+export default function ModelView({
+  revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
+}: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
   preloadedGlb?: ArrayBuffer;
   reviewAppearance?: { textures: ReadonlyMap<string, ReviewSurfaceTexture>; onEdit?: (part: Part) => void };
+  reviewComment?: { onCreate?: (part: Part, view: ReviewCamera) => void; active?: { key: string; partId: string; view: ReviewCamera } };
 }) {
   const glbUrl = revision.glb?.url;
   const hasScene = Boolean(revision.scene);
   // A published revision is immutable. Chat polling may deserialize the same scene repeatedly.
   const scene = useMemo(() => revision.scene, [revision.id, glbUrl, hasScene]);
-  const [view, setView] = useState<View>('iso');
+  const [view, setView] = useState<View | undefined>('iso');
   const [dimensions, setDimensions] = useState(true);
   const [panelStyle, setPanelStyle] = useState<PanelStyle>('color');
   const [groups, setGroups] = useState(shown);
@@ -54,6 +65,8 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
   const dimensionsOverlay = useRef<HTMLCanvasElement>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
   const controller = useRef<ReturnType<typeof createViewer> | null>(null);
+  const appliedComment = useRef<{ key: string; viewer: ReturnType<typeof createViewer> } | null>(null);
+  const activeComment = reviewComment?.active;
   const reviewTextures = reviewAppearance?.textures;
   const currentReviewTextures = useRef(reviewTextures);
   currentReviewTextures.current = reviewTextures;
@@ -135,6 +148,7 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
       return () => {
         onAngle?.(revision.id, instance.angle());
         controller.current = null;
+        if (appliedComment.current?.viewer === instance) appliedComment.current = null;
         instance.close();
       };
     } catch {
@@ -143,6 +157,22 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
   }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle, preloadedGlb]);
 
   useEffect(() => { controller.current?.setReviewAppearance(reviewTextures); }, [reviewTextures]);
+
+  useEffect(() => {
+    const instance = controller.current;
+    const layer = activeComment && classification.get(activeComment.partId);
+    if (!activeComment || !instance || !layer) return;
+    if (appliedComment.current?.viewer === instance && appliedComment.current.key === activeComment.key) return;
+    const focused = instance.setReviewCamera(activeComment.view, activeComment.partId);
+    if (!focused) return;
+    appliedComment.current = { key: activeComment.key, viewer: instance };
+    setView(focused === 'iso' ? 'iso' : undefined);
+    setMenu(undefined);
+    setSelected(activeComment.partId);
+    setGroups(previous => previous[layer.category] ? previous : { ...previous, [layer.category]: true });
+    setHidden(previous => reveal(previous, [activeComment.partId]));
+    setHiddenGroups(previous => reveal(previous, layer.hierarchy));
+  }, [activeComment, classification, viewer]);
 
   useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, hidden, selected, dimensions, dark, panelStyle, motionTargets]);
 
@@ -223,6 +253,14 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
     }
   }
 
+  function commentOnPart(target: Part) {
+    const camera = controller.current?.reviewCamera();
+    if (!camera) return;
+    setMenu(undefined);
+    setSelected(target.id);
+    reviewComment?.onCreate?.(target, camera);
+  }
+
   // Черновая замена декора: перекрашиваем деталь сразу и запоминаем замену до «Готово».
   function pickDecor(partId: string, item: DecorItem) {
     setPending(previous => new Map(previous).set(partId, item));
@@ -270,7 +308,8 @@ export default function ModelView({ revision, dark, onExport, onAngle, allowLega
       </div>
       {typeof menu === 'object' && menuPart && <PartActions part={menuPart} point={menu.point} touch={menu.touch} motion={menuMechanism}
         warning={menuMechanism && warnings.get(menuMechanism.id)} open={!!menuMechanism && isOpen(menuMechanism)} onHide={() => hidePart(menuPart.id)} onToggle={() => { if (menuMechanism) toggle(menuMechanism); }}
-        onMaterial={mayEditMaterial ? () => editMaterial(menuPart) : undefined} />}
+        onMaterial={mayEditMaterial ? () => editMaterial(menuPart) : undefined}
+        onComment={reviewComment?.onCreate ? () => commentOnPart(menuPart) : undefined} />}
       {!reviewAppearance && decorPart && <DecorPanel part={decorPart} material={scene?.materials.find(item => item.id === decorPart.materialId)}
         pending={pending} targetDecor={pending.get(decorPart.id)}
         projectId={projectId} baseRevisionId={revision.id} onPick={item => pickDecor(decorPart.id, item)}
