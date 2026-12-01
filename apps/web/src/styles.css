@@ -670,3 +670,15 @@ svg { flex-shrink: 0; }
   .planner-catalog-dimensions input { padding-inline: 6px; }
   .planner-catalog-preview .viewport-toolbar { flex-wrap: wrap; }
 }
+
+.planner-catalog-actions { display: flex; justify-content: flex-end; }
+.planner-block-name { color: var(--text); font-weight: 650; }
+.planner-block-dimension { display: grid; min-width: 0; gap: 4px; }
+.planner-block-dimension p, .planner-no-blocks { font-size: 11px; }
+.planner-block { fill: var(--accent-surface); stroke: var(--accent-ink); stroke-width: 1.5; vector-effect: non-scaling-stroke; cursor: grab; touch-action: none; }
+.planner-block:active { cursor: grabbing; }
+.planner-block[data-elevated='true'] { fill-opacity: .55; stroke-dasharray: 4 3; }
+.planner-block[aria-pressed='true'], .planner-block:focus-visible { stroke: var(--text); stroke-width: 2.4; }
+.planner-block[data-invalid='true'] { stroke: var(--error); }
+.planner-block-number { fill: var(--text); pointer-events: none; }
+.planner-plan-legend i.planner-block-key { background: var(--accent-surface); border-color: var(--accent-ink); }

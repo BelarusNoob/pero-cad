@@ -1,4 +1,9 @@
+import { useRef } from 'react';
+import type { PointerEvent } from 'react';
 import { millimetres } from './format';
+import { horizontalWall } from './planner-blocks';
+import { plannerBlockPlacement } from '../../../packages/web-model/src/planner-layout-types';
+import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
 import { openingLabels, wallNames } from './planner-room-form';
 import type { Opening, Wall } from './planner-room-form';
 import type { PlannerRoom } from '../../../packages/web-model/src/planner-room-schema';
@@ -43,11 +48,28 @@ function rectangle(strip: WallStrip, { start, end }: Interval, thickness: number
     : { x: strip.edge, y: start, width: thickness, height: end - start };
 }
 
-export function RoomPlan({ room, selected, onSelect }: {
+export type VisiblePlannerBlock = { block: PlannerBlockInstance; number: number; invalid: boolean };
+
+type Drag = { id: string; pointer: number; coordinate: number; offset: number; moved: boolean };
+
+function wallCoordinate(event: PointerEvent<SVGRectElement>, wall: Wall) {
+  const transform = event.currentTarget.ownerSVGElement?.getScreenCTM();
+  if (!transform) return;
+  const point = new DOMPoint(event.clientX, event.clientY).matrixTransform(transform.inverse());
+  const coordinate = horizontalWall(wall) ? point.x : point.y;
+  return wall === 'front' || wall === 'left' ? -coordinate : coordinate;
+}
+
+export function RoomPlan({ room, selected, onSelect, blocks, selectedBlock, onSelectBlock, onMoveBlock }: {
   room: PlannerRoom;
   selected?: string;
   onSelect: (id: string) => void;
+  blocks: readonly VisiblePlannerBlock[];
+  selectedBlock?: string;
+  onSelectBlock: (id: string) => void;
+  onMoveBlock?: (id: string, offsetMm: number) => void;
 }) {
+  const drag = useRef<Drag | null>(null);
   const { widthMm: width, depthMm: depth, wallThicknessMm: thickness } = room;
   const band = Math.max(width, depth) * .12;
   const textSize = band * .245;
@@ -80,6 +102,54 @@ export function RoomPlan({ room, selected, onSelect }: {
           <title>{names.get(opening.id)} · {millimetres(opening.widthMm)} × {millimetres(opening.heightMm)} мм</title>
         </rect>;
       })}
+      {blocks.map(({ block, number, invalid }) => {
+        const { min, max } = plannerBlockPlacement(room, block);
+        const x = min[0], y = depth - max[2], w = max[0] - min[0], h = max[2] - min[2];
+        if (![x, y, w, h].every(Number.isFinite)) return null;
+        return <g key={block.id}>
+          <rect x={x} y={y} width={w} height={h} className="planner-block"
+            role="button" tabIndex={0} aria-label={`Блок ${number}, стена ${wallNames[block.wall].toLowerCase()}`}
+            aria-pressed={selectedBlock === block.id} data-planner-block={block.id} data-wall={block.wall}
+            data-elevated={block.elevationMm > 0} data-invalid={invalid}
+            onPointerDown={event => {
+              if (!onMoveBlock || event.button !== 0 || !event.isPrimary) return;
+              const coordinate = wallCoordinate(event, block.wall);
+              if (coordinate === undefined) return;
+              drag.current = { id: block.id, pointer: event.pointerId, coordinate, offset: block.offsetMm, moved: false };
+              event.currentTarget.setPointerCapture(event.pointerId);
+            }}
+            onPointerMove={event => {
+              const active = drag.current;
+              if (!onMoveBlock || active?.id !== block.id || active.pointer !== event.pointerId) return;
+              const coordinate = wallCoordinate(event, block.wall);
+              if (coordinate === undefined) return;
+              const delta = coordinate - active.coordinate;
+              if (!active.moved && Math.abs(delta) < 3) return;
+              active.moved = true;
+              const offset = Math.abs(delta) < 3 ? active.offset : Math.round((active.offset + delta) / 10) * 10;
+              if (offset !== block.offsetMm) onMoveBlock(block.id, offset);
+            }}
+            onLostPointerCapture={() => { drag.current = null; }}
+            onClick={() => onSelectBlock(block.id)}
+            onKeyDown={event => {
+              if (event.key === 'Enter' || event.key === ' ') {
+                event.preventDefault();
+                onSelectBlock(block.id);
+              }
+              if (!onMoveBlock) return;
+              const [negative, positive] = horizontalWall(block.wall) ? ['ArrowLeft', 'ArrowRight'] : ['ArrowUp', 'ArrowDown'];
+              if (event.key !== negative && event.key !== positive) return;
+              event.preventDefault();
+              const facing = block.wall === 'front' || block.wall === 'left' ? -1 : 1;
+              const distance = event.shiftKey ? 1 : 10;
+              onMoveBlock(block.id, block.offsetMm + facing * distance * (event.key === positive ? 1 : -1));
+            }}>
+            <title>Блок {number} · {millimetres(block.dimensions.widthMm)} × {millimetres(block.dimensions.depthMm)} мм</title>
+          </rect>
+          <text x={x + w / 2} y={y + h / 2} className="planner-block-number" fontSize={textSize * .85}
+            textAnchor="middle" dominantBaseline="central" aria-hidden="true">{number}</text>
+        </g>;
+      })}
       <g className="planner-dimension-lines">
         <path d={`M0,${-thickness - band * .60} H${width} M0,${-thickness - band * .69} V${-thickness - band * .51} M${width},${-thickness - band * .69} V${-thickness - band * .51}`}
           vectorEffect="non-scaling-stroke" />
@@ -97,6 +167,7 @@ export function RoomPlan({ room, selected, onSelect }: {
     <div className="planner-plan-legend">
       <span><i className="planner-opening-door" />Дверь</span>
       <span><i className="planner-opening-window" />Окно</span>
+      {blocks.length > 0 && <span><i className="planner-block-key" />Мебель</span>}
     </div>
   </div>;
 }
