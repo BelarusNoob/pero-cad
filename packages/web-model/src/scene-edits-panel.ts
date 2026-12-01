@@ -159,17 +159,21 @@ function distanceTo(point: Vec2, segment: Segment) {
     ? Math.abs(r - radius) : Math.min(distance(point, segment.start), distance(point, segment.end));
 }
 
-function validateMachining(panel: ScenePanel, contours: Segment[][], thickness: number) {
-  if (panel.holes.length) {
-    const [outer, ...inner] = contours.map(sample);
-    for (const hole of panel.holes) {
-      const name = 'name' in hole && typeof hole.name === 'string' ? ` «${hole.name}»` : ` (${hole.center.join(', ')} мм)`;
-      if (hole.depth > thickness + .001) fail(panel, `глубина отверстия${name} больше толщины панели.`);
-      if (!inLoop(hole.center, outer) || inner.some(loop => inLoop(hole.center, loop)) ||
-          contours.some(loop => loop.some(segment => distanceTo(hole.center, segment) <= hole.diameter / 2 + EPS)))
-        fail(panel, `отверстие${name} выходит на торец панели или пересекает вырез.`);
-    }
+export function validatePanelHoles(holes: readonly Hole[], contours: Segment[][], thickness: number,
+  reject: (reason: string) => never): void {
+  if (!holes.length) return;
+  const [outer, ...inner] = contours.map(sample);
+  for (const hole of holes) {
+    const name = 'name' in hole && typeof hole.name === 'string' ? ` «${hole.name}»` : ` (${hole.center.join(', ')} мм)`;
+    if (hole.depth > thickness + .001) reject(`глубина отверстия${name} больше толщины панели.`);
+    if (!inLoop(hole.center, outer) || inner.some(loop => inLoop(hole.center, loop)) ||
+        contours.some(loop => loop.some(segment => distanceTo(hole.center, segment) <= hole.diameter / 2 + EPS)))
+      reject(`отверстие${name} выходит на торец панели или пересекает вырез.`);
   }
+}
+
+function validateMachining(panel: ScenePanel, contours: Segment[][], thickness: number) {
+  validatePanelHoles(panel.holes, contours, thickness, reason => fail(panel, reason));
   if (panel.milling?.length) validateMilling(panel.milling, contours, thickness, panel.holes, panel.name);
 }
 
