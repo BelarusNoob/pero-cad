@@ -13,11 +13,13 @@ const { values } = parseArgs({
     'b3d-out': { type: 'string' },
     'planner-review': { type: 'boolean', default: false },
     'ai-resize': { type: 'boolean', default: false },
+    'ai-kitchen': { type: 'boolean', default: false },
   },
 });
 if (!values['base-url']) throw new Error('Укажите --base-url.');
-if ((values['export-b3d'] || values['b3d-out'] || values['planner-review'] || values['ai-resize']) && !values.layout) {
-  throw new Error('Для проверки мебели используйте --layout.');
+if (values['ai-resize'] && !values.layout) throw new Error('Для ИИ-правки добавьте --layout.');
+if ((values['export-b3d'] || values['b3d-out'] || values['planner-review']) && !values.layout && !values['ai-kitchen']) {
+  throw new Error('Для проверки мебели используйте --layout или --ai-kitchen.');
 }
 const target = new URL(values['base-url']);
 const local = ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) && target.protocol === 'http:';
@@ -139,6 +141,78 @@ async function runAiResize(page, context, project) {
   await dialog.waitFor({ state: 'hidden' });
   assert.equal(await width.inputValue(), '800');
   return { revision: after.id, inference, beforeMm: 600, afterMm: 800, thicknessMm: 16 };
+}
+
+async function runAiKitchens(page, context, project) {
+  const projectPath = '/api/web/cad/planner/projects/' + project.id;
+  const forms = [
+    {
+      shape: 'straight', label: 'Прямая кухня', tops: 1,
+      instruction: 'Прямая кухня 2,4 м вдоль задней стены. Только нижние модули высотой 900 мм и глубиной 620 мм. Нужны мойка шириной ровно 800 мм, ящики и место под духовку.',
+      legs: [{ wall: 'back', lengthMm: 2400, reservedMm: 0 }],
+    },
+    {
+      shape: 'corner', label: 'Г-образная кухня', tops: 2,
+      instruction: 'Г-образная кухня. Длины от общего угла: 3000 мм по задней стене, 1800 мм по правой. Только нижние модули высотой 900 мм и глубиной 620 мм. На задней стене мойка и ящики, на правой шкафы с дверцами.',
+      legs: [{ wall: 'back', lengthMm: 3000, reservedMm: 0 }, { wall: 'right', lengthMm: 1800, reservedMm: 620 }],
+    },
+  ];
+  const scenarios = [];
+  for (const form of forms) {
+    const { project: { revision: before } } = await (await context.request.get(base + projectPath)).json();
+    const title = 'Спроектировать кухню с ИИ';
+    await page.getByRole('button', { name: title, exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: title });
+    await dialog.getByRole('textbox', { name: 'Задание для кухни', exact: true }).fill(form.instruction);
+    const preparing = page.waitForResponse(response => response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === projectPath + '/kitchen-proposal', { timeout: 90_000 });
+    await dialog.getByRole('button', { name: 'Получить предложение', exact: true }).click();
+    const answer = await preparing;
+    assert.equal(answer.status(), 200, await answer.text());
+    const { proposal, inference } = await answer.json();
+    assert.equal(inference?.modelId, 'glm-5.3-flash', 'Стенд вызвал живую модель');
+    assert.equal(inference?.operation, 'planner_kitchen');
+    assert.equal(proposal.kind, 'kitchen', proposal.message);
+    assert.equal(proposal.baseRevisionId, before.id);
+    assert.equal(proposal.shape, form.shape);
+    assert.deepEqual(proposal.legs.map(({ wall, lengthMm, reservedMm }) => ({ wall, lengthMm, reservedMm })), form.legs);
+    for (const leg of proposal.legs) {
+      const modules = proposal.blocks.filter(block => block.wall === leg.wall);
+      assert.ok(modules.length >= 1);
+      assert.ok(modules.every(block => block.elevationMm === 0 && block.dimensions.depthMm === 620 && block.dimensions.heightMm === 900));
+      const width = modules.reduce((total, module) => total + module.dimensions.widthMm, 0);
+      assert.ok(Math.abs(width + leg.reservedMm - leg.lengthMm) < 0.000001, 'Расстановка занимает весь заданный габарит');
+    }
+    if (form.shape === 'straight') {
+      assert.equal(proposal.blocks.find(block => block.templateId === 'sink-base')?.dimensions.widthMm, 800);
+      assert.ok(proposal.blocks.some(block => block.templateId === 'base-drawers'));
+      assert.ok(proposal.blocks.some(block => block.templateId === 'appliance-base'));
+    }
+    await dialog.getByText(form.label, { exact: true }).waitFor();
+    const unchanged = await (await context.request.get(base + projectPath)).json();
+    assert.deepEqual(unchanged.project.revision, before, 'Предложение не поменяло рабочую редакцию');
+
+    const applying = page.waitForResponse(response => response.request().method() === 'POST' &&
+      new URL(response.url()).pathname === projectPath + '/revisions');
+    await dialog.getByRole('button', { name: 'Применить предложение', exact: true }).click();
+    const saved = await applying;
+    assert.equal(saved.status(), 201, await saved.text());
+    const { project: { revision: after } } = await saved.json();
+    assert.deepEqual(after.snapshot.room, before.snapshot.room);
+    assert.deepEqual(after.snapshot.blocks, proposal.blocks);
+    await dialog.waitFor({ state: 'hidden' });
+    await page.getByRole('tab', { name: '3D', exact: true }).click();
+    await page.locator(`[data-model-phase="ready"][data-model-revision="${after.id}"]`).waitFor({ timeout: 45_000 });
+    const scene = await (await context.request.get(base + projectPath + '/revisions/' + after.id + '/scene')).json();
+    assert.equal(scene.panels.filter(part => part.role === 'countertop').length, form.tops);
+    await page.getByRole('tab', { name: '2D', exact: true }).click();
+    scenarios.push({ shape: form.shape, revision: after.id, legs: proposal.legs, blocks: proposal.blocks.length, inference });
+  }
+  await page.reload();
+  await page.locator('[data-planner-block]').first().waitFor();
+  const { project: { revision } } = await (await context.request.get(base + projectPath)).json();
+  assert.equal(revision.id, scenarios.at(-1).revision);
+  return scenarios;
 }
 
 let reviewSecret;
@@ -324,6 +398,8 @@ try {
   let checkedRevision = values.layout ? await runLayout(page, context, project) : project.revision.id;
   const aiResize = values['ai-resize'] ? await runAiResize(page, context, project) : undefined;
   if (aiResize) checkedRevision = aiResize.revision;
+  const aiKitchen = values['ai-kitchen'] ? await runAiKitchens(page, context, project) : undefined;
+  if (aiKitchen) checkedRevision = aiKitchen.at(-1).revision;
   if (values['planner-review']) checkedRevision = await runPlannerReview(page, context, project, checkedRevision);
   let b3dSha256;
   if (values['export-b3d'] || values['b3d-out']) {
@@ -344,7 +420,7 @@ try {
   assert.deepEqual(errors, [], 'Исключения JavaScript в браузере');
   console.log(JSON.stringify({ scenario: 'planner-room', base, project: project.id, revision: checkedRevision,
     dimensions: [3900, 2800, 2600], openings: 2, catalog: values.catalog, layout: values.layout,
-    aiResize, plannerReview: values['planner-review'], b3dSha256, status: 'passed' }));
+    aiResize, aiKitchen, plannerReview: values['planner-review'], b3dSha256, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
   for (const secret of [invite, reviewSecret].filter(Boolean)) message = message.replaceAll(secret, '[скрыто]');

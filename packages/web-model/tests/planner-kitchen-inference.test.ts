@@ -39,8 +39,8 @@ describe('Разбор предложения кухни через ИИ', () =>
     const [request] = invoke.mock.calls[0];
     expect(request).toMatchObject({ stage: 'planning', tools: [], jsonObject: true, retryConnection: false,
       outputValidator: { operation: 'planner_kitchen' } });
-    expect(request.deadline).toBeGreaterThanOrEqual(now + 44_000);
-    expect(request.deadline).toBeLessThan(now + 46_000);
+    expect(request.deadline).toBeGreaterThanOrEqual(now + 74_000);
+    expect(request.deadline).toBeLessThan(now + 76_000);
     expect(request.session).toMatch(/^[a-f0-9-]{36}$/u);
     expect(request.messages).toEqual([
       { role: 'system', content: expect.any(String) }, { role: 'user', content: input.instruction },
@@ -69,6 +69,28 @@ describe('Разбор предложения кухни через ИИ', () =>
     expect(system).toMatch(/общего угла/u);
     expect(system).toMatch(/не вычитай/u);
     expect(system).toMatch(/только если.+ширин/u);
+  });
+
+  it('сводит одинаковые размеры нижних шкафов, записанные моделью в каждом плече', async () => {
+    const received = {
+      kind: 'kitchen',
+      layout: { shape: 'corner', legs: corner.legs.map(leg => ({
+        ...leg, lowerDepthMm: 600, lowerHeightMm: 910,
+      })) },
+    };
+    const invoke = vi.fn(async (request: ModelCall) => {
+      const message = reply(received);
+      expect(request.outputValidator?.validate(message)).toBe(true);
+      return message;
+    });
+    await expect(inferPlannerKitchen(input, invoke)).resolves.toEqual(proposal(corner));
+    const [main, side] = received.layout.legs;
+    const differentDepths = { ...received, layout: { ...received.layout, legs: [main, { ...side, lowerDepthMm: 700 }] } };
+    await expect(inferPlannerKitchen(input, async () => reply(differentDepths)))
+      .rejects.toMatchObject({ code: 'MODEL_INVALID' });
+    const onlyOneLeg = { ...received, layout: { ...received.layout, legs: [main, corner.legs[1]] } };
+    await expect(inferPlannerKitchen(input, async () => reply(onlyOneLeg)))
+      .rejects.toMatchObject({ code: 'MODEL_INVALID' });
   });
 
   it('возвращает короткий уточняющий вопрос при неполном описании', async () => {
