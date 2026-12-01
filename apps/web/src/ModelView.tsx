@@ -1,9 +1,9 @@
-import { Box, Check, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, TriangleAlert } from 'lucide-react';
+import { Box, BrickWall, Check, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, TriangleAlert } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DecorPanel } from './DecorPanel';
 import { api } from './api';
 import { millimetres, count } from './format';
-import { bounds, floorY, groupHierarchy, partGroup, sceneParts, views } from './geometry';
+import { bounds, displayRoomWalls, floorY, groupHierarchy, partGroup, sceneParts, views } from './geometry';
 import type { View } from './geometry';
 import { PartActions } from './PartActions';
 import { sceneMotions } from './motions';
@@ -56,6 +56,7 @@ export default function ModelView({
   const [hiddenGroups, setHiddenGroups] = useState(new Set<string>());
   const [selected, setSelected] = useState<string>();
   const [hidden, setHidden] = useState(new Set<string>());
+  const [wallVisibility, setWallVisibility] = useState<{ revisionId: string; visible: boolean }>();
   const [menu, setMenu] = useState<Menu>();
   const [decorTarget, setDecorTarget] = useState<string>();
   const [pending, setPending] = useState<Map<string, DecorItem>>(() => new Map());
@@ -72,7 +73,10 @@ export default function ModelView({
   const reviewTextures = reviewAppearance?.textures;
   const currentReviewTextures = useRef(reviewTextures);
   currentReviewTextures.current = reviewTextures;
-  const options: DisplayOptions = { groups, hiddenGroups, hidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets };
+  const parts = useMemo(() => scene ? sceneParts(scene) : [], [scene]);
+  const preferredWalls = wallVisibility?.revisionId === revision.id ? wallVisibility.visible : undefined;
+  const { wallIds, wallsVisible, displayHidden } = useMemo(() => displayRoomWalls(parts, hidden, preferredWalls), [parts, hidden, preferredWalls]);
+  const options: DisplayOptions = { groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets };
   const settings = useRef(options);
   settings.current = options;
   // Правый клик по модели: при открытой панели декоров просто меняем целевую деталь.
@@ -99,7 +103,6 @@ export default function ModelView({
   };
   // Идентификатор проекта берём из адреса страницы: 3D-модель открыта только у активного проекта.
   const projectId = new URLSearchParams(window.location.search).get('project') ?? '';
-  const parts = useMemo(() => scene ? sceneParts(scene) : [], [scene]);
   const editableParts = useMemo(() => scene ? editableReviewParts(scene) : new Set<string>(), [scene]);
   const motions = useMemo(() => scene ? sceneMotions(scene) : [], [scene]);
   const mechanismByPart = useMemo(() => {
@@ -174,9 +177,10 @@ export default function ModelView({
     setGroups(previous => previous[layer.category] ? previous : { ...previous, [layer.category]: true });
     setHidden(previous => reveal(previous, [activeComment.partId]));
     setHiddenGroups(previous => reveal(previous, layer.hierarchy));
-  }, [activeComment, classification, viewer]);
+    if (wallIds.has(activeComment.partId)) setWallVisibility({ revisionId: revision.id, visible: true });
+  }, [activeComment, classification, viewer, wallIds, revision.id]);
 
-  useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, hidden, selected, showDimensions, dark, panelStyle, motionTargets]);
+  useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, displayHidden, selected, showDimensions, dark, panelStyle, motionTargets]);
 
   useEffect(() => {
     if (!menu) return;
@@ -245,6 +249,12 @@ export default function ModelView({
     setMenu(undefined);
   }
 
+  function toggleWalls() {
+    setWallVisibility({ revisionId: revision.id, visible: !wallsVisible });
+    if (wallsVisible && selected && wallIds.has(selected)) setSelected(undefined);
+    setMenu(undefined);
+  }
+
   function editMaterial(target: Part) {
     setMenu(undefined);
     if (reviewAppearance) {
@@ -285,6 +295,9 @@ export default function ModelView({
       <div className="model-shading" role="group" aria-label="Отображение панелей">
         {panelStyles.map(style => <button key={style.id} type="button" aria-pressed={style.id === panelStyle} onClick={() => setPanelStyle(style.id)}>{style.label}</button>)}
       </div>
+      {wallIds.size > 0 && <button className="button small secondary" type="button" onClick={toggleWalls}>
+        <BrickWall size={16} aria-hidden="true" />{wallsVisible ? 'Скрыть стены' : 'Показать стены'}
+      </button>}
       {motions.length > 0 && <><button className="button small secondary motion-all" type="button" onClick={() => {
         setMotionTargets(new Map(motions.map(motion => [motion.id, allOpen ? 0 : 1])));
         setMenu(undefined);
@@ -337,7 +350,7 @@ export default function ModelView({
             }} />{group.name}</label>)}</div>}
         </div> : <div className="part-options scrollable">{parts.map(item => {
             const layer = classification.get(item.id);
-            const displayed = !!layer && groups[layer.category] && !hidden.has(item.id) && !layer.hierarchy.some(id => hiddenGroups.has(id));
+            const displayed = !!layer && groups[layer.category] && !displayHidden.has(item.id) && !layer.hierarchy.some(id => hiddenGroups.has(id));
             return <button type="button" key={item.id} disabled={!displayed} onClick={() => {
               setSelected(item.id);
               setMenu({ id: item.id, point: [12, (cameraHost.current?.clientHeight ?? 200) - 22], touch: false });
