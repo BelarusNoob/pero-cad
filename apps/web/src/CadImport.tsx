@@ -198,10 +198,14 @@ function CadRevisionView({ projectId, revision, dark, onExpired }: {
   const loading = <div className="empty-state" role="status"><LoaderCircle size={26} className="spin" />Открываем 3D…</div>;
   if (model.error) return <CadReadError message={model.error} onRetry={() => model.refresh()} />;
   if (!model.data) return loading;
-  return <Suspense fallback={loading}>
-    <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
-      dark={dark} allowLegacyMaterials={false} />
-  </Suspense>;
+  return <>
+    {model.data.materials.some(material => material.appearanceEstimate) &&
+      <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
+    <Suspense fallback={loading}>
+      <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
+        dark={dark} allowLegacyMaterials={false} />
+    </Suspense>
+  </>;
 }
 
 function noPoll() { return false; }
