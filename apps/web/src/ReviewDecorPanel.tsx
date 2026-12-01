@@ -114,7 +114,7 @@ export function ReviewDecorPanel({ token, part, selected, editing, applying, sav
     </div>
     <div className="decor-grid scrollable" aria-busy={loading}>
       {list.map(item => {
-        const image = images.get(item.id);
+        const image = images.get(item.id)?.url;
         return <button className="decor-tile" type="button" key={item.id} aria-pressed={selected === item.id}
           disabled={!editing || applying || loading && !offset} onClick={() => { if (selected !== item.id) onPick(item.id); }}>
           <span className="decor-thumb">{image && <img src={image} alt="" decoding="async" />}</span>

@@ -1,4 +1,5 @@
 import { ApiError } from './api';
+import type { ReviewSurfaceTexture } from './review-materials';
 import type { DecorPage } from './types';
 
 export const reviewPath = '/api/web/cad/review';
@@ -40,9 +41,25 @@ export async function reviewDecors(token: string, filters: URLSearchParams, sign
   return response.json();
 }
 
-export async function reviewDecorImage(token: string, decorId: string, kind: ReviewDecorImage, signal: AbortSignal): Promise<Blob> {
+function readTextureTransform(headers: Headers): Omit<ReviewSurfaceTexture, 'url'> {
+  const number = (header: string) => {
+    const value = headers.get(header)?.trim();
+    return value ? Number(value) : NaN;
+  };
+  const scaleMm = number('X-Pero-Repeat-X-Mm');
+  const scaleMmY = number('X-Pero-Repeat-Y-Mm');
+  const rotationDeg = number('X-Pero-Rotation-Deg');
+  if (!Number.isFinite(scaleMm) || scaleMm <= 0 ||
+      !Number.isFinite(scaleMmY) || scaleMmY <= 0 || !Number.isFinite(rotationDeg)) {
+    throw new Error('Неверные параметры рисунка декора.');
+  }
+  return { scaleMm, scaleMmY, rotationDeg };
+}
+
+export async function reviewDecorImage(token: string, decorId: string, kind: ReviewDecorImage, signal: AbortSignal) {
   const response = await readReviewAsset(token, `/decors/${encodeURIComponent(decorId)}/${kind}`, signal);
   const image = await response.blob();
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(image.type)) throw new Error('Изображение декора недоступно.');
-  return image;
+  const transform = kind === 'texture' ? readTextureTransform(response.headers) : undefined;
+  return { image, transform };
 }
