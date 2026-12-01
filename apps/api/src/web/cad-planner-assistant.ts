@@ -1,5 +1,7 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { callModel } from '../../../../packages/web-model/src/go.js';
+import { inferPlannerKitchen } from '../../../../packages/web-model/src/planner-kitchen-inference.js';
+import { solvePlannerKitchen } from '../../../../packages/web-model/src/planner-kitchen-layout.js';
 import { proposePlannerResize } from '../../../../packages/web-model/src/planner-resize.js';
 import { withProviderReceipts } from '../../../../packages/web-model/src/provider-receipt.js';
 import type { CadPlannerStore, PlannerProject } from './cad-planner-store.js';
@@ -7,7 +9,8 @@ import { WebError } from './types.js';
 import { id, stringValue } from './web-input.js';
 
 type Inference = { modelId: string; operation: string; durationMs?: number };
-type ResizeInput = { baseRevisionId?: unknown; blockId?: unknown; instruction?: unknown };
+type ProposalInput = { baseRevisionId?: unknown; instruction?: unknown };
+type ResizeInput = ProposalInput & { blockId?: unknown };
 
 function assertHead(project: PlannerProject, baseRevisionId: string) {
   if (project.revision.id !== baseRevisionId) {
@@ -66,19 +69,32 @@ export function registerCadPlannerAssistant(
 ) {
   const activeOwners = new Set<string>();
 
-  async function infer<T>(owner: string, prepare: () => Promise<T>) {
+  async function savedInput(owner: string, rawProjectId: string, input: ProposalInput | undefined) {
+    const projectId = id(rawProjectId, 'Проект не найден.');
+    const baseRevisionId = id(stringValue(input?.baseRevisionId, 'базовую редакцию', 36), 'Редакция не найдена.');
+    const instruction = stringValue(input?.instruction, 'команду для ИИ', 1_000);
+    const project = await store.project(owner, projectId);
+    assertHead(project, baseRevisionId);
+    return { project, instruction };
+  }
+
+  async function propose<T extends object>(
+    owner: string, reply: FastifyReply, project: PlannerProject, prepare: (signal: AbortSignal) => Promise<T>,
+  ) {
     if (activeOwners.has(owner) || activeOwners.size >= 2) {
       throw new WebError(429, 'ИИ уже готовит предложение. Повторите запрос после завершения.');
     }
     activeOwners.add(owner);
     try {
       let inference: Inference | undefined;
-      const proposal = await withProviderReceipts(async receipt => {
+      const proposal = await whileConnected(reply, signal => withProviderReceipts(async receipt => {
         if (receipt.status === 'completed' && receipt.validation === 'command-validated' && receipt.operation) {
           inference = { modelId: receipt.modelId, operation: receipt.operation, durationMs: receipt.durationMs };
         }
-      }, prepare);
-      return { proposal, inference };
+      }, () => prepare(signal)));
+      const baseRevisionId = project.revision.id;
+      assertHead(await store.project(owner, project.id), baseRevisionId);
+      return { proposal: { ...proposal, baseRevisionId }, inference };
     } catch (error) {
       return assistantFailure(error);
     } finally {
@@ -89,23 +105,30 @@ export function registerCadPlannerAssistant(
   app.post<{ Params: { projectId: string }; Body: ResizeInput }>(
     path + '/:projectId/resize-proposal', { bodyLimit: 8192 }, async (request, reply) => {
       const owner = await requireOwner(request);
-      const projectId = id(request.params.projectId, 'Проект не найден.');
-      const baseRevisionId = id(stringValue(request.body?.baseRevisionId, 'базовую редакцию', 36), 'Редакция не найдена.');
+      const { project, instruction } = await savedInput(owner, request.params.projectId, request.body);
       const blockId = stringValue(request.body?.blockId, 'выбранный блок', 128);
-      const instruction = stringValue(request.body?.instruction, 'команду для ИИ', 1_000);
-      const project = await store.project(owner, projectId);
-      assertHead(project, baseRevisionId);
       const snapshot = project.revision.snapshot;
       if (!snapshot.blocks?.some(block => block.id === blockId)) {
         throw new WebError(404, 'Выбранный блок не найден в этой редакции.');
       }
 
-      const { proposal, inference } = await whileConnected(reply, signal =>
-        infer(owner, () => proposePlannerResize({
-          projectName: project.name, snapshot, blockId, instruction, signal,
-        }, invoke)));
-      assertHead(await store.project(owner, projectId), baseRevisionId);
-      return { proposal: { ...proposal, baseRevisionId }, inference };
+      return propose(owner, reply, project, signal => proposePlannerResize({
+        projectName: project.name, snapshot, blockId, instruction, signal,
+      }, invoke));
+    },
+  );
+
+  app.post<{ Params: { projectId: string }; Body: ProposalInput }>(
+    path + '/:projectId/kitchen-proposal', { bodyLimit: 8192 }, async (request, reply) => {
+      const owner = await requireOwner(request);
+      const { project, instruction } = await savedInput(owner, request.params.projectId, request.body);
+      const snapshot = project.revision.snapshot;
+      return propose(owner, reply, project, async signal => {
+        const answer = await inferPlannerKitchen({ room: snapshot.room, instruction, signal }, invoke);
+        if (answer.kind === 'clarify') return answer;
+        const layout = solvePlannerKitchen(project.name, snapshot, answer.layout);
+        return { kind: 'kitchen' as const, ...layout };
+      });
     },
   );
 }

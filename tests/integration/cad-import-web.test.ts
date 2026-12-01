@@ -802,4 +802,79 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect((await app.inject({ ...request, headers })).statusCode).toBe(409);
     expect(callPlannerModel).toHaveBeenCalledTimes(4);
   });
+
+  it('предлагает прямую и Г-образную кухни вместе с точными отступами и сохраняет их только при применении', async () => {
+    callPlannerModel.mockClear();
+    const route = `${prefix}/planner/projects`;
+    const headers = { cookie: alice };
+    const room = {
+      widthMm: 3900, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100,
+      openings: [{ id: 'existing-door', wall: 'back', kind: 'door', offsetMm: 0, widthMm: 800, bottomMm: 0, heightMm: 2100 }],
+    };
+    const existing = { id: 'existing-cabinet', templateId: 'base-door', templateVersion: 1,
+      dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 }, wall: 'front', offsetMm: 300, elevationMm: 0 };
+    const created = await app.inject({
+      method: 'POST', url: route, headers: { ...headers, 'idempotency-key': 'planner-kitchen-project' },
+      payload: { name: 'Проверка двух кухонь', room, blocks: [existing] },
+    });
+    expect(created.statusCode).toBe(201);
+    const { project: { id, revision } } = created.json();
+    const address = `${route}/${id}`;
+    const propose = (baseRevisionId: string, instruction: string, cookie = alice) => app.inject({
+      method: 'POST', url: address + '/kitchen-proposal', headers: { cookie },
+      payload: { baseRevisionId, instruction },
+    });
+    const make = async (baseRevisionId: string, blocks: unknown[], key: string) => {
+      const saved = await app.inject({
+        method: 'POST', url: address + '/revisions', headers: { ...headers, 'idempotency-key': key },
+        payload: { baseRevisionId, room, blocks },
+      });
+      expect(saved.statusCode, saved.body).toBe(201);
+      return saved.json().project.revision;
+    };
+    const answer = (layout: object) => callPlannerModel.mockResolvedValueOnce({
+      role: 'assistant', content: JSON.stringify({ kind: 'kitchen', layout }),
+    });
+
+    expect((await propose(revision.id, 'Прямая кухня 2400 мм', bob)).statusCode).toBe(404);
+    expect((await propose(randomUUID(), 'Прямая кухня 2400 мм')).statusCode).toBe(409);
+    expect(callPlannerModel).not.toHaveBeenCalled();
+
+    const roles = [
+      { templateId: 'sink-base', widthMm: 800 }, { templateId: 'base-drawers', widthMm: 600 },
+      { templateId: 'appliance-base', widthMm: 600 }, { templateId: 'base-door' },
+    ];
+    const wall = { wall: 'back', lengthMm: 2400, roles };
+    answer({ shape: 'straight', legs: [{ ...wall, offsetMm: 0 }] });
+    const blocked = await propose(revision.id, 'Прямая от левого угла задней стены на 2400 мм');
+    expect(blocked.statusCode).toBe(422);
+    expect(blocked.json().error).toMatch(/про[её]м/i);
+
+    answer({ shape: 'straight', legs: [wall] });
+    const proposed = await propose(revision.id, 'Прямая вдоль задней стены на 2400 мм, мойка шириной 800 мм');
+    expect(proposed.statusCode, proposed.body).toBe(200);
+    const straight = proposed.json().proposal;
+    expect(straight).toMatchObject({ kind: 'kitchen', shape: 'straight', baseRevisionId: revision.id,
+      legs: [{ wall: 'back', lengthMm: 2400, offsetMm: 800, reservedMm: 0 }] });
+    expect(straight.blocks.map((block: typeof existing) => block.dimensions.widthMm)).toEqual([800, 600, 600, 400]);
+    expect((await app.inject({ url: address, headers })).json().project.revision).toEqual(revision);
+    const applied = await make(revision.id, straight.blocks, 'planner-straight-apply');
+    expect(applied.snapshot).toMatchObject({ room, blocks: straight.blocks });
+
+    answer({ shape: 'corner', legs: [{ ...wall, lengthMm: 3000 },
+      { wall: 'right', lengthMm: 1800, roles: [{ templateId: 'base-door' }, { templateId: 'base-drawers' }] }] });
+    const cornerResponse = await propose(applied.id, 'Г-образная кухня 3000 мм по задней и 1800 мм по правой стене');
+    expect(cornerResponse.statusCode, cornerResponse.body).toBe(200);
+    const corner = cornerResponse.json().proposal;
+    expect(corner).toMatchObject({ kind: 'kitchen', shape: 'corner', baseRevisionId: applied.id, legs: [
+      { wall: 'back', lengthMm: 3000, offsetMm: 900, reservedMm: 0 },
+      { wall: 'right', lengthMm: 1800, offsetMm: 620, reservedMm: 620 },
+    ] });
+    expect((await app.inject({ url: address, headers })).json().project.revision.id).toBe(applied.id);
+    const newRevision = await make(applied.id, corner.blocks, 'planner-corner-apply');
+    const scene: Scene = (await app.inject({ url: `${address}/revisions/${newRevision.id}/scene`, headers })).json();
+    expect(scene.panels.filter(part => part.role === 'countertop')).toHaveLength(2);
+    expect((await propose(applied.id, 'Г-образная кухня')).statusCode).toBe(409);
+    expect(callPlannerModel).toHaveBeenCalledTimes(3);
+  });
 });

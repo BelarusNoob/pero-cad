@@ -1,4 +1,4 @@
-import { ArrowLeft, Box, DoorClosed, FolderOpen, History, Layers3, LoaderCircle, SquareDashed, Trash2 } from 'lucide-react';
+import { ArrowLeft, Box, DoorClosed, FolderOpen, History, Layers3, LoaderCircle, Sparkles, SquareDashed, Trash2 } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { actionKey, ApiError, errorText, unconfirmedResponse } from './api';
@@ -10,6 +10,7 @@ import { PlannerDownload } from './PlannerDownload';
 import { CadShare } from './CadShare';
 import { Dialog } from './Dialog';
 import { PlannerReviewAppearance } from './PlannerReviewAppearance';
+import { PlannerKitchenAssistant, validKitchenCandidate } from './PlannerKitchenAssistant';
 import { PlannerResizeAssistant, validResizeCandidate } from './PlannerResizeAssistant';
 import { useCommentFocus } from './review-comments';
 import { OwnerReviewComments } from './ReviewComments';
@@ -17,7 +18,7 @@ import { blockFitsRoom, blockTemplate, maxPlannerBlocks, newBlock, readBlockDraf
 import type { BlockDraft } from './planner-blocks';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
 import type { PlannerCatalogChoice } from './PlannerCatalog';
-import type { PlannerProject, PlannerResizeCandidate, PlannerReviewSelection, PlannerRevisionInfo } from './planner-api';
+import type { PlannerKitchenCandidate, PlannerProject, PlannerResizeCandidate, PlannerReviewSelection, PlannerRevisionInfo } from './planner-api';
 import { defaultRoom, dimensionFields, newOpening, offsetOrigins, openingFields, openingLabels, readRoom, toRoomDraft, wallNames } from './planner-room-form';
 import type { OpeningDraft, OpeningKind, RoomDraft, Wall } from './planner-room-form';
 import { Brand } from './ProjectList';
@@ -27,6 +28,7 @@ import type { SessionExpired } from './use-cad-read';
 import { loadModelView } from './Workspace';
 
 type View = 'plan' | 'model';
+type AssistantTarget = { kind: 'resize'; revisionId: string; blockId: string } | { kind: 'kitchen'; revisionId: string };
 const ModelView = lazy(loadModelView);
 const noPoll = () => false;
 
@@ -266,7 +268,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const [draft, setDraft] = useState(() => toRoomDraft(initial.revision.snapshot.room));
   const [blockDrafts, setBlockDrafts] = useState(() => (initial.revision.snapshot.blocks ?? []).map(toBlockDraft));
   const [selectedBlock, setSelectedBlock] = useState<string>();
-  const [resizeTarget, setResizeTarget] = useState<{ revisionId: string; blockId: string }>();
+  const [assistantTarget, setAssistantTarget] = useState<AssistantTarget>();
   const [view, setView] = useState<View>('plan');
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [historyOpen, setHistoryOpen] = useState(false);
@@ -280,7 +282,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const readReviewed = useCallback((signal: AbortSignal) => plannerApi.reviewedRevisions(project.id, signal),
     [project.id, project.revision.id]);
   const reviewed = useCadRead(readReviewed, noPoll, onExpired);
-  const catalogue = useCadRead(listPlannerTemplates, noPoll, onExpired, catalogOpen || blockDrafts.length > 0);
+  const catalogue = useCadRead(listPlannerTemplates, noPoll, onExpired, catalogOpen || assistantTarget?.kind === 'kitchen' || blockDrafts.length > 0);
   const parsed = useMemo(() => readRoom(draft), [draft]);
   const blocks = useMemo(() => blockDrafts.map(readBlockDraft), [blockDrafts]);
   const originalBlocks = useMemo(() => (project.revision.snapshot.blocks ?? []).map(block => readBlockDraft(toBlockDraft(block))),
@@ -291,16 +293,24 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const changed = !parsed.success || !parsedCurrent.success || JSON.stringify(parsed.data) !== JSON.stringify(parsedCurrent.data) ||
     JSON.stringify(blocks) !== JSON.stringify(originalBlocks);
   const savedChoice = project.revision.snapshot.blocks?.find(block => block.id === selectedBlock);
-  const activeResize = !!resizeTarget && !changed && !conflict && !!savedChoice &&
-    resizeTarget.revisionId === project.revision.id && resizeTarget.blockId === savedChoice.id;
+  const canAsk = !changed && !mutation.busy && !conflict;
+  const activeAssistant = !!assistantTarget && !changed && !conflict && assistantTarget.revisionId === project.revision.id &&
+    (assistantTarget.kind === 'kitchen' || assistantTarget.blockId === savedChoice?.id);
+  const activeResize = activeAssistant && assistantTarget.kind === 'resize';
+  const activeKitchen = activeAssistant && assistantTarget.kind === 'kitchen';
 
   useEffect(() => {
-    if (resizeTarget && !activeResize) setResizeTarget(undefined);
-  }, [activeResize, resizeTarget]);
+    if (assistantTarget && !activeAssistant) setAssistantTarget(undefined);
+  }, [activeAssistant, assistantTarget]);
 
   function openResize() {
-    if (!savedChoice || changed || mutation.busy || conflict) return;
-    setResizeTarget({ revisionId: project.revision.id, blockId: savedChoice.id });
+    if (!savedChoice || !canAsk) return;
+    setAssistantTarget({ kind: 'resize', revisionId: project.revision.id, blockId: savedChoice.id });
+  }
+
+  function openKitchen() {
+    if (!canAsk) return;
+    setAssistantTarget({ kind: 'kitchen', revisionId: project.revision.id });
   }
 
   function change(next: RoomDraft) {
@@ -396,19 +406,27 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     }
   }
 
+  async function applySuggestedBlocks(nextBlocks: PlannerBlockInstance[]) {
+    const payload = { baseRevisionId: project.revision.id, room: project.revision.snapshot.room, blocks: nextBlocks };
+    const result = await mutation.save(payload, (key, signal) => plannerApi.save(project.id, payload, key, signal));
+    if (!result) return false;
+    acceptPlan(result);
+    setAssistantTarget(undefined);
+    return true;
+  }
+
   async function applyResize(proposal: PlannerResizeCandidate) {
     if (!activeResize || !savedChoice || mutation.busy) return;
     if (!validResizeCandidate(proposal, project, savedChoice)) {
       throw new ApiError(409, 'Предложение устарело.');
     }
-    const payload = {
-      baseRevisionId: project.revision.id, room: project.revision.snapshot.room, blocks: proposal.blocks,
-    };
-    const result = await mutation.save(payload, (key, signal) => plannerApi.save(project.id, payload, key, signal));
-    if (result) {
-      acceptPlan(result);
-      setResizeTarget(undefined);
-    }
+    await applySuggestedBlocks(proposal.blocks);
+  }
+
+  async function applyKitchen(proposal: PlannerKitchenCandidate) {
+    if (!activeKitchen || mutation.busy) return;
+    if (!validKitchenCandidate(proposal, project)) throw new ApiError(409, 'Предложение устарело.');
+    if (await applySuggestedBlocks(proposal.blocks)) setSelectedBlock(undefined);
   }
 
   async function applyAppearance(selection: PlannerReviewSelection) {
@@ -463,6 +481,10 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
         <button className="button secondary" type="button" onClick={() => setCatalogOpen(true)}>
           <Layers3 size={16} />Каталог блоков
         </button>
+        <button className="button secondary" type="button" disabled={!canAsk} onClick={openKitchen}
+          title={changed ? 'Сохраните планировку, чтобы запросить предложение.' : undefined}>
+          <Sparkles size={16} />Спроектировать кухню с ИИ
+        </button>
         <PlannerDownload project={project} dirty={changed} onExpired={onExpired} />
         <button className="button primary" type="submit" form="planner-room-fields" disabled={!changed || !parsed.success || !blocksValid || mutation.busy || conflict}>
           {mutation.busy && <LoaderCircle size={16} className="spin" />}Сохранить помещение
@@ -511,7 +533,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
           selected={selectedBlock === block.id} onSelect={() => markBlock(block.id)}
           onChange={next => changeBlock(block.id, next)} onRemove={() => changeBlock(block.id)}
           onResize={savedChoice?.id === block.id ? openResize : undefined}
-          canResize={!changed && !mutation.busy && !conflict} needsSave={changed} />)}
+          canResize={canAsk} needsSave={changed} />)}
       </form>
       <section id="planner-view" className="workspace-panel planner-view cad-review-view" role="tabpanel" aria-labelledby={`planner-tab-${view}`}>
         {view === 'plan' ? parsed.success ? <RoomPlan room={parsed.data} selected={selected} onSelect={chooseOpening}
@@ -528,8 +550,11 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     {activeResize && savedChoice && <PlannerResizeAssistant project={project} block={savedChoice}
       label={[`Блок ${blockDrafts.findIndex(block => block.id === savedChoice.id) + 1}`, blockTemplate(savedChoice, catalogue.data)?.name]
         .filter(Boolean).join(' · ')}
-      applying={mutation.busy} onApply={applyResize} onClose={() => setResizeTarget(undefined)}
-      onStale={() => { setResizeTarget(undefined); setConflict(true); }} onExpired={onExpired} />}
+      applying={mutation.busy} onApply={applyResize} onClose={() => setAssistantTarget(undefined)}
+      onStale={() => { setAssistantTarget(undefined); setConflict(true); }} onExpired={onExpired} />}
+    {activeKitchen && <PlannerKitchenAssistant project={project} templates={catalogue.data}
+      applying={mutation.busy} onApply={applyKitchen} onClose={() => setAssistantTarget(undefined)}
+      onStale={() => { setAssistantTarget(undefined); setConflict(true); }} onExpired={onExpired} />}
     {historyOpen && <PlannerReviewHistory projectId={project.id} revisions={reviewed.data} error={reviewed.error} dark={dark}
       onRetry={() => reviewed.refresh()} onClose={() => setHistoryOpen(false)} onExpired={onExpired} />}
   </main>;
