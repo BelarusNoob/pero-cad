@@ -13,10 +13,11 @@ export function ReviewCommentsButton({ open, onClick }: { open: boolean; onClick
   </div>;
 }
 
-export function ReviewCommentForm({ draft, submitting, error, onText, onCancel, onSubmit }: {
+export function ReviewCommentForm({ draft, submitting, error, notice, onText, onCancel, onSubmit }: {
   draft: ReviewCommentDraft;
   submitting: boolean;
   error: string;
+  notice: string;
   onText: (text: string) => void;
   onCancel: () => void;
   onSubmit: () => void;
@@ -28,6 +29,7 @@ export function ReviewCommentForm({ draft, submitting, error, onText, onCancel, 
 
   return <form className="stack-form review-comment-form" onSubmit={event => { event.preventDefault(); onSubmit(); }}>
     <p className="muted">{draft.partName}</p>
+    {notice && <p className="muted" role="status">{notice}</p>}
     <label>Комментарий к детали
       <textarea ref={field} value={draft.text} rows={3} maxLength={2000}
         readOnly={submitting || !!draft.key} onChange={event => onText(event.target.value)} />

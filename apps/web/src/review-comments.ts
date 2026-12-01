@@ -13,6 +13,7 @@ export function useReviewComments(token: string, enabled: boolean, version: numb
   const [value, setValue] = useState<ReviewComments>();
   const [error, setError] = useState('');
   const [submitError, setSubmitError] = useState('');
+  const [targetNotice, setTargetNotice] = useState('');
   const [submitting, setSubmitting] = useState(false);
   const pending = useRef<AbortController | null>(null);
   const accept = useCallback((next: ReviewComments) => {
@@ -46,13 +47,18 @@ export function useReviewComments(token: string, enabled: boolean, version: numb
   useEffect(() => () => pending.current?.abort(), []);
 
   function start(part: { id: string; name: string }, view: ReviewCamera) {
-    if (draft && (draft.key || draft.text.trim())) return;
+    setTargetNotice('');
+    if (draft && (draft.key || draft.text.trim())) {
+      if (draft.partId !== part.id) setTargetNotice(`Сначала отправьте или отмените комментарий к детали «${draft.partName}».`);
+      return;
+    }
     setSubmitError('');
     setDraft({ partId: part.id, partName: part.name, text: '', view });
   }
 
   function cancel() {
     if (pending.current) return;
+    setTargetNotice('');
     setSubmitError('');
     setDraft(undefined);
   }
@@ -67,6 +73,7 @@ export function useReviewComments(token: string, enabled: boolean, version: numb
     const abort = new AbortController();
     pending.current = abort;
     setSubmitting(true);
+    setTargetNotice('');
     setSubmitError('');
     try {
       const result = await reviewComments(token, abort.signal, submission.body, submission.key);
@@ -89,7 +96,7 @@ export function useReviewComments(token: string, enabled: boolean, version: numb
     }
   }
 
-  return { comments: value?.comments, error, submitError, submitting, start, cancel, submit };
+  return { comments: value?.comments, error, submitError, targetNotice, submitting, start, cancel, submit };
 }
 
 export function useCommentFocus() {
