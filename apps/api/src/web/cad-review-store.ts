@@ -4,6 +4,8 @@ import { WebError } from './types.js';
 import { isReviewDecorMaterial } from '../../../../packages/web-model/src/review-decor-material.js';
 import type { Scene } from './types.js';
 
+const maxCommentsPerRevision = 250;
+
 export interface CadReview {
   id: string;
   revisionId: string;
@@ -259,6 +261,14 @@ export class CadReviewStore {
       if (prior) {
         if (!prior.matches) throw new WebError(409, 'Ключ повтора уже использован для другого комментария.');
         return this.readComments(client, hash);
+      }
+
+      const total = await client.query<{ count: number }>(`
+        SELECT COALESCE(sum(comments_version), 0)::integer AS count
+        FROM cad_reviews WHERE project_id=$1 AND revision_id=$2
+      `, [active.project_id, active.revision_id]);
+      if (total.rows[0].count >= maxCommentsPerRevision) {
+        throw new WebError(409, 'Достигнут предел ' + maxCommentsPerRevision + ' комментариев к редакции.');
       }
 
       const part = await this.findPart(client, active.project_id, active.revision_id, request.partId);

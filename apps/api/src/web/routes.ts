@@ -12,7 +12,7 @@ import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
 import { createCadImportWorker } from './cad-import-worker.js';
 import { CadReviewEvents } from './cad-review-events.js';
-import { CadReviewStore } from './cad-review-store.js';
+import { CadReviewStore, type CadReviewCommentView } from './cad-review-store.js';
 import { CAD_UPLOAD_LIMIT, CadStore } from './cad-store.js';
 import type { WebOptions } from './config.js';
 import { registerDecorsRoutes } from './decors-route.js';
@@ -198,6 +198,28 @@ function reviewToken(request: FastifyRequest, reply: FastifyReply) {
   return match[1];
 }
 
+function commentView(value: unknown): CadReviewCommentView {
+  const invalid = () => new WebError(400, 'Не удалось сохранить ракурс комментария.');
+  function vector(input: unknown): [number, number, number] {
+    if (!Array.isArray(input) || input.length !== 3 ||
+        !input.every(number => typeof number === 'number' && Number.isFinite(number) && Math.abs(number) <= 10_000)) {
+      throw invalid();
+    }
+    return [input[0], input[1], input[2]];
+  }
+  if (!value || typeof value !== 'object') throw invalid();
+  const data = value as { position?: unknown; target?: unknown; up?: unknown; zoom?: unknown };
+  const position = vector(data.position);
+  const target = vector(data.target);
+  const up = vector(data.up);
+  const { zoom } = data;
+  if (typeof zoom !== 'number' || !Number.isFinite(zoom) || zoom < .0001 || zoom > 10_000 ||
+      Math.hypot(...position.map((point, index) => point - target[index])) < .000001 || Math.hypot(...up) < .000001) {
+    throw invalid();
+  }
+  return { position, target, up, zoom };
+}
+
 export async function registerWebRoutes(app: FastifyInstance, pool: Pool, options: WebOptions) {
   const store = new WebStore(pool);
   const activity = new ActivityFeed();
@@ -302,7 +324,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     app.get<{ Params: { projectId: string } }>('/cad/projects/:projectId/review', async request => ({
       review: await reviews.active(await requireSession(request, true), id(request.params.projectId, 'Проект не найден.')),
     }));
-    app.post<{ Params: { projectId: string }; Body: { revisionId?: unknown; allowAppearance?: unknown } }>(
+    app.post<{ Params: { projectId: string }; Body: { revisionId?: unknown; allowAppearance?: unknown; allowComments?: unknown } }>(
       '/cad/projects/:projectId/review', { bodyLimit: 1024 }, async (request, reply) => {
         const owner = await requireSession(request, true);
         const projectId = id(request.params.projectId, 'Проект не найден.');
@@ -311,7 +333,11 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
         if (allowAppearance !== undefined && typeof allowAppearance !== 'boolean') {
           throw new WebError(400, 'Укажите право на смену декора.');
         }
-        return reply.code(201).send(await reviews.publish(owner, projectId, revisionId, allowAppearance));
+        const allowComments = request.body?.allowComments;
+        if (allowComments !== undefined && typeof allowComments !== 'boolean') {
+          throw new WebError(400, 'Укажите право оставлять комментарии.');
+        }
+        return reply.code(201).send(await reviews.publish(owner, projectId, revisionId, allowAppearance, allowComments));
       },
     );
     app.delete<{ Params: { projectId: string; reviewId: string } }>(
@@ -348,6 +374,29 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
         return appearance;
       },
     );
+    app.get('/cad/review/comments', async (request, reply) => reviews.comments(reviewToken(request, reply)));
+    app.post<{ Body: { partId?: unknown; text?: unknown; view?: unknown } }>(
+      '/cad/review/comments', { bodyLimit: 16_384 }, async (request, reply) => {
+        const token = reviewToken(request, reply);
+        const review = await reviews.guest(token);
+        if (!review.allowComments) throw new WebError(403, 'В этом обзоре комментарии отключены.');
+        const partId = stringValue(request.body?.partId, 'деталь', 200);
+        const text = stringValue(request.body?.text, 'комментарий', 2_000);
+        const view = commentView(request.body?.view);
+        const comments = await reviews.addComment(token, { partId, text, view, requestKey: requestKey(request) });
+        reviewEvents.refresh(review.id);
+        return comments;
+      },
+    );
+    app.get<{ Params: { projectId: string; revisionId: string } }>(
+      '/cad/projects/:projectId/revisions/:revisionId/comments', async request => ({
+        comments: await reviews.ownerComments(
+          await requireSession(request, true),
+          id(request.params.projectId, 'Проект не найден.'),
+          id(request.params.revisionId, 'Редакция не найдена.'),
+        ),
+      }),
+    );
     app.get('/cad/review/scene', async (request, reply) => reviews.asset(reviewToken(request, reply), 'scene'));
     app.get('/cad/review/glb', async (request, reply) => {
       const data = await reviews.asset(reviewToken(request, reply), 'glb');
@@ -356,7 +405,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     app.get('/cad/review/events', { exposeHeadRoute: false }, async (request, reply) => {
       const token = reviewToken(request, reply);
       const review = await reviews.guest(token);
-      await reviewEvents.stream(reply, review.id, () => reviews.appearanceVersion(token));
+      await reviewEvents.stream(reply, review.id, () => reviews.watchState(token));
     });
 
     app.get('/cad/projects', async request => ({

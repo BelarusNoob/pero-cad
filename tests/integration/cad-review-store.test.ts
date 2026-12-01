@@ -246,4 +246,25 @@ describe.skipIf(!connectionString)('публичное согласование 
     const newer = await importCabinet(alice, 800, uploaded);
     expect(await reviews.ownerComments(alice, newer.id, newer.revisionId)).toEqual([]);
   });
+
+  it('ограничивает объём истории редакции, сохраняя точный повтор и отзыв ссылки', async () => {
+    const uploaded = await importCabinet(alice, 600);
+    const first = await reviews.publish(alice, uploaded.id, uploaded.revisionId, false, true);
+    const part = uploaded.scene.panels[0];
+    const request = { requestKey: 'initial-note', partId: part.id, text: 'Комментарий к панели.', view };
+    await reviews.addComment(first.token, request);
+    await pool.query(`
+      INSERT INTO cad_review_comments (review_id, part_id, part_name, text, view, request_key)
+      SELECT $1, $2, $3, $4, $5, 'cap-' || n FROM generate_series(1,249) n
+    `, [first.review.id, part.id, part.name, request.text, JSON.stringify(view)]);
+    await pool.query('UPDATE cad_reviews SET comments_version=250 WHERE id=$1', [first.review.id]);
+
+    expect((await reviews.addComment(first.token, request)).version).toBe(250);
+    await expect(reviews.addComment(first.token, { ...request, requestKey: 'next-note' }))
+      .rejects.toMatchObject({ statusCode: 409 });
+    await reviews.revoke(alice, uploaded.id, first.review.id);
+    const next = await reviews.publish(alice, uploaded.id, uploaded.revisionId, false, true);
+    await expect(reviews.addComment(next.token, request)).rejects.toMatchObject({ statusCode: 409 });
+    expect(await reviews.ownerComments(alice, uploaded.id, uploaded.revisionId)).toHaveLength(250);
+  });
 });
