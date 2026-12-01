@@ -1,8 +1,10 @@
 cad-staging.peromebel.by {
     encode zstd gzip
     header X-Robots-Tag "noindex, nofollow"
+    @planner_proposal path /api/web/cad/planner/projects/*/resize-proposal /api/web/cad/planner/projects/*/kitchen-proposal
     @cad_site path / /favicon.svg /assets/* /api/web/*
     route {
+        reverse_proxy @planner_proposal 10.203.0.116:8787
         reverse_proxy @cad_site 10.203.0.116:8787 {
             flush_interval -1
         }
