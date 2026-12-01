@@ -100,7 +100,7 @@ function CadUpload({ project, onQueued, onExpired, onConflict, onCancel }: {
   onConflict?: () => void;
   onCancel?: () => void;
 }) {
-  const [selection, setSelection] = useState<{ file: File; key: string }>();
+  const [selection, setSelection] = useState<{ file: File; key: string; format: 'B3D' | 'SKP' }>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const sending = useRef<AbortController | null>(null);
@@ -130,7 +130,7 @@ function CadUpload({ project, onQueued, onExpired, onConflict, onCancel }: {
         onExpired(failure);
         return;
       }
-      if (!unconfirmedResponse(failure)) setSelection({ file: selection.file, key: actionKey() });
+      if (!unconfirmedResponse(failure)) setSelection({ ...selection, key: actionKey() });
       if (failure instanceof ApiError && failure.status === 409) onConflict?.();
       setError(errorText(failure));
     } finally {
@@ -140,24 +140,26 @@ function CadUpload({ project, onQueued, onExpired, onConflict, onCancel }: {
   }
 
   return <form className="stack-form cad-upload" onSubmit={submit}>
-    <label>Файл B3D
-      <input type="file" name="file" accept=".b3d" required disabled={busy || (project && pending(project))}
+    <label>Файл B3D или SKP
+      <input type="file" name="file" accept=".b3d,.skp" required disabled={busy || (project && pending(project))}
         aria-describedby="cad-upload-format" onChange={event => {
           const file = event.target.files?.[0];
-          const message = file && (!/\.b3d$/i.test(file.name)
-            ? 'Выберите файл с расширением .b3d.'
+          const message = file && (!/\.(?:b3d|skp)$/i.test(file.name)
+            ? 'Выберите файл с расширением .b3d или .skp.'
             : !file.size ? 'Файл пуст.' : file.size > maxFileSize ? 'Выберите файл размером до 32 МиБ.' : '');
           setError(message || '');
-          setSelection(file && !message ? { file, key: actionKey() } : undefined);
+          setSelection(file && !message ? {
+            file, key: actionKey(), format: file.name.toLowerCase().endsWith('.skp') ? 'SKP' : 'B3D',
+          } : undefined);
         }} />
     </label>
-    <p id="cad-upload-format" className="cad-upload-format">БАЗИС-Мебельщик 10.6 · до 32 МиБ</p>
+    <p id="cad-upload-format" className="cad-upload-format">БАЗИС-Мебельщик 10.6 или SketchUp · до 32 МиБ</p>
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="cad-actions">
       {onCancel && <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>Отмена</button>}
       <button className="button primary" type="submit" disabled={!selection || busy || (project && pending(project))}>
         {busy ? <LoaderCircle size={16} className="spin" /> : <Upload size={16} />}
-        {busy ? 'Загружаем…' : 'Загрузить B3D'}
+        {busy ? 'Загружаем…' : selection ? `Загрузить ${selection.format}` : 'Загрузить файл'}
       </button>
     </div>
   </form>;

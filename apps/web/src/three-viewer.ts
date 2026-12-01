@@ -6,7 +6,7 @@ import { bounds, cameraDirection, floorY, groupHierarchy, partGroup, sceneParts,
 import type { View } from './geometry';
 import { effectiveReviewZoom, frameHalfHeight, restoreReviewFraming, reviewCameraFitsModel } from './review-camera';
 import type { ProjectionFrame, ReviewCamera } from './review-camera';
-import { createReviewMaterials, editableReviewPanels, panelTextureSpace } from './review-materials';
+import { createReviewMaterials, editableReviewParts, meshTextureSpace, panelTextureSpace } from './review-materials';
 import type { ReviewMesh, ReviewSurfaceTexture } from './review-materials';
 import { createScenePreview } from './scene-preview';
 import type { Motion, Part, Scene, Vec2, Vec3 } from './types';
@@ -146,9 +146,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, selection, white, invisible]);
   const abort = new AbortController();
   const ray = new T.Raycaster();
-  const editablePanels = editableReviewPanels(scene);
-  const texturePanels = new Map(scene.panels.filter(part => editablePanels.has(part.id)).map(part => [part.id, part]));
-  const reviewMaterials = createReviewMaterials(editablePanels, loadReviewTexture, refreshMaterialDisplay);
+  const editableParts = editableReviewParts(scene);
+  const texturePanels = new Map(scene.panels.filter(part => editableParts.has(part.id)).map(part => [part.id, part]));
+  const textureMeshes = new Set(scene.previewParts?.filter(part => editableParts.has(part.id)).map(part => part.id));
+  const reviewMaterials = createReviewMaterials(editableParts, loadReviewTexture, refreshMaterialDisplay);
   let reviewMode = false;
   // Предпросмотр декоров: partId → клон материала с подменённой картой.
   const previews = new Map<string, { material: T.MeshStandardMaterial; texture: T.Texture; sharedTexture?: boolean }>();
@@ -515,8 +516,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       const id = node.userData.partId as string;
       const isPrimary = primary?.(mesh) ?? true;
       const panel = isPrimary ? texturePanels.get(id) : undefined;
-      nextRecords.push({ id, mesh, anchor: node, original: mesh.material, primary: isPrimary,
-        textureSpace: panel && panelTextureSpace(panel, mesh) });
+      const textureSpace = panel ? panelTextureSpace(panel, mesh) :
+        isPrimary && textureMeshes.has(id) ? meshTextureSpace(mesh) : undefined;
+      nextRecords.push({ id, mesh, anchor: node, original: mesh.material, primary: isPrimary, textureSpace });
     });
     const nextParts = new Set(nextRecords.map(part => part.id));
     if (!nextRecords.length || nextParts.size !== parts.size) {
@@ -633,8 +635,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   setView('iso');
   const reviewProjection = projection;
   resize();
-  // Draw the saved CAD data before asking the network for the richer mesh and textures.
-  try { install(createScenePreview(scene)); } catch { /* The GLB may still load when a preview shape is unavailable. */ }
+  if (!scene.previewParts?.length) {
+    // Параметрические детали можно показать до загрузки GLB с текстурами.
+    try { install(createScenePreview(scene)); } catch { /* GLB по-прежнему может загрузиться. */ }
+  }
   if (url) loadFullModel();
   else report(model ? 'limited' : 'failed');
 

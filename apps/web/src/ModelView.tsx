@@ -8,7 +8,7 @@ import type { View } from './geometry';
 import { PartActions } from './PartActions';
 import { sceneMotions } from './motions';
 import type { ReviewCamera } from './review-camera';
-import { editableReviewPanels } from './review-materials';
+import { editableReviewParts } from './review-materials';
 import type { ReviewSurfaceTexture } from './review-materials';
 import { createViewer } from './three-viewer';
 import type { DisplayOptions, PanelStyle, ViewerContext, ViewerDimensions, ViewerPick, ViewerState } from './three-viewer';
@@ -98,7 +98,7 @@ export default function ModelView({
   // Идентификатор проекта берём из адреса страницы: 3D-модель открыта только у активного проекта.
   const projectId = new URLSearchParams(window.location.search).get('project') ?? '';
   const parts = useMemo(() => scene ? sceneParts(scene) : [], [scene]);
-  const editablePanels = useMemo(() => scene ? editableReviewPanels(scene) : new Set<string>(), [scene]);
+  const editableParts = useMemo(() => scene ? editableReviewParts(scene) : new Set<string>(), [scene]);
   const motions = useMemo(() => scene ? sceneMotions(scene) : [], [scene]);
   const mechanismByPart = useMemo(() => {
     const partMap = new Map<string, Motion>();
@@ -120,7 +120,7 @@ export default function ModelView({
   // Деталь под контекстным меню: правый клик не выбирает деталь, чтобы подсветка не прятала предпросмотр декора.
   const menuPart = typeof menu === 'object' ? parts.find(item => item.id === menu.id) : undefined;
   const mayEditMaterial = menuPart && (reviewAppearance
-    ? !!reviewAppearance.onEdit && editablePanels.has(menuPart.id)
+    ? !!reviewAppearance.onEdit && editableParts.has(menuPart.id)
     : allowLegacyMaterials);
   const menuMechanism = menuPart ? mechanismByPart.get(menuPart.id) : undefined;
   const decorPart = decorTarget ? parts.find(item => item.id === decorTarget) : undefined;
