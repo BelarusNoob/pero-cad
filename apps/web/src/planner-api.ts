@@ -1,4 +1,5 @@
 import { json, request } from './api';
+import type { PlannerKitchenLayout } from '../../../packages/web-model/src/planner-kitchen-contract';
 import type { PlannerDimensions } from '../../../packages/web-model/src/planner-catalog-types';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
 import type { PlannerRoom, PlannerSnapshot } from '../../../packages/web-model/src/planner-room-schema';
@@ -24,8 +25,13 @@ export type PlannerResizeCandidate = {
   after: PlannerDimensions;
   blocks: PlannerBlockInstance[];
 };
-type PlannerResizeProposal = PlannerResizeCandidate | { kind: 'clarify'; baseRevisionId: string; message: string };
-type ResizeInstruction = { baseRevisionId: string; blockId: string; instruction: string };
+export type PlannerClarification = { kind: 'clarify'; baseRevisionId: string; message: string };
+export type PlannerKitchenCandidate = PlannerKitchenLayout & { kind: 'kitchen'; baseRevisionId: string };
+type PlannerResizeProposal = PlannerResizeCandidate | PlannerClarification;
+type PlannerKitchenProposal = PlannerKitchenCandidate | PlannerClarification;
+type ProposalInference = { modelId: string; operation: string; durationMs?: number };
+type PlannerInstruction = { baseRevisionId: string; instruction: string };
+type ResizeInstruction = PlannerInstruction & { blockId: string };
 
 const projects = '/cad/planner/projects';
 const projectPath = (id: string) => `${projects}/${encodeURIComponent(id)}`;
@@ -46,8 +52,12 @@ export const plannerApi = {
     return (await request<{ project: PlannerProject }>(`${projectPath(id)}/revisions`, { ...json(payload, key), signal })).project;
   },
   resizeProposal(id: string, payload: ResizeInstruction, signal: AbortSignal) {
-    return request<{ proposal: PlannerResizeProposal; inference?: { modelId: string; operation: string; durationMs?: number } }>(
+    return request<{ proposal: PlannerResizeProposal; inference?: ProposalInference }>(
       `${projectPath(id)}/resize-proposal`, { ...json(payload), signal });
+  },
+  kitchenProposal(id: string, payload: PlannerInstruction, signal: AbortSignal) {
+    return request<{ proposal: PlannerKitchenProposal; inference?: ProposalInference }>(
+      `${projectPath(id)}/kitchen-proposal`, { ...json(payload), signal });
   },
   async reviewedRevisions(id: string, signal: AbortSignal) {
     return (await request<{ revisions: PlannerRevisionInfo[] }>(`${projectPath(id)}/reviewed-revisions`, { signal })).revisions;

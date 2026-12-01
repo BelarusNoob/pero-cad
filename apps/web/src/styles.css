@@ -707,15 +707,33 @@ svg { flex-shrink: 0; }
   .planner-history-view .viewport-toolbar { flex-wrap: wrap; }
 }
 
-.planner-resize-assistant { display: grid; gap: 12px; }
-.planner-resize-assistant > p { font-size: 13px; overflow-wrap: anywhere; }
-.planner-resize-field { display: grid; gap: 5px; }
-.planner-resize-assistant textarea {
+.planner-ai-assistant { display: grid; gap: 12px; }
+.planner-ai-assistant > p { font-size: 13px; overflow-wrap: anywhere; }
+.planner-ai-field { display: grid; gap: 5px; }
+.planner-ai-assistant textarea {
   width: 100%; padding: 8px; border: 1px solid var(--line-strong); border-radius: 7px;
   resize: vertical; background: var(--bg);
 }
-.planner-resize-result { display: grid; gap: 9px; }
-.planner-resize-result > .button { justify-self: end; }
+.planner-ai-result { display: grid; gap: 9px; }
+.planner-ai-result > .button { justify-self: end; }
 .planner-resize-changes { display: grid; gap: 5px; list-style: none; margin: 0; padding: 0; }
 .planner-resize-changes li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 7px 8px; background: var(--raised); border-radius: 6px; font-size: 13px; }
-.planner-resize-clarification { padding: 8px; color: var(--text); background: var(--raised); border-radius: 6px; }
+.planner-ai-clarification { padding: 8px; color: var(--text); background: var(--raised); border-radius: 6px; }
+
+.dialog.dialog-wide:has(.planner-ai-wide) { width: min(840px, calc(100% - 20px)); }
+.planner-kitchen-context { display: grid; gap: 5px; font-size: 13px; overflow-wrap: anywhere; }
+.planner-kitchen-preview { display: grid; gap: 7px; min-width: 0; }
+.planner-kitchen-preview h3 { font-size: 16px; }
+.planner-kitchen-list { display: grid; gap: 5px; list-style: none; margin: 0; padding: 0; }
+.planner-kitchen-list li { display: grid; gap: 3px; padding: 6px 8px; border-radius: 6px; background: var(--raised); font-size: 12px; }
+.planner-kitchen-list li span { color: var(--muted); }
+.planner-kitchen-preview-layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 7px; }
+.planner-kitchen-modules { align-content: start; max-height: clamp(240px, 30dvh, 360px); }
+@media (max-width: 620px) {
+  .planner-kitchen-preview-layout { grid-template-columns: minmax(0, 1fr); }
+  .planner-kitchen-modules { max-height: 135px; }
+}
+.planner-kitchen-diagram { display: flex; flex-direction: column; min-width: 0; height: clamp(240px, 30dvh, 360px); }
+.planner-kitchen-diagram .planner-plan-frame { margin: 0; }
+.planner-kitchen-diagram .planner-plan { min-height: 0; }
+.planner-kitchen-diagram .planner-block, .planner-kitchen-diagram .planner-opening { cursor: default; }
