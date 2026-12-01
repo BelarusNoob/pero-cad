@@ -86,6 +86,11 @@ export interface Solid extends Part {
     { kind: 'turned'; profile: Segment[] };
 }
 
+export interface PreviewPart extends Part {
+  role: 'component';
+  appearanceEditable: boolean;
+}
+
 export interface Scene {
   referenceView?: { direction: Vec3; flipDepth: boolean };
   name: string;
@@ -94,6 +99,7 @@ export interface Scene {
   materials: SceneMaterial[];
   panels: Panel[];
   solids?: Solid[];
+  previewParts?: PreviewPart[];
   groups?: { id: string; name: string; moduleId: string; parentId?: string }[];
   motions?: Motion[];
   motionWarnings?: { motionId: string; partId: string; againstId: string; at: number; message: string }[];
