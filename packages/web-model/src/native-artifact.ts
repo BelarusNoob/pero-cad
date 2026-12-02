@@ -5,6 +5,7 @@ import type { Frame, Segment, Vec2 } from './spec.js';
 type Value = string | number | boolean | Buffer | undefined;
 export type NativeNode = { name: string; value: Value; children: NativeNode[] };
 export type NativePart = { node: NativeNode; world: Matrix4; properties: ReadonlyMap<string, string>; kind: 'panel' | 'solid' };
+export type B3dImportProfile = '10.13' | '25.17';
 
 const prefix = Buffer.from([0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0]);
 const marker = Buffer.from([1, 0, 0, 255, 1]);
@@ -57,11 +58,13 @@ function section(bytes: Buffer, start: number, budget?: { remaining: number }) {
   return { root, offset };
 }
 
-export function readNativeModel(bytes: Buffer, maxNodes?: number): NativeNode {
+function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean): { model: NativeNode; profile: B3dImportProfile } {
   if (!bytes.subarray(0, prefix.length).equals(prefix)) badNative('неверный заголовок BZ85.');
   const budget = maxNodes === undefined ? undefined : { remaining: maxNodes };
   const header = section(bytes, prefix.length, budget);
-  if (header.root.name !== 'Header' || nativeValue(header.root, 'Version') !== 13 ||
+  const version = nativeValue(header.root, 'Version');
+  const modernPreview = preview && version === 17;
+  if (header.root.name !== 'Header' || (version !== 13 && !modernPreview) ||
       !bytes.subarray(header.offset, header.offset + marker.length).equals(marker)) badNative('неверная структура документа.');
   let uncompressed: Buffer;
   try {
@@ -71,11 +74,20 @@ export function readNativeModel(bytes: Buffer, maxNodes?: number): NativeNode {
   }
   const document = section(uncompressed, 0, budget);
   if (document.offset !== uncompressed.length || document.root.name !== 'Document' ||
-      nativeValue(document.root, 'VersionMajor') !== 10 || nativeValue(document.root, 'VersionMinor') !== 13)
+      nativeValue(document.root, 'VersionMajor') !== (modernPreview ? 25 : 10) || nativeValue(document.root, 'VersionMinor') !== version)
     badNative('неверная версия документа.');
   const model = nativeChild(document.root, 'Model');
   if (!model?.children.length) return badNative('в файле нет модели.');
-  return model;
+  return { model, profile: modernPreview ? '25.17' : '10.13' };
+}
+
+export function readNativeModel(bytes: Buffer, maxNodes?: number): NativeNode {
+  return readModel(bytes, maxNodes, false).model;
+}
+
+// Профиль 25.17 используется для просмотра импортированных изделий.
+export function readNativePreviewModel(bytes: Buffer): { model: NativeNode; profile: B3dImportProfile } {
+  return readModel(bytes, 200_000, true);
 }
 
 export function nativeFrame(node: NativeNode): Frame {

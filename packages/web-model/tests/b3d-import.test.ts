@@ -1,3 +1,5 @@
+import { createHash } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { importB3d } from '../src/b3d-import.js';
@@ -55,12 +57,13 @@ function section(root: Native): Buffer {
   ]);
 }
 
-function fixture(objects: Native[], minor = 13): Buffer {
+function fixture(objects: Native[], minor = 13, extraHeader: Native[] = [],
+  { header = 13, major = 10 } = {}): Buffer {
   return Buffer.concat([
     Buffer.from([0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0]),
-    section(node('Header', field('Version', 13))),
+    section(node('Header', field('Version', header), ...extraHeader)),
     Buffer.from([1, 0, 0, 255, 1]),
-    deflateSync(section(node('Document', field('VersionMajor', 10), field('VersionMinor', minor),
+    deflateSync(section(node('Document', field('VersionMajor', major), field('VersionMinor', minor),
       node('Model', ...objects)))),
   ]);
 }
@@ -91,6 +94,15 @@ function circularCut(center: Vec2, radius: number, low = -0.1, high = 5) {
 
 const profileCut = (path: Buffer[], profile: Buffer[], elem: Value = -1) => node('Cut',
   field('Elem', elem), field('Thickness', 0), contour('Contour', ...profile), contour('Trajectory', ...path));
+
+const preview25 = (objects: Native[]) => fixture(objects, 17, [], { header: 17, major: 25 });
+const frame25 = (...extra: Native[]) => node('Obj', field('Type', 1001), field('ID', 100),
+  field('Name', 'Габаритная рамка'), field('Vis', true), field('Color', 10789024),
+  field('Width', 2000), field('Height', 3000), field('Depth', 700), field('GridSize', 0), field('LDistance', 200), ...extra);
+const group25 = (children: Native[], ...extra: Native[]) => node('Obj', field('Type', 1005), field('ID', 200),
+  field('Name', 'Полка'), field('BazisFlags', 1), field('JointLength', 0), node('Objs', ...children), ...extra);
+const edge25 = (index: number, allowance: Value = 0, ...extra: Native[]) => node('Butt', field('Elem', index),
+  field('Mat', 'Кромка'), field('Thick', 1), field('Allowance', allowance), field('Overhung', 0), field('Clip', false), ...extra);
 
 function polygon(points: Vec2[]) {
   return points.map((point, index) => line(point, points[(index + 1) % points.length]));
@@ -418,6 +430,79 @@ describe('Импорт нативного B3D', () => {
     expect(() => importB3d(fixture([node('Obj', field('Type', 2004), field('Thickness', 2),
       contour('Contour', ...rectangle(0, 0, 8, 8)), node('ClipPlanes', node('Plane')))]), 'Тело'))
       .toThrow(/секущ.+плоскост/i);
-    expect(() => importB3d(Buffer.alloc(32 * 1024 * 1024 + 1), 'Модель')).toThrow(/размер/i);
+    expect(() => importB3d(Buffer.alloc(250 * 1024 * 1024 + 1), 'Модель')).toThrow(/размер.*250 МиБ/i);
+  });
+
+  it('читает нативную панель из файла с дополнительными данными свыше прежних 32 МиБ', () => {
+    const bytes = fixture([panel(1)], 13, [field('Extra', Buffer.alloc(32 * 1024 * 1024 + 1))]);
+    const scene = importB3d(bytes, 'Панель');
+    expect(scene.panels).toHaveLength(1);
+  });
+
+  it('показывает панель профиля 25.17 с преобразованием контейнера и предупреждениями об обработках', () => {
+    const cut = profileCut([line([15, 20], [70, 20])], rectangle(-2, 0, 4, 5));
+    cut.children.push(field('Front', true));
+    const body = panel(300, contour('Contour', line([0, 0], [100, 0]), arc([50, 0], [100, 0], [0, 0])),
+      node('Butts', edge25(0, 1), edge25(0, 1), edge25(1)), node('Cuts', cut));
+    const bytes = preview25([frame25(), group25([body], node('Trans', field('X', 300), field('Y', 40),
+      field('Rz', Math.SQRT1_2), field('Rw', Math.SQRT1_2)))]);
+    const scene = importB3d(bytes, 'Полка');
+    expect(scene.groups).toMatchObject([{ id: 'b3d-200', name: 'Полка' }]);
+    expect(scene.panels).toHaveLength(1);
+    expect(scene.panels[0]).toMatchObject({ id: 'b3d-300', groupId: 'b3d-200', frame: { origin: [300, 40, 0] } });
+    expect(scene.bounds.min[0]).toBeCloseTo(250);
+    expect(scene.bounds.max[1]).toBeCloseTo(140);
+    expect(scene.panels[0].contours?.[0].some(segment => segment.type === 'arc')).toBe(true);
+    expect(scene.panels[0].edges).toHaveLength(1);
+    expect(scene.importWarnings).toEqual(expect.arrayContaining([
+      { partId: 'b3d-300', code: 'UNSUPPORTED_B3D_MACHINING', count: 1 },
+      { partId: 'b3d-300', code: 'UNSUPPORTED_B3D_EDGE_TREATMENTS', count: 2 },
+    ]));
+    expect(makeGlb(scene).subarray(0, 4).toString('ascii')).toBe('glTF');
+    expect(() => readNativeArtifact(bytes)).toThrow(/структура/iu);
+  });
+
+  it('ограничивает чтение точной парой заголовка и версии документа', () => {
+    for (const [header, major, minor] of [[13, 25, 17], [17, 10, 13], [17, 25, 18], [15, 23, 15]]) {
+      expect(() => importB3d(fixture([panel(1)], minor, [], { header, major }), 'Панель')).toThrow(/структура|верси/iu);
+    }
+    expect(() => importB3d(fixture([frame25(), panel(1)]), 'Панель')).toThrow(/1001/u);
+    expect(() => importB3d(fixture([group25([panel(1)])]), 'Панель')).toThrow(/1005/u);
+  });
+
+  it('отклоняет неизвестную геометрию в современных записях 1001 и 1005', () => {
+    const extra = contour('Contour', ...rectangle(0, 0, 5, 5));
+    for (const invalid of [frame25(extra), frame25(node('Objs', panel(8))), frame25(field('Width', 5)),
+      group25([panel(8)], extra), group25([]), group25([node('Obj', field('Type', 8001))])]) {
+      expect(() => importB3d(preview25([invalid, panel(1)]), 'Панель')).toThrow(/1001|1005|8001/u);
+    }
+  });
+
+  it('считает дубли кромки предупреждением только в 25.17, сохраняя проверку ссылок и других флагов', () => {
+    const repeated = node('Butts', edge25(0), edge25(0));
+    expect(() => importB3d(fixture([panel(1, repeated)]), 'Панель')).toThrow(/неверный участок/u);
+    const scene = importB3d(preview25([panel(1, repeated)]), 'Панель');
+    expect(scene.panels[0].edges).toHaveLength(0);
+    expect(scene.importWarnings).toEqual([{ partId: 'b3d-1', code: 'UNSUPPORTED_B3D_EDGE_TREATMENTS', count: 2 }]);
+    expect(() => importB3d(preview25([panel(1, node('Butts', edge25(10, 1)))]), 'Панель')).toThrow(/неверный участок/u);
+    for (const edge of [edge25(0, '1'), edge25(0, 1, field('Cut', 1)), edge25(0, 1, field('Unknown', true))]) {
+      expect(() => importB3d(preview25([panel(1, node('Butts', edge))]), 'Панель')).toThrow(/кромк/iu);
+    }
+  });
+
+  const nativeShelf = process.env.BAZIS_B3D_25_17_TEST_FILE;
+  it.skipIf(!nativeShelf)('импортирует контрольную полку PERO 25.17 с ожидаемыми габаритами и предупреждениями', async () => {
+    const bytes = await readFile(nativeShelf!);
+    expect(createHash('sha256').update(bytes).digest('hex')).toBe('6f96310b8347d8e1372bb55190a87aa141584f5bbe26454acc398c34b20a7ebd');
+    const scene = importB3d(bytes, 'Полка Облачко');
+    expect(scene.panels).toHaveLength(1);
+    expect(scene.groups).toHaveLength(1);
+    const dimensions = scene.bounds.max.map((limit, index) => limit - scene.bounds.min[index]);
+    [799.871, 380.282, 19].forEach((size, index) => expect(dimensions[index]).toBeCloseTo(size, 3));
+    expect(scene.importWarnings?.map(({ code, count }) => ({ code, count }))).toEqual(expect.arrayContaining([
+      { code: 'UNSUPPORTED_B3D_MACHINING', count: 2 }, { code: 'UNSUPPORTED_B3D_EDGE_TREATMENTS', count: 16 },
+    ]));
+    expect(scene.importWarnings).toHaveLength(2);
+    expect(makeGlb(scene).subarray(0, 4).toString('ascii')).toBe('glTF');
   });
 });

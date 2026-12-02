@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
-import { chmod, link, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { appendFile, chmod, link, mkdir, mkdtemp, readFile, readdir, realpath, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { buffer } from 'node:stream/consumers';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { CadObjects, loadCadBytes, loadCadScene } from '../../apps/api/src/web/cad-objects.js';
 import type { Scene } from '../../apps/api/src/web/types.js';
@@ -136,4 +137,58 @@ it('читает проверенную JSON-сцену и отклоняет о
   invalidEncoding[invalidEncoding.indexOf('X')] = 0xff;
   const invalid = await objects.put(invalidEncoding);
   await expect(loadCadScene(objects, null, invalid)).rejects.toMatchObject(unavailable);
+});
+
+it('потоково сохраняет файл с прежним отпечатком запроса и повторно использует его SHA-256', async () => {
+  const source = join(directory, 'spool');
+  const bytes = Buffer.concat([original, Buffer.alloc(2 * 1024 * 1024, 0x7f)]);
+  const requestPrefix = JSON.stringify([null, null, 'Шкаф.b3d', 'b3d']);
+  const hash = createHash('sha256').update(bytes).digest('hex');
+  const requestHash = createHash('sha256').update(requestPrefix).update(bytes).digest('hex');
+  await writeFile(source, bytes);
+  const options = { size: bytes.length, requestPrefix };
+  const results = await Promise.all([objects.putFile(source, options), objects.putFile(source, options)]);
+  expect(results).toEqual([{ sha256: hash, requestHash }, { sha256: hash, requestHash }]);
+  expect(await readdir(root)).toEqual([hash]);
+  expect((await readFile(source)).equals(bytes)).toBe(true);
+  const opened = await objects.open(hash);
+  expect(opened.size).toBe(bytes.length);
+  expect((await buffer(opened.data)).equals(bytes)).toBe(true);
+});
+
+it('отклоняет короткий и лишний вход, не публикуя неполный объект', async () => {
+  const source = join(directory, 'spool');
+  await writeFile(source, original);
+  for (const size of [original.length - 1, original.length + 1]) {
+    await expect(objects.putFile(source, { size, requestPrefix: '' })).rejects.toMatchObject(unavailable);
+  }
+  expect(await readdir(root)).toEqual([]);
+});
+
+it('выдаёт поток из проверенного дескриптора и отвергает подменённый путь', async () => {
+  await objects.put(original);
+  const path = join(root, digest);
+  const source = await objects.open(digest);
+  try {
+    await rename(path, join(directory, 'verified'));
+    await writeFile(path, 'Повреждённая копия');
+    await expect(objects.open(digest)).rejects.toMatchObject(unavailable);
+    expect(await buffer(source.data)).toEqual(original);
+  } finally {
+    source.data.destroy();
+  }
+});
+
+it('ограничивает выдачу проверенным размером и поддерживает пустой объект', async () => {
+  await objects.put(original);
+  const source = await objects.open(digest);
+  try {
+    await appendFile(join(root, digest), 'лишние байты');
+    expect(await buffer(source.data)).toEqual(original);
+  } finally {
+    source.data.destroy();
+  }
+  const empty = await objects.open(await objects.put(Buffer.alloc(0)));
+  expect(empty.size).toBe(0);
+  expect((await buffer(empty.data)).length).toBe(0);
 });

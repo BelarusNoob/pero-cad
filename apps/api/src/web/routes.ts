@@ -24,6 +24,8 @@ import { CadPlannerStore } from './cad-planner-store.js';
 import { CadReviewEvents } from './cad-review-events.js';
 import { CadReviewStore, type CadGuestReview, type CadReviewCommentView, type ReviewAudience, type ReviewOwnerAccess } from './cad-review-store.js';
 import { CAD_UPLOAD_LIMIT, CadStore, type CadSourceFormat } from './cad-store.js';
+import { registerCadUploadRoutes } from './cad-upload-routes.js';
+import { CadUploadStore } from './cad-upload-store.js';
 import { assertCadObjectRoot, type WebOptions } from './config.js';
 import { registerDecorsRoutes } from './decors-route.js';
 import { registerReleaseRetentionRoute } from './release-retention.js';
@@ -32,7 +34,7 @@ import type { Session } from './storage.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
 import type { DimensionReviewCommand, ImageMime, ReferenceMode, Upload } from './types.js';
 import { createWebWorker } from './worker.js';
-import { disposition, id, requestKey, stringValue } from './web-input.js';
+import { cadUploadSourceName, disposition, id, requestKey, stringValue } from './web-input.js';
 
 const SESSION_COOKIE = 'pero_web_session';
 const DEMO_COOKIE = 'pero_web_demo';
@@ -162,14 +164,9 @@ async function cadUpload(request: FastifyRequest, append: boolean) {
     const source = await buffer(part.file);
     if (part.file.truncated || source.length > CAD_UPLOAD_LIMIT) throw new WebError(413, 'Размер CAD-файла не должен превышать 32 МиБ.');
     if (part.fieldname !== 'file' || file) throw new WebError(400, 'Выберите один файл B3D или SKP.');
-    const original = part.filename?.split(/[\\/]/u).at(-1)?.replace(/[\u0000-\u001F]/gu, '').trim();
-    const format = original?.match(/\.(b3d|skp)$/iu)?.[1]?.toLowerCase();
-    if (!original || (format !== 'b3d' && format !== 'skp')) {
-      throw new WebError(415, 'Выберите файл с расширением .b3d или .skp.');
-    }
+    const identity = cadUploadSourceName(part.filename);
     if (!source.length) throw new WebError(400, 'В выбранном файле нет данных.');
-    const stem = original.slice(0, -4).slice(0, 156).replace(/[\uD800-\uDBFF]$/u, '');
-    file = { source, sourceName: stem + '.' + format, sourceFormat: format };
+    file = { source, ...identity };
   }
   if (!file) throw new WebError(400, 'Выберите файл B3D или SKP.');
   return { ...file, baseRevisionId };
@@ -361,6 +358,17 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     const importWorker = createCadImportWorker(cad, options.convertCadImport);
     app.addHook('onReady', async () => { importWorker.start(); });
     app.addHook('onClose', async () => { await importWorker.stop(); });
+    if (objects && options.cadObjectRoot) {
+      const uploads = new CadUploadStore(pool, cad, objects, options.cadObjectRoot);
+      registerCadUploadRoutes(app, {
+        store: uploads, requireOwner: request => requireSession(request, 'write'), wake: importWorker.wake,
+      });
+    } else {
+      app.post('/cad/uploads', { bodyLimit: 4096 }, async request => {
+        await requireSession(request, 'write');
+        throw new WebError(501, 'Возобновляемая загрузка недоступна на этом стенде.');
+      });
+    }
 
     const reviews = new CadReviewStore(pool, objects);
     const reviewEvents = new CadReviewEvents();
@@ -490,9 +498,9 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     );
 
     app.get('/cad/review/source', async (request, reply) => {
-      const source = await reviews.source(reviewToken(request, reply), expectedReviewId(request, true));
+      const source = await reviews.openOriginal(reviewToken(request, reply), expectedReviewId(request, true));
       return reply.header('Content-Disposition', disposition(source.sourceName, source.number))
-        .type('application/octet-stream').send(source.data);
+        .header('Content-Length', source.size).type('application/octet-stream').send(source.data);
     });
     const catalog = defaultDecorCatalog();
     registerDecorsRoutes(app, {
@@ -615,12 +623,15 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
         if (asset !== 'scene' && asset !== 'glb' && asset !== 'source') {
           throw new WebError(404, 'Файл редакции не найден.');
         }
-        const { data, sourceName } = await cad.revisionAsset(
-          owner, id(projectId, 'Проект не найден.'), id(revisionId, 'Редакция не найдена.'), asset,
-        );
-        if (asset === 'scene') return reply.send(data);
-        if (asset === 'glb') return reply.type('model/gltf-binary').send(data);
-        return reply.type('application/octet-stream').header('Content-Disposition', disposition(sourceName, 1)).send(data);
+        const project = id(projectId, 'Проект не найден.');
+        const revision = id(revisionId, 'Редакция не найдена.');
+        if (asset === 'source') {
+          const source = await cad.openOriginal(owner, project, revision);
+          return reply.type('application/octet-stream').header('Content-Length', source.size)
+            .header('Content-Disposition', disposition(source.sourceName, 1)).send(source.data);
+        }
+        const { data } = await cad.revisionAsset(owner, project, revision, asset);
+        return asset === 'scene' ? reply.send(data) : reply.type('model/gltf-binary').send(data);
       },
     );
   }

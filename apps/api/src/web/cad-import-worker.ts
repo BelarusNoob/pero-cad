@@ -1,5 +1,6 @@
 import type { CadImportConvert } from './cad-import-process.js';
 import type { CadStore } from './cad-store.js';
+import { WebError } from './types.js';
 
 export function createCadImportWorker(store: CadStore, convert: CadImportConvert) {
   let stopping = false;
@@ -8,9 +9,14 @@ export function createCadImportWorker(store: CadStore, convert: CadImportConvert
 
   async function drain() {
     while (!stopping) {
-      const job = await store.claimImport();
+      const job = await store.claimImport(true);
       if (!job) return;
-      const result = await convert(job).catch(() => ({ error: 'Конвертация модели прервана.' }));
+      const result = await convert(job).catch(error => {
+        if (error instanceof WebError && error.statusCode === 503) return store.retryStorageFailure(job, error);
+        return { error: 'Конвертация модели прервана.' };
+      }).finally(() => {
+        if (!Buffer.isBuffer(job.source)) job.source.destroy();
+      });
       await store.finishImport(job, result);
     }
   }
