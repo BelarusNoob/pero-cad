@@ -15,6 +15,8 @@ import type { OwnerDecorActions } from './use-owner-decor';
 import { Dialog } from './Dialog';
 import { PlannerReviewAppearance } from './PlannerReviewAppearance';
 import { PlannerAiPanel } from './PlannerAiPanel';
+import { PlannerAiAttachment } from './PlannerAiAttachment';
+import type { PlannerAiAttachmentState } from './PlannerAiAttachment';
 import { useCommentFocus } from './review-comments';
 import { OwnerReviewComments } from './ReviewComments';
 import { blockFitsRoom, blockTemplate, maxPlannerBlocks, newBlock, readBlockDraft, toBlockDraft } from './planner-blocks';
@@ -277,6 +279,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const [selectedBlock, setSelectedBlock] = useState<string>();
   const [selectedPart, setSelectedPart] = useState<string>();
   const [assistantOpen, setAssistantOpen] = useState(false);
+  const [attachment, setAttachment] = useState<PlannerAiAttachmentState>();
   const [aiPreview, setAiPreview] = useState<PlannerAiProposal>();
   const [readyPreviewId, setReadyPreviewId] = useState<string>();
   const previewRef = useRef<PlannerAiProposal | undefined>(undefined);
@@ -300,6 +303,8 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     [project.id, project.revision.id]);
   const reviewed = useCadRead(readReviewed, noPoll, onExpired);
   const catalogue = useCadRead(listPlannerTemplates, noPoll, onExpired, catalogOpen || assistantOpen || blockDrafts.length > 0);
+  const readSources = useCallback((signal: AbortSignal) => plannerApi.listSources(project.id, signal), [project.id]);
+  const sourceList = useCadRead(readSources, noPoll, onExpired, assistantOpen);
   const parsed = useMemo(() => readRoom(draft), [draft]);
   const blocks = useMemo(() => blockDrafts.map(readBlockDraft), [blockDrafts]);
   const validBlocks = useMemo(() => blocks.filter((block): block is PlannerBlockInstance => !!block), [blocks]);
@@ -315,7 +320,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const room = parsed.success ? parsed.data : project.revision.snapshot.room;
   const aiContext = useRef('');
   aiContext.current = JSON.stringify([project.revision.id, parsed.success ? parsed.data : draft, blocks, interiors,
-    selectedBlock, selected, selectedPart]);
+    selectedBlock, selected, selectedPart, attachment?.rendition?.id]);
   const interiorError = useMemo(() => parsed.success ? interiors.map(item => plannerInteriorError(room, validBlocks, item, interiors)).find(Boolean) :
     undefined, [parsed, room, validBlocks, interiors]);
   const spans = useMemo(() => plannerPlacementWalls(room), [room]);
@@ -337,6 +342,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     blocked: mutation.busy || conflict || !!aiPreview, attachedWallIds, onChange: wallGraph => change({ ...draft, wallGraph }) });
   const selectedCabinet = validBlocks.find(block => block.id === selectedBlock);
   const canAsk = parsed.success && blocksValid && !interiorError && !mutation.busy && !conflict;
+  const needsPage = !!attachment && attachment.stage !== 'ready';
 
   function openAssistant() {
     if (walls.active && !aiPreview) walls.toggle();
@@ -361,13 +367,19 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     setOpeningsOpen(false);
   }
 
+  function changeAttachment(value: PlannerAiAttachmentState | undefined) {
+    setAttachment(value);
+    if (previewRef.current) showAiPreview(undefined);
+  }
+
   async function requestAi(instruction: string, signal: AbortSignal) {
-    if (!canAsk || !parsed.success) throw new ApiError(422, 'Исправьте черновик перед запросом ИИ.');
+    if (!canAsk || !parsed.success || needsPage) throw new ApiError(422, 'Исправьте черновик или выберите страницу плана.');
     const identity = aiContext.current;
     const content: PlannerDraft | undefined = changed ? { room: parsed.data, blocks: validBlocks,
       catalogItems: interiors.length || project.revision.snapshot.catalogItems !== undefined ? interiors : undefined } : undefined;
     const result = await plannerApi.commandProposal(project.id, { baseRevisionId: project.revision.id, instruction, draft: content,
-      selection: { blockId: selectedBlock, openingId: selected, partId: selectedPart } }, signal);
+      selection: { blockId: selectedBlock, openingId: selected, partId: selectedPart },
+      renditions: attachment?.rendition ? [attachment.rendition.id] : undefined }, signal);
     if (identity !== aiContext.current || signal.aborted) {
       if (result.kind === 'proposal') void plannerApi.discardProposal(project.id, result.id).catch(() => undefined);
       throw new ApiError(422, 'Черновик изменился во время запроса. Получите предложение снова.');
@@ -749,7 +761,20 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
       {assistantOpen && <PlannerAiPanel proposal={aiPreview} baseRevisionId={project.revision.id}
         previewReady={aiPreview?.id === readyPreviewId}
         selectedLabel={selectedCabinet ? blockTemplate(selectedCabinet, catalogue.data)?.name ?? 'Шкаф' : selected ? names.get(selected) : undefined}
-        blockedReason={!canAsk && !mutation.busy ? invalid || 'Откройте актуальную редакцию проекта.' : undefined}
+        blockedReason={!canAsk && !mutation.busy ? invalid || 'Откройте актуальную редакцию проекта.' :
+          needsPage ? 'Подготовьте страницу плана или уберите вложение.' : undefined}
+        attachmentSlot={<>
+          <PlannerAiAttachment value={attachment} onChange={changeAttachment} disabled={mutation.busy}
+            upload={async (file, signal) => {
+              const added = await plannerApi.uploadSource(project.id, 'room-plan', file, signal);
+              sourceList.refresh();
+              return added;
+            }} renderPage={(source, page, signal) => plannerApi.renderSource(project.id, source, page, signal)} onExpired={onExpired} />
+          {!!sourceList.data?.length && <details className="planner-source-history">
+            <summary>Исходники проекта</summary>
+            <ul>{sourceList.data.map(source => <li key={source.id}><a href={source.originalUrl} download>{source.name}</a></li>)}</ul>
+          </details>}
+        </>}
         applying={mutation.busy} request={requestAi} onPreview={showAiPreview} onApply={applyAi}
         onClose={() => { setAssistantOpen(false); showAiPreview(undefined); }}
         onStale={() => { showAiPreview(undefined); setConflict(true); }} onExpired={onExpired} />}

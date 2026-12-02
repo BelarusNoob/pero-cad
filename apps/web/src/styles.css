@@ -650,6 +650,9 @@ svg { flex-shrink: 0; }
 .catalog-credit-list { display: grid; gap: 12px; list-style: none; padding: 0; }
 .catalog-credit-list li { display: grid; gap: 4px; }
 .catalog-credit-list a { justify-self: start; }
+.planner-source-history { font-size: 12px; color: var(--muted); }
+.planner-source-history ul { margin: 6px 0 0; padding-inline-start: 16px; overflow-wrap: anywhere; }
+.planner-source-history li + li { margin-top: 5px; }
 .planner-catalog { display: grid; grid-template-columns: minmax(190px, 250px) minmax(0, 1fr); gap: 12px; }
 .planner-catalog-library { background: var(--sidebar); border: 1px solid var(--line); border-radius: 9px; padding: 8px; max-height: 67dvh; }
 .planner-catalog-library section + section { margin-top: 9px; }
