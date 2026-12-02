@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
+import { gzipSync } from 'node:zlib';
 import {
   BUILDKIT_CACHE_TYPE, CACHE, IMAGE_TYPE, OPENCODE, PLATFORM, PRODUCTION_RETENTION_URL,
-  REGISTRY, RELEASE, REPOSITORY, SOURCE, WEB, createRegistry, imageLabels, inspectArchive,
+  REGISTRY, RELEASE, REPOSITORY, SOURCE, WEB, createRegistry, imageLabels, inspectArchive, main,
   onlyManaged, planRetention, retentionFingerprint, sha256, versionPath,
 } from './registry.mjs';
 
@@ -288,7 +289,8 @@ test('производственное уведомление запускает
         { [RELEASE]: [], [WEB]: [], [OPENCODE]: [] }, { [WEB]: new Set(), [OPENCODE]: new Set() },
       ]);
       const github = scenario.mock.method(registry, 'github', () => assert.fail('Неожиданный запрос API GitHub'));
-      assert.equal(await registry.cleanup(true, null, { acceptedRevision: reported }), audits ? digest(4) : null);
+      assert.deepEqual(await registry.cleanup(true, null, { acceptedRevision: reported }),
+        audits ? { stable: digest(4), validUntil: now } : null);
       assert.equal(window.mock.callCount(), Number(readsWindow));
       assert.equal(audit.mock.callCount(), Number(audits));
       assert.equal(github.mock.callCount(), 0);
@@ -357,6 +359,11 @@ function imageConfig(sourceRevision) {
   };
 }
 
+test('отклоняет списки вместо строк платформы образа', () => {
+  const config = imageConfig(revision(12));
+  assert.throws(() => imageLabels({ ...config, os: ['linux'], architecture: ['amd64'] }), /Unexpected image platform/u);
+});
+
 function ociDescriptor(bytes) {
   return { digest: `sha256:${createHash('sha256').update(bytes).digest('hex')}`, size: bytes.length };
 }
@@ -387,6 +394,9 @@ test('чтение OCI проверяет конфигурацию и откло
   assert.deepEqual([manifestDigest, configDigest], [manifestRecord.digest, configRecord.digest]);
   assert.equal(imageLabels(inspected, revision(12)), revision(12));
   assert.throws(() => imageLabels(inspected, revision(13)), /another revision/u);
+  const compressed = join(directory, 'web.tar.gz');
+  await writeFile(compressed, gzipSync(await readFile(archive)));
+  assert.deepEqual(inspectArchive(compressed), [manifestDigest, configDigest, inspected]);
   await writeArchive(manifestBytes.toString('utf8').replace('layers', 'config'));
   assert.throws(() => inspectArchive(archive), /blob mismatch/u);
 });
@@ -452,11 +462,12 @@ test('pull request не публикует даже образ с совпада
 
 test('очистка BuildKit удаляет только старые нетегированные манифесты кэша', t => {
   const registry = fakeRegistry();
+  const stable = digest(99);
   const active = [1, digest(1), ['web'], old];
   const obsolete = [2, digest(2), [], old];
   const snapshot = [active, obsolete, [3, digest(3), ['keep'], old], [4, digest(4), [], recent], [5, digest(5), [], old]];
   const path = `${versionPath(CACHE)}/2`;
-  t.mock.method(registry, 'resolve', () => active[1]);
+  t.mock.method(registry, 'resolve', packageName => packageName === CACHE ? active[1] : stable);
   t.mock.method(registry, 'versions', () => snapshot);
   t.mock.method(registry, 'manifestBytes', (_packageName, ref) => ref === obsolete[1]
     ? { mediaType: IMAGE_TYPE, config: { mediaType: BUILDKIT_CACHE_TYPE }, layers: [{ size: 40 }] }
@@ -469,6 +480,39 @@ test('очистка BuildKit удаляет только старые нете�
     assert.deepEqual(args, ['--method', 'DELETE', path]);
     return Buffer.alloc(0);
   });
-  registry.cleanupBuildCache(true);
+  registry.cleanupBuildCache(true, { stable, validUntil: now + minute });
   assert.deepEqual(calls(github), [[path], ['--method', 'DELETE', path]]);
+});
+
+test('истечение окна приёмки запрещает удалить кэш и без кандидатов на удаление релизов', async t => {
+  const stable = digest(4);
+  const validUntil = now + minute;
+  let time = now;
+  const registry = fakeRegistry({ now: () => time });
+  const active = [1, digest(1), ['web'], old];
+  const obsolete = [2, digest(2), [], old];
+  const snapshot = {
+    [RELEASE]: [version(4, ['stable'])], [WEB]: [version(104)], [OPENCODE]: [version(202)], [CACHE]: [active, obsolete],
+  };
+  const window = t.mock.method(registry, 'productionFingerprints', async () => [[retentionFingerprint(stable)], validUntil]);
+  t.mock.method(registry, 'versions', packageName => snapshot[packageName]);
+  t.mock.method(registry, 'resolve', (packageName, ref) => {
+    if (packageName === CACHE && ref === 'web') return active[1];
+    if (packageName === RELEASE && ref === 'stable') return stable;
+    return ref;
+  });
+  t.mock.method(registry, 'readRelease', releasePayload);
+  t.mock.method(registry, 'manifestBytes', (packageName, ref) => {
+    assert.deepEqual([packageName, ref], [CACHE, obsolete[1]]);
+    return { mediaType: IMAGE_TYPE, config: { mediaType: BUILDKIT_CACHE_TYPE }, layers: [] };
+  });
+  const path = `${versionPath(CACHE)}/2`;
+  const github = t.mock.method(registry, 'github', (...args) => {
+    if (args[0] !== path) return Buffer.alloc(0);
+    time = validUntil + 1;
+    return metadata(obsolete);
+  });
+  await main(['cleanup', '--apply'], registry);
+  assert.deepEqual(calls(window), [[now]]);
+  assert.deepEqual(calls(github), [[path]]);
 });

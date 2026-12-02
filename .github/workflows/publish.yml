@@ -57,6 +57,10 @@ jobs:
           fi
           echo "current=true" >> "$GITHUB_OUTPUT"
           echo "epoch=$(git show -s --format=%ct HEAD)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        if: steps.metadata.outputs.current == 'true'
+        with:
+          node-version: "22.23.5"
       - name: Install OCI publishing tools
         if: steps.metadata.outputs.current == 'true'
         run: bash scripts/ci/install-registry-tools.sh --oras
@@ -73,7 +77,7 @@ jobs:
       - name: Match the locked OpenCode inputs to an immutable image
         if: steps.metadata.outputs.current == 'true'
         id: sidecar
-        run: python scripts/ci/registry.py probe-sidecar "$GITHUB_SHA" --channel "$CHANNEL"
+        run: node scripts/ci/registry.mjs probe-sidecar "$GITHUB_SHA" --channel "$CHANNEL"
       - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
         if: steps.metadata.outputs.current == 'true' && steps.sidecar.outputs.digest == ''
         with:
@@ -99,7 +103,7 @@ jobs:
         env:
           OPENCODE_INPUTS: ${{ steps.sidecar.outputs.inputs }}
         run: |
-          python scripts/ci/registry.py load "$RUNNER_TEMP/opencode.oci.tar" pero-cad-opencode:ci "$GITHUB_SHA" --opencode-inputs "$OPENCODE_INPUTS"
+          node scripts/ci/registry.mjs load "$RUNNER_TEMP/opencode.oci.tar" pero-cad-opencode:ci "$GITHUB_SHA" --opencode-inputs "$OPENCODE_INPUTS"
           bash scripts/ci/check-opencode.sh pero-cad-opencode:ci
       - name: Publish immutable objects and advance the release pointer
         if: steps.metadata.outputs.current == 'true'
@@ -115,7 +119,7 @@ jobs:
           if [[ -z "$EXISTING_OPENCODE_DIGEST" ]]; then
             args+=(--opencode-archive "$RUNNER_TEMP/opencode.oci.tar")
           fi
-          python scripts/ci/registry.py publish "$GITHUB_SHA" --channel "$CHANNEL" \
+          node scripts/ci/registry.mjs publish "$GITHUB_SHA" --channel "$CHANNEL" \
             --web-stage "$WEB_STAGE_TAG" --web-digest "$VERIFIED_WEB_DIGEST" \
             --opencode-inputs "$OPENCODE_INPUTS" --opencode-digest "${EXISTING_OPENCODE_DIGEST:-$BUILT_OPENCODE_DIGEST}" \
             "${args[@]}" 2>&1 | tee "$RUNNER_TEMP/pero-publish.log"
