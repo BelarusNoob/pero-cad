@@ -234,14 +234,18 @@ export function sampleAtSag(loop: Segment[], maxSagMm: number): Vec2[] {
   return pts;
 }
 
-export function offsetPath(path: Segment[], offset: number): Vec2[] {
+function invalidOffsetPath(message: string): never {
+  throw modelError('MODEL_INVALID', message);
+}
+
+export function offsetPath(path: Segment[], offset: number, reject = invalidOffsetPath): Vec2[] {
   const points = sample(path);
   const end = endpoint(path[path.length - 1], true);
   const closed = distance(end, points[0]) < 0.01;
   if (!closed) points.push(end);
   const normal = ([ax, ay]: Vec2, [bx, by]: Vec2): Vec2 => {
     const length = Math.hypot(bx - ax, by - ay);
-    if (length < 1e-8) throw modelError('MODEL_INVALID', 'Траектория фрезеровки содержит нулевой участок.');
+    if (length < 1e-8) return reject('Траектория фрезеровки содержит нулевой участок.');
     return [(ay - by) / length, (bx - ax) / length];
   };
   return points.map(([x, y], i) => {
@@ -252,7 +256,7 @@ export function offsetPath(path: Segment[], offset: number): Vec2[] {
       return [x + offset * n[0], y + offset * n[1]];
     }
     const dot = previous[0] * next[0] + previous[1] * next[1];
-    if (dot < -0.98) throw modelError('MODEL_INVALID', 'Траектория фрезеровки разворачивается на месте.');
+    if (dot < -0.98) return reject('Траектория фрезеровки разворачивается на месте.');
     return [
       x + offset * (previous[0] + next[0]) / (1 + dot),
       y + offset * (previous[1] + next[1]) / (1 + dot),

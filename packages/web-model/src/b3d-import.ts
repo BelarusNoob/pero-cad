@@ -87,6 +87,7 @@ export function importB3d(bytes: Buffer, name: string): Scene {
   const checkedTextures = new Map<string, boolean>();
   let textureBytesRemaining = 16 * 1024 * 1024;
   const panels: ScenePanel[] = [], solids: Solid[] = [], groups: Group[] = [];
+  const importWarnings: NonNullable<Scene['importWarnings']> = [];
   const budget: GeometryBudget = { segments: 80_000, triangles: 800_000, holeChecks: 2_000_000, contourChecks: 4_000_000 };
   const bounds: Scene['bounds'] = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
   function hasTexture(image: string) {
@@ -135,8 +136,9 @@ export function importB3d(bytes: Buffer, name: string): Scene {
     }
     let part: ScenePanel | Solid;
     if (type === 4002) {
-      const shape = readPanelGeometry(node, frame, budget,
+      const { shape, unsupportedCuts } = readPanelGeometry(node, frame, budget,
         (edge, thickness) => materialFor(edge, 'edge', thickness).id);
+      if (unsupportedCuts) importWarnings.push({ partId: id, code: 'UNSUPPORTED_B3D_MACHINING', count: unsupportedCuts });
       const material = materialFor(node, 'board', shape.frame?.thickness ?? shape.bend!.thickness);
       part = { id, name, moduleId, groupId, materialId: material.id, role: material.kind === 'front' ? 'front' : 'loose', ...shape };
       panels.push(part);
@@ -154,5 +156,5 @@ export function importB3d(bytes: Buffer, name: string): Scene {
   if (!panels.length && !solids.length) badNative('в модели нет деталей для просмотра.');
   checkImportBounds(bounds);
   return { name: title, units: 'mm', bounds, modules: [{ id: moduleId, name: title }],
-    materials: [...materials.values()], groups, panels, solids };
+    materials: [...materials.values()], groups, panels, solids, ...(importWarnings.length && { importWarnings }) };
 }

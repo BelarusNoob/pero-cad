@@ -5,6 +5,7 @@ import { glbParts, readGlbArtifact } from '../src/glb-artifact.js';
 import { makeGlb } from '../src/glb.js';
 import { readNativeArtifact } from '../src/native-artifact.js';
 import type { Vec2 } from '../src/spec.js';
+import { verifyGlbParts } from '../src/verify-glb.js';
 
 type Value = boolean | number | string | Buffer;
 type Native = { name: string; value?: Value; children: Native[] };
@@ -88,7 +89,118 @@ function circularCut(center: Vec2, radius: number, low = -0.1, high = 5) {
     contour('Trajectory', circle(center, radius)));
 }
 
+const profileCut = (path: Buffer[], profile: Buffer[], elem: Value = -1) => node('Cut',
+  field('Elem', elem), field('Thickness', 0), contour('Contour', ...profile), contour('Trajectory', ...path));
+
+function polygon(points: Vec2[]) {
+  return points.map((point, index) => line(point, points[(index + 1) % points.length]));
+}
+
+const stepProfile: Vec2[] = [[5, 0], [3, 1], [2, 4], [-2, 4], [-2.5, 1.5], [-4, 1.5], [-5, 0]];
+const toolProfile: Vec2[] = [[-5, -0.1], [5, -0.1], ...stepProfile];
+
 describe('Импорт нативного B3D', () => {
+  it.each(['min', 'max'] as const)('строит ступенчатый пояс по четырём прямым на стороне %s', face => {
+    const closedPath = rectangle(-30, -20, 60, 40);
+    const profile = polygon(toolProfile.map(([x, depth]) => [x, face === 'min' ? depth : 16 - depth]));
+    const bytes = fixture([panel(42, contour('Contour', ...rectangle(-50, -40, 100, 80)),
+      node('Trans', field('X', 110), field('Y', 90), field('Z', -5)),
+      node('Cuts', profileCut(closedPath, profile), circularCut([0, 0], 2, -0.1, 16.1)))]);
+    const scene = importB3d(bytes, 'Панель');
+    const [part] = scene.panels;
+    const [cut] = part.milling ?? [];
+    expect(part).toMatchObject({ id: 'b3d-42', min: [60, 50, -5], max: [160, 130, 11],
+      holes: [{ face: 'min', center: [50, 40], diameter: 4, depth: 16 }],
+    });
+    expect(cut).toMatchObject({ face, path: [
+      { type: 'line', start: [20, 20], end: [80, 20] }, { type: 'line', start: [80, 20], end: [80, 60] },
+      { type: 'line', start: [80, 60], end: [20, 60] }, { type: 'line', start: [20, 60], end: [20, 20] },
+    ] });
+    expect(cut.profile).toHaveLength(stepProfile.length);
+    expect(cut.profile).toEqual(expect.arrayContaining(stepProfile));
+    expect(scene.importWarnings).toBeUndefined();
+    verifyGlbParts(makeGlb(scene), scene);
+  });
+
+  it('сохраняет заготовку и точные обработки с предупреждением о корректных неподдерживаемых сечениях', () => {
+    const curved = profileCut([line([15, 25], [85, 25])], [circle([0, 2], 4)]);
+    const scene = importB3d(fixture([panel(73, node('Cuts', curved, circularCut([10, 10], 2), curved)),
+      panel(74)]), 'Панели');
+    expect(scene.importWarnings).toEqual([{ partId: 'b3d-73', code: 'UNSUPPORTED_B3D_MACHINING', count: 2 }]);
+    expect(scene.panels[0]).toMatchObject({ id: 'b3d-73', min: [0, 0, 0], max: [100, 50, 16],
+      contours: scene.panels[1].contours,
+      holes: [{ face: 'min', center: [10, 10], depth: 5, diameter: 4 }],
+    });
+    expect(scene.panels[0].milling).toBeUndefined();
+    expect([...glbParts(readGlbArtifact(makeGlb(scene)))].map(part => part.id).sort()).toEqual(['b3d-73', 'b3d-74']);
+  });
+
+  it('сохраняет панель с предупреждением о профильной фрезеровке по дуге', () => {
+    const curved = profileCut([arc([50, 50], [75, 50], [50, 75])], polygon(toolProfile));
+    const scene = importB3d(fixture([panel(71, contour('Contour', ...rectangle(0, 0, 100, 100)),
+      node('Cuts', curved))]), 'Панель');
+    expect(scene.importWarnings).toEqual([{ partId: 'b3d-71', code: 'UNSUPPORTED_B3D_MACHINING', count: 1 }]);
+    expect(scene.panels[0].milling).toBeUndefined();
+    verifyGlbParts(makeGlb(scene), scene);
+  });
+
+  it('точно строит открытый прямой паз на отдельной панели', () => {
+    const cut = profileCut([line([15, 25], [85, 25])], polygon(toolProfile));
+    const scene = importB3d(fixture([panel(72, node('Cuts', cut))]), 'Панель');
+    expect(scene.panels[0].milling).toHaveLength(1);
+    expect(scene.importWarnings).toBeUndefined();
+    verifyGlbParts(makeGlb(scene), scene);
+  });
+
+  it('показывает панель с предупреждением, если широкая фреза не проходит поворот исправной траектории', () => {
+    const inwardCorner = polygon([[20, 20], [80, 20], [80, 80], [55, 80], [55, 35], [45, 35], [45, 80], [20, 80]]);
+    const cut = profileCut(inwardCorner, rectangle(-7, -0.1, 14, 3.1));
+    const scene = importB3d(fixture([panel(75, contour('Contour', ...rectangle(0, 0, 100, 100)),
+      node('Cuts', cut))]), 'Панель');
+    expect(scene.importWarnings).toEqual([{ partId: 'b3d-75', code: 'UNSUPPORTED_B3D_MACHINING', count: 1 }]);
+    expect(scene.panels[0].milling).toBeUndefined();
+    verifyGlbParts(makeGlb(scene), scene);
+  });
+
+  it('показывает панель с предупреждением, если край заготовки разделяет сечение инструмента', () => {
+    const splitSection = polygon([[-5, -2], [5, -2], [5, 4], [2, 4], [2, -1], [-2, -1], [-2, 4], [-5, 4]]);
+    const cut = profileCut(rectangle(20, 20, 60, 60), splitSection);
+    const scene = importB3d(fixture([panel(76, contour('Contour', ...rectangle(0, 0, 100, 100)),
+      node('Cuts', cut))]), 'Панель');
+    expect(scene.importWarnings).toEqual([{ partId: 'b3d-76', code: 'UNSUPPORTED_B3D_MACHINING', count: 1 }]);
+    expect(scene.panels[0].milling).toBeUndefined();
+    verifyGlbParts(makeGlb(scene), scene);
+  });
+
+  it('отмечает почти замкнутую траекторию, если концы нельзя передать сетке без потери стороны', () => {
+    const nearlyClosed = [line([20, 20], [80, 20]), line([80, 20], [80, 80]),
+      line([80, 80], [20, 80]), line([20, 80], [20, 20.005])];
+    const cut = profileCut(nearlyClosed, rectangle(-3, -0.1, 6, 3.1));
+    const scene = importB3d(fixture([panel(77, contour('Contour', ...rectangle(0, 0, 100, 100)),
+      node('Cuts', cut))]), 'Панель');
+    expect(scene.importWarnings).toEqual([{ partId: 'b3d-77', code: 'UNSUPPORTED_B3D_MACHINING', count: 1 }]);
+    expect(scene.panels[0].milling).toBeUndefined();
+    verifyGlbParts(makeGlb(scene), scene);
+  });
+
+  it('отклоняет повреждённую траекторию и небезопасную геометрию даже при внешне корректном сечении', () => {
+    const section = polygon(toolProfile);
+    const invalidPath = profileCut([line([20, 20], [80, 20]), line([81, 20], [80, 35])], section);
+    const bow = profileCut(polygon([[15, 10], [50, 40], [10, 40], [40, 10]]), section);
+    const outside = profileCut(rectangle(2, 10, 70, 30), section);
+    const falseIndex = profileCut([line([15, 25], [85, 25])], [circle([0, 2], 4)], '0');
+    for (const [cut, error] of [[invalidPath, /траектории/u], [bow, /пересекает сам себя/u],
+      [outside, /выходит на торец/u], [falseIndex, /поле «Elem»/u]] as const) {
+      expect(() => importB3d(fixture([panel(88, node('Cuts', cut))]), 'Панель')).toThrow(error);
+    }
+  });
+
+  it('ограничивает число профильных обработок перед построением сетки', () => {
+    const cut = profileCut(rectangle(15, 10, 70, 30), polygon(toolProfile));
+    const bytes = fixture([panel(89, node('Cuts', ...Array.from({ length: 25 }, () => cut)))]);
+    expect(() => importB3d(bytes, 'Панель')).toThrow(/слишком много профильных фрезеровок/u);
+  });
+
   it('собирает контур по концам, переносит кромку и выборку при смене локального начала', () => {
     const geometry = panel(44, field('Mat', 'ЛДСП Белая'),
       node('Trans', field('X', 1), field('Y', 2), field('Z', 3)),
