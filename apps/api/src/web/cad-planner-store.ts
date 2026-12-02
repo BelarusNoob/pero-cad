@@ -1,5 +1,6 @@
 import { canonicalHash } from '@bazis/contracts';
 import type { Pool, PoolClient } from 'pg';
+import type { PlannerOwnerAppearanceChange } from '../../../../packages/web-model/src/planner-appearance.js';
 import type { PlannerSnapshot } from '../../../../packages/web-model/src/planner-room.js';
 import type { CadAppearanceOverride } from './cad-review-store.js';
 import { WebError } from './types.js';
@@ -185,6 +186,20 @@ export class CadPlannerStore {
     });
   }
 
+  async setOwnerAppearance(owner: string, projectId: string, baseRevisionId: string, requestKey: string,
+    changes: readonly PlannerOwnerAppearanceChange[],
+    prepare: (base: PlannerProjection, changes: readonly PlannerOwnerAppearanceChange[]) => PlannerProjection): Promise<PlannerProject> {
+    const ordered = changes.map(change => ({ ...change })).sort((a, b) => a.partId < b.partId ? -1 : a.partId > b.partId ? 1 : 0);
+    const identity = { operation: 'setOwnerAppearance', projectId, baseRevisionId, changes: ordered };
+    return this.write(owner, requestKey, identity, async client => {
+      const revision = await this.lockHead(client, owner, projectId, baseRevisionId);
+      const base = await this.loadProjection(client, projectId, revision);
+      const next = prepare(base, ordered);
+      await this.appendRevision(client, projectId, revision.number + 1, next);
+      return projectId;
+    });
+  }
+
   async latestReviewAppearance(owner: string, projectId: string, revisionId: string): Promise<PlannerReviewAppearance | null> {
     const { rows } = await this.pool.query<{
       reviewId: string | null;
@@ -238,11 +253,8 @@ export class CadPlannerStore {
         WHERE review_id=$1 ORDER BY part_id COLLATE "C"
       `, [reviewId]);
       if (!changes.length) throw new WebError(422, 'В обзоре пока нет замен декора.');
-      const { rows: artifacts } = await client.query<{ scene: Scene; glb: Buffer }>(`
-        SELECT scene, glb FROM cad_revisions WHERE project_id=$1 AND id=$2 AND kind='planner'
-      `, [projectId, baseRevisionId]);
-      if (!artifacts[0]) throw new WebError(404, 'Редакция не найдена.');
-      const next = projectEdit({ ...artifacts[0], snapshot: revision.snapshot }, changes);
+      const base = await this.loadProjection(client, projectId, revision);
+      const next = projectEdit(base, changes);
       await this.appendRevision(client, projectId, revision.number + 1, next);
       return projectId;
     });
@@ -295,6 +307,14 @@ export class CadPlannerStore {
       throw new WebError(409, 'Редакция проекта изменилась. Откройте актуальную перед сохранением.');
     }
     return revision;
+  }
+
+  private async loadProjection(client: PoolClient, projectId: string, revision: PlannerRevision): Promise<PlannerProjection> {
+    const { rows } = await client.query<{ scene: Scene; glb: Buffer }>(`
+      SELECT scene, glb FROM cad_revisions WHERE project_id=$1 AND id=$2 AND kind='planner'
+    `, [projectId, revision.id]);
+    if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
+    return { ...rows[0], snapshot: revision.snapshot };
   }
 
   private async appendRevision(client: PoolClient, projectId: string, number: number, input: PlannerProjection) {
