@@ -4,6 +4,8 @@ import type { PlannerBlockInstance } from './planner-layout-types.js';
 import { plannerWallGraphSchema } from './planner-wall-graph.js';
 
 const length = z.number().finite().min(100).max(100_000);
+// Вершины графа лежат в диапазоне от −100 000 до +100 000 мм по X и Z.
+export const maxPlannerWallSpanMm = Math.hypot(200_000, 200_000);
 export const walls = ['back', 'left', 'right', 'front'] as const;
 export type Wall = (typeof walls)[number];
 export const plannerWallIdSchema = z.string().regex(/^[A-Za-z0-9._~:-]{1,128}$/u);
@@ -12,7 +14,7 @@ const opening = z.object({
   id: z.string().trim().min(1).max(128),
   kind: z.enum(['door', 'window']),
   wall: plannerWallIdSchema,
-  offsetMm: z.number().finite().min(0).max(100_000),
+  offsetMm: z.number().finite().min(0).max(maxPlannerWallSpanMm),
   widthMm: z.number().finite().min(1).max(100_000),
   bottomMm: z.number().finite().min(0).max(100_000),
   heightMm: z.number().finite().min(1).max(100_000),
