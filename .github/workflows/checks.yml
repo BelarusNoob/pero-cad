@@ -56,7 +56,7 @@ jobs:
       - name: Verify release and deployment scripts
         run: |
           node --test --test-concurrency=1 scripts/ci/test_registry.mjs scripts/ci/test_registry_workflows.mjs scripts/ci/test_staging_registry.mjs scripts/ci/test_legacy_artifacts.mjs
-          python -B -m unittest discover -s scripts/ci -p 'test_*.py'
+          node --test --test-concurrency=1 scripts/ci/test_install_registry_tools.mjs scripts/ci/test_no_python.mjs
           node --test --test-concurrency=1 infra/deploy/test_bootstrap_secrets.mjs infra/deploy/test_authorize_original_retry.mjs infra/deploy/test_install_node_runtime.mjs
           node --test --test-concurrency=1 infra/deploy/test_watcher_cli.mjs infra/deploy/test_watch_contract.mjs infra/deploy/test_watch_runtime.mjs infra/deploy/test_watch_acceptance.mjs infra/deploy/test_staging_deploy_wiring.mjs infra/deploy/test_staging_watch.mjs
           node --test --test-concurrency=1 infra/deploy/test_archive_v1.mjs infra/deploy/test_migration_db.mjs infra/deploy/test_migration_cli.mjs infra/deploy/test_backup_web.mjs
