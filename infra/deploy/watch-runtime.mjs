@@ -240,9 +240,9 @@ export class Runtime {
       mkdirSync(dirname(output), { recursive: true, mode: 0o700 });
       mkdirSync(output, { mode: 0o700 });
       this.execute(['bash', script, this.root, release.web, mode, output], 'Browser release acceptance', { timeout: null });
-      const summary = this.acceptance.parseAcceptanceEvidence(readFileSync(join(output, 'acceptance.json')));
+      const summary = this.acceptance.parseAcceptanceEvidence(readFileSync(join(output, 'acceptance.json')), 'summary');
       this.acceptance.verifyAcceptance(summary, release, mode, { requireCurrent: true });
-      const geometry = this.acceptance.parseAcceptanceEvidence(readFileSync(join(output, 'geometry.json')));
+      const geometry = this.acceptance.parseAcceptanceEvidence(readFileSync(join(output, 'geometry.json')), 'geometry');
       this.acceptance.verifyReferenceSuite(summary, manifest, geometry);
       atomicJson(inventoryFile, inventory);
     } catch (error) {

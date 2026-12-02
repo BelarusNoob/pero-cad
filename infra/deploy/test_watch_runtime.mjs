@@ -311,9 +311,9 @@ test('приёмка разбирает исходные байты, сверя�
       assert.deepEqual(saved, previous);
       return latest;
     },
-    parseAcceptanceEvidence(bytes) {
-      events.push('parse');
-      parsed.push(bytes);
+    parseAcceptanceEvidence(bytes, kind) {
+      events.push(`parse-${kind}`);
+      parsed.push([kind, bytes]);
       return JSON.parse(bytes.toString('utf8'));
     },
     verifyAcceptance(summary, pin, mode, options) {
@@ -340,8 +340,8 @@ test('приёмка разбирает исходные байты, сверя�
   writeFileSync(join(suite, 'manifest.json'), manifest);
   writeFileSync(inventory, JSON.stringify(previous));
   runtime.accept(candidate, 'mini', output);
-  assert.deepEqual(events, ['inventory', 'execute', 'parse', 'browser', 'parse', 'geometry']);
-  assert.deepEqual(parsed, [reportBytes, geometryBytes]);
+  assert.deepEqual(events, ['inventory', 'execute', 'parse-summary', 'browser', 'parse-geometry', 'geometry']);
+  assert.deepEqual(parsed, [['summary', reportBytes], ['geometry', geometryBytes]]);
   const [program, args, settings] = argsOf(command)[0];
   assert.equal(program, 'bash');
   assert.equal(args[0].endsWith('accept-release.sh'), true);
@@ -377,8 +377,8 @@ test('SyntaxError при разборе геометрии останавлив�
   const geometricCheck = t.mock.fn(() => {});
   const acceptance = {
     referenceInventory: () => ({ changed: true }),
-    parseAcceptanceEvidence(bytes) {
-      if (geometry.equals(bytes)) throw syntax;
+    parseAcceptanceEvidence(bytes, kind) {
+      if (kind === 'geometry' && geometry.equals(bytes)) throw syntax;
       return JSON.parse(bytes.toString('utf8'));
     },
     verifyAcceptance: () => {},
