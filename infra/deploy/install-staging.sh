@@ -7,7 +7,8 @@ set -euo pipefail
 }
 source_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 root=/opt/pero-cad-staging
-python3 "$source_dir/bootstrap-secrets.py" --staging
+node_runtime="$(bash "$source_dir/install-node-runtime.sh" "$root")"
+"$node_runtime" "$source_dir/bootstrap-secrets.mjs" --staging
 install -d -m 700 "$root/deploy"
 install -d -m 750 -o root -g 1000 "$root/verification"
 for file in watch.py staging_watch.py check-provider.mjs; do

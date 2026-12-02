@@ -4,10 +4,11 @@ set -euo pipefail
 source_dir="$(cd -- "$(dirname -- "$0")" && pwd)"
 root=/opt/pero-cad
 for file in web.env opencode.env db.env go.env acceptance.invite; do test -s "$root/secrets/$file"; done
-python3 "$source_dir/bootstrap-secrets.py"
+node_runtime="$(bash "$source_dir/install-node-runtime.sh" "$root")"
+"$node_runtime" "$source_dir/bootstrap-secrets.mjs"
 install -d -m 700 "$root/deploy" "$root/state" "$root/reports" "$root/migration-tools"
 install -d -m 750 -o root -g 1000 "$root/verification"
-for file in watch.py accept-release.sh check-provider.py check-provider.mjs verify-migrated-project.mjs authorize-original-retry.py; do
+for file in watch.py accept-release.sh check-provider.mjs verify-migrated-project.mjs authorize-original-retry.mjs; do
   install -m 700 "$source_dir/$file" "$root/deploy/$file"
 done
 for file in backup_web.py migration_schema.py migration_web.py; do
