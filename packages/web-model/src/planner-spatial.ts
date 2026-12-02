@@ -133,6 +133,41 @@ function spatialContext(room: PlannerRoom) {
 type SpatialContext = ReturnType<typeof spatialContext>;
 type Placed = { block: PlannerBlockInstance; box: Footprint };
 
+function fromCorners(box: PlannerBlockFootprint): Footprint {
+  const [a, b, , d] = box.corners;
+  const u = difference(b, a), v = difference(d, a);
+  const width = Math.hypot(...u), depth = Math.hypot(...v);
+  return { ...box, dimensions: [width, depth], axes: [[u[0] / width, u[1] / width], [v[0] / depth, v[1] / depth]] };
+}
+
+export function plannerVolumesOverlap(a: PlannerBlockFootprint, b: PlannerBlockFootprint) {
+  return footprintOverlap(fromCorners(a), fromCorners(b));
+}
+
+function crossesRoomBoundary(box: Footprint, context: SpatialContext) {
+  const boundary = context.boundary;
+  return boundary && (box.corners.some(point => !pointInRoom(point, boundary)) ||
+    context.walls.some(span => wallInterval(box, span, contact)));
+}
+
+function obstructsOpening(room: PlannerRoom, context: SpatialContext, box: Footprint) {
+  return room.openings.some(opening => {
+    if (!overlap([box.min[1], box.max[1]], [opening.bottomMm, sum(opening.bottomMm, opening.heightMm)])) return false;
+    const span = context.byId.get(opening.wall);
+    const inWall = span && wallInterval(box, span, 0);
+    return !!inWall && overlap(inWall, [opening.offsetMm, sum(opening.offsetMm, opening.widthMm)]);
+  });
+}
+
+export function plannerFloorSpatialError(room: PlannerRoom, volume: PlannerBlockFootprint) {
+  const context = spatialContext(room);
+  if (!context.boundary) return 'Для свободной расстановки замкните контур помещения.';
+  const box = fromCorners(volume);
+  if (box.min[1] < -contact || box.max[1] > room.heightMm + contact || crossesRoomBoundary(box, context))
+    return 'Объект выходит за внутренние границы помещения.';
+  if (obstructsOpening(room, context, box)) return 'Объект перекрывает проём в стене.';
+}
+
 function placement(room: PlannerRoom, context: SpatialContext, block: PlannerBlockInstance): Placed | string {
   const wall = context.byId.get(block.wall);
   if (!wall) return 'Выберите существующую стену для блока.';
@@ -142,18 +177,11 @@ function placement(room: PlannerRoom, context: SpatialContext, block: PlannerBlo
   const box = footprint(wall, block);
   if (sum(offsetMm, widthMm) > wall.lengthMm + contact || box.max[1] > room.heightMm + contact)
     return 'Блок выходит за внутренние границы помещения.';
-  if (context.boundary && (box.corners.some(point => !pointInRoom(point, context.boundary!)) ||
-      context.walls.some(span => wallInterval(box, span, contact)))) return 'Блок выходит за внутренние границы помещения.';
+  if (crossesRoomBoundary(box, context)) return 'Блок выходит за внутренние границы помещения.';
   if (!context.boundary && context.openWalls.some(({ wallId, polygon }) => wallId !== wall.id && openWallOverlap(box, polygon)))
     return 'Блок пересекает стену.';
 
-  for (const opening of room.openings) {
-    if (!overlap([box.min[1], box.max[1]], [opening.bottomMm, sum(opening.bottomMm, opening.heightMm)])) continue;
-    const span = context.byId.get(opening.wall);
-    const inWall = span && wallInterval(box, span, 0);
-    if (inWall && overlap(inWall, [opening.offsetMm, sum(opening.offsetMm, opening.widthMm)]))
-      return 'Блок перекрывает проём в стене.';
-  }
+  if (obstructsOpening(room, context, box)) return 'Блок перекрывает проём в стене.';
   return { block, box };
 }
 

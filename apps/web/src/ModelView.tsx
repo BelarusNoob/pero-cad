@@ -1,6 +1,7 @@
-import { Box, BrickWall, Check, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, TriangleAlert } from 'lucide-react';
+import { BookOpen, Box, BrickWall, Check, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, TriangleAlert } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { DecorPanel } from './DecorPanel';
+import { Dialog } from './Dialog';
 import { api } from './api';
 import { millimetres, count } from './format';
 import { bounds, displayRoomWalls, floorY, groupHierarchy, partGroup, sceneParts, views } from './geometry';
@@ -72,6 +73,7 @@ export default function ModelView({
   const [view, setView] = useState<View | undefined>(wallActive ? 'top' : 'iso');
   const [wallLengthInput, setWallLengthInput] = useState<string>();
   const [placementStatus, setPlacementStatus] = useState<PlacementStatus>();
+  const [creditsOpen, setCreditsOpen] = useState(false);
   const editingWallLength = wallLengthInput !== undefined;
   const draft = wallActive && view === 'top' ? wallEditor?.draft : undefined;
   const draftLength = draft && wallLengthMm(draft.start, draft.end);
@@ -171,6 +173,7 @@ export default function ModelView({
     ? !!reviewAppearance.onEdit && editableParts.has(menuPart.id)
     : allowLegacyMaterials);
   const mayEditBlock = menuPart && plannerPartSettings?.isEditable(menuPart);
+  const credits = scene?.groups?.filter(group => group.id.startsWith('room-context/catalog/') && group.properties?.catalogItemId) ?? [];
   const menuMechanism = menuPart ? mechanismByPart.get(menuPart.id) : undefined;
   const decorPart = decorTarget ? parts.find(item => item.id === decorTarget) : undefined;
   const material = scene?.materials.find(item => item.id === part?.materialId);
@@ -402,6 +405,8 @@ export default function ModelView({
           <button type="button" className="icon-button reset-view" title="Сбросить вид" aria-label="Сбросить вид" onClick={() => changeView('iso')}><RotateCcw size={15} /></button>
         </div>
         {parts.length > 0 && <div className="view-tools">
+          {credits.length > 0 && <button className="viewer-tool" type="button" aria-label="Модели и лицензии" title="Модели и лицензии"
+            onClick={() => setCreditsOpen(true)}><BookOpen size={16} aria-hidden="true" /></button>}
           {showOverallDimensions && !wallActive && !replaceRoom && <button type="button" className="viewer-tool" aria-pressed={dimensions} title="Размеры" onClick={() => setDimensions(visible => !visible)}><Ruler size={16} /><span>Размеры</span></button>}
           <button type="button" className="viewer-tool" aria-expanded={menu === 'groups'} aria-label="Группы деталей" title="Группы деталей" onClick={() => setMenu(menu === 'groups' ? undefined : 'groups')}><Layers3 size={16} /><ChevronDown className="layers-arrow" size={12} /></button>
         </div>}
@@ -432,6 +437,19 @@ export default function ModelView({
         onPlannerSettings={mayEditBlock ? () => { setMenu(undefined); setSelected(menuPart.id); plannerPartSettings?.onEdit(menuPart); } : undefined}
         onMaterial={mayEditMaterial ? () => editMaterial(menuPart) : undefined}
         onComment={reviewComment?.onCreate ? () => commentOnPart(menuPart) : undefined} />}
+      {creditsOpen && <Dialog title="Модели и лицензии" onClose={() => setCreditsOpen(false)}>
+        <div className="stack-form">
+          <ul className="catalog-credit-list">
+            {credits.map(group => <li key={group.id}>
+              <strong>{group.name}</strong>
+              <p>{group.properties?.author}</p>
+              {group.properties?.licenseUrl?.startsWith('https://') && <a href={group.properties.licenseUrl} target="_blank" rel="noreferrer">{group.properties.license}</a>}
+              {group.properties?.sourceUrl?.startsWith('https://') && <a href={group.properties.sourceUrl} target="_blank" rel="noreferrer">Исходная модель</a>}
+            </li>)}
+          </ul>
+          <p className="muted">Конвертация в GLB выполнена PERO.</p>
+        </div>
+      </Dialog>}
       {!reviewAppearance && decorPart && <DecorPanel part={decorPart} material={scene?.materials.find(item => item.id === decorPart.materialId)}
         pending={pending} targetDecor={pending.get(decorPart.id)}
         projectId={projectId} baseRevisionId={revision.id} onPick={item => pickDecor(decorPart.id, item)}

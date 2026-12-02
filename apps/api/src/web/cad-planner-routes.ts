@@ -11,6 +11,8 @@ import { plannerRoomSchema, type PlannerSnapshot } from '../../../../packages/we
 import type { CadPlannerStore, PlannerProjection } from './cad-planner-store.js';
 import { registerCadPlannerCatalog } from './cad-planner-catalog.js';
 import { registerCadPlannerAssistant } from './cad-planner-assistant.js';
+import { registerInteriorCatalog } from './cad-interior-catalog.js';
+import { attachPlannerInterior, parsePlannerInterior, withoutPlannerCatalogPreview, withoutReplacedOpenings } from './cad-planner-interior.js';
 import { WebError, type Scene, type WebRuntime } from './types.js';
 import { disposition, id, requestKey, stringValue } from './web-input.js';
 
@@ -18,9 +20,9 @@ const path = '/cad/planner/projects';
 const plannerBodyLimit = 192 * 1024;
 const maxColdExports = 2;
 
-function preparePlannerRevision(
-  name: string, value: unknown, selected: unknown, base?: PlannerSnapshot, archived?: PlannerProjection,
-): PlannerProjection {
+async function preparePlannerRevision(
+  name: string, value: unknown, selected: unknown, catalog: unknown, base?: PlannerSnapshot, archived?: PlannerProjection,
+): Promise<PlannerProjection> {
   const parsed = plannerRoomSchema.safeParse(value);
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
@@ -37,16 +39,19 @@ function preparePlannerRevision(
   const snapshot: PlannerSnapshot = { schemaVersion: 1, room: parsed.data };
   if (blocks.data.length || base?.blocks !== undefined) snapshot.blocks = blocks.data;
   try {
-    const baseScene = buildPlannerScene(name, snapshot);
+    const catalogItems = await parsePlannerInterior(catalog, base);
+    if (catalogItems !== undefined) snapshot.catalogItems = catalogItems;
+    const baseScene = withoutReplacedOpenings(buildPlannerScene(name, snapshot), snapshot);
     if (base?.appearance) snapshot.appearance = [];
     if (archived?.snapshot.appearance?.length) {
       const { scene, appearance, glb } = reapplyArchivedPlannerAppearance(
         baseScene, archived.scene, archived.snapshot.appearance, archivedPreviewTextures(archived.glb),
       );
-      return { snapshot: { ...snapshot, appearance }, scene, glb };
+      return await attachPlannerInterior({ snapshot: { ...snapshot, appearance }, scene, glb });
     }
-    return { snapshot, scene: baseScene, glb: makeGlb(baseScene) };
+    return await attachPlannerInterior({ snapshot, scene: baseScene, glb: makeGlb(baseScene) });
   } catch (failure) {
+    if (failure instanceof WebError) throw failure;
     throw new WebError(422, failure instanceof Error ? failure.message : 'Проверьте размещение мебели.');
   }
 }
@@ -60,14 +65,16 @@ export function registerCadPlannerRoutes(
 ) {
   const exportFlights = new Map<string, Promise<Buffer>>();
   registerCadPlannerCatalog(app, requireOwner);
+  registerInteriorCatalog(app, requireOwner);
   registerCadPlannerAssistant(app, path, store, requireOwner, callPlannerModel);
   app.get(path, async request => ({ projects: await store.list(await requireOwner(request)) }));
 
-  app.post<{ Body: { name?: unknown; room?: unknown; blocks?: unknown } }>(path, { bodyLimit: plannerBodyLimit }, async (request, reply) => {
+  app.post<{ Body: { name?: unknown; room?: unknown; blocks?: unknown; catalogItems?: unknown } }>(path, { bodyLimit: plannerBodyLimit }, async (request, reply) => {
     const owner = await requireOwner(request);
     const name = stringValue(request.body?.name, 'название проекта', 160);
     const key = requestKey(request);
-    const project = await store.create(owner, { name, ...preparePlannerRevision(name, request.body?.room, request.body?.blocks), requestKey: key });
+    const projection = await preparePlannerRevision(name, request.body?.room, request.body?.blocks, request.body?.catalogItems);
+    const project = await store.create(owner, { name, ...projection, requestKey: key });
     return reply.code(201).send({ project });
   });
 
@@ -81,11 +88,13 @@ export function registerCadPlannerRoutes(
       const projectId = id(request.params.projectId, 'Проект не найден.');
       const baseRevisionId = id(stringValue(request.body?.baseRevisionId, 'базовую редакцию', 36), 'Редакция не найдена.');
       const changes = ownerAppearanceChanges(request.body?.changes);
-      const project = await store.setOwnerAppearance(owner, projectId, baseRevisionId, requestKey(request), changes, (base, edits) => {
+      const project = await store.setOwnerAppearance(owner, projectId, baseRevisionId, requestKey(request), changes, async (base, edits) => {
         try {
           const textures = archivedPreviewTextures(base.glb);
           if (!textures) throw new Error('В редакции нет сохранённой 3D-модели.');
-          return createPlannerOwnerAppearanceRevision(base.snapshot, base.scene, edits, textures);
+          return await attachPlannerInterior(createPlannerOwnerAppearanceRevision(
+            base.snapshot, withoutPlannerCatalogPreview(base.scene), edits, textures,
+          ));
         } catch (failure) {
           throw new WebError(422, failure instanceof Error ? failure.message : 'Не удалось сохранить выбранный декор.');
         }
@@ -94,7 +103,7 @@ export function registerCadPlannerRoutes(
     },
   );
 
-  app.post<{ Params: { projectId: string }; Body: { baseRevisionId?: unknown; room?: unknown; blocks?: unknown } }>(
+  app.post<{ Params: { projectId: string }; Body: { baseRevisionId?: unknown; room?: unknown; blocks?: unknown; catalogItems?: unknown } }>(
     path + '/:projectId/revisions', { bodyLimit: plannerBodyLimit }, async (request, reply) => {
       const owner = await requireOwner(request);
       const projectId = id(request.params.projectId, 'Проект не найден.');
@@ -105,7 +114,7 @@ export function registerCadPlannerRoutes(
       const archived = base.appearance?.length ? await store.revisionProjection(owner, projectId, baseRevisionId) : undefined;
       const selected = request.body?.blocks === undefined ? base.blocks : request.body.blocks;
       const project = await store.revise(owner, projectId, {
-        baseRevisionId, ...preparePlannerRevision(current.name, request.body?.room, selected, base, archived),
+        baseRevisionId, ...await preparePlannerRevision(current.name, request.body?.room, selected, request.body?.catalogItems, base, archived),
         requestKey: key,
       });
       return reply.code(201).send({ project });
@@ -145,9 +154,11 @@ export function registerCadPlannerRoutes(
       }
       const project = await store.applyReviewAppearance(owner, projectId, {
         baseRevisionId, reviewId, appearanceVersion, requestKey: requestKey(request),
-      }, (base, choices) => {
+      }, async (base, choices) => {
         try {
-          return createPlannerAppearanceRevision(base.snapshot, base.scene, choices, archivedPreviewTextures(base.glb));
+          return await attachPlannerInterior(createPlannerAppearanceRevision(
+            base.snapshot, withoutPlannerCatalogPreview(base.scene), choices, archivedPreviewTextures(base.glb),
+          ));
         } catch (failure) {
           throw new WebError(422, failure instanceof Error ? failure.message : 'Не удалось применить декоры обзора.');
         }

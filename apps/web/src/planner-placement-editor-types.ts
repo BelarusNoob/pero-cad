@@ -1,9 +1,10 @@
 import type { WallPoint } from './planner-wall-editor-types';
+import type { PlannerInteriorAnchor } from '../../../packages/web-model/src/interior-catalog-types';
 
 export const plannerCatalogDragType = 'application/x-pero-planner-catalog';
 
 export interface PlacementTarget {
-  kind: 'block' | 'door' | 'window' | 'catalog';
+  kind: 'block' | 'door' | 'window' | 'interior' | 'catalog';
   id: string;
   anchor?: WallPoint;
 }
@@ -17,6 +18,7 @@ export interface PlacementHint {
   reason?: string;
   wallId?: string;
   offsetMm?: number;
+  interiorAnchor?: PlannerInteriorAnchor;
 }
 
 export interface PlacementEditor {

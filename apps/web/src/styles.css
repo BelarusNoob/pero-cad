@@ -669,6 +669,9 @@ svg { flex-shrink: 0; }
 .planner-opening-palette { inset: 45px auto auto 11px; display: flex; align-items: center; gap: 7px; padding: 7px; }
 .planner-floating [draggable='true'] { cursor: grab; }
 .planner-floating [draggable='true']:active { cursor: grabbing; }
+.catalog-credit-list { display: grid; gap: 12px; list-style: none; padding: 0; }
+.catalog-credit-list li { display: grid; gap: 4px; }
+.catalog-credit-list a { justify-self: start; }
 .planner-catalog { display: grid; grid-template-columns: minmax(190px, 250px) minmax(0, 1fr); gap: 12px; }
 .planner-catalog-library { background: var(--sidebar); border: 1px solid var(--line); border-radius: 9px; padding: 8px; max-height: 67dvh; }
 .planner-catalog-library section + section { margin-top: 9px; }

@@ -2,6 +2,7 @@ import { z } from 'zod';
 import { id, scalar } from './geometry-schema.js';
 import { kitchenSectionId } from './kitchen-layout.js';
 import { buildPlannerBlockSpec, plannerTemplates } from './planner-catalog.js';
+import { plannerInteriorError } from './planner-interior.js';
 import type { PlannerTemplateId } from './planner-catalog-types.js';
 import { plannerBlockPlacement } from './planner-layout-types.js';
 import type { PlannerBlockInstance } from './planner-layout-types.js';
@@ -235,6 +236,11 @@ export function buildPlannerScene(name: string, snapshot: PlannerSnapshot): Scen
   const blocks = plannerBlocksSchema.safeParse(snapshot.blocks === undefined ? [] : snapshot.blocks);
   if (!blocks.success)
     throw modelError('MODEL_INVALID', blocks.error.issues[0]?.message ?? 'Проверьте параметры размещённых блоков.');
+  const interiors = snapshot.catalogItems ?? [];
+  for (const item of interiors) {
+    const error = plannerInteriorError(room, blocks.data, item, interiors);
+    if (error) throw modelError('MODEL_INVALID', error);
+  }
   if (!blocks.data.length) return context;
   const canonical = plannerWallGraphMatchesRectangle(room);
   const order = new Map((canonical ? walls : room.wallGraph!.walls.map(wall => wall.id)).map((wall, index) => [wall, index]));

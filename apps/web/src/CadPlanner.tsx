@@ -1,7 +1,7 @@
 import { ArrowLeft, Box, BrickWall, DoorClosed, FolderOpen, History, Layers3, LoaderCircle, Save, Sparkles, SquareDashed, Trash2, Undo2, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { ApiError, errorText } from './api';
+import { actionKey, ApiError, errorText } from './api';
 import { dateLabel, millimetres, revisionNumber } from './format';
 import { plannerApi } from './planner-api';
 import { listPlannerTemplates, PlannerCatalog } from './PlannerCatalog';
@@ -21,6 +21,8 @@ import { OwnerReviewComments } from './ReviewComments';
 import { blockFitsRoom, blockTemplate, maxPlannerBlocks, newBlock, readBlockDraft, toBlockDraft } from './planner-blocks';
 import type { BlockDraft } from './planner-blocks';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
+import type { InteriorCatalogEntry, PlannerInteriorItem } from '../../../packages/web-model/src/interior-catalog-types';
+import { plannerInteriorError } from '../../../packages/web-model/src/planner-interior';
 import { plannerPlacementWalls } from '../../../packages/web-model/src/planner-spatial';
 import { plannerWallGraphFromRectangle, plannerWallGraphMatchesRectangle } from '../../../packages/web-model/src/planner-wall-graph';
 import type { PlannerWallSpan } from '../../../packages/web-model/src/planner-wall-graph';
@@ -29,7 +31,7 @@ import type { PlannerKitchenCandidate, PlannerProject, PlannerResizeCandidate, P
 import { defaultRoom, dimensionFields, newOpening, offsetOrigin, openingFields, openingLabels,
   readRoom, toOpeningDraft, toRoomDraft, wallOptions } from './planner-room-form';
 import type { OpeningDraft, OpeningKind, RoomDraft, WallOption } from './planner-room-form';
-import { movePlannerObject, placeableKey, placementAt, placementHint, placementTarget, placementTargetKey,
+import { attachedPlaceableWall, movePlannerObject, placeableKey, placementAt, placementHint, placementTarget, placementTargetKey,
   plannerObjects, plannerPartPlacementTargets, resolvePlannerPlacement } from './planner-placement';
 import type { Placeable } from './planner-placement';
 import type { PlacementEditor, PlacementHint, PlacementTarget } from './planner-placement-editor-types';
@@ -255,6 +257,8 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const [project, setProject] = useState(initial);
   const [draft, setDraft] = useState(() => toRoomDraft(initial.revision.snapshot.room));
   const [blockDrafts, setBlockDrafts] = useState(() => (initial.revision.snapshot.blocks ?? []).map(toBlockDraft));
+  const [interiors, setInteriors] = useState(() => initial.revision.snapshot.catalogItems ?? []);
+  const [selectedInterior, setSelectedInterior] = useState<string>();
   const [selectedBlock, setSelectedBlock] = useState<string>();
   const [assistantTarget, setAssistantTarget] = useState<AssistantTarget>();
   const [context, setContext] = useState<ContextPanel>();
@@ -278,19 +282,22 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const validBlocks = useMemo(() => blocks.filter((block): block is PlannerBlockInstance => !!block), [blocks]);
   const originalBlocks = useMemo(() => (project.revision.snapshot.blocks ?? []).map(block => readBlockDraft(toBlockDraft(block)))
     .filter((block): block is PlannerBlockInstance => !!block), [project.revision]);
+  const originalInteriors = useMemo(() => project.revision.snapshot.catalogItems ?? [], [project.revision]);
   const blockErrors = useMemo(() => blocks.map(block => blockFitsRoom(parsed.success ? parsed.data : undefined,
     block, catalogue.data, validBlocks)), [parsed, blocks, catalogue.data, validBlocks]);
   const blocksValid = !blockErrors.some(Boolean);
   const parsedCurrent = useMemo(() => readRoom(toRoomDraft(project.revision.snapshot.room)), [project.revision]);
   const changed = !parsed.success || !parsedCurrent.success || JSON.stringify(parsed.data) !== JSON.stringify(parsedCurrent.data) ||
-    JSON.stringify(blocks) !== JSON.stringify(originalBlocks);
+    JSON.stringify(blocks) !== JSON.stringify(originalBlocks) || JSON.stringify(interiors) !== JSON.stringify(originalInteriors);
   const room = parsed.success ? parsed.data : project.revision.snapshot.room;
+  const interiorError = useMemo(() => parsed.success ? interiors.map(item => plannerInteriorError(room, validBlocks, item, interiors)).find(Boolean) :
+    undefined, [parsed, room, validBlocks, interiors]);
   const spans = useMemo(() => plannerPlacementWalls(room), [room]);
   const wallChoices = useMemo(() => wallOptions(spans), [spans]);
   const savedRoom = parsedCurrent.success ? parsedCurrent.data : project.revision.snapshot.room;
-  const savedObjects = useMemo(() => plannerObjects(savedRoom, originalBlocks), [savedRoom, originalBlocks]);
+  const savedObjects = useMemo(() => plannerObjects(savedRoom, originalBlocks, originalInteriors), [savedRoom, originalBlocks, originalInteriors]);
   const savedSpans = useMemo(() => plannerPlacementWalls(savedRoom), [savedRoom]);
-  const objects = useMemo(() => plannerObjects(room, validBlocks), [room, validBlocks]);
+  const objects = useMemo(() => plannerObjects(room, validBlocks, interiors), [room, validBlocks, interiors]);
   const rectangular = useMemo(() => parsed.success && plannerWallGraphMatchesRectangle(parsed.data), [parsed]);
   const canEditRectangle = useMemo(() => {
     const graph = draft.wallGraph;
@@ -299,6 +306,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
       depthMm: Math.max(0, ...graph.vertices.map(vertex => vertex.zMm)) });
   }, [draft.wallGraph]);
   const attachedWallIds = new Set([...draft.openings, ...blockDrafts].map(item => item.wall));
+  for (const item of interiors) if (item.anchor.kind === 'wall') attachedWallIds.add(item.anchor.wallId);
   const walls = usePlannerWalls({ value: draft.wallGraph, saved: project.revision.snapshot.room.wallGraph, room,
     blocked: mutation.busy || conflict, attachedWallIds, onChange: wallGraph => change({ ...draft, wallGraph }) });
   const savedChoice = project.revision.snapshot.blocks?.find(block => block.id === selectedBlock);
@@ -350,22 +358,32 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   function changeOpening(id: string, next?: OpeningDraft) {
     change({ ...draft, openings: draft.openings.flatMap(opening => opening.id === id ? next ? [next] : [] : [opening]) });
     if (!next && selected === id) setSelected(undefined);
+    if (!next) setInteriors(previous => previous.filter(item => item.anchor.kind !== 'opening' || item.anchor.openingId !== id));
   }
 
   function chooseOpening(id: string) {
     setSelectedBlock(undefined);
+    setSelectedInterior(undefined);
     setSelected(id);
     setContext('objects');
   }
 
   function markBlock(id: string) {
     setSelected(undefined);
+    setSelectedInterior(undefined);
     setSelectedBlock(id);
   }
 
   function chooseBlock(id: string) {
     markBlock(id);
     setContext('objects');
+  }
+
+  function chooseInterior(id: string, showFields = true) {
+    setSelected(undefined);
+    setSelectedBlock(undefined);
+    setSelectedInterior(id);
+    if (showFields) setContext('objects');
   }
 
   function appendBlock(choice: PlannerCatalogChoice) {
@@ -402,6 +420,19 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     return armPlacement({ kind: 'opening', value }, dragging);
   }
 
+  function placeInterior(asset: InteriorCatalogEntry, dragging: boolean) {
+    if (interiors.length >= 24) return;
+    const id = 'i-' + actionKey().slice(0, 20);
+    if (asset.kind === 'object') return armPlacement({ kind: 'interior', value: { id, asset,
+      anchor: { kind: 'floor', xMm: 0, zMm: 0, yawDegrees: 0, elevationMm: asset.defaultElevationMm ?? 0 } } }, dragging);
+    if (draft.openings.length >= 64) return;
+    const openingId = 'opening-' + id;
+    const value = { id: openingId, kind: asset.kind, wall: spans[0]?.id ?? '', offsetMm: 0,
+      widthMm: asset.dimensions.widthMm, heightMm: asset.dimensions.heightMm,
+      bottomMm: asset.kind === 'door' ? 0 : Math.max(1, asset.defaultElevationMm ?? 900) };
+    return armPlacement({ kind: 'opening', value, interior: { id, asset, anchor: { kind: 'opening', openingId } } }, dragging);
+  }
+
   function cancelSourcePlacement(id: string) {
     setArmedObject(previous => previous?.value.id === id ? undefined : previous);
   }
@@ -418,17 +449,19 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     setAppearanceRevision(undefined);
     setDraft(toRoomDraft(result.revision.snapshot.room));
     setBlockDrafts((result.revision.snapshot.blocks ?? []).map(toBlockDraft));
+    setInteriors(result.revision.snapshot.catalogItems ?? []);
     walls.reset();
     setArmedObject(undefined);
     setSaved(true);
   }
 
   async function save() {
-    if (mutation.busy || conflict || !changed || !parsed.success || !blocksValid) return;
+    if (mutation.busy || conflict || !changed || !parsed.success || !blocksValid || interiorError) return;
     setError('');
     setSaved(false);
     try {
-      const payload = { baseRevisionId: project.revision.id, room: parsed.data, blocks: validBlocks };
+      const payload = { baseRevisionId: project.revision.id, room: parsed.data, blocks: validBlocks,
+        catalogItems: interiors.length || project.revision.snapshot.catalogItems !== undefined ? interiors : undefined };
       const result = await mutation.save(payload, (key, signal) => plannerApi.save(project.id, payload, key, signal));
       if (!result) return;
       acceptPlan(result);
@@ -492,8 +525,10 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     if (!keepDraft) {
       setDraft(toRoomDraft(latest.revision.snapshot.room));
       setBlockDrafts((latest.revision.snapshot.blocks ?? []).map(toBlockDraft));
+      setInteriors(latest.revision.snapshot.catalogItems ?? []);
       setSelected(undefined);
       setSelectedBlock(undefined);
+      setSelectedInterior(undefined);
       setArmedObject(undefined);
       walls.reset();
     }
@@ -503,10 +538,13 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
 
   const names = openingLabels(draft.openings);
   const opening = draft.openings.find(item => item.id === selected);
+  const furnitureInteriors = interiors.filter(item => item.anchor.kind !== 'opening');
+  const interior = furnitureInteriors.find(item => item.id === selectedInterior);
   const blockIndex = blockDrafts.findIndex(item => item.id === selectedBlock);
   const selectedDraft = blockDrafts[blockIndex];
-  const invalid = !parsed.success ? fieldsError(parsed) : blockErrors.find(Boolean);
+  const invalid = !parsed.success ? fieldsError(parsed) : blockErrors.find(Boolean) ?? interiorError;
   const canPlace = parsed.success && spans.length > 0 && !mutation.busy && !conflict;
+  const canPublish = originalBlocks.length > 0 || originalInteriors.length > 0;
   const objectsById = new Map(objects.map(item => [placeableKey(item), item]));
   const savedById = new Map(savedObjects.map(item => [placeableKey(item), item]));
   const previousWalls = new Map(savedSpans.map(span => [span.id, span]));
@@ -518,7 +556,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const pending: PlacementHint[] = parsed.success ? [
     ...savedObjects.filter(item => !objectsById.has(placeableKey(item)))
       .map(item => ({ target: placementTarget(item, savedSpans), valid: true })),
-    ...objects.filter(item => changedWalls.has(item.value.wall) ||
+    ...objects.filter(item => changedWalls.has(attachedPlaceableWall(item) ?? '') ||
       item.kind === 'opening' && room.wallThicknessMm !== savedRoom.wallThicknessMm ||
       JSON.stringify(savedById.get(placeableKey(item))) !== JSON.stringify(item))
       .map(item => placementHint(room, spans, item, placementTarget(item, spans))),
@@ -533,24 +571,38 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
 
   function commitPlacement(hint: PlacementHint) {
     const item = findTarget(hint.target);
-    if (!canPlace || !item || !hint.valid || !hint.wallId || hint.offsetMm === undefined) return;
-    const next = movePlannerObject(item, hint.wallId, hint.offsetMm);
-    if (next.kind === 'block') {
-      const block = toBlockDraft(next.value);
-      if (hint.target.kind === 'catalog') setBlockDrafts(previous => [...previous, block]);
-      else changeBlock(block.id, block);
-      markBlock(block.id);
+    if (!canPlace || !item || !hint.valid) return;
+    const newItem = hint.target.kind === 'catalog';
+    if (item.kind === 'interior') {
+      if (!hint.interiorAnchor) return;
+      const next = { ...item.value, anchor: hint.interiorAnchor };
+      setInteriors(previous => newItem ? [...previous, next] : previous.map(other => other.id === next.id ? next : other));
+      chooseInterior(next.id, false);
     } else {
-      const openingDraft = toOpeningDraft(next.value);
-      if (hint.target.kind === 'catalog') change({ ...draft, openings: [...draft.openings, openingDraft] });
-      else changeOpening(openingDraft.id, openingDraft);
-      setSelectedBlock(undefined);
-      setSelected(openingDraft.id);
+      if (!hint.wallId || hint.offsetMm === undefined) return;
+      const next = movePlannerObject(item, hint.wallId, hint.offsetMm);
+      if (next.kind === 'block') {
+        const block = toBlockDraft(next.value);
+        if (newItem) setBlockDrafts(previous => [...previous, block]);
+        else changeBlock(block.id, block);
+        markBlock(block.id);
+      } else {
+        const openingDraft = toOpeningDraft(next.value);
+        if (newItem) {
+          change({ ...draft, openings: [...draft.openings, openingDraft] });
+          const asset = next.interior;
+          if (asset) setInteriors(previous => [...previous, asset]);
+        } else changeOpening(openingDraft.id, openingDraft);
+        setSelectedBlock(undefined);
+        setSelectedInterior(undefined);
+        setSelected(openingDraft.id);
+      }
     }
     setArmedObject(undefined);
     setCatalogOpen(false);
     setOpeningsOpen(false);
     setSaved(false);
+    setError('');
   }
 
   const placement: PlacementState = {
@@ -562,13 +614,17 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
         placementAt(savedBlockHints, point, tolerance) : undefined,
       resolve: (target, point, tolerance) => {
         const item = findTarget(target);
-        return canPlace && item ? resolvePlannerPlacement(room, spans, validBlocks, item, target, point, tolerance) :
+        return canPlace && item ? resolvePlannerPlacement(room, spans, validBlocks, item, target, point, tolerance, interiors) :
           { target, valid: false, reason: 'Объект недоступен для перемещения.' };
       },
       commit: commitPlacement,
       cancel: () => setArmedObject(undefined),
     },
-    onSelect: target => target.kind === 'block' ? chooseBlock(target.id) : chooseOpening(target.id),
+    onSelect: target => {
+      if (target.kind === 'block') chooseBlock(target.id);
+      else if (target.kind === 'interior') chooseInterior(target.id);
+      else chooseOpening(target.id);
+    },
   };
   const closeContext = () => setContext(undefined);
   return <main className="cad-workspace workspace planner-workspace">
@@ -582,7 +638,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
       <button className="button secondary" type="button" aria-pressed={catalogOpen}
         onClick={() => { setOpeningsOpen(false); setCatalogOpen(!catalogOpen); }}><Layers3 size={16} />Каталог</button>
       <button className="button secondary" type="button" onClick={() => setContext('assistant')}><Sparkles size={16} />ИИ</button>
-      <button className="button primary" type="button" disabled={!changed || !parsed.success || !blocksValid || mutation.busy || conflict}
+      <button className="button primary" type="button" disabled={!changed || !parsed.success || !blocksValid || !!interiorError || mutation.busy || conflict}
         onClick={() => void save()}>{mutation.busy ? <LoaderCircle size={16} className="spin" /> : <Save size={16} />}Сохранить</button>
     </div>
     <div className="planner-project-strip">
@@ -614,7 +670,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
       </div>}
       {walls.error && <p className="planner-wall-error form-error" role="alert">{walls.error}</p>}
       <PlannerRevisionModel key={project.revision.id} projectId={project.id} revision={project.revision}
-        dark={dark} showComments={!!project.revision.snapshot.blocks?.length} onExpired={onExpired} wallEditor={walls.editor} placement={placement}
+        dark={dark} showComments={canPublish} onExpired={onExpired} wallEditor={walls.editor} placement={placement}
         partSettings={{ isEditable: part => blockDrafts.some(block => block.id === part.moduleId),
           onEdit: part => chooseBlock(part.moduleId) }}
         appearance={{ editable: !changed && !conflict && !walls.active, busy: mutation.busy, mode: 'planner',
@@ -637,6 +693,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
       </aside>}
       {catalogOpen && <PlannerCatalog templates={catalogue.data} error={catalogue.error} initial={catalogChoice} dark={dark}
         canAdd={canPlace && blockDrafts.length < maxPlannerBlocks} onChoice={setCatalogChoice} onAdd={appendBlock} onPlace={placeBlock}
+        canAddInterior={canPlace && interiors.length < 24} onPlaceInterior={placeInterior}
         onCancelPlacement={cancelSourcePlacement}
         onClose={() => setCatalogOpen(false)} onRetry={() => catalogue.refresh()} onExpired={onExpired} />}
     </section>
@@ -667,11 +724,13 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
             <SquareDashed size={15} />Добавить окно
           </button>
         </div>
-        {!!(draft.openings.length + blockDrafts.length) && <div className="planner-object-list scrollable" aria-label="Выбрать объект">
+        {!!(draft.openings.length + blockDrafts.length + furnitureInteriors.length) && <div className="planner-object-list scrollable" aria-label="Выбрать объект">
           {draft.openings.map(item => <button className="button small secondary" type="button" key={item.id}
             aria-pressed={selected === item.id} onClick={() => chooseOpening(item.id)}>{names.get(item.id)}</button>)}
           {blockDrafts.map((block, index) => <button className="button small secondary" type="button" key={block.id}
             aria-pressed={selectedBlock === block.id} onClick={() => chooseBlock(block.id)}>Блок {index + 1}</button>)}
+          {furnitureInteriors.map(item => <button className="button small secondary" type="button" key={item.id}
+            aria-pressed={selectedInterior === item.id} onClick={() => chooseInterior(item.id)}>{item.asset.name}</button>)}
         </div>}
         {opening && <OpeningFields opening={opening} name={names.get(opening.id) ?? ''} walls={wallChoices} selected disabled={mutation.busy}
           onChange={next => changeOpening(opening.id, next)} onRemove={() => changeOpening(opening.id)} />}
@@ -680,6 +739,27 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
           selected onSelect={() => markBlock(selectedDraft.id)}
           onChange={next => changeBlock(selectedDraft.id, next)} onRemove={() => changeBlock(selectedDraft.id)}
           onResize={savedChoice?.id === selectedDraft.id ? openResize : undefined} canResize={canAsk} needsSave={changed} />}
+        {interior && <fieldset className="planner-opening-fields" disabled={mutation.busy}>
+          <legend>{interior.asset.name}</legend>
+          <p>Для интерьера · {interior.asset.credit.author}</p>
+          {interior.anchor.kind === 'floor' && <button className="button small secondary" type="button" onClick={() => {
+            const anchor = interior.anchor;
+            if (anchor.kind !== 'floor') return;
+            const yawDegrees = (anchor.yawDegrees + 195) % 360 - 180;
+            const next: PlannerInteriorItem = { ...interior, anchor: { ...anchor, yawDegrees } };
+            const reason = plannerInteriorError(room, validBlocks, next, interiors);
+            if (reason) { setError(reason); return; }
+            setInteriors(previous => previous.map(item => item.id === interior.id ? next : item));
+            setSaved(false);
+            setError('');
+          }}>Повернуть на 15°</button>}
+          <button className="button small secondary" type="button" onClick={() => {
+            setInteriors(previous => previous.filter(item => item.id !== interior.id));
+            setSelectedInterior(undefined);
+            setSaved(false);
+            setError('');
+          }}><Trash2 size={15} />Удалить модель</button>
+        </fieldset>}
       </div>
     </Dialog>}
     {context === 'assistant' && <Dialog title="ИИ" onClose={closeContext}>
@@ -696,8 +776,8 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
       <div className="planner-context-panel">
         <div className="planner-sharing">
           <CadShare projectId={project.id} revisionId={project.revision.id} onPublished={() => reviewed.refresh()}
-            canPublish={!!project.revision.snapshot.blocks?.length} onExpired={onExpired} />
-          {(!!project.revision.snapshot.blocks?.length || !!reviewed.data?.length || !!reviewed.error) &&
+            canPublish={canPublish} onExpired={onExpired} />
+          {(canPublish || !!reviewed.data?.length || !!reviewed.error) &&
             <button className="button small secondary planner-history-button" type="button" onClick={() => {
               reviewed.refresh();
               setHistoryOpen(true);

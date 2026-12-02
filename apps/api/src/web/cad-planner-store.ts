@@ -188,13 +188,13 @@ export class CadPlannerStore {
 
   async setOwnerAppearance(owner: string, projectId: string, baseRevisionId: string, requestKey: string,
     changes: readonly PlannerOwnerAppearanceChange[],
-    prepare: (base: PlannerProjection, changes: readonly PlannerOwnerAppearanceChange[]) => PlannerProjection): Promise<PlannerProject> {
+    prepare: (base: PlannerProjection, changes: readonly PlannerOwnerAppearanceChange[]) => PlannerProjection | Promise<PlannerProjection>): Promise<PlannerProject> {
     const ordered = changes.map(change => ({ ...change })).sort((a, b) => a.partId < b.partId ? -1 : a.partId > b.partId ? 1 : 0);
     const identity = { operation: 'setOwnerAppearance', projectId, baseRevisionId, changes: ordered };
     return this.write(owner, requestKey, identity, async client => {
       const revision = await this.lockHead(client, owner, projectId, baseRevisionId);
       const base = await this.loadProjection(client, projectId, revision);
-      const next = prepare(base, ordered);
+      const next = await prepare(base, ordered);
       await this.appendRevision(client, projectId, revision.number + 1, next);
       return projectId;
     });
@@ -230,7 +230,7 @@ export class CadPlannerStore {
   }
 
   async applyReviewAppearance(owner: string, projectId: string, input: PlannerReviewAppearanceRequest,
-    projectEdit: (base: PlannerProjection, changes: readonly CadAppearanceOverride[]) => PlannerProjection): Promise<PlannerProject> {
+    projectEdit: (base: PlannerProjection, changes: readonly CadAppearanceOverride[]) => PlannerProjection | Promise<PlannerProjection>): Promise<PlannerProject> {
     const { baseRevisionId, reviewId, appearanceVersion } = input;
     const identity = { operation: 'applyReviewAppearance', projectId, baseRevisionId, reviewId, appearanceVersion };
     return this.write(owner, input.requestKey, identity, async client => {
@@ -254,7 +254,7 @@ export class CadPlannerStore {
       `, [reviewId]);
       if (!changes.length) throw new WebError(422, 'В обзоре пока нет замен декора.');
       const base = await this.loadProjection(client, projectId, revision);
-      const next = projectEdit(base, changes);
+      const next = await projectEdit(base, changes);
       await this.appendRevision(client, projectId, revision.number + 1, next);
       return projectId;
     });

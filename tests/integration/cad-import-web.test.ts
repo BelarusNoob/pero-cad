@@ -719,6 +719,69 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect(result.json().project.revision.snapshot.room.wallGraph.walls).toHaveLength(127);
   });
 
+  it('публикует лицензированный каталог и сохраняет модель интерьера в неизменяемом обзоре', async () => {
+    const catalogue = `${prefix}/planner/interior-catalog`;
+    const headers = { cookie: alice };
+    expect((await app.inject({ url: catalogue })).statusCode).toBe(401);
+    const listing = await app.inject({ url: catalogue, headers });
+    expect(listing.statusCode, listing.body).toBe(200);
+    const items = listing.json().items as {
+      id: string; version: string; name: string; category: string; kind: string; sha256: string;
+      dimensions: { widthMm: number; heightMm: number; depthMm: number };
+      credit: { author: string; sourceUrl: string; license: string };
+    }[];
+    expect(items.length).toBeGreaterThan(500);
+    expect(new Set(items.map(item => item.id)).size).toBe(items.length);
+    expect(new Set(items.map(item => item.category)).size).toBeGreaterThanOrEqual(7);
+    const model = items.find(item => item.kind === 'object' && item.dimensions.widthMm <= 1000 &&
+      item.dimensions.depthMm <= 700 && item.dimensions.heightMm <= 1100)!;
+    expect(model.credit.author).toBeTruthy();
+    expect(model.credit.sourceUrl).toMatch(/^https:\/\//u);
+    expect(model.sha256).toMatch(/^[a-f0-9]{64}$/u);
+    const preview = await app.inject({ url: `${catalogue}/${model.version}/${model.id}/glb`, headers });
+    expect(preview.statusCode).toBe(200);
+    expect(preview.rawPayload.subarray(0, 4).toString()).toBe('glTF');
+    const thumbnail = await app.inject({ url: `${catalogue}/${model.version}/${model.id}/thumb`, headers });
+    expect(thumbnail.headers['content-type']).toBe('image/webp');
+    expect(thumbnail.rawPayload.subarray(8, 12).toString()).toBe('WEBP');
+
+    const route = `${prefix}/planner/projects`;
+    const room = { widthMm: 4000, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100, openings: [] };
+    const asset = { ...model, dimensions: { ...model.dimensions, widthMm: 1 } };
+    const item = { id: 'catalogue-chair', asset, anchor: { kind: 'floor', xMm: 1800, zMm: 1200, elevationMm: 0, yawDegrees: 30 } };
+    const created = await app.inject({ method: 'POST', url: route, headers: { ...headers, 'idempotency-key': 'planner-catalogue-floor' },
+      payload: { name: 'Интерьер с открытой моделью', room, catalogItems: [item] } });
+    expect(created.statusCode, created.body).toBe(201);
+    const { project } = created.json();
+    const revision = project.revision;
+    expect(revision.snapshot.catalogItems[0].asset.dimensions).toEqual(model.dimensions);
+    const ownerScene = await app.inject({ url: `${route}/${project.id}/revisions/${revision.id}/scene`, headers });
+    expect(ownerScene.json().previewParts[0]).toMatchObject({ name: model.name, id: 'room-context/catalog/catalogue-chair/part',
+      appearanceEditable: false });
+    const ownerModel = await app.inject({ url: `${route}/${project.id}/revisions/${revision.id}/glb`, headers });
+    expect(ownerModel.rawPayload.subarray(0, 4).toString()).toBe('glTF');
+    expect(ownerModel.rawPayload.includes(Buffer.from(model.credit.sourceUrl))).toBe(true);
+    expect((await app.inject({ url: `${route}/${project.id}/revisions/${revision.id}/b3d`, headers })).statusCode).toBe(409);
+    const ownerReview = `${prefix}/projects/${project.id}/review`;
+    const published = await app.inject({ method: 'POST', url: ownerReview, headers, payload: { revisionId: revision.id, allowComments: true } });
+    expect(published.statusCode, published.body).toBe(201);
+    const { token, review } = published.json();
+    const guest = { authorization: `Bearer ${token}` };
+    const guestModel = await app.inject({ url: `${prefix}/review/glb`, headers: guest });
+    expect(guestModel.rawPayload.equals(ownerModel.rawPayload)).toBe(true);
+    const matching = (await app.inject({ url: `${prefix}/review/scene`, headers: guest })).json();
+    expect(matching.groups.find((group: { properties?: { catalogItemId?: string } }) => group.properties?.catalogItemId === item.id)
+      .properties).toMatchObject(model.credit);
+    const revised = await app.inject({ method: 'POST', url: `${route}/${project.id}/revisions`,
+      headers: { ...headers, 'idempotency-key': 'planner-catalogue-retained' },
+      payload: { baseRevisionId: revision.id, room: { ...room, widthMm: 4100 } } });
+    expect(revised.statusCode, revised.body).toBe(201);
+    expect(revised.json().project.revision.snapshot.catalogItems).toEqual(revision.snapshot.catalogItems);
+    expect((await app.inject({ url: `${prefix}/review/glb`, headers: guest })).rawPayload.equals(ownerModel.rawPayload)).toBe(true);
+    expect((await app.inject({ method: 'DELETE', url: `${ownerReview}/${review.id}`, headers })).statusCode).toBe(204);
+    expect((await app.inject({ url: `${prefix}/review/glb`, headers: guest })).statusCode).toBe(404);
+  });
+
   it('сохраняет перенесённые проёмы и мебель на произвольных стенах и выдаёт мебельный B3D', async () => {
     const route = `${prefix}/planner/projects`;
     const headers = { cookie: alice };
