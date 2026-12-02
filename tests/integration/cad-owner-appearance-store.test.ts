@@ -13,6 +13,7 @@ const connectionString = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const migrations = fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url));
 const alice = 'employee:decor-alice';
 const bob = 'employee:decor-bob';
+const aliceReviewAccess = { ownerKey: alice, canUsePlanner: false };
 const partId = 'cabinet/front';
 const decorId = 'facade-control';
 const bytes = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN7kAAAAASUVORK5CYII=', 'base64');
@@ -113,7 +114,7 @@ describe.skipIf(!connectionString)('неизменяемые редакции д
     await expect(store.getOwnerAppearance(bob, base.projectId, revisionId)).rejects.toMatchObject({ statusCode: 404 });
     await expect(store.getOwnerAppearanceImage(bob, base.projectId, revisionId, imageSha256)).rejects.toMatchObject({ statusCode: 404 });
 
-    const shared = await reviews.publish(alice, base.projectId, revisionId, false, false);
+    const shared = await reviews.publish(aliceReviewAccess, base.projectId, revisionId, false, false);
     expect(shared.review.allowAppearance).toBe(false);
     expect(await store.getReviewedOwnerAppearance(shared.review.id, revisionId)).toEqual([{ partId, ...appearance }]);
     expect(await store.getReviewedOwnerAppearanceImage(shared.review.id, revisionId, imageSha256)).toEqual(asset);
@@ -125,7 +126,7 @@ describe.skipIf(!connectionString)('неизменяемые редакции д
     expect(await store.getOwnerAppearance(alice, base.projectId, reset.revisions[0].id)).toEqual([]);
     expect(await store.getReviewedOwnerAppearance(shared.review.id, revisionId)).toEqual([{ partId, ...appearance }]);
     await expect(store.getOwnerAppearanceImage(alice, base.projectId, reset.revisions[0].id, imageSha256)).rejects.toMatchObject({ statusCode: 404 });
-    await reviews.revoke(alice, base.projectId, shared.review.id);
+    await reviews.revoke(aliceReviewAccess, base.projectId, shared.review.id);
     await expect(store.getReviewedOwnerAppearanceImage(shared.review.id, revisionId, imageSha256)).rejects.toMatchObject({ statusCode: 404 });
     await expect(store.getReviewedOwnerAppearance(shared.review.id, revisionId)).rejects.toMatchObject({ statusCode: 404 });
   });
@@ -194,7 +195,7 @@ describe.skipIf(!connectionString)('неизменяемые редакции д
     const base = await importModel(alice, format);
     const styled = await store.setImportedAppearance(alice, base.projectId, base.revisionId, randomUUID(), changes, prepare);
     const baseRevisionId = styled.revisions[0].id;
-    const shared = await reviews.publish(alice, base.projectId, baseRevisionId);
+    const shared = await reviews.publish(aliceReviewAccess, base.projectId, baseRevisionId);
     const prepared = vi.fn(prepareMotion);
     const next = await store.setImportedMotion(alice, base.projectId, baseRevisionId, randomUUID(), motionChange, prepared);
     const revisionId = next.revisions[0].id;

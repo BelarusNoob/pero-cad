@@ -17,6 +17,8 @@ const connectionString = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const migrations = fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url));
 const alice = 'employee:planner-alice';
 const bob = 'employee:planner-bob';
+const aliceReviewAccess = { ownerKey: alice, canUsePlanner: true };
+const bobReviewAccess = { ownerKey: bob, canUsePlanner: true };
 const source = Buffer.from('Закрытый исходник B3D');
 const scene: Scene = {
   units: 'mm', name: 'Шкаф', bounds: { min: [0, 0, 0], max: [600, 720, 16] },
@@ -248,14 +250,14 @@ describe.skipIf(!connectionString)('хранилище редакций план
 
   it('публикует только сохранённую редакцию конструктора с мебелью', async () => {
     const empty = await planner.create(alice, { ...roomInput(3600), name: 'Пустое помещение' });
-    await expect(reviews.publish(alice, empty.id, empty.revision.id, true, true)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(reviews.publish(aliceReviewAccess, empty.id, empty.revision.id, true, true)).rejects.toMatchObject({ statusCode: 404 });
     const input = kitchenInput(3600);
     const furnished = await planner.revise(alice, empty.id, { ...input, baseRevisionId: empty.revision.id });
-    const { review, token } = await reviews.publish(alice, furnished.id, furnished.revision.id, true, true);
+    const { review, token } = await reviews.publish(aliceReviewAccess, furnished.id, furnished.revision.id, true, true);
     expect(await reviews.guest(token)).toEqual({ ...review, name: furnished.name });
     expect(await reviews.asset(token, 'scene')).toEqual(input.scene);
     expect(await reviews.asset(token, 'glb')).toEqual(input.glb);
-    await expect(reviews.publish(bob, furnished.id, furnished.revision.id, true)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(reviews.publish(bobReviewAccess, furnished.id, furnished.revision.id, true)).rejects.toMatchObject({ statusCode: 404 });
     expect((await pool.query('SELECT project_kind FROM cad_reviews WHERE id=$1', [review.id])).rows)
       .toEqual([{ project_kind: 'planner' }]);
   });
@@ -267,12 +269,12 @@ describe.skipIf(!connectionString)('хранилище редакций план
     await expect(planner.reviewedRevisions(alice, randomUUID())).rejects.toMatchObject({ statusCode: 404 });
     await expect(planner.reviewedRevisions(alice, importedProject)).rejects.toMatchObject({ statusCode: 404 });
     for (let attempt = 0; attempt < 2; attempt++) {
-      const { review } = await reviews.publish(alice, first.id, first.revision.id);
-      await reviews.revoke(alice, first.id, review.id);
+      const { review } = await reviews.publish(aliceReviewAccess, first.id, first.revision.id);
+      await reviews.revoke(aliceReviewAccess, first.id, review.id);
     }
 
     const second = await planner.revise(alice, first.id, { ...kitchenInput(3700), baseRevisionId: first.revision.id });
-    await reviews.publish(alice, second.id, second.revision.id);
+    await reviews.publish(aliceReviewAccess, second.id, second.revision.id);
     await planner.revise(alice, second.id, { ...kitchenInput(3800), baseRevisionId: second.revision.id });
     const revision = ({ id, number, createdAt }: typeof first.revision) => ({ id, number, createdAt });
     expect(await planner.reviewedRevisions(alice, second.id)).toEqual([revision(second.revision), revision(first.revision)]);
@@ -296,11 +298,11 @@ describe.skipIf(!connectionString)('хранилище редакций план
     const project = await planner.create(alice, { ...input, name: 'Декор кухни' });
     const baseRevisionId = project.revision.id;
     expect(await planner.latestReviewAppearance(alice, project.id, baseRevisionId)).toBeNull();
-    const { review, token } = await reviews.publish(alice, project.id, baseRevisionId, true);
+    const { review, token } = await reviews.publish(aliceReviewAccess, project.id, baseRevisionId, true);
     const choice = { partId: input.scene.panels[0].id, decorId: 'facade-a' };
     const state = await reviews.saveAppearance(token, choice.partId, choice.decorId);
-    await reviews.revoke(alice, project.id, review.id);
-    const disabled = await reviews.publish(alice, project.id, baseRevisionId);
+    await reviews.revoke(aliceReviewAccess, project.id, review.id);
+    const disabled = await reviews.publish(aliceReviewAccess, project.id, baseRevisionId);
     expect(disabled.review.allowAppearance).toBe(false);
     expect(await reviews.check(token)).toBe(false);
     expect(await planner.latestReviewAppearance(alice, project.id, baseRevisionId)).toEqual({
@@ -344,16 +346,16 @@ describe.skipIf(!connectionString)('хранилище редакций план
     const project = await planner.create(alice, { ...input, name: 'Проверка переноса' });
     const baseRevisionId = project.revision.id;
     const other = await planner.create(alice, { ...kitchenInput(4100), name: 'Другая кухня' });
-    const wrong = await reviews.publish(alice, other.id, other.revision.id, true);
-    const disabled = await reviews.publish(alice, project.id, baseRevisionId);
+    const wrong = await reviews.publish(aliceReviewAccess, other.id, other.revision.id, true);
+    const disabled = await reviews.publish(aliceReviewAccess, project.id, baseRevisionId);
     const projectEdit = vi.fn((base: PlannerProjection) => base);
     const request = { baseRevisionId, reviewId: disabled.review.id, appearanceVersion: 0, requestKey: randomUUID() };
     await expect(planner.applyReviewAppearance(bob, project.id, request, projectEdit)).rejects.toMatchObject({ statusCode: 404 });
     await expect(planner.applyReviewAppearance(alice, project.id, { ...request, reviewId: wrong.review.id }, projectEdit))
       .rejects.toMatchObject({ statusCode: 404 });
     await expect(planner.applyReviewAppearance(alice, project.id, request, projectEdit)).rejects.toMatchObject({ statusCode: 403 });
-    await reviews.revoke(alice, project.id, disabled.review.id);
-    const enabled = await reviews.publish(alice, project.id, baseRevisionId, true);
+    await reviews.revoke(aliceReviewAccess, project.id, disabled.review.id);
+    const enabled = await reviews.publish(aliceReviewAccess, project.id, baseRevisionId, true);
     const pending = { ...request, reviewId: enabled.review.id };
     await expect(planner.applyReviewAppearance(alice, project.id, pending, projectEdit)).rejects.toMatchObject({ statusCode: 422 });
     await reviews.saveAppearance(enabled.token, input.scene.panels[0].id, 'facade-b');
@@ -366,7 +368,7 @@ describe.skipIf(!connectionString)('хранилище редакций план
     const input = kitchenInput(3600);
     const project = await planner.create(alice, { ...input, name: 'Параллельное согласование' });
     const baseRevisionId = project.revision.id;
-    const { review, token } = await reviews.publish(alice, project.id, baseRevisionId, true);
+    const { review, token } = await reviews.publish(aliceReviewAccess, project.id, baseRevisionId, true);
     const partId = input.scene.panels[0].id;
     await reviews.saveAppearance(token, partId, 'facade-a');
     const writer = await pool.connect();
