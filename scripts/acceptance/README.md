@@ -82,7 +82,7 @@ node scripts/acceptance/browser/cad-room-plan-source.mjs --base-url "$PERO_BASE_
 node scripts/acceptance/browser/cad-vision-furniture.mjs --base-url "$PERO_BASE_URL" --pdf "$PERO_ROOM_PDF" --furniture "$PERO_FURNITURE_DRAWING" --reference "$PERO_STYLE_REFERENCE" --b3d-out "$PERO_NATIVE_TEST_FILE"
 ```
 
-`cad-walls.mjs` рисует на пустом 3D-холсте косой замкнутый контур и проверяет пол после перезагрузки. В отдельной комнате он задаёт длину незамкнутой стены по линейке и сверяет 1 235 мм в сохранённой редакции.
+`cad-walls.mjs` рисует на пустом 3D-холсте косой замкнутый контур и проверяет пол после перезагрузки. С флагом `--stepped` он строит шесть стен, включая косую стену и нишу, и сверяет контур вогнутого пола. В отдельной комнате он задаёт длину незамкнутой стены по линейке и сверяет 1 235 мм в сохранённой редакции.
 
 ```sh
 node scripts/acceptance/browser/cad-walls.mjs --base-url "$PERO_BASE_URL"
@@ -112,6 +112,16 @@ node scripts/acceptance/browser/cad-parametric-catalog.mjs --base-url "$PERO_BAS
 
 ```sh
 node scripts/acceptance/browser/cad-archive.mjs --base-url "$PERO_BASE_URL" --baseline "$PERO_ARCHIVE_BASELINE"
+```
+
+## Сквозная приёмка двух режимов
+
+Проверяем импорт контрольных B3D и SKP, декор владельца и гостя, открывание и возврат по комментарию. В конструкторе рисуем ступенчатый контур, размещаем проёмы и мебель, проходим каталог и собираем кухню по трём файлам. В архиве сверяем SHA-256 прежней выгрузки.
+
+Запись `cad-staging-release` фиксирует развёрнутые SHA и digest, которые должны совпасть до и после браузерных сценариев. В БАЗИС-Мебельщике открываем скачанную мебель, сохраняем отдельную копию, перемещаем одну панель и открываем эту копию повторно. Сверяем оба файла с браузерным отчётом и записью выпуска.
+
+```sh
+node --import tsx scripts/acceptance/native/cad-furniture-copy.mjs --original "$PERO_NATIVE_TEST_FILE" --edited "$PERO_NATIVE_EDITED_FILE" --browser-log "$PERO_BROWSER_REPORT" --revision "$PERO_STAGING_SHA" --digest "$PERO_IMAGE_DIGEST" --out "$PERO_NATIVE_PROOF"
 ```
 
 ## Приёмка реальных изделий
