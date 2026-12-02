@@ -719,6 +719,65 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect(result.json().project.revision.snapshot.room.wallGraph.walls).toHaveLength(127);
   });
 
+  it('сохраняет перенесённые проёмы и мебель на произвольных стенах и выдаёт мебельный B3D', async () => {
+    const route = `${prefix}/planner/projects`;
+    const headers = { cookie: alice };
+    const wallGraph = {
+      vertices: [
+        { id: 'a', xMm: 0, zMm: 2400 }, { id: 'b', xMm: 4000, zMm: 2400 },
+        { id: 'c', xMm: 2200, zMm: 0 }, { id: 'd', xMm: 0, zMm: 0 },
+      ],
+      walls: [
+        { id: 'north', startVertexId: 'a', endVertexId: 'b' }, { id: 'diagonal', startVertexId: 'b', endVertexId: 'c' },
+        { id: 'south', startVertexId: 'c', endVertexId: 'd' }, { id: 'west', startVertexId: 'd', endVertexId: 'a' },
+      ],
+    };
+    const window = { id: 'window', wall: 'north', kind: 'window', offsetMm: 300, widthMm: 1100, bottomMm: 950, heightMm: 1100 };
+    const door = { id: 'door', wall: 'south', kind: 'door', offsetMm: 200, widthMm: 800, bottomMm: 0, heightMm: 2100 };
+    const room = { widthMm: 4000, depthMm: 2400, heightMm: 2600, wallThicknessMm: 100, wallGraph, openings: [window, door] };
+    const block = { id: 'cabinet', templateId: 'base-door', templateVersion: 1,
+      dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 }, wall: 'north', offsetMm: 900, elevationMm: 0 };
+    const response = await app.inject({
+      method: 'POST', url: route, headers: { ...headers, 'idempotency-key': 'planner-modelled-openings' },
+      payload: { name: 'Проёмы и шкаф на косой стене', room, blocks: [block] },
+    });
+    expect(response.statusCode, response.body).toBe(201);
+    const { project } = response.json();
+    const path = `${route}/${project.id}`;
+    const initial = project.revision.id;
+    const movedWindow = { ...window, wall: 'diagonal' };
+    const movedDoor = { ...door, wall: 'west' };
+    const movedBlock = { ...block, wall: 'diagonal' };
+    const save = (baseRevisionId: string, openings: typeof room.openings, key: string) => app.inject({
+      method: 'POST', url: path + '/revisions', headers: { ...headers, 'idempotency-key': key },
+      payload: { baseRevisionId, room: { ...room, openings }, blocks: [movedBlock] },
+    });
+    const moved = await save(initial, [movedWindow, movedDoor], 'planner-moved-openings');
+    expect(moved.statusCode, moved.body).toBe(201);
+    const revision = moved.json().project.revision;
+    expect(revision.snapshot.room.openings).toEqual([movedWindow, movedDoor]);
+    expect(revision.snapshot.blocks).toEqual([movedBlock]);
+    const sceneUrl = `${path}/revisions/${revision.id}`;
+    const current: Scene = (await app.inject({ url: sceneUrl + '/scene', headers })).json();
+    const prior: Scene = (await app.inject({ url: `${path}/revisions/${initial}/scene`, headers })).json();
+    const glass = current.solids!.find(part => part.role === 'room-window-glass')!;
+    expect(glass.id).toBe(prior.solids!.find(part => part.role === 'room-window-glass')?.id);
+    expect(glass.frame.rotation).not.toEqual(prior.solids!.find(part => part.role === 'room-window-glass')?.frame.rotation);
+    expect(current.groups?.find(group => group.properties?.openingId === 'door')?.parentId).toBe('room-context/west');
+    expect(current.panels.find(part => part.id === 'cabinet/side-l')?.frame?.thickness).toBe(16);
+    verifyGlbParts((await app.inject({ url: sceneUrl + '/glb', headers })).rawPayload, current);
+    const b3d = await app.inject({ url: sceneUrl + '/b3d', headers });
+    expect(b3d.statusCode, b3d.statusCode === 200 ? undefined : b3d.body).toBe(200);
+    const native = readNativeArtifact(b3d.rawPayload);
+    expect(native.has('cabinet/side-l')).toBe(true);
+    expect([...native.keys()].every(id => id.startsWith('cabinet/'))).toBe(true);
+
+    const collision = await save(revision.id, [movedWindow, { ...movedDoor, wall: 'diagonal', offsetMm: 1460 }], 'planner-door-overlap');
+    expect(collision.statusCode).toBe(422);
+    expect(collision.body).toMatch(/перекрывает проём/u);
+    expect((await app.inject({ url: path, headers })).json().project.revision.id).toBe(revision.id);
+  });
+
   it('сохраняет размеры помещения, проёмы и неизменяемые редакции с доступом владельца', async () => {
     const route = `${prefix}/planner/projects`;
     const room = {

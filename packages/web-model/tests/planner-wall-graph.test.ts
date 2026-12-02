@@ -108,7 +108,8 @@ describe('Цепочка произвольных стен', () => {
     expect(plannerRoomSchema.safeParse(input).success).toBe(true);
     expect(plannerRoomSchema.safeParse({ ...input, openings: [{ ...openings[0], offsetMm: 2200 }] }).success).toBe(false);
     const model = buildRoomScene('Наклонная стена и окно', input);
-    const hit = raysThrough(model);
+    const hit = raysThrough({ ...model, solids: model.solids?.filter(part =>
+      part.role === 'room-wall' || part.role === 'room-floor') });
     expect(model.solids?.some(part => part.role === 'room-floor')).toBe(true);
     expect(hit([3060, 1100, 1980], [.8, 0, -.6])).toBe(false);
     expect(hit([3060, 700, 1980], [.8, 0, -.6])).toBe(true);
