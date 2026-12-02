@@ -48,6 +48,19 @@ describe('Подробные параметрические блоки', () => {
     expect(saved.motions?.filter(motion => motion.id.startsWith('chest-'))).toHaveLength(60);
   });
 
+  it('показывает первое столкновение дверцы подробного шкафа с соседним простым блоком', () => {
+    const cabinet: PlannerBlockInstance = { id: 'mirror', templateId: 'wardrobe-mirror', templateVersion: 1,
+      dimensions: { widthMm: 700, heightMm: 2140, depthMm: 600 }, wall: 'back', offsetMm: 200, elevationMm: 0 };
+    const counter: PlannerBlockInstance = { id: 'left-counter', templateId: 'base-door', templateVersion: 1,
+      dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 }, wall: 'left', offsetMm: 1700, elevationMm: 0 };
+    const saved = buildPlannerScene('Дверца у соседнего шкафа', { schemaVersion: 1, room: { ...room, widthMm: 5000 },
+      blocks: [cabinet, counter] });
+    const motion = saved.motions?.find(item => item.id.startsWith('mirror-'));
+    const warning = saved.motionWarnings?.find(item => item.motionId === motion?.id);
+    expect(warning?.againstId).toBe('left-counter/side-r');
+    expect(warning?.at).toBeCloseTo(.174, 3);
+  });
+
   it.skipIf(!hasB3dExporter)('выгружает изменённый комод на косой стене с исходными идентификаторами', () => {
     const initial = chest('chest', 200, 'slant');
     const resized = { ...initial, dimensions: { ...initial.dimensions, widthMm: 1100 } };

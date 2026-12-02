@@ -6,6 +6,7 @@ import { plannerInteriorError } from './planner-interior.js';
 import type { PlannerTemplateId } from './planner-catalog-types.js';
 import { plannerBlockPlacement } from './planner-layout-types.js';
 import type { PlannerBlockInstance } from './planner-layout-types.js';
+import { diagnoseMotions } from './motion.js';
 import { aperture, isCardinalWall, maxPlannerWallSpanMm, plannerRoomSchema, plannerWallIdSchema, sum, walls } from './planner-room-schema.js';
 import type { PlannerRoom, PlannerSnapshot } from './planner-room-schema.js';
 import { buildRoomScene, roomContextId } from './planner-room.js';
@@ -180,15 +181,40 @@ function compileDetailedBlock({ block, spec }: PlacedBlock, origin: Vec3, yaw: n
   return orientFurniture(compiled, origin, yaw);
 }
 
-function combineFurniture(name: string, parts: readonly Scene[]): Scene {
+function diagnoseBetweenBlocks(furniture: Scene, fragments: readonly Scene[]) {
+  if (fragments.length < 2 || !furniture.motions?.length) return furniture.motionWarnings;
+  // Внутренние движения проверены в локальных координатах. Здесь ищем только
+  // столкновения с деталями, построенными в другой группе сборки.
+  const scopes = new Map<string, string>();
+  for (const [index, item] of fragments.entries()) {
+    for (const part of [...item.panels, ...(item.solids ?? [])]) scopes.set(part.id, String(index));
+  }
+  const collisions = diagnoseMotions({
+    ...furniture,
+    panels: furniture.panels.map(part => ({ ...part, groupId: scopes.get(part.id) })),
+    solids: furniture.solids?.map(part => ({ ...part, groupId: scopes.get(part.id) })),
+    motions: furniture.motions.map(motion => ({ ...motion, requiresOpen: undefined })),
+  });
+  const closest = new Map((furniture.motionWarnings ?? []).map(warning => [warning.motionId, warning]));
+  const base = new Map(furniture.motions.map(motion => [motion.id, motion.base]));
+  for (const warning of collisions) {
+    const origin = base.get(warning.motionId)!;
+    const previous = closest.get(warning.motionId);
+    if (!previous || Math.abs(warning.at - origin) < Math.abs(previous.at - origin)) closest.set(warning.motionId, warning);
+  }
+  return [...closest.values()];
+}
+
+function combineFurniture(name: string, parts: readonly Scene[], checkDetailCollisions: boolean): Scene {
   const panels = parts.flatMap(part => part.panels), solids = parts.flatMap(part => part.solids ?? []);
   const motions = parts.flatMap(part => part.motions ?? []);
   const motionWarnings = parts.flatMap(part => part.motionWarnings ?? []);
-  return {
+  const furniture: Scene = {
     name, units: 'mm', modules: parts.flatMap(part => part.modules), panels, groups: parts.flatMap(part => part.groups ?? []),
     materials: [...new Map(parts.flatMap(part => part.materials.map(stock => [stock.id, stock] as const))).values()],
     solids, motions, motionWarnings, bounds: sceneBounds([...panels, ...solids]),
   };
+  return checkDetailCollisions ? { ...furniture, motionWarnings: diagnoseBetweenBlocks(furniture, parts) } : furniture;
 }
 
 function straightFurniture(name: string, room: PlannerRoom, blocks: PlannerBlockInstance[]) {
@@ -207,7 +233,7 @@ function straightFurniture(name: string, room: PlannerRoom, blocks: PlannerBlock
     const { x, y, z, yaw } = item.pose;
     parts.push(compileDetailedBlock(item, [x, y, z], yaw));
   }
-  return combineFurniture(name, parts);
+  return combineFurniture(name, parts, true);
 }
 
 function localPlacement(block: PlannerBlockInstance, xOrigin = 0, yOrigin = 0): PlacedBlock {
@@ -261,7 +287,7 @@ function graphFurniture(name: string, room: PlannerRoom, blocks: PlannerBlockIns
     const delta: Vec3 = [wall.start.xMm + wall.tangent[0] * x, y, wall.start.zMm + wall.tangent[1] * x];
     parts.push(orientFurniture(compiled, delta, yaw));
   }
-  return combineFurniture(name, parts);
+  return combineFurniture(name, parts, blocks.some(block => isPlannerStorageTemplate(block.templateId)));
 }
 
 export function buildPlannerScene(name: string, snapshot: PlannerSnapshot): Scene {
