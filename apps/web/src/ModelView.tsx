@@ -1,7 +1,7 @@
 import { Checkbox, Drawer } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, TriangleAlert, Wrench } from 'lucide-react';
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
+import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DecorPanel } from './DecorPanel';
 import { Dialog } from './Dialog';
 import { api } from './api';
@@ -23,6 +23,8 @@ import type { DisplayOptions, PanelStyle, ViewerContext, ViewerDimensions, Viewe
 import type { CameraAngle } from './three-assets';
 import type { DecorItem, Motion, Part, Revision, Scene } from './types';
 import { setMechanismOpen, type MotionTargets } from './viewer-motion';
+import { ViewerTools } from './ViewerTools';
+import { motionGroups } from './viewer-tools';
 import { readWallLengthMm, wallCentimetres, wallLengthMm } from './wall-editor-overlay';
 import './wall-editor.css';
 import './planner-placement.css';
@@ -37,7 +39,7 @@ const panelStyles: { id: PanelStyle; label: string }[] = [
   { id: 'white', label: 'Белые панели' },
   { id: 'color', label: 'Закрашенные панели' },
 ];
-const panelTitles = { groups: 'Видимость групп', parts: 'Детали редакции' };
+const panelTitles = { groups: 'Видимость групп', parts: 'Детали редакции', tools: 'Инструменты 3D' };
 const noFastenerHighlight: readonly string[] = [];
 type Menu = keyof typeof panelTitles | ViewerPick;
 type PlacementStatus = Pick<PlacementHint, 'valid' | 'wallId'> & { label: string };
@@ -79,6 +81,7 @@ export default function ModelView({
   const wallActive = wallEditor?.active === true;
   const replaceRoom = wallEditor?.replaceWalls === true;
   const placementMode = !wallActive && placementEditor ? placementEditor.catalog ? 'catalog' : 'move' : undefined;
+  const plannerEditing = wallActive || placementMode !== undefined;
   // A published revision is immutable. Chat polling may deserialize the same scene repeatedly.
   const savedScene = useMemo(() => revision.scene, [revision.id, glbUrl, hasScene]);
   const scene = savedScene ?? (canDrawWalls ? emptyRoom : undefined);
@@ -98,10 +101,12 @@ export default function ModelView({
   const [selected, setSelected] = useState<string>();
   const [hidden, setHidden] = useState(new Set<string>());
   const [highlightFasteners, setHighlightFasteners] = useState(false);
+  const [explosion, setExplosion] = useState(0);
+  const currentExplosion = useRef(0);
   const [wallVisibility, setWallVisibility] = useState<{ revisionId: string; visible: boolean }>();
   const [menu, setMenu] = useState<Menu>();
   const compact = useMediaQuery('(max-width: 47.99375em)');
-  const panel = typeof menu === 'string' ? menu : undefined;
+  const panel = typeof menu === 'string' && (menu !== 'tools' || !plannerEditing) ? menu : undefined;
   const panelId = useId();
   // В истории обзоров панель открывается внутри диалога Mantine. Escape обрабатывает верхняя панель.
   const drawerEscape = compact ? { 'data-mantine-stop-propagation': 'true' } : undefined;
@@ -115,6 +120,7 @@ export default function ModelView({
   const dimensionsOverlay = useRef<HTMLCanvasElement>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
   const layersButton = useRef<HTMLButtonElement>(null);
+  const toolsButton = useRef<HTMLButtonElement>(null);
   const panelPopover = useRef<HTMLDivElement>(null);
   const controller = useRef<ReturnType<typeof createViewer> | null>(null);
   const appliedComment = useRef<{ key: string; viewer: ReturnType<typeof createViewer> } | null>(null);
@@ -175,6 +181,7 @@ export default function ModelView({
   const projectId = new URLSearchParams(window.location.search).get('project') ?? '';
   const editableParts = useMemo(() => scene ? editableReviewParts(scene) : new Set<string>(), [scene]);
   const motions = useMemo(() => scene ? sceneMotions(scene) : [], [scene]);
+  const relatedMotions = useMemo(() => motionGroups(motions, parts, scene?.groups), [motions, parts, scene?.groups]);
   const mechanismByPart = useMemo(() => {
     const partMap = new Map<string, Motion>();
     for (const motion of motions) for (const track of motion.tracks) for (const id of track.partIds) partMap.set(id, motion);
@@ -233,6 +240,7 @@ export default function ModelView({
       setView(currentWallEditor.current?.active ? 'top' : 'iso');
       instance.setReviewAppearance(currentReviewTextures.current);
       instance.setFastenerHighlight(currentFastenerHighlight.current);
+      instance.setExplosion(currentExplosion.current / 100);
       return () => {
         onAngle?.(revision.id, instance.angle());
         controller.current = null;
@@ -246,6 +254,11 @@ export default function ModelView({
 
   useEffect(() => { controller.current?.setReviewAppearance(reviewTextures); }, [reviewTextures]);
   useEffect(() => { controller.current?.setFastenerHighlight(highlightedFasteners); }, [highlightedFasteners]);
+  useLayoutEffect(() => {
+    if (!plannerEditing) return;
+    resetExplosion(controller.current);
+    setMenu(previous => previous === 'tools' ? undefined : previous);
+  }, [plannerEditing]);
 
   useEffect(() => { if (viewer.phase === 'ready') onReady?.(); }, [viewer.phase, onReady]);
 
@@ -284,6 +297,7 @@ export default function ModelView({
     const open = activeComment.view.openMotionIds;
     const openedIds = Array.isArray(open) ? new Set(open) : undefined;
     const targets = openedIds && new Map(motions.map(motion => [motion.id, openedIds.has(motion.id) ? 1 : 0] as const));
+    resetExplosion(instance);
     const focused = instance.setReviewCamera(activeComment.view, activeComment.partId, targets);
     if (!focused) return;
     appliedComment.current = { key: activeComment.key, viewer: instance };
@@ -298,7 +312,8 @@ export default function ModelView({
   }, [activeComment, classification, motions, viewer, wallIds, revision.id]);
 
   useEffect(() => {
-    if (panel && !compact) panelPopover.current?.querySelector<HTMLElement>('input, button:not(:disabled)')?.focus({ preventScroll: true });
+    if (panel && !compact) panelPopover.current?.querySelector<HTMLElement>('[role="slider"], input:not([type="hidden"]), button:not(:disabled)')
+      ?.focus({ preventScroll: true });
   }, [panel, compact]);
 
   useEffect(() => {
@@ -307,6 +322,7 @@ export default function ModelView({
       if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       setMenu(undefined);
       if (menu === 'groups') layersButton.current?.focus({ preventScroll: true });
+      if (menu === 'tools') toolsButton.current?.focus({ preventScroll: true });
       if (menu === 'parts' || (typeof menu === 'object' && !menu.touch)) detailsButton.current?.focus({ preventScroll: true });
     }
     function outside(event: PointerEvent) {
@@ -366,8 +382,32 @@ export default function ModelView({
 
   function closePanel() {
     setMenu(undefined);
-    const trigger = panel === 'groups' ? layersButton : detailsButton;
+    const trigger = panel === 'groups' ? layersButton : panel === 'tools' ? toolsButton : detailsButton;
     trigger.current?.focus({ preventScroll: true });
+  }
+
+  function resetExplosion(instance: typeof controller.current) {
+    currentExplosion.current = 0;
+    setExplosion(0);
+    instance?.setExplosion(0);
+  }
+
+  function spreadParts(value: number) {
+    if (plannerEditing) return;
+    currentExplosion.current = value;
+    setExplosion(value);
+    controller.current?.setExplosion(value / 100);
+  }
+
+  async function captureView(signal: AbortSignal) {
+    const instance = controller.current;
+    if (!instance || signal.aborted || plannerEditing) return undefined;
+    const png = await instance.capturePng();
+    return signal.aborted || controller.current !== instance ? undefined : png;
+  }
+
+  function moveBlocks(ids: readonly string[], open: boolean) {
+    setMotionTargets(previous => ids.reduce((next, id) => setMechanismOpen(motions, next, id, open ? 1 : 0), previous));
   }
 
   function hidePart(id: string) {
@@ -415,8 +455,10 @@ export default function ModelView({
   }
 
   function commentOnPart(target: Part) {
-    const camera = controller.current?.reviewCamera();
-    if (!camera) return;
+    const instance = controller.current;
+    if (!instance) return;
+    resetExplosion(instance);
+    const camera = instance.reviewCamera();
     setMenu(undefined);
     setSelected(target.id);
     reviewComment?.onCreate?.(target, camera);
@@ -448,7 +490,9 @@ export default function ModelView({
   </div> : panel === 'parts' ? <div className="part-options scrollable">
     <PartTree scene={scene} compact={compact} selected={selected} visible={visibleParts} hiddenParts={hidden}
       hiddenGroups={hiddenGroups} onSelect={selectTreePart} onPartVisibility={showPart} onGroupVisibility={showGroup} />
-  </div> : null;
+  </div> : panel === 'tools' ? <ViewerTools explosion={explosion} onExplosion={spreadParts} capture={captureView}
+    canCapture={viewer.phase === 'ready' || viewer.phase === 'preview' || viewer.phase === 'limited'}
+    motions={motions} groups={relatedMotions} targets={motionTargets} onMotion={moveBlocks} /> : null;
 
   return <div className="model-body">
     {parts.length > 0 && <div className="model-commands">
@@ -468,6 +512,7 @@ export default function ModelView({
       <div className="viewport-host" ref={cameraHost} aria-label="Интерактивная 3D-модель" data-model-phase={viewer.phase}
         data-model-revision={revision.id} data-rendered-parts={viewer.parts}
         data-filter-visible-parts={visibleParts.size}
+        data-explosion-percent={explosion}
         data-placement-tool={placementMode}
         data-wall-tool={canDrawWalls ? wallActive && view === 'top' ? 'drawing' : 'view' : undefined} />
       <canvas className="dimension-canvas" ref={dimensionsOverlay} aria-hidden="true" />
@@ -493,6 +538,11 @@ export default function ModelView({
           {fasteners.length > 0 && <button type="button" className="viewer-tool fastener-highlight-button" aria-pressed={highlightFasteners}
             aria-label="Подсветить крепёж" title="Подсветить крепёж" onClick={() => setHighlightFasteners(value => !value)}>
             <Wrench size={16} aria-hidden="true" />
+          </button>}
+          {!plannerEditing && <button ref={toolsButton} type="button" className="viewer-tool viewer-tools-trigger" aria-expanded={panel === 'tools'}
+            aria-controls={panel === 'tools' ? panelId : undefined} aria-haspopup={compact ? 'dialog' : undefined}
+            aria-label="Инструменты 3D" title="Инструменты 3D" onClick={() => setMenu(panel === 'tools' ? undefined : 'tools')}>
+            <SlidersHorizontal size={16} aria-hidden="true" />
           </button>}
         </div>}
       </div>
@@ -551,7 +601,7 @@ export default function ModelView({
         }}>
         {panelContents}
       </Drawer> : <div ref={panelPopover} id={panelId} role="group" aria-labelledby={`${panelId}-title`}
-        className={`viewer-popover ${panel === 'parts' ? 'part-popover' : ''}`}>
+        className={`viewer-popover ${panel === 'parts' ? 'part-popover' : panel === 'tools' ? 'viewer-tools-popover scrollable' : ''}`}>
         <h3 id={`${panelId}-title`}>{panelTitles[panel]}</h3>
         {panelContents}
       </div>)}

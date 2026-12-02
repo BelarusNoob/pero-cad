@@ -1,0 +1,287 @@
+import * as T from 'three';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createViewer } from '../../apps/web/src/three-viewer.js';
+import type { DisplayOptions, ViewerDimensions, ViewerState } from '../../apps/web/src/three-viewer.js';
+import type { Motion, Panel, Scene, Vec3 } from '../../apps/web/src/types.js';
+import { bindExplosion, planExplosion } from '../../apps/web/src/viewer-explosion.js';
+
+const hooks = vi.hoisted(() => ({
+  load: vi.fn(), preview: vi.fn(), render: vi.fn<(world: T.Scene, camera: T.OrthographicCamera) => void>(),
+  createRenderer: vi.fn<(options: T.WebGLRendererParameters, canvas: HTMLCanvasElement) => void>(),
+  animate: vi.fn<(frame: ((time: number) => void) | null) => void>(),
+}));
+
+vi.mock('three', async importOriginal => {
+  const actual = await importOriginal<typeof T>();
+  class Renderer {
+    private pixelRatio = 1;
+    domElement = Object.assign(new EventTarget(), { style: {}, setAttribute() {}, remove() {}, width: 0, height: 0,
+      ownerDocument: document });
+    constructor(options: T.WebGLRendererParameters) { hooks.createRenderer(options, this.domElement as unknown as HTMLCanvasElement); }
+    setPixelRatio(value: number) { this.pixelRatio = value; }
+    getPixelRatio() { return this.pixelRatio; }
+    setClearColor() {}
+    setSize(width: number, height: number) {
+      this.domElement.width = width * this.pixelRatio;
+      this.domElement.height = height * this.pixelRatio;
+    }
+    setAnimationLoop = hooks.animate;
+    render(world: T.Scene, camera: T.OrthographicCamera) {
+      world.updateMatrixWorld();
+      camera.updateMatrixWorld();
+      hooks.render(world, camera);
+    }
+    dispose() {}
+    forceContextLoss() {}
+  }
+  return { ...actual, WebGLRenderer: Renderer };
+});
+
+vi.mock('three/addons/controls/OrbitControls.js', async () => {
+  const { EventDispatcher, Vector3 } = await vi.importActual<typeof T>('three');
+  class Controls extends EventDispatcher {
+    target = new Vector3();
+    mouseButtons = {};
+    touches = {};
+    constructor(private readonly camera: T.OrthographicCamera) { super(); }
+    update() { this.camera.lookAt(this.target); return false; }
+    dispose() {}
+  }
+  return { OrbitControls: Controls };
+});
+
+vi.mock('../../apps/web/src/three-assets', async importOriginal => ({
+  ...await importOriginal<typeof import('../../apps/web/src/three-assets.js')>(), loadLocalGlb: hooks.load,
+}));
+vi.mock('../../apps/web/src/scene-preview', () => ({ createScenePreview: hooks.preview }));
+
+const initial: DisplayOptions = {
+  groups: { board: true, front: true, back: true, component: true }, hidden: new Set(), hiddenGroups: new Set(),
+  dimensions: true, dark: false, panelStyle: 'color', motionTargets: new Map(),
+};
+
+const createPart = (id: string, moduleId: string, min: Vec3, max: Vec3): Panel => ({
+  id, moduleId, name: id, materialId: 'stock', min, max, plane: 'xy',
+});
+
+const motions: Motion[] = [
+  { id: 'hinge', kind: 'door', label: 'Фасад', base: 0, tracks: [
+    { type: 'hinge', partIds: ['door'], pivot: [0, 0, 0], axis: [0, 1, 0], angleDegrees: 90 },
+  ] },
+  { id: 'slide', kind: 'drawer', label: 'Ящик', base: 0, tracks: [
+    { type: 'slide', partIds: ['drawer'], offset: [0, 0, 300] },
+  ] },
+];
+
+const scene: Scene = {
+  name: 'Пробный проект', units: 'mm', modules: [{ id: 'module', name: 'Шкаф' }], materials: [], motions,
+  panels: [
+    createPart('door', 'module', [400, 0, 400], [500, 300, 450]),
+    createPart('drawer', 'module', [-500, 100, -250], [-200, 300, -100]),
+    createPart('wall', 'room-context', [-1000, 0, -1000], [1000, 1200, -950]),
+  ],
+};
+
+function makeModel() {
+  const root = new T.Group();
+  function mesh(id: string, position: Vec3) {
+    const object = new T.Mesh(new T.BoxGeometry(.06, .08, .04), new T.MeshStandardMaterial());
+    object.position.set(...position);
+    object.userData.partId = id;
+    root.add(object);
+    return object;
+  }
+  return { root, door: mesh('door', [.46, .10, .43]), bolt: mesh('door', [.46, .18, .43]),
+    drawer: mesh('drawer', [-.38, .20, -.18]), wall: mesh('wall', [0, .60, -.97]) };
+}
+
+let active: ReturnType<typeof createViewer> | undefined;
+
+afterEach(() => {
+  active?.close();
+  active = undefined;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.resetAllMocks();
+});
+
+function fixture(withPreview = true, reducedMotion = true) {
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { devicePixelRatio: 2, matchMedia: () => ({ matches: reducedMotion }) }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const output: string[] = [];
+  const snapshots: Array<(blob: Blob | null) => void> = [];
+  const compositing = {
+    fillStyle: '', fillRect: vi.fn(() => { output.push('background'); }),
+    drawImage: vi.fn((source: HTMLCanvasElement, ..._rect: number[]) => { output.push(source === overlay ? 'overlay-copy' : 'render-copy'); }),
+  };
+  const snapshot = {
+    width: 0, height: 0, getContext: () => compositing,
+    toBlob: vi.fn((finish: (blob: Blob | null) => void, _format: string) => {
+      output.push('encode');
+      snapshots.push(finish);
+    }),
+  };
+  vi.stubGlobal('document', { createElement: vi.fn(() => snapshot) });
+  const paint = { setTransform() {}, beginPath() {}, moveTo() {}, lineTo() {}, stroke() {}, roundRect() {}, fill() {},
+    setLineDash() {}, clearRect() { output.push('overlay'); }, fillText: vi.fn<(value: string, x: number, y: number) => void>(),
+    measureText(text: string) { return { width: text.length * 5 }; } };
+  const overlay = { width: 0, height: 0, getContext: () => paint } as unknown as HTMLCanvasElement;
+  hooks.render.mockImplementation(() => { output.push('render'); });
+  const host = Object.assign(new EventTarget(), { clientWidth: 620, clientHeight: 480, append() {} });
+  const onState = vi.fn<(state: ViewerState) => void>();
+  const onDimensions = vi.fn<(dimensions: ViewerDimensions) => void>();
+  let resolve!: (value: unknown) => void;
+  hooks.load.mockReturnValue(new Promise(res => { resolve = res; }));
+  const preview = makeModel();
+  hooks.preview.mockReturnValue(withPreview ? preview.root : new T.Group());
+  const viewer = createViewer(host as unknown as HTMLDivElement, overlay, scene, '/fixture.glb', motions, initial,
+    () => undefined, onDimensions, onState);
+  active = viewer;
+
+  const full = makeModel();
+  async function attach() {
+    const associations = new Map([full.door, full.bolt, full.drawer, full.wall].map(mesh => [mesh, { primitives: 0 }]));
+    resolve({ scene: full.root, parser: { associations } });
+    await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: 3 }));
+  }
+  return { viewer, preview, attach, full, onDimensions, overlay, paint, snapshot, compositing, output, snapshots,
+    close() { viewer.close(); active = undefined; } };
+}
+
+const position = (node: T.Object3D) => node.getWorldPosition(new T.Vector3());
+const sameVector = (actual: T.Vector3, expected: T.Vector3) => expect(actual.distanceTo(expected)).toBeLessThan(1e-9);
+
+it('разносит примитивы одной детали вместе и сохраняет мировой сдвиг при повороте, выдвижении и смене GLB', async () => {
+  const f = fixture();
+  const base = { door: position(f.preview.door), bolt: position(f.preview.bolt), drawer: position(f.preview.drawer), wall: position(f.preview.wall) };
+  const camera = hooks.render.mock.lastCall![1];
+  const baseZoom = camera.zoom;
+  const baseProjection = camera.right;
+  f.viewer.setExplosion(1);
+  const doorShift = position(f.preview.door).sub(base.door);
+  const drawerShift = position(f.preview.drawer).sub(base.drawer);
+  expect(doorShift.length()).toBeGreaterThan(.05);
+  expect(doorShift.z).toBeLessThan(0);
+  expect(drawerShift.z).toBeGreaterThan(0);
+  sameVector(position(f.preview.bolt).sub(base.bolt), doorShift);
+  sameVector(position(f.preview.wall), base.wall);
+  expect(camera.right).toBeGreaterThan(baseProjection);
+  expect(camera.zoom).toBe(baseZoom);
+  expect(f.onDimensions).not.toHaveBeenCalled();
+
+  await f.attach();
+  sameVector(position(f.full.door).sub(base.door), doorShift);
+  sameVector(position(f.full.drawer).sub(base.drawer), drawerShift);
+  const open = { ...initial, selected: 'door', hidden: new Set(['drawer']),
+    motionTargets: new Map<string, 0 | 1>([['hinge', 1], ['slide', 1]]) };
+  f.viewer.setOptions(open);
+  const shownDoor = position(f.full.door), shownDrawer = position(f.full.drawer);
+  const shownOpenDimensions = f.onDimensions.mock.lastCall?.[0];
+  expect(shownOpenDimensions).toBeDefined();
+  expect(f.full.drawer.visible).toBe(false);
+  const selectedMaterial = f.full.door.material;
+  expect(f.full.bolt.material).toBe(selectedMaterial);
+
+  f.viewer.setExplosion(0);
+  const openDoor = position(f.full.door), openDrawer = position(f.full.drawer);
+  sameVector(shownDoor.sub(openDoor), doorShift);
+  sameVector(shownDrawer.sub(openDrawer), drawerShift);
+  sameVector(position(f.full.wall), base.wall);
+  expect(f.full.door.material).toBe(selectedMaterial);
+  expect(camera.right).toBe(baseProjection);
+  f.viewer.setOptions(initial);
+  f.viewer.setOptions(open);
+  expect(f.onDimensions.mock.lastCall?.[0]).toEqual(shownOpenDimensions);
+
+  f.viewer.setExplosion(.5);
+  sameVector(position(f.full.door).sub(openDoor), doorShift.clone().multiplyScalar(.5));
+  f.viewer.setExplosion(Number.NaN);
+  sameVector(position(f.full.door), openDoor);
+  expect(f.viewer.reviewCamera().openMotionIds).toEqual(['hinge', 'slide']);
+});
+
+it('сохраняет направление разнесения во время воспроизведения шарнира и выдвижения', async () => {
+  const f = fixture(true, false);
+  await f.attach();
+  const baseDoor = position(f.full.door), baseDrawer = position(f.full.drawer);
+  f.viewer.setExplosion(1);
+  const doorShift = position(f.full.door).sub(baseDoor), drawerShift = position(f.full.drawer).sub(baseDrawer);
+  vi.spyOn(performance, 'now').mockReturnValue(1_000);
+  f.viewer.setOptions({ ...initial, motionTargets: new Map([['hinge', 1], ['slide', 1]]) });
+  const frame = hooks.animate.mock.lastCall![0]!;
+  frame(1_160);
+  const halfwayDoor = baseDoor.clone().applyAxisAngle(new T.Vector3(0, 1, 0), -Math.PI / 4).add(doorShift);
+  const halfwayDrawer = baseDrawer.clone().add(new T.Vector3(0, 0, -.15)).add(drawerShift);
+  sameVector(position(f.full.door), halfwayDoor);
+  sameVector(position(f.full.drawer), halfwayDrawer);
+  expect(f.onDimensions).not.toHaveBeenCalled();
+  frame(1_320);
+  expect(f.onDimensions).toHaveBeenCalledOnce();
+});
+
+it('разводит совпавшие детали и сохраняет положение вложенного контекста', () => {
+  const first = createPart('one', 'module', [0, 0, 0], [100, 100, 100]);
+  const second = { ...first, id: 'two' };
+  const plan = planExplosion([first, second, scene.panels[2]]);
+  const reordered = planExplosion([second, scene.panels[2], first]);
+  expect(plan.offsets.has('wall')).toBe(false);
+  const oneDelta = plan.offsets.get('one')!, twoDelta = plan.offsets.get('two')!;
+  expect(oneDelta.distanceTo(twoDelta)).toBeGreaterThan(.01);
+  sameVector(oneDelta, reordered.offsets.get('one')!);
+
+  const frame = new T.Group(), root = new T.Group(), outer = new T.Group(), inner = new T.Group(), wall = new T.Group();
+  frame.scale.z = -1;
+  frame.add(root);
+  root.add(outer);
+  outer.rotation.y = Math.PI / 2;
+  outer.add(inner, wall);
+  const start = [position(outer), position(inner), position(wall)];
+  const apply = bindExplosion(frame, root, new Map([['one', new Set([outer])], ['two', new Set([inner])],
+    ['wall', new Set([wall])]]), plan.offsets);
+  const inWorld = (delta: T.Vector3) => delta.clone().multiply(new T.Vector3(1, 1, -1));
+  apply(1);
+  sameVector(position(outer).sub(start[0]), inWorld(oneDelta));
+  sameVector(position(inner).sub(start[1]), inWorld(twoDelta));
+  sameVector(position(wall), start[2]);
+  apply(0);
+  sameVector(position(outer), start[0]);
+  sameVector(position(inner), start[1]);
+  sameVector(position(wall), start[2]);
+});
+
+it('копирует свежий кадр 3D и размеры до асинхронного кодирования PNG', async () => {
+  const f = fixture();
+  await f.attach();
+  f.viewer.setView('front');
+  f.viewer.setOptions({ ...initial, dark: true, hidden: new Set(['drawer']) });
+  f.viewer.setExplosion(.7);
+  const [, renderCanvas] = hooks.createRenderer.mock.lastCall!;
+  expect(hooks.createRenderer.mock.lastCall![0].preserveDrawingBuffer).toBeFalsy();
+  f.output.length = 0;
+  f.paint.fillText.mockClear();
+
+  const promise = f.viewer.capturePng();
+  expect(f.output).toEqual(['render', 'overlay', 'background', 'render-copy', 'overlay-copy', 'encode']);
+  expect(f.paint.fillText.mock.calls.some(([label]) => label.endsWith('мм'))).toBe(true);
+  expect(f.compositing.drawImage.mock.calls[0]?.[0]).toBe(renderCanvas);
+  expect(f.compositing.drawImage.mock.calls[1]?.[0]).toBe(f.overlay);
+  expect(f.snapshot).toMatchObject({ width: 1240, height: 960 });
+  expect(f.snapshot.toBlob.mock.lastCall?.[1]).toBe('image/png');
+  const expected = new Blob(['frame'], { type: 'image/png' });
+  f.snapshots[0](expected);
+  expect(await promise).toBe(expected);
+  expect(hooks.load).toHaveBeenCalledOnce();
+});
+
+it('не создаёт PNG без установленного кадра и прекращает кодирование для закрытого просмотрщика', async () => {
+  const f = fixture(false);
+  expect(await f.viewer.capturePng()).toBeUndefined();
+  expect(f.snapshots).toHaveLength(0);
+  await f.attach();
+  const pending = f.viewer.capturePng();
+  expect(f.snapshots).toHaveLength(1);
+  f.close();
+  expect(await pending).toBeUndefined();
+  f.snapshots[0](new Blob(['late'], { type: 'image/png' }));
+  expect(await f.viewer.capturePng()).toBeUndefined();
+});
