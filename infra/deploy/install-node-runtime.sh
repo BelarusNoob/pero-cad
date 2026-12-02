@@ -1,5 +1,21 @@
 #!/usr/bin/env bash
 
+node_runtime_private_path() {
+  local path=$1 owner=$2 metadata
+  if [[ -L "$path" ]]; then
+    printf 'Node runtime path must not be a symlink: %s\n' "$path" >&2
+    return 1
+  fi
+  [[ -e "$path" ]] || return 0
+  if metadata="$(stat -c '%u %a' -- "$path")" &&
+      [[ "$metadata" =~ ^([0-9]+)\ ([0-7]{1,4})$ && "${BASH_REMATCH[1]}" == "$owner" ]] &&
+      (( (8#${BASH_REMATCH[2]} & 022) == 0 )); then
+    return 0
+  fi
+  printf 'Unsafe Node runtime ownership or permissions: %s\n' "$path" >&2
+  return 1
+}
+
 node_runtime_matches() {
   local executable=$1 version=$2 actual
   [[ -f "$executable" && ! -L "$executable" && -x "$executable" ]] || return 1
@@ -16,12 +32,10 @@ install_node_runtime() (
   runtime="$root/runtime/node-$version"
   bin="$runtime/bin"
   installed="$bin/node"
+  owner="$(id -u)" || return
 
-  for directory in "$root" "$root/runtime" "$runtime" "$bin"; do
-    if [[ -L "$directory" ]]; then
-      printf 'Node runtime directory must not be a symlink: %s\n' "$directory" >&2
-      return 1
-    fi
+  for path in "$root" "$root/runtime" "$runtime" "$bin" "$installed"; do
+    node_runtime_private_path "$path" "$owner" || return
   done
   if node_runtime_matches "$installed" "$version" 2>/dev/null; then
     printf '%s\n' "$installed"
@@ -57,6 +71,7 @@ install_node_runtime() (
     return 1
   fi
   chmod 700 -- "$work/node" || return
+  node_runtime_private_path "$work/node" "$owner" || return
   if ! node_runtime_matches "$work/node" "$version"; then
     printf 'The copied Node runtime must report %s.\n' "$version" >&2
     return 1
