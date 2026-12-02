@@ -6,6 +6,10 @@ import type { Scene } from './types.js';
 export const CAD_UPLOAD_LIMIT = 32 * 1024 * 1024;
 const MAX_IMPORT_ATTEMPTS = 3;
 const IMPORT_LEASE_SECONDS = 180;
+const MAX_APPEARANCE_IMAGE_BYTES = 8 * 1024 * 1024;
+const appearancePartId = /^[A-Za-z0-9._~:/-]{1,200}$/u;
+const appearanceDecorId = /^facade-[a-z0-9-]{1,56}$/u;
+const appearanceImageHash = /^[0-9a-f]{64}$/u;
 const expiredImport = 'Импорт прервался несколько раз. Загрузите файл повторно.';
 const staleRevision = 'Редакция проекта изменилась. Выберите актуальную и загрузите файл повторно.';
 
@@ -58,6 +62,34 @@ export interface CadRevisionAsset {
   sourceFormat: CadSourceFormat;
 }
 
+export interface CadOwnerAppearanceChange {
+  partId: string;
+  decorId: string | null;
+}
+
+export interface CadOwnerAppearance {
+  partId: string;
+  decorId: string;
+  imageSha256: string;
+  scaleMm: number;
+  scaleMmY: number;
+  rotationDeg: number;
+}
+
+export interface CadOwnerAppearanceImage {
+  bytes: Buffer;
+  mimeType: 'image/jpeg' | 'image/png';
+}
+
+export interface CadPreparedOwnerAppearance {
+  partId: string;
+  appearance: Omit<CadOwnerAppearance, 'partId'> | null;
+  asset?: CadOwnerAppearanceImage;
+}
+
+export type PrepareCadOwnerAppearance = (scene: Scene, edits: readonly CadOwnerAppearanceChange[]) =>
+  readonly CadPreparedOwnerAppearance[] | Promise<readonly CadPreparedOwnerAppearance[]>;
+
 type ProjectRow = {
   id: string;
   name: string;
@@ -66,6 +98,7 @@ type ProjectRow = {
 };
 type ProjectDetailRow = ProjectRow & { error: string | null; revisions: CadRevision[] };
 type Queryable = Pick<Pool, 'query'>;
+type AppearanceScope = { owner: string; projectId: string } | { reviewId: string };
 
 const summaryColumns = `
   p.id, p.name, GREATEST(p.updated_at, COALESCE(latest.completed_at, latest.created_at)) AS updated_at,
@@ -92,6 +125,27 @@ function safeError(value: string) {
   return value.replaceAll('\u0000', '').trim().slice(0, 1000) || 'Не удалось подготовить 3D-модель.';
 }
 
+function scopedAppearanceRevision(scope: AppearanceScope, revisionId: string) {
+  if ('owner' in scope) return {
+    join: "JOIN cad_projects p ON p.id=r.project_id AND p.kind='import'",
+    where: 'p.owner_key=$1 AND p.id=$2 AND r.id=$3',
+    values: [scope.owner, scope.projectId, revisionId],
+  };
+  return {
+    join: 'JOIN cad_reviews s ON s.project_id=r.project_id AND s.revision_id=r.id',
+    where: 's.id=$1 AND r.id=$2 AND s.revoked_at IS NULL',
+    values: [scope.reviewId, revisionId],
+  };
+}
+
+function appearanceNotFound(scope: AppearanceScope): WebError {
+  return new WebError(404, 'owner' in scope ? 'Редакция или текстура не найдена.' : 'Ссылка или текстура обзора недоступна.');
+}
+
+function invalidPreparedAppearance(): WebError {
+  return new WebError(422, 'Не удалось сохранить выбранную текстуру декора.');
+}
+
 export class CadStore {
   constructor(private readonly pool: Pool) {}
 
@@ -107,6 +161,72 @@ export class CadStore {
 
   async project(owner: string, projectId: string): Promise<CadProject> {
     return this.readProject(this.pool, owner, projectId);
+  }
+
+  async getOwnerAppearance(owner: string, projectId: string, revisionId: string): Promise<CadOwnerAppearance[]> {
+    return this.readOwnerAppearance(this.pool, { owner, projectId }, revisionId);
+  }
+
+  async getOwnerAppearanceImage(owner: string, projectId: string, revisionId: string,
+    imageSha256: string): Promise<CadOwnerAppearanceImage> {
+    return this.readOwnerAppearanceImage({ owner, projectId }, revisionId, imageSha256);
+  }
+
+  async getReviewedOwnerAppearance(reviewId: string, revisionId: string): Promise<CadOwnerAppearance[]> {
+    return this.readOwnerAppearance(this.pool, { reviewId }, revisionId);
+  }
+
+  async getReviewedOwnerAppearanceImage(reviewId: string, revisionId: string, imageSha256: string): Promise<CadOwnerAppearanceImage> {
+    return this.readOwnerAppearanceImage({ reviewId }, revisionId, imageSha256);
+  }
+
+  async setImportedAppearance(owner: string, projectId: string, baseRevisionId: string, requestKey: string,
+    changes: readonly CadOwnerAppearanceChange[], prepare: PrepareCadOwnerAppearance): Promise<CadProject> {
+    if (!/^[a-z0-9._:-]{1,128}$/iu.test(requestKey))
+      throw new WebError(400, 'Для сохранения требуется заголовок Idempotency-Key.');
+    const requested = new Map(changes.map(({ partId, decorId }) => [partId, decorId]));
+    if (!changes.length || requested.size !== changes.length || changes.some(({ partId, decorId }) =>
+      !appearancePartId.test(partId) || (decorId !== null && !appearanceDecorId.test(decorId)))) {
+      throw new WebError(422, 'Проверьте выбранные детали и декоры.');
+    }
+    const requestHash = createHash('sha256')
+      .update(JSON.stringify([projectId, baseRevisionId, [...requested]]))
+      .digest('hex');
+    return this.transaction(async client => {
+      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+        [JSON.stringify(['cad-owner-appearance', owner, requestKey])]);
+      const { rows } = await client.query<{ project_id: string; request_hash: string }>(`
+        SELECT project_id, request_hash FROM cad_owner_appearance_requests WHERE owner_key=$1 AND request_key=$2
+      `, [owner, requestKey]);
+      const prior = rows[0];
+      if (prior) {
+        if (prior.request_hash !== requestHash)
+          throw new WebError(409, 'Ключ повтора уже использован для другого сохранения декора.');
+        return this.readProject(client, owner, prior.project_id);
+      }
+
+      const { rows: gate } = await client.query<{ paused: boolean }>(
+        'SELECT paused FROM web_release_gate WHERE singleton FOR SHARE',
+      );
+      if (!gate[0] || gate[0].paused) throw new WebError(503, 'Сайт обновляется. Повторите сохранение через минуту.');
+      await this.lockProjectForImport(client, owner, projectId, baseRevisionId,
+        'Редакция проекта изменилась. Выберите актуальную перед сохранением декора.');
+      const { rows: source } = await client.query<{ scene: Scene }>(`
+        SELECT r.scene FROM cad_revisions r
+        JOIN cad_import_jobs j ON j.project_id=r.project_id AND j.id=r.import_job_id AND j.status='ready'
+        WHERE r.project_id=$1 AND r.id=$2 AND r.kind='import'
+      `, [projectId, baseRevisionId]);
+      if (!source[0]) throw new WebError(404, 'Редакция не найдена.');
+      const old = await this.readOwnerAppearance(client, { owner, projectId }, baseRevisionId);
+      const next = await this.mergeOwnerAppearance(client, old, requested, await prepare(source[0].scene, changes));
+      if (JSON.stringify(old) !== JSON.stringify(next)) {
+        await this.appendAppearanceRevision(client, projectId, baseRevisionId, next);
+      }
+      await client.query(`
+        INSERT INTO cad_owner_appearance_requests (owner_key, request_key, request_hash, project_id) VALUES ($1,$2,$3,$4)
+      `, [owner, requestKey, requestHash, projectId]);
+      return this.readProject(client, owner, projectId);
+    });
   }
 
   async queueImport(owner: string, input: CadImportRequest): Promise<CadProject> {
@@ -238,6 +358,100 @@ export class CadStore {
     return rows[0];
   }
 
+  private async readOwnerAppearance(db: Queryable, scope: AppearanceScope, revisionId: string): Promise<CadOwnerAppearance[]> {
+    const { join, where, values } = scopedAppearanceRevision(scope, revisionId);
+    const { rows } = await db.query<{ appearance: CadOwnerAppearance[] }>(`
+      SELECT COALESCE((
+        SELECT jsonb_agg(jsonb_build_object('partId', a.part_id, 'decorId', a.decor_id,
+          'imageSha256', a.image_sha256, 'scaleMm', a.scale_mm, 'scaleMmY', a.scale_mm_y,
+          'rotationDeg', a.rotation_deg) ORDER BY a.part_id COLLATE "C")
+        FROM cad_owner_appearance a WHERE a.project_id=r.project_id AND a.revision_id=r.id
+      ), '[]'::jsonb) AS appearance
+      FROM cad_revisions r ${join} WHERE ${where}
+    `, values);
+    if (!rows[0]) throw appearanceNotFound(scope);
+    return rows[0].appearance.map(({ partId, decorId, imageSha256, scaleMm, scaleMmY, rotationDeg }) =>
+      ({ partId, decorId, imageSha256, scaleMm, scaleMmY, rotationDeg }));
+  }
+
+  private async readOwnerAppearanceImage(scope: AppearanceScope, revisionId: string,
+    imageSha256: string): Promise<CadOwnerAppearanceImage> {
+    if (!appearanceImageHash.test(imageSha256)) throw appearanceNotFound(scope);
+    const { join, where, values } = scopedAppearanceRevision(scope, revisionId);
+    const { rows } = await this.pool.query<CadOwnerAppearanceImage>(`
+      SELECT i.bytes, i.mime_type AS "mimeType" FROM cad_owner_appearance_assets i
+      WHERE i.image_sha256=$${values.length + 1} AND EXISTS (
+        SELECT 1 FROM cad_revisions r ${join}
+        JOIN cad_owner_appearance a ON a.project_id=r.project_id AND a.revision_id=r.id
+        WHERE ${where} AND a.image_sha256=i.image_sha256
+      )
+    `, [...values, imageSha256]);
+    if (!rows[0]) throw appearanceNotFound(scope);
+    return rows[0];
+  }
+
+  private async mergeOwnerAppearance(client: PoolClient, old: readonly CadOwnerAppearance[],
+    requested: ReadonlyMap<string, string | null>, prepared: readonly CadPreparedOwnerAppearance[]) {
+    const saved = new Map(old.map(item => [item.partId, item]));
+    const unprocessed = new Set(requested.keys());
+    for (const { partId, appearance, asset } of prepared) {
+      if (!unprocessed.delete(partId) || (appearance?.decorId ?? null) !== requested.get(partId))
+        throw invalidPreparedAppearance();
+      if (appearance === null) {
+        saved.delete(partId);
+        continue;
+      }
+      const { decorId, imageSha256, scaleMm, scaleMmY, rotationDeg } = appearance;
+      if (!appearanceImageHash.test(imageSha256) || ![scaleMm, scaleMmY, rotationDeg].every(Number.isFinite) ||
+          scaleMm <= 0 || scaleMmY <= 0) throw invalidPreparedAppearance();
+      await this.freezeAppearanceImage(client, imageSha256, asset);
+      saved.set(partId, { partId, decorId, imageSha256, scaleMm, scaleMmY, rotationDeg });
+    }
+    if (unprocessed.size) throw invalidPreparedAppearance();
+    return [...saved.values()].sort((a, b) => a.partId < b.partId ? -1 : a.partId > b.partId ? 1 : 0);
+  }
+
+  private async freezeAppearanceImage(client: PoolClient, imageSha256: string, asset?: CadOwnerAppearanceImage) {
+    if (!asset) {
+      const present = await client.query('SELECT 1 FROM cad_owner_appearance_assets WHERE image_sha256=$1', [imageSha256]);
+      if (!present.rowCount) throw invalidPreparedAppearance();
+      return;
+    }
+    const { bytes, mimeType } = asset;
+    if (!bytes.length || bytes.length > MAX_APPEARANCE_IMAGE_BYTES ||
+        (mimeType !== 'image/png' && mimeType !== 'image/jpeg') ||
+        createHash('sha256').update(bytes).digest('hex') !== imageSha256) {
+      throw invalidPreparedAppearance();
+    }
+    await client.query(`
+      INSERT INTO cad_owner_appearance_assets (image_sha256, bytes, mime_type)
+      VALUES ($1,$2,$3) ON CONFLICT (image_sha256) DO NOTHING
+    `, [imageSha256, bytes, mimeType]);
+  }
+
+  private async appendAppearanceRevision(client: PoolClient, projectId: string, baseRevisionId: string,
+    appearance: readonly CadOwnerAppearance[]) {
+    const { rows } = await client.query<{ id: string }>(`
+      INSERT INTO cad_revisions (
+        project_id, import_job_id, number, scene, glb, appearance_parent_revision_id, appearance_parent_revision_number
+      )
+      SELECT r.project_id, r.import_job_id, r.number + 1, r.scene, r.glb, r.id, r.number
+      FROM cad_revisions r WHERE r.project_id=$1 AND r.id=$2 AND r.kind='import'
+      RETURNING id
+    `, [projectId, baseRevisionId]);
+    await client.query(`
+      INSERT INTO cad_owner_appearance (
+        project_id, revision_id, part_id, decor_id, image_sha256, scale_mm, scale_mm_y, rotation_deg
+      )
+      SELECT $1,$2,a."partId",a."decorId",a."imageSha256",a."scaleMm",a."scaleMmY",a."rotationDeg"
+      FROM jsonb_to_recordset($3::jsonb) AS a(
+        "partId" text, "decorId" text, "imageSha256" text, "scaleMm" double precision,
+        "scaleMmY" double precision, "rotationDeg" double precision
+      )
+    `, [projectId, rows[0].id, JSON.stringify(appearance)]);
+    await client.query('UPDATE cad_projects SET updated_at=clock_timestamp() WHERE id=$1', [projectId]);
+  }
+
   private async readProject(db: Queryable, owner: string, projectId: string): Promise<CadProject> {
     const { rows } = await db.query<ProjectDetailRow>(`
       SELECT ${summaryColumns}, latest.error,
@@ -269,13 +483,13 @@ export class CadStore {
     return rows[0].id;
   }
 
-  private async lockProjectForImport(client: PoolClient, owner: string, projectId: string, baseRevisionId?: string) {
+  private async lockProjectForImport(client: PoolClient, owner: string, projectId: string, baseRevisionId?: string, staleMessage = staleRevision) {
     const project = await client.query(
       "SELECT id FROM cad_projects WHERE owner_key=$1 AND id=$2 AND kind='import' FOR UPDATE", [owner, projectId],
     );
     if (!project.rowCount) throw new WebError(404, 'Проект не найден.');
     const head = await this.latestRevision(client, projectId);
-    if (head?.id !== baseRevisionId) throw new WebError(409, staleRevision);
+    if (head?.id !== baseRevisionId) throw new WebError(409, staleMessage);
     const active = await client.query(
       "SELECT 1 FROM cad_import_jobs WHERE project_id=$1 AND status IN ('queued','running')", [projectId],
     );
