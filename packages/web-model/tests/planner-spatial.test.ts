@@ -120,6 +120,25 @@ describe('Мебель на произвольных стенах', () => {
     verifyGlbParts(makeGlb(saved), saved);
   });
 
+  it('проверяет отметку 120 м на наклонной стене длиной 140 м', () => {
+    const graphRoom = room([[-56_000, -42_000], [56_000, 42_000]], ['inclined']);
+    graphRoom.openings = [{ id: 'window', wall: 'inclined', kind: 'window', offsetMm: 120_000,
+      widthMm: 900, bottomMm: 1400, heightMm: 900 }];
+    const cabinet = block('cabinet', 120_000, { wall: 'inclined' });
+    expect(plannerRoomSchema.safeParse(graphRoom).success).toBe(true);
+    expect(plannerRoomSchema.safeParse({ ...graphRoom, widthMm: 100_001 }).success).toBe(false);
+    expect(plannerRoomSchema.safeParse({ ...graphRoom, openings: [{ ...graphRoom.openings[0], offsetMm: 140_000 }] }).success).toBe(false);
+    const saved = scene(graphRoom, [cabinet]);
+    expect(saved.panels.find(part => part.id === 'cabinet/side-l')?.frame?.thickness).toBe(16);
+    expect(plannerBlockFootprint(graphRoom, cabinet)?.origin).toEqual([40_372, 0, 29_504]);
+    expect(() => scene(graphRoom, [{ ...cabinet, offsetMm: 140_000 }])).toThrow(/внутренние границы/iu);
+    verifyGlbParts(makeGlb(saved), saved);
+    if (hasB3dExporter) {
+      const furniture = plannerFurnitureScene(saved);
+      verifyB3dParts(exportB3dBytesForTest(furniture), furniture);
+    }
+  });
+
   it.skipIf(!hasB3dExporter)('сохраняет редактируемые панели и толщину из косой сцены в нативном B3D', () => {
     const sink = block('sink', 700, { templateId: 'sink-base', dimensions: { ...dimensions, widthMm: 800 } });
     const furniture = plannerFurnitureScene(scene(oblique(), [block('cabinet', 100), sink]));

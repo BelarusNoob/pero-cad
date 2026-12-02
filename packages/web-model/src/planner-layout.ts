@@ -5,7 +5,7 @@ import { buildPlannerBlockSpec, plannerTemplates } from './planner-catalog.js';
 import type { PlannerTemplateId } from './planner-catalog-types.js';
 import { plannerBlockPlacement } from './planner-layout-types.js';
 import type { PlannerBlockInstance } from './planner-layout-types.js';
-import { aperture, isCardinalWall, plannerRoomSchema, plannerWallIdSchema, sum, walls } from './planner-room-schema.js';
+import { aperture, isCardinalWall, maxPlannerWallSpanMm, plannerRoomSchema, plannerWallIdSchema, sum, walls } from './planner-room-schema.js';
 import type { PlannerRoom, PlannerSnapshot } from './planner-room-schema.js';
 import { buildRoomScene, roomContextId } from './planner-room.js';
 import { plannerBlocksSpatialError, plannerPlacementWalls } from './planner-spatial.js';
@@ -26,7 +26,7 @@ const blockSchema = z.object({
   templateVersion: z.number().int().positive(),
   dimensions: z.object({ widthMm: scalar.positive(), heightMm: scalar.positive(), depthMm: scalar.positive() }).strict(),
   wall: plannerWallIdSchema,
-  offsetMm: scalar.min(0).max(100_000),
+  offsetMm: scalar.min(0).max(maxPlannerWallSpanMm),
   elevationMm: scalar.min(0).max(100_000),
 }).strict();
 
