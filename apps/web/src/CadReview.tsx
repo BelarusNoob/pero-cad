@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
 import type { ReactNode } from 'react';
 import { revisionNumber } from './format';
 import { Brand } from './ProjectList';
+import { ImportMachiningNotice } from './ImportMachiningNotice';
 import { readReviewAsset, reviewDenied, reviewPath } from './review-api';
 import { useReviewAppearance } from './review-appearance';
 import type { ReviewCamera } from './review-camera';
@@ -241,6 +242,7 @@ function ReviewViewer({ token, snapshot, versions, draft, setDraft, dark, openin
       setPart(undefined);
       setCommentsOpen(open => !open);
     }} />}
+    <ImportMachiningNotice scene={scene} />
     {scene.materials.some(material => material.appearanceEstimate) &&
       <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
     {appearance.readError && <p className="cad-status" role="status">{appearance.readError}</p>}
