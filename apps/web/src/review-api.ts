@@ -5,8 +5,11 @@ import type { ReviewCamera } from './review-camera';
 import type { Decimal, DecorPage } from './types';
 
 export const reviewPath = '/api/web/cad/review';
+export type ReviewDrawingResource = '/drawings' | `/drawings/${string}?${string}`
+  | '/assembly-documents' | `/assembly-documents/${'view' | 'package'}?${string}`;
 type ReviewResource = '/scene' | '/glb' | '/events' | '/source' | '/appearance' | '/comments' | '/stages'
   | `/stages/${string}/photo` | '/base-appearance' | `/base-appearance/images/${string}`
+  | ReviewDrawingResource
   | `/decors?${string}` | `/decors/${string}/${DecorImageKind}`;
 
 export type ReviewMode = 'review' | 'embed';

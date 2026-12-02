@@ -6,6 +6,7 @@ import { sceneParts } from './geometry';
 import type { Scene } from './types';
 
 const title = 'Пропущенные обработки в 3D';
+const fastenerTitle = 'Крепёж пропущен в 3D';
 const warningsTitle = 'Предупреждения модели';
 const materialNotice = 'Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.';
 
@@ -22,7 +23,9 @@ export function ImportMachiningNotice({ scene }: { scene: Scene }) {
     skippedByPart.set(warning.partId, skipped);
   }
   const estimatedMaterials = scene.materials.some(material => material.appearanceEstimate);
-  if (!skippedByPart.size && !estimatedMaterials) return null;
+  const unresolvedFasteners = scene.unresolvedB3dFasteners ?? 0;
+  const fastenersMissing = Number.isSafeInteger(unresolvedFasteners) && unresolvedFasteners > 0;
+  if (!skippedByPart.size && !estimatedMaterials && !fastenersMissing) return null;
   const names = new Map(sceneParts(scene).map(part => [part.id, part.name]));
 
   const notices = <>
@@ -35,6 +38,10 @@ export function ImportMachiningNotice({ scene }: { scene: Scene }) {
           {skipped.edges > 0 && ` · ${count(skipped.edges, 'запись кромки', 'записи кромки', 'записей кромки')}`}
         </li>)}
       </ul>
+    </aside>}
+    {fastenersMissing && <aside className="cad-import-warning" aria-label={fastenerTitle}>
+      <p className="cad-import-warning-title" role="status"><TriangleAlert size={15} aria-hidden="true" />{fastenerTitle}</p>
+      <p>{count(unresolvedFasteners, 'позиция', 'позиции', 'позиций')} без подтверждённой геометрии.</p>
     </aside>}
     {estimatedMaterials && <p className="cad-status" role="status">{materialNotice}</p>}
   </>;

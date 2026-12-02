@@ -41,6 +41,20 @@ export {
   webSpecSchema,
 } from './spec.js';
 export type { WebSpec, Scene, ScenePanel } from './spec.js';
+export {
+  calculateProductionSheet, type ProductionSheet, type ProductionPanelRow, type ProductionMaterialRow,
+  type ProductionSheetTotals,
+} from './production-sheet.js';
+export { calculateProductionChecks } from './production-checks.js';
+export type { ProductionChecks, ProductionCheckKind, ProductionCheckStatus, ProductionFinding } from './production-checks-types.js';
+export { createPartDrawing, listPanelDrawings } from './part-drawing.js';
+export { renderPartDrawingSvg } from './part-drawing-svg.js';
+export type { PanelDrawing, PanelDrawingEntry, PanelDrawingView } from './part-drawing-types.js';
+export { createAssemblyDocumentPlan, renderAssemblyViewSvg } from './assembly-documents.js';
+export { DrawingFormatLimit, DrawingFormatUnavailable, renderDrawingPng, renderDrawingsPdf } from './drawing-formats.js';
+export type {
+  AssemblyDocumentPlan, AssemblyDocumentScope, AssemblyDocumentView, AssemblyPackageFormat, DrawingFileFormat,
+} from './assembly-document-types.js';
 export { photoPreviewView } from './verify-photo-projection.js';
 export { loadPublishedRates } from './estimate.js';
 import { estimateScene, type RateSnapshot } from './estimate.js';

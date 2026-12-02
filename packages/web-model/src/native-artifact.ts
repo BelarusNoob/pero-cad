@@ -6,6 +6,7 @@ type Value = string | number | boolean | Buffer | undefined;
 export type NativeNode = { name: string; value: Value; children: NativeNode[] };
 export type NativePart = { node: NativeNode; world: Matrix4; properties: ReadonlyMap<string, string>; kind: 'panel' | 'solid' };
 export type B3dImportProfile = '10.13' | '25.17';
+type NativePreviewModel = { model: NativeNode; profile: B3dImportProfile; furnitureList?: NativeNode };
 
 const prefix = Buffer.from([0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0]);
 const marker = Buffer.from([1, 0, 0, 255, 1]);
@@ -58,7 +59,7 @@ function section(bytes: Buffer, start: number, budget?: { remaining: number }) {
   return { root, offset };
 }
 
-function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean): { model: NativeNode; profile: B3dImportProfile } {
+function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean): NativePreviewModel {
   if (!bytes.subarray(0, prefix.length).equals(prefix)) badNative('неверный заголовок BZ85.');
   const budget = maxNodes === undefined ? undefined : { remaining: maxNodes };
   const header = section(bytes, prefix.length, budget);
@@ -78,7 +79,9 @@ function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean
     badNative('неверная версия документа.');
   const model = nativeChild(document.root, 'Model');
   if (!model?.children.length) return badNative('в файле нет модели.');
-  return { model, profile: modernPreview ? '25.17' : '10.13' };
+  if (!modernPreview) return { model, profile: '10.13' };
+  const furnitureLists = document.root.children.filter(node => node.name === 'FurnList');
+  return { model, profile: '25.17', furnitureList: furnitureLists.length === 1 ? furnitureLists[0] : undefined };
 }
 
 export function readNativeModel(bytes: Buffer, maxNodes?: number): NativeNode {
@@ -86,7 +89,7 @@ export function readNativeModel(bytes: Buffer, maxNodes?: number): NativeNode {
 }
 
 // Профиль 25.17 используется для просмотра импортированных изделий.
-export function readNativePreviewModel(bytes: Buffer): { model: NativeNode; profile: B3dImportProfile } {
+export function readNativePreviewModel(bytes: Buffer): NativePreviewModel {
   return readModel(bytes, 200_000, true);
 }
 

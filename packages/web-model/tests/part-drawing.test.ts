@@ -1,0 +1,214 @@
+import { describe, expect, it } from 'vitest';
+import { arc, line, rectangle } from '../src/contours.js';
+import { createPartDrawing, listPanelDrawings } from '../src/part-drawing.js';
+import type { DrawingSegment } from '../src/part-drawing-types.js';
+import type { Milling, Scene, ScenePanel, Vec2 } from '../src/spec.js';
+
+const outline = [
+  line([0, 0], [600, 0]), line([600, 0], [600, 375]), arc([600, 375], [575, 400], [575, 375]),
+  line([575, 400], [0, 400]), line([0, 400], [0, 0]),
+];
+const groove: Milling = {
+  id: 'm1', name: 'Паз', face: 'min', path: [line([40, 80], [40, 20])],
+  profile: [[-8, 0], [8, 0], [3, 5], [-8, 5]],
+};
+
+function panel(options: Partial<ScenePanel> = {}): ScenePanel {
+  return {
+    id: 'panel', name: 'Панель', moduleId: 'module', materialId: 'board', role: 'loose',
+    plane: 'xy', min: [0, 0, 0], max: [400, 600, 18], edges: [], holes: [], ...options,
+  };
+}
+
+function scene(...panels: ScenePanel[]): Scene {
+  return {
+    name: 'Проверка чертежей', units: 'mm', panels,
+    materials: [{ id: 'board', name: 'Дуб', kind: 'board', color: '#999999', thickness: 18, unit: 'м²' }],
+    modules: [{ id: 'module', name: 'Изделие' }],
+    bounds: { min: [0, 0, 0], max: [1000, 1000, 1000] },
+  };
+}
+
+function rotated() {
+  const cutout = [line([350, 120], [350, 195]), line([350, 195], [425, 195]),
+    line([425, 195], [425, 120]), line([425, 120], [350, 120])];
+  return panel({
+    sourcePartNumber: '0042',
+    frame: { origin: [400, 0, 0], rotation: [0, 0, Math.SQRT1_2, Math.SQRT1_2],
+      width: 600, height: 400, thickness: 18 },
+    contours: [outline, cutout, [{ type: 'circle', center: [150, 260], radius: 25 }]],
+    holes: [
+      { center: [100, 70], depth: 8, diameter: 5, face: 'min' },
+      { center: [500, 300], depth: 10, diameter: 8, face: 'max' },
+      { center: [255, 240], depth: 18, diameter: 20, face: 'min' },
+    ],
+    milling: [groove],
+  });
+}
+
+const pointsOf = (segments: DrawingSegment[]): Vec2[] => segments.flatMap(segment =>
+  segment.type === 'circle' ? [segment.center] : [segment.start, segment.end]);
+
+describe('геометрия чертежа панели', () => {
+  it('использует размеры из повёрнутой рамки, авторский номер и исходные номера прямых торцов', () => {
+    const model = scene(panel({ id: 'wall', moduleId: 'room-context' }), rotated(),
+      panel({ id: 'upright', plane: 'yz', max: [18, 600, 400] }));
+    const [entry, legacy] = listPanelDrawings(model);
+    expect(entry).toMatchObject({
+      partId: 'panel', number: '0042', materialName: 'Дуб', sizeMm: [600, 400, 18], bent: false,
+      edges: [{ index: 0, lengthMm: 600 }, { index: 1, lengthMm: 375 },
+        { index: 3, lengthMm: 575 }, { index: 4, lengthMm: 400 }],
+    });
+    expect(legacy).toMatchObject({ partId: 'upright', number: '3', sizeMm: [600, 400, 18] });
+    expect(createPartDrawing(model, 'wall', 'face-a')).toBeUndefined();
+    expect(createPartDrawing(model, 'panel', 'edge', 2)).toBeUndefined();
+    expect(createPartDrawing(model, 'panel', 'edge')?.widthMm).toBe(600);
+    expect(createPartDrawing(model, 'missing', 'machining')).toBeUndefined();
+  });
+
+  it('разделяет глухую присадку и зеркалит U пласти B с сохранением точной дуги и окружности', () => {
+    const model = scene(rotated());
+    const faceA = createPartDrawing(model, 'panel', 'face-a')!;
+    const faceB = createPartDrawing(model, 'panel', 'face-b')!;
+    expect([faceA.widthMm, faceA.heightMm, faceB.widthMm, faceB.heightMm]).toEqual([600, 400, 600, 400]);
+    expect(faceA.holes).toEqual([
+      { operation: 1, center: [100, 70], diameterMm: 5, through: false },
+      { operation: 3, center: [255, 240], diameterMm: 20, through: true },
+    ]);
+    expect(faceB.holes).toEqual([
+      { operation: 2, center: [100, 300], diameterMm: 8, through: false },
+      { operation: 3, center: [345, 240], diameterMm: 20, through: true },
+    ]);
+    expect(faceA.paths[0].segments[2]).toEqual({ type: 'arc', start: [600, 375], end: [575, 400],
+      center: [575, 375], clockwise: false });
+    expect(faceB.paths[0].segments[2]).toEqual({ type: 'arc', start: [0, 375], end: [25, 400],
+      center: [25, 375], clockwise: true });
+    expect(faceB.paths[2]).toEqual({ kind: 'cutout', segments: [{ type: 'circle', center: [450, 260], radius: 25 }] });
+    expect(faceA.paths.filter(path => path.kind === 'milling').map(path => path.operation)).toEqual([4]);
+    expect(faceB.paths.some(path => path.kind === 'milling')).toBe(false);
+  });
+
+  it('показывает обработки обеих пластей в общей проекции с номерами, сечениями и глубиной', () => {
+    const model = scene(rotated());
+    model.importWarnings = [{ partId: 'panel', code: 'UNSUPPORTED_B3D_MACHINING', count: 2 }];
+    const drawing = createPartDrawing(model, 'panel', 'machining')!;
+    expect(drawing.holes.map(hole => [hole.operation, hole.center])).toEqual([
+      [1, [100, 70]], [2, [500, 300]], [3, [255, 240]],
+    ]);
+    expect(drawing.operations).toEqual([
+      { number: 1, kind: 'hole', face: 'A', depthMm: 8, diameterMm: 5, through: false },
+      { number: 2, kind: 'hole', face: 'B', depthMm: 10, diameterMm: 8, through: false },
+      { number: 3, kind: 'hole', face: 'A', depthMm: 18, diameterMm: 20, through: true },
+      { number: 4, kind: 'milling', face: 'A', depthMm: 5, profile: groove.profile },
+    ]);
+    expect(drawing.paths.find(path => path.kind === 'milling')).toEqual({ kind: 'milling', operation: 4, segments: groove.path });
+    expect(drawing.notes.join(' ')).toMatch(/B3D.*2|2.*B3D/u);
+  });
+
+  it('просит сверить отверстия с исходником во всех видах детали без замены её геометрии', () => {
+    const model = scene(rotated());
+    const partial = { ...model, unresolvedB3dFasteners: 10 };
+    for (const view of ['face-a', 'face-b', 'edge', 'machining'] as const) {
+      const drawing = createPartDrawing(partial, 'panel', view)!;
+      const previous = createPartDrawing(model, 'panel', view)!;
+      expect(drawing.notes).toContain('Крепёж всего изделия без подтверждённой геометрии — 10 экз.');
+      expect(drawing.notes).toContain('Сверьте отверстия под крепёж с исходным B3D.');
+      expect({ ...drawing, notes: previous.notes }).toEqual(previous);
+    }
+  });
+
+  it('сохраняет номер и сечение фрезеровки B при смене проекции', () => {
+    const part = rotated();
+    const back: Milling = { ...groove, id: 'm2', name: 'Паз с B', face: 'max',
+      path: [line([560, 360], [560, 310])] };
+    part.milling = [groove, back];
+    const model = scene(part);
+    const all = createPartDrawing(model, 'panel', 'machining')!;
+    const a = createPartDrawing(model, 'panel', 'face-a')!;
+    const b = createPartDrawing(model, 'panel', 'face-b')!;
+    expect(a.paths.filter(path => path.kind === 'milling').map(path => path.operation)).toEqual([4]);
+    expect(all.paths.find(path => path.operation === 5)?.segments).toEqual(back.path);
+    expect(b.paths.find(path => path.operation === 5)?.segments).toEqual([line([40, 360], [40, 310])]);
+    expect(b.operations.find(operation => operation.number === 5)).toMatchObject({
+      kind: 'milling', face: 'B', depthMm: 5, profile: groove.profile,
+    });
+  });
+
+  it.each([['min', 'A'], ['max', 'B']] as const)(
+    'показывает сквозную фрезеровку с %s с сохранением номера и стороны входа', (face, source) => {
+      const part = rotated();
+      const cut: Milling = { ...groove, face, path: [line([200, 80], [275, 80])],
+        profile: [[-8, 0], [8, 0], [8, 18], [-8, 18]] };
+      part.milling = [cut];
+      const model = scene(part);
+      const a = createPartDrawing(model, 'panel', 'face-a')!;
+      const b = createPartDrawing(model, 'panel', 'face-b')!;
+      const machining = createPartDrawing(model, 'panel', 'machining')!;
+      expect(a.paths.find(path => path.operation === 4)?.segments).toEqual(cut.path);
+      expect(b.paths.find(path => path.operation === 4)?.segments).toEqual([line([400, 80], [325, 80])]);
+      for (const drawing of [a, b, machining]) {
+        expect(drawing.operations.find(operation => operation.number === 4)).toMatchObject({
+          kind: 'milling', face: source, depthMm: 18, through: true, profile: cut.profile,
+        });
+      }
+    },
+  );
+
+  it('поясняет ограничение противоположной проекции при контакте профиля одной вершиной', () => {
+    const part = rotated();
+    part.milling = [{ ...groove, face: 'max', path: [line([200, 80], [275, 80])],
+      profile: [[-8, 0], [8, 0], [0, 18]] }];
+    const model = scene(part);
+    const a = createPartDrawing(model, 'panel', 'face-a')!;
+    const b = createPartDrawing(model, 'panel', 'face-b')!;
+    expect(a.paths.some(path => path.operation === 4)).toBe(false);
+    expect(a.notes.join(' ')).toMatch(/№4.*противоположн|противоположн.*№4/iu);
+    expect(b.paths.find(path => path.operation === 4)?.segments).toEqual([line([400, 80], [325, 80])]);
+    expect(b.operations.find(operation => operation.number === 4)?.through).toBeUndefined();
+  });
+
+  it('строит на выбранном торце только подтверждённое пересечение профильной выборки', () => {
+    const edgeOpen: Milling = {
+      id: 'edge-a', name: 'Захват с A', face: 'min', boundary: 'edge-open',
+      path: [line([100, 396], [330, 396])], profile: [[-7, 0], [7, 0], [7, 8], [-7, 1]],
+    };
+    const rear: Milling = {
+      id: 'edge-b', name: 'Захват с B', face: 'max', boundary: 'edge-open',
+      path: [line([400, 396], [500, 396])], profile: [[-7, 0], [7, 0], [7, 7], [-7, 7]],
+    };
+    const unresolved: Milling = {
+      ...groove, name: 'Без привязки', id: 'untied', boundary: 'edge-open',
+    };
+    const model = scene(panel({ max: [600, 400, 18], contours: [rectangle(600, 400)],
+      holes: [{ face: 'min', center: [200, 200], diameter: 5, depth: 8 }],
+      milling: [groove, edgeOpen, rear, unresolved],
+    }));
+    const drawing = createPartDrawing(model, 'panel', 'edge', 2)!;
+    expect(drawing).toMatchObject({ widthMm: 600, heightMm: 18, holes: [] });
+    expect(drawing.operations.map(({ number, face, edgeIndex, depthMm }) => ({ number, face, edgeIndex, depthMm })))
+      .toEqual([{ number: 3, face: 'A', edgeIndex: 2, depthMm: 8 }, { number: 4, face: 'B', edgeIndex: 2, depthMm: 7 }]);
+    const paths = drawing.paths.filter(path => path.kind === 'milling');
+    expect(paths.map(path => path.operation)).toEqual([3, 4]);
+    expect(pointsOf(paths[0].segments)).toContainEqual([270, 0]);
+    expect(pointsOf(paths[0].segments)).toContainEqual([500, 6.5]);
+    expect(pointsOf(paths[1].segments)).toContainEqual([100, 11]);
+    expect(pointsOf(paths[1].segments)).toContainEqual([200, 18]);
+    expect(createPartDrawing(model, 'panel', 'edge', 0)?.operations).toEqual([]);
+    expect(createPartDrawing(model, 'panel', 'machining')?.operations.some(operation => operation.number === 5)).toBe(false);
+  });
+
+  it('показывает наружную развёртку гиба и даёт ноль сечений для preview-only сцены', () => {
+    const bent = scene(panel({ max: [200, 140, 200], bend: { center: [0, 0],
+      outerRadius: 200, thickness: 8, arcDegrees: 90, startDegrees: 0 } }));
+    expect(listPanelDrawings(bent)[0]).toMatchObject({ bent: true, edges: [] });
+    const drawing = createPartDrawing(bent, 'panel', 'face-a')!;
+    expect(drawing.widthMm).toBeCloseTo(100 * Math.PI, 8);
+    expect(drawing.heightMm).toBe(140);
+    expect(drawing.notes.join(' ')).toMatch(/наружная развёртка/iu);
+    expect(createPartDrawing(bent, 'panel', 'edge', 0)).toBeUndefined();
+
+    const preview: Scene = { ...scene(), previewParts: [{ ...panel(), role: 'component', appearanceEditable: false }] };
+    expect(listPanelDrawings(preview)).toEqual([]);
+    expect(createPartDrawing(preview, 'panel', 'face-a')).toBeUndefined();
+  });
+});
