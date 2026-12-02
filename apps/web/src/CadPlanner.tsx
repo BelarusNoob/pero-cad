@@ -1,13 +1,16 @@
 import { ArrowLeft, Box, DoorClosed, FolderOpen, History, Layers3, LoaderCircle, Sparkles, SquareDashed, Trash2 } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { actionKey, ApiError, errorText, unconfirmedResponse } from './api';
+import { ApiError, errorText } from './api';
 import { dateLabel, millimetres, revisionNumber } from './format';
 import { plannerApi } from './planner-api';
 import { listPlannerTemplates, PlannerCatalog } from './PlannerCatalog';
 import { PlannerBlockFields } from './PlannerBlockFields';
 import { PlannerDownload } from './PlannerDownload';
 import { CadShare } from './CadShare';
+import type { DecorChange } from './decor-assets';
+import { useOwnerDecor } from './use-owner-decor';
+import type { OwnerDecorActions } from './use-owner-decor';
 import { Dialog } from './Dialog';
 import { PlannerReviewAppearance } from './PlannerReviewAppearance';
 import { PlannerKitchenAssistant, validKitchenCandidate } from './PlannerKitchenAssistant';
@@ -23,6 +26,7 @@ import { defaultRoom, dimensionFields, newOpening, offsetOrigins, openingFields,
 import type { OpeningDraft, OpeningKind, RoomDraft, Wall } from './planner-room-form';
 import { Brand } from './ProjectList';
 import { RoomPlan } from './RoomPlan';
+import { useCadMutation } from './use-cad-mutation';
 import { useCadRead } from './use-cad-read';
 import type { SessionExpired } from './use-cad-read';
 import { loadModelView } from './Workspace';
@@ -31,39 +35,6 @@ type View = 'plan' | 'model';
 type AssistantTarget = { kind: 'resize'; revisionId: string; blockId: string } | { kind: 'kitchen'; revisionId: string };
 const ModelView = lazy(loadModelView);
 const noPoll = () => false;
-
-function useSave(onExpired: SessionExpired) {
-  const running = useRef<AbortController | null>(null);
-  const last = useRef<{ payload: string; key: string } | undefined>(undefined);
-  const [busy, setBusy] = useState(false);
-  useEffect(() => () => running.current?.abort(), []);
-
-  async function save<T>(payload: unknown, send: (key: string, signal: AbortSignal) => Promise<T>) {
-    if (running.current) return;
-    const controller = new AbortController();
-    const signature = JSON.stringify(payload);
-    const key = last.current?.payload === signature ? last.current.key : actionKey();
-    last.current = { payload: signature, key };
-    running.current = controller;
-    setBusy(true);
-    try {
-      const result = await send(key, controller.signal);
-      if (controller.signal.aborted) return;
-      last.current = undefined;
-      return result;
-    } catch (failure) {
-      if (controller.signal.aborted) return;
-      if (!unconfirmedResponse(failure)) last.current = undefined;
-      if (failure instanceof ApiError && failure.status === 401) onExpired(failure);
-      else throw failure;
-    } finally {
-      running.current = null;
-      if (!controller.signal.aborted) setBusy(false);
-    }
-  }
-
-  return { busy, save };
-}
 
 function RoomDimensions({ draft, onChange, disabled }: {
   draft: RoomDraft;
@@ -96,7 +67,7 @@ function PlannerLibrary({ onProject, onExpired }: { onProject: (id: string) => v
   const [name, setName] = useState('');
   const [draft, setDraft] = useState(() => toRoomDraft(defaultRoom));
   const [error, setError] = useState('');
-  const mutation = useSave(onExpired);
+  const mutation = useCadMutation(onExpired);
 
   async function create(event: FormEvent) {
     event.preventDefault();
@@ -174,16 +145,18 @@ function OpeningFields({ opening, name, selected, disabled, onChange, onRemove }
   </fieldset>;
 }
 
-function PlannerRevisionModel({ projectId, revision, dark, showComments, onExpired }: {
+function PlannerRevisionModel({ projectId, revision, dark, showComments, appearance, onExpired }: {
   projectId: string;
   revision: PlannerRevisionInfo;
   dark: boolean;
   showComments: boolean;
+  appearance?: OwnerDecorActions;
   onExpired: SessionExpired;
 }) {
   const read = useCallback((signal: AbortSignal) => plannerApi.scene(projectId, revision.id, signal), [projectId, revision.id]);
   const model = useCadRead(read, noPoll, onExpired);
   const commentView = useCommentFocus();
+  const editor = useOwnerDecor(appearance, onExpired);
   const loading = <div className="empty-state" role="status"><LoaderCircle size={27} className="spin" />Открываем 3D…</div>;
   return <>
     {showComments && <OwnerReviewComments projectId={projectId} revisionId={revision.id}
@@ -192,12 +165,15 @@ function PlannerRevisionModel({ projectId, revision, dark, showComments, onExpir
       model.data ? <Suspense fallback={loading}>
         <ModelView revision={{ id: revision.id, number: revision.number, createdAt: revision.createdAt,
           scene: model.data, glb: { url: plannerApi.glb(projectId, revision.id) } }} dark={dark} allowLegacyMaterials={false}
-          showOverallDimensions={false} reviewComment={{ active: commentView.active }} />
+          showOverallDimensions={false} reviewAppearance={editor.reviewAppearance} reviewComment={{ active: commentView.active }} />
       </Suspense> : loading}
+    {editor.panel}
   </>;
 }
 
-function PlannerModel({ project, dark, onExpired }: { project: PlannerProject; dark: boolean; onExpired: SessionExpired }) {
+function PlannerModel({ project, dark, appearance, onExpired }: {
+  project: PlannerProject; dark: boolean; appearance?: OwnerDecorActions; onExpired: SessionExpired;
+}) {
   const { id, revision } = project;
   const { widthMm, depthMm, heightMm } = revision.snapshot.room;
   return <>
@@ -205,7 +181,8 @@ function PlannerModel({ project, dark, onExpired }: { project: PlannerProject; d
       data-room-width={widthMm} data-room-depth={depthMm} data-room-height={heightMm}>
       Внутренние размеры {millimetres(widthMm)} × {millimetres(depthMm)} × {millimetres(heightMm)} мм
     </p>
-    <PlannerRevisionModel projectId={id} revision={revision} dark={dark} onExpired={onExpired} showComments={!!revision.snapshot.blocks?.length} />
+    <PlannerRevisionModel projectId={id} revision={revision} dark={dark} onExpired={onExpired}
+      appearance={appearance} showComments={!!revision.snapshot.blocks?.length} />
   </>;
 }
 
@@ -278,7 +255,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const [saved, setSaved] = useState(false);
   const [appearanceRevision, setAppearanceRevision] = useState<number>();
   const [conflict, setConflict] = useState(false);
-  const mutation = useSave(onExpired);
+  const mutation = useCadMutation(onExpired);
   const readReviewed = useCallback((signal: AbortSignal) => plannerApi.reviewedRevisions(project.id, signal),
     [project.id, project.revision.id]);
   const reviewed = useCadRead(readReviewed, noPoll, onExpired);
@@ -429,6 +406,18 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     if (await applySuggestedBlocks(proposal.blocks)) setSelectedBlock(undefined);
   }
 
+  async function saveOwnerDecor(changes: DecorChange[]) {
+    if (changed || mutation.busy || conflict) return false;
+    const payload = { baseRevisionId: project.revision.id, changes };
+    const result = await mutation.save(payload, (key, signal) => plannerApi.applyOwnerAppearance(project.id, payload, key, signal));
+    if (!result) return false;
+    setProject(result);
+    setSaved(false);
+    setError('');
+    setAppearanceRevision(result.revision.number);
+    return true;
+  }
+
   async function applyAppearance(selection: PlannerReviewSelection) {
     if (mutation.busy || conflict || selection.revisionId !== project.revision.id) return;
     const payload = {
@@ -540,7 +529,9 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
           blocks={plotted} selectedBlock={selectedBlock} onSelectBlock={chooseBlock} onMoveBlock={mutation.busy ? undefined : moveBlock} /> :
           <div className="empty-state"><p>{fieldsError(parsed)}</p></div> : <>
           {changed && <p className="cad-status">Показана сохранённая редакция. Сохраните изменения, чтобы обновить 3D.</p>}
-          <PlannerModel key={project.revision.id} project={project} dark={dark} onExpired={onExpired} />
+          <PlannerModel key={project.revision.id} project={project} dark={dark} onExpired={onExpired}
+            appearance={{ editable: !changed && !conflict, busy: mutation.busy, mode: 'planner',
+              saved: project.revision.snapshot.appearance ?? [], onSave: saveOwnerDecor, onStale: () => setConflict(true) }} />
         </>}
       </section>
     </div>

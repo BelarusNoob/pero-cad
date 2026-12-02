@@ -1,11 +1,13 @@
 import { Link2Off, LoaderCircle } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { revisionNumber } from './format';
 import { Brand } from './ProjectList';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
-import { readReviewAsset, reviewDenied, reviewPath } from './review-api';
+import { readReviewAsset, reviewBaseAppearance, reviewBaseImage, reviewDenied, reviewPath } from './review-api';
 import { useReviewAppearance } from './review-appearance';
+import { useCadRead } from './use-cad-read';
+import { useArchivedTextures } from './use-decor-images';
 import type { ReviewCamera } from './review-camera';
 import { useCommentFocus, useReviewComments } from './review-comments';
 import type { ReviewCommentDraft, SetCommentDraft } from './review-comments';
@@ -23,6 +25,7 @@ type ReviewPage =
 type ReviewAccessEvent = { name: 'access'; versions: ReviewVersions } | { name: 'revoked' };
 
 const ModelView = lazy(loadModelView);
+const noPoll = () => false;
 const heartbeatTimeout = 7000;
 const validToken = /^[A-Za-z0-9_-]{43}$/;
 
@@ -225,6 +228,18 @@ function ReviewViewer({ token, snapshot, versions, draft, setDraft, dark, openin
   const [part, setPart] = useState<Part>();
   const [commentsOpen, setCommentsOpen] = useState(!!draft);
   const appearance = useReviewAppearance(token, review.allowAppearance, versions.appearanceVersion, onDenied);
+  const readArchive = useCallback(async (signal: AbortSignal) => {
+    try {
+      return await reviewBaseAppearance(token, signal);
+    } catch (failure) {
+      if (!signal.aborted && reviewDenied(failure)) onDenied();
+      throw failure;
+    }
+  }, [token, onDenied]);
+  const archive = useCadRead(readArchive, noPoll, onDenied);
+  const readImage = useCallback((sha256: string, signal: AbortSignal) => reviewBaseImage(token, sha256, signal), [token]);
+  const base = useArchivedTextures(archive.data, readImage);
+  const textures = useMemo(() => new Map([...base.textures, ...appearance.textures]), [base.textures, appearance.textures]);
   const comments = useReviewComments(token, review.allowComments, versions.commentsVersion, draft, setDraft, onDenied);
   const commentView = useCommentFocus();
 
@@ -245,6 +260,10 @@ function ReviewViewer({ token, snapshot, versions, draft, setDraft, dark, openin
     <ImportMachiningNotice scene={scene} />
     {scene.materials.some(material => material.appearanceEstimate) &&
       <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
+    {(archive.error || base.failed) && <div className="cad-status">
+      <p role="status">Не удалось показать сохранённые декоры.</p>
+      <button className="button small secondary" type="button" onClick={archive.error ? () => archive.refresh() : base.retry}>Повторить</button>
+    </div>}
     {appearance.readError && <p className="cad-status" role="status">{appearance.readError}</p>}
     {appearance.imageError && <div className="cad-status">
       <p role="status">Не удалось показать часть декоров.</p>
@@ -254,7 +273,9 @@ function ReviewViewer({ token, snapshot, versions, draft, setDraft, dark, openin
       <ModelView key={review.revisionId} dark={dark} allowLegacyMaterials={false}
         revision={{ id: review.revisionId, number: review.number, scene, glb: { url: reviewPath + '/glb' } }}
         preloadedGlb={glb}
-        reviewAppearance={review.allowAppearance ? { textures: appearance.textures, onEdit: appearance.ready ? openDecor : undefined } : undefined}
+        reviewAppearance={review.allowAppearance || textures.size ? {
+          textures, onEdit: review.allowAppearance && appearance.ready ? openDecor : undefined,
+        } : undefined}
         reviewComment={review.allowComments ? { onCreate: createComment, active: commentView.active } : undefined} />
     </Suspense>
     {part && <ReviewDecorPanel token={token} part={part} selected={appearance.overrides.get(part.id)}
