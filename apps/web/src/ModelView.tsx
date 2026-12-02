@@ -1,5 +1,7 @@
+import { Checkbox, Drawer } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { BookOpen, Box, BrickWall, Check, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, TriangleAlert } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { DecorPanel } from './DecorPanel';
 import { Dialog } from './Dialog';
 import { api } from './api';
@@ -22,6 +24,7 @@ import { setMechanismOpen, type MotionTargets } from './viewer-motion';
 import { readWallLengthMm, wallCentimetres, wallLengthMm } from './wall-editor-overlay';
 import './wall-editor.css';
 import './planner-placement.css';
+import './model-view-panels.css';
 
 const groupNames = { board: 'Корпус', front: 'Фасады', back: 'Задние стенки', component: 'Комплектующие' };
 type Group = keyof typeof groupNames;
@@ -32,7 +35,8 @@ const panelStyles: { id: PanelStyle; label: string }[] = [
   { id: 'white', label: 'Белые панели' },
   { id: 'color', label: 'Закрашенные панели' },
 ];
-type Menu = 'groups' | 'parts' | ViewerPick;
+const panelTitles = { groups: 'Видимость групп', parts: 'Детали редакции' };
+type Menu = keyof typeof panelTitles | ViewerPick;
 type PlacementStatus = Pick<PlacementHint, 'valid' | 'wallId'> & { label: string };
 const emptyRoom: Scene = { name: 'Помещение', units: 'mm', panels: [], modules: [], materials: [],
   referenceView: { direction: [1.05, 2.2, -1.4], flipDepth: false } };
@@ -92,6 +96,11 @@ export default function ModelView({
   const [hidden, setHidden] = useState(new Set<string>());
   const [wallVisibility, setWallVisibility] = useState<{ revisionId: string; visible: boolean }>();
   const [menu, setMenu] = useState<Menu>();
+  const compact = useMediaQuery('(max-width: 47.99375em)');
+  const panel = typeof menu === 'string' ? menu : undefined;
+  const panelId = useId();
+  // В истории обзоров панель открывается внутри диалога Mantine. Escape обрабатывает верхняя панель.
+  const drawerEscape = compact ? { 'data-mantine-stop-propagation': 'true' } : undefined;
   const [decorTarget, setDecorTarget] = useState<string>();
   const [pending, setPending] = useState<Map<string, DecorItem>>(() => new Map());
   const [motionTargets, setMotionTargets] = useState<MotionTargets>(() => new Map());
@@ -101,6 +110,8 @@ export default function ModelView({
   const cameraHost = useRef<HTMLDivElement>(null);
   const dimensionsOverlay = useRef<HTMLCanvasElement>(null);
   const detailsButton = useRef<HTMLButtonElement>(null);
+  const layersButton = useRef<HTMLButtonElement>(null);
+  const panelPopover = useRef<HTMLDivElement>(null);
   const controller = useRef<ReturnType<typeof createViewer> | null>(null);
   const appliedComment = useRef<{ key: string; viewer: ReturnType<typeof createViewer> } | null>(null);
   const activeComment = reviewComment?.active;
@@ -274,11 +285,16 @@ export default function ModelView({
   }, [activeComment, classification, motions, viewer, wallIds, revision.id]);
 
   useEffect(() => {
-    if (!menu) return;
+    if (panel && !compact) panelPopover.current?.querySelector<HTMLElement>('input, button:not(:disabled)')?.focus({ preventScroll: true });
+  }, [panel, compact]);
+
+  useEffect(() => {
+    if (!menu || (panel && compact)) return;
     function close(event: KeyboardEvent) {
-      if (event.key !== 'Escape') return;
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
       setMenu(undefined);
-      if (typeof menu === 'object' && !menu.touch) detailsButton.current?.focus({ preventScroll: true });
+      if (menu === 'groups') layersButton.current?.focus({ preventScroll: true });
+      if (menu === 'parts' || (typeof menu === 'object' && !menu.touch)) detailsButton.current?.focus({ preventScroll: true });
     }
     function outside(event: PointerEvent) {
       if (!(event.target instanceof Element) || !event.target.closest('.viewer-popover, .viewport-toolbar, .details-button')) setMenu(undefined);
@@ -286,7 +302,7 @@ export default function ModelView({
     window.addEventListener('keydown', close);
     window.addEventListener('pointerdown', outside, true);
     return () => { window.removeEventListener('keydown', close); window.removeEventListener('pointerdown', outside, true); };
-  }, [menu]);
+  }, [menu, panel, compact]);
 
   // Закрытие панели декоров: предпросмотр и черновые замены сбрасываются.
   function closeDecor() {
@@ -333,6 +349,12 @@ export default function ModelView({
     if (next !== 'top') setWallLengthInput(undefined);
     setView(next);
     controller.current?.setView(next);
+  }
+
+  function closePanel() {
+    setMenu(undefined);
+    const trigger = panel === 'groups' ? layersButton : detailsButton;
+    trigger.current?.focus({ preventScroll: true });
   }
 
   function hidePart(id: string) {
@@ -382,6 +404,37 @@ export default function ModelView({
     {onExport && revision.bazis?.status === 'ready' && <button type="button" className="button secondary" onClick={onExport}><Download size={16} /> В Базис</button>}
   </div>;
 
+  const panelContents = panel === 'groups' ? <div className="layer-options scrollable">
+    {presentGroups.map(group => <Checkbox key={group} className="layer-option" size={compact ? 'sm' : 'xs'}
+      label={groupNames[group]} checked={groups[group]} {...drawerEscape} onChange={event => {
+        const checked = event.currentTarget.checked;
+        setGroups(previous => ({ ...previous, [group]: checked }));
+        if (!checked && selected && classification.get(selected)?.category === group) setSelected(undefined);
+      }} />)}
+    {!!scene.groups?.length && <div className="assembly-layers">{scene.groups.map(group => <Checkbox key={group.id}
+      className="layer-option" size={compact ? 'sm' : 'xs'} label={group.name} checked={!hiddenGroups.has(group.id)}
+      {...drawerEscape} onChange={event => {
+        const checked = event.currentTarget.checked;
+        setHiddenGroups(previous => {
+          const next = new Set(previous);
+          if (checked) next.delete(group.id);
+          else next.add(group.id);
+          return next;
+        });
+        if (!checked && selected && classification.get(selected)?.hierarchy.includes(group.id)) setSelected(undefined);
+      }} />)}</div>}
+  </div> : panel === 'parts' ? <div className="part-options scrollable">{parts.map(item => {
+    const layer = classification.get(item.id);
+    const displayed = !!layer && groups[layer.category] && !displayHidden.has(item.id) && !layer.hierarchy.some(id => hiddenGroups.has(id));
+    return <button type="button" key={item.id} disabled={!displayed} {...drawerEscape} onClick={() => {
+      setSelected(item.id);
+      onPartPick?.(item);
+      setMenu({ id: item.id, point: [12, (cameraHost.current?.clientHeight ?? 200) - 22], touch: false });
+    }}>
+      <span>{item.name}</span>{selected === item.id ? <Check size={14} /> : !displayed ? <EyeOff size={14} /> : null}
+    </button>;
+  })}</div> : null;
+
   return <div className="model-body">
     {parts.length > 0 && <div className="model-commands">
       <div className="model-shading" role="group" aria-label="Отображение панелей">
@@ -416,7 +469,11 @@ export default function ModelView({
           {credits.length > 0 && <button className="viewer-tool" type="button" aria-label="Модели и лицензии" title="Модели и лицензии"
             onClick={() => setCreditsOpen(true)}><BookOpen size={16} aria-hidden="true" /></button>}
           {showOverallDimensions && !wallActive && !replaceRoom && <button type="button" className="viewer-tool" aria-pressed={dimensions} title="Размеры" onClick={() => setDimensions(visible => !visible)}><Ruler size={16} /><span>Размеры</span></button>}
-          <button type="button" className="viewer-tool" aria-expanded={menu === 'groups'} aria-label="Группы деталей" title="Группы деталей" onClick={() => setMenu(menu === 'groups' ? undefined : 'groups')}><Layers3 size={16} /><ChevronDown className="layers-arrow" size={12} /></button>
+          <button ref={layersButton} type="button" className="viewer-tool layers-button" aria-expanded={panel === 'groups'}
+            aria-controls={panel === 'groups' ? panelId : undefined} aria-haspopup={compact ? 'dialog' : undefined}
+            aria-label="Группы деталей" title="Группы деталей" onClick={() => setMenu(panel === 'groups' ? undefined : 'groups')}>
+            <Layers3 size={16} /><ChevronDown className="layers-arrow" size={12} />
+          </button>
         </div>}
       </div>
       {draftLength !== undefined && draftLength > 0 && <div className="wall-editor-length">
@@ -463,36 +520,21 @@ export default function ModelView({
         projectId={projectId} baseRevisionId={revision.id} onPick={item => pickDecor(decorPart.id, item)}
         onDiscard={closeDecor} onSubmitted={commitDecor} />}
       {activeWarnings.length > 0 && <div className="movement-warnings scrollable" role="status">{activeWarnings.map(motion => <div className="movement-warning" key={motion.id}><TriangleAlert size={15} /><span>{warnings.get(motion.id)}</span></div>)}</div>}
-      {typeof menu === 'string' && <div className={`viewer-popover ${menu === 'parts' ? 'part-popover' : ''}`}>
-        <h3>{menu === 'groups' ? 'Видимость групп' : 'Детали редакции'}</h3>
-        {menu === 'groups' ? <div className="layer-options scrollable">{presentGroups.map(group => <label className="layer-option" key={group}>
-          <input type="checkbox" checked={groups[group]} onChange={event => {
-            const checked = event.target.checked;
-            setGroups(previous => ({ ...previous, [group]: checked }));
-            if (!checked && selected && classification.get(selected)?.category === group) setSelected(undefined);
-          }} />{groupNames[group]}</label>)}
-          {!!scene.groups?.length && <div className="assembly-layers">{scene.groups.map(group => <label className="layer-option" key={group.id}>
-            <input type="checkbox" checked={!hiddenGroups.has(group.id)} onChange={event => {
-              const next = new Set(hiddenGroups);
-              if (event.target.checked) next.delete(group.id);
-              else {
-                next.add(group.id);
-                if (selected && classification.get(selected)?.hierarchy.includes(group.id)) setSelected(undefined);
-              }
-              setHiddenGroups(next);
-            }} />{group.name}</label>)}</div>}
-        </div> : <div className="part-options scrollable">{parts.map(item => {
-            const layer = classification.get(item.id);
-            const displayed = !!layer && groups[layer.category] && !displayHidden.has(item.id) && !layer.hierarchy.some(id => hiddenGroups.has(id));
-            return <button type="button" key={item.id} disabled={!displayed} onClick={() => {
-              setSelected(item.id);
-              onPartPick?.(item);
-              setMenu({ id: item.id, point: [12, (cameraHost.current?.clientHeight ?? 200) - 22], touch: false });
-            }}>
-              <span>{item.name}</span>{selected === item.id ? <Check size={14} /> : !displayed ? <EyeOff size={14} /> : null}
-            </button>;
-          })}</div>}
-      </div>}
+      {panel && (compact ? <Drawer opened position="bottom" title={panelTitles[panel]} onClose={closePanel}
+        closeOnEscape={false} returnFocus={false} closeButtonProps={{ 'aria-label': 'Закрыть', ...drawerEscape }}
+        overlayProps={{ backgroundOpacity: .48 }} classNames={{ content: 'viewer-panel-drawer scrollable' }}
+        attributes={{ content: { id: panelId, ...drawerEscape } }} onKeyDown={event => {
+          if (event.key !== 'Escape' || event.nativeEvent.isComposing) return;
+          event.preventDefault();
+          event.stopPropagation();
+          closePanel();
+        }}>
+        {panelContents}
+      </Drawer> : <div ref={panelPopover} id={panelId} role="group" aria-labelledby={`${panelId}-title`}
+        className={`viewer-popover ${panel === 'parts' ? 'part-popover' : ''}`}>
+        <h3 id={`${panelId}-title`}>{panelTitles[panel]}</h3>
+        {panelContents}
+      </div>)}
       {part && <div className="selected-part" aria-live="polite"><div className="selected-label"><i style={{ background: material?.color }} /><div><strong>{part.name}</strong><span>{[module?.name, groupName, material?.name].filter(Boolean).join(' · ')}</span></div></div>
         <span className="part-measures">{part.max.map((value, index) => millimetres(value - part.min[index])).join(' × ')} мм</span>
         <button className="icon-button" type="button" title="Скрыть деталь" aria-label="Скрыть деталь" onClick={() => hidePart(part.id)}><EyeOff size={17} /></button></div>}
@@ -506,7 +548,11 @@ export default function ModelView({
     </div>
     {parts.length > 0 && <div className="model-info">
       <div className="model-stats">
-        <button ref={detailsButton} className="button small details-button" type="button" aria-expanded={menu === 'parts'} onClick={() => setMenu(menu === 'parts' ? undefined : 'parts')}><ListFilter size={15} />{count(parts.length, 'деталь', 'детали', 'деталей')}</button>
+        <button ref={detailsButton} className="button small details-button" type="button" aria-expanded={panel === 'parts'}
+          aria-controls={panel === 'parts' ? panelId : undefined} aria-haspopup={compact ? 'dialog' : undefined}
+          onClick={() => setMenu(panel === 'parts' ? undefined : 'parts')}>
+          <ListFilter size={15} />{count(parts.length, 'деталь', 'детали', 'деталей')}
+        </button>
         {hidden.size > 0 && <button className="button small text-action" type="button" onClick={() => setHidden(new Set())}>Вернуть скрытые ({hidden.size})</button>}
         {suspension > 1 && <span className="floor-level">Низ от пола {millimetres(suspension)} мм</span>}
         {showOverallDimensions && size && <div className="model-size" aria-label={`Ширина ${millimetres(size[0])}, высота ${millimetres(size[1])}, глубина ${millimetres(size[2])} миллиметров`}>
