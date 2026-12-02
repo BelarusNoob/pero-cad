@@ -5,7 +5,6 @@ import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import sharp from 'sharp';
 import { cadAcceptanceOrigin } from './cad-import.mjs';
 
 const { values } = parseArgs({ options: {
@@ -22,7 +21,10 @@ const prefix = base + '/api/web/cad';
 const fixture = await readFile(values.file);
 const screenshotDir = values['screenshots-dir'];
 if (screenshotDir) await mkdir(screenshotDir, { recursive: true });
-const photo = await sharp({ create: { width: 40, height: 24, channels: 3, background: '#897057' } }).png().toBuffer();
+const photo = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAACgAAAAYCAIAAAAH5iiXAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAN0lEQVRIiWPoLAgfEMQwanHBaFB3jiau8NHsVDBagHSOFpnho5VEwWi1GD5aLRaMVoudQ71aBAD5rOw9aRo1QAAAAABJRU5ErkJggg==',
+  'base64',
+);
 const hash = data => createHash('sha256').update(data).digest('hex');
 const browser = await chromium.launch({
   headless: true,
