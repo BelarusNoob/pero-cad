@@ -94,7 +94,7 @@ A-запись `cad-staging.peromebel.by`.
 ```sh
 systemctl start pero-cad-staging-watch.service
 systemctl enable --now pero-cad-staging-watch.timer
-python3 /opt/pero-cad-staging/deploy/staging_watch.py --status
+/opt/pero-cad-staging/runtime/node-v22.23.5/bin/node /opt/pero-cad-staging/deploy/staging-watch.mjs --status
 journalctl -u pero-cad-staging-watch.service -n 30
 ```
 
@@ -105,4 +105,4 @@ journalctl -u pero-cad-staging-watch.service -n 30
 Дамп перед переключением доступен в `state/pre-deploy.dump`. После сбоя
 запуска watcher возвращает последнюю рабочую пару и оставляет дамп для
 восстановления. После устранения причины повторите запуск командой
-`python3 /opt/pero-cad-staging/deploy/staging_watch.py --force-retry`.
+`/opt/pero-cad-staging/runtime/node-v22.23.5/bin/node /opt/pero-cad-staging/deploy/staging-watch.mjs --force-retry`.

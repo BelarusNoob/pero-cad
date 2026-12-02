@@ -58,7 +58,7 @@ jobs:
           node --test --test-concurrency=1 scripts/ci/test_registry.mjs scripts/ci/test_registry_workflows.mjs scripts/ci/test_staging_registry.mjs scripts/ci/test_legacy_artifacts.mjs
           python -B -m unittest discover -s scripts/ci -p 'test_*.py'
           node --test --test-concurrency=1 infra/deploy/test_bootstrap_secrets.mjs infra/deploy/test_authorize_original_retry.mjs infra/deploy/test_install_node_runtime.mjs
-          node --test --test-concurrency=1 infra/deploy/test_watcher_cli.mjs infra/deploy/test_watch_contract.mjs infra/deploy/test_watch_runtime.mjs infra/deploy/test_watch_acceptance.mjs
+          node --test --test-concurrency=1 infra/deploy/test_watcher_cli.mjs infra/deploy/test_watch_contract.mjs infra/deploy/test_watch_runtime.mjs infra/deploy/test_watch_acceptance.mjs infra/deploy/test_staging_deploy_wiring.mjs infra/deploy/test_staging_watch.mjs
           python -B -m unittest discover -s infra/deploy -p 'test_*.py'
           for script in infra/deploy/*.sh; do
             bash -n "$script"
