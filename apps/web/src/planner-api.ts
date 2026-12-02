@@ -1,6 +1,7 @@
 import { json, request } from './api';
 import type { DecorChange } from './decor-assets';
 import type { PlannerAiReply, PlannerAiSelection } from '../../../packages/web-model/src/planner-ai-types';
+import type { PlannerAiRendition, PlannerAiSource, PlannerAiSourceKind } from '../../../packages/web-model/src/planner-ai-source-types';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
 import type { PlannerRoom, PlannerSnapshot } from '../../../packages/web-model/src/planner-room-schema';
 import type { PlannerInteriorItem } from '../../../packages/web-model/src/interior-catalog-types';
@@ -20,13 +21,14 @@ export type PlannerReviewSelection = {
 type ReviewAppearanceChange = { baseRevisionId: string; reviewId: string; appearanceVersion: number };
 type PlannerInstruction = { baseRevisionId: string; instruction: string };
 export type PlannerDraft = { room: PlannerRoom; blocks?: PlannerBlockInstance[]; catalogItems?: PlannerInteriorItem[] };
-type CommandInstruction = PlannerInstruction & { draft?: PlannerDraft; selection?: PlannerAiSelection };
+type CommandInstruction = PlannerInstruction & { draft?: PlannerDraft; selection?: PlannerAiSelection; renditions?: string[] };
 
 const projects = '/cad/planner/projects';
 const projectPath = (id: string) => `${projects}/${encodeURIComponent(id)}`;
 const revisionPath = (id: string, revision: string, asset: 'scene' | 'glb' | 'b3d' | 'review-appearance') =>
   `${projectPath(id)}/revisions/${encodeURIComponent(revision)}/${asset}`;
 const proposalPath = (id: string, proposal: string) => `${projectPath(id)}/proposals/${encodeURIComponent(proposal)}`;
+const sourcePath = (id: string) => `${projectPath(id)}/sources`;
 
 function plannerDraftRequest<Draft extends PlannerDraft>(draft: Draft) {
   return { ...draft, catalogItems: draft.catalogItems?.map(({ id, asset: { id: assetId, sha256, version }, anchor }) =>
@@ -61,6 +63,19 @@ export const plannerApi = {
   },
   proposalGlb(id: string, proposal: string) {
     return `/api/web${proposalPath(id, proposal)}/glb`;
+  },
+  async listSources(id: string, signal: AbortSignal) {
+    return (await request<{ sources: PlannerAiSource[] }>(sourcePath(id), { signal })).sources;
+  },
+  uploadSource(id: string, purpose: PlannerAiSourceKind, file: File, signal: AbortSignal) {
+    const body = new FormData();
+    body.set('purpose', purpose);
+    body.set('file', file);
+    return request<{ source: PlannerAiSource; rendition?: PlannerAiRendition }>(sourcePath(id), { method: 'POST', body, signal });
+  },
+  async renderSource(id: string, sourceId: string, page: number, signal: AbortSignal) {
+    return (await request<{ rendition: PlannerAiRendition }>(`${sourcePath(id)}/${encodeURIComponent(sourceId)}/renditions`,
+      { ...json({ page }), signal })).rendition;
   },
   async reviewedRevisions(id: string, signal: AbortSignal) {
     return (await request<{ revisions: PlannerRevisionInfo[] }>(`${projectPath(id)}/reviewed-revisions`, { signal })).revisions;

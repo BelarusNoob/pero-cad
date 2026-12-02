@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
+import sharp from 'sharp';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { changeWebMaterial, compileWebModel, defaultDecorCatalog, demoWebSpec, decorTextureParams, materialOptions } from '@bazis/web-model';
 import { migrate } from '@bazis/storage';
@@ -718,6 +719,47 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     });
     expect(result.statusCode, result.body).toBe(201);
     expect(result.json().project.revision.snapshot.room.wallGraph.walls).toHaveLength(127);
+  });
+
+  it('хранит исходный чертёж и выбранную страницу только в проекте владельца', async () => {
+    const root = `${prefix}/planner/projects`;
+    const headers = { cookie: alice };
+    const room = { widthMm: 3900, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100, openings: [] };
+    const created = await app.inject({ method: 'POST', url: root, headers: { ...headers, 'idempotency-key': 'planner-source-owner' },
+      payload: { name: 'Проект с исходным чертежом', room } });
+    expect(created.statusCode).toBe(201);
+    const { project } = created.json();
+    const path = `${root}/${project.id}/sources`;
+    const bytes = await sharp({ create: { channels: 3, width: 120, height: 75, background: '#dededb' } }).png().toBuffer();
+    const boundary = 'pero-room-plan-source';
+    const form = {
+      method: 'POST' as const, url: path,
+      headers: { ...headers, 'content-type': `multipart/form-data; boundary=${boundary}` },
+      payload: Buffer.concat([
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="purpose"\r\n\r\nroom-plan\r\n` +
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="room.png"\r\nContent-Type: image/png\r\n\r\n`),
+        bytes,
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]),
+    };
+    const oversized = Buffer.concat([Buffer.alloc(13 * 1024 * 1024, 0x78), Buffer.from('\r\n'), form.payload]);
+    expect((await app.inject({ ...form, headers: { ...form.headers, 'content-length': String(oversized.length) },
+      payload: oversized })).statusCode).toBe(413);
+    const upload = await app.inject(form);
+    expect(upload.statusCode, upload.body).toBe(201);
+    const { source, rendition } = upload.json();
+    expect(source).toMatchObject({ kind: 'room-plan', name: 'room.png', pageCount: 1, mimeType: 'image/png', sha256: digest(bytes) });
+    expect(rendition).toMatchObject({ sourceId: source.id, page: 1, widthPx: 120, heightPx: 75 });
+    expect((await app.inject(form)).json()).toEqual({ source, rendition });
+    expect((await app.inject({ url: path, headers })).json().sources).toEqual([source]);
+    const download = await app.inject({ url: source.originalUrl, headers });
+    expect(download.headers['content-disposition']).toContain('room.png');
+    expect(download.rawPayload.equals(bytes)).toBe(true);
+    expect((await app.inject({ url: source.originalUrl, headers: { cookie: bob } })).statusCode).toBe(404);
+    expect((await app.inject({ url: rendition.previewUrl, headers: { cookie: bob } })).statusCode).toBe(404);
+    expect((await app.inject({ url: rendition.previewUrl, headers })).headers['content-type']).toBe('image/png');
+    expect((await app.inject({ method: 'POST', url: `${path}/${source.id}/renditions`, headers, payload: { page: 2 } })).statusCode).toBe(422);
+    expect((await app.inject({ url: `${root}/${project.id}`, headers })).json().project.revision).toEqual(project.revision);
   });
 
   it('готовит точный 3D-предпросмотр команды ИИ и применяет его одной редакцией', async () => {

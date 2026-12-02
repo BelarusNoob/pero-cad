@@ -70,6 +70,12 @@ node scripts/acceptance/browser/cad-room.mjs --base-url "$PERO_BASE_URL"
 node scripts/acceptance/browser/cad-ai-commands.mjs --base-url "$PERO_BASE_URL"
 ```
 
+`cad-room-plan-source.mjs` загружает двухстраничный PDF, выбирает второй лист, сверяет SHA-256 исходника и подготовленной страницы. Живая модель строит комнату 4200 × 3000 мм с окном и дверью. Сценарий также проверяет доступность исходника сотруднику и запрос масштаба для неподписанного плана. `--control-scale` проверяет ввод размеров там, где локальная система не извлекает подписи PDF.
+
+```sh
+node scripts/acceptance/browser/cad-room-plan-source.mjs --base-url "$PERO_BASE_URL" --pdf "$PERO_ROOM_PDF" --unscaled "$PERO_ROOM_WITHOUT_SCALE"
+```
+
 `cad-walls.mjs` рисует на пустом 3D-холсте косой замкнутый контур и проверяет пол после перезагрузки. В отдельной комнате он задаёт длину незамкнутой стены по линейке и сверяет 1 235 мм в сохранённой редакции.
 
 ```sh

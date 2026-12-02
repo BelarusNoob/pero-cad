@@ -7,6 +7,8 @@ import { ownerAppearanceChanges } from './cad-owner-appearance.js';
 import { plannerFurnitureScene } from '../../../../packages/web-model/src/planner-export.js';
 import type { CadPlannerStore } from './cad-planner-store.js';
 import { plannerBodyLimit, preparePlannerRevision } from './cad-planner-projection.js';
+import { registerPlannerSourceRoutes } from './cad-planner-source-routes.js';
+import type { CadPlannerSources } from './cad-planner-sources.js';
 import { registerCadPlannerCatalog } from './cad-planner-catalog.js';
 import { registerCadPlannerAssistant } from './cad-planner-assistant.js';
 import { registerInteriorCatalog } from './cad-interior-catalog.js';
@@ -22,12 +24,14 @@ export function registerCadPlannerRoutes(
   store: CadPlannerStore,
   requireOwner: (request: FastifyRequest) => Promise<string>,
   exportB3d: WebRuntime['exportB3d'],
+  sources: CadPlannerSources,
   callPlannerModel?: typeof callModel,
 ) {
   const exportFlights = new Map<string, Promise<Buffer>>();
   registerCadPlannerCatalog(app, requireOwner);
   registerInteriorCatalog(app, requireOwner);
-  registerCadPlannerAssistant(app, path, store, requireOwner, callPlannerModel);
+  registerPlannerSourceRoutes(app, sources, requireOwner);
+  registerCadPlannerAssistant(app, path, store, requireOwner, sources, callPlannerModel);
   app.get(path, async request => ({ projects: await store.list(await requireOwner(request)) }));
 
   app.post<{ Body: { name?: unknown; room?: unknown; blocks?: unknown; catalogItems?: unknown } }>(path, { bodyLimit: plannerBodyLimit }, async (request, reply) => {

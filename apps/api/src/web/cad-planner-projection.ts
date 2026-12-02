@@ -30,6 +30,7 @@ export async function readPlannerSnapshot(
   if (blocks.data.length || base?.blocks !== undefined) snapshot.blocks = blocks.data;
   const catalogItems = await parsePlannerInterior(catalog, base);
   if (catalogItems !== undefined) snapshot.catalogItems = catalogItems;
+  if (base?.sourceInputs) snapshot.sourceInputs = base.sourceInputs;
   if (base?.appearance) snapshot.appearance = base.appearance;
   return snapshot;
 }

@@ -14,6 +14,7 @@ import { buildBazisPackage } from './bazis-package.js';
 import { createCadImportWorker } from './cad-import-worker.js';
 import { ownerAppearanceChanges, ownerAppearanceImageHash, prepareImportedOwnerAppearance } from './cad-owner-appearance.js';
 import { registerCadPlannerRoutes } from './cad-planner-routes.js';
+import { CadPlannerSources } from './cad-planner-sources.js';
 import { CadPlannerStore } from './cad-planner-store.js';
 import { CadReviewEvents } from './cad-review-events.js';
 import { CadReviewStore, type CadReviewCommentView } from './cad-review-store.js';
@@ -299,7 +300,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
 
   if (options.convertCadImport) {
     registerCadPlannerRoutes(app, new CadPlannerStore(pool), request => requireSession(request, true),
-      options.runtime.exportB3d, options.callPlannerModel);
+      options.runtime.exportB3d, new CadPlannerSources(pool), options.callPlannerModel);
     const cad = new CadStore(pool);
     const importWorker = createCadImportWorker(cad, options.convertCadImport);
     app.addHook('onReady', async () => { importWorker.start(); });
