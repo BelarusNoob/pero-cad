@@ -356,7 +356,6 @@ svg { flex-shrink: 0; }
 .chat-model-option svg { color: var(--accent-ink); }
 .composer-model-notice { display: flex; align-items: flex-start; gap: 5px; padding: 6px 2px 0; color: var(--warning); font-size: 11px; line-height: 1.4; }
 .composer-model-notice button { padding: 0 4px; border-radius: 3px; }
-.attachment-hint { display: flex; align-items: center; gap: 4px; color: var(--quiet); font: 10px var(--code); }
 .send-button, .sign-in-small { margin-left: auto; min-height: 32px; }
 .send-button { width: 33px; height: 33px; padding: 0; }
 .archive-footer { display: flex; align-items: center; justify-content: space-between; gap: 7px; }

@@ -62,5 +62,6 @@ it('мастер видит недоступный конструктор и о�
   const source = await readFile(new URL('../../apps/web/src/App.tsx', import.meta.url), 'utf8');
   expect(source).toContain("session?.role === 'master'");
   expect(source).toContain('Конструктор · В разработке');
-  expect(source).toMatch(/master && \(route\.planner \|\| archiveRequested\)[\s\S]{0,550}Конструктор недоступен[\s\S]{0,100}Архив проектов недоступен/);
+  expect(source).toMatch(/route\.planner && !sysadmin\)[\s\S]{0,160}Конструктор недоступен/);
+  expect(source).toMatch(/master && archiveRequested\)[\s\S]{0,160}Архив проектов недоступен/);
 });

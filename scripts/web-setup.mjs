@@ -28,6 +28,7 @@ try {
     'WEB_DEMO_ENABLED=1',
     'BAZIS_WEB_SESSION_SECURE=0',
     'BAZIS_WEB_INVITES=engineer:' + invite,
+    'BAZIS_WEB_SYSADMIN_HANDLES=engineer',
     'PERO_OPENCODE_PASSWORD=' + token(30),
     '# Add the OpenCode Go secret on the server to enable project generation.',
     'OPENCODE_GO_API_KEY=',

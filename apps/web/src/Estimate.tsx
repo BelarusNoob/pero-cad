@@ -42,7 +42,8 @@ export function EstimateView({ revision, editable, pending, onChangeMaterial }: 
         {estimate.priceList && <p className="estimate-item-meta">Прайс {estimate.priceList.version} · {fullDate(estimate.priceList.effectiveFrom)}</p>}
       </div>
       <Statistics data={estimate} />
-      <button className="button secondary" type="button" onClick={() => setMaterialsOpen(true)}><SlidersHorizontal size={16} /> Выбрать материалы</button>
+      <button className="button secondary" type="button" onClick={() => setMaterialsOpen(true)}><SlidersHorizontal size={16} />
+        {editable ? 'Выбрать материалы' : 'Материалы проекта'}</button>
     </div>
     <div className="estimate-groups">
       {groups.map(spec => {

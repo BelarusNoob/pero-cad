@@ -169,6 +169,7 @@ describe.skipIf(!connectionString)('доказательство HTTP-вызов
       postgres: { host: '', port: 0, database: '', user: '', password: '' },
       apiHost: '127.0.0.1', apiPort: 0, publicApiUrl: 'http://localhost', masterKey: 'receipt-integration', opencodeUrl: '',
     }, pool, web: { demoEnabled: false, demoRecipeVersion: 1, staticRoot: 'apps/web/dist', secureCookies: false, invites,
+      systemAdministratorOwners: new Set(invites.keys()),
       runtime: {
         plan: async (input) => {
           const injected = injectedPlanningErrors.get(input.text);

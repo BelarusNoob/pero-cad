@@ -54,6 +54,7 @@ describe.skipIf(!connectionString)('подтверждение версиони�
       pool,
       web: { demoEnabled: false, demoRecipeVersion: 1, staticRoot: 'apps/web/dist', secureCookies: false,
         invites: new Map([['employee:dimension-reviewer', digest('dimension-owner')], ['employee:dimension-foreign', digest('dimension-foreign')]]),
+        systemAdministratorOwners: new Set(['employee:dimension-reviewer', 'employee:dimension-foreign']),
         runtime: { plan: planner, reviewArtifact: inspect, compile: spec => compileWebModel(spec), demo: () => fixtureSpec(600),
           listModels: models, materials: materialOptions, changeMaterial: changeWebMaterial, exportB3d: exports } },
     });

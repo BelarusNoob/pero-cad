@@ -120,6 +120,7 @@
 .pero-home-card-icons { display: flex; width: 100%; align-items: center; justify-content: space-between; color: var(--accent-ink); }
 .pero-home-card-icon { display: grid; width: 46px; height: 46px; place-items: center; background: var(--accent-surface); border-radius: 11px; }
 .pero-home-card-title { margin-block-start: 21px; font-size: clamp(20px, 2.6vw, 25px); line-height: 1.15; font-weight: 650; overflow-wrap: anywhere; }
+.pero-home-card-status { margin-block-start: 5px; color: var(--muted); font-size: 13px; }
 .pero-home-card-description { margin-block-start: 8px; max-width: 33ch; color: var(--muted); font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
 
 .pero-access-layout {
@@ -220,7 +221,8 @@
   }
 
   .pero-shell-nav .pero-shell-link { flex-direction: column; justify-content: center; gap: 3px; padding: 4px 1px; min-width: 0; min-height: 44px; }
-  .pero-shell-nav .pero-shell-link:disabled { gap: 1px; padding-block: 0; }
+  .pero-shell-nav .pero-shell-link:has(.pero-shell-link-status) { gap: 1px; padding-block: 0; }
+  .pero-shell-link:has(.pero-shell-link-status) .mantine-NavLink-label { display: block; line-height: 1.15; }
   .pero-shell-link .mantine-NavLink-section { margin: 0; }
   .pero-shell-link .mantine-NavLink-body { min-width: 0; flex: 0 1 auto; }
   .pero-shell-link .mantine-NavLink-label { font-size: 11.5px; }

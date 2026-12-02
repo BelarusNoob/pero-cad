@@ -88,7 +88,8 @@ export function Workspace({ project, revision, tab, dark, loading, readOnly, onT
   }, []);
   if (!project) return <main className="workspace workspace-placeholder" aria-label="Рабочее поле">
     <div className="empty-state">{loading ? <LoaderCircle className="spin" size={30} /> : <FolderOpen size={32} />}
-      <h1>{loading ? 'Загружаем проекты…' : 'Откройте проект'}</h1><p>{loading ? '' : 'Выберите проект в списке или создайте новый.'}</p>
+      <h1>{loading ? 'Загружаем проекты…' : 'Откройте проект'}</h1>
+      {!loading && <p>{readOnly ? 'Выберите проект в списке.' : 'Выберите проект в списке или создайте новый.'}</p>}
     </div>
   </main>;
 
@@ -109,8 +110,13 @@ export function Workspace({ project, revision, tab, dark, loading, readOnly, onT
         className="workspace-tab" onClick={() => onTab(id)}><Icon size={17} />{label}{id === 'estimate' && estimateTotal != null && <small>{money(estimateTotal, true)}</small>}</button>)}
     </div>
     <section className="workspace-panel" id="workspace-panel" role="tabpanel" aria-labelledby={`tab-${tab}`}>
-      {tab === 'model' && (revision ? <Suspense fallback={<div className="empty-state"><LoaderCircle className="spin" size={27} /><p>Открываем 3D…</p></div>}><ModelView key={revision.id} revision={revision} dark={dark} onExport={() => onTab('bazis')} onAngle={rememberAngle} /></Suspense> :
-        <div className="empty-state"><Box size={31} /><h2>{project.status === 'pending' ? 'Собираем модель' : 'Модель ещё не создана'}</h2><p>{project.status === 'pending' ? 'Первая редакция появится здесь.' : 'Опишите изделие в переписке, чтобы собрать первую редакцию.'}</p></div>)}
+      {tab === 'model' && (revision ? <Suspense fallback={<div className="empty-state"><LoaderCircle className="spin" size={27} /><p>Открываем 3D…</p></div>}>
+        <ModelView key={revision.id} revision={revision} dark={dark} allowLegacyMaterials={!readOnly}
+          onExport={() => onTab('bazis')} onAngle={rememberAngle} />
+      </Suspense> :
+        <div className="empty-state"><Box size={31} /><h2>{project.status === 'pending' ? 'Собираем модель' : 'Модель ещё не создана'}</h2>
+          {project.status === 'pending' ? <p>Первая редакция появится здесь.</p>
+            : !readOnly && <p>Опишите изделие в переписке, чтобы собрать первую редакцию.</p>}</div>)}
       {tab === 'estimate' && <EstimateView key={revision?.id} revision={revision} editable={!readOnly && revision?.id === project.activeRevisionId} pending={project.status === 'pending'} onChangeMaterial={onChangeMaterial} />}
       {tab === 'render' && <Suspense fallback={<div className="empty-state"><LoaderCircle className="spin" size={27} /></div>}>
         <RenderView key={revision?.id} revision={revision} projectName={project.name} onExport={() => onTab('bazis')}

@@ -132,6 +132,7 @@ describe.skipIf(!connectionString)('веб-проекты и публикаци�
         demoEnabled: true, demoRecipeVersion: version, staticRoot: 'apps/web/dist', secureCookies: false,
         invites: new Map([['employee:alice', digest(aliceInvite)], ['employee:bob', digest(bobInvite)],
           ['employee:acceptance', digest('release-gate-fixture')]]),
+        systemAdministratorOwners: new Set(['employee:alice', 'employee:bob', 'employee:acceptance']),
         runtime: {
           demo: () => sample,
           compile: (spec, usePublishedRates) => {

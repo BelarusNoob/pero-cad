@@ -126,23 +126,25 @@ function requireComments(allowed: boolean) {
   if (!allowed) throw new WebError(403, 'В этом обзоре комментарии отключены.');
 }
 
+export type ReviewOwnerAccess = { ownerKey: string; canUsePlanner: boolean };
+
 export class CadReviewStore {
   constructor(private readonly pool: Pool) {}
 
-  async active(owner: string, projectId: string): Promise<CadReview | null> {
+  async active(owner: ReviewOwnerAccess, projectId: string): Promise<CadReview | null> {
     const { rows } = await this.pool.query<ReviewRow | EmptyReviewRow>(`
       SELECT r.id, r.revision_id, v.number, r.published_at, r.allow_appearance, r.allow_comments
       FROM cad_projects p
       LEFT JOIN cad_reviews r ON r.project_id=p.id AND r.revoked_at IS NULL
       LEFT JOIN cad_revisions v ON v.project_id=r.project_id AND v.id=r.revision_id
-      WHERE p.owner_key=$1 AND p.id=$2
-    `, [owner, projectId]);
+      WHERE p.owner_key=$1 AND p.id=$2 AND (p.kind='import' OR $3::boolean)
+    `, [owner.ownerKey, projectId, owner.canUsePlanner]);
     const row = rows[0];
     if (!row) throw new WebError(404, 'Проект не найден.');
     return row.id === null ? null : reviewView(row);
   }
 
-  async publish(owner: string, projectId: string, revisionId: string,
+  async publish(owner: ReviewOwnerAccess, projectId: string, revisionId: string,
     allowAppearance = false, allowComments = false): Promise<{ review: CadReview; token: string }> {
     return this.transaction(async client => {
       const project = await this.lockProject(client, owner, projectId);
@@ -168,7 +170,7 @@ export class CadReviewStore {
     });
   }
 
-  async revoke(owner: string, projectId: string, reviewId: string): Promise<void> {
+  async revoke(owner: ReviewOwnerAccess, projectId: string, reviewId: string): Promise<void> {
     return this.transaction(async client => {
       await this.lockProject(client, owner, projectId);
       const revoked = await client.query(`
@@ -299,7 +301,7 @@ export class CadReviewStore {
     });
   }
 
-  async ownerComments(owner: string, projectId: string, revisionId: string): Promise<CadReviewComment[]> {
+  async ownerComments(owner: ReviewOwnerAccess, projectId: string, revisionId: string): Promise<CadReviewComment[]> {
     const { rows } = await this.pool.query<{ comments: CadReviewComment[] }>(`
       SELECT (
         SELECT ${commentList}
@@ -309,8 +311,8 @@ export class CadReviewStore {
       ) AS comments
       FROM cad_projects p
       JOIN cad_revisions v ON v.project_id=p.id AND v.id=$3
-      WHERE p.owner_key=$1 AND p.id=$2
-    `, [owner, projectId, revisionId]);
+      WHERE p.owner_key=$1 AND p.id=$2 AND (p.kind='import' OR $4::boolean)
+    `, [owner.ownerKey, projectId, revisionId, owner.canUsePlanner]);
     if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
     return formatComments(rows[0].comments);
   }
@@ -389,9 +391,10 @@ export class CadReviewStore {
     return rows[0];
   }
 
-  private async lockProject(client: PoolClient, owner: string, projectId: string) {
+  private async lockProject(client: PoolClient, owner: ReviewOwnerAccess, projectId: string) {
     const project = await client.query<{ kind: 'import' | 'planner' }>(
-      'SELECT kind FROM cad_projects WHERE owner_key=$1 AND id=$2 FOR UPDATE', [owner, projectId],
+      "SELECT kind FROM cad_projects WHERE owner_key=$1 AND id=$2 AND (kind='import' OR $3::boolean) FOR UPDATE",
+      [owner.ownerKey, projectId, owner.canUsePlanner],
     );
     if (!project.rows[0]) throw new WebError(404, 'Проект не найден.');
     return project.rows[0];
