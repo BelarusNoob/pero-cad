@@ -17,12 +17,13 @@ import { useCommentFocus, useReviewComments } from './review-comments';
 import type { ReviewCommentDraft, SetCommentDraft } from './review-comments';
 import { ReviewCommentForm, ReviewCommentsButton, ReviewCommentsPanel } from './ReviewComments';
 import { ReviewDecorPanel } from './ReviewDecorPanel';
+import { ReviewStageTimeline } from './ReviewStageTimeline';
 import type { Part, Scene } from './types';
 import { loadModelView } from './Workspace';
 import './cad-embed.css';
 
 type ReviewSnapshot = { review: ReviewMetadata; scene: Scene; glb: ArrayBuffer };
-type ReviewVersions = { appearanceVersion: number; commentsVersion: number };
+type ReviewVersions = { appearanceVersion: number; commentsVersion: number; stageVersion: number };
 type ReviewPage =
   | { phase: 'loading' | 'reconnecting' | 'denied' }
   | { phase: 'ready'; publication: ReviewPublication; attemptNumber: number; snapshot: ReviewSnapshot; versions: ReviewVersions;
@@ -76,7 +77,10 @@ function readAccess(payload: string | undefined): ReviewAccessEvent {
   if (typeof state?.reviewId !== 'string' || !state.reviewId) throw new Error('В событии доступа не указана публикация.');
   return {
     name: 'access', reviewId: state.reviewId,
-    versions: { appearanceVersion: valid(state.appearanceVersion), commentsVersion: valid(state.commentsVersion) },
+    versions: {
+      appearanceVersion: valid(state.appearanceVersion), commentsVersion: valid(state.commentsVersion),
+      stageVersion: valid(state.stageVersion),
+    },
     documents: {
       ...(typeof state.allowOriginal === 'boolean' && { allowOriginal: state.allowOriginal }),
       ...(typeof state.allowDrawings === 'boolean' && { allowDrawings: state.allowDrawings }),
@@ -162,10 +166,12 @@ function useCadReview(token: string, mode: ReviewMode): ReviewPage {
             if (event.reviewId !== publication.reviewId) return reconnect(0);
             const appearanceVersion = Math.max(versions?.appearanceVersion ?? 0, event.versions.appearanceVersion);
             const commentsVersion = Math.max(versions?.commentsVersion ?? 0, event.versions.commentsVersion);
+            const stageVersion = mode === 'review' ? Math.max(versions?.stageVersion ?? 0, event.versions.stageVersion) : 0;
             const nextDocuments = mode === 'review' ? { ...documents, ...event.documents } : documents;
             if (!versions || appearanceVersion !== versions.appearanceVersion || commentsVersion !== versions.commentsVersion ||
+              stageVersion !== versions.stageVersion ||
               nextDocuments.allowOriginal !== documents.allowOriginal || nextDocuments.allowDrawings !== documents.allowDrawings) {
-              const next = { appearanceVersion, commentsVersion };
+              const next = { appearanceVersion, commentsVersion, stageVersion };
               versions = next;
               documents = nextDocuments;
               setPage(previous => current() && previous.phase === 'ready' && previous.publication === publication
@@ -246,6 +252,8 @@ export function CadReview({ token, mode = 'review' }: { token: string; mode?: Re
           {!embedded && page.documents.allowOriginal && <ReviewOriginal key={`${page.publication.reviewId}/${page.attemptNumber}`}
             publication={page.publication} canDownload={page.canDownloadOriginal} />}
         </div>
+        {!embedded && page.versions.stageVersion > 0 && <ReviewStageTimeline
+          key={`${page.publication.reviewId}/${page.attemptNumber}`} publication={page.publication} version={page.versions.stageVersion} />}
         <ReviewViewer key={`${page.publication.reviewId}/${page.attemptNumber}`} publication={page.publication} snapshot={page.snapshot} versions={page.versions}
           draft={draft?.reviewId === reviewId ? draft : undefined} setDraft={setDraft} dark={dark} opening={opening} />
       </>}

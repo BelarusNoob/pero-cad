@@ -1,6 +1,6 @@
 import multipart from '@fastify/multipart';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buffer } from 'node:stream/consumers';
@@ -13,17 +13,23 @@ import { AccountStore, accountOwnerKey } from './account-store.js';
 import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
+import { renderBazisOpenModelScript } from './bazis-export-open-script.js';
 import { registerCadAssemblyRoutes } from './cad-assembly-routes.js';
 import { CadAssemblyStore } from './cad-assembly-store.js';
 import { createCadImportWorker } from './cad-import-worker.js';
+import { registerCadLibraryRoutes } from './cad-library-routes.js';
+import { CadLibraryStore } from './cad-library-store.js';
 import { CadObjects } from './cad-objects.js';
 import { ownerAppearanceChanges, ownerAppearanceImageHash, prepareImportedOwnerAppearance } from './cad-owner-appearance.js';
 import { registerCadPlannerRoutes } from './cad-planner-routes.js';
 import { CadPlannerSources } from './cad-planner-sources.js';
 import { CadPlannerStore } from './cad-planner-store.js';
 import { CadReviewEvents } from './cad-review-events.js';
+import { registerCadReviewStageRoutes } from './cad-review-stage-routes.js';
+import { CadReviewStageStore } from './cad-review-stage-store.js';
 import { CadReviewStore, type CadGuestReview, type CadReviewCommentView, type ReviewAudience, type ReviewOwnerAccess } from './cad-review-store.js';
 import { CAD_UPLOAD_LIMIT, CadStore, type CadSourceFormat } from './cad-store.js';
+import { registerCadTextureFolderRoutes } from './cad-texture-folder.js';
 import { registerCadUploadRoutes } from './cad-upload-routes.js';
 import { CadUploadStore } from './cad-upload-store.js';
 import { assertCadObjectRoot, type WebOptions } from './config.js';
@@ -355,6 +361,8 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
       options.runtime.exportB3d, new CadPlannerSources(pool), options.callPlannerModel);
     const cad = new CadStore(pool, objects);
     registerCadAssemblyRoutes(app, { store: new CadAssemblyStore(pool, objects), cad, requireMaster, requireAssembler });
+    registerCadLibraryRoutes(app, { store: new CadLibraryStore(pool, cad), requireOwner: request => requireSession(request, 'write') });
+    registerCadTextureFolderRoutes(app, { cad, requireOwner: request => requireSession(request, 'write') });
     const importWorker = createCadImportWorker(cad, options.convertCadImport);
     app.addHook('onReady', async () => { importWorker.start(); });
     app.addHook('onClose', async () => { await importWorker.stop(); });
@@ -372,6 +380,10 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
 
     const reviews = new CadReviewStore(pool, objects);
     const reviewEvents = new CadReviewEvents();
+    registerCadReviewStageRoutes(app, {
+      store: new CadReviewStageStore(pool), requireOwner: reviewOwner, guestToken: reviewToken,
+      expectedReview: request => expectedReviewId(request, true), refresh: reviewId => reviewEvents.refresh(reviewId),
+    });
     app.addHook('preClose', async () => { reviewEvents.shutdown(); });
 
     function registerReviewViewer(path: string, audience: ReviewAudience) {
@@ -552,6 +564,19 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     app.get('/cad/projects', async request => ({
       projects: await cad.list(await requireSession(request, 'write')),
     }));
+    app.get('/cad/bazis/open-model-script', async (request, reply) => {
+      await requireSession(request, 'write');
+      return reply.header('X-Robots-Tag', 'noindex, nofollow')
+        .header('Content-Disposition', 'attachment; filename="pero-bazis-export.js"')
+        .type('application/javascript; charset=utf-8').send(renderBazisOpenModelScript());
+    });
+    app.get('/cad/bazis/packager', async (request, reply) => {
+      await requireSession(request, 'write');
+      const packager = await readFile(new URL('../../../../scripts/cad-pack-bazis.mjs', import.meta.url));
+      return reply.header('X-Robots-Tag', 'noindex, nofollow')
+        .header('Content-Disposition', 'attachment; filename="cad-pack-bazis.mjs"')
+        .type('application/javascript; charset=utf-8').send(packager);
+    });
 
     async function queueCadImport(request: FastifyRequest, reply: FastifyReply, projectId?: string) {
       const owner = await requireSession(request, 'write');
