@@ -31,27 +31,27 @@
 
 :root[data-theme='light'] {
   color-scheme: light;
-  --bg: #eff2f4;
-  --sidebar: #e8edf0;
-  --surface: #fbfcfd;
-  --raised: #f0f3f5;
-  --hover: #e3e9ed;
-  --line: #dce2e6;
-  --line-strong: #ccd5db;
-  --text: #18232b;
-  --muted: #4c5e6b;
-  --quiet: #617380;
-  --accent: #187647;
-  --accent-hover: #116139;
-  --accent-ink: #1a6941;
+  --bg: #F3F0EC;
+  --sidebar: #eee9e2;
+  --surface: #faf8f4;
+  --raised: #f1ede6;
+  --hover: #e8e2d9;
+  --line: #ded7cf;
+  --line-strong: #d2c8bc;
+  --text: #242824;
+  --muted: #54584f;
+  --quiet: #696e63;
+  --accent: #3b5848;
+  --accent-hover: #2b4436;
+  --accent-ink: #2e4a3b;
   --on-accent: #f2fbf6;
-  --accent-surface: #dfefe5;
+  --accent-surface: #e1e9df;
   --warning: #7c501a;
   --error: #9a392e;
-  --viewport: #e7edf1;
-  --viewport-glow: #f6f8f9;
-  --viewport-dot: #40556421;
-  --shadow: #20333d25;
+  --viewport: #e7e0d6;
+  --viewport-glow: #f6f1e9;
+  --viewport-dot: #574c3c21;
+  --shadow: #39342b25;
 }
 
 * { box-sizing: border-box; }
