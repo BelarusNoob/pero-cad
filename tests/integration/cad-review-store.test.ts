@@ -14,6 +14,8 @@ const connectionString = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const migrations = fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url));
 const alice = 'employee:review-alice';
 const bob = 'employee:review-bob';
+const aliceReviewAccess = { ownerKey: alice, canUsePlanner: false };
+const bobReviewAccess = { ownerKey: bob, canUsePlanner: false };
 const unavailable = { statusCode: 404, message: 'Ссылка на обзор недоступна.' };
 const view: CadReviewCommentView = { position: [1.2, 1, 2.4], target: [.3, .4, .2], up: [0, 1, 0], zoom: 1.7 };
 
@@ -69,15 +71,15 @@ describe.skipIf(!connectionString)('публичное согласование 
 
   it('открывает только выбранную редакцию после загрузки новой и хранит хеш ключа', async () => {
     const first = await importCabinet(alice, 600);
-    expect(await reviews.active(alice, first.id)).toBeNull();
-    const { review, token } = await reviews.publish(alice, first.id, first.revisionId);
+    expect(await reviews.active(aliceReviewAccess, first.id)).toBeNull();
+    const { review, token } = await reviews.publish(aliceReviewAccess, first.id, first.revisionId);
     expect(token).toMatch(/^[a-zA-Z0-9_-]{43}$/u);
     expect(Buffer.from(token, 'base64url')).toHaveLength(32);
     expect(review).toEqual({
       id: expect.any(String), revisionId: first.revisionId, number: 1, publishedAt: expect.any(String),
       allowAppearance: false, allowComments: false,
     });
-    expect(await reviews.active(alice, first.id)).toEqual(review);
+    expect(await reviews.active(aliceReviewAccess, first.id)).toEqual(review);
     expect(await reviews.check(token)).toBe(true);
     const { rows } = await pool.query<{ token_hash: Buffer }>('SELECT token_hash FROM cad_reviews WHERE id=$1', [review.id]);
     expect(rows[0].token_hash).toEqual(createHash('sha256').update(token, 'ascii').digest());
@@ -91,12 +93,12 @@ describe.skipIf(!connectionString)('публичное согласование 
   it('отказывает чужому владельцу и не связывает обзор с редакцией другого проекта', async () => {
     const own = await importCabinet(alice, 600);
     const foreign = await importCabinet(bob, 700);
-    const { review, token } = await reviews.publish(alice, own.id, own.revisionId);
-    await expect(reviews.active(bob, own.id)).rejects.toMatchObject({ statusCode: 404 });
-    await expect(reviews.publish(bob, own.id, own.revisionId)).rejects.toMatchObject({ statusCode: 404 });
-    await expect(reviews.publish(bob, foreign.id, own.revisionId)).rejects.toMatchObject({ statusCode: 404 });
-    await expect(reviews.revoke(bob, own.id, review.id)).rejects.toMatchObject({ statusCode: 404 });
-    await expect(reviews.revoke(bob, foreign.id, review.id)).rejects.toMatchObject({ statusCode: 404 });
+    const { review, token } = await reviews.publish(aliceReviewAccess, own.id, own.revisionId);
+    await expect(reviews.active(bobReviewAccess, own.id)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(reviews.publish(bobReviewAccess, own.id, own.revisionId)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(reviews.publish(bobReviewAccess, foreign.id, own.revisionId)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(reviews.revoke(bobReviewAccess, own.id, review.id)).rejects.toMatchObject({ statusCode: 404 });
+    await expect(reviews.revoke(bobReviewAccess, foreign.id, review.id)).rejects.toMatchObject({ statusCode: 404 });
     expect(await reviews.check(token)).toBe(true);
   });
 
@@ -104,26 +106,26 @@ describe.skipIf(!connectionString)('публичное согласование 
     const first = await importCabinet(alice, 600);
     const later = await importCabinet(alice, 800, first);
     const outcomes = await Promise.allSettled([
-      reviews.publish(alice, first.id, first.revisionId),
-      reviews.publish(alice, first.id, later.revisionId),
+      reviews.publish(aliceReviewAccess, first.id, first.revisionId),
+      reviews.publish(aliceReviewAccess, first.id, later.revisionId),
     ]);
     const winner = outcomes.find(outcome => outcome.status === 'fulfilled');
     const loser = outcomes.find(outcome => outcome.status === 'rejected');
     expect(winner?.status).toBe('fulfilled');
     expect(loser?.reason).toMatchObject({ statusCode: 409 });
-    const active = await reviews.active(alice, first.id);
+    const active = await reviews.active(aliceReviewAccess, first.id);
     expect(active).toEqual(winner?.value.review);
     expect(await reviews.check(winner!.value.token)).toBe(true);
   });
 
   it('отзывает доступ и повторный отзыв старой ссылки оставляет новую доступной', async () => {
     const uploaded = await importCabinet(alice, 600);
-    const previous = await reviews.publish(alice, uploaded.id, uploaded.revisionId);
-    await reviews.revoke(alice, uploaded.id, previous.review.id);
-    expect(await reviews.active(alice, uploaded.id)).toBeNull();
-    const current = await reviews.publish(alice, uploaded.id, uploaded.revisionId);
-    await reviews.revoke(alice, uploaded.id, previous.review.id);
-    expect(await reviews.active(alice, uploaded.id)).toEqual(current.review);
+    const previous = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId);
+    await reviews.revoke(aliceReviewAccess, uploaded.id, previous.review.id);
+    expect(await reviews.active(aliceReviewAccess, uploaded.id)).toBeNull();
+    const current = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId);
+    await reviews.revoke(aliceReviewAccess, uploaded.id, previous.review.id);
+    expect(await reviews.active(aliceReviewAccess, uploaded.id)).toEqual(current.review);
     expect(await reviews.check(current.token)).toBe(true);
     for (const token of ['', 'broken', randomBytes(32).toString('base64url'), previous.token]) {
       expect(await reviews.check(token)).toBe(false);
@@ -131,31 +133,31 @@ describe.skipIf(!connectionString)('публичное согласование 
       await expect(reviews.asset(token, 'scene')).rejects.toMatchObject(unavailable);
       await expect(reviews.asset(token, 'glb')).rejects.toMatchObject(unavailable);
     }
-    await expect(reviews.revoke(alice, uploaded.id, randomUUID())).rejects.toMatchObject({ statusCode: 404 });
+    await expect(reviews.revoke(aliceReviewAccess, uploaded.id, randomUUID())).rejects.toMatchObject({ statusCode: 404 });
   });
 
   it('показывает разрешение на смену декора и по умолчанию блокирует её', async () => {
     const uploaded = await importCabinet(alice, 600);
-    const { review, token } = await reviews.publish(alice, uploaded.id, uploaded.revisionId);
+    const { review, token } = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId);
     expect(review.allowAppearance).toBe(false);
     expect((await reviews.guest(token)).allowAppearance).toBe(false);
     expect(await reviews.appearanceVersion(token)).toBe(0);
     await expect(reviews.appearance(token)).rejects.toMatchObject({ statusCode: 403 });
     await expect(reviews.saveAppearance(token, uploaded.scene.panels[0].id, 'facade-a')).rejects.toMatchObject({ statusCode: 403 });
-    await reviews.revoke(alice, uploaded.id, review.id);
+    await reviews.revoke(aliceReviewAccess, uploaded.id, review.id);
     expect(await reviews.appearanceVersion(token)).toBeNull();
     await expect(reviews.appearance(token)).rejects.toMatchObject(unavailable);
   });
 
   it('объединяет параллельные назначения и меняет версию только при изменении декора', async () => {
     const uploaded = await importCabinet(alice, 600);
-    const { review, token } = await reviews.publish(alice, uploaded.id, uploaded.revisionId, true);
+    const { review, token } = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId, true);
     const [left, right] = uploaded.scene.panels.filter(part => uploaded.scene.materials
       .some(material => material.id === part.materialId && material.kind === 'board'))
       .sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
     const first = { partId: left.id, decorId: 'facade-a' };
     const second = { partId: right.id, decorId: 'facade-b' };
-    expect(await reviews.active(alice, uploaded.id)).toEqual(review);
+    expect(await reviews.active(aliceReviewAccess, uploaded.id)).toEqual(review);
     expect((await reviews.guest(token)).allowAppearance).toBe(true);
     expect(await reviews.appearance(token)).toEqual({ version: 0, overrides: [] });
     const saved = await Promise.all([
@@ -175,7 +177,7 @@ describe.skipIf(!connectionString)('публичное согласование 
 
   it('принимает только подходящую панель опубликованной редакции и запрещает правку после отзыва', async () => {
     const uploaded = await importCabinet(alice, 600);
-    const { review, token } = await reviews.publish(alice, uploaded.id, uploaded.revisionId, true);
+    const { review, token } = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId, true);
     const { scene } = uploaded;
     const board = scene.panels.find(part => scene.materials.some(material => material.id === part.materialId && material.kind === 'board'))!;
     const glass = scene.panels.find(part => part.materialId === 'front-glass-clear-6')!;
@@ -186,28 +188,28 @@ describe.skipIf(!connectionString)('публичное согласование 
     }
     expect(await reviews.appearanceVersion(token)).toBe(0);
     await reviews.saveAppearance(token, board.id, 'facade-a');
-    await reviews.revoke(alice, uploaded.id, review.id);
+    await reviews.revoke(aliceReviewAccess, uploaded.id, review.id);
     await expect(reviews.saveAppearance(token, board.id, null)).rejects.toMatchObject(unavailable);
     expect(await reviews.appearanceVersion(token)).toBeNull();
-    const current = await reviews.publish(alice, uploaded.id, uploaded.revisionId, true);
+    const current = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId, true);
     expect(await reviews.appearance(current.token)).toEqual({ version: 0, overrides: [] });
   });
 
   it('показывает разрешение на комментарии и по умолчанию блокирует их у гостя', async () => {
     const uploaded = await importCabinet(alice, 600);
-    const { review, token } = await reviews.publish(alice, uploaded.id, uploaded.revisionId);
+    const { review, token } = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId);
     expect(review.allowComments).toBe(false);
     expect((await reviews.guest(token)).allowComments).toBe(false);
     expect(await reviews.watchState(token)).toEqual({ appearanceVersion: 0, commentsVersion: 0 });
     await expect(reviews.comments(token)).rejects.toMatchObject({ statusCode: 403 });
     const request = { requestKey: randomUUID(), partId: uploaded.scene.panels[0].id, text: 'Уточните материал.', view };
     await expect(reviews.addComment(token, request)).rejects.toMatchObject({ statusCode: 403 });
-    expect(await reviews.ownerComments(alice, uploaded.id, uploaded.revisionId)).toEqual([]);
+    expect(await reviews.ownerComments(aliceReviewAccess, uploaded.id, uploaded.revisionId)).toEqual([]);
   });
 
   it('сохраняет ракурс, название детали и единственный комментарий при одновременном повторе', async () => {
     const uploaded = await importCabinet(alice, 600);
-    const { review, token } = await reviews.publish(alice, uploaded.id, uploaded.revisionId, false, true);
+    const { review, token } = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId, false, true);
     expect(review.allowComments).toBe(true);
     expect((await reviews.guest(token)).allowComments).toBe(true);
     expect(await reviews.comments(token)).toEqual({ version: 0, comments: [] });
@@ -230,26 +232,26 @@ describe.skipIf(!connectionString)('публичное согласование 
 
   it('показывает владельцу комментарии всех ссылок к редакции и отзывает гостевой доступ', async () => {
     const uploaded = await importCabinet(alice, 600);
-    const first = await reviews.publish(alice, uploaded.id, uploaded.revisionId, false, true);
+    const first = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId, false, true);
     const panel = uploaded.scene.panels[0], solid = uploaded.scene.solids![0];
     const request = { requestKey: randomUUID(), partId: panel.id, text: 'Замечание к панели.', view };
     const before = await reviews.addComment(first.token, request);
-    await reviews.revoke(alice, uploaded.id, first.review.id);
+    await reviews.revoke(aliceReviewAccess, uploaded.id, first.review.id);
     expect(await reviews.watchState(first.token)).toBeNull();
     await expect(reviews.comments(first.token)).rejects.toMatchObject(unavailable);
     await expect(reviews.addComment(first.token, request)).rejects.toMatchObject(unavailable);
-    const current = await reviews.publish(alice, uploaded.id, uploaded.revisionId, false, true);
+    const current = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId, false, true);
     const after = await reviews.addComment(current.token, { ...request, partId: solid.id, text: 'Замечание к ручке.' });
     expect(after).toMatchObject({ version: 1, comments: [{ partId: solid.id, partName: solid.name }] });
-    expect(await reviews.ownerComments(alice, uploaded.id, uploaded.revisionId)).toEqual([...before.comments, ...after.comments]);
-    await expect(reviews.ownerComments(bob, uploaded.id, uploaded.revisionId)).rejects.toMatchObject({ statusCode: 404 });
+    expect(await reviews.ownerComments(aliceReviewAccess, uploaded.id, uploaded.revisionId)).toEqual([...before.comments, ...after.comments]);
+    await expect(reviews.ownerComments(bobReviewAccess, uploaded.id, uploaded.revisionId)).rejects.toMatchObject({ statusCode: 404 });
     const newer = await importCabinet(alice, 800, uploaded);
-    expect(await reviews.ownerComments(alice, newer.id, newer.revisionId)).toEqual([]);
+    expect(await reviews.ownerComments(aliceReviewAccess, newer.id, newer.revisionId)).toEqual([]);
   });
 
   it('ограничивает объём истории редакции, сохраняя точный повтор и отзыв ссылки', async () => {
     const uploaded = await importCabinet(alice, 600);
-    const first = await reviews.publish(alice, uploaded.id, uploaded.revisionId, false, true);
+    const first = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId, false, true);
     const part = uploaded.scene.panels[0];
     const request = { requestKey: 'initial-note', partId: part.id, text: 'Комментарий к панели.', view };
     await reviews.addComment(first.token, request);
@@ -262,9 +264,9 @@ describe.skipIf(!connectionString)('публичное согласование 
     expect((await reviews.addComment(first.token, request)).version).toBe(250);
     await expect(reviews.addComment(first.token, { ...request, requestKey: 'next-note' }))
       .rejects.toMatchObject({ statusCode: 409 });
-    await reviews.revoke(alice, uploaded.id, first.review.id);
-    const next = await reviews.publish(alice, uploaded.id, uploaded.revisionId, false, true);
+    await reviews.revoke(aliceReviewAccess, uploaded.id, first.review.id);
+    const next = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId, false, true);
     await expect(reviews.addComment(next.token, request)).rejects.toMatchObject({ statusCode: 409 });
-    expect(await reviews.ownerComments(alice, uploaded.id, uploaded.revisionId)).toHaveLength(250);
+    expect(await reviews.ownerComments(aliceReviewAccess, uploaded.id, uploaded.revisionId)).toHaveLength(250);
   });
 });
