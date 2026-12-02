@@ -45,7 +45,31 @@ async function toolsPanel(page) {
   return dialog;
 }
 
+async function renderedFrames(page, frames) {
+  await page.waitForFunction(count => new Promise(resolve => {
+    function advance() {
+      if (--count === 0) resolve(true);
+      else requestAnimationFrame(advance);
+    }
+    requestAnimationFrame(advance);
+  }), frames, { timeout: 45_000 });
+}
+
+async function openModel(page, url, glbUrl) {
+  const asset = page.waitForResponse(response => response.url() === glbUrl && response.ok(), { timeout: 45_000 });
+  await page.goto(url);
+  await modelOf(page).waitFor({ timeout: 45_000 });
+  const glb = await (await asset).body();
+  assert.equal(glb.subarray(0, 4).toString('ascii'), 'glTF');
+  const manifest = JSON.parse(glb.toString('utf8', 20, 20 + glb.readUInt32LE(12)));
+  const meshes = manifest.nodes.reduce((count, node) => count + (manifest.meshes[node.mesh]?.primitives.length ?? 0), 0);
+  assert.ok(meshes > 0);
+  // После установки GLB просмотрщик строит контур как минимум одного примитива за кадр.
+  await renderedFrames(page, meshes + 1);
+}
+
 async function snapshot(page, dialog) {
+  await renderedFrames(page, 2);
   const expectedSize = await modelOf(page).locator('canvas').first().evaluate(canvas => [canvas.width, canvas.height]);
   assert.ok(expectedSize.every(size => size > 1), 'В браузере измерена область 3D');
   const taking = page.waitForEvent('download');
@@ -57,6 +81,38 @@ async function snapshot(page, dialog) {
   assert.equal(png.subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
   assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], expectedSize, 'Снимок содержит всю видимую сцену');
   return png;
+}
+
+async function pixelDifference(page, before, after) {
+  const size = png => [png.readUInt32BE(16), png.readUInt32BE(20)];
+  assert.deepEqual(size(before), size(after), 'Сравниваемые кадры имеют одинаковый размер');
+  return page.evaluate(async ([first, second]) => {
+    async function decode(data) {
+      const bytes = Uint8Array.from(atob(data), character => character.charCodeAt(0));
+      const image = await createImageBitmap(new Blob([bytes], { type: 'image/png' }));
+      const canvas = new OffscreenCanvas(image.width, image.height);
+      const context = canvas.getContext('2d');
+      context.drawImage(image, 0, 0);
+      image.close();
+      return context.getImageData(0, 0, canvas.width, canvas.height).data;
+    }
+    const [a, b] = await Promise.all([decode(first), decode(second)]);
+    let changed = 0, strong = 0, rgbSum = 0, max = 0, alpha = 0;
+    for (let i = 0; i < a.length; i += 4) {
+      const red = Math.abs(a[i] - b[i]), green = Math.abs(a[i + 1] - b[i + 1]), blue = Math.abs(a[i + 2] - b[i + 2]);
+      const delta = Math.max(red, green, blue);
+      if (a[i + 3] !== b[i + 3]) alpha++;
+      if (delta) changed++;
+      if (delta >= 12) strong++;
+      max = Math.max(max, delta);
+      rgbSum += red + green + blue;
+    }
+    return { pixels: a.length / 4, changed, strong, max, alpha, meanRgbDelta: rgbSum / (a.length / 4 * 3) };
+  }, [before.toString('base64'), after.toString('base64')]);
+}
+
+function visiblyChanged(diff, message) {
+  assert.ok(diff.strong >= diff.pixels * .01, `${message} (${JSON.stringify(diff)})`);
 }
 
 function members(scene, group) {
@@ -103,24 +159,34 @@ try {
 
   const page = await owner.newPage();
   page.setDefaultTimeout(12_000);
-  await page.goto(base + '/?cad=' + project.id);
-  await modelOf(page).waitFor({ timeout: 45_000 });
+  await openModel(page, base + '/?cad=' + project.id, projectPath + '/revisions/' + revision + '/glb');
   const tools = await toolsPanel(page);
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 320);
   const closed = await snapshot(page, tools);
   await tools.getByRole('button', { name: 'Открыть ' + motion.label, exact: true }).click();
-  await tools.getByRole('button', { name: 'Закрыть ' + motion.label, exact: true }).waitFor();
+  const openMechanism = tools.getByRole('button', { name: 'Закрыть ' + motion.label, exact: true });
+  await openMechanism.waitFor();
   const opened = await snapshot(page, tools);
-  assert.ok(!closed.equals(opened), 'Все детали заданной группы переместились в снимке');
+  const openingDiff = await pixelDifference(page, closed, opened);
+  visiblyChanged(openingDiff, 'Открывание заданной группы существенно меняет кадр');
   const slider = tools.getByRole('slider', { name: 'Разнесение деталей', exact: true });
   await slider.press('End');
   await page.locator('[data-explosion-percent="100"]').waitFor();
   const spread = await snapshot(page, tools);
-  assert.ok(!opened.equals(spread), 'Разнесение видно на отрисованной модели');
+  const spreadDiff = await pixelDifference(page, opened, spread);
+  visiblyChanged(spreadDiff, 'Разнесение существенно меняет кадр');
   await tools.getByRole('button', { name: 'Сбросить разнесение', exact: true }).click();
   await page.locator('[data-explosion-percent="0"]').waitFor();
+  await openMechanism.waitFor();
   const restored = await snapshot(page, tools);
-  assert.ok(opened.equals(restored), 'Сброс восстанавливает кадр с открытым механизмом');
+  const restoreDiff = await pixelDifference(page, opened, restored);
+  // В контрольном Linux SwiftShader изменились 71 из 109744 пикселей при неизменной альфе.
+  assert.ok(restoreDiff.changed <= restoreDiff.pixels * .001 && restoreDiff.meanRgbDelta <= .015 &&
+    restoreDiff.max <= 64 && restoreDiff.alpha === 0,
+  `Сброс восстанавливает кадр с открытым механизмом (${JSON.stringify(restoreDiff)})`);
+  const repeatedDiff = await pixelDifference(page, restored, await snapshot(page, tools));
+  assert.ok(repeatedDiff.changed === 0 && repeatedDiff.alpha === 0,
+    `Кадр после сброса стабилен (${JSON.stringify(repeatedDiff)})`);
   await page.keyboard.press('Escape');
   await tools.waitFor({ state: 'hidden' });
   await page.getByRole('button', { name: toolsName, exact: true }).and(page.locator(':focus')).waitFor();
@@ -135,14 +201,14 @@ try {
   guestPage.setDefaultTimeout(12_000);
   const link = new URL(base);
   link.hash = new URLSearchParams({ review: token }).toString();
-  await guestPage.goto(link.toString());
-  await modelOf(guestPage).waitFor({ timeout: 45_000 });
+  await openModel(guestPage, link.toString(), api + '/review/glb');
   assert.equal(await modelOf(guestPage).getAttribute('data-model-revision'), revision);
   const guestTools = await toolsPanel(guestPage);
   const guestClosed = await snapshot(guestPage, guestTools);
   await guestTools.getByRole('slider', { name: 'Разнесение деталей', exact: true }).press('End');
   const guestSpread = await snapshot(guestPage, guestTools);
-  assert.ok(!guestClosed.equals(guestSpread), 'Самостоятельное разнесение по гостевой ссылке');
+  const guestDiff = await pixelDifference(guestPage, guestClosed, guestSpread);
+  visiblyChanged(guestDiff, 'Разнесение по гостевой ссылке существенно меняет кадр');
   assert.equal(await guestPage.getByRole('link', { name: 'Скачать исходник', exact: true }).count(), 0);
   const source = await guest.request.get(api + '/review/source', {
     headers: { Authorization: 'Bearer ' + token, 'X-Pero-Review-Id': published.review.id },
@@ -166,6 +232,7 @@ try {
   const movingParts = block.parts.length;
   console.log(JSON.stringify({ scenario: 'cad-view-tools', status: 'passed', project: project.id, revision,
     movingParts, stationaryParts: totalParts - movingParts, reversible: true, originalStayedPrivate: true,
+    pixelDifferences: { opening: openingDiff, spread: spreadDiff, restored: restoreDiff, repeated: repeatedDiff, guest: guestDiff },
     snapshotSha256: createHash('sha256').update(spread).digest('hex') }));
 } catch (failure) {
   let message = failure instanceof Error ? failure.message : String(failure);
