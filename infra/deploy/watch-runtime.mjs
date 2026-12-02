@@ -102,7 +102,8 @@ export class Runtime {
         input: data,
         encoding: 'utf8',
         stdio: ['pipe', 'pipe', 'ignore'],
-        timeout: timeout === null ? undefined : timeout * 1000,
+        // Процесс может игнорировать SIGTERM даже после истечения тайм-аута.
+        ...(timeout === null ? {} : { timeout: timeout * 1000, killSignal: 'SIGKILL' }),
         maxBuffer: Infinity,
       });
     } catch {
