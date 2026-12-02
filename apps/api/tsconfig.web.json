@@ -1,5 +1,5 @@
 {
   "extends": "../../tsconfig.base.json",
   "compilerOptions": { "noEmit": true, "declaration": false, "declarationMap": false },
-  "files": ["src/main.ts"]
+  "files": ["src/main.ts", "src/web/cad-object-migration-cli.ts"]
 }
