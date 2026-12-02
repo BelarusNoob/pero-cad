@@ -1,7 +1,7 @@
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
 import { importB3d } from '../src/b3d-import.js';
-import { glbParts, readGlbArtifact } from '../src/glb-artifact.js';
+import { glbParts, readGlbArtifact, readGlbTriangles } from '../src/glb-artifact.js';
 import { makeGlb } from '../src/glb.js';
 import { readNativeArtifact } from '../src/native-artifact.js';
 import type { Vec2 } from '../src/spec.js';
@@ -99,7 +99,81 @@ function polygon(points: Vec2[]) {
 const stepProfile: Vec2[] = [[5, 0], [3, 1], [2, 4], [-2, 4], [-2.5, 1.5], [-4, 1.5], [-5, 0]];
 const toolProfile: Vec2[] = [[-5, -0.1], [5, -0.1], ...stepProfile];
 
+function properties(values: Record<string, string>) {
+  return node('Params', node('User', ...Object.entries(values)
+    .map(([name, value]) => node('Item', field('Name', name), field('Value', value)))));
+}
+
+function objectGroup(id: number, name: string, values: Record<string, string>, children: Native[], trans?: Native) {
+  return node('Obj', field('Type', 4001), field('ID', id), field('Name', name), properties(values),
+    ...(trans ? [trans] : []), node('Objs', ...children));
+}
+
+function drawerModel(number: number, transform?: Native, frontZ = 0, railZ = 16, drawerExtras: Native[] = []) {
+  const moduleAlias = 'casework', drawerAlias = 'casework/drawer-0', railAlias = drawerAlias + '-runners';
+  const yaw = (x: number, z: number) => node('Trans', field('X', x), field('Z', z),
+    ...['Rx', 'Ry', 'Rz', 'Rw'].map(key => field(key, .5)));
+  const plane = (offset: number, alias: string, width: number, height: number, trans: Native) => panel(number + offset,
+    properties({ PERO_PANEL_ID: alias }), contour('Contour', ...rectangle(0, 0, width, height)), trans);
+  const runnerParts = ['fixed', 'intermediate', 'moving'].flatMap((kind, index) => [0, 1].map(side => node('Obj',
+    field('Type', 2004), field('ID', number + 10 + index * 2 + side),
+    node('Trans', field('X', side ? 164 : 24), field('Z', railZ)), field('Thickness', kind === 'intermediate' ? 296 : 300),
+    properties({ PERO_SOLID_ID: `${railAlias}/${kind}-${side}` }), contour('Contour', ...rectangle(0, 0, 4, 8)))));
+  return objectGroup(number, 'Корпус', { PERO_MODULE_ID: moduleAlias }, [
+    plane(1, moduleAlias + '/back', 220, 160, node('Trans', field('Z', 340))),
+    plane(2, moduleAlias + '/side-l', 160, 324, yaw(0, 16)),
+    plane(3, moduleAlias + '/side-r', 160, 324, yaw(204, 16)),
+    objectGroup(number + 4, 'Ящик', { PERO_GROUP_ID: drawerAlias, BAZIS_AUTO_ROLE: 'drawer' }, [
+      plane(5, drawerAlias + '-front', 180, 110, node('Trans', field('X', 20), field('Z', frontZ))),
+      plane(6, drawerAlias + '-left', 90, 300, yaw(28, frontZ + 16)),
+      plane(7, drawerAlias + '-right', 90, 300, yaw(172, frontZ + 16)),
+      ...drawerExtras,
+    ]),
+    objectGroup(number + 8, 'Направляющие', { PERO_GROUP_ID: railAlias, BAZIS_AUTO_REPRESENTATION: 'parametric_proxy' }, runnerParts),
+  ], transform);
+}
+
 describe('Импорт нативного B3D', () => {
+  it('восстанавливает независимый ход ящиков по локальным меткам сборки и двигает только их подвижные профили', () => {
+    const turn = node('Trans', field('X', 600), field('Ry', Math.SQRT1_2), field('Rw', Math.SQRT1_2));
+    const scene = importB3d(fixture([drawerModel(100), drawerModel(200, turn)]), 'Пара корпусов');
+    const id = 'import-motion-b3d-104', other = 'import-motion-b3d-204';
+    expect(scene.estimatedMotionIds).toEqual([id, other]);
+    expect(scene.motions).toMatchObject([
+      { id, kind: 'drawer', base: 0, tracks: [
+        { type: 'slide', offset: [0, 0, -300], partIds: ['b3d-105', 'b3d-106', 'b3d-107', 'b3d-114', 'b3d-115'] },
+        { type: 'slide', offset: [0, 0, -150], partIds: ['b3d-112', 'b3d-113'] },
+      ] },
+      { id: other, kind: 'drawer', base: 0, tracks: [{ offset: [-300, 0, 0] }, { offset: [-150, 0, 0] }] },
+    ]);
+    const glb = makeGlb(scene);
+    const parts = new Set(['b3d-105', 'b3d-110', 'b3d-112', 'b3d-114', 'b3d-205']);
+    const depths = (fractions = new Map<string, number>()) => {
+      const points = new Map<string, number>();
+      for (const { partId, triangle } of readGlbTriangles(glb, scene, fractions, parts))
+        if (partId) points.set(partId, Math.min(points.get(partId) ?? Infinity, ...triangle.map(point => point[2])));
+      return points;
+    };
+    const before = depths(), after = depths(new Map([[id, 1]]));
+    for (const [part, offset] of [['b3d-105', -300], ['b3d-110', 0], ['b3d-112', -150], ['b3d-114', -300], ['b3d-205', 0]] as const)
+      expect(after.get(part)! - before.get(part)!).toBeCloseTo(offset, 5);
+    verifyGlbParts(glb, scene);
+  });
+
+  it('оставляет сохранённый открытый ящик и несовпадающие направляющие без догадки о ходе', () => {
+    const scene = importB3d(fixture([drawerModel(100, undefined, -200), drawerModel(200, undefined, 0, -180)]), 'Корпуса');
+    expect(scene.motions).toBeUndefined();
+    expect(scene.estimatedMotionIds).toBeUndefined();
+    expect(scene.panels).toHaveLength(12);
+  });
+
+  it('сохраняет перемещённую в группу ящика крышку корпуса без автоматического хода', () => {
+    const regrouped = panel(116, properties({ PERO_PANEL_ID: 'casework/top' }));
+    const scene = importB3d(fixture([drawerModel(100, undefined, 0, 16, [regrouped])]), 'Корпус');
+    expect(scene.panels.find(part => part.id === 'b3d-116')?.groupId).toBe('b3d-104');
+    expect(scene.motions).toBeUndefined();
+    expect(scene.estimatedMotionIds).toBeUndefined();
+  });
   it.each(['min', 'max'] as const)('строит ступенчатый пояс по четырём прямым на стороне %s', face => {
     const closedPath = rectangle(-30, -20, 60, 40);
     const profile = polygon(toolProfile.map(([x, depth]) => [x, face === 'min' ? depth : 16 - depth]));

@@ -6,6 +6,7 @@ export interface ReviewCamera {
   up: Vec3;
   /** Видимый масштаб относительно изометрической рамки редакции. */
   zoom: number;
+  openMotionIds?: string[];
 }
 
 export interface ProjectionFrame {

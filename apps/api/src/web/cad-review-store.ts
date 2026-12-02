@@ -34,6 +34,7 @@ export interface CadReviewCommentView {
   target: [number, number, number];
   up: [number, number, number];
   zoom: number;
+  openMotionIds?: string[];
 }
 
 export interface CadReviewComment {
@@ -278,6 +279,18 @@ export class CadReviewStore {
 
       const part = await this.findPart(client, active.project_id, active.revision_id, request.partId);
       if (!part?.name) throw new WebError(422, 'Деталь не найдена в опубликованной редакции.');
+      if (request.view.openMotionIds?.length) {
+        const { rows } = await client.query<{ found: number }>(`
+          SELECT count(DISTINCT motion.value->>'id')::int AS found
+          FROM cad_revisions r
+          CROSS JOIN LATERAL jsonb_array_elements(CASE
+            WHEN jsonb_typeof(r.scene->'motions')='array' THEN r.scene->'motions' ELSE '[]'::jsonb END) motion
+          WHERE r.project_id=$1 AND r.id=$2 AND motion.value->>'id'=ANY($3::text[])
+        `, [active.project_id, active.revision_id, request.view.openMotionIds]);
+        if (rows[0].found !== request.view.openMotionIds.length) {
+          throw new WebError(422, 'Движение не найдено в опубликованной редакции.');
+        }
+      }
       await client.query(`
         INSERT INTO cad_review_comments (review_id, part_id, part_name, text, view, request_key)
         VALUES ($1,$2,$3,$4,$5,$6)

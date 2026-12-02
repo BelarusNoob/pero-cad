@@ -33,6 +33,11 @@ const changes: CadOwnerAppearanceChange[] = [{ partId, decorId }];
 const prepare = (_base: Scene, edits: readonly CadOwnerAppearanceChange[]) => edits.map(edit => edit.decorId === null
   ? { partId: edit.partId, appearance: null }
   : { partId: edit.partId, appearance: { ...appearance, decorId: edit.decorId }, asset });
+const motionChange = { kind: 'door', partIds: [partId], angleDegrees: 90 };
+const prepareMotion = (base: Scene, angleDegrees = 90): Scene => ({ ...base, motions: [{
+  id: 'editor-door', label: 'Дверь', kind: 'door', base: 0,
+  tracks: [{ type: 'hinge', partIds: [partId], axis: [0, 1, 0], pivot: [0, 0, 0], angleDegrees }],
+}] });
 
 describe.skipIf(!connectionString)('неизменяемые редакции декора импортированных моделей', () => {
   const schema = `cad_owner_appearance_test_${randomUUID().replaceAll('-', '')}`;
@@ -183,5 +188,72 @@ describe.skipIf(!connectionString)('неизменяемые редакции д
     await expect(insert(rows[0].import_job_id, null, null)).rejects.toMatchObject({ code: '23505' });
     await expect(insert(rows[0].import_job_id, rows[1].id, 2)).rejects.toMatchObject({ code: '23503' });
     await expect(insert(rows[0].import_job_id, rows[0].id, 1)).rejects.toMatchObject({ code: '23514' });
+  });
+
+  it.each(['b3d', 'skp'] as const)('сохраняет открывание %s отдельной редакцией с тем же исходником, GLB и декором', async format => {
+    const base = await importModel(alice, format);
+    const styled = await store.setImportedAppearance(alice, base.projectId, base.revisionId, randomUUID(), changes, prepare);
+    const baseRevisionId = styled.revisions[0].id;
+    const shared = await reviews.publish(alice, base.projectId, baseRevisionId);
+    const prepared = vi.fn(prepareMotion);
+    const next = await store.setImportedMotion(alice, base.projectId, baseRevisionId, randomUUID(), motionChange, prepared);
+    const revisionId = next.revisions[0].id;
+    expect(next.revisions).toHaveLength(3);
+    expect(prepared).toHaveBeenCalledOnce();
+    expect(prepared).toHaveBeenCalledWith(base.scene);
+    expect((await store.revisionAsset(alice, base.projectId, revisionId, 'scene')).data).toEqual(prepareMotion(base.scene));
+    expect((await store.revisionAsset(alice, base.projectId, revisionId, 'glb')).data).toEqual(glb);
+    expect((await store.revisionAsset(alice, base.projectId, revisionId, 'source')).data).toEqual(base.source);
+    expect(await store.getOwnerAppearance(alice, base.projectId, revisionId)).toEqual([{ partId, ...appearance }]);
+    expect(await store.getOwnerAppearanceImage(alice, base.projectId, revisionId, imageSha256)).toEqual(asset);
+    expect((await reviews.guest(shared.token)).revisionId).toBe(baseRevisionId);
+    expect(await reviews.asset(shared.token, 'scene')).toEqual(base.scene);
+    expect(await store.getReviewedOwnerAppearance(shared.review.id, baseRevisionId)).toEqual([{ partId, ...appearance }]);
+    const lineage = await pool.query<{ import_job_id: string; appearance_parent_revision_id: string | null }>(`
+      SELECT import_job_id, appearance_parent_revision_id FROM cad_revisions WHERE project_id=$1 ORDER BY number
+    `, [base.projectId]);
+    expect(new Set(lineage.rows.map(row => row.import_job_id)).size).toBe(1);
+    expect(lineage.rows[2].appearance_parent_revision_id).toBe(baseRevisionId);
+  });
+
+  it('повторяет открывание без новой сборки и проверяет неизменность головы и очереди', async () => {
+    const base = await importModel();
+    const decorKey = randomUUID();
+    const styled = await store.setImportedAppearance(alice, base.projectId, base.revisionId, decorKey, changes, prepare);
+    const baseRevisionId = styled.revisions[0].id;
+    const motionKey = randomUUID();
+    const prepared = vi.fn(prepareMotion);
+    const save = (change = motionChange) => store.setImportedMotion(alice, base.projectId, baseRevisionId, motionKey, change, prepared);
+    const [saved, repeated] = await Promise.all([save(), save()]);
+    expect(saved).toEqual(repeated);
+    expect(await save({ angleDegrees: 90, partIds: [partId], kind: 'door' })).toEqual(saved);
+    expect(prepared).toHaveBeenCalledOnce();
+    const headId = saved.revisions[0].id;
+    await expect(save({ ...motionChange, angleDegrees: 120 })).rejects.toMatchObject({ statusCode: 409 });
+    await expect(store.setImportedMotion(alice, base.projectId, headId, decorKey, motionChange, prepared))
+      .rejects.toMatchObject({ statusCode: 409 });
+    await expect(store.setImportedAppearance(alice, base.projectId, headId, motionKey, changes, prepare))
+      .rejects.toMatchObject({ statusCode: 409 });
+    await expect(store.setImportedMotion(bob, base.projectId, headId, randomUUID(), motionChange, prepared))
+      .rejects.toMatchObject({ statusCode: 404 });
+
+    const competing = await Promise.allSettled([45, 70].map(angleDegrees => store.setImportedMotion(
+      alice, base.projectId, headId, randomUUID(), { ...motionChange, angleDegrees },
+      source => prepared(source, angleDegrees),
+    )));
+    expect(competing.filter(result => result.status === 'fulfilled')).toHaveLength(1);
+    expect(competing.find(result => result.status === 'rejected')?.reason).toMatchObject({ statusCode: 409 });
+    const current = await store.project(alice, base.projectId);
+    expect(current.revisions).toHaveLength(4);
+    const queued = await store.queueImport(alice, { projectId: base.projectId, baseRevisionId: current.revisions[0].id,
+      requestKey: randomUUID(), sourceName: 'Новый.skp', sourceFormat: 'skp', source: Buffer.from('new source') });
+    expect(queued.status).toBe('queued');
+    expect(await save()).toEqual(queued);
+    const neverPrepare = vi.fn(prepare);
+    expect(await store.setImportedAppearance(alice, base.projectId, base.revisionId, decorKey, changes, neverPrepare)).toEqual(queued);
+    expect(neverPrepare).not.toHaveBeenCalled();
+    await expect(store.setImportedMotion(alice, base.projectId, current.revisions[0].id,
+      randomUUID(), motionChange, prepared)).rejects.toMatchObject({ statusCode: 409 });
+    expect(prepared).toHaveBeenCalledTimes(2);
   });
 });

@@ -437,6 +437,10 @@ svg { flex-shrink: 0; }
 .stack-form label { display: flex; flex-direction: column; gap: 5px; color: var(--muted); font-size: 12.5px; }
 .stack-form input, .stack-form select { width: 100%; min-height: 41px; padding: 8px 10px; border: 1px solid var(--line-strong); background: var(--bg); color: var(--text); border-radius: 7px; }
 .stack-form .primary { align-self: flex-end; }
+.motion-settings > p { font-size: 12.5px; }
+.motion-settings .cad-actions { justify-content: flex-end; }
+.motion-vector-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 7px; padding: 0; border: 0; min-width: 0; }
+.motion-vector-fields legend { margin-bottom: 5px; font-size: 12.5px; }
 .form-error { margin-top: 6px; color: var(--error); font-size: 12px; overflow-wrap: anywhere; }
 .team-access { min-height: 100dvh; display: grid; place-items: center; background: var(--bg); padding: 20px; }
 .team-access-card { width: min(100%, 384px); padding: 28px; background: var(--surface); border: 1px solid var(--line-strong); border-radius: 12px; }

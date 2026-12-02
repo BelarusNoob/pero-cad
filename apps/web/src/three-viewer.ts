@@ -321,13 +321,23 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     render();
   }
 
+  function settleReviewMotion(targets: MotionTargets) {
+    options = { ...options, motionTargets: targets };
+    if (motionPlayer.setTargets(targets, performance.now(), true)) {
+      refreshDimensions();
+      render();
+    }
+  }
+
   function reviewCamera(): ReviewCamera {
+    settleReviewMotion(options.motionTargets);
     const view: ReviewCamera = {
       position: camera.position.toArray(),
       target: controls.target.toArray(),
       up: camera.up.toArray(),
       zoom: effectiveReviewZoom(camera.zoom, projection, reviewProjection, cssWidth / cssHeight),
     };
+    if (scene.motions?.length) view.openMotionIds = motionPlayer.openMotionIds;
     // Убираем оставшуюся инерцию, сохраняя позу, которая была в момент клика.
     const rawZoom = camera.zoom;
     const damping = controls.enableDamping;
@@ -360,9 +370,11 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     return frustum.intersectsBox(box);
   }
 
-  function setReviewCamera(view: ReviewCamera, partId: string): 'bookmark' | 'iso' | false {
+  function setReviewCamera(view: ReviewCamera, partId: string, targets?: MotionTargets): 'bookmark' | 'iso' | false {
     const part = sourceParts.find(item => item.id === partId);
-    if (abort.signal.aborted || !part) return false;
+    if (abort.signal.aborted || !model || !part) return false;
+    // Проверяем видимость детали уже в сохранённой позе механизма.
+    if (targets) settleReviewMotion(targets);
     const aspect = cssWidth / cssHeight;
     const isoHalfHeight = frameHalfHeight(reviewProjection, aspect);
     if (!reviewCameraFitsModel(view, center.toArray(), fitDiagonal, isoHalfHeight) ||

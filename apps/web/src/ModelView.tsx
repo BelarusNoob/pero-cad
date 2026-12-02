@@ -35,7 +35,8 @@ function reveal(previous: Set<string>, ids: readonly string[]): Set<string> {
 }
 
 export default function ModelView({
-  revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment, showOverallDimensions = true,
+  revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
+  onMotionSettings, showOverallDimensions = true,
 }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
@@ -43,6 +44,7 @@ export default function ModelView({
   showOverallDimensions?: boolean;
   reviewAppearance?: { textures: ReadonlyMap<string, ReviewSurfaceTexture>; onEdit?: (part: Part) => void };
   reviewComment?: { onCreate?: (part: Part, view: ReviewCamera) => void; active?: { key: string; partId: string; view: ReviewCamera } };
+  onMotionSettings?: (part: Part) => void;
 }) {
   const glbUrl = revision.glb?.url;
   const hasScene = Boolean(revision.scene);
@@ -163,14 +165,20 @@ export default function ModelView({
 
   useEffect(() => { controller.current?.setReviewAppearance(reviewTextures); }, [reviewTextures]);
 
+  useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, displayHidden, selected, showDimensions, dark, panelStyle, motionTargets]);
+
   useEffect(() => {
     const instance = controller.current;
     const layer = activeComment && classification.get(activeComment.partId);
     if (!activeComment || !instance || !layer) return;
     if (appliedComment.current?.viewer === instance && appliedComment.current.key === activeComment.key) return;
-    const focused = instance.setReviewCamera(activeComment.view, activeComment.partId);
+    const open = activeComment.view.openMotionIds;
+    const openedIds = Array.isArray(open) ? new Set(open) : undefined;
+    const targets = openedIds && new Map(motions.map(motion => [motion.id, openedIds.has(motion.id) ? 1 : 0] as const));
+    const focused = instance.setReviewCamera(activeComment.view, activeComment.partId, targets);
     if (!focused) return;
     appliedComment.current = { key: activeComment.key, viewer: instance };
+    if (targets) setMotionTargets(targets);
     setView(focused === 'iso' ? 'iso' : undefined);
     setMenu(undefined);
     setSelected(activeComment.partId);
@@ -178,9 +186,7 @@ export default function ModelView({
     setHidden(previous => reveal(previous, [activeComment.partId]));
     setHiddenGroups(previous => reveal(previous, layer.hierarchy));
     if (wallIds.has(activeComment.partId)) setWallVisibility({ revisionId: revision.id, visible: true });
-  }, [activeComment, classification, viewer, wallIds, revision.id]);
-
-  useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, displayHidden, selected, showDimensions, dark, panelStyle, motionTargets]);
+  }, [activeComment, classification, motions, viewer, wallIds, revision.id]);
 
   useEffect(() => {
     if (!menu) return;
@@ -323,6 +329,7 @@ export default function ModelView({
       </div>
       {typeof menu === 'object' && menuPart && <PartActions part={menuPart} point={menu.point} touch={menu.touch} motion={menuMechanism}
         warning={menuMechanism && warnings.get(menuMechanism.id)} open={!!menuMechanism && isOpen(menuMechanism)} onHide={() => hidePart(menuPart.id)} onToggle={() => { if (menuMechanism) toggle(menuMechanism); }}
+        onMotionSettings={onMotionSettings && (() => { setMenu(undefined); setSelected(menuPart.id); onMotionSettings(menuPart); })}
         onMaterial={mayEditMaterial ? () => editMaterial(menuPart) : undefined}
         onComment={reviewComment?.onCreate ? () => commentOnPart(menuPart) : undefined} />}
       {!reviewAppearance && decorPart && <DecorPanel part={decorPart} material={scene?.materials.find(item => item.id === decorPart.materialId)}
