@@ -332,4 +332,118 @@ describe.skipIf(!database)('регистрация мастера через HTT
       systemAdministratorOwners.add('employee:sysadmin');
     }
   });
+
+  it('выдаёт сборщику только назначенную редакцию и отзывает доступ по прежней ссылке', async () => {
+    async function masterEmail(email: string) {
+      expect((await request('registration', { body: { email, organizationName: 'Сборочная бригада' } })).status).toBe(202);
+      expect((await request('registration/confirm', { body: { token: tokenFor(email), password } })).status).toBe(200);
+      return login(email);
+    }
+    const master = await masterEmail('assign-master@example.test');
+    const foreign = await masterEmail('assign-foreign@example.test');
+    const temporaryPassword = 'Временный пароль назначения';
+    const newPassword = 'Рабочий пароль назначения';
+    async function newAssembler(cookie: string, email: string) {
+      const result = await request('assemblers', { cookie, body: { email, temporaryPassword } });
+      expect(result.status).toBe(201);
+      return (await result.json()).assembler.id as string;
+    }
+    const firstEmail = 'assign-one@example.test';
+    const secondEmail = 'assign-two@example.test';
+    const assemblerId = await newAssembler(master.cookie, firstEmail);
+    await newAssembler(master.cookie, secondEmail);
+    const foreignEmail = 'assign-outside@example.test';
+    const foreignAssembler = await newAssembler(foreign.cookie, foreignEmail);
+
+    const owner = 'organization:' + master.session.organization.id;
+    const projectId = randomUUID();
+    await pool.query('INSERT INTO cad_projects (id,owner_key,name) VALUES ($1,$2,$3)', [projectId, owner, 'Контрольный шкаф']);
+    const revisions = [randomUUID(), randomUUID()];
+    for (const [index, revisionId] of revisions.entries()) {
+      const job = randomUUID();
+      await pool.query(`
+        INSERT INTO cad_import_jobs (id,project_id,owner_key,request_key,request_hash,source_name,source_format,source,status,completed_at)
+        VALUES ($1,$2,$3,$4,$5,'fixture.b3d','b3d',$6,'ready',now())`,
+      [job, projectId, owner, 'assembly-fixture-' + index, digest(job), Buffer.from('BZ85')]);
+      await pool.query(`
+        INSERT INTO cad_revisions (id,project_id,import_job_id,number,scene,glb)
+        VALUES ($1,$2,$3,$4,$5,$6)`,
+      [revisionId, projectId, job, index + 1, { name: 'Редакция ' + (index + 1) }, Buffer.from('glTF')]);
+    }
+    const texture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRykAAAAASUVORK5CYII=', 'base64');
+    const textureSha = digest(texture);
+    await pool.query(`INSERT INTO cad_owner_appearance_assets (image_sha256,bytes,mime_type) VALUES ($1,$2,'image/png')`, [textureSha, texture]);
+    await pool.query(`
+      INSERT INTO cad_owner_appearance (project_id,revision_id,part_id,decor_id,image_sha256,scale_mm,scale_mm_y,rotation_deg)
+      VALUES ($1,$2,'part-one','facade-test',$3,120,240,90)`, [projectId, revisions[0], textureSha]);
+
+    const path = `cad/projects/${projectId}/assignments`;
+    const body = { assemblerId, revisionId: revisions[0] };
+    expect(await (await request(path, { cookie: master.cookie })).json()).toEqual({ assignments: [] });
+    expect((await request(path, { cookie: foreign.cookie })).status).toBe(404);
+    const created = await request(path, { cookie: master.cookie, body });
+    expect(created.status).toBe(201);
+    const { assignment } = await created.json();
+    expect(assignment).toMatchObject({ id: expect.any(String), revision: { id: revisions[0], number: 1 } });
+    expect(await (await request(path, { cookie: master.cookie })).json()).toMatchObject({ assignments: [{
+      id: assignment.id, assembler: { id: assemblerId, email: firstEmail },
+    }] });
+    expect((await request(path, { cookie: foreign.cookie, body })).status).toBe(404);
+    expect((await request(path, { cookie: master.cookie, body: { ...body, assemblerId: foreignAssembler } })).status).toBe(404);
+
+    const waiting = await login(firstEmail, temporaryPassword);
+    const list = 'assembly/assignments';
+    const address = `${list}/${assignment.id}`;
+    expect((await request(list, { cookie: waiting.cookie })).status).toBe(403);
+    const change = (cookie: string) => request('account/password', {
+      cookie, body: { currentPassword: temporaryPassword, newPassword },
+    });
+    expect((await change(waiting.cookie)).status).toBe(200);
+    const first = await login(firstEmail, newPassword);
+    const secondTemp = await login(secondEmail, temporaryPassword);
+    expect((await change(secondTemp.cookie)).status).toBe(200);
+    const second = await login(secondEmail, newPassword);
+    const outsiderTemp = await login(foreignEmail, temporaryPassword);
+    expect((await change(outsiderTemp.cookie)).status).toBe(200);
+    const outsider = await login(foreignEmail, newPassword);
+    expect(await (await request(list, { cookie: first.cookie })).json()).toMatchObject({ assignments: [{ id: assignment.id }] });
+    expect(await (await request(list, { cookie: second.cookie })).json()).toEqual({ assignments: [] });
+    expect((await request(address, { cookie: second.cookie })).status).toBe(404);
+    expect((await request(address, { cookie: outsider.cookie })).status).toBe(404);
+    expect((await request(address, { cookie: foreign.cookie })).status).toBe(403);
+
+    const chosen = `${address}/revisions/${revisions[0]}`;
+    expect(await (await request(chosen + '/scene', { cookie: first.cookie })).json()).toEqual({ name: 'Редакция 1' });
+    expect((await request(chosen + '/glb', { cookie: first.cookie })).status).toBe(200);
+    expect((await request(chosen + '/source', { cookie: first.cookie })).status).toBe(404);
+    expect((await request(`${address}/revisions/${revisions[1]}/scene`, { cookie: first.cookie })).status).toBe(404);
+    expect((await request(chosen + '/glb', { cookie: second.cookie })).status).toBe(404);
+    expect(await (await request(chosen + '/appearance', { cookie: first.cookie })).json()).toMatchObject({ overrides: [{
+      partId: 'part-one', imageSha256: textureSha, scaleMm: 120, scaleMmY: 240, rotationDeg: 90,
+    }] });
+    const textureUrl = chosen + '/appearance/images/' + textureSha;
+    const downloadedTexture = await request(textureUrl, { cookie: first.cookie });
+    expect(downloadedTexture.status).toBe(200);
+    expect(downloadedTexture.headers.get('content-type')).toBe('image/png');
+    expect(Buffer.from(await downloadedTexture.arrayBuffer())).toEqual(texture);
+    expect((await request(textureUrl, { cookie: outsider.cookie })).status).toBe(404);
+
+    const updated = await request(path, { cookie: master.cookie, body: { ...body, revisionId: revisions[1] } });
+    expect(updated.status).toBe(201);
+    expect((await updated.json()).assignment).toMatchObject({ id: assignment.id, revision: { id: revisions[1], number: 2 } });
+    expect((await request(chosen + '/scene', { cookie: first.cookie })).status).toBe(404);
+    expect((await request(textureUrl, { cookie: first.cookie })).status).toBe(404);
+    const updatedPath = `${address}/revisions/${revisions[1]}`;
+    expect(await (await request(updatedPath + '/scene', { cookie: first.cookie })).json()).toEqual({ name: 'Редакция 2' });
+    const revokePath = `${path}/${assignment.id}`;
+    expect((await request(revokePath, { method: 'DELETE', cookie: foreign.cookie })).status).toBe(404);
+    expect((await request(revokePath, { method: 'DELETE', cookie: master.cookie })).status).toBe(204);
+    for (const link of [address, updatedPath + '/scene', updatedPath + '/glb', updatedPath + '/appearance']) {
+      expect((await request(link, { cookie: first.cookie })).status).toBe(404);
+    }
+    const assignedAgain = await request(path, { cookie: master.cookie, body });
+    expect(assignedAgain.status).toBe(201);
+    expect((await assignedAgain.json()).assignment.id).not.toBe(assignment.id);
+    expect((await request(address, { cookie: first.cookie })).status).toBe(404);
+  });
 });

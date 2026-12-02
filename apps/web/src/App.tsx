@@ -22,7 +22,7 @@ import type { ChatSubmission, FailedTurn, Project, ProjectSummary, Session, Unco
 type Theme = ReturnType<typeof usePeroAppearance>['theme'];
 type MobilePane = 'projects' | 'workspace' | 'chat';
 type ShellMode = 'home' | 'cad' | 'planner' | 'archive' | 'assemblers';
-type Route = { archive?: boolean; project?: string; cad?: string; planner?: string; assemblers?: boolean; revision?: string };
+type Route = { archive?: boolean; project?: string; cad?: string; planner?: string; assemblers?: boolean; assignment?: string; revision?: string };
 type Recovery = { send?: UnconfirmedSend; retry?: FailedTurn };
 
 function matchesSubmission(project: Project, key: string) {
@@ -58,6 +58,8 @@ const mobilePanes = [
 
 function readRoute(): Route {
   const params = new URLSearchParams(window.location.search);
+  const assignment = params.get('assignment');
+  if (assignment !== null) return { assignment: assignment.toLowerCase() };
   const planner = params.get('planner');
   if (planner) return { planner };
   const cad = params.get('cad') || undefined;
@@ -69,7 +71,9 @@ function readRoute(): Route {
   return { archive, project, revision: project ? revision : undefined };
 }
 
-function archiveRoute(route: Route) { return !!(route.archive || route.project) && !route.cad && !route.planner && !route.assemblers; }
+function archiveRoute(route: Route) {
+  return !!(route.archive || route.project) && !route.cad && !route.planner && !route.assemblers && route.assignment === undefined;
+}
 
 function dateOrder(left: ProjectSummary, right: ProjectSummary) {
   return right.updatedAt.localeCompare(left.updatedAt);
@@ -181,8 +185,8 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const accountBusy = starting || switchingAccount;
   const confirming = confirmationToken !== undefined;
   const master = session?.role === 'master';
-  const assembler = session?.role === 'assembler';
   const signedIn = !!session?.authenticated && !session.demoSession;
+  const assembler = session?.role === 'assembler' && signedIn;
   const sysadmin = signedIn && session?.role === 'sysadmin';
   const archiveRequested = archiveRoute(route);
   const archiveOpen = archiveRequested && !master && !assembler && !confirming;
@@ -192,8 +196,9 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const readOnly = !sysadmin;
   const activeRecovery = active ? recoveries.get(active.id) : undefined;
   const cadOpen = route.cad !== undefined || route.planner !== undefined;
-  const homeOpen = !cadOpen && !archiveRequested && !route.assemblers;
-  const teamLogin = !starting && !assembler && (cadOpen || route.assemblers ? !signedIn :
+  const assignmentOpen = route.assignment !== undefined;
+  const homeOpen = !cadOpen && !archiveRequested && !route.assemblers && !assignmentOpen;
+  const teamLogin = !starting && !assembler && (cadOpen || route.assemblers || assignmentOpen ? !signedIn :
     archiveOpen && !session?.authenticated && (!session?.demoAvailable || !!route.project));
   const compactHeader = confirming || assembler || starting && !session;
 
@@ -218,6 +223,8 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     else location.searchParams.delete('planner');
     if (next.assemblers) location.searchParams.set('assemblers', '1');
     else location.searchParams.delete('assemblers');
+    if (next.assignment !== undefined) location.searchParams.set('assignment', next.assignment);
+    else location.searchParams.delete('assignment');
     if (next.revision) location.searchParams.set('revision', next.revision);
     else location.searchParams.delete('revision');
     window.history[replace ? 'replaceState' : 'pushState'](null, '', location);
@@ -226,9 +233,9 @@ export function App({ confirmationToken, onCloseConfirmation }: {
 
   useEffect(() => {
     if (!assembler) return;
-    if (!homeOpen) navigate({}, true);
+    if (!homeOpen && !assignmentOpen) navigate({}, true);
     if (confirming) onCloseConfirmation();
-  }, [assembler, confirming, homeOpen, navigate, onCloseConfirmation]);
+  }, [assembler, assignmentOpen, confirming, homeOpen, navigate, onCloseConfirmation]);
 
   const updateRecovery = useCallback((id: string, patch: Recovery) => {
     const next = { ...recovery.current.get(id), ...patch };
@@ -291,6 +298,15 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const assemblerRequest = useCallback((signal: AbortSignal) => {
     const isCurrent = accountRequest(signal);
     return () => isCurrent() && routeRef.current.assemblers === true;
+  }, [accountRequest]);
+  const assemblyRequest = useCallback((signal: AbortSignal) => {
+    const isCurrent = accountRequest(signal);
+    return () => isCurrent() && routeRef.current === route;
+  }, [accountRequest, route]);
+  const trackOwnerAssignmentRequest = useCallback((signal: AbortSignal) => {
+    const ownerRoute = routeRef.current;
+    const isCurrent = accountRequest(signal);
+    return () => isCurrent() && routeRef.current === ownerRoute && !changingAccount.current;
   }, [accountRequest]);
   const projectRead = useCallback((id: string, signal: AbortSignal) => {
     const selection = selectionVersion.current;
@@ -596,7 +612,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
         ? await api.signIn(credentials.token)
         : await api.signInWithPassword(credentials.email, credentials.password);
       applyAccountSession(login);
-      if (login.role === 'assembler') navigate({}, true);
+      if (login.role === 'assembler') navigate({ assignment: routeRef.current.assignment }, true);
       else if (demoId && demoId === routeRef.current.project) navigate({ archive: true }, true);
       setPasswordChanged(false);
       setDialog(undefined);
@@ -648,7 +664,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       if (!isCurrent()) return;
       applyAccountSession(next);
       setPasswordChanged(true);
-      navigate({}, true);
+      navigate({ assignment: routeRef.current.assignment }, true);
       setDialog('sign-in');
     } catch (failure) {
       if (isCurrent()) throw failure;
@@ -796,7 +812,8 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   } else if (assembler) {
     content = session?.mustChangePassword
       ? <ChangeTemporaryPassword busy={accountBusy} onChangePassword={changeTemporaryPassword} />
-      : <AssemblerWorkspace />;
+      : <AssemblerWorkspace assignmentId={route.assignment} dark={dark} trackRequest={assemblyRequest} onExpired={failRead}
+        onAssignment={id => navigate({ assignment: id })} onAssignments={goHome} />;
   } else if (confirming) {
     content = <ConfirmEmail key={confirmationToken} token={confirmationToken}
       onHome={() => closeConfirmation(false)} onSignIn={() => closeConfirmation(true)} />;
@@ -807,12 +824,15 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       <Card component="section" className="pero-access-card" withBorder aria-label="Вход в PERO">
         <Title order={1}>Вход для сотрудников</Title>
         <Text size="sm" className="pero-access-context">
-          {route.cad ? 'Загрузить модель' : route.planner ? 'Создать проект' : route.assemblers ? 'Сборщики' : 'Архив проектов'}
+          {assignmentOpen ? 'Просмотр назначения' : route.cad ? 'Загрузить модель' : route.planner ? 'Создать проект'
+            : route.assemblers ? 'Сборщики' : 'Архив проектов'}
         </Text>
         {authForm}
         <Button type="button" variant="default" disabled={accountBusy} onClick={goHome}>На главную</Button>
       </Card>
     </main>;
+  } else if (assignmentOpen) {
+    content = <AccessDenied title="Назначение недоступно" onHome={goHome} />;
   } else if (route.assemblers) {
     content = master ? <Assemblers key={session?.organization?.id} onExpired={failRead} trackRequest={assemblerRequest} />
       : <AccessDenied title="Сборщики недоступны" onHome={goHome} />;
@@ -827,6 +847,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   } else if (route.cad && signedIn) {
     content = <CadImport projectId={route.cad === 'list' ? undefined : route.cad}
       revisionId={route.revision} account={null} dark={dark} onExpired={failRead}
+      assignmentsEnabled={master && !switchingAccount} trackAssignmentRequest={trackOwnerAssignmentRequest}
       onHome={goHome} onModels={() => navigate({ cad: 'list' })}
       onProject={id => navigate({ cad: id })}
       onRevision={id => { if (id !== route.revision) navigate({ cad: route.cad, revision: id }); }} />;

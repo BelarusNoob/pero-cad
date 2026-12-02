@@ -1,0 +1,139 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { setTimeout as pause } from 'node:timers/promises';
+import { parseArgs, promisify } from 'node:util';
+import { chromium } from 'playwright';
+
+const { values } = parseArgs({ options: {
+  'base-url': { type: 'string' }, file: { type: 'string' },
+  'mail-container': { type: 'string' }, 'mail-origin': { type: 'string' },
+} });
+const base = loopback(values['base-url']);
+const container = values['mail-container'];
+assert.ok(values.file && Boolean(container) !== Boolean(values['mail-origin']), 'Укажите файл B3D и один способ чтения изолированной почты.');
+if (container) assert.match(container, /^pero-acceptance-[0-9]+-[0-9]+-web$/u);
+const mailOrigin = container ? undefined : loopback(values['mail-origin']);
+const run = promisify(execFile);
+
+function loopback(value) {
+  const url = new URL(value);
+  assert.ok(url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname) &&
+    !url.username && !url.password, 'Используйте изолированный сайт на loopback.');
+  return url.origin;
+}
+
+async function capturedMail(email) {
+  if (mailOrigin) {
+    const response = await fetch(mailOrigin + '/inbox?to=' + encodeURIComponent(email));
+    assert.equal(response.status, 200);
+    return response.json();
+  }
+  const { stdout } = await run('docker', ['exec', container, 'node', '-e',
+    "fetch('http://127.0.0.1:5539/inbox?to='+encodeURIComponent(process.argv[1])).then(async r=>{if(!r.ok)process.exit(1);process.stdout.write(await r.text())})",
+    email], { timeout: 8000, maxBuffer: 12_000 });
+  return JSON.parse(stdout);
+}
+
+const batch = randomUUID();
+const master = 'assembly-master-' + batch + '@example.test';
+const worker = 'assembly-worker-' + batch + '@example.test';
+const masterPassword = 'Мастер проверки назначений 43';
+const temporary = 'Временный пароль назначения 43';
+const chosen = 'Рабочий пароль назначения 43';
+const browser = await chromium.launch({
+  executablePath: process.env.PERO_ACCEPTANCE_CHROME || undefined, headless: true,
+  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+});
+let token;
+try {
+  const mobile = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
+  const owner = await browser.newContext(mobile);
+  const assembler = await browser.newContext(mobile);
+  const errors = [];
+  const api = base + '/api/web/';
+  const post = (context, path, data) => context.request.post(api + path, { data });
+  assert.equal((await post(owner, 'registration', { email: master, organizationName: 'Сборочная бригада QA' })).status(), 202);
+  const mail = await capturedMail(master);
+  const link = mail.text.split('\n').find(line => line.startsWith(base + '/#confirm-email='));
+  assert.ok(link, 'Письмо подтверждения ведёт на проверочный сайт.');
+  token = new URLSearchParams(new URL(link).hash.slice(1)).get('confirm-email');
+  assert.equal((await post(owner, 'registration/confirm', { token, password: masterPassword })).status(), 200);
+  assert.equal((await post(owner, 'session', { email: master, password: masterPassword })).status(), 200);
+  assert.equal((await post(owner, 'assemblers', { email: worker, temporaryPassword: temporary })).status(), 201);
+
+  const uploaded = await owner.request.post(api + 'cad/imports', { headers: { 'Idempotency-Key': batch }, multipart: {
+    file: { name: 'reference-tumba.b3d', mimeType: 'application/octet-stream', buffer: await readFile(values.file) },
+  } });
+  assert.equal(uploaded.status(), 202);
+  const projectId = (await uploaded.json()).project.id;
+  const projectPath = 'cad/projects/' + projectId;
+  let revisionId;
+  for (let tries = 0; tries < 70; tries++) {
+    const { project } = await (await owner.request.get(api + projectPath)).json();
+    assert.notEqual(project.status, 'failed', 'Сцена B3D должна подготовиться.');
+    if (project.status === 'ready') { revisionId = project.revisions[0].id; break; }
+    await pause(300);
+  }
+  assert.ok(revisionId, 'Получена готовая редакция B3D.');
+
+  const ownerPage = await owner.newPage();
+  ownerPage.setDefaultTimeout(10_000);
+  ownerPage.on('pageerror', error => errors.push(error.message));
+  await ownerPage.goto(base + '/?cad=' + projectId);
+  await ownerPage.getByRole('button', { name: 'Действия модели' }).tap();
+  await ownerPage.getByRole('button', { name: 'Назначения сборщиков', exact: true }).tap();
+  const dialog = ownerPage.getByRole('dialog', { name: 'Назначения сборщиков', exact: true });
+  await dialog.getByRole('combobox', { name: 'Сборщик', exact: true }).fill(worker);
+  await dialog.getByRole('option', { name: worker, exact: true }).tap();
+  const assignedUrl = api + projectPath + '/assignments';
+  const setting = ownerPage.waitForResponse(response => response.url() === assignedUrl && response.request().method() === 'POST');
+  await dialog.getByRole('button', { name: 'Назначить сборщика', exact: true }).tap();
+  const assigned = await setting;
+  assert.equal(assigned.status(), 201);
+  const { assignment } = await assigned.json();
+  assert.equal(assignment.revision.id, revisionId);
+
+  const page = await assembler.newPage();
+  page.setDefaultTimeout(10_000);
+  page.on('pageerror', error => errors.push(error.message));
+  async function login(password) {
+    await page.getByLabel('Электронная почта', { exact: true }).fill(worker);
+    await page.getByLabel('Пароль', { exact: true }).fill(password);
+    await page.getByRole('button', { name: 'Войти', exact: true }).tap();
+  }
+  await page.goto(base + '/?assignment=' + assignment.id);
+  await login(temporary);
+  await page.getByRole('heading', { name: 'Смена временного пароля', exact: true }).waitFor();
+  assert.equal(new URL(page.url()).searchParams.get('assignment'), assignment.id);
+  await page.getByLabel('Текущий пароль', { exact: true }).fill(temporary);
+  await page.getByLabel('Новый пароль', { exact: true }).fill(chosen);
+  await page.getByRole('button', { name: 'Сменить пароль', exact: true }).tap();
+  await login(chosen);
+  const model = page.locator('[data-model-phase="ready"][data-model-revision="' + revisionId + '"]');
+  await model.waitFor({ timeout: 25_000 });
+  assert.equal(Number(await model.getAttribute('data-rendered-parts')), 80);
+  assert.equal(new URL(page.url()).searchParams.get('assignment'), assignment.id);
+  assert.equal(await page.evaluate(() => document.documentElement.clientWidth === document.documentElement.scrollWidth), true);
+  assert.equal(await page.getByRole('link', { name: 'Скачать исходник', exact: true }).count(), 0);
+
+  const revoked = ownerPage.waitForResponse(response =>
+    response.url() === assignedUrl + '/' + assignment.id && response.request().method() === 'DELETE');
+  await dialog.getByRole('button', { name: 'Отозвать назначение для ' + worker, exact: true }).tap();
+  assert.equal((await revoked).status(), 204);
+  await model.waitFor({ state: 'detached', timeout: 36_000 });
+  assert.equal((await assembler.request.get(api + 'assembly/assignments/' + assignment.id)).status(), 404);
+  assert.deepEqual(errors, []);
+  console.log(JSON.stringify({ scenario: 'cad-assignments', parts: 80, firstLoginLinkPreserved: true,
+    revocationRemovedViewer: true, width: 390, status: 'passed' }));
+} catch (error) {
+  let message = error instanceof Error ? error.message : String(error);
+  for (const value of [token, master, worker, masterPassword, temporary, chosen].filter(Boolean)) {
+    message = message.replaceAll(value, '[данные скрыты]');
+  }
+  console.error(message);
+  process.exitCode = 1;
+} finally {
+  await browser.close();
+}

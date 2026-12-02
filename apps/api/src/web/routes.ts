@@ -13,6 +13,8 @@ import { AccountStore, accountOwnerKey } from './account-store.js';
 import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
+import { registerCadAssemblyRoutes } from './cad-assembly-routes.js';
+import { CadAssemblyStore } from './cad-assembly-store.js';
 import { createCadImportWorker } from './cad-import-worker.js';
 import { ownerAppearanceChanges, ownerAppearanceImageHash, prepareImportedOwnerAppearance } from './cad-owner-appearance.js';
 import { registerCadPlannerRoutes } from './cad-planner-routes.js';
@@ -333,6 +335,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     registerCadPlannerRoutes(app, new CadPlannerStore(pool), request => requireSession(request, 'design'),
       options.runtime.exportB3d, new CadPlannerSources(pool), options.callPlannerModel);
     const cad = new CadStore(pool);
+    registerCadAssemblyRoutes(app, { store: new CadAssemblyStore(pool), cad, requireMaster, requireAssembler });
     const importWorker = createCadImportWorker(cad, options.convertCadImport);
     app.addHook('onReady', async () => { importWorker.start(); });
     app.addHook('onClose', async () => { await importWorker.stop(); });
@@ -613,6 +616,16 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     if (!session) throw new WebError(401, 'Войдите в PERO CAD.');
     if (session.kind !== 'account' || session.account.role !== 'master') throw new WebError(403, 'Сборщиков ведёт мастер организации.');
     return session.account.organization.id;
+  }
+
+  async function requireAssembler(request: FastifyRequest): Promise<string> {
+    const session = await currentSession(request);
+    if (!session) throw new WebError(401, 'Войдите в PERO CAD.');
+    if (session.kind !== 'account' || session.account.role !== 'assembler') {
+      throw new WebError(403, 'Рабочее место доступно сборщику.');
+    }
+    if (session.account.mustChangePassword) throw new WebError(403, 'Сначала смените временный пароль.');
+    return cookieHash(request)!;
   }
 
   function temporaryPassword(input: unknown): string {

@@ -54,7 +54,9 @@ it('возвращает отдельный вход после смены па�
     createElement(AuthForm, { busy: false, registrationAvailable: false, passwordChanged: true, onSignIn: async () => {} })));
   expect(signIn).toContain('Пароль изменён. Войдите с новым паролем.');
   expect(signIn).toContain('Войти');
-  const workspace = renderToStaticMarkup(createElement(MantineProvider, null, createElement(AssemblerWorkspace)));
+  const workspace = renderToStaticMarkup(createElement(MantineProvider, null, createElement(AssemblerWorkspace, {
+    dark: false, trackRequest: () => () => true, onExpired: () => {}, onAssignment: () => {}, onAssignments: () => {},
+  })));
   expect(workspace).toContain('Рабочее место сборщика');
-  expect(workspace).toContain('Назначенных проектов пока нет.');
+  expect(workspace).toContain('Загрузка назначений…');
 });

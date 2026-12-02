@@ -1,0 +1,146 @@
+import type { Pool } from 'pg';
+import { WebError, type Scene } from './types.js';
+
+type AssignmentRow = {
+  id: string;
+  project_id: string;
+  project_name: string;
+  revision_id: string;
+  number: number;
+  assigned_at: Date;
+};
+
+type MasterAssignmentRow = AssignmentRow & { assembler_id: string; assembler_email: string };
+
+const assignmentColumns = `
+  assignment.id, assignment.project_id, project.name AS project_name, assignment.revision_id,
+  r.number, assignment.assigned_at
+`;
+
+// Одна проверка сессии, назначения и редакции для карточек, геометрии и текстур.
+const assemblyAssignmentJoin = `
+  JOIN cad_assembly_assignments assignment
+    ON assignment.project_id=r.project_id AND assignment.revision_id=r.id AND assignment.revoked_at IS NULL
+  JOIN cad_projects project ON project.id=assignment.project_id AND project.kind='import'
+    AND project.owner_key=assignment.owner_key
+  JOIN cad_import_jobs model ON model.project_id=r.project_id AND model.id=r.import_job_id AND model.status='ready'
+  JOIN web_accounts assembler ON assembler.id=assignment.assembler_id
+    AND assembler.organization_id=assignment.organization_id AND assembler.role='assembler'
+    AND NOT assembler.must_change_password
+  JOIN web_sessions assembly_session ON assembly_session.account_id=assembler.id AND assembly_session.expires_at>now()
+`;
+const assemblySession = 'assembly_session.token_hash=$1';
+
+export function assignedRevisionScope(sessionHash: string, assignmentId: string, revisionId: string) {
+  return {
+    join: assemblyAssignmentJoin,
+    where: `${assemblySession} AND assignment.id=$2 AND r.id=$3`,
+    values: [sessionHash, assignmentId, revisionId],
+  };
+}
+
+export function assignmentNotFound() {
+  return new WebError(404, 'Назначение или его редакция недоступны.');
+}
+
+function assignmentView(row: AssignmentRow) {
+  return {
+    id: row.id,
+    projectId: row.project_id,
+    projectName: row.project_name,
+    revision: { id: row.revision_id, number: row.number },
+    assignedAt: row.assigned_at.toISOString(),
+  };
+}
+
+function masterAssignmentView(row: MasterAssignmentRow) {
+  return { ...assignmentView(row), assembler: { id: row.assembler_id, email: row.assembler_email } };
+}
+
+export class CadAssemblyStore {
+  constructor(private readonly pool: Pool) {}
+
+  async listForMaster(organizationId: string, projectId: string) {
+    const { rows } = await this.pool.query<MasterAssignmentRow | { id: null }>(`
+      SELECT ${assignmentColumns}, assembler.id AS assembler_id, assembler.email AS assembler_email
+      FROM cad_projects project
+      LEFT JOIN (
+        cad_assembly_assignments assignment
+        JOIN cad_revisions r ON r.project_id=assignment.project_id AND r.id=assignment.revision_id
+        JOIN web_accounts assembler ON assembler.id=assignment.assembler_id
+          AND assembler.organization_id=assignment.organization_id AND assembler.role='assembler'
+      ) ON assignment.project_id=project.id AND assignment.organization_id=$1 AND assignment.revoked_at IS NULL
+      WHERE project.id=$2 AND project.owner_key=$3 AND project.kind='import'
+      ORDER BY assembler.email, assignment.id
+    `, [organizationId, projectId, `organization:${organizationId}`]);
+    if (!rows[0]) throw new WebError(404, 'Проект не найден.');
+    return rows.flatMap(row => row.id === null ? [] : [masterAssignmentView(row)]);
+  }
+
+  async assign(organizationId: string, projectId: string, assemblerId: string, revisionId: string) {
+    const { rows } = await this.pool.query<MasterAssignmentRow>(`
+      WITH eligible AS (
+        SELECT p.id AS project_id, p.name AS project_name, r.id AS revision_id, r.number,
+               a.id AS assembler_id, a.organization_id, a.email AS assembler_email
+        FROM cad_projects p
+        JOIN cad_revisions r ON r.project_id=p.id AND r.id=$4
+        JOIN cad_import_jobs j ON j.project_id=r.project_id AND j.id=r.import_job_id AND j.status='ready'
+        JOIN web_accounts a ON a.id=$3 AND a.organization_id=$1 AND a.role='assembler'
+        WHERE p.id=$2 AND p.owner_key=$5 AND p.kind='import'
+      ), granted AS (
+        INSERT INTO cad_assembly_assignments (project_id, revision_id, assembler_id, organization_id)
+        SELECT project_id, revision_id, assembler_id, organization_id FROM eligible
+        ON CONFLICT (project_id, assembler_id) WHERE revoked_at IS NULL DO UPDATE
+          SET revision_id=excluded.revision_id,
+              assigned_at=CASE WHEN cad_assembly_assignments.revision_id=excluded.revision_id
+                THEN cad_assembly_assignments.assigned_at ELSE clock_timestamp() END
+        RETURNING id, project_id, assigned_at
+      )
+      SELECT granted.id, eligible.*, granted.assigned_at
+      FROM granted JOIN eligible ON eligible.project_id=granted.project_id
+    `, [organizationId, projectId, assemblerId, revisionId, `organization:${organizationId}`]);
+    if (!rows[0]) throw new WebError(404, 'Проект, редакция или сборщик не найдены.');
+    return masterAssignmentView(rows[0]);
+  }
+
+  async revoke(organizationId: string, projectId: string, assignmentId: string): Promise<void> {
+    const result = await this.pool.query(`
+      UPDATE cad_assembly_assignments assignment SET revoked_at=clock_timestamp()
+      FROM cad_projects project
+      WHERE project.id=$2 AND project.owner_key=$4 AND project.kind='import'
+        AND assignment.project_id=project.id AND assignment.organization_id=$1 AND assignment.id=$3
+        AND assignment.revoked_at IS NULL
+    `, [organizationId, projectId, assignmentId, `organization:${organizationId}`]);
+    if (!result.rowCount) throw assignmentNotFound();
+  }
+
+  async listForAssembler(sessionHash: string) {
+    const { rows } = await this.pool.query<AssignmentRow>(`
+      SELECT ${assignmentColumns}
+      FROM cad_revisions r ${assemblyAssignmentJoin}
+      WHERE ${assemblySession}
+      ORDER BY assignment.assigned_at DESC, assignment.id
+    `, [sessionHash]);
+    return rows.map(assignmentView);
+  }
+
+  async getForAssembler(sessionHash: string, assignmentId: string) {
+    const { rows } = await this.pool.query<AssignmentRow>(`
+      SELECT ${assignmentColumns}
+      FROM cad_revisions r ${assemblyAssignmentJoin}
+      WHERE ${assemblySession} AND assignment.id=$2
+    `, [sessionHash, assignmentId]);
+    if (!rows[0]) throw assignmentNotFound();
+    return assignmentView(rows[0]);
+  }
+
+  async asset(sessionHash: string, assignmentId: string, revisionId: string, kind: 'scene' | 'glb'): Promise<Scene | Buffer> {
+    const { join, where, values } = assignedRevisionScope(sessionHash, assignmentId, revisionId);
+    const column = kind === 'scene' ? 'r.scene' : 'r.glb';
+    const { rows } = await this.pool.query<{ data: Scene | Buffer }>(`
+      SELECT ${column} AS data FROM cad_revisions r ${join} WHERE ${where}
+    `, values);
+    if (!rows[0]) throw assignmentNotFound();
+    return rows[0].data;
+  }
+}

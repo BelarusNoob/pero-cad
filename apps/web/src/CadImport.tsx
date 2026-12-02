@@ -1,6 +1,6 @@
 import { Button, Drawer } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { ArrowLeft, Box, Download, FileBox, FolderOpen, LoaderCircle, Upload } from 'lucide-react';
+import { ArrowLeft, Box, Download, FileBox, FolderOpen, LoaderCircle, Upload, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { actionKey, ApiError, errorText, unconfirmedResponse } from './api';
@@ -11,6 +11,7 @@ import { useArchivedTextures } from './use-decor-images';
 import { useOwnerDecor } from './use-owner-decor';
 import type { OwnerDecorActions } from './use-owner-decor';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
+import { ModelAssignments } from './ModelAssignments';
 import { MotionSettings } from './MotionSettings';
 import type { ImportMotionSetting } from './MotionSettings';
 import { useCommentFocus } from './review-comments';
@@ -211,8 +212,10 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, onExp
 
 function noPoll() { return false; }
 
-function CadWorkspace({ id, revisionId, dark, compact, onModels, onRevision, onExpired }: {
-  id: string; revisionId?: string; dark: boolean; compact: boolean; onModels: () => void;
+function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, trackAssignmentRequest, onModels, onRevision, onExpired }: {
+  id: string; revisionId?: string; dark: boolean; compact: boolean; assignmentsEnabled: boolean;
+  trackAssignmentRequest: (signal: AbortSignal) => () => boolean;
+  onModels: () => void;
   onRevision: (revisionId?: string) => void; onExpired: SessionExpired;
 }) {
   const read = useCallback(async (signal: AbortSignal) =>
@@ -220,15 +223,21 @@ function CadWorkspace({ id, revisionId, dark, compact, onModels, onRevision, onE
   const info = useCadRead(read, pending, onExpired);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const toolsTrigger = useRef<HTMLButtonElement>(null);
+  const [assignmentOpenFor, setAssignmentOpenFor] = useState<string>();
   const [savedRevision, setSavedRevision] = useState<{ kind: CadRevisionEdit['kind']; number: number }>();
   const mutation = useCadMutation(onExpired);
   const project = info.data;
+  const latest = project?.revisions[0];
+  const selectedRevision = revisionId === undefined ? latest : project?.revisions.find(item => item.id === revisionId);
+  const assignmentRevision = assignmentsEnabled && project?.kind === 'import' ? selectedRevision : undefined;
+  const assignmentScope = assignmentRevision && `${assignmentRevision.id}/${revisionId ?? ''}`;
+  if (assignmentOpenFor && assignmentOpenFor !== assignmentScope) setAssignmentOpenFor(undefined);
   if (!project) return <main className="cad-workspace workspace">
     {info.error ? <CadReadError message={info.error} onRetry={() => info.refresh()} /> :
       <div className="empty-state" role="status"><LoaderCircle className="spin" size={27} />Загружаем модель…</div>}
   </main>;
-  const latest = project.revisions[0];
-  const revision = project.revisions.find(item => item.id === revisionId) ?? latest;
+  const revision = selectedRevision ?? latest;
   const isCurrent = !!revision && revision.id === latest?.id;
   const editable = isCurrent && !pending(project) && !uploadOpen;
 
@@ -268,6 +277,11 @@ function CadWorkspace({ id, revisionId, dark, compact, onModels, onRevision, onE
     </>}
     {!uploadOpen && <button className="button secondary" type="button" disabled={pending(project) || mutation.busy}
       onClick={() => { setToolsOpen(false); setUploadOpen(true); }}><Upload size={16} />Загрузить редакцию</button>}
+    {assignmentRevision && <Button variant="default" type="button" className="cad-assignment-open"
+      leftSection={<Users size={16} aria-hidden="true" />} onClick={() => {
+        setToolsOpen(false);
+        setAssignmentOpenFor(assignmentScope);
+      }}>Назначения сборщиков</Button>}
   </div>;
   const mobileActions = (share: ReactNode) => <Drawer opened={toolsOpen} onClose={() => setToolsOpen(false)}
     title="Действия модели" position="bottom" keepMounted radius="lg" classNames={{ content: 'cad-import-tools' }}
@@ -284,12 +298,18 @@ function CadWorkspace({ id, revisionId, dark, compact, onModels, onRevision, onE
         <h1>{project.name}</h1>
         {revision && <p className="muted">{revision.sourceName}</p>}
       </div>
-      {compact ? <Button variant="default" size="sm" type="button" aria-label="Действия модели" onClick={() => setToolsOpen(true)}>
+      {compact ? <Button ref={toolsTrigger} variant="default" size="sm" type="button" aria-label="Действия модели" onClick={() => setToolsOpen(true)}>
         Действия
       </Button> : actions}
     </div>
     {revision ? <CadShare projectId={id} revisionId={revision.id} onExpired={onExpired}
       renderContainer={compact ? mobileActions : undefined} /> : compact && mobileActions(null)}
+    {assignmentRevision && assignmentOpenFor === assignmentScope &&
+      <ModelAssignments key={assignmentScope} projectId={id} revision={assignmentRevision} trackRequest={trackAssignmentRequest}
+        onExpired={onExpired} onClose={() => {
+          setAssignmentOpenFor(undefined);
+          toolsTrigger.current?.focus({ preventScroll: true });
+        }} />}
     {pending(project) && <div className="cad-status" role="status"><LoaderCircle size={15} className="spin" />{statusLabels[project.status]}</div>}
     {project.status === 'failed' && <p className="cad-status cad-import-error" role="alert">{project.error || 'Не удалось подготовить 3D-модель.'}</p>}
     {savedRevision && revision?.number === savedRevision.number && <p className="cad-status" role="status">
@@ -308,11 +328,14 @@ function CadWorkspace({ id, revisionId, dark, compact, onModels, onRevision, onE
   </main>;
 }
 
-export function CadImport({ projectId, revisionId, account, dark, onHome, onModels, onProject, onRevision, onExpired }: {
+export function CadImport({ projectId, revisionId, account, dark, assignmentsEnabled, trackAssignmentRequest,
+  onHome, onModels, onProject, onRevision, onExpired }: {
   projectId?: string;
   revisionId?: string;
   account: ReactNode;
   dark: boolean;
+  assignmentsEnabled: boolean;
+  trackAssignmentRequest: (signal: AbortSignal) => () => boolean;
   onHome: () => void;
   onModels: () => void;
   onProject: (id: string) => void;
@@ -328,7 +351,8 @@ export function CadImport({ projectId, revisionId, account, dark, onHome, onMode
       </button>
       {account}
     </header>}
-    {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} dark={dark} compact={compact} onModels={onModels} onRevision={onRevision} onExpired={onExpired} /> :
-      <CadProjects onProject={onProject} onExpired={onExpired} />}
+    {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} dark={dark} compact={compact}
+      assignmentsEnabled={assignmentsEnabled} trackAssignmentRequest={trackAssignmentRequest} onModels={onModels}
+      onRevision={onRevision} onExpired={onExpired} /> : <CadProjects onProject={onProject} onExpired={onExpired} />}
   </div>;
 }
