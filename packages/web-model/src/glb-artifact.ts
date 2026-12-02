@@ -105,7 +105,7 @@ export function* glbTriangles(asset: GlbArtifact, part: GlbPart, after?: Matrix4
   }
 }
 
-function partMotion(scene: Scene, fractions: ReadonlyMap<string, number>) {
+export function partMotion(scene: Scene, fractions: ReadonlyMap<string, number>) {
   const result = new Map<string, Matrix4>();
   for (const motion of scene.motions ?? []) {
     const fraction = fractions.get(motion.id) ?? motion.base;

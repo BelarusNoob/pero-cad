@@ -45,6 +45,8 @@ export {
   calculateProductionSheet, type ProductionSheet, type ProductionPanelRow, type ProductionMaterialRow,
   type ProductionSheetTotals,
 } from './production-sheet.js';
+export { calculateProductionChecks } from './production-checks.js';
+export type { ProductionChecks, ProductionCheckKind, ProductionCheckStatus, ProductionFinding } from './production-checks-types.js';
 export { photoPreviewView } from './verify-photo-projection.js';
 export { loadPublishedRates } from './estimate.js';
 import { estimateScene, type RateSnapshot } from './estimate.js';
