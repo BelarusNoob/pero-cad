@@ -5,8 +5,9 @@ import { plannerKitchenIntentSchema } from './planner-kitchen-contract.js';
 import type { PlannerKitchenIntent, PlannerKitchenLayout, PlannerKitchenLegIntent } from './planner-kitchen-contract.js';
 import { plannerBlockPlacement, type PlannerBlockInstance } from './planner-layout-types.js';
 import { buildPlannerScene } from './planner-layout.js';
-import { acrossX, aperture, plannerRoomSchema } from './planner-room-schema.js';
+import { acrossX, aperture, isCardinalWall, plannerRoomSchema } from './planner-room-schema.js';
 import type { PlannerRoom, PlannerSnapshot, Wall } from './planner-room-schema.js';
+import { plannerWallGraphMatchesRectangle } from './planner-wall-graph.js';
 import { modelError } from './spec.js';
 
 type Role = PlannerKitchenLegIntent['roles'][number];
@@ -278,12 +279,14 @@ export function solvePlannerKitchen(projectName: string, snapshot: PlannerSnapsh
   if (snapshot.schemaVersion !== 1 || !checked.success) fail('Сохранённые размеры и проёмы комнаты недопустимы.');
   if (!proposal.success) fail('Проверьте длины стен, число и размеры блоков предложения кухни.');
   const room = checked.data;
+  if (!plannerWallGraphMatchesRectangle(room)) fail('Для автоматической компоновки задайте прямоугольное помещение.');
   const { shape, legs } = proposal.data;
   const [main, side] = legs;
   for (const leg of legs) {
     if (leg.lengthMm > wallLength(room, leg.wall)) fail('Длина кухонного ряда больше выбранной стены.');
   }
-  const openings = room.openings.map(opening => ({ ...aperture(room, opening), wall: opening.wall }));
+  const openings = room.openings.flatMap(opening => isCardinalWall(opening.wall)
+    ? [{ ...aperture(room, opening), wall: opening.wall }] : []);
   const mainRequested = main.roles.map(role => slotFor(role, proposal.data));
   const mainSlots = allocate(mainRequested, new Decimal(main.lengthMm), proposal.data);
   const makeBlock = makeBlocks(snapshot);

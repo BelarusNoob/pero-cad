@@ -6,10 +6,12 @@ import { plannerWallGraphSchema } from './planner-wall-graph.js';
 const length = z.number().finite().min(100).max(100_000);
 export const walls = ['back', 'left', 'right', 'front'] as const;
 export type Wall = (typeof walls)[number];
+export const plannerWallIdSchema = z.string().regex(/^[A-Za-z0-9._~:-]{1,128}$/u);
+export const isCardinalWall = (wall: string): wall is Wall => walls.some(value => value === wall);
 const opening = z.object({
   id: z.string().trim().min(1).max(128),
   kind: z.enum(['door', 'window']),
-  wall: z.enum(walls),
+  wall: plannerWallIdSchema,
   offsetMm: z.number().finite().min(0).max(100_000),
   widthMm: z.number().finite().min(1).max(100_000),
   bottomMm: z.number().finite().min(0).max(100_000),
@@ -38,12 +40,12 @@ type Opening = PlannerRoom['openings'][number];
 type Aperture = { start: number; end: number; bottom: number; top: number };
 export const sum = (a: number, b: number) => new Decimal(a).plus(b).toNumber();
 const difference = (a: number, b: number) => new Decimal(a).minus(b).toNumber();
-export const acrossX = (wall: Wall) => wall === 'back' || wall === 'front';
+export const acrossX = (wall: string) => wall === 'back' || wall === 'front';
 const wallLength = (room: PlannerRoom, wall: Wall) => acrossX(wall) ? room.widthMm : room.depthMm;
 
 export function aperture(room: PlannerRoom, item: Opening): Aperture {
   const end = sum(item.offsetMm, item.widthMm);
-  const length = wallLength(room, item.wall);
+  const length = acrossX(item.wall) ? room.widthMm : room.depthMm;
   // Отсчёт идёт по периметру: задняя слева, левая спереди, правая сзади, передняя справа.
   const reversed = item.wall === 'front' || item.wall === 'right';
   return {
@@ -55,7 +57,7 @@ export function aperture(room: PlannerRoom, item: Opening): Aperture {
 
 export const plannerRoomSchema = roomShape.superRefine((room, ctx) => {
   const ids = new Set<string>();
-  const previous = new Map<Wall, Aperture[]>();
+  const previous = new Map<string, Aperture[]>();
   const graphVertices = new Map(room.wallGraph?.vertices.map(vertex => [vertex.id, vertex]));
   const graphWalls = new Map(room.wallGraph?.walls.map(wall => [wall.id, wall]));
   room.openings.forEach((item, index) => {
@@ -69,7 +71,7 @@ export const plannerRoomSchema = roomShape.superRefine((room, ctx) => {
     const end = graphWall && graphVertices.get(graphWall.endVertexId);
     const length = room.wallGraph
       ? start && end && Math.hypot(end.xMm - start.xMm, end.zMm - start.zMm)
-      : wallLength(room, item.wall);
+      : isCardinalWall(item.wall) ? wallLength(room, item.wall) : undefined;
     if (length === undefined) error('wall', 'Для проёма отсутствует стена.');
     else if (sum(item.offsetMm, item.widthMm) > length)
       error('widthMm', 'Проём выходит за длину стены.');

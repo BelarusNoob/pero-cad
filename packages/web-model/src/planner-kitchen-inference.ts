@@ -5,6 +5,7 @@ import { inferenceCancelled } from './inference-watchdog.js';
 import { plannerTemplates } from './planner-catalog.js';
 import { plannerKitchenIntentSchema, type PlannerKitchenIntent } from './planner-kitchen-contract.js';
 import { plannerRoomSchema, type PlannerRoom } from './planner-room-schema.js';
+import { plannerWallGraphMatchesRectangle } from './planner-wall-graph.js';
 import { parseProviderJson } from './provider-json.js';
 import { modelError } from './spec.js';
 
@@ -89,6 +90,8 @@ export async function inferPlannerKitchen(input: PlannerKitchenInferenceInput,
   if (!instruction) throw modelError('MODEL_INVALID', 'Опишите, какую кухню нужно спроектировать.');
   const room = plannerRoomSchema.safeParse(input.room);
   if (!room.success) throw modelError('MODEL_INVALID', 'Проверьте размеры комнаты и положение проёмов.');
+  if (!plannerWallGraphMatchesRectangle(room.data))
+    throw modelError('MODEL_INVALID', 'Для автоматической компоновки задайте прямоугольное помещение.');
   const { widthMm, depthMm, heightMm, openings } = room.data;
   const geometry = JSON.stringify({ widthMm, depthMm, heightMm,
     openings: openings.map(({ kind, wall, offsetMm, widthMm, bottomMm, heightMm }) =>

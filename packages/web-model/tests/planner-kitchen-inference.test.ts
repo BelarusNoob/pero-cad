@@ -32,6 +32,16 @@ const reply = (value: unknown): ProviderMessage => ({ role: 'assistant', content
 afterEach(() => { vi.unstubAllGlobals(); vi.unstubAllEnvs(); });
 
 describe('Разбор предложения кухни через ИИ', () => {
+  it('проверяет поддержку контура до запроса к модели', async () => {
+    const invoke = vi.fn(async (_: ModelCall) => reply(proposal(straight)));
+    const angled: PlannerRoom = { ...room, openings: [], wallGraph: {
+      vertices: [{ id: 'a', xMm: 0, zMm: 0 }, { id: 'b', xMm: 3200, zMm: 2400 }],
+      walls: [{ id: 'back', startVertexId: 'a', endVertexId: 'b' }],
+    } };
+    await expect(inferPlannerKitchen({ ...input, room: angled }, invoke)).rejects.toThrow(/прямоугольное помещение/iu);
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
   it('передаёт только геометрию, доступные шаблоны и прямой запрос пользователя', async () => {
     const now = Date.now();
     const invoke = vi.fn(async (_: ModelCall) => reply(proposal(straight)));
