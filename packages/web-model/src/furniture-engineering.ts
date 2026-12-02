@@ -28,7 +28,8 @@ export function withEngineeringInstructions(input: ModelCall): unknown[] {
   const operation = input.outputValidator?.operation ?? input.forceTool ?? '';
   const stage = /dimension/u.test(operation) ? 'estimate' : /materi|finish|stock/u.test(operation) ? 'materials' :
     input.stage === 'review' || input.stage === 'validation' ? 'review' :
-    input.stage === 'reference' || input.stage === 'detail' || /perceive|reference/u.test(operation) ? 'observe' : 'design';
+    input.stage === 'reference' || input.stage === 'detail' || /perceive|reference|^planner_(?:room|furniture)_plan$/u.test(operation)
+      ? 'observe' : 'design';
   const first = input.messages[0] as {role?:string;content?:unknown}|undefined;
   const recentText=input.messages.slice(-3).flatMap(message=>{
     const m=message as {role?:string;content?:unknown};

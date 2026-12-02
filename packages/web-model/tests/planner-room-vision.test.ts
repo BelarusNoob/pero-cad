@@ -63,10 +63,79 @@ describe('Разбор обмерного плана помещения', () => 
   });
 
   it('отсчитывает отступ передней двери от начала стены, даже если подписан остаток у другого края', async () => {
-    const complement = { ...rectangle, openings: [{ ...rectangle.openings[1], offsetFrom: 'end', offset: { mm: 2950, label: 8 } }] };
-    const answer = await inferPlannerRoomPlan({ ...input, labels: [...labels, label('2950', [.286, .694, .322, .706])] }, async () => reply(complement));
+    for (const offsetFrom of ['start', 'end']) {
+      const complement = { ...rectangle, openings: [{ ...rectangle.openings[1], offsetFrom, offset: { mm: 2950, label: 8 } }] };
+      const answer = await inferPlannerRoomPlan({ ...input, labels: [...labels, label('2950', [.286, .694, .322, .706])] }, async () => reply(complement));
+      expect(answer).toMatchObject({ kind: 'commands', commands: [expect.objectContaining({ op: 'room' }),
+        expect.objectContaining({ op: 'opening.add', wall: 'front', offsetMm: 350 })] });
+    }
+  });
+
+  it('исправляет указанную моделью сторону по выноске 350 мм у правого угла передней стены', async () => {
+    const plan = { ...rectangle, openings: [{ ...rectangle.openings[1], offsetFrom: 'end' }] };
+    const answer = await inferPlannerRoomPlan(input, async () => reply(plan));
+    expect(answer).toEqual({ kind: 'commands', commands: [
+      { op: 'room', widthMm: 4200, depthMm: 3000 },
+      { op: 'opening.add', kind: 'door', wall: 'front', offsetMm: 350, widthMm: 900, heightMm: 2100, bottomMm: 0 },
+    ] });
+  });
+
+  it('учитывает явно указанную пользователем сторону отсчёта', async () => {
+    const plan = { ...rectangle, openings: [{ ...rectangle.openings[1], offsetFrom: 'end', offset: { mm: 350, quote: '350 мм' } }] };
+    const answer = await inferPlannerRoomPlan({ ...input, instruction: 'Дверь на передней стене, отступ справа 350 мм.' },
+      async () => reply(plan));
     expect(answer).toMatchObject({ kind: 'commands', commands: [expect.objectContaining({ op: 'room' }),
       expect.objectContaining({ op: 'opening.add', wall: 'front', offsetMm: 350 })] });
+  });
+
+  it.each([
+    'Дверь на передней стене от другого конца 350 мм.',
+    'Дверь на передней стене, отступ 350 мм, от левого угла.',
+  ])('привязывает замер к другому концу в предложении «%s»', async instruction => {
+    const plan = { ...rectangle, openings: [{ ...rectangle.openings[1], offsetFrom: 'end', offset: { mm: 350, quote: '350 мм' } }] };
+    const answer = await inferPlannerRoomPlan({ ...input, instruction }, async () => reply(plan));
+    expect(answer).toMatchObject({ kind: 'commands', commands: [expect.objectContaining({ op: 'room' }),
+      expect.objectContaining({ op: 'opening.add', wall: 'front', offsetMm: 2950 })] });
+  });
+
+  it('различает уточнение стороны и соседнюю команду другому проёму', async () => {
+    const plan = { ...rectangle, openings: [{ ...rectangle.openings[1], offsetFrom: 'end', offset: { mm: 350, quote: '350 мм' } }] };
+    await expect(inferPlannerRoomPlan({ ...input, instruction: 'Отступ двери 350 мм, от левого угла, от правого угла.' }, async () => reply(plan)))
+      .resolves.toMatchObject({ kind: 'clarify', message: expect.stringMatching(/от какого конца стены/u) });
+    for (const instruction of ['Отступ двери 350 мм, окно от левого угла.', 'Отступ двери 350 мм. От левого угла начинается другое окно.']) {
+      await expect(inferPlannerRoomPlan({ ...input, instruction }, async () => reply(plan))).resolves.toMatchObject({
+        kind: 'commands', commands: [expect.objectContaining({ op: 'room' }), expect.objectContaining({ wall: 'front', offsetMm: 350 })],
+      });
+    }
+  });
+
+  it('просит уточнить поперечное направление отступа, пока его сторону не подтверждает пролёт', async () => {
+    const door = { ...rectangle.openings[1], offset: { mm: 350, quote: '350 мм' } };
+    const request = { ...input, instruction: 'Дверь на передней стене, отступ сверху 350 мм.' };
+    const plan = { ...rectangle, openings: [door] };
+    await expect(inferPlannerRoomPlan(request, async () => reply(plan))).resolves.toMatchObject({
+      kind: 'clarify', message: expect.stringMatching(/от какого конца стены/u),
+    });
+    const corroborated = { ...plan, openings: [{ ...door, span: [[790.167, 659], [638.881, 659]] }] };
+    await expect(inferPlannerRoomPlan(request, async () => reply(corroborated))).resolves.toMatchObject({
+      kind: 'commands', commands: [expect.objectContaining({ op: 'room' }), expect.objectContaining({ wall: 'front', offsetMm: 350 })],
+    });
+  });
+
+  it('уточняет сторону при неоднозначной выноске и сохраняет размер при однозначном графическом пролёте', async () => {
+    const unknownSide = { ...input, labels: [...labels.slice(0, -1), label('350', [.478, .692, .518, .705])] };
+    const door = { ...rectangle.openings[1], offsetFrom: 'end' };
+    const plan = { ...rectangle, openings: [door] };
+    await expect(inferPlannerRoomPlan(unknownSide, async () => reply(plan))).resolves.toMatchObject({
+      kind: 'clarify', message: expect.stringMatching(/от какого конца стены/u),
+    });
+    const graphic = { ...rectangle, openings: [{ ...door, span: [[790.167, 659], [638.881, 659]] }] };
+    await expect(inferPlannerRoomPlan(unknownSide, async () => reply(graphic))).resolves.toMatchObject({ kind: 'commands', commands: [
+      expect.objectContaining({ op: 'room' }), expect.objectContaining({ wall: 'front', offsetMm: 350, widthMm: 900 }),
+    ] });
+    const equalFit = { ...rectangle, openings: [{ ...door, offset: { mm: 2950, label: 7 } }] };
+    await expect(inferPlannerRoomPlan({ ...input, labels: [...labels.slice(0, -1), label('2950', [.478, .692, .518, .705])] },
+      async () => reply(equalFit))).resolves.toMatchObject({ kind: 'clarify', message: expect.stringMatching(/от какого конца стены/u) });
   });
 
   it('просит измеренную длину задней стены, когда заявленный размер нельзя подтвердить', async () => {
@@ -175,6 +244,28 @@ describe('Разбор обмерного плана помещения', () => 
     expect(result.commands[1]).toEqual({ op: 'opening.add', kind: 'window', wall: 'wall-1', offsetMm: 1700,
       widthMm: 1000, heightMm: 1000, bottomMm: 900 });
     expect(() => applyPlannerCommands('Окно на контуре', snapshot, result.commands)).not.toThrow();
+    const [opening] = observation.openings;
+    const measured = { ...observation, openings: [{ ...opening, span: undefined, offsetFrom: 'end',
+      offset: { mm: 1300, label: 2 }, width: { mm: 1000, quote: 'ширина окна 1000 мм' } }] };
+    await expect(inferPlannerRoomPlan({ ...input, labels: [labels[0], label('1300', [.500, .164, .537, .180])],
+      instruction: 'Верхняя стена 4000 мм, ширина окна 1000 мм, высота окна 1000 мм, низ 900 мм.' }, async () => reply(measured)))
+      .resolves.toMatchObject({ kind: 'commands', commands: [expect.objectContaining({ op: 'contour' }),
+        expect.objectContaining({ wall: 'wall-1', offsetMm: 1700, widthMm: 1000 })] });
+  });
+
+  it('определяет правый угол окна на почти горизонтальном наклонном отрезке', async () => {
+    const observation = {
+      kind: 'outline', points: [[100, 200], [600, 202], [650, 450], [400, 600], [100, 500]],
+      anchors: [{ edge: 0, length: { mm: 4000, quote: '4000 мм' } }],
+      openings: [{ kind: 'window', edge: 0, offset: { mm: 1300, quote: '1300 мм' },
+        width: { mm: 1000, quote: 'ширина 1000 мм' }, height: { mm: 1000, quote: 'высота 1000 мм' }, bottom: { mm: 900, quote: 'низ 900 мм' } }],
+    };
+    const instruction = 'Верхняя стена 4000 мм. У окна сверху отступ от правого угла 1300 мм, ширина 1000 мм, высота 1000 мм, низ 900 мм.';
+    const answer = await inferPlannerRoomPlan({ ...input, labels: [], instruction }, async () => reply(observation));
+    expect(answer.kind).toBe('commands');
+    if (answer.kind !== 'commands') return;
+    expect(answer.commands[1]).toMatchObject({ op: 'opening.add', wall: 'wall-1', widthMm: 1000 });
+    if (answer.commands[1].op === 'opening.add') expect(answer.commands[1].offsetMm).toBeCloseTo(1700, 3);
   });
 
   it('привязывает масштаб косого контура к наружной линии стены, исключая соседнюю подпись проёма', async () => {

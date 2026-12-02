@@ -22,3 +22,13 @@ it('доставляет проверяемые инженерные прави�
   expect(guidance.content).toContain('https://files.hafele.co.uk/');
   expect(guidance.content).not.toContain('https://www.egger.com/');
 });
+
+it.each(['planner_room_plan', 'planner_furniture_plan'])('передаёт операции %s правила чтения исходника', operation => {
+  const task = 'Прочитай подписанные размеры и верни JSON.';
+  const call: ModelCall = { session: 'planner-source', deadline: Infinity, stage: 'planning', tools: [],
+    outputValidator: { operation, validate: () => true },
+    messages: [{ role: 'system', content: task }, { role: 'user', content: 'Построй помещение по плану.' }],
+  };
+  const first = withEngineeringInstructions(call)[0] as { content: string };
+  expect(first.content).toBe(task + '\n\n' + engineeringInstructions('observe'));
+});
