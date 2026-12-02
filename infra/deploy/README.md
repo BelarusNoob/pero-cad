@@ -4,7 +4,7 @@
 
 Backend обращается к GLM-5.3-Flash напрямую через OpenCode Go. Все запросы к GLM используют `reasoning_effort=max`, включая повторное чтение фотографии и восстановление прерванного ответа. GLM распознаёт видимые детали. Backend рассчитывает геометрию, проверяет файлы и применяет однозначные числовые правки локально.
 
-Бесплатные модели сотрудник выбирает вручную. Для них служит официальный `@opencode/cli` V2. Каталог загружается из `/api/model?types=chat`, и генерация идёт через штатную сессию OpenCode с выбранным идентификатором модели. Внутренний сервер принимает Basic-аутентификацию с именем `opencode`. При обновлении `bootstrap-secrets.py` переносит существующий внутренний пароль в конфигурацию V2. Ключ Go остаётся в backend. [Переход OpenCode на V2](https://opencode.ai/docs/migrate-v1/)
+Бесплатные модели сотрудник выбирает вручную. Для них служит официальный `@opencode/cli` V2. Каталог загружается из `/api/model?types=chat`, и генерация идёт через штатную сессию OpenCode с выбранным идентификатором модели. Внутренний сервер принимает Basic-аутентификацию с именем `opencode`. При обновлении `bootstrap-secrets.mjs` переносит существующий внутренний пароль в конфигурацию V2. Ключ Go остаётся в backend. [Переход OpenCode на V2](https://opencode.ai/docs/migrate-v1/)
 
 ## Первичное подключение
 
@@ -15,9 +15,18 @@ Backend обращается к GLM-5.3-Flash напрямую через OpenCo
 ## Выпуск
 
 1. CI собирает и проверяет образ. После проверок ветки `main` GitHub публикует `ghcr.io/belarusnoob/pero-cad-release:stable`. Манифест связывает Git SHA и два неизменяемых digest.
-2. На новой установке выполнить `bootstrap-secrets.py` в CT, установить ключ OpenCode в `/opt/pero-cad/secrets/go.env` и авторизовать root Docker в GHCR с правом `read:packages`. Установить проверенные файлы командой `bash install-watcher.sh` из каталога выпуска. При первичном переносе восстановить данные до запуска backend.
+2. При первой установке на CT115 создать учётные данные из каталога выпуска. Для этой команды нужен запущенный Docker.
+
+   ```sh
+   node_runtime="$(bash install-node-runtime.sh /opt/pero-cad)"
+   "$node_runtime" ./bootstrap-secrets.mjs
+   ```
+
+   Установить ключ OpenCode в `/opt/pero-cad/secrets/go.env` и авторизовать root Docker в GHCR с правом `read:packages`. Затем выполнить `bash install-watcher.sh`. При первичном переносе восстановить данные до запуска backend.
 3. Выполнить `systemctl start pero-cad-watch.service`. Первый выпуск проходит полный браузерный сценарий. Последующие выпуски проходят генерацию и правку с реальной GLM. Для первоначальной проверки за внешней служебной страницей приёмочный запрос использует секрет из `/opt/pero-cad/secrets/probe`.
 4. Проверить `python3 /opt/pero-cad/deploy/watch.py --status` и отчёт в `/opt/pero-cad/state/acceptance/`. После первого успешного результата открыть публичную форму входа в Caddy и включить `systemctl enable --now pero-cad-watch.timer`.
+
+Оба инсталлятора копируют Node.js 22.23.5 из закреплённого Docker-образа в `runtime/node-v22.23.5/bin/node` своего каталога `/opt`. Они проверяют бинарник перед атомарной установкой и повторно используют проверенную копию. Инициализация секретов и команда разрешения повтора используют её абсолютный путь.
 
 Приёмка проверяет интерактивное 3D-превью и отдельное открытие ящиков в предусмотренных сценариях. Для эталонных проектов также проверяются исходные вложения, скачанные B3D и GLB и подписанные проекции там, где они заданы. Студийный PNG исключён из критериев выпуска. Watcher принимает новые отчёты без поля `png` и исторические отчёты с этим полем.
 
@@ -48,7 +57,7 @@ Watcher хранит в `state/watch.json` дайджесты трёх посл�
 Для согласованного с владельцем восстановления оператор CT115 может запустить команду во время фазы `testing`. Укажите SHA проверяемого коммита, ID существующего проекта, ID первоначального сообщения, текущее поколение повтора и имя соответствующего примера из закрытого манифеста.
 
 ```sh
-python3 /opt/pero-cad/deploy/authorize-original-retry.py --revision "$revision" \
+/opt/pero-cad/runtime/node-v22.23.5/bin/node /opt/pero-cad/deploy/authorize-original-retry.mjs --revision "$revision" \
   --project "$project" --turn "$turn" --generation "$generation" --case "$reference_case"
 ```
 
@@ -75,7 +84,8 @@ python3 /opt/pero-cad/deploy/authorize-original-retry.py --revision "$revision" 
 A-запись `cad-staging.peromebel.by`.
 
 При установке выполнить в CT116 `bash install-staging.sh` из каталога
-`infra/deploy`. Скрипт создаёт отдельные учётные данные Compose и
+`infra/deploy`. Скрипт устанавливает Node.js в `/opt/pero-cad-staging/runtime`,
+создаёт отдельные учётные данные Compose и приглашение
 `/opt/pero-cad-staging/secrets/staging-tester.invite`. Ключ Go подключается
 через `secrets/go.env` с правами 0600. При использовании общего ключа
 запросы стенда учитываются в квоте рабочего сайта. Docker должен иметь
