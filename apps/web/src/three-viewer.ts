@@ -15,6 +15,7 @@ import { createReviewMaterials, editableReviewParts, meshTextureSpace, panelText
 import type { ReviewMesh, ReviewSurfaceTexture } from './review-materials';
 import { createScenePreview } from './scene-preview';
 import type { Motion, Part, Scene, Vec2, Vec3 } from './types';
+import { bindExplosion, planExplosion } from './viewer-explosion';
 import { MotionPlayer } from './viewer-motion';
 import type { MotionTargets } from './viewer-motion';
 import { disposeScene, isPrimaryGlbPrimitive, loadLocalGlb, loadReviewTexture } from './three-assets';
@@ -37,7 +38,8 @@ export interface DisplayOptions {
 
 interface PartMesh extends ReviewMesh {
   anchor: T.Object3D;
-  edges?: T.LineSegments;
+  edges?: T.LineSegments<T.EdgesGeometry, T.LineBasicMaterial>;
+  fastenerWireframe?: T.Mesh;
 }
 
 export interface ViewerPick {
@@ -107,6 +109,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   world.add(modelFrame);
 
   const sourceParts = sceneParts(scene);
+  const explosionPlan = planExplosion(sourceParts);
   const savedRoomWalls = sourceParts.some(part => part.moduleId === 'room-context' && part.role === 'room-wall');
   const sceneBounds = bounds(scene);
   const emptyRoom = !sourceParts.length && (Boolean(initialWallEditor) || allowEmptyScene);
@@ -155,10 +158,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const standardEdge = new T.LineBasicMaterial({ color: 0x322e29, transparent: true, opacity: .34 });
   const wireEdge = new T.LineBasicMaterial({ color: 0xb3c5cd, transparent: true, opacity: .62 });
   const selectedEdge = new T.LineBasicMaterial({ color: 0xa1e9bd, transparent: true, opacity: .95 });
+  const fastenerEdge = new T.LineBasicMaterial({ color: 0xb95500, transparent: true, opacity: .96, depthWrite: false, toneMapped: false });
+  const fastenerWire = new T.MeshBasicMaterial({ color: fastenerEdge.color, wireframe: true, transparent: true,
+    opacity: .69, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
   const selection = new T.MeshStandardMaterial({ color: 0x69c890, roughness: .82, emissive: 0x123620, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
   const white = new T.MeshStandardMaterial({ color: 0xe3e7e9, roughness: .82, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
   const invisible = new T.MeshBasicMaterial({ visible: false });
-  const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, selection, white, invisible]);
+  const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, fastenerEdge, fastenerWire, selection, white, invisible]);
   const abort = new AbortController();
   const ray = new T.Raycaster();
   const editableParts = editableReviewParts(scene);
@@ -187,6 +193,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   };
   let previewToken = 0;
   let options = initial;
+  let explosionAmount = 0;
+  let explosionAnchors = new Map<string, Set<T.Object3D>>();
+  let moveExplosion: ReturnType<typeof bindExplosion> | undefined;
+  let highlightedFasteners = new Set<string>();
   let records: PartMesh[] = [];
   let recordIds = new Map<T.Object3D, string>();
   let model: T.Object3D | undefined;
@@ -291,6 +301,33 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     }
   }
 
+  async function capturePng(): Promise<Blob | undefined> {
+    const source = renderer.domElement;
+    const { width, height } = source;
+    if (abort.signal.aborted || (!model && !emptyRoom) || !host.clientWidth || !host.clientHeight || !width || !height) return;
+    let stop: (() => void) | undefined;
+    try {
+      const canvas = source.ownerDocument.createElement('canvas');
+      canvas.width = width;
+      canvas.height = height;
+      const context = canvas.getContext('2d');
+      if (!context) return;
+      // Копируем WebGL сразу после render, пока браузер не очистил буфер кадра.
+      render();
+      context.fillStyle = options.dark ? '#172027' : '#e7e0d6';
+      context.fillRect(0, 0, width, height);
+      context.drawImage(source, 0, 0, width, height);
+      context.drawImage(overlay, 0, 0, width, height);
+      if (abort.signal.aborted) return;
+      return await new Promise<Blob | undefined>(resolve => {
+        stop = () => resolve(undefined);
+        abort.signal.addEventListener('abort', stop, { once: true });
+        canvas.toBlob(blob => resolve(!abort.signal.aborted && blob?.size ? blob : undefined), 'image/png');
+      });
+    } catch { return undefined; }
+    finally { if (stop) abort.signal.removeEventListener('abort', stop); }
+  }
+
   function drawAxes(context: CanvasRenderingContext2D) {
     const x = 34;
     const y = cssHeight - 31;
@@ -325,7 +362,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function frustum() {
     const aspect = cssWidth / cssHeight;
-    const halfHeight = frameHalfHeight(projection, aspect);
+    const padding = explosionPlan.reach * explosionAmount;
+    const halfHeight = frameHalfHeight({ halfWidth: projection.halfWidth + padding, halfHeight: projection.halfHeight + padding }, aspect);
     camera.left = -halfHeight * aspect;
     camera.right = halfHeight * aspect;
     camera.top = halfHeight;
@@ -456,13 +494,54 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const preview = reviewMode ? reviewMaterials.materialFor(part) : previews.get(part.id)?.material;
     const shaded = options.panelStyle === 'white' ? white : selected && !reviewMode ? selection : part.original;
     part.mesh.material = wire && part.edges ? invisible : preview ?? shaded;
-    if (part.edges) part.edges.material = selected ? selectedEdge : wire ? wireEdge : standardEdge;
+    if (part.edges) {
+      const highlighted = part.mesh.visible && highlightedFasteners.has(part.id);
+      part.edges.material = selected ? selectedEdge : highlighted ? fastenerEdge : wire ? wireEdge : standardEdge;
+      // У гладкой замкнутой сетки может не быть резких рёбер. Подсветка использует её исходные вершины.
+      const showWireframe = highlighted && !selected && part.edges.geometry.getAttribute('position').count === 0;
+      if (showWireframe && !part.fastenerWireframe) {
+        part.fastenerWireframe = new T.Mesh(part.mesh.geometry, fastenerWire);
+        part.mesh.add(part.fastenerWireframe);
+      } else if (!showWireframe && part.fastenerWireframe) {
+        part.fastenerWireframe.removeFromParent();
+        part.fastenerWireframe = undefined;
+      }
+    }
   }
 
   function refreshMaterialDisplay() {
     if (abort.signal.aborted) return;
     for (const part of records) applyDisplay(part);
     render();
+  }
+
+  function setFastenerHighlight(ids: readonly string[]) {
+    if (abort.signal.aborted) return;
+    const next = new Set(ids.filter(id => parts.has(id)));
+    if (next.size === highlightedFasteners.size && [...next].every(id => highlightedFasteners.has(id))) return;
+    highlightedFasteners = next;
+    refreshMaterialDisplay();
+  }
+
+  function applyExplosion() {
+    if (!moveExplosion && model && explosionAmount && explosionPlan.reach)
+      moveExplosion = bindExplosion(modelFrame, model, explosionAnchors, explosionPlan.offsets);
+    moveExplosion?.(explosionAmount);
+  }
+
+  function setExplosion(amount: number) {
+    if (abort.signal.aborted) return;
+    const next = Number.isFinite(amount) ? T.MathUtils.clamp(amount, 0, 1) : 0;
+    if (next === explosionAmount) return;
+    explosionAmount = next;
+    applyExplosion();
+    frustum();
+    render();
+  }
+
+  function updateMotionDisplay() {
+    if (motionPlayer.settled) refreshDimensions();
+    else applyExplosion();
   }
 
   function setReviewAppearance(textures?: ReadonlyMap<string, ReviewSurfaceTexture>) {
@@ -475,10 +554,12 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   function setOptions(next: DisplayOptions) {
     options = next;
     const motionChanged = motionPlayer.setTargets(next.motionTargets, performance.now(), reducedMotion.matches);
-    if (motionChanged && motionPlayer.settled) refreshDimensions();
+    if (motionChanged) updateMotionDisplay();
     gridPaint.color.set(next.dark ? '#465760' : '#859ba1');
     wallLayer?.setDark(next.dark);
     wireEdge.color.set(next.dark ? '#b3c5cd' : '#43565f');
+    fastenerEdge.color.set(next.dark ? '#ffb05b' : '#b95500');
+    fastenerWire.color.copy(fastenerEdge.color);
     for (const part of records) applyDisplay(part);
     render();
   }
@@ -504,8 +585,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function refreshDimensions() {
     if (!model) return;
-    // Visibility is a viewer filter. The geometric box still includes hidden components.
-    box = motionPlayer.atBase ? savedBox : new T.Box3().setFromObject(model, true);
+    // Размеры учитывают положение механизмов. Разнесение и видимость меняют только показ.
+    if (motionPlayer.atBase) box = savedBox;
+    else {
+      moveExplosion?.(0);
+      box = new T.Box3().setFromObject(model, true);
+    }
+    applyExplosion();
     dimensions = motionPlayer.atBase ? size : box.getSize(new T.Vector3()).multiplyScalar(1000).toArray();
     onDimensions({ size: dimensions, bottom: box.min.y * 1000 });
   }
@@ -610,7 +696,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       anchors.get(id)!.add(anchor);
     }
     motionPlayer.bind(modelFrame, root, anchors);
+    explosionAnchors = anchors;
+    moveExplosion = undefined;
     if (motionPlayer.settled && !motionPlayer.atBase) refreshDimensions();
+    else applyExplosion();
     reviewMaterials.setParts(records);
     setOptions(options);
     return true;
@@ -896,7 +985,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   controls.addEventListener('change', render);
   renderer.setAnimationLoop(time => {
     const moving = motionPlayer.advance(time);
-    if (moving && motionPlayer.settled) refreshDimensions();
+    if (moving) updateMotionDisplay();
     const addedOutlines = addOutlines();
     const orbiting = controls.update();
     if ((moving || addedOutlines) && !orbiting) render();
@@ -918,6 +1007,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   return {
     setView,
     setOptions,
+    setFastenerHighlight,
+    setExplosion,
+    capturePng,
     setWallEditor,
     setPlacementEditor,
     loadFullModel,

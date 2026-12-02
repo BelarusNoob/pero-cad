@@ -82,8 +82,63 @@
   padding: 6px 8px;
 }
 
+.viewer-part-tree {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+}
+
+.part-tree .part-tree-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-width: 0;
+  align-items: center;
+  padding-inline-start: min(42px, var(--label-offset, 0px));
+  border-radius: 6px;
+}
+
+.part-tree-branch { min-height: 34px; cursor: pointer; }
+.part-tree-branch:hover { background: var(--hover); }
+.part-tree-branch-name, .part-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.part-tree-branch-name svg, .part-tree-select > svg { flex: 0 0 auto; }
+.part-tree-branch[data-open] .part-tree-branch-name svg { transform: rotate(90deg); }
+.part-tree-item small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.part-tree-visibility { display: grid; width: 34px; min-height: 34px; place-items: center; cursor: pointer; }
+
+.viewer-popover.viewer-tools-popover {
+  width: min(320px, calc(100% - 22px));
+  max-height: min(54dvh, 420px);
+  overflow: auto;
+}
+
+.viewer-tools-panel { min-width: 0; }
+.viewer-tools-heading, .viewer-motion-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+.viewer-explosion-slider { margin: 8px 5px 5px; }
+.viewer-motion-list { display: grid; gap: 6px; list-style: none; margin: 6px 0 0; padding: 0; }
+.viewer-motion-row { padding-block: 4px; border-bottom: 1px solid var(--line); }
+.viewer-motion-row:last-child { border-bottom: 0; }
+.viewer-motion-name { min-width: 0; overflow-wrap: anywhere; }
+.viewer-motion-row button { flex-shrink: 0; }
+
 @media (max-width: 47.99375em) {
   .model-body .viewport-toolbar { flex-wrap: wrap; }
-  .model-body .layers-button { min-width: 44px; }
-  .model-body :is(.layers-button, .details-button) { min-height: 44px; }
+  .model-body .part-context { overflow: auto; overscroll-behavior: contain; }
+  .model-body :is(.layers-button, .fastener-highlight-button, .viewer-tools-trigger) { min-width: 44px; }
+  .model-body :is(.layers-button, .details-button, .fastener-highlight-button, .viewer-tools-trigger) { min-height: 44px; }
+  .viewer-panel-drawer .part-tree-visibility { width: 44px; min-height: 44px; }
+  .viewer-panel-drawer .part-tree-branch { min-height: 44px; }
+  .viewer-panel-drawer .viewer-tools-panel button { min-height: 44px; }
+  .viewer-panel-drawer .viewer-explosion-slider { padding-block: 9px; }
 }
