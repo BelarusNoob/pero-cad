@@ -4,7 +4,6 @@ import { readFile } from 'node:fs/promises';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
-import sharp from 'sharp';
 import { cadAcceptanceOrigin } from './cad-import.mjs';
 
 const { values } = parseArgs({ options: {
@@ -18,7 +17,10 @@ const invite = (process.env.PERO_ACCEPTANCE_INVITE_FILE
 assert.ok(invite, 'Укажите приглашение стенда.');
 const prefix = base + '/api/web/cad';
 const fixture = await readFile(values.file);
-const texture = await sharp({ create: { width: 64, height: 48, channels: 3, background: '#ad5a40' } }).png().toBuffer();
+const texture = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAEAAAAAwCAIAAAAuKetIAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAfUlEQVRoge2SAQkAURSDFs0c19GOF2M8/sAAOhY/TpO6gQugvqK7EHdJ3cAFUF/RXYi7pG7gAqiv6C7EXVI3cAHUV3QX4i6pG7gA6iu6C3GX1A1cAPUV3YW4S+oGLoD6iu5C3CV1AxdAfUV3Ie6SuoELoL6iuxB3Sd3AxwN+YZNU4l/TsVoAAAAASUVORK5CYII=',
+  'base64',
+);
 const hash = data => createHash('sha256').update(data).digest('hex');
 const modelSha256 = hash(fixture);
 const textureSha256 = hash(texture);
