@@ -6,6 +6,7 @@ const heartbeatMs = 2_000;
 const connectionLimit = 256;
 type Listener = { ready: (state: CadReviewWatchState) => void; close: (revoked?: boolean) => void };
 type ReviewChannel = {
+  reviewId: string;
   listeners: Set<Listener>;
   authorized: () => Promise<CadReviewWatchState | null>;
   checking: boolean;
@@ -62,7 +63,7 @@ export class CadReviewEvents {
   }
 
   private openChannel(id: string, authorized: () => Promise<CadReviewWatchState | null>) {
-    const channel: ReviewChannel = { authorized, listeners: new Set(), checking: false };
+    const channel: ReviewChannel = { reviewId: id, authorized, listeners: new Set(), checking: false };
     channel.timer = setInterval(() => void this.check(channel), heartbeatMs).unref();
     this.channels.set(id, channel);
     return channel;
@@ -74,8 +75,8 @@ export class CadReviewEvents {
     try {
       const state = await channel.authorized();
       for (const listener of channel.listeners) {
-        if (state !== null) listener.ready(state);
-        else listener.close(true);
+        if (state?.reviewId === channel.reviewId) listener.ready(state);
+        else listener.close(state === null);
       }
     } catch {
       for (const listener of channel.listeners) listener.close();
