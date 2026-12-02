@@ -1,5 +1,4 @@
 import { spawn as spawnProcess } from 'node:child_process';
-import { closeSync, openSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { isDeepStrictEqual } from 'node:util';
 import {
@@ -240,23 +239,24 @@ async function* withoutSequenceResets(output) {
   if (matched > 0) yield sequenceReset.subarray(0, matched);
 }
 
-async function restoreDump(destination, { container, dumpPath, tables, spawn }) {
+function verifiedDumpFd(dump) {
+  const fd = dump?.fd;
+  if (!Number.isInteger(fd) || fd < 0) throw new Error('The validated archive dump is not open');
+  return fd;
+}
+
+async function restoreDump(destination, { container, dump, tables, spawn }) {
   const args = ['exec', '-i', container, 'pg_restore', '--data-only', '--no-owner', '--no-privileges', '--schema=public',
     ...tables.map(table => `--table=${table}`), '-f', '-'];
   const message = 'The archive decoder failed';
-  const fd = openSync(dumpPath, 'r');
-  let process;
-  try {
-    process = startProcess(spawn, args, [fd, 'pipe', 'ignore'], message);
-  } finally {
-    closeSync(fd);
-  }
+  const process = startProcess(spawn, args, [verifiedDumpFd(dump), 'pipe', 'ignore'], message);
   await consumeOutput(process, async output => {
     for await (const chunk of withoutSequenceResets(output)) await destination.write(chunk);
   }, message);
 }
 
-export async function restoreDatabase({ container, database, dumpPath, manifest, tables: requestedTables, spawn = spawnProcess }) {
+export async function restoreDatabase({ container, database, dump, manifest, tables: requestedTables, spawn = spawnProcess }) {
+  verifiedDumpFd(dump);
   const tables = archiveTables(requestedTables);
   const expected = manifest.snapshot;
   const projection = manifest.receiptProjection ?? null;
@@ -283,7 +283,7 @@ export async function restoreDatabase({ container, database, dumpPath, manifest,
     }
     if (Object.values(before.tables).some(item => item.count !== 0)) throw new Error('The target contains different data');
 
-    await restoreDump(destination, { container, dumpPath, tables, spawn });
+    await restoreDump(destination, { container, dump, tables, spawn });
     const measured = await readTag(destination, 'PERO_MANIFEST', manifestQuery(tables, artifactId));
     const restored = await matchingSnapshot(destination, measured, expected, projection, targetProjection);
     if (restored === null) throw new Error('Restored content differs from the archive');
