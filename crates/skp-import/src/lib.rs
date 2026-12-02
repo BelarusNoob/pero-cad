@@ -1,3 +1,4 @@
+mod authored_dimensions;
 mod geometry;
 mod gltf;
 mod material;
@@ -123,6 +124,7 @@ struct Converter<'a> {
     placements: usize,
     triangles: usize,
     contour_checks: usize,
+    dimension_locations: Vec<authored_dimensions::Occurrence<'a>>,
 }
 
 fn paint<'a, 'b>(
@@ -184,6 +186,7 @@ impl<'a> Converter<'a> {
             placements: 0,
             triangles: 0,
             contour_checks: 16_000_000,
+            dimension_locations: Vec::new(),
         })
     }
 
@@ -194,6 +197,7 @@ impl<'a> Converter<'a> {
         inherited: u16,
         parent_id: Option<&str>,
         stack: &mut Vec<u32>,
+        path: &mut Vec<u32>,
     ) -> Result<Option<usize>> {
         self.placements += 1;
         if self.placements > MAX_PLACEMENTS || stack.len() >= MAX_DEPTH {
@@ -228,6 +232,8 @@ impl<'a> Converter<'a> {
             fallback,
         );
         let transform = PlacementTransform::new(parent * instance_matrix(placement.transform)?)?;
+        path.push(placement.pid);
+        self.locate_dimensions(Some(run), &transform.matrix, path);
         let slot = if placement.material == 0 {
             inherited
         } else {
@@ -237,12 +243,13 @@ impl<'a> Converter<'a> {
         stack.push(placement.definition);
         for child in &run.placed {
             if let Some(node) =
-                self.placed(child.into(), transform.matrix, slot, Some(&id), stack)?
+                self.placed(child.into(), transform.matrix, slot, Some(&id), stack, path)?
             {
                 children.push(node);
             }
         }
         stack.pop();
+        path.pop();
         if children.is_empty() {
             return Ok(None);
         }
@@ -412,12 +419,25 @@ impl<'a> Converter<'a> {
         Ok(node)
     }
 
+    fn locate_dimensions(&mut self, run: Option<&'a GeometryRun>, world: &DMat4, path: &[u32]) {
+        if !self.model.dimensions.is_empty() || !self.model.radial_dimensions.is_empty() {
+            self.dimension_locations
+                .push(authored_dimensions::Occurrence {
+                    run,
+                    world: *world,
+                    path: path.to_vec(),
+                    ordinal: self.placements,
+                });
+        }
+    }
+
     fn render_root(&mut self, title: &str) -> Result<usize> {
         let root = self
             .model
             .geometry
             .iter()
             .find(|run| run.def_index.is_none());
+        self.locate_dimensions(root, &DMat4::IDENTITY, &[]);
         let mut children = if let Some(root) = root {
             self.run_parts(
                 root,
@@ -450,9 +470,14 @@ impl<'a> Converter<'a> {
             if range > 0 && instance.offset < merged[range - 1].1 {
                 continue;
             }
-            if let Some(node) =
-                self.placed(instance.into(), DMat4::IDENTITY, 0, None, &mut Vec::new())?
-            {
+            if let Some(node) = self.placed(
+                instance.into(),
+                DMat4::IDENTITY,
+                0,
+                None,
+                &mut Vec::new(),
+                &mut Vec::new(),
+            )? {
                 children.push(node);
             }
         }
@@ -476,9 +501,14 @@ pub fn convert(bytes: &[u8], title: &str) -> Result<Converted> {
             "color": format!("#{red:02X}{green:02X}{blue:02X}"), "thickness": 0, "unit": if paint.editable { "м²" } else { "шт" } })
     }).collect();
     let (min, max) = converter.bounds.mm();
-    let scene = json!({ "units": "mm", "name": title, "modules": [{ "id": MODULE, "name": title }],
+    let dimensions =
+        authored_dimensions::project(&model, &converter.visible, &converter.dimension_locations);
+    let mut scene = json!({ "units": "mm", "name": title, "modules": [{ "id": MODULE, "name": title }],
         "materials": material_list, "panels": [], "groups": converter.groups,
         "previewParts": converter.parts, "bounds": { "min": min, "max": max } });
+    if !dimensions.is_empty() {
+        scene["authoredDimensions"] = json!(dimensions);
+    }
     let scene_json =
         serde_json::to_vec(&scene).map_err(|_| "Не удалось записать метаданные SKP.")?;
     let glb = converter.gltf.finish(&title, root)?;
