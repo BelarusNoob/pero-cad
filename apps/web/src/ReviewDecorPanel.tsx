@@ -1,8 +1,9 @@
 import { LoaderCircle, Search, X } from 'lucide-react';
-import { useEffect, useRef, useState } from 'react';
-import { errorText } from './api';
-import { reviewDecors, reviewDenied } from './review-api';
-import { useReviewDecorImages } from './review-appearance';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { ApiError, errorText } from './api';
+import { ownerCatalogImage, ownerDecors } from './decor-assets';
+import { reviewDecorImage, reviewDecors, reviewDenied } from './review-api';
+import { useDecorImages } from './use-decor-images';
 import type { DecorItem, Part } from './types';
 
 const pageLimit = 18;
@@ -14,17 +15,22 @@ const categories = [
   { id: 'other', label: 'Другие' },
 ] as const;
 
-export function ReviewDecorPanel({ token, part, selected, editing, applying, saved, saveError, onPick, onClose, onDenied }: {
-  token: string;
+export function ReviewDecorPanel({ token, part, selected, editing, applying, saved, saveError, saveEnabled, notice,
+  onPick, onSave, onRetryPreview, onClose, onDenied }: {
+  token?: string;
   part: Part;
   selected?: string;
   editing: boolean;
   applying: boolean;
-  saved: boolean;
+  saved?: boolean;
   saveError?: string;
+  saveEnabled?: boolean;
+  notice?: string;
   onPick: (decorId: string | null) => void;
+  onSave?: () => void;
+  onRetryPreview?: () => void;
   onClose: () => void;
-  onDenied: () => void;
+  onDenied: (error: ApiError) => void;
 }) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const [category, setCategory] = useState('');
@@ -38,7 +44,9 @@ export function ReviewDecorPanel({ token, part, selected, editing, applying, sav
   const [total, setTotal] = useState(0);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
-  const { images } = useReviewDecorImages(token, list.map(item => item.id), 'thumb');
+  const readThumb = useCallback((decorId: string, signal: AbortSignal) => token === undefined ?
+    ownerCatalogImage(decorId, 'thumb', signal) : reviewDecorImage(token, decorId, 'thumb', signal), [token]);
+  const { images } = useDecorImages(readThumb, list.map(item => item.id));
 
   useEffect(() => {
     closeButton.current?.focus({ preventScroll: true });
@@ -63,7 +71,8 @@ export function ReviewDecorPanel({ token, part, selected, editing, applying, sav
     setLoading(true);
     setError('');
     if (!offset) setList([]);
-    void reviewDecors(token, filters, abort.signal).then(result => {
+    const page = token === undefined ? ownerDecors(filters, abort.signal) : reviewDecors(token, filters, abort.signal);
+    void page.then(result => {
       if (abort.signal.aborted) return;
       setList(previous => {
         if (!offset) return result.items;
@@ -74,7 +83,7 @@ export function ReviewDecorPanel({ token, part, selected, editing, applying, sav
       setTotal(result.total);
     }).catch(failure => {
       if (abort.signal.aborted) return;
-      if (reviewDenied(failure)) onDenied();
+      if (failure instanceof ApiError && (token === undefined ? failure.status === 401 : reviewDenied(failure))) onDenied(failure);
       else setError(errorText(failure));
     }).finally(() => {
       if (!abort.signal.aborted) setLoading(false);
@@ -92,7 +101,7 @@ export function ReviewDecorPanel({ token, part, selected, editing, applying, sav
     <header className="decor-panel-header">
       <h3>Декор детали</h3>
       <button ref={closeButton} className="icon-button" type="button" aria-label="Закрыть панель"
-        onClick={onClose}><X size={17} /></button>
+        disabled={applying && !!onSave} onClick={onClose}><X size={17} /></button>
     </header>
     <p className="decor-panel-part" title={part.name}>{part.name}</p>
     <div className="decor-tabs" role="group" aria-label="Категории декоров">
@@ -132,11 +141,15 @@ export function ReviewDecorPanel({ token, part, selected, editing, applying, sav
     </div>
     <footer className="decor-panel-footer">
       {saveError && <p className="decor-panel-error" role="alert">{saveError}</p>}
-      {applying && <p className="muted" role="status">Сохраняем декор…</p>}
+      {notice && <p className="muted" role="status">{notice}</p>}
+      {applying && <p className="muted" role="status">{onSave ? 'Сохраняем декоры…' : 'Сохраняем декор…'}</p>}
       {saved && <p className="muted" role="status">{selected ? 'Декор сохранён.' : 'Исходный материал восстановлен.'}</p>}
       <div className="decor-panel-actions">
         <button className="button small secondary" type="button" disabled={!selected || !editing || applying}
           onClick={() => onPick(null)}>Вернуть исходный материал</button>
+        {onRetryPreview && <button className="button small secondary" type="button" onClick={onRetryPreview}>Повторить загрузку</button>}
+        {onSave && <button className="button small primary" type="button" disabled={!saveEnabled || applying || !editing}
+          onClick={onSave}>Сохранить декоры</button>}
       </div>
     </footer>
   </aside>;

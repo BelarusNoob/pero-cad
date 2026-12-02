@@ -1,4 +1,5 @@
 import { json, request } from './api';
+import type { DecorChange } from './decor-assets';
 import type { PlannerKitchenLayout } from '../../../packages/web-model/src/planner-kitchen-contract';
 import type { PlannerDimensions } from '../../../packages/web-model/src/planner-catalog-types';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
@@ -64,6 +65,9 @@ export const plannerApi = {
   },
   async reviewAppearance(id: string, revision: string, signal: AbortSignal) {
     return request<{ appearance: PlannerReviewSelection | null }>(revisionPath(id, revision, 'review-appearance'), { signal });
+  },
+  async applyOwnerAppearance(id: string, payload: { baseRevisionId: string; changes: DecorChange[] }, key: string, signal: AbortSignal) {
+    return (await request<{ project: PlannerProject }>(`${projectPath(id)}/appearance`, { ...json(payload, key), signal })).project;
   },
   async applyReviewAppearance(id: string, payload: ReviewAppearanceChange, key: string, signal: AbortSignal) {
     return (await request<{ project: PlannerProject }>(`${projectPath(id)}/review-appearance`, { ...json(payload, key), signal })).project;

@@ -9,6 +9,7 @@ export interface ReviewSurfaceTexture {
   scaleMm: number;
   scaleMmY: number;
   rotationDeg: number;
+  color?: string;
 }
 
 interface PanelTextureSpace {
@@ -90,7 +91,7 @@ const panelTextureProjection = `
 function reviewMaterial(base: MeshStandardMaterial, texture: Texture,
   source: ReviewSurfaceTexture, space = defaultSpace) {
   const material = base.clone();
-  material.color.set(0xffffff);
+  material.color.set(source.color ?? 0xffffff);
   material.map = texture;
   const angle = MathUtils.degToRad(source.rotationDeg % 360);
   const repeat = new Vector2(source.scaleMm / 1000, source.scaleMmY / 1000);
@@ -131,7 +132,8 @@ export function createReviewMaterials(panels: ReadonlySet<string>,
       const image = source ? textures.get(source.url)?.image : undefined;
       if (!current && !image) continue;
       if (current && image === current.image && source && current.source.scaleMm === source.scaleMm &&
-          current.source.scaleMmY === source.scaleMmY && current.source.rotationDeg === source.rotationDeg) continue;
+          current.source.scaleMmY === source.scaleMmY && current.source.rotationDeg === source.rotationDeg &&
+          current.source.color === source.color) continue;
       if (current) {
         current.material.dispose();
         materials.delete(mesh);
