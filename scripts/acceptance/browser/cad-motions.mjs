@@ -48,9 +48,9 @@ async function switchMotion(page, partName, action) {
   await page.getByRole('menuitem', { name: action, exact: true }).click();
 }
 
-async function checkPaint(canvas, baseline) {
+async function checkPaint(canvas, baseline, options) {
   for (let attempt = 0; attempt < 30; attempt++) {
-    if (!baseline.equals(await canvas.screenshot())) return;
+    if (!baseline.equals(await canvas.screenshot(options))) return;
     await new Promise(resolve => setTimeout(resolve, 150));
   }
   assert.fail('Изменение позы не отобразилось в 3D.');
@@ -157,6 +157,7 @@ try {
   const second = motions.find(motion => motion.kind === 'drawer' && motion.id !== first?.id);
   assert.ok(first);
   const name = partName(first);
+  const secondName = second && partName(second);
   await menu(owner, name);
   await owner.keyboard.press('Escape');
   const canvas = owner.locator(ready + ' canvas').first();
@@ -165,22 +166,27 @@ try {
   await motionCount(owner, 1, motions.length);
   await checkPaint(canvas, closed);
   if (second) {
-    await switchMotion(owner, partName(second), 'Открыть');
+    await switchMotion(owner, secondName, 'Открыть');
     await motionCount(owner, 2, motions.length);
     await switchMotion(owner, name, 'Закрыть');
     await motionCount(owner, 1, motions.length);
-    await switchMotion(owner, partName(second), 'Закрыть');
+    await switchMotion(owner, secondName, 'Закрыть');
   } else await switchMotion(owner, name, 'Закрыть');
   await motionCount(owner, 0, motions.length);
 
   shareUrl = api + '/projects/' + projectId + '/review';
-  await owner.getByRole('checkbox', { name: 'Разрешить комментарии' }).check();
-  await owner.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
-  const linkField = owner.getByRole('textbox', { name: 'Ссылка на обзор' });
+  const approvalButton = owner.getByRole('button', { name: 'Согласование', exact: true });
+  const approval = owner.getByRole('dialog', { name: 'Согласование', exact: true });
+  const sharing = values.planner ? approval : owner;
+  if (values.planner) await approvalButton.click();
+  await sharing.getByRole('checkbox', { name: 'Разрешить комментарии' }).check();
+  await sharing.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
+  const linkField = sharing.getByRole('textbox', { name: 'Ссылка на обзор' });
   await linkField.waitFor();
   const link = new URL(await linkField.inputValue());
   token = new URLSearchParams(link.hash.slice(1)).get('review');
   assert.equal(link.origin, base);
+  if (values.planner) await approval.getByRole('button', { name: 'Закрыть', exact: true }).click();
   const actor = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })).newPage();
   const observer = await (await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
     reducedMotion: 'reduce' })).newPage();
@@ -188,6 +194,22 @@ try {
   await Promise.all([awaitModel(actor), awaitModel(observer)]);
   await switchMotion(actor, name, 'Открыть');
   await motionCount(actor, 1, motions.length);
+  await motionCount(observer, 0, motions.length);
+  if (second) {
+    const guestCanvas = actor.locator(ready + ' canvas').first();
+    const canvasOnly = { style: '.viewport > :not(.viewport-host) { visibility: hidden !important; }' };
+    await menu(actor, secondName);
+    await actor.keyboard.press('Escape');
+    const oneOpen = await guestCanvas.screenshot(canvasOnly);
+    await switchMotion(actor, secondName, 'Открыть');
+    await motionCount(actor, 2, motions.length);
+    await checkPaint(guestCanvas, oneOpen, canvasOnly);
+    await motionCount(observer, 0, motions.length);
+    await switchMotion(actor, secondName, 'Закрыть');
+    await motionCount(actor, 1, motions.length);
+    await switchMotion(actor, secondName, 'Открыть');
+    await motionCount(actor, 2, motions.length);
+  }
   await motionCount(observer, 0, motions.length);
   await menu(actor, name);
   await actor.getByRole('menuitem', { name: 'Комментировать…' }).click();
@@ -198,16 +220,28 @@ try {
   await comments.getByRole('button', { name: 'Отправить комментарий' }).click();
   const sent = await sending;
   assert.equal(sent.status(), 200);
-  assert.deepEqual(sent.request().postDataJSON().view.openMotionIds, [first.id]);
+  const recordedPose = sent.request().postDataJSON().view.openMotionIds;
+  const expectedPose = second ? [first.id, second.id] : [first.id];
+  assert.ok(Array.isArray(recordedPose), 'Комментарий содержит открытые механизмы');
+  assert.deepEqual(recordedPose.toSorted(), expectedPose.toSorted());
   await observer.getByRole('button', { name: 'Комментарии', exact: true }).click();
   await observer.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: commentText, exact: true }).click();
-  await motionCount(observer, 1, motions.length);
+  await motionCount(observer, expectedPose.length, motions.length);
   await observer.locator('.selected-part').getByText(name, { exact: true }).waitFor();
-  await owner.getByRole('button', { name: 'Отключить обзор', exact: true }).click();
+  if (second) {
+    for (const opened of [name, secondName]) {
+      await menu(observer, opened);
+      await observer.getByRole('menuitem', { name: 'Закрыть', exact: true }).waitFor();
+      await observer.keyboard.press('Escape');
+    }
+  }
+  if (values.planner) await approvalButton.click();
+  await sharing.getByRole('button', { name: 'Отключить обзор', exact: true }).click();
   await Promise.all([actor.locator(ready).waitFor({ state: 'detached' }), observer.locator(ready).waitFor({ state: 'detached' })]);
   console.log(JSON.stringify({ scenario: 'cad-motions', base, source, project: projectId, revision: revisionId,
     doors: motions.filter(motion => motion.kind === 'door').length, drawers: motions.filter(motion => motion.kind === 'drawer').length,
-    capturedPose: first.id, independent: true, replayedComment: true, revoked: true, status: 'passed' }));
+    capturedPose: first.id, capturedPoseIds: recordedPose, guestSecondMotion: second?.id,
+    independent: true, replayedComment: true, revoked: true, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
   for (const secret of [invite, token].filter(Boolean)) message = message.replaceAll(secret, '[скрыто]');

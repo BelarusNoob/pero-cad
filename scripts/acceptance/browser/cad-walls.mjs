@@ -3,7 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 
-const { values } = parseArgs({ options: { 'base-url': { type: 'string' } } });
+const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, stepped: { type: 'boolean', default: false } } });
 assert.ok(values['base-url'], 'Укажите --base-url.');
 const target = new URL(values['base-url']);
 const local = ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) && target.protocol === 'http:';
@@ -20,6 +20,50 @@ const browser = await chromium.launch({
   args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
 });
 const ready = '[data-model-phase="ready"]';
+
+function hasMixedTurns(points) {
+  const turns = points.map(([ax, az], index) => {
+    const [bx, bz] = points[(index + 1) % points.length];
+    const [cx, cz] = points[(index + 2) % points.length];
+    return (bx - ax) * (cz - bz) - (bz - az) * (cx - bx);
+  });
+  return turns.some(turn => turn > 1) && turns.some(turn => turn < -1);
+}
+
+function roomFloor(scene, expectedWalls) {
+  const parts = [...scene.panels, ...(scene.solids ?? [])];
+  assert.equal(parts.filter(part => part.role === 'room-wall').length, expectedWalls);
+  const floors = parts.filter(part => part.role === 'room-floor');
+  assert.equal(floors.length, 1);
+  return floors[0];
+}
+
+function assertFloorMatchesWalls(floor, graph) {
+  assert.ok(floor.frame && floor.geometry?.kind === 'extrusion', 'Для пола сохранён профиль с системой координат');
+  assert.equal(floor.geometry.contours.length, 1, 'Пол имеет один внешний контур');
+  const [outline] = floor.geometry.contours;
+  assert.equal(outline.length, graph.walls.length, 'Пол повторяет все стороны контура');
+
+  const { origin: [x, , z], rotation: [qx, qy, qz, qw] } = floor.frame;
+  const worldXZ = ([u, v]) => [
+    x + (1 - 2 * (qy * qy + qz * qz)) * u + 2 * (qx * qy - qz * qw) * v,
+    z + 2 * (qx * qz - qy * qw) * u + 2 * (qy * qz + qx * qw) * v,
+  ];
+  const remaining = outline.map(({ type, start, end }) => {
+    assert.equal(type, 'line', 'Внешняя граница пола образована прямыми отрезками');
+    return [worldXZ(start), worldXZ(end)];
+  });
+  // Граф задаёт внутренние грани стен. Толщина добавляется снаружи.
+  const positions = new Map(graph.vertices.map(({ id, xMm, zMm }) => [id, [xMm, zMm]]));
+  const near = ([ax, az], [bx, bz]) => Math.hypot(ax - bx, az - bz) <= .01;
+  for (const wall of graph.walls) {
+    const a = positions.get(wall.startVertexId), b = positions.get(wall.endVertexId);
+    const match = remaining.findIndex(([c, d]) => (near(a, c) && near(b, d)) || (near(a, d) && near(b, c)));
+    assert.ok(match >= 0, `Контур пола должен совпадать с внутренней гранью стены ${wall.id} с допуском 0,01 мм`);
+    remaining.splice(match, 1);
+  }
+}
+
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const session = await context.request.post(base + '/api/web/session', { data: { token: invite }, maxRedirects: 0 });
@@ -29,7 +73,8 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.goto(base);
   await page.getByRole('button', { name: 'Создать проект', exact: true }).click();
-  await page.getByRole('textbox', { name: 'Название помещения', exact: true }).fill('Приёмка черчения в 3D');
+  await page.getByRole('textbox', { name: 'Название помещения', exact: true }).fill(
+    values.stepped ? 'Приёмка ступенчатого помещения' : 'Приёмка черчения в 3D');
   await page.getByRole('button', { name: 'Создать помещение', exact: true }).click();
   await page.locator(ready).waitFor({ timeout: 45_000 });
   const toolbar = page.getByRole('toolbar', { name: 'Инструменты конструктора' });
@@ -47,14 +92,28 @@ try {
   const viewport = page.locator('.viewport-host');
   const bounds = await viewport.boundingBox();
   assert.ok(bounds && bounds.height > 540, 'Под черчение оставлена основная часть окна');
-  const points = [[.25, .36], [.71, .36], [.60, .63], [.25, .68]]
-    .map(([x, y]) => ({ x: bounds.x + bounds.width * x, y: bounds.y + bounds.height * y }));
+  const canvas = viewport.locator('canvas');
+  const drawingCanvas = values.stepped ? await canvas.elementHandle() : undefined;
+  const screenPoints = values.stepped ? [[.25, .36], [.73, .36], [.68, .54], [.49, .54], [.49, .70], [.25, .70]]
+    : [[.25, .36], [.71, .36], [.60, .63], [.25, .68]];
+  const points = screenPoints.map(([x, y]) => ({ x: bounds.x + bounds.width * x, y: bounds.y + bounds.height * y }));
   for (const [index, from] of points.entries()) {
     const to = points[(index + 1) % points.length];
     await page.mouse.click(from.x, from.y);
     await page.mouse.move(to.x, to.y);
     await page.getByText(/[0-9][0-9,.\s]*\sсм$/u).first().waitFor();
     await page.mouse.click(to.x, to.y);
+  }
+  if (values.stepped) {
+    await viewport.and(page.locator('[data-wall-tool="drawing"]')).waitFor();
+    const stage = page.getByRole('region', { name: '3D-конструктор' });
+    await stage.getByRole('button', { name: 'Изометрия', exact: true }).click();
+    await viewport.and(page.locator('[data-wall-tool="view"]')).waitFor();
+    await stage.getByRole('button', { name: 'Сверху', exact: true }).click();
+    await viewport.and(page.locator('[data-wall-tool="drawing"]')).waitFor();
+    assert.equal(await canvas.count(), 1);
+    assert.ok(await canvas.evaluate((current, original) => current === original, drawingCanvas),
+      'Черчение и смена ракурса используют исходный 3D-холст');
   }
   const saving = page.waitForResponse(response => response.url() === projectUrl + '/revisions' &&
     response.request().method() === 'POST');
@@ -64,24 +123,47 @@ try {
   const { project } = await saved.json();
   const current = project.revision.id;
   assert.notEqual(current, previous);
-  const { vertices, walls: segments } = project.revision.snapshot.room.wallGraph;
-  assert.equal(vertices.length, 4, 'Последний клик замкнул контур по существующей вершине');
-  assert.equal(segments.length, 4);
+  const graph = project.revision.snapshot.room.wallGraph;
+  const { vertices, walls: segments } = graph;
+  const expectedWalls = values.stepped ? 6 : 4;
   const positions = new Map(vertices.map(vertex => [vertex.id, vertex]));
+  if (values.stepped) {
+    const outline = segments.map((edge, index) => {
+      assert.equal(edge.endVertexId, segments[(index + 1) % segments.length].startVertexId, 'Стены соединены в замкнутую цепь');
+      const { xMm, zMm } = positions.get(edge.startVertexId);
+      return [xMm, zMm];
+    });
+    assert.ok(hasMixedTurns(outline), 'Ступенчатый контур содержит повороты в обе стороны');
+  }
+  assert.equal(vertices.length, expectedWalls, 'Последний клик замкнул контур по существующей вершине');
+  assert.equal(segments.length, expectedWalls);
   assert.equal(segments[segments.length - 1].endVertexId, segments[0].startVertexId);
-  assert.ok(segments.some(edge => {
+  const obliqueWalls = segments.filter(edge => {
     const a = positions.get(edge.startVertexId), b = positions.get(edge.endVertexId);
     return Math.abs(a.xMm - b.xMm) >= 10 && Math.abs(a.zMm - b.zMm) >= 10;
-  }), 'Сохранилась косая стена');
-  const savedScene = await context.request.get(projectUrl + '/revisions/' + current + '/scene');
+  });
+  if (values.stepped) assert.equal(obliqueWalls.length, 1, 'Сохранилась одна косая стена');
+  else assert.ok(obliqueWalls.length > 0, 'Сохранилась косая стена');
+  const sceneUrl = projectUrl + '/revisions/' + current + '/scene';
+  const savedScene = await context.request.get(sceneUrl);
   assert.equal(savedScene.status(), 200);
-  const scene = await savedScene.json();
-  const parts = [...scene.panels, ...(scene.solids ?? [])];
-  assert.equal(parts.filter(part => part.role === 'room-wall').length, 4);
-  assert.equal(parts.filter(part => part.role === 'room-floor').length, 1);
-  await page.reload();
+  const floor = roomFloor(await savedScene.json(), expectedWalls);
+  if (values.stepped) assertFloorMatchesWalls(floor, graph);
+  const [reloadedScene] = await Promise.all([
+    values.stepped ? page.waitForResponse(response => response.url() === sceneUrl && response.request().method() === 'GET',
+      { timeout: 45_000 }) : undefined,
+    page.reload(),
+  ]);
   await page.locator(ready + '[data-model-revision="' + current + '"]').waitFor({ timeout: 45_000 });
-  assert.equal(Number(await page.locator(ready).getAttribute('data-rendered-parts')), 5);
+  assert.equal(Number(await page.locator(ready).getAttribute('data-rendered-parts')), expectedWalls + 1);
+  if (values.stepped) {
+    assert.equal(await canvas.count(), 1);
+    const reopened = await context.request.get(projectUrl);
+    assert.equal(reopened.status(), 200);
+    assert.deepEqual((await reopened.json()).project.revision.snapshot.room.wallGraph, graph);
+    assert.equal(reloadedScene.status(), 200);
+    assertFloorMatchesWalls(roomFloor(await reloadedScene.json(), expectedWalls), graph);
+  }
   await page.goto(base);
   await page.getByRole('button', { name: 'Создать проект', exact: true }).click();
   await page.getByRole('textbox', { name: 'Название помещения', exact: true }).fill('Приёмка точной длины стены');
@@ -115,7 +197,8 @@ try {
   await page.locator(ready + '[data-model-revision="' + exactProject.revision.id + '"]').waitFor({ timeout: 45_000 });
   assert.equal(Number(await page.locator(ready).getAttribute('data-rendered-parts')), 1, 'Незамкнутая стена без пола');
   assert.deepEqual(errors, [], 'Исключения JavaScript в браузере');
-  console.log(JSON.stringify({ scenario: 'cad-wall-drawing', base, project: projectId, previous, revision: current,
+  console.log(JSON.stringify({ scenario: values.stepped ? 'cad-wall-drawing-stepped' : 'cad-wall-drawing',
+    base, project: projectId, previous, revision: current,
     vertices: vertices.length, walls: segments.length, floor: true, source: 'pointer',
     exactLengthMm, openProject: secondId, openRevision: exactProject.revision.id, status: 'passed' }));
 } catch (error) {
