@@ -141,9 +141,9 @@ export class CadAssemblyStore {
     return assignmentView(rows[0]);
   }
 
-  async assignedScene(sessionHash: string, assignmentId: string): Promise<{ revisionId: string; scene: Scene }> {
-    const { revision_id, data, digest } = await this.readAsset('scene', activeAssignmentScope(sessionHash, assignmentId));
-    return { revisionId: revision_id, scene: await loadCadScene(this.objects, data, digest) };
+  async assignedScene(sessionHash: string, assignmentId: string): Promise<{ revisionId: string; number: number; scene: Scene }> {
+    const { revision_id, number, data, digest } = await this.readAsset('scene', activeAssignmentScope(sessionHash, assignmentId));
+    return { revisionId: revision_id, number, scene: await loadCadScene(this.objects, data, digest) };
   }
 
   async asset(sessionHash: string, assignmentId: string, revisionId: string, kind: 'scene' | 'glb'): Promise<Scene | Buffer> {
@@ -161,8 +161,8 @@ export class CadAssemblyStore {
 
   private async readAsset<Kind extends keyof AssignmentAsset>(kind: Kind, { join, where, values }: ReturnType<typeof assignedRevisionScope>) {
     const column = kind === 'scene' ? 'r.scene' : 'r.glb';
-    const { rows } = await this.pool.query<{ revision_id: string; data: AssignmentAsset[Kind] | null; digest: string | null }>(`
-      SELECT r.id AS revision_id, ${column} AS data, ${column}_object_sha256 AS digest
+    const { rows } = await this.pool.query<{ revision_id: string; number: number; data: AssignmentAsset[Kind] | null; digest: string | null }>(`
+      SELECT r.id AS revision_id, r.number, ${column} AS data, ${column}_object_sha256 AS digest
       FROM cad_revisions r ${join} WHERE ${where}
     `, values);
     const row = rows[0];

@@ -215,4 +215,52 @@ describe.skipIf(!database)('закрытая ведомость CAD через H
     expect((await request('cad/review/production-sheet', undefined, { headers })).status).toBe(404);
     expect((await request(ownerPath(ownerProject), undefined, { headers })).status).toBe(401);
   });
+
+  it('выдаёт тот же чертёж владельцу, назначенному сборщику и гостю с разрешением на эту публикацию', async () => {
+    const saved = await legacyProject(new CadStore(pool), master.ownerKey);
+    const index = `cad/projects/${saved.projectId}/revisions/${saved.revisionId}/drawings`;
+    const ownerList = await request(index, master);
+    expect(ownerList.status).toBe(200);
+    const { revisionId, parts } = await ownerList.json() as { revisionId: string; parts: { partId: string }[] };
+    expect(revisionId).toBe(saved.revisionId);
+    const partPath = '/' + encodeURIComponent(parts[0]!.partId) + '?view=face-a';
+    const ownerSvg = await request(index + partPath, master);
+    expect(ownerSvg.status).toBe(200);
+    expect(ownerSvg.headers.get('x-pero-revision-id')).toBe(revisionId);
+    expect(ownerSvg.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+    const body = await ownerSvg.text();
+    expect(body).toContain('Редакция 01');
+    expect((await request(index + partPath, foreignMaster)).status).toBe(404);
+    expect((await request(index + '/' + encodeURIComponent(parts[0]!.partId) + '?view=edge&edge=500', master)).status).toBe(422);
+
+    const assigned = await assign(saved);
+    const assignmentPath = `assembly/assignments/${assigned}/drawings` + partPath;
+    expect((await request(assignmentPath, colleague)).status).toBe(404);
+    const assemblerSvg = await request(assignmentPath, assembler);
+    expect(assemblerSvg.status).toBe(200);
+    expect(await assemblerSvg.text()).toBe(body);
+
+    const publication = await request(`cad/projects/${saved.projectId}/review`, master, { body: { revisionId } });
+    expect(publication.status).toBe(201);
+    const { token, review } = await publication.json() as { token: string; review: { id: string } };
+    const reviewPath = `cad/projects/${saved.projectId}/review/${review.id}`;
+    const guest = 'cad/review/drawings' + partPath;
+    const headers = { authorization: `Bearer ${token}`, 'x-pero-review-id': review.id };
+    expect((await request(guest, undefined, { headers })).status).toBe(403);
+    const allow = (allowDrawings: boolean) => request(reviewPath + '/permissions', master, { body: { allowDrawings, allowOriginal: false } });
+    expect((await allow(true)).status).toBe(200);
+    const guestSvg = await request(guest, undefined, { headers });
+    expect(guestSvg.status).toBe(200);
+    expect(await guestSvg.text()).toBe(body);
+    expect((await request(guest, undefined, { headers: { ...headers, 'x-pero-review-id': randomUUID() } })).status).toBe(412);
+    const embed = await request(reviewPath + '/embed', master, { method: 'POST' });
+    expect(embed.status).toBe(201);
+    const { token: embedToken } = await embed.json() as { token: string };
+    expect((await request(guest, undefined, { headers: { ...headers, authorization: `Bearer ${embedToken}` } })).status).toBe(404);
+
+    expect((await allow(false)).status).toBe(200);
+    expect((await request(guest, undefined, { headers })).status).toBe(403);
+    expect((await request(`cad/projects/${saved.projectId}/assignments/${assigned}`, master, { method: 'DELETE' })).status).toBe(204);
+    expect((await request(assignmentPath, assembler)).status).toBe(404);
+  });
 });

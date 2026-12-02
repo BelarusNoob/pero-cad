@@ -143,6 +143,22 @@ try {
   await page.keyboard.press('Escape');
   await sheet.waitFor({ state: 'hidden' });
 
+  const drawingsUrl = api + 'assembly/assignments/' + assignment.id + '/drawings';
+  const drawings = await assembler.request.get(drawingsUrl);
+  assert.equal(drawings.status(), 200);
+  const drawingList = await drawings.json();
+  assert.equal(drawingList.revisionId, revisionId);
+  assert.ok(drawingList.parts.length > 1);
+  const partDrawingUrl = drawingsUrl + '/' + encodeURIComponent(drawingList.parts[0].partId) + '?view=face-a';
+  assert.equal((await assembler.request.get(partDrawingUrl)).status(), 200);
+  await page.getByRole('button', { name: 'Чертежи деталей', exact: true }).tap();
+  const drawingDialog = page.getByRole('dialog', { name: 'Чертежи деталей', exact: true });
+  const drawingImage = drawingDialog.getByRole('img', { name: 'Чертёж детали', exact: true });
+  await drawingImage.waitFor();
+  await drawingImage.evaluate(async image => { await image.decode(); });
+  await page.keyboard.press('Escape');
+  await drawingDialog.waitFor({ state: 'hidden' });
+
   const revoked = ownerPage.waitForResponse(response =>
     response.url() === assignedUrl + '/' + assignment.id && response.request().method() === 'DELETE');
   await dialog.getByRole('button', { name: 'Отозвать назначение для ' + worker, exact: true }).tap();
@@ -150,9 +166,10 @@ try {
   await model.waitFor({ state: 'detached', timeout: 36_000 });
   assert.equal((await assembler.request.get(api + 'assembly/assignments/' + assignment.id)).status(), 404);
   assert.equal((await assembler.request.get(productionUrl)).status(), 404);
+  assert.equal((await assembler.request.get(partDrawingUrl)).status(), 404);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ scenario: 'cad-assignments', parts: 80, firstLoginLinkPreserved: true,
-    revocationRemovedViewer: true, localPng: true, assignedSheet: true, width: 390, status: 'passed' }));
+    revocationRemovedViewer: true, localPng: true, assignedSheet: true, assignedDrawing: true, width: 390, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
   for (const value of [token, master, worker, masterPassword, temporary, chosen].filter(Boolean)) {
