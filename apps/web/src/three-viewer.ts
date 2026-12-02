@@ -4,6 +4,10 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { millimetres } from './format';
 import { bounds, cameraDirection, floorY, groupHierarchy, partGroup, sceneParts, viewerDepthSign } from './geometry';
 import type { View } from './geometry';
+import { plannerCatalogDragType } from './planner-placement-editor-types';
+import type { PlacementEditor, PlacementHint } from './planner-placement-editor-types';
+import { createPlacementGesture } from './planner-placement-gesture';
+import { createPlacementOverlay, placementKey } from './planner-placement-overlay';
 import type { WallEditor } from './planner-wall-editor-types';
 import { effectiveReviewZoom, frameHalfHeight, restoreReviewFraming, reviewCameraFitsModel } from './review-camera';
 import type { ProjectionFrame, ReviewCamera } from './review-camera';
@@ -65,11 +69,13 @@ export interface ViewerDimensions {
 
 export type ViewerPhase = 'loading' | 'preview' | 'ready' | 'limited' | 'failed' | 'unavailable';
 export interface ViewerState { phase: ViewerPhase; parts: number }
+const noPendingPlacements: readonly PlacementHint[] = [];
 
 export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, scene: Scene, url: string | undefined,
   motions: Motion[], initial: DisplayOptions, onSelect: (pick?: ViewerPick) => void,
   onDimensions: (dimensions: ViewerDimensions) => void, onState: (state: ViewerState) => void,
-  onContext?: (pick?: ViewerContext) => void, preloadedGlb?: ArrayBuffer, initialWallEditor?: WallEditor) {
+  onContext?: (pick?: ViewerContext) => void, preloadedGlb?: ArrayBuffer, initialWallEditor?: WallEditor,
+  initialPlacementEditor?: PlacementEditor, onPlacementPreview?: (hint: PlacementHint | undefined) => void) {
   const renderer = new T.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearColor(0x000000, 0);
@@ -201,6 +207,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let hoverTolerance = 0;
   const drawingTouches = new Set<number>();
   let multiTouch = false;
+  let placementEditor: PlacementEditor | undefined;
+  let placementLayer: ReturnType<typeof createPlacementOverlay> | undefined;
+  let placementHidden = new Set<string>();
+  let appliedTargets = new Set<string>();
+  let appliedPartMap: PlacementEditor['byPartId'] | undefined;
+  let placementFrame: number | undefined;
+  let placementPointer: PointerEvent | undefined;
   const stage = host.parentElement ?? host;
 
   const asPixel = (worldPoint: T.Vector3) => {
@@ -321,8 +334,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function setView(view: View) {
+    stopPlacementFrame();
+    placementGesture.reset();
     currentView = view;
-    updateWallControls();
+    updatePointerControls();
     controls.enableDamping = false;
     controls.update();
     controls.enableDamping = true;
@@ -432,7 +447,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function applyDisplay(part: PartMesh) {
     const group = parts.get(part.id)!;
-    part.mesh.visible = options.groups[group.category] && !options.hidden.has(part.id) && !group.hierarchy.some(id => options.hiddenGroups.has(id));
+    part.mesh.visible = options.groups[group.category] && !options.hidden.has(part.id) && !placementHidden.has(part.id) &&
+      !group.hierarchy.some(id => options.hiddenGroups.has(id));
     const selected = options.selected === part.id;
     const wire = options.panelStyle === 'wire';
     // Превью декора главнее подсветки выбора и белого режима: иначе зелёная заливка
@@ -615,13 +631,15 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   const drawingWalls = () => Boolean(wallEditor?.active && currentView === 'top');
-  function updateWallControls() {
+  function updatePointerControls() {
     const drawing = drawingWalls();
+    const lock = placementGesture.cameraLock();
     controls.enableRotate = !drawing;
-    controls.mouseButtons.LEFT = drawing ? T.MOUSE.PAN : T.MOUSE.ROTATE;
+    controls.mouseButtons.LEFT = lock === 'mouse' ? null : drawing ? T.MOUSE.PAN : T.MOUSE.ROTATE;
+    controls.touches.ONE = lock === 'touch' ? null : T.TOUCH.ROTATE;
     // При рисовании один палец двигает конец стены. Два пальца оставляют штатные сдвиг и масштаб.
     if (!drawing) { drawingTouches.clear(); multiTouch = false; }
-    renderer.domElement.style.cursor = drawing ? 'crosshair' : '';
+    renderer.domElement.style.cursor = lock ? 'grabbing' : drawing || (!wallEditor?.active && placementEditor?.catalog) ? 'crosshair' : '';
   }
 
   function stopHover() {
@@ -631,6 +649,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function setWallEditor(next: WallEditor | undefined, editingLength = false) {
+    if (next?.active && !wallEditor?.active) {
+      stopPlacementFrame();
+      placementGesture.reset();
+    }
     wallEditor = next;
     lengthEditing = editingLength;
     if (next && !wallLayer) {
@@ -641,9 +663,64 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     wallLayer?.update(next, !savedRoomWalls || next?.replaceWalls === true);
     grid.visible = !next;
     if (!drawingWalls() || lengthEditing) stopHover();
-    updateWallControls();
+    updatePointerControls();
     render();
   }
+
+  function syncPlacedParts() {
+    const targets = placementLayer?.hiddenTargets() ?? new Set<string>();
+    const byPart = placementEditor?.byPartId;
+    if (byPart === appliedPartMap && targets.size === appliedTargets.size && [...targets].every(key => appliedTargets.has(key))) return;
+    const previous = placementHidden;
+    const next = new Set<string>();
+    for (const [partId, owner] of byPart ?? []) if (targets.has(placementKey(owner))) next.add(partId);
+    appliedTargets = targets;
+    appliedPartMap = byPart;
+    placementHidden = next;
+    for (const record of records) if (next.has(record.id) !== previous.has(record.id)) applyDisplay(record);
+  }
+
+  function setPlacementEditor(next: PlacementEditor | undefined) {
+    if (!next || next.catalog?.id !== placementEditor?.catalog?.id) {
+      stopPlacementFrame();
+      placementGesture.reset();
+    }
+    placementEditor = next;
+    if (next && !placementLayer) {
+      placementLayer = createPlacementOverlay();
+      modelFrame.add(placementLayer.group);
+    }
+    placementLayer?.setPending(next?.pending ?? noPendingPlacements);
+    syncPlacedParts();
+    updatePointerControls();
+    if (placementLayer) render();
+  }
+
+  function stopPlacementFrame() {
+    if (placementFrame !== undefined) window.cancelAnimationFrame(placementFrame);
+    placementFrame = undefined;
+    placementPointer = undefined;
+  }
+
+  function movePlacement(event: PointerEvent) {
+    if (!placementGesture.wantsMove(event)) return;
+    placementPointer = event;
+    if (placementFrame !== undefined) return;
+    placementFrame = window.requestAnimationFrame(() => {
+      placementFrame = undefined;
+      const pointer = placementPointer;
+      placementPointer = undefined;
+      if (pointer) placementGesture.move(pointer);
+    });
+  }
+
+  const placementDown = (event: PointerEvent) => {
+    if (!placementEditor || wallEditor?.active) return;
+    stopPlacementFrame();
+    placementGesture.begin(event);
+    // OrbitControls видит указатель, но первую кнопку/палец отдаёт инструменту. Второй палец начинает масштабирование.
+    updatePointerControls();
+  };
 
   const pointerDown = (event: PointerEvent) => {
     if (drawingWalls() && event.pointerType === 'touch') {
@@ -657,6 +734,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   };
   const pointerMove = (event: PointerEvent) => {
     if (pointer?.id === event.pointerId && Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 8) pointer = undefined;
+    movePlacement(event);
     const hovering = event.pointerType === 'touch'
       ? !multiTouch && drawingTouches.has(event.pointerId)
       : event.buttons === 0;
@@ -677,6 +755,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (drawingWalls() && !lengthEditing) wallEditor?.onHover(undefined, hoverTolerance);
   }
   const pointerLeave = (event: PointerEvent) => {
+    stopPlacementFrame();
+    placementGesture.leave();
     if (event.pointerType !== 'touch') clearDrawingHover();
   };
   function finishDrawingTouch(event: PointerEvent) {
@@ -687,8 +767,18 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
   const pointerCancel = (event: PointerEvent) => {
     finishDrawingTouch(event);
+    stopPlacementFrame();
+    placementGesture.cancelPointer(event);
+    updatePointerControls();
     pointer = undefined;
     clearDrawingHover();
+  };
+  const placementCaptureLost = (event: PointerEvent) => {
+    if (!placementEditor || wallEditor?.active) return;
+    stopPlacementFrame();
+    if (placementGesture.cameraLock()) pointer = undefined;
+    placementGesture.cancelPointer(event);
+    updatePointerControls();
   };
   // Общий луч для выбора кликом и для контекстного меню; координаты — внутри вьювера.
   const pickAt = (clientX: number, clientY: number) => {
@@ -700,7 +790,31 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const id = touched && recordIds.get(touched.object);
     return id ? { id, point: [clientX - rect.left, clientY - rect.top] as Vec2 } : undefined;
   };
+  const placementGesture = createPlacementGesture({
+    editor: () => wallEditor?.active ? undefined : placementEditor,
+    targetAt({ clientX, clientY }, floor, editor) {
+      const picked = pickAt(clientX, clientY);
+      const owner = picked && editor.byPartId.get(picked.id);
+      return owner ?? (floor && editor.draftAt?.(floor.point, floor.toleranceMm));
+    },
+    floorAt({ clientX, clientY }) {
+      const vertical = Math.abs(camera.getWorldDirection(new T.Vector3()).y);
+      if (vertical < .08) return;
+      const floor = floorPointAt(ray, camera, host.getBoundingClientRect(), clientX, clientY, depthSign);
+      return floor && { ...floor, toleranceMm: floor.toleranceMm / Math.max(vertical, .25) };
+    },
+    show(hint) {
+      placementLayer?.setPreview(hint);
+      syncPlacedParts();
+      onPlacementPreview?.(hint);
+      render();
+    },
+  });
   const pointerUp = (event: PointerEvent) => {
+    stopPlacementFrame();
+    const handledPlacement = placementGesture.end(event);
+    updatePointerControls();
+    if (handledPlacement) { pointer = undefined; return; }
     if (finishDrawingTouch(event)) { pointer = undefined; return; }
     if (!pointer || pointer.id !== event.pointerId || Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 8) return;
     pointer = undefined;
@@ -720,6 +834,33 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const picked = pickAt(event.clientX, event.clientY);
     onContext(picked ? { id: picked.id, point: picked.point } : undefined);
   };
+  const dragOver = (event: DragEvent) => {
+    if (!event.dataTransfer?.types.includes(plannerCatalogDragType) || !placementGesture.previewCatalog(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'copy';
+  };
+  const drop = (event: DragEvent) => {
+    const token = event.dataTransfer?.getData(plannerCatalogDragType);
+    if (token && placementGesture.dropCatalog(event, token)) event.preventDefault();
+  };
+  const dragLeave = () => placementGesture.leave();
+  const preventDragZoom = (event: WheelEvent) => {
+    if (placementGesture.cameraLock()) { event.preventDefault(); event.stopImmediatePropagation(); }
+  };
+  const cancelPlacement = () => {
+    stopPlacementFrame();
+    if (placementGesture.cameraLock()) pointer = undefined;
+    placementGesture.reset();
+    updatePointerControls();
+  };
+  const cancelPlacementKey = (event: KeyboardEvent) => {
+    if (event.key !== 'Escape' || event.defaultPrevented || wallEditor?.active ||
+        (!placementGesture.cameraLock() && !placementEditor?.catalog) ||
+        (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]'))) return;
+    event.preventDefault();
+    cancelPlacement();
+    placementEditor?.cancel?.();
+  };
   const report = (phase: ViewerPhase) => onState({ phase, parts: installedParts });
   const contextLost = (event: Event) => { event.preventDefault(); abort.abort(); report('unavailable'); };
   function loadFullModel() {
@@ -737,10 +878,18 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   const observer = new ResizeObserver(resize);
   observer.observe(host);
+  renderer.domElement.addEventListener('pointerdown', placementDown, true);
   renderer.domElement.addEventListener('pointerdown', pointerDown);
   renderer.domElement.addEventListener('pointermove', pointerMove);
   renderer.domElement.addEventListener('pointerup', pointerUp);
   renderer.domElement.addEventListener('pointercancel', pointerCancel);
+  renderer.domElement.addEventListener('lostpointercapture', placementCaptureLost);
+  renderer.domElement.addEventListener('wheel', preventDragZoom, { passive: false, capture: true });
+  renderer.domElement.addEventListener('dragover', dragOver);
+  renderer.domElement.addEventListener('drop', drop);
+  renderer.domElement.addEventListener('dragleave', dragLeave);
+  window.addEventListener('blur', cancelPlacement);
+  window.addEventListener('keydown', cancelPlacementKey);
   stage.addEventListener('pointerleave', pointerLeave);
   renderer.domElement.addEventListener('contextmenu', contextMenu);
   renderer.domElement.addEventListener('webglcontextlost', contextLost);
@@ -753,6 +902,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if ((moving || addedOutlines) && !orbiting) render();
   });
   setWallEditor(initialWallEditor);
+  setPlacementEditor(initialPlacementEditor);
   setView('iso');
   const reviewProjection = projection;
   if (initialWallEditor?.active) setView('top');
@@ -769,6 +919,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     setView,
     setOptions,
     setWallEditor,
+    setPlacementEditor,
     loadFullModel,
     setReviewAppearance,
     reviewCamera,
@@ -784,15 +935,24 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     close() {
       abort.abort();
       stopHover();
+      stopPlacementFrame();
       observer.disconnect();
       renderer.setAnimationLoop(null);
       controls.removeEventListener('change', render);
       controls.dispose();
       renderer.domElement.removeEventListener('webglcontextlost', contextLost);
+      renderer.domElement.removeEventListener('pointerdown', placementDown, true);
       renderer.domElement.removeEventListener('pointerdown', pointerDown);
       renderer.domElement.removeEventListener('pointermove', pointerMove);
       renderer.domElement.removeEventListener('pointerup', pointerUp);
       renderer.domElement.removeEventListener('pointercancel', pointerCancel);
+      renderer.domElement.removeEventListener('lostpointercapture', placementCaptureLost);
+      renderer.domElement.removeEventListener('wheel', preventDragZoom, true);
+      renderer.domElement.removeEventListener('dragover', dragOver);
+      renderer.domElement.removeEventListener('drop', drop);
+      renderer.domElement.removeEventListener('dragleave', dragLeave);
+      window.removeEventListener('blur', cancelPlacement);
+      window.removeEventListener('keydown', cancelPlacementKey);
       stage.removeEventListener('pointerleave', pointerLeave);
       renderer.domElement.removeEventListener('contextmenu', contextMenu);
       previewToken++;
@@ -801,6 +961,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       previews.clear();
       for (const record of records) record.mesh.material = record.original;
       wallLayer?.close();
+      placementLayer?.close();
       disposeScene(world, sharedMaterials);
       for (const material of sharedMaterials) material.dispose();
       reflection?.dispose();
