@@ -11,7 +11,7 @@ node_runtime="$(bash "$source_dir/install-node-runtime.sh" "$root")"
 "$node_runtime" "$source_dir/bootstrap-secrets.mjs" --staging
 install -d -m 700 "$root/deploy"
 install -d -m 750 -o root -g 1000 "$root/verification"
-for file in watch.py staging_watch.py check-provider.mjs; do
+for file in staging-watch.mjs watch-contract.mjs watch-runtime.mjs watch-acceptance.mjs check-provider.mjs; do
   install -m 700 "$source_dir/$file" "$root/deploy/$file"
 done
 for file in db.compose.yaml compose.yaml staging.compose.yaml; do
