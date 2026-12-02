@@ -36,23 +36,47 @@ const browser = await chromium.launch({
   args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
 });
 
+const workspace = page => page.getByRole('region', { name: '3D-конструктор', exact: true });
+const readyModel = (page, revision) =>
+  workspace(page).locator(`[data-model-phase="ready"][data-model-revision="${revision}"]`);
+
+async function openContext(page, name) {
+  await page.getByRole('button', { name, exact: true }).click();
+  const dialog = page.getByRole('dialog', { name, exact: true });
+  await dialog.waitFor();
+  return dialog;
+}
+
+async function closeContext(dialog) {
+  await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click();
+  await dialog.waitFor({ state: 'hidden' });
+}
+
+async function chooseBlock(page, index) {
+  const dialog = await openContext(page, 'Объекты');
+  const name = `Блок ${index}`;
+  await dialog.getByRole('button', { name, exact: true }).click();
+  return { dialog, fields: dialog.getByRole('group', { name, exact: true }) };
+}
+
 async function runLayout(page, context, project) {
   async function add(name, index, wall, offset) {
-    await page.getByRole('button', { name: 'Каталог блоков', exact: true }).click();
+    await page.getByRole('button', { name: 'Каталог', exact: true }).click();
     const catalog = page.getByRole('dialog', { name: 'Каталог блоков' });
     await catalog.getByRole('button', { name, exact: true }).click();
     await catalog.getByLabel('Ширина блока', { exact: true }).fill('600');
     await catalog.getByRole('button', { name: 'Добавить в помещение', exact: true }).click();
-    const block = page.getByRole('group', { name: `Блок ${index}`, exact: true });
+    const objects = page.getByRole('dialog', { name: 'Объекты', exact: true });
+    const block = objects.getByRole('group', { name: `Блок ${index}`, exact: true });
     await block.getByRole('combobox', { name: 'Стена блока' }).selectOption(wall);
     await block.getByLabel('Отступ блока от угла', { exact: true }).fill(String(offset));
-    return block;
+    await closeContext(objects);
   }
 
   async function save(expected) {
     const waiting = page.waitForResponse(response => response.request().method() === 'POST' &&
       new URL(response.url()).pathname.endsWith('/revisions'));
-    await page.getByRole('button', { name: 'Сохранить помещение', exact: true }).click();
+    await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
     const reply = await waiting;
     assert.equal(reply.status(), 201, 'Сохранение расстановки');
     const { project: updated } = await reply.json();
@@ -60,41 +84,48 @@ async function runLayout(page, context, project) {
     return updated;
   }
 
-  const original = await add('Нижний шкаф с дверцами', 1, 'back', 2700);
+  await add('Нижний шкаф с дверцами', 1, 'back', 2700);
   await add('Нижний шкаф с ящиками', 2, 'back', 3300);
   const straight = await save(2);
-  assert.ok(await page.locator('[data-planner-block]').count() >= 2);
+  await readyModel(page, straight.revision.id).waitFor({ timeout: 45_000 });
+  const straightScene = await (await context.request.get(
+    base + `/api/web/cad/planner/projects/${project.id}/revisions/${straight.revision.id}/scene`,
+  )).json();
+  assert.ok(straight.revision.snapshot.blocks.every(block => straightScene.modules.some(module => module.id === block.id)));
   await add('Нижний шкаф с дверцами', 3, 'right', 620);
   await save(3);
-  await original.getByLabel('Ширина блока', { exact: true }).fill('800');
-  await original.getByLabel('Отступ блока от угла', { exact: true }).fill('2500');
+  const original = await chooseBlock(page, 1);
+  await original.fields.getByLabel('Ширина блока', { exact: true }).fill('800');
+  await original.fields.getByLabel('Отступ блока от угла', { exact: true }).fill('2500');
+  await closeContext(original.dialog);
   const resized = await save(3);
   assert.equal(resized.revision.snapshot.blocks[0].dimensions.widthMm, 800);
   assert.deepEqual(resized.revision.snapshot.blocks[1], straight.revision.snapshot.blocks[1]);
-  await page.getByRole('tab', { name: '3D', exact: true }).click();
-  const model = page.locator('[data-model-phase="ready"]');
-  await model.waitFor({ timeout: 45_000 });
+  await readyModel(page, resized.revision.id).waitFor({ timeout: 45_000 });
   const sceneRoute = `/api/web/cad/planner/projects/${project.id}/revisions/${resized.revision.id}/scene`;
   const shape = await (await context.request.get(base + sceneRoute)).json();
   assert.equal(shape.panels.filter(panel => panel.role === 'countertop').length, 2);
   const side = shape.panels.find(panel => panel.id === resized.revision.snapshot.blocks[0].id + '/side-l');
   assert.equal(side.max[0] - side.min[0], 16);
-  await page.getByRole('tab', { name: '2D', exact: true }).click();
   await page.reload();
-  await page.getByRole('group', { name: 'Блок 3', exact: true }).waitFor();
-  assert.equal(await page.getByRole('group', { name: 'Блок 1', exact: true }).getByLabel('Ширина блока').inputValue(), '800');
+  await readyModel(page, resized.revision.id).waitFor({ timeout: 45_000 });
+  const reopened = await chooseBlock(page, 1);
+  await reopened.dialog.getByRole('button', { name: 'Блок 3', exact: true }).waitFor();
+  assert.equal(await reopened.fields.getByLabel('Ширина блока').inputValue(), '800');
+  await closeContext(reopened.dialog);
   return resized.revision.id;
 }
 
 async function runAiResize(page, context, project) {
   const projectPath = '/api/web/cad/planner/projects/' + project.id;
-  const form = page.getByRole('group', { name: 'Блок 1', exact: true });
-  const width = form.getByLabel('Ширина блока', { exact: true });
+  const selected = await chooseBlock(page, 1);
+  const width = selected.fields.getByLabel('Ширина блока', { exact: true });
   const revisionReply = () => page.waitForResponse(response => response.request().method() === 'POST' &&
     new URL(response.url()).pathname === projectPath + '/revisions');
   await width.fill('600');
+  await closeContext(selected.dialog);
   const preparing = revisionReply();
-  await page.getByRole('button', { name: 'Сохранить помещение', exact: true }).click();
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
   const start = await preparing;
   assert.equal(start.status(), 201);
   const { project: { revision: before } } = await start.json();
@@ -102,9 +133,11 @@ async function runAiResize(page, context, project) {
   assert.equal(original.dimensions.widthMm, 600);
   const room = before.snapshot.room;
 
-  await width.focus();
+  await readyModel(page, before.id).waitFor({ timeout: 45_000 });
+  const originalFields = await chooseBlock(page, 1);
+  assert.equal(await originalFields.fields.getByLabel('Ширина блока', { exact: true }).inputValue(), '600');
   const title = 'Изменить шкаф с ИИ';
-  await form.getByRole('button', { name: title, exact: true }).click();
+  await originalFields.fields.getByRole('button', { name: title, exact: true }).click();
   const dialog = page.getByRole('dialog', { name: title });
   await dialog.getByRole('textbox', { name: 'Команда для ИИ', exact: true }).fill('Сделай выбранный шкаф на 20 сантиметров шире.');
   const reading = page.waitForResponse(response => response.request().method() === 'POST' &&
@@ -121,9 +154,8 @@ async function runAiResize(page, context, project) {
   assert.deepEqual(proposal.before, original.dimensions);
   assert.deepEqual(proposal.after, { ...original.dimensions, widthMm: 800 });
   await dialog.getByRole('list', { name: 'Предлагаемые размеры' }).getByText(/600\s*→\s*800\s*мм/u).waitFor();
-  assert.equal(await width.inputValue(), '600', 'Предложение не меняет размеры до применения');
   const unchanged = await (await context.request.get(base + projectPath)).json();
-  assert.equal(unchanged.project.revision.id, before.id, 'Предложение не сохраняет редакцию');
+  assert.deepEqual(unchanged.project.revision, before, 'Предложение не меняет размеры или редакцию до применения');
 
   const saving = revisionReply();
   await dialog.getByRole('button', { name: 'Применить предложение', exact: true }).click();
@@ -139,7 +171,10 @@ async function runAiResize(page, context, project) {
   assert.ok(side);
   assert.equal(side.max[0] - side.min[0], 16, 'Толщина боковины 16 мм после ИИ-правки');
   await dialog.waitFor({ state: 'hidden' });
-  assert.equal(await width.inputValue(), '800');
+  await readyModel(page, after.id).waitFor({ timeout: 45_000 });
+  const edited = await chooseBlock(page, 1);
+  assert.equal(await edited.fields.getByLabel('Ширина блока', { exact: true }).inputValue(), '800');
+  await closeContext(edited.dialog);
   return { revision: after.id, inference, beforeMm: 600, afterMm: 800, thicknessMm: 16 };
 }
 
@@ -186,7 +221,8 @@ async function runAiKitchens(page, context, project) {
   for (const form of forms) {
     const { project: { revision: before } } = await (await context.request.get(base + projectPath)).json();
     const title = 'Спроектировать кухню с ИИ';
-    await page.getByRole('button', { name: title, exact: true }).click();
+    const assistant = await openContext(page, 'ИИ');
+    await assistant.getByRole('button', { name: title, exact: true }).click();
     const dialog = page.getByRole('dialog', { name: title });
     await dialog.getByRole('textbox', { name: 'Задание для кухни', exact: true }).fill(form.instruction);
     const preparing = page.waitForResponse(response => response.request().method() === 'POST' &&
@@ -226,16 +262,14 @@ async function runAiKitchens(page, context, project) {
     assert.deepEqual(after.snapshot.room, before.snapshot.room);
     assert.deepEqual(after.snapshot.blocks, proposal.blocks);
     await dialog.waitFor({ state: 'hidden' });
-    await page.getByRole('tab', { name: '3D', exact: true }).click();
-    await page.locator(`[data-model-phase="ready"][data-model-revision="${after.id}"]`).waitFor({ timeout: 45_000 });
-    if (form.shape === 'corner') await checkWalls(page, false);
+    await readyModel(page, after.id).waitFor({ timeout: 45_000 });
+    if (form.shape === 'corner') await checkWalls(workspace(page), false);
     const scene = await (await context.request.get(base + projectPath + '/revisions/' + after.id + '/scene')).json();
     assert.equal(scene.panels.filter(part => part.role === 'countertop').length, form.tops);
-    await page.getByRole('tab', { name: '2D', exact: true }).click();
     scenarios.push({ shape: form.shape, revision: after.id, legs: proposal.legs, blocks: proposal.blocks.length, inference });
   }
   await page.reload();
-  await page.locator('[data-planner-block]').first().waitFor();
+  await readyModel(page, scenarios.at(-1).revision).waitFor({ timeout: 45_000 });
   const { project: { revision } } = await (await context.request.get(base + projectPath)).json();
   assert.equal(revision.id, scenarios.at(-1).revision);
   return scenarios;
@@ -249,10 +283,11 @@ async function runPlannerReview(page, context, project, revision) {
   const part = source.panels.find(panel => panel.moduleId !== 'room-context' &&
     source.materials.some(material => material.id === panel.materialId && material.kind === 'front'));
   assert.ok(part, 'В кухне есть фасад для согласования');
-  await page.getByRole('checkbox', { name: 'Разрешить менять декоры' }).check();
-  await page.getByRole('checkbox', { name: 'Разрешить комментарии' }).check();
-  await page.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
-  const linkField = page.getByRole('textbox', { name: 'Ссылка на обзор' });
+  const ownerReview = await openContext(page, 'Согласование');
+  await ownerReview.getByRole('checkbox', { name: 'Разрешить менять декоры' }).check();
+  await ownerReview.getByRole('checkbox', { name: 'Разрешить комментарии' }).check();
+  await ownerReview.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
+  const linkField = ownerReview.getByRole('textbox', { name: 'Ссылка на обзор' });
   await linkField.waitFor();
   const link = new URL(await linkField.inputValue());
   assert.equal(link.origin, base);
@@ -307,11 +342,11 @@ async function runPlannerReview(page, context, project, revision) {
     await second.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: comment, exact: true }).click();
     await second.locator('.selected-part').getByText(part.name, { exact: true }).waitFor();
 
-    await page.getByRole('button', { name: 'Обновить выбор клиента', exact: true }).click();
-    await page.getByRole('list', { name: 'Декоры по деталям' }).getByText(part.name, { exact: true }).waitFor();
+    await ownerReview.getByRole('button', { name: 'Обновить выбор клиента', exact: true }).click();
+    await ownerReview.getByRole('list', { name: 'Декоры по деталям' }).getByText(part.name, { exact: true }).waitFor();
     const approval = page.waitForResponse(response => response.request().method() === 'POST' &&
       new URL(response.url()).pathname.endsWith('/review-appearance'));
-    await page.getByRole('button', { name: 'Применить декоры обзора', exact: true }).click();
+    await ownerReview.getByRole('button', { name: 'Применить декоры обзора', exact: true }).click();
     const result = await approval;
     assert.equal(result.status(), 201);
     const { project: edited } = await result.json();
@@ -325,17 +360,18 @@ async function runPlannerReview(page, context, project, revision) {
     await guest.reload();
     await model.waitFor({ timeout: 45_000 });
     assert.equal(await model.getAttribute('data-model-revision'), revision, 'Обзор остаётся на опубликованной редакции');
-    await page.getByRole('button', { name: 'Отключить обзор', exact: true }).click();
+    await ownerReview.getByRole('button', { name: 'Отключить обзор', exact: true }).click();
     await Promise.all([guest, second].map(guestPage =>
       guestPage.getByRole('heading', { name: 'Ссылка на обзор недоступна' }).waitFor({ timeout: 10_000 })));
-    await page.getByRole('button', { name: 'История обзоров', exact: true }).click();
+    await ownerReview.getByRole('button', { name: 'История обзоров', exact: true }).click();
     const history = page.getByRole('dialog', { name: 'История обзоров' });
     await history.getByRole('combobox', { name: 'Редакция обзора' }).selectOption(revision);
     await history.locator(`[data-model-phase="ready"][data-model-revision="${revision}"]`).waitFor({ timeout: 45_000 });
     await history.getByRole('button', { name: 'Комментарии', exact: true }).click();
     await history.getByRole('button', { name: comment, exact: true }).click();
     await history.locator('.selected-part').getByText(part.name, { exact: true }).waitFor();
-    await history.getByRole('button', { name: 'Закрыть', exact: true }).click();
+    await closeContext(history);
+    await closeContext(ownerReview);
     return edited.revision.id;
   } finally {
     const ownerRoute = base + '/api/web/cad/projects/' + project.id + '/review';
@@ -361,22 +397,28 @@ try {
   await page.getByRole('button', { name: 'Создать проект', exact: true }).click();
   await page.getByRole('textbox', { name: 'Название помещения' }).fill('Контрольное помещение');
   await page.getByRole('button', { name: 'Создать помещение', exact: true }).click();
-  const plan = page.getByLabel('План помещения 2D');
+  const plan = workspace(page);
   await plan.waitFor();
-  await page.getByLabel('Ширина помещения', { exact: true }).fill('3900');
-  await page.getByRole('button', { name: 'Добавить дверь', exact: true }).click();
-  const door = page.getByRole('group', { name: 'Дверь 1', exact: true });
+  assert.equal(await plan.getAttribute('data-wall-count'), '0', 'Новый проект открывает пустую 3D-сцену');
+  const parameters = await openContext(page, 'Параметры помещения');
+  await parameters.getByRole('button', { name: 'Задать прямоугольник размерами', exact: true }).click();
+  await parameters.getByLabel('Ширина помещения', { exact: true }).fill('3900');
+  await closeContext(parameters);
+  const objects = await openContext(page, 'Объекты');
+  await objects.getByRole('button', { name: 'Добавить дверь', exact: true }).click();
+  const door = objects.getByRole('group', { name: 'Дверь 1', exact: true });
   await door.getByLabel('Ширина проёма').fill('900');
   await door.getByLabel('Высота проёма').fill('2100');
-  await page.getByRole('button', { name: 'Добавить окно', exact: true }).click();
-  const window = page.getByRole('group', { name: 'Окно 1', exact: true });
+  await objects.getByRole('button', { name: 'Добавить окно', exact: true }).click();
+  const window = objects.getByRole('group', { name: 'Окно 1', exact: true });
   await window.getByLabel('Отступ от угла').fill('1200');
   await window.getByLabel('Ширина проёма').fill('900');
   await window.getByLabel('Высота проёма').fill('1100');
+  await closeContext(objects);
 
   const saved = page.waitForResponse(response => response.request().method() === 'POST' &&
     new URL(response.url()).pathname.endsWith('/revisions'));
-  await page.getByRole('button', { name: 'Сохранить помещение', exact: true }).click();
+  await page.getByRole('button', { name: 'Сохранить', exact: true }).click();
   const response = await saved;
   assert.equal(response.status(), 201);
   const { project } = await response.json();
@@ -384,27 +426,36 @@ try {
   assert.equal(project.revision.snapshot.room.depthMm, 2800);
   assert.equal(project.revision.snapshot.room.heightMm, 2600);
   assert.equal(project.revision.snapshot.room.openings.length, 2);
+  assert.equal(project.revision.snapshot.room.wallGraph.walls.length, 4);
 
-  await page.getByRole('tab', { name: '3D', exact: true }).click();
-  const model = page.locator('[data-model-phase="ready"]');
+  const model = readyModel(page, project.revision.id);
   await model.waitFor({ timeout: 45_000 });
-  await checkWalls(page, true);
+  await checkWalls(plan, true);
   assert.ok(Number(await model.getAttribute('data-rendered-parts')) > 5);
   const sceneRoute = `/api/web/cad/planner/projects/${project.id}/revisions/${project.revision.id}/scene`;
   const shape = await (await context.request.get(base + sceneRoute)).json();
-  const occupies = point => shape.panels.some(panel =>
-    point.every((coordinate, axis) => coordinate > panel.min[axis] && coordinate < panel.max[axis]));
+  const walls = [...shape.panels, ...(shape.solids ?? [])].filter(part => part.role === 'room-wall');
+  const occupies = point => walls.some(part =>
+    point.every((coordinate, axis) => coordinate > part.min[axis] && coordinate < part.max[axis]));
   assert.equal(occupies([3150, 1000, -50]), false, 'Дверной проём свободен');
   assert.equal(occupies([1400, 1200, 2850]), false, 'Оконный проём свободен');
   assert.equal(occupies([400, 1200, 2850]), true, 'Задняя стена имеет толщину');
 
   await page.reload();
-  await page.getByLabel('Ширина помещения', { exact: true }).waitFor();
-  assert.equal(await page.getByLabel('Ширина помещения', { exact: true }).inputValue(), '3900');
-  assert.equal(await page.getByRole('group', { name: 'Окно 1', exact: true }).getByLabel('Отступ от угла').inputValue(), '1200');
+  await model.waitFor({ timeout: 45_000 });
+  const restoredParameters = await openContext(page, 'Параметры помещения');
+  assert.equal(await restoredParameters.getByLabel('Ширина помещения', { exact: true }).inputValue(), '3900');
+  await closeContext(restoredParameters);
+  const restoredObjects = await openContext(page, 'Объекты');
+  await restoredObjects.getByRole('button', { name: 'Окно 1', exact: true }).click();
+  assert.equal(await restoredObjects.getByRole('group', { name: 'Окно 1', exact: true })
+    .getByLabel('Отступ от угла').inputValue(), '1200');
+  await closeContext(restoredObjects);
   if (values.catalog) {
-    await page.getByLabel('Ширина помещения', { exact: true }).fill('4000');
-    await page.getByRole('button', { name: 'Каталог блоков', exact: true }).click();
+    const dimensions = await openContext(page, 'Параметры помещения');
+    await dimensions.getByLabel('Ширина помещения', { exact: true }).fill('4000');
+    await closeContext(dimensions);
+    await page.getByRole('button', { name: 'Каталог', exact: true }).click();
     const catalog = page.getByRole('dialog', { name: 'Каталог блоков' });
     await catalog.waitFor();
     for (const name of ['Нижний шкаф с дверцами', 'Нижний шкаф с ящиками', 'Тумба под мойку',
@@ -421,11 +472,13 @@ try {
     const template = await (await shapeReady).json();
     assert.equal(template.bounds.max[0] - template.bounds.min[0], 800);
     await catalog.locator('[data-model-phase="ready"]').waitFor({ timeout: 45_000 });
-    await catalog.getByRole('button', { name: 'Закрыть', exact: true }).click();
-    assert.equal(await page.getByLabel('Ширина помещения', { exact: true }).inputValue(), '4000');
+    await closeContext(catalog);
+    const remaining = await openContext(page, 'Параметры помещения');
+    assert.equal(await remaining.getByLabel('Ширина помещения', { exact: true }).inputValue(), '4000');
     const existing = await (await context.request.get(base + '/api/web/cad/planner/projects/' + project.id)).json();
     assert.equal(existing.project.revision.id, project.revision.id, 'Предпросмотр не создаёт редакцию комнаты');
-    await page.getByLabel('Ширина помещения', { exact: true }).fill('3900');
+    await remaining.getByLabel('Ширина помещения', { exact: true }).fill('3900');
+    await closeContext(remaining);
   }
   let checkedRevision = values.layout ? await runLayout(page, context, project) : project.revision.id;
   const aiResize = values['ai-resize'] ? await runAiResize(page, context, project) : undefined;
@@ -448,7 +501,7 @@ try {
     if (values['b3d-out']) await writeFile(values['b3d-out'], bytes, { flag: 'wx' });
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  assert.ok(await plan.isVisible(), 'План доступен на мобильном экране');
+  assert.ok(await plan.isVisible(), '3D-конструктор доступен на мобильном экране');
   assert.deepEqual(errors, [], 'Исключения JavaScript в браузере');
   console.log(JSON.stringify({ scenario: 'planner-room', base, project: project.id, revision: checkedRevision,
     dimensions: [3900, 2800, 2600], openings: 2, catalog: values.catalog, layout: values.layout,
