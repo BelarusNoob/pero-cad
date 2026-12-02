@@ -291,7 +291,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     const published = await app.inject({ method: 'POST', url: path + '/review', headers: owner, payload: { revisionId: latest } });
     expect(published.statusCode).toBe(201);
     const { review, token } = published.json();
-    const guest = { authorization: `Bearer ${token}` };
+    const guest = { authorization: `Bearer ${token}`, 'x-pero-review-id': review.id };
     expect(review.allowAppearance).toBe(false);
     expect((await app.inject({ url: `${prefix}/review/base-appearance`, headers: guest })).json()).toEqual(savedLook);
     const guestImagePath = `${prefix}/review/base-appearance/images/${imageSha256}`;
@@ -380,7 +380,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     const published = await publish(after);
     expect(published.statusCode).toBe(201);
     const active = published.json();
-    const guest = { authorization: `Bearer ${active.token}` };
+    const guest = { authorization: `Bearer ${active.token}`, 'x-pero-review-id': active.review.id };
     const view = { position: [1, 2, 3], target: [0, 0, 0], up: [0, 1, 0], zoom: 1 };
     const note = (ids: string[] | undefined, key: string) => app.inject({
       method: 'POST', url: prefix + '/review/comments', headers: { ...guest, 'idempotency-key': key },
@@ -428,7 +428,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     const current = await app.inject({ url: ownerRoute, headers: { cookie: alice } });
     expect(current.json()).toEqual({ review });
 
-    const guest = { authorization: `Bearer ${token}` };
+    const guest = { authorization: `Bearer ${token}`, 'x-pero-review-id': review.id };
     const meta = await app.inject({ url: guestRoute, headers: guest });
     expect(meta.statusCode).toBe(200);
     expect(meta.json().review).toEqual({ ...review, name: project.name });
@@ -471,6 +471,87 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     }
   });
 
+  it('обновляет обзор по прежнему адресу, завершает старый поток и проверяет версию действий гостя', async () => {
+    const source: Scene = JSON.parse(await readFile(fixtureScene, 'utf8'));
+    const bytes = exportB3dBytesForTest(source);
+    const start = await app.inject({ url: prefix + '/imports', ...upload(bytes, 'republish-first', alice) });
+    expect(start.statusCode).toBe(202);
+    const first = await waitProject(start.json().project.id);
+    expect(first.status).toBe('ready');
+    const projectPath = prefix + '/projects/' + first.id;
+    const ownerRoute = projectPath + '/review';
+    const guestRoute = prefix + '/review';
+    const firstRevision = first.revisions[0].id;
+    const published = await app.inject({
+      method: 'POST', url: ownerRoute, headers: { cookie: alice },
+      payload: { revisionId: firstRevision, allowAppearance: true, allowComments: true },
+    });
+    expect(published.statusCode).toBe(201);
+    const { review: previous, token } = published.json();
+    const authorization = 'Bearer ' + token;
+    const previousGuest = { authorization, 'x-pero-review-id': previous.id };
+    const uploaded = await app.inject({
+      url: projectPath + '/imports', ...upload(bytes, 'republish-next', alice, firstRevision),
+    });
+    expect(uploaded.statusCode).toBe(202);
+    const next = await waitProject(first.id);
+    expect(next.status).toBe('ready');
+    const nextRevision = next.revisions[0].id;
+    expect(nextRevision).not.toBe(firstRevision);
+    expect((await app.inject({ url: guestRoute, headers: { authorization } })).json().review.revisionId).toBe(firstRevision);
+
+    const events = await fetch(httpOrigin + guestRoute + '/events', {
+      headers: previousGuest, signal: AbortSignal.timeout(12_000),
+    });
+    expect(events.status).toBe(200);
+    const reader = events.body!.getReader();
+    const decoder = new TextDecoder();
+    let stream = '';
+    try {
+      while (!stream.includes('event: access')) {
+        const chunk = await reader.read();
+        if (chunk.done) throw Error('Поток закрыт без состояния обзора.');
+        stream += decoder.decode(chunk.value, { stream: true });
+      }
+      expect(stream).toContain(previous.id);
+      const replace = () => app.inject({
+        method: 'POST', url: ownerRoute + '/' + previous.id + '/publish', headers: { cookie: alice },
+        payload: { revisionId: nextRevision },
+      });
+      const updated = await replace();
+      expect(updated.statusCode).toBe(200);
+      const { review: current } = updated.json();
+      expect(current).toMatchObject({ revisionId: nextRevision, allowAppearance: true, allowComments: true });
+      expect(updated.json()).not.toHaveProperty('token');
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        stream += decoder.decode(chunk.value, { stream: true });
+      }
+      expect(stream).not.toContain('event: revoked');
+      expect((await replace()).statusCode).toBe(409);
+      const currentGuest = { authorization, 'x-pero-review-id': current.id };
+      expect((await app.inject({ url: guestRoute, headers: { authorization } })).json().review.id).toBe(current.id);
+      for (const asset of ['/scene', '/glb', '/base-appearance', '/base-appearance/images/' + '0'.repeat(64),
+        '/appearance', '/comments', '/decors']) {
+        expect((await app.inject({ url: guestRoute + asset, headers: previousGuest })).statusCode).toBe(412);
+      }
+      const scene: Scene = (await app.inject({ url: guestRoute + '/scene', headers: currentGuest })).json();
+      const comment = { partId: scene.panels[0]!.id, text: 'Комментарий к новой редакции',
+        view: { position: [1, 2, 3], target: [0, 0, 0], up: [0, 1, 0], zoom: 1 } };
+      const save = (headers: Record<string, string>) => app.inject({
+        method: 'POST', url: guestRoute + '/comments', headers: { ...headers, 'idempotency-key': 'republished-comment' }, payload: comment,
+      });
+      expect((await save({ authorization })).statusCode).toBe(428);
+      expect((await save(previousGuest)).statusCode).toBe(412);
+      expect((await save(currentGuest)).statusCode).toBe(200);
+      expect((await app.inject({ method: 'DELETE', url: ownerRoute + '/' + previous.id, headers: { cookie: alice } })).statusCode).toBe(204);
+      expect((await app.inject({ url: guestRoute, headers: { authorization } })).statusCode).toBe(200);
+    } finally {
+      await reader.cancel().catch(() => undefined);
+    }
+  });
+
   it('сохраняет общий декор выбранной панели только в обзоре с разрешением владельца', async () => {
     const source: Scene = JSON.parse(await readFile(fixtureScene, 'utf8'));
     source.materials.push({ id: 'front-glass-proof', name: 'Панель для проверки', kind: 'front', color: '#b3cfa9', thickness: 4, unit: 'м²' });
@@ -501,7 +582,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect(publication.statusCode, publication.body).toBe(201);
     const { review, token } = publication.json();
     expect(review.allowAppearance).toBe(true);
-    const guest = { authorization: `Bearer ${token}` };
+    const guest = { authorization: `Bearer ${token}`, 'x-pero-review-id': review.id };
     const glb = await app.inject({ url: guestRoute + '/glb', headers: guest });
     const model = await app.inject({ url: guestRoute + '/scene', headers: guest });
     const partId = model.json().panels[0].id;
@@ -562,7 +643,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect(publication.statusCode, publication.body).toBe(201);
     const { review, token } = publication.json();
     expect(review.allowComments).toBe(true);
-    const guest = { authorization: `Bearer ${token}` };
+    const guest = { authorization: `Bearer ${token}`, 'x-pero-review-id': review.id };
     const sceneReply = await app.inject({ url: guestRoute + '/scene', headers: guest });
     const part = (sceneReply.json() as Scene).panels[0];
     const view = { position: [1, 2, 3], target: [0, 0.3, 0], up: [0, 1, 0], zoom: 1.75 };
@@ -628,7 +709,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
       headers: { cookie: alice }, payload: { revisionId: revision.id, allowAppearance: true, allowComments: true },
     });
     expect(publish.statusCode).toBe(201);
-    const viewer = { authorization: `Bearer ${publish.json().token}` };
+    const viewer = { authorization: `Bearer ${publish.json().token}`, 'x-pero-review-id': publish.json().review.id };
     const decor = defaultDecorCatalog().page({ limit: 1 }).items[0];
     const appearance = await app.inject({
       method: 'POST', url: `${prefix}/review/appearance`, headers: viewer,
@@ -1023,7 +1104,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     const published = await app.inject({ method: 'POST', url: ownerReview, headers, payload: { revisionId: revision.id, allowComments: true } });
     expect(published.statusCode, published.body).toBe(201);
     const { token, review } = published.json();
-    const guest = { authorization: `Bearer ${token}` };
+    const guest = { authorization: `Bearer ${token}`, 'x-pero-review-id': review.id };
     const guestModel = await app.inject({ url: `${prefix}/review/glb`, headers: guest });
     expect(guestModel.rawPayload.equals(ownerModel.rawPayload)).toBe(true);
     const matching = (await app.inject({ url: `${prefix}/review/scene`, headers: guest })).json();
@@ -1344,7 +1425,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     });
     expect(response.statusCode, response.body).toBe(201);
     const { review, token } = response.json();
-    const guest = { authorization: `Bearer ${token}` };
+    const guest = { authorization: `Bearer ${token}`, 'x-pero-review-id': review.id };
     const guestPath = `${prefix}/review`;
     const original: Scene = (await app.inject({ url: guestPath + '/scene', headers: guest })).json();
     const front = original.panels.find(part => part.moduleId === block.id &&
