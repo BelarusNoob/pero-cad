@@ -1,6 +1,7 @@
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 import type { PlannerBlockInstance } from './planner-layout-types.js';
+import { plannerWallGraphSchema } from './planner-wall-graph.js';
 
 const length = z.number().finite().min(100).max(100_000);
 export const walls = ['back', 'left', 'right', 'front'] as const;
@@ -21,6 +22,7 @@ const roomShape = z.object({
   heightMm: length,
   wallThicknessMm: z.number().finite().min(1).max(1_000),
   openings: z.array(opening).max(64),
+  wallGraph: plannerWallGraphSchema.optional(),
 }).strict();
 
 export type PlannerRoom = z.infer<typeof roomShape>;
@@ -54,13 +56,22 @@ export function aperture(room: PlannerRoom, item: Opening): Aperture {
 export const plannerRoomSchema = roomShape.superRefine((room, ctx) => {
   const ids = new Set<string>();
   const previous = new Map<Wall, Aperture[]>();
+  const graphVertices = new Map(room.wallGraph?.vertices.map(vertex => [vertex.id, vertex]));
+  const graphWalls = new Map(room.wallGraph?.walls.map(wall => [wall.id, wall]));
   room.openings.forEach((item, index) => {
     function error(field: keyof Opening, message: string) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['openings', index, field], message });
     }
     if (ids.has(item.id)) error('id', 'Проёмы должны иметь разные идентификаторы.');
     ids.add(item.id);
-    if (sum(item.offsetMm, item.widthMm) > wallLength(room, item.wall))
+    const graphWall = graphWalls.get(item.wall);
+    const start = graphWall && graphVertices.get(graphWall.startVertexId);
+    const end = graphWall && graphVertices.get(graphWall.endVertexId);
+    const length = room.wallGraph
+      ? start && end && Math.hypot(end.xMm - start.xMm, end.zMm - start.zMm)
+      : wallLength(room, item.wall);
+    if (length === undefined) error('wall', 'Для проёма отсутствует стена.');
+    else if (sum(item.offsetMm, item.widthMm) > length)
       error('widthMm', 'Проём выходит за длину стены.');
     if (sum(item.bottomMm, item.heightMm) > room.heightMm)
       error('heightMm', 'Проём выходит за высоту стены.');
@@ -68,7 +79,9 @@ export const plannerRoomSchema = roomShape.superRefine((room, ctx) => {
       error('bottomMm', 'Дверной проём должен начинаться от пола.');
     if (item.kind === 'window' && item.bottomMm <= 0)
       error('bottomMm', 'Окно должно располагаться выше пола.');
-    const region = aperture(room, item);
+    const region = room.wallGraph
+      ? { start: item.offsetMm, end: sum(item.offsetMm, item.widthMm), bottom: item.bottomMm, top: sum(item.bottomMm, item.heightMm) }
+      : aperture(room, item);
     const neighbours = previous.get(item.wall) ?? [];
     if (neighbours.some(other => Math.min(region.end, other.end) > Math.max(region.start, other.start) &&
       Math.min(region.top, other.top) > Math.max(region.bottom, other.bottom)))
