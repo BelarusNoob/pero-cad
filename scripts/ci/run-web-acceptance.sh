@@ -13,6 +13,8 @@ postgres="$prefix-postgres"
 provider="$prefix-fake-provider"
 web="$prefix-web"
 proxy="$prefix-proxy"
+object_volume="$prefix-cadobjects"
+object_root=/var/lib/pero-cad/objects
 
 mkdir -p "$output"
 cleanup() {
@@ -23,6 +25,7 @@ cleanup() {
     done
   fi
   docker rm -fv "$proxy" "$web" "$provider" "$postgres" >/dev/null 2>&1 || true
+  docker volume rm "$object_volume" >/dev/null 2>&1 || true
   docker network rm "$network" "$ingress" >/dev/null 2>&1 || true
   rm -f "$tmp/invite" "$tmp/reference-tumba.b3d"
   rmdir "$tmp"
@@ -57,17 +60,22 @@ wait_for fake-provider docker exec "$provider" node -e \
   "fetch('http://127.0.0.1:8909/healthz').then(r=>r.json()).then(data=>{if(data.ok!==true||data.protocol!==2)process.exit(1)})"
 
 base_url="http://127.0.0.1:$port"
-docker run -d --pull never --name "$web" --network "$network" --network-alias web \
-  -e POSTGRES_HOST=postgres -e POSTGRES_PORT=5432 -e POSTGRES_USER=pero_ci \
-  -e POSTGRES_DB=pero_ci -e POSTGRES_PASSWORD=isolated-ci \
-  -e API_HOST=0.0.0.0 -e API_PORT=8787 -e PUBLIC_API_URL="$base_url" \
-  -e BAZIS_WEB_SESSION_SECURE=0 -e BAZIS_WEB_INVITES="ci:$invite" -e WEB_DEMO_ENABLED=0 \
-  -e BAZIS_WEB_SYSADMIN_HANDLES=ci \
-  -e BAZIS_WEB_MAIL_FROM='PERO CAD <cad@example.test>' -e BAZIS_WEB_MAIL_API_KEY="$mail_key" \
-  -e BAZIS_WEB_MAIL_ENDPOINT=http://127.0.0.1:5539/emails \
-  -e PERO_OPENCODE_PROTOCOL=2 -e PERO_OPENCODE_URL=http://fake-provider:8909 "$image" >/dev/null
-wait_for web docker exec "$web" node -e \
-  "fetch('http://127.0.0.1:8787/healthz').then(r=>{if(!r.ok)process.exit(1)})"
+start_web() {
+  docker run -d --pull never --name "$web" --network "$network" --network-alias web \
+    --mount "type=volume,source=$object_volume,target=$object_root" -e BAZIS_CAD_OBJECT_ROOT="$object_root" \
+    -e POSTGRES_HOST=postgres -e POSTGRES_PORT=5432 -e POSTGRES_USER=pero_ci \
+    -e POSTGRES_DB=pero_ci -e POSTGRES_PASSWORD=isolated-ci \
+    -e API_HOST=0.0.0.0 -e API_PORT=8787 -e PUBLIC_API_URL="$base_url" \
+    -e BAZIS_WEB_SESSION_SECURE=0 -e BAZIS_WEB_INVITES="ci:$invite" -e WEB_DEMO_ENABLED=0 \
+    -e BAZIS_WEB_SYSADMIN_HANDLES=ci \
+    -e BAZIS_WEB_MAIL_FROM='PERO CAD <cad@example.test>' -e BAZIS_WEB_MAIL_API_KEY="$mail_key" \
+    -e BAZIS_WEB_MAIL_ENDPOINT=http://127.0.0.1:5539/emails \
+    -e PERO_OPENCODE_PROTOCOL=2 -e PERO_OPENCODE_URL=http://fake-provider:8909 "$image" >/dev/null
+  wait_for web docker exec "$web" node -e \
+    "fetch('http://127.0.0.1:8787/healthz').then(r=>{if(!r.ok)process.exit(1)})"
+}
+docker volume create "$object_volume" >/dev/null
+start_web
 docker exec -d -e PERO_ACCEPTANCE_MAIL_KEY="$mail_key" "$web" node scripts/acceptance/fake-registration-mail.mjs
 wait_for registration-mail docker exec "$web" node -e \
   "fetch('http://127.0.0.1:5539/status').then(r=>{if(!r.ok)process.exit(1)})"
@@ -117,3 +125,87 @@ node scripts/acceptance/browser/cad-assembler-session.mjs \
   --base-url "$base_url" > "$output/cad-assembler-session.json"
 node scripts/acceptance/browser/cad-assignments.mjs --base-url "$base_url" \
   --file "$tmp/reference-tumba.b3d" --mail-container "$web" > "$output/cad-assignments.json"
+
+imported_revision="$(node --input-type=module - "$output/cad-mobile-import.json" <<'NODE'
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+const { project, revision, sourceSha256, status } = JSON.parse(readFileSync(process.argv[2], 'utf8'));
+assert.equal(status, 'passed');
+for (const id of [project, revision]) assert.match(id, /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/);
+assert.match(sourceSha256, /^[0-9a-f]{64}$/);
+console.log(project, revision, sourceSha256);
+NODE
+)"
+read -r project_id revision_id expected_source <<< "$imported_revision"
+object_refs="$(docker exec -i "$postgres" psql -X -v ON_ERROR_STOP=1 -At -F ' ' -U pero_ci -d pero_ci \
+  -v project="$project_id" -v revision="$revision_id" <<'SQL'
+SELECT j.source_object_sha256, r.scene_object_sha256, r.glb_object_sha256
+FROM cad_revisions r JOIN cad_import_jobs j ON j.id=r.import_job_id AND j.project_id=r.project_id
+WHERE r.id=:'revision' AND r.project_id=:'project' AND j.source IS NULL AND r.scene IS NULL AND r.glb IS NULL;
+SQL
+)"
+read -r source_ref scene_ref glb_ref <<< "$object_refs"
+if [[ "$source_ref" != "$expected_source" || ! "$scene_ref" =~ ^[0-9a-f]{64}$ || ! "$glb_ref" =~ ^[0-9a-f]{64}$ ]]; then
+  echo 'Missing CAD object references for the imported revision' >&2
+  exit 1
+fi
+
+check_object_files() {
+  if ! docker exec "$web" sh -ec '
+    root="$1"
+    shift
+    test "$(stat -c "%u:%g:%a" "$root")" = 1000:1000:700
+    for digest; do
+      file="$root/$digest"
+      test -f "$file" && test ! -L "$file"
+      test "$(stat -c "%u:%g:%a" "$file")" = 1000:1000:600
+      test "$(sha256sum -- "$file" | cut -d " " -f 1)" = "$digest"
+    done
+  ' sh "$object_root" "$source_ref" "$scene_ref" "$glb_ref"; then
+    echo 'CAD object files or private volume permissions failed verification' >&2
+    return 1
+  fi
+}
+
+read_owner_revision() {
+  node --input-type=module - "$base_url" "$tmp/invite" "$project_id" "$revision_id" "$source_ref" "$glb_ref" <<'NODE'
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { readFileSync } from 'node:fs';
+const [base, inviteFile, project, revision, sourceRef, glbRef] = process.argv.slice(2);
+const get = (path, init) => fetch(new URL(path, base), { redirect: 'error', signal: AbortSignal.timeout(10_000), ...init });
+const session = await get('/api/web/session', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ token: readFileSync(inviteFile, 'utf8').trim() }),
+});
+assert.equal(session.status, 200, 'Вход владельца для проверки хранилища');
+const cookie = session.headers.getSetCookie().find(value => value.startsWith('pero_web_session='))?.split(';', 1)[0];
+assert.ok(cookie, 'Получена сессия владельца');
+const assets = {};
+for (const asset of ['source', 'scene', 'glb']) {
+  const response = await get(`/api/web/cad/projects/${project}/revisions/${revision}/${asset}`, { headers: { cookie } });
+  assert.equal(response.status, 200, `Владелец читает ${asset}`);
+  assets[asset] = createHash('sha256').update(Buffer.from(await response.arrayBuffer())).digest('hex');
+}
+assert.equal(assets.source, sourceRef, 'Побайтовый исходник');
+assert.equal(assets.glb, glbRef, 'Побайтовый GLB');
+console.log(JSON.stringify({ project, revision, assets }));
+NODE
+}
+
+initial_container="$(docker inspect --format '{{.Id}}' "$web")"
+check_object_files
+initial_assets="$(read_owner_revision)"
+docker rm -f "$web" >/dev/null
+start_web
+new_container="$(docker inspect --format '{{.Id}}' "$web")"
+check_object_files
+new_assets="$(read_owner_revision)"
+if [[ "$initial_container" == "$new_container" || "$initial_assets" != "$new_assets" ]]; then
+  echo 'CAD objects did not survive a fresh web container mount' >&2
+  exit 1
+fi
+node --input-type=module - "$initial_container" "$new_container" "$new_assets" "$scene_ref" > "$output/cad-objects-recreate.json" <<'NODE'
+const [previousContainer, currentContainer, proof, sceneObjectSha256] = process.argv.slice(2);
+console.log(JSON.stringify({ previousContainer, currentContainer, ...JSON.parse(proof), sceneObjectSha256 }));
+NODE

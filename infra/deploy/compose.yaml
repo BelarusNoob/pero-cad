@@ -19,6 +19,7 @@ services:
       - ./secrets/web.env
       - ./secrets/go.env
     environment:
+      BAZIS_CAD_OBJECT_ROOT: /var/lib/pero-cad/objects
       BAZIS_WEB_PROXY_IP: 10.200.200.1
       PERO_CAD_RELEASE_IMAGE: ${CAD_WEB_IMAGE}
       PERO_CAD_RELEASE_RETRY_FILE: /run/pero-verification/owner-retry.json
@@ -26,8 +27,11 @@ services:
       - "10.203.0.115:8787:8787"
       - "127.0.0.1:8787:8787"
     volumes:
+      - cadobjects:/var/lib/pero-cad/objects
       - ./textures:/catalog/textures:ro
       - ./verification:/run/pero-verification:ro
     depends_on:
       postgres:
         condition: service_healthy
+volumes:
+  cadobjects:
