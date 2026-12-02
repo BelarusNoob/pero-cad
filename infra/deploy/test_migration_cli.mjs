@@ -256,6 +256,7 @@ function restoreFake(outcome = 'restored') {
   const root = join('proof', 'private'), archivePath = join(root, 'backup');
   const manifest = { format: 1, snapshot }, tables = ['web_projects'];
   const textures = new Map([['wood.png', Buffer.from('image')]]);
+  const dump = { fd: 17, async close() { calls.push(['close', this.fd]); } };
   return {
     calls, archivePath, root,
     async resolvePath(path) {
@@ -265,10 +266,11 @@ function restoreFake(outcome = 'restored') {
     },
     archive: {
       requirePrivate(path, options) { calls.push(['private', path, options]); },
-      async loadArchive(path) {
+      async loadArchive(path, options) {
+        assert.deepEqual(options, { keepDump: true });
         assert.equal(path, archivePath);
         calls.push(['load', path]);
-        return { manifest, tables, textures };
+        return { manifest, tables, textures, dump };
       },
       async restoreTextures(path, target) {
         assert.equal(path, archivePath);
@@ -279,7 +281,7 @@ function restoreFake(outcome = 'restored') {
     databaseOps: {
       async restoreDatabase(options) {
         calls.push(['restore', options]);
-        assert.deepEqual(options, { container: TARGET_CONTAINER, database: verifiedDatabase, dumpPath: join(archivePath, 'data.dump'), manifest, tables });
+        assert.deepEqual(options, { container: TARGET_CONTAINER, database: verifiedDatabase, dump, manifest, tables });
         return { database: verifiedDatabase, result: outcome, snapshot };
       },
     },
@@ -293,6 +295,7 @@ test('Восстановление проверяет private root, распак
     assert.deepEqual(restored, { database: verifiedDatabase, result: status, snapshot, ...(status === 'restored' ? { textures: 1 } : {}) });
     assert.ok(fake.calls.some(([op, path, options]) => op === 'private' && path === fake.root && options.directory === true));
     assert.ok(fake.calls.findIndex(([op]) => op === 'load') < fake.calls.findIndex(([op]) => op === 'restore'));
+    assert.deepEqual(fake.calls.at(-1), ['close', 17]);
   }
 });
 
@@ -316,4 +319,15 @@ test('Команда текстур использует закреплённы�
   await assert.rejects(main(['export', invalid.archivePath], invalid));
   assert.deepEqual(invalid.calls, []);
   assert.equal(BACKUP_ROOT, '/var/backups/pero-cad');
+});
+
+test('Закрывает дескриптор проверенного дампа даже при ошибке восстановления', async () => {
+  const fake = restoreFake();
+  const original = fake.databaseOps.restoreDatabase;
+  fake.databaseOps.restoreDatabase = async options => {
+    await original(options);
+    throw new Error('test restore failure');
+  };
+  await assert.rejects(main(['restore', fake.archivePath, '--database', verifiedDatabase], fake), /test restore failure/u);
+  assert.deepEqual(fake.calls.at(-1), ['close', 17]);
 });

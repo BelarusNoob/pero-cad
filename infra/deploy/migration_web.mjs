@@ -144,10 +144,14 @@ export async function main(argv = process.argv.slice(2), {
   const files = archive ?? await archiveModule();
   const directory = await scopedArchive(positionals[0], root, files, resolvePath);
   if (command === 'textures') return { textures: await files.restoreTextures(directory, TARGET_CATALOG) };
-  const { manifest, tables, textures } = await files.loadArchive(directory);
-  const postgres = databaseOps ?? await databaseModule();
-  const restored = await postgres.restoreDatabase({ container: TARGET_CONTAINER, database, dumpPath: join(directory, 'data.dump'), manifest, tables });
-  return restored.result === 'restored' ? { ...restored, textures: textures.size } : restored;
+  const { manifest, tables, textures, dump } = await files.loadArchive(directory, { keepDump: true });
+  try {
+    const postgres = databaseOps ?? await databaseModule();
+    const restored = await postgres.restoreDatabase({ container: TARGET_CONTAINER, database, dump, manifest, tables });
+    return restored.result === 'restored' ? { ...restored, textures: textures.size } : restored;
+  } finally {
+    await dump.close();
+  }
 }
 
 if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
