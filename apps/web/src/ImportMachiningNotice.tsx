@@ -1,25 +1,54 @@
+import { Button, Drawer } from '@mantine/core';
+import { useDisclosure, useMediaQuery } from '@mantine/hooks';
 import { TriangleAlert } from 'lucide-react';
 import { count } from './format';
 import { sceneParts } from './geometry';
 import type { Scene } from './types';
 
 const title = 'Пропущенные обработки в 3D';
+const warningsTitle = 'Предупреждения модели';
+const materialNotice = 'Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.';
 
 export function ImportMachiningNotice({ scene }: { scene: Scene }) {
-  const skippedByPart = new Map<string, number>();
+  const compact = useMediaQuery('(max-width: 47.99375em)', undefined, { getInitialValueInEffect: false });
+  const [opened, { open, close }] = useDisclosure(false);
+  const skippedByPart = new Map<string, { machining: number; edges: number }>();
   for (const warning of scene.importWarnings ?? []) {
-    if (warning.code !== 'UNSUPPORTED_B3D_MACHINING' || !Number.isSafeInteger(warning.count) || warning.count <= 0) continue;
-    skippedByPart.set(warning.partId, (skippedByPart.get(warning.partId) ?? 0) + warning.count);
+    if (!Number.isSafeInteger(warning.count) || warning.count <= 0) continue;
+    const skipped = skippedByPart.get(warning.partId) ?? { machining: 0, edges: 0 };
+    if (warning.code === 'UNSUPPORTED_B3D_MACHINING') skipped.machining += warning.count;
+    else if (warning.code === 'UNSUPPORTED_B3D_EDGE_TREATMENTS') skipped.edges += warning.count;
+    else continue;
+    skippedByPart.set(warning.partId, skipped);
   }
-  if (!skippedByPart.size) return null;
+  const estimatedMaterials = scene.materials.some(material => material.appearanceEstimate);
+  if (!skippedByPart.size && !estimatedMaterials) return null;
   const names = new Map(sceneParts(scene).map(part => [part.id, part.name]));
 
-  return <aside className="cad-import-warning" aria-label={title}>
-    <p className="cad-import-warning-title" role="status"><TriangleAlert size={15} aria-hidden="true" />{title}</p>
-    <ul className="cad-import-warning-list scrollable">
-      {[...skippedByPart].map(([partId, skipped]) => <li key={partId}>
-        {names.get(partId) || partId} · {count(skipped, 'обработка', 'обработки', 'обработок')}
-      </li>)}
-    </ul>
-  </aside>;
+  const notices = <>
+    {skippedByPart.size > 0 && <aside className="cad-import-warning" aria-label={title}>
+      <p className="cad-import-warning-title" role="status"><TriangleAlert size={15} aria-hidden="true" />{title}</p>
+      <ul className="cad-import-warning-list scrollable">
+        {[...skippedByPart].map(([partId, skipped]) => <li key={partId}>
+          {names.get(partId) || partId}
+          {skipped.machining > 0 && ` · ${count(skipped.machining, 'обработка', 'обработки', 'обработок')}`}
+          {skipped.edges > 0 && ` · ${count(skipped.edges, 'запись кромки', 'записи кромки', 'записей кромки')}`}
+        </li>)}
+      </ul>
+    </aside>}
+    {estimatedMaterials && <p className="cad-status" role="status">{materialNotice}</p>}
+  </>;
+
+  if (!compact) return notices;
+
+  return <>
+    <div className="cad-import-warning-trigger">
+      <Button variant="default" size="compact-sm" leftSection={<TriangleAlert size={15} aria-hidden="true" />}
+        aria-haspopup="dialog" aria-expanded={opened} onClick={open}>{warningsTitle}</Button>
+    </div>
+    <Drawer opened={opened} onClose={close} title={warningsTitle} position="bottom" size="auto"
+      classNames={{ content: 'cad-import-tools' }} closeButtonProps={{ 'aria-label': 'Закрыть' }}>
+      {notices}
+    </Drawer>
+  </>;
 }

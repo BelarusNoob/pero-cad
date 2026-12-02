@@ -741,3 +741,6 @@ svg { flex-shrink: 0; }
   list-style: none; padding: 0; margin: 0; color: var(--muted);
 }
 .cad-import-warning-list li { min-width: 0; overflow-wrap: anywhere; }
+.cad-import-warning-trigger { display: flex; padding-inline: 8px; }
+.cad-import-warning-trigger .mantine-Button-root { min-height: 44px; }
+.cad-import-warning-trigger svg { color: var(--warning); }

@@ -349,8 +349,6 @@ function ReviewViewer({ publication, snapshot, versions, draft, setDraft, dark, 
       setCommentsOpen(open => !open);
     }} />}
     <ImportMachiningNotice scene={scene} />
-    {scene.materials.some(material => material.appearanceEstimate) &&
-      <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
     {(archive.error || base.failed) && <div className="cad-status">
       <p role="status">Не удалось показать сохранённые декоры.</p>
       <button className="button small secondary" type="button" onClick={archive.error ? () => archive.refresh() : base.retry}>Повторить</button>
