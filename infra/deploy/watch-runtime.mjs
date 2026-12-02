@@ -5,7 +5,7 @@ import { constants as osConstants } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
-import { referenceInventory, verifyAcceptance, verifyReferenceSuite } from './watch-acceptance.mjs';
+import { parseAcceptanceEvidence, referenceInventory, verifyAcceptance, verifyReferenceSuite } from './watch-acceptance.mjs';
 import { atomic, atomicJson, check, CONTAINER_ID, PLATFORM, record, ReleaseError, SOURCE } from './watch-contract.mjs';
 
 const activeTurns = "FROM web_turns WHERE status IN ('queued', 'running')";
@@ -54,7 +54,7 @@ COMMIT;
 
 const imageNames = ['web', 'opencode'];
 const [imageOs, imageArch] = PLATFORM.split('/');
-const releaseAcceptors = { referenceInventory, verifyAcceptance, verifyReferenceSuite };
+const releaseAcceptors = { parseAcceptanceEvidence, referenceInventory, verifyAcceptance, verifyReferenceSuite };
 const moduleDirectory = fileURLToPath(new URL('.', import.meta.url));
 const timerCell = new Int32Array(new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT));
 
@@ -240,9 +240,9 @@ export class Runtime {
       mkdirSync(dirname(output), { recursive: true, mode: 0o700 });
       mkdirSync(output, { mode: 0o700 });
       this.execute(['bash', script, this.root, release.web, mode, output], 'Browser release acceptance', { timeout: null });
-      const summary = JSON.parse(readFileSync(join(output, 'acceptance.json'), 'utf8'));
+      const summary = this.acceptance.parseAcceptanceEvidence(readFileSync(join(output, 'acceptance.json')), 'summary');
       this.acceptance.verifyAcceptance(summary, release, mode, { requireCurrent: true });
-      const geometry = JSON.parse(readFileSync(join(output, 'geometry.json'), 'utf8'));
+      const geometry = this.acceptance.parseAcceptanceEvidence(readFileSync(join(output, 'geometry.json')), 'geometry');
       this.acceptance.verifyReferenceSuite(summary, manifest, geometry);
       atomicJson(inventoryFile, inventory);
     } catch (error) {
