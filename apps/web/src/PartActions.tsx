@@ -2,10 +2,11 @@ import { DoorClosed, DoorOpen, EyeOff, MessageSquare, Palette, Settings2, Triang
 import { useLayoutEffect, useRef } from 'react';
 import type { Motion, Part, Vec2 } from './types';
 
-export function PartActions({ part, point, touch, motion, warning, open, onHide, onToggle, onMaterial, onComment, onMotionSettings, onPlannerSettings }: {
+export function PartActions({ part, point, touch, compact, motion, warning, open, onHide, onToggle, onMaterial, onComment, onMotionSettings, onPlannerSettings }: {
   part: Part;
   point: Vec2;
   touch: boolean;
+  compact: boolean;
   motion?: Motion;
   warning?: string;
   open: boolean;
@@ -21,22 +22,30 @@ export function PartActions({ part, point, touch, motion, warning, open, onHide,
     const menu = ref.current;
     const stage = menu?.parentElement;
     if (!menu || !stage) return;
+    const toolbar = compact ? stage.querySelector<HTMLElement>('.viewport-toolbar') : null;
+    const details = compact ? stage.querySelector<HTMLElement>('.selected-part') : null;
     function place() {
       if (!menu || !stage) return;
       const margin = 8;
+      const minY = toolbar ? toolbar.offsetTop + toolbar.offsetHeight + margin : margin;
+      const bottom = details?.offsetTop ?? stage.clientHeight;
+      menu.style.maxHeight = compact ? `${Math.max(0, bottom - minY - margin)}px` : '';
       const maxX = stage.clientWidth - menu.offsetWidth - margin;
-      const maxY = stage.clientHeight - menu.offsetHeight - margin;
+      const maxY = bottom - menu.offsetHeight - margin;
       const left = point[0] > maxX ? point[0] - menu.offsetWidth - margin : point[0] + margin;
       const top = point[1] > maxY ? point[1] - menu.offsetHeight - margin : point[1] + margin;
       menu.style.left = `${Math.max(margin, Math.min(maxX, left))}px`;
-      menu.style.top = `${Math.max(margin, Math.min(maxY, top))}px`;
+      menu.style.top = `${Math.max(minY, Math.min(maxY, top))}px`;
     }
     place();
     if (!touch) menu.querySelector('button')?.focus({ preventScroll: true });
     const resize = new ResizeObserver(place);
     resize.observe(stage);
+    resize.observe(menu);
+    if (toolbar) resize.observe(toolbar);
+    if (details) resize.observe(details);
     return () => resize.disconnect();
-  }, [point, touch]);
+  }, [point, touch, compact]);
 
   return <div ref={ref} className="viewer-popover part-context" role="menu" aria-label={`Действия с деталью ${part.name}`} onKeyDown={event => {
     const items = Array.from(event.currentTarget.querySelectorAll('button'));
