@@ -321,6 +321,84 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     await checkOwnerAppearance(await readFile(process.env.BAZIS_SKP_TEST_FILE!), 'skp');
   });
 
+  it('сохраняет движение детали импорта и позу комментария в закреплённой редакции', async () => {
+    const bytes = exportB3dBytesForTest(JSON.parse(await readFile(fixtureScene, 'utf8')));
+    const accepted = await app.inject({ url: `${prefix}/imports`, ...upload(bytes, 'owner-motion-project', alice) });
+    expect(accepted.statusCode).toBe(202);
+    const project = await waitProject(accepted.json().project.id);
+    expect(project.status, project.error).toBe('ready');
+    const route = `${prefix}/projects/${project.id}`;
+    const original = project.revisions[0].id;
+    const owner = { cookie: alice };
+    const rev = (revisionId: string) => `${route}/revisions/${revisionId}`;
+    const scene: Scene = (await app.inject({ url: rev(original) + '/scene', headers: owner })).json();
+    const part = scene.panels.find(part => isReviewDecorMaterial(scene.materials.find(candidate => candidate.id === part.materialId)))!;
+    const decor = defaultDecorCatalog().page({ limit: 1 }).items[0];
+    const styled = await app.inject({ method: 'POST', url: route + '/appearance',
+      headers: { ...owner, 'idempotency-key': 'motion-with-owner-decor' },
+      payload: { baseRevisionId: original, changes: [{ partId: part.id, decorId: decor.id }] },
+    });
+    expect(styled.statusCode).toBe(201);
+    const before = styled.json().project.revisions[0].id;
+    const frozen = (await app.inject({ url: rev(before) + '/appearance', headers: owner })).json();
+    const beforeGlb = await app.inject({ url: rev(before) + '/glb', headers: owner });
+    const publish = (revisionId: string) => app.inject({ method: 'POST', url: route + '/review', headers: owner,
+      payload: { revisionId, allowComments: true } });
+    const readOnly = await publish(before);
+    expect(readOnly.statusCode).toBe(201);
+    const pinnedBefore = readOnly.json();
+    const unchangedHeaders = { authorization: `Bearer ${pinnedBefore.token}` };
+
+    const edit = (baseRevisionId: string, motion: object | null, key: string, cookie = alice) => app.inject({
+      method: 'POST', url: route + '/motions', headers: { cookie, 'idempotency-key': key },
+      payload: { baseRevisionId, targetId: part.id, motion },
+    });
+    const hinge = { kind: 'door', axis: [0, 1, 0], pivot: part.min, angleDegrees: 90 };
+    const modified = await edit(before, hinge, 'owner-hinge');
+    expect(modified.statusCode, modified.body).toBe(201);
+    const after = modified.json().project.revisions[0].id;
+    expect(after).not.toBe(before);
+    expect((await edit(before, hinge, 'owner-hinge')).json().project.revisions[0].id).toBe(after);
+    expect((await edit(before, hinge, 'owner-hinge-stale')).statusCode).toBe(409);
+    expect((await edit(after, hinge, 'owner-hinge-foreign', bob)).statusCode).toBe(404);
+    const motionId = 'import-motion-' + part.id;
+    const movedScene: Scene = (await app.inject({ url: rev(after) + '/scene', headers: owner })).json();
+    expect(movedScene.motions).toMatchObject([{ id: motionId, kind: 'door',
+      tracks: [{ type: 'hinge', partIds: [part.id], axis: [0, 1, 0], pivot: part.min, angleDegrees: 90 }],
+    }]);
+    expect(movedScene.panels).toEqual(scene.panels);
+    expect((await app.inject({ url: rev(after) + '/appearance', headers: owner })).json()).toEqual(frozen);
+    expect((await app.inject({ url: rev(after) + '/glb', headers: owner })).rawPayload.equals(beforeGlb.rawPayload)).toBe(true);
+    expect((await app.inject({ url: rev(after) + '/source', headers: owner })).rawPayload.equals(bytes)).toBe(true);
+    const preserved: Scene = (await app.inject({ url: prefix + '/review/scene', headers: unchangedHeaders })).json();
+    expect(preserved.motions ?? []).toEqual([]);
+    await app.inject({ method: 'DELETE', url: route + '/review/' + pinnedBefore.review.id, headers: owner });
+    const published = await publish(after);
+    expect(published.statusCode).toBe(201);
+    const active = published.json();
+    const guest = { authorization: `Bearer ${active.token}` };
+    const view = { position: [1, 2, 3], target: [0, 0, 0], up: [0, 1, 0], zoom: 1 };
+    const note = (ids: string[] | undefined, key: string) => app.inject({
+      method: 'POST', url: prefix + '/review/comments', headers: { ...guest, 'idempotency-key': key },
+      payload: { partId: part.id, text: 'Проверить дверцу открытой', view: { ...view, openMotionIds: ids } },
+    });
+    expect((await note(['motion-not-in-revision'], 'outside-pose')).statusCode).toBe(422);
+    expect((await note(['import-motion-b3d-path-' + '1'.repeat(214)], 'outside-long-pose')).statusCode).toBe(422);
+    expect((await note([motionId, motionId], 'duplicate-pose')).statusCode).toBe(400);
+    const placed = await note([motionId], 'visible-pose');
+    expect(placed.statusCode).toBe(200);
+    expect(placed.json().comments[0].view.openMotionIds).toEqual([motionId]);
+    expect((await note(undefined, 'old-client-camera')).json().comments[1].view.openMotionIds).toBeUndefined();
+    const reset = await edit(after, null, 'owner-hinge-reset');
+    expect(reset.statusCode).toBe(201);
+    const current: Scene = (await app.inject({ url: rev(reset.json().project.revisions[0].id) + '/scene', headers: owner })).json();
+    expect(current.motions ?? []).toEqual([]);
+    const comments = await app.inject({ url: rev(after) + '/comments', headers: owner });
+    expect(comments.json().comments[0].view.openMotionIds).toEqual([motionId]);
+    const remembered: Scene = (await app.inject({ url: prefix + '/review/scene', headers: guest })).json();
+    expect(remembered.motions?.[0].id).toBe(motionId);
+  });
+
   it('публикует выбранную 3D-редакцию без входа гостя и отзывает открытый обзор', async () => {
     const scene: Scene = JSON.parse(await readFile(fixtureScene, 'utf8'));
     const bytes = exportB3dBytesForTest(scene);

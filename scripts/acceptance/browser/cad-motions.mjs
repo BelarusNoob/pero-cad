@@ -1,0 +1,221 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { readFile } from 'node:fs/promises';
+import { parseArgs } from 'node:util';
+import { chromium } from 'playwright';
+
+const { values } = parseArgs({ options: {
+  'base-url': { type: 'string' },
+  file: { type: 'string' },
+  planner: { type: 'boolean', default: false },
+  'manual-door': { type: 'string' },
+  'expected-drawers': { type: 'string' },
+} });
+assert.ok(values['base-url'] && Boolean(values.file) !== values.planner, 'Укажите адрес и один из параметров --file или --planner.');
+const target = new URL(values['base-url']);
+const local = ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) && target.protocol === 'http:';
+const staging = target.hostname === 'cad-staging.peromebel.by' && target.protocol === 'https:' && !target.port;
+assert.ok((local || staging) && !target.username && !target.password, 'Используйте HTTPS staging или локальный стенд.');
+const base = target.origin;
+const invite = (process.env.PERO_ACCEPTANCE_INVITE_FILE
+  ? await readFile(process.env.PERO_ACCEPTANCE_INVITE_FILE, 'utf8')
+  : process.env.PERO_ACCEPTANCE_INVITE ?? '').trim();
+assert.ok(invite, 'Укажите приглашение стенда.');
+const browser = await chromium.launch({
+  headless: true,
+  executablePath: process.env.PERO_ACCEPTANCE_CHROME || undefined,
+  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
+});
+const source = values.planner ? 'planner' : /\.skp$/iu.test(values.file) ? 'skp' : 'b3d';
+const ready = '[data-model-phase="ready"]';
+const api = base + '/api/web/cad';
+const commentText = 'Уточнить положение открытой детали';
+let ownerContext;
+let shareUrl;
+let token;
+
+const awaitModel = page => page.locator(ready).waitFor({ timeout: 90_000 });
+const motionCount = (page, open, total) => page.getByText('Открыто ' + open + ' из ' + total, { exact: true })
+  .waitFor({ state: 'attached' });
+
+async function menu(page, partName) {
+  await page.locator('.details-button').click();
+  await page.locator('.part-options').getByRole('button', { name: partName, exact: true }).first().click();
+}
+
+async function switchMotion(page, partName, action) {
+  await menu(page, partName);
+  await page.getByRole('menuitem', { name: action, exact: true }).click();
+}
+
+async function checkPaint(canvas, baseline) {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    if (!baseline.equals(await canvas.screenshot())) return;
+    await new Promise(resolve => setTimeout(resolve, 150));
+  }
+  assert.fail('Изменение позы не отобразилось в 3D.');
+}
+
+try {
+  ownerContext = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  const session = await ownerContext.request.post(base + '/api/web/session', { data: { token: invite }, maxRedirects: 0 });
+  assert.equal(session.status(), 200, 'Вход сотрудника');
+  const owner = await ownerContext.newPage();
+  let projectId;
+  if (values.planner) {
+    const request = await ownerContext.request.post(api + '/planner/projects', {
+      headers: { 'Idempotency-Key': randomUUID() },
+      data: {
+        name: 'Приёмка открывания мебели',
+        room: { widthMm: 3900, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100, openings: [] },
+        blocks: [
+          { id: 'cabinet', templateId: 'base-door', templateVersion: 1, dimensions: { widthMm: 800, heightMm: 900, depthMm: 620 },
+            wall: 'back', offsetMm: 300, elevationMm: 0 },
+          { id: 'drawer', templateId: 'base-drawers', templateVersion: 1, dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 },
+            wall: 'back', offsetMm: 1100, elevationMm: 0 },
+        ],
+      },
+    });
+    assert.equal(request.status(), 201);
+    projectId = (await request.json()).project.id;
+    await owner.goto(base + '/?planner=' + projectId);
+    await owner.getByRole('tab', { name: '3D', exact: true }).click();
+  } else {
+    await owner.goto(base);
+    await owner.getByRole('button', { name: 'Загрузить модель', exact: true }).click();
+    await owner.getByLabel('Файл B3D').setInputFiles(values.file);
+    await owner.getByRole('button', { name: 'Загрузить ' + source.toUpperCase(), exact: true }).click();
+  }
+  await awaitModel(owner);
+  projectId ??= new URL(owner.url()).searchParams.get('cad');
+  const projectUrl = api + (values.planner ? '/planner/projects/' : '/projects/') + projectId;
+  let revisionId = await owner.locator(ready).getAttribute('data-model-revision');
+  assert.ok(projectId && revisionId);
+  const currentScene = async () => {
+    const response = await ownerContext.request.get(projectUrl + '/revisions/' + revisionId + '/scene');
+    assert.equal(response.status(), 200);
+    return response.json();
+  };
+  let scene = await currentScene();
+  const parts = () => [...scene.panels, ...(scene.solids ?? []), ...(scene.previewParts ?? [])];
+  const drawings = scene.motions?.filter(motion => motion.kind === 'drawer') ?? [];
+  if (values['expected-drawers']) {
+    assert.equal(drawings.length, Number(values['expected-drawers']));
+    assert.equal(scene.estimatedMotionIds.length, drawings.length);
+    for (const drawer of drawings) {
+      assert.equal(Math.max(...drawer.tracks.map(track => Math.hypot(...track.offset))), 300);
+      assert.ok(drawer.tracks.some(track => Math.hypot(...track.offset) === 150));
+    }
+  }
+  const partName = motion => {
+    const ids = new Set(motion.tracks.flatMap(track => track.partIds));
+    const member = parts().find(part => ids.has(part.id) && /фасад/u.test(part.name.toLowerCase())) ??
+      parts().find(part => ids.has(part.id));
+    assert.ok(member);
+    return member.name;
+  };
+
+  if (!values.planner) {
+    const targetPart = values['manual-door']
+      ? parts().find(part => part.name === values['manual-door'])
+      : parts().find(part => drawings[0]?.tracks[0].partIds.includes(part.id) && /фасад/u.test(part.name.toLowerCase()));
+    assert.ok(targetPart, 'В контрольной модели есть выбранный элемент движения.');
+    await menu(owner, targetPart.name);
+    await owner.getByRole('menuitem', { name: 'Настроить движение…', exact: true }).click();
+    const setup = owner.getByRole('dialog', { name: 'Настроить движение' });
+    await setup.waitFor();
+    if (values['manual-door']) {
+      await setup.getByRole('combobox', { name: 'Объект движения' }).selectOption(targetPart.id);
+      await setup.getByRole('combobox', { name: 'Тип движения' }).selectOption('door');
+      for (let axis = 0; axis < 3; axis++)
+        await setup.getByLabel('Точка петли ' + 'XYZ'[axis], { exact: true }).fill(String(targetPart.min[axis]));
+      await setup.getByLabel('Угол открывания', { exact: true }).fill('90');
+    } else await setup.getByLabel('Ход выдвижения', { exact: true }).fill('250');
+    const replacing = owner.waitForResponse(response => response.url() === projectUrl + '/motions' &&
+      response.request().method() === 'POST');
+    await setup.getByRole('button', { name: 'Сохранить движение', exact: true }).click();
+    const changed = await replacing;
+    assert.equal(changed.status(), 201);
+    const updated = (await changed.json()).project.revisions[0].id;
+    assert.notEqual(updated, revisionId);
+    revisionId = updated;
+    await owner.locator(ready + '[data-model-revision="' + revisionId + '"]').waitFor({ timeout: 45_000 });
+    scene = await currentScene();
+    if (values['expected-drawers']) {
+      const edited = scene.motions.find(motion => motion.id === drawings[0].id);
+      assert.equal(Math.hypot(...edited.tracks[0].offset), 250);
+      assert.ok(edited.tracks.some(track => Math.hypot(...track.offset) === 125));
+      assert.deepEqual(scene.motions.find(motion => motion.id === drawings[1].id), drawings[1]);
+    }
+  }
+
+  const motions = scene.motions;
+  assert.ok(motions?.length);
+  const first = motions.find(motion => motion.kind === (values['manual-door'] || values.planner ? 'door' : 'drawer'));
+  const second = motions.find(motion => motion.kind === 'drawer' && motion.id !== first?.id);
+  assert.ok(first);
+  const name = partName(first);
+  await menu(owner, name);
+  await owner.keyboard.press('Escape');
+  const canvas = owner.locator(ready + ' canvas').first();
+  const closed = await canvas.screenshot();
+  await switchMotion(owner, name, 'Открыть');
+  await motionCount(owner, 1, motions.length);
+  await checkPaint(canvas, closed);
+  if (second) {
+    await switchMotion(owner, partName(second), 'Открыть');
+    await motionCount(owner, 2, motions.length);
+    await switchMotion(owner, name, 'Закрыть');
+    await motionCount(owner, 1, motions.length);
+    await switchMotion(owner, partName(second), 'Закрыть');
+  } else await switchMotion(owner, name, 'Закрыть');
+  await motionCount(owner, 0, motions.length);
+
+  shareUrl = api + '/projects/' + projectId + '/review';
+  await owner.getByRole('checkbox', { name: 'Разрешить комментарии' }).check();
+  await owner.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
+  const linkField = owner.getByRole('textbox', { name: 'Ссылка на обзор' });
+  await linkField.waitFor();
+  const link = new URL(await linkField.inputValue());
+  token = new URLSearchParams(link.hash.slice(1)).get('review');
+  assert.equal(link.origin, base);
+  const actor = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })).newPage();
+  const observer = await (await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+    reducedMotion: 'reduce' })).newPage();
+  await Promise.all([actor.goto(link.href), observer.goto(link.href)]);
+  await Promise.all([awaitModel(actor), awaitModel(observer)]);
+  await switchMotion(actor, name, 'Открыть');
+  await motionCount(actor, 1, motions.length);
+  await motionCount(observer, 0, motions.length);
+  await menu(actor, name);
+  await actor.getByRole('menuitem', { name: 'Комментировать…' }).click();
+  const comments = actor.getByRole('dialog', { name: 'Комментарии' });
+  await comments.getByRole('textbox', { name: 'Комментарий к детали' }).fill(commentText);
+  const sending = actor.waitForResponse(response => response.url() === api + '/review/comments' &&
+    response.request().method() === 'POST');
+  await comments.getByRole('button', { name: 'Отправить комментарий' }).click();
+  const sent = await sending;
+  assert.equal(sent.status(), 200);
+  assert.deepEqual(sent.request().postDataJSON().view.openMotionIds, [first.id]);
+  await observer.getByRole('button', { name: 'Комментарии', exact: true }).click();
+  await observer.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: commentText, exact: true }).click();
+  await motionCount(observer, 1, motions.length);
+  await observer.locator('.selected-part').getByText(name, { exact: true }).waitFor();
+  await owner.getByRole('button', { name: 'Отключить обзор', exact: true }).click();
+  await Promise.all([actor.locator(ready).waitFor({ state: 'detached' }), observer.locator(ready).waitFor({ state: 'detached' })]);
+  console.log(JSON.stringify({ scenario: 'cad-motions', base, source, project: projectId, revision: revisionId,
+    doors: motions.filter(motion => motion.kind === 'door').length, drawers: motions.filter(motion => motion.kind === 'drawer').length,
+    capturedPose: first.id, independent: true, replayedComment: true, revoked: true, status: 'passed' }));
+} catch (error) {
+  let message = error instanceof Error ? error.message : String(error);
+  for (const secret of [invite, token].filter(Boolean)) message = message.replaceAll(secret, '[скрыто]');
+  console.error(message);
+  process.exitCode = 1;
+} finally {
+  if (shareUrl && ownerContext) {
+    const active = await ownerContext.request.get(shareUrl).catch(() => undefined);
+    const review = active?.ok() ? (await active.json()).review : null;
+    if (review?.id) await ownerContext.request.delete(shareUrl + '/' + review.id).catch(() => undefined);
+  }
+  await browser.close();
+}

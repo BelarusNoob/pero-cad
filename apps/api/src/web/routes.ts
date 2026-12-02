@@ -7,6 +7,7 @@ import { buffer } from 'node:stream/consumers';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { defaultDecorCatalog } from '@bazis/web-model';
+import { applyImportedMotion, importedMotionChangeSchema } from '../../../../packages/web-model/src/imported-motion.js';
 import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
@@ -186,7 +187,7 @@ function commentView(value: unknown): CadReviewCommentView {
     return [input[0], input[1], input[2]];
   }
   if (!value || typeof value !== 'object') throw invalid();
-  const data = value as { position?: unknown; target?: unknown; up?: unknown; zoom?: unknown };
+  const data = value as { position?: unknown; target?: unknown; up?: unknown; zoom?: unknown; openMotionIds?: unknown };
   const position = vector(data.position);
   const target = vector(data.target);
   const up = vector(data.up);
@@ -195,7 +196,14 @@ function commentView(value: unknown): CadReviewCommentView {
       Math.hypot(...position.map((point, index) => point - target[index])) < .000001 || Math.hypot(...up) < .000001) {
     throw invalid();
   }
-  return { position, target, up, zoom };
+  const pose = data.openMotionIds;
+  if (pose === undefined) return { position, target, up, zoom };
+  if (!Array.isArray(pose) || pose.length > 512 || pose.some((entry: unknown) =>
+    typeof entry !== 'string' || entry.length < 1 || entry.length > 248 || entry.trim() !== entry ||
+    /[\u0000-\u001f]/u.test(entry)) || new Set(pose).size !== pose.length) {
+    throw new WebError(400, 'Не удалось сохранить положение дверец и ящиков.');
+  }
+  return { position, target, up, zoom, openMotionIds: [...pose].sort() };
 }
 
 export async function registerWebRoutes(app: FastifyInstance, pool: Pool, options: WebOptions) {
@@ -365,7 +373,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     );
     app.get('/cad/review/comments', async (request, reply) => reviews.comments(reviewToken(request, reply)));
     app.post<{ Body: { partId?: unknown; text?: unknown; view?: unknown } }>(
-      '/cad/review/comments', { bodyLimit: 16_384 }, async (request, reply) => {
+      '/cad/review/comments', { bodyLimit: 128 * 1024 }, async (request, reply) => {
         const token = reviewToken(request, reply);
         const review = await reviews.guest(token);
         if (!review.allowComments) throw new WebError(403, 'В этом обзоре комментарии отключены.');
@@ -429,6 +437,23 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
         const changes = ownerAppearanceChanges(request.body?.changes);
         const project = await cad.setImportedAppearance(owner, projectId, baseRevisionId, requestKey(request),
           changes, prepareImportedOwnerAppearance);
+        return reply.code(201).send({ project });
+      },
+    );
+    app.post<{ Params: { projectId: string }; Body: { baseRevisionId?: unknown; targetId?: unknown; motion?: unknown } }>(
+      '/cad/projects/:projectId/motions', { bodyLimit: 2048 }, async (request, reply) => {
+        const owner = await requireSession(request, true);
+        const projectId = id(request.params.projectId, 'Проект не найден.');
+        const baseRevisionId = id(stringValue(request.body?.baseRevisionId, 'базовую редакцию', 36), 'Редакция не найдена.');
+        const change = importedMotionChangeSchema.safeParse({ targetId: request.body?.targetId, motion: request.body?.motion });
+        if (!change.success) throw new WebError(400, 'Проверьте параметры движения.');
+        const project = await cad.setImportedMotion(owner, projectId, baseRevisionId, requestKey(request), change.data, scene => {
+          try {
+            return applyImportedMotion(scene, change.data);
+          } catch (failure) {
+            throw new WebError(422, failure instanceof Error ? failure.message : 'Не удалось настроить движение детали.');
+          }
+        });
         return reply.code(201).send({ project });
       },
     );
