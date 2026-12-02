@@ -15,6 +15,7 @@ const uuid = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const movementToleranceMm = .0001;
 const rotationTolerance = 1e-7;
 const panelGeometry = ['Contour', 'Bent', 'BentContour', 'Butts', 'Cuts', 'Holes'];
+const solidGeometry = ['Contour', 'Thickness', 'ClipPlanes', 'Trajectory'];
 const sha256 = bytes => createHash('sha256').update(bytes).digest('hex');
 
 export function browserFurnitureEvidence(text, revision, digest, originalSha256) {
@@ -71,6 +72,9 @@ function partTranslation(before, after, id) {
     nativeContour(before.node, 'Contour');
     assert(panelGeometry.every(key => isDeepStrictEqual(nativeChild(before.node, key), nativeChild(after.node, key))),
       `Изменились контур, кромка или обработка панели «${id}».`);
+  } else {
+    assert(solidGeometry.every(key => isDeepStrictEqual(nativeChild(before.node, key), nativeChild(after.node, key))),
+      `Изменилась геометрия тела «${id}».`);
   }
 
   const oldPose = before.world.elements, newPose = after.world.elements;
