@@ -1,12 +1,14 @@
 cad-staging.peromebel.by {
     encode zstd gzip
+    # Немедленное правило покрывает ошибки Caddy, отложенное убирает дубли.
     header X-Robots-Tag "noindex, nofollow"
+    header >X-Robots-Tag "noindex, nofollow"
     @planner_proposal path /api/web/cad/planner/projects/*/resize-proposal /api/web/cad/planner/projects/*/kitchen-proposal /api/web/cad/planner/projects/*/command-proposal
     @planner_source_conversion {
         method POST
         path /api/web/cad/planner/projects/*/sources /api/web/cad/planner/projects/*/sources/*/renditions
     }
-    @cad_site path / /favicon.svg /assets/* /api/web/*
+    @cad_site path / /favicon.svg /robots.txt /assets/* /api/web/*
     route {
         reverse_proxy @planner_proposal 10.203.0.116:8787
         reverse_proxy @planner_source_conversion 10.203.0.116:8787

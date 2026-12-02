@@ -5,6 +5,7 @@ import type { FastifyInstance, FastifyReply } from 'fastify';
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
+  '.txt': 'text/plain; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8',
@@ -36,6 +37,7 @@ export function registerWebStatic(app: FastifyInstance, staticRoot: string) {
     return sendFile(reply, join(staticRoot, 'index.html'), 'no-cache');
   });
   app.get('/favicon.svg', { config }, async (_request, reply) => sendFile(reply, join(staticRoot, 'favicon.svg'), 'no-cache'));
+  app.get('/robots.txt', { config }, async (_request, reply) => sendFile(reply, join(staticRoot, 'robots.txt'), 'no-cache'));
   app.get<{ Params: { '*': string } }>('/assets/*', { config }, async (request, reply) => {
     const file = request.params['*'];
     if (!/^[a-z0-9_-][a-z0-9_.-]*$/i.test(file)) return reply.code(404).send({ error: 'Файл сайта не найден.' });
