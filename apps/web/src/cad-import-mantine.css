@@ -1,0 +1,49 @@
+.cad-import-compact-heading {
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+}
+
+.cad-import-compact-heading > div {
+  min-width: 0;
+}
+
+.cad-import-compact-heading .mantine-Button-root {
+  flex: 0 0 auto;
+  min-height: 44px;
+}
+
+.cad-import-tools.mantine-Drawer-content {
+  height: auto;
+  max-height: 64vh;
+  max-height: 64dvh;
+  border-radius: var(--mantine-radius-lg) var(--mantine-radius-lg) 0 0;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.cad-import-tools .mantine-Drawer-header {
+  background: var(--surface);
+  border-bottom: 1px solid var(--line);
+}
+
+.cad-import-tools .mantine-Drawer-body {
+  display: grid;
+  gap: 10px;
+  padding: 12px 12px max(16px, env(safe-area-inset-bottom, 0px));
+}
+
+.cad-import-tools .cad-actions {
+  flex-wrap: wrap;
+  gap: 7px;
+}
+
+.cad-import-tools :is(.button, .cad-revision, .mantine-Button-root) {
+  min-height: 44px;
+}
+
+.cad-import-tools .cad-share {
+  padding: 8px 0 0;
+  border-bottom: 0;
+  border-top: 1px solid var(--line);
+}

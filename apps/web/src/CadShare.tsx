@@ -1,5 +1,6 @@
 import { Link2, LoaderCircle, Unlink } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 import { ApiError, errorText } from './api';
 import { revisionNumber } from './format';
 
@@ -22,11 +23,12 @@ async function readReview(endpoint: string, signal: AbortSignal) {
   return result.review;
 }
 
-export function CadShare({ projectId, revisionId, canPublish = true, onExpired, onPublished }: {
+export function CadShare({ projectId, revisionId, canPublish = true, onExpired, onPublished, renderContainer }: {
   projectId: string;
   revisionId: string;
   canPublish?: boolean;
   onPublished?: () => void;
+  renderContainer?: (content: ReactNode) => ReactNode;
   onExpired: (error: ApiError) => void;
 }) {
   const endpoint = `/api/web/cad/projects/${encodeURIComponent(projectId)}/review`;
@@ -119,8 +121,8 @@ export function CadShare({ projectId, revisionId, canPublish = true, onExpired, 
     }
   }
 
-  if (!canPublish && (active === null || active === undefined && !error)) return null;
-  return <section className="cad-share" aria-label="Обзор по ссылке">
+  if (!canPublish && (active === null || active === undefined && !error)) return renderContainer?.(null) ?? null;
+  const content = <section className="cad-share" aria-label="Обзор по ссылке">
     <div className="cad-actions">
       {active === undefined && (error ?
         <button className="button secondary" type="button" onClick={() => { setError(''); setRefresh(value => value + 1); }}>Повторить проверку обзора</button> :
@@ -152,4 +154,5 @@ export function CadShare({ projectId, revisionId, canPublish = true, onExpired, 
     {actionStatus && <p role="status">{actionStatus}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </section>;
+  return renderContainer ? renderContainer(content) : content;
 }

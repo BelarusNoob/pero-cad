@@ -1,3 +1,5 @@
+import { ActionIcon, Button, Drawer } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { ArrowLeft, Box, BrickWall, DoorClosed, FolderOpen, History, Layers3, LoaderCircle, Save, Sparkles, SquareDashed, Trash2, Undo2, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
@@ -46,14 +48,21 @@ import { useCadRead } from './use-cad-read';
 import type { SessionExpired } from './use-cad-read';
 import { emptyWallGraph, usePlannerWalls } from './use-planner-walls';
 import { loadModelView } from './Workspace';
+import './planner-mantine.css';
 
 type ContextPanel = 'room' | 'objects' | 'review';
+const contextTitles: Record<ContextPanel, string> = {
+  room: 'Параметры помещения',
+  objects: 'Объекты',
+  review: 'Согласование',
+};
 type PartSettings = { isEditable(part: Part): boolean; onEdit(part: Part): void };
 type PlacementState = { editor: Omit<PlacementEditor, 'byPartId'>; objects: readonly Placeable[];
   spans: readonly PlannerWallSpan[]; onSelect(target: PlacementTarget): void;
   onPick(part: Part | undefined, target?: PlacementTarget): void };
 const ModelView = lazy(loadModelView);
 const noPoll = () => false;
+const compactPlannerQuery = '(max-width: 47.99375em)';
 
 function RoomDimensions({ draft, rectangular, onChange, disabled }: {
   draft: RoomDraft;
@@ -109,9 +118,10 @@ function PlannerLibrary({ onProject, onExpired }: { onProject: (id: string) => v
           <input required value={name} onChange={event => setName(event.target.value)} maxLength={120} disabled={mutation.busy} />
         </label>
         {error && <p className="form-error" role="alert">{error}</p>}
-        <button className="button primary" type="submit" disabled={!name.trim() || mutation.busy}>
-          {mutation.busy && <LoaderCircle size={16} className="spin" />}Создать помещение
-        </button>
+        <Button type="submit" size="md" autoContrast disabled={!name.trim() || mutation.busy}
+          leftSection={mutation.busy && <LoaderCircle size={16} className="spin" aria-hidden="true" />}>
+          Создать помещение
+        </Button>
       </form>
     </section>
     <section className="cad-card" aria-labelledby="planner-library-title">
@@ -271,7 +281,31 @@ function PlannerConflict({ projectId, furniture, onResolve, onExpired }: {
   </div>;
 }
 
-function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; dark: boolean; onExpired: SessionExpired }) {
+function PlannerSettings({ context, historyOpen, onClose, children }: {
+  context?: ContextPanel;
+  historyOpen: boolean;
+  onClose: () => void;
+  children: ReactNode;
+}) {
+  const compact = useMediaQuery(compactPlannerQuery, undefined, { getInitialValueInEffect: false });
+  const title = context && contextTitles[context];
+  if (!compact) return title && <Dialog title={title} onClose={onClose} wide={context !== 'room'}>{children}</Dialog>;
+
+  return <Drawer opened={!!title && !historyOpen} title={title} position="bottom" radius="lg" onClose={onClose}
+    keepMounted={historyOpen} overlayProps={{ backgroundOpacity: .48 }} transitionProps={{ duration: 0 }}
+    closeButtonProps={{ 'aria-label': 'Закрыть' }} classNames={{
+      content: 'planner-context-drawer', header: 'planner-context-header', title: 'planner-context-title', body: 'planner-context-body',
+    }}>
+    {children}
+  </Drawer>;
+}
+
+function PlannerEditor({ initial, dark, navigation, onExpired }: {
+  initial: PlannerProject;
+  dark: boolean;
+  navigation?: ReactNode;
+  onExpired: SessionExpired;
+}) {
   const [project, setProject] = useState(initial);
   const [draft, setDraft] = useState(() => toRoomDraft(initial.revision.snapshot.room));
   const [blockDrafts, setBlockDrafts] = useState(() => (initial.revision.snapshot.blocks ?? []).map(toBlockDraft));
@@ -685,33 +719,41 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   };
   const closeContext = () => setContext(undefined);
   return <main className="cad-workspace workspace planner-workspace">
-    <div className="planner-toolbar" role="toolbar" aria-label="Инструменты конструктора">
-      <button className="button secondary" type="button" aria-pressed={walls.active} disabled={mutation.busy || conflict || !!aiPreview}
-        onClick={() => { setOpeningsOpen(false); setCatalogOpen(false); setArmedObject(undefined); walls.toggle(); }}>
-        <BrickWall size={16} />Стены
-      </button>
-      <button className="button secondary" type="button" aria-pressed={openingsOpen} disabled={!canPlace}
-        onClick={() => { setCatalogOpen(false); setOpeningsOpen(!openingsOpen); }}><DoorClosed size={16} />Проёмы</button>
-      <button className="button secondary" type="button" aria-pressed={catalogOpen} disabled={!!aiPreview}
-        onClick={() => { setOpeningsOpen(false); setCatalogOpen(!catalogOpen); }}><Layers3 size={16} />Каталог</button>
-      <button className="button secondary" type="button" aria-pressed={assistantOpen} disabled={mutation.busy && !!aiPreview} onClick={() => {
-        if (assistantOpen) { setAssistantOpen(false); showAiPreview(undefined); }
-        else openAssistant();
-      }}><Sparkles size={16} />ИИ</button>
-      <button className="button primary" type="button" disabled={!changed || !parsed.success || !blocksValid || !!interiorError || mutation.busy || conflict || !!aiPreview}
-        onClick={() => void save()}>{mutation.busy ? <LoaderCircle size={16} className="spin" /> : <Save size={16} />}Сохранить</button>
-    </div>
     <div className="planner-project-strip">
-      <div>
-        <h1>{project.name}</h1>
-        <p className="muted">Редакция {revisionNumber(project.revision.number)}{changed && ' · Есть несохранённые изменения'}</p>
+      <div className="planner-project-heading">
+        <div>
+          <h1>{project.name}</h1>
+          <p className="muted">Редакция {revisionNumber(project.revision.number)}{changed && ' · Есть несохранённые изменения'}</p>
+        </div>
+        {navigation}
       </div>
-      <div className="cad-actions">
-        <button className="button small secondary" type="button" disabled={!!aiPreview} onClick={() => setContext('room')}>Параметры помещения</button>
-        <button className="button small secondary" type="button" disabled={!!aiPreview} onClick={() => setContext('objects')}>Объекты</button>
-        <button className="button small secondary" type="button" disabled={!!aiPreview} onClick={() => setContext('review')}>Согласование</button>
+      <div className="cad-actions planner-context-actions">
+        {(Object.keys(contextTitles) as ContextPanel[]).map(panel => <Button key={panel} type="button" variant="default" size="compact-sm"
+          aria-haspopup="dialog" disabled={!!aiPreview} onClick={() => setContext(panel)}>{contextTitles[panel]}</Button>)}
         {!aiPreview && <PlannerDownload project={project} dirty={changed} onExpired={onExpired} />}
       </div>
+    </div>
+    <div className="planner-toolbar" role="toolbar" aria-label="Инструменты конструктора">
+      <Button variant="default" type="button" leftSection={<BrickWall size={16} aria-hidden="true" />}
+        aria-pressed={walls.active} disabled={mutation.busy || conflict || !!aiPreview}
+        onClick={() => { setOpeningsOpen(false); setCatalogOpen(false); setArmedObject(undefined); walls.toggle(); }}>
+        Стены
+      </Button>
+      <Button variant="default" type="button" leftSection={<DoorClosed size={16} aria-hidden="true" />}
+        aria-pressed={openingsOpen} disabled={!canPlace}
+        onClick={() => { setCatalogOpen(false); setOpeningsOpen(!openingsOpen); }}>Проёмы</Button>
+      <Button variant="default" type="button" leftSection={<Layers3 size={16} aria-hidden="true" />}
+        aria-pressed={catalogOpen} disabled={!!aiPreview}
+        onClick={() => { setOpeningsOpen(false); setCatalogOpen(!catalogOpen); }}>Каталог</Button>
+      <Button variant="default" type="button" leftSection={<Sparkles size={16} aria-hidden="true" />}
+        aria-pressed={assistantOpen} disabled={mutation.busy && !!aiPreview} onClick={() => {
+          if (assistantOpen) { setAssistantOpen(false); showAiPreview(undefined); }
+          else openAssistant();
+        }}>ИИ</Button>
+      <Button className="planner-save" type="button" autoContrast
+        leftSection={mutation.busy ? <LoaderCircle size={16} className="spin" aria-hidden="true" /> : <Save size={16} aria-hidden="true" />}
+        disabled={!changed || !parsed.success || !blocksValid || !!interiorError || mutation.busy || conflict || !!aiPreview}
+        onClick={() => void save()}>Сохранить</Button>
     </div>
     {(saved || appearanceRevision !== undefined || invalid || error || conflict) && <div className="planner-messages">
       {saved && <p className="muted" role="status">Помещение сохранено.</p>}
@@ -755,7 +797,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
         <PlannerPlacementButton disabled={!canPlace || draft.openings.length >= 64} onArm={dragging => placeOpening('window', dragging)} onCancel={cancelSourcePlacement}>
           <SquareDashed size={16} />Окно
         </PlannerPlacementButton>
-        <button className="icon-button" type="button" aria-label="Закрыть" onClick={() => setOpeningsOpen(false)}><X size={18} /></button>
+        <ActionIcon variant="subtle" type="button" aria-label="Закрыть" onClick={() => setOpeningsOpen(false)}><X size={18} aria-hidden="true" /></ActionIcon>
       </aside>}
       {catalogOpen && <PlannerCatalog templates={catalogue.data} error={catalogue.error} initial={catalogChoice} dark={dark}
         canAdd={canPlace && blockDrafts.length < maxPlannerBlocks} onChoice={setCatalogChoice} onAdd={appendBlock} onPlace={placeBlock}
@@ -783,8 +825,8 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
         onClose={() => { setAssistantOpen(false); showAiPreview(undefined); }}
         onStale={() => { showAiPreview(undefined); setConflict(true); }} onExpired={onExpired} />}
     </section>
-    {context === 'room' && <Dialog title="Параметры помещения" onClose={closeContext}>
-      <div className="stack-form planner-context-panel">
+    {context !== 'review' && <PlannerSettings context={context} historyOpen={historyOpen} onClose={closeContext}>
+      {context === 'room' && <div className="stack-form planner-context-panel">
         <p className="muted planner-units">Размеры в миллиметрах</p>
         <RoomDimensions draft={draft} rectangular={canEditRectangle} onChange={changeDimensions} disabled={mutation.busy} />
         {rectangular && <p className="planner-interior" aria-label="Внутренние размеры помещения"
@@ -798,10 +840,8 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
             change({ ...draft, wallGraph: plannerWallGraphFromRectangle(room) });
           }}>Задать прямоугольник размерами</button>}
         {!parsed.success && <p className="form-error" role="alert">{fieldsError(parsed)}</p>}
-      </div>
-    </Dialog>}
-    {context === 'objects' && <Dialog title="Объекты" onClose={closeContext} wide>
-      <div className="stack-form planner-context-panel">
+      </div>}
+      {context === 'objects' && <div className="stack-form planner-context-panel">
         <div className="cad-actions">
           <button className="button small secondary" type="button" disabled={!canPlace || draft.openings.length >= 64} onClick={() => addOpening('door')}>
             <DoorClosed size={15} />Добавить дверь
@@ -846,37 +886,44 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
             setError('');
           }}><Trash2 size={15} />Удалить модель</button>
         </fieldset>}
-      </div>
-    </Dialog>}
-    {context === 'review' && <Dialog title="Согласование" onClose={closeContext} wide>
-      <div className="planner-context-panel">
-        <div className="planner-sharing">
-          <CadShare projectId={project.id} revisionId={project.revision.id} onPublished={() => reviewed.refresh()}
-            canPublish={canPublish} onExpired={onExpired} />
-          {(canPublish || !!reviewed.data?.length || !!reviewed.error) &&
-            <button className="button small secondary planner-history-button" type="button" onClick={() => {
-              reviewed.refresh();
-              setHistoryOpen(true);
-            }}><History size={15} />История обзоров</button>}
+      </div>}
+    </PlannerSettings>}
+    {context === 'review' && <CadShare projectId={project.id} revisionId={project.revision.id}
+      onPublished={() => reviewed.refresh()} canPublish={canPublish} onExpired={onExpired}
+      renderContainer={share => <PlannerSettings context="review" historyOpen={historyOpen} onClose={closeContext}>
+        <div className="planner-context-panel">
+          <div className="planner-sharing">
+            {share}
+            {(canPublish || !!reviewed.data?.length || !!reviewed.error) &&
+              <button className="button small secondary planner-history-button" type="button" onClick={() => {
+                reviewed.refresh();
+                setHistoryOpen(true);
+              }}><History size={15} />История обзоров</button>}
+          </div>
+          {!!project.revision.snapshot.blocks?.length &&
+            <PlannerReviewAppearance key={project.revision.id} project={project} disabled={mutation.busy || conflict}
+              onApply={applyAppearance} onStaleBase={() => setConflict(true)} onExpired={onExpired} />}
         </div>
-        {!!project.revision.snapshot.blocks?.length &&
-          <PlannerReviewAppearance key={project.revision.id} project={project} disabled={mutation.busy || conflict}
-            onApply={applyAppearance} onStaleBase={() => setConflict(true)} onExpired={onExpired} />}
-      </div>
-    </Dialog>}
+      </PlannerSettings>} />}
     {historyOpen && <PlannerReviewHistory projectId={project.id} revisions={reviewed.data} error={reviewed.error} dark={dark}
       onRetry={() => reviewed.refresh()} onClose={() => setHistoryOpen(false)} onExpired={onExpired} />}
   </main>;
 }
 
-function PlannerProjectView({ id, dark, onExpired }: { id: string; dark: boolean; onExpired: SessionExpired }) {
+function PlannerProjectView({ id, dark, navigation, onExpired }: {
+  id: string;
+  dark: boolean;
+  navigation?: ReactNode;
+  onExpired: SessionExpired;
+}) {
   const read = useCallback((signal: AbortSignal) => plannerApi.project(id, signal), [id]);
   const project = useCadRead(read, noPoll, onExpired);
   if (!project.data) return <main className="cad-workspace workspace">
+    {navigation && <div className="planner-project-strip">{navigation}</div>}
     {project.error ? <PlannerLoadError error={project.error} onRetry={() => project.refresh()} /> :
       <div className="empty-state" role="status"><LoaderCircle size={27} className="spin" />Открываем помещение…</div>}
   </main>;
-  return <PlannerEditor initial={project.data} dark={dark} onExpired={onExpired} />;
+  return <PlannerEditor initial={project.data} dark={dark} navigation={navigation} onExpired={onExpired} />;
 }
 
 export function CadPlanner({ projectId, account, dark, onHome, onLibrary, onProject, onExpired }: {
@@ -888,15 +935,20 @@ export function CadPlanner({ projectId, account, dark, onHome, onLibrary, onProj
   onProject: (id: string) => void;
   onExpired: SessionExpired;
 }) {
-  return <div className="app-shell cad-shell">
-    <header className="cad-header">
+  const compact = useMediaQuery(compactPlannerQuery, undefined, { getInitialValueInEffect: false });
+  const inlineNavigation = compact && !!projectId;
+  const back = <Button variant="default" type="button" size="compact-sm" onClick={projectId ? onLibrary : onHome}
+    leftSection={projectId ? <FolderOpen size={16} aria-hidden="true" /> : <ArrowLeft size={16} aria-hidden="true" />}>
+    {projectId ? 'Помещения' : 'На главную'}
+  </Button>;
+  return <div className="app-shell cad-shell planner-shell">
+    {!inlineNavigation && <header className="cad-header">
       <Brand />
-      <button className="button secondary" type="button" onClick={projectId ? onLibrary : onHome}>
-        {projectId ? <FolderOpen size={16} /> : <ArrowLeft size={16} />}{projectId ? 'Помещения' : 'На главную'}
-      </button>
+      {back}
       {account}
-    </header>
-    {projectId ? <PlannerProjectView key={projectId} id={projectId} dark={dark} onExpired={onExpired} /> :
+    </header>}
+    {projectId ? <PlannerProjectView key={projectId} id={projectId} dark={dark} onExpired={onExpired}
+      navigation={inlineNavigation && <div className="planner-project-navigation">{back}{account}</div>} /> :
       <PlannerLibrary onProject={onProject} onExpired={onExpired} />}
   </div>;
 }

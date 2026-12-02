@@ -145,7 +145,30 @@ try {
   await model.waitFor({ timeout: 30_000 });
   assert.equal(await model.getAttribute('data-model-revision'), revision, '3D открывается после перезагрузки');
   await page.setViewportSize({ width: 390, height: 844 });
-  assert.ok(await model.isVisible(), 'Просмотр доступен на мобильном экране');
+  const actions = page.getByRole('button', { name: 'Действия модели', exact: true });
+  await actions.waitFor();
+  const canvas = await model.locator('canvas').boundingBox();
+  assert.ok(canvas && canvas.height >= 400, 'Основную площадь мобильного просмотра занимает 3D');
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth),
+    'На телефоне нет горизонтальной прокрутки');
+  await actions.click();
+  const tools = page.getByRole('dialog', { name: 'Действия модели', exact: true });
+  await tools.getByRole('link', { name: 'Скачать исходник', exact: true }).waitFor();
+  await tools.getByRole('checkbox', { name: 'Разрешить комментарии' }).check();
+  await page.keyboard.press('Escape');
+  await tools.waitFor({ state: 'hidden' });
+  await actions.and(page.locator(':focus')).waitFor();
+  await page.setViewportSize({ width: 844, height: 390 });
+  const comments = page.getByRole('checkbox', { name: 'Разрешить комментарии' });
+  await comments.waitFor();
+  assert.equal(await comments.isChecked(), true, 'Поворот экрана сохраняет настройки публикации');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await actions.waitFor();
+  await page.locator('.details-button').click();
+  const details = page.getByRole('dialog', { name: 'Детали редакции', exact: true });
+  await details.locator('.part-options button').first().click();
+  await details.waitFor({ state: 'hidden' });
+  await page.locator('.selected-part').waitFor();
   assert.deepEqual(errors, [], 'Исключения JavaScript в браузере');
   console.log(JSON.stringify({
     scenario: `owner-${sourceFormat}-import`, base, fixture: basename(file), project, revision, partCount, dimensions: actual,
