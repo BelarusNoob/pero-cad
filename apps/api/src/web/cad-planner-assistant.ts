@@ -27,6 +27,9 @@ const selectionSchema = z.object({ blockId: z.string().min(1).max(64).optional()
   openingId: z.string().min(1).max(128).optional(), partId: z.string().min(1).max(768).optional() }).strict();
 const draftSchema = z.object({ room: z.unknown(), blocks: z.unknown().optional(), catalogItems: z.unknown().optional() }).strict();
 const renditionsSchema = z.array(z.string().uuid()).max(3).refine(values => new Set(values).size === values.length);
+// Две фазы распознавания по 125 секунд и запас на чтение и построение сцены.
+const proposalDeadlineMs = 280_000;
+const inferenceTimeoutMessage = 'ИИ не ответил вовремя. Повторите запрос.';
 
 function decorCandidates(instruction: string) {
   const catalog = defaultDecorCatalog();
@@ -51,14 +54,22 @@ function assertHead(project: PlannerProject, baseRevisionId: string) {
 
 async function whileConnected<T>(reply: FastifyReply, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
   const controller = new AbortController();
-  const close = () => {
-    if (!reply.raw.writableFinished) controller.abort();
+  let rejectInterrupted!: (error: Error) => void;
+  const interrupted = new Promise<never>((_, reject) => { rejectInterrupted = reject; });
+  const interrupt = (error: Error) => {
+    rejectInterrupted(error);
+    controller.abort();
   };
+  const close = () => {
+    if (!reply.raw.writableFinished) interrupt(inferenceCancelled());
+  };
+  const timer = setTimeout(() => interrupt(new WebError(504, inferenceTimeoutMessage)), proposalDeadlineMs).unref();
   reply.raw.once('close', close);
-  if (reply.raw.destroyed) close();
   try {
-    return await work(controller.signal);
+    if (reply.raw.destroyed && !reply.raw.writableFinished) throw inferenceCancelled();
+    return await Promise.race([interrupted, work(controller.signal)]);
   } finally {
+    clearTimeout(timer);
     reply.raw.off('close', close);
   }
 }
@@ -71,7 +82,7 @@ function assistantFailure(error: unknown): never {
         ? 'ИИ не смог подготовить предложение. Уточните требуемые размеры.'
         : error.message);
     case 'PROVIDER_TIMEOUT':
-      throw new WebError(504, 'ИИ не ответил вовремя. Повторите запрос.');
+      throw new WebError(504, inferenceTimeoutMessage);
     case 'PROVIDER_CANCELLED':
       console.info('Планировщик: вызов ИИ отменён клиентом.');
       throw new WebError(499, 'Запрос к ИИ отменён.');
