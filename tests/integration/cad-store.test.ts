@@ -1,8 +1,12 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { CadStore } from '../../apps/api/src/web/cad-store.js';
+import { CadObjects } from '../../apps/api/src/web/cad-objects.js';
 import { migrate } from '../../packages/storage/src/migrate.js';
 import { makeGlb } from '../../packages/web-model/src/glb.js';
 import type { Scene } from '../../packages/web-model/src/spec.js';
@@ -176,5 +180,62 @@ describe.skipIf(!connectionString)('хранилище импорта CAD', () =
     expect(failed.error).toBeTruthy();
     expect(await store.finishImport(third!, { scene, glb })).toBe(false);
     expect((await store.queueImport(alice, { ...upload(), projectId: queued.id })).status).toBe('queued');
+  });
+
+  it('сохраняет задание при недоступном исходнике или ошибке записи и завершает его после восстановления тома', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pero-cad-object-retry-'));
+    try {
+      const objects = new CadObjects(root);
+      await objects.prepare();
+      const persistent = new CadStore(pool, objects);
+      const request = upload();
+      const project = await persistent.queueImport(alice, request);
+      const sibling = await persistent.queueImport(bob, upload('Полка.b3d'));
+      const sourceId = createHash('sha256').update(request.source).digest('hex');
+      const source = join(root, sourceId);
+      const heldSource = source + '.held';
+      const readJob = async () => (await pool.query(`
+        SELECT status, attempts, source_object_sha256 FROM cad_import_jobs WHERE project_id=$1
+      `, [project.id])).rows[0];
+      const pending = { status: 'queued', attempts: 0, source_object_sha256: sourceId };
+      const endDelay = () => pool.query(`
+        UPDATE cad_import_jobs SET storage_retry_at=clock_timestamp()-interval '1 second' WHERE project_id=$1
+      `, [project.id]);
+
+      await rename(source, heldSource);
+      await expect(persistent.claimImport()).rejects.toMatchObject({ statusCode: 503 });
+      expect(await readJob()).toEqual(pending);
+      const next = await persistent.claimImport();
+      expect(next?.sourceName).toBe('Полка.b3d');
+      const siblingScene = { ...scene, name: 'Полка', panels: [] };
+      expect(await persistent.finishImport(next!, { scene: siblingScene, glb: makeGlb(siblingScene) })).toBe(true);
+      expect((await persistent.project(bob, sibling.id)).status).toBe('ready');
+      expect(await persistent.claimImport()).toBeNull();
+      await rename(heldSource, source);
+      await endDelay();
+
+      const job = await persistent.claimImport();
+      expect(job?.source).toEqual(request.source);
+      const glbPath = join(root, createHash('sha256').update(glb).digest('hex'));
+      await writeFile(glbPath, 'испорченный файл', { mode: 0o600, flag: 'wx' });
+      await expect(persistent.finishImport(job!, { scene, glb })).rejects.toMatchObject({ statusCode: 503 });
+      expect(await readJob()).toEqual(pending);
+      expect((await persistent.project(alice, project.id)).revisions).toEqual([]);
+      expect(await persistent.claimImport()).toBeNull();
+      await rm(glbPath);
+      await endDelay();
+
+      const retried = await persistent.claimImport();
+      expect(retried?.leaseToken).not.toBe(job?.leaseToken);
+      expect(await persistent.finishImport(job!, { scene, glb })).toBe(false);
+      expect(await persistent.finishImport(retried!, { scene, glb })).toBe(true);
+      const revision = (await persistent.project(alice, project.id)).revisions[0];
+      const reopened = new CadStore(pool, new CadObjects(root));
+      expect((await reopened.revisionAsset(alice, project.id, revision.id, 'source')).data).toEqual(request.source);
+      expect((await reopened.revisionAsset(alice, project.id, revision.id, 'scene')).data).toEqual(scene);
+      expect((await reopened.revisionAsset(alice, project.id, revision.id, 'glb')).data).toEqual(glb);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 });

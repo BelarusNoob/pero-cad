@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import type { Pool, PoolClient } from 'pg';
+import { loadCadBytes, loadCadScene, type CadObjects } from './cad-objects.js';
 import { WebError } from './types.js';
 import { isReviewDecorMaterial } from '../../../../packages/web-model/src/review-decor-material.js';
 import type { Scene } from './types.js';
@@ -86,6 +87,7 @@ type ReviewRow = {
 type EmptyReviewRow = { [Key in keyof ReviewRow]: null };
 type PublicationRow = Omit<ReviewRow, 'number'> & { token_hash: Buffer };
 type EmbedRow = { id: string; created_at: Date };
+type ReviewAsset = { scene: Scene; glb: Buffer };
 
 type ActiveReviewRow = {
   id: string;
@@ -177,10 +179,36 @@ function requireComments(allowed: boolean) {
   if (!allowed) throw new WebError(403, 'В этом обзоре комментарии отключены.');
 }
 
+function sceneEntry<T extends { id: string }>(entries: T[] | undefined, id: string): T | undefined {
+  return Array.isArray(entries)
+    ? entries.find((entry: T) => entry !== null && typeof entry === 'object' && entry.id === id)
+    : undefined;
+}
+
+function findPart(scene: Scene, partId: string) {
+  const panel = sceneEntry(scene.panels, partId);
+  const solid = panel ? undefined : sceneEntry(scene.solids, partId);
+  const preview = panel || solid ? undefined : sceneEntry(scene.previewParts, partId);
+  const part = panel ?? solid ?? preview;
+  if (!part) return undefined;
+  const material = typeof part.materialId === 'string' ? sceneEntry(scene.materials, part.materialId) : undefined;
+  return {
+    name: typeof part.name === 'string' ? part.name : null,
+    replaceable: panel !== undefined || preview?.appearanceEditable === true,
+    material,
+  };
+}
+
+function isReplaceableMaterial(material: Scene['materials'][number] | undefined) {
+  return material !== undefined && typeof material.name === 'string' &&
+    (material.baseMaterialId == null || typeof material.baseMaterialId === 'string') &&
+    (material.sourceMaterialId == null || typeof material.sourceMaterialId === 'string') && isReviewDecorMaterial(material);
+}
+
 export type ReviewOwnerAccess = { ownerKey: string; canUsePlanner: boolean };
 
 export class CadReviewStore {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool, private readonly objects?: CadObjects) {}
 
   async active(owner: ReviewOwnerAccess, projectId: string): Promise<CadReview | null> {
     const { rows } = await this.pool.query<ReviewRow | EmptyReviewRow>(`
@@ -359,9 +387,10 @@ export class CadReviewStore {
     return this.transaction(async client => {
       const active = await this.lockReview(client, hash, expectedId);
       requireAppearance(active.allow_appearance);
-      const part = await this.findPart(client, active.project_id, active.revision_id, partId);
+      const scene = await this.reviewScene(client, active);
+      const part = findPart(scene, partId);
       if (!part) throw new WebError(422, 'Деталь не найдена в опубликованной редакции.');
-      if (!part.replaceable || !isReviewDecorMaterial(part.material)) {
+      if (!part.replaceable || !isReplaceableMaterial(part.material)) {
         throw new WebError(422, 'Для этой детали смена декора недоступна.');
       }
 
@@ -410,19 +439,13 @@ export class CadReviewStore {
         throw new WebError(409, 'Достигнут предел ' + maxCommentsPerRevision + ' комментариев к редакции.');
       }
 
-      const part = await this.findPart(client, active.project_id, active.revision_id, request.partId);
+      const scene = await this.reviewScene(client, active);
+      const part = findPart(scene, request.partId);
       if (!part?.name) throw new WebError(422, 'Деталь не найдена в опубликованной редакции.');
-      if (request.view.openMotionIds?.length) {
-        const { rows } = await client.query<{ found: number }>(`
-          SELECT count(DISTINCT motion.value->>'id')::int AS found
-          FROM cad_revisions r
-          CROSS JOIN LATERAL jsonb_array_elements(CASE
-            WHEN jsonb_typeof(r.scene->'motions')='array' THEN r.scene->'motions' ELSE '[]'::jsonb END) motion
-          WHERE r.project_id=$1 AND r.id=$2 AND motion.value->>'id'=ANY($3::text[])
-        `, [active.project_id, active.revision_id, request.view.openMotionIds]);
-        if (rows[0].found !== request.view.openMotionIds.length) {
-          throw new WebError(422, 'Движение не найдено в опубликованной редакции.');
-        }
+      const motionIds = request.view.openMotionIds;
+      if (motionIds?.length && (new Set(motionIds).size !== motionIds.length ||
+        motionIds.some(id => !sceneEntry(scene.motions, id)))) {
+        throw new WebError(422, 'Движение не найдено в опубликованной редакции.');
       }
       await client.query(`
         INSERT INTO cad_review_comments (review_id, part_id, part_name, text, view, request_key)
@@ -450,29 +473,28 @@ export class CadReviewStore {
   }
 
   async asset(token: string, kind: 'scene' | 'glb', expectedId?: string, audience: ReviewAudience = 'guest'): Promise<Scene | Buffer> {
-    const column = kind === 'scene' ? 'v.scene' : kind === 'glb' ? 'v.glb' : null;
     const hash = lookupHash(token, audience);
-    if (!column || !hash) throw unavailable();
-    const scope = reviewTokenScopes[audience];
-    const { rows } = await this.pool.query<{ id: string; data: Scene | Buffer | null }>(`
-      SELECT publication.id, CASE WHEN $2::text IS NULL OR publication.id::text=$2 THEN ${column} END AS data
-      FROM cad_reviews publication ${scope.join}
-      JOIN cad_revisions v ON v.project_id=publication.project_id AND v.id=publication.revision_id
-      WHERE ${scope.hash}=$1 AND publication.revoked_at IS NULL
-    `, [hash, expectedId ?? null]);
-    const { data } = currentReview(rows[0], expectedId);
-    if (!data) throw unavailable();
-    return data;
+    if (!hash) throw unavailable();
+    if (kind === 'scene') {
+      const { data, digest } = await this.readAsset(hash, kind, expectedId, audience);
+      return loadCadScene(this.objects, data, digest);
+    }
+    if (kind === 'glb') {
+      const { data, digest } = await this.readAsset(hash, kind, expectedId, audience);
+      return loadCadBytes(this.objects, data, digest);
+    }
+    throw unavailable();
   }
 
   async source(token: string, expectedId: string): Promise<{ data: Buffer; sourceName: string; number: number }> {
     const hash = lookupHash(token);
     if (!hash) throw unavailable();
     const { rows } = await this.pool.query<{
-      id: string; allow_original: boolean; data: Buffer | null; source_name: string | null; number: number;
+      id: string; allow_original: boolean; data: Buffer | null; digest: string | null; source_name: string | null; number: number;
     }>(`
       SELECT r.id, r.allow_original, v.number, j.source_name,
-             CASE WHEN r.allow_original AND r.id::text=$2 THEN j.source END AS data
+             CASE WHEN r.allow_original AND r.id::text=$2 THEN j.source END AS data,
+             CASE WHEN r.allow_original AND r.id::text=$2 THEN j.source_object_sha256 END AS digest
       FROM cad_reviews r
       JOIN cad_revisions v ON v.project_id=r.project_id AND v.id=r.revision_id
       LEFT JOIN cad_import_jobs j ON j.project_id=v.project_id AND j.id=v.import_job_id
@@ -481,8 +503,24 @@ export class CadReviewStore {
     `, [hash, expectedId]);
     const row = currentReview(rows[0], expectedId);
     if (!row.allow_original) throw new WebError(403, 'В этом обзоре скачивание исходника отключено.');
-    if (!row.data || !row.source_name) throw new WebError(404, 'Исходник опубликованной редакции недоступен.');
-    return { data: row.data, sourceName: row.source_name, number: row.number };
+    if ((!row.data && !row.digest) || !row.source_name) throw new WebError(404, 'Исходник опубликованной редакции недоступен.');
+    const data = await loadCadBytes(this.objects, row.data, row.digest);
+    return { data, sourceName: row.source_name, number: row.number };
+  }
+
+  private async readAsset<Kind extends keyof ReviewAsset>(hash: Buffer, kind: Kind, expectedId: string | undefined, audience: ReviewAudience) {
+    const column = kind === 'scene' ? 'v.scene' : 'v.glb';
+    const scope = reviewTokenScopes[audience];
+    const { rows } = await this.pool.query<{ id: string; data: ReviewAsset[Kind] | null; digest: string | null }>(`
+      SELECT publication.id, CASE WHEN $2::text IS NULL OR publication.id::text=$2 THEN ${column} END AS data,
+             CASE WHEN $2::text IS NULL OR publication.id::text=$2 THEN ${column}_object_sha256 END AS digest
+      FROM cad_reviews publication ${scope.join}
+      JOIN cad_revisions v ON v.project_id=publication.project_id AND v.id=publication.revision_id
+      WHERE ${scope.hash}=$1 AND publication.revoked_at IS NULL
+    `, [hash, expectedId ?? null]);
+    const row = currentReview(rows[0], expectedId);
+    if (!row.data && !row.digest) throw unavailable();
+    return row;
   }
 
   private async readReview(token: string, expectedId: string | undefined, audience: ReviewAudience) {
@@ -540,26 +578,13 @@ export class CadReviewStore {
     return { version: current.version, comments: formatComments(current.comments) };
   }
 
-  private async findPart(client: PoolClient, projectId: string, revisionId: string, partId: string) {
-    const { rows } = await client.query<{
-      name: string | null;
-      replaceable: boolean;
-      material: Scene['materials'][number] | null;
-    }>(`
-      SELECT p.value->>'name' AS name, p.replaceable, m.value AS material
-      FROM cad_revisions r
-      CROSS JOIN LATERAL (
-        SELECT value, true AS replaceable FROM jsonb_array_elements(r.scene->'panels')
-        UNION ALL
-        SELECT value, false AS replaceable FROM jsonb_array_elements(r.scene->'solids')
-        UNION ALL
-        SELECT value, value->'appearanceEditable' = 'true'::jsonb AS replaceable
-        FROM jsonb_array_elements(r.scene->'previewParts')
-      ) p
-      LEFT JOIN LATERAL jsonb_array_elements(r.scene->'materials') m ON m.value->>'id'=p.value->>'materialId'
-      WHERE r.project_id=$1 AND r.id=$2 AND p.value->>'id'=$3
-    `, [projectId, revisionId, partId]);
-    return rows[0];
+  private async reviewScene(client: PoolClient, review: ActiveReviewRow): Promise<Scene> {
+    const { rows } = await client.query<{ data: Scene | null; digest: string | null }>(`
+      SELECT scene AS data, scene_object_sha256 AS digest FROM cad_revisions WHERE project_id=$1 AND id=$2
+    `, [review.project_id, review.revision_id]);
+    const row = rows[0];
+    if (!row) throw unavailable();
+    return loadCadScene(this.objects, row.data, row.digest);
   }
 
   private async lockReview(client: PoolClient, hash: Buffer, expectedId?: string): Promise<ActiveReviewRow> {

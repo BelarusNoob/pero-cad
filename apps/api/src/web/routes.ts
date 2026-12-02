@@ -16,6 +16,7 @@ import { buildBazisPackage } from './bazis-package.js';
 import { registerCadAssemblyRoutes } from './cad-assembly-routes.js';
 import { CadAssemblyStore } from './cad-assembly-store.js';
 import { createCadImportWorker } from './cad-import-worker.js';
+import { CadObjects } from './cad-objects.js';
 import { ownerAppearanceChanges, ownerAppearanceImageHash, prepareImportedOwnerAppearance } from './cad-owner-appearance.js';
 import { registerCadPlannerRoutes } from './cad-planner-routes.js';
 import { CadPlannerSources } from './cad-planner-sources.js';
@@ -23,7 +24,7 @@ import { CadPlannerStore } from './cad-planner-store.js';
 import { CadReviewEvents } from './cad-review-events.js';
 import { CadReviewStore, type CadGuestReview, type CadReviewCommentView, type ReviewAudience, type ReviewOwnerAccess } from './cad-review-store.js';
 import { CAD_UPLOAD_LIMIT, CadStore, type CadSourceFormat } from './cad-store.js';
-import type { WebOptions } from './config.js';
+import { assertCadObjectRoot, type WebOptions } from './config.js';
 import { registerDecorsRoutes } from './decors-route.js';
 import { registerReleaseRetentionRoute } from './release-retention.js';
 import { digest, LEGACY_DEMO_OWNER, PUBLIC_DEMO_OWNER, WebStore } from './storage.js';
@@ -226,6 +227,13 @@ function commentView(value: unknown): CadReviewCommentView {
 }
 
 export async function registerWebRoutes(app: FastifyInstance, pool: Pool, options: WebOptions) {
+  let objects: CadObjects | undefined;
+  if (options.cadObjectRoot !== undefined) {
+    await assertCadObjectRoot(options.cadObjectRoot, options.staticRoot);
+    objects = new CadObjects(options.cadObjectRoot);
+    await objects.prepare();
+    await assertCadObjectRoot(options.cadObjectRoot, options.staticRoot);
+  }
   const store = new WebStore(pool);
   const accounts = new AccountStore(pool);
   const throttle = createAuthThrottle();
@@ -348,13 +356,13 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   if (options.convertCadImport) {
     registerCadPlannerRoutes(app, new CadPlannerStore(pool), request => requireSession(request, 'design'),
       options.runtime.exportB3d, new CadPlannerSources(pool), options.callPlannerModel);
-    const cad = new CadStore(pool);
-    registerCadAssemblyRoutes(app, { store: new CadAssemblyStore(pool), cad, requireMaster, requireAssembler });
+    const cad = new CadStore(pool, objects);
+    registerCadAssemblyRoutes(app, { store: new CadAssemblyStore(pool, objects), cad, requireMaster, requireAssembler });
     const importWorker = createCadImportWorker(cad, options.convertCadImport);
     app.addHook('onReady', async () => { importWorker.start(); });
     app.addHook('onClose', async () => { await importWorker.stop(); });
 
-    const reviews = new CadReviewStore(pool);
+    const reviews = new CadReviewStore(pool, objects);
     const reviewEvents = new CadReviewEvents();
     app.addHook('preClose', async () => { reviewEvents.shutdown(); });
 

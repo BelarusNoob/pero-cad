@@ -1,4 +1,5 @@
 import type { Pool } from 'pg';
+import { loadCadBytes, loadCadScene, type CadObjects } from './cad-objects.js';
 import { WebError, type Scene } from './types.js';
 
 type AssignmentRow = {
@@ -11,6 +12,7 @@ type AssignmentRow = {
 };
 
 type MasterAssignmentRow = AssignmentRow & { assembler_id: string; assembler_email: string };
+type AssignmentAsset = { scene: Scene; glb: Buffer };
 
 const assignmentColumns = `
   assignment.id, assignment.project_id, project.name AS project_name, assignment.revision_id,
@@ -58,7 +60,7 @@ function masterAssignmentView(row: MasterAssignmentRow) {
 }
 
 export class CadAssemblyStore {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool, private readonly objects?: CadObjects) {}
 
   async listForMaster(organizationId: string, projectId: string) {
     const { rows } = await this.pool.query<MasterAssignmentRow | { id: null }>(`
@@ -135,12 +137,26 @@ export class CadAssemblyStore {
   }
 
   async asset(sessionHash: string, assignmentId: string, revisionId: string, kind: 'scene' | 'glb'): Promise<Scene | Buffer> {
-    const { join, where, values } = assignedRevisionScope(sessionHash, assignmentId, revisionId);
+    const scope = assignedRevisionScope(sessionHash, assignmentId, revisionId);
+    if (kind === 'scene') {
+      const { data, digest } = await this.readAsset(kind, scope);
+      return loadCadScene(this.objects, data, digest);
+    }
+    if (kind === 'glb') {
+      const { data, digest } = await this.readAsset(kind, scope);
+      return loadCadBytes(this.objects, data, digest);
+    }
+    throw assignmentNotFound();
+  }
+
+  private async readAsset<Kind extends keyof AssignmentAsset>(kind: Kind, { join, where, values }: ReturnType<typeof assignedRevisionScope>) {
     const column = kind === 'scene' ? 'r.scene' : 'r.glb';
-    const { rows } = await this.pool.query<{ data: Scene | Buffer }>(`
-      SELECT ${column} AS data FROM cad_revisions r ${join} WHERE ${where}
+    const { rows } = await this.pool.query<{ data: AssignmentAsset[Kind] | null; digest: string | null }>(`
+      SELECT ${column} AS data, ${column}_object_sha256 AS digest
+      FROM cad_revisions r ${join} WHERE ${where}
     `, values);
-    if (!rows[0]) throw assignmentNotFound();
-    return rows[0].data;
+    const row = rows[0];
+    if (!row || (!row.data && !row.digest)) throw assignmentNotFound();
+    return row;
   }
 }

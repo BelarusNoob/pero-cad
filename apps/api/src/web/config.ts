@@ -1,7 +1,8 @@
 import { isIP } from 'node:net';
-import { resolve } from 'node:path';
+import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { callModel } from '../../../../packages/web-model/src/go.js';
 import type { CadImportConvert } from './cad-import-process.js';
+import { resolvedPath } from './cad-objects.js';
 import { registrationMailer, type SendConfirmation } from './registration-mail.js';
 import { digest } from './storage.js';
 import type { WebRuntime } from './types.js';
@@ -15,10 +16,32 @@ export interface WebOptions {
   trustedProxyIp?: string;
   secureCookies: boolean;
   staticRoot: string;
+  cadObjectRoot?: string;
   convertCadImport?: CadImportConvert;
   callPlannerModel?: typeof callModel;
   sendConfirmation?: SendConfirmation;
   runtime: WebRuntime;
+}
+
+function includesPath(parent: string, child: string) {
+  const path = relative(parent, child);
+  return path !== '..' && !path.startsWith(`..${sep}`) && !isAbsolute(path);
+}
+
+function checkCadObjectPaths(cadObjectRoot: string, staticRoot: string) {
+  if (!isAbsolute(cadObjectRoot)) throw new Error('BAZIS_CAD_OBJECT_ROOT: нужен абсолютный путь.');
+  if (includesPath(staticRoot, cadObjectRoot) || includesPath(cadObjectRoot, staticRoot)) {
+    throw new Error('BAZIS_CAD_OBJECT_ROOT: каталог хранилища должен быть отделён от статики сайта.');
+  }
+}
+
+export async function assertCadObjectRoot(cadObjectRoot: string, staticRoot: string) {
+  checkCadObjectPaths(cadObjectRoot, staticRoot);
+  const [objects, site, assets] = await Promise.all([
+    resolvedPath(cadObjectRoot), resolvedPath(staticRoot), resolvedPath(resolve(staticRoot, 'assets')),
+  ]);
+  checkCadObjectPaths(objects, site);
+  checkCadObjectPaths(objects, assets);
 }
 
 export function webConfig(env: Record<string, string>, root: string, publicUrl: string) {
@@ -53,11 +76,15 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
     ? env.BAZIS_WEB_SESSION_SECURE === '1'
     : new URL(publicOrigin).protocol === 'https:';
   const exporter = env.BAZIS_B3D_EXPORTER || 'pero-b3d-export';
+  const staticRoot = resolve(root, env.BAZIS_WEB_DIST || 'apps/web/dist');
+  const configuredObjectRoot = env.BAZIS_CAD_OBJECT_ROOT?.trim();
+  if (configuredObjectRoot !== undefined) checkCadObjectPaths(configuredObjectRoot, staticRoot);
   return {
     invites, systemAdministratorOwners, publicOrigin, secureCookies, trustedProxyIp,
     sendConfirmation: registrationMailer(env),
     demoEnabled: (env.WEB_DEMO_ENABLED ?? env.BAZIS_WEB_DEMO) === '1',
-    staticRoot: resolve(root, env.BAZIS_WEB_DIST || 'apps/web/dist'),
+    staticRoot,
+    cadObjectRoot: configuredObjectRoot === undefined ? undefined : resolve(configuredObjectRoot),
     exporter: exporter.includes('/') || exporter.includes('\\') ? resolve(root, exporter) : exporter,
   };
 }

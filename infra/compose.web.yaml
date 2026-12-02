@@ -26,12 +26,14 @@ services:
       API_HOST: 0.0.0.0
       API_PORT: 8787
       BAZIS_B3D_EXPORTER: /usr/local/bin/pero-b3d-export
+      BAZIS_CAD_OBJECT_ROOT: /var/lib/pero-cad/objects
       PERO_OPENCODE_URL: http://opencode:4096
       PERO_OPENCODE_PROTOCOL: "2"
       PERO_OPENCODE_USERNAME: opencode
       PERO_OPENCODE_PASSWORD: ${PERO_OPENCODE_PASSWORD:?Run npm run web:setup}
       PERO_TEXTURE_DIR: /catalog/textures
     volumes:
+      - cadobjects:/var/lib/pero-cad/objects
       - type: bind
         source: ${PERO_TEXTURE_HOST_DIR:-../runtime/textures}
         target: /catalog/textures
@@ -57,3 +59,4 @@ services:
       - "4096"
 volumes:
   pgdata:
+  cadobjects:
