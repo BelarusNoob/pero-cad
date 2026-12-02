@@ -72,7 +72,7 @@ const instructions = [
   'Подтверждённое измерение записывай как {"mm":4200,"label":7}, где label — указанный в перечне ID настоящей размерной надписи. Выбирай число на соответствующей размерной линии или в подписи именно этого элемента. Для явного размера от пользователя используй {"mm":4200,"quote":"задняя стена 4200 мм"}, где quote — дословная цитата из запроса. Для 4,2 м запиши mm=4200. Не изобретай номера надписей, единицы или масштабы.',
   'У прямоугольника используй kind=rectangle, box из [левая,верхняя,правая,нижняя] координат внутреннего контура. width и depth — опциональные подтверждённые полные размеры. width относится к наружной размерной линии сверху или снизу всего помещения, depth к наружной линии слева или справа. Число без названия размера ищи у середины полной стены. Внутреннюю подпись используй только когда прямо указана ширина или глубина помещения. Размеры окна, двери и отступа относятся к проёмам. Если известен только один полный размер, укажи его и опусти второй.',
   'У непрямоугольного помещения используй kind=outline, points из [x,y] вершин замкнутого контура по порядку, без повторения первой вершины в конце. anchors — подтверждённые длины реальных отрезков {"edge":0,"length":{"mm":4200,"label":7}}. edge начинается с нуля и обозначает отрезок от points[edge] до следующей точки. Помещай только надёжные подписи длины соответствующей стены.',
-  'Перечисли все видимые окна и двери. В openings используй kind=window или door, wall у прямоугольника или edge у контура. Верхняя стена прямоугольника — back, правая — right, нижняя — front, левая — left. Начало back слева, right сверху, front справа, left снизу. Для outline начало — points[edge]. offsetFrom=start по умолчанию. Если отступ подписан от противоположного торца, передай offsetFrom=end. Не считай отступом длину дверного полотна.',
+  'Перечисли все видимые окна и двери. В openings используй kind=window или door, wall у прямоугольника или edge у контура. Верхняя стена прямоугольника — back, правая — right, нижняя — front, левая — left. Начало back слева, right сверху, front справа, left снизу. Для outline начало — points[edge]. Сопоставь подпись отступа с размерной выноской у конкретного торца. Если отступ подписан от противоположного торца, передай offsetFrom=end. Не считай отступом длину дверного полотна.',
   'У проёма укажи подтверждённые offset, width, height и, для окна, bottom (от пола до низа окна). Высоту двери и высоту окна читай из подписи. Для двери низ соответствует полу. Если у проёма известна только графика в плане, можно передать span из двух [x,y] концов проёма вдоль стены и опустить неподписанные offset и width. Уточни неизвестную высоту или уровень низа окна.',
   'При отсутствии подтверждённого масштаба задай короткий вопрос по-русски о длине конкретной стены в миллиметрах. Обычно это задняя или верхняя стена. Для примера допустимый ответ {"kind":"clarify","message":"Какова измеренная длина задней стены в миллиметрах?"}. Верни один JSON без действий и полей вне описанного формата.',
 ].join('\n');
@@ -155,13 +155,15 @@ function labelLine(label: TrustedLabel, evidence: Evidence) {
   return row.slice(first, last + 1).map(item => item.text).join(' ');
 }
 
+const canonical = (text: string) => text.normalize('NFKC').toLowerCase().replace(/ё/gu, 'е')
+  .replace(/\s+/gu, ' ').trim().replace(/[.,;!?]+$/u, '');
+const clauseBreak = /[\r\n;!?]+|[.,]\s+(?!\d)/u;
+
 function userWallMeasure(quote: string, instruction: string) {
   if (measuresAnotherElement(quote)) return false;
   if (wallWords.test(quote) || roomWords.test(quote)) return true;
-  const canonical = (text: string) => text.normalize('NFKC').toLowerCase().replace(/ё/gu, 'е')
-    .replace(/\s+/gu, ' ').trim().replace(/[.,;!?]+$/u, '');
   const fragment = canonical(quote);
-  return instruction.split(/[\r\n;!?]+|[.,]\s+(?!\d)/u).some(clause =>
+  return instruction.split(clauseBreak).some(clause =>
     canonical(clause).includes(fragment) && !measuresAnotherElement(clause));
 }
 
@@ -213,6 +215,89 @@ function rectangleSegments([l, t, r, b]: Rectangle['box']): Record<Wall, Segment
   return { back: [[l, t], [r, t]], right: [[r, t], [r, b]], front: [[r, b], [l, b]], left: [[l, b], [l, t]] };
 }
 
+type OffsetSide = 'start' | 'end';
+type OffsetCue = OffsetSide | 'cross-axis';
+
+const endCaptions = [
+  { axis: 0, lower: true, words: /(?<!\p{L})(?:слева(?!\p{L}|\s+от\s)|(?:от|с)\s+лев\p{L}*\s+(?:угл|кра|торц|стен))|\bfrom\s+(?:the\s+)?left\b/iu },
+  { axis: 0, lower: false, words: /(?<!\p{L})(?:справа(?!\p{L}|\s+от\s)|(?:от|с)\s+прав\p{L}*\s+(?:угл|кра|торц|стен))|\bfrom\s+(?:the\s+)?right\b/iu },
+  { axis: 1, lower: true, words: /(?<!\p{L})(?:сверху(?!\p{L}|\s+от\s)|(?:от|с)\s+верхн\p{L}*\s+(?:угл|кра|торц|стен))|\bfrom\s+(?:the\s+)?top\b/iu },
+  { axis: 1, lower: false, words: /(?<!\p{L})(?:снизу(?!\p{L}|\s+от\s)|(?:от|с)\s+нижн\p{L}*\s+(?:угл|кра|торц|стен))|\bfrom\s+(?:the\s+)?bottom\b/iu },
+] as const;
+
+function captionSides(text: string, segment: Segment, evidence: Evidence): OffsetCue[] {
+  const sides: OffsetCue[] = [];
+  if (/от\s+начал|\bfrom\s+(?:the\s+)?start\b/iu.test(text)) sides.push('start');
+  if (/от\s+(?:конц|противоположного|дальнего|другого\s+(?:конц|торц|кра|угл))|\bfrom\s+(?:the\s+)?(?:end|opposite|other\s+end)\b/iu.test(text)) sides.push('end');
+  const [a, b] = segment.map(item => pixels(item, evidence));
+  const significant = Math.max(1, Math.hypot(b[0] - a[0], b[1] - a[1]) * .10);
+  for (const { axis, lower, words } of endCaptions) {
+    if (!words.test(text)) continue;
+    const delta = b[axis] - a[axis];
+    sides.push(Math.abs(delta) < significant ? 'cross-axis' : (delta > 0) === lower ? 'start' : 'end');
+  }
+  return sides;
+}
+
+function quotedOffsetSides(quote: string, segment: Segment, evidence: Evidence) {
+  const direct = captionSides(quote, segment, evidence);
+  if (direct.some(side => side !== 'cross-axis')) return direct;
+  const fragment = canonical(quote);
+  const sides = [...direct];
+  for (const sentence of evidence.instruction.split(/[\r\n;!?]+|\.(?!\d)/u)) {
+    const clauses = sentence.split(/,(?!\d)/u);
+    for (const [index, clause] of clauses.entries()) {
+      if (!canonical(clause).includes(fragment)) continue;
+      sides.push(...captionSides(clause, segment, evidence));
+      // Через запятую присоединяется уточнение стороны до следующего размера или элемента.
+      for (const step of [-1, 1]) {
+        for (let position = index + step; position >= 0 && position < clauses.length; position += step) {
+          const adjacent = clauses[position];
+          if (/\d/u.test(adjacent) || nonWallMeasure.test(adjacent.replace(/отступ|\boffset\b/giu, ''))) break;
+          const related = captionSides(adjacent, segment, evidence);
+          if (!related.length) break;
+          sides.push(...related);
+        }
+      }
+    }
+  }
+  return sides;
+}
+
+function closestSide(position: number, start: number, end: number, tolerance: number, separation: number): OffsetSide | undefined {
+  const fromStart = Math.abs(position - start), fromEnd = Math.abs(position - end);
+  if (Math.min(fromStart, fromEnd) > tolerance || Math.abs(fromStart - fromEnd) < separation) return;
+  return fromStart < fromEnd ? 'start' : 'end';
+}
+
+function measuredOpeningOffset(measure: Measurement, lengthMm: number, widthMm: number, segment: Segment,
+  range: number[] | undefined, evidence: Evidence) {
+  const fromStart = measure.mm, fromEnd = roundMm(lengthMm - widthMm - fromStart);
+  if (fromEnd < 0) return;
+  if (fromStart === fromEnd) return fromStart;
+
+  const label = 'label' in measure ? evidence.labels.find(item => item.id === measure.label) : undefined;
+  let explicit: OffsetCue[] = [];
+  if (label) explicit = captionSides(labelLine(label, evidence), segment, evidence);
+  else if ('quote' in measure) explicit = quotedOffsetSides(measure.quote, segment, evidence);
+  const named = new Set(explicit.filter(side => side !== 'cross-axis'));
+  if (named.size > 1) return;
+  const namedSide = named.values().next().value;
+  if (namedSide) return namedSide === 'start' ? fromStart : fromEnd;
+
+  // Координаты надписи сверяются с серединами двух возможных размерных отрезков.
+  const projection = label && wallLabelProjection(labelCenter(label), segment, evidence);
+  const half = fromStart / lengthMm / 2;
+  const labelSide = projection && closestSide(projection.along, half, 1 - half, .15, .08);
+  if (labelSide) return labelSide === 'start' ? fromStart : fromEnd;
+
+  const spanSide = range && Math.abs(range[1] - range[0] - widthMm / lengthMm) <= .05 &&
+    closestSide(range[0], fromStart / lengthMm, fromEnd / lengthMm, .05, .04);
+  if (spanSide) return spanSide === 'start' ? fromStart : fromEnd;
+  // Для нейтрального текстового отступа действует начало стены по умолчанию.
+  if ('quote' in measure && !explicit.includes('cross-axis')) return fromStart;
+}
+
 function openingCommand(opening: Opening, wall: string, lengthMm: number, segment: Segment,
   reversed: boolean, evidence: Evidence): Extract<PlannerAiCommand, { op: 'opening.add' }> | string {
   const noun = opening.kind === 'door' ? 'двери' : 'окна';
@@ -235,7 +320,9 @@ function openingCommand(opening: Opening, wall: string, lengthMm: number, segmen
   let offsetMm: number;
   if (opening.offset) {
     if (!proven(opening.offset)) return question('отступ от начала стены для');
-    offsetMm = opening.offsetFrom === 'end' ? roundMm(lengthMm - widthMm - opening.offset.mm) : opening.offset.mm;
+    const measured = measuredOpeningOffset(opening.offset, lengthMm, widthMm, segment, range, evidence);
+    if (measured === undefined) return `Уточните, от какого конца стены ${wall} измерен отступ ${noun}.`;
+    offsetMm = measured;
   } else {
     if (!range) return question('отступ от начала стены для');
     offsetMm = roundMm(lengthMm * range[0]);
