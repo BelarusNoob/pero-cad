@@ -70,7 +70,7 @@ const instructions = [
   'Используй внутренние грани стен и контур только одного помещения. Не считай столы, мебель, рамку страницы или размерные линии стенами. При неполном контуре верни один JSON {"kind":"clarify","message":"Какой участок стены продолжить?"}.',
   'Координаты документа нормированы от 0 до 1000 по каждой оси. Начало в верхнем левом углу. X вправо, растровая Y вниз. Возвращай координаты именно этого изображения. Размеры в результатах измерений выражаются в миллиметрах.',
   'Подтверждённое измерение записывай как {"mm":4200,"label":7}, где label — указанный в перечне ID настоящей размерной надписи. Выбирай число на соответствующей размерной линии или в подписи именно этого элемента. Для явного размера от пользователя используй {"mm":4200,"quote":"задняя стена 4200 мм"}, где quote — дословная цитата из запроса. Для 4,2 м запиши mm=4200. Не изобретай номера надписей, единицы или масштабы.',
-  'У прямоугольника используй kind=rectangle, box из [левая,верхняя,правая,нижняя] координат внутреннего контура. width и depth — опциональные подтверждённые полные размеры. width относится к наружной размерной линии сверху или снизу всего помещения, depth к наружной линии слева или справа. Внутреннюю подпись используй только когда прямо указана ширина или глубина помещения. Размеры окна, двери и отступа относятся к проёмам. Если известен только один полный размер, укажи его и опусти второй.',
+  'У прямоугольника используй kind=rectangle, box из [левая,верхняя,правая,нижняя] координат внутреннего контура. width и depth — опциональные подтверждённые полные размеры. width относится к наружной размерной линии сверху или снизу всего помещения, depth к наружной линии слева или справа. Число без названия размера ищи у середины полной стены. Внутреннюю подпись используй только когда прямо указана ширина или глубина помещения. Размеры окна, двери и отступа относятся к проёмам. Если известен только один полный размер, укажи его и опусти второй.',
   'У непрямоугольного помещения используй kind=outline, points из [x,y] вершин замкнутого контура по порядку, без повторения первой вершины в конце. anchors — подтверждённые длины реальных отрезков {"edge":0,"length":{"mm":4200,"label":7}}. edge начинается с нуля и обозначает отрезок от points[edge] до следующей точки. Помещай только надёжные подписи длины соответствующей стены.',
   'Перечисли все видимые окна и двери. В openings используй kind=window или door, wall у прямоугольника или edge у контура. Верхняя стена прямоугольника — back, правая — right, нижняя — front, левая — left. Начало back слева, right сверху, front справа, left снизу. Для outline начало — points[edge]. offsetFrom=start по умолчанию. Если отступ подписан от противоположного торца, передай offsetFrom=end. Не считай отступом длину дверного полотна.',
   'У проёма укажи подтверждённые offset, width, height и, для окна, bottom (от пола до низа окна). Высоту двери и высоту окна читай из подписи. Для двери низ соответствует полу. Если у проёма известна только графика в плане, можно передать span из двух [x,y] концов проёма вдоль стены и опустить неподписанные offset и width. Уточни неизвестную высоту или уровень низа окна.',
@@ -173,18 +173,23 @@ function verifyWallMeasure(measure: Measurement, evidence: Evidence, near: (cent
   });
 }
 
-function labelNearWall(label: Point, wall: Segment, evidence: Evidence) {
+function wallLabelProjection(label: Point, wall: Segment, evidence: Evidence) {
   const projection = positionOn(label, wall, evidence);
-  return !!projection && projection.along >= -.1 && projection.along <= 1.1 &&
-    projection.distance <= Math.max(12, projection.length * .27);
+  if (projection && projection.along >= -.1 && projection.along <= 1.1 &&
+    projection.distance <= Math.max(12, projection.length * .27)) return projection;
 }
+
+const centralHalf = (along: number) => along >= .25 && along <= .75;
 
 function rectangleLabel([x, y]: Point, line: string, [left, top, right, bottom]: Rectangle['box'], axis: 'width' | 'depth') {
   const dw = right - left, dh = bottom - top;
+  const explicit = roomWords.test(line) && (axis === 'width' ? /ширин|\bwidth\b/iu : /глубин|\bdepth\b/iu).test(line);
   const inside = x >= left && x <= right && y >= top && y <= bottom;
-  if (inside) return roomWords.test(line) && (axis === 'width' ? /ширин|\bwidth\b/iu : /глубин|\bdepth\b/iu).test(line);
-  if (axis === 'width') return x >= left && x <= right && Math.min(Math.abs(y - top), Math.abs(y - bottom)) <= dh * .27;
-  return y >= top && y <= bottom && Math.min(Math.abs(x - left), Math.abs(x - right)) <= dw * .27;
+  if (inside) return explicit;
+  const along = axis === 'width' ? (x - left) / dw : (y - top) / dh;
+  const near = axis === 'width' ? Math.min(Math.abs(y - top), Math.abs(y - bottom)) <= dh * .27
+    : Math.min(Math.abs(x - left), Math.abs(x - right)) <= dw * .27;
+  return along >= 0 && along <= 1 && near && (explicit || centralHalf(along));
 }
 
 const roundMm = (value: number) => Math.round(value * 1000) / 1000 || 0;
@@ -212,7 +217,7 @@ function openingCommand(opening: Opening, wall: string, lengthMm: number, segmen
   reversed: boolean, evidence: Evidence): Extract<PlannerAiCommand, { op: 'opening.add' }> | string {
   const noun = opening.kind === 'door' ? 'двери' : 'окна';
   const question = (size: string) => `Укажите ${size} ${noun} на стене ${wall} в миллиметрах.`;
-  const proven = (size: Measurement) => verify(size, evidence, label => labelNearWall(labelCenter(label), segment, evidence));
+  const proven = (size: Measurement) => verify(size, evidence, label => !!wallLabelProjection(labelCenter(label), segment, evidence));
   if (!opening.height?.mm || !proven(opening.height)) return question('высоту');
   if (opening.kind === 'window' && (!opening.bottom?.mm || !proven(opening.bottom))) return question('высоту низа от пола');
 
@@ -247,8 +252,11 @@ function contourPoints(observation: Outline, evidence: Evidence) {
   for (const anchor of anchors) {
     if (anchor.edge >= points.length || !anchor.length.mm) continue;
     const span = segmentAt(anchor.edge);
-    if (!verifyWallMeasure(anchor.length, evidence, (label, line) => labelNearWall(label, span, evidence) &&
-      (!inLoop(label, points) || (wallWords.test(line) && lengthWords.test(line))))) continue;
+    if (!verifyWallMeasure(anchor.length, evidence, (label, line) => {
+      const projection = wallLabelProjection(label, span, evidence);
+      return !!projection && ((wallWords.test(line) && lengthWords.test(line)) ||
+        (!inLoop(label, points) && centralHalf(projection.along)));
+    })) continue;
     const measured = positionOn(span[1], span, evidence);
     if (measured) scales.push(anchor.length.mm / measured.length);
   }

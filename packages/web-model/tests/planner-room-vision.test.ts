@@ -116,6 +116,19 @@ describe('Разбор обмерного плана помещения', () => 
       .resolves.toMatchObject({ kind: 'clarify', message: expect.stringMatching(/задней стены/u) });
   });
 
+  it('просит длину стены, когда снаружи найден только размер оконного отступа у угла', async () => {
+    const plan = { ...rectangle, width: { mm: 800, label: 4 }, openings: [] };
+    await expect(inferPlannerRoomPlan(input, async () => reply(plan)))
+      .resolves.toEqual({ kind: 'clarify', message: 'Укажите измеренную длину задней стены в миллиметрах.' });
+  });
+
+  it('сохраняет явно подписанную ширину помещения, когда наружная надпись сдвинута к углу', async () => {
+    const shifted = [...labels, label('Ширина помещения 4200', [.166, .253, .240, .273])];
+    const plan = { ...rectangle, width: { mm: 4200, label: 8 }, openings: [] };
+    await expect(inferPlannerRoomPlan({ ...input, labels: shifted }, async () => reply(plan)))
+      .resolves.toEqual({ kind: 'commands', commands: [{ op: 'room', widthMm: 4200, depthMm: 3000 }] });
+  });
+
   it('использует явный размер задней стены для повторного запроса без подписей', async () => {
     const measured = { kind: 'rectangle', box: rectangle.box, width: { mm: 4200, quote: 'задняя стена 4200 мм' }, openings: [] };
     const result = await inferPlannerRoomPlan({ ...input, labels: [], instruction: 'Построй помещение, задняя стена 4200 мм.' },
@@ -176,6 +189,9 @@ describe('Разбор обмерного плана помещения', () => 
     const grounded = { ...observation, anchors: [{ edge: 0, length: { mm: 4000, label: 2 } }] };
     await expect(inferPlannerRoomPlan({ ...input, labels: nearby }, async () => reply(grounded)))
       .resolves.toMatchObject({ kind: 'commands', commands: [expect.objectContaining({ op: 'contour', closed: true })] });
+    const offset = { ...observation, anchors: [{ edge: 0, length: { mm: 800, label: 5 } }] };
+    await expect(inferPlannerRoomPlan({ ...input, labels: [...nearby, label('800', [.126, .158, .154, .174])] }, async () => reply(offset)))
+      .resolves.toMatchObject({ kind: 'clarify', message: expect.stringMatching(/длину верхней стены/u) });
   });
 
   it('отвергает посторонний JSON, инструменты и координаты за пределами рисунка', async () => {
