@@ -57,7 +57,7 @@ export async function verifyChatResilience(browser, base) {
         return route.abort('connectionreset');
       }
       if (request.method() !== 'GET') return route.abort();
-      if (path === '/api/web/session') return route.fulfill({ json: { authenticated: true, demoAvailable: false } });
+      if (path === '/api/web/session') return route.fulfill({ json: { authenticated: true, demoAvailable: false, role: 'sysadmin' } });
       if (path === '/api/web/projects') return route.fulfill({ json: { projects: [first, second].map(({ id, name, updatedAt, pending }) => ({ id, name, updatedAt, pending })) } });
       if (path === '/api/web/models') return route.fulfill({ json: { defaultId: model, models: [{ id: model, name: 'GLM 5.3 Flash', provider: 'opencode-go', available: true, vision: true, chat: true }] } });
       for (const project of [first, second]) {

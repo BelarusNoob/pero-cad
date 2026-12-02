@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { archiveUrl, createProject, login } from './driver.mjs';
 
-const door = { authenticated: true, demoAvailable: false, demoSession: false };
+const door = { authenticated: true, demoAvailable: false, demoSession: false, role: 'sysadmin' };
 const invite = 'isolated-navigation-test';
 const model = 'opencode-go/glm-5.3-flash';
 const snapshot = (name, updatedAt = '2026-03-01T12:00:00.000Z') => ({

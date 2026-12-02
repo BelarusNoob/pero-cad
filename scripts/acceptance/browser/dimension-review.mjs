@@ -117,7 +117,7 @@ async function exercise(browser, base, width) {
         return route.fulfill({ status: 202, json: { project: other } });
       }
       if (request.method() !== 'GET') return route.abort();
-      if (path === '/api/web/session') return route.fulfill({ json: { authenticated: true, demoAvailable: false } });
+      if (path === '/api/web/session') return route.fulfill({ json: { authenticated: true, demoAvailable: false, role: 'sysadmin' } });
       if (path === '/api/web/models') return route.fulfill({ json: { defaultId: modelId, models: [
         { id: modelId, name: 'GLM 5.3 Flash', provider: 'opencode-go', available: !catalogUnavailable, vision: true, chat: true },
       ] } });
