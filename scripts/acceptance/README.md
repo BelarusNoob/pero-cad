@@ -163,3 +163,7 @@ node --import tsx scripts/acceptance/native/cad-furniture-copy.mjs --original "$
 node scripts/acceptance/browser/package-preflight.mjs "$REFERENCE_DIR"
 node --import tsx scripts/acceptance/verify-compound-reference.mjs "$REFERENCE_DIR" test9-retest "$REVISION_DIR"
 ```
+
+## Библиотека и этапы согласования
+
+Сценарий `cad-library-stages.mjs` принимает адрес локального стенда или CT116 и путь к контрольному B3D из 80 деталей. Он создаёт вложенную папку, проверяет поиск по номеру заказа, публикует два этапа и сверяет сумму, фото и неизменную редакцию в открытой гостевой вкладке. Для снимков укажите `--screenshots-dir`.

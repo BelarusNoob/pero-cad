@@ -82,8 +82,41 @@
   padding: 6px 8px;
 }
 
+.viewer-part-tree {
+  display: grid;
+  min-width: 0;
+  gap: 7px;
+}
+
+.part-tree .part-tree-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  min-width: 0;
+  align-items: center;
+  padding-inline-start: min(42px, var(--label-offset, 0px));
+  border-radius: 6px;
+}
+
+.part-tree-branch { min-height: 34px; cursor: pointer; }
+.part-tree-branch:hover { background: var(--hover); }
+.part-tree-branch-name, .part-tree-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.part-tree-branch-name svg, .part-tree-select > svg { flex: 0 0 auto; }
+.part-tree-branch[data-open] .part-tree-branch-name svg { transform: rotate(90deg); }
+.part-tree-item small { color: var(--muted); font-variant-numeric: tabular-nums; }
+.part-tree-visibility { display: grid; width: 34px; min-height: 34px; place-items: center; cursor: pointer; }
+
 @media (max-width: 47.99375em) {
   .model-body .viewport-toolbar { flex-wrap: wrap; }
-  .model-body .layers-button { min-width: 44px; }
-  .model-body :is(.layers-button, .details-button) { min-height: 44px; }
+  .model-body .part-context { overflow: auto; overscroll-behavior: contain; }
+  .model-body :is(.layers-button, .fastener-highlight-button) { min-width: 44px; }
+  .model-body :is(.layers-button, .details-button, .fastener-highlight-button) { min-height: 44px; }
+  .viewer-panel-drawer .part-tree-visibility { width: 44px; min-height: 44px; }
+  .viewer-panel-drawer .part-tree-branch { min-height: 44px; }
 }

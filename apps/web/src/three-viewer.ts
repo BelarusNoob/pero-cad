@@ -37,7 +37,8 @@ export interface DisplayOptions {
 
 interface PartMesh extends ReviewMesh {
   anchor: T.Object3D;
-  edges?: T.LineSegments;
+  edges?: T.LineSegments<T.EdgesGeometry, T.LineBasicMaterial>;
+  fastenerWireframe?: T.Mesh;
 }
 
 export interface ViewerPick {
@@ -155,10 +156,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const standardEdge = new T.LineBasicMaterial({ color: 0x322e29, transparent: true, opacity: .34 });
   const wireEdge = new T.LineBasicMaterial({ color: 0xb3c5cd, transparent: true, opacity: .62 });
   const selectedEdge = new T.LineBasicMaterial({ color: 0xa1e9bd, transparent: true, opacity: .95 });
+  const fastenerEdge = new T.LineBasicMaterial({ color: 0xb95500, transparent: true, opacity: .96, depthWrite: false, toneMapped: false });
+  const fastenerWire = new T.MeshBasicMaterial({ color: fastenerEdge.color, wireframe: true, transparent: true,
+    opacity: .69, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
   const selection = new T.MeshStandardMaterial({ color: 0x69c890, roughness: .82, emissive: 0x123620, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
   const white = new T.MeshStandardMaterial({ color: 0xe3e7e9, roughness: .82, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
   const invisible = new T.MeshBasicMaterial({ visible: false });
-  const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, selection, white, invisible]);
+  const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, fastenerEdge, fastenerWire, selection, white, invisible]);
   const abort = new AbortController();
   const ray = new T.Raycaster();
   const editableParts = editableReviewParts(scene);
@@ -187,6 +191,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   };
   let previewToken = 0;
   let options = initial;
+  let highlightedFasteners = new Set<string>();
   let records: PartMesh[] = [];
   let recordIds = new Map<T.Object3D, string>();
   let model: T.Object3D | undefined;
@@ -456,13 +461,33 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const preview = reviewMode ? reviewMaterials.materialFor(part) : previews.get(part.id)?.material;
     const shaded = options.panelStyle === 'white' ? white : selected && !reviewMode ? selection : part.original;
     part.mesh.material = wire && part.edges ? invisible : preview ?? shaded;
-    if (part.edges) part.edges.material = selected ? selectedEdge : wire ? wireEdge : standardEdge;
+    if (part.edges) {
+      const highlighted = part.mesh.visible && highlightedFasteners.has(part.id);
+      part.edges.material = selected ? selectedEdge : highlighted ? fastenerEdge : wire ? wireEdge : standardEdge;
+      // У гладкой замкнутой сетки может не быть резких рёбер. Подсветка использует её исходные вершины.
+      const showWireframe = highlighted && !selected && part.edges.geometry.getAttribute('position').count === 0;
+      if (showWireframe && !part.fastenerWireframe) {
+        part.fastenerWireframe = new T.Mesh(part.mesh.geometry, fastenerWire);
+        part.mesh.add(part.fastenerWireframe);
+      } else if (!showWireframe && part.fastenerWireframe) {
+        part.fastenerWireframe.removeFromParent();
+        part.fastenerWireframe = undefined;
+      }
+    }
   }
 
   function refreshMaterialDisplay() {
     if (abort.signal.aborted) return;
     for (const part of records) applyDisplay(part);
     render();
+  }
+
+  function setFastenerHighlight(ids: readonly string[]) {
+    if (abort.signal.aborted) return;
+    const next = new Set(ids.filter(id => parts.has(id)));
+    if (next.size === highlightedFasteners.size && [...next].every(id => highlightedFasteners.has(id))) return;
+    highlightedFasteners = next;
+    refreshMaterialDisplay();
   }
 
   function setReviewAppearance(textures?: ReadonlyMap<string, ReviewSurfaceTexture>) {
@@ -479,6 +504,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     gridPaint.color.set(next.dark ? '#465760' : '#859ba1');
     wallLayer?.setDark(next.dark);
     wireEdge.color.set(next.dark ? '#b3c5cd' : '#43565f');
+    fastenerEdge.color.set(next.dark ? '#ffb05b' : '#b95500');
+    fastenerWire.color.copy(fastenerEdge.color);
     for (const part of records) applyDisplay(part);
     render();
   }
@@ -918,6 +945,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   return {
     setView,
     setOptions,
+    setFastenerHighlight,
     setWallEditor,
     setPlacementEditor,
     loadFullModel,

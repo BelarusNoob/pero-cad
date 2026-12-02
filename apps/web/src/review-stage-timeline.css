@@ -1,0 +1,46 @@
+.cad-review-stage-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding-inline: 8px;
+  min-width: 0;
+  flex: 0 0 auto;
+}
+
+.cad-review-stage-open {
+  min-height: 44px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cad-review-stage-open .mantine-Button-label {
+  min-width: 0;
+}
+
+.cad-review-stage-caption {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cad-review-stage-price {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.cad-review-stage-timeline {
+  overflow-wrap: anywhere;
+}
+
+.cad-review-stage-comment {
+  white-space: pre-wrap;
+}
+
+.cad-review-stage-photo-button {
+  min-height: 44px;
+  margin-block: 4px;
+}
+
+.cad-review-stage-photo {
+  max-height: 220px;
+}
