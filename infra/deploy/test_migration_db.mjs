@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough, Readable, Writable } from 'node:stream';
@@ -245,16 +246,23 @@ test('при ошибке pg_dump источник закрывается без
   assert(!order.includes('COMMIT'));
 });
 
-function restoreFixture(t) {
+async function restoreFixture(t) {
   const directory = mkdtempSync(join(tmpdir(), 'pero-migration-db-'));
-  t.after(() => rmSync(directory, { recursive: true, force: true }));
   const dumpPath = join(directory, 'data.dump');
   writeFileSync(dumpPath, 'fixture-dump');
-  return dumpPath;
+  const dump = await open(dumpPath, 'r');
+  t.after(async () => {
+    if (dump.fd >= 0) await dump.close();
+    rmSync(directory, { recursive: true, force: true });
+  });
+  return { dump, dumpPath, directory };
 }
 
-test('передаёт pg_restore файловый дескриптор, фильтрует только setval и фиксирует проверенные отпечатки', async t => {
-  const dumpPath = restoreFixture(t);
+test('передаёт pg_restore проверенный дескриптор после подмены по пути и фиксирует отпечатки', async t => {
+  const { dump, dumpPath, directory } = await restoreFixture(t);
+  const fd = dump.fd;
+  renameSync(dumpPath, join(directory, 'verified.dump'));
+  writeFileSync(dumpPath, 'replaced-by-path');
   const snapshot = state(PRIMARY);
   const toKeep = 'COPY public.web_projects FROM stdin;\nстрока\n\\.\n';
   const probe = 'SELECT ' + "'SELECT pg_catalog.setval(';\n";
@@ -262,10 +270,19 @@ test('передаёт pg_restore файловый дескриптор, фил�
   const chunks = [Buffer.from(`${toKeep}SEL`), Buffer.from('ECT pg_catalog.set'), Buffer.from('val(\'seq\', 1);'),
     Buffer.from(`\r\n${probe}`), large, Buffer.from('\nSELECT pg_catalog.setval('), Buffer.from("'seq', 2);\n  SELECT pg_catalog.setval('keep', 1);\n")];
   const { spawn, order, sql } = scriptedCommands(t, [relations(PRIMARY), ['PERO_MANIFEST', state(PRIMARY, 0)], ['PERO_MANIFEST', snapshot]], { decoder: chunks });
-  const restored = await restoreDatabase({ container, database, dumpPath, manifest: { snapshot }, tables: PRIMARY, spawn });
+  let inheritedDump;
+  const run = (program, args, options) => {
+    if (args[3] === 'pg_restore') inheritedDump = readFileSync(options.stdio[0], 'utf8');
+    return spawn(program, args, options);
+  };
+  // Передаём старый путь в фикстуре, чтобы воспроизвести его подмену на прежней реализации.
+  const restored = await restoreDatabase({ container, database, dump, dumpPath, manifest: { snapshot }, tables: PRIMARY, spawn: run });
   assert.deepEqual(restored, { database, result: 'restored', snapshot });
   const decoder = argumentsOf(spawn)[1];
-  assert.equal(typeof decoder[2].stdio[0], 'number');
+  assert.equal(decoder[2].stdio[0], fd);
+  assert.equal(inheritedDump, 'fixture-dump');
+  assert.equal(dump.fd, fd);
+  assert((await dump.stat()).isFile());
   assert.deepEqual(decoder[1], ['exec', '-i', container, 'pg_restore', '--data-only', '--no-owner', '--no-privileges',
     '--schema=public', ...PRIMARY.map(table => `--table=${table}`), '-f', '-']);
   const original = sql();
@@ -278,12 +295,24 @@ test('передаёт pg_restore файловый дескриптор, фил�
 });
 
 test('эквивалентная база подтверждается без чтения дампа и рестарта sequence', async t => {
+  const { dump } = await restoreFixture(t);
+  const fd = dump.fd;
   const snapshot = state(PRIMARY);
   const { spawn, order, sql } = scriptedCommands(t, [relations(PRIMARY), ['PERO_MANIFEST', snapshot]]);
-  const restored = await restoreDatabase({ container, database, dumpPath: 'not-read', manifest: { snapshot }, tables: PRIMARY, spawn });
+  const restored = await restoreDatabase({ container, database, dump, manifest: { snapshot }, tables: PRIMARY, spawn });
   assert.deepEqual(restored, { database, result: 'already-equivalent', snapshot });
   assert.deepEqual(order, ['psql', 'PERO_RELATIONS', 'PERO_MANIFEST', 'COMMIT']);
   assert(!sql().includes('ALTER SEQUENCE'));
+  assert.equal(dump.fd, fd);
+});
+
+test('закрытый дескриптор отклоняется до запуска psql', async t => {
+  const { dump } = await restoreFixture(t);
+  await dump.close();
+  const spawn = t.mock.fn(() => assert.fail('Подключение к PostgreSQL с закрытым дескриптором'));
+  await assert.rejects(() => restoreDatabase({ container, database, dump, manifest: { snapshot: state(PRIMARY) }, tables: PRIMARY, spawn }),
+    /validated archive dump is not open/u);
+  assert.equal(spawn.mock.callCount(), 0);
 });
 
 test('отличающиеся данные и отсутствующие таблицы отклоняются до декодирования архива', async t => {
@@ -296,8 +325,9 @@ test('отличающиеся данные и отсутствующие таб
     ['другая редакция на цели', PRIMARY, [relations(PRIMARY), ['PERO_MANIFEST', changed]], /different data/u],
   ]) {
     await t.test(label, async scenario => {
+      const { dump } = await restoreFixture(scenario);
       const { spawn, order } = scriptedCommands(scenario, replies);
-      await assert.rejects(() => restoreDatabase({ container, database, dumpPath: 'not-read', manifest: { snapshot: state(tables) }, tables, spawn }), pattern);
+      await assert.rejects(() => restoreDatabase({ container, database, dump, manifest: { snapshot: state(tables) }, tables, spawn }), pattern);
       assert(!order.includes('pg_restore') && !order.includes('COMMIT'));
     });
   }
@@ -309,14 +339,16 @@ test('ошибка декодера и расхождение контрольн
     ['отпечаток', 0, /Restored content differs/u],
   ]) {
     await t.test(label, async scenario => {
-      const dumpPath = restoreFixture(scenario);
+      const { dump } = await restoreFixture(scenario);
+      const fd = dump.fd;
       const snapshot = state(PRIMARY);
       const replies = [relations(PRIMARY), ['PERO_MANIFEST', state(PRIMARY, 0)]];
       if (streamExit === 0) replies.push(['PERO_MANIFEST', state(PRIMARY, 2)]);
       const { spawn, order, sql } = scriptedCommands(scenario, replies, { decoder: [Buffer.from('COPY public.web_projects FROM stdin;\n\\.\n')], streamExit });
-      await assert.rejects(() => restoreDatabase({ container, database, dumpPath, manifest: { snapshot }, tables: PRIMARY, spawn }), pattern);
+      await assert.rejects(() => restoreDatabase({ container, database, dump, manifest: { snapshot }, tables: PRIMARY, spawn }), pattern);
       assert(order.includes('pg_restore'));
       assert(!order.includes('COMMIT') && !sql().includes('ALTER SEQUENCE'));
+      assert.equal(dump.fd, fd);
     });
   }
 });
