@@ -1,0 +1,208 @@
+import * as T from 'three';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createViewer } from '../../apps/web/src/three-viewer.js';
+import type { DisplayOptions, ViewerState } from '../../apps/web/src/three-viewer.js';
+import type { PreviewPart, Scene } from '../../apps/web/src/types.js';
+
+const hooks = vi.hoisted(() => ({
+  load: vi.fn(),
+  animate: vi.fn<(frame: ((time: number) => void) | null) => void>(),
+}));
+
+vi.mock('three', async importOriginal => {
+  const actual = await importOriginal<typeof T>();
+  class Renderer {
+    domElement = Object.assign(new EventTarget(), { style: {}, setAttribute() {}, remove() {} });
+    setAnimationLoop = hooks.animate;
+    setPixelRatio() {}
+    getPixelRatio() { return 1; }
+    setClearColor() {}
+    setSize() {}
+    render() {}
+    dispose() {}
+    forceContextLoss() {}
+  }
+  return { ...actual, WebGLRenderer: Renderer };
+});
+
+vi.mock('three/addons/controls/OrbitControls.js', async () => {
+  const { EventDispatcher, Vector3 } = await vi.importActual<typeof T>('three');
+  class Controls extends EventDispatcher {
+    target = new Vector3();
+    mouseButtons = {};
+    touches = {};
+    update() { return false; }
+    dispose() {}
+  }
+  return { OrbitControls: Controls };
+});
+
+vi.mock('../../apps/web/src/three-assets', async importOriginal => ({
+  ...await importOriginal<typeof import('../../apps/web/src/three-assets.js')>(), loadLocalGlb: hooks.load,
+}));
+
+const initial: DisplayOptions = {
+  groups: { board: true, front: true, back: true, component: true }, hidden: new Set(), hiddenGroups: new Set(),
+  dimensions: false, dark: false, panelStyle: 'color', motionTargets: new Map(),
+};
+
+const createPart = (id: string, groupId?: string): PreviewPart => ({
+  id, moduleId: 'module', groupId, name: id, materialId: 'stock', min: [0, 0, 0], max: [10, 10, 10],
+  role: 'component', appearanceEditable: false,
+});
+
+const scene: Scene = {
+  name: 'Пробный проект', units: 'mm', modules: [{ id: 'module', name: 'Проект' }], materials: [], panels: [],
+  previewParts: [createPart('one', 'subgroup'), createPart('two')], groups: [
+    { id: 'group', name: 'Группа', moduleId: 'module' },
+    { id: 'subgroup', parentId: 'group', name: 'Подгруппа', moduleId: 'module' },
+  ],
+};
+
+let active: ReturnType<typeof createViewer> | undefined;
+
+afterEach(() => {
+  active?.close();
+  active = undefined;
+  vi.unstubAllGlobals();
+  vi.clearAllMocks();
+});
+
+function fixture(firstGeometry?: T.BufferGeometry) {
+  const window = Object.assign(new EventTarget(), { devicePixelRatio: 1, matchMedia: () => ({ matches: true }) });
+  vi.stubGlobal('window', window);
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const host = Object.assign(new EventTarget(), { clientWidth: 520, clientHeight: 420, append() {} });
+  const overlay = { getContext: () => null };
+  const onState = vi.fn<(state: ViewerState) => void>();
+  let resolve!: (value: unknown) => void;
+  hooks.load.mockReturnValue(new Promise(res => { resolve = res; }));
+  const viewer = createViewer(host as unknown as HTMLDivElement, overlay as unknown as HTMLCanvasElement,
+    scene, '/fixture.glb', [], initial, () => undefined, () => undefined, onState);
+  active = viewer;
+
+  const group = new T.Group();
+  const ids = ['one', 'one', 'two', 'unlisted'];
+  const meshes = ids.map((id, index) => {
+    const material = new T.MeshStandardMaterial({ map: new T.Texture() });
+    const geometry = index === 0 && firstGeometry ? firstGeometry : new T.BoxGeometry(.01, .01, .01);
+    const mesh = new T.Mesh(geometry, material);
+    mesh.userData.partId = id;
+    group.add(mesh);
+    return { mesh, material };
+  });
+  async function attach() {
+    const associations = new Map(meshes.map(({ mesh }) => [mesh, { primitives: 0 }]));
+    resolve({ scene: group, parser: { associations } });
+    await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: 2 }));
+    const frame = hooks.animate.mock.lastCall?.[0];
+    expect(frame).toBeTypeOf('function');
+    for (let i = 0; i < meshes.length; i++) frame?.(performance.now());
+  }
+  return { viewer, meshes, attach, close() { viewer.close(); active = undefined; } };
+}
+
+function edges(mesh: T.Mesh) {
+  const line = mesh.children.find((child): child is T.LineSegments<T.EdgesGeometry, T.LineBasicMaterial> =>
+    child instanceof T.LineSegments);
+  if (!line) throw new Error('В загруженной детали нет контура.');
+  return line;
+}
+
+it('показывает контур только у переданных деталей, включая позднюю загрузку всех примитивов GLB', async () => {
+  const f = fixture();
+  const [hardware, hardwareSecondPrimitive, ordinary, unrelated] = f.meshes;
+  f.viewer.setFastenerHighlight(['one', 'one', 'group', 'unlisted']);
+  await f.attach();
+
+  const line = edges(hardware.mesh);
+  const geometry = line.geometry;
+  const highlight = line.material;
+  const normal = edges(ordinary.mesh).material;
+  expect(highlight.color.getHex()).not.toBe(normal.color.getHex());
+  expect(edges(hardwareSecondPrimitive.mesh).material).toBe(highlight);
+  expect(unrelated.mesh.children).toHaveLength(0);
+  for (const { mesh, material } of f.meshes) expect(mesh.material).toBe(material);
+
+  const selectedStyle = { ...initial, selected: 'one' };
+  f.viewer.setOptions(selectedStyle);
+  const selected = line.material;
+  expect(selected).not.toBe(highlight);
+  expect(selected).not.toBe(normal);
+
+  f.viewer.setOptions({ ...initial, hiddenGroups: new Set(['group']) });
+  expect(hardware.mesh.visible).toBe(false);
+  expect(line.material).toBe(normal);
+  f.viewer.setOptions({ ...initial, hidden: new Set(['one']) });
+  expect(hardware.mesh.visible).toBe(false);
+  expect(line.material).toBe(normal);
+  f.viewer.setOptions({ ...initial, groups: { ...initial.groups, component: false } });
+  expect(hardware.mesh.visible).toBe(false);
+  expect(line.material).toBe(normal);
+
+  f.viewer.setOptions({ ...initial, panelStyle: 'wire' });
+  expect(hardware.mesh.visible).toBe(true);
+  expect(line.material).toBe(highlight);
+  expect(edges(ordinary.mesh).material).not.toBe(highlight);
+  f.viewer.setOptions(initial);
+  expect(hardware.mesh.material).toBe(hardware.material);
+
+  const release = vi.fn();
+  highlight.addEventListener('dispose', release);
+  f.viewer.setFastenerHighlight([]);
+  expect(line.material).toBe(normal);
+  expect(line.geometry).toBe(geometry);
+  expect(release).not.toHaveBeenCalled();
+  f.viewer.setFastenerHighlight(['one']);
+  expect(line.material).toBe(highlight);
+  f.close();
+  expect(release).toHaveBeenCalledOnce();
+});
+
+it('сброс до завершения загрузки не оставляет подсветку и не заменяет текстуру', async () => {
+  const f = fixture();
+  f.viewer.setFastenerHighlight(['one']);
+  f.viewer.setFastenerHighlight([]);
+  await f.attach();
+  const [one, , two] = f.meshes;
+  expect(edges(one.mesh).material).toBe(edges(two.mesh).material);
+  expect(one.mesh.material).toBe(one.material);
+  expect(two.mesh.material).toBe(two.material);
+});
+
+it('показывает крепёж без резких рёбер и удаляет дополнительный каркас при отключении', async () => {
+  const surface = new T.SphereGeometry(.005, 32, 24);
+  const f = fixture(surface);
+  const [hardware, , ordinary] = f.meshes;
+  await f.attach();
+  expect(edges(hardware.mesh).geometry.getAttribute('position').count).toBe(0);
+  const overlay = () => hardware.mesh.children.find((child): child is T.Mesh<T.BufferGeometry, T.MeshBasicMaterial> =>
+    child instanceof T.Mesh);
+  expect(overlay()).toBeUndefined();
+
+  f.viewer.setFastenerHighlight(['one']);
+  const wire = overlay();
+  expect(wire?.geometry === surface).toBe(true);
+  expect(wire?.material.wireframe).toBe(true);
+  expect(hardware.mesh.material).toBe(hardware.material);
+  expect(ordinary.mesh.children).toEqual([edges(ordinary.mesh)]);
+  f.viewer.setOptions({ ...initial, hidden: new Set(['one']) });
+  expect(overlay()).toBeUndefined();
+  f.viewer.setOptions(initial);
+  expect(overlay()?.material).toBe(wire?.material);
+  f.viewer.setOptions({ ...initial, selected: 'one' });
+  expect(overlay()).toBeUndefined();
+  f.viewer.setOptions(initial);
+  expect(overlay()).toBeDefined();
+
+  f.viewer.setFastenerHighlight([]);
+  expect(overlay()).toBeUndefined();
+  expect(hardware.mesh.material).toBe(hardware.material);
+  const releaseSurface = vi.fn(), releaseWire = vi.fn();
+  surface.addEventListener('dispose', releaseSurface);
+  wire?.material.addEventListener('dispose', releaseWire);
+  f.viewer.setFastenerHighlight(['one']);
+  f.close();
+  expect(releaseSurface).toHaveBeenCalledOnce();
+  expect(releaseWire).toHaveBeenCalledOnce();
+});

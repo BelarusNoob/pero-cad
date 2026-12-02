@@ -352,6 +352,35 @@ describe('Импорт нативного B3D', () => {
     expect(ids('Один')[3]).toBe('b3d-42');
   });
 
+  it('сохраняет ArtPos панели и тела, включая ведущие нули и повторы, без смены ID или GLB', () => {
+    const body = node('Obj', field('Type', 2004), field('ID', 77), field('Thickness', 8),
+      contour('Contour', ...rectangle(0, 0, 10, 10)));
+    const authored = [panel(60), panel(60), body, panel(42)];
+    const group = (...parts: Native[]) => node('Obj', field('Type', 4001), field('ID', 11), field('ArtPos', 'позиция группы'),
+      node('Objs', ...parts));
+    const positioned = authored.map((part, index) => index === 3 ? part :
+      { ...part, children: [...part.children, field('ArtPos', index < 2 ? ' 001 ' : 'А-002')] });
+    const scene = importB3d(fixture([group(...positioned)]), 'Панели и тело');
+    const base = importB3d(fixture([group(...authored)]), 'Панели и тело');
+    expect(scene.panels.map(part => part.sourcePartNumber)).toEqual(['001', '001', undefined]);
+    expect(scene.solids?.map(part => part.sourcePartNumber)).toEqual(['А-002']);
+    expect(scene.groups).toEqual(base.groups);
+    expect(scene.groups?.[0]).not.toHaveProperty('sourcePartNumber');
+    expect({ ...scene, panels: scene.panels.map(({ sourcePartNumber, ...part }) => part),
+      solids: scene.solids?.map(({ sourcePartNumber, ...part }) => part) }).toEqual(base);
+    expect(makeGlb(scene).equals(makeGlb(base))).toBe(true);
+  });
+
+  it('оставляет поле исходного номера отсутствующим у сомнительного ArtPos', () => {
+    const bad = ['', '   ', 42, '01\u0000', '01\u202e', '\u200b', '1'.repeat(121)];
+    const scene = importB3d(fixture([
+      ...bad.map((value, index) => panel(index + 1, field('ArtPos', value))),
+      panel(50, node('ArtPos', field('Inner', '10'))),
+      panel(51, field('ArtPos', '1'), field('ArtPos', '2')),
+    ]), 'Панели');
+    for (const part of scene.panels) expect(part).not.toHaveProperty('sourcePartNumber');
+  });
+
   it('учитывает поворот родительской группы в мировых габаритах', () => {
     const bytes = fixture([node('Obj', field('Type', 4001), field('ID', 11),
       node('Trans', field('X', 120), field('Ry', Math.SQRT1_2), field('Rw', Math.SQRT1_2)),
@@ -442,14 +471,14 @@ describe('Импорт нативного B3D', () => {
   it('показывает панель профиля 25.17 с преобразованием контейнера и предупреждениями об обработках', () => {
     const cut = profileCut([line([15, 20], [70, 20])], rectangle(-2, 0, 4, 5));
     cut.children.push(field('Front', true));
-    const body = panel(300, contour('Contour', line([0, 0], [100, 0]), arc([50, 0], [100, 0], [0, 0])),
+    const body = panel(300, field('ArtPos', '0001-А'), contour('Contour', line([0, 0], [100, 0]), arc([50, 0], [100, 0], [0, 0])),
       node('Butts', edge25(0, 1), edge25(0, 1), edge25(1)), node('Cuts', cut));
     const bytes = preview25([frame25(), group25([body], node('Trans', field('X', 300), field('Y', 40),
       field('Rz', Math.SQRT1_2), field('Rw', Math.SQRT1_2)))]);
     const scene = importB3d(bytes, 'Полка');
     expect(scene.groups).toMatchObject([{ id: 'b3d-200', name: 'Полка' }]);
     expect(scene.panels).toHaveLength(1);
-    expect(scene.panels[0]).toMatchObject({ id: 'b3d-300', groupId: 'b3d-200', frame: { origin: [300, 40, 0] } });
+    expect(scene.panels[0]).toMatchObject({ id: 'b3d-300', groupId: 'b3d-200', sourcePartNumber: '0001-А', frame: { origin: [300, 40, 0] } });
     expect(scene.bounds.min[0]).toBeCloseTo(250);
     expect(scene.bounds.max[1]).toBeCloseTo(140);
     expect(scene.panels[0].contours?.[0].some(segment => segment.type === 'arc')).toBe(true);

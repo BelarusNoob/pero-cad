@@ -64,6 +64,7 @@ export interface Part {
   moduleId: string;
   groupId?: string;
   name: string;
+  sourcePartNumber?: string;
   materialId: string;
   min: Vec3;
   max: Vec3;

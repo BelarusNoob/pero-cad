@@ -350,6 +350,7 @@ export type Solid = {
   moduleId: string;
   groupId?: string;
   name: string;
+  sourcePartNumber?: string;
   materialId: string;
   role?: string;
   sku?: string;
@@ -362,6 +363,7 @@ export type ScenePanel = {
   id: string;
   moduleId: string;
   name: string;
+  sourcePartNumber?: string;
   materialId: string;
   role: string;
   plane: Plane;

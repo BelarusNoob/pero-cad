@@ -1,6 +1,6 @@
 import { Checkbox, Drawer } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { BookOpen, Box, BrickWall, Check, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, TriangleAlert } from 'lucide-react';
+import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, TriangleAlert, Wrench } from 'lucide-react';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { DecorPanel } from './DecorPanel';
 import { Dialog } from './Dialog';
@@ -9,6 +9,8 @@ import { millimetres, count } from './format';
 import { bounds, displayRoomWalls, floorY, groupHierarchy, partGroup, sceneParts, views } from './geometry';
 import type { View } from './geometry';
 import { PartActions } from './PartActions';
+import { PartTree } from './PartTree';
+import { fastenerPartIds } from './part-tree';
 import type { PlacementEditor, PlacementHint } from './planner-placement-editor-types';
 import { placementKey } from './planner-placement-overlay';
 import type { WallEditor } from './planner-wall-editor-types';
@@ -36,6 +38,7 @@ const panelStyles: { id: PanelStyle; label: string }[] = [
   { id: 'color', label: 'Закрашенные панели' },
 ];
 const panelTitles = { groups: 'Видимость групп', parts: 'Детали редакции' };
+const noFastenerHighlight: readonly string[] = [];
 type Menu = keyof typeof panelTitles | ViewerPick;
 type PlacementStatus = Pick<PlacementHint, 'valid' | 'wallId'> & { label: string };
 const emptyRoom: Scene = { name: 'Помещение', units: 'mm', panels: [], modules: [], materials: [],
@@ -94,6 +97,7 @@ export default function ModelView({
   const [hiddenGroups, setHiddenGroups] = useState(new Set<string>());
   const [selected, setSelected] = useState<string>();
   const [hidden, setHidden] = useState(new Set<string>());
+  const [highlightFasteners, setHighlightFasteners] = useState(false);
   const [wallVisibility, setWallVisibility] = useState<{ revisionId: string; visible: boolean }>();
   const [menu, setMenu] = useState<Menu>();
   const compact = useMediaQuery('(max-width: 47.99375em)');
@@ -125,6 +129,10 @@ export default function ModelView({
   const currentDraftLength = useRef(draftLength);
   currentDraftLength.current = draftLength;
   const parts = useMemo(() => scene ? sceneParts(scene) : [], [scene]);
+  const fasteners = useMemo(() => fastenerPartIds(parts), [parts]);
+  const highlightedFasteners = highlightFasteners ? fasteners : noFastenerHighlight;
+  const currentFastenerHighlight = useRef(highlightedFasteners);
+  currentFastenerHighlight.current = highlightedFasteners;
   const preferredWalls = wallVisibility?.revisionId === revision.id ? wallVisibility.visible : undefined;
   const { wallIds, wallsVisible, displayHidden: normalHidden } = useMemo(() => displayRoomWalls(parts, hidden, preferredWalls), [parts, hidden, preferredWalls]);
   const roomHidden = useMemo(() => replaceRoom ? new Set([...normalHidden,
@@ -182,10 +190,17 @@ export default function ModelView({
   const isOpen = (motion: Motion) => (motionTargets.get(motion.id) ?? motion.base) === 1;
   const openCount = motions.filter(isOpen).length;
   const allOpen = openCount === motions.length;
-  const part = selected && !displayHidden.has(selected) ? parts.find(item => item.id === selected) : undefined;
+  const classification = useMemo(() => {
+    const parents = new Map(scene?.groups?.map(group => [group.id, group.parentId]));
+    return new Map(scene && parts.map(item => [item.id, { category: partGroup(item, scene), hierarchy: groupHierarchy(parents, item.groupId) }]));
+  }, [scene, parts]);
+  const visibleParts = useMemo(() => new Set([...classification].flatMap(([id, layer]) =>
+    groups[layer.category] && !displayHidden.has(id) && !layer.hierarchy.some(group => hiddenGroups.has(group)) ? [id] : [])),
+  [classification, groups, displayHidden, hiddenGroups]);
+  const part = selected && visibleParts.has(selected) ? parts.find(item => item.id === selected) : undefined;
   const mechanism = selected ? mechanismByPart.get(selected) : undefined;
   // Деталь под контекстным меню: правый клик не выбирает деталь, чтобы подсветка не прятала предпросмотр декора.
-  const menuPart = typeof menu === 'object' && !displayHidden.has(menu.id) ? parts.find(item => item.id === menu.id) : undefined;
+  const menuPart = typeof menu === 'object' && visibleParts.has(menu.id) ? parts.find(item => item.id === menu.id) : undefined;
   const mayEditMaterial = menuPart && (reviewAppearance
     ? !!reviewAppearance.onEdit && editableParts.has(menuPart.id)
     : allowLegacyMaterials);
@@ -196,10 +211,6 @@ export default function ModelView({
   const material = scene?.materials.find(item => item.id === part?.materialId);
   const module = scene?.modules.find(item => item.id === part?.moduleId);
   const groupName = scene?.groups?.find(item => item.id === part?.groupId)?.name;
-  const classification = useMemo(() => {
-    const parents = new Map(scene?.groups?.map(group => [group.id, group.parentId]));
-    return new Map(scene && parts.map(item => [item.id, { category: partGroup(item, scene), hierarchy: groupHierarchy(parents, item.groupId) }]));
-  }, [scene, parts]);
   const presentGroups = allGroups.filter(group => [...classification.values()].some(item => item.category === group));
   const limits = useMemo(() => scene && bounds(scene), [scene]);
   const size = poseDimensions?.size ?? limits?.size;
@@ -221,6 +232,7 @@ export default function ModelView({
       controller.current = instance;
       setView(currentWallEditor.current?.active ? 'top' : 'iso');
       instance.setReviewAppearance(currentReviewTextures.current);
+      instance.setFastenerHighlight(currentFastenerHighlight.current);
       return () => {
         onAngle?.(revision.id, instance.angle());
         controller.current = null;
@@ -233,6 +245,7 @@ export default function ModelView({
   }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle, preloadedGlb, canShowEmpty, allowEmptyScene]);
 
   useEffect(() => { controller.current?.setReviewAppearance(reviewTextures); }, [reviewTextures]);
+  useEffect(() => { controller.current?.setFastenerHighlight(highlightedFasteners); }, [highlightedFasteners]);
 
   useEffect(() => { if (viewer.phase === 'ready') onReady?.(); }, [viewer.phase, onReady]);
 
@@ -363,6 +376,28 @@ export default function ModelView({
     setMenu(undefined);
   }
 
+  function showCategory(category: Group, shown: boolean) {
+    setGroups(previous => ({ ...previous, [category]: shown }));
+    if (!shown && selected && classification.get(selected)?.category === category) setSelected(undefined);
+  }
+
+  function showGroup(id: string, shown: boolean) {
+    setHiddenGroups(previous => shown ? reveal(previous, [id]) : new Set([...previous, id]));
+    if (!shown && selected && classification.get(selected)?.hierarchy.includes(id)) setSelected(undefined);
+  }
+
+  function showPart(id: string, shown: boolean) {
+    setHidden(previous => shown ? reveal(previous, [id]) : new Set([...previous, id]));
+    if (!shown && selected === id) setSelected(undefined);
+  }
+
+  function selectTreePart(item: Part) {
+    if (!visibleParts.has(item.id)) return;
+    setSelected(item.id);
+    onPartPick?.(item);
+    setMenu({ id: item.id, point: [12, (cameraHost.current?.clientHeight ?? 200) - 22], touch: false });
+  }
+
   function toggleWalls() {
     setWallVisibility({ revisionId: revision.id, visible: !wallsVisible });
     if (wallsVisible && selected && wallIds.has(selected)) setSelected(undefined);
@@ -406,34 +441,14 @@ export default function ModelView({
 
   const panelContents = panel === 'groups' ? <div className="layer-options scrollable">
     {presentGroups.map(group => <Checkbox key={group} className="layer-option" size={compact ? 'sm' : 'xs'}
-      label={groupNames[group]} checked={groups[group]} {...drawerEscape} onChange={event => {
-        const checked = event.currentTarget.checked;
-        setGroups(previous => ({ ...previous, [group]: checked }));
-        if (!checked && selected && classification.get(selected)?.category === group) setSelected(undefined);
-      }} />)}
+      label={groupNames[group]} checked={groups[group]} {...drawerEscape} onChange={event => showCategory(group, event.currentTarget.checked)} />)}
     {!!scene.groups?.length && <div className="assembly-layers">{scene.groups.map(group => <Checkbox key={group.id}
       className="layer-option" size={compact ? 'sm' : 'xs'} label={group.name} checked={!hiddenGroups.has(group.id)}
-      {...drawerEscape} onChange={event => {
-        const checked = event.currentTarget.checked;
-        setHiddenGroups(previous => {
-          const next = new Set(previous);
-          if (checked) next.delete(group.id);
-          else next.add(group.id);
-          return next;
-        });
-        if (!checked && selected && classification.get(selected)?.hierarchy.includes(group.id)) setSelected(undefined);
-      }} />)}</div>}
-  </div> : panel === 'parts' ? <div className="part-options scrollable">{parts.map(item => {
-    const layer = classification.get(item.id);
-    const displayed = !!layer && groups[layer.category] && !displayHidden.has(item.id) && !layer.hierarchy.some(id => hiddenGroups.has(id));
-    return <button type="button" key={item.id} disabled={!displayed} {...drawerEscape} onClick={() => {
-      setSelected(item.id);
-      onPartPick?.(item);
-      setMenu({ id: item.id, point: [12, (cameraHost.current?.clientHeight ?? 200) - 22], touch: false });
-    }}>
-      <span>{item.name}</span>{selected === item.id ? <Check size={14} /> : !displayed ? <EyeOff size={14} /> : null}
-    </button>;
-  })}</div> : null;
+      {...drawerEscape} onChange={event => showGroup(group.id, event.currentTarget.checked)} />)}</div>}
+  </div> : panel === 'parts' ? <div className="part-options scrollable">
+    <PartTree scene={scene} compact={compact} selected={selected} visible={visibleParts} hiddenParts={hidden}
+      hiddenGroups={hiddenGroups} onSelect={selectTreePart} onPartVisibility={showPart} onGroupVisibility={showGroup} />
+  </div> : null;
 
   return <div className="model-body">
     {parts.length > 0 && <div className="model-commands">
@@ -452,6 +467,7 @@ export default function ModelView({
     <div className="viewport">
       <div className="viewport-host" ref={cameraHost} aria-label="Интерактивная 3D-модель" data-model-phase={viewer.phase}
         data-model-revision={revision.id} data-rendered-parts={viewer.parts}
+        data-filter-visible-parts={visibleParts.size}
         data-placement-tool={placementMode}
         data-wall-tool={canDrawWalls ? wallActive && view === 'top' ? 'drawing' : 'view' : undefined} />
       <canvas className="dimension-canvas" ref={dimensionsOverlay} aria-hidden="true" />
@@ -474,6 +490,10 @@ export default function ModelView({
             aria-label="Группы деталей" title="Группы деталей" onClick={() => setMenu(panel === 'groups' ? undefined : 'groups')}>
             <Layers3 size={16} /><ChevronDown className="layers-arrow" size={12} />
           </button>
+          {fasteners.length > 0 && <button type="button" className="viewer-tool fastener-highlight-button" aria-pressed={highlightFasteners}
+            aria-label="Подсветить крепёж" title="Подсветить крепёж" onClick={() => setHighlightFasteners(value => !value)}>
+            <Wrench size={16} aria-hidden="true" />
+          </button>}
         </div>}
       </div>
       {draftLength !== undefined && draftLength > 0 && <div className="wall-editor-length">
@@ -496,7 +516,7 @@ export default function ModelView({
           <Ruler size={15} />{wallCentimetres(draftLength)} см
         </button>}
       </div>}
-      {typeof menu === 'object' && menuPart && <PartActions part={menuPart} point={menu.point} touch={menu.touch} motion={menuMechanism}
+      {typeof menu === 'object' && menuPart && <PartActions part={menuPart} point={menu.point} touch={menu.touch} compact={compact} motion={menuMechanism}
         warning={menuMechanism && warnings.get(menuMechanism.id)} open={!!menuMechanism && isOpen(menuMechanism)} onHide={() => hidePart(menuPart.id)} onToggle={() => { if (menuMechanism) toggle(menuMechanism); }}
         onMotionSettings={onMotionSettings && (() => { setMenu(undefined); setSelected(menuPart.id); onMotionSettings(menuPart); })}
         onPlannerSettings={mayEditBlock ? () => { setMenu(undefined); setSelected(menuPart.id); plannerPartSettings?.onEdit(menuPart); } : undefined}
