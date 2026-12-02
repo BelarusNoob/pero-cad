@@ -91,22 +91,32 @@ async function invitationForm(page, base, timeout, diagnostics) {
   }
   delete diagnostics.documentStatus;
 
+  const fieldIn = form => form.getByLabel('Код приглашения', { exact: true }).filter({ visible: true });
+  const fallbackIn = form => form.getByRole('button', { name: 'Вход по приглашению', exact: true }).filter({ visible: true });
+  const entryIn = form => fieldIn(form).or(fallbackIn(form)).first();
+  const openForm = async form => {
+    const field = fieldIn(form);
+    await entryIn(form).waitFor({ state: 'visible', timeout: remaining() });
+    if (!await field.isVisible()) await fallbackIn(form).click({ timeout: remaining() });
+    await field.waitFor({ state: 'visible', timeout: remaining() });
+    return form;
+  };
   diagnostics.phase = 'entry';
   const inline = page.getByRole('region', { name: 'Вход в PERO', exact: true });
-  const field = inline.getByLabel('Код приглашения', { exact: true }).filter({ visible: true });
+  const inlineEntry = entryIn(inline);
   const launcher = page.getByRole('button', { name: 'Войти', exact: true })
     .and(page.locator('button[type="button"]')).filter({ visible: true }).first();
-  try { await field.or(launcher).first().waitFor({ state: 'visible', timeout: remaining() }); }
-  catch { throw loginError('LOGIN_ENTRY_UNAVAILABLE', true); }
-  if (await field.isVisible()) return inline;
+  try {
+    await inlineEntry.or(launcher).first().waitFor({ state: 'visible', timeout: remaining() });
+    if (await inlineEntry.isVisible()) return await openForm(inline);
+  } catch { throw loginError('LOGIN_ENTRY_UNAVAILABLE', true); }
 
   diagnostics.phase = 'dialog';
   const dialog = page.getByRole('dialog', { name: 'Вход в PERO', exact: true });
   try {
     await launcher.click({ timeout: remaining() });
-    await dialog.getByLabel('Код приглашения', { exact: true }).waitFor({ state: 'visible', timeout: remaining() });
+    return await openForm(dialog);
   } catch { throw loginError('LOGIN_DIALOG_UNAVAILABLE', true); }
-  return dialog;
 }
 
 export async function login(page, base, invite, diagnostics = {}) {

@@ -29,7 +29,12 @@ export function json(body: unknown, idempotencyKey?: string): RequestInit {
 export const api = {
   session: (signal?: AbortSignal) => request<Session>('/session', { signal }),
   signIn: (token: string) => request<Session>('/session', json({ token })),
+  signInWithPassword: (email: string, password: string) => request<Session>('/session', json({ email, password })),
   signOut: () => request<Session>('/session', { method: 'DELETE' }),
+  requestRegistration: (email: string, organizationName: string) =>
+    request<{ accepted: true }>('/registration', json({ email, organizationName })),
+  confirmRegistration: (token: string, password: string) =>
+    request<{ confirmed: true }>('/registration/confirm', json({ token, password })),
   list: (signal?: AbortSignal) => request<{ projects: ProjectSummary[] }>('/projects', { signal }),
   project: (id: string, signal?: AbortSignal) => request<{ project: Project }>(`/projects/${encodeURIComponent(id)}`, { signal }),
   create: (name: string) => request<{ project: Project }>('/projects', json({ name })),

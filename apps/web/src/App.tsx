@@ -4,6 +4,8 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import { api, ApiError, errorText, unconfirmedResponse } from './api';
 import { usePeroAppearance } from './appearance';
+import { AuthForm, ConfirmEmail } from './AuthForm';
+import type { Credentials } from './AuthForm';
 import { CadHome } from './CadHome';
 import { CadImport } from './CadImport';
 import { CadPlanner } from './CadPlanner';
@@ -98,22 +100,36 @@ function AccountControls({ authenticated, accountBusy, showAccount, theme, onThe
   </div>;
 }
 
-function ShellNavigation({ current, onNavigate }: { current: ShellMode; onNavigate: (mode: ShellMode) => void }) {
+function ShellNavigation({ current, master, onNavigate }: {
+  current: ShellMode;
+  master: boolean;
+  onNavigate: (mode: ShellMode) => void;
+}) {
   const navigateFromLink = (event: MouseEvent, mode: ShellMode) => {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
     event.preventDefault();
     onNavigate(mode);
   };
-  return <nav className="pero-shell-nav" aria-label="Основная навигация">
-    {shellLinks.map(({ id, title, label, href, icon: Icon }) => <NavLink key={id} href={href} className="pero-shell-link"
-      aria-label={title} aria-current={current === id ? 'page' : undefined} active={current === id}
-      leftSection={<Icon size={16} aria-hidden="true" />}
-      label={<><span className="pero-shell-link-full">{title}</span><span className="pero-shell-link-compact">{label}</span></>}
-      onClick={event => navigateFromLink(event, id)} />)}
+  return <nav className="pero-shell-nav" aria-label="Основная навигация" data-master={master || undefined}>
+    {shellLinks.map(({ id, title, label, href, icon: Icon }) => {
+      if (master && id === 'archive') return null;
+      if (master && id === 'planner') return <NavLink key={id} component="button" type="button" disabled className="pero-shell-link"
+        aria-label="Конструктор · В разработке" leftSection={<Icon size={16} aria-hidden="true" />}
+        label={<><span className="pero-shell-link-full">Конструктор · В разработке</span>
+          <span className="pero-shell-link-compact">Конструктор<span className="pero-shell-link-status">В разработке</span></span></>} />;
+      return <NavLink key={id} href={href} className="pero-shell-link"
+        aria-label={title} aria-current={current === id ? 'page' : undefined} active={current === id}
+        leftSection={<Icon size={16} aria-hidden="true" />}
+        label={<><span className="pero-shell-link-full">{title}</span><span className="pero-shell-link-compact">{label}</span></>}
+        onClick={event => navigateFromLink(event, id)} />;
+    })}
   </nav>;
 }
 
-export function App() {
+export function App({ confirmationToken, onCloseConfirmation }: {
+  confirmationToken?: string;
+  onCloseConfirmation: () => void;
+}) {
   const { theme, setTheme, dark } = usePeroAppearance();
   const [session, setSession] = useState<Session>();
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
@@ -141,19 +157,22 @@ export function App() {
   const submittingForm = useRef(false);
   const [formError, setFormError] = useState('');
   const [switchingAccount, setSwitchingAccount] = useState(false);
+  const changingAccount = useRef(false);
   const sessionVersion = useRef(0);
   const accountBusy = starting || switchingAccount;
-  const active = project?.id === route.project ? project : undefined;
+  const confirming = confirmationToken !== undefined;
+  const master = session?.role === 'master';
+  const archiveRequested = archiveRoute(route);
+  const archiveOpen = archiveRequested && !master && !confirming;
+  const active = archiveOpen && project?.id === route.project ? project : undefined;
   const revision = active?.revisions.find(item => item.id === route.revision) ??
     active?.revisions.find(item => item.id === active.activeRevisionId) ?? active?.revisions[0];
   const readOnly = !session?.authenticated || !!session.demoSession;
   const activeRecovery = active ? recoveries.get(active.id) : undefined;
   const cadOpen = route.cad !== undefined || route.planner !== undefined;
-  const archiveOpen = archiveRoute(route);
-  const homeOpen = !cadOpen && !archiveOpen;
+  const homeOpen = !cadOpen && !archiveRequested;
   const teamLogin = !starting && (cadOpen ? readOnly :
     archiveOpen && !session?.authenticated && (!session?.demoAvailable || !!route.project));
-  const formKind = teamLogin ? 'sign-in' : dialog;
 
   const selectRoute = useCallback((next: Route) => {
     if (routeRef.current.project !== next.project || archiveRoute(routeRef.current) !== archiveRoute(next)) {
@@ -220,7 +239,7 @@ export function App() {
   const failRead = useCallback((failure: unknown) => {
     if (failure instanceof ApiError && failure.status === 401) {
       sessionVersion.current++;
-      setSession(previous => ({ authenticated: false, demoAvailable: !!previous?.demoAvailable }));
+      setSession(previous => ({ authenticated: false, demoAvailable: !!previous?.demoAvailable, registrationAvailable: previous?.registrationAvailable }));
       current.current = undefined;
       setProject(undefined);
       setProjects([]);
@@ -335,11 +354,11 @@ export function App() {
 
   // Fetch the viewer code alongside the project data on a cold entry into 3D.
   useEffect(() => {
-    if (route.project && session?.authenticated && tab === 'model') void loadModelView().catch(() => {});
-  }, [route.project, session?.authenticated, tab]);
+    if (archiveOpen && route.project && session?.authenticated && tab === 'model') void loadModelView().catch(() => {});
+  }, [archiveOpen, route.project, session?.authenticated, tab]);
 
   useEffect(() => {
-    if (!route.project || !session?.authenticated || current.current?.id === route.project) return;
+    if (!archiveOpen || !route.project || !session?.authenticated || current.current?.id === route.project) return;
     const id = route.project;
     const abort = new AbortController();
     const stillSelected = projectRead(id, abort.signal);
@@ -349,7 +368,7 @@ export function App() {
     }).catch(failure => { if (stillSelected()) failRead(failure); })
       .finally(() => { if (stillSelected()) setLoadingProject(undefined); });
     return () => abort.abort();
-  }, [route.project, session, reload, storeProject, failRead, projectRead]);
+  }, [archiveOpen, route.project, session, reload, storeProject, failRead, projectRead]);
 
   useEffect(() => {
     const id = active?.id;
@@ -397,7 +416,7 @@ export function App() {
   // материалов сообщает о готовности, и проект перечитывается без ожидания общего опроса.
   useEffect(() => {
     const id = route.project;
-    if (!id) return;
+    if (!archiveOpen || !id) return;
     const abort = new AbortController();
     const refresh = () => {
       api.project(id, abort.signal).then(({ project: found }) => storeProject(found)).catch(() => {});
@@ -407,7 +426,7 @@ export function App() {
       abort.abort();
       window.removeEventListener('pero-project-refresh', refresh);
     };
-  }, [route.project, storeProject]);
+  }, [archiveOpen, route.project, storeProject]);
 
   useEffect(() => {
     const id = active?.id;
@@ -470,7 +489,7 @@ export function App() {
   function goHome() { openEntry({}); }
 
   function openCad(mode: 'cad' | 'planner') {
-    if (!switchingAccount) openEntry({ [mode]: 'list' });
+    if (!switchingAccount && (!master || mode === 'cad')) openEntry({ [mode]: 'list' });
   }
 
   function openProject(id: string) {
@@ -483,36 +502,22 @@ export function App() {
   }
 
   async function submitForm() {
-    if (!formKind || !formValue.trim() || submittingForm.current) return;
+    if (dialog !== 'new-project' || !formValue.trim() || submittingForm.current) return;
     const account = sessionVersion.current;
     const selection = selectionVersion.current;
-    const demoId = session?.demoSession && current.current?.demo ? current.current.id : undefined;
     submittingForm.current = true;
     setFormBusy(true);
     setFormError('');
     try {
-      if (formKind === 'sign-in') {
-        const login = await api.signIn(formValue.trim());
-        if (account !== sessionVersion.current) return;
-        sessionVersion.current++;
-        resetRecovery();
-        current.current = undefined;
-        setProjects([]);
-        setProject(undefined);
-        if (demoId && demoId === routeRef.current.project) navigate({ archive: true }, true);
-        setSession(login);
-        setError('');
-      } else {
-        const created = await api.create(formValue.trim());
-        if (account !== sessionVersion.current) return;
-        if (selection === selectionVersion.current && archiveRoute(routeRef.current)) {
-          navigate({ project: created.project.id });
-          setTab('model');
-          setMobilePane('chat');
-        }
-        storeProject(created.project);
-        setError('');
+      const created = await api.create(formValue.trim());
+      if (account !== sessionVersion.current) return;
+      if (selection === selectionVersion.current && archiveRoute(routeRef.current)) {
+        navigate({ project: created.project.id });
+        setTab('model');
+        setMobilePane('chat');
       }
+      storeProject(created.project);
+      setError('');
       setDialog(undefined);
       setFormValue('');
     } catch (failure) {
@@ -523,29 +528,62 @@ export function App() {
     }
   }
 
+  function beginAccountChange() {
+    if (accountBusy || changingAccount.current) return false;
+    changingAccount.current = true;
+    setSwitchingAccount(true);
+    return true;
+  }
+
+  function endAccountChange() {
+    changingAccount.current = false;
+    setSwitchingAccount(false);
+  }
+
+  async function signIn(credentials: Credentials) {
+    if (!beginAccountChange()) return;
+    const demoId = session?.demoSession && current.current?.demo ? current.current.id : undefined;
+    try {
+      const login = 'token' in credentials
+        ? await api.signIn(credentials.token)
+        : await api.signInWithPassword(credentials.email, credentials.password);
+      sessionVersion.current++;
+      resetRecovery();
+      current.current = undefined;
+      setProjects([]);
+      setProject(undefined);
+      if (demoId && demoId === routeRef.current.project) navigate({ archive: true }, true);
+      setSession(login);
+      setError('');
+      setDialog(undefined);
+    } finally {
+      endAccountChange();
+    }
+  }
+
   async function showDemo() {
-    if (accountBusy || !archiveRoute(routeRef.current)) return;
+    if (!archiveOpen || !archiveRoute(routeRef.current) || !beginAccountChange()) return;
     const account = sessionVersion.current;
     const selection = selectionVersion.current;
-    setSwitchingAccount(true);
     setError('');
     try {
       const { project: demo } = await api.demo();
       if (account !== sessionVersion.current) return;
-      if (!session?.authenticated) setSession({ authenticated: true, demoAvailable: true, demoSession: true });
+      if (!session?.authenticated) setSession({
+        authenticated: true, demoAvailable: true, demoSession: true, registrationAvailable: session?.registrationAvailable,
+      });
       if (selection !== selectionVersion.current || !archiveRoute(routeRef.current)) return;
       openProject(demo.id);
       storeProject(demo);
     } catch (failure) {
       if (account === sessionVersion.current && archiveRoute(routeRef.current)) failRead(failure);
     } finally {
-      setSwitchingAccount(false);
+      endAccountChange();
     }
   }
 
   async function signOut() {
-    if (accountBusy) return;
-    setSwitchingAccount(true);
+    if (!beginAccountChange()) return;
     try {
       const next = await api.signOut();
       sessionVersion.current++;
@@ -559,7 +597,7 @@ export function App() {
     } catch (failure) {
       setError(errorText(failure));
     } finally {
-      setSwitchingAccount(false);
+      endAccountChange();
     }
   }
 
@@ -650,22 +688,29 @@ export function App() {
   }
 
   const selectedRevision = (id: string) => navigate({ project: route.project, revision: id === active?.activeRevisionId ? undefined : id });
-  const shellMode: ShellMode = route.planner ? 'planner' : route.cad ? 'cad' : archiveOpen ? 'archive' : 'home';
+  const shellMode: ShellMode = route.planner ? 'planner' : route.cad ? 'cad' : archiveRequested ? 'archive' : 'home';
   function navigateShell(mode: ShellMode) {
     if (switchingAccount) return;
     if (mode === 'home') goHome();
-    else if (mode === 'archive') openEntry({ archive: true });
-    else openCad(mode);
+    else if (mode === 'archive') {
+      if (!master) openEntry({ archive: true });
+    } else openCad(mode);
   }
 
-  const signIn = formKind === 'sign-in';
-  const form = formKind && <form className="pero-access-form" onSubmit={event => { event.preventDefault(); void submitForm(); }}>
-    <TextInput autoFocus data-autofocus label={signIn ? 'Код приглашения' : 'Название проекта'} size="md"
-      type={signIn ? 'password' : 'text'} placeholder={signIn ? 'Введите код' : 'Например, шкаф в прихожую'}
-      autoComplete={signIn ? 'one-time-code' : 'off'} maxLength={signIn ? 256 : 120} required withAsterisk={false} value={formValue}
+  function closeConfirmation(signInAfter: boolean) {
+    onCloseConfirmation();
+    setError('');
+    navigate({}, true);
+    setDialog(signInAfter ? 'sign-in' : undefined);
+  }
+
+  const authForm = <AuthForm busy={accountBusy} registrationAvailable={!!session?.registrationAvailable} onSignIn={signIn} />;
+  const projectForm = dialog === 'new-project' && <form className="pero-access-form" onSubmit={event => { event.preventDefault(); void submitForm(); }}>
+    <TextInput autoFocus data-autofocus label="Название проекта" size="md"
+      placeholder="Например, шкаф в прихожую" autoComplete="off" maxLength={120} required withAsterisk={false} value={formValue}
       onChange={event => setFormValue(event.target.value)} disabled={formBusy} />
     {formError && <p className="form-error" role="alert">{formError}</p>}
-    <Button size="md" type="submit" disabled={!formValue.trim() || formBusy}>{formBusy ? 'Подождите…' : signIn ? 'Войти' : 'Создать проект'}</Button>
+    <Button size="md" type="submit" disabled={!formValue.trim() || formBusy}>{formBusy ? 'Подождите…' : 'Создать проект'}</Button>
   </form>;
 
   const notice = error && <Alert className="pero-shell-alert" role="alert" color="red" icon={<CircleAlert size={18} aria-hidden="true" />}
@@ -678,13 +723,17 @@ export function App() {
       }}>Обновить</Button>
     </div>
   </Alert>;
-  const popup = !teamLogin && dialog && (!homeOpen || dialog === 'sign-in') && <Dialog title={dialog === 'sign-in' ? 'Вход в PERO' : 'Новый проект'} onClose={() => {
-    if (!formBusy) setDialog(undefined);
-  }}>{form}</Dialog>;
+  const popup = !confirming && !teamLogin && dialog && (!homeOpen || dialog === 'sign-in') &&
+    <Dialog title={dialog === 'sign-in' ? 'Вход в PERO' : 'Новый проект'} onClose={() => {
+      if (!formBusy && !switchingAccount) setDialog(undefined);
+    }}>{dialog === 'sign-in' ? authForm : projectForm}</Dialog>;
 
   let content: ReactNode;
-  if (homeOpen) {
-    content = <CadHome onMode={openCad} />;
+  if (confirming) {
+    content = <ConfirmEmail key={confirmationToken} token={confirmationToken}
+      onHome={() => closeConfirmation(false)} onSignIn={() => closeConfirmation(true)} />;
+  } else if (homeOpen) {
+    content = <CadHome onMode={openCad} plannerDisabled={master} />;
   } else if (starting && !session) {
     content = <main className="pero-access-layout" aria-busy="true"><div className="pero-access-loading" role="status">
       <Loader size="sm" /><Text size="sm">Загрузка…</Text>
@@ -694,8 +743,16 @@ export function App() {
       <Card component="section" className="pero-access-card" withBorder aria-label="Вход в PERO">
         <Title order={1}>Вход для сотрудников</Title>
         <Text size="sm" className="pero-access-context">{route.cad ? 'Загрузить модель' : route.planner ? 'Создать проект' : 'Архив проектов'}</Text>
-        {form}
-        <Button type="button" variant="default" disabled={formBusy} onClick={goHome}>На главную</Button>
+        {authForm}
+        <Button type="button" variant="default" disabled={accountBusy} onClick={goHome}>На главную</Button>
+      </Card>
+    </main>;
+  } else if (master && (route.planner || archiveRequested)) {
+    content = <main className="pero-access-layout">
+      <Card component="section" className="pero-access-card" withBorder aria-labelledby="access-denied-title">
+        <Title order={1} id="access-denied-title">{route.planner ? 'Конструктор недоступен' : 'Архив проектов недоступен'}</Title>
+        <Text size="sm">Этот раздел недоступен для вашей учётной записи.</Text>
+        <Button type="button" variant="default" onClick={goHome}>На главную</Button>
       </Card>
     </main>;
   } else if (route.planner && !readOnly) {
@@ -730,14 +787,14 @@ export function App() {
     </div>;
   }
 
-  return <AppShell mode="static" header={{ height: { base: 104, sm: 64 } }} className="pero-shell" transitionDuration={0}>
-    <AppShell.Header className="pero-shell-header">
+  return <AppShell mode="static" header={{ height: { base: confirming ? 52 : 104, sm: 64 } }} className="pero-shell" transitionDuration={0}>
+    <AppShell.Header className="pero-shell-header" data-confirming={confirming || undefined}>
       <Brand />
-      <ShellNavigation current={shellMode} onNavigate={navigateShell} />
-      <AccountControls authenticated={!readOnly} accountBusy={accountBusy} showAccount={homeOpen || !teamLogin && (!starting || !!session)} theme={theme} onTheme={setTheme}
+      {!confirming && <ShellNavigation current={shellMode} master={master} onNavigate={navigateShell} />}
+      <AccountControls authenticated={!readOnly} accountBusy={accountBusy} showAccount={!confirming && (homeOpen || !teamLogin && (!starting || !!session))} theme={theme} onTheme={setTheme}
         onSignIn={() => openDialog('sign-in')} onSignOut={() => { void signOut(); }} />
     </AppShell.Header>
-    <AppShell.Section className="pero-shell-body">{notice}{content}</AppShell.Section>
+    <AppShell.Section className="pero-shell-body">{!confirming && notice}{content}</AppShell.Section>
     {popup}
   </AppShell>;
 }

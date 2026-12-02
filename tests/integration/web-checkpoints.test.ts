@@ -47,7 +47,7 @@ describe.skipIf(!connectionString)('PostgreSQL: повторное чтение 
     await admin.query(`CREATE SCHEMA "${schema}"`);
     pool=new pg.Pool({connectionString,options:`-c search_path=${schema},pg_catalog`});
     for(const file of ['004_web_projects.sql','005_shared_web_demo.sql','006_web_viewer_cache.sql','007_web_model_receipts.sql',
-      '008_web_release_gate.sql','009_web_receipt_telemetry.sql','010_web_dimension_reviews.sql','011_web_turn_checkpoints.sql','012_web_receipt_diagnostics.sql'])
+      '008_web_release_gate.sql','009_web_receipt_telemetry.sql','010_web_dimension_reviews.sql','011_web_turn_checkpoints.sql','012_web_receipt_diagnostics.sql', '025_web_organizations.sql'])
       await pool.query(await readFile(new URL(`../../packages/storage/migrations/${file}`,import.meta.url),'utf8'));
     store=new WebStore(pool);
     folder=await mkdtemp(join(tmpdir(),'pero-checkpoint-fixtures-'));

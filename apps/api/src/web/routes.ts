@@ -8,6 +8,8 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
 import { defaultDecorCatalog } from '@bazis/web-model';
 import { applyImportedMotion, importedMotionChangeSchema } from '../../../../packages/web-model/src/imported-motion.js';
+import { accountPassword, canonicalEmail, createAuthThrottle, hashAccountPassword, verifyAccountPassword } from './account-auth.js';
+import { AccountStore } from './account-store.js';
 import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
@@ -37,7 +39,7 @@ const IMAGE_LIMIT = 8 * 1024 * 1024;
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 const PNG_END = Buffer.from([0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130]);
 const JPEG_END = Buffer.from([0xff, 0xd9]);
-const PUBLIC_DEMO: Session = { owner_key: PUBLIC_DEMO_OWNER, invite_hash: null };
+const PUBLIC_DEMO: Session = { kind: 'demo', owner_key: PUBLIC_DEMO_OWNER };
 const legacyDemo = new RegExp(LEGACY_DEMO_OWNER);
 
 function cookie(request: FastifyRequest, name: string): string | undefined {
@@ -209,6 +211,9 @@ function commentView(value: unknown): CadReviewCommentView {
 
 export async function registerWebRoutes(app: FastifyInstance, pool: Pool, options: WebOptions) {
   const store = new WebStore(pool);
+  const accounts = new AccountStore(pool);
+  const throttle = createAuthThrottle();
+  const { publicOrigin, sendConfirmation } = options;
   const activity = new ActivityFeed();
   const worker = createWebWorker(store, options.runtime, activity);
   await app.register(multipart, {
@@ -219,8 +224,8 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     route.config = { ...route.config, webEndpoint: true };
   });
   let sessionCleanup: NodeJS.Timeout | undefined;
-  const pruneSessions = () => store.pruneExpiredSessions().catch(() => {
-    console.error('Сайт: очистка истёкших сессий не завершена.');
+  const pruneSessions = () => Promise.all([store.pruneExpiredSessions(), accounts.pruneExpiredRegistrations()]).catch(() => {
+    console.error('Сайт: очистка истёкших сессий и подтверждений не завершена.');
   });
   app.addHook('onReady', async () => {
     worker.start();
@@ -270,7 +275,8 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     if (hash) {
       const session = await store.session(hash);
       if (session) {
-        if (session.invite_hash === null) {
+        if (session.kind === 'account') return session;
+        if (session.kind === 'demo') {
           if (options.demoEnabled && legacyDemo.test(session.owner_key)) return session;
         } else if (options.invites.get(session.owner_key) === session.invite_hash) {
           return session;
@@ -280,11 +286,16 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     return options.demoEnabled && cookie(request, DEMO_COOKIE) === '1' ? PUBLIC_DEMO : null;
   }
 
-  async function requireSession(request: FastifyRequest, write = false): Promise<string> {
+  function requireDesigner(session: Session) {
+    if (session.kind === 'account') throw new WebError(403, 'Конструктор доступен системному администратору.');
+  }
+
+  async function requireSession(request: FastifyRequest, access: 'read' | 'write' | 'design' | 'design-write' = 'read'): Promise<string> {
     const session = await currentSession(request);
-    if (!session) throw new WebError(401, 'Войдите по ключу приглашения.');
-    if (write && session.invite_hash === null) {
-      throw new WebError(403, 'Для изменения проекта войдите по ключу приглашения.');
+    if (!session) throw new WebError(401, 'Войдите в PERO CAD.');
+    if (access === 'design' || access === 'design-write') requireDesigner(session);
+    if ((access === 'write' || access === 'design-write') && session.kind === 'demo') {
+      throw new WebError(403, 'Войдите в PERO CAD для изменения проекта.');
     }
     return session.owner_key;
   }
@@ -299,7 +310,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   }
 
   if (options.convertCadImport) {
-    registerCadPlannerRoutes(app, new CadPlannerStore(pool), request => requireSession(request, true),
+    registerCadPlannerRoutes(app, new CadPlannerStore(pool), request => requireSession(request, 'design-write'),
       options.runtime.exportB3d, new CadPlannerSources(pool), options.callPlannerModel);
     const cad = new CadStore(pool);
     const importWorker = createCadImportWorker(cad, options.convertCadImport);
@@ -311,11 +322,11 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     app.addHook('preClose', async () => { reviewEvents.shutdown(); });
 
     app.get<{ Params: { projectId: string } }>('/cad/projects/:projectId/review', async request => ({
-      review: await reviews.active(await requireSession(request, true), id(request.params.projectId, 'Проект не найден.')),
+      review: await reviews.active(await requireSession(request, 'write'), id(request.params.projectId, 'Проект не найден.')),
     }));
     app.post<{ Params: { projectId: string }; Body: { revisionId?: unknown; allowAppearance?: unknown; allowComments?: unknown } }>(
       '/cad/projects/:projectId/review', { bodyLimit: 1024 }, async (request, reply) => {
-        const owner = await requireSession(request, true);
+        const owner = await requireSession(request, 'write');
         const projectId = id(request.params.projectId, 'Проект не найден.');
         const revisionId = id(stringValue(request.body?.revisionId, 'редакцию', 36), 'Редакция не найдена.');
         const allowAppearance = request.body?.allowAppearance;
@@ -331,7 +342,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     );
     app.delete<{ Params: { projectId: string; reviewId: string } }>(
       '/cad/projects/:projectId/review/:reviewId', async (request, reply) => {
-        const owner = await requireSession(request, true);
+        const owner = await requireSession(request, 'write');
         const projectId = id(request.params.projectId, 'Проект не найден.');
         const reviewId = id(request.params.reviewId, 'Обзор не найден.');
         await reviews.revoke(owner, projectId, reviewId);
@@ -389,7 +400,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     app.get<{ Params: { projectId: string; revisionId: string } }>(
       '/cad/projects/:projectId/revisions/:revisionId/comments', async request => ({
         comments: await reviews.ownerComments(
-          await requireSession(request, true),
+          await requireSession(request, 'write'),
           id(request.params.projectId, 'Проект не найден.'),
           id(request.params.revisionId, 'Редакция не найдена.'),
         ),
@@ -407,11 +418,11 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     });
 
     app.get('/cad/projects', async request => ({
-      projects: await cad.list(await requireSession(request, true)),
+      projects: await cad.list(await requireSession(request, 'write')),
     }));
 
     async function queueCadImport(request: FastifyRequest, reply: FastifyReply, projectId?: string) {
-      const owner = await requireSession(request, true);
+      const owner = await requireSession(request, 'write');
       const key = requestKey(request);
       const input = await cadUpload(request, projectId !== undefined);
       const project = await cad.queueImport(owner, { ...input, projectId, requestKey: key });
@@ -426,13 +437,13 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
 
     app.get<{ Params: { projectId: string } }>('/cad/projects/:projectId', async request => ({
       project: await cad.project(
-        await requireSession(request, true), id(request.params.projectId, 'Проект не найден.'),
+        await requireSession(request, 'write'), id(request.params.projectId, 'Проект не найден.'),
       ),
     }));
 
     app.post<{ Params: { projectId: string }; Body: { baseRevisionId?: unknown; changes?: unknown } }>(
       '/cad/projects/:projectId/appearance', { bodyLimit: 32_768 }, async (request, reply) => {
-        const owner = await requireSession(request, true);
+        const owner = await requireSession(request, 'write');
         const projectId = id(request.params.projectId, 'Проект не найден.');
         const baseRevisionId = id(stringValue(request.body?.baseRevisionId, 'базовую редакцию', 36), 'Редакция не найдена.');
         const changes = ownerAppearanceChanges(request.body?.changes);
@@ -443,7 +454,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     );
     app.post<{ Params: { projectId: string }; Body: { baseRevisionId?: unknown; targetId?: unknown; motion?: unknown } }>(
       '/cad/projects/:projectId/motions', { bodyLimit: 2048 }, async (request, reply) => {
-        const owner = await requireSession(request, true);
+        const owner = await requireSession(request, 'write');
         const projectId = id(request.params.projectId, 'Проект не найден.');
         const baseRevisionId = id(stringValue(request.body?.baseRevisionId, 'базовую редакцию', 36), 'Редакция не найдена.');
         const change = importedMotionChangeSchema.safeParse({ targetId: request.body?.targetId, motion: request.body?.motion });
@@ -460,13 +471,13 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     );
     app.get<{ Params: { projectId: string; revisionId: string } }>(
       '/cad/projects/:projectId/revisions/:revisionId/appearance', async request => ({
-        overrides: await cad.getOwnerAppearance(await requireSession(request, true),
+        overrides: await cad.getOwnerAppearance(await requireSession(request, 'write'),
           id(request.params.projectId, 'Проект не найден.'), id(request.params.revisionId, 'Редакция не найдена.')),
       }),
     );
     app.get<{ Params: { projectId: string; revisionId: string; sha256: string } }>(
       '/cad/projects/:projectId/revisions/:revisionId/appearance/images/:sha256', async (request, reply) => {
-        const texture = await cad.getOwnerAppearanceImage(await requireSession(request, true),
+        const texture = await cad.getOwnerAppearanceImage(await requireSession(request, 'write'),
           id(request.params.projectId, 'Проект не найден.'), id(request.params.revisionId, 'Редакция не найдена.'),
           ownerAppearanceImageHash(request.params.sha256));
         return reply.header('Cache-Control', 'private, no-store').type(texture.mimeType).send(texture.bytes);
@@ -475,7 +486,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
 
     app.get<{ Params: { projectId: string; revisionId: string; asset: string } }>(
       '/cad/projects/:projectId/revisions/:revisionId/:asset', async (request, reply) => {
-        const owner = await requireSession(request, true);
+        const owner = await requireSession(request, 'write');
         const { projectId, revisionId, asset } = request.params;
         if (asset !== 'scene' && asset !== 'glb' && asset !== 'source') {
           throw new WebError(404, 'Файл редакции не найден.');
@@ -490,13 +501,67 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     );
   }
 
-  app.get('/session', async (request) => {
-    const session = await currentSession(request);
-    return { authenticated: Boolean(session), demoAvailable: options.demoEnabled, demoSession: session?.invite_hash === null };
+  function publicSession(session: Session | null) {
+    return {
+      authenticated: Boolean(session), demoAvailable: options.demoEnabled, demoSession: session?.kind === 'demo',
+      ...(sendConfirmation && publicOrigin ? { registrationAvailable: true } : {}),
+      ...(session?.kind === 'account' ? { role: session.account.role, organization: session.account.organization } : {}),
+    };
+  }
+
+  app.get('/session', async request => publicSession(await currentSession(request)));
+
+  app.post('/registration', { bodyLimit: 4_096 }, async (request, reply) => {
+    if (!sendConfirmation || !publicOrigin) throw new WebError(503, 'Регистрация временно недоступна.');
+    throttle(`registration:${request.ip}`, 12, 60_000);
+    const body = request.body as { email?: unknown; organizationName?: unknown } | undefined;
+    const email = canonicalEmail(body?.email);
+    if (!email) throw new WebError(400, 'Проверьте адрес электронной почты.');
+    const organization = stringValue(body?.organizationName, 'название организации', 120);
+    const token = randomBytes(32).toString('base64url');
+    const tokenHash = digest(token);
+    if (await accounts.requestRegistration(email, organization, tokenHash)) {
+      const address = new URL('/', publicOrigin);
+      address.hash = new URLSearchParams({ 'confirm-email': token }).toString();
+      try {
+        await sendConfirmation(email, address.href, tokenHash);
+      } catch {
+        throw new WebError(503, 'Не удалось отправить письмо. Повторите через минуту.');
+      }
+    }
+    return reply.code(202).send({ accepted: true });
+  });
+
+  app.post('/registration/confirm', { bodyLimit: 4_096 }, async request => {
+    throttle(`confirmation:${request.ip}`, 24, 60_000);
+    const body = request.body as { token?: unknown; password?: unknown } | undefined;
+    const password = accountPassword(body?.password);
+    if (!password) throw new WebError(400, 'Задайте пароль длиной от 12 до 128 символов.');
+    const token = typeof body?.token === 'string' && /^[A-Za-z0-9_-]{43}$/u.test(body.token) ? body.token : '';
+    const tokenHash = digest(token);
+    if (!token || !await accounts.hasPendingRegistration(tokenHash) ||
+      !await accounts.confirmRegistration(tokenHash, await hashAccountPassword(password))) {
+      throw new WebError(400, 'Ссылка недействительна или срок её действия истёк.');
+    }
+    return { confirmed: true };
   });
 
   app.post('/session', { bodyLimit: 4_096 }, async (request, reply) => {
-    const body = request.body as { token?: unknown } | undefined;
+    const body = request.body as { token?: unknown; email?: unknown; password?: unknown } | undefined;
+    if (body?.token === undefined) {
+      throttle(`sign-in:${request.ip}`, 60, 60_000);
+      const email = canonicalEmail(body?.email);
+      const password = accountPassword(body?.password);
+      const invalid = 'Неверный email или пароль.';
+      if (!email || !password) throw new WebError(401, invalid);
+      throttle(`sign-in-email:${digest(email)}`, 8, 15 * 60_000);
+      const match = await accounts.credentials(email);
+      const verified = await verifyAccountPassword(password, match?.passwordHash);
+      if (!match || !verified) throw new WebError(401, invalid);
+      const session: Session = { kind: 'account', owner_key: `organization:${match.account.organization.id}`, account: match.account };
+      await establishSession(request, reply, session);
+      return publicSession(session);
+    }
     const token = stringValue(body?.token, 'ключ приглашения', 256);
     const hash = digest(token);
     const candidate = Buffer.from(hash, 'hex');
@@ -505,8 +570,9 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
       if (timingSafeEqual(Buffer.from(stored, 'hex'), candidate)) owner = key;
     }
     if (!owner) throw new WebError(401, 'Ключ приглашения не распознан.');
-    await establishSession(request, reply, { owner_key: owner, invite_hash: hash });
-    return { authenticated: true, demoAvailable: options.demoEnabled, demoSession: false };
+    const session: Session = { kind: 'invite', owner_key: owner, invite_hash: hash };
+    await establishSession(request, reply, session);
+    return publicSession(session);
   });
 
   app.delete('/session', async (request, reply) => {
@@ -517,13 +583,14 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     }
     sessionCookie(reply, SESSION_COOKIE, '', 0, options.secureCookies);
     sessionCookie(reply, DEMO_COOKIE, '', 0, options.secureCookies);
-    return { authenticated: false, demoAvailable: options.demoEnabled, demoSession: false };
+    return publicSession(null);
   });
 
   app.post('/demo', async (request, reply) => {
     if (!options.demoEnabled) throw new WebError(404, 'Демонстрационный проект недоступен.');
     const session = await currentSession(request) ?? PUBLIC_DEMO;
-    if (session.invite_hash === null) sessionCookie(reply, DEMO_COOKIE, '1', DEMO_SESSION_SECONDS, options.secureCookies);
+    requireDesigner(session);
+    if (session.kind === 'demo') sessionCookie(reply, DEMO_COOKIE, '1', DEMO_SESSION_SECONDS, options.secureCookies);
     const projectId = await store.createDemo(session.owner_key, options.runtime.demo(), options.demoRecipeVersion);
     worker.wake();
     const project = await store.project(session.owner_key, projectId);
@@ -542,38 +609,41 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
 
   app.get('/provider-status', async (request) => {
     const session = await currentSession(request);
-    if (!session) throw new WebError(401, 'Войдите по ключу приглашения.');
-    if (session.invite_hash === null) throw new WebError(403, 'Состояние провайдера доступно сотрудникам.');
+    if (!session) throw new WebError(401, 'Войдите в PERO CAD.');
+    requireDesigner(session);
+    if (session.kind === 'demo') throw new WebError(403, 'Состояние провайдера доступно сотрудникам.');
     return store.lastProviderOutcomes(session.owner_key);
   });
 
   app.get('/generation-metrics',async request=>{
     const session=await currentSession(request);
-    if(!session)throw new WebError(401,'Войдите по ключу приглашения.');
-    if(session.invite_hash===null)throw new WebError(403,'Статистика проектирования доступна сотрудникам.');
+    if(!session)throw new WebError(401,'Войдите в PERO CAD.');
+    requireDesigner(session);
+    if(session.kind==='demo')throw new WebError(403,'Статистика проектирования доступна сотрудникам.');
     return {firstRequests:await store.firstRequestMetrics(session.owner_key)};
   });
 
   app.get('/projects', async (request) => {
-    const owner = await requireSession(request);
+    const owner = await requireSession(request, 'design');
     return { projects: await store.listProjects(owner) };
   });
 
   app.post('/projects', { bodyLimit: 4_096 }, async (request, reply) => {
-    const owner = await requireSession(request, true);
+    const owner = await requireSession(request, 'design-write');
     const body = request.body as { name?: unknown } | undefined;
     const projectId = await store.createProject(owner, stringValue(body?.name, 'название проекта', 120));
     return reply.code(201).send({ project: await store.project(owner, projectId) });
   });
 
   app.get<{ Params: { id: string } }>('/projects/:id', async (request) => {
-    const owner = await requireSession(request);
+    const owner = await requireSession(request, 'design');
     return { project: await store.project(owner, id(request.params.id, 'Проект не найден.')) };
   });
 
   app.get<{ Params: { id: string; turnId: string } }>('/projects/:id/turns/:turnId/activity', async (request, reply) => {
     const session = await currentSession(request);
-    if (!session) throw new WebError(401, 'Войдите по ключу приглашения.');
+    if (!session) throw new WebError(401, 'Войдите в PERO CAD.');
+    requireDesigner(session);
     const projectId = id(request.params.id, 'Задача не найдена.');
     const turnId = id(request.params.turnId, 'Задача не найдена.');
     const owner = session.owner_key;
@@ -586,7 +656,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   });
 
   app.get<{ Params: { id: string; turnId: string } }>('/projects/:id/turns/:turnId/receipt', async (request) => {
-    const owner = await requireSession(request);
+    const owner = await requireSession(request, 'design');
     const receipt = await store.providerReceipt(owner, id(request.params.id, 'Задача не найдена.'),
       id(request.params.turnId, 'Задача не найдена.'));
     if (!receipt) throw new WebError(404, 'Задача не найдена.');
@@ -594,7 +664,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   });
 
   app.post<{ Params: { id: string } }>('/projects/:id/messages', async (request, reply) => {
-    const owner = await requireSession(request, true);
+    const owner = await requireSession(request, 'design-write');
     const projectId = id(request.params.id, 'Проект не найден.');
     const key = requestKey(request);
     const staging = request.isMultipart() ? await mkdtemp(join(tmpdir(), 'pero-cad-upload-')) : undefined;
@@ -617,7 +687,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   });
 
   app.post<{ Params: { id: string; turnId: string } }>('/projects/:id/turns/:turnId/retry', { bodyLimit: 1_024 }, async (request, reply) => {
-    const owner = await requireSession(request, true);
+    const owner = await requireSession(request, 'design-write');
     const projectId = id(request.params.id, 'Проект не найден.');
     const turnId = id(request.params.turnId, 'Задача не найдена.');
     const generation = (request.body as { generation?: unknown } | undefined)?.generation;
@@ -629,7 +699,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   });
 
   app.post<{ Params: { id: string } }>('/projects/:id/materials', { bodyLimit: 4_096 }, async (request, reply) => {
-    const owner = await requireSession(request, true);
+    const owner = await requireSession(request, 'design-write');
     const projectId = id(request.params.id, 'Проект не найден.');
     const key = requestKey(request);
     const body = request.body as { baseRevisionId?: unknown; fromId?: unknown; toId?: unknown } | undefined;
@@ -648,7 +718,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   });
 
   app.post<{ Params: { id: string } }>('/projects/:id/appearance', { bodyLimit: 4_096 }, async (request, reply) => {
-    const owner = await requireSession(request, true);
+    const owner = await requireSession(request, 'design-write');
     const projectId = id(request.params.id, 'Проект не найден.');
     const key = requestKey(request);
     const body = request.body as { baseRevisionId?: unknown; partIds?: unknown; decorId?: unknown } | undefined;
@@ -670,13 +740,13 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   });
 
   app.get<{ Params: { id: string; attachmentId: string } }>('/projects/:id/attachments/:attachmentId', async (request, reply) => {
-    const owner = await requireSession(request);
+    const owner = await requireSession(request, 'design');
     const image = await store.attachment(owner, id(request.params.id, 'Проект не найден.'), id(request.params.attachmentId, 'Вложение не найдено.'));
     return reply.type(image.mime_type).send(image.bytes);
   });
 
   app.get<{ Params: { id: string; revisionId: string } }>('/projects/:id/revisions/:revisionId/bazis-package', async (request, reply) => {
-    const owner = await requireSession(request);
+    const owner = await requireSession(request, 'design');
     const projectId = id(request.params.id, 'Проект не найден.');
     const revisionId = id(request.params.revisionId, 'Редакция не найдена.');
     const source = await store.bazisPackageSource(owner, projectId, revisionId);
@@ -686,7 +756,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   });
 
   app.get<{ Params: { id: string; revisionId: string; asset: string } }>('/projects/:id/revisions/:revisionId/:asset', async (request, reply) => {
-    const owner = await requireSession(request);
+    const owner = await requireSession(request, 'design');
     const kind = request.params.asset;
     if (kind !== 'scene' && kind !== 'estimate' && kind !== 'glb' && kind !== 'bazis') {
       throw new WebError(404, 'Артефакт редакции не найден.');
@@ -704,7 +774,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   });
 
   app.post<{ Params: { id: string; revisionId: string } }>('/projects/:id/revisions/:revisionId/rebuild', async (request, reply) => {
-    const owner = await requireSession(request, true);
+    const owner = await requireSession(request, 'design-write');
     const projectId = id(request.params.id, 'Проект не найден.');
     const baseRevisionId = id(request.params.revisionId, 'Редакция не найдена.');
     const turn = await store.enqueue(owner, projectId, requestKey(request), {
@@ -717,7 +787,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   // B3D, GLB и ведомость публикуются вместе. Повторный выпуск этой редакции
   // возвращает уже сохранённую выгрузку через ту же ссылку.
   app.post<{ Params: { id: string; revisionId: string } }>('/projects/:id/revisions/:revisionId/bazis', async (request) => {
-    const owner = await requireSession(request);
+    const owner = await requireSession(request, 'design');
     const project = await store.project(owner, id(request.params.id, 'Проект не найден.'));
     const revisionId = id(request.params.revisionId, 'Редакция не найдена.');
     if (!project.revisions.some((revision) => revision.id === revisionId)) throw new WebError(404, 'Редакция не найдена.');

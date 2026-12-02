@@ -1,6 +1,8 @@
+import { isIP } from 'node:net';
 import { resolve } from 'node:path';
 import type { callModel } from '../../../../packages/web-model/src/go.js';
 import type { CadImportConvert } from './cad-import-process.js';
+import { registrationMailer, type SendConfirmation } from './registration-mail.js';
 import { digest } from './storage.js';
 import type { WebRuntime } from './types.js';
 
@@ -9,10 +11,12 @@ export interface WebOptions {
   demoRecipeVersion: number;
   invites: ReadonlyMap<string, string>;
   publicOrigin?: string;
+  trustedProxyIp?: string;
   secureCookies: boolean;
   staticRoot: string;
   convertCadImport?: CadImportConvert;
   callPlannerModel?: typeof callModel;
+  sendConfirmation?: SendConfirmation;
   runtime: WebRuntime;
 }
 
@@ -35,12 +39,16 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
     hashes.add(hash);
   }
   const publicOrigin = new URL(publicUrl).origin;
+  const proxyIp = env.BAZIS_WEB_PROXY_IP?.trim();
+  const trustedProxyIp = proxyIp && isIP(proxyIp) ? proxyIp : undefined;
+  if (proxyIp && !trustedProxyIp) console.warn('Сайт: BAZIS_WEB_PROXY_IP должен содержать один IP-адрес.');
   const secureCookies = env.BAZIS_WEB_SESSION_SECURE
     ? env.BAZIS_WEB_SESSION_SECURE === '1'
     : new URL(publicOrigin).protocol === 'https:';
   const exporter = env.BAZIS_B3D_EXPORTER || 'pero-b3d-export';
   return {
-    invites, publicOrigin, secureCookies,
+    invites, publicOrigin, secureCookies, trustedProxyIp,
+    sendConfirmation: registrationMailer(env),
     demoEnabled: (env.WEB_DEMO_ENABLED ?? env.BAZIS_WEB_DEMO) === '1',
     staticRoot: resolve(root, env.BAZIS_WEB_DIST || 'apps/web/dist'),
     exporter: exporter.includes('/') || exporter.includes('\\') ? resolve(root, exporter) : exporter,
