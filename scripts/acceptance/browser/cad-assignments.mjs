@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
 import { chromium } from 'playwright';
@@ -9,10 +10,19 @@ import { chromium } from 'playwright';
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' }, file: { type: 'string' },
   'mail-container': { type: 'string' }, 'mail-origin': { type: 'string' },
+  parts: { type: 'string' }, width: { type: 'string' },
+  'unresolved-fasteners': { type: 'string' }, 'screenshots-dir': { type: 'string' },
 } });
 const base = loopback(values['base-url']);
 const container = values['mail-container'];
 assert.ok(values.file && Boolean(container) !== Boolean(values['mail-origin']), 'Укажите файл B3D и один способ чтения изолированной почты.');
+const parts = Number(values.parts ?? 80);
+const width = Number(values.width ?? 390);
+const unresolvedFasteners = Number(values['unresolved-fasteners'] ?? 0);
+assert.ok(Number.isSafeInteger(parts) && parts > 1 && [320, 390].includes(width) &&
+  Number.isSafeInteger(unresolvedFasteners) && unresolvedFasteners >= 0, 'Проверьте параметры модели и экрана.');
+const screenshots = values['screenshots-dir'];
+if (screenshots) await mkdir(screenshots, { recursive: true });
 if (container) assert.match(container, /^pero-acceptance-[0-9]+-[0-9]+-web$/u);
 const mailOrigin = container ? undefined : loopback(values['mail-origin']);
 const run = promisify(execFile);
@@ -48,7 +58,7 @@ const browser = await chromium.launch({
 });
 let token;
 try {
-  const mobile = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true };
+  const mobile = { viewport: { width, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true };
   const owner = await browser.newContext(mobile);
   const assembler = await browser.newContext(mobile);
   const errors = [];
@@ -113,10 +123,22 @@ try {
   await login(chosen);
   const model = page.locator('[data-model-phase="ready"][data-model-revision="' + revisionId + '"]');
   await model.waitFor({ timeout: 25_000 });
-  assert.equal(Number(await model.getAttribute('data-rendered-parts')), 80);
+  assert.equal(Number(await model.getAttribute('data-rendered-parts')), parts);
   assert.equal(new URL(page.url()).searchParams.get('assignment'), assignment.id);
   assert.equal(await page.evaluate(() => document.documentElement.clientWidth === document.documentElement.scrollWidth), true);
   assert.equal(await page.getByRole('link', { name: 'Скачать исходник', exact: true }).count(), 0);
+
+  if (unresolvedFasteners) {
+    const trigger = page.getByRole('button', { name: 'Предупреждения модели', exact: true });
+    await trigger.tap();
+    const warnings = page.getByRole('dialog', { name: 'Предупреждения модели', exact: true });
+    const hardware = warnings.getByRole('complementary', { name: 'Крепёж пропущен в 3D', exact: true });
+    await hardware.getByText(new RegExp(`^${unresolvedFasteners} позици[яий] без подтверждённой геометрии\\.$`, 'u')).waitFor();
+    if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-warning-${width}.png`), animations: 'disabled' });
+    await page.keyboard.press('Escape');
+    await warnings.waitFor({ state: 'hidden' });
+    await trigger.and(page.locator(':focus')).waitFor();
+  }
 
   await page.getByRole('button', { name: 'Инструменты 3D', exact: true }).tap();
   const tools = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
@@ -136,6 +158,11 @@ try {
   const productionData = await production.json();
   assert.equal(productionData.revisionId, revisionId);
   assert.ok(productionData.sheet.totals.panelCount > 1);
+  if (unresolvedFasteners) {
+    assert.equal(productionData.sheet.status, 'partial');
+    assert.equal(productionData.sheet.unresolvedB3dFasteners, unresolvedFasteners);
+    assert.equal(productionData.sheet.totals.panelCount, parts);
+  }
   await page.getByRole('button', { name: 'Ведомость деталей', exact: true }).tap();
   const sheet = page.getByRole('dialog', { name: 'Ведомость деталей', exact: true });
   await sheet.getByText('Редакция 01', { exact: true }).waitFor();
@@ -181,9 +208,9 @@ try {
   assert.equal((await assembler.request.get(partDrawingUrl)).status(), 404);
   assert.equal((await assembler.request.get(assemblyUrl)).status(), 404);
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ scenario: 'cad-assignments', parts: 80, firstLoginLinkPreserved: true,
+  console.log(JSON.stringify({ scenario: 'cad-assignments', parts, firstLoginLinkPreserved: true,
     revocationRemovedViewer: true, localPng: true, assignedSheet: true, assignedDrawing: true, assignedAssemblyView: true,
-    width: 390, status: 'passed' }));
+    width, unresolvedFasteners, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
   for (const value of [token, master, worker, masterPassword, temporary, chosen].filter(Boolean)) {

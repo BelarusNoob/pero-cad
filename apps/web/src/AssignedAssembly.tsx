@@ -6,6 +6,7 @@ import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
 import { ownerArchivedImage } from './decor-assets';
 import type { ArchivedAppearance } from './decor-assets';
 import { revisionNumber } from './format';
+import { ImportMachiningNotice } from './ImportMachiningNotice';
 import { PartDrawingDialog } from './PartDrawingDialog';
 import type { PartDrawingTarget } from './part-drawing-api';
 import { ProductionSheetDialog } from './ProductionSheetDialog';
@@ -93,16 +94,19 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest }: {
   const { textures, failed, retry } = useArchivedTextures(assets?.appearance, readImage);
   if (!assets) return <ModelLoading />;
 
-  return <section className="workspace-panel pero-assigned-assembly-view" aria-label="Просмотр назначенной модели">
-    {failed && <Alert color="yellow">
-      <Text size="sm">Не удалось загрузить сохранённые декоры.</Text>
-      <Button type="button" variant="subtle" size="compact-sm" onClick={retry}>Повторить</Button>
-    </Alert>}
-    <Suspense fallback={<ModelLoading />}>
-      <ModelView revision={{ id, number, scene: assets.scene, glb: { url: '/api/web' + path + '/glb' } }}
-        dark={dark} allowLegacyMaterials={false} allowEmptyScene preloadedGlb={assets.glb} reviewAppearance={{ textures }} />
-    </Suspense>
-  </section>;
+  return <>
+    <ImportMachiningNotice scene={assets.scene} />
+    <section className="workspace-panel pero-assigned-assembly-view" aria-label="Просмотр назначенной модели">
+      {failed && <Alert color="yellow">
+        <Text size="sm">Не удалось загрузить сохранённые декоры.</Text>
+        <Button type="button" variant="subtle" size="compact-sm" onClick={retry}>Повторить</Button>
+      </Alert>}
+      <Suspense fallback={<ModelLoading />}>
+        <ModelView revision={{ id, number, scene: assets.scene, glb: { url: '/api/web' + path + '/glb' } }}
+          dark={dark} allowLegacyMaterials={false} allowEmptyScene preloadedGlb={assets.glb} reviewAppearance={{ textures }} />
+      </Suspense>
+    </section>
+  </>;
 }
 
 type AssignmentAccess = { phase: 'loading' | 'unavailable' | 'denied' } | { phase: 'ready'; assignment: AssemblyAssignment };

@@ -1,4 +1,5 @@
 import type { AssemblyDocumentPlan, AssemblyDocumentScope, AssemblyDocumentView } from './assembly-document-types.js';
+import { unresolvedFastenersNote } from './b3d-fastener-coverage.js';
 import { glbParts, glbTriangles, readGlbArtifact, type GlbArtifact, type GlbPart, type WorldTriangle } from './glb-artifact.js';
 import type { PreviewPart, Scene, ScenePanel, Solid, Vec2, Vec3 } from './spec.js';
 
@@ -95,12 +96,14 @@ function childViews(node: DocumentNode, childNodes: ReadonlyMap<string, Document
 }
 
 export function createAssemblyDocumentPlan(scene: Scene): AssemblyDocumentPlan {
+  const { unresolvedB3dFasteners } = scene;
+  const notes = { orderNote, ...(unresolvedB3dFasteners && { unresolvedB3dFasteners }) };
   const allParts = sourceParts(scene);
   const sourceGroups = scene.groups ?? [];
   if (allParts.length > maxParts || sourceGroups.length > maxGroups || scene.modules.length > maxParts)
-    return { scopes: [], orderNote };
+    return { scopes: [], ...notes };
   const parts = [...uniqueById(allParts).values()].filter(part => !isRoom(part));
-  if (!parts.length) return { scopes: [], orderNote };
+  if (!parts.length) return { scopes: [], ...notes };
   const modules = uniqueById(scene.modules);
   modules.delete('room-context');
   const groups = uniqueById(sourceGroups);
@@ -133,7 +136,7 @@ export function createAssemblyDocumentPlan(scene: Scene): AssemblyDocumentPlan {
     if (children) children.push(node);
     else childNodes.set(node.parent, [node]);
   }
-  return { orderNote, scopes: nodes.map(node => ({
+  return { ...notes, scopes: nodes.map(node => ({
     key: node.key, kind: node.kind, title: node.title, partIds: node.partIds, views: childViews(node, childNodes),
   })) };
 }
@@ -306,7 +309,8 @@ export function renderAssemblyViewSvg(
   scene: Scene, glb: Buffer, scope: AssemblyDocumentScope, view: AssemblyDocumentView,
   revision: { id: string; number: number },
 ): string | undefined {
-  const canonical = createAssemblyDocumentPlan(scene).scopes.find(item => item.key === scope.key && item.kind === scope.kind);
+  const plan = createAssemblyDocumentPlan(scene);
+  const canonical = plan.scopes.find(item => item.key === scope.key && item.kind === scope.kind);
   const chosen = canonical?.views.find(item => item.key === view.key);
   if (!canonical || !chosen || !sameIds(scope.partIds, canonical.partIds) || !sameIds(view.partIds, chosen.partIds)) return undefined;
   const partsById = uniqueById(sourceParts(scene));
@@ -342,7 +346,8 @@ export function renderAssemblyViewSvg(
     <path d="M 38 620 H 922" stroke="#b6c1cc"/>
     ${text(status, 38, 646, 14)}
     ${additional.length ? text(additional.join(' · '), 38, 670, 13, '#435569') : ''}
-    ${text(orderNote, 38, 697, 13, '#435569')}
+    ${plan.unresolvedB3dFasteners ? text(unresolvedFastenersNote(plan.unresolvedB3dFasteners), 38, 690, 13, '#435569') : ''}
+    ${text(plan.orderNote, 38, plan.unresolvedB3dFasteners ? 710 : 697, 13, '#435569')}
   </g>
 </svg>`;
   return Buffer.byteLength(svg) <= maxSvgBytes ? svg : undefined;

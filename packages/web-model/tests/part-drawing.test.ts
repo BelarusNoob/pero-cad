@@ -105,6 +105,18 @@ describe('геометрия чертежа панели', () => {
     expect(drawing.notes.join(' ')).toMatch(/B3D.*2|2.*B3D/u);
   });
 
+  it('просит сверить отверстия с исходником во всех видах детали без замены её геометрии', () => {
+    const model = scene(rotated());
+    const partial = { ...model, unresolvedB3dFasteners: 10 };
+    for (const view of ['face-a', 'face-b', 'edge', 'machining'] as const) {
+      const drawing = createPartDrawing(partial, 'panel', view)!;
+      const previous = createPartDrawing(model, 'panel', view)!;
+      expect(drawing.notes).toContain('Крепёж всего изделия без подтверждённой геометрии — 10 экз.');
+      expect(drawing.notes).toContain('Сверьте отверстия под крепёж с исходным B3D.');
+      expect({ ...drawing, notes: previous.notes }).toEqual(previous);
+    }
+  });
+
   it('сохраняет номер и сечение фрезеровки B при смене проекции', () => {
     const part = rotated();
     const back: Milling = { ...groove, id: 'm2', name: 'Паз с B', face: 'max',
