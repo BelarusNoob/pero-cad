@@ -165,6 +165,41 @@ JSON
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
   --base-url "$base_url" --file "$tmp/measurements.b3d" \
   > "$output/cad-measurements-b3d.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-production-sheet.mjs \
+  --base-url "$base_url" --file "$tmp/measurements.b3d" --next-file "$tmp/reference-tumba.b3d" \
+  --preview-file "$tmp/measurements.skp" > "$output/cad-production-sheet.json"
+docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
+  pero-b3d-export /tmp/production-checks.b3d
+  cat /tmp/production-checks.b3d
+' > "$tmp/production-checks.b3d" <<'JSON'
+{
+  "units": "mm",
+  "name": "Проверка пересечений",
+  "modules": [{"id":"m","name":"Модуль"}],
+  "materials": [{"id":"board","name":"Контрольная плита","color":"#b5a997","kind":"board","thickness":18,"unit":"м²"}],
+  "bounds": {"min":[0,0,0],"max":[300,100,18]},
+  "panels": [
+    {"id":"left","moduleId":"m","name":"Левая контрольная панель","materialId":"board","role":"loose","plane":"xy",
+      "min":[0,0,0],"max":[100,100,18],"edges":[],"holes":[]},
+    {"id":"right","moduleId":"m","name":"Правая контрольная панель","materialId":"board","role":"loose","plane":"xy",
+      "min":[80,0,0],"max":[200,100,18],"edges":[],"holes":[]},
+    {"id":"copy","moduleId":"m","name":"Копия контрольной панели","materialId":"board","role":"loose","plane":"xy",
+      "min":[0,0,0],"max":[100,100,18],"edges":[],"holes":[]},
+    {"id":"touching","moduleId":"m","name":"Соседняя контрольная панель","materialId":"board","role":"loose","plane":"xy",
+      "min":[200,0,0],"max":[300,100,18],"edges":[],"holes":[]}
+  ]
+}
+JSON
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-production-checks.mjs \
+  --base-url "$base_url" --file "$tmp/production-checks.b3d" > "$output/cad-production-checks.json"
+docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
+  pero-b3d-export /tmp/part-drawing.b3d
+  cat /tmp/part-drawing.b3d
+' < scripts/acceptance/fixtures/part-drawing.json > "$tmp/part-drawing.b3d"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-part-drawings.mjs \
+  --base-url "$base_url" --file "$tmp/part-drawing.b3d" > "$output/cad-part-drawings.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-assembly-documents.mjs \
+  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" > "$output/cad-assembly-documents.json"
 
 imported_revision="$(node --input-type=module - "$output/cad-mobile-import.json" <<'NODE'
 import assert from 'node:assert/strict';

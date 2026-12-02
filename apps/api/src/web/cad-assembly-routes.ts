@@ -1,5 +1,8 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { calculateProductionSheet } from '@bazis/web-model';
+import { registerAssemblyDocumentRoutes } from './cad-assembly-document-routes.js';
 import { assignmentNotFound, type CadAssemblyStore } from './cad-assembly-store.js';
+import { registerCadPartDrawingRoutes } from './cad-part-drawing-routes.js';
 import type { CadStore } from './cad-store.js';
 import { id, stringValue } from './web-input.js';
 
@@ -47,6 +50,22 @@ export function registerCadAssemblyRoutes(app: FastifyInstance, { store, cad, re
   app.get<{ Params: { assignmentId: string } }>(`${assemblerPath}/:assignmentId`, async request => ({
     assignment: await store.getForAssembler(await requireAssembler(request), assignmentId(request.params.assignmentId)),
   }));
+  app.get<{ Params: { assignmentId: string } }>(`${assemblerPath}/:assignmentId/production-sheet`, async request => {
+    const { revisionId, scene } = await store.assignedScene(await requireAssembler(request), assignmentId(request.params.assignmentId));
+    return { revisionId, sheet: calculateProductionSheet(scene) };
+  });
+  registerCadPartDrawingRoutes(app, `${assemblerPath}/:assignmentId/drawings`, async request =>
+    store.assignedScene(await requireAssembler(request), assignmentId(request.params.assignmentId ?? '')));
+  registerAssemblyDocumentRoutes(app, `${assemblerPath}/:assignmentId/assembly-documents`, async request => {
+    const sessionHash = await requireAssembler(request);
+    const id = assignmentId(request.params.assignmentId ?? '');
+    const source = await store.assignedScene(sessionHash, id);
+    return { ...source, async readGlb() {
+      const data = await store.asset(sessionHash, id, source.revisionId, 'glb');
+      if (!Buffer.isBuffer(data)) throw assignmentNotFound();
+      return data;
+    } };
+  });
 
   app.get<{ Params: RevisionParams }>(`${revisionPath}/appearance`, async request => ({
     overrides: await cad.getAssignedOwnerAppearance(await requireAssembler(request),

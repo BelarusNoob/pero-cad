@@ -1,12 +1,16 @@
 import { Button, Text } from '@mantine/core';
 import { usePeroAppearance } from './appearance';
-import { Download, Link2Off, LoaderCircle } from 'lucide-react';
+import { Download, FilePenLine, Layers, Link2Off, LoaderCircle } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ApiError, errorText } from './api';
+import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
 import { revisionNumber } from './format';
 import { Brand } from './ProjectList';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
+import { PartDrawingDialog } from './PartDrawingDialog';
+import { createReviewDrawingGate } from './part-drawing-api';
+import type { PartDrawingTarget, ReviewDrawingGrant } from './part-drawing-api';
 import { readReviewAsset, readReviewMetadata, readReviewOriginal, reviewBaseAppearance, reviewBaseImage, reviewBasePath, reviewDenied } from './review-api';
 import type { ReviewDocuments, ReviewMetadata, ReviewMode, ReviewPublication } from './review-api';
 import { useReviewAppearance } from './review-appearance';
@@ -27,7 +31,8 @@ type ReviewVersions = { appearanceVersion: number; commentsVersion: number; stag
 type ReviewPage =
   | { phase: 'loading' | 'reconnecting' | 'denied' }
   | { phase: 'ready'; publication: ReviewPublication; attemptNumber: number; snapshot: ReviewSnapshot; versions: ReviewVersions;
-    documents: ReviewDocuments; canDownloadOriginal: () => boolean };
+    documents: ReviewDocuments; canDownloadOriginal: () => boolean; drawingGrant?: ReviewDrawingGrant;
+    denyDrawings: (grant: ReviewDrawingGrant) => void };
 type ReviewAccessEvent = { name: 'access'; reviewId: string; versions: ReviewVersions; documents: Partial<ReviewDocuments> }
   | { name: 'revoked' };
 
@@ -153,9 +158,21 @@ function useCadReview(token: string, mode: ReviewMode): ReviewPage {
           allowDrawings: mode === 'review' && review.allowDrawings === true,
         };
         const canDownloadOriginal = () => current() && documents.allowOriginal;
+        const drawingGate = mode === 'review' ? createReviewDrawingGate(signal) : undefined;
+        let drawingGrant = drawingGate?.setAllowed(documents.allowDrawings);
+        function denyDrawings(grant: ReviewDrawingGrant) {
+          if (!current() || drawingGrant !== grant) return;
+          const nextDocuments = { ...documents, allowDrawings: false };
+          documents = nextDocuments;
+          drawingGrant = drawingGate?.setAllowed(false);
+          setPage(previous => current() && previous.phase === 'ready' && previous.publication === publication
+            ? { ...previous, documents: nextDocuments, drawingGrant: undefined } : previous);
+        }
         function reveal() {
           if (!versions || !snapshot || !current()) return;
-          const ready: ReviewPage = { phase: 'ready', publication, attemptNumber, snapshot, versions, documents, canDownloadOriginal };
+          const ready: ReviewPage = {
+            phase: 'ready', publication, attemptNumber, snapshot, versions, documents, canDownloadOriginal, drawingGrant, denyDrawings,
+          };
           snapshot = undefined;
           setPage(previous => current() ? ready : previous);
         }
@@ -174,8 +191,10 @@ function useCadReview(token: string, mode: ReviewMode): ReviewPage {
               const next = { appearanceVersion, commentsVersion, stageVersion };
               versions = next;
               documents = nextDocuments;
+              const nextDrawingGrant = drawingGate?.setAllowed(nextDocuments.allowDrawings);
+              drawingGrant = nextDrawingGrant;
               setPage(previous => current() && previous.phase === 'ready' && previous.publication === publication
-                ? { ...previous, versions: next, documents: nextDocuments } : previous);
+                ? { ...previous, versions: next, documents: nextDocuments, drawingGrant: nextDrawingGrant } : previous);
             }
             armHeartbeatTimeout();
             reveal();
@@ -249,8 +268,13 @@ export function CadReview({ token, mode = 'review' }: { token: string; mode?: Re
       {page.phase === 'ready' && <>
         <div className="cad-project-heading">
           <div><h1>{page.snapshot.review.name}</h1><p className="muted">Редакция {revisionNumber(page.snapshot.review.number)}</p></div>
-          {!embedded && page.documents.allowOriginal && <ReviewOriginal key={`${page.publication.reviewId}/${page.attemptNumber}`}
-            publication={page.publication} canDownload={page.canDownloadOriginal} />}
+          {!embedded && (page.documents.allowOriginal || page.documents.allowDrawings) && <div className="part-drawing-guest-actions">
+            {page.documents.allowOriginal && <ReviewOriginal key={`${page.publication.reviewId}/${page.attemptNumber}`}
+              publication={page.publication} canDownload={page.canDownloadOriginal} />}
+            {page.documents.allowDrawings && page.drawingGrant && <ReviewDrawings
+              key={`${page.publication.reviewId}/${page.attemptNumber}/${page.drawingGrant.generation}`}
+              publication={page.publication} revision={page.snapshot.review} grant={page.drawingGrant} denyDrawings={page.denyDrawings} />}
+          </div>}
         </div>
         {!embedded && page.versions.stageVersion > 0 && <ReviewStageTimeline
           key={`${page.publication.reviewId}/${page.attemptNumber}`} publication={page.publication} version={page.versions.stageVersion} />}
@@ -259,6 +283,41 @@ export function CadReview({ token, mode = 'review' }: { token: string; mode?: Re
       </>}
     </main>
   </div>;
+}
+
+function ReviewDrawings({ publication, revision, grant, denyDrawings }: {
+  publication: ReviewPublication;
+  revision: ReviewMetadata;
+  grant: ReviewDrawingGrant;
+  denyDrawings: (grant: ReviewDrawingGrant) => void;
+}) {
+  const [open, setOpen] = useState<'part' | 'assembly'>();
+  const drawingTrigger = useRef<HTMLButtonElement>(null);
+  const assemblyTrigger = useRef<HTMLButtonElement>(null);
+  const focusAfterDrawing = useCallback(() => drawingTrigger.current, []);
+  const focusAfterAssembly = useCallback(() => assemblyTrigger.current, []);
+  const target = useMemo<PartDrawingTarget>(() => ({ kind: 'review', revisionId: revision.revisionId, publication }),
+    [publication, revision.revisionId]);
+  const onAccessFailure = useCallback((failure: ApiError) => {
+    if (failure.status === 403) denyDrawings(grant);
+    else if (failure.status === 409) publication.onAccessFailure(new ApiError(412, failure.message));
+    else if (reviewDenied(failure)) publication.onAccessFailure(failure);
+  }, [denyDrawings, grant, publication]);
+
+  return <>
+    <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger" aria-haspopup="dialog"
+      leftSection={<FilePenLine size={16} aria-hidden="true" />} onClick={() => { if (!grant.signal.aborted) setOpen('part'); }}>
+      Чертежи деталей
+    </Button>
+    <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger" aria-haspopup="dialog"
+      leftSection={<Layers size={16} aria-hidden="true" />} onClick={() => { if (!grant.signal.aborted) setOpen('assembly'); }}>
+      Сборочные виды
+    </Button>
+    {open === 'part' && <PartDrawingDialog target={target} number={revision.number} scopeSignal={grant.signal}
+      onAccessFailure={onAccessFailure} onClose={() => setOpen(undefined)} focusAfterClose={focusAfterDrawing} />}
+    {open === 'assembly' && <AssemblyDocumentsDialog target={target} number={revision.number} scopeSignal={grant.signal}
+      onAccessFailure={onAccessFailure} onClose={() => setOpen(undefined)} focusAfterClose={focusAfterAssembly} />}
+  </>;
 }
 
 function ReviewOriginal({ publication, canDownload }: { publication: ReviewPublication; canDownload: () => boolean }) {
