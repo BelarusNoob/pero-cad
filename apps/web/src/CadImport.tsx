@@ -1,7 +1,7 @@
 import { Alert, Button, Drawer, Progress, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { ArrowLeft, Box, ClipboardCheck, ClipboardList, Download, FolderOpen, LoaderCircle, Upload, Users } from 'lucide-react';
-import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowLeft, Box, ClipboardCheck, ClipboardList, Download, FilePenLine, FolderOpen, LoaderCircle, Upload, Users } from 'lucide-react';
+import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ApiError, errorText } from './api';
 import { CadLibrary } from './CadLibrary';
@@ -25,6 +25,8 @@ import { MotionSettings } from './MotionSettings';
 import type { ImportMotionSetting } from './MotionSettings';
 import { useCommentFocus } from './review-comments';
 import { OwnerReviewComments } from './ReviewComments';
+import { PartDrawingDialog } from './PartDrawingDialog';
+import type { PartDrawingTarget } from './part-drawing-api';
 import { ProductionChecksDialog } from './ProductionChecksDialog';
 import type { ProductionChecksControls } from './ProductionChecksDialog';
 import { ProductionSheetDialog } from './ProductionSheetDialog';
@@ -361,12 +363,19 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   const [checksOpenFor, setChecksOpenFor] = useState<string>();
   const checksTrigger = useRef<HTMLButtonElement>(null);
   const focusAfterChecks = useCallback(() => toolsTrigger.current ?? checksTrigger.current, []);
+  const [drawingOpenFor, setDrawingOpenFor] = useState<string>();
+  const drawingTrigger = useRef<HTMLButtonElement>(null);
+  const focusAfterDrawing = useCallback(() => toolsTrigger.current ?? drawingTrigger.current, []);
+  const drawingFailure = useCallback((failure: ApiError) => { if (failure.status === 401) onExpired(failure); }, [onExpired]);
   const [textureScope, setTextureScope] = useState<{ revisionId: string; folder?: TextureFolder }>();
   const [savedRevision, setSavedRevision] = useState<{ kind: CadRevisionEdit['kind'] | 'texture-folder'; number: number }>();
   const mutation = useCadMutation(onExpired);
   const project = info.data;
   const latest = project?.revisions[0];
   const selectedRevision = revisionId === undefined ? latest : project?.revisions.find(item => item.id === revisionId);
+  const drawingRevision = selectedRevision?.id;
+  const drawingTarget = useMemo<PartDrawingTarget | undefined>(() => drawingRevision
+    ? { kind: 'owner', projectId: id, revisionId: drawingRevision } : undefined, [id, drawingRevision]);
   const revision = selectedRevision ?? latest;
   const isCurrent = !!revision && revision.id === latest?.id;
   useLayoutEffect(() => {
@@ -380,6 +389,7 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   if (assignmentOpenFor && assignmentOpenFor !== assignmentScope) setAssignmentOpenFor(undefined);
   if (sheetOpenFor && sheetOpenFor !== reportScope) setSheetOpenFor(undefined);
   if (checksOpenFor && checksOpenFor !== reportScope) setChecksOpenFor(undefined);
+  if (drawingOpenFor && drawingOpenFor !== reportScope) setDrawingOpenFor(undefined);
   if (textureScope && textureScope.revisionId !== revision?.id) setTextureScope(undefined);
   if (!project) return <main className="cad-workspace workspace">
     {info.error ? <CadReadError message={info.error} onRetry={() => info.refresh()} /> :
@@ -446,6 +456,11 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
         setToolsOpen(false);
         setChecksOpenFor(reportScope);
       }}>Проверки модели</Button>}
+    {reportScope && <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger"
+      aria-haspopup="dialog" leftSection={<FilePenLine size={16} aria-hidden="true" />} onClick={() => {
+        setToolsOpen(false);
+        setDrawingOpenFor(reportScope);
+      }}>Чертежи деталей</Button>}
     {!uploadOpen && <button className="button secondary" type="button" disabled={pending(project) || mutation.busy}
       onClick={() => { setToolsOpen(false); setUploadOpen(true); }}><Upload size={16} />Загрузить редакцию</button>}
     {editable && revision && <Button type="button" variant="default" disabled={mutation.busy}
@@ -460,7 +475,7 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
       }}>Назначения сборщиков</Button>}
   </div>;
   const mobileActions = (share: ReactNode) => <Drawer opened={toolsOpen} onClose={() => setToolsOpen(false)}
-    title="Действия модели" position="bottom" keepMounted radius="lg" returnFocus={!sheetOpenFor && !checksOpenFor}
+    title="Действия модели" position="bottom" keepMounted radius="lg" returnFocus={!sheetOpenFor && !checksOpenFor && !drawingOpenFor}
     classNames={{ content: 'cad-import-tools' }}
     closeButtonProps={{ 'aria-label': 'Закрыть' }}>
     {actions}
@@ -486,6 +501,10 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
       <ProductionSheetDialog key={reportScope} target={{ projectId: id, revisionId: selectedRevision.id }}
         number={selectedRevision.number} trackRequest={trackAssignmentRequest} onExpired={onExpired}
         onClose={() => setSheetOpenFor(undefined)} focusAfterClose={focusAfterSheet} />}
+    {selectedRevision && drawingTarget && drawingOpenFor && drawingOpenFor === reportScope &&
+      <PartDrawingDialog key={reportScope} target={drawingTarget} number={selectedRevision.number}
+        trackRequest={trackAssignmentRequest} onAccessFailure={drawingFailure}
+        onClose={() => setDrawingOpenFor(undefined)} focusAfterClose={focusAfterDrawing} />}
     {assignmentRevision && assignmentOpenFor === assignmentScope &&
       <ModelAssignments key={assignmentScope} projectId={id} revision={assignmentRevision} trackRequest={trackAssignmentRequest}
         onExpired={onExpired} onClose={() => {

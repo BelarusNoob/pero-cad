@@ -7,6 +7,7 @@ import type { Decimal, DecorPage } from './types';
 export const reviewPath = '/api/web/cad/review';
 type ReviewResource = '/scene' | '/glb' | '/events' | '/source' | '/appearance' | '/comments' | '/stages'
   | `/stages/${string}/photo` | '/base-appearance' | `/base-appearance/images/${string}`
+  | '/drawings' | `/drawings/${string}?${string}`
   | `/decors?${string}` | `/decors/${string}/${DecorImageKind}`;
 
 export type ReviewMode = 'review' | 'embed';

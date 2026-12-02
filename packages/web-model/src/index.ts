@@ -47,6 +47,9 @@ export {
 } from './production-sheet.js';
 export { calculateProductionChecks } from './production-checks.js';
 export type { ProductionChecks, ProductionCheckKind, ProductionCheckStatus, ProductionFinding } from './production-checks-types.js';
+export { createPartDrawing, listPanelDrawings } from './part-drawing.js';
+export { renderPartDrawingSvg } from './part-drawing-svg.js';
+export type { PanelDrawing, PanelDrawingEntry, PanelDrawingView } from './part-drawing-types.js';
 export { photoPreviewView } from './verify-photo-projection.js';
 export { loadPublishedRates } from './estimate.js';
 import { estimateScene, type RateSnapshot } from './estimate.js';

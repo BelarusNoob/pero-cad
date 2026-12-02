@@ -507,6 +507,11 @@ export class CadStore {
     return { data, sourceName: row.sourceName, sourceFormat: row.sourceFormat };
   }
 
+  async ownedDrawingScene(owner: string, projectId: string, revisionId: string): Promise<{ revisionId: string; number: number; scene: Scene }> {
+    const row = await this.revisionAssetRow(owner, projectId, revisionId, 'scene');
+    return { revisionId, number: row.number, scene: await loadCadScene(this.objects, row.inline as Scene | null, row.object_sha256) };
+  }
+
   async openOriginal(owner: string, projectId: string, revisionId: string): Promise<{
     data: Buffer | Readable; size: number; sourceName: string;
   }> {
@@ -521,9 +526,9 @@ export class CadStore {
       : kind === 'source' ? 'j.source AS inline, j.source_object_sha256 AS object_sha256' : null;
     if (!columns) throw new WebError(404, 'Файл редакции не найден.');
     const { rows } = await this.pool.query<{
-      inline: Scene | Buffer | null; object_sha256: string | null; sourceName: string; sourceFormat: CadSourceFormat;
+      inline: Scene | Buffer | null; object_sha256: string | null; sourceName: string; sourceFormat: CadSourceFormat; number: number;
     }>(`
-      SELECT ${columns}, j.source_name AS "sourceName", j.source_format AS "sourceFormat"
+      SELECT ${columns}, j.source_name AS "sourceName", j.source_format AS "sourceFormat", r.number
       FROM cad_revisions r
       JOIN cad_import_jobs j ON j.id=r.import_job_id AND j.project_id=r.project_id AND j.status='ready'
       JOIN cad_projects p ON p.id=r.project_id AND p.kind='import'
