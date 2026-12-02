@@ -48,7 +48,7 @@ const browser = await chromium.launch({
 });
 let token;
 try {
-  const mobile = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
+  const mobile = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true };
   const owner = await browser.newContext(mobile);
   const assembler = await browser.newContext(mobile);
   const errors = [];
@@ -118,15 +118,41 @@ try {
   assert.equal(await page.evaluate(() => document.documentElement.clientWidth === document.documentElement.scrollWidth), true);
   assert.equal(await page.getByRole('link', { name: 'Скачать исходник', exact: true }).count(), 0);
 
+  await page.getByRole('button', { name: 'Инструменты 3D', exact: true }).tap();
+  const tools = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
+  await tools.getByRole('slider', { name: 'Разнесение деталей', exact: true }).press('End');
+  await page.locator('[data-explosion-percent="100"]').waitFor();
+  const taking = page.waitForEvent('download');
+  await tools.getByRole('button', { name: 'Сохранить снимок PNG', exact: true }).tap();
+  const snapshot = await taking;
+  assert.match(snapshot.url(), /^blob:/u);
+  assert.equal((await readFile(await snapshot.path())).subarray(0, 8).toString('hex'), '89504e470d0a1a0a');
+  await page.keyboard.press('Escape');
+  await tools.waitFor({ state: 'hidden' });
+
+  const productionUrl = api + 'assembly/assignments/' + assignment.id + '/production-sheet';
+  const production = await assembler.request.get(productionUrl);
+  assert.equal(production.status(), 200);
+  const productionData = await production.json();
+  assert.equal(productionData.revisionId, revisionId);
+  assert.ok(productionData.sheet.totals.panelCount > 1);
+  await page.getByRole('button', { name: 'Ведомость деталей', exact: true }).tap();
+  const sheet = page.getByRole('dialog', { name: 'Ведомость деталей', exact: true });
+  await sheet.getByText('Редакция 01', { exact: true }).waitFor();
+  await sheet.getByText('Площадь по контуру', { exact: true }).first().waitFor();
+  await page.keyboard.press('Escape');
+  await sheet.waitFor({ state: 'hidden' });
+
   const revoked = ownerPage.waitForResponse(response =>
     response.url() === assignedUrl + '/' + assignment.id && response.request().method() === 'DELETE');
   await dialog.getByRole('button', { name: 'Отозвать назначение для ' + worker, exact: true }).tap();
   assert.equal((await revoked).status(), 204);
   await model.waitFor({ state: 'detached', timeout: 36_000 });
   assert.equal((await assembler.request.get(api + 'assembly/assignments/' + assignment.id)).status(), 404);
+  assert.equal((await assembler.request.get(productionUrl)).status(), 404);
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ scenario: 'cad-assignments', parts: 80, firstLoginLinkPreserved: true,
-    revocationRemovedViewer: true, width: 390, status: 'passed' }));
+    revocationRemovedViewer: true, localPng: true, assignedSheet: true, width: 390, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
   for (const value of [token, master, worker, masterPassword, temporary, chosen].filter(Boolean)) {

@@ -137,6 +137,37 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-te
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-part-tree.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" \
   > "$output/cad-part-tree.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-view-tools.mjs \
+  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" \
+  > "$output/cad-view-tools.json"
+curl --fail --silent --show-error --retry 3 \
+  "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/2017/dimension.skp" \
+  --output "$tmp/measurements.skp"
+printf '%s  %s\n' 8d99f5af1fc7821cc1ea337a75a50285eec9cbe627d4bb6ac69f1a8abce9cd3e "$tmp/measurements.skp" | sha256sum --check
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
+  --base-url "$base_url" --file "$tmp/measurements.skp" \
+  > "$output/cad-measurements-skp.json"
+docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
+  pero-b3d-export /tmp/measurements.b3d
+  cat /tmp/measurements.b3d
+' > "$tmp/measurements.b3d" <<'JSON'
+{
+  "units": "mm",
+  "name": "Контрольный куб БАЗИС",
+  "modules": [{"id":"test","name":"Куб"}],
+  "materials": [{"id":"board","name":"Контрольный материал","color":"#b9b6b1","kind":"board","thickness":1000,"unit":"м²"}],
+  "bounds": {"min":[0,0,0],"max":[1000,1000,1000]},
+  "panels": [{"id":"panel","moduleId":"test","name":"Контрольная деталь","materialId":"board","role":"loose","plane":"xy",
+    "min":[0,0,0],"max":[1000,1000,1000],"edges":[],"holes":[]}],
+  "solids": []
+}
+JSON
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
+  --base-url "$base_url" --file "$tmp/measurements.b3d" \
+  > "$output/cad-measurements-b3d.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-production-sheet.mjs \
+  --base-url "$base_url" --file "$tmp/measurements.b3d" --next-file "$tmp/reference-tumba.b3d" \
+  --preview-file "$tmp/measurements.skp" > "$output/cad-production-sheet.json"
 
 imported_revision="$(node --input-type=module - "$output/cad-mobile-import.json" <<'NODE'
 import assert from 'node:assert/strict';

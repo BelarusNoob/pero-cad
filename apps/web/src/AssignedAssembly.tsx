@@ -1,10 +1,11 @@
 import { Alert, Button, Loader, Text, Title } from '@mantine/core';
-import { ArrowLeft } from 'lucide-react';
+import { ArrowLeft, ClipboardList } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import { ApiError, request } from './api';
 import { ownerArchivedImage } from './decor-assets';
 import type { ArchivedAppearance } from './decor-assets';
 import { revisionNumber } from './format';
+import { ProductionSheetDialog } from './ProductionSheetDialog';
 import type { Scene } from './types';
 import type { SessionExpired } from './use-cad-read';
 import { useArchivedTextures } from './use-decor-images';
@@ -111,10 +112,20 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   onAssignments: () => void;
 }) {
   const [access, setAccess] = useState<AssignmentAccess>({ phase: 'loading' });
+  const [sheetOpenFor, setSheetOpenFor] = useState<string>();
+  const sheetTrigger = useRef<HTMLButtonElement>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
+  const focusAfterSheet = useCallback(() => sheetTrigger.current ?? backButton.current, []);
   const activeRevision = useRef<string | undefined>(undefined);
   const blockedRevision = useRef<string | undefined>(undefined);
   const denied = useRef(false);
   const refreshAccess = useRef<() => void>(() => {});
+
+  const trackSheetRequest = useCallback((signal: AbortSignal) => {
+    const current = trackRequest(signal);
+    const revisionId = activeRevision.current;
+    return () => revisionId !== undefined && activeRevision.current === revisionId && current();
+  }, [trackRequest]);
 
   const hide = useCallback((phase: 'unavailable' | 'denied') => {
     activeRevision.current = undefined;
@@ -134,6 +145,11 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
       }
     } else hide('unavailable');
   }, [hide, onExpired]);
+
+  const onSheetAccessFailure = useCallback((revisionId: string, failure: ApiError) => {
+    if (failure.status === 409) refreshAccess.current();
+    else onAssetFailure(revisionId, failure);
+  }, [onAssetFailure]);
 
   useLayoutEffect(() => {
     blockedRevision.current = undefined;
@@ -211,14 +227,26 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
     };
   }, [assignmentId, hide, onExpired, trackRequest]);
 
+  const sheetScope = access.phase === 'ready' && access.assignment.id === assignmentId
+    ? `${assignmentId}/${access.assignment.revision.id}` : undefined;
+  if (sheetOpenFor && sheetOpenFor !== sheetScope) setSheetOpenFor(undefined);
+
   return <main className="pero-assigned-assembly" aria-labelledby="assigned-assembly-title">
     <header className="pero-assigned-assembly-header">
-      <Button type="button" variant="default" leftSection={<ArrowLeft size={16} aria-hidden="true" />} onClick={onAssignments}>К назначениям</Button>
+      <Button ref={backButton} type="button" variant="default" leftSection={<ArrowLeft size={16} aria-hidden="true" />}
+        onClick={onAssignments}>К назначениям</Button>
       <div className="pero-assigned-assembly-heading">
         <Title order={1} id="assigned-assembly-title">{access.phase === 'ready' ? access.assignment.projectName : 'Назначение'}</Title>
         {access.phase === 'ready' && <Text size="sm" className="pero-access-context">Редакция {revisionNumber(access.assignment.revision.number)}</Text>}
       </div>
+      {sheetScope && <Button ref={sheetTrigger} type="button" variant="default" className="production-sheet-trigger"
+        aria-haspopup="dialog" leftSection={<ClipboardList size={16} aria-hidden="true" />}
+        onClick={() => setSheetOpenFor(sheetScope)}>Ведомость деталей</Button>}
     </header>
+    {access.phase === 'ready' && sheetOpenFor && sheetOpenFor === sheetScope &&
+      <ProductionSheetDialog key={sheetScope} target={{ assignmentId, revisionId: access.assignment.revision.id }}
+        number={access.assignment.revision.number} trackRequest={trackSheetRequest} onExpired={onExpired}
+        onAccessFailure={onSheetAccessFailure} onClose={() => setSheetOpenFor(undefined)} focusAfterClose={focusAfterSheet} />}
     {access.phase === 'loading' && <ModelLoading />}
     {access.phase === 'denied' && <Alert color="red" role="alert">Назначение недоступно.</Alert>}
     {access.phase === 'unavailable' && <Alert color="red" role="alert">
