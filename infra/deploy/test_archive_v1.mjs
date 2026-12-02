@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { chmod, mkdir, mkdtemp, readFile, readdir, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, readlink, rename, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Readable, Writable } from 'node:stream';
@@ -98,6 +99,47 @@ test('читает прежний Python v1 с байтовым PAX path и бе
   assert.deepEqual(opened.tables, primary);
   assert.equal(opened.manifest.snapshot.artifact, null);
   assert.deepEqual(opened.textures, images);
+});
+
+test('передаёт в stdin проверенный дескриптор dump с начала файла после замены имени', { skip: process.platform !== 'linux' }, async t => {
+  const f = await makeArchive(t);
+  const { dump } = await archive.loadArchive(f.path, { keepDump: true });
+  assert(dump && dump.fd >= 0, 'Проверенный дескриптор должен остаться открыт.');
+  try {
+    const path = join(f.path, 'data.dump');
+    await rename(path, join(f.path, 'checked.dump'));
+    await writeFile(path, 'substituted bytes', { mode: 0o600 });
+    const child = spawnSync(process.execPath, ['-e', 'process.stdin.pipe(process.stdout)'], {
+      stdio: [dump.fd, 'pipe', 'pipe'], timeout: 5000,
+    });
+    assert.equal(child.status, 0, child.stderr?.toString() || child.error?.message);
+    assert.deepEqual(child.stdout, f.dump);
+  } finally {
+    await dump.close();
+  }
+});
+
+test('закрывает dump в обычном режиме и при ошибке проверки остального архива', { skip: process.platform !== 'linux' }, async t => {
+  async function checkClosed(path) {
+    const fdDirectory = '/proc/self/fd';
+    const links = await Promise.all((await readdir(fdDirectory)).map(async name => {
+      try {
+        return await readlink(join(fdDirectory, name));
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        return null;
+      }
+    }));
+    assert(!links.includes(join(path, 'data.dump')), 'Дескриптор dump оставлен открытым.');
+  }
+  const valid = await makeArchive(t);
+  const loaded = await archive.loadArchive(valid.path);
+  assert.equal(Object.hasOwn(loaded, 'dump'), false);
+  await checkClosed(valid.path);
+  const invalid = await makeArchive(t);
+  await writeFile(join(invalid.path, 'textures.tar'), 'invalid');
+  await assert.rejects(() => archive.loadArchive(invalid.path, { keepDump: true }), /archive checksum does not match/u);
+  await checkClosed(invalid.path);
 });
 
 test('формирует читаемый tar с длинным именем, включая Unicode и знак равенства', { skip: !platformSupportsOwnership }, async t => {
