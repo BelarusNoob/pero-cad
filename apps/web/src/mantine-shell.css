@@ -58,7 +58,8 @@
 
 .pero-shell-link .mantine-NavLink-label { font-weight: 650; white-space: nowrap; }
 .pero-shell-link-compact { display: none; }
-.pero-shell-nav .pero-shell-link:hover,
+.pero-shell-link-status { display: block; font-size: .85em; line-height: 1.1; }
+.pero-shell-nav .pero-shell-link:not(:disabled):hover,
 .pero-mobile-panes .pero-pane-link:hover { color: var(--text); background: var(--hover); }
 .pero-shell-nav .pero-shell-link[data-active],
 .pero-mobile-panes .pero-pane-link[data-active] { color: var(--accent-ink); background: var(--accent-surface); }
@@ -70,6 +71,8 @@
   gap: 8px;
   min-width: 0;
 }
+
+.pero-shell-header[data-confirming] .pero-shell-account { grid-column: -2; }
 
 .pero-account-button { height: 42px; }
 .pero-theme-menu { color: var(--text); background: var(--surface); border-color: var(--line-strong); }
@@ -111,11 +114,12 @@
   cursor: pointer;
 }
 
-.pero-home-actions .pero-home-card:hover,
+.pero-home-actions .pero-home-card:disabled { cursor: default; color: var(--muted); }
+.pero-home-actions .pero-home-card:not(:disabled):hover,
 .pero-home-actions .pero-home-card:focus-visible { background: var(--raised); border-color: var(--accent-ink); }
 .pero-home-card-icons { display: flex; width: 100%; align-items: center; justify-content: space-between; color: var(--accent-ink); }
 .pero-home-card-icon { display: grid; width: 46px; height: 46px; place-items: center; background: var(--accent-surface); border-radius: 11px; }
-.pero-home-card-title { margin-block-start: 21px; font-size: clamp(20px, 2.6vw, 25px); line-height: 1.15; font-weight: 650; }
+.pero-home-card-title { margin-block-start: 21px; font-size: clamp(20px, 2.6vw, 25px); line-height: 1.15; font-weight: 650; overflow-wrap: anywhere; }
 .pero-home-card-description { margin-block-start: 8px; max-width: 33ch; color: var(--muted); font-size: 14px; line-height: 1.4; overflow-wrap: anywhere; }
 
 .pero-access-layout {
@@ -140,8 +144,10 @@
 .pero-access-card h1 { font-size: clamp(22px, 4.5vw, 28px); line-height: 1.15; }
 .pero-access-context { color: var(--muted); }
 .pero-access-form { display: grid; gap: 12px; min-width: 0; }
-.pero-access-form .mantine-TextInput-input { font-size: max(16px, 1rem); }
+.pero-access-form .mantine-TextInput-input,
+.pero-access-form .mantine-PasswordInput-innerInput { font-size: max(16px, 1rem); }
 .pero-access-form .form-error { margin: 0; overflow-wrap: anywhere; }
+.pero-access-feedback:empty { position: absolute; }
 
 .pero-dialog { color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); }
 .pero-dialog .pero-dialog-header { background: var(--surface); }
@@ -166,7 +172,9 @@
     padding-block-end: 4px;
   }
 
+  .pero-shell-nav[data-master] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .pero-shell-nav .pero-shell-link { flex-direction: column; justify-content: center; gap: 3px; padding: 4px 1px; min-height: 44px; }
+  .pero-shell-nav .pero-shell-link:disabled { gap: 1px; padding-block: 0; }
   .pero-shell-link .mantine-NavLink-section { margin: 0; }
   .pero-shell-link .mantine-NavLink-body { min-width: 0; flex: 0 1 auto; }
   .pero-shell-link .mantine-NavLink-label { font-size: 11.5px; }

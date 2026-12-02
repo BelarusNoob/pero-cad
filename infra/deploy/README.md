@@ -83,6 +83,11 @@ Watcher хранит в `state/watch.json` дайджесты трёх посл�
 через `import /etc/caddy/pero-cad-staging/site.caddy`. TLS использует
 A-запись `cad-staging.peromebel.by`.
 
+Для лимитов входа `BAZIS_WEB_PROXY_IP` указывает служебный адрес Caddy
+`10.200.200.1`. Fastify принимает `X-Forwarded-*` от этого адреса. При
+обновлении существующего развёртывания добавьте параметр в `secrets/web.env`
+или обновите основной Compose из текущей ревизии.
+
 При установке выполнить в CT116 `bash install-staging.sh` из каталога
 `infra/deploy`. Скрипт устанавливает Node.js в `/opt/pero-cad-staging/runtime`,
 создаёт отдельные учётные данные Compose и приглашение

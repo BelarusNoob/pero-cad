@@ -39,7 +39,7 @@ function bearer(req: { headers: Record<string, string | string[] | undefined> })
 }
 
 export async function buildApp(deps: ApiDeps): Promise<FastifyInstance> {
-  const app = Fastify({ bodyLimit: 16 * 1024 * 1024, logger: false });
+  const app = Fastify({ bodyLimit: 16 * 1024 * 1024, logger: false, trustProxy: deps.web?.trustedProxyIp ?? false });
   const identity = new IdentityRepo(deps.pool);
   const sessions = new SessionRepo(deps.pool);
   const turns = new TurnRepo(deps.pool);

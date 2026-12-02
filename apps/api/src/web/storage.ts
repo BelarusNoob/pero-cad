@@ -148,11 +148,21 @@ const artifactFields = {
   bazis: ['b3d', 'application/octet-stream', 'b3d'],
 } as const;
 
-export interface Session {
+export type Session = { owner_key: string; expires_at?: Date } & (
+  { kind: 'demo' } |
+  { kind: 'invite'; invite_hash: string } |
+  { kind: 'account'; account: import('./account-store.js').MasterAccount }
+);
+
+type SessionRow = {
   owner_key: string;
   invite_hash: string | null;
-  expires_at?: Date;
-}
+  account_id: string | null;
+  expires_at: Date;
+  role: 'master' | null;
+  organization_id: string | null;
+  organization_name: string | null;
+};
 
 export function digest(value: string | Buffer): string {
   return createHash('sha256').update(value).digest('hex');
@@ -221,19 +231,30 @@ export class WebStore {
     await this.transaction(async (client) => {
       await client.query('DELETE FROM web_sessions WHERE expires_at <= now() OR token_hash=$1', [replaceHash ?? null]);
       await client.query(
-        `INSERT INTO web_sessions (token_hash, owner_key, invite_hash, expires_at)
-         VALUES ($1,$2,$3,now()+$4*interval '1 second')`,
-        [hash, session.owner_key, session.invite_hash, maxAge],
+        `INSERT INTO web_sessions (token_hash, owner_key, invite_hash, expires_at, account_id)
+         VALUES ($1,$2,$3,now()+$4*interval '1 second',$5)`,
+        [hash, session.owner_key, session.kind === 'invite' ? session.invite_hash : null, maxAge,
+          session.kind === 'account' ? session.account.id : null],
       );
     });
   }
 
   async session(hash: string): Promise<Session | null> {
-    const result = await this.pool.query<Session>(
-      'SELECT owner_key,invite_hash,expires_at FROM web_sessions WHERE token_hash=$1 AND expires_at>now()',
-      [hash],
-    );
-    return result.rows[0] ?? null;
+    const { rows } = await this.pool.query<SessionRow>(`
+      SELECT s.owner_key,s.invite_hash,s.expires_at,s.account_id,a.role,a.organization_id,o.name AS organization_name
+      FROM web_sessions s LEFT JOIN web_accounts a ON a.id=s.account_id LEFT JOIN web_organizations o ON o.id=a.organization_id
+      WHERE s.token_hash=$1 AND s.expires_at>now()`, [hash]);
+    const row = rows[0];
+    if (!row) return null;
+    const { owner_key, expires_at } = row;
+    if (row.account_id) {
+      if (row.role !== 'master' || !row.organization_id || !row.organization_name) return null;
+      return { kind: 'account', owner_key: `organization:${row.organization_id}`, expires_at, account: {
+        id: row.account_id, role: row.role, organization: { id: row.organization_id, name: row.organization_name },
+      } };
+    }
+    return row.invite_hash === null ? { kind: 'demo', owner_key, expires_at } :
+      { kind: 'invite', owner_key, expires_at, invite_hash: row.invite_hash };
   }
 
   async deleteSession(hash: string): Promise<void> {
@@ -245,7 +266,7 @@ export class WebStore {
       await client.query(
         `DELETE FROM web_projects p WHERE p.is_demo AND p.owner_key ~ $1 AND NOT EXISTS
            (SELECT 1 FROM web_sessions s
-            WHERE s.owner_key=p.owner_key AND s.invite_hash IS NULL AND s.expires_at>now())`,
+            WHERE s.owner_key=p.owner_key AND s.invite_hash IS NULL AND s.account_id IS NULL AND s.expires_at>now())`,
         [LEGACY_DEMO_OWNER],
       );
       await client.query('DELETE FROM web_sessions WHERE expires_at<=now()');

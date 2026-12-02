@@ -296,4 +296,7 @@ export interface Session {
   authenticated: boolean;
   demoAvailable: boolean;
   demoSession?: boolean;
+  registrationAvailable?: boolean;
+  role?: 'master';
+  organization?: { id: string; name: string };
 }
