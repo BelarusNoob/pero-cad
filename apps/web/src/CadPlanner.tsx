@@ -825,7 +825,7 @@ function PlannerEditor({ initial, dark, navigation, onExpired }: {
         onClose={() => { setAssistantOpen(false); showAiPreview(undefined); }}
         onStale={() => { showAiPreview(undefined); setConflict(true); }} onExpired={onExpired} />}
     </section>
-    <PlannerSettings context={context} historyOpen={historyOpen} onClose={closeContext}>
+    {context !== 'review' && <PlannerSettings context={context} historyOpen={historyOpen} onClose={closeContext}>
       {context === 'room' && <div className="stack-form planner-context-panel">
         <p className="muted planner-units">Размеры в миллиметрах</p>
         <RoomDimensions draft={draft} rectangular={canEditRectangle} onChange={changeDimensions} disabled={mutation.busy} />
@@ -887,21 +887,24 @@ function PlannerEditor({ initial, dark, navigation, onExpired }: {
           }}><Trash2 size={15} />Удалить модель</button>
         </fieldset>}
       </div>}
-      {context === 'review' && <div className="planner-context-panel">
-        <div className="planner-sharing">
-          <CadShare projectId={project.id} revisionId={project.revision.id} onPublished={() => reviewed.refresh()}
-            canPublish={canPublish} onExpired={onExpired} />
-          {(canPublish || !!reviewed.data?.length || !!reviewed.error) &&
-            <button className="button small secondary planner-history-button" type="button" onClick={() => {
-              reviewed.refresh();
-              setHistoryOpen(true);
-            }}><History size={15} />История обзоров</button>}
+    </PlannerSettings>}
+    {context === 'review' && <CadShare projectId={project.id} revisionId={project.revision.id}
+      onPublished={() => reviewed.refresh()} canPublish={canPublish} onExpired={onExpired}
+      renderContainer={share => <PlannerSettings context="review" historyOpen={historyOpen} onClose={closeContext}>
+        <div className="planner-context-panel">
+          <div className="planner-sharing">
+            {share}
+            {(canPublish || !!reviewed.data?.length || !!reviewed.error) &&
+              <button className="button small secondary planner-history-button" type="button" onClick={() => {
+                reviewed.refresh();
+                setHistoryOpen(true);
+              }}><History size={15} />История обзоров</button>}
+          </div>
+          {!!project.revision.snapshot.blocks?.length &&
+            <PlannerReviewAppearance key={project.revision.id} project={project} disabled={mutation.busy || conflict}
+              onApply={applyAppearance} onStaleBase={() => setConflict(true)} onExpired={onExpired} />}
         </div>
-        {!!project.revision.snapshot.blocks?.length &&
-          <PlannerReviewAppearance key={project.revision.id} project={project} disabled={mutation.busy || conflict}
-            onApply={applyAppearance} onStaleBase={() => setConflict(true)} onExpired={onExpired} />}
-      </div>}
-    </PlannerSettings>
+      </PlannerSettings>} />}
     {historyOpen && <PlannerReviewHistory projectId={project.id} revisions={reviewed.data} error={reviewed.error} dark={dark}
       onRetry={() => reviewed.refresh()} onClose={() => setHistoryOpen(false)} onExpired={onExpired} />}
   </main>;

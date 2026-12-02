@@ -287,6 +287,11 @@ async function runPlannerReview(page, context, project, revision) {
   const link = new URL(await linkField.inputValue());
   assert.equal(link.origin, base);
   reviewSecret = new URLSearchParams(link.hash.slice(1)).get('review');
+  await page.setViewportSize({ width: 390, height: 844 });
+  await ownerReview.locator('.planner-context-body').waitFor();
+  assert.equal(await linkField.inputValue(), link.href, 'Поворот сохраняет уже выданную ссылку согласования');
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await ownerReview.locator('.planner-context-body').waitFor({ state: 'hidden' });
 
   const guestContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const secondContext = await browser.newContext({ viewport: { width: 1200, height: 800 } });
@@ -496,7 +501,17 @@ try {
     if (values['b3d-out']) await writeFile(values['b3d-out'], bytes, { flag: 'wx' });
   }
   await page.setViewportSize({ width: 390, height: 844 });
-  assert.ok(await plan.isVisible(), '3D-конструктор доступен на мобильном экране');
+  await readyModel(page, checkedRevision).waitFor({ timeout: 45_000 });
+  const mobileParameters = await openContext(page, 'Параметры помещения');
+  const sheet = await mobileParameters.boundingBox();
+  assert.ok(sheet && sheet.y > 0 && Math.abs(sheet.y + sheet.height - 844) < 3,
+    'Параметры находятся в выдвижной панели у нижней границы');
+  assert.ok(await mobileParameters.getByLabel('Ширина помещения', { exact: true }).isVisible());
+  await page.keyboard.press('Escape');
+  await mobileParameters.waitFor({ state: 'hidden' });
+  await page.getByRole('button', { name: 'Параметры помещения', exact: true }).and(page.locator(':focus')).waitFor();
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth === document.documentElement.clientWidth),
+    'У конструктора нет горизонтальной прокрутки');
   assert.deepEqual(errors, [], 'Исключения JavaScript в браузере');
   console.log(JSON.stringify({ scenario: 'planner-room', base, project: project.id, revision: checkedRevision,
     dimensions: [3900, 2800, 2600], openings: 2, catalog: values.catalog, layout: values.layout,

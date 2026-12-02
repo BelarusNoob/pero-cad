@@ -24,7 +24,7 @@ cleanup() {
   fi
   docker rm -fv "$proxy" "$web" "$provider" "$postgres" >/dev/null 2>&1 || true
   docker network rm "$network" "$ingress" >/dev/null 2>&1 || true
-  rm -f "$tmp/invite"
+  rm -f "$tmp/invite" "$tmp/reference-tumba.b3d"
   rmdir "$tmp"
 }
 trap cleanup EXIT
@@ -93,3 +93,13 @@ NODE
 
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/web-live-check.mjs \
   --base-url "$base_url" --mode ci --digest "$digest" --output "$output"
+
+docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid "$image" sh -ec '
+  pero-b3d-export /tmp/reference-tumba.b3d < crates/b3d-export/fixtures/reference-tumba.json
+  cat /tmp/reference-tumba.b3d
+' > "$tmp/reference-tumba.b3d"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 --width 430 --height 440 \
+  > "$output/cad-mobile-import.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-room.mjs \
+  --base-url "$base_url" --layout --planner-review > "$output/cad-mobile-planner.json"

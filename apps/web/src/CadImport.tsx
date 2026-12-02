@@ -1,3 +1,5 @@
+import { Button, Drawer } from '@mantine/core';
+import { useMediaQuery } from '@mantine/hooks';
 import { ArrowLeft, Box, Download, FileBox, FolderOpen, LoaderCircle, Upload } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
@@ -20,6 +22,7 @@ import { loadModelView } from './Workspace';
 import { useCadMutation } from './use-cad-mutation';
 import { useCadRead } from './use-cad-read';
 import type { SessionExpired } from './use-cad-read';
+import './cad-import-mantine.css';
 
 type ImportStatus = 'queued' | 'running' | 'ready' | 'failed';
 type CadProjectSummary = { id: string; kind: 'import'; name: string; updatedAt: string; status: ImportStatus };
@@ -208,14 +211,15 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, onExp
 
 function noPoll() { return false; }
 
-function CadWorkspace({ id, revisionId, dark, onRevision, onExpired }: {
-  id: string; revisionId?: string; dark: boolean;
+function CadWorkspace({ id, revisionId, dark, compact, onModels, onRevision, onExpired }: {
+  id: string; revisionId?: string; dark: boolean; compact: boolean; onModels: () => void;
   onRevision: (revisionId?: string) => void; onExpired: SessionExpired;
 }) {
   const read = useCallback(async (signal: AbortSignal) =>
     (await request<{ project: CadProject }>(projectPath(id), { signal })).project, [id]);
   const info = useCadRead(read, pending, onExpired);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [toolsOpen, setToolsOpen] = useState(false);
   const [savedRevision, setSavedRevision] = useState<{ kind: CadRevisionEdit['kind']; number: number }>();
   const mutation = useCadMutation(onExpired);
   const project = info.data;
@@ -250,26 +254,42 @@ function CadWorkspace({ id, revisionId, dark, onRevision, onExpired }: {
       throw failure;
     }
   }
+  const actions = <div className="cad-actions">
+    {revision && <>
+      <select className="cad-revision" aria-label="Редакция" disabled={mutation.busy} value={revision.id} onChange={event => {
+        setToolsOpen(false);
+        onRevision(event.target.value === latest?.id ? undefined : event.target.value);
+      }}>
+        {project.revisions.map(item => <option key={item.id} value={item.id}>Редакция {revisionNumber(item.number)}</option>)}
+      </select>
+      <a className="button secondary" href={`/api/web/cad${assetPath(id, revision.id, 'source')}`} download={revision.sourceName}>
+        <Download size={16} />Скачать исходник
+      </a>
+    </>}
+    {!uploadOpen && <button className="button secondary" type="button" disabled={pending(project) || mutation.busy}
+      onClick={() => { setToolsOpen(false); setUploadOpen(true); }}><Upload size={16} />Загрузить редакцию</button>}
+  </div>;
+  const mobileActions = (share: ReactNode) => <Drawer opened={toolsOpen} onClose={() => setToolsOpen(false)}
+    title="Действия модели" position="bottom" keepMounted radius="lg" classNames={{ content: 'cad-import-tools' }}
+    closeButtonProps={{ 'aria-label': 'Закрыть' }}>
+    {actions}
+    {share}
+    <Button variant="subtle" type="button" leftSection={<FolderOpen size={16} aria-hidden="true" />} onClick={onModels}>
+      Загруженные модели
+    </Button>
+  </Drawer>;
   return <main className="cad-workspace workspace">
-    <div className="cad-project-heading">
+    <div className={compact ? 'cad-project-heading cad-import-compact-heading' : 'cad-project-heading'}>
       <div>
         <h1>{project.name}</h1>
         {revision && <p className="muted">{revision.sourceName}</p>}
       </div>
-      <div className="cad-actions">
-        {revision && <>
-          <select className="cad-revision" aria-label="Редакция" disabled={mutation.busy} value={revision.id} onChange={event => onRevision(event.target.value === latest?.id ? undefined : event.target.value)}>
-            {project.revisions.map(item => <option key={item.id} value={item.id}>Редакция {revisionNumber(item.number)}</option>)}
-          </select>
-          <a className="button secondary" href={`/api/web/cad${assetPath(id, revision.id, 'source')}`} download={revision.sourceName}>
-            <Download size={16} />Скачать исходник
-          </a>
-        </>}
-        {!uploadOpen && <button className="button secondary" type="button" disabled={pending(project) || mutation.busy}
-          onClick={() => setUploadOpen(true)}><Upload size={16} />Загрузить редакцию</button>}
-      </div>
+      {compact ? <Button variant="default" size="sm" type="button" aria-label="Действия модели" onClick={() => setToolsOpen(true)}>
+        Действия
+      </Button> : actions}
     </div>
-    {revision && <CadShare projectId={id} revisionId={revision.id} onExpired={onExpired} />}
+    {revision ? <CadShare projectId={id} revisionId={revision.id} onExpired={onExpired}
+      renderContainer={compact ? mobileActions : undefined} /> : compact && mobileActions(null)}
     {pending(project) && <div className="cad-status" role="status"><LoaderCircle size={15} className="spin" />{statusLabels[project.status]}</div>}
     {project.status === 'failed' && <p className="cad-status cad-import-error" role="alert">{project.error || 'Не удалось подготовить 3D-модель.'}</p>}
     {savedRevision && revision?.number === savedRevision.number && <p className="cad-status" role="status">
@@ -299,15 +319,16 @@ export function CadImport({ projectId, revisionId, account, dark, onHome, onMode
   onRevision: (id?: string) => void;
   onExpired: SessionExpired;
 }) {
+  const compact = useMediaQuery('(max-width: 47.99375em)', undefined, { getInitialValueInEffect: false });
   return <div className="app-shell cad-shell">
-    <header className="cad-header">
+    {(!compact || !projectId) && <header className="cad-header">
       <Brand />
       <button className="button secondary" type="button" onClick={projectId ? onModels : onHome}>
         {projectId ? <FolderOpen size={16} /> : <ArrowLeft size={16} />}{projectId ? 'Загруженные модели' : 'На главную'}
       </button>
       {account}
-    </header>
-    {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} dark={dark} onRevision={onRevision} onExpired={onExpired} /> :
+    </header>}
+    {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} dark={dark} compact={compact} onModels={onModels} onRevision={onRevision} onExpired={onExpired} /> :
       <CadProjects onProject={onProject} onExpired={onExpired} />}
   </div>;
 }
