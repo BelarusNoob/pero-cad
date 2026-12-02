@@ -293,12 +293,15 @@ test('проверяет провайдера через stdin Node закреп
   assert.equal(argsOf(command)[0][2].input, checks);
 });
 
-test('приёмка сверяет отчёт и геометрию, затем атомарно обновляет корпус', t => {
+test('приёмка разбирает исходные байты, сверяет отчёт и геометрию до обновления корпуса', t => {
   const previous = { version: 1, cases: ['previous'] };
   const latest = { version: 1, cases: ['current'] };
   const manifest = Buffer.from('{"cases":["fixture"]}');
   const report = { status: 'passed' };
   const geometry = { checked: true };
+  const reportBytes = Buffer.from('{\n  "status": "passed"\n}\n');
+  const geometryBytes = Buffer.from('{"checked" : true} \n');
+  const parsed = [];
   const events = [];
   const candidate = release();
   const acceptance = {
@@ -307,6 +310,11 @@ test('приёмка сверяет отчёт и геометрию, затем
       assert.deepEqual(bytes, manifest);
       assert.deepEqual(saved, previous);
       return latest;
+    },
+    parseAcceptanceEvidence(bytes) {
+      events.push('parse');
+      parsed.push(bytes);
+      return JSON.parse(bytes.toString('utf8'));
     },
     verifyAcceptance(summary, pin, mode, options) {
       events.push('browser');
@@ -321,8 +329,8 @@ test('приёмка сверяет отчёт и геометрию, затем
     events.push('execute');
     const output = args.at(-1);
     if (process.platform !== 'win32') assert.equal(statSync(output).mode & 0o777, 0o700);
-    writeFileSync(join(output, 'acceptance.json'), JSON.stringify(report));
-    writeFileSync(join(output, 'geometry.json'), JSON.stringify(geometry));
+    writeFileSync(join(output, 'acceptance.json'), reportBytes);
+    writeFileSync(join(output, 'geometry.json'), geometryBytes);
     return ok();
   } });
   const suite = join(root, 'state', 'reference-suite');
@@ -332,7 +340,8 @@ test('приёмка сверяет отчёт и геометрию, затем
   writeFileSync(join(suite, 'manifest.json'), manifest);
   writeFileSync(inventory, JSON.stringify(previous));
   runtime.accept(candidate, 'mini', output);
-  assert.deepEqual(events, ['inventory', 'execute', 'browser', 'geometry']);
+  assert.deepEqual(events, ['inventory', 'execute', 'parse', 'browser', 'parse', 'geometry']);
+  assert.deepEqual(parsed, [reportBytes, geometryBytes]);
   const [program, args, settings] = argsOf(command)[0];
   assert.equal(program, 'bash');
   assert.equal(args[0].endsWith('accept-release.sh'), true);
@@ -344,6 +353,7 @@ test('приёмка сверяет отчёт и геометрию, затем
 test('отказ проверки приёмки преобразуется в ReleaseError и сохраняет старый корпус', t => {
   const acceptance = {
     referenceInventory: () => ({ mutated: true }),
+    parseAcceptanceEvidence: bytes => JSON.parse(bytes.toString('utf8')),
     verifyAcceptance: () => assert.fail('Независимая сверка не пройдена.'),
     verifyReferenceSuite: () => assert.fail('Лишняя проверка геометрии'),
   };
@@ -358,5 +368,35 @@ test('отказ проверки приёмки преобразуется в R
   writeFileSync(inventory, '{}');
   assert.throws(() => runtime.accept(release(), 'mini', join(root, 'state', 'acceptance', 'aaaaaaaaaaaa-bbbbbbbbbb')),
     matchesReleaseError('Независимая сверка не пройдена.'));
+  assert.equal(readFileSync(inventory, 'utf8'), '{}');
+});
+
+test('SyntaxError при разборе геометрии останавливает сверку и запись корпуса', t => {
+  const geometry = Buffer.from('{"triangles":3.0}');
+  const syntax = new SyntaxError('Некорректное число в доказательстве.');
+  const geometricCheck = t.mock.fn(() => {});
+  const acceptance = {
+    referenceInventory: () => ({ changed: true }),
+    parseAcceptanceEvidence(bytes) {
+      if (geometry.equals(bytes)) throw syntax;
+      return JSON.parse(bytes.toString('utf8'));
+    },
+    verifyAcceptance: () => {},
+    verifyReferenceSuite: geometricCheck,
+  };
+  const { root, runtime } = fixture(t, { acceptance, run: (_program, args) => {
+    const output = args.at(-1);
+    writeFileSync(join(output, 'acceptance.json'), '{}');
+    writeFileSync(join(output, 'geometry.json'), geometry);
+    return ok();
+  } });
+  const suite = join(root, 'state', 'reference-suite');
+  const inventory = join(root, 'state', 'reference-inventory.json');
+  mkdirSync(suite);
+  writeFileSync(join(suite, 'manifest.json'), '{}');
+  writeFileSync(inventory, '{}');
+  const output = join(root, 'state', 'acceptance', 'aaaaaaaaaaaa-bbbbbbbbbb');
+  assert.throws(() => runtime.accept(release(), 'mini', output), error => error === syntax);
+  assert.equal(geometricCheck.mock.callCount(), 0);
   assert.equal(readFileSync(inventory, 'utf8'), '{}');
 });
