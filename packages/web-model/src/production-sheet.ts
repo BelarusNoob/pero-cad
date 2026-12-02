@@ -160,9 +160,11 @@ function summarize(panels: ProductionPanelRow[]): ProductionSheetTotals {
 export function calculateProductionSheet(scene: Scene): ProductionSheet {
   const previewCount = scene.previewParts?.length ?? 0;
   const nonPanelCount = previewCount + (scene.solids?.length ?? 0);
+  const { unresolvedB3dFasteners } = scene;
+  const coverage = unresolvedB3dFasteners ? { unresolvedB3dFasteners } : {};
   if (!scene.panels.length) return {
     status: 'unavailable', unavailableReason: previewCount ? 'preview-only' : 'no-panels',
-    panels: [], materials: [], totals: summarize([]), nonPanelCount,
+    panels: [], materials: [], totals: summarize([]), nonPanelCount, ...coverage,
   };
   const names = new Map(scene.materials.map(material => [material.id, material.name]));
   const importedWarnings = new Map<string, string[]>();
@@ -186,11 +188,12 @@ export function calculateProductionSheet(scene: Scene): ProductionSheet {
     const holes = panel.holes ?? [], milling = panel.milling ?? [];
     const finishedAreaMm2 = outlineArea !== undefined && thicknessMm > 0 && !sourceWarnings.length
       ? finishedArea(outlineArea, contours, thicknessMm, holes, milling, panel.name, warnings) : undefined;
+    // У каталогового крепежа ещё нет подтверждённой привязки сверлений к панелям.
     const row: ProductionPanelRow = {
       partId: panel.id, number: panel.sourcePartNumber?.trim() || String(index + 1),
       name: panel.name, moduleId: panel.moduleId, ...(panel.groupId && { groupId: panel.groupId }),
       materialId: panel.materialId, materialName: materialName ?? panel.materialId, widthMm, heightMm, thicknessMm,
-      areaMm2: outlineArea ?? 0, ...(finishedAreaMm2 !== undefined && { finishedAreaMm2 }),
+      areaMm2: outlineArea ?? 0, ...(finishedAreaMm2 !== undefined && !unresolvedB3dFasteners && { finishedAreaMm2 }),
       edgeLengthMm: edgeLength(panel, contours, warnings), holeCount: holes.length, millingCount: milling.length,
       bent: Boolean(panel.bend), warnings,
     };
@@ -203,7 +206,7 @@ export function calculateProductionSheet(scene: Scene): ProductionSheet {
     materialId, materialName: rows[0].materialName, ...summarize(rows),
   }));
   return {
-    status: panels.some(panel => panel.warnings.length) ? 'partial' : 'ready',
-    panels, materials, totals: summarize(panels), nonPanelCount,
+    status: unresolvedB3dFasteners || panels.some(panel => panel.warnings.length) ? 'partial' : 'ready',
+    panels, materials, totals: summarize(panels), nonPanelCount, ...coverage,
   };
 }

@@ -62,6 +62,14 @@ it('показывает контур и явно различает нулев�
   expect(html).toContain('Нет подтверждённых данных');
   expect(html).toContain('Форма выборки неизвестна');
 
+  const partial = renderToStaticMarkup(createElement(MantineProvider, null,
+    createElement(ProductionSheetContent, { sheet: {
+      status: 'partial', totals: { ...totals, panelCount: 1 }, nonPanelCount: 0,
+      unresolvedB3dFasteners: 10, materials: [], panels: [panel],
+    } })));
+  expect(partial).toContain('Крепёж всего изделия без подтверждённой геометрии — 10 экз.');
+  expect(partial).toContain('Сверьте с B3D операции, связанные с крепежом.');
+
   const preview = renderToStaticMarkup(createElement(MantineProvider, null,
     createElement(ProductionSheetContent, { sheet: {
       status: 'unavailable', unavailableReason: 'preview-only', panels: [], materials: [], nonPanelCount: 2,

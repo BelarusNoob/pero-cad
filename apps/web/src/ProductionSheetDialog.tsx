@@ -1,6 +1,7 @@
 import { Alert, Button, Drawer, Group, Loader, Modal, Paper, Stack, Text, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { useLayoutEffect, useRef, useState } from 'react';
+import { unresolvedFastenersNote } from '../../../packages/web-model/src/b3d-fastener-coverage.js';
 import type { ProductionSheet, ProductionSheetTotals } from '../../../packages/web-model/src/production-sheet-types.js';
 import { ApiError, errorText } from './api';
 import { quantity, revisionNumber } from './format';
@@ -37,15 +38,22 @@ function AreaMetrics({ areaMm2, finishedAreaMm2, edgeLengthMm, partialContour }:
 }
 
 export function ProductionSheetContent({ sheet }: { sheet: ProductionSheet }) {
+  const fastenerNote = sheet.unresolvedB3dFasteners &&
+    `${unresolvedFastenersNote(sheet.unresolvedB3dFasteners)} Сверьте с B3D операции, связанные с крепежом.`;
   if (sheet.status === 'unavailable') return <Alert color="gray" title="Нет производственных данных" role="status">
     {sheet.unavailableReason === 'preview-only' ? 'Геометрия этой редакции доступна для 3D-просмотра.'
       : 'В этой редакции нет панелей с производственными данными.'}
+    {!!fastenerNote && <Text size="sm" mt="xs">{fastenerNote}</Text>}
   </Alert>;
 
   const incompleteMaterials = new Set(sheet.panels.filter(panel => panel.areaMm2 <= 0).map(panel => panel.materialId));
   return <Stack gap="md">
-    {sheet.status === 'partial' && <Alert color="yellow" title="Подтверждена только часть производственных данных" role="status">
-      Предупреждения указаны у деталей. Итог после операций доступен, когда он подтверждён для каждой панели.
+    {sheet.status === 'partial' && <Alert color="yellow" title="Подтверждена только часть производственных данных" role="status"
+      styles={{ title: { color: 'var(--mantine-color-text)' } }}>
+      {sheet.panels.some(panel => panel.warnings.length > 0) && <Text size="sm">
+        Предупреждения указаны у деталей. Итог после операций доступен, когда он подтверждён для каждой панели.
+      </Text>}
+      {!!fastenerNote && <Text size="sm">{fastenerNote}</Text>}
     </Alert>}
     <section aria-label="Итого по панелям">
       <Title order={3} size="h5" mb="xs">Итого по панелям</Title>
@@ -78,7 +86,7 @@ export function ProductionSheetContent({ sheet }: { sheet: ProductionSheet }) {
           <dl className="production-sheet-metrics">
             <Metric label="Размеры" value={dimensionLabel([panel.widthMm, panel.heightMm, panel.thicknessMm])} />
             <AreaMetrics {...panel} />
-            <Metric label="Отверстия" value={quantity(panel.holeCount)} />
+            <Metric label={sheet.unresolvedB3dFasteners ? 'Подтверждённые отверстия' : 'Отверстия'} value={quantity(panel.holeCount)} />
             <Metric label="Фрезеровки" value={quantity(panel.millingCount)} />
           </dl>
           {panel.warnings.length > 0 && <ul className="production-sheet-warnings">

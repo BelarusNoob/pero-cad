@@ -1,0 +1,246 @@
+{
+  "units": "mm",
+  "name": "Контрольный чертёж",
+  "modules": [
+    {
+      "id": "fixture",
+      "name": "Панель"
+    }
+  ],
+  "materials": [
+    {
+      "id": "board",
+      "name": "Контрольная плита",
+      "color": "#c4ae96",
+      "kind": "board",
+      "unit": "м²",
+      "thickness": 18
+    }
+  ],
+  "bounds": {
+    "min": [
+      0,
+      0,
+      0
+    ],
+    "max": [
+      400,
+      600,
+      18
+    ]
+  },
+  "panels": [
+    {
+      "id": "panel",
+      "moduleId": "fixture",
+      "name": "Панель чертежа",
+      "materialId": "board",
+      "role": "loose",
+      "plane": "xy",
+      "min": [
+        0,
+        0,
+        0
+      ],
+      "max": [
+        400,
+        600,
+        18
+      ],
+      "frame": {
+        "origin": [
+          400,
+          0,
+          0
+        ],
+        "rotation": [
+          0,
+          0,
+          0.7071067811865476,
+          0.7071067811865476
+        ],
+        "width": 600,
+        "height": 400,
+        "thickness": 18
+      },
+      "contours": [
+        [
+          {
+            "type": "line",
+            "start": [
+              0,
+              0
+            ],
+            "end": [
+              600,
+              0
+            ]
+          },
+          {
+            "type": "line",
+            "start": [
+              600,
+              0
+            ],
+            "end": [
+              600,
+              375
+            ]
+          },
+          {
+            "type": "arc",
+            "start": [
+              600,
+              375
+            ],
+            "end": [
+              575,
+              400
+            ],
+            "center": [
+              575,
+              375
+            ],
+            "clockwise": false
+          },
+          {
+            "type": "line",
+            "start": [
+              575,
+              400
+            ],
+            "end": [
+              0,
+              400
+            ]
+          },
+          {
+            "type": "line",
+            "start": [
+              0,
+              400
+            ],
+            "end": [
+              0,
+              0
+            ]
+          }
+        ],
+        [
+          {
+            "type": "line",
+            "start": [
+              350,
+              120
+            ],
+            "end": [
+              350,
+              195
+            ]
+          },
+          {
+            "type": "line",
+            "start": [
+              350,
+              195
+            ],
+            "end": [
+              425,
+              195
+            ]
+          },
+          {
+            "type": "line",
+            "start": [
+              425,
+              195
+            ],
+            "end": [
+              425,
+              120
+            ]
+          },
+          {
+            "type": "line",
+            "start": [
+              425,
+              120
+            ],
+            "end": [
+              350,
+              120
+            ]
+          }
+        ]
+      ],
+      "edges": [],
+      "holes": [
+        {
+          "center": [
+            100,
+            70
+          ],
+          "diameter": 5,
+          "depth": 8,
+          "face": "min"
+        },
+        {
+          "center": [
+            500,
+            300
+          ],
+          "diameter": 8,
+          "depth": 10,
+          "face": "max"
+        },
+        {
+          "center": [
+            255,
+            240
+          ],
+          "diameter": 20,
+          "depth": 18,
+          "face": "min"
+        }
+      ],
+      "milling": [
+        {
+          "id": "pocket",
+          "name": "Контрольный паз",
+          "face": "min",
+          "path": [
+            {
+              "type": "line",
+              "start": [
+                40,
+                80
+              ],
+              "end": [
+                40,
+                20
+              ]
+            }
+          ],
+          "profile": [
+            [
+              -8,
+              0
+            ],
+            [
+              8,
+              0
+            ],
+            [
+              3,
+              5
+            ],
+            [
+              -8,
+              5
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -1,10 +1,14 @@
 import { Alert, Button, Loader, Text, Title } from '@mantine/core';
-import { ArrowLeft, ClipboardList } from 'lucide-react';
-import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { ArrowLeft, ClipboardList, FilePenLine, Layers } from 'lucide-react';
+import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, request } from './api';
+import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
 import { ownerArchivedImage } from './decor-assets';
 import type { ArchivedAppearance } from './decor-assets';
 import { revisionNumber } from './format';
+import { ImportMachiningNotice } from './ImportMachiningNotice';
+import { PartDrawingDialog } from './PartDrawingDialog';
+import type { PartDrawingTarget } from './part-drawing-api';
 import { ProductionSheetDialog } from './ProductionSheetDialog';
 import type { Scene } from './types';
 import type { SessionExpired } from './use-cad-read';
@@ -90,16 +94,19 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest }: {
   const { textures, failed, retry } = useArchivedTextures(assets?.appearance, readImage);
   if (!assets) return <ModelLoading />;
 
-  return <section className="workspace-panel pero-assigned-assembly-view" aria-label="Просмотр назначенной модели">
-    {failed && <Alert color="yellow">
-      <Text size="sm">Не удалось загрузить сохранённые декоры.</Text>
-      <Button type="button" variant="subtle" size="compact-sm" onClick={retry}>Повторить</Button>
-    </Alert>}
-    <Suspense fallback={<ModelLoading />}>
-      <ModelView revision={{ id, number, scene: assets.scene, glb: { url: '/api/web' + path + '/glb' } }}
-        dark={dark} allowLegacyMaterials={false} allowEmptyScene preloadedGlb={assets.glb} reviewAppearance={{ textures }} />
-    </Suspense>
-  </section>;
+  return <>
+    <ImportMachiningNotice scene={assets.scene} />
+    <section className="workspace-panel pero-assigned-assembly-view" aria-label="Просмотр назначенной модели">
+      {failed && <Alert color="yellow">
+        <Text size="sm">Не удалось загрузить сохранённые декоры.</Text>
+        <Button type="button" variant="subtle" size="compact-sm" onClick={retry}>Повторить</Button>
+      </Alert>}
+      <Suspense fallback={<ModelLoading />}>
+        <ModelView revision={{ id, number, scene: assets.scene, glb: { url: '/api/web' + path + '/glb' } }}
+          dark={dark} allowLegacyMaterials={false} allowEmptyScene preloadedGlb={assets.glb} reviewAppearance={{ textures }} />
+      </Suspense>
+    </section>
+  </>;
 }
 
 type AssignmentAccess = { phase: 'loading' | 'unavailable' | 'denied' } | { phase: 'ready'; assignment: AssemblyAssignment };
@@ -113,9 +120,14 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
 }) {
   const [access, setAccess] = useState<AssignmentAccess>({ phase: 'loading' });
   const [sheetOpenFor, setSheetOpenFor] = useState<string>();
+  const [drawingOpen, setDrawingOpen] = useState<{ scope: string; kind: 'part' | 'assembly' }>();
   const sheetTrigger = useRef<HTMLButtonElement>(null);
+  const drawingTrigger = useRef<HTMLButtonElement>(null);
+  const assemblyTrigger = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const focusAfterSheet = useCallback(() => sheetTrigger.current ?? backButton.current, []);
+  const focusAfterDrawing = useCallback(() => drawingTrigger.current ?? backButton.current, []);
+  const focusAfterAssembly = useCallback(() => assemblyTrigger.current ?? backButton.current, []);
   const activeRevision = useRef<string | undefined>(undefined);
   const blockedRevision = useRef<string | undefined>(undefined);
   const denied = useRef(false);
@@ -149,6 +161,11 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   const onSheetAccessFailure = useCallback((revisionId: string, failure: ApiError) => {
     if (failure.status === 409) refreshAccess.current();
     else onAssetFailure(revisionId, failure);
+  }, [onAssetFailure]);
+
+  const onDrawingAccessFailure = useCallback((failure: ApiError) => {
+    if (failure.status === 409 || failure.status === 412) refreshAccess.current();
+    else if (activeRevision.current) onAssetFailure(activeRevision.current, failure);
   }, [onAssetFailure]);
 
   useLayoutEffect(() => {
@@ -227,9 +244,12 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
     };
   }, [assignmentId, hide, onExpired, trackRequest]);
 
-  const sheetScope = access.phase === 'ready' && access.assignment.id === assignmentId
-    ? `${assignmentId}/${access.assignment.revision.id}` : undefined;
-  if (sheetOpenFor && sheetOpenFor !== sheetScope) setSheetOpenFor(undefined);
+  const documentRevision = access.phase === 'ready' && access.assignment.id === assignmentId ? access.assignment.revision.id : undefined;
+  const reportScope = documentRevision && `${assignmentId}/${documentRevision}`;
+  const drawingTarget = useMemo<PartDrawingTarget | undefined>(() => documentRevision
+    ? { kind: 'assembly', assignmentId, revisionId: documentRevision } : undefined, [assignmentId, documentRevision]);
+  if (sheetOpenFor && sheetOpenFor !== reportScope) setSheetOpenFor(undefined);
+  if (drawingOpen && drawingOpen.scope !== reportScope) setDrawingOpen(undefined);
 
   return <main className="pero-assigned-assembly" aria-labelledby="assigned-assembly-title">
     <header className="pero-assigned-assembly-header">
@@ -239,14 +259,28 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
         <Title order={1} id="assigned-assembly-title">{access.phase === 'ready' ? access.assignment.projectName : 'Назначение'}</Title>
         {access.phase === 'ready' && <Text size="sm" className="pero-access-context">Редакция {revisionNumber(access.assignment.revision.number)}</Text>}
       </div>
-      {sheetScope && <Button ref={sheetTrigger} type="button" variant="default" className="production-sheet-trigger"
+      {reportScope && <Button ref={sheetTrigger} type="button" variant="default" className="production-sheet-trigger"
         aria-haspopup="dialog" leftSection={<ClipboardList size={16} aria-hidden="true" />}
-        onClick={() => setSheetOpenFor(sheetScope)}>Ведомость деталей</Button>}
+        onClick={() => setSheetOpenFor(reportScope)}>Ведомость деталей</Button>}
+      {reportScope && <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger"
+        aria-haspopup="dialog" leftSection={<FilePenLine size={16} aria-hidden="true" />}
+        onClick={() => setDrawingOpen({ scope: reportScope, kind: 'part' })}>Чертежи деталей</Button>}
+      {reportScope && <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger"
+        aria-haspopup="dialog" leftSection={<Layers size={16} aria-hidden="true" />}
+        onClick={() => setDrawingOpen({ scope: reportScope, kind: 'assembly' })}>Сборочные виды</Button>}
     </header>
-    {access.phase === 'ready' && sheetOpenFor && sheetOpenFor === sheetScope &&
-      <ProductionSheetDialog key={sheetScope} target={{ assignmentId, revisionId: access.assignment.revision.id }}
+    {access.phase === 'ready' && sheetOpenFor && sheetOpenFor === reportScope &&
+      <ProductionSheetDialog key={reportScope} target={{ assignmentId, revisionId: access.assignment.revision.id }}
         number={access.assignment.revision.number} trackRequest={trackSheetRequest} onExpired={onExpired}
         onAccessFailure={onSheetAccessFailure} onClose={() => setSheetOpenFor(undefined)} focusAfterClose={focusAfterSheet} />}
+    {access.phase === 'ready' && drawingTarget && drawingOpen?.kind === 'part' && drawingOpen.scope === reportScope &&
+      <PartDrawingDialog key={reportScope} target={drawingTarget} number={access.assignment.revision.number}
+        trackRequest={trackSheetRequest} onAccessFailure={onDrawingAccessFailure}
+        onClose={() => setDrawingOpen(undefined)} focusAfterClose={focusAfterDrawing} />}
+    {access.phase === 'ready' && drawingTarget && drawingOpen?.kind === 'assembly' && drawingOpen.scope === reportScope &&
+      <AssemblyDocumentsDialog key={reportScope} target={drawingTarget} number={access.assignment.revision.number}
+        trackRequest={trackSheetRequest} onAccessFailure={onDrawingAccessFailure}
+        onClose={() => setDrawingOpen(undefined)} focusAfterClose={focusAfterAssembly} />}
     {access.phase === 'loading' && <ModelLoading />}
     {access.phase === 'denied' && <Alert color="red" role="alert">Назначение недоступно.</Alert>}
     {access.phase === 'unavailable' && <Alert color="red" role="alert">
