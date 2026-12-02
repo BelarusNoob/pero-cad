@@ -1,5 +1,5 @@
 import type { InteriorCatalogEntry } from '../../../packages/web-model/src/interior-catalog-types';
-import type { PlannerDimensions, PlannerTemplate } from '../../../packages/web-model/src/planner-catalog-types';
+import type { PlannerDimensions, PlannerLegacyTemplateId, PlannerTemplate } from '../../../packages/web-model/src/planner-catalog-types';
 
 export const catalogueAxes = ['widthMm', 'heightMm', 'depthMm'] as const;
 export type CatalogueAxis = typeof catalogueAxes[number];
@@ -15,9 +15,11 @@ export type CatalogGroup = { id: string; label: string; count: number };
 export const templateGroups: readonly { id: PlannerTemplate['group']; label: string }[] = [
   { id: 'lower', label: 'Нижние блоки' }, { id: 'upper', label: 'Навесные блоки' },
   { id: 'tall', label: 'Высокие блоки' }, { id: 'filler', label: 'Доборы' },
+  { id: 'wardrobes', label: 'Шкафы' }, { id: 'dressers', label: 'Комоды и тумбы' },
+  { id: 'shelves', label: 'Стеллажи и полки' }, { id: 'hallway', label: 'Прихожие' },
 ];
 
-const templateAliases: Record<PlannerTemplate['id'], string[]> = {
+const templateAliases: Record<PlannerLegacyTemplateId, readonly string[]> = {
   'base-door': ['шкаф', 'тумба', 'нижний шкаф', 'base cabinet'],
   'base-drawers': ['ящики', 'комод', 'выдвижной шкаф', 'drawer cabinet'],
   'sink-base': ['раковина', 'мойка', 'sink cabinet'],
@@ -51,8 +53,9 @@ export function interiorSearchRows(items: readonly InteriorCatalogEntry[]): Sear
 export function templateSearchRows(items: readonly PlannerTemplate[]): SearchRow<PlannerTemplate>[] {
   return items.map(item => {
     const groupLabel = templateGroups.find(group => group.id === item.group)?.label ?? item.group;
+    const aliases = Object.hasOwn(templateAliases, item.id) ? templateAliases[item.id as PlannerLegacyTemplateId] : [];
     return { item, group: item.group, groupLabel, min: item.min, max: item.max,
-      terms: [item.name, item.id, item.group, groupLabel, ...templateAliases[item.id]].flatMap(words) };
+      terms: [item.name, item.id, item.group, groupLabel, ...aliases, ...(item.aliases ?? [])].flatMap(words) };
   });
 }
 
