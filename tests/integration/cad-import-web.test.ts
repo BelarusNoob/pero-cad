@@ -67,13 +67,8 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     return response.cookies.map(({ name, value }) => `${name}=${value}`).join('; ');
   }
 
-  beforeAll(async () => {
-    admin = new pg.Pool({ connectionString: database });
-    await admin.query(`CREATE SCHEMA "${schema}"`);
-    pool = new pg.Pool({ connectionString: database, options: `-c search_path=${schema},pg_catalog` });
-    await migrate(pool, fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url)));
-    objectRoot = await mkdtemp(join(tmpdir(), 'pero-cad-objects-integration-'));
-    app = await buildApp({
+  function createApp(cadObjectRoot?: string) {
+    return buildApp({
       cfg: {
         postgres: { host: '', port: 0, database: '', user: '', password: '' },
         apiHost: '127.0.0.1', apiPort: 0, masterKey: 'integration',
@@ -82,7 +77,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
       pool,
       web: {
         demoEnabled: false, demoRecipeVersion: 1, staticRoot: 'apps/web/dist', secureCookies: false,
-        cadObjectRoot: objectRoot,
+        cadObjectRoot,
         invites: new Map([['employee:alice', digest('test-invite-alice')], ['employee:bob', digest('test-invite-bob')]]),
         systemAdministratorOwners: new Set(['employee:alice', 'employee:bob']),
         runtime: {
@@ -100,6 +95,15 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
         callPlannerModel,
       },
     });
+  }
+
+  beforeAll(async () => {
+    admin = new pg.Pool({ connectionString: database });
+    await admin.query(`CREATE SCHEMA "${schema}"`);
+    pool = new pg.Pool({ connectionString: database, options: `-c search_path=${schema},pg_catalog` });
+    await migrate(pool, fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url)));
+    objectRoot = await mkdtemp(join(tmpdir(), 'pero-cad-objects-integration-'));
+    app = await createApp(objectRoot);
     httpOrigin = await app.listen({ host: '127.0.0.1', port: 0 });
     alice = await signIn('test-invite-alice');
     bob = await signIn('test-invite-bob');
@@ -133,6 +137,24 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
   it('требует вход сотрудника', async () => {
     const response = await app.inject({ url: `${prefix}/projects` });
     expect(response.statusCode).toBe(401);
+  });
+
+  it('без закрытого тома возвращает недоступность возобновления и принимает прежний multipart', async () => {
+    const legacy = await createApp();
+    try {
+      const request = {
+        method: 'POST' as const, url: `${prefix}/uploads`,
+        payload: { sourceName: 'legacy.b3d', size: 8 },
+      };
+      expect((await legacy.inject(request)).statusCode).toBe(401);
+      const response = await legacy.inject({ ...request, headers: { cookie: alice, 'idempotency-key': 'legacy-upload' } });
+      expect(response.statusCode, response.body).toBe(501);
+      expect(response.json()).toMatchObject({ error: expect.stringMatching(/Возобновляемая загрузка/u) });
+      const source = Buffer.from('BZ85\0\0\0\0');
+      expect((await legacy.inject({ url: `${prefix}/imports`, ...upload(source, 'legacy-upload', alice) })).statusCode).toBe(202);
+    } finally {
+      await legacy.close();
+    }
   });
 
   it('принимает файл, выпускает закрытую 3D-редакцию и сохраняет её при ошибке следующей загрузки', async () => {

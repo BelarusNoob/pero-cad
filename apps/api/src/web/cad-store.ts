@@ -2,12 +2,14 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalHash } from '@bazis/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { assignedRevisionScope, assignmentNotFound } from './cad-assembly-store.js';
-import { loadCadBytes, loadCadScene, type CadObjects } from './cad-objects.js';
+import { loadCadBytes, loadCadScene, openCadBytes, type CadObjects } from './cad-objects.js';
+import type { Readable } from 'node:stream';
 import { activeEmbedPublicationJoin } from './cad-review-store.js';
 import { WebError } from './types.js';
 import type { Scene } from './types.js';
 
 export const CAD_UPLOAD_LIMIT = 32 * 1024 * 1024;
+export const CAD_RESUMABLE_LIMIT = 250 * 1024 * 1024;
 const MAX_IMPORT_ATTEMPTS = 3;
 const IMPORT_LEASE_SECONDS = 180;
 const STORAGE_RETRY_SECONDS = 15;
@@ -51,6 +53,14 @@ export interface CadImportRequest {
   source: Buffer;
 }
 
+type CadImportMetadata = Omit<CadImportRequest, 'source'>;
+type CadImportIdentity = Omit<CadImportMetadata, 'requestKey'>;
+
+export interface CadUploadedImportRequest extends CadImportMetadata {
+  sourceSha256: string;
+  requestHash: string;
+}
+
 export interface CadImportJob {
   id: string;
   leaseToken: string;
@@ -58,6 +68,8 @@ export interface CadImportJob {
   sourceFormat: CadSourceFormat;
   source: Buffer;
 }
+
+export type CadStreamImportJob = Omit<CadImportJob, 'source'> & { source: Buffer | Readable };
 
 export type CadImportOutcome = { scene: Scene; glb: Buffer } | { error: string };
 export type CadAssetKind = 'scene' | 'glb' | 'source';
@@ -122,9 +134,8 @@ function summary(row: ProjectRow): CadProjectSummary {
   return { id: row.id, kind: 'import', name: row.name, updatedAt: row.updated_at.toISOString(), status: row.status };
 }
 
-function fingerprint(input: CadImportRequest) {
-  const identity = [input.projectId ?? null, input.baseRevisionId ?? null, input.sourceName, input.sourceFormat];
-  return createHash('sha256').update(JSON.stringify(identity)).update(input.source).digest('hex');
+export function cadImportFingerprintPrefix(input: CadImportIdentity): string {
+  return JSON.stringify([input.projectId ?? null, input.baseRevisionId ?? null, input.sourceName, input.sourceFormat]);
 }
 
 function safeError(value: string) {
@@ -266,54 +277,74 @@ export class CadStore {
     });
   }
 
-  async queueImport(owner: string, input: CadImportRequest): Promise<CadProject> {
+  private validateImportMetadata(input: CadImportMetadata) {
     if (!/^[a-z0-9._:-]{1,128}$/i.test(input.requestKey))
       throw new WebError(400, 'Для загрузки требуется заголовок Idempotency-Key.');
     if (!input.sourceName.trim() || input.sourceName.length > 255 || /[\u0000-\u001f/\\]/u.test(input.sourceName))
       throw new WebError(400, 'Укажите имя CAD-файла.');
     if (input.sourceFormat !== 'b3d' && input.sourceFormat !== 'skp')
       throw new WebError(415, 'Выберите файл B3D или SKP.');
-    if (!input.source.length) throw new WebError(400, 'Выберите непустой CAD-файл.');
-    if (input.source.length > CAD_UPLOAD_LIMIT) throw new WebError(413, 'Размер CAD-файла превышает 32 МиБ.');
     if (!input.projectId && input.baseRevisionId)
       throw new WebError(400, 'Укажите проект для замены модели.');
-
-    const requestHash = fingerprint(input);
-    return this.transaction(async client => {
-      // Первый импорт создаёт проект. Сериализация повтора по ключу владельца защищает от двойного создания.
-      await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
-        [JSON.stringify(['cad-import', owner, input.requestKey])]);
-      const { rows: previous } = await client.query<{ project_id: string; request_hash: string }>(
-        'SELECT project_id, request_hash FROM cad_import_jobs WHERE owner_key=$1 AND request_key=$2',
-        [owner, input.requestKey],
-      );
-      if (previous[0]) {
-        if (previous[0].request_hash !== requestHash)
-          throw new WebError(409, 'Ключ повтора уже использован для другой загрузки.');
-        return this.readProject(client, owner, previous[0].project_id);
-      }
-
-      const { rows: gate } = await client.query<{ paused: boolean }>(
-        'SELECT paused FROM web_release_gate WHERE singleton FOR SHARE',
-      );
-      if (!gate[0] || gate[0].paused) throw new WebError(503, 'Сайт обновляется. Повторите загрузку через минуту.');
-
-      const projectId = input.projectId
-        ? await this.lockProjectForImport(client, owner, input.projectId, input.baseRevisionId)
-        : await this.createProject(client, owner, input.sourceName);
-      const sourceObject = await this.objects?.put(input.source) ?? null;
-      await client.query(`
-        INSERT INTO cad_import_jobs
-          (project_id, owner_key, base_revision_id, request_key, request_hash, source_name, source_format, source, source_object_sha256)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-      `, [projectId, owner, input.baseRevisionId ?? null, input.requestKey, requestHash,
-        input.sourceName, input.sourceFormat, sourceObject === null ? input.source : null, sourceObject]);
-      await client.query('UPDATE cad_projects SET updated_at=clock_timestamp() WHERE id=$1', [projectId]);
-      return this.readProject(client, owner, projectId);
-    });
   }
 
-  async claimImport(): Promise<CadImportJob | null> {
+  async queueImport(owner: string, input: CadImportRequest): Promise<CadProject> {
+    this.validateImportMetadata(input);
+    if (!input.source.length) throw new WebError(400, 'Выберите непустой CAD-файл.');
+    if (input.source.length > CAD_UPLOAD_LIMIT) throw new WebError(413, 'Размер CAD-файла превышает 32 МиБ.');
+    const requestHash = createHash('sha256').update(cadImportFingerprintPrefix(input)).update(input.source).digest('hex');
+    return this.transaction(client => this.enqueueImport(client, owner, input, requestHash, async () => {
+      const digest = await this.objects?.put(input.source) ?? null;
+      return { inline: digest === null ? input.source : null, digest };
+    }));
+  }
+
+  async queueUploadedImport(client: PoolClient, owner: string, input: CadUploadedImportRequest): Promise<CadProject> {
+    this.validateImportMetadata(input);
+    if (!this.objects) throw new WebError(503, 'Хранилище CAD временно недоступно.');
+    if (![input.sourceSha256, input.requestHash].every(hash => typeof hash === 'string' && /^[0-9a-f]{64}(?![\s\S])/u.test(hash))) {
+      throw new WebError(400, 'Не удалось проверить контрольные суммы загрузки.');
+    }
+    return this.enqueueImport(client, owner, input, input.requestHash, () => ({ inline: null, digest: input.sourceSha256 }));
+  }
+
+  private async enqueueImport(client: PoolClient, owner: string, input: CadImportMetadata, requestHash: string,
+    storage: () => { inline: Buffer | null; digest: string | null } | Promise<{ inline: Buffer | null; digest: string | null }>): Promise<CadProject> {
+    // Первый импорт создаёт проект. Сериализация повтора по ключу владельца защищает от двойного создания.
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
+      [JSON.stringify(['cad-import', owner, input.requestKey])]);
+    const { rows: previous } = await client.query<{ project_id: string; request_hash: string }>(
+      'SELECT project_id, request_hash FROM cad_import_jobs WHERE owner_key=$1 AND request_key=$2',
+      [owner, input.requestKey],
+    );
+    if (previous[0]) {
+      if (previous[0].request_hash !== requestHash)
+        throw new WebError(409, 'Ключ повтора уже использован для другой загрузки.');
+      return this.readProject(client, owner, previous[0].project_id);
+    }
+
+    const { rows: gate } = await client.query<{ paused: boolean }>(
+      'SELECT paused FROM web_release_gate WHERE singleton FOR SHARE',
+    );
+    if (!gate[0] || gate[0].paused) throw new WebError(503, 'Сайт обновляется. Повторите загрузку через минуту.');
+
+    const projectId = input.projectId
+      ? await this.lockProjectForImport(client, owner, input.projectId, input.baseRevisionId)
+      : await this.createProject(client, owner, input.sourceName);
+    const { inline, digest } = await storage();
+    await client.query(`
+      INSERT INTO cad_import_jobs
+        (project_id, owner_key, base_revision_id, request_key, request_hash, source_name, source_format, source, source_object_sha256)
+      VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+    `, [projectId, owner, input.baseRevisionId ?? null, input.requestKey, requestHash,
+      input.sourceName, input.sourceFormat, inline, digest]);
+    await client.query('UPDATE cad_projects SET updated_at=clock_timestamp() WHERE id=$1', [projectId]);
+    return this.readProject(client, owner, projectId);
+  }
+
+  async claimImport(): Promise<CadImportJob | null>;
+  async claimImport(streaming: true): Promise<CadStreamImportJob | null>;
+  async claimImport(streaming = false): Promise<CadStreamImportJob | null> {
     const { rows } = await this.pool.query<{
       id: string; lease_token: string; source_name: string; source_format: CadSourceFormat;
       source: Buffer | null; source_object_sha256: string | null;
@@ -344,12 +375,14 @@ export class CadStore {
     const row = rows[0];
     if (!row) return null;
     const claim = { id: row.id, leaseToken: row.lease_token };
-    const source = await loadCadBytes(this.objects, row.source, row.source_object_sha256)
-      .catch(error => this.retryStorageFailure(claim, error));
+    const data = streaming
+      ? openCadBytes(this.objects, row.source, row.source_object_sha256).then(result => result.data)
+      : loadCadBytes(this.objects, row.source, row.source_object_sha256);
+    const source = await data.catch(error => this.retryStorageFailure(claim, error));
     return { ...claim, sourceName: row.source_name, sourceFormat: row.source_format, source };
   }
 
-  async finishImport(job: CadImportJob, result: CadImportOutcome): Promise<boolean> {
+  async finishImport(job: Pick<CadImportJob, 'id' | 'leaseToken'>, result: CadImportOutcome): Promise<boolean> {
     const prepared = 'error' in result ? { error: safeError(result.error) }
       : await this.prepareImportedProjection(result).catch(error => this.retryStorageFailure(job, error));
     return this.transaction(async client => {
@@ -395,6 +428,22 @@ export class CadStore {
   }
 
   async revisionAsset(owner: string, projectId: string, revisionId: string, kind: CadAssetKind): Promise<CadRevisionAsset> {
+    const row = await this.revisionAssetRow(owner, projectId, revisionId, kind);
+    const data = kind === 'scene'
+      ? await loadCadScene(this.objects, row.inline as Scene | null, row.object_sha256)
+      : await loadCadBytes(this.objects, row.inline as Buffer | null, row.object_sha256);
+    return { data, sourceName: row.sourceName, sourceFormat: row.sourceFormat };
+  }
+
+  async openOriginal(owner: string, projectId: string, revisionId: string): Promise<{
+    data: Buffer | Readable; size: number; sourceName: string;
+  }> {
+    const row = await this.revisionAssetRow(owner, projectId, revisionId, 'source');
+    const file = await openCadBytes(this.objects, row.inline as Buffer | null, row.object_sha256);
+    return { ...file, sourceName: row.sourceName };
+  }
+
+  private async revisionAssetRow(owner: string, projectId: string, revisionId: string, kind: CadAssetKind) {
     const columns = kind === 'scene' ? 'r.scene AS inline, r.scene_object_sha256 AS object_sha256'
       : kind === 'glb' ? 'r.glb AS inline, r.glb_object_sha256 AS object_sha256'
       : kind === 'source' ? 'j.source AS inline, j.source_object_sha256 AS object_sha256' : null;
@@ -410,10 +459,7 @@ export class CadStore {
     `, [owner, projectId, revisionId]);
     const row = rows[0];
     if (!row) throw new WebError(404, 'Файл редакции не найден.');
-    const data = kind === 'scene'
-      ? await loadCadScene(this.objects, row.inline as Scene | null, row.object_sha256)
-      : await loadCadBytes(this.objects, row.inline as Buffer | null, row.object_sha256);
-    return { data, sourceName: row.sourceName, sourceFormat: row.sourceFormat };
+    return row;
   }
 
   private async prepareImportedProjection(result: { scene: Scene; glb: Buffer }) {
@@ -425,7 +471,7 @@ export class CadStore {
     return { scene: null, glb: null, sceneObject, glbObject };
   }
 
-  private async retryStorageFailure(claim: Pick<CadImportJob, 'id' | 'leaseToken'>, error: unknown): Promise<never> {
+  async retryStorageFailure(claim: Pick<CadImportJob, 'id' | 'leaseToken'>, error: unknown): Promise<never> {
     if (error instanceof WebError && error.statusCode === 503) {
       // При сбое тома сохраняем ссылку и квоту попыток конвертации.
       await this.pool.query(`
