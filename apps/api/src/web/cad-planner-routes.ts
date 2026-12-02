@@ -1,60 +1,21 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { defaultDecorCatalog } from '../../../../packages/web-model/src/decor-catalog.js';
 import type { callModel } from '../../../../packages/web-model/src/go.js';
-import { makeGlb } from '../../../../packages/web-model/src/glb.js';
-import { createPlannerAppearanceRevision, createPlannerOwnerAppearanceRevision, reapplyArchivedPlannerAppearance } from '../../../../packages/web-model/src/planner-appearance.js';
+import { createPlannerAppearanceRevision, createPlannerOwnerAppearanceRevision } from '../../../../packages/web-model/src/planner-appearance.js';
 import { archivedPreviewTextures } from './bazis-package.js';
 import { ownerAppearanceChanges } from './cad-owner-appearance.js';
 import { plannerFurnitureScene } from '../../../../packages/web-model/src/planner-export.js';
-import { buildPlannerScene, plannerBlocksSchema } from '../../../../packages/web-model/src/planner-layout.js';
-import { plannerRoomSchema, type PlannerSnapshot } from '../../../../packages/web-model/src/planner-room.js';
-import type { CadPlannerStore, PlannerProjection } from './cad-planner-store.js';
+import type { CadPlannerStore } from './cad-planner-store.js';
+import { plannerBodyLimit, preparePlannerRevision } from './cad-planner-projection.js';
 import { registerCadPlannerCatalog } from './cad-planner-catalog.js';
 import { registerCadPlannerAssistant } from './cad-planner-assistant.js';
 import { registerInteriorCatalog } from './cad-interior-catalog.js';
-import { attachPlannerInterior, parsePlannerInterior, withoutPlannerCatalogPreview, withoutReplacedOpenings } from './cad-planner-interior.js';
+import { attachPlannerInterior, withoutPlannerCatalogPreview } from './cad-planner-interior.js';
 import { WebError, type Scene, type WebRuntime } from './types.js';
 import { disposition, id, requestKey, stringValue } from './web-input.js';
 
 const path = '/cad/planner/projects';
-const plannerBodyLimit = 192 * 1024;
 const maxColdExports = 2;
-
-async function preparePlannerRevision(
-  name: string, value: unknown, selected: unknown, catalog: unknown, base?: PlannerSnapshot, archived?: PlannerProjection,
-): Promise<PlannerProjection> {
-  const parsed = plannerRoomSchema.safeParse(value);
-  if (!parsed.success) {
-    const issue = parsed.error.issues[0];
-    throw new WebError(422, issue?.code === 'custom' ? issue.message : 'Проверьте размеры помещения и проёмов в миллиметрах.');
-  }
-  if (base?.room.wallGraph && !parsed.data.wallGraph) {
-    throw new WebError(422, 'Сохраните контур стен через актуальный конструктор.');
-  }
-  const blocks = plannerBlocksSchema.safeParse(selected === undefined ? [] : selected);
-  if (!blocks.success) {
-    const issue = blocks.error.issues[0];
-    throw new WebError(422, issue?.code === 'custom' ? issue.message : 'Проверьте параметры и положение блоков.');
-  }
-  const snapshot: PlannerSnapshot = { schemaVersion: 1, room: parsed.data };
-  if (blocks.data.length || base?.blocks !== undefined) snapshot.blocks = blocks.data;
-  try {
-    const catalogItems = await parsePlannerInterior(catalog, base);
-    if (catalogItems !== undefined) snapshot.catalogItems = catalogItems;
-    const baseScene = withoutReplacedOpenings(buildPlannerScene(name, snapshot), snapshot);
-    if (base?.appearance) snapshot.appearance = [];
-    if (archived?.snapshot.appearance?.length) {
-      const { scene, appearance, glb } = reapplyArchivedPlannerAppearance(
-        baseScene, archived.scene, archived.snapshot.appearance, archivedPreviewTextures(archived.glb),
-      );
-      return await attachPlannerInterior({ snapshot: { ...snapshot, appearance }, scene, glb });
-    }
-    return await attachPlannerInterior({ snapshot, scene: baseScene, glb: makeGlb(baseScene) });
-  } catch (failure) {
-    if (failure instanceof WebError) throw failure;
-    throw new WebError(422, failure instanceof Error ? failure.message : 'Проверьте размещение мебели.');
-  }
-}
 
 export function registerCadPlannerRoutes(
   app: FastifyInstance,

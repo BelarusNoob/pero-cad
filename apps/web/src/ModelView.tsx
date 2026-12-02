@@ -48,7 +48,8 @@ function reveal(previous: Set<string>, ids: readonly string[]): Set<string> {
 
 export default function ModelView({
   revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
-  onMotionSettings, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings,
+  onMotionSettings, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings, onPartPick, onReady,
+  allowEmptyScene = false,
 }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
@@ -57,6 +58,9 @@ export default function ModelView({
   reviewAppearance?: { textures: ReadonlyMap<string, ReviewSurfaceTexture>; onEdit?: (part: Part) => void };
   reviewComment?: { onCreate?: (part: Part, view: ReviewCamera) => void; active?: { key: string; partId: string; view: ReviewCamera } };
   onMotionSettings?: (part: Part) => void;
+  onPartPick?: (part: Part | undefined) => void;
+  onReady?: () => void;
+  allowEmptyScene?: boolean;
   plannerPartSettings?: { isEditable(part: Part): boolean; onEdit(part: Part): void };
   wallEditor?: WallEditor;
   placementEditor?: PlacementEditor;
@@ -64,6 +68,7 @@ export default function ModelView({
   const glbUrl = revision.glb?.url;
   const hasScene = Boolean(revision.scene);
   const canDrawWalls = Boolean(wallEditor);
+  const canShowEmpty = canDrawWalls || allowEmptyScene;
   const wallActive = wallEditor?.active === true;
   const replaceRoom = wallEditor?.replaceWalls === true;
   const placementMode = !wallActive && placementEditor ? placementEditor.catalog ? 'catalog' : 'move' : undefined;
@@ -145,6 +150,7 @@ export default function ModelView({
     }
     setSelected(pick?.id);
     setMenu(pick);
+    onPartPick?.(pick ? parts.find(part => part.id === pick.id) : undefined);
   };
   // Идентификатор проекта берём из адреса страницы: 3D-модель открыта только у активного проекта.
   const projectId = new URLSearchParams(window.location.search).get('project') ?? '';
@@ -191,7 +197,7 @@ export default function ModelView({
   useEffect(() => {
     const host = cameraHost.current;
     const overlay = dimensionsOverlay.current;
-    if (!host || !overlay || !scene || (!parts.length && !canDrawWalls) || unavailable) return;
+    if (!host || !overlay || !scene || (!parts.length && !canShowEmpty) || unavailable) return;
     try {
       setPlacementStatus(undefined);
       const instance = createViewer(host, overlay, scene, glbUrl, motions, settings.current,
@@ -200,7 +206,7 @@ export default function ModelView({
           const label = hint && (hint.valid ? 'Объект помещается.' : hint.reason || 'Положение недоступно.');
           setPlacementStatus(previous => previous?.valid === hint?.valid && previous?.wallId === hint?.wallId && previous?.label === label
             ? previous : hint && label ? { valid: hint.valid, wallId: hint.wallId, label } : undefined);
-        });
+        }, allowEmptyScene);
       controller.current = instance;
       setView(currentWallEditor.current?.active ? 'top' : 'iso');
       instance.setReviewAppearance(currentReviewTextures.current);
@@ -213,9 +219,11 @@ export default function ModelView({
     } catch {
       setViewer({ phase: 'unavailable', parts: 0 });
     }
-  }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle, preloadedGlb, canDrawWalls]);
+  }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle, preloadedGlb, canShowEmpty, allowEmptyScene]);
 
   useEffect(() => { controller.current?.setReviewAppearance(reviewTextures); }, [reviewTextures]);
+
+  useEffect(() => { if (viewer.phase === 'ready') onReady?.(); }, [viewer.phase, onReady]);
 
   useEffect(() => { controller.current?.setWallEditor(wallEditor, editingWallLength); }, [wallEditor, editingWallLength]);
   useEffect(() => { controller.current?.setPlacementEditor(placementEditor); }, [placementEditor]);
@@ -368,7 +376,7 @@ export default function ModelView({
     setMenu(undefined);
   }
 
-  if (!scene || (!parts.length && !canDrawWalls)) return <div className="empty-state"><Box size={32} /><h2>Модель ещё не создана</h2><p>Опишите изделие в переписке, чтобы собрать первую редакцию.</p></div>;
+  if (!scene || (!parts.length && !canShowEmpty)) return <div className="empty-state"><Box size={32} /><h2>Модель ещё не создана</h2><p>Опишите изделие в переписке, чтобы собрать первую редакцию.</p></div>;
   if (unavailable) return <div className="empty-state"><Box size={29} /><h2>{viewer.phase === 'failed' ? '3D-модель не загрузилась' : '3D недоступно в браузере'}</h2>
     {size && <p>Габариты Ш × В × Г {size.map(millimetres).join(' × ')} мм</p>}
     {onExport && revision.bazis?.status === 'ready' && <button type="button" className="button secondary" onClick={onExport}><Download size={16} /> В Базис</button>}
@@ -478,6 +486,7 @@ export default function ModelView({
             const displayed = !!layer && groups[layer.category] && !displayHidden.has(item.id) && !layer.hierarchy.some(id => hiddenGroups.has(id));
             return <button type="button" key={item.id} disabled={!displayed} onClick={() => {
               setSelected(item.id);
+              onPartPick?.(item);
               setMenu({ id: item.id, point: [12, (cameraHost.current?.clientHeight ?? 200) - 22], touch: false });
             }}>
               <span>{item.name}</span>{selected === item.id ? <Check size={14} /> : !displayed ? <EyeOff size={14} /> : null}

@@ -75,7 +75,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   motions: Motion[], initial: DisplayOptions, onSelect: (pick?: ViewerPick) => void,
   onDimensions: (dimensions: ViewerDimensions) => void, onState: (state: ViewerState) => void,
   onContext?: (pick?: ViewerContext) => void, preloadedGlb?: ArrayBuffer, initialWallEditor?: WallEditor,
-  initialPlacementEditor?: PlacementEditor, onPlacementPreview?: (hint: PlacementHint | undefined) => void) {
+  initialPlacementEditor?: PlacementEditor, onPlacementPreview?: (hint: PlacementHint | undefined) => void, allowEmptyScene = false) {
   const renderer = new T.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearColor(0x000000, 0);
@@ -109,7 +109,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const sourceParts = sceneParts(scene);
   const savedRoomWalls = sourceParts.some(part => part.moduleId === 'room-context' && part.role === 'room-wall');
   const sceneBounds = bounds(scene);
-  const emptyRoom = !sourceParts.length && !!initialWallEditor;
+  const emptyRoom = !sourceParts.length && (Boolean(initialWallEditor) || allowEmptyScene);
   const hasRoomBounds = sceneBounds.size[0] > 0 && sceneBounds.size[2] > 0 &&
     [...sceneBounds.min, ...sceneBounds.max].every(Number.isFinite);
   const { min, max, size } = emptyRoom && !hasRoomBounds ? {

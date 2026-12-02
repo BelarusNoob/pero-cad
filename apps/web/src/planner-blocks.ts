@@ -5,7 +5,6 @@ import type { PlannerBlockInstance } from '../../../packages/web-model/src/plann
 import type { PlannerRoom } from '../../../packages/web-model/src/planner-room-schema';
 import { plannerBlockSpatialError } from '../../../packages/web-model/src/planner-spatial';
 import type { PlannerCatalogChoice } from './PlannerCatalog';
-import type { Wall } from './planner-room-form';
 
 export const maxPlannerBlocks = 80;
 export type BlockDraft = Omit<PlannerBlockInstance, 'dimensions' | 'offsetMm' | 'elevationMm'> & {
@@ -42,10 +41,6 @@ export function readBlockDraft(draft: BlockDraft): PlannerBlockInstance | undefi
   if (!Object.values(dimensions).every(value => Number.isFinite(value) && value > 0) || !Number.isFinite(offsetMm) || !Number.isFinite(elevationMm)) return;
   return { id: draft.id, templateId: draft.templateId, templateVersion: draft.templateVersion,
     dimensions, wall: draft.wall, offsetMm, elevationMm };
-}
-
-export function horizontalWall(wall: Wall) {
-  return wall === 'back' || wall === 'front';
 }
 
 export function blockFitsRoom(room: PlannerRoom | undefined, block: PlannerBlockInstance | undefined,
