@@ -5,8 +5,8 @@ on:
     branches: [main]
     paths-ignore:
       - '.github/workflows/retention.yml'
-      - 'scripts/ci/legacy_artifacts.py'
-      - 'scripts/ci/test_legacy_artifacts.py'
+      - 'scripts/ci/legacy_artifacts.mjs'
+      - 'scripts/ci/test_legacy_artifacts.mjs'
       - 'scripts/ci/README.md'
 
 permissions:

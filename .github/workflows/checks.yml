@@ -55,7 +55,7 @@ jobs:
           npm run web:typecheck
       - name: Verify release and deployment scripts
         run: |
-          node --test --test-concurrency=1 scripts/ci/test_registry.mjs scripts/ci/test_registry_workflows.mjs scripts/ci/test_staging_registry.mjs
+          node --test --test-concurrency=1 scripts/ci/test_registry.mjs scripts/ci/test_registry_workflows.mjs scripts/ci/test_staging_registry.mjs scripts/ci/test_legacy_artifacts.mjs
           python -B -m unittest discover -s scripts/ci -p 'test_*.py'
           python -B -m unittest discover -s infra/deploy -p 'test_*.py'
           for script in infra/deploy/*.sh; do
