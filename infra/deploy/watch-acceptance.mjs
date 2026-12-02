@@ -5,6 +5,7 @@ import { isDeepStrictEqual as same } from 'node:util';
 const schemaCurrent = 3;
 const timeTargets = { medianMs: 60_000, p95Ms: 120_000 };
 const localEditLimitMs = 5_000;
+const timingFields = ['wallMs', 'glmWaitMs', 'applicationMs'];
 const fatalProviderErrors = new Set(['PROVIDER_AUTH', 'PROVIDER_RATE_LIMIT', 'PROVIDER_MODEL_MISMATCH', 'RECEIPT_UNAVAILABLE']);
 const usageFields = ['promptTokens', 'completionTokens', 'reasoningTokens', 'cachedTokens'];
 const historyFields = ['revisionId', 'number', 'b3dSha256', 'glbSha256', 'sceneSha256'];
@@ -24,9 +25,88 @@ const textHash = text => hexHash(text.trim().replaceAll('\r\n', '\n'));
 const fields = (value, names) => Object.fromEntries(names.map(name => [name, value[name]]));
 const exactFields = (value, names) => object(value) && Object.keys(value).length === names.length && names.every(name => Object.hasOwn(value, name));
 const unique = values => new Set(values).size === values.length;
+const hasSourceName = file => typeof file?.name === 'string' && file.name.trim().length > 0;
+const items = value => Array.isArray(value) ? value : [];
+const integerToken = /^-?(?:0|[1-9][0-9]*)(?![\s\S])/u;
+
+function verifySummaryIntegerTokens(summary, integers) {
+  integers(summary, 'schema');
+  const { schema } = summary ?? {};
+  const timed = schema === schemaCurrent;
+  if (schema === 2 || timed) {
+    integers(summary.tokenUsage, ...Object.keys(summary.tokenUsage ?? {}));
+    for (const cabinet of items(summary.cases)) {
+      integers(cabinet?.tokenUsage, ...Object.keys(cabinet?.tokenUsage ?? {}));
+      for (const phase of [cabinet?.create, cabinet?.edit]) {
+        integers(phase, 'elapsedToB3dMs');
+        integers(phase?.downloadableB3d, 'bytes');
+        integers(phase?.tokenUsage, ...Object.keys(phase?.tokenUsage ?? {}));
+        if (timed) integers(phase?.timing, ...timingFields);
+      }
+      for (const call of items(cabinet?.create?.providerCalls)) {
+        integers(call, 'durationMs');
+        integers(call?.usage, ...usageFields);
+      }
+    }
+  }
+  for (const run of items(summary?.references?.cases)) {
+    integers(run, 'requestsToVerified');
+    integers(run?.artifacts?.glb, 'standardErrors');
+    if (timed) integers(run, 'activeMs', ...timingFields);
+    const turns = items(run?.turns);
+    for (const [index, turn] of turns.entries()) {
+      integers(turn, 'submissions', 'ms');
+      if (turn?.revisionId) integers(turn, 'number');
+      if (turn?.confirmation != null || turn?.button === 'Да, построить') integers(turns[index - 1]?.pendingCard, 'version');
+      if (timed) {
+        integers(turn?.timing, ...timingFields);
+        for (const call of items(turn?.calls)) integers(call, 'durationMs');
+      }
+    }
+  }
+}
+
+function verifyGeometryIntegerTokens(geometry, integers) {
+  for (const result of items(geometry?.results)) {
+    for (const capture of items(result?.captures)) {
+      integers(capture, 'khronosErrors', 'parts');
+      integers(capture?.scope, 'altered', 'added');
+    }
+  }
+}
+
+function verifyManifestIntegerTokens(manifest, integers) {
+  for (const furniture of items(manifest?.cases)) {
+    integers(furniture, 'maxBuildMs');
+    for (const feature of items(furniture?.expected?.features)) {
+      if (feature?.type === 'seams') integers(feature.sourceDatum, 'version');
+    }
+  }
+}
+
+export function parseAcceptanceEvidence(raw, kind) {
+  const nonIntegers = new WeakMap();
+  // JSON.parse alone conflates integer tokens with decimal or exponent tokens that round to integers.
+  const evidence = JSON.parse(typeof raw === 'string' ? raw : utf8.decode(raw), function (name, value, context) {
+    if (typeof value === 'number' && !integerToken.test(context?.source)) {
+      if (!nonIntegers.has(this)) nonIntegers.set(this, new Set());
+      nonIntegers.get(this).add(name);
+    }
+    return value;
+  });
+  function integers(record, ...names) {
+    const invalid = nonIntegers.get(record);
+    for (const name of names) if (invalid?.has(name)) throw new SyntaxError(`Expected integer JSON token for ${name}.`);
+  }
+  if (kind === 'summary') verifySummaryIntegerTokens(evidence, integers);
+  else if (kind === 'geometry') verifyGeometryIntegerTokens(evidence, integers);
+  else if (kind === 'manifest') verifyManifestIntegerTokens(evidence, integers);
+  else throw new TypeError('Unknown acceptance evidence kind.');
+  return evidence;
+}
 
 function parseManifest(bytes) {
-  const manifest = JSON.parse(typeof bytes === 'string' ? bytes : utf8.decode(bytes));
+  const manifest = parseAcceptanceEvidence(bytes, 'manifest');
   check(object(manifest), 'Invalid configured furniture corpus.');
   return manifest;
 }
@@ -324,7 +404,8 @@ function verifyReferenceInputs(run, fixture, timed) {
     arrayOfObjects(turns) && turns.length === requestsToVerified + edits.length && same(run.sourceHashes, hashes),
   `Missing verified furniture or source images for ${key}.`);
   check(arrayOfObjects(attachments) && attachments.length === files.length && attachments.every((item, index) =>
-    identifier(item.id) && item.sha256 === files[index].sha256 && item.name === files[index].name) && unique(attachments.map(item => item.id)),
+    identifier(item.id) && hasSourceName(item) && hasSourceName(files[index]) &&
+    item.sha256 === files[index].sha256 && item.name === files[index].name) && unique(attachments.map(item => item.id)),
   `The original ordered attachments lack owner-project verification for ${key}.`);
   if (fixture.sourceTextSha256) {
     const expected = fixture.sourceTextSha256;
@@ -351,7 +432,8 @@ function verifyReferenceInputs(run, fixture, timed) {
         turn.action === 'message' && refinement.index === order, `Unexpected component reference in ${key}.`);
       const extra = refinement.attachments ?? [];
       const original = refinements[order];
-      check(arrayOfObjects(extra) && same(extra.map(file => [file.name, file.sha256]), original.files.map(file => [file.name, file.sha256])) &&
+      check(arrayOfObjects(extra) && extra.every(hasSourceName) && arrayOfObjects(original.files) && original.files.every(hasSourceName) &&
+        same(extra.map(file => [file.name, file.sha256]), original.files.map(file => [file.name, file.sha256])) &&
         refinement.textSha256 === textHash(original.text), `A component reference photo or request has changed in ${key}.`);
       for (const file of extra) {
         check(identifier(file.id) && !sourceIds.includes(file.id), `A component reference replaced a source in ${key}.`);
