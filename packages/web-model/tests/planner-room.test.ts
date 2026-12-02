@@ -34,14 +34,19 @@ describe('Прямоугольное помещение конструктора
     expect(scene.referenceView?.flipDepth).toBe(false);
     expect(scene.modules.map(item => item.id)).toEqual([roomContextId]);
     expect(scene.bounds.min[0]).toBe(-100);
-    expect(scene.bounds.min[2]).toBe(-100);
-    expect(scene.bounds.max).toEqual([4100, 2800, 3100]);
-    expect(scene.materials.every(material => material.kind === 'component' && material.unit === 'шт')).toBe(true);
+    expect(Math.min(...scene.panels.map(part => part.min[2]))).toBe(-100);
+    expect(Math.max(...scene.panels.map(part => part.max[2]))).toBe(3100);
+    expect(scene.bounds.min[2]).toBeLessThan(-100);
+    expect(scene.bounds.max[2]).toBeGreaterThan(3100);
+    expect(scene.materials.filter(material => !material.id.includes('/fixtures/'))
+      .every(material => material.kind === 'component' && material.unit === 'шт')).toBe(true);
 
     const buffer = makeGlb(scene);
     verifyGlbParts(buffer, scene);
     const glb = readGlbArtifact(buffer);
-    const triangles = [...glbParts(glb)].flatMap(part => [...glbTriangles(glb, part)]);
+    const wallAndFloor = new Set(scene.panels.map(part => part.id));
+    const triangles = [...glbParts(glb)].filter(part => part.id && wallAndFloor.has(part.id))
+      .flatMap(part => [...glbTriangles(glb, part)]);
     function hits(origin: Vec3, direction: Vec3) {
       const ray = new Ray(new Vector3(...origin), new Vector3(...direction));
       return triangles.some(triangle => ray.intersectTriangle(

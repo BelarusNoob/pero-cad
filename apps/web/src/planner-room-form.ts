@@ -1,5 +1,6 @@
 import { plannerRoomSchema } from '../../../packages/web-model/src/planner-room-schema';
 import type { PlannerRoom } from '../../../packages/web-model/src/planner-room-schema';
+import type { PlannerWallSpan } from '../../../packages/web-model/src/planner-wall-graph';
 import { actionKey } from './api';
 
 export type Opening = PlannerRoom['openings'][number];
@@ -15,21 +16,32 @@ export type RoomDraft = Record<RoomField, string> & { openings: OpeningDraft[]; 
 export const defaultRoom: PlannerRoom = { widthMm: 3600, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100, openings: [] };
 
 export const wallNames: Record<Wall, string> = { back: 'Задняя', left: 'Левая', right: 'Правая', front: 'Передняя' };
-export const offsetOrigins: Record<Wall, string> = {
+const offsetOrigins: Record<Wall, string> = {
   back: 'От левого угла задней стены',
   left: 'От переднего угла левой стены',
   right: 'От заднего угла правой стены',
   front: 'От правого угла передней стены',
 };
 
-function openingDraft({ id, kind, wall, offsetMm, widthMm, bottomMm, heightMm }: Opening): OpeningDraft {
+export function offsetOrigin(wall: string) {
+  return Object.hasOwn(offsetOrigins, wall) ? offsetOrigins[wall] : 'От начала выбранной стены';
+}
+
+export type WallOption = { id: string; label: string };
+
+export function wallOptions(spans: readonly PlannerWallSpan[]): WallOption[] {
+  return spans.map(({ id }, index) => ({ id,
+    label: Object.hasOwn(wallNames, id) ? wallNames[id as Wall] : `Стена ${index + 1}` }));
+}
+
+export function toOpeningDraft({ id, kind, wall, offsetMm, widthMm, bottomMm, heightMm }: Opening): OpeningDraft {
   return { id, kind, wall, offsetMm: String(offsetMm), widthMm: String(widthMm), bottomMm: String(bottomMm), heightMm: String(heightMm) };
 }
 
 export function toRoomDraft(room: PlannerRoom): RoomDraft {
   return {
     widthMm: String(room.widthMm), depthMm: String(room.depthMm), heightMm: String(room.heightMm),
-    wallThicknessMm: String(room.wallThicknessMm), openings: room.openings.map(openingDraft), wallGraph: room.wallGraph,
+    wallThicknessMm: String(room.wallThicknessMm), openings: room.openings.map(toOpeningDraft), wallGraph: room.wallGraph,
   };
 }
 
@@ -48,14 +60,14 @@ export function readRoom(draft: RoomDraft) {
   });
 }
 
-export function newOpening(kind: OpeningKind, draft: RoomDraft): OpeningDraft {
-  const horizontal = Math.max(100, millimetreInput(draft.widthMm) || defaultRoom.widthMm);
+export function newOpening(kind: OpeningKind, draft: RoomDraft, span?: PlannerWallSpan): OpeningDraft {
+  const horizontal = span?.lengthMm ?? Math.max(100, millimetreInput(draft.widthMm) || defaultRoom.widthMm);
   const height = Math.max(100, millimetreInput(draft.heightMm) || defaultRoom.heightMm);
   const window = kind === 'window';
   const widthMm = Math.min(horizontal, window ? 1200 : 800);
   const bottomMm = window ? Math.min(900, height * .45) : 0;
-  return openingDraft({
-    id: actionKey(), kind, wall: window ? 'back' : 'front',
+  return toOpeningDraft({
+    id: actionKey(), kind, wall: (span?.id ?? (window ? 'back' : 'front')) as Wall,
     offsetMm: Math.min(300, horizontal - widthMm), widthMm, bottomMm,
     heightMm: Math.min(window ? 1200 : 2050, height - bottomMm),
   });

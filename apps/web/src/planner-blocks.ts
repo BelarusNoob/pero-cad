@@ -3,6 +3,7 @@ import { millimetres } from './format';
 import type { PlannerDimensions, PlannerTemplate } from '../../../packages/web-model/src/planner-catalog-types';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
 import type { PlannerRoom } from '../../../packages/web-model/src/planner-room-schema';
+import { plannerBlockSpatialError } from '../../../packages/web-model/src/planner-spatial';
 import type { PlannerCatalogChoice } from './PlannerCatalog';
 import type { Wall } from './planner-room-form';
 
@@ -48,7 +49,7 @@ export function horizontalWall(wall: Wall) {
 }
 
 export function blockFitsRoom(room: PlannerRoom | undefined, block: PlannerBlockInstance | undefined,
-  templates?: readonly PlannerTemplate[]) {
+  templates?: readonly PlannerTemplate[], others?: readonly PlannerBlockInstance[]) {
   if (!block) return 'Укажите размеры блока и его положение.';
   const template = blockTemplate(block, templates);
   if (templates && !template) return 'Шаблон этого блока недоступен в каталоге.';
@@ -57,13 +58,7 @@ export function blockFitsRoom(room: PlannerRoom | undefined, block: PlannerBlock
   }
   if (block.offsetMm < 0 || block.elevationMm < 0) return 'Укажите неотрицательный отступ и высоту от пола.';
   if (!room) return '';
-  const along = horizontalWall(block.wall) ? room.widthMm : room.depthMm;
-  const inside = horizontalWall(block.wall) ? room.depthMm : room.widthMm;
-  const { widthMm, depthMm, heightMm } = block.dimensions;
-  if (block.offsetMm + widthMm > along + 1e-8) return 'Блок выходит за длину стены.';
-  if (depthMm > inside) return 'Глубина блока превышает размер помещения.';
-  if (block.elevationMm + heightMm > room.heightMm + 1e-8) return 'Блок выходит за высоту помещения.';
-  return '';
+  return plannerBlockSpatialError(room, block, others) ?? '';
 }
 
 export function newBlock(choice: PlannerCatalogChoice, templates: readonly PlannerTemplate[], blocks: readonly (PlannerBlockInstance | undefined)[],

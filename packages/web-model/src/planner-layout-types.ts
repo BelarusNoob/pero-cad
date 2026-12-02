@@ -1,12 +1,12 @@
 import type { PlannerDimensions, PlannerTemplateId } from './planner-catalog-types.js';
-import type { PlannerRoom, Wall } from './planner-room-schema.js';
+import type { PlannerRoom } from './planner-room-schema.js';
 
 export interface PlannerBlockInstance {
   id: string;
   templateId: PlannerTemplateId;
   templateVersion: number;
   dimensions: PlannerDimensions;
-  wall: Wall;
+  wall: string;
   offsetMm: number;
   elevationMm: number;
 }
@@ -46,4 +46,5 @@ export function plannerBlockPlacement(room: Pick<PlannerRoom, 'widthMm' | 'depth
         min: [0, bottom, offset], max: [depth, top, end],
       };
   }
+  throw new Error('В прямоугольном помещении нет выбранной стены.');
 }

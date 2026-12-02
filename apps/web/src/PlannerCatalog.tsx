@@ -1,7 +1,7 @@
-import { Box, LoaderCircle, Plus } from 'lucide-react';
+import { Box, LoaderCircle, Move, Plus, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useMemo, useState } from 'react';
 import { request } from './api';
-import { Dialog } from './Dialog';
+import { PlannerPlacementButton } from './PlannerPlacementButton';
 import { blockDimensionFields, blockRange } from './planner-blocks';
 import type { PlannerDimensions, PlannerTemplate } from '../../../packages/web-model/src/planner-catalog-types';
 import type { Scene } from './types';
@@ -79,13 +79,15 @@ function CatalogPreview({ choice, dark, onExpired }: {
   </Suspense>;
 }
 
-function CatalogWorkspace({ templates, initial, dark, canAdd, onChoice, onAdd, onExpired }: {
+function CatalogWorkspace({ templates, initial, dark, canAdd, onChoice, onAdd, onPlace, onCancelPlacement, onExpired }: {
   templates: PlannerTemplate[];
   initial?: PlannerCatalogChoice;
   dark: boolean;
   canAdd: boolean;
   onChoice: (choice: PlannerCatalogChoice) => void;
   onAdd: (choice: PlannerCatalogChoice) => void;
+  onPlace: (choice: PlannerCatalogChoice, dragging: boolean) => string | undefined;
+  onCancelPlacement: (id: string) => void;
   onExpired: SessionExpired;
 }) {
   const starting = templates.find(template => template.id === initial?.templateId && template.version === initial.templateVersion);
@@ -153,16 +155,20 @@ function CatalogWorkspace({ templates, initial, dark, canAdd, onChoice, onAdd, o
             <div className="empty-state" role="status"><LoaderCircle className="spin" size={25} />Обновляем 3D…</div>}
       </div>
       <div className="planner-catalog-actions">
-        <button className="button primary" type="button" disabled={!choice || !canAdd}
+        <button className="button secondary" type="button" disabled={!choice || !canAdd}
           onClick={() => { if (choice && canAdd) onAdd(choice); }}>
           <Plus size={16} />Добавить в помещение
         </button>
+        <PlannerPlacementButton primary disabled={!choice || !canAdd} onArm={dragging => choice && onPlace(choice, dragging)}
+          onCancel={onCancelPlacement}>
+          <Move size={16} />Разместить на холсте
+        </PlannerPlacementButton>
       </div>
     </section>
   </div>;
 }
 
-export function PlannerCatalog({ templates, error, initial, dark, canAdd, onChoice, onAdd, onClose, onRetry, onExpired }: {
+export function PlannerCatalog({ templates, error, initial, dark, canAdd, onChoice, onAdd, onPlace, onCancelPlacement, onClose, onRetry, onExpired }: {
   templates?: PlannerTemplate[];
   error: string;
   initial?: PlannerCatalogChoice;
@@ -170,15 +176,23 @@ export function PlannerCatalog({ templates, error, initial, dark, canAdd, onChoi
   canAdd: boolean;
   onChoice: (choice: PlannerCatalogChoice) => void;
   onAdd: (choice: PlannerCatalogChoice) => void;
+  onPlace: (choice: PlannerCatalogChoice, dragging: boolean) => string | undefined;
+  onCancelPlacement: (id: string) => void;
   onClose: () => void;
   onRetry: () => void;
   onExpired: SessionExpired;
 }) {
-  return <Dialog wide title="Каталог блоков" onClose={onClose}>
+  const title = useId();
+  return <aside className="planner-floating planner-catalog-panel scrollable" role="dialog" aria-labelledby={title}
+    onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); onClose(); } }}>
+    <div className="dialog-heading">
+      <h2 id={title}>Каталог блоков</h2>
+      <button className="icon-button" type="button" onClick={onClose} aria-label="Закрыть"><X size={19} /></button>
+    </div>
     {error ? <CatalogError message={error} onRetry={onRetry} /> :
       !templates ? <div className="empty-state" role="status"><LoaderCircle size={25} className="spin" />Загружаем каталог…</div> :
       !templates.length ? <p className="empty-state">Каталог пока пуст.</p> :
       <CatalogWorkspace templates={templates} initial={initial} dark={dark} canAdd={canAdd}
-        onChoice={onChoice} onAdd={onAdd} onExpired={onExpired} />}
-  </Dialog>;
+        onChoice={onChoice} onAdd={onAdd} onPlace={onPlace} onCancelPlacement={onCancelPlacement} onExpired={onExpired} />}
+  </aside>;
 }

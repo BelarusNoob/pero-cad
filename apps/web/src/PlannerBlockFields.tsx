@@ -3,14 +3,15 @@ import { useId } from 'react';
 import { blockDimensionFields, blockRange } from './planner-blocks';
 import type { BlockDraft } from './planner-blocks';
 import type { PlannerTemplate } from '../../../packages/web-model/src/planner-catalog-types';
-import { offsetOrigins, wallNames } from './planner-room-form';
-import type { Wall } from './planner-room-form';
+import { offsetOrigin } from './planner-room-form';
+import type { WallOption } from './planner-room-form';
 
-export function PlannerBlockFields({ block, template, number, error, selected, disabled, canResize, needsSave, onSelect, onChange, onRemove, onResize }: {
+export function PlannerBlockFields({ block, template, number, error, walls, selected, disabled, canResize, needsSave, onSelect, onChange, onRemove, onResize }: {
   block: BlockDraft;
   template?: PlannerTemplate;
   number: number;
   error: string;
+  walls: readonly WallOption[];
   selected: boolean;
   disabled: boolean;
   canResize: boolean;
@@ -26,11 +27,11 @@ export function PlannerBlockFields({ block, template, number, error, selected, d
     <legend>Блок {number}</legend>
     {template && <p className="planner-block-name">{template.name}</p>}
     <label>Стена блока
-      <select value={block.wall} onChange={event => onChange({ ...block, wall: event.target.value as Wall })}>
-        {(Object.keys(wallNames) as Wall[]).map(wall => <option value={wall} key={wall}>{wallNames[wall]}</option>)}
+      <select value={block.wall} onChange={event => onChange({ ...block, wall: event.target.value })}>
+        {walls.map(wall => <option value={wall.id} key={wall.id}>{wall.label}</option>)}
       </select>
     </label>
-    <p className="muted">{offsetOrigins[block.wall]}</p>
+    <p className="muted">{offsetOrigin(block.wall)}</p>
     <div className="planner-dimension-fields">
       <label>Отступ блока от угла
         <input type="number" step="any" min={0} required inputMode="decimal" value={block.offsetMm}

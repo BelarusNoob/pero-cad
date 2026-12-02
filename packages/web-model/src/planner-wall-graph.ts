@@ -30,6 +30,10 @@ export interface PlannerWallFootprint {
   wallId: string;
   polygon: Point[];
 }
+export interface PlannerWallOpeningRange {
+  startMm: number;
+  endMm: number;
+}
 
 const epsilon = 1e-6;
 const straightTurn = 1e-10;
@@ -206,6 +210,23 @@ export function plannerWallFootprints(graph: PlannerWallGraph, thicknessMm: numb
       ({ wallId, polygon: [start, end, outerEnd, outerStart] })),
     ...bevels,
   ];
+}
+
+/** Участки полной толщины с отсчётом вдоль внутренней грани стены. */
+export function plannerWallOpeningRanges(graph: PlannerWallGraph, thicknessMm: number): Map<string, PlannerWallOpeningRange | null> {
+  const ranges = new Map<string, PlannerWallOpeningRange | null>();
+  for (const { wallId, polygon } of plannerWallFootprints(graph, thicknessMm)) {
+    if (polygon.length !== 4) continue;
+    const [start, end, outerEnd, outerStart] = polygon;
+    const [dx, dz] = subtract(end, start), length = Math.hypot(dx, dz);
+    const tangent: Point = [dx / length, dz / length], outward: Point = [-tangent[1], tangent[0]];
+    const beginning = subtract(outerStart, start), ending = subtract(outerEnd, start);
+    const startMm = Math.max(0, dot(beginning, tangent)), endMm = Math.min(length, dot(ending, tangent));
+    // Если подрезка сужает наружную грань, у прямого проёма нет участка полной толщины.
+    const fullThickness = [beginning, ending].every(point => dot(point, outward) >= thicknessMm - epsilon);
+    ranges.set(wallId, fullThickness && endMm - startMm > epsilon ? { startMm, endMm } : null);
+  }
+  return ranges;
 }
 
 function strictlyInside(value: Point, polygon: Point[]): boolean {

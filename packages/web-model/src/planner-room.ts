@@ -1,8 +1,10 @@
 import { line } from './contours.js';
 import { geometryBounds } from './frames.js';
+import { plannerOpeningFixtures } from './planner-opening-fixtures.js';
 import { acrossX, aperture, plannerRoomSchema, sum, walls } from './planner-room-schema.js';
 import type { PlannerRoom, Wall } from './planner-room-schema.js';
-import { assertPlannerWallClearance, plannerWallFootprints, plannerWallPath, plannerWallSpans } from './planner-wall-graph.js';
+import { plannerPlacementWalls } from './planner-spatial.js';
+import { assertPlannerWallClearance, plannerWallFootprints, plannerWallPath } from './planner-wall-graph.js';
 import type { PlannerWallGraph, PlannerWallSpan } from './planner-wall-graph.js';
 import { sceneBounds } from './scene-edits.js';
 import type { Frame, Scene, ScenePanel, Solid, Vec2, Vec3 } from './spec.js';
@@ -148,7 +150,7 @@ function buildGraphRoomScene(name: string, room: PlannerRoom, graph: PlannerWall
     name: Object.hasOwn(wallNames, id) ? wallNames[id as Wall] : `Стена ${index + 1}`,
   }));
   const byWall = new Map(graph.walls.map(({ id }, index) => [id, groups[index]]));
-  const spans = new Map(plannerWallSpans(graph).map(span => [span.id, span]));
+  const spans = new Map(plannerPlacementWalls(room).map(span => [span.id, span]));
   const path = plannerWallPath(graph);
   const footprints = plannerWallFootprints(graph, room.wallThicknessMm);
   assertPlannerWallClearance(path, footprints);
@@ -176,9 +178,7 @@ function buildGraphRoomScene(name: string, room: PlannerRoom, graph: PlannerWall
   };
 }
 
-export function buildRoomScene(name: string, input: PlannerRoom): Scene {
-  const room = plannerRoomSchema.parse(input);
-  if (room.wallGraph) return buildGraphRoomScene(name, room, room.wallGraph);
+function buildRectangleRoomScene(name: string, room: PlannerRoom): Scene {
   const { widthMm: width, depthMm: depth, heightMm: height, wallThicknessMm: thickness } = room;
   const groups = walls.map(wall => ({ id: roomContextId + '/' + wall, moduleId: roomContextId, name: wallNames[wall] }));
   const floor: ScenePanel = {
@@ -196,4 +196,15 @@ export function buildRoomScene(name: string, input: PlannerRoom): Scene {
     panels: [floor, ...walls.flatMap((wall, index) => wallPanels(room, wall, groups[index].id))],
     bounds: { min: [-thickness, -floorThickness, -thickness], max: [sum(width, thickness), height, sum(depth, thickness)] },
   };
+}
+
+export function buildRoomScene(name: string, input: PlannerRoom): Scene {
+  const room = plannerRoomSchema.parse(input);
+  const context = room.wallGraph ? buildGraphRoomScene(name, room, room.wallGraph) : buildRectangleRoomScene(name, room);
+  if (!room.openings.length) return context;
+  const fixtures = plannerOpeningFixtures(room, plannerPlacementWalls(room), roomContextId);
+  const solids = [...(context.solids ?? []), ...fixtures.solids];
+  return { ...context, groups: [...(context.groups ?? []), ...fixtures.groups],
+    materials: [...context.materials, ...fixtures.materials], solids,
+    bounds: sceneBounds([...context.panels, ...solids]) };
 }

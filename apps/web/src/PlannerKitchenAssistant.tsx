@@ -7,6 +7,7 @@ import { wallNames } from './planner-room-form';
 import { RoomPlan } from './RoomPlan';
 import type { SessionExpired } from './use-cad-read';
 import type { PlannerTemplate, PlannerTemplateId } from '../../../packages/web-model/src/planner-catalog-types';
+import { isCardinalWall } from '../../../packages/web-model/src/planner-room-schema';
 
 const knownTemplateNames: Record<PlannerTemplateId, string> = {
   'base-door': 'Нижний шкаф с дверцами',
@@ -34,7 +35,7 @@ export function validKitchenCandidate(candidate: PlannerKitchenCandidate, projec
   const occupied = new Set<PlannerKitchenCandidate['legs'][number]['wall']>();
   const ids = new Set<string>();
   for (const block of candidate.blocks) {
-    if (!block || typeof block.id !== 'string' || !block.id || ids.has(block.id) || !walls.has(block.wall) ||
+    if (!block || typeof block.id !== 'string' || !block.id || ids.has(block.id) || !isCardinalWall(block.wall) || !walls.has(block.wall) ||
         typeof block.templateId !== 'string' || !Number.isInteger(block.templateVersion) || block.templateVersion < 1 ||
         !block.dimensions || ![block.offsetMm, block.elevationMm, block.dimensions.widthMm, block.dimensions.heightMm, block.dimensions.depthMm]
           .every(Number.isFinite) || Math.min(block.dimensions.widthMm, block.dimensions.heightMm, block.dimensions.depthMm) <= 0 ||

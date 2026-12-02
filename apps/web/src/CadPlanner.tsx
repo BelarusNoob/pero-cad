@@ -1,4 +1,4 @@
-import { ArrowLeft, Box, BrickWall, DoorClosed, FolderOpen, History, Layers3, LoaderCircle, Save, Sparkles, SquareDashed, Trash2, Undo2 } from 'lucide-react';
+import { ArrowLeft, Box, BrickWall, DoorClosed, FolderOpen, History, Layers3, LoaderCircle, Save, Sparkles, SquareDashed, Trash2, Undo2, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ApiError, errorText } from './api';
@@ -6,6 +6,7 @@ import { dateLabel, millimetres, revisionNumber } from './format';
 import { plannerApi } from './planner-api';
 import { listPlannerTemplates, PlannerCatalog } from './PlannerCatalog';
 import { PlannerBlockFields } from './PlannerBlockFields';
+import { PlannerPlacementButton } from './PlannerPlacementButton';
 import { PlannerDownload } from './PlannerDownload';
 import { CadShare } from './CadShare';
 import type { DecorChange } from './decor-assets';
@@ -20,11 +21,18 @@ import { OwnerReviewComments } from './ReviewComments';
 import { blockFitsRoom, blockTemplate, maxPlannerBlocks, newBlock, readBlockDraft, toBlockDraft } from './planner-blocks';
 import type { BlockDraft } from './planner-blocks';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
+import { plannerPlacementWalls } from '../../../packages/web-model/src/planner-spatial';
 import { plannerWallGraphFromRectangle, plannerWallGraphMatchesRectangle } from '../../../packages/web-model/src/planner-wall-graph';
+import type { PlannerWallSpan } from '../../../packages/web-model/src/planner-wall-graph';
 import type { PlannerCatalogChoice } from './PlannerCatalog';
 import type { PlannerKitchenCandidate, PlannerProject, PlannerResizeCandidate, PlannerReviewSelection, PlannerRevisionInfo } from './planner-api';
-import { defaultRoom, dimensionFields, newOpening, offsetOrigins, openingFields, openingLabels, readRoom, toRoomDraft, wallNames } from './planner-room-form';
-import type { OpeningDraft, OpeningKind, RoomDraft, Wall } from './planner-room-form';
+import { defaultRoom, dimensionFields, newOpening, offsetOrigin, openingFields, openingLabels,
+  readRoom, toOpeningDraft, toRoomDraft, wallOptions } from './planner-room-form';
+import type { OpeningDraft, OpeningKind, RoomDraft, WallOption } from './planner-room-form';
+import { movePlannerObject, placeableKey, placementAt, placementHint, placementTarget, placementTargetKey,
+  plannerObjects, plannerPartPlacementTargets, resolvePlannerPlacement } from './planner-placement';
+import type { Placeable } from './planner-placement';
+import type { PlacementEditor, PlacementHint, PlacementTarget } from './planner-placement-editor-types';
 import type { WallEditor } from './planner-wall-editor-types';
 import { Brand } from './ProjectList';
 import type { Part } from './types';
@@ -37,6 +45,8 @@ import { loadModelView } from './Workspace';
 type ContextPanel = 'room' | 'objects' | 'review' | 'assistant';
 type AssistantTarget = { kind: 'resize'; revisionId: string; blockId: string } | { kind: 'kitchen'; revisionId: string };
 type PartSettings = { isEditable(part: Part): boolean; onEdit(part: Part): void };
+type PlacementState = { editor: Omit<PlacementEditor, 'byPartId'>; objects: readonly Placeable[];
+  spans: readonly PlannerWallSpan[]; onSelect(target: PlacementTarget): void };
 const ModelView = lazy(loadModelView);
 const noPoll = () => false;
 
@@ -116,9 +126,10 @@ function PlannerLibrary({ onProject, onExpired }: { onProject: (id: string) => v
   </main>;
 }
 
-function OpeningFields({ opening, name, selected, disabled, onChange, onRemove }: {
+function OpeningFields({ opening, name, walls, selected, disabled, onChange, onRemove }: {
   opening: OpeningDraft;
   name: string;
+  walls: readonly WallOption[];
   selected: boolean;
   disabled: boolean;
   onChange: (opening: OpeningDraft) => void;
@@ -127,11 +138,11 @@ function OpeningFields({ opening, name, selected, disabled, onChange, onRemove }
   return <fieldset className="planner-opening-fields" data-selected={selected} id={`opening-${opening.id}`} disabled={disabled}>
     <legend>{name}</legend>
     <label>Стена
-      <select value={opening.wall} onChange={event => onChange({ ...opening, wall: event.target.value as Wall })}>
-        {(Object.keys(wallNames) as Wall[]).map(wall => <option value={wall} key={wall}>{wallNames[wall]}</option>)}
+      <select value={opening.wall} onChange={event => onChange({ ...opening, wall: event.target.value })}>
+        {walls.map(wall => <option value={wall.id} key={wall.id}>{wall.label}</option>)}
       </select>
     </label>
-    <p className="muted">{offsetOrigins[opening.wall]}</p>
+    <p className="muted">{offsetOrigin(opening.wall)}</p>
     <div className="planner-dimension-fields">
       {openingFields.map(({ id, label, min }) => <label key={id}>{label}
         <input type="number" inputMode="decimal" step="any" min={min} required value={opening[id]}
@@ -145,7 +156,7 @@ function OpeningFields({ opening, name, selected, disabled, onChange, onRemove }
   </fieldset>;
 }
 
-function PlannerRevisionModel({ projectId, revision, dark, showComments, appearance, wallEditor, partSettings, onExpired }: {
+function PlannerRevisionModel({ projectId, revision, dark, showComments, appearance, wallEditor, partSettings, placement, onExpired }: {
   projectId: string;
   revision: PlannerRevisionInfo;
   dark: boolean;
@@ -153,12 +164,24 @@ function PlannerRevisionModel({ projectId, revision, dark, showComments, appeara
   appearance?: OwnerDecorActions;
   wallEditor?: WallEditor;
   partSettings?: PartSettings;
+  placement?: PlacementState;
   onExpired: SessionExpired;
 }) {
   const read = useCallback((signal: AbortSignal) => plannerApi.scene(projectId, revision.id, signal), [projectId, revision.id]);
   const model = useCadRead(read, noPoll, onExpired);
   const commentView = useCommentFocus();
   const editor = useOwnerDecor(appearance, onExpired);
+  const placementEditor = useMemo(() => placement && model.data ? {
+    ...placement.editor, byPartId: plannerPartPlacementTargets(model.data, placement.objects, placement.spans),
+  } : undefined, [model.data, placement]);
+  const settings = placementEditor && placement ? {
+    isEditable: (part: Part) => placementEditor.byPartId.has(part.id) || !!partSettings?.isEditable(part),
+    onEdit: (part: Part) => {
+      const target = placementEditor.byPartId.get(part.id);
+      if (target) placement.onSelect(target);
+      else partSettings?.onEdit(part);
+    },
+  } : partSettings;
   const loading = <div className="empty-state" role="status"><LoaderCircle size={27} className="spin" />Открываем 3D…</div>;
   return <>
     {showComments && <OwnerReviewComments projectId={projectId} revisionId={revision.id}
@@ -168,7 +191,7 @@ function PlannerRevisionModel({ projectId, revision, dark, showComments, appeara
         <ModelView revision={{ id: revision.id, number: revision.number, createdAt: revision.createdAt,
           scene: model.data, glb: { url: plannerApi.glb(projectId, revision.id) } }} dark={dark} allowLegacyMaterials={false}
           showOverallDimensions={false} reviewAppearance={editor.reviewAppearance} reviewComment={{ active: commentView.active }}
-          wallEditor={wallEditor} plannerPartSettings={partSettings} />
+          wallEditor={wallEditor} placementEditor={placementEditor} plannerPartSettings={settings} />
       </Suspense> : loading}
     {editor.panel}
   </>;
@@ -236,6 +259,8 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const [assistantTarget, setAssistantTarget] = useState<AssistantTarget>();
   const [context, setContext] = useState<ContextPanel>();
   const [catalogOpen, setCatalogOpen] = useState(false);
+  const [openingsOpen, setOpeningsOpen] = useState(false);
+  const [armedObject, setArmedObject] = useState<Placeable>();
   const [historyOpen, setHistoryOpen] = useState(false);
   const [catalogChoice, setCatalogChoice] = useState<PlannerCatalogChoice>();
   const [selected, setSelected] = useState<string>();
@@ -250,14 +275,22 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const catalogue = useCadRead(listPlannerTemplates, noPoll, onExpired, catalogOpen || assistantTarget?.kind === 'kitchen' || blockDrafts.length > 0);
   const parsed = useMemo(() => readRoom(draft), [draft]);
   const blocks = useMemo(() => blockDrafts.map(readBlockDraft), [blockDrafts]);
-  const originalBlocks = useMemo(() => (project.revision.snapshot.blocks ?? []).map(block => readBlockDraft(toBlockDraft(block))),
-    [project.revision]);
-  const blockErrors = blocks.map(block => blockFitsRoom(parsed.success ? parsed.data : undefined, block, catalogue.data));
+  const validBlocks = useMemo(() => blocks.filter((block): block is PlannerBlockInstance => !!block), [blocks]);
+  const originalBlocks = useMemo(() => (project.revision.snapshot.blocks ?? []).map(block => readBlockDraft(toBlockDraft(block)))
+    .filter((block): block is PlannerBlockInstance => !!block), [project.revision]);
+  const blockErrors = useMemo(() => blocks.map(block => blockFitsRoom(parsed.success ? parsed.data : undefined,
+    block, catalogue.data, validBlocks)), [parsed, blocks, catalogue.data, validBlocks]);
   const blocksValid = !blockErrors.some(Boolean);
   const parsedCurrent = useMemo(() => readRoom(toRoomDraft(project.revision.snapshot.room)), [project.revision]);
   const changed = !parsed.success || !parsedCurrent.success || JSON.stringify(parsed.data) !== JSON.stringify(parsedCurrent.data) ||
     JSON.stringify(blocks) !== JSON.stringify(originalBlocks);
   const room = parsed.success ? parsed.data : project.revision.snapshot.room;
+  const spans = useMemo(() => plannerPlacementWalls(room), [room]);
+  const wallChoices = useMemo(() => wallOptions(spans), [spans]);
+  const savedRoom = parsedCurrent.success ? parsedCurrent.data : project.revision.snapshot.room;
+  const savedObjects = useMemo(() => plannerObjects(savedRoom, originalBlocks), [savedRoom, originalBlocks]);
+  const savedSpans = useMemo(() => plannerPlacementWalls(savedRoom), [savedRoom]);
+  const objects = useMemo(() => plannerObjects(room, validBlocks), [room, validBlocks]);
   const rectangular = useMemo(() => parsed.success && plannerWallGraphMatchesRectangle(parsed.data), [parsed]);
   const canEditRectangle = useMemo(() => {
     const graph = draft.wallGraph;
@@ -306,8 +339,10 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   }
 
   function addOpening(kind: OpeningKind) {
-    if (mutation.busy || !rectangular || draft.openings.length >= 64) return;
-    const opening = newOpening(kind, draft);
+    if (mutation.busy || !parsed.success || draft.openings.length >= 64) return;
+    const span = spans.find(item => item.id === (kind === 'window' ? 'back' : 'front')) ?? spans[0];
+    if (!span) return;
+    const opening = newOpening(kind, draft, span);
     change({ ...draft, openings: [...draft.openings, opening] });
     chooseOpening(opening.id);
   }
@@ -334,13 +369,41 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   }
 
   function appendBlock(choice: PlannerCatalogChoice) {
-    if (mutation.busy || !rectangular || blockDrafts.length >= maxPlannerBlocks || !catalogue.data) return;
+    if (mutation.busy || !parsed.success || blockDrafts.length >= maxPlannerBlocks || !catalogue.data) return;
+    if (!rectangular) { placeBlock(choice, false); return; }
     const block = newBlock(choice, catalogue.data, blocks, parsed.success ? parsed.data : undefined);
     setBlockDrafts(previous => [...previous, block]);
     chooseBlock(block.id);
     setSaved(false);
     setError('');
     setCatalogOpen(false);
+  }
+
+  function armPlacement(item: Placeable, dragging: boolean) {
+    if (!parsed.success || !spans.length || mutation.busy || conflict) return;
+    if (walls.active) walls.toggle();
+    setArmedObject(item);
+    setContext(undefined);
+    if (!dragging) { setCatalogOpen(false); setOpeningsOpen(false); }
+    return item.value.id;
+  }
+
+  function placeBlock(choice: PlannerCatalogChoice, dragging: boolean) {
+    if (!catalogue.data || blockDrafts.length >= maxPlannerBlocks) return;
+    const block = readBlockDraft(newBlock(choice, catalogue.data, blocks, room));
+    return block && armPlacement({ kind: 'block', value: block }, dragging);
+  }
+
+  function placeOpening(kind: OpeningKind, dragging: boolean) {
+    if (draft.openings.length >= 64 || !spans.length) return;
+    const opening = newOpening(kind, draft, spans.reduce((longest, span) => span.lengthMm > longest.lengthMm ? span : longest));
+    const value = { id: opening.id, kind, wall: opening.wall, offsetMm: Number(opening.offsetMm),
+      bottomMm: Number(opening.bottomMm), widthMm: Number(opening.widthMm), heightMm: Number(opening.heightMm) };
+    return armPlacement({ kind: 'opening', value }, dragging);
+  }
+
+  function cancelSourcePlacement(id: string) {
+    setArmedObject(previous => previous?.value.id === id ? undefined : previous);
   }
 
   function changeBlock(id: string, next?: BlockDraft) {
@@ -356,6 +419,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     setDraft(toRoomDraft(result.revision.snapshot.room));
     setBlockDrafts((result.revision.snapshot.blocks ?? []).map(toBlockDraft));
     walls.reset();
+    setArmedObject(undefined);
     setSaved(true);
   }
 
@@ -364,7 +428,6 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     setError('');
     setSaved(false);
     try {
-      const validBlocks = blocks.filter((block): block is PlannerBlockInstance => !!block);
       const payload = { baseRevisionId: project.revision.id, room: parsed.data, blocks: validBlocks };
       const result = await mutation.save(payload, (key, signal) => plannerApi.save(project.id, payload, key, signal));
       if (!result) return;
@@ -431,6 +494,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
       setBlockDrafts((latest.revision.snapshot.blocks ?? []).map(toBlockDraft));
       setSelected(undefined);
       setSelectedBlock(undefined);
+      setArmedObject(undefined);
       walls.reset();
     }
     setConflict(false);
@@ -441,16 +505,82 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const opening = draft.openings.find(item => item.id === selected);
   const blockIndex = blockDrafts.findIndex(item => item.id === selectedBlock);
   const selectedDraft = blockDrafts[blockIndex];
-  const objectsChanged = JSON.stringify(blocks) !== JSON.stringify(originalBlocks) ||
-    (parsed.success && parsedCurrent.success && JSON.stringify(parsed.data.openings) !== JSON.stringify(parsedCurrent.data.openings));
   const invalid = !parsed.success ? fieldsError(parsed) : blockErrors.find(Boolean);
+  const canPlace = parsed.success && spans.length > 0 && !mutation.busy && !conflict;
+  const objectsById = new Map(objects.map(item => [placeableKey(item), item]));
+  const savedById = new Map(savedObjects.map(item => [placeableKey(item), item]));
+  const previousWalls = new Map(savedSpans.map(span => [span.id, span]));
+  const changedWalls = new Set(spans.filter(span => {
+    const old = previousWalls.get(span.id);
+    return !old || span.start.xMm !== old.start.xMm || span.start.zMm !== old.start.zMm ||
+      span.tangent[0] !== old.tangent[0] || span.tangent[1] !== old.tangent[1];
+  }).map(span => span.id));
+  const pending: PlacementHint[] = parsed.success ? [
+    ...savedObjects.filter(item => !objectsById.has(placeableKey(item)))
+      .map(item => ({ target: placementTarget(item, savedSpans), valid: true })),
+    ...objects.filter(item => changedWalls.has(item.value.wall) ||
+      item.kind === 'opening' && room.wallThicknessMm !== savedRoom.wallThicknessMm ||
+      JSON.stringify(savedById.get(placeableKey(item))) !== JSON.stringify(item))
+      .map(item => placementHint(room, spans, item, placementTarget(item, spans))),
+  ] : [];
+  const savedBlockHints = objects.filter(item => item.kind === 'block' && savedById.has(placeableKey(item)))
+    .map(item => placementHint(room, spans, item, placementTarget(item, spans)));
+
+  function findTarget(target: PlacementTarget) {
+    if (target.kind === 'catalog') return armedObject?.value.id === target.id ? armedObject : undefined;
+    return objectsById.get(placementTargetKey(target));
+  }
+
+  function commitPlacement(hint: PlacementHint) {
+    const item = findTarget(hint.target);
+    if (!canPlace || !item || !hint.valid || !hint.wallId || hint.offsetMm === undefined) return;
+    const next = movePlannerObject(item, hint.wallId, hint.offsetMm);
+    if (next.kind === 'block') {
+      const block = toBlockDraft(next.value);
+      if (hint.target.kind === 'catalog') setBlockDrafts(previous => [...previous, block]);
+      else changeBlock(block.id, block);
+      markBlock(block.id);
+    } else {
+      const openingDraft = toOpeningDraft(next.value);
+      if (hint.target.kind === 'catalog') change({ ...draft, openings: [...draft.openings, openingDraft] });
+      else changeOpening(openingDraft.id, openingDraft);
+      setSelectedBlock(undefined);
+      setSelected(openingDraft.id);
+    }
+    setArmedObject(undefined);
+    setCatalogOpen(false);
+    setOpeningsOpen(false);
+    setSaved(false);
+  }
+
+  const placement: PlacementState = {
+    objects: savedObjects, spans: savedSpans,
+    editor: {
+      catalog: armedObject && canPlace ? placementTarget(armedObject, spans, true) : undefined,
+      pending,
+      draftAt: (point, tolerance) => canPlace ? placementAt(pending, point, tolerance) ??
+        placementAt(savedBlockHints, point, tolerance) : undefined,
+      resolve: (target, point, tolerance) => {
+        const item = findTarget(target);
+        return canPlace && item ? resolvePlannerPlacement(room, spans, validBlocks, item, target, point, tolerance) :
+          { target, valid: false, reason: 'Объект недоступен для перемещения.' };
+      },
+      commit: commitPlacement,
+      cancel: () => setArmedObject(undefined),
+    },
+    onSelect: target => target.kind === 'block' ? chooseBlock(target.id) : chooseOpening(target.id),
+  };
   const closeContext = () => setContext(undefined);
   return <main className="cad-workspace workspace planner-workspace">
     <div className="planner-toolbar" role="toolbar" aria-label="Инструменты конструктора">
-      <button className="button secondary" type="button" aria-pressed={walls.active} disabled={mutation.busy || conflict} onClick={walls.toggle}>
+      <button className="button secondary" type="button" aria-pressed={walls.active} disabled={mutation.busy || conflict}
+        onClick={() => { setOpeningsOpen(false); setCatalogOpen(false); setArmedObject(undefined); walls.toggle(); }}>
         <BrickWall size={16} />Стены
       </button>
-      <button className="button secondary" type="button" onClick={() => setCatalogOpen(true)}><Layers3 size={16} />Каталог</button>
+      <button className="button secondary" type="button" aria-pressed={openingsOpen} disabled={!canPlace}
+        onClick={() => { setCatalogOpen(false); setOpeningsOpen(!openingsOpen); }}><DoorClosed size={16} />Проёмы</button>
+      <button className="button secondary" type="button" aria-pressed={catalogOpen}
+        onClick={() => { setOpeningsOpen(false); setCatalogOpen(!catalogOpen); }}><Layers3 size={16} />Каталог</button>
       <button className="button secondary" type="button" onClick={() => setContext('assistant')}><Sparkles size={16} />ИИ</button>
       <button className="button primary" type="button" disabled={!changed || !parsed.success || !blocksValid || mutation.busy || conflict}
         onClick={() => void save()}>{mutation.busy ? <LoaderCircle size={16} className="spin" /> : <Save size={16} />}Сохранить</button>
@@ -467,11 +597,10 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
         <PlannerDownload project={project} dirty={changed} onExpired={onExpired} />
       </div>
     </div>
-    {(saved || appearanceRevision !== undefined || invalid || error || conflict || objectsChanged) && <div className="planner-messages">
+    {(saved || appearanceRevision !== undefined || invalid || error || conflict) && <div className="planner-messages">
       {saved && <p className="muted" role="status">Помещение сохранено.</p>}
       {appearanceRevision !== undefined && <p className="muted" role="status">Декоры применены к редакции {revisionNumber(appearanceRevision)}.</p>}
       {(invalid || error) && <p className="form-error" role="alert">{error || invalid}</p>}
-      {objectsChanged && <p className="muted">Проёмы и мебель в 3D обновятся после сохранения.</p>}
       {conflict && <PlannerConflict projectId={project.id} furniture={blockDrafts.length > 0 || originalBlocks.length > 0}
         onResolve={resolveConflict} onExpired={onExpired} />}
     </div>}
@@ -485,7 +614,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
       </div>}
       {walls.error && <p className="planner-wall-error form-error" role="alert">{walls.error}</p>}
       <PlannerRevisionModel key={project.revision.id} projectId={project.id} revision={project.revision}
-        dark={dark} showComments={!!project.revision.snapshot.blocks?.length} onExpired={onExpired} wallEditor={walls.editor}
+        dark={dark} showComments={!!project.revision.snapshot.blocks?.length} onExpired={onExpired} wallEditor={walls.editor} placement={placement}
         partSettings={{ isEditable: part => blockDrafts.some(block => block.id === part.moduleId),
           onEdit: part => chooseBlock(part.moduleId) }}
         appearance={{ editable: !changed && !conflict && !walls.active, busy: mutation.busy, mode: 'planner',
@@ -496,6 +625,20 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
           <Trash2 size={15} />Удалить стену
         </button>
       </aside>}
+      {openingsOpen && <aside className="planner-floating planner-opening-palette" role="dialog" aria-label="Разместить проём"
+        onKeyDown={event => { if (event.key === 'Escape') { event.stopPropagation(); setOpeningsOpen(false); } }}>
+        <PlannerPlacementButton disabled={!canPlace || draft.openings.length >= 64} onArm={dragging => placeOpening('door', dragging)} onCancel={cancelSourcePlacement}>
+          <DoorClosed size={16} />Дверь
+        </PlannerPlacementButton>
+        <PlannerPlacementButton disabled={!canPlace || draft.openings.length >= 64} onArm={dragging => placeOpening('window', dragging)} onCancel={cancelSourcePlacement}>
+          <SquareDashed size={16} />Окно
+        </PlannerPlacementButton>
+        <button className="icon-button" type="button" aria-label="Закрыть" onClick={() => setOpeningsOpen(false)}><X size={18} /></button>
+      </aside>}
+      {catalogOpen && <PlannerCatalog templates={catalogue.data} error={catalogue.error} initial={catalogChoice} dark={dark}
+        canAdd={canPlace && blockDrafts.length < maxPlannerBlocks} onChoice={setCatalogChoice} onAdd={appendBlock} onPlace={placeBlock}
+        onCancelPlacement={cancelSourcePlacement}
+        onClose={() => setCatalogOpen(false)} onRetry={() => catalogue.refresh()} onExpired={onExpired} />}
     </section>
     {context === 'room' && <Dialog title="Параметры помещения" onClose={closeContext}>
       <div className="stack-form planner-context-panel">
@@ -516,12 +659,11 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     </Dialog>}
     {context === 'objects' && <Dialog title="Объекты" onClose={closeContext} wide>
       <div className="stack-form planner-context-panel">
-        {!rectangular && <p className="muted">Добавление проёмов и мебели доступно для прямоугольного помещения с размерами.</p>}
         <div className="cad-actions">
-          <button className="button small secondary" type="button" disabled={mutation.busy || !rectangular || draft.openings.length >= 64} onClick={() => addOpening('door')}>
+          <button className="button small secondary" type="button" disabled={!canPlace || draft.openings.length >= 64} onClick={() => addOpening('door')}>
             <DoorClosed size={15} />Добавить дверь
           </button>
-          <button className="button small secondary" type="button" disabled={mutation.busy || !rectangular || draft.openings.length >= 64} onClick={() => addOpening('window')}>
+          <button className="button small secondary" type="button" disabled={!canPlace || draft.openings.length >= 64} onClick={() => addOpening('window')}>
             <SquareDashed size={15} />Добавить окно
           </button>
         </div>
@@ -531,10 +673,10 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
           {blockDrafts.map((block, index) => <button className="button small secondary" type="button" key={block.id}
             aria-pressed={selectedBlock === block.id} onClick={() => chooseBlock(block.id)}>Блок {index + 1}</button>)}
         </div>}
-        {opening && <OpeningFields opening={opening} name={names.get(opening.id) ?? ''} selected disabled={mutation.busy}
+        {opening && <OpeningFields opening={opening} name={names.get(opening.id) ?? ''} walls={wallChoices} selected disabled={mutation.busy}
           onChange={next => changeOpening(opening.id, next)} onRemove={() => changeOpening(opening.id)} />}
         {selectedDraft && <PlannerBlockFields block={selectedDraft} number={blockIndex + 1}
-          template={blockTemplate(selectedDraft, catalogue.data)} error={blockErrors[blockIndex]} disabled={mutation.busy}
+          template={blockTemplate(selectedDraft, catalogue.data)} error={blockErrors[blockIndex]} walls={wallChoices} disabled={mutation.busy}
           selected onSelect={() => markBlock(selectedDraft.id)}
           onChange={next => changeBlock(selectedDraft.id, next)} onRemove={() => changeBlock(selectedDraft.id)}
           onResize={savedChoice?.id === selectedDraft.id ? openResize : undefined} canResize={canAsk} needsSave={changed} />}
@@ -566,10 +708,6 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
             onApply={applyAppearance} onStaleBase={() => setConflict(true)} onExpired={onExpired} />}
       </div>
     </Dialog>}
-    {catalogOpen && <PlannerCatalog templates={catalogue.data} error={catalogue.error} initial={catalogChoice} dark={dark}
-      canAdd={rectangular && !mutation.busy && blockDrafts.length < maxPlannerBlocks} onChoice={setCatalogChoice}
-      onAdd={appendBlock}
-      onClose={() => setCatalogOpen(false)} onRetry={() => catalogue.refresh()} onExpired={onExpired} />}
     {activeResize && savedChoice && <PlannerResizeAssistant project={project} block={savedChoice}
       label={[`Блок ${blockDrafts.findIndex(block => block.id === savedChoice.id) + 1}`, blockTemplate(savedChoice, catalogue.data)?.name]
         .filter(Boolean).join(' · ')}

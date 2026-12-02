@@ -101,7 +101,7 @@ export interface Scene {
   solids?: Solid[];
   previewParts?: PreviewPart[];
   importWarnings?: { partId: string; code: 'UNSUPPORTED_B3D_MACHINING'; count: number }[];
-  groups?: { id: string; name: string; moduleId: string; parentId?: string }[];
+  groups?: { id: string; name: string; moduleId: string; parentId?: string; properties?: Record<string, string> }[];
   motions?: Motion[];
   estimatedMotionIds?: string[];
   motionWarnings?: { motionId: string; partId: string; againstId: string; at: number; message: string }[];
