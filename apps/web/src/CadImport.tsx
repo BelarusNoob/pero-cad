@@ -1,6 +1,6 @@
 import { Alert, Button, Drawer, Progress, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { ArrowLeft, Box, Download, FolderOpen, LoaderCircle, Upload, Users } from 'lucide-react';
+import { ArrowLeft, Box, ClipboardList, Download, FolderOpen, LoaderCircle, Upload, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ApiError, errorText } from './api';
@@ -25,6 +25,7 @@ import { MotionSettings } from './MotionSettings';
 import type { ImportMotionSetting } from './MotionSettings';
 import { useCommentFocus } from './review-comments';
 import { OwnerReviewComments } from './ReviewComments';
+import { ProductionSheetDialog } from './ProductionSheetDialog';
 import { revisionNumber } from './format';
 import { Brand } from './ProjectList';
 import type { Part, Scene } from './types';
@@ -348,6 +349,9 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsTrigger = useRef<HTMLButtonElement>(null);
   const [assignmentOpenFor, setAssignmentOpenFor] = useState<string>();
+  const [sheetOpenFor, setSheetOpenFor] = useState<string>();
+  const sheetTrigger = useRef<HTMLButtonElement>(null);
+  const focusAfterSheet = useCallback(() => toolsTrigger.current ?? sheetTrigger.current, []);
   const [textureScope, setTextureScope] = useState<{ revisionId: string; folder?: TextureFolder }>();
   const [savedRevision, setSavedRevision] = useState<{ kind: CadRevisionEdit['kind'] | 'texture-folder'; number: number }>();
   const mutation = useCadMutation(onExpired);
@@ -363,7 +367,9 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   }, [incomingTextures, project?.status, isCurrent, revision, onTexturesClosed]);
   const assignmentRevision = assignmentsEnabled && project?.kind === 'import' ? selectedRevision : undefined;
   const assignmentScope = assignmentRevision && `${assignmentRevision.id}/${revisionId ?? ''}`;
+  const sheetScope = selectedRevision && `${selectedRevision.id}/${revisionId ?? ''}`;
   if (assignmentOpenFor && assignmentOpenFor !== assignmentScope) setAssignmentOpenFor(undefined);
+  if (sheetOpenFor && sheetOpenFor !== sheetScope) setSheetOpenFor(undefined);
   if (textureScope && textureScope.revisionId !== revision?.id) setTextureScope(undefined);
   if (!project) return <main className="cad-workspace workspace">
     {info.error ? <CadReadError message={info.error} onRetry={() => info.refresh()} /> :
@@ -420,6 +426,11 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
         <Download size={16} />Скачать исходник
       </a>
     </>}
+    {sheetScope && <Button ref={sheetTrigger} type="button" variant="default" className="production-sheet-trigger"
+      aria-haspopup="dialog" leftSection={<ClipboardList size={16} aria-hidden="true" />} onClick={() => {
+        setToolsOpen(false);
+        setSheetOpenFor(sheetScope);
+      }}>Ведомость деталей</Button>}
     {!uploadOpen && <button className="button secondary" type="button" disabled={pending(project) || mutation.busy}
       onClick={() => { setToolsOpen(false); setUploadOpen(true); }}><Upload size={16} />Загрузить редакцию</button>}
     {editable && revision && <Button type="button" variant="default" disabled={mutation.busy}
@@ -434,7 +445,8 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
       }}>Назначения сборщиков</Button>}
   </div>;
   const mobileActions = (share: ReactNode) => <Drawer opened={toolsOpen} onClose={() => setToolsOpen(false)}
-    title="Действия модели" position="bottom" keepMounted radius="lg" classNames={{ content: 'cad-import-tools' }}
+    title="Действия модели" position="bottom" keepMounted radius="lg" returnFocus={!sheetOpenFor}
+    classNames={{ content: 'cad-import-tools' }}
     closeButtonProps={{ 'aria-label': 'Закрыть' }}>
     {actions}
     {share}
@@ -455,6 +467,10 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
     {revision ? <CadShare projectId={id} revisionId={revision.id} selectedRevisionNumber={revision.number} onExpired={onExpired}
       trackReviewRequest={trackReviewRequest} originalDownloadAvailable prefillLibraryPrice
       renderContainer={compact ? mobileActions : undefined} /> : compact && mobileActions(null)}
+    {selectedRevision && sheetOpenFor && sheetOpenFor === sheetScope &&
+      <ProductionSheetDialog key={sheetScope} target={{ projectId: id, revisionId: selectedRevision.id }}
+        number={selectedRevision.number} trackRequest={trackAssignmentRequest} onExpired={onExpired}
+        onClose={() => setSheetOpenFor(undefined)} focusAfterClose={focusAfterSheet} />}
     {assignmentRevision && assignmentOpenFor === assignmentScope &&
       <ModelAssignments key={assignmentScope} projectId={id} revision={assignmentRevision} trackRequest={trackAssignmentRequest}
         onExpired={onExpired} onClose={() => {
