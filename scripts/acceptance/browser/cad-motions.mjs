@@ -174,13 +174,18 @@ try {
   await motionCount(owner, 0, motions.length);
 
   shareUrl = api + '/projects/' + projectId + '/review';
-  await owner.getByRole('checkbox', { name: 'Разрешить комментарии' }).check();
-  await owner.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
-  const linkField = owner.getByRole('textbox', { name: 'Ссылка на обзор' });
+  const approvalButton = owner.getByRole('button', { name: 'Согласование', exact: true });
+  const approval = owner.getByRole('dialog', { name: 'Согласование', exact: true });
+  const sharing = values.planner ? approval : owner;
+  if (values.planner) await approvalButton.click();
+  await sharing.getByRole('checkbox', { name: 'Разрешить комментарии' }).check();
+  await sharing.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
+  const linkField = sharing.getByRole('textbox', { name: 'Ссылка на обзор' });
   await linkField.waitFor();
   const link = new URL(await linkField.inputValue());
   token = new URLSearchParams(link.hash.slice(1)).get('review');
   assert.equal(link.origin, base);
+  if (values.planner) await approval.getByRole('button', { name: 'Закрыть', exact: true }).click();
   const actor = await (await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' })).newPage();
   const observer = await (await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
     reducedMotion: 'reduce' })).newPage();
@@ -203,7 +208,8 @@ try {
   await observer.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: commentText, exact: true }).click();
   await motionCount(observer, 1, motions.length);
   await observer.locator('.selected-part').getByText(name, { exact: true }).waitFor();
-  await owner.getByRole('button', { name: 'Отключить обзор', exact: true }).click();
+  if (values.planner) await approvalButton.click();
+  await sharing.getByRole('button', { name: 'Отключить обзор', exact: true }).click();
   await Promise.all([actor.locator(ready).waitFor({ state: 'detached' }), observer.locator(ready).waitFor({ state: 'detached' })]);
   console.log(JSON.stringify({ scenario: 'cad-motions', base, source, project: projectId, revision: revisionId,
     doors: motions.filter(motion => motion.kind === 'door').length, drawers: motions.filter(motion => motion.kind === 'drawer').length,

@@ -148,12 +148,16 @@ try {
   }
 
   reviewUrl = base + '/api/web/cad/projects/' + projectId + '/review';
-  await owner.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
-  const linkField = owner.getByRole('textbox', { name: 'Ссылка на обзор' });
+  const approval = owner.getByRole('dialog', { name: 'Согласование', exact: true });
+  const sharing = values.planner ? approval : owner;
+  if (values.planner) await owner.getByRole('button', { name: 'Согласование', exact: true }).click();
+  await sharing.getByRole('button', { name: 'Опубликовать обзор', exact: true }).click();
+  const linkField = sharing.getByRole('textbox', { name: 'Ссылка на обзор' });
   await linkField.waitFor();
   const link = new URL(await linkField.inputValue());
   token = new URLSearchParams(link.hash.slice(1)).get('review');
   assert.equal(link.origin, base);
+  if (values.planner) await approval.getByRole('button', { name: 'Закрыть', exact: true }).click();
   const guestContext = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const guest = await guestContext.newPage();
   const image = !imageSha256 ? null : guest.waitForResponse(response => response.url() ===
