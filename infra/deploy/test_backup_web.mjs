@@ -28,11 +28,11 @@ async function fixture(t) {
   return { backup, pruneBackups, root, filesSeen, allowed, add };
 }
 
-test('Служба резервного копирования запускается через закреплённый Node', async () => {
+test('Служба запускает полный архив через закреплённый Node и устанавливает прежние инструменты', async () => {
   const unit = await readFile(new URL('./backup-pero-cad.service', import.meta.url), 'utf8');
-  assert.match(unit, /ExecStart=\/opt\/pero-cad\/runtime\/node-v22\.23\.5\/bin\/node \/opt\/pero-cad\/migration-tools\/backup_web\.mjs/u);
+  assert.match(unit, /ExecStart=\/opt\/pero-cad\/runtime\/node-v22\.23\.5\/bin\/node \/opt\/pero-cad\/migration-tools\/cad-backup\.mjs backup/u);
   const installer = await readFile(new URL('./install-watcher.sh', import.meta.url), 'utf8');
-  for (const name of ['backup_web.mjs', 'migration_schema.mjs', 'migration_web.mjs', 'migration-db.mjs', 'archive-v1.mjs', 'backup-pero-cad.service', 'backup-pero-cad.timer']) {
+  for (const name of ['cad-backup.mjs', 'cad-backup-files.mjs', 'backup_web.mjs', 'migration_schema.mjs', 'migration_web.mjs', 'migration-db.mjs', 'archive-v1.mjs', 'backup-pero-cad.service', 'backup-pero-cad.timer']) {
     assert.ok(installer.includes(name), 'Отсутствует ' + name);
   }
   assert.doesNotMatch(installer, /\b(?:backup_web|migration_schema|migration_web)\.py\b/u);

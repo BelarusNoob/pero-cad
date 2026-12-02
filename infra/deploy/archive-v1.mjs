@@ -40,7 +40,7 @@ function isObject(value) {
   return value !== null && typeof value === 'object' && !Array.isArray(value);
 }
 
-function isSha256(value) {
+export function isSha256(value) {
   return typeof value === 'string' && /^[0-9a-f]{64}(?![\s\S])/u.test(value);
 }
 
@@ -64,26 +64,25 @@ export function utcstamp(date = new Date()) {
   return `${date.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z`;
 }
 
-function checkPrivate(info, directory) {
-  const uid = process.geteuid?.();
+function checkPrivate(info, directory, uid) {
   check(uid !== undefined && info.uid === uid && (info.mode & 0o077) === 0 &&
     (directory ? info.isDirectory() : info.isFile()), 'Archive access permissions are unsafe');
   return info;
 }
 
-export function requirePrivate(path, { directory = false } = {}) {
-  return checkPrivate(lstatSync(path), directory);
+export function requirePrivate(path, { directory = false, uid = process.geteuid?.() } = {}) {
+  return checkPrivate(lstatSync(path), directory, uid);
 }
 
 function sameFile(a, b) {
   return a.dev === b.dev && a.ino === b.ino;
 }
 
-async function openPrivateFile(path) {
-  const previous = requirePrivate(path);
+export async function openPrivateFile(path, { uid = process.geteuid?.() } = {}) {
+  const previous = requirePrivate(path, { uid });
   const file = await open(path, readFlags);
   try {
-    const actual = checkPrivate(await file.stat(), false);
+    const actual = checkPrivate(await file.stat(), false, uid);
     check(sameFile(previous, actual), 'The archive file changed during verification');
     return file;
   } catch (error) {
@@ -92,8 +91,8 @@ async function openPrivateFile(path) {
   }
 }
 
-async function privateFile(path, action) {
-  const file = await openPrivateFile(path);
+export async function privateFile(path, action, options) {
+  const file = await openPrivateFile(path, options);
   try {
     return await action(file);
   } finally {
@@ -288,7 +287,7 @@ function readPaxPath(data) {
   }
 }
 
-async function readTextureArchive(file) {
+export async function readTextureArchive(file) {
   const { size } = await file.stat();
   check(Number.isSafeInteger(size) && size >= 2 * tarBlock && size % tarBlock === 0, 'Invalid or truncated texture archive');
   const files = new Map();
@@ -352,14 +351,15 @@ function manifestTables(manifest) {
   return tables;
 }
 
-async function* positionalChunks(file) {
+export async function* positionalChunks(file, { copy = false } = {}) {
   // Проверка SHA пользуется pread и оставляет текущую позицию FD на нуле для stdin pg_restore.
   const buffer = Buffer.allocUnsafe(block);
   let position = 0;
   while (true) {
     const { bytesRead } = await file.read(buffer, 0, buffer.length, position);
     if (bytesRead === 0) return;
-    yield buffer.subarray(0, bytesRead);
+    const chunk = buffer.subarray(0, bytesRead);
+    yield copy ? Buffer.from(chunk) : chunk;
     position += bytesRead;
   }
 }
@@ -395,11 +395,15 @@ export async function loadArchive(archive, { keepDump = false } = {}) {
 
 export async function restoreTextures(archive, directory) {
   const { textures } = await loadArchive(archive);
+  return restoreTextureFiles(textures, directory);
+}
+
+export async function restoreTextureFiles(textures, directory, { directoryMode = 0o755, fileMode = 0o644 } = {}) {
   const existing = await textureFiles(directory);
   if (isDeepStrictEqual(existing, textures)) return textures.size;
   check(existing.size === 0, 'The target texture catalogue contains different images');
   const folder = await statIfPresent(directory);
-  if (folder === null) await mkdir(directory, { mode: 0o755 });
+  if (folder === null) await mkdir(directory, { mode: directoryMode });
   else check(folder.isDirectory(), 'Texture catalogue path is unsafe');
 
   const copied = new Map();
@@ -410,7 +414,7 @@ export async function restoreTextures(archive, directory) {
       const file = await open(temporary, 'wx', 0o600);
       try {
         await file.writeFile(data);
-        await file.chmod(0o644);
+        await file.chmod(fileMode);
         await file.sync();
         const info = await file.stat();
         await link(temporary, target);
