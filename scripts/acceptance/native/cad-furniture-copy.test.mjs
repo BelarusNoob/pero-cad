@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { geometryBounds } from '../../../packages/web-model/src/frames.ts';
 import { plannerFurnitureScene } from '../../../packages/web-model/src/planner-export.ts';
 import { buildPlannerScene } from '../../../packages/web-model/src/planner-layout.ts';
 import { browserFurnitureEvidence, verifyCadFurnitureCopy } from './cad-furniture-copy.mjs';
@@ -48,16 +49,15 @@ test('выбирает точный браузерный сценарий, ис�
   assert.throws(() => browserFurnitureEvidence(jsonl(stagingEvidence(), run, run), revision, digest, checksum), /браузер/iu);
 });
 
-function fixtures(t) {
+function fixtures(t, block = { id: 'base-a', templateId: 'base-door', templateVersion: 1, wall: 'back', offsetMm: 1300, elevationMm: 0,
+  dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 } }) {
   const directory = mkdtempSync(join(tmpdir(), 'pero-b3d-copy-'));
   t.after(() => {
     for (const filename of readdirSync(directory)) unlinkSync(join(directory, filename));
     rmdirSync(directory);
   });
   const room = { widthMm: 4200, depthMm: 3000, heightMm: 2600, wallThicknessMm: 120, openings: [] };
-  const kitchen = buildPlannerScene('Кухня', { schemaVersion: 1, room,
-    blocks: [{ id: 'base-a', templateId: 'base-door', templateVersion: 1, wall: 'back', offsetMm: 1300, elevationMm: 0,
-      dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 } }] });
+  const kitchen = buildPlannerScene('Кухня', { schemaVersion: 1, room, blocks: [block] });
   const scene = plannerFurnitureScene(kitchen);
   function native(name, layout) {
     const path = join(directory, name + '.b3d');
@@ -118,3 +118,22 @@ test('отклоняет отсутствие переноса, лишний п�
     ];
     for (const [label, layout, hint] of cases) assert.throws(() => expectCopy(native(label, layout).bytes), hint);
   });
+
+test('при переносе боковины требует сохранить геометрию штанги в нативном B3D', { skip: !hasExporter }, t => {
+  const { scene, native, shift, withPanels } = fixtures(t, { id: 'review-wardrobe', templateId: 'wardrobe-long-hang',
+    templateVersion: 1, wall: 'back', offsetMm: 1300, elevationMm: 0,
+    dimensions: { widthMm: 850, heightMm: 2200, depthMm: 600 } });
+  const side = 'review-wardrobe/side-l';
+  const rail = scene.solids.find(solid => solid.id === 'review-wardrobe-bay-main-long-rod-1/solid');
+  assert.equal(rail.geometry.height, 818);
+  const original = native('original', scene);
+  const moved = withPanels(part => part.id === side ? shift(part, 25) : part);
+  const expectCopy = edited => verifyCadFurnitureCopy({ original: original.bytes, edited,
+    browser: jsonl(stagingEvidence(), furnitureEvidence(hash(original.bytes))), revision, digest });
+  assert.equal(expectCopy(native('moved', moved).bytes).movedPanel.id, side);
+
+  const geometry = { ...rail.geometry, height: 823 };
+  const altered = { ...rail, geometry, ...geometryBounds(geometry, rail.frame) };
+  const edited = native('moved-and-resized-rail', { ...moved, solids: moved.solids.map(solid => solid === rail ? altered : solid) });
+  assert.throws(() => expectCopy(edited.bytes), /геометрия тела.*long-rod-1/iu);
+});
