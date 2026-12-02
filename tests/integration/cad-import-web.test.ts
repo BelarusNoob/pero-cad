@@ -10,6 +10,7 @@ import { changeWebMaterial, compileWebModel, defaultDecorCatalog, demoWebSpec, d
 import { migrate } from '@bazis/storage';
 import { buildApp } from '../../apps/api/src/app.js';
 import { createCadImportConverter } from '../../apps/api/src/web/cad-import-process.js';
+import { CadPlannerProposals } from '../../apps/api/src/web/cad-planner-proposals.js';
 import { digest } from '../../apps/api/src/web/storage.js';
 import { exportB3dBytesForTest, hasB3dExporter } from '../../packages/web-model/tests/b3d-test-helper.js';
 import type { Scene } from '../../packages/web-model/src/spec.js';
@@ -852,6 +853,67 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect((await app.inject({ ...mutation, headers: { ...owner, 'idempotency-key': 'planner-command-stale-apply' } })).statusCode).toBe(409);
   });
 
+  it('ограничивает время HTTP-предложения при зависшем вызове и освобождает владельца', async () => {
+    const root = `${prefix}/planner/projects`;
+    const headers = { cookie: alice };
+    const room = { widthMm: 3900, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100, openings: [] };
+    const created = await app.inject({ method: 'POST', url: root, headers: { ...headers, 'idempotency-key': 'planner-command-deadline' },
+      payload: { name: 'Проект для проверки срока ИИ', room } });
+    expect(created.statusCode, created.body).toBe(201);
+    const { project } = created.json();
+    const address = `${root}/${project.id}`;
+    const request = { method: 'POST' as const, url: address + '/command-proposal', headers,
+      payload: { baseRevisionId: project.revision.id, instruction: 'Повысь потолок.' } };
+    const answer = (heightMm: number) => ({ role: 'assistant' as const, content: JSON.stringify({
+      kind: 'commands', commands: [{ op: 'room', heightMm }],
+    }) });
+    const entered = Promise.withResolvers<AbortSignal | undefined>();
+    const stalled = Promise.withResolvers<Awaited<ReturnType<typeof callModel>>>();
+    const retried = Promise.withResolvers<void>();
+    const retryAnswer = Promise.withResolvers<Awaited<ReturnType<typeof callModel>>>();
+    const remember = vi.spyOn(CadPlannerProposals.prototype, 'remember');
+    callPlannerModel.mockImplementationOnce(call => { entered.resolve(call.signal); return stalled.promise; });
+    callPlannerModel.mockImplementationOnce(() => { retried.resolve(); return retryAnswer.promise; });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    let answered = false;
+    const pending = app.inject(request).then(response => { answered = true; return response; });
+    let retry: typeof pending | undefined;
+    try {
+      const signal = await Promise.race([entered.promise, pause(5_000, undefined, { ref: false })]);
+      expect(signal).toBeDefined();
+      expect((await app.inject(request)).statusCode).toBe(429);
+      await vi.advanceTimersByTimeAsync(279_999);
+      expect(answered).toBe(false);
+      expect(signal?.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const expired = await Promise.race([pending, pause(1_000, undefined, { ref: false })]);
+      expect(expired?.statusCode).toBe(504);
+      expect(expired?.json()).toEqual({ error: 'ИИ не ответил вовремя. Повторите запрос.' });
+      expect(signal?.aborted).toBe(true);
+
+      retry = app.inject(request);
+      const started = await Promise.race([retried.promise.then(() => true), pause(5_000, false, { ref: false })]);
+      expect(started).toBe(true);
+      stalled.resolve(answer(2750));
+      await pause(0);
+      expect(remember).not.toHaveBeenCalled();
+      expect((await app.inject(request)).statusCode).toBe(429);
+
+      retryAnswer.resolve(answer(2800));
+      const accepted = await retry;
+      expect(accepted.statusCode, accepted.body).toBe(200);
+      expect(accepted.json()).toMatchObject({ kind: 'proposal', baseRevisionId: project.revision.id });
+      expect(remember).toHaveBeenCalledTimes(1);
+      expect((await app.inject({ url: address, headers })).json().project.revision).toEqual(project.revision);
+    } finally {
+      stalled.resolve(answer(2750));
+      retryAnswer.resolve(answer(2800));
+      await Promise.allSettled([pending, retry]);
+      vi.useRealTimers();
+      remember.mockRestore();
+    }
+  });
+
   it('поставляет расширенный параметрический каталог и редактируемый шкаф на косой стене', async () => {
     const catalogue = `${prefix}/planner/catalog`;
     const headers = { cookie: alice };
@@ -1430,14 +1492,11 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
 
     const connected = Promise.withResolvers<AbortSignal | undefined>();
     const disconnected = Promise.withResolvers<void>();
-    const cancelled = Promise.withResolvers<Awaited<ReturnType<typeof callModel>>>();
+    const lateAnswer = Promise.withResolvers<Awaited<ReturnType<typeof callModel>>>();
     callPlannerModel.mockImplementationOnce(call => {
       connected.resolve(call.signal);
-      call.signal?.addEventListener('abort', () => {
-        disconnected.resolve();
-        cancelled.reject(Object.assign(new Error('Клиент закрыл соединение.'), { code: 'PROVIDER_CANCELLED' }));
-      }, { once: true });
-      return cancelled.promise;
+      call.signal?.addEventListener('abort', () => disconnected.resolve(), { once: true });
+      return lateAnswer.promise;
     });
     const customer = new AbortController();
     const realHttp = fetch(httpOrigin + address, {
@@ -1451,10 +1510,12 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
       await aborted;
       const observed = await Promise.race([disconnected.promise.then(() => true), pause(1_000, false, { ref: false })]);
       expect(observed).toBe(true);
+      callPlannerModel.mockResolvedValueOnce({ role: 'assistant', content: '{"kind":"resize","dimensions":{"widthMm":{"mode":"set","mm":800}}}' });
+      expect((await app.inject({ ...request, headers })).statusCode).toBe(200);
     } finally {
       customer.abort();
       await aborted;
-      cancelled.resolve({ role: 'assistant', content: '{"kind":"resize","dimensions":{"widthMm":{"mode":"set","mm":800}}}' });
+      lateAnswer.resolve({ role: 'assistant', content: '{"kind":"resize","dimensions":{"widthMm":{"mode":"set","mm":800}}}' });
     }
 
     const entered = Promise.withResolvers<void>();
@@ -1482,7 +1543,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     }
     expect((await pending).statusCode).toBe(409);
     expect((await app.inject({ ...request, headers })).statusCode).toBe(409);
-    expect(callPlannerModel).toHaveBeenCalledTimes(4);
+    expect(callPlannerModel).toHaveBeenCalledTimes(5);
   });
 
   it('предлагает прямую и Г-образную кухни вместе с точными отступами и сохраняет их только при применении', async () => {
