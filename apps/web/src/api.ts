@@ -1,4 +1,4 @@
-import type { DecorPage, FailedTurn, ModelCatalog, Project, ProjectSummary, ReviewSubmission, Session } from './types';
+import type { AssemblerSummary, DecorPage, FailedTurn, ModelCatalog, Project, ProjectSummary, ReviewSubmission, Session } from './types';
 
 export class ApiError extends Error {
   constructor(readonly status: number, message: string) {
@@ -35,6 +35,15 @@ export const api = {
     request<{ accepted: true }>('/registration', json({ email, organizationName })),
   confirmRegistration: (token: string, password: string) =>
     request<{ confirmed: true }>('/registration/confirm', json({ token, password })),
+  assemblers: (signal?: AbortSignal) => request<{ assemblers: AssemblerSummary[] }>('/assemblers', { signal }),
+  createAssembler: (email: string, temporaryPassword: string, signal?: AbortSignal) =>
+    request<{ assembler: AssemblerSummary }>('/assemblers', { ...json({ email, temporaryPassword }), signal }),
+  setAssemblerTemporaryPassword: (id: string, temporaryPassword: string, signal?: AbortSignal) =>
+    request<{ assembler: AssemblerSummary }>(`/assemblers/${encodeURIComponent(id)}/temporary-password`, {
+      ...json({ temporaryPassword }), signal,
+    }),
+  changeAccountPassword: (currentPassword: string, newPassword: string, signal?: AbortSignal) =>
+    request<Session>('/account/password', { ...json({ currentPassword, newPassword }), signal }),
   list: (signal?: AbortSignal) => request<{ projects: ProjectSummary[] }>('/projects', { signal }),
   project: (id: string, signal?: AbortSignal) => request<{ project: Project }>(`/projects/${encodeURIComponent(id)}`, { signal }),
   create: (name: string) => request<{ project: Project }>('/projects', json({ name })),

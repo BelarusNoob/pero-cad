@@ -72,7 +72,7 @@
   min-width: 0;
 }
 
-.pero-shell-header[data-confirming] .pero-shell-account { grid-column: -2; }
+.pero-shell-header[data-compact] .pero-shell-account { grid-column: -2; }
 
 .pero-account-button { height: 42px; }
 .pero-theme-menu { color: var(--text); background: var(--surface); border-color: var(--line-strong); }
@@ -149,10 +149,57 @@
 .pero-access-form .form-error { margin: 0; overflow-wrap: anywhere; }
 .pero-access-feedback:empty { position: absolute; }
 
+.pero-assemblers {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: clamp(22px, 6vh, 60px) clamp(14px, 4vw, 40px);
+}
+
+.pero-assemblers-content {
+  display: grid;
+  gap: clamp(14px, 2.5vw, 24px);
+  width: min(100%, 1050px);
+  margin-inline: auto;
+}
+
+.pero-assemblers-content > h1 { font-size: clamp(25px, 4vw, 38px); line-height: 1.15; }
+.pero-assemblers-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); align-items: start; gap: 16px; }
+.pero-assemblers-content .pero-assemblers-card {
+  gap: 14px;
+  min-width: 0;
+  padding: clamp(15px, 2.4vw, 26px);
+  border-color: var(--line-strong);
+  border-radius: 16px;
+  background: var(--surface);
+}
+
+.pero-assemblers-card h2 { font-size: clamp(17px, 2.4vw, 21px); line-height: 1.2; }
+.pero-assembler-list { margin: 0; padding: 0; list-style: none; }
+.pero-assembler-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  padding-block: 12px;
+  border-top: 1px solid var(--line-strong);
+}
+
+.pero-assembler-row:last-child { padding-block-end: 0; }
+.pero-assembler-identity { flex: 1 1 12rem; min-width: 0; }
+.pero-assembler-email { overflow-wrap: anywhere; }
+
 .pero-dialog { color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); }
 .pero-dialog .pero-dialog-header { background: var(--surface); }
 .pero-dialog-header .pero-dialog-title { min-width: 0; overflow-wrap: anywhere; font-size: 18px; font-weight: 650; }
 .pero-dialog-wide:has(.planner-history) { --modal-size: 58.75rem; }
+
+@media (max-width: 60em) {
+  .pero-shell-nav .pero-shell-link { padding-inline: 8px; }
+  .pero-shell-link-full { display: none; }
+  .pero-shell-link-compact { display: inline; }
+}
 
 @media (max-width: 47.99375em) {
   .pero-shell > .pero-shell-header {
@@ -172,15 +219,13 @@
     padding-block-end: 4px;
   }
 
-  .pero-shell-nav[data-master] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .pero-shell-nav .pero-shell-link { flex-direction: column; justify-content: center; gap: 3px; padding: 4px 1px; min-height: 44px; }
+  .pero-shell-nav .pero-shell-link { flex-direction: column; justify-content: center; gap: 3px; padding: 4px 1px; min-width: 0; min-height: 44px; }
   .pero-shell-nav .pero-shell-link:disabled { gap: 1px; padding-block: 0; }
   .pero-shell-link .mantine-NavLink-section { margin: 0; }
   .pero-shell-link .mantine-NavLink-body { min-width: 0; flex: 0 1 auto; }
   .pero-shell-link .mantine-NavLink-label { font-size: 11.5px; }
-  .pero-shell-link-full { display: none; }
-  .pero-shell-link-compact { display: inline; }
   .pero-home-actions { grid-template-columns: minmax(0, 1fr); }
   .pero-home-actions .pero-home-card { min-height: 148px; }
   .pero-home-card-title { margin-block-start: 14px; }
+  .pero-assemblers-grid { grid-template-columns: minmax(0, 1fr); }
 }

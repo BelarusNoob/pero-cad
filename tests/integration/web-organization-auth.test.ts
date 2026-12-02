@@ -2,10 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { migrate } from '@bazis/storage';
 import { changeWebMaterial, compileWebModel, demoWebSpec, materialOptions } from '@bazis/web-model';
 import { buildApp } from '../../apps/api/src/app.js';
+import { AccountStore } from '../../apps/api/src/web/account-store.js';
 import { digest } from '../../apps/api/src/web/storage.js';
 
 const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
@@ -90,8 +91,8 @@ describe.skipIf(!database)('регистрация мастера через HTT
     return token!;
   }
 
-  async function login(email: string) {
-    const response = await request('session', { body: { email, password } });
+  async function login(email: string, value = password) {
+    const response = await request('session', { body: { email, password: value } });
     expect(response.status).toBe(200);
     const header = response.headers.getSetCookie().find(value => value.startsWith('pero_web_session='));
     expect(header).toMatch(/HttpOnly/iu);
@@ -201,5 +202,74 @@ describe.skipIf(!database)('регистрация мастера через HTT
     expect((await confirm('127.0.0.1', '192.0.2.10')).statusCode).toBe(429);
     expect((await confirm('127.0.0.1', '192.0.2.11')).statusCode).toBe(400);
     expect((await confirm('198.51.100.1', '192.0.2.99')).statusCode).toBe(429);
+  });
+
+  it('позволяет мастеру создать сборщика, требует новый пароль и отзывает старые сессии', async () => {
+    async function masterEmail(email: string) {
+      expect((await request('registration', { body: { email, organizationName: 'Организация сборщика' } })).status).toBe(202);
+      expect((await request('registration/confirm', { body: { token: tokenFor(email), password } })).status).toBe(200);
+      return login(email);
+    }
+    const master = await masterEmail('assembler-master@example.test');
+    const outside = await masterEmail('assembler-outside@example.test');
+    const email = 'assembler-one@example.test';
+    const temporaryPassword = 'Первый пароль сборщика';
+    const newPassword = 'Пароль для работы в цехе';
+    const resetPassword = 'Снова временный пароль сборщика';
+    const created = await request('assemblers', { cookie: master.cookie, body: { email, temporaryPassword } });
+    expect(created.status).toBe(201);
+    const { assembler } = await created.json();
+    expect(assembler).toEqual({ id: expect.any(String), email, mustChangePassword: true });
+    const list = await request('assemblers', { cookie: master.cookie });
+    expect(await list.json()).toEqual({ assemblers: [assembler] });
+    expect(await (await request('assemblers', { cookie: outside.cookie })).json()).toEqual({ assemblers: [] });
+    const resetPath = `assemblers/${assembler.id}/temporary-password`;
+    expect((await request(resetPath, { cookie: outside.cookie, body: { temporaryPassword: resetPassword } })).status).toBe(404);
+    const old = await request('session', { body: { token: legacyInvite } });
+    const oldCookie = old.headers.getSetCookie()[0]!.split(';')[0];
+    expect((await request('assemblers', { cookie: oldCookie })).status).toBe(403);
+
+    const initial = await login(email, temporaryPassword);
+    const simultaneous = await login(email, temporaryPassword);
+    expect(initial.session).toMatchObject({ role: 'assembler', mustChangePassword: true, organization: master.session.organization });
+    expect((await request('cad/projects', { cookie: initial.cookie })).status).toBe(403);
+    expect((await request('assemblers', { cookie: initial.cookie })).status).toBe(403);
+    const change = (cookie: string, currentPassword: string, nextPassword: string) => request('account/password', {
+      cookie, body: { currentPassword, newPassword: nextPassword },
+    });
+    expect((await change(initial.cookie, temporaryPassword, temporaryPassword)).status).toBe(400);
+    expect((await change(initial.cookie, 'Неверный пароль сборщика', newPassword)).status).toBe(401);
+    const completed = await change(initial.cookie, temporaryPassword, newPassword);
+    expect(completed.status).toBe(200);
+    expect(await completed.json()).toMatchObject({ authenticated: false });
+    for (const cookie of [initial.cookie, simultaneous.cookie]) {
+      expect(await (await request('session', { cookie })).json()).toMatchObject({ authenticated: false });
+    }
+    expect((await request('session', { body: { email, password: temporaryPassword } })).status).toBe(401);
+    const working = await login(email, newPassword);
+    expect(working.session).toMatchObject({ role: 'assembler', mustChangePassword: false });
+    expect((await request('cad/projects', { cookie: working.cookie })).status).toBe(403);
+
+    const sampled = Promise.withResolvers<void>();
+    const resume = Promise.withResolvers<void>();
+    const original = AccountStore.prototype.credentials;
+    const delayedRead = vi.spyOn(AccountStore.prototype, 'credentials').mockImplementationOnce(async function (this: AccountStore, loginEmail) {
+      const observed = await original.call(this, loginEmail);
+      sampled.resolve();
+      await resume.promise;
+      return observed;
+    });
+    const delayed = request('session', { body: { email, password: newPassword } });
+    try {
+      await sampled.promise;
+      expect((await request(resetPath, { cookie: master.cookie, body: { temporaryPassword: resetPassword } })).status).toBe(200);
+    } finally {
+      resume.resolve();
+      delayedRead.mockRestore();
+    }
+    expect((await delayed).status).toBe(401);
+    expect(await (await request('session', { cookie: working.cookie })).json()).toMatchObject({ authenticated: false });
+    expect((await login(email, resetPassword)).session).toMatchObject({ role: 'assembler', mustChangePassword: true });
+    expect(await (await request('session', { cookie: master.cookie })).json()).toMatchObject({ authenticated: true, role: 'master' });
   });
 });
