@@ -1,4 +1,5 @@
 import { checkImportBounds, readPanelGeometry, readSolidGeometry, type GeometryBudget } from './b3d-import-geometry.js';
+import { inferB3dDrawerMotions } from './b3d-import-motion.js';
 import { framePoint, identity, multiplyRotation, unitQuaternion } from './frames.js';
 import { badNative, nativeChild, nativeFrame, nativeProperties, nativeValue, readNativeModel,
   type NativeNode } from './native-artifact.js';
@@ -21,6 +22,7 @@ type NativeObject = {
   node: NativeNode;
   type: 4001 | 4002 | 2001 | 2004;
   frame: Frame;
+  properties: ReadonlyMap<string, string>;
   parent?: NativeObject;
 };
 
@@ -63,7 +65,7 @@ function collectObjects(model: NativeNode) {
       if (world.origin.some(value => Math.abs(value) > 1_000_000))
         badNative('некорректное положение объекта.');
       const path = parent ? parent.path + '.' + index : String(index);
-      const object: NativeObject = { id, path, node, type, frame: world, parent };
+      const object: NativeObject = { id, path, node, type, frame: world, properties: nativeProperties(node), parent };
       objects.push(object);
       const children = nativeChild(node, 'Objs')?.children;
       if (!children?.length) continue;
@@ -101,11 +103,10 @@ export function importB3d(bytes: Buffer, name: string): Scene {
     checkedTextures.set(image, available);
     return available;
   }
-  function materialFor(node: NativeNode, fallback: Material['kind'], thickness: number) {
+  function materialFor(node: NativeNode, fallback: Material['kind'], thickness: number, properties = nativeProperties(node)) {
     const name = label(nativeValue(node, 'Mat'), 'Материал не задан');
     const known = Object.hasOwn(knownMaterials, name) ? knownMaterials[name] : undefined;
     const kind = fallback === 'edge' ? fallback : known?.kind ?? fallback;
-    const properties = nativeProperties(node);
     const sourceMaterialId = readMaterialId(properties.get('PERO_MATERIAL_ID'));
     const baseMaterialId = readMaterialId(properties.get('PERO_MATERIAL_BASE_ID'));
     const nativeColor = properties.get('PERO_MATERIAL_COLOR');
@@ -126,7 +127,7 @@ export function importB3d(bytes: Buffer, name: string): Scene {
     return material;
   }
   for (const object of objects) {
-    const { node, type, frame, parent } = object;
+    const { node, type, frame, properties, parent } = object;
     const id = objectId(object);
     const name = label(nativeValue(node, 'Name'), type === 4001 ? 'Группа' : 'Деталь');
     const groupId = parent && objectId(parent);
@@ -139,12 +140,12 @@ export function importB3d(bytes: Buffer, name: string): Scene {
       const { shape, unsupportedCuts } = readPanelGeometry(node, frame, budget,
         (edge, thickness) => materialFor(edge, 'edge', thickness).id);
       if (unsupportedCuts) importWarnings.push({ partId: id, code: 'UNSUPPORTED_B3D_MACHINING', count: unsupportedCuts });
-      const material = materialFor(node, 'board', shape.frame?.thickness ?? shape.bend!.thickness);
+      const material = materialFor(node, 'board', shape.frame?.thickness ?? shape.bend!.thickness, properties);
       part = { id, name, moduleId, groupId, materialId: material.id, role: material.kind === 'front' ? 'front' : 'loose', ...shape };
       panels.push(part);
     } else {
       const shape = readSolidGeometry(node, type, frame, budget);
-      const material = materialFor(node, 'component', 0);
+      const material = materialFor(node, 'component', 0, properties);
       part = { id, name, moduleId, groupId, materialId: material.id, ...shape };
       solids.push(part);
     }
@@ -155,6 +156,9 @@ export function importB3d(bytes: Buffer, name: string): Scene {
   }
   if (!panels.length && !solids.length) badNative('в модели нет деталей для просмотра.');
   checkImportBounds(bounds);
-  return { name: title, units: 'mm', bounds, modules: [{ id: moduleId, name: title }],
+  const scene: Scene = { name: title, units: 'mm', bounds, modules: [{ id: moduleId, name: title }],
     materials: [...materials.values()], groups, panels, solids, ...(importWarnings.length && { importWarnings }) };
+  const motions = inferB3dDrawerMotions(scene, objects.map(object => ({ id: objectId(object),
+    parentId: object.parent && objectId(object.parent), properties: object.properties })));
+  return motions.length ? { ...scene, motions, estimatedMotionIds: motions.map(motion => motion.id) } : scene;
 }

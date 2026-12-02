@@ -426,6 +426,7 @@ export type Scene = {
   previewParts?: PreviewPart[];
   motions?: Motion[];
   motionWarnings?: MotionWarning[];
+  estimatedMotionIds?: string[];
   importWarnings?: { partId: string; code: 'UNSUPPORTED_B3D_MACHINING'; count: number }[];
 };
 
