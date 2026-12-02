@@ -2,7 +2,7 @@ import { line } from './contours.js';
 import { geometryBounds } from './frames.js';
 import { acrossX, aperture, plannerRoomSchema, sum, walls } from './planner-room-schema.js';
 import type { PlannerRoom, Wall } from './planner-room-schema.js';
-import { plannerWallFootprints, plannerWallPath, plannerWallSpans } from './planner-wall-graph.js';
+import { assertPlannerWallClearance, plannerWallFootprints, plannerWallPath, plannerWallSpans } from './planner-wall-graph.js';
 import type { PlannerWallGraph, PlannerWallSpan } from './planner-wall-graph.js';
 import { sceneBounds } from './scene-edits.js';
 import type { Frame, Scene, ScenePanel, Solid, Vec2, Vec3 } from './spec.js';
@@ -149,14 +149,16 @@ function buildGraphRoomScene(name: string, room: PlannerRoom, graph: PlannerWall
   }));
   const byWall = new Map(graph.walls.map(({ id }, index) => [id, groups[index]]));
   const spans = new Map(plannerWallSpans(graph).map(span => [span.id, span]));
+  const path = plannerWallPath(graph);
+  const footprints = plannerWallFootprints(graph, room.wallThicknessMm);
+  assertPlannerWallClearance(path, footprints);
   const indices = new Map<string, number>();
-  const solids = plannerWallFootprints(graph, room.wallThicknessMm).flatMap(({ wallId, polygon }) => {
+  const solids = footprints.flatMap(({ wallId, polygon }) => {
     const group = byWall.get(wallId)!;
     const index = indices.get(wallId) ?? 0;
     indices.set(wallId, index + 1);
     return graphWallPieces(room, spans.get(wallId)!, polygon, group.id, group.name, index);
   });
-  const path = plannerWallPath(graph);
   if (path.closed) {
     const floor = roomPrism(path.vertices.map(vertex => [vertex.xMm, vertex.zMm]), -floorThickness, 0, {
       id: roomContextId + '/floor-panel', name: 'Пол', role: 'room-floor', materialId: floorMaterial,

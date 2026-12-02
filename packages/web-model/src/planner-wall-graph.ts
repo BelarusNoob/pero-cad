@@ -32,6 +32,7 @@ export interface PlannerWallFootprint {
 }
 
 const epsilon = 1e-6;
+const straightTurn = 1e-10;
 const point = (vertex: PlannerWallVertex): Point => [vertex.xMm, vertex.zMm];
 const subtract = (a: Point, b: Point): Point => [a[0] - b[0], a[1] - b[1]];
 const cross = (a: Point, b: Point) => a[0] * b[1] - a[1] * b[0];
@@ -57,10 +58,12 @@ function edgesCross(a: Ends, b: Ends) {
   const shared = [a.start, a.end].find(vertex => vertex.id === b.start.id || vertex.id === b.end.id);
   if (shared) {
     const origin = point(shared);
-    const first = point(shared.id === a.start.id ? a.end : a.start);
-    const second = point(shared.id === b.start.id ? b.end : b.start);
+    const first = subtract(point(shared.id === a.start.id ? a.end : a.start), origin);
+    const second = subtract(point(shared.id === b.start.id ? b.end : b.start), origin);
+    const length1 = Math.hypot(...first), length2 = Math.hypot(...second);
     // У общей вершины допустимо продолжение по прямой, но не возврат вдоль той же стены.
-    return orientation(origin, first, second) === 0 && dot(subtract(first, origin), subtract(second, origin)) > 0;
+    const tolerance = Math.max(epsilon * Math.max(length1, length2), straightTurn * length1 * length2);
+    return dot(first, second) > 0 && Math.abs(cross(first, second)) <= tolerance;
   }
   const [u, v, p, q] = [a.start, a.end, b.start, b.end].map(point);
   const [a1, a2, b1, b2] = [orientation(u, v, p), orientation(u, v, q), orientation(p, q, u), orientation(p, q, v)];
@@ -180,7 +183,7 @@ export function plannerWallFootprints(graph: PlannerWallGraph, thicknessMm: numb
   for (let index = closed ? 0 : 1; index < strips.length; index++) {
     const next = strips[index], prior = strips[(index + strips.length - 1) % strips.length];
     const turn = cross(prior.tangent, next.tangent);
-    if (Math.abs(turn) <= 1e-10) {
+    if (Math.abs(turn) <= straightTurn && dot(prior.tangent, next.tangent) > 0) {
       next.outerStart = prior.outerEnd;
       continue;
     }
@@ -203,6 +206,56 @@ export function plannerWallFootprints(graph: PlannerWallGraph, thicknessMm: numb
       ({ wallId, polygon: [start, end, outerEnd, outerStart] })),
     ...bevels,
   ];
+}
+
+function strictlyInside(value: Point, polygon: Point[]): boolean {
+  let inside = false;
+  for (const [index, a] of polygon.entries()) {
+    const b = polygon[(index + 1) % polygon.length];
+    if (orientation(a, b, value) === 0 && withinSegment(a, b, value)) return false;
+    if ((a[1] > value[1]) !== (b[1] > value[1]) &&
+      value[0] < a[0] + (b[0] - a[0]) * (value[1] - a[1]) / (b[1] - a[1])) inside = !inside;
+  }
+  return inside;
+}
+
+function penetratesRoom(wall: Point[], floor: Point[]): boolean {
+  const center: Point = [wall.reduce((n, p) => n + p[0], 0) / wall.length, wall.reduce((n, p) => n + p[1], 0) / wall.length];
+  if ([...wall, center].some(value => strictlyInside(value, floor)) || floor.some(value => strictlyInside(value, wall))) {
+    return true;
+  }
+  return wall.some((a, index) => {
+    const b = wall[(index + 1) % wall.length];
+    return floor.some((c, next) => {
+      const d = floor[(next + 1) % floor.length];
+      return orientation(a, b, c) * orientation(a, b, d) < 0 && orientation(c, d, a) * orientation(c, d, b) < 0;
+    });
+  });
+}
+
+function wallPolygonsOverlap(a: Point[], b: Point[]): boolean {
+  const separated = (polygon: Point[], other: Point[]) => polygon.some((point, index) => {
+    const [dx, dz] = subtract(polygon[(index + 1) % polygon.length], point);
+    const length = Math.hypot(dx, dz);
+    if (length <= epsilon) return false;
+    const normal: Point = [-dz / length, dx / length];
+    const one = polygon.map(value => dot(value, normal)), two = other.map(value => dot(value, normal));
+    return Math.min(Math.max(...one), Math.max(...two)) - Math.max(Math.min(...one), Math.min(...two)) <= epsilon;
+  });
+  return !separated(a, b) && !separated(b, a);
+}
+
+export function assertPlannerWallClearance(path: PlannerWallPath, footprints: readonly PlannerWallFootprint[]): void {
+  const problem = () => new Error('Проверьте толщину стен в узкой части контура. Стены пересекаются или заходят внутрь помещения.');
+  if (path.closed) {
+    const inner = path.vertices.map(point);
+    if (footprints.some(({ polygon }) => penetratesRoom(polygon, inner))) throw problem();
+  }
+  for (const [index, a] of footprints.entries()) {
+    for (const b of footprints.slice(index + 1)) {
+      if (wallPolygonsOverlap(a.polygon, b.polygon)) throw problem();
+    }
+  }
 }
 
 export function plannerWallGraphFromRectangle({ widthMm, depthMm }: { widthMm: number; depthMm: number }): PlannerWallGraph {

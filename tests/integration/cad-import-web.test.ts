@@ -640,6 +640,85 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect(comment.json().comments[0].partId).toBe(meshPart!.id);
   });
 
+  it('хранит пустую сцену, открытый контур и закрытое помещение с косой стеной', async () => {
+    const route = `${prefix}/planner/projects`;
+    const headers = { cookie: alice };
+    const room = { widthMm: 4000, depthMm: 2400, heightMm: 2600, wallThicknessMm: 100, openings: [] };
+    const empty = { ...room, wallGraph: { vertices: [], walls: [] } };
+    const created = await app.inject({
+      method: 'POST', url: route, headers: { ...headers, 'idempotency-key': 'planner-arbitrary-walls' },
+      payload: { name: 'Пустая сцена для рисования', room: empty },
+    });
+    expect(created.statusCode, created.body).toBe(201);
+    const { project } = created.json();
+    const path = `${route}/${project.id}`;
+    const revisionPath = (revisionId: string) => `${path}/revisions/${revisionId}`;
+    const scene = async (revisionId: string): Promise<Scene> =>
+      (await app.inject({ url: revisionPath(revisionId) + '/scene', headers })).json();
+    const parts = (model: Scene) => [...model.panels, ...(model.solids ?? [])];
+    expect(parts(await scene(project.revision.id))).toHaveLength(0);
+    const vertices = [
+      { id: 'a', xMm: 0, zMm: 2400 }, { id: 'b', xMm: 4000, zMm: 2400 },
+      { id: 'c', xMm: 2200, zMm: 0 }, { id: 'd', xMm: 0, zMm: 0 },
+    ];
+    const wall = (id: string, startVertexId: string, endVertexId: string) => ({ id, startVertexId, endVertexId });
+    const open = [wall('wall-1', 'a', 'b'), wall('wall-2', 'b', 'c'), wall('wall-3', 'c', 'd')];
+    const save = (baseRevisionId: string, walls: typeof open, key: string) => app.inject({
+      method: 'POST', url: path + '/revisions', headers: { ...headers, 'idempotency-key': key },
+      payload: { baseRevisionId, room: { ...room, wallGraph: { vertices, walls } }, blocks: [] },
+    });
+    const first = await save(project.revision.id, open, 'planner-open-chain');
+    expect(first.statusCode, first.body).toBe(201);
+    const initial = first.json().project.revision;
+    expect(initial.snapshot.room.wallGraph).toEqual({ vertices, walls: open });
+    const walls = parts(await scene(initial.id));
+    expect(walls.filter(part => part.role === 'room-wall')).toHaveLength(3);
+    expect(walls.some(part => part.role === 'room-floor')).toBe(false);
+    const final = [ ...open, wall('wall-4', 'd', 'a') ];
+    const closed = await save(initial.id, final, 'planner-closed-chain');
+    expect(closed.statusCode, closed.body).toBe(201);
+    const current = closed.json().project.revision;
+    expect(current.snapshot.room.wallGraph).toEqual({ vertices, walls: final });
+    const model = parts(await scene(current.id));
+    expect(model.filter(part => part.role === 'room-wall')).toHaveLength(4);
+    expect(model.filter(part => part.role === 'room-floor')).toHaveLength(1);
+    expect((await app.inject({ url: revisionPath(current.id) + '/glb', headers })).rawPayload.subarray(0, 4).toString())
+      .toBe('glTF');
+    expect(parts(await scene(initial.id)).some(part => part.role === 'room-floor')).toBe(false);
+    const crossed = await save(current.id, [
+      wall('wall-1', 'a', 'c'), wall('wall-2', 'c', 'b'), wall('wall-3', 'b', 'd'), wall('wall-4', 'd', 'a'),
+    ], 'planner-crossed-chain');
+    expect(crossed.statusCode).toBe(422);
+    await expect(pool.query(`
+      INSERT INTO cad_revisions (project_id, kind, number, planner_snapshot, scene, glb)
+      SELECT project_id, kind, number + 1, planner_snapshot #- '{room,wallGraph}', scene, glb
+      FROM cad_revisions WHERE id=$1
+    `, [current.id])).rejects.toMatchObject({ code: '23514' });
+    const obsoleteSave = await app.inject({
+      method: 'POST', url: path + '/revisions', headers: { ...headers, 'idempotency-key': 'planner-obsolete-contour-save' },
+      payload: { baseRevisionId: current.id, room, blocks: [] },
+    });
+    expect(obsoleteSave.statusCode).toBe(422);
+  });
+
+  it('принимает максимально длинные идентификаторы графа в HTTP-запросе', async () => {
+    const label = (prefix: string, index: number) => prefix + index.toString().padStart(127, '0');
+    const vertices = Array.from({ length: 128 }, (_, index) => ({ id: label('v', index), xMm: index * 100, zMm: 0 }));
+    const walls = vertices.slice(1).map((vertex, index) => ({
+      id: label('w', index), startVertexId: vertices[index].id, endVertexId: vertex.id,
+    }));
+    const payload = { name: 'Максимальный контур', room: {
+      widthMm: 12700, depthMm: 100, heightMm: 2600, wallThicknessMm: 100, openings: [], wallGraph: { vertices, walls },
+    } };
+    expect(Buffer.byteLength(JSON.stringify(payload))).toBeGreaterThan(65_536);
+    const result = await app.inject({
+      method: 'POST', url: `${prefix}/planner/projects`, payload,
+      headers: { cookie: alice, 'idempotency-key': 'planner-graph-max-input' },
+    });
+    expect(result.statusCode, result.body).toBe(201);
+    expect(result.json().project.revision.snapshot.room.wallGraph.walls).toHaveLength(127);
+  });
+
   it('сохраняет размеры помещения, проёмы и неизменяемые редакции с доступом владельца', async () => {
     const route = `${prefix}/planner/projects`;
     const room = {

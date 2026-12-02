@@ -37,8 +37,8 @@ let secondToken;
 async function openModel(page) {
   if (values.planner) {
     const tab = page.getByRole('tab', { name: '3D', exact: true });
-    await tab.waitFor();
-    if (await tab.getAttribute('aria-selected') !== 'true') await tab.click();
+    await page.locator(ready).or(tab).first().waitFor();
+    if (await tab.isVisible() && await tab.getAttribute('aria-selected') !== 'true') await tab.click();
   }
   await page.locator(ready).waitFor({ timeout: 90_000 });
 }

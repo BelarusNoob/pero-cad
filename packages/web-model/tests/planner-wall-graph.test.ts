@@ -32,6 +32,23 @@ function raysThrough(scene: Scene) {
 }
 
 describe('Цепочка произвольных стен', () => {
+  it('отклоняет почти обратное продолжение, при котором исчезает полоса стены', () => {
+    const reverse = graphOf([[-50, 0], [0, 0], [-99_999, .000005]]);
+    expect(plannerWallGraphSchema.safeParse(reverse).success).toBe(false);
+    const forward = graphOf([[-50, 0], [0, 0], [99_999, .000005]]);
+    expect(plannerWallGraphSchema.safeParse(forward).success).toBe(true);
+    expect(plannerWallFootprints(forward, 100)).toHaveLength(2);
+  });
+
+  it('проверяет толщину стен в узкой вогнутой нише по всему контуру', () => {
+    const wallGraph = graphOf([[0, 0], [1000, 0], [1000, 1000], [530, 1000], [530, 200],
+      [470, 200], [470, 1000], [0, 1000]], true);
+    expect(plannerWallGraphSchema.safeParse(wallGraph).success).toBe(true);
+    expect(() => buildRoomScene('Узкая ниша', { ...room, wallGraph })).toThrow(/толщин/iu);
+    const thin = buildRoomScene('Тонкие стены ниши', { ...room, wallGraph, wallThicknessMm: 20 });
+    expect(raysThrough(thin)([550, 1700, 900], [0, -1, 0])).toBe(true);
+  });
+
   it('сохраняет точные старые линии и направления при переводе прямоугольника', () => {
     const wallGraph = plannerWallGraphFromRectangle(room);
     const spans = plannerWallSpans(wallGraph);
@@ -69,6 +86,12 @@ describe('Цепочка произвольных стен', () => {
     expect(edited.solids?.map(part => part.role)).toEqual(['room-wall', 'room-wall']);
     expect(edited.solids?.every(part => part.moduleId === roomContextId)).toBe(true);
     expect(raysThrough(edited)([1500, 1000, 300], [0, -1, 0])).toBe(false);
+  });
+
+  it('отклоняет наложение соседних полос, сохраняя стыки с общей гранью', () => {
+    const wallGraph = graphOf([[0, 0], [1000, 0], [300, 20]]);
+    expect(plannerWallGraphSchema.safeParse(wallGraph).success).toBe(true);
+    expect(() => buildRoomScene('Наложение соседних стен', { ...room, wallGraph })).toThrow(/толщин/iu);
   });
 
   it('вырезает окно на наклонной старой стене и строит пол по замкнутому контуру', () => {

@@ -438,7 +438,33 @@ function roundCoverId(solid:Solid) {
   return solid.id.replace(solid.geometry.contours.length===2?/-ring\/solid$/u:/\/solid$/u,'-cover/solid');
 }
 
+function glbContainer(json: Buffer, binary: readonly Buffer[] = [], bytes = 0): Buffer {
+  const aligned = Math.ceil(json.length / 4) * 4;
+  const out = Buffer.alloc(20 + aligned + (bytes ? 8 + bytes : 0));
+  out.write('glTF');
+  out.writeUInt32LE(2, 4);
+  out.writeUInt32LE(out.length, 8);
+  out.writeUInt32LE(aligned, 12);
+  out.write('JSON', 16);
+  out.fill(0x20, 20, 20 + aligned);
+  json.copy(out, 20);
+  if (!bytes) return out;
+
+  out.writeUInt32LE(bytes, 20 + aligned);
+  out.write('BIN\0', 24 + aligned);
+  let offset = 28 + aligned;
+  for (const chunk of binary) {
+    chunk.copy(out, offset);
+    offset += chunk.length;
+  }
+  return out;
+}
+
 export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbImage>): Buffer {
+  const asset = { version: '2.0', generator: 'PERO CAD' };
+  if (!scene.panels.length && !scene.solids?.length && !scene.previewParts?.length) {
+    return glbContainer(Buffer.from(JSON.stringify({ asset, scene: 0, scenes: [{ name: scene.name }] }), 'utf8'));
+  }
   const materialIndex = new Map(scene.materials.map((m, i) => [m.id, i]));
   const views: {
     buffer: number;
@@ -657,7 +683,7 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
     ...(scene.materials.some(m=>(m.baseMaterialId??m.id)==='component-light-ring')?['KHR_materials_emissive_strength']:[])];
   const json = Buffer.from(
     JSON.stringify({
-      asset: { version: '2.0', generator: 'PERO CAD' },
+      asset,
       scene: 0,
       scenes: [{ name: scene.name, nodes: [...rootIndexes.values()] }],
       nodes: nodes.map(node => node.children?.length === 0 ? { ...node, children: undefined } : node),
@@ -716,21 +742,5 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
     }),
     'utf8',
   );
-  const aligned = Math.ceil(json.length / 4) * 4,
-    out = Buffer.alloc(28 + aligned + bytes);
-  out.write('glTF');
-  out.writeUInt32LE(2, 4);
-  out.writeUInt32LE(out.length, 8);
-  out.writeUInt32LE(aligned, 12);
-  out.write('JSON', 16);
-  out.fill(0x20, 20, 20 + aligned);
-  json.copy(out, 20);
-  out.writeUInt32LE(bytes, 20 + aligned);
-  out.write('BIN\0', 24 + aligned);
-  let offset = 28 + aligned;
-  for (const chunk of binary) {
-    chunk.copy(out, offset);
-    offset += chunk.length;
-  }
-  return out;
+  return glbContainer(json, binary, bytes);
 }
