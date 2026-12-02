@@ -131,6 +131,9 @@ node scripts/acceptance/browser/cad-assignments.mjs --base-url "$base_url" \
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-library-stages.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" \
   > "$output/cad-library-stages.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-texture-folder.mjs \
+  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" \
+  > "$output/cad-texture-folder.json"
 
 imported_revision="$(node --input-type=module - "$output/cad-mobile-import.json" <<'NODE'
 import assert from 'node:assert/strict';

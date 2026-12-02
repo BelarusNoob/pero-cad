@@ -139,6 +139,28 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect(response.statusCode).toBe(401);
   });
 
+  it('выдаёт авторизованному владельцу скрипт подготовки открытой модели БАЗИС', async () => {
+    const url = `${prefix}/bazis/open-model-script`;
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    const reply = await app.inject({ url, headers: { cookie: alice } });
+    expect(reply.statusCode).toBe(200);
+    expect(reply.headers['content-type']).toContain('application/javascript');
+    expect(reply.headers['content-disposition']).toContain('pero-bazis-export.js');
+    expect(reply.headers['x-robots-tag']).toBe('noindex, nofollow');
+    expect(reply.body).toContain('Action.SaveModel');
+    expect([...reply.rawPayload].every(value => value <= 127)).toBe(true);
+  });
+
+  it('выдаёт авторизованному владельцу автономный упаковщик открытой модели', async () => {
+    const url = `${prefix}/bazis/packager`;
+    expect((await app.inject({ url })).statusCode).toBe(401);
+    const response = await app.inject({ url, headers: { cookie: alice } });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['content-disposition']).toContain('cad-pack-bazis.mjs');
+    expect(response.headers['x-robots-tag']).toBe('noindex, nofollow');
+    expect(response.rawPayload).toEqual(await readFile(new URL('../../scripts/cad-pack-bazis.mjs', import.meta.url)));
+  });
+
   it('без закрытого тома возвращает недоступность возобновления и принимает прежний multipart', async () => {
     const legacy = await createApp();
     try {

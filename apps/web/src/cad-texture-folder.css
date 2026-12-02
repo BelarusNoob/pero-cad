@@ -1,0 +1,24 @@
+.cad-folder-inputs, .cad-folder-inputs label, .cad-texture-mapping {
+  display: grid;
+  gap: 7px;
+  min-width: 0;
+}
+
+.cad-folder-inputs label { font-size: 13px; overflow-wrap: anywhere; }
+.cad-bazis-open { margin-top: 12px; }
+.cad-folder-inputs input { max-width: 100%; min-width: 0; min-height: 36px; }
+.cad-texture-mappings { display: grid; gap: 10px; min-width: 0; }
+.cad-texture-mapping {
+  padding: 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  overflow-wrap: anywhere;
+}
+.cad-texture-preview { display: block; width: 96px; height: 72px; object-fit: cover; border-radius: 6px; }
+.cad-texture-transforms { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.cad-texture-drawer.mantine-Drawer-content { max-height: 88dvh; }
+
+@media (max-width: 380px) {
+  .cad-texture-transforms { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+.cad-bazis-pack-command span { white-space: nowrap; }
