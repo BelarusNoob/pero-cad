@@ -90,6 +90,16 @@ test('различает необязательный ненулевой вых�
   assert.throws(() => call({ optional: true }), matchesReleaseError('Inspect candidate could not finish.'));
 });
 
+test('конечный тайм-аут завершает команду через SIGKILL, а полная приёмка ждёт её выхода', t => {
+  const { runtime, command } = fixture(t, { run: () => ok() });
+  runtime.execute(['docker', 'inspect'], 'Inspect candidate');
+  runtime.execute(['docker', 'inspect'], 'Inspect candidate', { timeout: 25 });
+  runtime.execute(['bash', 'accept-release.sh'], 'Browser acceptance', { timeout: null });
+  assert.deepEqual(argsOf(command).map(([, , { timeout, killSignal }]) => [timeout, killSignal]), [
+    [120_000, 'SIGKILL'], [25_000, 'SIGKILL'], [undefined, undefined],
+  ]);
+});
+
 test('пытается получить отдельную блокировку шлюза перед чтением ходов и импортов', t => {
   const { runtime } = fixture(t);
   const outcomes = ['busy', 'claimed', 'missing'];
