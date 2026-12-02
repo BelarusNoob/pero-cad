@@ -11,6 +11,7 @@ import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
 import { createCadImportWorker } from './cad-import-worker.js';
+import { ownerAppearanceChanges, ownerAppearanceImageHash, prepareImportedOwnerAppearance } from './cad-owner-appearance.js';
 import { registerCadPlannerRoutes } from './cad-planner-routes.js';
 import { CadPlannerStore } from './cad-planner-store.js';
 import { CadReviewEvents } from './cad-review-events.js';
@@ -331,6 +332,15 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     );
 
     app.get('/cad/review', async (request, reply) => ({ review: await reviews.guest(reviewToken(request, reply)) }));
+    app.get('/cad/review/base-appearance', async (request, reply) => {
+      const { id, revisionId } = await reviews.guest(reviewToken(request, reply));
+      return { overrides: await cad.getReviewedOwnerAppearance(id, revisionId) };
+    });
+    app.get<{ Params: { sha256: string } }>('/cad/review/base-appearance/images/:sha256', async (request, reply) => {
+      const { id, revisionId } = await reviews.guest(reviewToken(request, reply));
+      const texture = await cad.getReviewedOwnerAppearanceImage(id, revisionId, ownerAppearanceImageHash(request.params.sha256));
+      return reply.header('Cache-Control', 'private, no-store').type(texture.mimeType).send(texture.bytes);
+    });
     const catalog = defaultDecorCatalog();
     registerDecorsRoutes(app, {
       path: '/cad/review/decors', privateAssets: true, catalog,
@@ -410,6 +420,32 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
         await requireSession(request, true), id(request.params.projectId, 'Проект не найден.'),
       ),
     }));
+
+    app.post<{ Params: { projectId: string }; Body: { baseRevisionId?: unknown; changes?: unknown } }>(
+      '/cad/projects/:projectId/appearance', { bodyLimit: 32_768 }, async (request, reply) => {
+        const owner = await requireSession(request, true);
+        const projectId = id(request.params.projectId, 'Проект не найден.');
+        const baseRevisionId = id(stringValue(request.body?.baseRevisionId, 'базовую редакцию', 36), 'Редакция не найдена.');
+        const changes = ownerAppearanceChanges(request.body?.changes);
+        const project = await cad.setImportedAppearance(owner, projectId, baseRevisionId, requestKey(request),
+          changes, prepareImportedOwnerAppearance);
+        return reply.code(201).send({ project });
+      },
+    );
+    app.get<{ Params: { projectId: string; revisionId: string } }>(
+      '/cad/projects/:projectId/revisions/:revisionId/appearance', async request => ({
+        overrides: await cad.getOwnerAppearance(await requireSession(request, true),
+          id(request.params.projectId, 'Проект не найден.'), id(request.params.revisionId, 'Редакция не найдена.')),
+      }),
+    );
+    app.get<{ Params: { projectId: string; revisionId: string; sha256: string } }>(
+      '/cad/projects/:projectId/revisions/:revisionId/appearance/images/:sha256', async (request, reply) => {
+        const texture = await cad.getOwnerAppearanceImage(await requireSession(request, true),
+          id(request.params.projectId, 'Проект не найден.'), id(request.params.revisionId, 'Редакция не найдена.'),
+          ownerAppearanceImageHash(request.params.sha256));
+        return reply.header('Cache-Control', 'private, no-store').type(texture.mimeType).send(texture.bytes);
+      },
+    );
 
     app.get<{ Params: { projectId: string; revisionId: string; asset: string } }>(
       '/cad/projects/:projectId/revisions/:revisionId/:asset', async (request, reply) => {

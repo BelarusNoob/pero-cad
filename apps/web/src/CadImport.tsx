@@ -3,6 +3,11 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react';
 import { actionKey, ApiError, errorText, unconfirmedResponse } from './api';
 import { CadShare } from './CadShare';
+import { ownerArchivedImage } from './decor-assets';
+import type { ArchivedAppearance, DecorChange } from './decor-assets';
+import { useArchivedTextures } from './use-decor-images';
+import { useOwnerDecor } from './use-owner-decor';
+import type { OwnerDecorActions } from './use-owner-decor';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
 import { useCommentFocus } from './review-comments';
 import { OwnerReviewComments } from './ReviewComments';
@@ -10,6 +15,7 @@ import { dateLabel, revisionNumber } from './format';
 import { Brand } from './ProjectList';
 import type { Scene } from './types';
 import { loadModelView } from './Workspace';
+import { useCadMutation } from './use-cad-mutation';
 import { useCadRead } from './use-cad-read';
 import type { SessionExpired } from './use-cad-read';
 
@@ -33,7 +39,7 @@ function projectPath(id: string) {
   return `/projects/${encodeURIComponent(id)}`;
 }
 
-function assetPath(projectId: string, revisionId: string, asset: 'scene' | 'glb' | 'source') {
+function assetPath(projectId: string, revisionId: string, asset: 'scene' | 'glb' | 'source' | 'appearance') {
   return `${projectPath(projectId)}/revisions/${encodeURIComponent(revisionId)}/${asset}`;
 }
 
@@ -155,11 +161,20 @@ function CadProjects({ onProject, onExpired }: { onProject: (id: string) => void
   </main>;
 }
 
-function CadRevisionView({ projectId, revision, dark, onExpired }: {
+function CadRevisionView({ projectId, revision, dark, appearance, onExpired }: {
   projectId: string; revision: CadRevision; dark: boolean; onExpired: SessionExpired;
+  appearance?: Omit<OwnerDecorActions, 'mode' | 'saved'>;
 }) {
   const read = useCallback((signal: AbortSignal) => request<Scene>(assetPath(projectId, revision.id, 'scene'), { signal }), [projectId, revision.id]);
   const model = useCadRead(read, noPoll, onExpired);
+  const basePath = assetPath(projectId, revision.id, 'appearance');
+  const readBase = useCallback((signal: AbortSignal) => request<ArchivedAppearance>(basePath, { signal }), [basePath]);
+  const archive = useCadRead(readBase, noPoll, onExpired);
+  const readImage = useCallback((sha256: string, signal: AbortSignal) =>
+    ownerArchivedImage(`/cad${basePath}/images/${encodeURIComponent(sha256)}`, signal), [basePath]);
+  const base = useArchivedTextures(archive.data, readImage);
+  const editor = useOwnerDecor(appearance && { ...appearance, editable: appearance.editable && !!archive.data && !archive.error,
+    mode: 'import', saved: archive.data?.overrides ?? [] }, onExpired, base.textures);
   const commentView = useCommentFocus();
   const loading = <div className="empty-state" role="status"><LoaderCircle size={26} className="spin" />Открываем 3D…</div>;
   if (model.error) return <CadReadError message={model.error} onRetry={() => model.refresh()} />;
@@ -167,12 +182,16 @@ function CadRevisionView({ projectId, revision, dark, onExpired }: {
   return <>
     <OwnerReviewComments projectId={projectId} revisionId={revision.id} onFocus={commentView.focus} onExpired={onExpired} />
     <ImportMachiningNotice scene={model.data} />
+    {archive.error && <CadReadError message={archive.error} onRetry={() => archive.refresh()} />}
+    {base.failed && <CadReadError message="Не удалось показать сохранённые декоры." onRetry={base.retry} />}
     {model.data.materials.some(material => material.appearanceEstimate) &&
       <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
     <Suspense fallback={loading}>
       <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
-        dark={dark} allowLegacyMaterials={false} reviewComment={{ active: commentView.active }} />
+        dark={dark} allowLegacyMaterials={false} reviewAppearance={editor.reviewAppearance}
+        reviewComment={{ active: commentView.active }} />
     </Suspense>
+    {editor.panel}
   </>;
 }
 
@@ -186,6 +205,8 @@ function CadWorkspace({ id, revisionId, dark, onRevision, onExpired }: {
     (await request<{ project: CadProject }>(projectPath(id), { signal })).project, [id]);
   const info = useCadRead(read, pending, onExpired);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [decorRevision, setDecorRevision] = useState<number>();
+  const mutation = useCadMutation(onExpired);
   const project = info.data;
   if (!project) return <main className="cad-workspace workspace">
     {info.error ? <CadReadError message={info.error} onRetry={() => info.refresh()} /> :
@@ -193,6 +214,22 @@ function CadWorkspace({ id, revisionId, dark, onRevision, onExpired }: {
   </main>;
   const latest = project.revisions[0];
   const revision = project.revisions.find(item => item.id === revisionId) ?? latest;
+  const isCurrent = !!revision && revision.id === latest?.id;
+  const editable = isCurrent && !pending(project) && !uploadOpen;
+
+  async function saveDecor(changes: DecorChange[]) {
+    if (!editable || !revision || mutation.busy) return false;
+    const payload = { baseRevisionId: revision.id, changes };
+    const next = await mutation.save(payload, (key, signal) => request<{ project: CadProject }>(`${projectPath(id)}/appearance`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+      body: JSON.stringify(payload), signal,
+    }));
+    if (!next) return false;
+    info.refresh(next.project);
+    onRevision();
+    setDecorRevision(next.project.revisions[0]?.number);
+    return true;
+  }
   return <main className="cad-workspace workspace">
     <div className="cad-project-heading">
       <div>
@@ -201,25 +238,28 @@ function CadWorkspace({ id, revisionId, dark, onRevision, onExpired }: {
       </div>
       <div className="cad-actions">
         {revision && <>
-          <select className="cad-revision" aria-label="Редакция" value={revision.id} onChange={event => onRevision(event.target.value === latest?.id ? undefined : event.target.value)}>
+          <select className="cad-revision" aria-label="Редакция" disabled={mutation.busy} value={revision.id} onChange={event => onRevision(event.target.value === latest?.id ? undefined : event.target.value)}>
             {project.revisions.map(item => <option key={item.id} value={item.id}>Редакция {revisionNumber(item.number)}</option>)}
           </select>
           <a className="button secondary" href={`/api/web/cad${assetPath(id, revision.id, 'source')}`} download={revision.sourceName}>
             <Download size={16} />Скачать исходник
           </a>
         </>}
-        {!uploadOpen && <button className="button secondary" type="button" disabled={pending(project)}
+        {!uploadOpen && <button className="button secondary" type="button" disabled={pending(project) || mutation.busy}
           onClick={() => setUploadOpen(true)}><Upload size={16} />Загрузить редакцию</button>}
       </div>
     </div>
     {revision && <CadShare projectId={id} revisionId={revision.id} onExpired={onExpired} />}
     {pending(project) && <div className="cad-status" role="status"><LoaderCircle size={15} className="spin" />{statusLabels[project.status]}</div>}
     {project.status === 'failed' && <p className="cad-status cad-import-error" role="alert">{project.error || 'Не удалось подготовить 3D-модель.'}</p>}
+    {decorRevision !== undefined && revision?.number === decorRevision &&
+      <p className="cad-status" role="status">Декоры сохранены в редакции {revisionNumber(decorRevision)}.</p>}
     {info.error && <CadReadError message={info.error} onRetry={() => info.refresh()} />}
     {uploadOpen && <CadUpload project={project} onExpired={onExpired} onCancel={() => setUploadOpen(false)} onConflict={() => info.refresh()}
       onQueued={next => { info.refresh(next); setUploadOpen(false); onRevision(); }} />}
     <section className="workspace-panel cad-review-view" aria-label="Просмотр модели">
-      {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired} /> :
+      {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
+        appearance={isCurrent ? { editable, busy: mutation.busy, onSave: saveDecor, onStale: () => info.refresh() } : undefined} /> :
         <div className="empty-state"><Box size={31} /><h2>{pending(project) ? 'Подготавливаем модель' : '3D-модель пока недоступна'}</h2></div>}
     </section>
   </main>;

@@ -14,6 +14,8 @@ import { exportB3dBytesForTest, hasB3dExporter } from '../../packages/web-model/
 import type { Scene } from '../../packages/web-model/src/spec.js';
 import { readNativeArtifact } from '../../packages/web-model/src/native-artifact.js';
 import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.js';
+import { isReviewDecorMaterial } from '../../packages/web-model/src/review-decor-material.js';
+import { getTextureAsset } from '../../packages/web-model/src/texture-library.js';
 import type { callModel } from '../../packages/web-model/src/go.js';
 
 const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
@@ -220,6 +222,103 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect(glb.statusCode).toBe(200);
     expect(() => verifyGlbParts(glb.rawPayload, scene)).not.toThrow();
     expect((await app.inject({ url: address + '/source', headers })).rawPayload.equals(bytes)).toBe(true);
+  });
+
+  async function checkOwnerAppearance(bytes: Buffer, format: 'b3d' | 'skp') {
+    const sent = await app.inject({
+      url: `${prefix}/imports`, ...upload(bytes, 'owner-appearance-' + format, alice, undefined, `owner.${format}`),
+    });
+    expect(sent.statusCode, sent.body).toBe(202);
+    const project = await waitProject(sent.json().project.id);
+    expect(project.status, project.error).toBe('ready');
+    const path = `${prefix}/projects/${project.id}`;
+    const original = project.revisions[0].id;
+    const owner = { cookie: alice };
+    const originalPath = `${path}/revisions/${original}`;
+    const originalScene = await app.inject({ url: originalPath + '/scene', headers: owner });
+    const scene: Scene = originalScene.json();
+    const part = [...scene.panels, ...(scene.previewParts ?? []).filter(entry => entry.appearanceEditable)]
+      .find(entry => isReviewDecorMaterial(scene.materials.find(material => material.id === entry.materialId)));
+    expect(part).toBeDefined();
+    const decor = defaultDecorCatalog().page({ limit: 1 }).items[0];
+    const archived = getTextureAsset(decor.id);
+    expect(archived).toBeDefined();
+    const appearanceUrl = path + '/appearance';
+    const payload = { baseRevisionId: original, changes: [{ partId: part!.id, decorId: decor.id }] };
+    const edit = (body: object, key: string, cookie = alice) => app.inject({
+      method: 'POST', url: appearanceUrl, payload: body, headers: { cookie, 'idempotency-key': key },
+    });
+    const key = 'saved-owner-decor-' + format;
+    const initialReview = await app.inject({
+      method: 'POST', url: path + '/review', headers: owner, payload: { revisionId: original },
+    });
+    const former = initialReview.json();
+    expect(initialReview.statusCode).toBe(201);
+    const saved = await edit(payload, key);
+    expect(saved.statusCode, saved.body).toBe(201);
+    const latest = saved.json().project.revisions[0].id;
+    expect(latest).not.toBe(original);
+    expect((await edit(payload, key)).json().project.revisions[0].id).toBe(latest);
+    expect((await edit(payload, key + '-stale')).statusCode).toBe(409);
+    expect((await edit({ ...payload, baseRevisionId: latest }, key + '-foreign', bob)).statusCode).toBe(404);
+    expect((await edit({ baseRevisionId: latest, changes: [{ partId: 'несуществующая', decorId: decor.id }] },
+      key + '-invalid')).statusCode).toBe(422);
+
+    const latestPath = `${path}/revisions/${latest}`;
+    const savedLook = (await app.inject({ url: latestPath + '/appearance', headers: owner })).json();
+    const imageSha256 = digest(archived!.bytes);
+    const repeat = decorTextureParams(decor);
+    expect(savedLook).toEqual({ overrides: [{ partId: part!.id, decorId: decor.id, imageSha256,
+      scaleMm: repeat.scaleMm, scaleMmY: repeat.scaleMmY ?? repeat.scaleMm, rotationDeg: repeat.rotationDeg ?? 0 }] });
+    expect((await app.inject({ url: latestPath + '/scene', headers: owner })).rawPayload.equals(originalScene.rawPayload)).toBe(true);
+    const originalGlb = await app.inject({ url: originalPath + '/glb', headers: owner });
+    expect((await app.inject({ url: latestPath + '/glb', headers: owner })).rawPayload.equals(originalGlb.rawPayload)).toBe(true);
+    expect((await app.inject({ url: latestPath + '/source', headers: owner })).rawPayload.equals(bytes)).toBe(true);
+    const imagePath = '/appearance/images/' + imageSha256;
+    const ownerImage = await app.inject({ url: latestPath + imagePath, headers: owner });
+    expect(ownerImage.rawPayload.equals(archived!.bytes)).toBe(true);
+    expect(ownerImage.headers['content-type']).toBe(archived!.mimeType);
+    expect((await app.inject({ url: originalPath + imagePath, headers: owner })).statusCode).toBe(404);
+    expect((await app.inject({ url: latestPath + imagePath, headers: { cookie: bob } })).statusCode).toBe(404);
+    expect((await app.inject({ url: `${prefix}/review/base-appearance`, headers: { authorization: `Bearer ${former.token}` } })).json())
+      .toEqual({ overrides: [] });
+    expect((await app.inject({ method: 'DELETE', url: path + '/review/' + former.review.id, headers: owner })).statusCode).toBe(204);
+
+    const published = await app.inject({ method: 'POST', url: path + '/review', headers: owner, payload: { revisionId: latest } });
+    expect(published.statusCode).toBe(201);
+    const { review, token } = published.json();
+    const guest = { authorization: `Bearer ${token}` };
+    expect(review.allowAppearance).toBe(false);
+    expect((await app.inject({ url: `${prefix}/review/base-appearance`, headers: guest })).json()).toEqual(savedLook);
+    const guestImagePath = `${prefix}/review/base-appearance/images/${imageSha256}`;
+    expect((await app.inject({ url: guestImagePath, headers: guest })).rawPayload.equals(archived!.bytes)).toBe(true);
+    expect((await app.inject({ url: guestImagePath })).statusCode).toBe(404);
+    expect((await app.inject({ url: `${prefix}/review/base-appearance/images/${'0'.repeat(64)}`, headers: guest })).statusCode).toBe(404);
+    expect((await app.inject({
+      method: 'POST', url: `${prefix}/review/appearance`, headers: guest, payload: { partId: part!.id, decorId: decor.id },
+    })).statusCode).toBe(403);
+    const reset = await edit({ baseRevisionId: latest, changes: [{ partId: part!.id, decorId: null }] }, key + '-reset');
+    expect(reset.statusCode).toBe(201);
+    expect((await app.inject({ url: `${path}/revisions/${reset.json().project.revisions[0].id}/appearance`, headers: owner })).json())
+      .toEqual({ overrides: [] });
+    expect((await app.inject({ url: `${prefix}/review/base-appearance`, headers: guest })).json()).toEqual(savedLook);
+    await app.inject({ method: 'DELETE', url: path + '/review/' + review.id, headers: owner });
+    expect((await app.inject({ url: guestImagePath, headers: guest })).statusCode).toBe(404);
+  }
+
+  it('сохраняет декор владельца B3D и выдаёт его из закреплённой редакции без права редактировать', async () => {
+    await checkOwnerAppearance(exportB3dBytesForTest(JSON.parse(await readFile(fixtureScene, 'utf8'))), 'b3d');
+    const decor = defaultDecorCatalog().page({ limit: 1 }).items[0];
+    const texture = await app.inject({ url: `/api/web/decors/${decor.id}/texture`, headers: { cookie: alice } });
+    const transform = decorTextureParams(decor);
+    expect(texture.headers['x-pero-repeat-x-mm']).toBe(String(transform.scaleMm));
+    expect(texture.headers['x-pero-repeat-y-mm']).toBe(String(transform.scaleMmY));
+    expect(texture.headers['x-pero-rotation-deg']).toBe(String(transform.rotationDeg));
+    expect(texture.headers['x-pero-decor-color']).toBe(transform.color);
+  });
+
+  it.skipIf(!process.env.BAZIS_SKP_TEST_FILE)('сохраняет декор владельца SKP без изменения исходной сетки', async () => {
+    await checkOwnerAppearance(await readFile(process.env.BAZIS_SKP_TEST_FILE!), 'skp');
   });
 
   it('публикует выбранную 3D-редакцию без входа гостя и отзывает открытый обзор', async () => {
@@ -769,6 +868,55 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     const resizedScene: Scene = (await app.inject({ url: `${address}/revisions/${resizedRevision.id}/scene`, headers })).json();
     const resizedFront = resizedScene.panels.find(part => part.id === front.id);
     expect(resizedScene.materials.find(part => part.id === resizedFront?.materialId)?.texture?.image).toBe(decor.id);
+  });
+
+  it('сохраняет и сбрасывает декор владельца мебели из конструктора с отдельной выгрузкой B3D', async () => {
+    const route = `${prefix}/planner/projects`;
+    const headers = { cookie: alice };
+    const room = { widthMm: 3900, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100, openings: [] };
+    const block = { id: 'cabinet-owner-decor', templateId: 'base-door', templateVersion: 1,
+      dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 }, wall: 'back', offsetMm: 400, elevationMm: 0 };
+    const created = await app.inject({
+      method: 'POST', url: route, headers: { ...headers, 'idempotency-key': 'planner-owner-appearance-project' },
+      payload: { name: 'Шкаф с декором владельца', room, blocks: [block] },
+    });
+    expect(created.statusCode).toBe(201);
+    const project = created.json().project;
+    const address = `${route}/${project.id}`;
+    const from = project.revision.id;
+    const revisionPath = (revisionId: string) => `${address}/revisions/${revisionId}`;
+    const readScene = async (revisionId: string): Promise<Scene> =>
+      (await app.inject({ url: revisionPath(revisionId) + '/scene', headers })).json();
+    const original = await readScene(from);
+    const front = original.panels.find(part => part.moduleId === block.id &&
+      original.materials.some(material => material.id === part.materialId && material.kind === 'front'));
+    expect(front).toBeDefined();
+    const decor = defaultDecorCatalog().page({ limit: 1 }).items[0];
+    const save = (baseRevisionId: string, decorId: string | null, key: string, cookie = alice) => app.inject({
+      method: 'POST', url: address + '/appearance', headers: { cookie, 'idempotency-key': key },
+      payload: { baseRevisionId, changes: [{ partId: front!.id, decorId }] },
+    });
+    expect((await save(from, decor.id, 'planner-owner-foreign', bob)).statusCode).toBe(404);
+    const styled = await save(from, decor.id, 'planner-owner-style');
+    expect(styled.statusCode, styled.body).toBe(201);
+    const revision = styled.json().project.revision;
+    expect(revision.snapshot.appearance).toEqual([{ partId: front!.id, decorId: decor.id }]);
+    expect((await save(from, decor.id, 'planner-owner-style')).json().project.revision.id).toBe(revision.id);
+    expect((await save(from, decor.id, 'planner-owner-stale')).statusCode).toBe(409);
+    const scene = await readScene(revision.id);
+    const changed = scene.panels.find(part => part.id === front!.id)!;
+    expect({ ...changed, materialId: front!.materialId }).toEqual(front);
+    expect(scene.panels.filter(part => part.id !== changed.id)).toEqual(original.panels.filter(part => part.id !== changed.id));
+    expect(scene.materials.find(material => material.id === changed.materialId)?.texture?.image).toBe(decor.id);
+    expect(await readScene(from)).toEqual(original);
+    const file = await app.inject({ url: revisionPath(revision.id) + '/b3d', headers });
+    expect(file.statusCode).toBe(200);
+    expect(readNativeArtifact(file.rawPayload).get(front!.id)?.properties.get('PERO_TEXTURE_IMAGE')).toBe(decor.id);
+    const reset = await save(revision.id, null, 'planner-owner-reset');
+    expect(reset.statusCode, reset.body).toBe(201);
+    const resetRevision = reset.json().project.revision;
+    expect(resetRevision.snapshot.appearance).toEqual([]);
+    expect((await readScene(resetRevision.id)).panels).toEqual(original.panels);
   });
 
   it('проверяет предложение ИИ для выбранного шкафа и сохраняет его общей командой планировщика', async () => {

@@ -1,50 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { errorText } from './api';
 import { reviewAppearance, reviewDecorImage, reviewDenied } from './review-api';
-import type { ReviewAppearance, ReviewDecorImage } from './review-api';
+import type { ReviewAppearance } from './review-api';
+import { useDecorImages } from './use-decor-images';
 import type { ReviewSurfaceTexture } from './review-materials';
-
-type ImageUrl = { url: string; texture?: ReviewSurfaceTexture };
-
-export function useReviewDecorImages(token: string, decorIds: readonly string[], kind: ReviewDecorImage) {
-  const cache = useRef(new Map<string, ImageUrl>());
-  const [images, setImages] = useState<ReadonlyMap<string, ImageUrl>>(() => new Map());
-  const [failed, setFailed] = useState(false);
-  const [epoch, setEpoch] = useState(0);
-  const fingerprint = [...new Set(decorIds)].sort().join('\n');
-
-  useEffect(() => () => {
-    for (const { url } of cache.current.values()) URL.revokeObjectURL(url);
-    cache.current.clear();
-  }, [token, kind]);
-
-  useEffect(() => {
-    const abort = new AbortController();
-    const current = cache.current;
-    const ids = new Set(fingerprint ? fingerprint.split('\n') : []);
-    for (const [id, { url }] of current) {
-      if (ids.has(id)) continue;
-      URL.revokeObjectURL(url);
-      current.delete(id);
-    }
-    setImages(new Map(current));
-    setFailed(false);
-    for (const id of ids) {
-      if (current.has(id)) continue;
-      void reviewDecorImage(token, id, kind, abort.signal).then(({ image, transform }) => {
-        if (abort.signal.aborted) return;
-        const url = URL.createObjectURL(image);
-        current.set(id, { url, texture: transform && { url, ...transform } });
-        setImages(new Map(current));
-      }).catch(() => {
-        if (!abort.signal.aborted) setFailed(true);
-      });
-    }
-    return () => abort.abort();
-  }, [token, fingerprint, kind, epoch]);
-
-  return { images, failed, retry: () => setEpoch(value => value + 1) };
-}
 
 export function useReviewAppearance(token: string, enabled: boolean, version: number, onDenied: () => void) {
   const [value, setValue] = useState<ReviewAppearance>();
@@ -107,7 +66,8 @@ export function useReviewAppearance(token: string, enabled: boolean, version: nu
   }
 
   const overrides = useMemo(() => new Map(value?.overrides.map(item => [item.partId, item.decorId])), [value]);
-  const { images, failed, retry } = useReviewDecorImages(token, [...overrides.values()], 'texture');
+  const readTexture = useCallback((decorId: string, signal: AbortSignal) => reviewDecorImage(token, decorId, 'texture', signal), [token]);
+  const { images, failed, retry } = useDecorImages(readTexture, [...overrides.values()]);
   const textures = useMemo(() => {
     const result = new Map<string, ReviewSurfaceTexture>();
     for (const [partId, decorId] of overrides) {
