@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
-import { referenceInventory, verifyAcceptance, verifyReferenceSuite } from './watch-acceptance.mjs';
+import { parseAcceptanceEvidence, referenceInventory, verifyAcceptance, verifyReferenceSuite } from './watch-acceptance.mjs';
 
 const iso = offset => new Date(Date.UTC(2026, 10, 27) + offset).toISOString();
 const sha = number => number.toString(16).padStart(64, '0');
@@ -104,6 +104,28 @@ test('Кандидат требует схему 3 и квитанцию max д�
   const report = browserReport('mini', 3);
   report.cases[0].create.providerCalls = [];
   assert.throws(() => verifyAcceptance(report, release, 'mini', { requireCurrent: true }), /final validated/u);
+});
+
+for (const [name, part, changed] of [
+  ['схемы с десятичной точкой', '"schema":3', '"schema":3.0'],
+  ['счётчика токенов с экспонентой, округляющейся до нуля', '"cachedTokens":0', '"cachedTokens":1e-1000'],
+]) {
+  test(`Отклоняет исходный JSON ${name}`, () => {
+    const json = JSON.stringify(browserReport('mini', 3));
+    verifyAcceptance(parseAcceptanceEvidence(Buffer.from(json), 'summary'), release, 'mini', { requireCurrent: true });
+    assert.ok(json.includes(part));
+    assert.throws(() => parseAcceptanceEvidence(Buffer.from(json.replace(part, changed)), 'summary'), SyntaxError);
+  });
+}
+
+test('Сохраняет вещественные координаты и исторические числовые поля без требования целого токена', () => {
+  const json = JSON.stringify(browserReport('mini', 3));
+  const adjusted = json.replace('"dimensions":[600,720,400]', '"dimensions":[600.05,720.0,4e2]')
+    .replace('"number":1', '"number":1.0').replace('"b3d":{"bytes":2500,', '"b3d":{"bytes":2500.0,');
+  const parsed = parseAcceptanceEvidence(adjusted, 'summary');
+  assert.equal(parsed.cases[0].create.artifacts.dimensions[0], 600.05);
+  verifyAcceptance(parsed, release, 'mini', { requireCurrent: true });
+  assert.equal(parseAcceptanceEvidence('{"schema":2.0,"results":[]}', 'geometry').schema, 2);
 });
 
 test('Учитывает долгое сетевое ожидание и ограничивает локальную правку пятью секундами', () => {
@@ -401,6 +423,16 @@ test('Отклоняет неполные отчёты и сверяет про�
   assert.throws(() => verifyReferenceSuite(summary, manifest, geometry), /Independent CAD verification/u);
 });
 
+test('Отклоняет дробные токены счётчиков в тайминге, нативном отчёте и манифесте', () => {
+  const [summary, manifest, geometry] = currentCorpus();
+  const badTiming = JSON.stringify(summary).replace('"requestsToVerified":2', '"requestsToVerified":2.0');
+  assert.throws(() => parseAcceptanceEvidence(badTiming, 'summary'), SyntaxError);
+  const badGeometry = JSON.stringify(geometry).replace('"khronosErrors":0', '"khronosErrors":0.0');
+  assert.throws(() => parseAcceptanceEvidence(badGeometry, 'geometry'), SyntaxError);
+  const badManifest = manifest.toString('utf8').replace('"maxBuildMs":55000', '"maxBuildMs":55000.0');
+  assert.throws(() => referenceInventory(Buffer.from(badManifest), {}), SyntaxError);
+});
+
 test('Сверяет порядок и уникальность вложений и утверждённые размеры', () => {
   for (const [mutate, message] of [
     [run => run.turns[1].sourceAttachments.reverse(), /per-turn source/u],
@@ -411,6 +443,17 @@ test('Сверяет порядок и уникальность вложений
     mutate(records[0].references.cases[0]);
     assert.throws(() => verifyReferenceSuite(...records), message);
   }
+});
+
+test('Требует имя исходного вложения в манифесте и доказательстве публикации', () => {
+  const [summary, original, geometry] = corpus();
+  const parsed = JSON.parse(original);
+  const run = summary.references.cases[0];
+  delete parsed.cases[0].files[0].name;
+  delete run.sourceAttachments[0].name;
+  for (const turn of run.turns) delete turn.sourceAttachments[0].name;
+  const manifest = bindManifest(summary, geometry, parsed);
+  assert.throws(() => verifyReferenceSuite(summary, manifest, geometry), /owner-project verification/u);
 });
 
 test('Отклоняет ложную оптику, подмену истории, превышение лимита и неверную область правки', () => {
@@ -564,6 +607,11 @@ test('Сверяет уточнение детали с вложением, по
   physical.refinement = { turnId: turn.turnId, index: 0, scope };
   const manifest = bindManifest(summary, geometry, parsed);
   verifyReferenceSuite(summary, manifest, geometry);
+  const namelessSummary = clone(summary), namelessGeometry = clone(geometry), namelessFixture = JSON.parse(manifest);
+  delete namelessFixture.cases[0].refinements[0].files[0].name;
+  delete namelessSummary.references.cases[0].turns[1].refinement.attachments[0].name;
+  const nameless = bindManifest(namelessSummary, namelessGeometry, namelessFixture);
+  assert.throws(() => verifyReferenceSuite(namelessSummary, nameless, namelessGeometry), /component reference photo/u);
   const recorded = referenceInventory(manifest, {});
   fixture.refinements[0].text = 'Новый запрос';
   assert.throws(() => referenceInventory(JSON.stringify(parsed), recorded), /earlier component request/u);
