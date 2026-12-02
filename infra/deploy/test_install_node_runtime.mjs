@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readFile, readdir, rm, stat, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -35,8 +35,11 @@ async function fixture(t) {
   const root = await mkdtemp(join(tmpdir(), 'pero-deploy-node-'));
   t.after(() => rm(root, { recursive: true, force: true }));
   const log = join(root, 'docker.log');
-  const bin = join(root, 'runtime', `node-${version}`, 'bin');
+  const runtime = join(root, 'runtime');
+  const release = join(runtime, `node-${version}`);
+  const bin = join(release, 'bin');
   const installed = join(bin, 'node');
+  const sentinel = join(root, 'executed');
   const script = String.raw`
 set -euo pipefail
 fixture_root=$2
@@ -44,6 +47,18 @@ docker_log=$3
 fixture_version=$4
 scenario=$5
 fixture_id=$6
+export PERO_RUNTIME_TEST_SENTINEL=$7
+unsafe_path=$8
+unsafe_mode=$9
+stat() {
+  if [[ -n "$unsafe_path" && "$#" == 4 && "$4" == "$unsafe_path" ]]; then
+    uid="$(id -u)"
+    if [[ "$scenario" == foreign-owner ]]; then uid=$((uid + 1)); fi
+    printf '%s %s\n' "$uid" "$unsafe_mode"
+  else
+    command stat "$@"
+  fi
+}
 docker() {
   printf '%s\n' "$*" >> "$docker_log"
   case "$1" in
@@ -76,16 +91,17 @@ elif [[ "$scenario" == wrong-host ]]; then
 else
   install_node_runtime "$fixture_root"
 fi`;
-  function run(scenario = 'install', candidateVersion = version) {
+  function run(scenario = 'install', candidateVersion = version, unsafePath = '', unsafeMode = '') {
     return spawnSync(bash, ['--noprofile', '--norc', '-c', script, 'test',
-      shellPath(helper), shellPath(root), shellPath(log), candidateVersion, scenario, id], {
+      shellPath(helper), shellPath(root), shellPath(log), candidateVersion, scenario, id,
+      shellPath(sentinel), shellPath(unsafePath), unsafeMode], {
       encoding: 'utf8', timeout: 15_000, windowsHide: true,
     });
   }
   async function calls() {
     return existsSync(log) ? (await readFile(log, 'utf8')).trim().split(/\r?\n/u) : [];
   }
-  return { bin, installed, run, calls };
+  return { root, runtime, release, bin, installed, sentinel, run, calls };
 }
 
 test('копирует Node из закреплённого Docker-образа и повторно использует проверенный бинарник', async t => {
@@ -120,6 +136,28 @@ test('оставляет прежний бинарник при ошибке к�
       assert.equal(await readFile(f.installed, 'utf8'), rollback);
       assert.deepEqual(await readdir(f.bin), ['node']);
       assert.equal((await f.calls()).at(-1), `rm ${id}`);
+    });
+  }
+});
+
+test('не исполняет имеющийся Node.js, когда звено пути доступно для посторонней записи или имеет чужого владельца', async t => {
+  for (const [location, scenario, mode] of [
+    ['root', 'install', '770'], ['runtime', 'install', '707'], ['release', 'install', '720'],
+    ['bin', 'install', '702'], ['installed', 'install', '770'], ['installed', 'foreign-owner', '700'],
+  ]) {
+    await t.test(`${location} ${scenario} ${mode}`, async entry => {
+      const f = await fixture(entry);
+      const script = `#!/usr/bin/env bash\nprintf 'executed' > "$PERO_RUNTIME_TEST_SENTINEL"\necho ${version}\n`;
+      await mkdir(f.bin, { recursive: true });
+      await writeFile(f.installed, script, { mode: 0o700 });
+      const useRealMode = process.platform !== 'win32' && scenario !== 'foreign-owner';
+      if (useRealMode) await chmod(f[location], Number.parseInt(mode, 8));
+      const result = f.run(scenario, version, useRealMode ? '' : f[location], mode);
+      assert.equal(existsSync(f.sentinel), false, 'Небезопасный бинарник был запущен.');
+      assert.equal(result.status, 1, result.stderr || result.error?.message);
+      assert.match(result.stderr, /Unsafe Node runtime ownership or permissions/u);
+      assert.deepEqual(await f.calls(), []);
+      assert.equal(await readFile(f.installed, 'utf8'), script);
     });
   }
 });
