@@ -6,6 +6,7 @@ import { millimetres, count } from './format';
 import { bounds, displayRoomWalls, floorY, groupHierarchy, partGroup, sceneParts, views } from './geometry';
 import type { View } from './geometry';
 import { PartActions } from './PartActions';
+import type { WallEditor } from './planner-wall-editor-types';
 import { sceneMotions } from './motions';
 import type { ReviewCamera } from './review-camera';
 import { editableReviewParts } from './review-materials';
@@ -13,8 +14,10 @@ import type { ReviewSurfaceTexture } from './review-materials';
 import { createViewer } from './three-viewer';
 import type { DisplayOptions, PanelStyle, ViewerContext, ViewerDimensions, ViewerPick, ViewerState } from './three-viewer';
 import type { CameraAngle } from './three-assets';
-import type { DecorItem, Motion, Part, Revision } from './types';
+import type { DecorItem, Motion, Part, Revision, Scene } from './types';
 import { setMechanismOpen, type MotionTargets } from './viewer-motion';
+import { readWallLengthMm, wallCentimetres, wallLengthMm } from './wall-editor-overlay';
+import './wall-editor.css';
 
 const groupNames = { board: 'Корпус', front: 'Фасады', back: 'Задние стенки', component: 'Комплектующие' };
 type Group = keyof typeof groupNames;
@@ -26,6 +29,10 @@ const panelStyles: { id: PanelStyle; label: string }[] = [
   { id: 'color', label: 'Закрашенные панели' },
 ];
 type Menu = 'groups' | 'parts' | ViewerPick;
+const emptyRoom: Scene = { name: 'Помещение', units: 'mm', panels: [], modules: [], materials: [],
+  referenceView: { direction: [1.05, 2.2, -1.4], flipDepth: false } };
+
+const centimetreInput = (lengthMm: number) => String(Math.round(lengthMm * 10) / 100).replace('.', ',');
 
 function reveal(previous: Set<string>, ids: readonly string[]): Set<string> {
   if (!ids.some(id => previous.has(id))) return previous;
@@ -36,7 +43,7 @@ function reveal(previous: Set<string>, ids: readonly string[]): Set<string> {
 
 export default function ModelView({
   revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
-  onMotionSettings, showOverallDimensions = true,
+  onMotionSettings, showOverallDimensions = true, wallEditor, plannerPartSettings,
 }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
@@ -45,14 +52,25 @@ export default function ModelView({
   reviewAppearance?: { textures: ReadonlyMap<string, ReviewSurfaceTexture>; onEdit?: (part: Part) => void };
   reviewComment?: { onCreate?: (part: Part, view: ReviewCamera) => void; active?: { key: string; partId: string; view: ReviewCamera } };
   onMotionSettings?: (part: Part) => void;
+  plannerPartSettings?: { isEditable(part: Part): boolean; onEdit(part: Part): void };
+  wallEditor?: WallEditor;
 }) {
   const glbUrl = revision.glb?.url;
   const hasScene = Boolean(revision.scene);
+  const canDrawWalls = Boolean(wallEditor);
+  const wallActive = wallEditor?.active === true;
+  const replaceRoom = wallEditor?.replaceWalls === true;
   // A published revision is immutable. Chat polling may deserialize the same scene repeatedly.
-  const scene = useMemo(() => revision.scene, [revision.id, glbUrl, hasScene]);
-  const [view, setView] = useState<View | undefined>('iso');
+  const savedScene = useMemo(() => revision.scene, [revision.id, glbUrl, hasScene]);
+  const scene = savedScene ?? (canDrawWalls ? emptyRoom : undefined);
+  const [view, setView] = useState<View | undefined>(wallActive ? 'top' : 'iso');
+  const [wallLengthInput, setWallLengthInput] = useState<string>();
+  const editingWallLength = wallLengthInput !== undefined;
+  const draft = wallActive && view === 'top' ? wallEditor?.draft : undefined;
+  const draftLength = draft && wallLengthMm(draft.start, draft.end);
+  const manualLength = wallLengthInput !== undefined ? readWallLengthMm(wallLengthInput) : undefined;
   const [dimensions, setDimensions] = useState(true);
-  const showDimensions = dimensions && showOverallDimensions;
+  const showDimensions = dimensions && showOverallDimensions && !wallActive && !replaceRoom;
   const [panelStyle, setPanelStyle] = useState<PanelStyle>('color');
   const [groups, setGroups] = useState(shown);
   const [hiddenGroups, setHiddenGroups] = useState(new Set<string>());
@@ -75,9 +93,16 @@ export default function ModelView({
   const reviewTextures = reviewAppearance?.textures;
   const currentReviewTextures = useRef(reviewTextures);
   currentReviewTextures.current = reviewTextures;
+  const currentWallEditor = useRef(wallEditor);
+  currentWallEditor.current = wallEditor;
+  const currentDraftLength = useRef(draftLength);
+  currentDraftLength.current = draftLength;
   const parts = useMemo(() => scene ? sceneParts(scene) : [], [scene]);
   const preferredWalls = wallVisibility?.revisionId === revision.id ? wallVisibility.visible : undefined;
-  const { wallIds, wallsVisible, displayHidden } = useMemo(() => displayRoomWalls(parts, hidden, preferredWalls), [parts, hidden, preferredWalls]);
+  const { wallIds, wallsVisible, displayHidden: normalHidden } = useMemo(() => displayRoomWalls(parts, hidden, preferredWalls), [parts, hidden, preferredWalls]);
+  const displayHidden = useMemo(() => replaceRoom ? new Set([...normalHidden,
+    ...parts.filter(part => part.moduleId === 'room-context' && (part.role === 'room-wall' || part.role === 'room-floor')).map(part => part.id),
+  ]) : normalHidden, [normalHidden, parts, replaceRoom]);
   const options: DisplayOptions = { groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets };
   const settings = useRef(options);
   settings.current = options;
@@ -129,6 +154,7 @@ export default function ModelView({
   const mayEditMaterial = menuPart && (reviewAppearance
     ? !!reviewAppearance.onEdit && editableParts.has(menuPart.id)
     : allowLegacyMaterials);
+  const mayEditBlock = menuPart && plannerPartSettings?.isEditable(menuPart);
   const menuMechanism = menuPart ? mechanismByPart.get(menuPart.id) : undefined;
   const decorPart = decorTarget ? parts.find(item => item.id === decorTarget) : undefined;
   const material = scene?.materials.find(item => item.id === part?.materialId);
@@ -146,11 +172,12 @@ export default function ModelView({
   useEffect(() => {
     const host = cameraHost.current;
     const overlay = dimensionsOverlay.current;
-    if (!host || !overlay || !scene || parts.length === 0 || unavailable) return;
+    if (!host || !overlay || !scene || (!parts.length && !canDrawWalls) || unavailable) return;
     try {
       const instance = createViewer(host, overlay, scene, glbUrl, motions, settings.current,
-        pick => selectPick.current?.(pick), setPoseDimensions, setViewer, pick => contextPick.current?.(pick), preloadedGlb);
+        pick => selectPick.current?.(pick), setPoseDimensions, setViewer, pick => contextPick.current?.(pick), preloadedGlb, currentWallEditor.current);
       controller.current = instance;
+      setView(currentWallEditor.current?.active ? 'top' : 'iso');
       instance.setReviewAppearance(currentReviewTextures.current);
       return () => {
         onAngle?.(revision.id, instance.angle());
@@ -161,9 +188,33 @@ export default function ModelView({
     } catch {
       setViewer({ phase: 'unavailable', parts: 0 });
     }
-  }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle, preloadedGlb]);
+  }, [scene, parts.length, motions, revision.id, glbUrl, unavailable, onAngle, preloadedGlb, canDrawWalls]);
 
   useEffect(() => { controller.current?.setReviewAppearance(reviewTextures); }, [reviewTextures]);
+
+  useEffect(() => { controller.current?.setWallEditor(wallEditor, editingWallLength); }, [wallEditor, editingWallLength]);
+
+  useEffect(() => {
+    if (!wallActive) {
+      setWallLengthInput(undefined);
+      return;
+    }
+    setView('top');
+    setMenu(undefined);
+    setSelected(undefined);
+    controller.current?.setView('top');
+    const handleWallKey = (event: KeyboardEvent) => {
+      if (event.defaultPrevented || (event.target instanceof Element && event.target.closest('input, textarea, select, [contenteditable]'))) return;
+      if (event.key === 'Escape') currentWallEditor.current?.onCancel();
+      if (event.key === 'Enter' && currentDraftLength.current &&
+          !(event.target instanceof Element && event.target.closest('button, a'))) {
+        event.preventDefault();
+        setWallLengthInput(centimetreInput(currentDraftLength.current));
+      }
+    };
+    window.addEventListener('keydown', handleWallKey);
+    return () => window.removeEventListener('keydown', handleWallKey);
+  }, [wallActive]);
 
   useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, displayHidden, selected, showDimensions, dark, panelStyle, motionTargets]);
 
@@ -245,6 +296,7 @@ export default function ModelView({
 
   function changeView(next: View) {
     setMenu(undefined);
+    if (next !== 'top') setWallLengthInput(undefined);
     setView(next);
     controller.current?.setView(next);
   }
@@ -290,18 +342,18 @@ export default function ModelView({
     setMenu(undefined);
   }
 
-  if (!scene || !parts.length) return <div className="empty-state"><Box size={32} /><h2>Модель ещё не создана</h2><p>Опишите изделие в переписке, чтобы собрать первую редакцию.</p></div>;
+  if (!scene || (!parts.length && !canDrawWalls)) return <div className="empty-state"><Box size={32} /><h2>Модель ещё не создана</h2><p>Опишите изделие в переписке, чтобы собрать первую редакцию.</p></div>;
   if (unavailable) return <div className="empty-state"><Box size={29} /><h2>{viewer.phase === 'failed' ? '3D-модель не загрузилась' : '3D недоступно в браузере'}</h2>
     {size && <p>Габариты Ш × В × Г {size.map(millimetres).join(' × ')} мм</p>}
     {onExport && revision.bazis?.status === 'ready' && <button type="button" className="button secondary" onClick={onExport}><Download size={16} /> В Базис</button>}
   </div>;
 
   return <div className="model-body">
-    <div className="model-commands">
+    {parts.length > 0 && <div className="model-commands">
       <div className="model-shading" role="group" aria-label="Отображение панелей">
         {panelStyles.map(style => <button key={style.id} type="button" aria-pressed={style.id === panelStyle} onClick={() => setPanelStyle(style.id)}>{style.label}</button>)}
       </div>
-      {wallIds.size > 0 && <button className="button small secondary" type="button" onClick={toggleWalls}>
+      {!replaceRoom && wallIds.size > 0 && <button className="button small secondary" type="button" onClick={toggleWalls}>
         <BrickWall size={16} aria-hidden="true" />{wallsVisible ? 'Скрыть стены' : 'Показать стены'}
       </button>}
       {motions.length > 0 && <><button className="button small secondary motion-all" type="button" onClick={() => {
@@ -309,10 +361,11 @@ export default function ModelView({
         setMenu(undefined);
       }}>{allOpen ? <DoorClosed size={16} /> : <DoorOpen size={16} />}{allOpen ? 'Закрыть всё' : 'Открыть всё'}</button>
       <span className="sr-only" role="status" aria-live="polite">Открыто {openCount} из {motions.length}</span></>}
-    </div>
+    </div>}
     <div className="viewport">
       <div className="viewport-host" ref={cameraHost} aria-label="Интерактивная 3D-модель" data-model-phase={viewer.phase}
-        data-model-revision={revision.id} data-rendered-parts={viewer.parts} />
+        data-model-revision={revision.id} data-rendered-parts={viewer.parts}
+        data-wall-tool={canDrawWalls ? wallActive && view === 'top' ? 'drawing' : 'view' : undefined} />
       <canvas className="dimension-canvas" ref={dimensionsOverlay} aria-hidden="true" />
       {(viewer.phase === 'preview' || viewer.phase === 'loading') && <div className="viewport-load" role="status"><LoaderCircle size={14} className="spin" />Загружаем полную 3D-модель…</div>}
       {viewer.phase === 'limited' && <div className="viewport-load"><span role="status"><TriangleAlert size={14} />Упрощённая модель</span>
@@ -322,14 +375,35 @@ export default function ModelView({
           {views.map(option => <button key={option.id} type="button" aria-pressed={view === option.id} onClick={() => changeView(option.id)}>{option.label}</button>)}
           <button type="button" className="icon-button reset-view" title="Сбросить вид" aria-label="Сбросить вид" onClick={() => changeView('iso')}><RotateCcw size={15} /></button>
         </div>
-        <div className="view-tools">
-          {showOverallDimensions && <button type="button" className="viewer-tool" aria-pressed={dimensions} title="Размеры" onClick={() => setDimensions(visible => !visible)}><Ruler size={16} /><span>Размеры</span></button>}
+        {parts.length > 0 && <div className="view-tools">
+          {showOverallDimensions && !wallActive && !replaceRoom && <button type="button" className="viewer-tool" aria-pressed={dimensions} title="Размеры" onClick={() => setDimensions(visible => !visible)}><Ruler size={16} /><span>Размеры</span></button>}
           <button type="button" className="viewer-tool" aria-expanded={menu === 'groups'} aria-label="Группы деталей" title="Группы деталей" onClick={() => setMenu(menu === 'groups' ? undefined : 'groups')}><Layers3 size={16} /><ChevronDown className="layers-arrow" size={12} /></button>
-        </div>
+        </div>}
       </div>
+      {draftLength !== undefined && draftLength > 0 && <div className="wall-editor-length">
+        {wallLengthInput !== undefined ? <form onSubmit={event => {
+          event.preventDefault();
+          if (manualLength === undefined) return;
+          wallEditor?.onSetLength(manualLength);
+          setWallLengthInput(undefined);
+        }} onKeyDown={event => {
+          if (event.key === 'Escape') {
+            event.preventDefault(); event.stopPropagation(); setWallLengthInput(undefined);
+          }
+        }}>
+          <input autoFocus aria-label="Длина стены, см" inputMode="decimal" value={wallLengthInput}
+            onFocus={event => event.currentTarget.select()} onChange={event => setWallLengthInput(event.target.value)} />
+          <span aria-hidden="true">см</span>
+          <button type="submit" className="button small secondary" disabled={manualLength === undefined}>Применить длину</button>
+        </form> : <button type="button" className="button small secondary" aria-label="Задать точную длину стены"
+          title="Задать точную длину стены (Enter)" onClick={() => setWallLengthInput(centimetreInput(draftLength))}>
+          <Ruler size={15} />{wallCentimetres(draftLength)} см
+        </button>}
+      </div>}
       {typeof menu === 'object' && menuPart && <PartActions part={menuPart} point={menu.point} touch={menu.touch} motion={menuMechanism}
         warning={menuMechanism && warnings.get(menuMechanism.id)} open={!!menuMechanism && isOpen(menuMechanism)} onHide={() => hidePart(menuPart.id)} onToggle={() => { if (menuMechanism) toggle(menuMechanism); }}
         onMotionSettings={onMotionSettings && (() => { setMenu(undefined); setSelected(menuPart.id); onMotionSettings(menuPart); })}
+        onPlannerSettings={mayEditBlock ? () => { setMenu(undefined); setSelected(menuPart.id); plannerPartSettings?.onEdit(menuPart); } : undefined}
         onMaterial={mayEditMaterial ? () => editMaterial(menuPart) : undefined}
         onComment={reviewComment?.onCreate ? () => commentOnPart(menuPart) : undefined} />}
       {!reviewAppearance && decorPart && <DecorPanel part={decorPart} material={scene?.materials.find(item => item.id === decorPart.materialId)}
@@ -369,9 +443,11 @@ export default function ModelView({
       {part && <div className="selected-part" aria-live="polite"><div className="selected-label"><i style={{ background: material?.color }} /><div><strong>{part.name}</strong><span>{[module?.name, groupName, material?.name].filter(Boolean).join(' · ')}</span></div></div>
         <span className="part-measures">{part.max.map((value, index) => millimetres(value - part.min[index])).join(' × ')} мм</span>
         <button className="icon-button" type="button" title="Скрыть деталь" aria-label="Скрыть деталь" onClick={() => hidePart(part.id)}><EyeOff size={17} /></button></div>}
-      <div className="viewport-help"><Mouse size={16} /><span>Щелчок — деталь · Колесо — масштаб</span><span className="touch-help">Касание — деталь · Перетаскивание — вращение</span></div>
+      <div className="viewport-help"><Mouse size={16} />{wallActive && view === 'top' ? <>
+        <span>Щелчок — вершина · Колесо — масштаб</span><span className="touch-help">Касание — вершина · Перетаскивание — черновик</span>
+      </> : <><span>Щелчок — деталь · Колесо — масштаб</span><span className="touch-help">Касание — деталь · Перетаскивание — вращение</span></>}</div>
     </div>
-    <div className="model-info">
+    {parts.length > 0 && <div className="model-info">
       <div className="model-stats">
         <button ref={detailsButton} className="button small details-button" type="button" aria-expanded={menu === 'parts'} onClick={() => setMenu(menu === 'parts' ? undefined : 'parts')}><ListFilter size={15} />{count(parts.length, 'деталь', 'детали', 'деталей')}</button>
         {hidden.size > 0 && <button className="button small text-action" type="button" onClick={() => setHidden(new Set())}>Вернуть скрытые ({hidden.size})</button>}
@@ -380,6 +456,6 @@ export default function ModelView({
           <span><i>Ш</i>{millimetres(size[0])}</span><span><i>В</i>{millimetres(size[1])}</span><span><i>Г</i>{millimetres(size[2])}</span><small>мм</small>
         </div>}
       </div>
-    </div>
+    </div>}
   </div>;
 }

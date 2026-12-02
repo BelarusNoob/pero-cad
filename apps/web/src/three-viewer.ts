@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { millimetres } from './format';
 import { bounds, cameraDirection, floorY, groupHierarchy, partGroup, sceneParts, viewerDepthSign } from './geometry';
 import type { View } from './geometry';
+import type { WallEditor } from './planner-wall-editor-types';
 import { effectiveReviewZoom, frameHalfHeight, restoreReviewFraming, reviewCameraFitsModel } from './review-camera';
 import type { ProjectionFrame, ReviewCamera } from './review-camera';
 import { createReviewMaterials, editableReviewParts, meshTextureSpace, panelTextureSpace } from './review-materials';
@@ -14,6 +15,7 @@ import { MotionPlayer } from './viewer-motion';
 import type { MotionTargets } from './viewer-motion';
 import { disposeScene, isPrimaryGlbPrimitive, loadLocalGlb, loadReviewTexture } from './three-assets';
 import type { CameraAngle } from './three-assets';
+import { createWallEditorOverlay, floorPointAt, wallCentimetres, wallLengthMm } from './wall-editor-overlay';
 
 type Group = ReturnType<typeof partGroup>;
 export type PanelStyle = 'wire' | 'white' | 'color';
@@ -67,7 +69,7 @@ export interface ViewerState { phase: ViewerPhase; parts: number }
 export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, scene: Scene, url: string | undefined,
   motions: Motion[], initial: DisplayOptions, onSelect: (pick?: ViewerPick) => void,
   onDimensions: (dimensions: ViewerDimensions) => void, onState: (state: ViewerState) => void,
-  onContext?: (pick?: ViewerContext) => void, preloadedGlb?: ArrayBuffer) {
+  onContext?: (pick?: ViewerContext) => void, preloadedGlb?: ArrayBuffer, initialWallEditor?: WallEditor) {
   const renderer = new T.WebGLRenderer({ alpha: true, antialias: true });
   renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
   renderer.setClearColor(0x000000, 0);
@@ -98,8 +100,15 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   modelFrame.scale.z = depthSign;
   world.add(modelFrame);
 
-  const { min, max, size } = bounds(scene);
   const sourceParts = sceneParts(scene);
+  const savedRoomWalls = sourceParts.some(part => part.moduleId === 'room-context' && part.role === 'room-wall');
+  const sceneBounds = bounds(scene);
+  const emptyRoom = !sourceParts.length && !!initialWallEditor;
+  const hasRoomBounds = sceneBounds.size[0] > 0 && sceneBounds.size[2] > 0 &&
+    [...sceneBounds.min, ...sceneBounds.max].every(Number.isFinite);
+  const { min, max, size } = emptyRoom && !hasRoomBounds ? {
+    min: [-2000, 0, -2000] as Vec3, max: [2000, 2800, 2000] as Vec3, size: [4000, 2800, 4000] as Vec3,
+  } : sceneBounds;
   const motionPlayer = new MotionPlayer(motions, initial.motionTargets);
   const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
   const cadBox = new T.Box3(new T.Vector3(...min).multiplyScalar(.001), new T.Vector3(...max).multiplyScalar(.001));
@@ -184,6 +193,15 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let currentView: View | undefined = 'iso';
   let loadingFullModel = false;
   let pointer: { id: number; x: number; y: number } | undefined;
+  let wallEditor: WallEditor | undefined;
+  let wallLayer: ReturnType<typeof createWallEditorOverlay> | undefined;
+  let lengthEditing = false;
+  let hoverFrame: number | undefined;
+  let hoverPointer: { x: number; y: number } | undefined;
+  let hoverTolerance = 0;
+  const drawingTouches = new Set<number>();
+  let multiTouch = false;
+  const stage = host.parentElement ?? host;
 
   const asPixel = (worldPoint: T.Vector3) => {
     const p = worldPoint.clone().project(camera);
@@ -227,11 +245,17 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (!context) return;
     context.clearRect(0, 0, cssWidth, cssHeight);
     drawAxes(context);
-    if (!options.dimensions) return;
     context.strokeStyle = options.dark ? '#9db7b0c7' : '#527868c2';
     context.font = '11px ui-monospace, Consolas, monospace';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
+    if (wallEditor?.active && wallEditor.draft && currentView === 'top') {
+      const { start, end } = wallEditor.draft;
+      const a = new T.Vector3(start.xMm * .001, 0, start.zMm * .001 * depthSign);
+      const b = new T.Vector3(end.xMm * .001, 0, end.zMm * .001 * depthSign);
+      measure(context, a, b, 22, wallCentimetres(wallLengthMm(start, end)) + ' см');
+    }
+    if (!options.dimensions) return;
     const { x: left, y: bottom, z: back } = box.min;
     const { x: right, y: top, z: front } = box.max;
     const pt = (x: number, y: number, z: number) => new T.Vector3(x, y, z);
@@ -298,20 +322,25 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   function setView(view: View) {
     currentView = view;
+    updateWallControls();
     controls.enableDamping = false;
     controls.update();
     controls.enableDamping = true;
     const direction = new T.Vector3(...cameraDirection(scene, view)).normalize();
-    const distance = Math.max(fitDiagonal * 2, 1);
+    const graph = wallLayer?.bounds();
+    const frame = graph ? fitBox.clone().union(viewerBox(graph)) : fitBox;
+    const focus = graph ? frame.getCenter(new T.Vector3()) : center;
+    const diagonal = graph ? frame.getSize(new T.Vector3()).length() : fitDiagonal;
+    const distance = Math.max(diagonal * 2, 1);
     camera.up.set(0, 1, 0);
-    camera.position.copy(center).addScaledVector(direction, distance);
+    camera.position.copy(focus).addScaledVector(direction, distance);
     camera.zoom = 1;
     camera.far = Math.max(distance * 4, 20);
-    controls.target.copy(center);
+    controls.target.copy(focus);
     controls.update();
     camera.updateMatrixWorld();
     let halfWidth = 0, halfHeight = 0;
-    for (const x of [fitBox.min.x, fitBox.max.x]) for (const y of [fitBox.min.y, fitBox.max.y]) for (const z of [fitBox.min.z, fitBox.max.z]) {
+    for (const x of [frame.min.x, frame.max.x]) for (const y of [frame.min.y, frame.max.y]) for (const z of [frame.min.z, frame.max.z]) {
       const point = new T.Vector3(x, y, z).applyMatrix4(camera.matrixWorldInverse);
       halfWidth = Math.max(halfWidth, Math.abs(point.x));
       halfHeight = Math.max(halfHeight, Math.abs(point.y));
@@ -432,6 +461,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const motionChanged = motionPlayer.setTargets(next.motionTargets, performance.now(), reducedMotion.matches);
     if (motionChanged && motionPlayer.settled) refreshDimensions();
     gridPaint.color.set(next.dark ? '#465760' : '#859ba1');
+    wallLayer?.setDark(next.dark);
     wireEdge.color.set(next.dark ? '#b3c5cd' : '#43565f');
     for (const part of records) applyDisplay(part);
     render();
@@ -584,13 +614,82 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     render();
   }
 
+  const drawingWalls = () => Boolean(wallEditor?.active && currentView === 'top');
+  function updateWallControls() {
+    const drawing = drawingWalls();
+    controls.enableRotate = !drawing;
+    controls.mouseButtons.LEFT = drawing ? T.MOUSE.PAN : T.MOUSE.ROTATE;
+    // При рисовании один палец двигает конец стены. Два пальца оставляют штатные сдвиг и масштаб.
+    if (!drawing) { drawingTouches.clear(); multiTouch = false; }
+    renderer.domElement.style.cursor = drawing ? 'crosshair' : '';
+  }
+
+  function stopHover() {
+    if (hoverFrame !== undefined) window.cancelAnimationFrame(hoverFrame);
+    hoverFrame = undefined;
+    hoverPointer = undefined;
+  }
+
+  function setWallEditor(next: WallEditor | undefined, editingLength = false) {
+    wallEditor = next;
+    lengthEditing = editingLength;
+    if (next && !wallLayer) {
+      wallLayer = createWallEditorOverlay();
+      wallLayer.setDark(options.dark);
+      modelFrame.add(wallLayer.group);
+    }
+    wallLayer?.update(next, !savedRoomWalls || next?.replaceWalls === true);
+    grid.visible = !next;
+    if (!drawingWalls() || lengthEditing) stopHover();
+    updateWallControls();
+    render();
+  }
+
   const pointerDown = (event: PointerEvent) => {
+    if (drawingWalls() && event.pointerType === 'touch') {
+      drawingTouches.add(event.pointerId);
+      if (drawingTouches.size > 1) {
+        multiTouch = true;
+        stopHover();
+      }
+    }
     pointer = event.button === 0 && event.isPrimary ? { id: event.pointerId, x: event.clientX, y: event.clientY } : undefined;
   };
   const pointerMove = (event: PointerEvent) => {
     if (pointer?.id === event.pointerId && Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 8) pointer = undefined;
+    const hovering = event.pointerType === 'touch'
+      ? !multiTouch && drawingTouches.has(event.pointerId)
+      : event.buttons === 0;
+    if (!drawingWalls() || lengthEditing || !event.isPrimary || !hovering) return;
+    hoverPointer = { x: event.clientX, y: event.clientY };
+    if (hoverFrame !== undefined) return;
+    hoverFrame = window.requestAnimationFrame(() => {
+      hoverFrame = undefined;
+      const cursor = hoverPointer;
+      if (!cursor || !drawingWalls() || lengthEditing || !wallEditor) return;
+      const hit = floorPointAt(ray, camera, host.getBoundingClientRect(), cursor.x, cursor.y, depthSign);
+      if (hit) hoverTolerance = hit.toleranceMm;
+      wallEditor.onHover(hit?.point, hoverTolerance);
+    });
   };
-  const pointerCancel = () => { pointer = undefined; };
+  function clearDrawingHover() {
+    stopHover();
+    if (drawingWalls() && !lengthEditing) wallEditor?.onHover(undefined, hoverTolerance);
+  }
+  const pointerLeave = (event: PointerEvent) => {
+    if (event.pointerType !== 'touch') clearDrawingHover();
+  };
+  function finishDrawingTouch(event: PointerEvent) {
+    if (!drawingTouches.delete(event.pointerId)) return false;
+    const fromMultiTouch = multiTouch;
+    if (!drawingTouches.size) multiTouch = false;
+    return fromMultiTouch;
+  }
+  const pointerCancel = (event: PointerEvent) => {
+    finishDrawingTouch(event);
+    pointer = undefined;
+    clearDrawingHover();
+  };
   // Общий луч для выбора кликом и для контекстного меню; координаты — внутри вьювера.
   const pickAt = (clientX: number, clientY: number) => {
     const rect = host.getBoundingClientRect();
@@ -602,14 +701,22 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     return id ? { id, point: [clientX - rect.left, clientY - rect.top] as Vec2 } : undefined;
   };
   const pointerUp = (event: PointerEvent) => {
+    if (finishDrawingTouch(event)) { pointer = undefined; return; }
     if (!pointer || pointer.id !== event.pointerId || Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 8) return;
     pointer = undefined;
+    if (drawingWalls() && wallEditor) {
+      stopHover();
+      if (lengthEditing) return;
+      const hit = floorPointAt(ray, camera, host.getBoundingClientRect(), event.clientX, event.clientY, depthSign);
+      if (hit) wallEditor.onPoint(hit.point, hit.toleranceMm);
+      return;
+    }
     const picked = pickAt(event.clientX, event.clientY);
     onSelect(picked ? { id: picked.id, point: picked.point, touch: event.pointerType === 'touch' } : undefined);
   };
   const contextMenu = (event: MouseEvent) => {
     event.preventDefault();
-    if (!onContext) return;
+    if (!onContext || drawingWalls()) return;
     const picked = pickAt(event.clientX, event.clientY);
     onContext(picked ? { id: picked.id, point: picked.point } : undefined);
   };
@@ -634,6 +741,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   renderer.domElement.addEventListener('pointermove', pointerMove);
   renderer.domElement.addEventListener('pointerup', pointerUp);
   renderer.domElement.addEventListener('pointercancel', pointerCancel);
+  stage.addEventListener('pointerleave', pointerLeave);
   renderer.domElement.addEventListener('contextmenu', contextMenu);
   renderer.domElement.addEventListener('webglcontextlost', contextLost);
   controls.addEventListener('change', render);
@@ -644,19 +752,23 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const orbiting = controls.update();
     if ((moving || addedOutlines) && !orbiting) render();
   });
+  setWallEditor(initialWallEditor);
   setView('iso');
   const reviewProjection = projection;
+  if (initialWallEditor?.active) setView('top');
   resize();
-  if (!scene.previewParts?.length) {
+  if (!emptyRoom && !scene.previewParts?.length) {
     // Параметрические детали можно показать до загрузки GLB с текстурами.
     try { install(createScenePreview(scene)); } catch { /* GLB по-прежнему может загрузиться. */ }
   }
-  if (url) loadFullModel();
+  if (emptyRoom) report('ready');
+  else if (url) loadFullModel();
   else report(model ? 'limited' : 'failed');
 
   return {
     setView,
     setOptions,
+    setWallEditor,
     loadFullModel,
     setReviewAppearance,
     reviewCamera,
@@ -671,6 +783,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     },
     close() {
       abort.abort();
+      stopHover();
       observer.disconnect();
       renderer.setAnimationLoop(null);
       controls.removeEventListener('change', render);
@@ -680,12 +793,14 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       renderer.domElement.removeEventListener('pointermove', pointerMove);
       renderer.domElement.removeEventListener('pointerup', pointerUp);
       renderer.domElement.removeEventListener('pointercancel', pointerCancel);
+      stage.removeEventListener('pointerleave', pointerLeave);
       renderer.domElement.removeEventListener('contextmenu', contextMenu);
       previewToken++;
       reviewMaterials.close();
       for (const preview of previews.values()) disposePreview(preview);
       previews.clear();
       for (const record of records) record.mesh.material = record.original;
+      wallLayer?.close();
       disposeScene(world, sharedMaterials);
       for (const material of sharedMaterials) material.dispose();
       reflection?.dispose();
