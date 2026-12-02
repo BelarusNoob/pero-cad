@@ -27,8 +27,8 @@ cleanup() {
   docker rm -fv "$proxy" "$web" "$provider" "$postgres" >/dev/null 2>&1 || true
   docker volume rm "$object_volume" >/dev/null 2>&1 || true
   docker network rm "$network" "$ingress" >/dev/null 2>&1 || true
-  rm -f "$tmp/invite" "$tmp/reference-tumba.b3d"
-  rmdir "$tmp"
+  rm -f -- "$tmp"/*
+  rmdir -- "$tmp"
 }
 trap cleanup EXIT
 
