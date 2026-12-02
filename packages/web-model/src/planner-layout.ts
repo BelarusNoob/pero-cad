@@ -5,10 +5,13 @@ import { buildPlannerBlockSpec, plannerTemplates } from './planner-catalog.js';
 import type { PlannerTemplateId } from './planner-catalog-types.js';
 import { plannerBlockPlacement } from './planner-layout-types.js';
 import type { PlannerBlockInstance } from './planner-layout-types.js';
-import { aperture, plannerRoomSchema, sum, walls } from './planner-room-schema.js';
-import type { PlannerRoom, PlannerSnapshot, Wall } from './planner-room-schema.js';
+import { aperture, isCardinalWall, plannerRoomSchema, plannerWallIdSchema, sum, walls } from './planner-room-schema.js';
+import type { PlannerRoom, PlannerSnapshot } from './planner-room-schema.js';
 import { buildRoomScene, roomContextId } from './planner-room.js';
+import { plannerBlocksSpatialError, plannerPlacementWalls } from './planner-spatial.js';
 import { plannerWallGraphMatchesRectangle } from './planner-wall-graph.js';
+import { applySceneEdits, sceneBounds } from './scene-edits.js';
+import type { SceneEdit } from './scene-edits-schema.js';
 import { compileScene } from './scene.js';
 import { material, modelError, webSpecSchema } from './spec.js';
 import type { Module, Scene, Vec3, WebSpec } from './spec.js';
@@ -22,7 +25,7 @@ const blockSchema = z.object({
     'В каталоге нет такого кухонного блока.'),
   templateVersion: z.number().int().positive(),
   dimensions: z.object({ widthMm: scalar.positive(), heightMm: scalar.positive(), depthMm: scalar.positive() }).strict(),
-  wall: z.enum(walls),
+  wall: plannerWallIdSchema,
   offsetMm: scalar.min(0).max(100_000),
   elevationMm: scalar.min(0).max(100_000),
 }).strict();
@@ -54,7 +57,7 @@ function contains(outer: Bounds, inner: Bounds) {
   return axes.every(axis => inner.min[axis] >= outer.min[axis] - contact && inner.max[axis] <= outer.max[axis] + contact);
 }
 
-function wallContact(bounds: Bounds, room: PlannerRoom, wall: Wall) {
+function wallContact(bounds: Bounds, room: PlannerRoom, wall: string) {
   switch (wall) {
     case 'back': return Math.abs(bounds.max[2] - room.depthMm) <= contact;
     case 'left': return Math.abs(bounds.min[0]) <= contact;
@@ -82,18 +85,19 @@ function assertPlacements(placed: PlacedBlock[], room: PlannerRoom) {
 }
 
 const topThickness = (module: Module) => module.worktopThickness ?? material(module.topMaterial).thickness;
-const topLevel = (module: Module) => sum(module.y, module.height);
+const topLevel = (item: TopBlock) => sum(item.block.elevationMm, item.module.height);
 
-function sharedTops(placed: PlacedBlock[]): SharedTop[] {
+function sharedTops(placed: PlacedBlock[], canonical: boolean): SharedTop[] {
   const used = new Set(placed.map(item => item.block.id));
   const result: SharedTop[] = [];
   const rows = new Map<string, TopBlock[]>();
   for (const item of placed) {
     const module = item.spec.modules[0];
     if (!module?.countertop) continue;
-    const section = JSON.stringify([item.block.wall, topLevel(module), module.depth, topThickness(module), module.topMaterial]);
+    const top = { ...item, module };
+    const section = JSON.stringify([item.block.wall, topLevel(top), module.depth, topThickness(module), module.topMaterial]);
     const row = rows.get(section) ?? [];
-    row.push({ ...item, module });
+    row.push(top);
     rows.set(section, row);
   }
   for (const row of rows.values()) {
@@ -106,12 +110,12 @@ function sharedTops(placed: PlacedBlock[]): SharedTop[] {
 
       if (end - start > 1) {
         const first = row[start], last = row[end - 1];
-        const stem = `planner-top-${wall}`;
+        const stem = canonical ? `planner-top-${wall}` : 'planner-top';
         let runId = kitchenSectionId(stem, first.block.id);
         for (let suffix = 2; used.has(runId); suffix++)
           runId = kitchenSectionId(stem, first.block.id, String(suffix));
         used.add(runId);
-        const top = topLevel(first.module), bottom = top - topThickness(first.module);
+        const top = topLevel(first), bottom = top - topThickness(first.module);
         const min: Vec3 = [Math.min(first.bounds.min[0], last.bounds.min[0]), bottom,
           Math.min(first.bounds.min[2], last.bounds.min[2])];
         const max: Vec3 = [Math.max(first.bounds.max[0], last.bounds.max[0]), top,
@@ -128,32 +132,12 @@ function sharedTops(placed: PlacedBlock[]): SharedTop[] {
   return result;
 }
 
-export function buildPlannerScene(name: string, snapshot: PlannerSnapshot): Scene {
-  if (snapshot.schemaVersion !== 1)
-    throw modelError('MODEL_INVALID', 'Эта версия плана помещения не поддерживается.');
-  const room = plannerRoomSchema.parse(snapshot.room);
-  const context = buildRoomScene(name, room);
-  const blocks = plannerBlocksSchema.safeParse(snapshot.blocks === undefined ? [] : snapshot.blocks);
-  if (!blocks.success)
-    throw modelError('MODEL_INVALID', blocks.error.issues[0]?.message ?? 'Проверьте параметры размещённых блоков.');
-  if (!blocks.data.length) return context;
-  if (!plannerWallGraphMatchesRectangle(room)) {
-    throw modelError('MODEL_INVALID', 'Сохранённые блоки требуют привязки к стенам изменённого контура.');
-  }
+function buildBlock({ id: instanceId, templateId, templateVersion, dimensions }: PlannerBlockInstance,
+  pose?: { x: number; y: number; z: number; yaw: 0 | 90 | 180 | 270 }) {
+  return buildPlannerBlockSpec({ instanceId, templateId, templateVersion, dimensions, pose });
+}
 
-  const placed = blocks.data
-    .sort((a, b) => walls.indexOf(a.wall) - walls.indexOf(b.wall) || a.offsetMm - b.offsetMm ||
-      a.elevationMm - b.elevationMm || (a.id < b.id ? -1 : 1))
-    .map(block => {
-      const { pose, min, max } = plannerBlockPlacement(room, block);
-      const spec = buildPlannerBlockSpec({
-        instanceId: block.id, templateId: block.templateId, templateVersion: block.templateVersion,
-        dimensions: block.dimensions, pose,
-      });
-      return { block, spec, bounds: { min, max } };
-    });
-  assertPlacements(placed, room);
-  const tops = sharedTops(placed);
+function compileFurniture(name: string, placed: PlacedBlock[], tops: SharedTop[]) {
   const furniture = compileScene(webSpecSchema.parse({
     version: 1, name,
     modules: placed.flatMap(item => item.spec.modules),
@@ -167,8 +151,99 @@ export function buildPlannerScene(name: string, snapshot: PlannerSnapshot): Scen
     if (!envelope || !contains(envelope, part))
       throw modelError('MODEL_INVALID', `Деталь «${part.name}» вышла за габариты блока при построении.`);
   }
+  return furniture;
+}
+
+function straightFurniture(name: string, room: PlannerRoom, blocks: PlannerBlockInstance[]) {
+  const placed = blocks.map(block => {
+    if (!isCardinalWall(block.wall)) throw modelError('MODEL_INVALID', 'Выберите существующую стену для блока.');
+    const { pose, min, max } = plannerBlockPlacement(room, block);
+    return { block, spec: buildBlock(block, pose), bounds: { min, max } };
+  });
+  assertPlacements(placed, room);
+  return compileFurniture(name, placed, sharedTops(placed, true));
+}
+
+function localPlacement(block: PlannerBlockInstance, xOrigin = 0, yOrigin = 0): PlacedBlock {
+  const { widthMm, heightMm, depthMm } = block.dimensions;
+  const x = block.offsetMm - xOrigin, y = block.elevationMm - yOrigin, z = -depthMm;
+  return {
+    block, spec: buildBlock(block, { x, y, z, yaw: 0 }),
+    bounds: { min: [x, y, z], max: [sum(x, widthMm), sum(y, heightMm), 0] },
+  };
+}
+
+function graphFurniture(name: string, room: PlannerRoom, blocks: PlannerBlockInstance[]): Scene {
+  const issue = plannerBlocksSpatialError(room, blocks);
+  if (issue) throw modelError('MODEL_INVALID', issue);
+  const byWall = new Map(plannerPlacementWalls(room).map(wall => [wall.id, wall]));
+  // Каталог собирает панели вдоль локальной оси X. Группы общей столешницы
+  // строятся вместе и затем поворачиваются как единое целое.
+  const placed = blocks.map(block => ({
+    block, spec: buildBlock(block),
+    bounds: { min: [block.offsetMm, block.elevationMm, -block.dimensions.depthMm] as Vec3,
+      max: [sum(block.offsetMm, block.dimensions.widthMm), sum(block.elevationMm, block.dimensions.heightMm), 0] as Vec3 },
+  }));
+  const tops = sharedTops(placed, false);
+  const byId = new Map(blocks.map(block => [block.id, block]));
+  const runs = new Map(tops.map(top => [top.run.moduleIds[0], top]));
+  const inRuns = new Set(tops.flatMap(top => top.run.moduleIds.slice(1)));
+  const parts: Scene[] = [];
+  for (const block of blocks) {
+    if (inRuns.has(block.id)) continue;
+    const top = runs.get(block.id);
+    const row = top ? top.run.moduleIds.map(id => byId.get(id)!) : [block];
+    const end = row[row.length - 1];
+    // Центр ряда оставляет даже самую длинную допустимую столешницу в локальном
+    // диапазоне координат шаблонов. Мировой сдвиг применяется после сборки.
+    const x = (block.offsetMm + sum(end.offsetMm, end.dimensions.widthMm)) / 2;
+    const y = block.elevationMm;
+    const local = row.map(item => localPlacement(item, x, y));
+    const localTop = top && { run: top.run, bounds: {
+      min: [top.bounds.min[0] - x, top.bounds.min[1] - y, top.bounds.min[2]] as Vec3,
+      max: [top.bounds.max[0] - x, top.bounds.max[1] - y, top.bounds.max[2]] as Vec3,
+    } };
+    const compiled = compileFurniture(name, local, localTop ? [localTop] : []);
+    const wall = byWall.get(block.wall)!;
+    const yaw = -Math.atan2(wall.tangent[1], wall.tangent[0]) * 180 / Math.PI;
+    const delta: Vec3 = [wall.start.xMm + wall.tangent[0] * x, y, wall.start.zMm + wall.tangent[1] * x];
+    const edits = compiled.modules.flatMap<SceneEdit>(({ id }) => {
+      const target = { kind: 'module' as const, id };
+      return [
+        { action: 'rotate', target, axis: [0, 1, 0], pivot: [0, 0, 0], angleDeg: yaw },
+        { action: 'translate', target, delta },
+      ];
+    });
+    const oriented = applySceneEdits(compiled, edits);
+    parts.push({ ...oriented, motionWarnings: compiled.motionWarnings });
+  }
+  const panels = parts.flatMap(part => part.panels), solids = parts.flatMap(part => part.solids ?? []);
+  const motions = parts.flatMap(part => part.motions ?? []);
+  const motionWarnings = parts.flatMap(part => part.motionWarnings ?? []);
+  return {
+    name, units: 'mm', modules: parts.flatMap(part => part.modules), panels, groups: parts.flatMap(part => part.groups ?? []),
+    materials: [...new Map(parts.flatMap(part => part.materials.map(stock => [stock.id, stock] as const))).values()],
+    solids, motions, motionWarnings, bounds: sceneBounds([...panels, ...solids]),
+  };
+}
+
+export function buildPlannerScene(name: string, snapshot: PlannerSnapshot): Scene {
+  if (snapshot.schemaVersion !== 1)
+    throw modelError('MODEL_INVALID', 'Эта версия плана помещения не поддерживается.');
+  const room = plannerRoomSchema.parse(snapshot.room);
+  const context = buildRoomScene(name, room);
+  const blocks = plannerBlocksSchema.safeParse(snapshot.blocks === undefined ? [] : snapshot.blocks);
+  if (!blocks.success)
+    throw modelError('MODEL_INVALID', blocks.error.issues[0]?.message ?? 'Проверьте параметры размещённых блоков.');
+  if (!blocks.data.length) return context;
+  const canonical = plannerWallGraphMatchesRectangle(room);
+  const order = new Map((canonical ? walls : room.wallGraph!.walls.map(wall => wall.id)).map((wall, index) => [wall, index]));
+  const ordered = blocks.data.sort((a, b) => (order.get(a.wall) ?? -1) - (order.get(b.wall) ?? -1) ||
+    a.offsetMm - b.offsetMm || a.elevationMm - b.elevationMm || (a.id < b.id ? -1 : 1));
+  const furniture = canonical ? straightFurniture(name, room, ordered) : graphFurniture(name, room, ordered);
   return {
     ...context,
+    ...(!canonical && { bounds: sceneBounds([context.bounds, furniture.bounds]) }),
     modules: [...context.modules, ...furniture.modules],
     materials: [...context.materials, ...furniture.materials],
     groups: [...(context.groups ?? []), ...(furniture.groups ?? [])],
