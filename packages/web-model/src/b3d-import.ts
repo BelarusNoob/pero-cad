@@ -1,8 +1,8 @@
 import { checkImportBounds, readPanelGeometry, readSolidGeometry, type GeometryBudget } from './b3d-import-geometry.js';
 import { inferB3dDrawerMotions } from './b3d-import-motion.js';
 import { framePoint, identity, multiplyRotation, unitQuaternion } from './frames.js';
-import { badNative, nativeChild, nativeFrame, nativeProperties, nativeValue, readNativeModel,
-  type NativeNode } from './native-artifact.js';
+import { badNative, nativeChild, nativeFrame, nativeProperties, nativeValue, readNativePreviewModel,
+  type B3dImportProfile, type NativeNode } from './native-artifact.js';
 import type { Frame, Group, Material, Scene, ScenePanel, Solid } from './spec.js';
 import { getTextureAsset } from './texture-library.js';
 
@@ -15,6 +15,13 @@ const knownMaterials: Record<string, Pick<Material, 'kind' | 'color'>> = {
   BAZIS_AUTO_DRAWER_PLASTIC: { kind: 'component', color: '#35393d' },
   BAZIS_AUTO_DRAWER_LEATHER: { kind: 'finish', color: '#1d1b19' },
 };
+const previewObjectFields = {
+  1001: new Set(['Type', 'Name', 'ID', 'Vis', 'Color', 'Trans', 'Params', 'Width', 'Height', 'Depth', 'GridSize', 'LDistance']),
+  1005: new Set(['Type', 'Name', 'ArtPos', 'Des', 'ID', 'BazisFlags', 'Trans', 'Params', 'JointLength', 'Objs']),
+  4002: new Set(['Type', 'Name', 'ArtPos', 'Des', 'ID', 'Trans', 'Params', 'Mat', 'Thick', 'TexDir', 'Contour', 'Butts', 'Cuts']),
+};
+const previewContainers = new Set(['Trans', 'Params', 'Objs', 'Butts', 'Cuts']);
+const transformFields = new Set(['X', 'Y', 'Z', 'Rx', 'Ry', 'Rz', 'Rw']);
 
 type NativeObject = {
   id?: number;
@@ -45,15 +52,84 @@ function materialTexture(properties: ReadonlyMap<string, string>): Material['tex
     rotationDeg: Number.isFinite(rotationDeg) ? rotationDeg % 360 : undefined };
 }
 
-function collectObjects(model: NativeNode) {
+function badObjectType(type: unknown): never {
+  return badNative('неподдерживаемый тип объекта ' + (typeof type === 'number' ? type : 'без номера') + '.');
+}
+
+function validPreviewParameters(params: NativeNode, panel: boolean): boolean {
+  if (params.value !== undefined || new Set(params.children.map(item => item.name)).size !== params.children.length) return false;
+  return params.children.every(item => {
+    if (item.value !== undefined) return false;
+    if (item.name === 'MaterialAttendance') {
+      const [list] = item.children;
+      return item.children.length === 1 && list.name === 'List' && list.value === undefined && !list.children.length;
+    }
+    return panel && item.name === 'User' && item.children.every(variable =>
+      (variable.name === 'Var' || variable.name === 'Item') && variable.value === undefined && variable.children.length === 2 &&
+      (['Name', 'Value'] as const).every(name => variable.children.some(field =>
+        field.name === name && typeof field.value === 'string' && !field.children.length)));
+  });
+}
+
+function previewObjectType(node: NativeNode, type: unknown, root: boolean): 4001 | 4002 | undefined {
+  if (type !== 1001 && type !== 1005 && type !== 4002) return badObjectType(type);
+  const invalid = () => badNative(`неподдерживаемая структура объекта ${type} профиля 25.17.`);
+  const names = new Set(node.children.map(field => field.name));
+  if (node.name !== 'Obj' || node.value !== undefined || names.size !== node.children.length ||
+      node.children.some(field => !previewObjectFields[type].has(field.name) ||
+        (previewContainers.has(field.name) ? field.value !== undefined : field.children.length > 0))) return invalid();
+  const trans = nativeChild(node, 'Trans');
+  if (trans && (new Set(trans.children.map(field => field.name)).size !== trans.children.length ||
+      trans.children.some(field => !transformFields.has(field.name) || field.children.length ||
+        typeof field.value !== 'number' || !Number.isFinite(field.value)))) return invalid();
+  const params = nativeChild(node, 'Params');
+  if (params && !validPreviewParameters(params, type === 4002)) return invalid();
+  for (const name of ['Name', 'ArtPos', 'Des', 'Mat']) {
+    if (names.has(name) && typeof nativeValue(node, name) !== 'string') return invalid();
+  }
+  const id = nativeValue(node, 'ID');
+  if (names.has('ID') && (typeof id !== 'number' || !Number.isSafeInteger(id) || id <= 0)) return invalid();
+
+  if (type === 1001) {
+    const color = nativeValue(node, 'Color');
+    if (!root || (names.has('Vis') && typeof nativeValue(node, 'Vis') !== 'boolean') ||
+        (names.has('Color') && (typeof color !== 'number' || !Number.isSafeInteger(color) || color < 0 || color > 0xffffff))) {
+      return invalid();
+    }
+    for (const name of ['Width', 'Height', 'Depth', 'GridSize', 'LDistance']) {
+      const optional = name === 'GridSize' || name === 'LDistance';
+      if (optional && !names.has(name)) continue;
+      const size = nativeValue(node, name);
+      if (typeof size !== 'number' || !Number.isFinite(size) || size > 1_000_000 || size < 0 || (!optional && size === 0)) {
+        return invalid();
+      }
+    }
+    nativeFrame(node);
+    return undefined;
+  }
+  if (type === 1005) {
+    if (!nativeChild(node, 'Objs')?.children.length || (names.has('JointLength') && nativeValue(node, 'JointLength') !== 0) ||
+        (names.has('BazisFlags') && nativeValue(node, 'BazisFlags') !== 1)) return invalid();
+    return 4001;
+  }
+  const textureDirection = nativeValue(node, 'TexDir');
+  if (names.has('TexDir') && (typeof textureDirection !== 'number' || !Number.isSafeInteger(textureDirection) || textureDirection < 0)) {
+    return invalid();
+  }
+  return 4002;
+}
+
+function collectObjects(model: NativeNode, profile: B3dImportProfile) {
   const objects: NativeObject[] = [], idCounts = new Map<number, number>();
   const rootFrame: Frame = { origin: [0, 0, 0], rotation: identity };
+  let visited = 0;
   function collect(nodes: NativeNode[], frame: Frame, parent?: NativeObject) {
     for (const [index, node] of nodes.entries()) {
-      if (objects.length === 3000) badNative('в модели слишком много объектов.');
-      const type = nativeValue(node, 'Type');
-      if (type !== 4001 && type !== 4002 && type !== 2001 && type !== 2004)
-        return badNative('неподдерживаемый тип объекта ' + (typeof type === 'number' ? type : 'без номера') + '.');
+      if (visited++ === 3000) badNative('в модели слишком много объектов.');
+      const sourceType = nativeValue(node, 'Type');
+      const type = profile === '25.17' ? previewObjectType(node, sourceType, parent === undefined) : sourceType;
+      if (type === undefined && profile === '25.17') continue;
+      if (type !== 4001 && type !== 4002 && type !== 2001 && type !== 2004) return badObjectType(type);
       const idValue = nativeValue(node, 'ID');
       const id = typeof idValue === 'number' && Number.isSafeInteger(idValue) && idValue > 0 ? idValue : undefined;
       if (id !== undefined) idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
@@ -79,11 +155,11 @@ function collectObjects(model: NativeNode) {
   return { objects, objectId };
 }
 
-/** Собирает сцену просмотра из нативных деталей БАЗИС 10.6. */
+/** Собирает сцену просмотра из нативных деталей подтверждённых профилей B3D. */
 export function importB3d(bytes: Buffer, name: string): Scene {
   if (bytes.length > 250 * 1024 * 1024) badNative('файл превышает допустимый размер 250 МиБ.');
-  const model = readNativeModel(bytes, 200_000);
-  const { objects, objectId } = collectObjects(model);
+  const { model, profile } = readNativePreviewModel(bytes);
+  const { objects, objectId } = collectObjects(model, profile);
   const title = label(name, 'Импортированная модель');
   const materials = new Map<string, Material>();
   const checkedTextures = new Map<string, boolean>();
@@ -137,9 +213,10 @@ export function importB3d(bytes: Buffer, name: string): Scene {
     }
     let part: ScenePanel | Solid;
     if (type === 4002) {
-      const { shape, unsupportedCuts } = readPanelGeometry(node, frame, budget,
-        (edge, thickness) => materialFor(edge, 'edge', thickness).id);
+      const { shape, unsupportedCuts, unsupportedEdges } = readPanelGeometry(node, frame, budget,
+        (edge, thickness) => materialFor(edge, 'edge', thickness).id, profile);
       if (unsupportedCuts) importWarnings.push({ partId: id, code: 'UNSUPPORTED_B3D_MACHINING', count: unsupportedCuts });
+      if (unsupportedEdges) importWarnings.push({ partId: id, code: 'UNSUPPORTED_B3D_EDGE_TREATMENTS', count: unsupportedEdges });
       const material = materialFor(node, 'board', shape.frame?.thickness ?? shape.bend!.thickness, properties);
       part = { id, name, moduleId, groupId, materialId: material.id, role: material.kind === 'front' ? 'front' : 'loose', ...shape };
       panels.push(part);

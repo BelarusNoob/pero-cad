@@ -256,8 +256,6 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, onExp
     <ImportMachiningNotice scene={model.data} />
     {archive.error && <CadReadError message={archive.error} onRetry={() => archive.refresh()} />}
     {base.failed && <CadReadError message="Не удалось показать сохранённые декоры." onRetry={base.retry} />}
-    {model.data.materials.some(material => material.appearanceEstimate) &&
-      <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
     <Suspense fallback={loading}>
       <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
         dark={dark} allowLegacyMaterials={false} reviewAppearance={editor.reviewAppearance}

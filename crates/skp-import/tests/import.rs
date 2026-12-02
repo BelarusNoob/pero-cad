@@ -1,3 +1,4 @@
+use glam::Vec3;
 use pero_skp_import::{INPUT_LIMIT, convert};
 use serde_json::Value;
 use skpwright::{
@@ -149,6 +150,278 @@ fn vertex(document: &Value, bin: &[u8], accessor: &Value, index: usize) -> [f32;
     std::array::from_fn(|i| {
         f32::from_le_bytes(bin[offset + i * 4..offset + i * 4 + 4].try_into().unwrap())
     })
+}
+
+fn corner_normals(document: &Value, bin: &[u8], point: Vec3) -> Vec<Vec3> {
+    let mut result = Vec::new();
+    for mesh in document["meshes"].as_array().unwrap() {
+        for primitive in mesh["primitives"].as_array().unwrap() {
+            let position = &primitive["attributes"]["POSITION"];
+            let count = document["accessors"][position.as_u64().unwrap() as usize]["count"]
+                .as_u64()
+                .unwrap() as usize;
+            let normal = &primitive["attributes"]["NORMAL"];
+            for index in 0..count {
+                if Vec3::from(vertex(document, bin, position, index)).distance(point) < 1e-6 {
+                    result.push(Vec3::from(vertex(document, bin, normal, index)));
+                }
+            }
+        }
+    }
+    result
+}
+
+fn wedge(smooth: bool) -> Mesh {
+    let vertices = vec![[0., 0., 0.], [1., 0., 0.], [0., 1., 0.], [0., 0., 1.]];
+    let faces = [([0, 1, 2], [0., 0., 1.]), ([1, 0, 3], [0., 1., 0.])]
+        .into_iter()
+        .map(|(outer, normal)| MeshFace {
+            outer: outer.to_vec(),
+            normal,
+            ..Default::default()
+        })
+        .collect();
+    let edges = [(0, 1), (1, 2), (2, 0), (0, 3), (3, 1)]
+        .into_iter()
+        .map(|(v0, v1)| MeshEdge {
+            v0,
+            v1,
+            soft: (v0, v1) == (0, 1),
+            smooth: smooth && (v0, v1) == (0, 1),
+            ..Default::default()
+        })
+        .collect();
+    Mesh {
+        vertices,
+        faces,
+        edges,
+        ..Default::default()
+    }
+}
+
+fn wedge_preview(mesh: Mesh) -> Vec<u8> {
+    let source = Model {
+        geometry: vec![GeometryRun {
+            mesh,
+            ..Default::default()
+        }],
+        ..Default::default()
+    };
+    let bytes = StreamDocument::from_model(&source, Release::R2017)
+        .unwrap()
+        .write();
+    convert(&bytes, "Угол").unwrap().glb
+}
+
+fn has_normal(normals: &[Vec3], expected: Vec3) -> bool {
+    normals
+        .iter()
+        .any(|normal| normal.distance(expected) < 1e-6)
+}
+
+#[test]
+fn smooth_joins_only_the_two_corners_on_the_marked_edge() {
+    let raw = wedge_preview(wedge(true));
+    let (doc, bin) = glb_document(&raw);
+    for shared in [Vec3::ZERO, Vec3::X] {
+        let normals = corner_normals(&doc, bin, shared);
+        let expected = (Vec3::Y - Vec3::Z).normalize();
+        assert_eq!(normals.len(), 2);
+        assert!(
+            normals.iter().all(|n| n.distance(expected) < 1e-6),
+            "{normals:?}"
+        );
+    }
+    assert_eq!(corner_normals(&doc, bin, -Vec3::Z), vec![Vec3::Y]);
+    assert_eq!(corner_normals(&doc, bin, Vec3::Y), vec![-Vec3::Z]);
+
+    let hard = wedge_preview(wedge(false));
+    let (doc, bin) = glb_document(&hard);
+    let normals = corner_normals(&doc, bin, Vec3::ZERO);
+    assert!(
+        has_normal(&normals, Vec3::Y) && has_normal(&normals, -Vec3::Z),
+        "{normals:?}"
+    );
+}
+
+#[test]
+fn smooth_fan_is_transitive_at_only_the_shared_corner() {
+    let mut mesh = wedge(true);
+    mesh.vertices.push([0., 1., 1.]);
+    mesh.faces.push(MeshFace {
+        outer: vec![3, 0, 4],
+        normal: [1., 0., 0.],
+        ..Default::default()
+    });
+    mesh.edges
+        .iter_mut()
+        .find(|edge| (edge.v0, edge.v1) == (0, 3))
+        .unwrap()
+        .smooth = true;
+    mesh.edges.extend([(0, 4), (4, 3)].map(|(v0, v1)| MeshEdge {
+        v0,
+        v1,
+        ..Default::default()
+    }));
+    let raw = wedge_preview(mesh);
+    let (doc, bin) = glb_document(&raw);
+    for (point, expected, count) in [
+        (Vec3::ZERO, Vec3::new(1., 1., -1.).normalize(), 3),
+        (Vec3::X, (Vec3::Y - Vec3::Z).normalize(), 2),
+        (Vec3::Y, (Vec3::X - Vec3::Z).normalize(), 2),
+    ] {
+        let actual = corner_normals(&doc, bin, point);
+        assert_eq!(actual.len(), count);
+        assert!(
+            actual.iter().all(|n| n.distance(expected) < 1e-6),
+            "{actual:?}"
+        );
+    }
+}
+
+#[test]
+fn hidden_faces_do_not_contribute_and_nonmanifold_edges_stay_flat() {
+    let mut hidden = wedge(true);
+    hidden.faces[1].hidden = true;
+    let raw = wedge_preview(hidden);
+    let (doc, bin) = glb_document(&raw);
+    assert_eq!(corner_normals(&doc, bin, Vec3::ZERO), vec![Vec3::Y]);
+
+    let mut nonmanifold = wedge(true);
+    nonmanifold.vertices.push([0., -1., 0.]);
+    nonmanifold.faces.push(MeshFace {
+        outer: vec![0, 1, 4],
+        normal: [0., 0., -1.],
+        ..Default::default()
+    });
+    nonmanifold
+        .edges
+        .extend([(1, 4), (4, 0)].map(|(v0, v1)| MeshEdge {
+            v0,
+            v1,
+            ..Default::default()
+        }));
+    for third_hidden in [false, true] {
+        let mut mesh = nonmanifold.clone();
+        mesh.faces[2].hidden = third_hidden;
+        let raw = wedge_preview(mesh);
+        let (doc, bin) = glb_document(&raw);
+        let normals = corner_normals(&doc, bin, Vec3::ZERO);
+        assert_eq!(normals.len(), if third_hidden { 2 } else { 3 });
+        assert!(
+            has_normal(&normals, Vec3::Y) && has_normal(&normals, -Vec3::Z),
+            "{normals:?}"
+        );
+        assert_eq!(has_normal(&normals, -Vec3::Y), !third_hidden);
+    }
+}
+
+#[test]
+fn smooth_normals_keep_inverse_transpose_and_back_side_orientation() {
+    let mut source = model();
+    let mut mesh = wedge(true);
+    for face in &mut mesh.faces {
+        face.back_material = Some(1);
+    }
+    source.geometry[0].mesh = mesh;
+    source.geometry[1].placed.truncate(1);
+    source.geometry[1].placed[0].transform[0] = -2.;
+    source.geometry[1].placed[0].transform[4] = 3.;
+    source.geometry[1].placed[0].transform[8] = 4.;
+    let bytes = StreamDocument::from_model(&source, Release::R2017)
+        .unwrap()
+        .write();
+    let raw = convert(&bytes, "Зеркальный угол").unwrap().glb;
+    let (doc, bin) = glb_document(&raw);
+    let normal = Vec3::new(0., 0.6, -0.8);
+    for corner in [Vec3::ZERO, Vec3::new(-2., 0., 0.)] {
+        let actual = corner_normals(&doc, bin, corner);
+        assert_eq!(actual.len(), 4);
+        assert_eq!(
+            actual.iter().filter(|n| n.distance(normal) < 1e-6).count(),
+            2,
+            "{actual:?}"
+        );
+        assert_eq!(
+            actual.iter().filter(|n| n.distance(-normal) < 1e-6).count(),
+            2,
+            "{actual:?}"
+        );
+    }
+}
+
+#[test]
+fn native_pero_edge_18272_joins_the_endpoint_normals() {
+    let Some(path) = std::env::var_os("BAZIS_SKP_SMOOTH_TEST_FILE") else {
+        return;
+    };
+    let bytes = std::fs::read(path).unwrap();
+    let out = convert(&bytes, "Проверка сглаживания").unwrap();
+    let (doc, bin) = glb_document(&out.glb);
+    let scene: Value = serde_json::from_slice(&out.scene_json).unwrap();
+    let group = scene["groups"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find_map(|value| value["id"].as_str().filter(|id| id.ends_with("-18409")))
+        .unwrap();
+    let end_points = [
+        Vec3::new(0.09925, 0.259, -0.128),
+        Vec3::new(0.09925, 0.244, -0.128),
+    ];
+    let planes = [
+        Vec3::new(-0.9937122, 0., -0.1119645),
+        Vec3::new(-0.9937122, 0., 0.1119645),
+    ];
+    let mut normals = [[Vec::new(), Vec::new()], [Vec::new(), Vec::new()]];
+    for node in doc["nodes"].as_array().unwrap() {
+        if node["extras"]["groupId"].as_str() != Some(group) || node["mesh"].is_null() {
+            continue;
+        }
+        let mesh = &doc["meshes"][node["mesh"].as_u64().unwrap() as usize];
+        for primitive in mesh["primitives"].as_array().unwrap() {
+            let positions = &primitive["attributes"]["POSITION"];
+            let count = doc["accessors"][positions.as_u64().unwrap() as usize]["count"]
+                .as_u64()
+                .unwrap() as usize;
+            let field = &primitive["attributes"]["NORMAL"];
+            for index in (0..count).step_by(3) {
+                let p = [index, index + 1, index + 2]
+                    .map(|i| Vec3::from(vertex(&doc, bin, positions, i)));
+                let geometric = (p[1] - p[0]).cross(p[2] - p[0]).normalize();
+                let Some(side) = planes
+                    .iter()
+                    .position(|plane| geometric.distance(*plane) < 1e-4)
+                else {
+                    continue;
+                };
+                for (offset, candidate) in p.into_iter().enumerate() {
+                    if let Some(endpoint) = end_points
+                        .iter()
+                        .position(|point| candidate.distance(*point) < 2e-6)
+                    {
+                        normals[endpoint][side].push(Vec3::from(vertex(
+                            &doc,
+                            bin,
+                            field,
+                            index + offset,
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    for [left, right] in normals {
+        assert!(
+            !left.is_empty() && !right.is_empty(),
+            "Не найдены обе видимые грани ребра 18272."
+        );
+        assert!(
+            left.iter()
+                .any(|n| right.iter().any(|m| n.distance(*m) < 1e-5)),
+            "Разрыв нормалей на сглаженном ребре 18272: {left:?} / {right:?}"
+        );
+    }
 }
 
 #[test]
