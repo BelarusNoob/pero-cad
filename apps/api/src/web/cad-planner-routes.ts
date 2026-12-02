@@ -15,7 +15,7 @@ import { WebError, type Scene, type WebRuntime } from './types.js';
 import { disposition, id, requestKey, stringValue } from './web-input.js';
 
 const path = '/cad/planner/projects';
-const plannerBodyLimit = 64 * 1024;
+const plannerBodyLimit = 192 * 1024;
 const maxColdExports = 2;
 
 function preparePlannerRevision(
@@ -25,6 +25,9 @@ function preparePlannerRevision(
   if (!parsed.success) {
     const issue = parsed.error.issues[0];
     throw new WebError(422, issue?.code === 'custom' ? issue.message : 'Проверьте размеры помещения и проёмов в миллиметрах.');
+  }
+  if (base?.room.wallGraph && !parsed.data.wallGraph) {
+    throw new WebError(422, 'Сохраните контур стен через актуальный конструктор.');
   }
   const blocks = plannerBlocksSchema.safeParse(selected === undefined ? [] : selected);
   if (!blocks.success) {

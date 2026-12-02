@@ -10,7 +10,7 @@ const openingFieldNames = ['offsetMm', 'widthMm', 'bottomMm', 'heightMm'] as con
 export type RoomField = (typeof roomFieldNames)[number];
 export type OpeningField = (typeof openingFieldNames)[number];
 export type OpeningDraft = Pick<Opening, 'id' | 'kind' | 'wall'> & Record<OpeningField, string>;
-export type RoomDraft = Record<RoomField, string> & { openings: OpeningDraft[] };
+export type RoomDraft = Record<RoomField, string> & { openings: OpeningDraft[]; wallGraph?: PlannerRoom['wallGraph'] };
 
 export const defaultRoom: PlannerRoom = { widthMm: 3600, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100, openings: [] };
 
@@ -29,7 +29,7 @@ function openingDraft({ id, kind, wall, offsetMm, widthMm, bottomMm, heightMm }:
 export function toRoomDraft(room: PlannerRoom): RoomDraft {
   return {
     widthMm: String(room.widthMm), depthMm: String(room.depthMm), heightMm: String(room.heightMm),
-    wallThicknessMm: String(room.wallThicknessMm), openings: room.openings.map(openingDraft),
+    wallThicknessMm: String(room.wallThicknessMm), openings: room.openings.map(openingDraft), wallGraph: room.wallGraph,
   };
 }
 
@@ -39,6 +39,7 @@ export function readRoom(draft: RoomDraft) {
   return plannerRoomSchema.safeParse({
     widthMm: millimetreInput(draft.widthMm), depthMm: millimetreInput(draft.depthMm),
     heightMm: millimetreInput(draft.heightMm), wallThicknessMm: millimetreInput(draft.wallThicknessMm),
+    wallGraph: draft.wallGraph,
     openings: draft.openings.map(opening => ({
       id: opening.id, kind: opening.kind, wall: opening.wall,
       offsetMm: millimetreInput(opening.offsetMm), widthMm: millimetreInput(opening.widthMm),

@@ -79,7 +79,9 @@ try {
     assert.equal(request.status(), 201);
     projectId = (await request.json()).project.id;
     await owner.goto(base + '/?planner=' + projectId);
-    await owner.getByRole('tab', { name: '3D', exact: true }).click();
+    const tab = owner.getByRole('tab', { name: '3D', exact: true });
+    await owner.locator(ready).or(tab).first().waitFor();
+    if (await tab.isVisible()) await tab.click();
   } else {
     await owner.goto(base);
     await owner.getByRole('button', { name: 'Загрузить модель', exact: true }).click();

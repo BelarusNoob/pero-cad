@@ -21,14 +21,24 @@ export function badGlb(detail?: string): never {
 }
 
 export function readGlbArtifact(bytes: Buffer) {
-  if (bytes.length < 28 || bytes.toString('ascii', 0, 4) !== 'glTF' ||
+  if (bytes.length < 20 || bytes.toString('ascii', 0, 4) !== 'glTF' ||
       bytes.readUInt32LE(4) !== 2 || bytes.readUInt32LE(8) !== bytes.length ||
       bytes.toString('ascii', 16, 20) !== 'JSON') return badGlb();
   const jsonEnd = 20 + bytes.readUInt32LE(12), start = jsonEnd + 8;
+  if (jsonEnd > bytes.length) return badGlb();
+  const doc = JSON.parse(bytes.toString('utf8', 20, jsonEnd)) as Wire;
+  if (doc?.asset?.version !== '2.0') return badGlb();
+  if (jsonEnd === bytes.length) {
+    if (!doc.scenes?.[doc.scene ?? 0] || doc.scenes.some(scene => scene.nodes?.length) ||
+      doc.buffers?.length || doc.nodes?.length || doc.meshes?.length || doc.accessors?.length || doc.bufferViews?.length) {
+      return badGlb();
+    }
+    return { doc: { ...doc, scenes: doc.scenes.map(scene => ({ ...scene, nodes: [] })),
+      buffers: [], nodes: [], meshes: [], materials: [], accessors: [], bufferViews: [] }, bytes, start: jsonEnd };
+  }
   if (start > bytes.length || bytes.toString('latin1', jsonEnd + 4, start) !== 'BIN\0' ||
       start + bytes.readUInt32LE(jsonEnd) !== bytes.length) return badGlb();
-  const doc = JSON.parse(bytes.toString('utf8', 20, jsonEnd)) as Wire;
-  if (doc.asset.version !== '2.0' || doc.buffers.length !== 1 ||
+  if (doc.buffers?.length !== 1 ||
       doc.buffers[0].byteLength > bytes.length - start) return badGlb();
   return { doc, bytes, start };
 }

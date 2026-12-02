@@ -8,6 +8,7 @@ import type { PlannerBlockInstance } from './planner-layout-types.js';
 import { aperture, plannerRoomSchema, sum, walls } from './planner-room-schema.js';
 import type { PlannerRoom, PlannerSnapshot, Wall } from './planner-room-schema.js';
 import { buildRoomScene, roomContextId } from './planner-room.js';
+import { plannerWallGraphMatchesRectangle } from './planner-wall-graph.js';
 import { compileScene } from './scene.js';
 import { material, modelError, webSpecSchema } from './spec.js';
 import type { Module, Scene, Vec3, WebSpec } from './spec.js';
@@ -136,6 +137,9 @@ export function buildPlannerScene(name: string, snapshot: PlannerSnapshot): Scen
   if (!blocks.success)
     throw modelError('MODEL_INVALID', blocks.error.issues[0]?.message ?? 'Проверьте параметры размещённых блоков.');
   if (!blocks.data.length) return context;
+  if (!plannerWallGraphMatchesRectangle(room)) {
+    throw modelError('MODEL_INVALID', 'Сохранённые блоки требуют привязки к стенам изменённого контура.');
+  }
 
   const placed = blocks.data
     .sort((a, b) => walls.indexOf(a.wall) - walls.indexOf(b.wall) || a.offsetMm - b.offsetMm ||
@@ -169,7 +173,7 @@ export function buildPlannerScene(name: string, snapshot: PlannerSnapshot): Scen
     materials: [...context.materials, ...furniture.materials],
     groups: [...(context.groups ?? []), ...(furniture.groups ?? [])],
     panels: [...context.panels, ...furniture.panels],
-    solids: furniture.solids,
+    solids: context.solids?.length ? [...context.solids, ...(furniture.solids ?? [])] : furniture.solids,
     motions: furniture.motions,
     motionWarnings: furniture.motionWarnings,
   };
