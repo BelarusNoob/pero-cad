@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalHash } from '@bazis/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { assignedRevisionScope, assignmentNotFound } from './cad-assembly-store.js';
+import { activeEmbedPublicationJoin } from './cad-review-store.js';
 import { WebError } from './types.js';
 import type { Scene } from './types.js';
 
@@ -100,7 +101,7 @@ type ProjectRow = {
 };
 type ProjectDetailRow = ProjectRow & { error: string | null; revisions: CadRevision[] };
 type Queryable = Pick<Pool, 'query'>;
-type AppearanceScope = { owner: string; projectId: string } | { reviewId: string } |
+type AppearanceScope = { owner: string; projectId: string } | { reviewId: string; embedId?: string } |
   { sessionHash: string; assignmentId: string };
 
 const summaryColumns = `
@@ -135,11 +136,14 @@ function scopedAppearanceRevision(scope: AppearanceScope, revisionId: string) {
     where: 'p.owner_key=$1 AND p.id=$2 AND r.id=$3',
     values: [scope.owner, scope.projectId, revisionId],
   };
-  return {
-    join: 'JOIN cad_reviews s ON s.project_id=r.project_id AND s.revision_id=r.id',
-    where: 's.id=$1 AND r.id=$2 AND s.revoked_at IS NULL',
-    values: [scope.reviewId, revisionId],
+  const join = 'JOIN cad_reviews publication ON publication.project_id=r.project_id AND publication.revision_id=r.id';
+  const where = 'publication.id=$1 AND r.id=$2 AND publication.revoked_at IS NULL';
+  if (scope.embedId !== undefined) return {
+    join: `${join} ${activeEmbedPublicationJoin}`,
+    where: `${where} AND embed.id=$3`,
+    values: [scope.reviewId, revisionId, scope.embedId],
   };
+  return { join, where, values: [scope.reviewId, revisionId] };
 }
 
 function appearanceNotFound(scope: AppearanceScope): WebError {
@@ -177,12 +181,13 @@ export class CadStore {
     return this.readOwnerAppearanceImage({ owner, projectId }, revisionId, imageSha256);
   }
 
-  async getReviewedOwnerAppearance(reviewId: string, revisionId: string): Promise<CadOwnerAppearance[]> {
-    return this.readOwnerAppearance(this.pool, { reviewId }, revisionId);
+  async getReviewedOwnerAppearance(reviewId: string, revisionId: string, embedId?: string): Promise<CadOwnerAppearance[]> {
+    return this.readOwnerAppearance(this.pool, { reviewId, embedId }, revisionId);
   }
 
-  async getReviewedOwnerAppearanceImage(reviewId: string, revisionId: string, imageSha256: string): Promise<CadOwnerAppearanceImage> {
-    return this.readOwnerAppearanceImage({ reviewId }, revisionId, imageSha256);
+  async getReviewedOwnerAppearanceImage(reviewId: string, revisionId: string, imageSha256: string,
+    embedId?: string): Promise<CadOwnerAppearanceImage> {
+    return this.readOwnerAppearanceImage({ reviewId, embedId }, revisionId, imageSha256);
   }
 
   async getAssignedOwnerAppearance(sessionHash: string, assignmentId: string, revisionId: string): Promise<CadOwnerAppearance[]> {

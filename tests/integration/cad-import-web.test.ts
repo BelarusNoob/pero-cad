@@ -552,6 +552,149 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     }
   });
 
+  async function publishForAccessTest(key: string) {
+    const source: Scene = JSON.parse(await readFile(fixtureScene, 'utf8'));
+    const bytes = exportB3dBytesForTest(source);
+    const sent = await app.inject({ url: prefix + '/imports', ...upload(bytes, key, alice) });
+    expect(sent.statusCode).toBe(202);
+    const project = await waitProject(sent.json().project.id);
+    expect(project.status).toBe('ready');
+    const projectPath = prefix + '/projects/' + project.id;
+    const ownerRoute = projectPath + '/review';
+    const revision = project.revisions[0].id;
+    const create = () => app.inject({
+      method: 'POST', url: ownerRoute, headers: { cookie: alice },
+      payload: { revisionId: revision, allowAppearance: true, allowComments: true },
+    });
+    const publication = await create();
+    expect(publication.statusCode).toBe(201);
+    return { bytes, project, projectPath, ownerRoute, create, ...publication.json() };
+  }
+
+  it('выдаёт точный исходник только по разрешению владельца и выбранной публикации', async () => {
+    const { bytes, ownerRoute, review, token } = await publishForAccessTest('source-permission');
+    const guest = { authorization: 'Bearer ' + token, 'x-pero-review-id': review.id };
+    const source = prefix + '/review/source';
+    expect((await app.inject({ url: source, headers: guest })).statusCode).toBe(403);
+    const permissions = (cookie: string, allowOriginal: boolean) => app.inject({
+      method: 'POST', url: ownerRoute + '/' + review.id + '/permissions', headers: { cookie },
+      payload: { allowOriginal, allowDrawings: true },
+    });
+    expect((await permissions(bob, true)).statusCode).toBe(404);
+    const enabled = await permissions(alice, true);
+    expect(enabled.statusCode).toBe(200);
+    expect(enabled.json().review).toMatchObject({ id: review.id, allowOriginal: true, allowDrawings: true });
+    const download = await app.inject({ url: source, headers: guest });
+    expect(download.statusCode).toBe(200);
+    expect(download.rawPayload.equals(bytes)).toBe(true);
+    expect(download.headers['content-disposition']).toMatch(/^attachment;.*\.b3d/u);
+    expect(download.headers['cache-control']).toContain('no-store');
+    expect((await app.inject({ url: source, headers: { ...guest, 'x-pero-review-id': randomUUID() } })).statusCode).toBe(412);
+    expect((await permissions(alice, false)).statusCode).toBe(200);
+    expect((await app.inject({ url: source, headers: guest })).statusCode).toBe(403);
+  });
+
+  it('ведёт отдельный ключ iframe через новые публикации и отзывает его независимо от гостя', async () => {
+    const { bytes, project, projectPath, ownerRoute, create, review, token } = await publishForAccessTest('embed-permission');
+    expect((await app.inject({
+      method: 'POST', url: ownerRoute + '/' + review.id + '/permissions', headers: { cookie: alice },
+      payload: { allowOriginal: true, allowDrawings: true },
+    })).statusCode).toBe(200);
+    const ownerEmbed = (id: string) => ownerRoute + '/' + id + '/embed';
+    const mint = (id: string, cookie = alice) => app.inject({ method: 'POST', url: ownerEmbed(id), headers: { cookie } });
+    expect((await mint(review.id, bob)).statusCode).toBe(404);
+    const issued = await mint(review.id);
+    expect(issued.statusCode).toBe(201);
+    const { embed, token: embedToken } = issued.json();
+    const guest = { authorization: 'Bearer ' + token };
+    const iframe = { authorization: 'Bearer ' + embedToken };
+    expect((await mint(review.id)).statusCode).toBe(409);
+    expect((await app.inject({ url: prefix + '/review', headers: iframe })).statusCode).toBe(404);
+    expect((await app.inject({ url: prefix + '/embed', headers: guest })).statusCode).toBe(404);
+    expect((await app.inject({ url: prefix + '/embed/source', headers: iframe })).statusCode).toBeGreaterThanOrEqual(400);
+    const first = await app.inject({ url: prefix + '/embed', headers: iframe });
+    expect(first.statusCode).toBe(200);
+    expect(first.json().review).toMatchObject({
+      id: review.id, allowAppearance: false, allowComments: false, allowOriginal: false, allowDrawings: false,
+    });
+    const glb = await app.inject({
+      url: prefix + '/embed/glb', headers: { ...iframe, 'x-pero-review-id': review.id },
+    });
+    expect(glb.statusCode).toBe(200);
+    expect(glb.rawPayload.subarray(0,4).toString('ascii')).toBe('glTF');
+
+    const pending = await app.inject({
+      url: projectPath + '/imports', ...upload(bytes, 'embed-permission-next', alice, review.revisionId),
+    });
+    expect(pending.statusCode).toBe(202);
+    const next = await waitProject(project.id);
+    expect(next.status).toBe('ready');
+    const changed = await app.inject({
+      method: 'POST', url: ownerRoute + '/' + review.id + '/publish', headers: { cookie: alice },
+      payload: { revisionId: next.revisions[0].id },
+    });
+    expect(changed.statusCode).toBe(200);
+    const { review: current } = changed.json();
+    expect(current).toMatchObject({ allowOriginal: true, allowDrawings: true });
+    expect((await app.inject({ url: prefix + '/embed', headers: iframe })).json().review.id).toBe(current.id);
+    expect((await app.inject({
+      url: prefix + '/embed/glb', headers: { ...iframe, 'x-pero-review-id': review.id },
+    })).statusCode).toBe(412);
+    async function openStream(kind: 'review' | 'embed', headers: Record<string, string>) {
+      const response = await fetch(httpOrigin + prefix + '/' + kind + '/events', {
+        headers: { ...headers, 'x-pero-review-id': current.id }, signal: AbortSignal.timeout(10_000),
+      });
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      const decoder = new TextDecoder();
+      let buffer = '';
+      return {
+        async next() {
+          while (!buffer.includes('\n\n')) {
+            const chunk = await reader.read();
+            if (chunk.done) throw Error('Поток закрыт до сообщения.');
+            buffer += decoder.decode(chunk.value, { stream: true });
+          }
+          const end = buffer.indexOf('\n\n');
+          const frame = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          return frame;
+        },
+        close: () => reader.cancel().catch(() => undefined),
+      };
+    }
+    const embedStream = await openStream('embed', iframe);
+    try {
+      expect(await embedStream.next()).toContain('"allowOriginal":false');
+      const guestStream = await openStream('review', guest);
+      try {
+        expect(await guestStream.next()).toContain('"allowOriginal":true');
+        expect((await app.inject({
+          method: 'DELETE', url: ownerEmbed(current.id) + '/' + embed.id, headers: { cookie: alice },
+        })).statusCode).toBe(204);
+        for (;;) {
+          if ((await embedStream.next()).startsWith('event: revoked')) break;
+        }
+        expect(await guestStream.next()).toContain('event: access');
+        expect(await guestStream.next()).toContain('event: access');
+      } finally {
+        await guestStream.close();
+      }
+    } finally {
+      await embedStream.close();
+    }
+    expect((await app.inject({ url: prefix + '/embed', headers: iframe })).statusCode).toBe(404);
+    expect((await app.inject({ url: prefix + '/review', headers: guest })).statusCode).toBe(200);
+    const reissued = await mint(current.id);
+    expect(reissued.statusCode).toBe(201);
+    const lastIframe = { authorization: 'Bearer ' + reissued.json().token };
+    expect((await app.inject({ url: prefix + '/embed', headers: lastIframe })).statusCode).toBe(200);
+    expect((await app.inject({ method: 'DELETE', url: ownerRoute + '/' + current.id,
+      headers: { cookie: alice } })).statusCode).toBe(204);
+    expect((await create()).statusCode).toBe(201);
+    expect((await app.inject({ url: prefix + '/embed', headers: lastIframe })).statusCode).toBe(404);
+  });
+
   it('сохраняет общий декор выбранной панели только в обзоре с разрешением владельца', async () => {
     const source: Scene = JSON.parse(await readFile(fixtureScene, 'utf8'));
     source.materials.push({ id: 'front-glass-proof', name: 'Панель для проверки', kind: 'front', color: '#b3cfa9', thickness: 4, unit: 'м²' });

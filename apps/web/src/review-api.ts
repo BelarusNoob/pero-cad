@@ -5,8 +5,10 @@ import type { ReviewCamera } from './review-camera';
 import type { DecorPage } from './types';
 
 export const reviewPath = '/api/web/cad/review';
-type ReviewResource = '/scene' | '/glb' | '/events' | '/appearance' | '/comments' | '/base-appearance' | `/base-appearance/images/${string}` | `/decors?${string}` | `/decors/${string}/${DecorImageKind}`;
+type ReviewResource = '/scene' | '/glb' | '/events' | '/source' | '/appearance' | '/comments' | '/base-appearance' | `/base-appearance/images/${string}` | `/decors?${string}` | `/decors/${string}/${DecorImageKind}`;
 
+export type ReviewMode = 'review' | 'embed';
+export type ReviewDocuments = { allowOriginal: boolean; allowDrawings: boolean };
 export type ReviewMetadata = {
   id: string;
   revisionId: string;
@@ -15,11 +17,12 @@ export type ReviewMetadata = {
   name: string;
   allowAppearance: boolean;
   allowComments: boolean;
-};
+} & ReviewDocuments;
 export type ReviewPublication = {
   token: string;
   reviewId: string;
   signal: AbortSignal;
+  mode?: ReviewMode;
   onAccessFailure: (failure: ApiError) => void;
 };
 export type ReviewAppearance = { version: number; overrides: { partId: string; decorId: string }[] };
@@ -35,9 +38,19 @@ export type ReviewComments = { version: number; comments: ReviewComment[] };
 type CommentChange = Pick<ReviewComment, 'partId' | 'text' | 'view'>;
 type ReviewWrite = { body: DecorChange | CommentChange; key?: string };
 
-async function requestReview(token: string, asset: ReviewResource | '', signal: AbortSignal, reviewId?: string, change?: ReviewWrite) {
+export function reviewBasePath(mode?: ReviewMode) {
+  return mode === 'embed' ? '/api/web/cad/embed' : reviewPath;
+}
+
+function embedAsset(asset: ReviewResource) {
+  return asset === '/scene' || asset === '/glb' || asset === '/events' || asset === '/base-appearance' ||
+    asset.startsWith('/base-appearance/images/');
+}
+
+async function requestReview(token: string, mode: ReviewMode | undefined, asset: ReviewResource | '', signal: AbortSignal,
+  reviewId?: string, change?: ReviewWrite) {
   signal.throwIfAborted();
-  const response = await fetch(reviewPath + asset, {
+  const response = await fetch(reviewBasePath(mode) + asset, {
     signal, credentials: 'omit', mode: 'same-origin', referrerPolicy: 'no-referrer',
     redirect: 'error', cache: 'no-store',
     headers: {
@@ -58,14 +71,17 @@ async function requestReview(token: string, asset: ReviewResource | '', signal: 
   return response;
 }
 
-export async function readReviewMetadata(token: string, signal: AbortSignal): Promise<{ review: ReviewMetadata }> {
-  return (await requestReview(token, '', signal)).json();
+export async function readReviewMetadata(token: string, signal: AbortSignal, mode?: ReviewMode): Promise<{ review: ReviewMetadata }> {
+  return (await requestReview(token, mode, '', signal)).json();
 }
 
 export async function readReviewAsset(publication: ReviewPublication, asset: ReviewResource, signal: AbortSignal, change?: ReviewWrite) {
+  if (publication.mode === 'embed' && (change || !embedAsset(asset))) {
+    throw new ApiError(403, 'Во встроенном обзоре доступен просмотр модели.');
+  }
   const requestSignal = publication.signal === signal ? signal : AbortSignal.any([publication.signal, signal]);
   try {
-    return await requestReview(publication.token, asset, requestSignal, publication.reviewId, change);
+    return await requestReview(publication.token, publication.mode, asset, requestSignal, publication.reviewId, change);
   } catch (failure) {
     requestSignal.throwIfAborted();
     if (failure instanceof ApiError && failure.status === 412) publication.onAccessFailure(failure);
@@ -75,6 +91,34 @@ export async function readReviewAsset(publication: ReviewPublication, asset: Rev
 
 export function reviewDenied(failure: unknown): failure is ApiError {
   return failure instanceof ApiError && [401, 403, 404, 410].includes(failure.status);
+}
+
+function originalFilename(disposition: string | null) {
+  const header = disposition ?? '';
+  const encoded = /(?:^|;)\s*filename\*\s*=\s*UTF-8'[^']*'([^;]*)/iu.exec(header)?.[1];
+  let extended: string | undefined;
+  try { extended = encoded && decodeURIComponent(encoded.trim()); } catch { /* Используем обычное имя. */ }
+  const ordinary = /(?:^|;)\s*filename\s*=\s*(?:"([^"]*)"|([^;]*))/iu.exec(header);
+  for (const candidate of [extended, ordinary?.[1] ?? ordinary?.[2]]) {
+    const name = candidate?.trim().split(/[\\/]/u).at(-1);
+    const model = /^(.*)\.(b3d|skp)$/iu.exec(name ?? '');
+    if (!model) continue;
+    const stem = model[1].replace(/[<>:"|?*\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu, '-')
+      .replace(/^[. ]+|[. ]+$/gu, '').slice(0, 120).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
+    if (stem && !/^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(stem)) return `${stem}.${model[2].toLowerCase()}`;
+  }
+  return 'Исходная модель';
+}
+
+export async function readReviewOriginal(publication: ReviewPublication, signal: AbortSignal) {
+  const response = await readReviewAsset(publication, '/source', signal);
+  const blob = await response.blob();
+  publication.signal.throwIfAborted();
+  signal.throwIfAborted();
+  if (!blob.size || /^(?:application\/(?:problem\+)?json|text\/html)(?:;|$)/iu.test(blob.type)) {
+    throw new ApiError(502, 'Сервер не вернул исходник модели.');
+  }
+  return { blob, filename: originalFilename(response.headers.get('Content-Disposition')) };
 }
 
 export async function reviewAppearance(publication: ReviewPublication, signal: AbortSignal, change?: DecorChange): Promise<ReviewAppearance> {

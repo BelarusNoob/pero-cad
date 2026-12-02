@@ -77,7 +77,7 @@ describe.skipIf(!connectionString)('публичное согласование 
     expect(Buffer.from(token, 'base64url')).toHaveLength(32);
     expect(review).toEqual({
       id: expect.any(String), revisionId: first.revisionId, number: 1, publishedAt: expect.any(String),
-      allowAppearance: false, allowComments: false,
+      allowAppearance: false, allowComments: false, allowOriginal: false, allowDrawings: false,
     });
     expect(await reviews.active(aliceReviewAccess, first.id)).toEqual(review);
     expect(await reviews.check(token)).toBe(true);
@@ -113,7 +113,9 @@ describe.skipIf(!connectionString)('публичное согласование 
     const current = await reviews.guest(token);
     expect(current).toMatchObject({ revisionId: next.revisionId, number: 2, allowAppearance: true, allowComments: true });
     expect(current.id).not.toBe(initial.id);
-    expect(await reviews.watchState(token)).toEqual({ reviewId: current.id, appearanceVersion: 0, commentsVersion: 0 });
+    expect(await reviews.watchState(token)).toEqual({
+      reviewId: current.id, appearanceVersion: 0, commentsVersion: 0, allowOriginal: false, allowDrawings: false,
+    });
     expect(await reviews.asset(token, 'scene', current.id)).toEqual(next.scene);
     await expect(reviews.asset(token, 'scene', initial.id)).rejects.toMatchObject({ statusCode: 412 });
     await expect(reviews.addComment(token, { ...note, requestKey: randomUUID() }, initial.id)).rejects.toMatchObject({ statusCode: 412 });
@@ -281,7 +283,9 @@ describe.skipIf(!connectionString)('публичное согласование 
     const { review, token } = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId);
     expect(review.allowComments).toBe(false);
     expect((await reviews.guest(token)).allowComments).toBe(false);
-    expect(await reviews.watchState(token)).toEqual({ reviewId: review.id, appearanceVersion: 0, commentsVersion: 0 });
+    expect(await reviews.watchState(token)).toEqual({
+      reviewId: review.id, appearanceVersion: 0, commentsVersion: 0, allowOriginal: false, allowDrawings: false,
+    });
     await expect(reviews.comments(token)).rejects.toMatchObject({ statusCode: 403 });
     const request = { requestKey: randomUUID(), partId: uploaded.scene.panels[0].id, text: 'Уточните материал.', view };
     await expect(reviews.addComment(token, request)).rejects.toMatchObject({ statusCode: 403 });
@@ -303,7 +307,9 @@ describe.skipIf(!connectionString)('публичное согласование 
         text: request.text, view, createdAt: expect.any(String) }],
     });
     expect(await reviews.comments(token)).toEqual(saved);
-    expect(await reviews.watchState(token)).toEqual({ reviewId: review.id, appearanceVersion: 0, commentsVersion: 1 });
+    expect(await reviews.watchState(token)).toEqual({
+      reviewId: review.id, appearanceVersion: 0, commentsVersion: 1, allowOriginal: false, allowDrawings: false,
+    });
     await expect(reviews.addComment(token, { ...request, text: 'Другой текст' })).rejects.toMatchObject({ statusCode: 409 });
     await expect(reviews.addComment(token, { ...request, view: { ...view, zoom: 1.4 } })).rejects.toMatchObject({ statusCode: 409 });
     await expect(reviews.addComment(token, { ...request, requestKey: randomUUID(), partId: 'missing-part' }))

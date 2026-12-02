@@ -111,7 +111,7 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-im
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-room.mjs \
   --base-url "$base_url" --layout --planner-review > "$output/cad-mobile-planner.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-review.mjs \
-  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --republish --comments --part-name top \
+  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --republish --comments --part-name top --embed \
   > "$output/cad-republish.json"
 node scripts/acceptance/browser/cad-assembler-session.mjs \
   --base-url "$base_url" > "$output/cad-assembler-session.json"

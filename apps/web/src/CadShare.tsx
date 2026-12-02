@@ -1,14 +1,22 @@
 import { Link2, LoaderCircle, RefreshCw, Unlink } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
-import { ApiError, errorText } from './api';
+import type { FormEvent, ReactNode } from 'react';
+import { ApiError, errorText, json } from './api';
 import { revisionNumber } from './format';
+import './review-sharing.css';
 
-type OwnerReview = { id: string; revisionId: string; number: number; publishedAt: string; allowAppearance: boolean; allowComments: boolean };
+type DownloadPermissions = { allowOriginal: boolean; allowDrawings: boolean };
+type OwnerReview = DownloadPermissions & {
+  id: string; revisionId: string; number: number; publishedAt: string; allowAppearance: boolean; allowComments: boolean;
+};
 type OwnerReviewResponse = { review: OwnerReview | null };
 type PublishedReview = { review: OwnerReview; token: string };
 type IssuedReviewLink = { reviewId: string; url: string };
-type ReviewAction = 'create' | 'republish' | 'revoke';
+type ReviewEmbed = { id: string; createdAt: string };
+type IssuedEmbedCode = { embedId: string; code: string };
+type ReviewAction = 'create' | 'republish' | 'revoke' | 'permissions' | 'create-embed' | 'revoke-embed';
+
+const trackMountedRequest = (signal: AbortSignal) => () => !signal.aborted;
 
 async function request(path: string, init?: RequestInit) {
   const response = await fetch(path, { mode: 'same-origin', cache: 'no-store', ...init });
@@ -25,10 +33,12 @@ async function readReview(endpoint: string, signal: AbortSignal) {
   return result.review;
 }
 
+function reviewResource(endpoint: string, reviewId: string, resource: 'publish' | 'permissions' | 'embed') {
+  return `${endpoint}/${encodeURIComponent(reviewId)}/${resource}`;
+}
+
 export async function republishReview(endpoint: string, reviewId: string, revisionId: string, signal: AbortSignal) {
-  const response = await request(`${endpoint}/${encodeURIComponent(reviewId)}/publish`, {
-    method: 'POST', signal, body: JSON.stringify({ revisionId }), headers: { 'Content-Type': 'application/json' },
-  });
+  const response = await request(reviewResource(endpoint, reviewId, 'publish'), { ...json({ revisionId }), signal });
   const result: Pick<PublishedReview, 'review'> = await response.json();
   return result.review;
 }
@@ -37,21 +47,64 @@ export function rebindReviewLink(issued: IssuedReviewLink | undefined, previousR
   return issued?.reviewId === previousReviewId ? { ...issued, reviewId } : undefined;
 }
 
+export const reviewAccessApi = {
+  async setPermissions(endpoint: string, reviewId: string, { allowOriginal, allowDrawings }: DownloadPermissions, signal: AbortSignal) {
+    const response = await request(reviewResource(endpoint, reviewId, 'permissions'), {
+      ...json({ allowOriginal, allowDrawings }), signal,
+    });
+    const { review }: { review: OwnerReview } = await response.json();
+    return review;
+  },
+  async readEmbed(endpoint: string, reviewId: string, signal: AbortSignal) {
+    const response = await request(reviewResource(endpoint, reviewId, 'embed'), { signal });
+    const { embed }: { embed: ReviewEmbed | null } = await response.json();
+    return embed;
+  },
+  async createEmbed(endpoint: string, reviewId: string, signal: AbortSignal): Promise<{ embed: ReviewEmbed; token: string }> {
+    return (await request(reviewResource(endpoint, reviewId, 'embed'), { method: 'POST', signal })).json();
+  },
+  async revokeEmbed(endpoint: string, reviewId: string, embedId: string, signal: AbortSignal) {
+    await request(`${reviewResource(endpoint, reviewId, 'embed')}/${encodeURIComponent(embedId)}`, { method: 'DELETE', signal });
+  },
+};
+
+export function reviewEmbedCode(token: unknown, site: string) {
+  if (typeof token !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(token)) return undefined;
+  const padded = token.replaceAll('-', '+').replaceAll('_', '/') + '=';
+  if (btoa(atob(padded)) !== padded) return undefined;
+  try {
+    const base = new URL(site);
+    if ((base.protocol !== 'https:' && base.protocol !== 'http:') || base.username || base.password) return undefined;
+    const address = new URL('/api/web/embed', base.origin);
+    address.hash = new URLSearchParams({ embed: token }).toString();
+    return `<iframe src="${address.href}" title="3D-модель PERO CAD" width="640" height="480" loading="lazy" referrerpolicy="no-referrer" allowfullscreen></iframe>`;
+  } catch {
+    return undefined;
+  }
+}
+
+export function confirmedEmbedCode(issued: IssuedEmbedCode | undefined, embed?: ReviewEmbed | null) {
+  return issued?.embedId === embed?.id ? issued : undefined;
+}
+
 type CadShareProps = {
   projectId: string;
   revisionId: string;
   selectedRevisionNumber: number;
   canPublish?: boolean;
+  originalDownloadAvailable?: boolean;
   onPublished?: () => void;
   renderContainer?: (content: ReactNode) => ReactNode;
   onExpired: (error: ApiError) => void;
+  trackReviewRequest?: (signal: AbortSignal) => () => boolean;
 };
 
 export function CadShare(props: CadShareProps) {
   return <ProjectShare key={props.projectId} {...props} />;
 }
 
-function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublish = true, onExpired, onPublished, renderContainer }: CadShareProps) {
+function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublish = true, originalDownloadAvailable = false,
+  onExpired, onPublished, renderContainer, trackReviewRequest = trackMountedRequest }: CadShareProps) {
   const endpoint = `/api/web/cad/projects/${encodeURIComponent(projectId)}/review`;
   const [active, setActive] = useState<OwnerReview | null>();
   const [issued, setIssued] = useState<IssuedReviewLink>();
@@ -61,26 +114,44 @@ function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublis
   const [pendingAction, setPendingAction] = useState<ReviewAction>();
   const [allowAppearance, setAllowAppearance] = useState(false);
   const [allowComments, setAllowComments] = useState(false);
+  const [permissionDraft, setPermissionDraft] = useState<{ reviewId: string; values: DownloadPermissions }>();
+  const [embedState, setEmbedState] = useState<{ reviewId: string; embed: ReviewEmbed | null }>();
+  const [embedError, setEmbedError] = useState('');
+  const [issuedEmbed, setIssuedEmbed] = useState<IssuedEmbedCode>();
   const reading = useRef<AbortController | null>(null);
+  const readingEmbed = useRef<AbortController | null>(null);
   const mutation = useRef<AbortController | null>(null);
-  const copyVersion = useRef(0);
+  const copying = useRef<AbortController | null>(null);
   const linkField = useRef<HTMLInputElement>(null);
-  const link = issued && issued.reviewId === active?.id ? issued.url : '';
+  const embedField = useRef<HTMLTextAreaElement>(null);
+  const activeId = active?.id;
+  const link = issued?.reviewId === activeId ? issued?.url ?? '' : '';
+  const embed = embedState?.reviewId === activeId ? embedState?.embed : undefined;
+  const embedCode = confirmedEmbedCode(issuedEmbed, embed)?.code ?? '';
   const busy = pendingAction !== undefined;
   const canRepublish = canPublish && active != null && active.revisionId !== revisionId;
+  const savedPermissions = {
+    allowOriginal: originalDownloadAvailable && active?.allowOriginal === true,
+    allowDrawings: active?.allowDrawings === true,
+  };
+  const permissions = permissionDraft?.reviewId === activeId ? permissionDraft?.values ?? savedPermissions : savedPermissions;
+  const permissionsChanged = permissions.allowOriginal !== savedPermissions.allowOriginal || permissions.allowDrawings !== savedPermissions.allowDrawings;
 
   useLayoutEffect(() => {
     if (mutation.current) return;
     const abort = new AbortController();
+    const isCurrent = trackReviewRequest(abort.signal);
+    if (!isCurrent()) return;
     reading.current = abort;
     readReview(endpoint, abort.signal)
       .then(review => {
-        if (abort.signal.aborted) return;
+        if (!isCurrent()) return;
         setActive(review);
         setIssued(current => current?.reviewId === review?.id ? current : undefined);
+        if (!review) setIssuedEmbed(undefined);
       })
       .catch(failure => {
-        if (abort.signal.aborted) return;
+        if (!isCurrent()) return;
         if (failure instanceof ApiError && failure.status === 401) onExpired(failure);
         else setError(errorText(failure));
       });
@@ -88,84 +159,154 @@ function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublis
       abort.abort();
       if (reading.current === abort) reading.current = null;
     };
-  }, [endpoint, onExpired, refresh]);
+  }, [endpoint, onExpired, refresh, trackReviewRequest]);
+
+  useLayoutEffect(() => {
+    if (!activeId) return;
+    const abort = new AbortController();
+    const isCurrent = trackReviewRequest(abort.signal);
+    if (!isCurrent()) return;
+    readingEmbed.current = abort;
+    setEmbedError('');
+    reviewAccessApi.readEmbed(endpoint, activeId, abort.signal).then(result => {
+      if (!isCurrent()) return;
+      setEmbedState({ reviewId: activeId, embed: result });
+      setIssuedEmbed(current => confirmedEmbedCode(current, result));
+    }).catch(failure => {
+      if (!isCurrent()) return;
+      if (failure instanceof ApiError && failure.status === 401) onExpired(failure);
+      else setEmbedError(errorText(failure));
+    });
+    return () => {
+      abort.abort();
+      if (readingEmbed.current === abort) readingEmbed.current = null;
+    };
+  }, [endpoint, activeId, onExpired, trackReviewRequest]);
 
   useLayoutEffect(() => () => mutation.current?.abort(), []);
-  useLayoutEffect(() => () => { copyVersion.current++; }, [link]);
+  useLayoutEffect(() => () => copying.current?.abort(), [link, embedCode]);
 
-  async function changeReview(mode: 'toggle' | 'republish') {
-    if (mutation.current || active === undefined || !active && !canPublish) return;
-    if (mode === 'republish' && !canRepublish) return;
+  function refreshReview() {
+    setActive(undefined);
+    setEmbedState(undefined);
+    setRefresh(value => value + 1);
+  }
+
+  async function perform<T>(action: ReviewAction, send: (signal: AbortSignal) => Promise<T>, apply: (result: T) => void) {
+    if (mutation.current) return;
     const controller = new AbortController();
+    const isCurrent = trackReviewRequest(controller.signal);
+    if (!isCurrent()) return;
     mutation.current = controller;
     reading.current?.abort();
-    copyVersion.current++;
-    setPendingAction(mode === 'republish' ? mode : active ? 'revoke' : 'create');
+    if (action !== 'permissions') readingEmbed.current?.abort();
+    copying.current?.abort();
+    setPendingAction(action);
     setError('');
     setActionStatus('');
     try {
-      if (active && mode === 'republish') {
-        const review = await republishReview(endpoint, active.id, revisionId, controller.signal);
-        if (controller.signal.aborted) return;
+      const result = await send(controller.signal);
+      if (isCurrent()) apply(result);
+    } catch (failure) {
+      if (!isCurrent()) return;
+      if (failure instanceof ApiError && failure.status === 401) onExpired(failure);
+      else {
+        setError(errorText(failure));
+        refreshReview();
+      }
+    } finally {
+      if (mutation.current === controller) mutation.current = null;
+      if (isCurrent()) setPendingAction(undefined);
+    }
+  }
+
+  function changeReview(mode: 'toggle' | 'republish') {
+    if (mode === 'republish') {
+      if (!active || !canRepublish) return;
+      void perform('republish', signal => republishReview(endpoint, active.id, revisionId, signal), review => {
         setActive(review);
         setIssued(current => rebindReviewLink(current, active.id, review.id));
         setActionStatus(`Редакция ${revisionNumber(review.number)} опубликована. Ссылка на обзор осталась прежней.`);
         onPublished?.();
-        return;
-      }
-
-      if (active) {
+      });
+    } else if (active) {
+      void perform('revoke', async signal => {
         try {
-          await request(`${endpoint}/${encodeURIComponent(active.id)}`, { method: 'DELETE', signal: controller.signal });
+          await request(`${endpoint}/${encodeURIComponent(active.id)}`, { method: 'DELETE', signal });
         } catch (failure) {
           if (!(failure instanceof ApiError && failure.status === 404)) throw failure;
         }
-        if (controller.signal.aborted) return;
-        setActive(undefined);
-        setIssued(undefined);
-        const review = await readReview(endpoint, controller.signal);
-        if (controller.signal.aborted) return;
+        return readReview(endpoint, signal);
+      }, review => {
         setActive(review);
+        setIssued(undefined);
+        setIssuedEmbed(undefined);
+        setEmbedState(undefined);
         if (review && review.id !== active.id) setActionStatus('Появилась другая публикация. Проверьте её редакцию.');
-        return;
-      }
-
-      const response = await request(endpoint, {
-        method: 'POST', signal: controller.signal, body: JSON.stringify({ revisionId, allowAppearance, allowComments }),
-        headers: { 'Content-Type': 'application/json' },
       });
-      const published: PublishedReview = await response.json();
-      if (controller.signal.aborted) return;
-      const address = new URL('/', window.location.origin);
-      address.hash = new URLSearchParams({ review: published.token }).toString();
-      setActive(published.review);
-      setIssued({ reviewId: published.review.id, url: address.href });
-      onPublished?.();
-    } catch (failure) {
-      if (controller.signal.aborted) return;
-      if (failure instanceof ApiError && failure.status === 401) onExpired(failure);
-      else {
-        setActive(undefined);
-        setError(errorText(failure));
-        setRefresh(value => value + 1);
-      }
-    } finally {
-      if (mutation.current === controller) mutation.current = null;
-      if (!controller.signal.aborted) setPendingAction(undefined);
+    } else if (active === null && canPublish) {
+      void perform('create', async signal => {
+        const response = await request(endpoint, { ...json({ revisionId, allowAppearance, allowComments }), signal });
+        return response.json() as Promise<PublishedReview>;
+      }, published => {
+        const address = new URL('/', window.location.origin);
+        address.hash = new URLSearchParams({ review: published.token }).toString();
+        setActive(published.review);
+        setIssued({ reviewId: published.review.id, url: address.href });
+        onPublished?.();
+      });
     }
   }
 
-  async function copy() {
-    if (!link || mutation.current) return;
-    const version = ++copyVersion.current;
+  function savePermissions(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (!active || !permissionsChanged) return;
+    void perform('permissions', signal => reviewAccessApi.setPermissions(endpoint, active.id, permissions, signal), review => {
+      setActive(review);
+      setPermissionDraft(undefined);
+      setActionStatus('Права скачивания сохранены.');
+    });
+  }
+
+  function createEmbed() {
+    if (!active || embed !== null) return;
+    void perform('create-embed', signal => reviewAccessApi.createEmbed(endpoint, active.id, signal), result => {
+      const code = reviewEmbedCode(result.token, window.location.origin);
+      setEmbedState({ reviewId: active.id, embed: result.embed });
+      setIssuedEmbed(code ? { embedId: result.embed.id, code } : undefined);
+      if (code) setActionStatus('Код встраивания создан.');
+      else setError('Не удалось подготовить код встраивания.');
+    });
+  }
+
+  function revokeEmbed() {
+    if (!active || !embed) return;
+    void perform('revoke-embed', signal => reviewAccessApi.revokeEmbed(endpoint, active.id, embed.id, signal), () => {
+      setEmbedState({ reviewId: active.id, embed: null });
+      setIssuedEmbed(undefined);
+      setActionStatus('Встраивание отозвано.');
+    });
+  }
+
+  async function copy(kind: 'link' | 'embed') {
+    const text = kind === 'link' ? link : embedCode;
+    if (!text || mutation.current) return;
+    copying.current?.abort();
+    const controller = new AbortController();
+    const isCurrent = trackReviewRequest(controller.signal);
+    if (!isCurrent()) return;
+    copying.current = controller;
     try {
-      await navigator.clipboard.writeText(link);
-      if (copyVersion.current === version) setActionStatus('Ссылка скопирована.');
+      await navigator.clipboard.writeText(text);
+      if (isCurrent()) setActionStatus(kind === 'link' ? 'Ссылка скопирована.' : 'Код встраивания скопирован.');
     } catch {
-      if (copyVersion.current !== version) return;
-      linkField.current?.focus();
-      linkField.current?.select();
-      setActionStatus('Скопируйте выделенную ссылку.');
+      if (!isCurrent()) return;
+      const field = kind === 'link' ? linkField.current : embedField.current;
+      field?.focus();
+      field?.select();
+      setActionStatus(kind === 'link' ? 'Скопируйте выделенную ссылку.' : 'Скопируйте выделенный код.');
+    } finally {
+      if (copying.current === controller) copying.current = null;
     }
   }
 
@@ -173,7 +314,7 @@ function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublis
   const content = <section className="cad-share" aria-label="Обзор по ссылке">
     <div className="cad-actions">
       {active === undefined && (error ?
-        <button className="button secondary" type="button" onClick={() => { setError(''); setRefresh(value => value + 1); }}>Повторить проверку обзора</button> :
+        <button className="button secondary" type="button" disabled={busy} onClick={() => { setError(''); refreshReview(); }}>Повторить проверку обзора</button> :
         <span className="muted" role="status">Проверяем обзор…</span>)}
       {(active || active === null && canPublish) && <>
         {canRepublish && <button className="button primary" type="button" disabled={busy} onClick={() => void changeReview('republish')}>
@@ -201,8 +342,66 @@ function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublis
     </div>
     {active && (link ? <div className="cad-share-link">
       <input ref={linkField} type="url" aria-label="Ссылка на обзор" value={link} readOnly onFocus={event => event.currentTarget.select()} />
-      <button className="button secondary" type="button" disabled={busy} onClick={() => void copy()}>Скопировать ссылку</button>
+      <button className="button secondary" type="button" disabled={busy} onClick={() => void copy('link')}>Скопировать ссылку</button>
     </div> : <p className="muted">Используйте сохранённую ссылку на этот обзор. Чтобы выдать новую, отключите обзор и опубликуйте его снова.</p>)}
+    {active && <>
+      <details className="cad-share-settings">
+        <summary>Доступ к документам</summary>
+        <form className="cad-share-settings-body" method="post" onSubmit={savePermissions}>
+          {originalDownloadAvailable && <label className="cad-share-option">
+            <input type="checkbox" checked={permissions.allowOriginal} disabled={busy} onChange={event => setPermissionDraft({
+              reviewId: active.id, values: { ...permissions, allowOriginal: event.target.checked },
+            })} />Разрешить скачивать исходный файл
+          </label>}
+          <label className="cad-share-option">
+            <input type="checkbox" checked={permissions.allowDrawings} disabled={busy} onChange={event => setPermissionDraft({
+              reviewId: active.id, values: { ...permissions, allowDrawings: event.target.checked },
+            })} />Разрешить скачивать чертежи
+          </label>
+          <p className="muted">Гость сможет скачать чертежи после их добавления к редакции.</p>
+          <div className="cad-actions">
+            <button type="submit" className="button secondary" disabled={busy || !permissionsChanged}>
+              {pendingAction === 'permissions' && <LoaderCircle size={16} className="spin" />}
+              Сохранить права скачивания
+            </button>
+          </div>
+        </form>
+      </details>
+      <details className="cad-share-settings">
+        <summary>Встраивание на сайт</summary>
+        <div className="cad-share-settings-body">
+          {embed === undefined && (embedError ? <>
+            <p className="form-error" role="alert">{embedError}</p>
+            <div className="cad-actions">
+              <button type="button" className="button secondary" disabled={busy} onClick={() => { setError(''); refreshReview(); }}>
+                Повторить проверку встраивания
+              </button>
+            </div>
+          </> : <p className="muted" role="status">Проверяем встраивание…</p>)}
+          {embed === null && <div className="cad-actions">
+            <button type="button" className="button secondary" disabled={busy} onClick={createEmbed}>
+              {pendingAction === 'create-embed' && <LoaderCircle size={16} className="spin" />}
+              Создать код встраивания
+            </button>
+          </div>}
+          {embed && <>
+            {embedCode ? <label className="cad-share-embed-field">Код встраивания
+              <textarea ref={embedField} readOnly spellCheck={false} value={embedCode} rows={3}
+                onFocus={event => event.currentTarget.select()} />
+            </label> : <p className="muted">Используйте ранее выданный код. Чтобы получить новый, отзовите встраивание и создайте его снова.</p>}
+            <div className="cad-actions">
+              {embedCode && <button type="button" className="button secondary" disabled={busy} onClick={() => void copy('embed')}>
+                Скопировать код
+              </button>}
+              <button type="button" className="button secondary" disabled={busy} onClick={revokeEmbed}>
+                {pendingAction === 'revoke-embed' && <LoaderCircle size={16} className="spin" />}
+                Отозвать встраивание
+              </button>
+            </div>
+          </>}
+        </div>
+      </details>
+    </>}
     {actionStatus && <p role="status">{actionStatus}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </section>;

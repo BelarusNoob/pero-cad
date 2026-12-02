@@ -212,9 +212,10 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, onExp
 
 function noPoll() { return false; }
 
-function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, trackAssignmentRequest, onModels, onRevision, onExpired }: {
+function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest, onModels, onRevision, onExpired }: {
   id: string; revisionId?: string; dark: boolean; compact: boolean; assignmentsEnabled: boolean;
   trackAssignmentRequest: (signal: AbortSignal) => () => boolean;
+  trackReviewRequest: (signal: AbortSignal) => () => boolean;
   onModels: () => void;
   onRevision: (revisionId?: string) => void; onExpired: SessionExpired;
 }) {
@@ -303,6 +304,7 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
       </Button> : actions}
     </div>
     {revision ? <CadShare projectId={id} revisionId={revision.id} selectedRevisionNumber={revision.number} onExpired={onExpired}
+      trackReviewRequest={trackReviewRequest} originalDownloadAvailable
       renderContainer={compact ? mobileActions : undefined} /> : compact && mobileActions(null)}
     {assignmentRevision && assignmentOpenFor === assignmentScope &&
       <ModelAssignments key={assignmentScope} projectId={id} revision={assignmentRevision} trackRequest={trackAssignmentRequest}
@@ -328,7 +330,7 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   </main>;
 }
 
-export function CadImport({ projectId, revisionId, account, dark, assignmentsEnabled, trackAssignmentRequest,
+export function CadImport({ projectId, revisionId, account, dark, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest,
   onHome, onModels, onProject, onRevision, onExpired }: {
   projectId?: string;
   revisionId?: string;
@@ -336,6 +338,7 @@ export function CadImport({ projectId, revisionId, account, dark, assignmentsEna
   dark: boolean;
   assignmentsEnabled: boolean;
   trackAssignmentRequest: (signal: AbortSignal) => () => boolean;
+  trackReviewRequest: (signal: AbortSignal) => () => boolean;
   onHome: () => void;
   onModels: () => void;
   onProject: (id: string) => void;
@@ -353,6 +356,7 @@ export function CadImport({ projectId, revisionId, account, dark, assignmentsEna
     </header>}
     {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} dark={dark} compact={compact}
       assignmentsEnabled={assignmentsEnabled} trackAssignmentRequest={trackAssignmentRequest} onModels={onModels}
-      onRevision={onRevision} onExpired={onExpired} /> : <CadProjects onProject={onProject} onExpired={onExpired} />}
+      trackReviewRequest={trackReviewRequest} onRevision={onRevision} onExpired={onExpired} /> :
+      <CadProjects onProject={onProject} onExpired={onExpired} />}
   </div>;
 }
