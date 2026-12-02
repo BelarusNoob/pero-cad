@@ -22,7 +22,8 @@ it('показывает скачивание упаковщика, команд
   expect(source.includes('/api/web/cad/bazis/packager')).toBe(true);
   expect(source).toContain('Скачать упаковщик');
   expect(source).toContain('Node.js 22');
-  expect(source).toMatch(/<details>[\s\S]{0,280}node cad-pack-bazis\.mjs --capture … --texture-root … --output …[\s\S]{0,180}<\/details>/u);
+  const command = source.match(/<details>[\s\S]*?<\/details>/gu)?.find(details => details.includes('Команда упаковки'));
+  expect(command).toMatch(/node cad-pack-bazis\.mjs[\s\S]*?--capture …[\s\S]*?--texture-root …[\s\S]*?--output …/u);
   expect(source).toMatch(/Готовая папка[\s\S]{0,140}model\.b3d[\s\S]{0,70}manifest\.json[\s\S]{0,70}textures/u);
 });
 
