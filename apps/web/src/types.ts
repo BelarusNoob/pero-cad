@@ -103,6 +103,7 @@ export interface Scene {
   importWarnings?: { partId: string; code: 'UNSUPPORTED_B3D_MACHINING'; count: number }[];
   groups?: { id: string; name: string; moduleId: string; parentId?: string }[];
   motions?: Motion[];
+  estimatedMotionIds?: string[];
   motionWarnings?: { motionId: string; partId: string; againstId: string; at: number; message: string }[];
   floorY?: number;
   bounds?: { min: Vec3; max: Vec3 };

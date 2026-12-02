@@ -9,11 +9,13 @@ import { useArchivedTextures } from './use-decor-images';
 import { useOwnerDecor } from './use-owner-decor';
 import type { OwnerDecorActions } from './use-owner-decor';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
+import { MotionSettings } from './MotionSettings';
+import type { ImportMotionSetting } from './MotionSettings';
 import { useCommentFocus } from './review-comments';
 import { OwnerReviewComments } from './ReviewComments';
 import { dateLabel, revisionNumber } from './format';
 import { Brand } from './ProjectList';
-import type { Scene } from './types';
+import type { Part, Scene } from './types';
 import { loadModelView } from './Workspace';
 import { useCadMutation } from './use-cad-mutation';
 import { useCadRead } from './use-cad-read';
@@ -23,6 +25,10 @@ type ImportStatus = 'queued' | 'running' | 'ready' | 'failed';
 type CadProjectSummary = { id: string; kind: 'import'; name: string; updatedAt: string; status: ImportStatus };
 type CadRevision = { id: string; number: number; createdAt: string; sourceName: string; sourceFormat: 'b3d' | 'skp' };
 type CadProject = CadProjectSummary & { error: string | null; revisions: CadRevision[] };
+type CadRevisionEdit = { kind: 'appearance'; changes: DecorChange[] } |
+  { kind: 'motions'; targetId: string; motion: ImportMotionSetting | null };
+type OwnerMotionActions = { editable: boolean; busy: boolean;
+  onSave: (targetId: string, setting: ImportMotionSetting | null) => Promise<boolean> };
 
 const statusLabels: Record<ImportStatus, string> = {
   queued: 'Ожидает обработки',
@@ -161,9 +167,10 @@ function CadProjects({ onProject, onExpired }: { onProject: (id: string) => void
   </main>;
 }
 
-function CadRevisionView({ projectId, revision, dark, appearance, onExpired }: {
+function CadRevisionView({ projectId, revision, dark, appearance, motions, onExpired }: {
   projectId: string; revision: CadRevision; dark: boolean; onExpired: SessionExpired;
   appearance?: Omit<OwnerDecorActions, 'mode' | 'saved'>;
+  motions?: OwnerMotionActions;
 }) {
   const read = useCallback((signal: AbortSignal) => request<Scene>(assetPath(projectId, revision.id, 'scene'), { signal }), [projectId, revision.id]);
   const model = useCadRead(read, noPoll, onExpired);
@@ -175,6 +182,7 @@ function CadRevisionView({ projectId, revision, dark, appearance, onExpired }: {
   const base = useArchivedTextures(archive.data, readImage);
   const editor = useOwnerDecor(appearance && { ...appearance, editable: appearance.editable && !!archive.data && !archive.error,
     mode: 'import', saved: archive.data?.overrides ?? [] }, onExpired, base.textures);
+  const [motionPart, setMotionPart] = useState<Part>();
   const commentView = useCommentFocus();
   const loading = <div className="empty-state" role="status"><LoaderCircle size={26} className="spin" />Открываем 3D…</div>;
   if (model.error) return <CadReadError message={model.error} onRetry={() => model.refresh()} />;
@@ -189,9 +197,12 @@ function CadRevisionView({ projectId, revision, dark, appearance, onExpired }: {
     <Suspense fallback={loading}>
       <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
         dark={dark} allowLegacyMaterials={false} reviewAppearance={editor.reviewAppearance}
+        onMotionSettings={motions?.editable && !motions.busy && !editor.panel ? setMotionPart : undefined}
         reviewComment={{ active: commentView.active }} />
     </Suspense>
     {editor.panel}
+    {motions?.editable && motionPart && <MotionSettings part={motionPart} scene={model.data}
+      busy={motions.busy} onSave={motions.onSave} onClose={() => setMotionPart(undefined)} />}
   </>;
 }
 
@@ -205,7 +216,7 @@ function CadWorkspace({ id, revisionId, dark, onRevision, onExpired }: {
     (await request<{ project: CadProject }>(projectPath(id), { signal })).project, [id]);
   const info = useCadRead(read, pending, onExpired);
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [decorRevision, setDecorRevision] = useState<number>();
+  const [savedRevision, setSavedRevision] = useState<{ kind: CadRevisionEdit['kind']; number: number }>();
   const mutation = useCadMutation(onExpired);
   const project = info.data;
   if (!project) return <main className="cad-workspace workspace">
@@ -217,18 +228,27 @@ function CadWorkspace({ id, revisionId, dark, onRevision, onExpired }: {
   const isCurrent = !!revision && revision.id === latest?.id;
   const editable = isCurrent && !pending(project) && !uploadOpen;
 
-  async function saveDecor(changes: DecorChange[]) {
+  async function saveRevision({ kind, ...update }: CadRevisionEdit) {
     if (!editable || !revision || mutation.busy) return false;
-    const payload = { baseRevisionId: revision.id, changes };
-    const next = await mutation.save(payload, (key, signal) => request<{ project: CadProject }>(`${projectPath(id)}/appearance`, {
+    const payload = { baseRevisionId: revision.id, ...update };
+    const next = await mutation.save(payload, (key, signal) => request<{ project: CadProject }>(`${projectPath(id)}/${kind}`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
       body: JSON.stringify(payload), signal,
     }));
     if (!next) return false;
     info.refresh(next.project);
     onRevision();
-    setDecorRevision(next.project.revisions[0]?.number);
+    const number = next.project.revisions[0]?.number;
+    if (number !== undefined) setSavedRevision({ kind, number });
     return true;
+  }
+
+  async function saveMotion(targetId: string, motion: ImportMotionSetting | null) {
+    try { return await saveRevision({ kind: 'motions', targetId, motion }); }
+    catch (failure) {
+      if (failure instanceof ApiError && failure.status === 409) info.refresh();
+      throw failure;
+    }
   }
   return <main className="cad-workspace workspace">
     <div className="cad-project-heading">
@@ -252,14 +272,17 @@ function CadWorkspace({ id, revisionId, dark, onRevision, onExpired }: {
     {revision && <CadShare projectId={id} revisionId={revision.id} onExpired={onExpired} />}
     {pending(project) && <div className="cad-status" role="status"><LoaderCircle size={15} className="spin" />{statusLabels[project.status]}</div>}
     {project.status === 'failed' && <p className="cad-status cad-import-error" role="alert">{project.error || 'Не удалось подготовить 3D-модель.'}</p>}
-    {decorRevision !== undefined && revision?.number === decorRevision &&
-      <p className="cad-status" role="status">Декоры сохранены в редакции {revisionNumber(decorRevision)}.</p>}
+    {savedRevision && revision?.number === savedRevision.number && <p className="cad-status" role="status">
+      {savedRevision.kind === 'motions' ? 'Движение сохранено' : 'Декоры сохранены'} в редакции {revisionNumber(savedRevision.number)}.
+    </p>}
     {info.error && <CadReadError message={info.error} onRetry={() => info.refresh()} />}
     {uploadOpen && <CadUpload project={project} onExpired={onExpired} onCancel={() => setUploadOpen(false)} onConflict={() => info.refresh()}
       onQueued={next => { info.refresh(next); setUploadOpen(false); onRevision(); }} />}
     <section className="workspace-panel cad-review-view" aria-label="Просмотр модели">
       {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
-        appearance={isCurrent ? { editable, busy: mutation.busy, onSave: saveDecor, onStale: () => info.refresh() } : undefined} /> :
+        appearance={isCurrent ? { editable, busy: mutation.busy,
+          onSave: changes => saveRevision({ kind: 'appearance', changes }), onStale: () => info.refresh() } : undefined}
+        motions={isCurrent ? { editable, busy: mutation.busy, onSave: saveMotion } : undefined} /> :
         <div className="empty-state"><Box size={31} /><h2>{pending(project) ? 'Подготавливаем модель' : '3D-модель пока недоступна'}</h2></div>}
     </section>
   </main>;
