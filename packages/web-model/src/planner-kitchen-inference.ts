@@ -3,7 +3,7 @@ import { z } from 'zod';
 import { callModel, type ProviderMessage } from './go.js';
 import { inferenceCancelled } from './inference-watchdog.js';
 import { plannerTemplates } from './planner-catalog.js';
-import { plannerKitchenIntentSchema, type PlannerKitchenIntent } from './planner-kitchen-contract.js';
+import { plannerKitchenIntentSchema, plannerKitchenTemplateIds, type PlannerKitchenIntent } from './planner-kitchen-contract.js';
 import { plannerRoomSchema, type PlannerRoom } from './planner-room-schema.js';
 import { plannerWallGraphMatchesRectangle } from './planner-wall-graph.js';
 import { parseProviderJson } from './provider-json.js';
@@ -22,7 +22,8 @@ const modelAnswer = z.discriminatedUnion('kind', [
 ]).refine(answer => answer.kind === 'clarify' || answer.layout.shape === 'straight' ||
   answer.layout.legs.every(leg => leg.offsetMm === undefined));
 
-const catalog = JSON.stringify(plannerTemplates.map(({ id, name, group, min, max }) => ({ id, name, group, min, max })));
+const catalog = JSON.stringify(plannerTemplates.filter(item => plannerKitchenTemplateIds.has(item.id))
+  .map(({ id, name, group, min, max }) => ({ id, name, group, min, max })));
 const instructions = [
   'Преобразуй просьбу пользователя в задание для параметрического конструктора кухни. Поддерживаются прямая (straight) и Г-образная (corner) кухни из каталога.',
   'Используй внутренние размеры сохранённой комнаты и проёмы. Ширина комнаты — длина стен back (задней) и front (передней), глубина — длина left (левой) и right (правой).',

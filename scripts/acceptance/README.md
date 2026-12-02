@@ -82,6 +82,12 @@ node scripts/acceptance/browser/cad-place-items.mjs --base-url "$PERO_BASE_URL"
 node scripts/acceptance/browser/cad-interior-catalog.mjs --base-url "$PERO_BASE_URL"
 ```
 
+`cad-parametric-catalog.mjs` сверяет состав параметрического каталога, ищет зеркальный шкаф, задаёт ширину 800 мм и ставит его на косую стену. Он открывает створку с зеркалом и скачивает мебельный B3D после сохранения.
+
+```sh
+node scripts/acceptance/browser/cad-parametric-catalog.mjs --base-url "$PERO_BASE_URL"
+```
+
 ## Приёмка архива проектов
 
 Сценарий открывает архив с главной, переходит на прямую ссылку старой редакции, скачивает B3D и сверяет его байты с контрольным SHA-256. Контрольный отчёт содержит адрес стенда, идентификаторы проекта и редакции, путь выгрузки, размер и SHA-256.
