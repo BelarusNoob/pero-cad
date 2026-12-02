@@ -79,12 +79,22 @@ function sameFile(a, b) {
   return a.dev === b.dev && a.ino === b.ino;
 }
 
-async function privateFile(path, action) {
+async function openPrivateFile(path) {
   const previous = requirePrivate(path);
   const file = await open(path, readFlags);
   try {
     const actual = checkPrivate(await file.stat(), false);
     check(sameFile(previous, actual), 'The archive file changed during verification');
+    return file;
+  } catch (error) {
+    await file.close();
+    throw error;
+  }
+}
+
+async function privateFile(path, action) {
+  const file = await openPrivateFile(path);
+  try {
     return await action(file);
   } finally {
     await file.close();
@@ -342,22 +352,45 @@ function manifestTables(manifest) {
   return tables;
 }
 
-export async function loadArchive(archive) {
+async function* positionalChunks(file) {
+  // Проверка SHA пользуется pread и оставляет текущую позицию FD на нуле для stdin pg_restore.
+  const buffer = Buffer.allocUnsafe(block);
+  let position = 0;
+  while (true) {
+    const { bytesRead } = await file.read(buffer, 0, buffer.length, position);
+    if (bytesRead === 0) return;
+    yield buffer.subarray(0, bytesRead);
+    position += bytesRead;
+  }
+}
+
+export async function loadArchive(archive, { keepDump = false } = {}) {
   requirePrivate(archive, { directory: true });
   const manifest = await privateFile(join(archive, 'manifest.json'), async file =>
     JSON.parse(utf8.decode(await file.readFile())));
   const tables = manifestTables(manifest);
   async function verify(file, name) {
-    const actual = await digestStream(file.createReadStream({ start: 0, highWaterMark: block, autoClose: false }));
+    const actual = await digestStream(positionalChunks(file));
     check(isDeepStrictEqual(actual, manifest.files[name]), 'An archive checksum does not match');
   }
-  await privateFile(join(archive, 'data.dump'), file => verify(file, 'data.dump'));
-  const textures = await privateFile(join(archive, 'textures.tar'), async file => {
-    await verify(file, 'textures.tar');
-    return readTextureArchive(file);
-  });
-  check(isDeepStrictEqual(textureManifest(textures), manifest.textures), 'The texture catalogue checksums do not match');
-  return { manifest, tables, textures };
+  const dump = await openPrivateFile(join(archive, 'data.dump'));
+  let transferred = false;
+  try {
+    await verify(dump, 'data.dump');
+    const textures = await privateFile(join(archive, 'textures.tar'), async file => {
+      await verify(file, 'textures.tar');
+      return readTextureArchive(file);
+    });
+    check(isDeepStrictEqual(textureManifest(textures), manifest.textures), 'The texture catalogue checksums do not match');
+    if (keepDump) {
+      transferred = true;
+      return { manifest, tables, textures, dump };
+    }
+    return { manifest, tables, textures };
+  } finally {
+    // Успешный keepDump отдаёт владение FileHandle вызывающему восстановлению.
+    if (!transferred) await dump.close();
+  }
 }
 
 export async function restoreTextures(archive, directory) {
