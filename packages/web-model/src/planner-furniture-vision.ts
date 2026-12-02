@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import sharp from 'sharp';
 import { z } from 'zod';
 import { id } from './geometry-schema.js';
 import { callModel, type ProviderMessage } from './go.js';
@@ -210,15 +211,6 @@ function measuredItem(item: MeasuredItem, sharedHeight: number | undefined, shar
   if (item.height && (!item.height.mm || !proof(item.height, 'height', evidence, item))) return `Укажите высоту блока «${item.name}» в миллиметрах.`;
   if (item.depth && (!item.depth.mm || !proof(item.depth, 'depth', evidence, item))) return `Укажите глубину блока «${item.name}» в миллиметрах.`;
   const widthMm = item.width.mm, heightMm = item.height?.mm ?? sharedHeight, depthMm = item.depth?.mm ?? sharedDepth;
-  if (item.templateId) {
-    const template = plannerTemplates.find(candidate => candidate.id === item.templateId);
-    if (!template) return `Выберите шаблон из каталога для блока «${item.name}».`;
-    const sizes = { widthMm, heightMm, depthMm };
-    if ((Object.keys(sizes) as (keyof typeof sizes)[]).some(axis => {
-      const value = sizes[axis];
-      return value !== undefined && (value < template.min[axis] || value > template.max[axis]);
-    })) return `Уточните размеры блока «${item.name}» в диапазоне выбранного шаблона.`;
-  }
   return { name: item.name, family: item.family, ...(item.templateId && { templateId: item.templateId }), widthMm,
     ...(heightMm !== undefined && { heightMm }), ...(depthMm !== undefined && { depthMm }) };
 }
@@ -262,13 +254,28 @@ function readObservation(message: ProviderMessage, hasReference: boolean) {
   }
 }
 
-function imagePart(raster: PlannerFurnitureRaster) {
+function sourcePng(raster: PlannerFurnitureRaster) {
   const { png, widthPx, heightPx, page } = raster;
   if (!Number.isInteger(page) || page < 1 || png.length < 24 ||
     !png.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) || png.toString('ascii', 12, 16) !== 'IHDR' ||
     png.readUInt32BE(16) !== widthPx || png.readUInt32BE(20) !== heightPx || widthPx < 1 || heightPx < 1)
     throw modelError('MODEL_INVALID', 'Не удалось прочитать выбранное изображение схемы или отделки.');
-  return { type: 'image_url', image_url: { url: 'data:image/png;base64,' + png.toString('base64') } };
+  return png;
+}
+
+function imagePart(bytes: Buffer, format: 'png' | 'jpeg') {
+  return { type: 'image_url', image_url: { url: `data:image/${format};base64,${bytes.toString('base64')}` } };
+}
+
+async function referencePart(raster: PlannerFurnitureRaster) {
+  const png = sourcePng(raster);
+  try {
+    const bytes = await sharp(png).resize({ width: 512, height: 512, fit: 'inside', withoutEnlargement: true })
+      .flatten({ background: 'white' }).jpeg({ quality: 84 }).toBuffer();
+    return imagePart(bytes, 'jpeg');
+  } catch {
+    throw modelError('MODEL_INVALID', 'Не удалось подготовить референс внешнего вида.');
+  }
 }
 
 function invalidAnswer() {
@@ -290,13 +297,14 @@ export async function inferPlannerFurniture(input: PlannerFurnitureVisionInput,
   const labels = diagramLabels(diagram?.labels ?? []);
   const evidence = { instruction, labels, defaultUnit: documentUnit(labels), aspect: diagram ? diagram.heightPx / diagram.widthPx : 1 };
   const context = { room: { walls, heightMm: room.data.heightMm, openings: room.data.openings }, blocks: snapshot.blocks ?? [],
-    templates: plannerTemplates.map(({ id, name, group, min, max, defaults }) => ({ id, name, group, min, max, defaults })) };
+    templates: plannerTemplates.map(({ id, name, group }) => ({ id, name, group })) };
   const content = [{ type: 'text', text: instruction || 'Подготовь предложение по выбранным исходникам.' },
     ...(diagram ? [{ type: 'text', text: 'Схема мебели и её подписи\n' + JSON.stringify({
       page: diagram.page, widthPx: diagram.widthPx, heightPx: diagram.heightPx, labels,
-    }) }, imagePart(diagram)] : []),
-    ...(reference ? [{ type: 'text', text: 'Референс внешнего вида. Материал, тон и цвет.' }, imagePart(reference)] : []),
+    }) }, imagePart(sourcePng(diagram), 'png')] : []),
+    ...(reference ? [{ type: 'text', text: 'Референс внешнего вида. Материал, тон и цвет.' }, await referencePart(reference)] : []),
   ];
+  if (signal?.aborted) throw inferenceCancelled();
   let response: ProviderMessage;
   try {
     response = await invoke({

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ModelCall, ProviderMessage } from '../src/go.js';
 import type { PlannerSourceLabel } from '../src/planner-ai-source-types.js';
 import type { PlannerSnapshot } from '../src/planner-room-schema.js';
+import { placeMeasuredFurniture } from '../src/planner-furniture-match.js';
 import { inferPlannerFurniture } from '../src/planner-furniture-vision.js';
 import { withProviderReceipts, type ProviderCallReceipt } from '../src/provider-receipt.js';
 
@@ -42,7 +43,7 @@ const system = (request: ModelCall) => (request.messages[0] as { content: string
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); });
 
 describe('Разбор схемы мебели и отделки', () => {
-  it('передаёт схему и референс как два подписанных изображения и сохраняет все прочитанные размеры', async () => {
+  it('передаёт точную схему и компактный референс и сохраняет все прочитанные размеры', async () => {
     const invoke = vi.fn(async (_: ModelCall) => reply(observation));
     await expect(inferPlannerFurniture(input, invoke)).resolves.toEqual({ kind: 'layout', rows: [{ wall: 'back', offsetMm: 1500,
       items: [
@@ -60,10 +61,21 @@ describe('Разбор схемы мебели и отделки', () => {
     expect(user.content[1].text).toContain('Схема мебели');
     expect(user.content[2].image_url?.url).toBe('data:image/png;base64,' + diagram.png.toString('base64'));
     expect(user.content[3].text).toContain('Референс');
-    expect(user.content[4].image_url?.url).toBe('data:image/png;base64,' + reference.png.toString('base64'));
+    const referenceUrl = user.content[4].image_url?.url ?? '';
+    expect(referenceUrl).toMatch(/^data:image\/jpeg;base64,/u);
+    const referenceJpeg = Buffer.from(referenceUrl.split(',')[1], 'base64');
+    await expect(sharp(referenceJpeg).metadata()).resolves.toMatchObject({ format: 'jpeg', width: 512, height: 353 });
+    const sample = await sharp(referenceJpeg).extract({ left: 256, top: 176, width: 1, height: 1 }).raw().toBuffer();
+    expect([...sample].every((channel, index) => Math.abs(channel - [184, 149, 112][index]) <= 4)).toBe(true);
+    await expect(sharp(reference.png).metadata()).resolves.toMatchObject({ format: 'png', width: 1060, height: 730 });
     expect(system(request)).toContain('"lengthMm":4200');
     expect(system(request)).toContain('"id":"wardrobe-mirror"');
     expect(system(request)).toContain('"id":"base-drawers"');
+    const [, catalogContext] = system(request).split('\nСохранённое помещение и каталог\n');
+    const { templates } = JSON.parse(catalogContext);
+    expect(templates.find((template: { id: string }) => template.id === 'base-drawers')).toEqual({
+      id: 'base-drawers', name: 'Нижний шкаф с ящиками', group: 'lower',
+    });
     expect(JSON.stringify(request)).not.toContain('DO-NOT-INFER-DIMENSIONS');
     expect(request.outputValidator?.validate(reply(observation))).toBe(true);
   });
@@ -109,6 +121,20 @@ describe('Разбор схемы мебели и отделки', () => {
     await expect(inferPlannerFurniture({ ...input, reference: undefined, diagram: { ...diagram, labels: [] },
       instruction: 'Отступ 1500 мм, ширина духовки 600 мм, высота 900 мм, глубина 620 мм.' }, async () => reply(measured)))
       .resolves.toMatchObject({ kind: 'clarify', message: expect.stringMatching(/какого конца стены/u) });
+  });
+
+  it('сохраняет подтверждённые размеры, если подсказанный шаблон не подходит', async () => {
+    const request = { ...input, instruction: 'По схеме ширина шкафа с ящиками 1050 мм.' };
+    for (const templateId of ['base-drawers', 'unknown-drawers']) {
+      const answer = await inferPlannerFurniture(request, async () => reply({ ...observation, rows: [{ ...row, items: [
+        { ...row.items[2], templateId, width: { mm: 1050, quote: 'ширина шкафа с ящиками 1050 мм' } },
+      ] }] }));
+      expect(answer).toMatchObject({ kind: 'layout', rows: [{ items: [{ widthMm: 1050, heightMm: 900, depthMm: 620 }] }] });
+      if (answer.kind !== 'layout') throw new Error(answer.message);
+      const placed = placeMeasuredFurniture('Контроль каталога', snapshot, answer.rows);
+      expect(placed.snapshot.blocks).toMatchObject([{ templateId: 'base-deep-drawers',
+        dimensions: { widthMm: 1050, heightMm: 900, depthMm: 620 } }]);
+    }
   });
 
   it('сохраняет источник отделки и отвергает посторонние свойства, инструменты и второй JSON', async () => {
