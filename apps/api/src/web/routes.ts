@@ -17,6 +17,8 @@ import { renderBazisOpenModelScript } from './bazis-export-open-script.js';
 import { registerAssemblyDocumentRoutes } from './cad-assembly-document-routes.js';
 import { registerCadAssemblyRoutes } from './cad-assembly-routes.js';
 import { CadAssemblyStore } from './cad-assembly-store.js';
+import { registerCadCuttingRoutes } from './cad-cutting-routes.js';
+import { CadCuttingStore } from './cad-cutting-store.js';
 import { createCadImportWorker } from './cad-import-worker.js';
 import { registerCadLibraryRoutes } from './cad-library-routes.js';
 import { CadLibraryStore } from './cad-library-store.js';
@@ -364,6 +366,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     const cad = new CadStore(pool, objects);
     registerCadAssemblyRoutes(app, { store: new CadAssemblyStore(pool, objects), cad, requireMaster, requireAssembler });
     registerCadLibraryRoutes(app, { store: new CadLibraryStore(pool, cad), requireOwner: request => requireSession(request, 'write') });
+    registerCadCuttingRoutes(app, { cad, store: new CadCuttingStore(pool), requireOwner: request => requireSession(request, 'write') });
     registerCadTextureFolderRoutes(app, { cad, requireOwner: request => requireSession(request, 'write') });
     const importWorker = createCadImportWorker(cad, options.convertCadImport);
     app.addHook('onReady', async () => { importWorker.start(); });
