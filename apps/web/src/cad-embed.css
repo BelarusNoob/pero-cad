@@ -1,0 +1,16 @@
+.cad-embed-shell .cad-project-heading {
+  padding-block: 8px;
+}
+
+.cad-embed-shell .cad-workspace .cad-review-view {
+  min-height: clamp(200px, calc(100dvh - 64px), 325px);
+}
+
+.cad-review-original {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.cad-review-original button {
+  min-height: 44px;
+}

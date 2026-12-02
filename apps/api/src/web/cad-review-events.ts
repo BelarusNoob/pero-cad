@@ -7,6 +7,7 @@ const connectionLimit = 256;
 type Listener = { ready: (state: CadReviewWatchState) => void; close: (revoked?: boolean) => void };
 type ReviewChannel = {
   reviewId: string;
+  embedId?: string;
   listeners: Set<Listener>;
   authorized: () => Promise<CadReviewWatchState | null>;
   checking: boolean;
@@ -22,7 +23,7 @@ export class CadReviewEvents {
   private connections = 0;
   private stopped = false;
 
-  async stream(reply: FastifyReply, reviewId: string, authorized: () => Promise<CadReviewWatchState | null>) {
+  async stream(reply: FastifyReply, reviewId: string, authorized: () => Promise<CadReviewWatchState | null>, embedId?: string) {
     if (this.stopped || this.connections >= connectionLimit) {
       throw new WebError(503, 'Подключение к обзору временно недоступно.');
     }
@@ -38,7 +39,8 @@ export class CadReviewEvents {
     response.writeHead(200);
     response.flushHeaders();
 
-    const channel = this.channels.get(reviewId) ?? this.openChannel(reviewId, authorized);
+    const channelKey = embedId === undefined ? reviewId : `embed:${embedId}:${reviewId}`;
+    const channel = this.channels.get(channelKey) ?? this.openChannel(channelKey, reviewId, authorized, embedId);
     const listener: Listener = {
       ready: state => {
         if (!response.destroyed && !response.writableNeedDrain) response.write(frame('access', state));
@@ -48,7 +50,7 @@ export class CadReviewEvents {
         this.connections--;
         if (!channel.listeners.size) {
           clearInterval(channel.timer);
-          this.channels.delete(reviewId);
+          this.channels.delete(channelKey);
         }
         if (!response.destroyed && !response.writableEnded) response.end(revoked ? frame('revoked') : undefined);
       },
@@ -62,10 +64,10 @@ export class CadReviewEvents {
     await this.check(channel);
   }
 
-  private openChannel(id: string, authorized: () => Promise<CadReviewWatchState | null>) {
-    const channel: ReviewChannel = { reviewId: id, authorized, listeners: new Set(), checking: false };
+  private openChannel(key: string, reviewId: string, authorized: () => Promise<CadReviewWatchState | null>, embedId?: string) {
+    const channel: ReviewChannel = { reviewId, embedId, authorized, listeners: new Set(), checking: false };
     channel.timer = setInterval(() => void this.check(channel), heartbeatMs).unref();
-    this.channels.set(id, channel);
+    this.channels.set(key, channel);
     return channel;
   }
 
@@ -90,8 +92,25 @@ export class CadReviewEvents {
     if (channel) void this.check(channel);
   }
 
+  refreshPublication(reviewId: string) {
+    for (const channel of this.channels.values()) {
+      if (channel.reviewId === reviewId) void this.check(channel);
+    }
+  }
+
   revoke(reviewId: string) {
-    for (const listener of this.channels.get(reviewId)?.listeners ?? []) listener.close(true);
+    this.revokeMatching(channel => channel.reviewId === reviewId);
+  }
+
+  revokeEmbed(embedId: string) {
+    this.revokeMatching(channel => channel.embedId === embedId);
+  }
+
+  private revokeMatching(matches: (channel: ReviewChannel) => boolean) {
+    for (const channel of this.channels.values()) {
+      if (!matches(channel)) continue;
+      for (const listener of channel.listeners) listener.close(true);
+    }
   }
 
   shutdown() {

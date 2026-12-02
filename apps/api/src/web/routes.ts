@@ -21,7 +21,7 @@ import { registerCadPlannerRoutes } from './cad-planner-routes.js';
 import { CadPlannerSources } from './cad-planner-sources.js';
 import { CadPlannerStore } from './cad-planner-store.js';
 import { CadReviewEvents } from './cad-review-events.js';
-import { CadReviewStore, type CadReviewCommentView, type ReviewOwnerAccess } from './cad-review-store.js';
+import { CadReviewStore, type CadGuestReview, type CadReviewCommentView, type ReviewAudience, type ReviewOwnerAccess } from './cad-review-store.js';
 import { CAD_UPLOAD_LIMIT, CadStore, type CadSourceFormat } from './cad-store.js';
 import type { WebOptions } from './config.js';
 import { registerDecorsRoutes } from './decors-route.js';
@@ -358,18 +358,53 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     const reviewEvents = new CadReviewEvents();
     app.addHook('preClose', async () => { reviewEvents.shutdown(); });
 
-    async function readReviewRevision<T>(request: FastifyRequest, reply: FastifyReply,
-      read: (reviewId: string, revisionId: string) => Promise<T>): Promise<T> {
-      const token = reviewToken(request, reply);
-      const review = await reviews.guest(token, expectedReviewId(request));
-      try {
-        return await read(review.id, review.revisionId);
-      } catch (error) {
-        // Редакция могла смениться между проверкой токена и чтением сохранённой отделки.
-        if (error instanceof WebError && error.statusCode === 404) await reviews.guest(token, review.id);
-        throw error;
+    function registerReviewViewer(path: string, audience: ReviewAudience) {
+      async function resolve(token: string, expectedId?: string): Promise<{ review: CadGuestReview; embedId?: string }> {
+        if (audience === 'embed') return reviews.embedded(token, expectedId);
+        return { review: await reviews.guest(token, expectedId) };
       }
+
+      async function readRevision<T>(request: FastifyRequest, reply: FastifyReply,
+        read: (reviewId: string, revisionId: string, embedId?: string) => Promise<T>): Promise<T> {
+        const token = reviewToken(request, reply);
+        const { review, embedId } = await resolve(token, expectedReviewId(request));
+        try {
+          return await read(review.id, review.revisionId, embedId);
+        } catch (error) {
+          // Отзыв или новая публикация могли пройти между проверкой токена и чтением отделки.
+          if (error instanceof WebError && error.statusCode === 404) await resolve(token, review.id);
+          throw error;
+        }
+      }
+
+      app.get(path, async (request, reply) => {
+        const { review } = await resolve(reviewToken(request, reply));
+        return { review };
+      });
+      app.get(`${path}/base-appearance`, async (request, reply) => ({
+        overrides: await readRevision(request, reply, (id, revisionId, embedId) =>
+          cad.getReviewedOwnerAppearance(id, revisionId, embedId)),
+      }));
+      app.get<{ Params: { sha256: string } }>(`${path}/base-appearance/images/:sha256`, async (request, reply) => {
+        const texture = await readRevision(request, reply, (id, revisionId, embedId) =>
+          cad.getReviewedOwnerAppearanceImage(id, revisionId, ownerAppearanceImageHash(request.params.sha256), embedId));
+        return reply.type(texture.mimeType).send(texture.bytes);
+      });
+      app.get(`${path}/scene`, async (request, reply) =>
+        reviews.asset(reviewToken(request, reply), 'scene', expectedReviewId(request), audience));
+      app.get(`${path}/glb`, async (request, reply) => {
+        const data = await reviews.asset(reviewToken(request, reply), 'glb', expectedReviewId(request), audience);
+        return reply.type('model/gltf-binary').send(data);
+      });
+      app.get(`${path}/events`, { exposeHeadRoute: false }, async (request, reply) => {
+        const token = reviewToken(request, reply);
+        const { review, embedId } = await resolve(token, expectedReviewId(request));
+        await reviewEvents.stream(reply, review.id, () => reviews.watchState(token, undefined, audience), embedId);
+      });
     }
+
+    registerReviewViewer('/cad/review', 'guest');
+    registerReviewViewer('/cad/embed', 'embed');
 
     app.get<{ Params: { projectId: string } }>('/cad/projects/:projectId/review', async request => ({
       review: await reviews.active(await reviewOwner(request), id(request.params.projectId, 'Проект не найден.')),
@@ -397,8 +432,43 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
         const reviewId = id(request.params.reviewId, 'Обзор не найден.');
         const revisionId = id(stringValue(request.body?.revisionId, 'редакцию', 36), 'Редакция не найдена.');
         const { review, replaced } = await reviews.republish(owner, projectId, reviewId, revisionId);
-        if (replaced) reviewEvents.refresh(reviewId);
+        if (replaced) reviewEvents.refreshPublication(reviewId);
         return { review };
+      },
+    );
+    app.post<{ Params: { projectId: string; reviewId: string }; Body: { allowOriginal?: unknown; allowDrawings?: unknown } }>(
+      '/cad/projects/:projectId/review/:reviewId/permissions', { bodyLimit: 1024 }, async request => {
+        const owner = await reviewOwner(request);
+        const projectId = id(request.params.projectId, 'Проект не найден.');
+        const reviewId = id(request.params.reviewId, 'Обзор не найден.');
+        const { allowOriginal, allowDrawings } = request.body ?? {};
+        if (typeof allowOriginal !== 'boolean' || typeof allowDrawings !== 'boolean') {
+          throw new WebError(400, 'Укажите разрешения на скачивание исходника и чертежей.');
+        }
+        const review = await reviews.setDocumentPermissions(owner, projectId, reviewId, { allowOriginal, allowDrawings });
+        reviewEvents.refresh(review.id);
+        return { review };
+      },
+    );
+    const embedPath = '/cad/projects/:projectId/review/:reviewId/embed';
+    app.get<{ Params: { projectId: string; reviewId: string } }>(embedPath, async request => ({
+      embed: await reviews.activeEmbed(await reviewOwner(request), id(request.params.projectId, 'Проект не найден.'),
+        id(request.params.reviewId, 'Обзор не найден.')),
+    }));
+    app.post<{ Params: { projectId: string; reviewId: string } }>(embedPath, { bodyLimit: 1024 }, async (request, reply) => {
+      const owner = await reviewOwner(request);
+      const projectId = id(request.params.projectId, 'Проект не найден.');
+      const reviewId = id(request.params.reviewId, 'Обзор не найден.');
+      return reply.code(201).send(await reviews.issueEmbed(owner, projectId, reviewId));
+    });
+    app.delete<{ Params: { projectId: string; reviewId: string; embedId: string } }>(
+      `${embedPath}/:embedId`, async (request, reply) => {
+        const owner = await reviewOwner(request);
+        const projectId = id(request.params.projectId, 'Проект не найден.');
+        const reviewId = id(request.params.reviewId, 'Обзор не найден.');
+        const embedId = id(request.params.embedId, 'Ключ встраивания не найден.');
+        if (await reviews.revokeEmbed(owner, projectId, reviewId, embedId)) reviewEvents.revokeEmbed(embedId);
+        return reply.code(204).send();
       },
     );
     app.delete<{ Params: { projectId: string; reviewId: string } }>(
@@ -411,14 +481,10 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
       },
     );
 
-    app.get('/cad/review', async (request, reply) => ({ review: await reviews.guest(reviewToken(request, reply)) }));
-    app.get('/cad/review/base-appearance', async (request, reply) => ({
-      overrides: await readReviewRevision(request, reply, (id, revisionId) => cad.getReviewedOwnerAppearance(id, revisionId)),
-    }));
-    app.get<{ Params: { sha256: string } }>('/cad/review/base-appearance/images/:sha256', async (request, reply) => {
-      const texture = await readReviewRevision(request, reply, (id, revisionId) =>
-        cad.getReviewedOwnerAppearanceImage(id, revisionId, ownerAppearanceImageHash(request.params.sha256)));
-      return reply.header('Cache-Control', 'private, no-store').type(texture.mimeType).send(texture.bytes);
+    app.get('/cad/review/source', async (request, reply) => {
+      const source = await reviews.source(reviewToken(request, reply), expectedReviewId(request, true));
+      return reply.header('Content-Disposition', disposition(source.sourceName, source.number))
+        .type('application/octet-stream').send(source.data);
     });
     const catalog = defaultDecorCatalog();
     registerDecorsRoutes(app, {
@@ -467,17 +533,6 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
         ),
       }),
     );
-    app.get('/cad/review/scene', async (request, reply) => reviews.asset(reviewToken(request, reply), 'scene', expectedReviewId(request)));
-    app.get('/cad/review/glb', async (request, reply) => {
-      const data = await reviews.asset(reviewToken(request, reply), 'glb', expectedReviewId(request));
-      return reply.type('model/gltf-binary').send(data);
-    });
-    app.get('/cad/review/events', { exposeHeadRoute: false }, async (request, reply) => {
-      const token = reviewToken(request, reply);
-      const review = await reviews.guest(token, expectedReviewId(request));
-      await reviewEvents.stream(reply, review.id, () => reviews.watchState(token));
-    });
-
     app.get('/cad/projects', async request => ({
       projects: await cad.list(await requireSession(request, 'write')),
     }));

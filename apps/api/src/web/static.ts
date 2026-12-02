@@ -34,6 +34,14 @@ export function registerWebStatic(app: FastifyInstance, staticRoot: string) {
   const config = { webEndpoint: true };
   app.get('/', { config }, async (_request, reply) => {
     reply.header('Referrer-Policy', 'no-referrer');
+    reply.header('Content-Security-Policy', "frame-ancestors 'none'");
+    reply.header('X-Frame-Options', 'DENY');
+    return sendFile(reply, join(staticRoot, 'index.html'), 'no-cache');
+  });
+  app.get('/api/web/embed', { config }, async (_request, reply) => {
+    reply.header('Referrer-Policy', 'no-referrer');
+    reply.header('X-Robots-Tag', 'noindex, nofollow');
+    reply.header('Content-Security-Policy', "frame-ancestors 'self' https:");
     return sendFile(reply, join(staticRoot, 'index.html'), 'no-cache');
   });
   app.get('/favicon.svg', { config }, async (_request, reply) => sendFile(reply, join(staticRoot, 'favicon.svg'), 'no-cache'));

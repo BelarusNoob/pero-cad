@@ -1,0 +1,43 @@
+.cad-share-settings {
+  border-top: 1px solid var(--line);
+}
+
+.cad-share-settings > summary {
+  width: fit-content;
+  padding-block: 8px;
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.cad-share-settings-body {
+  display: grid;
+  gap: 7px;
+  padding-block-end: 8px;
+}
+
+.cad-share-embed-field {
+  display: grid;
+  gap: 5px;
+}
+
+.cad-share-embed-field textarea {
+  width: min(100%, 520px);
+  min-height: 70px;
+  resize: vertical;
+  border: 1px solid var(--line-strong);
+  border-radius: 8px;
+  background: var(--bg);
+  color: var(--text);
+  padding: 7px 10px;
+}
+
+@media (max-width: 47.99375em) {
+  .cad-share-settings > summary,
+  .cad-share-settings .cad-share-option {
+    min-height: 44px;
+  }
+
+  .cad-share-settings > summary {
+    align-content: center;
+  }
+}

@@ -308,6 +308,11 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     const isCurrent = accountRequest(signal);
     return () => isCurrent() && routeRef.current === ownerRoute && !changingAccount.current;
   }, [accountRequest]);
+  const trackOwnerReviewRequest = useCallback((signal: AbortSignal) => {
+    const { cad, planner } = routeRef.current;
+    const isCurrent = accountRequest(signal);
+    return () => isCurrent() && routeRef.current.cad === cad && routeRef.current.planner === planner;
+  }, [accountRequest]);
   const projectRead = useCallback((id: string, signal: AbortSignal) => {
     const selection = selectionVersion.current;
     const isCurrent = accountRequest(signal);
@@ -843,11 +848,13 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   } else if (route.planner) {
     content = <CadPlanner projectId={route.planner === 'list' ? undefined : route.planner}
       account={null} dark={dark} onExpired={failRead} onHome={goHome}
+      trackReviewRequest={trackOwnerReviewRequest}
       onLibrary={() => navigate({ planner: 'list' })} onProject={id => navigate({ planner: id })} />;
   } else if (route.cad && signedIn) {
     content = <CadImport projectId={route.cad === 'list' ? undefined : route.cad}
       revisionId={route.revision} account={null} dark={dark} onExpired={failRead}
       assignmentsEnabled={master && !switchingAccount} trackAssignmentRequest={trackOwnerAssignmentRequest}
+      trackReviewRequest={trackOwnerReviewRequest}
       onHome={goHome} onModels={() => navigate({ cad: 'list' })}
       onProject={id => navigate({ cad: id })}
       onRevision={id => { if (id !== route.revision) navigate({ cad: route.cad, revision: id }); }} />;
