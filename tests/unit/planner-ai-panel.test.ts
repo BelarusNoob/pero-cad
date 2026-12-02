@@ -1,0 +1,46 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it, vi } from 'vitest';
+import { PlannerAiPanel } from '../../apps/web/src/PlannerAiPanel.js';
+import type { PlannerAiPanelProps } from '../../apps/web/src/PlannerAiPanel.js';
+import type { PlannerAiProposal } from '../../packages/web-model/src/planner-ai-types.js';
+
+const plan: PlannerAiProposal = { kind: 'proposal', id: 'preview-1', baseRevisionId: 'current',
+  summary: ['Перенести тумбу на заднюю стену.', 'Увеличить ширину выбранного шкафа до 800 мм.'], expiresAt: '2100-01-01T10:00:00Z' };
+
+const props: PlannerAiPanelProps = { baseRevisionId: 'current', request: vi.fn(), onPreview: vi.fn(),
+  onApply: vi.fn(), onClose: vi.fn(), onStale: vi.fn(), onExpired: vi.fn(), selectedLabel: 'Шкаф в прихожей' };
+
+const html = (override: Partial<PlannerAiPanelProps> = {}) => renderToStaticMarkup(createElement(PlannerAiPanel, { ...props, ...override }));
+
+describe('Правая панель ИИ в 3D-конструкторе', () => {
+  it('показывает свободную текстовую команду и выбранный объект без второго холста или файловой кнопки', () => {
+    const markup = html();
+    expect(markup).toContain('ИИ‑помощник');
+    expect(markup).toContain('Команда для ИИ');
+    expect(markup).toContain('Шкаф в прихожей');
+    expect(markup).toContain('Получить предложение');
+    expect(markup).toMatch(/maxlength="1000"/i);
+    expect(markup).not.toContain('type="file"');
+    expect(markup).not.toContain('<canvas');
+    expect(markup).not.toContain('План помещения 2D');
+  });
+
+  it('показывает подтверждение и отмену только для актуального предложения', () => {
+    const markup = html({ proposal: plan });
+    expect(markup).toContain('Предлагаемые изменения');
+    expect(markup).toContain(plan.summary[0]);
+    expect(markup).toContain('Применить предложение');
+    expect(markup).toContain('Отменить предложение');
+    expect(html({ proposal: { ...plan, baseRevisionId: 'older' } })).not.toContain('Применить предложение');
+    expect(html({ proposal: { ...plan, expiresAt: '2000-01-01T10:00:00Z' } })).not.toContain('Применить предложение');
+  });
+
+  it('показывает причину блокировки и принимает область вложений только из родительского компонента', () => {
+    const markup = html({ blockedReason: 'Сохраните планировку перед запросом.',
+      attachmentSlot: createElement('input', { type: 'file', 'aria-label': 'Входной чертёж' }),
+    });
+    expect(markup).toContain('Сохраните планировку перед запросом.');
+    expect(markup).toContain('aria-label="Входной чертёж"');
+  });
+});
