@@ -6,7 +6,7 @@ import type { PlannerTemplate } from '../../../packages/web-model/src/planner-ca
 import { offsetOrigin } from './planner-room-form';
 import type { WallOption } from './planner-room-form';
 
-export function PlannerBlockFields({ block, template, number, error, walls, selected, disabled, canResize, needsSave, onSelect, onChange, onRemove, onResize }: {
+export function PlannerBlockFields({ block, template, number, error, walls, selected, disabled, canAskAi, onSelect, onChange, onRemove, onAskAi }: {
   block: BlockDraft;
   template?: PlannerTemplate;
   number: number;
@@ -14,12 +14,11 @@ export function PlannerBlockFields({ block, template, number, error, walls, sele
   walls: readonly WallOption[];
   selected: boolean;
   disabled: boolean;
-  canResize: boolean;
-  needsSave: boolean;
+  canAskAi: boolean;
   onSelect: () => void;
   onChange: (block: BlockDraft) => void;
   onRemove: () => void;
-  onResize?: () => void;
+  onAskAi?: () => void;
 }) {
   const fieldId = useId();
   return <fieldset className="planner-opening-fields planner-block-fields" data-selected={selected}
@@ -56,11 +55,9 @@ export function PlannerBlockFields({ block, template, number, error, walls, sele
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="cad-actions">
       <button className="button small secondary" type="button" onClick={onRemove}><Trash2 size={15} />Удалить блок</button>
-      {onResize && <button className="button small secondary" type="button" disabled={!canResize}
-        aria-describedby={needsSave ? fieldId + '-ai-hint' : undefined} onClick={onResize}>
-        <Sparkles size={15} />Изменить шкаф с ИИ
+      {onAskAi && <button className="button small secondary" type="button" disabled={!canAskAi} onClick={onAskAi}>
+        <Sparkles size={15} />Открыть ИИ для блока
       </button>}
     </div>
-    {onResize && needsSave && <p className="muted" id={fieldId + '-ai-hint'}>Сохраните планировку, чтобы запросить предложение.</p>}
   </fieldset>;
 }

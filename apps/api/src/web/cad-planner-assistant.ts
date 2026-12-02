@@ -1,16 +1,44 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
+import { z } from 'zod';
+import { defaultDecorCatalog } from '../../../../packages/web-model/src/decor-catalog.js';
 import { callModel } from '../../../../packages/web-model/src/go.js';
+import { inferenceCancelled } from '../../../../packages/web-model/src/inference-watchdog.js';
+import { applyPlannerCommands } from '../../../../packages/web-model/src/planner-ai-commands.js';
+import { inferPlannerCommands } from '../../../../packages/web-model/src/planner-ai-inference.js';
+import { buildPlannerScene } from '../../../../packages/web-model/src/planner-layout.js';
+import type { PlannerAiInference, PlannerAiReply } from '../../../../packages/web-model/src/planner-ai-types.js';
 import { inferPlannerKitchen } from '../../../../packages/web-model/src/planner-kitchen-inference.js';
 import { solvePlannerKitchen } from '../../../../packages/web-model/src/planner-kitchen-layout.js';
 import { proposePlannerResize } from '../../../../packages/web-model/src/planner-resize.js';
+import { plannerWallGraphMatchesRectangle } from '../../../../packages/web-model/src/planner-wall-graph.js';
 import { withProviderReceipts } from '../../../../packages/web-model/src/provider-receipt.js';
+import { plannerBodyLimit, projectPlannerScene, readPlannerSnapshot } from './cad-planner-projection.js';
+import { CadPlannerProposals } from './cad-planner-proposals.js';
 import type { CadPlannerStore, PlannerProject } from './cad-planner-store.js';
 import { WebError } from './types.js';
-import { id, stringValue } from './web-input.js';
+import { id, requestKey, stringValue } from './web-input.js';
 
-type Inference = { modelId: string; operation: string; durationMs?: number };
 type ProposalInput = { baseRevisionId?: unknown; instruction?: unknown };
 type ResizeInput = ProposalInput & { blockId?: unknown };
+type CommandInput = ProposalInput & { selection?: unknown; draft?: unknown };
+const selectionSchema = z.object({ blockId: z.string().min(1).max(64).optional(),
+  openingId: z.string().min(1).max(128).optional(), partId: z.string().min(1).max(768).optional() }).strict();
+const draftSchema = z.object({ room: z.unknown(), blocks: z.unknown().optional(), catalogItems: z.unknown().optional() }).strict();
+
+function decorCandidates(instruction: string) {
+  const catalog = defaultDecorCatalog();
+  const query = [...new Set(instruction.toLowerCase().match(/[\p{L}\p{N}-]{3,}/gu) ?? [])].slice(0, 30);
+  const exact = query.flatMap(term => catalog.page({ q: term, limit: 6 }).items);
+  const example = ['дуб', 'белый', 'серый', 'чёрный', 'орех', 'камень', 'бежевый'];
+  const defaults = example.flatMap(q => catalog.page({ q, limit: 4 }).items);
+  const matches = [...new Map([...exact, ...defaults].map(item => [item.id, item])).values()].slice(0, 64);
+  return matches.map(({ id, name, code }) => ({ id, name, code }));
+}
+
+function kitchenOnly(instruction: string) {
+  return /^(?:(?:спроектируй|собери|предложи)\p{Z}+)?(?:прям\p{L}*|г[-‑– ]образн\p{L}*)\p{Z}+кухн/iu.test(instruction.trim()) &&
+    !/(перенес|передвин|убери|удали|увелич|уменьш|поменя|декор|контур|начерт|нарис|про[её]м|окно|дверь)/iu.test(instruction);
+}
 
 function assertHead(project: PlannerProject, baseRevisionId: string) {
   if (project.revision.id !== baseRevisionId) {
@@ -68,11 +96,12 @@ export function registerCadPlannerAssistant(
   invoke: typeof callModel = callModel,
 ) {
   const activeOwners = new Set<string>();
+  const pending = new CadPlannerProposals();
 
-  async function savedInput(owner: string, rawProjectId: string, input: ProposalInput | undefined) {
+  async function savedInput(owner: string, rawProjectId: string, input: ProposalInput | undefined, max = 1000) {
     const projectId = id(rawProjectId, 'Проект не найден.');
     const baseRevisionId = id(stringValue(input?.baseRevisionId, 'базовую редакцию', 36), 'Редакция не найдена.');
-    const instruction = stringValue(input?.instruction, 'команду для ИИ', 1_000);
+    const instruction = stringValue(input?.instruction, 'команду для ИИ', max);
     const project = await store.project(owner, projectId);
     assertHead(project, baseRevisionId);
     return { project, instruction };
@@ -86,14 +115,19 @@ export function registerCadPlannerAssistant(
     }
     activeOwners.add(owner);
     try {
-      let inference: Inference | undefined;
-      const proposal = await whileConnected(reply, signal => withProviderReceipts(async receipt => {
-        if (receipt.status === 'completed' && receipt.validation === 'command-validated' && receipt.operation) {
-          inference = { modelId: receipt.modelId, operation: receipt.operation, durationMs: receipt.durationMs };
-        }
-      }, () => prepare(signal)));
+      let inference: PlannerAiInference | undefined;
       const baseRevisionId = project.revision.id;
-      assertHead(await store.project(owner, project.id), baseRevisionId);
+      const proposal = await whileConnected(reply, async signal => {
+        const result = await withProviderReceipts(async receipt => {
+          if (receipt.status === 'completed' && receipt.validation === 'command-validated' && receipt.operation) {
+            inference = { modelId: receipt.modelId, operation: receipt.operation, durationMs: receipt.durationMs };
+          }
+        }, () => prepare(signal));
+        if (signal.aborted) throw inferenceCancelled();
+        assertHead(await store.project(owner, project.id), baseRevisionId);
+        if (signal.aborted) throw inferenceCancelled();
+        return result;
+      });
       return { proposal: { ...proposal, baseRevisionId }, inference };
     } catch (error) {
       return assistantFailure(error);
@@ -131,4 +165,60 @@ export function registerCadPlannerAssistant(
       });
     },
   );
+
+  app.post<{ Params: { projectId: string }; Body: CommandInput }>(
+    path + '/:projectId/command-proposal', { bodyLimit: plannerBodyLimit }, async (request, reply): Promise<PlannerAiReply> => {
+      const owner = await requireOwner(request);
+      const { project, instruction } = await savedInput(owner, request.params.projectId, request.body, 8000);
+      const selection = selectionSchema.safeParse(request.body?.selection ?? {});
+      const draft = draftSchema.optional().safeParse(request.body?.draft);
+      if (!selection.success || !draft.success) throw new WebError(422, 'Проверьте выбранный объект и черновик планировки.');
+      const { proposal, inference } = await propose(owner, reply, project, async signal => {
+        const base = project.revision.snapshot;
+        const archived = await store.revisionProjection(owner, project.id, project.revision.id);
+        const snapshot = draft.data ? await readPlannerSnapshot(draft.data.room,
+          draft.data.blocks ?? base.blocks, draft.data.catalogItems, base) : base;
+        const scene = draft.data ? buildPlannerScene(project.name, snapshot) : archived.scene;
+        const kitchen = kitchenOnly(instruction) && plannerWallGraphMatchesRectangle(snapshot.room) &&
+          !Object.values(selection.data).some(Boolean);
+        const answer = kitchen ? await inferPlannerKitchen({ room: snapshot.room, instruction, signal }, invoke).then(reply =>
+          reply.kind === 'clarify' ? reply : { kind: 'commands' as const, commands: [{ op: 'kitchen' as const, intent: reply.layout }] }) :
+          await inferPlannerCommands({ snapshot, scene, instruction, selection: selection.data,
+            decorations: decorCandidates(instruction), signal }, invoke);
+        if (answer.kind === 'clarify') return answer;
+        const edited = applyPlannerCommands(project.name, snapshot, answer.commands, selection.data);
+        const projection = await projectPlannerScene(project.name, edited.snapshot, archived, edited.scene, edited.appearanceChanges);
+        return { kind: 'prepared' as const, projection, summary: edited.summary };
+      });
+      if (proposal.kind === 'clarify') return { ...proposal, inference };
+      if (reply.raw.destroyed && !reply.raw.writableFinished) throw new WebError(499, 'Запрос к ИИ отменён.');
+      return { ...pending.remember(owner, project.id, proposal.baseRevisionId, proposal.projection, proposal.summary), inference };
+    },
+  );
+
+  type ProposalParams = { projectId: string; proposalId: string };
+  async function proposalAddress(request: FastifyRequest<{ Params: ProposalParams }>) {
+    return { owner: await requireOwner(request), projectId: id(request.params.projectId, 'Проект не найден.'),
+      proposalId: id(request.params.proposalId, 'Предложение не найдено.') };
+  }
+
+  app.get<{ Params: ProposalParams & { asset: string } }>(path + '/:projectId/proposals/:proposalId/:asset', async (request, reply) => {
+    const { owner, projectId, proposalId } = await proposalAddress(request);
+    const { projection } = pending.get(owner, projectId, proposalId);
+    if (request.params.asset === 'scene') return reply.send(projection.scene);
+    if (request.params.asset === 'glb') return reply.type('model/gltf-binary').send(projection.glb);
+    throw new WebError(404, 'Файл предпросмотра не найден.');
+  });
+
+  app.post<{ Params: ProposalParams }>(path + '/:projectId/proposals/:proposalId/apply', { bodyLimit: 1024 }, async (request, reply) => {
+    const { owner, projectId, proposalId } = await proposalAddress(request);
+    const project = await pending.apply(store, owner, projectId, proposalId, requestKey(request));
+    return reply.code(201).send({ project });
+  });
+
+  app.delete<{ Params: ProposalParams }>(path + '/:projectId/proposals/:proposalId', async (request, reply) => {
+    const { owner, projectId, proposalId } = await proposalAddress(request);
+    pending.discard(owner, projectId, proposalId);
+    return reply.code(204).send();
+  });
 }

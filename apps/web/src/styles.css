@@ -631,28 +631,6 @@ svg { flex-shrink: 0; }
 .planner-opening-fields > p { font-size: 11px; }
 .planner-opening-fields > button { justify-self: start; }
 .planner-interior { color: var(--muted); }
-.planner-plan-frame {
-  position: relative; flex: 1; display: flex; flex-direction: column; min-height: 0; min-width: 0; margin: 12px;
-  background: var(--viewport); border: 1px solid var(--line-strong); border-radius: 12px; overflow: hidden;
-  background-image: radial-gradient(var(--viewport-dot) 1px, transparent 1px); background-size: 20px 20px;
-}
-.planner-plan { display: block; flex: 1; width: 100%; min-height: 0; }
-.planner-floor { fill: var(--surface); }
-.planner-wall { fill: var(--quiet); }
-.planner-opening { cursor: pointer; stroke-width: 2; vector-effect: non-scaling-stroke; }
-.planner-opening-door { fill: var(--accent-surface); stroke: var(--accent-ink); }
-.planner-opening-window { fill: var(--raised); stroke: var(--accent-ink); stroke-dasharray: 4 3; }
-.planner-opening[aria-pressed='true'], .planner-opening:focus-visible { stroke: var(--text); }
-.planner-dimension-lines { fill: none; stroke: var(--muted); stroke-width: 1; }
-.planner-dimension-labels, .planner-wall-label { fill: var(--text); }
-.planner-plan-legend { flex: 0 0 auto; display: flex; justify-content: center; gap: 13px; padding: 0 12px 12px; }
-.planner-plan-legend span { display: inline-flex; gap: 5px; align-items: center; font-size: 12px; color: var(--text); }
-.planner-plan-legend i { width: 12px; height: 8px; border: 1px solid var(--accent-ink); border-radius: 2px; background: var(--accent-surface); }
-.planner-plan-legend i.planner-opening-window { border-style: dashed; background: var(--raised); }
-
-@media (max-width: 820px) {
-  .planner-plan { height: min(58vw, 410px); min-height: 225px; }
-}
 
 @media (max-width: 620px) {
   .planner-toolbar, .planner-project-strip, .planner-wall-actions { padding: 6px 8px; }
@@ -701,13 +679,6 @@ svg { flex-shrink: 0; }
 .planner-block-name { color: var(--text); font-weight: 650; }
 .planner-block-dimension { display: grid; min-width: 0; gap: 4px; }
 .planner-block-dimension p { font-size: 11px; }
-.planner-block { fill: var(--accent-surface); stroke: var(--accent-ink); stroke-width: 1.5; vector-effect: non-scaling-stroke; cursor: grab; touch-action: none; }
-.planner-block:active { cursor: grabbing; }
-.planner-block[data-elevated='true'] { fill-opacity: .55; stroke-dasharray: 4 3; }
-.planner-block[aria-pressed='true'], .planner-block:focus-visible { stroke: var(--text); stroke-width: 2.4; }
-.planner-block[data-invalid='true'] { stroke: var(--error); }
-.planner-block-number { fill: var(--text); pointer-events: none; }
-.planner-plan-legend i.planner-block-key { background: var(--accent-surface); border-color: var(--accent-ink); }
 
 .planner-download { display: grid; justify-items: start; gap: 3px; }
 .planner-download small { font-size: 10px; white-space: nowrap; }
@@ -733,36 +704,6 @@ svg { flex-shrink: 0; }
   .planner-history-view .viewport-toolbar { flex-wrap: wrap; }
 }
 
-.planner-ai-assistant { display: grid; gap: 12px; }
-.planner-ai-assistant > p { font-size: 13px; overflow-wrap: anywhere; }
-.planner-ai-field { display: grid; gap: 5px; }
-.planner-ai-assistant textarea {
-  width: 100%; padding: 8px; border: 1px solid var(--line-strong); border-radius: 7px;
-  resize: vertical; background: var(--bg);
-}
-.planner-ai-result { display: grid; gap: 9px; }
-.planner-ai-result > .button { justify-self: end; }
-.planner-resize-changes { display: grid; gap: 5px; list-style: none; margin: 0; padding: 0; }
-.planner-resize-changes li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; padding: 7px 8px; background: var(--raised); border-radius: 6px; font-size: 13px; }
-.planner-ai-clarification { padding: 8px; color: var(--text); background: var(--raised); border-radius: 6px; }
-
-.dialog.dialog-wide:has(.planner-ai-wide) { width: min(840px, calc(100% - 20px)); }
-.planner-kitchen-context { display: grid; gap: 5px; font-size: 13px; overflow-wrap: anywhere; }
-.planner-kitchen-preview { display: grid; gap: 7px; min-width: 0; }
-.planner-kitchen-preview h3 { font-size: 16px; }
-.planner-kitchen-list { display: grid; gap: 5px; list-style: none; margin: 0; padding: 0; }
-.planner-kitchen-list li { display: grid; gap: 3px; padding: 6px 8px; border-radius: 6px; background: var(--raised); font-size: 12px; }
-.planner-kitchen-list li span { color: var(--muted); }
-.planner-kitchen-preview-layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 7px; }
-.planner-kitchen-modules { align-content: start; max-height: clamp(240px, 30dvh, 360px); }
-@media (max-width: 620px) {
-  .planner-kitchen-preview-layout { grid-template-columns: minmax(0, 1fr); }
-  .planner-kitchen-modules { max-height: 135px; }
-}
-.planner-kitchen-diagram { display: flex; flex-direction: column; min-width: 0; height: clamp(240px, 30dvh, 360px); }
-.planner-kitchen-diagram .planner-plan-frame { margin: 0; }
-.planner-kitchen-diagram .planner-plan { min-height: 0; }
-.planner-kitchen-diagram .planner-block, .planner-kitchen-diagram .planner-opening { cursor: default; }
 
 .cad-home { flex: 1; background: var(--bg); padding: clamp(24px, 7vw, 106px) 18px 30px; }
 .cad-home-content { width: min(940px, 100%); margin: 0 auto; display: grid; justify-items: start; gap: 16px; }

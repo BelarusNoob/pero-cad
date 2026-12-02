@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { changeWebMaterial, compileWebModel, defaultDecorCatalog, demoWebSpec, decorTextureParams, materialOptions } from '@bazis/web-model';
 import { migrate } from '@bazis/storage';
 import { buildApp } from '../../apps/api/src/app.js';
@@ -54,6 +54,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
   let bob: string;
   let nativeExports = 0;
   const callPlannerModel = vi.fn<typeof callModel>();
+  afterEach(() => callPlannerModel.mockReset());
 
   async function signIn(invite: string) {
     const response = await app.inject({ method: 'POST', url: '/api/web/session', payload: { token: invite } });
@@ -717,6 +718,47 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     });
     expect(result.statusCode, result.body).toBe(201);
     expect(result.json().project.revision.snapshot.room.wallGraph.walls).toHaveLength(127);
+  });
+
+  it('готовит точный 3D-предпросмотр команды ИИ и применяет его одной редакцией', async () => {
+    const root = `${prefix}/planner/projects`;
+    const owner = { cookie: alice };
+    const room = { widthMm: 3900, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100, openings: [] };
+    const cabinet = { id: 'cabinet-one', templateId: 'base-door', templateVersion: 1,
+      dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 }, wall: 'back', offsetMm: 700, elevationMm: 0 };
+    const initialRequest = await app.inject({ method: 'POST', url: root, headers: { ...owner, 'idempotency-key': 'planner-command-preview' },
+      payload: { name: 'Проект для новой команды', room, blocks: [cabinet] } });
+    expect(initialRequest.statusCode, initialRequest.body).toBe(201);
+    const { project } = initialRequest.json();
+    const baseId = project.revision.id;
+    const address = `${root}/${project.id}`;
+    callPlannerModel.mockImplementationOnce(async () => ({ role: 'assistant', content: JSON.stringify({
+      kind: 'commands', commands: [{ op: 'room', heightMm: 2750 }],
+    }) }));
+    const proposed = await app.inject({ method: 'POST', url: address + '/command-proposal', headers: owner,
+      payload: { baseRevisionId: baseId, instruction: 'Повысь потолок до 2750 мм.' } });
+    expect(proposed.statusCode, proposed.body).toBe(200);
+    const proposal = proposed.json();
+    expect(proposal).toMatchObject({ kind: 'proposal', baseRevisionId: baseId });
+    expect(proposal.summary.length).toBeGreaterThan(0);
+    const previewRoute = `${address}/proposals/${proposal.id}`;
+    const preview = await app.inject({ url: previewRoute + '/glb', headers: owner });
+    expect(preview.statusCode, preview.body).toBe(200);
+    expect(preview.rawPayload.subarray(0, 4).toString()).toBe('glTF');
+    expect((await app.inject({ url: previewRoute + '/scene', headers: { cookie: bob } })).statusCode).toBe(404);
+    expect((await app.inject({ url: address, headers: owner })).json().project.revision).toEqual(project.revision);
+    const mutation = { method: 'POST' as const, url: previewRoute + '/apply',
+      headers: { ...owner, 'idempotency-key': 'planner-command-apply' }, payload: {} };
+    const applied = await app.inject(mutation);
+    expect(applied.statusCode, applied.body).toBe(201);
+    const result = applied.json().project.revision;
+    expect(result.id).not.toBe(baseId);
+    expect(result.snapshot.room.heightMm).toBe(2750);
+    expect(result.snapshot.blocks).toEqual([cabinet]);
+    expect((await app.inject(mutation)).json().project.revision.id).toBe(result.id);
+    const asset = await app.inject({ url: `${address}/revisions/${result.id}/glb`, headers: owner });
+    expect(asset.rawPayload.equals(preview.rawPayload)).toBe(true);
+    expect((await app.inject({ ...mutation, headers: { ...owner, 'idempotency-key': 'planner-command-stale-apply' } })).statusCode).toBe(409);
   });
 
   it('поставляет расширенный параметрический каталог и редактируемый шкаф на косой стене', async () => {

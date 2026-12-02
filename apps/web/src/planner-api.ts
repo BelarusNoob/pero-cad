@@ -1,7 +1,6 @@
 import { json, request } from './api';
 import type { DecorChange } from './decor-assets';
-import type { PlannerKitchenLayout } from '../../../packages/web-model/src/planner-kitchen-contract';
-import type { PlannerDimensions } from '../../../packages/web-model/src/planner-catalog-types';
+import type { PlannerAiReply, PlannerAiSelection } from '../../../packages/web-model/src/planner-ai-types';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
 import type { PlannerRoom, PlannerSnapshot } from '../../../packages/web-model/src/planner-room-schema';
 import type { PlannerInteriorItem } from '../../../packages/web-model/src/interior-catalog-types';
@@ -19,26 +18,20 @@ export type PlannerReviewSelection = {
   overrides: { partId: string; decorId: string; decorName?: string; decorCode?: string }[];
 };
 type ReviewAppearanceChange = { baseRevisionId: string; reviewId: string; appearanceVersion: number };
-export type PlannerResizeCandidate = {
-  kind: 'resize';
-  baseRevisionId: string;
-  blockId: string;
-  before: PlannerDimensions;
-  after: PlannerDimensions;
-  blocks: PlannerBlockInstance[];
-};
-export type PlannerClarification = { kind: 'clarify'; baseRevisionId: string; message: string };
-export type PlannerKitchenCandidate = PlannerKitchenLayout & { kind: 'kitchen'; baseRevisionId: string };
-type PlannerResizeProposal = PlannerResizeCandidate | PlannerClarification;
-type PlannerKitchenProposal = PlannerKitchenCandidate | PlannerClarification;
-type ProposalInference = { modelId: string; operation: string; durationMs?: number };
 type PlannerInstruction = { baseRevisionId: string; instruction: string };
-type ResizeInstruction = PlannerInstruction & { blockId: string };
+export type PlannerDraft = { room: PlannerRoom; blocks?: PlannerBlockInstance[]; catalogItems?: PlannerInteriorItem[] };
+type CommandInstruction = PlannerInstruction & { draft?: PlannerDraft; selection?: PlannerAiSelection };
 
 const projects = '/cad/planner/projects';
 const projectPath = (id: string) => `${projects}/${encodeURIComponent(id)}`;
 const revisionPath = (id: string, revision: string, asset: 'scene' | 'glb' | 'b3d' | 'review-appearance') =>
   `${projectPath(id)}/revisions/${encodeURIComponent(revision)}/${asset}`;
+const proposalPath = (id: string, proposal: string) => `${projectPath(id)}/proposals/${encodeURIComponent(proposal)}`;
+
+function plannerDraftRequest<Draft extends PlannerDraft>(draft: Draft) {
+  return { ...draft, catalogItems: draft.catalogItems?.map(({ id, asset: { id: assetId, sha256, version }, anchor }) =>
+    ({ id, asset: { id: assetId, sha256, version }, anchor })) };
+}
 
 export const plannerApi = {
   async list(signal: AbortSignal) {
@@ -50,19 +43,24 @@ export const plannerApi = {
   async create(payload: { name: string; room: PlannerRoom }, key: string, signal: AbortSignal) {
     return (await request<{ project: PlannerProject }>(projects, { ...json(payload, key), signal })).project;
   },
-  async save(id: string, payload: { baseRevisionId: string; room: PlannerRoom; blocks?: PlannerBlockInstance[];
-    catalogItems?: PlannerInteriorItem[] }, key: string, signal: AbortSignal) {
-    const body = { ...payload, catalogItems: payload.catalogItems?.map(({ id, asset: { id: assetId, sha256, version }, anchor }) =>
-      ({ id, asset: { id: assetId, sha256, version }, anchor })) };
-    return (await request<{ project: PlannerProject }>(`${projectPath(id)}/revisions`, { ...json(body, key), signal })).project;
+  async save(id: string, payload: PlannerDraft & { baseRevisionId: string }, key: string, signal: AbortSignal) {
+    return (await request<{ project: PlannerProject }>(`${projectPath(id)}/revisions`, { ...json(plannerDraftRequest(payload), key), signal })).project;
   },
-  resizeProposal(id: string, payload: ResizeInstruction, signal: AbortSignal) {
-    return request<{ proposal: PlannerResizeProposal; inference?: ProposalInference }>(
-      `${projectPath(id)}/resize-proposal`, { ...json(payload), signal });
+  commandProposal(id: string, payload: CommandInstruction, signal: AbortSignal) {
+    return request<PlannerAiReply>(`${projectPath(id)}/command-proposal`,
+      { ...json({ ...payload, draft: payload.draft && plannerDraftRequest(payload.draft) }), signal });
   },
-  kitchenProposal(id: string, payload: PlannerInstruction, signal: AbortSignal) {
-    return request<{ proposal: PlannerKitchenProposal; inference?: ProposalInference }>(
-      `${projectPath(id)}/kitchen-proposal`, { ...json(payload), signal });
+  async applyProposal(id: string, proposal: string, key: string, signal: AbortSignal) {
+    return (await request<{ project: PlannerProject }>(`${proposalPath(id, proposal)}/apply`, { ...json({}, key), signal })).project;
+  },
+  async discardProposal(id: string, proposal: string) {
+    await fetch(`/api/web${proposalPath(id, proposal)}`, { method: 'DELETE', mode: 'same-origin', cache: 'no-store' });
+  },
+  proposalScene(id: string, proposal: string, signal: AbortSignal) {
+    return request<Scene>(`${proposalPath(id, proposal)}/scene`, { signal });
+  },
+  proposalGlb(id: string, proposal: string) {
+    return `/api/web${proposalPath(id, proposal)}/glb`;
   },
   async reviewedRevisions(id: string, signal: AbortSignal) {
     return (await request<{ revisions: PlannerRevisionInfo[] }>(`${projectPath(id)}/reviewed-revisions`, { signal })).revisions;

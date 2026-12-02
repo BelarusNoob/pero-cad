@@ -20,7 +20,7 @@ describe('Правая панель ИИ в 3D-конструкторе', () => 
     expect(markup).toContain('Команда для ИИ');
     expect(markup).toContain('Шкаф в прихожей');
     expect(markup).toContain('Получить предложение');
-    expect(markup).toMatch(/maxlength="1000"/i);
+    expect(markup).toMatch(/maxlength="8000"/i);
     expect(markup).not.toContain('type="file"');
     expect(markup).not.toContain('<canvas');
     expect(markup).not.toContain('План помещения 2D');

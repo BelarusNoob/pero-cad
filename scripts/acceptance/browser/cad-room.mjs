@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
@@ -116,6 +116,46 @@ async function runLayout(page, context, project) {
   return resized.revision.id;
 }
 
+async function askPlanner(page, context, projectPath, before, instruction, selectedBlockId, operation = 'planner_commands') {
+  const panel = page.getByRole('complementary', { name: /ИИ.?помощник/u });
+  if (!await panel.isVisible()) await page.getByRole('button', { name: 'ИИ', exact: true }).click();
+  await panel.getByRole('textbox', { name: 'Команда для ИИ', exact: true }).fill(instruction);
+  const reading = page.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname === projectPath + '/command-proposal', { timeout: 125_000 });
+  await panel.getByRole('button', { name: 'Получить предложение', exact: true }).click();
+  const answer = await reading;
+  assert.equal(answer.status(), 200, await answer.text());
+  if (selectedBlockId) assert.equal(answer.request().postDataJSON().selection.blockId, selectedBlockId);
+  const proposal = await answer.json();
+  const { inference } = proposal;
+  assert.equal(inference?.modelId, 'glm-5.3-flash', 'Стенд вызвал живую модель');
+  assert.equal(inference?.operation, operation);
+  assert.equal(proposal.baseRevisionId, before.id);
+  assert.equal(proposal.kind, 'proposal', proposal.message);
+  await panel.getByRole('list', { name: 'Предлагаемые изменения' }).waitFor();
+  await readyModel(page, proposal.id).waitFor({ timeout: 45_000 });
+  assert.equal(await workspace(page).getAttribute('data-ai-preview'), proposal.id);
+  assert.equal(await workspace(page).locator('.viewport-host').count(), 1, 'Предложение открыто на одном холсте');
+  const unchanged = await (await context.request.get(base + projectPath)).json();
+  assert.deepEqual(unchanged.project.revision, before, 'До применения рабочая редакция доступна в прежнем виде');
+  const pending = `${projectPath}/proposals/${proposal.id}`;
+  const preview = await context.request.get(base + pending + '/glb');
+  assert.equal(preview.status(), 200);
+  const previewBytes = await preview.body();
+  const applying = page.waitForResponse(response => response.request().method() === 'POST' &&
+    new URL(response.url()).pathname === pending + '/apply');
+  await panel.getByRole('button', { name: 'Применить предложение', exact: true }).click();
+  const saved = await applying;
+  assert.equal(saved.status(), 201, await saved.text());
+  const { project: { revision: after } } = await saved.json();
+  await readyModel(page, after.id).waitFor({ timeout: 45_000 });
+  const url = `${base}${projectPath}/revisions/${after.id}`;
+  assert.ok(previewBytes.equals(await (await context.request.get(url + '/glb')).body()));
+  const scene = await (await context.request.get(url + '/scene')).json();
+  await panel.getByRole('button', { name: /Закрыть ИИ.?помощник/u }).click();
+  return { after, scene, inference };
+}
+
 async function runAiResize(page, context, project) {
   const projectPath = '/api/web/cad/planner/projects/' + project.id;
   const selected = await chooseBlock(page, 1);
@@ -136,41 +176,16 @@ async function runAiResize(page, context, project) {
   await readyModel(page, before.id).waitFor({ timeout: 45_000 });
   const originalFields = await chooseBlock(page, 1);
   assert.equal(await originalFields.fields.getByLabel('Ширина блока', { exact: true }).inputValue(), '600');
-  const title = 'Изменить шкаф с ИИ';
-  await originalFields.fields.getByRole('button', { name: title, exact: true }).click();
-  const dialog = page.getByRole('dialog', { name: title });
-  await dialog.getByRole('textbox', { name: 'Команда для ИИ', exact: true }).fill('Сделай выбранный шкаф на 20 сантиметров шире.');
-  const reading = page.waitForResponse(response => response.request().method() === 'POST' &&
-    new URL(response.url()).pathname === projectPath + '/resize-proposal', { timeout: 65_000 });
-  await dialog.getByRole('button', { name: 'Получить предложение', exact: true }).click();
-  const answer = await reading;
-  assert.equal(answer.status(), 200, await answer.text());
-  const { proposal, inference } = await answer.json();
-  assert.equal(inference?.modelId, 'glm-5.3-flash', 'Стенд вызвал живую модель');
-  assert.equal(inference?.operation, 'planner_resize');
-  assert.equal(proposal.baseRevisionId, before.id);
-  assert.equal(proposal.kind, 'resize');
-  assert.equal(proposal.blockId, original.id);
-  assert.deepEqual(proposal.before, original.dimensions);
-  assert.deepEqual(proposal.after, { ...original.dimensions, widthMm: 800 });
-  await dialog.getByRole('list', { name: 'Предлагаемые размеры' }).getByText(/600\s*→\s*800\s*мм/u).waitFor();
-  const unchanged = await (await context.request.get(base + projectPath)).json();
-  assert.deepEqual(unchanged.project.revision, before, 'Предложение не меняет размеры или редакцию до применения');
-
-  const saving = revisionReply();
-  await dialog.getByRole('button', { name: 'Применить предложение', exact: true }).click();
-  const saved = await saving;
-  assert.equal(saved.status(), 201);
-  const { project: { revision: after } } = await saved.json();
+  await originalFields.fields.getByRole('button', { name: 'Открыть ИИ для блока', exact: true }).click();
+  const { after, scene, inference } = await askPlanner(page, context, projectPath, before,
+    'Сделай выбранный шкаф на 20 сантиметров шире.', original.id);
   assert.deepEqual(after.snapshot.room, room);
   assert.deepEqual(after.snapshot.blocks, [
     { ...original, dimensions: { ...original.dimensions, widthMm: 800 } }, ...before.snapshot.blocks.slice(1),
   ]);
-  const scene = await (await context.request.get(base + projectPath + '/revisions/' + after.id + '/scene')).json();
   const side = scene.panels.find(part => part.id === original.id + '/side-l');
   assert.ok(side);
   assert.equal(side.max[0] - side.min[0], 16, 'Толщина боковины 16 мм после ИИ-правки');
-  await dialog.waitFor({ state: 'hidden' });
   await readyModel(page, after.id).waitFor({ timeout: 45_000 });
   const edited = await chooseBlock(page, 1);
   assert.equal(await edited.fields.getByLabel('Ширина блока', { exact: true }).inputValue(), '800');
@@ -207,66 +222,46 @@ async function runAiKitchens(page, context, project) {
   const projectPath = '/api/web/cad/planner/projects/' + project.id;
   const forms = [
     {
-      shape: 'straight', label: 'Прямая кухня', tops: 1,
+      shape: 'straight', tops: 1,
       instruction: 'Прямая кухня 2,4 м вдоль задней стены. Только нижние модули высотой 900 мм и глубиной 620 мм. Нужны мойка шириной ровно 800 мм, ящики и место под духовку.',
       legs: [{ wall: 'back', lengthMm: 2400, reservedMm: 0 }],
     },
     {
-      shape: 'corner', label: 'Г-образная кухня', tops: 2,
+      shape: 'corner', tops: 2,
       instruction: 'Г-образная кухня. Длины от общего угла: 3000 мм по задней стене, 1800 мм по правой. Только нижние модули высотой 900 мм и глубиной 620 мм. На задней стене мойка и ящики, на правой шкафы с дверцами.',
       legs: [{ wall: 'back', lengthMm: 3000, reservedMm: 0 }, { wall: 'right', lengthMm: 1800, reservedMm: 620 }],
     },
   ];
   const scenarios = [];
   for (const form of forms) {
-    const { project: { revision: before } } = await (await context.request.get(base + projectPath)).json();
-    const title = 'Спроектировать кухню с ИИ';
-    const assistant = await openContext(page, 'ИИ');
-    await assistant.getByRole('button', { name: title, exact: true }).click();
-    const dialog = page.getByRole('dialog', { name: title });
-    await dialog.getByRole('textbox', { name: 'Задание для кухни', exact: true }).fill(form.instruction);
-    const preparing = page.waitForResponse(response => response.request().method() === 'POST' &&
-      new URL(response.url()).pathname === projectPath + '/kitchen-proposal', { timeout: 90_000 });
-    await dialog.getByRole('button', { name: 'Получить предложение', exact: true }).click();
-    const answer = await preparing;
-    assert.equal(answer.status(), 200, await answer.text());
-    const { proposal, inference } = await answer.json();
-    assert.equal(inference?.modelId, 'glm-5.3-flash', 'Стенд вызвал живую модель');
-    assert.equal(inference?.operation, 'planner_kitchen');
-    assert.equal(proposal.kind, 'kitchen', proposal.message);
-    assert.equal(proposal.baseRevisionId, before.id);
-    assert.equal(proposal.shape, form.shape);
-    assert.deepEqual(proposal.legs.map(({ wall, lengthMm, reservedMm }) => ({ wall, lengthMm, reservedMm })), form.legs);
-    for (const leg of proposal.legs) {
-      const modules = proposal.blocks.filter(block => block.wall === leg.wall);
+    const { project: { revision: original } } = await (await context.request.get(base + projectPath)).json();
+    const reset = await context.request.post(base + projectPath + '/revisions', { headers: { 'idempotency-key': randomUUID() },
+      data: { baseRevisionId: original.id, room: original.snapshot.room, blocks: [] } });
+    assert.equal(reset.status(), 201, await reset.text());
+    const { project: { revision: before } } = await reset.json();
+    await page.reload();
+    await readyModel(page, before.id).waitFor({ timeout: 45_000 });
+    const { after, scene, inference } = await askPlanner(page, context, projectPath, before, form.instruction, undefined, 'planner_kitchen');
+    assert.deepEqual(after.snapshot.room, before.snapshot.room);
+    const blocks = after.snapshot.blocks;
+    assert.deepEqual(new Set(blocks.map(block => block.wall)), new Set(form.legs.map(leg => leg.wall)));
+    for (const leg of form.legs) {
+      const modules = blocks.filter(block => block.wall === leg.wall);
       assert.ok(modules.length >= 1);
       assert.ok(modules.every(block => block.elevationMm === 0 && block.dimensions.depthMm === 620 && block.dimensions.heightMm === 900));
       const width = modules.reduce((total, module) => total + module.dimensions.widthMm, 0);
       assert.ok(Math.abs(width + leg.reservedMm - leg.lengthMm) < 0.000001, 'Расстановка занимает весь заданный габарит');
     }
     if (form.shape === 'straight') {
-      assert.equal(proposal.blocks.find(block => block.templateId === 'sink-base')?.dimensions.widthMm, 800);
-      assert.ok(proposal.blocks.some(block => block.templateId === 'base-drawers'));
-      assert.ok(proposal.blocks.some(block => block.templateId === 'appliance-base'));
+      assert.equal(blocks.find(block => block.templateId === 'sink-base')?.dimensions.widthMm, 800);
+      assert.ok(blocks.some(block => block.templateId === 'base-drawers'));
+      assert.ok(blocks.some(block => block.templateId === 'appliance-base'));
     }
-    await dialog.getByText(form.label, { exact: true }).waitFor();
-    const unchanged = await (await context.request.get(base + projectPath)).json();
-    assert.deepEqual(unchanged.project.revision, before, 'Предложение не поменяло рабочую редакцию');
-
-    const applying = page.waitForResponse(response => response.request().method() === 'POST' &&
-      new URL(response.url()).pathname === projectPath + '/revisions');
-    await dialog.getByRole('button', { name: 'Применить предложение', exact: true }).click();
-    const saved = await applying;
-    assert.equal(saved.status(), 201, await saved.text());
-    const { project: { revision: after } } = await saved.json();
-    assert.deepEqual(after.snapshot.room, before.snapshot.room);
-    assert.deepEqual(after.snapshot.blocks, proposal.blocks);
-    await dialog.waitFor({ state: 'hidden' });
-    await readyModel(page, after.id).waitFor({ timeout: 45_000 });
     if (form.shape === 'corner') await checkWalls(workspace(page), false);
-    const scene = await (await context.request.get(base + projectPath + '/revisions/' + after.id + '/scene')).json();
     assert.equal(scene.panels.filter(part => part.role === 'countertop').length, form.tops);
-    scenarios.push({ shape: form.shape, revision: after.id, legs: proposal.legs, blocks: proposal.blocks.length, inference });
+    const legs = form.legs.map(leg => ({ ...leg, offsetMm: Math.min(...blocks.filter(block => block.wall === leg.wall).map(block => block.offsetMm)) }));
+    if (form.shape === 'corner') assert.equal(legs[1].offsetMm, 620);
+    scenarios.push({ shape: form.shape, revision: after.id, legs, blocks: blocks.length, inference });
   }
   await page.reload();
   await readyModel(page, scenarios.at(-1).revision).waitFor({ timeout: 45_000 });

@@ -18,11 +18,12 @@ export interface PlannerAiPanelProps {
   blockedReason?: string;
   selectedLabel?: string;
   applying?: boolean;
+  previewReady?: boolean;
   attachmentSlot?: ReactNode;
 }
 
 const previewExpired = 'Срок предложения истёк. Запросите новое.';
-const maxInstructionLength = 1000;
+const maxInstructionLength = 8000;
 
 function wellFormedProposal(proposal: PlannerAiProposal) {
   return typeof proposal.id === 'string' && !!proposal.id && typeof proposal.expiresAt === 'string' &&
@@ -35,7 +36,8 @@ function sameProposal(current: PlannerAiProposal | undefined, target: PlannerAiP
 }
 
 export function PlannerAiPanel(props: PlannerAiPanelProps) {
-  const { proposal, baseRevisionId, request, onPreview, onApply, onClose, blockedReason, selectedLabel, applying, attachmentSlot } = props;
+  const { proposal, baseRevisionId, request, onPreview, onApply, onClose, blockedReason, selectedLabel, applying,
+    previewReady = true, attachmentSlot } = props;
   const titleId = useId(), instructionId = useId(), summaryId = useId();
   const [instruction, setInstruction] = useState('');
   const [loading, setLoading] = useState(false);
@@ -103,14 +105,14 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
     return () => window.clearTimeout(timer);
   }, [proposal, baseRevisionId, busy]);
 
-  function report(failure: unknown) {
+  function report(failure: unknown, applyingProposal = false) {
     const current = latest.current;
     if (failure instanceof ApiError && failure.status === 401) current.onExpired(failure);
     else if (failure instanceof ApiError && failure.status === 409) {
       current.onPreview(undefined);
       setError(failure.message);
       current.onStale();
-    } else if (failure instanceof ApiError && failure.status === 410) {
+    } else if (failure instanceof ApiError && (failure.status === 410 || applyingProposal && failure.status === 404)) {
       current.onPreview(undefined);
       setError(previewExpired);
     } else setError(errorText(failure));
@@ -148,7 +150,7 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
   }
 
   async function apply() {
-    if (!active || pending.current || committing.current || applying || blockedReason) return;
+    if (!active || !previewReady || pending.current || committing.current || applying || blockedReason) return;
     if (Date.parse(active.expiresAt) <= Date.now()) {
       onPreview(undefined);
       setError(previewExpired);
@@ -163,7 +165,7 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
           sameProposal(latest.current.proposal, active))
         latest.current.onPreview(undefined);
     } catch (failure) {
-      if (committing.current === active && latest.current.baseRevisionId === baseRevisionId) report(failure);
+      if (committing.current === active && latest.current.baseRevisionId === baseRevisionId) report(failure, true);
     } finally {
       if (committing.current === active) {
         committing.current = undefined;
@@ -229,7 +231,8 @@ export function PlannerAiPanel(props: PlannerAiPanelProps) {
         {active.summary.map((line, index) => <li key={`${active.id}-${index}`}>{line}</li>)}
       </ul>
       <div className="planner-ai-panel-actions">
-        <button type="button" className="button primary" disabled={busy || loading || !!blockedReason} onClick={() => void apply()}>
+        <button type="button" className="button primary" disabled={busy || loading || !!blockedReason || !previewReady}
+          title={!previewReady ? 'Дождитесь загрузки 3D' : undefined} onClick={() => void apply()}>
           {busy && <LoaderCircle size={16} className="spin" />}Применить предложение
         </button>
         <button type="button" className="button small secondary" disabled={busy} onClick={discard}>Отменить предложение</button>
