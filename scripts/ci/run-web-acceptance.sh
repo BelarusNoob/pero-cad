@@ -103,3 +103,5 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-im
   > "$output/cad-mobile-import.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-room.mjs \
   --base-url "$base_url" --layout --planner-review > "$output/cad-mobile-planner.json"
+node scripts/acceptance/browser/cad-assembler-session.mjs \
+  --base-url "$base_url" > "$output/cad-assembler-session.json"

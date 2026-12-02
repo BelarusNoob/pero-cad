@@ -9,7 +9,7 @@ import type { Pool } from 'pg';
 import { defaultDecorCatalog } from '@bazis/web-model';
 import { applyImportedMotion, importedMotionChangeSchema } from '../../../../packages/web-model/src/imported-motion.js';
 import { accountPassword, canonicalEmail, createAuthThrottle, hashAccountPassword, verifyAccountPassword } from './account-auth.js';
-import { AccountStore } from './account-store.js';
+import { AccountStore, accountOwnerKey } from './account-store.js';
 import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
@@ -293,6 +293,10 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   async function requireSession(request: FastifyRequest, access: 'read' | 'write' | 'design' | 'design-write' = 'read'): Promise<string> {
     const session = await currentSession(request);
     if (!session) throw new WebError(401, 'Войдите в PERO CAD.');
+    if (session.kind === 'account' && session.account.role === 'assembler') {
+      const message = session.account.mustChangePassword ? 'Сначала смените временный пароль.' : 'Сборщику доступны назначенные модели.';
+      throw new WebError(403, message);
+    }
     if (access === 'design' || access === 'design-write') requireDesigner(session);
     if ((access === 'write' || access === 'design-write') && session.kind === 'demo') {
       throw new WebError(403, 'Войдите в PERO CAD для изменения проекта.');
@@ -303,7 +307,9 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   async function establishSession(request: FastifyRequest, reply: FastifyReply, session: Session) {
     const token = randomBytes(32).toString('base64url');
     const replaced = cookieHash(request);
-    await store.createSession(digest(token), session, SESSION_SECONDS, replaced);
+    if (!await store.createSession(digest(token), session, SESSION_SECONDS, replaced)) {
+      throw new WebError(401, 'Неверный email или пароль.');
+    }
     if (replaced) activity.disconnectSession(replaced);
     sessionCookie(reply, SESSION_COOKIE, token, SESSION_SECONDS, options.secureCookies);
     if (cookie(request, DEMO_COOKIE)) sessionCookie(reply, DEMO_COOKIE, '', 0, options.secureCookies);
@@ -506,6 +512,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
       authenticated: Boolean(session), demoAvailable: options.demoEnabled, demoSession: session?.kind === 'demo',
       ...(sendConfirmation && publicOrigin ? { registrationAvailable: true } : {}),
       ...(session?.kind === 'account' ? { role: session.account.role, organization: session.account.organization } : {}),
+      ...(session?.kind === 'account' && session.account.role === 'assembler' ? { mustChangePassword: session.account.mustChangePassword } : {}),
     };
   }
 
@@ -558,7 +565,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
       const match = await accounts.credentials(email);
       const verified = await verifyAccountPassword(password, match?.passwordHash);
       if (!match || !verified) throw new WebError(401, invalid);
-      const session: Session = { kind: 'account', owner_key: `organization:${match.account.organization.id}`, account: match.account };
+      const session: Session = { kind: 'account', owner_key: accountOwnerKey(match.account), account: match.account };
       await establishSession(request, reply, session);
       return publicSession(session);
     }
@@ -581,6 +588,67 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
       await store.deleteSession(hash);
       activity.disconnectSession(hash);
     }
+    sessionCookie(reply, SESSION_COOKIE, '', 0, options.secureCookies);
+    sessionCookie(reply, DEMO_COOKIE, '', 0, options.secureCookies);
+    return publicSession(null);
+  });
+
+  async function requireMaster(request: FastifyRequest): Promise<string> {
+    const session = await currentSession(request);
+    if (!session) throw new WebError(401, 'Войдите в PERO CAD.');
+    if (session.kind !== 'account' || session.account.role !== 'master') throw new WebError(403, 'Сборщиков ведёт мастер организации.');
+    return session.account.organization.id;
+  }
+
+  function temporaryPassword(input: unknown): string {
+    const password = accountPassword(input);
+    if (!password) throw new WebError(400, 'Задайте временный пароль длиной от 12 до 128 символов.');
+    return password;
+  }
+
+  app.get('/assemblers', async request => ({ assemblers: await accounts.listAssemblers(await requireMaster(request)) }));
+
+  app.post('/assemblers', { bodyLimit: 4_096 }, async (request, reply) => {
+    const organization = await requireMaster(request);
+    throttle(`assembler-management:${organization}`, 24, 60_000);
+    const body = request.body as { email?: unknown; temporaryPassword?: unknown } | undefined;
+    const email = canonicalEmail(body?.email);
+    if (!email) throw new WebError(400, 'Проверьте адрес электронной почты сборщика.');
+    const password = temporaryPassword(body?.temporaryPassword);
+    const assembler = await accounts.addAssembler(organization, email, await hashAccountPassword(password));
+    if (!assembler) throw new WebError(409, 'Этот адрес нельзя использовать для сборщика.');
+    return reply.code(201).send({ assembler });
+  });
+
+  app.post<{ Params: { id: string }; Body: { temporaryPassword?: unknown } }>('/assemblers/:id/temporary-password',
+    { bodyLimit: 4_096 }, async request => {
+      const organization = await requireMaster(request);
+      throttle(`assembler-management:${organization}`, 24, 60_000);
+      const assemblerId = id(request.params.id, 'Сборщик не найден.');
+      const password = temporaryPassword(request.body?.temporaryPassword);
+      const updated = await accounts.resetAssembler(organization, assemblerId, await hashAccountPassword(password));
+      if (!updated) throw new WebError(404, 'Сборщик не найден.');
+      for (const hash of updated.revoked) activity.disconnectSession(hash);
+      return { assembler: updated.assembler };
+    });
+
+  app.post('/account/password', { bodyLimit: 4_096 }, async (request, reply) => {
+    const session = await currentSession(request);
+    const hash = cookieHash(request);
+    if (!session || !hash) throw new WebError(401, 'Войдите в PERO CAD.');
+    if (session.kind !== 'account' || session.account.role !== 'assembler') throw new WebError(403, 'Смена пароля доступна сборщику.');
+    throttle(`assembler-password:${session.account.id}`, 8, 15 * 60_000);
+    const body = request.body as { currentPassword?: unknown; newPassword?: unknown } | undefined;
+    const current = accountPassword(body?.currentPassword);
+    const next = accountPassword(body?.newPassword);
+    if (!next) throw new WebError(400, 'Задайте новый пароль длиной от 12 до 128 символов.');
+    if (!current) throw new WebError(401, 'Текущий пароль не подходит.');
+    if (next === current) throw new WebError(400, 'Новый пароль должен отличаться от текущего.');
+    const passwordHash = await accounts.assemblerPassword(session.account);
+    if (!await verifyAccountPassword(current, passwordHash)) throw new WebError(401, 'Текущий пароль не подходит.');
+    const updated = await accounts.changeAssemblerPassword(session.account, hash, await hashAccountPassword(next));
+    if (!updated) throw new WebError(401, 'Сессия завершена. Войдите в PERO CAD.');
+    for (const revoked of updated.revoked) activity.disconnectSession(revoked);
     sessionCookie(reply, SESSION_COOKIE, '', 0, options.secureCookies);
     sessionCookie(reply, DEMO_COOKIE, '', 0, options.secureCookies);
     return publicSession(null);

@@ -297,6 +297,13 @@ export interface Session {
   demoAvailable: boolean;
   demoSession?: boolean;
   registrationAvailable?: boolean;
-  role?: 'master';
+  role?: 'master' | 'assembler';
+  mustChangePassword?: boolean;
   organization?: { id: string; name: string };
+}
+
+export interface AssemblerSummary {
+  id: string;
+  email: string;
+  mustChangePassword: boolean;
 }

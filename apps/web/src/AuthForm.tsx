@@ -1,4 +1,5 @@
 import { Button, Card, PasswordInput, Stack, Text, TextInput, Title } from '@mantine/core';
+import type { PasswordInputProps } from '@mantine/core';
 import { useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, ApiError, errorText } from './api';
@@ -6,16 +7,30 @@ import { api, ApiError, errorText } from './api';
 type AuthMode = 'email' | 'invitation' | 'registration';
 export type Credentials = { email: string; password: string } | { token: string };
 
-function authError(failure: unknown, fallback: string) {
+export const minAccountPasswordLength = 12;
+const maxAccountPasswordLength = 128;
+export const accountPasswordLengthError = 'Пароль должен содержать от 12 до 128 символов.';
+
+export function validAccountPasswordLength(password: string) {
+  return password.length >= minAccountPasswordLength && password.length <= maxAccountPasswordLength;
+}
+
+export function AccountPasswordInput(props: PasswordInputProps) {
+  return <PasswordInput size="md" maxLength={maxAccountPasswordLength} required withAsterisk={false}
+    visibilityToggleFocusable visibilityToggleButtonProps={{ 'aria-label': 'Показать пароль' }} {...props} />;
+}
+
+export function authError(failure: unknown, fallback: string) {
   if (!(failure instanceof ApiError)) return errorText(failure);
   if (failure.status === 429) return 'Слишком много попыток. Попробуйте позже.';
   if (failure.status >= 500 || failure.status < 400) return 'Сервис временно недоступен. Повторите попытку.';
   return fallback;
 }
 
-export function AuthForm({ busy, registrationAvailable, onSignIn }: {
+export function AuthForm({ busy, registrationAvailable, passwordChanged, onSignIn }: {
   busy: boolean;
   registrationAvailable: boolean;
+  passwordChanged?: boolean;
   onSignIn: (credentials: Credentials) => Promise<void>;
 }) {
   const [mode, setMode] = useState<AuthMode>('email');
@@ -67,19 +82,21 @@ export function AuthForm({ busy, registrationAvailable, onSignIn }: {
 
   return <Stack gap={12}>
     {registration && <Title order={2} size="h4">Регистрация организации</Title>}
+    {mode === 'email' && passwordChanged && <Text id="password-changed" role="status" size="sm">
+      Пароль изменён. Войдите с новым паролем.
+    </Text>}
     <form key={mode} method="post" className="pero-access-form" aria-busy={disabled} onSubmit={event => { void submit(event); }}>
       {invitation ? <TextInput autoFocus data-autofocus name="token" label="Код приглашения" type="password"
         size="md" autoComplete="one-time-code" maxLength={256} required withAsterisk={false} disabled={disabled} />
         : <>
           <TextInput autoFocus data-autofocus name="email" label="Электронная почта" type="email"
             size="md" autoComplete={registration ? 'email' : 'username'} maxLength={254} required withAsterisk={false}
+            aria-describedby={mode === 'email' && passwordChanged ? 'password-changed' : undefined}
             disabled={disabled} onChange={() => { if (accepted) setAccepted(false); }} />
           {registration ? <TextInput name="organizationName" label="Название организации"
             size="md" autoComplete="organization" maxLength={120} required withAsterisk={false}
             disabled={disabled} onChange={() => { if (accepted) setAccepted(false); }} />
-            : <PasswordInput name="password" label="Пароль" autoComplete="current-password" size="md" maxLength={128}
-              required withAsterisk={false} disabled={disabled} visibilityToggleFocusable
-              visibilityToggleButtonProps={{ 'aria-label': 'Показать пароль' }} />}
+            : <AccountPasswordInput name="password" label="Пароль" autoComplete="current-password" disabled={disabled} />}
         </>}
       {error && <Text className="form-error" role="alert" size="sm">{error}</Text>}
       <Button type="submit" size="md" loading={pending} disabled={disabled}>
@@ -110,8 +127,8 @@ export function ConfirmEmail({ token, onHome, onSignIn }: { token: string; onHom
     if (submitting.current) return;
     const data = new FormData(event.currentTarget);
     const password = String(data.get('password') ?? '');
-    if (password.length < 12 || password.length > 128) {
-      setError('Пароль должен содержать от 12 до 128 символов.');
+    if (!validAccountPasswordLength(password)) {
+      setError(accountPasswordLengthError);
       return;
     }
     submitting.current = true;
@@ -136,9 +153,8 @@ export function ConfirmEmail({ token, onHome, onSignIn }: { token: string; onHom
           <Text id="confirm-email-result" role="status" size="sm">Почта подтверждена. Войдите с новым паролем.</Text>
           <Button type="button" size="md" autoFocus aria-describedby="confirm-email-result" onClick={onSignIn}>Перейти ко входу</Button>
         </Stack> : <form method="post" className="pero-access-form" aria-busy={pending} onSubmit={event => { void submit(event); }}>
-          <PasswordInput autoFocus name="password" label="Новый пароль" description="Не менее 12 символов"
-            autoComplete="new-password" size="md" minLength={12} maxLength={128} required withAsterisk={false}
-            disabled={pending} visibilityToggleFocusable visibilityToggleButtonProps={{ 'aria-label': 'Показать пароль' }} />
+          <AccountPasswordInput autoFocus name="password" label="Новый пароль" description="Не менее 12 символов"
+            autoComplete="new-password" minLength={minAccountPasswordLength} disabled={pending} />
           {error && <Text className="form-error" role="alert" size="sm">{error}</Text>}
           <Button type="submit" size="md" loading={pending} disabled={pending}>Подтвердить почту</Button>
         </form>}
