@@ -14,6 +14,9 @@ const { values } = parseArgs({ options: {
   depth: { type: 'string' },
   'native-details': { type: 'boolean' },
   'embedded-png': { type: 'boolean' },
+  'profiled-cuts': { type: 'string' },
+  'profiled-depth': { type: 'string' },
+  sha256: { type: 'string' },
 } });
 const { file } = values;
 const partCount = Number(values.parts);
@@ -21,6 +24,11 @@ const dimensions = [Number(values.width), Number(values.height), ...(values.dept
 if (!values['base-url'] || !file || !Number.isSafeInteger(partCount) || partCount < 1 ||
     dimensions.some(value => !Number.isFinite(value) || value <= 0))
   throw new Error('Укажите --base-url, --file, --parts, --width и --height.');
+const profiledCount = values['profiled-cuts'] === undefined ? undefined : Number(values['profiled-cuts']);
+const profiledDepth = values['profiled-depth'] === undefined ? undefined : Number(values['profiled-depth']);
+assert.ok(profiledCount === undefined || Number.isSafeInteger(profiledCount) && profiledCount > 0, 'Укажите число профильных выборок.');
+assert.ok(profiledDepth === undefined || profiledCount !== undefined && Number.isFinite(profiledDepth) && profiledDepth > 0,
+  'Для проверки глубины укажите число профильных выборок.');
 
 const target = new URL(values['base-url']);
 const local = ['127.0.0.1', 'localhost', '[::1]'].includes(target.hostname) && target.protocol === 'http:';
@@ -32,6 +40,8 @@ const invite = (process.env.PERO_ACCEPTANCE_INVITE_FILE
   : process.env.PERO_ACCEPTANCE_INVITE ?? '').trim();
 assert.ok(invite, 'Укажите приглашение стенда через PERO_ACCEPTANCE_INVITE_FILE или PERO_ACCEPTANCE_INVITE.');
 const bytes = await readFile(file);
+const sourceSha256 = createHash('sha256').update(bytes).digest('hex');
+if (values.sha256) assert.equal(sourceSha256, values.sha256, 'SHA-256 файла перед загрузкой');
 const sourceFormat = /\.skp$/iu.test(file) ? 'skp' : 'b3d';
 const displayFormat = sourceFormat.toUpperCase();
 
@@ -65,11 +75,35 @@ try {
     await page.getByText('Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.').waitFor();
   }
   const actual = scene.bounds.max.map((value, i) => value - scene.bounds.min[i]);
+  let millingEvidence;
   for (const [i, expected] of dimensions.entries()) assert.ok(Math.abs(actual[i] - expected) < .02, 'Размеры по данным модели');
   if (values['native-details']) {
     assert.ok(scene.groups.some(group => group.parentId), 'Сохранились вложенные группы');
     assert.ok(scene.panels.some(panel => panel.bend?.arcDegrees > 0), 'Сохранилась гнутая панель');
     assert.ok(scene.panels.some(panel => panel.holes?.length), 'Сохранились отверстия');
+  }
+  if (profiledCount !== undefined) {
+    const cuts = scene.panels.flatMap(panel => (panel.milling ?? []).map(cut => ({ partId: panel.id, ...cut })));
+    assert.equal(cuts.length, profiledCount, 'Профильные выборки в сцене');
+    assert.ok(scene.groups.some(group => group.parentId), 'Сохранились вложенные группы');
+    assert.equal(scene.importWarnings?.length ?? 0, 0, 'Обработки контрольной модели отображены полностью');
+    for (const cut of cuts) {
+      assert.equal(cut.path.length, 4, 'Выборка проходит по четырём сторонам рамки');
+      for (const [index, segment] of cut.path.entries()) {
+        const next = cut.path[(index + 1) % cut.path.length];
+        assert.ok(segment.type === 'line' && next.type === 'line' &&
+          Math.hypot(segment.end[0] - next.start[0], segment.end[1] - next.start[1]) < 0.00001,
+        'Траектория профильной выборки замкнута');
+      }
+      if (profiledDepth !== undefined)
+        assert.ok(Math.abs(Math.max(...cut.profile.map(([, depth]) => depth)) - profiledDepth) < 0.001,
+          'Глубина профильной выборки');
+    }
+    const artifact = await context.request.get(base + `/api/web/cad/projects/${project}/revisions/${revision}/glb`);
+    assert.equal(artifact.status(), 200);
+    const { verifyGlbParts } = await import('../../../packages/web-model/src/verify-glb.ts');
+    verifyGlbParts(await artifact.body(), scene);
+    millingEvidence = { operations: cuts.length, affectedParts: [...new Set(cuts.map(cut => cut.partId))], depth: profiledDepth };
   }
   if (values['embedded-png']) {
     const glb = await context.request.get(base + `/api/web/cad/projects/${project}/revisions/${revision}/glb`);
@@ -115,7 +149,7 @@ try {
   assert.deepEqual(errors, [], 'Исключения JavaScript в браузере');
   console.log(JSON.stringify({
     scenario: `owner-${sourceFormat}-import`, base, fixture: basename(file), project, revision, partCount, dimensions: actual,
-    sourceSha256: createHash('sha256').update(bytes).digest('hex'),
+    sourceSha256, milling: millingEvidence,
     status: 'passed',
   }));
 } finally {

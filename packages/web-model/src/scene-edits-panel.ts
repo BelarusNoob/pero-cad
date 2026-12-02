@@ -1,4 +1,4 @@
-import { arc, area, axes, distance, flatPoint, inLoop, line, projectedRange, rectangle, sample, sweep, transformPath } from './contours.js';
+import { arc, area, axes, distance, endpoint, flatPoint, inLoop, line, projectedRange, rectangle, sample, sweep, transformPath } from './contours.js';
 import { framedPanelBounds, framePoint } from './frames.js';
 import { size } from './geometry-schema.js';
 import { validateMilling, validatePath } from './milling.js';
@@ -86,8 +86,9 @@ function changeEdge(scene: Scene, panel: ScenePanel, loops: Segment[][], edit: E
   return { ...panel, edges };
 }
 
-function polygonEdges(points: Vec2[], loop: number) {
-  return points.map((a, index) => {
+function polygonEdges(points: Vec2[], loop: number, closed: boolean) {
+  const starts = closed ? points : points.slice(0, -1);
+  return starts.map((a, index) => {
     const b = points[(index + 1) % points.length];
     return { a, b, index, loop, count: points.length, left: Math.min(a[0], b[0]), right: Math.max(a[0], b[0]),
       bottom: Math.min(a[1], b[1]), top: Math.max(a[1], b[1]) };
@@ -113,18 +114,20 @@ function validateContours(panel: ScenePanel, loops: Segment[][]) {
   validateContourTopology(loops, reason => fail(panel, reason));
 }
 
-export function validateContourTopology(loops: Segment[][], reject: (reason: string) => never,
+function validatePathEdges(shapes: Vec2[][], closed: boolean, reject: (reason: string) => never,
   charge?: (comparisons: number) => void): void {
-  const shapes = loops.map(sample);
-  const segments = shapes.flatMap(polygonEdges).sort((a, b) => a.left - b.left);
+  const segments = shapes.flatMap((points, loop) => polygonEdges(points, loop, closed)).sort((a, b) => a.left - b.left);
+  function follows(first: (typeof segments)[number], second: (typeof segments)[number]) {
+    return first.index + 1 === second.index || (closed && first.index + 1 === first.count && second.index === 0);
+  }
   let active: typeof segments = [];
   for (const edge of segments) {
     charge?.(2 * active.length);
     active = active.filter(item => item.right >= edge.left - tolerance);
     for (const other of active) {
       if (other.top < edge.bottom - tolerance || edge.top < other.bottom - tolerance) continue;
-      if (edge.loop === other.loop && ((edge.index + 1) % edge.count === other.index || (other.index + 1) % edge.count === edge.index)) {
-        const [first, second] = (edge.index + 1) % edge.count === other.index ? [edge, other] : [other, edge];
+      if (edge.loop === other.loop && (follows(edge, other) || follows(other, edge))) {
+        const [first, second] = follows(edge, other) ? [edge, other] : [other, edge];
         const sameLine = Math.abs(cross(first.a, first.b, second.b)) < tolerance;
         const reverses = (first.a[0] - first.b[0]) * (second.b[0] - first.b[0]) + (first.a[1] - first.b[1]) * (second.b[1] - first.b[1]) > 0;
         if (sameLine && reverses) reject('соседние участки контура перекрываются.');
@@ -134,6 +137,17 @@ export function validateContourTopology(loops: Segment[][], reject: (reason: str
     }
     active.push(edge);
   }
+}
+
+export function validateOpenPathTopology(path: Segment[], reject: (reason: string) => never,
+  charge?: (comparisons: number) => void): void {
+  validatePathEdges([[...sample(path), endpoint(path[path.length - 1], true)]], false, reject, charge);
+}
+
+export function validateContourTopology(loops: Segment[][], reject: (reason: string) => never,
+  charge?: (comparisons: number) => void): void {
+  const shapes = loops.map(sample);
+  validatePathEdges(shapes, true, reject, charge);
   const [outside, ...inside] = shapes;
   const outsideLimits = range(loops[0]);
   for (let index = 0; index < inside.length; index++) {

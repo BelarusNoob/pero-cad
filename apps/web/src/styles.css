@@ -752,3 +752,11 @@ svg { flex-shrink: 0; }
   .cad-home-mode-icon { width: 35px; height: 35px; }
   .cad-home-mode-icon svg { width: 19px; }
 }
+
+.cad-import-warning { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; padding: 6px 16px; font-size: 12px; }
+.cad-import-warning-title { display: flex; align-items: center; gap: 6px; color: var(--warning); font-weight: 650; }
+.cad-import-warning-list {
+  display: flex; flex-wrap: wrap; gap: 2px 12px; min-width: 0; max-height: 65px;
+  list-style: none; padding: 0; margin: 0; color: var(--muted);
+}
+.cad-import-warning-list li { min-width: 0; overflow-wrap: anywhere; }

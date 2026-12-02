@@ -1,18 +1,23 @@
-import { area, distance, endpoint, projectedRange, sweep, transformPath } from './contours.js';
+import { area, distance, endpoint, offsetPath, projectedRange, sweep, transformPath } from './contours.js';
 import { framePoint, framedPanelBounds, geometryBounds } from './frames.js';
+import { clipToolSection } from './milling-profile.js';
+import { validateMilling } from './milling.js';
 import { badNative, nativeChild, nativeContour, nativeValue, type NativeNode } from './native-artifact.js';
-import { validateContourTopology, validatePanelHoles } from './scene-edits-panel.js';
-import type { Edge, Frame, Hole, ScenePanel, Segment, Solid, Vec2, Vec3 } from './spec.js';
+import { validateContourTopology, validateOpenPathTopology, validatePanelHoles } from './scene-edits-panel.js';
+import type { Edge, Frame, Hole, Milling, ScenePanel, Segment, Solid, Vec2, Vec3 } from './spec.js';
 
 const tolerance = 0.001;
 const limitMm = 1_000_000;
 const tau = Math.PI * 2;
+const cutFields = ['Name', 'Sign', 'Elem', 'Thickness', 'Contour', 'Trajectory'];
+const unsupportedSweep = new Error('В текущей модели просмотра нельзя построить эту фрезеровку.');
 
 export type GeometryBudget = { segments: number; triangles: number; holeChecks: number; contourChecks: number };
 type Ring = { segments: Segment[]; sourceIndices: number[] };
-type PanelShape = Pick<ScenePanel, 'plane' | 'contours' | 'edges' | 'holes' | 'min' | 'max' | 'frame' | 'bend'>;
+type PanelShape = Pick<ScenePanel, 'plane' | 'contours' | 'edges' | 'holes' | 'milling' | 'min' | 'max' | 'frame' | 'bend'>;
 type SolidShape = Pick<Solid, 'frame' | 'geometry' | 'min' | 'max'>;
 type Bounds = Pick<Solid, 'min' | 'max'>;
+type Cut = { kind: 'hole'; hole: Hole } | { kind: 'milling'; milling: Milling };
 
 function measured(value: unknown): value is number {
   return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= limitMm;
@@ -55,6 +60,11 @@ function near(a: Vec2, b: Vec2) {
   return distance(a, b) <= tolerance;
 }
 
+function chargeContourChecks(budget: GeometryBudget, count: number) {
+  budget.contourChecks -= count;
+  if (budget.contourChecks < 0) badNative('слишком сложные контуры B3D для проверки.');
+}
+
 function reversed(segment: Segment): Segment {
   if (segment.type === 'circle') return segment;
   const points = { start: segment.end, end: segment.start };
@@ -89,12 +99,8 @@ function ringsOf(segments: Segment[], budget: GeometryBudget): Ring[] {
   const paths = rings.map(ring => ring.segments);
   const vertices = paths.reduce((total, path) => total + vertexCount(path, .1), 0);
   if (vertices > 25_000) badNative('слишком сложная геометрия B3D для просмотра.');
-  function charge(count: number) {
-    budget.contourChecks -= count;
-    if (budget.contourChecks < 0) badNative('слишком сложные контуры B3D для проверки.');
-  }
-  charge(vertices);
-  validateContourTopology(paths, badNative, charge);
+  chargeContourChecks(budget, vertices);
+  validateContourTopology(paths, badNative, count => chargeContourChecks(budget, count));
   return rings;
 }
 
@@ -117,24 +123,112 @@ function chargeGeometry(budget: GeometryBudget, expectedTriangles: number) {
   if (budget.triangles < 0) badNative('слишком сложная геометрия B3D для просмотра.');
 }
 
-function circularHole(cut: NativeNode, thickness: number, offset: Vec2, budget: GeometryBudget): Hole {
-  const [circle, ...other] = curveList(cut, 'Trajectory', budget);
-  const [section, ...otherRings] = ringsOf(curveList(cut, 'Contour', budget), budget);
-  const elem = nativeValue(cut, 'Elem') ?? -1, toolThickness = nativeValue(cut, 'Thickness') ?? 0;
-  const path = section.segments;
-  if (circle.type !== 'circle' || other.length || otherRings.length || path.length !== 4 ||
-      path.some(segment => segment.type !== 'line') || elem !== -1 || toolThickness !== 0)
-    return badNative('неподдерживаемая обработка панели.');
-  const [x0, x1] = projectedRange(path, [1, 0]), [low, high] = projectedRange(path, [0, 1]);
+function circularHole(circle: Extract<Segment, { type: 'circle' }>, section: Segment[], thickness: number, offset: Vec2): Hole | undefined {
+  if (section.length !== 4 || section.some(segment => segment.type !== 'line')) return;
+  const [x0, x1] = projectedRange(section, [1, 0]), [low, high] = projectedRange(section, [0, 1]);
+  if (Math.abs(x0) > tolerance || Math.abs(x1 - circle.radius) > tolerance) return;
   const corners: Vec2[] = [[x0, low], [x0, high], [x1, low], [x1, high]];
   const throughEntry = low <= tolerance, throughExit = high >= thickness - tolerance;
-  if (Math.abs(x0) > tolerance || Math.abs(x1 - circle.radius) > tolerance ||
-      !corners.every(corner => path.some(segment => near(endpoint(segment, false), corner))) ||
-      (!throughEntry && !throughExit) || high <= 0 || low >= thickness)
+  if (!corners.every(corner => section.some(segment => near(endpoint(segment, false), corner)))) return;
+  if ((!throughEntry && !throughExit) || high <= 0 || low >= thickness)
     return badNative('неподдерживаемое сечение обработки панели.');
   const center: Vec2 = [circle.center[0] - offset[0], circle.center[1] - offset[1]];
   const depth = Math.min(high, thickness) - Math.max(low, 0);
   return { center, depth, diameter: circle.radius * 2, face: throughEntry ? 'min' : 'max' };
+}
+
+function validateTrajectory(path: Segment[], budget: GeometryBudget): void {
+  if (path.length === 1 && path[0].type === 'circle') return;
+  if (path.some((segment, i) => segment.type === 'circle' ||
+      (i > 0 && !near(endpoint(path[i - 1], true), endpoint(segment, false)))))
+    badNative('соседние участки траектории обработки не соединены.');
+  const vertices = vertexCount(path, .1);
+  if (vertices > 25_000) badNative('слишком сложная траектория обработки.');
+  chargeContourChecks(budget, vertices);
+  const charge = (count: number) => chargeContourChecks(budget, count);
+  if (near(endpoint(path[0], false), endpoint(path[path.length - 1], true)))
+    validateContourTopology([path], badNative, charge);
+  else validateOpenPathTopology(path, badNative, charge);
+}
+
+function polygon(points: Vec2[]): Segment[] {
+  return points.map((start, i) => ({ type: 'line', start, end: points[(i + 1) % points.length] }));
+}
+
+function canBuildSweep(path: Segment[], profile: Vec2[], budget: GeometryBudget): boolean {
+  const gap = distance(endpoint(path[0], false), endpoint(path[path.length - 1], true));
+  const closed = gap < tolerance;
+  // Сетка инструмента и смещение пути по-разному трактуют такой зазор.
+  if (!closed && gap < .01) return false;
+  const reject = (): never => { throw unsupportedSweep; };
+  const charge = (count: number) => chargeContourChecks(budget, count);
+  try {
+    // При отсечении пластью корректное исходное сечение может распасться на несколько частей.
+    validateContourTopology([polygon(profile)], reject, charge);
+    const offsets = [...new Set(profile.map(([offset]) => offset))].sort((a, b) => a - b);
+    charge((vertexCount(path, .1) + 1) * (offsets.length + 1));
+    const axis = offsetPath(path, 0, reject);
+    const segmentCount = axis.length - Number(!closed);
+    let previous: Vec2[] | undefined;
+    for (const offset of offsets) {
+      const rail = offsetPath(path, offset, reject);
+      for (let i = 0; i < segmentCount; i++) {
+        const next = (i + 1) % axis.length;
+        const [ax, ay] = axis[i], [bx, by] = axis[next];
+        const [x0, y0] = rail[i], [x1, y1] = rail[next];
+        if ((bx - ax) * (x1 - x0) + (by - ay) * (y1 - y0) <= 0) return false;
+      }
+      if (previous) {
+        const loops = closed ? [polygon(previous), polygon(rail)].sort((a, b) => Math.abs(area(b)) - Math.abs(area(a)))
+          : [polygon([...previous, ...rail.slice().reverse()])];
+        validateContourTopology(loops, reject, charge);
+      }
+      previous = rail;
+    }
+    return true;
+  } catch (error) {
+    if (error === unsupportedSweep) return false;
+    throw error;
+  }
+}
+
+function readCut(cut: NativeNode, index: number, thickness: number, offset: Vec2, budget: GeometryBudget): Cut | undefined {
+  const fields = new Set(cut.children.map(field => field.name));
+  if (cut.name !== 'Cut' || cut.value !== undefined || fields.size !== cut.children.length ||
+      cut.children.some(field => cutFields.includes(field.name) && field.children.length))
+    return badNative('повреждена запись обработки панели.');
+  const elem = fields.has('Elem') ? nativeValue(cut, 'Elem') : -1;
+  const toolThickness = fields.has('Thickness') ? nativeValue(cut, 'Thickness') : 0;
+  if (typeof elem !== 'number' || !Number.isSafeInteger(elem) || elem < -1)
+    return badNative('некорректное поле «Elem» обработки панели.');
+  if (!measured(toolThickness) || toolThickness < 0)
+    return badNative('некорректное поле «Thickness» обработки панели.');
+  if (['Name', 'Sign'].some(field => fields.has(field) && typeof nativeValue(cut, field) !== 'string'))
+    return badNative('некорректное имя или обозначение обработки панели.');
+
+  const trajectory = curveList(cut, 'Trajectory', budget);
+  const [section, ...otherRings] = ringsOf(curveList(cut, 'Contour', budget), budget);
+  validateTrajectory(trajectory, budget);
+  if (elem !== -1 || toolThickness !== 0 || [...fields].some(field => !cutFields.includes(field)) || otherRings.length) return;
+
+  const first = trajectory[0];
+  if (first.type === 'circle') {
+    const hole = circularHole(first, section.segments, thickness, offset);
+    return hole && { kind: 'hole', hole };
+  }
+  if (trajectory.some(segment => segment.type !== 'line') || section.segments.some(segment => segment.type !== 'line')) return;
+
+  // В B3D высота сечения отсчитывается от нижней пласти, а поперечный размер — влево по траектории.
+  const [low, high] = projectedRange(section.segments, [0, 1]);
+  if (high <= 0 || low >= thickness) return badNative('сечение обработки не пересекает толщину панели.');
+  const face = low <= 0 ? 'min' : high >= thickness ? 'max' : undefined;
+  if (!face) return;
+  const points = section.segments.map(segment => endpoint(segment, false));
+  const profile = clipToolSection(points, thickness, near).map(([x, y]): Vec2 => [x, face === 'min' ? y : thickness - y]);
+  if (profile.length < 3 || profile.length > 32 || trajectory.length > 120) return;
+  const path = transformPath(trajectory, ([x, y]) => [x - offset[0], y - offset[1]]);
+  if (!canBuildSweep(path, profile, budget)) return;
+  return { kind: 'milling', milling: { id: 'cut-' + index, name: 'Фрезеровка ' + index, face, profile, path } };
 }
 
 function validatePockets(holes: Hole[], contours: Segment[][], thickness: number,
@@ -211,7 +305,7 @@ function cylindricalPanel(node: NativeNode, frame: Frame, thickness: number, wid
 }
 
 export function readPanelGeometry(node: NativeNode, world: Frame, budget: GeometryBudget,
-  addEdgeMaterial: (edge: NativeNode, thickness: number) => string): PanelShape {
+  addEdgeMaterial: (edge: NativeNode, thickness: number) => string): { shape: PanelShape; unsupportedCuts: number } {
   const thickness = positiveDimension(nativeValue(node, 'Thick'), 'толщина панели');
   const rings = ringsOf(curveList(node, 'Contour', budget), budget);
   const outline = rings[0].segments;
@@ -223,23 +317,40 @@ export function readPanelGeometry(node: NativeNode, world: Frame, budget: Geomet
   const cuts = cutList?.children ?? [];
   if (cuts.length > 1024 || cutList?.value !== undefined || holeList?.children.length || holeList?.value !== undefined)
     return badNative('неподдерживаемый состав обработок панели.');
-  const holes = cuts.map(cut => circularHole(cut, thickness, offset, budget));
+  const holes: Hole[] = [], milling: Milling[] = [];
+  let unsupportedCuts = 0;
+  for (const [index, cut] of cuts.entries()) {
+    const decoded = readCut(cut, index + 1, thickness, offset, budget);
+    if (!decoded) unsupportedCuts++;
+    else if (decoded.kind === 'hole') holes.push(decoded.hole);
+    else milling.push(decoded.milling);
+  }
   const edges = panelEdges(node, rings, thickness, addEdgeMaterial);
   const profileVertices = contours.reduce((total, ring) => total + vertexCount(ring, .1), 0);
   validatePockets(holes, contours, thickness, profileVertices, budget);
-  const vertices = profileVertices + 40 * holes.length;
+  let vertices = profileVertices + 40 * holes.length;
+  if (milling.length) {
+    if (milling.length > 24) badNative('слишком много профильных фрезеровок на одной панели.');
+    for (const cut of milling) {
+      const pathVertices = vertexCount(cut.path, .1) + 1;
+      chargeContourChecks(budget, 6 * pathVertices * (profileVertices + holes.length) + cut.profile.length ** 2);
+      vertices += 2 * pathVertices * cut.profile.length;
+    }
+    validateMilling(milling, contours, thickness, holes, 'Панель B3D');
+  }
+  const common = { plane: 'xy' as const, contours, holes, edges, ...(milling.length && { milling }) };
   if (nativeChild(node, 'Bent')) {
     const result = cylindricalPanel(node, world, thickness, width, height, offset, budget);
     const strips = Math.ceil(width / (2 * result.bend.outerRadius * subdivision(result.bend.outerRadius, .1)));
     chargeGeometry(budget, (4 * vertices + 4) * Math.max(strips, 1));
     checkImportBounds(result);
-    return { plane: 'xy', contours, holes, edges, ...result };
+    return { shape: { ...common, ...result }, unsupportedCuts };
   }
   const frame = { ...world, origin: framePoint(world, [u0, v0, 0]), thickness, width, height };
   const bounds = framedPanelBounds(contours, thickness, frame);
   chargeGeometry(budget, 4 * vertices + 4);
   checkImportBounds(bounds);
-  return { plane: 'xy', contours, holes, edges, frame, ...bounds };
+  return { shape: { ...common, frame, ...bounds }, unsupportedCuts };
 }
 
 export function readSolidGeometry(node: NativeNode, type: number, frame: Frame, budget: GeometryBudget): SolidShape {

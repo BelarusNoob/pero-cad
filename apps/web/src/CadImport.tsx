@@ -3,6 +3,7 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import type { FormEvent, ReactNode } from 'react';
 import { actionKey, ApiError, errorText, unconfirmedResponse } from './api';
 import { CadShare } from './CadShare';
+import { ImportMachiningNotice } from './ImportMachiningNotice';
 import { useCommentFocus } from './review-comments';
 import { OwnerReviewComments } from './ReviewComments';
 import { dateLabel, revisionNumber } from './format';
@@ -165,6 +166,7 @@ function CadRevisionView({ projectId, revision, dark, onExpired }: {
   if (!model.data) return loading;
   return <>
     <OwnerReviewComments projectId={projectId} revisionId={revision.id} onFocus={commentView.focus} onExpired={onExpired} />
+    <ImportMachiningNotice scene={model.data} />
     {model.data.materials.some(material => material.appearanceEstimate) &&
       <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
     <Suspense fallback={loading}>
