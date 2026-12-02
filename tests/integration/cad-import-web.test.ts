@@ -719,6 +719,67 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect(result.json().project.revision.snapshot.room.wallGraph.walls).toHaveLength(127);
   });
 
+  it('поставляет расширенный параметрический каталог и редактируемый шкаф на косой стене', async () => {
+    const catalogue = `${prefix}/planner/catalog`;
+    const headers = { cookie: alice };
+    const response = await app.inject({ url: catalogue, headers });
+    expect(response.statusCode).toBe(200);
+    const templates = response.json().templates as { id: string; version: number; group: string;
+      defaults: { widthMm: number; heightMm: number; depthMm: number }; max: { widthMm: number } }[];
+    expect(templates.length).toBeGreaterThanOrEqual(36);
+    expect(new Set(templates.map(item => `${item.id}@${item.version}`)).size).toBe(templates.length);
+    expect(new Set(templates.map(item => item.group))).toEqual(new Set([
+      'lower', 'upper', 'tall', 'filler', 'wardrobes', 'dressers', 'shelves', 'hallway',
+    ]));
+    const mirror = templates.find(item => item.id === 'wardrobe-mirror')!;
+    const widths = { first: mirror.defaults.widthMm, edited: Math.min(mirror.defaults.widthMm + 100, mirror.max.widthMm) };
+    expect(widths.edited).toBeGreaterThan(widths.first);
+    const demo = await app.inject({ url: `${catalogue}/${mirror.id}/${mirror.version}/scene?widthMm=${widths.edited}`, headers });
+    expect(demo.statusCode, demo.body).toBe(200);
+    const demoScene: Scene = demo.json();
+    expect(demoScene.bounds.max[0] - demoScene.bounds.min[0]).toBeCloseTo(widths.edited);
+    expect(demoScene.motions?.length).toBeGreaterThan(0);
+    expect(demoScene.materials.some(material => (material.baseMaterialId ?? material.id) === 'front-mirror-silver-4')).toBe(true);
+    verifyGlbParts((await app.inject({ url: `${catalogue}/${mirror.id}/${mirror.version}/glb?widthMm=${widths.edited}`, headers })).rawPayload,
+      demoScene);
+
+    const vertices = [[0, 3200], [5200, 3200], [2800, 0], [0, 0]].map(([xMm, zMm], index) => ({ id: 'v-' + index, xMm, zMm }));
+    const walls = ['north', 'diagonal', 'south', 'west'].map((id, index) => ({ id, startVertexId: vertices[index].id,
+      endVertexId: vertices[(index + 1) % vertices.length].id }));
+    const room = { widthMm: 5200, depthMm: 3200, heightMm: 2800, wallThicknessMm: 100, openings: [], wallGraph: { vertices, walls } };
+    const wardrobe = { id: 'wardrobe', templateId: mirror.id, templateVersion: mirror.version, dimensions: mirror.defaults,
+      wall: 'diagonal', offsetMm: 1050, elevationMm: 0 };
+    const kitchen = { id: 'kitchen', templateId: 'base-door', templateVersion: 1,
+      dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 }, wall: 'north', offsetMm: 300, elevationMm: 0 };
+    const route = `${prefix}/planner/projects`;
+    const created = await app.inject({ method: 'POST', url: route, headers: { ...headers, 'idempotency-key': 'planner-catalogue-native-37' },
+      payload: { name: 'Шкаф и кухня на косых стенах', room, blocks: [wardrobe, kitchen] } });
+    expect(created.statusCode, created.body).toBe(201);
+    const { project } = created.json();
+    const old = project.revision;
+    const url = `${route}/${project.id}`;
+    const edited = { ...wardrobe, dimensions: { ...wardrobe.dimensions, widthMm: widths.edited } };
+    const saved = await app.inject({ method: 'POST', url: url + '/revisions', headers: { ...headers, 'idempotency-key': 'planner-catalogue-native-resize' },
+      payload: { baseRevisionId: old.id, room, blocks: [edited, kitchen] } });
+    expect(saved.statusCode, saved.body).toBe(201);
+    const revision = saved.json().project.revision;
+    expect(revision.snapshot.blocks).toEqual([edited, kitchen]);
+    const asset = `${url}/revisions/${revision.id}`;
+    const scene: Scene = (await app.inject({ url: asset + '/scene', headers })).json();
+    const original: Scene = (await app.inject({ url: `${url}/revisions/${old.id}/scene`, headers })).json();
+    expect(scene.panels.filter(part => part.moduleId === kitchen.id)).toEqual(original.panels.filter(part => part.moduleId === kitchen.id));
+    const parts = scene.panels.filter(part => part.moduleId === wardrobe.id);
+    expect(parts.length).toBeGreaterThan(4);
+    expect(scene.groups?.some(group => group.moduleId === wardrobe.id)).toBe(true);
+    expect(parts.some(part => part.frame?.thickness === 16 && Math.abs(part.frame.rotation[1]) > .05)).toBe(true);
+    verifyGlbParts((await app.inject({ url: asset + '/glb', headers })).rawPayload, scene);
+    const native = await app.inject({ url: asset + '/b3d', headers });
+    expect(native.statusCode, native.statusCode === 200 ? undefined : native.body).toBe(200);
+    const extracted = readNativeArtifact(native.rawPayload);
+    expect(parts.every(part => extracted.get(part.id)?.kind === 'panel')).toBe(true);
+    expect([...extracted.keys()].every(id => !id.startsWith('room-context'))).toBe(true);
+  });
+
   it('публикует лицензированный каталог и сохраняет модель интерьера в неизменяемом обзоре', async () => {
     const catalogue = `${prefix}/planner/interior-catalog`;
     const headers = { cookie: alice };
@@ -907,13 +968,13 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect(publish.statusCode).toBe(404);
   });
 
-  it('показывает семь версионированных блоков и строит превью с заданными размерами', async () => {
+  it('сохраняет семь исходных шаблонов и строит превью с заданными размерами', async () => {
     const route = `${prefix}/planner/catalog`;
     const headers = { cookie: alice };
     expect((await app.inject({ url: route })).statusCode).toBe(401);
     const list = await app.inject({ url: route, headers });
     expect(list.statusCode, list.body).toBe(200);
-    const items = list.json().templates;
+    const items = list.json().templates.slice(0, 7);
     expect(items.map((item: { id: string }) => item.id).sort()).toEqual([
       'appliance-base', 'base-door', 'base-drawers', 'corner-filler', 'sink-base', 'tall-pantry', 'wall-door',
     ]);

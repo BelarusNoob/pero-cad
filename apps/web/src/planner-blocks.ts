@@ -63,7 +63,8 @@ export function blockFitsRoom(room: PlannerRoom | undefined, block: PlannerBlock
 
 export function newBlock(choice: PlannerCatalogChoice, templates: readonly PlannerTemplate[], blocks: readonly (PlannerBlockInstance | undefined)[],
   room?: PlannerRoom): BlockDraft {
-  const elevationMm = blockTemplate(choice, templates)?.group === 'upper' ? 1450 : 0;
+  const template = blockTemplate(choice, templates);
+  const elevationMm = template?.defaultElevationMm ?? (template?.group === 'upper' ? 1450 : 0);
   const top = elevationMm + choice.dimensions.heightMm;
   const ranges = blocks.flatMap(block => block?.wall === 'back' && block.elevationMm < top &&
     block.elevationMm + block.dimensions.heightMm > elevationMm ?

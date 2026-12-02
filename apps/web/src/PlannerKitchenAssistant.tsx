@@ -6,10 +6,10 @@ import type { PlannerKitchenCandidate, PlannerProject } from './planner-api';
 import { wallNames } from './planner-room-form';
 import { RoomPlan } from './RoomPlan';
 import type { SessionExpired } from './use-cad-read';
-import type { PlannerTemplate, PlannerTemplateId } from '../../../packages/web-model/src/planner-catalog-types';
+import type { PlannerLegacyTemplateId, PlannerTemplate } from '../../../packages/web-model/src/planner-catalog-types';
 import { isCardinalWall } from '../../../packages/web-model/src/planner-room-schema';
 
-const knownTemplateNames: Record<PlannerTemplateId, string> = {
+const knownTemplateNames: Record<PlannerLegacyTemplateId, string> = {
   'base-door': 'Нижний шкаф с дверцами',
   'base-drawers': 'Нижний шкаф с ящиками',
   'sink-base': 'Тумба под мойку',
@@ -18,6 +18,10 @@ const knownTemplateNames: Record<PlannerTemplateId, string> = {
   'tall-pantry': 'Пенал',
   'corner-filler': 'Угловой добор',
 };
+
+function kitchenTemplateName(id: string) {
+  return Object.hasOwn(knownTemplateNames, id) ? knownTemplateNames[id as PlannerLegacyTemplateId] : undefined;
+}
 
 export function validKitchenCandidate(candidate: PlannerKitchenCandidate, project: PlannerProject) {
   if (candidate.kind !== 'kitchen' || candidate.baseRevisionId !== project.revision.id ||
@@ -36,7 +40,8 @@ export function validKitchenCandidate(candidate: PlannerKitchenCandidate, projec
   const ids = new Set<string>();
   for (const block of candidate.blocks) {
     if (!block || typeof block.id !== 'string' || !block.id || ids.has(block.id) || !isCardinalWall(block.wall) || !walls.has(block.wall) ||
-        typeof block.templateId !== 'string' || !Number.isInteger(block.templateVersion) || block.templateVersion < 1 ||
+        typeof block.templateId !== 'string' || !kitchenTemplateName(block.templateId) ||
+        !Number.isInteger(block.templateVersion) || block.templateVersion < 1 ||
         !block.dimensions || ![block.offsetMm, block.elevationMm, block.dimensions.widthMm, block.dimensions.heightMm, block.dimensions.depthMm]
           .every(Number.isFinite) || Math.min(block.dimensions.widthMm, block.dimensions.heightMm, block.dimensions.depthMm) <= 0 ||
         blockFitsRoom(project.revision.snapshot.room, block)) return false;
@@ -75,7 +80,7 @@ function KitchenPreview({ project, candidate, templates }: {
       </div>
       <ul className="planner-kitchen-list planner-kitchen-modules scrollable" aria-label="Предлагаемые блоки">
         {candidate.blocks.map((block, index) => <li key={block.id}>
-          <strong>Блок {index + 1} · {blockTemplate(block, templates)?.name ?? knownTemplateNames[block.templateId] ?? 'Модуль'}</strong>
+          <strong>Блок {index + 1} · {blockTemplate(block, templates)?.name ?? kitchenTemplateName(block.templateId) ?? 'Модуль'}</strong>
           <span>
             {wallNames[block.wall]} стена · отступ {format(block.offsetMm)} мм
             {block.elevationMm > 0 && ` · высота от пола ${format(block.elevationMm)} мм`}

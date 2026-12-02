@@ -61,6 +61,9 @@ describe('Разбор предложения кухни через ИИ', () =>
     expect(system).toContain('"kind":"window","wall":"right","offsetMm":1300');
     expect(system).toContain('Тумба под мойку');
     expect(system).toContain('"widthMm":1200');
+    expect(JSON.parse(system.split('\nКаталог:\n').at(-1) ?? '[]').map((item: { id: string }) => item.id)).toEqual([
+      'base-door', 'base-drawers', 'sink-base', 'appliance-base', 'wall-door', 'tall-pantry', 'corner-filler',
+    ]);
     expect(system).toMatch(/front.+справа налево/u);
     expect(system).toMatch(/620/u);
     expect(JSON.stringify(request)).not.toContain('PRIVATE-');

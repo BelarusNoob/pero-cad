@@ -3,8 +3,10 @@ import type { PlannerBlockInstance } from './planner-layout-types.js';
 import { walls, type Wall } from './planner-room-schema.js';
 
 const length = z.number().finite().positive().max(30_000);
+const kitchenRoleIds = ['base-door', 'base-drawers', 'sink-base', 'appliance-base', 'tall-pantry', 'corner-filler'] as const;
+export const plannerKitchenTemplateIds: ReadonlySet<string> = new Set([...kitchenRoleIds, 'wall-door']);
 const role = z.object({
-  templateId: z.enum(['base-door', 'base-drawers', 'sink-base', 'appliance-base', 'tall-pantry', 'corner-filler']),
+  templateId: z.enum(kitchenRoleIds),
   widthMm: length.optional(),
 }).strict();
 const leg = z.object({
