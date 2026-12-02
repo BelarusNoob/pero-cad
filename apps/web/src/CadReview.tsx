@@ -1,13 +1,14 @@
+import { Button, Text } from '@mantine/core';
 import { usePeroAppearance } from './appearance';
-import { Link2Off, LoaderCircle } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useState } from 'react';
+import { Download, Link2Off, LoaderCircle } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
-import { ApiError } from './api';
+import { ApiError, errorText } from './api';
 import { revisionNumber } from './format';
 import { Brand } from './ProjectList';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
-import { readReviewAsset, readReviewMetadata, reviewBaseAppearance, reviewBaseImage, reviewDenied, reviewPath } from './review-api';
-import type { ReviewMetadata, ReviewPublication } from './review-api';
+import { readReviewAsset, readReviewMetadata, readReviewOriginal, reviewBaseAppearance, reviewBaseImage, reviewBasePath, reviewDenied } from './review-api';
+import type { ReviewDocuments, ReviewMetadata, ReviewMode, ReviewPublication } from './review-api';
 import { useReviewAppearance } from './review-appearance';
 import { useCadRead } from './use-cad-read';
 import { useArchivedTextures } from './use-decor-images';
@@ -18,13 +19,16 @@ import { ReviewCommentForm, ReviewCommentsButton, ReviewCommentsPanel } from './
 import { ReviewDecorPanel } from './ReviewDecorPanel';
 import type { Part, Scene } from './types';
 import { loadModelView } from './Workspace';
+import './cad-embed.css';
 
 type ReviewSnapshot = { review: ReviewMetadata; scene: Scene; glb: ArrayBuffer };
 type ReviewVersions = { appearanceVersion: number; commentsVersion: number };
 type ReviewPage =
   | { phase: 'loading' | 'reconnecting' | 'denied' }
-  | { phase: 'ready'; publication: ReviewPublication; attemptNumber: number; snapshot: ReviewSnapshot; versions: ReviewVersions };
-type ReviewAccessEvent = { name: 'access'; reviewId: string; versions: ReviewVersions } | { name: 'revoked' };
+  | { phase: 'ready'; publication: ReviewPublication; attemptNumber: number; snapshot: ReviewSnapshot; versions: ReviewVersions;
+    documents: ReviewDocuments; canDownloadOriginal: () => boolean };
+type ReviewAccessEvent = { name: 'access'; reviewId: string; versions: ReviewVersions; documents: Partial<ReviewDocuments> }
+  | { name: 'revoked' };
 
 const ModelView = lazy(loadModelView);
 const noPoll = () => false;
@@ -68,15 +72,19 @@ async function observeAccess(publication: ReviewPublication, onEvent: (event: Re
 
 function readAccess(payload: string | undefined): ReviewAccessEvent {
   const valid = (value: unknown) => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : 0;
-  const state = JSON.parse(payload ?? 'null') as Partial<ReviewVersions & { reviewId: string }> | null;
+  const state = JSON.parse(payload ?? 'null') as Partial<ReviewVersions & ReviewDocuments & { reviewId: string }> | null;
   if (typeof state?.reviewId !== 'string' || !state.reviewId) throw new Error('В событии доступа не указана публикация.');
   return {
     name: 'access', reviewId: state.reviewId,
     versions: { appearanceVersion: valid(state.appearanceVersion), commentsVersion: valid(state.commentsVersion) },
+    documents: {
+      ...(typeof state.allowOriginal === 'boolean' && { allowOriginal: state.allowOriginal }),
+      ...(typeof state.allowDrawings === 'boolean' && { allowDrawings: state.allowDrawings }),
+    },
   };
 }
 
-function useCadReview(token: string): ReviewPage {
+function useCadReview(token: string, mode: ReviewMode): ReviewPage {
   const [page, setPage] = useState<ReviewPage>(() => ({ phase: validToken.test(token) ? 'loading' : 'denied' }));
 
   useLayoutEffect(() => {
@@ -132,13 +140,18 @@ function useCadReview(token: string): ReviewPage {
 
       armHeartbeatTimeout();
       try {
-        const { review } = await readReviewMetadata(token, signal);
+        const { review } = await readReviewMetadata(token, signal, mode);
         if (!current()) return;
         if (typeof review?.id !== 'string' || !review.id) throw new Error('Не удалось определить публикацию.');
-        const publication: ReviewPublication = { token, reviewId: review.id, signal, onAccessFailure: fail };
+        const publication: ReviewPublication = { token, reviewId: review.id, signal, mode, onAccessFailure: fail };
+        let documents: ReviewDocuments = {
+          allowOriginal: mode === 'review' && review.allowOriginal === true,
+          allowDrawings: mode === 'review' && review.allowDrawings === true,
+        };
+        const canDownloadOriginal = () => current() && documents.allowOriginal;
         function reveal() {
           if (!versions || !snapshot || !current()) return;
-          const ready: ReviewPage = { phase: 'ready', publication, attemptNumber, snapshot, versions };
+          const ready: ReviewPage = { phase: 'ready', publication, attemptNumber, snapshot, versions, documents, canDownloadOriginal };
           snapshot = undefined;
           setPage(previous => current() ? ready : previous);
         }
@@ -149,11 +162,14 @@ function useCadReview(token: string): ReviewPage {
             if (event.reviewId !== publication.reviewId) return reconnect(0);
             const appearanceVersion = Math.max(versions?.appearanceVersion ?? 0, event.versions.appearanceVersion);
             const commentsVersion = Math.max(versions?.commentsVersion ?? 0, event.versions.commentsVersion);
-            if (!versions || appearanceVersion !== versions.appearanceVersion || commentsVersion !== versions.commentsVersion) {
+            const nextDocuments = mode === 'review' ? { ...documents, ...event.documents } : documents;
+            if (!versions || appearanceVersion !== versions.appearanceVersion || commentsVersion !== versions.commentsVersion ||
+              nextDocuments.allowOriginal !== documents.allowOriginal || nextDocuments.allowDrawings !== documents.allowDrawings) {
               const next = { appearanceVersion, commentsVersion };
               versions = next;
+              documents = nextDocuments;
               setPage(previous => current() && previous.phase === 'ready' && previous.publication === publication
-                ? { ...previous, versions: next } : previous);
+                ? { ...previous, versions: next, documents: nextDocuments } : previous);
             }
             armHeartbeatTimeout();
             reveal();
@@ -199,13 +215,14 @@ function useCadReview(token: string): ReviewPage {
       window.removeEventListener('pageshow', restored);
       document.removeEventListener('visibilitychange', visible);
     };
-  }, [token]);
+  }, [token, mode]);
 
   return page.phase === 'ready' && page.publication.signal.aborted ? { phase: 'reconnecting' } : page;
 }
 
-export function CadReview({ token }: { token: string }) {
-  const page = useCadReview(token);
+export function CadReview({ token, mode = 'review' }: { token: string; mode?: ReviewMode }) {
+  const embedded = mode === 'embed';
+  const page = useCadReview(token, mode);
   const [draft, setDraft] = useState<ReviewCommentDraft>();
   const reviewId = page.phase === 'ready' ? page.publication.reviewId : undefined;
   useEffect(() => {
@@ -215,20 +232,69 @@ export function CadReview({ token }: { token: string }) {
   const { dark } = usePeroAppearance();
   const opening = <div className="empty-state" role="status"><LoaderCircle size={25} className="spin" />Открываем 3D…</div>;
 
-  return <div className="app-shell cad-shell">
-    <header className="cad-header"><Brand /></header>
+  return <div className={embedded ? 'app-shell cad-shell cad-embed-shell' : 'app-shell cad-shell'}>
+    {!embedded && <header className="cad-header"><Brand /></header>}
     <main className="cad-workspace workspace">
-      {page.phase === 'denied' && <div className="empty-state" role="status"><Link2Off size={28} /><h1>Ссылка на обзор недоступна</h1></div>}
+      {page.phase === 'denied' && <div className="empty-state" role="status"><Link2Off size={28} />
+        <h1>{embedded ? 'Встроенный обзор недоступен' : 'Ссылка на обзор недоступна'}</h1>
+      </div>}
       {page.phase === 'loading' && opening}
       {page.phase === 'reconnecting' && <div className="empty-state" role="status"><LoaderCircle size={25} className="spin" />Проверяем доступ к обзору…</div>}
       {page.phase === 'ready' && <>
         <div className="cad-project-heading">
           <div><h1>{page.snapshot.review.name}</h1><p className="muted">Редакция {revisionNumber(page.snapshot.review.number)}</p></div>
+          {!embedded && page.documents.allowOriginal && <ReviewOriginal key={`${page.publication.reviewId}/${page.attemptNumber}`}
+            publication={page.publication} canDownload={page.canDownloadOriginal} />}
         </div>
         <ReviewViewer key={`${page.publication.reviewId}/${page.attemptNumber}`} publication={page.publication} snapshot={page.snapshot} versions={page.versions}
           draft={draft?.reviewId === reviewId ? draft : undefined} setDraft={setDraft} dark={dark} opening={opening} />
       </>}
     </main>
+  </div>;
+}
+
+function ReviewOriginal({ publication, canDownload }: { publication: ReviewPublication; canDownload: () => boolean }) {
+  const [downloading, setDownloading] = useState(false);
+  const [error, setError] = useState('');
+  const pending = useRef<AbortController | null>(null);
+  useLayoutEffect(() => () => pending.current?.abort(), []);
+
+  async function download() {
+    if (!canDownload() || pending.current) return;
+    const abort = new AbortController();
+    const current = () => !abort.signal.aborted && canDownload();
+    pending.current = abort;
+    setDownloading(true);
+    setError('');
+    try {
+      const { blob, filename } = await readReviewOriginal(publication, abort.signal);
+      if (!current()) return;
+      const address = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = address;
+      link.download = filename;
+      try {
+        document.body.append(link);
+        link.click();
+      } finally {
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(address), 1000);
+      }
+    } catch (failure) {
+      if (!current()) return;
+      if (failure instanceof ApiError && failure.status === 403) setError('Скачивание исходника недоступно.');
+      else if (reviewDenied(failure)) publication.onAccessFailure(failure);
+      else setError(errorText(failure));
+    } finally {
+      pending.current = null;
+      if (current()) setDownloading(false);
+    }
+  }
+
+  return <div className="cad-review-original">
+    <Button type="button" variant="default" loading={downloading} disabled={downloading}
+      leftSection={<Download size={16} aria-hidden="true" />} onClick={() => { void download(); }}>Скачать исходник</Button>
+    {error && <Text role="alert" size="sm" className="form-error">{error}</Text>}
   </div>;
 }
 
@@ -242,9 +308,11 @@ function ReviewViewer({ publication, snapshot, versions, draft, setDraft, dark, 
   opening: ReactNode;
 }) {
   const { review, scene, glb } = snapshot;
+  const allowAppearance = publication.mode !== 'embed' && review.allowAppearance === true;
+  const allowComments = publication.mode !== 'embed' && review.allowComments === true;
   const [part, setPart] = useState<Part>();
   const [commentsOpen, setCommentsOpen] = useState(!!draft);
-  const appearance = useReviewAppearance(publication, review.allowAppearance, versions.appearanceVersion);
+  const appearance = useReviewAppearance(publication, allowAppearance, versions.appearanceVersion);
   const readArchive = useCallback(async (signal: AbortSignal) => {
     try {
       const archive = await reviewBaseAppearance(publication, signal);
@@ -263,7 +331,7 @@ function ReviewViewer({ publication, snapshot, versions, draft, setDraft, dark, 
   }, [publication]);
   const base = useArchivedTextures(archive.data, readImage);
   const textures = useMemo(() => new Map([...base.textures, ...appearance.textures]), [base.textures, appearance.textures]);
-  const comments = useReviewComments(publication, review.allowComments, versions.commentsVersion, draft, setDraft);
+  const comments = useReviewComments(publication, allowComments, versions.commentsVersion, draft, setDraft);
   const commentView = useCommentFocus();
 
   function openDecor(next: Part) {
@@ -276,7 +344,7 @@ function ReviewViewer({ publication, snapshot, versions, draft, setDraft, dark, 
     comments.start(next, view);
   }
   return <section className="workspace-panel cad-review-view" aria-label="Просмотр модели">
-    {review.allowComments && <ReviewCommentsButton open={commentsOpen} onClick={() => {
+    {allowComments && <ReviewCommentsButton open={commentsOpen} onClick={() => {
       setPart(undefined);
       setCommentsOpen(open => !open);
     }} />}
@@ -294,20 +362,20 @@ function ReviewViewer({ publication, snapshot, versions, draft, setDraft, dark, 
     </div>}
     <Suspense fallback={opening}>
       <ModelView key={review.revisionId} dark={dark} allowLegacyMaterials={false}
-        revision={{ id: review.revisionId, number: review.number, scene, glb: { url: reviewPath + '/glb' } }}
+        revision={{ id: review.revisionId, number: review.number, scene, glb: { url: reviewBasePath(publication.mode) + '/glb' } }}
         preloadedGlb={glb}
-        reviewAppearance={review.allowAppearance || textures.size ? {
-          textures, onEdit: review.allowAppearance && appearance.ready ? openDecor : undefined,
+        reviewAppearance={allowAppearance || textures.size ? {
+          textures, onEdit: allowAppearance && appearance.ready ? openDecor : undefined,
         } : undefined}
-        reviewComment={review.allowComments ? { onCreate: createComment, active: commentView.active } : undefined} />
+        reviewComment={allowComments ? { onCreate: createComment, active: commentView.active } : undefined} />
     </Suspense>
-    {part && <ReviewDecorPanel publication={publication} part={part} selected={appearance.overrides.get(part.id)}
+    {allowAppearance && part && <ReviewDecorPanel publication={publication} part={part} selected={appearance.overrides.get(part.id)}
       editing={appearance.ready && (!appearance.savingPart || appearance.savingPart === part.id)}
       applying={appearance.savingPart === part.id} saved={appearance.savedPart === part.id}
       saveError={appearance.saveError?.partId === part.id ? appearance.saveError.message : undefined}
       onPick={decorId => void appearance.apply(part.id, decorId)}
       onClose={() => setPart(undefined)} onDenied={publication.onAccessFailure} />}
-    {review.allowComments && commentsOpen && <ReviewCommentsPanel items={comments.comments} error={comments.error}
+    {allowComments && commentsOpen && <ReviewCommentsPanel items={comments.comments} error={comments.error}
       onFocus={comment => { commentView.focus(comment); setCommentsOpen(false); }} onClose={() => setCommentsOpen(false)}>
       {draft && <ReviewCommentForm draft={draft} submitting={comments.submitting} error={comments.submitError} notice={comments.targetNotice}
         onText={text => setDraft(previous => !publication.signal.aborted && previous?.reviewId === publication.reviewId && !previous.key

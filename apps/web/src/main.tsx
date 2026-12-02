@@ -7,8 +7,11 @@ import '@mantine/core/styles.css';
 import './styles.css';
 import './mantine-shell.css';
 
-function readFragment(): { confirmationToken?: string; reviewToken?: string } {
+function readFragment(): { confirmationToken?: string; reviewToken?: string; embedToken?: string } {
   const values = new URLSearchParams(window.location.hash.slice(1));
+  if (window.location.pathname === '/api/web/embed' || window.location.pathname === '/api/web/embed/') {
+    return { embedToken: values.get('embed') ?? '' };
+  }
   const confirmationToken = values.get('confirm-email') ?? undefined;
   return confirmationToken !== undefined ? { confirmationToken } : { reviewToken: values.get('review') ?? undefined };
 }
@@ -23,14 +26,14 @@ function Site() {
   }, [fragment]);
   useEffect(() => {
     const changed = () => setFragment(readFragment());
-    const returned = () => { if (!window.location.hash) setFragment({}); };
     window.addEventListener('hashchange', changed);
-    window.addEventListener('popstate', returned);
+    window.addEventListener('popstate', changed);
     return () => {
       window.removeEventListener('hashchange', changed);
-      window.removeEventListener('popstate', returned);
+      window.removeEventListener('popstate', changed);
     };
   }, []);
+  if (fragment.embedToken !== undefined) return <CadReview key={`embed:${fragment.embedToken}`} token={fragment.embedToken} mode="embed" />;
   return fragment.reviewToken === undefined
     ? <App confirmationToken={fragment.confirmationToken} onCloseConfirmation={() => setFragment({})} />
     : <CadReview key={fragment.reviewToken} token={fragment.reviewToken} />;

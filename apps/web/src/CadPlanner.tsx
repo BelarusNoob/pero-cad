@@ -300,11 +300,14 @@ function PlannerSettings({ context, historyOpen, onClose, children }: {
   </Drawer>;
 }
 
-function PlannerEditor({ initial, dark, navigation, onExpired }: {
+type ReviewRequestTracker = (signal: AbortSignal) => () => boolean;
+
+function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewRequest }: {
   initial: PlannerProject;
   dark: boolean;
   navigation?: ReactNode;
   onExpired: SessionExpired;
+  trackReviewRequest: ReviewRequestTracker;
 }) {
   const [project, setProject] = useState(initial);
   const [draft, setDraft] = useState(() => toRoomDraft(initial.revision.snapshot.room));
@@ -889,7 +892,7 @@ function PlannerEditor({ initial, dark, navigation, onExpired }: {
       </div>}
     </PlannerSettings>}
     {context === 'review' && <CadShare projectId={project.id} revisionId={project.revision.id} selectedRevisionNumber={project.revision.number}
-      onPublished={() => reviewed.refresh()} canPublish={canPublish} onExpired={onExpired}
+      onPublished={() => reviewed.refresh()} canPublish={canPublish} onExpired={onExpired} trackReviewRequest={trackReviewRequest}
       renderContainer={share => <PlannerSettings context="review" historyOpen={historyOpen} onClose={closeContext}>
         <div className="planner-context-panel">
           <div className="planner-sharing">
@@ -910,11 +913,12 @@ function PlannerEditor({ initial, dark, navigation, onExpired }: {
   </main>;
 }
 
-function PlannerProjectView({ id, dark, navigation, onExpired }: {
+function PlannerProjectView({ id, dark, navigation, onExpired, trackReviewRequest }: {
   id: string;
   dark: boolean;
   navigation?: ReactNode;
   onExpired: SessionExpired;
+  trackReviewRequest: ReviewRequestTracker;
 }) {
   const read = useCallback((signal: AbortSignal) => plannerApi.project(id, signal), [id]);
   const project = useCadRead(read, noPoll, onExpired);
@@ -923,10 +927,11 @@ function PlannerProjectView({ id, dark, navigation, onExpired }: {
     {project.error ? <PlannerLoadError error={project.error} onRetry={() => project.refresh()} /> :
       <div className="empty-state" role="status"><LoaderCircle size={27} className="spin" />Открываем помещение…</div>}
   </main>;
-  return <PlannerEditor initial={project.data} dark={dark} navigation={navigation} onExpired={onExpired} />;
+  return <PlannerEditor initial={project.data} dark={dark} navigation={navigation} onExpired={onExpired}
+    trackReviewRequest={trackReviewRequest} />;
 }
 
-export function CadPlanner({ projectId, account, dark, onHome, onLibrary, onProject, onExpired }: {
+export function CadPlanner({ projectId, account, dark, onHome, onLibrary, onProject, onExpired, trackReviewRequest }: {
   projectId?: string;
   account: ReactNode;
   dark: boolean;
@@ -934,6 +939,7 @@ export function CadPlanner({ projectId, account, dark, onHome, onLibrary, onProj
   onLibrary: () => void;
   onProject: (id: string) => void;
   onExpired: SessionExpired;
+  trackReviewRequest: ReviewRequestTracker;
 }) {
   const compact = useMediaQuery(compactPlannerQuery, undefined, { getInitialValueInEffect: false });
   const inlineNavigation = compact && !!projectId;
@@ -948,6 +954,7 @@ export function CadPlanner({ projectId, account, dark, onHome, onLibrary, onProj
       {account}
     </header>}
     {projectId ? <PlannerProjectView key={projectId} id={projectId} dark={dark} onExpired={onExpired}
+      trackReviewRequest={trackReviewRequest}
       navigation={inlineNavigation && <div className="planner-project-navigation">{back}{account}</div>} /> :
       <PlannerLibrary onProject={onProject} onExpired={onExpired} />}
   </div>;

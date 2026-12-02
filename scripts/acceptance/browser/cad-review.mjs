@@ -9,6 +9,7 @@ const { values } = parseArgs({ options: {
   appearance: { type: 'boolean', default: false },
   comments: { type: 'boolean', default: false },
   republish: { type: 'boolean', default: false },
+  embed: { type: 'boolean', default: false },
   'part-name': { type: 'string', default: 'Крышка' },
   'machining-notice': { type: 'boolean', default: false },
 } });
@@ -36,6 +37,7 @@ const commentText = 'Уточнить исполнение выбранной д
 let ownerContext;
 let ownerRoute;
 let token;
+let embedToken;
 
 async function verifyMachiningNotice(page) {
   const notice = page.getByRole('complementary', { name: 'Пропущенные обработки в 3D' });
@@ -97,6 +99,54 @@ async function verifySharedComment(desktopPage, mobilePage) {
   await mobilePage.locator('.selected-part').getByText(partName, { exact: true }).waitFor();
 }
 
+async function verifyEmbed(owner, desktopPage, revision) {
+  const download = desktopPage.getByRole('button', { name: 'Скачать исходник', exact: true });
+  assert.equal(await download.count(), 0);
+  await owner.getByText('Доступ к документам', { exact: true }).click();
+  const allowOriginal = owner.getByRole('checkbox', { name: 'Разрешить скачивать исходный файл', exact: true });
+  const save = owner.getByRole('button', { name: 'Сохранить права скачивания', exact: true });
+  await allowOriginal.check();
+  await save.click();
+  await download.waitFor({ timeout: 12_000 });
+  const downloading = desktopPage.waitForEvent('download');
+  await download.click();
+  assert.ok((await readFile(await (await downloading).path())).equals(await readFile(values.file)),
+    'Гостевой исходник должен совпадать с загруженным файлом.');
+
+  await owner.getByText('Встраивание на сайт', { exact: true }).click();
+  await owner.getByRole('button', { name: 'Создать код встраивания', exact: true }).click();
+  const markup = await owner.getByRole('textbox', { name: 'Код встраивания', exact: true }).inputValue();
+  const src = /<iframe[^>]+src="([^"]+)"/u.exec(markup)?.[1];
+  assert.ok(src, 'Код должен содержать iframe с адресом обзора.');
+  const address = new URL(src);
+  embedToken = new URLSearchParams(address.hash.slice(1)).get('embed');
+  assert.equal(address.origin, base);
+  assert.equal(address.pathname, '/api/web/embed');
+  assert.equal(address.search, '');
+  assert.match(embedToken ?? '', /^[A-Za-z0-9_-]{43}$/u);
+
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  const parent = await context.newPage();
+  const replies = [];
+  parent.on('response', response => {
+    const path = new URL(response.url()).pathname;
+    if (path.startsWith('/api/web/cad/embed')) replies.push({ path, status: response.status() });
+  });
+  const parentUrl = staging ? 'https://embed-fixture.example.test/show' : base + '/__embed-fixture';
+  await parent.route(parentUrl, route => route.fulfill({ contentType: 'text/html', body:
+    `<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1"><style>iframe { width:99%;height:760px }</style><iframe src="${address.href}" title="Проверка обзора"></iframe>`,
+  }));
+  await parent.goto(parentUrl);
+  const frame = parent.frameLocator('iframe');
+  const model = frame.locator(modelSelector);
+  await model.waitFor({ timeout: 35_000 });
+  assert.equal(await model.getAttribute('data-model-revision'), revision);
+  assert.equal(await frame.getByRole('button', { name: 'Комментарии', exact: true }).count(), 0);
+  assert.equal(await frame.getByRole('button', { name: 'Скачать исходник', exact: true }).count(), 0);
+  assert.equal(await frame.getByRole('navigation', { name: 'Основная навигация' }).count(), 0);
+  return { frame, allowOriginal, save, download, replies };
+}
+
 try {
   ownerContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const session = await ownerContext.request.post(base + '/api/web/session', { data: { token: invite }, maxRedirects: 0 });
@@ -142,6 +192,7 @@ try {
   }
   assert.equal((await desktop.request.get(base + '/api/web/cad/review/glb')).status(), 404);
 
+  const embedded = values.embed ? await verifyEmbed(owner, desktopPage, revision) : null;
   if (values.appearance) await verifySharedAppearance(desktopPage, mobilePage);
   if (values.comments) await verifySharedComment(desktopPage, mobilePage);
   await mobile.setOffline(true);
@@ -163,11 +214,22 @@ try {
       assert.equal(await guest.locator(modelSelector).getAttribute('data-model-revision'), revision,
         'Сохранение модели без публикации оставляет прежнюю редакцию у гостя.');
     }
+    if (embedded) assert.equal(await embedded.frame.locator(modelSelector).getAttribute('data-model-revision'), revision);
     const switching = owner.waitForResponse(response => response.request().method() === 'POST' &&
       response.url() === ownerRoute + '/' + first.review.id + '/publish');
     await owner.getByRole('button', { name: 'Опубликовать редакцию 02', exact: true }).click();
     assert.equal((await switching).status(), 200);
     assert.equal(await linkField.inputValue(), link.href, 'Адрес согласования сохраняется при публикации.');
+    if (embedded) {
+      try {
+        await embedded.frame.locator(`${modelSelector}[data-model-revision="${latestRevision}"]`).waitFor({ timeout: 24_000 });
+      } catch (failure) {
+        console.error(JSON.stringify({ embedResponses: embedded.replies.slice(-12),
+          denied: await embedded.frame.getByRole('heading', { name: 'Встроенный обзор недоступен', exact: true }).count(),
+          rendered: await embedded.frame.locator(modelSelector).count() }));
+        throw failure;
+      }
+    }
     for (const guest of [desktopPage, mobilePage]) {
       await guest.locator(`${modelSelector}[data-model-revision="${latestRevision}"]`).waitFor({ timeout: 24_000 });
       assert.equal(new URL(guest.url()).href, link.href);
@@ -176,6 +238,15 @@ try {
       headers: { authorization: `Bearer ${token}`, 'x-pero-review-id': first.review.id }, maxRedirects: 0,
     });
     assert.equal(stale.status(), 412);
+  }
+
+  if (embedded) {
+    await owner.getByRole('button', { name: 'Отозвать встраивание', exact: true }).click();
+    await embedded.frame.getByRole('heading', { name: 'Встроенный обзор недоступен', exact: true }).waitFor({ timeout: 12_000 });
+    assert.equal(await desktopPage.locator(modelSelector).getAttribute('data-model-revision'), latestRevision);
+    await embedded.allowOriginal.uncheck();
+    await embedded.save.click();
+    await embedded.download.waitFor({ state: 'hidden', timeout: 12_000 });
   }
 
   await owner.getByRole('button', { name: 'Отключить обзор', exact: true }).click();
@@ -196,10 +267,11 @@ try {
     await owner.locator('.selected-part').getByText(partName, { exact: true }).waitFor();
   }
   console.log(JSON.stringify({ scenario: 'public-review', base, project, revision, latestRevision, guests: 2,
-    appearance: values.appearance, comments: values.comments, machiningNotice: values['machining-notice'], status: 'passed' }));
+    appearance: values.appearance, comments: values.comments, machiningNotice: values['machining-notice'],
+    embed: embedded ? (staging ? 'cross-origin-https' : 'same-origin-loopback') : undefined, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
-  for (const secret of [invite, token].filter(Boolean)) message = message.replaceAll(secret, '[скрыто]');
+  for (const secret of [invite, token, embedToken].filter(Boolean)) message = message.replaceAll(secret, '[скрыто]');
   console.error(message);
   process.exitCode = 1;
 } finally {
