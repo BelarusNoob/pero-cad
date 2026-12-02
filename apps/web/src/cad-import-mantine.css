@@ -69,3 +69,14 @@
     min-height: 44px;
   }
 }
+
+.cad-upload-progress {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+  max-width: 560px;
+}
+
+.cad-upload input[type='file'] {
+  min-width: 0;
+}

@@ -1,12 +1,15 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
 import { access, link, lstat, mkdir, open, realpath, unlink } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, parse, resolve } from 'node:path';
+import { Readable } from 'node:stream';
 import { WebError, type Scene } from './types.js';
 
 const windows = process.platform === 'win32';
 const digestPattern = /^[0-9a-f]{64}$/u;
 const readFlags = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0);
+const blockSize = 1024 * 1024;
 
 function unavailable() {
   return new WebError(503, 'Хранилище CAD временно недоступно.');
@@ -18,6 +21,10 @@ function hasCode(error: unknown, code: string): boolean {
 
 function sha256(data: Buffer): string {
   return createHash('sha256').update(data).digest('hex');
+}
+
+function requireDigest(digest: string) {
+  if (typeof digest !== 'string' || digest.length !== 64 || !digestPattern.test(digest)) throw unavailable();
 }
 
 export async function resolvedPath(path: string): Promise<string> {
@@ -49,17 +56,61 @@ async function syncNewDirectories(root: string, firstCreated: string) {
   }
 }
 
-async function readVerified(path: string, digest: string): Promise<Buffer> {
+async function openRegular(path: string) {
   const before = await lstat(path);
   if (!before.isFile()) throw unavailable();
   const file = await open(path, readFlags);
   try {
     const info = await file.stat();
     if (!info.isFile() || info.dev !== before.dev || info.ino !== before.ino) throw unavailable();
+    return { file, size: info.size };
+  } catch (error) {
+    await file.close();
+    throw error;
+  }
+}
+
+async function* fileBlocks(file: FileHandle, size: number) {
+  const block = Buffer.allocUnsafe(Math.min(blockSize, size));
+  for (let offset = 0; offset < size;) {
+    const { bytesRead } = await file.read(block, 0, Math.min(block.length, size - offset), offset);
+    if (!bytesRead) throw unavailable();
+    yield block.subarray(0, bytesRead);
+    offset += bytesRead;
+  }
+  if ((await file.stat()).size !== size) throw unavailable();
+}
+
+async function readVerified(path: string, digest: string): Promise<Buffer> {
+  const { file } = await openRegular(path);
+  try {
     const data = await file.readFile();
     if (sha256(data) !== digest) throw unavailable();
     return data;
   } finally {
+    await file.close();
+  }
+}
+
+async function openVerified(path: string, digest: string) {
+  const source = await openRegular(path);
+  try {
+    const hash = createHash('sha256');
+    for await (const block of fileBlocks(source.file, source.size)) hash.update(block);
+    if (hash.digest('hex') !== digest) throw unavailable();
+    return source;
+  } catch (error) {
+    await source.file.close();
+    throw error;
+  }
+}
+
+async function installObject(temporary: string, path: string, digest: string) {
+  try {
+    await link(temporary, path);
+  } catch (error) {
+    if (!hasCode(error, 'EEXIST')) throw error;
+    const { file } = await openVerified(path, digest);
     await file.close();
   }
 }
@@ -74,12 +125,7 @@ async function publishObject(directory: string, path: string, digest: string, da
     } finally {
       await file.close();
     }
-    try {
-      await link(temporary, path);
-    } catch (error) {
-      if (!hasCode(error, 'EEXIST')) throw error;
-      await readVerified(path, digest);
-    }
+    await installObject(temporary, path, digest);
   } finally {
     await unlink(temporary);
   }
@@ -114,10 +160,70 @@ export class CadObjects {
   }
 
   async read(digest: string): Promise<Buffer> {
-    if (typeof digest !== 'string' || digest.length !== 64 || !digestPattern.test(digest)) throw unavailable();
+    requireDigest(digest);
     try {
       const directory = await this.directory();
       return await readVerified(join(directory, digest), digest);
+    } catch {
+      throw unavailable();
+    }
+  }
+
+  async putFile(path: string, { size, requestPrefix }: { size: number; requestPrefix: string }): Promise<{
+    sha256: string; requestHash: string;
+  }> {
+    if (!Number.isSafeInteger(size) || size <= 0) throw unavailable();
+    try {
+      const directory = await this.directory();
+      const source = await openRegular(path);
+      try {
+        if (source.size !== size) throw unavailable();
+        const content = createHash('sha256');
+        const request = createHash('sha256').update(requestPrefix);
+        const temporary = join(directory, `.pending-${randomUUID()}`);
+        const file = await open(temporary, 'wx', 0o600);
+        try {
+          try {
+            for await (const block of fileBlocks(source.file, size)) {
+              content.update(block);
+              request.update(block);
+              await file.writeFile(block);
+            }
+            await file.sync();
+          } finally {
+            await file.close();
+          }
+          const digest = content.digest('hex');
+          await installObject(temporary, join(directory, digest), digest);
+          await syncDirectory(directory);
+          return { sha256: digest, requestHash: request.digest('hex') };
+        } finally {
+          await unlink(temporary);
+        }
+      } finally {
+        await source.file.close();
+      }
+    } catch {
+      throw unavailable();
+    }
+  }
+
+  async open(digest: string): Promise<{ data: Readable; size: number }> {
+    requireDigest(digest);
+    try {
+      const directory = await this.directory();
+      const { file, size } = await openVerified(join(directory, digest), digest);
+      try {
+        if (size === 0) {
+          await file.close();
+          return { data: Readable.from([], { objectMode: false }), size };
+        }
+        // Начинаем выдачу с нулевой позиции того же проверенного дескриптора.
+        return { data: file.createReadStream({ start: 0, end: size - 1 }), size };
+      } catch (error) {
+        await file.close();
+        throw error;
+      }
     } catch {
       throw unavailable();
     }
@@ -146,6 +252,14 @@ export class CadObjects {
 export async function loadCadBytes(objects: CadObjects | undefined, inline: Buffer | null, digest: string | null): Promise<Buffer> {
   if (digest !== null && objects) return objects.read(digest);
   if (digest === null && inline !== null) return inline;
+  throw unavailable();
+}
+
+export async function openCadBytes(objects: CadObjects | undefined, inline: Buffer | null, digest: string | null): Promise<{
+  data: Buffer | Readable; size: number;
+}> {
+  if (digest !== null && objects) return objects.open(digest);
+  if (digest === null && inline !== null) return { data: inline, size: inline.length };
   throw unavailable();
 }
 

@@ -81,7 +81,7 @@ function collectObjects(model: NativeNode) {
 
 /** Собирает сцену просмотра из нативных деталей БАЗИС 10.6. */
 export function importB3d(bytes: Buffer, name: string): Scene {
-  if (bytes.length > 32 * 1024 * 1024) badNative('файл превышает допустимый размер 32 МиБ.');
+  if (bytes.length > 250 * 1024 * 1024) badNative('файл превышает допустимый размер 250 МиБ.');
   const model = readNativeModel(bytes, 200_000);
   const { objects, objectId } = collectObjects(model);
   const title = label(name, 'Импортированная модель');
