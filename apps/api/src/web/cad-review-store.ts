@@ -73,6 +73,7 @@ export interface CadReviewWatchState {
   commentsVersion: number;
   allowOriginal?: boolean;
   allowDrawings?: boolean;
+  stageVersion?: number;
 }
 
 type ReviewRow = {
@@ -148,7 +149,7 @@ function digest(token: string): Buffer {
   return createHash('sha256').update(token, 'ascii').digest();
 }
 
-function lookupHash(token: string, audience: ReviewAudience = 'guest'): Buffer | undefined {
+export function lookupHash(token: string, audience: ReviewAudience = 'guest'): Buffer | undefined {
   if (!/^[a-zA-Z0-9_-]{43}$/u.test(token) || Buffer.from(token, 'base64url').toString('base64url') !== token)
     return undefined;
   return digest(audience === 'embed' ? `embed:${token}` : token);
@@ -162,11 +163,11 @@ function reviewChanged() {
   return new WebError(412, 'Опубликована другая редакция модели. Обновите обзор.');
 }
 
-function publicationChanged() {
+export function publicationChanged() {
   return new WebError(409, 'Публикация изменилась. Обновите список публикаций.');
 }
 
-function currentReview<T extends { id: string }>(row: T | undefined, expectedId?: string): T {
+export function currentReview<T extends { id: string }>(row: T | undefined, expectedId?: string): T {
   if (!row) throw unavailable();
   if (expectedId !== undefined && row.id !== expectedId) throw reviewChanged();
   return row;
@@ -207,6 +208,15 @@ function isReplaceableMaterial(material: Scene['materials'][number] | undefined)
 }
 
 export type ReviewOwnerAccess = { ownerKey: string; canUsePlanner: boolean };
+
+export async function requireReviewProject(db: Pick<Pool, 'query'>, owner: ReviewOwnerAccess, projectId: string, lock = false) {
+  const project = await db.query<{ kind: ReviewProjectKind }>(`
+    SELECT kind FROM cad_projects WHERE owner_key=$1 AND id=$2 AND (kind='import' OR $3::boolean)
+    ${lock ? 'FOR UPDATE' : ''}
+  `, [owner.ownerKey, projectId, owner.canUsePlanner]);
+  if (!project.rows[0]) throw new WebError(404, 'Проект не найден.');
+  return project.rows[0];
+}
 
 export class CadReviewStore {
   constructor(private readonly pool: Pool, private readonly objects?: CadObjects) {}
@@ -554,16 +564,22 @@ export class CadReviewStore {
   private async readWatchState(db: Pick<Pool, 'query'>, hash: Buffer, audience: ReviewAudience = 'guest'):
     Promise<CadReviewWatchState | null> {
     const scope = reviewTokenScopes[audience];
-    const { rows } = await db.query<CadReviewWatchState>(`
+    const { rows } = await db.query<Omit<CadReviewWatchState, 'stageVersion'> & { stageVersion: number | null }>(`
       SELECT publication.id AS "reviewId",
              CASE WHEN $2::boolean THEN 0 ELSE publication.appearance_version END AS "appearanceVersion",
              CASE WHEN $2 THEN 0 ELSE publication.comments_version END AS "commentsVersion",
              (NOT $2 AND publication.allow_original AND publication.project_kind='import') AS "allowOriginal",
-             (NOT $2 AND publication.allow_drawings) AS "allowDrawings"
+             (NOT $2 AND publication.allow_drawings) AS "allowDrawings",
+             CASE WHEN NOT $2 THEN (
+               SELECT max(s.sequence) FROM cad_review_stages s
+               WHERE s.project_id=publication.project_id AND s.review_token_hash=publication.token_hash
+             ) END AS "stageVersion"
       FROM cad_reviews publication ${scope.join}
       WHERE ${scope.hash}=$1 AND publication.revoked_at IS NULL
     `, [hash, audience === 'embed']);
-    return rows[0] ?? null;
+    if (!rows[0]) return null;
+    const { stageVersion, ...state } = rows[0];
+    return stageVersion === null ? state : { ...state, stageVersion };
   }
 
   private async readAppearance(db: Pick<Pool, 'query'>, hash: Buffer, expectedId?: string): Promise<CadAppearanceState> {
@@ -649,12 +665,7 @@ export class CadReviewStore {
   }
 
   private async lockProject(client: PoolClient, owner: ReviewOwnerAccess, projectId: string) {
-    const project = await client.query<{ kind: ReviewProjectKind }>(
-      "SELECT kind FROM cad_projects WHERE owner_key=$1 AND id=$2 AND (kind='import' OR $3::boolean) FOR UPDATE",
-      [owner.ownerKey, projectId, owner.canUsePlanner],
-    );
-    if (!project.rows[0]) throw new WebError(404, 'Проект не найден.');
-    return project.rows[0];
+    return requireReviewProject(client, owner, projectId, true);
   }
 
   private async transaction<T>(action: (client: PoolClient) => Promise<T>): Promise<T> {

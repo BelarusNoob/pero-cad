@@ -1,6 +1,7 @@
 mod geometry;
 mod gltf;
 mod material;
+mod smoothing;
 mod source;
 
 use geometry::{
@@ -12,8 +13,10 @@ use material::{Paint, protected};
 use serde::Serialize;
 use serde_json::{Value, json};
 use skpwright::{GeometryRun, Instance, Model, PlacedInstance, Side};
+use smoothing::{CornerNormals, smooth_normals};
 use source::Visibility;
 use std::collections::{BTreeMap, btree_map::Entry};
+use std::rc::Rc;
 
 pub use source::INPUT_LIMIT;
 pub type Result<T> = std::result::Result<T, &'static str>;
@@ -115,6 +118,7 @@ struct Converter<'a> {
     parts: Vec<Part>,
     groups: Vec<Group>,
     paints: BTreeMap<u16, Paint<'a>>,
+    normals: BTreeMap<Option<usize>, Rc<CornerNormals>>,
     bounds: Bounds,
     placements: usize,
     triangles: usize,
@@ -175,6 +179,7 @@ impl<'a> Converter<'a> {
             parts: Vec::new(),
             groups: Vec::new(),
             paints: BTreeMap::new(),
+            normals: BTreeMap::new(),
             bounds: Bounds::empty(),
             placements: 0,
             triangles: 0,
@@ -283,6 +288,13 @@ impl<'a> Converter<'a> {
         if self.parts.len() + components.len() > PART_LIMIT {
             return Err("В обзоре поддерживается до 3000 деталей SKP.");
         }
+        // Локальные нормали определения одинаковы для всех его экземпляров.
+        let normals = match self.normals.entry(run.def_index) {
+            Entry::Occupied(existing) => Rc::clone(existing.get()),
+            Entry::Vacant(slot) => {
+                Rc::clone(slot.insert(Rc::new(smooth_normals(&run.mesh, &visible_faces)?)))
+            }
+        };
         let mut nodes = Vec::with_capacity(components.len());
         for (index, component) in components.iter().enumerate() {
             let label = if components.len() == 1 {
@@ -290,7 +302,9 @@ impl<'a> Converter<'a> {
             } else {
                 format!("{name} · деталь {}", index + 1)
             };
-            nodes.push(self.part(&run.mesh, component, transform, inherited, group, &label)?);
+            nodes.push(self.part(
+                &run.mesh, &normals, component, transform, inherited, group, &label,
+            )?);
         }
         Ok(nodes)
     }
@@ -298,6 +312,7 @@ impl<'a> Converter<'a> {
     fn part(
         &mut self,
         mesh: &skpwright::Mesh,
+        normals: &CornerNormals,
         faces: &[usize],
         transform: &PlacementTransform,
         inherited: u16,
@@ -318,8 +333,8 @@ impl<'a> Converter<'a> {
         // У однородной нетекстурированной поверхности одна сетка на обе стороны.
         let mut batches = BTreeMap::<(bool, u16), Vec<Vertex>>::new();
         let mut outside_area = BTreeMap::<u16, f64>::new();
-        for &face in faces {
-            let face = &mesh.faces[face];
+        for &index in faces {
+            let face = &mesh.faces[index];
             let shape = triangulate(mesh, face, &mut self.contour_checks)?;
             let front = material_slot(face.front_material, inherited);
             let back = material_slot(face.back_material, inherited);
@@ -338,7 +353,13 @@ impl<'a> Converter<'a> {
                     })
                     .transpose()?;
                 let output = batches.entry((back, slot)).or_default();
-                let area = shape.append_vertices(output, transform, back, uv.as_ref())?;
+                let area = shape.append_vertices(
+                    output,
+                    transform,
+                    back,
+                    uv.as_ref(),
+                    normals.get(&index),
+                )?;
                 if !back {
                     *outside_area.entry(slot).or_default() += area;
                 }

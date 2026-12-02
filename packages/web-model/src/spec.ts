@@ -427,7 +427,7 @@ export type Scene = {
   motions?: Motion[];
   motionWarnings?: MotionWarning[];
   estimatedMotionIds?: string[];
-  importWarnings?: { partId: string; code: 'UNSUPPORTED_B3D_MACHINING'; count: number }[];
+  importWarnings?: { partId: string; code: 'UNSUPPORTED_B3D_MACHINING' | 'UNSUPPORTED_B3D_EDGE_TREATMENTS'; count: number }[];
 };
 
 const materials: Material[] = [

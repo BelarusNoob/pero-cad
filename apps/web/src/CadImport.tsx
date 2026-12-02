@@ -1,9 +1,11 @@
 import { Button, Drawer, Progress } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { ArrowLeft, Box, Download, FileBox, FolderOpen, LoaderCircle, Upload, Users } from 'lucide-react';
+import { ArrowLeft, Box, Download, FolderOpen, LoaderCircle, Upload, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ApiError, errorText } from './api';
+import { CadLibrary } from './CadLibrary';
+import type { CadProjectSummary } from './cad-library-api';
 import { CadUploadFileMismatch, createCadUploadAttempt, forgetCadUpload, legacyCadUploadSize, maxCadUploadSize,
   supportsResumableCadUpload, uploadCadFile } from './cad-resumable-upload';
 import type { CadUploadAttempt, CadUploadProgress } from './cad-resumable-upload';
@@ -19,7 +21,7 @@ import { MotionSettings } from './MotionSettings';
 import type { ImportMotionSetting } from './MotionSettings';
 import { useCommentFocus } from './review-comments';
 import { OwnerReviewComments } from './ReviewComments';
-import { dateLabel, revisionNumber } from './format';
+import { revisionNumber } from './format';
 import { Brand } from './ProjectList';
 import type { Part, Scene } from './types';
 import { loadModelView } from './Workspace';
@@ -28,8 +30,7 @@ import { useCadRead } from './use-cad-read';
 import type { SessionExpired } from './use-cad-read';
 import './cad-import-mantine.css';
 
-type ImportStatus = 'queued' | 'running' | 'ready' | 'failed';
-type CadProjectSummary = { id: string; kind: 'import'; name: string; updatedAt: string; status: ImportStatus };
+type ImportStatus = CadProjectSummary['status'];
 type CadRevision = { id: string; number: number; createdAt: string; sourceName: string; sourceFormat: 'b3d' | 'skp' };
 type CadProject = CadProjectSummary & { error: string | null; revisions: CadRevision[] };
 type CadRevisionEdit = { kind: 'appearance'; changes: DecorChange[] } |
@@ -44,7 +45,6 @@ const statusLabels: Record<ImportStatus, string> = {
   failed: 'Ошибка импорта',
 };
 const pending = ({ status }: CadProjectSummary) => status === 'queued' || status === 'running';
-const hasPending = (projects: CadProjectSummary[]) => projects.some(pending);
 const ModelView = lazy(loadModelView);
 const uploadStatus: Record<CadUploadProgress['phase'], string> = {
   starting: 'Подключаем загрузку…',
@@ -72,10 +72,6 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     throw new ApiError(response.status, typeof result?.error === 'string' ? result.error : 'Сервис временно недоступен.');
   }
   return result as T;
-}
-
-async function list(signal: AbortSignal) {
-  return (await request<{ projects: CadProjectSummary[] }>('/projects', { signal })).projects;
 }
 
 type UploadSelection = { attempt: CadUploadAttempt; format: 'B3D' | 'SKP' };
@@ -203,31 +199,15 @@ function CadReadError({ message, onRetry }: { message: string; onRetry: () => vo
   </div>;
 }
 
-function CadProjects({ onProject, onExpired, trackRequest }: {
-  onProject: (id: string) => void; onExpired: SessionExpired; trackRequest: CadRequestTracker;
+function CadProjects({ compact, onProject, onExpired, trackRequest }: {
+  compact: boolean; onProject: (id: string) => void; onExpired: SessionExpired; trackRequest: CadRequestTracker;
 }) {
-  const projects = useCadRead(list, hasPending, onExpired);
-  return <main className="cad-library scrollable">
+  return <main className="cad-library cad-library-with-folders scrollable">
     <section className="cad-card" aria-labelledby="cad-upload-title">
       <h1 id="cad-upload-title">Загрузить модель</h1>
       <CadUpload onQueued={project => onProject(project.id)} onExpired={onExpired} trackRequest={trackRequest} />
     </section>
-    <section className="cad-card" aria-labelledby="cad-models-title">
-      <h2 id="cad-models-title">Загруженные модели</h2>
-      {!projects.data && !projects.error && <p className="muted" role="status">Загружаем список…</p>}
-      {projects.error && <CadReadError message={projects.error} onRetry={() => projects.refresh()} />}
-      {projects.data?.length === 0 && <p className="muted">Здесь появятся загруженные модели.</p>}
-      {!!projects.data?.length && <ul className="cad-project-list">
-        {projects.data.map(project => <li key={project.id}>
-          <button type="button" className="project-item" onClick={() => onProject(project.id)}>
-            <span className="project-item-icon"><FileBox size={17} /></span>
-            <span className="project-item-content"><strong>{project.name}</strong>
-              <small>{statusLabels[project.status]} · {dateLabel(project.updatedAt)}</small>
-            </span>
-          </button>
-        </li>)}
-      </ul>}
-    </section>
+    <CadLibrary compact={compact} statusLabels={statusLabels} onProject={onProject} onExpired={onExpired} trackRequest={trackRequest} />
   </main>;
 }
 
@@ -256,8 +236,6 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, onExp
     <ImportMachiningNotice scene={model.data} />
     {archive.error && <CadReadError message={archive.error} onRetry={() => archive.refresh()} />}
     {base.failed && <CadReadError message="Не удалось показать сохранённые декоры." onRetry={base.retry} />}
-    {model.data.materials.some(material => material.appearanceEstimate) &&
-      <p className="cad-status" role="status">Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.</p>}
     <Suspense fallback={loading}>
       <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
         dark={dark} allowLegacyMaterials={false} reviewAppearance={editor.reviewAppearance}
@@ -364,7 +342,7 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
       </Button> : actions}
     </div>
     {revision ? <CadShare projectId={id} revisionId={revision.id} selectedRevisionNumber={revision.number} onExpired={onExpired}
-      trackReviewRequest={trackReviewRequest} originalDownloadAvailable
+      trackReviewRequest={trackReviewRequest} originalDownloadAvailable prefillLibraryPrice
       renderContainer={compact ? mobileActions : undefined} /> : compact && mobileActions(null)}
     {assignmentRevision && assignmentOpenFor === assignmentScope &&
       <ModelAssignments key={assignmentScope} projectId={id} revision={assignmentRevision} trackRequest={trackAssignmentRequest}
@@ -418,6 +396,6 @@ export function CadImport({ projectId, revisionId, account, dark, assignmentsEna
     {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} dark={dark} compact={compact}
       assignmentsEnabled={assignmentsEnabled} trackAssignmentRequest={trackAssignmentRequest} onModels={onModels}
       trackReviewRequest={trackReviewRequest} onRevision={onRevision} onExpired={onExpired} /> :
-      <CadProjects onProject={onProject} onExpired={onExpired} trackRequest={trackReviewRequest} />}
+      <CadProjects compact={compact} onProject={onProject} onExpired={onExpired} trackRequest={trackReviewRequest} />}
   </div>;
 }

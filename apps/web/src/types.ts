@@ -100,7 +100,11 @@ export interface Scene {
   panels: Panel[];
   solids?: Solid[];
   previewParts?: PreviewPart[];
-  importWarnings?: { partId: string; code: 'UNSUPPORTED_B3D_MACHINING'; count: number }[];
+  importWarnings?: {
+    partId: string;
+    code: 'UNSUPPORTED_B3D_MACHINING' | 'UNSUPPORTED_B3D_EDGE_TREATMENTS';
+    count: number;
+  }[];
   groups?: { id: string; name: string; moduleId: string; parentId?: string; properties?: Record<string, string> }[];
   motions?: Motion[];
   estimatedMotionIds?: string[];
