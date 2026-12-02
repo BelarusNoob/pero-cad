@@ -1,0 +1,3 @@
+licenses/** binary !eol
+models/*.glb.gz binary
+thumbs/*.webp binary
