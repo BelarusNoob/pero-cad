@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { id, scalar } from './geometry-schema.js';
 import { kitchenSectionId } from './kitchen-layout.js';
-import { buildPlannerBlockSpec, plannerTemplates } from './planner-catalog.js';
+import { buildPlannerBlockSpec, isPlannerStorageTemplate, plannerTemplates } from './planner-catalog.js';
 import { plannerInteriorError } from './planner-interior.js';
 import type { PlannerTemplateId } from './planner-catalog-types.js';
 import { plannerBlockPlacement } from './planner-layout-types.js';
@@ -9,7 +9,7 @@ import type { PlannerBlockInstance } from './planner-layout-types.js';
 import { aperture, isCardinalWall, maxPlannerWallSpanMm, plannerRoomSchema, plannerWallIdSchema, sum, walls } from './planner-room-schema.js';
 import type { PlannerRoom, PlannerSnapshot } from './planner-room-schema.js';
 import { buildRoomScene, roomContextId } from './planner-room.js';
-import { plannerBlocksSpatialError, plannerPlacementWalls } from './planner-spatial.js';
+import { plannerBlockFootprint, plannerBlocksSpatialError, plannerPlacementWalls } from './planner-spatial.js';
 import { plannerWallGraphMatchesRectangle } from './planner-wall-graph.js';
 import { applySceneEdits, sceneBounds } from './scene-edits.js';
 import type { SceneEdit } from './scene-edits-schema.js';
@@ -93,6 +93,7 @@ function sharedTops(placed: PlacedBlock[], canonical: boolean): SharedTop[] {
   const result: SharedTop[] = [];
   const rows = new Map<string, TopBlock[]>();
   for (const item of placed) {
+    if (isPlannerStorageTemplate(item.block.templateId)) continue;
     const module = item.spec.modules[0];
     if (!module?.countertop) continue;
     const top = { ...item, module };
@@ -138,6 +139,14 @@ function buildBlock({ id: instanceId, templateId, templateVersion, dimensions }:
   return buildPlannerBlockSpec({ instanceId, templateId, templateVersion, dimensions, pose });
 }
 
+function assertGeometryBounds(furniture: Scene, bounds: ReadonlyMap<string, Bounds>) {
+  for (const part of [...furniture.panels, ...(furniture.solids ?? [])]) {
+    const envelope = bounds.get(part.moduleId);
+    if (!envelope || !contains(envelope, part))
+      throw modelError('MODEL_INVALID', `Деталь «${part.name}» вышла за габариты блока при построении.`);
+  }
+}
+
 function compileFurniture(name: string, placed: PlacedBlock[], tops: SharedTop[]) {
   const furniture = compileScene(webSpecSchema.parse({
     version: 1, name,
@@ -147,22 +156,58 @@ function compileFurniture(name: string, placed: PlacedBlock[], tops: SharedTop[]
   }));
   const bounds = new Map(placed.map(item => [item.block.id, item.bounds]));
   for (const item of tops) bounds.set(item.run.id, item.bounds);
-  for (const part of [...furniture.panels, ...(furniture.solids ?? [])]) {
-    const envelope = bounds.get(part.moduleId);
-    if (!envelope || !contains(envelope, part))
-      throw modelError('MODEL_INVALID', `Деталь «${part.name}» вышла за габариты блока при построении.`);
-  }
+  assertGeometryBounds(furniture, bounds);
   return furniture;
+}
+
+function orientFurniture(compiled: Scene, delta: Vec3, yaw: number): Scene {
+  const edits = compiled.modules.flatMap<SceneEdit>(({ id }) => {
+    const target = { kind: 'module' as const, id };
+    return [
+      { action: 'rotate', target, axis: [0, 1, 0], pivot: [0, 0, 0], angleDeg: yaw },
+      { action: 'translate', target, delta },
+    ];
+  });
+  return { ...applySceneEdits(compiled, edits), motionWarnings: compiled.motionWarnings };
+}
+
+function compileDetailedBlock({ block, spec }: PlacedBlock, origin: Vec3, yaw: number): Scene {
+  // Полный рецепт сохраняет группы, тела, присадки и движения. Каждый такой
+  // блок компилируется отдельно, в том числе в расстановке из десятков шкафов.
+  const compiled = compileScene(spec);
+  const { widthMm, heightMm, depthMm } = block.dimensions;
+  assertGeometryBounds(compiled, new Map([[block.id, { min: [0, 0, 0], max: [widthMm, heightMm, depthMm] }]]));
+  return orientFurniture(compiled, origin, yaw);
+}
+
+function combineFurniture(name: string, parts: readonly Scene[]): Scene {
+  const panels = parts.flatMap(part => part.panels), solids = parts.flatMap(part => part.solids ?? []);
+  const motions = parts.flatMap(part => part.motions ?? []);
+  const motionWarnings = parts.flatMap(part => part.motionWarnings ?? []);
+  return {
+    name, units: 'mm', modules: parts.flatMap(part => part.modules), panels, groups: parts.flatMap(part => part.groups ?? []),
+    materials: [...new Map(parts.flatMap(part => part.materials.map(stock => [stock.id, stock] as const))).values()],
+    solids, motions, motionWarnings, bounds: sceneBounds([...panels, ...solids]),
+  };
 }
 
 function straightFurniture(name: string, room: PlannerRoom, blocks: PlannerBlockInstance[]) {
   const placed = blocks.map(block => {
     if (!isCardinalWall(block.wall)) throw modelError('MODEL_INVALID', 'Выберите существующую стену для блока.');
     const { pose, min, max } = plannerBlockPlacement(room, block);
-    return { block, spec: buildBlock(block, pose), bounds: { min, max } };
+    const detailed = isPlannerStorageTemplate(block.templateId);
+    return { block, pose, detailed, spec: buildBlock(block, detailed ? undefined : pose), bounds: { min, max } };
   });
   assertPlacements(placed, room);
-  return compileFurniture(name, placed, sharedTops(placed, true));
+  const details = placed.filter(item => item.detailed);
+  if (!details.length) return compileFurniture(name, placed, sharedTops(placed, true));
+  const classic = placed.filter(item => !item.detailed);
+  const parts = classic.length ? [compileFurniture(name, classic, sharedTops(placed, true))] : [];
+  for (const item of details) {
+    const { x, y, z, yaw } = item.pose;
+    parts.push(compileDetailedBlock(item, [x, y, z], yaw));
+  }
+  return combineFurniture(name, parts);
 }
 
 function localPlacement(block: PlannerBlockInstance, xOrigin = 0, yOrigin = 0): PlacedBlock {
@@ -190,7 +235,13 @@ function graphFurniture(name: string, room: PlannerRoom, blocks: PlannerBlockIns
   const runs = new Map(tops.map(top => [top.run.moduleIds[0], top]));
   const inRuns = new Set(tops.flatMap(top => top.run.moduleIds.slice(1)));
   const parts: Scene[] = [];
-  for (const block of blocks) {
+  for (const item of placed) {
+    const { block } = item;
+    if (isPlannerStorageTemplate(block.templateId)) {
+      const { origin, yawDegrees } = plannerBlockFootprint(room, block)!;
+      parts.push(compileDetailedBlock(item, origin, yawDegrees));
+      continue;
+    }
     if (inRuns.has(block.id)) continue;
     const top = runs.get(block.id);
     const row = top ? top.run.moduleIds.map(id => byId.get(id)!) : [block];
@@ -208,24 +259,9 @@ function graphFurniture(name: string, room: PlannerRoom, blocks: PlannerBlockIns
     const wall = byWall.get(block.wall)!;
     const yaw = -Math.atan2(wall.tangent[1], wall.tangent[0]) * 180 / Math.PI;
     const delta: Vec3 = [wall.start.xMm + wall.tangent[0] * x, y, wall.start.zMm + wall.tangent[1] * x];
-    const edits = compiled.modules.flatMap<SceneEdit>(({ id }) => {
-      const target = { kind: 'module' as const, id };
-      return [
-        { action: 'rotate', target, axis: [0, 1, 0], pivot: [0, 0, 0], angleDeg: yaw },
-        { action: 'translate', target, delta },
-      ];
-    });
-    const oriented = applySceneEdits(compiled, edits);
-    parts.push({ ...oriented, motionWarnings: compiled.motionWarnings });
+    parts.push(orientFurniture(compiled, delta, yaw));
   }
-  const panels = parts.flatMap(part => part.panels), solids = parts.flatMap(part => part.solids ?? []);
-  const motions = parts.flatMap(part => part.motions ?? []);
-  const motionWarnings = parts.flatMap(part => part.motionWarnings ?? []);
-  return {
-    name, units: 'mm', modules: parts.flatMap(part => part.modules), panels, groups: parts.flatMap(part => part.groups ?? []),
-    materials: [...new Map(parts.flatMap(part => part.materials.map(stock => [stock.id, stock] as const))).values()],
-    solids, motions, motionWarnings, bounds: sceneBounds([...panels, ...solids]),
-  };
+  return combineFurniture(name, parts);
 }
 
 export function buildPlannerScene(name: string, snapshot: PlannerSnapshot): Scene {
