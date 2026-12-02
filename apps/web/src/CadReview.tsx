@@ -1,3 +1,4 @@
+import { usePeroAppearance } from './appearance';
 import { Link2Off, LoaderCircle } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -194,7 +195,7 @@ export function CadReview({ token }: { token: string }) {
   useEffect(() => {
     if (page.phase === 'denied') setDraft(undefined);
   }, [page.phase]);
-  const dark = document.documentElement.dataset.theme !== 'light';
+  const { dark } = usePeroAppearance();
   const opening = <div className="empty-state" role="status"><LoaderCircle size={25} className="spin" />Открываем 3D…</div>;
 
   return <div className="app-shell cad-shell">

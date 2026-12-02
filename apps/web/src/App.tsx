@@ -1,6 +1,9 @@
-import { Check, CircleAlert, Folder, Grid2X2, Home, LogIn, LogOut, MessageSquare, Monitor, Moon, Sun, X } from 'lucide-react';
+import { ActionIcon, Alert, AppShell, Button, Card, Loader, Menu, NavLink, Text, TextInput, Title } from '@mantine/core';
+import { Box, Check, CircleAlert, Folder, FolderOpen, Grid2X2, Home, LogIn, LogOut, MessageSquare, Monitor, Moon, Ruler, Sun } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import type { MouseEvent, ReactNode } from 'react';
 import { api, ApiError, errorText, unconfirmedResponse } from './api';
+import { usePeroAppearance } from './appearance';
 import { CadHome } from './CadHome';
 import { CadImport } from './CadImport';
 import { CadPlanner } from './CadPlanner';
@@ -12,8 +15,9 @@ import { Workspace, loadModelView } from './Workspace';
 import type { WorkspaceTab } from './Workspace';
 import type { ChatSubmission, FailedTurn, Project, ProjectSummary, Session, UnconfirmedSend } from './types';
 
-type Theme = 'dark' | 'light' | 'system';
+type Theme = ReturnType<typeof usePeroAppearance>['theme'];
 type MobilePane = 'projects' | 'workspace' | 'chat';
+type ShellMode = 'home' | 'cad' | 'planner' | 'archive';
 type Route = { archive?: boolean; project?: string; cad?: string; planner?: string; revision?: string };
 type Recovery = { send?: UnconfirmedSend; retry?: FailedTurn };
 
@@ -34,13 +38,18 @@ const themes = [
   { id: 'system', name: 'Системная', icon: Monitor },
 ] as const;
 
-function initialTheme(): Theme {
-  try {
-    const value = localStorage.getItem('pero-theme');
-    if (value === 'light' || value === 'system') return value;
-  } catch { /* Storage may be unavailable in private windows. */ }
-  return 'dark';
-}
+const shellLinks = [
+  { id: 'home', title: 'Главная', label: 'Главная', href: '/', icon: Home },
+  { id: 'cad', title: 'Просмотр', label: 'Просмотр', href: '/?cad=list', icon: Box },
+  { id: 'planner', title: 'Конструктор', label: 'Конструктор', href: '/?planner=list', icon: Ruler },
+  { id: 'archive', title: 'Архив проектов', label: 'Архив', href: '/?archive=1', icon: FolderOpen },
+] as const;
+
+const mobilePanes = [
+  { id: 'projects', name: 'Проекты', icon: Folder },
+  { id: 'workspace', name: 'Модель', icon: Grid2X2 },
+  { id: 'chat', name: 'Чат', icon: MessageSquare },
+] as const;
 
 function readRoute(): Route {
   const params = new URLSearchParams(window.location.search);
@@ -60,38 +69,52 @@ function dateOrder(left: ProjectSummary, right: ProjectSummary) {
   return right.updatedAt.localeCompare(left.updatedAt);
 }
 
-function AccountControls({ authenticated, accountBusy, theme, onTheme, onSignIn, onSignOut }: {
+function AccountControls({ authenticated, accountBusy, showAccount, theme, onTheme, onSignIn, onSignOut }: {
   authenticated: boolean;
   accountBusy: boolean;
+  showAccount: boolean;
   theme: Theme;
   onTheme: (theme: Theme) => void;
   onSignIn: () => void;
   onSignOut: () => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const scope = useRef<HTMLDivElement>(null);
   const Icon = themes.find(mode => mode.id === theme)?.icon ?? Moon;
-  useEffect(() => {
-    if (!open) return;
-    const outside = (event: PointerEvent) => { if (!scope.current?.contains(event.target as Node)) setOpen(false); };
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') setOpen(false); };
-    window.addEventListener('pointerdown', outside);
-    window.addEventListener('keydown', escape);
-    return () => { window.removeEventListener('pointerdown', outside); window.removeEventListener('keydown', escape); };
-  }, [open]);
-  return <div className="header-actions">
-      <div className="theme-control" ref={scope}>
-        <button className="icon-button theme-button" type="button" title="Тема оформления" aria-label="Тема оформления" aria-expanded={open} onClick={() => setOpen(!open)}><Icon size={18} /></button>
-        {open && <div className="theme-popover" aria-label="Тема оформления">{themes.map(({ id, name, icon: ModeIcon }) => <button type="button" key={id} aria-pressed={id === theme} onClick={() => { onTheme(id); setOpen(false); }}><ModeIcon size={16} />{name}{id === theme && <Check size={15} />}</button>)}</div>}
-      </div>
-      {authenticated ? <button className="button secondary account-button" type="button" aria-label="Выйти" disabled={accountBusy} onClick={onSignOut}><LogOut size={16} /><span>Выйти</span></button> :
-        <button className="button secondary account-button" type="button" disabled={accountBusy} onClick={onSignIn}><LogIn size={16} /><span>Войти</span></button>}
+  const label = authenticated ? 'Выйти' : 'Войти';
+  return <div className="pero-shell-account">
+    <Menu position="bottom-end" width={180} offset={8} shadow="md" radius="md" checkIcon={<Check size={14} aria-hidden="true" />}>
+      <Menu.Target>
+        <ActionIcon type="button" size={42} variant="default" title="Тема оформления" aria-label="Тема оформления"><Icon size={18} aria-hidden="true" /></ActionIcon>
+      </Menu.Target>
+      <Menu.Dropdown className="pero-theme-menu" aria-label="Тема оформления">
+        <Menu.RadioGroup value={theme}>
+          {themes.map(({ id, name, icon: ModeIcon }) => <Menu.RadioItem key={id} value={id} closeMenuOnClick
+            onChange={() => onTheme(id)} rightSection={<ModeIcon size={15} aria-hidden="true" />}>{name}</Menu.RadioItem>)}
+        </Menu.RadioGroup>
+      </Menu.Dropdown>
+    </Menu>
+    {showAccount && <Button type="button" variant={authenticated ? 'default' : 'filled'} className="pero-account-button"
+      aria-label={label} disabled={accountBusy} onClick={authenticated ? onSignOut : onSignIn}
+      leftSection={authenticated ? <LogOut size={16} aria-hidden="true" /> : <LogIn size={16} aria-hidden="true" />}>{label}</Button>}
   </div>;
 }
 
+function ShellNavigation({ current, onNavigate }: { current: ShellMode; onNavigate: (mode: ShellMode) => void }) {
+  const navigateFromLink = (event: MouseEvent, mode: ShellMode) => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onNavigate(mode);
+  };
+  return <nav className="pero-shell-nav" aria-label="Основная навигация">
+    {shellLinks.map(({ id, title, label, href, icon: Icon }) => <NavLink key={id} href={href} className="pero-shell-link"
+      aria-label={title} aria-current={current === id ? 'page' : undefined} active={current === id}
+      leftSection={<Icon size={16} aria-hidden="true" />}
+      label={<><span className="pero-shell-link-full">{title}</span><span className="pero-shell-link-compact">{label}</span></>}
+      onClick={event => navigateFromLink(event, id)} />)}
+  </nav>;
+}
+
 export function App() {
-  const [theme, setTheme] = useState<Theme>(initialTheme);
-  const [systemDark, setSystemDark] = useState(() => matchMedia('(prefers-color-scheme: dark)').matches);
+  const { theme, setTheme, dark } = usePeroAppearance();
   const [session, setSession] = useState<Session>();
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [project, setProject] = useState<Project>();
@@ -120,7 +143,6 @@ export function App() {
   const [switchingAccount, setSwitchingAccount] = useState(false);
   const sessionVersion = useRef(0);
   const accountBusy = starting || switchingAccount;
-  const dark = theme === 'dark' || theme === 'system' && systemDark;
   const active = project?.id === route.project ? project : undefined;
   const revision = active?.revisions.find(item => item.id === route.revision) ??
     active?.revisions.find(item => item.id === active.activeRevisionId) ?? active?.revisions[0];
@@ -226,18 +248,9 @@ export function App() {
       setFormError('');
       selectRoute(readRoute());
     };
-    const preference = matchMedia('(prefers-color-scheme: dark)');
-    const change = (event: MediaQueryListEvent) => setSystemDark(event.matches);
     window.addEventListener('popstate', pop);
-    preference.addEventListener('change', change);
-    return () => { window.removeEventListener('popstate', pop); preference.removeEventListener('change', change); };
+    return () => window.removeEventListener('popstate', pop);
   }, [selectRoute]);
-
-  useEffect(() => {
-    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
-    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', dark ? '#14181c' : '#eff2f4');
-    try { localStorage.setItem('pero-theme', theme); } catch { /* Theme still applies to this tab. */ }
-  }, [theme, dark]);
 
   useEffect(() => {
     if (!starting) return;
@@ -637,72 +650,94 @@ export function App() {
   }
 
   const selectedRevision = (id: string) => navigate({ project: route.project, revision: id === active?.activeRevisionId ? undefined : id });
-  const mobileNav = [{ id: 'projects', name: 'Проекты', icon: Folder }, { id: 'workspace', name: 'Модель', icon: Grid2X2 }, { id: 'chat', name: 'Чат', icon: MessageSquare }] as const;
-  const account = <AccountControls authenticated={!readOnly} accountBusy={accountBusy} theme={theme} onTheme={setTheme} onSignIn={() => openDialog('sign-in')} onSignOut={() => { void signOut(); }} />;
+  const shellMode: ShellMode = route.planner ? 'planner' : route.cad ? 'cad' : archiveOpen ? 'archive' : 'home';
+  function navigateShell(mode: ShellMode) {
+    if (switchingAccount) return;
+    if (mode === 'home') goHome();
+    else if (mode === 'archive') openEntry({ archive: true });
+    else openCad(mode);
+  }
 
-  const form = formKind && <form className="stack-form" onSubmit={event => { event.preventDefault(); void submitForm(); }}>
-    <label>{formKind === 'sign-in' ? 'Код приглашения' : 'Название проекта'}
-      <input autoFocus type={formKind === 'sign-in' ? 'password' : 'text'} placeholder={formKind === 'sign-in' ? 'Введите код' : 'Например, шкаф в прихожую'}
-        autoComplete={formKind === 'sign-in' ? 'one-time-code' : 'off'} maxLength={formKind === 'sign-in' ? 256 : 120} required value={formValue}
-        onChange={event => setFormValue(event.target.value)} disabled={formBusy} />
-    </label>
+  const signIn = formKind === 'sign-in';
+  const form = formKind && <form className="pero-access-form" onSubmit={event => { event.preventDefault(); void submitForm(); }}>
+    <TextInput autoFocus data-autofocus label={signIn ? 'Код приглашения' : 'Название проекта'} size="md"
+      type={signIn ? 'password' : 'text'} placeholder={signIn ? 'Введите код' : 'Например, шкаф в прихожую'}
+      autoComplete={signIn ? 'one-time-code' : 'off'} maxLength={signIn ? 256 : 120} required withAsterisk={false} value={formValue}
+      onChange={event => setFormValue(event.target.value)} disabled={formBusy} />
     {formError && <p className="form-error" role="alert">{formError}</p>}
-    <button className="button primary" type="submit" disabled={!formValue.trim() || formBusy}>{formBusy ? 'Подождите…' : formKind === 'sign-in' ? 'Войти' : 'Создать проект'}</button>
+    <Button size="md" type="submit" disabled={!formValue.trim() || formBusy}>{formBusy ? 'Подождите…' : signIn ? 'Войти' : 'Создать проект'}</Button>
   </form>;
 
-  const notice = error && <div className="app-error" role="alert"><CircleAlert size={17} /><span>{error}</span>
-    <button className="button small secondary" type="button" onClick={() => {
-      setError('');
-      if (!session || homeOpen) setStarting(true);
-      else setReload(value => value + 1);
-    }}>Обновить</button>
-    <button className="icon-button" type="button" aria-label="Закрыть уведомление" onClick={() => setError('')}><X size={16} /></button>
-  </div>;
-  const popup = dialog && <Dialog title={dialog === 'sign-in' ? 'Вход в PERO' : 'Новый проект'} onClose={() => {
+  const notice = error && <Alert className="pero-shell-alert" role="alert" color="red" icon={<CircleAlert size={18} aria-hidden="true" />}
+    withCloseButton closeButtonLabel="Закрыть уведомление" onClose={() => setError('')}>
+    <div className="pero-shell-alert-body"><span>{error}</span>
+      <Button size="compact-sm" variant="default" type="button" onClick={() => {
+        setError('');
+        if (!session || homeOpen) setStarting(true);
+        else setReload(value => value + 1);
+      }}>Обновить</Button>
+    </div>
+  </Alert>;
+  const popup = !teamLogin && dialog && (!homeOpen || dialog === 'sign-in') && <Dialog title={dialog === 'sign-in' ? 'Вход в PERO' : 'Новый проект'} onClose={() => {
     if (!formBusy) setDialog(undefined);
   }}>{form}</Dialog>;
 
-  if (homeOpen) return <><CadHome account={account} notice={notice} onMode={openCad} onArchive={() => openEntry({ archive: true })} />
-    {dialog === 'sign-in' && popup}</>;
-  if (starting && !session) return <main className="team-access" aria-busy="true"><Brand /></main>;
-  if (teamLogin) return <main className="team-access">
-    <section className="team-access-card" aria-label="Вход в PERO">
+  let content: ReactNode;
+  if (homeOpen) {
+    content = <CadHome onMode={openCad} />;
+  } else if (starting && !session) {
+    content = <main className="pero-access-layout" aria-busy="true"><div className="pero-access-loading" role="status">
+      <Loader size="sm" /><Text size="sm">Загрузка…</Text>
+    </div></main>;
+  } else if (teamLogin) {
+    content = <main className="pero-access-layout">
+      <Card component="section" className="pero-access-card" withBorder aria-label="Вход в PERO">
+        <Title order={1}>Вход для сотрудников</Title>
+        <Text size="sm" className="pero-access-context">{route.cad ? 'Загрузить модель' : route.planner ? 'Создать проект' : 'Архив проектов'}</Text>
+        {form}
+        <Button type="button" variant="default" disabled={formBusy} onClick={goHome}>На главную</Button>
+      </Card>
+    </main>;
+  } else if (route.planner && !readOnly) {
+    content = <CadPlanner projectId={route.planner === 'list' ? undefined : route.planner}
+      account={null} dark={dark} onExpired={failRead} onHome={goHome}
+      onLibrary={() => navigate({ planner: 'list' })} onProject={id => navigate({ planner: id })} />;
+  } else if (route.cad && !readOnly) {
+    content = <CadImport projectId={route.cad === 'list' ? undefined : route.cad}
+      revisionId={route.revision} account={null} dark={dark} onExpired={failRead}
+      onHome={goHome} onModels={() => navigate({ cad: 'list' })}
+      onProject={id => navigate({ cad: id })}
+      onRevision={id => { if (id !== route.revision) navigate({ cad: route.cad, revision: id }); }} />;
+  } else {
+    content = <div className="app-shell pero-archive-shell" data-mobile={mobilePane}>
+      <nav className="mobile-nav pero-mobile-panes" aria-label="Панели проекта">
+        {mobilePanes.map(({ id, name, icon: Icon }) => <NavLink component="button" key={id} type="button" className="pero-pane-link"
+          active={mobilePane === id} aria-pressed={mobilePane === id} label={name} leftSection={<Icon size={16} aria-hidden="true" />}
+          onClick={() => setMobilePane(id)} />)}
+      </nav>
+      <div className="app-content">
+        <ProjectList projects={projects} loading={starting || loadingList} accountBusy={accountBusy} account={null} active={route.project} demoAvailable={!!session?.demoAvailable}
+          onOpen={openProject} onCreate={() => openDialog(readOnly ? 'sign-in' : 'new-project')}
+          onHome={goHome} onDemo={() => { void showDemo(); }} />
+        <Workspace project={active} revision={revision} tab={tab} dark={dark} loading={starting || loadingList || !!(route.project && loadingProject === route.project && session?.authenticated)} readOnly={readOnly} onTab={setTab}
+          onRevision={selectedRevision} onChangeMaterial={changeMaterial} />
+        <Chat key={active?.id ?? 'empty'} project={active} revision={revision} readOnly={readOnly}
+          accountBusy={accountBusy || (!!active && !readOnly && restoredProject !== active.id)} onSignIn={() => openDialog('sign-in')}
+          unconfirmed={activeRecovery?.send} reconnecting={activeRecovery?.retry} onRestoreDraft={restoreDraft}
+          onSend={send} onRetry={retry} onWorkDone={refreshCompletedTurn} onSelectRevision={selectedRevision}
+          onRevision={id => { selectedRevision(id); setTab('model'); setMobilePane('workspace'); }} />
+      </div>
+    </div>;
+  }
+
+  return <AppShell mode="static" header={{ height: { base: 104, sm: 64 } }} className="pero-shell" transitionDuration={0}>
+    <AppShell.Header className="pero-shell-header">
       <Brand />
-      <h1>Вход для сотрудников</h1>
-      <p className="muted entry-sign-in-target">{route.cad ? 'Загрузить модель' : route.planner ? 'Создать проект' : 'Архив проектов'}</p>
-      {form}
-      <button className="button secondary cad-sign-in-back" type="button" disabled={formBusy} onClick={goHome}>На главную</button>
-    </section>
-  </main>;
-
-  if (route.planner && !readOnly) return <CadPlanner projectId={route.planner === 'list' ? undefined : route.planner}
-    account={account} dark={dark} onExpired={failRead} onHome={goHome}
-    onLibrary={() => navigate({ planner: 'list' })} onProject={id => navigate({ planner: id })} />;
-
-  if (route.cad && !readOnly) return <CadImport projectId={route.cad === 'list' ? undefined : route.cad}
-    revisionId={route.revision} account={account} dark={dark} onExpired={failRead}
-    onHome={goHome} onModels={() => navigate({ cad: 'list' })}
-    onProject={id => navigate({ cad: id })}
-    onRevision={id => { if (id !== route.revision) navigate({ cad: route.cad, revision: id }); }} />;
-
-  return <div className="app-shell" data-mobile={mobilePane}>
-    <header className="mobile-header"><Brand />{account}</header>
-    <nav className="mobile-nav" aria-label="Панели проекта">{mobileNav.map(({ id, name, icon: Icon }) => <button type="button" key={id} aria-pressed={mobilePane === id} onClick={() => setMobilePane(id)}><Icon size={16} />{name}</button>)}
-      <button type="button" aria-label="На главную" onClick={goHome}><Home size={16} />Главная</button>
-    </nav>
-    {notice}
-    <div className="app-content">
-      <ProjectList projects={projects} loading={starting || loadingList} accountBusy={accountBusy} account={account} active={route.project} demoAvailable={!!session?.demoAvailable}
-        onOpen={openProject} onCreate={() => openDialog(readOnly ? 'sign-in' : 'new-project')}
-        onHome={goHome} onDemo={() => { void showDemo(); }} />
-      <Workspace project={active} revision={revision} tab={tab} dark={dark} loading={starting || loadingList || !!(route.project && loadingProject === route.project && session?.authenticated)} readOnly={readOnly} onTab={setTab}
-        onRevision={selectedRevision} onChangeMaterial={changeMaterial} />
-      <Chat key={active?.id ?? 'empty'} project={active} revision={revision} readOnly={readOnly}
-        accountBusy={accountBusy || (!!active && !readOnly && restoredProject !== active.id)} onSignIn={() => openDialog('sign-in')}
-        unconfirmed={activeRecovery?.send} reconnecting={activeRecovery?.retry} onRestoreDraft={restoreDraft}
-        onSend={send} onRetry={retry} onWorkDone={refreshCompletedTurn} onSelectRevision={selectedRevision}
-        onRevision={id => { selectedRevision(id); setTab('model'); setMobilePane('workspace'); }} />
-    </div>
+      <ShellNavigation current={shellMode} onNavigate={navigateShell} />
+      <AccountControls authenticated={!readOnly} accountBusy={accountBusy} showAccount={homeOpen || !teamLogin && (!starting || !!session)} theme={theme} onTheme={setTheme}
+        onSignIn={() => openDialog('sign-in')} onSignOut={() => { void signOut(); }} />
+    </AppShell.Header>
+    <AppShell.Section className="pero-shell-body">{notice}{content}</AppShell.Section>
     {popup}
-  </div>;
+  </AppShell>;
 }
