@@ -2,8 +2,9 @@ import type { FastifyInstance, FastifyRequest } from 'fastify';
 import { defaultDecorCatalog } from '../../../../packages/web-model/src/decor-catalog.js';
 import type { callModel } from '../../../../packages/web-model/src/go.js';
 import { makeGlb } from '../../../../packages/web-model/src/glb.js';
-import { createPlannerAppearanceRevision, reapplyArchivedPlannerAppearance } from '../../../../packages/web-model/src/planner-appearance.js';
+import { createPlannerAppearanceRevision, createPlannerOwnerAppearanceRevision, reapplyArchivedPlannerAppearance } from '../../../../packages/web-model/src/planner-appearance.js';
 import { archivedPreviewTextures } from './bazis-package.js';
+import { ownerAppearanceChanges } from './cad-owner-appearance.js';
 import { plannerFurnitureScene } from '../../../../packages/web-model/src/planner-export.js';
 import { buildPlannerScene, plannerBlocksSchema } from '../../../../packages/web-model/src/planner-layout.js';
 import { plannerRoomSchema, type PlannerSnapshot } from '../../../../packages/web-model/src/planner-room.js';
@@ -70,6 +71,25 @@ export function registerCadPlannerRoutes(
   app.get<{ Params: { projectId: string } }>(path + '/:projectId', async request => ({
     project: await store.project(await requireOwner(request), id(request.params.projectId, 'Проект не найден.')),
   }));
+
+  app.post<{ Params: { projectId: string }; Body: { baseRevisionId?: unknown; changes?: unknown } }>(
+    path + '/:projectId/appearance', { bodyLimit: 32_768 }, async (request, reply) => {
+      const owner = await requireOwner(request);
+      const projectId = id(request.params.projectId, 'Проект не найден.');
+      const baseRevisionId = id(stringValue(request.body?.baseRevisionId, 'базовую редакцию', 36), 'Редакция не найдена.');
+      const changes = ownerAppearanceChanges(request.body?.changes);
+      const project = await store.setOwnerAppearance(owner, projectId, baseRevisionId, requestKey(request), changes, (base, edits) => {
+        try {
+          const textures = archivedPreviewTextures(base.glb);
+          if (!textures) throw new Error('В редакции нет сохранённой 3D-модели.');
+          return createPlannerOwnerAppearanceRevision(base.snapshot, base.scene, edits, textures);
+        } catch (failure) {
+          throw new WebError(422, failure instanceof Error ? failure.message : 'Не удалось сохранить выбранный декор.');
+        }
+      });
+      return reply.code(201).send({ project });
+    },
+  );
 
   app.post<{ Params: { projectId: string }; Body: { baseRevisionId?: unknown; room?: unknown; blocks?: unknown } }>(
     path + '/:projectId/revisions', { bodyLimit: plannerBodyLimit }, async (request, reply) => {

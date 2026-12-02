@@ -57,11 +57,12 @@ export function registerDecorsRoutes(scope: FastifyInstance, options: DecorsRout
     await options.requireSession(request, reply);
     const id = request.params.id;
     const entry = catalog.find(id);
-    if (options.privateAssets && entry) {
+    if (entry) {
       const match = decorTextureParams(entry);
       reply.header('X-Pero-Repeat-X-Mm', String(match.scaleMm));
       reply.header('X-Pero-Repeat-Y-Mm', String(match.scaleMmY));
       reply.header('X-Pero-Rotation-Deg', String(match.rotationDeg));
+      reply.header('X-Pero-Decor-Color', match.color);
     }
     return decorImageReply(reply, request, catalog.texture(id), options.privateAssets);
   });
