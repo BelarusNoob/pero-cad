@@ -1,9 +1,12 @@
+import type { z } from 'zod';
+import type { vec2, vec3 } from './geometry-schema.js';
 import type { PlannerBlockInstance } from './planner-layout-types.js';
 import { sum, type PlannerRoom } from './planner-room-schema.js';
 import { plannerWallFootprints, plannerWallGraphFromRectangle, plannerWallPath, plannerWallSpans } from './planner-wall-graph.js';
 import type { PlannerWallSpan } from './planner-wall-graph.js';
-import type { Vec2, Vec3 } from './spec.js';
 
+type Vec2 = z.infer<typeof vec2>;
+type Vec3 = z.infer<typeof vec3>;
 type PlacementRoom = Pick<PlannerRoom, 'widthMm' | 'depthMm' | 'wallGraph'>;
 type Interval = [number, number];
 const contact = 1e-6;

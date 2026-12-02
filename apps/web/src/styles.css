@@ -661,7 +661,14 @@ svg { flex-shrink: 0; }
   .planner-wall-selection { right: 15px; }
 }
 
-.dialog.dialog-wide:has(.planner-catalog) { width: min(1050px, calc(100% - 20px)); }
+.planner-floating {
+  position: absolute; z-index: 15; border: 1px solid var(--line-strong); border-radius: 12px;
+  background: var(--surface); color: var(--text); box-shadow: 0 14px 38px var(--shadow);
+}
+.planner-catalog-panel { inset: 45px 11px auto auto; width: min(695px, calc(100% - 22px)); max-height: calc(100% - 56px); padding: 12px; }
+.planner-opening-palette { inset: 45px auto auto 11px; display: flex; align-items: center; gap: 7px; padding: 7px; }
+.planner-floating [draggable='true'] { cursor: grab; }
+.planner-floating [draggable='true']:active { cursor: grabbing; }
 .planner-catalog { display: grid; grid-template-columns: minmax(190px, 250px) minmax(0, 1fr); gap: 12px; }
 .planner-catalog-library { background: var(--sidebar); border: 1px solid var(--line); border-radius: 9px; padding: 8px; max-height: 67dvh; }
 .planner-catalog-library section + section { margin-top: 9px; }
@@ -678,13 +685,16 @@ svg { flex-shrink: 0; }
 .planner-catalog-preview { display: flex; flex-direction: column; height: clamp(270px, 48dvh, 515px); }
 .planner-catalog-preview .model-body { padding-inline: 0; }
 @media (max-width: 620px) {
+  .planner-toolbar { flex-wrap: wrap; }
+  .planner-catalog-panel { inset: auto 8px 8px; width: auto; max-height: min(55dvh, calc(100% - 20px)); }
   .planner-catalog { grid-template-columns: minmax(0, 1fr); }
   .planner-catalog-library { max-height: 200px; }
   .planner-catalog-dimensions input { padding-inline: 6px; }
+  .planner-catalog-preview { height: 190px; }
   .planner-catalog-preview .viewport-toolbar { flex-wrap: wrap; }
 }
 
-.planner-catalog-actions { display: flex; justify-content: flex-end; }
+.planner-catalog-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 7px; }
 .planner-block-name { color: var(--text); font-weight: 650; }
 .planner-block-dimension { display: grid; min-width: 0; gap: 4px; }
 .planner-block-dimension p { font-size: 11px; }

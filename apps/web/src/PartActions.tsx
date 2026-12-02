@@ -48,7 +48,9 @@ export function PartActions({ part, point, touch, motion, warning, open, onHide,
     <h3 title={part.name}>{motion?.label.split(' · ').find(label => /ящик|фасад|двер/i.test(label) && label.length < 23) ?? part.name.split(' · ').at(-1)}</h3>
     {motion && <button type="button" role="menuitem" onClick={onToggle}>{open ? <DoorClosed size={16} /> : <DoorOpen size={16} />}{open ? 'Закрыть' : 'Открыть'}</button>}
     {onMotionSettings && <button type="button" role="menuitem" onClick={onMotionSettings}><Settings2 size={16} />Настроить движение…</button>}
-    {onPlannerSettings && <button type="button" role="menuitem" onClick={onPlannerSettings}><Settings2 size={16} />Параметры блока…</button>}
+    {onPlannerSettings && <button type="button" role="menuitem" onClick={onPlannerSettings}><Settings2 size={16} />
+      {part.role?.startsWith('room-') ? 'Параметры проёма…' : 'Параметры блока…'}
+    </button>}
     {onMaterial && <button type="button" role="menuitem" onClick={onMaterial}><Palette size={16} />Материал…</button>}
     {onComment && <button type="button" role="menuitem" onClick={onComment}><MessageSquare size={16} />Комментировать…</button>}
     <button type="button" role="menuitem" onClick={onHide}><EyeOff size={16} />Скрыть</button>

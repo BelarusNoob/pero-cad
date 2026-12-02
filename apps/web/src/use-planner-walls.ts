@@ -145,6 +145,12 @@ export function usePlannerWalls({ value, saved, room, blocked, attachedWallIds, 
   function undo() {
     const previous = history.at(-1);
     if (blocked || !previous) return;
+    const restored = previous.graph ?? plannerWallGraphFromRectangle(room);
+    const retained = new Set(restored.walls.map(wall => wall.id));
+    if ([...attachedWallIds].some(id => !retained.has(id))) {
+      setError('Сначала переместите объекты с этой стены.');
+      return;
+    }
     setHistory(history.slice(0, -1));
     setError('');
     setStart(previous.start);
