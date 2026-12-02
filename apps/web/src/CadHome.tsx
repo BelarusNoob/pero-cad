@@ -16,12 +16,14 @@ export function CadHome({ onMode, plannerDisabled }: { onMode: (mode: Mode) => v
           const disabled = id === 'planner' && plannerDisabled;
           return <Card component="button" type="button" key={id} withBorder disabled={disabled}
             className="pero-home-card" aria-labelledby={`mode-${id}-title`}
-            aria-describedby={disabled ? undefined : `mode-${id}-detail`} onClick={() => onMode(id)}>
+            aria-describedby={disabled ? undefined : id === 'planner' ? 'mode-planner-status mode-planner-detail' : `mode-${id}-detail`}
+            onClick={() => onMode(id)}>
             <span className="pero-home-card-icons">
               <span className="pero-home-card-icon"><Icon size={23} aria-hidden="true" /></span>
               {!disabled && <ArrowRight size={19} aria-hidden="true" />}
             </span>
             <strong id={`mode-${id}-title`} className="pero-home-card-title">{disabled ? 'Конструктор · В разработке' : title}</strong>
+            {!disabled && id === 'planner' && <span id="mode-planner-status" className="pero-home-card-status">В разработке</span>}
             {!disabled && <span id={`mode-${id}-detail`} className="pero-home-card-description">{detail}</span>}
           </Card>;
         })}

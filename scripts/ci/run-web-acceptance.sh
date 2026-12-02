@@ -61,6 +61,7 @@ docker run -d --pull never --name "$web" --network "$network" --network-alias we
   -e POSTGRES_DB=pero_ci -e POSTGRES_PASSWORD=isolated-ci \
   -e API_HOST=0.0.0.0 -e API_PORT=8787 -e PUBLIC_API_URL="$base_url" \
   -e BAZIS_WEB_SESSION_SECURE=0 -e BAZIS_WEB_INVITES="ci:$invite" -e WEB_DEMO_ENABLED=0 \
+  -e BAZIS_WEB_SYSADMIN_HANDLES=ci \
   -e PERO_OPENCODE_PROTOCOL=2 -e PERO_OPENCODE_URL=http://fake-provider:8909 "$image" >/dev/null
 wait_for web docker exec "$web" node -e \
   "fetch('http://127.0.0.1:8787/healthz').then(r=>{if(!r.ok)process.exit(1)})"

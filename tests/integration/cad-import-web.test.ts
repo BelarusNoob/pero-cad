@@ -79,6 +79,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
       web: {
         demoEnabled: false, demoRecipeVersion: 1, staticRoot: 'apps/web/dist', secureCookies: false,
         invites: new Map([['employee:alice', digest('test-invite-alice')], ['employee:bob', digest('test-invite-bob')]]),
+        systemAdministratorOwners: new Set(['employee:alice', 'employee:bob']),
         runtime: {
           demo: demoWebSpec, compile: compileWebModel, materials: materialOptions, changeMaterial: changeWebMaterial,
           listModels: async () => ({ defaultId: '', models: [] }),

@@ -1,4 +1,4 @@
-import { ArrowUp, Bot, CircleAlert, Clock3, Images, LoaderCircle, Maximize2, MessageSquare, Paperclip, RotateCcw, X } from 'lucide-react';
+import { ArrowUp, Bot, CircleAlert, Clock3, LoaderCircle, Maximize2, MessageSquare, Paperclip, RotateCcw, X } from 'lucide-react';
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { ClipboardEvent, DragEvent, FormEvent } from 'react';
 import { actionKey, errorText } from './api';
@@ -87,7 +87,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
   revision?: Revision;
   readOnly: boolean;
   accountBusy: boolean;
-  onSignIn: () => void;
+  onSignIn?: () => void;
   unconfirmed?: UnconfirmedSend;
   reconnecting?: FailedTurn;
   onSend: (submission: ChatSubmission) => Promise<void>;
@@ -282,8 +282,8 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
     }}>
       {messages.length === 0 && !unconfirmed && <div className="chat-intro">
         <div className="assistant-icon"><Bot size={19} /></div>
-        <h3>{project ? 'Опишите мебель' : 'Выберите проект'}</h3>
-        <p>{project ? 'Укажите габариты, материалы и наполнение. Фото или эскиз помогут уточнить конструкцию.' : 'Здесь появится переписка по проекту.'}</p>
+        <h3>{project ? readOnly ? 'Сообщений пока нет' : 'Опишите мебель' : 'Выберите проект'}</h3>
+        {(!project || !readOnly) && <p>{project ? 'Укажите габариты, материалы и наполнение. Фото или эскиз помогут уточнить конструкцию.' : 'Здесь появится переписка по проекту.'}</p>}
       </div>}
       {messages.map(message => {
         const linked = message.revisionId && project?.revisions.find(item => item.id === message.revisionId);
@@ -299,7 +299,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
         const reference = assistant ? message.clarificationReference : undefined;
         const canDecide = hasReview && activeReview === review && !readOnly && !archived;
         const canPrepare = recoveryTurnId && message.id === `${recoveryTurnId}-reply` && !readOnly && !archived;
-        const needsDimension = message.id === promptMessage?.id && dimensionPrompt;
+        const needsDimension = !readOnly && message.id === promptMessage?.id && dimensionPrompt;
         return <article className={`chat-message ${assistant ? 'assistant-message' : 'user-message'}`} key={message.id}>
           <div className="message-heading">
             <span>{assistant && <span className="assistant-avatar"><Bot size={14} /></span>}
@@ -364,7 +364,11 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
       <span><Clock3 size={15} />Архивная редакция</span>
       <button type="button" className="button small secondary" onClick={() => onSelectRevision(project.activeRevisionId!)}>К текущей редакции</button>
     </div>}
-    {project && !archived && <div className="chat-footer">
+    {project && !archived && readOnly && <div className="chat-footer archive-footer">
+      <span>Только чтение</span>
+      {onSignIn && <button className="button primary sign-in-small" type="button" disabled={accountBusy} onClick={onSignIn}>Войти</button>}
+    </div>}
+    {project && !archived && !readOnly && <div className="chat-footer">
       <form className={`composer${drop ? ' over-drop' : ''}`} onSubmit={send} onDrop={receiveDrop}
         onDragOver={event => { if (!composerDisabled && event.dataTransfer.types.includes('Files')) { event.preventDefault(); setDrop(true); } }}
         onDragLeave={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) setDrop(false); }}>
@@ -373,7 +377,7 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
             remove={() => { setFiles(previous => previous.filter(item => item.id !== attachment.id)); draftKey.current = null; setError(''); }} />)}
         </div>}
         <textarea ref={textarea} aria-label={activeReview ? 'Напишите поправку' : 'Сообщение'}
-          placeholder={readOnly ? 'Войдите, чтобы начать свой проект' : activeReview ? 'Напишите поправку' :
+          placeholder={activeReview ? 'Напишите поправку' :
             enteringDimension ? 'Напишите размер в миллиметрах…' : 'Опишите изделие или задайте правку…'} value={value}
           rows={2} maxLength={8000} disabled={composerDisabled} onPaste={paste} onChange={event => { setValue(event.target.value); setError(''); draftKey.current = null; }}
           onKeyDown={event => {
@@ -388,16 +392,16 @@ export function Chat({ project, revision, readOnly, accountBusy, unconfirmed, re
             event.currentTarget.value = '';
           }} />
           <button className="icon-button attach-button" type="button" disabled={composerDisabled} title="Прикрепить фото JPEG или PNG" aria-label="Прикрепить фото" onClick={() => fileInput.current?.click()}><Paperclip size={17} /></button>
-          {readOnly ? <span className="attachment-hint"><Images size={13} /> JPEG / PNG</span> : <ChatModelPicker models={models.options}
+          <ChatModelPicker models={models.options}
             selected={models.selected} disabled={composerDisabled || models.waiting} descriptionId={modelProblem ? modelNoticeId : undefined} onChange={id => {
               models.choose(id);
               draftKey.current = null;
               setError('');
-            }} />}
-          {readOnly ? <button className="button primary sign-in-small" type="button" disabled={accountBusy} onClick={onSignIn}>Войти</button> : <button className="button primary send-button" type="submit" disabled={sendDisabled} aria-label="Отправить сообщение" aria-describedby={modelProblem && !textReview ? modelNoticeId : undefined} title="Отправить сообщение">{busy && !reviewBusy ? <LoaderCircle size={19} className="spin" /> : <ArrowUp size={19} />}</button>}
+            }} />
+          <button className="button primary send-button" type="submit" disabled={sendDisabled} aria-label="Отправить сообщение" aria-describedby={modelProblem && !textReview ? modelNoticeId : undefined} title="Отправить сообщение">{busy && !reviewBusy ? <LoaderCircle size={19} className="spin" /> : <ArrowUp size={19} />}</button>
         </div>
-        {!readOnly && modelProblem && <p id={modelNoticeId} className="composer-model-notice" role="status"><CircleAlert size={14} />{modelProblem}</p>}
-        {!readOnly && models.failed && <p className="composer-model-notice"><span>Список моделей недоступен.</span><button className="text-action" type="button" onClick={models.retry}>Повторить</button></p>}
+        {modelProblem && <p id={modelNoticeId} className="composer-model-notice" role="status"><CircleAlert size={14} />{modelProblem}</p>}
+        {models.failed && <p className="composer-model-notice"><span>Список моделей недоступен.</span><button className="text-action" type="button" onClick={models.retry}>Повторить</button></p>}
       </form>
       {error && <p className="form-error" role="alert">{error}</p>}
     </div>}

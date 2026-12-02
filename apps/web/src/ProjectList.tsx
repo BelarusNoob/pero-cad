@@ -16,7 +16,7 @@ export function ProjectList({ projects, active, loading, accountBusy, demoAvaila
   demoAvailable: boolean;
   account: ReactNode;
   onOpen: (id: string) => void;
-  onCreate: () => void;
+  onCreate?: () => void;
   onDemo: () => void;
   onHome: () => void;
 }) {
@@ -26,7 +26,7 @@ export function ProjectList({ projects, active, loading, accountBusy, demoAvaila
     <div className="sidebar-brand archive-brand"><Brand />
       <button className="icon-button" type="button" title="На главную" aria-label="На главную" onClick={onHome}><Home size={17} /></button>
     </div>
-    <button className="button new-project" type="button" disabled={accountBusy} onClick={onCreate}><Plus size={18} />Новый проект</button>
+    {onCreate && <button className="button new-project" type="button" disabled={accountBusy} onClick={onCreate}><Plus size={18} />Новый проект</button>}
     <div className="project-list-heading"><h2>Проекты</h2><span>{projects.length}</span></div>
     {(projects.length > 1 || query) && <label className="search-box"><Search size={16} /><input type="search" aria-label="Поиск по проектам" placeholder="Поиск по проектам" value={query} onChange={event => setQuery(event.target.value)} /></label>}
     <nav className="project-list scrollable" aria-label="Список проектов">

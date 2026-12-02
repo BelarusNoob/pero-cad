@@ -297,7 +297,7 @@ export interface Session {
   demoAvailable: boolean;
   demoSession?: boolean;
   registrationAvailable?: boolean;
-  role?: 'master' | 'assembler';
+  role?: 'master' | 'assembler' | 'sysadmin';
   mustChangePassword?: boolean;
   organization?: { id: string; name: string };
 }

@@ -13,6 +13,7 @@ const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const password = 'Фасады и двери 2026';
 const visibleOrigin = 'https://cad-organization.example.test';
 const legacyInvite = 'organization-auth-invite-fixture';
+const adminInvite = 'organization-auth-system-admin-fixture';
 
 describe.skipIf(!database)('регистрация мастера через HTTP и PostgreSQL', () => {
   const schema = 'organization_auth_' + randomUUID().replaceAll('-', '');
@@ -22,6 +23,7 @@ describe.skipIf(!database)('регистрация мастера через HTT
   let app: FastifyInstance;
   let origin: string;
   let deliveryUnavailable = false;
+  const systemAdministratorOwners = new Set(['employee:sysadmin']);
 
   beforeAll(async () => {
     admin = new pg.Pool({ connectionString: database });
@@ -35,6 +37,7 @@ describe.skipIf(!database)('регистрация мастера через HTT
       },
     };
     const reverseProxy = { trustedProxyIp: '127.0.0.1' };
+    const administration = { systemAdministratorOwners };
     app = await buildApp({
       cfg: {
         postgres: { host: '', port: 0, database: '', user: '', password: '' },
@@ -44,9 +47,10 @@ describe.skipIf(!database)('регистрация мастера через HTT
       web: {
         ...mailFixture,
         ...reverseProxy,
+        ...administration,
         demoEnabled: false, demoRecipeVersion: 1, staticRoot: 'apps/web/dist', secureCookies: true,
         publicOrigin: visibleOrigin,
-        invites: new Map([['employee:preserved', digest(legacyInvite)]]),
+        invites: new Map([['employee:preserved', digest(legacyInvite)], ['employee:sysadmin', digest(adminInvite)]]),
         convertCadImport: async () => { throw new Error('Проверка учётных записей не импортирует файлы.'); },
         runtime: {
           demo: demoWebSpec, compile: compileWebModel, materials: materialOptions, changeMaterial: changeWebMaterial,
@@ -69,12 +73,13 @@ describe.skipIf(!database)('регистрация мастера через HTT
     }
   });
 
-  function request(path: string, options: { method?: string; body?: object; cookie?: string } = {}) {
+  function request(path: string, options: { method?: string; body?: object; cookie?: string; headers?: Record<string, string> } = {}) {
     return fetch(`${origin}/api/web/${path}`, {
       method: options.method ?? (options.body ? 'POST' : 'GET'),
       headers: {
         ...(options.body ? { 'Content-Type': 'application/json' } : {}),
         ...(options.cookie ? { cookie: options.cookie } : {}),
+        ...options.headers,
       },
       body: options.body && JSON.stringify(options.body),
     });
@@ -161,7 +166,7 @@ describe.skipIf(!database)('регистрация мастера через HTT
     const old = await request('session', { body: { token: legacyInvite } });
     expect(old.status).toBe(200);
     const oldCookie = old.headers.getSetCookie()[0]!.split(';')[0];
-    expect((await request('cad/planner/projects', { cookie: oldCookie })).status).toBe(200);
+    expect((await request('cad/planner/projects', { cookie: oldCookie })).status).toBe(403);
     expect(await (await request('cad/projects', { cookie: oldCookie })).json()).toEqual({ projects: [] });
   });
 
@@ -271,5 +276,60 @@ describe.skipIf(!database)('регистрация мастера через HTT
     expect(await (await request('session', { cookie: working.cookie })).json()).toMatchObject({ authenticated: false });
     expect((await login(email, resetPassword)).session).toMatchObject({ role: 'assembler', mustChangePassword: true });
     expect(await (await request('session', { cookie: master.cookie })).json()).toMatchObject({ authenticated: true, role: 'master' });
+  });
+
+  it('проверяет роль системного администратора на конструкторе и общих ссылках владельца', async () => {
+    const ordinary = await request('session', { body: { token: legacyInvite } });
+    const ordinaryCookie = ordinary.headers.getSetCookie()[0]!.split(';')[0];
+    expect((await ordinary.json()).role).toBeUndefined();
+    expect((await request('cad/planner/projects', { cookie: ordinaryCookie })).status).toBe(403);
+    expect((await request('cad/planner/catalog', { cookie: ordinaryCookie })).status).toBe(403);
+    expect((await request('projects', { cookie: ordinaryCookie })).status).toBe(200);
+    expect((await request('projects', { cookie: ordinaryCookie, body: { name: 'Проект без роли' } })).status).toBe(403);
+
+    const privileged = await request('session', { body: { token: adminInvite } });
+    expect(privileged.status).toBe(200);
+    expect(await privileged.json()).toMatchObject({ role: 'sysadmin' });
+    const cookie = privileged.headers.getSetCookie()[0]!.split(';')[0];
+    const old = await request('projects', { cookie, body: { name: 'Существующий архивный проект' } });
+    expect(old.status).toBe(201);
+    const oldProject = (await old.json()).project.id;
+    const created = await request('cad/planner/projects', {
+      cookie, headers: { 'Idempotency-Key': 'sysadmin-model' },
+      body: {
+        name: 'Согласование конструктора',
+        room: { widthMm: 3900, depthMm: 2800, heightMm: 2600, wallThicknessMm: 100, openings: [] },
+        blocks: [{ id: 'cabinet', templateId: 'base-door', templateVersion: 1,
+          dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 }, wall: 'back', offsetMm: 400, elevationMm: 0 }],
+      },
+    });
+    expect(created.status).toBe(201);
+    const { project } = await created.json();
+    const model = `cad/planner/projects/${project.id}`;
+    const reviewPath = `cad/projects/${project.id}/review`;
+    const commentsPath = `cad/projects/${project.id}/revisions/${project.revision.id}/comments`;
+    const body = { revisionId: project.revision.id, allowComments: true };
+    const review = await request(reviewPath, { cookie, body });
+    expect(review.status).toBe(201);
+    const { token, review: { id: reviewId } } = await review.json();
+    expect((await request(commentsPath, { cookie })).status).toBe(200);
+
+    systemAdministratorOwners.delete('employee:sysadmin');
+    try {
+      expect((await (await request('session', { cookie })).json()).role).toBeUndefined();
+      for (const route of [model, `${model}/sources`, `${model}/revisions/${project.revision.id}/b3d`]) {
+        expect((await request(route, { cookie })).status).toBe(403);
+      }
+      expect((await request(`${model}/command-proposal`, { cookie, body: {} })).status).toBe(403);
+      expect((await request(reviewPath, { cookie })).status).toBe(404);
+      expect((await request(reviewPath, { cookie, body })).status).toBe(404);
+      expect((await request(`${reviewPath}/${reviewId}`, { method: 'DELETE', cookie })).status).toBe(404);
+      expect((await request(commentsPath, { cookie })).status).toBe(404);
+      expect((await request('cad/review', { headers: { authorization: `Bearer ${token}` } })).status).toBe(200);
+      expect((await request(`projects/${oldProject}`, { cookie })).status).toBe(200);
+      expect((await request(`projects/${oldProject}/messages`, { cookie, body: {} })).status).toBe(403);
+    } finally {
+      systemAdministratorOwners.add('employee:sysadmin');
+    }
   });
 });

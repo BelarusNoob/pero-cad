@@ -10,6 +10,7 @@ export interface WebOptions {
   demoEnabled: boolean;
   demoRecipeVersion: number;
   invites: ReadonlyMap<string, string>;
+  systemAdministratorOwners?: ReadonlySet<string>;
   publicOrigin?: string;
   trustedProxyIp?: string;
   secureCookies: boolean;
@@ -38,6 +39,12 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
     invites.set(owner, hash);
     hashes.add(hash);
   }
+  const systemAdministratorOwners = new Set<string>();
+  for (const handle of (env.BAZIS_WEB_SYSADMIN_HANDLES ?? '').split(',').map(value => value.trim()).filter(Boolean)) {
+    const owner = `employee:${handle}`;
+    if (!invites.has(owner)) throw new Error('BAZIS_WEB_SYSADMIN_HANDLES: у каждого администратора должно быть настроенное приглашение.');
+    systemAdministratorOwners.add(owner);
+  }
   const publicOrigin = new URL(publicUrl).origin;
   const proxyIp = env.BAZIS_WEB_PROXY_IP?.trim();
   const trustedProxyIp = proxyIp && isIP(proxyIp) ? proxyIp : undefined;
@@ -47,7 +54,7 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
     : new URL(publicOrigin).protocol === 'https:';
   const exporter = env.BAZIS_B3D_EXPORTER || 'pero-b3d-export';
   return {
-    invites, publicOrigin, secureCookies, trustedProxyIp,
+    invites, systemAdministratorOwners, publicOrigin, secureCookies, trustedProxyIp,
     sendConfirmation: registrationMailer(env),
     demoEnabled: (env.WEB_DEMO_ENABLED ?? env.BAZIS_WEB_DEMO) === '1',
     staticRoot: resolve(root, env.BAZIS_WEB_DIST || 'apps/web/dist'),
