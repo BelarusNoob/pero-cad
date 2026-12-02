@@ -76,6 +76,12 @@ node scripts/acceptance/browser/cad-walls.mjs --base-url "$PERO_BASE_URL"
 node scripts/acceptance/browser/cad-place-items.mjs --base-url "$PERO_BASE_URL"
 ```
 
+`cad-interior-catalog.mjs` сверяет состав лицензированного набора Sweet Home 3D 1.9.3. Сценарий ищет модель по английскому имени, проверяет группу и ограничение ширины, открывает 3D и размещает стул и окно. В обзоре с телефона сверяются авторство и исходники, затем ссылка отзывается.
+
+```sh
+node scripts/acceptance/browser/cad-interior-catalog.mjs --base-url "$PERO_BASE_URL"
+```
+
 ## Приёмка архива проектов
 
 Сценарий открывает архив с главной, переходит на прямую ссылку старой редакции, скачивает B3D и сверяет его байты с контрольным SHA-256. Контрольный отчёт содержит адрес стенда, идентификаторы проекта и редакции, путь выгрузки, размер и SHA-256.

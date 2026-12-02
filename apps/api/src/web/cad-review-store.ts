@@ -149,10 +149,9 @@ export class CadReviewStore {
       const { rows: revisions } = await client.query<{ number: number }>(`
         SELECT number FROM cad_revisions
         WHERE project_id=$1 AND id=$2 AND kind=$3
-          AND (kind='import' OR (
-            jsonb_typeof(planner_snapshot->'blocks')='array'
-            AND planner_snapshot->'blocks' <> '[]'::jsonb
-          ))
+          AND (kind='import' OR
+            (jsonb_typeof(planner_snapshot->'blocks')='array' AND planner_snapshot->'blocks' <> '[]'::jsonb) OR
+            (jsonb_typeof(planner_snapshot->'catalogItems')='array' AND planner_snapshot->'catalogItems' <> '[]'::jsonb))
       `, [projectId, revisionId, project.kind]);
       if (!revisions[0]) throw new WebError(404, 'Редакция не найдена.');
 

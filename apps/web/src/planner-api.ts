@@ -4,6 +4,7 @@ import type { PlannerKitchenLayout } from '../../../packages/web-model/src/plann
 import type { PlannerDimensions } from '../../../packages/web-model/src/planner-catalog-types';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
 import type { PlannerRoom, PlannerSnapshot } from '../../../packages/web-model/src/planner-room-schema';
+import type { PlannerInteriorItem } from '../../../packages/web-model/src/interior-catalog-types';
 import type { Scene } from './types';
 
 export type PlannerProjectSummary = { id: string; kind: 'planner'; name: string; updatedAt: string };
@@ -49,8 +50,11 @@ export const plannerApi = {
   async create(payload: { name: string; room: PlannerRoom }, key: string, signal: AbortSignal) {
     return (await request<{ project: PlannerProject }>(projects, { ...json(payload, key), signal })).project;
   },
-  async save(id: string, payload: { baseRevisionId: string; room: PlannerRoom; blocks?: PlannerBlockInstance[] }, key: string, signal: AbortSignal) {
-    return (await request<{ project: PlannerProject }>(`${projectPath(id)}/revisions`, { ...json(payload, key), signal })).project;
+  async save(id: string, payload: { baseRevisionId: string; room: PlannerRoom; blocks?: PlannerBlockInstance[];
+    catalogItems?: PlannerInteriorItem[] }, key: string, signal: AbortSignal) {
+    const body = { ...payload, catalogItems: payload.catalogItems?.map(({ id, asset: { id: assetId, sha256, version }, anchor }) =>
+      ({ id, asset: { id: assetId, sha256, version }, anchor })) };
+    return (await request<{ project: PlannerProject }>(`${projectPath(id)}/revisions`, { ...json(body, key), signal })).project;
   },
   resizeProposal(id: string, payload: ResizeInstruction, signal: AbortSignal) {
     return request<{ proposal: PlannerResizeProposal; inference?: ProposalInference }>(

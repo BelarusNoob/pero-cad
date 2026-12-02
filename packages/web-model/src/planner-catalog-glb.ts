@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { z } from 'zod';
 import { framePoint } from './frames.js';
 import { accessorLayout, readGlbArtifact, type GlbArtifact } from './glb-artifact.js';
+import type { InteriorCatalogEntry } from './interior-catalog-types.js';
 import { catalogPlacementGroupId, catalogPlacementPartId } from './planner-catalog-ids.js';
 import { roomContextId } from './planner-room.js';
 import { sceneBounds } from './scene-edits.js';
@@ -18,6 +19,7 @@ export type PlannerCatalogGlbPlacement = {
   originMm: Vec3;
   yawDegrees: number;
   scale?: Vec3;
+  credit?: InteriorCatalogEntry['credit'];
 };
 
 const maxAssetBytes = 16 * 1024 * 1024;
@@ -313,7 +315,8 @@ export function appendPlannerCatalogGlb(base: Buffer, placements: readonly Plann
 
     const part = { name, mesh: added.mesh, extras: { partId, moduleId: roomContextId, materialId: catalogMaterialId(sha256) } };
     const partIndex = target.nodes.push(part) - 1;
-    const group = { name, children: [partIndex], extras: { moduleId: roomContextId, groupId },
+    const group = { name, children: [partIndex], extras: { moduleId: roomContextId, groupId,
+      ...(placement.credit ? { catalogCredit: placement.credit } : {}) },
       translation: frame.origin.map(coordinate => coordinate / 1000) as Vec3, rotation: frame.rotation, scale };
     children.push(target.nodes.push(group) - 1);
   }

@@ -1,6 +1,7 @@
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 import type { PlannerBlockInstance } from './planner-layout-types.js';
+import type { PlannerInteriorItem } from './interior-catalog-types.js';
 import { plannerWallGraphSchema, plannerWallOpeningRanges } from './planner-wall-graph.js';
 
 const length = z.number().finite().min(100).max(100_000);
@@ -35,6 +36,7 @@ export type PlannerSnapshot = {
   schemaVersion: 1;
   room: PlannerRoom;
   blocks?: PlannerBlockInstance[];
+  catalogItems?: PlannerInteriorItem[];
   appearance?: PlannerAppearanceChoice[];
 };
 type Opening = PlannerRoom['openings'][number];
