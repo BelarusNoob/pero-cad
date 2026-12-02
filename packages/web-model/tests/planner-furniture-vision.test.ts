@@ -121,6 +121,28 @@ describe('Разбор схемы мебели и отделки', () => {
       .rejects.toMatchObject({ code: 'MODEL_INVALID' });
   });
 
+  it('принимает нулевую отметку пола и требует подтверждения остальных высот', async () => {
+    await expect(inferPlannerFurniture(input, async () => reply({ ...observation, rows: [{ ...row, elevation: 0 }] })))
+      .resolves.toMatchObject({ kind: 'layout', rows: [{ elevationMm: 0 }] });
+    await expect(inferPlannerFurniture(input, async () => reply({ ...observation, rows: [{ ...row, elevation: 200 }] })))
+      .rejects.toMatchObject({ code: 'MODEL_INVALID' });
+  });
+
+  it('подтверждает две подписанные величины из одной фразы пользователя', async () => {
+    const measured = { ...row, height: { mm: 900, quote: 'высота модулей 900 мм' },
+      depth: { mm: 620, quote: 'глубина модулей 620 мм' } };
+    await expect(inferPlannerFurniture({ ...input, instruction: 'По схеме мебели высота модулей 900 мм и глубина модулей 620 мм.' },
+      async () => reply({ ...observation, rows: [measured] }))).resolves.toMatchObject({ kind: 'layout', rows: [{
+        items: [{ heightMm: 900, depthMm: 620 }, { heightMm: 900, depthMm: 620 }, { heightMm: 900, depthMm: 620 }],
+      }] });
+  });
+
+  it('сохраняет роль отступа при смешении букв в распознанном предлоге', async () => {
+    const mixed = labels.map(item => item.text.startsWith('От левого') ? { ...item, text: item.text.replace(/^От/u, 'OT') } : item);
+    await expect(inferPlannerFurniture({ ...input, diagram: { ...diagram, labels: mixed } }, async () => reply(observation)))
+      .resolves.toMatchObject({ kind: 'layout', rows: [{ offsetMm: 1500 }] });
+  });
+
   it('проверяет ответ через штатный OpenCode Go и прерывает отменённый запрос', async () => {
     vi.stubEnv('OPENCODE_GO_API_KEY', 'planner-furniture-plan-wire-fixture');
     const fetch = vi.fn(async (_url: string, options?: RequestInit) => {

@@ -760,6 +760,55 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect((await app.inject({ url: rendition.previewUrl, headers })).headers['content-type']).toBe('image/png');
     expect((await app.inject({ method: 'POST', url: `${path}/${source.id}/renditions`, headers, payload: { page: 2 } })).statusCode).toBe(422);
     expect((await app.inject({ url: `${root}/${project.id}`, headers })).json().project.revision).toEqual(project.revision);
+    const selected: { id: string; sourceId: string; page: number; kind: string; sha256: string }[] = [
+      { id: rendition.id, sourceId: source.id, page: 1, kind: source.kind, sha256: source.sha256 },
+    ];
+    for (const purpose of ['furniture-diagram', 'reference']) {
+      const variant = { ...form, payload: Buffer.concat([
+        Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="purpose"\r\n\r\n${purpose}\r\n` +
+          `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="room.png"\r\nContent-Type: image/png\r\n\r\n`),
+        bytes,
+        Buffer.from(`\r\n--${boundary}--\r\n`),
+      ]) };
+      const imported = await app.inject(variant);
+      expect(imported.statusCode, imported.body).toBe(201);
+      const added = imported.json();
+      expect(added.source).toMatchObject({ kind: purpose, sha256: source.sha256 });
+      expect(added.source.id).not.toBe(source.id);
+      expect(added.rendition.sourceId).toBe(added.source.id);
+      selected.push({ id: added.rendition.id, sourceId: added.source.id, page: 1, kind: purpose, sha256: added.source.sha256 });
+    }
+    const stored = await app.inject({ url: path, headers });
+    expect(new Set(stored.json().sources.map((item: { kind: string }) => item.kind))).toEqual(new Set(['room-plan', 'furniture-diagram', 'reference']));
+    const roomInput = { kind: 'rectangle', box: [100, 100, 900, 900], openings: [],
+      width: { mm: 4200, quote: 'Длина задней стены 4200 мм' }, depth: { mm: 3000, quote: 'глубина комнаты 3000 мм' } };
+    const furnitureInput = { kind: 'layout', rows: [{ wall: 'back', offset: { mm: 1500, quote: 'отступ слева 1500 мм' }, elevation: 0,
+      height: { mm: 900, quote: 'высота модулей 900 мм' }, depth: { mm: 620, quote: 'глубина модулей 620 мм' },
+      items: [{ name: 'Тумба с ящиками', family: 'drawers', width: { mm: 600, quote: 'ширина тумбы с ящиками 600 мм' } }] }],
+    style: { category: 'wood', tone: 'light', material: 'Дуб', color: '#bc9a71' } };
+    callPlannerModel.mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify(roomInput) });
+    callPlannerModel.mockResolvedValueOnce({ role: 'assistant', content: JSON.stringify(furnitureInput) });
+    const projectPath = `${root}/${project.id}`;
+    const proposal = await app.inject({ method: 'POST', url: projectPath + '/command-proposal', headers, payload: {
+      baseRevisionId: project.revision.id, renditions: selected.map(item => item.id),
+      instruction: 'Длина задней стены 4200 мм и глубина комнаты 3000 мм. Мебель вдоль задней стены, отступ слева 1500 мм. ' +
+        'Ширина тумбы с ящиками 600 мм. Высота модулей 900 мм и глубина модулей 620 мм. Подбери фасады по референсу.',
+    } });
+    expect(proposal.statusCode, proposal.body).toBe(200);
+    expect(proposal.json().kind, proposal.body).toBe('proposal');
+    const previewPath = `${projectPath}/proposals/${proposal.json().id}`;
+    expect(callPlannerModel.mock.calls.map(([call]) => call.outputValidator?.operation)).toEqual(['planner_room_plan', 'planner_furniture_plan']);
+    expect((await app.inject({ url: projectPath, headers })).json().project.revision).toEqual(project.revision);
+    const applied = await app.inject({ method: 'POST', url: previewPath + '/apply',
+      headers: { ...headers, 'idempotency-key': 'planner-source-all-roles' }, payload: {} });
+    expect(applied.statusCode, applied.body).toBe(201);
+    const revision = applied.json().project.revision;
+    expect(revision.snapshot.room).toMatchObject({ widthMm: 4200, depthMm: 3000 });
+    expect(revision.snapshot.blocks[0]).toMatchObject({ templateId: 'base-drawers', wall: 'back', offsetMm: 1500,
+      dimensions: { widthMm: 600, heightMm: 900, depthMm: 620 } });
+    expect(revision.snapshot.appearance).toHaveLength(3);
+    expect(revision.snapshot.sourceInputs).toEqual(selected.map(item => ({ sourceId: item.sourceId, renditionId: item.id,
+      page: item.page, kind: item.kind, sourceSha256: item.sha256 })));
   });
 
   it('готовит точный 3D-предпросмотр команды ИИ и применяет его одной редакцией', async () => {

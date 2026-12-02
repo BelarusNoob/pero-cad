@@ -6,7 +6,6 @@ import { inferenceCancelled } from '../../../../packages/web-model/src/inference
 import { applyPlannerCommands } from '../../../../packages/web-model/src/planner-ai-commands.js';
 import { inferPlannerCommands } from '../../../../packages/web-model/src/planner-ai-inference.js';
 import { buildPlannerScene } from '../../../../packages/web-model/src/planner-layout.js';
-import { inferPlannerRoomPlan } from '../../../../packages/web-model/src/planner-room-vision.js';
 import type { PlannerAiInference, PlannerAiReply } from '../../../../packages/web-model/src/planner-ai-types.js';
 import { inferPlannerKitchen } from '../../../../packages/web-model/src/planner-kitchen-inference.js';
 import { solvePlannerKitchen } from '../../../../packages/web-model/src/planner-kitchen-layout.js';
@@ -16,6 +15,7 @@ import { withProviderReceipts } from '../../../../packages/web-model/src/provide
 import { plannerBodyLimit, projectPlannerScene, readPlannerSnapshot } from './cad-planner-projection.js';
 import { CadPlannerProposals } from './cad-planner-proposals.js';
 import type { CadPlannerSources } from './cad-planner-sources.js';
+import { composePlannerVision } from './cad-planner-vision-compose.js';
 import type { CadPlannerStore, PlannerProject } from './cad-planner-store.js';
 import { WebError } from './types.js';
 import { id, requestKey, stringValue } from './web-input.js';
@@ -26,7 +26,7 @@ type CommandInput = ProposalInput & { selection?: unknown; draft?: unknown; rend
 const selectionSchema = z.object({ blockId: z.string().min(1).max(64).optional(),
   openingId: z.string().min(1).max(128).optional(), partId: z.string().min(1).max(768).optional() }).strict();
 const draftSchema = z.object({ room: z.unknown(), blocks: z.unknown().optional(), catalogItems: z.unknown().optional() }).strict();
-const renditionsSchema = z.array(z.string().uuid()).max(1);
+const renditionsSchema = z.array(z.string().uuid()).max(3).refine(values => new Set(values).size === values.length);
 
 function decorCandidates(instruction: string) {
   const catalog = defaultDecorCatalog();
@@ -119,12 +119,12 @@ export function registerCadPlannerAssistant(
     }
     activeOwners.add(owner);
     try {
-      let inference: PlannerAiInference | undefined;
+      const inferences: PlannerAiInference[] = [];
       const baseRevisionId = project.revision.id;
       const proposal = await whileConnected(reply, async signal => {
         const result = await withProviderReceipts(async receipt => {
           if (receipt.status === 'completed' && receipt.validation === 'command-validated' && receipt.operation) {
-            inference = { modelId: receipt.modelId, operation: receipt.operation, durationMs: receipt.durationMs };
+            inferences.push({ modelId: receipt.modelId, operation: receipt.operation, durationMs: receipt.durationMs });
           }
         }, () => prepare(signal));
         if (signal.aborted) throw inferenceCancelled();
@@ -132,7 +132,7 @@ export function registerCadPlannerAssistant(
         if (signal.aborted) throw inferenceCancelled();
         return result;
       });
-      return { proposal: { ...proposal, baseRevisionId }, inference };
+      return { proposal: { ...proposal, baseRevisionId }, inference: inferences.at(-1), inferences: inferences.length > 1 ? inferences : undefined };
     } catch (error) {
       return assistantFailure(error);
     } finally {
@@ -179,31 +179,36 @@ export function registerCadPlannerAssistant(
       const renditions = renditionsSchema.safeParse(request.body?.renditions ?? []);
       if (!selection.success || !draft.success || !renditions.success)
         throw new WebError(422, 'Проверьте выбранный объект, план помещения и черновик планировки.');
-      const { proposal, inference } = await propose(owner, reply, project, async signal => {
+      const { proposal, inference, inferences } = await propose(owner, reply, project, async signal => {
         const base = project.revision.snapshot;
         const archived = await store.revisionProjection(owner, project.id, project.revision.id);
         const snapshot = draft.data ? await readPlannerSnapshot(draft.data.room,
           draft.data.blocks ?? base.blocks, draft.data.catalogItems, base) : base;
-        const scene = draft.data ? buildPlannerScene(project.name, snapshot) : archived.scene;
-        const page = renditions.data[0] ? await sources.rendered(owner, project.id, renditions.data[0]) : undefined;
-        if (page && page.receipt.kind !== 'room-plan') throw new WebError(422, 'Для этой команды выберите план помещения.');
-        const kitchen = !page && kitchenOnly(instruction) && plannerWallGraphMatchesRectangle(snapshot.room) &&
-          !Object.values(selection.data).some(Boolean);
-        const answer = page ? await inferPlannerRoomPlan({ png: page.png, widthPx: page.rendition.widthPx,
-          heightPx: page.rendition.heightPx, labels: page.labels, instruction, snapshot, page: page.rendition.page, signal }, invoke) :
-          kitchen ? await inferPlannerKitchen({ room: snapshot.room, instruction, signal }, invoke).then(reply =>
-          reply.kind === 'clarify' ? reply : { kind: 'commands' as const, commands: [{ op: 'kitchen' as const, intent: reply.layout }] }) :
-          await inferPlannerCommands({ snapshot, scene, instruction, selection: selection.data,
-            decorations: decorCandidates(instruction), signal }, invoke);
-        if (answer.kind === 'clarify') return answer;
-        const edited = applyPlannerCommands(project.name, snapshot, answer.commands, selection.data);
-        if (page) edited.snapshot.sourceInputs = [...(snapshot.sourceInputs ?? []).filter(source => source.kind !== page.receipt.kind), page.receipt];
+        const pages = await Promise.all(renditions.data.map(rendition => sources.rendered(owner, project.id, rendition)));
+        if (new Set(pages.map(page => page.receipt.kind)).size !== pages.length)
+          throw new WebError(422, 'Выберите по одному плану помещения, схеме мебели и референсу.');
+        let edited: ReturnType<typeof applyPlannerCommands>;
+        if (pages.length) {
+          const result = await composePlannerVision({ name: project.name, snapshot, pages, instruction, selection: selection.data, signal }, invoke);
+          if (result.kind === 'clarify') return result;
+          edited = result.edit;
+        } else {
+          const scene = draft.data ? buildPlannerScene(project.name, snapshot) : archived.scene;
+          const kitchen = kitchenOnly(instruction) && plannerWallGraphMatchesRectangle(snapshot.room) &&
+            !Object.values(selection.data).some(Boolean);
+          const answer = kitchen ? await inferPlannerKitchen({ room: snapshot.room, instruction, signal }, invoke).then(reply =>
+            reply.kind === 'clarify' ? reply : { kind: 'commands' as const, commands: [{ op: 'kitchen' as const, intent: reply.layout }] }) :
+            await inferPlannerCommands({ snapshot, scene, instruction, selection: selection.data,
+              decorations: decorCandidates(instruction), signal }, invoke);
+          if (answer.kind === 'clarify') return answer;
+          edited = applyPlannerCommands(project.name, snapshot, answer.commands, selection.data);
+        }
         const projection = await projectPlannerScene(project.name, edited.snapshot, archived, edited.scene, edited.appearanceChanges);
         return { kind: 'prepared' as const, projection, summary: edited.summary };
       });
-      if (proposal.kind === 'clarify') return { ...proposal, inference };
+      if (proposal.kind === 'clarify') return { ...proposal, inference, inferences };
       if (reply.raw.destroyed && !reply.raw.writableFinished) throw new WebError(499, 'Запрос к ИИ отменён.');
-      return { ...pending.remember(owner, project.id, proposal.baseRevisionId, proposal.projection, proposal.summary), inference };
+      return { ...pending.remember(owner, project.id, proposal.baseRevisionId, proposal.projection, proposal.summary), inference, inferences };
     },
   );
 

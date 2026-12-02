@@ -131,6 +131,10 @@ describe('Отделка по референсу', () => {
     expect(decor).toMatchObject({ category: 'wood' });
     expect(decor?.name).toMatch(/дуб|oak|rovere|eiche|chêne/iu);
     expect(style.summary).toContain(decor?.name);
+    const one = await matchPlannerReferenceStyle(result.scene, result.blockIds, { category: 'wood', tone: 'light',
+      material: 'Дуб', color: '#cdae87' }, style.changes[0].partId);
+    expect(one.changes).toEqual([style.changes[0]]);
+    expect(one.summary).toContain('(1 шт.)');
     expect(getTextureAsset(decor!.id)?.bytes.length).toBeGreaterThan(0);
     const selected = new Set(style.changes.map(change => change.partId));
     const appearance = createPlannerOwnerAppearanceRevision(result.snapshot, result.scene, style.changes, existingTextures(result.scene));

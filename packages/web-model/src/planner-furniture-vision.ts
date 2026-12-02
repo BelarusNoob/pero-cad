@@ -30,7 +30,7 @@ export interface PlannerFurnitureVisionInput {
 }
 
 const operation = 'planner_furniture_plan';
-const deadlineMs = 75_000;
+const deadlineMs = 125_000;
 const labelLimit = 96;
 const frame = 1000;
 const maxBlocks = 16; // Лимит одной группы plannerAiCommandsSchema.
@@ -45,7 +45,8 @@ const family = z.enum(['oven', 'sink', 'drawers', 'doors', 'wardrobe', 'shelves'
 const item = z.object({ name: z.string().trim().min(1).max(120), family, templateId: id.optional(), box: box.optional(),
   width: measure, height: measure.optional(), depth: measure.optional() }).strict();
 const row = z.object({ wall: plannerWallIdSchema, offset: measure, offsetFrom: z.enum(['start', 'end']).optional(),
-  elevation: measure.optional(), height: measure.optional(), depth: measure.optional(), items: z.array(item).min(1).max(maxBlocks) }).strict();
+  elevation: z.union([z.literal(0), measure]).optional(), height: measure.optional(), depth: measure.optional(),
+  items: z.array(item).min(1).max(maxBlocks) }).strict();
 const style = z.object({ category: z.enum(['wood', 'plain', 'stone', 'concrete_metal']), tone: z.enum(['light', 'medium', 'dark']).optional(),
   material: z.string().trim().min(1).max(140).optional(), color: z.string().regex(/^#[a-f0-9]{6}$/iu).transform(value => value.toLowerCase()).optional() }).strict();
 const observationSchema = z.discriminatedUnion('kind', [
@@ -78,6 +79,8 @@ const instructions = [
   'При реальном размере от пользователя используй {"mm":1500,"quote":"отступ 1500 мм"}, где quote — дословная цитата с единицей из его сообщения и относится к правильному размеру. Для 60 см запиши mm=600. При нечитаемом отступе или ширине спроси этот размер в мм. Глубину и высоту укажи, когда они подписаны или заданы владельцем; иначе остаются значения шаблона.',
   'style содержит category=wood, plain, stone или concrete_metal, опциональные tone=light, medium, dark, material (краткое описание), color (#RRGGBB). Смотри на фасады и наружную отделку, не присваивай производителю выдуманный артикул. При видимом контрасте кратко обозначь столешницу в material.',
   'Пример элемента {"name":"Мойка","family":"sink","templateId":"sink-base","box":[480,250,620,415],"width":{"mm":800,"label":5}}. Допускаются только перечисленные поля.',
+  'Необязательные поля без значения опусти. Не добавляй null и отдельные поля для оформления столешницы.',
+  'Для ряда на полу elevation можно указать числом 0. Любую ненулевую отметку подтверждай подписью или замером пользователя.',
 ].join('\n');
 
 const unitWord = String.raw`(?:миллиметр\p{L}*|сантиметр\p{L}*|метр\p{L}*|мм|mm|см|cm|м|m)`;
@@ -132,7 +135,7 @@ function labelLine(label: DiagramLabel, evidence: Evidence) {
   let first = row.indexOf(label), last = first;
   while (first > 0 && row[first].box[0] - row[first - 1].box[2] <= gap) first--;
   while (last + 1 < row.length && row[last + 1].box[0] - row[last].box[2] <= gap) last++;
-  return row.slice(first, last + 1).map(item => item.text).join(' ');
+  return row.slice(first, last + 1).map(item => item.text).join(' ').replace(/(?<!\p{L})ot(?=\s+\p{Script=Cyrillic})/giu, 'от');
 }
 
 function caption(text: string): Caption | undefined {
@@ -164,8 +167,11 @@ function proof(measure: Measurement, field: Caption, evidence: Evidence, item?: 
   if ('quote' in measure) {
     if (!hasValue(measure.quote, measure.mm) || !quotedLengthMm(evidence.instruction, measure.quote, measure.mm)) return;
     const quoted = canonical(measure.quote);
+    const quotedRole = caption(measure.quote);
+    if (quotedRole !== undefined && quotedRole !== field) return;
     return evidence.instruction.split(/[\r\n;!?]+|[.,]\s+(?!\d)/u).find(clause =>
-      canonical(clause).includes(quoted) && matchingCaption(clause, field, item));
+      canonical(clause).includes(quoted) && (quotedRole === field
+        ? !item || namesFamily(clause, item.family) : matchingCaption(clause, field, item)));
   }
   const label = evidence.labels.find(item => item.id === measure.label);
   if (!label || !hasValue(label.text, measure.mm, evidence.defaultUnit)) return;
@@ -229,18 +235,19 @@ function measuredRow(row: MeasuredRow, lengthMm: number, roomHeight: number, off
   if (row.height && (!row.height.mm || !proof(row.height, 'height', evidence))) return 'Укажите общую высоту блоков ряда в миллиметрах.';
   if (row.depth && (!row.depth.mm || !proof(row.depth, 'depth', evidence))) return 'Укажите общую глубину блоков ряда в миллиметрах.';
   if (row.elevation && !proof(row.elevation, 'elevation', evidence)) return 'Укажите монтажную высоту ряда от пола в миллиметрах.';
+  const elevationMm = row.elevation === 0 ? 0 : row.elevation?.mm;
   const items: PlannerMeasuredFurnitureItem[] = [];
   for (const raw of row.items) {
     const result = measuredItem(raw, row.height?.mm, row.depth?.mm, evidence);
     if (typeof result === 'string') return result;
-    if (result.heightMm !== undefined && sum(result.heightMm, row.elevation?.mm ?? 0) > roomHeight)
+    if (result.heightMm !== undefined && sum(result.heightMm, elevationMm ?? 0) > roomHeight)
       return `Уточните высоту и положение блока «${result.name}» по высоте комнаты.`;
     items.push(result);
   }
   const width = items.reduce((total, item) => sum(total, item.widthMm), 0);
   const offsetMm = (row.offsetFrom ?? side) === 'end' ? sum(lengthMm, -sum(width, row.offset.mm)) : row.offset.mm;
   if (offsetMm < -1e-6 || sum(offsetMm, width) > lengthMm + 1e-6) return `Уточните отступ и ширины блоков на стене «${name}».`;
-  return { wall: row.wall, offsetMm: Math.max(0, offsetMm), items, ...(row.elevation && { elevationMm: row.elevation.mm }) };
+  return { wall: row.wall, offsetMm: Math.max(0, offsetMm), items, ...(elevationMm !== undefined && { elevationMm }) };
 }
 
 const clarify = (message: string): PlannerFurnitureVisionAnswer => ({ kind: 'clarify', message });

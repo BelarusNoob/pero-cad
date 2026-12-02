@@ -44,7 +44,7 @@ async function sourceUpload(request: FastifyRequest) {
     files: 1, fields: 1, fieldSize: 64, headerPairs: 30 } })) {
     if (part.type === 'field') {
       if (part.fieldname !== 'purpose' || purpose !== undefined || part.valueTruncated || typeof part.value !== 'string')
-        throw new WebError(400, 'Укажите назначение чертежа.');
+        throw new WebError(400, 'Укажите назначение файла.');
       purpose = part.value;
       continue;
     }
@@ -54,8 +54,9 @@ async function sourceUpload(request: FastifyRequest) {
     bytes = data;
     name = part.filename ?? '';
   }
-  if (!bytes?.length) throw new WebError(400, 'Выберите файл с планом помещения.');
-  if (purpose !== 'room-plan') throw new WebError(422, 'Выберите план помещения.');
+  if (!bytes?.length) throw new WebError(400, 'Выберите файл для команды ИИ.');
+  if (purpose !== 'room-plan' && purpose !== 'furniture-diagram' && purpose !== 'reference')
+    throw new WebError(422, 'Выберите план помещения, схему мебели или референс.');
   return { bytes, name, kind: purpose } as const;
 }
 

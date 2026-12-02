@@ -15,14 +15,15 @@ import type { OwnerDecorActions } from './use-owner-decor';
 import { Dialog } from './Dialog';
 import { PlannerReviewAppearance } from './PlannerReviewAppearance';
 import { PlannerAiPanel } from './PlannerAiPanel';
-import { PlannerAiAttachment } from './PlannerAiAttachment';
 import type { PlannerAiAttachmentState } from './PlannerAiAttachment';
+import { PlannerAiSources } from './PlannerAiSources';
 import { useCommentFocus } from './review-comments';
 import { OwnerReviewComments } from './ReviewComments';
 import { blockFitsRoom, blockTemplate, maxPlannerBlocks, newBlock, readBlockDraft, toBlockDraft } from './planner-blocks';
 import type { BlockDraft } from './planner-blocks';
 import type { PlannerBlockInstance } from '../../../packages/web-model/src/planner-layout-types';
 import type { PlannerAiProposal } from '../../../packages/web-model/src/planner-ai-types';
+import type { PlannerAiSourceKind } from '../../../packages/web-model/src/planner-ai-source-types';
 import type { InteriorCatalogEntry, PlannerInteriorItem } from '../../../packages/web-model/src/interior-catalog-types';
 import { plannerInteriorError } from '../../../packages/web-model/src/planner-interior';
 import { plannerPlacementWalls } from '../../../packages/web-model/src/planner-spatial';
@@ -279,7 +280,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
   const [selectedBlock, setSelectedBlock] = useState<string>();
   const [selectedPart, setSelectedPart] = useState<string>();
   const [assistantOpen, setAssistantOpen] = useState(false);
-  const [attachment, setAttachment] = useState<PlannerAiAttachmentState>();
+  const [attachments, setAttachments] = useState<Partial<Record<PlannerAiSourceKind, PlannerAiAttachmentState>>>({});
   const [aiPreview, setAiPreview] = useState<PlannerAiProposal>();
   const [readyPreviewId, setReadyPreviewId] = useState<string>();
   const previewRef = useRef<PlannerAiProposal | undefined>(undefined);
@@ -319,8 +320,10 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     JSON.stringify(blocks) !== JSON.stringify(originalBlocks) || JSON.stringify(interiors) !== JSON.stringify(originalInteriors);
   const room = parsed.success ? parsed.data : project.revision.snapshot.room;
   const aiContext = useRef('');
+  const selectedSources = [attachments['room-plan'], attachments['furniture-diagram'], attachments.reference];
+  const selectedRenditions = selectedSources.flatMap(item => item?.rendition ? [item.rendition.id] : []);
   aiContext.current = JSON.stringify([project.revision.id, parsed.success ? parsed.data : draft, blocks, interiors,
-    selectedBlock, selected, selectedPart, attachment?.rendition?.id]);
+    selectedBlock, selected, selectedPart, selectedRenditions]);
   const interiorError = useMemo(() => parsed.success ? interiors.map(item => plannerInteriorError(room, validBlocks, item, interiors)).find(Boolean) :
     undefined, [parsed, room, validBlocks, interiors]);
   const spans = useMemo(() => plannerPlacementWalls(room), [room]);
@@ -342,7 +345,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     blocked: mutation.busy || conflict || !!aiPreview, attachedWallIds, onChange: wallGraph => change({ ...draft, wallGraph }) });
   const selectedCabinet = validBlocks.find(block => block.id === selectedBlock);
   const canAsk = parsed.success && blocksValid && !interiorError && !mutation.busy && !conflict;
-  const needsPage = !!attachment && attachment.stage !== 'ready';
+  const needsPage = selectedSources.some(item => item && item.stage !== 'ready');
 
   function openAssistant() {
     if (walls.active && !aiPreview) walls.toggle();
@@ -367,19 +370,19 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     setOpeningsOpen(false);
   }
 
-  function changeAttachment(value: PlannerAiAttachmentState | undefined) {
-    setAttachment(value);
+  function changeAttachment(kind: PlannerAiSourceKind, value: PlannerAiAttachmentState | undefined) {
+    setAttachments(previous => ({ ...previous, [kind]: value }));
     if (previewRef.current) showAiPreview(undefined);
   }
 
   async function requestAi(instruction: string, signal: AbortSignal) {
-    if (!canAsk || !parsed.success || needsPage) throw new ApiError(422, 'Исправьте черновик или выберите страницу плана.');
+    if (!canAsk || !parsed.success || needsPage) throw new ApiError(422, 'Исправьте черновик или подготовьте вложения.');
     const identity = aiContext.current;
     const content: PlannerDraft | undefined = changed ? { room: parsed.data, blocks: validBlocks,
       catalogItems: interiors.length || project.revision.snapshot.catalogItems !== undefined ? interiors : undefined } : undefined;
     const result = await plannerApi.commandProposal(project.id, { baseRevisionId: project.revision.id, instruction, draft: content,
       selection: { blockId: selectedBlock, openingId: selected, partId: selectedPart },
-      renditions: attachment?.rendition ? [attachment.rendition.id] : undefined }, signal);
+      renditions: selectedRenditions.length ? selectedRenditions : undefined }, signal);
     if (identity !== aiContext.current || signal.aborted) {
       if (result.kind === 'proposal') void plannerApi.discardProposal(project.id, result.id).catch(() => undefined);
       throw new ApiError(422, 'Черновик изменился во время запроса. Получите предложение снова.');
@@ -393,6 +396,7 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
     const result = await mutation.save({ proposal: proposal.id }, (key, signal) => plannerApi.applyProposal(project.id, proposal.id, key, signal));
     if (!result) return false;
     acceptPlan(result);
+    setAttachments({});
     showAiPreview(undefined);
     return true;
   }
@@ -762,11 +766,11 @@ function PlannerEditor({ initial, dark, onExpired }: { initial: PlannerProject; 
         previewReady={aiPreview?.id === readyPreviewId}
         selectedLabel={selectedCabinet ? blockTemplate(selectedCabinet, catalogue.data)?.name ?? 'Шкаф' : selected ? names.get(selected) : undefined}
         blockedReason={!canAsk && !mutation.busy ? invalid || 'Откройте актуальную редакцию проекта.' :
-          needsPage ? 'Подготовьте страницу плана или уберите вложение.' : undefined}
+          needsPage ? 'Выберите страницы или уберите неподготовленные файлы.' : undefined}
         attachmentSlot={<>
-          <PlannerAiAttachment value={attachment} onChange={changeAttachment} disabled={mutation.busy}
-            upload={async (file, signal) => {
-              const added = await plannerApi.uploadSource(project.id, 'room-plan', file, signal);
+          <PlannerAiSources values={attachments} onChange={changeAttachment} disabled={mutation.busy}
+            upload={async (kind, file, signal) => {
+              const added = await plannerApi.uploadSource(project.id, kind, file, signal);
               sourceList.refresh();
               return added;
             }} renderPage={(source, page, signal) => plannerApi.renderSource(project.id, source, page, signal)} onExpired={onExpired} />

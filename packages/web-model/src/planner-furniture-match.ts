@@ -158,11 +158,11 @@ function materialMatch(material: string | undefined) {
   return (name: string) => words.some(word => normalize(name).includes(word));
 }
 
-export async function matchPlannerReferenceStyle(scene: Scene, blockIds: readonly string[], style: PlannerReferenceStyle):
+export async function matchPlannerReferenceStyle(scene: Scene, blockIds: readonly string[], style: PlannerReferenceStyle, partId?: string):
   Promise<{ changes: PlannerOwnerAppearanceChange[]; summary: string }> {
   const scope = new Set(blockIds);
   const materials = new Map(scene.materials.map(material => [material.id, material]));
-  const targets = scene.panels.filter(panel => scope.has(panel.moduleId) && faceRoles.has(panel.role) &&
+  const targets = scene.panels.filter(panel => (!partId || panel.id === partId) && scope.has(panel.moduleId) && faceRoles.has(panel.role) &&
     isReviewDecorMaterial(materials.get(panel.materialId)));
   if (!targets.length) return { changes: [], summary: 'В выбранных блоках нет фасадов для смены декора.' };
 
