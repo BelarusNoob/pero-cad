@@ -1,4 +1,5 @@
 import type { FastifyInstance, FastifyRequest } from 'fastify';
+import { calculateProductionSheet } from '@bazis/web-model';
 import { assignmentNotFound, type CadAssemblyStore } from './cad-assembly-store.js';
 import type { CadStore } from './cad-store.js';
 import { id, stringValue } from './web-input.js';
@@ -47,6 +48,10 @@ export function registerCadAssemblyRoutes(app: FastifyInstance, { store, cad, re
   app.get<{ Params: { assignmentId: string } }>(`${assemblerPath}/:assignmentId`, async request => ({
     assignment: await store.getForAssembler(await requireAssembler(request), assignmentId(request.params.assignmentId)),
   }));
+  app.get<{ Params: { assignmentId: string } }>(`${assemblerPath}/:assignmentId/production-sheet`, async request => {
+    const { revisionId, scene } = await store.assignedScene(await requireAssembler(request), assignmentId(request.params.assignmentId));
+    return { revisionId, sheet: calculateProductionSheet(scene) };
+  });
 
   app.get<{ Params: RevisionParams }>(`${revisionPath}/appearance`, async request => ({
     overrides: await cad.getAssignedOwnerAppearance(await requireAssembler(request),
