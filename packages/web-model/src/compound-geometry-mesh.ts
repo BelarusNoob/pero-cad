@@ -169,17 +169,39 @@ function intersects(a: Bounds, b: Bounds) {
   return a.min.every((min, i) => Math.min(a.max[i], b.max[i]) - Math.max(min, b.min[i]) > tolerance);
 }
 
-function toManifold(part: PartMesh) {
-  const positions = Float32Array.from(part.triangles.flat(2));
+export function closedTriangleVolume(positions: Float32Array): Manifold | undefined {
   const mesh = new kernel.Mesh({ numProp: 3, vertProperties: positions,
     triVerts: Uint32Array.from({ length: positions.length / 3 }, (_, i) => i) });
   mesh.merge();
   const solid = new kernel.Manifold(mesh);
-  if (solid.status() !== 'NoError' || solid.isEmpty()) {
-    solid.delete();
-    fail(`Невозможно проверить замкнутую геометрию детали «${part.id}».`);
+  let usable = false;
+  try {
+    usable = solid.status() === 'NoError' && !solid.isEmpty();
+    return usable ? solid : undefined;
+  } finally {
+    if (!usable) solid.delete();
   }
-  return solid;
+}
+
+export function closedVolumeIntersection(first: Manifold, second: Manifold): number | undefined {
+  const overlap = kernel.Manifold.intersection(first, second);
+  try { return overlap.status() === 'NoError' ? overlap.volume() : undefined; }
+  finally { overlap.delete(); }
+}
+
+export function sameClosedVolume(first: Manifold, second: Manifold): boolean | undefined {
+  const emptyDifference = (a: Manifold, b: Manifold) => {
+    const difference = kernel.Manifold.difference(a, b);
+    try { return difference.status() === 'NoError' ? difference.isEmpty() : undefined; }
+    finally { difference.delete(); }
+  };
+  const forward = emptyDifference(first, second);
+  return forward === true ? emptyDifference(second, first) : forward;
+}
+
+function toManifold(part: PartMesh) {
+  return closedTriangleVolume(Float32Array.from(part.triangles.flat(2))) ??
+    fail(`Невозможно проверить замкнутую геометрию детали «${part.id}».`);
 }
 
 /** Check a signed free opening against actual solid volume in the viewer artifact. */

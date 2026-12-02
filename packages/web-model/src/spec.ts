@@ -415,6 +415,19 @@ export type Material = {
   sourceMaterialId?: string;
   texture?: {image:string;rotationDeg?:number;scaleMm?:number;scaleMmY?:number};
 };
+/** Авторский размер в мировых осях сцены, в миллиметрах. */
+export type AuthoredDimension = {
+  id: string;
+  source: 'skp' | 'b3d';
+  kind: 'linear' | 'radius' | 'diameter';
+  start: Vec3;
+  end: Vec3;
+  lineStart: Vec3;
+  lineEnd: Vec3;
+  valueMm: number;
+  label?: string;
+  labelPosition?: Vec3;
+};
 export type Scene = {
   referenceView?: { direction: Vec3; flipDepth: boolean };
   units: 'mm';
@@ -429,6 +442,7 @@ export type Scene = {
   motions?: Motion[];
   motionWarnings?: MotionWarning[];
   estimatedMotionIds?: string[];
+  authoredDimensions?: AuthoredDimension[];
   importWarnings?: { partId: string; code: 'UNSUPPORTED_B3D_MACHINING' | 'UNSUPPORTED_B3D_EDGE_TREATMENTS'; count: number }[];
 };
 

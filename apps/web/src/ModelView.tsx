@@ -1,7 +1,7 @@
 import { Checkbox, Drawer } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DecorPanel } from './DecorPanel';
 import { Dialog } from './Dialog';
 import { api } from './api';
@@ -24,7 +24,10 @@ import type { CameraAngle } from './three-assets';
 import type { DecorItem, Motion, Part, Revision, Scene } from './types';
 import { setMechanismOpen, type MotionTargets } from './viewer-motion';
 import { ViewerTools } from './ViewerTools';
+import { ViewerMeasurement } from './ViewerMeasurement';
 import { motionGroups } from './viewer-tools';
+import type { ViewerMeasurementPoint } from './viewer-measurements';
+import { appendRulerPoint } from './viewer-ruler';
 import { readWallLengthMm, wallCentimetres, wallLengthMm } from './wall-editor-overlay';
 import './wall-editor.css';
 import './planner-placement.css';
@@ -41,8 +44,10 @@ const panelStyles: { id: PanelStyle; label: string }[] = [
 ];
 const panelTitles = { groups: 'Видимость групп', parts: 'Детали редакции', tools: 'Инструменты 3D' };
 const noFastenerHighlight: readonly string[] = [];
+const noRulerPoints: readonly ViewerMeasurementPoint[] = [];
 type Menu = keyof typeof panelTitles | ViewerPick;
 type PlacementStatus = Pick<PlacementHint, 'valid' | 'wallId'> & { label: string };
+type RulerScope = { revisionId: string; pose: MotionTargets };
 const emptyRoom: Scene = { name: 'Помещение', units: 'mm', panels: [], modules: [], materials: [],
   referenceView: { direction: [1.05, 2.2, -1.4], flipDepth: false } };
 
@@ -103,6 +108,9 @@ export default function ModelView({
   const [highlightFasteners, setHighlightFasteners] = useState(false);
   const [explosion, setExplosion] = useState(0);
   const currentExplosion = useRef(0);
+  const [rulerEnabled, setRulerEnabled] = useState(false);
+  const [authoredShown, setAuthoredShown] = useState(false);
+  const [measurement, setMeasurement] = useState<{ scope: RulerScope; points: readonly ViewerMeasurementPoint[] }>();
   const [wallVisibility, setWallVisibility] = useState<{ revisionId: string; visible: boolean }>();
   const [menu, setMenu] = useState<Menu>();
   const compact = useMediaQuery('(max-width: 47.99375em)');
@@ -121,6 +129,7 @@ export default function ModelView({
   const detailsButton = useRef<HTMLButtonElement>(null);
   const layersButton = useRef<HTMLButtonElement>(null);
   const toolsButton = useRef<HTMLButtonElement>(null);
+  const rulerFeedback = useRef<HTMLElement>(null);
   const panelPopover = useRef<HTMLDivElement>(null);
   const controller = useRef<ReturnType<typeof createViewer> | null>(null);
   const appliedComment = useRef<{ key: string; viewer: ReturnType<typeof createViewer> } | null>(null);
@@ -135,6 +144,27 @@ export default function ModelView({
   const currentDraftLength = useRef(draftLength);
   currentDraftLength.current = draftLength;
   const parts = useMemo(() => scene ? sceneParts(scene) : [], [scene]);
+  const hasAuthored = !!scene?.authoredDimensions?.length;
+  const showAuthored = authoredShown && hasAuthored;
+  const rulerAvailable = !plannerEditing && panelStyle !== 'wire' && viewer.parts > 0 && viewer.phase === 'ready';
+  const rulerExplanation = viewer.phase === 'limited' ? 'Точный замер доступен после загрузки полной 3D-модели.' : undefined;
+  const rulerActive = rulerEnabled && rulerAvailable;
+  const rulerScope = useMemo<RulerScope>(() => ({ revisionId: revision.id, pose: motionTargets }), [revision.id, motionTargets]);
+  const rulerState = useRef({ active: rulerActive, scope: rulerScope });
+  rulerState.current = { active: rulerActive, scope: rulerScope };
+  const points = rulerActive && measurement?.scope === rulerScope ? measurement.points : noRulerPoints;
+  const pickMeasurement = useCallback((point: ViewerMeasurementPoint) => {
+    setMeasurement(previous => {
+      if (!rulerState.current.active || rulerState.current.scope !== rulerScope) return previous;
+      const current = previous?.scope === rulerScope ? previous.points : noRulerPoints;
+      const next = appendRulerPoint(current, point);
+      return next === current ? previous : { scope: rulerScope, points: next };
+    });
+  }, [rulerScope]);
+  const measurementOptions = useMemo(() => ({ enabled: rulerActive, showAuthored, points, onPick: pickMeasurement }),
+    [rulerActive, showAuthored, points, pickMeasurement]);
+  const currentMeasurements = useRef(measurementOptions);
+  currentMeasurements.current = measurementOptions;
   const fasteners = useMemo(() => fastenerPartIds(parts), [parts]);
   const highlightedFasteners = highlightFasteners ? fasteners : noFastenerHighlight;
   const currentFastenerHighlight = useRef(highlightedFasteners);
@@ -157,7 +187,7 @@ export default function ModelView({
   // Правый клик по модели: при открытой панели декоров просто меняем целевую деталь.
   const contextPick = useRef<(pick?: ViewerContext) => void>(() => undefined);
   contextPick.current = pick => {
-    if (!pick) return;
+    if (!pick || rulerActive) return;
     if (decorTarget) {
       setDecorTarget(pick.id);
       setMenu(undefined);
@@ -169,6 +199,7 @@ export default function ModelView({
   // подсветка выбранной детали скрыла бы предпросмотр текстуры.
   const selectPick = useRef<(pick?: ViewerPick) => void>(() => undefined);
   selectPick.current = pick => {
+    if (rulerActive) return;
     if (decorTarget) {
       if (pick) setDecorTarget(pick.id);
       return;
@@ -241,6 +272,7 @@ export default function ModelView({
       instance.setReviewAppearance(currentReviewTextures.current);
       instance.setFastenerHighlight(currentFastenerHighlight.current);
       instance.setExplosion(currentExplosion.current / 100);
+      instance.setMeasurementOptions(currentMeasurements.current);
       return () => {
         onAngle?.(revision.id, instance.angle());
         controller.current = null;
@@ -254,6 +286,20 @@ export default function ModelView({
 
   useEffect(() => { controller.current?.setReviewAppearance(reviewTextures); }, [reviewTextures]);
   useEffect(() => { controller.current?.setFastenerHighlight(highlightedFasteners); }, [highlightedFasteners]);
+  useEffect(() => { controller.current?.setMeasurementOptions(measurementOptions); }, [measurementOptions]);
+  useLayoutEffect(() => {
+    if (!rulerEnabled || rulerAvailable) return;
+    setRulerEnabled(false);
+    setMeasurement(undefined);
+  }, [rulerEnabled, rulerAvailable]);
+  useLayoutEffect(() => {
+    setMeasurement(previous => previous?.scope === rulerScope ? previous : undefined);
+  }, [rulerScope]);
+  useLayoutEffect(() => {
+    if (!rulerActive) return;
+    const frame = window.requestAnimationFrame(() => rulerFeedback.current?.focus({ preventScroll: true }));
+    return () => window.cancelAnimationFrame(frame);
+  }, [rulerActive]);
   useLayoutEffect(() => {
     if (!plannerEditing) return;
     resetExplosion(controller.current);
@@ -297,6 +343,10 @@ export default function ModelView({
     const open = activeComment.view.openMotionIds;
     const openedIds = Array.isArray(open) ? new Set(open) : undefined;
     const targets = openedIds && new Map(motions.map(motion => [motion.id, openedIds.has(motion.id) ? 1 : 0] as const));
+    if (targets && rulerState.current.active) {
+      setMeasurement(undefined);
+      instance.setMeasurementOptions({ ...currentMeasurements.current, points: noRulerPoints });
+    }
     resetExplosion(instance);
     const focused = instance.setReviewCamera(activeComment.view, activeComment.partId, targets);
     if (!focused) return;
@@ -332,6 +382,17 @@ export default function ModelView({
     window.addEventListener('pointerdown', outside, true);
     return () => { window.removeEventListener('keydown', close); window.removeEventListener('pointerdown', outside, true); };
   }, [menu, panel, compact]);
+
+  useEffect(() => {
+    if (!rulerActive || menu || creditsOpen || decorTarget) return;
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault();
+      closeRuler();
+    };
+    window.addEventListener('keydown', escape);
+    return () => window.removeEventListener('keydown', escape);
+  }, [rulerActive, menu, creditsOpen, decorTarget]);
 
   // Закрытие панели декоров: предпросмотр и черновые замены сбрасываются.
   function closeDecor() {
@@ -393,10 +454,28 @@ export default function ModelView({
   }
 
   function spreadParts(value: number) {
-    if (plannerEditing) return;
+    if (plannerEditing || rulerActive) return;
     currentExplosion.current = value;
     setExplosion(value);
     controller.current?.setExplosion(value / 100);
+  }
+
+  function closeRuler() {
+    rulerState.current = { ...rulerState.current, active: false };
+    setRulerEnabled(false);
+    setMeasurement(undefined);
+    setMenu(undefined);
+    toolsButton.current?.focus({ preventScroll: true });
+  }
+
+  function toggleRuler() {
+    if (rulerActive) { closeRuler(); return; }
+    if (!rulerAvailable) return;
+    resetExplosion(controller.current);
+    setMenu(undefined);
+    setSelected(undefined);
+    setMeasurement(undefined);
+    setRulerEnabled(true);
   }
 
   async function captureView(signal: AbortSignal) {
@@ -492,7 +571,9 @@ export default function ModelView({
       hiddenGroups={hiddenGroups} onSelect={selectTreePart} onPartVisibility={showPart} onGroupVisibility={showGroup} />
   </div> : panel === 'tools' ? <ViewerTools explosion={explosion} onExplosion={spreadParts} capture={captureView}
     canCapture={viewer.phase === 'ready' || viewer.phase === 'preview' || viewer.phase === 'limited'}
-    motions={motions} groups={relatedMotions} targets={motionTargets} onMotion={moveBlocks} /> : null;
+    motions={motions} groups={relatedMotions} targets={motionTargets} onMotion={moveBlocks}
+    rulerEnabled={rulerActive} rulerAvailable={rulerAvailable} rulerExplanation={rulerExplanation} onRuler={toggleRuler} authored={showAuthored}
+    authoredDimensions={scene.authoredDimensions} onAuthored={hasAuthored ? setAuthoredShown : undefined} /> : null;
 
   return <div className="model-body">
     {parts.length > 0 && <div className="model-commands">
@@ -513,6 +594,7 @@ export default function ModelView({
         data-model-revision={revision.id} data-rendered-parts={viewer.parts}
         data-filter-visible-parts={visibleParts.size}
         data-explosion-percent={explosion}
+        data-measurement-active={rulerActive}
         data-placement-tool={placementMode}
         data-wall-tool={canDrawWalls ? wallActive && view === 'top' ? 'drawing' : 'view' : undefined} />
       <canvas className="dimension-canvas" ref={dimensionsOverlay} aria-hidden="true" />
@@ -616,6 +698,8 @@ export default function ModelView({
         <span>Перетаскивание — перенос · Щелчок — деталь</span><span className="touch-help">Перетащите объект · Два пальца — камера</span>
       </> : <><span>Щелчок — деталь · Колесо — масштаб</span><span className="touch-help">Касание — деталь · Перетаскивание — вращение</span></>}</div>
     </div>
+    {rulerActive && <ViewerMeasurement points={points} focusRef={rulerFeedback}
+      onClear={() => setMeasurement(undefined)} onClose={closeRuler} />}
     {parts.length > 0 && <div className="model-info">
       <div className="model-stats">
         <button ref={detailsButton} className="button small details-button" type="button" aria-expanded={panel === 'parts'}

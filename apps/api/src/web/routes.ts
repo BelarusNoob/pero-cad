@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { buffer } from 'node:stream/consumers';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Pool } from 'pg';
-import { defaultDecorCatalog } from '@bazis/web-model';
+import { calculateProductionChecks, calculateProductionSheet, defaultDecorCatalog } from '@bazis/web-model';
 import { applyImportedMotion, importedMotionChangeSchema } from '../../../../packages/web-model/src/imported-motion.js';
 import { accountPassword, canonicalEmail, createAuthThrottle, hashAccountPassword, verifyAccountPassword } from './account-auth.js';
 import { AccountStore, accountOwnerKey } from './account-store.js';
@@ -21,6 +21,7 @@ import { registerCadLibraryRoutes } from './cad-library-routes.js';
 import { CadLibraryStore } from './cad-library-store.js';
 import { CadObjects } from './cad-objects.js';
 import { ownerAppearanceChanges, ownerAppearanceImageHash, prepareImportedOwnerAppearance } from './cad-owner-appearance.js';
+import { registerCadPartDrawingRoutes } from './cad-part-drawing-routes.js';
 import { registerCadPlannerRoutes } from './cad-planner-routes.js';
 import { CadPlannerSources } from './cad-planner-sources.js';
 import { CadPlannerStore } from './cad-planner-store.js';
@@ -38,7 +39,7 @@ import { registerReleaseRetentionRoute } from './release-retention.js';
 import { digest, LEGACY_DEMO_OWNER, PUBLIC_DEMO_OWNER, WebStore } from './storage.js';
 import type { Session } from './storage.js';
 import { LEGACY_GLM_MODEL, WebError } from './types.js';
-import type { DimensionReviewCommand, ImageMime, ReferenceMode, Upload } from './types.js';
+import type { DimensionReviewCommand, ImageMime, ReferenceMode, Scene, Upload } from './types.js';
 import { createWebWorker } from './worker.js';
 import { cadUploadSourceName, disposition, id, requestKey, stringValue } from './web-input.js';
 
@@ -514,6 +515,8 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
       return reply.header('Content-Disposition', disposition(source.sourceName, source.number))
         .header('Content-Length', source.size).type('application/octet-stream').send(source.data);
     });
+    registerCadPartDrawingRoutes(app, '/cad/review/drawings', async (request, reply) =>
+      reviews.drawingScene(reviewToken(request, reply), expectedReviewId(request, true)));
     const catalog = defaultDecorCatalog();
     registerDecorsRoutes(app, {
       path: '/cad/review/decors', privateAssets: true, catalog,
@@ -641,6 +644,34 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
       },
     );
 
+    app.get<{ Params: { projectId: string; revisionId: string } }>(
+      '/cad/projects/:projectId/revisions/:revisionId/production-sheet', async request => {
+        const owner = await requireSession(request, 'write');
+        const projectId = id(request.params.projectId, 'Проект не найден.');
+        const revisionId = id(request.params.revisionId, 'Редакция не найдена.');
+        const { data } = await cad.revisionAsset(owner, projectId, revisionId, 'scene');
+        return { revisionId, sheet: calculateProductionSheet(data as Scene) };
+      },
+    );
+    app.get<{ Params: { projectId: string; revisionId: string } }>(
+      '/cad/projects/:projectId/revisions/:revisionId/production-checks', async request => {
+        const owner = await requireSession(request, 'write');
+        const projectId = id(request.params.projectId, 'Проект не найден.');
+        const revisionId = id(request.params.revisionId, 'Редакция не найдена.');
+        const [scene, glb] = await Promise.all([
+          cad.revisionAsset(owner, projectId, revisionId, 'scene'),
+          cad.revisionAsset(owner, projectId, revisionId, 'glb'),
+        ]);
+        if (Buffer.isBuffer(scene.data) || !Buffer.isBuffer(glb.data)) throw new WebError(422, 'Не удалось прочитать геометрию редакции.');
+        return { revisionId, result: calculateProductionChecks(scene.data, glb.data) };
+      },
+    );
+    registerCadPartDrawingRoutes(app, '/cad/projects/:projectId/revisions/:revisionId/drawings', async request => {
+      const owner = await requireSession(request, 'write');
+      const projectId = id(request.params.projectId ?? '', 'Проект не найден.');
+      const revisionId = id(request.params.revisionId ?? '', 'Редакция не найдена.');
+      return cad.ownedDrawingScene(owner, projectId, revisionId);
+    });
     app.get<{ Params: { projectId: string; revisionId: string; asset: string } }>(
       '/cad/projects/:projectId/revisions/:revisionId/:asset', async (request, reply) => {
         const owner = await requireSession(request, 'write');

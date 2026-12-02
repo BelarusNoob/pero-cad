@@ -104,6 +104,19 @@ describe('проверка представления SketchUp', () => {
     expect(scene.panels).toEqual([]);
   });
 
+  it('принимает авторский размер SketchUp с исходной подписью и сверяет мировые точки', () => {
+    const model = fixture();
+    const dimension = { id: 'skp-dimension-91', source: 'skp', kind: 'linear',
+      start: [0, 0, 0], end: [500, 0, 0], lineStart: [0, -20, 0], lineEnd: [500, -20, 0],
+      valueMm: 500, label: 'Проём', labelPosition: [250, -20, 0] };
+    Object.assign(model.scene, { authoredDimensions: [dimension] });
+    expect(read(model).authoredDimensions).toEqual([dimension]);
+    Object.assign(model.scene, { authoredDimensions: [{ ...dimension, valueMm: 700 }] });
+    expect(() => read(model)).toThrow(/размер/iu);
+    Object.assign(model.scene, { authoredDimensions: [dimension, dimension] });
+    expect(() => read(model)).toThrow(/идентификатор/iu);
+  });
+
   it('сохраняет геометрию стекла без разрешения заменять его декор', () => {
     const model = fixture();
     model.scene.materials[0].name = 'Стекло';
