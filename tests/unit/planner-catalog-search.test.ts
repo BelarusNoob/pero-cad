@@ -71,4 +71,28 @@ describe('Поиск и размеры каталога конструктора
     expect(templateDefaultsWithinFilters(sink, filters)).toEqual(dimensions(720, 830, 600));
     expect(sink.defaults).toEqual(dimensions(600, 900, 600));
   });
+
+  it('показывает новые группы, поставляемые синонимы и диапазоны с прежними кухонными блоками', () => {
+    const newTemplates = [
+      { ...sink, id: 'wardrobe-mirror', group: 'wardrobes', name: 'Шкаф с зеркальной дверью', aliases: ['Clothing closet', 'платяной'] },
+      { ...sink, id: 'chest-five', group: 'dressers', name: 'Комод', aliases: ['dressing chest'] },
+      { ...shelf, id: 'shelves-grid', group: 'shelves', name: 'Стеллаж' },
+      { ...sink, id: 'hall-open-shoes', group: 'hallway', name: 'Обувница', aliases: ['shoe cabinet'] },
+    ] satisfies PlannerTemplate[];
+    const rows = templateSearchRows([sink, ...newTemplates]);
+    const initial = filterCatalog(rows, catalogFilters());
+    expect(initial.groups.map(group => [group.id, group.label])).toEqual([
+      ['lower', 'Нижние блоки'], ['wardrobes', 'Шкафы'], ['dressers', 'Комоды и тумбы'],
+      ['shelves', 'Стеллажи и полки'], ['hallway', 'Прихожие'],
+    ]);
+    expect(filterCatalog(rows, { ...catalogFilters(), query: 'платяной CLOSET' }).items).toEqual([newTemplates[0]]);
+    expect(filterCatalog(rows, { ...catalogFilters(), query: 'Стеллаж', group: 'shelves' }).items).toEqual([newTemplates[2]]);
+    expect(filterCatalog(rows, { ...catalogFilters(), query: 'раковина' }).items).toEqual([sink]);
+  });
+
+  it('дополняет синонимы старого блока из каталога, сохраняя прежний поиск', () => {
+    const updated = { ...sink, aliases: ['напольная тумба'] };
+    const rows = templateSearchRows([updated]);
+    expect(filterCatalog(rows, { ...catalogFilters(), query: 'НАПОЛЬНАЯ раковина' }).items).toEqual([updated]);
+  });
 });

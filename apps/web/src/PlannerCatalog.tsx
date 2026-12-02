@@ -190,7 +190,7 @@ function CatalogWorkspace({ templates, filters, initial, dark, canAdd, onChoice,
     <section className="planner-catalog-body" aria-label="Размеры и просмотр блока">
       <div className="planner-catalog-heading">
         <h3>{template.name}</h3>
-        <p className="muted">Версия {template.version}</p>
+        <p className="muted">Версия {template.version} · Входит в выгрузку B3D</p>
       </div>
       <div className="stack-form planner-catalog-dimensions">
         {blockDimensionFields.map(({ id, label }) => {
