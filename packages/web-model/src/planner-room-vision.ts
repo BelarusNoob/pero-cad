@@ -216,6 +216,7 @@ function rectangleSegments([l, t, r, b]: Rectangle['box']): Record<Wall, Segment
 }
 
 type OffsetSide = 'start' | 'end';
+type OffsetCue = OffsetSide | 'cross-axis';
 
 const endCaptions = [
   { axis: 0, lower: true, words: /(?<!\p{L})(?:слева(?!\p{L}|\s+от\s)|(?:от|с)\s+лев\p{L}*\s+(?:угл|кра|торц|стен))|\bfrom\s+(?:the\s+)?left\b/iu },
@@ -224,14 +225,41 @@ const endCaptions = [
   { axis: 1, lower: false, words: /(?<!\p{L})(?:снизу(?!\p{L}|\s+от\s)|(?:от|с)\s+нижн\p{L}*\s+(?:угл|кра|торц|стен))|\bfrom\s+(?:the\s+)?bottom\b/iu },
 ] as const;
 
-function captionSides(text: string, segment: Segment, evidence: Evidence): OffsetSide[] {
-  const sides: OffsetSide[] = [];
+function captionSides(text: string, segment: Segment, evidence: Evidence): OffsetCue[] {
+  const sides: OffsetCue[] = [];
   if (/от\s+начал|\bfrom\s+(?:the\s+)?start\b/iu.test(text)) sides.push('start');
-  if (/от\s+(?:конц|противоположного|дальнего)|\bfrom\s+(?:the\s+)?(?:end|opposite)\b/iu.test(text)) sides.push('end');
+  if (/от\s+(?:конц|противоположного|дальнего|другого\s+(?:конц|торц|кра|угл))|\bfrom\s+(?:the\s+)?(?:end|opposite|other\s+end)\b/iu.test(text)) sides.push('end');
   const [a, b] = segment.map(item => pixels(item, evidence));
+  const significant = Math.max(1, Math.hypot(b[0] - a[0], b[1] - a[1]) * .10);
   for (const { axis, lower, words } of endCaptions) {
+    if (!words.test(text)) continue;
     const delta = b[axis] - a[axis];
-    if (Math.abs(delta) >= 1 && words.test(text)) sides.push((delta > 0) === lower ? 'start' : 'end');
+    sides.push(Math.abs(delta) < significant ? 'cross-axis' : (delta > 0) === lower ? 'start' : 'end');
+  }
+  return sides;
+}
+
+function quotedOffsetSides(quote: string, segment: Segment, evidence: Evidence) {
+  const direct = captionSides(quote, segment, evidence);
+  if (direct.some(side => side !== 'cross-axis')) return direct;
+  const fragment = canonical(quote);
+  const sides = [...direct];
+  for (const sentence of evidence.instruction.split(/[\r\n;!?]+|\.(?!\d)/u)) {
+    const clauses = sentence.split(/,(?!\d)/u);
+    for (const [index, clause] of clauses.entries()) {
+      if (!canonical(clause).includes(fragment)) continue;
+      sides.push(...captionSides(clause, segment, evidence));
+      // Через запятую присоединяется уточнение стороны до следующего размера или элемента.
+      for (const step of [-1, 1]) {
+        for (let position = index + step; position >= 0 && position < clauses.length; position += step) {
+          const adjacent = clauses[position];
+          if (/\d/u.test(adjacent) || nonWallMeasure.test(adjacent.replace(/отступ|\boffset\b/giu, ''))) break;
+          const related = captionSides(adjacent, segment, evidence);
+          if (!related.length) break;
+          sides.push(...related);
+        }
+      }
+    }
   }
   return sides;
 }
@@ -249,17 +277,10 @@ function measuredOpeningOffset(measure: Measurement, lengthMm: number, widthMm: 
   if (fromStart === fromEnd) return fromStart;
 
   const label = 'label' in measure ? evidence.labels.find(item => item.id === measure.label) : undefined;
-  let explicit: OffsetSide[] = [];
+  let explicit: OffsetCue[] = [];
   if (label) explicit = captionSides(labelLine(label, evidence), segment, evidence);
-  else if ('quote' in measure) {
-    explicit = captionSides(measure.quote, segment, evidence);
-    if (!explicit.length) {
-      const quote = canonical(measure.quote);
-      explicit = evidence.instruction.split(clauseBreak).filter(clause => canonical(clause).includes(quote))
-        .flatMap(clause => captionSides(clause, segment, evidence));
-    }
-  }
-  const named = new Set(explicit);
+  else if ('quote' in measure) explicit = quotedOffsetSides(measure.quote, segment, evidence);
+  const named = new Set(explicit.filter(side => side !== 'cross-axis'));
   if (named.size > 1) return;
   const namedSide = named.values().next().value;
   if (namedSide) return namedSide === 'start' ? fromStart : fromEnd;
@@ -273,8 +294,8 @@ function measuredOpeningOffset(measure: Measurement, lengthMm: number, widthMm: 
   const spanSide = range && Math.abs(range[1] - range[0] - widthMm / lengthMm) <= .05 &&
     closestSide(range[0], fromStart / lengthMm, fromEnd / lengthMm, .05, .04);
   if (spanSide) return spanSide === 'start' ? fromStart : fromEnd;
-  // В текстовой команде отступ без указания другого торца задан от начала стены.
-  if ('quote' in measure) return fromStart;
+  // Для нейтрального текстового отступа действует начало стены по умолчанию.
+  if ('quote' in measure && !explicit.includes('cross-axis')) return fromStart;
 }
 
 function openingCommand(opening: Opening, wall: string, lengthMm: number, segment: Segment,
