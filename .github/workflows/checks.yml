@@ -60,6 +60,7 @@ jobs:
           node --test --test-concurrency=1 infra/deploy/test_bootstrap_secrets.mjs infra/deploy/test_authorize_original_retry.mjs infra/deploy/test_install_node_runtime.mjs
           node --test --test-concurrency=1 infra/deploy/test_watcher_cli.mjs infra/deploy/test_watch_contract.mjs infra/deploy/test_watch_runtime.mjs infra/deploy/test_watch_acceptance.mjs infra/deploy/test_staging_deploy_wiring.mjs infra/deploy/test_staging_watch.mjs
           node --test --test-concurrency=1 infra/deploy/test_archive_v1.mjs infra/deploy/test_migration_db.mjs infra/deploy/test_migration_cli.mjs infra/deploy/test_backup_web.mjs
+          node --test --test-concurrency=1 infra/deploy/test_cad_backup_cli.mjs infra/deploy/test_cad_backup_db.mjs infra/deploy/test_cad_backup_files.mjs
           for script in infra/deploy/*.sh; do
             bash -n "$script"
           done
