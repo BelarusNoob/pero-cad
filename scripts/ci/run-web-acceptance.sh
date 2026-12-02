@@ -41,6 +41,7 @@ wait_for() {
 }
 
 invite="$(openssl rand -hex 24)"
+mail_key="local-registration-$prefix"
 chmod 700 "$tmp"
 printf '%s\n' "$invite" > "$tmp/invite"
 docker network create --internal "$network" >/dev/null
@@ -62,9 +63,14 @@ docker run -d --pull never --name "$web" --network "$network" --network-alias we
   -e API_HOST=0.0.0.0 -e API_PORT=8787 -e PUBLIC_API_URL="$base_url" \
   -e BAZIS_WEB_SESSION_SECURE=0 -e BAZIS_WEB_INVITES="ci:$invite" -e WEB_DEMO_ENABLED=0 \
   -e BAZIS_WEB_SYSADMIN_HANDLES=ci \
+  -e BAZIS_WEB_MAIL_FROM='PERO CAD <cad@example.test>' -e BAZIS_WEB_MAIL_API_KEY="$mail_key" \
+  -e BAZIS_WEB_MAIL_ENDPOINT=http://127.0.0.1:5539/emails \
   -e PERO_OPENCODE_PROTOCOL=2 -e PERO_OPENCODE_URL=http://fake-provider:8909 "$image" >/dev/null
 wait_for web docker exec "$web" node -e \
   "fetch('http://127.0.0.1:8787/healthz').then(r=>{if(!r.ok)process.exit(1)})"
+docker exec -d -e PERO_ACCEPTANCE_MAIL_KEY="$mail_key" "$web" node scripts/acceptance/fake-registration-mail.mjs
+wait_for registration-mail docker exec "$web" node -e \
+  "fetch('http://127.0.0.1:5539/status').then(r=>{if(!r.ok)process.exit(1)})"
 
 # Docker will not publish a port from a container attached only to an internal network.
 # This one-way listener exposes the isolated test site over the host loopback.
@@ -106,3 +112,5 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-ro
   --base-url "$base_url" --layout --planner-review > "$output/cad-mobile-planner.json"
 node scripts/acceptance/browser/cad-assembler-session.mjs \
   --base-url "$base_url" > "$output/cad-assembler-session.json"
+node scripts/acceptance/browser/cad-assignments.mjs --base-url "$base_url" \
+  --file "$tmp/reference-tumba.b3d" --mail-container "$web" > "$output/cad-assignments.json"

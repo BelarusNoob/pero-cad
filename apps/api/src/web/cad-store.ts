@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { canonicalHash } from '@bazis/contracts';
 import type { Pool, PoolClient } from 'pg';
+import { assignedRevisionScope, assignmentNotFound } from './cad-assembly-store.js';
 import { WebError } from './types.js';
 import type { Scene } from './types.js';
 
@@ -99,7 +100,8 @@ type ProjectRow = {
 };
 type ProjectDetailRow = ProjectRow & { error: string | null; revisions: CadRevision[] };
 type Queryable = Pick<Pool, 'query'>;
-type AppearanceScope = { owner: string; projectId: string } | { reviewId: string };
+type AppearanceScope = { owner: string; projectId: string } | { reviewId: string } |
+  { sessionHash: string; assignmentId: string };
 
 const summaryColumns = `
   p.id, p.name, GREATEST(p.updated_at, COALESCE(latest.completed_at, latest.created_at)) AS updated_at,
@@ -127,6 +129,7 @@ function safeError(value: string) {
 }
 
 function scopedAppearanceRevision(scope: AppearanceScope, revisionId: string) {
+  if ('assignmentId' in scope) return assignedRevisionScope(scope.sessionHash, scope.assignmentId, revisionId);
   if ('owner' in scope) return {
     join: "JOIN cad_projects p ON p.id=r.project_id AND p.kind='import'",
     where: 'p.owner_key=$1 AND p.id=$2 AND r.id=$3',
@@ -140,6 +143,7 @@ function scopedAppearanceRevision(scope: AppearanceScope, revisionId: string) {
 }
 
 function appearanceNotFound(scope: AppearanceScope): WebError {
+  if ('assignmentId' in scope) return assignmentNotFound();
   return new WebError(404, 'owner' in scope ? 'Редакция или текстура не найдена.' : 'Ссылка или текстура обзора недоступна.');
 }
 
@@ -179,6 +183,15 @@ export class CadStore {
 
   async getReviewedOwnerAppearanceImage(reviewId: string, revisionId: string, imageSha256: string): Promise<CadOwnerAppearanceImage> {
     return this.readOwnerAppearanceImage({ reviewId }, revisionId, imageSha256);
+  }
+
+  async getAssignedOwnerAppearance(sessionHash: string, assignmentId: string, revisionId: string): Promise<CadOwnerAppearance[]> {
+    return this.readOwnerAppearance(this.pool, { sessionHash, assignmentId }, revisionId);
+  }
+
+  async getAssignedOwnerAppearanceImage(sessionHash: string, assignmentId: string, revisionId: string,
+    imageSha256: string): Promise<CadOwnerAppearanceImage> {
+    return this.readOwnerAppearanceImage({ sessionHash, assignmentId }, revisionId, imageSha256);
   }
 
   async setImportedAppearance(owner: string, projectId: string, baseRevisionId: string, requestKey: string,

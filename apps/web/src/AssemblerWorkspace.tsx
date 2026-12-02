@@ -1,7 +1,12 @@
-import { Button, Card, Text, Title } from '@mantine/core';
+import { Alert, Button, Card, Loader, Text, Title } from '@mantine/core';
 import { useLayoutEffect, useRef, useState } from 'react';
-import type { FormEvent } from 'react';
+import type { FormEvent, MouseEvent } from 'react';
+import { ApiError, errorText } from './api';
+import { AssignedAssembly, readAssignments } from './AssignedAssembly';
+import type { AssemblyAssignment, TrackAssignmentRequest } from './AssignedAssembly';
 import { AccountPasswordInput, accountPasswordLengthError, authError, minAccountPasswordLength, validAccountPasswordLength } from './AuthForm';
+import { dateLabel, revisionNumber } from './format';
+import type { SessionExpired } from './use-cad-read';
 
 export function ChangeTemporaryPassword({ busy, onChangePassword }: {
   busy: boolean;
@@ -54,14 +59,88 @@ export function ChangeTemporaryPassword({ busy, onChangePassword }: {
   </main>;
 }
 
-export function AssemblerWorkspace() {
+type WorkspaceNavigation = {
+  trackRequest: TrackAssignmentRequest;
+  onExpired: SessionExpired;
+  onAssignment: (id: string) => void;
+};
+
+function AssignmentList({ trackRequest, onExpired, onAssignment }: WorkspaceNavigation) {
+  const [assignments, setAssignments] = useState<AssemblyAssignment[]>();
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+
+  useLayoutEffect(() => {
+    const abort = new AbortController();
+    const current = trackRequest(abort.signal);
+    let loading = false;
+    async function refresh() {
+      if (!current() || loading) return;
+      loading = true;
+      try {
+        const result = await readAssignments(abort.signal);
+        if (current()) {
+          setAssignments(result.assignments);
+          setError('');
+        }
+      } catch (failure) {
+        if (!current()) return;
+        if (failure instanceof ApiError && failure.status === 401) onExpired(failure);
+        else {
+          setAssignments(undefined);
+          setError(errorText(failure));
+        }
+      } finally {
+        loading = false;
+      }
+    }
+    const focused = () => { void refresh(); };
+    focused();
+    window.addEventListener('focus', focused);
+    return () => { abort.abort(); window.removeEventListener('focus', focused); };
+  }, [attempt, onExpired, trackRequest]);
+
+  function open(event: MouseEvent, id: string) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onAssignment(id);
+  }
+
   return <main className="pero-assemblers" aria-labelledby="assembler-workplace-title">
     <div className="pero-assemblers-content">
       <Title order={1} id="assembler-workplace-title">Рабочее место сборщика</Title>
       <Card component="section" className="pero-assemblers-card" withBorder aria-labelledby="assembler-assignments-title">
         <Title order={2} id="assembler-assignments-title">Назначения</Title>
-        <Text size="sm" className="pero-access-context">Назначенных проектов пока нет.</Text>
+        {error ? <Alert color="red" role="alert">
+          <Text size="sm">{error}</Text>
+          <Button type="button" variant="subtle" onClick={() => { setError(''); setAttempt(value => value + 1); }}>Повторить</Button>
+        </Alert> : !assignments ? <div className="pero-access-loading" role="status"><Loader size="sm" /><Text size="sm">Загрузка назначений…</Text></div>
+          : assignments.length === 0 ? <Text size="sm" className="pero-access-context">Назначенных проектов пока нет.</Text>
+            : <ul className="pero-assembler-list" role="list">
+              {assignments.map(assignment => <li key={assignment.id} className="pero-assembler-row">
+                <div className="pero-assembler-identity">
+                  <Text id={`assignment-name-${assignment.id}`} fw={600} className="pero-assembler-email">{assignment.projectName}</Text>
+                  <Text size="sm" className="pero-access-context">
+                    Редакция {revisionNumber(assignment.revision.number)} · {dateLabel(assignment.assignedAt)}
+                  </Text>
+                </div>
+                <Button component="a" variant="default" size="sm" px="xs" className="pero-assembler-assignment-link"
+                  href={`/?assignment=${encodeURIComponent(assignment.id)}`}
+                  aria-describedby={`assignment-name-${assignment.id}`} onClick={event => open(event, assignment.id)}>Открыть модель</Button>
+              </li>)}
+            </ul>}
       </Card>
     </div>
   </main>;
+}
+
+export function AssemblerWorkspace({ assignmentId, dark, trackRequest, onExpired, onAssignment, onAssignments }: WorkspaceNavigation & {
+  assignmentId?: string;
+  dark: boolean;
+  onAssignments: () => void;
+}) {
+  return assignmentId === undefined
+    ? <AssignmentList trackRequest={trackRequest} onExpired={onExpired} onAssignment={onAssignment} />
+    : <AssignedAssembly key={assignmentId} assignmentId={assignmentId} dark={dark} trackRequest={trackRequest}
+      onExpired={onExpired} onAssignments={onAssignments} />;
 }
