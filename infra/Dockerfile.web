@@ -57,7 +57,7 @@ COPY --from=cad /build/LICENSE-DOWEL /build/NOTICE-DOWEL.md /usr/share/doc/pero-
 COPY --from=skp /build/skp/target/release/pero-skp-import /usr/local/bin/pero-skp-import
 COPY --from=skp /out/pero-skp-import-source.tar.gz /usr/share/doc/pero-skp-import/
 COPY --from=cad /build/fixtures/reference-tumba*.json /app/crates/b3d-export/fixtures/
-COPY scripts/web-live-check.mjs ./scripts/
+COPY scripts/web-live-check.mjs scripts/cad-pack-bazis.mjs ./scripts/
 COPY scripts/acceptance/ ./scripts/acceptance/
 RUN install -d -o node -g node -m 0700 /var/lib/pero-cad/objects
 USER node

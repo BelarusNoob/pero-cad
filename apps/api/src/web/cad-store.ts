@@ -7,6 +7,7 @@ import type { Readable } from 'node:stream';
 import { activeEmbedPublicationJoin } from './cad-review-store.js';
 import { WebError } from './types.js';
 import type { Scene } from './types.js';
+import { isReviewDecorMaterial } from '../../../../packages/web-model/src/review-decor-material.js';
 
 export const CAD_UPLOAD_LIMIT = 32 * 1024 * 1024;
 export const CAD_RESUMABLE_LIMIT = 250 * 1024 * 1024;
@@ -104,6 +105,14 @@ export interface CadOwnerAppearance {
 export interface CadOwnerAppearanceImage {
   bytes: Buffer;
   mimeType: 'image/jpeg' | 'image/png';
+}
+
+export interface CadImportedTexture {
+  materialId: string;
+  imageSha256: string;
+  scaleMm: number;
+  scaleMmY: number;
+  rotationDeg: number;
 }
 
 export interface CadPreparedOwnerAppearance {
@@ -246,12 +255,44 @@ export class CadStore {
       .update(JSON.stringify([projectId, baseRevisionId, [...requested]]))
       .digest('hex');
     return this.writeImportedRevision(owner, projectId, baseRevisionId, requestKey, requestHash, 'декора', async (client, source) => {
-      const old = await this.readOwnerAppearance(client, { owner, projectId }, baseRevisionId);
-      const next = await this.mergeOwnerAppearance(client, old, requested, await prepare(source, changes));
-      if (JSON.stringify(old) !== JSON.stringify(next)) {
-        await this.appendDerivedRevision(client, projectId, baseRevisionId, { appearance: next });
-      }
+      await this.saveOwnerAppearance(client, owner, projectId, baseRevisionId, requested, await prepare(source, changes));
     });
+  }
+
+  async setImportedTextureFolder(owner: string, projectId: string, baseRevisionId: string, requestKey: string,
+    bindings: readonly CadImportedTexture[], images: ReadonlyMap<string, CadOwnerAppearanceImage>, modelSha256?: string): Promise<CadProject> {
+    const byMaterial = new Map(bindings.map(binding => [binding.materialId, binding]));
+    if (!bindings.length || byMaterial.size !== bindings.length) {
+      throw new WebError(422, 'Выберите разные исходные материалы для назначения текстур.');
+    }
+    const ordered = [...bindings].sort((a, b) => a.materialId < b.materialId ? -1 : a.materialId > b.materialId ? 1 : 0);
+    const requestHash = canonicalHash({ operation: 'texture-folder', projectId, baseRevisionId,
+      bindings: ordered, modelSha256: modelSha256 ?? null });
+    return this.writeImportedRevision(owner, projectId, baseRevisionId, requestKey, requestHash, 'декора', async (client, source) => {
+      const materials = new Map(source.materials.map(material => [material.id, material]));
+      if (materials.size !== source.materials.length || bindings.some(binding =>
+        !isReviewDecorMaterial(materials.get(binding.materialId)))) {
+        throw new WebError(422, 'Текстуры можно назначать исходным материалам панелей и фасадов.');
+      }
+
+      const requested = new Map<string, string>();
+      const prepared: CadPreparedOwnerAppearance[] = [];
+      const unbound = new Set(byMaterial.keys());
+      const parts = [...source.panels, ...(source.previewParts ?? []).filter(part => part.appearanceEditable)];
+      for (const part of parts) {
+        const binding = byMaterial.get(part.materialId);
+        if (!binding) continue;
+        const { imageSha256, scaleMm, scaleMmY, rotationDeg } = binding;
+        const asset = images.get(imageSha256);
+        if (!asset || !appearancePartId.test(part.id) || requested.has(part.id)) throw invalidPreparedAppearance();
+        const decorId = 'facade-local-' + imageSha256.slice(0, 40);
+        requested.set(part.id, decorId);
+        unbound.delete(part.materialId);
+        prepared.push({ partId: part.id, appearance: { decorId, imageSha256, scaleMm, scaleMmY, rotationDeg }, asset });
+      }
+      if (unbound.size) throw new WebError(422, 'Для выбранного исходного материала нет доступных поверхностей.');
+      await this.saveOwnerAppearance(client, owner, projectId, baseRevisionId, requested, prepared);
+    }, modelSha256);
   }
 
   async setImportedMotion(owner: string, projectId: string, baseRevisionId: string, requestKey: string,
@@ -263,7 +304,8 @@ export class CadStore {
   }
 
   private async writeImportedRevision(owner: string, projectId: string, baseRevisionId: string, requestKey: string,
-    requestHash: string, subject: 'декора' | 'открывания', apply: (client: PoolClient, scene: Scene) => Promise<void>): Promise<CadProject> {
+    requestHash: string, subject: 'декора' | 'открывания', apply: (client: PoolClient, scene: Scene) => Promise<void>,
+    modelSha256?: string): Promise<CadProject> {
     if (!/^[a-z0-9._:-]{1,128}$/iu.test(requestKey))
       throw new WebError(400, 'Для сохранения требуется заголовок Idempotency-Key.');
     return this.transaction(async client => {
@@ -286,12 +328,19 @@ export class CadStore {
       if (!gate[0] || gate[0].paused) throw new WebError(503, 'Сайт обновляется. Повторите сохранение через минуту.');
       await this.lockProjectForImport(client, owner, projectId, baseRevisionId,
         `Редакция проекта изменилась. Выберите актуальную перед сохранением ${subject}.`);
-      const { rows: source } = await client.query<{ scene: Scene | null; scene_object_sha256: string | null }>(`
-        SELECT r.scene, r.scene_object_sha256 FROM cad_revisions r
+      const { rows: source } = await client.query<{
+        scene: Scene | null; scene_object_sha256: string | null; source_sha256: string | null;
+      }>(`
+        SELECT r.scene, r.scene_object_sha256,
+          CASE WHEN $3::boolean THEN COALESCE(j.source_object_sha256, encode(sha256(j.source),'hex')) END AS source_sha256
+        FROM cad_revisions r
         JOIN cad_import_jobs j ON j.project_id=r.project_id AND j.id=r.import_job_id AND j.status='ready'
         WHERE r.project_id=$1 AND r.id=$2 AND r.kind='import'
-      `, [projectId, baseRevisionId]);
+      `, [projectId, baseRevisionId, modelSha256 !== undefined]);
       if (!source[0]) throw new WebError(404, 'Редакция не найдена.');
+      if (modelSha256 !== undefined && source[0].source_sha256 !== modelSha256) {
+        throw new WebError(409, 'Пакет текстур относится к другому исходному файлу модели.');
+      }
       await apply(client, await loadCadScene(this.objects, source[0].scene, source[0].scene_object_sha256));
       await client.query(`
         INSERT INTO cad_owner_appearance_requests (owner_key, request_key, request_hash, project_id) VALUES ($1,$2,$3,$4)
@@ -539,10 +588,20 @@ export class CadStore {
     return rows[0];
   }
 
+  private async saveOwnerAppearance(client: PoolClient, owner: string, projectId: string, baseRevisionId: string,
+    requested: ReadonlyMap<string, string | null>, prepared: readonly CadPreparedOwnerAppearance[]) {
+    const old = await this.readOwnerAppearance(client, { owner, projectId }, baseRevisionId);
+    const next = await this.mergeOwnerAppearance(client, old, requested, prepared);
+    if (JSON.stringify(old) !== JSON.stringify(next)) {
+      await this.appendDerivedRevision(client, projectId, baseRevisionId, { appearance: next });
+    }
+  }
+
   private async mergeOwnerAppearance(client: PoolClient, old: readonly CadOwnerAppearance[],
     requested: ReadonlyMap<string, string | null>, prepared: readonly CadPreparedOwnerAppearance[]) {
     const saved = new Map(old.map(item => [item.partId, item]));
     const unprocessed = new Set(requested.keys());
+    const frozen = new Map<string, CadOwnerAppearanceImage | undefined>();
     for (const { partId, appearance, asset } of prepared) {
       if (!unprocessed.delete(partId) || (appearance?.decorId ?? null) !== requested.get(partId))
         throw invalidPreparedAppearance();
@@ -553,7 +612,10 @@ export class CadStore {
       const { decorId, imageSha256, scaleMm, scaleMmY, rotationDeg } = appearance;
       if (!appearanceImageHash.test(imageSha256) || ![scaleMm, scaleMmY, rotationDeg].every(Number.isFinite) ||
           scaleMm <= 0 || scaleMmY <= 0) throw invalidPreparedAppearance();
-      await this.freezeAppearanceImage(client, imageSha256, asset);
+      if (!frozen.has(imageSha256) || (asset && frozen.get(imageSha256) !== asset)) {
+        await this.freezeAppearanceImage(client, imageSha256, asset);
+        frozen.set(imageSha256, asset);
+      }
       saved.set(partId, { partId, decorId, imageSha256, scaleMm, scaleMmY, rotationDeg });
     }
     if (unprocessed.size) throw invalidPreparedAppearance();

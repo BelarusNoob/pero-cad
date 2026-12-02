@@ -1,4 +1,4 @@
-import { Button, Drawer, Progress } from '@mantine/core';
+import { Alert, Button, Drawer, Progress, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { ArrowLeft, Box, Download, FolderOpen, LoaderCircle, Upload, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
@@ -10,6 +10,10 @@ import { CadUploadFileMismatch, createCadUploadAttempt, forgetCadUpload, legacyC
   supportsResumableCadUpload, uploadCadFile } from './cad-resumable-upload';
 import type { CadUploadAttempt, CadUploadProgress } from './cad-resumable-upload';
 import { CadShare } from './CadShare';
+import { CadFolderInputs, CadTextureFolder } from './CadTextureFolder';
+import { readBazisFolder } from './cad-texture-folder';
+import type { TextureFolder } from './cad-texture-folder';
+import { Dialog } from './Dialog';
 import { ownerArchivedImage } from './decor-assets';
 import type { ArchivedAppearance, DecorChange } from './decor-assets';
 import { useArchivedTextures } from './use-decor-images';
@@ -74,13 +78,14 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return result as T;
 }
 
-type UploadSelection = { attempt: CadUploadAttempt; format: 'B3D' | 'SKP' };
+type UploadSelection = { attempt: CadUploadAttempt; format: 'B3D' | 'SKP'; textures?: TextureFolder };
 type CadRequestTracker = (signal: AbortSignal) => () => boolean;
 
-function CadUpload({ project, trackRequest, onQueued, onExpired, onConflict, onCancel }: {
+function CadUpload({ project, bazis = false, trackRequest, onQueued, onExpired, onConflict, onCancel }: {
   project?: CadProject;
+  bazis?: boolean;
   trackRequest: CadRequestTracker;
-  onQueued: (project: CadProject) => void;
+  onQueued: (project: CadProject, textures?: TextureFolder) => void;
   onExpired: SessionExpired;
   onConflict?: () => void;
   onCancel?: () => void;
@@ -90,8 +95,10 @@ function CadUpload({ project, trackRequest, onQueued, onExpired, onConflict, onC
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [canRestart, setCanRestart] = useState(false);
+  const [readingFolder, setReadingFolder] = useState(false);
+  const parsing = useRef<AbortController | null>(null);
   const sending = useRef<AbortController | null>(null);
-  useLayoutEffect(() => () => sending.current?.abort(), []);
+  useLayoutEffect(() => () => { sending.current?.abort(); parsing.current?.abort(); }, []);
 
   const baseRevisionId = project?.revisions[0]?.id;
   const projectBusy = !!project && pending(project);
@@ -99,8 +106,43 @@ function CadUpload({ project, trackRequest, onQueued, onExpired, onConflict, onC
   const limit = resumable ? maxCadUploadSize : legacyCadUploadSize;
   const limitText = resumable ? '250 МиБ' : '32 МиБ';
 
-  async function send({ attempt }: UploadSelection) {
-    if (sending.current || projectBusy) return;
+  function chooseFile(file?: File, textures?: TextureFolder) {
+    const message = file && (!/\.(?:b3d|skp)$/iu.test(file.name)
+      ? 'Выберите файл с расширением .b3d или .skp.'
+      : !file.size ? 'Файл пуст.' : file.size > limit ? `Выберите файл размером до ${limitText}.` : '');
+    setError(message || '');
+    setCanRestart(false);
+    setProgress(undefined);
+    setSelection(file && !message ? {
+      attempt: createCadUploadAttempt(file, { projectId: project?.id, baseRevisionId }),
+      format: file.name.toLowerCase().endsWith('.skp') ? 'SKP' : 'B3D',
+      textures,
+    } : undefined);
+  }
+
+  async function chooseFolder(files: File[]) {
+    parsing.current?.abort();
+    const abort = new AbortController();
+    const current = trackRequest(abort.signal);
+    if (!current()) return;
+    parsing.current = abort;
+    setReadingFolder(true);
+    setSelection(undefined);
+    setError('');
+    setProgress(undefined);
+    try {
+      const pack = await readBazisFolder(files, abort.signal);
+      if (current()) chooseFile(pack.model, pack.textures);
+    } catch (failure) {
+      if (current()) setError(errorText(failure));
+    } finally {
+      if (parsing.current === abort) parsing.current = null;
+      if (!abort.signal.aborted) setReadingFolder(false);
+    }
+  }
+
+  async function send({ attempt, textures }: UploadSelection) {
+    if (sending.current || parsing.current || projectBusy) return;
     if (attempt.target.baseRevisionId !== baseRevisionId) {
       setError('Редакция проекта изменилась. Выберите файл повторно.');
       onConflict?.();
@@ -117,7 +159,7 @@ function CadUpload({ project, trackRequest, onQueued, onExpired, onConflict, onC
         if (current()) setProgress(value);
       });
       if (!current()) return;
-      onQueued(next);
+      onQueued(next, textures);
       forgetCadUpload(attempt);
     } catch (failure) {
       if (!current()) return;
@@ -151,25 +193,20 @@ function CadUpload({ project, trackRequest, onQueued, onExpired, onConflict, onC
     void send(replacement);
   }
 
-  const disabled = busy || projectBusy;
+  const disabled = busy || projectBusy || readingFolder;
   return <form className="stack-form cad-upload" onSubmit={submit}>
-    <label>Файл B3D или SKP
+    {bazis ? <>
+      <CadFolderInputs bazis disabled={busy || projectBusy} onFiles={files => { void chooseFolder(files); }} />
+      {readingFolder && <p className="cad-upload-format" role="status">Проверяем папку экспорта…</p>}
+      {selection && <p className="cad-upload-format">Выбран model.b3d · текстур {selection.textures?.images.length ?? 0}</p>}
+      {selection?.textures?.warnings.map(warning => <Alert key={warning} color="yellow"><Text size="sm">{warning}</Text></Alert>)}
+    </> : <label>Файл B3D или SKP
       <input type="file" name="file" accept=".b3d,.skp" required disabled={disabled}
-        aria-describedby="cad-upload-format" onChange={event => {
-          const file = event.target.files?.[0];
-          const message = file && (!/\.(?:b3d|skp)$/i.test(file.name)
-            ? 'Выберите файл с расширением .b3d или .skp.'
-            : !file.size ? 'Файл пуст.' : file.size > limit ? `Выберите файл размером до ${limitText}.` : '');
-          setError(message || '');
-          setCanRestart(false);
-          setProgress(undefined);
-          setSelection(file && !message ? {
-            attempt: createCadUploadAttempt(file, { projectId: project?.id, baseRevisionId }),
-            format: file.name.toLowerCase().endsWith('.skp') ? 'SKP' : 'B3D',
-          } : undefined);
-        }} />
-    </label>
-    <p id="cad-upload-format" className="cad-upload-format">БАЗИС-Мебельщик 10.6 или SketchUp · до {limitText}</p>
+        aria-describedby="cad-upload-format" onChange={event => chooseFile(event.target.files?.[0])} />
+    </label>}
+    <p id={bazis ? undefined : 'cad-upload-format'} className="cad-upload-format">
+      {bazis ? 'Файл model.b3d' : 'БАЗИС-Мебельщик 10.6 или SketchUp'} · до {limitText}
+    </p>
     {!progress && selection?.attempt.resumed && <p className="cad-upload-format" role="status">
       Найдена незавершённая загрузка этого файла.
     </p>}
@@ -199,22 +236,64 @@ function CadReadError({ message, onRetry }: { message: string; onRetry: () => vo
   </div>;
 }
 
-function CadProjects({ compact, onProject, onExpired, trackRequest }: {
+function CadProjects({ compact, onProject, onBazisImported, onExpired, trackRequest }: {
   compact: boolean; onProject: (id: string) => void; onExpired: SessionExpired; trackRequest: CadRequestTracker;
+  onBazisImported: (id: string, textures?: TextureFolder) => void;
 }) {
+  const [bazisOpen, setBazisOpen] = useState(false);
+  const closeBazis = () => setBazisOpen(false);
+  const folderImport = <Stack gap={12}>
+    <p className="muted">Запустите скрипт в БАЗИС-Мебельщике. Затем подготовьте экспорт упаковщиком в Node.js 22 или новее.</p>
+    <div className="cad-actions">
+      <Button component="a" variant="default" href="/api/web/cad/bazis/open-model-script" download
+        leftSection={<Download size={16} aria-hidden="true" />}>Скачать скрипт для БАЗИС</Button>
+      <Button component="a" variant="default" href="/api/web/cad/bazis/packager" download="cad-pack-bazis.mjs"
+        leftSection={<Download size={16} aria-hidden="true" />}>Скачать упаковщик</Button>
+    </div>
+    <details>
+      <summary>Команда упаковки</summary>
+      <code className="cad-bazis-pack-command">
+        <span>node cad-pack-bazis.mjs</span>{' '}
+        <span>--capture …</span>{' '}
+        <span>--texture-root …</span>{' '}
+        <span>--output …</span>
+      </code>
+      <p className="muted">Укажите файл <code>pero-open-model.json</code>, папку исходных текстур и новый каталог для готового экспорта.</p>
+    </details>
+    <p className="muted">Готовая папка содержит <code>model.b3d</code>, <code>manifest.json</code> и изображения в <code>textures</code>.</p>
+    <CadUpload bazis onExpired={onExpired} trackRequest={trackRequest} onQueued={(project, textures) => {
+      closeBazis();
+      onBazisImported(project.id, textures);
+    }} />
+  </Stack>;
   return <main className="cad-library cad-library-with-folders scrollable">
     <section className="cad-card" aria-labelledby="cad-upload-title">
       <h1 id="cad-upload-title">Загрузить модель</h1>
       <CadUpload onQueued={project => onProject(project.id)} onExpired={onExpired} trackRequest={trackRequest} />
+      <div className="cad-bazis-open"><Button type="button" variant="default" onClick={() => setBazisOpen(true)}
+        leftSection={<FolderOpen size={16} aria-hidden="true" />}>Модель из БАЗИС</Button></div>
     </section>
     <CadLibrary compact={compact} statusLabels={statusLabels} onProject={onProject} onExpired={onExpired} trackRequest={trackRequest} />
+    {bazisOpen && (compact ? <Drawer opened onClose={closeBazis} title="Модель из БАЗИС" position="bottom" size="auto" radius="lg"
+      classNames={{ content: 'cad-texture-drawer' }} closeButtonProps={{ 'aria-label': 'Закрыть' }}>{folderImport}</Drawer>
+      : <Dialog title="Модель из БАЗИС" onClose={closeBazis}>{folderImport}</Dialog>)}
   </main>;
 }
 
-function CadRevisionView({ projectId, revision, dark, appearance, motions, onExpired }: {
+type TextureEditor = {
+  initialFolder?: TextureFolder;
+  compact: boolean;
+  trackRequest: CadRequestTracker;
+  onClose: () => void;
+  onSaved: (project: CadProject) => void;
+  onConflict: () => void;
+};
+
+function CadRevisionView({ projectId, revision, dark, appearance, motions, textureEditor, onExpired }: {
   projectId: string; revision: CadRevision; dark: boolean; onExpired: SessionExpired;
   appearance?: Omit<OwnerDecorActions, 'mode' | 'saved'>;
   motions?: OwnerMotionActions;
+  textureEditor?: TextureEditor;
 }) {
   const read = useCallback((signal: AbortSignal) => request<Scene>(assetPath(projectId, revision.id, 'scene'), { signal }), [projectId, revision.id]);
   const model = useCadRead(read, noPoll, onExpired);
@@ -245,15 +324,20 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, onExp
     {editor.panel}
     {motions?.editable && motionPart && <MotionSettings part={motionPart} scene={model.data}
       busy={motions.busy} onSave={motions.onSave} onClose={() => setMotionPart(undefined)} />}
+    {textureEditor && <CadTextureFolder<CadProject> projectId={projectId} baseRevisionId={revision.id} scene={model.data}
+      onExpired={onExpired} {...textureEditor} />}
   </>;
 }
 
 function noPoll() { return false; }
 
-function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest, onModels, onRevision, onExpired }: {
+function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest,
+  incomingTextures, onTexturesClosed, onModels, onRevision, onExpired }: {
   id: string; revisionId?: string; dark: boolean; compact: boolean; assignmentsEnabled: boolean;
   trackAssignmentRequest: (signal: AbortSignal) => () => boolean;
   trackReviewRequest: (signal: AbortSignal) => () => boolean;
+  incomingTextures?: TextureFolder;
+  onTexturesClosed: () => void;
   onModels: () => void;
   onRevision: (revisionId?: string) => void; onExpired: SessionExpired;
 }) {
@@ -264,21 +348,43 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   const [toolsOpen, setToolsOpen] = useState(false);
   const toolsTrigger = useRef<HTMLButtonElement>(null);
   const [assignmentOpenFor, setAssignmentOpenFor] = useState<string>();
-  const [savedRevision, setSavedRevision] = useState<{ kind: CadRevisionEdit['kind']; number: number }>();
+  const [textureScope, setTextureScope] = useState<{ revisionId: string; folder?: TextureFolder }>();
+  const [savedRevision, setSavedRevision] = useState<{ kind: CadRevisionEdit['kind'] | 'texture-folder'; number: number }>();
   const mutation = useCadMutation(onExpired);
   const project = info.data;
   const latest = project?.revisions[0];
   const selectedRevision = revisionId === undefined ? latest : project?.revisions.find(item => item.id === revisionId);
+  const revision = selectedRevision ?? latest;
+  const isCurrent = !!revision && revision.id === latest?.id;
+  useLayoutEffect(() => {
+    if (!incomingTextures || project?.status !== 'ready' || !isCurrent || !revision) return;
+    setTextureScope({ revisionId: revision.id, folder: incomingTextures });
+    onTexturesClosed();
+  }, [incomingTextures, project?.status, isCurrent, revision, onTexturesClosed]);
   const assignmentRevision = assignmentsEnabled && project?.kind === 'import' ? selectedRevision : undefined;
   const assignmentScope = assignmentRevision && `${assignmentRevision.id}/${revisionId ?? ''}`;
   if (assignmentOpenFor && assignmentOpenFor !== assignmentScope) setAssignmentOpenFor(undefined);
+  if (textureScope && textureScope.revisionId !== revision?.id) setTextureScope(undefined);
   if (!project) return <main className="cad-workspace workspace">
     {info.error ? <CadReadError message={info.error} onRetry={() => info.refresh()} /> :
       <div className="empty-state" role="status"><LoaderCircle className="spin" size={27} />Загружаем модель…</div>}
   </main>;
-  const revision = selectedRevision ?? latest;
-  const isCurrent = !!revision && revision.id === latest?.id;
   const editable = isCurrent && !pending(project) && !uploadOpen;
+  const texturesOpen = editable && !!textureScope && textureScope.revisionId === revision?.id;
+
+  function closeTextures() {
+    setTextureScope(undefined);
+    onTexturesClosed();
+    toolsTrigger.current?.focus({ preventScroll: true });
+  }
+
+  function saveTextures(next: CadProject) {
+    closeTextures();
+    info.refresh(next);
+    onRevision();
+    const number = next.revisions[0]?.number;
+    if (number !== undefined) setSavedRevision({ kind: 'texture-folder', number });
+  }
 
   async function saveRevision({ kind, ...update }: CadRevisionEdit) {
     if (!editable || !revision || mutation.busy) return false;
@@ -316,6 +422,11 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
     </>}
     {!uploadOpen && <button className="button secondary" type="button" disabled={pending(project) || mutation.busy}
       onClick={() => { setToolsOpen(false); setUploadOpen(true); }}><Upload size={16} />Загрузить редакцию</button>}
+    {editable && revision && <Button type="button" variant="default" disabled={mutation.busy}
+      leftSection={<FolderOpen size={16} aria-hidden="true" />} onClick={() => {
+        setToolsOpen(false);
+        setTextureScope({ revisionId: revision.id });
+      }}>Текстуры из папки</Button>}
     {assignmentRevision && <Button variant="default" type="button" className="cad-assignment-open"
       leftSection={<Users size={16} aria-hidden="true" />} onClick={() => {
         setToolsOpen(false);
@@ -353,7 +464,8 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
     {pending(project) && <div className="cad-status" role="status"><LoaderCircle size={15} className="spin" />{statusLabels[project.status]}</div>}
     {project.status === 'failed' && <p className="cad-status cad-import-error" role="alert">{project.error || 'Не удалось подготовить 3D-модель.'}</p>}
     {savedRevision && revision?.number === savedRevision.number && <p className="cad-status" role="status">
-      {savedRevision.kind === 'motions' ? 'Движение сохранено' : 'Декоры сохранены'} в редакции {revisionNumber(savedRevision.number)}.
+      {savedRevision.kind === 'motions' ? 'Движение сохранено' : savedRevision.kind === 'texture-folder'
+        ? 'Текстуры сохранены' : 'Декоры сохранены'} в редакции {revisionNumber(savedRevision.number)}.
     </p>}
     {info.error && <CadReadError message={info.error} onRetry={() => info.refresh()} />}
     {uploadOpen && <CadUpload project={project} onExpired={onExpired} trackRequest={trackReviewRequest}
@@ -361,9 +473,11 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
       onQueued={next => { info.refresh(next); setUploadOpen(false); onRevision(); }} />}
     <section className="workspace-panel cad-review-view" aria-label="Просмотр модели">
       {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
-        appearance={isCurrent ? { editable, busy: mutation.busy,
+        appearance={isCurrent ? { editable: editable && !texturesOpen, busy: mutation.busy,
           onSave: changes => saveRevision({ kind: 'appearance', changes }), onStale: () => info.refresh() } : undefined}
-        motions={isCurrent ? { editable, busy: mutation.busy, onSave: saveMotion } : undefined} /> :
+        motions={isCurrent ? { editable: editable && !texturesOpen, busy: mutation.busy, onSave: saveMotion } : undefined}
+        textureEditor={texturesOpen ? { initialFolder: textureScope.folder, compact, trackRequest: trackReviewRequest,
+          onClose: closeTextures, onSaved: saveTextures, onConflict: () => info.refresh() } : undefined} /> :
         <div className="empty-state"><Box size={31} /><h2>{pending(project) ? 'Подготавливаем модель' : '3D-модель пока недоступна'}</h2></div>}
     </section>
   </main>;
@@ -385,6 +499,12 @@ export function CadImport({ projectId, revisionId, account, dark, assignmentsEna
   onExpired: SessionExpired;
 }) {
   const compact = useMediaQuery('(max-width: 47.99375em)', undefined, { getInitialValueInEffect: false });
+  const [incoming, setIncoming] = useState<{ projectId: string; textures: TextureFolder }>();
+  const previousProject = useRef(projectId);
+  useLayoutEffect(() => {
+    if (incoming && previousProject.current === incoming.projectId && projectId !== incoming.projectId) setIncoming(undefined);
+    previousProject.current = projectId;
+  }, [incoming, projectId]);
   return <div className="app-shell cad-shell">
     {(!compact || !projectId) && <header className="cad-header">
       <Brand />
@@ -395,7 +515,14 @@ export function CadImport({ projectId, revisionId, account, dark, assignmentsEna
     </header>}
     {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} dark={dark} compact={compact}
       assignmentsEnabled={assignmentsEnabled} trackAssignmentRequest={trackAssignmentRequest} onModels={onModels}
+      incomingTextures={incoming?.projectId === projectId ? incoming.textures : undefined} onTexturesClosed={() => {
+        setIncoming(current => current?.projectId === projectId ? undefined : current);
+      }}
       trackReviewRequest={trackReviewRequest} onRevision={onRevision} onExpired={onExpired} /> :
-      <CadProjects compact={compact} onProject={onProject} onExpired={onExpired} trackRequest={trackReviewRequest} />}
+      <CadProjects compact={compact} onProject={onProject} onExpired={onExpired} trackRequest={trackReviewRequest}
+        onBazisImported={(id, textures) => {
+          setIncoming(textures?.images.length ? { projectId: id, textures } : undefined);
+          onProject(id);
+        }} />}
   </div>;
 }
