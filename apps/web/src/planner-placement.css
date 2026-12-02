@@ -1,0 +1,17 @@
+.viewer-placement-status {
+  position: absolute;
+  z-index: 3;
+  top: 57px;
+  left: 11px;
+  max-width: calc(100% - 22px);
+  padding: 6px 9px;
+  border: 1px solid var(--line-strong);
+  border-radius: 6px;
+  color: var(--accent-ink);
+  background: var(--surface);
+  font-size: 12px;
+  box-shadow: 0 2px 9px var(--shadow);
+  pointer-events: none;
+}
+
+.viewer-placement-status[data-placement-valid='false'] { color: var(--error); }

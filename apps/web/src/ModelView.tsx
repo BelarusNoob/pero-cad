@@ -6,6 +6,8 @@ import { millimetres, count } from './format';
 import { bounds, displayRoomWalls, floorY, groupHierarchy, partGroup, sceneParts, views } from './geometry';
 import type { View } from './geometry';
 import { PartActions } from './PartActions';
+import type { PlacementEditor, PlacementHint } from './planner-placement-editor-types';
+import { placementKey } from './planner-placement-overlay';
 import type { WallEditor } from './planner-wall-editor-types';
 import { sceneMotions } from './motions';
 import type { ReviewCamera } from './review-camera';
@@ -18,6 +20,7 @@ import type { DecorItem, Motion, Part, Revision, Scene } from './types';
 import { setMechanismOpen, type MotionTargets } from './viewer-motion';
 import { readWallLengthMm, wallCentimetres, wallLengthMm } from './wall-editor-overlay';
 import './wall-editor.css';
+import './planner-placement.css';
 
 const groupNames = { board: 'Корпус', front: 'Фасады', back: 'Задние стенки', component: 'Комплектующие' };
 type Group = keyof typeof groupNames;
@@ -29,6 +32,7 @@ const panelStyles: { id: PanelStyle; label: string }[] = [
   { id: 'color', label: 'Закрашенные панели' },
 ];
 type Menu = 'groups' | 'parts' | ViewerPick;
+type PlacementStatus = Pick<PlacementHint, 'valid' | 'wallId'> & { label: string };
 const emptyRoom: Scene = { name: 'Помещение', units: 'mm', panels: [], modules: [], materials: [],
   referenceView: { direction: [1.05, 2.2, -1.4], flipDepth: false } };
 
@@ -43,7 +47,7 @@ function reveal(previous: Set<string>, ids: readonly string[]): Set<string> {
 
 export default function ModelView({
   revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
-  onMotionSettings, showOverallDimensions = true, wallEditor, plannerPartSettings,
+  onMotionSettings, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings,
 }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
@@ -54,17 +58,20 @@ export default function ModelView({
   onMotionSettings?: (part: Part) => void;
   plannerPartSettings?: { isEditable(part: Part): boolean; onEdit(part: Part): void };
   wallEditor?: WallEditor;
+  placementEditor?: PlacementEditor;
 }) {
   const glbUrl = revision.glb?.url;
   const hasScene = Boolean(revision.scene);
   const canDrawWalls = Boolean(wallEditor);
   const wallActive = wallEditor?.active === true;
   const replaceRoom = wallEditor?.replaceWalls === true;
+  const placementMode = !wallActive && placementEditor ? placementEditor.catalog ? 'catalog' : 'move' : undefined;
   // A published revision is immutable. Chat polling may deserialize the same scene repeatedly.
   const savedScene = useMemo(() => revision.scene, [revision.id, glbUrl, hasScene]);
   const scene = savedScene ?? (canDrawWalls ? emptyRoom : undefined);
   const [view, setView] = useState<View | undefined>(wallActive ? 'top' : 'iso');
   const [wallLengthInput, setWallLengthInput] = useState<string>();
+  const [placementStatus, setPlacementStatus] = useState<PlacementStatus>();
   const editingWallLength = wallLengthInput !== undefined;
   const draft = wallActive && view === 'top' ? wallEditor?.draft : undefined;
   const draftLength = draft && wallLengthMm(draft.start, draft.end);
@@ -95,14 +102,23 @@ export default function ModelView({
   currentReviewTextures.current = reviewTextures;
   const currentWallEditor = useRef(wallEditor);
   currentWallEditor.current = wallEditor;
+  const currentPlacementEditor = useRef(placementEditor);
+  currentPlacementEditor.current = placementEditor;
   const currentDraftLength = useRef(draftLength);
   currentDraftLength.current = draftLength;
   const parts = useMemo(() => scene ? sceneParts(scene) : [], [scene]);
   const preferredWalls = wallVisibility?.revisionId === revision.id ? wallVisibility.visible : undefined;
   const { wallIds, wallsVisible, displayHidden: normalHidden } = useMemo(() => displayRoomWalls(parts, hidden, preferredWalls), [parts, hidden, preferredWalls]);
-  const displayHidden = useMemo(() => replaceRoom ? new Set([...normalHidden,
+  const roomHidden = useMemo(() => replaceRoom ? new Set([...normalHidden,
     ...parts.filter(part => part.moduleId === 'room-context' && (part.role === 'room-wall' || part.role === 'room-floor')).map(part => part.id),
   ]) : normalHidden, [normalHidden, parts, replaceRoom]);
+  const displayHidden = useMemo(() => {
+    if (!placementEditor?.pending.length) return roomHidden;
+    const staged = new Set(placementEditor.pending.filter(hint => hint.valid).map(hint => placementKey(hint.target)));
+    const hidden = new Set(roomHidden);
+    for (const [partId, owner] of placementEditor.byPartId) if (staged.has(placementKey(owner))) hidden.add(partId);
+    return hidden;
+  }, [roomHidden, placementEditor?.byPartId, placementEditor?.pending]);
   const options: DisplayOptions = { groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets };
   const settings = useRef(options);
   settings.current = options;
@@ -147,10 +163,10 @@ export default function ModelView({
   const isOpen = (motion: Motion) => (motionTargets.get(motion.id) ?? motion.base) === 1;
   const openCount = motions.filter(isOpen).length;
   const allOpen = openCount === motions.length;
-  const part = parts.find(item => item.id === selected);
+  const part = selected && !displayHidden.has(selected) ? parts.find(item => item.id === selected) : undefined;
   const mechanism = selected ? mechanismByPart.get(selected) : undefined;
   // Деталь под контекстным меню: правый клик не выбирает деталь, чтобы подсветка не прятала предпросмотр декора.
-  const menuPart = typeof menu === 'object' ? parts.find(item => item.id === menu.id) : undefined;
+  const menuPart = typeof menu === 'object' && !displayHidden.has(menu.id) ? parts.find(item => item.id === menu.id) : undefined;
   const mayEditMaterial = menuPart && (reviewAppearance
     ? !!reviewAppearance.onEdit && editableParts.has(menuPart.id)
     : allowLegacyMaterials);
@@ -174,8 +190,14 @@ export default function ModelView({
     const overlay = dimensionsOverlay.current;
     if (!host || !overlay || !scene || (!parts.length && !canDrawWalls) || unavailable) return;
     try {
+      setPlacementStatus(undefined);
       const instance = createViewer(host, overlay, scene, glbUrl, motions, settings.current,
-        pick => selectPick.current?.(pick), setPoseDimensions, setViewer, pick => contextPick.current?.(pick), preloadedGlb, currentWallEditor.current);
+        pick => selectPick.current?.(pick), setPoseDimensions, setViewer, pick => contextPick.current?.(pick), preloadedGlb,
+        currentWallEditor.current, currentPlacementEditor.current, hint => {
+          const label = hint && (hint.valid ? 'Объект помещается.' : hint.reason || 'Положение недоступно.');
+          setPlacementStatus(previous => previous?.valid === hint?.valid && previous?.wallId === hint?.wallId && previous?.label === label
+            ? previous : hint && label ? { valid: hint.valid, wallId: hint.wallId, label } : undefined);
+        });
       controller.current = instance;
       setView(currentWallEditor.current?.active ? 'top' : 'iso');
       instance.setReviewAppearance(currentReviewTextures.current);
@@ -193,6 +215,7 @@ export default function ModelView({
   useEffect(() => { controller.current?.setReviewAppearance(reviewTextures); }, [reviewTextures]);
 
   useEffect(() => { controller.current?.setWallEditor(wallEditor, editingWallLength); }, [wallEditor, editingWallLength]);
+  useEffect(() => { controller.current?.setPlacementEditor(placementEditor); }, [placementEditor]);
 
   useEffect(() => {
     if (!wallActive) {
@@ -365,11 +388,14 @@ export default function ModelView({
     <div className="viewport">
       <div className="viewport-host" ref={cameraHost} aria-label="Интерактивная 3D-модель" data-model-phase={viewer.phase}
         data-model-revision={revision.id} data-rendered-parts={viewer.parts}
+        data-placement-tool={placementMode}
         data-wall-tool={canDrawWalls ? wallActive && view === 'top' ? 'drawing' : 'view' : undefined} />
       <canvas className="dimension-canvas" ref={dimensionsOverlay} aria-hidden="true" />
       {(viewer.phase === 'preview' || viewer.phase === 'loading') && <div className="viewport-load" role="status"><LoaderCircle size={14} className="spin" />Загружаем полную 3D-модель…</div>}
       {viewer.phase === 'limited' && <div className="viewport-load"><span role="status"><TriangleAlert size={14} />Упрощённая модель</span>
         {glbUrl && <button type="button" className="text-action" onClick={() => controller.current?.loadFullModel()}>Повторить загрузку</button>}</div>}
+      {!wallActive && placementStatus && <p className="viewer-placement-status" role="status"
+        data-placement-valid={placementStatus.valid} data-placement-wall={placementStatus.wallId}>{placementStatus.label}</p>}
       <div className="viewport-toolbar">
         <div className="view-segment" aria-label="Виды модели">
           {views.map(option => <button key={option.id} type="button" aria-pressed={view === option.id} onClick={() => changeView(option.id)}>{option.label}</button>)}
@@ -445,6 +471,10 @@ export default function ModelView({
         <button className="icon-button" type="button" title="Скрыть деталь" aria-label="Скрыть деталь" onClick={() => hidePart(part.id)}><EyeOff size={17} /></button></div>}
       <div className="viewport-help"><Mouse size={16} />{wallActive && view === 'top' ? <>
         <span>Щелчок — вершина · Колесо — масштаб</span><span className="touch-help">Касание — вершина · Перетаскивание — черновик</span>
+      </> : placementMode === 'catalog' ? <>
+        <span>Щелчок — разместить · Esc — отменить</span><span className="touch-help">Коснитесь пола, чтобы разместить</span>
+      </> : placementMode === 'move' ? <>
+        <span>Перетаскивание — перенос · Щелчок — деталь</span><span className="touch-help">Перетащите объект · Два пальца — камера</span>
       </> : <><span>Щелчок — деталь · Колесо — масштаб</span><span className="touch-help">Касание — деталь · Перетаскивание — вращение</span></>}</div>
     </div>
     {parts.length > 0 && <div className="model-info">
