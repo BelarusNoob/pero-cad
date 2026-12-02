@@ -1,0 +1,261 @@
+import * as T from 'three';
+import { afterEach, expect, it, vi } from 'vitest';
+import { createViewer } from '../../apps/web/src/three-viewer.js';
+import type { DisplayOptions, ViewerMeasurementPoint, ViewerState } from '../../apps/web/src/three-viewer.js';
+import type { Motion, Panel, Scene, Vec3 } from '../../apps/web/src/types.js';
+
+const hooks = vi.hoisted(() => ({
+  load: vi.fn(), preview: vi.fn(), render: vi.fn<(camera: T.OrthographicCamera) => void>(),
+  animate: vi.fn<(frame: ((time: number) => void) | null) => void>(), dom: vi.fn<(canvas: EventTarget) => void>(),
+}));
+
+vi.mock('three', async importOriginal => {
+  const actual = await importOriginal<typeof T>();
+  class Renderer {
+    domElement = Object.assign(new EventTarget(), { style: {}, setAttribute() {}, remove() {} });
+    constructor() { hooks.dom(this.domElement); }
+    setPixelRatio() {}
+    getPixelRatio() { return 1; }
+    setClearColor() {}
+    setSize() {}
+    setAnimationLoop = hooks.animate;
+    render(world: T.Scene, camera: T.OrthographicCamera) {
+      world.updateMatrixWorld();
+      camera.updateMatrixWorld();
+      hooks.render(camera);
+    }
+    dispose() {}
+    forceContextLoss() {}
+  }
+  return { ...actual, WebGLRenderer: Renderer };
+});
+
+vi.mock('three/addons/controls/OrbitControls.js', async () => {
+  const { EventDispatcher, Vector3 } = await vi.importActual<typeof T>('three');
+  class Controls extends EventDispatcher {
+    target = new Vector3();
+    mouseButtons = {};
+    touches = {};
+    constructor(private readonly camera: T.OrthographicCamera) { super(); }
+    update() { this.camera.lookAt(this.target); return false; }
+    dispose() {}
+  }
+  return { OrbitControls: Controls };
+});
+
+vi.mock('../../apps/web/src/three-assets', async importOriginal => ({
+  ...await importOriginal<typeof import('../../apps/web/src/three-assets.js')>(), loadLocalGlb: hooks.load,
+}));
+vi.mock('../../apps/web/src/scene-preview', () => ({ createScenePreview: hooks.preview }));
+
+const initial: DisplayOptions = {
+  groups: { board: true, front: true, back: true, component: true }, hidden: new Set(), hiddenGroups: new Set(),
+  dimensions: false, dark: false, panelStyle: 'color', motionTargets: new Map(),
+};
+
+const plate = (id: string, min: Vec3, max: Vec3): Panel => ({
+  id, moduleId: 'module', name: id, materialId: 'stock', min, max, plane: 'xy',
+});
+
+const motions: Motion[] = [{ id: 'slide', kind: 'drawer', label: 'Движение', base: 0,
+  tracks: [{ type: 'slide', partIds: ['board'], offset: [0, 0, 120] }] }];
+
+const scene: Scene = {
+  name: 'Пробный проект', units: 'mm', modules: [{ id: 'module', name: 'Шкаф' }], materials: [], motions,
+  panels: [plate('board', [-500, -500, -20], [500, 500, 20]), plate('front', [-200, -200, -270], [200, 200, -230])],
+  authoredDimensions: [{ id: 'native-dim', source: 'skp', kind: 'linear', start: [-280, 150, -20], end: [280, 150, -20],
+    lineStart: [-280, 250, -20], lineEnd: [280, 250, -20], labelPosition: [0, 300, -20], valueMm: 560, label: 'Размер автора' }],
+};
+
+function makeModel() {
+  const root = new T.Group();
+  const board = new T.Mesh(new T.BoxGeometry(1, 1, .04), new T.MeshStandardMaterial());
+  const frontGroup = new T.Group();
+  const front = new T.Mesh(new T.BoxGeometry(.4, .4, .04), new T.MeshStandardMaterial());
+  board.userData.partId = 'board';
+  front.userData.partId = 'front';
+  front.position.z = -.25;
+  frontGroup.add(front);
+  root.add(board, frontGroup);
+  return { root, board, front, frontGroup };
+}
+
+let active: ReturnType<typeof createViewer> | undefined;
+
+afterEach(() => {
+  active?.close();
+  active = undefined;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+  vi.resetAllMocks();
+});
+
+type TestRect = Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom' | 'width' | 'height'>;
+
+function fixture(reducedMotion = true, width = 650, source = scene, controls?: readonly TestRect[]) {
+  vi.stubGlobal('window', Object.assign(new EventTarget(), { devicePixelRatio: 1, matchMedia: () => ({ matches: reducedMotion }) }));
+  vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
+  const rect = { left: 30, top: 50, width, height: 480 };
+  const viewport = controls && Object.assign(new EventTarget(), {
+    querySelectorAll: () => controls.map(control => ({ getBoundingClientRect: () => control })),
+  });
+  const host = Object.assign(new EventTarget(), { clientWidth: rect.width, clientHeight: rect.height, append() {},
+    parentElement: viewport, getBoundingClientRect: () => rect });
+  const paint = { setTransform() {}, beginPath() {}, moveTo() {}, lineTo: vi.fn<(x: number, y: number) => void>(), stroke() {}, roundRect() {}, fill() {},
+    arc() {}, fillRect() {}, save() {}, restore() {}, setLineDash() {}, clearRect() {},
+    fillText: vi.fn<(value: string, x: number, y: number) => void>(), measureText(text: string) { return { width: text.length * 5 }; } };
+  const overlay = { width: 0, height: 0, getContext: () => paint,
+    ...(controls && { getBoundingClientRect: () => ({ ...rect, left: 32, top: 54 }) }),
+  } as unknown as HTMLCanvasElement;
+  const onState = vi.fn<(state: ViewerState) => void>();
+  const onSelect = vi.fn();
+  let resolve!: (value: unknown) => void;
+  let reject!: (error: Error) => void;
+  hooks.load.mockReturnValue(new Promise((res, fail) => { resolve = res; reject = fail; }));
+  const preview = makeModel();
+  hooks.preview.mockReturnValue(preview.root);
+  const viewer = createViewer(host as unknown as HTMLDivElement, overlay, source, '/fixture.glb', motions, initial,
+    onSelect, () => undefined, onState);
+  active = viewer;
+  viewer.setView('front');
+
+  const full = makeModel();
+  async function attach() {
+    resolve({ scene: full.root, parser: { associations: new Map([[full.board, { primitives: 0 }], [full.front, { primitives: 0 }]]) } });
+    await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: 2 }));
+  }
+  async function rejectGlb() {
+    expect(onState).toHaveBeenLastCalledWith({ phase: 'preview', parts: 2 });
+    reject(new Error('Не удалось загрузить GLB редакции.'));
+    await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'limited', parts: 2 }));
+  }
+  function tap(mesh: T.Mesh, point: Vec3, options?: { touch?: boolean; drag?: boolean }) {
+    const camera = hooks.render.mock.lastCall![0];
+    const projected = mesh.localToWorld(new T.Vector3(...point)).project(camera);
+    const canvas = hooks.dom.mock.lastCall![0];
+    const mouse = { clientX: rect.left + (projected.x + 1) * rect.width / 2,
+      clientY: rect.top + (1 - projected.y) * rect.height / 2, button: 0, isPrimary: true, pointerId: 1,
+      pointerType: options?.touch ? 'touch' : 'mouse' };
+    canvas.dispatchEvent(Object.assign(new Event('pointerdown'), mouse));
+    if (options?.drag) canvas.dispatchEvent(Object.assign(new Event('pointermove'), { ...mouse, clientX: mouse.clientX + 30 }));
+    canvas.dispatchEvent(Object.assign(new Event('pointerup'), mouse));
+  }
+  return { viewer, preview, attach, rejectGlb, full, onSelect, paint, tap };
+}
+
+it('привязывает к вершине и настоящему ребру. Диагональ плоских треугольников остаётся поверхностью', async () => {
+  const f = fixture();
+  const points: ViewerMeasurementPoint[] = [];
+  const onPick = vi.fn((point: ViewerMeasurementPoint) => { points.push(point); });
+  f.viewer.setMeasurementOptions({ enabled: true, showAuthored: false, points: [], onPick });
+  f.tap(f.preview.board, [0, 0, -.02]);
+  expect(onPick).not.toHaveBeenCalled();
+  expect(f.onSelect).not.toHaveBeenCalled();
+
+  await f.attach();
+  f.viewer.setOptions({ ...initial, hidden: new Set(['front']) });
+  f.tap(f.full.board, [-.497, -.497, -.02]);
+  f.tap(f.full.board, [-.2, -.497, -.02], { touch: true });
+  f.tap(f.full.board, [0, 0, -.02]);
+  expect(points.map(point => [point.partId, point.snap])).toEqual([['board', 'vertex'], ['board', 'edge'], ['board', 'surface']]);
+  const expected: Vec3[] = [[-500, -500, -20], [-200, -500, -20], [0, 0, -20]];
+  points.forEach(({ point }, index) => {
+    expect(new T.Vector3(...point).distanceTo(new T.Vector3(...expected[index]))).toBeLessThan(.001);
+  });
+
+  f.viewer.setMeasurementOptions({ enabled: true, showAuthored: false, points: points.slice(0, 2), onPick });
+  expect(f.paint.fillText.mock.calls.some(([label]) => label === '300 мм')).toBe(true);
+  f.paint.fillText.mockClear();
+  f.viewer.setView('iso');
+  expect(f.paint.fillText.mock.calls.some(([label]) => label === '300 мм')).toBe(true);
+  expect(f.onSelect).not.toHaveBeenCalled();
+});
+
+it('пропускает невидимые меши и жесты вращения, а в обычном режиме сохраняет выбор', async () => {
+  const f = fixture();
+  await f.attach();
+  f.tap(f.full.board, [0, 0, -.02]);
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'front' }));
+  const onPick = vi.fn<(point: ViewerMeasurementPoint) => void>();
+  f.viewer.setMeasurementOptions({ enabled: true, showAuthored: false, points: [], onPick });
+  f.tap(f.full.board, [0, 0, -.02], { drag: true });
+  expect(onPick).not.toHaveBeenCalled();
+  f.full.frontGroup.visible = false;
+  f.tap(f.full.board, [0, 0, -.02]);
+  expect(onPick).toHaveBeenLastCalledWith(expect.objectContaining({ partId: 'board' }));
+  f.viewer.setOptions({ ...initial, hidden: new Set(['board', 'front']) });
+  f.tap(f.full.board, [0, 0, -.02]);
+  expect(onPick).toHaveBeenCalledOnce();
+});
+
+it('после ошибки GLB рисует авторские размеры и блокирует измерение упрощённой геометрии', async () => {
+  const f = fixture();
+  const onPick = vi.fn<(point: ViewerMeasurementPoint) => void>();
+  f.viewer.setOptions({ ...initial, hidden: new Set(['front']) });
+  f.viewer.setMeasurementOptions({ enabled: true, showAuthored: true, points: [], onPick });
+  f.tap(f.preview.board, [0, 0, -.02]);
+  expect(onPick).not.toHaveBeenCalled();
+
+  await f.rejectGlb();
+  f.paint.fillText.mockClear();
+  f.viewer.setView('front');
+  expect(f.paint.fillText.mock.calls.some(([label]) => label === 'Размер автора')).toBe(true);
+  f.tap(f.preview.board, [0, 0, -.02]);
+  expect(onPick).not.toHaveBeenCalled();
+});
+
+it('рисует авторскую подпись по отдельному переключателю и блокирует выбор во время движения', async () => {
+  const f = fixture(false);
+  await f.attach();
+  expect(f.paint.fillText.mock.calls.every(([label]) => label !== 'Размер автора')).toBe(true);
+  const onPick = vi.fn();
+  f.viewer.setMeasurementOptions({ enabled: true, showAuthored: true, points: [], onPick });
+  expect(f.paint.fillText.mock.calls.some(([label]) => label === 'Размер автора')).toBe(true);
+  vi.spyOn(performance, 'now').mockReturnValue(1_000);
+  f.viewer.setOptions({ ...initial, hidden: new Set(['front']), motionTargets: new Map([['slide', 1]]) });
+  f.tap(f.full.board, [0, 0, -.02]);
+  expect(onPick).not.toHaveBeenCalled();
+  hooks.animate.mock.lastCall![0]!(1_320);
+  f.tap(f.full.board, [0, 0, -.02]);
+  expect(onPick).toHaveBeenCalledOnce();
+  expect(onPick.mock.lastCall?.[0].point[2]).toBeCloseTo(100, 4);
+});
+
+it('удерживает авторскую подпись на мобильном холсте, если выносные линии пересекают его', async () => {
+  const authored = scene.authoredDimensions![0];
+  const f = fixture(true, 390, { ...scene, authoredDimensions: [{ ...authored,
+    lineStart: [-280, 1_300, -20], lineEnd: [280, 1_300, -20], labelPosition: [0, 2_000, -20],
+  }] });
+  await f.attach();
+  f.viewer.setMeasurementOptions({ enabled: false, showAuthored: true, points: [] });
+  const label = f.paint.fillText.mock.calls.find(([text]) => text === 'Размер автора');
+  expect(label?.[1]).toBeCloseTo(195);
+  expect(label?.[2]).toBe(11);
+  f.paint.fillText.mockClear();
+  f.viewer.setMeasurementOptions({ enabled: false, showAuthored: false, points: [] });
+  expect(f.paint.fillText.mock.calls.some(([text]) => text === 'Размер автора')).toBe(false);
+});
+
+it('отводит перекрытую подпись на экране 320 px и связывает её с размерной линией', async () => {
+  const controls = [
+    { left: 38, top: 61, right: 246, bottom: 93, width: 208, height: 32 },
+    { left: 251, top: 61, right: 346, bottom: 93, width: 95, height: 32 },
+  ];
+  const authored = scene.authoredDimensions![0];
+  const f = fixture(true, 320, { ...scene, authoredDimensions: [authored, { ...authored, id: 'upper-right',
+    label: undefined, labelPosition: [1_000, 1_300, -20], valueMm: 1_000,
+  }] }, controls);
+  await f.attach();
+  f.paint.lineTo.mockClear();
+  f.viewer.setMeasurementOptions({ enabled: false, showAuthored: true, points: [] });
+
+  const relocated = f.paint.fillText.mock.calls.find(([text]) => /1\s000 мм/u.test(text));
+  expect(relocated?.[2]).toBe(51);
+  expect(f.paint.lineTo).toHaveBeenCalledWith(relocated?.[1], relocated?.[2]);
+
+  const camera = hooks.render.mock.lastCall![0];
+  const original = new T.Vector3(0, .3, .02).project(camera);
+  const untouched = f.paint.fillText.mock.calls.find(([text]) => text === 'Размер автора');
+  expect(untouched?.[1]).toBeCloseTo((original.x + 1) * 160);
+  expect(untouched?.[2]).toBeCloseTo((1 - original.y) * 240);
+});

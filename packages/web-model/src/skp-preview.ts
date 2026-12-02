@@ -25,6 +25,11 @@ const bounds = z.object({ min: pointMm, max: pointMm }).strict().refine(
   box => box.min.every((minimum, axis) => minimum <= box.max[axis]),
 );
 const identity = z.object({ id: stableId, name }).strict();
+const authoredDimension = z.object({
+  id: stableId, source: z.literal('skp'), kind: z.enum(['linear', 'radius', 'diameter']),
+  start: pointMm, end: pointMm, lineStart: pointMm, lineEnd: pointMm,
+  valueMm: z.number().finite().positive().max(4_000_000), label: name.optional(), labelPosition: pointMm.optional(),
+}).strict();
 const sceneSchema = z.object({
   units: z.literal('mm'),
   name,
@@ -41,6 +46,7 @@ const sceneSchema = z.object({
     moduleId: stableId, groupId: stableId.optional(), materialId: stableId,
     min: pointMm, max: pointMm, role: z.literal('component'), appearanceEditable: z.boolean(),
   })).min(1).max(maxParts),
+  authoredDimensions: z.array(authoredDimension).max(maxParts).optional(),
   bounds,
 }).strict();
 
@@ -115,7 +121,14 @@ function indexedById<T extends { id: string }>(items: readonly T[]) {
 }
 
 function validateScene(scene: PreviewScene) {
-  indexedById([...scene.modules, ...scene.groups, ...scene.previewParts]);
+  indexedById([...scene.modules, ...scene.groups, ...scene.previewParts, ...(scene.authoredDimensions ?? [])]);
+  for (const dimension of scene.authoredDimensions ?? []) {
+    const distance = Math.hypot(...dimension.end.map((value, axis) => value - dimension.start[axis]));
+    if (distance <= 0 || Math.abs(distance - dimension.valueMm) > toleranceMm ||
+      dimension.lineStart.every((value, axis) => value === dimension.lineEnd[axis])) {
+      invalid('Координаты авторского размера не соответствуют его значению.');
+    }
+  }
   const modules = new Set(scene.modules.map(item => item.id));
   const groups = indexedById(scene.groups);
   const materials = indexedById(scene.materials);
