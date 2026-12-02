@@ -30,6 +30,40 @@ function hasMixedTurns(points) {
   return turns.some(turn => turn > 1) && turns.some(turn => turn < -1);
 }
 
+function roomFloor(scene, expectedWalls) {
+  const parts = [...scene.panels, ...(scene.solids ?? [])];
+  assert.equal(parts.filter(part => part.role === 'room-wall').length, expectedWalls);
+  const floors = parts.filter(part => part.role === 'room-floor');
+  assert.equal(floors.length, 1);
+  return floors[0];
+}
+
+function assertFloorMatchesWalls(floor, graph) {
+  assert.ok(floor.frame && floor.geometry?.kind === 'extrusion', 'Для пола сохранён профиль с системой координат');
+  assert.equal(floor.geometry.contours.length, 1, 'Пол имеет один внешний контур');
+  const [outline] = floor.geometry.contours;
+  assert.equal(outline.length, graph.walls.length, 'Пол повторяет все стороны контура');
+
+  const { origin: [x, , z], rotation: [qx, qy, qz, qw] } = floor.frame;
+  const worldXZ = ([u, v]) => [
+    x + (1 - 2 * (qy * qy + qz * qz)) * u + 2 * (qx * qy - qz * qw) * v,
+    z + 2 * (qx * qz - qy * qw) * u + 2 * (qy * qz + qx * qw) * v,
+  ];
+  const remaining = outline.map(({ type, start, end }) => {
+    assert.equal(type, 'line', 'Внешняя граница пола образована прямыми отрезками');
+    return [worldXZ(start), worldXZ(end)];
+  });
+  // Граф задаёт внутренние грани стен. Толщина добавляется снаружи.
+  const positions = new Map(graph.vertices.map(({ id, xMm, zMm }) => [id, [xMm, zMm]]));
+  const near = ([ax, az], [bx, bz]) => Math.hypot(ax - bx, az - bz) <= .01;
+  for (const wall of graph.walls) {
+    const a = positions.get(wall.startVertexId), b = positions.get(wall.endVertexId);
+    const match = remaining.findIndex(([c, d]) => (near(a, c) && near(b, d)) || (near(a, d) && near(b, c)));
+    assert.ok(match >= 0, `Контур пола должен совпадать с внутренней гранью стены ${wall.id} с допуском 0,01 мм`);
+    remaining.splice(match, 1);
+  }
+}
+
 try {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const session = await context.request.post(base + '/api/web/session', { data: { token: invite }, maxRedirects: 0 });
@@ -89,7 +123,8 @@ try {
   const { project } = await saved.json();
   const current = project.revision.id;
   assert.notEqual(current, previous);
-  const { vertices, walls: segments } = project.revision.snapshot.room.wallGraph;
+  const graph = project.revision.snapshot.room.wallGraph;
+  const { vertices, walls: segments } = graph;
   const expectedWalls = values.stepped ? 6 : 4;
   const positions = new Map(vertices.map(vertex => [vertex.id, vertex]));
   if (values.stepped) {
@@ -109,26 +144,25 @@ try {
   });
   if (values.stepped) assert.equal(obliqueWalls.length, 1, 'Сохранилась одна косая стена');
   else assert.ok(obliqueWalls.length > 0, 'Сохранилась косая стена');
-  const savedScene = await context.request.get(projectUrl + '/revisions/' + current + '/scene');
+  const sceneUrl = projectUrl + '/revisions/' + current + '/scene';
+  const savedScene = await context.request.get(sceneUrl);
   assert.equal(savedScene.status(), 200);
-  const scene = await savedScene.json();
-  const parts = [...scene.panels, ...(scene.solids ?? [])];
-  assert.equal(parts.filter(part => part.role === 'room-wall').length, expectedWalls);
-  const floors = parts.filter(part => part.role === 'room-floor');
-  assert.equal(floors.length, 1);
-  if (values.stepped) {
-    const outline = floors[0].geometry?.contours?.[0];
-    assert.equal(outline?.length, expectedWalls, 'Пол повторяет все стороны контура');
-    assert.ok(hasMixedTurns(outline.map(segment => segment.start)), 'Пол сохраняет вогнутую ступень');
-  }
-  await page.reload();
+  const floor = roomFloor(await savedScene.json(), expectedWalls);
+  if (values.stepped) assertFloorMatchesWalls(floor, graph);
+  const [reloadedScene] = await Promise.all([
+    values.stepped ? page.waitForResponse(response => response.url() === sceneUrl && response.request().method() === 'GET',
+      { timeout: 45_000 }) : undefined,
+    page.reload(),
+  ]);
   await page.locator(ready + '[data-model-revision="' + current + '"]').waitFor({ timeout: 45_000 });
   assert.equal(Number(await page.locator(ready).getAttribute('data-rendered-parts')), expectedWalls + 1);
   if (values.stepped) {
     assert.equal(await canvas.count(), 1);
     const reopened = await context.request.get(projectUrl);
     assert.equal(reopened.status(), 200);
-    assert.deepEqual((await reopened.json()).project.revision.snapshot.room.wallGraph, project.revision.snapshot.room.wallGraph);
+    assert.deepEqual((await reopened.json()).project.revision.snapshot.room.wallGraph, graph);
+    assert.equal(reloadedScene.status(), 200);
+    assertFloorMatchesWalls(roomFloor(await reloadedScene.json(), expectedWalls), graph);
   }
   await page.goto(base);
   await page.getByRole('button', { name: 'Создать проект', exact: true }).click();
