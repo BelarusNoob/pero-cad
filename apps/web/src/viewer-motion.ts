@@ -120,6 +120,10 @@ export class MotionPlayer {
     return this.mechanisms.every(motion => motion.value === motion.base);
   }
 
+  get openMotionIds() {
+    return this.mechanisms.filter(motion => motion.value === 1).map(motion => motion.id);
+  }
+
   /** Fit a fixed frame to the entire motion, keeping camera and dimensions still during playback. */
   envelope(initial: Box3, parts: Part[]) {
     const result = initial.clone();

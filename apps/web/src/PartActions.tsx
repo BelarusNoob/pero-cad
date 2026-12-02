@@ -1,8 +1,8 @@
-import { DoorClosed, DoorOpen, EyeOff, MessageSquare, Palette, TriangleAlert } from 'lucide-react';
+import { DoorClosed, DoorOpen, EyeOff, MessageSquare, Palette, Settings2, TriangleAlert } from 'lucide-react';
 import { useLayoutEffect, useRef } from 'react';
 import type { Motion, Part, Vec2 } from './types';
 
-export function PartActions({ part, point, touch, motion, warning, open, onHide, onToggle, onMaterial, onComment }: {
+export function PartActions({ part, point, touch, motion, warning, open, onHide, onToggle, onMaterial, onComment, onMotionSettings }: {
   part: Part;
   point: Vec2;
   touch: boolean;
@@ -13,6 +13,7 @@ export function PartActions({ part, point, touch, motion, warning, open, onHide,
   onToggle: () => void;
   onMaterial?: () => void;
   onComment?: () => void;
+  onMotionSettings?: () => void;
 }) {
   const ref = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
@@ -45,6 +46,7 @@ export function PartActions({ part, point, touch, motion, warning, open, onHide,
   }}>
     <h3 title={part.name}>{motion?.label.split(' · ').find(label => /ящик|фасад|двер/i.test(label) && label.length < 23) ?? part.name.split(' · ').at(-1)}</h3>
     {motion && <button type="button" role="menuitem" onClick={onToggle}>{open ? <DoorClosed size={16} /> : <DoorOpen size={16} />}{open ? 'Закрыть' : 'Открыть'}</button>}
+    {onMotionSettings && <button type="button" role="menuitem" onClick={onMotionSettings}><Settings2 size={16} />Настроить движение…</button>}
     {onMaterial && <button type="button" role="menuitem" onClick={onMaterial}><Palette size={16} />Материал…</button>}
     {onComment && <button type="button" role="menuitem" onClick={onComment}><MessageSquare size={16} />Комментировать…</button>}
     <button type="button" role="menuitem" onClick={onHide}><EyeOff size={16} />Скрыть</button>
