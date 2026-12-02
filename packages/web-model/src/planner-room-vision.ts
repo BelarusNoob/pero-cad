@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
+import { inLoop } from './contours.js';
 import { callModel, type ProviderMessage } from './go.js';
 import { inferenceCancelled } from './inference-watchdog.js';
 import { applyPlannerCommands, plannerAiCommandsSchema } from './planner-ai-commands.js';
@@ -69,7 +70,7 @@ const instructions = [
   'Используй внутренние грани стен и контур только одного помещения. Не считай столы, мебель, рамку страницы или размерные линии стенами. При неполном контуре верни один JSON {"kind":"clarify","message":"Какой участок стены продолжить?"}.',
   'Координаты документа нормированы от 0 до 1000 по каждой оси. Начало в верхнем левом углу. X вправо, растровая Y вниз. Возвращай координаты именно этого изображения. Размеры в результатах измерений выражаются в миллиметрах.',
   'Подтверждённое измерение записывай как {"mm":4200,"label":7}, где label — указанный в перечне ID настоящей размерной надписи. Выбирай число на соответствующей размерной линии или в подписи именно этого элемента. Для явного размера от пользователя используй {"mm":4200,"quote":"задняя стена 4200 мм"}, где quote — дословная цитата из запроса. Для 4,2 м запиши mm=4200. Не изобретай номера надписей, единицы или масштабы.',
-  'У прямоугольника используй kind=rectangle, box из [левая,верхняя,правая,нижняя] координат внутреннего контура. width и depth — опциональные подтверждённые полные размеры. width относится к длинной размерной линии сверху или снизу всего помещения, depth к размерной линии слева или справа. Не бери ширину двери или окна за размер комнаты. Если известен только один из двух размеров, укажи его и опусти второй.',
+  'У прямоугольника используй kind=rectangle, box из [левая,верхняя,правая,нижняя] координат внутреннего контура. width и depth — опциональные подтверждённые полные размеры. width относится к наружной размерной линии сверху или снизу всего помещения, depth к наружной линии слева или справа. Внутреннюю подпись используй только когда прямо указана ширина или глубина помещения. Размеры окна, двери и отступа относятся к проёмам. Если известен только один полный размер, укажи его и опусти второй.',
   'У непрямоугольного помещения используй kind=outline, points из [x,y] вершин замкнутого контура по порядку, без повторения первой вершины в конце. anchors — подтверждённые длины реальных отрезков {"edge":0,"length":{"mm":4200,"label":7}}. edge начинается с нуля и обозначает отрезок от points[edge] до следующей точки. Помещай только надёжные подписи длины соответствующей стены.',
   'Перечисли все видимые окна и двери. В openings используй kind=window или door, wall у прямоугольника или edge у контура. Верхняя стена прямоугольника — back, правая — right, нижняя — front, левая — left. Начало back слева, right сверху, front справа, left снизу. Для outline начало — points[edge]. offsetFrom=start по умолчанию. Если отступ подписан от противоположного торца, передай offsetFrom=end. Не считай отступом длину дверного полотна.',
   'У проёма укажи подтверждённые offset, width, height и, для окна, bottom (от пола до низа окна). Высоту двери и высоту окна читай из подписи. Для двери низ соответствует полу. Если у проёма известна только графика в плане, можно передать span из двух [x,y] концов проёма вдоль стены и опустить неподписанные offset и width. Уточни неизвестную высоту или уровень низа окна.',
@@ -127,10 +128,49 @@ function positionOn(value: Point, segment: Segment, evidence: Evidence) {
     distance: Math.abs((x - a[0]) * dy - (y - a[1]) * dx) / length };
 }
 
-function verify(measure: Measurement, evidence: Evidence, near: (label: Point) => boolean) {
+function verify(measure: Measurement, evidence: Evidence, near: (label: TrustedLabel) => boolean) {
   if ('quote' in measure) return hasValue(measure.quote, measure.mm) && quotedLengthMm(evidence.instruction, measure.quote, measure.mm);
   const label = evidence.labels.find(item => item.id === measure.label);
-  return !!label && hasValue(label.text, measure.mm, evidence.defaultUnit) && near(labelCenter(label));
+  return !!label && hasValue(label.text, measure.mm, evidence.defaultUnit) && near(label);
+}
+
+const nonWallMeasure = /(?<!\p{L})(?:окн\p{L}*|окон\p{L}*|двер\p{L}*|про[её]м\p{L}*|подоконник\p{L}*|отступ\p{L}*|порог\p{L}*|высот\p{L}*|низ(?:а|ом)?|шкаф\p{L}*|мебел\p{L}*|комод\p{L}*|door|window|sill|offset|height|cabinet)(?!\p{L})/iu;
+const roomWords = /помещени|комнат|\broom\b|\boverall\b/iu;
+const wallWords = /стен[аыеуой]|\bwall\b/iu;
+const lengthWords = /длин|\blength\b/iu;
+
+function measuresAnotherElement(text: string) {
+  return nonWallMeasure.test(text) || (/^(?:от|from)\s/iu.test(text.trim()) && !/(?<!\p{L})(?:до|to)\s/iu.test(text));
+}
+
+function labelLine(label: TrustedLabel, evidence: Evidence) {
+  const [, top, , bottom] = label.box;
+  const height = bottom - top;
+  const row = evidence.labels.filter(({ box: [, y1, , y2] }) =>
+    Math.min(bottom, y2) - Math.max(top, y1) >= Math.min(height, y2 - y1) / 2).sort((a, b) => a.box[0] - b.box[0]);
+  const gap = Math.max(8, height * evidence.heightPx / evidence.widthPx * 1.8);
+  let first = row.indexOf(label), last = first;
+  while (first > 0 && row[first].box[0] - row[first - 1].box[2] <= gap) first--;
+  while (last + 1 < row.length && row[last + 1].box[0] - row[last].box[2] <= gap) last++;
+  return row.slice(first, last + 1).map(item => item.text).join(' ');
+}
+
+function userWallMeasure(quote: string, instruction: string) {
+  if (measuresAnotherElement(quote)) return false;
+  if (wallWords.test(quote) || roomWords.test(quote)) return true;
+  const canonical = (text: string) => text.normalize('NFKC').toLowerCase().replace(/ё/gu, 'е')
+    .replace(/\s+/gu, ' ').trim().replace(/[.,;!?]+$/u, '');
+  const fragment = canonical(quote);
+  return instruction.split(/[\r\n;!?]+|[.,]\s+(?!\d)/u).some(clause =>
+    canonical(clause).includes(fragment) && !measuresAnotherElement(clause));
+}
+
+function verifyWallMeasure(measure: Measurement, evidence: Evidence, near: (center: Point, line: string) => boolean) {
+  if ('quote' in measure && !userWallMeasure(measure.quote, evidence.instruction)) return false;
+  return verify(measure, evidence, label => {
+    const line = labelLine(label, evidence);
+    return !measuresAnotherElement(line) && near(labelCenter(label), line);
+  });
 }
 
 function labelNearWall(label: Point, wall: Segment, evidence: Evidence) {
@@ -139,11 +179,12 @@ function labelNearWall(label: Point, wall: Segment, evidence: Evidence) {
     projection.distance <= Math.max(12, projection.length * .27);
 }
 
-function rectangleLabel([x, y]: Point, [left, top, right, bottom]: Rectangle['box'], axis: 'width' | 'depth') {
+function rectangleLabel([x, y]: Point, line: string, [left, top, right, bottom]: Rectangle['box'], axis: 'width' | 'depth') {
   const dw = right - left, dh = bottom - top;
-  return axis === 'width'
-    ? x >= left && x <= right && Math.min(Math.abs(y - top), Math.abs(y - bottom)) <= dh * .27
-    : y >= top && y <= bottom && Math.min(Math.abs(x - left), Math.abs(x - right)) <= dw * .27;
+  const inside = x >= left && x <= right && y >= top && y <= bottom;
+  if (inside) return roomWords.test(line) && (axis === 'width' ? /ширин|\bwidth\b/iu : /глубин|\bdepth\b/iu).test(line);
+  if (axis === 'width') return x >= left && x <= right && Math.min(Math.abs(y - top), Math.abs(y - bottom)) <= dh * .27;
+  return y >= top && y <= bottom && Math.min(Math.abs(x - left), Math.abs(x - right)) <= dw * .27;
 }
 
 const roundMm = (value: number) => Math.round(value * 1000) / 1000 || 0;
@@ -153,8 +194,8 @@ const sideLength = 'Укажите измеренную длину правой 
 
 function rectangleDimensions(observation: Rectangle, evidence: Evidence) {
   const { width, depth } = observation;
-  if (width && (!width.mm || !verify(width, evidence, label => rectangleLabel(label, observation.box, 'width')))) return backLength;
-  if (depth && (!depth.mm || !verify(depth, evidence, label => rectangleLabel(label, observation.box, 'depth')))) return sideLength;
+  if (width && (!width.mm || !verifyWallMeasure(width, evidence, (label, line) => rectangleLabel(label, line, observation.box, 'width')))) return backLength;
+  if (depth && (!depth.mm || !verifyWallMeasure(depth, evidence, (label, line) => rectangleLabel(label, line, observation.box, 'depth')))) return sideLength;
   if (!width && !depth) return backLength;
   const [l, t, r, b] = observation.box;
   const horizontal = (r - l) * evidence.widthPx, vertical = (b - t) * evidence.heightPx;
@@ -171,7 +212,7 @@ function openingCommand(opening: Opening, wall: string, lengthMm: number, segmen
   reversed: boolean, evidence: Evidence): Extract<PlannerAiCommand, { op: 'opening.add' }> | string {
   const noun = opening.kind === 'door' ? 'двери' : 'окна';
   const question = (size: string) => `Укажите ${size} ${noun} на стене ${wall} в миллиметрах.`;
-  const proven = (size: Measurement) => verify(size, evidence, label => labelNearWall(label, segment, evidence));
+  const proven = (size: Measurement) => verify(size, evidence, label => labelNearWall(labelCenter(label), segment, evidence));
   if (!opening.height?.mm || !proven(opening.height)) return question('высоту');
   if (opening.kind === 'window' && (!opening.bottom?.mm || !proven(opening.bottom))) return question('высоту низа от пола');
 
@@ -206,7 +247,8 @@ function contourPoints(observation: Outline, evidence: Evidence) {
   for (const anchor of anchors) {
     if (anchor.edge >= points.length || !anchor.length.mm) continue;
     const span = segmentAt(anchor.edge);
-    if (!verify(anchor.length, evidence, label => labelNearWall(label, span, evidence))) continue;
+    if (!verifyWallMeasure(anchor.length, evidence, (label, line) => labelNearWall(label, span, evidence) &&
+      (!inLoop(label, points) || (wallWords.test(line) && lengthWords.test(line))))) continue;
     const measured = positionOn(span[1], span, evidence);
     if (measured) scales.push(anchor.length.mm / measured.length);
   }

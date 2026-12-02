@@ -84,6 +84,38 @@ describe('Разбор обмерного плана помещения', () => 
       .resolves.toEqual({ kind: 'clarify', message: 'Укажите измеренную длину задней стены в миллиметрах.' });
   });
 
+  it('просит размер стены при совпадении числа только с подписью проёма или его замером пользователем', async () => {
+    const windowAsWidth = { ...rectangle, width: { mm: 1100, label: 5 }, openings: [] };
+    const windowQuote = { ...rectangle, width: { mm: 1100, quote: 'ширина окна 1100 мм' }, openings: [] };
+    const badLabel = await inferPlannerRoomPlan(input, async () => reply(windowAsWidth));
+    const badQuote = await inferPlannerRoomPlan({ ...input, instruction: 'Построй по плану, ширина окна 1100 мм.' },
+      async () => reply(windowQuote));
+    const bareQuote = { ...windowQuote, width: { mm: 1100, quote: '1100 мм' } };
+    const badBareQuote = await inferPlannerRoomPlan({ ...input, instruction: 'Построй по плану: ширина окна 1100 мм.' },
+      async () => reply(bareQuote));
+    const offsetQuote = { ...windowQuote, width: { mm: 1100, quote: 'от стены 1100 мм' } };
+    const badOffsetQuote = await inferPlannerRoomPlan({ ...input, instruction: 'Окно от стены 1100 мм.' }, async () => reply(offsetQuote));
+    expect([badLabel, badQuote, badBareQuote, badOffsetQuote]).toEqual(Array(4).fill({
+      kind: 'clarify', message: 'Укажите измеренную длину задней стены в миллиметрах.',
+    }));
+  });
+
+  it('использует явную ширину помещения, даже когда подпись находится внутри контура и разбита на слова', async () => {
+    const interiorLabels = [...labels,
+      label('Ширина', [.25, .420, .326, .437]), label('помещения', [.330, .420, .438, .437]), label('4200', [.444, .420, .488, .437]),
+    ];
+    const plan = { ...rectangle, width: { mm: 4200, label: 10 }, openings: [] };
+    await expect(inferPlannerRoomPlan({ ...input, labels: interiorLabels }, async () => reply(plan)))
+      .resolves.toEqual({ kind: 'commands', commands: [{ op: 'room', widthMm: 4200, depthMm: 3000 }] });
+  });
+
+  it('не использует наружную размерную строку окна как ширину помещения', async () => {
+    const outsideLabels = [...labels, label('ОКНО', [.365, .240, .411, .254]), label('1100', [.418, .240, .462, .254])];
+    const plan = { ...rectangle, width: { mm: 1100, label: 9 }, openings: [] };
+    await expect(inferPlannerRoomPlan({ ...input, labels: outsideLabels }, async () => reply(plan)))
+      .resolves.toMatchObject({ kind: 'clarify', message: expect.stringMatching(/задней стены/u) });
+  });
+
   it('использует явный размер задней стены для повторного запроса без подписей', async () => {
     const measured = { kind: 'rectangle', box: rectangle.box, width: { mm: 4200, quote: 'задняя стена 4200 мм' }, openings: [] };
     const result = await inferPlannerRoomPlan({ ...input, labels: [], instruction: 'Построй помещение, задняя стена 4200 мм.' },
@@ -130,6 +162,20 @@ describe('Разбор обмерного плана помещения', () => 
     expect(result.commands[1]).toEqual({ op: 'opening.add', kind: 'window', wall: 'wall-1', offsetMm: 1700,
       widthMm: 1000, heightMm: 1000, bottomMm: 900 });
     expect(() => applyPlannerCommands('Окно на контуре', snapshot, result.commands)).not.toThrow();
+  });
+
+  it('привязывает масштаб косого контура к наружной линии стены, исключая соседнюю подпись проёма', async () => {
+    const observation = {
+      kind: 'outline', points: [[100, 200], [600, 200], [650, 450], [400, 600], [100, 500]],
+      anchors: [{ edge: 0, length: { mm: 1100, label: 4 } }], openings: [],
+    };
+    const nearby = [labels[0], label('4000', [.310, .158, .354, .174]),
+      label('ОКНО', [.280, .228, .318, .244]), label('1100', [.324, .228, .368, .244])];
+    await expect(inferPlannerRoomPlan({ ...input, labels: nearby }, async () => reply(observation)))
+      .resolves.toMatchObject({ kind: 'clarify', message: expect.stringMatching(/длину верхней стены/u) });
+    const grounded = { ...observation, anchors: [{ edge: 0, length: { mm: 4000, label: 2 } }] };
+    await expect(inferPlannerRoomPlan({ ...input, labels: nearby }, async () => reply(grounded)))
+      .resolves.toMatchObject({ kind: 'commands', commands: [expect.objectContaining({ op: 'contour', closed: true })] });
   });
 
   it('отвергает посторонний JSON, инструменты и координаты за пределами рисунка', async () => {
