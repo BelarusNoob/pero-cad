@@ -1,7 +1,8 @@
 import { Link2, LoaderCircle, RefreshCw, Unlink } from 'lucide-react';
-import { useLayoutEffect, useRef, useState } from 'react';
+import { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ApiError, errorText, json } from './api';
+import { CadReviewStages } from './CadReviewStages';
 import { revisionNumber } from './format';
 import './review-sharing.css';
 
@@ -93,6 +94,7 @@ type CadShareProps = {
   selectedRevisionNumber: number;
   canPublish?: boolean;
   originalDownloadAvailable?: boolean;
+  prefillLibraryPrice?: boolean;
   onPublished?: () => void;
   renderContainer?: (content: ReactNode) => ReactNode;
   onExpired: (error: ApiError) => void;
@@ -103,7 +105,7 @@ export function CadShare(props: CadShareProps) {
   return <ProjectShare key={props.projectId} {...props} />;
 }
 
-function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublish = true, originalDownloadAvailable = false,
+function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublish = true, originalDownloadAvailable = false, prefillLibraryPrice = false,
   onExpired, onPublished, renderContainer, trackReviewRequest = trackMountedRequest }: CadShareProps) {
   const endpoint = `/api/web/cad/projects/${encodeURIComponent(projectId)}/review`;
   const [active, setActive] = useState<OwnerReview | null>();
@@ -186,11 +188,11 @@ function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublis
   useLayoutEffect(() => () => mutation.current?.abort(), []);
   useLayoutEffect(() => () => copying.current?.abort(), [link, embedCode]);
 
-  function refreshReview() {
+  const refreshReview = useCallback(() => {
     setActive(undefined);
     setEmbedState(undefined);
     setRefresh(value => value + 1);
-  }
+  }, []);
 
   async function perform<T>(action: ReviewAction, send: (signal: AbortSignal) => Promise<T>, apply: (result: T) => void) {
     if (mutation.current) return;
@@ -402,6 +404,8 @@ function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublis
         </div>
       </details>
     </>}
+    {active && <CadReviewStages key={active.id} projectId={projectId} reviewId={active.id} prefillLibraryPrice={prefillLibraryPrice}
+      blocked={busy} trackRequest={trackReviewRequest} onExpired={onExpired} onStale={refreshReview} />}
     {actionStatus && <p role="status">{actionStatus}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </section>;

@@ -2,10 +2,12 @@ import { ApiError } from './api';
 import { readCatalogImage, readDecorBlob } from './decor-assets';
 import type { ArchivedAppearance, DecorChange, DecorImageKind } from './decor-assets';
 import type { ReviewCamera } from './review-camera';
-import type { DecorPage } from './types';
+import type { Decimal, DecorPage } from './types';
 
 export const reviewPath = '/api/web/cad/review';
-type ReviewResource = '/scene' | '/glb' | '/events' | '/source' | '/appearance' | '/comments' | '/base-appearance' | `/base-appearance/images/${string}` | `/decors?${string}` | `/decors/${string}/${DecorImageKind}`;
+type ReviewResource = '/scene' | '/glb' | '/events' | '/source' | '/appearance' | '/comments' | '/stages'
+  | `/stages/${string}/photo` | '/base-appearance' | `/base-appearance/images/${string}`
+  | `/decors?${string}` | `/decors/${string}/${DecorImageKind}`;
 
 export type ReviewMode = 'review' | 'embed';
 export type ReviewDocuments = { allowOriginal: boolean; allowDrawings: boolean };
@@ -35,6 +37,18 @@ export type ReviewComment = {
   createdAt: string;
 };
 export type ReviewComments = { version: number; comments: ReviewComment[] };
+export type ReviewStage = {
+  id: string;
+  sequence: number;
+  revisionId: string;
+  revisionNumber: number;
+  label: string;
+  comment: string | null;
+  priceByn: Decimal | null;
+  photo: { mimeType: 'image/png' | 'image/jpeg'; sha256: string } | null;
+  createdAt: string;
+};
+export type ReviewStages = { version: number; stages: ReviewStage[] };
 type CommentChange = Pick<ReviewComment, 'partId' | 'text' | 'view'>;
 type ReviewWrite = { body: DecorChange | CommentChange; key?: string };
 
@@ -129,6 +143,23 @@ export async function reviewAppearance(publication: ReviewPublication, signal: A
 export async function reviewComments(publication: ReviewPublication, signal: AbortSignal, comment?: CommentChange, key?: string): Promise<ReviewComments> {
   const response = await readReviewAsset(publication, '/comments', signal, comment && { body: comment, key });
   return response.json();
+}
+
+export async function readReviewStages(publication: ReviewPublication, signal: AbortSignal): Promise<ReviewStages> {
+  const response = await readReviewAsset(publication, '/stages', signal);
+  const timeline = await response.json() as ReviewStages;
+  return { ...timeline, stages: [...timeline.stages].sort((a, b) => b.sequence - a.sequence) };
+}
+
+export async function readReviewStagePhoto(publication: ReviewPublication, stageId: string, signal: AbortSignal): Promise<Blob> {
+  const response = await readReviewAsset(publication, `/stages/${encodeURIComponent(stageId)}/photo`, signal);
+  const type = response.headers.get('Content-Type')?.split(';', 1)[0].toLowerCase();
+  if (type !== 'image/png' && type !== 'image/jpeg') throw new ApiError(502, 'Сервер не вернул фотографию.');
+  const blob = await response.blob();
+  publication.signal.throwIfAborted();
+  signal.throwIfAborted();
+  if (!blob.size) throw new ApiError(502, 'Сервер не вернул фотографию.');
+  return blob;
 }
 
 export async function reviewDecors(publication: ReviewPublication, filters: URLSearchParams, signal: AbortSignal): Promise<DecorPage> {

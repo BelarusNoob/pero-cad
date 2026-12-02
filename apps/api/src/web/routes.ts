@@ -16,12 +16,16 @@ import { buildBazisPackage } from './bazis-package.js';
 import { registerCadAssemblyRoutes } from './cad-assembly-routes.js';
 import { CadAssemblyStore } from './cad-assembly-store.js';
 import { createCadImportWorker } from './cad-import-worker.js';
+import { registerCadLibraryRoutes } from './cad-library-routes.js';
+import { CadLibraryStore } from './cad-library-store.js';
 import { CadObjects } from './cad-objects.js';
 import { ownerAppearanceChanges, ownerAppearanceImageHash, prepareImportedOwnerAppearance } from './cad-owner-appearance.js';
 import { registerCadPlannerRoutes } from './cad-planner-routes.js';
 import { CadPlannerSources } from './cad-planner-sources.js';
 import { CadPlannerStore } from './cad-planner-store.js';
 import { CadReviewEvents } from './cad-review-events.js';
+import { registerCadReviewStageRoutes } from './cad-review-stage-routes.js';
+import { CadReviewStageStore } from './cad-review-stage-store.js';
 import { CadReviewStore, type CadGuestReview, type CadReviewCommentView, type ReviewAudience, type ReviewOwnerAccess } from './cad-review-store.js';
 import { CAD_UPLOAD_LIMIT, CadStore, type CadSourceFormat } from './cad-store.js';
 import { registerCadUploadRoutes } from './cad-upload-routes.js';
@@ -355,6 +359,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
       options.runtime.exportB3d, new CadPlannerSources(pool), options.callPlannerModel);
     const cad = new CadStore(pool, objects);
     registerCadAssemblyRoutes(app, { store: new CadAssemblyStore(pool, objects), cad, requireMaster, requireAssembler });
+    registerCadLibraryRoutes(app, { store: new CadLibraryStore(pool, cad), requireOwner: request => requireSession(request, 'write') });
     const importWorker = createCadImportWorker(cad, options.convertCadImport);
     app.addHook('onReady', async () => { importWorker.start(); });
     app.addHook('onClose', async () => { await importWorker.stop(); });
@@ -372,6 +377,10 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
 
     const reviews = new CadReviewStore(pool, objects);
     const reviewEvents = new CadReviewEvents();
+    registerCadReviewStageRoutes(app, {
+      store: new CadReviewStageStore(pool), requireOwner: reviewOwner, guestToken: reviewToken,
+      expectedReview: request => expectedReviewId(request, true), refresh: reviewId => reviewEvents.refresh(reviewId),
+    });
     app.addHook('preClose', async () => { reviewEvents.shutdown(); });
 
     function registerReviewViewer(path: string, audience: ReviewAudience) {
