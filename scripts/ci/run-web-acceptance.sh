@@ -198,6 +198,8 @@ docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -
 ' < scripts/acceptance/fixtures/part-drawing.json > "$tmp/part-drawing.b3d"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-part-drawings.mjs \
   --base-url "$base_url" --file "$tmp/part-drawing.b3d" > "$output/cad-part-drawings.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-assembly-documents.mjs \
+  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" > "$output/cad-assembly-documents.json"
 
 imported_revision="$(node --input-type=module - "$output/cad-mobile-import.json" <<'NODE'
 import assert from 'node:assert/strict';

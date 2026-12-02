@@ -1,9 +1,10 @@
 import { Alert, Button, Drawer, Progress, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { ArrowLeft, Box, ClipboardCheck, ClipboardList, Download, FilePenLine, FolderOpen, LoaderCircle, Upload, Users } from 'lucide-react';
+import { ArrowLeft, Box, ClipboardCheck, ClipboardList, Download, FilePenLine, FolderOpen, Layers, LoaderCircle, Upload, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ApiError, errorText } from './api';
+import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
 import { CadLibrary } from './CadLibrary';
 import type { CadProjectSummary } from './cad-library-api';
 import { CadUploadFileMismatch, createCadUploadAttempt, forgetCadUpload, legacyCadUploadSize, maxCadUploadSize,
@@ -363,9 +364,11 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   const [checksOpenFor, setChecksOpenFor] = useState<string>();
   const checksTrigger = useRef<HTMLButtonElement>(null);
   const focusAfterChecks = useCallback(() => toolsTrigger.current ?? checksTrigger.current, []);
-  const [drawingOpenFor, setDrawingOpenFor] = useState<string>();
+  const [drawingOpen, setDrawingOpen] = useState<{ scope: string; kind: 'part' | 'assembly' }>();
   const drawingTrigger = useRef<HTMLButtonElement>(null);
+  const assemblyTrigger = useRef<HTMLButtonElement>(null);
   const focusAfterDrawing = useCallback(() => toolsTrigger.current ?? drawingTrigger.current, []);
+  const focusAfterAssembly = useCallback(() => toolsTrigger.current ?? assemblyTrigger.current, []);
   const drawingFailure = useCallback((failure: ApiError) => { if (failure.status === 401) onExpired(failure); }, [onExpired]);
   const [textureScope, setTextureScope] = useState<{ revisionId: string; folder?: TextureFolder }>();
   const [savedRevision, setSavedRevision] = useState<{ kind: CadRevisionEdit['kind'] | 'texture-folder'; number: number }>();
@@ -389,7 +392,7 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   if (assignmentOpenFor && assignmentOpenFor !== assignmentScope) setAssignmentOpenFor(undefined);
   if (sheetOpenFor && sheetOpenFor !== reportScope) setSheetOpenFor(undefined);
   if (checksOpenFor && checksOpenFor !== reportScope) setChecksOpenFor(undefined);
-  if (drawingOpenFor && drawingOpenFor !== reportScope) setDrawingOpenFor(undefined);
+  if (drawingOpen && drawingOpen.scope !== reportScope) setDrawingOpen(undefined);
   if (textureScope && textureScope.revisionId !== revision?.id) setTextureScope(undefined);
   if (!project) return <main className="cad-workspace workspace">
     {info.error ? <CadReadError message={info.error} onRetry={() => info.refresh()} /> :
@@ -459,8 +462,13 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
     {reportScope && <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger"
       aria-haspopup="dialog" leftSection={<FilePenLine size={16} aria-hidden="true" />} onClick={() => {
         setToolsOpen(false);
-        setDrawingOpenFor(reportScope);
+        setDrawingOpen({ scope: reportScope, kind: 'part' });
       }}>Чертежи деталей</Button>}
+    {reportScope && <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger"
+      aria-haspopup="dialog" leftSection={<Layers size={16} aria-hidden="true" />} onClick={() => {
+        setToolsOpen(false);
+        setDrawingOpen({ scope: reportScope, kind: 'assembly' });
+      }}>Сборочные виды</Button>}
     {!uploadOpen && <button className="button secondary" type="button" disabled={pending(project) || mutation.busy}
       onClick={() => { setToolsOpen(false); setUploadOpen(true); }}><Upload size={16} />Загрузить редакцию</button>}
     {editable && revision && <Button type="button" variant="default" disabled={mutation.busy}
@@ -475,7 +483,7 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
       }}>Назначения сборщиков</Button>}
   </div>;
   const mobileActions = (share: ReactNode) => <Drawer opened={toolsOpen} onClose={() => setToolsOpen(false)}
-    title="Действия модели" position="bottom" keepMounted radius="lg" returnFocus={!sheetOpenFor && !checksOpenFor && !drawingOpenFor}
+    title="Действия модели" position="bottom" keepMounted radius="lg" returnFocus={!sheetOpenFor && !checksOpenFor && !drawingOpen}
     classNames={{ content: 'cad-import-tools' }}
     closeButtonProps={{ 'aria-label': 'Закрыть' }}>
     {actions}
@@ -501,10 +509,14 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
       <ProductionSheetDialog key={reportScope} target={{ projectId: id, revisionId: selectedRevision.id }}
         number={selectedRevision.number} trackRequest={trackAssignmentRequest} onExpired={onExpired}
         onClose={() => setSheetOpenFor(undefined)} focusAfterClose={focusAfterSheet} />}
-    {selectedRevision && drawingTarget && drawingOpenFor && drawingOpenFor === reportScope &&
+    {selectedRevision && drawingTarget && drawingOpen?.kind === 'part' && drawingOpen.scope === reportScope &&
       <PartDrawingDialog key={reportScope} target={drawingTarget} number={selectedRevision.number}
         trackRequest={trackAssignmentRequest} onAccessFailure={drawingFailure}
-        onClose={() => setDrawingOpenFor(undefined)} focusAfterClose={focusAfterDrawing} />}
+        onClose={() => setDrawingOpen(undefined)} focusAfterClose={focusAfterDrawing} />}
+    {selectedRevision && drawingTarget && drawingOpen?.kind === 'assembly' && drawingOpen.scope === reportScope &&
+      <AssemblyDocumentsDialog key={reportScope} target={drawingTarget} number={selectedRevision.number}
+        trackRequest={trackAssignmentRequest} onAccessFailure={drawingFailure}
+        onClose={() => setDrawingOpen(undefined)} focusAfterClose={focusAfterAssembly} />}
     {assignmentRevision && assignmentOpenFor === assignmentScope &&
       <ModelAssignments key={assignmentScope} projectId={id} revision={assignmentRevision} trackRequest={trackAssignmentRequest}
         onExpired={onExpired} onClose={() => {

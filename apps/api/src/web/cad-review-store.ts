@@ -359,21 +359,32 @@ export class CadReviewStore {
   }
 
   async drawingScene(token: string, expectedId: string): Promise<{ revisionId: string; number: number; scene: Scene }> {
+    const row = await this.readDrawingAsset(token, expectedId, 'scene');
+    return { revisionId: row.revision_id, number: row.number, scene: await loadCadScene(this.objects, row.data, row.digest) };
+  }
+
+  async drawingGlb(token: string, expectedId: string): Promise<{ revisionId: string; data: Buffer }> {
+    const row = await this.readDrawingAsset(token, expectedId, 'glb');
+    return { revisionId: row.revision_id, data: await loadCadBytes(this.objects, row.data, row.digest) };
+  }
+
+  private async readDrawingAsset<Kind extends keyof ReviewAsset>(token: string, expectedId: string, kind: Kind) {
     const hash = lookupHash(token);
     if (!hash) throw unavailable();
+    const column = kind === 'scene' ? 'v.scene' : 'v.glb';
     const { rows } = await this.pool.query<{
-      id: string; revision_id: string; number: number; allow_drawings: boolean; data: Scene | null; digest: string | null;
+      id: string; revision_id: string; number: number; allow_drawings: boolean; data: ReviewAsset[Kind] | null; digest: string | null;
     }>(`
       SELECT r.id, v.id AS revision_id, v.number, r.allow_drawings,
-             CASE WHEN r.allow_drawings AND r.id::text=$2 THEN v.scene END AS data,
-             CASE WHEN r.allow_drawings AND r.id::text=$2 THEN v.scene_object_sha256 END AS digest
+             CASE WHEN r.allow_drawings AND r.id::text=$2 THEN ${column} END AS data,
+             CASE WHEN r.allow_drawings AND r.id::text=$2 THEN ${column}_object_sha256 END AS digest
       FROM cad_reviews r
       JOIN cad_revisions v ON v.project_id=r.project_id AND v.id=r.revision_id
       WHERE r.token_hash=$1 AND r.revoked_at IS NULL
     `, [hash, expectedId]);
     const row = currentReview(rows[0], expectedId);
     if (!row.allow_drawings) throw new WebError(403, 'В этом обзоре доступ к чертежам отключён.');
-    return { revisionId: row.revision_id, number: row.number, scene: await loadCadScene(this.objects, row.data, row.digest) };
+    return row;
   }
 
   async embedded(token: string, expectedId?: string): Promise<{ review: CadGuestReview; embedId: string }> {

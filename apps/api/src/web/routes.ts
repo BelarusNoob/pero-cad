@@ -14,6 +14,7 @@ import { ActivityFeed } from './activity.js';
 import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
 import { renderBazisOpenModelScript } from './bazis-export-open-script.js';
+import { registerAssemblyDocumentRoutes } from './cad-assembly-document-routes.js';
 import { registerCadAssemblyRoutes } from './cad-assembly-routes.js';
 import { CadAssemblyStore } from './cad-assembly-store.js';
 import { createCadImportWorker } from './cad-import-worker.js';
@@ -517,6 +518,16 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     });
     registerCadPartDrawingRoutes(app, '/cad/review/drawings', async (request, reply) =>
       reviews.drawingScene(reviewToken(request, reply), expectedReviewId(request, true)));
+    registerAssemblyDocumentRoutes(app, '/cad/review/assembly-documents', async (request, reply) => {
+      const token = reviewToken(request, reply);
+      const expected = expectedReviewId(request, true);
+      const source = await reviews.drawingScene(token, expected);
+      return { ...source, async readGlb() {
+        const { revisionId, data } = await reviews.drawingGlb(token, expected);
+        if (revisionId !== source.revisionId) throw new WebError(412, 'Публикация изменилась.');
+        return data;
+      } };
+    });
     const catalog = defaultDecorCatalog();
     registerDecorsRoutes(app, {
       path: '/cad/review/decors', privateAssets: true, catalog,
@@ -671,6 +682,17 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
       const projectId = id(request.params.projectId ?? '', 'Проект не найден.');
       const revisionId = id(request.params.revisionId ?? '', 'Редакция не найдена.');
       return cad.ownedDrawingScene(owner, projectId, revisionId);
+    });
+    registerAssemblyDocumentRoutes(app, '/cad/projects/:projectId/revisions/:revisionId/assembly-documents', async request => {
+      const owner = await requireSession(request, 'write');
+      const projectId = id(request.params.projectId ?? '', 'Проект не найден.');
+      const revisionId = id(request.params.revisionId ?? '', 'Редакция не найдена.');
+      const source = await cad.ownedDrawingScene(owner, projectId, revisionId);
+      return { ...source, async readGlb() {
+        const { data } = await cad.revisionAsset(owner, projectId, revisionId, 'glb');
+        if (!Buffer.isBuffer(data)) throw new WebError(422, 'Не удалось прочитать геометрию редакции.');
+        return data;
+      } };
     });
     app.get<{ Params: { projectId: string; revisionId: string; asset: string } }>(
       '/cad/projects/:projectId/revisions/:revisionId/:asset', async (request, reply) => {

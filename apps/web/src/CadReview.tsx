@@ -1,9 +1,10 @@
 import { Button, Text } from '@mantine/core';
 import { usePeroAppearance } from './appearance';
-import { Download, FilePenLine, Link2Off, LoaderCircle } from 'lucide-react';
+import { Download, FilePenLine, Layers, Link2Off, LoaderCircle } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { ApiError, errorText } from './api';
+import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
 import { revisionNumber } from './format';
 import { Brand } from './ProjectList';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
@@ -290,9 +291,11 @@ function ReviewDrawings({ publication, revision, grant, denyDrawings }: {
   grant: ReviewDrawingGrant;
   denyDrawings: (grant: ReviewDrawingGrant) => void;
 }) {
-  const [open, setOpen] = useState(false);
-  const trigger = useRef<HTMLButtonElement>(null);
-  const focusAfterClose = useCallback(() => trigger.current, []);
+  const [open, setOpen] = useState<'part' | 'assembly'>();
+  const drawingTrigger = useRef<HTMLButtonElement>(null);
+  const assemblyTrigger = useRef<HTMLButtonElement>(null);
+  const focusAfterDrawing = useCallback(() => drawingTrigger.current, []);
+  const focusAfterAssembly = useCallback(() => assemblyTrigger.current, []);
   const target = useMemo<PartDrawingTarget>(() => ({ kind: 'review', revisionId: revision.revisionId, publication }),
     [publication, revision.revisionId]);
   const onAccessFailure = useCallback((failure: ApiError) => {
@@ -302,12 +305,18 @@ function ReviewDrawings({ publication, revision, grant, denyDrawings }: {
   }, [denyDrawings, grant, publication]);
 
   return <>
-    <Button ref={trigger} type="button" variant="default" className="production-sheet-trigger" aria-haspopup="dialog"
-      leftSection={<FilePenLine size={16} aria-hidden="true" />} onClick={() => { if (!grant.signal.aborted) setOpen(true); }}>
+    <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger" aria-haspopup="dialog"
+      leftSection={<FilePenLine size={16} aria-hidden="true" />} onClick={() => { if (!grant.signal.aborted) setOpen('part'); }}>
       Чертежи деталей
     </Button>
-    {open && <PartDrawingDialog target={target} number={revision.number} scopeSignal={grant.signal}
-      onAccessFailure={onAccessFailure} onClose={() => setOpen(false)} focusAfterClose={focusAfterClose} />}
+    <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger" aria-haspopup="dialog"
+      leftSection={<Layers size={16} aria-hidden="true" />} onClick={() => { if (!grant.signal.aborted) setOpen('assembly'); }}>
+      Сборочные виды
+    </Button>
+    {open === 'part' && <PartDrawingDialog target={target} number={revision.number} scopeSignal={grant.signal}
+      onAccessFailure={onAccessFailure} onClose={() => setOpen(undefined)} focusAfterClose={focusAfterDrawing} />}
+    {open === 'assembly' && <AssemblyDocumentsDialog target={target} number={revision.number} scopeSignal={grant.signal}
+      onAccessFailure={onAccessFailure} onClose={() => setOpen(undefined)} focusAfterClose={focusAfterAssembly} />}
   </>;
 }
 

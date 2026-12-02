@@ -1,7 +1,8 @@
 import { Alert, Button, Loader, Text, Title } from '@mantine/core';
-import { ArrowLeft, ClipboardList, FilePenLine } from 'lucide-react';
+import { ArrowLeft, ClipboardList, FilePenLine, Layers } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, request } from './api';
+import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
 import { ownerArchivedImage } from './decor-assets';
 import type { ArchivedAppearance } from './decor-assets';
 import { revisionNumber } from './format';
@@ -115,12 +116,14 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
 }) {
   const [access, setAccess] = useState<AssignmentAccess>({ phase: 'loading' });
   const [sheetOpenFor, setSheetOpenFor] = useState<string>();
-  const [drawingOpenFor, setDrawingOpenFor] = useState<string>();
+  const [drawingOpen, setDrawingOpen] = useState<{ scope: string; kind: 'part' | 'assembly' }>();
   const sheetTrigger = useRef<HTMLButtonElement>(null);
   const drawingTrigger = useRef<HTMLButtonElement>(null);
+  const assemblyTrigger = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const focusAfterSheet = useCallback(() => sheetTrigger.current ?? backButton.current, []);
   const focusAfterDrawing = useCallback(() => drawingTrigger.current ?? backButton.current, []);
+  const focusAfterAssembly = useCallback(() => assemblyTrigger.current ?? backButton.current, []);
   const activeRevision = useRef<string | undefined>(undefined);
   const blockedRevision = useRef<string | undefined>(undefined);
   const denied = useRef(false);
@@ -242,7 +245,7 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   const drawingTarget = useMemo<PartDrawingTarget | undefined>(() => documentRevision
     ? { kind: 'assembly', assignmentId, revisionId: documentRevision } : undefined, [assignmentId, documentRevision]);
   if (sheetOpenFor && sheetOpenFor !== reportScope) setSheetOpenFor(undefined);
-  if (drawingOpenFor && drawingOpenFor !== reportScope) setDrawingOpenFor(undefined);
+  if (drawingOpen && drawingOpen.scope !== reportScope) setDrawingOpen(undefined);
 
   return <main className="pero-assigned-assembly" aria-labelledby="assigned-assembly-title">
     <header className="pero-assigned-assembly-header">
@@ -257,16 +260,23 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
         onClick={() => setSheetOpenFor(reportScope)}>Ведомость деталей</Button>}
       {reportScope && <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger"
         aria-haspopup="dialog" leftSection={<FilePenLine size={16} aria-hidden="true" />}
-        onClick={() => setDrawingOpenFor(reportScope)}>Чертежи деталей</Button>}
+        onClick={() => setDrawingOpen({ scope: reportScope, kind: 'part' })}>Чертежи деталей</Button>}
+      {reportScope && <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger"
+        aria-haspopup="dialog" leftSection={<Layers size={16} aria-hidden="true" />}
+        onClick={() => setDrawingOpen({ scope: reportScope, kind: 'assembly' })}>Сборочные виды</Button>}
     </header>
     {access.phase === 'ready' && sheetOpenFor && sheetOpenFor === reportScope &&
       <ProductionSheetDialog key={reportScope} target={{ assignmentId, revisionId: access.assignment.revision.id }}
         number={access.assignment.revision.number} trackRequest={trackSheetRequest} onExpired={onExpired}
         onAccessFailure={onSheetAccessFailure} onClose={() => setSheetOpenFor(undefined)} focusAfterClose={focusAfterSheet} />}
-    {access.phase === 'ready' && drawingTarget && drawingOpenFor && drawingOpenFor === reportScope &&
+    {access.phase === 'ready' && drawingTarget && drawingOpen?.kind === 'part' && drawingOpen.scope === reportScope &&
       <PartDrawingDialog key={reportScope} target={drawingTarget} number={access.assignment.revision.number}
         trackRequest={trackSheetRequest} onAccessFailure={onDrawingAccessFailure}
-        onClose={() => setDrawingOpenFor(undefined)} focusAfterClose={focusAfterDrawing} />}
+        onClose={() => setDrawingOpen(undefined)} focusAfterClose={focusAfterDrawing} />}
+    {access.phase === 'ready' && drawingTarget && drawingOpen?.kind === 'assembly' && drawingOpen.scope === reportScope &&
+      <AssemblyDocumentsDialog key={reportScope} target={drawingTarget} number={access.assignment.revision.number}
+        trackRequest={trackSheetRequest} onAccessFailure={onDrawingAccessFailure}
+        onClose={() => setDrawingOpen(undefined)} focusAfterClose={focusAfterAssembly} />}
     {access.phase === 'loading' && <ModelLoading />}
     {access.phase === 'denied' && <Alert color="red" role="alert">Назначение недоступно.</Alert>}
     {access.phase === 'unavailable' && <Alert color="red" role="alert">
