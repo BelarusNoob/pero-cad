@@ -22,13 +22,14 @@ export interface PlannerAiAttachmentProps {
   upload(file: File, signal: AbortSignal): Promise<{ source: PlannerAiSource; rendition?: PlannerAiRendition }>;
   renderPage(sourceId: string, page: number, signal: AbortSignal): Promise<PlannerAiRendition>;
   disabled?: boolean;
+  compact?: boolean;
   onExpired: SessionExpired;
 }
 
 const sourceLabels = {
-  'room-plan': { file: 'План помещения', attach: 'Прикрепить план', replace: 'Заменить план', remove: 'Убрать план' },
-  'furniture-diagram': { file: 'Схема мебели', attach: 'Прикрепить схему', replace: 'Заменить схему', remove: 'Убрать схему' },
-  'reference': { file: 'Референс', attach: 'Прикрепить референс', replace: 'Заменить референс', remove: 'Убрать референс' },
+  'room-plan': { file: 'План помещения', short: 'План', attach: 'Прикрепить план', replace: 'Заменить план', remove: 'Убрать план' },
+  'furniture-diagram': { file: 'Схема мебели', short: 'Схема', attach: 'Прикрепить схему', replace: 'Заменить схему', remove: 'Убрать схему' },
+  'reference': { file: 'Референс', short: 'Референс', attach: 'Прикрепить референс', replace: 'Заменить референс', remove: 'Убрать референс' },
 } as const;
 const mimeTypes = ['image/jpeg', 'image/png', 'application/pdf'];
 const sha256 = /^[\da-f]{64}$/iu;
@@ -73,7 +74,7 @@ function choosePage(source: PlannerAiSource): PlannerAiAttachmentState {
 }
 
 export function PlannerAiAttachment(props: PlannerAiAttachmentProps) {
-  const { kind = 'room-plan', value, onChange, upload, renderPage, disabled } = props;
+  const { kind = 'room-plan', value, onChange, upload, renderPage, disabled, compact } = props;
   const labels = sourceLabels[kind];
   const input = useRef<HTMLInputElement>(null);
   const operation = useRef<Flight>(undefined);
@@ -184,6 +185,7 @@ export function PlannerAiAttachment(props: PlannerAiAttachmentProps) {
   const original = localAssetPath(source?.originalUrl);
   const preview = value?.stage === 'ready' ? localAssetPath(value.rendition.previewUrl) : undefined;
   const filename = value?.name;
+  const attachLabel = value ? labels.replace : labels.attach;
   return <div className="planner-ai-attachment" role="group" aria-label={labels.file} data-attachment-stage={value?.stage ?? 'empty'}>
     <input ref={input} hidden type="file" accept="image/jpeg,image/png,application/pdf,.jpg,.jpeg,.png,.pdf" disabled={disabled}
       onChange={event => {
@@ -193,13 +195,16 @@ export function PlannerAiAttachment(props: PlannerAiAttachmentProps) {
       }} />
     {filename && <div className="planner-ai-attachment-file">
       {preview && <img className="planner-ai-attachment-thumb" src={preview} alt={`Предпросмотр файла ${filename}`} loading="lazy" decoding="async" />}
-      <span className="planner-ai-attachment-name" title={filename}>{filename}</span>
+      <span className="planner-ai-attachment-name" title={filename}>
+        {compact && <span className="planner-ai-attachment-role" aria-hidden="true">{labels.file}</span>}{filename}
+      </span>
       <button type="button" className="icon-button" aria-label={labels.remove} disabled={disabled}
         onClick={() => { stop(); onChange(undefined); }}><X size={15} /></button>
     </div>}
     <div className="planner-ai-attachment-actions">
-      <button type="button" className="button small secondary" disabled={disabled} onClick={() => input.current?.click()}>
-        <Paperclip size={15} />{value ? labels.replace : labels.attach}
+      <button type="button" className="button small secondary" aria-label={attachLabel} title={compact ? attachLabel : undefined}
+        disabled={disabled} onClick={() => input.current?.click()}>
+        <Paperclip size={15} />{compact && !value ? labels.short : attachLabel}
       </button>
       {original && <a className="button small text-action" href={original} download={source?.name}><Download size={14} />Скачать исходник</a>}
     </div>

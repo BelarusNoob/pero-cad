@@ -43,7 +43,8 @@ try {
   const panel = page.getByRole('complementary', { name: /ИИ.?помощник/u });
   const ask = panel.getByRole('button', { name: 'Получить предложение', exact: true });
   const instruction = panel.getByRole('textbox', { name: 'Команда для ИИ', exact: true });
-  const uploadField = panel.locator('input[type="file"]');
+  const roomSlot = panel.getByRole('group', { name: 'План помещения', exact: true });
+  const uploadField = roomSlot.locator('input[type="file"]');
   async function upload(file) {
     const waiting = page.waitForResponse(response => response.url() === api + '/sources' && response.request().method() === 'POST');
     await uploadField.setInputFiles(file);
@@ -65,8 +66,8 @@ try {
   assert.equal(source.pageCount, 2);
   assert.equal(source.sha256, pdfSha256);
   assert.equal(unselected, undefined, 'Для многостраничного документа выбирается страница');
-  await panel.locator('[data-attachment-stage="choosing-page"]').waitFor();
-  const chooser = panel.getByRole('combobox', { name: /Страница/u });
+  await roomSlot.and(page.locator('[data-attachment-stage="choosing-page"]')).waitFor();
+  const chooser = roomSlot.getByRole('combobox', { name: /Страница/u });
   const pageEndpoint = `${api}/sources/${source.id}/renditions`;
   await Promise.all([
     page.waitForRequest(request => request.url() === pageEndpoint && request.method() === 'POST' && request.postDataJSON().page === 1),

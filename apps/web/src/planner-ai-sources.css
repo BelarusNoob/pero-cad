@@ -1,0 +1,7 @@
+.planner-ai-sources { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 6px; min-width: 0; }
+.planner-ai-sources > .planner-ai-attachment:not([data-attachment-stage='empty']) { flex: 1 1 100%; }
+.planner-ai-sources .planner-ai-attachment-role { display: block; color: var(--muted); font-size: 11px; }
+
+@media (max-width: 620px) {
+  .planner-ai-sources > .planner-ai-attachment[data-attachment-stage='empty'] .button { min-height: 36px; }
+}

@@ -17,6 +17,7 @@ export interface PlannerAiProposal {
   summary: string[];
   expiresAt: string;
   inference?: PlannerAiInference;
+  inferences?: PlannerAiInference[];
 }
 
 export type PlannerAiReply = PlannerAiProposal | {
@@ -24,4 +25,5 @@ export type PlannerAiReply = PlannerAiProposal | {
   baseRevisionId: string;
   message: string;
   inference?: PlannerAiInference;
+  inferences?: PlannerAiInference[];
 };

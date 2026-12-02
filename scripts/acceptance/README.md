@@ -76,6 +76,12 @@ node scripts/acceptance/browser/cad-ai-commands.mjs --base-url "$PERO_BASE_URL"
 node scripts/acceptance/browser/cad-room-plan-source.mjs --base-url "$PERO_BASE_URL" --pdf "$PERO_ROOM_PDF" --unscaled "$PERO_ROOM_WITHOUT_SCALE"
 ```
 
+`cad-vision-furniture.mjs` отправляет три выбранных файла одной командой. Он сверяет шаги распознавания, физические размеры трёх модулей, подобранный фасадный декор и SHA-256 всех исходников. Следующая текстовая правка сохраняет эти связи. `--b3d-out` записывает выгрузку для открытия в БАЗИСе.
+
+```sh
+node scripts/acceptance/browser/cad-vision-furniture.mjs --base-url "$PERO_BASE_URL" --pdf "$PERO_ROOM_PDF" --furniture "$PERO_FURNITURE_DRAWING" --reference "$PERO_STYLE_REFERENCE" --b3d-out "$PERO_NATIVE_TEST_FILE"
+```
+
 `cad-walls.mjs` рисует на пустом 3D-холсте косой замкнутый контур и проверяет пол после перезагрузки. В отдельной комнате он задаёт длину незамкнутой стены по линейке и сверяет 1 235 мм в сохранённой редакции.
 
 ```sh

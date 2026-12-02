@@ -27,7 +27,7 @@ export type PlannerAiCommand = z.infer<typeof plannerAiCommandsSchema>[number];
 export type PlannerRoomVisionAnswer = { kind: 'commands'; commands: PlannerAiCommand[] } | { kind: 'clarify'; message: string };
 
 const operation = 'planner_room_plan';
-const deadlineMs = 75_000;
+const deadlineMs = 125_000;
 const labelLimit = 96;
 const imageFrame = 1000;
 const screen = z.number().finite().min(0).max(imageFrame);
