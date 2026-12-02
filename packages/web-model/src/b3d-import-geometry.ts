@@ -2,7 +2,7 @@ import { area, distance, endpoint, offsetPath, projectedRange, sweep, transformP
 import { framePoint, framedPanelBounds, geometryBounds } from './frames.js';
 import { clipToolSection } from './milling-profile.js';
 import { validateMilling } from './milling.js';
-import { badNative, nativeChild, nativeContour, nativeValue, type NativeNode } from './native-artifact.js';
+import { badNative, nativeChild, nativeContour, nativeValue, type B3dImportProfile, type NativeNode } from './native-artifact.js';
 import { validateContourTopology, validateOpenPathTopology, validatePanelHoles } from './scene-edits-panel.js';
 import type { Edge, Frame, Hole, Milling, ScenePanel, Segment, Solid, Vec2, Vec3 } from './spec.js';
 
@@ -248,24 +248,57 @@ function validatePockets(holes: Hole[], contours: Segment[][], thickness: number
   }
 }
 
+const previewEdgeFields = new Set(['Elem', 'Mat', 'Thick', 'Width', 'Sign', 'Clip', 'Allowance', 'Overhung', 'Cut']);
+
+function previewEdgeAllowance(edge: NativeNode): number {
+  const fields = new Set(edge.children.map(field => field.name));
+  const allowance = fields.has('Allowance') ? nativeValue(edge, 'Allowance') : 0;
+  if (edge.name !== 'Butt' || edge.value !== undefined || fields.size !== edge.children.length ||
+      edge.children.some(field => field.children.length || !previewEdgeFields.has(field.name)) ||
+      ['Mat', 'Sign'].some(name => fields.has(name) && typeof nativeValue(edge, name) !== 'string') ||
+      (fields.has('Clip') && nativeValue(edge, 'Clip') !== false) ||
+      ['Overhung', 'Cut'].some(name => fields.has(name) && nativeValue(edge, name) !== 0) ||
+      !measured(allowance) || allowance < 0) {
+    return badNative('неподдерживаемая обработка кромки.');
+  }
+  return allowance;
+}
+
 function panelEdges(node: NativeNode, rings: Ring[], thickness: number,
-  addMaterial: (edge: NativeNode, thickness: number) => string): Edge[] {
+  addMaterial: (edge: NativeNode, thickness: number) => string, profile: B3dImportProfile): {
+    edges: Edge[]; unsupportedEdges: number;
+  } {
   const used = new Set<number>();
   const location = new Map<number, { contourIndex: number; segmentIndex: number }>();
   rings.forEach((ring, contourIndex) => ring.sourceIndices.forEach((source, segmentIndex) =>
     location.set(source, { contourIndex, segmentIndex })));
-  return (nativeChild(node, 'Butts')?.children ?? []).map(edge => {
+  const records = nativeChild(node, 'Butts')?.children ?? [];
+  const duplicateCounts = new Map<number, number>();
+  if (profile === '25.17') {
+    for (const edge of records) {
+      const source = nativeValue(edge, 'Elem');
+      if (typeof source === 'number') duplicateCounts.set(source, (duplicateCounts.get(source) ?? 0) + 1);
+    }
+  }
+  const edges: Edge[] = [];
+  let unsupportedEdges = 0;
+  for (const edge of records) {
     const source = nativeValue(edge, 'Elem');
-    const pos = typeof source === 'number' && !used.has(source) ? location.get(source) : undefined;
+    const pos = typeof source === 'number' && (profile === '25.17' || !used.has(source)) ? location.get(source) : undefined;
     if (!pos || typeof source !== 'number') return badNative('кромка ссылается на неверный участок.');
     used.add(source);
-    if (nativeValue(edge, 'Clip') === true || (nativeValue(edge, 'Allowance') ?? 0) !== 0 ||
-        (nativeValue(edge, 'Overhung') ?? 0) !== 0)
+    if (profile === '10.13' && (nativeValue(edge, 'Clip') === true || (nativeValue(edge, 'Allowance') ?? 0) !== 0 ||
+        (nativeValue(edge, 'Overhung') ?? 0) !== 0))
       badNative('неподдерживаемая обработка кромки.');
     const edgeThickness = positiveDimension(nativeValue(edge, 'Thick'), 'толщина кромки');
     const width = positiveDimension(nativeValue(edge, 'Width') ?? thickness, 'ширина кромки');
-    return { ...pos, materialId: addMaterial(edge, edgeThickness), thickness: edgeThickness, width };
-  });
+    if (profile === '25.17' && (previewEdgeAllowance(edge) > 0 || (duplicateCounts.get(source) ?? 0) > 1)) {
+      unsupportedEdges++;
+      continue;
+    }
+    edges.push({ ...pos, materialId: addMaterial(edge, edgeThickness), thickness: edgeThickness, width });
+  }
+  return { edges, unsupportedEdges };
 }
 
 function cylindricalPanel(node: NativeNode, frame: Frame, thickness: number, width: number, height: number,
@@ -305,7 +338,9 @@ function cylindricalPanel(node: NativeNode, frame: Frame, thickness: number, wid
 }
 
 export function readPanelGeometry(node: NativeNode, world: Frame, budget: GeometryBudget,
-  addEdgeMaterial: (edge: NativeNode, thickness: number) => string): { shape: PanelShape; unsupportedCuts: number } {
+  addEdgeMaterial: (edge: NativeNode, thickness: number) => string, profile: B3dImportProfile = '10.13'): {
+    shape: PanelShape; unsupportedCuts: number; unsupportedEdges: number;
+  } {
   const thickness = positiveDimension(nativeValue(node, 'Thick'), 'толщина панели');
   const rings = ringsOf(curveList(node, 'Contour', budget), budget);
   const outline = rings[0].segments;
@@ -325,7 +360,7 @@ export function readPanelGeometry(node: NativeNode, world: Frame, budget: Geomet
     else if (decoded.kind === 'hole') holes.push(decoded.hole);
     else milling.push(decoded.milling);
   }
-  const edges = panelEdges(node, rings, thickness, addEdgeMaterial);
+  const { edges, unsupportedEdges } = panelEdges(node, rings, thickness, addEdgeMaterial, profile);
   const profileVertices = contours.reduce((total, ring) => total + vertexCount(ring, .1), 0);
   validatePockets(holes, contours, thickness, profileVertices, budget);
   let vertices = profileVertices + 40 * holes.length;
@@ -344,13 +379,13 @@ export function readPanelGeometry(node: NativeNode, world: Frame, budget: Geomet
     const strips = Math.ceil(width / (2 * result.bend.outerRadius * subdivision(result.bend.outerRadius, .1)));
     chargeGeometry(budget, (4 * vertices + 4) * Math.max(strips, 1));
     checkImportBounds(result);
-    return { shape: { ...common, ...result }, unsupportedCuts };
+    return { shape: { ...common, ...result }, unsupportedCuts, unsupportedEdges };
   }
   const frame = { ...world, origin: framePoint(world, [u0, v0, 0]), thickness, width, height };
   const bounds = framedPanelBounds(contours, thickness, frame);
   chargeGeometry(budget, 4 * vertices + 4);
   checkImportBounds(bounds);
-  return { shape: { ...common, frame, ...bounds }, unsupportedCuts };
+  return { shape: { ...common, frame, ...bounds }, unsupportedCuts, unsupportedEdges };
 }
 
 export function readSolidGeometry(node: NativeNode, type: number, frame: Frame, budget: GeometryBudget): SolidShape {
