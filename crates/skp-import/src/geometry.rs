@@ -9,6 +9,7 @@ pub const TRIANGLE_LIMIT: usize = 800_000;
 
 pub struct FaceMesh {
     local: Vec<DVec3>,
+    vertex_ids: Vec<u32>,
     projected: Vec<DVec2>,
     triangles: Vec<[usize; 3]>,
     normal: DVec3,
@@ -72,6 +73,16 @@ impl PlacementTransform {
             normal: linear.inverse().transpose(),
             mirror: determinant < 0.,
         })
+    }
+
+    fn normal_for_side(&self, local: DVec3, back: bool) -> Result<[f32; 3]> {
+        let normal = (self.normal * local)
+            .try_normalize()
+            .filter(|n| n.is_finite())
+            .ok_or("Некорректная нормаль экземпляра SKP.")?;
+        Ok(y_up(if back { -normal } else { normal })
+            .as_vec3()
+            .to_array())
     }
 }
 
@@ -214,6 +225,7 @@ pub fn triangulate(mesh: &Mesh, face: &MeshFace, budget: &mut usize) -> Result<F
             .ok_or("Некорректный индекс вершины SKP.")?,
     );
     let mut local = Vec::with_capacity(corners);
+    let mut vertex_ids = Vec::with_capacity(corners);
     let mut projected = Vec::with_capacity(corners);
     let mut ranges = Vec::with_capacity(face.holes.len() + 1);
     for ring in rings {
@@ -233,6 +245,7 @@ pub fn triangulate(mesh: &Mesh, face: &MeshFace, budget: &mut usize) -> Result<F
                 return Err("Некорректная или неплоская грань SKP.");
             }
             local.push(point);
+            vertex_ids.push(index);
             projected.push(DVec2::new(offset.dot(u), offset.dot(v)));
         }
         ranges.push(start..local.len());
@@ -273,6 +286,7 @@ pub fn triangulate(mesh: &Mesh, face: &MeshFace, budget: &mut usize) -> Result<F
     }
     Ok(FaceMesh {
         local,
+        vertex_ids,
         projected,
         triangles,
         normal,
@@ -290,14 +304,20 @@ impl FaceMesh {
         placed: &PlacementTransform,
         back: bool,
         texture: Option<&UvXform>,
+        smooth: Option<&BTreeMap<u32, DVec3>>,
     ) -> Result<f64> {
-        let normal = (placed.normal * self.normal)
-            .try_normalize()
-            .filter(|n| n.is_finite())
-            .ok_or("Некорректная нормаль экземпляра SKP.")?;
-        let normal = y_up(if back { -normal } else { normal })
-            .as_vec3()
-            .to_array();
+        let normal = placed.normal_for_side(self.normal, back)?;
+        let per_corner = smooth
+            .map(|smooth| {
+                self.vertex_ids
+                    .iter()
+                    .map(|vertex| match smooth.get(vertex) {
+                        Some(normal) => placed.normal_for_side(*normal, back),
+                        None => Ok(normal),
+                    })
+                    .collect::<Result<Vec<_>>>()
+            })
+            .transpose()?;
         let point = |index: usize| y_up(placed.matrix.transform_point3(self.local[index]));
         let uv = |index: usize| {
             texture.map_or(self.projected[index], |mapping| {
@@ -331,7 +351,7 @@ impl FaceMesh {
                 }
                 out.push(Vertex {
                     position: p.as_vec3().to_array(),
-                    normal,
+                    normal: per_corner.as_ref().map_or(normal, |normals| normals[index]),
                     uv: uv.as_vec2().to_array(),
                 });
             }
@@ -340,16 +360,17 @@ impl FaceMesh {
     }
 }
 
+pub(crate) fn component_root(roots: &mut [usize], mut index: usize) -> usize {
+    while roots[index] != index {
+        roots[index] = roots[roots[index]];
+        index = roots[index];
+    }
+    index
+}
+
 pub fn connected_faces(mesh: &Mesh, faces: &[usize]) -> Vec<Vec<usize>> {
     let mut roots: Vec<_> = (0..faces.len()).collect();
     let mut edges = BTreeMap::<(u32, u32), usize>::new();
-    fn root(roots: &mut [usize], mut index: usize) -> usize {
-        while roots[index] != index {
-            roots[index] = roots[roots[index]];
-            index = roots[index];
-        }
-        index
-    }
     for (slot, &face) in faces.iter().enumerate() {
         let face = &mesh.faces[face];
         for ring in std::iter::once(&face.outer).chain(&face.holes) {
@@ -357,8 +378,8 @@ pub fn connected_faces(mesh: &Mesh, faces: &[usize]) -> Vec<Vec<usize>> {
                 let b = ring[(i + 1) % ring.len()];
                 let key = (a.min(b), a.max(b));
                 if let Some(&other) = edges.get(&key) {
-                    let left = root(&mut roots, slot);
-                    let right = root(&mut roots, other);
+                    let left = component_root(&mut roots, slot);
+                    let right = component_root(&mut roots, other);
                     roots[left.max(right)] = left.min(right);
                 } else {
                     edges.insert(key, slot);
@@ -368,7 +389,10 @@ pub fn connected_faces(mesh: &Mesh, faces: &[usize]) -> Vec<Vec<usize>> {
     }
     let mut groups = BTreeMap::<usize, Vec<usize>>::new();
     for (slot, &face) in faces.iter().enumerate() {
-        groups.entry(root(&mut roots, slot)).or_default().push(face);
+        groups
+            .entry(component_root(&mut roots, slot))
+            .or_default()
+            .push(face);
     }
     groups.into_values().collect()
 }
@@ -406,7 +430,7 @@ mod tests {
         let placement = PlacementTransform::new(DMat4::IDENTITY).unwrap();
         let mut vertices = Vec::new();
         let area = generated
-            .append_vertices(&mut vertices, &placement, false, None)
+            .append_vertices(&mut vertices, &placement, false, None, None)
             .unwrap();
         assert_eq!(generated.triangle_count(), 8);
         assert!((area - 0.96).abs() < 1e-12);
