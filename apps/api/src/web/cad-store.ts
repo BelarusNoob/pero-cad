@@ -31,6 +31,14 @@ export interface CadProjectSummary {
   status: CadImportStatus;
 }
 
+export interface CadLibraryProject extends CadProjectSummary {
+  folderId: string | null;
+  orderNumber: string | null;
+  priceByn: string | null;
+}
+
+type CadLibraryFilter = { projectId?: string; q?: string; folderId?: string | null };
+
 export interface CadRevision {
   id: string;
   number: number;
@@ -179,6 +187,21 @@ export class CadStore {
       ORDER BY updated_at DESC, p.id
     `, [owner]);
     return rows.map(summary);
+  }
+
+  async listLibrary(owner: string, filter: CadLibraryFilter, db: Queryable = this.pool): Promise<CadLibraryProject[]> {
+    const { rows } = await db.query<ProjectRow & {
+      folder_id: string | null; order_number: string | null; price_byn: string | null;
+    }>(`
+      SELECT ${summaryColumns}, p.folder_id, p.order_number, p.price_byn::text AS price_byn
+      ${latestJob}
+      WHERE p.owner_key=$1 AND p.kind='import'
+        AND ($2::uuid IS NULL OR p.id=$2)
+        AND (NOT $3::boolean OR p.folder_id IS NOT DISTINCT FROM $4::uuid)
+        AND ($5::text IS NULL OR strpos(lower(p.name),lower($5))>0 OR strpos(lower(p.order_number),lower($5))>0)
+      ORDER BY updated_at DESC, p.id
+    `, [owner, filter.projectId ?? null, filter.folderId !== undefined, filter.folderId ?? null, filter.q ?? null]);
+    return rows.map(row => ({ ...summary(row), folderId: row.folder_id, orderNumber: row.order_number, priceByn: row.price_byn }));
   }
 
   async project(owner: string, projectId: string): Promise<CadProject> {
