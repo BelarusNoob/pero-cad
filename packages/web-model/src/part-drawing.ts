@@ -1,3 +1,4 @@
+import { unresolvedFastenersNote, verifyB3dFastenerHoles } from './b3d-fastener-coverage.js';
 import { area, axes, distance, endpoint, rectangle, sample, segmentLength, transformPath } from './contours.js';
 import { validateMilling } from './milling.js';
 import type { DrawingOperation, DrawingSegment, PanelDrawing, PanelDrawingEntry, PanelDrawingView } from './part-drawing-types.js';
@@ -238,6 +239,7 @@ export function createPartDrawing(
     warning.code === 'UNSUPPORTED_B3D_MACHINING'
       ? `Операции обработки, требующие сверки с исходным B3D (${warning.count}).`
       : `Записи кромки, требующие сверки с исходным B3D (${warning.count}).`);
+  if (scene.unresolvedB3dFasteners) notes.push(unresolvedFastenersNote(scene.unresolvedB3dFasteners), verifyB3dFastenerHoles);
   if (entry.bent) notes.push('Показана наружная развёртка гнутой панели.');
   const holes = panel.holes ?? [];
   const contourPoints = holes.length || panel.milling?.length ? sampleCount(contours) : 0;

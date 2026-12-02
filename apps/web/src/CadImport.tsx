@@ -1,9 +1,10 @@
 import { Alert, Button, Drawer, Progress, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { ArrowLeft, Box, ClipboardCheck, ClipboardList, Download, FilePenLine, FolderOpen, LoaderCircle, Upload, Users } from 'lucide-react';
+import { ArrowLeft, Box, ClipboardCheck, ClipboardList, Download, FilePenLine, FolderOpen, Layers, LoaderCircle, QrCode, Scissors, Upload, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ApiError, errorText } from './api';
+import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
 import { CadLibrary } from './CadLibrary';
 import type { CadProjectSummary } from './cad-library-api';
 import { CadUploadFileMismatch, createCadUploadAttempt, forgetCadUpload, legacyCadUploadSize, maxCadUploadSize,
@@ -38,6 +39,9 @@ import { useCadMutation } from './use-cad-mutation';
 import { useCadRead } from './use-cad-read';
 import type { SessionExpired } from './use-cad-read';
 import './cad-import-mantine.css';
+
+const CuttingDialog = lazy(() => import('./CuttingDialog').then(module => ({ default: module.CuttingDialog })));
+const CadLabelsDialog = lazy(() => import('./CadLabelsDialog').then(module => ({ default: module.CadLabelsDialog })));
 
 type ImportStatus = CadProjectSummary['status'];
 type CadRevision = { id: string; number: number; createdAt: string; sourceName: string; sourceFormat: 'b3d' | 'skp' };
@@ -294,8 +298,9 @@ type TextureEditor = {
   onConflict: () => void;
 };
 
-function CadRevisionView({ projectId, revision, dark, appearance, motions, textureEditor, checks, onExpired }: {
+function CadRevisionView({ projectId, revision, dark, appearance, motions, textureEditor, checks, onExpired, focusPartId }: {
   projectId: string; revision: CadRevision; dark: boolean; onExpired: SessionExpired;
+  focusPartId?: string;
   appearance?: Omit<OwnerDecorActions, 'mode' | 'saved'>;
   motions?: OwnerMotionActions;
   textureEditor?: TextureEditor;
@@ -326,7 +331,7 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
     {base.failed && <CadReadError message="Не удалось показать сохранённые декоры." onRetry={base.retry} />}
     <Suspense fallback={loading}>
       <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
-        dark={dark} allowLegacyMaterials={false} reviewAppearance={editor.reviewAppearance}
+        dark={dark} allowLegacyMaterials={false} reviewAppearance={editor.reviewAppearance} focusPartId={focusPartId}
         onMotionSettings={motions?.editable && !motions.busy && !editor.panel ? setMotionPart : undefined}
         reviewComment={{ active: commentView.active }} />
     </Suspense>
@@ -340,9 +345,10 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
 
 function noPoll() { return false; }
 
-function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest,
+function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest,
   incomingTextures, onTexturesClosed, onModels, onRevision, onExpired }: {
   id: string; revisionId?: string; dark: boolean; compact: boolean; assignmentsEnabled: boolean;
+  focusPartId?: string;
   trackAssignmentRequest: (signal: AbortSignal) => () => boolean;
   trackReviewRequest: (signal: AbortSignal) => () => boolean;
   incomingTextures?: TextureFolder;
@@ -363,9 +369,17 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   const [checksOpenFor, setChecksOpenFor] = useState<string>();
   const checksTrigger = useRef<HTMLButtonElement>(null);
   const focusAfterChecks = useCallback(() => toolsTrigger.current ?? checksTrigger.current, []);
-  const [drawingOpenFor, setDrawingOpenFor] = useState<string>();
+  const [cuttingOpenFor, setCuttingOpenFor] = useState<string>();
+  const cuttingTrigger = useRef<HTMLButtonElement>(null);
+  const focusAfterCutting = useCallback(() => toolsTrigger.current ?? cuttingTrigger.current, []);
+  const [labelsOpenFor, setLabelsOpenFor] = useState<string>();
+  const labelsTrigger = useRef<HTMLButtonElement>(null);
+  const focusAfterLabels = useCallback(() => toolsTrigger.current ?? labelsTrigger.current, []);
+  const [drawingOpen, setDrawingOpen] = useState<{ scope: string; kind: 'part' | 'assembly' }>();
   const drawingTrigger = useRef<HTMLButtonElement>(null);
+  const assemblyTrigger = useRef<HTMLButtonElement>(null);
   const focusAfterDrawing = useCallback(() => toolsTrigger.current ?? drawingTrigger.current, []);
+  const focusAfterAssembly = useCallback(() => toolsTrigger.current ?? assemblyTrigger.current, []);
   const drawingFailure = useCallback((failure: ApiError) => { if (failure.status === 401) onExpired(failure); }, [onExpired]);
   const [textureScope, setTextureScope] = useState<{ revisionId: string; folder?: TextureFolder }>();
   const [savedRevision, setSavedRevision] = useState<{ kind: CadRevisionEdit['kind'] | 'texture-folder'; number: number }>();
@@ -386,14 +400,21 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   const assignmentRevision = assignmentsEnabled && project?.kind === 'import' ? selectedRevision : undefined;
   const assignmentScope = assignmentRevision && `${assignmentRevision.id}/${revisionId ?? ''}`;
   const reportScope = selectedRevision && `${selectedRevision.id}/${revisionId ?? ''}`;
+  const cuttingScope = project?.kind === 'import' ? reportScope : undefined;
   if (assignmentOpenFor && assignmentOpenFor !== assignmentScope) setAssignmentOpenFor(undefined);
   if (sheetOpenFor && sheetOpenFor !== reportScope) setSheetOpenFor(undefined);
   if (checksOpenFor && checksOpenFor !== reportScope) setChecksOpenFor(undefined);
-  if (drawingOpenFor && drawingOpenFor !== reportScope) setDrawingOpenFor(undefined);
+  if (cuttingOpenFor && cuttingOpenFor !== cuttingScope) setCuttingOpenFor(undefined);
+  if (labelsOpenFor && labelsOpenFor !== reportScope) setLabelsOpenFor(undefined);
+  if (drawingOpen && drawingOpen.scope !== reportScope) setDrawingOpen(undefined);
   if (textureScope && textureScope.revisionId !== revision?.id) setTextureScope(undefined);
   if (!project) return <main className="cad-workspace workspace">
     {info.error ? <CadReadError message={info.error} onRetry={() => info.refresh()} /> :
       <div className="empty-state" role="status"><LoaderCircle className="spin" size={27} />Загружаем модель…</div>}
+  </main>;
+  if (revisionId !== undefined && !selectedRevision) return <main className="cad-workspace workspace">
+    <Alert color="yellow" role="alert">Эта редакция недоступна.</Alert>
+    <Button variant="default" onClick={onModels}>Загруженные модели</Button>
   </main>;
   const editable = isCurrent && !pending(project) && !uploadOpen;
   const texturesOpen = editable && !!textureScope && textureScope.revisionId === revision?.id;
@@ -459,8 +480,23 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
     {reportScope && <Button ref={drawingTrigger} type="button" variant="default" className="production-sheet-trigger"
       aria-haspopup="dialog" leftSection={<FilePenLine size={16} aria-hidden="true" />} onClick={() => {
         setToolsOpen(false);
-        setDrawingOpenFor(reportScope);
+        setDrawingOpen({ scope: reportScope, kind: 'part' });
       }}>Чертежи деталей</Button>}
+    {reportScope && <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger"
+      aria-haspopup="dialog" leftSection={<Layers size={16} aria-hidden="true" />} onClick={() => {
+        setToolsOpen(false);
+        setDrawingOpen({ scope: reportScope, kind: 'assembly' });
+      }}>Сборочные виды</Button>}
+    {cuttingScope && <Button ref={cuttingTrigger} type="button" variant="default" className="production-sheet-trigger"
+      aria-haspopup="dialog" leftSection={<Scissors size={16} aria-hidden="true" />} onClick={() => {
+        setToolsOpen(false);
+        setCuttingOpenFor(cuttingScope);
+      }}>Раскрой</Button>}
+    {reportScope && <Button ref={labelsTrigger} type="button" variant="default" className="production-sheet-trigger"
+      aria-haspopup="dialog" leftSection={<QrCode size={16} aria-hidden="true" />} onClick={() => {
+        setToolsOpen(false);
+        setLabelsOpenFor(reportScope);
+      }}>Бирки</Button>}
     {!uploadOpen && <button className="button secondary" type="button" disabled={pending(project) || mutation.busy}
       onClick={() => { setToolsOpen(false); setUploadOpen(true); }}><Upload size={16} />Загрузить редакцию</button>}
     {editable && revision && <Button type="button" variant="default" disabled={mutation.busy}
@@ -475,7 +511,8 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
       }}>Назначения сборщиков</Button>}
   </div>;
   const mobileActions = (share: ReactNode) => <Drawer opened={toolsOpen} onClose={() => setToolsOpen(false)}
-    title="Действия модели" position="bottom" keepMounted radius="lg" returnFocus={!sheetOpenFor && !checksOpenFor && !drawingOpenFor}
+    title="Действия модели" position="bottom" keepMounted radius="lg"
+    returnFocus={!sheetOpenFor && !checksOpenFor && !drawingOpen && !cuttingOpenFor && !labelsOpenFor}
     classNames={{ content: 'cad-import-tools' }}
     closeButtonProps={{ 'aria-label': 'Закрыть' }}>
     {actions}
@@ -501,10 +538,26 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
       <ProductionSheetDialog key={reportScope} target={{ projectId: id, revisionId: selectedRevision.id }}
         number={selectedRevision.number} trackRequest={trackAssignmentRequest} onExpired={onExpired}
         onClose={() => setSheetOpenFor(undefined)} focusAfterClose={focusAfterSheet} />}
-    {selectedRevision && drawingTarget && drawingOpenFor && drawingOpenFor === reportScope &&
+    {selectedRevision && cuttingOpenFor && cuttingOpenFor === cuttingScope &&
+      <Suspense fallback={<div className="cad-status" role="status">Загружаем раскрой…</div>}>
+        <CuttingDialog key={cuttingScope} opened projectId={id} revisionId={selectedRevision.id} revisionNumber={selectedRevision.number}
+          trackRequest={trackAssignmentRequest} onExpired={onExpired} onClose={() => setCuttingOpenFor(undefined)}
+          focusAfterClose={focusAfterCutting} />
+      </Suspense>}
+    {selectedRevision && labelsOpenFor && labelsOpenFor === reportScope &&
+      <Suspense fallback={<div className="cad-status" role="status">Загружаем бирки…</div>}>
+        <CadLabelsDialog key={reportScope} projectId={id} revisionId={selectedRevision.id} number={selectedRevision.number}
+          trackRequest={trackAssignmentRequest} onAccessFailure={drawingFailure} onClose={() => setLabelsOpenFor(undefined)}
+          focusAfterClose={focusAfterLabels} />
+      </Suspense>}
+    {selectedRevision && drawingTarget && drawingOpen?.kind === 'part' && drawingOpen.scope === reportScope &&
       <PartDrawingDialog key={reportScope} target={drawingTarget} number={selectedRevision.number}
         trackRequest={trackAssignmentRequest} onAccessFailure={drawingFailure}
-        onClose={() => setDrawingOpenFor(undefined)} focusAfterClose={focusAfterDrawing} />}
+        onClose={() => setDrawingOpen(undefined)} focusAfterClose={focusAfterDrawing} />}
+    {selectedRevision && drawingTarget && drawingOpen?.kind === 'assembly' && drawingOpen.scope === reportScope &&
+      <AssemblyDocumentsDialog key={reportScope} target={drawingTarget} number={selectedRevision.number}
+        trackRequest={trackAssignmentRequest} onAccessFailure={drawingFailure}
+        onClose={() => setDrawingOpen(undefined)} focusAfterClose={focusAfterAssembly} />}
     {assignmentRevision && assignmentOpenFor === assignmentScope &&
       <ModelAssignments key={assignmentScope} projectId={id} revision={assignmentRevision} trackRequest={trackAssignmentRequest}
         onExpired={onExpired} onClose={() => {
@@ -523,6 +576,7 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
       onQueued={next => { info.refresh(next); setUploadOpen(false); onRevision(); }} />}
     <section className="workspace-panel cad-review-view" aria-label="Просмотр модели">
       {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
+        focusPartId={revisionId === revision.id ? focusPartId : undefined}
         checks={checksOpenFor && checksOpenFor === reportScope ? {
           trackRequest: trackAssignmentRequest, onClose: () => setChecksOpenFor(undefined), focusAfterClose: focusAfterChecks,
         } : undefined}
@@ -536,10 +590,11 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   </main>;
 }
 
-export function CadImport({ projectId, revisionId, account, dark, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest,
+export function CadImport({ projectId, revisionId, focusPartId, account, dark, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest,
   onHome, onModels, onProject, onRevision, onExpired }: {
   projectId?: string;
   revisionId?: string;
+  focusPartId?: string;
   account: ReactNode;
   dark: boolean;
   assignmentsEnabled: boolean;
@@ -566,7 +621,7 @@ export function CadImport({ projectId, revisionId, account, dark, assignmentsEna
       </button>
       {account}
     </header>}
-    {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} dark={dark} compact={compact}
+    {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} focusPartId={focusPartId} dark={dark} compact={compact}
       assignmentsEnabled={assignmentsEnabled} trackAssignmentRequest={trackAssignmentRequest} onModels={onModels}
       incomingTextures={incoming?.projectId === projectId ? incoming.textures : undefined} onTexturesClosed={() => {
         setIncoming(current => current?.projectId === projectId ? undefined : current);

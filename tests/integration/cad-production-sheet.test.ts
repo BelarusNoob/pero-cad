@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import Fastify, { type FastifyInstance } from 'fastify';
+import { unzipSync } from 'fflate';
+import { PDFDocument } from 'pdf-lib';
 import pg from 'pg';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { calculateProductionSheet, changeWebMaterial, compileWebModel, demoWebSpec, materialOptions } from '@bazis/web-model';
@@ -262,5 +264,63 @@ describe.skipIf(!database)('закрытая ведомость CAD через H
     expect((await request(guest, undefined, { headers })).status).toBe(403);
     expect((await request(`cad/projects/${saved.projectId}/assignments/${assigned}`, master, { method: 'DELETE' })).status).toBe(204);
     expect((await request(assignmentPath, assembler)).status).toBe(404);
+  });
+
+  it('выдаёт комплект и виды одной редакции в SVG, PNG, PDF и ZIP по разрешённой области', async () => {
+    const saved = await legacyProject(new CadStore(pool), master.ownerKey);
+    const drawings = `cad/projects/${saved.projectId}/revisions/${saved.revisionId}/drawings`;
+    const basePath = `cad/projects/${saved.projectId}/revisions/${saved.revisionId}/assembly-documents`;
+    const response = await request(basePath, master);
+    expect(response.status).toBe(200);
+    const { revisionId, plan } = await response.json() as { revisionId: string; plan: {
+      scopes: { key: string; kind: string; views: { key: string }[] }[]; orderNote: string;
+    } };
+    expect(revisionId).toBe(saved.revisionId);
+    expect(plan.orderNote).toMatch(/Порядок монтажа не подтверждён/u);
+    const product = plan.scopes.find(scope => scope.kind === 'product')!;
+    const model = plan.scopes.find(scope => scope.kind === 'module')!;
+    expect(product.views[0]?.key).toBe('overview');
+    expect(model.views[0]?.key).toBe('overview');
+
+    const selection = `scope=${encodeURIComponent(product.key)}&view=overview`;
+    const view = await request(`${basePath}/view?${selection}&format=svg`, master);
+    expect(view.status).toBe(200);
+    expect(view.headers.get('x-pero-revision-id')).toBe(revisionId);
+    expect(await view.text()).toContain('Редакция 01');
+    const png = await request(`${basePath}/view?${selection}&format=png`, master);
+    expect(png.status).toBe(200);
+    expect(Buffer.from(await png.arrayBuffer()).subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
+    const pdf = await request(`${basePath}/package?scope=${encodeURIComponent(model.key)}&format=pdf`, master);
+    expect(pdf.status).toBe(200);
+    expect(pdf.headers.get('content-type')).toBe('application/pdf');
+    expect((await PDFDocument.load(await pdf.arrayBuffer())).getPageCount()).toBeGreaterThan(1);
+    const zip = await request(`${basePath}/package?scope=${encodeURIComponent(product.key)}&format=zip`, master);
+    expect(zip.status).toBe(200);
+    expect(zip.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+    const files = unzipSync(new Uint8Array(await zip.arrayBuffer()));
+    expect(Object.keys(files).some(path => /\.b3d$|\.skp$/iu.test(path))).toBe(false);
+    expect(JSON.parse(Buffer.from(files['manifest.json']!).toString('utf8'))).toMatchObject({ revisionId });
+
+    const { parts } = await (await request(drawings, master)).json() as { parts: { partId: string }[] };
+    const partPdf = await request(`${drawings}/${encodeURIComponent(parts[0]!.partId)}?view=face-a&format=pdf`, master);
+    expect(partPdf.status).toBe(200);
+    expect((await PDFDocument.load(await partPdf.arrayBuffer())).getPageCount()).toBeGreaterThan(0);
+    expect((await request(basePath, foreignMaster)).status).toBe(404);
+    const assigned = await assign(saved);
+    expect((await request(`assembly/assignments/${assigned}/assembly-documents/view?${selection}&format=svg`, assembler)).status).toBe(200);
+    expect((await request(`assembly/assignments/${assigned}/assembly-documents`, colleague)).status).toBe(404);
+
+    const published = await request(`cad/projects/${saved.projectId}/review`, master, { body: { revisionId } });
+    expect(published.status).toBe(201);
+    const { token, review } = await published.json() as { token: string; review: { id: string } };
+    const guest = `cad/review/assembly-documents/view?${selection}&format=png`;
+    const headers = { authorization: `Bearer ${token}`, 'x-pero-review-id': review.id };
+    expect((await request(guest, undefined, { headers })).status).toBe(403);
+    const setPermission = (allowDrawings: boolean) => request(`cad/projects/${saved.projectId}/review/${review.id}/permissions`, master,
+      { body: { allowDrawings, allowOriginal: false } });
+    expect((await setPermission(true)).status).toBe(200);
+    expect((await request(guest, undefined, { headers })).headers.get('x-pero-revision-id')).toBe(revisionId);
+    expect((await setPermission(false)).status).toBe(200);
+    expect((await request(guest, undefined, { headers })).status).toBe(403);
   });
 });

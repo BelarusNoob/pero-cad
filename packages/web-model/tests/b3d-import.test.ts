@@ -2,10 +2,12 @@ import { createHash } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
+import { makeWorkshopB3dFixture, type WorkshopFixtureFault } from '../../../scripts/acceptance/fixtures/workshop-b3d.mjs';
 import { importB3d } from '../src/b3d-import.js';
+import { projectedRange } from '../src/contours.js';
 import { glbParts, readGlbArtifact, readGlbTriangles } from '../src/glb-artifact.js';
 import { makeGlb } from '../src/glb.js';
-import { readNativeArtifact } from '../src/native-artifact.js';
+import { nativeChild, nativeContour, nativeValue, readNativeArtifact, readNativePreviewModel } from '../src/native-artifact.js';
 import type { Vec2 } from '../src/spec.js';
 import { verifyGlbParts } from '../src/verify-glb.js';
 
@@ -499,6 +501,57 @@ describe('Импорт нативного B3D', () => {
     expect(() => importB3d(fixture([group25([panel(1)])]), 'Панель')).toThrow(/1005/u);
   });
 
+  it('принимает пустое ObjectNotes панели 25.17 и сохраняет неподтверждённую обработку', () => {
+    const scene = importB3d(makeWorkshopB3dFixture({ references: 0 }), 'Контрольная панель');
+    expect(scene.panels[0]).toMatchObject({
+      id: 'b3d-400', groupId: 'b3d-200', frame: { origin: [5, 12, 30], width: 140, height: 80, thickness: 18 },
+      holes: [], edges: [],
+    });
+    expect(scene.panels[0].contours?.[0].some(segment => segment.type === 'arc')).toBe(true);
+    expect(scene.importWarnings).toEqual([{ partId: 'b3d-400', code: 'UNSUPPORTED_B3D_MACHINING', count: 1 }]);
+    expect(scene).not.toHaveProperty('unresolvedB3dFasteners');
+  });
+
+  it('сохраняет шесть панелей и сообщает о десяти ссылках на фурнитуру без геометрии', () => {
+    const bytes = makeWorkshopB3dFixture({ panels: 6, references: 10, omittedCuts: 5 });
+    const scene = importB3d(bytes, 'Контрольное изделие');
+    expect(scene.panels).toHaveLength(6);
+    expect(scene.groups).toMatchObject([{ id: 'b3d-200' }]);
+    expect(scene.materials.map(({ name, thickness }) => [name, thickness])).toEqual([['Контрольная плита', 18]]);
+    expect(scene.unresolvedB3dFasteners).toBe(10);
+    expect(scene.importWarnings).toEqual([{ partId: 'b3d-400', code: 'UNSUPPORTED_B3D_MACHINING', count: 5 }]);
+    expect(scene.panels.every(panel => !panel.holes.length && !panel.milling?.length)).toBe(true);
+    expect(scene.solids).toEqual([]);
+    const glb = makeGlb(scene);
+    expect([...glbParts(readGlbArtifact(glb))].map(({ id }) => id).sort()).toEqual(scene.panels.map(({ id }) => id).sort());
+    verifyGlbParts(glb, scene);
+    expect(() => readNativeArtifact(bytes)).toThrow(/структура/iu);
+  });
+
+  it.each([
+    ['object-notes-geometry', /4002/u],
+    ['missing-catalog', /FurnList/u],
+    ['duplicate-catalog-entry', /FurnList/u],
+    ['duplicate-catalog-list', /FurnList/u],
+    ['unmatched-reference', /FastID/u],
+    ['catalog-mesh', /геометри.*FurnList/iu],
+    ['catalog-edges', /геометри.*FurnList/iu],
+    ['instance-mesh', /3001/u],
+    ['missing-transform', /3001/u],
+    ['unexpected-flags', /3001/u],
+    ['fastener-params', /3001/u],
+    ['nested-reference', /3001/u],
+    ['invalid-hole-direction', /FurnList/u],
+  ] satisfies [WorkshopFixtureFault, RegExp][])('отказывает на структуре фурнитуры %s', (fault, error) => {
+    expect(() => importB3d(makeWorkshopB3dFixture({ fault }), 'Контрольное изделие')).toThrow(error);
+  });
+
+  it('применяет прежний предел объектов к ссылкам и сохраняет строгий профиль 10.13', () => {
+    const bytes = makeWorkshopB3dFixture({ references: 3001, omittedCuts: 0 });
+    expect(() => importB3d(bytes, 'Контрольное изделие')).toThrow(/слишком много объектов/u);
+    expect(() => importB3d(fixture([panel(1), node('Obj', field('Type', 3001))]), 'Модель')).toThrow(/3001/u);
+  });
+
   it('отклоняет неизвестную геометрию в современных записях 1001 и 1005', () => {
     const extra = contour('Contour', ...rectangle(0, 0, 5, 5));
     for (const invalid of [frame25(extra), frame25(node('Objs', panel(8))), frame25(field('Width', 5)),
@@ -533,5 +586,37 @@ describe('Импорт нативного B3D', () => {
     ]));
     expect(scene.importWarnings).toHaveLength(2);
     expect(makeGlb(scene).subarray(0, 4).toString('ascii')).toBe('glTF');
+  });
+
+  const nativeWorkshop = process.env.BAZIS_WORKSHOP_B3D_TEST_FILE;
+  it.skipIf(!nativeWorkshop)('сверяет рабочую модель 25.17 с шестью панелями по исходным контурам и материалам', async () => {
+    const bytes = await readFile(nativeWorkshop!);
+    const { model, profile } = readNativePreviewModel(bytes);
+    const source = nativeChild(model.children.find(node => nativeValue(node, 'Type') === 1005), 'Objs')!.children;
+    expect(profile).toBe('25.17');
+    expect(source.map(panel => nativeValue(panel, 'Type'))).toEqual(Array(6).fill(4002));
+    const scene = importB3d(bytes, 'Локальная рабочая модель');
+    expect(scene.unresolvedB3dFasteners).toBe(10);
+    expect(scene.panels).toHaveLength(6);
+    expect(scene.groups).toHaveLength(1);
+    expect(scene.solids).toHaveLength(0);
+    const segments = scene.panels.flatMap(panel => panel.contours?.flat() ?? []);
+    expect(segments).toHaveLength(134);
+    expect(segments.filter(segment => segment.type === 'arc')).toHaveLength(60);
+    expect(scene.importWarnings?.map(({ code, count }) => ({ code, count })))
+      .toEqual([{ code: 'UNSUPPORTED_B3D_MACHINING', count: 5 }]);
+    expect(scene.panels.every(panel => !panel.holes.length && !panel.milling?.length)).toBe(true);
+    for (const [index, panel] of scene.panels.entries()) {
+      const native = source[index];
+      const sourceContour = nativeContour(native, 'Contour');
+      const [u0, u1] = projectedRange(sourceContour, [1, 0]);
+      const [v0, v1] = projectedRange(sourceContour, [0, 1]);
+      expect(panel.frame?.width).toBeCloseTo(u1 - u0, 6);
+      expect(panel.frame?.height).toBeCloseTo(v1 - v0, 6);
+      expect(panel.frame?.thickness).toBe(nativeValue(native, 'Thick'));
+      const material = scene.materials.find(item => item.id === panel.materialId);
+      expect(material?.name === String(nativeValue(native, 'Mat')).trim()).toBe(true);
+    }
+    verifyGlbParts(makeGlb(scene), scene);
   });
 });

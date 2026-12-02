@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs, promisify } from 'node:util';
 import { chromium } from 'playwright';
@@ -9,10 +10,20 @@ import { chromium } from 'playwright';
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' }, file: { type: 'string' },
   'mail-container': { type: 'string' }, 'mail-origin': { type: 'string' },
+  parts: { type: 'string' }, width: { type: 'string' },
+  'unresolved-fasteners': { type: 'string' }, 'screenshots-dir': { type: 'string' },
+  'pinned-labels': { type: 'boolean' },
 } });
 const base = loopback(values['base-url']);
 const container = values['mail-container'];
 assert.ok(values.file && Boolean(container) !== Boolean(values['mail-origin']), 'Укажите файл B3D и один способ чтения изолированной почты.');
+const parts = Number(values.parts ?? 80);
+const width = Number(values.width ?? 390);
+const unresolvedFasteners = Number(values['unresolved-fasteners'] ?? 0);
+assert.ok(Number.isSafeInteger(parts) && parts > 1 && [320, 390].includes(width) &&
+  Number.isSafeInteger(unresolvedFasteners) && unresolvedFasteners >= 0, 'Проверьте параметры модели и экрана.');
+const screenshots = values['screenshots-dir'];
+if (screenshots) await mkdir(screenshots, { recursive: true });
 if (container) assert.match(container, /^pero-acceptance-[0-9]+-[0-9]+-web$/u);
 const mailOrigin = container ? undefined : loopback(values['mail-origin']);
 const run = promisify(execFile);
@@ -48,7 +59,7 @@ const browser = await chromium.launch({
 });
 let token;
 try {
-  const mobile = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true };
+  const mobile = { viewport: { width, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true };
   const owner = await browser.newContext(mobile);
   const assembler = await browser.newContext(mobile);
   const errors = [];
@@ -63,8 +74,9 @@ try {
   assert.equal((await post(owner, 'session', { email: master, password: masterPassword })).status(), 200);
   assert.equal((await post(owner, 'assemblers', { email: worker, temporaryPassword: temporary })).status(), 201);
 
+  const source = await readFile(values.file);
   const uploaded = await owner.request.post(api + 'cad/imports', { headers: { 'Idempotency-Key': batch }, multipart: {
-    file: { name: 'reference-tumba.b3d', mimeType: 'application/octet-stream', buffer: await readFile(values.file) },
+    file: { name: 'reference-tumba.b3d', mimeType: 'application/octet-stream', buffer: source },
   } });
   assert.equal(uploaded.status(), 202);
   const projectId = (await uploaded.json()).project.id;
@@ -113,10 +125,22 @@ try {
   await login(chosen);
   const model = page.locator('[data-model-phase="ready"][data-model-revision="' + revisionId + '"]');
   await model.waitFor({ timeout: 25_000 });
-  assert.equal(Number(await model.getAttribute('data-rendered-parts')), 80);
+  assert.equal(Number(await model.getAttribute('data-rendered-parts')), parts);
   assert.equal(new URL(page.url()).searchParams.get('assignment'), assignment.id);
   assert.equal(await page.evaluate(() => document.documentElement.clientWidth === document.documentElement.scrollWidth), true);
   assert.equal(await page.getByRole('link', { name: 'Скачать исходник', exact: true }).count(), 0);
+
+  if (unresolvedFasteners) {
+    const trigger = page.getByRole('button', { name: 'Предупреждения модели', exact: true });
+    await trigger.tap();
+    const warnings = page.getByRole('dialog', { name: 'Предупреждения модели', exact: true });
+    const hardware = warnings.getByRole('complementary', { name: 'Крепёж пропущен в 3D', exact: true });
+    await hardware.getByText(new RegExp(`^${unresolvedFasteners} позици[яий] без подтверждённой геометрии\\.$`, 'u')).waitFor();
+    if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-warning-${width}.png`), animations: 'disabled' });
+    await page.keyboard.press('Escape');
+    await warnings.waitFor({ state: 'hidden' });
+    await trigger.and(page.locator(':focus')).waitFor();
+  }
 
   await page.getByRole('button', { name: 'Инструменты 3D', exact: true }).tap();
   const tools = page.getByRole('dialog', { name: 'Инструменты 3D', exact: true });
@@ -136,6 +160,11 @@ try {
   const productionData = await production.json();
   assert.equal(productionData.revisionId, revisionId);
   assert.ok(productionData.sheet.totals.panelCount > 1);
+  if (unresolvedFasteners) {
+    assert.equal(productionData.sheet.status, 'partial');
+    assert.equal(productionData.sheet.unresolvedB3dFasteners, unresolvedFasteners);
+    assert.equal(productionData.sheet.totals.panelCount, parts);
+  }
   await page.getByRole('button', { name: 'Ведомость деталей', exact: true }).tap();
   const sheet = page.getByRole('dialog', { name: 'Ведомость деталей', exact: true });
   await sheet.getByText('Редакция 01', { exact: true }).waitFor();
@@ -159,6 +188,96 @@ try {
   await page.keyboard.press('Escape');
   await drawingDialog.waitFor({ state: 'hidden' });
 
+  const assemblyUrl = api + 'assembly/assignments/' + assignment.id + '/assembly-documents';
+  const assembly = await assembler.request.get(assemblyUrl);
+  assert.equal(assembly.status(), 200);
+  assert.equal((await assembly.json()).revisionId, revisionId);
+  await page.getByRole('button', { name: 'Сборочные виды', exact: true }).tap();
+  const assemblyDialog = page.getByRole('dialog', { name: 'Сборочные виды', exact: true });
+  const assemblyImage = assemblyDialog.getByRole('img', { name: 'Сборочный вид', exact: true });
+  await assemblyImage.waitFor();
+  await assemblyImage.evaluate(async image => { await image.decode(); });
+  await page.keyboard.press('Escape');
+  await assemblyDialog.waitFor({ state: 'hidden' });
+
+  if (values['pinned-labels']) {
+    const labels = await owner.request.get(api + projectPath + '/revisions/' + revisionId + '/labels');
+    assert.equal(labels.status(), 200);
+    const index = await labels.json();
+    assert.equal(index.revisionId, revisionId);
+    const part = index.parts.find(label => label.partId === drawingList.parts[0].partId);
+    assert.ok(part, 'Начальная редакция содержит бирку проверенной детали.');
+
+    const labelPage = await assembler.newPage();
+    labelPage.setDefaultTimeout(10_000);
+    labelPage.on('pageerror', error => errors.push(error.message));
+    const labelUrl = base + '/?' + new URLSearchParams({ label: part.key });
+    const labelHeading = labelPage.getByRole('heading', { name: 'Деталь № ' + part.number, exact: true });
+    const openFromLabel = labelPage.getByRole('button', { name: 'Открыть деталь в 3D', exact: true });
+    await labelPage.goto(labelUrl);
+    await labelHeading.waitFor();
+    await openFromLabel.tap();
+    await labelPage.waitForFunction(([expectedRevision, expectedPart]) =>
+      [...document.querySelectorAll('[data-model-phase="ready"]')].some(element =>
+        element.getAttribute('data-model-revision') === expectedRevision && element.getAttribute('data-selected-part') === expectedPart),
+    [revisionId, part.partId]);
+
+    await labelPage.goBack();
+    assert.equal(labelPage.url(), labelUrl);
+    await labelHeading.waitFor();
+    await openFromLabel.waitFor();
+    const secondUpload = await owner.request.post(api + projectPath + '/imports', {
+      headers: { 'Idempotency-Key': randomUUID() },
+      multipart: {
+        file: { name: 'reference-tumba-v2.b3d', mimeType: 'application/octet-stream', buffer: source },
+        baseRevisionId: revisionId,
+      },
+    });
+    assert.equal(secondUpload.status(), 202);
+    let updatedRevision;
+    for (let tries = 0; tries < 70; tries++) {
+      const { project } = await (await owner.request.get(api + projectPath)).json();
+      assert.notEqual(project.status, 'failed', 'Должна подготовиться следующая редакция B3D.');
+      const latest = project.revisions[0];
+      if (project.status === 'ready' && latest?.number === assignment.revision.number + 1) {
+        updatedRevision = latest.id;
+        break;
+      }
+      await pause(300);
+    }
+    assert.ok(updatedRevision && updatedRevision !== revisionId, 'У проекта появилась новая редакция.');
+    const reassigned = await post(owner, projectPath + '/assignments', { assemblerId: assignment.assembler.id, revisionId: updatedRevision });
+    assert.equal(reassigned.status(), 201);
+    const { assignment: updatedAssignment } = await reassigned.json();
+    assert.equal(updatedAssignment.id, assignment.id);
+    assert.equal(updatedAssignment.revision.id, updatedRevision);
+
+    const assetPath = `/api/web/assembly/assignments/${assignment.id}/revisions/`;
+    const assetRequests = [];
+    labelPage.on('request', request => {
+      const pathname = new URL(request.url()).pathname;
+      if (pathname.startsWith(assetPath) && /\/(scene|glb)$/u.test(pathname)) assetRequests.push(pathname);
+    });
+
+    async function expectStaleRevisionDenied() {
+      const latestModel = labelPage.locator('[data-model-phase="ready"]');
+      const stale = labelPage.getByText('Эта редакция больше не назначена вам.', { exact: true });
+      const state = await Promise.race([
+        stale.waitFor().then(() => 'closed'),
+        latestModel.waitFor().then(() => 'mounted'),
+      ]);
+      assert.equal(state, 'closed', 'Ссылка закреплённой редакции ошибочно открыла модель после переназначения.');
+      assert.equal(await labelPage.locator('[data-model-phase]').count(), 0);
+      assert.deepEqual(assetRequests, [], 'Старая ссылка не запрашивает сцену предыдущей или новой редакции.');
+    }
+
+    await openFromLabel.tap();
+    await expectStaleRevisionDenied();
+    await labelPage.goto(base + '/?' + new URLSearchParams({ assignment: assignment.id, revision: revisionId }));
+    await expectStaleRevisionDenied();
+    await labelPage.close();
+  }
+
   const revoked = ownerPage.waitForResponse(response =>
     response.url() === assignedUrl + '/' + assignment.id && response.request().method() === 'DELETE');
   await dialog.getByRole('button', { name: 'Отозвать назначение для ' + worker, exact: true }).tap();
@@ -167,9 +286,12 @@ try {
   assert.equal((await assembler.request.get(api + 'assembly/assignments/' + assignment.id)).status(), 404);
   assert.equal((await assembler.request.get(productionUrl)).status(), 404);
   assert.equal((await assembler.request.get(partDrawingUrl)).status(), 404);
+  assert.equal((await assembler.request.get(assemblyUrl)).status(), 404);
   assert.deepEqual(errors, []);
-  console.log(JSON.stringify({ scenario: 'cad-assignments', parts: 80, firstLoginLinkPreserved: true,
-    revocationRemovedViewer: true, localPng: true, assignedSheet: true, assignedDrawing: true, width: 390, status: 'passed' }));
+  console.log(JSON.stringify({ scenario: 'cad-assignments', parts, firstLoginLinkPreserved: true,
+    revocationRemovedViewer: true, localPng: true, assignedSheet: true, assignedDrawing: true, assignedAssemblyView: true,
+    pinnedLabel: values['pinned-labels'] || undefined,
+    width, unresolvedFasteners, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
   for (const value of [token, master, worker, masterPassword, temporary, chosen].filter(Boolean)) {
