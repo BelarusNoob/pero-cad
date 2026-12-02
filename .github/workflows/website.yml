@@ -97,7 +97,7 @@ jobs:
           done
       - id: load
         name: Load the exact OCI digest for browser acceptance
-        run: python scripts/ci/registry.py load "$RUNNER_TEMP/web.oci.tar" pero-cad-web:ci "$GITHUB_SHA"
+        run: node scripts/ci/registry.mjs load "$RUNNER_TEMP/web.oci.tar" pero-cad-web:ci "$GITHUB_SHA"
       - name: Verify physical reference checks with the shipped native exporter
         run: docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid -e TSX_DISABLE_CACHE=1 pero-cad-web:ci node --import tsx --test scripts/acceptance/visible-feature-proof.test.mjs scripts/acceptance/verify-*.test.mjs
       - name: Exercise two distinct reference images in the actual browser
@@ -122,7 +122,7 @@ jobs:
         env:
           VERIFIED_WEB_DIGEST: ${{ steps.load.outputs.digest }}
         run: |
-          python -B scripts/ci/registry.py stage-web "$GITHUB_SHA" --channel "$CHANNEL" \
+          node scripts/ci/registry.mjs stage-web "$GITHUB_SHA" --channel "$CHANNEL" \
             --archive "$RUNNER_TEMP/web.oci.tar" --digest "$VERIFIED_WEB_DIGEST"
       - name: Collect bounded browser diagnostics
         if: failure()
