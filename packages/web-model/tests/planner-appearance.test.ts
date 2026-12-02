@@ -2,9 +2,11 @@ import { createHash } from 'node:crypto';
 import sharp from 'sharp';
 import { describe, expect, it, vi } from 'vitest';
 import { decorTextureParams, defaultDecorCatalog } from '../src/decor-catalog.js';
+import { readGlbTriangles } from '../src/glb-artifact.js';
 import { makeGlb } from '../src/glb.js';
 import { readNativeArtifact, nativeValue } from '../src/native-artifact.js';
-import { applyPlannerDecor, createPlannerAppearanceRevision, reapplyArchivedPlannerAppearance } from '../src/planner-appearance.js';
+import { applyPlannerDecor, createPlannerAppearanceRevision, createPlannerOwnerAppearanceRevision,
+  reapplyArchivedPlannerAppearance } from '../src/planner-appearance.js';
 import { plannerFurnitureScene } from '../src/planner-export.js';
 import { buildPlannerScene } from '../src/planner-layout.js';
 import type { PlannerSnapshot } from '../src/planner-room-schema.js';
@@ -51,6 +53,74 @@ function imageBytes(glb: Buffer, name: string) {
 const digest = (bytes: Buffer) => createHash('sha256').update(bytes).digest('hex');
 
 describe('Перенос декоров в рабочую редакцию конструктора', () => {
+  it('возвращает исходный материал выбранной панели из архива, сохраняя геометрию и соседний декор', async () => {
+    const base = fixture(), oak = getTextureAsset('oak-veneer')!;
+    const stock = { ...paint(base, target), id: 'archived-stock', name: 'Шпон из редакции', color: '#674a33',
+      texture: { image: 'pinned-stock-map', scaleMm: 219, scaleMmY: 462, rotationDeg: 31 },
+    };
+    const saved: Scene = { ...base, materials: [...base.materials, stock],
+      panels: base.panels.map(part => part.id === target ? { ...part, materialId: stock.id } : part),
+    };
+    const originalSnapshot: PlannerSnapshot = { ...snapshot, blocks: snapshot.blocks!.map((block, i) =>
+      i === 0 ? { ...block, dimensions: { ...block.dimensions, widthMm: 720 } } : block),
+    };
+    const stockPng = await sharp({ create: { width: 7, height: 5, channels: 3, background: '#674a33' } }).png().toBuffer();
+    const peerPng = await sharp({ create: { width: 6, height: 8, channels: 3, background: '#3b335b' } }).png().toBuffer();
+    const archived = new Map([
+      ['pinned-stock-map', { bytes: stockPng, mimeType: 'image/png' as const }],
+      ['oak-veneer', { bytes: oak.bytes, mimeType: oak.mimeType }],
+      [alternative, { bytes: peerPng, mimeType: 'image/png' as const }],
+    ]);
+    const peerChoice = { partId: peer, decorId: alternative };
+    const first = createPlannerOwnerAppearanceRevision(originalSnapshot, saved, [peerChoice, choice], archived);
+    expect(first.snapshot.appearance).toEqual([choice, peerChoice]);
+    expect(originalSnapshot.appearance).toBeUndefined();
+    expect(paint(first.scene, target)).toMatchObject({ baseMaterialId: stock.id, texture: { image: decor } });
+    expect(digest(imageBytes(first.glb, 'pinned-stock-map')!)).toBe(digest(stockPng));
+    const painted = { ...paint(first.scene, target) };
+
+    const applied = getTextureAsset(decor)!;
+    const firstArchive = new Map(archived).set(decor, { bytes: applied.bytes, mimeType: applied.mimeType });
+    const reset = createPlannerOwnerAppearanceRevision(first.snapshot, first.scene, [{ partId: target, decorId: null }], firstArchive);
+    expect(reset.snapshot.appearance).toEqual([peerChoice]);
+    expect(reset.snapshot.blocks).toBe(first.snapshot.blocks);
+    expect(reset.snapshot.room).toBe(first.snapshot.room);
+    expect(first.snapshot.appearance).toEqual([choice, peerChoice]);
+    expect(paint(first.scene, target)).toEqual(painted);
+    expect(paint(reset.scene, target)).toEqual(stock);
+    expect(panel(reset.scene, target)).toEqual(panel(saved, target));
+    expect(panel(reset.scene, peer)).toEqual(panel(first.scene, peer));
+    expect(paint(reset.scene, peer)).toEqual(paint(first.scene, peer));
+    expect(digest(imageBytes(reset.glb, 'pinned-stock-map')!)).toBe(digest(stockPng));
+    expect(digest(imageBytes(reset.glb, alternative)!)).toBe(digest(peerPng));
+    expect([...readGlbTriangles(reset.glb, reset.scene)]).toEqual([...readGlbTriangles(first.glb, first.scene)]);
+    verifyGlbParts(reset.glb, reset.scene);
+
+    const candidate = buildPlannerScene('Чуть шире', { ...snapshot, room: { ...snapshot.room, widthMm: 4300 } });
+    const geometrySave = reapplyArchivedPlannerAppearance(candidate, reset.scene, reset.snapshot.appearance!, firstArchive);
+    expect(geometrySave.appearance).toEqual([peerChoice]);
+    expect(paint(geometrySave.scene, target)).toEqual(paint(candidate, target));
+    expect(digest(imageBytes(geometrySave.glb, alternative)!)).toBe(digest(peerPng));
+    verifyGlbParts(geometrySave.glb, geometrySave.scene);
+  });
+
+  it('отклоняет чужую деталь, защищённый исходный материал и повторную команду при сбросе', () => {
+    const base = fixture();
+    const roomPart = base.panels.find(part => part.moduleId === 'room-context')!;
+    const glass = { ...material('front-glass-clear-6'), id: 'protected-stock' };
+    const glassVariant = { ...paint(base, target), id: 'stock-variant', baseMaterialId: glass.id };
+    const withGlass = { ...base, materials: [...base.materials, glass, glassVariant],
+      panels: base.panels.map(part => part.id === target ? { ...part, materialId: glassVariant.id } : part),
+    };
+    const withChoice = { ...snapshot, appearance: [choice] };
+    const reset = { partId: target, decorId: null };
+    for (const [scene, changes] of [[base, [{ ...reset, partId: roomPart.id }]], [base, [{ ...reset, partId: 'missing' }]],
+      [withGlass, [reset]], [withGlass, [choice]], [base, [choice, reset]], [base, []]] as const) {
+      expect(() => createPlannerOwnerAppearanceRevision(withChoice, scene, changes, new Map()))
+        .toThrow(expect.objectContaining({ code: 'MODEL_INVALID' }));
+    }
+  });
+
   it('меняет только наружный декор конкретной панели и сохраняет физическую основу', () => {
     const base = fixture(), archived = structuredClone(base);
     const styled = applyPlannerDecor(base, [choice]);
