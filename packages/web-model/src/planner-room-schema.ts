@@ -1,7 +1,7 @@
 import { Decimal } from 'decimal.js';
 import { z } from 'zod';
 import type { PlannerBlockInstance } from './planner-layout-types.js';
-import { plannerWallGraphSchema } from './planner-wall-graph.js';
+import { plannerWallGraphSchema, plannerWallOpeningRanges } from './planner-wall-graph.js';
 
 const length = z.number().finite().min(100).max(100_000);
 // Вершины графа лежат в диапазоне от −100 000 до +100 000 мм по X и Z.
@@ -42,6 +42,7 @@ type Opening = PlannerRoom['openings'][number];
 type Aperture = { start: number; end: number; bottom: number; top: number };
 export const sum = (a: number, b: number) => new Decimal(a).plus(b).toNumber();
 const difference = (a: number, b: number) => new Decimal(a).minus(b).toNumber();
+const joinToleranceMm = 1e-6;
 export const acrossX = (wall: string) => wall === 'back' || wall === 'front';
 const wallLength = (room: PlannerRoom, wall: Wall) => acrossX(wall) ? room.widthMm : room.depthMm;
 
@@ -62,6 +63,8 @@ export const plannerRoomSchema = roomShape.superRefine((room, ctx) => {
   const previous = new Map<string, Aperture[]>();
   const graphVertices = new Map(room.wallGraph?.vertices.map(vertex => [vertex.id, vertex]));
   const graphWalls = new Map(room.wallGraph?.walls.map(wall => [wall.id, wall]));
+  const clearSpans = room.wallGraph && room.openings.length && room.wallThicknessMm >= 1 && room.wallThicknessMm <= 1000 &&
+    plannerWallGraphSchema.safeParse(room.wallGraph).success ? plannerWallOpeningRanges(room.wallGraph, room.wallThicknessMm) : undefined;
   room.openings.forEach((item, index) => {
     function error(field: keyof Opening, message: string) {
       ctx.addIssue({ code: z.ZodIssueCode.custom, path: ['openings', index, field], message });
@@ -74,9 +77,13 @@ export const plannerRoomSchema = roomShape.superRefine((room, ctx) => {
     const length = room.wallGraph
       ? start && end && Math.hypot(end.xMm - start.xMm, end.zMm - start.zMm)
       : isCardinalWall(item.wall) ? wallLength(room, item.wall) : undefined;
+    const offsetEnd = sum(item.offsetMm, item.widthMm);
+    const clear = clearSpans?.get(item.wall);
     if (length === undefined) error('wall', 'Для проёма отсутствует стена.');
-    else if (sum(item.offsetMm, item.widthMm) > length)
+    else if (offsetEnd > length)
       error('widthMm', 'Проём выходит за длину стены.');
+    else if (clear === null || (clear && (item.offsetMm + joinToleranceMm < clear.startMm || offsetEnd > clear.endMm + joinToleranceMm)))
+      error('offsetMm', 'Оставьте отступ от угла. Проём должен помещаться по всей толщине стены.');
     if (sum(item.bottomMm, item.heightMm) > room.heightMm)
       error('heightMm', 'Проём выходит за высоту стены.');
     if (item.kind === 'door' && item.bottomMm !== 0)
@@ -84,7 +91,7 @@ export const plannerRoomSchema = roomShape.superRefine((room, ctx) => {
     if (item.kind === 'window' && item.bottomMm <= 0)
       error('bottomMm', 'Окно должно располагаться выше пола.');
     const region = room.wallGraph
-      ? { start: item.offsetMm, end: sum(item.offsetMm, item.widthMm), bottom: item.bottomMm, top: sum(item.bottomMm, item.heightMm) }
+      ? { start: item.offsetMm, end: offsetEnd, bottom: item.bottomMm, top: sum(item.bottomMm, item.heightMm) }
       : aperture(room, item);
     const neighbours = previous.get(item.wall) ?? [];
     if (neighbours.some(other => Math.min(region.end, other.end) > Math.max(region.start, other.start) &&

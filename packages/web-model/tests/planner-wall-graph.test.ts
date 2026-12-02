@@ -117,6 +117,35 @@ describe('Цепочка произвольных стен', () => {
     expect(hit([1400, 1000, 800], [0, -1, 0])).toBe(true);
   });
 
+  it('проверяет полный проём по наружной грани вогнутого стыка', () => {
+    const graph = graphOf([[0, 4000], [4000, 4000], [4000, 2000], [2000, 2000], [2000, 0], [0, 0]], true);
+    const opening = { id: 'window', wall: 'w2', kind: 'window', offsetMm: 1200, widthMm: 800, bottomMm: 750, heightMm: 900 } as const;
+    const input = { ...room, wallGraph: graph, wallThicknessMm: 120 };
+    const checked = plannerRoomSchema.safeParse({ ...input, openings: [opening] });
+    expect(checked.success).toBe(false);
+    if (!checked.success) expect(checked.error.issues[0]?.message).toMatch(/отступ.+угла/iu);
+    expect(plannerRoomSchema.safeParse({ ...input, openings: [{ ...opening, offsetMm: 1080 }] }).success).toBe(true);
+    expect(plannerRoomSchema.safeParse({ ...input, openings: [{ ...opening, offsetMm: 1080.01 }] }).success).toBe(false);
+    expect(plannerRoomSchema.safeParse({ ...input, openings: [{ ...opening, wall: 'w3', offsetMm: 119.99 }] }).success).toBe(false);
+    expect(plannerRoomSchema.safeParse({ ...input, openings: [{ ...opening, wall: 'w3', offsetMm: 120 }] }).success).toBe(true);
+    const edge = graph.walls[2];
+    [edge.startVertexId, edge.endVertexId] = [edge.endVertexId, edge.startVertexId];
+    expect(plannerRoomSchema.safeParse({ ...input, openings: [opening] }).success).toBe(false);
+    expect(plannerRoomSchema.safeParse({ ...input, openings: [{ ...opening, offsetMm: 1080 }] }).success).toBe(true);
+  });
+
+  it('сохраняет проёмы до конца прямых стен и возвращает ошибку для разорванного графа', () => {
+    const opening = { id: 'window', wall: 'front', kind: 'window', offsetMm: 3200, widthMm: 800, bottomMm: 750, heightMm: 900 } as const;
+    expect(plannerRoomSchema.safeParse({ ...room, openings: [opening] }).success).toBe(true);
+    expect(plannerRoomSchema.safeParse({ ...room, wallGraph: plannerWallGraphFromRectangle(room), openings: [opening] }).success).toBe(true);
+    const open = graphOf([[0, 0], [2400, 1800]]);
+    expect(plannerRoomSchema.safeParse({ ...room, wallGraph: open,
+      openings: [{ ...opening, wall: 'w0', offsetMm: 2200 }] }).success).toBe(true);
+    open.vertices.push({ id: 'isolated', xMm: 20, zMm: 30 });
+    expect(plannerRoomSchema.safeParse({ ...room, wallGraph: open,
+      openings: [{ ...opening, wall: 'w0', offsetMm: 2200 }] }).success).toBe(false);
+  });
+
   it('делает ограниченный скос у острого стыка без длинного выступа', () => {
     const wallGraph = graphOf([[0, 0], [1000, 0], [10, -80]]);
     const footprints = plannerWallFootprints(wallGraph, 100);
