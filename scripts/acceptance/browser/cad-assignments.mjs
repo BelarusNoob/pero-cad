@@ -12,6 +12,7 @@ const { values } = parseArgs({ options: {
   'mail-container': { type: 'string' }, 'mail-origin': { type: 'string' },
   parts: { type: 'string' }, width: { type: 'string' },
   'unresolved-fasteners': { type: 'string' }, 'screenshots-dir': { type: 'string' },
+  'pinned-labels': { type: 'boolean' },
 } });
 const base = loopback(values['base-url']);
 const container = values['mail-container'];
@@ -73,8 +74,9 @@ try {
   assert.equal((await post(owner, 'session', { email: master, password: masterPassword })).status(), 200);
   assert.equal((await post(owner, 'assemblers', { email: worker, temporaryPassword: temporary })).status(), 201);
 
+  const source = await readFile(values.file);
   const uploaded = await owner.request.post(api + 'cad/imports', { headers: { 'Idempotency-Key': batch }, multipart: {
-    file: { name: 'reference-tumba.b3d', mimeType: 'application/octet-stream', buffer: await readFile(values.file) },
+    file: { name: 'reference-tumba.b3d', mimeType: 'application/octet-stream', buffer: source },
   } });
   assert.equal(uploaded.status(), 202);
   const projectId = (await uploaded.json()).project.id;
@@ -198,6 +200,84 @@ try {
   await page.keyboard.press('Escape');
   await assemblyDialog.waitFor({ state: 'hidden' });
 
+  if (values['pinned-labels']) {
+    const labels = await owner.request.get(api + projectPath + '/revisions/' + revisionId + '/labels');
+    assert.equal(labels.status(), 200);
+    const index = await labels.json();
+    assert.equal(index.revisionId, revisionId);
+    const part = index.parts.find(label => label.partId === drawingList.parts[0].partId);
+    assert.ok(part, 'Начальная редакция содержит бирку проверенной детали.');
+
+    const labelPage = await assembler.newPage();
+    labelPage.setDefaultTimeout(10_000);
+    labelPage.on('pageerror', error => errors.push(error.message));
+    const labelUrl = base + '/?' + new URLSearchParams({ label: part.key });
+    const labelHeading = labelPage.getByRole('heading', { name: 'Деталь № ' + part.number, exact: true });
+    const openFromLabel = labelPage.getByRole('button', { name: 'Открыть деталь в 3D', exact: true });
+    await labelPage.goto(labelUrl);
+    await labelHeading.waitFor();
+    await openFromLabel.tap();
+    await labelPage.waitForFunction(([expectedRevision, expectedPart]) =>
+      [...document.querySelectorAll('[data-model-phase="ready"]')].some(element =>
+        element.getAttribute('data-model-revision') === expectedRevision && element.getAttribute('data-selected-part') === expectedPart),
+    [revisionId, part.partId]);
+
+    await labelPage.goBack();
+    assert.equal(labelPage.url(), labelUrl);
+    await labelHeading.waitFor();
+    await openFromLabel.waitFor();
+    const secondUpload = await owner.request.post(api + projectPath + '/imports', {
+      headers: { 'Idempotency-Key': randomUUID() },
+      multipart: {
+        file: { name: 'reference-tumba-v2.b3d', mimeType: 'application/octet-stream', buffer: source },
+        baseRevisionId: revisionId,
+      },
+    });
+    assert.equal(secondUpload.status(), 202);
+    let updatedRevision;
+    for (let tries = 0; tries < 70; tries++) {
+      const { project } = await (await owner.request.get(api + projectPath)).json();
+      assert.notEqual(project.status, 'failed', 'Должна подготовиться следующая редакция B3D.');
+      const latest = project.revisions[0];
+      if (project.status === 'ready' && latest?.number === assignment.revision.number + 1) {
+        updatedRevision = latest.id;
+        break;
+      }
+      await pause(300);
+    }
+    assert.ok(updatedRevision && updatedRevision !== revisionId, 'У проекта появилась новая редакция.');
+    const reassigned = await post(owner, projectPath + '/assignments', { assemblerId: assignment.assembler.id, revisionId: updatedRevision });
+    assert.equal(reassigned.status(), 201);
+    const { assignment: updatedAssignment } = await reassigned.json();
+    assert.equal(updatedAssignment.id, assignment.id);
+    assert.equal(updatedAssignment.revision.id, updatedRevision);
+
+    const assetPath = `/api/web/assembly/assignments/${assignment.id}/revisions/`;
+    const assetRequests = [];
+    labelPage.on('request', request => {
+      const pathname = new URL(request.url()).pathname;
+      if (pathname.startsWith(assetPath) && /\/(scene|glb)$/u.test(pathname)) assetRequests.push(pathname);
+    });
+
+    async function expectStaleRevisionDenied() {
+      const latestModel = labelPage.locator('[data-model-phase="ready"]');
+      const stale = labelPage.getByText('Эта редакция больше не назначена вам.', { exact: true });
+      const state = await Promise.race([
+        stale.waitFor().then(() => 'closed'),
+        latestModel.waitFor().then(() => 'mounted'),
+      ]);
+      assert.equal(state, 'closed', 'Ссылка закреплённой редакции ошибочно открыла модель после переназначения.');
+      assert.equal(await labelPage.locator('[data-model-phase]').count(), 0);
+      assert.deepEqual(assetRequests, [], 'Старая ссылка не запрашивает сцену предыдущей или новой редакции.');
+    }
+
+    await openFromLabel.tap();
+    await expectStaleRevisionDenied();
+    await labelPage.goto(base + '/?' + new URLSearchParams({ assignment: assignment.id, revision: revisionId }));
+    await expectStaleRevisionDenied();
+    await labelPage.close();
+  }
+
   const revoked = ownerPage.waitForResponse(response =>
     response.url() === assignedUrl + '/' + assignment.id && response.request().method() === 'DELETE');
   await dialog.getByRole('button', { name: 'Отозвать назначение для ' + worker, exact: true }).tap();
@@ -210,6 +290,7 @@ try {
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ scenario: 'cad-assignments', parts, firstLoginLinkPreserved: true,
     revocationRemovedViewer: true, localPng: true, assignedSheet: true, assignedDrawing: true, assignedAssemblyView: true,
+    pinnedLabel: values['pinned-labels'] || undefined,
     width, unresolvedFasteners, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);

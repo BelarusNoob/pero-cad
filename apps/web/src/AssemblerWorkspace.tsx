@@ -134,13 +134,16 @@ function AssignmentList({ trackRequest, onExpired, onAssignment }: WorkspaceNavi
   </main>;
 }
 
-export function AssemblerWorkspace({ assignmentId, dark, trackRequest, onExpired, onAssignment, onAssignments }: WorkspaceNavigation & {
+export function AssemblerWorkspace({ assignmentId, dark, trackRequest, onExpired, onAssignment, onAssignments,
+  expectedRevisionId, focusPartId }: WorkspaceNavigation & {
   assignmentId?: string;
+  expectedRevisionId?: string;
+  focusPartId?: string;
   dark: boolean;
   onAssignments: () => void;
 }) {
   return assignmentId === undefined
     ? <AssignmentList trackRequest={trackRequest} onExpired={onExpired} onAssignment={onAssignment} />
     : <AssignedAssembly key={assignmentId} assignmentId={assignmentId} dark={dark} trackRequest={trackRequest}
-      onExpired={onExpired} onAssignments={onAssignments} />;
+      onExpired={onExpired} onAssignments={onAssignments} expectedRevisionId={expectedRevisionId} focusPartId={focusPartId} />;
 }

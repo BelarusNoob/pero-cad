@@ -48,11 +48,12 @@ function ModelLoading() {
   return <div className="pero-access-loading" role="status"><Loader size="sm" /><Text size="sm">Загрузка назначенной модели…</Text></div>;
 }
 
-function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest }: {
+function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focusPartId }: {
   assignment: AssemblyAssignment;
   dark: boolean;
   onFailure: (revisionId: string, failure: unknown) => void;
   trackRequest: TrackAssignmentRequest;
+  focusPartId?: string;
 }) {
   const { id, number } = assignment.revision;
   const path = `${assignmentPath(assignment.id)}/revisions/${encodeURIComponent(id)}`;
@@ -103,7 +104,8 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest }: {
       </Alert>}
       <Suspense fallback={<ModelLoading />}>
         <ModelView revision={{ id, number, scene: assets.scene, glb: { url: '/api/web' + path + '/glb' } }}
-          dark={dark} allowLegacyMaterials={false} allowEmptyScene preloadedGlb={assets.glb} reviewAppearance={{ textures }} />
+          dark={dark} allowLegacyMaterials={false} allowEmptyScene preloadedGlb={assets.glb} reviewAppearance={{ textures }}
+          focusPartId={focusPartId} />
       </Suspense>
     </section>
   </>;
@@ -111,12 +113,14 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest }: {
 
 type AssignmentAccess = { phase: 'loading' | 'unavailable' | 'denied' } | { phase: 'ready'; assignment: AssemblyAssignment };
 
-export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, onAssignments }: {
+export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, onAssignments, expectedRevisionId, focusPartId }: {
   assignmentId: string;
   dark: boolean;
   trackRequest: TrackAssignmentRequest;
   onExpired: SessionExpired;
   onAssignments: () => void;
+  expectedRevisionId?: string;
+  focusPartId?: string;
 }) {
   const [access, setAccess] = useState<AssignmentAccess>({ phase: 'loading' });
   const [sheetOpenFor, setSheetOpenFor] = useState<string>();
@@ -244,7 +248,10 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
     };
   }, [assignmentId, hide, onExpired, trackRequest]);
 
-  const documentRevision = access.phase === 'ready' && access.assignment.id === assignmentId ? access.assignment.revision.id : undefined;
+  const currentAssignment = access.phase === 'ready' && access.assignment.id === assignmentId ? access.assignment : undefined;
+  const revisionMismatch = currentAssignment && expectedRevisionId !== undefined && currentAssignment.revision.id !== expectedRevisionId;
+  const visibleAssignment = revisionMismatch ? undefined : currentAssignment;
+  const documentRevision = visibleAssignment?.revision.id;
   const reportScope = documentRevision && `${assignmentId}/${documentRevision}`;
   const drawingTarget = useMemo<PartDrawingTarget | undefined>(() => documentRevision
     ? { kind: 'assembly', assignmentId, revisionId: documentRevision } : undefined, [assignmentId, documentRevision]);
@@ -256,8 +263,8 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
       <Button ref={backButton} type="button" variant="default" leftSection={<ArrowLeft size={16} aria-hidden="true" />}
         onClick={onAssignments}>К назначениям</Button>
       <div className="pero-assigned-assembly-heading">
-        <Title order={1} id="assigned-assembly-title">{access.phase === 'ready' ? access.assignment.projectName : 'Назначение'}</Title>
-        {access.phase === 'ready' && <Text size="sm" className="pero-access-context">Редакция {revisionNumber(access.assignment.revision.number)}</Text>}
+        <Title order={1} id="assigned-assembly-title">{visibleAssignment?.projectName ?? 'Назначение'}</Title>
+        {visibleAssignment && <Text size="sm" className="pero-access-context">Редакция {revisionNumber(visibleAssignment.revision.number)}</Text>}
       </div>
       {reportScope && <Button ref={sheetTrigger} type="button" variant="default" className="production-sheet-trigger"
         aria-haspopup="dialog" leftSection={<ClipboardList size={16} aria-hidden="true" />}
@@ -283,11 +290,12 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
         onClose={() => setDrawingOpen(undefined)} focusAfterClose={focusAfterAssembly} />}
     {access.phase === 'loading' && <ModelLoading />}
     {access.phase === 'denied' && <Alert color="red" role="alert">Назначение недоступно.</Alert>}
+    {revisionMismatch && <Alert color="yellow" role="alert">Эта редакция больше не назначена вам.</Alert>}
     {access.phase === 'unavailable' && <Alert color="red" role="alert">
       <Text size="sm">Не удалось загрузить назначенную модель.</Text>
       <Button type="button" variant="subtle" onClick={() => refreshAccess.current()}>Повторить</Button>
     </Alert>}
-    {access.phase === 'ready' && <AssignedAssemblyModel key={access.assignment.revision.id} assignment={access.assignment}
-      dark={dark} onFailure={onAssetFailure} trackRequest={trackRequest} />}
+    {visibleAssignment && <AssignedAssemblyModel key={visibleAssignment.revision.id} assignment={visibleAssignment}
+      dark={dark} onFailure={onAssetFailure} trackRequest={trackRequest} focusPartId={focusPartId} />}
   </main>;
 }
