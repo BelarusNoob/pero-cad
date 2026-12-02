@@ -42,12 +42,7 @@ cargo test --locked
 
 ## Контрольная тумба
 
-Две редакции собираются из [закрытой сцены](fixtures/reference-tumba.json) и [открытой сцены](fixtures/reference-tumba-open.json). [Адаптер](fixtures/generate-reference-tumba.py) переводит инженерные размеры и соединения из `examples/reference_tumba/spec.json` и `assembly_builder.py` проекта V1, ревизия `425e2110141b746847881241a2f814ca4d24ffc8`. Сцены содержат 42 панели, 38 объёмных тел, 25 вложенных групп и 32 выборки. Крепёж и направляющие представлены геометрическими моделями из инженерного рецепта. Их происхождение хранится в свойствах групп.
-
-```sh
-python fixtures/generate-reference-tumba.py --v1 /path/to/bazis_auto --pose closed --output fixtures/reference-tumba.json
-python fixtures/generate-reference-tumba.py --v1 /path/to/bazis_auto --pose open --output fixtures/reference-tumba-open.json
-```
+Две редакции собираются из [закрытой сцены](fixtures/reference-tumba.json) и [открытой сцены](fixtures/reference-tumba-open.json). Сохранённые эталоны содержат перевод инженерных размеров и соединений из `examples/reference_tumba/spec.json` и `assembly_builder.py` проекта V1, ревизия `425e2110141b746847881241a2f814ca4d24ffc8`. Сцены содержат 42 панели, 38 объёмных тел, 25 вложенных групп и 32 выборки. Крепёж и направляющие представлены геометрическими моделями из инженерного рецепта. Их происхождение хранится в свойствах групп.
 
 Протокол фактической проверки файлов находится в [ACCEPTANCE.md](ACCEPTANCE.md).
 
