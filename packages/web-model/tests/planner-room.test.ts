@@ -19,6 +19,16 @@ const room: PlannerRoom = {
 };
 
 describe('Прямоугольное помещение конструктора', () => {
+  it('сохраняет пустой граф стен как сцену с сеткой и без выдуманных деталей', () => {
+    const graph = { ...empty, wallGraph: { vertices: [], walls: [] } };
+    expect(plannerRoomSchema.safeParse(graph).success).toBe(true);
+    const scene = buildRoomScene('Новый план', graph);
+    expect(scene.bounds).toEqual({ min: [0, 0, 0], max: [4000, 0, 3000] });
+    expect(scene.panels).toEqual([]);
+    expect(scene.solids ?? []).toEqual([]);
+    expect([...glbParts(readGlbArtifact(makeGlb(scene)))]).toEqual([]);
+  });
+
   it('вырезает четыре проёма строго по направлениям стен и собирает подлинный GLB', () => {
     const scene = buildRoomScene('Кухня', room);
     expect(scene.referenceView?.flipDepth).toBe(false);
