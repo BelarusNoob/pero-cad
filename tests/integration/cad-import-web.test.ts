@@ -13,11 +13,14 @@ import { digest } from '../../apps/api/src/web/storage.js';
 import { exportB3dBytesForTest, hasB3dExporter } from '../../packages/web-model/tests/b3d-test-helper.js';
 import type { Scene } from '../../packages/web-model/src/spec.js';
 import { readNativeArtifact } from '../../packages/web-model/src/native-artifact.js';
+import { verifyGlbParts } from '../../packages/web-model/src/verify-glb.js';
 import type { callModel } from '../../packages/web-model/src/go.js';
 
 const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
 const prefix = '/api/web/cad';
 const fixtureScene = new URL('../../crates/b3d-export/fixtures/cabinet.json', import.meta.url);
+const fixtureMachining = new URL('../../crates/b3d-export/fixtures/panel-machining.json', import.meta.url);
+const knownMillingSource = process.env.BAZIS_PROFILED_B3D_TEST_FILE;
 
 function upload(file: Buffer, key: string, cookie: string, revision?: string, fileName = 'kitchen.b3d') {
   const part = 'pero-import-boundary';
@@ -159,6 +162,64 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect(failed.status).toBe('failed');
     expect(failed.error).toMatch(/B3D|BZ85/u);
     expect(failed.revisions.map(({ id }: { id: string }) => id)).toEqual([revision]);
+  });
+
+  it('показывает профильную выборку по замкнутой траектории после импорта B3D', async () => {
+    const source: Scene = JSON.parse(await readFile(fixtureMachining, 'utf8'));
+    const frame: [number, number][] = [[23, 18], [170, 18], [170, 82], [23, 82]];
+    const path = frame.map((start, index) => ({ type: 'line' as const, start, end: frame[(index + 1) % frame.length] }));
+    source.panels[0].milling = [{
+      id: 'frame', name: 'Фрезеровка рамки', face: 'min', path,
+      profile: [[-2, 0], [2, 0], [2, 1.3], [1, 2.4], [-1, 2.4], [-2, 1.2]],
+    }];
+    const bytes = exportB3dBytesForTest(source);
+    const sent = await app.inject({ url: `${prefix}/imports`, ...upload(bytes, 'profiled-cut', alice) });
+    expect(sent.statusCode, sent.body).toBe(202);
+    const project = await waitProject(sent.json().project.id);
+    expect(project.status, project.error).toBe('ready');
+    const address = `${prefix}/projects/${project.id}/revisions/${project.revisions[0].id}`;
+    const headers = { cookie: alice };
+    const reply = await app.inject({ url: address + '/scene', headers });
+    const scene: Scene = reply.json();
+    expect(scene.panels[0].milling).toHaveLength(1);
+    const cut = scene.panels[0].milling![0];
+    expect(cut.face).toBe('min');
+    expect(cut.path).toEqual(path);
+    expect(Math.max(...cut.profile.map(([, depth]) => depth))).toBeCloseTo(2.4, 5);
+    expect(scene.panels[0].holes).toHaveLength(3);
+    expect(scene.importWarnings ?? []).toEqual([]);
+    const glb = await app.inject({ url: address + '/glb', headers });
+    expect(glb.statusCode).toBe(200);
+    expect(() => verifyGlbParts(glb.rawPayload, scene)).not.toThrow();
+    expect((await app.inject({ url: address + '/source', headers })).rawPayload.equals(bytes)).toBe(true);
+  });
+
+  it.skipIf(!knownMillingSource)('принимает исходный контрольный B3D с шестью выборками', async () => {
+    const bytes = await readFile(knownMillingSource!);
+    expect(digest(bytes)).toBe('890455e16db63e1c21afe0a7f77c61f65cb8d44f7bd37db2ce8b441de3b95b8c');
+    const sent = await app.inject({ url: `${prefix}/imports`, ...upload(bytes, 'known-milling-source', alice) });
+    expect(sent.statusCode, sent.body).toBe(202);
+    const project = await waitProject(sent.json().project.id);
+    expect(project.status, project.error).toBe('ready');
+    const address = `${prefix}/projects/${project.id}/revisions/${project.revisions[0].id}`;
+    const headers = { cookie: alice };
+    const scene: Scene = (await app.inject({ url: address + '/scene', headers })).json();
+    expect(scene.panels.length + (scene.solids?.length ?? 0)).toBe(40);
+    expect(scene.groups?.some(group => group.parentId)).toBe(true);
+    expect(scene.importWarnings ?? []).toEqual([]);
+    const fronts = scene.panels.filter(panel => panel.milling?.length);
+    expect(fronts.map(panel => panel.id).sort()).toEqual(['b3d-107', 'b3d-113']);
+    for (const front of fronts) {
+      expect(front.milling).toHaveLength(3);
+      for (const cut of front.milling!) {
+        expect(cut.path).toHaveLength(4);
+        expect(Math.max(...cut.profile.map(([, depth]) => depth))).toBeCloseTo(3.9648, 4);
+      }
+    }
+    const glb = await app.inject({ url: address + '/glb', headers });
+    expect(glb.statusCode).toBe(200);
+    expect(() => verifyGlbParts(glb.rawPayload, scene)).not.toThrow();
+    expect((await app.inject({ url: address + '/source', headers })).rawPayload.equals(bytes)).toBe(true);
   });
 
   it('публикует выбранную 3D-редакцию без входа гостя и отзывает открытый обзор', async () => {

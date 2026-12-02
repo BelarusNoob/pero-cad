@@ -9,6 +9,7 @@ const { values } = parseArgs({ options: {
   appearance: { type: 'boolean', default: false },
   comments: { type: 'boolean', default: false },
   'part-name': { type: 'string', default: 'Крышка' },
+  'machining-notice': { type: 'boolean', default: false },
 } });
 if (!values['base-url'] || !values.file) throw new Error('Укажите --base-url и --file.');
 const target = new URL(values['base-url']);
@@ -34,6 +35,11 @@ const commentText = 'Уточнить исполнение выбранной д
 let ownerContext;
 let ownerRoute;
 let token;
+
+async function verifyMachiningNotice(page) {
+  const notice = page.getByRole('complementary', { name: 'Пропущенные обработки в 3D' });
+  await notice.getByRole('listitem').filter({ hasText: partName }).waitFor();
+}
 
 async function waitForPaint(canvas, baseline) {
   for (let attempt = 0; attempt < 30; attempt++) {
@@ -100,6 +106,7 @@ try {
   await owner.getByLabel('Файл B3D').setInputFiles(values.file);
   await owner.getByRole('button', { name: `Загрузить ${displayFormat}`, exact: true }).click();
   await owner.locator(modelSelector).waitFor({ timeout: 90_000 });
+  if (values['machining-notice']) await verifyMachiningNotice(owner);
   const project = new URL(owner.url()).searchParams.get('cad');
   const revision = await owner.locator(modelSelector).getAttribute('data-model-revision');
   assert.match(project ?? '', /^[a-f0-9-]{36}$/u);
@@ -130,6 +137,7 @@ try {
     assert.equal(await model.getAttribute('data-model-revision'), revision);
     assert.ok(Number(await model.getAttribute('data-rendered-parts')) > 0);
     assert.equal(await guest.getByRole('link', { name: 'Скачать исходник' }).count(), 0);
+    if (values['machining-notice']) await verifyMachiningNotice(guest);
   }
   assert.equal((await desktop.request.get(base + '/api/web/cad/review/glb')).status(), 404);
 
@@ -157,7 +165,7 @@ try {
     await owner.locator('.selected-part').getByText(partName, { exact: true }).waitFor();
   }
   console.log(JSON.stringify({ scenario: 'public-review', base, project, revision, guests: 2,
-    appearance: values.appearance, comments: values.comments, status: 'passed' }));
+    appearance: values.appearance, comments: values.comments, machiningNotice: values['machining-notice'], status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
   for (const secret of [invite, token].filter(Boolean)) message = message.replaceAll(secret, '[скрыто]');
