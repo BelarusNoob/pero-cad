@@ -1,9 +1,12 @@
-import { Button, Drawer } from '@mantine/core';
+import { Button, Drawer, Progress } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { ArrowLeft, Box, Download, FileBox, FolderOpen, LoaderCircle, Upload, Users } from 'lucide-react';
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
-import { actionKey, ApiError, errorText, unconfirmedResponse } from './api';
+import { ApiError, errorText } from './api';
+import { CadUploadFileMismatch, createCadUploadAttempt, forgetCadUpload, legacyCadUploadSize, maxCadUploadSize,
+  supportsResumableCadUpload, uploadCadFile } from './cad-resumable-upload';
+import type { CadUploadAttempt, CadUploadProgress } from './cad-resumable-upload';
 import { CadShare } from './CadShare';
 import { ownerArchivedImage } from './decor-assets';
 import type { ArchivedAppearance, DecorChange } from './decor-assets';
@@ -43,7 +46,16 @@ const statusLabels: Record<ImportStatus, string> = {
 const pending = ({ status }: CadProjectSummary) => status === 'queued' || status === 'running';
 const hasPending = (projects: CadProjectSummary[]) => projects.some(pending);
 const ModelView = lazy(loadModelView);
-const maxFileSize = 32 * 1024 * 1024;
+const uploadStatus: Record<CadUploadProgress['phase'], string> = {
+  starting: 'Подключаем загрузку…',
+  verifying: 'Проверяем переданные данные…',
+  transferring: 'Загружаем файл…',
+  finalizing: 'Готовим импорт…',
+  legacy: 'Загружаем файл…',
+};
+const uploadNumber = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 2 });
+const uploadSize = (bytes: number) => bytes >= 1024 * 1024 ? `${uploadNumber.format(bytes / (1024 * 1024))} МиБ`
+  : bytes >= 1024 ? `${uploadNumber.format(bytes / 1024)} КиБ` : `${bytes} Б`;
 
 function projectPath(id: string) {
   return `/projects/${encodeURIComponent(id)}`;
@@ -66,45 +78,62 @@ async function list(signal: AbortSignal) {
   return (await request<{ projects: CadProjectSummary[] }>('/projects', { signal })).projects;
 }
 
-function CadUpload({ project, onQueued, onExpired, onConflict, onCancel }: {
+type UploadSelection = { attempt: CadUploadAttempt; format: 'B3D' | 'SKP' };
+type CadRequestTracker = (signal: AbortSignal) => () => boolean;
+
+function CadUpload({ project, trackRequest, onQueued, onExpired, onConflict, onCancel }: {
   project?: CadProject;
+  trackRequest: CadRequestTracker;
   onQueued: (project: CadProject) => void;
   onExpired: SessionExpired;
   onConflict?: () => void;
   onCancel?: () => void;
 }) {
-  const [selection, setSelection] = useState<{ file: File; key: string; format: 'B3D' | 'SKP' }>();
+  const [selection, setSelection] = useState<UploadSelection>();
+  const [progress, setProgress] = useState<CadUploadProgress>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [canRestart, setCanRestart] = useState(false);
   const sending = useRef<AbortController | null>(null);
-  useEffect(() => () => sending.current?.abort(), []);
+  useLayoutEffect(() => () => sending.current?.abort(), []);
 
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    if (!selection || sending.current || (project && pending(project))) return;
+  const baseRevisionId = project?.revisions[0]?.id;
+  const projectBusy = !!project && pending(project);
+  const resumable = supportsResumableCadUpload();
+  const limit = resumable ? maxCadUploadSize : legacyCadUploadSize;
+  const limitText = resumable ? '250 МиБ' : '32 МиБ';
+
+  async function send({ attempt }: UploadSelection) {
+    if (sending.current || projectBusy) return;
+    if (attempt.target.baseRevisionId !== baseRevisionId) {
+      setError('Редакция проекта изменилась. Выберите файл повторно.');
+      onConflict?.();
+      return;
+    }
     const controller = new AbortController();
+    const current = trackRequest(controller.signal);
     sending.current = controller;
     setBusy(true);
     setError('');
+    setCanRestart(false);
     try {
-      const form = new FormData();
-      form.append('file', selection.file);
-      const baseRevisionId = project?.revisions[0]?.id;
-      if (baseRevisionId) form.append('baseRevisionId', baseRevisionId);
-      const path = project ? `${projectPath(project.id)}/imports` : '/imports';
-      const { project: next } = await request<{ project: CadProject }>(path, {
-        method: 'POST', body: form, signal: controller.signal,
-        headers: { 'Idempotency-Key': selection.key },
+      const next = await uploadCadFile<CadProject>(attempt, controller.signal, value => {
+        if (current()) setProgress(value);
       });
-      if (!controller.signal.aborted) onQueued(next);
+      if (!current()) return;
+      onQueued(next);
+      forgetCadUpload(attempt);
     } catch (failure) {
-      if (controller.signal.aborted) return;
+      if (!current()) return;
       if (failure instanceof ApiError && failure.status === 401) {
         onExpired(failure);
         return;
       }
-      if (!unconfirmedResponse(failure)) setSelection({ ...selection, key: actionKey() });
-      if (failure instanceof ApiError && failure.status === 409) onConflict?.();
+      if (failure instanceof ApiError && failure.status === 409) {
+        onConflict?.();
+        if (attempt.pending.protocol === 'legacy') setCanRestart(true);
+      }
+      if (failure instanceof CadUploadFileMismatch) setCanRestart(true);
       setError(errorText(failure));
     } finally {
       if (!controller.signal.aborted) setBusy(false);
@@ -112,25 +141,54 @@ function CadUpload({ project, onQueued, onExpired, onConflict, onCancel }: {
     }
   }
 
+  function submit(event: FormEvent) {
+    event.preventDefault();
+    if (selection) void send(selection);
+  }
+
+  function restart() {
+    if (!selection) return;
+    const replacement = { ...selection,
+      attempt: createCadUploadAttempt(selection.attempt.file, { projectId: project?.id, baseRevisionId }, true) };
+    setSelection(replacement);
+    setProgress(undefined);
+    void send(replacement);
+  }
+
+  const disabled = busy || projectBusy;
   return <form className="stack-form cad-upload" onSubmit={submit}>
     <label>Файл B3D или SKP
-      <input type="file" name="file" accept=".b3d,.skp" required disabled={busy || (project && pending(project))}
+      <input type="file" name="file" accept=".b3d,.skp" required disabled={disabled}
         aria-describedby="cad-upload-format" onChange={event => {
           const file = event.target.files?.[0];
           const message = file && (!/\.(?:b3d|skp)$/i.test(file.name)
             ? 'Выберите файл с расширением .b3d или .skp.'
-            : !file.size ? 'Файл пуст.' : file.size > maxFileSize ? 'Выберите файл размером до 32 МиБ.' : '');
+            : !file.size ? 'Файл пуст.' : file.size > limit ? `Выберите файл размером до ${limitText}.` : '');
           setError(message || '');
+          setCanRestart(false);
+          setProgress(undefined);
           setSelection(file && !message ? {
-            file, key: actionKey(), format: file.name.toLowerCase().endsWith('.skp') ? 'SKP' : 'B3D',
+            attempt: createCadUploadAttempt(file, { projectId: project?.id, baseRevisionId }),
+            format: file.name.toLowerCase().endsWith('.skp') ? 'SKP' : 'B3D',
           } : undefined);
         }} />
     </label>
-    <p id="cad-upload-format" className="cad-upload-format">БАЗИС-Мебельщик 10.6 или SketchUp · до 32 МиБ</p>
+    <p id="cad-upload-format" className="cad-upload-format">БАЗИС-Мебельщик 10.6 или SketchUp · до {limitText}</p>
+    {!progress && selection?.attempt.resumed && <p className="cad-upload-format" role="status">
+      Найдена незавершённая загрузка этого файла.
+    </p>}
+    {progress && (progress.phase !== 'legacy' || busy) && <div className="cad-upload-progress">
+      {progress.phase !== 'legacy' && <>
+        <Progress aria-label="Передано серверу" value={Math.floor(progress.confirmed * 100 / progress.total)} />
+        <p className="cad-upload-format">Передано {uploadSize(progress.confirmed)} из {uploadSize(progress.total)}</p>
+      </>}
+      {busy && <p className="cad-upload-format" role="status">{uploadStatus[progress.phase]}</p>}
+    </div>}
     {error && <p className="form-error" role="alert">{error}</p>}
     <div className="cad-actions">
       {onCancel && <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>Отмена</button>}
-      <button className="button primary" type="submit" disabled={!selection || busy || (project && pending(project))}>
+      {canRestart && <button className="button secondary" type="button" disabled={disabled} onClick={restart}>Загрузить заново</button>}
+      <button className="button primary" type="submit" disabled={!selection || disabled || canRestart}>
         {busy ? <LoaderCircle size={16} className="spin" /> : <Upload size={16} />}
         {busy ? 'Загружаем…' : selection ? `Загрузить ${selection.format}` : 'Загрузить файл'}
       </button>
@@ -145,12 +203,14 @@ function CadReadError({ message, onRetry }: { message: string; onRetry: () => vo
   </div>;
 }
 
-function CadProjects({ onProject, onExpired }: { onProject: (id: string) => void; onExpired: SessionExpired }) {
+function CadProjects({ onProject, onExpired, trackRequest }: {
+  onProject: (id: string) => void; onExpired: SessionExpired; trackRequest: CadRequestTracker;
+}) {
   const projects = useCadRead(list, hasPending, onExpired);
   return <main className="cad-library scrollable">
     <section className="cad-card" aria-labelledby="cad-upload-title">
       <h1 id="cad-upload-title">Загрузить модель</h1>
-      <CadUpload onQueued={project => onProject(project.id)} onExpired={onExpired} />
+      <CadUpload onQueued={project => onProject(project.id)} onExpired={onExpired} trackRequest={trackRequest} />
     </section>
     <section className="cad-card" aria-labelledby="cad-models-title">
       <h2 id="cad-models-title">Загруженные модели</h2>
@@ -318,7 +378,8 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
       {savedRevision.kind === 'motions' ? 'Движение сохранено' : 'Декоры сохранены'} в редакции {revisionNumber(savedRevision.number)}.
     </p>}
     {info.error && <CadReadError message={info.error} onRetry={() => info.refresh()} />}
-    {uploadOpen && <CadUpload project={project} onExpired={onExpired} onCancel={() => setUploadOpen(false)} onConflict={() => info.refresh()}
+    {uploadOpen && <CadUpload project={project} onExpired={onExpired} trackRequest={trackReviewRequest}
+      onCancel={() => setUploadOpen(false)} onConflict={() => info.refresh()}
       onQueued={next => { info.refresh(next); setUploadOpen(false); onRevision(); }} />}
     <section className="workspace-panel cad-review-view" aria-label="Просмотр модели">
       {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
@@ -357,6 +418,6 @@ export function CadImport({ projectId, revisionId, account, dark, assignmentsEna
     {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} dark={dark} compact={compact}
       assignmentsEnabled={assignmentsEnabled} trackAssignmentRequest={trackAssignmentRequest} onModels={onModels}
       trackReviewRequest={trackReviewRequest} onRevision={onRevision} onExpired={onExpired} /> :
-      <CadProjects onProject={onProject} onExpired={onExpired} />}
+      <CadProjects onProject={onProject} onExpired={onExpired} trackRequest={trackReviewRequest} />}
   </div>;
 }

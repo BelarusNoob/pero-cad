@@ -116,6 +116,9 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid "$image" sh -e
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 --width 430 --height 440 \
   > "$output/cad-mobile-import.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-resumable-upload.mjs \
+  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 \
+  > "$output/cad-resumable-upload.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-room.mjs \
   --base-url "$base_url" --layout --planner-review > "$output/cad-mobile-planner.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-review.mjs \

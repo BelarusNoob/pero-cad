@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
+import type { Readable } from 'node:stream';
 import type { Pool, PoolClient } from 'pg';
-import { loadCadBytes, loadCadScene, type CadObjects } from './cad-objects.js';
+import { loadCadBytes, loadCadScene, openCadBytes, type CadObjects } from './cad-objects.js';
 import { WebError } from './types.js';
 import { isReviewDecorMaterial } from '../../../../packages/web-model/src/review-decor-material.js';
 import type { Scene } from './types.js';
@@ -487,6 +488,20 @@ export class CadReviewStore {
   }
 
   async source(token: string, expectedId: string): Promise<{ data: Buffer; sourceName: string; number: number }> {
+    const row = await this.authorizedOriginal(token, expectedId);
+    const data = await loadCadBytes(this.objects, row.data, row.digest);
+    return { data, sourceName: row.sourceName, number: row.number };
+  }
+
+  async openOriginal(token: string, expectedId: string): Promise<{
+    data: Buffer | Readable; size: number; sourceName: string; number: number;
+  }> {
+    const row = await this.authorizedOriginal(token, expectedId);
+    const file = await openCadBytes(this.objects, row.data, row.digest);
+    return { ...file, sourceName: row.sourceName, number: row.number };
+  }
+
+  private async authorizedOriginal(token: string, expectedId: string) {
     const hash = lookupHash(token);
     if (!hash) throw unavailable();
     const { rows } = await this.pool.query<{
@@ -504,8 +519,7 @@ export class CadReviewStore {
     const row = currentReview(rows[0], expectedId);
     if (!row.allow_original) throw new WebError(403, 'В этом обзоре скачивание исходника отключено.');
     if ((!row.data && !row.digest) || !row.source_name) throw new WebError(404, 'Исходник опубликованной редакции недоступен.');
-    const data = await loadCadBytes(this.objects, row.data, row.digest);
-    return { data, sourceName: row.source_name, number: row.number };
+    return { data: row.data, digest: row.digest, sourceName: row.source_name, number: row.number };
   }
 
   private async readAsset<Kind extends keyof ReviewAsset>(hash: Buffer, kind: Kind, expectedId: string | undefined, audience: ReviewAudience) {

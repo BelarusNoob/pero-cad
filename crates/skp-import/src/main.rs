@@ -15,9 +15,12 @@ fn read_input(path: &Path) -> Result<Vec<u8>> {
         return Err("Ожидается исходный файл SKP.");
     }
     if metadata.len() > INPUT_LIMIT as u64 {
-        return Err("Размер исходного файла превышает 32 МиБ.");
+        return Err("Размер исходного файла превышает 250 МиБ.");
     }
-    let mut bytes = Vec::with_capacity(metadata.len() as usize);
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(metadata.len() as usize)
+        .map_err(|_| "Недостаточно памяти для чтения исходного SKP.")?;
     file.take(INPUT_LIMIT as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "Не удалось прочитать исходный SKP.")?;

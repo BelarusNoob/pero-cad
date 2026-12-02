@@ -2,13 +2,13 @@ use crate::Result;
 use skpwright::{Container, Diagnostic, LayerFolder, Model, detect_container};
 use std::collections::BTreeSet;
 
-pub const INPUT_LIMIT: usize = 32 * 1024 * 1024;
-const DECODED_LIMIT: usize = 96 * 1024 * 1024;
-const ZIP_ENTRY_LIMIT: usize = 64 * 1024 * 1024;
+pub const INPUT_LIMIT: usize = 250 * 1024 * 1024;
+const DECODED_LIMIT: usize = 512 * 1024 * 1024;
+const ZIP_ENTRY_LIMIT: usize = 256 * 1024 * 1024;
 
 pub fn decode(bytes: &[u8]) -> Result<Model> {
     if bytes.len() > INPUT_LIMIT {
-        return Err("Размер исходного файла превышает 32 МиБ.");
+        return Err("Размер исходного файла превышает 250 МиБ.");
     }
     let container = detect_container(bytes);
     match container {
@@ -122,6 +122,42 @@ fn check_zip_budget(bytes: &[u8]) -> Result<()> {
         return Err(error);
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod zip_budget_tests {
+    use super::check_zip_budget;
+
+    const MIB: u32 = 1024 * 1024;
+
+    fn directory_fixture(sizes: &[u32]) -> Vec<u8> {
+        // Проверяем только бюджет каталога. Распаковку и CRC проверяет Skpwright.
+        let mut bytes = b"PK\x03\x04".to_vec();
+        let directory = bytes.len() as u32;
+        for size in sizes {
+            let mut entry = [0; 46];
+            entry[..4].copy_from_slice(b"PK\x01\x02");
+            entry[24..28].copy_from_slice(&size.to_le_bytes());
+            bytes.extend_from_slice(&entry);
+        }
+        let total_entries = (sizes.len() as u16).to_le_bytes();
+        let size = (bytes.len() as u32 - directory).to_le_bytes();
+        let mut end = [0; 22];
+        end[..4].copy_from_slice(b"PK\x05\x06");
+        end[8..10].copy_from_slice(&total_entries);
+        end[10..12].copy_from_slice(&total_entries);
+        end[12..16].copy_from_slice(&size);
+        end[16..20].copy_from_slice(&directory.to_le_bytes());
+        bytes.extend_from_slice(&end);
+        bytes
+    }
+
+    #[test]
+    fn keeps_separate_limits_for_an_entry_and_the_whole_archive() {
+        assert!(check_zip_budget(&directory_fixture(&[256 * MIB, 256 * MIB])).is_ok());
+        assert!(check_zip_budget(&directory_fixture(&[256 * MIB + 1])).is_err());
+        assert!(check_zip_budget(&directory_fixture(&[256 * MIB, 256 * MIB, 1])).is_err());
+    }
 }
 
 pub struct Visibility {

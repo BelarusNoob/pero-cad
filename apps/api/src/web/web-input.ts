@@ -23,6 +23,19 @@ export function requestKey(request: FastifyRequest): string {
   return key;
 }
 
+export function cadUploadSourceName(value: unknown): { sourceName: string; sourceFormat: 'b3d' | 'skp' } {
+  const original = typeof value === 'string'
+    ? value.split(/[\\/]/u).at(-1)?.replace(/[\u0000-\u001F]/gu, '').trim()
+    : undefined;
+  const format = original?.match(/\.(b3d|skp)$/iu)?.[1]?.toLowerCase();
+  if (!original || (format !== 'b3d' && format !== 'skp')) {
+    throw new WebError(415, 'Выберите файл с расширением .b3d или .skp.');
+  }
+  const stem = original.slice(0, -4).slice(0, 156).replace(/[\uD800-\uDBFF]$/u, '');
+  const name = Buffer.from(stem).toString('utf8');
+  return { sourceName: name + '.' + format, sourceFormat: format };
+}
+
 export function disposition(name: string, number: number) {
   const extension = name.slice(name.lastIndexOf('.') + 1);
   const ascii = `pero-r${number}.${extension}`;

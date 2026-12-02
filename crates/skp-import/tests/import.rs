@@ -1,4 +1,4 @@
-use pero_skp_import::convert;
+use pero_skp_import::{INPUT_LIMIT, convert};
 use serde_json::Value;
 use skpwright::{
     Definition, DefinitionKind, Document, GeometryRun, Layer, Material, Mesh, MeshEdge, MeshFace,
@@ -212,8 +212,14 @@ fn rejects_unknown_container_and_oversized_input() {
             .to_lowercase()
             .contains("формат")
     );
-    let too_large = vec![0; 32 * 1024 * 1024 + 1];
-    assert!(convert(&too_large, "test").err().unwrap().contains("32"));
+    let formerly_oversized = vec![0; 32 * 1024 * 1024 + 1];
+    assert!(
+        convert(&formerly_oversized, "test")
+            .err()
+            .unwrap()
+            .contains("Формат")
+    );
+    assert_eq!(INPUT_LIMIT, 250 * 1024 * 1024);
 }
 
 #[test]

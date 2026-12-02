@@ -2,11 +2,13 @@ import { createHash, randomUUID } from 'node:crypto';
 import { mkdtemp, rename, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { buffer } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
 import pg from 'pg';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
-import { CadStore } from '../../apps/api/src/web/cad-store.js';
+import { CadStore, cadImportFingerprintPrefix } from '../../apps/api/src/web/cad-store.js';
 import { CadObjects } from '../../apps/api/src/web/cad-objects.js';
+import { CadReviewStore } from '../../apps/api/src/web/cad-review-store.js';
 import { migrate } from '../../packages/storage/src/migrate.js';
 import { makeGlb } from '../../packages/web-model/src/glb.js';
 import type { Scene } from '../../packages/web-model/src/spec.js';
@@ -65,6 +67,67 @@ describe.skipIf(!connectionString)('хранилище импорта CAD', () =
     expect(result.rows).toEqual([{
       legacy: 'web_projects', projects: 'cad_projects', revisions: 'cad_revisions', jobs: 'cad_import_jobs',
     }]);
+  });
+
+  it('принимает завершённую загрузку в транзакции вызывающего и сохраняет прежний ключ повтора', async () => {
+    const root = await mkdtemp(join(tmpdir(), 'pero-cad-resumable-store-'));
+    const objects = new CadObjects(join(root, 'objects'));
+    const cad = new CadStore(pool, objects);
+    const reviews = new CadReviewStore(pool, objects);
+    const metadata = upload();
+    const staged = join(root, 'staged');
+    try {
+      await writeFile(staged, metadata.source);
+      const { sha256, requestHash } = await objects.putFile(staged, {
+        size: metadata.source.length, requestPrefix: cadImportFingerprintPrefix(metadata),
+      });
+      const input = { ...metadata, sourceSha256: sha256, requestHash };
+      async function finishUpload(commit: boolean) {
+        const client = await pool.connect();
+        try {
+          await client.query('BEGIN');
+          const project = await cad.queueUploadedImport(client, alice, input);
+          await client.query(commit ? 'COMMIT' : 'ROLLBACK');
+          return project;
+        } catch (error) {
+          await client.query('ROLLBACK');
+          throw error;
+        } finally {
+          client.release();
+        }
+      }
+
+      await finishUpload(false);
+      expect(await cad.list(alice)).toEqual([]);
+      const project = await finishUpload(true);
+      expect((await cad.queueImport(alice, metadata)).id).toBe(project.id);
+      expect((await finishUpload(true)).id).toBe(project.id);
+      const { rows } = await pool.query(`SELECT source, source_object_sha256 FROM cad_import_jobs WHERE project_id=$1`, [project.id]);
+      expect(rows).toEqual([{ source: null, source_object_sha256: sha256 }]);
+
+      const job = await cad.claimImport(true);
+      expect(job).not.toBeNull();
+      if (!job || Buffer.isBuffer(job.source)) throw new Error('Воркер не открыл поток исходника.');
+      expect(await buffer(job.source)).toEqual(metadata.source);
+      expect(await cad.finishImport(job, { scene, glb })).toBe(true);
+      const revision = (await cad.project(alice, project.id)).revisions[0];
+      const owner = await cad.openOriginal(alice, project.id, revision.id);
+      expect(owner).toMatchObject({ size: metadata.source.length, sourceName: metadata.sourceName });
+      if (Buffer.isBuffer(owner.data)) throw new Error('Исходник владельца выдан без потока.');
+      expect(await buffer(owner.data)).toEqual(metadata.source);
+      await expect(cad.openOriginal(bob, project.id, revision.id)).rejects.toMatchObject({ statusCode: 404 });
+
+      const ownerAccess = { ownerKey: alice, canUsePlanner: false };
+      const { review, token } = await reviews.publish(ownerAccess, project.id, revision.id);
+      await expect(reviews.openOriginal(token, review.id)).rejects.toMatchObject({ statusCode: 403 });
+      await reviews.setDocumentPermissions(ownerAccess, project.id, review.id, { allowOriginal: true, allowDrawings: false });
+      const shared = await reviews.openOriginal(token, review.id);
+      expect(shared).toMatchObject({ size: metadata.source.length, sourceName: metadata.sourceName, number: 1 });
+      if (Buffer.isBuffer(shared.data)) throw new Error('Гостевой исходник выдан без потока.');
+      expect(await buffer(shared.data)).toEqual(metadata.source);
+    } finally {
+      await rm(root, { force: true, recursive: true });
+    }
   });
 
   it('публикует редакции целиком и сохраняет старые после ошибки, повтора и замены исходника', async () => {
@@ -203,7 +266,7 @@ describe.skipIf(!connectionString)('хранилище импорта CAD', () =
       `, [project.id]);
 
       await rename(source, heldSource);
-      await expect(persistent.claimImport()).rejects.toMatchObject({ statusCode: 503 });
+      await expect(persistent.claimImport(true)).rejects.toMatchObject({ statusCode: 503 });
       expect(await readJob()).toEqual(pending);
       const next = await persistent.claimImport();
       expect(next?.sourceName).toBe('Полка.b3d');

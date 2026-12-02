@@ -55,10 +55,10 @@ function section(root: Native): Buffer {
   ]);
 }
 
-function fixture(objects: Native[], minor = 13): Buffer {
+function fixture(objects: Native[], minor = 13, extraHeader: Native[] = []): Buffer {
   return Buffer.concat([
     Buffer.from([0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0]),
-    section(node('Header', field('Version', 13))),
+    section(node('Header', field('Version', 13), ...extraHeader)),
     Buffer.from([1, 0, 0, 255, 1]),
     deflateSync(section(node('Document', field('VersionMajor', 10), field('VersionMinor', minor),
       node('Model', ...objects)))),
@@ -418,6 +418,12 @@ describe('Импорт нативного B3D', () => {
     expect(() => importB3d(fixture([node('Obj', field('Type', 2004), field('Thickness', 2),
       contour('Contour', ...rectangle(0, 0, 8, 8)), node('ClipPlanes', node('Plane')))]), 'Тело'))
       .toThrow(/секущ.+плоскост/i);
-    expect(() => importB3d(Buffer.alloc(32 * 1024 * 1024 + 1), 'Модель')).toThrow(/размер/i);
+    expect(() => importB3d(Buffer.alloc(250 * 1024 * 1024 + 1), 'Модель')).toThrow(/размер.*250 МиБ/i);
+  });
+
+  it('читает нативную панель из файла с дополнительными данными свыше прежних 32 МиБ', () => {
+    const bytes = fixture([panel(1)], 13, [field('Extra', Buffer.alloc(32 * 1024 * 1024 + 1))]);
+    const scene = importB3d(bytes, 'Панель');
+    expect(scene.panels).toHaveLength(1);
   });
 });
