@@ -8,6 +8,7 @@ const { values } = parseArgs({ options: {
   file: { type: 'string' },
   appearance: { type: 'boolean', default: false },
   comments: { type: 'boolean', default: false },
+  republish: { type: 'boolean', default: false },
   'part-name': { type: 'string', default: 'Крышка' },
   'machining-notice': { type: 'boolean', default: false },
 } });
@@ -148,6 +149,35 @@ try {
   await mobile.setOffline(false);
   await mobilePage.locator(modelSelector).waitFor({ timeout: 18_000 });
 
+  let latestRevision = revision;
+  if (values.republish) {
+    const first = await (await ownerContext.request.get(ownerRoute)).json();
+    await owner.getByRole('button', { name: 'Загрузить редакцию', exact: true }).click();
+    await owner.getByLabel('Файл B3D').setInputFiles(values.file);
+    await owner.getByRole('button', { name: `Загрузить ${displayFormat}`, exact: true }).click();
+    const next = owner.locator(`${modelSelector}:not([data-model-revision="${revision}"])`);
+    await next.waitFor({ timeout: 90_000 });
+    latestRevision = await next.getAttribute('data-model-revision');
+    assert.ok(latestRevision && latestRevision !== revision);
+    for (const guest of [desktopPage, mobilePage]) {
+      assert.equal(await guest.locator(modelSelector).getAttribute('data-model-revision'), revision,
+        'Сохранение модели без публикации оставляет прежнюю редакцию у гостя.');
+    }
+    const switching = owner.waitForResponse(response => response.request().method() === 'POST' &&
+      response.url() === ownerRoute + '/' + first.review.id + '/publish');
+    await owner.getByRole('button', { name: 'Опубликовать редакцию 02', exact: true }).click();
+    assert.equal((await switching).status(), 200);
+    assert.equal(await linkField.inputValue(), link.href, 'Адрес согласования сохраняется при публикации.');
+    for (const guest of [desktopPage, mobilePage]) {
+      await guest.locator(`${modelSelector}[data-model-revision="${latestRevision}"]`).waitFor({ timeout: 24_000 });
+      assert.equal(new URL(guest.url()).href, link.href);
+    }
+    const stale = await desktop.request.get(base + '/api/web/cad/review/glb', {
+      headers: { authorization: `Bearer ${token}`, 'x-pero-review-id': first.review.id }, maxRedirects: 0,
+    });
+    assert.equal(stale.status(), 412);
+  }
+
   await owner.getByRole('button', { name: 'Отключить обзор', exact: true }).click();
   for (const guest of [desktopPage, mobilePage]) {
     await guest.getByRole('heading', { name: unavailable }).waitFor({ timeout: 9_000 });
@@ -160,11 +190,12 @@ try {
   await mobilePage.reload();
   await mobilePage.getByRole('heading', { name: unavailable }).waitFor();
   if (values.comments) {
+    if (values.republish) await owner.getByRole('combobox', { name: 'Редакция', exact: true }).selectOption(revision);
     await owner.getByRole('button', { name: 'Комментарии', exact: true }).click();
     await owner.getByRole('dialog', { name: 'Комментарии' }).getByRole('button', { name: commentText, exact: true }).click();
     await owner.locator('.selected-part').getByText(partName, { exact: true }).waitFor();
   }
-  console.log(JSON.stringify({ scenario: 'public-review', base, project, revision, guests: 2,
+  console.log(JSON.stringify({ scenario: 'public-review', base, project, revision, latestRevision, guests: 2,
     appearance: values.appearance, comments: values.comments, machiningNotice: values['machining-notice'], status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);

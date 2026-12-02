@@ -59,6 +59,7 @@ export interface CadReviewCommentsState {
 }
 
 export interface CadReviewWatchState {
+  reviewId: string;
   appearanceVersion: number;
   commentsVersion: number;
 }
@@ -86,6 +87,17 @@ type ActiveReviewRow = {
   revision_id: string;
   allow_appearance: boolean;
   allow_comments: boolean;
+};
+
+type ReviewProjectKind = 'import' | 'planner';
+type ReviewPublication = {
+  projectId: string;
+  revisionId: string;
+  number: number;
+  projectKind: ReviewProjectKind;
+  tokenHash: Buffer;
+  allowAppearance: boolean;
+  allowComments: boolean;
 };
 
 const commentList = `COALESCE(jsonb_agg(jsonb_build_object(
@@ -118,6 +130,16 @@ function unavailable() {
   return new WebError(404, 'Ссылка на обзор недоступна.');
 }
 
+function reviewChanged() {
+  return new WebError(412, 'Опубликована другая редакция модели. Обновите обзор.');
+}
+
+function currentReview<T extends { id: string }>(row: T | undefined, expectedId?: string): T {
+  if (!row) throw unavailable();
+  if (expectedId !== undefined && row.id !== expectedId) throw reviewChanged();
+  return row;
+}
+
 function requireAppearance(allowed: boolean) {
   if (!allowed) throw new WebError(403, 'В этом обзоре смена декора отключена.');
 }
@@ -147,42 +169,55 @@ export class CadReviewStore {
   async publish(owner: ReviewOwnerAccess, projectId: string, revisionId: string,
     allowAppearance = false, allowComments = false): Promise<{ review: CadReview; token: string }> {
     return this.transaction(async client => {
-      const project = await this.lockProject(client, owner, projectId);
-      const { rows: revisions } = await client.query<{ number: number }>(`
-        SELECT number FROM cad_revisions
-        WHERE project_id=$1 AND id=$2 AND kind=$3
-          AND (kind='import' OR
-            (jsonb_typeof(planner_snapshot->'blocks')='array' AND planner_snapshot->'blocks' <> '[]'::jsonb) OR
-            (jsonb_typeof(planner_snapshot->'catalogItems')='array' AND planner_snapshot->'catalogItems' <> '[]'::jsonb))
-      `, [projectId, revisionId, project.kind]);
-      if (!revisions[0]) throw new WebError(404, 'Редакция не найдена.');
-
+      const { kind } = await this.lockProject(client, owner, projectId);
+      const number = await this.publishableRevision(client, projectId, revisionId, kind);
       const token = randomBytes(32).toString('base64url');
-      const { rows } = await client.query<Omit<ReviewRow, 'number'>>(`
-        INSERT INTO cad_reviews (project_id, revision_id, project_kind, token_hash, allow_appearance, allow_comments)
-        VALUES ($1,$2,$3,$4,$5,$6)
-        ON CONFLICT (project_id) WHERE revoked_at IS NULL DO NOTHING
-        RETURNING id, revision_id, published_at, allow_appearance, allow_comments
-      `, [projectId, revisionId, project.kind, digest(token), allowAppearance, allowComments]);
-      const created = rows[0];
-      if (!created) throw new WebError(409, 'Обзор уже опубликован. Сначала отключите действующую ссылку.');
-      return { review: reviewView({ ...created, number: revisions[0].number }), token };
+      const review = await this.insertReview(client, {
+        projectId, revisionId, number, projectKind: kind, tokenHash: digest(token), allowAppearance, allowComments,
+      });
+      return { review, token };
     });
   }
 
-  async revoke(owner: ReviewOwnerAccess, projectId: string, reviewId: string): Promise<void> {
+  async republish(owner: ReviewOwnerAccess, projectId: string, reviewId: string, revisionId: string):
+    Promise<{ review: CadReview; replaced: boolean }> {
+    return this.transaction(async client => {
+      const { kind } = await this.lockProject(client, owner, projectId);
+      const { rows } = await client.query<Omit<ReviewRow, 'number'> & { token_hash: Buffer }>(`
+        SELECT id, revision_id, published_at, allow_appearance, allow_comments, token_hash
+        FROM cad_reviews WHERE project_id=$1 AND revoked_at IS NULL FOR UPDATE
+      `, [projectId]);
+      const active = rows[0];
+      if (!active || active.id !== reviewId) throw new WebError(409, 'Публикация изменилась. Обновите список публикаций.');
+      const number = await this.publishableRevision(client, projectId, revisionId, kind);
+      if (active.revision_id === revisionId) return { review: reviewView({ ...active, number }), replaced: false };
+
+      // Прежняя публикация остаётся в истории с собственными комментариями и отделкой.
+      await client.query('UPDATE cad_reviews SET revoked_at=clock_timestamp(), token_hash=$2 WHERE id=$1',
+        [active.id, randomBytes(32)]);
+      const review = await this.insertReview(client, {
+        projectId, revisionId, number, projectKind: kind, tokenHash: active.token_hash,
+        allowAppearance: active.allow_appearance, allowComments: active.allow_comments,
+      });
+      return { review, replaced: true };
+    });
+  }
+
+  async revoke(owner: ReviewOwnerAccess, projectId: string, reviewId: string): Promise<boolean> {
     return this.transaction(async client => {
       await this.lockProject(client, owner, projectId);
       const revoked = await client.query(`
-        UPDATE cad_reviews
-        SET revoked_at=COALESCE(revoked_at, clock_timestamp())
-        WHERE project_id=$1 AND id=$2
+        UPDATE cad_reviews SET revoked_at=clock_timestamp()
+        WHERE project_id=$1 AND id=$2 AND revoked_at IS NULL
       `, [projectId, reviewId]);
-      if (!revoked.rowCount) throw new WebError(404, 'Обзор не найден.');
+      if (revoked.rowCount) return true;
+      const historical = await client.query('SELECT 1 FROM cad_reviews WHERE project_id=$1 AND id=$2', [projectId, reviewId]);
+      if (!historical.rowCount) throw new WebError(404, 'Обзор не найден.');
+      return false;
     });
   }
 
-  async guest(token: string): Promise<CadGuestReview> {
+  async guest(token: string, expectedId?: string): Promise<CadGuestReview> {
     const hash = lookupHash(token);
     if (!hash) throw unavailable();
     const { rows } = await this.pool.query<ReviewRow & { name: string }>(`
@@ -192,8 +227,7 @@ export class CadReviewStore {
       JOIN cad_revisions v ON v.project_id=r.project_id AND v.id=r.revision_id
       WHERE r.token_hash=$1 AND r.revoked_at IS NULL
     `, [hash]);
-    const row = rows[0];
-    if (!row) throw unavailable();
+    const row = currentReview(rows[0], expectedId);
     return { ...reviewView(row), name: row.name };
   }
 
@@ -205,27 +239,25 @@ export class CadReviewStore {
     return (await this.watchState(token))?.appearanceVersion ?? null;
   }
 
-  async watchState(token: string): Promise<CadReviewWatchState | null> {
+  async watchState(token: string, expectedId?: string): Promise<CadReviewWatchState | null> {
     const hash = lookupHash(token);
     if (!hash) return null;
-    const { rows } = await this.pool.query<CadReviewWatchState>(`
-      SELECT appearance_version AS "appearanceVersion", comments_version AS "commentsVersion"
-      FROM cad_reviews WHERE token_hash=$1 AND revoked_at IS NULL
-    `, [hash]);
-    return rows[0] ?? null;
+    const state = await this.readWatchState(this.pool, hash);
+    if (state && expectedId !== undefined && state.reviewId !== expectedId) throw reviewChanged();
+    return state;
   }
 
-  async appearance(token: string): Promise<CadAppearanceState> {
+  async appearance(token: string, expectedId?: string): Promise<CadAppearanceState> {
     const hash = lookupHash(token);
     if (!hash) throw unavailable();
-    return this.readAppearance(this.pool, hash);
+    return this.readAppearance(this.pool, hash, expectedId);
   }
 
-  async saveAppearance(token: string, partId: string, decorId: string | null): Promise<CadAppearanceState> {
+  async saveAppearance(token: string, partId: string, decorId: string | null, expectedId?: string): Promise<CadAppearanceState> {
     const hash = lookupHash(token);
     if (!hash) throw unavailable();
     return this.transaction(async client => {
-      const active = await this.lockReview(client, hash);
+      const active = await this.lockReview(client, hash, expectedId);
       requireAppearance(active.allow_appearance);
       const part = await this.findPart(client, active.project_id, active.revision_id, partId);
       if (!part) throw new WebError(422, 'Деталь не найдена в опубликованной редакции.');
@@ -243,21 +275,21 @@ export class CadReviewStore {
       if (changed.rowCount) {
         await client.query('UPDATE cad_reviews SET appearance_version=appearance_version+1 WHERE id=$1', [active.id]);
       }
-      return this.readAppearance(client, hash);
+      return this.readAppearance(client, hash, active.id);
     });
   }
 
-  async comments(token: string): Promise<CadReviewCommentsState> {
+  async comments(token: string, expectedId?: string): Promise<CadReviewCommentsState> {
     const hash = lookupHash(token);
     if (!hash) throw unavailable();
-    return this.readComments(this.pool, hash);
+    return this.readComments(this.pool, hash, expectedId);
   }
 
-  async addComment(token: string, request: CadReviewCommentRequest): Promise<CadReviewCommentsState> {
+  async addComment(token: string, request: CadReviewCommentRequest, expectedId?: string): Promise<CadReviewCommentsState> {
     const hash = lookupHash(token);
     if (!hash) throw unavailable();
     return this.transaction(async client => {
-      const active = await this.lockReview(client, hash);
+      const active = await this.lockReview(client, hash, expectedId);
       requireComments(active.allow_comments);
       const view = JSON.stringify(request.view);
       const { rows } = await client.query<{ matches: boolean }>(`
@@ -267,7 +299,7 @@ export class CadReviewStore {
       const prior = rows[0];
       if (prior) {
         if (!prior.matches) throw new WebError(409, 'Ключ повтора уже использован для другого комментария.');
-        return this.readComments(client, hash);
+        return this.readComments(client, hash, active.id);
       }
 
       const total = await client.query<{ count: number }>(`
@@ -297,7 +329,7 @@ export class CadReviewStore {
         VALUES ($1,$2,$3,$4,$5,$6)
       `, [active.id, request.partId, part.name, request.text, view, request.requestKey]);
       await client.query('UPDATE cad_reviews SET comments_version=comments_version+1 WHERE id=$1', [active.id]);
-      return this.readComments(client, hash);
+      return this.readComments(client, hash, active.id);
     });
   }
 
@@ -317,23 +349,32 @@ export class CadReviewStore {
     return formatComments(rows[0].comments);
   }
 
-  async asset(token: string, kind: 'scene' | 'glb'): Promise<Scene | Buffer> {
+  async asset(token: string, kind: 'scene' | 'glb', expectedId?: string): Promise<Scene | Buffer> {
     const column = kind === 'scene' ? 'v.scene' : kind === 'glb' ? 'v.glb' : null;
     const hash = lookupHash(token);
     if (!column || !hash) throw unavailable();
-    const { rows } = await this.pool.query<{ data: Scene | Buffer }>(`
-      SELECT ${column} AS data
+    const { rows } = await this.pool.query<{ id: string; data: Scene | Buffer | null }>(`
+      SELECT r.id, CASE WHEN $2::text IS NULL OR r.id::text=$2 THEN ${column} END AS data
       FROM cad_reviews r
       JOIN cad_revisions v ON v.project_id=r.project_id AND v.id=r.revision_id
       WHERE r.token_hash=$1 AND r.revoked_at IS NULL
-    `, [hash]);
-    if (!rows[0]) throw unavailable();
-    return rows[0].data;
+    `, [hash, expectedId ?? null]);
+    const { data } = currentReview(rows[0], expectedId);
+    if (!data) throw unavailable();
+    return data;
   }
 
-  private async readAppearance(db: Pick<Pool, 'query'>, hash: Buffer): Promise<CadAppearanceState> {
-    const { rows } = await db.query<CadAppearanceState & { allow_appearance: boolean }>(`
-      SELECT r.allow_appearance, r.appearance_version AS version,
+  private async readWatchState(db: Pick<Pool, 'query'>, hash: Buffer): Promise<CadReviewWatchState | null> {
+    const { rows } = await db.query<CadReviewWatchState>(`
+      SELECT id AS "reviewId", appearance_version AS "appearanceVersion", comments_version AS "commentsVersion"
+      FROM cad_reviews WHERE token_hash=$1 AND revoked_at IS NULL
+    `, [hash]);
+    return rows[0] ?? null;
+  }
+
+  private async readAppearance(db: Pick<Pool, 'query'>, hash: Buffer, expectedId?: string): Promise<CadAppearanceState> {
+    const { rows } = await db.query<CadAppearanceState & { id: string; allow_appearance: boolean }>(`
+      SELECT r.id, r.allow_appearance, r.appearance_version AS version,
              COALESCE((
                SELECT jsonb_agg(jsonb_build_object('partId', a.part_id, 'decorId', a.decor_id)
                                 ORDER BY a.part_id COLLATE "C")
@@ -341,20 +382,18 @@ export class CadReviewStore {
              ), '[]'::jsonb) AS overrides
       FROM cad_reviews r WHERE r.token_hash=$1 AND r.revoked_at IS NULL
     `, [hash]);
-    const current = rows[0];
-    if (!current) throw unavailable();
+    const current = currentReview(rows[0], expectedId);
     requireAppearance(current.allow_appearance);
     return { version: current.version, overrides: current.overrides };
   }
 
-  private async readComments(db: Pick<Pool, 'query'>, hash: Buffer): Promise<CadReviewCommentsState> {
-    const { rows } = await db.query<CadReviewCommentsState & { allow_comments: boolean }>(`
-      SELECT r.allow_comments, r.comments_version AS version,
+  private async readComments(db: Pick<Pool, 'query'>, hash: Buffer, expectedId?: string): Promise<CadReviewCommentsState> {
+    const { rows } = await db.query<CadReviewCommentsState & { id: string; allow_comments: boolean }>(`
+      SELECT r.id, r.allow_comments, r.comments_version AS version,
              (SELECT ${commentList} FROM cad_review_comments c WHERE c.review_id=r.id) AS comments
       FROM cad_reviews r WHERE r.token_hash=$1 AND r.revoked_at IS NULL
     `, [hash]);
-    const current = rows[0];
-    if (!current) throw unavailable();
+    const current = currentReview(rows[0], expectedId);
     requireComments(current.allow_comments);
     return { version: current.version, comments: formatComments(current.comments) };
   }
@@ -381,18 +420,45 @@ export class CadReviewStore {
     return rows[0];
   }
 
-  private async lockReview(client: PoolClient, hash: Buffer): Promise<ActiveReviewRow> {
-    // Эта же строка блокируется при отзыве ссылки, чтобы завершать гостевые операции по порядку.
+  private async lockReview(client: PoolClient, hash: Buffer, expectedId?: string): Promise<ActiveReviewRow> {
     const { rows } = await client.query<ActiveReviewRow>(`
       SELECT id, project_id, revision_id, allow_appearance, allow_comments FROM cad_reviews
       WHERE token_hash=$1 AND revoked_at IS NULL FOR UPDATE
     `, [hash]);
-    if (!rows[0]) throw unavailable();
-    return rows[0];
+    if (rows[0]) return currentReview(rows[0], expectedId);
+    // После ожидания блокировки новая строка с тем же токеном видна только следующему запросу.
+    if (await this.readWatchState(client, hash)) throw reviewChanged();
+    throw unavailable();
+  }
+
+  private async publishableRevision(client: PoolClient, projectId: string, revisionId: string, kind: ReviewProjectKind) {
+    const { rows } = await client.query<{ number: number }>(`
+      SELECT r.number FROM cad_revisions r
+      WHERE r.project_id=$1 AND r.id=$2 AND r.kind=$3
+        AND ((r.kind='import' AND EXISTS (
+            SELECT 1 FROM cad_import_jobs j WHERE j.project_id=r.project_id AND j.id=r.import_job_id AND j.status='ready'
+          )) OR
+          (jsonb_typeof(r.planner_snapshot->'blocks')='array' AND r.planner_snapshot->'blocks' <> '[]'::jsonb) OR
+          (jsonb_typeof(r.planner_snapshot->'catalogItems')='array' AND r.planner_snapshot->'catalogItems' <> '[]'::jsonb))
+    `, [projectId, revisionId, kind]);
+    if (!rows[0]) throw new WebError(404, 'Редакция не найдена.');
+    return rows[0].number;
+  }
+
+  private async insertReview(client: PoolClient, input: ReviewPublication): Promise<CadReview> {
+    const { projectId, revisionId, number, projectKind, tokenHash, allowAppearance, allowComments } = input;
+    const { rows } = await client.query<Omit<ReviewRow, 'number'>>(`
+      INSERT INTO cad_reviews (project_id, revision_id, project_kind, token_hash, allow_appearance, allow_comments)
+      VALUES ($1,$2,$3,$4,$5,$6)
+      ON CONFLICT (project_id) WHERE revoked_at IS NULL DO NOTHING
+      RETURNING id, revision_id, published_at, allow_appearance, allow_comments
+    `, [projectId, revisionId, projectKind, tokenHash, allowAppearance, allowComments]);
+    if (!rows[0]) throw new WebError(409, 'Обзор уже опубликован. Обновите список публикаций.');
+    return reviewView({ ...rows[0], number });
   }
 
   private async lockProject(client: PoolClient, owner: ReviewOwnerAccess, projectId: string) {
-    const project = await client.query<{ kind: 'import' | 'planner' }>(
+    const project = await client.query<{ kind: ReviewProjectKind }>(
       "SELECT kind FROM cad_projects WHERE owner_key=$1 AND id=$2 AND (kind='import' OR $3::boolean) FOR UPDATE",
       [owner.ownerKey, projectId, owner.canUsePlanner],
     );

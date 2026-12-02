@@ -90,6 +90,87 @@ describe.skipIf(!connectionString)('публичное согласование 
     await expect(reviews.asset(token, 'source' as 'glb')).rejects.toMatchObject(unavailable);
   });
 
+  it('показывает последнюю явно опубликованную редакцию по той же ссылке и сохраняет старые замечания', async () => {
+    const first = await importCabinet(alice, 600);
+    const { review: initial, token } = await reviews.publish(aliceReviewAccess, first.id, first.revisionId, true, true);
+    const firstPart = first.scene.panels[0]!;
+    const note = { partId: firstPart.id, text: 'Ракурс первой редакции', view, requestKey: randomUUID() };
+    const oldComments = await reviews.addComment(token, note, initial.id);
+    const next = await importCabinet(alice, 800, first);
+    expect(next.scene.panels.some(part => part.id === firstPart.id)).toBe(true);
+    expect((await reviews.guest(token)).id).toBe(initial.id);
+    expect(await reviews.asset(token, 'scene', initial.id)).toEqual(first.scene);
+
+    const attempts = await Promise.allSettled([
+      reviews.republish(aliceReviewAccess, first.id, initial.id, next.revisionId),
+      reviews.republish(aliceReviewAccess, first.id, initial.id, next.revisionId),
+    ]);
+    const applied = attempts.filter(result => result.status === 'fulfilled');
+    const stale = attempts.filter(result => result.status === 'rejected');
+    expect(applied).toHaveLength(1);
+    expect(stale).toHaveLength(1);
+    expect(stale[0]?.reason).toMatchObject({ statusCode: 409 });
+    const current = await reviews.guest(token);
+    expect(current).toMatchObject({ revisionId: next.revisionId, number: 2, allowAppearance: true, allowComments: true });
+    expect(current.id).not.toBe(initial.id);
+    expect(await reviews.watchState(token)).toEqual({ reviewId: current.id, appearanceVersion: 0, commentsVersion: 0 });
+    expect(await reviews.asset(token, 'scene', current.id)).toEqual(next.scene);
+    await expect(reviews.asset(token, 'scene', initial.id)).rejects.toMatchObject({ statusCode: 412 });
+    await expect(reviews.addComment(token, { ...note, requestKey: randomUUID() }, initial.id)).rejects.toMatchObject({ statusCode: 412 });
+    expect(await reviews.ownerComments(aliceReviewAccess, first.id, first.revisionId)).toEqual(oldComments.comments);
+    expect(await reviews.comments(token, current.id)).toEqual({ version: 0, comments: [] });
+    expect((await reviews.addComment(token, { ...note, text: 'Вторая редакция', requestKey: randomUUID() }, current.id)).version).toBe(1);
+
+    const digest = createHash('sha256').update(token, 'ascii').digest();
+    const stored = await pool.query<{ id: string }>('SELECT id FROM cad_reviews WHERE token_hash=$1 AND revoked_at IS NULL', [digest]);
+    expect(stored.rows).toEqual([{ id: current.id }]);
+    expect(await reviews.revoke(aliceReviewAccess, first.id, initial.id)).toBe(false);
+    expect((await reviews.guest(token)).id).toBe(current.id);
+    expect(await reviews.revoke(aliceReviewAccess, first.id, current.id)).toBe(true);
+    await expect(reviews.guest(token)).rejects.toMatchObject(unavailable);
+  });
+
+  it('ожидающая запись не проходит после переноса токена на другую публикацию', async () => {
+    const first = await importCabinet(alice, 600);
+    const { review: previous, token } = await reviews.publish(aliceReviewAccess, first.id, first.revisionId, false, true);
+    const next = await importCabinet(alice, 800, first);
+    const blocker = await pool.connect();
+    async function waitForBlock(blockingPid: number) {
+      for (let attempt = 0; attempt < 100; attempt++) {
+        const { rows } = await pool.query<{ pid: number }>(
+          'SELECT pid FROM pg_stat_activity WHERE $1::integer=ANY(pg_blocking_pids(pid))', [blockingPid],
+        );
+        if (rows[0]) return rows[0].pid;
+        await new Promise(resolve => setTimeout(resolve, 20));
+      }
+      throw Error('Проверочный запрос не дошёл до блокировки.');
+    }
+    let released = false;
+    try {
+      await blocker.query('BEGIN');
+      const { rows } = await blocker.query<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      await blocker.query('LOCK TABLE cad_revisions IN ACCESS EXCLUSIVE MODE');
+      const publication = Promise.allSettled([
+        reviews.republish(aliceReviewAccess, first.id, previous.id, next.revisionId),
+      ]);
+      const publisherPid = await waitForBlock(rows[0]!.pid);
+      const note = { partId: first.scene.panels[0]!.id, text: 'Устаревший ракурс', view, requestKey: randomUUID() };
+      const write = Promise.allSettled([reviews.addComment(token, note, previous.id)]);
+      await waitForBlock(publisherPid);
+      await blocker.query('COMMIT');
+      released = true;
+      expect((await publication)[0]).toMatchObject({ status: 'fulfilled' });
+      expect((await write)[0]).toMatchObject({ status: 'rejected', reason: { statusCode: 412 } });
+      const current = await reviews.guest(token);
+      expect(current.revisionId).toBe(next.revisionId);
+      expect(await reviews.comments(token, current.id)).toEqual({ version: 0, comments: [] });
+      expect(await reviews.ownerComments(aliceReviewAccess, first.id, first.revisionId)).toEqual([]);
+    } finally {
+      if (!released) await blocker.query('ROLLBACK');
+      blocker.release();
+    }
+  });
+
   it('отказывает чужому владельцу и не связывает обзор с редакцией другого проекта', async () => {
     const own = await importCabinet(alice, 600);
     const foreign = await importCabinet(bob, 700);
@@ -200,7 +281,7 @@ describe.skipIf(!connectionString)('публичное согласование 
     const { review, token } = await reviews.publish(aliceReviewAccess, uploaded.id, uploaded.revisionId);
     expect(review.allowComments).toBe(false);
     expect((await reviews.guest(token)).allowComments).toBe(false);
-    expect(await reviews.watchState(token)).toEqual({ appearanceVersion: 0, commentsVersion: 0 });
+    expect(await reviews.watchState(token)).toEqual({ reviewId: review.id, appearanceVersion: 0, commentsVersion: 0 });
     await expect(reviews.comments(token)).rejects.toMatchObject({ statusCode: 403 });
     const request = { requestKey: randomUUID(), partId: uploaded.scene.panels[0].id, text: 'Уточните материал.', view };
     await expect(reviews.addComment(token, request)).rejects.toMatchObject({ statusCode: 403 });
@@ -222,7 +303,7 @@ describe.skipIf(!connectionString)('публичное согласование 
         text: request.text, view, createdAt: expect.any(String) }],
     });
     expect(await reviews.comments(token)).toEqual(saved);
-    expect(await reviews.watchState(token)).toEqual({ appearanceVersion: 0, commentsVersion: 1 });
+    expect(await reviews.watchState(token)).toEqual({ reviewId: review.id, appearanceVersion: 0, commentsVersion: 1 });
     await expect(reviews.addComment(token, { ...request, text: 'Другой текст' })).rejects.toMatchObject({ statusCode: 409 });
     await expect(reviews.addComment(token, { ...request, view: { ...view, zoom: 1.4 } })).rejects.toMatchObject({ statusCode: 409 });
     await expect(reviews.addComment(token, { ...request, requestKey: randomUUID(), partId: 'missing-part' }))

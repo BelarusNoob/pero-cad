@@ -302,7 +302,7 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
         Действия
       </Button> : actions}
     </div>
-    {revision ? <CadShare projectId={id} revisionId={revision.id} onExpired={onExpired}
+    {revision ? <CadShare projectId={id} revisionId={revision.id} selectedRevisionNumber={revision.number} onExpired={onExpired}
       renderContainer={compact ? mobileActions : undefined} /> : compact && mobileActions(null)}
     {assignmentRevision && assignmentOpenFor === assignmentScope &&
       <ModelAssignments key={assignmentScope} projectId={id} revision={assignmentRevision} trackRequest={trackAssignmentRequest}

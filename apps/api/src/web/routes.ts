@@ -182,6 +182,20 @@ function reviewToken(request: FastifyRequest, reply: FastifyReply) {
   return match[1];
 }
 
+function expectedReviewId(request: FastifyRequest, required: true): string;
+function expectedReviewId(request: FastifyRequest): string | undefined;
+function expectedReviewId(request: FastifyRequest, required = false): string | undefined {
+  const value = request.headers['x-pero-review-id'];
+  if (value === undefined) {
+    if (required) throw new WebError(428, 'Укажите публикацию обзора.');
+    return undefined;
+  }
+  if (typeof value !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(value)) {
+    throw new WebError(400, 'Не удалось определить публикацию обзора.');
+  }
+  return value.toLowerCase();
+}
+
 function commentView(value: unknown): CadReviewCommentView {
   const invalid = () => new WebError(400, 'Не удалось сохранить ракурс комментария.');
   function vector(input: unknown): [number, number, number] {
@@ -344,6 +358,19 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     const reviewEvents = new CadReviewEvents();
     app.addHook('preClose', async () => { reviewEvents.shutdown(); });
 
+    async function readReviewRevision<T>(request: FastifyRequest, reply: FastifyReply,
+      read: (reviewId: string, revisionId: string) => Promise<T>): Promise<T> {
+      const token = reviewToken(request, reply);
+      const review = await reviews.guest(token, expectedReviewId(request));
+      try {
+        return await read(review.id, review.revisionId);
+      } catch (error) {
+        // Редакция могла смениться между проверкой токена и чтением сохранённой отделки.
+        if (error instanceof WebError && error.statusCode === 404) await reviews.guest(token, review.id);
+        throw error;
+      }
+    }
+
     app.get<{ Params: { projectId: string } }>('/cad/projects/:projectId/review', async request => ({
       review: await reviews.active(await reviewOwner(request), id(request.params.projectId, 'Проект не найден.')),
     }));
@@ -363,60 +390,71 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
         return reply.code(201).send(await reviews.publish(owner, projectId, revisionId, allowAppearance, allowComments));
       },
     );
+    app.post<{ Params: { projectId: string; reviewId: string }; Body: { revisionId?: unknown } }>(
+      '/cad/projects/:projectId/review/:reviewId/publish', { bodyLimit: 1024 }, async request => {
+        const owner = await reviewOwner(request);
+        const projectId = id(request.params.projectId, 'Проект не найден.');
+        const reviewId = id(request.params.reviewId, 'Обзор не найден.');
+        const revisionId = id(stringValue(request.body?.revisionId, 'редакцию', 36), 'Редакция не найдена.');
+        const { review, replaced } = await reviews.republish(owner, projectId, reviewId, revisionId);
+        if (replaced) reviewEvents.refresh(reviewId);
+        return { review };
+      },
+    );
     app.delete<{ Params: { projectId: string; reviewId: string } }>(
       '/cad/projects/:projectId/review/:reviewId', async (request, reply) => {
         const owner = await reviewOwner(request);
         const projectId = id(request.params.projectId, 'Проект не найден.');
         const reviewId = id(request.params.reviewId, 'Обзор не найден.');
-        await reviews.revoke(owner, projectId, reviewId);
-        reviewEvents.revoke(reviewId);
+        if (await reviews.revoke(owner, projectId, reviewId)) reviewEvents.revoke(reviewId);
         return reply.code(204).send();
       },
     );
 
     app.get('/cad/review', async (request, reply) => ({ review: await reviews.guest(reviewToken(request, reply)) }));
-    app.get('/cad/review/base-appearance', async (request, reply) => {
-      const { id, revisionId } = await reviews.guest(reviewToken(request, reply));
-      return { overrides: await cad.getReviewedOwnerAppearance(id, revisionId) };
-    });
+    app.get('/cad/review/base-appearance', async (request, reply) => ({
+      overrides: await readReviewRevision(request, reply, (id, revisionId) => cad.getReviewedOwnerAppearance(id, revisionId)),
+    }));
     app.get<{ Params: { sha256: string } }>('/cad/review/base-appearance/images/:sha256', async (request, reply) => {
-      const { id, revisionId } = await reviews.guest(reviewToken(request, reply));
-      const texture = await cad.getReviewedOwnerAppearanceImage(id, revisionId, ownerAppearanceImageHash(request.params.sha256));
+      const texture = await readReviewRevision(request, reply, (id, revisionId) =>
+        cad.getReviewedOwnerAppearanceImage(id, revisionId, ownerAppearanceImageHash(request.params.sha256)));
       return reply.header('Cache-Control', 'private, no-store').type(texture.mimeType).send(texture.bytes);
     });
     const catalog = defaultDecorCatalog();
     registerDecorsRoutes(app, {
       path: '/cad/review/decors', privateAssets: true, catalog,
       requireSession: async (request, reply) => {
-        const { allowAppearance } = await reviews.guest(reviewToken(request, reply));
+        const { allowAppearance } = await reviews.guest(reviewToken(request, reply), expectedReviewId(request));
         if (!allowAppearance) throw new WebError(403, 'В этом обзоре смена декора отключена.');
       },
     });
-    app.get('/cad/review/appearance', async (request, reply) => reviews.appearance(reviewToken(request, reply)));
+    app.get('/cad/review/appearance', async (request, reply) => reviews.appearance(reviewToken(request, reply), expectedReviewId(request)));
     app.post<{ Body: { partId?: unknown; decorId?: unknown } }>(
       '/cad/review/appearance', { bodyLimit: 1024 }, async (request, reply) => {
         const token = reviewToken(request, reply);
+        const reviewId = expectedReviewId(request, true);
         const partId = stringValue(request.body?.partId, 'деталь', 200);
         const decorId = request.body?.decorId === null ? null : stringValue(request.body?.decorId, 'декор', 64);
-        const review = await reviews.guest(token);
+        const review = await reviews.guest(token, reviewId);
         if (!review.allowAppearance) throw new WebError(403, 'В этом обзоре смена декора отключена.');
         if (decorId !== null && !catalog.find(decorId)) throw new WebError(422, 'Декор не найден.');
-        const appearance = await reviews.saveAppearance(token, partId, decorId);
-        reviewEvents.refresh(review.id);
+        const appearance = await reviews.saveAppearance(token, partId, decorId, reviewId);
+        reviewEvents.refresh(reviewId);
         return appearance;
       },
     );
-    app.get('/cad/review/comments', async (request, reply) => reviews.comments(reviewToken(request, reply)));
+    app.get('/cad/review/comments', async (request, reply) => reviews.comments(reviewToken(request, reply), expectedReviewId(request)));
     app.post<{ Body: { partId?: unknown; text?: unknown; view?: unknown } }>(
       '/cad/review/comments', { bodyLimit: 128 * 1024 }, async (request, reply) => {
         const token = reviewToken(request, reply);
-        const review = await reviews.guest(token);
+        const reviewId = expectedReviewId(request, true);
+        const review = await reviews.guest(token, reviewId);
         if (!review.allowComments) throw new WebError(403, 'В этом обзоре комментарии отключены.');
         const partId = stringValue(request.body?.partId, 'деталь', 200);
         const text = stringValue(request.body?.text, 'комментарий', 2_000);
         const view = commentView(request.body?.view);
-        const comments = await reviews.addComment(token, { partId, text, view, requestKey: requestKey(request) });
-        reviewEvents.refresh(review.id);
+        const comments = await reviews.addComment(token, { partId, text, view, requestKey: requestKey(request) }, reviewId);
+        reviewEvents.refresh(reviewId);
         return comments;
       },
     );
@@ -429,14 +467,14 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
         ),
       }),
     );
-    app.get('/cad/review/scene', async (request, reply) => reviews.asset(reviewToken(request, reply), 'scene'));
+    app.get('/cad/review/scene', async (request, reply) => reviews.asset(reviewToken(request, reply), 'scene', expectedReviewId(request)));
     app.get('/cad/review/glb', async (request, reply) => {
-      const data = await reviews.asset(reviewToken(request, reply), 'glb');
+      const data = await reviews.asset(reviewToken(request, reply), 'glb', expectedReviewId(request));
       return reply.type('model/gltf-binary').send(data);
     });
     app.get('/cad/review/events', { exposeHeadRoute: false }, async (request, reply) => {
       const token = reviewToken(request, reply);
-      const review = await reviews.guest(token);
+      const review = await reviews.guest(token, expectedReviewId(request));
       await reviewEvents.stream(reply, review.id, () => reviews.watchState(token));
     });
 

@@ -888,7 +888,7 @@ function PlannerEditor({ initial, dark, navigation, onExpired }: {
         </fieldset>}
       </div>}
     </PlannerSettings>}
-    {context === 'review' && <CadShare projectId={project.id} revisionId={project.revision.id}
+    {context === 'review' && <CadShare projectId={project.id} revisionId={project.revision.id} selectedRevisionNumber={project.revision.number}
       onPublished={() => reviewed.refresh()} canPublish={canPublish} onExpired={onExpired}
       renderContainer={share => <PlannerSettings context="review" historyOpen={historyOpen} onClose={closeContext}>
         <div className="planner-context-panel">
