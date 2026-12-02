@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -74,16 +74,20 @@ describe.skipIf(!connectionString)('хранилище редакций план
       await pool.query('INSERT INTO schema_migrations (name) VALUES ($1)', [file]);
     }
 
-    imports = new CadStore(pool);
-    const queued = await imports.queueImport(alice, {
-      requestKey: randomUUID(), sourceName: 'Шкаф.b3d', sourceFormat: 'b3d', source,
-    });
-    const job = await imports.claimImport();
-    expect(await imports.finishImport(job!, { scene, glb })).toBe(true);
-    const ready = await imports.project(alice, queued.id);
-    importedProject = ready.id;
-    importedRevision = ready.revisions[0].id;
+    importedProject = randomUUID();
+    importedRevision = randomUUID();
+    const oldJob = randomUUID();
+    await pool.query('INSERT INTO cad_projects (id, owner_key, name) VALUES ($1,$2,$3)', [importedProject, alice, 'Шкаф']);
+    await pool.query(`
+      INSERT INTO cad_import_jobs (id, project_id, owner_key, request_key, request_hash, source_name, source_format,
+        source, status, completed_at)
+      VALUES ($1,$2,$3,$4,$5,'Шкаф.b3d','b3d',$6,'ready',clock_timestamp())
+    `, [oldJob, importedProject, alice, randomUUID(), createHash('sha256').update(source).digest('hex'), source]);
+    await pool.query(`
+      INSERT INTO cad_revisions (id, project_id, import_job_id, number, scene, glb) VALUES ($1,$2,$3,1,$4,$5)
+    `, [importedRevision, importedProject, oldJob, JSON.stringify(scene), glb]);
     await migrate(pool, migrations);
+    imports = new CadStore(pool);
     planner = new CadPlannerStore(pool);
     reviews = new CadReviewStore(pool);
   });
@@ -99,6 +103,8 @@ describe.skipIf(!connectionString)('хранилище редакций план
   it('добавляет конструктор, сохраняя исходник и предыдущую редакцию импорта', async () => {
     const asset = await imports.revisionAsset(alice, importedProject, importedRevision, 'source');
     expect(asset.data).toEqual(source);
+    expect((await imports.revisionAsset(alice, importedProject, importedRevision, 'glb')).data).toEqual(glb);
+    expect((await imports.revisionAsset(alice, importedProject, importedRevision, 'scene')).data).toEqual(scene);
     expect(await imports.list(alice)).toMatchObject([{ id: importedProject, kind: 'import', status: 'ready' }]);
     await expect(planner.project(alice, importedProject)).rejects.toMatchObject({ statusCode: 404 });
     const result = await pool.query(`

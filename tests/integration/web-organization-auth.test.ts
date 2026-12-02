@@ -1,4 +1,7 @@
 import { randomUUID } from 'node:crypto';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { FastifyInstance } from 'fastify';
 import pg from 'pg';
@@ -7,6 +10,7 @@ import { migrate } from '@bazis/storage';
 import { changeWebMaterial, compileWebModel, demoWebSpec, materialOptions } from '@bazis/web-model';
 import { buildApp } from '../../apps/api/src/app.js';
 import { AccountStore } from '../../apps/api/src/web/account-store.js';
+import { CadObjects } from '../../apps/api/src/web/cad-objects.js';
 import { digest } from '../../apps/api/src/web/storage.js';
 
 const database = process.env.BAZIS_WEB_TEST_DATABASE_URL;
@@ -21,6 +25,7 @@ describe.skipIf(!database)('регистрация мастера через HTT
   let admin: pg.Pool;
   let pool: pg.Pool;
   let app: FastifyInstance;
+  let objectRoot: string | undefined;
   let origin: string;
   let deliveryUnavailable = false;
   const systemAdministratorOwners = new Set(['employee:sysadmin']);
@@ -30,6 +35,7 @@ describe.skipIf(!database)('регистрация мастера через HTT
     await admin.query(`CREATE SCHEMA "${schema}"`);
     pool = new pg.Pool({ connectionString: database, options: `-c search_path=${schema},pg_catalog` });
     await migrate(pool, fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url)));
+    objectRoot = await mkdtemp(join(tmpdir(), 'pero-cad-assignments-integration-'));
     const mailFixture = {
       async sendConfirmation(email: string, address: string) {
         if (deliveryUnavailable) throw new Error('Временный отказ почтового стенда.');
@@ -49,6 +55,7 @@ describe.skipIf(!database)('регистрация мастера через HTT
         ...reverseProxy,
         ...administration,
         demoEnabled: false, demoRecipeVersion: 1, staticRoot: 'apps/web/dist', secureCookies: true,
+        cadObjectRoot: objectRoot,
         publicOrigin: visibleOrigin,
         invites: new Map([['employee:preserved', digest(legacyInvite)], ['employee:sysadmin', digest(adminInvite)]]),
         convertCadImport: async () => { throw new Error('Проверка учётных записей не импортирует файлы.'); },
@@ -66,6 +73,7 @@ describe.skipIf(!database)('регистрация мастера через HTT
 
   afterAll(async () => {
     await app?.close();
+    if (objectRoot) await rm(objectRoot, { recursive: true, force: true });
     await pool?.end();
     if (admin) {
       await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
@@ -359,16 +367,30 @@ describe.skipIf(!database)('регистрация мастера через HTT
     const projectId = randomUUID();
     await pool.query('INSERT INTO cad_projects (id,owner_key,name) VALUES ($1,$2,$3)', [projectId, owner, 'Контрольный шкаф']);
     const revisions = [randomUUID(), randomUUID()];
+    const objects = new CadObjects(objectRoot!);
+    const secondScene = {
+      name: 'Редакция 2', units: 'mm', bounds: { min: [0, 0, 0], max: [1, 1, 1] },
+      materials: [], modules: [], panels: [],
+    };
     for (const [index, revisionId] of revisions.entries()) {
       const job = randomUUID();
       await pool.query(`
         INSERT INTO cad_import_jobs (id,project_id,owner_key,request_key,request_hash,source_name,source_format,source,status,completed_at)
         VALUES ($1,$2,$3,$4,$5,'fixture.b3d','b3d',$6,'ready',now())`,
       [job, projectId, owner, 'assembly-fixture-' + index, digest(job), Buffer.from('BZ85')]);
-      await pool.query(`
-        INSERT INTO cad_revisions (id,project_id,import_job_id,number,scene,glb)
-        VALUES ($1,$2,$3,$4,$5,$6)`,
-      [revisionId, projectId, job, index + 1, { name: 'Редакция ' + (index + 1) }, Buffer.from('glTF')]);
+      if (index === 0) {
+        await pool.query(`
+          INSERT INTO cad_revisions (id,project_id,import_job_id,number,scene,glb)
+          VALUES ($1,$2,$3,1,$4,$5)`,
+        [revisionId, projectId, job, { name: 'Редакция 1' }, Buffer.from('glTF')]);
+      } else {
+        const sceneObject = await objects.put(Buffer.from(JSON.stringify(secondScene)));
+        const glbObject = await objects.put(Buffer.from('glTF'));
+        await pool.query(`
+          INSERT INTO cad_revisions (id,project_id,import_job_id,number,scene_object_sha256,glb_object_sha256)
+          VALUES ($1,$2,$3,2,$4,$5)`,
+        [revisionId, projectId, job, sceneObject, glbObject]);
+      }
     }
     const texture = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jRykAAAAASUVORK5CYII=', 'base64');
     const textureSha = digest(texture);
@@ -434,7 +456,9 @@ describe.skipIf(!database)('регистрация мастера через HTT
     expect((await request(chosen + '/scene', { cookie: first.cookie })).status).toBe(404);
     expect((await request(textureUrl, { cookie: first.cookie })).status).toBe(404);
     const updatedPath = `${address}/revisions/${revisions[1]}`;
-    expect(await (await request(updatedPath + '/scene', { cookie: first.cookie })).json()).toEqual({ name: 'Редакция 2' });
+    expect(await (await request(updatedPath + '/scene', { cookie: first.cookie })).json()).toEqual(secondScene);
+    expect(await (await request(updatedPath + '/glb', { cookie: first.cookie })).text()).toBe('glTF');
+    expect((await request(updatedPath + '/glb', { cookie: second.cookie })).status).toBe(404);
     const revokePath = `${path}/${assignment.id}`;
     expect((await request(revokePath, { method: 'DELETE', cookie: foreign.cookie })).status).toBe(404);
     expect((await request(revokePath, { method: 'DELETE', cookie: master.cookie })).status).toBe(204);

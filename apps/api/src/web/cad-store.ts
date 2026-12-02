@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { canonicalHash } from '@bazis/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { assignedRevisionScope, assignmentNotFound } from './cad-assembly-store.js';
+import { loadCadBytes, loadCadScene, type CadObjects } from './cad-objects.js';
 import { activeEmbedPublicationJoin } from './cad-review-store.js';
 import { WebError } from './types.js';
 import type { Scene } from './types.js';
@@ -9,6 +10,7 @@ import type { Scene } from './types.js';
 export const CAD_UPLOAD_LIMIT = 32 * 1024 * 1024;
 const MAX_IMPORT_ATTEMPTS = 3;
 const IMPORT_LEASE_SECONDS = 180;
+const STORAGE_RETRY_SECONDS = 15;
 const MAX_APPEARANCE_IMAGE_BYTES = 8 * 1024 * 1024;
 const appearancePartId = /^[A-Za-z0-9._~:/-]{1,200}$/u;
 const appearanceDecorId = /^facade-[a-z0-9-]{1,56}$/u;
@@ -156,7 +158,7 @@ function invalidPreparedAppearance(): WebError {
 }
 
 export class CadStore {
-  constructor(private readonly pool: Pool) {}
+  constructor(private readonly pool: Pool, private readonly objects?: CadObjects) {}
 
   async list(owner: string): Promise<CadProjectSummary[]> {
     const { rows } = await this.pool.query<ProjectRow>(`
@@ -250,13 +252,13 @@ export class CadStore {
       if (!gate[0] || gate[0].paused) throw new WebError(503, 'Сайт обновляется. Повторите сохранение через минуту.');
       await this.lockProjectForImport(client, owner, projectId, baseRevisionId,
         `Редакция проекта изменилась. Выберите актуальную перед сохранением ${subject}.`);
-      const { rows: source } = await client.query<{ scene: Scene }>(`
-        SELECT r.scene FROM cad_revisions r
+      const { rows: source } = await client.query<{ scene: Scene | null; scene_object_sha256: string | null }>(`
+        SELECT r.scene, r.scene_object_sha256 FROM cad_revisions r
         JOIN cad_import_jobs j ON j.project_id=r.project_id AND j.id=r.import_job_id AND j.status='ready'
         WHERE r.project_id=$1 AND r.id=$2 AND r.kind='import'
       `, [projectId, baseRevisionId]);
       if (!source[0]) throw new WebError(404, 'Редакция не найдена.');
-      await apply(client, source[0].scene);
+      await apply(client, await loadCadScene(this.objects, source[0].scene, source[0].scene_object_sha256));
       await client.query(`
         INSERT INTO cad_owner_appearance_requests (owner_key, request_key, request_hash, project_id) VALUES ($1,$2,$3,$4)
       `, [owner, requestKey, requestHash, projectId]);
@@ -299,11 +301,13 @@ export class CadStore {
       const projectId = input.projectId
         ? await this.lockProjectForImport(client, owner, input.projectId, input.baseRevisionId)
         : await this.createProject(client, owner, input.sourceName);
+      const sourceObject = await this.objects?.put(input.source) ?? null;
       await client.query(`
         INSERT INTO cad_import_jobs
-          (project_id, owner_key, base_revision_id, request_key, request_hash, source_name, source_format, source)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8)
-      `, [projectId, owner, input.baseRevisionId ?? null, input.requestKey, requestHash, input.sourceName, input.sourceFormat, input.source]);
+          (project_id, owner_key, base_revision_id, request_key, request_hash, source_name, source_format, source, source_object_sha256)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+      `, [projectId, owner, input.baseRevisionId ?? null, input.requestKey, requestHash,
+        input.sourceName, input.sourceFormat, sourceObject === null ? input.source : null, sourceObject]);
       await client.query('UPDATE cad_projects SET updated_at=clock_timestamp() WHERE id=$1', [projectId]);
       return this.readProject(client, owner, projectId);
     });
@@ -311,7 +315,8 @@ export class CadStore {
 
   async claimImport(): Promise<CadImportJob | null> {
     const { rows } = await this.pool.query<{
-      id: string; lease_token: string; source_name: string; source_format: CadSourceFormat; source: Buffer;
+      id: string; lease_token: string; source_name: string; source_format: CadSourceFormat;
+      source: Buffer | null; source_object_sha256: string | null;
     }>(`
       WITH exhausted AS (
         SELECT id FROM cad_import_jobs
@@ -319,26 +324,34 @@ export class CadStore {
         FOR UPDATE SKIP LOCKED
       ), expired AS (
         UPDATE cad_import_jobs j
-        SET status='failed', error=$4, source=NULL, completed_at=clock_timestamp(), lease_token=NULL, lease_until=NULL
+        SET status='failed', error=$4, source=NULL, source_object_sha256=NULL,
+            completed_at=clock_timestamp(), lease_token=NULL, lease_until=NULL
         FROM exhausted WHERE exhausted.id=j.id
       ), next_job AS (
         SELECT id FROM cad_import_jobs
-        WHERE attempts < $1 AND (status='queued' OR (status='running' AND lease_until<=clock_timestamp()))
+        WHERE attempts < $1 AND (
+          (status='queued' AND (storage_retry_at IS NULL OR storage_retry_at<=clock_timestamp()))
+          OR (status='running' AND lease_until<=clock_timestamp())
+        )
         ORDER BY position LIMIT 1 FOR UPDATE SKIP LOCKED
       )
       UPDATE cad_import_jobs j
       SET status='running', attempts=attempts+1, lease_token=$2,
-          lease_until=clock_timestamp()+make_interval(secs => $3)
+          lease_until=clock_timestamp()+make_interval(secs => $3), storage_retry_at=NULL
       FROM next_job WHERE next_job.id=j.id
-      RETURNING j.id, j.lease_token, j.source_name, j.source_format, j.source
+      RETURNING j.id, j.lease_token, j.source_name, j.source_format, j.source, j.source_object_sha256
     `, [MAX_IMPORT_ATTEMPTS, randomUUID(), IMPORT_LEASE_SECONDS, expiredImport]);
     const row = rows[0];
-    return row ? {
-      id: row.id, leaseToken: row.lease_token, sourceName: row.source_name, sourceFormat: row.source_format, source: row.source,
-    } : null;
+    if (!row) return null;
+    const claim = { id: row.id, leaseToken: row.lease_token };
+    const source = await loadCadBytes(this.objects, row.source, row.source_object_sha256)
+      .catch(error => this.retryStorageFailure(claim, error));
+    return { ...claim, sourceName: row.source_name, sourceFormat: row.source_format, source };
   }
 
   async finishImport(job: CadImportJob, result: CadImportOutcome): Promise<boolean> {
+    const prepared = 'error' in result ? { error: safeError(result.error) }
+      : await this.prepareImportedProjection(result).catch(error => this.retryStorageFailure(job, error));
     return this.transaction(async client => {
       // Запись редакций сериализуется блокировкой проекта, как при добавлении импорта.
       const { rows: projects } = await client.query<{ id: string }>(`
@@ -355,22 +368,24 @@ export class CadStore {
       if (!jobs[0]) return false;
 
       let error: string | null = null;
-      if ('error' in result) {
-        error = safeError(result.error);
+      if ('error' in prepared) {
+        error = prepared.error;
       } else {
         const head = await this.latestRevision(client, projectId);
         if ((head?.id ?? null) !== jobs[0].base_revision_id) {
           error = staleRevision;
         } else {
           await client.query(`
-            INSERT INTO cad_revisions (project_id, import_job_id, number, scene, glb)
-            VALUES ($1,$2,$3,$4,$5)
-          `, [projectId, job.id, (head?.number ?? 0) + 1, JSON.stringify(result.scene), result.glb]);
+            INSERT INTO cad_revisions (project_id, import_job_id, number, scene, glb, scene_object_sha256, glb_object_sha256)
+            VALUES ($1,$2,$3,$4,$5,$6,$7)
+          `, [projectId, job.id, (head?.number ?? 0) + 1, prepared.scene, prepared.glb,
+            prepared.sceneObject, prepared.glbObject]);
         }
       }
       await client.query(`
         UPDATE cad_import_jobs
         SET status=$2, error=$3, source=CASE WHEN $3::text IS NULL THEN source ELSE NULL END,
+            source_object_sha256=CASE WHEN $3::text IS NULL THEN source_object_sha256 ELSE NULL END,
             completed_at=clock_timestamp(), lease_token=NULL, lease_until=NULL
         WHERE id=$1
       `, [job.id, error === null ? 'ready' : 'failed', error]);
@@ -380,17 +395,47 @@ export class CadStore {
   }
 
   async revisionAsset(owner: string, projectId: string, revisionId: string, kind: CadAssetKind): Promise<CadRevisionAsset> {
-    const column = kind === 'scene' ? 'r.scene' : kind === 'glb' ? 'r.glb' : kind === 'source' ? 'j.source' : null;
-    if (!column) throw new WebError(404, 'Файл редакции не найден.');
-    const { rows } = await this.pool.query<CadRevisionAsset>(`
-      SELECT ${column} AS data, j.source_name AS "sourceName", j.source_format AS "sourceFormat"
+    const columns = kind === 'scene' ? 'r.scene AS inline, r.scene_object_sha256 AS object_sha256'
+      : kind === 'glb' ? 'r.glb AS inline, r.glb_object_sha256 AS object_sha256'
+      : kind === 'source' ? 'j.source AS inline, j.source_object_sha256 AS object_sha256' : null;
+    if (!columns) throw new WebError(404, 'Файл редакции не найден.');
+    const { rows } = await this.pool.query<{
+      inline: Scene | Buffer | null; object_sha256: string | null; sourceName: string; sourceFormat: CadSourceFormat;
+    }>(`
+      SELECT ${columns}, j.source_name AS "sourceName", j.source_format AS "sourceFormat"
       FROM cad_revisions r
       JOIN cad_import_jobs j ON j.id=r.import_job_id AND j.project_id=r.project_id AND j.status='ready'
       JOIN cad_projects p ON p.id=r.project_id AND p.kind='import'
       WHERE p.owner_key=$1 AND p.id=$2 AND r.id=$3
     `, [owner, projectId, revisionId]);
-    if (!rows[0]) throw new WebError(404, 'Файл редакции не найден.');
-    return rows[0];
+    const row = rows[0];
+    if (!row) throw new WebError(404, 'Файл редакции не найден.');
+    const data = kind === 'scene'
+      ? await loadCadScene(this.objects, row.inline as Scene | null, row.object_sha256)
+      : await loadCadBytes(this.objects, row.inline as Buffer | null, row.object_sha256);
+    return { data, sourceName: row.sourceName, sourceFormat: row.sourceFormat };
+  }
+
+  private async prepareImportedProjection(result: { scene: Scene; glb: Buffer }) {
+    const json = JSON.stringify(result.scene);
+    if (!this.objects) return { scene: json, glb: result.glb, sceneObject: null, glbObject: null };
+    const [sceneObject, glbObject] = await Promise.all([
+      this.objects.put(Buffer.from(json)), this.objects.put(result.glb),
+    ]);
+    return { scene: null, glb: null, sceneObject, glbObject };
+  }
+
+  private async retryStorageFailure(claim: Pick<CadImportJob, 'id' | 'leaseToken'>, error: unknown): Promise<never> {
+    if (error instanceof WebError && error.statusCode === 503) {
+      // При сбое тома сохраняем ссылку и квоту попыток конвертации.
+      await this.pool.query(`
+        UPDATE cad_import_jobs
+        SET status='queued', attempts=attempts-1, lease_token=NULL, lease_until=NULL,
+            storage_retry_at=clock_timestamp()+make_interval(secs => $3)
+        WHERE id=$1 AND status='running' AND lease_token=$2
+      `, [claim.id, claim.leaseToken, STORAGE_RETRY_SECONDS]);
+    }
+    throw error;
   }
 
   private async readOwnerAppearance(db: Queryable, scope: AppearanceScope, revisionId: string): Promise<CadOwnerAppearance[]> {
@@ -466,14 +511,20 @@ export class CadStore {
 
   private async appendDerivedRevision(client: PoolClient, projectId: string, baseRevisionId: string,
     { appearance, scene }: { appearance?: readonly CadOwnerAppearance[]; scene?: Scene }) {
+    const json = scene === undefined ? null : JSON.stringify(scene);
+    const sceneObject = json === null ? null : await this.objects?.put(Buffer.from(json)) ?? null;
     const { rows } = await client.query<{ id: string }>(`
       INSERT INTO cad_revisions (
-        project_id, import_job_id, number, scene, glb, appearance_parent_revision_id, appearance_parent_revision_number
+        project_id, import_job_id, number, scene, glb, scene_object_sha256, glb_object_sha256,
+        appearance_parent_revision_id, appearance_parent_revision_number
       )
-      SELECT r.project_id, r.import_job_id, r.number + 1, COALESCE($3::jsonb,r.scene), r.glb, r.id, r.number
+      SELECT r.project_id, r.import_job_id, r.number + 1,
+        CASE WHEN $4::text IS NOT NULL THEN NULL ELSE COALESCE($3::jsonb,r.scene) END, r.glb,
+        CASE WHEN $3::jsonb IS NULL THEN COALESCE($4::text,r.scene_object_sha256) ELSE NULL END, r.glb_object_sha256,
+        r.id, r.number
       FROM cad_revisions r WHERE r.project_id=$1 AND r.id=$2 AND r.kind='import'
       RETURNING id
-    `, [projectId, baseRevisionId, scene === undefined ? null : JSON.stringify(scene)]);
+    `, [projectId, baseRevisionId, sceneObject === null ? json : null, sceneObject]);
     const revisionId = rows[0].id;
     if (appearance === undefined) {
       await client.query(`

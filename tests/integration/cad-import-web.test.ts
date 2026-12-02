@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rename, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
 import type { FastifyInstance } from 'fastify';
@@ -51,6 +53,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
   let admin: pg.Pool;
   let pool: pg.Pool;
   let app: FastifyInstance;
+  let objectRoot: string | undefined;
   let httpOrigin: string;
   let alice: string;
   let bob: string;
@@ -69,6 +72,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     await admin.query(`CREATE SCHEMA "${schema}"`);
     pool = new pg.Pool({ connectionString: database, options: `-c search_path=${schema},pg_catalog` });
     await migrate(pool, fileURLToPath(new URL('../../packages/storage/migrations/', import.meta.url)));
+    objectRoot = await mkdtemp(join(tmpdir(), 'pero-cad-objects-integration-'));
     app = await buildApp({
       cfg: {
         postgres: { host: '', port: 0, database: '', user: '', password: '' },
@@ -78,6 +82,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
       pool,
       web: {
         demoEnabled: false, demoRecipeVersion: 1, staticRoot: 'apps/web/dist', secureCookies: false,
+        cadObjectRoot: objectRoot,
         invites: new Map([['employee:alice', digest('test-invite-alice')], ['employee:bob', digest('test-invite-bob')]]),
         systemAdministratorOwners: new Set(['employee:alice', 'employee:bob']),
         runtime: {
@@ -102,6 +107,7 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
 
   afterAll(async () => {
     await app?.close();
+    if (objectRoot) await rm(objectRoot, { recursive: true, force: true });
     await pool?.end();
     if (admin) {
       await admin.query(`DROP SCHEMA IF EXISTS "${schema}" CASCADE`);
@@ -158,6 +164,36 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     const original = await app.inject({ url: `${address}/source`, headers: { cookie: alice } });
     expect(original.rawPayload.equals(bytes)).toBe(true);
     expect(original.headers['content-disposition']).toContain('attachment;');
+    const stored = await pool.query<{
+      inline_source: boolean; inline_scene: boolean; inline_glb: boolean;
+      source_sha: string; scene_sha: string; glb_sha: string;
+    }>(`
+      SELECT j.source IS NOT NULL AS inline_source, r.scene IS NOT NULL AS inline_scene,
+        r.glb IS NOT NULL AS inline_glb,
+        to_jsonb(j)->>'source_object_sha256' AS source_sha,
+        to_jsonb(r)->>'scene_object_sha256' AS scene_sha, to_jsonb(r)->>'glb_object_sha256' AS glb_sha
+      FROM cad_revisions r JOIN cad_import_jobs j ON j.id=r.import_job_id WHERE r.id=$1
+    `, [revision]);
+    expect(stored.rows[0]).toMatchObject({
+      inline_source: false, inline_scene: false, inline_glb: false,
+      source_sha: digest(bytes), scene_sha: expect.stringMatching(/^[0-9a-f]{64}$/u),
+      glb_sha: digest(glb.rawPayload),
+    });
+
+    const root = objectRoot!;
+    const files = await readdir(root, { recursive: true, withFileTypes: true });
+    const sceneFile = files.find(item => item.isFile() && item.name === stored.rows[0].scene_sha);
+    expect(sceneFile).toBeDefined();
+    const scenePath = join(sceneFile!.parentPath, sceneFile!.name);
+    expect(digest(await readFile(scenePath))).toBe(stored.rows[0].scene_sha);
+    const missingPath = scenePath + '.missing';
+    await rename(scenePath, missingPath);
+    try {
+      expect((await app.inject({ url: address + '/scene', headers: { cookie: alice } })).statusCode).toBe(503);
+      expect((await app.inject({ url: address + '/scene', headers: { cookie: bob } })).statusCode).toBe(404);
+    } finally {
+      await rename(missingPath, scenePath);
+    }
 
     const bad = await app.inject({
       url: `${prefix}/projects/${id}/imports`,
@@ -168,6 +204,10 @@ describe.skipIf(!database || !hasB3dExporter)('импорт и проекты CA
     expect(failed.status).toBe('failed');
     expect(failed.error).toMatch(/B3D|BZ85/u);
     expect(failed.revisions.map(({ id }: { id: string }) => id)).toEqual([revision]);
+    const failedStorage = await pool.query(`
+      SELECT source, source_object_sha256 FROM cad_import_jobs WHERE project_id=$1 AND status='failed'
+    `, [id]);
+    expect(failedStorage.rows).toEqual([{ source: null, source_object_sha256: null }]);
   });
 
   it('показывает профильную выборку по замкнутой траектории после импорта B3D', async () => {
