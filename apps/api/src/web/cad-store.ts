@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
+import { canonicalHash } from '@bazis/contracts';
 import type { Pool, PoolClient } from 'pg';
 import { WebError } from './types.js';
 import type { Scene } from './types.js';
@@ -182,8 +183,6 @@ export class CadStore {
 
   async setImportedAppearance(owner: string, projectId: string, baseRevisionId: string, requestKey: string,
     changes: readonly CadOwnerAppearanceChange[], prepare: PrepareCadOwnerAppearance): Promise<CadProject> {
-    if (!/^[a-z0-9._:-]{1,128}$/iu.test(requestKey))
-      throw new WebError(400, 'Для сохранения требуется заголовок Idempotency-Key.');
     const requested = new Map(changes.map(({ partId, decorId }) => [partId, decorId]));
     if (!changes.length || requested.size !== changes.length || changes.some(({ partId, decorId }) =>
       !appearancePartId.test(partId) || (decorId !== null && !appearanceDecorId.test(decorId)))) {
@@ -192,7 +191,29 @@ export class CadStore {
     const requestHash = createHash('sha256')
       .update(JSON.stringify([projectId, baseRevisionId, [...requested]]))
       .digest('hex');
+    return this.writeImportedRevision(owner, projectId, baseRevisionId, requestKey, requestHash, 'декора', async (client, source) => {
+      const old = await this.readOwnerAppearance(client, { owner, projectId }, baseRevisionId);
+      const next = await this.mergeOwnerAppearance(client, old, requested, await prepare(source, changes));
+      if (JSON.stringify(old) !== JSON.stringify(next)) {
+        await this.appendDerivedRevision(client, projectId, baseRevisionId, { appearance: next });
+      }
+    });
+  }
+
+  async setImportedMotion(owner: string, projectId: string, baseRevisionId: string, requestKey: string,
+    change: object, prepare: (scene: Scene) => Scene): Promise<CadProject> {
+    const requestHash = canonicalHash({ operation: 'motion', projectId, baseRevisionId, change });
+    return this.writeImportedRevision(owner, projectId, baseRevisionId, requestKey, requestHash, 'открывания', async (client, source) => {
+      await this.appendDerivedRevision(client, projectId, baseRevisionId, { scene: prepare(source) });
+    });
+  }
+
+  private async writeImportedRevision(owner: string, projectId: string, baseRevisionId: string, requestKey: string,
+    requestHash: string, subject: 'декора' | 'открывания', apply: (client: PoolClient, scene: Scene) => Promise<void>): Promise<CadProject> {
+    if (!/^[a-z0-9._:-]{1,128}$/iu.test(requestKey))
+      throw new WebError(400, 'Для сохранения требуется заголовок Idempotency-Key.');
     return this.transaction(async client => {
+      // Прежний журнал остаётся общим для точных повторов обеих правок.
       await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))',
         [JSON.stringify(['cad-owner-appearance', owner, requestKey])]);
       const { rows } = await client.query<{ project_id: string; request_hash: string }>(`
@@ -201,7 +222,7 @@ export class CadStore {
       const prior = rows[0];
       if (prior) {
         if (prior.request_hash !== requestHash)
-          throw new WebError(409, 'Ключ повтора уже использован для другого сохранения декора.');
+          throw new WebError(409, `Ключ повтора уже использован для другого сохранения ${subject}.`);
         return this.readProject(client, owner, prior.project_id);
       }
 
@@ -210,18 +231,14 @@ export class CadStore {
       );
       if (!gate[0] || gate[0].paused) throw new WebError(503, 'Сайт обновляется. Повторите сохранение через минуту.');
       await this.lockProjectForImport(client, owner, projectId, baseRevisionId,
-        'Редакция проекта изменилась. Выберите актуальную перед сохранением декора.');
+        `Редакция проекта изменилась. Выберите актуальную перед сохранением ${subject}.`);
       const { rows: source } = await client.query<{ scene: Scene }>(`
         SELECT r.scene FROM cad_revisions r
         JOIN cad_import_jobs j ON j.project_id=r.project_id AND j.id=r.import_job_id AND j.status='ready'
         WHERE r.project_id=$1 AND r.id=$2 AND r.kind='import'
       `, [projectId, baseRevisionId]);
       if (!source[0]) throw new WebError(404, 'Редакция не найдена.');
-      const old = await this.readOwnerAppearance(client, { owner, projectId }, baseRevisionId);
-      const next = await this.mergeOwnerAppearance(client, old, requested, await prepare(source[0].scene, changes));
-      if (JSON.stringify(old) !== JSON.stringify(next)) {
-        await this.appendAppearanceRevision(client, projectId, baseRevisionId, next);
-      }
+      await apply(client, source[0].scene);
       await client.query(`
         INSERT INTO cad_owner_appearance_requests (owner_key, request_key, request_hash, project_id) VALUES ($1,$2,$3,$4)
       `, [owner, requestKey, requestHash, projectId]);
@@ -429,17 +446,26 @@ export class CadStore {
     `, [imageSha256, bytes, mimeType]);
   }
 
-  private async appendAppearanceRevision(client: PoolClient, projectId: string, baseRevisionId: string,
-    appearance: readonly CadOwnerAppearance[]) {
+  private async appendDerivedRevision(client: PoolClient, projectId: string, baseRevisionId: string,
+    { appearance, scene }: { appearance?: readonly CadOwnerAppearance[]; scene?: Scene }) {
     const { rows } = await client.query<{ id: string }>(`
       INSERT INTO cad_revisions (
         project_id, import_job_id, number, scene, glb, appearance_parent_revision_id, appearance_parent_revision_number
       )
-      SELECT r.project_id, r.import_job_id, r.number + 1, r.scene, r.glb, r.id, r.number
+      SELECT r.project_id, r.import_job_id, r.number + 1, COALESCE($3::jsonb,r.scene), r.glb, r.id, r.number
       FROM cad_revisions r WHERE r.project_id=$1 AND r.id=$2 AND r.kind='import'
       RETURNING id
-    `, [projectId, baseRevisionId]);
-    await client.query(`
+    `, [projectId, baseRevisionId, scene === undefined ? null : JSON.stringify(scene)]);
+    const revisionId = rows[0].id;
+    if (appearance === undefined) {
+      await client.query(`
+        INSERT INTO cad_owner_appearance (
+          project_id, revision_id, part_id, decor_id, image_sha256, scale_mm, scale_mm_y, rotation_deg
+        )
+        SELECT project_id,$2,part_id,decor_id,image_sha256,scale_mm,scale_mm_y,rotation_deg
+        FROM cad_owner_appearance WHERE project_id=$1 AND revision_id=$3
+      `, [projectId, revisionId, baseRevisionId]);
+    } else await client.query(`
       INSERT INTO cad_owner_appearance (
         project_id, revision_id, part_id, decor_id, image_sha256, scale_mm, scale_mm_y, rotation_deg
       )
@@ -448,7 +474,7 @@ export class CadStore {
         "partId" text, "decorId" text, "imageSha256" text, "scaleMm" double precision,
         "scaleMmY" double precision, "rotationDeg" double precision
       )
-    `, [projectId, rows[0].id, JSON.stringify(appearance)]);
+    `, [projectId, revisionId, JSON.stringify(appearance)]);
     await client.query('UPDATE cad_projects SET updated_at=clock_timestamp() WHERE id=$1', [projectId]);
   }
 
