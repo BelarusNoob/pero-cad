@@ -37,6 +37,14 @@ function label(value: unknown, fallback: string) {
   return (typeof value === 'string' ? value.replace(/[\x00-\x1f\x7f]/gu, ' ').trim().slice(0, 180) : '') || fallback;
 }
 
+function readSourcePartNumber(node: NativeNode): string | undefined {
+  const positions = node.children.filter(child => child.name === 'ArtPos');
+  if (positions.length !== 1 || positions[0].children.length) return undefined;
+  const value = positions[0].value;
+  if (typeof value !== 'string' || value.length > 120 || /[\p{Cc}\p{Cf}\p{Cs}\p{Zl}\p{Zp}]/u.test(value)) return undefined;
+  return value.trim() || undefined;
+}
+
 function readMaterialId(value?: string) {
   return value && /^[A-Z0-9._~:/-]{1,200}$/iu.test(value) ? value : undefined;
 }
@@ -226,6 +234,8 @@ export function importB3d(bytes: Buffer, name: string): Scene {
       part = { id, name, moduleId, groupId, materialId: material.id, ...shape };
       solids.push(part);
     }
+    const sourcePartNumber = readSourcePartNumber(node);
+    if (sourcePartNumber !== undefined) part.sourcePartNumber = sourcePartNumber;
     for (let i = 0; i < 3; i++) {
       bounds.min[i] = Math.min(bounds.min[i], part.min[i]);
       bounds.max[i] = Math.max(bounds.max[i], part.max[i]);

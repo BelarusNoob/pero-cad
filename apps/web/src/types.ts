@@ -64,6 +64,7 @@ export interface Part {
   moduleId: string;
   groupId?: string;
   name: string;
+  sourcePartNumber?: string;
   materialId: string;
   min: Vec3;
   max: Vec3;
@@ -91,6 +92,19 @@ export interface PreviewPart extends Part {
   appearanceEditable: boolean;
 }
 
+export interface AuthoredDimension {
+  id: string;
+  source: 'skp' | 'b3d';
+  kind: 'linear' | 'radius' | 'diameter';
+  start: Vec3;
+  end: Vec3;
+  lineStart: Vec3;
+  lineEnd: Vec3;
+  valueMm: number;
+  label?: string;
+  labelPosition?: Vec3;
+}
+
 export interface Scene {
   referenceView?: { direction: Vec3; flipDepth: boolean };
   name: string;
@@ -100,6 +114,7 @@ export interface Scene {
   panels: Panel[];
   solids?: Solid[];
   previewParts?: PreviewPart[];
+  authoredDimensions?: AuthoredDimension[];
   importWarnings?: {
     partId: string;
     code: 'UNSUPPORTED_B3D_MACHINING' | 'UNSUPPORTED_B3D_EDGE_TREATMENTS';
