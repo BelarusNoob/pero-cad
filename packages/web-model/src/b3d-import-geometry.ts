@@ -273,8 +273,9 @@ function panelEdges(node: NativeNode, rings: Ring[], thickness: number,
   rings.forEach((ring, contourIndex) => ring.sourceIndices.forEach((source, segmentIndex) =>
     location.set(source, { contourIndex, segmentIndex })));
   const records = nativeChild(node, 'Butts')?.children ?? [];
+  const modern = profile !== '10.13';
   const duplicateCounts = new Map<number, number>();
-  if (profile === '25.17') {
+  if (modern) {
     for (const edge of records) {
       const source = nativeValue(edge, 'Elem');
       if (typeof source === 'number') duplicateCounts.set(source, (duplicateCounts.get(source) ?? 0) + 1);
@@ -284,15 +285,15 @@ function panelEdges(node: NativeNode, rings: Ring[], thickness: number,
   let unsupportedEdges = 0;
   for (const edge of records) {
     const source = nativeValue(edge, 'Elem');
-    const pos = typeof source === 'number' && (profile === '25.17' || !used.has(source)) ? location.get(source) : undefined;
+    const pos = typeof source === 'number' && (modern || !used.has(source)) ? location.get(source) : undefined;
     if (!pos || typeof source !== 'number') return badNative('кромка ссылается на неверный участок.');
     used.add(source);
-    if (profile === '10.13' && (nativeValue(edge, 'Clip') === true || (nativeValue(edge, 'Allowance') ?? 0) !== 0 ||
+    if (!modern && (nativeValue(edge, 'Clip') === true || (nativeValue(edge, 'Allowance') ?? 0) !== 0 ||
         (nativeValue(edge, 'Overhung') ?? 0) !== 0))
       badNative('неподдерживаемая обработка кромки.');
     const edgeThickness = positiveDimension(nativeValue(edge, 'Thick'), 'толщина кромки');
     const width = positiveDimension(nativeValue(edge, 'Width') ?? thickness, 'ширина кромки');
-    if (profile === '25.17' && (previewEdgeAllowance(edge) > 0 || (duplicateCounts.get(source) ?? 0) > 1)) {
+    if (modern && (previewEdgeAllowance(edge) > 0 || (duplicateCounts.get(source) ?? 0) > 1)) {
       unsupportedEdges++;
       continue;
     }

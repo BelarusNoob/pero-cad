@@ -5,12 +5,17 @@ import type { Frame, Segment, Vec2 } from './spec.js';
 type Value = string | number | boolean | Buffer | undefined;
 export type NativeNode = { name: string; value: Value; children: NativeNode[] };
 export type NativePart = { node: NativeNode; world: Matrix4; properties: ReadonlyMap<string, string>; kind: 'panel' | 'solid' };
-export type B3dImportProfile = '10.13' | '25.17';
+export type B3dImportProfile = '10.13' | '23.15' | '25.17';
 type NativePreviewModel = { model: NativeNode; profile: B3dImportProfile; furnitureList?: NativeNode };
 
 const prefix = Buffer.from([0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0]);
 const marker = Buffer.from([1, 0, 0, 255, 1]);
 const limit = 96 * 1024 * 1024;
+const profiles = [
+  { name: '10.13', major: 10, minor: 13, previewOnly: false },
+  { name: '23.15', major: 23, minor: 15, previewOnly: true },
+  { name: '25.17', major: 25, minor: 17, previewOnly: true },
+] as const;
 
 export function badNative(message: string): never {
   throw new Error('Проверка B3D — ' + message);
@@ -64,8 +69,8 @@ function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean
   const budget = maxNodes === undefined ? undefined : { remaining: maxNodes };
   const header = section(bytes, prefix.length, budget);
   const version = nativeValue(header.root, 'Version');
-  const modernPreview = preview && version === 17;
-  if (header.root.name !== 'Header' || (version !== 13 && !modernPreview) ||
+  const profile = profiles.find(candidate => candidate.minor === version && (preview || !candidate.previewOnly));
+  if (header.root.name !== 'Header' || !profile ||
       !bytes.subarray(header.offset, header.offset + marker.length).equals(marker)) badNative('неверная структура документа.');
   let uncompressed: Buffer;
   try {
@@ -75,20 +80,20 @@ function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean
   }
   const document = section(uncompressed, 0, budget);
   if (document.offset !== uncompressed.length || document.root.name !== 'Document' ||
-      nativeValue(document.root, 'VersionMajor') !== (modernPreview ? 25 : 10) || nativeValue(document.root, 'VersionMinor') !== version)
+      nativeValue(document.root, 'VersionMajor') !== profile.major || nativeValue(document.root, 'VersionMinor') !== profile.minor)
     badNative('неверная версия документа.');
   const model = nativeChild(document.root, 'Model');
   if (!model?.children.length) return badNative('в файле нет модели.');
-  if (!modernPreview) return { model, profile: '10.13' };
+  if (!profile.previewOnly) return { model, profile: profile.name };
   const furnitureLists = document.root.children.filter(node => node.name === 'FurnList');
-  return { model, profile: '25.17', furnitureList: furnitureLists.length === 1 ? furnitureLists[0] : undefined };
+  return { model, profile: profile.name, furnitureList: furnitureLists.length === 1 ? furnitureLists[0] : undefined };
 }
 
 export function readNativeModel(bytes: Buffer, maxNodes?: number): NativeNode {
   return readModel(bytes, maxNodes, false).model;
 }
 
-// Профиль 25.17 используется для просмотра импортированных изделий.
+// Современные профили используются для просмотра импортированных изделий.
 export function readNativePreviewModel(bytes: Buffer): NativePreviewModel {
   return readModel(bytes, 200_000, true);
 }
