@@ -112,7 +112,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-function fixture(withPreview = true, reducedMotion = true, coarsePointer = false) {
+function fixture(withPreview = true, reducedMotion = true, coarsePointer = false, modelScene = scene) {
   vi.stubGlobal('window', Object.assign(new EventTarget(), { devicePixelRatio: 2,
     matchMedia: (query: string) => ({ matches: query === '(pointer: coarse)' ? coarsePointer : reducedMotion }) }));
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
@@ -142,15 +142,16 @@ function fixture(withPreview = true, reducedMotion = true, coarsePointer = false
   hooks.load.mockReturnValue(new Promise(res => { resolve = res; }));
   const preview = makeModel();
   hooks.preview.mockReturnValue(withPreview ? preview.root : new T.Group());
-  const viewer = createViewer(host as unknown as HTMLDivElement, overlay, scene, '/fixture.glb', motions, initial,
+  const viewer = createViewer(host as unknown as HTMLDivElement, overlay, modelScene, '/fixture.glb', modelScene.motions ?? [], initial,
     () => undefined, onDimensions, onState);
   active = viewer;
 
   const full = makeModel();
-  async function attach() {
-    const associations = new Map([full.door, full.bolt, full.drawer, full.wall].map(mesh => [mesh, { primitives: 0 }]));
-    resolve({ scene: full.root, parser: { associations } });
-    await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: 3 }));
+  async function attach(root = full.root) {
+    const associations = new Map<T.Object3D, { primitives: number }>();
+    root.traverse(node => { if (node instanceof T.Mesh) associations.set(node, { primitives: 0 }); });
+    resolve({ scene: root, parser: { associations } });
+    await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: modelScene.panels.length }));
   }
   return { viewer, preview, attach, full, onDimensions, overlay, paint, snapshot, compositing, output, snapshots,
     close() { viewer.close(); active = undefined; } };
@@ -188,6 +189,50 @@ it('сохраняет прямой отклик сенсорного управ
   expect(hooks.damping()).toBe(false);
   touch.viewer.setView('front');
   expect(hooks.damping()).toBe(false);
+});
+
+it('на большой сенсорной сцене сохраняет выбор и скрытие и отключает объединение для специальных режимов', async () => {
+  const panels = Array.from({ length: 128 }, (_, index) =>
+    createPart(`small-${index}`, 'module', [index * 80, 0, 0], [index * 80 + 60, 80, 40]));
+  const f = fixture(false, true, true, { ...scene, motions: [], panels });
+  const root = new T.Group();
+  const geometry = new T.BoxGeometry(.06, .08, .04).toNonIndexed();
+  geometry.clearGroups();
+  const material = new T.MeshStandardMaterial();
+  const meshes = panels.map((panel, index) => {
+    const mesh = new T.Mesh(geometry, material);
+    mesh.userData.partId = panel.id;
+    mesh.position.x = index * .08;
+    root.add(mesh);
+    return mesh;
+  });
+  await f.attach(root);
+  const [world, camera] = hooks.render.mock.lastCall!;
+  const batch = world.children[0].children.find(node => node instanceof T.Mesh) as T.Mesh;
+  const vertices = geometry.getAttribute('position').count;
+  expect(batch.geometry.drawRange.count).toBe(128 * vertices);
+  expect(meshes.every(mesh => !mesh.layers.test(camera.layers))).toBe(true);
+
+  f.viewer.setOptions({ ...initial, selected: panels[0].id, hidden: new Set([panels[1].id]) });
+  expect(meshes[0].layers.test(camera.layers)).toBe(true);
+  expect(meshes[1].visible).toBe(false);
+  expect(batch.geometry.drawRange.count).toBe(126 * vertices);
+
+  for (const panelStyle of ['xray', 'wire'] as const) {
+    f.viewer.setOptions({ ...initial, panelStyle });
+    expect(batch.visible).toBe(false);
+    expect(meshes.every(mesh => mesh.layers.test(camera.layers))).toBe(true);
+  }
+  f.viewer.setOptions(initial);
+  expect(batch.visible).toBe(true);
+  f.viewer.setExplosion(1);
+  expect(batch.visible).toBe(false);
+  f.viewer.setExplosion(0);
+  expect(batch.visible).toBe(true);
+
+  f.close();
+  expect(batch.parent).toBeNull();
+  expect(meshes.every(mesh => mesh.layers.test(camera.layers))).toBe(true);
 });
 
 it('разносит примитивы одной детали вместе и сохраняет мировой сдвиг при повороте, выдвижении и смене GLB', async () => {
