@@ -1,10 +1,11 @@
-import { Matrix4, Vector3 } from 'three';
+import { Box3, Matrix4, Quaternion, Vector3 } from 'three';
 import { z } from 'zod';
 import { accessorLayout, glbParts, glbTriangles, readGlbArtifact } from './glb-artifact.js';
 import type { GlbArtifact, GlbPart } from './glb-artifact.js';
+import { rectangle } from './contours.js';
 import { isReviewDecorMaterial } from './review-decor-material.js';
 import { sceneBounds } from './scene-edits.js';
-import type { Scene, Vec3 } from './spec.js';
+import type { Scene, ScenePanel, Vec2, Vec3 } from './spec.js';
 
 const maxParts = 3_000;
 // Лимиты автономного конвертера. Сцена содержит группы экземпляров, детали и корневой узел.
@@ -27,6 +28,17 @@ const bounds = z.object({ min: pointMm, max: pointMm }).strict().refine(
   box => box.min.every((minimum, axis) => minimum <= box.max[axis]),
 );
 const identity = z.object({ id: stableId, name }).strict();
+const positiveMeasure = z.number().finite().positive().max(1_000_000);
+const allowance = z.number().finite().min(0).max(1_000_000);
+const production = z.object({
+  origin: pointMm,
+  axes: z.tuple([pointMm, pointMm, pointMm]),
+  sizeMm: z.tuple([positiveMeasure, positiveMeasure, positiveMeasure]),
+  allowanceMm: z.tuple([allowance, allowance, allowance]),
+  grained: z.boolean(),
+  edges: z.array(z.object({ segmentIndex: z.number().int().min(0).max(3), materialId: stableId,
+    thicknessMm: positiveMeasure, widthMm: positiveMeasure, decrement: z.boolean() }).strict()).max(4),
+}).strict();
 const authoredDimension = z.object({
   id: stableId, source: z.literal('skp'), kind: z.enum(['linear', 'radius', 'diameter']),
   start: pointMm, end: pointMm, lineStart: pointMm, lineEnd: pointMm,
@@ -47,6 +59,7 @@ const sceneSchema = z.object({
   previewParts: z.array(identity.extend({
     moduleId: stableId, groupId: stableId.optional(), materialId: stableId,
     min: pointMm, max: pointMm, role: z.literal('component'), appearanceEditable: z.boolean(), primitive: z.literal('lines').optional(),
+    production: production.optional(),
   })).min(1).max(maxParts),
   authoredDimensions: z.array(authoredDimension).max(maxParts).optional(),
   bounds,
@@ -307,6 +320,68 @@ function validateGlbParts(doc: GlbDoc, asset: GlbArtifact, scene: PreviewScene) 
   if (parts.size) invalid('Часть деталей отсутствует в GLB.');
 }
 
+function productionPanel(part: PreviewScene['previewParts'][number], data: z.infer<typeof production>): ScenePanel {
+  const [u, v, n] = data.axes.map(axis => new Vector3(...axis));
+  const epsilon = 1e-6;
+  if ([u, v, n].some(axis => Math.abs(axis.lengthSq() - 1) > epsilon) ||
+      Math.abs(u.dot(v)) > epsilon || new Vector3().crossVectors(u, v).distanceTo(n) > epsilon)
+    invalid('Оси производственной панели расходятся с прямоугольной системой.');
+  const [width, height, thickness] = data.sizeMm;
+  const origin = new Vector3(...data.origin);
+  const box = new Box3();
+  for (const x of [0, width]) for (const y of [0, height]) for (const z of [0, thickness]) {
+    box.expandByPoint(origin.clone().addScaledVector(u, x).addScaledVector(v, y).addScaledVector(n, z));
+  }
+  if (!sameBounds({ min: box.min.toArray(), max: box.max.toArray() }, part))
+    invalid('Габариты производственной панели расходятся с сохранённой GLB.');
+  const decrement: Vec2 = [0, 0];
+  const edgeIndexes = new Set<number>();
+  const edges = data.edges.map(edge => {
+    if (edgeIndexes.has(edge.segmentIndex) || edge.widthMm + toleranceMm < thickness || edge.materialId === part.materialId)
+      invalid('Не удалось подтвердить торцы производственной панели.');
+    edgeIndexes.add(edge.segmentIndex);
+    if (edge.decrement) decrement[edge.segmentIndex % 2 ? 0 : 1] += edge.thicknessMm;
+    return { contourIndex: 0, segmentIndex: edge.segmentIndex, materialId: edge.materialId,
+      thickness: edge.thicknessMm, width: edge.widthMm };
+  });
+  if (width <= decrement[0] || height <= decrement[1] || data.sizeMm.some((side, axis) => side + data.allowanceMm[axis] > 1_000_000))
+    invalid('Некорректные размеры заготовки OpenCutList.');
+  const rotation = new Quaternion().setFromRotationMatrix(new Matrix4().makeBasis(u, v, n)).normalize().toArray();
+  const { id, moduleId, groupId, name, materialId, min, max } = part;
+  return { id, moduleId, groupId, name, materialId, min, max, role: 'loose', plane: 'xy',
+    frame: { origin: data.origin, rotation, width, height, thickness }, contours: [rectangle(width, height)],
+    edges, holes: [], openCutList: { allowanceMm: data.allowanceMm, edgeDecrementMm: decrement, grained: data.grained } };
+}
+
+function withProduction(scene: PreviewScene): Scene {
+  if (!scene.previewParts.some(part => part.production)) return scene;
+  const panels: ScenePanel[] = [];
+  const previewParts: NonNullable<Scene['previewParts']> = [];
+  const stock = new Set<string>();
+  const bands = new Map<string, number>();
+  const materialIds = new Set(scene.materials.map(material => material.id));
+  for (const part of scene.previewParts) {
+    if (!part.production) { previewParts.push(part); continue; }
+    if (part.primitive === 'lines') invalid('Производственная панель должна иметь поверхности GLB.');
+    const panel = productionPanel(part, part.production);
+    panels.push(panel);
+    stock.add(panel.materialId);
+    for (const edge of panel.edges) {
+      if (!materialIds.has(edge.materialId) || (bands.has(edge.materialId) && bands.get(edge.materialId) !== edge.thickness))
+        invalid('Сведения о материале кромки расходятся с OpenCutList.');
+      bands.set(edge.materialId, edge.thickness);
+    }
+  }
+  for (const id of stock) if (bands.has(id)) invalid('Один материал указан как плита и как кромка OpenCutList.');
+  const materials: Scene['materials'] = scene.materials.map(material => {
+    if (stock.has(material.id)) return { ...material, kind: 'board', unit: 'м²' };
+    const thickness = bands.get(material.id);
+    return thickness === undefined ? material : { ...material, kind: 'edge', unit: 'м', thickness };
+  });
+  const direction: Vec3 = scene.bounds.min[1] > 1 ? [-.83, .68, 1.57] : [1.13, .78, 1.57];
+  return { ...scene, materials, panels, previewParts, referenceView: { direction, flipDepth: false } };
+}
+
 /** Принимает только сопоставленную сцену и самодостаточный GLB конвертера SKP. */
 export function readSkpPreview(sceneBytes: Buffer, glb: Buffer): Scene {
   if (sceneBytes.length > maxSceneBytes || glb.length > maxGlbBytes) invalid('Модель превышает допустимый размер.');
@@ -324,5 +399,5 @@ export function readSkpPreview(sceneBytes: Buffer, glb: Buffer): Scene {
   validateScene(scene.data);
   validateGlbResources(wire.data, asset);
   validateGlbParts(wire.data, asset, scene.data);
-  return scene.data;
+  return withProduction(scene.data);
 }

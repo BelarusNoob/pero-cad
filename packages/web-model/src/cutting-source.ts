@@ -65,6 +65,7 @@ export function createCuttingSource(scene: Scene): CuttingSource {
   const materials = new Map(scene.materials.map(material => [material.id, material]));
   const parts: CuttingPart[] = [], excluded: CuttingSource['excluded'] = [];
   let appliedEdgeAllowances = false, uncheckedEdgeAllowances = 0;
+  let hasOpenCutListBoards = false;
   for (const [index, panel] of scene.panels.entries()) {
     if (panel.moduleId === 'room-context' || panel.role === 'room-wall' || panel.role === 'room-floor') continue;
     const row = sheet.panels[index];
@@ -80,14 +81,20 @@ export function createCuttingSource(scene: Scene): CuttingSource {
       continue;
     }
     const { edgeAllowance, ...blank } = localBlank(panel, row.widthMm, row.heightMm);
-    if (![blank.widthMm, blank.heightMm, row.thicknessMm].every(value =>
+    const data = panel.openCutList;
+    const widthMm = data ? blank.widthMm + (data.allowanceMm[0] || -data.edgeDecrementMm[0]) : blank.widthMm;
+    const heightMm = data ? blank.heightMm + (data.allowanceMm[1] || -data.edgeDecrementMm[1]) : blank.heightMm;
+    const thicknessMm = row.thicknessMm + (data?.allowanceMm[2] ?? 0);
+    if (![widthMm, heightMm, thicknessMm].every(value =>
       Number.isFinite(value) && value > 0 && value <= 1_000_000)) {
       excluded.push({ ...identity, reason: 'unconfirmed-board' });
       continue;
     }
     if (edgeAllowance === 'applied') appliedEdgeAllowances = true;
     if (edgeAllowance === 'manual') uncheckedEdgeAllowances++;
-    parts.push({ ...identity, ...blank, thicknessMm: row.thicknessMm, materialId: row.materialId, materialName: row.materialName });
+    if (data) hasOpenCutListBoards = true;
+    parts.push({ ...identity, ...blank, widthMm, heightMm, thicknessMm, ...(data?.grained && { grain: 'u' }),
+      materialId: row.materialId, materialName: row.materialName });
   }
   const notes: string[] = [];
   const unsupported = (scene.importWarnings ?? []).reduce((count, warning) => count + warning.count, 0);
@@ -96,5 +103,6 @@ export function createCuttingSource(scene: Scene): CuttingSource {
   if (parts.some(part => part.blankOnly)) notes.push('Для фигурных деталей показаны прямоугольные заготовки по локальным габаритам.');
   if (appliedEdgeAllowances) notes.push('Размеры заготовок включают подтверждённые припуски БАЗИС на кромках. Припуск на сторону в раскрое добавляется отдельно.');
   if (uncheckedEdgeAllowances) notes.push(`Нужна ручная сверка припусков кромок БАЗИС. Деталей для проверки — ${uncheckedEdgeAllowances}.`);
+  if (hasOpenCutListBoards) notes.push('Для панелей OpenCutList учтены сохранённые припуски и вычеты кромок.');
   return { parts, excluded, previewOnly: sheet.unavailableReason === 'preview-only', notes };
 }

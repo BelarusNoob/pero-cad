@@ -38,7 +38,7 @@ export function renderCuttingCsv(source: CuttingSource, draft: CuttingDraft): Bu
       rect: { xMm: 0, yMm: 0, widthMm: stock.widthMm, heightMm: stock.heightMm }, note: sheetGrain[stock.grain] + coverage + '.' });
     for (const placement of sheet.placements) {
       const part = parts.get(placement.partId)!;
-      const grain = partGrain[settings.grainByPart[part.partId] ?? 'free'];
+      const grain = partGrain[settings.grainByPart[part.partId] ?? part.grain ?? 'free'];
       const note = part.blankOnly ? `Прямоугольная заготовка для фигурной детали. ${grain}.` : `${grain}.`;
       append({ ...common, kind: 'Заготовка', detail: part, rect: placement, rotation: placement.rotation, note });
     }
@@ -141,7 +141,7 @@ export function renderCuttingDxf(source: CuttingSource, draft: CuttingDraft): Bu
     for (const placement of sheet.placements) {
       rectangle('ZAGOTOVKI', placement, offset);
       const part = parts.get(placement.partId)!;
-      const grain = partGrainLabel[draft.settings.grainByPart[part.partId] ?? 'free'];
+      const grain = partGrainLabel[draft.settings.grainByPart[part.partId] ?? part.grain ?? 'free'];
       const title = `№ ${part.number} · ${grain} · ${placement.rotation}°${part.blankOnly ? ' · фигурная деталь' : ''}`;
       const partLabels = dxfLabelLines(title);
       const columns = Math.max(...partLabels.map(value => value.length)) + 2;

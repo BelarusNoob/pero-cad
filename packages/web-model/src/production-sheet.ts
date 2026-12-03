@@ -160,7 +160,6 @@ function summarize(panels: ProductionPanelRow[]): ProductionSheetTotals {
 export function calculateProductionSheet(scene: Scene): ProductionSheet {
   const surfaces = scene.previewParts?.filter(part => part.primitive !== 'lines') ?? [];
   const previewCount = surfaces.length;
-  const hasB3dMeshes = surfaces.some(part => part.source === 'b3d');
   const nonPanelCount = previewCount + (scene.solids?.length ?? 0);
   const { unresolvedB3dFasteners } = scene;
   const coverage = unresolvedB3dFasteners ? { unresolvedB3dFasteners } : {};
@@ -208,7 +207,7 @@ export function calculateProductionSheet(scene: Scene): ProductionSheet {
     materialId, materialName: rows[0].materialName, ...summarize(rows),
   }));
   return {
-    status: unresolvedB3dFasteners || hasB3dMeshes || panels.some(panel => panel.warnings.length) ? 'partial' : 'ready',
+    status: unresolvedB3dFasteners || previewCount || panels.some(panel => panel.warnings.length) ? 'partial' : 'ready',
     panels, materials, totals: summarize(panels), nonPanelCount, ...coverage,
   };
 }
