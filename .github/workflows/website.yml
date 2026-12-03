@@ -3,9 +3,6 @@ name: Browser image acceptance
 on:
   workflow_call:
     inputs:
-      stage:
-        type: boolean
-        default: false
       channel:
         type: string
         default: production
@@ -25,13 +22,16 @@ env:
   DOCKER_BUILD_SUMMARY: "false"
 
 jobs:
-  browser:
-    name: Browser acceptance on the web image
+  image:
+    name: Build one web OCI image
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: write
     outputs:
-      digest: ${{ steps.load.outputs.digest }}
-      stage: ${{ steps.stage.outputs.tag }}
+      digest: ${{ steps.prepare.outputs.digest }}
+      stage: ${{ steps.prepare.outputs.tag }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -42,7 +42,7 @@ jobs:
           cache: npm
           cache-dependency-path: scripts/acceptance/browser/package-lock.json
       - name: Authenticate to the private BuildKit cache and staging registry
-        if: inputs.stage && inputs.channel == 'production' && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main'
+        if: inputs.channel == 'production' && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main'
         id: registry
         env:
           GH_TOKEN: ${{ github.token }}
@@ -55,6 +55,12 @@ jobs:
           echo "REGISTRY_AUTH_FILE=$config/config.json" >> "$GITHUB_ENV"
           echo "read=type=registry,ref=ghcr.io/belarusnoob/pero-cad-buildcache:web" >> "$GITHUB_OUTPUT"
           echo "write=type=registry,ref=ghcr.io/belarusnoob/pero-cad-buildcache:web,mode=max,image-manifest=true,oci-mediatypes=true,ignore-error=true" >> "$GITHUB_OUTPUT"
+      - name: Configure the BuildKit cache for a trusted staging push
+        if: inputs.channel == 'staging' && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/staging'
+        id: staging_cache
+        run: |
+          echo "read=type=gha,version=2,scope=pero-cad-staging-web-linux-amd64-v1,timeout=20s" >> "$GITHUB_OUTPUT"
+          echo "write=type=gha,version=2,scope=pero-cad-staging-web-linux-amd64-v1,mode=max,timeout=60s,ignore-error=true" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
         with:
           driver-opts: image=moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
@@ -72,45 +78,13 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/BelarusNoob/pero-cad
             org.opencontainers.image.revision=${{ github.sha }}
-          cache-from: ${{ steps.registry.outputs.read }}
-          cache-to: ${{ steps.registry.outputs.write }}
-      - name: Install the browser and image transport
-        env:
-          STAGE_ENABLED: ${{ steps.registry.outcome == 'success' }}
-        run: |
-          if [[ "$STAGE_ENABLED" == true ]]; then
-            bash scripts/ci/install-registry-tools.sh --oras
-          else
-            bash scripts/ci/install-registry-tools.sh
-          fi
-          npm ci --no-audit --no-fund --prefix scripts/acceptance/browser
-          node --test scripts/acceptance/acceptance.test.mjs scripts/acceptance/fake-provider.test.mjs scripts/acceptance/reference-evidence.test.mjs
-          node --test scripts/acceptance/browser/package-preflight.test.mjs
-          for attempt in 1 2 3; do
-            if npm exec --prefix scripts/acceptance/browser -- playwright install --with-deps chromium; then
-              break
-            fi
-            if [[ "$attempt" == 3 ]]; then
-              exit 1
-            fi
-            sleep "$((10 * attempt))"
-          done
-      - id: load
-        name: Load the exact OCI digest for browser acceptance
-        run: node scripts/ci/registry.mjs load "$RUNNER_TEMP/web.oci.tar" pero-cad-web:ci "$GITHUB_SHA"
-      - name: Check the web runtime for Python files
-        env:
-          PERO_CAD_RUNTIME_IMAGE: pero-cad-web:ci
-        run: node --test scripts/ci/test_no_python.mjs
-      - name: Verify physical reference checks with the shipped native exporter
-        run: docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid -e TSX_DISABLE_CACHE=1 pero-cad-web:ci node --import tsx --test scripts/acceptance/visible-feature-proof.test.mjs scripts/acceptance/verify-*.test.mjs
-      - name: Exercise two distinct reference images in the actual browser
-        env:
-          VERIFIED_WEB_DIGEST: ${{ steps.load.outputs.digest }}
-        run: bash scripts/ci/run-web-acceptance.sh pero-cad-web:ci "$VERIFIED_WEB_DIGEST" "$RUNNER_TEMP/pero-acceptance"
-      - name: Authenticate to the staging packages after browser acceptance
-        if: inputs.stage && inputs.channel == 'staging' && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/staging'
+          cache-from: ${{ steps.registry.outputs.read || steps.staging_cache.outputs.read }}
+          cache-to: ${{ steps.registry.outputs.write || steps.staging_cache.outputs.write }}
+      - name: Install OCI transport
+        run: bash scripts/ci/install-registry-tools.sh --oras
+      - name: Authenticate to the private staging packages
         id: staging_registry
+        if: inputs.channel == 'staging' && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/staging'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -119,29 +93,93 @@ jobs:
           install -d "$config"
           printf '%s' "$GH_TOKEN" | docker --config "$config" login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           echo "REGISTRY_AUTH_FILE=$config/config.json" >> "$GITHUB_ENV"
-          bash scripts/ci/install-registry-tools.sh --oras-only
-      - name: Stage the verified OCI digest in the private registry
-        if: steps.registry.outcome == 'success' || steps.staging_registry.outcome == 'success'
-        id: stage
-        env:
-          VERIFIED_WEB_DIGEST: ${{ steps.load.outputs.digest }}
+      - name: Stage a private image candidate for the browser runners
+        id: prepare
         run: |
-          node scripts/ci/registry.mjs stage-web "$GITHUB_SHA" --channel "$CHANNEL" \
-            --archive "$RUNNER_TEMP/web.oci.tar" --digest "$VERIFIED_WEB_DIGEST"
+          node scripts/ci/registry.mjs prepare-web "$GITHUB_SHA" --channel "$CHANNEL" --archive "$RUNNER_TEMP/web.oci.tar"
+
+  browser_shards:
+    name: Browser acceptance (${{ matrix.suite }})
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    permissions:
+      contents: read
+      packages: read
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [ai-planner, b3d-import, b3d-details, storage, viewer, measurements, production, assembly, assembly-documents, assembly-offline, runtime]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22.23.5"
+          cache: npm
+          cache-dependency-path: scripts/acceptance/browser/package-lock.json
+      - name: Pull and check the exact candidate by digest
+        id: pull
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILT_WEB_DIGEST: ${{ needs.image.outputs.digest }}
+          WEB_STAGE_TAG: ${{ needs.image.outputs.stage }}
+        run: |
+          umask 077
+          export DOCKER_CONFIG="$RUNNER_TEMP/pero-browser-registry"
+          install -d "$DOCKER_CONFIG"
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          node scripts/ci/registry.mjs pull-web "$GITHUB_SHA" --channel "$CHANNEL" --web-stage "$WEB_STAGE_TAG" --digest "$BUILT_WEB_DIGEST"
+      - name: Install Chromium
+        if: matrix.suite != 'runtime'
+        env:
+          ACCEPTANCE_SUITE: ${{ matrix.suite }}
+        run: bash scripts/ci/setup-web-browser.sh "$ACCEPTANCE_SUITE"
+      - name: Verify the shipped web runtime
+        if: matrix.suite == 'runtime'
+        env:
+          WEB_IMAGE: ${{ steps.pull.outputs.image }}
+        run: bash scripts/ci/check-web-runtime.sh "$WEB_IMAGE"
+      - name: Exercise the browser scenarios
+        if: matrix.suite != 'runtime'
+        env:
+          WEB_IMAGE: ${{ steps.pull.outputs.image }}
+          VERIFIED_WEB_DIGEST: ${{ needs.image.outputs.digest }}
+          ACCEPTANCE_SUITE: ${{ matrix.suite }}
+        run: bash scripts/ci/run-web-acceptance.sh "$WEB_IMAGE" "$VERIFIED_WEB_DIGEST" "$RUNNER_TEMP/pero-acceptance" "$ACCEPTANCE_SUITE"
       - name: Collect bounded browser diagnostics
         if: failure()
-        run: |
-          mkdir -p "$RUNNER_TEMP/pero-diagnostics"
-          for file in "$RUNNER_TEMP"/pero-acceptance/acceptance.json "$RUNNER_TEMP"/pero-acceptance/*.log; do
-            if [[ -f "$file" ]]; then
-              head -c 65536 "$file" > "$RUNNER_TEMP/pero-diagnostics/$(basename "$file")"
-            fi
-          done
-      - name: Keep failure diagnostics for one day
+        run: bash scripts/ci/collect-web-diagnostics.sh "$RUNNER_TEMP/pero-acceptance" "$RUNNER_TEMP/pero-diagnostics"
+      - name: Keep browser diagnostics for one day
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: web-ci-failure-${{ github.run_attempt }}
+          name: web-ci-failure-${{ matrix.suite }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pero-diagnostics/
           retention-days: 1
           if-no-files-found: ignore
+
+  browser:
+    name: Browser acceptance on the web image
+    needs: [image, browser_shards]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    outputs:
+      digest: ${{ steps.accepted.outputs.digest }}
+      stage: ${{ steps.accepted.outputs.stage }}
+    steps:
+      - name: Report the digest only after all checks pass
+        id: accepted
+        env:
+          IMAGE_RESULT: ${{ needs.image.result }}
+          SHARDS_RESULT: ${{ needs.browser_shards.result }}
+          VERIFIED_WEB_DIGEST: ${{ needs.image.outputs.digest }}
+          WEB_STAGE_TAG: ${{ needs.image.outputs.stage }}
+        run: |
+          [[ "$IMAGE_RESULT" == success && "$VERIFIED_WEB_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          [[ "$SHARDS_RESULT" == success && "$WEB_STAGE_TAG" =~ ^ci-[0-9a-f]{40}-[0-9]+-[0-9]+$ ]]
+          printf 'digest=%s\nstage=%s\n' "$VERIFIED_WEB_DIGEST" "$WEB_STAGE_TAG" >> "$GITHUB_OUTPUT"
