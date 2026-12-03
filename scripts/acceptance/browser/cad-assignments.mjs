@@ -18,12 +18,14 @@ const { values } = parseArgs({ options: {
   'assembly-feedback': { type: 'boolean' },
   'offline-retention': { type: 'boolean' },
   'assembly-push': { type: 'boolean' },
+  'encoded-assembly': { type: 'boolean' },
 } });
 const base = loopback(values['base-url']);
 const container = values['mail-container'];
 assert.ok(values.file && Boolean(container) !== Boolean(values['mail-origin']), 'Укажите файл B3D и один способ чтения изолированной почты.');
 assert.ok(!values['assembly-feedback'] || values['offline-package'], 'Для проверки передачи замечаний нужен офлайн-комплект.');
 assert.ok(!values['offline-retention'] || values['offline-package'], 'Для проверки срока хранения нужен офлайн-комплект.');
+assert.ok(!values['encoded-assembly'] || values['offline-package'], 'Для проверки формата SVG нужен офлайн-комплект.');
 const parts = Number(values.parts ?? 80);
 const width = Number(values.width ?? 390);
 const unresolvedFasteners = Number(values['unresolved-fasteners'] ?? 0);
@@ -106,6 +108,12 @@ try {
   const mobile = { viewport: { width, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true };
   const owner = await browser.newContext(mobile);
   const assembler = await browser.newContext(mobile);
+  const encodings = new Map();
+  if (values['encoded-assembly']) assembler.on('request', request => {
+    const url = new URL(request.url());
+    if (url.origin === base && url.pathname.endsWith('/offline'))
+      encodings.set(url.pathname, request.headers()['x-pero-offline-archive']);
+  });
   if (values['assembly-push']) {
     await assembler.grantPermissions(['notifications'], { origin: base });
     const crypto = createECDH('prime256v1');
@@ -291,6 +299,8 @@ try {
     assert.ok(partLabel?.key);
     phase = 'автозагрузка первой редакции';
     await page.locator(`[data-offline-ready="${revisionId}"]`).waitFor({ timeout: 125_000 });
+    if (values['encoded-assembly']) assert.equal(encodings.get(`/api/web/assembly/assignments/${assignment.id}/revisions/${revisionId}/offline`),
+      'gzip-assembly-svg', 'Клиент запросил сжатые сборочные SVG для доступного офлайн-комплекта.');
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 45_000 });
     const requests = [];
     const observe = request => {
@@ -572,6 +582,7 @@ try {
     assemblyFeedback: values['assembly-feedback'] || undefined,
     offlineRetention: values['offline-retention'] || undefined,
     assemblyPush: values['assembly-push'] || undefined,
+    encodedAssembly: values['encoded-assembly'] || undefined,
     width, unresolvedFasteners, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);

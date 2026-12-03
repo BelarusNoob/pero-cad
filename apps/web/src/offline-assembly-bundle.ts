@@ -1,7 +1,7 @@
 import { Unzip } from 'fflate';
 import {
-  isOfflineFilePath, offlineBundleByteLimit, offlineBundleFormat, offlineChunkBytes, offlineCoreFiles, offlineEntryLimit,
-  offlineManifestPath, type OfflineAssignment, type OfflineManifest, type OfflineMime,
+  isOfflineAssemblySvgPath, isOfflineFilePath, offlineBundleByteLimit, offlineBundleFormat, offlineChunkBytes,
+  offlineCoreFiles, offlineEntryLimit, offlineManifestPath, type OfflineAssignment, type OfflineManifest, type OfflineMime,
 } from '../../../packages/web-model/src/assembly-offline-contract';
 
 const text = new TextDecoder('utf-8', { fatal: true });
@@ -35,10 +35,15 @@ export function sameOfflineAssignment(first: OfflineAssignment, second: OfflineA
     first.revision.number === second.revision.number && first.assignedAt === second.assignedAt;
 }
 
+export function createOfflineAssemblySvgDecoder(): DecompressionStream | undefined {
+  if (typeof DecompressionStream !== 'function') return;
+  try { return new DecompressionStream('gzip'); } catch { return; }
+}
+
 function expectedMime(path: string, mime: unknown): mime is OfflineMime {
   if (path === 'model.glb') return mime === 'model/gltf-binary';
   if (path.endsWith('.json')) return mime === 'application/json';
-  if (path.endsWith('.svg')) return mime === 'image/svg+xml';
+  if (path.endsWith('.svg')) return mime === 'image/svg+xml' || (mime === 'application/gzip' && isOfflineAssemblySvgPath(path));
   return mime === 'image/jpeg' || mime === 'image/png' || mime === 'image/webp';
 }
 
