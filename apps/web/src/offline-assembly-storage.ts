@@ -1,10 +1,13 @@
 import { offlineChunkBytes, type OfflineIdentity, type OfflineManifest, type OfflinePackageRecord } from '../../../packages/web-model/src/assembly-offline-contract';
+import { feedbackTextLimit } from '../../../packages/web-model/src/assembly-feedback-contract';
+import type { AssemblyFeedbackTarget, AssemblyFeedbackValue, QueuedAssemblyFeedback } from './assembly-feedback-sync';
 
 const database = 'pero-offline-assembly-v1';
 const current = 'current';
 const ttl = 180_000;
-const tables = ['identity', 'lease', 'packages', 'blocks'] as const;
+const tables = ['identity', 'lease', 'packages', 'blocks', 'feedback'] as const;
 const keyPattern = /^[a-f0-9]{64}$/u;
+const feedbackLimit = 200;
 const invalidOwner = () => new DOMException('Сеанс локального комплекта завершён.', 'AbortError');
 
 type Owner = { generation: string; identity: OfflineIdentity };
@@ -41,17 +44,22 @@ function publish() {
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(database, 1);
-    request.onupgradeneeded = () => {
+    const request = indexedDB.open(database, 2);
+    request.onupgradeneeded = event => {
       const db = request.result;
-      db.createObjectStore('identity');
-      db.createObjectStore('lease');
-      const packages = db.createObjectStore('packages', { keyPath: ['accountKey', 'manifest.assignment.id'] });
-      packages.createIndex('account', 'accountKey');
-      packages.createIndex('packageId', 'id', { unique: true });
-      const blocks = db.createObjectStore('blocks', { keyPath: ['packageId', 'path', 'index'] });
-      blocks.createIndex('packageId', 'packageId');
-      blocks.createIndex('file', ['packageId', 'path']);
+      if (event.oldVersion === 0) {
+        db.createObjectStore('identity');
+        db.createObjectStore('lease');
+        const packages = db.createObjectStore('packages', { keyPath: ['accountKey', 'manifest.assignment.id'] });
+        packages.createIndex('account', 'accountKey');
+        packages.createIndex('packageId', 'id', { unique: true });
+        const blocks = db.createObjectStore('blocks', { keyPath: ['packageId', 'path', 'index'] });
+        blocks.createIndex('packageId', 'packageId');
+        blocks.createIndex('file', ['packageId', 'path']);
+      }
+      const feedback = db.createObjectStore('feedback', { keyPath: 'operationId' });
+      feedback.createIndex('target', ['assignmentId', 'revisionId']);
+      feedback.createIndex('state', 'state');
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -101,6 +109,7 @@ function forgetOwner(stores: Stores) {
   stores.packages.clear();
   stores.blocks.clear();
   stores.lease.clear();
+  stores.feedback.clear();
   stores.identity.delete(current);
 }
 
@@ -138,6 +147,39 @@ export async function listOfflinePackages(accountKey: string): Promise<OfflinePa
       read<OfflinePackageRecord[]>(stores.packages.index('account').getAll(accountKey), done);
     });
   });
+}
+
+const feedbackTargetKey = ({ assignmentId, revisionId }: AssemblyFeedbackTarget) => [assignmentId, revisionId];
+
+export function readOfflineAssemblyFeedback(accountKey: string, target: AssemblyFeedbackTarget, signal: AbortSignal) {
+  return transaction<QueuedAssemblyFeedback[]>('readonly', (stores, read, done) => {
+    read<Owner | undefined>(stores.identity.get(current), owner => {
+      if (owner?.identity.key !== accountKey) { done([]); return; }
+      read<QueuedAssemblyFeedback[]>(stores.feedback.index('target').getAll(feedbackTargetKey(target)), entries =>
+        done(entries.sort((first, second) => first.queuedAt - second.queuedAt)));
+    });
+  }, signal);
+}
+
+export async function queueOfflineAssemblyFeedback(accountKey: string, target: AssemblyFeedbackTarget, input: AssemblyFeedbackValue, signal: AbortSignal) {
+  const value = input.kind === 'comment' ? { kind: input.kind, text: input.text.trim() } : input;
+  if (value.kind === 'comment' && (!value.text || value.text.length > feedbackTextLimit)) throw new Error('Проверьте длину замечания.');
+  const operationId = crypto.randomUUID();
+  const queued = await transaction<boolean>('readwrite', (stores, read, done) => {
+    read<Owner | undefined>(stores.identity.get(current), owner => {
+      if (owner?.identity.key !== accountKey) throw invalidOwner();
+      read<QueuedAssemblyFeedback[]>(stores.feedback.index('target').getAll(feedbackTargetKey(target)), entries => {
+        if (value.kind === 'ready' && entries.some(entry => entry.kind === 'ready' && entry.state !== 'rejected')) { done(false); return; }
+        read(stores.feedback.index('state').count('pending'), count => {
+          if (count >= feedbackLimit) throw new Error('Достигнут предел действий без сети. Подключитесь, чтобы их передать.');
+          const entry: QueuedAssemblyFeedback = { ...target, ...value, operationId, queuedAt: Date.now(), state: 'pending' };
+          stores.feedback.add(entry);
+          done(true);
+        });
+      });
+    });
+  }, signal);
+  if (queued) publish();
 }
 
 export async function readOfflineFile(record: OfflinePackageRecord, path: string, signal?: AbortSignal): Promise<Blob> {
@@ -195,6 +237,27 @@ function withLease<T>(lease: OfflineLease, work: (stores: Stores, read: Read, ac
       });
     });
   }, signal);
+}
+
+export function pendingOfflineAssemblyFeedback(lease: OfflineLease, signal: AbortSignal) {
+  return withLease<QueuedAssemblyFeedback[]>(lease, (stores, read, _active, done) => {
+    read<QueuedAssemblyFeedback[]>(stores.feedback.index('state').getAll('pending'), done);
+  }, signal);
+}
+
+export async function settleOfflineAssemblyFeedback(lease: OfflineLease, operationId: string, state: 'sent' | 'rejected', signal: AbortSignal) {
+  const changed = await withLease<boolean>(lease, (stores, read, _active, done) => {
+    read<QueuedAssemblyFeedback | undefined>(stores.feedback.get(operationId), entry => {
+      if (entry?.state !== 'pending') { done(false); return; }
+      stores.feedback.put({ ...entry, state });
+      read<QueuedAssemblyFeedback[]>(stores.feedback.getAll(), entries => {
+        const settled = entries.filter(entry => entry.state !== 'pending').sort((first, second) => second.queuedAt - first.queuedAt);
+        for (const old of settled.slice(feedbackLimit)) stores.feedback.delete(old.operationId);
+        done(true);
+      });
+    });
+  }, signal);
+  if (changed) publish();
 }
 
 export async function reconcileOfflinePackages(lease: OfflineLease, present: ReadonlySet<string>, signal: AbortSignal) {

@@ -1,10 +1,11 @@
 import { Alert, Button, Loader, Text, Title } from '@mantine/core';
-import { ArrowLeft, ClipboardList, FilePenLine, Layers, ScanLine } from 'lucide-react';
+import { ArrowLeft, ClipboardList, FilePenLine, Layers, MessageSquare, ScanLine } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { offlineTexturePath } from '../../../packages/web-model/src/assembly-offline-contract.js';
 import type { OfflinePackageRecord } from '../../../packages/web-model/src/assembly-offline-contract.js';
 import { ApiError, errorText, request } from './api';
 import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
+import { AssemblyFeedbackDialog } from './AssemblyFeedbackDialog';
 import { exactOfflineAssignment, readOfflineAssemblyJson } from './assembly-offline-assets';
 import { ownerArchivedImage } from './decor-assets';
 import type { ArchivedAppearance } from './decor-assets';
@@ -183,7 +184,7 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focu
 
 type AssignmentAccess = { phase: 'loading' | 'unavailable' | 'denied' } | { phase: 'ready'; assignment: AssemblyAssignment };
 
-export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, onAssignments, expectedRevisionId, focusPartId, offline }: {
+export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, onAssignments, expectedRevisionId, focusPartId, offline, feedbackAccountKey }: {
   assignmentId: string;
   dark: boolean;
   trackRequest: TrackAssignmentRequest;
@@ -192,11 +193,13 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   expectedRevisionId?: string;
   focusPartId?: string;
   offline?: { active: boolean; record?: OfflinePackageRecord; progress?: OfflinePackageProgress };
+  feedbackAccountKey?: string;
 }) {
   const [access, setAccess] = useState<AssignmentAccess>({ phase: 'loading' });
   const [sheetOpenFor, setSheetOpenFor] = useState<string>();
   const [drawingOpen, setDrawingOpen] = useState<{ scope: string; kind: 'part' | 'assembly'; initialPartId?: string }>();
   const [scanOpenFor, setScanOpenFor] = useState<string>();
+  const [feedbackOpenFor, setFeedbackOpenFor] = useState<string>();
   const [scannedPart, setScannedPart] = useState<{ scope: string; partId: string; key: number }>();
   const scanKey = useRef(0);
   const sheetTrigger = useRef<HTMLButtonElement>(null);
@@ -351,6 +354,7 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
   if (sheetOpenFor && sheetOpenFor !== reportScope) setSheetOpenFor(undefined);
   if (drawingOpen && drawingOpen.scope !== reportScope) setDrawingOpen(undefined);
   if (scanOpenFor && scanOpenFor !== reportScope) setScanOpenFor(undefined);
+  if (feedbackOpenFor && feedbackOpenFor !== reportScope) setFeedbackOpenFor(undefined);
   if (scannedPart && scannedPart.scope !== reportScope) setScannedPart(undefined);
   const openScan = reportScope && scanOpenFor === reportScope ? {
     onPick(part: PartLabelCandidate) {
@@ -373,6 +377,10 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
           progress={offlineOnly ? undefined : offline?.progress} />}
         {offlineOnly && <Text size="xs" className="pero-assigned-assembly-offline" role="status">Работа без сети</Text>}
       </div>
+      {reportScope && feedbackAccountKey && <Button type="button" variant="default" className="pero-assigned-assembly-feedback"
+        aria-label="Замечания и готовность" title="Замечания и готовность" aria-haspopup="dialog"
+        leftSection={<MessageSquare size={18} aria-hidden="true" />}
+        onClick={() => setFeedbackOpenFor(reportScope)}>Замечания и готовность</Button>}
       {reportScope && <div className="pero-assigned-assembly-actions" role="group" aria-label="Документы и бирки">
         <Button ref={sheetTrigger} type="button" variant="default" className="production-sheet-trigger"
           aria-haspopup="dialog" leftSection={<ClipboardList size={16} aria-hidden="true" />}
@@ -388,6 +396,10 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
           onClick={() => setScanOpenFor(reportScope)}>Считать бирку</Button>
       </div>}
     </header>
+    {visibleAssignment && feedbackAccountKey && feedbackOpenFor && feedbackOpenFor === reportScope &&
+      <AssemblyFeedbackDialog key={`${feedbackAccountKey}/${reportScope}`} accountKey={feedbackAccountKey} assignmentId={assignmentId}
+        revisionId={visibleAssignment.revision.id} number={visibleAssignment.revision.number} offline={offlineOnly}
+        trackRequest={trackDocumentRequest} onAccessFailure={onDrawingAccessFailure} onClose={() => setFeedbackOpenFor(undefined)} />}
     {visibleAssignment && sheetOpenFor && sheetOpenFor === reportScope &&
       <ProductionSheetDialog key={`sheet/${reportScope}`} target={{ assignmentId, revisionId: visibleAssignment.revision.id, offline: localModel }}
         number={visibleAssignment.revision.number} trackRequest={trackDocumentRequest} onExpired={onExpired}

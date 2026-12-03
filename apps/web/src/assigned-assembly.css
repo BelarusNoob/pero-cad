@@ -36,9 +36,9 @@
 @media (max-width: 640px) {
   .pero-assigned-assembly-header { gap: 8px; }
   .pero-assigned-assembly-heading { flex: 1; }
-  .pero-assigned-assembly-back.mantine-Button-root { flex: 0 0 44px; padding-inline: 0; }
-  .pero-assigned-assembly-back .mantine-Button-label { display: none; }
-  .pero-assigned-assembly-back .mantine-Button-section { margin: 0; }
+  :is(.pero-assigned-assembly-back, .pero-assigned-assembly-feedback).mantine-Button-root { flex: 0 0 44px; padding-inline: 0; }
+  :is(.pero-assigned-assembly-back, .pero-assigned-assembly-feedback) .mantine-Button-label { display: none; }
+  :is(.pero-assigned-assembly-back, .pero-assigned-assembly-feedback) .mantine-Button-section { margin: 0; }
   .pero-assigned-assembly-actions {
     flex-basis: 100%;
     display: grid;

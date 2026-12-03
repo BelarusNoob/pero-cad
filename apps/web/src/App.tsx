@@ -915,7 +915,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       ? <ChangeTemporaryPassword busy={accountBusy} onChangePassword={changeTemporaryPassword} />
       : <AssemblerWorkspace assignmentId={route.assignment} dark={dark} trackRequest={assemblyRequest} onExpired={failRead}
         expectedRevisionId={route.revision} focusPartId={route.part}
-        offline={{ active: offlineAssemblyActive, ...offlineAssemblies }}
+        offline={{ active: offlineAssemblyActive, ...offlineAssemblies }} feedbackAccountKey={offlineIdentity?.key}
         onAssignment={id => navigate({ assignment: id })} onAssignments={goHome} />;
   } else if (confirming) {
     content = <ConfirmEmail key={confirmationToken} token={confirmationToken}
