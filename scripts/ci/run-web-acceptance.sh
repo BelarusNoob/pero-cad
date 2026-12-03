@@ -6,12 +6,25 @@ digest="$2"
 output="$3"
 suite="${4:-all}"
 case "$suite" in
-  all|ai-planner|b3d-import|b3d-details|skp-import|skp-scenes|skp-projective|skp-usdz|storage|viewer|measurements|production|assembly|assembly-documents|assembly-offline) ;;
+  ai-planner) active_suites=(reference-images mobile-planner) ;;
+  skp-scenes) active_suites=(skp-scenes-2017 skp-scenes-2026) ;;
+  skp-projective-usdz) active_suites=(skp-projective skp-usdz) ;;
+  measurements-labels) active_suites=(measurements labels) ;;
+  production) active_suites=(production-core labels) ;;
+  all|reference-images|mobile-planner|b3d-import|b3d-details|skp-import|\
+  skp-scenes-2017|skp-scenes-2026|skp-projective|skp-usdz|\
+  storage|viewer|measurements|production-core|assembly|assembly-documents|assembly-offline)
+    active_suites=("$suite") ;;
   *) echo 'Unknown web acceptance suite.' >&2; exit 64 ;;
 esac
 
 run_suite() {
-  [[ "$suite" == all || "$suite" == "$1" ]]
+  [[ "$suite" == all ]] && return 0
+  local group
+  for group in "${active_suites[@]}"; do
+    [[ "$group" == "$1" ]] && return 0
+  done
+  return 1
 }
 
 time_case() {
@@ -154,12 +167,12 @@ try {
 }
 NODE
 
-if run_suite ai-planner; then
+if run_suite reference-images; then
   time_case reference-images env PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/web-live-check.mjs \
     --base-url "$base_url" --mode ci --digest "$digest" --output "$output"
 fi
 
-if run_suite storage || run_suite viewer || run_suite production || run_suite assembly ||
+if run_suite storage || run_suite viewer || run_suite production-core || run_suite assembly ||
   run_suite assembly-documents || run_suite assembly-offline; then
   docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid "$image" sh -ec '
     pero-b3d-export /tmp/reference-tumba.b3d < crates/b3d-export/fixtures/reference-tumba.json
@@ -198,7 +211,7 @@ if run_suite b3d-details; then
 fi
 
 browser_case storage cad-resumable-upload cad-resumable-upload --file "$tmp/reference-tumba.b3d" --parts 80
-browser_case ai-planner cad-mobile-planner cad-room --layout --planner-review
+browser_case mobile-planner cad-mobile-planner cad-room --layout --planner-review
 browser_case storage cad-republish cad-review \
   --file "$tmp/reference-tumba.b3d" --republish --comments --part-name top --embed
 browser_case assembly cad-assembler-session cad-assembler-session
@@ -211,7 +224,7 @@ browser_case storage cad-library-stages cad-library-stages --file "$tmp/referenc
 browser_case viewer cad-texture-folder cad-texture-folder --file "$tmp/reference-tumba.b3d"
 browser_case viewer cad-part-tree cad-part-tree --file "$tmp/reference-tumba.b3d"
 browser_case viewer cad-view-tools cad-view-tools --file "$tmp/reference-tumba.b3d"
-if run_suite measurements || run_suite production || run_suite viewer; then
+if run_suite measurements || run_suite production-core || run_suite viewer; then
   curl --fail --silent --show-error --retry 3 \
     "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/2017/dimension.skp" \
     --output "$tmp/measurements.skp"
@@ -276,8 +289,9 @@ if run_suite skp-import; then
   browser_case skp-import cad-skp-house-2026 cad-import --file "$tmp/house-2026.skp" \
     --parts 64 --width 9144.002 --height 2540 --depth 9182.100 --sha256 "$house_2026_sha"
 fi
-if run_suite skp-scenes; then
+if run_suite skp-scenes-2017 || run_suite skp-scenes-2026; then
   for version in 2017 2026; do
+    run_suite "skp-scenes-$version" || continue
     for kind in annotation-order feature-pack house-plus; do
       curl --fail --silent --show-error --retry 3 \
         "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/$kind.skp" \
@@ -291,17 +305,17 @@ if run_suite skp-scenes; then
     --skp-section-normal=0,0,-1 --skp-section-constant-mm 0)
   house_plus_scene=(--parts 65 --width 10997.475385665894 --height 2539.9999618530273 --depth 9182.100521666101
     --skp-section-normal=0,-1,0 --skp-section-constant-mm 1566.8625)
-  browser_case skp-scenes cad-skp-annotation-order-2017 cad-import --file "$tmp/annotation-order-2017.skp" \
+  browser_case skp-scenes-2017 cad-skp-annotation-order-2017 cad-import --file "$tmp/annotation-order-2017.skp" \
     --sha256 f0fc0fdde87447cd39463288df30be4e448d59871d2860aa4d5106e6d0ea7c1d "${annotation_order_scene[@]}" "${section_style[@]}"
-  browser_case skp-scenes cad-skp-feature-pack-2017 cad-import --file "$tmp/feature-pack-2017.skp" \
+  browser_case skp-scenes-2017 cad-skp-feature-pack-2017 cad-import --file "$tmp/feature-pack-2017.skp" \
     --sha256 533ed59f7a3fc65bbf6f3d5ffa0460117a3a66e5aa835dc1f8c3efb46a02b5f8 "${feature_pack_scene[@]}" "${section_style[@]}"
-  browser_case skp-scenes cad-skp-house-plus-2017 cad-import --file "$tmp/house-plus-2017.skp" \
+  browser_case skp-scenes-2017 cad-skp-house-plus-2017 cad-import --file "$tmp/house-plus-2017.skp" \
     --sha256 b14470dd8b5b64ba0b0c21a3a7c11d22670f98c49442781854d67846d6402287 "${house_plus_scene[@]}" "${section_style[@]}"
-  browser_case skp-scenes cad-skp-annotation-order-2026 cad-import --file "$tmp/annotation-order-2026.skp" \
+  browser_case skp-scenes-2026 cad-skp-annotation-order-2026 cad-import --file "$tmp/annotation-order-2026.skp" \
     --sha256 c80e6efcf0f8128c34c797bcec75256f4861e76de55fe46a4dc805d1996f802b "${annotation_order_scene[@]}" "${section_style[@]}"
-  browser_case skp-scenes cad-skp-feature-pack-2026 cad-import --file "$tmp/feature-pack-2026.skp" \
+  browser_case skp-scenes-2026 cad-skp-feature-pack-2026 cad-import --file "$tmp/feature-pack-2026.skp" \
     --sha256 853bd03fc4050e0175e903ffd95ad7724d61f3c3bb27f6facfab8c308af503ec "${feature_pack_scene[@]}" "${section_style[@]}"
-  browser_case skp-scenes cad-skp-house-plus-2026 cad-import --file "$tmp/house-plus-2026.skp" \
+  browser_case skp-scenes-2026 cad-skp-house-plus-2026 cad-import --file "$tmp/house-plus-2026.skp" \
     --sha256 8be43d065d04caf898469264b9cb2c50aed154bb27e7235bdd0471d5cd4acbb1 "${house_plus_scene[@]}" "${section_style[@]}"
 fi
 if run_suite skp-projective || run_suite skp-usdz; then
@@ -328,7 +342,7 @@ browser_case skp-projective cad-skp-pin-one-2026 cad-skp-projective \
 browser_case skp-projective cad-skp-pin-fixed-distort-2026 cad-skp-projective \
   --file "$skp_corpus/2026/pin-fixed-distort.skp" --version 2026 --kind pin-fixed-distort
 browser_case skp-usdz cad-skp-quick-look cad-skp-quick-look --corpus "$skp_corpus"
-if run_suite measurements || run_suite production; then
+if run_suite measurements || run_suite production-core; then
   docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
     pero-b3d-export /tmp/measurements.b3d
     cat /tmp/measurements.b3d
@@ -348,10 +362,10 @@ fi
 
 browser_case measurements cad-measurements-b3d cad-measurements --file "$tmp/measurements.b3d"
 browser_case measurements cad-authored-dimensions-b3d cad-measurements --b3d-authored --width 320
-browser_case production cad-production-sheet cad-production-sheet \
+browser_case production-core cad-production-sheet cad-production-sheet \
   --file "$tmp/measurements.b3d" --next-file "$tmp/reference-tumba.b3d" --preview-file "$tmp/measurements.skp" \
   --skp-production-file crates/skp-import/tests/fixtures/ocl-board-2017.skp
-if run_suite production; then
+if run_suite production-core; then
   docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
     pero-b3d-export /tmp/production-checks.b3d
     cat /tmp/production-checks.b3d
@@ -376,15 +390,15 @@ if run_suite production; then
 JSON
 fi
 
-browser_case production cad-production-checks cad-production-checks --file "$tmp/production-checks.b3d"
-if run_suite production; then
+browser_case production-core cad-production-checks cad-production-checks --file "$tmp/production-checks.b3d"
+if run_suite production-core; then
   docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
     pero-b3d-export /tmp/part-drawing.b3d
     cat /tmp/part-drawing.b3d
   ' < scripts/acceptance/fixtures/part-drawing.json > "$tmp/part-drawing.b3d"
 fi
 
-browser_case production cad-part-drawings cad-part-drawings --file "$tmp/part-drawing.b3d"
+browser_case production-core cad-part-drawings cad-part-drawings --file "$tmp/part-drawing.b3d"
 if run_suite assembly-documents; then
   node --input-type=module - "$tmp/assembly-large.b3d" <<'NODE'
 import { writeFile } from 'node:fs/promises';
@@ -396,10 +410,10 @@ fi
 browser_case assembly-documents cad-assembly-documents cad-assembly-documents \
   --file "$tmp/reference-tumba.b3d" --large-file "$tmp/assembly-large.b3d"
 browser_case b3d-import cad-workshop-b3d cad-workshop-b3d
-browser_case production cad-cutting cad-cutting
-browser_case production cad-labels cad-labels
-browser_case production cad-label-scan cad-label-scan
-browser_case production cad-approval-sketch cad-approval-sketch --file-import "$tmp/measurements.skp"
+browser_case production-core cad-cutting cad-cutting
+browser_case labels cad-labels cad-labels
+browser_case labels cad-label-scan cad-label-scan
+browser_case production-core cad-approval-sketch cad-approval-sketch --file-import "$tmp/measurements.skp"
 browser_case viewer cad-ar-b3d cad-ar --file "$tmp/reference-tumba.b3d" --expect-module
 browser_case viewer cad-ar-skp cad-ar --file "$tmp/measurements.skp"
 browser_case viewer cad-pwa cad-pwa

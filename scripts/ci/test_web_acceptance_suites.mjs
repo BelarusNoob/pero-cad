@@ -6,46 +6,124 @@ import { fileURLToPath } from 'node:url';
 
 const scriptUrl = new URL('./run-web-acceptance.sh', import.meta.url);
 const workflowUrl = new URL('../../.github/workflows/website.yml', import.meta.url);
-const expectedSuites = {
-  'ai-planner': ['cad-mobile-planner'],
+const expectedGroups = {
+  'reference-images': ['reference-images'],
+  'mobile-planner': ['cad-mobile-planner'],
   'b3d-import': ['cad-b3d-expanded-tree', 'cad-b3d-native-mesh', 'cad-b3d-catalog-mesh', 'cad-workshop-b3d'],
   'b3d-details': ['cad-b3d-edge-treatment', 'cad-b3d-extrusion', 'cad-b3d-bend-reference', 'cad-b3d-reference-curves'],
   'skp-import': ['cad-skp-image-2017', 'cad-skp-image-2026', 'cad-skp-attributes-2017',
     'cad-skp-house-2017', 'cad-skp-house-2026'],
-  'skp-scenes': ['cad-skp-annotation-order-2017', 'cad-skp-feature-pack-2017', 'cad-skp-house-plus-2017',
-    'cad-skp-annotation-order-2026', 'cad-skp-feature-pack-2026', 'cad-skp-house-plus-2026'],
+  'skp-scenes-2017': ['cad-skp-annotation-order-2017', 'cad-skp-feature-pack-2017', 'cad-skp-house-plus-2017'],
+  'skp-scenes-2026': ['cad-skp-annotation-order-2026', 'cad-skp-feature-pack-2026', 'cad-skp-house-plus-2026'],
   'skp-projective': ['cad-skp-pin-one-2017', 'cad-skp-pin-fixed-distort-2017',
     'cad-skp-pin-one-2026', 'cad-skp-pin-fixed-distort-2026'],
   'skp-usdz': ['cad-skp-quick-look'],
-  storage: ['cad-mobile-import', 'cad-resumable-upload', 'cad-republish', 'cad-library-stages'],
+  storage: ['cad-mobile-import', 'cad-resumable-upload', 'cad-republish', 'cad-library-stages', 'cad-objects-recreate'],
   viewer: ['cad-texture-folder', 'cad-part-tree', 'cad-view-tools', 'cad-ar-b3d', 'cad-ar-skp', 'cad-pwa', 'cad-mobile-chrome'],
   measurements: ['cad-measurements-skp', 'cad-skp-single-line', 'cad-skp-radius', 'cad-skp-section-2017', 'cad-skp-section-2026',
     'cad-measurements-b3d', 'cad-authored-dimensions-b3d'],
-  production: ['cad-production-sheet', 'cad-production-checks', 'cad-part-drawings', 'cad-cutting', 'cad-labels', 'cad-label-scan', 'cad-approval-sketch'],
+  labels: ['cad-labels', 'cad-label-scan'],
+  'production-core': ['cad-production-sheet', 'cad-production-checks', 'cad-part-drawings', 'cad-cutting', 'cad-approval-sketch'],
   assembly: ['cad-assembler-session', 'cad-assembly-push'],
   'assembly-documents': ['cad-assembly-documents'],
   'assembly-offline': ['cad-assignments'],
 };
+const combined = {
+  'skp-projective-usdz': ['skp-projective', 'skp-usdz'],
+  'measurements-labels': ['measurements', 'labels'],
+};
+const matrixSuites = Object.keys(expectedGroups)
+  .filter(group => !Object.values(combined).flat().includes(group))
+  .concat(Object.keys(combined));
+const legacyGroups = {
+  'ai-planner': ['reference-images', 'mobile-planner'],
+  'skp-scenes': ['skp-scenes-2017', 'skp-scenes-2026'],
+  'skp-projective': ['skp-projective'],
+  'skp-usdz': ['skp-usdz'],
+  measurements: ['measurements'],
+  production: ['production-core', 'labels'],
+};
 
 test('Относит каждый отчёт браузерного сценария к одному набору', async () => {
   const [script, workflow] = await Promise.all([readFile(scriptUrl, 'utf8'), readFile(workflowUrl, 'utf8')]);
-  const entries = [...script.matchAll(/^\s*browser_case ([a-z0-9-]+) ([a-z0-9-]+) \S+/gmu)];
-  assert.ok(entries.length > 0);
-  const reports = entries.map(([, , report]) => report);
-  assert.equal(new Set(reports).size, reports.length);
-  for (const [suite, expected] of Object.entries(expectedSuites)) {
-    const actual = entries.filter(([, set]) => set === suite).map(([, , report]) => report);
-    for (const report of expected) assert.ok(actual.includes(report), `${report} входит в ${suite}`);
-  }
-  assert.ok(entries.every(([, suite]) => Object.hasOwn(expectedSuites, suite)));
-  const matrix = /^ {8}suite: \[([^\]]+)\]$/mu.exec(workflow)?.[1]?.split(/,\s*/u);
-  assert.deepEqual(matrix?.sort(), [...Object.keys(expectedSuites), 'runtime'].sort());
-  assert.doesNotMatch(script, /\bnode\s+"?scripts\/acceptance\/browser\/(?!\$script\.mjs)[^\s]+\.mjs/u);
-  assert.match(script, /run_suite ai-planner[\s\S]*?scripts\/web-live-check\.mjs[\s\\]+--base-url "\$base_url" --mode ci --digest "\$digest" --output "\$output"/u);
+  const entries = Array.from(script.matchAll(/^\s*browser_case ([a-z0-9-]+) ([a-z0-9-]+) \S+/gmu),
+    ([, group, report]) => [group, report]);
+  assert.ok(/if run_suite reference-images; then\s+time_case reference-images env PERO_ACCEPTANCE_INVITE_FILE="\$tmp\/invite" node scripts\/web-live-check\.mjs[\s\\]+--base-url "\$base_url" --mode ci --digest "\$digest" --output "\$output"/u.test(script),
+    'reference-images запускает прежнюю проверку с изображениями и передаёт digest.');
   assert.match(script, /run_suite storage \|\| exit 0[\s\S]*?\$output\/cad-mobile-import\.json[\s\S]*?docker rm -f "\$web"/u);
+  entries.push(['reference-images', 'reference-images'], ['storage', 'cad-objects-recreate']);
+  const reports = entries.map(([, report]) => report);
+  assert.equal(new Set(reports).size, reports.length);
+  for (const [group, expected] of Object.entries(expectedGroups)) {
+    const actual = entries.filter(([set]) => set === group).map(([, report]) => report);
+    assert.deepEqual(actual.sort(), [...expected].sort(), group);
+  }
+  assert.ok(entries.every(([group]) => Object.hasOwn(expectedGroups, group)));
+  const matrix = /^ {8}suite: \[([^\]]+)\]$/mu.exec(workflow)?.[1]?.split(/,\s*/u);
+  assert.equal(matrix?.length, 15);
+  assert.deepEqual(matrix.sort(), [...matrixSuites].sort());
+  assert.doesNotMatch(script, /\bnode\s+"?scripts\/acceptance\/browser\/(?!\$script\.mjs)[^\s]+\.mjs/u);
+});
+
+test('Проверяет runtime того же образа один раз перед reference-images', async () => {
+  const workflow = await readFile(workflowUrl, 'utf8');
+  const steps = workflow.split(/^      - /mu).slice(1);
+  const runtime = steps.filter(part => /\bcheck-web-runtime\.sh\b/u.test(part));
+  const browser = steps.filter(part => /\brun-web-acceptance\.sh\b/u.test(part));
+  assert.equal(runtime.length, 1);
+  assert.equal(browser.length, 1);
+  assert.ok(steps.indexOf(runtime[0]) < steps.indexOf(browser[0]));
+  assert.match(runtime[0], /^        if: matrix\.suite == 'reference-images'$/mu);
+  assert.doesNotMatch(browser[0], /^        if: /mu);
+  for (const step of [...runtime, ...browser]) {
+    assert.match(step, /WEB_IMAGE: \$\{\{ steps\.pull\.outputs\.image \}\}/u);
+    assert.doesNotMatch(step, /continue-on-error/u);
+  }
+  assert.match(browser[0], /VERIFIED_WEB_DIGEST: \$\{\{ needs\.image\.outputs\.digest \}\}/u);
 });
 
 const bash = process.env.PERO_CI_BASH ?? (process.platform !== 'win32' ? 'bash' : undefined);
+
+test('Исполняет прежние наборы через CLI и запускает каждый отчёт один раз в матрице и all', { skip: !bash }, async () => {
+  const script = await readFile(scriptUrl, 'utf8');
+  const boundary = script.indexOf('\nport=');
+  assert.ok(boundary > 0, 'Не найдено начало запуска стека.');
+  const groups = Object.keys(expectedGroups);
+  const plans = {
+    all: groups,
+    ...Object.fromEntries(matrixSuites.map(suite => [suite, combined[suite] ?? [suite]])),
+    ...legacyGroups,
+  };
+  const shell = [
+    'selection="$1"',
+    'groups="$2"',
+    'shift 2',
+    'for requested in "$@"; do',
+    '  (',
+    '    source <(printf "%s\\n" "$selection") fixture-image sha256:test ./not-created "$requested"',
+    '    printf "%s" "$requested"',
+    '    for group in $groups; do',
+    '      if run_suite "$group"; then printf "\\t%s" "$group"; fi',
+    '    done',
+    '    printf "\\n"',
+    '  ) || exit "$?"',
+    'done',
+  ].join('\n');
+  const result = spawnSync(bash, ['--noprofile', '--norc', '-c', shell, 'fixture', script.slice(0, boundary),
+    groups.join(' '), ...Object.keys(plans)], { encoding: 'utf8', timeout: 5000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  const actual = Object.fromEntries(result.stdout.trim().split(/\r?\n/u).map(line => {
+    const [suite, ...matches] = line.split('\t');
+    return [suite, matches.sort()];
+  }));
+  const expected = Object.fromEntries(Object.entries(plans).map(([suite, matches]) => [suite, [...matches].sort()]));
+  assert.deepEqual(actual, expected);
+  const matrix = matrixSuites.flatMap(suite => actual[suite].flatMap(group => expectedGroups[group]));
+  const all = actual.all.flatMap(group => expectedGroups[group]);
+  assert.equal(new Set(matrix).size, matrix.length);
+  assert.deepEqual(matrix.sort(), all.sort());
+});
 
 test('Отклоняет неизвестный набор до запуска стека', { skip: !bash }, () => {
   const script = fileURLToPath(scriptUrl).replaceAll('\\', '/');
