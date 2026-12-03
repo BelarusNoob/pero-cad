@@ -12,7 +12,7 @@ import type { ArchivedAppearance } from './decor-assets';
 import { quantity, revisionNumber } from './format';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
 import type { PartLabelCandidate } from './label-scan-types';
-import { readOfflineFile } from './offline-assembly';
+import { readOfflineFile, touchOfflinePackage } from './offline-assembly';
 import type { OfflinePackageProgress } from './offline-assembly';
 import { PartDrawingDialog } from './PartDrawingDialog';
 import type { PartDrawingTarget } from './part-drawing-api';
@@ -86,7 +86,7 @@ async function offlineAssemblyModel(record: OfflinePackageRecord, assignmentId: 
   if (scene.units !== 'mm' || !Array.isArray(scene.panels) || !Array.isArray(appearance.overrides) ||
     bytes.type !== 'model/gltf-binary' || !bytes.size) throw new ApiError(422, 'Модель офлайн-комплекта повреждена.');
   const glb = await bytes.arrayBuffer();
-  signal.throwIfAborted();
+  await touchOfflinePackage(record, signal);
   return { scene, glb, appearance };
 }
 

@@ -1,18 +1,22 @@
-import { offlineChunkBytes, type OfflineIdentity, type OfflineManifest, type OfflinePackageRecord } from '../../../packages/web-model/src/assembly-offline-contract';
+import { offlineChunkBytes, type OfflineAssignment, type OfflineIdentity, type OfflineManifest, type OfflinePackageRecord } from '../../../packages/web-model/src/assembly-offline-contract';
 import { feedbackTextLimit } from '../../../packages/web-model/src/assembly-feedback-contract';
 import type { AssemblyFeedbackTarget, AssemblyFeedbackValue, QueuedAssemblyFeedback } from './assembly-feedback-sync';
+import { offlinePackageExpired } from './offline-assembly-retention';
 
 const database = 'pero-offline-assembly-v1';
 const current = 'current';
 const ttl = 180_000;
-const tables = ['identity', 'lease', 'packages', 'blocks', 'feedback'] as const;
+const tables = ['identity', 'lease', 'packages', 'blocks', 'feedback', 'suppression'] as const;
 const keyPattern = /^[a-f0-9]{64}$/u;
 const feedbackLimit = 200;
 const invalidOwner = () => new DOMException('Сеанс локального комплекта завершён.', 'AbortError');
 
 type Owner = { generation: string; identity: OfflineIdentity };
 type OfflineLease = { id: string; accountKey: string; generation: string };
-type LeaseRow = OfflineLease & { expiresAt: number; staged?: string };
+type PackageTarget = { assignmentId: string; revisionId: string };
+type LeaseRow = OfflineLease & { expiresAt: number; staged?: string; stagedTarget?: PackageTarget; interrupted?: boolean };
+export type OfflinePackageSuppression = PackageTarget & { reason: 'manual' | 'expired' };
+type SuppressionRow = OfflinePackageSuppression & { accountKey: string };
 type Block = { packageId: string; path: string; index: number; blob: Blob };
 type Stores = Record<typeof tables[number], IDBObjectStore>;
 type Read = <T>(request: IDBRequest<T>, result: (value: T) => void) => void;
@@ -44,7 +48,7 @@ function publish() {
 
 function openDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open(database, 2);
+    const request = indexedDB.open(database, 3);
     request.onupgradeneeded = event => {
       const db = request.result;
       if (event.oldVersion === 0) {
@@ -57,9 +61,25 @@ function openDb(): Promise<IDBDatabase> {
         blocks.createIndex('packageId', 'packageId');
         blocks.createIndex('file', ['packageId', 'path']);
       }
-      const feedback = db.createObjectStore('feedback', { keyPath: 'operationId' });
-      feedback.createIndex('target', ['assignmentId', 'revisionId']);
-      feedback.createIndex('state', 'state');
+      if (event.oldVersion < 2) {
+        const feedback = db.createObjectStore('feedback', { keyPath: 'operationId' });
+        feedback.createIndex('target', ['assignmentId', 'revisionId']);
+        feedback.createIndex('state', 'state');
+      }
+      if (event.oldVersion < 3) {
+        const suppression = db.createObjectStore('suppression', { keyPath: ['accountKey', 'assignmentId'] });
+        suppression.createIndex('account', 'accountKey');
+        // Загрузка из предыдущей версии вкладки больше не сможет записать блоки в эту схему.
+        if (event.oldVersion > 0) {
+          const transaction = request.transaction!;
+          const lease = transaction.objectStore('lease');
+          const read: Read = (request, apply) => { request.onsuccess = () => apply(request.result); };
+          read<LeaseRow | undefined>(lease.get(current), row => {
+            if (row?.staged) removeBlocks(transaction.objectStore('blocks'), read, row.staged);
+            lease.delete(current);
+          });
+        }
+      }
     };
     request.onsuccess = () => {
       const db = request.result;
@@ -97,10 +117,10 @@ async function transaction<T>(mode: IDBTransactionMode, work: (stores: Stores, r
 
 const token = () => Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
 
-function removeBlocks(stores: Stores, read: Read, packageId: string) {
-  read(stores.blocks.index('packageId').openKeyCursor(packageId), cursor => {
-    if (!cursor) return;
-    stores.blocks.delete(cursor.primaryKey);
+function removeBlocks(blocks: IDBObjectStore, read: Read, packageId: string, done?: () => void) {
+  read(blocks.index('packageId').openKeyCursor(packageId), cursor => {
+    if (!cursor) { done?.(); return; }
+    blocks.delete(cursor.primaryKey);
     cursor.continue();
   });
 }
@@ -110,6 +130,7 @@ function forgetOwner(stores: Stores) {
   stores.blocks.clear();
   stores.lease.clear();
   stores.feedback.clear();
+  stores.suppression.clear();
   stores.identity.delete(current);
 }
 
@@ -139,14 +160,105 @@ export async function setOfflineIdentity(identity?: OfflineIdentity): Promise<vo
   if (changed) publish();
 }
 
-export async function listOfflinePackages(accountKey: string): Promise<OfflinePackageRecord[]> {
-  if (typeof indexedDB === 'undefined' || !keyPattern.test(accountKey)) return [];
-  return transaction<OfflinePackageRecord[]>('readonly', (stores, read, done) => {
+function packageTarget(assignment: OfflineAssignment): PackageTarget {
+  return { assignmentId: assignment.id, revisionId: assignment.revision.id };
+}
+
+function sameTarget(left: PackageTarget | undefined, right: PackageTarget) {
+  return left?.assignmentId === right.assignmentId && left.revisionId === right.revisionId;
+}
+
+function suppressPackage(stores: Stores, read: Read, record: OfflinePackageRecord, reason: OfflinePackageSuppression['reason'], done: () => void) {
+  const target = packageTarget(record.manifest.assignment);
+  stores.packages.delete([record.accountKey, target.assignmentId]);
+  const finish = () => {
+    stores.suppression.put({ accountKey: record.accountKey, ...target, reason });
+    done();
+  };
+  read<LeaseRow | undefined>(stores.lease.get(current), lease => {
+    if (lease?.accountKey === record.accountKey && lease.staged && sameTarget(lease.stagedTarget, target)) {
+      removeBlocks(stores.blocks, read, lease.staged, () => {
+        stores.lease.put({ ...lease, staged: undefined, stagedTarget: undefined, interrupted: true }, current);
+        removeBlocks(stores.blocks, read, record.id, finish);
+      });
+    } else removeBlocks(stores.blocks, read, record.id, finish);
+  });
+}
+
+type OfflineCache = { packages: OfflinePackageRecord[]; suppressed: OfflinePackageSuppression[] };
+
+export async function readOfflineCache(accountKey: string): Promise<OfflineCache> {
+  const empty = { packages: [], suppressed: [] };
+  if (typeof indexedDB === 'undefined' || !keyPattern.test(accountKey)) return empty;
+  const result = await transaction<OfflineCache & { changed?: boolean }>('readwrite', (stores, read, done) => {
     read<Owner | undefined>(stores.identity.get(current), owner => {
-      if (owner?.identity.key !== accountKey) { done([]); return; }
-      read<OfflinePackageRecord[]>(stores.packages.index('account').getAll(accountKey), done);
+      if (owner?.identity.key !== accountKey) { done(empty); return; }
+      read<OfflinePackageRecord[]>(stores.packages.index('account').getAll(accountKey), records => {
+        const now = Date.now();
+        const packages: OfflinePackageRecord[] = [];
+        const expired: OfflinePackageRecord[] = [];
+        for (const record of records) (offlinePackageExpired(record, now) ? expired : packages).push(record);
+        const finish = () => read<SuppressionRow[]>(stores.suppression.index('account').getAll(accountKey), rows => {
+          const suppressed = rows.map(({ assignmentId, revisionId, reason }) => ({ assignmentId, revisionId, reason }));
+          done({ packages, suppressed, changed: expired.length > 0 });
+        });
+        let remaining = expired.length;
+        if (!remaining) finish();
+        else for (const record of expired) suppressPackage(stores, read, record, 'expired', () => { if (--remaining === 0) finish(); });
+      });
     });
   });
+  if (result.changed) publish();
+  return { packages: result.packages, suppressed: result.suppressed };
+}
+
+export async function listOfflinePackages(accountKey: string): Promise<OfflinePackageRecord[]> {
+  return (await readOfflineCache(accountKey)).packages;
+}
+
+export async function removeOfflinePackage(record: OfflinePackageRecord): Promise<boolean> {
+  const target = packageTarget(record.manifest.assignment);
+  const removed = await transaction<boolean>('readwrite', (stores, read, done) => {
+    read<Owner | undefined>(stores.identity.get(current), owner => {
+      if (owner?.identity.key !== record.accountKey) throw invalidOwner();
+      read<OfflinePackageRecord | undefined>(stores.packages.get([record.accountKey, target.assignmentId]), active => {
+        if (!active || active.manifest.assignment.revision.id !== target.revisionId) { done(false); return; }
+        suppressPackage(stores, read, active, 'manual', () => done(true));
+      });
+    });
+  });
+  if (removed) publish();
+  return removed;
+}
+
+export async function requestOfflinePackage(accountKey: string, assignmentId: string, revisionId: string): Promise<void> {
+  await transaction<void>('readwrite', (stores, read, done) => {
+    read<Owner | undefined>(stores.identity.get(current), owner => {
+      if (owner?.identity.key !== accountKey) throw invalidOwner();
+      const key = [accountKey, assignmentId];
+      read<SuppressionRow | undefined>(stores.suppression.get(key), row => {
+        if (row?.revisionId === revisionId) stores.suppression.delete(key);
+        done(undefined);
+      });
+    });
+  });
+  publish();
+}
+
+export async function touchOfflinePackage(record: OfflinePackageRecord, signal?: AbortSignal): Promise<void> {
+  const opened = await transaction<boolean>('readwrite', (stores, read, done) => {
+    read<Owner | undefined>(stores.identity.get(current), owner => {
+      if (owner?.identity.key !== record.accountKey) throw invalidOwner();
+      read<OfflinePackageRecord | undefined>(stores.packages.get([record.accountKey, record.manifest.assignment.id]), active => {
+        if (active?.id !== record.id) throw invalidOwner();
+        const now = Date.now();
+        if (offlinePackageExpired(active, now)) { suppressPackage(stores, read, active, 'expired', () => done(false)); return; }
+        stores.packages.put({ ...active, lastOpenedAt: now });
+        done(true);
+      });
+    });
+  }, signal);
+  if (!opened) { publish(); throw new Error('Срок хранения офлайн-комплекта истёк.'); }
 }
 
 const feedbackTargetKey = ({ assignmentId, revisionId }: AssemblyFeedbackTarget) => [assignmentId, revisionId];
@@ -184,11 +296,12 @@ export async function queueOfflineAssemblyFeedback(accountKey: string, target: A
 
 export async function readOfflineFile(record: OfflinePackageRecord, path: string, signal?: AbortSignal): Promise<Blob> {
   signal?.throwIfAborted();
-  const blob = await transaction<Blob>(path === 'scene.json' ? 'readwrite' : 'readonly', (stores, read, done) => {
+  const blob = await transaction<Blob>('readonly', (stores, read, done) => {
     read<Owner | undefined>(stores.identity.get(current), owner => {
       if (owner?.identity.key !== record.accountKey) throw invalidOwner();
       read<OfflinePackageRecord | undefined>(stores.packages.get([record.accountKey, record.manifest.assignment.id]), active => {
         if (active?.id !== record.id) throw invalidOwner();
+        if (offlinePackageExpired(active)) throw new Error('Срок хранения офлайн-комплекта истёк.');
         const file = active.manifest.files.find(entry => entry.path === path);
         if (!file) throw new Error('В комплекте нет запрошенного файла.');
         read<Block[]>(stores.blocks.index('file').getAll([active.id, path]), blocks => {
@@ -197,7 +310,6 @@ export async function readOfflineFile(record: OfflinePackageRecord, path: string
             at !== index || blob.size !== Math.min(offlineChunkBytes, file.bytes - at * offlineChunkBytes))) {
             throw new Error('Локальная копия неполная.');
           }
-          if (path === 'scene.json') stores.packages.put({ ...active, lastOpenedAt: Date.now() });
           done(new Blob(blocks.map(block => block.blob), { type: file.mime }));
         });
       });
@@ -217,7 +329,7 @@ export function claimOfflineSync(accountKey: string): Promise<OfflineLease | und
       if (owner?.identity.key !== accountKey) { done(undefined); return; }
       read<LeaseRow | undefined>(stores.lease.get(current), previous => {
         if (previous?.generation === owner.generation && previous.expiresAt > Date.now()) { done(undefined); return; }
-        if (previous?.staged) removeBlocks(stores, read, previous.staged);
+        if (previous?.staged) removeBlocks(stores.blocks, read, previous.staged);
         const lease = { id: token(), accountKey, generation: owner.generation };
         stores.lease.put({ ...lease, expiresAt: Date.now() + ttl }, current);
         done(lease);
@@ -260,25 +372,37 @@ export async function settleOfflineAssemblyFeedback(lease: OfflineLease, operati
   if (changed) publish();
 }
 
-export async function reconcileOfflinePackages(lease: OfflineLease, present: ReadonlySet<string>, signal: AbortSignal) {
+export async function reconcileOfflinePackages(lease: OfflineLease, present: ReadonlyMap<string, string>, signal: AbortSignal) {
   const changed = await withLease<boolean>(lease, (stores, read, active, done) => {
     let removed = false;
-    const request = stores.packages.index('account').openCursor(lease.accountKey);
-    read(request, cursor => {
+    read(stores.packages.index('account').openCursor(lease.accountKey), cursor => {
       signal.throwIfAborted();
       if (!cursor) {
-        stores.lease.put(active, current);
-        done(removed);
+        discardOldSuppression();
         return;
       }
       const record = cursor.value as OfflinePackageRecord;
       if (!present.has(record.manifest.assignment.id)) {
         cursor.delete();
-        removeBlocks(stores, read, record.id);
+        removeBlocks(stores.blocks, read, record.id);
         removed = true;
       }
       cursor.continue();
     });
+
+    function discardOldSuppression() {
+      read(stores.suppression.index('account').openCursor(lease.accountKey), cursor => {
+        signal.throwIfAborted();
+        if (!cursor) {
+          stores.lease.put(active, current);
+          done(removed);
+          return;
+        }
+        const row = cursor.value as SuppressionRow;
+        if (present.get(row.assignmentId) !== row.revisionId) { cursor.delete(); removed = true; }
+        cursor.continue();
+      });
+    }
   }, signal);
   if (changed) publish();
 }
@@ -300,16 +424,25 @@ export async function clearDeniedOfflineOwner(lease: OfflineLease, signal: Abort
 }
 
 export function renewOfflineSync(lease: OfflineLease) {
-  return withLease<void>(lease, (stores, _read, active, done) => { stores.lease.put(active, current); done(undefined); });
+  return withLease<void>(lease, (stores, _read, active, done) => {
+    if (active.interrupted) throw invalidOwner();
+    stores.lease.put(active, current);
+    done(undefined);
+  });
 }
 
-export function startOfflinePackage(lease: OfflineLease) {
-  return withLease<string>(lease, (stores, read, active, done) => {
-    if (active.staged) removeBlocks(stores, read, active.staged);
-    const staged = token();
-    stores.lease.put({ ...active, staged }, current);
-    done(staged);
-  });
+export function startOfflinePackage(lease: OfflineLease, assignment: OfflineAssignment, signal?: AbortSignal) {
+  const stagedTarget = packageTarget(assignment);
+  return withLease<string | undefined>(lease, (stores, read, active, done) => {
+    if (active.interrupted) throw invalidOwner();
+    read<SuppressionRow | undefined>(stores.suppression.get([lease.accountKey, stagedTarget.assignmentId]), row => {
+      if (sameTarget(row, stagedTarget)) { done(undefined); return; }
+      if (active.staged) removeBlocks(stores.blocks, read, active.staged);
+      const staged = token();
+      stores.lease.put({ ...active, staged, stagedTarget }, current);
+      done(staged);
+    });
+  }, signal);
 }
 
 export function writeOfflineBlock(lease: OfflineLease, packageId: string, path: string, index: number, blob: Blob) {
@@ -322,17 +455,22 @@ export function writeOfflineBlock(lease: OfflineLease, packageId: string, path: 
 }
 
 export async function promoteOfflinePackage(lease: OfflineLease, id: string, manifest: OfflineManifest, signal: AbortSignal) {
+  const target = packageTarget(manifest.assignment);
+  const key = [lease.accountKey, target.assignmentId];
   await withLease<void>(lease, (stores, read, active, done) => {
     signal.throwIfAborted();
-    if (active.staged !== id) throw invalidOwner();
-    read<OfflinePackageRecord | undefined>(stores.packages.get([lease.accountKey, manifest.assignment.id]), previous => {
-      signal.throwIfAborted();
-      const record: OfflinePackageRecord = { id, accountKey: lease.accountKey, manifest, downloadedAt: Date.now() };
-      if (previous?.lastOpenedAt !== undefined) record.lastOpenedAt = previous.lastOpenedAt;
-      stores.packages.put(record);
-      if (previous && previous.id !== id) removeBlocks(stores, read, previous.id);
-      stores.lease.put({ ...active, staged: undefined }, current);
-      done(undefined);
+    if (active.staged !== id || !sameTarget(active.stagedTarget, target)) throw invalidOwner();
+    read<SuppressionRow | undefined>(stores.suppression.get(key), row => {
+      if (sameTarget(row, target)) throw invalidOwner();
+      read<OfflinePackageRecord | undefined>(stores.packages.get(key), previous => {
+        signal.throwIfAborted();
+        const record: OfflinePackageRecord = { id, accountKey: lease.accountKey, manifest, downloadedAt: Date.now() };
+        stores.packages.put(record);
+        if (previous && previous.id !== id) removeBlocks(stores.blocks, read, previous.id);
+        if (row) stores.suppression.delete(key);
+        stores.lease.put({ ...active, staged: undefined, stagedTarget: undefined }, current);
+        done(undefined);
+      });
     });
   }, signal);
   publish();
@@ -342,22 +480,22 @@ export function discardOfflinePackage(lease: OfflineLease, id: string) {
   return transaction<void>('readwrite', (stores, read, done) => {
     read<LeaseRow | undefined>(stores.lease.get(current), active => {
       if (matches(active, lease) && active.staged === id) {
-        removeBlocks(stores, read, id);
-        stores.lease.put({ ...active, staged: undefined }, current);
+        removeBlocks(stores.blocks, read, id);
+        stores.lease.put({ ...active, staged: undefined, stagedTarget: undefined }, current);
       }
       done(undefined);
     });
   });
 }
 
-export function releaseOfflineSync(lease: OfflineLease) {
-  return transaction<void>('readwrite', (stores, read, done) => {
+export async function releaseOfflineSync(lease: OfflineLease) {
+  const interrupted = await transaction<boolean>('readwrite', (stores, read, done) => {
     read<LeaseRow | undefined>(stores.lease.get(current), active => {
-      if (matches(active, lease)) {
-        if (active.staged) removeBlocks(stores, read, active.staged);
-        stores.lease.delete(current);
-      }
-      done(undefined);
+      if (!matches(active, lease)) { done(false); return; }
+      if (active.staged) removeBlocks(stores.blocks, read, active.staged);
+      stores.lease.delete(current);
+      done(active.interrupted === true);
     });
   });
+  if (interrupted) publish();
 }

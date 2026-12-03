@@ -6,10 +6,12 @@ import { syncAssemblyFeedback } from './assembly-feedback-sync';
 import { isOfflineAssignment, offlineContentLength, readVerifiedOfflineBundle, sameOfflineAssignment } from './offline-assembly-bundle';
 import {
   claimOfflineSync, clearDeniedOfflineOwner, discardOfflinePackage, listOfflinePackages, pendingOfflineAssemblyFeedback, promoteOfflinePackage,
-  reconcileOfflinePackages, releaseOfflineSync, renewOfflineSync, settleOfflineAssemblyFeedback, startOfflinePackage, watchOfflineStorage, writeOfflineBlock,
+  readOfflineCache, reconcileOfflinePackages, releaseOfflineSync, renewOfflineSync, settleOfflineAssemblyFeedback, startOfflinePackage,
+  watchOfflineStorage, writeOfflineBlock, type OfflinePackageSuppression,
 } from './offline-assembly-storage';
 
-export { listOfflinePackages, readOfflineFile, readOfflineIdentity, setOfflineIdentity } from './offline-assembly-storage';
+export { listOfflinePackages, readOfflineFile, readOfflineIdentity, removeOfflinePackage, requestOfflinePackage, setOfflineIdentity,
+  touchOfflinePackage, type OfflinePackageSuppression } from './offline-assembly-storage';
 
 export type OfflinePackageProgress = {
   assignmentId: string;
@@ -20,11 +22,13 @@ export type OfflinePackageProgress = {
 
 export type OfflineAssemblyState = {
   packages: OfflinePackageRecord[];
+  suppressed: OfflinePackageSuppression[];
   progress?: OfflinePackageProgress;
+  storageFull?: boolean;
 };
 
 type State = OfflineAssemblyState & { accountKey: string };
-const empty: OfflineAssemblyState = { packages: [] };
+const empty: OfflineAssemblyState = { packages: [], suppressed: [] };
 const assignmentsPath = '/assembly/assignments';
 const requestPolicy = { redirect: 'error', cache: 'no-store', mode: 'same-origin' } as const;
 
@@ -39,7 +43,7 @@ async function currentAssignments(signal: AbortSignal) {
   if (!value || typeof value !== 'object' || Object.keys(value).length !== 1 || !('assignments' in value) ||
       !Array.isArray(value.assignments) || !value.assignments.every(isOfflineAssignment)) throw new Error('Список назначений недоступен.');
   const assignments: OfflineAssignment[] = value.assignments;
-  const present = new Set(assignments.map(assignment => assignment.id));
+  const present = new Map(assignments.map(assignment => [assignment.id, assignment.revision.id]));
   if (present.size !== assignments.length) throw new Error('Список назначений содержит дубликаты.');
   return { assignments, present };
 }
@@ -47,15 +51,18 @@ async function currentAssignments(signal: AbortSignal) {
 type Lease = NonNullable<Awaited<ReturnType<typeof claimOfflineSync>>>;
 
 async function download(assignment: OfflineAssignment, lease: Lease, signal: AbortSignal, progress: (value: OfflinePackageProgress) => void) {
-  const id = await startOfflinePackage(lease);
+  const id = await startOfflinePackage(lease, assignment, signal);
+  if (!id) return;
   try {
     signal.throwIfAborted();
+    let totalBytes: number | undefined;
+    const report = (receivedBytes: number) => progress({ assignmentId: assignment.id, revisionId: assignment.revision.id, receivedBytes, totalBytes });
+    report(0);
     const path = `${assignmentsPath}/${encodeURIComponent(assignment.id)}`;
     const response = await fetch(`/api/web${path}/revisions/${encodeURIComponent(assignment.revision.id)}/offline`, { signal, ...requestPolicy });
     if (!response.ok) throw new ApiError(response.status, 'Не удалось скачать комплект.');
-    const totalBytes = offlineContentLength(response);
-    const report = (receivedBytes: number) => progress({ assignmentId: assignment.id, revisionId: assignment.revision.id, receivedBytes, totalBytes });
-    report(0);
+    totalBytes = offlineContentLength(response);
+    if (totalBytes !== undefined) report(0);
     let updated = 0;
     const manifest = await readVerifiedOfflineBundle(response, assignment, signal, (file, index, blob) => {
       signal.throwIfAborted();
@@ -100,6 +107,7 @@ export async function synchronizeOfflineAssemblies(accountKey: string, signal: A
       // Замечание остаётся в очереди до подтверждения. Комплекты обновляются независимо.
     }
     const downloaded = new Map((await listOfflinePackages(accountKey)).map(item => [item.manifest.assignment.id, item.manifest.assignment]));
+    let storageFull = false;
     for (const assignment of assignments) {
       work.signal.throwIfAborted();
       const cached = downloaded.get(assignment.id);
@@ -107,8 +115,10 @@ export async function synchronizeOfflineAssemblies(accountKey: string, signal: A
       try { await download(assignment, lease, work.signal, onProgress); }
       catch (error) {
         if (work.signal.aborted || (error instanceof DOMException && error.name === 'AbortError') || accessDenied(error)) throw error;
+        if (error instanceof DOMException && error.name === 'QuotaExceededError') storageFull = true;
       } finally { onProgress(undefined); }
     }
+    return storageFull;
   } catch (error) {
     if (!work.signal.aborted && accessDenied(error) && await clearDeniedOfflineOwner(lease, work.signal) && !work.signal.aborted) {
       onAccessDenied?.(error);
@@ -129,12 +139,22 @@ export function useOfflineAssemblies(accountKey: string | undefined, canSync: bo
     let current = true;
     let refreshId = 0;
     let running: AbortController | undefined;
+    let downloading: OfflinePackageProgress | undefined;
     let pending = false;
+
+    function update(changes: Partial<OfflineAssemblyState>) {
+      if (!current) return;
+      setState(previous => ({ ...(previous?.accountKey === key ? previous : empty), accountKey: key, ...changes }));
+    }
 
     function refreshPackages() {
       const id = ++refreshId;
-      void listOfflinePackages(key).then(packages => {
-        if (current && id === refreshId) setState(previous => ({ accountKey: key, packages, progress: previous?.accountKey === key ? previous.progress : undefined }));
+      void readOfflineCache(key).then(cache => {
+        if (!current || id !== refreshId) return;
+        if (cache.suppressed.some(row => row.assignmentId === downloading?.assignmentId && row.revisionId === downloading.revisionId)) {
+          pause();
+        }
+        update(cache);
       }, () => {
         if (current && id === refreshId) setState(undefined);
       });
@@ -146,13 +166,18 @@ export function useOfflineAssemblies(accountKey: string | undefined, canSync: bo
       const controller = new AbortController();
       running = controller;
       void synchronizeOfflineAssemblies(key, controller.signal, progress => {
-        if (current && !controller.signal.aborted) setState(previous => ({ accountKey: key,
-          packages: previous?.accountKey === key ? previous.packages : [], progress }));
+        if (!controller.signal.aborted) {
+          downloading = progress;
+          update({ progress });
+        }
       }, error => {
         if (current && !controller.signal.aborted) onAccessDenied?.(error);
+      }).then(storageFull => {
+        if (!controller.signal.aborted && storageFull !== undefined) update({ storageFull });
       }).catch(() => undefined).finally(() => {
         if (!current) return;
         running = undefined;
+        downloading = undefined;
         refreshPackages();
         if (pending) { pending = false; schedule(); }
       });
@@ -160,27 +185,46 @@ export function useOfflineAssemblies(accountKey: string | undefined, canSync: bo
 
     function pause() {
       running?.abort();
-      if (current) setState(previous => previous?.accountKey === key && previous.progress ? { ...previous, progress: undefined } : previous);
+      downloading = undefined;
+      update({ progress: undefined });
+    }
+
+    function refreshVisible() {
+      if (document.hidden) return;
+      refreshPackages();
+      schedule();
+    }
+
+    let serviceWorker: ServiceWorkerContainer | undefined;
+    try { serviceWorker = navigator.serviceWorker; } catch { /* Сверка через события сети остаётся доступна. */ }
+    function onWorkerMessage(event: MessageEvent<unknown>) {
+      const controller = serviceWorker?.controller;
+      if (!controller || event.source !== controller) return;
+      const data = event.data;
+      if (data && typeof data === 'object' && Object.keys(data).length === 1 && 'type' in data &&
+          data.type === 'assembly-assignment') schedule();
     }
 
     const unwatch = watchOfflineStorage(() => { refreshPackages(); schedule(); });
     refreshPackages();
     schedule();
-    const timer = canSync ? window.setInterval(schedule, 45_000) : undefined;
-    window.addEventListener('online', schedule);
+    const timer = window.setInterval(refreshVisible, 45_000);
+    window.addEventListener('online', refreshVisible);
     window.addEventListener('offline', pause);
-    document.addEventListener('visibilitychange', schedule);
+    document.addEventListener('visibilitychange', refreshVisible);
+    serviceWorker?.addEventListener('message', onWorkerMessage);
     return () => {
       current = false;
       unwatch();
       running?.abort();
-      if (timer !== undefined) window.clearInterval(timer);
-      window.removeEventListener('online', schedule);
+      window.clearInterval(timer);
+      window.removeEventListener('online', refreshVisible);
       window.removeEventListener('offline', pause);
-      document.removeEventListener('visibilitychange', schedule);
+      document.removeEventListener('visibilitychange', refreshVisible);
+      serviceWorker?.removeEventListener('message', onWorkerMessage);
     };
   }, [accountKey, canSync, onAccessDenied]);
 
   if (state?.accountKey !== accountKey || !state) return empty;
-  return { packages: state.packages, progress: canSync ? state.progress : undefined };
+  return { packages: state.packages, suppressed: state.suppressed, progress: canSync ? state.progress : undefined, storageFull: state.storageFull };
 }
