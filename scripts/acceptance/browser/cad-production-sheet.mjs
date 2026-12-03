@@ -82,6 +82,7 @@ try {
   assert.equal(firstResult.sheet.totals.panelCount, 1);
   assert.equal(firstResult.sheet.totals.areaMm2, 1_000_000);
   assert.equal(firstResult.sheet.panels[0].number, '1');
+  assert.equal(firstResult.sheet.totals.edgeCutLengthMm, undefined, 'У B3D не появляется припуск нарезки из SKP');
   const nextProject = await importModel(owner, values['next-file'], 'Тумба для ведомости.b3d', project.id, first);
   const current = nextProject.revisions[0];
   const currentResult = await json(await owner.request.get(projectPath + '/revisions/' + current.id + '/production-sheet'), 200);
@@ -129,6 +130,10 @@ try {
     const [panel] = sheet.panels;
     const confirmedMm = [panel.widthMm, panel.heightMm, panel.thicknessMm, panel.edgeLengthMm];
     assert.ok(confirmedMm.every((value, axis) => Math.abs(value - [400, 250, 18, 650][axis]) < .02));
+    const edgeCutMm = panel.edgeCutLengthMm;
+    assert.ok(Math.abs(edgeCutMm - 654) < .02, 'OpenCutList добавляет две полосы по 2 мм: ожидается 654 мм для нарезки');
+    assert.equal(sheet.totals.edgeCutLengthMm, edgeCutMm);
+    assert.equal(sheet.materials[0].edgeCutLengthMm, edgeCutMm);
     const { source } = await json(await owner.request.get(path + '/cutting'), 200);
     assert.equal(source.parts.length, 1);
     const [blank] = source.parts;
@@ -141,8 +146,12 @@ try {
     assert.equal(createHash('sha256').update(await download.body()).digest('hex'), expectedHash);
     const dialog = await openSheet(page, verified, revision);
     await dialog.getByRole('heading', { name: `№ ${panel.number} · ${panel.name}`, exact: true }).waitFor();
+    const totals = dialog.getByRole('region', { name: 'Итого по панелям', exact: true });
+    await totals.getByText('Кромка по контуру', { exact: true }).locator('..').getByText('650 мм', { exact: true }).waitFor();
+    await totals.getByText('Кромка для нарезки', { exact: true }).locator('..').getByText('654 мм', { exact: true }).waitFor();
     if (screenshots) await page.screenshot({ path: join(screenshots, 'production-skp-320.png'), animations: 'disabled' });
-    skpProduction = { confirmedMm, blankMm, grain: blank.grain, sourceSha256: expectedHash };
+    skpProduction = { project: verified.id, revision: revision.id, confirmedMm, edgeCutMm, blankMm, grain: blank.grain,
+      sourceSha256: expectedHash };
   }
 
   const published = await json(await owner.request.post(projectPath + '/review', { data: { revisionId: current.id } }), 201);

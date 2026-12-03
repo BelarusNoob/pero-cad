@@ -31,6 +31,8 @@ struct ProductionEdge {
     thickness_mm: f64,
     width_mm: f64,
     decrement: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    length_increase_mm: Option<f64>,
 }
 
 struct SheetStock {
@@ -44,6 +46,7 @@ struct EdgeStock {
     widths_mm: Vec<f64>,
     width_increase_mm: f64,
     decrement: bool,
+    length_increase_mm: Option<f64>,
 }
 
 enum Stock {
@@ -144,6 +147,7 @@ fn stock(dict: &Dictionary) -> Option<Stock> {
             widths_mm: standards(dict, "std_widths")?,
             width_increase_mm: dimension(dict, "width_increase")?,
             decrement: boolean(dict, "edge_decremented")?,
+            length_increase_mm: dimension(dict, "length_increase"),
         })),
         _ => None,
     }
@@ -269,6 +273,7 @@ impl OclSource {
                 thickness_mm: edge.thickness_mm,
                 width_mm,
                 decrement: edge.decrement,
+                length_increase_mm: edge.length_increase_mm,
             });
         }
         if decrements

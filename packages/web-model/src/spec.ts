@@ -335,6 +335,8 @@ export type Edge = {
   allowanceMm?: number;
   overhangMm?: number;
   cutIndex?: number;
+  // Продольный припуск полосы кромки из OpenCutList.
+  cutLengthIncreaseMm?: number;
 };
 export type Frame = {
   origin: Vec3;

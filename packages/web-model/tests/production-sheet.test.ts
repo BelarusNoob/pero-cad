@@ -55,6 +55,55 @@ describe('производственная ведомость', () => {
     expect(model).toEqual(expected);
   });
 
+  it('суммирует длину нарезки отдельно от контура и учитывает подтверждённый ноль', () => {
+    const model = scene([
+      panel({ max: [400, 250, 18], edges: [
+        { ...edge(0, 0), cutLengthIncreaseMm: 2 }, { ...edge(0, 1), cutLengthIncreaseMm: 2 },
+      ] }),
+      panel({ id: 'zero', max: [400, 250, 18], materialId: 'front-oak',
+        edges: [{ ...edge(0, 1), cutLengthIncreaseMm: 0 }] }),
+      panel({ id: 'bare' }),
+    ]);
+    const sheet = calculateProductionSheet(model);
+    expect(sheet.panels[0]).toMatchObject({ edgeLengthMm: 650, edgeCutLengthMm: 654 });
+    expect(sheet.panels[1]).toMatchObject({ edgeLengthMm: 250, edgeCutLengthMm: 250 });
+    expect(sheet.panels[2]).not.toHaveProperty('edgeCutLengthMm');
+    expect(sheet.materials).toMatchObject([
+      { materialId: 'board-oak', edgeLengthMm: 650, edgeCutLengthMm: 654 },
+      { materialId: 'front-oak', edgeLengthMm: 250, edgeCutLengthMm: 250 },
+    ]);
+    expect(sheet.totals).toMatchObject({ edgeLengthMm: 900, edgeCutLengthMm: 904 });
+  });
+
+  it('оставляет нарезку неизвестной для старой кромки и смешанного итога', () => {
+    const model = scene([
+      panel({ max: [400, 250, 18], edges: [{ ...edge(0, 0), cutLengthIncreaseMm: 2 }] }),
+      panel({ id: 'legacy', max: [400, 250, 18], materialId: 'front-oak',
+        edges: [{ ...edge(0, 0), cutLengthIncreaseMm: 2 }, { ...edge(0, 1), allowanceMm: 5 }] }),
+    ]);
+    const sheet = calculateProductionSheet(model);
+    expect(sheet.status).toBe('ready');
+    expect(sheet.panels[0]).toMatchObject({ edgeLengthMm: 400, edgeCutLengthMm: 402 });
+    expect(sheet.panels[1].edgeLengthMm).toBe(650);
+    expect(sheet.panels[1]).not.toHaveProperty('edgeCutLengthMm');
+    expect(sheet.materials[0].edgeCutLengthMm).toBe(402);
+    expect(sheet.materials[1]).not.toHaveProperty('edgeCutLengthMm');
+    expect(sheet.totals.edgeLengthMm).toBe(1050);
+    expect(sheet.totals).not.toHaveProperty('edgeCutLengthMm');
+  });
+
+  it('оставляет итог нарезки неизвестным для пропущенных кромок импорта', () => {
+    const model = scene([
+      panel({ max: [400, 250, 18], edges: [{ ...edge(0, 0), cutLengthIncreaseMm: 2 }] }),
+      panel({ id: 'incomplete' }),
+    ]);
+    model.importWarnings = [{ partId: 'incomplete', code: 'UNSUPPORTED_B3D_EDGE_TREATMENTS', count: 1 }];
+    const sheet = calculateProductionSheet(model);
+    expect(sheet.panels[0].edgeCutLengthMm).toBe(402);
+    expect(sheet.materials[0]).not.toHaveProperty('edgeCutLengthMm');
+    expect(sheet.totals).not.toHaveProperty('edgeCutLengthMm');
+  });
+
   it('сохраняет порядок деталей и раздельные итоги материалов при неполной обработке', () => {
     const model = scene([
       panel({ sourcePartNumber: 'P-002', holes: [drill([150, 100], 17.9999)] }),

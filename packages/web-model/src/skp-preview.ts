@@ -41,7 +41,8 @@ const production = z.object({
   allowanceMm: z.tuple([allowance, allowance, allowance]),
   grained: z.boolean(),
   edges: z.array(z.object({ segmentIndex: z.number().int().min(0).max(3), materialId: stableId,
-    thicknessMm: positiveMeasure, widthMm: positiveMeasure, decrement: z.boolean() }).strict()).max(4),
+    thicknessMm: positiveMeasure, widthMm: positiveMeasure, decrement: z.boolean(),
+    lengthIncreaseMm: allowance.optional().catch(undefined) }).strict()).max(4),
 }).strict();
 const authoredDimension = z.object({
   id: stableId, source: z.literal('skp'), kind: z.enum(['linear', 'radius', 'diameter']),
@@ -400,7 +401,8 @@ function productionPanel(part: PreviewScene['previewParts'][number], data: z.inf
     edgeIndexes.add(edge.segmentIndex);
     if (edge.decrement) decrement[edge.segmentIndex % 2 ? 0 : 1] += edge.thicknessMm;
     return { contourIndex: 0, segmentIndex: edge.segmentIndex, materialId: edge.materialId,
-      thickness: edge.thicknessMm, width: edge.widthMm };
+      thickness: edge.thicknessMm, width: edge.widthMm, ...(edge.lengthIncreaseMm !== undefined &&
+        { cutLengthIncreaseMm: edge.lengthIncreaseMm }) };
   });
   if (width <= decrement[0] || height <= decrement[1] || data.sizeMm.some((side, axis) => side + data.allowanceMm[axis] > 1_000_000))
     invalid('Некорректные размеры заготовки OpenCutList.');
