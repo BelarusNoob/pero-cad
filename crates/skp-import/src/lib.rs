@@ -740,17 +740,6 @@ pub fn convert(bytes: &[u8], title: &str) -> Result<Converted> {
     let mut converter = Converter::new(&model)?;
     let title = label(title, "Модель SketchUp");
     let (root, section_plane) = converter.render_root(&title)?;
-    if !converter.group_section_planes.is_empty()
-        && (section_plane
-            .as_ref()
-            .is_some_and(|plane| plane.fill_color.is_some())
-            || converter
-                .group_section_planes
-                .iter()
-                .any(|entry| entry.plane.fill_color.is_some()))
-    {
-        return Err("Заливка при вложенных сечениях SKP пока не поддерживается.");
-    }
     let mut material_list: Vec<Value> = converter.paints.values().map(|paint| {
         let [red, green, blue] = paint.color;
         json!({ "id": paint.id, "name": paint.name, "kind": if paint.editable { "board" } else { "component" },

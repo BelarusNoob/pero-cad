@@ -195,15 +195,20 @@ describe('проверка представления SketchUp', () => {
       expect(() => read(model)).toThrow('Некорректная группа вложенного сечения.');
     });
 
-  it.each(['корневую', 'вложенную'])('отклоняет %s заливку при наличии вложенного сечения', target => {
+  it.each([
+    { name: 'вложенное', sectionPlane: undefined },
+    { name: 'совместное', sectionPlane: { normal: [0, 0, 1], constantMm: 300, lineColor: '#222222',
+      lineWidthPx: 3, fillColor: '#26AB59' } },
+  ])('сохраняет $name сечение с заливкой и исходную геометрию', ({ sectionPlane }) => {
     const model = fixture();
-    const plane = { normal: [0, -1, 0], constantMm: 500, lineColor: '#000000', lineWidthPx: 3 };
-    const filledPlane = { ...plane, fillColor: '#ABCDEF' };
-    Object.assign(model.scene, {
-      sectionPlane: target === 'корневую' ? filledPlane : undefined,
-      groupSectionPlanes: [{ ...(target === 'вложенную' ? filledPlane : plane), groupId: 'skp-group-1' }],
-    });
-    expect(() => read(model)).toThrow('Заливка при вложенных сечениях SKP пока не поддерживается.');
+    const whole = read(model);
+    const groupSectionPlanes = [{ groupId: 'skp-group-1', normal: [0, -1, 0], constantMm: 500,
+      lineColor: '#000000', lineWidthPx: 3, fillColor: '#26AB59' }];
+    Object.assign(model.scene, { sectionPlane, groupSectionPlanes });
+    const { sectionPlane: root, groupSectionPlanes: scopes, ...preview } = read(model);
+    expect(root).toEqual(sectionPlane);
+    expect(scopes).toEqual(groupSectionPlanes);
+    expect(preview).toEqual(whole);
   });
 
   it.each([{ normal: [0, 0, 0] }, { normal: [0, 2, 0] }, { constantMm: Number.NaN },
