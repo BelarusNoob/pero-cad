@@ -13,6 +13,7 @@ export type AssemblyDocumentScope = {
   title: string;
   partIds: string[];
   views: AssemblyDocumentView[];
+  pdfVolumesInZip?: true;
 };
 
 export type AssemblyDocumentPlan = {

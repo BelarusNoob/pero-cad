@@ -1,4 +1,4 @@
-import { PDFDocument, PDFStream, PageSizes } from 'pdf-lib';
+import { type PDFContext, PDFDocument, PDFStream, PDFWriter, PageSizes } from 'pdf-lib';
 import sharp from 'sharp';
 
 export class DrawingFormatLimit extends Error {}
@@ -15,6 +15,10 @@ const margin = 24;
 const a4Landscape: [number, number] = [PageSizes.A4[1], PageSizes.A4[0]];
 
 type ParsedSvg = { source: string; root: string; width: number; height: number };
+type Paper = 'A4' | 'A3';
+type PdfLayout = { pageWidth: number; pageHeight: number; contentWidth: number; contentHeight: number;
+  span: number; step: number; count: number };
+type PdfVolume = { bytes: Buffer; startPage: number; endPage: number };
 
 function svgAttribute(root: string, name: string) {
   return new RegExp(`\\s${name}\\s*=\\s*(["'])(.*?)\\1`, 'u').exec(root)?.[2];
@@ -62,7 +66,7 @@ export async function renderDrawingPng(svg: string): Promise<Buffer> {
   return rasterize(drawing, 0, drawing.height, pngSide);
 }
 
-function pdfPageLimit(paper: 'A4' | 'A3'): never {
+function pdfPageLimit(paper: Paper): never {
   const action = paper === 'A4' ? 'Выберите модуль или группу.' : 'Сократите число листов.';
   throw new DrawingFormatLimit(`В один PDF входит до ${maxPdfPages} страниц ${paper}. ${action}`);
 }
@@ -71,39 +75,122 @@ function pdfSizeLimit(): never {
   throw new DrawingFormatLimit('Размер одного PDF превышает 48 МиБ. Выберите модуль или группу.');
 }
 
-export async function renderDrawingsPdf(svgs: Iterable<string>, title: string, paper: 'A4' | 'A3' = 'A4'): Promise<Buffer> {
-  if (Array.isArray(svgs) && svgs.length > maxPdfPages) pdfPageLimit(paper);
+function pdfLayout(drawing: ParsedSvg, paper: Paper): PdfLayout {
+  const landscape = drawing.width >= drawing.height;
+  const [pageWidth, pageHeight] = paper === 'A3' ? [PageSizes.A3[1], PageSizes.A3[0]]
+    : landscape ? a4Landscape : PageSizes.A4;
+  const contentWidth = pageWidth - 2 * margin, contentHeight = pageHeight - 2 * margin;
+  const span = landscape ? drawing.height : Math.min(drawing.height, drawing.width * contentHeight / contentWidth);
+  // У длинной таблицы соседние листы перекрываются на высоту строки с пояснением.
+  const step = span - Math.min(72, span / 8);
+  const count = 1 + Math.ceil((drawing.height - span) / step);
+  return { pageWidth, pageHeight, contentWidth, contentHeight, span, step, count };
+}
+
+function rasterPdfPage(drawing: ParsedSvg, layout: PdfLayout, index: number, paper: Paper) {
+  const top = index * layout.step;
+  return rasterize(drawing, top, Math.min(layout.span, drawing.height - top), paper === 'A3' ? pngSide : pdfSide);
+}
+
+async function newPdf(title: string) {
   const pdf = await PDFDocument.create();
   pdf.setTitle(title);
+  return pdf;
+}
+
+async function appendPdfPage(pdf: PDFDocument, png: Buffer, layout: PdfLayout) {
+  const { pageWidth, pageHeight, contentWidth, contentHeight } = layout;
+  const image = await pdf.embedPng(png);
+  const scaled = image.scaleToFit(contentWidth, contentHeight);
+  pdf.addPage([pageWidth, pageHeight]).drawImage(image, {
+    x: (pageWidth - scaled.width) / 2, y: pageHeight - margin - scaled.height, ...scaled,
+  });
+  // Сразу освобождаем распакованные пиксели этой страницы перед растеризацией следующей.
+  await image.embed();
+  return pdf.context.lookup(image.ref, PDFStream).getContentsSize();
+}
+
+async function savePdf(pdf: PDFDocument, useObjectStreams = true) {
+  const bytes = await pdf.save({ addDefaultPage: false, useObjectStreams });
+  if (bytes.length > maxPdfBytes) pdfSizeLimit();
+  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+}
+
+function emptyPdf(): never {
+  throw new DrawingFormatUnavailable('Нет подтверждённых чертежей для PDF.');
+}
+
+export async function renderDrawingsPdf(svgs: Iterable<string>, title: string, paper: Paper = 'A4'): Promise<Buffer> {
+  if (Array.isArray(svgs) && svgs.length > maxPdfPages) pdfPageLimit(paper);
+  const pdf = await newPdf(title);
   let pages = 0, embeddedBytes = 0;
   for (const svg of svgs) {
     const drawing = exportedDrawing(svg);
-    const landscape = drawing.width >= drawing.height;
-    const [pageWidth, pageHeight] = paper === 'A3' ? [PageSizes.A3[1], PageSizes.A3[0]]
-      : landscape ? a4Landscape : PageSizes.A4;
-    const contentWidth = pageWidth - 2 * margin, contentHeight = pageHeight - 2 * margin;
-    const span = landscape ? drawing.height : Math.min(drawing.height, drawing.width * contentHeight / contentWidth);
-    // У длинной таблицы соседние листы перекрываются на высоту строки с пояснением.
-    const step = span - Math.min(72, span / 8);
-    const count = 1 + Math.ceil((drawing.height - span) / step);
-    if (pages + count > maxPdfPages) pdfPageLimit(paper);
-    pages += count;
-    for (let index = 0; index < count; index++) {
-      const top = index * step;
-      const png = await rasterize(drawing, top, Math.min(span, drawing.height - top), paper === 'A3' ? pngSide : pdfSide);
-      const image = await pdf.embedPng(png);
-      const scaled = image.scaleToFit(contentWidth, contentHeight);
-      pdf.addPage([pageWidth, pageHeight]).drawImage(image, {
-        x: (pageWidth - scaled.width) / 2, y: pageHeight - margin - scaled.height, ...scaled,
-      });
-      // Сразу освобождаем распакованные пиксели этой страницы перед растеризацией следующей.
-      await image.embed();
-      embeddedBytes += pdf.context.lookup(image.ref, PDFStream).getContentsSize();
+    const layout = pdfLayout(drawing, paper);
+    if (pages + layout.count > maxPdfPages) pdfPageLimit(paper);
+    pages += layout.count;
+    for (let index = 0; index < layout.count; index++) {
+      embeddedBytes += await appendPdfPage(pdf, await rasterPdfPage(drawing, layout, index, paper), layout);
       if (embeddedBytes > maxPdfBytes) pdfSizeLimit();
     }
   }
-  if (!pages) throw new DrawingFormatUnavailable('Нет подтверждённых чертежей для PDF.');
-  const bytes = await pdf.save({ addDefaultPage: false });
-  if (bytes.length > maxPdfBytes) pdfSizeLimit();
-  return Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  if (!pages) emptyPdf();
+  return savePdf(pdf);
+}
+
+class PdfVolumeSizer extends PDFWriter {
+  constructor(context: PDFContext) {
+    super(context, Number.MAX_SAFE_INTEGER);
+  }
+
+  async byteLength() {
+    // У томов обычная таблица ссылок. Считаем размер тем же механизмом, что и при записи, без буфера PDF.
+    return (await this.computeBufferSize()).size;
+  }
+}
+
+function discardPdfPage(pdf: PDFDocument, index: number, checkpoint: number) {
+  pdf.removePage(index);
+  const context = pdf.context;
+  for (const [ref] of context.enumerateIndirectObjects()) {
+    if (ref.objectNumber > checkpoint) context.delete(ref);
+  }
+  context.largestObjectNumber = checkpoint;
+}
+
+export async function* renderDrawingsPdfVolumes(svgs: Iterable<string> | AsyncIterable<string>,
+  title: string, paper: Paper = 'A4'): AsyncGenerator<PdfVolume> {
+  let pdf: PDFDocument | undefined;
+  let pages = 0, publishedPages = 0;
+  async function finishVolume(document: PDFDocument): Promise<PdfVolume> {
+    const bytes = await savePdf(document, false);
+    const startPage = publishedPages + 1;
+    publishedPages += pages;
+    pages = 0;
+    pdf = undefined;
+    return { bytes, startPage, endPage: publishedPages };
+  }
+
+  for await (const svg of svgs) {
+    const drawing = exportedDrawing(svg);
+    const layout = pdfLayout(drawing, paper);
+    for (let index = 0; index < layout.count; index++) {
+      pdf ??= await newPdf(title);
+      const checkpoint = pdf.context.largestObjectNumber;
+      const png = await rasterPdfPage(drawing, layout, index, paper);
+      await appendPdfPage(pdf, png, layout);
+      if (await new PdfVolumeSizer(pdf.context).byteLength() > maxPdfBytes) {
+        if (!pages) pdfSizeLimit();
+        discardPdfPage(pdf, pages, checkpoint);
+        yield await finishVolume(pdf);
+        pdf = await newPdf(title);
+        await appendPdfPage(pdf, png, layout);
+        if (await new PdfVolumeSizer(pdf.context).byteLength() > maxPdfBytes) pdfSizeLimit();
+      }
+      pages++;
+      if (pages === maxPdfPages) yield await finishVolume(pdf);
+    }
+  }
+  if (pdf) yield await finishVolume(pdf);
+  if (!publishedPages) emptyPdf();
 }
