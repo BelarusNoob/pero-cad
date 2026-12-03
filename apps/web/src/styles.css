@@ -1,51 +1,51 @@
 :root {
   color-scheme: dark;
-  font-family: 'Segoe UI', system-ui, sans-serif;
+  font-family: var(--mantine-font-family, system-ui, 'Segoe UI', sans-serif);
   font-synthesis: none;
   -webkit-font-smoothing: antialiased;
-  --bg: #14181c;
-  --sidebar: #1c2227;
-  --surface: #181d22;
-  --raised: #222a31;
-  --hover: #28323a;
-  --line: #242b31;
-  --line-strong: #2c343b;
-  --text: #edf1f4;
-  --muted: #9ba6b0;
-  --quiet: #828f9a;
-  --accent: #2fa060;
-  --accent-hover: #46ae72;
-  --accent-ink: #8bd1a5;
-  --on-accent: #0e2317;
-  --accent-surface: #21362e;
+  --bg: var(--mantine-color-dark-8, #202223);
+  --sidebar: var(--mantine-color-dark-7, #242321);
+  --surface: var(--mantine-color-dark-6, #282725);
+  --raised: #302e2c;
+  --hover: var(--mantine-color-dark-5, #383633);
+  --line: #393734;
+  --line-strong: var(--mantine-color-dark-4, #524e49);
+  --text: var(--mantine-color-white, #F5F3F0);
+  --muted: var(--mantine-color-dark-2, #BCB7B1);
+  --quiet: var(--mantine-color-dark-3, #A39D97);
+  --accent: var(--mantine-primary-color-filled, #F3F0EC);
+  --accent-hover: var(--mantine-primary-color-filled-hover, #E6E2DD);
+  --accent-ink: var(--mantine-color-pero-1, #F3F0EC);
+  --on-accent: var(--mantine-primary-color-contrast, #0B1012);
+  --accent-surface: #393633;
   --warning: #e4b674;
   --error: #f0a29a;
   --viewport: #172027;
   --viewport-glow: #24323b;
   --viewport-dot: #8aa9b217;
   --shadow: #0005;
-  --code: 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace;
+  --code: var(--mantine-font-family-monospace, 'Cascadia Mono', 'SFMono-Regular', Consolas, monospace);
   background: var(--bg);
   color: var(--text);
 }
 
 :root[data-theme='light'] {
   color-scheme: light;
-  --bg: #F3F0EC;
-  --sidebar: #eee9e2;
-  --surface: #faf8f4;
-  --raised: #f1ede6;
-  --hover: #e8e2d9;
-  --line: #ded7cf;
-  --line-strong: #d2c8bc;
-  --text: #242824;
-  --muted: #54584f;
-  --quiet: #696e63;
-  --accent: #3b5848;
-  --accent-hover: #2b4436;
-  --accent-ink: #2e4a3b;
-  --on-accent: #f2fbf6;
-  --accent-surface: #e1e9df;
+  --bg: var(--mantine-color-pero-1, #F3F0EC);
+  --sidebar: var(--mantine-color-gray-1, #EEEAE4);
+  --surface: var(--mantine-color-white, #F5F3F0);
+  --raised: #ede8e2;
+  --hover: var(--mantine-color-gray-2, #E7E2DC);
+  --line: #ded8d2;
+  --line-strong: var(--mantine-color-gray-4, #C9C7C4);
+  --text: var(--mantine-color-black, #0B1012);
+  --muted: var(--mantine-color-gray-7, #615C57);
+  --quiet: #69635e;
+  --accent: var(--mantine-primary-color-filled, #0B1012);
+  --accent-hover: var(--mantine-primary-color-filled-hover, #333130);
+  --accent-ink: var(--mantine-color-pero-9, #0B1012);
+  --on-accent: var(--mantine-primary-color-contrast, #F5F3F0);
+  --accent-surface: var(--mantine-color-pero-2, #E6E2DD);
   --warning: #7c501a;
   --error: #9a392e;
   --viewport: #e7e0d6;
@@ -65,6 +65,10 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
   outline-offset: 3px;
 }
 button { border: 0; }
+.mantine-Switch-input:checked:not(:disabled, [data-disabled]) + .pero-primary-switch-track {
+  --switch-text-color: var(--mantine-primary-color-contrast);
+  --switch-thumb-bg: var(--mantine-primary-color-contrast);
+}
 a { color: var(--accent-ink); }
 h1, h2, h3, p { margin: 0; }
 svg { flex-shrink: 0; }
@@ -526,7 +530,12 @@ svg { flex-shrink: 0; }
 .cad-header { background: var(--sidebar); }
 .cad-header .header-actions { margin-inline-start: auto; }
 .cad-project-heading { justify-content: space-between; flex-wrap: wrap; }
-.cad-project-heading h1 { font-size: 19px; line-height: 1.24; overflow-wrap: anywhere; }
+.cad-project-heading h1, .planner-project-strip h1 {
+  font-size: var(--mantine-h3-font-size);
+  line-height: var(--mantine-h3-line-height);
+  font-weight: var(--mantine-h3-font-weight);
+  overflow-wrap: anywhere;
+}
 .cad-project-heading p { font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
 .cad-workspace { flex: 1; overflow: auto; }
 .cad-workspace .workspace-panel { min-height: 325px; }
@@ -557,7 +566,7 @@ svg { flex-shrink: 0; }
   .cad-header, .cad-project-heading { gap: 7px; padding: 8px; }
   .cad-header .button { padding-inline: 8px; font-size: 11px; }
   .cad-header .brand-lockup strong { font-size: 15px; }
-  .cad-project-heading h1 { font-size: 17px; }
+  .cad-project-heading h1, .planner-project-strip h1 { font-size: var(--mantine-font-size-md); }
   .cad-project-heading .button, .cad-revision { font-size: 11px; min-height: 35px; padding-inline: 8px; }
 }
 
@@ -612,7 +621,6 @@ svg { flex-shrink: 0; }
   color: var(--accent-ink); border-color: var(--accent-ink); background: var(--accent-surface);
 }
 .planner-project-strip { justify-content: space-between; flex-wrap: wrap; }
-.planner-project-strip h1 { font-size: 17px; line-height: 1.25; overflow-wrap: anywhere; }
 .planner-project-strip p, .planner-wall-actions p { font-size: 12px; }
 .planner-wall-actions { justify-content: space-between; gap: 5px; }
 .planner-wall-error { margin: 0; padding: 5px 14px; }
