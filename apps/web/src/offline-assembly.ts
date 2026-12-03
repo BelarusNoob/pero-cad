@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { OfflineAssignment, OfflinePackageRecord } from '../../../packages/web-model/src/assembly-offline-contract';
 import { ApiError, request } from './api';
+import { assemblyFeedbackApi } from './assembly-feedback-api';
+import { syncAssemblyFeedback } from './assembly-feedback-sync';
 import { isOfflineAssignment, offlineContentLength, readVerifiedOfflineBundle, sameOfflineAssignment } from './offline-assembly-bundle';
 import {
-  claimOfflineSync, clearDeniedOfflineOwner, discardOfflinePackage, listOfflinePackages, promoteOfflinePackage, reconcileOfflinePackages, releaseOfflineSync,
-  renewOfflineSync, startOfflinePackage, watchOfflineStorage, writeOfflineBlock,
+  claimOfflineSync, clearDeniedOfflineOwner, discardOfflinePackage, listOfflinePackages, pendingOfflineAssemblyFeedback, promoteOfflinePackage,
+  reconcileOfflinePackages, releaseOfflineSync, renewOfflineSync, settleOfflineAssemblyFeedback, startOfflinePackage, watchOfflineStorage, writeOfflineBlock,
 } from './offline-assembly-storage';
 
 export { listOfflinePackages, readOfflineFile, readOfflineIdentity, setOfflineIdentity } from './offline-assembly-storage';
@@ -87,6 +89,16 @@ export async function synchronizeOfflineAssemblies(accountKey: string, signal: A
     work.signal.throwIfAborted();
     const { assignments, present } = await currentAssignments(work.signal);
     await reconcileOfflinePackages(lease, present, work.signal);
+    const feedback = await pendingOfflineAssemblyFeedback(lease, work.signal);
+    try {
+      await syncAssemblyFeedback(feedback, work.signal, {
+        send: assemblyFeedbackApi.send,
+        settle: (entry, state, signal) => settleOfflineAssemblyFeedback(lease, entry.operationId, state, signal),
+      });
+    } catch (error) {
+      if (work.signal.aborted || accessDenied(error)) throw error;
+      // Замечание остаётся в очереди до подтверждения. Комплекты обновляются независимо.
+    }
     const downloaded = new Map((await listOfflinePackages(accountKey)).map(item => [item.manifest.assignment.id, item.manifest.assignment]));
     for (const assignment of assignments) {
       work.signal.throwIfAborted();

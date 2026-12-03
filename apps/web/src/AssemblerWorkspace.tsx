@@ -153,18 +153,19 @@ function AssignmentList({ trackRequest, onExpired, onAssignment, offline }: Work
 }
 
 export function AssemblerWorkspace({ assignmentId, dark, trackRequest, onExpired, onAssignment, onAssignments,
-  expectedRevisionId, focusPartId, offline }: WorkspaceNavigation & {
+  expectedRevisionId, focusPartId, offline, feedbackAccountKey }: WorkspaceNavigation & {
   assignmentId?: string;
   expectedRevisionId?: string;
   focusPartId?: string;
   dark: boolean;
   onAssignments: () => void;
   offline?: OfflineAssemblyState;
+  feedbackAccountKey?: string;
 }) {
   const record = offline?.packages.find(record => record.manifest.assignment.id === assignmentId);
   return assignmentId === undefined
     ? <AssignmentList trackRequest={trackRequest} onExpired={onExpired} onAssignment={onAssignment} offline={offline} />
     : <AssignedAssembly key={assignmentId} assignmentId={assignmentId} dark={dark} trackRequest={trackRequest}
       onExpired={onExpired} onAssignments={onAssignments} expectedRevisionId={expectedRevisionId} focusPartId={focusPartId}
-      offline={offline && { active: offline.active, record, progress: offline.progress }} />;
+      offline={offline && { active: offline.active, record, progress: offline.progress }} feedbackAccountKey={feedbackAccountKey} />;
 }

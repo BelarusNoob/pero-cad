@@ -9,6 +9,7 @@ const storage = vi.hoisted(() => ({
   readOfflineIdentity: vi.fn(), setOfflineIdentity: vi.fn(), readOfflineFile: vi.fn(), reconcileOfflinePackages: vi.fn(),
   releaseOfflineSync: vi.fn(), renewOfflineSync: vi.fn(), startOfflinePackage: vi.fn(), watchOfflineStorage: vi.fn(),
   writeOfflineBlock: vi.fn(), clearDeniedOfflineOwner: vi.fn(),
+  pendingOfflineAssemblyFeedback: vi.fn(), settleOfflineAssemblyFeedback: vi.fn(),
 }));
 
 vi.mock('../../apps/web/src/offline-assembly-storage', () => storage);
@@ -31,6 +32,7 @@ function start() {
   storage.releaseOfflineSync.mockResolvedValue(undefined);
   storage.startOfflinePackage.mockResolvedValue('новый ид');
   storage.discardOfflinePackage.mockResolvedValue(undefined);
+  if (!storage.pendingOfflineAssemblyFeedback.getMockImplementation()) storage.pendingOfflineAssemblyFeedback.mockResolvedValue([]);
   const denied = vi.fn();
   return { denied, run: () => synchronizeOfflineAssemblies(account, new AbortController().signal, vi.fn(), denied) };
 }
@@ -55,6 +57,22 @@ afterEach(() => {
 });
 
 describe('Онлайн-сверка проверенных комплектов', () => {
+  it('сначала передаёт накопленное замечание с точным подтверждением, затем проверяет офлайн-комплекты', async () => {
+    const operationId = 'c2022ebe-7a95-45ac-8774-cb4bcf4cba94';
+    const entry = { assignmentId: changed.id, revisionId: changed.revision.id, operationId,
+      kind: 'comment', text: 'Уточнить крепление', state: 'pending', queuedAt: 1 };
+    storage.pendingOfflineAssemblyFeedback.mockResolvedValue([entry]);
+    storage.listOfflinePackages.mockResolvedValue([saved('проверена', changed)]);
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ assignments: [changed] }))
+      .mockResolvedValueOnce(Response.json({ ...entry, createdAt: '2026-12-03T00:00:00Z' }));
+    vi.stubGlobal('fetch', fetch);
+    const { run } = start();
+    await run();
+    expect(fetch).toHaveBeenNthCalledWith(2, `/api/web/assembly/assignments/${entry.assignmentId}/revisions/${entry.revisionId}/feedback`,
+      expect.objectContaining({ method: 'POST', body: JSON.stringify({ operationId, kind: entry.kind, text: entry.text }) }));
+    expect(storage.settleOfflineAssemblyFeedback).toHaveBeenCalledExactlyOnceWith(claim, operationId, 'sent', expect.any(AbortSignal));
+  });
+
   it('убирает отсутствующее назначение, сохраняя проверенную старую редакцию присутствующего', async () => {
     let active = [saved('прошлая проверенная версия', oldAssignment), saved('отозвано', withdrawn)];
     storage.listOfflinePackages.mockImplementation(async () => active);
