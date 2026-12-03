@@ -32,9 +32,10 @@ const placementMessages: Record<PlacementState, string> = {
 };
 
 export function arSizeMillimetres(sizeM: Vec3): Vec3 | undefined {
+  if (!sizeM.every(value => Number.isFinite(value) && value >= 0)) return undefined;
   const toMm = (value: number) => Math.round(value * 1_000_000) / 1000;
   const size: Vec3 = [toMm(sizeM[0]), toMm(sizeM[1]), toMm(sizeM[2])];
-  return size.every(value => Number.isFinite(value) && value > 0) ? size : undefined;
+  return size.every(Number.isFinite) && size.some(value => value > 0) ? size : undefined;
 }
 
 export function ArDimensions({ sizeMm }: { sizeMm: Vec3 }) {

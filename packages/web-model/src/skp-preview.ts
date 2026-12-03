@@ -19,6 +19,10 @@ const maxLineSegments = 120_000;
 const toleranceMm = .25;
 const maxSceneBytes = 32 * 1024 * 1024;
 const maxGlbBytes = 96 * 1024 * 1024;
+const minAbsTextureQ = Math.fround(1e-6);
+const maxAbsTextureQ = 1e6;
+const maxAbsProjectiveUv = 1_000_001;
+const maxTextureFaceId = 2 ** 24;
 const worldOrigin = new Matrix4();
 const stableId = z.string().regex(/^[A-Za-z0-9._~:/-]{1,200}$/u);
 const name = z.string().min(1).max(255).refine(value => value.trim() !== '' && !/[\x00-\x1f\x7f]/u.test(value));
@@ -94,7 +98,10 @@ const glbSchema = z.object({
     primitives: z.array(z.object({
       mode: z.union([z.literal(1), z.literal(4)]).optional(),
       material: index, indices: index.optional(),
-      attributes: z.object({ POSITION: index, NORMAL: index.optional(), TEXCOORD_0: index.optional() }).strict(),
+      attributes: z.object({
+        POSITION: index, NORMAL: index.optional(), TEXCOORD_0: index.optional(),
+        _PERO_Q: index.optional(), _PERO_FACE: index.optional(),
+      }).strict(),
     }).passthrough()).min(1),
   }).passthrough()).min(1).max(maxParts),
   materials: z.array(z.object({
@@ -227,15 +234,24 @@ function validateGlbParts(doc: GlbDoc, asset: GlbArtifact, scene: PreviewScene) 
 
   let triangles = 0;
   let floatValues = 0;
-  const attributes = new Map<number, { min: number[]; max: number[] }>();
-  function attribute(index: number, components: 2 | 3, expectedCount?: number) {
-    const { entry, at, stride } = accessorLayout(asset, index, 4 * components);
-    if (entry.type !== 'VEC' + components || entry.componentType !== 5126 || at % 4 || stride % 4 ||
+  const attributes = new Map<number, { min: number[]; max: number[] } | null>();
+  function floatLayout(index: number, components: 1 | 2 | 3, expectedCount?: number) {
+    const layout = accessorLayout(asset, index, 4 * components);
+    const { entry, at, stride } = layout;
+    const type = components === 1 ? 'SCALAR' : 'VEC' + components;
+    if (entry.type !== type || entry.componentType !== 5126 || at % 4 || stride % 4 ||
         (expectedCount !== undefined && entry.count !== expectedCount)) invalid('Некорректные атрибуты сетки.');
-    let range = attributes.get(index);
-    if (!range) {
+    if (!attributes.has(index)) {
       floatValues += entry.count * components;
       if (floatValues > maxGlbBytes / 4) invalid('Слишком много атрибутов вершин GLB.');
+      attributes.set(index, null);
+    }
+    return layout;
+  }
+  function attribute(index: number, components: 2 | 3, expectedCount?: number) {
+    const { entry, at, stride } = floatLayout(index, components, expectedCount);
+    let range = attributes.get(index);
+    if (!range) {
       const min = Array<number>(components).fill(Infinity);
       const max = Array<number>(components).fill(-Infinity);
       for (let vertex = 0; vertex < entry.count; vertex++) for (let axis = 0; axis < components; axis++) {
@@ -255,6 +271,30 @@ function validateGlbParts(doc: GlbDoc, asset: GlbArtifact, scene: PreviewScene) 
     }
     return { count: entry.count, range };
   }
+  function validateProjectiveAttributes(qIndex: number, faceIndex: number | undefined, count: number) {
+    const q = floatLayout(qIndex, 1, count);
+    const face = faceIndex === undefined ? undefined : floatLayout(faceIndex, 1, count);
+    let hasProjectiveFace = false;
+    for (let triangle = 0; triangle < count; triangle += 3) {
+      const negative = asset.bytes.readFloatLE(q.at + triangle * q.stride) < 0;
+      const id = face ? asset.bytes.readFloatLE(face.at + triangle * face.stride) : 0;
+      if (!Number.isInteger(id) || id < 0 || id > maxTextureFaceId)
+        invalid('Некорректный идентификатор стороны грани проективной текстуры GLB.');
+      hasProjectiveFace ||= id > 0;
+      for (let vertex = triangle; vertex < triangle + 3; vertex++) {
+        const value = asset.bytes.readFloatLE(q.at + vertex * q.stride);
+        const magnitude = Math.abs(value);
+        if (!Number.isFinite(value) || magnitude < minAbsTextureQ || magnitude > maxAbsTextureQ || (value < 0) !== negative)
+          invalid('Некорректный знаменатель проективной текстуры GLB.');
+        if (face) {
+          if (asset.bytes.readFloatLE(face.at + vertex * face.stride) !== id)
+            invalid('Некорректный идентификатор стороны грани проективной текстуры GLB.');
+          if (id === 0 && value !== 1) invalid('Аффинный треугольник проективного примитива должен иметь единичный знаменатель GLB.');
+        }
+      }
+    }
+    if (face && !hasProjectiveFace) invalid('В примитиве GLB отсутствует ненулевой идентификатор проективной грани.');
+  }
   function indexCount(index: number) {
     const entry = doc.accessors[index];
     const width = entry?.componentType === 5121 ? 1 : entry?.componentType === 5123 ? 2 : entry?.componentType === 5125 ? 4 : 0;
@@ -268,13 +308,16 @@ function validateGlbParts(doc: GlbDoc, asset: GlbArtifact, scene: PreviewScene) 
     const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
     const baked = part.world.equals(worldOrigin);
     for (const primitive of part.primitives as GlbDoc['meshes'][number]['primitives']) {
-      const { POSITION, NORMAL, TEXCOORD_0 } = primitive.attributes;
-      if ((primitive.mode === 1) !== lines || lines && (primitive.indices !== undefined || NORMAL !== undefined || TEXCOORD_0 !== undefined))
+      const { POSITION, NORMAL, TEXCOORD_0, _PERO_Q, _PERO_FACE } = primitive.attributes;
+      if ((primitive.mode === 1) !== lines || lines &&
+          (primitive.indices !== undefined || NORMAL !== undefined || TEXCOORD_0 !== undefined ||
+            _PERO_Q !== undefined || _PERO_FACE !== undefined))
         invalid('Вид примитива GLB не соответствует детали.');
       const positions = attribute(POSITION, 3);
       if (NORMAL !== undefined) attribute(NORMAL, 3, positions.count);
-      if (TEXCOORD_0 !== undefined) attribute(TEXCOORD_0, 2, positions.count);
-      if (!doc.materials[primitive.material]) invalid('Не найден материал сетки GLB.');
+      const uv = TEXCOORD_0 === undefined ? undefined : attribute(TEXCOORD_0, 2, positions.count);
+      const material = doc.materials[primitive.material];
+      if (!material) invalid('Не найден материал сетки GLB.');
       if (lines) {
         const { count } = positions;
         if (count % 2 || (lineSegments += count / 2) > maxLineSegments) invalid('Слишком много отрезков или линии повреждены.');
@@ -297,6 +340,14 @@ function validateGlbParts(doc: GlbDoc, asset: GlbArtifact, scene: PreviewScene) 
       }
       const count = primitive.indices === undefined ? positions.count : indexCount(primitive.indices);
       if (count % 3 || (triangles += count / 3) > maxTriangles) invalid('Слишком много треугольников или сетка повреждена.');
+      if (_PERO_FACE !== undefined && _PERO_Q === undefined) invalid('Идентификатор проективной грани GLB задан без знаменателя.');
+      if (_PERO_Q !== undefined) {
+        if (primitive.indices !== undefined || !uv || !material.pbrMetallicRoughness?.baseColorTexture)
+          invalid('Знаменатель проективной текстуры требует треугольников без индексов, UV и карты материала.');
+        if (uv.range.min.some(value => value < -maxAbsProjectiveUv) || uv.range.max.some(value => value > maxAbsProjectiveUv))
+          invalid('Координаты проективной текстуры GLB выходят за допустимые пределы.');
+        validateProjectiveAttributes(_PERO_Q, _PERO_FACE, count);
+      }
       if (baked && primitive.indices === undefined) {
         for (let axis = 0; axis < 3; axis++) {
           min[axis] = Math.min(min[axis], positions.range.min[axis] * 1000);

@@ -6,7 +6,7 @@ digest="$2"
 output="$3"
 suite="${4:-all}"
 case "$suite" in
-  all|ai-planner|b3d-import|b3d-details|skp-import|storage|viewer|measurements|production|assembly|assembly-documents|assembly-offline) ;;
+  all|ai-planner|b3d-import|b3d-details|skp-import|skp-projective|skp-usdz|storage|viewer|measurements|production|assembly|assembly-documents|assembly-offline) ;;
   *) echo 'Unknown web acceptance suite.' >&2; exit 64 ;;
 esac
 
@@ -34,6 +34,7 @@ browser_case() {
 
 port="${PERO_CI_HTTP_PORT:-8787}"
 tmp="$(mktemp -d)"
+skp_corpus="$tmp/skp-corpus"
 prefix="pero-acceptance-$RANDOM-$BASHPID"
 network="$prefix-network"
 ingress="$prefix-ingress"
@@ -58,6 +59,13 @@ cleanup() {
   docker rm -fv "$proxy" "$web" "$provider" "$postgres" >/dev/null 2>&1 || true
   docker volume rm "$object_volume" >/dev/null 2>&1 || true
   docker network rm "$network" "$ingress" >/dev/null 2>&1 || true
+  for directory in "$skp_corpus"/2017 "$skp_corpus"/2026; do
+    if [[ -d "$directory" ]]; then
+      rm -f -- "$directory/pin-one.skp" "$directory/pin-fixed-distort.skp"
+      rmdir -- "$directory"
+    fi
+  done
+  if [[ -d "$skp_corpus" ]]; then rmdir -- "$skp_corpus"; fi
   rm -f -- "$tmp"/*
   rmdir -- "$tmp"
 }
@@ -248,7 +256,50 @@ if run_suite skp-import; then
     --parts 1 --width 1000 --height 0 --depth 1000 --skp-image-texture-sha "$skp_image_texture_sha"
   browser_case skp-import cad-skp-image-2026 cad-import --file "$tmp/image-2026.skp" \
     --parts 1 --width 1000 --height 0 --depth 1000 --skp-image-texture-sha "$skp_image_texture_sha"
+  for fixture in '2017 attributes' '2017 house' '2026 house'; do
+    read -r version name <<< "$fixture"
+    curl --fail --silent --show-error --retry 3 \
+      "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/$name.skp" \
+      --output "$tmp/$name-$version.skp"
+  done
+  attributes_2017_sha=1de8005136e34bc45fded50af5f977a3be6340920dc8a2699f8ac732461e6558
+  house_2017_sha=9cd2689df7c1bf0d1ce0d496e4e83c9367abab6d8ff3e21dc9bb8162e982dd30
+  house_2026_sha=f32845d84f38769b275f295afc37abd814eaf0a1f6481b31c8d5035b3f8b3623
+  printf '%s  %s\n' \
+    "$attributes_2017_sha" "$tmp/attributes-2017.skp" \
+    "$house_2017_sha" "$tmp/house-2017.skp" \
+    "$house_2026_sha" "$tmp/house-2026.skp" | sha256sum --check
+  browser_case skp-import cad-skp-attributes-2017 cad-import --file "$tmp/attributes-2017.skp" \
+    --parts 197 --width 609.6 --height 601.6625 --depth 47.66625 --sha256 "$attributes_2017_sha"
+  browser_case skp-import cad-skp-house-2017 cad-import --file "$tmp/house-2017.skp" \
+    --parts 64 --width 9144.002 --height 2540 --depth 9182.100 --sha256 "$house_2017_sha"
+  browser_case skp-import cad-skp-house-2026 cad-import --file "$tmp/house-2026.skp" \
+    --parts 64 --width 9144.002 --height 2540 --depth 9182.100 --sha256 "$house_2026_sha"
 fi
+if run_suite skp-projective || run_suite skp-usdz; then
+  for version in 2017 2026; do
+    mkdir -p "$skp_corpus/$version"
+    for kind in pin-one pin-fixed-distort; do
+      curl --fail --silent --show-error --retry 3 \
+        "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/$kind.skp" \
+        --output "$skp_corpus/$version/$kind.skp"
+    done
+  done
+  printf '%s  %s\n' \
+    b4f605b33422d65c3c19cf481a8c77fde142c5a51a86ae38e9cfc392b62b62c6 "$skp_corpus/2017/pin-one.skp" \
+    c5beabd473d2c00d652ebadc21197cc6b915ac38694923beb155e6ee7be14605 "$skp_corpus/2017/pin-fixed-distort.skp" \
+    4e0d9746784057c43ceecb060da7d9e7238fc949ed9058e49f2c0f8b371a4e09 "$skp_corpus/2026/pin-one.skp" \
+    6bf2a8940b0ec3fa2020c21c43421d086724fed63f5f1704941737965426679b "$skp_corpus/2026/pin-fixed-distort.skp" | sha256sum --check
+fi
+browser_case skp-projective cad-skp-pin-one-2017 cad-skp-projective \
+  --file "$skp_corpus/2017/pin-one.skp" --version 2017 --kind pin-one
+browser_case skp-projective cad-skp-pin-fixed-distort-2017 cad-skp-projective \
+  --file "$skp_corpus/2017/pin-fixed-distort.skp" --version 2017 --kind pin-fixed-distort
+browser_case skp-projective cad-skp-pin-one-2026 cad-skp-projective \
+  --file "$skp_corpus/2026/pin-one.skp" --version 2026 --kind pin-one
+browser_case skp-projective cad-skp-pin-fixed-distort-2026 cad-skp-projective \
+  --file "$skp_corpus/2026/pin-fixed-distort.skp" --version 2026 --kind pin-fixed-distort
+browser_case skp-usdz cad-skp-quick-look cad-skp-quick-look --corpus "$skp_corpus"
 if run_suite measurements || run_suite production; then
   docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
     pero-b3d-export /tmp/measurements.b3d

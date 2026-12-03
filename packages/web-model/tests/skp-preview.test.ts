@@ -80,6 +80,44 @@ function read(model: Fixture) {
   return readSkpPreview(Buffer.from(JSON.stringify(model.scene)), glb(model.doc, model.bytes));
 }
 
+function appendScalar(model: Fixture, values: number[]) {
+  const start = Math.ceil(model.bytes.length / 4) * 4;
+  const count = values.length;
+  const bytes = Buffer.alloc(start + 4 * count);
+  model.bytes.copy(bytes);
+  values.forEach((value, index) => bytes.writeFloatLE(value, start + 4 * index));
+  model.bytes = bytes;
+  model.doc.buffers[0].byteLength = bytes.length;
+  const bufferView = model.doc.bufferViews.push({ buffer: 0, byteOffset: start, byteLength: 4 * count }) - 1;
+  return model.doc.accessors.push({
+    componentType: 5126, count, type: 'SCALAR', bufferView, min: undefined, max: undefined,
+  }) - 1;
+}
+
+function projectiveFixture(q = [1, .6, .4]) {
+  const model = fixture();
+  if (q.length > 3) {
+    let offset = 0;
+    model.bytes = Buffer.concat(model.doc.bufferViews.map((view, index) => {
+      const source = model.bytes.subarray(view.byteOffset, view.byteOffset + view.byteLength);
+      const bytes = index < 3 ? Buffer.concat(Array<Buffer>(q.length / 3).fill(source)) : source;
+      view.byteOffset = offset;
+      view.byteLength = bytes.length;
+      offset += bytes.length;
+      return bytes;
+    }));
+    model.doc.accessors.forEach(accessor => { accessor.count = q.length; });
+  }
+  Object.assign(model.doc.meshes[0].primitives[0].attributes, { _PERO_Q: appendScalar(model, q) });
+  return model;
+}
+
+function faceFixture(ids: number[], q?: number[]) {
+  const model = projectiveFixture(q);
+  Object.assign(model.doc.meshes[0].primitives[0].attributes, { _PERO_FACE: appendScalar(model, ids) });
+  return model;
+}
+
 function lineFixture() {
   const model = fixture();
   const bounds = { min: [125, 0, -500], max: [625, 0, -500] };
@@ -208,6 +246,75 @@ describe('проверка представления SketchUp', () => {
     expect(scene.previewParts).toEqual(model.scene.previewParts);
     expect(scene.bounds).toEqual(model.scene.bounds);
     expect(scene.panels).toEqual([]);
+  });
+
+  it('принимает конечный проективный знаменатель с одинаковым знаком внутри треугольника', () => {
+    for (const q of [[1, .6, .4], [-1, -.6, -.4]] as const) {
+      const model = projectiveFixture([...q]);
+      const scene = read(model);
+      expect(scene.previewParts).toEqual(model.scene.previewParts);
+      expect(scene.bounds).toEqual(model.scene.bounds);
+    }
+  });
+
+  it('принимает общую сторону проекции и аффинный треугольник в одном примитиве', () => {
+    const model = faceFixture([2 ** 24, 2 ** 24, 2 ** 24, 2 ** 24, 2 ** 24, 2 ** 24, 0, 0, 0],
+      [1, .6, .4, .6, .4, .2, 1, 1, 1]);
+    expect(read(model).previewParts).toEqual(model.scene.previewParts);
+  });
+
+  it.each([
+    [1, 1, 2], [.5, .5, .5], [-1, -1, -1], [16_777_218, 16_777_218, 16_777_218],
+    [Infinity, Infinity, Infinity], [NaN, NaN, NaN],
+  ])('отклоняет недопустимые идентификаторы стороны %s, %s, %s', (a, b, c) => {
+    expect(() => read(faceFixture([a, b, c]))).toThrow(/идентификатор.*грани/iu);
+  });
+
+  it('отклоняет нулевую сторону у проективного треугольника', () => {
+    const model = faceFixture([1, 1, 1, 0, 0, 0], [1, .6, .4, 1, .8, 1]);
+    expect(() => read(model)).toThrow(/Аффинный треугольник/u);
+    expect(() => read(faceFixture([0, 0, 0], [1, 1, 1]))).toThrow(/отсутствует ненулевой идентификатор/u);
+  });
+
+  it('отклоняет сторону грани без знаменателя или с несовместимым буфером', () => {
+    const withoutQ = faceFixture([1, 1, 1]);
+    Object.assign(withoutQ.doc.meshes[0].primitives[0].attributes, { _PERO_Q: undefined });
+    expect(() => read(withoutQ)).toThrow(/без знаменателя/u);
+    for (const patch of [{ componentType: 5123 }, { type: 'VEC2' }, { count: 2 }]) {
+      const model = faceFixture([1, 1, 1]);
+      Object.assign(model.doc.accessors[4], patch);
+      expect(() => read(model)).toThrow();
+    }
+  });
+
+  it.each([NaN, Infinity, 0, -0.5, 1e-10, 1e8])('отклоняет недопустимый знаменатель %s', invalid => {
+    expect(() => read(projectiveFixture([1, invalid, .4]))).toThrow();
+  });
+
+  it.each([
+    { type: 'VEC2' }, { componentType: 5123 }, { count: 2 },
+  ])('отклоняет несовместимый буфер знаменателя %j', patch => {
+    const model = projectiveFixture();
+    Object.assign(model.doc.accessors[3], patch);
+    expect(() => read(model)).toThrow();
+  });
+
+  it('отклоняет знаменатель без UV или с посторонним атрибутом GLB', () => {
+    const missingUv = projectiveFixture();
+    Object.assign(missingUv.doc.meshes[0].primitives[0].attributes, { TEXCOORD_0: undefined });
+    expect(() => read(missingUv)).toThrow();
+    const unknownAttribute = projectiveFixture();
+    Object.assign(unknownAttribute.doc.meshes[0].primitives[0].attributes, { _UNSUPPORTED: 3 });
+    expect(() => read(unknownAttribute)).toThrow();
+  });
+
+  it('проверяет карту материала и диапазон UV у проективного примитива', () => {
+    const missingTexture = projectiveFixture();
+    Object.assign(missingTexture.doc.materials[0].pbrMetallicRoughness, { baseColorTexture: undefined });
+    expect(() => read(missingTexture)).toThrow(/карты материала/u);
+    const invalidUv = projectiveFixture();
+    invalidUv.bytes.writeFloatLE(1e20, invalidUv.doc.bufferViews[2].byteOffset);
+    expect(() => read(invalidUv)).toThrow(/Координаты проективной текстуры/u);
   });
 
   it('принимает авторский размер SketchUp с исходной подписью и сверяет мировые точки', () => {
