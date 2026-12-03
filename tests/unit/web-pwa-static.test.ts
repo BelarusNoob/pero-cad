@@ -1,9 +1,15 @@
 import Fastify from 'fastify';
-import { mkdtemp, mkdir, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rmdir, unlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { registerWebStatic } from '../../apps/api/src/web/static.js';
+
+it.each(['edge.Caddyfile', 'staging-edge.Caddyfile'])('%s пропускает манифест и service worker через внешний адрес', async file => {
+  const config = await readFile(new URL(`../../infra/deploy/${file}`, import.meta.url), 'utf8');
+  const routes = config.match(/^ {4}@cad_site path ([^\r\n]+)/mu)?.[1]?.split(/\s+/u);
+  expect(routes).toEqual(expect.arrayContaining(['/manifest.webmanifest', '/sw.js']));
+});
 
 it('выдаёт манифест, service worker и стабильную иконку с обновляемыми заголовками', async () => {
   const root = await mkdtemp(join(tmpdir(), 'pero-pwa-static-'));
