@@ -2,7 +2,7 @@
 
 The GitHub workflow checks the API, worker, TypeScript packages and scripts with the CI typecheck project. It checks the web frontend separately. The unit tests use the real Rust exporter built with `Cargo.lock`. The PostgreSQL 16 job runs the website integration suite and the standalone v6 agent suite. The v5, source and fault suites that depend on the local `reference/teril-agent.js` stay outside CI until that file can be audited.
 
-The native job builds and tests both converters once. Unit and integration jobs use three Vitest shards each and verify the same converter bundle from the current workflow run. Each integration shard has an independent PostgreSQL 16 service and runs its files sequentially. Unit jobs can run two isolated workers without PostgreSQL.
+The native job builds and tests both converters once. Unit and integration jobs use three Vitest shards each and verify the same converter bundle from the current workflow run. Preparation gets one minute per attempt. A failed attempt can retry in a fresh directory, with SHA-256 verification for both converter binaries and the SKP fixture before tests start. Each integration shard has an independent PostgreSQL 16 service and runs its files sequentially. Unit jobs can run two isolated workers without PostgreSQL.
 
 Required source fixtures include `agent/bazis-ai-agent.js`, `packages/catalogs/data/fasteners-boyard.config`, `packages/storage/migrations/`, `packages/web-model/assets/`, `crates/b3d-export/src/preview.png`, `crates/b3d-export/fixtures/*.json` and `scripts/acceptance/`. Production secrets, the evidence tree and generated native models stay outside the tests and image build context.
 

@@ -4,6 +4,9 @@ inputs:
   native-artifact:
     description: Artifact produced by the native job in this workflow run
     required: true
+  native-directory:
+    description: Download directory dedicated to this preparation attempt
+    required: true
 runs:
   using: composite
   steps:
@@ -17,16 +20,17 @@ runs:
     - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
       with:
         name: ${{ inputs.native-artifact }}
-        path: ${{ runner.temp }}/pero-cad-native
+        path: ${{ inputs.native-directory }}
     - name: Verify native test inputs
       shell: bash
+      env:
+        NATIVE_DIR: ${{ inputs.native-directory }}
       run: |
-        native_dir="$RUNNER_TEMP/pero-cad-native"
-        cd "$native_dir"
-        sha256sum --strict --check SHA256SUMS
+        cd "${NATIVE_DIR:?}"
+        sha256sum --text pero-b3d-export pero-skp-import native.skp | diff -u SHA256SUMS -
         chmod +x pero-b3d-export pero-skp-import
         {
-          echo "BAZIS_B3D_EXPORTER=$native_dir/pero-b3d-export"
-          echo "BAZIS_SKP_TEST_FILE=$native_dir/native.skp"
-          echo "BAZIS_SKP_IMPORTER=$native_dir/pero-skp-import"
+          echo "BAZIS_B3D_EXPORTER=$NATIVE_DIR/pero-b3d-export"
+          echo "BAZIS_SKP_TEST_FILE=$NATIVE_DIR/native.skp"
+          echo "BAZIS_SKP_IMPORTER=$NATIVE_DIR/pero-skp-import"
         } >> "$GITHUB_ENV"

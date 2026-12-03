@@ -104,13 +104,29 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-cad-tests
+      - name: Prepare CAD tests
+        id: prepare
+        uses: ./.github/actions/setup-cad-tests
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           native-artifact: ${{ needs.native.outputs.artifact }}
+          native-directory: ${{ runner.temp }}/pero-cad-native
+      - name: Retry CAD test preparation
+        id: prepare_retry
+        uses: ./.github/actions/setup-cad-tests
+        if: ${{ !cancelled() && steps.prepare.outcome == 'failure' }}
+        timeout-minutes: 1
+        with:
+          native-artifact: ${{ needs.native.outputs.artifact }}
+          native-directory: ${{ runner.temp }}/pero-cad-native-retry
       - name: JavaScript tests with native B3D export
         env:
           SHARD: ${{ matrix.shard }}
-        run: npm test -- --shard="$SHARD" --fileParallelism --maxWorkers=2
+          NATIVE_TESTS_READY: ${{ steps.prepare.outcome == 'success' || steps.prepare_retry.outcome == 'success' }}
+        run: |
+          test "$NATIVE_TESTS_READY" = true
+          npm test -- --shard="$SHARD" --fileParallelism --maxWorkers=2
   integration:
     name: PostgreSQL 16 integration ${{ matrix.shard }}
     needs: native
@@ -140,14 +156,30 @@ jobs:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: ./.github/actions/setup-cad-tests
+      - name: Prepare CAD tests
+        id: prepare
+        uses: ./.github/actions/setup-cad-tests
+        timeout-minutes: 1
+        continue-on-error: true
         with:
           native-artifact: ${{ needs.native.outputs.artifact }}
+          native-directory: ${{ runner.temp }}/pero-cad-native
+      - name: Retry CAD test preparation
+        id: prepare_retry
+        uses: ./.github/actions/setup-cad-tests
+        if: ${{ !cancelled() && steps.prepare.outcome == 'failure' }}
+        timeout-minutes: 1
+        with:
+          native-artifact: ${{ needs.native.outputs.artifact }}
+          native-directory: ${{ runner.temp }}/pero-cad-native-retry
       - name: PostgreSQL integration for web projects and the v6 agent
         # Эта проверка v5 читает локальный оригинал, которого нет на runner.
         env:
           SHARD: ${{ matrix.shard }}
-        run: npm run test:integration -- --shard="$SHARD" --exclude '**/e2e-bf001.test.ts'
+          NATIVE_TESTS_READY: ${{ steps.prepare.outcome == 'success' || steps.prepare_retry.outcome == 'success' }}
+        run: |
+          test "$NATIVE_TESTS_READY" = true
+          npm run test:integration -- --shard="$SHARD" --exclude '**/e2e-bf001.test.ts'
   checks:
     name: Required checks passed
     needs: [types, native, unit, integration]
