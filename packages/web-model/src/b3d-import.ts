@@ -1,6 +1,7 @@
+import { createFastenerCatalog, readFastenerCatalogReference, type B3dCatalogEntry } from './b3d-fastener-catalog.js';
 import { checkImportBounds, readPanelGeometry, readSolidGeometry, type GeometryBudget } from './b3d-import-geometry.js';
 import { inferB3dDrawerMotions } from './b3d-import-motion.js';
-import { readB3dMeshGeometry, type B3dMeshBudget } from './b3d-triangle-mesh.js';
+import { readB3dCatalogMeshGeometry, readB3dMeshGeometry, type B3dMeshBudget } from './b3d-triangle-mesh.js';
 import type { B3dViewMesh } from './b3d-view-mesh.js';
 import { framePoint, identity, multiplyRotation, unitQuaternion } from './frames.js';
 import { badNative, nativeChild, nativeFrame, nativeProperties, nativeValue, readNativePreviewModel,
@@ -62,10 +63,11 @@ type NativeObject = {
   id?: number;
   path: string;
   node: NativeNode;
-  type: 4001 | 4002 | 2001 | 2004 | 10000;
+  type: 3001 | 4001 | 4002 | 2001 | 2004 | 10000;
   frame: Frame;
   properties: ReadonlyMap<string, string>;
   parent?: NativeObject;
+  catalogEntry?: B3dCatalogEntry;
 };
 
 function label(value: unknown, fallback: string) {
@@ -368,12 +370,13 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
   const objectLimit = modern ? 5000 : 3000;
   let visited = 0, unresolvedB3dFasteners = 0;
   let catalogId: number | undefined;
+  let catalog: ReturnType<typeof createFastenerCatalog> | undefined;
   function collect(nodes: NativeNode[], frame: Frame, parent?: NativeObject) {
     for (const [index, node] of nodes.entries()) {
       if (visited++ === objectLimit) badNative('в модели слишком много объектов.');
       const sourceType = nativeValue(node, 'Type');
-      if (modern && sourceType === 3001) {
-        if (profile !== '25.17' || parent) badNative(`каталогизированная фурнитура объекта 3001 профиля ${profile} пока не поддерживается.`);
+      if (profile === '25.17' && sourceType === 3001) {
+        if (parent) badNative('каталогизированная фурнитура объекта 3001 внутри группы профиля 25.17 пока не поддерживается.');
         const fastId = readFastenerReference(node, parent === undefined);
         catalogId ??= readCatalogFastenerId(furnitureList);
         if (fastId !== catalogId) badNative('FastID объекта 3001 отсутствует в подтверждённом каталоге FurnList.');
@@ -381,9 +384,19 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
         continue;
       }
       const parentType = nativeValue(parent?.node, 'Type');
-      const type = modern && sourceType !== 9000 && sourceType !== 10000 ? previewObjectType(node, sourceType, parentType, profile) : sourceType;
+      const extended = sourceType === 3001 && profile === '23.15';
+      let catalogEntry: B3dCatalogEntry | undefined;
+      if (extended) {
+        const fastId = readFastenerCatalogReference(node, parentType);
+        catalog ??= createFastenerCatalog(furnitureList);
+        catalogEntry = catalog(fastId);
+        if (!catalogEntry.hasMesh) { unresolvedB3dFasteners++; continue; }
+      }
+      const type = modern && !extended && sourceType !== 9000 && sourceType !== 10000
+        ? previewObjectType(node, sourceType, parentType, profile) : sourceType;
       if (type === undefined && modern) continue;
-      if (type !== 4001 && type !== 4002 && type !== 2001 && type !== 2004 && type !== 9000 && type !== 10000) return badObjectType(type);
+      if (type !== 3001 && type !== 4001 && type !== 4002 && type !== 2001 && type !== 2004 && type !== 9000 && type !== 10000) return badObjectType(type);
+      if (type === 3001 && !catalogEntry) return badObjectType(type);
       if (!modern && (type === 9000 || type === 10000)) return badObjectType(type);
       if (type === 10000) validateMeshObject(node, parentType);
       const idValue = nativeValue(node, 'ID');
@@ -402,7 +415,7 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
         if (geometry) dimensions.push({ id, path, geometry });
         continue;
       }
-      const object: NativeObject = { id, path, node, type, frame: world, properties: nativeProperties(node), parent };
+      const object: NativeObject = { id, path, node, type, frame: world, properties: nativeProperties(node), parent, catalogEntry };
       objects.push(object);
       const children = nativeChild(node, 'Objs')?.children;
       if (!children?.length) continue;
@@ -432,9 +445,11 @@ export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene:
   let textureBytesRemaining = 16 * 1024 * 1024;
   const panels: ScenePanel[] = [], solids: Solid[] = [], groups: Group[] = [];
   const previewParts: PreviewPart[] = [], nativeMeshes: B3dViewMesh[] = [];
+  const catalogMeshes = new Map<number, Pick<B3dViewMesh, 'primitives' | 'edges'> & { materialId: string; triangles: number }>();
   const importWarnings: NonNullable<Scene['importWarnings']> = [];
-  const budget: GeometryBudget & B3dMeshBudget = { segments: 80_000, triangles: 800_000,
+  const budget: GeometryBudget & B3dMeshBudget = { segments: 80_000, triangles: profile === '23.15' ? 1_000_000 : 800_000,
     holeChecks: 2_000_000, contourChecks: 4_000_000, edgeSegments: 120_000, bytes: 88 * 1024 * 1024 };
+  let nativeFacesRemaining = 1_200_000;
   const bounds: Scene['bounds'] = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
   function extendBounds(min: Vec3, max: Vec3) {
     for (let i = 0; i < 3; i++) {
@@ -453,8 +468,8 @@ export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene:
     checkedTextures.set(image, available);
     return available;
   }
-  function materialFor(node: NativeNode, fallback: Material['kind'], thickness: number, properties = nativeProperties(node)) {
-    const name = label(nativeValue(node, 'Mat'), 'Материал не задан');
+  function materialFor(node: NativeNode, fallback: Material['kind'], thickness: number, properties = nativeProperties(node),
+    name = label(nativeValue(node, 'Mat'), 'Материал не задан')) {
     const known = Object.hasOwn(knownMaterials, name) ? knownMaterials[name] : undefined;
     const kind = fallback === 'edge' ? fallback : known?.kind ?? fallback;
     const sourceMaterialId = readMaterialId(properties.get('PERO_MATERIAL_ID'));
@@ -476,6 +491,25 @@ export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene:
     materials.set(key, material);
     return material;
   }
+  function appendMesh(part: PreviewPart, mesh: B3dViewMesh) {
+    previewParts.push(part);
+    nativeMeshes.push(mesh);
+    extendBounds(part.min, part.max);
+  }
+  function useNativeFaces(count: number) {
+    nativeFacesRemaining -= count;
+    if (nativeFacesRemaining < 0) badNative('в модели слишком много треугольников нативных сеток.');
+  }
+  function catalogMesh(entry: B3dCatalogEntry) {
+    const saved = catalogMeshes.get(entry.fastId);
+    if (saved) return saved;
+    const { primitives, edges } = readB3dCatalogMeshGeometry(entry.node, budget);
+    const materialId = materialFor(entry.node, 'component', 0, undefined, label(entry.name, 'Каталожный крепёж')).id;
+    const decoded = { primitives: primitives.map(primitive => ({ ...primitive, materialId })), edges, materialId,
+      triangles: primitives.reduce((sum, primitive) => sum + primitive.positions.length / 9, 0) };
+    catalogMeshes.set(entry.fastId, decoded);
+    return decoded;
+  }
   for (const object of objects) {
     const { node, type, frame, properties, parent } = object;
     const id = objectId(object);
@@ -487,10 +521,29 @@ export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene:
     }
     if (type === 10000) {
       const { primitives, edges, boundsMm } = readB3dMeshGeometry(node, frame, budget);
+      useNativeFaces(primitives.reduce((sum, primitive) => sum + primitive.positions.length / 9, 0));
       const materialId = materialFor(node, 'component', 0, properties).id;
-      nativeMeshes.push({ id, frame, primitives: primitives.map(primitive => ({ ...primitive, materialId })), edges });
-      previewParts.push({ id, name, moduleId, groupId, materialId, role: 'component', source: 'b3d', appearanceEditable: false, ...boundsMm });
-      extendBounds(boundsMm.min, boundsMm.max);
+      appendMesh({ id, name, moduleId, groupId, materialId, role: 'component', source: 'b3d', appearanceEditable: false, ...boundsMm },
+        { id, frame, primitives: primitives.map(primitive => ({ ...primitive, materialId })), edges });
+      continue;
+    }
+    if (type === 3001) {
+      const entry = object.catalogEntry;
+      if (!entry) badNative('ссылка FastID не связана с записью FurnList.');
+      const { primitives, edges, materialId, triangles } = catalogMesh(entry);
+      useNativeFaces(triangles);
+      const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
+      for (const { positions } of primitives) {
+        for (let i = 0; i < positions.length; i += 3) {
+          const point = framePoint(frame, [positions[i] * 1000, positions[i + 1] * 1000, positions[i + 2] * 1000]);
+          for (let axis = 0; axis < 3; axis++) {
+            min[axis] = Math.min(min[axis], point[axis]);
+            max[axis] = Math.max(max[axis], point[axis]);
+          }
+        }
+      }
+      appendMesh({ id, name, moduleId, groupId, materialId, role: 'fastener', source: 'b3d', appearanceEditable: false, min, max },
+        { id, frame, primitives, edges });
       continue;
     }
     let part: ScenePanel | Solid;

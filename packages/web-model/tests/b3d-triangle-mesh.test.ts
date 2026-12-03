@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { readB3dMeshGeometry, type B3dMeshBudget } from '../src/b3d-triangle-mesh.js';
+import { readB3dCatalogMeshGeometry, readB3dMeshGeometry, type B3dMeshBudget } from '../src/b3d-triangle-mesh.js';
 import type { NativeNode } from '../src/native-artifact.js';
 import type { Frame, Vec3 } from '../src/spec.js';
 
@@ -52,6 +52,10 @@ function mesh(triangles: Buffer, edges?: Buffer): NativeNode {
     { name: 'TriData', value: triangles, children: [] },
     ...(edges ? [{ name: 'Edges', value: edges, children: [] }] : []),
   ] };
+}
+
+function catalogMesh(triangles: Buffer, edges?: Buffer): NativeNode {
+  return { name: 'F10', value: undefined, children: mesh(triangles, edges).children.slice(1) };
 }
 
 function budget(): B3dMeshBudget {
@@ -130,5 +134,73 @@ describe('Сетки и рёбра B3D Type 10000', () => {
     const remaining = { ...limits };
     expect(() => readB3dMeshGeometry(source, unitFrame, remaining)).toThrow(/лимит|предел/u);
     expect(remaining).toEqual(limits);
+  });
+});
+
+describe('Сетки из каталога фурнитуры B3D', () => {
+  it('читает поверхность с флагом 1, пустые поверхности и опорную точку типа 0', () => {
+    const triangles = triData(surface('Пустая поверхность', [], 1), surface('Контроль', [triangle()], 1), surface('', []));
+    const edges = Buffer.concat([uint32(2), edge(0, [[500, 300, 200]]), edge(1, [a, b])]);
+    const remaining = { triangles: 1, edgeSegments: 1, bytes: 120 };
+    const result = readB3dCatalogMeshGeometry(catalogMesh(triangles, edges), remaining);
+
+    expect(result.primitives.map(primitive => primitive.name)).toEqual(['Контроль']);
+    expect(result.primitives[0].positions).toEqual(Float32Array.from([0, 0, 0, 0.1, 0, 0, 0, 0.05, 0]));
+    expect(result.edges).toEqual(Float32Array.from([0, 0, 0, 0.1, 0, 0]));
+    expect(result.boundsMm).toEqual({ min: [0, 0, 0], max: [100, 50, 0] });
+    expect(result.edgesUnconfirmed).toBeUndefined();
+    expect(remaining).toEqual({ triangles: 0, edgeSegments: 0, bytes: 0 });
+  });
+
+  it.each([
+    ['незамкнутое кольцевое ребро', edge(3, [a, b, c])],
+    ['неизвестный тип ребра', edge(99, [a, b])],
+  ] as const)('сохраняет только сетку при неподтверждённом Edges (%s)', (_label, unconfirmed) => {
+    const triangles = triData(surface('Контроль', [triangle()]));
+    const edges = Buffer.concat([uint32(2), edge(1, [a, b]), unconfirmed]);
+    const remaining = { triangles: 1, edgeSegments: 5, bytes: 96 };
+    const result = readB3dCatalogMeshGeometry(catalogMesh(triangles, edges), remaining);
+
+    expect(result.primitives).toHaveLength(1);
+    expect(result.edges).toEqual(new Float32Array());
+    expect(result.edgesUnconfirmed).toBe(true);
+    expect(remaining).toEqual({ triangles: 0, edgeSegments: 5, bytes: 0 });
+  });
+
+  it('принимает сохранённое почти замкнутое кольцо каталога с исходной последней точкой', () => {
+    const nearStart: Vec3 = [0, 0, 1e-15];
+    const edges = Buffer.concat([uint32(1), edge(3, [a, b, c, nearStart])]);
+    const triangles = triData(surface('Контроль', [triangle()]));
+    const result = readB3dCatalogMeshGeometry(catalogMesh(triangles, edges), budget());
+
+    expect(result.edgesUnconfirmed).toBeUndefined();
+    expect(result.edges).toEqual(Float32Array.from([a, b, b, c, c, nearStart].flat().map(mm => mm / 1000)));
+    expect(() => readB3dMeshGeometry(mesh(triangles, edges), unitFrame, budget())).toThrow(/незамкнутое кольцевое ребро/u);
+  });
+
+  it('отклоняет повреждённую запись Edges после неподтверждённого ребра', () => {
+    const edges = Buffer.concat([uint32(2), edge(3, [a, b, c]), edge(1, [a, b]).subarray(0, -1)]);
+    const source = catalogMesh(triData(surface('Контроль', [triangle()])), edges);
+    const remaining = budget();
+    expect(() => readB3dCatalogMeshGeometry(source, remaining)).toThrow(/усечённая запись Edges/u);
+    expect(remaining).toEqual(budget());
+  });
+
+  it('отклоняет опорную запись с двумя точками и учитывает лимит известных сегментов', () => {
+    const triangles = triData(surface('Контроль', [triangle()]));
+    const marker = Buffer.concat([uint32(1), edge(0, [a, b])]);
+    const line = Buffer.concat([uint32(1), edge(1, [a, b])]);
+    expect(() => readB3dCatalogMeshGeometry(catalogMesh(triangles, marker), budget())).toThrow(/число точек/u);
+    expect(() => readB3dCatalogMeshGeometry(catalogMesh(triangles, line), { ...budget(), edgeSegments: 0 })).toThrow(/лимит сегментов/u);
+  });
+
+  it('продолжает строго отклонять эти варианты в записях Type 10000', () => {
+    const simple = triData(surface('Контроль', [triangle()]));
+    const flag = triData(surface('Контроль', [triangle()], 1));
+    expect(() => readB3dMeshGeometry(mesh(flag), unitFrame, budget())).toThrow(/флаг поверхности/u);
+    expect(() => readB3dMeshGeometry(mesh(simple, Buffer.concat([uint32(1), edge(0, [a])])), unitFrame, budget()))
+      .toThrow(/неизвестный тип ребра/u);
+    expect(() => readB3dMeshGeometry(mesh(simple, Buffer.concat([uint32(1), edge(3, [a, b, c])])), unitFrame, budget()))
+      .toThrow(/незамкнутое кольцевое ребро/u);
   });
 });

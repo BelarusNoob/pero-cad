@@ -133,6 +133,10 @@ node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/native-mesh.b3d" --nativ
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
   --base-url "$base_url" --file "$tmp/native-mesh.b3d" --parts 1 --width 20 --height 100 --depth 60 \
   --b3d-preview-mesh --b3d-group-chain b3d-700 > "$output/cad-b3d-native-mesh.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/catalog-mesh.b3d" --catalog-mesh
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/catalog-mesh.b3d" --parts 2 --width 220 --height 60 --depth 20 \
+  --b3d-catalog-mesh > "$output/cad-b3d-catalog-mesh.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-resumable-upload.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 \
   > "$output/cad-resumable-upload.json"

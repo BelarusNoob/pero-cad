@@ -1,9 +1,11 @@
 import * as T from 'three';
 import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { afterEach, expect, it, vi } from 'vitest';
+import { sceneParts } from '../../apps/web/src/geometry.js';
+import { fastenerPartIds } from '../../apps/web/src/part-tree.js';
 import { createViewer } from '../../apps/web/src/three-viewer.js';
 import type { DisplayOptions, ViewerState } from '../../apps/web/src/three-viewer.js';
-import type { PreviewPart, Scene } from '../../apps/web/src/types.js';
+import type { PreviewPart, Scene, Solid } from '../../apps/web/src/types.js';
 
 const hooks = vi.hoisted(() => ({
   load: vi.fn(),
@@ -69,7 +71,7 @@ afterEach(() => {
   vi.clearAllMocks();
 });
 
-function fixture(firstGeometry?: T.BufferGeometry) {
+function fixture(firstGeometry?: T.BufferGeometry, viewerScene = scene, ids = ['one', 'one', 'two', 'unlisted']) {
   const window = Object.assign(new EventTarget(), { devicePixelRatio: 1, matchMedia: () => ({ matches: true }) });
   vi.stubGlobal('window', window);
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
@@ -79,11 +81,10 @@ function fixture(firstGeometry?: T.BufferGeometry) {
   let resolve!: (value: unknown) => void;
   hooks.load.mockReturnValue(new Promise(res => { resolve = res; }));
   const viewer = createViewer(host as unknown as HTMLDivElement, overlay as unknown as HTMLCanvasElement,
-    scene, '/fixture.glb', [], initial, () => undefined, () => undefined, onState);
+    viewerScene, '/fixture.glb', [], initial, () => undefined, () => undefined, onState);
   active = viewer;
 
   const group = new T.Group();
-  const ids = ['one', 'one', 'two', 'unlisted'];
   const meshes = ids.map((id, index) => {
     const material = new T.MeshStandardMaterial({ map: new T.Texture() });
     const geometry = index === 0 && firstGeometry ? firstGeometry : new T.BoxGeometry(.01, .01, .01);
@@ -95,7 +96,7 @@ function fixture(firstGeometry?: T.BufferGeometry) {
   async function attach(parser?: Pick<GLTF['parser'], 'json' | 'getDependency'>) {
     const associations = new Map(meshes.map(({ mesh }) => [mesh, { primitives: 0 }]));
     resolve({ scene: group, parser: { associations, ...parser } });
-    await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: 2 }));
+    await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: sceneParts(viewerScene).length }));
     const frame = hooks.animate.mock.lastCall?.[0];
     expect(frame).toBeTypeOf('function');
     for (let i = 0; i < meshes.length; i++) frame?.(performance.now());
@@ -109,6 +110,46 @@ function edges(mesh: T.Mesh) {
   if (!line) throw new Error('В загруженной детали нет контура.');
   return line;
 }
+
+it('подсвечивает каталоговый preview-крепёж и старое тело крепежа по общим ролям', async () => {
+  const catalogue: PreviewPart = { ...createPart('one', 'subgroup'), source: 'b3d', role: 'fastener' };
+  const legacy: Solid = { ...createPart('legacy'), role: 'hardware_proxy',
+    frame: { origin: [0, 0, 0], rotation: [0, 0, 0, 1] }, geometry: { kind: 'extrusion', height: 10, contours: [] } };
+  const mixed: Scene = { ...scene, previewParts: [catalogue, createPart('two')], solids: [legacy] };
+  const f = fixture(undefined, mixed, ['one', 'two', 'legacy', 'unlisted']);
+  const [hardware, ordinary, old] = f.meshes.map(item => item.mesh);
+  hardware.userData.peroNativeEdges = 0;
+  const native = new T.Float32BufferAttribute([0, 0, 0, .01, 0, 0], 3);
+  const dependency = vi.fn().mockResolvedValue(native);
+  const highlights = fastenerPartIds(sceneParts(mixed));
+  expect(new Set(highlights)).toEqual(new Set(['one', 'legacy']));
+  f.viewer.setFastenerHighlight(highlights);
+  await f.attach({ getDependency: dependency, json: {
+    accessors: [{ bufferView: 0, componentType: 5126, count: 2, type: 'VEC3' }],
+    bufferViews: [{ buffer: 0, byteLength: 24 }], buffers: [{ byteLength: 24 }],
+  } });
+
+  const catalogueLine = edges(hardware);
+  const legacyLine = edges(old);
+  const normal = edges(ordinary).material;
+  const highlight = catalogueLine.material;
+  expect(catalogueLine.geometry.getAttribute('position')).toBe(native);
+  expect(legacyLine.material).toBe(highlight);
+  expect(highlight).not.toBe(normal);
+
+  f.viewer.setOptions({ ...initial, selected: catalogue.id });
+  expect(catalogueLine.material).not.toBe(highlight);
+  expect(catalogueLine.material).not.toBe(normal);
+  expect(legacyLine.material).toBe(highlight);
+  f.viewer.setOptions({ ...initial, hiddenGroups: new Set(['subgroup']) });
+  expect(catalogueLine.visible).toBe(false);
+  expect(legacyLine.visible).toBe(true);
+  f.viewer.setOptions(initial);
+  f.viewer.setFastenerHighlight([]);
+  expect(catalogueLine.material).toBe(normal);
+  expect(legacyLine.material).toBe(normal);
+  expect(hardware.material).toBe(f.meshes[0].material);
+});
 
 it('показывает один нативный контур у общего узла и сохраняет технический режим примитивов', async () => {
   const f = fixture();
