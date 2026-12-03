@@ -26,6 +26,52 @@ export async function fingerprintFile(file) {
   return { bytes, sha256: hash.digest('hex') };
 }
 
+async function checkAssemblyWarningContrast(page, screenshots) {
+  const ratios = {};
+  const actions = page.getByRole('button', { name: 'Действия модели', exact: true });
+  for (const [scheme, name] of [['dark', 'Тёмная'], ['light', 'Светлая']]) {
+    await page.getByRole('button', { name: 'Тема оформления' }).click();
+    await page.getByRole('menuitemradio', { name, exact: true }).click();
+    await page.locator(`html[data-theme="${scheme}"]`).waitFor();
+    await actions.click();
+    await page.getByRole('dialog', { name: 'Действия модели', exact: true })
+      .getByRole('button', { name: 'Сборочные виды', exact: true }).click();
+    const dialog = page.getByRole('dialog', { name: 'Сборочные виды', exact: true });
+    const title = dialog.getByText('Неполная геометрия B3D', { exact: true });
+    await title.waitFor();
+    ratios[scheme] = await title.evaluate(element => {
+      const sample = document.createElement('canvas').getContext('2d');
+      const layers = [];
+      for (let ancestor = element; ancestor; ancestor = ancestor.parentElement)
+        layers.unshift(getComputedStyle(ancestor).backgroundColor);
+      function luminance() {
+        const channels = [...sample.getImageData(0, 0, 1, 1).data].slice(0, 3).map(value => {
+          const channel = value / 255;
+          return channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4;
+        });
+        return .2126 * channels[0] + .7152 * channels[1] + .0722 * channels[2];
+      }
+      for (const color of layers) {
+        sample.fillStyle = color;
+        sample.fillRect(0, 0, 1, 1);
+      }
+      const background = luminance();
+      sample.fillStyle = getComputedStyle(element).color;
+      sample.fillRect(0, 0, 1, 1);
+      const foreground = luminance();
+      return (Math.max(foreground, background) + .05) / (Math.min(foreground, background) + .05);
+    });
+    await dialog.getByRole('img', { name: 'Сборочный вид', exact: true }).waitFor();
+    if (screenshots) await page.screenshot({ path: join(screenshots, `cad-assembly-warning-${scheme}-390.png`), animations: 'disabled' });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+  }
+  const measured = Object.fromEntries(Object.entries(ratios).map(([scheme, ratio]) => [scheme, Number(ratio.toFixed(2))]));
+  assert.ok(Object.values(ratios).every(ratio => ratio >= 4.5),
+    `Контраст заголовка предупреждения должен быть не ниже 4,5:1 (${JSON.stringify(measured)}).`);
+  return measured;
+}
+
 export async function runCadImport({ baseUrl, file, fixtureId = basename(file), partCount, dimensions, toleranceMm = .02,
   sha256, bytes: expectedBytes, nativeDetails, embeddedPng, profiledCount, profiledDepth, inspectScene, expectedGroupChain,
   b3dPreviewMesh, b3dCatalogMesh, b3dEdgeTreatment, b3dExtrusion, b3dBendReference, b3dReferenceCurves, screenshots }) {
@@ -81,6 +127,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     let edgeTreatment;
     let b3dBodies;
     let b3dLines;
+    let warningContrast;
     if (b3dPreviewMesh || b3dCatalogMesh) {
       assert.equal(scene.panels.length + (scene.solids?.length ?? 0), 0, 'Контрольная сетка относится к визуальным объектам.');
       assert.equal(scene.previewParts.length, b3dCatalogMesh ? 2 : 1);
@@ -249,6 +296,11 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       }
       await page.setViewportSize({ width: 1440, height: 900 });
     }
+    if (b3dReferenceCurves) {
+      await page.setViewportSize({ width: 390, height: 844 });
+      warningContrast = await checkAssemblyWarningContrast(page, screenshots);
+      await page.setViewportSize({ width: 1440, height: 900 });
+    }
 
     await page.locator('.details-button').click();
     await page.locator('.part-options button').first().click();
@@ -315,7 +367,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     return {
       scenario: `owner-${sourceFormat}-import`, base, fixture: fixtureId, project, revision, partCount, dimensions: actual,
       sourceSha256: source.sha256, sourceBytes: source.bytes, downloadedSha256: downloaded.sha256, downloadedBytes: downloaded.bytes,
-      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh, catalogue, edgeTreatment, b3dBodies, b3dLines,
+      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh, catalogue, edgeTreatment, b3dBodies, b3dLines, warningContrast,
       status: 'passed',
     };
   } finally {
