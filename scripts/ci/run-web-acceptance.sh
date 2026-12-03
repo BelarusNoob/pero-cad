@@ -6,7 +6,7 @@ digest="$2"
 output="$3"
 suite="${4:-all}"
 case "$suite" in
-  all|ai-planner|b3d-import|b3d-details|skp-import|storage|viewer|measurements|production|assembly|assembly-documents|assembly-offline) ;;
+  all|ai-planner|b3d-import|b3d-details|skp-import|skp-projective|storage|viewer|measurements|production|assembly|assembly-documents|assembly-offline) ;;
   *) echo 'Unknown web acceptance suite.' >&2; exit 64 ;;
 esac
 
@@ -267,6 +267,28 @@ if run_suite skp-import; then
     --parts 64 --width 9144.002 --height 2540 --depth 9182.100 --sha256 "$house_2017_sha"
   browser_case skp-import cad-skp-house-2026 cad-import --file "$tmp/house-2026.skp" \
     --parts 64 --width 9144.002 --height 2540 --depth 9182.100 --sha256 "$house_2026_sha"
+fi
+if run_suite skp-projective; then
+  for version in 2017 2026; do
+    for kind in pin-one pin-fixed-distort; do
+      curl --fail --silent --show-error --retry 3 \
+        "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/$kind.skp" \
+        --output "$tmp/$kind-$version.skp"
+    done
+  done
+  printf '%s  %s\n' \
+    b4f605b33422d65c3c19cf481a8c77fde142c5a51a86ae38e9cfc392b62b62c6 "$tmp/pin-one-2017.skp" \
+    c5beabd473d2c00d652ebadc21197cc6b915ac38694923beb155e6ee7be14605 "$tmp/pin-fixed-distort-2017.skp" \
+    4e0d9746784057c43ceecb060da7d9e7238fc949ed9058e49f2c0f8b371a4e09 "$tmp/pin-one-2026.skp" \
+    6bf2a8940b0ec3fa2020c21c43421d086724fed63f5f1704941737965426679b "$tmp/pin-fixed-distort-2026.skp" | sha256sum --check
+  browser_case skp-projective cad-skp-pin-one-2017 cad-skp-projective \
+    --file "$tmp/pin-one-2017.skp" --version 2017 --kind pin-one
+  browser_case skp-projective cad-skp-pin-fixed-distort-2017 cad-skp-projective \
+    --file "$tmp/pin-fixed-distort-2017.skp" --version 2017 --kind pin-fixed-distort
+  browser_case skp-projective cad-skp-pin-one-2026 cad-skp-projective \
+    --file "$tmp/pin-one-2026.skp" --version 2026 --kind pin-one
+  browser_case skp-projective cad-skp-pin-fixed-distort-2026 cad-skp-projective \
+    --file "$tmp/pin-fixed-distort-2026.skp" --version 2026 --kind pin-fixed-distort
 fi
 if run_suite measurements || run_suite production; then
   docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '

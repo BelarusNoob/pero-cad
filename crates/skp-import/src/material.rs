@@ -1,6 +1,8 @@
 use crate::{Result, label};
 use skpwright::{Material, Model};
 
+pub(crate) const MAX_TEXTURE_DIMENSION: u32 = 4096;
+
 pub struct Paint<'a> {
     pub slot: u16,
     pub id: String,
@@ -93,7 +95,11 @@ fn image(bytes: &[u8]) -> Result<Image<'_>> {
     } else {
         return Err(invalid);
     };
-    if dimensions.0 == 0 || dimensions.1 == 0 || dimensions.0 > 4_096 || dimensions.1 > 4_096 {
+    if dimensions.0 == 0
+        || dimensions.1 == 0
+        || dimensions.0 > MAX_TEXTURE_DIMENSION
+        || dimensions.1 > MAX_TEXTURE_DIMENSION
+    {
         return Err("Размер встроенной текстуры SKP превышает 4096 пикселей.");
     }
     Ok(Image {

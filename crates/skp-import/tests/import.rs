@@ -1,6 +1,6 @@
 mod support;
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 use pero_skp_import::{INPUT_LIMIT, convert};
 use serde_json::Value;
 use skpwright::{
@@ -146,13 +146,7 @@ fn glb_document(raw: &[u8]) -> (Value, &[u8]) {
 }
 
 fn vertex(document: &Value, bin: &[u8], accessor: &Value, index: usize) -> [f32; 3] {
-    let idx = accessor.as_u64().unwrap() as usize;
-    let a = &document["accessors"][idx];
-    let v = &document["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
-    let offset = v["byteOffset"].as_u64().unwrap() as usize + index * 12;
-    std::array::from_fn(|i| {
-        f32::from_le_bytes(bin[offset + i * 4..offset + i * 4 + 4].try_into().unwrap())
-    })
+    float_attribute(document, bin, accessor, index)
 }
 
 #[test]
@@ -997,4 +991,233 @@ fn cli_errors_are_one_line_without_paths() {
     assert!(message.starts_with("SKP: "));
     assert_eq!(message.lines().count(), 1);
     assert!(!message.contains("pero-inexistent-input"));
+}
+
+fn float_attribute<const N: usize>(
+    document: &Value,
+    bin: &[u8],
+    accessor: &Value,
+    index: usize,
+) -> [f32; N] {
+    let idx = accessor.as_u64().unwrap() as usize;
+    let a = &document["accessors"][idx];
+    let v = &document["bufferViews"][a["bufferView"].as_u64().unwrap() as usize];
+    let offset = v["byteOffset"].as_u64().unwrap() as usize + index * N * 4;
+    std::array::from_fn(|i| {
+        f32::from_le_bytes(bin[offset + i * 4..offset + i * 4 + 4].try_into().unwrap())
+    })
+}
+
+#[test]
+fn imports_native_projective_pin_one_2017() {
+    native_projective_preview(
+        "2017",
+        "pin-one.skp",
+        [-0.0744818684, 0.4540414696],
+        1.0804758608,
+    );
+}
+
+#[test]
+fn imports_native_projective_pin_one_2026() {
+    native_projective_preview(
+        "2026",
+        "pin-one.skp",
+        [-0.0744818684, 0.4540414696],
+        1.0804758608,
+    );
+}
+
+#[test]
+fn imports_native_projective_pin_fixed_distort_2017() {
+    native_projective_preview(
+        "2017",
+        "pin-fixed-distort.skp",
+        [-0.1291428571, 0.1291428571],
+        0.5741469816,
+    );
+}
+
+#[test]
+fn imports_native_projective_pin_fixed_distort_2026() {
+    native_projective_preview(
+        "2026",
+        "pin-fixed-distort.skp",
+        [-0.1291428571, 0.1291428571],
+        0.5741469816,
+    );
+}
+
+fn native_projective_preview(version: &str, name: &str, center_uv: [f32; 2], center_q: f32) {
+    let source = fixture(version, name);
+    let preview = convert(&source, "Проективная текстура SketchUp")
+        .unwrap_or_else(|error| panic!("{version}/{name}: {error}"));
+    let scene: Value = serde_json::from_slice(&preview.scene_json).unwrap();
+    for (bound, coordinates) in [("min", [0., 0., -1000.]), ("max", [1000., 0., 0.])] {
+        for (axis, expected) in coordinates.into_iter().enumerate() {
+            let actual = scene["bounds"][bound][axis].as_f64().unwrap();
+            assert!((actual - expected).abs() < 0.02, "{actual} != {expected}");
+        }
+    }
+    assert!(scene["panels"].as_array().unwrap().is_empty());
+
+    let (doc, bin) = glb_document(&preview.glb);
+    assert_eq!(doc["images"].as_array().unwrap().len(), 1);
+    assert_eq!(doc["images"][0]["mimeType"], "image/jpeg");
+    let image_view = &doc["bufferViews"][doc["images"][0]["bufferView"].as_u64().unwrap() as usize];
+    let image_offset = image_view["byteOffset"].as_u64().unwrap() as usize;
+    let image_length = image_view["byteLength"].as_u64().unwrap() as usize;
+    let model = Model::parse(&source).unwrap();
+    let original = model
+        .materials
+        .iter()
+        .find_map(|material| match material {
+            Material::Textured {
+                name, image_bytes, ..
+            } if name == "[Wood Floor Light]" => image_bytes.as_deref(),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(image_length, 17984);
+    assert_eq!(&bin[image_offset..image_offset + image_length], original);
+
+    let surfaces: Vec<_> = doc["meshes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
+        .filter(|primitive| primitive["mode"] == 4)
+        .collect();
+    assert_eq!(surfaces.len(), 2);
+    let plain = &surfaces[0]["attributes"];
+    assert_eq!(vertex(&doc, bin, &plain["NORMAL"], 0), [0., -1., 0.]);
+    assert!(plain.get("_PERO_Q").is_none());
+    let textured = surfaces[1];
+    let material = &doc["materials"][textured["material"].as_u64().unwrap() as usize];
+    assert_eq!(
+        material["pbrMetallicRoughness"]["baseColorTexture"]["index"],
+        0
+    );
+    let attrs = &textured["attributes"];
+    assert_eq!(vertex(&doc, bin, &attrs["NORMAL"], 0), [0., 1., 0.]);
+    let q_entry = &doc["accessors"][attrs["_PERO_Q"].as_u64().unwrap() as usize];
+    assert_eq!(q_entry["type"], "SCALAR");
+    assert_eq!(q_entry["componentType"], 5126);
+    assert_eq!(q_entry["count"], 6);
+
+    let mut center_samples = 0;
+    for triangle in [0, 3] {
+        let [a, b, c] = [triangle, triangle + 1, triangle + 2].map(|index| {
+            let [x, _, z] = vertex(&doc, bin, &attrs["POSITION"], index);
+            Vec2::new(x, z)
+        });
+        let signed_area = (b - a).perp_dot(c - a);
+        let from_a = Vec2::new(0.5, -0.5) - a;
+        let weight_b = from_a.perp_dot(c - a) / signed_area;
+        let weight_c = (b - a).perp_dot(from_a) / signed_area;
+        let weights = [1. - weight_b - weight_c, weight_b, weight_c];
+        if weights.iter().any(|weight| *weight < -1e-6) {
+            continue;
+        }
+        let mut weighted_q = 0.;
+        let mut weighted_uvq = Vec2::ZERO;
+        for (corner, weight) in weights.into_iter().enumerate() {
+            let [q] = float_attribute(&doc, bin, &attrs["_PERO_Q"], triangle + corner);
+            let uv = Vec2::from_array(float_attribute(
+                &doc,
+                bin,
+                &attrs["TEXCOORD_0"],
+                triangle + corner,
+            ));
+            weighted_q += weight * q;
+            weighted_uvq += weight * q * uv;
+        }
+        let uv = weighted_uvq / weighted_q;
+        assert!((weighted_q - center_q).abs() < 1e-6, "Q = {weighted_q}");
+        assert!((uv.x - center_uv[0]).abs() < 1e-6, "U = {}", uv.x);
+        assert!((1. - uv.y - center_uv[1]).abs() < 1e-6, "V = {}", 1. - uv.y);
+        center_samples += 1;
+    }
+    assert!(center_samples > 0);
+}
+
+#[test]
+fn preserves_ordinary_texture_mapping_with_native_pin_roundoff() {
+    for version in ["2017", "2026"] {
+        let preview = convert(&fixture(version, "texture-rot45.skp"), "Поворот текстуры").unwrap();
+        let (doc, bin) = glb_document(&preview.glb);
+        let texture = doc["meshes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
+            .find(|primitive| {
+                let material = &doc["materials"][primitive["material"].as_u64().unwrap() as usize];
+                material["pbrMetallicRoughness"]
+                    .get("baseColorTexture")
+                    .is_some()
+            })
+            .unwrap();
+        let attrs = &texture["attributes"];
+        assert!(attrs.get("_PERO_Q").is_none(), "{version}");
+        let origin = (0..6)
+            .find(|&index| vertex(&doc, bin, &attrs["POSITION"], index) == [0.; 3])
+            .unwrap();
+        assert_eq!(
+            float_attribute(&doc, bin, &attrs["TEXCOORD_0"], origin),
+            [0.; 2]
+        );
+    }
+}
+
+#[test]
+fn supplies_unit_denominators_to_affine_faces_in_the_same_primitive() {
+    let mut model = Model::parse(&fixture("2026", "pin-one.skp")).unwrap();
+    let mesh = &mut model
+        .geometry
+        .iter_mut()
+        .find(|run| run.def_index.is_none())
+        .unwrap()
+        .mesh;
+    let mut affine_face = mesh.faces[0].clone();
+    let vertex_at = |x: f64, y: f64| {
+        mesh.vertices
+            .iter()
+            .position(|point| (point[0] - x).abs() < 1e-8 && (point[1] - y).abs() < 1e-8)
+            .unwrap() as u32
+    };
+    let bottom = vertex_at(1., 0.);
+    let top = vertex_at(1., 1.);
+    let outside = mesh.vertices.len() as u32;
+    mesh.vertices.push([2., 0., 0.]);
+    for (pid, v0, v1) in [(50_001, bottom, outside), (50_002, outside, top)] {
+        mesh.edges.push(MeshEdge {
+            pid,
+            v0,
+            v1,
+            ..Default::default()
+        });
+    }
+    affine_face.pid = 50_003;
+    affine_face.outer = vec![top, outside, bottom];
+    affine_face.texture = None;
+    mesh.faces.push(affine_face);
+    let bytes = Document::from_model(&model).unwrap().write().unwrap();
+    let preview = convert(&bytes, "Грани с общим материалом").unwrap();
+    let (doc, bin) = glb_document(&preview.glb);
+    let attrs = doc["meshes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|mesh| mesh["primitives"].as_array().unwrap())
+        .map(|primitive| &primitive["attributes"])
+        .find(|attribute| attribute.get("_PERO_Q").is_some())
+        .unwrap();
+    let q_entry = &doc["accessors"][attrs["_PERO_Q"].as_u64().unwrap() as usize];
+    assert_eq!(q_entry["count"], 9);
+    let q_at = |index| float_attribute::<1>(&doc, bin, &attrs["_PERO_Q"], index)[0];
+    assert!((0..6).any(|index| (q_at(index) - 1.).abs() > 0.1));
+    for index in 6..9 {
+        assert_eq!(q_at(index), 1.);
+    }
 }
