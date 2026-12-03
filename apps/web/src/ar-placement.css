@@ -1,0 +1,63 @@
+.ar-placement-dialog,
+.ar-placement-controls {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ar-placement-dialog :is(.mantine-Input-input, .mantine-Button-root) { min-height: 44px; }
+.ar-placement-dialog .mantine-Button-label { white-space: normal; text-align: start; }
+
+.ar-quick-look-link {
+  display: inline-flex;
+  gap: var(--mantine-spacing-xs);
+  align-items: center;
+  min-height: 44px;
+  min-width: 0;
+  max-width: 100%;
+  padding: 8px 14px;
+  border-radius: var(--mantine-radius-default);
+  background: var(--mantine-primary-color-filled);
+  color: var(--mantine-color-white);
+  font-weight: 650;
+  font-size: var(--mantine-font-size-sm);
+  text-decoration: none;
+}
+
+.ar-quick-look-link::after { content: attr(aria-label); }
+.ar-quick-look-link:hover { background: var(--mantine-primary-color-filled-hover); }
+.ar-quick-look-link:focus-visible { outline: 2px solid var(--accent-ink); outline-offset: 3px; }
+.ar-quick-look-link img { flex: 0 0 auto; }
+
+.ar-placement-host:not([data-active]),
+.ar-placement-overlay:empty { margin-block-start: calc(-1 * var(--mantine-spacing-sm)); }
+
+.ar-placement-host[data-active] {
+  min-height: 120px;
+  max-height: 45dvh;
+  overflow: hidden;
+  border-radius: var(--mantine-radius-sm);
+  background: #232726;
+}
+
+.ar-placement-host canvas { display: block; width: 100%; height: auto; }
+
+.ar-placement-controls {
+  padding: var(--mantine-spacing-sm);
+  border: 1px solid var(--line);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--surface);
+  color: var(--text);
+}
+
+.ar-placement-overlay:is(:xr-overlay, :fullscreen) {
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  padding: var(--mantine-spacing-sm);
+  padding-block-end: max(var(--mantine-spacing-sm), env(safe-area-inset-bottom));
+  pointer-events: none;
+  background: transparent;
+}
+
+.ar-placement-overlay:is(:xr-overlay, :fullscreen) .ar-placement-controls { width: min(100%, 550px); }
+.ar-placement-overlay:is(:xr-overlay, :fullscreen) .ar-placement-controls .mantine-Button-root { pointer-events: auto; }

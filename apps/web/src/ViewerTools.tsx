@@ -1,5 +1,5 @@
 import { Button, Checkbox, Loader, Slider, Stack, Text } from '@mantine/core';
-import { Camera, RotateCcw } from 'lucide-react';
+import { Camera, RotateCcw, Scan } from 'lucide-react';
 import { useId, useLayoutEffect, useRef, useState } from 'react';
 import { millimetres } from './format';
 import type { AuthoredDimension, Motion } from './types';
@@ -7,7 +7,7 @@ import type { MotionTargets } from './viewer-motion';
 import type { MotionGroup } from './viewer-tools';
 
 export function ViewerTools({ explosion, onExplosion, canCapture, capture, motions, groups, targets, onMotion,
-  rulerEnabled, rulerAvailable, rulerExplanation, onRuler, authored, authoredDimensions, onAuthored }: {
+  rulerEnabled, rulerAvailable, rulerExplanation, onRuler, authored, authoredDimensions, onAuthored, onAr }: {
   explosion: number;
   onExplosion: (value: number) => void;
   canCapture: boolean;
@@ -23,6 +23,7 @@ export function ViewerTools({ explosion, onExplosion, canCapture, capture, motio
   authored: boolean;
   authoredDimensions?: readonly AuthoredDimension[];
   onAuthored?: (shown: boolean) => void;
+  onAr?: () => void;
 }) {
   const id = useId();
   const [snapshot, setSnapshot] = useState<'idle' | 'capturing' | 'ready' | 'failed'>('idle');
@@ -94,6 +95,8 @@ export function ViewerTools({ explosion, onExplosion, canCapture, capture, motio
       {snapshot === 'ready' && <Text size="sm" role="status">Снимок PNG готов.</Text>}
       {snapshot === 'failed' && <Text size="sm" role="alert" className="form-error">Не удалось сохранить снимок PNG.</Text>}
     </section>
+    {onAr && <Button type="button" variant="default" aria-haspopup="dialog" onClick={onAr}
+      leftSection={<Scan size={16} aria-hidden="true" />}>Примерить в AR</Button>}
     {motions.length > 0 && <section aria-labelledby={id + '-motions'}>
       <Text component="h4" size="sm" fw={650} id={id + '-motions'}>Движение блоков</Text>
       <ul className="viewer-motion-list">

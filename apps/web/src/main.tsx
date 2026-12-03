@@ -3,9 +3,12 @@ import { createRoot } from 'react-dom/client';
 import { App } from './App';
 import { CadReview } from './CadReview';
 import { PeroAppearanceProvider } from './appearance';
+import { bootstrapPwaInstall } from './pwa-install';
 import '@mantine/core/styles.css';
 import './styles.css';
 import './mantine-shell.css';
+
+bootstrapPwaInstall();
 
 function readFragment(): { confirmationToken?: string; reviewToken?: string; embedToken?: string } {
   const values = new URLSearchParams(window.location.hash.slice(1));

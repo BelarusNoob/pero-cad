@@ -15,6 +15,8 @@ import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
 import { renderBazisOpenModelScript } from './bazis-export-open-script.js';
 import { registerAssemblyDocumentRoutes } from './cad-assembly-document-routes.js';
+import { registerCadAssemblyFeedbackRoutes } from './cad-assembly-feedback-routes.js';
+import { CadAssemblyFeedbackStore } from './cad-assembly-feedback-store.js';
 import { registerCadAssemblyRoutes } from './cad-assembly-routes.js';
 import { CadAssemblyStore } from './cad-assembly-store.js';
 import { registerCadCuttingRoutes } from './cad-cutting-routes.js';
@@ -371,6 +373,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     const assembly = new CadAssemblyStore(pool, objects);
     const cutting = new CadCuttingStore(pool);
     registerCadAssemblyRoutes(app, { store: assembly, cad, requireMaster, requireAssembler });
+    registerCadAssemblyFeedbackRoutes(app, { store: new CadAssemblyFeedbackStore(pool), requireMaster, requireAssembler });
     registerCadLibraryRoutes(app, { store: new CadLibraryStore(pool, cad), requireOwner: request => requireSession(request, 'write') });
     registerCadSketchRoutes(app, { cad, store: new CadSketchStore(pool), requireOwner: request => requireSession(request, 'write') });
     registerCadCuttingRoutes(app, { cad, store: cutting, requireOwner: request => requireSession(request, 'write') });
@@ -735,12 +738,16 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   }
 
   function publicSession(session: Session | null) {
+    const assembler = session?.kind === 'account' && session.account.role === 'assembler' ? session.account : undefined;
     return {
       authenticated: Boolean(session), demoAvailable: options.demoEnabled, demoSession: session?.kind === 'demo',
       ...(sendConfirmation && publicOrigin ? { registrationAvailable: true } : {}),
       ...(session?.kind === 'invite' && canUsePlanner(session.owner_key) ? { role: 'sysadmin' } : {}),
       ...(session?.kind === 'account' ? { role: session.account.role, organization: session.account.organization } : {}),
-      ...(session?.kind === 'account' && session.account.role === 'assembler' ? { mustChangePassword: session.account.mustChangePassword } : {}),
+      ...(assembler && { mustChangePassword: assembler.mustChangePassword }),
+      ...(assembler && !assembler.mustChangePassword && {
+        offlineAssemblerKey: digest(`pero-offline-assembler-v1\0${assembler.id}\0${assembler.organization.id}`),
+      }),
     };
   }
 

@@ -2,11 +2,14 @@ import { Alert, Button, Card, Loader, Text, Title } from '@mantine/core';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent } from 'react';
 import { ApiError, errorText } from './api';
-import { AssignedAssembly, readAssignments } from './AssignedAssembly';
+import { AssignedAssembly, OfflineAssignmentStatus, readAssignments } from './AssignedAssembly';
 import type { AssemblyAssignment, TrackAssignmentRequest } from './AssignedAssembly';
 import { AccountPasswordInput, accountPasswordLengthError, authError, minAccountPasswordLength, validAccountPasswordLength } from './AuthForm';
 import { dateLabel, revisionNumber } from './format';
+import type { OfflineAssemblyState as StoredOfflineAssemblyState } from './offline-assembly';
 import type { SessionExpired } from './use-cad-read';
+
+export type OfflineAssemblyState = StoredOfflineAssemblyState & { active: boolean };
 
 export function ChangeTemporaryPassword({ busy, onChangePassword }: {
   busy: boolean;
@@ -65,12 +68,15 @@ type WorkspaceNavigation = {
   onAssignment: (id: string) => void;
 };
 
-function AssignmentList({ trackRequest, onExpired, onAssignment }: WorkspaceNavigation) {
+function AssignmentList({ trackRequest, onExpired, onAssignment, offline }: WorkspaceNavigation & { offline?: OfflineAssemblyState }) {
   const [assignments, setAssignments] = useState<AssemblyAssignment[]>();
+  const [denied, setDenied] = useState(false);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
+  const offlineOnly = offline?.active === true;
 
   useLayoutEffect(() => {
+    if (offlineOnly) return;
     const abort = new AbortController();
     const current = trackRequest(abort.signal);
     let loading = false;
@@ -82,11 +88,16 @@ function AssignmentList({ trackRequest, onExpired, onAssignment }: WorkspaceNavi
         if (current()) {
           setAssignments(result.assignments);
           setError('');
+          setDenied(false);
         }
       } catch (failure) {
         if (!current()) return;
-        if (failure instanceof ApiError && failure.status === 401) onExpired(failure);
+        if (failure instanceof ApiError && failure.status === 401) {
+          setDenied(true);
+          onExpired(failure);
+        }
         else {
+          if (failure instanceof ApiError && [403, 404, 410].includes(failure.status)) setDenied(true);
           setAssignments(undefined);
           setError(errorText(failure));
         }
@@ -98,7 +109,7 @@ function AssignmentList({ trackRequest, onExpired, onAssignment }: WorkspaceNavi
     focused();
     window.addEventListener('focus', focused);
     return () => { abort.abort(); window.removeEventListener('focus', focused); };
-  }, [attempt, onExpired, trackRequest]);
+  }, [attempt, onExpired, trackRequest, offlineOnly]);
 
   function open(event: MouseEvent, id: string) {
     if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
@@ -106,23 +117,30 @@ function AssignmentList({ trackRequest, onExpired, onAssignment }: WorkspaceNavi
     onAssignment(id);
   }
 
+  const visible = offlineOnly ? offline.packages.map(record => record.manifest.assignment) : assignments;
+  const message = offlineOnly ? (denied ? 'Назначения недоступны.' : '') : error;
+
   return <main className="pero-assemblers" aria-labelledby="assembler-workplace-title">
     <div className="pero-assemblers-content">
       <Title order={1} id="assembler-workplace-title">Рабочее место сборщика</Title>
       <Card component="section" className="pero-assemblers-card" withBorder aria-labelledby="assembler-assignments-title">
         <Title order={2} id="assembler-assignments-title">Назначения</Title>
-        {error ? <Alert color="red" role="alert">
-          <Text size="sm">{error}</Text>
-          <Button type="button" variant="subtle" onClick={() => { setError(''); setAttempt(value => value + 1); }}>Повторить</Button>
-        </Alert> : !assignments ? <div className="pero-access-loading" role="status"><Loader size="sm" /><Text size="sm">Загрузка назначений…</Text></div>
-          : assignments.length === 0 ? <Text size="sm" className="pero-access-context">Назначенных проектов пока нет.</Text>
+        {offlineOnly && <Text size="sm" className="pero-access-context" role="status">Работа без сети</Text>}
+        {message ? <Alert color="red" role="alert">
+          <Text size="sm">{message}</Text>
+          {!offlineOnly && <Button type="button" variant="subtle" onClick={() => { setError(''); setAttempt(value => value + 1); }}>Повторить</Button>}
+        </Alert> : !visible ? <div className="pero-access-loading" role="status"><Loader size="sm" /><Text size="sm">Загрузка назначений…</Text></div>
+          : visible.length === 0 ? <Text size="sm" className="pero-access-context">{offlineOnly
+            ? 'Нет сохранённых назначений. Подключитесь к сети, чтобы загрузить комплекты.' : 'Назначенных проектов пока нет.'}</Text>
             : <ul className="pero-assembler-list" role="list">
-              {assignments.map(assignment => <li key={assignment.id} className="pero-assembler-row">
+              {visible.map(assignment => <li key={assignment.id} className="pero-assembler-row">
                 <div className="pero-assembler-identity">
                   <Text id={`assignment-name-${assignment.id}`} fw={600} className="pero-assembler-email">{assignment.projectName}</Text>
-                  <Text size="sm" className="pero-access-context">
+                  {!offlineOnly && <Text size="sm" className="pero-access-context">
                     Редакция {revisionNumber(assignment.revision.number)} · {dateLabel(assignment.assignedAt)}
-                  </Text>
+                  </Text>}
+                  <OfflineAssignmentStatus assignment={assignment} record={offline?.packages.find(record => record.manifest.assignment.id === assignment.id)}
+                    progress={offlineOnly ? undefined : offline?.progress} />
                 </div>
                 <Button component="a" variant="default" size="sm" px="xs" className="pero-assembler-assignment-link"
                   href={`/?assignment=${encodeURIComponent(assignment.id)}`}
@@ -135,15 +153,19 @@ function AssignmentList({ trackRequest, onExpired, onAssignment }: WorkspaceNavi
 }
 
 export function AssemblerWorkspace({ assignmentId, dark, trackRequest, onExpired, onAssignment, onAssignments,
-  expectedRevisionId, focusPartId }: WorkspaceNavigation & {
+  expectedRevisionId, focusPartId, offline, feedbackAccountKey }: WorkspaceNavigation & {
   assignmentId?: string;
   expectedRevisionId?: string;
   focusPartId?: string;
   dark: boolean;
   onAssignments: () => void;
+  offline?: OfflineAssemblyState;
+  feedbackAccountKey?: string;
 }) {
+  const record = offline?.packages.find(record => record.manifest.assignment.id === assignmentId);
   return assignmentId === undefined
-    ? <AssignmentList trackRequest={trackRequest} onExpired={onExpired} onAssignment={onAssignment} />
+    ? <AssignmentList trackRequest={trackRequest} onExpired={onExpired} onAssignment={onAssignment} offline={offline} />
     : <AssignedAssembly key={assignmentId} assignmentId={assignmentId} dark={dark} trackRequest={trackRequest}
-      onExpired={onExpired} onAssignments={onAssignments} expectedRevisionId={expectedRevisionId} focusPartId={focusPartId} />;
+      onExpired={onExpired} onAssignments={onAssignments} expectedRevisionId={expectedRevisionId} focusPartId={focusPartId}
+      offline={offline && { active: offline.active, record, progress: offline.progress }} feedbackAccountKey={feedbackAccountKey} />;
 }
