@@ -37,6 +37,98 @@ fn close(actual: f64, expected: f64) {
     assert!((actual - expected).abs() < 0.02, "{actual} != {expected}");
 }
 
+fn native_line_preview(version: &str, name: &str, segments: usize) -> (Value, Vec<[f64; 3]>) {
+    let converted = convert(&fixture(version, name), "Линии SketchUp")
+        .expect("visible source edges form a preview without faces");
+    let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+    let parts = scene["previewParts"].as_array().unwrap();
+    assert_eq!(parts.len(), 1);
+    assert_eq!(parts[0]["primitive"], "lines");
+    assert_eq!(parts[0]["appearanceEditable"], false);
+    assert!(scene["panels"].as_array().unwrap().is_empty());
+
+    let bytes = converted.glb;
+    let json_end = 20 + u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    assert_eq!(&bytes[16..20], b"JSON");
+    assert_eq!(&bytes[json_end + 4..json_end + 8], b"BIN\0");
+    let doc: Value = serde_json::from_slice(&bytes[20..json_end]).unwrap();
+    let node = doc["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|node| node["extras"]["partId"] == parts[0]["id"])
+        .unwrap();
+    let primitives = doc["meshes"][node["mesh"].as_u64().unwrap() as usize]["primitives"]
+        .as_array()
+        .unwrap();
+    assert_eq!(primitives.len(), 1);
+    let primitive = &primitives[0];
+    assert_eq!(primitive["mode"], 1);
+    assert!(!primitive.as_object().unwrap().contains_key("indices"));
+    assert_eq!(primitive["attributes"].as_object().unwrap().len(), 1);
+    let accessor =
+        &doc["accessors"][primitive["attributes"]["POSITION"].as_u64().unwrap() as usize];
+    assert_eq!(accessor["componentType"], 5126);
+    assert_eq!(accessor["type"], "VEC3");
+    assert_eq!(accessor["count"], segments * 2);
+    let view = &doc["bufferViews"][accessor["bufferView"].as_u64().unwrap() as usize];
+    let at = json_end + 8 + view["byteOffset"].as_u64().unwrap() as usize;
+    let positions: Vec<_> = bytes[at..at + 24 * segments]
+        .chunks_exact(12)
+        .map(|point| {
+            std::array::from_fn(|axis| {
+                f64::from(f32::from_le_bytes(
+                    point[4 * axis..4 * axis + 4].try_into().unwrap(),
+                )) * 1_000.
+            })
+        })
+        .collect();
+    for axis in 0..3 {
+        let min = positions
+            .iter()
+            .map(|p| p[axis])
+            .fold(f64::INFINITY, f64::min);
+        let max = positions
+            .iter()
+            .map(|p| p[axis])
+            .fold(f64::NEG_INFINITY, f64::max);
+        close(min, point(&scene["bounds"]["min"])[axis]);
+        close(max, point(&scene["bounds"]["max"])[axis]);
+        close(min, point(&parts[0]["min"])[axis]);
+        close(max, point(&parts[0]["max"])[axis]);
+    }
+    (scene, positions)
+}
+
+#[test]
+fn imports_actual_standalone_line_without_faces() {
+    for version in ["2017", "2026"] {
+        let (scene, positions) = native_line_preview(version, "single-line.skp", 1);
+        assert!(scene.get("authoredDimensions").is_none());
+        close(
+            glam::DVec3::from(positions[0]).distance(positions[1].into()),
+            1_000.0,
+        );
+    }
+}
+
+#[test]
+fn imports_actual_radius_and_the_twelve_saved_arc_segments_without_faces() {
+    for version in ["2017", "2026"] {
+        let (scene, positions) = native_line_preview(version, "dimension-radius-arc.skp", 12);
+        let dimensions = scene["authoredDimensions"].as_array().unwrap();
+        assert_eq!(dimensions.len(), 1);
+        let radius = &dimensions[0];
+        assert_eq!(radius["kind"], "radius");
+        assert_eq!(radius["source"], "skp");
+        close(radius["valueMm"].as_f64().unwrap(), 500.0);
+        let center = glam::DVec3::from(point(&radius["start"]));
+        for position in positions {
+            close(center.distance(position.into()), 500.0);
+        }
+    }
+}
+
 #[test]
 fn imports_actual_linear_dimensions_in_world_millimetres() {
     for version in ["2017", "2026"] {

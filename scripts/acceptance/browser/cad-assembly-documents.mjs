@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, open, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
@@ -10,6 +10,7 @@ import { cadAcceptanceOrigin } from './cad-import.mjs';
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
   file: { type: 'string' },
+  'large-file': { type: 'string' },
   'screenshots-dir': { type: 'string' },
 } });
 const base = cadAcceptanceOrigin(values['base-url']);
@@ -55,21 +56,38 @@ async function preview(page) {
   return dialog;
 }
 
+async function importProject(file, name) {
+  const submitted = await json(await owner.request.post(api + '/imports', {
+    headers: { 'Idempotency-Key': randomUUID() },
+    multipart: { file: { name, mimeType: 'application/octet-stream', buffer: await readFile(file) } },
+  }), 202);
+  const url = api + '/projects/' + submitted.project.id;
+  for (let attempt = 0; attempt < 160; attempt++) {
+    const { project } = await json(await owner.request.get(url), 200);
+    assert.notEqual(project.status, 'failed', project.error || 'Модель должна подготовиться.');
+    if (project.status === 'ready') return { project, url };
+    await pause(250);
+  }
+  assert.fail('Не удалось получить подготовленную редакцию.');
+}
+
+async function inspectArchive(download) {
+  assert.equal(await download.failure(), null);
+  const handle = await open(await download.path(), 'r');
+  try {
+    const { size } = await handle.stat();
+    assert.ok(size > 22);
+    const tail = Buffer.alloc(22);
+    assert.equal((await handle.read(tail, 0, tail.length, size - tail.length)).bytesRead, tail.length);
+    assert.equal(tail.readUInt32LE(0), 0x06054b50, 'Выгрузка завершилась центральным каталогом ZIP.');
+    return { bytes: size, entries: tail.readUInt16LE(10) };
+  } finally { await handle.close(); }
+}
+
 try {
   owner = await browser.newContext(mobile);
   await json(await owner.request.post(base + '/api/web/session', { data: { token: invite }, maxRedirects: 0 }), 200);
-  const submitted = await json(await owner.request.post(api + '/imports', {
-    headers: { 'Idempotency-Key': randomUUID() },
-    multipart: { file: { name: 'Контроль сборочных видов.b3d', mimeType: 'application/octet-stream', buffer: await readFile(values.file) } },
-  }), 202);
-  const projectPath = api + '/projects/' + submitted.project.id;
-  let project;
-  for (let attempt = 0; attempt < 160; attempt++) {
-    ({ project } = await json(await owner.request.get(projectPath), 200));
-    if (project.status === 'ready' || project.status === 'failed') break;
-    await pause(250);
-  }
-  assert.equal(project.status, 'ready');
+  const { project, url: projectPath } = await importProject(values.file, 'Контроль сборочных видов.b3d');
   const revision = project.revisions[0].id;
   const documents = projectPath + '/revisions/' + revision + '/assembly-documents';
   const index = await json(await owner.request.get(documents), 200);
@@ -151,9 +169,37 @@ try {
   assert.equal((await allow(false)).status(), 200);
   await guestDialog.waitFor({ state: 'hidden' });
   await trigger.waitFor({ state: 'hidden' });
+  let largeArchive;
+  if (values['large-file']) {
+    const large = await importProject(values['large-file'], 'Крупный сборочный комплект.b3d');
+    const largeRevision = large.project.revisions[0].id;
+    const path = large.url + '/revisions/' + largeRevision + '/assembly-documents';
+    const { plan } = await json(await owner.request.get(path), 200);
+    assert.equal(plan.scopes[0].pdfVolumesInZip, true);
+    await page.goto(base + '/?cad=' + large.project.id);
+    await page.locator('[data-model-phase="ready"]').waitFor({ timeout: 45_000 });
+    await actions.tap();
+    await openAssembly(page);
+    const largeDialog = await preview(page);
+    const downloadLink = largeDialog.getByRole('link', { name: 'Скачать ZIP с томами PDF', exact: true });
+    assert.match(await downloadLink.getAttribute('href'), new RegExp(`/revisions/${largeRevision}/assembly-documents/package`));
+    assert.equal(await largeDialog.getByRole('button', { name: 'Скачать комплект PDF', exact: true }).count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), mobile.viewport.width);
+    if (values['screenshots-dir']) {
+      await downloadLink.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(values['screenshots-dir'], 'assembly-volumes-320.png'), animations: 'disabled' });
+    }
+    const receiving = page.waitForEvent('download', { timeout: 120_000 });
+    await downloadLink.tap();
+    const download = await receiving;
+    assert.match(download.suggestedFilename(), /\.zip$/iu);
+    largeArchive = await inspectArchive(download);
+    assert.ok(largeArchive.entries > 300);
+    if (values['screenshots-dir']) await download.saveAs(join(values['screenshots-dir'], 'assembly-volumes.zip'));
+  }
   console.log(JSON.stringify({ scenario: 'cad-assembly-documents', status: 'passed', project: project.id, revision,
     productParts: product.partIds.length, unitParts: unit.partIds.length, productViews: product.views.length,
-    svgPngPdfZip: true, originalStayedPrivate: true, revoked: true, widths: [320, 390] }));
+    svgPngPdfZip: true, originalStayedPrivate: true, revoked: true, largeArchive, widths: [320, 390] }));
 } catch (failure) {
   let message = failure instanceof Error ? failure.message : String(failure);
   for (const value of [invite, guestToken].filter(Boolean)) message = message.replaceAll(value, '[скрыто]');

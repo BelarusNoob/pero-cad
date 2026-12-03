@@ -1,7 +1,8 @@
-import { describe, expect, it } from 'vitest';
-import { createAssemblyDocumentPlan, renderAssemblyViewSvg } from '../src/assembly-documents.js';
+import { describe, expect, it, vi } from 'vitest';
+import { createAssemblyDocumentPlan, createAssemblyDocumentRenderer, renderAssemblyViewSvg } from '../src/assembly-documents.js';
 import { line, rectangle } from '../src/contours.js';
-import { readGlbArtifact, type GlbArtifact } from '../src/glb-artifact.js';
+import * as glbArtifact from '../src/glb-artifact.js';
+import type { GlbArtifact } from '../src/glb-artifact.js';
 import { makeGlb } from '../src/glb.js';
 import type { Scene, ScenePanel, Vec2 } from '../src/spec.js';
 
@@ -36,7 +37,7 @@ function scene(): Scene {
 }
 
 function alteredGlb(glb: Buffer, change: (doc: GlbArtifact['doc']) => void) {
-  const asset = readGlbArtifact(glb);
+  const asset = glbArtifact.readGlbArtifact(glb);
   change(asset.doc);
   const bytes = Buffer.from(JSON.stringify(asset.doc));
   const json = Buffer.alloc(Math.ceil(bytes.length / 4) * 4, 32);
@@ -128,6 +129,33 @@ describe('состав и сборочные виды сохранённой р�
       .toBeUndefined();
   });
 
+  it('читает GLB и строит индекс деталей один раз для нескольких сборочных видов', () => {
+    const model = scene();
+    const bytes = makeGlb(model);
+    const expectedPlan = createAssemblyDocumentPlan(model);
+    const [, left, right] = expectedPlan.scopes;
+    const expectedLeft = renderAssemblyViewSvg(model, bytes, left, left.views[0], revision);
+    const expectedRight = renderAssemblyViewSvg(model, bytes, right, right.views[0], revision);
+    expect(expectedLeft).toContain('data-part-id="left-base"');
+    expect(expectedRight).toContain('data-part-id="right-base"');
+
+    const read = vi.spyOn(glbArtifact, 'readGlbArtifact');
+    const traverse = vi.spyOn(glbArtifact, 'glbParts');
+    try {
+      const { plan, render } = createAssemblyDocumentRenderer(model, bytes);
+      expect(plan).toEqual(expectedPlan);
+      expect(render(left, left.views[0], revision)).toBe(expectedLeft);
+      expect(render({ ...left, partIds: [...left.partIds].reverse() }, left.views[0], revision)).toBeUndefined();
+      expect(render(right, left.views[0], revision)).toBeUndefined();
+      expect(render(right, right.views[0], revision)).toBe(expectedRight);
+      expect(read).toHaveBeenCalledTimes(1);
+      expect(traverse).toHaveBeenCalledTimes(1);
+    } finally {
+      read.mockRestore();
+      traverse.mockRestore();
+    }
+  });
+
   it('указывает число неподтверждённых экземпляров во всём изделии на общем листе и листе узла', () => {
     const model = scene();
     const glb = makeGlb(model);
@@ -140,6 +168,22 @@ describe('состав и сборочные виды сохранённой р�
     for (const scope of [plan.scopes[0], unit]) {
       const svg = renderAssemblyViewSvg(model, glb, scope, scope.views[0], revision)!;
       expect(svg).toContain('Крепёж всего изделия без подтверждённой геометрии — 10 экз.');
+      expect(svg).toContain(orderNote);
+    }
+  });
+
+  it('показывает неполноту сохранённой геометрии на общем и модульном сборочных листах', () => {
+    const model = { ...scene(), unresolvedB3dSweepBodies: 2, unresolvedB3dBendThickness: 3,
+      unresolvedB3dFasteners: 5 };
+    const plan = createAssemblyDocumentPlan(model);
+    const notes = ['Тела без подтверждённого положения сечения — 2.',
+      'Гибы без подтверждённой стороны толщины — 3.'];
+    expect(plan.geometryNotes).toEqual(notes);
+    const glb = makeGlb(model);
+    for (const scope of [plan.scopes[0], plan.scopes.find(scope => scope.key === 'module:left')!]) {
+      const svg = renderAssemblyViewSvg(model, glb, scope, scope.views[0], revision)!;
+      for (const note of notes) expect(svg).toContain(note);
+      expect(svg).toContain('Крепёж всего изделия без подтверждённой геометрии — 5 экз.');
       expect(svg).toContain(orderNote);
     }
   });

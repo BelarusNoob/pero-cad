@@ -115,6 +115,35 @@ function visiblyChanged(diff, message) {
   assert.ok(diff.strong >= diff.pixels * .01, `${message} (${JSON.stringify(diff)})`);
 }
 
+async function checkXray(page, normalFrame) {
+  const width = page.viewportSize().width;
+  const group = page.getByRole('group', { name: 'Отображение панелей', exact: true });
+  const xray = group.getByRole('button', { name: 'Рентген', exact: true });
+  const revision = await modelOf(page).getAttribute('data-model-revision');
+  await xray.press('Enter');
+  assert.equal(await xray.getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+  const tools = await toolsPanel(page);
+  assert.equal(await tools.getByRole('button', { name: 'Линейка', exact: true }).isEnabled(), true);
+  const transparentFrame = await snapshot(page, tools);
+  const changed = await pixelDifference(page, normalFrame, transparentFrame);
+  visiblyChanged(changed, 'Рентген должен заметно изменить изображение модели');
+  await page.keyboard.press('Escape');
+  await tools.waitFor({ state: 'hidden' });
+  const opaque = group.getByRole('button', { name: 'Закрашенные панели', exact: true });
+  await opaque.click();
+  assert.equal(await opaque.getAttribute('aria-pressed'), 'true');
+  assert.equal(await xray.getAttribute('aria-pressed'), 'false');
+  const after = await toolsPanel(page);
+  const restored = await pixelDifference(page, normalFrame, await snapshot(page, after));
+  assert.ok(restored.changed <= restored.pixels * .001 && restored.meanRgbDelta <= .015 && restored.alpha === 0,
+    `Переключение восстанавливает прежнее оформление (${JSON.stringify(restored)})`);
+  await page.keyboard.press('Escape');
+  await after.waitFor({ state: 'hidden' });
+  assert.equal(await modelOf(page).getAttribute('data-model-revision'), revision);
+  return { changed, transparentFrame };
+}
+
 function members(scene, group) {
   const groupIds = new Set([group.id]);
   for (const _ of scene.groups) {
@@ -192,6 +221,7 @@ try {
   await page.getByRole('button', { name: toolsName, exact: true }).and(page.locator(':focus')).waitFor();
   const unchanged = (await json(await owner.request.get(projectPath), 200)).project;
   assert.equal(unchanged.revisions[0].id, revision, 'Инструменты просмотра не создают новую редакцию');
+  const ownerXray = await checkXray(page, restored);
 
   const published = await json(await owner.request.post(projectPath + '/review', { data: { revisionId: revision } }), 201);
   token = published.token;
@@ -214,15 +244,22 @@ try {
     headers: { Authorization: 'Bearer ' + token, 'X-Pero-Review-Id': published.review.id },
   });
   assert.equal(source.status(), 403, 'Снимок не расширяет доступ к исходнику');
-
   const screenshots = values['screenshots-dir'];
   if (screenshots) {
     await mkdir(screenshots, { recursive: true });
+    await guestPage.screenshot({ path: join(screenshots, 'guest-tools-390.png'), animations: 'disabled' });
+  }
+  await guestPage.keyboard.press('Escape');
+  await guestTools.waitFor({ state: 'hidden' });
+  const guestXray = await checkXray(guestPage, guestSpread);
+
+  if (screenshots) {
     await Promise.all([
       writeFile(join(screenshots, 'owner-open.png'), opened),
       writeFile(join(screenshots, 'owner-exploded.png'), spread),
       writeFile(join(screenshots, 'guest-exploded.png'), guestSpread),
-      guestPage.screenshot({ path: join(screenshots, 'guest-tools-390.png'), animations: 'disabled' }),
+      writeFile(join(screenshots, 'owner-xray.png'), ownerXray.transparentFrame),
+      writeFile(join(screenshots, 'guest-xray.png'), guestXray.transparentFrame),
     ]);
   }
   const revoked = await owner.request.delete(reviewUrl);
@@ -232,6 +269,7 @@ try {
   const movingParts = block.parts.length;
   console.log(JSON.stringify({ scenario: 'cad-view-tools', status: 'passed', project: project.id, revision,
     movingParts, stationaryParts: totalParts - movingParts, reversible: true, originalStayedPrivate: true,
+    xray: { owner: ownerXray.changed, guest: guestXray.changed },
     pixelDifferences: { opening: openingDiff, spread: spreadDiff, restored: restoreDiff, repeated: repeatedDiff, guest: guestDiff },
     snapshotSha256: createHash('sha256').update(spread).digest('hex') }));
 } catch (failure) {

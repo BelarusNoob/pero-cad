@@ -50,7 +50,7 @@ export type { ProductionChecks, ProductionCheckKind, ProductionCheckStatus, Prod
 export { createPartDrawing, listPanelDrawings } from './part-drawing.js';
 export { renderPartDrawingSvg } from './part-drawing-svg.js';
 export type { PanelDrawing, PanelDrawingEntry, PanelDrawingView } from './part-drawing-types.js';
-export { createAssemblyDocumentPlan, renderAssemblyViewSvg } from './assembly-documents.js';
+export { createAssemblyDocumentPlan, createAssemblyDocumentRenderer, renderAssemblyViewSvg } from './assembly-documents.js';
 export { DrawingFormatLimit, DrawingFormatUnavailable, renderDrawingPng, renderDrawingsPdf } from './drawing-formats.js';
 export type {
   AssemblyDocumentPlan, AssemblyDocumentScope, AssemblyDocumentView, AssemblyPackageFormat, DrawingFileFormat,

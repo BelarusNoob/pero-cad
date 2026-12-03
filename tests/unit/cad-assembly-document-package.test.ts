@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
+import { buffer } from 'node:stream/consumers';
 import { unzipSync } from 'fflate';
 import { PDFDocument } from 'pdf-lib';
 import { describe, expect, it } from 'vitest';
-import { buildAssemblyDocumentPackage } from '../../apps/api/src/web/cad-assembly-document-package.js';
+import { assemblyPackageUsesVolumes, buildAssemblyDocumentPackage,
+  streamAssemblyDocumentPackage } from '../../apps/api/src/web/cad-assembly-document-package.js';
 import { createAssemblyDocumentPlan } from '../../packages/web-model/src/assembly-documents.js';
 import { DrawingFormatUnavailable } from '../../packages/web-model/src/drawing-formats.js';
 import { makeGlb } from '../../packages/web-model/src/glb.js';
@@ -71,4 +73,30 @@ describe('производственный комплект редакции', (
     await expect(buildAssemblyDocumentPackage({ ...scenario(), glb: Buffer.alloc(0), format: 'pdf' }))
       .rejects.toBeInstanceOf(DrawingFormatUnavailable);
   });
+
+  it('передаёт весь крупный комплект с томами PDF и проверяемым манифестом', async () => {
+    const panels = Array.from({ length: 75 }, (_, index) => panel(`part-${index}`, 'case-a', `Панель ${index + 1}`, index * 700));
+    const large: Scene = { ...scene, modules: [scene.modules[0]], panels, bounds: { min: [0, 0, 0], max: [52_400, 400, 18] } };
+    const [product] = createAssemblyDocumentPlan(large).scopes;
+    const assertCurrent = async () => {};
+    expect(assemblyPackageUsesVolumes(product, new Set(panels.map(part => part.id)))).toBe(true);
+    const archive = streamAssemblyDocumentPackage({ scene: large, glb: makeGlb(large), scope: product, revision }, assertCurrent);
+    const files = unzipSync(await buffer(archive));
+    const manifest = JSON.parse(new TextDecoder().decode(files['manifest.json']));
+    expect(manifest.detailPanels).toEqual({ included: 75, inScope: 75 });
+    expect(manifest.omitted).toEqual([]);
+    expect(manifest.pdfVolumes).toEqual([
+      { path: 'pdf/volume-001.pdf', startPage: 1, endPage: 224 },
+      { path: 'pdf/volume-002.pdf', startPage: 225, endPage: 226 },
+    ]);
+    for (const { path, startPage, endPage } of manifest.pdfVolumes) {
+      expect((await PDFDocument.load(files[path])).getPageCount()).toBe(endPage - startPage + 1);
+    }
+    expect(files['parts/0075/edge-004.svg']).toBeDefined();
+    expect(manifest.files).toHaveLength(Object.keys(files).length - 1);
+    for (const { path, sha256, size } of manifest.files) {
+      expect(createHash('sha256').update(files[path]).digest('hex')).toBe(sha256);
+      expect(files[path]).toHaveLength(size);
+    }
+  }, 120_000);
 });
