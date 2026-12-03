@@ -190,6 +190,18 @@ export function makeCatalogMeshB3dFixture({ missingEntry = false } = {}) {
   return nativeDocument(23, 15, node('Model', group), catalog);
 }
 
+export function makeEdgeTreatmentB3dFixture() {
+  const corners = [[0, 0], [500, 0], [500, 300], [0, 300]];
+  const band = [1, 1, 3, 4].map((allowance, index) => node('Butt', ...fields([['Elem', index], ['Mat', 'Контрольная кромка'],
+    ['Sign', 'К1'], ['Thick', 1], ['Width', 0], ['Clip', false], ['Allowance', allowance], ['Overhung', index < 2 ? .5 : 0]]),
+    ...(index < 2 ? [field('Cut', 0)] : [])));
+  const part = node('Obj', ...fields([['ID', 400], ['Type', 4002], ['Name', 'Контрольная панель'], ['Mat', 'Контрольная плита'],
+    ['Thick', 18], ['TexDir', 1], ['TexAngle', Math.PI / 2], ['MtWidth', 3000], ['Vis', true]]),
+    transform(0, 0, 0), node('Params', node('CutSections')), node('Butts', ...band),
+    contour('Contour', corners.map((point, index) => line(point, corners[(index + 1) % corners.length]))));
+  return nativeDocument(23, 15, node('Model', part));
+}
+
 export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts = 1, fault, labels = [] } = {}) {
   const room = node('Obj', ...fields([['Type', 1001], ['Name', 'Контрольная рамка'], ['ID', 100], ['Color', 0],
     ['Width', 2150], ['Height', 1200], ['Depth', 450], ['GridSize', 0], ['LDistance', 0]]), node('Params'));
@@ -208,8 +220,9 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   const [output, mode, extra] = process.argv.slice(2);
   const fixtures = new Map([[undefined, makeWorkshopB3dFixture], ['--expanded-tree', makeExpandedTreeB3dFixture], ['--native-mesh', makeNativeMeshB3dFixture]]);
   fixtures.set('--catalog-mesh', makeCatalogMeshB3dFixture);
+  fixtures.set('--edge-treatment', makeEdgeTreatmentB3dFixture);
   const fixture = fixtures.get(mode);
   if (!output || extra !== undefined || !fixture)
-    throw new Error('Укажите путь нового контрольного B3D и при необходимости --expanded-tree, --native-mesh или --catalog-mesh.');
+    throw new Error('Укажите путь нового контрольного B3D и при необходимости --expanded-tree, --native-mesh, --catalog-mesh или --edge-treatment.');
   await writeFile(output, fixture(), { flag: 'wx' });
 }

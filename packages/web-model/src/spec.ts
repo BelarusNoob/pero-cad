@@ -332,6 +332,9 @@ export type Edge = {
   materialId: string;
   thickness: number;
   width: number;
+  allowanceMm?: number;
+  overhangMm?: number;
+  cutIndex?: number;
 };
 export type Frame = {
   origin: Vec3;
