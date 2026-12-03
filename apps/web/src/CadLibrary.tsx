@@ -1,18 +1,18 @@
-import { Alert, Button, Drawer, Loader, Select, Stack, Text, TextInput, Tree, useTree } from '@mantine/core';
+import { ActionIcon, Alert, Button, Drawer, Group, Loader, Select, Stack, Text, TextInput, Title, Tree, useTree } from '@mantine/core';
 import type { TreeNodeData } from '@mantine/core';
 import { useDebouncedValue } from '@mantine/hooks';
-import { ChevronRight, FileBox, Folder, FolderOpen, Search } from 'lucide-react';
+import { ChevronRight, Ellipsis, FileBox, Folder, FolderOpen, FolderPlus, Search } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ApiError, errorText } from './api';
 import { cadLibraryApi, cadPriceByn } from './cad-library-api';
 import type { CadLibraryFolder, CadLibraryProject, CadLibraryProjectFields, CadProjectSummary } from './cad-library-api';
+import { CadCollectionRows } from './CadCollection';
 import { CadPriceInput } from './CadPriceInput';
 import { Dialog } from './Dialog';
 import { dateLabel, money } from './format';
 import type { Decimal } from './types';
 import type { SessionExpired } from './use-cad-read';
-import './cad-library.css';
 
 const all = 'all';
 const unfiled = 'unfiled';
@@ -197,21 +197,22 @@ export function CadLibrary({ compact, statusLabels, onProject, onExpired, trackR
     return () => { abort.abort(); window.clearTimeout(timer); };
   }, [query, folder, key, retry, onExpired, trackRequest]);
 
-  return <section className="cad-card cad-model-library" aria-labelledby="cad-models-title">
-    <h2 id="cad-models-title">Загруженные модели</h2>
-    <div className="cad-library-toolbar">
-      <TextInput aria-label="Поиск по названию или номеру заказа" placeholder="Название модели или номер заказа"
+  return <Stack role="region" aria-labelledby="cad-models-title" gap="md">
+    <Title order={2} size="h3" id="cad-models-title">Загруженные модели</Title>
+    <Group gap="xs">
+      <TextInput className="cad-library-search" aria-label="Поиск по названию или номеру заказа" placeholder="Название модели или номер заказа"
         value={input} onChange={event => setInput(event.target.value)} maxLength={120}
         leftSection={<Search size={16} aria-hidden="true" />} />
-      {available && <div className="cad-actions">
-        <Button type="button" variant="default" size="sm" onClick={() => setEditor({ kind: 'new-folder', parentId: selectedFolder?.id ?? null })}>
+      {available && <Group gap="xs">
+        <Button type="button" variant="default" size="sm" leftSection={<FolderPlus size={16} aria-hidden="true" />}
+          onClick={() => setEditor({ kind: 'new-folder', parentId: selectedFolder?.id ?? null })}>
           Новая папка
         </Button>
         {selectedFolder && <Button type="button" variant="default" size="sm" onClick={() => setEditor({ kind: 'folder', folder: selectedFolder })}>
           Настроить папку
         </Button>}
-      </div>}
-    </div>
+      </Group>}
+    </Group>
     <div className={available ? 'cad-library-grid' : undefined}>
       {available && <Tree aria-label="Папки моделей" data={treeData} tree={tree} selectOnClick expandOnSpace={false}
         allowRangeSelection={false} levelOffset="sm" className="cad-folder-tree" onKeyDown={event => {
@@ -222,7 +223,8 @@ export function CadLibrary({ compact, statusLabels, onProject, onExpired, trackR
           <div {...elementProps} data-open={expanded || undefined}>
             {hasChildren ? <ChevronRight className="cad-folder-chevron" size={14} aria-hidden="true" />
               : selected ? <FolderOpen size={16} aria-hidden="true" /> : <Folder size={16} aria-hidden="true" />}
-            <span>{node.label}</span>
+            <Text component="span" size="sm" truncate className="cad-folder-label-text"
+              title={typeof node.label === 'string' ? node.label : undefined}>{node.label}</Text>
           </div>} />}
       <div className="cad-library-results">
         {!projects && !error && <div className="pero-access-loading" role="status"><Loader size="sm" /><Text size="sm">Загружаем список…</Text></div>}
@@ -230,27 +232,25 @@ export function CadLibrary({ compact, statusLabels, onProject, onExpired, trackR
           <Text size="sm">{error}</Text>
           <Button type="button" variant="subtle" onClick={() => setRetry(value => value + 1)}>Обновить</Button>
         </Stack></Alert>}
-        {projects?.length === 0 && <p className="muted">{query ? 'Модели не найдены.' : 'Здесь появятся загруженные модели.'}</p>}
-        {!!projects?.length && <ul className="cad-project-list">
-          {projects.map(project => <li key={project.id} className="cad-library-project">
-            <button type="button" className="project-item" onClick={() => onProject(project.id)}>
-              <span className="project-item-icon"><FileBox size={17} /></span>
-              <span className="project-item-content"><strong title={project.name}>{project.name}</strong>
-                <small>{statusLabels[project.status]} · {dateLabel(project.updatedAt)}</small>
-              </span>
-            </button>
-            {(project.orderNumber || project.priceByn !== null) && <Text size="sm" className="cad-library-order">
-              {project.orderNumber && <>Заказ {project.orderNumber}</>}
-              {project.orderNumber && project.priceByn !== null && ' · '}
-              {project.priceByn !== null && money(project.priceByn as Decimal)}
-            </Text>}
-            {available && <Button type="button" size="compact-sm" variant="subtle" className="cad-library-edit"
-              onClick={() => setEditor({ kind: 'project', id: project.id })}>Данные заказа</Button>}
-          </li>)}
-        </ul>}
+        {projects?.length === 0 && <Text size="sm" c="dimmed">{query ? 'Модели не найдены.' : 'Здесь появятся загруженные модели.'}</Text>}
+        {!!projects?.length && <CadCollectionRows compact={compact} icon={<FileBox size={18} />} dataLabel="Модель" onOpen={onProject}
+          rows={projects.map(project => ({
+            id: project.id,
+            name: project.name,
+            updated: dateLabel(project.updatedAt) ?? '',
+            detail: <Text size="xs" component="span" c={project.status === 'failed' ? 'var(--error)' : 'dimmed'}>
+              {statusLabels[project.status]}
+              {project.orderNumber && <> · Заказ {project.orderNumber}</>}
+              {project.priceByn !== null && <> · {money(project.priceByn as Decimal)}</>}
+            </Text>,
+            action: available ? <ActionIcon type="button" variant="subtle" size={compact ? 44 : 36}
+              aria-label="Данные заказа" title="Данные заказа" onClick={() => setEditor({ kind: 'project', id: project.id })}>
+              <Ellipsis size={19} aria-hidden="true" />
+            </ActionIcon> : undefined,
+          }))} />}
       </div>
     </div>
     {editor && <LibraryEditor editor={editor} folders={folders} compact={compact} trackRequest={trackRequest} onExpired={onExpired}
       onClose={() => setEditor(undefined)} onSaved={() => { setEditor(undefined); setRetry(value => value + 1); }} />}
-  </section>;
+  </Stack>;
 }

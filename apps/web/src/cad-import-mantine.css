@@ -71,12 +71,15 @@
 }
 
 .cad-upload-progress {
-  display: grid;
-  gap: 5px;
   min-width: 0;
   max-width: 560px;
 }
 
-.cad-upload input[type='file'] {
+.cad-upload-file-name {
   min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 47.99375em) {
+  .cad-upload .mantine-Button-root { min-height: 44px; }
 }

@@ -1,18 +1,55 @@
-.cad-library.cad-library-with-folders {
-  grid-template-columns: minmax(0, 320px) minmax(0, 1fr);
-  width: min(100%, 1120px);
+.cad-collection {
+  flex: 1;
+  min-height: 0;
+  min-width: 0;
+  padding-block: clamp(16px, 3vw, 36px);
 }
 
-.cad-library-toolbar {
-  display: grid;
-  gap: 8px;
-  margin-bottom: 12px;
+.cad-collection-panel.mantine-Paper-root {
+  min-width: 0;
+  background: var(--surface);
+  border-color: var(--line-strong);
+}
+
+.cad-collection-table .mantine-Table-th {
+  color: var(--muted);
+  font-weight: 500;
+}
+
+.cad-collection-table .cad-collection-updated { width: 7rem; }
+.cad-collection-table .cad-collection-actions { width: 3.25rem; }
+.cad-collection-table .cad-collection-name-cell { padding: 0; }
+.cad-collection-table .cad-collection-action-cell { text-align: end; }
+
+.cad-collection-link.mantine-NavLink-root {
+  flex: 1;
+  padding-block: var(--mantine-spacing-sm);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cad-collection-link .mantine-NavLink-body { min-width: 0; }
+.cad-collection-link .mantine-NavLink-description { margin-top: 2px; }
+.cad-collection-table .cad-collection-link:hover { background: transparent; }
+.cad-collection-link.mantine-NavLink-root:focus-visible { outline-offset: -2px; }
+.cad-collection-mobile-row {
+  min-width: 0;
+  border-bottom: 1px solid var(--line);
+  padding-inline-end: 4px;
+}
+.cad-collection-mobile-row:last-child { border-bottom: 0; }
+.cad-collection-mobile-row .cad-collection-link { min-height: 44px; padding-inline: 8px; }
+.cad-collection-mobile-row > .mantine-ActionIcon-root { flex: 0 0 auto; }
+
+.cad-library-search {
+  flex: 1 1 230px;
+  min-width: 0;
 }
 
 .cad-library-grid {
   display: grid;
-  grid-template-columns: minmax(0, 172px) minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: minmax(145px, 23%) minmax(0, 1fr);
+  gap: var(--mantine-spacing-md);
   align-items: start;
 }
 
@@ -23,7 +60,7 @@
   padding: 4px;
   background: var(--bg);
   border: 1px solid var(--line-strong);
-  border-radius: 8px;
+  border-radius: var(--mantine-radius-sm);
 }
 
 .cad-folder-tree .mantine-Tree-label {
@@ -31,23 +68,20 @@
   min-width: 0;
   min-height: 36px;
   align-items: center;
-  gap: 6px;
-  padding-inline-start: min(42px, var(--label-offset, 0px));
-  padding-inline-end: 4px;
-  border-radius: 5px;
+  gap: 8px;
+  padding-inline-start: calc(8px + min(32px, var(--label-offset, 0px)));
+  padding-inline-end: 8px;
+  border-radius: var(--mantine-radius-sm);
   cursor: pointer;
-  overflow-wrap: anywhere;
 }
 
 .cad-folder-tree .mantine-Tree-label svg { flex: 0 0 auto; }
+.cad-folder-tree .mantine-Tree-label:hover { background: var(--hover); }
 .cad-folder-tree .mantine-Tree-label[data-selected] { background: var(--accent-surface); color: var(--accent-ink); }
 .cad-folder-tree .mantine-Tree-label[data-open] .cad-folder-chevron { transform: rotate(90deg); }
+.cad-folder-label-text { min-width: 0; }
 .cad-library-results { min-width: 0; }
-.cad-library-project { min-width: 0; padding-block: 4px; border-bottom: 1px solid var(--line); }
-.cad-library-project:last-child { border-bottom: 0; }
-.cad-library-name, .cad-library-order { overflow-wrap: anywhere; }
-.cad-library-order { padding-inline: 8px; color: var(--muted); }
-.cad-library-edit { min-height: 36px; margin-inline-start: 4px; }
+.cad-library-name { overflow-wrap: anywhere; }
 .cad-library-drawer.mantine-Drawer-content { max-height: 86dvh; }
 
 .cad-stage-settings { display: grid; gap: 12px; }
@@ -63,7 +97,7 @@
 .cad-stage-comment { white-space: pre-wrap; }
 
 @media (max-width: 47.99375em) {
-  .cad-library.cad-library-with-folders, .cad-library-grid { grid-template-columns: minmax(0, 1fr); }
+  .cad-library-grid { grid-template-columns: minmax(0, 1fr); }
   .cad-folder-tree { max-height: 168px; }
-  .cad-folder-tree .mantine-Tree-label, .cad-library-edit { min-height: 44px; }
+  .cad-folder-tree .mantine-Tree-label { min-height: 44px; }
 }
