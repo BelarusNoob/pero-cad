@@ -1,43 +1,142 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
 import { mkdtemp, rm, rmdir } from 'node:fs/promises';
 import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createRegistry, registryRef, SOURCE } from './registry.mjs';
+import { createRegistry, IMAGE_TYPE, registryRef, sha256, SOURCE } from './registry.mjs';
 
 const revision = 'a'.repeat(40);
 const digest = 'sha256:' + 'b'.repeat(64);
-const configDigest = 'sha256:' + 'c'.repeat(64);
+const anotherDigest = 'sha256:' + 'c'.repeat(64);
 const packageName = 'pero-cad-staging-web';
 const tag = 'ci-' + revision + '-641-1';
+const currentTag = tag.replace(/-1$/u, '-2');
 const reference = registryRef(packageName, digest);
 const labels = {
   'org.opencontainers.image.source': SOURCE,
   'org.opencontainers.image.revision': revision,
 };
 
-function fixture() {
+function fixture(overrides = {}) {
   return createRegistry({
     env: { GITHUB_REPOSITORY: 'BelarusNoob/pero-cad', GITHUB_EVENT_NAME: 'push',
-      GITHUB_REF: 'refs/heads/staging', GITHUB_SHA: revision, GITHUB_RUN_ID: '641', GITHUB_RUN_ATTEMPT: '2' },
+      GITHUB_REF: 'refs/heads/staging', GITHUB_SHA: revision, GITHUB_RUN_ID: '641', GITHUB_RUN_ATTEMPT: '2',
+      REGISTRY_AUTH_FILE: 'docker-config.json', ...overrides },
     run: command => assert.fail('Неожиданный запуск ' + command),
     log: () => {},
   });
 }
 
-test('передаёт кандидат в неизменяемом теге без загрузки в Docker на сборщике', t => {
+function remoteCandidate(t, {
+  config = {}, manifest = {}, wrongManifest = false, wrongConfig = false,
+  existing = null, resolvedAfterTag = null,
+} = {}) {
   const registry = fixture();
-  const inspect = t.mock.method(registry, 'inspectArchive', () => [digest, configDigest, {
-    os: 'linux', architecture: 'amd64', config: { Labels: labels },
-  }]);
-  const upload = t.mock.method(registry, 'uploadImage', () => {});
+  const configBytes = Buffer.from(JSON.stringify({ os: 'linux', architecture: 'amd64', config: { Labels: labels }, ...config }));
+  const configDigest = sha256(configBytes);
+  const manifestBytes = Buffer.from(JSON.stringify({ schemaVersion: 2, mediaType: IMAGE_TYPE, layers: [],
+    config: { mediaType: 'application/vnd.oci.image.config.v1+json', digest: configDigest, size: configBytes.length }, ...manifest }));
+  const candidateDigest = sha256(manifestBytes);
+  let tagged = existing === 'matching' ? candidateDigest : existing;
+  const operations = [];
+  t.mock.method(registry, 'run', (program, args, options) => {
+    assert.equal(program, 'oras');
+    assert.deepEqual(args.slice(-2), ['--registry-config', 'docker-config.json']);
+    if (args[0] === 'manifest' || args[0] === 'blob') {
+      const isManifest = args[0] === 'manifest';
+      const remote = registryRef(packageName, isManifest ? candidateDigest : configDigest);
+      assert.deepEqual(args.slice(1, 3), ['fetch', '--output']);
+      assert.equal(args[4], remote);
+      const valid = isManifest ? manifestBytes : configBytes;
+      const corrupt = isManifest ? wrongManifest : wrongConfig;
+      const bytes = Buffer.from(valid);
+      if (corrupt) bytes[0] ^= 1;
+      writeFileSync(args[3], bytes);
+      operations.push(isManifest ? 'manifest' : 'config');
+      return Buffer.alloc(0);
+    }
+    if (args[0] === 'resolve') {
+      assert.equal(args[1], registryRef(packageName, currentTag));
+      operations.push(options.missingManifest ? 'resolve optional' : 'resolve confirmed');
+      if (!options.missingManifest && resolvedAfterTag) return Buffer.from(resolvedAfterTag);
+      return tagged === null ? null : Buffer.from(tagged);
+    }
+    assert.deepEqual(args.slice(0, -2), ['tag', registryRef(packageName, candidateDigest), currentTag]);
+    assert.equal(tagged, null);
+    operations.push('tag');
+    tagged = candidateDigest;
+    return Buffer.alloc(0);
+  });
   const output = t.mock.method(registry, 'output', () => {});
-  registry.prepareWeb(revision, 'web.oci.tar', 'staging');
-  assert.equal(inspect.mock.callCount(), 1);
-  assert.deepEqual(upload.mock.calls[0].arguments, ['web.oci.tar', packageName, tag.replace(/-1$/u, '-2'), digest]);
-  assert.deepEqual(output.mock.calls.map(call => call.arguments), [['tag', tag.replace(/-1$/u, '-2')], ['digest', digest]]);
+  return { registry, candidateDigest, operations, output };
+}
+
+test('выдаёт имя пакета только для доверенного текущего коммита до обращения к GHCR', t => {
+  for (const [channel, branch, project] of [
+    ['staging', 'staging', 'pero-cad-staging-web'], ['production', 'main', 'pero-cad-web'],
+  ]) {
+    const registry = fixture({ GITHUB_REF: `refs/heads/${branch}` });
+    const output = t.mock.method(registry, 'output', () => {});
+    registry.webTarget(revision, channel);
+    assert.deepEqual(output.mock.calls.map(call => call.arguments), [['repository', `ghcr.io/belarusnoob/${project}`]]);
+  }
+  for (const [context, channel, head, reason] of [
+    [{ GITHUB_REPOSITORY: 'fork/pero-cad' }, 'staging', revision, /CAD repository/u],
+    [{ GITHUB_REF: 'refs/pull/42/merge' }, 'staging', revision, /staging branch/u],
+    [{ GITHUB_EVENT_NAME: 'pull_request' }, 'staging', revision, /trusted staging push/u],
+    [{ GITHUB_SHA: 'not-a-revision' }, 'staging', 'not-a-revision', /revision/u],
+    [{}, 'staging', 'e'.repeat(40), /revision/u],
+    [{}, 'production', revision, /main branch/u],
+    [{}, 'unexpected', revision, /channel/u],
+    [{ GITHUB_RUN_ATTEMPT: '0' }, 'staging', revision, /run identity/u],
+  ]) {
+    const registry = fixture(context);
+    const output = t.mock.method(registry, 'output', () => assert.fail('Недоверенный запуск получил пакет'));
+    assert.throws(() => registry.webTarget(head, channel), reason);
+    assert.equal(output.mock.callCount(), 0);
+  }
+});
+
+test('сверяет байты OCI до установки тега и повторно читает digest кандидата', t => {
+  const { registry, candidateDigest, operations, output } = remoteCandidate(t);
+  registry.prepareWeb(revision, candidateDigest, 'staging');
+  assert.deepEqual(operations, ['manifest', 'config', 'resolve optional', 'tag', 'resolve confirmed']);
+  assert.deepEqual(output.mock.calls.map(call => call.arguments), [['tag', currentTag], ['digest', candidateDigest]]);
+});
+
+test('отклоняет неподтверждённый manifest, config, лейблы и платформу до записи тега', async t => {
+  for (const [name, candidate, reason] of [
+    ['SHA манифеста', { wrongManifest: true }, /manifest verification/u],
+    ['OCI index', { manifest: { mediaType: 'application/vnd.oci.image.index.v1+json', manifests: [], layers: undefined, config: undefined } }, /Invalid manifest/u],
+    ['формат конфига', { manifest: { config: { mediaType: 'application/vnd.docker.container.image.v1+json' } } }, /config media type/u],
+    ['SHA конфига', { wrongConfig: true }, /blob digest mismatch/u],
+    ['платформа', { config: { architecture: 'arm64' } }, /image platform/u],
+    ['источник', { config: { config: { Labels: { ...labels, 'org.opencontainers.image.source': 'https://github.com/fork/cad' } } } }, /source repository/u],
+    ['ревизия', { config: { config: { Labels: { ...labels, 'org.opencontainers.image.revision': 'f'.repeat(40) } } } }, /another revision/u],
+  ]) {
+    await t.test(name, t => {
+      const { registry, candidateDigest, operations, output } = remoteCandidate(t, candidate);
+      assert.throws(() => registry.prepareWeb(revision, candidateDigest, 'staging'), reason);
+      assert.ok(!operations.includes('tag'));
+      assert.equal(output.mock.callCount(), 0);
+    });
+  }
+});
+
+test('сохраняет неизменяемость имеющегося тега и не выдаёт расходящийся результат', t => {
+  const matching = remoteCandidate(t, { existing: 'matching' });
+  matching.registry.prepareWeb(revision, matching.candidateDigest, 'staging');
+  assert.deepEqual(matching.operations, ['manifest', 'config', 'resolve optional', 'resolve confirmed']);
+  const conflict = remoteCandidate(t, { existing: anotherDigest });
+  assert.throws(() => conflict.registry.prepareWeb(revision, conflict.candidateDigest, 'staging'), /another manifest/u);
+  assert.ok(!conflict.operations.includes('tag'));
+  assert.equal(conflict.output.mock.callCount(), 0);
+  const changed = remoteCandidate(t, { resolvedAfterTag: anotherDigest });
+  assert.throws(() => changed.registry.prepareWeb(revision, changed.candidateDigest, 'staging'), /did not store/u);
+  assert.equal(changed.output.mock.callCount(), 0);
 });
 
 test('запрещает PR передавать образ в закрытый реестр', () => {
@@ -46,7 +145,7 @@ test('запрещает PR передавать образ в закрытый 
       GITHUB_REF: 'refs/heads/staging', GITHUB_SHA: revision },
     run: command => assert.fail('Неожиданный запуск ' + command),
   });
-  assert.throws(() => registry.prepareWeb(revision, 'web.oci.tar', 'staging'), /trusted staging push/u);
+  assert.throws(() => registry.prepareWeb(revision, digest, 'staging'), /trusted staging push/u);
 });
 
 test('браузерный runner использует ровно переданный digest и проверяет платформу и SHA', t => {
@@ -104,13 +203,17 @@ test('отклоняет чужую попытку, неподтверждённ
 
 test('матрица читает образ, а публикация зависит от результата всей browser acceptance', async () => {
   const workflow = name => readFile(new URL('../../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
-  const [website, staging, production] = await Promise.all(['website', 'staging', 'ci'].map(workflow));
+  const [website, staging, production, preparation] = await Promise.all([
+    ...['website', 'staging', 'ci'].map(workflow),
+    readFile(new URL('./prepare-web-browser.sh', import.meta.url), 'utf8'),
+  ]);
   const shardJob = website.split('\n  browser_shards:\n')[1];
   assert.ok(shardJob, 'В workflow отсутствует браузерная матрица');
   assert.match(shardJob, /needs: image\b/u);
   assert.match(shardJob, /packages: read/u);
-  assert.doesNotMatch(shardJob, /packages: write|registry\.mjs (?:prepare-web|publish|stage-web)\b/u);
-  assert.match(shardJob, /registry\.mjs pull-web\b/u);
+  assert.doesNotMatch(shardJob + preparation, /packages: write|registry\.mjs (?:prepare-web|publish|stage-web)\b/u);
+  assert.match(shardJob, /prepare-web-browser\.sh "[$]ACCEPTANCE_SUITE"/u);
+  assert.match(preparation, /registry\.mjs pull-web\b/u);
   assert.match(shardJob, /needs\.image\.outputs\.digest/u);
   assert.match(shardJob, /run-web-acceptance\.sh\s+[^\\\n]*"[$]ACCEPTANCE_SUITE"/u);
   for (const caller of [staging, production]) {

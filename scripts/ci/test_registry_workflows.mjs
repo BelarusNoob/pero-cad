@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 const workflows = {
-  website: ['prepare-web', 'pull-web'],
+  website: ['prepare-web', 'web-target'],
   'website-pull-request': ['load'],
   publish: ['load', 'probe-sidecar', 'publish'],
   retention: ['cleanup'],
@@ -29,7 +29,6 @@ test('Защищает отдельный кэш BuildKit для staging усл�
   const guard = /^        if: (.+)$/mu;
   assert.equal(guard.exec(stagingCache)?.[1],
     "inputs.channel == 'staging' && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/staging'");
-  assert.equal(guard.exec(stagingCache)?.[1], guard.exec(step('staging_registry'))?.[1]);
   assert.doesNotMatch(stagingCache, /github\.token|secrets\.|docker .+login|ghcr\.io|GITHUB_ENV/u);
 
   assert.match(stagingCache, /read=type=gha,version=2,scope=pero-cad-staging-web-linux-amd64-v1,timeout=20s/u);
@@ -43,10 +42,27 @@ test('Защищает отдельный кэш BuildKit для staging усл�
   assert.match(build, /cache-from: \$\{\{ steps\.registry\.outputs\.read \|\| steps\.staging_cache\.outputs\.read \}\}/u);
   assert.match(build, /cache-to: \$\{\{ steps\.registry\.outputs\.write \|\| steps\.staging_cache\.outputs\.write \}\}/u);
   const browser = steps.find(part => /bash scripts\/ci\/run-web-acceptance\.sh\b/u.test(part));
-  const ordered = [stagingCache, build, step('staging_registry'), step('prepare'), step('pull'), browser, step('accepted')]
+  const ordered = [step('web_target'), stagingCache, build, step('prepare'), step('pull'), browser, step('accepted')]
     .map(part => steps.indexOf(part));
   assert.ok(ordered.every((index, i) => index >= 0 && (i === 0 || ordered[i - 1] < index)),
     'Кэш, сборка, передача кандидата и браузерная приёмка должны идти в проверенном порядке');
+});
+
+test('проверяет текущий коммит до входа в GHCR и передаёт образ без промежуточного архива', async () => {
+  const source = await readFile(new URL('../../.github/workflows/website.yml', import.meta.url), 'utf8');
+  const job = source.split(/^  browser_shards:/mu)[0];
+  const validate = /node scripts\/ci\/registry\.mjs web-target "\$\(git rev-parse HEAD\)" --channel "\$CHANNEL"/u.exec(job);
+  const login = /docker --config "\$config" login ghcr\.io/u.exec(job);
+  const build = /uses: docker\/build-push-action@/u.exec(job);
+  assert.ok(validate && login && build && validate.index < login.index && login.index < build.index,
+    'Проверка доверенного коммита должна предшествовать первому входу в GHCR и сборке');
+  assert.equal([...job.matchAll(/\bdocker\b[^\r\n]*\blogin\b/gu)].length, 1);
+  assert.doesNotMatch(job, /continue-on-error|if: \$\{\{ always\(\) \}\}|type=oci|web\.oci\.tar|--archive/u);
+  assert.match(job, /outputs: type=image,name=\$\{\{ steps\.web_target\.outputs\.repository \}\},push=true,push-by-digest=true,name-canonical=true,oci-mediatypes=true,rewrite-timestamp=true/u);
+  assert.match(job, /platforms: linux\/amd64\s+outputs: [^\r\n]+\s+provenance: false\s+sbom: false/u);
+  assert.match(job, /SOURCE_DATE_EPOCH=0/u);
+  assert.match(job, /install-registry-tools\.sh --oras-only/u);
+  assert.match(job, /BUILT_WEB_DIGEST: \$\{\{ steps\.build\.outputs\.digest \}\}\s+run: \|\s+node scripts\/ci\/registry\.mjs prepare-web "\$GITHUB_SHA" --channel "\$CHANNEL" --digest "\$BUILT_WEB_DIGEST"/u);
 });
 
 const entrypoint = fileURLToPath(new URL('./registry.mjs', import.meta.url));
@@ -58,7 +74,7 @@ function invokeRegistry(...args) {
 test('Справка CLI перечисляет операции рабочих процессов', () => {
   const result = invokeRegistry('--help');
   assert.equal(result.status, 0, result.stderr);
-  for (const command of new Set(Object.values(workflows).flat())) {
+  for (const command of new Set([...Object.values(workflows).flat(), 'pull-web'])) {
     assert.match(result.stdout, new RegExp(`\\b${command}\\b`, 'u'));
   }
 });
