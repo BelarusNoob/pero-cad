@@ -22,8 +22,8 @@ import { snapMeasurement } from './viewer-measurements';
 import type { ViewerMeasurementOptions } from './viewer-measurements';
 import { MotionPlayer } from './viewer-motion';
 import type { MotionTargets } from './viewer-motion';
-import { disposeScene, isPrimaryGlbPrimitive, loadLocalGlb, loadReviewTexture } from './three-assets';
-import type { CameraAngle } from './three-assets';
+import { disposeScene, isPrimaryGlbPrimitive, loadLocalGlb, loadReviewTexture, readGlbNativeEdges } from './three-assets';
+import type { CameraAngle, GlbNativeEdges } from './three-assets';
 import { createWallEditorOverlay, floorPointAt, wallCentimetres, wallLengthMm } from './wall-editor-overlay';
 
 export type { ViewerMeasurementOptions, ViewerMeasurementPoint } from './viewer-measurements';
@@ -44,7 +44,8 @@ export interface DisplayOptions {
 
 interface PartMesh extends ReviewMesh {
   anchor: T.Object3D;
-  edges?: T.LineSegments<T.EdgesGeometry, T.LineBasicMaterial>;
+  edges?: T.LineSegments<T.BufferGeometry, T.LineBasicMaterial>;
+  nativeOutline?: T.BufferGeometry | null;
   fastenerWireframe?: T.Mesh;
 }
 
@@ -531,19 +532,22 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     // выбранной детали прячет текстуру. Каркас остаётся техническим режимом.
     const preview = reviewMode ? reviewMaterials.materialFor(part) : previews.get(part.id)?.material;
     const shaded = options.panelStyle === 'white' ? white : selected && !reviewMode ? selection : part.original;
-    part.mesh.material = wire && part.edges ? invisible : preview ?? shaded;
+    const hasOutline = part.nativeOutline === undefined ? !!part.edges : !!part.nativeOutline;
+    part.mesh.material = wire && hasOutline ? invisible : preview ?? shaded;
+    const highlighted = part.mesh.visible && highlightedFasteners.has(part.id);
     if (part.edges) {
-      const highlighted = part.mesh.visible && highlightedFasteners.has(part.id);
+      part.edges.visible = part.mesh.visible;
       part.edges.material = selected ? selectedEdge : highlighted ? fastenerEdge : wire ? wireEdge : standardEdge;
-      // У гладкой замкнутой сетки может не быть резких рёбер. Подсветка использует её исходные вершины.
-      const showWireframe = highlighted && !selected && part.edges.geometry.getAttribute('position').count === 0;
-      if (showWireframe && !part.fastenerWireframe) {
-        part.fastenerWireframe = new T.Mesh(part.mesh.geometry, fastenerWire);
-        part.mesh.add(part.fastenerWireframe);
-      } else if (!showWireframe && part.fastenerWireframe) {
-        part.fastenerWireframe.removeFromParent();
-        part.fastenerWireframe = undefined;
-      }
+    }
+    // У гладкой сетки без контура подсветка крепежа использует её исходные треугольники.
+    const noOutline = part.nativeOutline === null || part.nativeOutline === undefined && part.edges?.geometry.getAttribute('position').count === 0;
+    const showWireframe = highlighted && !selected && noOutline;
+    if (showWireframe && !part.fastenerWireframe) {
+      part.fastenerWireframe = new T.Mesh(part.mesh.geometry, fastenerWire);
+      part.mesh.add(part.fastenerWireframe);
+    } else if (!showWireframe && part.fastenerWireframe) {
+      part.fastenerWireframe.removeFromParent();
+      part.fastenerWireframe = undefined;
     }
   }
 
@@ -611,6 +615,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function ensureOutline(part: PartMesh) {
+    if (part.nativeOutline !== undefined) return part.nativeOutline ?? undefined;
     if (!part.edges) {
       const source = part.mesh.geometry;
       let geometry = outlines.get(source);
@@ -628,11 +633,16 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   function addOutlines() {
     if (nextOutline >= records.length) return false;
     const frameBudget = performance.now() + 3;
+    let added = false;
     // Legacy GLBs have separate vertex buffers for repeated details. Limit outline work to a few milliseconds per frame.
     do {
-      ensureOutline(records[nextOutline++]);
+      const part = records[nextOutline++];
+      if (part.nativeOutline === undefined) {
+        ensureOutline(part);
+        added = true;
+      }
     } while (nextOutline < records.length && performance.now() < frameBudget);
-    return true;
+    return added;
   }
 
   function refreshDimensions() {
@@ -700,8 +710,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     render();
   }
 
-  function install(next: T.Object3D, primary?: (mesh: T.Mesh) => boolean) {
+  function install(next: T.Object3D, primary?: (mesh: T.Mesh) => boolean, native?: GlbNativeEdges) {
     const nextRecords: PartMesh[] = [];
+    const nativeGeometry = new Map<T.Object3D, T.BufferGeometry | null>();
     next.updateMatrixWorld(true);
     next.traverse(object => {
       if (!(object as T.Mesh).isMesh) return;
@@ -714,10 +725,19 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       const panel = isPrimary ? texturePanels.get(id) : undefined;
       const textureSpace = panel ? panelTextureSpace(panel, mesh) :
         isPrimary && textureMeshes.has(id) ? meshTextureSpace(mesh) : undefined;
-      nextRecords.push({ id, mesh, anchor: node, original: mesh.material, primary: isPrimary, textureSpace });
+      const attribute = native?.get(node);
+      let nativeOutline = nativeGeometry.get(node);
+      let edges: PartMesh['edges'];
+      if (attribute !== undefined && nativeOutline === undefined) {
+        nativeOutline = attribute ? new T.BufferGeometry().setAttribute('position', attribute) : null;
+        nativeGeometry.set(node, nativeOutline);
+        if (nativeOutline) edges = new T.LineSegments(nativeOutline, standardEdge);
+      }
+      nextRecords.push({ id, mesh, anchor: node, original: mesh.material, primary: isPrimary, textureSpace, nativeOutline, edges });
     });
     const nextParts = new Set(nextRecords.map(part => part.id));
     if (!nextRecords.length || nextParts.size !== parts.size) {
+      for (const outline of nativeGeometry.values()) outline?.dispose();
       disposeScene(next, sharedMaterials);
       return false;
     }
@@ -735,6 +755,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     outlines.clear();
     recordsByMesh = new Map(records.map(record => [record.mesh, record]));
     for (const record of records) {
+      if (record.edges) record.anchor.add(record.edges);
       for (const material of Array.isArray(record.original) ? record.original : [record.original]) {
         material.polygonOffset = true;
         material.polygonOffsetFactor = 1;
@@ -1043,9 +1064,12 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     loadingFullModel = true;
     report(model ? 'preview' : 'loading');
     void loadLocalGlb(url, abort.signal, preloadedGlb)
-      .then(gltf => {
+      .then(async gltf => {
+        let native: GlbNativeEdges;
+        try { native = await readGlbNativeEdges(gltf, abort.signal); }
+        catch (failure) { disposeScene(gltf.scene, sharedMaterials); throw failure; }
         if (abort.signal.aborted) disposeScene(gltf.scene, sharedMaterials);
-        else report(install(gltf.scene, mesh => isPrimaryGlbPrimitive(gltf, mesh)) ? 'ready' : model ? 'limited' : 'failed');
+        else report(install(gltf.scene, mesh => isPrimaryGlbPrimitive(gltf, mesh), native) ? 'ready' : model ? 'limited' : 'failed');
       })
       .catch(() => { if (!abort.signal.aborted) report(model ? 'limited' : 'failed'); })
       .finally(() => { loadingFullModel = false; });

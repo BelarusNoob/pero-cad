@@ -392,6 +392,7 @@ export type PreviewPart = {
   min: Vec3;
   max: Vec3;
   role: 'component';
+  source?: 'b3d';
   appearanceEditable: boolean;
 };
 export type Material = {

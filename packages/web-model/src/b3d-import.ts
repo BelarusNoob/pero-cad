@@ -1,9 +1,11 @@
 import { checkImportBounds, readPanelGeometry, readSolidGeometry, type GeometryBudget } from './b3d-import-geometry.js';
 import { inferB3dDrawerMotions } from './b3d-import-motion.js';
+import { readB3dMeshGeometry, type B3dMeshBudget } from './b3d-triangle-mesh.js';
+import type { B3dViewMesh } from './b3d-view-mesh.js';
 import { framePoint, identity, multiplyRotation, unitQuaternion } from './frames.js';
 import { badNative, nativeChild, nativeFrame, nativeProperties, nativeValue, readNativePreviewModel,
   type B3dImportProfile, type NativeNode } from './native-artifact.js';
-import type { AuthoredDimension, Frame, Group, Material, Scene, ScenePanel, Solid } from './spec.js';
+import type { AuthoredDimension, Frame, Group, Material, PreviewPart, Scene, ScenePanel, Solid, Vec3 } from './spec.js';
 import { getTextureAsset } from './texture-library.js';
 
 const moduleId = 'b3d-model';
@@ -46,6 +48,8 @@ const animationFields = new Set(['AxisStart', 'AxisEnd', 'AnimType', 'Duration',
 const elasticityFields = new Set(['AreaMin', 'AreaMax', 'AreaStep', 'Inverted', 'Scheme', 'Planes']);
 const elasticityPlaneFields = new Set(['Axis', 'Pos', 'Weight']);
 const dimensionFields = new Set(['Type', 'ID', 'Name', 'Color', 'Vis', 'Trans', 'Params', 'Size', 'Length', 'Value', 'TextOffset', 'SignOffset', 'TextSize']);
+const meshFields = new Set(['Type', 'ID', 'Name', 'Mat', 'Trans', 'Params', 'TriData', 'Edges']);
+const meshParameters = new Set(['MaterialAttendance', 'CutSections', 'ObjectNotes']);
 const fastenerReferenceFields = new Set(['Type', 'Name', 'ID', 'Color', 'BazisFlags', 'Trans', 'Params', 'FastID', 'SalonType']);
 const fastenerReferenceContainers = new Set(['Trans', 'Params']);
 const fastenerCatalogFields = new Set(['Name', 'FastID', 'DatumMode', 'ParamType', 'ParamOffset', 'Color',
@@ -58,7 +62,7 @@ type NativeObject = {
   id?: number;
   path: string;
   node: NativeNode;
-  type: 4001 | 4002 | 2001 | 2004;
+  type: 4001 | 4002 | 2001 | 2004 | 10000;
   frame: Frame;
   properties: ReadonlyMap<string, string>;
   parent?: NativeObject;
@@ -339,6 +343,23 @@ export function readAuthoredB3dDimension(node: NativeNode, frame: Frame): Dimens
   return { source: 'b3d', kind: 'linear', start, end, lineStart, lineEnd, valueMm: value };
 }
 
+function validateMeshObject(node: NativeNode, parentType: unknown) {
+  const invalid = () => badNative('неподдерживаемая структура сетки объекта 10000.');
+  const names = new Set(node.children.map(field => field.name));
+  if ((parentType !== 1005 && parentType !== 4001 && parentType !== 10001) || node.name !== 'Obj' || node.value !== undefined ||
+      names.size !== node.children.length || node.children.some(field => !meshFields.has(field.name) ||
+        (previewContainers.has(field.name) ? field.value !== undefined : field.children.length > 0))) return invalid();
+  if (!positiveReferenceId(nativeValue(node, 'ID')) || !nativeName(nativeValue(node, 'Mat')) ||
+      (names.has('Name') && typeof nativeValue(node, 'Name') !== 'string')) return invalid();
+  const frame = nativeChild(node, 'Trans');
+  if (!exactFields(frame, transformFields) || !frame.children.every(field => measured(field.value))) return invalid();
+  const params = nativeChild(node, 'Params');
+  if (!params || !params.children.some(field => field.name === 'MaterialAttendance') ||
+      new Set(params.children.map(field => field.name)).size !== params.children.length ||
+      params.children.some(field => !meshParameters.has(field.name) || (field.name === 'MaterialAttendance'
+        ? !validMaterialAttendance(field) : field.value !== undefined || field.children.length > 0))) return invalid();
+}
+
 function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureList?: NativeNode) {
   const objects: NativeObject[] = [], idCounts = new Map<number, number>();
   const dimensions: (Pick<NativeObject, 'id' | 'path'> & { geometry: DimensionGeometry })[] = [];
@@ -359,11 +380,12 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
         unresolvedB3dFasteners++;
         continue;
       }
-      if (modern && sourceType === 10000) badNative(`геометрия сетки объекта 10000 профиля ${profile} пока не поддерживается.`);
-      const type = modern && sourceType !== 9000 ? previewObjectType(node, sourceType, nativeValue(parent?.node, 'Type'), profile) : sourceType;
+      const parentType = nativeValue(parent?.node, 'Type');
+      const type = modern && sourceType !== 9000 && sourceType !== 10000 ? previewObjectType(node, sourceType, parentType, profile) : sourceType;
       if (type === undefined && modern) continue;
-      if (type !== 4001 && type !== 4002 && type !== 2001 && type !== 2004 && type !== 9000) return badObjectType(type);
-      if (type === 9000 && !modern) return badObjectType(type);
+      if (type !== 4001 && type !== 4002 && type !== 2001 && type !== 2004 && type !== 9000 && type !== 10000) return badObjectType(type);
+      if (!modern && (type === 9000 || type === 10000)) return badObjectType(type);
+      if (type === 10000) validateMeshObject(node, parentType);
       const idValue = nativeValue(node, 'ID');
       const id = typeof idValue === 'number' && Number.isSafeInteger(idValue) && idValue > 0 ? idValue : undefined;
       if (id !== undefined) idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
@@ -397,6 +419,10 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
 
 /** Собирает сцену просмотра из нативных деталей подтверждённых профилей B3D. */
 export function importB3d(bytes: Buffer, name: string): Scene {
+  return importB3dWithNativeMeshes(bytes, name).scene;
+}
+
+export function importB3dWithNativeMeshes(bytes: Buffer, name: string): { scene: Scene; nativeMeshes: B3dViewMesh[] } {
   if (bytes.length > 250 * 1024 * 1024) badNative('файл превышает допустимый размер 250 МиБ.');
   const { model, profile, furnitureList } = readNativePreviewModel(bytes);
   const { objects, objectId, authoredDimensions, unresolvedB3dFasteners } = collectObjects(model, profile, furnitureList);
@@ -405,9 +431,17 @@ export function importB3d(bytes: Buffer, name: string): Scene {
   const checkedTextures = new Map<string, boolean>();
   let textureBytesRemaining = 16 * 1024 * 1024;
   const panels: ScenePanel[] = [], solids: Solid[] = [], groups: Group[] = [];
+  const previewParts: PreviewPart[] = [], nativeMeshes: B3dViewMesh[] = [];
   const importWarnings: NonNullable<Scene['importWarnings']> = [];
-  const budget: GeometryBudget = { segments: 80_000, triangles: 800_000, holeChecks: 2_000_000, contourChecks: 4_000_000 };
+  const budget: GeometryBudget & B3dMeshBudget = { segments: 80_000, triangles: 800_000,
+    holeChecks: 2_000_000, contourChecks: 4_000_000, edgeSegments: 120_000, bytes: 88 * 1024 * 1024 };
   const bounds: Scene['bounds'] = { min: [Infinity, Infinity, Infinity], max: [-Infinity, -Infinity, -Infinity] };
+  function extendBounds(min: Vec3, max: Vec3) {
+    for (let i = 0; i < 3; i++) {
+      bounds.min[i] = Math.min(bounds.min[i], min[i]);
+      bounds.max[i] = Math.max(bounds.max[i], max[i]);
+    }
+  }
   function hasTexture(image: string) {
     if (image === 'none') return true;
     const cached = checkedTextures.get(image);
@@ -451,6 +485,14 @@ export function importB3d(bytes: Buffer, name: string): Scene {
       groups.push({ id, name, moduleId, parentId: groupId });
       continue;
     }
+    if (type === 10000) {
+      const { primitives, edges, boundsMm } = readB3dMeshGeometry(node, frame, budget);
+      const materialId = materialFor(node, 'component', 0, properties).id;
+      nativeMeshes.push({ id, frame, primitives: primitives.map(primitive => ({ ...primitive, materialId })), edges });
+      previewParts.push({ id, name, moduleId, groupId, materialId, role: 'component', source: 'b3d', appearanceEditable: false, ...boundsMm });
+      extendBounds(boundsMm.min, boundsMm.max);
+      continue;
+    }
     let part: ScenePanel | Solid;
     if (type === 4002) {
       const { shape, unsupportedCuts, unsupportedEdges } = readPanelGeometry(node, frame, budget,
@@ -468,18 +510,16 @@ export function importB3d(bytes: Buffer, name: string): Scene {
     }
     const sourcePartNumber = readSourcePartNumber(node);
     if (sourcePartNumber !== undefined) part.sourcePartNumber = sourcePartNumber;
-    for (let i = 0; i < 3; i++) {
-      bounds.min[i] = Math.min(bounds.min[i], part.min[i]);
-      bounds.max[i] = Math.max(bounds.max[i], part.max[i]);
-    }
+    extendBounds(part.min, part.max);
   }
-  if (!panels.length && !solids.length) badNative('в модели нет деталей для просмотра.');
+  if (!panels.length && !solids.length && !previewParts.length) badNative('в модели нет деталей для просмотра.');
   checkImportBounds(bounds);
   const scene: Scene = { name: title, units: 'mm', bounds, modules: [{ id: moduleId, name: title }],
     materials: [...materials.values()], groups, panels, solids, ...(importWarnings.length && { importWarnings }),
     ...(authoredDimensions.length && { authoredDimensions }),
+    ...(previewParts.length && { previewParts }),
     ...(unresolvedB3dFasteners && { unresolvedB3dFasteners }) };
   const motions = inferB3dDrawerMotions(scene, objects.map(object => ({ id: objectId(object),
     parentId: object.parent && objectId(object.parent), properties: object.properties })));
-  return motions.length ? { ...scene, motions, estimatedMotionIds: motions.map(motion => motion.id) } : scene;
+  return { scene: motions.length ? { ...scene, motions, estimatedMotionIds: motions.map(motion => motion.id) } : scene, nativeMeshes };
 }
