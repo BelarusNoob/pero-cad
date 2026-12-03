@@ -2,10 +2,11 @@ import { describe, expect, it } from 'vitest';
 import { createSketchProjection } from '../src/approval-sketch-projection.js';
 import { createAssemblyDocumentPlan, renderAssemblyViewSvg } from '../src/assembly-documents.js';
 import type { B3dViewMesh } from '../src/b3d-view-mesh.js';
-import { accessorLayout, glbParts, glbTriangles, readGlbArtifact } from '../src/glb-artifact.js';
+import { accessorLayout, glbParts, glbTriangles, readGlbArtifact, type GlbArtifact } from '../src/glb-artifact.js';
 import { makeGlb } from '../src/glb.js';
 import { calculateProductionSheet } from '../src/production-sheet.js';
 import type { Scene } from '../src/spec.js';
+import { verifyGlbParts } from '../src/verify-glb.js';
 
 function base(): Scene {
   return {
@@ -50,6 +51,88 @@ function floats(asset: ReturnType<typeof readGlbArtifact>, accessor: number, com
   return Array.from({ length: entry.count }, (_, vertex) => Array.from({ length: components },
     (_, axis) => asset.bytes.readFloatLE(at + vertex * stride + axis * 4))).flat();
 }
+
+function alteredGlb(glb: Buffer, change: (doc: GlbArtifact['doc']) => void) {
+  const { doc, start } = readGlbArtifact(glb);
+  change(doc);
+  const content = Buffer.from(JSON.stringify(doc));
+  const json = Buffer.alloc(Math.ceil(content.length / 4) * 4, 32);
+  content.copy(json);
+  const header = Buffer.from(glb.subarray(0, 20));
+  const binary = glb.subarray(start - 8);
+  header.writeUInt32LE(header.length + json.length + binary.length, 8);
+  header.writeUInt32LE(json.length, 12);
+  return Buffer.concat([header, json, binary]);
+}
+
+function matrixFixture() {
+  const scene = base();
+  const native = nativeMesh();
+  const guide: B3dViewMesh = {
+    id: 'guide', frame: { origin: [2000, 0, 0], rotation: [0, 0, Math.sin(Math.PI / 8), Math.cos(Math.PI / 8)] },
+    primitives: [], lineMaterialId: 'layer-one',
+    edges: new Float32Array([0, .04, 0, .04, 0, 0, .01, .03, 0, .02, .02, 0, .02, .02, 0, .03, .01, 0]),
+  };
+  scene.groups!.push({ id: 'guide-group', moduleId: 'm', name: 'Вложенный контур', parentId: 'outer' });
+  const span = 40 * Math.SQRT1_2;
+  scene.previewParts!.push({ ...scene.previewParts![0], id: guide.id, name: 'Справочная линия', groupId: 'guide-group',
+    primitive: 'lines', min: [2100 - span, 200 + span, 300], max: [2100 + span, 200 + span, 300] });
+  const glb = alteredGlb(makeGlb(scene, undefined, [native, guide]), doc => {
+    const nodeIndex = doc.nodes.findIndex(node => node.extras?.partId === guide.id);
+    const group = doc.nodes.find(node => node.children?.includes(nodeIndex))!;
+    group.translation = [.1, .2, .3];
+  });
+  return { scene, glb };
+}
+
+describe('Сверка GLB в матрице БАЗИС', () => {
+  it('проверяет панель, сетку и повёрнутую вложенную линию вне габарита изделия по явному запросу', () => {
+    const { scene, glb } = matrixFixture();
+    expect(() => verifyGlbParts(glb, scene)).toThrow();
+    expect(() => verifyGlbParts(glb, scene, { includePreviewParts: true })).not.toThrow();
+  });
+
+  it('отклоняет сдвиг вложенного контура при прежних метаданных сцены', () => {
+    const { scene, glb } = matrixFixture();
+    const moved = alteredGlb(glb, doc => {
+      const guide = doc.nodes.findIndex(node => node.extras?.partId === 'guide');
+      doc.nodes.find(node => node.children?.includes(guide))!.translation = [.1, .201, .3];
+    });
+    expect(() => verifyGlbParts(moved, scene, { includePreviewParts: true })).toThrow(/габариты детали «guide»/u);
+  });
+
+  it('отклоняет повторы ID между панелью и справочной геометрией', () => {
+    const { scene, glb } = matrixFixture();
+    scene.previewParts!.push({ ...scene.previewParts![0], id: scene.panels[0].id });
+    expect(() => verifyGlbParts(glb, scene, { includePreviewParts: true })).toThrow(/Повторяется ID детали/u);
+  });
+
+  it.each(['part-native', 'panel-one'])('отклоняет подмену треугольников линиями у детали %s', partId => {
+    const { scene, glb } = matrixFixture();
+    const wrongMode = alteredGlb(glb, doc => {
+      const node = doc.nodes.find(node => node.extras?.partId === partId)!;
+      doc.meshes[node.mesh!].primitives[0].mode = 1;
+    });
+    expect(() => verifyGlbParts(wrongMode, scene, { includePreviewParts: true })).toThrow(/Некорректная сетка/u);
+  });
+
+  it.each([
+    ['треугольники вместо линий', (doc: GlbArtifact['doc'], primitive: GlbArtifact['doc']['meshes'][number]['primitives'][number]) => { primitive.mode = 4; }],
+    ['нечётное число вершин', (doc: GlbArtifact['doc'], primitive: GlbArtifact['doc']['meshes'][number]['primitives'][number]) => {
+      doc.accessors[primitive.attributes.POSITION].count = 5;
+    }],
+    ['индексы линии', (doc: GlbArtifact['doc'], primitive: GlbArtifact['doc']['meshes'][number]['primitives'][number]) => {
+      primitive.indices = primitive.attributes.POSITION;
+    }],
+  ])('отклоняет %s у справочного контура', (_name, change) => {
+    const { scene, glb } = matrixFixture();
+    const malformed = alteredGlb(glb, doc => {
+      const guide = doc.nodes.find(node => node.extras?.partId === 'guide')!;
+      change(doc, doc.meshes[guide.mesh!].primitives[0]);
+    });
+    expect(() => verifyGlbParts(malformed, scene, { includePreviewParts: true })).toThrow(/Некорректные отрезки/u);
+  });
+});
 
 describe('GLB нативных сеток БАЗИС', () => {
   it('пишет вспомогательный контур как отрезки GLB в повёрнутой группе', () => {

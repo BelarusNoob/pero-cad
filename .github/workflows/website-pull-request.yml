@@ -1,0 +1,73 @@
+name: Pull request browser image acceptance
+
+on:
+  workflow_call:
+
+defaults:
+  run:
+    shell: bash
+
+permissions:
+  contents: read
+
+env:
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
+  DOCKER_BUILD_SUMMARY: "false"
+
+jobs:
+  browser:
+    name: Browser acceptance on the web image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22.23.5"
+          cache: npm
+          cache-dependency-path: scripts/acceptance/browser/package-lock.json
+      - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+        with:
+          driver-opts: image=moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
+      - name: Build the amd64 OCI archive once
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: infra/Dockerfile.web
+          platforms: linux/amd64
+          outputs: type=oci,dest=${{ runner.temp }}/web.oci.tar,oci-mediatypes=true,rewrite-timestamp=true
+          provenance: false
+          sbom: false
+          # A fixed epoch preserves unchanged compressed layer digests across revisions.
+          build-args: |
+            SOURCE_DATE_EPOCH=0
+            PERO_WEB_BUILD_TYPES=checked-in-ci
+          labels: |
+            org.opencontainers.image.source=https://github.com/BelarusNoob/pero-cad
+            org.opencontainers.image.revision=${{ github.sha }}
+      - name: Install OCI transport
+        run: bash scripts/ci/install-registry-tools.sh
+      - id: load
+        name: Load the exact OCI digest for pull request acceptance
+        run: node scripts/ci/registry.mjs load "$RUNNER_TEMP/web.oci.tar" pero-cad-web:ci "$GITHUB_SHA"
+      - name: Install Chromium and check the browser harness
+        run: bash scripts/ci/setup-web-browser.sh all
+      - name: Verify the shipped web runtime for pull requests
+        run: bash scripts/ci/check-web-runtime.sh pero-cad-web:ci
+      - name: Exercise all browser scenarios for pull requests
+        env:
+          VERIFIED_WEB_DIGEST: ${{ steps.load.outputs.digest }}
+        run: bash scripts/ci/run-web-acceptance.sh pero-cad-web:ci "$VERIFIED_WEB_DIGEST" "$RUNNER_TEMP/pero-acceptance"
+      - name: Collect bounded pull request diagnostics
+        if: failure()
+        run: bash scripts/ci/collect-web-diagnostics.sh "$RUNNER_TEMP/pero-acceptance" "$RUNNER_TEMP/pero-diagnostics"
+      - name: Keep pull request browser diagnostics for one day
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: web-ci-failure-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/pero-diagnostics/
+          retention-days: 1
+          if-no-files-found: ignore
