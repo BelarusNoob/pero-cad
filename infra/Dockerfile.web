@@ -37,11 +37,16 @@ RUN --mount=type=cache,target=/root/.npm npm ci --no-audit --no-fund
 FROM scratch AS sources
 COPY tsconfig*.json /source/
 COPY apps/ /source/apps/
-COPY packages/ /source/packages/
+COPY --exclude=web-model/assets packages/ /source/packages/
 
 FROM dependencies AS site
 COPY --from=sources /source/ ./
-RUN npm run build --workspace @bazis/web
+ARG PERO_WEB_BUILD_TYPES=verify
+RUN case "$PERO_WEB_BUILD_TYPES" in \
+      verify) npm run build --workspace @bazis/web ;; \
+      checked-in-ci) npm exec --offline --workspace @bazis/web -- vite build ;; \
+      *) echo 'Неизвестный режим проверки типов веб-приложения.' >&2; exit 2 ;; \
+    esac
 
 FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb
 WORKDIR /app
@@ -64,6 +69,8 @@ RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx
       /usr/local/share/doc/node/lldb_commands.py /usr/share/gcc/python/ \
     && find /usr/share/gdb/auto-load -type f -name '*-gdb.py' -delete \
     && install -d -o node -g node -m 0700 /var/lib/pero-cad/objects
+# Каталог API сохраняется отдельным слоем при изменениях исходников.
+COPY --link packages/web-model/assets/ /app/packages/web-model/assets/
 USER node
 EXPOSE 8787
 HEALTHCHECK --interval=20s --start-period=15s --timeout=4s CMD node -e "fetch('http://127.0.0.1:8787/healthz').then(r=>{if(!r.ok)process.exit(1)}).catch(()=>process.exit(1))"

@@ -1,8 +1,11 @@
-import { Readable } from 'node:stream';
+import { access, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { Readable, Writable } from 'node:stream';
 import { buffer } from 'node:stream/consumers';
 import { createDeflate, deflateSync } from 'node:zlib';
 import { describe, expect, it } from 'vitest';
-import { readNativeArtifact, readNativeModel, readNativePreviewModel } from '../src/native-artifact.js';
+import { inflateNativeDocument, readNativeArtifact, readNativeModel, readNativePreviewFile, readNativePreviewModel } from '../src/native-artifact.js';
 
 const mib = 1024 * 1024;
 const blobBytes = 4 * mib;
@@ -83,6 +86,18 @@ async function inflated(profile: Profile, size: number) {
   return envelope(profile, compressed);
 }
 
+async function withNativeSource(bytes: Buffer, check: (source: string, scratch: string) => Promise<void>) {
+  const folder = await mkdtemp(join(tmpdir(), 'pero-b3d-preview-file-test-'));
+  const source = join(folder, 'source.b3d'), scratch = join(folder, 'unpacked.bin');
+  try {
+    await writeFile(source, bytes);
+    await check(source, scratch);
+  } finally {
+    await Promise.all([rm(source, { force: true }), rm(scratch, { force: true })]);
+    await rmdir(folder);
+  }
+}
+
 describe('лимиты дерева B3D по профилям просмотра', () => {
   it.each([modern23, modern25])('ограничивает совокупное число записей профиля %s.%s', (...profile: Profile) => {
     const largest = readNativePreviewModel(withRecords(profile, 320_000));
@@ -104,6 +119,12 @@ describe('лимиты дерева B3D по профилям просмотра
     expect(readNativePreviewModel(atLimit).model.children).toHaveLength(40);
     const over = await inflated(modern25, 160 * mib + 1);
     expect(() => readNativePreviewModel(over)).toThrow(/распаковать документ/u);
+    await withNativeSource(over, async (source, scratch) => {
+      const file = await readNativePreviewFile(source, scratch);
+      expect(file.profile).toBe('25.17');
+      expect(file.model.children).toHaveLength(40);
+      await expect(access(scratch)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
   });
 
   it('не расширяет допустимую распаковку 10.13 и не открывает современный профиль через экспортный читатель', async () => {
@@ -111,9 +132,13 @@ describe('лимиты дерева B3D по профилям просмотра
     expect(() => readNativePreviewModel(over)).toThrow(/распаковать документ/u);
     expect(() => readNativeArtifact(over)).toThrow(/распаковать документ/u);
     expect(() => readNativeArtifact(withBlob(modern23, 16))).toThrow(/структура документа/u);
+    await withNativeSource(over, async (source, scratch) => {
+      await expect(readNativePreviewFile(source, scratch)).rejects.toThrow(/распакованный документ/u);
+      await expect(access(scratch)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
   });
 
-  it('ограничивает каждое бинарное свойство современного документа и заголовка', () => {
+  it('ограничивает каждое бинарное свойство современного документа и заголовка', async () => {
     expect(readNativePreviewModel(withBlob(modern25, blobBytes)).model.children[0]?.value)
       .toHaveLength(blobBytes);
     expect(() => readNativePreviewModel(withBlob(modern23, blobBytes + 1))).toThrow(/бинарное свойство/u);
@@ -121,6 +146,10 @@ describe('лимиты дерева B3D по профилям просмотра
     const legacyFile = withBlob(legacy, blobBytes + 1);
     expect(readNativePreviewModel(legacyFile).model.children[0]?.value).toHaveLength(blobBytes + 1);
     expect(readNativeModel(legacyFile).children[0]?.value).toHaveLength(blobBytes + 1);
+    await withNativeSource(withBlob(modern25, blobBytes + 1, true), async (source, scratch) => {
+      await expect(readNativePreviewFile(source, scratch)).rejects.toThrow(/бинарное свойство в заголовке/u);
+      await expect(access(scratch)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
   });
 
   it('сохраняет проверку глубины дерева и словаря свойств', () => {
@@ -130,5 +159,60 @@ describe('лимиты дерева B3D по профилям просмотра
     const manyNames = docNames.concat(Array.from({ length: 8193 - docNames.length }, (_, i) => 'Extra' + i));
     const largeDictionary = envelope(modern23, deflateSync(Buffer.concat([document(modern23, 1, manyNames), entry])));
     expect(() => readNativePreviewModel(largeDictionary)).toThrow(/недопустимый словарь/u);
+  });
+});
+
+describe('потоковая распаковка B3D с файловым источником', () => {
+  it('сохраняет профиль и объекты при наличии подписи после zlib и поля за окном чтения заголовка', async () => {
+    const body = Buffer.concat([document(modern23, 1), entry]);
+    const signed = Buffer.concat([envelope(modern23, deflateSync(body), 0, 256 * 1024), Buffer.alloc(64, 0x7d)]);
+    await withNativeSource(signed, async (source, scratch) => {
+      await expect(readNativePreviewFile(source, scratch)).resolves.toEqual(readNativePreviewModel(signed));
+      await expect(access(scratch)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it('отказывает при обрыве zlib и лишнем байте внутри распакованного Document', async () => {
+    const body = Buffer.concat([document(modern25, 1), entry]);
+    const corrupt = envelope(modern25, deflateSync(body).subarray(0, -3));
+    await withNativeSource(corrupt, async (source, scratch) => {
+      await expect(readNativePreviewFile(source, scratch)).rejects.toThrow(/распаковать документ/u);
+      await expect(access(scratch)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+    const trailing = envelope(modern25, deflateSync(Buffer.concat([body, Buffer.alloc(1)])));
+    await withNativeSource(trailing, async (source, scratch) => {
+      await expect(readNativePreviewFile(source, scratch)).rejects.toThrow(/версия документа/u);
+      await expect(access(scratch)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it('сохраняет существующий временный файл при отказе эксклюзивного открытия', async () => {
+    await withNativeSource(withBlob(modern25, 32), async (source, scratch) => {
+      await writeFile(scratch, 'ранее созданный файл');
+      await expect(readNativePreviewFile(source, scratch)).rejects.toThrow(/временный файл/u);
+      await expect(readFile(scratch, 'utf8')).resolves.toBe('ранее созданный файл');
+    });
+  });
+
+  it('записывает байты до точного предела и не передаёт превышающий его блок', async () => {
+    const raw = Buffer.alloc(16 * 1024 + 8, 61);
+    function destination(seen: Buffer[]) {
+      return new Writable({ write(bytes: Buffer, _, done) { seen.push(bytes); done(); } });
+    }
+    const encoded = deflateSync(raw);
+    const accepted: Buffer[] = [], refused: Buffer[] = [];
+    await expect(inflateNativeDocument(Readable.from([encoded]), destination(accepted), raw.length)).resolves.toBe(raw.length);
+    expect(Buffer.concat(accepted)).toEqual(raw);
+    await expect(inflateNativeDocument(Readable.from([encoded]), destination(refused), raw.length - 1)).rejects.toThrow(/распакованный документ/u);
+    const emitted = Buffer.concat(refused);
+    expect(emitted.length).toBeLessThan(raw.length);
+    expect(emitted).toEqual(raw.subarray(0, emitted.length));
+  });
+
+  it('передаёт причину сбоя временного хранилища для повторной попытки импорта', async () => {
+    const diskFull = Object.assign(new Error('контрольный сбой записи'), { code: 'ENOSPC' });
+    const output = new Writable({ write(_, __, done) { done(diskFull); } });
+    const source = Readable.from([deflateSync(Buffer.from('данные'))]);
+    await expect(inflateNativeDocument(source, output, 1024)).rejects.toBe(diskFull);
   });
 });
