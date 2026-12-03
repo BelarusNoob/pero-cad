@@ -62,33 +62,35 @@ export async function renderDrawingPng(svg: string): Promise<Buffer> {
   return rasterize(drawing, 0, drawing.height, pngSide);
 }
 
-function pdfPageLimit(): never {
-  throw new DrawingFormatLimit(`В один PDF входит до ${maxPdfPages} страниц A4. Выберите модуль или группу.`);
+function pdfPageLimit(paper: 'A4' | 'A3'): never {
+  const action = paper === 'A4' ? 'Выберите модуль или группу.' : 'Сократите число листов.';
+  throw new DrawingFormatLimit(`В один PDF входит до ${maxPdfPages} страниц ${paper}. ${action}`);
 }
 
 function pdfSizeLimit(): never {
   throw new DrawingFormatLimit('Размер одного PDF превышает 48 МиБ. Выберите модуль или группу.');
 }
 
-export async function renderDrawingsPdf(svgs: Iterable<string>, title: string): Promise<Buffer> {
-  if (Array.isArray(svgs) && svgs.length > maxPdfPages) pdfPageLimit();
+export async function renderDrawingsPdf(svgs: Iterable<string>, title: string, paper: 'A4' | 'A3' = 'A4'): Promise<Buffer> {
+  if (Array.isArray(svgs) && svgs.length > maxPdfPages) pdfPageLimit(paper);
   const pdf = await PDFDocument.create();
   pdf.setTitle(title);
   let pages = 0, embeddedBytes = 0;
   for (const svg of svgs) {
     const drawing = exportedDrawing(svg);
     const landscape = drawing.width >= drawing.height;
-    const [pageWidth, pageHeight] = landscape ? a4Landscape : PageSizes.A4;
+    const [pageWidth, pageHeight] = paper === 'A3' ? [PageSizes.A3[1], PageSizes.A3[0]]
+      : landscape ? a4Landscape : PageSizes.A4;
     const contentWidth = pageWidth - 2 * margin, contentHeight = pageHeight - 2 * margin;
     const span = landscape ? drawing.height : Math.min(drawing.height, drawing.width * contentHeight / contentWidth);
     // У длинной таблицы соседние листы перекрываются на высоту строки с пояснением.
     const step = span - Math.min(72, span / 8);
     const count = 1 + Math.ceil((drawing.height - span) / step);
-    if (pages + count > maxPdfPages) pdfPageLimit();
+    if (pages + count > maxPdfPages) pdfPageLimit(paper);
     pages += count;
     for (let index = 0; index < count; index++) {
       const top = index * step;
-      const png = await rasterize(drawing, top, Math.min(span, drawing.height - top), pdfSide);
+      const png = await rasterize(drawing, top, Math.min(span, drawing.height - top), paper === 'A3' ? pngSide : pdfSide);
       const image = await pdf.embedPng(png);
       const scaled = image.scaleToFit(contentWidth, contentHeight);
       pdf.addPage([pageWidth, pageHeight]).drawImage(image, {

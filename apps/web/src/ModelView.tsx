@@ -63,7 +63,7 @@ function reveal(previous: Set<string>, ids: readonly string[]): Set<string> {
 export default function ModelView({
   revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
   onMotionSettings, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings, onPartPick, onReady,
-  allowEmptyScene = false,
+  allowEmptyScene = false, focusPartId, focusPartKey,
 }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
@@ -75,6 +75,8 @@ export default function ModelView({
   onPartPick?: (part: Part | undefined) => void;
   onReady?: () => void;
   allowEmptyScene?: boolean;
+  focusPartId?: string;
+  focusPartKey?: number;
   plannerPartSettings?: { isEditable(part: Part): boolean; onEdit(part: Part): void };
   wallEditor?: WallEditor;
   placementEditor?: PlacementEditor;
@@ -104,6 +106,7 @@ export default function ModelView({
   const [groups, setGroups] = useState(shown);
   const [hiddenGroups, setHiddenGroups] = useState(new Set<string>());
   const [selected, setSelected] = useState<string>();
+  const appliedPartFocus = useRef<string | undefined>(undefined);
   const [hidden, setHidden] = useState(new Set<string>());
   const [highlightFasteners, setHighlightFasteners] = useState(false);
   const [explosion, setExplosion] = useState(0);
@@ -334,6 +337,18 @@ export default function ModelView({
   }, [wallActive]);
 
   useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, displayHidden, selected, showDimensions, dark, panelStyle, motionTargets]);
+
+  useEffect(() => {
+    if (!focusPartId) { appliedPartFocus.current = undefined; return; }
+    const key = JSON.stringify([revision.id, focusPartId, focusPartKey]);
+    const layer = classification.get(focusPartId);
+    if (viewer.phase !== 'ready' || !layer || appliedPartFocus.current === key) return;
+    appliedPartFocus.current = key;
+    setSelected(focusPartId);
+    setGroups(previous => previous[layer.category] ? previous : { ...previous, [layer.category]: true });
+    setHidden(previous => reveal(previous, [focusPartId]));
+    setHiddenGroups(previous => reveal(previous, layer.hierarchy));
+  }, [focusPartId, focusPartKey, revision.id, classification, viewer.phase]);
 
   useEffect(() => {
     const instance = controller.current;
@@ -591,7 +606,7 @@ export default function ModelView({
     </div>}
     <div className="viewport">
       <div className="viewport-host" ref={cameraHost} aria-label="Интерактивная 3D-модель" data-model-phase={viewer.phase}
-        data-model-revision={revision.id} data-rendered-parts={viewer.parts}
+        data-model-revision={revision.id} data-rendered-parts={viewer.parts} data-selected-part={selected}
         data-filter-visible-parts={visibleParts.size}
         data-explosion-percent={explosion}
         data-measurement-active={rulerActive}
