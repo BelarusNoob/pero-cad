@@ -1,9 +1,12 @@
-import { Link2, LoaderCircle, RefreshCw, Unlink } from 'lucide-react';
-import { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import { Button, Group } from '@mantine/core';
+import { Download, Link2, LoaderCircle, Printer, QrCode as QrIcon, RefreshCw, Unlink } from 'lucide-react';
+import { useCallback, useId, useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ApiError, errorText, json } from './api';
+import { useCadLabelPrint } from './CadLabelPrint';
 import { CadReviewStages } from './CadReviewStages';
 import { revisionNumber } from './format';
+import { QrCode, qrCodeSvg } from './QrCode';
 import './review-sharing.css';
 
 type DownloadPermissions = { allowOriginal: boolean; allowDrawings: boolean };
@@ -88,6 +91,56 @@ export function confirmedEmbedCode(issued: IssuedEmbedCode | undefined, embed?: 
   return issued?.embedId === embed?.id ? issued : undefined;
 }
 
+function ReviewQr({ link, disabled, onPrint }: { link: string; disabled: boolean; onPrint: () => boolean }) {
+  const [shown, setShown] = useState(false);
+  const [error, setError] = useState('');
+  const controls = useId();
+  const release = useRef<() => void>(undefined);
+
+  useLayoutEffect(() => () => release.current?.(), []);
+
+  function download() {
+    setError('');
+    release.current?.();
+    const url = URL.createObjectURL(new Blob([qrCodeSvg(link)], { type: 'image/svg+xml;charset=utf-8' }));
+    const anchor = document.createElement('a');
+    anchor.href = url;
+    anchor.download = 'pero-cad-obzor.svg';
+    const timer = window.setTimeout(dispose, 1000);
+    function dispose() {
+      URL.revokeObjectURL(url);
+      window.clearTimeout(timer);
+      if (release.current === dispose) release.current = undefined;
+    }
+    release.current = dispose;
+    try { anchor.click(); } catch {
+      dispose();
+      setError('Не удалось скачать QR обзора.');
+    }
+  }
+
+  function printCode() {
+    setError(onPrint() ? '' : 'Не удалось открыть печать.');
+  }
+
+  return <div className="cad-review-qr">
+    <Button type="button" variant="default" aria-expanded={shown} aria-controls={controls} disabled={disabled}
+      leftSection={<QrIcon size={16} aria-hidden="true" />} onClick={() => setShown(value => !value)}>QR обзора</Button>
+    <div id={controls} hidden={!shown} className="cad-review-qr-code">
+      {shown && <>
+        <QrCode label="QR обзора" value={link} />
+        <Group gap="xs">
+          <Button type="button" variant="default" disabled={disabled} onClick={printCode}
+            leftSection={<Printer size={16} aria-hidden="true" />}>Печать QR обзора</Button>
+          <Button type="button" variant="default" disabled={disabled} onClick={download}
+            leftSection={<Download size={16} aria-hidden="true" />}>Скачать SVG</Button>
+        </Group>
+        {error && <p className="form-error" role="alert">{error}</p>}
+      </>}
+    </div>
+  </div>;
+}
+
 type CadShareProps = {
   projectId: string;
   revisionId: string;
@@ -126,6 +179,7 @@ function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublis
   const copying = useRef<AbortController | null>(null);
   const linkField = useRef<HTMLInputElement>(null);
   const embedField = useRef<HTMLTextAreaElement>(null);
+  const { print, clear: clearPrint, sheet: printSheet } = useCadLabelPrint();
   const activeId = active?.id;
   const link = issued?.reviewId === activeId ? issued?.url ?? '' : '';
   const embed = embedState?.reviewId === activeId ? embedState?.embed : undefined;
@@ -187,6 +241,7 @@ function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublis
 
   useLayoutEffect(() => () => mutation.current?.abort(), []);
   useLayoutEffect(() => () => copying.current?.abort(), [link, embedCode]);
+  useLayoutEffect(() => { clearPrint(); }, [link, clearPrint]);
 
   const refreshReview = useCallback(() => {
     setActive(undefined);
@@ -312,6 +367,16 @@ function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublis
     }
   }
 
+  function printReview(number: number) {
+    return print(<section className="cad-label-print-page">
+      <article className="cad-printed-label">
+        <QrCode label="QR обзора" value={link} />
+        <div className="cad-printed-label-info"><strong>PERO CAD</strong><span>Обзор модели</span>
+          <span>Редакция {revisionNumber(number)}</span></div>
+      </article>
+    </section>);
+  }
+
   if (!canPublish && (active === null || active === undefined && !error)) return renderContainer?.(null) ?? null;
   const content = <section className="cad-share" aria-label="Обзор по ссылке">
     <div className="cad-actions">
@@ -342,10 +407,13 @@ function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublis
         </>}
       </>}
     </div>
-    {active && (link ? <div className="cad-share-link">
-      <input ref={linkField} type="url" aria-label="Ссылка на обзор" value={link} readOnly onFocus={event => event.currentTarget.select()} />
-      <button className="button secondary" type="button" disabled={busy} onClick={() => void copy('link')}>Скопировать ссылку</button>
-    </div> : <p className="muted">Используйте сохранённую ссылку на этот обзор. Чтобы выдать новую, отключите обзор и опубликуйте его снова.</p>)}
+    {active && (link ? <>
+      <div className="cad-share-link">
+        <input ref={linkField} type="url" aria-label="Ссылка на обзор" value={link} readOnly onFocus={event => event.currentTarget.select()} />
+        <button className="button secondary" type="button" disabled={busy} onClick={() => void copy('link')}>Скопировать ссылку</button>
+      </div>
+      <ReviewQr key={link} link={link} disabled={busy} onPrint={() => printReview(active.number)} />
+    </> : <p className="muted">Используйте сохранённую ссылку на этот обзор. Чтобы выдать новую, отключите обзор и опубликуйте его снова.</p>)}
     {active && <>
       <details className="cad-share-settings">
         <summary>Доступ к документам</summary>
@@ -409,5 +477,5 @@ function ProjectShare({ projectId, revisionId, selectedRevisionNumber, canPublis
     {actionStatus && <p role="status">{actionStatus}</p>}
     {error && <p className="form-error" role="alert">{error}</p>}
   </section>;
-  return renderContainer ? renderContainer(content) : content;
+  return <>{renderContainer ? renderContainer(content) : content}{link && printSheet}</>;
 }

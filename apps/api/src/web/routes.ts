@@ -20,6 +20,8 @@ import { CadAssemblyStore } from './cad-assembly-store.js';
 import { registerCadCuttingRoutes } from './cad-cutting-routes.js';
 import { CadCuttingStore } from './cad-cutting-store.js';
 import { createCadImportWorker } from './cad-import-worker.js';
+import { registerCadLabelRoutes } from './cad-label-routes.js';
+import { CadLabelStore } from './cad-label-store.js';
 import { registerCadLibraryRoutes } from './cad-library-routes.js';
 import { CadLibraryStore } from './cad-library-store.js';
 import { CadObjects } from './cad-objects.js';
@@ -364,9 +366,21 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     registerCadPlannerRoutes(app, new CadPlannerStore(pool), request => requireSession(request, 'design'),
       options.runtime.exportB3d, new CadPlannerSources(pool), options.callPlannerModel);
     const cad = new CadStore(pool, objects);
-    registerCadAssemblyRoutes(app, { store: new CadAssemblyStore(pool, objects), cad, requireMaster, requireAssembler });
+    const assembly = new CadAssemblyStore(pool, objects);
+    const cutting = new CadCuttingStore(pool);
+    registerCadAssemblyRoutes(app, { store: assembly, cad, requireMaster, requireAssembler });
     registerCadLibraryRoutes(app, { store: new CadLibraryStore(pool, cad), requireOwner: request => requireSession(request, 'write') });
-    registerCadCuttingRoutes(app, { cad, store: new CadCuttingStore(pool), requireOwner: request => requireSession(request, 'write') });
+    registerCadCuttingRoutes(app, { cad, store: cutting, requireOwner: request => requireSession(request, 'write') });
+    registerCadLabelRoutes(app, {
+      cad, cutting, assembly, labels: new CadLabelStore(pool), requireOwner: request => requireSession(request, 'write'),
+      requireReader: async request => {
+        const session = await currentSession(request);
+        if (session?.kind === 'account' && session.account.role === 'assembler') {
+          return { kind: 'assembler', sessionHash: await requireAssembler(request) };
+        }
+        return { kind: 'owner', ownerKey: await requireSession(request, 'write') };
+      },
+    });
     registerCadTextureFolderRoutes(app, { cad, requireOwner: request => requireSession(request, 'write') });
     const importWorker = createCadImportWorker(cad, options.convertCadImport);
     app.addHook('onReady', async () => { importWorker.start(); });
