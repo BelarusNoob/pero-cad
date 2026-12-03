@@ -98,6 +98,10 @@ jobs:
       - id: load
         name: Load the exact OCI digest for browser acceptance
         run: node scripts/ci/registry.mjs load "$RUNNER_TEMP/web.oci.tar" pero-cad-web:ci "$GITHUB_SHA"
+      - name: Check the web runtime for Python files
+        env:
+          PERO_CAD_RUNTIME_IMAGE: pero-cad-web:ci
+        run: node --test scripts/ci/test_no_python.mjs
       - name: Verify physical reference checks with the shipped native exporter
         run: docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid -e TSX_DISABLE_CACHE=1 pero-cad-web:ci node --import tsx --test scripts/acceptance/visible-feature-proof.test.mjs scripts/acceptance/verify-*.test.mjs
       - name: Exercise two distinct reference images in the actual browser

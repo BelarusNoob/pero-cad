@@ -2,15 +2,15 @@ import { Matrix4, Quaternion, Vector3 } from 'three';
 import { projectedRange } from './contours.js';
 import { accessorLayout, badGlb, glbParts, glbTriangles, readGlbArtifact } from './glb-artifact.js';
 import { verifyGlbMachining } from './verify-glb-machining.js';
-import type { Scene, ScenePanel, Solid } from './spec.js';
+import type { PreviewPart, Scene, ScenePanel, Solid, Vec3 } from './spec.js';
 
 const linearChannel = (hex: string) => {
   const srgb = Number.parseInt(hex, 16) / 255;
   return srgb <= .04045 ? srgb / 12.92 : ((srgb + .055) / 1.055) ** 2.4;
 };
 
-function physicalBounds(part: ScenePanel | Solid) {
-  if ('geometry' in part || part.frame || part.bend || !part.contours?.length) return part;
+function physicalBounds(part: ScenePanel | Solid | PreviewPart) {
+  if (!('plane' in part) || part.frame || part.bend || !part.contours?.length) return part;
   const [u, v] = part.plane === 'xy' ? [0, 1] : part.plane === 'xz' ? [0, 2] : [1, 2];
   const [uMin, uMax] = projectedRange(part.contours[0], [1, 0]);
   const [vMin, vMax] = projectedRange(part.contours[0], [0, 1]);
@@ -23,9 +23,13 @@ function physicalBounds(part: ScenePanel | Solid) {
 }
 
 /** Inspect the final binary the browser will download, in the CAD encoder's metre coordinate system. */
-export function verifyGlbParts(bytes: Buffer, scene: Scene, { legacyMaterialNames = false } = {}) {
+export function verifyGlbParts(bytes: Buffer, scene: Scene, { legacyMaterialNames = false, includePreviewParts = false } = {}) {
   const asset = readGlbArtifact(bytes), { doc } = asset;
-  const expected=new Map([...scene.panels,...(scene.solids??[])].map(p=>[p.id,p]));
+  const expected = new Map<string, ScenePanel | Solid | PreviewPart>();
+  for (const part of [...scene.panels, ...(scene.solids ?? []), ...(includePreviewParts ? scene.previewParts ?? [] : [])]) {
+    if (includePreviewParts && expected.has(part.id)) return badGlb('Повторяется ID детали «' + part.id + '».');
+    expected.set(part.id, part);
+  }
   const stock = new Map(scene.materials.map(material => [material.id, material]));
   const checkedMaterials = new Set<number>();
   for (const motion of scene.motions ?? []) for (const track of motion.tracks) {
@@ -85,6 +89,12 @@ export function verifyGlbParts(bytes: Buffer, scene: Scene, { legacyMaterialName
     }
     expected.delete(id);
     const lo=[Infinity,Infinity,Infinity], hi=[-Infinity,-Infinity,-Infinity];
+    function extendBounds(point: Vec3) {
+      for (let axis = 0; axis < 3; axis++) {
+        lo[axis] = Math.min(lo[axis], point[axis]);
+        hi[axis] = Math.max(hi[axis], point[axis]);
+      }
+    }
     if ('geometry' in part && sharedPositions.has(primitives[0].attributes.POSITION)) {
       const frame=new Matrix4().compose(new Vector3(...part.frame.origin).multiplyScalar(.001),
         new Quaternion(...part.frame.rotation),new Vector3(1,1,1));
@@ -93,9 +103,22 @@ export function verifyGlbParts(bytes: Buffer, scene: Scene, { legacyMaterialName
     const frame = world.elements;
     if (frame[3] || frame[7] || frame[11] || frame[15] !== 1) return badGlb();
     const axes = [0, 1, 2].map(i => [i, i + 4, i + 8].filter(j => Math.abs(frame[j]) > 1e-12));
+    const lines = 'primitive' in part && part.primitive === 'lines';
     for (const primitive of primitives) {
       const position = primitive.attributes.POSITION;
       const { min, max } = readBounds(position);
+      if (lines) {
+        const { entry, at, stride } = accessorLayout(asset, position, 12);
+        if (primitive.mode !== 1 || primitive.indices !== undefined || entry.count % 2 !== 0)
+          return badGlb('Некорректные отрезки справочного контура.');
+        const vertex = new Vector3();
+        for (let index = 0; index < entry.count; index++) {
+          const offset = at + index * stride;
+          vertex.set(bytes.readFloatLE(offset), bytes.readFloatLE(offset + 4), bytes.readFloatLE(offset + 8));
+          extendBounds(vertex.applyMatrix4(world).multiplyScalar(1000).toArray());
+        }
+        continue;
+      }
       if ((primitive.mode ?? 4) !== 4 || (primitive.indices === undefined && doc.accessors[position].count % 3))
         return badGlb('Некорректная сетка.');
       if (primitive.indices === undefined && axes.every(row => row.length === 1)) {
@@ -108,10 +131,7 @@ export function verifyGlbParts(bytes: Buffer, scene: Scene, { legacyMaterialName
       }
       // The transformed corners of a bounding box overestimate rotated curves and clipped surfaces.
       for (const triangle of glbTriangles(asset, { ...mesh, primitives: [primitive] }))
-        for (const point of triangle) for (let axis = 0; axis < 3; axis++) {
-          lo[axis] = Math.min(lo[axis], point[axis]);
-          hi[axis] = Math.max(hi[axis], point[axis]);
-        }
+        for (const point of triangle) extendBounds(point);
     }
     const { min, max } = physicalBounds(part);
     const rectangular = 'plane' in part && !part.contours?.length && !part.bend && !part.milling?.length;
