@@ -30,8 +30,6 @@ jobs:
       contents: read
       packages: write
     uses: ./.github/workflows/website.yml
-    with:
-      stage: true
 
   publish:
     if: github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/main' && needs.checks.result == 'success' && needs.website.result == 'success'

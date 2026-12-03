@@ -12,6 +12,7 @@ import type { CadStreamImportJob } from './cad-store.js';
 
 const run = promisify(execFile);
 const b3dConverter = fileURLToPath(new URL('./cad-import-cli.ts', import.meta.url));
+const b3dDocumentName = 'document.b3d.raw';
 const root = fileURLToPath(new URL('../../../../', import.meta.url));
 const maxSceneBytes = 32 * 1024 * 1024;
 const maxGlbBytes = 96 * 1024 * 1024;
@@ -64,7 +65,7 @@ export function createCadImportConverter(skpConverter = process.env.BAZIS_SKP_IM
       }
       const input = join(folder, inputName), scenePath = join(folder, 'scene.json'), glbPath = join(folder, 'model.glb');
       const skpArgs = [input, glbPath, scenePath, job.sourceName];
-      const b3dArgs = ['--max-old-space-size=384', '--import', 'tsx', b3dConverter, folder, job.sourceName];
+      const b3dArgs = ['--max-old-space-size=384', '--import', 'tsx', b3dConverter, folder, job.sourceName, join(folder, b3dDocumentName)];
       const command = !skp ? { file: process.execPath, args: b3dArgs }
         : process.platform === 'linux'
           ? { file: '/usr/bin/prlimit', args: [`--as=${skpAddressSpace}`, '--cpu=90', '--', skpConverter, ...skpArgs] }
@@ -78,7 +79,8 @@ export function createCadImportConverter(skpConverter = process.env.BAZIS_SKP_IM
         maxBuffer: 8_192,
       });
       if (!skp) {
-        const status = JSON.parse(stdout) as { error?: unknown; ok?: unknown };
+        const status = JSON.parse(stdout) as { error?: unknown; ok?: unknown; storageUnavailable?: unknown };
+        if (status.storageUnavailable === true) throw new WebError(503, 'Хранилище CAD временно недоступно.');
         if (typeof status.error === 'string') return { error: status.error };
         if (status.ok !== true) return { error: fallback };
       }
@@ -95,7 +97,7 @@ export function createCadImportConverter(skpConverter = process.env.BAZIS_SKP_IM
     } finally {
       if (folder) {
         const workdir = folder;
-        await Promise.all([inputName, 'scene.json', 'model.glb'].map(file =>
+        await Promise.all([inputName, 'scene.json', 'model.glb', b3dDocumentName].map(file =>
           rm(join(workdir, file), { force: true }).catch(() => undefined)));
         await rmdir(workdir).catch(() => undefined);
       }

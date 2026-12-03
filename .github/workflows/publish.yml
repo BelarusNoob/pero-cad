@@ -61,9 +61,9 @@ jobs:
         if: steps.metadata.outputs.current == 'true'
         with:
           node-version: "22.23.5"
-      - name: Install OCI publishing tools
+      - name: Install ORAS
         if: steps.metadata.outputs.current == 'true'
-        run: bash scripts/ci/install-registry-tools.sh --oras
+        run: bash scripts/ci/install-registry-tools.sh --oras-only
       - name: Authenticate to GHCR
         if: steps.metadata.outputs.current == 'true'
         env:
@@ -78,6 +78,9 @@ jobs:
         if: steps.metadata.outputs.current == 'true'
         id: sidecar
         run: node scripts/ci/registry.mjs probe-sidecar "$GITHUB_SHA" --channel "$CHANNEL"
+      - name: Install Skopeo for a new OpenCode image
+        if: steps.metadata.outputs.current == 'true' && steps.sidecar.outputs.digest == ''
+        run: bash scripts/ci/install-registry-tools.sh
       - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
         if: steps.metadata.outputs.current == 'true' && steps.sidecar.outputs.digest == ''
         with:
@@ -102,8 +105,10 @@ jobs:
         id: load-sidecar
         env:
           OPENCODE_INPUTS: ${{ steps.sidecar.outputs.inputs }}
+          PERO_CAD_RUNTIME_IMAGE: pero-cad-opencode:ci
         run: |
           node scripts/ci/registry.mjs load "$RUNNER_TEMP/opencode.oci.tar" pero-cad-opencode:ci "$GITHUB_SHA" --opencode-inputs "$OPENCODE_INPUTS"
+          node --test scripts/ci/test_no_python.mjs
           bash scripts/ci/check-opencode.sh pero-cad-opencode:ci
       - name: Publish immutable objects and advance the release pointer
         if: steps.metadata.outputs.current == 'true'

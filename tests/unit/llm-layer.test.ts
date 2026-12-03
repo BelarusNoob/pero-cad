@@ -12,13 +12,9 @@
 import { describe, expect, it, beforeAll, afterAll } from 'vitest';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import pg from 'pg';
 import { OpenCodeRuntimeAdapter, FurnitureToolBridge, buildPrompt, planHash, type ToolContext } from '@bazis/opencode';
 import { builtinCatalog } from '@bazis/catalogs';
 import type { FurnitureSpec, TurnPlan } from '@bazis/domain';
-import { migrate, IdentityRepo } from '@bazis/storage';
-
-const PG = { host: '127.0.0.1', port: 5435, database: 'bazis_ai', user: 'bazis', password: 'change-me-in-production' };
 
 function makeCtx(): ToolContext {
   const catalog = builtinCatalog();
@@ -34,18 +30,11 @@ function makeCtx(): ToolContext {
 }
 
 describe('FurnitureToolBridge', () => {
-  let pool: pg.Pool;
   const ctx = makeCtx();
   const bridge = new FurnitureToolBridge(
     null as never,
     () => ctx,
   );
-
-  beforeAll(async () => {
-    pool = new pg.Pool(PG);
-    await migrate(pool, 'packages/storage/migrations');
-  });
-  afterAll(async () => { await pool.end(); });
 
   it('furniture_context отдаёт spec и пул IDs, без секретов', async () => {
     const out = await bridge.call('t-1', 0, 'furniture_context', {}) as Record<string, unknown>;
