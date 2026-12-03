@@ -142,6 +142,24 @@ describe('реальная геометрия режима AR', () => {
     model.dispose();
   });
 
+  it('размещает известную панель в AR, если та же GLB содержит опорные линии', async () => {
+    const source = scene(panel('detail'));
+    source.previewParts = [{ id: 'guide', name: 'Линия', moduleId: 'right', materialId: 'm',
+      role: 'component', source: 'b3d', primitive: 'lines', appearanceEditable: false,
+      min: [0, 0, 0], max: [1000, 0, 0] }];
+    const glb = Uint8Array.from(makeGlb(source, undefined, [{ id: 'guide', primitives: [], lineMaterialId: 'm',
+      frame: { origin: [0, 0, 0], rotation: [0, 0, 0, 1] }, edges: new Float32Array([0, 0, 0, 1, 0, 0]) }])).buffer;
+    const original = await vi.importActual<typeof import('../../apps/web/src/three-assets')>('../../apps/web/src/three-assets');
+    assets.load.mockImplementation(original.loadLocalGlb);
+    const context = contextOf(source, glb);
+    const [product] = createArScopes(context.scene);
+    expect(product.partIds).toEqual(['detail']);
+    const model = await prepareArModel(context, product, new AbortController().signal);
+    expect(model.sizeM[0]).toBeCloseTo(.8, 6);
+    expect(model.group.children.map(node => node.userData.partId)).toEqual(['detail']);
+    model.dispose();
+  });
+
   it('не передаёт внешние ресурсы и сетку за пределом бюджета в загрузчик', async () => {
     const source = scene(panel('detail'));
     const valid = contextOf(source), [scope] = createArScopes(valid.scene);
