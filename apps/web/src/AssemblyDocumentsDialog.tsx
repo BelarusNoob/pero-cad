@@ -71,6 +71,9 @@ export function AssemblyDocumentsDialog({ target, number, onClose, focusAfterClo
     {!!plan?.unresolvedB3dFasteners && <Alert color="yellow" role="status">
       {unresolvedFastenersNote(plan.unresolvedB3dFasteners)}
     </Alert>}
+    {!!plan?.geometryNotes?.length && <Alert color="yellow" title="Неполная геометрия B3D" role="status">
+      {plan.geometryNotes.map(note => <Text key={note} size="sm">{note}</Text>)}
+    </Alert>}
     {plan && scope && <>
       <div className="part-drawing-controls">
         <NativeSelect label="Узел сборки" value={scope.key} data={drawingOptions(plan.scopes, scopeLabel)} onChange={event => {

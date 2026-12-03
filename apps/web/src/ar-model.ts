@@ -32,7 +32,8 @@ function unique<T extends { id: string }>(items: readonly T[]): Map<string, T> {
 export function createArScopes(scene: Scene): ArScope[] {
   const source = sceneParts(scene), sourceGroups = scene.groups ?? [];
   if (source.length > maxParts || sourceGroups.length > maxGroups || scene.modules.length > maxParts) return [];
-  const parts = [...unique(source).values()].filter(part => part.id && !isRoom(part));
+  const parts = [...unique(source).values()].filter(part => part.id && !isRoom(part) &&
+    !('primitive' in part && part.primitive === 'lines'));
   if (!parts.length) return [];
   const product = { id: 'product', label: 'Всё изделие', partIds: parts.map(part => part.id) };
   const modules = unique(scene.modules), groups = unique(sourceGroups);

@@ -3,7 +3,7 @@ import { area, axes, distance, endpoint, rectangle, sample, segmentLength, trans
 import { validateMilling } from './milling.js';
 import type { DrawingOperation, DrawingSegment, PanelDrawing, PanelDrawingEntry, PanelDrawingView } from './part-drawing-types.js';
 import { validatePanelHoles } from './scene-edits-panel.js';
-import type { Hole, Milling, Scene, ScenePanel, Segment, Vec2, Vec3 } from './spec.js';
+import type { Edge, Hole, Milling, Scene, ScenePanel, Segment, Vec2, Vec3 } from './spec.js';
 
 type DrawingPath = PanelDrawing['paths'][number];
 type Straight = Extract<Segment, { type: 'line' }>;
@@ -26,6 +26,8 @@ const maxMilling = 24;
 const maxSamplePoints = 25_000;
 const maxGeometryChecks = 4_000_000;
 const views = new Set<PanelDrawingView>(['face-a', 'face-b', 'edge', 'machining']);
+const segmentPlural = new Intl.PluralRules('ru-BY');
+const segmentWords: Partial<Record<Intl.LDMLPluralRule, string>> = { one: 'сегмент', few: 'сегмента' };
 
 function panelSize(panel: ScenePanel): Vec3 {
   if (panel.bend) return [
@@ -78,6 +80,32 @@ export function listPanelDrawings(scene: Scene): PanelDrawingEntry[] {
   return scene.panels.flatMap((panel, index) => {
     const geometry = panelGeometry(panel, index, names.get(panel.materialId));
     return geometry ? [geometry.entry] : [];
+  });
+}
+
+function edgeTreatmentLabels({ allowanceMm, overhangMm }: Pick<Edge, 'allowanceMm' | 'overhangMm'>): string[] {
+  return ([['Припуск', allowanceMm], ['Свес', overhangMm]] as const).flatMap(([label, mm]) =>
+    mm !== undefined && Number.isFinite(mm) && mm > 0 ? [`${label} ${String(mm).replace('.', ',')} мм`] : []);
+}
+
+function cutNotes(edges: Edge[], contours: Segment[][]): string[] {
+  const cuts = new Map<number, Edge[]>();
+  for (const edge of edges) {
+    const { cutIndex, contourIndex, segmentIndex } = edge;
+    if (cutIndex === undefined || !Number.isSafeInteger(cutIndex) || cutIndex < 0 || !contours[contourIndex]?.[segmentIndex]) continue;
+    const group = cuts.get(cutIndex);
+    if (group) group.push(edge);
+    else cuts.set(cutIndex, [edge]);
+  }
+  return [...cuts].map(([cutIndex, group]) => {
+    const count = new Set(group.map(edge => `${edge.contourIndex}/${edge.segmentIndex}`)).size;
+    const { allowanceMm, overhangMm } = group[0];
+    const details = edgeTreatmentLabels({
+      allowanceMm: group.every(edge => edge.allowanceMm === allowanceMm) ? allowanceMm : undefined,
+      overhangMm: group.every(edge => edge.overhangMm === overhangMm) ? overhangMm : undefined,
+    });
+    const segmentWord = segmentWords[segmentPlural.select(count)] ?? 'сегментов';
+    return [`Отрез B3D с индексом ${cutIndex}`, `${count} ${segmentWord} контура`, ...details].join(' · ') + '.';
   });
 }
 
@@ -247,7 +275,11 @@ export function createPartDrawing(
   if (!canCheckDrillings) notes.push('Геометрия сверления превышает предел проверки одного чертежа.');
   const drillings = canCheckDrillings ? drawingHoles(holes, contours, thickness, notes) : [];
   const mills = drawingMilling(panel, geometry, holes, contourPoints, notes);
+  const bands = panel.edges ?? [];
   if (edge) {
+    const band = bands.find(band => band.contourIndex === 0 && band.segmentIndex === edge.index);
+    const details = band ? edgeTreatmentLabels(band) : [];
+    if (details.length) notes.push(`${details.join(' · ')}.`);
     const visible = mills.filter(mill => mill.operation.edgeIndex === edge.index);
     const paths: DrawingPath[] = [{ kind: 'outline', segments: rectangle(edge.lengthMm, thickness) }];
     for (const mill of visible) for (const section of mill.edgePaths) {
@@ -259,6 +291,7 @@ export function createPartDrawing(
     };
   }
   const face = view === 'face-a' ? 'A' : view === 'face-b' ? 'B' : undefined;
+  if (face) notes.push(...cutNotes(bands, contours));
   const mirrorWidth = face === 'B' ? widthMm : undefined;
   const visibleHoles = drillings.filter(({ operation }) => !face || operation.face === face || operation.through);
   const visibleMills = mills.filter(({ operation }) => !face || operation.face === face || operation.through);

@@ -144,6 +144,22 @@ describe('состав и сборочные виды сохранённой р�
     }
   });
 
+  it('показывает неполноту сохранённой геометрии на общем и модульном сборочных листах', () => {
+    const model = { ...scene(), unresolvedB3dSweepBodies: 2, unresolvedB3dBendThickness: 3,
+      unresolvedB3dFasteners: 5 };
+    const plan = createAssemblyDocumentPlan(model);
+    const notes = ['Тела без подтверждённого положения сечения — 2.',
+      'Гибы без подтверждённой стороны толщины — 3.'];
+    expect(plan.geometryNotes).toEqual(notes);
+    const glb = makeGlb(model);
+    for (const scope of [plan.scopes[0], plan.scopes.find(scope => scope.key === 'module:left')!]) {
+      const svg = renderAssemblyViewSvg(model, glb, scope, scope.views[0], revision)!;
+      for (const note of notes) expect(svg).toContain(note);
+      expect(svg).toContain('Крепёж всего изделия без подтверждённой геометрии — 5 экз.');
+      expect(svg).toContain(orderNote);
+    }
+  });
+
   it('передаёт реальный вырез при тех же габаритах и поддерживает открытую поверхность SKP', () => {
     const model = scene(), scope = createAssemblyDocumentPlan(model).scopes.find(scope => scope.key === 'group:inside')!;
     const vertices: Vec2[] = [[0, 0], [100, 0], [100, 25], [35, 25], [35, 100], [0, 100]];

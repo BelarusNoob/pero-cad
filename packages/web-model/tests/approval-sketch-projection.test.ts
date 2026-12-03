@@ -46,6 +46,20 @@ function alteredGlb(glb: Buffer, change: (doc: GlbArtifact['doc']) => void) {
 }
 
 describe('ортогональные виды эскиза согласования', () => {
+  it.each([
+    { coverage: { unresolvedB3dSweepBodies: 2 }, note: 'Тела без подтверждённого положения сечения' },
+    { coverage: { unresolvedB3dBendThickness: 3 }, note: 'Гибы без подтверждённой стороны толщины' },
+  ])('не выдаёт габарит фрагмента с неполной геометрией за габарит изделия', ({ coverage, note }) => {
+    const scene = { ...model(panel('body')), ...coverage };
+    const { views } = createSketchProjection(scene, makeGlb(scene));
+    for (const view of views) {
+      expect(view.autoDimensions).toEqual([]);
+      expect(view.note).toContain(note);
+    }
+    expect(views[0].paths.length).toBeGreaterThan(0);
+    expect(views[0].anchors.length).toBeGreaterThan(0);
+  });
+
   it('сохраняет мировые миллиметры повернутой детали и меняет вертикальную ось плана', () => {
     const scene = model(panel('rotated', [280, 80, 60], [400, 380, 78], {
       frame: { origin: [400, 80, 60], rotation: [0, 0, Math.SQRT1_2, Math.SQRT1_2],
