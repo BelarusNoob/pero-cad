@@ -3,7 +3,7 @@ set -euo pipefail
 
 suite="$1"
 npm ci --no-audit --no-fund --prefix scripts/acceptance/browser
-if [[ "$suite" == all || "$suite" == ai-planner ]]; then
+if [[ "$suite" == all || "$suite" == ai-planner || "$suite" == reference-images ]]; then
   node --test scripts/acceptance/acceptance.test.mjs scripts/acceptance/fake-provider.test.mjs scripts/acceptance/reference-evidence.test.mjs
   node --test scripts/acceptance/browser/package-preflight.test.mjs scripts/ci/test_browser_image_transport.mjs \
     scripts/ci/test_web_acceptance_suites.mjs scripts/ci/test_browser_preparation.mjs scripts/ci/test_web_browser_setup.mjs

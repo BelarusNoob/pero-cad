@@ -73,11 +73,22 @@ test('Пропускает системные пакеты, если закре�
   assert.deepEqual(result.events, ['npm install --only-shell chromium', 'launch shell']);
 });
 
+test('Выполняет входные проверки в reference-images и при прежнем вызове ai-planner', { skip: !bash }, async t => {
+  for (const suite of ['reference-images', 'ai-planner']) {
+    const result = await runSetup(t, suite);
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(result.events, ['preflight', 'preflight', 'npm install --only-shell chromium', 'launch shell']);
+  }
+  const planner = await runSetup(t, 'mobile-planner');
+  assert.equal(planner.status, 0, planner.stderr);
+  assert.deepEqual(planner.events, ['npm install --only-shell chromium', 'launch shell']);
+});
+
 test('Проверяет обе сборки Chromium для уведомлений и полного прогона', { skip: !bash }, async t => {
   for (const suite of ['assembly', 'all']) {
     const result = await runSetup(t, suite);
     assert.equal(result.status, 0, result.stderr);
-    if (suite === 'all') assert.ok(result.events.includes('preflight'));
+    assert.equal(result.events.filter(event => event === 'preflight').length, suite === 'all' ? 2 : 0);
     assert.deepEqual(result.events.filter(event => event !== 'preflight'), ['npm install chromium', 'launch shell', 'launch chromium']);
   }
 });

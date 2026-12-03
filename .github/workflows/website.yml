@@ -106,7 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [ai-planner, b3d-import, b3d-details, skp-import, skp-scenes, skp-projective, skp-usdz, storage, viewer, measurements, production, assembly, assembly-documents, assembly-offline, runtime]
+        suite: [reference-images, mobile-planner, b3d-import, b3d-details, skp-import, skp-scenes-2017, skp-scenes-2026, skp-projective-usdz, storage, viewer, measurements-labels, production-core, assembly, assembly-documents, assembly-offline]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
@@ -125,12 +125,11 @@ jobs:
           ACCEPTANCE_SUITE: ${{ matrix.suite }}
         run: bash scripts/ci/prepare-web-browser.sh "$ACCEPTANCE_SUITE"
       - name: Verify the shipped web runtime
-        if: matrix.suite == 'runtime'
+        if: matrix.suite == 'reference-images'
         env:
           WEB_IMAGE: ${{ steps.pull.outputs.image }}
         run: bash scripts/ci/check-web-runtime.sh "$WEB_IMAGE"
       - name: Exercise the browser scenarios
-        if: matrix.suite != 'runtime'
         env:
           WEB_IMAGE: ${{ steps.pull.outputs.image }}
           VERIFIED_WEB_DIGEST: ${{ needs.image.outputs.digest }}
