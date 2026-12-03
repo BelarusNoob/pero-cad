@@ -19,4 +19,5 @@ export type AssemblyDocumentPlan = {
   scopes: AssemblyDocumentScope[];
   orderNote: string;
   unresolvedB3dFasteners?: number;
+  geometryNotes?: string[];
 };

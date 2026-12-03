@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import type { EdgesGeometry, Intersection, Mesh, Object3D } from 'three';
+import type { BufferGeometry, Intersection, LineSegments, Mesh, Object3D } from 'three';
 import type { Vec3 } from './types';
 
 export interface ViewerMeasurementPoint {
@@ -20,7 +20,7 @@ export function measurementDistance(first: ViewerMeasurementPoint, second: Viewe
 }
 
 type ScreenPoint = readonly [number, number];
-const indexedEdges = new WeakMap<EdgesGeometry, ReadonlySet<string>>();
+const indexedEdges = new WeakMap<BufferGeometry, ReadonlySet<string>>();
 
 function vertexKey(x: number, y: number, z: number) {
   // Та же точность сваривания совпавших вершин, что у EdgesGeometry.
@@ -31,7 +31,7 @@ function edgeKey(a: string, b: string) {
   return a < b ? `${a}/${b}` : `${b}/${a}`;
 }
 
-function edgeIndex(outline: EdgesGeometry) {
+function edgeIndex(outline: BufferGeometry) {
   const cached = indexedEdges.get(outline);
   if (cached) return cached;
   const position = outline.getAttribute('position');
@@ -44,8 +44,25 @@ function edgeIndex(outline: EdgesGeometry) {
 
 const distanceSquared = (a: ScreenPoint, b: ScreenPoint) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
 
+export function snapLineMeasurement(partId: string, hit: Intersection, line: LineSegments, cursor: ScreenPoint,
+  tolerance: number, project: (point: Vector3) => ScreenPoint, frame: Object3D): ViewerMeasurementPoint {
+  const { geometry, matrixWorld } = line;
+  const position = geometry.getAttribute('position');
+  let point = hit.point;
+  let snap: ViewerMeasurementPoint['snap'] = 'edge';
+  let limit = tolerance ** 2;
+  if (hit.index !== undefined) for (const offset of [hit.index, hit.index + 1]) {
+    const vertex = geometry.index?.getX(offset) ?? offset;
+    if (vertex >= position.count) continue;
+    const world = new Vector3().fromBufferAttribute(position, vertex).applyMatrix4(matrixWorld);
+    const distance = distanceSquared(cursor, project(world));
+    if (distance < limit) { point = world; snap = 'vertex'; limit = distance; }
+  }
+  return { partId, point: frame.worldToLocal(point.clone()).multiplyScalar(1000).toArray(), snap };
+}
+
 export function snapMeasurement(partId: string, hit: Intersection<Mesh>, cursor: ScreenPoint, tolerance: number,
-  project: (point: Vector3) => ScreenPoint, frame: Object3D, outline: () => EdgesGeometry): ViewerMeasurementPoint {
+  project: (point: Vector3) => ScreenPoint, frame: Object3D, outline: () => BufferGeometry | undefined): ViewerMeasurementPoint {
   const make = (world: Vector3, snap: ViewerMeasurementPoint['snap']): ViewerMeasurementPoint => ({
     partId, point: frame.worldToLocal(world.clone()).multiplyScalar(1000).toArray(), snap,
   });
@@ -65,7 +82,9 @@ export function snapMeasurement(partId: string, hit: Intersection<Mesh>, cursor:
   }
   if (best) return make(best, 'vertex');
 
-  const edges = edgeIndex(outline());
+  const geometry = outline();
+  if (!geometry) return make(hit.point, 'surface');
+  const edges = edgeIndex(geometry);
   for (let i = 0; i < corners.length; i++) {
     const a = corners[i], b = corners[(i + 1) % corners.length];
     if (!edges.has(edgeKey(a.key, b.key))) continue;
