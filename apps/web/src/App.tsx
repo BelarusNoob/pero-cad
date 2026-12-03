@@ -1,5 +1,5 @@
-import { ActionIcon, Alert, AppShell, Button, Card, Loader, Menu, NavLink, Text, TextInput, Title } from '@mantine/core';
-import { Box, Check, CircleAlert, CircleHelp, Folder, FolderOpen, Grid2X2, Home, LogIn, LogOut, MessageSquare, Monitor, Moon, Ruler, Sun, Users } from 'lucide-react';
+import { ActionIcon, Alert, AppShell, Button, Card, Loader, Menu, NavLink, Text, Title } from '@mantine/core';
+import { Box, Check, CircleAlert, CircleHelp, Grid2X2, Home, LogIn, LogOut, MessageSquare, Monitor, Moon, Ruler, Sun, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import { api, ApiError, errorText, unconfirmedResponse } from './api';
@@ -20,15 +20,15 @@ import { forgetAssemblyPushBinding } from './pwa-assembly-push';
 import { readOfflinePartLabel } from './offline-label';
 import { offlineAssemblerIdentity, restoreOfflineAssembler } from './offline-session';
 import { PwaHelp } from './PwaHelp';
-import { Brand, ProjectList } from './ProjectList';
+import { Brand } from './ProjectList';
 import { Workspace, loadModelView } from './Workspace';
 import type { WorkspaceTab } from './Workspace';
-import type { ChatSubmission, FailedTurn, Project, ProjectSummary, Session, UnconfirmedSend } from './types';
+import type { ChatSubmission, FailedTurn, Project, Session, UnconfirmedSend } from './types';
 
 type Theme = ReturnType<typeof usePeroAppearance>['theme'];
-type MobilePane = 'projects' | 'workspace' | 'chat';
-type ShellMode = 'home' | 'cad' | 'planner' | 'archive' | 'assemblers';
-type Route = { archive?: boolean; project?: string; cad?: string; planner?: string; assemblers?: boolean;
+type MobilePane = 'workspace' | 'chat';
+type ShellMode = 'home' | 'cad' | 'planner' | 'assemblers';
+type Route = { project?: string; cad?: string; planner?: string; assemblers?: boolean;
   assignment?: string; revision?: string; label?: string; part?: string; sketch?: string; sketchProject?: string; help?: boolean };
 type Recovery = { send?: UnconfirmedSend; retry?: FailedTurn };
 const ApprovalSketches = lazy(() => import('./ApprovalSketches').then(module => ({ default: module.ApprovalSketches })));
@@ -54,12 +54,10 @@ const shellLinks = [
   { id: 'home', title: 'Главная', label: 'Главная', href: '/', icon: Home },
   { id: 'cad', title: 'Просмотр', label: 'Просмотр', href: '/?cad=list', icon: Box },
   { id: 'planner', title: 'Конструктор', label: 'Конструктор', href: '/?planner=list', icon: Ruler },
-  { id: 'archive', title: 'Архив проектов', label: 'Архив', href: '/?archive=1', icon: FolderOpen },
   { id: 'assemblers', title: 'Сборщики', label: 'Сборщики', href: '/?assemblers=1', icon: Users },
 ] as const;
 
 const mobilePanes = [
-  { id: 'projects', name: 'Проекты', icon: Folder },
   { id: 'workspace', name: 'Модель', icon: Grid2X2 },
   { id: 'chat', name: 'Чат', icon: MessageSquare },
 ] as const;
@@ -80,17 +78,9 @@ function readRoute(): Route {
   const cad = params.get('cad') || undefined;
   if (cad) return { cad, revision, part };
   if (params.get('assemblers') === '1') return { assemblers: true };
-  const archive = params.get('archive') === '1' ? true : undefined;
   const project = params.get('project') || undefined;
-  return { archive, project, revision: project ? revision : undefined };
-}
-
-function archiveRoute(route: Route) {
-  return !!(route.archive || route.project) && !route.cad && !route.planner && !route.assemblers && !route.sketch && route.assignment === undefined;
-}
-
-function dateOrder(left: ProjectSummary, right: ProjectSummary) {
-  return right.updatedAt.localeCompare(left.updatedAt);
+  if (project) return { project, revision };
+  return params.get('archive') === '1' ? { cad: 'list' } : {};
 }
 
 function AccountControls({ authenticated, accountBusy, showAccount, theme, onTheme, onHelp, onSignIn, onSignOut }: {
@@ -144,7 +134,6 @@ function ShellNavigation({ current, master, sysadmin, onNavigate }: {
   };
   return <nav className="pero-shell-nav" aria-label="Основная навигация">
     {shellLinks.map(({ id, title, label, href, icon: Icon }) => {
-      if (master && id === 'archive') return null;
       if (!master && id === 'assemblers') return null;
       if (!sysadmin && id === 'planner') return <NavLink key={id} component="button" type="button" disabled className="pero-shell-link"
         aria-label="Конструктор · В разработке" leftSection={<Icon size={16} aria-hidden="true" />}
@@ -178,7 +167,6 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const { theme, setTheme, dark } = usePeroAppearance();
   const [session, setSession] = useState<Session>();
   const [offlineAssemblyActive, setOfflineAssemblyActive] = useState(false);
-  const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [project, setProject] = useState<Project>();
   const [route, setRoute] = useState<Route>(readRoute);
   const routeRef = useRef(route);
@@ -188,20 +176,14 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const [recoveries, setRecoveries] = useState(() => new Map<string, Recovery>());
   const [restoredProject, setRestoredProject] = useState<string>();
   const mutations = useRef(new Set<string>());
-  const summaryUpdates = useRef(new Map<string, number>());
   const workPoll = useRef<{ projectId: string; turnId?: string; refresh: () => void } | undefined>(undefined);
   const [tab, setTab] = useState<WorkspaceTab>('model');
   const [mobilePane, setMobilePane] = useState<MobilePane>('workspace');
   const [starting, setStarting] = useState(true);
-  const [loadingList, setLoadingList] = useState(false);
   const [loadingProject, setLoadingProject] = useState<string>();
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
-  const [dialog, setDialog] = useState<'sign-in' | 'new-project'>();
-  const [formValue, setFormValue] = useState('');
-  const [formBusy, setFormBusy] = useState(false);
-  const submittingForm = useRef(false);
-  const [formError, setFormError] = useState('');
+  const [signInOpen, setSignInOpen] = useState(false);
   const [switchingAccount, setSwitchingAccount] = useState(false);
   const [passwordChanged, setPasswordChanged] = useState(false);
   const changingAccount = useRef(false);
@@ -213,9 +195,9 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const assembler = session?.role === 'assembler' && signedIn;
   const offlineIdentity = offlineAssemblerIdentity(session);
   const sysadmin = signedIn && session?.role === 'sysadmin';
-  const archiveRequested = archiveRoute(route);
-  const archiveOpen = archiveRequested && !master && !assembler && !confirming;
-  const active = archiveOpen && project?.id === route.project ? project : undefined;
+  const legacyRequested = !!route.project;
+  const legacyOpen = legacyRequested && !master && !assembler && !confirming;
+  const active = legacyOpen && project?.id === route.project ? project : undefined;
   const revision = active?.revisions.find(item => item.id === route.revision) ??
     active?.revisions.find(item => item.id === active.activeRevisionId) ?? active?.revisions[0];
   const readOnly = !sysadmin;
@@ -224,24 +206,20 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const assignmentOpen = route.assignment !== undefined;
   const labelOpen = route.label !== undefined;
   const helpOpen = route.help === true;
-  const homeOpen = !cadOpen && !archiveRequested && !route.assemblers && !assignmentOpen && !labelOpen && !helpOpen;
+  const homeOpen = !cadOpen && !legacyRequested && !route.assemblers && !assignmentOpen && !labelOpen && !helpOpen;
   const teamLogin = !starting && !assembler && (cadOpen || route.assemblers || assignmentOpen || labelOpen ? !signedIn :
-    archiveOpen && !session?.authenticated && (!session?.demoAvailable || !!route.project));
+    legacyOpen && !session?.authenticated);
   const compactHeader = confirming || assembler || starting && !session;
 
   const selectRoute = useCallback((next: Route) => {
-    if (routeRef.current.project !== next.project || archiveRoute(routeRef.current) !== archiveRoute(next)) {
-      selectionVersion.current++;
-    }
+    if (routeRef.current.project !== next.project) selectionVersion.current++;
     routeRef.current = next;
     setRoute(next);
   }, []);
 
   const navigate = useCallback((next: Route, replace = false) => {
     const location = new URL(window.location.href);
-    const archive = next.archive ?? (next.project ? routeRef.current.archive : undefined);
-    if (archive) location.searchParams.set('archive', '1');
-    else location.searchParams.delete('archive');
+    location.searchParams.delete('archive');
     if (next.project) location.searchParams.set('project', next.project);
     else location.searchParams.delete('project');
     if (next.cad) location.searchParams.set('cad', next.cad);
@@ -265,7 +243,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     if (next.help) location.searchParams.set('help', '1');
     else location.searchParams.delete('help');
     window.history[replace ? 'replaceState' : 'pushState'](null, '', location);
-    selectRoute({ ...next, archive });
+    selectRoute(next);
   }, [selectRoute]);
 
   useEffect(() => {
@@ -283,7 +261,6 @@ export function App({ confirmationToken, onCloseConfirmation }: {
 
   const resetRecovery = useCallback(() => {
     recovery.current.clear();
-    summaryUpdates.current.clear();
     setRecoveries(new Map());
     setRestoredProject(undefined);
     void clearTabChatDrafts();
@@ -298,10 +275,6 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       void removeChatDraft(next.id, saved.send.submission.key);
     }
     if (saved?.retry && !stillFailed(next, saved.retry)) updateRecovery(next.id, { retry: undefined });
-    summaryUpdates.current.set(next.id, performance.now());
-    setProjects(previous => [...previous.filter(item => item.id !== next.id), {
-      id: next.id, name: next.name, updatedAt: next.updatedAt, demo: next.demo, pending: next.pending ?? next.status === 'pending',
-    }].sort(dateOrder));
     if (routeRef.current.project !== next.id) return;
     if (previous?.id === next.id) {
       const revisions = new Map(previous.revisions.map(item => [item.id, item]));
@@ -319,7 +292,6 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       void setOfflineIdentity(undefined).catch(() => undefined);
       current.current = undefined;
       setProject(undefined);
-      setProjects([]);
       resetRecovery();
     }
     setError(errorText(failure));
@@ -367,15 +339,17 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   }, [accountRequest]);
 
   useEffect(() => {
+    const hasArchiveParameter = () => new URLSearchParams(window.location.search).has('archive');
     const pop = () => {
-      setDialog(undefined);
-      setFormValue('');
-      setFormError('');
-      selectRoute(readRoute());
+      setSignInOpen(false);
+      const next = readRoute();
+      if (hasArchiveParameter()) navigate(next, true);
+      else selectRoute(next);
     };
+    if (hasArchiveParameter()) pop();
     window.addEventListener('popstate', pop);
     return () => window.removeEventListener('popstate', pop);
-  }, [selectRoute]);
+  }, [navigate, selectRoute]);
 
   useEffect(() => {
     if (!starting) return;
@@ -429,77 +403,13 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     };
   }, [session, offlineAssemblyActive]);
 
+  // Загружаем код просмотра одновременно с данными проекта при открытии 3D.
   useEffect(() => {
-    if (!session?.authenticated || !archiveOpen) { setLoadingList(false); return; }
-    const abort = new AbortController();
-    let timer: number;
-    let inFlight = false;
-    let bootstrap = routeRef.current.project ? undefined : selectionVersion.current;
-    let pendingRead: { selection: number } | undefined;
-    const account = sessionVersion.current;
-    const validAccount = () => !abort.signal.aborted && account === sessionVersion.current && archiveRoute(routeRef.current);
-    setLoadingList(true);
-
-    async function pollList(initial = false) {
-      if (inFlight || !validAccount()) return;
-      inFlight = true;
-      const requested = performance.now();
-      let delay = 5000;
-      try {
-        const { projects: list } = await api.list(abort.signal);
-        if (!validAccount()) return;
-        const ordered = list.sort(dateOrder);
-        const remoteIds = new Set(ordered.map(item => item.id));
-        const selectedId = routeRef.current.project;
-        const activeSummary = ordered.find(item => item.id === selectedId);
-        setProjects(previous => {
-          const summaries = new Map(previous.map(item => [item.id, item]));
-          const fresher = (id: string) => (summaryUpdates.current.get(id) ?? 0) > requested;
-          return [...ordered.map(item => fresher(item.id) ? summaries.get(item.id) ?? item : item),
-            ...previous.filter(item => (fresher(item.id) || item.id === routeRef.current.project) && !remoteIds.has(item.id))].sort(dateOrder);
-        });
-        // Выбираем проект по умолчанию только при входе в архив без точной ссылки.
-        if (bootstrap !== undefined && bootstrap === selectionVersion.current && !selectedId && ordered[0]) {
-          navigate({ archive: true, project: ordered[0].id }, true);
-        }
-        bootstrap = undefined;
-        if (!session?.demoSession && activeSummary?.pending && current.current?.id === activeSummary.id &&
-          current.current.status !== 'pending' && !mutations.current.has(activeSummary.id) &&
-          pendingRead?.selection !== selectionVersion.current) {
-          const read = { selection: selectionVersion.current };
-          pendingRead = read;
-          const stillSelected = projectRead(activeSummary.id, abort.signal);
-          void api.project(activeSummary.id, abort.signal).then(({ project: found }) => {
-            if (stillSelected()) storeProject(found);
-          }).catch(failure => {
-            if (stillSelected() && failure instanceof ApiError && failure.status === 401) failRead(failure);
-          }).finally(() => { if (pendingRead === read) pendingRead = undefined; });
-        }
-        if (ordered.some(item => item.pending)) delay = 1800;
-      } catch (failure) {
-        if (validAccount() && (initial || failure instanceof ApiError && failure.status === 401)) failRead(failure);
-      } finally {
-        inFlight = false;
-        if (validAccount()) {
-          if (initial) setLoadingList(false);
-          if (!session?.demoSession) timer = window.setTimeout(pollList, delay);
-        }
-      }
-    }
-
-    const connected = () => { if (!inFlight) { window.clearTimeout(timer); void pollList(); } };
-    window.addEventListener('online', connected);
-    void pollList(true);
-    return () => { abort.abort(); window.clearTimeout(timer); window.removeEventListener('online', connected); };
-  }, [session, archiveOpen, navigate, reload, failRead, storeProject, projectRead]);
-
-  // Fetch the viewer code alongside the project data on a cold entry into 3D.
-  useEffect(() => {
-    if (archiveOpen && route.project && session?.authenticated && tab === 'model') void loadModelView().catch(() => {});
-  }, [archiveOpen, route.project, session?.authenticated, tab]);
+    if (legacyOpen && session?.authenticated && tab === 'model') void loadModelView().catch(() => {});
+  }, [legacyOpen, route.project, session?.authenticated, tab]);
 
   useEffect(() => {
-    if (!archiveOpen || !route.project || !session?.authenticated || current.current?.id === route.project) return;
+    if (!legacyOpen || !route.project || !session?.authenticated) return;
     const id = route.project;
     const abort = new AbortController();
     const stillSelected = projectRead(id, abort.signal);
@@ -509,7 +419,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     }).catch(failure => { if (stillSelected()) failRead(failure); })
       .finally(() => { if (stillSelected()) setLoadingProject(undefined); });
     return () => abort.abort();
-  }, [archiveOpen, route.project, session, reload, storeProject, failRead, projectRead]);
+  }, [legacyOpen, route.project, session, reload, storeProject, failRead, projectRead]);
 
   useEffect(() => {
     const id = active?.id;
@@ -553,21 +463,23 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     };
   }, [active?.id, active?.status, active?.activeTurnId, storeProject, failRead, projectRead]);
 
-  // Локальная правка отделки собирает новую редакцию отдельной задачей; панель
-  // материалов сообщает о готовности, и проект перечитывается без ожидания общего опроса.
+  // Панель материалов сообщает о готовности редакции после локальной правки отделки.
   useEffect(() => {
     const id = route.project;
-    if (!archiveOpen || !id) return;
+    if (!legacyOpen || !id || !session?.authenticated) return;
     const abort = new AbortController();
+    const stillSelected = projectRead(id, abort.signal);
     const refresh = () => {
-      api.project(id, abort.signal).then(({ project: found }) => storeProject(found)).catch(() => {});
+      api.project(id, abort.signal).then(({ project: found }) => {
+        if (stillSelected()) storeProject(found);
+      }).catch(() => {});
     };
     window.addEventListener('pero-project-refresh', refresh);
     return () => {
       abort.abort();
       window.removeEventListener('pero-project-refresh', refresh);
     };
-  }, [archiveOpen, route.project, storeProject]);
+  }, [legacyOpen, route.project, session?.authenticated, storeProject, projectRead]);
 
   useEffect(() => {
     const id = active?.id;
@@ -612,17 +524,12 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     return () => { abort.abort(); window.clearTimeout(timer); window.removeEventListener('online', connected); };
   }, [active?.id, activeRecovery?.send?.submission.key, activeRecovery?.retry, readOnly, storeProject, failRead, projectRead]);
 
-  function openDialog(next: 'sign-in' | 'new-project') {
-    if (accountBusy || next === 'new-project' && readOnly) return;
-    setFormValue('');
-    setFormError('');
-    setDialog(next);
+  function openSignIn() {
+    if (!accountBusy) setSignInOpen(true);
   }
 
   function openEntry(next: Route) {
-    setDialog(undefined);
-    setFormValue('');
-    setFormError('');
+    setSignInOpen(false);
     setError('');
     navigate(next);
   }
@@ -632,42 +539,6 @@ export function App({ confirmationToken, onCloseConfirmation }: {
 
   function openCad(mode: 'cad' | 'planner') {
     if (!switchingAccount && !assembler && (sysadmin || mode === 'cad')) openEntry({ [mode]: 'list' });
-  }
-
-  function openProject(id: string) {
-    setError('');
-    if (id !== route.project) {
-      navigate({ project: id });
-      setTab('model');
-    }
-    setMobilePane('workspace');
-  }
-
-  async function submitForm() {
-    if (readOnly || dialog !== 'new-project' || !formValue.trim() || submittingForm.current) return;
-    const account = sessionVersion.current;
-    const selection = selectionVersion.current;
-    submittingForm.current = true;
-    setFormBusy(true);
-    setFormError('');
-    try {
-      const created = await api.create(formValue.trim());
-      if (account !== sessionVersion.current) return;
-      if (selection === selectionVersion.current && archiveRoute(routeRef.current)) {
-        navigate({ project: created.project.id });
-        setTab('model');
-        setMobilePane('chat');
-      }
-      storeProject(created.project);
-      setError('');
-      setDialog(undefined);
-      setFormValue('');
-    } catch (failure) {
-      if (account === sessionVersion.current) setFormError(errorText(failure));
-    } finally {
-      submittingForm.current = false;
-      setFormBusy(false);
-    }
   }
 
   function beginAccountChange() {
@@ -688,7 +559,6 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     sessionVersion.current++;
     resetRecovery();
     current.current = undefined;
-    setProjects([]);
     setProject(undefined);
     setSession(next);
     setOfflineAssemblyActive(false);
@@ -706,30 +576,9 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       await applyAccountSession(login);
       const { assignment, revision, part, label, help } = routeRef.current;
       if (login.role === 'assembler' && !help && label === undefined) navigate({ assignment, revision, part }, true);
-      else if (demoId && demoId === routeRef.current.project) navigate({ archive: true }, true);
+      else if (demoId && demoId === routeRef.current.project) navigate({ cad: 'list' }, true);
       setPasswordChanged(false);
-      setDialog(undefined);
-    } finally {
-      endAccountChange();
-    }
-  }
-
-  async function showDemo() {
-    if (!archiveOpen || !archiveRoute(routeRef.current) || !beginAccountChange()) return;
-    const account = sessionVersion.current;
-    const selection = selectionVersion.current;
-    setError('');
-    try {
-      const { project: demo } = await api.demo();
-      if (account !== sessionVersion.current) return;
-      if (!session?.authenticated) setSession({
-        authenticated: true, demoAvailable: true, demoSession: true, registrationAvailable: session?.registrationAvailable,
-      });
-      if (selection !== selectionVersion.current || !archiveRoute(routeRef.current)) return;
-      openProject(demo.id);
-      storeProject(demo);
-    } catch (failure) {
-      if (account === sessionVersion.current && archiveRoute(routeRef.current)) failRead(failure);
+      setSignInOpen(false);
     } finally {
       endAccountChange();
     }
@@ -759,7 +608,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       setPasswordChanged(true);
       const { assignment, revision, part, label } = routeRef.current;
       if (label === undefined) navigate({ assignment, revision, part }, true);
-      setDialog('sign-in');
+      setSignInOpen(true);
     } catch (failure) {
       if (isCurrent()) throw failure;
     } finally {
@@ -854,14 +703,12 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   }
 
   const selectedRevision = (id: string) => navigate({ project: route.project, revision: id === active?.activeRevisionId ? undefined : id });
-  const shellMode: ShellMode | undefined = helpOpen ? undefined : route.planner ? 'planner' : route.cad || route.sketch ? 'cad'
-    : route.assemblers ? 'assemblers' : archiveRequested ? 'archive' : 'home';
+  const shellMode: ShellMode | undefined = helpOpen || legacyRequested ? undefined : route.planner ? 'planner'
+    : route.cad || route.sketch ? 'cad' : route.assemblers ? 'assemblers' : 'home';
   function navigateShell(mode: ShellMode) {
     if (switchingAccount || assembler) return;
     if (mode === 'home') goHome();
-    else if (mode === 'archive') {
-      if (!master) openEntry({ archive: true });
-    } else if (mode === 'assemblers') {
+    else if (mode === 'assemblers') {
       if (master) openEntry({ assemblers: true });
     } else openCad(mode);
   }
@@ -870,18 +717,11 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     onCloseConfirmation();
     setError('');
     navigate({}, true);
-    setDialog(signInAfter ? 'sign-in' : undefined);
+    setSignInOpen(signInAfter);
   }
 
   const authForm = <AuthForm busy={accountBusy} registrationAvailable={!!session?.registrationAvailable}
     passwordChanged={passwordChanged} onSignIn={signIn} />;
-  const projectForm = dialog === 'new-project' && <form className="pero-access-form" onSubmit={event => { event.preventDefault(); void submitForm(); }}>
-    <TextInput autoFocus data-autofocus label="Название проекта" size="md"
-      placeholder="Например, шкаф в прихожую" autoComplete="off" maxLength={120} required withAsterisk={false} value={formValue}
-      onChange={event => setFormValue(event.target.value)} disabled={formBusy} />
-    {formError && <p className="form-error" role="alert">{formError}</p>}
-    <Button size="md" type="submit" disabled={!formValue.trim() || formBusy}>{formBusy ? 'Подождите…' : 'Создать проект'}</Button>
-  </form>;
 
   const notice = error && <Alert className="pero-shell-alert" role="alert" color="red" icon={<CircleAlert size={18} aria-hidden="true" />}
     withCloseButton closeButtonLabel="Закрыть уведомление" onClose={() => setError('')}>
@@ -893,10 +733,10 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       }}>Обновить</Button>
     </div>
   </Alert>;
-  const popup = !confirming && !assembler && !teamLogin && dialog && (dialog === 'sign-in' || archiveOpen && !readOnly) &&
-    <Dialog title={dialog === 'sign-in' ? 'Вход в PERO' : 'Новый проект'} onClose={() => {
-      if (!formBusy && !switchingAccount) setDialog(undefined);
-    }}>{dialog === 'sign-in' ? authForm : projectForm}</Dialog>;
+  const popup = !confirming && !assembler && !teamLogin && signInOpen &&
+    <Dialog title="Вход в PERO" onClose={() => {
+      if (!switchingAccount) setSignInOpen(false);
+    }}>{authForm}</Dialog>;
 
   let content: ReactNode;
   if (helpOpen && !confirming) {
@@ -932,7 +772,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
         <Text size="sm" className="pero-access-context">
           {labelOpen ? 'Открыть бирку' : assignmentOpen ? 'Просмотр назначения' : route.sketch ? 'Эскизы согласования'
             : route.cad ? 'Загрузить модель' : route.planner ? 'Создать проект'
-            : route.assemblers ? 'Сборщики' : 'Архив проектов'}
+            : route.assemblers ? 'Сборщики' : 'Открыть проект'}
         </Text>
         {authForm}
         <Button type="button" variant="default" disabled={accountBusy} onClick={goHome}>На главную</Button>
@@ -945,8 +785,8 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       : <AccessDenied title="Сборщики недоступны" onHome={goHome} />;
   } else if (route.planner && !sysadmin) {
     content = <AccessDenied title="Конструктор недоступен" onHome={goHome} />;
-  } else if (master && archiveRequested) {
-    content = <AccessDenied title="Архив проектов недоступен" onHome={goHome} />;
+  } else if (master && legacyRequested) {
+    content = <AccessDenied title="Проект недоступен" onHome={goHome} />;
   } else if (route.planner) {
     content = <CadPlanner projectId={route.planner === 'list' ? undefined : route.planner}
       account={null} dark={dark} onExpired={failRead} onHome={goHome}
@@ -970,27 +810,26 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       onSketch={(projectId, revisionId) => navigate({ sketch: 'new', sketchProject: projectId, revision: revisionId })}
       onProject={id => navigate({ cad: id })}
       onRevision={id => { if (id !== route.revision) navigate({ cad: route.cad, revision: id }); }} />;
-  } else {
-    content = <div className="app-shell pero-archive-shell" data-mobile={mobilePane}>
+  } else if (legacyOpen && session?.authenticated) {
+    content = <div className="app-shell pero-legacy-project-shell" data-mobile={mobilePane}>
       <nav className="mobile-nav pero-mobile-panes" aria-label="Панели проекта">
         {mobilePanes.map(({ id, name, icon: Icon }) => <NavLink component="button" key={id} type="button" className="pero-pane-link"
           active={mobilePane === id} aria-pressed={mobilePane === id} label={name} leftSection={<Icon size={16} aria-hidden="true" />}
           onClick={() => setMobilePane(id)} />)}
       </nav>
       <div className="app-content">
-        <ProjectList projects={projects} loading={starting || loadingList} accountBusy={accountBusy} account={null} active={route.project} demoAvailable={!!session?.demoAvailable}
-          onOpen={openProject} onCreate={readOnly ? undefined : () => openDialog('new-project')}
-          onHome={goHome} onDemo={() => { void showDemo(); }} />
-        <Workspace project={active} revision={revision} tab={tab} dark={dark} loading={starting || loadingList || !!(route.project && loadingProject === route.project && session?.authenticated)} readOnly={readOnly} onTab={setTab}
+        <Workspace project={active} revision={revision} tab={tab} dark={dark} loading={starting || loadingProject === route.project} readOnly={readOnly} onTab={setTab}
           onRevision={selectedRevision} onChangeMaterial={changeMaterial} />
         <Chat key={active?.id ?? 'empty'} project={active} revision={revision} readOnly={readOnly}
           accountBusy={accountBusy || (!!active && !readOnly && restoredProject !== active.id)}
-          onSignIn={signedIn ? undefined : () => openDialog('sign-in')}
+          onSignIn={signedIn ? undefined : openSignIn}
           unconfirmed={activeRecovery?.send} reconnecting={activeRecovery?.retry} onRestoreDraft={restoreDraft}
           onSend={send} onRetry={retry} onWorkDone={refreshCompletedTurn} onSelectRevision={selectedRevision}
           onRevision={id => { selectedRevision(id); setTab('model'); setMobilePane('workspace'); }} />
       </div>
     </div>;
+  } else {
+    content = <AccessDenied title="Проект недоступен" onHome={goHome} />;
   }
 
   const showAccount = assembler || !compactHeader && (homeOpen || !teamLogin && (!starting || !!session));
@@ -1000,7 +839,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       {!compactHeader && <ShellNavigation current={shellMode} master={master} sysadmin={sysadmin} onNavigate={navigateShell} />}
       <AccountControls authenticated={signedIn} accountBusy={accountBusy} showAccount={showAccount} theme={theme} onTheme={setTheme}
         onHelp={!helpOpen && (!homeOpen || compactHeader) ? openHelp : undefined}
-        onSignIn={() => openDialog('sign-in')} onSignOut={() => { void signOut(); }} />
+        onSignIn={openSignIn} onSignOut={() => { void signOut(); }} />
     </AppShell.Header>
     <AppShell.Section className="pero-shell-body">{!confirming && !helpOpen && notice}{content}</AppShell.Section>
     {popup}
