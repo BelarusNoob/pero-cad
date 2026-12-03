@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createServer } from 'node:http';
 import { fileURLToPath } from 'node:url';
+import { gzipSync } from 'node:zlib';
 import { zipSync } from 'fflate';
 import { build } from 'vite';
 import { webkit } from 'playwright';
@@ -11,15 +12,17 @@ const assignment = { id: '00000000-0000-4000-8000-000000000001', projectId: '000
 const identity = { key: 'a'.repeat(64), organization: { id: 'fixture', name: 'Тестовый цех' } };
 const size = 4 * 1024 * 1024;
 const marker = [0x50, 0x4b, 0x07, 0x08];
+const svgPath = 'assembly/0/0.svg';
+const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="40" height="30"><text x="1" y="12">Проверка</text></svg>';
 
 function bundle() {
   const glb = Buffer.alloc(size + 15, 0x55);
   glb.set(marker, size - 1);
-  const paths = ['scene.json', 'model.glb', 'appearance.json', 'production-sheet.json', 'drawings/index.json', 'assembly/index.json'];
-  const entries = Object.fromEntries(paths.map(path => [path, path === 'model.glb' ? glb : Buffer.from('{}')]));
+  const paths = ['scene.json', 'model.glb', 'appearance.json', 'production-sheet.json', 'drawings/index.json', 'assembly/index.json', svgPath];
+  const entries = Object.fromEntries(paths.map(path => [path, path === 'model.glb' ? glb : path === svgPath ? gzipSync(svg) : Buffer.from('{}')]));
   const manifest = { format: 'pero-assembly-v1', assignment, files: paths.map(path => ({
     path,
-    mime: path === 'model.glb' ? 'model/gltf-binary' : 'application/json',
+    mime: path === 'model.glb' ? 'model/gltf-binary' : path === svgPath ? 'application/gzip' : 'application/json',
     bytes: entries[path].length,
     chunkSha256: Array.from({ length: Math.ceil(entries[path].length / size) }, (_, index) =>
       createHash('sha256').update(entries[path].subarray(index * size, (index + 1) * size)).digest('hex')),
@@ -31,8 +34,9 @@ function bundle() {
 const moduleId = 'virtual:offline-storage-webkit';
 const script = `
 import { readVerifiedOfflineBundle } from '/src/offline-assembly-bundle.ts';
+import { readOfflineAssemblySvg } from '/src/assembly-offline-assets.ts';
 import * as store from '/src/offline-assembly-storage.ts';
-window.checkOfflineStorage = async ({ assignment, identity, size }) => {
+window.checkOfflineStorage = async ({ assignment, identity, size, svgPath }) => {
   const signal = new AbortController().signal;
   await store.setOfflineIdentity(identity);
   const lease = await store.claimOfflineSync(identity.key);
@@ -48,8 +52,10 @@ window.checkOfflineStorage = async ({ assignment, identity, size }) => {
     await store.promoteOfflinePackage(lease, id, manifest, signal);
     const [active] = await store.listOfflinePackages(identity.key);
     const blob = await store.readOfflineFile(active, 'model.glb', signal);
+    const drawing = await readOfflineAssemblySvg(active, svgPath, signal);
     return { before: before.length, written, bytes: blob.size, type: blob.type,
-      marker: Array.from(new Uint8Array(await blob.slice(size - 1, size + 3).arrayBuffer())) };
+      marker: Array.from(new Uint8Array(await blob.slice(size - 1, size + 3).arrayBuffer())),
+      drawing: await drawing.text(), drawingType: drawing.type };
   } finally { await store.releaseOfflineSync(lease); }
 };
 `;
@@ -85,9 +91,10 @@ try {
   const page = await browser.newPage({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await page.goto(`http://127.0.0.1:${server.address().port}/`);
   await page.waitForFunction(() => window.checkOfflineStorage);
-  assert.deepEqual(await page.evaluate(data => window.checkOfflineStorage(data), { assignment, identity, size }),
-    { before: 0, written: 7, bytes: size + 15, type: 'model/gltf-binary', marker });
-  console.log(JSON.stringify({ scenario: 'cad-offline-storage-webkit', browserVersion: browser.version(), stagedBlocks: 7, status: 'passed' }));
+  assert.deepEqual(await page.evaluate(data => window.checkOfflineStorage(data), { assignment, identity, size, svgPath }),
+    { before: 0, written: 8, bytes: size + 15, type: 'model/gltf-binary', marker, drawing: svg, drawingType: 'image/svg+xml' });
+  console.log(JSON.stringify({ scenario: 'cad-offline-storage-webkit', browserVersion: browser.version(), stagedBlocks: 8,
+    compressedAssemblySvg: true, status: 'passed' }));
 } finally {
   await browser?.close();
   await new Promise(resolve => server.close(resolve));
