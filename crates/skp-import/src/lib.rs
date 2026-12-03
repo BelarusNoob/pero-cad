@@ -8,16 +8,16 @@ mod source;
 
 use geometry::{
     LINE_LIMIT, PlacementTransform, TRIANGLE_LIMIT, Vertex, connected_faces, instance_matrix,
-    standalone_edges, triangulate,
+    standalone_edges, triangulate, y_up,
 };
-use glam::DMat4;
+use glam::{DMat4, DVec3};
 use gltf::{Bounds, Gltf, LINE_COLOR, LINE_MATERIAL, LINE_NAME};
 use material::{Paint, protected};
 use production::{OclSource, Production};
 use serde::Serialize;
 use serde_json::{Value, json};
 use skpwright::{
-    Definition, DefinitionKind, GeometryRun, ImagePlacement, Instance, MeshEdge, Model,
+    Container, Definition, DefinitionKind, GeometryRun, ImagePlacement, Instance, MeshEdge, Model,
     PlacedInstance, Side,
 };
 use smoothing::{CornerNormals, smooth_normals};
@@ -78,6 +78,61 @@ struct Group {
     name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent_id: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SavedSectionPlane {
+    normal: [f64; 3],
+    constant_mm: f64,
+    line_color: String,
+    line_width_px: u32,
+}
+
+impl SavedSectionPlane {
+    fn from_root(model: &Model, root: &GeometryRun) -> Result<Option<Self>> {
+        let Some(pid) = root.active_section else {
+            return Ok(None);
+        };
+        let rendering = model
+            .rendering
+            .as_ref()
+            .ok_or("В SKP не удалось прочитать настройки показа сечения.")?;
+        if !rendering.section_cuts() {
+            return Ok(None);
+        }
+        match rendering.section_fill {
+            Some(true) => return Err("Заливка сечения SKP пока не поддерживается."),
+            // В потоковых версиях декодер оставляет выключенную заливку по умолчанию незаданной.
+            None if model.container != Container::Stream => {
+                return Err("В SKP не удалось прочитать настройки заливки сечения.");
+            }
+            _ => {}
+        }
+        let invalid = "Не удалось прочитать активную секущую плоскость SKP.";
+        let mut matches = root.sections.iter().filter(|plane| plane.pid == pid);
+        let plane = matches.next().ok_or(invalid)?;
+        if pid == 0 || matches.next().is_some() {
+            return Err(invalid);
+        }
+        let [a, b, c, d] = plane.plane;
+        let normal = DVec3::new(a, b, c);
+        let length = normal.length();
+        if !length.is_finite() || length <= f64::EPSILON {
+            return Err(invalid);
+        }
+        let constant_mm = d / length * 25.4;
+        if !constant_mm.is_finite() {
+            return Err(invalid);
+        }
+        let [red, green, blue, _] = rendering.section_cut_color;
+        Ok(Some(Self {
+            normal: y_up(normal / length).to_array(),
+            constant_mm,
+            line_color: format!("#{red:02X}{green:02X}{blue:02X}"),
+            line_width_px: rendering.section_cut_width,
+        }))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -352,7 +407,7 @@ impl<'a> Converter<'a> {
         group: Option<&str>,
         name: &str,
     ) -> Result<Vec<usize>> {
-        if run.active_section.is_some() {
+        if run.def_index.is_some() && run.active_section.is_some() {
             return Err("Сохраните SKP с отключёнными секущими плоскостями.");
         }
         if run.topology.images_placed > run.images.len() {
@@ -595,23 +650,25 @@ impl<'a> Converter<'a> {
         }
     }
 
-    fn render_root(&mut self, title: &str) -> Result<usize> {
+    fn render_root(&mut self, title: &str) -> Result<(usize, Option<SavedSectionPlane>)> {
         let root = self
             .model
             .geometry
             .iter()
             .find(|run| run.def_index.is_none());
         self.locate_dimensions(root, &DMat4::IDENTITY, &[]);
-        let mut children = if let Some(root) = root {
-            self.run_parts(
+        let (mut children, section_plane) = if let Some(root) = root {
+            let section_plane = SavedSectionPlane::from_root(self.model, root)?;
+            let nodes = self.run_parts(
                 root,
                 &PlacementTransform::new(DMat4::IDENTITY)?,
                 0,
                 None,
                 "Модель SketchUp",
-            )?
+            )?;
+            (nodes, section_plane)
         } else {
-            Vec::new()
+            (Vec::new(), None)
         };
         let mut ranges: Vec<_> = self
             .model
@@ -648,9 +705,10 @@ impl<'a> Converter<'a> {
         if self.parts.is_empty() {
             return Err("В файле SKP нет видимых граней или самостоятельных рёбер.");
         }
-        Ok(self
+        let node = self
             .gltf
-            .group(title, children, json!({ "moduleId": MODULE })))
+            .group(title, children, json!({ "moduleId": MODULE }));
+        Ok((node, section_plane))
     }
 }
 
@@ -658,7 +716,7 @@ pub fn convert(bytes: &[u8], title: &str) -> Result<Converted> {
     let model = source::decode(bytes)?;
     let mut converter = Converter::new(&model)?;
     let title = label(title, "Модель SketchUp");
-    let root = converter.render_root(&title)?;
+    let (root, section_plane) = converter.render_root(&title)?;
     let mut material_list: Vec<Value> = converter.paints.values().map(|paint| {
         let [red, green, blue] = paint.color;
         json!({ "id": paint.id, "name": paint.name, "kind": if paint.editable { "board" } else { "component" },
@@ -679,6 +737,9 @@ pub fn convert(bytes: &[u8], title: &str) -> Result<Converted> {
         "previewParts": converter.parts, "bounds": { "min": min, "max": max } });
     if !dimensions.is_empty() {
         scene["authoredDimensions"] = json!(dimensions);
+    }
+    if let Some(section_plane) = section_plane {
+        scene["sectionPlane"] = json!(section_plane);
     }
     let scene_json =
         serde_json::to_vec(&scene).map_err(|_| "Не удалось записать метаданные SKP.")?;

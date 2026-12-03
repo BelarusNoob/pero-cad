@@ -214,6 +214,14 @@ for version in 2017 2026; do
     --skp-image-texture-sha b2a0a012ccd0f97217ead4a966388f5422fad3d4399222952c64839a661965b4 \
     > "$output/cad-skp-image-$version.json"
 done
+for version in 2017 2026; do
+  curl --fail --silent --show-error --retry 3 \
+    "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/section-plane.skp" \
+    --output "$tmp/section-$version.skp"
+  PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-skp-section.mjs \
+    --base-url "$base_url" --file "$tmp/section-$version.skp" --version "$version" \
+    > "$output/cad-skp-section-$version.json"
+done
 docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
   pero-b3d-export /tmp/measurements.b3d
   cat /tmp/measurements.b3d

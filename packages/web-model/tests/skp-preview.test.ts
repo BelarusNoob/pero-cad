@@ -112,6 +112,28 @@ function manufacturingFixture() {
 }
 
 describe('проверка представления SketchUp', () => {
+  it('передаёт плоскость сечения без изменения GLB и габаритов детали', () => {
+    const model = fixture();
+    const whole = read(model);
+    const sectionPlane = { normal: [0, -1, 0], constantMm: 500, lineColor: '#000000', lineWidthPx: 3 };
+    Object.assign(model.scene, { sectionPlane });
+    const section = read(model);
+    expect(section.sectionPlane).toEqual(sectionPlane);
+    expect(section.bounds).toEqual(whole.bounds);
+    expect(section.previewParts).toEqual(whole.previewParts);
+    expect(section.panels).toEqual(whole.panels);
+  });
+
+  it.each([{ normal: [0, 0, 0] }, { normal: [0, 2, 0] }, { constantMm: Number.NaN },
+    { lineColor: 'red' }, { lineWidthPx: -1 }, { lineWidthPx: 0.5 }, { fill: true }])(
+    'отклоняет неподтверждённые параметры сечения %j', patch => {
+      const model = fixture();
+      Object.assign(model.scene, { sectionPlane: {
+        normal: [0, -1, 0], constantMm: 500, lineColor: '#000000', lineWidthPx: 3, ...patch,
+      } });
+      expect(() => read(model)).toThrow('Не удалось проверить 3D-модель SketchUp');
+    });
+
   it('передаёт подтверждённую плиту OpenCutList в ведомость и раскрой с исходным ID', () => {
     const { artifact, scene } = manufacturingFixture();
     const result = readSkpPreview(Buffer.from(JSON.stringify(scene)), artifact);

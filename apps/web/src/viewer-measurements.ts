@@ -45,7 +45,8 @@ function edgeIndex(outline: BufferGeometry) {
 const distanceSquared = (a: ScreenPoint, b: ScreenPoint) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
 
 export function snapLineMeasurement(partId: string, hit: Intersection, line: LineSegments, cursor: ScreenPoint,
-  tolerance: number, project: (point: Vector3) => ScreenPoint, frame: Object3D): ViewerMeasurementPoint {
+  tolerance: number, project: (point: Vector3) => ScreenPoint, frame: Object3D,
+  contains?: (world: Vector3) => boolean): ViewerMeasurementPoint {
   const { geometry, matrixWorld } = line;
   const position = geometry.getAttribute('position');
   let point = hit.point;
@@ -55,6 +56,7 @@ export function snapLineMeasurement(partId: string, hit: Intersection, line: Lin
     const vertex = geometry.index?.getX(offset) ?? offset;
     if (vertex >= position.count) continue;
     const world = new Vector3().fromBufferAttribute(position, vertex).applyMatrix4(matrixWorld);
+    if (contains && !contains(world)) continue;
     const distance = distanceSquared(cursor, project(world));
     if (distance < limit) { point = world; snap = 'vertex'; limit = distance; }
   }
@@ -62,7 +64,8 @@ export function snapLineMeasurement(partId: string, hit: Intersection, line: Lin
 }
 
 export function snapMeasurement(partId: string, hit: Intersection<Mesh>, cursor: ScreenPoint, tolerance: number,
-  project: (point: Vector3) => ScreenPoint, frame: Object3D, outline: () => BufferGeometry | undefined): ViewerMeasurementPoint {
+  project: (point: Vector3) => ScreenPoint, frame: Object3D, outline: () => BufferGeometry | undefined,
+  contains?: (world: Vector3) => boolean): ViewerMeasurementPoint {
   const make = (world: Vector3, snap: ViewerMeasurementPoint['snap']): ViewerMeasurementPoint => ({
     partId, point: frame.worldToLocal(world.clone()).multiplyScalar(1000).toArray(), snap,
   });
@@ -77,6 +80,7 @@ export function snapMeasurement(partId: string, hit: Intersection<Mesh>, cursor:
   let best: Vector3 | undefined;
   let limit = tolerance ** 2;
   for (const { world, pixel } of corners) {
+    if (contains && !contains(world)) continue;
     const distance = distanceSquared(cursor, pixel);
     if (distance < limit) { best = world; limit = distance; }
   }
@@ -93,7 +97,10 @@ export function snapMeasurement(partId: string, hit: Intersection<Mesh>, cursor:
     if (length < 1e-8) continue;
     const t = Math.max(0, Math.min(1, ((cursor[0] - a.pixel[0]) * dx + (cursor[1] - a.pixel[1]) * dy) / length));
     const distance = distanceSquared(cursor, [a.pixel[0] + dx * t, a.pixel[1] + dy * t]);
-    if (distance < limit) { best = a.world.clone().lerp(b.world, t); limit = distance; }
+    if (distance < limit) {
+      const world = a.world.clone().lerp(b.world, t);
+      if (!contains || contains(world)) { best = world; limit = distance; }
+    }
   }
   return best ? make(best, 'edge') : make(hit.point, 'surface');
 }
