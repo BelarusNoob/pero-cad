@@ -62,11 +62,17 @@ export function registerCadAssemblyRoutes(app: FastifyInstance, { store, cad, re
     const sessionHash = await requireAssembler(request);
     const id = assignmentId(request.params.assignmentId ?? '');
     const source = await store.assignedScene(sessionHash, id);
-    return { ...source, async readGlb() {
-      const data = await store.asset(sessionHash, id, source.revisionId, 'glb');
-      if (!Buffer.isBuffer(data)) throw assignmentNotFound();
-      return data;
-    } };
+    return { ...source,
+      async assertCurrent() {
+        const current = await store.getForAssembler(sessionHash, id);
+        if (current.revision.id !== source.revisionId) throw assignmentNotFound();
+      },
+      async readGlb() {
+        const data = await store.asset(sessionHash, id, source.revisionId, 'glb');
+        if (!Buffer.isBuffer(data)) throw assignmentNotFound();
+        return data;
+      },
+    };
   });
 
   app.get<{ Params: RevisionParams }>(`${revisionPath}/appearance`, async request => ({

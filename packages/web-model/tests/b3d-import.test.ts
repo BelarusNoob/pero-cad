@@ -97,14 +97,18 @@ function circularCut(center: Vec2, radius: number, low = -0.1, high = 5) {
 const profileCut = (path: Buffer[], profile: Buffer[], elem: Value = -1) => node('Cut',
   field('Elem', elem), field('Thickness', 0), contour('Contour', ...profile), contour('Trajectory', ...path));
 
+const preview23 = (objects: Native[]) => fixture(objects, 15, [], { header: 15, major: 23 });
 const preview25 = (objects: Native[]) => fixture(objects, 17, [], { header: 17, major: 25 });
 const frame25 = (...extra: Native[]) => node('Obj', field('Type', 1001), field('ID', 100),
   field('Name', 'Габаритная рамка'), field('Vis', true), field('Color', 10789024),
   field('Width', 2000), field('Height', 3000), field('Depth', 700), field('GridSize', 0), field('LDistance', 200), ...extra);
 const group25 = (children: Native[], ...extra: Native[]) => node('Obj', field('Type', 1005), field('ID', 200),
   field('Name', 'Полка'), field('BazisFlags', 1), field('JointLength', 0), node('Objs', ...children), ...extra);
-const edge25 = (index: number, allowance: Value = 0, ...extra: Native[]) => node('Butt', field('Elem', index),
-  field('Mat', 'Кромка'), field('Thick', 1), field('Allowance', allowance), field('Overhung', 0), field('Clip', false), ...extra);
+function edge25(index: number, allowance: Value = 0, ...overrides: Native[]) {
+  const fields = [field('Elem', index), field('Mat', 'Кромка'), field('Thick', 1), field('Allowance', allowance),
+    field('Overhung', 0), field('Clip', false)];
+  return node('Butt', ...fields.filter(base => overrides.every(override => override.name !== base.name)), ...overrides);
+}
 
 function polygon(points: Vec2[]) {
   return points.map((point, index) => line(point, points[(index + 1) % points.length]));
@@ -548,7 +552,7 @@ describe('Импорт нативного B3D', () => {
   });
 
   it('применяет прежний предел объектов к ссылкам и сохраняет строгий профиль 10.13', () => {
-    const bytes = makeWorkshopB3dFixture({ references: 3001, omittedCuts: 0 });
+    const bytes = makeWorkshopB3dFixture({ references: 5001, omittedCuts: 0 });
     expect(() => importB3d(bytes, 'Контрольное изделие')).toThrow(/слишком много объектов/u);
     expect(() => importB3d(fixture([panel(1), node('Obj', field('Type', 3001))]), 'Модель')).toThrow(/3001/u);
   });
@@ -568,19 +572,80 @@ describe('Импорт нативного B3D', () => {
     expect(scene.panels[0].edges).toHaveLength(0);
     expect(scene.importWarnings).toEqual([{ partId: 'b3d-1', code: 'UNSUPPORTED_B3D_EDGE_TREATMENTS', count: 2 }]);
     expect(() => importB3d(preview25([panel(1, node('Butts', edge25(10, 1)))]), 'Панель')).toThrow(/неверный участок/u);
-    for (const edge of [edge25(0, '1'), edge25(0, 1, field('Cut', 1)), edge25(0, 1, field('Unknown', true))]) {
+    for (const edge of [edge25(0, '1'), edge25(0, 1, field('Cut', -2)), edge25(0, 1, field('Unknown', true))]) {
       expect(() => importB3d(preview25([panel(1, node('Butts', edge))]), 'Панель')).toThrow(/кромк/iu);
     }
   });
 
-  it('проверяет кромки в 23.15 и отмечает неподтверждённый припуск', () => {
-    const source = (edge: Native) => fixture([panel(1, node('Butts', edge))], 15, [], { header: 15, major: 23 });
-    const scene = importB3d(source(edge25(0, 1)), 'Панель');
-    expect(scene.panels[0].edges).toHaveLength(0);
-    expect(scene.importWarnings).toEqual([{ partId: 'b3d-1', code: 'UNSUPPORTED_B3D_EDGE_TREATMENTS', count: 1 }]);
-    for (const edge of [edge25(0, 0, field('Clip', true)), edge25(0, 0, field('Overhung', 1)), edge25(0, 0, field('Cut', 1)),
-      edge25(0, 0, field('Unknown', true))]) {
+  it.each([['23.15', preview23], ['25.17', preview25]] as const)('проверяет поля панели и пустую секцию CutSections в %s', (_profile, preview) => {
+    const meta = [field('TexDir', 1), field('TexAngle', 1.5707963705062866), field('MtWidth', 4000), field('Vis', true),
+      node('Params', node('CutSections'), node('MaterialAttendance', node('List')), node('ObjectNotes'),
+        node('User', node('Var', field('Name', 'Признак'), field('Value', 'Контроль'))))];
+    const base = importB3d(preview([panel(1)]), 'Панель');
+    const scene = importB3d(preview([panel(1, ...meta)]), 'Панель');
+    expect(scene.bounds).toEqual(base.bounds);
+    expect(scene.panels[0].contours).toEqual(base.panels[0].contours);
+    expect(scene.importWarnings).toBeUndefined();
+    for (const invalid of [field('TexAngle', Infinity), field('TexAngle', '90'), field('MtWidth', -1), field('Vis', 1), field('Vis', false),
+      node('TexAngle', field('Value', 90)), node('Params', field('CutSections', false)),
+      node('Params', node('CutSections', field('Unknown', true))), contour('BentContour', ...rectangle(0, 0, 50, 50)),
+      contour('Plastics', ...rectangle(0, 0, 50, 50))]) {
+      expect(() => importB3d(preview([panel(1, invalid)]), 'Панель')).toThrow(/4002/u);
+    }
+  });
+
+  it('сохраняет припуск и свес одиночной кромки 23.15 и заменяет нулевую ширину толщиной панели для просмотра', () => {
+    const source = (edge: Native) => preview23([panel(1, node('Butts', edge))]);
+    const scene = importB3d(source(edge25(0, 1, field('Overhung', 2), field('Width', 0), field('Cut', -1))), 'Панель');
+    expect(scene.panels[0].edges).toMatchObject([
+      { contourIndex: 0, segmentIndex: 0, thickness: 1, width: 16, allowanceMm: 1, overhangMm: 2 },
+    ]);
+    expect(scene.panels[0].edges[0]).not.toHaveProperty('cutIndex');
+    expect(scene.importWarnings).toBeUndefined();
+    expect(() => importB3d(fixture([panel(1, node('Butts', edge25(0, 1)))]), 'Панель')).toThrow(/кромк/iu);
+    for (const edge of [edge25(0, 0, field('Clip', true)), edge25(0, 0, field('Overhung', -1)),
+      edge25(0, 0, field('Overhung', Infinity)), edge25(0, 0, field('Width', -1)), edge25(0, -1),
+      edge25(0, 0, field('Cut', 0.5)), edge25(0, 0, field('Unknown', true)),
+      edge25(0, 0, field('Width', 0), field('Width', 16))]) {
       expect(() => importB3d(source(edge), 'Панель')).toThrow(/кромк/iu);
+    }
+  });
+
+  it('требует явного отсутствия подрезания для записи с припуском или номером отреза', () => {
+    const simple = node('Butt', field('Elem', 0), field('Mat', 'Кромка'), field('Thick', 1));
+    const importEdge = (edge: Native) => importB3d(preview25([panel(1, node('Butts', edge))]), 'Панель');
+    expect(importEdge(simple).panels[0].edges).toHaveLength(1);
+    for (const treatment of [field('Allowance', 1), field('Overhung', 1), field('Cut', 0)]) {
+      expect(() => importEdge(node('Butt', ...simple.children, treatment))).toThrow(/кромк/iu);
+    }
+  });
+
+  it('сохраняет индекс 0 одного отреза по соседним участкам начала и конца контура', () => {
+    const [a, b, c, d] = rectangle(0, 0, 100, 50);
+    const bytes = preview25([panel(1, contour('Contour', b, d, a, c),
+      node('Butts', edge25(2, 1, field('Cut', 0)), edge25(0, 1, field('Cut', 0))))]);
+    const scene = importB3d(bytes, 'Панель');
+    expect(scene.panels[0].edges).toMatchObject([
+      { contourIndex: 0, segmentIndex: 3, allowanceMm: 1, cutIndex: 0 },
+      { contourIndex: 0, segmentIndex: 0, allowanceMm: 1, cutIndex: 0 },
+    ]);
+    expect(scene.importWarnings).toBeUndefined();
+  });
+
+  it('отклоняет отрезы с пропуском, перескоком между контурами и несовместимыми кромками', () => {
+    const shape = contour('Contour', ...rectangle(0, 0, 100, 50), circle([25, 25], 5));
+    const first = edge25(0, 1, field('Cut', 0), field('Sign', 'Обозначение'));
+    for (const next of [edge25(2, 1, field('Cut', 0), field('Sign', 'Обозначение')),
+      edge25(4, 1, field('Cut', 0), field('Sign', 'Обозначение')),
+      edge25(1, 1, field('Cut', 0), field('Sign', 'Другое обозначение')),
+      edge25(1, 2, field('Cut', 0), field('Sign', 'Обозначение')),
+      edge25(1, 1, field('Cut', 0), field('Thick', 2), field('Sign', 'Обозначение')),
+      edge25(1, 1, field('Cut', 0), field('Width', 16), field('Sign', 'Обозначение')),
+      edge25(1, 1, field('Cut', 0), field('Overhung', 1), field('Sign', 'Обозначение')),
+      edge25(1, 1, field('Cut', 0), field('Mat', 'Иная кромка'), field('Sign', 'Обозначение')),
+      edge25(0, 1)]) {
+      const bytes = preview25([panel(1, shape, node('Butts', first, next))]);
+      expect(() => importB3d(bytes, 'Панель')).toThrow(/отрез кромки/iu);
     }
   });
 
@@ -593,11 +658,17 @@ describe('Импорт нативного B3D', () => {
     expect(scene.groups).toHaveLength(1);
     const dimensions = scene.bounds.max.map((limit, index) => limit - scene.bounds.min[index]);
     [799.871, 380.282, 19].forEach((size, index) => expect(dimensions[index]).toBeCloseTo(size, 3));
-    expect(scene.importWarnings?.map(({ code, count }) => ({ code, count }))).toEqual(expect.arrayContaining([
-      { code: 'UNSUPPORTED_B3D_MACHINING', count: 2 }, { code: 'UNSUPPORTED_B3D_EDGE_TREATMENTS', count: 16 },
-    ]));
-    expect(scene.importWarnings).toHaveLength(2);
-    expect(makeGlb(scene).subarray(0, 4).toString('ascii')).toBe('glTF');
+    const [shelf] = scene.panels;
+    expect(shelf.edges).toHaveLength(12);
+    expect(new Set(shelf.edges.map(edge => edge.segmentIndex)).size).toBe(12);
+    for (const edge of shelf.edges) {
+      expect(edge).toMatchObject({ cutIndex: 0, allowanceMm: 1, thickness: 1, width: 19 });
+      expect(shelf.contours?.[edge.contourIndex][edge.segmentIndex].type).toBe('arc');
+    }
+    expect(scene.importWarnings?.map(({ code, count }) => ({ code, count }))).toEqual([
+      { code: 'UNSUPPORTED_B3D_MACHINING', count: 2 }, { code: 'UNSUPPORTED_B3D_EDGE_TREATMENTS', count: 4 },
+    ]);
+    verifyGlbParts(makeGlb(scene), scene);
   });
 
   const nativeWorkshop = process.env.BAZIS_WORKSHOP_B3D_TEST_FILE;

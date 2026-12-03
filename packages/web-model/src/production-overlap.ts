@@ -243,13 +243,15 @@ function compareBodies(parts: CheckedPart[], sharedIncomplete: boolean): Product
 
 export function checkProductionOverlaps(scene: Scene, glb: Buffer): ProductionChecks {
   const parts = [...scene.panels, ...(scene.solids ?? [])].filter(productionPart);
-  if (!parts.length) return unavailable(scene.previewParts?.length
+  if (!parts.length) return unavailable(scene.previewParts?.some(part => part.source !== 'b3d' && part.primitive !== 'lines')
     ? 'Для геометрии просмотра SketchUp нет подтверждённых производственных объёмов.'
     : 'В модели нет деталей с производственной геометрией.');
   const geometry = readGeometry(scene, glb, parts);
   if (!geometry) return unavailable('Сохранённые сетки модели недоступны для проверки объёмов.');
   const bodies: CheckedPart[] = [];
-  let remaining = maxSceneTriangles, incomplete = geometry.unmatched || Boolean(scene.previewParts?.length);
+  let remaining = maxSceneTriangles;
+  let incomplete = geometry.unmatched || Boolean(scene.unresolvedB3dSectionFill || scene.unresolvedB3dSweepBodies ||
+    scene.previewParts?.some(part => part.primitive !== 'lines'));
   try {
     for (const [order, part] of parts.entries()) {
       const entry = geometry.meshes.get(part.id);

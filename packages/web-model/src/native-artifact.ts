@@ -10,7 +10,12 @@ type NativePreviewModel = { model: NativeNode; profile: B3dImportProfile; furnit
 
 const prefix = Buffer.from([0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0]);
 const marker = Buffer.from([1, 0, 0, 255, 1]);
-const limit = 96 * 1024 * 1024;
+const mib = 1024 * 1024;
+const legacyInflatedBytes = 96 * mib;
+const modernPreviewInflatedBytes = 160 * mib;
+const legacyPreviewNodes = 200_000;
+const modernPreviewNodes = 320_000;
+const modernPreviewBlobBytes = 4 * mib;
 const profiles = [
   { name: '10.13', major: 10, minor: 13, previewOnly: false },
   { name: '23.15', major: 23, minor: 15, previewOnly: true },
@@ -23,8 +28,9 @@ export function badNative(message: string): never {
 export const nativeChild = (node: NativeNode | undefined, name: string) => node?.children.find(child => child.name === name);
 export const nativeValue = (node: NativeNode | undefined, name: string) => nativeChild(node, name)?.value;
 
-function section(bytes: Buffer, start: number, budget?: { remaining: number }) {
+function section(bytes: Buffer, start: number, budget?: { remaining: number }, maxBlobBytes = Infinity) {
   let offset = start;
+  let largestBlob = 0;
   function take(length: number) {
     if (length < 0 || length > bytes.length - offset) badNative('усечённая запись.');
     const end = offset + length, result = bytes.subarray(offset, end);
@@ -53,7 +59,13 @@ function section(bytes: Buffer, start: number, budget?: { remaining: number }) {
       case 4: value = take(4).readInt32LE(); break;
       case 5: case 9: value = take(8).readDoubleLE(); break;
       case 6: value = take(uint() * 2).toString('utf16le'); break;
-      case 7: value = take(uint()); break;
+      case 7: {
+        const length = uint();
+        if (length > maxBlobBytes) badNative('бинарное свойство превышает 4 МиБ.');
+        value = take(length);
+        largestBlob = Math.max(largestBlob, length);
+        break;
+      }
       default: return badNative('неизвестный тип свойства.');
     }
     const children: NativeNode[] = [];
@@ -61,7 +73,7 @@ function section(bytes: Buffer, start: number, budget?: { remaining: number }) {
     return { name: names[index] ?? '', value, children };
   }
   const root = readNode(0);
-  return { root, offset };
+  return { root, offset, largestBlob };
 }
 
 function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean): NativePreviewModel {
@@ -72,13 +84,19 @@ function readModel(bytes: Buffer, maxNodes: number | undefined, preview: boolean
   const profile = profiles.find(candidate => candidate.minor === version && (preview || !candidate.previewOnly));
   if (header.root.name !== 'Header' || !profile ||
       !bytes.subarray(header.offset, header.offset + marker.length).equals(marker)) badNative('неверная структура документа.');
+  if (profile.previewOnly) {
+    if (header.largestBlob > modernPreviewBlobBytes) badNative('бинарное свойство в заголовке превышает 4 МиБ.');
+    // Учитываем записи заголовка в общем лимите после определения профиля документа.
+    if (budget) budget.remaining += modernPreviewNodes - legacyPreviewNodes;
+  }
+  const maxOutputLength = profile.previewOnly ? modernPreviewInflatedBytes : legacyInflatedBytes;
   let uncompressed: Buffer;
   try {
-    uncompressed = inflateSync(bytes.subarray(header.offset + marker.length), { maxOutputLength: limit });
+    uncompressed = inflateSync(bytes.subarray(header.offset + marker.length), { maxOutputLength });
   } catch {
     return badNative('не удалось распаковать документ.');
   }
-  const document = section(uncompressed, 0, budget);
+  const document = section(uncompressed, 0, budget, profile.previewOnly ? modernPreviewBlobBytes : Infinity);
   if (document.offset !== uncompressed.length || document.root.name !== 'Document' ||
       nativeValue(document.root, 'VersionMajor') !== profile.major || nativeValue(document.root, 'VersionMinor') !== profile.minor)
     badNative('неверная версия документа.');
@@ -95,7 +113,7 @@ export function readNativeModel(bytes: Buffer, maxNodes?: number): NativeNode {
 
 // Современные профили используются для просмотра импортированных изделий.
 export function readNativePreviewModel(bytes: Buffer): NativePreviewModel {
-  return readModel(bytes, 200_000, true);
+  return readModel(bytes, legacyPreviewNodes, true);
 }
 
 export function nativeFrame(node: NativeNode): Frame {

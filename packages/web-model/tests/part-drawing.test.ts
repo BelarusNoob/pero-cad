@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { arc, line, rectangle } from '../src/contours.js';
+import { renderPartDrawingSvg } from '../src/part-drawing-svg.js';
 import { createPartDrawing, listPanelDrawings } from '../src/part-drawing.js';
 import type { DrawingSegment } from '../src/part-drawing-types.js';
 import type { Milling, Scene, ScenePanel, Vec2 } from '../src/spec.js';
@@ -86,6 +87,43 @@ describe('геометрия чертежа панели', () => {
     expect(faceB.paths[2]).toEqual({ kind: 'cutout', segments: [{ type: 'circle', center: [450, 260], radius: 25 }] });
     expect(faceA.paths.filter(path => path.kind === 'milling').map(path => path.operation)).toEqual([4]);
     expect(faceB.paths.some(path => path.kind === 'milling')).toBe(false);
+  });
+
+  it('показывает сохранённый припуск и свес только у выбранного внешнего торца', () => {
+    const part = rotated();
+    const base = { segmentIndex: 1, materialId: 'border', thickness: 1, width: 22 };
+    part.edges = [
+      { ...base, contourIndex: 1, allowanceMm: 15, overhangMm: 2 },
+      { ...base, contourIndex: 0, allowanceMm: 1.25, overhangMm: .5 },
+      { ...base, contourIndex: 0, segmentIndex: 3 },
+    ];
+    const model = scene(part);
+    const edge = createPartDrawing(model, 'panel', 'edge', 1)!;
+    expect(edge.notes).toEqual(['Припуск 1,25 мм · Свес 0,5 мм.']);
+    expect(edge.widthMm).toBe(375);
+    expect(edge.paths[0].segments).toEqual(rectangle(375, 18));
+    expect(createPartDrawing(model, 'panel', 'edge', 3)?.notes).toEqual([]);
+    expect(renderPartDrawingSvg(edge, { id: 'revision', number: 2 })).toContain(edge.notes[0]);
+  });
+
+  it('показывает общий нулевой отрез двенадцати дуг на обеих пластях без торцевого вида', () => {
+    const center: Vec2 = [200, 200];
+    const points = Array.from({ length: 12 }, (_, index): Vec2 => {
+      const angle = Math.PI * index / 6;
+      return [center[0] + 200 * Math.cos(angle), center[1] + 200 * Math.sin(angle)];
+    });
+    const arcs = points.map((start, index) => arc(start, points[(index + 1) % points.length], center));
+    const edges = arcs.map((_, segmentIndex) => ({
+      contourIndex: 0, segmentIndex, materialId: 'border', thickness: 1, width: 22, cutIndex: 0, allowanceMm: 1,
+    }));
+    const model = scene(panel({ max: [400, 400, 18], contours: [arcs], edges }));
+    for (const view of ['face-a', 'face-b'] as const) {
+      const face = createPartDrawing(model, 'panel', view)!;
+      expect(face.notes).toEqual(['Отрез B3D с индексом 0 · 12 сегментов контура · Припуск 1 мм.']);
+      expect(face.paths[0].segments).toHaveLength(12);
+      expect(renderPartDrawingSvg(face, { id: 'revision', number: 2 })).toContain(face.notes[0]);
+    }
+    expect(createPartDrawing(model, 'panel', 'edge')).toBeUndefined();
   });
 
   it('показывает обработки обеих пластей в общей проекции с номерами, сечениями и глубиной', () => {
