@@ -87,6 +87,8 @@ struct SavedSectionPlane {
     constant_mm: f64,
     line_color: String,
     line_width_px: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    fill_color: Option<String>,
 }
 
 impl SavedSectionPlane {
@@ -101,13 +103,9 @@ impl SavedSectionPlane {
         if !rendering.section_cuts() {
             return Ok(None);
         }
-        match rendering.section_fill {
-            Some(true) => return Err("Заливка сечения SKP пока не поддерживается."),
-            // В потоковых версиях декодер оставляет выключенную заливку по умолчанию незаданной.
-            None if model.container != Container::Stream => {
-                return Err("В SKP не удалось прочитать настройки заливки сечения.");
-            }
-            _ => {}
+        // В потоковых версиях декодер оставляет выключенную заливку по умолчанию незаданной.
+        if rendering.section_fill.is_none() && model.container != Container::Stream {
+            return Err("В SKP не удалось прочитать настройки заливки сечения.");
         }
         let invalid = "Не удалось прочитать активную секущую плоскость SKP.";
         let mut matches = root.sections.iter().filter(|plane| plane.pid == pid);
@@ -125,12 +123,31 @@ impl SavedSectionPlane {
         if !constant_mm.is_finite() {
             return Err(invalid);
         }
+        let fill_color = if rendering.section_fill == Some(true) {
+            if plane.hatch.is_some()
+                || !model.features.material_hatch.is_empty()
+                || !model.features.instance_hatch.is_empty()
+                || model.features.render_hatch.is_some()
+            {
+                return Err("Расширенные настройки заливки сечения SKP пока не поддерживаются.");
+            }
+            let [red, green, blue, alpha] = rendering
+                .section_fill_color
+                .ok_or("В SKP не удалось прочитать цвет заливки сечения.")?;
+            if alpha != 255 {
+                return Err("Прозрачная заливка сечения SKP пока не поддерживается.");
+            }
+            Some(format!("#{red:02X}{green:02X}{blue:02X}"))
+        } else {
+            None
+        };
         let [red, green, blue, _] = rendering.section_cut_color;
         Ok(Some(Self {
             normal: y_up(normal / length).to_array(),
             constant_mm,
             line_color: format!("#{red:02X}{green:02X}{blue:02X}"),
             line_width_px: rendering.section_cut_width,
+            fill_color,
         }))
     }
 }

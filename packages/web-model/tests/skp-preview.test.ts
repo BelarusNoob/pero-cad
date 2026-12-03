@@ -163,8 +163,20 @@ describe('проверка представления SketchUp', () => {
     expect(section.panels).toEqual(whole.panels);
   });
 
+  it('передаёт сохранённый цвет заливки отдельно от цвета линии', () => {
+    const model = fixture();
+    const whole = read(model);
+    const sectionPlane = { normal: [0, -1, 0], constantMm: 500, lineColor: '#ABCDEF', lineWidthPx: 5,
+      fillColor: '#FEDCBA' };
+    Object.assign(model.scene, { sectionPlane });
+    const { sectionPlane: section, ...preview } = read(model);
+    expect(section).toEqual(sectionPlane);
+    expect(preview).toEqual(whole);
+  });
+
   it.each([{ normal: [0, 0, 0] }, { normal: [0, 2, 0] }, { constantMm: Number.NaN },
-    { lineColor: 'red' }, { lineWidthPx: -1 }, { lineWidthPx: 0.5 }, { fill: true }])(
+    { lineColor: 'red' }, { lineWidthPx: -1 }, { lineWidthPx: 0.5 }, { fill: true },
+    { fillColor: 'orange' }, { fillColor: '#FEDCBAFF' }])(
     'отклоняет неподтверждённые параметры сечения %j', patch => {
       const model = fixture();
       Object.assign(model.scene, { sectionPlane: {

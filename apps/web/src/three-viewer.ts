@@ -90,6 +90,7 @@ export interface ViewerState { phase: ViewerPhase; parts: number }
 type FixedMeasurements = { captions: { text: string; box: ScreenRect }[]; strokes: ScreenSegment[]; obstacles: ScreenRect[] };
 const noPendingPlacements: readonly PlacementHint[] = [];
 const maxFixedLabelOffset = 48;
+const xrayOpacity = .22;
 
 export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, scene: Scene, url: string | undefined,
   motions: Motion[], initial: DisplayOptions, onSelect: (pick?: ViewerPick) => void,
@@ -601,7 +602,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     material.onBeforeCompile = base.onBeforeCompile;
     material.customProgramCacheKey = base.customProgramCacheKey;
     material.transparent = true;
-    material.opacity = Math.min(base.opacity, .22);
+    material.opacity = Math.min(base.opacity, xrayOpacity);
     material.depthWrite = false;
     const release = () => {
       base.removeEventListener('dispose', release);
@@ -705,6 +706,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   function setOptions(next: DisplayOptions) {
     const leaveXray = options.panelStyle === 'xray' && next.panelStyle !== 'xray';
     options = next;
+    section?.setFillOpacity(next.panelStyle === 'wire' ? 0 : next.panelStyle === 'xray' ? xrayOpacity : 1);
     const motionChanged = motionPlayer.setTargets(next.motionTargets, performance.now(), reducedMotion.matches);
     if (motionChanged) updateMotionDisplay();
     gridPaint.color.set(next.dark ? '#465760' : '#859ba1');
@@ -879,7 +881,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       }
     }
     modelFrame.add(root);
-    section?.bind(records.map(record => record.mesh));
+    section?.bind(records.map(record => record.mesh), mesh => recordsByMesh.get(mesh)!.anchor);
     const anchors = new Map<string, Set<T.Object3D>>();
     for (const { id, anchor } of [...records, ...lines]) {
       if (!anchors.has(id)) anchors.set(id, new Set());

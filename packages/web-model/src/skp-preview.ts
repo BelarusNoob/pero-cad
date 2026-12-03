@@ -55,6 +55,7 @@ const sectionPlane = z.object({
   constantMm: float,
   lineColor: z.string().regex(/^#[0-9a-f]{6}$/iu),
   lineWidthPx: z.number().int().min(0).max(0xffffffff),
+  fillColor: z.string().regex(/^#[0-9a-f]{6}$/iu).optional(),
 }).strict();
 const sceneSchema = z.object({
   units: z.literal('mm'),

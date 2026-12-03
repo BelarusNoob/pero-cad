@@ -109,7 +109,7 @@ export interface AuthoredDimension {
 
 export interface Scene {
   referenceView?: { direction: Vec3; flipDepth: boolean };
-  sectionPlane?: { normal: Vec3; constantMm: number; lineColor: string; lineWidthPx: number };
+  sectionPlane?: { normal: Vec3; constantMm: number; lineColor: string; lineWidthPx: number; fillColor?: string };
   name: string;
   units: 'mm';
   modules: { id: string; name: string }[];

@@ -1,18 +1,30 @@
-import { Group, Matrix4, Plane, Vector3 } from 'three';
-import type { Material, Mesh, Object3D } from 'three';
+import { BufferAttribute, BufferGeometry, DoubleSide, Group, Matrix4, Mesh, MeshBasicMaterial, Plane, Vector3 } from 'three';
+import type { Material, Object3D } from 'three';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
 import type { Scene } from './types';
+import { maxSectionSegments } from './viewer-section-fill';
+import type { SectionFillBuffers, SectionFillRequest } from './viewer-section-fill';
 
 const epsilon = 1e-8;
-// Одна грань SKP даёт не более одного отрезка контура. Предел совпадает с лимитом импорта.
-const maxSegments = 800_000;
+const floatPrecision = 2 ** -23;
+
+interface SectionPart {
+  members: SectionMesh[];
+  version: number;
+  cap?: Mesh<BufferGeometry, MeshBasicMaterial>;
+}
 
 interface SectionMesh {
   mesh: Mesh;
   matrix: Matrix4;
   complete: boolean;
+  shown: boolean;
+  segmentCount: number;
+  part?: SectionPart;
+  slice?: { positions: Float32Array; sides: Uint8Array; sideMask: number };
+  truncated?: boolean;
   outline?: LineSegments2;
 }
 
@@ -23,6 +35,21 @@ interface SectionWork {
   end: number;
   positions: Float32Array;
   written: number;
+  drawOutline: boolean;
+  sides?: Uint8Array;
+  sideMask: number;
+}
+
+interface FillJob {
+  part: SectionPart;
+  version: number;
+}
+
+interface FillCopy extends FillJob {
+  members: SectionMesh[];
+  next: number;
+  offset: number;
+  request: SectionFillRequest;
 }
 
 export function createViewerSection(definition: NonNullable<Scene['sectionPlane']>, frame: Object3D,
@@ -35,6 +62,9 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
   world.add(contours);
   const paint = new LineMaterial({ color: definition.lineColor, linewidth: definition.lineWidthPx, toneMapped: false,
     transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  const fill = definition.fillColor && new MeshBasicMaterial({ color: definition.fillColor, side: DoubleSide, toneMapped: false,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+  const fillPlane = { normal: plane.normal.toArray(), constant: plane.constant };
   const middle = new Vector3();
   const extent = new Vector3();
   const triangle = [new Vector3(), new Vector3(), new Vector3()];
@@ -47,10 +77,35 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
   let work: SectionWork | undefined;
   let segments = 0;
   let moved = false;
+  let parts: SectionPart[] = [];
+  const dirtyParts = new Set<SectionPart>();
+  let worker: Worker | undefined;
+  let fillUnavailable = false;
+  let copying: FillCopy | undefined;
+  let requested: FillJob | undefined;
+  let completed: { job: FillJob; fill?: SectionFillBuffers } | undefined;
+
+  function clearCap(part: SectionPart) {
+    if (!part.cap) return;
+    part.cap.removeFromParent();
+    part.cap.geometry.dispose();
+    part.cap = undefined;
+  }
+
+  function dirty(part: SectionPart | undefined) {
+    if (!part) return;
+    clearCap(part);
+    part.version++;
+    if (copying?.part === part) copying = undefined;
+    if (!fillUnavailable) dirtyParts.add(part);
+  }
 
   function clearOutline(record: SectionMesh) {
+    segments -= record.segmentCount;
+    record.segmentCount = 0;
+    record.slice = undefined;
+    record.truncated = false;
     if (!record.outline) return;
-    segments -= record.outline.geometry.getAttribute('instanceStart').count;
     record.outline.removeFromParent();
     record.outline.geometry.dispose();
     record.outline = undefined;
@@ -65,6 +120,7 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
       clearOutline(record);
       record.matrix.copy(record.mesh.matrixWorld);
       record.complete = false;
+      dirty(record.part);
     }
     queue = records.filter(record => !record.complete);
     cursor = 0;
@@ -74,7 +130,7 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
     const { mesh, matrix } = record;
     const { geometry } = mesh;
     const position = geometry.getAttribute('position');
-    if (!position || segments >= maxSegments || !matrix.determinant()) return;
+    if (!position || !matrix.determinant()) return;
     if (!geometry.boundingBox) geometry.computeBoundingBox();
     const bounds = geometry.boundingBox;
     if (!bounds || bounds.isEmpty()) return;
@@ -82,22 +138,33 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
     const local = plane.clone().applyMatrix4(matrix.clone().invert());
     bounds.getSize(extent).multiplyScalar(.5);
     const radius = Math.abs(local.normal.x) * extent.x + Math.abs(local.normal.y) * extent.y + Math.abs(local.normal.z) * extent.z;
-    if (Math.abs(local.distanceToPoint(bounds.getCenter(middle))) >= radius - epsilon) return;
+    const distance = Math.abs(local.distanceToPoint(bounds.getCenter(middle)));
+    const drawOutline = distance < radius - epsilon;
+    const scale = Math.abs(local.constant) + Math.abs(local.normal.x) * (Math.abs(middle.x) + extent.x) +
+      Math.abs(local.normal.y) * (Math.abs(middle.y) + extent.y) + Math.abs(local.normal.z) * (Math.abs(middle.z) + extent.z);
+    const canFill = record.part && !fillUnavailable;
+    if (!drawOutline && (!canFill || distance > radius + Math.max(epsilon, scale * floatPrecision))) return;
 
     const { start, count } = geometry.drawRange;
     const end = Math.min(start + count, geometry.index?.count ?? position.count);
-    const budget = Math.min(maxSegments - segments, Math.floor((end - start) / 3));
-    if (budget <= 0) return;
-    return { record, plane: local, next: start, end, positions: new Float32Array(budget * 6), written: 0 };
+    // Учитываем и рёбра на плоскости, которые не рисуются сами по себе, но могут замкнуть заливку.
+    const budget = Math.min(maxSectionSegments - segments, Math.floor((end - start) / 3));
+    if (budget <= 0) { record.truncated = true; return; }
+    return { record, plane: local, next: start, end, positions: new Float32Array(budget * 6), written: 0, drawOutline, sideMask: 0,
+      ...(canFill && { sides: new Uint8Array(budget) }) };
   }
 
   function appendTriangle(job: SectionWork) {
     const { mesh } = job.record;
     for (let i = 0; i < 3; i++) {
       const offset = job.next + i;
-      mesh.getVertexPosition(mesh.geometry.index?.getX(offset) ?? offset, triangle[i]);
+      const { x, y, z } = mesh.getVertexPosition(mesh.geometry.index?.getX(offset) ?? offset, triangle[i]);
       const distance = job.plane.distanceToPoint(triangle[i]);
-      distances[i] = Math.abs(distance) <= epsilon ? 0 : distance;
+      const normal = job.plane.normal;
+      // Точность Float32 важна у касательной грани, где большие слагаемые взаимно сокращаются.
+      const error = job.sides ? (Math.abs(x * normal.x) + Math.abs(y * normal.y) + Math.abs(z * normal.z) +
+        Math.abs(job.plane.constant)) * floatPrecision : 0;
+      distances[i] = Math.abs(distance) <= Math.max(epsilon, error) ? 0 : distance;
     }
     if (distances.every(distance => distance === 0)) return;
     let found = false;
@@ -109,6 +176,11 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
       else continue;
       if (!found) { first.copy(candidate); found = true; continue; }
       if (first.distanceToSquared(candidate) <= epsilon ** 2) continue;
+      if (job.sides) {
+        const sides = Number(distances.some(value => value > 0)) | (Number(distances.some(value => value < 0)) << 1);
+        job.sides[job.written / 6] = sides;
+        job.sideMask |= sides;
+      }
       job.positions[job.written++] = first.x;
       job.positions[job.written++] = first.y;
       job.positions[job.written++] = first.z;
@@ -120,17 +192,102 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
   }
 
   function finish(job: SectionWork) {
-    job.record.complete = true;
+    const { record } = job;
+    record.complete = true;
+    record.truncated = job.next + 2 < job.end;
     if (!job.written) return;
     const positions = job.written === job.positions.length ? job.positions : job.positions.slice(0, job.written);
+    record.segmentCount = job.written / 6;
+    segments += record.segmentCount;
+    if (job.sides) record.slice = { positions, sides: job.sides.subarray(0, record.segmentCount), sideMask: job.sideMask };
+    if (!job.drawOutline) return;
     const outline = new LineSegments2(new LineSegmentsGeometry().setPositions(positions), paint);
     // Углубления модели продолжают перекрывать дальние линии сечения.
     outline.renderOrder = 2;
     outline.matrixAutoUpdate = false;
-    outline.matrix.copy(job.record.matrix);
+    outline.matrix.copy(record.matrix);
     contours.add(outline);
-    job.record.outline = outline;
-    segments += job.written / 6;
+    record.outline = outline;
+  }
+
+  function disposeWorker() {
+    worker?.terminate();
+    worker = undefined;
+    requested = undefined;
+    completed = undefined;
+  }
+
+  function discardWorker(error?: Event) {
+    error?.preventDefault();
+    disposeWorker();
+    copying = undefined;
+    dirtyParts.clear();
+    fillUnavailable = true;
+  }
+
+  function sendFill(job: FillCopy) {
+    try {
+      if (!worker) {
+        const instance = new Worker(new URL('./viewer-section-fill-worker.ts', import.meta.url), { type: 'module' });
+        instance.addEventListener('message', ({ data }: MessageEvent<SectionFillBuffers | undefined>) => {
+          if (worker !== instance || !requested) return;
+          completed = { job: requested, fill: data };
+          requested = undefined;
+        });
+        instance.addEventListener('error', discardWorker);
+        instance.addEventListener('messageerror', discardWorker);
+        worker = instance;
+      }
+      requested = { part: job.part, version: job.version };
+      const transfer = job.request.slices.flatMap(slice => [slice.positions.buffer, slice.sides.buffer]);
+      worker.postMessage(job.request, transfer);
+    } catch { discardWorker(); }
+  }
+
+  function prepareFill(deadline: number) {
+    if (requested || fillUnavailable) return;
+    let budget = 8192;
+    while ((copying || dirtyParts.size) && budget && performance.now() < deadline) {
+      if (!copying) {
+        const part = dirtyParts.values().next().value!;
+        dirtyParts.delete(part);
+        if (part.members.some(record => record.shown && record.truncated)) continue;
+        const members = part.members.filter(record => record.shown && record.slice);
+        if (members.reduce((mask, record) => mask | record.slice!.sideMask, 0) !== 3) continue;
+        copying = { part, members, version: part.version, next: 0, offset: 0, request: { plane: fillPlane, slices: [] } };
+      }
+      const job = copying;
+      const member = job.members[job.next];
+      const source = member.slice!;
+      const target = job.request.slices[job.next] ?? { matrix: member.matrix.toArray(),
+        positions: new Float32Array(source.positions.length), sides: new Uint8Array(source.sides.length) };
+      job.request.slices[job.next] = target;
+      // GPU продолжает читать исходный контур. Копируем порциями только данные одной заявки Worker.
+      const end = Math.min(source.sides.length, job.offset + Math.min(256, budget));
+      target.positions.set(source.positions.subarray(job.offset * 6, end * 6), job.offset * 6);
+      target.sides.set(source.sides.subarray(job.offset, end), job.offset);
+      budget -= end - job.offset;
+      job.offset = end;
+      if (end < source.sides.length) continue;
+      job.offset = 0;
+      if (++job.next < job.members.length) continue;
+      copying = undefined;
+      sendFill(job);
+      break;
+    }
+  }
+
+  function showFill() {
+    if (!completed || !fill) return;
+    const { job: { part, version }, fill: result } = completed;
+    completed = undefined;
+    if (version !== part.version || !result) return;
+    const geometry = new BufferGeometry().setAttribute('position', new BufferAttribute(result.positions, 3));
+    geometry.setIndex(new BufferAttribute(result.indices, 1));
+    const cap = new Mesh(geometry, fill);
+    cap.renderOrder = 1;
+    contours.add(cap);
+    part.cap = cap;
   }
 
   function renderOutline() {
@@ -160,12 +317,38 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
       }
       if (performance.now() >= deadline) break;
     }
-    for (const record of records) if (record.outline) record.outline.visible = visible(record.mesh);
+    for (const record of records) {
+      if (!record.outline && !record.part) continue;
+      const shown = visible(record.mesh);
+      if (record.outline) record.outline.visible = shown;
+      if (record.shown !== shown) dirty(record.part);
+      record.shown = shown;
+    }
+    showFill();
+    if (!work && cursor === queue.length) prepareFill(deadline);
   }
 
-  function bind(meshes: readonly Mesh[]) {
+  function bind(meshes: readonly Mesh[], anchorFor: (mesh: Mesh) => Object3D = mesh => mesh) {
     for (const record of records) clearOutline(record);
-    records = meshes.map(mesh => ({ mesh, matrix: new Matrix4().copy(mesh.matrixWorld), complete: false }));
+    for (const part of parts) clearCap(part);
+    dirtyParts.clear();
+    copying = undefined;
+    completed = undefined;
+    if (requested) disposeWorker();
+    const byAnchor = new Map<Object3D, SectionPart>();
+    records = meshes.map(mesh => {
+      const record: SectionMesh = { mesh, matrix: new Matrix4().copy(mesh.matrixWorld), complete: false, shown: visible(mesh), segmentCount: 0 };
+      if (fill && !fillUnavailable) {
+        const anchor = anchorFor(mesh);
+        let part = byAnchor.get(anchor);
+        if (!part) { part = { members: [], version: 0 }; byAnchor.set(anchor, part); }
+        part.members.push(record);
+        record.part = part;
+      }
+      return record;
+    });
+    parts = [...byAnchor.values()];
+    for (const part of parts) dirtyParts.add(part);
     queue = [];
     cursor = 0;
     work = undefined;
@@ -174,6 +357,17 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
 
   return {
     contains: (point: Vector3) => plane.distanceToPoint(point) >= -epsilon,
+    setFillOpacity(opacity: number) {
+      if (!fill) return;
+      const transparent = opacity > 0 && opacity < 1;
+      fill.visible = opacity > 0;
+      fill.opacity = opacity;
+      fill.depthWrite = !transparent;
+      if (fill.transparent !== transparent) {
+        fill.transparent = transparent;
+        fill.needsUpdate = true;
+      }
+    },
     clipMaterials(value: Material | Material[]) {
       for (const material of Array.isArray(value) ? value : [value]) if (material.clippingPlanes !== clip) {
         material.clippingPlanes = clip;
@@ -182,8 +376,8 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
     },
     bind,
     moved() { moved = true; },
-    pending: () => moved || !!work || cursor < queue.length,
+    pending: () => moved || !!work || cursor < queue.length || !!completed || !requested && (!!copying || dirtyParts.size > 0),
     renderOutline,
-    close() { bind([]); contours.removeFromParent(); paint.dispose(); },
+    close() { bind([]); disposeWorker(); contours.removeFromParent(); paint.dispose(); if (fill) fill.dispose(); },
   };
 }
