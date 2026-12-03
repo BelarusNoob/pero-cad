@@ -112,6 +112,8 @@ A-запись `cad-staging.peromebel.by`.
 
 Роль конструктора задаётся списком идентификаторов приглашений `BAZIS_WEB_SYSADMIN_HANDLES` в `secrets/web.env`. На CT116 приёмка использует `staging-tester`. Для рабочего выпуска укажите утверждённых системных администраторов и служебное приглашение `acceptance`, которым watcher проверяет создание и выгрузку модели.
 
+Для уведомлений сборщиков добавьте в `secrets/web.env` полную группу `BAZIS_WEB_PUSH_VAPID_SUBJECT`, `BAZIS_WEB_PUSH_VAPID_PUBLIC_KEY` и `BAZIS_WEB_PUSH_VAPID_PRIVATE_KEY`. Для `SUBJECT` используйте HTTPS-адрес сервиса или служебный `mailto:`. Ключи P-256 должны относиться к одной паре. Стенд и рабочий домен используют разные пары, каждая хранится вместе с защищённой конфигурацией своего окружения. После замены ключей устройствам потребуется заново включить уведомления. Отсутствие всей группы оставляет уведомления выключенными. Для установленной PWA нужен исходящий HTTPS к `*.push.apple.com`, `fcm.googleapis.com` и `updates.push.services.mozilla.com`. [Apple Web Push](https://developer.apple.com/documentation/usernotifications/sending-web-push-notifications-in-web-apps-and-browsers) · [VAPID](https://www.rfc-editor.org/rfc/rfc8292.html)
+
 При установке выполнить в CT116 `bash install-staging.sh` из каталога
 `infra/deploy`. Скрипт устанавливает Node.js в `/opt/pero-cad-staging/runtime`,
 создаёт отдельные учётные данные Compose и приглашение

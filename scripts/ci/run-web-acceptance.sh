@@ -45,6 +45,13 @@ wait_for() {
 
 invite="$(openssl rand -hex 24)"
 mail_key="local-registration-$prefix"
+read -r push_public push_private < <(node -e '
+  const keys = require("node:crypto").createECDH("prime256v1");
+  keys.generateKeys();
+  const rawPrivate = keys.getPrivateKey();
+  const privateKey = Buffer.concat([Buffer.alloc(32 - rawPrivate.length), rawPrivate]);
+  console.log(keys.getPublicKey().toString("base64url"), privateKey.toString("base64url"));
+')
 chmod 700 "$tmp"
 printf '%s\n' "$invite" > "$tmp/invite"
 docker network create --internal "$network" >/dev/null
@@ -70,6 +77,8 @@ start_web() {
     -e BAZIS_WEB_SYSADMIN_HANDLES=ci \
     -e BAZIS_WEB_MAIL_FROM='PERO CAD <cad@example.test>' -e BAZIS_WEB_MAIL_API_KEY="$mail_key" \
     -e BAZIS_WEB_MAIL_ENDPOINT=http://127.0.0.1:5539/emails \
+    -e BAZIS_WEB_PUSH_VAPID_SUBJECT=https://cad.example.test \
+    -e BAZIS_WEB_PUSH_VAPID_PUBLIC_KEY="$push_public" -e BAZIS_WEB_PUSH_VAPID_PRIVATE_KEY="$push_private" \
     -e PERO_OPENCODE_PROTOCOL=2 -e PERO_OPENCODE_URL=http://fake-provider:8909 "$image" >/dev/null
   wait_for web docker exec "$web" node -e \
     "fetch('http://127.0.0.1:8787/healthz').then(r=>{if(!r.ok)process.exit(1)})"
@@ -127,7 +136,8 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-re
 node scripts/acceptance/browser/cad-assembler-session.mjs \
   --base-url "$base_url" > "$output/cad-assembler-session.json"
 node scripts/acceptance/browser/cad-assignments.mjs --base-url "$base_url" \
-  --file "$tmp/reference-tumba.b3d" --mail-container "$web" --pinned-labels --scan-labels > "$output/cad-assignments.json"
+  --file "$tmp/reference-tumba.b3d" --mail-container "$web" --pinned-labels --scan-labels \
+  --offline-package --assembly-feedback --offline-retention --assembly-push > "$output/cad-assignments.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-library-stages.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" \
   > "$output/cad-library-stages.json"
@@ -214,6 +224,7 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-ar
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --expect-module > "$output/cad-ar-b3d.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-ar.mjs \
   --base-url "$base_url" --file "$tmp/measurements.skp" > "$output/cad-ar-skp.json"
+node scripts/acceptance/browser/cad-pwa.mjs --base-url "$base_url" > "$output/cad-pwa.json"
 
 imported_revision="$(node --input-type=module - "$output/cad-mobile-import.json" <<'NODE'
 import assert from 'node:assert/strict';
