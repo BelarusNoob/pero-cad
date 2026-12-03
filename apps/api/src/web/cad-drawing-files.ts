@@ -1,4 +1,5 @@
 import type { FastifyReply } from 'fastify';
+import type { Readable } from 'node:stream';
 import {
   DrawingFormatLimit, DrawingFormatUnavailable, renderDrawingPng, renderDrawingsPdf, type DrawingFileFormat,
 } from '@bazis/web-model';
@@ -24,7 +25,7 @@ export function drawingHeaders(reply: FastifyReply, revisionId: string) {
     .header('X-Pero-Revision-Id', revisionId);
 }
 
-export function sendDrawingFile(reply: FastifyReply, revisionId: string, name: string, format: FileFormat, data: Buffer | string) {
+export function sendDrawingFile(reply: FastifyReply, revisionId: string, name: string, format: FileFormat, data: Buffer | string | Readable) {
   const safeName = name.replace(/[^a-z0-9._-]/giu, '_').slice(0, 100);
   drawingHeaders(reply, revisionId);
   return reply.header('Content-Disposition', `attachment; filename="${safeName}.${format}"`)

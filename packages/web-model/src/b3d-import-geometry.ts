@@ -15,7 +15,7 @@ const unsupportedSweep = new Error('В текущей модели просмо�
 export type GeometryBudget = { segments: number; triangles: number; holeChecks: number; contourChecks: number };
 type Ring = { segments: Segment[]; sourceIndices: number[] };
 type PanelShape = Pick<ScenePanel, 'plane' | 'contours' | 'edges' | 'holes' | 'milling' | 'min' | 'max' | 'frame' | 'bend'>;
-type SolidShape = Pick<Solid, 'frame' | 'geometry' | 'min' | 'max'>;
+type SolidShape = Pick<Solid, 'frame' | 'geometry' | 'min' | 'max' | 'b3dExtrusionCaps'>;
 type Bounds = Pick<Solid, 'min' | 'max'>;
 type Cut = { kind: 'hole'; hole: Hole } | { kind: 'milling'; milling: Milling };
 
@@ -74,7 +74,7 @@ function reversed(segment: Segment): Segment {
 
 // В нативном файле участки могут идти в другом порядке и направлении.
 // Индексы входных участков нужны для сопоставления кромки с контуром.
-function ringsOf(segments: Segment[], budget: GeometryBudget): Ring[] {
+function assembleRings(segments: Segment[]): Ring[] {
   const used = new Set<number>(), rings: Ring[] = [];
   for (const [index, segment] of segments.entries()) {
     if (used.has(index)) continue;
@@ -96,6 +96,15 @@ function ringsOf(segments: Segment[], budget: GeometryBudget): Ring[] {
     rings.push(ring);
   }
   rings.sort((a, b) => Math.abs(area(b.segments)) - Math.abs(area(a.segments)));
+  return rings;
+}
+
+export function readExtrusionReferenceRings(node: NativeNode, budget: GeometryBudget): Segment[][] {
+  return assembleRings(curveList(node, 'Contour', budget)).map(ring => ring.segments);
+}
+
+function ringsOf(segments: Segment[], budget: GeometryBudget): Ring[] {
+  const rings = assembleRings(segments);
   const paths = rings.map(ring => ring.segments);
   const vertices = paths.reduce((total, path) => total + vertexCount(path, .1), 0);
   if (vertices > 25_000) badNative('слишком сложная геометрия B3D для просмотра.');
@@ -192,7 +201,7 @@ function canBuildSweep(path: Segment[], profile: Vec2[], budget: GeometryBudget)
   }
 }
 
-function readCut(cut: NativeNode, index: number, thickness: number, offset: Vec2, budget: GeometryBudget): Cut | undefined {
+function readCut(cut: NativeNode, index: number, thickness: number, offset: Vec2, budget: GeometryBudget, importProfile: B3dImportProfile): Cut | undefined {
   const fields = new Set(cut.children.map(field => field.name));
   if (cut.name !== 'Cut' || cut.value !== undefined || fields.size !== cut.children.length ||
       cut.children.some(field => cutFields.includes(field.name) && field.children.length))
@@ -206,6 +215,11 @@ function readCut(cut: NativeNode, index: number, thickness: number, offset: Vec2
   if (['Name', 'Sign'].some(field => fields.has(field) && typeof nativeValue(cut, field) !== 'string'))
     return badNative('некорректное имя или обозначение обработки панели.');
 
+  const storedPath = nativeValue(cut, 'Trajectory');
+  if (importProfile !== '10.13' && Buffer.isBuffer(storedPath) && storedPath.length === 4 && storedPath.readUInt32LE(0) === 0) {
+    ringsOf(curveList(cut, 'Contour', budget), budget);
+    return;
+  }
   const trajectory = curveList(cut, 'Trajectory', budget);
   const [section, ...otherRings] = ringsOf(curveList(cut, 'Contour', budget), budget);
   validateTrajectory(trajectory, budget);
@@ -250,54 +264,95 @@ function validatePockets(holes: Hole[], contours: Segment[][], thickness: number
 
 const previewEdgeFields = new Set(['Elem', 'Mat', 'Thick', 'Width', 'Sign', 'Clip', 'Allowance', 'Overhung', 'Cut']);
 
-function previewEdgeAllowance(edge: NativeNode): number {
+type EdgeTreatment = Pick<Edge, 'allowanceMm' | 'overhangMm' | 'cutIndex'>;
+type LocatedEdge = Omit<Edge, 'materialId'> & { node: NativeNode; sourceIndex: number };
+
+function readPreviewEdgeTreatment(edge: NativeNode): EdgeTreatment {
   const fields = new Set(edge.children.map(field => field.name));
   const allowance = fields.has('Allowance') ? nativeValue(edge, 'Allowance') : 0;
+  const overhang = fields.has('Overhung') ? nativeValue(edge, 'Overhung') : 0;
+  const cut = fields.has('Cut') ? nativeValue(edge, 'Cut') : -1;
   if (edge.name !== 'Butt' || edge.value !== undefined || fields.size !== edge.children.length ||
       edge.children.some(field => field.children.length || !previewEdgeFields.has(field.name)) ||
       ['Mat', 'Sign'].some(name => fields.has(name) && typeof nativeValue(edge, name) !== 'string') ||
-      (fields.has('Clip') && nativeValue(edge, 'Clip') !== false) ||
-      ['Overhung', 'Cut'].some(name => fields.has(name) && nativeValue(edge, name) !== 0) ||
-      !measured(allowance) || allowance < 0) {
+      !measured(allowance) || allowance < 0 || !measured(overhang) || overhang < 0 ||
+      typeof cut !== 'number' || !Number.isSafeInteger(cut) || cut < -1 ||
+      (fields.has('Width') && nativeValue(edge, 'Width') === undefined) ||
+      ((fields.has('Clip') || allowance > 0 || overhang > 0 || cut >= 0) && nativeValue(edge, 'Clip') !== false)) {
     return badNative('неподдерживаемая обработка кромки.');
   }
-  return allowance;
+  return {
+    ...(allowance > 0 && { allowanceMm: allowance }),
+    ...(overhang > 0 && { overhangMm: overhang }),
+    ...(cut >= 0 && { cutIndex: cut }),
+  };
+}
+
+function validateEdgeCutGroups(groups: ReadonlyMap<number, LocatedEdge[]>, occurrences: ReadonlyMap<number, number>,
+  rings: Ring[]): void {
+  for (const group of groups.values()) {
+    const [first] = group;
+    const material = nativeValue(first.node, 'Mat');
+    const sign = nativeValue(first.node, 'Sign');
+    const rawWidth = nativeValue(first.node, 'Width') ?? 0;
+    if (typeof material !== 'string' || !material.trim() || group.some(edge =>
+      occurrences.get(edge.sourceIndex) !== 1 || edge.contourIndex !== first.contourIndex ||
+      edge.thickness !== first.thickness || edge.allowanceMm !== first.allowanceMm || edge.overhangMm !== first.overhangMm ||
+      nativeValue(edge.node, 'Mat') !== material || nativeValue(edge.node, 'Sign') !== sign ||
+      (nativeValue(edge.node, 'Width') ?? 0) !== rawWidth)) {
+      badNative('неоднозначный отрез кромки.');
+    }
+
+    // У замкнутого контура один разрыв отделяет сплошной отрез от остальных участков.
+    const ringLength = rings[first.contourIndex].segments.length;
+    const indices = new Set(group.map(edge => edge.segmentIndex));
+    const ends = group.filter(({ segmentIndex }) => !indices.has((segmentIndex + 1) % ringLength)).length;
+    if (ends > 1) badNative('несмежные участки образуют отрез кромки.');
+  }
 }
 
 function panelEdges(node: NativeNode, rings: Ring[], thickness: number,
   addMaterial: (edge: NativeNode, thickness: number) => string, profile: B3dImportProfile): {
     edges: Edge[]; unsupportedEdges: number;
   } {
-  const used = new Set<number>();
   const location = new Map<number, { contourIndex: number; segmentIndex: number }>();
   rings.forEach((ring, contourIndex) => ring.sourceIndices.forEach((source, segmentIndex) =>
     location.set(source, { contourIndex, segmentIndex })));
   const records = nativeChild(node, 'Butts')?.children ?? [];
   const modern = profile !== '10.13';
-  const duplicateCounts = new Map<number, number>();
-  if (modern) {
-    for (const edge of records) {
-      const source = nativeValue(edge, 'Elem');
-      if (typeof source === 'number') duplicateCounts.set(source, (duplicateCounts.get(source) ?? 0) + 1);
+  const occurrences = new Map<number, number>();
+  const cutGroups = new Map<number, LocatedEdge[]>();
+  const located: LocatedEdge[] = [];
+  for (const entry of records) {
+    const sourceIndex = nativeValue(entry, 'Elem');
+    const pos = typeof sourceIndex === 'number' && (modern || !occurrences.has(sourceIndex)) ? location.get(sourceIndex) : undefined;
+    if (!pos || typeof sourceIndex !== 'number') return badNative('кромка ссылается на неверный участок.');
+    occurrences.set(sourceIndex, (occurrences.get(sourceIndex) ?? 0) + 1);
+    if (!modern && (nativeValue(entry, 'Clip') === true || (nativeValue(entry, 'Allowance') ?? 0) !== 0 ||
+        (nativeValue(entry, 'Overhung') ?? 0) !== 0))
+      badNative('неподдерживаемая обработка кромки.');
+    const treatment = modern ? readPreviewEdgeTreatment(entry) : undefined;
+    const edgeThickness = positiveDimension(nativeValue(entry, 'Thick'), 'толщина кромки');
+    const rawWidth = nativeValue(entry, 'Width');
+    const width = positiveDimension(modern && rawWidth === 0 ? thickness : rawWidth ?? thickness, 'ширина кромки');
+    const edge = { ...pos, node: entry, sourceIndex, thickness: edgeThickness, width, ...treatment };
+    located.push(edge);
+    if (edge.cutIndex !== undefined) {
+      const group = cutGroups.get(edge.cutIndex) ?? [];
+      group.push(edge);
+      cutGroups.set(edge.cutIndex, group);
     }
   }
+
+  validateEdgeCutGroups(cutGroups, occurrences, rings);
   const edges: Edge[] = [];
   let unsupportedEdges = 0;
-  for (const edge of records) {
-    const source = nativeValue(edge, 'Elem');
-    const pos = typeof source === 'number' && (modern || !used.has(source)) ? location.get(source) : undefined;
-    if (!pos || typeof source !== 'number') return badNative('кромка ссылается на неверный участок.');
-    used.add(source);
-    if (!modern && (nativeValue(edge, 'Clip') === true || (nativeValue(edge, 'Allowance') ?? 0) !== 0 ||
-        (nativeValue(edge, 'Overhung') ?? 0) !== 0))
-      badNative('неподдерживаемая обработка кромки.');
-    const edgeThickness = positiveDimension(nativeValue(edge, 'Thick'), 'толщина кромки');
-    const width = positiveDimension(nativeValue(edge, 'Width') ?? thickness, 'ширина кромки');
-    if (modern && (previewEdgeAllowance(edge) > 0 || (duplicateCounts.get(source) ?? 0) > 1)) {
+  for (const { node: entry, sourceIndex, ...edge } of located) {
+    if ((occurrences.get(sourceIndex) ?? 0) > 1) {
       unsupportedEdges++;
       continue;
     }
-    edges.push({ ...pos, materialId: addMaterial(edge, edgeThickness), thickness: edgeThickness, width });
+    edges.push({ ...edge, materialId: addMaterial(entry, edge.thickness) });
   }
   return { edges, unsupportedEdges };
 }
@@ -338,6 +393,16 @@ function cylindricalPanel(node: NativeNode, frame: Frame, thickness: number, wid
   };
 }
 
+export function isUnconfirmedArcSweep(node: NativeNode, budget: GeometryBudget): boolean {
+  const source = nativeValue(node, 'Trajectory');
+  if (!Buffer.isBuffer(source) || source.length < 5 || source.readUInt32LE(0) !== 1 || source[4] !== 18) return false;
+  const path = curveList(node, 'Trajectory', budget);
+  if (path[0].type !== 'arc') return false;
+  validateTrajectory(path, budget);
+  ringsOf(curveList(node, 'Contour', budget), budget);
+  return true;
+}
+
 export function readPanelGeometry(node: NativeNode, world: Frame, budget: GeometryBudget,
   addEdgeMaterial: (edge: NativeNode, thickness: number) => string, profile: B3dImportProfile = '10.13'): {
     shape: PanelShape; unsupportedCuts: number; unsupportedEdges: number;
@@ -356,7 +421,7 @@ export function readPanelGeometry(node: NativeNode, world: Frame, budget: Geomet
   const holes: Hole[] = [], milling: Milling[] = [];
   let unsupportedCuts = 0;
   for (const [index, cut] of cuts.entries()) {
-    const decoded = readCut(cut, index + 1, thickness, offset, budget);
+    const decoded = readCut(cut, index + 1, thickness, offset, budget, profile);
     if (!decoded) unsupportedCuts++;
     else if (decoded.kind === 'hole') holes.push(decoded.hole);
     else milling.push(decoded.milling);
@@ -389,16 +454,71 @@ export function readPanelGeometry(node: NativeNode, world: Frame, budget: Geomet
   return { shape: { ...common, frame, ...bounds }, unsupportedCuts, unsupportedEdges };
 }
 
-export function readSolidGeometry(node: NativeNode, type: number, frame: Frame, budget: GeometryBudget): SolidShape {
+type ExtrusionCaps = NonNullable<Solid['b3dExtrusionCaps']>;
+// В контрольных профилях 23.15 выход плоскостей за торец из-за округления меньше 0,000014 мм.
+const capRoundoffMm = 0.00002;
+const capNormalTolerance = 1e-6;
+const unsupportedCaps = () => badNative('неподдерживаемая экструзия с секущими плоскостями.');
+
+function extrusionCaps(planes: NativeNode[], contours: Segment[][], height: number): ExtrusionCaps {
+  if (planes.length !== 2 || contours.some(loop => loop.some(segment => segment.type !== 'line'))) return unsupportedCaps();
+  const parsed = planes.map(plane => {
+    const fields = new Set(plane.children.map(field => field.name));
+    if (plane.name !== '' || plane.value !== undefined || fields.size !== 4 || plane.children.length !== 4 ||
+        plane.children.some(field => field.children.length) || !['x', 'y', 'z', 'd'].every(name => fields.has(name)))
+      return unsupportedCaps();
+    const x = nativeValue(plane, 'x'), y = nativeValue(plane, 'y'), z = nativeValue(plane, 'z'), d = nativeValue(plane, 'd');
+    if (!measured(x) || !measured(y) || !measured(z) || !measured(d) ||
+        Math.abs(Math.abs(x) - Math.SQRT1_2) > capNormalTolerance ||
+        Math.abs(Math.abs(z) - Math.SQRT1_2) > capNormalTolerance ||
+        Math.abs(y) > capNormalTolerance || Math.abs(Math.hypot(x, y, z) - 1) > capNormalTolerance) return unsupportedCaps();
+    // У наблюдаемых торцевых плоскостей тело лежит в локальном полупространстве n·p + d >= 0.
+    return { z, cap: { slope: [-x / z, y === 0 ? 0 : -y / z] as Vec2, offset: -d / z } };
+  });
+  const lower = parsed.find(plane => plane.z > 0)?.cap, upper = parsed.find(plane => plane.z < 0)?.cap;
+  if (!lower || !upper || Math.sign(lower.slope[0]) === Math.sign(upper.slope[0])) return unsupportedCaps();
+  const [outer] = contours;
+  const [lowerMin, lowerMax] = projectedRange(outer, lower.slope);
+  const [upperMin, upperMax] = projectedRange(outer, upper.slope);
+  const [gapMin] = projectedRange(outer, [upper.slope[0] - lower.slope[0], upper.slope[1] - lower.slope[1]]);
+  if (lowerMin + lower.offset < -capRoundoffMm || upperMax + upper.offset > height + capRoundoffMm ||
+      lowerMax + lower.offset <= capRoundoffMm || upperMin + upper.offset >= height - capRoundoffMm ||
+      gapMin + upper.offset - lower.offset <= capRoundoffMm) return unsupportedCaps();
+  return { lower, upper };
+}
+
+function cappedExtrusionBounds(contours: Segment[][], height: number, frame: Frame, caps: ExtrusionCaps): Bounds {
+  const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const ring of contours) for (const segment of ring) {
+    const [u, v] = endpoint(segment, false);
+    for (const { slope, offset } of [caps.lower, caps.upper]) {
+      const z = Math.max(0, Math.min(height, u * slope[0] + v * slope[1] + offset));
+      const point = framePoint(frame, [u, v, z]);
+      for (let axis = 0; axis < 3; axis++) {
+        min[axis] = Math.min(min[axis], point[axis]);
+        max[axis] = Math.max(max[axis], point[axis]);
+      }
+    }
+  }
+  return { min, max };
+}
+
+export function readSolidGeometry(node: NativeNode, type: number, frame: Frame, budget: GeometryBudget,
+  profile: B3dImportProfile = '10.13'): SolidShape {
   const rings = ringsOf(curveList(node, 'Contour', budget), budget);
   let geometry: Solid['geometry'];
+  let solidFrame = frame;
+  let b3dExtrusionCaps: ExtrusionCaps | undefined;
   if (type === 2004) {
     const clips = nativeChild(node, 'ClipPlanes');
-    if (clips?.children.length || clips?.value !== undefined)
-      return badNative('экструзия с секущими плоскостями пока не поддерживается.');
-    const height = positiveDimension(nativeValue(node, 'Thickness'), 'высота экструзии');
+    const raw = nativeValue(node, 'Thickness');
+    const signed = profile !== '10.13' && typeof raw === 'number' && raw < 0;
+    if (clips?.value !== undefined || clips?.children.length && (profile === '10.13' || signed)) return unsupportedCaps();
+    const height = positiveDimension(signed ? -raw : raw, 'высота экструзии');
+    if (signed) solidFrame = { ...frame, origin: framePoint(frame, [0, 0, -height]) };
     const contours = rings.map(ring => ring.segments);
     chargeGeometry(budget, 4 * contours.reduce((total, ring) => total + vertexCount(ring, .1), 0) + 4);
+    if (clips?.children.length) b3dExtrusionCaps = extrusionCaps(clips.children, contours, height);
     geometry = { kind: 'extrusion', height, contours };
   } else {
     const [orbit, ...other] = curveList(node, 'Trajectory', budget);
@@ -411,7 +531,9 @@ export function readSolidGeometry(node: NativeNode, type: number, frame: Frame, 
     chargeGeometry(budget, 2 * divisions * vertexCount(profile, .045));
     geometry = { kind: 'turned', profile };
   }
-  const bounds = geometryBounds(geometry, frame);
+  const bounds = b3dExtrusionCaps && geometry.kind === 'extrusion'
+    ? cappedExtrusionBounds(geometry.contours, geometry.height, solidFrame, b3dExtrusionCaps)
+    : geometryBounds(geometry, solidFrame);
   checkImportBounds(bounds);
-  return { ...bounds, geometry, frame };
+  return { ...bounds, geometry, frame: solidFrame, ...(b3dExtrusionCaps && { b3dExtrusionCaps }) };
 }

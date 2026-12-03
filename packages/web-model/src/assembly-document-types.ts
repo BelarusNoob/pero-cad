@@ -13,10 +13,12 @@ export type AssemblyDocumentScope = {
   title: string;
   partIds: string[];
   views: AssemblyDocumentView[];
+  pdfVolumesInZip?: true;
 };
 
 export type AssemblyDocumentPlan = {
   scopes: AssemblyDocumentScope[];
   orderNote: string;
   unresolvedB3dFasteners?: number;
+  geometryNotes?: string[];
 };
