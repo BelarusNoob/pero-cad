@@ -62,20 +62,17 @@ try {
     assert.equal(page.url(), origin.href, 'После входа открывается выбор режимов на главной странице.');
     assert.equal(listReads, 0, 'На главной странице не загружается архив.');
 
-    const archive = page.getByRole('link', { name: 'Архив проектов', exact: true });
-    assert.equal(new URL(await archive.getAttribute('href'), origin).href, archiveUrl(origin).href,
-      'Ссылка на архив указывает на список старых проектов.');
-    await archive.click();
-    const list = page.getByRole('navigation', { name: 'Список проектов', exact: true });
-    await list.waitFor({ state: 'visible' });
+    assert.equal(await page.getByRole('link', { name: 'Архив проектов', exact: true }).count(), 0);
+    await page.goto(archiveUrl(origin).href, { waitUntil: 'domcontentloaded' });
+    await page.waitForURL(new URL('/?cad=list', origin).href);
     const { project } = await (await get(page, origin, projectPath)).json();
     assert.ok(project?.id === projectId && typeof project.name === 'string' && project.name && Array.isArray(project.revisions),
       'Проект из контрольного отчёта доступен владельцу.');
     const revision = project.revisions.find(item => item.id === revisionId);
     assert.ok(revision && new URL(revision.bazis?.url, origin).href === assetUrl.href, 'Архивная редакция сохранила адрес файла B3D.');
-    await list.getByRole('button').filter({ has: page.getByText(project.name, { exact: true }) }).click();
-    assert.ok(listReads > 0, 'Архив загружает проекты по запросу сотрудника.');
-    await page.waitForURL(url => url.origin === origin.origin && url.searchParams.get('project') === projectId);
+    const projectUrl = new URL(origin);
+    projectUrl.searchParams.set('project', projectId);
+    await page.goto(projectUrl.href, { waitUntil: 'domcontentloaded' });
 
     const picker = page.getByRole('combobox', { name: 'Выбрать редакцию', exact: true }).filter({ visible: true }).first();
     await picker.selectOption(revisionId);
@@ -101,6 +98,7 @@ try {
     assert.equal(bytes.length, baseline.bytes, 'Размер файла архивной редакции.');
     const sha256 = createHash('sha256').update(bytes).digest('hex');
     assert.equal(sha256, baseline.sha256, 'SHA-256 файла архивной редакции.');
+    assert.equal(listReads, 0, 'Прямой просмотр редакции не загружает старый список.');
     assert.equal(pageErrors, 0, 'Исключения JavaScript в браузере.');
 
     const closed = await context.request.delete(sessionUrl.href, { maxRedirects: 0 });

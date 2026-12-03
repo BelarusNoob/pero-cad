@@ -5,7 +5,6 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { expect, it } from 'vitest';
 import { CadHome } from '../../apps/web/src/CadHome.js';
 import { Chat } from '../../apps/web/src/Chat.js';
-import { ProjectList } from '../../apps/web/src/ProjectList.js';
 import type { Project } from '../../apps/web/src/types.js';
 
 it('показывает статус разработки на доступной системному администратору карточке', () => {
@@ -31,14 +30,11 @@ it('оставляет чтение переписки обычного приг
   };
   const noAction = () => {};
   const html = renderToStaticMarkup(createElement(MantineProvider, null,
-    createElement(ProjectList, { projects: [project], active: project.id, loading: false, accountBusy: false, demoAvailable: true,
-      account: null, onOpen: noAction, onDemo: noAction, onHome: noAction }),
     createElement(Chat, { project, readOnly: true, accountBusy: false, onSend: async () => {}, onRetry: async () => {},
       onRestoreDraft: noAction, onWorkDone: noAction, onSelectRevision: noAction, onRevision: noAction }),
   ));
   expect(html).toContain('Архивный проект');
   expect(html).toContain('Укажите глубину шкафа.');
-  expect(html).toContain('Открыть пример');
   expect(html.includes('Новый проект')).toBe(false);
   expect(html).not.toContain('class="composer');
   expect(html).not.toContain('Ввести размер');

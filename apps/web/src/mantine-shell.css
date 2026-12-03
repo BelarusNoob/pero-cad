@@ -35,9 +35,9 @@
 .pero-shell-body > .app-shell { flex: 1; height: auto; min-height: 0; }
 .pero-shell-body .cad-shell > .cad-header .brand-lockup { display: none; }
 .pero-shell-body .cad-shell > .cad-header { background: var(--surface); padding-block: 7px; }
-.pero-archive-shell .sidebar { padding-block-start: 12px; }
-.pero-archive-shell .sidebar .sidebar-brand,
-.pero-archive-shell .sidebar .account-bar { display: none; }
+@media (width > 1000px) {
+  .pero-legacy-project-shell .app-content { grid-template-columns: minmax(0, 1fr) clamp(318px, 25.7vw, 425px); }
+}
 
 .pero-shell-nav {
   display: flex;
