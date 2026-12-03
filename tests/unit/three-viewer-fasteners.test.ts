@@ -5,10 +5,12 @@ import { sceneParts } from '../../apps/web/src/geometry.js';
 import { fastenerPartIds } from '../../apps/web/src/part-tree.js';
 import { createViewer } from '../../apps/web/src/three-viewer.js';
 import type { DisplayOptions, ViewerState } from '../../apps/web/src/three-viewer.js';
-import type { PreviewPart, Scene, Solid } from '../../apps/web/src/types.js';
+import type { Panel, PreviewPart, Scene, Solid } from '../../apps/web/src/types.js';
 
 const hooks = vi.hoisted(() => ({
   load: vi.fn(),
+  preview: vi.fn(),
+  loadTexture: vi.fn(),
   animate: vi.fn<(frame: ((time: number) => void) | null) => void>(),
 }));
 
@@ -42,6 +44,11 @@ vi.mock('three/addons/controls/OrbitControls.js', async () => {
 
 vi.mock('../../apps/web/src/three-assets', async importOriginal => ({
   ...await importOriginal<typeof import('../../apps/web/src/three-assets.js')>(), loadLocalGlb: hooks.load,
+  loadReviewTexture: hooks.loadTexture,
+}));
+
+vi.mock('../../apps/web/src/scene-preview', async importOriginal => ({
+  ...await importOriginal<typeof import('../../apps/web/src/scene-preview.js')>(), createScenePreview: hooks.preview,
 }));
 
 const initial: DisplayOptions = {
@@ -110,6 +117,118 @@ function edges(mesh: T.Mesh) {
   if (!line) throw new Error('В загруженной детали нет контура.');
   return line;
 }
+
+const constructorPanel = (id: string, role = 'side'): Panel => ({
+  ...createPart(id), role, plane: 'xy', holes: [], edges: [],
+});
+
+it('в рентгене показывает крепёж и выбор чётко, сохраняет видимость и возвращает материалы', async () => {
+  const catalogue: PreviewPart = { ...createPart('one'), source: 'b3d', role: 'fastener' };
+  const legacy: Solid = { ...createPart('legacy'), role: 'hardware_proxy',
+    frame: { origin: [0, 0, 0], rotation: [0, 0, 0, 1] }, geometry: { kind: 'extrusion', height: 10, contours: [] } };
+  const mixed: Scene = { ...scene, previewParts: [catalogue, createPart('two', 'subgroup')],
+    solids: [legacy], panels: [constructorPanel('panel'), constructorPanel('fitting', 'hardware')] };
+  const f = fixture(undefined, mixed, ['one', 'two', 'two', 'legacy', 'panel', 'fitting']);
+  const [hardware, skp, skpSecondPrimitive, old, panel, fitting] = f.meshes;
+  skpSecondPrimitive.mesh.material = skp.material;
+  f.viewer.setFastenerHighlight(['one']);
+  await f.attach();
+  const highlightedEdge = edges(hardware.mesh).material;
+  const xray = { ...initial, panelStyle: 'xray' as const };
+  f.viewer.setOptions(xray);
+  const ghost = skp.mesh.material;
+  expect(skpSecondPrimitive.mesh.material).toBe(ghost);
+  for (const { mesh, material } of [skp, panel]) {
+    expect(mesh.material).not.toBe(material);
+    expect(mesh.material.transparent).toBe(true);
+    expect(mesh.material.opacity).toBeGreaterThan(0);
+    expect(mesh.material.opacity).toBeLessThan(material.opacity);
+    expect(mesh.material.depthWrite).toBe(false);
+    expect(mesh.material.map).toBe(material.map);
+  }
+  for (const { mesh, material } of [hardware, old, fitting]) expect(mesh.material).toBe(material);
+  expect(edges(hardware.mesh).material).toBe(highlightedEdge);
+
+  f.viewer.setOptions({ ...xray, selected: 'two', hidden: new Set(['panel']) });
+  expect(skp.mesh.material.opacity).toBe(1);
+  expect(skp.mesh.material.transparent).toBe(false);
+  expect(panel.mesh.visible).toBe(false);
+  f.viewer.setOptions({ ...xray, hiddenGroups: new Set(['group']) });
+  expect(skp.mesh.visible).toBe(false);
+  expect(edges(skp.mesh).visible).toBe(false);
+  f.viewer.setOptions(xray);
+  expect(skp.mesh.visible).toBe(true);
+  expect(skp.mesh.material).toBe(ghost);
+
+  const releaseGhost = vi.spyOn(ghost, 'dispose');
+  const releaseMap = vi.spyOn(skp.material.map!, 'dispose');
+  f.viewer.setOptions(initial);
+  expect(skp.mesh.material).toBe(skp.material);
+  expect(panel.mesh.material).toBe(panel.material);
+  expect(skp.material.transparent).toBe(false);
+  expect(skp.material.depthWrite).toBe(true);
+  expect(releaseGhost).toHaveBeenCalledOnce();
+  expect(releaseMap).not.toHaveBeenCalled();
+});
+
+it('сохраняет шейдер проекции декора в рентгене и освобождает копию при смене декора', async () => {
+  const appearance: Scene = { ...scene, previewParts: [{ ...createPart('one'), appearanceEditable: true }],
+    materials: [{ id: 'stock', name: 'Плита', kind: 'board', thickness: 18, color: '#667788', unit: 'м²' }] };
+  const texture = new T.Texture();
+  hooks.loadTexture.mockResolvedValueOnce(texture);
+  const releaseTexture = vi.spyOn(texture, 'dispose');
+  const f = fixture(undefined, appearance, ['one']);
+  const [part] = f.meshes;
+  await f.attach();
+  const source = { url: '/appearance.png', scaleMm: 300, scaleMmY: 450, rotationDeg: 90 };
+  f.viewer.setReviewAppearance(new Map([['one', source]]));
+  await vi.waitFor(() => expect(part.mesh.material.map).toBe(texture));
+  const paint = part.mesh.material;
+  const xray = { ...initial, panelStyle: 'xray' as const };
+  f.viewer.setOptions(xray);
+  const ghost = part.mesh.material;
+  expect(ghost).not.toBe(paint);
+  expect(ghost.map).toBe(texture);
+  expect(ghost.onBeforeCompile).toBe(paint.onBeforeCompile);
+  expect(ghost.customProgramCacheKey()).toBe('pero-review-panel-uv');
+  const releaseGhost = vi.spyOn(ghost, 'dispose');
+  f.viewer.setReviewAppearance(new Map([['one', { ...source, rotationDeg: 180 }]]));
+  expect(part.mesh.material).not.toBe(ghost);
+  expect(part.mesh.material.map).toBe(texture);
+  expect(part.mesh.material.transparent).toBe(true);
+  expect(releaseGhost).toHaveBeenCalledOnce();
+  f.viewer.setOptions(initial);
+  expect(part.mesh.material.map).toBe(texture);
+  expect(part.mesh.material.transparent).toBe(false);
+  expect(releaseTexture).not.toHaveBeenCalled();
+});
+
+it('освобождает материалы рентгена при установке GLB и закрытии просмотра', async () => {
+  const previewPaint = new T.MeshStandardMaterial({ map: new T.Texture() });
+  const previewMesh = new T.Mesh(new T.BoxGeometry(.01, .01, .01), previewPaint);
+  previewMesh.userData.partId = 'one';
+  hooks.preview.mockReturnValueOnce(new T.Group().add(previewMesh));
+  const f = fixture(undefined, { ...scene, panels: [constructorPanel('one')], previewParts: undefined }, ['one']);
+  f.viewer.setOptions({ ...initial, panelStyle: 'xray' });
+  const previewGhost = previewMesh.material;
+  expect(previewGhost).not.toBe(previewPaint);
+  const releasePreview = vi.spyOn(previewGhost, 'dispose');
+  const releasePreviewMap = vi.spyOn(previewPaint.map!, 'dispose');
+
+  await f.attach();
+  expect(previewMesh.material).toBe(previewPaint);
+  expect(releasePreview).toHaveBeenCalledOnce();
+  expect(releasePreviewMap).toHaveBeenCalledOnce();
+  const [{ material, mesh }] = f.meshes;
+  expect(mesh.material).not.toBe(material);
+  expect(mesh.material.map).toBe(material.map);
+  const releaseModelGhost = vi.spyOn(mesh.material, 'dispose');
+  const releaseModelMap = vi.spyOn(material.map!, 'dispose');
+  expect(releaseModelMap).not.toHaveBeenCalled();
+  f.close();
+  expect(releaseModelGhost).toHaveBeenCalledOnce();
+  expect(releaseModelMap).toHaveBeenCalledOnce();
+});
 
 it('подсвечивает каталоговый preview-крепёж и старое тело крепежа по общим ролям', async () => {
   const catalogue: PreviewPart = { ...createPart('one', 'subgroup'), source: 'b3d', role: 'fastener' };

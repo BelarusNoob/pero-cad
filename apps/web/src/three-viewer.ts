@@ -4,6 +4,7 @@ import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { millimetres } from './format';
 import { bounds, cameraDirection, floorY, groupHierarchy, partGroup, sceneParts, viewerDepthSign } from './geometry';
 import type { View } from './geometry';
+import { fastenerPartIds } from './part-tree';
 import { plannerCatalogDragType } from './planner-placement-editor-types';
 import type { PlacementEditor, PlacementHint } from './planner-placement-editor-types';
 import { createPlacementGesture } from './planner-placement-gesture';
@@ -29,7 +30,7 @@ import { createWallEditorOverlay, floorPointAt, wallCentimetres, wallLengthMm } 
 export type { ViewerMeasurementOptions, ViewerMeasurementPoint } from './viewer-measurements';
 
 type Group = ReturnType<typeof partGroup>;
-export type PanelStyle = 'wire' | 'white' | 'color';
+export type PanelStyle = 'wire' | 'white' | 'color' | 'xray';
 
 export interface DisplayOptions {
   groups: Record<Group, boolean>;
@@ -123,6 +124,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   world.add(modelFrame);
 
   const sourceParts = sceneParts(scene);
+  const opaqueFasteners = new Set(fastenerPartIds(sourceParts));
   const explosionPlan = planExplosion(sourceParts);
   const savedRoomWalls = sourceParts.some(part => part.moduleId === 'room-context' && part.role === 'room-wall');
   const sceneBounds = bounds(scene);
@@ -181,6 +183,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const white = new T.MeshStandardMaterial({ color: 0xe3e7e9, roughness: .82, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
   const invisible = new T.MeshBasicMaterial({ visible: false });
   const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, selectedLine, fastenerEdge, fastenerWire, selection, white, invisible]);
+  const xrayMaterials = new Map<T.Material, { material: T.Material; release: () => void }>();
   const abort = new AbortController();
   const ray = new T.Raycaster();
   const editableParts = editableReviewParts(scene);
@@ -545,6 +548,30 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     part.line.material = options.selected === part.id ? selectedLine : options.panelStyle === 'wire' ? wireEdge : part.original;
   }
 
+  function xrayMaterial(base: T.Material) {
+    const cached = xrayMaterials.get(base);
+    if (cached) return cached.material;
+    const material = base.clone();
+    // Three.js не копирует обработчики шейдера при клонировании материала.
+    material.onBeforeCompile = base.onBeforeCompile;
+    material.customProgramCacheKey = base.customProgramCacheKey;
+    material.transparent = true;
+    material.opacity = Math.min(base.opacity, .22);
+    material.depthWrite = false;
+    const release = () => {
+      base.removeEventListener('dispose', release);
+      xrayMaterials.delete(base);
+      material.dispose();
+    };
+    xrayMaterials.set(base, { material, release });
+    base.addEventListener('dispose', release);
+    return material;
+  }
+
+  function clearXrayMaterials() {
+    for (const { release } of xrayMaterials.values()) release();
+  }
+
   function applyDisplay(part: PartMesh) {
     part.mesh.visible = partVisible(part.id);
     const selected = options.selected === part.id;
@@ -554,7 +581,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const preview = reviewMode ? reviewMaterials.materialFor(part) : previews.get(part.id)?.material;
     const shaded = options.panelStyle === 'white' ? white : selected && !reviewMode ? selection : part.original;
     const hasOutline = part.nativeOutline === undefined ? !!part.edges : !!part.nativeOutline;
-    part.mesh.material = wire && hasOutline ? invisible : preview ?? shaded;
+    const base = preview ?? shaded;
+    if (wire && hasOutline) part.mesh.material = invisible;
+    else if (options.panelStyle === 'xray' && !selected && !opaqueFasteners.has(part.id)) {
+      part.mesh.material = Array.isArray(base) ? base.map(xrayMaterial) : xrayMaterial(base);
+    } else {
+      part.mesh.material = base;
+    }
     const highlighted = part.mesh.visible && highlightedFasteners.has(part.id);
     if (part.edges) {
       part.edges.visible = part.mesh.visible;
@@ -623,6 +656,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function setOptions(next: DisplayOptions) {
+    const leaveXray = options.panelStyle === 'xray' && next.panelStyle !== 'xray';
     options = next;
     const motionChanged = motionPlayer.setTargets(next.motionTargets, performance.now(), reducedMotion.matches);
     if (motionChanged) updateMotionDisplay();
@@ -634,6 +668,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     fastenerWire.color.copy(fastenerEdge.color);
     for (const part of records) applyDisplay(part);
     for (const part of lines) applyLineDisplay(part);
+    if (leaveXray) clearXrayMaterials();
     render();
   }
 
@@ -774,6 +809,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (model) {
       for (const record of records) record.mesh.material = record.original;
       for (const record of lines) record.line.material = record.original;
+      clearXrayMaterials();
       modelFrame.remove(model);
       disposeScene(model, sharedMaterials);
     }
@@ -1207,6 +1243,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       previews.clear();
       for (const record of records) record.mesh.material = record.original;
       for (const record of lines) record.line.material = record.original;
+      clearXrayMaterials();
       wallLayer?.close();
       placementLayer?.close();
       disposeScene(world, sharedMaterials);

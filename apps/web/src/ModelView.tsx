@@ -1,4 +1,4 @@
-import { Checkbox, Drawer } from '@mantine/core';
+import { Checkbox, Drawer, UnstyledButton } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -42,6 +42,7 @@ const panelStyles: { id: PanelStyle; label: string }[] = [
   { id: 'wire', label: 'Каркас' },
   { id: 'white', label: 'Белые панели' },
   { id: 'color', label: 'Закрашенные панели' },
+  { id: 'xray', label: 'Рентген' },
 ];
 const panelTitles = { groups: 'Видимость групп', parts: 'Детали редакции', tools: 'Инструменты 3D' };
 const noFastenerHighlight: readonly string[] = [];
@@ -606,7 +607,8 @@ export default function ModelView({
     </Suspense>}
     {parts.length > 0 && <div className="model-commands">
       <div className="model-shading" role="group" aria-label="Отображение панелей">
-        {panelStyles.map(style => <button key={style.id} type="button" aria-pressed={style.id === panelStyle} onClick={() => setPanelStyle(style.id)}>{style.label}</button>)}
+        {panelStyles.map(style => <UnstyledButton key={style.id} type="button" aria-pressed={style.id === panelStyle}
+          onClick={() => setPanelStyle(style.id)}>{style.label}</UnstyledButton>)}
       </div>
       {!replaceRoom && wallIds.size > 0 && <button className="button small secondary" type="button" onClick={toggleWalls}>
         <BrickWall size={16} aria-hidden="true" />{wallsVisible ? 'Скрыть стены' : 'Показать стены'}
