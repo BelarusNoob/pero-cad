@@ -76,8 +76,9 @@ export function PartDrawingDialog({ target, number, onClose, focusAfterClose, in
       {viewer.showing?.error && <DrawingError title="Не удалось показать чертёж" message={viewer.showing.error}
         closeButton={closeButton} onRetry={viewer.retry} />}
       {viewer.showing?.url && <DrawingImage url={viewer.showing.url} alt="Чертёж детали" image={viewer.image} />}
-      <DrawingFormatButtons busy={viewer.activeDownload} disabled={!viewer.showing?.url}
+      <DrawingFormatButtons busy={viewer.activeDownload} disabled={!viewer.showing?.url} formats={target.kind === 'offline' ? ['svg'] : undefined}
         onDownload={format => { void viewer.download(format, signal => readPartDrawing(target, selection, signal, format)); }} />
+      {target.kind === 'offline' && <Text size="sm" className="muted">PNG и PDF доступны при подключении к сети.</Text>}
       {viewer.downloadError && <Text role="alert" size="sm" className="form-error">{viewer.downloadError}</Text>}
     </>}
   </DrawingDialog>;

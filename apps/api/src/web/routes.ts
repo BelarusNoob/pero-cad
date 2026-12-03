@@ -735,12 +735,16 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
   }
 
   function publicSession(session: Session | null) {
+    const assembler = session?.kind === 'account' && session.account.role === 'assembler' ? session.account : undefined;
     return {
       authenticated: Boolean(session), demoAvailable: options.demoEnabled, demoSession: session?.kind === 'demo',
       ...(sendConfirmation && publicOrigin ? { registrationAvailable: true } : {}),
       ...(session?.kind === 'invite' && canUsePlanner(session.owner_key) ? { role: 'sysadmin' } : {}),
       ...(session?.kind === 'account' ? { role: session.account.role, organization: session.account.organization } : {}),
-      ...(session?.kind === 'account' && session.account.role === 'assembler' ? { mustChangePassword: session.account.mustChangePassword } : {}),
+      ...(assembler && { mustChangePassword: assembler.mustChangePassword }),
+      ...(assembler && !assembler.mustChangePassword && {
+        offlineAssemblerKey: digest(`pero-offline-assembler-v1\0${assembler.id}\0${assembler.organization.id}`),
+      }),
     };
   }
 
