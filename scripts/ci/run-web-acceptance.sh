@@ -127,7 +127,7 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-re
 node scripts/acceptance/browser/cad-assembler-session.mjs \
   --base-url "$base_url" > "$output/cad-assembler-session.json"
 node scripts/acceptance/browser/cad-assignments.mjs --base-url "$base_url" \
-  --file "$tmp/reference-tumba.b3d" --mail-container "$web" --pinned-labels --scan-labels > "$output/cad-assignments.json"
+  --file "$tmp/reference-tumba.b3d" --mail-container "$web" --pinned-labels --scan-labels --offline-package > "$output/cad-assignments.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-library-stages.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" \
   > "$output/cad-library-stages.json"

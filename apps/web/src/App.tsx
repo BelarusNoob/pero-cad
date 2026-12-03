@@ -15,6 +15,9 @@ import { CadPlanner } from './CadPlanner';
 import { Chat } from './Chat';
 import { clearTabChatDrafts, loadChatDraft, removeChatDraft, saveChatDraft } from './chat-draft';
 import { Dialog } from './Dialog';
+import { readOfflineIdentity, setOfflineIdentity, useOfflineAssemblies } from './offline-assembly';
+import { readOfflinePartLabel } from './offline-label';
+import { offlineAssemblerIdentity, restoreOfflineAssembler } from './offline-session';
 import { PwaHelp } from './PwaHelp';
 import { Brand, ProjectList } from './ProjectList';
 import { Workspace, loadModelView } from './Workspace';
@@ -173,6 +176,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
 }) {
   const { theme, setTheme, dark } = usePeroAppearance();
   const [session, setSession] = useState<Session>();
+  const [offlineAssemblyActive, setOfflineAssemblyActive] = useState(false);
   const [projects, setProjects] = useState<ProjectSummary[]>([]);
   const [project, setProject] = useState<Project>();
   const [route, setRoute] = useState<Route>(readRoute);
@@ -206,6 +210,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const master = session?.role === 'master';
   const signedIn = !!session?.authenticated && !session.demoSession;
   const assembler = session?.role === 'assembler' && signedIn;
+  const offlineIdentity = offlineAssemblerIdentity(session);
   const sysadmin = signedIn && session?.role === 'sysadmin';
   const archiveRequested = archiveRoute(route);
   const archiveOpen = archiveRequested && !master && !assembler && !confirming;
@@ -309,6 +314,8 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     if (failure instanceof ApiError && failure.status === 401) {
       sessionVersion.current++;
       setSession(previous => ({ authenticated: false, demoAvailable: !!previous?.demoAvailable, registrationAvailable: previous?.registrationAvailable }));
+      setOfflineAssemblyActive(false);
+      void setOfflineIdentity(undefined).catch(() => undefined);
       current.current = undefined;
       setProject(undefined);
       setProjects([]);
@@ -316,6 +323,14 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     }
     setError(errorText(failure));
   }, [resetRecovery]);
+
+  const offlineAccessDenied = useCallback((failure: ApiError) => {
+    if (!changingAccount.current) failRead(new ApiError(401, failure.message));
+  }, [failRead]);
+  const offlineAssemblies = useOfflineAssemblies(offlineIdentity?.key,
+    !offlineAssemblyActive && !starting && !switchingAccount, offlineAccessDenied);
+  const loadOfflineLabel = useCallback((key: string, signal: AbortSignal) =>
+    readOfflinePartLabel(key, offlineIdentity?.key, window.location.origin, signal), [offlineIdentity?.key]);
 
   const refreshCompletedTurn = useCallback((projectId: string, turnId: string) => {
     const poll = workPoll.current;
@@ -364,12 +379,36 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   useEffect(() => {
     if (!starting) return;
     const abort = new AbortController();
+    const account = sessionVersion.current;
+    const currentAccount = () => !abort.signal.aborted && account === sessionVersion.current;
     async function initialize() {
       try {
         const found = await api.session(abort.signal);
-        if (!abort.signal.aborted) setSession(found);
+        if (!currentAccount()) return;
+        const identity = offlineAssemblerIdentity(found);
+        await setOfflineIdentity(identity).catch(() => undefined);
+        if (!currentAccount()) return;
+        setSession(found);
+        setOfflineAssemblyActive(!!identity && !navigator.onLine);
+        setError('');
       } catch (failure) {
-        if (!abort.signal.aborted) setError(errorText(failure));
+        if (!currentAccount()) return;
+        if (unconfirmedResponse(failure)) {
+          const cached = await readOfflineIdentity().catch(() => undefined);
+          if (!currentAccount()) return;
+          if (cached) {
+            setSession(restoreOfflineAssembler(cached));
+            setOfflineAssemblyActive(true);
+            setError('');
+            return;
+          }
+        } else {
+          setOfflineAssemblyActive(false);
+          await setOfflineIdentity(undefined).catch(() => undefined);
+          if (!currentAccount()) return;
+          setSession(undefined);
+        }
+        setError(errorText(failure));
       } finally {
         if (!abort.signal.aborted) setStarting(false);
       }
@@ -377,6 +416,17 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     void initialize();
     return () => abort.abort();
   }, [starting]);
+
+  useEffect(() => {
+    const disconnected = () => { if (offlineAssemblerIdentity(session)) setOfflineAssemblyActive(true); };
+    const connected = () => { if (offlineAssemblyActive) setStarting(true); };
+    window.addEventListener('offline', disconnected);
+    window.addEventListener('online', connected);
+    return () => {
+      window.removeEventListener('offline', disconnected);
+      window.removeEventListener('online', connected);
+    };
+  }, [session, offlineAssemblyActive]);
 
   useEffect(() => {
     if (!session?.authenticated || !archiveOpen) { setLoadingList(false); return; }
@@ -631,14 +681,16 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     setSwitchingAccount(false);
   }
 
-  function applyAccountSession(next: Session) {
+  async function applyAccountSession(next: Session) {
     sessionVersion.current++;
     resetRecovery();
     current.current = undefined;
     setProjects([]);
     setProject(undefined);
     setSession(next);
+    setOfflineAssemblyActive(false);
     setError('');
+    await setOfflineIdentity(offlineAssemblerIdentity(next)).catch(() => undefined);
   }
 
   async function signIn(credentials: Credentials) {
@@ -648,8 +700,9 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       const login = 'token' in credentials
         ? await api.signIn(credentials.token)
         : await api.signInWithPassword(credentials.email, credentials.password);
-      applyAccountSession(login);
-      if (login.role === 'assembler' && !routeRef.current.help) navigate({ assignment: routeRef.current.assignment }, true);
+      await applyAccountSession(login);
+      const { assignment, revision, part, label, help } = routeRef.current;
+      if (login.role === 'assembler' && !help && label === undefined) navigate({ assignment, revision, part }, true);
       else if (demoId && demoId === routeRef.current.project) navigate({ archive: true }, true);
       setPasswordChanged(false);
       setDialog(undefined);
@@ -683,7 +736,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     if (!beginAccountChange()) return;
     try {
       const next = await api.signOut();
-      applyAccountSession(next);
+      await applyAccountSession(next);
       setPasswordChanged(false);
       navigate({}, true);
     } catch (failure) {
@@ -699,9 +752,10 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     try {
       const next = await api.changeAccountPassword(currentPassword, newPassword, signal);
       if (!isCurrent()) return;
-      applyAccountSession(next);
+      await applyAccountSession(next);
       setPasswordChanged(true);
-      navigate({ assignment: routeRef.current.assignment }, true);
+      const { assignment, revision, part, label } = routeRef.current;
+      if (label === undefined) navigate({ assignment, revision, part }, true);
       setDialog('sign-in');
     } catch (failure) {
       if (isCurrent()) throw failure;
@@ -850,6 +904,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     </div></main>;
   } else if (route.label !== undefined && signedIn && !confirming && !session?.mustChangePassword) {
     content = <CadLabelPage key={route.label} labelKey={route.label} onHome={goHome} onExpired={failRead}
+      loadLabel={offlineAssemblyActive ? loadOfflineLabel : undefined}
       onOpen={result => {
         const part = result.label.kind === 'part' ? result.label.partId : undefined;
         navigate({ ...(result.assignmentId ? { assignment: result.assignmentId } : { cad: result.projectId }),
@@ -860,6 +915,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       ? <ChangeTemporaryPassword busy={accountBusy} onChangePassword={changeTemporaryPassword} />
       : <AssemblerWorkspace assignmentId={route.assignment} dark={dark} trackRequest={assemblyRequest} onExpired={failRead}
         expectedRevisionId={route.revision} focusPartId={route.part}
+        offline={{ active: offlineAssemblyActive, ...offlineAssemblies }}
         onAssignment={id => navigate({ assignment: id })} onAssignments={goHome} />;
   } else if (confirming) {
     content = <ConfirmEmail key={confirmationToken} token={confirmationToken}

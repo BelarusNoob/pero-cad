@@ -11,7 +11,7 @@ it('открывает прямую ссылку в рабочем месте и
   const app = await readFile(new URL('../../apps/web/src/App.tsx', import.meta.url), 'utf8');
   expect(app.includes("params.get('assignment')")).toBe(true);
   expect(app).toContain('assignmentId={route.assignment}');
-  expect(app).toMatch(/changeTemporaryPassword[\s\S]{0,730}navigate\(\{ assignment: routeRef\.current\.assignment \}, true\)/u);
+  expect(app).toMatch(/async function changeTemporaryPassword\([\s\S]{0,900}if \(label === undefined\) navigate\(\{ assignment, revision, part \}, true\)/u);
 });
 
 it('по прямому адресу загружает назначенную модель вместо пустого рабочего места', () => {

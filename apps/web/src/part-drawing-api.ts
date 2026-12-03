@@ -1,12 +1,15 @@
+import { offlineDrawingPath } from '../../../packages/web-model/src/assembly-offline-contract.js';
+import type { OfflinePackageRecord } from '../../../packages/web-model/src/assembly-offline-contract.js';
 import type { DrawingFileFormat, AssemblyPackageFormat } from '../../../packages/web-model/src/assembly-document-types.js';
 import type { PanelDrawingEntry, PanelDrawingView } from '../../../packages/web-model/src/part-drawing-types.js';
 import { ApiError } from './api';
+import { exactOfflineAssignment, readOfflineAssemblyJson, readOfflineAssemblySvg } from './assembly-offline-assets';
 import { readReviewAsset } from './review-api';
 import type { ReviewDrawingResource, ReviewPublication } from './review-api';
 
 export type PartDrawingTarget = { revisionId: string } & (
   { kind: 'owner'; projectId: string } | { kind: 'assembly'; assignmentId: string } |
-  { kind: 'review'; publication: ReviewPublication }
+  { kind: 'review'; publication: ReviewPublication } | { kind: 'offline'; assignmentId: string; record: OfflinePackageRecord }
 );
 
 export type PartDrawingSelection = { part: PanelDrawingEntry } & (
@@ -17,6 +20,7 @@ export type DrawingFile = { blob: Blob; filename: string };
 
 export async function requestDrawing(target: PartDrawingTarget, asset: ReviewDrawingResource, signal: AbortSignal) {
   if (target.kind === 'review') return readReviewAsset(target.publication, asset, signal);
+  if (target.kind === 'offline') throw new ApiError(400, 'Для этой выгрузки нужно подключение к сети.');
   signal.throwIfAborted();
   const path = target.kind === 'owner'
     ? `/cad/projects/${encodeURIComponent(target.projectId)}/revisions/${encodeURIComponent(target.revisionId)}`
@@ -34,8 +38,11 @@ export function exactDrawingRevision(target: PartDrawingTarget, revisionId: stri
 }
 
 export async function readPartDrawingList(target: PartDrawingTarget, signal: AbortSignal): Promise<PanelDrawingEntry[]> {
-  const response = await requestDrawing(target, '/drawings', signal);
-  const data = await response.json().catch(() => null) as { revisionId: string; parts: PanelDrawingEntry[] } | null;
+  if (target.kind === 'offline') exactOfflineAssignment(target.record, target.assignmentId, target.revisionId);
+  type EntryList = { revisionId: string; parts: PanelDrawingEntry[] };
+  const data = target.kind === 'offline'
+    ? await readOfflineAssemblyJson<EntryList>(target.record, 'drawings/index.json', signal)
+    : await (await requestDrawing(target, '/drawings', signal)).json().catch(() => null) as EntryList | null;
   signal.throwIfAborted();
   if (target.kind === 'review') target.publication.signal.throwIfAborted();
   if (!data || !Array.isArray(data.parts)) throw new ApiError(502, 'Сервер не вернул список чертежей.');
@@ -66,13 +73,27 @@ export function safeDrawingName(value: string) {
 
 export async function readPartDrawing(target: PartDrawingTarget, selection: PartDrawingSelection, signal: AbortSignal,
   format?: DrawingFileFormat) {
+  const number = safeDrawingName(selection.part.number) || 'panel';
+  const extension = format ?? 'svg';
+  const filename = `detail-${number}-${selection.view}.${extension}`;
+  if (target.kind === 'offline') {
+    exactOfflineAssignment(target.record, target.assignmentId, target.revisionId);
+    if (extension !== 'svg') throw new ApiError(400, 'Для выгрузки PNG или PDF нужно подключение к сети.');
+    const parts = await readPartDrawingList(target, signal);
+    const index = parts.findIndex(part => part.partId === selection.part.partId);
+    if (index < 0) throw new ApiError(422, 'В офлайн-комплекте нет чертежа этой детали.');
+    const edge = selection.view === 'edge' ? selection.edge : undefined;
+    if (edge !== undefined && !parts[index].edges.some(item => item.index === edge)) {
+      throw new ApiError(422, 'В офлайн-комплекте нет чертежа этого торца.');
+    }
+    const blob = await readOfflineAssemblySvg(target.record, offlineDrawingPath(index, selection.view, edge), signal);
+    return { blob, filename };
+  }
   const params = new URLSearchParams({ view: selection.view });
   if (selection.view === 'edge') params.set('edge', String(selection.edge));
   if (format) params.set('format', format);
   const response = await requestDrawing(target, `/drawings/${encodeURIComponent(selection.part.partId)}?${params}`, signal);
-  const number = safeDrawingName(selection.part.number) || 'panel';
-  const extension = format ?? 'svg';
-  return readDrawingFile(target, response, extension, `detail-${number}-${selection.view}.${extension}`, signal);
+  return readDrawingFile(target, response, extension, filename, signal);
 }
 
 export type ReviewDrawingGrant = { signal: AbortSignal; generation: number };
