@@ -28,7 +28,7 @@ export async function fingerprintFile(file) {
 
 export async function runCadImport({ baseUrl, file, fixtureId = basename(file), partCount, dimensions, toleranceMm = .02,
   sha256, bytes: expectedBytes, nativeDetails, embeddedPng, profiledCount, profiledDepth, inspectScene, expectedGroupChain,
-  b3dPreviewMesh, b3dCatalogMesh, screenshots }) {
+  b3dPreviewMesh, b3dCatalogMesh, b3dEdgeTreatment, screenshots }) {
   const base = cadAcceptanceOrigin(baseUrl);
   const invite = (process.env.PERO_ACCEPTANCE_INVITE_FILE
     ? await readFile(process.env.PERO_ACCEPTANCE_INVITE_FILE, 'utf8')
@@ -78,6 +78,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     const observed = inspectScene?.(scene);
     let nativeMesh;
     let catalogue;
+    let edgeTreatment;
     if (b3dPreviewMesh || b3dCatalogMesh) {
       assert.equal(scene.panels.length + (scene.solids?.length ?? 0), 0, 'Контрольная сетка относится к визуальным объектам.');
       assert.equal(scene.previewParts.length, b3dCatalogMesh ? 2 : 1);
@@ -124,6 +125,25 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
         id = byId.get(id)?.parentId;
       }
       assert.equal(id, undefined, 'Верхняя группа является корневой.');
+    }
+    if (b3dEdgeTreatment) {
+      assert.equal(scene.panels.length, 1);
+      const { id, edges } = scene.panels[0];
+      assert.deepEqual(edges.map(edge => edge.allowanceMm).sort((a, b) => a - b), [1, 1, 3, 4]);
+      const common = edges.filter(edge => edge.cutIndex === 0);
+      assert.equal(common.length, 2);
+      assert.ok(common.every(edge => edge.overhangMm === .5));
+      const path = base + `/api/web/cad/projects/${project}/revisions/${revision}`;
+      const layout = await context.request.get(path + '/cutting');
+      assert.equal(layout.status(), 200);
+      const { source } = await layout.json();
+      assert.equal(source.parts.length, 1);
+      assert.equal(source.parts[0].widthMm, 505);
+      assert.equal(source.parts[0].heightMm, 304);
+      const drawing = await context.request.get(path + `/drawings/${encodeURIComponent(id)}?view=face-a`);
+      assert.equal(drawing.status(), 200);
+      assert.match(await drawing.text(), /Отрез B3D с индексом 0/u);
+      edgeTreatment = { confirmedEdges: edges.length, cutIndex: 0, segmentsInCut: common.length, blankMm: [505, 304] };
     }
     if (nativeDetails) {
       assert.ok(scene.groups.some(group => group.parentId), 'Сохранились вложенные группы');
@@ -251,7 +271,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     return {
       scenario: `owner-${sourceFormat}-import`, base, fixture: fixtureId, project, revision, partCount, dimensions: actual,
       sourceSha256: source.sha256, sourceBytes: source.bytes, downloadedSha256: downloaded.sha256, downloadedBytes: downloaded.bytes,
-      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh, catalogue,
+      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh, catalogue, edgeTreatment,
       status: 'passed',
     };
   } finally {
@@ -271,6 +291,7 @@ async function main() {
     'b3d-group-chain': { type: 'string' },
     'b3d-preview-mesh': { type: 'boolean' },
     'b3d-catalog-mesh': { type: 'boolean' },
+    'b3d-edge-treatment': { type: 'boolean' },
     'screenshots-dir': { type: 'string' },
     'embedded-png': { type: 'boolean' },
     'profiled-cuts': { type: 'string' },
@@ -294,7 +315,8 @@ async function main() {
   assert.ok(!(values['b3d-preview-mesh'] && values['b3d-catalog-mesh']), 'Укажите один контрольный сценарий для сеток.');
   const result = await runCadImport({ baseUrl: values['base-url'], file, partCount, dimensions, sha256: values.sha256,
     nativeDetails: values['native-details'], embeddedPng: values['embedded-png'], profiledCount, profiledDepth, expectedGroupChain,
-    b3dPreviewMesh: values['b3d-preview-mesh'], b3dCatalogMesh: values['b3d-catalog-mesh'], screenshots: values['screenshots-dir'] });
+    b3dPreviewMesh: values['b3d-preview-mesh'], b3dCatalogMesh: values['b3d-catalog-mesh'],
+    b3dEdgeTreatment: values['b3d-edge-treatment'], screenshots: values['screenshots-dir'] });
   console.log(JSON.stringify(result));
 }
 

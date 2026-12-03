@@ -25,7 +25,8 @@ const previewObjectFields = {
   1005: new Set([...groupFields, 'ArtPos', 'Des', 'BazisFlags', 'JointLength', 'Anim', 'DatumMode', 'FurnType', 'JointData',
     'SalonType', 'Symmetrize', 'Vis']),
   4001: new Set([...groupFields, 'Anim', 'BazisFlags']),
-  4002: new Set(['Type', 'Name', 'ArtPos', 'Des', 'ID', 'Trans', 'Params', 'Mat', 'Thick', 'TexDir', 'Contour', 'Butts', 'Cuts']),
+  4002: new Set(['Type', 'Name', 'ArtPos', 'Des', 'ID', 'Trans', 'Params', 'Mat', 'Thick', 'TexDir', 'Contour', 'Butts', 'Cuts',
+    'TexAngle', 'MtWidth', 'Vis']),
   4004: new Set([...groupFields, 'Anim']),
   10001: new Set(['Type', 'ID', 'Trans', 'Params', 'Objs']),
 };
@@ -111,7 +112,7 @@ function validPreviewParameters(params: NativeNode, panel: boolean): boolean {
   if (params.value !== undefined || new Set(params.children.map(item => item.name)).size !== params.children.length) return false;
   return params.children.every(item => {
     if (item.value !== undefined) return false;
-    if (item.name === 'ObjectNotes') return panel && !item.children.length;
+    if (item.name === 'ObjectNotes' || item.name === 'CutSections') return panel && !item.children.length;
     if (item.name === 'MaterialAttendance') return validMaterialAttendance(item);
     return panel && item.name === 'User' && item.children.every(variable =>
       (variable.name === 'Var' || variable.name === 'Item') && variable.value === undefined && variable.children.length === 2 &&
@@ -307,6 +308,10 @@ function previewObjectType(node: NativeNode, type: unknown, parentType: unknown,
   if (names.has('TexDir') && (typeof textureDirection !== 'number' || !Number.isSafeInteger(textureDirection) || textureDirection < 0)) {
     return invalid();
   }
+  const stockWidth = nativeValue(node, 'MtWidth');
+  if ((names.has('TexAngle') && !measured(nativeValue(node, 'TexAngle'))) ||
+      (names.has('MtWidth') && (!measured(stockWidth) || stockWidth < 0)) ||
+      (names.has('Vis') && nativeValue(node, 'Vis') !== true)) return invalid();
   return 4002;
 }
 
