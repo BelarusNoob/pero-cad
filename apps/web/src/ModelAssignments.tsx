@@ -3,6 +3,7 @@ import { Copy } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import { api, ApiError, errorText, json, request, unconfirmedResponse } from './api';
+import { AssemblyFeedbackSection } from './AssemblyFeedbackSection';
 import { Dialog } from './Dialog';
 import { revisionNumber } from './format';
 import type { AssemblerSummary } from './types';
@@ -214,6 +215,8 @@ export function ModelAssignments({ projectId, revision, onClose, onExpired, trac
         <Alert color="red" role="alert">{loadError}</Alert>
         <Button type="button" variant="default" onClick={refresh}>Повторить загрузку</Button>
       </Stack> : <Group role="status" gap="xs"><Loader size="sm" /><Text size="sm">Загружаем назначения…</Text></Group>)}
+      <AssemblyFeedbackSection projectId={projectId} revisionId={revision.id} activeAssignments={data?.assignments}
+        trackRequest={trackRequest} onExpired={onExpired} />
       {actionError && <Alert color="red" role="alert">{actionError}</Alert>}
       {notice && <Text size="sm" role="status">{notice}</Text>}
     </Stack>

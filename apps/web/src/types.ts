@@ -89,6 +89,7 @@ export interface Solid extends Part {
 
 export interface PreviewPart extends Part {
   role: 'component';
+  source?: 'b3d';
   appearanceEditable: boolean;
 }
 

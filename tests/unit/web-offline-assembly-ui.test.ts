@@ -81,7 +81,7 @@ it('показывает сохранённую редакцию и закрыв
   const render = (expectedRevisionId: string) => renderToStaticMarkup(createElement(MantineProvider, null,
     createElement(AssemblerWorkspace, {
       assignmentId: 'a', expectedRevisionId, dark: false, trackRequest: () => () => true,
-      onExpired: vi.fn(), onAssignment: vi.fn(), onAssignments: vi.fn(), offline: { active: true, packages: [record] },
+      onExpired: vi.fn(), onAssignment: vi.fn(), onAssignments: vi.fn(), offline: { active: true, packages: [record], suppressed: [] },
     })));
   const exact = render('r');
   expect(exact).toContain('data-offline-active="r"');

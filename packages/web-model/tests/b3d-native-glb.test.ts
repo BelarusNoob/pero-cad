@@ -1,0 +1,124 @@
+import { describe, expect, it } from 'vitest';
+import type { B3dViewMesh } from '../src/b3d-view-mesh.js';
+import { accessorLayout, glbParts, glbTriangles, readGlbArtifact } from '../src/glb-artifact.js';
+import { makeGlb } from '../src/glb.js';
+import type { Scene } from '../src/spec.js';
+
+function base(): Scene {
+  return {
+    name: 'Панель и полигональная деталь', units: 'mm', bounds: { min: [0, 0, -80], max: [1200, 105, 18] },
+    modules: [{ id: 'm', name: 'Изделие' }],
+    groups: [{ id: 'outer', moduleId: 'm', name: 'Группа' },
+      { id: 'inner', moduleId: 'm', parentId: 'outer', name: 'Вложенная группа' }],
+    materials: [
+      { id: 'panel', name: 'Панель', color: '#b59a79', kind: 'board', thickness: 18, unit: 'м²' },
+      { id: 'layer-one', name: 'Светлый участок', color: '#f0d7b6', kind: 'component', thickness: 0, unit: 'шт' },
+      { id: 'layer-two', name: 'Тёмный участок', color: '#43301b', kind: 'component', thickness: 0, unit: 'шт' },
+    ],
+    panels: [
+      { id: 'panel-one', moduleId: 'm', groupId: 'inner', materialId: 'panel', name: 'Полка', role: 'shelf',
+        plane: 'xy', min: [0, 0, 0], max: [200, 45, 18], holes: [], edges: [] },
+    ],
+    previewParts: [
+      { id: 'part-native', moduleId: 'm', groupId: 'inner', materialId: 'layer-one', name: 'Нативная деталь',
+        role: 'component', min: [1170, 45, -80], max: [1200, 105, -70], appearanceEditable: false },
+    ],
+  };
+}
+
+function nativeMesh(): B3dViewMesh {
+  const normal = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]);
+  const uv = new Float32Array([0, 0, 1, 0, 0, 0.5]);
+  return {
+    id: 'part-native',
+    frame: { origin: [1200, 45, -80], rotation: [0, 0, Math.SQRT1_2, Math.SQRT1_2] },
+    primitives: [
+      { name: 'Лицевая сетка', materialId: 'layer-one',
+        positions: new Float32Array([999, 0, 0, 0, 0.06, 0, 0, 0, 0.03, 0, -999]).subarray(1, 10), normals: normal, uv },
+      { name: 'Обратная сетка', materialId: 'layer-two',
+        positions: new Float32Array([0, 0, .01, .06, 0, .01, 0, .03, .01]), normals: normal, uv },
+    ],
+    edges: new Float32Array([0, 0, 0, 0.06, 0, 0, 0.06, 0, 0, 0, 0.03, 0]),
+  };
+}
+
+function floats(asset: ReturnType<typeof readGlbArtifact>, accessor: number, components: 2 | 3) {
+  const { entry, at, stride } = accessorLayout(asset, accessor, components * 4);
+  return Array.from({ length: entry.count }, (_, vertex) => Array.from({ length: components },
+    (_, axis) => asset.bytes.readFloatLE(at + vertex * stride + axis * 4))).flat();
+}
+
+describe('GLB нативных сеток БАЗИС', () => {
+  it('пишет независимые треугольники, UV и рёбра в локальных координатах с полным деревом детали', () => {
+    const native = nativeMesh();
+    const asset = readGlbArtifact(makeGlb(base(), undefined, [native]));
+    const { meshes, materials } = asset.doc;
+    const nodes = asset.doc.nodes as ((typeof asset.doc.nodes)[number] & { name: string })[];
+    const nodeIndex = nodes.findIndex(node => node.extras?.partId === native.id);
+    expect(nodeIndex).toBeGreaterThan(-1);
+    const node = nodes[nodeIndex];
+    expect(node.translation).toEqual([1.2, 0.045, -0.08]);
+    expect(node.rotation).toEqual(native.frame.rotation);
+    expect(nodes.find(item => item.name === 'Вложенная группа')?.children).toContain(nodeIndex);
+    const outer = nodes.find(item => item.name === 'Группа');
+    expect(outer?.children?.map(child => nodes[child].name)).toEqual(['Вложенная группа']);
+    const mesh = meshes[node.mesh!];
+    expect(mesh.primitives).toHaveLength(2);
+    for (const [index, primitive] of mesh.primitives.entries()) {
+      const source = native.primitives[index];
+      expect(primitive.mode).toBe(4);
+      expect(materials[primitive.material].extras?.materialId).toBe(source.materialId);
+      expect((primitive as { extras?: Record<string, unknown> }).extras?.sourceName).toBe(source.name);
+      expect(floats(asset, primitive.attributes.POSITION, 3)).toEqual(Array.from(source.positions));
+      expect(floats(asset, (primitive.attributes as Record<string, number>).NORMAL, 3)).toEqual(Array.from(source.normals));
+      expect(floats(asset, (primitive.attributes as Record<string, number>).TEXCOORD_0, 2)).toEqual(Array.from(source.uv));
+    }
+    const edge = (node.extras as Record<string, unknown>).peroNativeEdges;
+    if (typeof edge !== 'number') throw Error('Нет буфера нативных рёбер.');
+    expect(floats(asset, edge, 3)).toEqual(Array.from(native.edges));
+    expect(mesh.primitives.every(primitive => !Object.values(primitive.attributes).includes(edge))).toBe(true);
+    const parts = [...glbParts(asset)];
+    expect(parts.map(part => part.id).sort()).toEqual(['panel-one', 'part-native']);
+    const transformed = glbTriangles(asset, parts.find(part => part.id === native.id)!).next().value!;
+    expect(transformed[0]).toEqual([1200, 45, -80]);
+    expect(transformed[1][1]).toBeCloseTo(105, 4);
+    expect(transformed[2][0]).toBeCloseTo(1170, 4);
+  });
+
+  it('помечает отсутствие исходных рёбер только у нативной сетки', () => {
+    const native = { ...nativeMesh(), edges: new Float32Array() };
+    const { doc } = readGlbArtifact(makeGlb(base(), undefined, [native]));
+    expect(doc.nodes.find(node => node.extras?.partId === native.id)?.extras).toMatchObject({ peroNativeEdges: null });
+    expect(doc.nodes.find(node => node.extras?.partId === 'panel-one')?.extras).not.toHaveProperty('peroNativeEdges');
+  });
+
+  it('отклоняет чужую сетку, некорректное положение и неверные массивы атрибутов', () => {
+    const native = nativeMesh();
+    const scene = base();
+    expect(() => makeGlb(scene, undefined, [{ ...native, id: 'foreign-part' }])).toThrow();
+    expect(() => makeGlb(scene, undefined, [{ ...native, frame: { ...native.frame, rotation: [0, 0, 0, 0] } }])).toThrow();
+    expect(() => makeGlb(scene, undefined, [{ ...native, edges: new Float32Array(3) }])).toThrow();
+    const [first, ...others] = native.primitives;
+    const badUvs = { ...first, uv: new Float32Array([0, 1]) };
+    expect(() => makeGlb(scene, undefined, [{ ...native, primitives: [badUvs, ...others] }])).toThrow();
+    const invalid = { ...first, positions: first.positions.slice() };
+    invalid.positions[0] = NaN;
+    expect(() => makeGlb(scene, undefined, [{ ...native, primitives: [invalid, ...others] }])).toThrow();
+  });
+
+  it('ограничивает выход GLB для B3D до сборки большого буфера', () => {
+    const native = nativeMesh();
+    const positions = new Float32Array(4_000_005);
+    const primitive = { name: 'Превышение лимита', materialId: 'layer-one', positions, normals: positions,
+      uv: positions.subarray(0, positions.length / 3 * 2) };
+    const large = { ...native, primitives: [primitive, primitive, primitive] };
+    expect(() => makeGlb(base(), undefined, [large])).toThrow(/96 МиБ/u);
+  });
+
+  it('сохраняет старый GLB аналитических деталей при пустом списке нативных сеток', () => {
+    const scene = { ...base(), previewParts: undefined };
+    expect(makeGlb(scene, undefined, []).equals(makeGlb(scene))).toBe(true);
+    const onlyNative = readGlbArtifact(makeGlb({ ...base(), panels: [] }, undefined, [nativeMesh()]));
+    expect([...glbParts(onlyNative)].map(part => part.id)).toEqual(['part-native']);
+  });
+});

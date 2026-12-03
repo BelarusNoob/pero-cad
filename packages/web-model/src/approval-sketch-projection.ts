@@ -309,7 +309,8 @@ export function createSketchProjection(scene: Scene, glb: Buffer): SketchProject
   if (!source?.meshes.length) return unavailable('Сохранённая геометрия модели недоступна для эскиза.');
   // Направление X такое же, как при выборе фронта в просмотре с отражением Z.
   const xDirection = scene.referenceView ? (scene.referenceView.flipDepth === false ? -1 : 1) :
-    scene.previewParts?.length && !scene.panels.length && !scene.solids?.length ? -1 : 1;
+    scene.previewParts?.length && !scene.previewParts.some(part => part.source === 'b3d') &&
+    !scene.panels.length && !scene.solids?.length ? -1 : 1;
   const front = project(source.meshes, 'front', xDirection), top = project(source.meshes, 'top', xDirection);
   const frontFrame = localFrame(meshExtents(front)!), topFrame = localFrame(meshExtents(top)!);
   const sizeLimitNote = 'Габариты этой проекции превышают предел листа эскиза.';

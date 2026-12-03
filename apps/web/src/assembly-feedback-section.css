@@ -1,0 +1,25 @@
+.assembly-feedback-section {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+}
+
+.assembly-feedback-section > summary {
+  min-height: 44px;
+  align-content: center;
+  width: fit-content;
+  max-width: 100%;
+  padding-block: 4px;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.assembly-feedback-index { padding-block-start: 4px; }
+.assembly-feedback-list { margin: 0; padding: 0; list-style: none; }
+.assembly-feedback-section :is(.assembly-feedback-row, .assembly-feedback-author, .assembly-feedback-text) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.assembly-feedback-text { white-space: pre-wrap; }
+.assembly-feedback-section .mantine-Button-root { min-height: 44px; max-width: 100%; height: auto; }
+.assembly-feedback-section .mantine-Button-label { white-space: normal; }
