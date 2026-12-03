@@ -72,9 +72,22 @@ async function checkAssemblyWarningContrast(page, screenshots) {
   return measured;
 }
 
+function checkSectionPlane(plane, expected, toleranceMm) {
+  assert.ok(plane, 'В API сцены отсутствует ожидаемая плоскость сечения SKP.');
+  assert.ok(Array.isArray(plane.normal) && plane.normal.length === expected.normal.length &&
+    expected.normal.every((axis, i) => Number.isFinite(plane.normal[i]) && Math.abs(plane.normal[i] - axis) <= 1e-8),
+    'Нормаль плоскости сечения SKP по данным сцены.');
+  assert.ok(Number.isFinite(plane.constantMm) && Math.abs(plane.constantMm - expected.constantMm) <= toleranceMm,
+    'Константа плоскости сечения SKP по данным сцены.');
+  assert.equal(plane.lineColor, expected.lineColor, 'Цвет линии сечения SKP');
+  assert.equal(plane.lineWidthPx, expected.lineWidthPx, 'Ширина линии сечения SKP');
+  return plane;
+}
+
 export async function runCadImport({ baseUrl, file, fixtureId = basename(file), partCount, dimensions, toleranceMm = .02,
   sha256, bytes: expectedBytes, nativeDetails, embeddedPng, profiledCount, profiledDepth, inspectScene, expectedGroupChain,
-  b3dPreviewMesh, b3dCatalogMesh, b3dEdgeTreatment, b3dExtrusion, b3dBendReference, b3dReferenceCurves, skpImageTextureSha, screenshots }) {
+  b3dPreviewMesh, b3dCatalogMesh, b3dEdgeTreatment, b3dExtrusion, b3dBendReference, b3dReferenceCurves, skpImageTextureSha,
+  expectedSectionPlane, screenshots }) {
   const base = cadAcceptanceOrigin(baseUrl);
   const invite = (process.env.PERO_ACCEPTANCE_INVITE_FILE
     ? await readFile(process.env.PERO_ACCEPTANCE_INVITE_FILE, 'utf8')
@@ -121,6 +134,9 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     let millingEvidence;
     let glbSha256;
     for (const [i, expected] of dimensions.entries()) assert.ok(Math.abs(actual[i] - expected) <= toleranceMm, 'Размеры по данным модели');
+    const sectionPlane = expectedSectionPlane === undefined
+      ? undefined
+      : checkSectionPlane(scene.sectionPlane, expectedSectionPlane, toleranceMm);
     const observed = inspectScene?.(scene);
     let nativeMesh;
     let catalogue;
@@ -403,11 +419,34 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       scenario: `owner-${sourceFormat}-import`, base, fixture: fixtureId, project, revision, partCount, dimensions: actual,
       sourceSha256: source.sha256, sourceBytes: source.bytes, downloadedSha256: downloaded.sha256, downloadedBytes: downloaded.bytes,
       milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh, catalogue, edgeTreatment, b3dBodies, b3dLines, warningContrast, skpImage,
+      ...(sectionPlane && { sectionPlane }),
       status: 'passed',
     };
   } finally {
     await browser.close();
   }
+}
+
+function readExpectedSectionPlane(values) {
+  const normalValue = values['skp-section-normal'];
+  const constantValue = values['skp-section-constant-mm'];
+  const colorValue = values['skp-section-line-color'];
+  const widthValue = values['skp-section-line-width-px'];
+  const supplied = [normalValue, constantValue, colorValue, widthValue];
+  if (supplied.every(value => value === undefined)) return undefined;
+  assert.ok(/\.skp$/iu.test(values.file) && supplied.every(value => value?.trim()),
+    'Для проверки сечения укажите SKP, нормаль, константу, цвет и ширину линии.');
+  const components = normalValue.split(',').map(value => value.trim());
+  const normal = components.map(Number);
+  const constantMm = Number(constantValue);
+  const lineWidthPx = Number(widthValue);
+  assert.ok(components.length === 3 && components.every(Boolean) && Math.abs(Math.hypot(...normal) - 1) <= 1e-6,
+    'Нормаль сечения SKP должна быть единичным вектором из трёх координат.');
+  assert.ok(Number.isFinite(constantMm), 'Константа плоскости сечения SKP должна быть числом.');
+  assert.ok(/^#[0-9a-f]{6}$/iu.test(colorValue), 'Для линии сечения SKP укажите цвет вида #000000.');
+  assert.ok(Number.isInteger(lineWidthPx) && lineWidthPx >= 0 && lineWidthPx <= 0xffffffff,
+    'Для линии сечения SKP укажите целую ширину в пикселях.');
+  return { normal, constantMm, lineColor: colorValue.toLowerCase(), lineWidthPx };
 }
 
 async function main() {
@@ -429,6 +468,10 @@ async function main() {
     'screenshots-dir': { type: 'string' },
     'embedded-png': { type: 'boolean' },
     'skp-image-texture-sha': { type: 'string' },
+    'skp-section-normal': { type: 'string' },
+    'skp-section-constant-mm': { type: 'string' },
+    'skp-section-line-color': { type: 'string' },
+    'skp-section-line-width-px': { type: 'string' },
     'profiled-cuts': { type: 'string' },
     'profiled-depth': { type: 'string' },
     sha256: { type: 'string' },
@@ -442,6 +485,7 @@ async function main() {
     throw new Error('Укажите --base-url, --file, --parts, --width и --height.');
   assert.ok(skpImageTextureSha === undefined || /\.skp$/iu.test(file) && /^[a-f0-9]{64}$/u.test(skpImageTextureSha),
     'Для вставленного изображения укажите SKP и SHA-256 исходного PNG.');
+  const expectedSectionPlane = readExpectedSectionPlane(values);
   const profiledCount = values['profiled-cuts'] === undefined ? undefined : Number(values['profiled-cuts']);
   const profiledDepth = values['profiled-depth'] === undefined ? undefined : Number(values['profiled-depth']);
   assert.ok(profiledCount === undefined || Number.isSafeInteger(profiledCount) && profiledCount > 0, 'Укажите число профильных выборок.');
@@ -455,7 +499,8 @@ async function main() {
     nativeDetails: values['native-details'], embeddedPng: values['embedded-png'], profiledCount, profiledDepth, expectedGroupChain,
     b3dPreviewMesh: values['b3d-preview-mesh'], b3dCatalogMesh: values['b3d-catalog-mesh'],
     b3dEdgeTreatment: values['b3d-edge-treatment'], b3dExtrusion: values['b3d-extrusion'],
-    b3dBendReference: values['b3d-bend-reference'], b3dReferenceCurves: values['b3d-reference-curves'], skpImageTextureSha, screenshots: values['screenshots-dir'] });
+    b3dBendReference: values['b3d-bend-reference'], b3dReferenceCurves: values['b3d-reference-curves'], skpImageTextureSha,
+    expectedSectionPlane, screenshots: values['screenshots-dir'] });
   console.log(JSON.stringify(result));
 }
 
