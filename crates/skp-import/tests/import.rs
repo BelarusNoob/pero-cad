@@ -150,6 +150,53 @@ fn vertex(document: &Value, bin: &[u8], accessor: &Value, index: usize) -> [f32;
 }
 
 #[test]
+fn imports_native_attributes_2017_with_thin_triangles() {
+    check_native_bounds(
+        "2017",
+        "attributes.skp",
+        [0., -601.6625, -31.75],
+        [609.6, 0., 15.9162496],
+    );
+}
+
+#[test]
+fn imports_native_house_2017_with_thin_triangles() {
+    check_native_house_bounds("2017");
+}
+
+#[test]
+fn imports_native_house_2026_with_thin_triangles() {
+    check_native_house_bounds("2026");
+}
+
+fn check_native_house_bounds(version: &str) {
+    check_native_bounds(
+        version,
+        "house.skp",
+        [-0.0009144, 0., -9182.1],
+        [9144.00122682, 2540., 0.00022606],
+    );
+}
+
+fn check_native_bounds(version: &str, name: &str, min_mm: [f64; 3], max_mm: [f64; 3]) {
+    let converted = convert(&fixture(version, name), "Грани SketchUp")
+        .unwrap_or_else(|error| panic!("{version}/{name}: {error}"));
+    let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+    let (doc, _) = glb_document(&converted.glb);
+    assert!(!doc["meshes"].as_array().unwrap().is_empty());
+    // Контрольные габариты получены после преобразования координат экспорта SketchUp DAE.
+    for (bound, coordinates) in [("min", min_mm), ("max", max_mm)] {
+        for (axis, expected) in coordinates.into_iter().enumerate() {
+            let actual = scene["bounds"][bound][axis].as_f64().unwrap();
+            assert!(
+                (actual - expected).abs() < 0.02,
+                "{version}/{name} {axis}: {actual} != {expected}"
+            );
+        }
+    }
+}
+
+#[test]
 fn reads_saved_root_section_plane_2017() {
     native_section_preview("2017");
 }

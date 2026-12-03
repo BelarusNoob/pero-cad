@@ -436,7 +436,8 @@ pub fn triangulate(mesh: &Mesh, face: &MeshFace, budget: &mut usize) -> Result<F
     for indices in indices.chunks_exact(3) {
         let [a, b, c] = [indices[0], indices[1], indices[2]];
         let cross = (projected[b] - projected[a]).perp_dot(projected[c] - projected[a]);
-        if cross.abs() <= 1e-15 {
+        // Тонкий треугольник ненулевой площади сохраняет вершины исходного контура.
+        if cross == 0. {
             return Err("При разбиении грани SKP получился вырожденный треугольник.");
         }
         triangle_area += cross.abs() / 2.;
@@ -604,6 +605,10 @@ pub fn standalone_edges<'a>(mesh: &'a Mesh, visible: &Visibility) -> Result<Vec<
 }
 
 #[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -710,6 +715,54 @@ mod tests {
             .unwrap();
         assert_eq!(generated.triangle_count(), 8);
         assert!((area - 0.96).abs() < 1e-12);
+    }
+
+    #[test]
+    fn preserves_native_thin_triangle_along_the_contour() {
+        let bytes = test_support::fixture("2017", "house.skp");
+        let model = skpwright::Model::parse(&bytes).unwrap();
+        let (mesh, face) = model
+            .geometry
+            .iter()
+            .find_map(|run| {
+                run.mesh
+                    .faces
+                    .iter()
+                    .find(|face| face.pid == 704524)
+                    .map(|face| (&run.mesh, face))
+            })
+            .expect("Исходная грань 704524 в нативном файле SketchUp");
+        let generated = triangulate(mesh, face, &mut 2_000).unwrap();
+        assert_eq!(generated.triangle_count(), 4);
+        assert!(generated.triangles.iter().any(|triangle| {
+            let mut ids = triangle.map(|index| generated.vertex_ids[index]);
+            ids.sort_unstable();
+            ids == [5, 13, 14]
+        }));
+    }
+
+    #[test]
+    fn rejects_zero_area_and_self_intersecting_contours() {
+        for (vertices, error) in [
+            (
+                vec![[0., 0., 0.], [1., 0., 0.], [2., 0., 0.]],
+                "Контур грани SKP содержит перекрывающиеся рёбра.",
+            ),
+            (
+                vec![[0., 0., 0.], [1., 1., 0.], [0., 1., 0.], [1., 0., 0.]],
+                "Контуры грани SKP пересекаются.",
+            ),
+        ] {
+            let face = MeshFace {
+                outer: (0..vertices.len() as u32).collect(),
+                ..Default::default()
+            };
+            let mesh = Mesh {
+                vertices,
+                ..Default::default()
+            };
+            assert_eq!(triangulate(&mesh, &face, &mut 2_000).err(), Some(error));
+        }
     }
 
     #[test]
