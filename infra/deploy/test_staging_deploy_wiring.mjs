@@ -13,3 +13,18 @@ test('Инсталлятор и systemd запускают staging watcher из 
   }
   assert.doesNotMatch(installer, /\b(?:staging_watch|watch)\.py\b/u);
 });
+
+test('Оба домена сжимают выдачу GLB и ZIP назначения в полных GET-ответах', () => {
+  for (const name of ['edge.Caddyfile', 'staging-edge.Caddyfile']) {
+    const config = readFileSync(new URL(name, deployment), 'utf8');
+    const route = /@cad_transfer\s*\{([^}]+)\}/u.exec(config)?.[1] ?? '';
+    assert.match(route, /^\s*method GET\s*$/mu, name);
+    assert.match(route, /^\s*not header Range \*\s*$/mu, name);
+    assert.ok(route.split(/\r?\n/u).some(line => line.trim() ===
+      'path_regexp ^/api/web/(.+/glb|assembly/assignments/[^/]+/revisions/[^/]+/offline)$'), name);
+    const responses = /encode @cad_transfer zstd gzip\s*\{\s*match\s*\{([^}]+)\}/u.exec(config)?.[1] ?? '';
+    assert.match(responses, /^\s*status 200\s*$/mu, name);
+    assert.deepEqual([...responses.matchAll(/^\s*header Content-Type (\S+)\s*$/gmu)].map(item => item[1]),
+      ['model/gltf-binary*', 'application/zip*'], name);
+  }
+});

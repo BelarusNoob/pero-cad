@@ -1,5 +1,17 @@
 cad.peromebel.by {
     encode zstd gzip
+    @cad_transfer {
+        method GET
+        path_regexp ^/api/web/(.+/glb|assembly/assignments/[^/]+/revisions/[^/]+/offline)$
+        not header Range *
+    }
+    encode @cad_transfer zstd gzip {
+        match {
+            status 200
+            header Content-Type model/gltf-binary*
+            header Content-Type application/zip*
+        }
+    }
     # Немедленное правило покрывает ошибки Caddy, отложенное убирает дубли.
     header X-Robots-Tag "noindex, nofollow"
     header >X-Robots-Tag "noindex, nofollow"
