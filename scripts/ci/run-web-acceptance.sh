@@ -125,6 +125,10 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid "$image" sh -e
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 --width 430 --height 440 \
   > "$output/cad-mobile-import.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/expanded-tree.b3d" --expanded-tree
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/expanded-tree.b3d" --parts 1 --width 80 --height 140 --depth 18 \
+  --b3d-group-chain b3d-200,b3d-201,b3d-202,b3d-203 > "$output/cad-b3d-expanded-tree.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-resumable-upload.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 \
   > "$output/cad-resumable-upload.json"

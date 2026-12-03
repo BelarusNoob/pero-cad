@@ -548,7 +548,7 @@ describe('Импорт нативного B3D', () => {
   });
 
   it('применяет прежний предел объектов к ссылкам и сохраняет строгий профиль 10.13', () => {
-    const bytes = makeWorkshopB3dFixture({ references: 3001, omittedCuts: 0 });
+    const bytes = makeWorkshopB3dFixture({ references: 5001, omittedCuts: 0 });
     expect(() => importB3d(bytes, 'Контрольное изделие')).toThrow(/слишком много объектов/u);
     expect(() => importB3d(fixture([panel(1), node('Obj', field('Type', 3001))]), 'Модель')).toThrow(/3001/u);
   });
