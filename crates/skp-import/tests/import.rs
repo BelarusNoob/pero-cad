@@ -265,22 +265,34 @@ fn saved_root_plane_without_displayed_cuts_keeps_the_whole_model_visible() {
 }
 
 #[test]
-fn rejects_filled_active_sections() {
+fn reads_classic_fill_without_changing_the_root_section_geometry() {
     let mut model = Model::parse(&fixture("2026", "section-plane.skp")).unwrap();
-    model.rendering.as_mut().unwrap().section_fill = Some(true);
+    let plain = Document::from_model(&model).unwrap().write().unwrap();
+    let rendering = model.rendering.as_mut().unwrap();
+    rendering.section_fill = Some(true);
+    rendering.section_fill_color = Some([38, 171, 89, 255]);
     let source = Document::from_model(&model).unwrap().write().unwrap();
-    assert_eq!(
-        Model::parse(&source)
-            .unwrap()
-            .rendering
-            .unwrap()
-            .section_fill,
-        Some(true),
-    );
-    assert_eq!(
-        convert(&source, "Залитое сечение").err(),
-        Some("Заливка сечения SKP пока не поддерживается."),
-    );
+    let decoded = Model::parse(&source).unwrap().rendering.unwrap();
+    assert_eq!(decoded.section_fill, Some(true));
+    assert_eq!(decoded.section_fill_color, Some([38, 171, 89, 255]));
+
+    let baseline = convert(&plain, "Сечение SketchUp").unwrap();
+    let filled = convert(&source, "Сечение SketchUp").unwrap();
+    assert_eq!(filled.glb, baseline.glb);
+    let mut scene: Value = serde_json::from_slice(&filled.scene_json).unwrap();
+    let section = scene["sectionPlane"].as_object_mut().unwrap();
+    assert_eq!(section.remove("fillColor").unwrap(), "#26AB59");
+    let baseline_scene: Value = serde_json::from_slice(&baseline.scene_json).unwrap();
+    assert_eq!(scene, baseline_scene);
+}
+
+#[test]
+fn reads_style_colors_of_a_saved_section_from_native_sketchup_web() {
+    let converted = convert(&fixture("pairs/webapp", "box-sec-new.skp"), "Куб SketchUp").unwrap();
+    let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+    assert_eq!(scene["sectionPlane"]["fillColor"], "#FEDCBA");
+    assert_eq!(scene["sectionPlane"]["lineColor"], "#ABCDEF");
+    assert_eq!(scene["sectionPlane"]["lineWidthPx"], 5);
 }
 
 #[test]

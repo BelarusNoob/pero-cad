@@ -208,7 +208,8 @@ fn saved_section_matches_root(model: &Model, page: &Scene) -> bool {
         && current.section_cut_color == saved.section_cut_color
         && current.section_cut_width == saved.section_cut_width
         && current.section_fill == saved.section_fill
-        && current.section_fill != Some(true)
+        && (current.section_fill != Some(true)
+            || current.section_fill_color == saved.section_fill_color)
         && current.default_section_fill_style == saved.default_section_fill_style
 }
 
@@ -351,5 +352,74 @@ mod saved_scene_tests {
         model.scenes[index] = original;
         model.scenes[index].rendering.as_mut().unwrap().section_fill = Some(true);
         assert!(Visibility::from_model(&model).is_err());
+    }
+
+    #[test]
+    fn restores_a_saved_classic_fill_only_when_its_color_matches_the_root() {
+        let mut model = decode(&fixture("2026", "house-plus.skp")).unwrap();
+        let index = model.selected_scene.unwrap();
+        let fill = Some([38, 171, 89, 255]);
+        for rendering in [
+            model.rendering.as_mut().unwrap(),
+            model.scenes[index].rendering.as_mut().unwrap(),
+        ] {
+            rendering.section_fill = Some(true);
+            rendering.section_fill_color = fill;
+        }
+        assert!(Visibility::from_model(&model).is_ok());
+
+        let saved = model.scenes[index].rendering.as_mut().unwrap();
+        saved.section_fill_color = Some([254, 220, 186, 255]);
+        assert!(Visibility::from_model(&model).is_err());
+
+        model.rendering.as_mut().unwrap().section_fill = Some(false);
+        model.scenes[index].rendering.as_mut().unwrap().section_fill = Some(false);
+        assert!(Visibility::from_model(&model).is_ok());
+    }
+
+    #[test]
+    fn rejects_active_section_with_unhandled_hatch_settings() {
+        let mut model = decode(&fixture("2026", "section-plane.skp")).unwrap();
+        let rendering = model.rendering.as_mut().unwrap();
+        rendering.section_fill = Some(true);
+        rendering.section_fill_color = Some([38, 171, 89, 255]);
+        model.features.render_hatch = Some(skpwright::RenderHatch {
+            pat_name: "pattern.pat".into(),
+            ..Default::default()
+        });
+        let root = model
+            .geometry
+            .iter()
+            .find(|run| run.def_index.is_none())
+            .unwrap();
+        assert_eq!(
+            SavedSectionPlane::from_root(&model, root).err(),
+            Some("Расширенные настройки заливки сечения SKP пока не поддерживаются."),
+        );
+    }
+
+    #[test]
+    fn rejects_filled_root_sections_without_an_opaque_saved_color() {
+        // Запись SKP с отсутствующим цветом сама подставляет значение по умолчанию.
+        let mut model = decode(&fixture("2026", "section-plane.skp")).unwrap();
+        model.rendering.as_mut().unwrap().section_fill = Some(true);
+        let root = model
+            .geometry
+            .iter()
+            .find(|run| run.def_index.is_none())
+            .unwrap();
+        for (color, message) in [
+            (None, "В SKP не удалось прочитать цвет заливки сечения."),
+            (
+                Some([38, 171, 89, 128]),
+                "Прозрачная заливка сечения SKP пока не поддерживается.",
+            ),
+        ] {
+            model.rendering.as_mut().unwrap().section_fill_color = color;
+            assert_eq!(
+                SavedSectionPlane::from_root(&model, root).err(),
+                Some(message)
+            );
+        }
     }
 }

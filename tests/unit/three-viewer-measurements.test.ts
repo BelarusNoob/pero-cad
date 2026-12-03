@@ -191,6 +191,50 @@ it('показывает сечение модели с контуром и ис
   expect(contour!.visible).toBe(false);
 });
 
+it('переключает оформление заливки сечения без повторной триангуляции', async () => {
+  const workers: SectionWorker[] = [];
+  class SectionWorker extends EventTarget {
+    constructor() { super(); workers.push(this); }
+    postMessage = vi.fn();
+    terminate = vi.fn();
+  }
+  vi.stubGlobal('Worker', SectionWorker);
+  const f = fixture(true, 390, { ...scene, sectionPlane: {
+    normal: [0, -1, 0], constantMm: 0, lineColor: '#000000', lineWidthPx: 3, fillColor: '#FEDCBA',
+  } });
+  const visible = { ...initial, hidden: new Set(['front']) };
+  f.viewer.setOptions(visible);
+  await f.attach();
+  const worker = workers.at(-1)!;
+  expect(worker.postMessage).toHaveBeenCalledOnce();
+  worker.dispatchEvent(new MessageEvent('message', { data: {
+    positions: new Float32Array([-.5, 0, -.02, .5, 0, -.02, .5, 0, .02, -.5, 0, .02]),
+    indices: new Uint32Array([0, 1, 2, 0, 2, 3]),
+  } }));
+  hooks.animate.mock.lastCall![0]!(1000);
+
+  const world = hooks.render.mock.lastCall![1];
+  const caps = () => world.getObjectsByProperty('isMesh', true).filter((object): object is T.Mesh<T.BufferGeometry, T.MeshBasicMaterial> =>
+    object instanceof T.Mesh && object.material instanceof T.MeshBasicMaterial && object.material.color.getHexString() === 'fedcba');
+  const [cap] = caps();
+  expect(caps()).toHaveLength(1);
+  const geometry = cap.geometry;
+  expect(cap.material).toMatchObject({ visible: true, transparent: false, opacity: 1, depthWrite: true });
+
+  f.viewer.setOptions({ ...visible, panelStyle: 'wire' });
+  expect(cap.material.visible).toBe(false);
+  expect(world.getObjectsByProperty('isLineSegments2', true).some(line => line.visible)).toBe(true);
+
+  f.viewer.setOptions({ ...visible, panelStyle: 'xray' });
+  expect(cap.material).toMatchObject({ visible: true, transparent: true, opacity: f.full.board.material.opacity, depthWrite: false });
+
+  f.viewer.setOptions({ ...visible, panelStyle: 'white' });
+  expect(cap.material).toMatchObject({ visible: true, transparent: false, opacity: 1, depthWrite: true });
+  expect(caps()).toEqual([cap]);
+  expect(cap.geometry).toBe(geometry);
+  expect(worker.postMessage).toHaveBeenCalledOnce();
+});
+
 it('учитывает отражение глубины и убирает контур после перемещения детали из сечения', async () => {
   const f = fixture(true, 390, { ...scene, sectionPlane: {
     normal: [0, 0, 1], constantMm: 0, lineColor: '#000000', lineWidthPx: 3,
