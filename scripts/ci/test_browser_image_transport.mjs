@@ -203,13 +203,17 @@ test('отклоняет чужую попытку, неподтверждённ
 
 test('матрица читает образ, а публикация зависит от результата всей browser acceptance', async () => {
   const workflow = name => readFile(new URL('../../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
-  const [website, staging, production] = await Promise.all(['website', 'staging', 'ci'].map(workflow));
+  const [website, staging, production, preparation] = await Promise.all([
+    ...['website', 'staging', 'ci'].map(workflow),
+    readFile(new URL('./prepare-web-browser.sh', import.meta.url), 'utf8'),
+  ]);
   const shardJob = website.split('\n  browser_shards:\n')[1];
   assert.ok(shardJob, 'В workflow отсутствует браузерная матрица');
   assert.match(shardJob, /needs: image\b/u);
   assert.match(shardJob, /packages: read/u);
-  assert.doesNotMatch(shardJob, /packages: write|registry\.mjs (?:prepare-web|publish|stage-web)\b/u);
-  assert.match(shardJob, /registry\.mjs pull-web\b/u);
+  assert.doesNotMatch(shardJob + preparation, /packages: write|registry\.mjs (?:prepare-web|publish|stage-web)\b/u);
+  assert.match(shardJob, /prepare-web-browser\.sh "[$]ACCEPTANCE_SUITE"/u);
+  assert.match(preparation, /registry\.mjs pull-web\b/u);
   assert.match(shardJob, /needs\.image\.outputs\.digest/u);
   assert.match(shardJob, /run-web-acceptance\.sh\s+[^\\\n]*"[$]ACCEPTANCE_SUITE"/u);
   for (const caller of [staging, production]) {
