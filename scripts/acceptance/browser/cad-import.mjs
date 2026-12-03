@@ -28,7 +28,7 @@ export async function fingerprintFile(file) {
 
 export async function runCadImport({ baseUrl, file, fixtureId = basename(file), partCount, dimensions, toleranceMm = .02,
   sha256, bytes: expectedBytes, nativeDetails, embeddedPng, profiledCount, profiledDepth, inspectScene, expectedGroupChain,
-  b3dPreviewMesh, screenshots }) {
+  b3dPreviewMesh, b3dCatalogMesh, screenshots }) {
   const base = cadAcceptanceOrigin(baseUrl);
   const invite = (process.env.PERO_ACCEPTANCE_INVITE_FILE
     ? await readFile(process.env.PERO_ACCEPTANCE_INVITE_FILE, 'utf8')
@@ -77,11 +77,11 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     for (const [i, expected] of dimensions.entries()) assert.ok(Math.abs(actual[i] - expected) <= toleranceMm, 'Размеры по данным модели');
     const observed = inspectScene?.(scene);
     let nativeMesh;
-    if (b3dPreviewMesh) {
+    let catalogue;
+    if (b3dPreviewMesh || b3dCatalogMesh) {
       assert.equal(scene.panels.length + (scene.solids?.length ?? 0), 0, 'Контрольная сетка относится к визуальным объектам.');
-      assert.equal(scene.previewParts.length, 1);
-      const part = scene.previewParts[0];
-      assert.equal(part.source, 'b3d');
+      assert.equal(scene.previewParts.length, b3dCatalogMesh ? 2 : 1);
+      assert.ok(scene.previewParts.every(part => part.source === 'b3d'));
       const response = await context.request.get(base + `/api/web/cad/projects/${project}/revisions/${revision}/glb`);
       assert.equal(response.status(), 200);
       const bytes = await response.body();
@@ -89,8 +89,9 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       const jsonEnd = 20 + bytes.readUInt32LE(12);
       assert.ok(jsonEnd <= bytes.length && bytes.subarray(16, 20).toString('ascii') === 'JSON');
       const document = JSON.parse(bytes.subarray(20, jsonEnd).toString('utf8'));
-      const entry = document.nodes.find(node => node.extras?.partId === part.id);
-      assert.ok(entry && Number.isSafeInteger(entry.mesh));
+      const entries = scene.previewParts.map(part => document.nodes.find(node => node.extras?.partId === part.id));
+      assert.ok(entries.every(entry => entry && Number.isSafeInteger(entry.mesh)));
+      const [entry, second] = entries;
       const primitives = document.meshes[entry.mesh].primitives;
       assert.equal(primitives.length, 2);
       assert.ok(primitives.every(primitive => (primitive.mode ?? 4) === 4));
@@ -98,7 +99,19 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       assert.equal(edgeAccessor.componentType, 5126);
       assert.equal(edgeAccessor.type, 'VEC3');
       assert.equal(edgeAccessor.count, 6);
-      nativeMesh = { id: part.id, groups: primitives.length, edges: edgeAccessor.count / 2 };
+      if (b3dPreviewMesh) nativeMesh = { id: scene.previewParts[0].id, groups: primitives.length, edges: edgeAccessor.count / 2 };
+      if (b3dCatalogMesh) {
+        assert.ok(scene.previewParts.every(part => part.role === 'fastener'));
+        assert.deepEqual(scene.previewParts.map(part => part.groupId), ['b3d-700', 'b3d-704']);
+        assert.equal(second.mesh, entry.mesh);
+        assert.equal(second.extras.peroNativeEdges, entry.extras.peroNativeEdges);
+        assert.notDeepEqual(second.translation, entry.translation);
+        assert.equal(scene.unresolvedB3dFasteners, 1);
+        const highlight = page.getByRole('button', { name: 'Подсветить крепёж', exact: true });
+        await highlight.click();
+        assert.equal(await highlight.getAttribute('aria-pressed'), 'true');
+        catalogue = { instances: entries.length, sharedMesh: true, unresolved: scene.unresolvedB3dFasteners, highlight: true };
+      }
     }
     if (expectedGroupChain) {
       const parts = b3dPreviewMesh ? scene.previewParts : scene.panels;
@@ -238,7 +251,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     return {
       scenario: `owner-${sourceFormat}-import`, base, fixture: fixtureId, project, revision, partCount, dimensions: actual,
       sourceSha256: source.sha256, sourceBytes: source.bytes, downloadedSha256: downloaded.sha256, downloadedBytes: downloaded.bytes,
-      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh,
+      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh, catalogue,
       status: 'passed',
     };
   } finally {
@@ -257,6 +270,7 @@ async function main() {
     'native-details': { type: 'boolean' },
     'b3d-group-chain': { type: 'string' },
     'b3d-preview-mesh': { type: 'boolean' },
+    'b3d-catalog-mesh': { type: 'boolean' },
     'screenshots-dir': { type: 'string' },
     'embedded-png': { type: 'boolean' },
     'profiled-cuts': { type: 'string' },
@@ -277,9 +291,10 @@ async function main() {
   const expectedGroupChain = values['b3d-group-chain']?.split(',');
   assert.ok(expectedGroupChain === undefined || expectedGroupChain.length <= 16 && expectedGroupChain.every(id => /^b3d-[0-9]+$/u.test(id)),
     'Для проверки дерева укажите идентификаторы групп B3D через запятую.');
+  assert.ok(!(values['b3d-preview-mesh'] && values['b3d-catalog-mesh']), 'Укажите один контрольный сценарий для сеток.');
   const result = await runCadImport({ baseUrl: values['base-url'], file, partCount, dimensions, sha256: values.sha256,
     nativeDetails: values['native-details'], embeddedPng: values['embedded-png'], profiledCount, profiledDepth, expectedGroupChain,
-    b3dPreviewMesh: values['b3d-preview-mesh'], screenshots: values['screenshots-dir'] });
+    b3dPreviewMesh: values['b3d-preview-mesh'], b3dCatalogMesh: values['b3d-catalog-mesh'], screenshots: values['screenshots-dir'] });
   console.log(JSON.stringify(result));
 }
 

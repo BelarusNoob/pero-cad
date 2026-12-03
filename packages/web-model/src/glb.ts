@@ -469,6 +469,8 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
   }
   const nativeParts = nativeMeshes === undefined ? [] : scene.previewParts ?? [];
   const nativeById = new Map<string, B3dViewMesh>();
+  const nativeMeshIndices = new Map<B3dViewMesh['primitives'], number | undefined>();
+  const nativeEdgeIndices = new Map<Float32Array, number | undefined>();
   const partIds = new Set(nativeParts.map(part => part.id));
   if (nativeMeshes !== undefined) {
     if (partIds.size !== nativeParts.length || nativeParts.length !== nativeMeshes.length ||
@@ -480,16 +482,23 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
       const { origin, rotation } = mesh.frame;
       if (origin.length !== 3 || rotation.length !== 4 || ![...origin, ...rotation].every(Number.isFinite) ||
           Math.abs(Math.hypot(...rotation) - 1) > 1e-6) throw Error('Некорректное положение нативной сетки.');
-      if (!(mesh.edges instanceof Float32Array) || mesh.edges.length % 6 || !mesh.primitives.length)
-        throw Error('Неверные треугольники или рёбра нативной детали.');
-      projectedBytes += mesh.edges.byteLength;
-      checkSize(projectedBytes);
-      for (const { positions, normals, uv } of mesh.primitives) {
-        if (!(positions instanceof Float32Array) || !(normals instanceof Float32Array) || !(uv instanceof Float32Array) ||
-            !positions.length || positions.length % 9 || normals.length !== positions.length || uv.length !== positions.length / 3 * 2)
-          throw Error('Неверные атрибуты нативного треугольника.');
-        projectedBytes += positions.byteLength + normals.byteLength + uv.byteLength;
+      // Экземпляры каталоговой детали ссылаются на общие массивы из декодера.
+      if (!nativeEdgeIndices.has(mesh.edges)) {
+        if (!(mesh.edges instanceof Float32Array) || mesh.edges.length % 6) throw Error('Неверные рёбра нативной детали.');
+        projectedBytes += mesh.edges.byteLength;
         checkSize(projectedBytes);
+        nativeEdgeIndices.set(mesh.edges, undefined);
+      }
+      if (!nativeMeshIndices.has(mesh.primitives)) {
+        if (!mesh.primitives.length) throw Error('Неверные треугольники нативной детали.');
+        for (const { positions, normals, uv } of mesh.primitives) {
+          if (!(positions instanceof Float32Array) || !(normals instanceof Float32Array) || !(uv instanceof Float32Array) ||
+              !positions.length || positions.length % 9 || normals.length !== positions.length || uv.length !== positions.length / 3 * 2)
+            throw Error('Неверные атрибуты нативного треугольника.');
+          projectedBytes += positions.byteLength + normals.byteLength + uv.byteLength;
+          checkSize(projectedBytes);
+        }
+        nativeMeshIndices.set(mesh.primitives, undefined);
       }
       nativeById.set(mesh.id, mesh);
     }
@@ -715,16 +724,24 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
   for (const p of nativeParts) {
     const surface = nativeById.get(p.id)!;
     if (!materialIndex.has(p.materialId)) throw Error('У детали отсутствует материал ' + p.name);
-    const primitives = surface.primitives.map(({ name, materialId, positions, normals, uv }) => {
-      const material = materialIndex.get(materialId);
-      if (material === undefined) throw Error('У нативной сетки отсутствует материал ' + p.name);
-      return {
-        attributes: { POSITION: attribute(positions, true), NORMAL: attribute(normals, false), TEXCOORD_0: attribute(uv, false, 2) },
-        material, mode: 4, extras: { sourceName: name },
-      };
-    });
-    const mesh = meshes.push({ name: p.name, primitives }) - 1;
-    const peroNativeEdges = surface.edges.length ? attribute(surface.edges, false, 3, false) : null;
+    let mesh = nativeMeshIndices.get(surface.primitives);
+    if (mesh === undefined) {
+      const primitives = surface.primitives.map(({ name, materialId, positions, normals, uv }) => {
+        const material = materialIndex.get(materialId);
+        if (material === undefined) throw Error('У нативной сетки отсутствует материал ' + p.name);
+        return {
+          attributes: { POSITION: attribute(positions, true), NORMAL: attribute(normals, false), TEXCOORD_0: attribute(uv, false, 2) },
+          material, mode: 4, extras: { sourceName: name },
+        };
+      });
+      mesh = meshes.push({ name: p.name, primitives }) - 1;
+      nativeMeshIndices.set(surface.primitives, mesh);
+    }
+    let peroNativeEdges: number | null = null;
+    if (surface.edges.length) {
+      peroNativeEdges = nativeEdgeIndices.get(surface.edges) ?? attribute(surface.edges, false, 3, false);
+      nativeEdgeIndices.set(surface.edges, peroNativeEdges);
+    }
     attachPart(p, { name: p.name, mesh, translation: surface.frame.origin.map(value => value / 1000) as Vec3,
       rotation: surface.frame.rotation, extras: { partId: p.id, moduleId: p.moduleId, materialId: p.materialId,
         role: p.role, peroNativeEdges } });
