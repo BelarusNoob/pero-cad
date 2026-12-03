@@ -254,8 +254,13 @@ docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -
 ' < scripts/acceptance/fixtures/part-drawing.json > "$tmp/part-drawing.b3d"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-part-drawings.mjs \
   --base-url "$base_url" --file "$tmp/part-drawing.b3d" > "$output/cad-part-drawings.json"
+node --input-type=module - "$tmp/assembly-large.b3d" <<'NODE'
+import { writeFile } from 'node:fs/promises';
+import { makeWorkshopB3dFixture } from './scripts/acceptance/fixtures/workshop-b3d.mjs';
+await writeFile(process.argv[2], makeWorkshopB3dFixture({ panels: 75, references: 0, omittedCuts: 0 }), { flag: 'wx' });
+NODE
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-assembly-documents.mjs \
-  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" > "$output/cad-assembly-documents.json"
+  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --large-file "$tmp/assembly-large.b3d" > "$output/cad-assembly-documents.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-workshop-b3d.mjs \
   --base-url "$base_url" > "$output/cad-workshop-b3d.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-cutting.mjs \

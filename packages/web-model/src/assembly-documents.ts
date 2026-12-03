@@ -8,6 +8,8 @@ type SourcePart = ScenePanel | Solid | PreviewPart;
 type DocumentNode = Omit<AssemblyDocumentScope, 'views'> & { parent?: string };
 type MeshTriangle = { points: WorldTriangle; normal: Vec3 };
 type PartMesh = { part: SourcePart; triangles: MeshTriangle[]; tint: Vec3 };
+type GeometryIndex = { asset: GlbArtifact; meshById: ReadonlyMap<string, { mesh: GlbPart }> };
+type DocumentRevision = { id: string; number: number };
 type Direction = readonly [number, number];
 type ProjectedTriangle = { id: string; points: [Vec2, Vec2, Vec2]; depth: number; area: number; color: string };
 
@@ -176,16 +178,23 @@ function trianglesOf(asset: GlbArtifact, mesh: GlbPart): MeshTriangle[] {
   return triangles;
 }
 
-function viewMeshes(bytes: Buffer, selected: SourcePart[]): PartMesh[] | undefined {
+function indexGeometry(bytes: Buffer, partsById: ReadonlyMap<string, SourcePart>): GeometryIndex | undefined {
   if (bytes.length < 20 || bytes.readUInt32LE(12) > maxGlbMetadataBytes) return undefined;
   try {
     const asset = readGlbArtifact(bytes);
     const roots = asset.doc.scenes[asset.doc.scene ?? 0].nodes.length;
     if (asset.doc.nodes.length > maxNodes || roots > maxNodes ||
       asset.doc.nodes.reduce((links, node) => links + (node.children?.length ?? 0), roots) > maxNodes) return undefined;
-    const partIds = new Set(selected.map(part => part.id));
     const meshById = uniqueById([...glbParts(asset)].flatMap(mesh =>
-      mesh.id && partIds.has(mesh.id) ? [{ id: mesh.id, mesh }] : []));
+      mesh.id && partsById.has(mesh.id) ? [{ id: mesh.id, mesh }] : []));
+    return { asset, meshById };
+  } catch {
+    return undefined;
+  }
+}
+
+function viewMeshes({ asset, meshById }: GeometryIndex, selected: readonly SourcePart[]): PartMesh[] | undefined {
+  try {
     let remaining = maxTriangles, remainingSvgBytes = maxSvgBytes - svgHeaderReserve;
     const tints = new Map<string, Vec3>();
     const result: PartMesh[] = [];
@@ -277,7 +286,7 @@ function picturedPartAt(point: Vec2, triangles: readonly ProjectedTriangle[]): s
   }
 }
 
-function numberMarks(scene: Scene, triangles: ProjectedTriangle[], project: (point: Vec2) => Vec2): string[] {
+function numberMarks(parts: readonly SourcePart[], triangles: ProjectedTriangle[], project: (point: Vec2) => Vec2): string[] {
   const anchors = new Map<string, ProjectedTriangle>();
   for (const triangle of triangles) {
     const previous = anchors.get(triangle.id);
@@ -286,7 +295,7 @@ function numberMarks(scene: Scene, triangles: ProjectedTriangle[], project: (poi
   const rectangles: { x: number; y: number; halfWidth: number }[] = [];
   const marks: string[] = [];
   let attempts = 0;
-  for (const [index, part] of sourceParts(scene).entries()) {
+  for (const [index, part] of parts.entries()) {
     const anchor = anchors.get(part.id);
     if (!anchor) continue;
     if (++attempts > maxNumberMarks * 3) break;
@@ -309,39 +318,45 @@ function sameIds(first: readonly string[], second: readonly string[]): boolean {
   return first.length === second.length && first.every((id, index) => id === second[index]);
 }
 
-export function renderAssemblyViewSvg(
-  scene: Scene, glb: Buffer, scope: AssemblyDocumentScope, view: AssemblyDocumentView,
-  revision: { id: string; number: number },
-): string | undefined {
+export function createAssemblyDocumentRenderer(scene: Scene, glb: Buffer) {
   const plan = createAssemblyDocumentPlan(scene);
-  const canonical = plan.scopes.find(item => item.key === scope.key && item.kind === scope.kind);
-  const chosen = canonical?.views.find(item => item.key === view.key);
-  if (!canonical || !chosen || !sameIds(scope.partIds, canonical.partIds) || !sameIds(view.partIds, chosen.partIds)) return undefined;
-  const partsById = uniqueById(sourceParts(scene));
-  const selected = chosen.partIds.map(id => partsById.get(id)!);
-  const meshes = viewMeshes(glb, selected);
-  if (!meshes?.length) return undefined;
-  const triangles = projectMeshes(meshes, chooseDirection(meshes));
-  if (!triangles.length) return undefined;
-  const project = pageProjection(triangles);
-  const polygons = triangles.map(triangle => {
-    const points = triangle.points.map(point => project(point).map(coordinate).join(',')).join(' ');
-    return `<polygon points="${points}" fill="${triangle.color}" stroke="${triangle.color}" data-part-id="${xml(triangle.id)}"/>`;
-  });
-  const pictured = new Set(triangles.map(triangle => triangle.id));
-  const marks = numberMarks(scene, triangles, project);
-  const status = pictured.size < selected.length
-    ? `Показано ${pictured.size} из ${selected.length} деталей. Для остальных геометрия листа недоступна.`
-    : `Деталей на виде ${pictured.size}`;
-  const caption = canonical.kind === 'product' ? chosen.title : `${canonical.title} · ${chosen.title}`;
-  const additional: string[] = [];
-  if (selected.some(part => 'appearanceEditable' in part && part.source !== 'b3d')) additional.push('Геометрия 3D-просмотра SketchUp');
-  if (scene.importWarnings?.some(warning => pictured.has(warning.partId))) additional.push('Часть обработок требует сверки с B3D');
-  if (marks.length < pictured.size) additional.push(`Номера на листе ${marks.length} из ${pictured.size}`);
-  const footer = [additional.join(' · '),
-    plan.unresolvedB3dFasteners ? unresolvedFastenersNote(plan.unresolvedB3dFasteners) : '',
-    ...plan.geometryNotes ?? [], plan.orderNote].filter(Boolean);
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${page.width}" height="${page.height}" viewBox="0 0 ${page.width} ${page.height}" role="img" aria-labelledby="assembly-title" data-revision-id="${xml(revision.id)}" data-scope="${xml(canonical.key)}" data-view="${xml(chosen.key)}">
+  const parts = sourceParts(scene);
+  const partsById = uniqueById(parts);
+  const scopesByKey = new Map(plan.scopes.map(scope => [scope.key, scope]));
+  let geometry: GeometryIndex | null | undefined;
+
+  function render(scope: AssemblyDocumentScope, view: AssemblyDocumentView, revision: DocumentRevision): string | undefined {
+    const canonical = scopesByKey.get(scope.key);
+    const chosen = canonical?.views.find(item => item.key === view.key);
+    if (!canonical || canonical.kind !== scope.kind || !chosen ||
+      !sameIds(scope.partIds, canonical.partIds) || !sameIds(view.partIds, chosen.partIds)) return undefined;
+    // У повторного запроса используется уже проверенный индекс, включая случай повреждённого GLB.
+    if (geometry === undefined) geometry = indexGeometry(glb, partsById) ?? null;
+    if (!geometry) return undefined;
+    const selected = chosen.partIds.map(id => partsById.get(id)!);
+    const meshes = viewMeshes(geometry, selected);
+    if (!meshes?.length) return undefined;
+    const triangles = projectMeshes(meshes, chooseDirection(meshes));
+    if (!triangles.length) return undefined;
+    const project = pageProjection(triangles);
+    const polygons = triangles.map(triangle => {
+      const points = triangle.points.map(point => project(point).map(coordinate).join(',')).join(' ');
+      return `<polygon points="${points}" fill="${triangle.color}" stroke="${triangle.color}" data-part-id="${xml(triangle.id)}"/>`;
+    });
+    const pictured = new Set(triangles.map(triangle => triangle.id));
+    const marks = numberMarks(parts, triangles, project);
+    const status = pictured.size < selected.length
+      ? `Показано ${pictured.size} из ${selected.length} деталей. Для остальных геометрия листа недоступна.`
+      : `Деталей на виде ${pictured.size}`;
+    const caption = canonical.kind === 'product' ? chosen.title : `${canonical.title} · ${chosen.title}`;
+    const additional: string[] = [];
+    if (selected.some(part => 'appearanceEditable' in part && part.source !== 'b3d')) additional.push('Геометрия 3D-просмотра SketchUp');
+    if (scene.importWarnings?.some(warning => pictured.has(warning.partId))) additional.push('Часть обработок требует сверки с B3D');
+    if (marks.length < pictured.size) additional.push(`Номера на листе ${marks.length} из ${pictured.size}`);
+    const footer = [additional.join(' · '),
+      plan.unresolvedB3dFasteners ? unresolvedFastenersNote(plan.unresolvedB3dFasteners) : '',
+      ...plan.geometryNotes ?? [], plan.orderNote].filter(Boolean);
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${page.width}" height="${page.height}" viewBox="0 0 ${page.width} ${page.height}" role="img" aria-labelledby="assembly-title" data-revision-id="${xml(revision.id)}" data-scope="${xml(canonical.key)}" data-view="${xml(chosen.key)}">
   <title id="assembly-title">${xml(scene.name + ' · ' + caption)}</title>
   <rect width="100%" height="100%" fill="white"/>
   <g font-family="DejaVu Sans,sans-serif">
@@ -355,5 +370,26 @@ export function renderAssemblyViewSvg(
     ${footer.map((note, index) => text(note, 38, 655 + 11 * index, 11, '#435569')).join('')}
   </g>
 </svg>`;
-  return Buffer.byteLength(svg) <= maxSvgBytes ? svg : undefined;
+    return Buffer.byteLength(svg) <= maxSvgBytes ? svg : undefined;
+  }
+
+  // План используется для канонической сверки каждого запроса к рендереру.
+  for (const scope of plan.scopes) {
+    Object.freeze(scope.partIds);
+    for (const view of scope.views) {
+      Object.freeze(view.partIds);
+      Object.freeze(view);
+    }
+    Object.freeze(scope.views);
+    Object.freeze(scope);
+  }
+  Object.freeze(plan.scopes);
+  if (plan.geometryNotes) Object.freeze(plan.geometryNotes);
+  return { plan: Object.freeze(plan), render };
+}
+
+export function renderAssemblyViewSvg(
+  scene: Scene, glb: Buffer, scope: AssemblyDocumentScope, view: AssemblyDocumentView, revision: DocumentRevision,
+): string | undefined {
+  return createAssemblyDocumentRenderer(scene, glb).render(scope, view, revision);
 }

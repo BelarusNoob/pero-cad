@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import {
-  calculateProductionSheet, createAssemblyDocumentPlan, createPartDrawing, listPanelDrawings,
-  renderAssemblyViewSvg, renderPartDrawingSvg, type Scene,
+  calculateProductionSheet, createAssemblyDocumentRenderer, createPartDrawing, listPanelDrawings,
+  renderPartDrawingSvg, type Scene,
 } from '@bazis/web-model';
 import {
   offlineAssemblyPath, offlineDrawingPath, offlineTexturePath, type OfflineAssignment,
@@ -42,7 +42,7 @@ export function buildOfflineAssemblyPackage({ assignment, scene, glb, appearance
   const { revision } = assignment;
   const revisionId = revision.id;
   const parts = listPanelDrawings(scene);
-  const plan = createAssemblyDocumentPlan(scene);
+  const { plan, render } = createAssemblyDocumentRenderer(scene, glb);
   const textures = new Set(appearance.map(item => item.imageSha256));
   const core: OfflineZipEntry[] = [
     jsonFile('scene.json', scene), { path: 'model.glb', mime: 'model/gltf-binary', data: glb },
@@ -77,7 +77,7 @@ export function buildOfflineAssemblyPackage({ assignment, scene, glb, appearance
     }
     for (const [scopeIndex, scope] of plan.scopes.entries()) {
       for (const [viewIndex, view] of scope.views.entries()) {
-        const file = svgFile(offlineAssemblyPath(scopeIndex, viewIndex), renderAssemblyViewSvg(scene, glb, scope, view, revision));
+        const file = svgFile(offlineAssemblyPath(scopeIndex, viewIndex), render(scope, view, revision));
         if (file) yield file;
       }
     }
