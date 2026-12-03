@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { planCutting } from '../src/cutting-layout.js';
 import { createCuttingSource } from '../src/cutting-source.js';
 import { makeGlb } from '../src/glb.js';
+import { calculateProductionSheet } from '../src/production-sheet.js';
 import type { Scene } from '../src/spec.js';
 import { readSkpPreview } from '../src/skp-preview.js';
 
@@ -174,11 +175,13 @@ describe('проверка представления SketchUp', () => {
 
   it('передаёт подтверждённую плиту OpenCutList в ведомость и раскрой с исходным ID', () => {
     const { artifact, scene } = manufacturingFixture();
+    for (const edge of scene.previewParts[0].production.edges) Object.assign(edge, { lengthIncreaseMm: 2 });
     const result = readSkpPreview(Buffer.from(JSON.stringify(scene)), artifact);
     expect(result.previewParts).toHaveLength(0);
     expect(result.panels[0]).toMatchObject({ id: partId, materialId: 'stock', frame: { width: 400, height: 250, thickness: 18 },
-      edges: [{ contourIndex: 0, segmentIndex: 0, materialId: 'band', thickness: 1, width: 22 },
-        { contourIndex: 0, segmentIndex: 1, materialId: 'band', thickness: 1, width: 22 }] });
+      edges: [{ contourIndex: 0, segmentIndex: 0, materialId: 'band', thickness: 1, width: 22, cutLengthIncreaseMm: 2 },
+        { contourIndex: 0, segmentIndex: 1, materialId: 'band', thickness: 1, width: 22, cutLengthIncreaseMm: 2 }] });
+    expect(calculateProductionSheet(result).totals).toMatchObject({ edgeLengthMm: 650, edgeCutLengthMm: 654 });
     expect(result.referenceView?.flipDepth).toBe(false);
     const cutting = createCuttingSource(result);
     expect(cutting.parts[0]).toMatchObject({ partId, widthMm: 405, heightMm: 249,
@@ -189,6 +192,21 @@ describe('проверка представления SketchUp', () => {
     expect(planCutting(cutting, settings).unplacedPartIds).toEqual([partId]);
     settings.stock[0].grain = 'y';
     expect(planCutting(cutting, settings).unplacedPartIds).toEqual([]);
+  });
+
+  it('сохраняет подтверждённый ноль и геометрию со старым или неподтверждённым припуском', () => {
+    const { artifact, scene } = manufacturingFixture();
+    const legacy = readSkpPreview(Buffer.from(JSON.stringify(scene)), artifact);
+    expect(calculateProductionSheet(legacy).totals).not.toHaveProperty('edgeCutLengthMm');
+
+    const [first, second] = scene.previewParts[0].production.edges;
+    Object.assign(first, { lengthIncreaseMm: 0 });
+    Object.assign(second, { lengthIncreaseMm: '2mm' });
+    const mixed = readSkpPreview(Buffer.from(JSON.stringify(scene)), artifact);
+    expect(mixed.panels[0].edges[0].cutLengthIncreaseMm).toBe(0);
+    expect(mixed.panels[0].edges[1]).not.toHaveProperty('cutLengthIncreaseMm');
+    expect(createCuttingSource(mixed)).toEqual(createCuttingSource(legacy));
+    expect(calculateProductionSheet(mixed).totals).not.toHaveProperty('edgeCutLengthMm');
   });
 
   it('отклоняет повёрнутую систему панели, расходящуюся с сохранённой GLB', () => {

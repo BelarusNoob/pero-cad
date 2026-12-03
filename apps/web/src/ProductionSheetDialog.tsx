@@ -26,14 +26,17 @@ function dimensionLabel(sizes: number[]) {
   return `${sizes.map(size => size > 0 ? quantity(size) : '—').join(' × ')} мм`;
 }
 
-function AreaMetrics({ areaMm2, finishedAreaMm2, edgeLengthMm, partialContour }: Omit<ProductionSheetTotals, 'panelCount'> & {
+function ProductionMetrics({ areaMm2, finishedAreaMm2, edgeLengthMm, edgeCutLengthMm, showCutLength, partialContour }: Omit<ProductionSheetTotals, 'panelCount'> & {
   partialContour?: boolean;
+  showCutLength: boolean;
 }) {
   const contour = areaMm2 > 0 ? areaLabel(areaMm2) + (partialContour ? ' (частично)' : '') : unconfirmed;
   return <>
     <Metric label="Площадь по контуру" value={contour} />
     <Metric label="Площадь после операций" value={finishedAreaMm2 === undefined ? unconfirmed : areaLabel(finishedAreaMm2)} />
-    <Metric label="Подтверждённая кромка" value={`${quantity(edgeLengthMm)} мм`} />
+    <Metric label="Кромка по контуру" value={`${quantity(edgeLengthMm)} мм`} />
+    {showCutLength && edgeLengthMm > 0 && <Metric label="Кромка для нарезки"
+      value={edgeCutLengthMm === undefined ? unconfirmed : `${quantity(edgeCutLengthMm)} мм`} />}
   </>;
 }
 
@@ -47,6 +50,7 @@ export function ProductionSheetContent({ sheet }: { sheet: ProductionSheet }) {
   </Alert>;
 
   const incompleteMaterials = new Set(sheet.panels.filter(panel => panel.areaMm2 <= 0).map(panel => panel.materialId));
+  const showCutLength = sheet.panels.some(panel => panel.edgeCutLengthMm !== undefined);
   return <Stack gap="md">
     {sheet.status === 'partial' && <Alert color="yellow" title="Подтверждена только часть производственных данных" role="status"
       styles={{ title: { color: 'var(--mantine-color-text)' } }}>
@@ -60,7 +64,7 @@ export function ProductionSheetContent({ sheet }: { sheet: ProductionSheet }) {
       <Paper withBorder p="sm" radius="md">
         <dl className="production-sheet-metrics">
           <Metric label="Панели" value={quantity(sheet.totals.panelCount)} />
-          <AreaMetrics {...sheet.totals} partialContour={incompleteMaterials.size > 0} />
+          <ProductionMetrics {...sheet.totals} showCutLength={showCutLength} partialContour={incompleteMaterials.size > 0} />
         </dl>
         {sheet.nonPanelCount > 0 && <Text size="sm" c="dimmed" mt="xs">Другие элементы вне ведомости — {quantity(sheet.nonPanelCount)}</Text>}
       </Paper>
@@ -72,7 +76,7 @@ export function ProductionSheetContent({ sheet }: { sheet: ProductionSheet }) {
           <Text component="h4" size="sm" fw={600} mb="xs">{material.materialName}</Text>
           <dl className="production-sheet-metrics">
             <Metric label="Панели" value={quantity(material.panelCount)} />
-            <AreaMetrics {...material} partialContour={incompleteMaterials.has(material.materialId)} />
+            <ProductionMetrics {...material} showCutLength={showCutLength} partialContour={incompleteMaterials.has(material.materialId)} />
           </dl>
         </Paper>)}
       </ul>
@@ -85,7 +89,7 @@ export function ProductionSheetContent({ sheet }: { sheet: ProductionSheet }) {
           <Text size="sm" c="dimmed" mb="xs">{panel.materialName}{panel.bent ? ' · Гнутая панель' : ''}</Text>
           <dl className="production-sheet-metrics">
             <Metric label="Размеры" value={dimensionLabel([panel.widthMm, panel.heightMm, panel.thicknessMm])} />
-            <AreaMetrics {...panel} />
+            <ProductionMetrics {...panel} showCutLength={showCutLength} />
             <Metric label={sheet.unresolvedB3dFasteners ? 'Подтверждённые отверстия' : 'Отверстия'} value={quantity(panel.holeCount)} />
             <Metric label="Фрезеровки" value={quantity(panel.millingCount)} />
           </dl>

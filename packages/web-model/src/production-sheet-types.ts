@@ -12,6 +12,7 @@ export type ProductionPanelRow = {
   areaMm2: number;
   finishedAreaMm2?: number;
   edgeLengthMm: number;
+  edgeCutLengthMm?: number;
   holeCount: number;
   millingCount: number;
   bent: boolean;
@@ -23,6 +24,7 @@ export type ProductionSheetTotals = {
   areaMm2: number;
   finishedAreaMm2?: number;
   edgeLengthMm: number;
+  edgeCutLengthMm?: number;
 };
 
 export type ProductionMaterialRow = ProductionSheetTotals & {

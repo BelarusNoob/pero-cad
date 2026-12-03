@@ -29,10 +29,13 @@ const mainViews = ['face-a', 'face-b', 'machining'] as const;
 function productionCsv(sheet: ProductionSheet) {
   const header = ['Номер', 'Деталь', 'Материал', 'Ширина (мм)', 'Высота (мм)', 'Толщина (мм)', 'Площадь (мм²)',
     'Площадь после сквозных операций (мм²)', 'Длина кромки (мм)', 'Сверления', 'Фрезеровки', 'Примечания'];
+  const withEdgeCutLength = sheet.panels.some(row => row.edgeCutLengthMm !== undefined);
+  if (withEdgeCutLength) header.push('Кромка для нарезки (мм)');
   const modelWarnings = sheet.unresolvedB3dFasteners
     ? [unresolvedFastenersNote(sheet.unresolvedB3dFasteners), verifyB3dFastenerHoles] : [];
   const lines = sheet.panels.map(row => [row.number, row.name, row.materialName, row.widthMm, row.heightMm, row.thicknessMm,
-    row.areaMm2, row.finishedAreaMm2, row.edgeLengthMm, row.holeCount, row.millingCount, [...row.warnings, ...modelWarnings].join(' ')]);
+    row.areaMm2, row.finishedAreaMm2, row.edgeLengthMm, row.holeCount, row.millingCount, [...row.warnings, ...modelWarnings].join(' '),
+    ...(withEdgeCutLength ? [row.edgeCutLengthMm] : [])]);
   return writeCsv([header, ...lines]);
 }
 

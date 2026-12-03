@@ -39,9 +39,10 @@ function contourArea(contours: Segment[][]): number | undefined {
   return Number.isFinite(net) && net > 0 ? net : undefined;
 }
 
-function edgeLength(panel: ScenePanel, contours: Segment[][], warnings: string[]): number {
+function edgeLengths(panel: ScenePanel, contours: Segment[][], warnings: string[]) {
   const visited = new Set<string>();
   let length = 0;
+  let cutting: number | undefined = 0;
   let unresolved = false;
   for (const edge of panel.edges ?? []) {
     const contourIndex = edge.contourIndex ?? 0;
@@ -54,9 +55,12 @@ function edgeLength(panel: ScenePanel, contours: Segment[][], warnings: string[]
     }
     visited.add(key);
     length += size;
+    const increase = edge.cutLengthIncreaseMm;
+    cutting = cutting !== undefined && increase !== undefined && Number.isFinite(increase) && increase >= 0 && increase <= 1_000_000
+      ? cutting + size + increase : undefined;
   }
   if (unresolved) warnings.push('Часть записей кромки не удалось сопоставить с отдельными участками контура.');
-  return length;
+  return { edgeLengthMm: length, cutLengthMm: unresolved ? undefined : cutting };
 }
 
 function holeIssue(holes: Hole[], contours: Segment[][], thickness: number): string | undefined {
@@ -145,15 +149,20 @@ function finishedArea(
   warnings.push('Площадь после сверления не подтверждена.');
 }
 
-function summarize(panels: ProductionPanelRow[]): ProductionSheetTotals {
+type MeasuredPanel = { row: ProductionPanelRow; cutLengthMm: number | undefined };
+
+function summarize(panels: MeasuredPanel[]): ProductionSheetTotals {
   const totals: ProductionSheetTotals = { panelCount: panels.length, areaMm2: 0, edgeLengthMm: 0 };
   let finished: number | undefined = panels.length ? 0 : undefined;
-  for (const panel of panels) {
-    totals.areaMm2 += panel.areaMm2;
-    totals.edgeLengthMm += panel.edgeLengthMm;
-    finished = finished !== undefined && panel.finishedAreaMm2 !== undefined ? finished + panel.finishedAreaMm2 : undefined;
+  let cutting: number | undefined = 0;
+  for (const { row, cutLengthMm } of panels) {
+    totals.areaMm2 += row.areaMm2;
+    totals.edgeLengthMm += row.edgeLengthMm;
+    finished = finished !== undefined && row.finishedAreaMm2 !== undefined ? finished + row.finishedAreaMm2 : undefined;
+    cutting = cutting !== undefined && cutLengthMm !== undefined ? cutting + cutLengthMm : undefined;
   }
   if (finished !== undefined) totals.finishedAreaMm2 = finished;
+  if (cutting !== undefined && cutting > 0) totals.edgeCutLengthMm = cutting;
   return totals;
 }
 
@@ -169,14 +178,16 @@ export function calculateProductionSheet(scene: Scene): ProductionSheet {
   };
   const names = new Map(scene.materials.map(material => [material.id, material.name]));
   const importedWarnings = new Map<string, string[]>();
+  const missingEdgeRecords = new Set<string>();
   for (const { partId, code, count } of scene.importWarnings ?? []) {
     const detail = code === 'UNSUPPORTED_B3D_MACHINING'
       ? `Часть обработок панели не распознана при импорте (${count}).`
       : `Часть кромок панели не распознана при импорте (${count}).`;
     importedWarnings.set(partId, [...(importedWarnings.get(partId) ?? []), detail]);
+    if (code === 'UNSUPPORTED_B3D_EDGE_TREATMENTS') missingEdgeRecords.add(partId);
   }
-  const byMaterial = new Map<string, ProductionPanelRow[]>();
-  const panels = scene.panels.map((panel, index): ProductionPanelRow => {
+  const byMaterial = new Map<string, MeasuredPanel[]>();
+  const measured = scene.panels.map((panel, index): MeasuredPanel => {
     const sourceWarnings = importedWarnings.get(panel.id) ?? [];
     const warnings = [...sourceWarnings];
     const [widthMm, heightMm, thicknessMm] = dimensions(panel).map(size => Number.isFinite(size) && size > 0 ? size : 0);
@@ -189,25 +200,30 @@ export function calculateProductionSheet(scene: Scene): ProductionSheet {
     const holes = panel.holes ?? [], milling = panel.milling ?? [];
     const finishedAreaMm2 = outlineArea !== undefined && thicknessMm > 0 && !sourceWarnings.length
       ? finishedArea(outlineArea, contours, thicknessMm, holes, milling, panel.name, warnings) : undefined;
+    const edges = edgeLengths(panel, contours, warnings);
+    const cutLengthMm = missingEdgeRecords.has(panel.id) ? undefined : edges.cutLengthMm;
     // У каталогового крепежа ещё нет подтверждённой привязки сверлений к панелям.
     const row: ProductionPanelRow = {
       partId: panel.id, number: panel.sourcePartNumber?.trim() || String(index + 1),
       name: panel.name, moduleId: panel.moduleId, ...(panel.groupId && { groupId: panel.groupId }),
       materialId: panel.materialId, materialName: materialName ?? panel.materialId, widthMm, heightMm, thicknessMm,
       areaMm2: outlineArea ?? 0, ...(finishedAreaMm2 !== undefined && !unresolvedB3dFasteners && { finishedAreaMm2 }),
-      edgeLengthMm: edgeLength(panel, contours, warnings), holeCount: holes.length, millingCount: milling.length,
+      edgeLengthMm: edges.edgeLengthMm, ...(cutLengthMm !== undefined && cutLengthMm > 0 && { edgeCutLengthMm: cutLengthMm }),
+      holeCount: holes.length, millingCount: milling.length,
       bent: Boolean(panel.bend), warnings,
     };
+    const item = { row, cutLengthMm };
     const group = byMaterial.get(panel.materialId);
-    if (group) group.push(row);
-    else byMaterial.set(panel.materialId, [row]);
-    return row;
+    if (group) group.push(item);
+    else byMaterial.set(panel.materialId, [item]);
+    return item;
   });
   const materials = [...byMaterial.entries()].map(([materialId, rows]): ProductionMaterialRow => ({
-    materialId, materialName: rows[0].materialName, ...summarize(rows),
+    materialId, materialName: rows[0].row.materialName, ...summarize(rows),
   }));
+  const panels = measured.map(({ row }) => row);
   return {
     status: unresolvedB3dFasteners || previewCount || panels.some(panel => panel.warnings.length) ? 'partial' : 'ready',
-    panels, materials, totals: summarize(panels), nonPanelCount, ...coverage,
+    panels, materials, totals: summarize(measured), nonPanelCount, ...coverage,
   };
 }

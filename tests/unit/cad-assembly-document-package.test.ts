@@ -44,9 +44,26 @@ describe('производственный комплект редакции', (
     const csv = Buffer.from(files['production-sheet.csv']).toString('utf8');
     expect(csv.startsWith('\uFEFF')).toBe(true);
     expect(csv).toContain('"\'=Полка ""Перо"""');
+    expect(csv.split('\r\n', 1)[0].split(';').at(-1)).toBe('"Примечания"');
     expect(csv).not.toMatch(/Вне выбранной зоны|Цена|BYN/u);
     expect(Buffer.from(files['assembly/001.png']).subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a');
     expect((await PDFDocument.load(files['assembly/assembly.pdf'])).getPageCount()).toBe(1);
+  });
+
+  it('пишет длину нарезки кромки отдельно от контура и оставляет неизвестную ячейку пустой', async () => {
+    const edge = (segmentIndex: number) => ({ contourIndex: 0, segmentIndex, materialId: 'edge-oak', thickness: 1, width: 22 });
+    const panelWithCut = { ...panel('known', 'case-a', 'Подтверждённая кромка', 0), max: [400, 250, 18],
+      openCutList: { allowanceMm: [5, 0, 0], edgeDecrementMm: [1, 1], grained: true },
+      edges: [0, 1].map(segmentIndex => ({ ...edge(segmentIndex), cutLengthIncreaseMm: 2 })) } satisfies ScenePanel;
+    const legacy = { ...panel('legacy', 'case-a', 'Прежняя редакция', 800), edges: [edge(0)] };
+    const model = { ...scene, panels: [panelWithCut, legacy] };
+    const [product] = createAssemblyDocumentPlan(model).scopes;
+    const files = unzipSync(await buildAssemblyDocumentPackage({ scene: model, glb: makeGlb(model), scope: product, revision, format: 'zip' }));
+    const [header, known, unconfirmed] = Buffer.from(files['production-sheet.csv']).toString('utf8').split('\r\n');
+    expect(header.split(';').at(-1)).toBe('"Кромка для нарезки (мм)"');
+    expect(known.split(';')[8]).toBe('650');
+    expect(known.split(';').at(-1)).toBe('654');
+    expect(unconfirmed.split(';').at(-1)).toBe('');
   });
 
   it('выдаёт сборку и основные виды без отдельных страниц торцов в сводном PDF', async () => {

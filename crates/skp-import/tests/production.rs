@@ -199,12 +199,51 @@ fn verify_panel(scene: &Json) {
     assert!(scene["panels"].as_array().unwrap().is_empty());
 }
 
+fn verify_edge_length_increase(scene: &Json, expected: Option<f64>) {
+    let expected = expected.map(Json::from);
+    for edge in scene["previewParts"][0]["production"]["edges"]
+        .as_array()
+        .unwrap()
+    {
+        assert_eq!(edge.get("lengthIncreaseMm"), expected.as_ref());
+    }
+}
+
 #[test]
 fn reads_saved_native_skp17_panel() {
     let source = include_bytes!("fixtures/ocl-board-2017.skp");
     let converted = convert(source, "Контроль").expect("read native OCL panel");
     let scene = serde_json::from_slice(&converted.scene_json).unwrap();
     verify_panel(&scene);
+    verify_edge_length_increase(&scene, Some(2.));
+}
+
+#[test]
+fn preserves_zero_edge_length_increase_and_omits_unknown_values() {
+    let mut source = production_model();
+    let (legacy, _) = convert_model(&source);
+    verify_panel(&legacy);
+    verify_edge_length_increase(&legacy, None);
+
+    source.dictionaries[2].dictionaries[0]
+        .entries
+        .push(("length_increase".to_owned(), text("0mm")));
+    let (zero, zero_glb) = convert_model(&source);
+    verify_panel(&zero);
+    verify_edge_length_increase(&zero, Some(0.));
+
+    source.dictionaries[2].dictionaries[0]
+        .entries
+        .last_mut()
+        .unwrap()
+        .1 = text("bad");
+    let (invalid, invalid_glb) = convert_model(&source);
+    verify_panel(&invalid);
+    verify_edge_length_increase(&invalid, None);
+    assert!(
+        invalid_glb == zero_glb,
+        "edge length increase changed the GLB bytes"
+    );
 }
 
 #[test]
