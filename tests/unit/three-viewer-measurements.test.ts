@@ -410,3 +410,27 @@ it('удерживает подпись радиуса над подсказко
   const label = f.paint.fillText.mock.calls.find(([text]) => text === 'R 500 мм');
   expect(label?.[2]).toBe(421);
 });
+
+it('резервирует фиксированную габаритную подпись для авторского оверлея', async () => {
+  const width = 390;
+  const authored = { ...scene.authoredDimensions![0] };
+  const f = fixture(true, width, { ...scene, authoredDimensions: [authored] });
+  await f.attach();
+  f.paint.fillText.mockClear();
+  f.viewer.setOptions({ ...initial, dimensions: true });
+  const overall = f.paint.fillText.mock.calls.find(([text, x]) => /1\s000 мм/u.test(text) && Math.abs(x - width / 2) < 1);
+  expect(overall).toBeDefined();
+  const [text, x, y] = overall!;
+  const camera = hooks.render.mock.lastCall![0];
+  const anchor = new T.Vector3((x / width) * 2 - 1, 1 - ((y - .5) / 480) * 2, 0).unproject(camera);
+  authored.labelPosition = [anchor.x * 1000, anchor.y * 1000, -20];
+
+  f.paint.fillText.mockClear();
+  f.viewer.setMeasurementOptions({ enabled: false, showAuthored: true, points: [] });
+  const authorText = f.paint.fillText.mock.calls.find(([value]) => value === authored.label);
+  expect(authorText).toBeDefined();
+  expect(f.paint.fillText.mock.calls).toContainEqual(overall);
+  const [label, ax, ay] = authorText!;
+  const horizontalClearance = (text.length + label.length) * 2.5 + 10;
+  expect(Math.abs(x - ax) >= horizontalClearance || Math.abs(y - .5 - ay) >= 17).toBe(true);
+});
