@@ -15,6 +15,8 @@ import { streamActivity } from './activity-stream.js';
 import { buildBazisPackage } from './bazis-package.js';
 import { renderBazisOpenModelScript } from './bazis-export-open-script.js';
 import { registerAssemblyDocumentRoutes } from './cad-assembly-document-routes.js';
+import { registerCadAssemblyFeedbackRoutes } from './cad-assembly-feedback-routes.js';
+import { CadAssemblyFeedbackStore } from './cad-assembly-feedback-store.js';
 import { registerCadAssemblyRoutes } from './cad-assembly-routes.js';
 import { CadAssemblyStore } from './cad-assembly-store.js';
 import { registerCadCuttingRoutes } from './cad-cutting-routes.js';
@@ -369,6 +371,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     const assembly = new CadAssemblyStore(pool, objects);
     const cutting = new CadCuttingStore(pool);
     registerCadAssemblyRoutes(app, { store: assembly, cad, requireMaster, requireAssembler });
+    registerCadAssemblyFeedbackRoutes(app, { store: new CadAssemblyFeedbackStore(pool), requireMaster, requireAssembler });
     registerCadLibraryRoutes(app, { store: new CadLibraryStore(pool, cad), requireOwner: request => requireSession(request, 'write') });
     registerCadCuttingRoutes(app, { cad, store: cutting, requireOwner: request => requireSession(request, 'write') });
     registerCadLabelRoutes(app, {
