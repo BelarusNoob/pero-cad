@@ -57,6 +57,97 @@ afterEach(() => {
 });
 
 describe('Онлайн-сверка проверенных комплектов', () => {
+  it('после закрытия вкладки возобновляет сверку с подтверждённой блокировкой браузера', async () => {
+    const requestLock = vi.fn(async (name: string, _options: LockOptions, callback: LockGrantedCallback) =>
+      callback({ name, mode: 'exclusive' }));
+    vi.stubGlobal('navigator', { locks: { request: requestLock } });
+    const fetch = vi.fn().mockResolvedValue(Response.json({ assignments: [] }));
+    vi.stubGlobal('fetch', fetch);
+    storage.listOfflinePackages.mockResolvedValue([]);
+    const { run } = start();
+    storage.claimOfflineSync.mockImplementation(async (_key, browserLock) => browserLock === true ? claim : undefined);
+
+    await expect(run()).resolves.toBe(false);
+    expect(requestLock).toHaveBeenCalledExactlyOnceWith('pero-offline-assembly-sync-v1',
+      { mode: 'exclusive', ifAvailable: true }, expect.any(Function));
+    expect(storage.claimOfflineSync).toHaveBeenCalledExactlyOnceWith(account, true, expect.any(AbortSignal));
+    expect(fetch).toHaveBeenCalledExactlyOnceWith('/api/web/assembly/assignments',
+      expect.objectContaining({ signal: expect.any(AbortSignal) }));
+  });
+
+  it('не читает IndexedDB и назначения, пока блокировка сверки принадлежит другой вкладке', async () => {
+    const requestLock = vi.fn(async (_name: string, _options: LockOptions, callback: LockGrantedCallback) => callback(null));
+    vi.stubGlobal('navigator', { locks: { request: requestLock } });
+    const fetch = vi.fn().mockResolvedValue(Response.json({ assignments: [] }));
+    vi.stubGlobal('fetch', fetch);
+    storage.listOfflinePackages.mockResolvedValue([]);
+    const { run } = start();
+
+    await expect(run()).resolves.toBeUndefined();
+    expect(requestLock).toHaveBeenCalledOnce();
+    expect(storage.claimOfflineSync).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('удерживает блокировку браузера до завершения освобождения аренды IndexedDB', async () => {
+    let held = false;
+    const requestLock = vi.fn(async (name: string, _options: LockOptions, callback: LockGrantedCallback) => {
+      if (held) return callback(null);
+      held = true;
+      try { return await callback({ name, mode: 'exclusive' }); }
+      finally { held = false; }
+    });
+    vi.stubGlobal('navigator', { locks: { request: requestLock } });
+    const fetch = vi.fn(async () => Response.json({ assignments: [] }));
+    vi.stubGlobal('fetch', fetch);
+    storage.listOfflinePackages.mockResolvedValue([]);
+    const { run } = start();
+    let complete!: () => void;
+    storage.releaseOfflineSync.mockReturnValueOnce(new Promise<void>(resolve => { complete = resolve; }));
+    const first = run();
+    try {
+      await vi.waitFor(() => expect(storage.releaseOfflineSync).toHaveBeenCalledOnce());
+      expect(held).toBe(true);
+      await expect(run()).resolves.toBeUndefined();
+      expect(fetch).toHaveBeenCalledOnce();
+    } finally {
+      complete();
+      await first;
+    }
+    expect(held).toBe(false);
+    await expect(run()).resolves.toBe(false);
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('сохраняет обычную аренду без API блокировок браузера', async () => {
+    vi.stubGlobal('navigator', {});
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    const { run } = start();
+    storage.claimOfflineSync.mockResolvedValue(undefined);
+
+    await expect(run()).resolves.toBeUndefined();
+    expect(storage.claimOfflineSync).toHaveBeenCalledExactlyOnceWith(account, false, expect.any(AbortSignal));
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
+  it('проверяет отмену после входа в callback блокировки до работы с хранилищем', async () => {
+    const controller = new AbortController();
+    const requestLock = vi.fn(async (name: string, _options: LockOptions, callback: LockGrantedCallback) => {
+      controller.abort();
+      return callback({ name, mode: 'exclusive' });
+    });
+    vi.stubGlobal('navigator', { locks: { request: requestLock } });
+    const fetch = vi.fn();
+    vi.stubGlobal('fetch', fetch);
+    start();
+
+    await expect(synchronizeOfflineAssemblies(account, controller.signal, vi.fn())).rejects.toHaveProperty('name', 'AbortError');
+    expect(requestLock).toHaveBeenCalledOnce();
+    expect(storage.claimOfflineSync).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+  });
+
   it('сначала передаёт накопленное замечание с точным подтверждением, затем проверяет офлайн-комплекты', async () => {
     const operationId = 'c2022ebe-7a95-45ac-8774-cb4bcf4cba94';
     const entry = { assignmentId: changed.id, revisionId: changed.revision.id, operationId,

@@ -54,6 +54,39 @@ async function capturedMail(email) {
   return JSON.parse(stdout);
 }
 
+async function holdAbandonedOfflineLease(page) {
+  return page.evaluate(() => new Promise((resolve, reject) => {
+    let unlock;
+    const continueTask = new Promise(done => { unlock = done; });
+    const held = navigator.locks.request('pero-offline-assembly-sync-v1', async () => {
+      const request = indexedDB.open('pero-offline-assembly-v1');
+      const db = await new Promise((done, fail) => {
+        request.onsuccess = () => done(request.result);
+        request.onerror = () => fail(request.error);
+      });
+      const expiresAt = Date.now() + 180_000;
+      try {
+        await new Promise((done, fail) => {
+          const transaction = db.transaction(['identity', 'lease'], 'readwrite');
+          const owner = transaction.objectStore('identity').get('current');
+          owner.onsuccess = () => {
+            if (!owner.result) { transaction.abort(); return; }
+            const { identity, generation } = owner.result;
+            transaction.objectStore('lease').put({ id: crypto.randomUUID(), accountKey: identity.key, generation,
+              expiresAt, browserLock: true }, 'current');
+          };
+          transaction.oncomplete = done;
+          transaction.onabort = () => fail(transaction.error ?? Error('Не удалось подготовить прерванную офлайн-загрузку.'));
+        });
+      } finally { db.close(); }
+      resolve(expiresAt);
+      await continueTask;
+    });
+    window.peroReleaseOfflineLeaseFixture = async () => { unlock(); await held; };
+    held.catch(reject);
+  }));
+}
+
 const batch = randomUUID();
 const master = 'assembly-master-' + batch + '@example.test';
 const worker = 'assembly-worker-' + batch + '@example.test';
@@ -68,6 +101,7 @@ const browser = await chromium.launch({
   args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader'],
 });
 let token;
+let phase = 'вход и выдача назначения';
 try {
   const mobile = { viewport: { width, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true };
   const owner = await browser.newContext(mobile);
@@ -255,6 +289,7 @@ try {
     assert.equal(labelsReply.status(), 200);
     const partLabel = (await labelsReply.json()).parts[0];
     assert.ok(partLabel?.key);
+    phase = 'автозагрузка первой редакции';
     await page.locator(`[data-offline-ready="${revisionId}"]`).waitFor({ timeout: 125_000 });
     await page.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 45_000 });
     const requests = [];
@@ -264,6 +299,7 @@ try {
     await assembler.setOffline(true);
     page.on('request', observe);
     try {
+      phase = 'чтение первой редакции без сети';
       await page.reload();
       await page.locator(`main[data-offline-active="${revisionId}"]`).waitFor({ timeout: 30_000 });
       await page.getByText('Работа без сети', { exact: true }).waitFor();
@@ -365,17 +401,19 @@ try {
     await page.getByRole('button', { name: 'К назначениям', exact: true }).tap();
     await page.getByRole('heading', { name: 'Рабочее место сборщика', exact: true }).waitFor();
     if (values['offline-retention']) {
+      phase = 'очистка по сроку хранения';
       const currentCopy = page.locator(`[data-offline-ready="${revisionId}"]`);
       await currentCopy.waitFor();
       await assembler.setOffline(true);
       await page.clock.setFixedTime(new Date(Date.now() + 123 * 24 * 60 * 60 * 1000));
       await page.reload();
       await page.getByText('Нет сохранённых назначений. Подключитесь к сети, чтобы загрузить комплекты.', { exact: true }).waitFor();
-      await page.clock.setFixedTime(new Date());
+      await page.clock.setSystemTime(new Date());
       await assembler.setOffline(false);
       await page.locator('[data-offline-removed="expired"]').waitFor();
       const download = page.getByRole('button', { name: 'Скачать офлайн', exact: true });
       await download.tap();
+      phase = 'загрузка удалённой офлайн-копии';
       await currentCopy.waitFor({ timeout: 125_000 });
       await page.getByRole('button', { name: 'Удалить офлайн-копию', exact: true }).tap();
       await page.locator('[data-offline-removed="manual"]').waitFor();
@@ -385,6 +423,7 @@ try {
       if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-offline-retention-${width}.png`), animations: 'disabled' });
     }
     if (values['assembly-push']) {
+      phase = 'системные уведомления';
       assert.equal(await page.evaluate(() => Notification.permission), 'granted',
         'В браузере приёмки нужно разрешить показ системных уведомлений.');
       await page.getByRole('button', { name: 'Включить уведомления', exact: true }).tap();
@@ -412,6 +451,7 @@ try {
   }
 
   if (values['pinned-labels']) {
+    phase = 'бирка и смена редакции';
     const labels = await owner.request.get(api + projectPath + '/revisions/' + revisionId + '/labels');
     assert.equal(labels.status(), 200);
     const index = await labels.json();
@@ -457,14 +497,27 @@ try {
       await pause(300);
     }
     assert.ok(updatedRevision && updatedRevision !== revisionId, 'У проекта появилась новая редакция.');
-    const reassigned = await post(owner, projectPath + '/assignments', { assemblerId: assignment.assembler.id, revisionId: updatedRevision });
-    assert.equal(reassigned.status(), 201);
-    const { assignment: updatedAssignment } = await reassigned.json();
-    assert.equal(updatedAssignment.id, assignment.id);
-    assert.equal(updatedAssignment.revision.id, updatedRevision);
+    const abandonedUntil = values['offline-retention'] ? await holdAbandonedOfflineLease(page) : undefined;
+    try {
+      const reassigned = await post(owner, projectPath + '/assignments', { assemblerId: assignment.assembler.id, revisionId: updatedRevision });
+      assert.equal(reassigned.status(), 201);
+      const { assignment: updatedAssignment } = await reassigned.json();
+      assert.equal(updatedAssignment.id, assignment.id);
+      assert.equal(updatedAssignment.revision.id, updatedRevision);
+    } finally {
+      if (abandonedUntil) await page.evaluate(async () => {
+        await window.peroReleaseOfflineLeaseFixture();
+        delete window.peroReleaseOfflineLeaseFixture;
+      });
+    }
     if (values['offline-retention']) {
+      phase = 'автозагрузка новой редакции';
+      await page.bringToFront();
+      await page.waitForFunction(() => document.visibilityState === 'visible');
       await page.evaluate(() => window.dispatchEvent(new Event('online')));
       await page.locator(`[data-offline-ready="${updatedRevision}"]`).waitFor({ timeout: 125_000 });
+      assert.ok(await page.evaluate(() => Date.now()) < abandonedUntil,
+        'Новая вкладка продолжила загрузку до истечения срока прерванной аренды.');
     }
 
     const assetPath = `/api/web/assembly/assignments/${assignment.id}/revisions/`;
@@ -525,7 +578,7 @@ try {
   for (const value of [token, master, worker, masterPassword, temporary, chosen].filter(Boolean)) {
     message = message.replaceAll(value, '[данные скрыты]');
   }
-  console.error(message);
+  console.error(`Проверка «${phase}» завершилась ошибкой.\n${message}`);
   process.exitCode = 1;
 } finally {
   await browser.close();

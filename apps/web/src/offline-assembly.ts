@@ -30,6 +30,7 @@ export type OfflineAssemblyState = {
 type State = OfflineAssemblyState & { accountKey: string };
 const empty: OfflineAssemblyState = { packages: [], suppressed: [] };
 const assignmentsPath = '/assembly/assignments';
+const syncLockName = 'pero-offline-assembly-sync-v1';
 const requestPolicy = { redirect: 'error', cache: 'no-store', mode: 'same-origin' } as const;
 
 function accessDenied(error: unknown): error is ApiError {
@@ -84,8 +85,20 @@ async function download(assignment: OfflineAssignment, lease: Lease, signal: Abo
 }
 
 export async function synchronizeOfflineAssemblies(accountKey: string, signal: AbortSignal,
+  onProgress: (progress?: OfflinePackageProgress) => void, onAccessDenied?: (error: ApiError) => void): Promise<boolean | undefined> {
+  signal.throwIfAborted();
+  const locks = typeof navigator === 'undefined' ? undefined : navigator.locks;
+  if (!locks) return syncWithLease(accountKey, false, signal, onProgress, onAccessDenied);
+  return locks.request(syncLockName, { mode: 'exclusive', ifAvailable: true }, lock => {
+    if (!lock) return;
+    signal.throwIfAborted();
+    return syncWithLease(accountKey, true, signal, onProgress, onAccessDenied);
+  });
+}
+
+async function syncWithLease(accountKey: string, browserLock: boolean, signal: AbortSignal,
   onProgress: (progress?: OfflinePackageProgress) => void, onAccessDenied?: (error: ApiError) => void) {
-  const lease = await claimOfflineSync(accountKey);
+  const lease = await claimOfflineSync(accountKey, browserLock, signal);
   if (!lease) return;
   const work = new AbortController();
   const abort = () => work.abort(signal.reason);
@@ -141,6 +154,7 @@ export function useOfflineAssemblies(accountKey: string | undefined, canSync: bo
     let running: AbortController | undefined;
     let downloading: OfflinePackageProgress | undefined;
     let pending = false;
+    let leavingPage = false;
 
     function update(changes: Partial<OfflineAssemblyState>) {
       if (!current) return;
@@ -161,7 +175,7 @@ export function useOfflineAssemblies(accountKey: string | undefined, canSync: bo
     }
 
     function schedule() {
-      if (!current || !canSync || !navigator.onLine || document.hidden) return;
+      if (!current || leavingPage || !canSync || !navigator.onLine || document.hidden) return;
       if (running) { pending = true; return; }
       const controller = new AbortController();
       running = controller;
@@ -195,6 +209,17 @@ export function useOfflineAssemblies(accountKey: string | undefined, canSync: bo
       schedule();
     }
 
+    function onPageHide() {
+      leavingPage = true;
+      pending = false;
+      pause();
+    }
+
+    function onPageShow() {
+      leavingPage = false;
+      refreshVisible();
+    }
+
     let serviceWorker: ServiceWorkerContainer | undefined;
     try { serviceWorker = navigator.serviceWorker; } catch { /* Сверка через события сети остаётся доступна. */ }
     function onWorkerMessage(event: MessageEvent<unknown>) {
@@ -211,6 +236,8 @@ export function useOfflineAssemblies(accountKey: string | undefined, canSync: bo
     const timer = window.setInterval(refreshVisible, 45_000);
     window.addEventListener('online', refreshVisible);
     window.addEventListener('offline', pause);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
     document.addEventListener('visibilitychange', refreshVisible);
     serviceWorker?.addEventListener('message', onWorkerMessage);
     return () => {
@@ -220,6 +247,8 @@ export function useOfflineAssemblies(accountKey: string | undefined, canSync: bo
       window.clearInterval(timer);
       window.removeEventListener('online', refreshVisible);
       window.removeEventListener('offline', pause);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
       document.removeEventListener('visibilitychange', refreshVisible);
       serviceWorker?.removeEventListener('message', onWorkerMessage);
     };

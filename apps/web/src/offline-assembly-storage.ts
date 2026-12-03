@@ -14,7 +14,7 @@ const invalidOwner = () => new DOMException('Сеанс локального к�
 type Owner = { generation: string; identity: OfflineIdentity };
 type OfflineLease = { id: string; accountKey: string; generation: string };
 type PackageTarget = { assignmentId: string; revisionId: string };
-type LeaseRow = OfflineLease & { expiresAt: number; staged?: string; stagedTarget?: PackageTarget; interrupted?: boolean };
+type LeaseRow = OfflineLease & { expiresAt: number; browserLock?: true; staged?: string; stagedTarget?: PackageTarget; interrupted?: boolean };
 export type OfflinePackageSuppression = PackageTarget & { reason: 'manual' | 'expired' };
 type SuppressionRow = OfflinePackageSuppression & { accountKey: string };
 type Block = { packageId: string; path: string; index: number; blob: Blob };
@@ -323,19 +323,22 @@ function matches(lease: LeaseRow | undefined, target: OfflineLease): lease is Le
   return !!lease && lease.id === target.id && lease.generation === target.generation && lease.accountKey === target.accountKey;
 }
 
-export function claimOfflineSync(accountKey: string): Promise<OfflineLease | undefined> {
+export function claimOfflineSync(accountKey: string, browserLock = false, signal?: AbortSignal): Promise<OfflineLease | undefined> {
   return transaction<OfflineLease | undefined>('readwrite', (stores, read, done) => {
     read<Owner | undefined>(stores.identity.get(current), owner => {
       if (owner?.identity.key !== accountKey) { done(undefined); return; }
       read<LeaseRow | undefined>(stores.lease.get(current), previous => {
-        if (previous?.generation === owner.generation && previous.expiresAt > Date.now()) { done(undefined); return; }
+        // Полученная блокировка браузера подтверждает, что предыдущая вкладка уже потеряла свою блокировку.
+        const displaced = browserLock && previous?.browserLock === true;
+        if (previous?.generation === owner.generation && previous.expiresAt > Date.now() && !displaced) { done(undefined); return; }
         if (previous?.staged) removeBlocks(stores.blocks, read, previous.staged);
         const lease = { id: token(), accountKey, generation: owner.generation };
-        stores.lease.put({ ...lease, expiresAt: Date.now() + ttl }, current);
+        const row: LeaseRow = { ...lease, expiresAt: Date.now() + ttl, ...(browserLock && { browserLock: true }) };
+        stores.lease.put(row, current);
         done(lease);
       });
     });
-  });
+  }, signal);
 }
 
 function withLease<T>(lease: OfflineLease, work: (stores: Stores, read: Read, active: LeaseRow, done: (value: T) => void) => void,
