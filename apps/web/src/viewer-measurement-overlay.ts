@@ -39,8 +39,9 @@ function contains(rect: ScreenRect, [x, y]: ScreenPoint) {
   return x > rect.left && x < rect.right && y > rect.top && y < rect.bottom;
 }
 
-function nearestLabelCenter(preferred: ScreenPoint, bounds: ScreenRect, obstacles: readonly ScreenRect[], halfWidth: number) {
-  const horizontal = halfWidth + obstacleGap, vertical = labelHalfHeight + obstacleGap;
+export function nearestLabelCenter(preferred: ScreenPoint, bounds: ScreenRect, obstacles: readonly ScreenRect[], halfWidth: number,
+  halfHeight = labelHalfHeight) {
+  const horizontal = halfWidth + obstacleGap, vertical = halfHeight + obstacleGap;
   const blocked = obstacles.map(rect => ({ left: rect.left - horizontal, right: rect.right + horizontal,
     top: rect.top - vertical, bottom: rect.bottom + vertical }));
   if (!blocked.some(rect => contains(rect, preferred))) return preferred;
