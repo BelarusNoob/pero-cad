@@ -15,7 +15,7 @@ const unsupportedSweep = new Error('В текущей модели просмо�
 export type GeometryBudget = { segments: number; triangles: number; holeChecks: number; contourChecks: number };
 type Ring = { segments: Segment[]; sourceIndices: number[] };
 type PanelShape = Pick<ScenePanel, 'plane' | 'contours' | 'edges' | 'holes' | 'milling' | 'min' | 'max' | 'frame' | 'bend'>;
-type SolidShape = Pick<Solid, 'frame' | 'geometry' | 'min' | 'max'>;
+type SolidShape = Pick<Solid, 'frame' | 'geometry' | 'min' | 'max' | 'b3dExtrusionCaps'>;
 type Bounds = Pick<Solid, 'min' | 'max'>;
 type Cut = { kind: 'hole'; hole: Hole } | { kind: 'milling'; milling: Milling };
 
@@ -192,7 +192,7 @@ function canBuildSweep(path: Segment[], profile: Vec2[], budget: GeometryBudget)
   }
 }
 
-function readCut(cut: NativeNode, index: number, thickness: number, offset: Vec2, budget: GeometryBudget): Cut | undefined {
+function readCut(cut: NativeNode, index: number, thickness: number, offset: Vec2, budget: GeometryBudget, importProfile: B3dImportProfile): Cut | undefined {
   const fields = new Set(cut.children.map(field => field.name));
   if (cut.name !== 'Cut' || cut.value !== undefined || fields.size !== cut.children.length ||
       cut.children.some(field => cutFields.includes(field.name) && field.children.length))
@@ -206,6 +206,11 @@ function readCut(cut: NativeNode, index: number, thickness: number, offset: Vec2
   if (['Name', 'Sign'].some(field => fields.has(field) && typeof nativeValue(cut, field) !== 'string'))
     return badNative('некорректное имя или обозначение обработки панели.');
 
+  const storedPath = nativeValue(cut, 'Trajectory');
+  if (importProfile !== '10.13' && Buffer.isBuffer(storedPath) && storedPath.length === 4 && storedPath.readUInt32LE(0) === 0) {
+    ringsOf(curveList(cut, 'Contour', budget), budget);
+    return;
+  }
   const trajectory = curveList(cut, 'Trajectory', budget);
   const [section, ...otherRings] = ringsOf(curveList(cut, 'Contour', budget), budget);
   validateTrajectory(trajectory, budget);
@@ -379,6 +384,16 @@ function cylindricalPanel(node: NativeNode, frame: Frame, thickness: number, wid
   };
 }
 
+export function isUnconfirmedArcSweep(node: NativeNode, budget: GeometryBudget): boolean {
+  const source = nativeValue(node, 'Trajectory');
+  if (!Buffer.isBuffer(source) || source.length < 5 || source.readUInt32LE(0) !== 1 || source[4] !== 18) return false;
+  const path = curveList(node, 'Trajectory', budget);
+  if (path[0].type !== 'arc') return false;
+  validateTrajectory(path, budget);
+  ringsOf(curveList(node, 'Contour', budget), budget);
+  return true;
+}
+
 export function readPanelGeometry(node: NativeNode, world: Frame, budget: GeometryBudget,
   addEdgeMaterial: (edge: NativeNode, thickness: number) => string, profile: B3dImportProfile = '10.13'): {
     shape: PanelShape; unsupportedCuts: number; unsupportedEdges: number;
@@ -397,7 +412,7 @@ export function readPanelGeometry(node: NativeNode, world: Frame, budget: Geomet
   const holes: Hole[] = [], milling: Milling[] = [];
   let unsupportedCuts = 0;
   for (const [index, cut] of cuts.entries()) {
-    const decoded = readCut(cut, index + 1, thickness, offset, budget);
+    const decoded = readCut(cut, index + 1, thickness, offset, budget, profile);
     if (!decoded) unsupportedCuts++;
     else if (decoded.kind === 'hole') holes.push(decoded.hole);
     else milling.push(decoded.milling);
@@ -430,16 +445,71 @@ export function readPanelGeometry(node: NativeNode, world: Frame, budget: Geomet
   return { shape: { ...common, frame, ...bounds }, unsupportedCuts, unsupportedEdges };
 }
 
-export function readSolidGeometry(node: NativeNode, type: number, frame: Frame, budget: GeometryBudget): SolidShape {
+type ExtrusionCaps = NonNullable<Solid['b3dExtrusionCaps']>;
+// В контрольных профилях 23.15 выход плоскостей за торец из-за округления меньше 0,000014 мм.
+const capRoundoffMm = 0.00002;
+const capNormalTolerance = 1e-6;
+const unsupportedCaps = () => badNative('неподдерживаемая экструзия с секущими плоскостями.');
+
+function extrusionCaps(planes: NativeNode[], contours: Segment[][], height: number): ExtrusionCaps {
+  if (planes.length !== 2 || contours.some(loop => loop.some(segment => segment.type !== 'line'))) return unsupportedCaps();
+  const parsed = planes.map(plane => {
+    const fields = new Set(plane.children.map(field => field.name));
+    if (plane.name !== '' || plane.value !== undefined || fields.size !== 4 || plane.children.length !== 4 ||
+        plane.children.some(field => field.children.length) || !['x', 'y', 'z', 'd'].every(name => fields.has(name)))
+      return unsupportedCaps();
+    const x = nativeValue(plane, 'x'), y = nativeValue(plane, 'y'), z = nativeValue(plane, 'z'), d = nativeValue(plane, 'd');
+    if (!measured(x) || !measured(y) || !measured(z) || !measured(d) ||
+        Math.abs(Math.abs(x) - Math.SQRT1_2) > capNormalTolerance ||
+        Math.abs(Math.abs(z) - Math.SQRT1_2) > capNormalTolerance ||
+        Math.abs(y) > capNormalTolerance || Math.abs(Math.hypot(x, y, z) - 1) > capNormalTolerance) return unsupportedCaps();
+    // У наблюдаемых торцевых плоскостей тело лежит в локальном полупространстве n·p + d >= 0.
+    return { z, cap: { slope: [-x / z, y === 0 ? 0 : -y / z] as Vec2, offset: -d / z } };
+  });
+  const lower = parsed.find(plane => plane.z > 0)?.cap, upper = parsed.find(plane => plane.z < 0)?.cap;
+  if (!lower || !upper || Math.sign(lower.slope[0]) === Math.sign(upper.slope[0])) return unsupportedCaps();
+  const [outer] = contours;
+  const [lowerMin, lowerMax] = projectedRange(outer, lower.slope);
+  const [upperMin, upperMax] = projectedRange(outer, upper.slope);
+  const [gapMin] = projectedRange(outer, [upper.slope[0] - lower.slope[0], upper.slope[1] - lower.slope[1]]);
+  if (lowerMin + lower.offset < -capRoundoffMm || upperMax + upper.offset > height + capRoundoffMm ||
+      lowerMax + lower.offset <= capRoundoffMm || upperMin + upper.offset >= height - capRoundoffMm ||
+      gapMin + upper.offset - lower.offset <= capRoundoffMm) return unsupportedCaps();
+  return { lower, upper };
+}
+
+function cappedExtrusionBounds(contours: Segment[][], height: number, frame: Frame, caps: ExtrusionCaps): Bounds {
+  const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
+  for (const ring of contours) for (const segment of ring) {
+    const [u, v] = endpoint(segment, false);
+    for (const { slope, offset } of [caps.lower, caps.upper]) {
+      const z = Math.max(0, Math.min(height, u * slope[0] + v * slope[1] + offset));
+      const point = framePoint(frame, [u, v, z]);
+      for (let axis = 0; axis < 3; axis++) {
+        min[axis] = Math.min(min[axis], point[axis]);
+        max[axis] = Math.max(max[axis], point[axis]);
+      }
+    }
+  }
+  return { min, max };
+}
+
+export function readSolidGeometry(node: NativeNode, type: number, frame: Frame, budget: GeometryBudget,
+  profile: B3dImportProfile = '10.13'): SolidShape {
   const rings = ringsOf(curveList(node, 'Contour', budget), budget);
   let geometry: Solid['geometry'];
+  let solidFrame = frame;
+  let b3dExtrusionCaps: ExtrusionCaps | undefined;
   if (type === 2004) {
     const clips = nativeChild(node, 'ClipPlanes');
-    if (clips?.children.length || clips?.value !== undefined)
-      return badNative('экструзия с секущими плоскостями пока не поддерживается.');
-    const height = positiveDimension(nativeValue(node, 'Thickness'), 'высота экструзии');
+    const raw = nativeValue(node, 'Thickness');
+    const signed = profile !== '10.13' && typeof raw === 'number' && raw < 0;
+    if (clips?.value !== undefined || clips?.children.length && (profile === '10.13' || signed)) return unsupportedCaps();
+    const height = positiveDimension(signed ? -raw : raw, 'высота экструзии');
+    if (signed) solidFrame = { ...frame, origin: framePoint(frame, [0, 0, -height]) };
     const contours = rings.map(ring => ring.segments);
     chargeGeometry(budget, 4 * contours.reduce((total, ring) => total + vertexCount(ring, .1), 0) + 4);
+    if (clips?.children.length) b3dExtrusionCaps = extrusionCaps(clips.children, contours, height);
     geometry = { kind: 'extrusion', height, contours };
   } else {
     const [orbit, ...other] = curveList(node, 'Trajectory', budget);
@@ -452,7 +522,9 @@ export function readSolidGeometry(node: NativeNode, type: number, frame: Frame, 
     chargeGeometry(budget, 2 * divisions * vertexCount(profile, .045));
     geometry = { kind: 'turned', profile };
   }
-  const bounds = geometryBounds(geometry, frame);
+  const bounds = b3dExtrusionCaps && geometry.kind === 'extrusion'
+    ? cappedExtrusionBounds(geometry.contours, geometry.height, solidFrame, b3dExtrusionCaps)
+    : geometryBounds(geometry, solidFrame);
   checkImportBounds(bounds);
-  return { ...bounds, geometry, frame };
+  return { ...bounds, geometry, frame: solidFrame, ...(b3dExtrusionCaps && { b3dExtrusionCaps }) };
 }

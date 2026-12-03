@@ -1,5 +1,6 @@
 import type { SketchDimension, SketchMaterial, SketchPoint, SketchProjection, SketchView, SketchViewId } from './approval-sketch-types.js';
 import { unresolvedFastenersNote } from './b3d-fastener-coverage.js';
+import { b3dBodyCoverageNotes } from './b3d-preview-coverage.js';
 import { glbParts, glbTriangles, readGlbArtifact, type GlbArtifact, type GlbPart, type WorldTriangle } from './glb-artifact.js';
 import type { PreviewPart, Scene, ScenePanel, Solid, Vec3 } from './spec.js';
 
@@ -276,17 +277,19 @@ function makeView(
   const partial = unmatched || meshes.length !== expected.length;
   const extents = meshExtents(meshes);
   const triangles = meshes.flatMap(mesh => mesh.triangles);
-  const { dimensions: autoDimensions, limitedModules } = extents
+  const coverageNotes = b3dBodyCoverageNotes(scene);
+  const { dimensions: autoDimensions, limitedModules } = extents && !coverageNotes.length
     ? automaticDimensions(scene, expected, meshes, extents, frame, partial)
     : { dimensions: [], limitedModules: false };
   const { paths, vertices } = drawingPaths(triangles, frame);
   const notes: string[] = [];
-  if (partial) notes.push('На виде показана часть сохранённой геометрии. Общий габарит требует сверки.');
+  if (partial || coverageNotes.length) notes.push('На виде показана часть сохранённой геометрии. Общий габарит требует сверки.');
   if (limitedModules) notes.push(`На одном виде показаны размеры первых ${maxModuleViews} подтверждённых модулей.`);
   if (note) notes.push(note);
   if (extents && !paths.length) notes.push('В этой проекции детали расположены ребром к листу.');
   if (scene.unresolvedB3dFasteners) notes.push(unresolvedFastenersNote(scene.unresolvedB3dFasteners));
   if (scene.importWarnings?.length) notes.push('Часть записей обработки требует сверки с исходным B3D.');
+  notes.push(...coverageNotes);
   return { id, title: viewTitles[id], widthMm: frame.widthMm, heightMm: frame.heightMm,
     paths, anchors: snapAnchors(vertices, autoDimensions), autoDimensions, ...(notes.length && { note: notes.join(' ') }) };
 }

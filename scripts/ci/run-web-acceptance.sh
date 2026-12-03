@@ -141,6 +141,14 @@ node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/edge-treatment.b3d" --ed
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
   --base-url "$base_url" --file "$tmp/edge-treatment.b3d" --parts 1 --width 500 --height 300 --depth 18 \
   --b3d-edge-treatment > "$output/cad-b3d-edge-treatment.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/signed-extrusion.b3d" --signed-extrusion
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/signed-extrusion.b3d" --parts 2 --width 60 --height 20 --depth 50 \
+  --b3d-extrusion > "$output/cad-b3d-extrusion.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/bend-reference.b3d" --bend-reference
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/bend-reference.b3d" --parts 1 --width 100 --height 80 --depth 50 \
+  --b3d-bend-reference > "$output/cad-b3d-bend-reference.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-resumable-upload.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 \
   > "$output/cad-resumable-upload.json"

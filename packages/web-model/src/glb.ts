@@ -48,7 +48,7 @@ function signed(points: Vec2[]) {
 function winding(points: Vec2[], positive: boolean): Vec2[] {
   return signed(points) > 0 === positive ? points : [...points].reverse();
 }
-function panelMesh(p: ScenePanel, bands = new Map<string, MeshData>()): MeshData {
+function panelMesh(p: ScenePanel, bands = new Map<string, MeshData>(), depthAt?: (point: Vec2, depth: number) => number): MeshData {
   const [u, v, n] = axes[p.plane],
     thick = p.bend?.thickness ?? p.frame?.thickness ?? p.max[n] - p.min[n];
   const contours = p.contours ?? [
@@ -113,7 +113,7 @@ function panelMesh(p: ScenePanel, bands = new Map<string, MeshData>()): MeshData
     ? 2 * bend.outerRadius * Math.acos(1 - Math.min(0.1, bend.outerRadius / 8) / bend.outerRadius)
     : Infinity;
   function at(pt: Vec2, t: number): Vec3 {
-    if (p.frame) return position(p.frame, pt[0], pt[1], t);
+    if (p.frame) return position(p.frame, pt[0], pt[1], depthAt ? depthAt(pt, t) : t);
     if (!bend) return flatPoint(p.plane, p.min, pt[0], pt[1], t);
     const angle = (bend.startDegrees * Math.PI) / 180 + pt[0] / bend.outerRadius,
       r = bend.outerRadius - t;
@@ -212,7 +212,12 @@ function panelMesh(p: ScenePanel, bands = new Map<string, MeshData>()): MeshData
 }
 function solidMesh(s: Solid): MeshData {
   const g = s.geometry;
-  if (g.kind === 'extrusion')
+  if (g.kind === 'extrusion') {
+    const caps = s.b3dExtrusionCaps;
+    const depthAt = caps && (([u, v]: Vec2, depth: number) => {
+      const { slope, offset } = depth === 0 ? caps.lower : caps.upper;
+      return Math.max(0, Math.min(g.height, u * slope[0] + v * slope[1] + offset));
+    });
     return panelMesh({
       id: s.id,
       moduleId: s.moduleId,
@@ -226,7 +231,8 @@ function solidMesh(s: Solid): MeshData {
       edges: [],
       contours: g.contours,
       frame: { ...s.frame, width: 1, height: 1, thickness: g.height },
-    });
+    }, undefined, depthAt);
+  }
   const mesh: MeshData = { pos: [], norm: [] };
   if (g.kind === 'turned') {
     // A rotated curved meridian can lose precision in both sampling steps.
@@ -537,7 +543,7 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
   for (const solid of scene.solids ?? []) {
     const material = scene.materials[materialIndex.get(solid.materialId) ?? -1];
     // The grain on flat travertine faces is defined relative to world up.
-    if (Math.abs(Math.hypot(...solid.frame.rotation) - 1) >= 1e-8 ||
+    if (solid.b3dExtrusionCaps || Math.abs(Math.hypot(...solid.frame.rotation) - 1) >= 1e-8 ||
         (solid.geometry.kind === 'extrusion' && material && finishImage(material) === 'light-travertine-grain')) continue;
     const key = JSON.stringify(solid.geometry);
     solidKeys.set(solid, key);
@@ -788,6 +794,7 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
         const opacity = baseId === 'front-glass-bronze-6' ? .37 : baseId === 'front-glass-graphite-6' ? 0.38 : baseId === 'front-glass-clear-6' ? 0.17 : 1;
         return {
           name: m.name,
+          ...(m.doubleSided === true ? { doubleSided: true } : {}),
           extras: { materialId: m.id, ...(m.product ? { product: m.product } : {}),
             ...(m.panelLayers ? { panelLayers: m.panelLayers } : {}),
             ...(m.appearanceEstimate ? { appearanceEstimate: true } : {}), ...(m.thicknessEstimate ? { thicknessEstimate: true } : {}) },
