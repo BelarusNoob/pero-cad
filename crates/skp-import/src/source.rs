@@ -1,5 +1,7 @@
 use crate::Result;
-use skpwright::{Container, Diagnostic, LayerFolder, Model, detect_container};
+use skpwright::{
+    Container, Diagnostic, LayerFolder, Model, Scene, SceneProperties, detect_container,
+};
 use std::collections::BTreeSet;
 
 pub const INPUT_LIMIT: usize = 250 * 1024 * 1024;
@@ -172,12 +174,52 @@ pub struct Visibility {
     hidden_layers: BTreeSet<u16>,
 }
 
+fn saved_section_matches_root(model: &Model, page: &Scene) -> bool {
+    let [pid] = page.active_section_planes.as_slice() else {
+        return false;
+    };
+    if *pid == 0
+        || !page.saved.has(SceneProperties::ACTIVE_SECTION_PLANES)
+        || !page.saved.has(SceneProperties::STYLE_AND_FOG)
+    {
+        return false;
+    }
+    let Some(root) = model.geometry.iter().find(|run| run.def_index.is_none()) else {
+        return false;
+    };
+    if root.active_section != Some(*pid)
+        || model
+            .geometry
+            .iter()
+            .any(|run| !std::ptr::eq(run, root) && run.active_section.is_some())
+    {
+        return false;
+    }
+    let mut planes = root.sections.iter().filter(|plane| plane.pid == *pid);
+    if planes.next().is_none_or(|plane| plane.hatch.is_some()) || planes.next().is_some() {
+        return false;
+    }
+    let (Some(current), Some(saved)) = (model.rendering.as_ref(), page.rendering.as_ref()) else {
+        return false;
+    };
+    // Геометрию сечения рассчитывает обычный путь корневой плоскости.
+    current.section_cuts()
+        && current.section_display == saved.section_display
+        && current.section_cut_color == saved.section_cut_color
+        && current.section_cut_width == saved.section_cut_width
+        && current.section_fill == saved.section_fill
+        && current.section_fill != Some(true)
+        && current.default_section_fill_style == saved.default_section_fill_style
+}
+
 impl Visibility {
     pub fn from_model(model: &Model) -> Result<Self> {
         let active = model
             .selected_scene
             .and_then(|index| model.scenes.get(index));
-        if active.is_some_and(|page| !page.active_section_planes.is_empty()) {
+        if active.is_some_and(|page| {
+            !page.active_section_planes.is_empty() && !saved_section_matches_root(model, page)
+        }) {
             return Err("Сохраните SKP с отключёнными секущими плоскостями.");
         }
         let hidden_pids = active
@@ -234,5 +276,80 @@ impl Visibility {
             return Err("Недопустимая ссылка на слой объекта SKP.");
         }
         Ok(!self.hidden_layers.contains(&layer))
+    }
+}
+
+#[cfg(test)]
+#[path = "../tests/support/mod.rs"]
+mod test_support;
+
+#[cfg(test)]
+mod saved_scene_tests {
+    use super::{Visibility, decode, test_support::fixture};
+    use crate::SavedSectionPlane;
+
+    #[test]
+    fn restores_confirmed_root_sections_from_six_native_saved_scenes() {
+        let mut rejected = Vec::new();
+        for (version, file, pid, normal, elevation_mm) in [
+            ("2017", "annotation-order.skp", 18788, [0., 0., -1.], 0.),
+            ("2017", "feature-pack.skp", 18788, [0., 0., -1.], 0.),
+            ("2017", "house-plus.skp", 5384, [0., -1., 0.], 1566.8625),
+            ("2026", "annotation-order.skp", 18788, [0., 0., -1.], 0.),
+            ("2026", "feature-pack.skp", 18788, [0., 0., -1.], 0.),
+            ("2026", "house-plus.skp", 6480, [0., -1., 0.], 1566.8625),
+        ] {
+            let model = decode(&fixture(version, file)).unwrap();
+            let index = model.selected_scene.unwrap();
+            let root = model
+                .geometry
+                .iter()
+                .find(|run| run.def_index.is_none())
+                .unwrap();
+            assert_eq!(model.scenes[index].active_section_planes, [pid]);
+            assert_eq!(root.active_section, Some(pid));
+            let visibility = match Visibility::from_model(&model) {
+                Ok(visibility) => visibility,
+                Err(error) => {
+                    rejected.push(format!("{version}/{file}: {error}"));
+                    continue;
+                }
+            };
+            for &hidden in &model.scenes[index].hidden_entities {
+                assert!(!visibility.visible(false, hidden, 0).unwrap());
+            }
+            let section = SavedSectionPlane::from_root(&model, root).unwrap().unwrap();
+            assert_eq!(section.normal, normal);
+            assert!((section.constant_mm - elevation_mm).abs() < 1e-8);
+            assert_eq!(section.line_color, "#000000");
+            assert_eq!(section.line_width_px, 3);
+        }
+        assert!(rejected.is_empty(), "{}", rejected.join("\n"));
+    }
+
+    #[test]
+    fn rejects_saved_sections_with_different_planes_or_rendering() {
+        let mut model = decode(&fixture("2026", "house-plus.skp")).unwrap();
+        let index = model.selected_scene.unwrap();
+        let original = model.scenes[index].clone();
+        model.scenes[index].active_section_planes[0] += 1;
+        assert!(Visibility::from_model(&model).is_err());
+        model.scenes[index] = original.clone();
+        model.scenes[index]
+            .rendering
+            .as_mut()
+            .unwrap()
+            .section_cut_width += 1;
+        assert!(Visibility::from_model(&model).is_err());
+        model.scenes[index] = original.clone();
+        model.scenes[index]
+            .rendering
+            .as_mut()
+            .unwrap()
+            .section_display &= !2;
+        assert!(Visibility::from_model(&model).is_err());
+        model.scenes[index] = original;
+        model.scenes[index].rendering.as_mut().unwrap().section_fill = Some(true);
+        assert!(Visibility::from_model(&model).is_err());
     }
 }
