@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 
 const scriptUrl = new URL('./run-web-acceptance.sh', import.meta.url);
 const workflowUrl = new URL('../../.github/workflows/website.yml', import.meta.url);
+const pullRequestWorkflowUrl = new URL('../../.github/workflows/website-pull-request.yml', import.meta.url);
 const expectedGroups = {
   'reference-images': ['reference-images'],
   'mobile-planner': ['cad-mobile-planner'],
@@ -45,7 +46,8 @@ const legacyGroups = {
 };
 
 test('Относит каждый отчёт браузерного сценария к одному набору', async () => {
-  const [script, workflow] = await Promise.all([readFile(scriptUrl, 'utf8'), readFile(workflowUrl, 'utf8')]);
+  const [script, workflow, pullRequest] = await Promise.all([scriptUrl, workflowUrl, pullRequestWorkflowUrl]
+    .map(url => readFile(url, 'utf8')));
   const entries = Array.from(script.matchAll(/^\s*browser_case ([a-z0-9-]+) ([a-z0-9-]+) \S+/gmu),
     ([, group, report]) => [group, report]);
   assert.ok(/if run_suite reference-images; then\s+time_case reference-images env PERO_ACCEPTANCE_INVITE_FILE="\$tmp\/invite" node scripts\/web-live-check\.mjs[\s\\]+--base-url "\$base_url" --mode ci --digest "\$digest" --output "\$output"/u.test(script),
@@ -59,9 +61,11 @@ test('Относит каждый отчёт браузерного сценар
     assert.deepEqual(actual.sort(), [...expected].sort(), group);
   }
   assert.ok(entries.every(([group]) => Object.hasOwn(expectedGroups, group)));
-  const matrix = /^ {8}suite: \[([^\]]+)\]$/mu.exec(workflow)?.[1]?.split(/,\s*/u);
-  assert.equal(matrix?.length, 15);
-  assert.deepEqual(matrix.sort(), [...matrixSuites].sort());
+  for (const [name, source] of [['release', workflow], ['pull request', pullRequest]]) {
+    const matrix = /^ {8}suite: \[([^\]]+)\]$/mu.exec(source)?.[1]?.split(/,\s*/u);
+    assert.equal(matrix?.length, 15, name);
+    assert.deepEqual(matrix.sort(), [...matrixSuites].sort(), name);
+  }
   assert.doesNotMatch(script, /\bnode\s+"?scripts\/acceptance\/browser\/(?!\$script\.mjs)[^\s]+\.mjs/u);
 });
 
