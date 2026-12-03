@@ -4,6 +4,7 @@ export type PartLabelCandidate = {
   partId: string;
   name: string;
   number?: string;
+  modelIndex?: number;
   groupName?: string;
   sizeMm?: [number, number, number];
   drawingAvailable: boolean;
