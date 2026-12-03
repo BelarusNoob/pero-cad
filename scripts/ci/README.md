@@ -8,7 +8,7 @@ Each run builds one Linux amd64 OCI archive. A trusted push transfers the candid
 
 The pull request caller uses a local copy of the exact archived digest and runs the same browser suites. Docker loads it into its containerd store or pulls it through a temporary loopback registry with a legacy store.
 
-Trusted web builds use the private `pero-cad-buildcache:web` cache. The weekly audit keeps the active cache and prunes old untagged manifests of the BuildKit cache type. The web image has separate dependency and source layers. A fixed epoch lets BuildKit reproduce the compressed bytes of unchanged layers across releases.
+Production uses the private `pero-cad-buildcache:web` cache. The weekly audit keeps the active cache and prunes old untagged BuildKit manifests. Trusted staging pushes use their own GitHub Actions BuildKit cache with bounded read and write times. The web image has separate dependency and source layers. A fixed epoch lets BuildKit reproduce the compressed bytes of unchanged layers across releases.
 
 The OpenCode image is keyed by a hash of its Dockerfile, pinned base image, ignore rules, config, npm manifest and lock. The publisher builds and checks it offline when that key has no image yet. Both images carry their source repository and build revision labels.
 
