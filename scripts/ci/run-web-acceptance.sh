@@ -246,6 +246,18 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-pr
   --base-url "$base_url" --file "$tmp/measurements.b3d" --next-file "$tmp/reference-tumba.b3d" \
   --preview-file "$tmp/measurements.skp" \
   --skp-production-file crates/skp-import/tests/fixtures/ocl-board-2017.skp > "$output/cad-production-sheet.json"
+for fixture in \
+  '2017 attributes 197 609.6 601.6625 47.66625 1de8005136e34bc45fded50af5f977a3be6340920dc8a2699f8ac732461e6558' \
+  '2017 house 64 9144.002 2540 9182.100 9cd2689df7c1bf0d1ce0d496e4e83c9367abab6d8ff3e21dc9bb8162e982dd30' \
+  '2026 house 64 9144.002 2540 9182.100 f32845d84f38769b275f295afc37abd814eaf0a1f6481b31c8d5035b3f8b3623'; do
+  read -r version name parts width height depth expected_hash <<< "$fixture"
+  curl --fail --silent --show-error --retry 3 \
+    "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/$name.skp" \
+    --output "$tmp/$name-$version.skp"
+  PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+    --base-url "$base_url" --file "$tmp/$name-$version.skp" --parts "$parts" --sha256 "$expected_hash" \
+    --width "$width" --height "$height" --depth "$depth" > "$output/cad-skp-$name-$version.json"
+done
 docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
   pero-b3d-export /tmp/production-checks.b3d
   cat /tmp/production-checks.b3d
