@@ -23,6 +23,7 @@ import { snapLineMeasurement, snapMeasurement } from './viewer-measurements';
 import type { ViewerMeasurementOptions } from './viewer-measurements';
 import { MotionPlayer } from './viewer-motion';
 import type { MotionTargets } from './viewer-motion';
+import { createViewerSection } from './viewer-section';
 import { disposeScene, isPrimaryGlbPrimitive, loadLocalGlb, loadReviewTexture, readGlbNativeEdges } from './three-assets';
 import type { CameraAngle, GlbNativeEdges } from './three-assets';
 import { createWallEditorOverlay, floorPointAt, wallCentimetres, wallLengthMm } from './wall-editor-overlay';
@@ -122,6 +123,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const depthSign = viewerDepthSign(scene);
   modelFrame.scale.z = depthSign;
   world.add(modelFrame);
+  const section = scene.sectionPlane && createViewerSection(scene.sectionPlane, modelFrame, world, visibleObject);
+  if (section) renderer.localClippingEnabled = true;
 
   const sourceParts = sceneParts(scene);
   const opaqueFasteners = new Set(fastenerPartIds(sourceParts));
@@ -183,6 +186,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const white = new T.MeshStandardMaterial({ color: 0xe3e7e9, roughness: .82, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 1 });
   const invisible = new T.MeshBasicMaterial({ visible: false });
   const sharedMaterials = new Set<T.Material>([standardEdge, wireEdge, selectedEdge, selectedLine, fastenerEdge, fastenerWire, selection, white, invisible]);
+  if (section) for (const material of sharedMaterials) section.clipMaterials(material);
   const xrayMaterials = new Map<T.Material, { material: T.Material; release: () => void }>();
   const abort = new AbortController();
   const ray = new T.Raycaster();
@@ -232,6 +236,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let phase: ViewerPhase = 'loading';
   let loadingFullModel = false;
   let pointer: { id: number; x: number; y: number } | undefined;
+  let pendingTouchPick: { id: number; x: number; y: number; pick: ViewerPick } | undefined;
   let wallEditor: WallEditor | undefined;
   let wallLayer: ReturnType<typeof createWallEditorOverlay> | undefined;
   let lengthEditing = false;
@@ -309,6 +314,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function render() {
+    section?.renderOutline();
     renderer.render(world, camera);
     const context = overlay.getContext('2d');
     if (!context) return;
@@ -546,6 +552,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   function applyLineDisplay(part: PartLine) {
     part.line.visible = partVisible(part.id);
     part.line.material = options.selected === part.id ? selectedLine : options.panelStyle === 'wire' ? wireEdge : part.original;
+    section?.clipMaterials(part.line.material);
   }
 
   function xrayMaterial(base: T.Material) {
@@ -588,6 +595,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     } else {
       part.mesh.material = base;
     }
+    section?.clipMaterials(part.mesh.material);
     const highlighted = part.mesh.visible && highlightedFasteners.has(part.id);
     if (part.edges) {
       part.edges.visible = part.mesh.visible;
@@ -631,6 +639,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (!moveExplosion && model && explosionAmount && explosionPlan.reach)
       moveExplosion = bindExplosion(modelFrame, model, explosionAnchors, explosionPlan.offsets);
     moveExplosion?.(explosionAmount);
+    section?.moved();
   }
 
   function setExplosion(amount: number) {
@@ -832,6 +841,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       }
     }
     modelFrame.add(root);
+    section?.bind(records.map(record => record.mesh));
     const anchors = new Map<string, Set<T.Object3D>>();
     for (const { id, anchor } of [...records, ...lines]) {
       if (!anchors.has(id)) anchors.set(id, new Set());
@@ -964,7 +974,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     pointer = event.button === 0 && event.isPrimary ? { id: event.pointerId, x: event.clientX, y: event.clientY } : undefined;
   };
   const pointerMove = (event: PointerEvent) => {
-    if (pointer?.id === event.pointerId && Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 8) pointer = undefined;
+    if (pointer?.id === event.pointerId && Math.hypot(pointer.x - event.clientX, pointer.y - event.clientY) > 8) {
+      pointer = undefined;
+      pendingTouchPick = undefined;
+    }
     movePlacement(event);
     const hovering = event.pointerType === 'touch'
       ? !multiTouch && drawingTouches.has(event.pointerId)
@@ -1002,6 +1015,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     placementGesture.cancelPointer(event);
     updatePointerControls();
     pointer = undefined;
+    pendingTouchPick = undefined;
     clearDrawingHover();
   };
   const placementCaptureLost = (event: PointerEvent) => {
@@ -1025,7 +1039,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   const pickAt = (clientX: number, clientY: number) => {
     const point = pointerRay(clientX, clientY);
     if (!point) return;
-    const touched = ray.intersectObjects(visibleGeometry(), false)[0];
+    const hits = ray.intersectObjects(visibleGeometry(), false);
+    const touched = section ? hits.find(hit => section.contains(hit.point)) : hits[0];
     const part = touched && (recordsByMesh.get(touched.object) ?? recordsByLine.get(touched.object));
     return part ? { id: part.id, point } : undefined;
   };
@@ -1046,6 +1061,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const point = pointerRay(event.clientX, event.clientY, tolerance);
     if (!point) return;
     const hit = ray.intersectObjects<T.Mesh | T.LineSegments>(visibleGeometry(), false).find(intersection => {
+      if (section && !section.contains(intersection.point)) return false;
       const paint = intersection.object.material;
       const material = Array.isArray(paint) ? paint[intersection.face?.materialIndex ?? 0] : paint;
       return material?.visible && (!material.transparent || material.opacity > 0);
@@ -1053,13 +1069,13 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (!hit) return;
     const line = recordsByLine.get(hit.object);
     if (line) {
-      measurements.onPick(snapLineMeasurement(line.id, hit, line.line, point, tolerance, asPixel, modelFrame));
+      measurements.onPick(snapLineMeasurement(line.id, hit, line.line, point, tolerance, asPixel, modelFrame, section?.contains));
       return;
     }
     const part = recordsByMesh.get(hit.object);
     if (!part) return;
     measurements.onPick(snapMeasurement(part.id, { ...hit, object: part.mesh }, point, tolerance,
-      asPixel, modelFrame, () => ensureOutline(part)));
+      asPixel, modelFrame, () => ensureOutline(part), section?.contains));
   }
   const placementGesture = createPlacementGesture({
     editor: () => wallEditor?.active ? undefined : placementEditor,
@@ -1098,7 +1114,28 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     }
     if (measurements.enabled) { measureAt(event); return; }
     const picked = pickAt(event.clientX, event.clientY);
+    if (picked && event.pointerType === 'touch') {
+      // Меню открывается после фиксации цели click, чтобы действие не получило первый тап.
+      pendingTouchPick = { id: event.pointerId, x: event.clientX, y: event.clientY, pick: { ...picked, touch: true } };
+      return;
+    }
     onSelect(picked ? { id: picked.id, point: picked.point, touch: event.pointerType === 'touch' } : undefined);
+  };
+  const clearPendingTouchPick = () => { pendingTouchPick = undefined; };
+  const finishTouchPick = (event: MouseEvent) => {
+    const pending = pendingTouchPick;
+    clearPendingTouchPick();
+    if (!pending || event.button !== 0 || !event.detail) return;
+    if ('pointerType' in event && event.pointerType && event.pointerType !== 'touch') return;
+    if ('pointerId' in event && typeof event.pointerId === 'number' && event.pointerId > 0) {
+      if (event.pointerId !== pending.id) return;
+    } else if (Math.hypot(event.clientX - pending.x, event.clientY - pending.y) > 8) return;
+    // Браузер может перенаправить click соседней кнопке при уточнении попадания пальцем.
+    if (event.target !== renderer.domElement) {
+      event.preventDefault();
+      event.stopPropagation();
+    }
+    onSelect(pending.pick);
   };
   const contextMenu = (event: MouseEvent) => {
     event.preventDefault();
@@ -1166,6 +1203,9 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   renderer.domElement.addEventListener('dragover', dragOver);
   renderer.domElement.addEventListener('drop', drop);
   renderer.domElement.addEventListener('dragleave', dragLeave);
+  window.addEventListener('pointerdown', clearPendingTouchPick, { capture: true, signal: abort.signal });
+  window.addEventListener('click', finishTouchPick, { capture: true, signal: abort.signal });
+  window.addEventListener('blur', clearPendingTouchPick, { signal: abort.signal });
   window.addEventListener('blur', cancelPlacement);
   window.addEventListener('keydown', cancelPlacementKey);
   stage.addEventListener('pointerleave', pointerLeave);
@@ -1177,7 +1217,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (moving) updateMotionDisplay();
     const addedOutlines = addOutlines();
     const orbiting = controls.update();
-    if ((moving || addedOutlines) && !orbiting) render();
+    if ((moving || addedOutlines || section?.pending()) && !orbiting) render();
   });
   setWallEditor(initialWallEditor);
   setPlacementEditor(initialPlacementEditor);
@@ -1246,6 +1286,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       clearXrayMaterials();
       wallLayer?.close();
       placementLayer?.close();
+      section?.close();
       disposeScene(world, sharedMaterials);
       for (const material of sharedMaterials) material.dispose();
       reflection?.dispose();
