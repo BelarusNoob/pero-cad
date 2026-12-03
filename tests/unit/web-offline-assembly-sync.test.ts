@@ -92,6 +92,30 @@ describe('Онлайн-сверка проверенных комплектов'
     expect(denied).not.toHaveBeenCalled();
   });
 
+  it('пропускает загрузку удалённой редакции, если хранилище подавило автозагрузку', async () => {
+    storage.listOfflinePackages.mockResolvedValue([]);
+    const fetch = vi.fn().mockResolvedValueOnce(Response.json({ assignments: [changed] }));
+    vi.stubGlobal('fetch', fetch);
+    const { run } = start();
+    storage.startOfflinePackage.mockResolvedValue(undefined);
+    await run();
+    expect(storage.startOfflinePackage).toHaveBeenCalledExactlyOnceWith(claim, changed, expect.any(AbortSignal));
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(storage.discardOfflinePackage).not.toHaveBeenCalled();
+  });
+
+  it('отмечает нехватку места, отбрасывая только загружаемую копию', async () => {
+    storage.listOfflinePackages.mockResolvedValue([saved('прежний комплект', oldAssignment)]);
+    storage.writeOfflineBlock.mockRejectedValueOnce(new DOMException('Хранилище заполнено.', 'QuotaExceededError'));
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ assignments: [changed] }))
+      .mockResolvedValueOnce(verifiedResponse(changed)));
+    const { run } = start();
+    await expect(run()).resolves.toBe(true);
+    expect(storage.discardOfflinePackage).toHaveBeenCalledOnce();
+    expect(storage.promoteOfflinePackage).not.toHaveBeenCalled();
+    expect(storage.clearDeniedOfflineOwner).not.toHaveBeenCalled();
+  });
+
   it('пропускает сверку по неполному или невалидному списку и при ошибке транспорта', async () => {
     vi.stubGlobal('fetch', vi.fn().mockResolvedValueOnce(Response.json({ assignments: [] }, { status: 206 }))
       .mockResolvedValueOnce(Response.json({ assignments: [changed, changed] }))

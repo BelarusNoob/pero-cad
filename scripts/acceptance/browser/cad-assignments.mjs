@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -16,11 +16,14 @@ const { values } = parseArgs({ options: {
   'scan-labels': { type: 'boolean' },
   'offline-package': { type: 'boolean' },
   'assembly-feedback': { type: 'boolean' },
+  'offline-retention': { type: 'boolean' },
+  'assembly-push': { type: 'boolean' },
 } });
 const base = loopback(values['base-url']);
 const container = values['mail-container'];
 assert.ok(values.file && Boolean(container) !== Boolean(values['mail-origin']), 'Укажите файл B3D и один способ чтения изолированной почты.');
 assert.ok(!values['assembly-feedback'] || values['offline-package'], 'Для проверки передачи замечаний нужен офлайн-комплект.');
+assert.ok(!values['offline-retention'] || values['offline-package'], 'Для проверки срока хранения нужен офлайн-комплект.');
 const parts = Number(values.parts ?? 80);
 const width = Number(values.width ?? 390);
 const unresolvedFasteners = Number(values['unresolved-fasteners'] ?? 0);
@@ -66,6 +69,21 @@ try {
   const mobile = { viewport: { width, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true };
   const owner = await browser.newContext(mobile);
   const assembler = await browser.newContext(mobile);
+  if (values['assembly-push']) {
+    await assembler.grantPermissions(['notifications'], { origin: base });
+    const crypto = createECDH('prime256v1');
+    const pushFixture = { endpoint: `https://fcm.googleapis.com/wp/ci-${batch}`, expirationTime: null,
+      keys: { p256dh: crypto.generateKeys().toString('base64url'), auth: randomBytes(16).toString('base64url') } };
+    await assembler.addInitScript(data => {
+      let active = null;
+      PushManager.prototype.getSubscription = async function () { return active; };
+      PushManager.prototype.subscribe = async function (options) {
+        if (!options?.userVisibleOnly || !options?.applicationServerKey) throw Error('Нет параметров Web Push.');
+        active = { options, toJSON: () => data, unsubscribe: async () => { active = null; return true; } };
+        return active;
+      };
+    }, pushFixture);
+  }
   const errors = [];
   const api = base + '/api/web/';
   const post = (context, path, data) => context.request.post(api + path, { data });
@@ -340,6 +358,54 @@ try {
     await model.waitFor();
   }
 
+  if (values['offline-retention'] || values['assembly-push']) {
+    await page.getByRole('button', { name: 'К назначениям', exact: true }).tap();
+    await page.getByRole('heading', { name: 'Рабочее место сборщика', exact: true }).waitFor();
+    if (values['offline-retention']) {
+      const currentCopy = page.locator(`[data-offline-ready="${revisionId}"]`);
+      await currentCopy.waitFor();
+      await assembler.setOffline(true);
+      await page.clock.setFixedTime(new Date(Date.now() + 123 * 24 * 60 * 60 * 1000));
+      await page.reload();
+      await page.getByText('Нет сохранённых назначений. Подключитесь к сети, чтобы загрузить комплекты.', { exact: true }).waitFor();
+      await page.clock.setFixedTime(new Date());
+      await assembler.setOffline(false);
+      await page.locator('[data-offline-removed="expired"]').waitFor();
+      const download = page.getByRole('button', { name: 'Скачать офлайн', exact: true });
+      await download.tap();
+      await currentCopy.waitFor({ timeout: 125_000 });
+      await page.getByRole('button', { name: 'Удалить офлайн-копию', exact: true }).tap();
+      await page.locator('[data-offline-removed="manual"]').waitFor();
+      await page.reload();
+      await page.locator('[data-offline-removed="manual"]').waitFor();
+      assert.equal(await currentCopy.count(), 0);
+      if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-offline-retention-${width}.png`), animations: 'disabled' });
+    }
+    if (values['assembly-push']) {
+      await page.getByRole('button', { name: 'Включить уведомления', exact: true }).tap();
+      await page.getByText('Уведомления включены на этом устройстве.', { exact: true }).waitFor();
+      const devtools = await assembler.newCDPSession(page);
+      let registrationId;
+      devtools.on('ServiceWorker.workerRegistrationUpdated', ({ registrations }) => {
+        registrationId ??= registrations.find(item => !item.isDeleted && item.scopeURL === base + '/')?.registrationId;
+      });
+      try {
+        await devtools.send('ServiceWorker.enable');
+        for (let tries = 0; !registrationId && tries < 40; tries++) await pause(100);
+        assert.ok(registrationId, 'У тестового приложения зарегистрирован service worker.');
+        await devtools.send('ServiceWorker.deliverPushMessage', { origin: base, registrationId,
+          data: JSON.stringify({ type: 'assembly-assignment' }) });
+        await page.waitForFunction(async () => (await (await navigator.serviceWorker.ready).getNotifications({ tag: 'pero-assembly-assignment' }))
+          .some(notice => notice.title === 'PERO CAD' && notice.body === 'Назначения обновились.'));
+      } finally { await devtools.detach(); }
+      if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-notifications-${width}.png`), animations: 'disabled' });
+      await page.getByRole('button', { name: 'Отключить уведомления', exact: true }).tap();
+      await page.getByRole('button', { name: 'Включить уведомления', exact: true }).waitFor();
+    }
+    await page.getByRole('link', { name: 'Открыть модель', exact: true }).tap();
+    await model.waitFor();
+  }
+
   if (values['pinned-labels']) {
     const labels = await owner.request.get(api + projectPath + '/revisions/' + revisionId + '/labels');
     assert.equal(labels.status(), 200);
@@ -391,6 +457,10 @@ try {
     const { assignment: updatedAssignment } = await reassigned.json();
     assert.equal(updatedAssignment.id, assignment.id);
     assert.equal(updatedAssignment.revision.id, updatedRevision);
+    if (values['offline-retention']) {
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await page.locator(`[data-offline-ready="${updatedRevision}"]`).waitFor({ timeout: 125_000 });
+    }
 
     const assetPath = `/api/web/assembly/assignments/${assignment.id}/revisions/`;
     const assetRequests = [];
@@ -442,6 +512,8 @@ try {
     scannedLabel: values['scan-labels'] || undefined,
     offlinePackage: values['offline-package'] || undefined,
     assemblyFeedback: values['assembly-feedback'] || undefined,
+    offlineRetention: values['offline-retention'] || undefined,
+    assemblyPush: values['assembly-push'] || undefined,
     width, unresolvedFasteners, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
