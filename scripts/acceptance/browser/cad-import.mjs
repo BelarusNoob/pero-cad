@@ -74,7 +74,7 @@ async function checkAssemblyWarningContrast(page, screenshots) {
 
 export async function runCadImport({ baseUrl, file, fixtureId = basename(file), partCount, dimensions, toleranceMm = .02,
   sha256, bytes: expectedBytes, nativeDetails, embeddedPng, profiledCount, profiledDepth, inspectScene, expectedGroupChain,
-  b3dPreviewMesh, b3dCatalogMesh, b3dEdgeTreatment, b3dExtrusion, b3dBendReference, b3dReferenceCurves, screenshots }) {
+  b3dPreviewMesh, b3dCatalogMesh, b3dEdgeTreatment, b3dExtrusion, b3dBendReference, b3dReferenceCurves, skpImageTextureSha, screenshots }) {
   const base = cadAcceptanceOrigin(baseUrl);
   const invite = (process.env.PERO_ACCEPTANCE_INVITE_FILE
     ? await readFile(process.env.PERO_ACCEPTANCE_INVITE_FILE, 'utf8')
@@ -128,6 +128,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     let b3dBodies;
     let b3dLines;
     let warningContrast;
+    let skpImage;
     if (b3dPreviewMesh || b3dCatalogMesh) {
       assert.equal(scene.panels.length + (scene.solids?.length ?? 0), 0, 'Контрольная сетка относится к визуальным объектам.');
       assert.equal(scene.previewParts.length, b3dCatalogMesh ? 2 : 1);
@@ -266,7 +267,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       verifyGlbParts(bytes, scene, { includePreviewParts: sourceFormat === 'b3d' && inspectScene !== undefined });
       glbSha256 = createHash('sha256').update(bytes).digest('hex');
     }
-    if (embeddedPng) {
+    if (embeddedPng || skpImageTextureSha) {
       const glb = await context.request.get(base + `/api/web/cad/projects/${project}/revisions/${revision}/glb`, { maxRedirects: 0 });
       assert.equal(glb.status(), 200);
       const bytes = await glb.body();
@@ -282,6 +283,35 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       assert.ok(texture >= 0, 'PNG используется текстурой модели');
       assert.ok(stored.materials?.some(material => material.pbrMetallicRoughness?.baseColorTexture?.index === texture),
         'PNG назначен материалу модели');
+      if (skpImageTextureSha) {
+        const textureSha256 = createHash('sha256').update(bytes.subarray(start, start + view.byteLength)).digest('hex');
+        assert.equal(textureSha256, skpImageTextureSha, 'Байты рисунка сохранены побайтно.');
+        assert.equal(scene.panels.length, 0, 'Рисунок отсутствует в списке панелей.');
+        assert.equal(scene.previewParts?.length, 1, 'Рисунок доступен как один объект просмотра.');
+        assert.equal(scene.previewParts[0].appearanceEditable, false);
+        const production = await context.request.get(base + `/api/web/cad/projects/${project}/revisions/${revision}/production-sheet`);
+        assert.equal(production.status(), 200);
+        assert.equal((await production.json()).sheet.totals.panelCount, 0);
+        const sampler = stored.samplers[stored.textures[texture].sampler];
+        assert.deepEqual([sampler.wrapS, sampler.wrapT], [33071, 33071], 'Края рисунка зажаты по двум осям.');
+        const uvCorners = new Set();
+        for (const mesh of stored.meshes) for (const part of mesh.primitives) {
+          const material = stored.materials[part.material];
+          assert.equal(material.pbrMetallicRoughness.baseColorTexture.index, texture);
+          assert.equal(material.alphaMode, 'BLEND', 'Прозрачность рисунка сохранена.');
+          const uv = stored.accessors[part.attributes.TEXCOORD_0];
+          assert.ok(uv.count >= 4 && uv.type === 'VEC2' && uv.componentType === 5126);
+          const span = stored.bufferViews[uv.bufferView];
+          const offset = 28 + jsonLength + (span.byteOffset ?? 0) + (uv.byteOffset ?? 0);
+          const stride = span.byteStride ?? 8;
+          for (let i = 0; i < uv.count; i++) {
+            const at = offset + i * stride;
+            uvCorners.add(`${bytes.readFloatLE(at)},${bytes.readFloatLE(at + 4)}`);
+          }
+        }
+        assert.deepEqual([...uvCorners].sort(), ['0,0', '0,1', '1,0', '1,1']);
+        skpImage = { textureSha256, uvCorners: uvCorners.size, panelCount: 0 };
+      }
     }
 
     if (screenshots) {
@@ -289,6 +319,11 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       await page.setViewportSize({ width: 390, height: 844 });
       await model.locator('canvas').waitFor({ state: 'visible' });
       await page.screenshot({ path: join(screenshots, 'cad-view-390.png'), animations: 'disabled' });
+      if (skpImageTextureSha) {
+        await page.setViewportSize({ width: 320, height: 780 });
+        await page.getByRole('button', { name: 'Сверху', exact: true }).click();
+        await page.screenshot({ path: join(screenshots, 'cad-image-320.png'), animations: 'disabled' });
+      }
       if (b3dPreviewMesh) {
         await page.getByRole('button', { name: 'Каркас', exact: true }).click();
         await page.screenshot({ path: join(screenshots, 'cad-edges-390.png'), animations: 'disabled' });
@@ -367,7 +402,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     return {
       scenario: `owner-${sourceFormat}-import`, base, fixture: fixtureId, project, revision, partCount, dimensions: actual,
       sourceSha256: source.sha256, sourceBytes: source.bytes, downloadedSha256: downloaded.sha256, downloadedBytes: downloaded.bytes,
-      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh, catalogue, edgeTreatment, b3dBodies, b3dLines, warningContrast,
+      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh, catalogue, edgeTreatment, b3dBodies, b3dLines, warningContrast, skpImage,
       status: 'passed',
     };
   } finally {
@@ -393,16 +428,20 @@ async function main() {
     'b3d-reference-curves': { type: 'boolean' },
     'screenshots-dir': { type: 'string' },
     'embedded-png': { type: 'boolean' },
+    'skp-image-texture-sha': { type: 'string' },
     'profiled-cuts': { type: 'string' },
     'profiled-depth': { type: 'string' },
     sha256: { type: 'string' },
   } });
   const { file } = values;
+  const skpImageTextureSha = values['skp-image-texture-sha'];
   const partCount = Number(values.parts);
   const dimensions = [Number(values.width), Number(values.height), ...(values.depth ? [Number(values.depth)] : [])];
   if (!values['base-url'] || !file || !Number.isSafeInteger(partCount) || partCount < 1 ||
-      dimensions.some(value => !Number.isFinite(value) || value <= 0))
+      dimensions.some(value => !Number.isFinite(value) || (skpImageTextureSha ? value < 0 : value <= 0)))
     throw new Error('Укажите --base-url, --file, --parts, --width и --height.');
+  assert.ok(skpImageTextureSha === undefined || /\.skp$/iu.test(file) && /^[a-f0-9]{64}$/u.test(skpImageTextureSha),
+    'Для вставленного изображения укажите SKP и SHA-256 исходного PNG.');
   const profiledCount = values['profiled-cuts'] === undefined ? undefined : Number(values['profiled-cuts']);
   const profiledDepth = values['profiled-depth'] === undefined ? undefined : Number(values['profiled-depth']);
   assert.ok(profiledCount === undefined || Number.isSafeInteger(profiledCount) && profiledCount > 0, 'Укажите число профильных выборок.');
@@ -416,7 +455,7 @@ async function main() {
     nativeDetails: values['native-details'], embeddedPng: values['embedded-png'], profiledCount, profiledDepth, expectedGroupChain,
     b3dPreviewMesh: values['b3d-preview-mesh'], b3dCatalogMesh: values['b3d-catalog-mesh'],
     b3dEdgeTreatment: values['b3d-edge-treatment'], b3dExtrusion: values['b3d-extrusion'],
-    b3dBendReference: values['b3d-bend-reference'], b3dReferenceCurves: values['b3d-reference-curves'], screenshots: values['screenshots-dir'] });
+    b3dBendReference: values['b3d-bend-reference'], b3dReferenceCurves: values['b3d-reference-curves'], skpImageTextureSha, screenshots: values['screenshots-dir'] });
   console.log(JSON.stringify(result));
 }
 

@@ -10,6 +10,7 @@ const expectedSuites = {
   'ai-planner': ['cad-mobile-planner'],
   'b3d-import': ['cad-b3d-expanded-tree', 'cad-b3d-native-mesh', 'cad-b3d-catalog-mesh', 'cad-workshop-b3d'],
   'b3d-details': ['cad-b3d-edge-treatment', 'cad-b3d-extrusion', 'cad-b3d-bend-reference', 'cad-b3d-reference-curves'],
+  'skp-import': ['cad-skp-image-2017', 'cad-skp-image-2026'],
   storage: ['cad-mobile-import', 'cad-resumable-upload', 'cad-republish', 'cad-library-stages'],
   viewer: ['cad-texture-folder', 'cad-part-tree', 'cad-view-tools', 'cad-ar-b3d', 'cad-ar-skp', 'cad-pwa', 'cad-mobile-chrome'],
   measurements: ['cad-measurements-skp', 'cad-skp-single-line', 'cad-skp-radius', 'cad-measurements-b3d', 'cad-authored-dimensions-b3d'],

@@ -6,7 +6,7 @@ digest="$2"
 output="$3"
 suite="${4:-all}"
 case "$suite" in
-  all|ai-planner|b3d-import|b3d-details|storage|viewer|measurements|production|assembly|assembly-documents|assembly-offline) ;;
+  all|ai-planner|b3d-import|b3d-details|skp-import|storage|viewer|measurements|production|assembly|assembly-documents|assembly-offline) ;;
   *) echo 'Unknown web acceptance suite.' >&2; exit 64 ;;
 esac
 
@@ -225,6 +225,21 @@ fi
 
 browser_case measurements cad-skp-single-line cad-measurements --file "$tmp/single-line.skp" --skp-lines single
 browser_case measurements cad-skp-radius cad-measurements --file "$tmp/dimension-radius-arc.skp" --skp-lines radius
+if run_suite skp-import; then
+  for version in 2017 2026; do
+    curl --fail --silent --show-error --retry 3 \
+      "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/image.skp" \
+      --output "$tmp/image-$version.skp"
+  done
+  printf '%s  %s\n' \
+    5e16c30ecfa07682551ec831a05498c522de0447587d843b8d0c6d00a55752ce "$tmp/image-2017.skp" \
+    4aae0aab5322f0a6045ccc956a994b239d2d95905cf0a07d4189150370fa752e "$tmp/image-2026.skp" | sha256sum --check
+  skp_image_texture_sha=b2a0a012ccd0f97217ead4a966388f5422fad3d4399222952c64839a661965b4
+  browser_case skp-import cad-skp-image-2017 cad-import --file "$tmp/image-2017.skp" \
+    --parts 1 --width 1000 --height 0 --depth 1000 --skp-image-texture-sha "$skp_image_texture_sha"
+  browser_case skp-import cad-skp-image-2026 cad-import --file "$tmp/image-2026.skp" \
+    --parts 1 --width 1000 --height 0 --depth 1000 --skp-image-texture-sha "$skp_image_texture_sha"
+fi
 if run_suite measurements || run_suite production; then
   docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
     pero-b3d-export /tmp/measurements.b3d
