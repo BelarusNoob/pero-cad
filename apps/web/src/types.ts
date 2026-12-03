@@ -88,7 +88,8 @@ export interface Solid extends Part {
 }
 
 export interface PreviewPart extends Part {
-  role: 'component';
+  role: 'component' | 'fastener';
+  source?: 'b3d';
   appearanceEditable: boolean;
 }
 

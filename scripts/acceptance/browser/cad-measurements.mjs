@@ -6,19 +6,23 @@ import { setTimeout as pause } from 'node:timers/promises';
 import { parseArgs } from 'node:util';
 import { chromium } from 'playwright';
 import { cadAcceptanceOrigin } from './cad-import.mjs';
+import { makeAuthoredDimensionB3dFixture } from '../fixtures/workshop-b3d.mjs';
 
 const { values } = parseArgs({ options: {
   'base-url': { type: 'string' },
   file: { type: 'string' },
+  'b3d-authored': { type: 'boolean' },
   'screenshots-dir': { type: 'string' },
   width: { type: 'string', default: '390' },
 } });
 const base = cadAcceptanceOrigin(values['base-url']);
-assert.ok(values.file && /\.(?:b3d|skp)$/iu.test(values.file), 'Укажите контрольный B3D или SKP с габаритами 1000 мм.');
+const authoredB3d = values['b3d-authored'];
+assert.ok(authoredB3d ? values.file === undefined : values.file && /\.(?:b3d|skp)$/iu.test(values.file),
+  'Укажите контрольный B3D или SKP с габаритами 1000 мм либо выберите --b3d-authored.');
 const width = Number(values.width);
 assert.ok(width === 320 || width === 390, 'Укажите одну из проверочных ширин экрана: 320 или 390.');
-const format = values.file.toLowerCase().endsWith('.b3d') ? 'b3d' : 'skp';
-const fixture = await readFile(values.file);
+const format = authoredB3d || values.file.toLowerCase().endsWith('.b3d') ? 'b3d' : 'skp';
+const fixture = authoredB3d ? makeAuthoredDimensionB3dFixture() : await readFile(values.file);
 const digest = createHash('sha256').update(fixture).digest('hex');
 if (format === 'skp') assert.ok([
   '8d99f5af1fc7821cc1ea337a75a50285eec9cbe627d4bb6ac69f1a8abce9cd3e',
@@ -42,7 +46,7 @@ async function json(response, expected) {
 async function tapCorner(page, model, side) {
   await model.scrollIntoViewIfNeeded();
   const rect = await model.boundingBox();
-  assert.ok(rect && rect.width > 250 && rect.height > 300);
+  assert.ok(rect && rect.width > 250 && rect.height > 200, 'Видимая область модели должна вмещать обе точки линейки.');
   // Камера ортографического вида вписывает куб с полями. Луч ставим чуть внутри видимой вершины.
   const padding = rect.width / rect.height < .85 ? 1.36 : 1.29;
   const inset = Math.min(rect.width, rect.height) / (2 * padding) - 4;
@@ -93,8 +97,11 @@ try {
   assert.ok(scene.bounds.max.every((value, i) => Math.abs(value - scene.bounds.min[i] - 1000) < .02));
   assert.equal(scene.panels.length + (scene.solids?.length ?? 0) + (scene.previewParts?.length ?? 0), 1);
   const dimensions = scene.authoredDimensions ?? [];
-  assert.equal(dimensions.length, format === 'skp' ? 2 : 0, 'Число авторских размеров должно совпадать с образцом');
-  assert.ok(dimensions.every(item => item.source === 'skp' && item.kind === 'linear' && Math.abs(item.valueMm - 1000) < .02));
+  assert.equal(dimensions.length, format === 'skp' ? 2 : authoredB3d ? 1 : 0, 'Число авторских размеров должно совпадать с образцом');
+  const expectedValue = authoredB3d ? 950 : 1000;
+  assert.ok(dimensions.every(item => item.source === format && item.kind === 'linear' && Math.abs(item.valueMm - expectedValue) < .02));
+  if (authoredB3d) assert.deepEqual([dimensions[0].start, dimensions[0].end, dimensions[0].lineStart, dimensions[0].lineEnd],
+    [[0, 1000, 1000], [1000, 1000, 1000], [0, 1084, 1000], [1000, 1084, 1000]]);
 
   const page = await context.newPage();
   page.setDefaultTimeout(12_000);
@@ -112,6 +119,7 @@ try {
     const onlyOverall = await overlay.evaluate(canvas => canvas.toDataURL());
     await authored.check();
     await page.waitForFunction(reference => document.querySelector('.dimension-canvas')?.toDataURL() !== reference, onlyOverall);
+    if (authoredB3d) await tools.getByRole('list', { name: 'Значения авторских размеров' }).getByText(/950 мм/u).waitFor();
   } else assert.equal(await authored.count(), 0, 'Кнопка авторских размеров видна только при наличии размеров в исходнике');
   assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
 

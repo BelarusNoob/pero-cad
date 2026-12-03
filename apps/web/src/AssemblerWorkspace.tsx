@@ -1,11 +1,15 @@
-import { Alert, Button, Card, Loader, Text, Title } from '@mantine/core';
+import { Alert, Button, Card, Group, Loader, Text, Title } from '@mantine/core';
+import { Download, Trash2 } from 'lucide-react';
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent, MouseEvent } from 'react';
+import type { OfflinePackageRecord } from '../../../packages/web-model/src/assembly-offline-contract';
 import { ApiError, errorText } from './api';
 import { AssignedAssembly, OfflineAssignmentStatus, readAssignments } from './AssignedAssembly';
+import { AssemblyPushSettings } from './AssemblyPushSettings';
 import type { AssemblyAssignment, TrackAssignmentRequest } from './AssignedAssembly';
 import { AccountPasswordInput, accountPasswordLengthError, authError, minAccountPasswordLength, validAccountPasswordLength } from './AuthForm';
 import { dateLabel, revisionNumber } from './format';
+import { removeOfflinePackage, requestOfflinePackage } from './offline-assembly';
 import type { OfflineAssemblyState as StoredOfflineAssemblyState } from './offline-assembly';
 import type { SessionExpired } from './use-cad-read';
 
@@ -68,7 +72,38 @@ type WorkspaceNavigation = {
   onAssignment: (id: string) => void;
 };
 
-function AssignmentList({ trackRequest, onExpired, onAssignment, offline }: WorkspaceNavigation & { offline?: OfflineAssemblyState }) {
+function OfflineCopyAction({ assignment, accountKey, record, suppressed, offline }: {
+  assignment: AssemblyAssignment;
+  accountKey: string;
+  record?: OfflinePackageRecord;
+  suppressed: boolean;
+  offline: boolean;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  async function change() {
+    setBusy(true);
+    setError('');
+    try {
+      if (record) await removeOfflinePackage(record);
+      else await requestOfflinePackage(accountKey, assignment.id, assignment.revision.id);
+    } catch { setError(record ? 'Не удалось удалить копию.' : 'Не удалось начать загрузку.'); }
+    finally { setBusy(false); }
+  }
+
+  if (!record && (!suppressed || offline)) return null;
+  return <>
+    <Button type="button" variant="subtle" size="sm" className="pero-assembler-assignment-link" loading={busy}
+      aria-describedby={`assignment-name-${assignment.id}`} leftSection={record ? <Trash2 size={16} aria-hidden="true" /> : <Download size={16} aria-hidden="true" />}
+      onClick={() => { void change(); }}>{record ? 'Удалить офлайн-копию' : 'Скачать офлайн'}</Button>
+    {error && <Text role="alert" size="sm" c="red">{error}</Text>}
+  </>;
+}
+
+function AssignmentList({ trackRequest, onExpired, onAssignment, offline, accountKey }: WorkspaceNavigation & {
+  offline?: OfflineAssemblyState; accountKey?: string;
+}) {
   const [assignments, setAssignments] = useState<AssemblyAssignment[]>();
   const [denied, setDenied] = useState(false);
   const [error, setError] = useState('');
@@ -126,6 +161,9 @@ function AssignmentList({ trackRequest, onExpired, onAssignment, offline }: Work
       <Card component="section" className="pero-assemblers-card" withBorder aria-labelledby="assembler-assignments-title">
         <Title order={2} id="assembler-assignments-title">Назначения</Title>
         {offlineOnly && <Text size="sm" className="pero-access-context" role="status">Работа без сети</Text>}
+        {offline?.storageFull && <Alert color="yellow" role="status" title="Не хватает места для офлайн-комплекта">
+          Удалите ненужную копию или освободите место на устройстве.
+        </Alert>}
         {message ? <Alert color="red" role="alert">
           <Text size="sm">{message}</Text>
           {!offlineOnly && <Button type="button" variant="subtle" onClick={() => { setError(''); setAttempt(value => value + 1); }}>Повторить</Button>}
@@ -133,21 +171,32 @@ function AssignmentList({ trackRequest, onExpired, onAssignment, offline }: Work
           : visible.length === 0 ? <Text size="sm" className="pero-access-context">{offlineOnly
             ? 'Нет сохранённых назначений. Подключитесь к сети, чтобы загрузить комплекты.' : 'Назначенных проектов пока нет.'}</Text>
             : <ul className="pero-assembler-list" role="list">
-              {visible.map(assignment => <li key={assignment.id} className="pero-assembler-row">
-                <div className="pero-assembler-identity">
-                  <Text id={`assignment-name-${assignment.id}`} fw={600} className="pero-assembler-email">{assignment.projectName}</Text>
-                  {!offlineOnly && <Text size="sm" className="pero-access-context">
-                    Редакция {revisionNumber(assignment.revision.number)} · {dateLabel(assignment.assignedAt)}
-                  </Text>}
-                  <OfflineAssignmentStatus assignment={assignment} record={offline?.packages.find(record => record.manifest.assignment.id === assignment.id)}
-                    progress={offlineOnly ? undefined : offline?.progress} />
-                </div>
-                <Button component="a" variant="default" size="sm" px="xs" className="pero-assembler-assignment-link"
-                  href={`/?assignment=${encodeURIComponent(assignment.id)}`}
-                  aria-describedby={`assignment-name-${assignment.id}`} onClick={event => open(event, assignment.id)}>Открыть модель</Button>
-              </li>)}
+              {visible.map(assignment => {
+                const record = offline?.packages.find(record => record.manifest.assignment.id === assignment.id);
+                const suppression = offline?.suppressed.find(entry => entry.assignmentId === assignment.id && entry.revisionId === assignment.revision.id);
+                return <li key={assignment.id} className="pero-assembler-row">
+                  <div className="pero-assembler-identity">
+                    <Text id={`assignment-name-${assignment.id}`} fw={600} className="pero-assembler-email">{assignment.projectName}</Text>
+                    {!offlineOnly && <Text size="sm" className="pero-access-context">
+                      Редакция {revisionNumber(assignment.revision.number)} · {dateLabel(assignment.assignedAt)}
+                    </Text>}
+                    <OfflineAssignmentStatus assignment={assignment} record={record} progress={offlineOnly ? undefined : offline?.progress} />
+                    {!record && suppression && <Text size="sm" c="dimmed" data-offline-removed={suppression.reason}>
+                      {suppression.reason === 'expired' ? 'Срок хранения офлайн-копии истёк.' : 'Офлайн-копия удалена.'}
+                    </Text>}
+                  </div>
+                  <Group gap="xs">
+                    <Button component="a" variant="default" size="sm" px="xs" className="pero-assembler-assignment-link"
+                      href={`/?assignment=${encodeURIComponent(assignment.id)}`}
+                      aria-describedby={`assignment-name-${assignment.id}`} onClick={event => open(event, assignment.id)}>Открыть модель</Button>
+                    {accountKey && <OfflineCopyAction assignment={assignment} accountKey={accountKey} record={record}
+                      suppressed={!!suppression} offline={offlineOnly} />}
+                  </Group>
+                </li>;
+              })}
             </ul>}
       </Card>
+      {accountKey && <AssemblyPushSettings key={accountKey} accountKey={accountKey} offline={offlineOnly} onExpired={onExpired} />}
     </div>
   </main>;
 }
@@ -164,7 +213,7 @@ export function AssemblerWorkspace({ assignmentId, dark, trackRequest, onExpired
 }) {
   const record = offline?.packages.find(record => record.manifest.assignment.id === assignmentId);
   return assignmentId === undefined
-    ? <AssignmentList trackRequest={trackRequest} onExpired={onExpired} onAssignment={onAssignment} offline={offline} />
+    ? <AssignmentList trackRequest={trackRequest} onExpired={onExpired} onAssignment={onAssignment} offline={offline} accountKey={feedbackAccountKey} />
     : <AssignedAssembly key={assignmentId} assignmentId={assignmentId} dark={dark} trackRequest={trackRequest}
       onExpired={onExpired} onAssignments={onAssignments} expectedRevisionId={expectedRevisionId} focusPartId={focusPartId}
       offline={offline && { active: offline.active, record, progress: offline.progress }} feedbackAccountKey={feedbackAccountKey} />;

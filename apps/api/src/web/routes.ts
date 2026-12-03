@@ -17,6 +17,9 @@ import { renderBazisOpenModelScript } from './bazis-export-open-script.js';
 import { registerAssemblyDocumentRoutes } from './cad-assembly-document-routes.js';
 import { registerCadAssemblyFeedbackRoutes } from './cad-assembly-feedback-routes.js';
 import { CadAssemblyFeedbackStore } from './cad-assembly-feedback-store.js';
+import { registerCadAssemblyPushRoutes } from './cad-assembly-push-routes.js';
+import { CadAssemblyPushStore } from './cad-assembly-push-store.js';
+import { createCadAssemblyPushWorker } from './cad-assembly-push-worker.js';
 import { registerCadAssemblyRoutes } from './cad-assembly-routes.js';
 import { CadAssemblyStore } from './cad-assembly-store.js';
 import { registerCadCuttingRoutes } from './cad-cutting-routes.js';
@@ -374,6 +377,13 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     const cutting = new CadCuttingStore(pool);
     registerCadAssemblyRoutes(app, { store: assembly, cad, requireMaster, requireAssembler });
     registerCadAssemblyFeedbackRoutes(app, { store: new CadAssemblyFeedbackStore(pool), requireMaster, requireAssembler });
+    const pushStore = new CadAssemblyPushStore(pool);
+    registerCadAssemblyPushRoutes(app, { store: pushStore, config: options.assemblyPush, requireAssembler });
+    if (options.assemblyPush) {
+      const pushWorker = createCadAssemblyPushWorker(pushStore, options.assemblyPush);
+      app.addHook('onReady', async () => { pushWorker.start(); });
+      app.addHook('onClose', async () => { await pushWorker.stop(); });
+    }
     registerCadLibraryRoutes(app, { store: new CadLibraryStore(pool, cad), requireOwner: request => requireSession(request, 'write') });
     registerCadSketchRoutes(app, { cad, store: new CadSketchStore(pool), requireOwner: request => requireSession(request, 'write') });
     registerCadCuttingRoutes(app, { cad, store: cutting, requireOwner: request => requireSession(request, 'write') });

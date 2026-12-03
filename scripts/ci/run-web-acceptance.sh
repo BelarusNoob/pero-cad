@@ -45,6 +45,13 @@ wait_for() {
 
 invite="$(openssl rand -hex 24)"
 mail_key="local-registration-$prefix"
+read -r push_public push_private < <(node -e '
+  const keys = require("node:crypto").createECDH("prime256v1");
+  keys.generateKeys();
+  const rawPrivate = keys.getPrivateKey();
+  const privateKey = Buffer.concat([Buffer.alloc(32 - rawPrivate.length), rawPrivate]);
+  console.log(keys.getPublicKey().toString("base64url"), privateKey.toString("base64url"));
+')
 chmod 700 "$tmp"
 printf '%s\n' "$invite" > "$tmp/invite"
 docker network create --internal "$network" >/dev/null
@@ -70,6 +77,8 @@ start_web() {
     -e BAZIS_WEB_SYSADMIN_HANDLES=ci \
     -e BAZIS_WEB_MAIL_FROM='PERO CAD <cad@example.test>' -e BAZIS_WEB_MAIL_API_KEY="$mail_key" \
     -e BAZIS_WEB_MAIL_ENDPOINT=http://127.0.0.1:5539/emails \
+    -e BAZIS_WEB_PUSH_VAPID_SUBJECT=https://cad.example.test \
+    -e BAZIS_WEB_PUSH_VAPID_PUBLIC_KEY="$push_public" -e BAZIS_WEB_PUSH_VAPID_PRIVATE_KEY="$push_private" \
     -e PERO_OPENCODE_PROTOCOL=2 -e PERO_OPENCODE_URL=http://fake-provider:8909 "$image" >/dev/null
   wait_for web docker exec "$web" node -e \
     "fetch('http://127.0.0.1:8787/healthz').then(r=>{if(!r.ok)process.exit(1)})"
@@ -116,6 +125,22 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid "$image" sh -e
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 --width 430 --height 440 \
   > "$output/cad-mobile-import.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/expanded-tree.b3d" --expanded-tree
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/expanded-tree.b3d" --parts 1 --width 80 --height 140 --depth 18 \
+  --b3d-group-chain b3d-200,b3d-201,b3d-202,b3d-203 > "$output/cad-b3d-expanded-tree.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/native-mesh.b3d" --native-mesh
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/native-mesh.b3d" --parts 1 --width 20 --height 100 --depth 60 \
+  --b3d-preview-mesh --b3d-group-chain b3d-700 > "$output/cad-b3d-native-mesh.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/catalog-mesh.b3d" --catalog-mesh
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/catalog-mesh.b3d" --parts 2 --width 220 --height 60 --depth 20 \
+  --b3d-catalog-mesh > "$output/cad-b3d-catalog-mesh.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/edge-treatment.b3d" --edge-treatment
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/edge-treatment.b3d" --parts 1 --width 500 --height 300 --depth 18 \
+  --b3d-edge-treatment > "$output/cad-b3d-edge-treatment.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-resumable-upload.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 \
   > "$output/cad-resumable-upload.json"
@@ -127,7 +152,8 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-re
 node scripts/acceptance/browser/cad-assembler-session.mjs \
   --base-url "$base_url" > "$output/cad-assembler-session.json"
 node scripts/acceptance/browser/cad-assignments.mjs --base-url "$base_url" \
-  --file "$tmp/reference-tumba.b3d" --mail-container "$web" --pinned-labels --scan-labels --offline-package --assembly-feedback > "$output/cad-assignments.json"
+  --file "$tmp/reference-tumba.b3d" --mail-container "$web" --pinned-labels --scan-labels \
+  --offline-package --assembly-feedback --offline-retention --assembly-push > "$output/cad-assignments.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-library-stages.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" \
   > "$output/cad-library-stages.json"
@@ -165,6 +191,8 @@ JSON
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
   --base-url "$base_url" --file "$tmp/measurements.b3d" \
   > "$output/cad-measurements-b3d.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
+  --base-url "$base_url" --b3d-authored --width 320 > "$output/cad-authored-dimensions-b3d.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-production-sheet.mjs \
   --base-url "$base_url" --file "$tmp/measurements.b3d" --next-file "$tmp/reference-tumba.b3d" \
   --preview-file "$tmp/measurements.skp" > "$output/cad-production-sheet.json"
@@ -215,6 +243,7 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-ar
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-ar.mjs \
   --base-url "$base_url" --file "$tmp/measurements.skp" > "$output/cad-ar-skp.json"
 node scripts/acceptance/browser/cad-pwa.mjs --base-url "$base_url" > "$output/cad-pwa.json"
+node scripts/acceptance/browser/cad-mobile-chrome.mjs --base-url "$base_url" > "$output/cad-mobile-chrome.json"
 
 imported_revision="$(node --input-type=module - "$output/cad-mobile-import.json" <<'NODE'
 import assert from 'node:assert/strict';

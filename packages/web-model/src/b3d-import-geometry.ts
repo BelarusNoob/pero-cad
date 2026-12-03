@@ -250,53 +250,95 @@ function validatePockets(holes: Hole[], contours: Segment[][], thickness: number
 
 const previewEdgeFields = new Set(['Elem', 'Mat', 'Thick', 'Width', 'Sign', 'Clip', 'Allowance', 'Overhung', 'Cut']);
 
-function previewEdgeAllowance(edge: NativeNode): number {
+type EdgeTreatment = Pick<Edge, 'allowanceMm' | 'overhangMm' | 'cutIndex'>;
+type LocatedEdge = Omit<Edge, 'materialId'> & { node: NativeNode; sourceIndex: number };
+
+function readPreviewEdgeTreatment(edge: NativeNode): EdgeTreatment {
   const fields = new Set(edge.children.map(field => field.name));
   const allowance = fields.has('Allowance') ? nativeValue(edge, 'Allowance') : 0;
+  const overhang = fields.has('Overhung') ? nativeValue(edge, 'Overhung') : 0;
+  const cut = fields.has('Cut') ? nativeValue(edge, 'Cut') : -1;
   if (edge.name !== 'Butt' || edge.value !== undefined || fields.size !== edge.children.length ||
       edge.children.some(field => field.children.length || !previewEdgeFields.has(field.name)) ||
       ['Mat', 'Sign'].some(name => fields.has(name) && typeof nativeValue(edge, name) !== 'string') ||
-      (fields.has('Clip') && nativeValue(edge, 'Clip') !== false) ||
-      ['Overhung', 'Cut'].some(name => fields.has(name) && nativeValue(edge, name) !== 0) ||
-      !measured(allowance) || allowance < 0) {
+      !measured(allowance) || allowance < 0 || !measured(overhang) || overhang < 0 ||
+      typeof cut !== 'number' || !Number.isSafeInteger(cut) || cut < -1 ||
+      (fields.has('Width') && nativeValue(edge, 'Width') === undefined) ||
+      ((fields.has('Clip') || allowance > 0 || overhang > 0 || cut >= 0) && nativeValue(edge, 'Clip') !== false)) {
     return badNative('неподдерживаемая обработка кромки.');
   }
-  return allowance;
+  return {
+    ...(allowance > 0 && { allowanceMm: allowance }),
+    ...(overhang > 0 && { overhangMm: overhang }),
+    ...(cut >= 0 && { cutIndex: cut }),
+  };
+}
+
+function validateEdgeCutGroups(groups: ReadonlyMap<number, LocatedEdge[]>, occurrences: ReadonlyMap<number, number>,
+  rings: Ring[]): void {
+  for (const group of groups.values()) {
+    const [first] = group;
+    const material = nativeValue(first.node, 'Mat');
+    const sign = nativeValue(first.node, 'Sign');
+    const rawWidth = nativeValue(first.node, 'Width') ?? 0;
+    if (typeof material !== 'string' || !material.trim() || group.some(edge =>
+      occurrences.get(edge.sourceIndex) !== 1 || edge.contourIndex !== first.contourIndex ||
+      edge.thickness !== first.thickness || edge.allowanceMm !== first.allowanceMm || edge.overhangMm !== first.overhangMm ||
+      nativeValue(edge.node, 'Mat') !== material || nativeValue(edge.node, 'Sign') !== sign ||
+      (nativeValue(edge.node, 'Width') ?? 0) !== rawWidth)) {
+      badNative('неоднозначный отрез кромки.');
+    }
+
+    // У замкнутого контура один разрыв отделяет сплошной отрез от остальных участков.
+    const ringLength = rings[first.contourIndex].segments.length;
+    const indices = new Set(group.map(edge => edge.segmentIndex));
+    const ends = group.filter(({ segmentIndex }) => !indices.has((segmentIndex + 1) % ringLength)).length;
+    if (ends > 1) badNative('несмежные участки образуют отрез кромки.');
+  }
 }
 
 function panelEdges(node: NativeNode, rings: Ring[], thickness: number,
   addMaterial: (edge: NativeNode, thickness: number) => string, profile: B3dImportProfile): {
     edges: Edge[]; unsupportedEdges: number;
   } {
-  const used = new Set<number>();
   const location = new Map<number, { contourIndex: number; segmentIndex: number }>();
   rings.forEach((ring, contourIndex) => ring.sourceIndices.forEach((source, segmentIndex) =>
     location.set(source, { contourIndex, segmentIndex })));
   const records = nativeChild(node, 'Butts')?.children ?? [];
-  const duplicateCounts = new Map<number, number>();
-  if (profile === '25.17') {
-    for (const edge of records) {
-      const source = nativeValue(edge, 'Elem');
-      if (typeof source === 'number') duplicateCounts.set(source, (duplicateCounts.get(source) ?? 0) + 1);
+  const modern = profile !== '10.13';
+  const occurrences = new Map<number, number>();
+  const cutGroups = new Map<number, LocatedEdge[]>();
+  const located: LocatedEdge[] = [];
+  for (const entry of records) {
+    const sourceIndex = nativeValue(entry, 'Elem');
+    const pos = typeof sourceIndex === 'number' && (modern || !occurrences.has(sourceIndex)) ? location.get(sourceIndex) : undefined;
+    if (!pos || typeof sourceIndex !== 'number') return badNative('кромка ссылается на неверный участок.');
+    occurrences.set(sourceIndex, (occurrences.get(sourceIndex) ?? 0) + 1);
+    if (!modern && (nativeValue(entry, 'Clip') === true || (nativeValue(entry, 'Allowance') ?? 0) !== 0 ||
+        (nativeValue(entry, 'Overhung') ?? 0) !== 0))
+      badNative('неподдерживаемая обработка кромки.');
+    const treatment = modern ? readPreviewEdgeTreatment(entry) : undefined;
+    const edgeThickness = positiveDimension(nativeValue(entry, 'Thick'), 'толщина кромки');
+    const rawWidth = nativeValue(entry, 'Width');
+    const width = positiveDimension(modern && rawWidth === 0 ? thickness : rawWidth ?? thickness, 'ширина кромки');
+    const edge = { ...pos, node: entry, sourceIndex, thickness: edgeThickness, width, ...treatment };
+    located.push(edge);
+    if (edge.cutIndex !== undefined) {
+      const group = cutGroups.get(edge.cutIndex) ?? [];
+      group.push(edge);
+      cutGroups.set(edge.cutIndex, group);
     }
   }
+
+  validateEdgeCutGroups(cutGroups, occurrences, rings);
   const edges: Edge[] = [];
   let unsupportedEdges = 0;
-  for (const edge of records) {
-    const source = nativeValue(edge, 'Elem');
-    const pos = typeof source === 'number' && (profile === '25.17' || !used.has(source)) ? location.get(source) : undefined;
-    if (!pos || typeof source !== 'number') return badNative('кромка ссылается на неверный участок.');
-    used.add(source);
-    if (profile === '10.13' && (nativeValue(edge, 'Clip') === true || (nativeValue(edge, 'Allowance') ?? 0) !== 0 ||
-        (nativeValue(edge, 'Overhung') ?? 0) !== 0))
-      badNative('неподдерживаемая обработка кромки.');
-    const edgeThickness = positiveDimension(nativeValue(edge, 'Thick'), 'толщина кромки');
-    const width = positiveDimension(nativeValue(edge, 'Width') ?? thickness, 'ширина кромки');
-    if (profile === '25.17' && (previewEdgeAllowance(edge) > 0 || (duplicateCounts.get(source) ?? 0) > 1)) {
+  for (const { node: entry, sourceIndex, ...edge } of located) {
+    if ((occurrences.get(sourceIndex) ?? 0) > 1) {
       unsupportedEdges++;
       continue;
     }
-    edges.push({ ...pos, materialId: addMaterial(edge, edgeThickness), thickness: edgeThickness, width });
+    edges.push({ ...edge, materialId: addMaterial(entry, edge.thickness) });
   }
   return { edges, unsupportedEdges };
 }

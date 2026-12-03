@@ -2,7 +2,7 @@ import { parseCadLabelKey } from '../../../packages/web-model/src/cad-label-key.
 import type { CadLabelLookup } from '../../../packages/web-model/src/cad-label-types.js';
 import { ApiError } from './api';
 import { createPartLabelSearch } from './label-search';
-import { listOfflinePackages, readOfflineFile } from './offline-assembly';
+import { listOfflinePackages, readOfflineFile, touchOfflinePackage } from './offline-assembly';
 import type { Scene } from './types';
 
 export async function readOfflinePartLabel(key: string, accountKey: string | undefined, origin: string,
@@ -26,6 +26,7 @@ export async function readOfflinePartLabel(key: string, accountKey: string | und
   const part = found.candidates[0];
   const number = part.number ?? part.modelIndex?.toString();
   if (!number) throw new ApiError(404, 'Номер детали отсутствует в скачанной редакции.');
+  await touchOfflinePackage(record, signal);
   return {
     projectId: reference.projectId,
     revisionId: reference.revisionId,

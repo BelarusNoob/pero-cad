@@ -332,6 +332,9 @@ export type Edge = {
   materialId: string;
   thickness: number;
   width: number;
+  allowanceMm?: number;
+  overhangMm?: number;
+  cutIndex?: number;
 };
 export type Frame = {
   origin: Vec3;
@@ -391,7 +394,8 @@ export type PreviewPart = {
   materialId: string;
   min: Vec3;
   max: Vec3;
-  role: 'component';
+  role: 'component' | 'fastener';
+  source?: 'b3d';
   appearanceEditable: boolean;
 };
 export type Material = {
