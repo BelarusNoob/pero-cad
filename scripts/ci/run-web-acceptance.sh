@@ -127,7 +127,7 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-re
 node scripts/acceptance/browser/cad-assembler-session.mjs \
   --base-url "$base_url" > "$output/cad-assembler-session.json"
 node scripts/acceptance/browser/cad-assignments.mjs --base-url "$base_url" \
-  --file "$tmp/reference-tumba.b3d" --mail-container "$web" --pinned-labels > "$output/cad-assignments.json"
+  --file "$tmp/reference-tumba.b3d" --mail-container "$web" --pinned-labels --scan-labels > "$output/cad-assignments.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-library-stages.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" \
   > "$output/cad-library-stages.json"
@@ -206,6 +206,15 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-cu
   --base-url "$base_url" > "$output/cad-cutting.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-labels.mjs \
   --base-url "$base_url" > "$output/cad-labels.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-label-scan.mjs \
+  --base-url "$base_url" > "$output/cad-label-scan.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-approval-sketch.mjs \
+  --base-url "$base_url" --file-import "$tmp/measurements.skp" > "$output/cad-approval-sketch.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-ar.mjs \
+  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --expect-module > "$output/cad-ar-b3d.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-ar.mjs \
+  --base-url "$base_url" --file "$tmp/measurements.skp" > "$output/cad-ar-skp.json"
+node scripts/acceptance/browser/cad-pwa.mjs --base-url "$base_url" > "$output/cad-pwa.json"
 
 imported_revision="$(node --input-type=module - "$output/cad-mobile-import.json" <<'NODE'
 import assert from 'node:assert/strict';
