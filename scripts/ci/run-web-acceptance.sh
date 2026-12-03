@@ -125,6 +125,30 @@ docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid "$image" sh -e
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 --width 430 --height 440 \
   > "$output/cad-mobile-import.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/expanded-tree.b3d" --expanded-tree
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/expanded-tree.b3d" --parts 1 --width 80 --height 140 --depth 18 \
+  --b3d-group-chain b3d-200,b3d-201,b3d-202,b3d-203 > "$output/cad-b3d-expanded-tree.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/native-mesh.b3d" --native-mesh
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/native-mesh.b3d" --parts 1 --width 20 --height 100 --depth 60 \
+  --b3d-preview-mesh --b3d-group-chain b3d-700 > "$output/cad-b3d-native-mesh.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/catalog-mesh.b3d" --catalog-mesh
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/catalog-mesh.b3d" --parts 2 --width 220 --height 60 --depth 20 \
+  --b3d-catalog-mesh > "$output/cad-b3d-catalog-mesh.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/edge-treatment.b3d" --edge-treatment
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/edge-treatment.b3d" --parts 1 --width 500 --height 300 --depth 18 \
+  --b3d-edge-treatment > "$output/cad-b3d-edge-treatment.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/signed-extrusion.b3d" --signed-extrusion
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/signed-extrusion.b3d" --parts 2 --width 60 --height 20 --depth 50 \
+  --b3d-extrusion > "$output/cad-b3d-extrusion.json"
+node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/bend-reference.b3d" --bend-reference
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
+  --base-url "$base_url" --file "$tmp/bend-reference.b3d" --parts 1 --width 100 --height 80 --depth 50 \
+  --b3d-bend-reference > "$output/cad-b3d-bend-reference.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-resumable-upload.mjs \
   --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 \
   > "$output/cad-resumable-upload.json"
@@ -175,6 +199,8 @@ JSON
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
   --base-url "$base_url" --file "$tmp/measurements.b3d" \
   > "$output/cad-measurements-b3d.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
+  --base-url "$base_url" --b3d-authored --width 320 > "$output/cad-authored-dimensions-b3d.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-production-sheet.mjs \
   --base-url "$base_url" --file "$tmp/measurements.b3d" --next-file "$tmp/reference-tumba.b3d" \
   --preview-file "$tmp/measurements.skp" > "$output/cad-production-sheet.json"
@@ -225,6 +251,7 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-ar
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-ar.mjs \
   --base-url "$base_url" --file "$tmp/measurements.skp" > "$output/cad-ar-skp.json"
 node scripts/acceptance/browser/cad-pwa.mjs --base-url "$base_url" > "$output/cad-pwa.json"
+node scripts/acceptance/browser/cad-mobile-chrome.mjs --base-url "$base_url" > "$output/cad-mobile-chrome.json"
 
 imported_revision="$(node --input-type=module - "$output/cad-mobile-import.json" <<'NODE'
 import assert from 'node:assert/strict';

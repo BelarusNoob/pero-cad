@@ -1,16 +1,47 @@
 import assert from 'node:assert/strict';
 import { mkdir } from 'node:fs/promises';
+import { createServer, request as httpRequest } from 'node:http';
+import { request as httpsRequest } from 'node:https';
 import { join } from 'node:path';
 import { parseArgs } from 'node:util';
-import { chromium } from 'playwright';
+import { chromium, webkit } from 'playwright';
 import { cadAcceptanceOrigin } from './cad-import.mjs';
 
-const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, 'screenshots-dir': { type: 'string' } } });
+const { values } = parseArgs({ options: { 'base-url': { type: 'string' }, 'screenshots-dir': { type: 'string' }, webkit: { type: 'boolean' } } });
 const base = cadAcceptanceOrigin(values['base-url']);
 const proof = values['screenshots-dir'];
 if (proof) await mkdir(proof, { recursive: true });
 const browser = await chromium.launch({ headless: true, executablePath: process.env.PERO_ACCEPTANCE_CHROME || undefined });
+let webkitBrowser;
+let relay;
 let step = 'манифест';
+
+async function temporaryOrigin() {
+  const forward = new URL(base).protocol === 'https:' ? httpsRequest : httpRequest;
+  const server = createServer((incoming, outgoing) => {
+    const url = new URL(incoming.url ?? '/', base);
+    if (url.origin !== base || !['GET', 'HEAD'].includes(incoming.method)) { outgoing.writeHead(400).end(); return; }
+    const upstream = forward(url, { method: incoming.method }, response => {
+      outgoing.writeHead(response.statusCode ?? 502, response.headers);
+      response.pipe(outgoing);
+    });
+    upstream.on('error', () => outgoing.destroy());
+    outgoing.on('close', () => upstream.destroy());
+    upstream.end();
+  });
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  return server;
+}
+
+function stopOrigin(server) {
+  return new Promise(resolve => {
+    server.close(resolve);
+    server.closeAllConnections();
+  });
+}
 
 try {
   const context = await browser.newContext({ viewport: { width: 320, height: 844 }, isMobile: true, hasTouch: true });
@@ -86,22 +117,48 @@ try {
   await context.setOffline(false);
 
   step = 'инструкция для Safari';
-  const safari = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
+  if (values.webkit) {
+    webkitBrowser = await webkit.launch();
+    relay = await temporaryOrigin();
+  }
+  const safariOrigin = relay ? `http://127.0.0.1:${relay.address().port}` : base;
+  const safari = await (webkitBrowser ?? browser).newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true,
     userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_0 like Mac OS X) AppleWebKit/605.1.15 Version/26.0 Mobile/15E148 Safari/604.1' });
   const help = await safari.newPage();
-  await help.goto(base + '/?help=1');
+  help.on('pageerror', failure => errors.push(failure.message));
+  await help.goto(safariOrigin + '/?help=1');
   await help.getByRole('heading', { name: 'Справка и установка', exact: true }).waitFor();
   await help.getByText(/На экран «Домой»/u).first().waitFor();
   assert.equal(await help.evaluate(() => document.documentElement.scrollWidth), 390);
   if (proof) await help.screenshot({ path: join(proof, 'pwa-safari-390.png'), animations: 'disabled' });
+  if (webkitBrowser) {
+    step = 'офлайн-запуск в WebKit';
+    await help.waitForFunction(() => navigator.serviceWorker.controller !== null, undefined, { timeout: 50_000 });
+    // В WebKit эмуляция setOffline блокирует и ответы service worker. Проверяем при закрытом порте.
+    await stopOrigin(relay);
+    await help.reload();
+    await help.getByRole('heading', { name: 'Справка и установка', exact: true }).waitFor();
+    await help.getByText('Без сети открывается интерфейс приложения.', { exact: true }).waitFor();
+    assert.equal(await help.evaluate(() => document.documentElement.scrollWidth), 390);
+    if (proof) await help.screenshot({ path: join(proof, 'pwa-webkit-offline-390.png'), animations: 'disabled' });
+    assert.equal(await help.evaluate(async () => {
+      try { return (await fetch('/api/web/session', { cache: 'no-store' })).ok; }
+      catch { return false; }
+    }), false);
+    const fresh = await webkitBrowser.newPage();
+    await assert.rejects(fresh.goto(safariOrigin + '/?help=1', { timeout: 5000 }));
+    await fresh.close();
+  }
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ scenario: 'cad-pwa', status: 'passed', shellAssets: assetCount,
-    installPrompt: true, offlineShell: true, privateApiUncached: true, widths: [320, 390] }));
+    installPrompt: true, offlineShell: true, privateApiUncached: true, webkitOfflineShell: values.webkit || undefined, widths: [320, 390] }));
 } catch (failure) {
   console.error(JSON.stringify({ step }));
   const message = failure instanceof Error ? failure.message : String(failure);
   console.error(message.split(/\r?\n/u).slice(0, 10).join('\n'));
   process.exitCode = 1;
 } finally {
+  if (relay?.listening) await stopOrigin(relay);
+  await webkitBrowser?.close();
   await browser.close();
 }

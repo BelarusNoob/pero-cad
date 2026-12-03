@@ -88,7 +88,8 @@ export interface Solid extends Part {
 }
 
 export interface PreviewPart extends Part {
-  role: 'component';
+  role: 'component' | 'fastener';
+  source?: 'b3d';
   appearanceEditable: boolean;
 }
 
@@ -116,6 +117,8 @@ export interface Scene {
   previewParts?: PreviewPart[];
   authoredDimensions?: AuthoredDimension[];
   unresolvedB3dFasteners?: number;
+  unresolvedB3dBendThickness?: number;
+  unresolvedB3dSweepBodies?: number;
   importWarnings?: {
     partId: string;
     code: 'UNSUPPORTED_B3D_MACHINING' | 'UNSUPPORTED_B3D_EDGE_TREATMENTS';

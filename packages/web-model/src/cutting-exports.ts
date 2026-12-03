@@ -47,7 +47,7 @@ export function renderCuttingCsv(source: CuttingSource, draft: CuttingDraft): Bu
   for (const id of plan.unplacedPartIds) {
     const part = parts.get(id)!;
     append({ kind: 'Неразмещённая деталь', detail: part, material: part.materialName, thickness: part.thicknessMm,
-      rect: part, note: 'Габариты детали до припуска.' });
+      rect: part, note: 'Размеры заготовки до ручного припуска.' });
   }
   for (const detail of source.excluded) append({ kind: 'Вне раскроя', detail, note: excludedNotes[detail.reason] });
   return Buffer.from(writeCsv(rows), 'utf8');
