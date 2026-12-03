@@ -227,6 +227,7 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-ar
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-ar.mjs \
   --base-url "$base_url" --file "$tmp/measurements.skp" > "$output/cad-ar-skp.json"
 node scripts/acceptance/browser/cad-pwa.mjs --base-url "$base_url" > "$output/cad-pwa.json"
+node scripts/acceptance/browser/cad-mobile-chrome.mjs --base-url "$base_url" > "$output/cad-mobile-chrome.json"
 
 imported_revision="$(node --input-type=module - "$output/cad-mobile-import.json" <<'NODE'
 import assert from 'node:assert/strict';
