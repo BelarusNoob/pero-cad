@@ -236,6 +236,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   let recordsByMesh = new Map<T.Object3D, PartMesh>();
   let lines: PartLine[] = [];
   let recordsByLine = new Map<T.Object3D, PartLine>();
+  let recordsByPart = new Map<string, (PartMesh | PartLine)[]>();
   let model: T.Object3D | undefined;
   let opaqueBatches: ViewerOpaqueBatches | undefined;
   const outlines = new Map<T.BufferGeometry, T.EdgesGeometry>();
@@ -729,6 +730,20 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     if (changedMode) refreshMaterialDisplay();
   }
 
+  function setSelected(selected?: string) {
+    const previous = options.selected;
+    if (abort.signal.aborted || previous === selected) return;
+    options = { ...options, selected };
+    for (const id of [previous, selected]) {
+      if (id === undefined) continue;
+      for (const part of recordsByPart.get(id) ?? []) {
+        if ('mesh' in part) applyDisplay(part);
+        else applyLineDisplay(part);
+      }
+    }
+    renderNow();
+  }
+
   function setOptions(next: DisplayOptions) {
     const leaveXray = options.panelStyle === 'xray' && next.panelStyle !== 'xray';
     options = next;
@@ -886,7 +901,12 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       }
       nextRecords.push({ id, mesh, anchor: node, original: mesh.material, primary: isPrimary, textureSpace, nativeOutline, edges });
     });
-    const nextParts = new Set([...nextRecords, ...nextLines].map(part => part.id));
+    const nextParts = new Map<string, (PartMesh | PartLine)[]>();
+    for (const part of [...nextRecords, ...nextLines]) {
+      const entries = nextParts.get(part.id);
+      if (entries) entries.push(part);
+      else nextParts.set(part.id, [part]);
+    }
     if (!nextParts.size || nextParts.size !== parts.size) {
       for (const outline of nativeGeometry.values()) outline?.dispose();
       disposeScene(next, sharedMaterials);
@@ -905,6 +925,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     model = root;
     records = nextRecords;
     lines = nextLines;
+    recordsByPart = nextParts;
     installedParts = nextParts.size;
     nextOutline = 0;
     outlines.clear();
@@ -1322,6 +1343,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
 
   return {
     setView,
+    setSelected,
     setOptions,
     setFastenerHighlight,
     setMeasurementOptions,

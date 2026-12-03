@@ -343,7 +343,9 @@ export default function ModelView({
     return () => window.removeEventListener('keydown', handleWallKey);
   }, [wallActive]);
 
-  useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, displayHidden, selected, showDimensions, dark, panelStyle, motionTargets]);
+  useEffect(() => { controller.current?.setOptions(settings.current); },
+    [groups, hiddenGroups, displayHidden, showDimensions, dark, panelStyle, motionTargets]);
+  useEffect(() => { controller.current?.setSelected(selected); }, [selected]);
 
   useEffect(() => {
     if (!focusPartId) { appliedPartFocus.current = undefined; return; }
