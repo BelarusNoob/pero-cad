@@ -44,6 +44,13 @@ const authoredDimension = z.object({
   start: pointMm, end: pointMm, lineStart: pointMm, lineEnd: pointMm,
   valueMm: z.number().finite().positive().max(4_000_000), label: name.optional(), labelPosition: pointMm.optional(),
 }).strict();
+const float = z.number().finite();
+const sectionPlane = z.object({
+  normal: z.tuple([float, float, float]).refine(normal => Math.abs(Math.hypot(...normal) - 1) <= 1e-6),
+  constantMm: float,
+  lineColor: z.string().regex(/^#[0-9a-f]{6}$/iu),
+  lineWidthPx: z.number().int().min(0).max(0xffffffff),
+}).strict();
 const sceneSchema = z.object({
   units: z.literal('mm'),
   name,
@@ -62,12 +69,12 @@ const sceneSchema = z.object({
     production: production.optional(),
   })).min(1).max(maxParts),
   authoredDimensions: z.array(authoredDimension).max(maxParts).optional(),
+  sectionPlane: sectionPlane.optional(),
   bounds,
 }).strict();
 
 const index = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const positiveInt = index.min(1);
-const float = z.number().finite();
 const vector = z.tuple([float, float, float]);
 const fraction = float.min(0).max(1);
 const textureRef = z.object({ index });

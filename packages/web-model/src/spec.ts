@@ -442,6 +442,8 @@ export type AuthoredDimension = {
 };
 export type Scene = {
   referenceView?: { direction: Vec3; flipDepth: boolean };
+  /** Видимая сторона сохранённого сечения удовлетворяет dot(normal, xyzMm) + constantMm >= 0. */
+  sectionPlane?: { normal: Vec3; constantMm: number; lineColor: string; lineWidthPx: number };
   units: 'mm';
   name: string;
   modules: { id: string; name: string }[];
