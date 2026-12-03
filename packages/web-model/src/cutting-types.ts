@@ -7,6 +7,7 @@ export type CuttingPart = {
   widthMm: number;
   heightMm: number;
   thicknessMm: number;
+  grain?: 'u' | 'v';
   /** Для фигурной детали карта даёт прямоугольную заготовку по местному контуру. */
   blankOnly: boolean;
 };

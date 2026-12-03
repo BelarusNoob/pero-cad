@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -12,6 +12,7 @@ const { values } = parseArgs({ options: {
   file: { type: 'string' },
   'next-file': { type: 'string' },
   'preview-file': { type: 'string' },
+  'skp-production-file': { type: 'string' },
   'screenshots-dir': { type: 'string' },
 } });
 const base = cadAcceptanceOrigin(values['base-url']);
@@ -114,6 +115,36 @@ try {
   const previewDialog = await openSheet(page, preview, previewRevision);
   await previewDialog.getByText('Нет производственных данных', { exact: true }).waitFor();
 
+  let skpProduction;
+  if (values['skp-production-file']) {
+    const file = values['skp-production-file'];
+    const expectedHash = 'dab7d129b698df14e82992b8fe47b542bf9083f4bd6aef2601b86c4eb1eacdbb';
+    assert.equal(createHash('sha256').update(await readFile(file)).digest('hex'), expectedHash);
+    const verified = await importModel(owner, file, 'Контроль OpenCutList.skp');
+    const revision = verified.revisions[0];
+    const path = api + '/projects/' + verified.id + '/revisions/' + revision.id;
+    const { sheet } = await json(await owner.request.get(path + '/production-sheet'), 200);
+    assert.equal(sheet.status, 'ready');
+    assert.equal(sheet.panels.length, 1);
+    const [panel] = sheet.panels;
+    const confirmedMm = [panel.widthMm, panel.heightMm, panel.thicknessMm, panel.edgeLengthMm];
+    assert.ok(confirmedMm.every((value, axis) => Math.abs(value - [400, 250, 18, 650][axis]) < .02));
+    const { source } = await json(await owner.request.get(path + '/cutting'), 200);
+    assert.equal(source.parts.length, 1);
+    const [blank] = source.parts;
+    assert.equal(blank.partId, panel.partId);
+    assert.equal(blank.grain, 'u');
+    const blankMm = [blank.widthMm, blank.heightMm, blank.thicknessMm];
+    assert.ok(blankMm.every((value, axis) => Math.abs(value - [405, 249, 18][axis]) < .02));
+    const download = await owner.request.get(path + '/source');
+    assert.equal(download.status(), 200);
+    assert.equal(createHash('sha256').update(await download.body()).digest('hex'), expectedHash);
+    const dialog = await openSheet(page, verified, revision);
+    await dialog.getByRole('heading', { name: `№ ${panel.number} · ${panel.name}`, exact: true }).waitFor();
+    if (screenshots) await page.screenshot({ path: join(screenshots, 'production-skp-320.png'), animations: 'disabled' });
+    skpProduction = { confirmedMm, blankMm, grain: blank.grain, sourceSha256: expectedHash };
+  }
+
   const published = await json(await owner.request.post(projectPath + '/review', { data: { revisionId: current.id } }), 201);
   guestToken = published.token;
   reviewUrl = projectPath + '/review/' + published.review.id;
@@ -128,7 +159,7 @@ try {
   assert.equal(await guestPage.getByRole('button', { name: 'Ведомость деталей', exact: true }).count(), 0);
   console.log(JSON.stringify({ scenario: 'cad-production-sheet', status: 'passed', project: project.id, first: first.id,
     current: current.id, areaMm2: firstResult.sheet.totals.areaMm2, panels: currentResult.sheet.totals.panelCount,
-    previewWithoutProduction: true, guestDenied: true, width: mobile.viewport.width }));
+    previewWithoutProduction: true, guestDenied: true, skpProduction, width: mobile.viewport.width }));
 } catch (failure) {
   let message = failure instanceof Error ? failure.message : String(failure);
   for (const value of [invite, guestToken].filter(Boolean)) message = message.replaceAll(value, '[скрыто]');

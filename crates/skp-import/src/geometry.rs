@@ -1,11 +1,15 @@
-use crate::Result;
+use crate::{Result, source::Visibility};
 use glam::{DMat3, DMat4, DVec2, DVec3};
-use skpwright::{Mesh, MeshFace, UvXform};
-use std::{collections::BTreeMap, ops::Range};
+use skpwright::{Mesh, MeshEdge, MeshFace, UvXform};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Range,
+};
 
 const EPS: f64 = 1e-10;
 const MAX_FACE_CORNERS: usize = 8_192;
 pub const TRIANGLE_LIMIT: usize = 800_000;
+pub const LINE_LIMIT: usize = 120_000;
 
 pub struct FaceMesh {
     local: Vec<DVec3>,
@@ -51,7 +55,7 @@ pub fn instance_matrix(values: &[f64; 13]) -> Result<DMat4> {
     Ok(m)
 }
 
-fn y_up(v: DVec3) -> DVec3 {
+pub(crate) fn y_up(v: DVec3) -> DVec3 {
     DVec3::new(v.x, v.z, -v.y)
 }
 
@@ -83,6 +87,30 @@ impl PlacementTransform {
         Ok(y_up(if back { -normal } else { normal })
             .as_vec3()
             .to_array())
+    }
+
+    pub(crate) fn world_point(&self, local: DVec3) -> DVec3 {
+        y_up(self.matrix.transform_point3(local))
+    }
+
+    pub fn segment(&self, mesh: &Mesh, edge: &MeshEdge) -> Result<[[f32; 3]; 2]> {
+        let endpoint = |index: u32| {
+            let local = mesh
+                .vertices
+                .get(index as usize)
+                .ok_or("Некорректный индекс вершины SKP.")?;
+            let world = self.world_point(DVec3::from_array(*local));
+            if !world.is_finite() || world.abs().max_element() > 1_000. {
+                return Err("Координаты ребра SKP выходят за допустимые пределы.");
+            }
+            Ok(world.as_vec3().to_array())
+        };
+        let start = endpoint(edge.v0)?;
+        let end = endpoint(edge.v1)?;
+        if start == end {
+            return Err("Самостоятельное ребро SKP вырождено.");
+        }
+        Ok([start, end])
     }
 }
 
@@ -318,7 +346,7 @@ impl FaceMesh {
                     .collect::<Result<Vec<_>>>()
             })
             .transpose()?;
-        let point = |index: usize| y_up(placed.matrix.transform_point3(self.local[index]));
+        let point = |index: usize| placed.world_point(self.local[index]);
         let uv = |index: usize| {
             texture.map_or(self.projected[index], |mapping| {
                 DVec2::from_array(mapping.apply(self.local[index].to_array()))
@@ -395,6 +423,35 @@ pub fn connected_faces(mesh: &Mesh, faces: &[usize]) -> Vec<Vec<usize>> {
             .push(face);
     }
     groups.into_values().collect()
+}
+
+pub fn standalone_edges<'a>(mesh: &'a Mesh, visible: &Visibility) -> Result<Vec<&'a MeshEdge>> {
+    if mesh.edges.is_empty() {
+        return Ok(Vec::new());
+    }
+    let key = |a: u32, b: u32| (a.min(b), a.max(b));
+    // Учитываем контуры всех сохранённых граней, чтобы скрытая грань не стала отдельным каркасом.
+    let mut boundaries = BTreeSet::new();
+    for face in &mesh.faces {
+        for ring in std::iter::once(&face.outer).chain(&face.holes) {
+            for (&a, &b) in ring.iter().zip(ring.iter().cycle().skip(1)) {
+                boundaries.insert(key(a, b));
+            }
+        }
+    }
+    let mut edges = Vec::new();
+    for edge in &mesh.edges {
+        if !edge.soft
+            && !boundaries.contains(&key(edge.v0, edge.v1))
+            && visible.visible(edge.hidden, edge.pid, edge.layer)?
+        {
+            if edges.len() == LINE_LIMIT {
+                return Err("В обзоре поддерживается до 120 000 самостоятельных рёбер SKP.");
+            }
+            edges.push(edge);
+        }
+    }
+    Ok(edges)
 }
 
 #[cfg(test)]

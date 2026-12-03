@@ -48,7 +48,7 @@ function signed(points: Vec2[]) {
 function winding(points: Vec2[], positive: boolean): Vec2[] {
   return signed(points) > 0 === positive ? points : [...points].reverse();
 }
-function panelMesh(p: ScenePanel, bands = new Map<string, MeshData>()): MeshData {
+function panelMesh(p: ScenePanel, bands = new Map<string, MeshData>(), depthAt?: (point: Vec2, depth: number) => number): MeshData {
   const [u, v, n] = axes[p.plane],
     thick = p.bend?.thickness ?? p.frame?.thickness ?? p.max[n] - p.min[n];
   const contours = p.contours ?? [
@@ -113,7 +113,7 @@ function panelMesh(p: ScenePanel, bands = new Map<string, MeshData>()): MeshData
     ? 2 * bend.outerRadius * Math.acos(1 - Math.min(0.1, bend.outerRadius / 8) / bend.outerRadius)
     : Infinity;
   function at(pt: Vec2, t: number): Vec3 {
-    if (p.frame) return position(p.frame, pt[0], pt[1], t);
+    if (p.frame) return position(p.frame, pt[0], pt[1], depthAt ? depthAt(pt, t) : t);
     if (!bend) return flatPoint(p.plane, p.min, pt[0], pt[1], t);
     const angle = (bend.startDegrees * Math.PI) / 180 + pt[0] / bend.outerRadius,
       r = bend.outerRadius - t;
@@ -212,7 +212,12 @@ function panelMesh(p: ScenePanel, bands = new Map<string, MeshData>()): MeshData
 }
 function solidMesh(s: Solid): MeshData {
   const g = s.geometry;
-  if (g.kind === 'extrusion')
+  if (g.kind === 'extrusion') {
+    const caps = s.b3dExtrusionCaps;
+    const depthAt = caps && (([u, v]: Vec2, depth: number) => {
+      const { slope, offset } = depth === 0 ? caps.lower : caps.upper;
+      return Math.max(0, Math.min(g.height, u * slope[0] + v * slope[1] + offset));
+    });
     return panelMesh({
       id: s.id,
       moduleId: s.moduleId,
@@ -226,7 +231,8 @@ function solidMesh(s: Solid): MeshData {
       edges: [],
       contours: g.contours,
       frame: { ...s.frame, width: 1, height: 1, thickness: g.height },
-    });
+    }, undefined, depthAt);
+  }
   const mesh: MeshData = { pos: [], norm: [] };
   if (g.kind === 'turned') {
     // A rotated curved meridian can lose precision in both sampling steps.
@@ -469,27 +475,46 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
   }
   const nativeParts = nativeMeshes === undefined ? [] : scene.previewParts ?? [];
   const nativeById = new Map<string, B3dViewMesh>();
-  const partIds = new Set(nativeParts.map(part => part.id));
+  const nativeMeshIndices = new Map<B3dViewMesh['primitives'], number | undefined>();
+  const nativeEdgeIndices = new Map<Float32Array, number | undefined>();
+  const nativePartsById = new Map(nativeParts.map(part => [part.id, part]));
   if (nativeMeshes !== undefined) {
-    if (partIds.size !== nativeParts.length || nativeParts.length !== nativeMeshes.length ||
-        [...scene.panels, ...(scene.solids ?? [])].some(part => partIds.has(part.id)))
+    if (nativePartsById.size !== nativeParts.length || nativeParts.length !== nativeMeshes.length ||
+        [...scene.panels, ...(scene.solids ?? [])].some(part => nativePartsById.has(part.id)))
       throw Error('Нативные сетки не соответствуют составу модели.');
     let projectedBytes = 28;
     for (const mesh of nativeMeshes) {
-      if (!partIds.has(mesh.id) || nativeById.has(mesh.id)) throw Error('Нативная сетка не соответствует детали модели.');
+      const part = nativePartsById.get(mesh.id);
+      if (!part || nativeById.has(mesh.id)) throw Error('Нативная сетка не соответствует детали модели.');
       const { origin, rotation } = mesh.frame;
       if (origin.length !== 3 || rotation.length !== 4 || ![...origin, ...rotation].every(Number.isFinite) ||
           Math.abs(Math.hypot(...rotation) - 1) > 1e-6) throw Error('Некорректное положение нативной сетки.');
-      if (!(mesh.edges instanceof Float32Array) || mesh.edges.length % 6 || !mesh.primitives.length)
-        throw Error('Неверные треугольники или рёбра нативной детали.');
-      projectedBytes += mesh.edges.byteLength;
-      checkSize(projectedBytes);
-      for (const { positions, normals, uv } of mesh.primitives) {
-        if (!(positions instanceof Float32Array) || !(normals instanceof Float32Array) || !(uv instanceof Float32Array) ||
-            !positions.length || positions.length % 9 || normals.length !== positions.length || uv.length !== positions.length / 3 * 2)
-          throw Error('Неверные атрибуты нативного треугольника.');
-        projectedBytes += positions.byteLength + normals.byteLength + uv.byteLength;
+      if (!(mesh.edges instanceof Float32Array) || mesh.edges.length % 6) throw Error('Неверные рёбра нативной детали.');
+      if (part.primitive === 'lines') {
+        if (mesh.lineMaterialId !== part.materialId || !mesh.edges.length || mesh.primitives.length)
+          throw Error('Некорректный вспомогательный контур нативной детали.');
+        projectedBytes += mesh.edges.byteLength;
         checkSize(projectedBytes);
+        nativeById.set(mesh.id, mesh);
+        continue;
+      }
+      if (mesh.lineMaterialId !== undefined) throw Error('Линии не соответствуют детали модели.');
+      // Экземпляры каталоговой детали ссылаются на общие массивы из декодера.
+      if (!nativeEdgeIndices.has(mesh.edges)) {
+        projectedBytes += mesh.edges.byteLength;
+        checkSize(projectedBytes);
+        nativeEdgeIndices.set(mesh.edges, undefined);
+      }
+      if (!nativeMeshIndices.has(mesh.primitives)) {
+        if (!mesh.primitives.length) throw Error('Неверные треугольники нативной детали.');
+        for (const { positions, normals, uv } of mesh.primitives) {
+          if (!(positions instanceof Float32Array) || !(normals instanceof Float32Array) || !(uv instanceof Float32Array) ||
+              !positions.length || positions.length % 9 || normals.length !== positions.length || uv.length !== positions.length / 3 * 2)
+            throw Error('Неверные атрибуты нативного треугольника.');
+          projectedBytes += positions.byteLength + normals.byteLength + uv.byteLength;
+          checkSize(projectedBytes);
+        }
+        nativeMeshIndices.set(mesh.primitives, undefined);
       }
       nativeById.set(mesh.id, mesh);
     }
@@ -528,7 +553,7 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
   for (const solid of scene.solids ?? []) {
     const material = scene.materials[materialIndex.get(solid.materialId) ?? -1];
     // The grain on flat travertine faces is defined relative to world up.
-    if (Math.abs(Math.hypot(...solid.frame.rotation) - 1) >= 1e-8 ||
+    if (solid.b3dExtrusionCaps || Math.abs(Math.hypot(...solid.frame.rotation) - 1) >= 1e-8 ||
         (solid.geometry.kind === 'extrusion' && material && finishImage(material) === 'light-travertine-grain')) continue;
     const key = JSON.stringify(solid.geometry);
     solidKeys.set(solid, key);
@@ -714,20 +739,36 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
   }
   for (const p of nativeParts) {
     const surface = nativeById.get(p.id)!;
-    if (!materialIndex.has(p.materialId)) throw Error('У детали отсутствует материал ' + p.name);
-    const primitives = surface.primitives.map(({ name, materialId, positions, normals, uv }) => {
-      const material = materialIndex.get(materialId);
-      if (material === undefined) throw Error('У нативной сетки отсутствует материал ' + p.name);
-      return {
-        attributes: { POSITION: attribute(positions, true), NORMAL: attribute(normals, false), TEXCOORD_0: attribute(uv, false, 2) },
-        material, mode: 4, extras: { sourceName: name },
-      };
-    });
-    const mesh = meshes.push({ name: p.name, primitives }) - 1;
-    const peroNativeEdges = surface.edges.length ? attribute(surface.edges, false, 3, false) : null;
-    attachPart(p, { name: p.name, mesh, translation: surface.frame.origin.map(value => value / 1000) as Vec3,
-      rotation: surface.frame.rotation, extras: { partId: p.id, moduleId: p.moduleId, materialId: p.materialId,
-        role: p.role, peroNativeEdges } });
+    const material = materialIndex.get(p.materialId);
+    if (material === undefined) throw Error('У детали отсутствует материал ' + p.name);
+    const translation = surface.frame.origin.map(value => value / 1000) as Vec3;
+    const rotation = surface.frame.rotation;
+    const extras = { partId: p.id, moduleId: p.moduleId, materialId: p.materialId, role: p.role };
+    if (p.primitive === 'lines') {
+      const attributes = { POSITION: attribute(surface.edges, true) };
+      const mesh = meshes.push({ name: p.name, primitives: [{ attributes, material, mode: 1 }] }) - 1;
+      attachPart(p, { name: p.name, mesh, translation, rotation, extras });
+      continue;
+    }
+    let mesh = nativeMeshIndices.get(surface.primitives);
+    if (mesh === undefined) {
+      const primitives = surface.primitives.map(({ name, materialId, positions, normals, uv }) => {
+        const material = materialIndex.get(materialId);
+        if (material === undefined) throw Error('У нативной сетки отсутствует материал ' + p.name);
+        return {
+          attributes: { POSITION: attribute(positions, true), NORMAL: attribute(normals, false), TEXCOORD_0: attribute(uv, false, 2) },
+          material, mode: 4, extras: { sourceName: name },
+        };
+      });
+      mesh = meshes.push({ name: p.name, primitives }) - 1;
+      nativeMeshIndices.set(surface.primitives, mesh);
+    }
+    let peroNativeEdges: number | null = null;
+    if (surface.edges.length) {
+      peroNativeEdges = nativeEdgeIndices.get(surface.edges) ?? attribute(surface.edges, false, 3, false);
+      nativeEdgeIndices.set(surface.edges, peroNativeEdges);
+    }
+    attachPart(p, { name: p.name, mesh, translation, rotation, extras: { ...extras, peroNativeEdges } });
   }
   const imageKeys = [...new Set(scene.materials.map(finishImage).filter((x): x is string => !!x))];
   const images = imageKeys.map((key) => {
@@ -771,6 +812,7 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
         const opacity = baseId === 'front-glass-bronze-6' ? .37 : baseId === 'front-glass-graphite-6' ? 0.38 : baseId === 'front-glass-clear-6' ? 0.17 : 1;
         return {
           name: m.name,
+          ...(m.doubleSided === true ? { doubleSided: true } : {}),
           extras: { materialId: m.id, ...(m.product ? { product: m.product } : {}),
             ...(m.panelLayers ? { panelLayers: m.panelLayers } : {}),
             ...(m.appearanceEstimate ? { appearanceEstimate: true } : {}), ...(m.thicknessEstimate ? { thicknessEstimate: true } : {}) },

@@ -18,14 +18,18 @@ export type PartDrawingSelection = { part: PanelDrawingEntry } & (
 
 export type DrawingFile = { blob: Blob; filename: string };
 
+export function drawingUrl(target: Extract<PartDrawingTarget, { kind: 'owner' | 'assembly' }>, asset: ReviewDrawingResource) {
+  const path = target.kind === 'owner'
+    ? `/cad/projects/${encodeURIComponent(target.projectId)}/revisions/${encodeURIComponent(target.revisionId)}`
+    : `/assembly/assignments/${encodeURIComponent(target.assignmentId)}`;
+  return '/api/web' + path + asset;
+}
+
 export async function requestDrawing(target: PartDrawingTarget, asset: ReviewDrawingResource, signal: AbortSignal) {
   if (target.kind === 'review') return readReviewAsset(target.publication, asset, signal);
   if (target.kind === 'offline') throw new ApiError(400, 'Для этой выгрузки нужно подключение к сети.');
   signal.throwIfAborted();
-  const path = target.kind === 'owner'
-    ? `/cad/projects/${encodeURIComponent(target.projectId)}/revisions/${encodeURIComponent(target.revisionId)}`
-    : `/assembly/assignments/${encodeURIComponent(target.assignmentId)}`;
-  const response = await fetch('/api/web' + path + asset, { signal, mode: 'same-origin', cache: 'no-store', redirect: 'error' });
+  const response = await fetch(drawingUrl(target, asset), { signal, mode: 'same-origin', cache: 'no-store', redirect: 'error' });
   if (!response.ok) {
     const body = await response.json().catch(() => null);
     throw new ApiError(response.status, typeof body?.error === 'string' ? body.error : 'Сервис временно недоступен.');

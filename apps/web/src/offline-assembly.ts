@@ -1,9 +1,13 @@
 import { useEffect, useState } from 'react';
-import type { OfflineAssignment, OfflinePackageRecord } from '../../../packages/web-model/src/assembly-offline-contract';
+import {
+  offlineArchiveFormatHeader, offlineGzipAssemblySvg, type OfflineAssignment, type OfflinePackageRecord,
+} from '../../../packages/web-model/src/assembly-offline-contract';
 import { ApiError, request } from './api';
 import { assemblyFeedbackApi } from './assembly-feedback-api';
 import { syncAssemblyFeedback } from './assembly-feedback-sync';
-import { isOfflineAssignment, offlineContentLength, readVerifiedOfflineBundle, sameOfflineAssignment } from './offline-assembly-bundle';
+import {
+  createOfflineAssemblySvgDecoder, isOfflineAssignment, offlineContentLength, readVerifiedOfflineBundle, sameOfflineAssignment,
+} from './offline-assembly-bundle';
 import {
   claimOfflineSync, clearDeniedOfflineOwner, discardOfflinePackage, listOfflinePackages, pendingOfflineAssemblyFeedback, promoteOfflinePackage,
   readOfflineCache, reconcileOfflinePackages, releaseOfflineSync, renewOfflineSync, settleOfflineAssemblyFeedback, startOfflinePackage,
@@ -60,7 +64,11 @@ async function download(assignment: OfflineAssignment, lease: Lease, signal: Abo
     const report = (receivedBytes: number) => progress({ assignmentId: assignment.id, revisionId: assignment.revision.id, receivedBytes, totalBytes });
     report(0);
     const path = `${assignmentsPath}/${encodeURIComponent(assignment.id)}`;
-    const response = await fetch(`/api/web${path}/revisions/${encodeURIComponent(assignment.revision.id)}/offline`, { signal, ...requestPolicy });
+    const decoder = createOfflineAssemblySvgDecoder();
+    const archive = decoder ? { headers: { [offlineArchiveFormatHeader]: offlineGzipAssemblySvg } } : undefined;
+    if (decoder) void decoder.readable.cancel().catch(() => undefined);
+    const response = await fetch(`/api/web${path}/revisions/${encodeURIComponent(assignment.revision.id)}/offline`,
+      { signal, ...requestPolicy, ...archive });
     if (!response.ok) throw new ApiError(response.status, 'Не удалось скачать комплект.');
     totalBytes = offlineContentLength(response);
     if (totalBytes !== undefined) report(0);

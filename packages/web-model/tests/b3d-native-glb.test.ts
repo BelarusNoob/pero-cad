@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { createSketchProjection } from '../src/approval-sketch-projection.js';
+import { createAssemblyDocumentPlan, renderAssemblyViewSvg } from '../src/assembly-documents.js';
 import type { B3dViewMesh } from '../src/b3d-view-mesh.js';
 import { accessorLayout, glbParts, glbTriangles, readGlbArtifact } from '../src/glb-artifact.js';
 import { makeGlb } from '../src/glb.js';
+import { calculateProductionSheet } from '../src/production-sheet.js';
 import type { Scene } from '../src/spec.js';
 
 function base(): Scene {
@@ -49,6 +52,58 @@ function floats(asset: ReturnType<typeof readGlbArtifact>, accessor: number, com
 }
 
 describe('GLB нативных сеток БАЗИС', () => {
+  it('пишет вспомогательный контур как отрезки GLB в повёрнутой группе', () => {
+    const scene = base();
+    scene.previewParts![0].primitive = 'lines';
+    const outline = { ...nativeMesh(), primitives: [], lineMaterialId: 'layer-one' };
+    const asset = readGlbArtifact(makeGlb(scene, undefined, [outline]));
+    const native = asset.doc.nodes.find(node => node.extras?.partId === outline.id)!;
+    const [primitive] = asset.doc.meshes[native.mesh!].primitives;
+    expect(primitive.mode).toBe(1);
+    expect(Object.keys(primitive.attributes)).toEqual(['POSITION']);
+    expect(asset.doc.materials[primitive.material].extras?.materialId).toBe('layer-one');
+    expect(native.translation).toEqual([1.2, 0.045, -0.08]);
+    expect(native.rotation).toEqual(outline.frame.rotation);
+    expect(native.extras).not.toHaveProperty('peroNativeEdges');
+    expect(floats(asset, primitive.attributes.POSITION, 3)).toEqual([...outline.edges]);
+    expect(() => makeGlb(scene, undefined, [{ ...outline, edges: new Float32Array() }])).toThrow();
+    expect(() => makeGlb(scene, undefined, [{ ...outline, lineMaterialId: 'layer-two' }])).toThrow();
+    expect(() => makeGlb(base(), undefined, [outline])).toThrow();
+  });
+
+  it('сохраняет подтверждённые габариты эскиза и не включает вспомогательные линии в производственные документы', () => {
+    const scene = base();
+    scene.previewParts![0].primitive = 'lines';
+    scene.previewParts![0].source = 'b3d';
+    const outline = { ...nativeMesh(), primitives: [], lineMaterialId: 'layer-one' };
+    const artifact = makeGlb(scene, undefined, [outline]);
+    const [scope] = createAssemblyDocumentPlan(scene).scopes;
+    expect(scope.partIds).toEqual(['panel-one']);
+    expect(renderAssemblyViewSvg(scene, artifact, scope, scope.views[0], { id: 'check', number: 1 }))
+      .toContain('Деталей на виде 1');
+    expect(calculateProductionSheet(scene)).toMatchObject({ status: 'ready', nonPanelCount: 0 });
+    expect(createSketchProjection(scene, artifact).views[0].autoDimensions.map(mark => mark.id))
+      .toEqual(['overall-width', 'overall-height']);
+
+    scene.unresolvedB3dSectionFill = 1;
+    expect(createAssemblyDocumentPlan(scene).geometryNotes).toEqual(['Тела с неподтверждённой заливкой сечения — 1.']);
+    expect(createSketchProjection(scene, artifact).views[0].autoDimensions).toEqual([]);
+  });
+
+  it('сохраняет номер видимой детали при исключении предшествующего опорного контура из сборки', () => {
+    const scene = base();
+    scene.previewParts![0].source = 'b3d';
+    const native = nativeMesh();
+    const guide = { ...native, id: 'guide', primitives: [], lineMaterialId: 'layer-one' };
+    scene.previewParts!.unshift({ ...scene.previewParts![0], id: guide.id, name: 'Опорная линия', primitive: 'lines' });
+    const bytes = makeGlb(scene, undefined, [guide, native]);
+    const [scope] = createAssemblyDocumentPlan(scene).scopes;
+    expect(scope.partIds).toEqual(['panel-one', native.id]);
+    const svg = renderAssemblyViewSvg(scene, bytes, scope, scope.views[0], { id: 'labels', number: 1 });
+    expect(svg).toContain('<title>Нативная деталь · 3</title>');
+    expect(svg).not.toContain('SketchUp');
+  });
+
   it('пишет независимые треугольники, UV и рёбра в локальных координатах с полным деревом детали', () => {
     const native = nativeMesh();
     const asset = readGlbArtifact(makeGlb(base(), undefined, [native]));
@@ -120,5 +175,65 @@ describe('GLB нативных сеток БАЗИС', () => {
     expect(makeGlb(scene, undefined, []).equals(makeGlb(scene))).toBe(true);
     const onlyNative = readGlbArtifact(makeGlb({ ...base(), panels: [] }, undefined, [nativeMesh()]));
     expect([...glbParts(onlyNative)].map(part => part.id)).toEqual(['part-native']);
+  });
+
+  it('использует одну каталоговую сетку и буфер рёбер у двух узлов с разными положениями', () => {
+    const first = nativeMesh();
+    const second: B3dViewMesh = { ...first, id: 'part-catalog-repeat',
+      frame: { origin: [60, 200, 31], rotation: [0, 0, 0, 1] } };
+    const scene = base();
+    scene.previewParts!.push({ ...scene.previewParts![0], id: second.id, name: 'Второй экземпляр', groupId: 'outer' });
+    const asset = readGlbArtifact(makeGlb(scene, undefined, [first, second]));
+    const original = readGlbArtifact(makeGlb(base(), undefined, [first]));
+    const nodeA = asset.doc.nodes.find(node => node.extras?.partId === first.id)!;
+    const nodeB = asset.doc.nodes.find(node => node.extras?.partId === second.id)!;
+    expect(nodeA.mesh).toBe(nodeB.mesh);
+    const edge = (nodeA.extras as Record<string, unknown>).peroNativeEdges;
+    expect(typeof edge).toBe('number');
+    expect(nodeB.extras).toHaveProperty('peroNativeEdges', edge);
+    expect(asset.doc.buffers[0].byteLength).toBe(original.doc.buffers[0].byteLength);
+    expect(nodeB.translation).toEqual([0.06, 0.2, 0.031]);
+    expect(nodeB.rotation).toEqual(second.frame.rotation);
+    const parts = [...glbParts(asset)];
+    expect(glbTriangles(asset, parts.find(part => part.id === first.id)!).next().value![0]).toEqual([1200, 45, -80]);
+    expect(glbTriangles(asset, parts.find(part => part.id === second.id)!).next().value![0]).toEqual([60, 200, 31]);
+    expect(() => makeGlb(scene, undefined, [first, { ...second, frame: { ...second.frame, rotation: [0, 0, 0, 0] } }]))
+      .toThrow(/положение/u);
+  });
+
+  it('различает самостоятельные массивы треугольников и рёбер', () => {
+    const first = nativeMesh();
+    const differentEdges = { ...first, id: 'different-edges', edges: first.edges.slice() };
+    const differentTriangles = { ...first, id: 'different-triangles', primitives: [...first.primitives] };
+    const scene = base();
+    scene.previewParts!.push(...[differentEdges, differentTriangles].map(mesh => ({ ...scene.previewParts![0], id: mesh.id })));
+    const { doc } = readGlbArtifact(makeGlb(scene, undefined, [first, differentEdges, differentTriangles]));
+    const [nodeA, nodeB, nodeC] = [first, differentEdges, differentTriangles].map(mesh =>
+      doc.nodes.find(node => node.extras?.partId === mesh.id)!);
+    expect(nodeB.mesh).toBe(nodeA.mesh);
+    expect(nodeC.mesh).not.toBe(nodeA.mesh);
+    const [edgeA, edgeB, edgeC] = [nodeA, nodeB, nodeC].map(node => (node.extras as Record<string, unknown>).peroNativeEdges);
+    expect(edgeB).not.toBe(edgeA);
+    expect(edgeC).toBe(edgeA);
+  });
+
+  it('включает в лимит бинарные данные каталога один раз на все экземпляры', () => {
+    const mesh = nativeMesh();
+    const { positions, normals, uv } = mesh.primitives[0];
+    const repeated = (values: Float32Array) => {
+      const buffer = new Float32Array(values.length * 1000);
+      for (let offset = 0; offset < buffer.length; offset += values.length) buffer.set(values, offset);
+      return buffer;
+    };
+    const primitives = [{ ...mesh.primitives[0], positions: repeated(positions), normals: repeated(normals), uv: repeated(uv) }];
+    const meshes = Array.from({ length: 1_100 }, (_, index) => ({ ...mesh, id: `part-catalog-${index}`, primitives }));
+    const model = base();
+    const scene = { ...model, panels: [], previewParts: meshes.map(instance => ({ ...model.previewParts![0], id: instance.id })) };
+    const { doc } = readGlbArtifact(makeGlb(scene, undefined, meshes));
+    const uniqueBytes = primitives[0].positions.byteLength + primitives[0].normals.byteLength + primitives[0].uv.byteLength + mesh.edges.byteLength;
+    expect(uniqueBytes * meshes.length).toBeGreaterThan(96 * 1024 * 1024);
+    expect(doc.buffers[0].byteLength).toBe(uniqueBytes);
+    expect(doc.meshes).toHaveLength(1);
+    expect(doc.nodes.filter(node => node.extras?.partId)).toHaveLength(meshes.length);
   });
 });

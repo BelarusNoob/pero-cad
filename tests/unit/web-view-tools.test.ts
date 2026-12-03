@@ -1,5 +1,28 @@
+import { MantineProvider } from '@mantine/core';
 import { readFile } from 'node:fs/promises';
-import { expect, it } from 'vitest';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { expect, it, vi } from 'vitest';
+import ModelView from '../../apps/web/src/ModelView.js';
+
+it('добавляет рентген в общую группу кнопок просмотра', () => {
+  vi.stubGlobal('window', { location: { search: '' } });
+  try {
+    const markup = renderToStaticMarkup(createElement(MantineProvider, null, createElement(ModelView, {
+      dark: false,
+      revision: { id: 'revision', number: 1, scene: {
+        name: 'Шкаф', units: 'mm', modules: [{ id: 'm', name: 'Шкаф' }], materials: [],
+        panels: [{ id: 'p', moduleId: 'm', materialId: 'board', name: 'Полка', plane: 'xy', min: [0, 0, 0], max: [400, 250, 18] }],
+      } },
+    })));
+    const shading = markup.match(/role="group" aria-label="Отображение панелей">(.*?)<\/div>/su)?.[1] ?? '';
+    const buttons = [...shading.matchAll(/<button\b(?=[^>]*type="button")(?=[^>]*aria-pressed="(true|false)")[^>]*>([^<]+)<\/button>/gu)]
+      .map(([, pressed, label]) => [label, pressed]);
+    expect(buttons).toEqual([
+      ['Каркас', 'false'], ['Белые панели', 'false'], ['Закрашенные панели', 'true'], ['Рентген', 'false'],
+    ]);
+  } finally { vi.unstubAllGlobals(); }
+});
 
 it('показывает инструменты просмотра и защищает комментарий от разнесённой позы', async () => {
   const source = await readFile(new URL('../../apps/web/src/ModelView.tsx', import.meta.url), 'utf8');
