@@ -65,6 +65,24 @@ test('проверяет текущий коммит до входа в GHCR и 
   assert.match(job, /BUILT_WEB_DIGEST: \$\{\{ steps\.build\.outputs\.digest \}\}\s+run: \|\s+node scripts\/ci\/registry\.mjs prepare-web "\$GITHUB_SHA" --channel "\$CHANNEL" --digest "\$BUILT_WEB_DIGEST"/u);
 });
 
+
+test('Устанавливает Skopeo только при отсутствии проверенного OpenCode', async () => {
+  const source = await readFile(new URL('../../.github/workflows/publish.yml', import.meta.url), 'utf8');
+  const steps = source.split(/^      - /mu).slice(1);
+  const oras = steps.find(step => /run: bash scripts\/ci\/install-registry-tools\.sh --oras-only$/mu.test(step));
+  const probe = steps.find(step => /registry\.mjs probe-sidecar\b/u.test(step));
+  const skopeo = steps.find(step => /run: bash scripts\/ci\/install-registry-tools\.sh$/mu.test(step));
+  const load = steps.find(step => /registry\.mjs load\b/u.test(step));
+  assert.ok(oras, 'Для проверки существующего образа нужен только ORAS');
+  assert.ok(probe && skopeo && load, 'Отсутствует этап публикации новой версии OpenCode');
+  const sequence = [oras, probe, skopeo, load].map(step => steps.indexOf(step));
+  assert.ok(sequence.every((index, i) => i === 0 || sequence[i - 1] < index));
+  const guard = /^        if: (.+)$/mu;
+  assert.equal(guard.exec(skopeo)?.[1], guard.exec(load)?.[1]);
+  assert.match(guard.exec(skopeo)?.[1] ?? '', /sidecar\.outputs\.digest == ''/u);
+  assert.doesNotMatch(source, /install-registry-tools\.sh --oras$/mu);
+});
+
 const entrypoint = fileURLToPath(new URL('./registry.mjs', import.meta.url));
 
 function invokeRegistry(...args) {
