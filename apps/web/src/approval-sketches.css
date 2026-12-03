@@ -1,0 +1,105 @@
+.approval-sketch-page {
+  flex: 1;
+  padding: clamp(12px, 3vw, 26px);
+  overflow: auto;
+  background: var(--surface);
+  color: var(--text);
+}
+
+.approval-sketch-page > .mantine-Stack-root {
+  width: min(100%, 1160px);
+  margin-inline: auto;
+}
+
+.approval-sketch-page :is(.mantine-Stack-root, .mantine-Card-root, .mantine-InputWrapper-root, .mantine-Group-root),
+.approval-sketch-header > .mantine-Title-root,
+.approval-sketch-art-paper {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.approval-sketch-header > .mantine-Title-root { margin: 0; }
+.approval-sketch-header > .mantine-Title-root svg { vertical-align: middle; }
+
+.approval-sketch-card {
+  border-color: var(--line);
+  background: var(--raised);
+}
+
+.approval-sketch-page :is(.mantine-Button-root, .mantine-Input-input, .mantine-Tabs-tab, .mantine-Accordion-control),
+.approval-sketch-pdf-option {
+  min-height: 44px;
+  max-width: 100%;
+}
+
+.approval-sketch-page .mantine-Button-root { height: auto; padding-block: 8px; }
+.approval-sketch-page .mantine-Button-label { white-space: normal; text-align: start; }
+.approval-sketch-page .mantine-Checkbox-label { padding-block: 6px; }
+
+.approval-sketch-source-fields { max-width: 540px; }
+
+.approval-sketch-tools,
+.approval-sketch-mark-row {
+  flex-wrap: wrap;
+}
+
+.approval-sketch-workspace {
+  display: grid;
+  gap: var(--mantine-spacing-sm);
+  align-items: start;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.approval-sketch-art-paper {
+  border: 1px solid var(--line);
+  border-radius: var(--mantine-radius-md);
+  overflow: hidden;
+  background: #fff;
+}
+
+.approval-sketch-viewport {
+  display: block;
+  width: 100%;
+  height: auto;
+  max-height: min(64dvh, 570px);
+  touch-action: manipulation;
+}
+
+.approval-sketch-viewport[data-editable] { cursor: crosshair; }
+.approval-sketch-points { pointer-events: none; }
+.approval-sketch-points :is(circle, path) { stroke: #23624d; stroke-width: 1.5; vector-effect: non-scaling-stroke; }
+.approval-sketch-points circle { fill: #fff; }
+
+.approval-sketch-mark-row {
+  border: 1px solid var(--line);
+  border-radius: var(--mantine-radius-sm);
+  background: var(--raised);
+  padding: 4px 8px;
+}
+
+.approval-sketch-mark-row > .mantine-Text-root { flex: 1 1 12rem; white-space: pre-wrap; }
+.approval-sketch-page .mantine-Table-th:last-child { width: 7rem; }
+
+@media (max-width: 47.99375em) {
+  .approval-sketch-editor .approval-sketch-header > .mantine-Title-root {
+    flex: 1 1 9rem;
+    font-size: clamp(22px, 6vw, 27px);
+    line-height: 1.15;
+  }
+
+  .approval-sketch-page .approval-sketch-primary,
+  .approval-sketch-page .approval-sketch-mark-tools {
+    display: grid;
+  }
+
+  .approval-sketch-primary { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+  .approval-sketch-mark-tools { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+
+  .approval-sketch-page :is(.approval-sketch-primary, .approval-sketch-mark-tools) > .mantine-Button-root {
+    padding-inline: 5px;
+  }
+}
+
+@media (min-width: 58em) {
+  .approval-sketch-workspace[data-editing] { grid-template-columns: minmax(0, 1.6fr) minmax(17rem, 1fr); }
+}

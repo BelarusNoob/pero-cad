@@ -34,6 +34,8 @@ import { CadReviewEvents } from './cad-review-events.js';
 import { registerCadReviewStageRoutes } from './cad-review-stage-routes.js';
 import { CadReviewStageStore } from './cad-review-stage-store.js';
 import { CadReviewStore, type CadGuestReview, type CadReviewCommentView, type ReviewAudience, type ReviewOwnerAccess } from './cad-review-store.js';
+import { registerCadSketchRoutes } from './cad-sketch-routes.js';
+import { CadSketchStore } from './cad-sketch-store.js';
 import { CAD_UPLOAD_LIMIT, CadStore, type CadSourceFormat } from './cad-store.js';
 import { registerCadTextureFolderRoutes } from './cad-texture-folder.js';
 import { registerCadUploadRoutes } from './cad-upload-routes.js';
@@ -370,6 +372,7 @@ export async function registerWebRoutes(app: FastifyInstance, pool: Pool, option
     const cutting = new CadCuttingStore(pool);
     registerCadAssemblyRoutes(app, { store: assembly, cad, requireMaster, requireAssembler });
     registerCadLibraryRoutes(app, { store: new CadLibraryStore(pool, cad), requireOwner: request => requireSession(request, 'write') });
+    registerCadSketchRoutes(app, { cad, store: new CadSketchStore(pool), requireOwner: request => requireSession(request, 'write') });
     registerCadCuttingRoutes(app, { cad, store: cutting, requireOwner: request => requireSession(request, 'write') });
     registerCadLabelRoutes(app, {
       cad, cutting, assembly, labels: new CadLabelStore(pool), requireOwner: request => requireSession(request, 'write'),

@@ -1,6 +1,6 @@
 import { ActionIcon, Alert, AppShell, Button, Card, Loader, Menu, NavLink, Text, TextInput, Title } from '@mantine/core';
 import { Box, Check, CircleAlert, Folder, FolderOpen, Grid2X2, Home, LogIn, LogOut, MessageSquare, Monitor, Moon, Ruler, Sun, Users } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import { api, ApiError, errorText, unconfirmedResponse } from './api';
 import { usePeroAppearance } from './appearance';
@@ -9,7 +9,7 @@ import { AssemblerWorkspace, ChangeTemporaryPassword } from './AssemblerWorkspac
 import { AuthForm, ConfirmEmail } from './AuthForm';
 import type { Credentials } from './AuthForm';
 import { CadHome } from './CadHome';
-import { CadImport } from './CadImport';
+import { CadImport, CadImportForSketch } from './CadImport';
 import { CadLabelPage } from './CadLabelPage';
 import { CadPlanner } from './CadPlanner';
 import { Chat } from './Chat';
@@ -24,8 +24,9 @@ type Theme = ReturnType<typeof usePeroAppearance>['theme'];
 type MobilePane = 'projects' | 'workspace' | 'chat';
 type ShellMode = 'home' | 'cad' | 'planner' | 'archive' | 'assemblers';
 type Route = { archive?: boolean; project?: string; cad?: string; planner?: string; assemblers?: boolean;
-  assignment?: string; revision?: string; label?: string; part?: string };
+  assignment?: string; revision?: string; label?: string; part?: string; sketch?: string; sketchProject?: string };
 type Recovery = { send?: UnconfirmedSend; retry?: FailedTurn };
+const ApprovalSketches = lazy(() => import('./ApprovalSketches').then(module => ({ default: module.ApprovalSketches })));
 
 function matchesSubmission(project: Project, key: string) {
   return project.messages.some(message => message.role === 'user' && message.requestKey === key);
@@ -66,6 +67,8 @@ function readRoute(): Route {
   const revision = params.get('revision') ?? undefined;
   const part = revision ? params.get('part') ?? undefined : undefined;
   if (assignment !== null) return { assignment: assignment.toLowerCase(), revision, part };
+  const sketch = params.get('sketch');
+  if (sketch !== null) return { sketch: sketch || 'list', sketchProject: params.get('sketchProject') ?? undefined, revision };
   const planner = params.get('planner');
   if (planner) return { planner };
   const cad = params.get('cad') || undefined;
@@ -77,7 +80,7 @@ function readRoute(): Route {
 }
 
 function archiveRoute(route: Route) {
-  return !!(route.archive || route.project) && !route.cad && !route.planner && !route.assemblers && route.assignment === undefined;
+  return !!(route.archive || route.project) && !route.cad && !route.planner && !route.assemblers && !route.sketch && route.assignment === undefined;
 }
 
 function dateOrder(left: ProjectSummary, right: ProjectSummary) {
@@ -200,7 +203,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     active?.revisions.find(item => item.id === active.activeRevisionId) ?? active?.revisions[0];
   const readOnly = !sysadmin;
   const activeRecovery = active ? recoveries.get(active.id) : undefined;
-  const cadOpen = route.cad !== undefined || route.planner !== undefined;
+  const cadOpen = route.cad !== undefined || route.planner !== undefined || route.sketch !== undefined;
   const assignmentOpen = route.assignment !== undefined;
   const labelOpen = route.label !== undefined;
   const homeOpen = !cadOpen && !archiveRequested && !route.assemblers && !assignmentOpen && !labelOpen;
@@ -237,6 +240,10 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     else location.searchParams.delete('label');
     if (next.part !== undefined) location.searchParams.set('part', next.part);
     else location.searchParams.delete('part');
+    if (next.sketch) location.searchParams.set('sketch', next.sketch);
+    else location.searchParams.delete('sketch');
+    if (next.sketchProject) location.searchParams.set('sketchProject', next.sketchProject);
+    else location.searchParams.delete('sketchProject');
     window.history[replace ? 'replaceState' : 'pushState'](null, '', location);
     selectRoute({ ...next, archive });
   }, [selectRoute]);
@@ -775,7 +782,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   }
 
   const selectedRevision = (id: string) => navigate({ project: route.project, revision: id === active?.activeRevisionId ? undefined : id });
-  const shellMode: ShellMode = route.planner ? 'planner' : route.cad ? 'cad'
+  const shellMode: ShellMode = route.planner ? 'planner' : route.cad || route.sketch ? 'cad'
     : route.assemblers ? 'assemblers' : archiveRequested ? 'archive' : 'home';
   function navigateShell(mode: ShellMode) {
     if (switchingAccount || assembler) return;
@@ -847,7 +854,8 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       <Card component="section" className="pero-access-card" withBorder aria-label="Вход в PERO">
         <Title order={1}>Вход для сотрудников</Title>
         <Text size="sm" className="pero-access-context">
-          {labelOpen ? 'Открыть бирку' : assignmentOpen ? 'Просмотр назначения' : route.cad ? 'Загрузить модель' : route.planner ? 'Создать проект'
+          {labelOpen ? 'Открыть бирку' : assignmentOpen ? 'Просмотр назначения' : route.sketch ? 'Эскизы согласования'
+            : route.cad ? 'Загрузить модель' : route.planner ? 'Создать проект'
             : route.assemblers ? 'Сборщики' : 'Архив проектов'}
         </Text>
         {authForm}
@@ -868,12 +876,22 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       account={null} dark={dark} onExpired={failRead} onHome={goHome}
       trackReviewRequest={trackOwnerReviewRequest}
       onLibrary={() => navigate({ planner: 'list' })} onProject={id => navigate({ planner: id })} />;
+  } else if (route.sketch && signedIn) {
+    const sketchId = route.sketch === 'list' ? undefined : route.sketch;
+    content = <Suspense fallback={<div className="pero-access-loading" role="status"><Loader size="sm" />Загружаем эскизы…</div>}>
+      <ApprovalSketches key={route.sketch} id={sketchId} sourceProjectId={route.sketchProject} sourceRevisionId={route.revision}
+        onExpired={failRead} onOpen={id => navigate({ sketch: id })} onList={() => navigate({ sketch: 'list' })}
+        renderImport={({ onReady, onClose }) => <CadImportForSketch onReady={onReady} onClose={onClose}
+          trackRequest={trackOwnerReviewRequest} onExpired={failRead} />} />
+    </Suspense>;
   } else if (route.cad && signedIn) {
     content = <CadImport projectId={route.cad === 'list' ? undefined : route.cad}
       revisionId={route.revision} focusPartId={route.part} account={null} dark={dark} onExpired={failRead}
       assignmentsEnabled={master && !switchingAccount} trackAssignmentRequest={trackOwnerAssignmentRequest}
       trackReviewRequest={trackOwnerReviewRequest}
       onHome={goHome} onModels={() => navigate({ cad: 'list' })}
+      onSketches={() => navigate({ sketch: 'list' })}
+      onSketch={(projectId, revisionId) => navigate({ sketch: 'new', sketchProject: projectId, revision: revisionId })}
       onProject={id => navigate({ cad: id })}
       onRevision={id => { if (id !== route.revision) navigate({ cad: route.cad, revision: id }); }} />;
   } else {

@@ -208,6 +208,8 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-la
   --base-url "$base_url" > "$output/cad-labels.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-label-scan.mjs \
   --base-url "$base_url" > "$output/cad-label-scan.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-approval-sketch.mjs \
+  --base-url "$base_url" --file-import "$tmp/measurements.skp" > "$output/cad-approval-sketch.json"
 
 imported_revision="$(node --input-type=module - "$output/cad-mobile-import.json" <<'NODE'
 import assert from 'node:assert/strict';
