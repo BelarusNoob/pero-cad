@@ -89,7 +89,7 @@ export function createRegistry({
     now, run, request, log, wait, isLocalRegistryHealthy,
     output, annotateSummary, runOras, resolve, inspectArchive, loadImage, pullCheckedImage, sidecarInputs,
     remoteImageLabels, probeSidecar, github, head, requireTrustedRef, manifestBytes, readBlob, readRelease,
-    tagImmutable, uploadImage, requireReleaseRun, stageWeb, verifyStagedWeb, publish, versions, planRetention,
+    tagImmutable, uploadImage, requireReleaseRun, stageWeb, prepareWeb, pullWeb, verifyStagedWeb, publish, versions, planRetention,
     productionFingerprints: checkedAt => productionFingerprints(registry, checkedAt),
     cleanup: (...args) => cleanup(registry, ...args),
     cleanupBuildCache: (...args) => cleanupBuildCache(registry, ...args),
@@ -295,25 +295,51 @@ export function createRegistry({
   }
 
   function stageWeb(revision, archive, verifiedDigest, channel = 'production') {
+    check(DIGEST.test(verifiedDigest), 'Missing browser-verified web digest');
+    storeWebArchive(revision, archive, channel, verifiedDigest);
+  }
+
+  function prepareWeb(revision, archive, channel = 'production') {
+    const digest = storeWebArchive(revision, archive, channel, null);
+    registry.output('digest', digest);
+  }
+
+  function storeWebArchive(revision, archive, channel, verifiedDigest) {
     registry.requireReleaseRun(revision, channel);
     const runID = requiredEnv('GITHUB_RUN_ID');
     const attempt = requiredEnv('GITHUB_RUN_ATTEMPT');
     check(RUN_NUMBER.test(runID) && RUN_NUMBER.test(attempt), 'Invalid workflow run identity');
     const [digest, , config] = registry.inspectArchive(archive);
     imageLabels(config, revision);
-    check(digest === verifiedDigest, 'Web archive differs from the image accepted by browser CI');
+    if (verifiedDigest !== null) check(digest === verifiedDigest, 'Web archive differs from the image accepted by browser CI');
     const tag = `ci-${revision}-${runID}-${attempt}`;
     registry.uploadImage(archive, CHANNELS[channel].web, tag, digest);
     registry.output('tag', tag);
+    return digest;
   }
 
-  function verifyStagedWeb(revision, tag, digest, channel = 'production') {
-    const { web: packageName } = CHANNELS[channel];
+  function verifyWebRun(revision, tag, digest) {
     const match = STAGED_TAG.exec(tag);
     const attempt = env.GITHUB_RUN_ATTEMPT ?? '';
     check(match && match[1] === revision && match[2] === env.GITHUB_RUN_ID &&
       RUN_NUMBER.test(attempt) && BigInt(match[3]) <= BigInt(attempt), 'Web staging tag does not belong to this workflow run');
     check(DIGEST.test(digest), 'Missing browser-verified web digest');
+  }
+
+  function pullWeb(revision, tag, digest, channel = 'production') {
+    registry.requireReleaseRun(revision, channel);
+    verifyWebRun(revision, tag, digest);
+    const reference = registryRef(CHANNELS[channel].web, digest);
+    registry.run('docker', ['pull', '--platform', PLATFORM, reference]);
+    const image = parseJson(registry.run('docker', ['image', 'inspect', '--format', '{{json .}}', reference]));
+    check(Array.isArray(image.RepoDigests) && image.RepoDigests.includes(reference), 'Docker imported an unexpected web digest');
+    imageLabels({ os: image.Os, architecture: image.Architecture, config: image.Config }, revision);
+    registry.output('image', reference);
+  }
+
+  function verifyStagedWeb(revision, tag, digest, channel = 'production') {
+    const { web: packageName } = CHANNELS[channel];
+    verifyWebRun(revision, tag, digest);
     check(registry.resolve(packageName, tag) === digest, 'Staged web manifest differs from the image accepted by browser CI');
     registry.remoteImageLabels(packageName, digest, { revision });
     return digest;
@@ -413,6 +439,14 @@ const commands = {
     positional: ['revision'], options: { channel: channelOption, archive: { type: 'string' }, digest: { type: 'string' } },
     required: ['archive', 'digest'], usage: 'stage-web [--channel {production,staging}] --archive ARCHIVE --digest DIGEST revision',
   },
+  'prepare-web': {
+    positional: ['revision'], options: { channel: channelOption, archive: { type: 'string' } },
+    required: ['archive'], usage: 'prepare-web [--channel {production,staging}] --archive ARCHIVE revision',
+  },
+  'pull-web': {
+    positional: ['revision'], options: { channel: channelOption, 'web-stage': { type: 'string' }, digest: { type: 'string' } },
+    required: ['web-stage', 'digest'], usage: 'pull-web [--channel {production,staging}] --web-stage WEB_STAGE --digest DIGEST revision',
+  },
   publish: {
     positional: ['revision'], options: {
       channel: channelOption, 'web-stage': { type: 'string' }, 'web-digest': { type: 'string' },
@@ -481,6 +515,12 @@ export async function main(argv = process.argv.slice(2), registry = createRegist
       break;
     case 'stage-web':
       registry.stageWeb(revision, values.archive, values.digest, values.channel);
+      break;
+    case 'prepare-web':
+      registry.prepareWeb(revision, values.archive, values.channel);
+      break;
+    case 'pull-web':
+      registry.pullWeb(revision, values['web-stage'], values.digest, values.channel);
       break;
     case 'publish':
       registry.publish({

@@ -5,7 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 const workflows = {
-  website: ['load', 'stage-web'],
+  website: ['prepare-web', 'pull-web'],
+  'website-pull-request': ['load'],
   publish: ['load', 'probe-sidecar', 'publish'],
   retention: ['cleanup'],
 };
@@ -27,7 +28,7 @@ test('Защищает отдельный кэш BuildKit для staging усл�
   assert.ok(stagingCache, 'В workflow отсутствует отдельный кэш staging');
   const guard = /^        if: (.+)$/mu;
   assert.equal(guard.exec(stagingCache)?.[1],
-    "inputs.stage && inputs.channel == 'staging' && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/staging'");
+    "inputs.channel == 'staging' && github.event_name == 'push' && github.repository == 'BelarusNoob/pero-cad' && github.ref == 'refs/heads/staging'");
   assert.equal(guard.exec(stagingCache)?.[1], guard.exec(step('staging_registry'))?.[1]);
   assert.doesNotMatch(stagingCache, /github\.token|secrets\.|docker .+login|ghcr\.io|GITHUB_ENV/u);
 
@@ -42,10 +43,10 @@ test('Защищает отдельный кэш BuildKit для staging усл�
   assert.match(build, /cache-from: \$\{\{ steps\.registry\.outputs\.read \|\| steps\.staging_cache\.outputs\.read \}\}/u);
   assert.match(build, /cache-to: \$\{\{ steps\.registry\.outputs\.write \|\| steps\.staging_cache\.outputs\.write \}\}/u);
   const browser = steps.find(part => /bash scripts\/ci\/run-web-acceptance\.sh\b/u.test(part));
-  const ordered = [stagingCache, build, step('load'), browser, step('staging_registry'), step('stage')].map(part => steps.indexOf(part));
+  const ordered = [stagingCache, build, step('staging_registry'), step('prepare'), step('pull'), browser, step('accepted')]
+    .map(part => steps.indexOf(part));
   assert.ok(ordered.every((index, i) => index >= 0 && (i === 0 || ordered[i - 1] < index)),
-    'Загрузка, приёмка и публикация должны следовать за сборкой в исходном порядке');
-  assert.match(step('stage'), /^        if: steps\.registry\.outcome == 'success' \|\| steps\.staging_registry\.outcome == 'success'$/mu);
+    'Кэш, сборка, передача кандидата и браузерная приёмка должны идти в проверенном порядке');
 });
 
 const entrypoint = fileURLToPath(new URL('./registry.mjs', import.meta.url));
@@ -54,7 +55,7 @@ function invokeRegistry(...args) {
   return spawnSync(process.execPath, [entrypoint, ...args], { encoding: 'utf8', env: { PATH: '' } });
 }
 
-test('Справка CLI перечисляет пять перенесённых операций', () => {
+test('Справка CLI перечисляет операции рабочих процессов', () => {
   const result = invokeRegistry('--help');
   assert.equal(result.status, 0, result.stderr);
   for (const command of new Set(Object.values(workflows).flat())) {

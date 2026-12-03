@@ -4,6 +4,34 @@ set -euo pipefail
 image="$1"
 digest="$2"
 output="$3"
+suite="${4:-all}"
+case "$suite" in
+  all|ai-planner|b3d-import|b3d-details|storage|viewer|measurements|production|assembly|assembly-documents|assembly-offline) ;;
+  *) echo 'Unknown web acceptance suite.' >&2; exit 64 ;;
+esac
+
+run_suite() {
+  [[ "$suite" == all || "$suite" == "$1" ]]
+}
+
+time_case() {
+  local name="$1" started="$SECONDS" status=0
+  shift
+  printf 'Browser case %s started\n' "$name" >&2
+  "$@" || status=$?
+  printf 'Browser case %s finished in %ss (exit %d)\n' "$name" "$((SECONDS - started))" "$status" >&2
+  return "$status"
+}
+
+browser_case() {
+  local group="$1" report="$2" script="$3"
+  shift 3
+  if run_suite "$group"; then
+    time_case "$report" env PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" \
+      node "scripts/acceptance/browser/$script.mjs" --base-url "$base_url" "$@" > "$output/$report.json"
+  fi
+}
+
 port="${PERO_CI_HTTP_PORT:-8787}"
 tmp="$(mktemp -d)"
 prefix="pero-acceptance-$RANDOM-$BASHPID"
@@ -19,6 +47,9 @@ object_root=/var/lib/pero-cad/objects
 mkdir -p "$output"
 cleanup() {
   local status=$?
+  if [[ -v storage_started ]]; then
+    printf 'Browser case cad-objects-recreate finished in %ss (exit %d)\n' "$((SECONDS - storage_started))" "$status" >&2
+  fi
   if (( status != 0 )); then
     for component in "$postgres" "$provider" "$web" "$proxy"; do
       docker logs --tail 120 "$component" 2>&1 | head -c 65536 > "$output/${component##*-}.log" || true
@@ -115,95 +146,90 @@ try {
 }
 NODE
 
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/web-live-check.mjs \
-  --base-url "$base_url" --mode ci --digest "$digest" --output "$output"
+if run_suite ai-planner; then
+  time_case reference-images env PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/web-live-check.mjs \
+    --base-url "$base_url" --mode ci --digest "$digest" --output "$output"
+fi
 
-docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid "$image" sh -ec '
-  pero-b3d-export /tmp/reference-tumba.b3d < crates/b3d-export/fixtures/reference-tumba.json
-  cat /tmp/reference-tumba.b3d
-' > "$tmp/reference-tumba.b3d"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
-  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 --width 430 --height 440 \
-  > "$output/cad-mobile-import.json"
-node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/expanded-tree.b3d" --expanded-tree
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
-  --base-url "$base_url" --file "$tmp/expanded-tree.b3d" --parts 1 --width 80 --height 140 --depth 18 \
-  --b3d-group-chain b3d-200,b3d-201,b3d-202,b3d-203 > "$output/cad-b3d-expanded-tree.json"
-node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/native-mesh.b3d" --native-mesh
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
-  --base-url "$base_url" --file "$tmp/native-mesh.b3d" --parts 1 --width 20 --height 100 --depth 60 \
-  --b3d-preview-mesh --b3d-group-chain b3d-700 > "$output/cad-b3d-native-mesh.json"
-node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/catalog-mesh.b3d" --catalog-mesh
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
-  --base-url "$base_url" --file "$tmp/catalog-mesh.b3d" --parts 2 --width 220 --height 60 --depth 20 \
-  --b3d-catalog-mesh > "$output/cad-b3d-catalog-mesh.json"
-node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/edge-treatment.b3d" --edge-treatment
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
-  --base-url "$base_url" --file "$tmp/edge-treatment.b3d" --parts 1 --width 500 --height 300 --depth 18 \
-  --b3d-edge-treatment > "$output/cad-b3d-edge-treatment.json"
-node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/signed-extrusion.b3d" --signed-extrusion
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
-  --base-url "$base_url" --file "$tmp/signed-extrusion.b3d" --parts 2 --width 60 --height 20 --depth 50 \
-  --b3d-extrusion > "$output/cad-b3d-extrusion.json"
-node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/bend-reference.b3d" --bend-reference
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
-  --base-url "$base_url" --file "$tmp/bend-reference.b3d" --parts 1 --width 100 --height 80 --depth 50 \
-  --b3d-bend-reference > "$output/cad-b3d-bend-reference.json"
-node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/reference-curves.b3d" --reference-curves
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-import.mjs \
-  --base-url "$base_url" --file "$tmp/reference-curves.b3d" --parts 3 --width 140 --height 80 --depth 23 \
-  --b3d-reference-curves > "$output/cad-b3d-reference-curves.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-resumable-upload.mjs \
-  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --parts 80 \
-  > "$output/cad-resumable-upload.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-room.mjs \
-  --base-url "$base_url" --layout --planner-review > "$output/cad-mobile-planner.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-review.mjs \
-  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --republish --comments --part-name top --embed \
-  > "$output/cad-republish.json"
-node scripts/acceptance/browser/cad-assembler-session.mjs \
-  --base-url "$base_url" > "$output/cad-assembler-session.json"
-node scripts/acceptance/browser/cad-assignments.mjs --base-url "$base_url" \
+if run_suite storage || run_suite viewer || run_suite production || run_suite assembly ||
+  run_suite assembly-documents || run_suite assembly-offline; then
+  docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid "$image" sh -ec '
+    pero-b3d-export /tmp/reference-tumba.b3d < crates/b3d-export/fixtures/reference-tumba.json
+    cat /tmp/reference-tumba.b3d
+  ' > "$tmp/reference-tumba.b3d"
+fi
+
+browser_case storage cad-mobile-import cad-import --file "$tmp/reference-tumba.b3d" --parts 80 --width 430 --height 440
+if run_suite b3d-import; then
+  node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/expanded-tree.b3d" --expanded-tree
+  browser_case b3d-import cad-b3d-expanded-tree cad-import \
+    --file "$tmp/expanded-tree.b3d" --parts 1 --width 80 --height 140 --depth 18 \
+    --b3d-group-chain b3d-200,b3d-201,b3d-202,b3d-203
+  node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/native-mesh.b3d" --native-mesh
+  browser_case b3d-import cad-b3d-native-mesh cad-import \
+    --file "$tmp/native-mesh.b3d" --parts 1 --width 20 --height 100 --depth 60 \
+    --b3d-preview-mesh --b3d-group-chain b3d-700
+  node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/catalog-mesh.b3d" --catalog-mesh
+  browser_case b3d-import cad-b3d-catalog-mesh cad-import \
+    --file "$tmp/catalog-mesh.b3d" --parts 2 --width 220 --height 60 --depth 20 --b3d-catalog-mesh
+fi
+
+if run_suite b3d-details; then
+  node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/edge-treatment.b3d" --edge-treatment
+  browser_case b3d-details cad-b3d-edge-treatment cad-import \
+    --file "$tmp/edge-treatment.b3d" --parts 1 --width 500 --height 300 --depth 18 --b3d-edge-treatment
+  node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/signed-extrusion.b3d" --signed-extrusion
+  browser_case b3d-details cad-b3d-extrusion cad-import \
+    --file "$tmp/signed-extrusion.b3d" --parts 2 --width 60 --height 20 --depth 50 --b3d-extrusion
+  node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/bend-reference.b3d" --bend-reference
+  browser_case b3d-details cad-b3d-bend-reference cad-import \
+    --file "$tmp/bend-reference.b3d" --parts 1 --width 100 --height 80 --depth 50 --b3d-bend-reference
+  node scripts/acceptance/fixtures/workshop-b3d.mjs "$tmp/reference-curves.b3d" --reference-curves
+  browser_case b3d-details cad-b3d-reference-curves cad-import \
+    --file "$tmp/reference-curves.b3d" --parts 3 --width 140 --height 80 --depth 23 --b3d-reference-curves
+fi
+
+browser_case storage cad-resumable-upload cad-resumable-upload --file "$tmp/reference-tumba.b3d" --parts 80
+browser_case ai-planner cad-mobile-planner cad-room --layout --planner-review
+browser_case storage cad-republish cad-review \
+  --file "$tmp/reference-tumba.b3d" --republish --comments --part-name top --embed
+browser_case assembly cad-assembler-session cad-assembler-session
+browser_case assembly-offline cad-assignments cad-assignments \
   --file "$tmp/reference-tumba.b3d" --mail-container "$web" --pinned-labels --scan-labels \
-  --offline-package --assembly-feedback --offline-retention --encoded-assembly > "$output/cad-assignments.json"
-node scripts/acceptance/browser/cad-assignments.mjs --base-url "$base_url" \
-  --file "$tmp/reference-tumba.b3d" --mail-container "$web" --assembly-push > "$output/cad-assembly-push.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-library-stages.mjs \
-  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" \
-  > "$output/cad-library-stages.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-texture-folder.mjs \
-  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" \
-  > "$output/cad-texture-folder.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-part-tree.mjs \
-  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" \
-  > "$output/cad-part-tree.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-view-tools.mjs \
-  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" \
-  > "$output/cad-view-tools.json"
-curl --fail --silent --show-error --retry 3 \
-  "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/2017/dimension.skp" \
-  --output "$tmp/measurements.skp"
-printf '%s  %s\n' 8d99f5af1fc7821cc1ea337a75a50285eec9cbe627d4bb6ac69f1a8abce9cd3e "$tmp/measurements.skp" | sha256sum --check
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
-  --base-url "$base_url" --file "$tmp/measurements.skp" \
-  > "$output/cad-measurements-skp.json"
-curl --fail --silent --show-error --retry 3 \
-  "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/2017/single-line.skp" \
-  --output "$tmp/single-line.skp"
-curl --fail --silent --show-error --retry 3 \
-  "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/2026/dimension-radius-arc.skp" \
-  --output "$tmp/dimension-radius-arc.skp"
-printf '%s  %s\n' \
-  13b70723c884303c2234bd0fb95a69f79ed0d6160057c3fe6325684ca42d598b "$tmp/single-line.skp" \
-  81c29492740aeca233563fde9354312ac5ba83fb1a77cc5ff42eab99c7362c94 "$tmp/dimension-radius-arc.skp" | sha256sum --check
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
-  --base-url "$base_url" --file "$tmp/single-line.skp" --skp-lines single > "$output/cad-skp-single-line.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
-  --base-url "$base_url" --file "$tmp/dimension-radius-arc.skp" --skp-lines radius > "$output/cad-skp-radius.json"
-docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
-  pero-b3d-export /tmp/measurements.b3d
-  cat /tmp/measurements.b3d
-' > "$tmp/measurements.b3d" <<'JSON'
+  --offline-package --assembly-feedback --offline-retention --encoded-assembly
+browser_case assembly cad-assembly-push cad-assignments \
+  --file "$tmp/reference-tumba.b3d" --mail-container "$web" --assembly-push
+browser_case storage cad-library-stages cad-library-stages --file "$tmp/reference-tumba.b3d"
+browser_case viewer cad-texture-folder cad-texture-folder --file "$tmp/reference-tumba.b3d"
+browser_case viewer cad-part-tree cad-part-tree --file "$tmp/reference-tumba.b3d"
+browser_case viewer cad-view-tools cad-view-tools --file "$tmp/reference-tumba.b3d"
+if run_suite measurements || run_suite production || run_suite viewer; then
+  curl --fail --silent --show-error --retry 3 \
+    "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/2017/dimension.skp" \
+    --output "$tmp/measurements.skp"
+  printf '%s  %s\n' 8d99f5af1fc7821cc1ea337a75a50285eec9cbe627d4bb6ac69f1a8abce9cd3e "$tmp/measurements.skp" | sha256sum --check
+fi
+
+browser_case measurements cad-measurements-skp cad-measurements --file "$tmp/measurements.skp"
+if run_suite measurements; then
+  curl --fail --silent --show-error --retry 3 \
+    "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/2017/single-line.skp" \
+    --output "$tmp/single-line.skp"
+  curl --fail --silent --show-error --retry 3 \
+    "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/2026/dimension-radius-arc.skp" \
+    --output "$tmp/dimension-radius-arc.skp"
+  printf '%s  %s\n' \
+    13b70723c884303c2234bd0fb95a69f79ed0d6160057c3fe6325684ca42d598b "$tmp/single-line.skp" \
+    81c29492740aeca233563fde9354312ac5ba83fb1a77cc5ff42eab99c7362c94 "$tmp/dimension-radius-arc.skp" | sha256sum --check
+fi
+
+browser_case measurements cad-skp-single-line cad-measurements --file "$tmp/single-line.skp" --skp-lines single
+browser_case measurements cad-skp-radius cad-measurements --file "$tmp/dimension-radius-arc.skp" --skp-lines radius
+if run_suite measurements || run_suite production; then
+  docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
+    pero-b3d-export /tmp/measurements.b3d
+    cat /tmp/measurements.b3d
+  ' > "$tmp/measurements.b3d" <<'JSON'
 {
   "units": "mm",
   "name": "Контрольный куб БАЗИС",
@@ -215,19 +241,18 @@ docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -
   "solids": []
 }
 JSON
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
-  --base-url "$base_url" --file "$tmp/measurements.b3d" \
-  > "$output/cad-measurements-b3d.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
-  --base-url "$base_url" --b3d-authored --width 320 > "$output/cad-authored-dimensions-b3d.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-production-sheet.mjs \
-  --base-url "$base_url" --file "$tmp/measurements.b3d" --next-file "$tmp/reference-tumba.b3d" \
-  --preview-file "$tmp/measurements.skp" \
-  --skp-production-file crates/skp-import/tests/fixtures/ocl-board-2017.skp > "$output/cad-production-sheet.json"
-docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
-  pero-b3d-export /tmp/production-checks.b3d
-  cat /tmp/production-checks.b3d
-' > "$tmp/production-checks.b3d" <<'JSON'
+fi
+
+browser_case measurements cad-measurements-b3d cad-measurements --file "$tmp/measurements.b3d"
+browser_case measurements cad-authored-dimensions-b3d cad-measurements --b3d-authored --width 320
+browser_case production cad-production-sheet cad-production-sheet \
+  --file "$tmp/measurements.b3d" --next-file "$tmp/reference-tumba.b3d" --preview-file "$tmp/measurements.skp" \
+  --skp-production-file crates/skp-import/tests/fixtures/ocl-board-2017.skp
+if run_suite production; then
+  docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
+    pero-b3d-export /tmp/production-checks.b3d
+    cat /tmp/production-checks.b3d
+  ' > "$tmp/production-checks.b3d" <<'JSON'
 {
   "units": "mm",
   "name": "Проверка пересечений",
@@ -246,37 +271,40 @@ docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -
   ]
 }
 JSON
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-production-checks.mjs \
-  --base-url "$base_url" --file "$tmp/production-checks.b3d" > "$output/cad-production-checks.json"
-docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
-  pero-b3d-export /tmp/part-drawing.b3d
-  cat /tmp/part-drawing.b3d
-' < scripts/acceptance/fixtures/part-drawing.json > "$tmp/part-drawing.b3d"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-part-drawings.mjs \
-  --base-url "$base_url" --file "$tmp/part-drawing.b3d" > "$output/cad-part-drawings.json"
-node --input-type=module - "$tmp/assembly-large.b3d" <<'NODE'
+fi
+
+browser_case production cad-production-checks cad-production-checks --file "$tmp/production-checks.b3d"
+if run_suite production; then
+  docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
+    pero-b3d-export /tmp/part-drawing.b3d
+    cat /tmp/part-drawing.b3d
+  ' < scripts/acceptance/fixtures/part-drawing.json > "$tmp/part-drawing.b3d"
+fi
+
+browser_case production cad-part-drawings cad-part-drawings --file "$tmp/part-drawing.b3d"
+if run_suite assembly-documents; then
+  node --input-type=module - "$tmp/assembly-large.b3d" <<'NODE'
 import { writeFile } from 'node:fs/promises';
 import { makeWorkshopB3dFixture } from './scripts/acceptance/fixtures/workshop-b3d.mjs';
 await writeFile(process.argv[2], makeWorkshopB3dFixture({ panels: 75, references: 0, omittedCuts: 0 }), { flag: 'wx' });
 NODE
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-assembly-documents.mjs \
-  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --large-file "$tmp/assembly-large.b3d" > "$output/cad-assembly-documents.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-workshop-b3d.mjs \
-  --base-url "$base_url" > "$output/cad-workshop-b3d.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-cutting.mjs \
-  --base-url "$base_url" > "$output/cad-cutting.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-labels.mjs \
-  --base-url "$base_url" > "$output/cad-labels.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-label-scan.mjs \
-  --base-url "$base_url" > "$output/cad-label-scan.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-approval-sketch.mjs \
-  --base-url "$base_url" --file-import "$tmp/measurements.skp" > "$output/cad-approval-sketch.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-ar.mjs \
-  --base-url "$base_url" --file "$tmp/reference-tumba.b3d" --expect-module > "$output/cad-ar-b3d.json"
-PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-ar.mjs \
-  --base-url "$base_url" --file "$tmp/measurements.skp" > "$output/cad-ar-skp.json"
-node scripts/acceptance/browser/cad-pwa.mjs --base-url "$base_url" > "$output/cad-pwa.json"
-node scripts/acceptance/browser/cad-mobile-chrome.mjs --base-url "$base_url" > "$output/cad-mobile-chrome.json"
+fi
+
+browser_case assembly-documents cad-assembly-documents cad-assembly-documents \
+  --file "$tmp/reference-tumba.b3d" --large-file "$tmp/assembly-large.b3d"
+browser_case b3d-import cad-workshop-b3d cad-workshop-b3d
+browser_case production cad-cutting cad-cutting
+browser_case production cad-labels cad-labels
+browser_case production cad-label-scan cad-label-scan
+browser_case production cad-approval-sketch cad-approval-sketch --file-import "$tmp/measurements.skp"
+browser_case viewer cad-ar-b3d cad-ar --file "$tmp/reference-tumba.b3d" --expect-module
+browser_case viewer cad-ar-skp cad-ar --file "$tmp/measurements.skp"
+browser_case viewer cad-pwa cad-pwa
+browser_case viewer cad-mobile-chrome cad-mobile-chrome
+
+run_suite storage || exit 0
+storage_started="$SECONDS"
+printf 'Browser case cad-objects-recreate started\n' >&2
 
 imported_revision="$(node --input-type=module - "$output/cad-mobile-import.json" <<'NODE'
 import assert from 'node:assert/strict';
