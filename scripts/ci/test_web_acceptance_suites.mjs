@@ -14,6 +14,7 @@ const expectedSuites = {
     'cad-skp-house-2017', 'cad-skp-house-2026'],
   'skp-projective': ['cad-skp-pin-one-2017', 'cad-skp-pin-fixed-distort-2017',
     'cad-skp-pin-one-2026', 'cad-skp-pin-fixed-distort-2026'],
+  'skp-usdz': ['cad-skp-quick-look'],
   storage: ['cad-mobile-import', 'cad-resumable-upload', 'cad-republish', 'cad-library-stages'],
   viewer: ['cad-texture-folder', 'cad-part-tree', 'cad-view-tools', 'cad-ar-b3d', 'cad-ar-skp', 'cad-pwa', 'cad-mobile-chrome'],
   measurements: ['cad-measurements-skp', 'cad-skp-single-line', 'cad-skp-radius', 'cad-skp-section-2017', 'cad-skp-section-2026',

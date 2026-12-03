@@ -1092,6 +1092,7 @@ fn native_projective_preview(version: &str, name: &str, center_uv: [f32; 2], cen
     let plain = &surfaces[0]["attributes"];
     assert_eq!(vertex(&doc, bin, &plain["NORMAL"], 0), [0., -1., 0.]);
     assert!(plain.get("_PERO_Q").is_none());
+    assert!(plain.get("_PERO_FACE").is_none());
     let textured = surfaces[1];
     let material = &doc["materials"][textured["material"].as_u64().unwrap() as usize];
     assert_eq!(
@@ -1104,6 +1105,18 @@ fn native_projective_preview(version: &str, name: &str, center_uv: [f32; 2], cen
     assert_eq!(q_entry["type"], "SCALAR");
     assert_eq!(q_entry["componentType"], 5126);
     assert_eq!(q_entry["count"], 6);
+    let face_accessor = attrs["_PERO_FACE"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{version}/{name}: GLB не сохраняет группу исходной грани"));
+    let face_entry = &doc["accessors"][face_accessor as usize];
+    assert_eq!(face_entry["type"], "SCALAR");
+    assert_eq!(face_entry["componentType"], 5126);
+    assert_eq!(face_entry["count"], 6);
+    let face_ids =
+        (0..6).map(|index| float_attribute::<1>(&doc, bin, &attrs["_PERO_FACE"], index)[0]);
+    let face_id = face_ids.clone().next().unwrap();
+    assert!(face_id > 0. && face_id.fract() == 0. && face_id <= 16_777_216.);
+    assert!(face_ids.into_iter().all(|id| id == face_id));
 
     let mut center_samples = 0;
     for triangle in [0, 3] {
@@ -1160,6 +1173,7 @@ fn preserves_ordinary_texture_mapping_with_native_pin_roundoff() {
             .unwrap();
         let attrs = &texture["attributes"];
         assert!(attrs.get("_PERO_Q").is_none(), "{version}");
+        assert!(attrs.get("_PERO_FACE").is_none(), "{version}");
         let origin = (0..6)
             .find(|&index| vertex(&doc, bin, &attrs["POSITION"], index) == [0.; 3])
             .unwrap();
@@ -1171,7 +1185,7 @@ fn preserves_ordinary_texture_mapping_with_native_pin_roundoff() {
 }
 
 #[test]
-fn supplies_unit_denominators_to_affine_faces_in_the_same_primitive() {
+fn groups_projective_faces_and_keeps_affine_triangles_untagged_in_the_same_primitive() {
     let mut model = Model::parse(&fixture("2026", "pin-one.skp")).unwrap();
     let mesh = &mut model
         .geometry
@@ -1179,6 +1193,7 @@ fn supplies_unit_denominators_to_affine_faces_in_the_same_primitive() {
         .find(|run| run.def_index.is_none())
         .unwrap()
         .mesh;
+    let mut second_projective = mesh.faces[0].clone();
     let mut affine_face = mesh.faces[0].clone();
     let vertex_at = |x: f64, y: f64| {
         mesh.vertices
@@ -1189,8 +1204,14 @@ fn supplies_unit_denominators_to_affine_faces_in_the_same_primitive() {
     let bottom = vertex_at(1., 0.);
     let top = vertex_at(1., 1.);
     let outside = mesh.vertices.len() as u32;
-    mesh.vertices.push([2., 0., 0.]);
-    for (pid, v0, v1) in [(50_001, bottom, outside), (50_002, outside, top)] {
+    let outside_top = outside + 1;
+    mesh.vertices.extend([[2., 0., 0.], [2., 1., 0.]]);
+    for (pid, v0, v1) in [
+        (50_001, bottom, outside),
+        (50_002, outside, top),
+        (50_004, top, outside_top),
+        (50_005, outside_top, outside),
+    ] {
         mesh.edges.push(MeshEdge {
             pid,
             v0,
@@ -1201,7 +1222,9 @@ fn supplies_unit_denominators_to_affine_faces_in_the_same_primitive() {
     affine_face.pid = 50_003;
     affine_face.outer = vec![top, outside, bottom];
     affine_face.texture = None;
-    mesh.faces.push(affine_face);
+    second_projective.pid = 50_006;
+    second_projective.outer = vec![top, outside_top, outside];
+    mesh.faces.extend([affine_face, second_projective]);
     let bytes = Document::from_model(&model).unwrap().write().unwrap();
     let preview = convert(&bytes, "Грани с общим материалом").unwrap();
     let (doc, bin) = glb_document(&preview.glb);
@@ -1214,10 +1237,15 @@ fn supplies_unit_denominators_to_affine_faces_in_the_same_primitive() {
         .find(|attribute| attribute.get("_PERO_Q").is_some())
         .unwrap();
     let q_entry = &doc["accessors"][attrs["_PERO_Q"].as_u64().unwrap() as usize];
-    assert_eq!(q_entry["count"], 9);
+    assert_eq!(q_entry["count"], 12);
     let q_at = |index| float_attribute::<1>(&doc, bin, &attrs["_PERO_Q"], index)[0];
     assert!((0..6).any(|index| (q_at(index) - 1.).abs() > 0.1));
     for index in 6..9 {
         assert_eq!(q_at(index), 1.);
     }
+    let face_at = |index| float_attribute::<1>(&doc, bin, &attrs["_PERO_FACE"], index)[0];
+    assert!(face_at(0) > 0. && (1..6).all(|index| face_at(index) == face_at(0)));
+    assert!((6..9).all(|index| face_at(index) == 0.));
+    assert!(face_at(9) > 0. && face_at(9) != face_at(0));
+    assert!((10..12).all(|index| face_at(index) == face_at(9)));
 }

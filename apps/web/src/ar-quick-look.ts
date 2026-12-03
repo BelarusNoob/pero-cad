@@ -1,5 +1,6 @@
 import { BufferAttribute, BufferGeometry, Group, Matrix4, Mesh, MeshStandardMaterial } from 'three';
 import { USDZExporter } from 'three/addons/exporters/USDZExporter.js';
+import { createArProjectiveBaker } from './ar-projective-textures';
 import type { ArModel } from './ar-types';
 import { hasProjectiveTexture } from './three-projective-texture';
 
@@ -48,28 +49,41 @@ export async function renderArUsdZ(model: ArModel, signal: AbortSignal): Promise
   signal.throwIfAborted();
   const copies = new Map<BufferGeometry, BufferGeometry>();
   const reflectedCopies = new Map<BufferGeometry, BufferGeometry>();
+  const baker = createArProjectiveBaker(signal);
   try {
     const snapshot = model.group.clone();
     snapshot.updateMatrixWorld(true);
     const scene = new Group();
+    const meshes: Mesh<BufferGeometry, MeshStandardMaterial>[] = [];
     snapshot.traverseVisible(object => {
       if (!(object instanceof Mesh)) return;
       if (!(object.material instanceof MeshStandardMaterial)) throw new Error('В модели есть материал без поддержки Quick Look.');
-      if (!object.material.visible) return;
-      if (hasProjectiveTexture(object.material)) throw new Error('Для показа проективной текстуры в Quick Look требуется её запекание.');
-      const reflected = object.matrixWorld.determinant() < 0;
-      const geometry = reflected ? copyGeometry(object.geometry, true, reflectedCopies)
-        : object.geometry.getAttribute('normal') ? object.geometry : copyGeometry(object.geometry, false, copies);
-      const mesh = new Mesh(geometry, object.material);
-      mesh.matrixAutoUpdate = false;
-      mesh.matrix.copy(object.matrixWorld);
-      // Перенос отражения в вершины сохраняет итоговое положение без отрицательного масштаба USDZ.
-      if (reflected) mesh.matrix.multiply(reflection);
-      scene.add(mesh);
+      if (object.material.visible) meshes.push(object as Mesh<BufferGeometry, MeshStandardMaterial>);
     });
+    const prepared = new Map<typeof meshes[number], Awaited<ReturnType<typeof baker.prepare>>>();
+    for (const object of meshes) {
+      if (hasProjectiveTexture(object.material)) prepared.set(object, await baker.prepare(object.geometry, object.material));
+    }
+    await baker.finish();
+    for (const object of meshes) {
+      const reflected = object.matrixWorld.determinant() < 0;
+      const parts = prepared.get(object) ?? [object];
+      for (const part of parts) {
+        const geometry = reflected ? copyGeometry(part.geometry, true, reflectedCopies)
+          : part.geometry.getAttribute('normal') ? part.geometry : copyGeometry(part.geometry, false, copies);
+        const mesh = new Mesh(geometry, part.material);
+        mesh.matrixAutoUpdate = false;
+        mesh.matrix.copy(object.matrixWorld);
+        // Перенос отражения в вершины сохраняет итоговое положение без отрицательного масштаба USDZ.
+        if (reflected) mesh.matrix.multiply(reflection);
+        scene.add(mesh);
+      }
+    }
     if (!scene.children.length) throw new Error('В модели нет видимых деталей для Quick Look.');
     scene.updateMatrixWorld(true);
-    const bytes = await new USDZExporter().parseAsync(scene, { quickLookCompatible: true });
+    const bytes = await new USDZExporter().parseAsync(scene, {
+      quickLookCompatible: true, maxTextureSize: baker.maxTextureSize(),
+    });
     signal.throwIfAborted();
     const { buffer, byteOffset, byteLength } = bytes;
     const data = buffer instanceof ArrayBuffer && !byteOffset && buffer.byteLength === byteLength ? buffer : Uint8Array.from(bytes);
@@ -80,5 +94,6 @@ export async function renderArUsdZ(model: ArModel, signal: AbortSignal): Promise
   } finally {
     for (const geometry of copies.values()) geometry.dispose();
     for (const geometry of reflectedCopies.values()) geometry.dispose();
+    baker.dispose();
   }
 }

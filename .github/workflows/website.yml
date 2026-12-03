@@ -106,7 +106,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        suite: [ai-planner, b3d-import, b3d-details, skp-import, skp-projective, storage, viewer, measurements, production, assembly, assembly-documents, assembly-offline, runtime]
+        suite: [ai-planner, b3d-import, b3d-details, skp-import, skp-projective, skp-usdz, storage, viewer, measurements, production, assembly, assembly-documents, assembly-offline, runtime]
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
