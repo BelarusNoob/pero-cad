@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { wardrobeReferences } from '../fixtures.mjs';
+import { followProjectLink } from './driver.mjs';
 
 const originTurn = 'ca1736cc-a6e2-458d-95fc-3ed313536a2f';
 const reviewId = 'd1b17c02-16e0-4d4a-a421-72bd05de8ca1';
@@ -134,12 +135,10 @@ async function exercise(browser, base, width) {
     const page = await context.newPage();
     page.setDefaultTimeout(13_000);
     const chat = page.locator('.chat-pane');
-    const sidebar = page.getByRole('navigation', { name: 'Список проектов' });
     const show = name => mobile && page.getByRole('navigation', { name: 'Панели проекта' }).getByRole('button', { name, exact: true }).click();
     const card = state => chat.getByRole('region', { name: 'Согласование размеров', exact: true }).and(page.locator(`[data-state="${state}"]`));
-    const open = async name => {
-      await show('Проекты');
-      await sidebar.getByRole('button', { name }).click();
+    const open = async project => {
+      await followProjectLink(page, project.id);
       await show('Чат');
     };
 
@@ -181,7 +180,7 @@ async function exercise(browser, base, width) {
       assert.equal(await sendCorrection.isEnabled(), true, 'A text correction can be submitted without the catalog.');
     }
     await sendCorrection.click();
-    await open(/Другой проект/u);
+    await open(other);
     const ordinary = chat.getByRole('textbox', { name: 'Сообщение', exact: true });
     await ordinary.fill('Сохраняю работу в другом проекте.');
     await chat.getByRole('button', { name: 'Отправить сообщение', exact: true }).click();
@@ -192,7 +191,7 @@ async function exercise(browser, base, width) {
     await chat.locator('.status-chip').getByText('Ответ', { exact: true }).waitFor();
     assert.equal(cabinet.pending, true);
     releaseCorrection();
-    await open(/Проект размеров/u);
+    await open(cabinet);
     await card('pending').getByText('Задано вами', { exact: true }).waitFor();
     // A historical retry can place the actionable proposal before a later inactive one in message order.
     cabinet.messages.push({ id: 'inactive-review', role: 'assistant', text: '', dimensionReview: {

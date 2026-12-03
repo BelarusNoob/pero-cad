@@ -20,6 +20,17 @@ export function archiveUrl(base) {
   return url;
 }
 
+export async function followProjectLink(page, projectId) {
+  assert.match(projectId, idPattern);
+  await page.evaluate(id => {
+    const url = new URL('/', window.location.origin);
+    url.searchParams.set('project', id);
+    history.pushState(null, '', url.href);
+    window.dispatchEvent(new PopStateEvent('popstate'));
+  }, projectId);
+  await page.waitForURL(url => url.searchParams.get('project') === projectId);
+}
+
 export function releaseProbeHeaders(url, probe) {
   return probe && new URL(url).origin === production ? { 'X-Pero-Release-Probe': probe } : {};
 }
