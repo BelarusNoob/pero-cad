@@ -109,7 +109,7 @@ function savedMeshes(scene: Scene, parts: readonly SourcePart[], bytes: Buffer) 
     const meshes: SourceMesh[] = [];
     let remaining = maxTriangles;
     for (const part of parts) {
-      if (isRoom(part) || knownIds.get(part.id) !== 1) continue;
+      if (isRoom(part) || 'primitive' in part && part.primitive === 'lines' || knownIds.get(part.id) !== 1) continue;
       const mesh = byId.get(part.id);
       const count = mesh && triangleCount(asset, mesh, remaining);
       if (!mesh || !count) continue;
@@ -306,7 +306,7 @@ function materialsOf(scene: Scene, meshes: readonly SourceMesh[]): SketchMateria
 export function createSketchProjection(scene: Scene, glb: Buffer): SketchProjection {
   const parts = [...scene.panels, ...(scene.solids ?? []), ...(scene.previewParts ?? [])];
   if (parts.length > maxParts) return unavailable('Число деталей модели превышает предел одного эскиза.');
-  const expected = parts.filter(part => !isRoom(part));
+  const expected = parts.filter(part => !isRoom(part) && !('primitive' in part && part.primitive === 'lines'));
   if (!expected.length) return unavailable('В модели нет деталей для построения эскиза.');
   const source = savedMeshes(scene, parts, glb);
   if (!source?.meshes.length) return unavailable('Сохранённая геометрия модели недоступна для эскиза.');

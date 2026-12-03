@@ -477,20 +477,30 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
   const nativeById = new Map<string, B3dViewMesh>();
   const nativeMeshIndices = new Map<B3dViewMesh['primitives'], number | undefined>();
   const nativeEdgeIndices = new Map<Float32Array, number | undefined>();
-  const partIds = new Set(nativeParts.map(part => part.id));
+  const nativePartsById = new Map(nativeParts.map(part => [part.id, part]));
   if (nativeMeshes !== undefined) {
-    if (partIds.size !== nativeParts.length || nativeParts.length !== nativeMeshes.length ||
-        [...scene.panels, ...(scene.solids ?? [])].some(part => partIds.has(part.id)))
+    if (nativePartsById.size !== nativeParts.length || nativeParts.length !== nativeMeshes.length ||
+        [...scene.panels, ...(scene.solids ?? [])].some(part => nativePartsById.has(part.id)))
       throw Error('Нативные сетки не соответствуют составу модели.');
     let projectedBytes = 28;
     for (const mesh of nativeMeshes) {
-      if (!partIds.has(mesh.id) || nativeById.has(mesh.id)) throw Error('Нативная сетка не соответствует детали модели.');
+      const part = nativePartsById.get(mesh.id);
+      if (!part || nativeById.has(mesh.id)) throw Error('Нативная сетка не соответствует детали модели.');
       const { origin, rotation } = mesh.frame;
       if (origin.length !== 3 || rotation.length !== 4 || ![...origin, ...rotation].every(Number.isFinite) ||
           Math.abs(Math.hypot(...rotation) - 1) > 1e-6) throw Error('Некорректное положение нативной сетки.');
+      if (!(mesh.edges instanceof Float32Array) || mesh.edges.length % 6) throw Error('Неверные рёбра нативной детали.');
+      if (part.primitive === 'lines') {
+        if (mesh.lineMaterialId !== part.materialId || !mesh.edges.length || mesh.primitives.length)
+          throw Error('Некорректный вспомогательный контур нативной детали.');
+        projectedBytes += mesh.edges.byteLength;
+        checkSize(projectedBytes);
+        nativeById.set(mesh.id, mesh);
+        continue;
+      }
+      if (mesh.lineMaterialId !== undefined) throw Error('Линии не соответствуют детали модели.');
       // Экземпляры каталоговой детали ссылаются на общие массивы из декодера.
       if (!nativeEdgeIndices.has(mesh.edges)) {
-        if (!(mesh.edges instanceof Float32Array) || mesh.edges.length % 6) throw Error('Неверные рёбра нативной детали.');
         projectedBytes += mesh.edges.byteLength;
         checkSize(projectedBytes);
         nativeEdgeIndices.set(mesh.edges, undefined);
@@ -729,7 +739,17 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
   }
   for (const p of nativeParts) {
     const surface = nativeById.get(p.id)!;
-    if (!materialIndex.has(p.materialId)) throw Error('У детали отсутствует материал ' + p.name);
+    const material = materialIndex.get(p.materialId);
+    if (material === undefined) throw Error('У детали отсутствует материал ' + p.name);
+    const translation = surface.frame.origin.map(value => value / 1000) as Vec3;
+    const rotation = surface.frame.rotation;
+    const extras = { partId: p.id, moduleId: p.moduleId, materialId: p.materialId, role: p.role };
+    if (p.primitive === 'lines') {
+      const attributes = { POSITION: attribute(surface.edges, true) };
+      const mesh = meshes.push({ name: p.name, primitives: [{ attributes, material, mode: 1 }] }) - 1;
+      attachPart(p, { name: p.name, mesh, translation, rotation, extras });
+      continue;
+    }
     let mesh = nativeMeshIndices.get(surface.primitives);
     if (mesh === undefined) {
       const primitives = surface.primitives.map(({ name, materialId, positions, normals, uv }) => {
@@ -748,9 +768,7 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
       peroNativeEdges = nativeEdgeIndices.get(surface.edges) ?? attribute(surface.edges, false, 3, false);
       nativeEdgeIndices.set(surface.edges, peroNativeEdges);
     }
-    attachPart(p, { name: p.name, mesh, translation: surface.frame.origin.map(value => value / 1000) as Vec3,
-      rotation: surface.frame.rotation, extras: { partId: p.id, moduleId: p.moduleId, materialId: p.materialId,
-        role: p.role, peroNativeEdges } });
+    attachPart(p, { name: p.name, mesh, translation, rotation, extras: { ...extras, peroNativeEdges } });
   }
   const imageKeys = [...new Set(scene.materials.map(finishImage).filter((x): x is string => !!x))];
   const images = imageKeys.map((key) => {

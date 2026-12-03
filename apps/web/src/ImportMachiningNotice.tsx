@@ -9,6 +9,7 @@ const title = 'Пропущенные обработки в 3D';
 const fastenerTitle = 'Крепёж пропущен в 3D';
 const bendTitle = 'Изгиб показан по траектории';
 const sweepTitle = 'Тела по дуге требуют сверки';
+const sectionsTitle = 'Сечения тел показаны контурами';
 const warningsTitle = 'Предупреждения модели';
 const materialNotice = 'Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.';
 
@@ -31,7 +32,9 @@ export function ImportMachiningNotice({ scene }: { scene: Scene }) {
   const bendsPartial = Number.isSafeInteger(unresolvedBends) && unresolvedBends > 0;
   const unresolvedSweeps = scene.unresolvedB3dSweepBodies ?? 0;
   const sweepsMissing = Number.isSafeInteger(unresolvedSweeps) && unresolvedSweeps > 0;
-  if (!skippedByPart.size && !estimatedMaterials && !fastenersMissing && !bendsPartial && !sweepsMissing) return null;
+  const unresolvedSections = scene.unresolvedB3dSectionFill ?? 0;
+  const sectionsPartial = Number.isSafeInteger(unresolvedSections) && unresolvedSections > 0;
+  if (!skippedByPart.size && !estimatedMaterials && !fastenersMissing && !bendsPartial && !sweepsMissing && !sectionsPartial) return null;
   const names = new Map(sceneParts(scene).map(part => [part.id, part.name]));
 
   const notices = <>
@@ -56,6 +59,10 @@ export function ImportMachiningNotice({ scene }: { scene: Scene }) {
     {sweepsMissing && <aside className="cad-import-warning" aria-label={sweepTitle}>
       <p className="cad-import-warning-title" role="status"><TriangleAlert size={15} aria-hidden="true" />{sweepTitle}</p>
       <p>{count(unresolvedSweeps, 'тело', 'тела', 'тел')} с неподтверждённым положением сечения.</p>
+    </aside>}
+    {sectionsPartial && <aside className="cad-import-warning" aria-label={sectionsTitle}>
+      <p className="cad-import-warning-title" role="status"><TriangleAlert size={15} aria-hidden="true" />{sectionsTitle}</p>
+      <p>{count(unresolvedSections, 'тело', 'тела', 'тел')} с неподтверждённой заливкой.</p>
     </aside>}
     {estimatedMaterials && <p className="cad-status" role="status">{materialNotice}</p>}
   </>;

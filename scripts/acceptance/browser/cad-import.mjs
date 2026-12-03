@@ -28,7 +28,7 @@ export async function fingerprintFile(file) {
 
 export async function runCadImport({ baseUrl, file, fixtureId = basename(file), partCount, dimensions, toleranceMm = .02,
   sha256, bytes: expectedBytes, nativeDetails, embeddedPng, profiledCount, profiledDepth, inspectScene, expectedGroupChain,
-  b3dPreviewMesh, b3dCatalogMesh, b3dEdgeTreatment, b3dExtrusion, b3dBendReference, screenshots }) {
+  b3dPreviewMesh, b3dCatalogMesh, b3dEdgeTreatment, b3dExtrusion, b3dBendReference, b3dReferenceCurves, screenshots }) {
   const base = cadAcceptanceOrigin(baseUrl);
   const invite = (process.env.PERO_ACCEPTANCE_INVITE_FILE
     ? await readFile(process.env.PERO_ACCEPTANCE_INVITE_FILE, 'utf8')
@@ -80,6 +80,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     let catalogue;
     let edgeTreatment;
     let b3dBodies;
+    let b3dLines;
     if (b3dPreviewMesh || b3dCatalogMesh) {
       assert.equal(scene.panels.length + (scene.solids?.length ?? 0), 0, 'Контрольная сетка относится к визуальным объектам.');
       assert.equal(scene.previewParts.length, b3dCatalogMesh ? 2 : 1);
@@ -160,6 +161,31 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       assert.equal(scene.unresolvedB3dBendThickness, 1);
       assert.ok(scene.materials.some(material => material.doubleSided === true));
       b3dBodies = { bendSurface: true, thicknessUnconfirmed: true };
+    }
+    if (b3dReferenceCurves) {
+      assert.deepEqual(scene.previewParts.map(({ id, primitive }) => [id, primitive]), [['b3d-906', 'lines'], ['b3d-907', 'lines']]);
+      assert.equal(scene.panels.length, 1);
+      assert.equal(scene.solids.length, 0);
+      assert.equal(scene.unresolvedB3dSectionFill, 1);
+      assert.ok(scene.previewParts[0].min[2] < scene.bounds.min[2], 'Опорная линия не меняет габарит изделия.');
+      const path = base + `/api/web/cad/projects/${project}/revisions/${revision}`;
+      const response = await context.request.get(path + '/glb');
+      assert.equal(response.status(), 200);
+      const bytes = await response.body();
+      const asset = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString('utf8'));
+      for (const part of scene.previewParts) {
+        const node = asset.nodes.find(node => node.extras?.partId === part.id);
+        const [primitive] = asset.meshes[node.mesh].primitives;
+        assert.equal(primitive.mode, 1);
+        assert.equal(asset.accessors[primitive.attributes.POSITION].count % 2, 0);
+      }
+      const reply = await context.request.get(path + '/assembly-documents');
+      assert.equal(reply.status(), 200);
+      const { plan } = await reply.json();
+      assert.deepEqual(plan.scopes[0].partIds, [scene.panels[0].id]);
+      assert.match(plan.geometryNotes[0], /неподтверждённой заливкой/iu);
+      await page.getByText('Сечения тел показаны контурами', { exact: true }).waitFor();
+      b3dLines = { curves: 2, displayedParts: partCount, assemblyParts: 1, partialSection: true };
     }
     if (nativeDetails) {
       assert.ok(scene.groups.some(group => group.parentId), 'Сохранились вложенные группы');
@@ -280,14 +306,16 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     await actions.waitFor();
     await page.locator('.details-button').click();
     const details = page.getByRole('dialog', { name: 'Детали редакции', exact: true });
-    await details.locator('.part-options button').first().click();
+    if (b3dReferenceCurves) await details.getByRole('button', { name: /Опорный контур/u }).click();
+    else await details.locator('.part-options button').first().click();
     await details.waitFor({ state: 'hidden' });
     await page.locator('.selected-part').waitFor();
+    if (b3dReferenceCurves) await model.and(page.locator('[data-selected-part="b3d-906"]')).waitFor();
     assert.deepEqual(errors, [], 'Исключения JavaScript в браузере');
     return {
       scenario: `owner-${sourceFormat}-import`, base, fixture: fixtureId, project, revision, partCount, dimensions: actual,
       sourceSha256: source.sha256, sourceBytes: source.bytes, downloadedSha256: downloaded.sha256, downloadedBytes: downloaded.bytes,
-      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh, catalogue, edgeTreatment, b3dBodies,
+      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh, catalogue, edgeTreatment, b3dBodies, b3dLines,
       status: 'passed',
     };
   } finally {
@@ -310,6 +338,7 @@ async function main() {
     'b3d-edge-treatment': { type: 'boolean' },
     'b3d-extrusion': { type: 'boolean' },
     'b3d-bend-reference': { type: 'boolean' },
+    'b3d-reference-curves': { type: 'boolean' },
     'screenshots-dir': { type: 'string' },
     'embedded-png': { type: 'boolean' },
     'profiled-cuts': { type: 'string' },
@@ -335,7 +364,7 @@ async function main() {
     nativeDetails: values['native-details'], embeddedPng: values['embedded-png'], profiledCount, profiledDepth, expectedGroupChain,
     b3dPreviewMesh: values['b3d-preview-mesh'], b3dCatalogMesh: values['b3d-catalog-mesh'],
     b3dEdgeTreatment: values['b3d-edge-treatment'], b3dExtrusion: values['b3d-extrusion'],
-    b3dBendReference: values['b3d-bend-reference'], screenshots: values['screenshots-dir'] });
+    b3dBendReference: values['b3d-bend-reference'], b3dReferenceCurves: values['b3d-reference-curves'], screenshots: values['screenshots-dir'] });
   console.log(JSON.stringify(result));
 }
 

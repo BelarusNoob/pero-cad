@@ -236,6 +236,19 @@ export function makeDeferredProfileB3dFixture() {
   return nativeDocument(23, 15, node('Model', panel, sweep));
 }
 
+export function makeReferenceCurvesB3dFixture() {
+  const plate = stockPanel(0, 0);
+  const reference = node('Obj', ...fields([['ID', 906], ['Type', 8100], ['Name', 'Опорный контур'], ['Color', 8421376]]),
+    transform(95, 25, -20), node('Params', node('MaterialAttendance', node('List'))),
+    contour('Contour', [...rectangle(20, 30), circle([0, 0], 1)]));
+  const section = node('Obj', ...fields([['ID', 907], ['Type', 2004], ['Name', 'Сложное сечение'],
+    ['Mat', 'Контрольный материал'], ['Thickness', -2]]), node('Params'), transform(55, 40, -3),
+    contour('Contour', [25, 24, 23].map(radius => circle([0, 0], radius))), node('ClipPlanes'));
+  const group = node('Obj', ...fields([['ID', 908], ['Type', 1005], ['Name', 'Контрольный блок']]),
+    transform(0, 0, 0), node('Params'), node('Objs', plate, reference, section));
+  return nativeDocument(23, 15, node('Model', group));
+}
+
 export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts = 1, fault, labels = [] } = {}) {
   const room = node('Obj', ...fields([['Type', 1001], ['Name', 'Контрольная рамка'], ['ID', 100], ['Color', 0],
     ['Width', 2150], ['Height', 1200], ['Depth', 450], ['GridSize', 0], ['LDistance', 0]]), node('Params'));
@@ -257,6 +270,7 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
   fixtures.set('--edge-treatment', makeEdgeTreatmentB3dFixture);
   fixtures.set('--signed-extrusion', makeSignedExtrusionB3dFixture);
   fixtures.set('--bend-reference', makeBendReferenceB3dFixture);
+  fixtures.set('--reference-curves', makeReferenceCurvesB3dFixture);
   const fixture = fixtures.get(mode);
   if (!output || extra !== undefined || !fixture)
     throw new Error('Укажите путь нового контрольного B3D и существующий тип контрольного образца.');

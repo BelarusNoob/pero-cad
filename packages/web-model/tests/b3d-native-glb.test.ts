@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
+import { createSketchProjection } from '../src/approval-sketch-projection.js';
+import { createAssemblyDocumentPlan, renderAssemblyViewSvg } from '../src/assembly-documents.js';
 import type { B3dViewMesh } from '../src/b3d-view-mesh.js';
 import { accessorLayout, glbParts, glbTriangles, readGlbArtifact } from '../src/glb-artifact.js';
 import { makeGlb } from '../src/glb.js';
+import { calculateProductionSheet } from '../src/production-sheet.js';
 import type { Scene } from '../src/spec.js';
 
 function base(): Scene {
@@ -49,6 +52,58 @@ function floats(asset: ReturnType<typeof readGlbArtifact>, accessor: number, com
 }
 
 describe('GLB нативных сеток БАЗИС', () => {
+  it('пишет вспомогательный контур как отрезки GLB в повёрнутой группе', () => {
+    const scene = base();
+    scene.previewParts![0].primitive = 'lines';
+    const outline = { ...nativeMesh(), primitives: [], lineMaterialId: 'layer-one' };
+    const asset = readGlbArtifact(makeGlb(scene, undefined, [outline]));
+    const native = asset.doc.nodes.find(node => node.extras?.partId === outline.id)!;
+    const [primitive] = asset.doc.meshes[native.mesh!].primitives;
+    expect(primitive.mode).toBe(1);
+    expect(Object.keys(primitive.attributes)).toEqual(['POSITION']);
+    expect(asset.doc.materials[primitive.material].extras?.materialId).toBe('layer-one');
+    expect(native.translation).toEqual([1.2, 0.045, -0.08]);
+    expect(native.rotation).toEqual(outline.frame.rotation);
+    expect(native.extras).not.toHaveProperty('peroNativeEdges');
+    expect(floats(asset, primitive.attributes.POSITION, 3)).toEqual([...outline.edges]);
+    expect(() => makeGlb(scene, undefined, [{ ...outline, edges: new Float32Array() }])).toThrow();
+    expect(() => makeGlb(scene, undefined, [{ ...outline, lineMaterialId: 'layer-two' }])).toThrow();
+    expect(() => makeGlb(base(), undefined, [outline])).toThrow();
+  });
+
+  it('сохраняет подтверждённые габариты эскиза и не включает вспомогательные линии в производственные документы', () => {
+    const scene = base();
+    scene.previewParts![0].primitive = 'lines';
+    scene.previewParts![0].source = 'b3d';
+    const outline = { ...nativeMesh(), primitives: [], lineMaterialId: 'layer-one' };
+    const artifact = makeGlb(scene, undefined, [outline]);
+    const [scope] = createAssemblyDocumentPlan(scene).scopes;
+    expect(scope.partIds).toEqual(['panel-one']);
+    expect(renderAssemblyViewSvg(scene, artifact, scope, scope.views[0], { id: 'check', number: 1 }))
+      .toContain('Деталей на виде 1');
+    expect(calculateProductionSheet(scene)).toMatchObject({ status: 'ready', nonPanelCount: 0 });
+    expect(createSketchProjection(scene, artifact).views[0].autoDimensions.map(mark => mark.id))
+      .toEqual(['overall-width', 'overall-height']);
+
+    scene.unresolvedB3dSectionFill = 1;
+    expect(createAssemblyDocumentPlan(scene).geometryNotes).toEqual(['Тела с неподтверждённой заливкой сечения — 1.']);
+    expect(createSketchProjection(scene, artifact).views[0].autoDimensions).toEqual([]);
+  });
+
+  it('сохраняет номер видимой детали при исключении предшествующего опорного контура из сборки', () => {
+    const scene = base();
+    scene.previewParts![0].source = 'b3d';
+    const native = nativeMesh();
+    const guide = { ...native, id: 'guide', primitives: [], lineMaterialId: 'layer-one' };
+    scene.previewParts!.unshift({ ...scene.previewParts![0], id: guide.id, name: 'Опорная линия', primitive: 'lines' });
+    const bytes = makeGlb(scene, undefined, [guide, native]);
+    const [scope] = createAssemblyDocumentPlan(scene).scopes;
+    expect(scope.partIds).toEqual(['panel-one', native.id]);
+    const svg = renderAssemblyViewSvg(scene, bytes, scope, scope.views[0], { id: 'labels', number: 1 });
+    expect(svg).toContain('<title>Нативная деталь · 3</title>');
+    expect(svg).not.toContain('SketchUp');
+  });
+
   it('пишет независимые треугольники, UV и рёбра в локальных координатах с полным деревом детали', () => {
     const native = nativeMesh();
     const asset = readGlbArtifact(makeGlb(base(), undefined, [native]));

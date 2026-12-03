@@ -74,7 +74,7 @@ function reversed(segment: Segment): Segment {
 
 // В нативном файле участки могут идти в другом порядке и направлении.
 // Индексы входных участков нужны для сопоставления кромки с контуром.
-function ringsOf(segments: Segment[], budget: GeometryBudget): Ring[] {
+function assembleRings(segments: Segment[]): Ring[] {
   const used = new Set<number>(), rings: Ring[] = [];
   for (const [index, segment] of segments.entries()) {
     if (used.has(index)) continue;
@@ -96,6 +96,15 @@ function ringsOf(segments: Segment[], budget: GeometryBudget): Ring[] {
     rings.push(ring);
   }
   rings.sort((a, b) => Math.abs(area(b.segments)) - Math.abs(area(a.segments)));
+  return rings;
+}
+
+export function readExtrusionReferenceRings(node: NativeNode, budget: GeometryBudget): Segment[][] {
+  return assembleRings(curveList(node, 'Contour', budget)).map(ring => ring.segments);
+}
+
+function ringsOf(segments: Segment[], budget: GeometryBudget): Ring[] {
+  const rings = assembleRings(segments);
   const paths = rings.map(ring => ring.segments);
   const vertices = paths.reduce((total, path) => total + vertexCount(path, .1), 0);
   if (vertices > 25_000) badNative('слишком сложная геометрия B3D для просмотра.');

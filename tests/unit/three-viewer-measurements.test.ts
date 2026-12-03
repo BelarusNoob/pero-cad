@@ -92,7 +92,8 @@ afterEach(() => {
 
 type TestRect = Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom' | 'width' | 'height'>;
 
-function fixture(reducedMotion = true, width = 650, source = scene, controls?: readonly TestRect[]) {
+function fixture(reducedMotion = true, width = 650, source = scene, controls?: readonly TestRect[],
+  wire?: T.LineSegments) {
   vi.stubGlobal('window', Object.assign(new EventTarget(), { devicePixelRatio: 1, matchMedia: () => ({ matches: reducedMotion }) }));
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   const rect = { left: 30, top: 50, width, height: 480 };
@@ -120,16 +121,17 @@ function fixture(reducedMotion = true, width = 650, source = scene, controls?: r
   viewer.setView('front');
 
   const full = makeModel();
+  if (wire) { full.root.clear(); full.root.add(wire); }
   async function attach() {
     resolve({ scene: full.root, parser: { associations: new Map([[full.board, { primitives: 0 }], [full.front, { primitives: 0 }]]) } });
-    await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: 2 }));
+    await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: wire ? 1 : 2 }));
   }
   async function rejectGlb() {
     expect(onState).toHaveBeenLastCalledWith({ phase: 'preview', parts: 2 });
     reject(new Error('Не удалось загрузить GLB редакции.'));
     await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'limited', parts: 2 }));
   }
-  function tap(mesh: T.Mesh, point: Vec3, options?: { touch?: boolean; drag?: boolean }) {
+  function tap(mesh: T.Object3D, point: Vec3, options?: { touch?: boolean; drag?: boolean }) {
     const camera = hooks.render.mock.lastCall![0];
     const projected = mesh.localToWorld(new T.Vector3(...point)).project(camera);
     const canvas = hooks.dom.mock.lastCall![0];
@@ -142,6 +144,37 @@ function fixture(reducedMotion = true, width = 650, source = scene, controls?: r
   }
   return { viewer, preview, attach, rejectGlb, full, onSelect, paint, tap };
 }
+
+it('показывает отдельный контур, выбирает его и различает вершину и ребро', async () => {
+  const wire = new T.LineSegments(new T.BufferGeometry()
+    .setAttribute('position', new T.Float32BufferAttribute([-.1, 0, 0, .1, 0, 0], 3)).setIndex([1, 0]),
+  new T.LineBasicMaterial({ color: '#31554a' }));
+  wire.userData.partId = 'reference';
+  const source: Scene = { ...scene, panels: [], motions: undefined, authoredDimensions: undefined,
+    groups: [{ id: 'group', name: 'Эскиз', moduleId: 'module' }],
+    previewParts: [{ id: 'reference', name: 'Опорный отрезок', moduleId: 'module', groupId: 'group', materialId: 'stock',
+      primitive: 'lines', role: 'component', appearanceEditable: false, min: [-100, 0, 0], max: [100, 0, 0] }],
+  };
+  const f = fixture(true, 390, source, undefined, wire);
+  await f.attach();
+  f.tap(wire, [0, 0, 0]);
+  expect(f.onSelect).toHaveBeenLastCalledWith(expect.objectContaining({ id: 'reference' }));
+
+  const onPick = vi.fn<(point: ViewerMeasurementPoint) => void>();
+  f.viewer.setMeasurementOptions({ enabled: true, showAuthored: false, points: [], onPick });
+  f.tap(wire, [.099, 0, 0], { touch: true });
+  f.tap(wire, [0, .0005, 0]);
+  expect(onPick.mock.calls.map(([point]) => point.snap)).toEqual(['vertex', 'edge']);
+  expect(onPick.mock.calls[0][0].point[0]).toBeCloseTo(100, 4);
+  expect(onPick.mock.calls[1][0].point[1]).toBeCloseTo(0, 4);
+
+  f.tap(wire, [0, .04, 0]);
+  expect(onPick).toHaveBeenCalledTimes(2);
+  f.viewer.setOptions({ ...initial, hiddenGroups: new Set(['group']) });
+  expect(wire.visible).toBe(false);
+  f.tap(wire, [0, 0, 0]);
+  expect(onPick).toHaveBeenCalledTimes(2);
+});
 
 it('привязывает к вершине и настоящему ребру. Диагональ плоских треугольников остаётся поверхностью', async () => {
   const f = fixture();

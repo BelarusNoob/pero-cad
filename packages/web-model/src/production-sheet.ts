@@ -158,8 +158,9 @@ function summarize(panels: ProductionPanelRow[]): ProductionSheetTotals {
 }
 
 export function calculateProductionSheet(scene: Scene): ProductionSheet {
-  const previewCount = scene.previewParts?.length ?? 0;
-  const hasB3dMeshes = scene.previewParts?.some(part => part.source === 'b3d');
+  const surfaces = scene.previewParts?.filter(part => part.primitive !== 'lines') ?? [];
+  const previewCount = surfaces.length;
+  const hasB3dMeshes = surfaces.some(part => part.source === 'b3d');
   const nonPanelCount = previewCount + (scene.solids?.length ?? 0);
   const { unresolvedB3dFasteners } = scene;
   const coverage = unresolvedB3dFasteners ? { unresolvedB3dFasteners } : {};

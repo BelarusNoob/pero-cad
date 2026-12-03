@@ -1,5 +1,5 @@
 import { Vector3 } from 'three';
-import type { BufferGeometry, Intersection, Mesh, Object3D } from 'three';
+import type { BufferGeometry, Intersection, LineSegments, Mesh, Object3D } from 'three';
 import type { Vec3 } from './types';
 
 export interface ViewerMeasurementPoint {
@@ -43,6 +43,23 @@ function edgeIndex(outline: BufferGeometry) {
 }
 
 const distanceSquared = (a: ScreenPoint, b: ScreenPoint) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2;
+
+export function snapLineMeasurement(partId: string, hit: Intersection, line: LineSegments, cursor: ScreenPoint,
+  tolerance: number, project: (point: Vector3) => ScreenPoint, frame: Object3D): ViewerMeasurementPoint {
+  const { geometry, matrixWorld } = line;
+  const position = geometry.getAttribute('position');
+  let point = hit.point;
+  let snap: ViewerMeasurementPoint['snap'] = 'edge';
+  let limit = tolerance ** 2;
+  if (hit.index !== undefined) for (const offset of [hit.index, hit.index + 1]) {
+    const vertex = geometry.index?.getX(offset) ?? offset;
+    if (vertex >= position.count) continue;
+    const world = new Vector3().fromBufferAttribute(position, vertex).applyMatrix4(matrixWorld);
+    const distance = distanceSquared(cursor, project(world));
+    if (distance < limit) { point = world; snap = 'vertex'; limit = distance; }
+  }
+  return { partId, point: frame.worldToLocal(point.clone()).multiplyScalar(1000).toArray(), snap };
+}
 
 export function snapMeasurement(partId: string, hit: Intersection<Mesh>, cursor: ScreenPoint, tolerance: number,
   project: (point: Vector3) => ScreenPoint, frame: Object3D, outline: () => BufferGeometry | undefined): ViewerMeasurementPoint {
