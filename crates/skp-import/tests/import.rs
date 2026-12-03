@@ -156,6 +156,119 @@ fn vertex(document: &Value, bin: &[u8], accessor: &Value, index: usize) -> [f32;
 }
 
 #[test]
+fn reads_saved_root_section_plane_2017() {
+    native_section_preview("2017");
+}
+
+#[test]
+fn reads_saved_root_section_plane_2026() {
+    native_section_preview("2026");
+}
+
+fn native_section_preview(version: &str) {
+    let source = fixture(version, "section-plane.skp");
+    let converted = convert(&source, "Сечение SketchUp")
+        .unwrap_or_else(|error| panic!("Сечение SKP {version}: {error}"));
+    let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+    let section = &scene["sectionPlane"];
+    for (axis, expected) in [0., -1., 0.].into_iter().enumerate() {
+        assert!((section["normal"][axis].as_f64().unwrap() - expected).abs() < 1e-8);
+    }
+    assert!((section["constantMm"].as_f64().unwrap() - 500.).abs() < 1e-6);
+    assert_eq!(section["lineColor"], "#000000");
+    assert_eq!(section["lineWidthPx"], 3);
+
+    let plain = convert(&fixture(version, "box.skp"), "Куб SketchUp").unwrap();
+    let plain_scene: Value = serde_json::from_slice(&plain.scene_json).unwrap();
+    assert!(plain_scene.get("sectionPlane").is_none());
+    assert_eq!(scene["bounds"], plain_scene["bounds"]);
+    assert_eq!(
+        scene["previewParts"].as_array().unwrap().len(),
+        plain_scene["previewParts"].as_array().unwrap().len(),
+    );
+
+    let (doc, bin) = glb_document(&converted.glb);
+    let primitive = &doc["meshes"][0]["primitives"][0];
+    let position = &primitive["attributes"]["POSITION"];
+    let count = doc["accessors"][position.as_u64().unwrap() as usize]["count"]
+        .as_u64()
+        .unwrap() as usize;
+    assert_eq!(count, 36);
+    let positions = (0..count).map(|index| vertex(&doc, bin, position, index));
+    let y = positions.map(|point| point[1]).collect::<Vec<_>>();
+    assert!(y.iter().any(|height| height.abs() < 1e-6));
+    assert!(y.iter().any(|height| (height - 1.0).abs() < 1e-6));
+}
+
+#[test]
+fn saved_root_plane_without_displayed_cuts_keeps_the_whole_model_visible() {
+    let mut model = Model::parse(&fixture("2026", "section-plane.skp")).unwrap();
+    let rendering = model.rendering.as_mut().unwrap();
+    rendering.section_display &= !2;
+    rendering.section_fill = Some(true);
+    let source = Document::from_model(&model).unwrap().write().unwrap();
+    let decoded = Model::parse(&source).unwrap();
+    assert!(
+        decoded
+            .geometry
+            .iter()
+            .any(|run| run.active_section.is_some())
+    );
+    assert!(!decoded.rendering.unwrap().section_cuts());
+    let converted = convert(&source, "Выключенное сечение").unwrap();
+    let scene: Value = serde_json::from_slice(&converted.scene_json).unwrap();
+    assert!(scene.get("sectionPlane").is_none());
+    let plain = convert(&fixture("2026", "box.skp"), "Куб SketchUp").unwrap();
+    let plain_scene: Value = serde_json::from_slice(&plain.scene_json).unwrap();
+    assert_eq!(scene["bounds"], plain_scene["bounds"]);
+}
+
+#[test]
+fn rejects_filled_active_sections() {
+    let mut model = Model::parse(&fixture("2026", "section-plane.skp")).unwrap();
+    model.rendering.as_mut().unwrap().section_fill = Some(true);
+    let source = Document::from_model(&model).unwrap().write().unwrap();
+    assert_eq!(
+        Model::parse(&source)
+            .unwrap()
+            .rendering
+            .unwrap()
+            .section_fill,
+        Some(true),
+    );
+    assert_eq!(
+        convert(&source, "Залитое сечение").err(),
+        Some("Заливка сечения SKP пока не поддерживается."),
+    );
+}
+
+#[test]
+fn rejects_active_section_inside_a_component() {
+    let native = Model::parse(&fixture("2026", "section-plane.skp")).unwrap();
+    let section = native
+        .geometry
+        .iter()
+        .find_map(|run| run.sections.first())
+        .unwrap();
+    let mut source = model();
+    source.rendering = native.rendering;
+    source.geometry[0].sections.push(section.clone());
+    source.geometry[0].active_section = Some(section.pid);
+    let bytes = Document::from_model(&source).unwrap().write().unwrap();
+    let decoded = Model::parse(&bytes).unwrap();
+    assert!(
+        decoded
+            .geometry
+            .iter()
+            .any(|run| run.def_index.is_some() && run.active_section.is_some())
+    );
+    assert_eq!(
+        convert(&bytes, "Вложенное сечение").err(),
+        Some("Сохраните SKP с отключёнными секущими плоскостями."),
+    );
+}
+
+#[test]
 fn imports_native_image_2017() {
     native_image_preview("2017");
 }

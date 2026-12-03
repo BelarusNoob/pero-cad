@@ -218,13 +218,22 @@ if run_suite measurements; then
   curl --fail --silent --show-error --retry 3 \
     "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/2026/dimension-radius-arc.skp" \
     --output "$tmp/dimension-radius-arc.skp"
+  for version in 2017 2026; do
+    curl --fail --silent --show-error --retry 3 \
+      "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/$version/section-plane.skp" \
+      --output "$tmp/section-$version.skp"
+  done
   printf '%s  %s\n' \
     13b70723c884303c2234bd0fb95a69f79ed0d6160057c3fe6325684ca42d598b "$tmp/single-line.skp" \
-    81c29492740aeca233563fde9354312ac5ba83fb1a77cc5ff42eab99c7362c94 "$tmp/dimension-radius-arc.skp" | sha256sum --check
+    81c29492740aeca233563fde9354312ac5ba83fb1a77cc5ff42eab99c7362c94 "$tmp/dimension-radius-arc.skp" \
+    4b65f7a3fb70630111c8be553e5fcba9eb9332415b89974ee66a4e4bbd6973e7 "$tmp/section-2017.skp" \
+    495a4a53dc05b0defaaa18464f0e4ee45956ac907b16910a76ad5e324d1f866c "$tmp/section-2026.skp" | sha256sum --check
 fi
 
 browser_case measurements cad-skp-single-line cad-measurements --file "$tmp/single-line.skp" --skp-lines single
 browser_case measurements cad-skp-radius cad-measurements --file "$tmp/dimension-radius-arc.skp" --skp-lines radius
+browser_case measurements cad-skp-section-2017 cad-skp-section --file "$tmp/section-2017.skp" --version 2017
+browser_case measurements cad-skp-section-2026 cad-skp-section --file "$tmp/section-2026.skp" --version 2026
 if run_suite skp-import; then
   for version in 2017 2026; do
     curl --fail --silent --show-error --retry 3 \
