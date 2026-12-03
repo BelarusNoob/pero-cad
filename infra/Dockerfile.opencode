@@ -18,7 +18,11 @@ COPY --from=distribution /distribution/opencode /usr/local/bin/opencode
 COPY --from=distribution /distribution/docs/ /usr/share/doc/opencode/
 COPY infra/opencode/LICENSE /usr/share/doc/opencode/LICENSE
 COPY infra/opencode-free.json /etc/opencode/opencode.json
-RUN chown node:node /workspace
+# Удаляем npm и скрипты отладчиков из среды выполнения.
+RUN rm -rf /usr/local/lib/node_modules/npm /usr/local/bin/npm /usr/local/bin/npx \
+      /usr/local/share/doc/node/lldb_commands.py /usr/share/gcc/python/ \
+    && find /usr/share/gdb/auto-load -type f -name '*-gdb.py' -delete \
+    && chown node:node /workspace
 USER node
 EXPOSE 4096
 CMD ["opencode","serve","--hostname","0.0.0.0","--port","4096"]
