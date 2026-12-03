@@ -1,10 +1,11 @@
-import { ActionIcon, Button, Drawer } from '@mantine/core';
+import { ActionIcon, Alert, Button, Drawer, Fieldset, NativeSelect, Stack, Text, TextInput, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { ArrowLeft, Box, BrickWall, DoorClosed, FolderOpen, History, Layers3, LoaderCircle, Save, Sparkles, SquareDashed, Trash2, Undo2, X } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { actionKey, ApiError, errorText } from './api';
 import { dateLabel, millimetres, revisionNumber } from './format';
+import { CadCollectionLayout, CadCollectionRows } from './CadCollection';
 import { plannerApi } from './planner-api';
 import { listPlannerTemplates, PlannerCatalog } from './PlannerCatalog';
 import { PlannerBlockFields } from './PlannerBlockFields';
@@ -71,10 +72,9 @@ function RoomDimensions({ draft, rectangular, onChange, disabled }: {
   disabled: boolean;
 }) {
   return <div className="planner-dimension-fields">
-    {(rectangular ? dimensionFields : dimensionFields.slice(2)).map(({ id, label, min, max }) => <label key={id}>{label}
-      <input type="number" inputMode="decimal" step="any" min={min} max={max} value={draft[id]}
-        disabled={disabled} required onChange={event => onChange({ ...draft, [id]: event.target.value })} />
-    </label>)}
+    {(rectangular ? dimensionFields : dimensionFields.slice(2)).map(({ id, label, min, max }) => <TextInput key={id} label={label}
+      type="number" inputMode="decimal" step="any" min={min} max={max} value={draft[id]}
+      disabled={disabled} required withAsterisk={false} onChange={event => onChange({ ...draft, [id]: event.target.value })} />)}
   </div>;
 }
 
@@ -85,13 +85,13 @@ function fieldsError(parsed: ReturnType<typeof readRoom>) {
 }
 
 function PlannerLoadError({ error, onRetry }: { error: string; onRetry: () => void }) {
-  return <div className="cad-read-error">
-    <p role="alert">{error}</p>
-    <button className="button small secondary" type="button" onClick={onRetry}>Обновить</button>
-  </div>;
+  return <Alert color="red" role="alert"><Stack align="start" gap="xs">
+    <Text size="sm">{error}</Text>
+    <Button size="compact-sm" variant="subtle" type="button" onClick={onRetry}>Обновить</Button>
+  </Stack></Alert>;
 }
 
-function PlannerLibrary({ onProject, onExpired }: { onProject: (id: string) => void; onExpired: SessionExpired }) {
+function PlannerLibrary({ onProject, onExpired, compact }: { onProject: (id: string) => void; onExpired: SessionExpired; compact: boolean }) {
   const projects = useCadRead(plannerApi.list, noPoll, onExpired);
   const [name, setName] = useState('');
   const [error, setError] = useState('');
@@ -110,35 +110,25 @@ function PlannerLibrary({ onProject, onExpired }: { onProject: (id: string) => v
     }
   }
 
-  return <main className="cad-library scrollable">
-    <section className="cad-card" aria-labelledby="create-planner-title">
-      <h1 id="create-planner-title">План помещения</h1>
-      <form className="stack-form" onSubmit={create}>
-        <label>Название помещения
-          <input required value={name} onChange={event => setName(event.target.value)} maxLength={120} disabled={mutation.busy} />
-        </label>
-        {error && <p className="form-error" role="alert">{error}</p>}
-        <Button type="submit" size="md" autoContrast disabled={!name.trim() || mutation.busy}
-          leftSection={mutation.busy && <LoaderCircle size={16} className="spin" aria-hidden="true" />}>
-          Создать помещение
-        </Button>
-      </form>
-    </section>
-    <section className="cad-card" aria-labelledby="planner-library-title">
-      <h2 id="planner-library-title">Сохранённые помещения</h2>
-      {!projects.data && !projects.error && <p role="status" className="muted">Загружаем помещения…</p>}
+  return <CadCollectionLayout
+    creation={<Stack component="section" aria-labelledby="create-planner-title" gap="md">
+      <Title order={1} size="h3" id="create-planner-title">План помещения</Title>
+      <Stack component="form" gap="sm" onSubmit={create}>
+        <TextInput label="Название помещения" value={name} onChange={event => setName(event.target.value)}
+          maxLength={120} required withAsterisk={false} disabled={mutation.busy} />
+        {error && <Alert color="red" role="alert">{error}</Alert>}
+        <Button type="submit" autoContrast loading={mutation.busy} disabled={!name.trim()}>Создать помещение</Button>
+      </Stack>
+    </Stack>}
+    content={<Stack component="section" aria-labelledby="planner-library-title" gap="md">
+      <Title order={2} size="h3" id="planner-library-title">Сохранённые помещения</Title>
+      {!projects.data && !projects.error && <Text role="status" c="dimmed" size="sm">Загружаем помещения…</Text>}
       {projects.error && <PlannerLoadError error={projects.error} onRetry={() => projects.refresh()} />}
-      {projects.data?.length === 0 && <p className="muted">Здесь появятся сохранённые помещения.</p>}
-      <ul className="cad-project-list">
-        {projects.data?.map(project => <li key={project.id}>
-          <button type="button" className="project-item" onClick={() => onProject(project.id)}>
-            <span className="project-item-icon"><Box size={17} /></span>
-            <span className="project-item-content"><strong>{project.name}</strong><small>{dateLabel(project.updatedAt)}</small></span>
-          </button>
-        </li>)}
-      </ul>
-    </section>
-  </main>;
+      {projects.data?.length === 0 && <Text c="dimmed" size="sm">Здесь появятся сохранённые помещения.</Text>}
+      {!!projects.data?.length && <CadCollectionRows compact={compact} icon={<Box size={18} aria-hidden="true" />}
+        rows={projects.data.map(project => ({ id: project.id, name: project.name, updated: dateLabel(project.updatedAt) ?? '' }))}
+        onOpen={onProject} />}
+    </Stack>} />;
 }
 
 function OpeningFields({ opening, name, walls, selected, disabled, onChange, onRemove }: {
@@ -150,25 +140,18 @@ function OpeningFields({ opening, name, walls, selected, disabled, onChange, onR
   onChange: (opening: OpeningDraft) => void;
   onRemove: () => void;
 }) {
-  return <fieldset className="planner-opening-fields" data-selected={selected} id={`opening-${opening.id}`} disabled={disabled}>
-    <legend>{name}</legend>
-    <label>Стена
-      <select value={opening.wall} onChange={event => onChange({ ...opening, wall: event.target.value })}>
-        {walls.map(wall => <option value={wall.id} key={wall.id}>{wall.label}</option>)}
-      </select>
-    </label>
-    <p className="muted">{offsetOrigin(opening.wall)}</p>
+  return <Fieldset legend={name} className="planner-opening-fields" data-selected={selected} id={`opening-${opening.id}`} disabled={disabled}>
+    <NativeSelect label="Стена" data={walls.map(wall => ({ value: wall.id, label: wall.label }))}
+      value={opening.wall} onChange={event => onChange({ ...opening, wall: event.target.value })} />
+    <Text c="dimmed" size="sm">{offsetOrigin(opening.wall)}</Text>
     <div className="planner-dimension-fields">
-      {openingFields.map(({ id, label, min }) => <label key={id}>{label}
-        <input type="number" inputMode="decimal" step="any" min={min} required value={opening[id]}
-          readOnly={opening.kind === 'door' && id === 'bottomMm'}
-          onChange={event => onChange({ ...opening, [id]: event.target.value })} />
-      </label>)}
+      {openingFields.map(({ id, label, min }) => <TextInput key={id} label={label} type="number" inputMode="decimal" step="any"
+        min={min} required withAsterisk={false} value={opening[id]} readOnly={opening.kind === 'door' && id === 'bottomMm'}
+        onChange={event => onChange({ ...opening, [id]: event.target.value })} />)}
     </div>
-    <button className="button small secondary" type="button" aria-label={`Удалить проём ${name}`} onClick={onRemove}>
-      <Trash2 size={15} />Удалить проём
-    </button>
-  </fieldset>;
+    <Button variant="default" size="compact-sm" type="button" aria-label={`Удалить проём ${name}`} onClick={onRemove}
+      leftSection={<Trash2 size={15} aria-hidden="true" />}>Удалить проём</Button>
+  </Fieldset>;
 }
 
 function PlannerRevisionModel({ projectId, revision, preview, dark, showComments, appearance, wallEditor, partSettings, placement,
@@ -725,8 +708,8 @@ function PlannerEditor({ initial, dark, navigation, onExpired, trackReviewReques
     <div className="planner-project-strip">
       <div className="planner-project-heading">
         <div>
-          <h1>{project.name}</h1>
-          <p className="muted">Редакция {revisionNumber(project.revision.number)}{changed && ' · Есть несохранённые изменения'}</p>
+          <Title order={1} size="h3">{project.name}</Title>
+          <Text c="dimmed" size="sm">Редакция {revisionNumber(project.revision.number)}{changed && ' · Есть несохранённые изменения'}</Text>
         </div>
         {navigation}
       </div>
@@ -956,6 +939,6 @@ export function CadPlanner({ projectId, account, dark, onHome, onLibrary, onProj
     {projectId ? <PlannerProjectView key={projectId} id={projectId} dark={dark} onExpired={onExpired}
       trackReviewRequest={trackReviewRequest}
       navigation={inlineNavigation && <div className="planner-project-navigation">{back}{account}</div>} /> :
-      <PlannerLibrary onProject={onProject} onExpired={onExpired} />}
+      <PlannerLibrary onProject={onProject} onExpired={onExpired} compact={compact} />}
   </div>;
 }

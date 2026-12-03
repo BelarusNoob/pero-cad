@@ -1,10 +1,11 @@
-import { Alert, Button, Drawer, Progress, Stack, Text } from '@mantine/core';
+import { Alert, Box as MantineBox, Button, Divider, Drawer, FileButton, Group, Progress, Stack, Text, Title } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { ArrowLeft, Box, ClipboardCheck, ClipboardList, Download, FilePenLine, FolderOpen, Layers, LoaderCircle, QrCode, ScanLine, Scissors, Upload, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ApiError, errorText } from './api';
 import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
+import { CadCollectionLayout } from './CadCollection';
 import { CadLibrary } from './CadLibrary';
 import type { CadProjectSummary } from './cad-library-api';
 import { CadUploadFileMismatch, createCadUploadAttempt, forgetCadUpload, legacyCadUploadSize, maxCadUploadSize,
@@ -109,6 +110,7 @@ function CadUpload({ project, bazis = false, trackRequest, onQueued, onExpired, 
   const [readingFolder, setReadingFolder] = useState(false);
   const parsing = useRef<AbortController | null>(null);
   const sending = useRef<AbortController | null>(null);
+  const resetFileInput = useRef<(() => void) | null>(null);
   useLayoutEffect(() => () => { sending.current?.abort(); parsing.current?.abort(); }, []);
 
   const baseRevisionId = project?.revisions[0]?.id;
@@ -205,45 +207,51 @@ function CadUpload({ project, bazis = false, trackRequest, onQueued, onExpired, 
   }
 
   const disabled = busy || projectBusy || readingFolder;
-  return <form className="stack-form cad-upload" onSubmit={submit}>
+  return <MantineBox component="form" className="cad-upload" onSubmit={submit}><Stack gap="sm">
     {bazis ? <>
       <CadFolderInputs bazis disabled={busy || projectBusy} onFiles={files => { void chooseFolder(files); }} />
-      {readingFolder && <p className="cad-upload-format" role="status">Проверяем папку экспорта…</p>}
-      {selection && <p className="cad-upload-format">Выбран model.b3d · текстур {selection.textures?.images.length ?? 0}</p>}
+      {readingFolder && <Text size="sm" c="dimmed" role="status">Проверяем папку экспорта…</Text>}
+      {selection && <Text size="sm" c="dimmed">Выбран model.b3d · текстур {selection.textures?.images.length ?? 0}</Text>}
       {selection?.textures?.warnings.map(warning => <Alert key={warning} color="yellow"><Text size="sm">{warning}</Text></Alert>)}
-    </> : <label>Файл B3D или SKP
-      <input type="file" name="file" accept=".b3d,.skp" required disabled={disabled}
-        aria-describedby="cad-upload-format" onChange={event => chooseFile(event.target.files?.[0])} />
-    </label>}
-    <p id={bazis ? undefined : 'cad-upload-format'} className="cad-upload-format">
+    </> : <Stack gap={6}>
+      <Text size="sm" fw={500}>Файл B3D или SKP</Text>
+      <FileButton name="file" accept=".b3d,.skp" disabled={disabled} resetRef={resetFileInput}
+        inputProps={{ 'aria-label': 'Файл B3D или SKP', 'aria-describedby': 'cad-upload-format', disabled }}
+        onChange={file => { chooseFile(file ?? undefined); resetFileInput.current?.(); }}>
+        {props => <Button {...props} type="button" variant="default" fullWidth justify="flex-start" disabled={disabled}
+          leftSection={<FolderOpen size={16} aria-hidden="true" />}>Выбрать файл</Button>}
+      </FileButton>
+      {selection && <Text size="sm" className="cad-upload-file-name">{selection.attempt.file.name}</Text>}
+    </Stack>}
+    <Text id={bazis ? undefined : 'cad-upload-format'} size="xs" c="dimmed">
       {bazis ? 'Файл model.b3d' : 'БАЗИС-Мебельщик 10.6 или SketchUp'} · до {limitText}
-    </p>
-    {!progress && selection?.attempt.resumed && <p className="cad-upload-format" role="status">
+    </Text>
+    {!progress && selection?.attempt.resumed && <Text size="sm" c="dimmed" role="status">
       Найдена незавершённая загрузка этого файла.
-    </p>}
-    {progress && (progress.phase !== 'legacy' || busy) && <div className="cad-upload-progress">
+    </Text>}
+    {progress && (progress.phase !== 'legacy' || busy) && <Stack gap={5} className="cad-upload-progress">
       {progress.phase !== 'legacy' && <>
         <Progress aria-label="Передано серверу" value={Math.floor(progress.confirmed * 100 / progress.total)} />
-        <p className="cad-upload-format">Передано {uploadSize(progress.confirmed)} из {uploadSize(progress.total)}</p>
+        <Text size="sm" c="dimmed">Передано {uploadSize(progress.confirmed)} из {uploadSize(progress.total)}</Text>
       </>}
-      {busy && <p className="cad-upload-format" role="status">{uploadStatus[progress.phase]}</p>}
-    </div>}
-    {error && <p className="form-error" role="alert">{error}</p>}
-    <div className="cad-actions">
-      {onCancel && <button className="button secondary" type="button" disabled={busy} onClick={onCancel}>Отмена</button>}
-      {canRestart && <button className="button secondary" type="button" disabled={disabled} onClick={restart}>Загрузить заново</button>}
-      <button className="button primary" type="submit" disabled={!selection || disabled || canRestart}>
-        {busy ? <LoaderCircle size={16} className="spin" /> : <Upload size={16} />}
+      {busy && <Text size="sm" c="dimmed" role="status">{uploadStatus[progress.phase]}</Text>}
+    </Stack>}
+    {error && <Text size="sm" c="var(--error)" role="alert">{error}</Text>}
+    <Group gap="xs">
+      {onCancel && <Button variant="default" type="button" disabled={busy} onClick={onCancel}>Отмена</Button>}
+      {canRestart && <Button variant="default" type="button" disabled={disabled} onClick={restart}>Загрузить заново</Button>}
+      <Button type="submit" autoContrast loading={busy} disabled={!selection || disabled || canRestart}
+        leftSection={<Upload size={16} aria-hidden="true" />}>
         {busy ? 'Загружаем…' : selection ? `Загрузить ${selection.format}` : 'Загрузить файл'}
-      </button>
-    </div>
-  </form>;
+      </Button>
+    </Group>
+  </Stack></MantineBox>;
 }
 
 function CadReadError({ message, onRetry }: { message: string; onRetry: () => void }) {
   return <div className="cad-read-error">
     <p role="alert">{message}</p>
-    <button className="button small secondary" type="button" onClick={onRetry}>Обновить</button>
+    <Button size="compact-sm" variant="default" type="button" onClick={onRetry}>Обновить</Button>
   </div>;
 }
 
@@ -278,22 +286,23 @@ function CadProjects({ compact, onProject, onBazisImported, onExpired, trackRequ
       onBazisImported(project.id, textures);
     }} />
   </Stack>;
-  return <main className="cad-library cad-library-with-folders scrollable">
-    <section className="cad-card" aria-labelledby="cad-upload-title">
-      <h1 id="cad-upload-title">Загрузить модель</h1>
+  return <>
+    <CadCollectionLayout creation={<Stack role="region" aria-labelledby="cad-upload-title" gap="md">
+      <Title order={1} size="h3" id="cad-upload-title">Загрузить модель</Title>
       <CadUpload onQueued={project => onProject(project.id)} onExpired={onExpired} trackRequest={trackRequest} />
-      <div className="cad-bazis-open cad-actions">
-        <Button type="button" variant="default" onClick={() => setBazisOpen(true)}
+      <Divider color="var(--line)" />
+      <Stack gap="xs">
+        <Button type="button" variant="default" fullWidth justify="flex-start" onClick={() => setBazisOpen(true)}
           leftSection={<FolderOpen size={16} aria-hidden="true" />}>Модель из БАЗИС</Button>
-        <Button type="button" variant="default" onClick={onSketches}
+        <Button type="button" variant="default" fullWidth justify="flex-start" onClick={onSketches}
           leftSection={<FilePenLine size={16} aria-hidden="true" />}>Эскизы согласования</Button>
-      </div>
-    </section>
-    <CadLibrary compact={compact} statusLabels={statusLabels} onProject={onProject} onExpired={onExpired} trackRequest={trackRequest} />
+      </Stack>
+    </Stack>} content={<CadLibrary compact={compact} statusLabels={statusLabels} onProject={onProject}
+      onExpired={onExpired} trackRequest={trackRequest} />} />
     {bazisOpen && (compact ? <Drawer opened onClose={closeBazis} title="Модель из БАЗИС" position="bottom" size="auto" radius="lg"
       classNames={{ content: 'cad-texture-drawer' }} closeButtonProps={{ 'aria-label': 'Закрыть' }}>{folderImport}</Drawer>
       : <Dialog title="Модель из БАЗИС" onClose={closeBazis}>{folderImport}</Dialog>)}
-  </main>;
+  </>;
 }
 
 export function CadImportForSketch({ onReady, onClose, trackRequest, onExpired }: {
@@ -567,8 +576,10 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsE
       }}>Считать бирку</Button>}
     {selectedRevision && <Button type="button" variant="default" className="production-sheet-trigger"
       leftSection={<FilePenLine size={16} aria-hidden="true" />} onClick={() => onSketch(selectedRevision.id)}>Создать эскиз</Button>}
-    {!uploadOpen && <button className="button secondary" type="button" disabled={pending(project) || mutation.busy}
-      onClick={() => { setToolsOpen(false); setUploadOpen(true); }}><Upload size={16} />Загрузить редакцию</button>}
+    {!uploadOpen && <Button variant="default" type="button" disabled={pending(project) || mutation.busy}
+      leftSection={<Upload size={16} aria-hidden="true" />} onClick={() => { setToolsOpen(false); setUploadOpen(true); }}>
+      Загрузить редакцию
+    </Button>}
     {editable && revision && <Button type="button" variant="default" disabled={mutation.busy}
       leftSection={<FolderOpen size={16} aria-hidden="true" />} onClick={() => {
         setToolsOpen(false);
@@ -593,10 +604,10 @@ function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsE
   </Drawer>;
   return <main className="cad-workspace workspace">
     <div className={compact ? 'cad-project-heading cad-import-compact-heading' : 'cad-project-heading'}>
-      <div>
-        <h1>{project.name}</h1>
-        {revision && <p className="muted">{revision.sourceName}</p>}
-      </div>
+      <Stack gap={4}>
+        <Title order={1} size="h3">{project.name}</Title>
+        {revision && <Text c="dimmed" size="sm">{revision.sourceName}</Text>}
+      </Stack>
       {compact ? <Button ref={toolsTrigger} variant="default" size="sm" type="button" aria-label="Действия модели" onClick={() => setToolsOpen(true)}>
         Действия
       </Button> : actions}
@@ -688,9 +699,10 @@ export function CadImport({ projectId, revisionId, focusPartId, account, dark, a
   return <div className="app-shell cad-shell">
     {(!compact || !projectId) && <header className="cad-header">
       <Brand />
-      <button className="button secondary" type="button" onClick={projectId ? onModels : onHome}>
-        {projectId ? <FolderOpen size={16} /> : <ArrowLeft size={16} />}{projectId ? 'Загруженные модели' : 'На главную'}
-      </button>
+      <Button variant="default" type="button" size="compact-sm" onClick={projectId ? onModels : onHome}
+        leftSection={projectId ? <FolderOpen size={16} aria-hidden="true" /> : <ArrowLeft size={16} aria-hidden="true" />}>
+        {projectId ? 'Загруженные модели' : 'На главную'}
+      </Button>
       {account}
     </header>}
     {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} focusPartId={focusPartId} dark={dark} compact={compact}
