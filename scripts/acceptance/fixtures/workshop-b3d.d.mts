@@ -18,4 +18,5 @@ export function makeWorkshopB3dFixture(options?: {
   references?: number;
   omittedCuts?: number;
   fault?: WorkshopFixtureFault;
+  labels?: { name?: string; position?: string }[];
 }): Buffer;

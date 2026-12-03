@@ -1,7 +1,7 @@
 import { Checkbox, Drawer } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
 import { BookOpen, Box, BrickWall, ChevronDown, DoorClosed, DoorOpen, Download, EyeOff, Layers3, ListFilter, LoaderCircle, Mouse, RotateCcw, Ruler, SlidersHorizontal, TriangleAlert, Wrench } from 'lucide-react';
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DecorPanel } from './DecorPanel';
 import { Dialog } from './Dialog';
 import { api } from './api';
@@ -34,6 +34,7 @@ import './planner-placement.css';
 import './model-view-panels.css';
 
 const groupNames = { board: 'Корпус', front: 'Фасады', back: 'Задние стенки', component: 'Комплектующие' };
+const ArPlacementDialog = lazy(() => import('./ArPlacementDialog').then(module => ({ default: module.ArPlacementDialog })));
 type Group = keyof typeof groupNames;
 const allGroups = Object.keys(groupNames) as Group[];
 const shown = { board: true, front: true, back: true, component: true };
@@ -63,7 +64,7 @@ function reveal(previous: Set<string>, ids: readonly string[]): Set<string> {
 export default function ModelView({
   revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
   onMotionSettings, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings, onPartPick, onReady,
-  allowEmptyScene = false,
+  allowEmptyScene = false, focusPartId, focusPartKey,
 }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
@@ -75,6 +76,8 @@ export default function ModelView({
   onPartPick?: (part: Part | undefined) => void;
   onReady?: () => void;
   allowEmptyScene?: boolean;
+  focusPartId?: string;
+  focusPartKey?: number;
   plannerPartSettings?: { isEditable(part: Part): boolean; onEdit(part: Part): void };
   wallEditor?: WallEditor;
   placementEditor?: PlacementEditor;
@@ -94,6 +97,8 @@ export default function ModelView({
   const [wallLengthInput, setWallLengthInput] = useState<string>();
   const [placementStatus, setPlacementStatus] = useState<PlacementStatus>();
   const [creditsOpen, setCreditsOpen] = useState(false);
+  const [arRevision, setArRevision] = useState<string>();
+  if (arRevision && arRevision !== revision.id) setArRevision(undefined);
   const editingWallLength = wallLengthInput !== undefined;
   const draft = wallActive && view === 'top' ? wallEditor?.draft : undefined;
   const draftLength = draft && wallLengthMm(draft.start, draft.end);
@@ -104,6 +109,7 @@ export default function ModelView({
   const [groups, setGroups] = useState(shown);
   const [hiddenGroups, setHiddenGroups] = useState(new Set<string>());
   const [selected, setSelected] = useState<string>();
+  const appliedPartFocus = useRef<string | undefined>(undefined);
   const [hidden, setHidden] = useState(new Set<string>());
   const [highlightFasteners, setHighlightFasteners] = useState(false);
   const [explosion, setExplosion] = useState(0);
@@ -129,12 +135,15 @@ export default function ModelView({
   const detailsButton = useRef<HTMLButtonElement>(null);
   const layersButton = useRef<HTMLButtonElement>(null);
   const toolsButton = useRef<HTMLButtonElement>(null);
+  const focusAfterAr = useCallback(() => toolsButton.current, []);
   const rulerFeedback = useRef<HTMLElement>(null);
   const panelPopover = useRef<HTMLDivElement>(null);
   const controller = useRef<ReturnType<typeof createViewer> | null>(null);
   const appliedComment = useRef<{ key: string; viewer: ReturnType<typeof createViewer> } | null>(null);
   const activeComment = reviewComment?.active;
   const reviewTextures = reviewAppearance?.textures;
+  const arContext = useMemo(() => scene && glbUrl ? { scene, glbUrl, preloadedGlb, appearance: reviewTextures } : undefined,
+    [scene, glbUrl, preloadedGlb, reviewTextures]);
   const currentReviewTextures = useRef(reviewTextures);
   currentReviewTextures.current = reviewTextures;
   const currentWallEditor = useRef(wallEditor);
@@ -334,6 +343,18 @@ export default function ModelView({
   }, [wallActive]);
 
   useEffect(() => { controller.current?.setOptions({ groups, hiddenGroups, hidden: displayHidden, selected, dimensions: showDimensions, dark, panelStyle, motionTargets }); }, [groups, hiddenGroups, displayHidden, selected, showDimensions, dark, panelStyle, motionTargets]);
+
+  useEffect(() => {
+    if (!focusPartId) { appliedPartFocus.current = undefined; return; }
+    const key = JSON.stringify([revision.id, focusPartId, focusPartKey]);
+    const layer = classification.get(focusPartId);
+    if (viewer.phase !== 'ready' || !layer || appliedPartFocus.current === key) return;
+    appliedPartFocus.current = key;
+    setSelected(focusPartId);
+    setGroups(previous => previous[layer.category] ? previous : { ...previous, [layer.category]: true });
+    setHidden(previous => reveal(previous, [focusPartId]));
+    setHiddenGroups(previous => reveal(previous, layer.hierarchy));
+  }, [focusPartId, focusPartKey, revision.id, classification, viewer.phase]);
 
   useEffect(() => {
     const instance = controller.current;
@@ -560,6 +581,7 @@ export default function ModelView({
     {onExport && revision.bazis?.status === 'ready' && <button type="button" className="button secondary" onClick={onExport}><Download size={16} /> В Базис</button>}
   </div>;
 
+  const canOpenAr = viewer.phase === 'ready' && !!arContext && parts.some(item => item.moduleId !== 'room-context');
   const panelContents = panel === 'groups' ? <div className="layer-options scrollable">
     {presentGroups.map(group => <Checkbox key={group} className="layer-option" size={compact ? 'sm' : 'xs'}
       label={groupNames[group]} checked={groups[group]} {...drawerEscape} onChange={event => showCategory(group, event.currentTarget.checked)} />)}
@@ -573,9 +595,14 @@ export default function ModelView({
     canCapture={viewer.phase === 'ready' || viewer.phase === 'preview' || viewer.phase === 'limited'}
     motions={motions} groups={relatedMotions} targets={motionTargets} onMotion={moveBlocks}
     rulerEnabled={rulerActive} rulerAvailable={rulerAvailable} rulerExplanation={rulerExplanation} onRuler={toggleRuler} authored={showAuthored}
-    authoredDimensions={scene.authoredDimensions} onAuthored={hasAuthored ? setAuthoredShown : undefined} /> : null;
+    authoredDimensions={scene.authoredDimensions} onAuthored={hasAuthored ? setAuthoredShown : undefined}
+    onAr={canOpenAr ? () => { setMenu(undefined); setArRevision(revision.id); } : undefined} /> : null;
 
   return <div className="model-body">
+    {arRevision === revision.id && arContext && <Suspense fallback={<div className="cad-status" role="status">Загружаем примерку AR…</div>}>
+      <ArPlacementDialog key={revision.id} context={arContext}
+        number={revision.number} onClose={() => setArRevision(undefined)} focusAfterClose={focusAfterAr} />
+    </Suspense>}
     {parts.length > 0 && <div className="model-commands">
       <div className="model-shading" role="group" aria-label="Отображение панелей">
         {panelStyles.map(style => <button key={style.id} type="button" aria-pressed={style.id === panelStyle} onClick={() => setPanelStyle(style.id)}>{style.label}</button>)}
@@ -591,7 +618,7 @@ export default function ModelView({
     </div>}
     <div className="viewport">
       <div className="viewport-host" ref={cameraHost} aria-label="Интерактивная 3D-модель" data-model-phase={viewer.phase}
-        data-model-revision={revision.id} data-rendered-parts={viewer.parts}
+        data-model-revision={revision.id} data-rendered-parts={viewer.parts} data-selected-part={selected}
         data-filter-visible-parts={visibleParts.size}
         data-explosion-percent={explosion}
         data-measurement-active={rulerActive}

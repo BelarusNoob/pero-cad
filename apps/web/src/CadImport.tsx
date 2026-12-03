@@ -1,6 +1,6 @@
 import { Alert, Button, Drawer, Progress, Stack, Text } from '@mantine/core';
 import { useMediaQuery } from '@mantine/hooks';
-import { ArrowLeft, Box, ClipboardCheck, ClipboardList, Download, FilePenLine, FolderOpen, Layers, LoaderCircle, Scissors, Upload, Users } from 'lucide-react';
+import { ArrowLeft, Box, ClipboardCheck, ClipboardList, Download, FilePenLine, FolderOpen, Layers, LoaderCircle, QrCode, ScanLine, Scissors, Upload, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { FormEvent, ReactNode } from 'react';
 import { ApiError, errorText } from './api';
@@ -21,6 +21,7 @@ import { useArchivedTextures } from './use-decor-images';
 import { useOwnerDecor } from './use-owner-decor';
 import type { OwnerDecorActions } from './use-owner-decor';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
+import type { PartLabelCandidate } from './label-scan-types';
 import { ModelAssignments } from './ModelAssignments';
 import { MotionSettings } from './MotionSettings';
 import type { ImportMotionSetting } from './MotionSettings';
@@ -41,6 +42,8 @@ import type { SessionExpired } from './use-cad-read';
 import './cad-import-mantine.css';
 
 const CuttingDialog = lazy(() => import('./CuttingDialog').then(module => ({ default: module.CuttingDialog })));
+const CadLabelsDialog = lazy(() => import('./CadLabelsDialog').then(module => ({ default: module.CadLabelsDialog })));
+const LabelScanDialog = lazy(() => import('./LabelScanDialog').then(module => ({ default: module.LabelScanDialog })));
 
 type ImportStatus = CadProjectSummary['status'];
 type CadRevision = { id: string; number: number; createdAt: string; sourceName: string; sourceFormat: 'b3d' | 'skp' };
@@ -244,8 +247,9 @@ function CadReadError({ message, onRetry }: { message: string; onRetry: () => vo
   </div>;
 }
 
-function CadProjects({ compact, onProject, onBazisImported, onExpired, trackRequest }: {
+function CadProjects({ compact, onProject, onBazisImported, onExpired, trackRequest, onSketches }: {
   compact: boolean; onProject: (id: string) => void; onExpired: SessionExpired; trackRequest: CadRequestTracker;
+  onSketches: () => void;
   onBazisImported: (id: string, textures?: TextureFolder) => void;
 }) {
   const [bazisOpen, setBazisOpen] = useState(false);
@@ -278,14 +282,50 @@ function CadProjects({ compact, onProject, onBazisImported, onExpired, trackRequ
     <section className="cad-card" aria-labelledby="cad-upload-title">
       <h1 id="cad-upload-title">Загрузить модель</h1>
       <CadUpload onQueued={project => onProject(project.id)} onExpired={onExpired} trackRequest={trackRequest} />
-      <div className="cad-bazis-open"><Button type="button" variant="default" onClick={() => setBazisOpen(true)}
-        leftSection={<FolderOpen size={16} aria-hidden="true" />}>Модель из БАЗИС</Button></div>
+      <div className="cad-bazis-open cad-actions">
+        <Button type="button" variant="default" onClick={() => setBazisOpen(true)}
+          leftSection={<FolderOpen size={16} aria-hidden="true" />}>Модель из БАЗИС</Button>
+        <Button type="button" variant="default" onClick={onSketches}
+          leftSection={<FilePenLine size={16} aria-hidden="true" />}>Эскизы согласования</Button>
+      </div>
     </section>
     <CadLibrary compact={compact} statusLabels={statusLabels} onProject={onProject} onExpired={onExpired} trackRequest={trackRequest} />
     {bazisOpen && (compact ? <Drawer opened onClose={closeBazis} title="Модель из БАЗИС" position="bottom" size="auto" radius="lg"
       classNames={{ content: 'cad-texture-drawer' }} closeButtonProps={{ 'aria-label': 'Закрыть' }}>{folderImport}</Drawer>
       : <Dialog title="Модель из БАЗИС" onClose={closeBazis}>{folderImport}</Dialog>)}
   </main>;
+}
+
+export function CadImportForSketch({ onReady, onClose, trackRequest, onExpired }: {
+  onReady: (projectId: string, revisionId: string) => void;
+  onClose: () => void;
+  trackRequest: CadRequestTracker;
+  onExpired: SessionExpired;
+}) {
+  const [queued, setQueued] = useState<CadProject>();
+  const delivered = useRef<string | undefined>(undefined);
+  const queuedId = queued?.id;
+  const read = useCallback(async (signal: AbortSignal) =>
+    (await request<{ project: CadProject }>(projectPath(queuedId ?? ''), { signal })).project, [queuedId]);
+  const info = useCadRead(read, pending, onExpired, !!queuedId);
+  const project = info.data?.id === queuedId ? info.data : queued;
+  const readyRevision = project?.status === 'ready' ? project.revisions[0]?.id : undefined;
+
+  useLayoutEffect(() => {
+    if (!queuedId || !readyRevision || delivered.current === readyRevision) return;
+    delivered.current = readyRevision;
+    onReady(queuedId, readyRevision);
+  }, [onReady, queuedId, readyRevision]);
+
+  if (!project) return <CadUpload trackRequest={trackRequest} onExpired={onExpired} onCancel={onClose} onQueued={setQueued} />;
+  if (info.error) return <CadReadError message={info.error} onRetry={() => info.refresh()} />;
+  return <Stack gap="sm">
+    {project.status === 'failed' ? <>
+      <Alert color="red" role="alert">{project.error || 'Не удалось подготовить модель.'}</Alert>
+      <Button type="button" variant="default" onClick={() => setQueued(undefined)}>Выбрать другой файл</Button>
+    </> : <div className="cad-status" role="status"><LoaderCircle size={16} className="spin" />Подготавливаем модель для эскиза…</div>}
+    <Button type="button" variant="subtle" onClick={onClose}>Закрыть загрузку</Button>
+  </Stack>;
 }
 
 type TextureEditor = {
@@ -297,8 +337,12 @@ type TextureEditor = {
   onConflict: () => void;
 };
 
-function CadRevisionView({ projectId, revision, dark, appearance, motions, textureEditor, checks, onExpired }: {
+function CadRevisionView({ projectId, revision, dark, appearance, motions, textureEditor, checks, onExpired, focusPartId,
+  focusPartKey, scan }: {
   projectId: string; revision: CadRevision; dark: boolean; onExpired: SessionExpired;
+  focusPartId?: string;
+  focusPartKey?: number;
+  scan?: { onPick: (part: PartLabelCandidate) => void; onClose: () => void; focusAfterClose: () => HTMLButtonElement | null };
   appearance?: Omit<OwnerDecorActions, 'mode' | 'saved'>;
   motions?: OwnerMotionActions;
   textureEditor?: TextureEditor;
@@ -327,9 +371,13 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
     <ImportMachiningNotice scene={model.data} />
     {archive.error && <CadReadError message={archive.error} onRetry={() => archive.refresh()} />}
     {base.failed && <CadReadError message="Не удалось показать сохранённые декоры." onRetry={base.retry} />}
+    {scan && <Suspense fallback={<div className="cad-status" role="status">Загружаем считывание бирок…</div>}>
+      <LabelScanDialog scene={model.data} projectId={projectId} revisionId={revision.id} number={revision.number} {...scan} />
+    </Suspense>}
     <Suspense fallback={loading}>
       <ModelView revision={{ ...revision, scene: model.data, glb: { url: `/api/web/cad${assetPath(projectId, revision.id, 'glb')}` } }}
-        dark={dark} allowLegacyMaterials={false} reviewAppearance={editor.reviewAppearance}
+        dark={dark} allowLegacyMaterials={false} reviewAppearance={editor.reviewAppearance} focusPartId={focusPartId}
+        focusPartKey={focusPartKey}
         onMotionSettings={motions?.editable && !motions.busy && !editor.panel ? setMotionPart : undefined}
         reviewComment={{ active: commentView.active }} />
     </Suspense>
@@ -343,15 +391,17 @@ function CadRevisionView({ projectId, revision, dark, appearance, motions, textu
 
 function noPoll() { return false; }
 
-function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest,
-  incomingTextures, onTexturesClosed, onModels, onRevision, onExpired }: {
+function CadWorkspace({ id, revisionId, focusPartId, dark, compact, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest,
+  incomingTextures, onTexturesClosed, onModels, onRevision, onExpired, onSketch }: {
   id: string; revisionId?: string; dark: boolean; compact: boolean; assignmentsEnabled: boolean;
+  focusPartId?: string;
   trackAssignmentRequest: (signal: AbortSignal) => () => boolean;
   trackReviewRequest: (signal: AbortSignal) => () => boolean;
   incomingTextures?: TextureFolder;
   onTexturesClosed: () => void;
   onModels: () => void;
   onRevision: (revisionId?: string) => void; onExpired: SessionExpired;
+  onSketch: (revisionId: string) => void;
 }) {
   const read = useCallback(async (signal: AbortSignal) =>
     (await request<{ project: CadProject }>(projectPath(id), { signal })).project, [id]);
@@ -369,7 +419,15 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   const [cuttingOpenFor, setCuttingOpenFor] = useState<string>();
   const cuttingTrigger = useRef<HTMLButtonElement>(null);
   const focusAfterCutting = useCallback(() => toolsTrigger.current ?? cuttingTrigger.current, []);
-  const [drawingOpen, setDrawingOpen] = useState<{ scope: string; kind: 'part' | 'assembly' }>();
+  const [labelsOpenFor, setLabelsOpenFor] = useState<string>();
+  const labelsTrigger = useRef<HTMLButtonElement>(null);
+  const focusAfterLabels = useCallback(() => toolsTrigger.current ?? labelsTrigger.current, []);
+  const [scanOpenFor, setScanOpenFor] = useState<string>();
+  const [scannedPart, setScannedPart] = useState<{ scope: string; partId: string; key: number }>();
+  const scanKey = useRef(0);
+  const scanTrigger = useRef<HTMLButtonElement>(null);
+  const focusAfterScan = useCallback(() => toolsTrigger.current ?? scanTrigger.current, []);
+  const [drawingOpen, setDrawingOpen] = useState<{ scope: string; kind: 'part' | 'assembly'; initialPartId?: string }>();
   const drawingTrigger = useRef<HTMLButtonElement>(null);
   const assemblyTrigger = useRef<HTMLButtonElement>(null);
   const focusAfterDrawing = useCallback(() => toolsTrigger.current ?? drawingTrigger.current, []);
@@ -399,14 +457,30 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   if (sheetOpenFor && sheetOpenFor !== reportScope) setSheetOpenFor(undefined);
   if (checksOpenFor && checksOpenFor !== reportScope) setChecksOpenFor(undefined);
   if (cuttingOpenFor && cuttingOpenFor !== cuttingScope) setCuttingOpenFor(undefined);
+  if (labelsOpenFor && labelsOpenFor !== reportScope) setLabelsOpenFor(undefined);
+  if (scanOpenFor && scanOpenFor !== reportScope) setScanOpenFor(undefined);
+  if (scannedPart && scannedPart.scope !== reportScope) setScannedPart(undefined);
   if (drawingOpen && drawingOpen.scope !== reportScope) setDrawingOpen(undefined);
   if (textureScope && textureScope.revisionId !== revision?.id) setTextureScope(undefined);
   if (!project) return <main className="cad-workspace workspace">
     {info.error ? <CadReadError message={info.error} onRetry={() => info.refresh()} /> :
       <div className="empty-state" role="status"><LoaderCircle className="spin" size={27} />Загружаем модель…</div>}
   </main>;
+  if (revisionId !== undefined && !selectedRevision) return <main className="cad-workspace workspace">
+    <Alert color="yellow" role="alert">Эта редакция недоступна.</Alert>
+    <Button variant="default" onClick={onModels}>Загруженные модели</Button>
+  </main>;
   const editable = isCurrent && !pending(project) && !uploadOpen;
   const texturesOpen = editable && !!textureScope && textureScope.revisionId === revision?.id;
+  const openScan = reportScope && scanOpenFor === reportScope ? {
+    onPick(part: PartLabelCandidate) {
+      setScannedPart({ scope: reportScope, partId: part.partId, key: ++scanKey.current });
+      setScanOpenFor(undefined);
+      if (part.drawingAvailable) setDrawingOpen({ scope: reportScope, kind: 'part', initialPartId: part.partId });
+    },
+    onClose: () => setScanOpenFor(undefined), focusAfterClose: focusAfterScan,
+  } : undefined;
+  const scanned = scannedPart?.scope === reportScope ? scannedPart : undefined;
 
   function closeTextures() {
     setTextureScope(undefined);
@@ -481,6 +555,18 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
         setToolsOpen(false);
         setCuttingOpenFor(cuttingScope);
       }}>Раскрой</Button>}
+    {reportScope && <Button ref={labelsTrigger} type="button" variant="default" className="production-sheet-trigger"
+      aria-haspopup="dialog" leftSection={<QrCode size={16} aria-hidden="true" />} onClick={() => {
+        setToolsOpen(false);
+        setLabelsOpenFor(reportScope);
+      }}>Бирки</Button>}
+    {reportScope && <Button ref={scanTrigger} type="button" variant="default" className="production-sheet-trigger"
+      aria-haspopup="dialog" leftSection={<ScanLine size={16} aria-hidden="true" />} onClick={() => {
+        setToolsOpen(false);
+        setScanOpenFor(reportScope);
+      }}>Считать бирку</Button>}
+    {selectedRevision && <Button type="button" variant="default" className="production-sheet-trigger"
+      leftSection={<FilePenLine size={16} aria-hidden="true" />} onClick={() => onSketch(selectedRevision.id)}>Создать эскиз</Button>}
     {!uploadOpen && <button className="button secondary" type="button" disabled={pending(project) || mutation.busy}
       onClick={() => { setToolsOpen(false); setUploadOpen(true); }}><Upload size={16} />Загрузить редакцию</button>}
     {editable && revision && <Button type="button" variant="default" disabled={mutation.busy}
@@ -496,7 +582,7 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   </div>;
   const mobileActions = (share: ReactNode) => <Drawer opened={toolsOpen} onClose={() => setToolsOpen(false)}
     title="Действия модели" position="bottom" keepMounted radius="lg"
-    returnFocus={!sheetOpenFor && !checksOpenFor && !drawingOpen && !cuttingOpenFor}
+    returnFocus={!sheetOpenFor && !checksOpenFor && !drawingOpen && !cuttingOpenFor && !labelsOpenFor && !scanOpenFor}
     classNames={{ content: 'cad-import-tools' }}
     closeButtonProps={{ 'aria-label': 'Закрыть' }}>
     {actions}
@@ -528,10 +614,16 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
           trackRequest={trackAssignmentRequest} onExpired={onExpired} onClose={() => setCuttingOpenFor(undefined)}
           focusAfterClose={focusAfterCutting} />
       </Suspense>}
+    {selectedRevision && labelsOpenFor && labelsOpenFor === reportScope &&
+      <Suspense fallback={<div className="cad-status" role="status">Загружаем бирки…</div>}>
+        <CadLabelsDialog key={reportScope} projectId={id} revisionId={selectedRevision.id} number={selectedRevision.number}
+          trackRequest={trackAssignmentRequest} onAccessFailure={drawingFailure} onClose={() => setLabelsOpenFor(undefined)}
+          focusAfterClose={focusAfterLabels} />
+      </Suspense>}
     {selectedRevision && drawingTarget && drawingOpen?.kind === 'part' && drawingOpen.scope === reportScope &&
       <PartDrawingDialog key={reportScope} target={drawingTarget} number={selectedRevision.number}
-        trackRequest={trackAssignmentRequest} onAccessFailure={drawingFailure}
-        onClose={() => setDrawingOpen(undefined)} focusAfterClose={focusAfterDrawing} />}
+        initialPartId={drawingOpen.initialPartId} trackRequest={trackAssignmentRequest} onAccessFailure={drawingFailure}
+        onClose={() => setDrawingOpen(undefined)} focusAfterClose={drawingOpen.initialPartId ? focusAfterScan : focusAfterDrawing} />}
     {selectedRevision && drawingTarget && drawingOpen?.kind === 'assembly' && drawingOpen.scope === reportScope &&
       <AssemblyDocumentsDialog key={reportScope} target={drawingTarget} number={selectedRevision.number}
         trackRequest={trackAssignmentRequest} onAccessFailure={drawingFailure}
@@ -554,6 +646,7 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
       onQueued={next => { info.refresh(next); setUploadOpen(false); onRevision(); }} />}
     <section className="workspace-panel cad-review-view" aria-label="Просмотр модели">
       {revision ? <CadRevisionView key={revision.id} projectId={id} revision={revision} dark={dark} onExpired={onExpired}
+        focusPartId={scanned?.partId ?? (revisionId === revision.id ? focusPartId : undefined)} focusPartKey={scanned?.key} scan={openScan}
         checks={checksOpenFor && checksOpenFor === reportScope ? {
           trackRequest: trackAssignmentRequest, onClose: () => setChecksOpenFor(undefined), focusAfterClose: focusAfterChecks,
         } : undefined}
@@ -567,10 +660,11 @@ function CadWorkspace({ id, revisionId, dark, compact, assignmentsEnabled, track
   </main>;
 }
 
-export function CadImport({ projectId, revisionId, account, dark, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest,
-  onHome, onModels, onProject, onRevision, onExpired }: {
+export function CadImport({ projectId, revisionId, focusPartId, account, dark, assignmentsEnabled, trackAssignmentRequest, trackReviewRequest,
+  onHome, onModels, onProject, onRevision, onExpired, onSketches, onSketch }: {
   projectId?: string;
   revisionId?: string;
+  focusPartId?: string;
   account: ReactNode;
   dark: boolean;
   assignmentsEnabled: boolean;
@@ -581,6 +675,8 @@ export function CadImport({ projectId, revisionId, account, dark, assignmentsEna
   onProject: (id: string) => void;
   onRevision: (id?: string) => void;
   onExpired: SessionExpired;
+  onSketches: () => void;
+  onSketch: (projectId: string, revisionId: string) => void;
 }) {
   const compact = useMediaQuery('(max-width: 47.99375em)', undefined, { getInitialValueInEffect: false });
   const [incoming, setIncoming] = useState<{ projectId: string; textures: TextureFolder }>();
@@ -597,13 +693,13 @@ export function CadImport({ projectId, revisionId, account, dark, assignmentsEna
       </button>
       {account}
     </header>}
-    {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} dark={dark} compact={compact}
+    {projectId ? <CadWorkspace key={projectId} id={projectId} revisionId={revisionId} focusPartId={focusPartId} dark={dark} compact={compact}
       assignmentsEnabled={assignmentsEnabled} trackAssignmentRequest={trackAssignmentRequest} onModels={onModels}
       incomingTextures={incoming?.projectId === projectId ? incoming.textures : undefined} onTexturesClosed={() => {
         setIncoming(current => current?.projectId === projectId ? undefined : current);
       }}
-      trackReviewRequest={trackReviewRequest} onRevision={onRevision} onExpired={onExpired} /> :
-      <CadProjects compact={compact} onProject={onProject} onExpired={onExpired} trackRequest={trackReviewRequest}
+      trackReviewRequest={trackReviewRequest} onRevision={onRevision} onExpired={onExpired} onSketch={id => onSketch(projectId, id)} /> :
+      <CadProjects compact={compact} onProject={onProject} onExpired={onExpired} trackRequest={trackReviewRequest} onSketches={onSketches}
         onBazisImported={(id, textures) => {
           setIncoming(textures?.images.length ? { projectId: id, textures } : undefined);
           onProject(id);

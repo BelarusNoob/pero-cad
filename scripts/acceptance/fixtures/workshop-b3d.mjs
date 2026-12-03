@@ -65,14 +65,15 @@ function transform(x, y, z, incomplete = false) {
     ...(incomplete ? [] : [field('Rw', 1)]));
 }
 
-function stockPanel(index, omittedCuts, fault) {
+function stockPanel(index, omittedCuts, fault, label) {
   const cuts = Array.from({ length: omittedCuts }, (_, i) => node('Cut',
     ...fields([['Name', 'Неподтверждённая операция ' + (i + 1)], ['Sign', ''], ['Elem', -1], ['Thickness', 0]]),
     contour('Contour', cutSection), contour('Trajectory', [circle([30 + i * 10, 30], 4)]), field('Front', true), node('Params')));
   const notes = fault === 'object-notes-geometry' ? [field('TriData', Buffer.alloc(0))] : [];
   return node('Obj',
-    ...fields([['Type', 4002], ['Name', 'Контрольная панель ' + (index + 1)], ['ID', 400 + index],
+    ...fields([['Type', 4002], ['Name', label?.name ?? ('Контрольная панель ' + (index + 1))], ['ID', 400 + index],
       ['Mat', 'Контрольная плита'], ['Thick', 18], ['TexDir', 2]]),
+    ...(label?.position ? [field('ArtPos', label.position)] : []),
     transform(index * 170, 2 * index, 0), node('Params', node('ObjectNotes', ...notes)), contour('Contour', outline),
     ...(cuts.length ? [node('Cuts', ...cuts)] : []));
 }
@@ -100,10 +101,10 @@ function catalogEntry(fault) {
     ...(fault === 'catalog-edges' ? [node('Edges', field('Edge', 0))] : []));
 }
 
-export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts = 1, fault } = {}) {
+export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts = 1, fault, labels = [] } = {}) {
   const room = node('Obj', ...fields([['Type', 1001], ['Name', 'Контрольная рамка'], ['ID', 100], ['Color', 0],
     ['Width', 2150], ['Height', 1200], ['Depth', 450], ['GridSize', 0], ['LDistance', 0]]), node('Params'));
-  const members = Array.from({ length: panels }, (_, i) => stockPanel(i, i === 0 ? omittedCuts : 0, fault));
+  const members = Array.from({ length: panels }, (_, i) => stockPanel(i, i === 0 ? omittedCuts : 0, fault, labels[i]));
   const fittings = Array.from({ length: references }, (_, i) => furnitureReference(i, fault));
   const group = node('Obj', ...fields([['Type', 1005], ['Name', 'Контрольное изделие'], ['ID', 200], ['JointLength', 0]]),
     node('Params'), transform(5, 12, 30), node('Objs', ...members, ...(fault === 'nested-reference' ? fittings : [])));
