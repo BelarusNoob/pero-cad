@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import type { OfflinePackageRecord } from '../../packages/web-model/src/assembly-offline-contract.js';
 import { readOfflinePartLabel } from '../../apps/web/src/offline-label.js';
 
-const io = vi.hoisted(() => ({ listOfflinePackages: vi.fn(), readOfflineFile: vi.fn() }));
+const io = vi.hoisted(() => ({ listOfflinePackages: vi.fn(), readOfflineFile: vi.fn(), touchOfflinePackage: vi.fn() }));
 vi.mock('../../apps/web/src/offline-assembly.js', () => io);
 
 const projectId = '2706cddc-26ba-4f20-9c52-20aa9b370514';
@@ -27,8 +27,10 @@ it('переходит из бирки только к проверенному 
   await expect(readOfflinePartLabel(key(revisionId), record.accountKey, 'https://cad.peromebel.by', signal)).resolves.toMatchObject({
     assignmentId: 'assigned', revisionId, label: { partId, number: '1', sizeMm: [120, 80, 18] },
   });
+  expect(io.touchOfflinePackage).toHaveBeenCalledExactlyOnceWith(record, signal);
   io.readOfflineFile.mockClear();
   await expect(readOfflinePartLabel(key('e5a727c3-d40c-41d1-ae95-a889e04d3c7f'), record.accountKey,
     'https://cad.peromebel.by', signal)).rejects.toMatchObject({ status: 404 });
   expect(io.readOfflineFile).not.toHaveBeenCalled();
+  expect(io.touchOfflinePackage).toHaveBeenCalledOnce();
 });

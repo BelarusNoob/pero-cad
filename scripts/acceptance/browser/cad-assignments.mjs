@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFile } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createECDH, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
@@ -15,10 +15,15 @@ const { values } = parseArgs({ options: {
   'pinned-labels': { type: 'boolean' },
   'scan-labels': { type: 'boolean' },
   'offline-package': { type: 'boolean' },
+  'assembly-feedback': { type: 'boolean' },
+  'offline-retention': { type: 'boolean' },
+  'assembly-push': { type: 'boolean' },
 } });
 const base = loopback(values['base-url']);
 const container = values['mail-container'];
 assert.ok(values.file && Boolean(container) !== Boolean(values['mail-origin']), 'Укажите файл B3D и один способ чтения изолированной почты.');
+assert.ok(!values['assembly-feedback'] || values['offline-package'], 'Для проверки передачи замечаний нужен офлайн-комплект.');
+assert.ok(!values['offline-retention'] || values['offline-package'], 'Для проверки срока хранения нужен офлайн-комплект.');
 const parts = Number(values.parts ?? 80);
 const width = Number(values.width ?? 390);
 const unresolvedFasteners = Number(values['unresolved-fasteners'] ?? 0);
@@ -64,6 +69,21 @@ try {
   const mobile = { viewport: { width, height: 844 }, isMobile: true, hasTouch: true, acceptDownloads: true };
   const owner = await browser.newContext(mobile);
   const assembler = await browser.newContext(mobile);
+  if (values['assembly-push']) {
+    await assembler.grantPermissions(['notifications'], { origin: base });
+    const crypto = createECDH('prime256v1');
+    const pushFixture = { endpoint: `https://fcm.googleapis.com/wp/ci-${batch}`, expirationTime: null,
+      keys: { p256dh: crypto.generateKeys().toString('base64url'), auth: randomBytes(16).toString('base64url') } };
+    await assembler.addInitScript(data => {
+      let active = null;
+      PushManager.prototype.getSubscription = async function () { return active; };
+      PushManager.prototype.subscribe = async function (options) {
+        if (!options?.userVisibleOnly || !options?.applicationServerKey) throw Error('Нет параметров Web Push.');
+        active = { options, toJSON: () => data, unsubscribe: async () => { active = null; return true; } };
+        return active;
+      };
+    }, pushFixture);
+  }
   const errors = [];
   const api = base + '/api/web/';
   const post = (context, path, data) => context.request.post(api + path, { data });
@@ -108,6 +128,9 @@ try {
   assert.equal(assigned.status(), 201);
   const { assignment } = await assigned.json();
   assert.equal(assignment.revision.id, revisionId);
+  const feedbackPath = `assembly/assignments/${assignment.id}/revisions/${revisionId}/feedback`;
+  const masterFeedbackPath = `${projectPath}/assignments/${assignment.id}/revisions/${revisionId}/feedback`;
+  const assemblyComment = 'Проверить крепление полки\nУточнить перед монтажом.';
 
   const page = await assembler.newPage();
   page.setDefaultTimeout(10_000);
@@ -250,6 +273,25 @@ try {
       assert.ok(visibleModelHeight >= viewportHeight * 0.45, `Видимая область 3D занимает ${visibleModelHeight}px на экране ${viewportHeight}px.`);
       if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-offline-model-${width}.png`), animations: 'disabled' });
 
+      if (values['assembly-feedback']) {
+        const open = page.getByRole('button', { name: 'Замечания и готовность', exact: true });
+        const feedback = page.getByRole('dialog', { name: 'Замечания и готовность', exact: true });
+        await open.tap();
+        await feedback.getByRole('textbox', { name: 'Замечание', exact: true }).fill(assemblyComment);
+        await feedback.getByRole('button', { name: 'Сохранить замечание', exact: true }).tap();
+        await feedback.getByRole('button', { name: 'Отметить готовность', exact: true }).tap();
+        await feedback.locator('[data-feedback-state="pending"]').nth(1).waitFor();
+        await page.reload();
+        await page.locator(`main[data-offline-active="${revisionId}"]`).waitFor();
+        await open.tap();
+        await feedback.locator('[data-feedback-state="pending"]').nth(1).waitFor();
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), width);
+        if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-offline-feedback-${width}.png`), animations: 'disabled' });
+        await page.keyboard.press('Escape');
+        await feedback.waitFor({ state: 'hidden' });
+        await open.and(page.locator(':focus')).waitFor();
+      }
+
       await page.getByRole('button', { name: 'Ведомость деталей', exact: true }).tap();
       await sheet.getByText('Редакция 01', { exact: true }).waitFor();
       await sheet.getByText('Площадь по контуру', { exact: true }).first().waitFor();
@@ -278,9 +320,89 @@ try {
       assert.deepEqual(requests, [], 'Сцена и документы взяты из проверенного офлайн-комплекта.');
     } finally {
       page.off('request', observe);
+      if (!values['assembly-feedback']) await assembler.setOffline(false);
+    }
+    if (values['assembly-feedback']) {
+      const operations = [];
+      await assembler.route(api + feedbackPath, async route => {
+        if (route.request().method() !== 'POST') { await route.continue(); return; }
+        const operation = route.request().postDataJSON();
+        operations.push(operation);
+        if (operations.length > 1) { await route.continue(); return; }
+        const accepted = await route.fetch();
+        assert.equal(accepted.status(), 200);
+        await route.abort('failed');
+      });
       await assembler.setOffline(false);
+      for (let tries = 0; operations.length === 0 && tries < 60; tries++) await pause(250);
+      assert.equal(operations[0]?.kind, 'comment', 'Первое замечание дошло до сервера при восстановлении связи.');
+      const beforeRetry = await owner.request.get(api + masterFeedbackPath);
+      assert.equal(beforeRetry.status(), 200);
+      assert.equal((await beforeRetry.json()).comments.length, 1);
+      const readinessReceived = page.waitForResponse(response => response.url() === api + feedbackPath && response.ok() &&
+        response.request().method() === 'POST' && response.request().postDataJSON().kind === 'ready', { timeout: 25_000 });
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await readinessReceived;
+      assert.deepEqual(operations[1], operations[0], 'Повтор использует исходный идентификатор действия.');
+      assert.equal(operations[2]?.kind, 'ready');
+      await assembler.unroute(api + feedbackPath);
+      const authoritative = await owner.request.get(api + masterFeedbackPath);
+      assert.equal(authoritative.status(), 200);
+      const history = await authoritative.json();
+      assert.equal(history.revisionId, revisionId);
+      assert.equal(history.ready.operationId, operations[2].operationId);
+      assert.equal(history.comments.length, 1);
+      assert.equal(history.comments[0].text, assemblyComment);
     }
     await page.locator('main[data-offline-active]').waitFor({ state: 'hidden' });
+    await model.waitFor();
+  }
+
+  if (values['offline-retention'] || values['assembly-push']) {
+    await page.getByRole('button', { name: 'К назначениям', exact: true }).tap();
+    await page.getByRole('heading', { name: 'Рабочее место сборщика', exact: true }).waitFor();
+    if (values['offline-retention']) {
+      const currentCopy = page.locator(`[data-offline-ready="${revisionId}"]`);
+      await currentCopy.waitFor();
+      await assembler.setOffline(true);
+      await page.clock.setFixedTime(new Date(Date.now() + 123 * 24 * 60 * 60 * 1000));
+      await page.reload();
+      await page.getByText('Нет сохранённых назначений. Подключитесь к сети, чтобы загрузить комплекты.', { exact: true }).waitFor();
+      await page.clock.setFixedTime(new Date());
+      await assembler.setOffline(false);
+      await page.locator('[data-offline-removed="expired"]').waitFor();
+      const download = page.getByRole('button', { name: 'Скачать офлайн', exact: true });
+      await download.tap();
+      await currentCopy.waitFor({ timeout: 125_000 });
+      await page.getByRole('button', { name: 'Удалить офлайн-копию', exact: true }).tap();
+      await page.locator('[data-offline-removed="manual"]').waitFor();
+      await page.reload();
+      await page.locator('[data-offline-removed="manual"]').waitFor();
+      assert.equal(await currentCopy.count(), 0);
+      if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-offline-retention-${width}.png`), animations: 'disabled' });
+    }
+    if (values['assembly-push']) {
+      await page.getByRole('button', { name: 'Включить уведомления', exact: true }).tap();
+      await page.getByText('Уведомления включены на этом устройстве.', { exact: true }).waitFor();
+      const devtools = await assembler.newCDPSession(page);
+      let registrationId;
+      devtools.on('ServiceWorker.workerRegistrationUpdated', ({ registrations }) => {
+        registrationId ??= registrations.find(item => !item.isDeleted && item.scopeURL === base + '/')?.registrationId;
+      });
+      try {
+        await devtools.send('ServiceWorker.enable');
+        for (let tries = 0; !registrationId && tries < 40; tries++) await pause(100);
+        assert.ok(registrationId, 'У тестового приложения зарегистрирован service worker.');
+        await devtools.send('ServiceWorker.deliverPushMessage', { origin: base, registrationId,
+          data: JSON.stringify({ type: 'assembly-assignment' }) });
+        await page.waitForFunction(async () => (await (await navigator.serviceWorker.ready).getNotifications({ tag: 'pero-assembly-assignment' }))
+          .some(notice => notice.title === 'PERO CAD' && notice.body === 'Назначения обновились.'));
+      } finally { await devtools.detach(); }
+      if (screenshots) await page.screenshot({ path: join(screenshots, `assembler-notifications-${width}.png`), animations: 'disabled' });
+      await page.getByRole('button', { name: 'Отключить уведомления', exact: true }).tap();
+      await page.getByRole('button', { name: 'Включить уведомления', exact: true }).waitFor();
+    }
+    await page.getByRole('link', { name: 'Открыть модель', exact: true }).tap();
     await model.waitFor();
   }
 
@@ -335,6 +457,10 @@ try {
     const { assignment: updatedAssignment } = await reassigned.json();
     assert.equal(updatedAssignment.id, assignment.id);
     assert.equal(updatedAssignment.revision.id, updatedRevision);
+    if (values['offline-retention']) {
+      await page.evaluate(() => window.dispatchEvent(new Event('online')));
+      await page.locator(`[data-offline-ready="${updatedRevision}"]`).waitFor({ timeout: 125_000 });
+    }
 
     const assetPath = `/api/web/assembly/assignments/${assignment.id}/revisions/`;
     const assetRequests = [];
@@ -371,12 +497,23 @@ try {
   assert.equal((await assembler.request.get(productionUrl)).status(), 404);
   assert.equal((await assembler.request.get(partDrawingUrl)).status(), 404);
   assert.equal((await assembler.request.get(assemblyUrl)).status(), 404);
+  if (values['assembly-feedback']) {
+    assert.equal((await assembler.request.get(api + feedbackPath)).status(), 404);
+    await dialog.getByText('Замечания и готовность', { exact: true }).click();
+    await dialog.getByRole('button', { name: 'История замечаний для ' + worker, exact: true }).tap();
+    await dialog.getByText(/Проверить крепление полки/u).waitFor();
+    await dialog.getByText('Готовность отмечена', { exact: true }).first().waitFor();
+    if (screenshots) await ownerPage.screenshot({ path: join(screenshots, `master-offline-feedback-${width}.png`), animations: 'disabled' });
+  }
   assert.deepEqual(errors, []);
   console.log(JSON.stringify({ scenario: 'cad-assignments', parts, firstLoginLinkPreserved: true,
     revocationRemovedViewer: true, localPng: true, assignedSheet: true, assignedDrawing: true, assignedAssemblyView: true,
     pinnedLabel: values['pinned-labels'] || undefined,
     scannedLabel: values['scan-labels'] || undefined,
     offlinePackage: values['offline-package'] || undefined,
+    assemblyFeedback: values['assembly-feedback'] || undefined,
+    offlineRetention: values['offline-retention'] || undefined,
+    assemblyPush: values['assembly-push'] || undefined,
     width, unresolvedFasteners, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);

@@ -391,7 +391,8 @@ export type PreviewPart = {
   materialId: string;
   min: Vec3;
   max: Vec3;
-  role: 'component';
+  role: 'component' | 'fastener';
+  source?: 'b3d';
   appearanceEditable: boolean;
 };
 export type Material = {

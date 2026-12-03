@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createReadStream } from 'node:fs';
-import { readFile } from 'node:fs/promises';
-import { basename, resolve } from 'node:path';
+import { mkdir, readFile } from 'node:fs/promises';
+import { basename, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 
@@ -27,7 +27,8 @@ export async function fingerprintFile(file) {
 }
 
 export async function runCadImport({ baseUrl, file, fixtureId = basename(file), partCount, dimensions, toleranceMm = .02,
-  sha256, bytes: expectedBytes, nativeDetails, embeddedPng, profiledCount, profiledDepth, inspectScene }) {
+  sha256, bytes: expectedBytes, nativeDetails, embeddedPng, profiledCount, profiledDepth, inspectScene, expectedGroupChain,
+  b3dPreviewMesh, b3dCatalogMesh, screenshots }) {
   const base = cadAcceptanceOrigin(baseUrl);
   const invite = (process.env.PERO_ACCEPTANCE_INVITE_FILE
     ? await readFile(process.env.PERO_ACCEPTANCE_INVITE_FILE, 'utf8')
@@ -75,6 +76,55 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     let glbSha256;
     for (const [i, expected] of dimensions.entries()) assert.ok(Math.abs(actual[i] - expected) <= toleranceMm, 'Размеры по данным модели');
     const observed = inspectScene?.(scene);
+    let nativeMesh;
+    let catalogue;
+    if (b3dPreviewMesh || b3dCatalogMesh) {
+      assert.equal(scene.panels.length + (scene.solids?.length ?? 0), 0, 'Контрольная сетка относится к визуальным объектам.');
+      assert.equal(scene.previewParts.length, b3dCatalogMesh ? 2 : 1);
+      assert.ok(scene.previewParts.every(part => part.source === 'b3d'));
+      const response = await context.request.get(base + `/api/web/cad/projects/${project}/revisions/${revision}/glb`);
+      assert.equal(response.status(), 200);
+      const bytes = await response.body();
+      assert.equal(bytes.subarray(0, 4).toString('ascii'), 'glTF');
+      const jsonEnd = 20 + bytes.readUInt32LE(12);
+      assert.ok(jsonEnd <= bytes.length && bytes.subarray(16, 20).toString('ascii') === 'JSON');
+      const document = JSON.parse(bytes.subarray(20, jsonEnd).toString('utf8'));
+      const entries = scene.previewParts.map(part => document.nodes.find(node => node.extras?.partId === part.id));
+      assert.ok(entries.every(entry => entry && Number.isSafeInteger(entry.mesh)));
+      const [entry, second] = entries;
+      const primitives = document.meshes[entry.mesh].primitives;
+      assert.equal(primitives.length, 2);
+      assert.ok(primitives.every(primitive => (primitive.mode ?? 4) === 4));
+      const edgeAccessor = document.accessors[entry.extras.peroNativeEdges];
+      assert.equal(edgeAccessor.componentType, 5126);
+      assert.equal(edgeAccessor.type, 'VEC3');
+      assert.equal(edgeAccessor.count, 6);
+      if (b3dPreviewMesh) nativeMesh = { id: scene.previewParts[0].id, groups: primitives.length, edges: edgeAccessor.count / 2 };
+      if (b3dCatalogMesh) {
+        assert.ok(scene.previewParts.every(part => part.role === 'fastener'));
+        assert.deepEqual(scene.previewParts.map(part => part.groupId), ['b3d-700', 'b3d-704']);
+        assert.equal(second.mesh, entry.mesh);
+        assert.equal(second.extras.peroNativeEdges, entry.extras.peroNativeEdges);
+        assert.notDeepEqual(second.translation, entry.translation);
+        assert.equal(scene.unresolvedB3dFasteners, 1);
+        const highlight = page.getByRole('button', { name: 'Подсветить крепёж', exact: true });
+        await highlight.click();
+        assert.equal(await highlight.getAttribute('aria-pressed'), 'true');
+        catalogue = { instances: entries.length, sharedMesh: true, unresolved: scene.unresolvedB3dFasteners, highlight: true };
+      }
+    }
+    if (expectedGroupChain) {
+      const parts = b3dPreviewMesh ? scene.previewParts : scene.panels;
+      assert.equal(parts.length, 1, 'У контрольного дерева одна видимая деталь.');
+      assert.equal(scene.groups.length, expectedGroupChain.length, 'Все уровни группы сохранены.');
+      const byId = new Map(scene.groups.map(group => [group.id, group]));
+      let id = parts[0].groupId;
+      for (const expected of [...expectedGroupChain].reverse()) {
+        assert.equal(id, expected, 'Панель осталась в исходной вложенной группе.');
+        id = byId.get(id)?.parentId;
+      }
+      assert.equal(id, undefined, 'Верхняя группа является корневой.');
+    }
     if (nativeDetails) {
       assert.ok(scene.groups.some(group => group.parentId), 'Сохранились вложенные группы');
       assert.ok(scene.panels.some(panel => panel.bend?.arcDegrees > 0), 'Сохранилась гнутая панель');
@@ -123,6 +173,19 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       assert.ok(texture >= 0, 'PNG используется текстурой модели');
       assert.ok(stored.materials?.some(material => material.pbrMetallicRoughness?.baseColorTexture?.index === texture),
         'PNG назначен материалу модели');
+    }
+
+    if (screenshots) {
+      await mkdir(screenshots, { recursive: true });
+      await page.setViewportSize({ width: 390, height: 844 });
+      await model.locator('canvas').waitFor({ state: 'visible' });
+      await page.screenshot({ path: join(screenshots, 'cad-view-390.png'), animations: 'disabled' });
+      if (b3dPreviewMesh) {
+        await page.getByRole('button', { name: 'Каркас', exact: true }).click();
+        await page.screenshot({ path: join(screenshots, 'cad-edges-390.png'), animations: 'disabled' });
+        await page.getByRole('button', { name: 'Закрашенные панели', exact: true }).click();
+      }
+      await page.setViewportSize({ width: 1440, height: 900 });
     }
 
     await page.locator('.details-button').click();
@@ -188,7 +251,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     return {
       scenario: `owner-${sourceFormat}-import`, base, fixture: fixtureId, project, revision, partCount, dimensions: actual,
       sourceSha256: source.sha256, sourceBytes: source.bytes, downloadedSha256: downloaded.sha256, downloadedBytes: downloaded.bytes,
-      milling: millingEvidence, observed, glbSha256,
+      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh, catalogue,
       status: 'passed',
     };
   } finally {
@@ -205,6 +268,10 @@ async function main() {
     height: { type: 'string' },
     depth: { type: 'string' },
     'native-details': { type: 'boolean' },
+    'b3d-group-chain': { type: 'string' },
+    'b3d-preview-mesh': { type: 'boolean' },
+    'b3d-catalog-mesh': { type: 'boolean' },
+    'screenshots-dir': { type: 'string' },
     'embedded-png': { type: 'boolean' },
     'profiled-cuts': { type: 'string' },
     'profiled-depth': { type: 'string' },
@@ -221,8 +288,13 @@ async function main() {
   assert.ok(profiledCount === undefined || Number.isSafeInteger(profiledCount) && profiledCount > 0, 'Укажите число профильных выборок.');
   assert.ok(profiledDepth === undefined || profiledCount !== undefined && Number.isFinite(profiledDepth) && profiledDepth > 0,
     'Для проверки глубины укажите число профильных выборок.');
+  const expectedGroupChain = values['b3d-group-chain']?.split(',');
+  assert.ok(expectedGroupChain === undefined || expectedGroupChain.length <= 16 && expectedGroupChain.every(id => /^b3d-[0-9]+$/u.test(id)),
+    'Для проверки дерева укажите идентификаторы групп B3D через запятую.');
+  assert.ok(!(values['b3d-preview-mesh'] && values['b3d-catalog-mesh']), 'Укажите один контрольный сценарий для сеток.');
   const result = await runCadImport({ baseUrl: values['base-url'], file, partCount, dimensions, sha256: values.sha256,
-    nativeDetails: values['native-details'], embeddedPng: values['embedded-png'], profiledCount, profiledDepth });
+    nativeDetails: values['native-details'], embeddedPng: values['embedded-png'], profiledCount, profiledDepth, expectedGroupChain,
+    b3dPreviewMesh: values['b3d-preview-mesh'], b3dCatalogMesh: values['b3d-catalog-mesh'], screenshots: values['screenshots-dir'] });
   console.log(JSON.stringify(result));
 }
 

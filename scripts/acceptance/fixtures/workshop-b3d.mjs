@@ -31,7 +31,7 @@ function section(root) {
       return [Buffer.of(6), integer(utf16.length / 2), utf16];
     }
     if (typeof value === 'number') {
-      if (Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff)
+      if (!record.real && Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff)
         return [Buffer.of(4), integer(value)];
       return [Buffer.of(5), doubles([value])];
     }
@@ -101,6 +101,95 @@ function catalogEntry(fault) {
     ...(fault === 'catalog-edges' ? [node('Edges', field('Edge', 0))] : []));
 }
 
+function nativeDocument(major, minor, model, ...catalog) {
+  return Buffer.concat([
+    Buffer.of(0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0),
+    section(node('Header', field('Version', minor))),
+    Buffer.of(1, 0, 0, 255, 1),
+    deflateSync(section(node('Document', field('VersionMajor', major), field('VersionMinor', minor), ...catalog, model))),
+  ]);
+}
+
+export function makeAuthoredDimensionB3dFixture() {
+  const square = [[0, 0], [1000, 0], [1000, 1000], [0, 1000]];
+  const panel = node('Obj', ...fields([['ID', 400], ['Type', 4002], ['Name', 'Контрольный куб'], ['Mat', 'Контроль'], ['Thick', 1000]]),
+    contour('Contour', square.map((point, index) => line(point, square[(index + 1) % square.length]))));
+  const real = (name, value) => ({ ...field(name, value), real: true });
+  const dimension = node('Obj', ...fields([['Type', 9000], ['ID', 900], ['Name', 'Размер1'], ['Color', 8421376]]),
+    node('Trans', ...[['X', 0], ['Y', 1000], ['Z', 1000], ['Rx', 0], ['Ry', 0], ['Rz', 0], ['Rw', 1]].map(([key, value]) => real(key, value))),
+    ...[['Size', 1000], ['Length', 84], ['Value', 950], ['TextOffset', 0], ['SignOffset', 1]].map(([key, value]) => real(key, value)));
+  return nativeDocument(23, 15, node('Model', panel, dimension));
+}
+
+export function makeExpandedTreeB3dFixture() {
+  const member = stockPanel(0, 0, undefined);
+  const group = (type, id, name, pose, ...children) => node('Obj', ...fields([['Type', type], ['ID', id], ['Name', name]]),
+    ...(type === 1005 ? [field('JointLength', 0)] : []), node('Params'), pose, node('Objs', ...children));
+  const frame = node('Obj', ...fields([['Type', 1001], ['ID', 205], ['Name', 'Контрольная рамка'],
+    ['Width', 1000], ['Height', 300], ['Depth', 0], ['DatumMode', 6]]), transform(900, 900, 0));
+  const lowest = group(1005, 203, 'Контрольный блок', transform(0, 0, 40), member);
+  const block = group(1004, 202, 'Контрольный узел', transform(0, 30, 0), lowest);
+  const sectionGroup = group(4001, 201, 'Контрольная секция', transform(100, 0, 0), block);
+  const rootPose = node('Trans', ...fields([['X', 10], ['Y', 20], ['Z', 30],
+    ['Rx', 0], ['Ry', 0], ['Rz', Math.SQRT1_2], ['Rw', Math.SQRT1_2]]));
+  const root = group(1005, 200, 'Контрольное изделие', rootPose, frame, sectionGroup);
+  return nativeDocument(23, 15, node('Model', root));
+}
+
+function nativeMeshFixtureData() {
+  const matrix = doubles([.001, 0, 0, 0, 0, -.001, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const vertices = [[0, 0, 0], [100, 0, 0], [0, 60, 0], [0, 0, 20]];
+  const faces = [[0, 2, 1], [0, 1, 3], [0, 3, 2], [1, 2, 3]];
+  function face(indexes) {
+    const [a, b, c] = indexes.map(index => vertices[index]);
+    const [x, y, z] = b.map((coordinate, axis) => coordinate - a[axis]);
+    const [u, v, w] = c.map((coordinate, axis) => coordinate - a[axis]);
+    const cross = [y * w - z * v, z * u - x * w, x * v - y * u];
+    const normal = cross.map(value => value / Math.hypot(...cross));
+    const record = Buffer.alloc(112);
+    const floats = [...a, ...b, ...c, ...normal, ...normal, ...normal, ...normal, 0, 0, 1, 0, 0, 1];
+    floats.forEach((value, index) => record.writeFloatLE(value, index * 4));
+    return record;
+  }
+  const surfaces = ['Контрольная поверхность A', 'Контрольная поверхность B'].map((name, index) => {
+    const text = Buffer.from(name, 'utf16le');
+    return Buffer.concat([integer(text.length / 2), text, matrix, Buffer.of(0), integer(2), ...faces.slice(index * 2, index * 2 + 2).map(face)]);
+  });
+  const triData = Buffer.concat([integer(surfaces.length), ...surfaces]);
+  const edgeData = Buffer.concat([integer(2), integer(1), integer(2), doubles([...vertices[0], ...vertices[1]]),
+    integer(4), integer(3), doubles([...vertices[1], ...vertices[2], ...vertices[3]])]);
+  return { triData, edgeData };
+}
+
+export function makeNativeMeshB3dFixture() {
+  const { triData, edgeData } = nativeMeshFixtureData();
+  const h = Math.SQRT1_2;
+  const mesh = node('Obj', ...fields([['ID', 701], ['Type', 10000], ['Name', 'Контрольная сетка'], ['Mat', 'Контроль']]),
+    node('Params', node('MaterialAttendance', node('List'))),
+    node('Trans', ...fields([['X', 10], ['Y', 20], ['Z', 30], ['Rx', h], ['Ry', 0], ['Rz', 0], ['Rw', h]])),
+    field('TriData', triData), field('Edges', edgeData));
+  const group = node('Obj', ...fields([['ID', 700], ['Type', 1005], ['Name', 'Контрольный узел'], ['JointLength', 0]]), node('Params'),
+    node('Trans', ...fields([['X', 1000], ['Y', 0], ['Z', 100], ['Rx', 0], ['Ry', 0], ['Rz', h], ['Rw', h]])), node('Objs', mesh));
+  return nativeDocument(23, 15, node('Model', group));
+}
+
+export function makeCatalogMeshB3dFixture({ missingEntry = false } = {}) {
+  const { triData, edgeData } = nativeMeshFixtureData();
+  const fitting = node('F800', ...fields([['FastID', 800], ['Name', 'Контрольный крепёж'], ['DatumMode', 1], ['ParamOffset', 0],
+    ['MinX', 0], ['MinY', 0], ['MinZ', 0], ['MaxX', 100], ['MaxY', 60], ['MaxZ', 20],
+    ['RotTriIndex', 2], ['RotEdgeIndex', 2], ['RotHoleIndex', 1]]),
+    node('Holes', node('Hole', ...fields([['X', 12], ['Y', 8], ['Z', 20], ['DirX', 0], ['DirY', 0], ['DirZ', -1],
+      ['Radius', 2], ['Depth', 4], ['DrillMode', 2]]))), field('TriData', triData), field('Edges', edgeData));
+  const instance = (id, fastId, x) => node('Obj', ...fields([['ID', id], ['Type', 3001], ['FastID', fastId],
+    ['Name', 'Контрольный крепёж'], ['SalonType', 0], ['BazisFlags', 2]]), node('Params'), transform(x, 0, 0));
+  const nested = node('Obj', ...fields([['ID', 704], ['Type', 4004], ['Name', 'Контрольная группа крепежа']]), node('Params'),
+    node('Objs', instance(703, 800, 120), instance(705, catalogId, 0)));
+  const group = node('Obj', ...fields([['ID', 700], ['Type', 1005], ['Name', 'Контрольный узел'], ['JointLength', 0]]), node('Params'),
+    node('Objs', instance(702, 800, 0), nested));
+  const catalog = node('FurnList', ...(missingEntry ? [] : [fitting]), catalogEntry());
+  return nativeDocument(23, 15, node('Model', group), catalog);
+}
+
 export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts = 1, fault, labels = [] } = {}) {
   const room = node('Obj', ...fields([['Type', 1001], ['Name', 'Контрольная рамка'], ['ID', 100], ['Color', 0],
     ['Width', 2150], ['Height', 1200], ['Depth', 450], ['GridSize', 0], ['LDistance', 0]]), node('Params'));
@@ -112,16 +201,15 @@ export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts
     ...(fault === 'duplicate-catalog-entry' ? [catalogEntry()] : []))];
   if (fault === 'duplicate-catalog-list') catalog.push(node('FurnList', catalogEntry()));
   const model = node('Model', room, group, ...(fault === 'nested-reference' ? [] : fittings));
-  return Buffer.concat([
-    Buffer.of(0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0),
-    section(node('Header', field('Version', 17))),
-    Buffer.of(1, 0, 0, 255, 1),
-    deflateSync(section(node('Document', field('VersionMajor', 25), field('VersionMinor', 17), ...catalog, model))),
-  ]);
+  return nativeDocument(25, 17, model, ...catalog);
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
-  const output = process.argv[2];
-  if (!output || process.argv.length !== 3) throw new Error('Укажите путь нового файла для контрольного B3D.');
-  await writeFile(output, makeWorkshopB3dFixture(), { flag: 'wx' });
+  const [output, mode, extra] = process.argv.slice(2);
+  const fixtures = new Map([[undefined, makeWorkshopB3dFixture], ['--expanded-tree', makeExpandedTreeB3dFixture], ['--native-mesh', makeNativeMeshB3dFixture]]);
+  fixtures.set('--catalog-mesh', makeCatalogMeshB3dFixture);
+  const fixture = fixtures.get(mode);
+  if (!output || extra !== undefined || !fixture)
+    throw new Error('Укажите путь нового контрольного B3D и при необходимости --expanded-tree, --native-mesh или --catalog-mesh.');
+  await writeFile(output, fixture(), { flag: 'wx' });
 }

@@ -16,6 +16,7 @@ import { Chat } from './Chat';
 import { clearTabChatDrafts, loadChatDraft, removeChatDraft, saveChatDraft } from './chat-draft';
 import { Dialog } from './Dialog';
 import { readOfflineIdentity, setOfflineIdentity, useOfflineAssemblies } from './offline-assembly';
+import { forgetAssemblyPushBinding } from './pwa-assembly-push';
 import { readOfflinePartLabel } from './offline-label';
 import { offlineAssemblerIdentity, restoreOfflineAssembler } from './offline-session';
 import { PwaHelp } from './PwaHelp';
@@ -682,6 +683,8 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   }
 
   async function applyAccountSession(next: Session) {
+    const nextOfflineIdentity = offlineAssemblerIdentity(next);
+    if (offlineIdentity && offlineIdentity.key !== nextOfflineIdentity?.key) forgetAssemblyPushBinding(offlineIdentity.key);
     sessionVersion.current++;
     resetRecovery();
     current.current = undefined;
@@ -690,7 +693,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     setSession(next);
     setOfflineAssemblyActive(false);
     setError('');
-    await setOfflineIdentity(offlineAssemblerIdentity(next)).catch(() => undefined);
+    await setOfflineIdentity(nextOfflineIdentity).catch(() => undefined);
   }
 
   async function signIn(credentials: Credentials) {
@@ -915,7 +918,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       ? <ChangeTemporaryPassword busy={accountBusy} onChangePassword={changeTemporaryPassword} />
       : <AssemblerWorkspace assignmentId={route.assignment} dark={dark} trackRequest={assemblyRequest} onExpired={failRead}
         expectedRevisionId={route.revision} focusPartId={route.part}
-        offline={{ active: offlineAssemblyActive, ...offlineAssemblies }}
+        offline={{ active: offlineAssemblyActive, ...offlineAssemblies }} feedbackAccountKey={offlineIdentity?.key}
         onAssignment={id => navigate({ assignment: id })} onAssignments={goHome} />;
   } else if (confirming) {
     content = <ConfirmEmail key={confirmationToken} token={confirmationToken}

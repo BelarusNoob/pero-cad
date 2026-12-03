@@ -2,9 +2,12 @@ import { ShapeUtils, Vector2 } from 'three';
 import { getTextureAsset } from './texture-library.js';
 import { milledTriangles, type LocalTriangle } from './machining-mesh.js';
 import { axes, flatPoint, rectangle, sample, sampleAtSag } from './contours.js';
-import type { Frame, Material, Scene, ScenePanel, Solid, Vec2, Vec3 } from './spec.js';
+import type { B3dViewMesh } from './b3d-view-mesh.js';
+import type { Frame, Material, PreviewPart, Scene, ScenePanel, Solid, Vec2, Vec3 } from './spec.js';
 
 type MeshData = { pos: number[]; norm: number[] };
+const maxB3dGlbBytes = 96 * 1024 * 1024;
+const littleEndian = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 function position(frame: Frame, x: number, y: number, z: number): Vec3 {
   const [a, b, c, w] = frame.rotation;
   const tx = 2 * (b * z - c * y),
@@ -415,7 +418,7 @@ type Node = {
   name: string;
   children?: number[];
   mesh?: number;
-  extras?: Record<string, string>;
+  extras?: Record<string, string | number | null>;
   translation?: Vec3;
   rotation?: Frame['rotation'];
   extensions?: { KHR_lights_punctual: { light: number } };
@@ -460,10 +463,51 @@ function glbContainer(json: Buffer, binary: readonly Buffer[] = [], bytes = 0): 
   return out;
 }
 
-export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbImage>): Buffer {
+export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbImage>, nativeMeshes?: readonly B3dViewMesh[]): Buffer {
+  function checkSize(projectedBytes: number) {
+    if (nativeMeshes !== undefined && projectedBytes > maxB3dGlbBytes) throw Error('Модель просмотра превышает 96 МиБ.');
+  }
+  const nativeParts = nativeMeshes === undefined ? [] : scene.previewParts ?? [];
+  const nativeById = new Map<string, B3dViewMesh>();
+  const nativeMeshIndices = new Map<B3dViewMesh['primitives'], number | undefined>();
+  const nativeEdgeIndices = new Map<Float32Array, number | undefined>();
+  const partIds = new Set(nativeParts.map(part => part.id));
+  if (nativeMeshes !== undefined) {
+    if (partIds.size !== nativeParts.length || nativeParts.length !== nativeMeshes.length ||
+        [...scene.panels, ...(scene.solids ?? [])].some(part => partIds.has(part.id)))
+      throw Error('Нативные сетки не соответствуют составу модели.');
+    let projectedBytes = 28;
+    for (const mesh of nativeMeshes) {
+      if (!partIds.has(mesh.id) || nativeById.has(mesh.id)) throw Error('Нативная сетка не соответствует детали модели.');
+      const { origin, rotation } = mesh.frame;
+      if (origin.length !== 3 || rotation.length !== 4 || ![...origin, ...rotation].every(Number.isFinite) ||
+          Math.abs(Math.hypot(...rotation) - 1) > 1e-6) throw Error('Некорректное положение нативной сетки.');
+      // Экземпляры каталоговой детали ссылаются на общие массивы из декодера.
+      if (!nativeEdgeIndices.has(mesh.edges)) {
+        if (!(mesh.edges instanceof Float32Array) || mesh.edges.length % 6) throw Error('Неверные рёбра нативной детали.');
+        projectedBytes += mesh.edges.byteLength;
+        checkSize(projectedBytes);
+        nativeEdgeIndices.set(mesh.edges, undefined);
+      }
+      if (!nativeMeshIndices.has(mesh.primitives)) {
+        if (!mesh.primitives.length) throw Error('Неверные треугольники нативной детали.');
+        for (const { positions, normals, uv } of mesh.primitives) {
+          if (!(positions instanceof Float32Array) || !(normals instanceof Float32Array) || !(uv instanceof Float32Array) ||
+              !positions.length || positions.length % 9 || normals.length !== positions.length || uv.length !== positions.length / 3 * 2)
+            throw Error('Неверные атрибуты нативного треугольника.');
+          projectedBytes += positions.byteLength + normals.byteLength + uv.byteLength;
+          checkSize(projectedBytes);
+        }
+        nativeMeshIndices.set(mesh.primitives, undefined);
+      }
+      nativeById.set(mesh.id, mesh);
+    }
+  }
   const asset = { version: '2.0', generator: 'PERO CAD' };
   if (!scene.panels.length && !scene.solids?.length && !scene.previewParts?.length) {
-    return glbContainer(Buffer.from(JSON.stringify({ asset, scene: 0, scenes: [{ name: scene.name }] }), 'utf8'));
+    const text = JSON.stringify({ asset, scene: 0, scenes: [{ name: scene.name }] });
+    checkSize(20 + Math.ceil(Buffer.byteLength(text) / 4) * 4);
+    return glbContainer(Buffer.from(text, 'utf8'));
   }
   const materialIndex = new Map(scene.materials.map((m, i) => [m.id, i]));
   const views: {
@@ -499,15 +543,21 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
     solidKeys.set(solid, key);
     solidUses.set(key, (solidUses.get(key) ?? 0) + 1);
   }
-  function attribute(values: number[], bounds: boolean, dimensions: 2 | 3 = 3) {
+  function attribute(values: number[] | Float32Array, bounds: boolean, dimensions: 2 | 3 = 3, vertexAttribute = true) {
     if (!values.length || values.length % dimensions)
       throw Error('Деталь без корректной поверхности.');
-    const b = Buffer.allocUnsafe(values.length * 4);
+    const attributeBytes = values.length * 4;
+    checkSize(28 + bytes + attributeBytes);
+    const isNative = values instanceof Float32Array;
+    const direct = isNative && littleEndian;
+    // Учитываем смещение typed view, чтобы соседние части исходного буфера не попали в GLB.
+    const b = direct ? Buffer.from(values.buffer, values.byteOffset, values.byteLength) : Buffer.allocUnsafe(attributeBytes);
     const min = [Infinity, Infinity, Infinity],
       max = [-Infinity, -Infinity, -Infinity];
     for (let i = 0; i < values.length; i++) {
-      const value = Math.fround(values[i]);
-      b.writeFloatLE(value, i * 4);
+      const value = isNative ? values[i] : Math.fround(values[i]);
+      if (isNative && !Number.isFinite(value)) throw Error('Нативная сетка содержит недопустимое число.');
+      if (!direct) b.writeFloatLE(value, i * 4);
       if (bounds) {
         min[i % 3] = Math.min(min[i % 3], value);
         max[i % 3] = Math.max(max[i % 3], value);
@@ -518,7 +568,7 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
         buffer: 0,
         byteOffset: bytes,
         byteLength: b.length,
-        target: 34962,
+        ...(vertexAttribute ? { target: 34962 } : {}),
       }) - 1;
     bytes += b.length;
     binary.push(b);
@@ -552,6 +602,13 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
     const parent = g.parentId ? groupIndexes.get(g.parentId) : rootIndexes.get(g.moduleId);
     if (parent === undefined) throw Error('Не найдена родительская группа ' + g.name);
     nodes[parent].children!.push(groupIndexes.get(g.id)!);
+  }
+  function attachPart(p: ScenePanel | Solid | PreviewPart, node: Node) {
+    const parent = p.groupId ? groupIndexes.get(p.groupId) : rootIndexes.get(p.moduleId);
+    if (parent === undefined) throw Error('Не найдена группа детали ' + p.name);
+    const index = nodes.push(node) - 1;
+    nodes[parent].children!.push(index);
+    return index;
   }
   function primitive(p: ScenePanel | Solid, data: MeshData, matId: string, shared?: SharedGeometry, uv?: number) {
     const indexOfMaterial = materialIndex.get(matId);
@@ -623,8 +680,7 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
         if (band.pos.length) primitives.push(primitive(p, band, matId));
       mi = meshes.push({ name: p.name, primitives }) - 1;
     }
-    const index =
-      nodes.push({
+    const index = attachPart(p, {
         name: p.name,
         mesh: mi,
         ...pose,
@@ -634,10 +690,7 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
           materialId: p.materialId,
           role: p.role ?? 'component',
         },
-      }) - 1;
-    const parent = p.groupId ? groupIndexes.get(p.groupId) : rootIndexes.get(p.moduleId);
-    if (parent === undefined) throw Error('Не найдена группа детали ' + p.name);
-    nodes[parent].children!.push(index);
+      });
     const coverId='geometry' in p?roundCoverId(p):undefined;
     const lens=coverId?lenses.get(coverId):undefined;
     if(lens&&'geometry' in p){
@@ -668,6 +721,31 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
       }
     }
   }
+  for (const p of nativeParts) {
+    const surface = nativeById.get(p.id)!;
+    if (!materialIndex.has(p.materialId)) throw Error('У детали отсутствует материал ' + p.name);
+    let mesh = nativeMeshIndices.get(surface.primitives);
+    if (mesh === undefined) {
+      const primitives = surface.primitives.map(({ name, materialId, positions, normals, uv }) => {
+        const material = materialIndex.get(materialId);
+        if (material === undefined) throw Error('У нативной сетки отсутствует материал ' + p.name);
+        return {
+          attributes: { POSITION: attribute(positions, true), NORMAL: attribute(normals, false), TEXCOORD_0: attribute(uv, false, 2) },
+          material, mode: 4, extras: { sourceName: name },
+        };
+      });
+      mesh = meshes.push({ name: p.name, primitives }) - 1;
+      nativeMeshIndices.set(surface.primitives, mesh);
+    }
+    let peroNativeEdges: number | null = null;
+    if (surface.edges.length) {
+      peroNativeEdges = nativeEdgeIndices.get(surface.edges) ?? attribute(surface.edges, false, 3, false);
+      nativeEdgeIndices.set(surface.edges, peroNativeEdges);
+    }
+    attachPart(p, { name: p.name, mesh, translation: surface.frame.origin.map(value => value / 1000) as Vec3,
+      rotation: surface.frame.rotation, extras: { partId: p.id, moduleId: p.moduleId, materialId: p.materialId,
+        role: p.role, peroNativeEdges } });
+  }
   const imageKeys = [...new Set(scene.materials.map(finishImage).filter((x): x is string => !!x))];
   const images = imageKeys.map((key) => {
     const asset = archivedImages ? archivedImages.get(key) : getTextureAsset(key);
@@ -675,14 +753,14 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
     const data = asset.bytes,
       index = views.push({ buffer: 0, byteOffset: bytes, byteLength: data.length }) - 1;
     const aligned = Math.ceil(data.length / 4) * 4;
+    checkSize(28 + bytes + aligned);
     binary.push(data, Buffer.alloc(aligned - data.length));
     bytes += aligned;
     return { name: key, bufferView: index, mimeType: asset.mimeType };
   });
   const extensionsUsed=[...(cabinetLights.length?['KHR_lights_punctual']:[]),
     ...(scene.materials.some(m=>(m.baseMaterialId??m.id)==='component-light-ring')?['KHR_materials_emissive_strength']:[])];
-  const json = Buffer.from(
-    JSON.stringify({
+  const json = JSON.stringify({
       asset,
       scene: 0,
       scenes: [{ name: scene.name, nodes: [...rootIndexes.values()] }],
@@ -739,8 +817,7 @@ export function makeGlb(scene: Scene, archivedImages?: ReadonlyMap<string, GlbIm
       buffers: [{ byteLength: bytes }],
       bufferViews: views,
       accessors,
-    }),
-    'utf8',
-  );
-  return glbContainer(json, binary, bytes);
+    });
+  checkSize(20 + Math.ceil(Buffer.byteLength(json) / 4) * 4 + (bytes ? 8 + bytes : 0));
+  return glbContainer(Buffer.from(json, 'utf8'), binary, bytes);
 }

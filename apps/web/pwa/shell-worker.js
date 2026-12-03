@@ -76,3 +76,43 @@ self.addEventListener('fetch', event => {
   const path = shellPath(event.request);
   if (path) event.respondWith(loadShellResource(event.request, path));
 });
+
+const assignmentNotice = 'pero-assembly-assignment';
+const assignmentUpdate = { type: 'assembly-assignment' };
+
+async function appWindows() {
+  const windows = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
+  return windows.filter(client => {
+    const url = new URL(client.url);
+    return url.origin === origin && url.pathname === '/';
+  });
+}
+
+async function showAssignmentNotice() {
+  await self.registration.showNotification('PERO CAD', {
+    body: 'Назначения обновились.', tag: assignmentNotice, icon: '/assets/pero-pwa-192.png',
+  });
+  for (const window of await appWindows()) window.postMessage(assignmentUpdate);
+}
+
+self.addEventListener('push', event => {
+  try {
+    if (event.data?.json()?.type === assignmentUpdate.type) event.waitUntil(showAssignmentNotice());
+  } catch { /* Остальные уведомления этот worker не обрабатывает. */ }
+});
+
+async function openAssignments() {
+  const [window] = await appWindows();
+  if (window) {
+    window.postMessage(assignmentUpdate);
+    await window.focus();
+  } else {
+    await self.clients.openWindow(canonicalUrl('/'));
+  }
+}
+
+self.addEventListener('notificationclick', event => {
+  if (event.notification.tag !== assignmentNotice) return;
+  event.notification.close();
+  event.waitUntil(openAssignments());
+});
