@@ -10,7 +10,7 @@ Each run builds one Linux amd64 OCI image. On a trusted push, Buildx writes the 
 
 Trusted pushes run 15 browser jobs. The reference-images job checks the shipped runtime before running its browser scenario. Saved SketchUp scenes are grouped by format version, while the projective preview and Quick Look share their pinned fixtures in one job.
 
-The pull request caller uses a local copy of the exact archived digest and runs the same browser suites. Docker loads it into its containerd store or pulls it through a temporary loopback registry with a legacy store.
+Pull requests build one OCI archive and pass it to the same 15 browser groups as a one-day Actions artifact. Each group checks the archive SHA-256 from the build job before loading it. The loader verifies the manifest, amd64 platform, and revision before Docker imports it into its containerd store or pulls it through a temporary loopback registry with a legacy store. The build job supplies the artifact name to support partial reruns with the original archive.
 
 Production uses the private `pero-cad-buildcache:web` cache. The weekly audit keeps the active cache and prunes old untagged BuildKit manifests. Trusted staging pushes use their own GitHub Actions BuildKit cache. Export is best effort. The first upload can add to elapsed time because the cache timeout applies to requests during export. The web image has separate dependency and source layers. A fixed epoch lets BuildKit reproduce the compressed bytes of unchanged layers across releases.
 

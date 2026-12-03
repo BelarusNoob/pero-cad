@@ -15,19 +15,17 @@ env:
   DOCKER_BUILD_SUMMARY: "false"
 
 jobs:
-  browser:
-    name: Browser acceptance on the web image
+  image:
+    name: Build one web OCI archive
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
+    outputs:
+      artifact_name: ${{ steps.bundle.outputs.artifact_name }}
+      archive_sha256: ${{ steps.bundle.outputs.archive_sha256 }}
     steps:
       - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
         with:
           persist-credentials: false
-      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
-        with:
-          node-version: "22.23.5"
-          cache: npm
-          cache-dependency-path: scripts/acceptance/browser/package-lock.json
       - uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
         with:
           driver-opts: image=moby/buildkit:buildx-stable-1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
@@ -47,19 +45,64 @@ jobs:
           labels: |
             org.opencontainers.image.source=https://github.com/BelarusNoob/pero-cad
             org.opencontainers.image.revision=${{ github.sha }}
+      - name: Identify the archive from this producer attempt
+        id: bundle
+        run: |
+          digest="$(sha256sum --binary -- "$RUNNER_TEMP/web.oci.tar")"
+          printf 'artifact_name=%s\narchive_sha256=%s\n' "web-oci-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" "${digest%% *}" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ${{ steps.bundle.outputs.artifact_name }}
+          path: ${{ runner.temp }}/web.oci.tar
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  browser_shards:
+    name: Browser acceptance (${{ matrix.suite }})
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [reference-images, mobile-planner, b3d-import, b3d-details, skp-import, skp-scenes-2017, skp-scenes-2026, skp-projective-usdz, storage, viewer, measurements-labels, production-core, assembly, assembly-documents, assembly-offline]
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@48b55a011bda9f5d6aeb4c2d9c7362e8dae4041e # v6.4.0
+        with:
+          node-version: "22.23.5"
+          cache: npm
+          cache-dependency-path: scripts/acceptance/browser/package-lock.json
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: ${{ needs.image.outputs.artifact_name }}
+          path: ${{ runner.temp }}/web-oci
       - name: Install OCI transport
         run: bash scripts/ci/install-registry-tools.sh
       - id: load
-        name: Load the exact OCI digest for pull request acceptance
-        run: node scripts/ci/registry.mjs load "$RUNNER_TEMP/web.oci.tar" pero-cad-web:ci "$GITHUB_SHA"
+        name: Verify the archive bytes and load the exact OCI digest
+        env:
+          EXPECTED_ARCHIVE_SHA256: ${{ needs.image.outputs.archive_sha256 }}
+        run: |
+          archive="$RUNNER_TEMP/web-oci/web.oci.tar"
+          [[ "$EXPECTED_ARCHIVE_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          printf '%s *%s\n' "$EXPECTED_ARCHIVE_SHA256" "$archive" | sha256sum --strict --check
+          node scripts/ci/registry.mjs load "$archive" pero-cad-web:ci "$GITHUB_SHA"
       - name: Install Chromium and check the browser harness
-        run: bash scripts/ci/setup-web-browser.sh all
+        env:
+          ACCEPTANCE_SUITE: ${{ matrix.suite }}
+        run: bash scripts/ci/setup-web-browser.sh "$ACCEPTANCE_SUITE"
       - name: Verify the shipped web runtime for pull requests
+        if: matrix.suite == 'reference-images'
         run: bash scripts/ci/check-web-runtime.sh pero-cad-web:ci
-      - name: Exercise all browser scenarios for pull requests
+      - name: Exercise the browser scenarios
         env:
           VERIFIED_WEB_DIGEST: ${{ steps.load.outputs.digest }}
-        run: bash scripts/ci/run-web-acceptance.sh pero-cad-web:ci "$VERIFIED_WEB_DIGEST" "$RUNNER_TEMP/pero-acceptance"
+          ACCEPTANCE_SUITE: ${{ matrix.suite }}
+        run: bash scripts/ci/run-web-acceptance.sh pero-cad-web:ci "$VERIFIED_WEB_DIGEST" "$RUNNER_TEMP/pero-acceptance" "$ACCEPTANCE_SUITE"
       - name: Collect bounded pull request diagnostics
         if: failure()
         run: bash scripts/ci/collect-web-diagnostics.sh "$RUNNER_TEMP/pero-acceptance" "$RUNNER_TEMP/pero-diagnostics"
@@ -67,7 +110,23 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: web-ci-failure-${{ github.run_attempt }}
+          name: web-ci-failure-${{ matrix.suite }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/pero-diagnostics/
           retention-days: 1
           if-no-files-found: ignore
+
+  browser:
+    name: Browser acceptance on the web image
+    needs: [image, browser_shards]
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    permissions: {}
+    steps:
+      - name: Require a successful image build and all browser suites
+        id: accepted
+        env:
+          IMAGE_RESULT: ${{ needs.image.result }}
+          SHARDS_RESULT: ${{ needs.browser_shards.result }}
+        run: |
+          [[ "$IMAGE_RESULT" == success && "$SHARDS_RESULT" == success ]]

@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
-import { mkdtemp, rm, rmdir } from 'node:fs/promises';
-import { readFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, rmdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -226,7 +225,147 @@ test('fork PR проверяет локальный образ с правом �
   const workflow = name => readFile(new URL('../../.github/workflows/' + name + '.yml', import.meta.url), 'utf8');
   const [caller, browser] = await Promise.all(['pull-request', 'website-pull-request'].map(workflow));
   assert.match(caller, /uses: \.\/\.github\/workflows\/website-pull-request\.yml/u);
-  assert.doesNotMatch(caller + browser, /packages:|docker .+login|registry\.mjs (?:prepare-web|pull-web|stage-web)\b/u);
-  assert.match(browser, /registry\.mjs load\b/u);
-  assert.match(browser, /run-web-acceptance\.sh\b/u);
+  assert.match(browser, /^permissions:\s*\n {2}contents: read$/mu);
+  assert.doesNotMatch(caller + browser, /packages:|id-token:|[a-z-]+:\s+write\b|docker .+login|registry\.mjs (?:prepare-web|pull-web|stage-web)\b|\bsecrets\.|\bgithub\.token|\bGITHUB_TOKEN\b/iu);
+  const image = workflowJob(browser, 'image');
+  const shards = workflowJob(browser, 'browser_shards');
+  const gate = workflowJob(browser, 'browser');
+  assert.equal((browser.match(/uses: docker\/build-push-action@/gu) ?? []).length, 1);
+  assert.match(image, /platforms: linux\/amd64/u);
+  assert.match(image, /outputs: type=oci,dest=\$\{\{ runner\.temp \}\}\/web\.oci\.tar,/u);
+  assert.match(image, /org\.opencontainers\.image\.revision=\$\{\{ github\.sha \}\}/u);
+  assert.doesNotMatch(image, /cache-(?:from|to):/u);
+  assert.match(image, /artifact_name: \$\{\{ steps\.bundle\.outputs\.artifact_name \}\}/u);
+  assert.match(image, /archive_sha256: \$\{\{ steps\.bundle\.outputs\.archive_sha256 \}\}/u);
+  const upload = workflowStep(image, /uses: actions\/upload-artifact@/u);
+  assert.ok(image.indexOf('id: bundle') < image.indexOf(upload));
+  assert.match(upload, /uses: actions\/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02/u);
+  assert.match(upload, /name: \$\{\{ steps\.bundle\.outputs\.artifact_name \}\}/u);
+  assert.match(upload, /path: \$\{\{ runner\.temp \}\}\/web\.oci\.tar/u);
+  assert.match(upload, /compression-level: 0/u);
+  assert.match(upload, /retention-days: 1/u);
+  assert.match(upload, /if-no-files-found: error/u);
+  assert.doesNotMatch(upload, /overwrite:\s*true/u);
+
+  assert.match(shards, /needs: image\b/u);
+  assert.match(shards, /runs-on: ubuntu-24\.04\b/u);
+  assert.match(shards, /fail-fast: false/u);
+  const download = workflowStep(shards, /uses: actions\/download-artifact@/u);
+  assert.match(download, /uses: actions\/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093/u);
+  assert.match(download, /name: \$\{\{ needs\.image\.outputs\.artifact_name \}\}/u);
+  assert.match(download, /path: \$\{\{ runner\.temp \}\}\/web-oci/u);
+  assert.doesNotMatch(download, /github-token:|repository:|run-id:|pattern:/u);
+  const load = workflowStep(shards, /^(?: {8})?id: load$/mu);
+  assert.ok(shards.indexOf(download) < shards.indexOf(load));
+  assert.match(load, /EXPECTED_ARCHIVE_SHA256: \$\{\{ needs\.image\.outputs\.archive_sha256 \}\}/u);
+  assert.match(load, /registry\.mjs load "\$archive" pero-cad-web:ci "\$GITHUB_SHA"/u);
+  assert.match(shards, /setup-web-browser\.sh "\$ACCEPTANCE_SUITE"/u);
+  assert.match(shards, /ACCEPTANCE_SUITE: \$\{\{ matrix\.suite \}\}/u);
+  const runtime = workflowStep(shards, /\bcheck-web-runtime\.sh\b/u);
+  const acceptance = workflowStep(shards, /\brun-web-acceptance\.sh\b/u);
+  assert.equal((shards.match(/\bcheck-web-runtime\.sh\b/gu) ?? []).length, 1);
+  assert.match(runtime, /^        if: matrix\.suite == 'reference-images'$/mu);
+  assert.match(runtime, /check-web-runtime\.sh pero-cad-web:ci/u);
+  assert.ok(shards.indexOf(load) < shards.indexOf(runtime) && shards.indexOf(runtime) < shards.indexOf(acceptance));
+  assert.doesNotMatch(acceptance, /^        if: /mu);
+  assert.match(shards, /VERIFIED_WEB_DIGEST: \$\{\{ steps\.load\.outputs\.digest \}\}/u);
+  assert.match(shards, /run-web-acceptance\.sh pero-cad-web:ci "\$VERIFIED_WEB_DIGEST" "\$RUNNER_TEMP\/pero-acceptance" "\$ACCEPTANCE_SUITE"/u);
+  assert.match(shards, /name: web-ci-failure-\$\{\{ matrix\.suite \}\}-\$\{\{ github\.run_attempt \}\}/u);
+  assert.match(gate, /name: Browser acceptance on the web image/u);
+  assert.match(gate, /needs: \[image, browser_shards\]/u);
+  assert.match(gate, /if: \$\{\{ always\(\) \}\}/u);
+  assert.match(gate, /permissions: \{\}/u);
+});
+
+const prBrowserWorkflow = new URL('../../.github/workflows/website-pull-request.yml', import.meta.url);
+
+function workflowJob(workflow, id) {
+  const content = workflow.replaceAll('\r\n', '\n').split('\n  ' + id + ':\n')[1];
+  assert.ok(content, 'Не найдено задание ' + id);
+  return content.split(/\n  [a-z_-]+:\n/u, 1)[0];
+}
+
+function workflowStep(source, expression) {
+  const step = source.split(/^      - /mu).slice(1).find(part => expression.test(part));
+  assert.ok(step, 'Не найден шаг ' + expression);
+  return step;
+}
+
+function workflowRun(step) {
+  const run = /^ {8}run: ([^\r\n]+)$/mu.exec(step);
+  assert.ok(run, 'Не найдена команда шага workflow');
+  return run[1] === '|' ? step.slice(run.index + run[0].length).trim() : run[1];
+}
+
+function runPrShell(script, env) {
+  const result = spawnSync(bash, ['--noprofile', '--norc', '-eo', 'pipefail', '-c', script], {
+    encoding: 'utf8', env: { ...process.env, ...env }, timeout: 5000,
+  });
+  assert.ifError(result.error);
+  return result;
+}
+
+test('PR producer хеширует байты OCI и передаёт имя своей попытки', { skip: !bash }, async () => {
+  const workflow = await readFile(prBrowserWorkflow, 'utf8');
+  const bundle = workflowRun(workflowStep(workflowJob(workflow, 'image'), /^(?: {8})?id: bundle$/mu));
+  const dir = await mkdtemp(join(tmpdir(), 'pero-pr-bundle-'));
+  const archive = join(dir, 'web.oci.tar');
+  const output = join(dir, 'output');
+  const bytes = Buffer.from([0, 7, 42, 255, 0, 13, 10]);
+  try {
+    await writeFile(archive, bytes);
+    const result = runPrShell(bundle, { RUNNER_TEMP: dir.replaceAll('\\', '/'), GITHUB_OUTPUT: output.replaceAll('\\', '/'),
+      GITHUB_RUN_ID: '641', GITHUB_RUN_ATTEMPT: '2' });
+    assert.equal(result.status, 0, result.stderr);
+    assert.equal(await readFile(output, 'utf8'), 'artifact_name=web-oci-641-2\narchive_sha256=' + sha256(bytes).slice(7) + '\n');
+  } finally {
+    await rm(output, { force: true });
+    await rm(archive, { force: true });
+    await rmdir(dir);
+  }
+});
+
+test('Bash останавливает PR до load, когда хеш скачанного tar расходится', { skip: !bash }, async () => {
+  const workflow = await readFile(prBrowserWorkflow, 'utf8');
+  const load = workflowRun(workflowStep(workflow, /^(?: {8})?id: load$/mu));
+  const dir = await mkdtemp(join(tmpdir(), 'pero PR archive-'));
+  const destination = join(dir, 'web-oci');
+  const archive = join(destination, 'web.oci.tar');
+  const marker = join(dir, 'loaded');
+  const bytes = Buffer.from([0, 24, 111, 251, 0, 13, 10, 12]);
+  const expected = sha256(bytes).slice(7);
+  const execute = hash => runPrShell('node() { printf "%s\\n" "$@" > "$LOAD_MARKER"; }\n' + load, {
+    RUNNER_TEMP: dir.replaceAll('\\', '/'), LOAD_MARKER: marker.replaceAll('\\', '/'),
+    EXPECTED_ARCHIVE_SHA256: hash, GITHUB_SHA: revision,
+  });
+  await mkdir(destination);
+  try {
+    await writeFile(archive, bytes);
+    const mismatch = execute('0'.repeat(64));
+    assert.notEqual(mismatch.status, 0, 'Архив с чужим SHA-256 прошёл шаг load');
+    await assert.rejects(readFile(marker), { code: 'ENOENT' });
+    assert.notEqual(execute('sha256:' + expected).status, 0, 'Необработанный префикс digest прошёл проверку формата');
+    await assert.rejects(readFile(marker), { code: 'ENOENT' });
+    const good = execute(expected);
+    assert.equal(good.status, 0, good.stderr);
+    assert.deepEqual((await readFile(marker, 'utf8')).trimEnd().split('\n'),
+      ['scripts/ci/registry.mjs', 'load', archive.replaceAll('\\', '/'), 'pero-cad-web:ci', revision]);
+  } finally {
+    await rm(marker, { force: true });
+    await rm(archive, { force: true });
+    await rmdir(destination);
+    await rmdir(dir);
+  }
+});
+
+test('Итоговая проверка PR требует успешной сборки и всех браузерных групп', { skip: !bash }, async () => {
+  const workflow = await readFile(prBrowserWorkflow, 'utf8');
+  const job = workflowJob(workflow, 'browser');
+  const gate = workflowRun(workflowStep(job, /^(?: {8})?id: accepted$/mu));
+  const execute = (image, shards) => runPrShell(gate, { IMAGE_RESULT: image, SHARDS_RESULT: shards });
+  for (const result of ['failure', 'cancelled', 'skipped']) {
+    assert.notEqual(execute(result, 'success').status, 0);
+    assert.notEqual(execute('success', result).status, 0);
+  }
+  assert.equal(execute('success', 'success').status, 0);
 });
