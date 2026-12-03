@@ -76,7 +76,42 @@ function read(model: Fixture) {
   return readSkpPreview(Buffer.from(JSON.stringify(model.scene)), glb(model.doc, model.bytes));
 }
 
+function lineFixture() {
+  const model = fixture();
+  const bounds = { min: [125, 0, -500], max: [625, 0, -500] };
+  model.scene.bounds = bounds;
+  Object.assign(model.scene.previewParts[0], { ...structuredClone(bounds), primitive: 'lines', appearanceEditable: false });
+  Object.assign(model.doc.nodes[0], { translation: [.125, 0, -.5] });
+  Object.assign(model.doc.meshes[0].primitives[0], { mode: 1, attributes: { POSITION: 0 } });
+  Object.assign(model.doc.accessors[0], { count: 2, max: [.5, 0, 0] });
+  return model;
+}
+
 describe('проверка представления SketchUp', () => {
+  it('сверяет габариты отдельного отрезка после группового смещения', () => {
+    const model = lineFixture();
+    const result = read(model);
+    expect(result.panels).toEqual([]);
+    expect(result.previewParts).toEqual(model.scene.previewParts);
+    expect(result.bounds).toEqual({ min: [125, 0, -500], max: [625, 0, -500] });
+  });
+
+  it.each([
+    ['неподтверждённый тип детали', (m: Fixture) => { Object.assign(m.scene.previewParts[0], { primitive: undefined }); }],
+    ['заменяемую отделку линий', (m: Fixture) => { m.scene.previewParts[0].appearanceEditable = true; }],
+    ['атрибуты поверхности у отрезков', (m: Fixture) => { m.doc.meshes[0].primitives[0].attributes.NORMAL = 1; }],
+    ['непарные вершины', (m: Fixture) => { Object.assign(m.doc.accessors[0], { count: 3, max: [.5, 1, 0] }); }],
+    ['отрезок с совпадающими концами', (m: Fixture) => {
+      m.bytes.writeFloatLE(0, 12);
+      m.doc.accessors[0].max = [0, 0, 0];
+    }],
+    ['несогласованное смещение', (m: Fixture) => { Object.assign(m.doc.nodes[0], { translation: [.5, 0, 0] }); }],
+  ])('отклоняет %s в представлении отрезков', (_label, damage) => {
+    const model = lineFixture();
+    damage(model);
+    expect(() => read(model)).toThrow();
+  });
+
   it('принимает допустимое конвертером число групп, узлов и вариантов материалов', () => {
     const model = fixture();
     for (let n = 2; n <= 6_000; n++) {

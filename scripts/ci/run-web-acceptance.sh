@@ -185,6 +185,19 @@ printf '%s  %s\n' 8d99f5af1fc7821cc1ea337a75a50285eec9cbe627d4bb6ac69f1a8abce9cd
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
   --base-url "$base_url" --file "$tmp/measurements.skp" \
   > "$output/cad-measurements-skp.json"
+curl --fail --silent --show-error --retry 3 \
+  "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/2017/single-line.skp" \
+  --output "$tmp/single-line.skp"
+curl --fail --silent --show-error --retry 3 \
+  "https://raw.githubusercontent.com/hew3d/skpwright/e6adc79705e3e4f16218260778ccb7d837f4df06/corpus/2026/dimension-radius-arc.skp" \
+  --output "$tmp/dimension-radius-arc.skp"
+printf '%s  %s\n' \
+  13b70723c884303c2234bd0fb95a69f79ed0d6160057c3fe6325684ca42d598b "$tmp/single-line.skp" \
+  81c29492740aeca233563fde9354312ac5ba83fb1a77cc5ff42eab99c7362c94 "$tmp/dimension-radius-arc.skp" | sha256sum --check
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
+  --base-url "$base_url" --file "$tmp/single-line.skp" --skp-lines single > "$output/cad-skp-single-line.json"
+PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-measurements.mjs \
+  --base-url "$base_url" --file "$tmp/dimension-radius-arc.skp" --skp-lines radius > "$output/cad-skp-radius.json"
 docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
   pero-b3d-export /tmp/measurements.b3d
   cat /tmp/measurements.b3d

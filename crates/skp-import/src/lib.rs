@@ -6,14 +6,15 @@ mod smoothing;
 mod source;
 
 use geometry::{
-    PlacementTransform, TRIANGLE_LIMIT, Vertex, connected_faces, instance_matrix, triangulate,
+    LINE_LIMIT, PlacementTransform, TRIANGLE_LIMIT, Vertex, connected_faces, instance_matrix,
+    standalone_edges, triangulate,
 };
 use glam::DMat4;
-use gltf::{Bounds, Gltf};
+use gltf::{Bounds, Gltf, LINE_COLOR, LINE_MATERIAL, LINE_NAME};
 use material::{Paint, protected};
 use serde::Serialize;
 use serde_json::{Value, json};
-use skpwright::{GeometryRun, Instance, Model, PlacedInstance, Side};
+use skpwright::{GeometryRun, Instance, MeshEdge, Model, PlacedInstance, Side};
 use smoothing::{CornerNormals, smooth_normals};
 use source::Visibility;
 use std::collections::{BTreeMap, btree_map::Entry};
@@ -58,6 +59,8 @@ struct Part {
     max: [f64; 3],
     role: &'static str,
     appearance_editable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    primitive: Option<&'static str>,
 }
 
 #[derive(Serialize)]
@@ -120,9 +123,12 @@ struct Converter<'a> {
     groups: Vec<Group>,
     paints: BTreeMap<u16, Paint<'a>>,
     normals: BTreeMap<Option<usize>, Rc<CornerNormals>>,
+    detached_edges: BTreeMap<Option<usize>, Rc<Vec<&'a MeshEdge>>>,
     bounds: Bounds,
     placements: usize,
     triangles: usize,
+    surface_parts: usize,
+    line_segments: usize,
     contour_checks: usize,
     dimension_locations: Vec<authored_dimensions::Occurrence<'a>>,
 }
@@ -182,9 +188,12 @@ impl<'a> Converter<'a> {
             groups: Vec::new(),
             paints: BTreeMap::new(),
             normals: BTreeMap::new(),
+            detached_edges: BTreeMap::new(),
             bounds: Bounds::empty(),
             placements: 0,
             triangles: 0,
+            surface_parts: 0,
+            line_segments: 0,
             contour_checks: 16_000_000,
             dimension_locations: Vec::new(),
         })
@@ -268,7 +277,7 @@ impl<'a> Converter<'a> {
 
     fn run_parts(
         &mut self,
-        run: &GeometryRun,
+        run: &'a GeometryRun,
         transform: &PlacementTransform,
         inherited: u16,
         group: Option<&str>,
@@ -313,7 +322,60 @@ impl<'a> Converter<'a> {
                 &run.mesh, &normals, component, transform, inherited, group, &label,
             )?);
         }
+        let edges = match self.detached_edges.entry(run.def_index) {
+            Entry::Occupied(existing) => Rc::clone(existing.get()),
+            Entry::Vacant(slot) => {
+                Rc::clone(slot.insert(Rc::new(standalone_edges(&run.mesh, &self.visible)?)))
+            }
+        };
+        if !edges.is_empty() {
+            nodes.push(self.line_part(&run.mesh, &edges, transform, group, name)?);
+        }
         Ok(nodes)
+    }
+
+    fn line_part(
+        &mut self,
+        mesh: &skpwright::Mesh,
+        edges: &[&MeshEdge],
+        transform: &PlacementTransform,
+        group: Option<&str>,
+        name: &str,
+    ) -> Result<usize> {
+        if self.parts.len() == PART_LIMIT {
+            return Err("В обзоре поддерживается до 3000 деталей SKP.");
+        }
+        self.line_segments += edges.len();
+        if self.line_segments > LINE_LIMIT {
+            return Err("В обзоре поддерживается до 120 000 самостоятельных рёбер SKP.");
+        }
+        let mut positions = Vec::with_capacity(edges.len() * 2);
+        for edge in edges {
+            positions.extend(transform.segment(mesh, edge)?);
+        }
+        let (primitive, bounds) = self.gltf.lines(&positions)?;
+        let id = format!("skp-line-{}-{}", self.placements, edges[0].pid);
+        let name = label(&format!("{name} · линии"), LINE_NAME);
+        let mut extras = json!({ "partId": id, "moduleId": MODULE, "materialId": LINE_MATERIAL });
+        if let Some(group) = group {
+            extras["groupId"] = json!(group);
+        }
+        let node = self.gltf.part(&name, vec![primitive], extras);
+        let (min, max) = bounds.mm();
+        self.parts.push(Part {
+            id,
+            module_id: MODULE,
+            group_id: group.map(str::to_owned),
+            name,
+            material_id: LINE_MATERIAL.to_owned(),
+            min,
+            max,
+            role: "component",
+            appearance_editable: false,
+            primitive: Some("lines"),
+        });
+        self.bounds.include(bounds);
+        Ok(node)
     }
 
     fn part(
@@ -394,7 +456,8 @@ impl<'a> Converter<'a> {
             bounds.include(region);
             primitives.push(primitive);
         }
-        let id = format!("skp-part-{}-{}", self.parts.len() + 1, first.pid);
+        self.surface_parts += 1;
+        let id = format!("skp-part-{}-{}", self.surface_parts, first.pid);
         let (min, max) = bounds.mm();
         let name = label(name, "Деталь SketchUp");
         let editable = primary_paint.editable && !protected(&name);
@@ -414,6 +477,7 @@ impl<'a> Converter<'a> {
             max,
             role: "component",
             appearance_editable: editable,
+            primitive: None,
         });
         self.bounds.include(bounds);
         Ok(node)
@@ -482,7 +546,7 @@ impl<'a> Converter<'a> {
             }
         }
         if self.parts.is_empty() {
-            return Err("В файле SKP нет видимых трёхмерных деталей.");
+            return Err("В файле SKP нет видимых граней или самостоятельных рёбер.");
         }
         Ok(self
             .gltf
@@ -495,11 +559,18 @@ pub fn convert(bytes: &[u8], title: &str) -> Result<Converted> {
     let mut converter = Converter::new(&model)?;
     let title = label(title, "Модель SketchUp");
     let root = converter.render_root(&title)?;
-    let material_list: Vec<Value> = converter.paints.values().map(|paint| {
+    let mut material_list: Vec<Value> = converter.paints.values().map(|paint| {
         let [red, green, blue] = paint.color;
         json!({ "id": paint.id, "name": paint.name, "kind": if paint.editable { "board" } else { "component" },
             "color": format!("#{red:02X}{green:02X}{blue:02X}"), "thickness": 0, "unit": if paint.editable { "м²" } else { "шт" } })
     }).collect();
+    if converter.line_segments > 0 {
+        let [red, green, blue] = LINE_COLOR;
+        material_list.push(
+            json!({ "id": LINE_MATERIAL, "name": LINE_NAME, "kind": "component",
+            "color": format!("#{red:02X}{green:02X}{blue:02X}"), "thickness": 0, "unit": "шт" }),
+        );
+    }
     let (min, max) = converter.bounds.mm();
     let dimensions =
         authored_dimensions::project(&model, &converter.visible, &converter.dimension_locations);

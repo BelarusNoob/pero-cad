@@ -1,4 +1,4 @@
-import { Matrix4 } from 'three';
+import { Matrix4, Vector3 } from 'three';
 import { z } from 'zod';
 import { accessorLayout, glbParts, glbTriangles, readGlbArtifact } from './glb-artifact.js';
 import type { GlbArtifact, GlbPart } from './glb-artifact.js';
@@ -10,9 +10,11 @@ const maxParts = 3_000;
 // Лимиты автономного конвертера. Сцена содержит группы экземпляров, детали и корневой узел.
 const maxGroups = 6_000;
 const maxNodes = maxGroups + maxParts + 1;
-const maxMaterials = 4_096 + 1; // Исходные материалы и материал SketchUp по умолчанию.
-const maxMaterialVariants = maxMaterials * 2; // Раздельные одно- и двусторонние варианты.
+const maxSurfaceMaterials = 4_096 + 1; // Исходные материалы и материал SketchUp по умолчанию.
+const maxMaterials = maxSurfaceMaterials + 1; // Один общий материал опорных линий.
+const maxMaterialVariants = maxSurfaceMaterials * 2 + 1;
 const maxTriangles = 800_000;
+const maxLineSegments = 120_000;
 const toleranceMm = .25;
 const maxSceneBytes = 32 * 1024 * 1024;
 const maxGlbBytes = 96 * 1024 * 1024;
@@ -44,7 +46,7 @@ const sceneSchema = z.object({
   groups: z.array(identity.extend({ moduleId: stableId, parentId: stableId.optional() })).max(maxGroups),
   previewParts: z.array(identity.extend({
     moduleId: stableId, groupId: stableId.optional(), materialId: stableId,
-    min: pointMm, max: pointMm, role: z.literal('component'), appearanceEditable: z.boolean(),
+    min: pointMm, max: pointMm, role: z.literal('component'), appearanceEditable: z.boolean(), primitive: z.literal('lines').optional(),
   })).min(1).max(maxParts),
   authoredDimensions: z.array(authoredDimension).max(maxParts).optional(),
   bounds,
@@ -70,7 +72,7 @@ const glbSchema = z.object({
   nodes: z.array(node).min(1).max(maxNodes),
   meshes: z.array(z.object({
     primitives: z.array(z.object({
-      mode: z.literal(4).optional(),
+      mode: z.union([z.literal(1), z.literal(4)]).optional(),
       material: index, indices: index.optional(),
       attributes: z.object({ POSITION: index, NORMAL: index.optional(), TEXCOORD_0: index.optional() }).strict(),
     }).passthrough()).min(1),
@@ -151,6 +153,7 @@ function validateScene(scene: PreviewScene) {
     if (!modules.has(part.moduleId) || !material || (part.groupId && groups.get(part.groupId)?.moduleId !== part.moduleId))
       invalid('У детали отсутствуют изделие, группа или материал.');
     if (part.min.some((minimum, axis) => minimum > part.max[axis])) invalid('Некорректные габариты детали.');
+    if (part.primitive === 'lines' && part.appearanceEditable) invalid('Отрезки не поддерживают замену отделки.');
     part.appearanceEditable &&= isReviewDecorMaterial(material);
   }
   if (!sameBounds(sceneBounds(scene.previewParts), scene.bounds) ||
@@ -240,15 +243,38 @@ function validateGlbParts(doc: GlbDoc, asset: GlbArtifact, scene: PreviewScene) 
     if (at % width || stride !== width) invalid('Некорректное выравнивание индексов GLB.');
     return entry.count;
   }
-  function meshes(part: GlbPart): Box {
+  let lineSegments = 0;
+  function meshes(part: GlbPart, lines: boolean): Box {
     const min: Vec3 = [Infinity, Infinity, Infinity], max: Vec3 = [-Infinity, -Infinity, -Infinity];
     const baked = part.world.equals(worldOrigin);
     for (const primitive of part.primitives as GlbDoc['meshes'][number]['primitives']) {
       const { POSITION, NORMAL, TEXCOORD_0 } = primitive.attributes;
+      if ((primitive.mode === 1) !== lines || lines && (primitive.indices !== undefined || NORMAL !== undefined || TEXCOORD_0 !== undefined))
+        invalid('Вид примитива GLB не соответствует детали.');
       const positions = attribute(POSITION, 3);
       if (NORMAL !== undefined) attribute(NORMAL, 3, positions.count);
       if (TEXCOORD_0 !== undefined) attribute(TEXCOORD_0, 2, positions.count);
       if (!doc.materials[primitive.material]) invalid('Не найден материал сетки GLB.');
+      if (lines) {
+        const { count } = positions;
+        if (count % 2 || (lineSegments += count / 2) > maxLineSegments) invalid('Слишком много отрезков или линии повреждены.');
+        const { at, stride } = accessorLayout(asset, POSITION, 12);
+        const endpoints = [new Vector3(), new Vector3()];
+        for (let i = 0; i < count; i += 2) {
+          for (const [j, end] of endpoints.entries()) {
+            const offset = at + (i + j) * stride;
+            end.set(asset.bytes.readFloatLE(offset), asset.bytes.readFloatLE(offset + 4), asset.bytes.readFloatLE(offset + 8))
+              .applyMatrix4(part.world).multiplyScalar(1000);
+            for (let axis = 0; axis < 3; axis++) {
+              const coordinate = end.getComponent(axis);
+              min[axis] = Math.min(min[axis], coordinate);
+              max[axis] = Math.max(max[axis], coordinate);
+            }
+          }
+          if (endpoints[0].equals(endpoints[1])) invalid('Отрезок содержит совпадающие концы.');
+        }
+        continue;
+      }
       const count = primitive.indices === undefined ? positions.count : indexCount(primitive.indices);
       if (count % 3 || (triangles += count / 3) > maxTriangles) invalid('Слишком много треугольников или сетка повреждена.');
       if (baked && primitive.indices === undefined) {
@@ -274,7 +300,7 @@ function validateGlbParts(doc: GlbDoc, asset: GlbArtifact, scene: PreviewScene) 
     const materialId = primary?.extras?.materialId;
     if ((mesh.materialId && mesh.materialId !== part.materialId) || (materialId && materialId !== part.materialId))
       invalid('Материал детали GLB расходится с метаданными.');
-    if (!sameBounds(meshes(mesh), part)) invalid('Габариты детали GLB расходятся с метаданными.');
+    if (!sameBounds(meshes(mesh, part.primitive === 'lines'), part)) invalid('Габариты детали GLB расходятся с метаданными.');
     if (primary?.alphaMode && primary.alphaMode !== 'OPAQUE') part.appearanceEditable = false;
     parts.delete(part.id);
   }

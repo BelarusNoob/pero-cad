@@ -581,7 +581,8 @@ export default function ModelView({
     {onExport && revision.bazis?.status === 'ready' && <button type="button" className="button secondary" onClick={onExport}><Download size={16} /> В Базис</button>}
   </div>;
 
-  const canOpenAr = viewer.phase === 'ready' && !!arContext && parts.some(item => item.moduleId !== 'room-context');
+  const canOpenAr = viewer.phase === 'ready' && !!arContext && parts.some(item => item.moduleId !== 'room-context' &&
+    !('primitive' in item && item.primitive === 'lines'));
   const panelContents = panel === 'groups' ? <div className="layer-options scrollable">
     {presentGroups.map(group => <Checkbox key={group} className="layer-option" size={compact ? 'sm' : 'xs'}
       label={groupNames[group]} checked={groups[group]} {...drawerEscape} onChange={event => showCategory(group, event.currentTarget.checked)} />)}
