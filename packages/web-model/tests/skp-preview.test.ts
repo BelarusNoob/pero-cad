@@ -174,6 +174,38 @@ describe('проверка представления SketchUp', () => {
     expect(preview).toEqual(whole);
   });
 
+  it('сохраняет плоскость сечения группы и исходные габариты её детали', () => {
+    const model = fixture();
+    const whole = read(model);
+    const groupSectionPlanes = [{ groupId: 'skp-group-1', normal: [0, -1, 0],
+      constantMm: 500, lineColor: '#000000', lineWidthPx: 3 }];
+    Object.assign(model.scene, { groupSectionPlanes });
+    const { groupSectionPlanes: sections, ...preview } = read(model);
+    expect(sections).toEqual(groupSectionPlanes);
+    expect(preview).toEqual(whole);
+  });
+
+  it.each([{ label: 'повторную плоскость группы', groupIds: ['skp-group-1', 'skp-group-1'] },
+    { label: 'плоскость отсутствующей группы', groupIds: ['unknown'] }])(
+    'отклоняет $label', ({ groupIds }) => {
+      const model = fixture();
+      Object.assign(model.scene, { groupSectionPlanes: groupIds.map(groupId => ({
+        groupId, normal: [0, -1, 0], constantMm: 500, lineColor: '#000000', lineWidthPx: 3,
+      })) });
+      expect(() => read(model)).toThrow('Некорректная группа вложенного сечения.');
+    });
+
+  it.each(['корневую', 'вложенную'])('отклоняет %s заливку при наличии вложенного сечения', target => {
+    const model = fixture();
+    const plane = { normal: [0, -1, 0], constantMm: 500, lineColor: '#000000', lineWidthPx: 3 };
+    const filledPlane = { ...plane, fillColor: '#ABCDEF' };
+    Object.assign(model.scene, {
+      sectionPlane: target === 'корневую' ? filledPlane : undefined,
+      groupSectionPlanes: [{ ...(target === 'вложенную' ? filledPlane : plane), groupId: 'skp-group-1' }],
+    });
+    expect(() => read(model)).toThrow('Заливка при вложенных сечениях SKP пока не поддерживается.');
+  });
+
   it.each([{ normal: [0, 0, 0] }, { normal: [0, 2, 0] }, { constantMm: Number.NaN },
     { lineColor: 'red' }, { lineWidthPx: -1 }, { lineWidthPx: 0.5 }, { fill: true },
     { fillColor: 'orange' }, { fillColor: '#FEDCBAFF' }])(

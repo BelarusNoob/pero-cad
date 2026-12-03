@@ -1,14 +1,30 @@
-import { BufferAttribute, BufferGeometry, DoubleSide, Group, Matrix4, Mesh, MeshBasicMaterial, Plane, Vector3 } from 'three';
+import { BufferAttribute, BufferGeometry, Color, DoubleSide, Group, Matrix4, Mesh, MeshBasicMaterial, Plane, Vector3 } from 'three';
 import type { Material, Object3D } from 'three';
 import { LineMaterial } from 'three/addons/lines/LineMaterial.js';
 import { LineSegments2 } from 'three/addons/lines/LineSegments2.js';
 import { LineSegmentsGeometry } from 'three/addons/lines/LineSegmentsGeometry.js';
-import type { Scene } from './types';
+import type { Scene, SectionPlane } from './types';
 import { maxSectionSegments } from './viewer-section-fill';
 import type { SectionFillBuffers, SectionFillRequest } from './viewer-section-fill';
 
 const epsilon = 1e-8;
 const floatPrecision = 2 ** -23;
+
+interface SectionCut {
+  plane: Plane;
+  definition: SectionPlane;
+}
+
+interface SectionStack {
+  cuts: SectionCut[];
+  planes: Plane[];
+  paints: Map<SectionCut, LineMaterial>;
+}
+
+interface GroupSections {
+  planes: NonNullable<Scene['groupSectionPlanes']>;
+  ancestors(partId: string): readonly string[];
+}
 
 interface SectionPart {
   members: SectionMesh[];
@@ -18,6 +34,8 @@ interface SectionPart {
 
 interface SectionMesh {
   mesh: Mesh;
+  cut: SectionCut;
+  stack: SectionStack;
   matrix: Matrix4;
   complete: boolean;
   shown: boolean;
@@ -52,19 +70,29 @@ interface FillCopy extends FillJob {
   request: SectionFillRequest;
 }
 
-export function createViewerSection(definition: NonNullable<Scene['sectionPlane']>, frame: Object3D,
-  world: Object3D, visible: (object: Object3D) => boolean) {
+export function createViewerSection(definition: SectionPlane | undefined, frame: Object3D,
+  world: Object3D, visible: (object: Object3D) => boolean, groups?: GroupSections) {
   frame.updateWorldMatrix(true, false);
-  const plane = new Plane(new Vector3(...definition.normal), definition.constantMm * .001).applyMatrix4(frame.matrixWorld);
-  const clip = [plane];
+  const cutFor = (source: SectionPlane): SectionCut => ({
+    plane: new Plane(new Vector3(...source.normal), source.constantMm * .001).applyMatrix4(frame.matrixWorld),
+    definition: source,
+  });
+  const stackFrom = (cuts: SectionCut[]): SectionStack => ({ cuts, planes: cuts.map(cut => cut.plane), paints: new Map() });
+  const rootCut = definition && cutFor(definition);
+  const rootStack = stackFrom(rootCut ? [rootCut] : []);
+  const cutsByGroup = new Map(groups?.planes.map(source => [source.groupId, cutFor(source)]));
+  const stacksByChain = new Map<string, SectionStack>();
+  const stacksByPart = new Map<string, SectionStack>();
+  const variants = new Map<Material, { copies: Map<SectionStack, Material>; release: () => void }>();
+  const outlinePaints = new Set<LineMaterial>();
   const contours = new Group();
   // Габариты модели измеряются по исходным мешам без декоративного контура.
   world.add(contours);
-  const paint = new LineMaterial({ color: definition.lineColor, linewidth: definition.lineWidthPx, toneMapped: false,
-    transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-  const fill = definition.fillColor && new MeshBasicMaterial({ color: definition.fillColor, side: DoubleSide, toneMapped: false,
-    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
-  const fillPlane = { normal: plane.normal.toArray(), constant: plane.constant };
+  const fill = !cutsByGroup.size && definition?.fillColor && new MeshBasicMaterial({
+    color: definition.fillColor, side: DoubleSide, toneMapped: false,
+    polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1,
+  });
+  const fillPlane = fill && rootCut && { normal: rootCut.plane.normal.toArray(), constant: rootCut.plane.constant };
   const middle = new Vector3();
   const extent = new Vector3();
   const triangle = [new Vector3(), new Vector3(), new Vector3()];
@@ -84,6 +112,80 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
   let copying: FillCopy | undefined;
   let requested: FillJob | undefined;
   let completed: { job: FillJob; fill?: SectionFillBuffers } | undefined;
+
+  function stackFor(partId?: string) {
+    if (!groups || !cutsByGroup.size || partId === undefined) return rootStack;
+    const stored = stacksByPart.get(partId);
+    if (stored) return stored;
+    const keys = groups.ancestors(partId).filter(groupId => cutsByGroup.has(groupId));
+    const chain = keys.join('\0');
+    let stack = keys.length ? stacksByChain.get(chain) : rootStack;
+    if (!stack) {
+      stack = stackFrom([...rootStack.cuts, ...keys.map(groupId => cutsByGroup.get(groupId)!)]);
+      stacksByChain.set(chain, stack);
+    }
+    stacksByPart.set(partId, stack);
+    return stack;
+  }
+
+  function clipMaterial<T extends Material>(material: T, partId?: string): T {
+    const stack = stackFor(partId);
+    if (!stack.planes.length) return material;
+    if (!cutsByGroup.size) {
+      if (material.clippingPlanes !== stack.planes) {
+        material.clippingPlanes = stack.planes;
+        material.needsUpdate = true;
+      }
+      return material;
+    }
+    // У деталей с разными областями может быть один исходный материал.
+    let entry = variants.get(material);
+    if (!entry) {
+      const copies = new Map<SectionStack, Material>();
+      const release = () => {
+        variants.delete(material);
+        material.removeEventListener('dispose', release);
+        for (const copy of copies.values()) copy.dispose();
+      };
+      entry = { copies, release };
+      variants.set(material, entry);
+      material.addEventListener('dispose', release);
+    }
+    const previous = entry.copies.get(stack) as T | undefined;
+    if (previous) {
+      // Общие материалы рёбер меняют цвет при переключении темы.
+      if ('color' in previous && previous.color instanceof Color && 'color' in material && material.color instanceof Color)
+        previous.color.copy(material.color);
+      return previous;
+    }
+    const copy = material.clone();
+    copy.onBeforeCompile = material.onBeforeCompile;
+    copy.customProgramCacheKey = material.customProgramCacheKey;
+    copy.clippingPlanes = stack.planes;
+    copy.clipIntersection = false;
+    copy.needsUpdate = true;
+    entry.copies.set(stack, copy);
+    return copy;
+  }
+
+  function clipMaterials(value: Material | Material[], partId: string): Material | Material[] {
+    if (!Array.isArray(value)) return clipMaterial(value, partId);
+    if (cutsByGroup.size) return stackFor(partId).planes.length ? value.map(material => clipMaterial(material, partId)) : value;
+    for (const material of value) clipMaterial(material);
+    return value;
+  }
+
+  function outlineMaterial({ stack, cut }: SectionMesh) {
+    const existing = stack.paints.get(cut);
+    if (existing) return existing;
+    const paint = new LineMaterial({ color: cut.definition.lineColor, linewidth: cut.definition.lineWidthPx, toneMapped: false,
+      transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 });
+    // Сам контур лежит на секущей плоскости. Его ограничивают только остальные плоскости детали.
+    if (stack.planes.length > 1) paint.clippingPlanes = stack.planes.filter(plane => plane !== cut.plane);
+    stack.paints.set(cut, paint);
+    outlinePaints.add(paint);
+    return paint;
+  }
 
   function clearCap(part: SectionPart) {
     if (!part.cap) return;
@@ -135,7 +237,7 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
     const bounds = geometry.boundingBox;
     if (!bounds || bounds.isEmpty()) return;
 
-    const local = plane.clone().applyMatrix4(matrix.clone().invert());
+    const local = record.cut.plane.clone().applyMatrix4(matrix.clone().invert());
     bounds.getSize(extent).multiplyScalar(.5);
     const radius = Math.abs(local.normal.x) * extent.x + Math.abs(local.normal.y) * extent.y + Math.abs(local.normal.z) * extent.z;
     const distance = Math.abs(local.distanceToPoint(bounds.getCenter(middle)));
@@ -201,7 +303,7 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
     segments += record.segmentCount;
     if (job.sides) record.slice = { positions, sides: job.sides.subarray(0, record.segmentCount), sideMask: job.sideMask };
     if (!job.drawOutline) return;
-    const outline = new LineSegments2(new LineSegmentsGeometry().setPositions(positions), paint);
+    const outline = new LineSegments2(new LineSegmentsGeometry().setPositions(positions), outlineMaterial(record));
     // Углубления модели продолжают перекрывать дальние линии сечения.
     outline.renderOrder = 2;
     outline.matrixAutoUpdate = false;
@@ -245,7 +347,7 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
   }
 
   function prepareFill(deadline: number) {
-    if (requested || fillUnavailable) return;
+    if (requested || fillUnavailable || !fillPlane) return;
     let budget = 8192;
     while ((copying || dirtyParts.size) && budget && performance.now() < deadline) {
       if (!copying) {
@@ -328,7 +430,7 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
     if (!work && cursor === queue.length) prepareFill(deadline);
   }
 
-  function bind(meshes: readonly Mesh[], anchorFor: (mesh: Mesh) => Object3D = mesh => mesh) {
+  function bind(meshes: readonly Mesh[], anchorFor: (mesh: Mesh) => Object3D = mesh => mesh, partIdFor?: (mesh: Mesh) => string) {
     for (const record of records) clearOutline(record);
     for (const part of parts) clearCap(part);
     dirtyParts.clear();
@@ -336,16 +438,20 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
     completed = undefined;
     if (requested) disposeWorker();
     const byAnchor = new Map<Object3D, SectionPart>();
-    records = meshes.map(mesh => {
-      const record: SectionMesh = { mesh, matrix: new Matrix4().copy(mesh.matrixWorld), complete: false, shown: visible(mesh), segmentCount: 0 };
-      if (fill && !fillUnavailable) {
-        const anchor = anchorFor(mesh);
-        let part = byAnchor.get(anchor);
-        if (!part) { part = { members: [], version: 0 }; byAnchor.set(anchor, part); }
-        part.members.push(record);
-        record.part = part;
-      }
-      return record;
+    records = meshes.flatMap(mesh => {
+      const stack = stackFor(partIdFor?.(mesh));
+      return stack.cuts.map(cut => {
+        const record: SectionMesh = { mesh, cut, stack, matrix: mesh.matrixWorld.clone(), complete: false,
+          shown: visible(mesh), segmentCount: 0 };
+        if (fill && !fillUnavailable) {
+          const anchor = anchorFor(mesh);
+          let part = byAnchor.get(anchor);
+          if (!part) { part = { members: [], version: 0 }; byAnchor.set(anchor, part); }
+          part.members.push(record);
+          record.part = part;
+        }
+        return record;
+      });
     });
     parts = [...byAnchor.values()];
     for (const part of parts) dirtyParts.add(part);
@@ -356,7 +462,7 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
   }
 
   return {
-    contains: (point: Vector3) => plane.distanceToPoint(point) >= -epsilon,
+    contains: (point: Vector3, partId?: string) => stackFor(partId).planes.every(plane => plane.distanceToPoint(point) >= -epsilon),
     setFillOpacity(opacity: number) {
       if (!fill) return;
       const transparent = opacity > 0 && opacity < 1;
@@ -368,16 +474,19 @@ export function createViewerSection(definition: NonNullable<Scene['sectionPlane'
         fill.needsUpdate = true;
       }
     },
-    clipMaterials(value: Material | Material[]) {
-      for (const material of Array.isArray(value) ? value : [value]) if (material.clippingPlanes !== clip) {
-        material.clippingPlanes = clip;
-        material.needsUpdate = true;
-      }
-    },
+    clipMaterial,
+    clipMaterials,
     bind,
     moved() { moved = true; },
     pending: () => moved || !!work || cursor < queue.length || !!completed || !requested && (!!copying || dirtyParts.size > 0),
     renderOutline,
-    close() { bind([]); disposeWorker(); contours.removeFromParent(); paint.dispose(); if (fill) fill.dispose(); },
+    close() {
+      bind([]);
+      disposeWorker();
+      contours.removeFromParent();
+      for (const paint of outlinePaints) paint.dispose();
+      for (const entry of variants.values()) entry.release();
+      if (fill) fill.dispose();
+    },
   };
 }

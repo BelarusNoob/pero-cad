@@ -11,4 +11,7 @@ earcutr = "=0.4.3"
 glam = "=0.30.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-skpwright = { git = "https://github.com/hew3d/skpwright.git", rev = "e6adc79705e3e4f16218260778ccb7d837f4df06" }
+skpwright = { path = "skpwright" }
+
+[dev-dependencies]
+skpwright_upstream = { package = "skpwright", git = "https://github.com/hew3d/skpwright.git", rev = "e6adc79705e3e4f16218260778ccb7d837f4df06" }

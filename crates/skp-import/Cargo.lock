@@ -83,7 +83,8 @@ dependencies = [
  "glam",
  "serde",
  "serde_json",
- "skpwright",
+ "skpwright 0.6.1",
+ "skpwright 0.6.1 (git+https://github.com/hew3d/skpwright.git?rev=e6adc79705e3e4f16218260778ccb7d837f4df06)",
 ]
 
 [[package]]
@@ -145,6 +146,13 @@ dependencies = [
  "serde",
  "serde_core",
  "zmij",
+]
+
+[[package]]
+name = "skpwright"
+version = "0.6.1"
+dependencies = [
+ "miniz_oxide",
 ]
 
 [[package]]

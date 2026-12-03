@@ -10,6 +10,7 @@ RUN touch src/main.rs && cargo build --release --locked
 FROM rust:1.95-bookworm@sha256:6258907abe69656e41cd992e0b705cdcfabcbbe3db374f92ed2d47121282d4a1 AS skp-dependencies
 WORKDIR /build/skp
 COPY crates/skp-import/Cargo.toml crates/skp-import/Cargo.lock ./
+COPY crates/skp-import/skpwright/ ./skpwright/
 RUN mkdir -p .cargo src && \
     printf 'fn main() {}\n' > src/main.rs && \
     touch src/lib.rs && \
@@ -23,7 +24,7 @@ RUN touch src/main.rs src/lib.rs && cargo build --release --offline --locked
 COPY crates/skp-import/LICENSE crates/skp-import/NOTICE.md crates/skp-import/README.md ./
 RUN mkdir -p /out && \
     tar --sort=name --mtime='@0' --owner=0 --group=0 --numeric-owner \
-      -cf /out/pero-skp-import-source.tar Cargo.toml Cargo.lock LICENSE NOTICE.md README.md src .cargo/config.toml vendor && \
+      -cf /out/pero-skp-import-source.tar Cargo.toml Cargo.lock LICENSE NOTICE.md README.md src .cargo/config.toml vendor skpwright && \
     gzip -n /out/pero-skp-import-source.tar
 
 FROM node:22-bookworm-slim@sha256:be979e5523c76fa4d5ca4ebd3099078f220aa47ec39c48ad5b5df9314debd6eb AS dependencies

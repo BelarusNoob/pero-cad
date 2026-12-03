@@ -516,29 +516,64 @@ fn reads_style_colors_of_a_saved_section_from_native_sketchup_web() {
 }
 
 #[test]
-fn rejects_active_section_inside_a_component() {
+fn nested_section_is_scoped_to_each_transformed_placement() {
     let native = Model::parse(&fixture("2026", "section-plane.skp")).unwrap();
-    let section = native
+    let mut section = native
         .geometry
         .iter()
         .find_map(|run| run.sections.first())
-        .unwrap();
+        .unwrap()
+        .clone();
+    section.plane = [1., 0., 0., -0.2 * skpwright::INCH];
     let mut source = model();
     source.rendering = native.rendering;
+    source.rendering.as_mut().unwrap().section_fill = Some(false);
+    let root = &mut source.geometry[1];
+    root.placed[0].transform[0] = 2.;
+    root.mesh = box_mesh(0.5, 0.04, 0.4);
+    for point in &mut root.mesh.vertices {
+        point[0] += 2.;
+    }
     source.geometry[0].sections.push(section.clone());
-    source.geometry[0].active_section = Some(section.pid);
-    let bytes = Document::from_model(&source).unwrap().write().unwrap();
-    let decoded = Model::parse(&bytes).unwrap();
-    assert!(
-        decoded
-            .geometry
-            .iter()
-            .any(|run| run.def_index.is_some() && run.active_section.is_some())
-    );
-    assert_eq!(
-        convert(&bytes, "Вложенное сечение").err(),
-        Some("Сохраните SKP с отключёнными секущими плоскостями."),
-    );
+
+    for stream in [false, true] {
+        let write = |source: &Model| {
+            if stream {
+                StreamDocument::from_model(source, Release::R2017)
+                    .unwrap()
+                    .write()
+            } else {
+                Document::from_model(source).unwrap().write().unwrap()
+            }
+        };
+        source.geometry[0].active_section = None;
+        let whole = convert(&write(&source), "Вложенное сечение").unwrap();
+        source.geometry[0].active_section = Some(section.pid);
+        let cut = convert(&write(&source), "Вложенное сечение").unwrap();
+        assert_eq!(cut.glb, whole.glb);
+        let mut scene: Value = serde_json::from_slice(&cut.scene_json).unwrap();
+        let planes = scene
+            .as_object_mut()
+            .unwrap()
+            .remove("groupSectionPlanes")
+            .expect("Область сечения не передана");
+        let planes = planes.as_array().unwrap();
+        let groups = scene["groups"].as_array().unwrap();
+        assert_eq!(planes.len(), 2);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(scene["previewParts"].as_array().unwrap().len(), 3);
+        for (index, (normal, offset)) in [(1., -400.), (-1., 550.)].into_iter().enumerate() {
+            let plane = &planes[index];
+            assert_eq!(plane["groupId"], groups[index]["id"]);
+            assert_eq!(plane["normal"], serde_json::json!([normal, 0., 0.]));
+            assert!((plane["constantMm"].as_f64().unwrap() - offset).abs() < 1e-8);
+            assert!(plane.get("fillColor").is_none());
+        }
+        assert_eq!(
+            scene,
+            serde_json::from_slice::<Value>(&whole.scene_json).unwrap()
+        );
+    }
 }
 
 #[test]
