@@ -55,7 +55,7 @@ pub fn instance_matrix(values: &[f64; 13]) -> Result<DMat4> {
     Ok(m)
 }
 
-fn y_up(v: DVec3) -> DVec3 {
+pub(crate) fn y_up(v: DVec3) -> DVec3 {
     DVec3::new(v.x, v.z, -v.y)
 }
 
@@ -89,7 +89,7 @@ impl PlacementTransform {
             .to_array())
     }
 
-    fn world_point(&self, local: DVec3) -> DVec3 {
+    pub(crate) fn world_point(&self, local: DVec3) -> DVec3 {
         y_up(self.matrix.transform_point3(local))
     }
 

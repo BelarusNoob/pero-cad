@@ -222,7 +222,8 @@ PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-me
   --base-url "$base_url" --b3d-authored --width 320 > "$output/cad-authored-dimensions-b3d.json"
 PERO_ACCEPTANCE_INVITE_FILE="$tmp/invite" node scripts/acceptance/browser/cad-production-sheet.mjs \
   --base-url "$base_url" --file "$tmp/measurements.b3d" --next-file "$tmp/reference-tumba.b3d" \
-  --preview-file "$tmp/measurements.skp" > "$output/cad-production-sheet.json"
+  --preview-file "$tmp/measurements.skp" \
+  --skp-production-file crates/skp-import/tests/fixtures/ocl-board-2017.skp > "$output/cad-production-sheet.json"
 docker run --rm --pull never --network none --read-only --tmpfs /tmp:rw,nosuid -i "$image" sh -ec '
   pero-b3d-export /tmp/production-checks.b3d
   cat /tmp/production-checks.b3d

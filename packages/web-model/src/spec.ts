@@ -390,6 +390,7 @@ export type ScenePanel = {
   };
   groupId?: string;
   frame?: Frame & { width: number; height: number; thickness: number };
+  openCutList?: { allowanceMm: Vec3; edgeDecrementMm: Vec2; grained: boolean };
 };
 export type PreviewPart = {
   id: string;

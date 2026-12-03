@@ -2,6 +2,7 @@ mod authored_dimensions;
 mod geometry;
 mod gltf;
 mod material;
+mod production;
 mod smoothing;
 mod source;
 
@@ -12,6 +13,7 @@ use geometry::{
 use glam::DMat4;
 use gltf::{Bounds, Gltf, LINE_COLOR, LINE_MATERIAL, LINE_NAME};
 use material::{Paint, protected};
+use production::{OclSource, Production};
 use serde::Serialize;
 use serde_json::{Value, json};
 use skpwright::{GeometryRun, Instance, MeshEdge, Model, PlacedInstance, Side};
@@ -61,6 +63,8 @@ struct Part {
     appearance_editable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     primitive: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    production: Option<Production>,
 }
 
 #[derive(Serialize)]
@@ -122,6 +126,7 @@ struct Converter<'a> {
     parts: Vec<Part>,
     groups: Vec<Group>,
     paints: BTreeMap<u16, Paint<'a>>,
+    production: OclSource,
     normals: BTreeMap<Option<usize>, Rc<CornerNormals>>,
     detached_edges: BTreeMap<Option<usize>, Rc<Vec<&'a MeshEdge>>>,
     bounds: Bounds,
@@ -187,6 +192,7 @@ impl<'a> Converter<'a> {
             parts: Vec::new(),
             groups: Vec::new(),
             paints: BTreeMap::new(),
+            production: OclSource::new(model),
             normals: BTreeMap::new(),
             detached_edges: BTreeMap::new(),
             bounds: Bounds::empty(),
@@ -322,6 +328,17 @@ impl<'a> Converter<'a> {
                 &run.mesh, &normals, component, transform, inherited, group, &label,
             )?);
         }
+        if components.len() == 1
+            && visible_faces.len() == run.mesh.faces.len()
+            && let Some((sheet, production)) = self.production.panel(run, transform, inherited)
+            && let Some(part) = self.parts.last_mut()
+            && self
+                .paints
+                .get(&sheet)
+                .is_some_and(|paint| paint.id == part.material_id)
+        {
+            part.production = Some(production);
+        }
         let edges = match self.detached_edges.entry(run.def_index) {
             Entry::Occupied(existing) => Rc::clone(existing.get()),
             Entry::Vacant(slot) => {
@@ -373,6 +390,7 @@ impl<'a> Converter<'a> {
             role: "component",
             appearance_editable: false,
             primitive: Some("lines"),
+            production: None,
         });
         self.bounds.include(bounds);
         Ok(node)
@@ -478,6 +496,7 @@ impl<'a> Converter<'a> {
             role: "component",
             appearance_editable: editable,
             primitive: None,
+            production: None,
         });
         self.bounds.include(bounds);
         Ok(node)

@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest';
+import { planCutting } from '../src/cutting-layout.js';
+import { createCuttingSource } from '../src/cutting-source.js';
+import { makeGlb } from '../src/glb.js';
+import type { Scene } from '../src/spec.js';
 import { readSkpPreview } from '../src/skp-preview.js';
 
 const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aN7kAAAAASUVORK5CYII=', 'base64');
@@ -87,7 +91,52 @@ function lineFixture() {
   return model;
 }
 
+function manufacturingFixture() {
+  const bounds = { min: [0, 0, 0], max: [400, 250, 18] } satisfies Scene['bounds'];
+  const board: Scene = { name: 'Проверенная плита SketchUp', units: 'mm', bounds,
+    modules: [{ id: 'm', name: 'Изделие' }],
+    materials: [{ id: 'stock', name: 'Контрольная плита', kind: 'component', color: '#b2a292', thickness: 0, unit: 'м²' },
+      { id: 'band', name: 'Контрольная кромка', kind: 'component', color: '#536f65', thickness: 0, unit: 'шт' }],
+    panels: [{ id: partId, name: 'Плита', moduleId: 'm', materialId: 'stock', role: 'loose', plane: 'xy',
+      ...bounds, holes: [], edges: [] }],
+  };
+  const artifact = makeGlb(board);
+  return { artifact, scene: { ...board, panels: [], groups: [], previewParts: [{ id: partId, name: 'Плита',
+    moduleId: 'm', materialId: 'stock', role: 'component', appearanceEditable: true, ...bounds, production: {
+      origin: [0, 0, 0], axes: [[1, 0, 0], [0, 1, 0], [0, 0, 1]], sizeMm: [400, 250, 18],
+      allowanceMm: [5, 0, 0], grained: true,
+      edges: [{ segmentIndex: 0, materialId: 'band', thicknessMm: 1, widthMm: 22, decrement: true },
+        { segmentIndex: 1, materialId: 'band', thicknessMm: 1, widthMm: 22, decrement: true }],
+    },
+  }] } };
+}
+
 describe('проверка представления SketchUp', () => {
+  it('передаёт подтверждённую плиту OpenCutList в ведомость и раскрой с исходным ID', () => {
+    const { artifact, scene } = manufacturingFixture();
+    const result = readSkpPreview(Buffer.from(JSON.stringify(scene)), artifact);
+    expect(result.previewParts).toHaveLength(0);
+    expect(result.panels[0]).toMatchObject({ id: partId, materialId: 'stock', frame: { width: 400, height: 250, thickness: 18 },
+      edges: [{ contourIndex: 0, segmentIndex: 0, materialId: 'band', thickness: 1, width: 22 },
+        { contourIndex: 0, segmentIndex: 1, materialId: 'band', thickness: 1, width: 22 }] });
+    expect(result.referenceView?.flipDepth).toBe(false);
+    const cutting = createCuttingSource(result);
+    expect(cutting.parts[0]).toMatchObject({ partId, widthMm: 405, heightMm: 249,
+      thicknessMm: 18, grain: 'u' });
+    const settings = { kerfMm: 3, allowanceMm: 0, trimMm: 0, minOffcutMm: 100, grainByPart: {},
+      stock: [{ id: 'stock-1', label: 'Лист', kind: 'sheet' as const, materialId: 'stock',
+        thicknessMm: 18, widthMm: 260, heightMm: 460, quantity: 1, grain: 'x' as 'x' | 'y' }] };
+    expect(planCutting(cutting, settings).unplacedPartIds).toEqual([partId]);
+    settings.stock[0].grain = 'y';
+    expect(planCutting(cutting, settings).unplacedPartIds).toEqual([]);
+  });
+
+  it('отклоняет повёрнутую систему панели, расходящуюся с сохранённой GLB', () => {
+    const { artifact, scene } = manufacturingFixture();
+    scene.previewParts[0].production.axes = [[0, 1, 0], [-1, 0, 0], [0, 0, 1]];
+    expect(() => readSkpPreview(Buffer.from(JSON.stringify(scene)), artifact)).toThrow(/поля|габарит/iu);
+  });
+
   it('сверяет габариты отдельного отрезка после группового смещения', () => {
     const model = lineFixture();
     const result = read(model);
