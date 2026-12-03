@@ -576,6 +576,14 @@ svg { flex-shrink: 0; }
 .cad-share-option { display: flex; align-items: center; gap: 6px; min-height: 32px; color: var(--muted); }
 .cad-share-option input { accent-color: var(--accent); }
 .cad-review-view { position: relative; }
+
+@media (max-width: 47.99375em) and (orientation: portrait) {
+  .cad-workspace > .cad-import-error ~ .cad-review-view .viewport {
+    /* Две границы по 1 px оставляют холст высотой 400 px. */
+    min-block-size: 402px;
+  }
+}
+
 .review-decor-panel { right: 12px; }
 
 .cad-comment-toolbar { padding-block: 4px; }
