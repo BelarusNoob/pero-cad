@@ -139,7 +139,7 @@ export function readNativePreviewModel(bytes: Buffer): NativePreviewModel {
   return readModel(bytes, legacyPreviewNodes, true);
 }
 
-function readFileSpan(descriptor: number, start: number, length: number): Buffer {
+function readFileSpan(descriptor: number, start: number, length: number): Buffer<ArrayBuffer> {
   const bytes = Buffer.allocUnsafe(length);
   for (let offset = 0; offset < length;) {
     const read = readSync(descriptor, bytes, offset, length - offset, start + offset);
