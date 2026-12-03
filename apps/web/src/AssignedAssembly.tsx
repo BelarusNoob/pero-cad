@@ -1,5 +1,5 @@
 import { Alert, Button, Loader, Text, Title } from '@mantine/core';
-import { ArrowLeft, ClipboardList, FilePenLine, Layers } from 'lucide-react';
+import { ArrowLeft, ClipboardList, FilePenLine, Layers, ScanLine } from 'lucide-react';
 import { lazy, Suspense, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ApiError, request } from './api';
 import { AssemblyDocumentsDialog } from './AssemblyDocumentsDialog';
@@ -7,6 +7,7 @@ import { ownerArchivedImage } from './decor-assets';
 import type { ArchivedAppearance } from './decor-assets';
 import { revisionNumber } from './format';
 import { ImportMachiningNotice } from './ImportMachiningNotice';
+import type { PartLabelCandidate } from './label-scan-types';
 import { PartDrawingDialog } from './PartDrawingDialog';
 import type { PartDrawingTarget } from './part-drawing-api';
 import { ProductionSheetDialog } from './ProductionSheetDialog';
@@ -29,6 +30,7 @@ export type AssemblyAssignment = {
 const collectionPath = '/assembly/assignments';
 const assignmentPath = (id: string) => `${collectionPath}/${encodeURIComponent(id)}`;
 const ModelView = lazy(loadModelView);
+const LabelScanDialog = lazy(() => import('./LabelScanDialog').then(module => ({ default: module.LabelScanDialog })));
 
 export function readAssignments(signal: AbortSignal) {
   return request<{ assignments: AssemblyAssignment[] }>(collectionPath, { signal, redirect: 'error' });
@@ -48,12 +50,14 @@ function ModelLoading() {
   return <div className="pero-access-loading" role="status"><Loader size="sm" /><Text size="sm">Загрузка назначенной модели…</Text></div>;
 }
 
-function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focusPartId }: {
+function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focusPartId, focusPartKey, scan }: {
   assignment: AssemblyAssignment;
   dark: boolean;
   onFailure: (revisionId: string, failure: unknown) => void;
   trackRequest: TrackAssignmentRequest;
   focusPartId?: string;
+  focusPartKey?: number;
+  scan?: { onPick: (part: PartLabelCandidate) => void; onClose: () => void; focusAfterClose: () => HTMLButtonElement | null };
 }) {
   const { id, number } = assignment.revision;
   const path = `${assignmentPath(assignment.id)}/revisions/${encodeURIComponent(id)}`;
@@ -97,6 +101,9 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focu
 
   return <>
     <ImportMachiningNotice scene={assets.scene} />
+    {scan && <Suspense fallback={<div className="cad-status" role="status">Загружаем считывание бирок…</div>}>
+      <LabelScanDialog scene={assets.scene} projectId={assignment.projectId} revisionId={id} number={number} {...scan} />
+    </Suspense>}
     <section className="workspace-panel pero-assigned-assembly-view" aria-label="Просмотр назначенной модели">
       {failed && <Alert color="yellow">
         <Text size="sm">Не удалось загрузить сохранённые декоры.</Text>
@@ -105,7 +112,7 @@ function AssignedAssemblyModel({ assignment, dark, onFailure, trackRequest, focu
       <Suspense fallback={<ModelLoading />}>
         <ModelView revision={{ id, number, scene: assets.scene, glb: { url: '/api/web' + path + '/glb' } }}
           dark={dark} allowLegacyMaterials={false} allowEmptyScene preloadedGlb={assets.glb} reviewAppearance={{ textures }}
-          focusPartId={focusPartId} />
+          focusPartId={focusPartId} focusPartKey={focusPartKey} />
       </Suspense>
     </section>
   </>;
@@ -124,14 +131,19 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
 }) {
   const [access, setAccess] = useState<AssignmentAccess>({ phase: 'loading' });
   const [sheetOpenFor, setSheetOpenFor] = useState<string>();
-  const [drawingOpen, setDrawingOpen] = useState<{ scope: string; kind: 'part' | 'assembly' }>();
+  const [drawingOpen, setDrawingOpen] = useState<{ scope: string; kind: 'part' | 'assembly'; initialPartId?: string }>();
+  const [scanOpenFor, setScanOpenFor] = useState<string>();
+  const [scannedPart, setScannedPart] = useState<{ scope: string; partId: string; key: number }>();
+  const scanKey = useRef(0);
   const sheetTrigger = useRef<HTMLButtonElement>(null);
   const drawingTrigger = useRef<HTMLButtonElement>(null);
   const assemblyTrigger = useRef<HTMLButtonElement>(null);
+  const scanTrigger = useRef<HTMLButtonElement>(null);
   const backButton = useRef<HTMLButtonElement>(null);
   const focusAfterSheet = useCallback(() => sheetTrigger.current ?? backButton.current, []);
   const focusAfterDrawing = useCallback(() => drawingTrigger.current ?? backButton.current, []);
   const focusAfterAssembly = useCallback(() => assemblyTrigger.current ?? backButton.current, []);
+  const focusAfterScan = useCallback(() => scanTrigger.current ?? backButton.current, []);
   const activeRevision = useRef<string | undefined>(undefined);
   const blockedRevision = useRef<string | undefined>(undefined);
   const denied = useRef(false);
@@ -257,6 +269,17 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
     ? { kind: 'assembly', assignmentId, revisionId: documentRevision } : undefined, [assignmentId, documentRevision]);
   if (sheetOpenFor && sheetOpenFor !== reportScope) setSheetOpenFor(undefined);
   if (drawingOpen && drawingOpen.scope !== reportScope) setDrawingOpen(undefined);
+  if (scanOpenFor && scanOpenFor !== reportScope) setScanOpenFor(undefined);
+  if (scannedPart && scannedPart.scope !== reportScope) setScannedPart(undefined);
+  const openScan = reportScope && scanOpenFor === reportScope ? {
+    onPick(part: PartLabelCandidate) {
+      setScannedPart({ scope: reportScope, partId: part.partId, key: ++scanKey.current });
+      setScanOpenFor(undefined);
+      if (part.drawingAvailable) setDrawingOpen({ scope: reportScope, kind: 'part', initialPartId: part.partId });
+    },
+    onClose: () => setScanOpenFor(undefined), focusAfterClose: focusAfterScan,
+  } : undefined;
+  const scanned = scannedPart?.scope === reportScope ? scannedPart : undefined;
 
   return <main className="pero-assigned-assembly" aria-labelledby="assigned-assembly-title">
     <header className="pero-assigned-assembly-header">
@@ -275,6 +298,9 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
       {reportScope && <Button ref={assemblyTrigger} type="button" variant="default" className="production-sheet-trigger"
         aria-haspopup="dialog" leftSection={<Layers size={16} aria-hidden="true" />}
         onClick={() => setDrawingOpen({ scope: reportScope, kind: 'assembly' })}>Сборочные виды</Button>}
+      {reportScope && <Button ref={scanTrigger} type="button" variant="default" className="production-sheet-trigger"
+        aria-haspopup="dialog" leftSection={<ScanLine size={16} aria-hidden="true" />}
+        onClick={() => setScanOpenFor(reportScope)}>Считать бирку</Button>}
     </header>
     {access.phase === 'ready' && sheetOpenFor && sheetOpenFor === reportScope &&
       <ProductionSheetDialog key={reportScope} target={{ assignmentId, revisionId: access.assignment.revision.id }}
@@ -282,8 +308,8 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
         onAccessFailure={onSheetAccessFailure} onClose={() => setSheetOpenFor(undefined)} focusAfterClose={focusAfterSheet} />}
     {access.phase === 'ready' && drawingTarget && drawingOpen?.kind === 'part' && drawingOpen.scope === reportScope &&
       <PartDrawingDialog key={reportScope} target={drawingTarget} number={access.assignment.revision.number}
-        trackRequest={trackSheetRequest} onAccessFailure={onDrawingAccessFailure}
-        onClose={() => setDrawingOpen(undefined)} focusAfterClose={focusAfterDrawing} />}
+        initialPartId={drawingOpen.initialPartId} trackRequest={trackSheetRequest} onAccessFailure={onDrawingAccessFailure}
+        onClose={() => setDrawingOpen(undefined)} focusAfterClose={drawingOpen.initialPartId ? focusAfterScan : focusAfterDrawing} />}
     {access.phase === 'ready' && drawingTarget && drawingOpen?.kind === 'assembly' && drawingOpen.scope === reportScope &&
       <AssemblyDocumentsDialog key={reportScope} target={drawingTarget} number={access.assignment.revision.number}
         trackRequest={trackSheetRequest} onAccessFailure={onDrawingAccessFailure}
@@ -296,6 +322,7 @@ export function AssignedAssembly({ assignmentId, dark, trackRequest, onExpired, 
       <Button type="button" variant="subtle" onClick={() => refreshAccess.current()}>Повторить</Button>
     </Alert>}
     {visibleAssignment && <AssignedAssemblyModel key={visibleAssignment.revision.id} assignment={visibleAssignment}
-      dark={dark} onFailure={onAssetFailure} trackRequest={trackRequest} focusPartId={focusPartId} />}
+      dark={dark} onFailure={onAssetFailure} trackRequest={trackRequest} focusPartId={scanned?.partId ?? focusPartId}
+      focusPartKey={scanned?.key} scan={openScan} />}
   </main>;
 }

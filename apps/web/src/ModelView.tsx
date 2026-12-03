@@ -63,7 +63,7 @@ function reveal(previous: Set<string>, ids: readonly string[]): Set<string> {
 export default function ModelView({
   revision, dark, onExport, onAngle, allowLegacyMaterials = true, preloadedGlb, reviewAppearance, reviewComment,
   onMotionSettings, showOverallDimensions = true, wallEditor, placementEditor, plannerPartSettings, onPartPick, onReady,
-  allowEmptyScene = false, focusPartId,
+  allowEmptyScene = false, focusPartId, focusPartKey,
 }: {
   revision: Revision; dark: boolean; onExport?: () => void; onAngle?: (id: string, angle: CameraAngle) => void;
   allowLegacyMaterials?: boolean;
@@ -76,6 +76,7 @@ export default function ModelView({
   onReady?: () => void;
   allowEmptyScene?: boolean;
   focusPartId?: string;
+  focusPartKey?: number;
   plannerPartSettings?: { isEditable(part: Part): boolean; onEdit(part: Part): void };
   wallEditor?: WallEditor;
   placementEditor?: PlacementEditor;
@@ -339,7 +340,7 @@ export default function ModelView({
 
   useEffect(() => {
     if (!focusPartId) { appliedPartFocus.current = undefined; return; }
-    const key = JSON.stringify([revision.id, focusPartId]);
+    const key = JSON.stringify([revision.id, focusPartId, focusPartKey]);
     const layer = classification.get(focusPartId);
     if (viewer.phase !== 'ready' || !layer || appliedPartFocus.current === key) return;
     appliedPartFocus.current = key;
@@ -347,7 +348,7 @@ export default function ModelView({
     setGroups(previous => previous[layer.category] ? previous : { ...previous, [layer.category]: true });
     setHidden(previous => reveal(previous, [focusPartId]));
     setHiddenGroups(previous => reveal(previous, layer.hierarchy));
-  }, [focusPartId, revision.id, classification, viewer.phase]);
+  }, [focusPartId, focusPartKey, revision.id, classification, viewer.phase]);
 
   useEffect(() => {
     const instance = controller.current;

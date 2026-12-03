@@ -13,6 +13,7 @@ const { values } = parseArgs({ options: {
   parts: { type: 'string' }, width: { type: 'string' },
   'unresolved-fasteners': { type: 'string' }, 'screenshots-dir': { type: 'string' },
   'pinned-labels': { type: 'boolean' },
+  'scan-labels': { type: 'boolean' },
 } });
 const base = loopback(values['base-url']);
 const container = values['mail-container'];
@@ -200,6 +201,25 @@ try {
   await page.keyboard.press('Escape');
   await assemblyDialog.waitFor({ state: 'hidden' });
 
+  if (values['scan-labels']) {
+    const part = drawingList.parts.find(entry => drawingList.parts.filter(item => item.name === entry.name).length === 1);
+    assert.ok(part, 'В контрольном изделии нужна деталь с уникальным названием.');
+    const scanTrigger = page.getByRole('button', { name: 'Считать бирку', exact: true });
+    await scanTrigger.tap();
+    const scanner = page.getByRole('dialog', { name: 'Считать бирку', exact: true });
+    const input = scanner.getByLabel('Позиция или название', { exact: true });
+    await input.fill(part.name);
+    await input.press('Enter');
+    await scanner.getByRole('button', { name: 'Открыть деталь', exact: true }).tap();
+    await scanner.waitFor({ state: 'hidden' });
+    await drawingDialog.getByRole('img', { name: 'Чертёж детали', exact: true }).waitFor();
+    assert.equal(await drawingDialog.getByRole('combobox', { name: 'Деталь', exact: true }).inputValue(), part.partId);
+    await model.and(page.locator(`[data-selected-part="${part.partId}"]`)).waitFor();
+    await page.keyboard.press('Escape');
+    await drawingDialog.waitFor({ state: 'hidden' });
+    await scanTrigger.and(page.locator(':focus')).waitFor();
+  }
+
   if (values['pinned-labels']) {
     const labels = await owner.request.get(api + projectPath + '/revisions/' + revisionId + '/labels');
     assert.equal(labels.status(), 200);
@@ -291,6 +311,7 @@ try {
   console.log(JSON.stringify({ scenario: 'cad-assignments', parts, firstLoginLinkPreserved: true,
     revocationRemovedViewer: true, localPng: true, assignedSheet: true, assignedDrawing: true, assignedAssemblyView: true,
     pinnedLabel: values['pinned-labels'] || undefined,
+    scannedLabel: values['scan-labels'] || undefined,
     width, unresolvedFasteners, status: 'passed' }));
 } catch (error) {
   let message = error instanceof Error ? error.message : String(error);
