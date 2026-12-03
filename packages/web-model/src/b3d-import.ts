@@ -3,7 +3,7 @@ import { inferB3dDrawerMotions } from './b3d-import-motion.js';
 import { framePoint, identity, multiplyRotation, unitQuaternion } from './frames.js';
 import { badNative, nativeChild, nativeFrame, nativeProperties, nativeValue, readNativePreviewModel,
   type B3dImportProfile, type NativeNode } from './native-artifact.js';
-import type { Frame, Group, Material, Scene, ScenePanel, Solid } from './spec.js';
+import type { AuthoredDimension, Frame, Group, Material, Scene, ScenePanel, Solid } from './spec.js';
 import { getTextureAsset } from './texture-library.js';
 
 const moduleId = 'b3d-model';
@@ -22,6 +22,7 @@ const previewObjectFields = {
 };
 const previewContainers = new Set(['Trans', 'Params', 'Objs', 'Butts', 'Cuts']);
 const transformFields = new Set(['X', 'Y', 'Z', 'Rx', 'Ry', 'Rz', 'Rw']);
+const dimensionFields = new Set(['Type', 'ID', 'Name', 'Color', 'Vis', 'Trans', 'Params', 'Size', 'Length', 'Value', 'TextOffset', 'SignOffset', 'TextSize']);
 const fastenerReferenceFields = new Set(['Type', 'Name', 'ID', 'Color', 'BazisFlags', 'Trans', 'Params', 'FastID', 'SalonType']);
 const fastenerReferenceContainers = new Set(['Trans', 'Params']);
 const fastenerCatalogFields = new Set(['Name', 'FastID', 'DatumMode', 'ParamType', 'ParamOffset', 'Color',
@@ -152,9 +153,9 @@ function readFastenerReference(node: NativeNode, root: boolean): number {
   return fastId;
 }
 
-function previewObjectType(node: NativeNode, type: unknown, root: boolean): 4001 | 4002 | undefined {
+function previewObjectType(node: NativeNode, type: unknown, root: boolean, profile: B3dImportProfile): 4001 | 4002 | undefined {
   if (type !== 1001 && type !== 1005 && type !== 4002) return badObjectType(type);
-  const invalid = () => badNative(`неподдерживаемая структура объекта ${type} профиля 25.17.`);
+  const invalid = () => badNative(`неподдерживаемая структура объекта ${type} профиля ${profile}.`);
   const names = new Set(node.children.map(field => field.name));
   if (node.name !== 'Obj' || node.value !== undefined || names.size !== node.children.length ||
       node.children.some(field => !previewObjectFields[type].has(field.name) ||
@@ -200,8 +201,44 @@ function previewObjectType(node: NativeNode, type: unknown, root: boolean): 4001
   return 4002;
 }
 
+type DimensionGeometry = Omit<AuthoredDimension, 'id'>;
+
+export function readAuthoredB3dDimension(node: NativeNode, frame: Frame): DimensionGeometry | undefined {
+  const invalid = () => badNative('некорректная запись авторского размера 9000.');
+  const names = new Set(node.children.map(field => field.name));
+  if (node.name !== 'Obj' || node.value !== undefined || nativeValue(node, 'Type') !== 9000 || names.size !== node.children.length ||
+      node.children.some(field => !dimensionFields.has(field.name) ||
+        (previewContainers.has(field.name) ? field.value !== undefined : field.children.length > 0))) return invalid();
+  const trans = nativeChild(node, 'Trans');
+  if (!exactFields(trans, transformFields) || !trans.children.every(field => measured(field.value))) return invalid();
+  const params = nativeChild(node, 'Params');
+  if (params && !validPreviewParameters(params, false)) return invalid();
+  const name = nativeValue(node, 'Name');
+  const color = nativeValue(node, 'Color');
+  const visible = nativeValue(node, 'Vis');
+  const size = nativeValue(node, 'Size');
+  const offset = nativeValue(node, 'Length');
+  const value = nativeValue(node, 'Value');
+  const textSize = nativeValue(node, 'TextSize');
+  if (!positiveReferenceId(nativeValue(node, 'ID')) || (names.has('Name') && typeof name !== 'string') ||
+      (names.has('Color') && (typeof color !== 'number' || !Number.isInteger(color) || color < 0 || color > 0xffffff)) ||
+      (names.has('Vis') && typeof visible !== 'boolean') || !measured(size) || size <= 0 ||
+      !measured(offset) || !measured(value) || !measured(nativeValue(node, 'TextOffset')) || !measured(nativeValue(node, 'SignOffset')) ||
+      (names.has('TextSize') && (!measured(textSize) || (textSize !== -1 && textSize <= 0)))) return invalid();
+
+  // TSize3D задаёт длину по X, вынос по Y, а значение надписи хранится отдельно.
+  const start = frame.origin;
+  const end = framePoint(frame, [size, 0, 0]);
+  const lineStart = framePoint(frame, [0, offset, 0]);
+  const lineEnd = framePoint(frame, [size, offset, 0]);
+  if (![start, end, lineStart, lineEnd].every(point => point.every(measured))) return invalid();
+  if (visible === false) return;
+  return { source: 'b3d', kind: 'linear', start, end, lineStart, lineEnd, valueMm: value };
+}
+
 function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureList?: NativeNode) {
   const objects: NativeObject[] = [], idCounts = new Map<number, number>();
+  const dimensions: (Pick<NativeObject, 'id' | 'path'> & { geometry: DimensionGeometry })[] = [];
   const rootFrame: Frame = { origin: [0, 0, 0], rotation: identity };
   let visited = 0, unresolvedB3dFasteners = 0;
   let catalogId: number | undefined;
@@ -216,9 +253,11 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
         unresolvedB3dFasteners++;
         continue;
       }
-      const type = profile === '25.17' ? previewObjectType(node, sourceType, parent === undefined) : sourceType;
-      if (type === undefined && profile === '25.17') continue;
-      if (type !== 4001 && type !== 4002 && type !== 2001 && type !== 2004) return badObjectType(type);
+      const modern = profile !== '10.13';
+      const type = modern && sourceType !== 9000 ? previewObjectType(node, sourceType, parent === undefined, profile) : sourceType;
+      if (type === undefined && modern) continue;
+      if (type !== 4001 && type !== 4002 && type !== 2001 && type !== 2004 && type !== 9000) return badObjectType(type);
+      if (type === 9000 && !modern) return badObjectType(type);
       const idValue = nativeValue(node, 'ID');
       const id = typeof idValue === 'number' && Number.isSafeInteger(idValue) && idValue > 0 ? idValue : undefined;
       if (id !== undefined) idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
@@ -230,6 +269,11 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
       if (world.origin.some(value => Math.abs(value) > 1_000_000))
         badNative('некорректное положение объекта.');
       const path = parent ? parent.path + '.' + index : String(index);
+      if (type === 9000) {
+        const geometry = readAuthoredB3dDimension(node, world);
+        if (geometry) dimensions.push({ id, path, geometry });
+        continue;
+      }
       const object: NativeObject = { id, path, node, type, frame: world, properties: nativeProperties(node), parent };
       objects.push(object);
       const children = nativeChild(node, 'Objs')?.children;
@@ -239,16 +283,17 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureL
     }
   }
   collect(model.children, rootFrame);
-  const objectId = ({ id, path }: NativeObject) =>
+  const objectId = ({ id, path }: Pick<NativeObject, 'id' | 'path'>) =>
     id !== undefined && idCounts.get(id) === 1 ? 'b3d-' + id : 'b3d-path-' + path;
-  return { objects, objectId, unresolvedB3dFasteners };
+  const authoredDimensions: AuthoredDimension[] = dimensions.map(dimension => ({ id: objectId(dimension), ...dimension.geometry }));
+  return { objects, objectId, authoredDimensions, unresolvedB3dFasteners };
 }
 
 /** Собирает сцену просмотра из нативных деталей подтверждённых профилей B3D. */
 export function importB3d(bytes: Buffer, name: string): Scene {
   if (bytes.length > 250 * 1024 * 1024) badNative('файл превышает допустимый размер 250 МиБ.');
   const { model, profile, furnitureList } = readNativePreviewModel(bytes);
-  const { objects, objectId, unresolvedB3dFasteners } = collectObjects(model, profile, furnitureList);
+  const { objects, objectId, authoredDimensions, unresolvedB3dFasteners } = collectObjects(model, profile, furnitureList);
   const title = label(name, 'Импортированная модель');
   const materials = new Map<string, Material>();
   const checkedTextures = new Map<string, boolean>();
@@ -326,6 +371,7 @@ export function importB3d(bytes: Buffer, name: string): Scene {
   checkImportBounds(bounds);
   const scene: Scene = { name: title, units: 'mm', bounds, modules: [{ id: moduleId, name: title }],
     materials: [...materials.values()], groups, panels, solids, ...(importWarnings.length && { importWarnings }),
+    ...(authoredDimensions.length && { authoredDimensions }),
     ...(unresolvedB3dFasteners && { unresolvedB3dFasteners }) };
   const motions = inferB3dDrawerMotions(scene, objects.map(object => ({ id: objectId(object),
     parentId: object.parent && objectId(object.parent), properties: object.properties })));

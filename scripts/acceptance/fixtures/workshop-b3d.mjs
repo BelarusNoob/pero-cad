@@ -31,7 +31,7 @@ function section(root) {
       return [Buffer.of(6), integer(utf16.length / 2), utf16];
     }
     if (typeof value === 'number') {
-      if (Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff)
+      if (!record.real && Number.isInteger(value) && value >= -0x80000000 && value <= 0x7fffffff)
         return [Buffer.of(4), integer(value)];
       return [Buffer.of(5), doubles([value])];
     }
@@ -101,6 +101,26 @@ function catalogEntry(fault) {
     ...(fault === 'catalog-edges' ? [node('Edges', field('Edge', 0))] : []));
 }
 
+function nativeDocument(major, minor, model, ...catalog) {
+  return Buffer.concat([
+    Buffer.of(0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0),
+    section(node('Header', field('Version', minor))),
+    Buffer.of(1, 0, 0, 255, 1),
+    deflateSync(section(node('Document', field('VersionMajor', major), field('VersionMinor', minor), ...catalog, model))),
+  ]);
+}
+
+export function makeAuthoredDimensionB3dFixture() {
+  const square = [[0, 0], [1000, 0], [1000, 1000], [0, 1000]];
+  const panel = node('Obj', ...fields([['ID', 400], ['Type', 4002], ['Name', 'Контрольный куб'], ['Mat', 'Контроль'], ['Thick', 1000]]),
+    contour('Contour', square.map((point, index) => line(point, square[(index + 1) % square.length]))));
+  const real = (name, value) => ({ ...field(name, value), real: true });
+  const dimension = node('Obj', ...fields([['Type', 9000], ['ID', 900], ['Name', 'Размер1'], ['Color', 8421376]]),
+    node('Trans', ...[['X', 0], ['Y', 1000], ['Z', 1000], ['Rx', 0], ['Ry', 0], ['Rz', 0], ['Rw', 1]].map(([key, value]) => real(key, value))),
+    ...[['Size', 1000], ['Length', 84], ['Value', 950], ['TextOffset', 0], ['SignOffset', 1]].map(([key, value]) => real(key, value)));
+  return nativeDocument(23, 15, node('Model', panel, dimension));
+}
+
 export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts = 1, fault, labels = [] } = {}) {
   const room = node('Obj', ...fields([['Type', 1001], ['Name', 'Контрольная рамка'], ['ID', 100], ['Color', 0],
     ['Width', 2150], ['Height', 1200], ['Depth', 450], ['GridSize', 0], ['LDistance', 0]]), node('Params'));
@@ -112,12 +132,7 @@ export function makeWorkshopB3dFixture({ panels = 1, references = 2, omittedCuts
     ...(fault === 'duplicate-catalog-entry' ? [catalogEntry()] : []))];
   if (fault === 'duplicate-catalog-list') catalog.push(node('FurnList', catalogEntry()));
   const model = node('Model', room, group, ...(fault === 'nested-reference' ? [] : fittings));
-  return Buffer.concat([
-    Buffer.of(0x42, 0x5a, 0x38, 0x35, 1, 0, 0, 255, 0),
-    section(node('Header', field('Version', 17))),
-    Buffer.of(1, 0, 0, 255, 1),
-    deflateSync(section(node('Document', field('VersionMajor', 25), field('VersionMinor', 17), ...catalog, model))),
-  ]);
+  return nativeDocument(25, 17, model, ...catalog);
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
