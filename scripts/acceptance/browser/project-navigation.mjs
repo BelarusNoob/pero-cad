@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
-import { createProject } from './driver.mjs';
+import { createProject, followProjectLink } from './driver.mjs';
 
 const door = { authenticated: true, demoAvailable: false, demoSession: false, role: 'sysadmin' };
 const model = 'opencode-go/glm-5.3-flash';
@@ -87,10 +87,7 @@ async function lateProjectRead(browser, base) {
     }, async page => {
       await page.goto(new URL('/?project=' + previous.id, base).href);
       await waitForSignal(oldRequestStarted, 'The previous project request did not start.');
-      await page.evaluate(projectId => {
-        history.pushState(null, '', '/?project=' + projectId);
-        window.dispatchEvent(new PopStateEvent('popstate'));
-      }, next.id);
+      await followProjectLink(page, next.id);
       await chatHeading(page, next.name).waitFor({ state: 'visible' });
       oldResponse.release();
       await page.evaluate(() => new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))));
