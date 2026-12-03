@@ -17,7 +17,8 @@ type PackageTarget = { assignmentId: string; revisionId: string };
 type LeaseRow = OfflineLease & { expiresAt: number; staged?: string; stagedTarget?: PackageTarget; interrupted?: boolean };
 export type OfflinePackageSuppression = PackageTarget & { reason: 'manual' | 'expired' };
 type SuppressionRow = OfflinePackageSuppression & { accountKey: string };
-type Block = { packageId: string; path: string; index: number; blob: Blob };
+type Block = { packageId: string; path: string; index: number } &
+  ({ bytes: ArrayBuffer; blob?: never } | { bytes?: never; blob: Blob });
 type Stores = Record<typeof tables[number], IDBObjectStore>;
 type Read = <T>(request: IDBRequest<T>, result: (value: T) => void) => void;
 
@@ -306,11 +307,14 @@ export async function readOfflineFile(record: OfflinePackageRecord, path: string
         if (!file) throw new Error('В комплекте нет запрошенного файла.');
         read<Block[]>(stores.blocks.index('file').getAll([active.id, path]), blocks => {
           signal?.throwIfAborted();
-          if (blocks.length !== file.chunkSha256.length || blocks.some(({ index, blob }, at) =>
-            at !== index || blob.size !== Math.min(offlineChunkBytes, file.bytes - at * offlineChunkBytes))) {
+          const parts = blocks.map(block => block.bytes ?? block.blob);
+          if (blocks.length !== file.chunkSha256.length || parts.some((part, at) => {
+            const size = part instanceof ArrayBuffer ? part.byteLength : part instanceof Blob ? part.size : -1;
+            return blocks[at].index !== at || size !== Math.min(offlineChunkBytes, file.bytes - at * offlineChunkBytes);
+          })) {
             throw new Error('Локальная копия неполная.');
           }
-          done(new Blob(blocks.map(block => block.blob), { type: file.mime }));
+          done(new Blob(parts, { type: file.mime }));
         });
       });
     });
@@ -445,10 +449,12 @@ export function startOfflinePackage(lease: OfflineLease, assignment: OfflineAssi
   }, signal);
 }
 
-export function writeOfflineBlock(lease: OfflineLease, packageId: string, path: string, index: number, blob: Blob) {
+export async function writeOfflineBlock(lease: OfflineLease, packageId: string, path: string, index: number, blob: Blob) {
+  // WebKit для Windows может отклонить Blob в IndexedDB. Сохраняем ограниченный блок как массив байтов.
+  const bytes = await blob.arrayBuffer();
   return withLease<void>(lease, (stores, _read, active, done) => {
     if (active.staged !== packageId) throw invalidOwner();
-    stores.blocks.add({ packageId, path, index, blob });
+    stores.blocks.add({ packageId, path, index, bytes });
     stores.lease.put(active, current);
     done(undefined);
   });
