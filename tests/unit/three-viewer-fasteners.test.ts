@@ -1,4 +1,5 @@
 import * as T from 'three';
+import type { GLTF } from 'three/addons/loaders/GLTFLoader.js';
 import { afterEach, expect, it, vi } from 'vitest';
 import { createViewer } from '../../apps/web/src/three-viewer.js';
 import type { DisplayOptions, ViewerState } from '../../apps/web/src/three-viewer.js';
@@ -91,15 +92,15 @@ function fixture(firstGeometry?: T.BufferGeometry) {
     group.add(mesh);
     return { mesh, material };
   });
-  async function attach() {
+  async function attach(parser?: Pick<GLTF['parser'], 'json' | 'getDependency'>) {
     const associations = new Map(meshes.map(({ mesh }) => [mesh, { primitives: 0 }]));
-    resolve({ scene: group, parser: { associations } });
+    resolve({ scene: group, parser: { associations, ...parser } });
     await vi.waitFor(() => expect(onState).toHaveBeenLastCalledWith({ phase: 'ready', parts: 2 }));
     const frame = hooks.animate.mock.lastCall?.[0];
     expect(frame).toBeTypeOf('function');
     for (let i = 0; i < meshes.length; i++) frame?.(performance.now());
   }
-  return { viewer, meshes, attach, close() { viewer.close(); active = undefined; } };
+  return { viewer, meshes, group, attach, close() { viewer.close(); active = undefined; } };
 }
 
 function edges(mesh: T.Mesh) {
@@ -108,6 +109,49 @@ function edges(mesh: T.Mesh) {
   if (!line) throw new Error('В загруженной детали нет контура.');
   return line;
 }
+
+it('показывает один нативный контур у общего узла и сохраняет технический режим примитивов', async () => {
+  const f = fixture();
+  const [first, second, empty] = f.meshes.map(item => item.mesh);
+  const anchor = new T.Group();
+  anchor.position.set(.03, 0, 0);
+  anchor.userData = { partId: 'one', peroNativeEdges: 0 };
+  delete first.userData.partId;
+  delete second.userData.partId;
+  anchor.add(first, second);
+  f.group.add(anchor);
+  empty.userData.peroNativeEdges = null;
+
+  const native = new T.Float32BufferAttribute([0, 0, 0, .01, 0, 0], 3);
+  const dependency = vi.fn().mockResolvedValue(native);
+  await f.attach({ getDependency: dependency, json: {
+    accessors: [{ bufferView: 0, componentType: 5126, count: 2, type: 'VEC3' }],
+    bufferViews: [{ buffer: 0, byteLength: 24 }], buffers: [{ byteLength: 24 }],
+  } });
+
+  expect(dependency).toHaveBeenCalledExactlyOnceWith('accessor', 0);
+  const lines = anchor.children.filter((child): child is T.LineSegments<T.BufferGeometry, T.LineBasicMaterial> => child instanceof T.LineSegments);
+  expect(lines).toHaveLength(1);
+  expect(lines[0].geometry.getAttribute('position')).toBe(native);
+  expect(lines[0].getWorldPosition(new T.Vector3()).x).toBeCloseTo(.03);
+  expect([first, second, empty].every(mesh => !mesh.children.some(child => child instanceof T.LineSegments))).toBe(true);
+
+  f.viewer.setOptions({ ...initial, panelStyle: 'wire' });
+  expect(first.material.visible).toBe(false);
+  expect(second.material.visible).toBe(false);
+  expect(empty.material.visible).toBe(true);
+  const wirePaint = lines[0].material;
+  f.viewer.setOptions({ ...initial, panelStyle: 'wire', selected: 'one' });
+  expect(lines[0].material).not.toBe(wirePaint);
+  f.viewer.setOptions({ ...initial, hiddenGroups: new Set(['subgroup']) });
+  expect(lines[0].visible).toBe(false);
+  f.viewer.setOptions(initial);
+  expect(lines[0].visible).toBe(true);
+
+  const dispose = vi.spyOn(lines[0].geometry, 'dispose');
+  f.close();
+  expect(dispose).toHaveBeenCalledOnce();
+});
 
 it('показывает контур только у переданных деталей, включая позднюю загрузку всех примитивов GLB', async () => {
   const f = fixture();
