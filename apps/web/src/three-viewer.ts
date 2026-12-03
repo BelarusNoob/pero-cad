@@ -258,7 +258,7 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
   }
 
   function measurementObstacles(): ScreenRect[] {
-    const controls = stage.querySelectorAll?.('.view-segment, .view-tools');
+    const controls = stage.querySelectorAll?.('.view-segment, .view-tools, .viewport-help, .selected-part');
     const canvas = controls?.length && overlay.getBoundingClientRect?.();
     if (!canvas || !canvas.width || !canvas.height) return [];
     const scaleX = cssWidth / canvas.width, scaleY = cssHeight / canvas.height;

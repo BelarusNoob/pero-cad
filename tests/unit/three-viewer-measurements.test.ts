@@ -90,7 +90,7 @@ afterEach(() => {
   vi.resetAllMocks();
 });
 
-type TestRect = Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom' | 'width' | 'height'>;
+type TestRect = Pick<DOMRect, 'left' | 'top' | 'right' | 'bottom' | 'width' | 'height'> & { selector?: string };
 
 function fixture(reducedMotion = true, width = 650, source = scene, controls?: readonly TestRect[],
   wire?: T.LineSegments) {
@@ -98,7 +98,8 @@ function fixture(reducedMotion = true, width = 650, source = scene, controls?: r
   vi.stubGlobal('ResizeObserver', class { observe() {} disconnect() {} });
   const rect = { left: 30, top: 50, width, height: 480 };
   const viewport = controls && Object.assign(new EventTarget(), {
-    querySelectorAll: () => controls.map(control => ({ getBoundingClientRect: () => control })),
+    querySelectorAll: (selector: string) => controls.filter(control => !control.selector || selector.includes(control.selector))
+      .map(control => ({ getBoundingClientRect: () => control })),
   });
   const host = Object.assign(new EventTarget(), { clientWidth: rect.width, clientHeight: rect.height, append() {},
     parentElement: viewport, getBoundingClientRect: () => rect });
@@ -291,4 +292,15 @@ it('отводит перекрытую подпись на экране 320 px 
   const untouched = f.paint.fillText.mock.calls.find(([text]) => text === 'Размер автора');
   expect(untouched?.[1]).toBeCloseTo((original.x + 1) * 160);
   expect(untouched?.[2]).toBeCloseTo((1 - original.y) * 240);
+});
+
+it('удерживает подпись радиуса над подсказкой управления внизу экрана', async () => {
+  const [dimension] = scene.authoredDimensions!;
+  const styles = [{ left: 120, top: 487, right: 349, bottom: 524, width: 229, height: 37, selector: '.viewport-help' }];
+  const f = fixture(true, 320, { ...scene, authoredDimensions: [{ ...dimension, kind: 'radius', valueMm: 500,
+    label: undefined, labelPosition: [2_000, -2_000, -20] }] }, styles);
+  await f.attach();
+  f.viewer.setMeasurementOptions({ enabled: false, showAuthored: true, points: [] });
+  const label = f.paint.fillText.mock.calls.find(([text]) => text === 'R 500 мм');
+  expect(label?.[2]).toBe(421);
 });
