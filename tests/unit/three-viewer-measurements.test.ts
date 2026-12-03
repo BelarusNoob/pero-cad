@@ -434,3 +434,35 @@ it('резервирует фиксированную габаритную по�
   const horizontalClearance = (text.length + label.length) * 2.5 + 10;
   expect(Math.abs(x - ax) >= horizontalClearance || Math.abs(y - .5 - ay) >= 17).toBe(true);
 });
+
+it('выносит габаритную подпись из области подсказки, сохраняя размерную линию на 320 px', async () => {
+  const width = 320;
+  const controls: TestRect[] = [];
+  const f = fixture(true, width, scene, controls);
+  await f.attach();
+  f.paint.fillText.mockClear();
+  f.paint.lineTo.mockClear();
+  f.viewer.setOptions({ ...initial, dimensions: true });
+  const original = f.paint.fillText.mock.calls.find(([text, x]) => /1\s000 мм/u.test(text) && Math.abs(x - width / 2) < 1);
+  expect(original).toBeDefined();
+  const [text, x, y] = original!;
+  const lines = [...f.paint.lineTo.mock.calls];
+  const box = { left: x + 4, top: y - 10.5, right: width - 4, bottom: y + 9.5 };
+  controls.push({
+    selector: '.viewport-help', left: box.left + 32, top: box.top + 54, right: box.right + 32, bottom: box.bottom + 54,
+    width: box.right - box.left, height: box.bottom - box.top,
+  });
+
+  f.paint.fillText.mockClear();
+  f.paint.lineTo.mockClear();
+  f.viewer.setMeasurementOptions({ enabled: false, showAuthored: false, points: [] });
+  const placed = f.paint.fillText.mock.calls.filter(([value]) => value === text)
+    .sort((a, b) => Math.hypot(a[1] - x, a[2] - y) - Math.hypot(b[1] - x, b[2] - y))[0];
+  expect(placed).toBeDefined();
+  const [, px, py] = placed!;
+  const half = text.length * 2.5 + 5;
+  expect(px - half >= box.right || px + half <= box.left || py - 8.5 >= box.bottom || py + 7.5 <= box.top).toBe(true);
+  expect(f.paint.lineTo.mock.calls).toEqual(expect.arrayContaining(lines));
+  expect(f.paint.lineTo).toHaveBeenCalledWith(px, py - .5);
+  expect(Math.hypot(px - x, py - y)).toBeLessThan(48);
+});

@@ -17,7 +17,7 @@ import type { ReviewMesh, ReviewSurfaceTexture } from './review-materials';
 import { createScenePreview } from './scene-preview';
 import type { Motion, Part, Scene, Vec2, Vec3 } from './types';
 import { bindExplosion, planExplosion } from './viewer-explosion';
-import { drawViewerMeasurements } from './viewer-measurement-overlay';
+import { drawViewerMeasurements, nearestLabelCenter } from './viewer-measurement-overlay';
 import type { ScreenRect, ScreenSegment } from './viewer-measurement-overlay';
 import { snapLineMeasurement, snapMeasurement } from './viewer-measurements';
 import type { ViewerMeasurementOptions } from './viewer-measurements';
@@ -87,8 +87,9 @@ export interface ViewerDimensions {
 
 export type ViewerPhase = 'loading' | 'preview' | 'ready' | 'limited' | 'failed' | 'unavailable';
 export interface ViewerState { phase: ViewerPhase; parts: number }
-type FixedMeasurements = { captions: { text: string; box: ScreenRect }[]; strokes: ScreenSegment[] };
+type FixedMeasurements = { captions: { text: string; box: ScreenRect }[]; strokes: ScreenSegment[]; obstacles: ScreenRect[] };
 const noPendingPlacements: readonly PlacementHint[] = [];
+const maxFixedLabelOffset = 48;
 
 export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, scene: Scene, url: string | undefined,
   motions: Motion[], initial: DisplayOptions, onSelect: (pick?: ViewerPick) => void,
@@ -313,7 +314,30 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     const textWidth = context.measureText(label).width;
     const half = textWidth / 2 + 5;
     fixed.strokes.push(...strokes);
-    fixed.captions.push({ text: label, box: { left: textX - half, top: textY - 8, right: textX + half, bottom: textY + 8 } });
+    const halfHeight = 8;
+    const bounds = {
+      left: Math.max(half + 2, textX - maxFixedLabelOffset), top: Math.max(halfHeight + 2, textY - maxFixedLabelOffset),
+      right: Math.min(cssWidth - half - 2, textX + maxFixedLabelOffset),
+      bottom: Math.min(cssHeight - halfHeight - 2, textY + maxFixedLabelOffset),
+    };
+    if (bounds.left > bounds.right || bounds.top > bounds.bottom) return;
+    const preferred = [Math.max(bounds.left, Math.min(textX, bounds.right)),
+      Math.max(bounds.top, Math.min(textY, bounds.bottom))] as const;
+    const position = nearestLabelCenter(preferred, bounds, fixed.obstacles, half, halfHeight);
+    if (!position || Math.hypot(position[0] - textX, position[1] - textY) > maxFixedLabelOffset) return;
+    const [labelX, labelY] = position;
+    if (labelX !== textX || labelY !== textY) {
+      context.setLineDash([3, 3]);
+      context.beginPath();
+      context.moveTo(textX, textY);
+      context.lineTo(labelX, labelY);
+      context.stroke();
+      context.setLineDash([]);
+      fixed.strokes.push([[textX, textY], position]);
+    }
+    const box = { left: labelX - half, top: labelY - halfHeight, right: labelX + half, bottom: labelY + halfHeight };
+    fixed.captions.push({ text: label, box });
+    fixed.obstacles.push(box);
   }
 
   function render() {
@@ -327,7 +351,10 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
     context.font = '11px ui-monospace, Consolas, monospace';
     context.textAlign = 'center';
     context.textBaseline = 'middle';
-    const fixed: FixedMeasurements = { captions: [], strokes: [] };
+    const authored = measurements.showAuthored ? scene.authoredDimensions ?? [] : [];
+    const points = measurements.enabled && phase === 'ready' && motionPlayer.settled && !explosionAmount ? measurements.points : [];
+    const obstacles = options.dimensions || wallEditor?.active || authored.length || points.length ? measurementObstacles() : [];
+    const fixed: FixedMeasurements = { captions: [], strokes: [], obstacles };
     if (wallEditor?.active && wallEditor.draft && currentView === 'top') {
       const { start, end } = wallEditor.draft;
       const a = new T.Vector3(start.xMm * .001, 0, start.zMm * .001 * depthSign);
@@ -335,11 +362,8 @@ export function createViewer(host: HTMLDivElement, overlay: HTMLCanvasElement, s
       measure(context, a, b, 22, wallCentimetres(wallLengthMm(start, end)) + ' см', fixed);
     }
     if (options.dimensions) drawOverallDimensions(context, fixed);
-    const authored = measurements.showAuthored ? scene.authoredDimensions ?? [] : [];
-    const points = measurements.enabled && phase === 'ready' && motionPlayer.settled && !explosionAmount ? measurements.points : [];
     if (authored.length || points.length) drawViewerMeasurements(context, { authored, points, project: projectMeasurement,
-      width: cssWidth, height: cssHeight, dark: options.dark, fixedStrokes: fixed.strokes,
-      obstacles: [...measurementObstacles(), ...fixed.captions.map(({ box }) => box)] });
+      width: cssWidth, height: cssHeight, dark: options.dark, fixedStrokes: fixed.strokes, obstacles: fixed.obstacles });
     for (const { text, box: { left, top, right, bottom } } of fixed.captions) {
       context.fillStyle = options.dark ? '#233236' : '#ecf3ef';
       context.beginPath();
