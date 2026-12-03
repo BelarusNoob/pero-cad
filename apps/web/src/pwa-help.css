@@ -1,0 +1,29 @@
+.pwa-help {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: clamp(18px, 4vw, 42px) clamp(12px, 4vw, 36px) max(20px, env(safe-area-inset-bottom, 0px));
+}
+
+.pwa-help-content { width: min(940px, 100%); margin-inline: auto; }
+.pwa-help-header { align-items: flex-start; }
+.pwa-help-header > h1 { font-size: clamp(26px, 4.5vw, 40px); overflow-wrap: anywhere; outline: none; }
+
+.pwa-help-guide {
+  min-width: 0;
+  border-color: var(--line-strong);
+  border-radius: var(--mantine-radius-md);
+  background: var(--surface);
+}
+
+.pwa-help-guide .mantine-Group-root > svg { flex: 0 0 auto; color: var(--accent-ink); }
+.pwa-help-guide ol { display: grid; gap: 5px; margin-block: 10px 0; padding-inline-start: 1.3em; font-size: var(--mantine-font-size-sm); }
+.pwa-help-guide li { overflow-wrap: anywhere; }
+
+.pwa-help .mantine-Button-root,
+.pero-home-content .pwa-help-home-link,
+.pero-shell-account .pwa-help-header-link { min-height: 44px; }
+
+.pero-shell-account .pwa-help-header-link { min-width: 44px; }
+.pero-home-content .pwa-help-home-link { margin-block-start: var(--mantine-spacing-sm); padding-inline: var(--mantine-spacing-xs); }

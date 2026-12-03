@@ -1,5 +1,6 @@
-import { Card, Title } from '@mantine/core';
-import { ArrowRight, Ruler, Upload } from 'lucide-react';
+import { Button, Card, Title } from '@mantine/core';
+import { ArrowRight, CircleHelp, Ruler, Upload } from 'lucide-react';
+import type { MouseEvent } from 'react';
 
 type Mode = 'cad' | 'planner';
 const modes = [
@@ -7,7 +8,13 @@ const modes = [
   { id: 'planner', title: 'Создать проект', detail: 'Задайте помещение и соберите мебель вручную или с ИИ.', icon: Ruler },
 ] as const;
 
-export function CadHome({ onMode, plannerDisabled }: { onMode: (mode: Mode) => void; plannerDisabled: boolean }) {
+export function CadHome({ onMode, onHelp, plannerDisabled }: { onMode: (mode: Mode) => void; onHelp: () => void; plannerDisabled: boolean }) {
+  function openHelp(event: MouseEvent<HTMLAnchorElement>) {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onHelp();
+  }
+
   return <main className="pero-home scrollable" aria-labelledby="cad-home-title">
     <div className="pero-home-content">
       <Title order={1} id="cad-home-title">PERO CAD</Title>
@@ -28,6 +35,8 @@ export function CadHome({ onMode, plannerDisabled }: { onMode: (mode: Mode) => v
           </Card>;
         })}
       </div>
+      <Button component="a" href="/?help=1" variant="subtle" className="pwa-help-home-link" onClick={openHelp}
+        leftSection={<CircleHelp size={17} aria-hidden="true" />}>Справка и установка</Button>
     </div>
   </main>;
 }
