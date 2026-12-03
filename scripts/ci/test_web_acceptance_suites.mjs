@@ -9,7 +9,7 @@ const workflowUrl = new URL('../../.github/workflows/website.yml', import.meta.u
 const pullRequestWorkflowUrl = new URL('../../.github/workflows/website-pull-request.yml', import.meta.url);
 const expectedGroups = {
   'reference-images': ['reference-images'],
-  'mobile-planner': ['cad-mobile-planner'],
+  'mobile-planner': ['cad-mobile-planner', 'cad-assembly-documents'],
   'b3d-import': ['cad-b3d-expanded-tree', 'cad-b3d-native-mesh', 'cad-b3d-catalog-mesh', 'cad-workshop-b3d'],
   'b3d-details': ['cad-b3d-edge-treatment', 'cad-b3d-extrusion', 'cad-b3d-bend-reference', 'cad-b3d-reference-curves'],
   'skp-import': ['cad-skp-image-2017', 'cad-skp-image-2026', 'cad-skp-attributes-2017',
@@ -26,7 +26,7 @@ const expectedGroups = {
   labels: ['cad-labels', 'cad-label-scan'],
   'production-core': ['cad-production-sheet', 'cad-production-checks', 'cad-part-drawings', 'cad-cutting', 'cad-approval-sketch'],
   assembly: ['cad-assembler-session', 'cad-assembly-push'],
-  'assembly-documents': ['cad-assembly-documents'],
+  'assembly-documents': ['cad-assembly-document-volumes'],
   'assembly-offline': ['cad-assignments'],
 };
 const combined = {
@@ -84,6 +84,24 @@ test('Проверяет runtime того же образа один раз пе
     assert.doesNotMatch(step, /continue-on-error/u);
   }
   assert.match(browser[0], /VERIFIED_WEB_DIGEST: \$\{\{ needs\.image\.outputs\.digest \}\}/u);
+});
+
+test('Разводит экспорт документов узла и большой ZIP по существующим группам', async () => {
+  const script = await readFile(scriptUrl, 'utf8');
+  assert.match(script, /if run_suite storage[\s\S]*?run_suite mobile-planner[\s\S]*?pero-b3d-export \/tmp\/reference-tumba\.b3d/u);
+  assert.match(script, /^browser_case mobile-planner cad-assembly-documents cad-assembly-documents \\\r?\n +--check core --file "\$tmp\/reference-tumba\.b3d"$/mu);
+  assert.match(script, /if run_suite assembly-documents; then[\s\S]*?\{ panels: 75, references: 0, omittedCuts: 0 \}/u);
+  assert.match(script, /^browser_case assembly-documents cad-assembly-document-volumes cad-assembly-documents \\\r?\n +--check volumes --large-file "\$tmp\/assembly-large\.b3d"$/mu);
+});
+
+test('Проверяет маршрутизацию один раз в общей проверке контрактов CI', async () => {
+  const [workflow, browserSetup] = await Promise.all([
+    new URL('../../.github/workflows/checks.yml', import.meta.url),
+    new URL('./setup-web-browser.sh', import.meta.url),
+  ].map(url => readFile(url, 'utf8')));
+  const invocation = /scripts\/ci\/test_web_acceptance_suites\.mjs/gu;
+  assert.equal(Array.from(workflow.matchAll(invocation)).length, 1);
+  assert.doesNotMatch(browserSetup, invocation);
 });
 
 const bash = process.env.PERO_CI_BASH ?? (process.platform !== 'win32' ? 'bash' : undefined);
