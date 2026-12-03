@@ -1,5 +1,5 @@
 import { ActionIcon, Alert, AppShell, Button, Card, Loader, Menu, NavLink, Text, TextInput, Title } from '@mantine/core';
-import { Box, Check, CircleAlert, Folder, FolderOpen, Grid2X2, Home, LogIn, LogOut, MessageSquare, Monitor, Moon, Ruler, Sun, Users } from 'lucide-react';
+import { Box, Check, CircleAlert, CircleHelp, Folder, FolderOpen, Grid2X2, Home, LogIn, LogOut, MessageSquare, Monitor, Moon, Ruler, Sun, Users } from 'lucide-react';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { MouseEvent, ReactNode } from 'react';
 import { api, ApiError, errorText, unconfirmedResponse } from './api';
@@ -15,6 +15,7 @@ import { CadPlanner } from './CadPlanner';
 import { Chat } from './Chat';
 import { clearTabChatDrafts, loadChatDraft, removeChatDraft, saveChatDraft } from './chat-draft';
 import { Dialog } from './Dialog';
+import { PwaHelp } from './PwaHelp';
 import { Brand, ProjectList } from './ProjectList';
 import { Workspace, loadModelView } from './Workspace';
 import type { WorkspaceTab } from './Workspace';
@@ -24,7 +25,7 @@ type Theme = ReturnType<typeof usePeroAppearance>['theme'];
 type MobilePane = 'projects' | 'workspace' | 'chat';
 type ShellMode = 'home' | 'cad' | 'planner' | 'archive' | 'assemblers';
 type Route = { archive?: boolean; project?: string; cad?: string; planner?: string; assemblers?: boolean;
-  assignment?: string; revision?: string; label?: string; part?: string; sketch?: string; sketchProject?: string };
+  assignment?: string; revision?: string; label?: string; part?: string; sketch?: string; sketchProject?: string; help?: boolean };
 type Recovery = { send?: UnconfirmedSend; retry?: FailedTurn };
 const ApprovalSketches = lazy(() => import('./ApprovalSketches').then(module => ({ default: module.ApprovalSketches })));
 
@@ -61,6 +62,7 @@ const mobilePanes = [
 
 function readRoute(): Route {
   const params = new URLSearchParams(window.location.search);
+  if (params.get('help') === '1') return { help: true };
   const label = params.get('label');
   if (label !== null) return { label };
   const assignment = params.get('assignment');
@@ -87,18 +89,27 @@ function dateOrder(left: ProjectSummary, right: ProjectSummary) {
   return right.updatedAt.localeCompare(left.updatedAt);
 }
 
-function AccountControls({ authenticated, accountBusy, showAccount, theme, onTheme, onSignIn, onSignOut }: {
+function AccountControls({ authenticated, accountBusy, showAccount, theme, onTheme, onHelp, onSignIn, onSignOut }: {
   authenticated: boolean;
   accountBusy: boolean;
   showAccount: boolean;
   theme: Theme;
   onTheme: (theme: Theme) => void;
+  onHelp?: () => void;
   onSignIn: () => void;
   onSignOut: () => void;
 }) {
   const Icon = themes.find(mode => mode.id === theme)?.icon ?? Moon;
   const label = authenticated ? 'Выйти' : 'Войти';
+  function openHelp(event: MouseEvent<HTMLAnchorElement>) {
+    if (!onHelp || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    onHelp();
+  }
+
   return <div className="pero-shell-account">
+    {onHelp && <ActionIcon component="a" href="/?help=1" size={44} variant="default" className="pwa-help-header-link"
+      title="Справка и установка" aria-label="Справка и установка" onClick={openHelp}><CircleHelp size={18} aria-hidden="true" /></ActionIcon>}
     <Menu position="bottom-end" width={180} offset={8} shadow="md" radius="md" checkIcon={<Check size={14} aria-hidden="true" />}>
       <Menu.Target>
         <ActionIcon type="button" size={42} variant="default" title="Тема оформления" aria-label="Тема оформления"><Icon size={18} aria-hidden="true" /></ActionIcon>
@@ -117,7 +128,7 @@ function AccountControls({ authenticated, accountBusy, showAccount, theme, onThe
 }
 
 function ShellNavigation({ current, master, sysadmin, onNavigate }: {
-  current: ShellMode;
+  current?: ShellMode;
   master: boolean;
   sysadmin: boolean;
   onNavigate: (mode: ShellMode) => void;
@@ -206,7 +217,8 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   const cadOpen = route.cad !== undefined || route.planner !== undefined || route.sketch !== undefined;
   const assignmentOpen = route.assignment !== undefined;
   const labelOpen = route.label !== undefined;
-  const homeOpen = !cadOpen && !archiveRequested && !route.assemblers && !assignmentOpen && !labelOpen;
+  const helpOpen = route.help === true;
+  const homeOpen = !cadOpen && !archiveRequested && !route.assemblers && !assignmentOpen && !labelOpen && !helpOpen;
   const teamLogin = !starting && !assembler && (cadOpen || route.assemblers || assignmentOpen || labelOpen ? !signedIn :
     archiveOpen && !session?.authenticated && (!session?.demoAvailable || !!route.project));
   const compactHeader = confirming || assembler || starting && !session;
@@ -244,15 +256,17 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     else location.searchParams.delete('sketch');
     if (next.sketchProject) location.searchParams.set('sketchProject', next.sketchProject);
     else location.searchParams.delete('sketchProject');
+    if (next.help) location.searchParams.set('help', '1');
+    else location.searchParams.delete('help');
     window.history[replace ? 'replaceState' : 'pushState'](null, '', location);
     selectRoute({ ...next, archive });
   }, [selectRoute]);
 
   useEffect(() => {
     if (!assembler) return;
-    if (!homeOpen && !assignmentOpen && !labelOpen) navigate({}, true);
+    if (!homeOpen && !assignmentOpen && !labelOpen && !helpOpen) navigate({}, true);
     if (confirming) onCloseConfirmation();
-  }, [assembler, assignmentOpen, confirming, homeOpen, labelOpen, navigate, onCloseConfirmation]);
+  }, [assembler, assignmentOpen, confirming, helpOpen, homeOpen, labelOpen, navigate, onCloseConfirmation]);
 
   const updateRecovery = useCallback((id: string, patch: Recovery) => {
     const next = { ...recovery.current.get(id), ...patch };
@@ -563,6 +577,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   }
 
   function goHome() { openEntry({}); }
+  function openHelp() { openEntry({ help: true }); }
 
   function openCad(mode: 'cad' | 'planner') {
     if (!switchingAccount && !assembler && (sysadmin || mode === 'cad')) openEntry({ [mode]: 'list' });
@@ -634,7 +649,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
         ? await api.signIn(credentials.token)
         : await api.signInWithPassword(credentials.email, credentials.password);
       applyAccountSession(login);
-      if (login.role === 'assembler') navigate({ assignment: routeRef.current.assignment }, true);
+      if (login.role === 'assembler' && !routeRef.current.help) navigate({ assignment: routeRef.current.assignment }, true);
       else if (demoId && demoId === routeRef.current.project) navigate({ archive: true }, true);
       setPasswordChanged(false);
       setDialog(undefined);
@@ -782,7 +797,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
   }
 
   const selectedRevision = (id: string) => navigate({ project: route.project, revision: id === active?.activeRevisionId ? undefined : id });
-  const shellMode: ShellMode = route.planner ? 'planner' : route.cad || route.sketch ? 'cad'
+  const shellMode: ShellMode | undefined = helpOpen ? undefined : route.planner ? 'planner' : route.cad || route.sketch ? 'cad'
     : route.assemblers ? 'assemblers' : archiveRequested ? 'archive' : 'home';
   function navigateShell(mode: ShellMode) {
     if (switchingAccount || assembler) return;
@@ -827,7 +842,9 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     }}>{dialog === 'sign-in' ? authForm : projectForm}</Dialog>;
 
   let content: ReactNode;
-  if (starting && !session) {
+  if (helpOpen && !confirming) {
+    content = <PwaHelp onHome={goHome} />;
+  } else if (starting && !session) {
     content = <main className="pero-access-layout" aria-busy="true"><div className="pero-access-loading" role="status">
       <Loader size="sm" /><Text size="sm">Загрузка…</Text>
     </div></main>;
@@ -848,7 +865,7 @@ export function App({ confirmationToken, onCloseConfirmation }: {
     content = <ConfirmEmail key={confirmationToken} token={confirmationToken}
       onHome={() => closeConfirmation(false)} onSignIn={() => closeConfirmation(true)} />;
   } else if (homeOpen) {
-    content = <CadHome onMode={openCad} plannerDisabled={!sysadmin} />;
+    content = <CadHome onMode={openCad} onHelp={openHelp} plannerDisabled={!sysadmin} />;
   } else if (teamLogin) {
     content = <main className="pero-access-layout">
       <Card component="section" className="pero-access-card" withBorder aria-label="Вход в PERO">
@@ -923,9 +940,10 @@ export function App({ confirmationToken, onCloseConfirmation }: {
       <Brand />
       {!compactHeader && <ShellNavigation current={shellMode} master={master} sysadmin={sysadmin} onNavigate={navigateShell} />}
       <AccountControls authenticated={signedIn} accountBusy={accountBusy} showAccount={showAccount} theme={theme} onTheme={setTheme}
+        onHelp={!helpOpen && (!homeOpen || compactHeader) ? openHelp : undefined}
         onSignIn={() => openDialog('sign-in')} onSignOut={() => { void signOut(); }} />
     </AppShell.Header>
-    <AppShell.Section className="pero-shell-body">{!confirming && notice}{content}</AppShell.Section>
+    <AppShell.Section className="pero-shell-body">{!confirming && !helpOpen && notice}{content}</AppShell.Section>
     {popup}
   </AppShell>;
 }
