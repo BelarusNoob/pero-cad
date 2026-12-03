@@ -87,6 +87,8 @@ export async function assertOfflineRetentionMigration(browser) {
     await context.addInitScript(value => { Date.now = () => value; }, now);
     const page = await context.newPage();
     const secondTab = await context.newPage();
+    const storageErrors = [];
+    secondTab.on('pageerror', failure => storageErrors.push(failure.message));
     const address = `http://127.0.0.1:${server.address().port}/`;
     await Promise.all([page.goto(address), secondTab.goto(address)]);
     await Promise.all([page.waitForFunction(() => window.retention), secondTab.waitForFunction(() => window.retention)]);
@@ -113,6 +115,24 @@ export async function assertOfflineRetentionMigration(browser) {
     const result = await secondTab.evaluate(async ({ key, opened, manifest, renewed, first, expired, path, pending }) => {
       const store = window.retention;
       const signal = new AbortController().signal;
+      const transaction = IDBDatabase.prototype.transaction;
+      async function cancelAt(phase, perform) {
+        const controller = new AbortController();
+        const reason = new DOMException('Проверочная отмена', 'AbortError');
+        const cancel = () => controller.abort(reason);
+        IDBDatabase.prototype.transaction = function (...args) {
+          const tx = transaction.apply(this, args);
+          if (phase === 'start') queueMicrotask(cancel);
+          else tx.addEventListener(phase, cancel, { once: true });
+          return tx;
+        };
+        try {
+          return await perform(controller.signal).then(
+            value => ({ value, aborted: controller.signal.aborted }),
+            error => ({ message: error.message, name: error.name, sameReason: error === reason, aborted: controller.signal.aborted }),
+          );
+        } finally { IDBDatabase.prototype.transaction = transaction; }
+      }
       const cache = () => store.readOfflineCache(key);
       const feedback = await store.readOfflineAssemblyFeedback(key, pending, signal);
       await store.readOfflineFile(opened, path, signal);
@@ -121,8 +141,10 @@ export async function assertOfflineRetentionMigration(browser) {
       const touchedTime = (await cache()).packages[0].lastOpenedAt;
       let lease = await store.claimOfflineSync(key);
       if (!lease) throw new Error('Временная загрузка из v2 заблокировала новую сессию.');
-      const stale = await store.startOfflinePackage(lease, first, signal);
+      const afterCommit = await cancelAt('complete', lateSignal => store.startOfflinePackage(lease, first, lateSignal));
+      const stale = afterCommit.value;
       if (!stale) throw new Error('Первая проверенная редакция отсутствует.');
+      const beforeCommit = await cancelAt('start', earlySignal => store.startOfflinePackage(lease, renewed, earlySignal));
       await store.writeOfflineBlock(lease, stale, path, 0, new Blob(['{}']));
       await store.removeOfflinePackage(opened);
       const removed = await cache();
@@ -149,9 +171,11 @@ export async function assertOfflineRetentionMigration(browser) {
       const afterRevoke = await cache();
       const revokedRejected = await store.readOfflineFile(active, path, signal).then(() => false, () => true);
       const finalFeedback = await store.readOfflineAssemblyFeedback(key, pending, signal);
+      await store.setOfflineIdentity({ key: 'c'.repeat(64), organization: { id: 'смена', name: 'Другой цех' } });
+      const changedOwner = await cancelAt('abort', staleSignal => store.startOfflinePackage(lease, first, staleSignal));
       await store.releaseOfflineSync(lease);
       return { feedback, finalFeedback, readTime, touchedTime, removed, expiredBlocked, staleRejected, expiredLease,
-        restored, duringUpdate, active, afterRevoke, revokedRejected };
+        restored, duringUpdate, active, afterRevoke, revokedRejected, afterCommit, beforeCommit, changedOwner };
     }, { key, opened, manifest: manifest(renewed), renewed, first, expired, path, pending });
 
     assert.deepEqual(result.feedback, [pending]);
@@ -168,8 +192,14 @@ export async function assertOfflineRetentionMigration(browser) {
     assert.equal(result.active.lastOpenedAt, undefined);
     assert.deepEqual(result.afterRevoke, { packages: [], suppressed: [] });
     assert.equal(result.revokedRejected, true);
+    assert.equal(result.afterCommit.aborted, true);
+    assert.ok(result.afterCommit.value);
+    assert.deepEqual(storageErrors, []);
+    assert.deepEqual(result.beforeCommit, { message: 'Проверочная отмена', name: 'AbortError', sameReason: true, aborted: true });
+    assert.deepEqual(result.changedOwner, { message: 'Сеанс локального комплекта завершён.', name: 'AbortError', sameReason: false, aborted: true });
     return { scenario: 'cad-retention-migration', status: 'passed', from: 2, to: version, offlineExpiry: true,
-      feedbackPreserved: true, explicitOpen: true, sameRevisionRetry: true, replacementAtomic: true, revokeCleanup: true };
+      feedbackPreserved: true, explicitOpen: true, sameRevisionRetry: true, replacementAtomic: true, revokeCleanup: true,
+      transactionAbortRace: true };
   } finally {
     await context?.close();
     await new Promise(resolve => server.close(resolve));

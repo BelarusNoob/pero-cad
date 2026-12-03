@@ -102,12 +102,25 @@ async function transaction<T>(mode: IDBTransactionMode, work: (stores: Stores, r
       const stores = Object.fromEntries(tables.map(table => [table, tx.objectStore(table)])) as Stores;
       let output: T;
       let failure: unknown;
+      let abortRequested = false;
       const cancel = () => fail(signal?.reason ?? invalidOwner());
       const clean = () => signal?.removeEventListener('abort', cancel);
       tx.oncomplete = () => { clean(); resolve(output); };
       tx.onabort = () => { clean(); reject(failure ?? tx.error ?? invalidOwner()); };
       signal?.addEventListener('abort', cancel, { once: true });
-      function fail(error: unknown) { failure = error; tx.abort(); }
+      function fail(error: unknown) {
+        if (abortRequested) return;
+        try {
+          tx.abort();
+          abortRequested = true;
+          failure = error;
+        } catch (abortError) {
+          // IndexedDB могла уже завершить операцию до вызова наших обработчиков события.
+          if (abortError instanceof DOMException && abortError.name === 'InvalidStateError') return;
+          clean();
+          reject(abortError);
+        }
+      }
       const read: Read = (request, apply) => {
         request.onsuccess = () => { try { apply(request.result); } catch (error) { fail(error); } };
       };
