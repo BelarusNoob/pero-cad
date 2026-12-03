@@ -1,6 +1,7 @@
 import { isIP } from 'node:net';
 import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { callModel } from '../../../../packages/web-model/src/go.js';
+import { configureAssemblyPush, type AssemblyPushOptions } from './cad-assembly-push-transport.js';
 import type { CadImportConvert } from './cad-import-process.js';
 import { resolvedPath } from './cad-objects.js';
 import { registrationMailer, type SendConfirmation } from './registration-mail.js';
@@ -18,6 +19,7 @@ export interface WebOptions {
   staticRoot: string;
   cadObjectRoot?: string;
   convertCadImport?: CadImportConvert;
+  assemblyPush?: AssemblyPushOptions;
   callPlannerModel?: typeof callModel;
   sendConfirmation?: SendConfirmation;
   runtime: WebRuntime;
@@ -82,6 +84,7 @@ export function webConfig(env: Record<string, string>, root: string, publicUrl: 
   return {
     invites, systemAdministratorOwners, publicOrigin, secureCookies, trustedProxyIp,
     sendConfirmation: registrationMailer(env),
+    assemblyPush: configureAssemblyPush(env),
     demoEnabled: (env.WEB_DEMO_ENABLED ?? env.BAZIS_WEB_DEMO) === '1',
     staticRoot,
     cadObjectRoot: configuredObjectRoot === undefined ? undefined : resolve(configuredObjectRoot),

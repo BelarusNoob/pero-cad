@@ -320,6 +320,7 @@ export interface Session {
   role?: 'master' | 'assembler' | 'sysadmin';
   mustChangePassword?: boolean;
   organization?: { id: string; name: string };
+  offlineAssemblerKey?: string;
 }
 
 export interface AssemblerSummary {

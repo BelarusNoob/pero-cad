@@ -108,7 +108,7 @@ export function ProductionSheetDialog({ target, number, trackRequest, onExpired,
   focusAfterClose: () => HTMLButtonElement | null;
 }) {
   const compact = useMediaQuery('(max-width: 47.99375em)', undefined, { getInitialValueInEffect: false });
-  const { projectId, assignmentId, revisionId } = target;
+  const { projectId, assignmentId, revisionId, offline } = target;
   const [state, setState] = useState<SheetState>({ phase: 'loading' });
   const [attempt, setAttempt] = useState(0);
   const closeButton = useRef<HTMLButtonElement>(null);
@@ -123,7 +123,8 @@ export function ProductionSheetDialog({ target, number, trackRequest, onExpired,
     const abort = new AbortController();
     const current = trackRequest(abort.signal);
     if (!current()) return;
-    const requested: ProductionSheetTarget = assignmentId !== undefined ? { assignmentId, revisionId } : { projectId, revisionId };
+    setState({ phase: 'loading' });
+    const requested: ProductionSheetTarget = assignmentId !== undefined ? { assignmentId, revisionId, offline } : { projectId, revisionId };
     void readProductionSheet(requested, abort.signal).then(sheet => {
       if (!abort.signal.aborted && current()) setState({ phase: 'ready', sheet });
     }).catch((failure: unknown) => {
@@ -135,7 +136,7 @@ export function ProductionSheetDialog({ target, number, trackRequest, onExpired,
       setState({ phase: 'error', message: errorText(failure) });
     });
     return () => abort.abort();
-  }, [assignmentId, projectId, revisionId, trackRequest, onExpired, onAccessFailure, attempt]);
+  }, [assignmentId, projectId, revisionId, offline, trackRequest, onExpired, onAccessFailure, attempt]);
 
   const content = <Stack gap="sm" className="production-sheet">
     <Title order={2} size="h5">Редакция {revisionNumber(number)}</Title>
