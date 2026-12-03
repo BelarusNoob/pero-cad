@@ -348,6 +348,10 @@ export type Group = {
   translation?: Vec3;
   properties?: Record<string, string>;
 };
+export type B3dExtrusionCaps = {
+  lower: { slope: Vec2; offset: number };
+  upper: { slope: Vec2; offset: number };
+};
 export type Solid = {
   id: string;
   moduleId: string;
@@ -361,6 +365,7 @@ export type Solid = {
   max: Vec3;
   frame: Frame;
   geometry: FreeSolid['geometry'];
+  b3dExtrusionCaps?: B3dExtrusionCaps;
 };
 export type ScenePanel = {
   id: string;
@@ -411,6 +416,7 @@ export type Material = {
   product?: { manufacturer: string; decor: string; article: string; collection?: string; source?: string };
   appearanceEstimate?: boolean;
   thicknessEstimate?: boolean;
+  doubleSided?: true;
   panelLayers?: { core: string; front: string; back: string };
   /** Preview PBR parameter, not a measured gloss coefficient. */
   roughness?: number;
@@ -449,6 +455,8 @@ export type Scene = {
   authoredDimensions?: AuthoredDimension[];
   /** Число экземпляров крепежа B3D, для которых в документе не подтверждена геометрия. */
   unresolvedB3dFasteners?: number;
+  unresolvedB3dBendThickness?: number;
+  unresolvedB3dSweepBodies?: number;
   importWarnings?: { partId: string; code: 'UNSUPPORTED_B3D_MACHINING' | 'UNSUPPORTED_B3D_EDGE_TREATMENTS'; count: number }[];
 };
 

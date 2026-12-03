@@ -7,6 +7,8 @@ import type { Scene } from './types';
 
 const title = 'Пропущенные обработки в 3D';
 const fastenerTitle = 'Крепёж пропущен в 3D';
+const bendTitle = 'Изгиб показан по траектории';
+const sweepTitle = 'Тела по дуге требуют сверки';
 const warningsTitle = 'Предупреждения модели';
 const materialNotice = 'Материалы без исходных данных о цвете или текстуре показаны в приблизительных цветах.';
 
@@ -25,7 +27,11 @@ export function ImportMachiningNotice({ scene }: { scene: Scene }) {
   const estimatedMaterials = scene.materials.some(material => material.appearanceEstimate);
   const unresolvedFasteners = scene.unresolvedB3dFasteners ?? 0;
   const fastenersMissing = Number.isSafeInteger(unresolvedFasteners) && unresolvedFasteners > 0;
-  if (!skippedByPart.size && !estimatedMaterials && !fastenersMissing) return null;
+  const unresolvedBends = scene.unresolvedB3dBendThickness ?? 0;
+  const bendsPartial = Number.isSafeInteger(unresolvedBends) && unresolvedBends > 0;
+  const unresolvedSweeps = scene.unresolvedB3dSweepBodies ?? 0;
+  const sweepsMissing = Number.isSafeInteger(unresolvedSweeps) && unresolvedSweeps > 0;
+  if (!skippedByPart.size && !estimatedMaterials && !fastenersMissing && !bendsPartial && !sweepsMissing) return null;
   const names = new Map(sceneParts(scene).map(part => [part.id, part.name]));
 
   const notices = <>
@@ -42,6 +48,14 @@ export function ImportMachiningNotice({ scene }: { scene: Scene }) {
     {fastenersMissing && <aside className="cad-import-warning" aria-label={fastenerTitle}>
       <p className="cad-import-warning-title" role="status"><TriangleAlert size={15} aria-hidden="true" />{fastenerTitle}</p>
       <p>{count(unresolvedFasteners, 'позиция', 'позиции', 'позиций')} без подтверждённой геометрии.</p>
+    </aside>}
+    {bendsPartial && <aside className="cad-import-warning" aria-label={bendTitle}>
+      <p className="cad-import-warning-title" role="status"><TriangleAlert size={15} aria-hidden="true" />{bendTitle}</p>
+      <p>Сторону толщины нужно сверить с исходной моделью для {count(unresolvedBends, 'гнутой детали', 'гнутых деталей', 'гнутых деталей')}.</p>
+    </aside>}
+    {sweepsMissing && <aside className="cad-import-warning" aria-label={sweepTitle}>
+      <p className="cad-import-warning-title" role="status"><TriangleAlert size={15} aria-hidden="true" />{sweepTitle}</p>
+      <p>{count(unresolvedSweeps, 'тело', 'тела', 'тел')} с неподтверждённым положением сечения.</p>
     </aside>}
     {estimatedMaterials && <p className="cad-status" role="status">{materialNotice}</p>}
   </>;

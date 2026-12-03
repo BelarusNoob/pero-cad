@@ -117,6 +117,8 @@ export interface Scene {
   previewParts?: PreviewPart[];
   authoredDimensions?: AuthoredDimension[];
   unresolvedB3dFasteners?: number;
+  unresolvedB3dBendThickness?: number;
+  unresolvedB3dSweepBodies?: number;
   importWarnings?: {
     partId: string;
     code: 'UNSUPPORTED_B3D_MACHINING' | 'UNSUPPORTED_B3D_EDGE_TREATMENTS';

@@ -28,7 +28,7 @@ export async function fingerprintFile(file) {
 
 export async function runCadImport({ baseUrl, file, fixtureId = basename(file), partCount, dimensions, toleranceMm = .02,
   sha256, bytes: expectedBytes, nativeDetails, embeddedPng, profiledCount, profiledDepth, inspectScene, expectedGroupChain,
-  b3dPreviewMesh, b3dCatalogMesh, b3dEdgeTreatment, screenshots }) {
+  b3dPreviewMesh, b3dCatalogMesh, b3dEdgeTreatment, b3dExtrusion, b3dBendReference, screenshots }) {
   const base = cadAcceptanceOrigin(baseUrl);
   const invite = (process.env.PERO_ACCEPTANCE_INVITE_FILE
     ? await readFile(process.env.PERO_ACCEPTANCE_INVITE_FILE, 'utf8')
@@ -79,6 +79,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     let nativeMesh;
     let catalogue;
     let edgeTreatment;
+    let b3dBodies;
     if (b3dPreviewMesh || b3dCatalogMesh) {
       assert.equal(scene.panels.length + (scene.solids?.length ?? 0), 0, 'Контрольная сетка относится к визуальным объектам.');
       assert.equal(scene.previewParts.length, b3dCatalogMesh ? 2 : 1);
@@ -144,6 +145,21 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
       assert.equal(drawing.status(), 200);
       assert.match(await drawing.text(), /Отрез B3D с индексом 0/u);
       edgeTreatment = { confirmedEdges: edges.length, cutIndex: 0, segmentsInCut: common.length, blankMm: [505, 304] };
+    }
+    if (b3dExtrusion) {
+      assert.equal(scene.solids.length, 2);
+      assert.deepEqual(scene.solids[0].frame.origin, [0, 0, -20]);
+      const { b3dExtrusionCaps: caps } = scene.solids[1];
+      assert.ok(Math.abs(caps.lower.slope[0] - 1) < 1e-6 && Math.abs(caps.upper.slope[0] + 1) < 1e-6);
+      assert.ok(Math.abs(caps.upper.offset - 30) < 1e-6);
+      b3dBodies = { signed: true, clipped: true };
+    }
+    if (b3dBendReference) {
+      assert.equal(scene.panels.length, 0);
+      assert.equal(scene.previewParts.length, 1);
+      assert.equal(scene.unresolvedB3dBendThickness, 1);
+      assert.ok(scene.materials.some(material => material.doubleSided === true));
+      b3dBodies = { bendSurface: true, thicknessUnconfirmed: true };
     }
     if (nativeDetails) {
       assert.ok(scene.groups.some(group => group.parentId), 'Сохранились вложенные группы');
@@ -271,7 +287,7 @@ export async function runCadImport({ baseUrl, file, fixtureId = basename(file), 
     return {
       scenario: `owner-${sourceFormat}-import`, base, fixture: fixtureId, project, revision, partCount, dimensions: actual,
       sourceSha256: source.sha256, sourceBytes: source.bytes, downloadedSha256: downloaded.sha256, downloadedBytes: downloaded.bytes,
-      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh, catalogue, edgeTreatment,
+      milling: millingEvidence, observed, glbSha256, groupChain: expectedGroupChain, nativeMesh, catalogue, edgeTreatment, b3dBodies,
       status: 'passed',
     };
   } finally {
@@ -292,6 +308,8 @@ async function main() {
     'b3d-preview-mesh': { type: 'boolean' },
     'b3d-catalog-mesh': { type: 'boolean' },
     'b3d-edge-treatment': { type: 'boolean' },
+    'b3d-extrusion': { type: 'boolean' },
+    'b3d-bend-reference': { type: 'boolean' },
     'screenshots-dir': { type: 'string' },
     'embedded-png': { type: 'boolean' },
     'profiled-cuts': { type: 'string' },
@@ -316,7 +334,8 @@ async function main() {
   const result = await runCadImport({ baseUrl: values['base-url'], file, partCount, dimensions, sha256: values.sha256,
     nativeDetails: values['native-details'], embeddedPng: values['embedded-png'], profiledCount, profiledDepth, expectedGroupChain,
     b3dPreviewMesh: values['b3d-preview-mesh'], b3dCatalogMesh: values['b3d-catalog-mesh'],
-    b3dEdgeTreatment: values['b3d-edge-treatment'], screenshots: values['screenshots-dir'] });
+    b3dEdgeTreatment: values['b3d-edge-treatment'], b3dExtrusion: values['b3d-extrusion'],
+    b3dBendReference: values['b3d-bend-reference'], screenshots: values['screenshots-dir'] });
   console.log(JSON.stringify(result));
 }
 
