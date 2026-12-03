@@ -443,6 +443,8 @@ export type Scene = {
   motionWarnings?: MotionWarning[];
   estimatedMotionIds?: string[];
   authoredDimensions?: AuthoredDimension[];
+  /** Число экземпляров крепежа B3D, для которых в документе не подтверждена геометрия. */
+  unresolvedB3dFasteners?: number;
   importWarnings?: { partId: string; code: 'UNSUPPORTED_B3D_MACHINING' | 'UNSUPPORTED_B3D_EDGE_TREATMENTS'; count: number }[];
 };
 

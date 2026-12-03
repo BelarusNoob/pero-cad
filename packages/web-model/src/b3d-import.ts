@@ -22,6 +22,13 @@ const previewObjectFields = {
 };
 const previewContainers = new Set(['Trans', 'Params', 'Objs', 'Butts', 'Cuts']);
 const transformFields = new Set(['X', 'Y', 'Z', 'Rx', 'Ry', 'Rz', 'Rw']);
+const fastenerReferenceFields = new Set(['Type', 'Name', 'ID', 'Color', 'BazisFlags', 'Trans', 'Params', 'FastID', 'SalonType']);
+const fastenerReferenceContainers = new Set(['Trans', 'Params']);
+const fastenerCatalogFields = new Set(['Name', 'FastID', 'DatumMode', 'ParamType', 'ParamOffset', 'Color',
+  'MinX', 'MinY', 'MinZ', 'MaxX', 'MaxY', 'MaxZ', 'Holes', 'RotHoleIndex', 'RotEdgeIndex']);
+const fastenerCatalogContainers = new Set(['Holes']);
+const catalogHoleFields = new Set(['X', 'Y', 'Z', 'DirX', 'DirY', 'DirZ', 'Radius', 'Depth', 'DrillMode']);
+const axes = ['X', 'Y', 'Z'] as const;
 
 type NativeObject = {
   id?: number;
@@ -68,6 +75,7 @@ function validPreviewParameters(params: NativeNode, panel: boolean): boolean {
   if (params.value !== undefined || new Set(params.children.map(item => item.name)).size !== params.children.length) return false;
   return params.children.every(item => {
     if (item.value !== undefined) return false;
+    if (item.name === 'ObjectNotes') return panel && !item.children.length;
     if (item.name === 'MaterialAttendance') {
       const [list] = item.children;
       return item.children.length === 1 && list.name === 'List' && list.value === undefined && !list.children.length;
@@ -77,6 +85,71 @@ function validPreviewParameters(params: NativeNode, panel: boolean): boolean {
       (['Name', 'Value'] as const).every(name => variable.children.some(field =>
         field.name === name && typeof field.value === 'string' && !field.children.length)));
   });
+}
+
+function exactFields(node: NativeNode | undefined, fields: ReadonlySet<string>, containers?: ReadonlySet<string>): node is NativeNode {
+  if (!node || node.value !== undefined || node.children.length !== fields.size) return false;
+  const seen = new Set<string>();
+  return node.children.every(field => {
+    if (!fields.has(field.name) || seen.has(field.name)) return false;
+    seen.add(field.name);
+    return containers?.has(field.name) ? field.value === undefined : !field.children.length;
+  });
+}
+
+function measured(value: unknown): value is number {
+  return typeof value === 'number' && Number.isFinite(value) && Math.abs(value) <= 1_000_000;
+}
+
+function positiveReferenceId(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 0x7fffffff;
+}
+
+function nativeName(value: unknown): boolean {
+  return typeof value === 'string' && Boolean(value.trim());
+}
+
+function readCatalogFastenerId(list: NativeNode | undefined): number {
+  const invalid = () => badNative('неподтверждённая структура каталога фурнитуры FurnList профиля 25.17.');
+  if (!list || list.value !== undefined || list.children.length !== 1) return invalid();
+  const [entry] = list.children;
+  if (entry.children.some(field => field.name === 'TriData' || field.name === 'Edges'))
+    return badNative('неподдерживаемая геометрия фурнитуры в FurnList профиля 25.17.');
+  if (!exactFields(entry, fastenerCatalogFields, fastenerCatalogContainers)) return invalid();
+  const id = nativeValue(entry, 'FastID'), offset = nativeValue(entry, 'ParamOffset');
+  if (!positiveReferenceId(id) || entry.name !== 'F' + id || !nativeName(nativeValue(entry, 'Name')) ||
+      nativeValue(entry, 'DatumMode') !== 1 || nativeValue(entry, 'ParamType') !== 6 ||
+      !measured(offset) || offset <= 0 || nativeValue(entry, 'Color') !== 0 ||
+      nativeValue(entry, 'RotHoleIndex') !== -1 || nativeValue(entry, 'RotEdgeIndex') !== -1) return invalid();
+  for (const axis of axes) {
+    const min = nativeValue(entry, 'Min' + axis), max = nativeValue(entry, 'Max' + axis);
+    if (!measured(min) || !measured(max) || min >= max) return invalid();
+  }
+  const holes = nativeChild(entry, 'Holes')!;
+  const [hole] = holes.children;
+  if (holes.children.length !== 1 || !exactFields(hole, catalogHoleFields) || hole.name !== 'Hole') return invalid();
+  const direction = axes.map(axis => nativeValue(hole, 'Dir' + axis));
+  const radius = nativeValue(hole, 'Radius'), depth = nativeValue(hole, 'Depth');
+  if (!axes.every(axis => measured(nativeValue(hole, axis))) ||
+      !direction.every(measured) || Math.abs(Math.hypot(...direction) - 1) > 1e-6 ||
+      !measured(radius) || radius <= 0 || !measured(depth) || depth <= 0 || nativeValue(hole, 'DrillMode') !== 2)
+    return invalid();
+  // Каталожное сверление характеризует ссылку и не подтверждает обработку какой-либо панели.
+  return id;
+}
+
+function readFastenerReference(node: NativeNode, root: boolean): number {
+  const invalid = () => badNative('неподдерживаемая структура объекта 3001 профиля 25.17.');
+  if (!root || node.name !== 'Obj' || !exactFields(node, fastenerReferenceFields, fastenerReferenceContainers)) return invalid();
+  const fastId = nativeValue(node, 'FastID');
+  const trans = nativeChild(node, 'Trans');
+  if (!nativeName(nativeValue(node, 'Name')) || !positiveReferenceId(nativeValue(node, 'ID')) ||
+      !positiveReferenceId(fastId) || nativeValue(node, 'Color') !== 0 ||
+      nativeValue(node, 'BazisFlags') !== 2 || nativeValue(node, 'SalonType') !== 0 ||
+      nativeChild(node, 'Params')!.children.length || !exactFields(trans, transformFields) ||
+      !trans.children.every(field => measured(field.value))) return invalid();
+  nativeFrame(node);
+  return fastId;
 }
 
 function previewObjectType(node: NativeNode, type: unknown, root: boolean): 4001 | 4002 | undefined {
@@ -127,14 +200,22 @@ function previewObjectType(node: NativeNode, type: unknown, root: boolean): 4001
   return 4002;
 }
 
-function collectObjects(model: NativeNode, profile: B3dImportProfile) {
+function collectObjects(model: NativeNode, profile: B3dImportProfile, furnitureList?: NativeNode) {
   const objects: NativeObject[] = [], idCounts = new Map<number, number>();
   const rootFrame: Frame = { origin: [0, 0, 0], rotation: identity };
-  let visited = 0;
+  let visited = 0, unresolvedB3dFasteners = 0;
+  let catalogId: number | undefined;
   function collect(nodes: NativeNode[], frame: Frame, parent?: NativeObject) {
     for (const [index, node] of nodes.entries()) {
       if (visited++ === 3000) badNative('в модели слишком много объектов.');
       const sourceType = nativeValue(node, 'Type');
+      if (profile === '25.17' && sourceType === 3001) {
+        const fastId = readFastenerReference(node, parent === undefined);
+        catalogId ??= readCatalogFastenerId(furnitureList);
+        if (fastId !== catalogId) badNative('FastID объекта 3001 отсутствует в подтверждённом каталоге FurnList.');
+        unresolvedB3dFasteners++;
+        continue;
+      }
       const type = profile === '25.17' ? previewObjectType(node, sourceType, parent === undefined) : sourceType;
       if (type === undefined && profile === '25.17') continue;
       if (type !== 4001 && type !== 4002 && type !== 2001 && type !== 2004) return badObjectType(type);
@@ -160,14 +241,14 @@ function collectObjects(model: NativeNode, profile: B3dImportProfile) {
   collect(model.children, rootFrame);
   const objectId = ({ id, path }: NativeObject) =>
     id !== undefined && idCounts.get(id) === 1 ? 'b3d-' + id : 'b3d-path-' + path;
-  return { objects, objectId };
+  return { objects, objectId, unresolvedB3dFasteners };
 }
 
 /** Собирает сцену просмотра из нативных деталей подтверждённых профилей B3D. */
 export function importB3d(bytes: Buffer, name: string): Scene {
   if (bytes.length > 250 * 1024 * 1024) badNative('файл превышает допустимый размер 250 МиБ.');
-  const { model, profile } = readNativePreviewModel(bytes);
-  const { objects, objectId } = collectObjects(model, profile);
+  const { model, profile, furnitureList } = readNativePreviewModel(bytes);
+  const { objects, objectId, unresolvedB3dFasteners } = collectObjects(model, profile, furnitureList);
   const title = label(name, 'Импортированная модель');
   const materials = new Map<string, Material>();
   const checkedTextures = new Map<string, boolean>();
@@ -244,7 +325,8 @@ export function importB3d(bytes: Buffer, name: string): Scene {
   if (!panels.length && !solids.length) badNative('в модели нет деталей для просмотра.');
   checkImportBounds(bounds);
   const scene: Scene = { name: title, units: 'mm', bounds, modules: [{ id: moduleId, name: title }],
-    materials: [...materials.values()], groups, panels, solids, ...(importWarnings.length && { importWarnings }) };
+    materials: [...materials.values()], groups, panels, solids, ...(importWarnings.length && { importWarnings }),
+    ...(unresolvedB3dFasteners && { unresolvedB3dFasteners }) };
   const motions = inferB3dDrawerMotions(scene, objects.map(object => ({ id: objectId(object),
     parentId: object.parent && objectId(object.parent), properties: object.properties })));
   return motions.length ? { ...scene, motions, estimatedMotionIds: motions.map(motion => motion.id) } : scene;

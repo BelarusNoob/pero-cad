@@ -52,6 +52,21 @@ describe('производственный комплект редакции', (
     expect(pdf.getPageCount()).toBe(4);
   });
 
+  it('фиксирует неполный состав изделия в ZIP и сохраняет контур без неподтверждённой чистой площади', async () => {
+    const files = unzipSync(await buildAssemblyDocumentPackage({
+      ...scenario(), scene: { ...scene, unresolvedB3dFasteners: 10 }, format: 'zip',
+    }));
+    const decoder = new TextDecoder();
+    const manifest = JSON.parse(decoder.decode(files['manifest.json']));
+    expect(manifest.productionSheet).toMatchObject({ status: 'partial', unresolvedB3dFasteners: 10 });
+    expect(decoder.decode(files['assembly/001.svg'])).toContain('Крепёж всего изделия без подтверждённой геометрии — 10 экз.');
+    const check = 'Сверьте отверстия под крепёж с исходным B3D.';
+    expect(decoder.decode(files['parts/0002/machining.svg'])).toContain(check);
+    const csv = decoder.decode(files['production-sheet.csv']);
+    expect(csv).toContain(';600;400;18;240000;;0;1;0;');
+    expect(csv).toContain(check);
+  });
+
   it('не возвращает комплект без подтверждённой геометрии сборочного вида', async () => {
     await expect(buildAssemblyDocumentPackage({ ...scenario(), glb: Buffer.alloc(0), format: 'pdf' }))
       .rejects.toBeInstanceOf(DrawingFormatUnavailable);

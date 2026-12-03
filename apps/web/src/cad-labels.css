@@ -1,0 +1,114 @@
+.cad-labels-workspace,
+.cad-label-list-row,
+.cad-review-qr {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.cad-labels-workspace :is(.mantine-Button-root, .mantine-Tabs-tab, .mantine-Checkbox-labelWrapper),
+.cad-review-qr .mantine-Button-root {
+  min-height: 44px;
+  max-width: 100%;
+}
+
+.cad-labels-workspace .mantine-Button-label,
+.cad-review-qr .mantine-Button-label {
+  white-space: normal;
+  text-align: start;
+}
+
+.cad-label-actions,
+.cad-label-pagination {
+  flex-wrap: wrap;
+}
+
+.cad-label-issue {
+  align-self: flex-start;
+}
+
+.cad-label-list-row {
+  padding: 8px;
+  background: var(--raised);
+  border-color: var(--line);
+}
+
+.cad-label-list-row .mantine-Checkbox-labelWrapper {
+  width: 100%;
+  min-width: 0;
+}
+
+.cad-label-list-row .mantine-Checkbox-label {
+  display: grid;
+  gap: 2px;
+  padding-inline-end: 2px;
+}
+
+.cad-label-list-row .mantine-Checkbox-label span {
+  color: var(--text);
+  font-size: var(--mantine-font-size-xs);
+}
+
+.cad-review-qr-code:not([hidden]) {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  padding-block: 8px 0;
+}
+
+.cad-review-qr-code > svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  background: #fff;
+}
+
+.cad-label-print-root { display: none; }
+
+@page cad-label-paper { size: A4; margin: 10mm; }
+
+@media print {
+  body:has(> .cad-label-print-root) {
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #fff !important;
+  }
+
+  body:has(> .cad-label-print-root) > :not(.cad-label-print-root) {
+    display: none !important;
+  }
+
+  .cad-label-print-root {
+    display: block;
+    color: #000;
+    background: #fff;
+    page: cad-label-paper;
+  }
+
+  .cad-label-print-page {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 3mm;
+    align-items: start;
+    break-after: page;
+  }
+
+  .cad-label-print-page:last-child { break-after: auto; }
+
+  .cad-printed-label {
+    display: grid;
+    grid-template-columns: 31mm minmax(0, 1fr);
+    align-items: center;
+    min-height: 40mm;
+    gap: 2mm;
+    padding: 2mm;
+    border: 0.25mm solid #000;
+    break-inside: avoid;
+    overflow-wrap: anywhere;
+    font: 9pt/1.26 Arial, sans-serif;
+  }
+
+  .cad-printed-label > svg { width: 31mm; height: 31mm; }
+  .cad-printed-label strong { font-size: 11pt; }
+  .cad-printed-label-info { display: grid; min-width: 0; gap: 1mm; }
+}

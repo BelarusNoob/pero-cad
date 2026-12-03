@@ -16,6 +16,7 @@ export type ProductionCheckStatus = {
   coverage: 'checked' | 'partial' | 'unavailable';
   examined: number;
   note?: string;
+  unresolvedB3dFasteners?: number;
 };
 
 export type ProductionChecks = {

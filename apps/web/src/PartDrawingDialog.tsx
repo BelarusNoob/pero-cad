@@ -13,13 +13,14 @@ const views: { value: PanelDrawingView; label: string }[] = [
   { value: 'edge', label: 'Торец' }, { value: 'machining', label: 'Обработка' },
 ];
 
-export function PartDrawingDialog({ target, number, onClose, focusAfterClose, ...access }: DrawingDialogProps) {
+export function PartDrawingDialog({ target, number, onClose, focusAfterClose, initialPartId, ...access }:
+  DrawingDialogProps & { initialPartId?: string }) {
   const closeButton = useRef<HTMLButtonElement>(null);
   const requests = useDrawingRequests(access);
   const readList = useCallback((signal: AbortSignal) => readPartDrawingList(target, signal), [target]);
   const { index, retry } = useDrawingIndex(readList, requests);
   const parts = index.phase === 'ready' ? index.data : undefined;
-  const firstPart = parts?.[0];
+  const firstPart = initialPartId === undefined ? parts?.[0] : parts?.find(part => part.partId === initialPartId);
   const [picked, setPicked] = useState<PartDrawingSelection>();
   const initial = useMemo<PartDrawingSelection | undefined>(() => firstPart ? { part: firstPart, view: 'face-a' } : undefined, [firstPart]);
   const selection = picked ?? initial;
@@ -39,17 +40,21 @@ export function PartDrawingDialog({ target, number, onClose, focusAfterClose, ..
     {parts && !parts.length && <Alert color="gray" title="Нет данных для чертежей" role="status">
       В этой редакции нет панелей с подтверждёнными производственными данными.
     </Alert>}
-    {parts && selection && <>
+    {!!parts?.length && !selection && <Alert color="yellow" role="status">
+      Для выбранной детали нет чертежа.
+    </Alert>}
+    {!!parts?.length && <>
       <div className="part-drawing-controls">
-        <NativeSelect label="Деталь" value={selection.part.partId} data={parts.map(part => ({
+        <NativeSelect label="Деталь" value={selection?.part.partId ?? ''} data={[
+          ...(!selection ? [{ value: '', label: 'Выберите деталь', disabled: true }] : []), ...parts.map(part => ({
           value: part.partId, label: `№ ${part.number} · ${part.name}`,
-        }))} onChange={event => {
+        }))]} onChange={event => {
           const part = parts.find(item => item.partId === event.currentTarget.value);
-          if (!part || part === selection.part) return;
-          if (selection.view === 'edge') choose(part.edges[0] ? { part, view: 'edge', edge: part.edges[0].index } : { part, view: 'face-a' });
-          else choose({ part, view: selection.view });
+          if (!part || part === selection?.part) return;
+          if (selection?.view === 'edge') choose(part.edges[0] ? { part, view: 'edge', edge: part.edges[0].index } : { part, view: 'face-a' });
+          else choose({ part, view: selection?.view ?? 'face-a' });
         }} />
-        <div className="part-drawing-views">
+        {selection && <div className="part-drawing-views">
           <NativeSelect label="Вид чертежа" value={selection.view} data={views.map(view => ({
             ...view, disabled: view.value === 'edge' && !selection.part.edges.length,
           }))} onChange={event => {
@@ -62,8 +67,10 @@ export function PartDrawingDialog({ target, number, onClose, focusAfterClose, ..
           {selection.view === 'edge' && <NativeSelect label="Прямой торец" value={String(selection.edge)} data={selection.part.edges.map(edge => ({
             value: String(edge.index), label: `${edge.index + 1} · ${quantity(edge.lengthMm)} мм`,
           }))} onChange={event => choose({ ...selection, edge: Number(event.currentTarget.value) })} />}
-        </div>
+        </div>}
       </div>
+    </>}
+    {parts && selection && <>
       <Text size="sm" className="muted">{selection.part.materialName} · {selection.part.sizeMm.map(quantity).join(' × ')} мм</Text>
       {!viewer.showing && <DrawingLoading>Подготавливаем чертёж…</DrawingLoading>}
       {viewer.showing?.error && <DrawingError title="Не удалось показать чертёж" message={viewer.showing.error}

@@ -1,4 +1,5 @@
 import { Box3, Vector3 } from 'three';
+import { unresolvedFastenersNote } from './b3d-fastener-coverage.js';
 import { axes, rectangle, segmentLength } from './contours.js';
 import { partMotion, readGlbTriangles } from './glb-artifact.js';
 import { validateMilling, validatePath } from './milling.js';
@@ -48,6 +49,9 @@ const otherFittings = new Set(['hardware', 'hardware_proxy', 'handle', 'hinge', 
 
 function checkFasteners(scene: Scene, mesh: MeshBounds | undefined, findings: FindingList): ProductionCheckStatus {
   const kind = 'fastener';
+  const { unresolvedB3dFasteners } = scene;
+  const fastenerNote = unresolvedB3dFasteners ? unresolvedFastenersNote(unresolvedB3dFasteners) : '';
+  const metadata = unresolvedB3dFasteners ? { unresolvedB3dFasteners } : {};
   const solids = scene.solids ?? [];
   const fasteners = solids.filter(part => part.role === 'fastener');
   const fittings = solids.filter(part => part.role && otherFittings.has(part.role));
@@ -55,8 +59,12 @@ function checkFasteners(scene: Scene, mesh: MeshBounds | undefined, findings: Fi
     message: fitting.role === 'hardware_proxy' ? 'Показана условная модель фурнитуры. Опорная связь не подтверждена.'
       : 'Опорная связь фурнитуры не подтверждена данными модели.',
   });
-  const unavailable = (note: string): ProductionCheckStatus => ({ kind, coverage: 'unavailable', examined: 0, note });
-  if (!fasteners.length) return unavailable('Не подтверждены детали с явной ролью крепежа.');
+  const unavailable = (note: string): ProductionCheckStatus => ({
+    kind, coverage: 'unavailable', examined: 0, note: fastenerNote ? `${note} ${fastenerNote}` : note, ...metadata,
+  });
+  if (!fasteners.length) return unresolvedB3dFasteners
+    ? { kind, coverage: 'partial', examined: 0, note: fastenerNote, unresolvedB3dFasteners }
+    : unavailable('Не подтверждены детали с явной ролью крепежа.');
   const surroundings = [...scene.panels, ...solids.filter(part => part.role !== 'fastener' && !otherFittings.has(part.role ?? '')),
     ...(scene.previewParts ?? [])];
   if (!surroundings.length) return unavailable('В модели не представлены возможные опорные детали крепежа.');
@@ -65,11 +73,11 @@ function checkFasteners(scene: Scene, mesh: MeshBounds | undefined, findings: Fi
     return unavailable('Не подтверждён полный набор сеток для проверки отделения крепежа.');
 
   const exact = fasteners.slice(0, maxFasteners);
-  const incomplete = Boolean(scene.importWarnings?.length);
+  const incomplete = Boolean(scene.importWarnings?.length || unresolvedB3dFasteners);
   const others = [...mesh.boxes];
   const size = new Vector3();
   let examined = 0;
-  let partial = fittings.length > 0 || exact.length < fasteners.length;
+  let partial = Boolean(unresolvedB3dFasteners) || fittings.length > 0 || exact.length < fasteners.length;
   for (const part of exact) {
     const saved = mesh.boxes.get(part.id)!;
     saved.getSize(size);
@@ -87,9 +95,10 @@ function checkFasteners(scene: Scene, mesh: MeshBounds | undefined, findings: Fi
         : 'Крепёж отделён от всех остальных деталей сетки в сохранённой позе.',
     });
   }
-  return { kind, coverage: partial ? 'partial' : 'checked', examined,
+  return { kind, coverage: partial ? 'partial' : 'checked', examined, ...metadata,
     note: 'Проверено геометрическое отделение с допуском 1 мм в сохранённой позе. Конкретная опора крепежа не определялась.' +
-      (incomplete ? ' Часть исходной геометрии не подтверждена.' : '') +
+      (scene.importWarnings?.length ? ' Часть исходной геометрии не подтверждена.' : '') +
+      (fastenerNote ? ' ' + fastenerNote : '') +
       (exact.length < fasteners.length || fittings.length > maxFasteners ? ' Достигнут предел проверки крепежа.' : ''),
   };
 }

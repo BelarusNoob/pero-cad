@@ -66,6 +66,22 @@ describe('производственные проверки контактов �
     expect(status(withoutMesh, 'fastener')).toMatchObject({ coverage: 'unavailable', note: expect.any(String) });
   });
 
+  it('фиксирует неподтверждённые записи крепежа и не объявляет полную проверку', () => {
+    const model = scene([panel('host', [0, 0, 0], [80, 60, 18])], { unresolvedB3dFasteners: 10 });
+    const unresolved = checkProductionJoints(model, makeGlb(model));
+    expect(status(unresolved, 'fastener')).toMatchObject({
+      coverage: 'partial', examined: 0, unresolvedB3dFasteners: 10, note: expect.stringMatching(/крепёж.*10 экз\./iu),
+    });
+    expect(byKind(unresolved, 'fastener')).toEqual([]);
+
+    const mixed = { ...model, solids: [fastener('could-touch-missing-fitting', [210, 210, 20], 'fastener')] };
+    const examined = checkProductionJoints(mixed, makeGlb(mixed));
+    expect(status(examined, 'fastener')).toMatchObject({
+      coverage: 'partial', examined: 1, unresolvedB3dFasteners: 10, note: expect.stringMatching(/крепёж.*10 экз\./iu),
+    });
+    expect(byKind(examined, 'fastener')).toMatchObject([{ severity: 'info' }]);
+  });
+
   it('сообщает ненулевой объём конфликта известной петли и полки в одной проверенной позе', () => {
     const model = hingedShelf();
     const before = structuredClone(model);

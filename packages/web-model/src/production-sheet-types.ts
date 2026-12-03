@@ -37,4 +37,5 @@ export type ProductionSheet = {
   materials: ProductionMaterialRow[];
   totals: ProductionSheetTotals;
   nonPanelCount: number;
+  unresolvedB3dFasteners?: number;
 };

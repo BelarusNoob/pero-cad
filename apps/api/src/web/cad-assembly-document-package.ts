@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { zipSync, type Zippable } from 'fflate';
 import { renderAssemblyViewSvg } from '../../../../packages/web-model/src/assembly-documents.js';
 import type { AssemblyDocumentScope, AssemblyPackageFormat } from '../../../../packages/web-model/src/assembly-document-types.js';
+import { unresolvedFastenersNote, verifyB3dFastenerHoles } from '../../../../packages/web-model/src/b3d-fastener-coverage.js';
+import { writeCsv } from '../../../../packages/web-model/src/csv.js';
 import { DrawingFormatLimit, DrawingFormatUnavailable, renderDrawingPng, renderDrawingsPdf } from '../../../../packages/web-model/src/drawing-formats.js';
 import { createPartDrawing, listPanelDrawings } from '../../../../packages/web-model/src/part-drawing.js';
 import { renderPartDrawingSvg } from '../../../../packages/web-model/src/part-drawing-svg.js';
@@ -20,18 +22,14 @@ const maxZipBytes = 72 * 1024 * 1024;
 const maxZipFiles = 1_024;
 const mainViews = ['face-a', 'face-b', 'machining'] as const;
 
-function csvCell(value: string | number | undefined) {
-  if (typeof value !== 'string') return value === undefined ? '' : String(value);
-  const safe = /^\s*[=+\-@]/u.test(value) ? "'" + value : value;
-  return `"${safe.replaceAll('"', '""')}"`;
-}
-
 function productionCsv(sheet: ProductionSheet) {
   const header = ['Номер', 'Деталь', 'Материал', 'Ширина (мм)', 'Высота (мм)', 'Толщина (мм)', 'Площадь (мм²)',
     'Площадь после сквозных операций (мм²)', 'Длина кромки (мм)', 'Сверления', 'Фрезеровки', 'Примечания'];
+  const modelWarnings = sheet.unresolvedB3dFasteners
+    ? [unresolvedFastenersNote(sheet.unresolvedB3dFasteners), verifyB3dFastenerHoles] : [];
   const lines = sheet.panels.map(row => [row.number, row.name, row.materialName, row.widthMm, row.heightMm, row.thicknessMm,
-    row.areaMm2, row.finishedAreaMm2, row.edgeLengthMm, row.holeCount, row.millingCount, row.warnings.join(' ')]);
-  return '\uFEFF' + [header, ...lines].map(row => row.map(csvCell).join(';')).join('\r\n') + '\r\n';
+    row.areaMm2, row.finishedAreaMm2, row.edgeLengthMm, row.holeCount, row.millingCount, [...row.warnings, ...modelWarnings].join(' ')]);
+  return writeCsv([header, ...lines]);
 }
 
 function zipLimit(): never {
@@ -110,7 +108,8 @@ export async function buildAssemblyDocumentPackage(input: PackageInput): Promise
   const manifest = Buffer.from(JSON.stringify({ format: 'pero-cad-assembly-documents', version: 1,
     revisionId: revision.id, number: revision.number, scope: { key: scope.key, kind: scope.kind, title: scope.title },
     detailPanels: { included: parts.length, inScope: selected.length },
-    productionSheet: { status: sheet.status, unavailableReason: sheet.unavailableReason }, files: entries,
+    productionSheet: { status: sheet.status, unavailableReason: sheet.unavailableReason,
+      unresolvedB3dFasteners: sheet.unresolvedB3dFasteners }, files: entries,
   }, null, 2) + '\n');
   if (retainedBytes + manifest.length > maxZipBytes) zipLimit();
   zipFiles['manifest.json'] = [manifest, { level: 3 }];

@@ -128,6 +128,22 @@ describe('состав и сборочные виды сохранённой р�
       .toBeUndefined();
   });
 
+  it('указывает число неподтверждённых экземпляров во всём изделии на общем листе и листе узла', () => {
+    const model = scene();
+    const glb = makeGlb(model);
+    const [existing] = createAssemblyDocumentPlan(model).scopes;
+    expect(renderAssemblyViewSvg(model, glb, existing, existing.views[0], revision)).not.toContain('Крепёж всего изделия');
+    model.unresolvedB3dFasteners = 10;
+    const plan = createAssemblyDocumentPlan(model);
+    expect(plan.unresolvedB3dFasteners).toBe(10);
+    const unit = plan.scopes.find(scope => scope.key === 'group:inside')!;
+    for (const scope of [plan.scopes[0], unit]) {
+      const svg = renderAssemblyViewSvg(model, glb, scope, scope.views[0], revision)!;
+      expect(svg).toContain('Крепёж всего изделия без подтверждённой геометрии — 10 экз.');
+      expect(svg).toContain(orderNote);
+    }
+  });
+
   it('передаёт реальный вырез при тех же габаритах и поддерживает открытую поверхность SKP', () => {
     const model = scene(), scope = createAssemblyDocumentPlan(model).scopes.find(scope => scope.key === 'group:inside')!;
     const vertices: Vec2[] = [[0, 0], [100, 0], [100, 25], [35, 25], [35, 100], [0, 100]];
