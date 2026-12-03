@@ -5,7 +5,8 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 const workflows = {
-  website: ['load', 'stage-web'],
+  website: ['prepare-web', 'pull-web'],
+  'website-pull-request': ['load'],
   publish: ['load', 'probe-sidecar', 'publish'],
   retention: ['cleanup'],
 };
@@ -25,7 +26,7 @@ function invokeRegistry(...args) {
   return spawnSync(process.execPath, [entrypoint, ...args], { encoding: 'utf8', env: { PATH: '' } });
 }
 
-test('Справка CLI перечисляет пять перенесённых операций', () => {
+test('Справка CLI перечисляет операции рабочих процессов', () => {
   const result = invokeRegistry('--help');
   assert.equal(result.status, 0, result.stderr);
   for (const command of new Set(Object.values(workflows).flat())) {
