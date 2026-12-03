@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { test } from 'node:test';
 
 const workflows = {
-  website: ['prepare-web', 'pull-web', 'web-target'],
+  website: ['prepare-web', 'web-target'],
   'website-pull-request': ['load'],
   publish: ['load', 'probe-sidecar', 'publish'],
   retention: ['cleanup'],
@@ -74,7 +74,7 @@ function invokeRegistry(...args) {
 test('Справка CLI перечисляет операции рабочих процессов', () => {
   const result = invokeRegistry('--help');
   assert.equal(result.status, 0, result.stderr);
-  for (const command of new Set(Object.values(workflows).flat())) {
+  for (const command of new Set([...Object.values(workflows).flat(), 'pull-web'])) {
     assert.match(result.stdout, new RegExp(`\\b${command}\\b`, 'u'));
   }
 });

@@ -114,24 +114,14 @@ jobs:
           node-version: "22.23.5"
           cache: npm
           cache-dependency-path: scripts/acceptance/browser/package-lock.json
-      - name: Pull and check the exact candidate by digest
+      - name: Prepare Chromium and the exact candidate in parallel
         id: pull
         env:
           GH_TOKEN: ${{ github.token }}
           BUILT_WEB_DIGEST: ${{ needs.image.outputs.digest }}
           WEB_STAGE_TAG: ${{ needs.image.outputs.stage }}
-        run: |
-          umask 077
-          export DOCKER_CONFIG="$RUNNER_TEMP/pero-browser-registry"
-          install -d "$DOCKER_CONFIG"
-          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          node scripts/ci/registry.mjs pull-web "$GITHUB_SHA" --channel "$CHANNEL" --web-stage "$WEB_STAGE_TAG" --digest "$BUILT_WEB_DIGEST"
-      - name: Install Chromium
-        if: matrix.suite != 'runtime'
-        env:
           ACCEPTANCE_SUITE: ${{ matrix.suite }}
-        run: bash scripts/ci/setup-web-browser.sh "$ACCEPTANCE_SUITE"
+        run: bash scripts/ci/prepare-web-browser.sh "$ACCEPTANCE_SUITE"
       - name: Verify the shipped web runtime
         if: matrix.suite == 'runtime'
         env:
