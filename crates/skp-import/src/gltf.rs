@@ -102,8 +102,14 @@ impl Gltf {
             }
         }
         let index = self.accessors.len();
+        let kind = match N {
+            1 => "SCALAR",
+            2 => "VEC2",
+            3 => "VEC3",
+            _ => unreachable!("Недопустимый размер атрибута вершины."),
+        };
         let mut accessor = json!({ "bufferView": view, "componentType": 5126,
-            "count": vertices.len(), "type": if N == 3 { "VEC3" } else { "VEC2" } });
+            "count": vertices.len(), "type": kind });
         if let Some(bounds) = bounds {
             accessor["min"] = json!(bounds.min);
             accessor["max"] = json!(bounds.max);
@@ -187,9 +193,13 @@ impl Gltf {
         let normal = self.attribute(vertices, |v| v.normal, None)?;
         let uv = self.attribute(vertices, |v| v.uv, None)?;
         let material = self.material(paint, double_sided, clamp_to_edge)?;
+        let mut attributes = json!({ "POSITION": position, "NORMAL": normal, "TEXCOORD_0": uv });
+        if vertices.iter().any(|vertex| vertex.texture_q.is_some()) {
+            let q = self.attribute(vertices, |vertex| [vertex.texture_q.unwrap_or(1.)], None)?;
+            attributes["_PERO_Q"] = json!(q);
+        }
         Ok((
-            json!({ "mode": 4, "material": material,
-            "attributes": { "POSITION": position, "NORMAL": normal, "TEXCOORD_0": uv } }),
+            json!({ "mode": 4, "material": material, "attributes": attributes }),
             bounds,
         ))
     }
